@@ -24,6 +24,8 @@ var (
 	ErrInvoiceNotFound    = errors.New("ar: invoice not found")
 	ErrInvalidStatus      = errors.New("ar: invalid invoice status for this operation")
 	ErrInsufficientAmount = errors.New("ar: payment amount exceeds invoice balance")
+	// ErrAllocationExceedsPayment refuses to settle more than was paid.
+	ErrAllocationExceedsPayment = errors.New("ar: total allocation exceeds payment amount")
 	// ErrInvoicePartlySettled refuses to void an invoice that has payments or
 	// credit notes.
 	ErrInvoicePartlySettled = errors.New("ar: invoice has payments or credit notes")
@@ -50,6 +52,8 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrInvoicePartlySettled, "This invoice has payments or credit notes and cannot be voided. Correct it with a credit note.")
 	shared.RegisterUserSafeMessage(ErrInvalidStatus, "This is not possible in the current status of the document. Reload the page to see it.")
 	shared.RegisterUserSafeMessage(ErrVoidReasonRequired, "Give the reason for voiding.")
+	shared.RegisterUserSafeMessage(ErrAllocationExceedsPayment, "Untuk faktur ini lebih banyak daripada jumlah yang dibayar / More for the invoice than was paid")
+	shared.RegisterUserSafeMessage(ErrCreditExceedsBalance, "Nilai nota kredit melebihi sisa faktur; mungkin faktur sudah dibayar / The credit note is more than what is still open on the invoice; it may have been paid")
 	shared.RegisterUserSafeMessage(ErrInsufficientAmount, "The payment is more than what is still open on the invoice.")
 	shared.RegisterUserSafeMessage(ErrInvoiceNotFound, "Invoice not found.")
 	shared.RegisterUserSafeMessage(ErrCustomerNotFound, "Customer not found.")
@@ -668,7 +672,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 	sort.Slice(invoiceIDs, func(i, j int) bool { return invoiceIDs[i] < invoiceIDs[j] })
 
 	if totalAllocated.Cmp(amount) > 0 {
-		return nil, errors.New("total allocation exceeds payment amount")
+		return nil, ErrAllocationExceedsPayment
 	}
 	if input.Currency == "" {
 		input.Currency = "IDR"

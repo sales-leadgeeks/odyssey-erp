@@ -2,6 +2,9 @@
 -- an invoice that is paid already frees money of its payments; it is used for another invoice, or
 -- paid back.
 --
+-- Locks: ACCESS EXCLUSIVE on the tables of payments and allocations, for as long as it takes to read
+-- the payments once.
+--
 -- applied_on is the day on which money was moved to or from an invoice, empty for that of the payment.
 ALTER TABLE ar_payment_allocations ADD COLUMN applied_on DATE;
 ALTER TABLE ap_payment_allocations ADD COLUMN applied_on DATE;
@@ -20,18 +23,20 @@ CREATE INDEX idx_ap_payments_refunds ON ap_payments(refunds_id) WHERE refunds_id
 -- releases without any allocation settle the invoice that they name, and have none.
 CREATE VIEW payment_credits AS
 SELECT 'ar' AS side, p.id, p.number, i.customer_id AS party_id, c.name AS party, c.company_id, COALESCE(p.currency, i.currency)::text AS currency, p.paid_at::date AS paid_at,
-    p.amount - a.used + COALESCE((SELECT SUM(r.amount) FROM ar_payments r WHERE r.refunds_id = p.id), 0) AS open,
+    p.amount - a.used + COALESCE(k.amount, 0) AS open,
     p.number LIKE 'PAY-ONL-%' AS by_provider
 FROM ar_payments p
-JOIN LATERAL (SELECT SUM(x.amount) AS used, MIN(x.ar_invoice_id) AS invoice_id FROM ar_payment_allocations x WHERE x.ar_payment_id = p.id) a ON a.invoice_id IS NOT NULL
+JOIN (SELECT ar_payment_id AS id, SUM(amount) AS used, MIN(ar_invoice_id) AS invoice_id FROM ar_payment_allocations GROUP BY ar_payment_id) a ON a.id = p.id
+LEFT JOIN (SELECT refunds_id AS id, SUM(amount) AS amount FROM ar_payments WHERE refunds_id IS NOT NULL GROUP BY refunds_id) k ON k.id = p.id
 JOIN ar_invoices i ON i.id = a.invoice_id JOIN customers c ON c.id = i.customer_id
 WHERE p.refunds_id IS NULL AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id = p.id)
 UNION ALL
 SELECT 'ap', p.id, p.number, i.supplier_id, s.name, COALESCE(i.company_id, s.company_id), COALESCE(p.currency, i.currency)::text, p.paid_at,
-    p.amount - a.used + COALESCE((SELECT SUM(r.amount) FROM ap_payments r WHERE r.refunds_id = p.id), 0),
+    p.amount - a.used + COALESCE(k.amount, 0),
     EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type = 'ap_payment' AND l.entity_id = p.id::text)
 FROM ap_payments p
-JOIN LATERAL (SELECT SUM(x.amount - x.withheld) AS used, MIN(x.ap_invoice_id) AS invoice_id FROM ap_payment_allocations x WHERE x.ap_payment_id = p.id) a ON a.invoice_id IS NOT NULL
+JOIN (SELECT ap_payment_id AS id, SUM(amount - withheld) AS used, MIN(ap_invoice_id) AS invoice_id FROM ap_payment_allocations GROUP BY ap_payment_id) a ON a.id = p.id
+LEFT JOIN (SELECT refunds_id AS id, SUM(amount) AS amount FROM ap_payments WHERE refunds_id IS NOT NULL GROUP BY refunds_id) k ON k.id = p.id
 JOIN ap_invoices i ON i.id = a.invoice_id JOIN suppliers s ON s.id = i.supplier_id
 WHERE p.refunds_id IS NULL AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id = p.id);
 

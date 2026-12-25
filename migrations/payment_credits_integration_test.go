@@ -13,7 +13,7 @@ import (
 // can only be undone while nothing was paid back.
 func TestMoneyLeftOverByEarlierPayments(t *testing.T) {
 	const name = "000192_credits_of_payments"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000193_retail_tax_documents", name)
 	ctx := context.Background()
 	id := func(query string, args ...any) int64 {
 		t.Helper()
@@ -53,5 +53,10 @@ func TestMoneyLeftOverByEarlierPayments(t *testing.T) {
 	require.ErrorContains(t, run(name+".down.sql"), "was paid back")
 	require.NoError(t, exec(`ROLLBACK TO refunded`))
 	require.NoError(t, exec(`DELETE FROM ar_payments WHERE number='CRE192-5'`))
+	require.NoError(t, exec(`UPDATE ar_payment_allocations SET applied_on=CURRENT_DATE WHERE ar_payment_id=$1`, much))
+	require.NoError(t, exec(`SAVEPOINT moved`))
+	require.ErrorContains(t, run(name+".down.sql"), "was moved later")
+	require.NoError(t, exec(`ROLLBACK TO moved`))
+	require.NoError(t, exec(`UPDATE ar_payment_allocations SET applied_on=NULL WHERE ar_payment_id=$1`, much))
 	require.NoError(t, run(name+".down.sql"))
 }

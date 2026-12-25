@@ -26,6 +26,7 @@ var (
 	ErrWithhold   = errors.New("credits: tax has to be withheld from the invoice")
 	ErrWithheld   = errors.New("credits: tax was withheld with the payment")
 	ErrCurrency   = errors.New("credits: invoice in a foreign currency")
+	ErrForeign    = errors.New("credits: money in a foreign currency")
 	ErrByProvider = errors.New("credits: payment was settled by a provider")
 	ErrDay        = errors.New("credits: day of the refund")
 	ErrReason     = errors.New("credits: reason required")
@@ -40,6 +41,7 @@ func init() {
 		ErrWithhold:   "Dari faktur ini pajak harus dipotong; bayarlah dengan uang / Tax has to be withheld from this invoice; pay it with money",
 		ErrWithheld:   "Dengan pembayaran faktur ini pajak dipotong, sehingga dananya tidak dapat dilepas; balik pembayaran itu dahulu / Tax was withheld with the payment of this invoice, so its money cannot be freed; reverse that payment first",
 		ErrCurrency:   "Faktur valuta asing sudah dibayar; balik pembayarannya dahulu, lalu posting nota ini / The invoice in a foreign currency has been paid; reverse its payment first, then post this note",
+		ErrForeign:    "Dana dalam valuta asing belum dapat dipakai atau dikembalikan di sini; balik pembayarannya dan catat lagi / Money in a foreign currency cannot be used or paid back here yet; reverse the payment and record it again",
 		ErrByProvider: "Pembayaran ini diselesaikan oleh penyedia pembayaran; dananya harus kembali melalui penyedia itu / This payment was settled by a payment provider; the money has to go back through it",
 		ErrDay:        "Tanggal pengembalian ada di antara pembayaran dan hari ini / The money went back between the payment and today",
 		ErrReason:     "Tulis alasannya / Give a reason",
@@ -183,6 +185,17 @@ func lock(ctx context.Context, tx pgx.Tx, side Side, id int64) error {
 	return err
 }
 
+// lockInvoice locks the invoice that a refund of a payment names, before the payment as everywhere:
+// storing the refund would lock it afterwards.
+func lockInvoice(ctx context.Context, tx pgx.Tx, side Side, id int64) error {
+	query := `SELECT 1 FROM ar_invoices WHERE id=(SELECT COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)) FROM ar_payments p WHERE p.id=$1) FOR KEY SHARE`
+	if side == Payable {
+		query = `SELECT 1 FROM ap_invoices WHERE id=(SELECT COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)) FROM ap_payments p WHERE p.id=$1) FOR KEY SHARE`
+	}
+	_, err := tx.Exec(ctx, query, id)
+	return err
+}
+
 // free locks a payment and returns what is free of it.
 func free(ctx context.Context, tx pgx.Tx, side Side, companyID, id int64) (Credit, fx.Decimal, error) {
 	if err := lock(ctx, tx, side, id); err != nil {
@@ -218,16 +231,19 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// The invoice first, as a new payment does.
-		lockInvoice := `SELECT 1 FROM ar_invoices WHERE id=$1 FOR UPDATE`
+		query := `SELECT 1 FROM ar_invoices WHERE id=$1 FOR UPDATE`
 		if side == Payable {
-			lockInvoice = `SELECT 1 FROM ap_invoices WHERE id=$1 FOR UPDATE`
+			query = `SELECT 1 FROM ap_invoices WHERE id=$1 FOR UPDATE`
 		}
-		if _, err := tx.Exec(ctx, lockInvoice, invoiceID); err != nil {
+		if _, err := tx.Exec(ctx, query, invoiceID); err != nil {
 			return err
 		}
 		credit, open, err := free(ctx, tx, side, companyID, id)
 		if err != nil {
 			return err
+		}
+		if credit.Foreign {
+			return ErrForeign
 		}
 		var usable, taxed bool
 		var number, left string
@@ -260,15 +276,16 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 	})
 }
 
-// move puts money of a payment on an invoice today, or with a negative amount takes it off.
+// move puts money of a payment on an invoice today, or with a negative amount takes it off. The day
+// is that of the database, as for the note that takes its place.
 func move(ctx context.Context, tx pgx.Tx, side Side, id, invoiceID int64, amount fx.Decimal) error {
 	query := `INSERT INTO ar_payment_allocations(ar_payment_id,ar_invoice_id,amount,original_currency_amount,base_amount,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,applied_on)
-		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,$4::date FROM ar_payments p WHERE p.id=$1`
+		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,CURRENT_DATE FROM ar_payments p WHERE p.id=$1`
 	if side == Payable {
 		query = `INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount,original_currency_amount,base_amount,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,applied_on)
-		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,$4::date FROM ap_payments p WHERE p.id=$1`
+		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,CURRENT_DATE FROM ap_payments p WHERE p.id=$1`
 	}
-	_, err := tx.Exec(ctx, query, id, invoiceID, amount.String(), shared.BusinessToday().Format(time.DateOnly))
+	_, err := tx.Exec(ctx, query, id, invoiceID, amount.String())
 	return err
 }
 
@@ -292,7 +309,7 @@ func takeOff(ctx context.Context, tx pgx.Tx, side Side, invoiceID int64, amount 
 		WHERE a.ar_invoice_id=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id=p.id)
 		GROUP BY p.id HAVING SUM(a.amount)>0 ORDER BY p.paid_at DESC,p.id DESC`
 	if side == Payable {
-		query = `SELECT p.id,SUM(a.amount)::text,SUM(a.withheld)<>0 FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id
+		query = `SELECT p.id,SUM(a.amount)::text,SUM(a.withheld)<>0 OR EXISTS (SELECT 1 FROM tax_withholding_records w WHERE w.ap_payment_id=p.id AND w.ap_invoice_id=$1) FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id
 		WHERE a.ap_invoice_id=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
 		GROUP BY p.id HAVING SUM(a.amount)>0 ORDER BY p.paid_at DESC,p.id DESC`
 	}
@@ -347,12 +364,15 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 		return ErrReason
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockInvoice(ctx, tx, side, id); err != nil {
+			return err
+		}
 		credit, open, err := free(ctx, tx, side, companyID, id)
 		if err != nil {
 			return err
 		}
 		if credit.Foreign {
-			return ErrCurrency
+			return ErrForeign
 		}
 		if amount.Cmp(open) > 0 {
 			return ErrTooMuch
@@ -389,6 +409,9 @@ func (s *Service) TakeBack(ctx context.Context, side Side, companyID, actorID, i
 		return ErrReason
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockInvoice(ctx, tx, side, id); err != nil {
+			return err
+		}
 		credit, _, err := free(ctx, tx, side, companyID, id)
 		if err != nil {
 			return err

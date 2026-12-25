@@ -3,6 +3,9 @@ DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM ar_payments WHERE refunds_id IS NOT NULL) OR EXISTS (SELECT 1 FROM ap_payments WHERE refunds_id IS NOT NULL) THEN
         RAISE EXCEPTION 'money of payments was paid back (refunds_id); the earlier release cannot show that';
     END IF;
+    IF EXISTS (SELECT 1 FROM ar_payment_allocations WHERE applied_on IS NOT NULL) OR EXISTS (SELECT 1 FROM ap_payment_allocations WHERE applied_on IS NOT NULL) THEN
+        RAISE EXCEPTION 'money of payments was moved later (applied_on); the earlier release would show it on the day of the payment';
+    END IF;
 END $$;
 DROP VIEW invoice_balances;
 DROP VIEW payment_credits;

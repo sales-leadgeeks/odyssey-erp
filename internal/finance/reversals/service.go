@@ -148,6 +148,21 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 	if _, err := s.Payment(ctx, side, in.CompanyID, in.PaymentID); err != nil {
 		return 0, err
 	}
+	for range 5 {
+		if reversal, err = s.reverse(ctx, side, in); !errors.Is(err, errMoved) {
+			break
+		}
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reverse payment %d: %w", in.PaymentID, err)
+	}
+	return reversal, nil
+}
+
+// errMoved says that money of the payment went to another invoice while the reversal waited for it.
+var errMoved = errors.New("reversals: money of the payment was moved")
+
+func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal int64, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Invoices first, as a new payment does.
 		rows, err := tx.Query(ctx, side.sql(`SELECT i.id FROM {ar}_invoices i WHERE i.id IN (SELECT a.{ar}_invoice_id FROM {ar}_payment_allocations a WHERE a.{ar}_payment_id=$1) ORDER BY i.id FOR UPDATE`), in.PaymentID)
@@ -162,6 +177,14 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 		// look again, and finds the reversal.
 		if _, err := tx.Exec(ctx, side.sql(`UPDATE {ar}_payments SET updated_at=NOW() WHERE id=$1`), in.PaymentID); err != nil {
 			return err
+		}
+		var moved bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ar_payment_allocations WHERE $3='ar' AND ar_payment_id=$1 AND ar_invoice_id<>ALL($2))
+			OR EXISTS (SELECT 1 FROM ap_payment_allocations WHERE $3='ap' AND ap_payment_id=$1 AND ap_invoice_id<>ALL($2))`, in.PaymentID, invoices, string(side)).Scan(&moved); err != nil {
+			return err
+		}
+		if moved {
+			return errMoved
 		}
 		var number string
 		var reversed, early, provider bool
@@ -198,12 +221,13 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 			SELECT number||'-R',-amount,-original_currency_amount,-base_amount,$2::date,$3,$4,id,`+header+party+` FROM {ar}_payments WHERE id=$1 RETURNING id`), in.PaymentID, in.Day.Format(time.DateOnly), in.Reason, in.UserID).Scan(&reversal); err != nil {
 			return err
 		}
-		into, from := `{ar}_payment_id,amount,original_currency_amount,base_amount,rounding`, `$2,-amount,-original_currency_amount,-base_amount,-rounding`
+		// Money that was moved after the day of the reversal was still where it was until then.
+		into, from := `{ar}_payment_id,amount,original_currency_amount,base_amount,rounding,applied_on`, `$2,-amount,-original_currency_amount,-base_amount,-rounding,CASE WHEN applied_on>$3::date THEN applied_on END`
 		if side == Payable {
 			into, from = into+`,withheld`, from+`,-withheld`
 		}
 		if _, err := tx.Exec(ctx, side.sql(`INSERT INTO {ar}_payment_allocations(`+into+`,`+columns+`)
-			SELECT `+from+`,`+columns+` FROM {ar}_payment_allocations WHERE {ar}_payment_id=$1 ORDER BY id`), in.PaymentID, reversal); err != nil {
+			SELECT `+from+`,`+columns+` FROM {ar}_payment_allocations WHERE {ar}_payment_id=$1 ORDER BY id`), in.PaymentID, reversal, in.Day.Format(time.DateOnly)); err != nil {
 			return err
 		}
 		if err := s.ledger.ReversePaymentTx(ctx, tx, string(side), in.PaymentID, invoices, in.Day, in.UserID); err != nil {
@@ -221,8 +245,5 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: in.CompanyID, ActorID: in.UserID, Action: "reverse", Entity: string(side) + "_payment", EntityID: strconv.FormatInt(in.PaymentID, 10),
 			Meta: map[string]any{"number": number, "reversal_id": reversal, "day": in.Day.Format(time.DateOnly), "reason": in.Reason}})
 	})
-	if err != nil {
-		return 0, fmt.Errorf("reverse payment %d: %w", in.PaymentID, err)
-	}
-	return reversal, nil
+	return reversal, err
 }

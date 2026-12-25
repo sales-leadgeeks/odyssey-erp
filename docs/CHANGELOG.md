@@ -51,7 +51,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   ([guide](guides/procurement.md#mengembalikan-barang-ke-pemasok)).
 - A credit or debit note can be posted for an invoice that was paid already. The money that is
   left over is used for another invoice or paid back ([guide](guides/accounting.md)), and the
-  ageing shows it, also what earlier payments left over, so its totals can change. The form for
+  ageing shows it, also what earlier payments left over, so its totals can change, in every
+  profile. The form for
   customer payments offers the open invoices instead of asking for their row number.
 - Sales at the till can be reported for VAT in total, which a company says with its tax
   identity ([guide](guides/tax-compliance.md#sales-at-the-till)). Until it does, its tax periods

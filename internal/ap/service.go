@@ -41,12 +41,15 @@ var (
 	ErrInvoicePartlySettled = errors.New("ap: invoice has payments or debit notes")
 	// ErrAllocationExceedsBalance refuses to pay more than is open.
 	ErrAllocationExceedsBalance = errors.New("ap: allocation exceeds invoice balance")
+	// ErrAllocationExceedsPayment refuses to settle more than was paid.
+	ErrAllocationExceedsPayment = errors.New("ap: total allocation exceeds payment amount")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrGRNHasNoPO, "GRN has no purchase order; create a PO-backed GRN or a PO invoice.")
 	shared.RegisterUserSafeMessage(ErrInvalidStatus, "This is not possible in the current status of the document. Reload the page to see it.")
 	shared.RegisterUserSafeMessage(ErrInvoicePartlySettled, "This invoice has payments or debit notes and cannot be voided. Correct it with a debit note.")
+	shared.RegisterUserSafeMessage(ErrAllocationExceedsPayment, "Untuk faktur ini lebih banyak daripada jumlah yang dibayar / More for the invoice than was paid")
 	shared.RegisterUserSafeMessage(ErrAllocationExceedsBalance, "The payment is more than what is still open on the invoice.")
 	shared.RegisterUserSafeMessage(ErrGRNLineHasNoPOLine, "A GRN line's product is not on the purchase order.")
 }
@@ -658,7 +661,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 		input.SupplierID = supplierID
 	}
 	if totalAllocated.Cmp(amount) > 0 {
-		return APPayment{}, errors.New("total allocation exceeds payment amount")
+		return APPayment{}, ErrAllocationExceedsPayment
 	}
 	if input.Currency == "" {
 		input.Currency = "IDR"

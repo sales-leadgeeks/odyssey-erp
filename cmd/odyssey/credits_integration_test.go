@@ -6,10 +6,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
@@ -51,6 +54,12 @@ func TestMoneyThatSettlesNoInvoice(t *testing.T) {
 				form := url.Values{"supplier_id": {fmt.Sprint(supplier)}, "amount": {amount}, "paid_at": {day(0)}, "method": {"TRANSFER"}, side.name + "_invoice_id": {fmt.Sprint(invoice)}, "allocation_amount": {allocated}, "currency": {"IDR"}}
 				require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/finance/"+side.name+"/payments", form, nil).Code)
 				return f.id(`SELECT MAX(id) FROM ` + side.name + `_payments`)
+			}
+			payOn := func(invoice int64, amount, allocated string, back int) int64 {
+				id := pay(invoice, amount, allocated)
+				f.exec(`UPDATE `+side.name+`_payments SET paid_at=$2::date WHERE id=$1`, id, day(back))
+				f.exec(`UPDATE journal_entries SET date=$1::date WHERE id=(SELECT MAX(l.je_id) FROM journal_lines l WHERE l.account_id=$2)`, day(back), ledger[side.control])
+				return id
 			}
 			note := func(invoice int64, amount string) string {
 				table, columns := "ar_credit_notes", "customer_id,ar_invoice_id"
@@ -170,6 +179,86 @@ func TestMoneyThatSettlesNoInvoice(t *testing.T) {
 			require.Equal(t, "510 open, 0 unused", agrees())
 			require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, fmt.Sprintf("%s/%d", base, late), nil, nil).Code)
 
+			require.EqualValues(t, 6, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity=$1 AND action IN ('settle','refund','refund-reversed') AND company_id=$2 AND actor_id=$3`, side.name+"_payment", company, user))
+
+			// On every day the ageing shows what the ledger does, also when the bank says today that a
+			// payment bounced before its money was moved.
+			dated := func(invoice int64, back int) {
+				f.exec(`UPDATE `+side.name+`_invoices SET posted_at=$2::date WHERE id=$1`, invoice, day(back))
+				f.exec(`UPDATE journal_entries SET date=$1::date WHERE id=(SELECT MAX(l.je_id) FROM journal_lines l WHERE l.account_id=$2)`, day(back), ledger[side.control])
+			}
+			of := map[string]func(context.Context, sqlc.DBTX, int64, *int64, time.Time) (aging.Buckets, error){"ar": aging.Receivables, "ap": aging.Payables}[side.name]
+			var before [13]float64
+			for back := range before { // earlier parts of this test moved days without their journals
+				open, err := of(t.Context(), f.pool, company, nil, today.AddDate(0, 0, -back))
+				require.NoError(t, err)
+				before[back] = open.Total() - sign*float64(f.id(`SELECT COALESCE(SUM(l.debit-l.credit),0)::bigint FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE l.account_id=$1 AND e.date<=$2::date AND e.status='POSTED'`, ledger[side.control], day(back)))
+			}
+			everyDay := func(when string) {
+				t.Helper()
+				for back := range before {
+					open, err := of(t.Context(), f.pool, company, nil, today.AddDate(0, 0, -back))
+					require.NoError(t, err)
+					books := sign * float64(f.id(`SELECT COALESCE(SUM(l.debit-l.credit),0)::bigint FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE l.account_id=$1 AND e.date<=$2::date AND e.status='POSTED'`, ledger[side.control], day(back)))
+					require.InDelta(t, books+before[back], open.Total(), 0.005, "%s, %d days ago", when, back)
+				}
+			}
+			old := post("100")
+			dated(old, 10)
+			bounced := payOn(old, "100", "100", 9)
+			everyDay("paid")
+			require.Equal(t, "POSTED", note(old, "100"))
+			fresh, further := post("60"), post("40")
+			do(c, bounced, "settle", form(fresh, "60"))
+			everyDay("moved")
+			w := c.do(http.MethodPost, fmt.Sprintf("/finance/%s/payment-reversals/%d", side.name, bounced), url.Values{"day": {day(5)}, "reason": {"bounced"}}, nil)
+			require.Equal(t, http.StatusSeeOther, w.Code, w.Body.String())
+			require.Equal(t, "PAID POSTED", status(old)+" "+status(fresh))
+			everyDay("reversed")
+
+			// The money of a payment goes to an invoice while somebody takes the payment back, who knows
+			// only the invoices that it had.
+			again := pay(post("50"), "100", "50")
+			first50 := f.id(`SELECT `+side.name+`_invoice_id FROM `+side.name+`_payment_allocations WHERE `+side.name+`_payment_id=$1`, again)
+			hold, err := f.pool.Begin(t.Context())
+			require.NoError(t, err)
+			defer func() { _ = hold.Rollback(t.Context()) }()
+			_, err = hold.Exec(t.Context(), `SELECT 1 FROM `+side.name+`_invoices WHERE id=$1 FOR UPDATE`, first50)
+			require.NoError(t, err)
+			done := make(chan int, 1)
+			go func() {
+				done <- c.do(http.MethodPost, fmt.Sprintf("/finance/%s/payment-reversals/%d", side.name, again), url.Values{"day": {day(0)}, "reason": {"bounced"}}, nil).Code
+			}()
+			f.waitForLock()
+			clerk2 := f.signIn("clerk")
+			code, page = do(clerk2, again, "settle", form(further, "40"))
+			require.Equal(t, http.StatusSeeOther, code, page)
+			require.Equal(t, "PAID", status(further))
+			require.NoError(t, hold.Commit(t.Context()))
+			require.Equal(t, http.StatusSeeOther, <-done)
+			require.Equal(t, "POSTED", status(further), "nothing pays it any more")
+			agrees()
+			everyDay("reversed while it was used")
+
+			// Somebody records a refund while somebody else takes the payment back: one of the two is
+			// told why not, and neither waits for the other for ever.
+			for range 12 {
+				both := pay(post("50"), "100", "50")
+				var people sync.WaitGroup
+				for who, call := range map[*sweepClient]func(who *sweepClient) *httptest.ResponseRecorder{
+					c: func(who *sweepClient) *httptest.ResponseRecorder {
+						return who.do(http.MethodPost, fmt.Sprintf("/finance/%s/payment-reversals/%d", side.name, both), url.Values{"day": {day(0)}, "reason": {"bounced"}}, nil)
+					},
+					clerk2: func(who *sweepClient) *httptest.ResponseRecorder {
+						return who.do(http.MethodPost, fmt.Sprintf("%s/%d/refund", base, both), paidBack("50", day(0), "asked"), nil)
+					},
+				} {
+					people.Go(func() { assert.NotContains(t, call(who).Body.String(), "unexpected error") })
+				}
+				people.Wait()
+			}
+			agrees()
+
 			// Others see and change nothing.
 			extra := pay(second, "15", "5")
 			names := "finance." + side.name + ".view"
@@ -186,7 +275,6 @@ func TestMoneyThatSettlesNoInvoice(t *testing.T) {
 				}
 			}
 			require.Equal(t, "10.00", free(extra))
-			require.EqualValues(t, 6, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity=$1 AND action IN ('settle','refund','refund-reversed') AND company_id=$2 AND actor_id=$3`, side.name+"_payment", company, user))
 		})
 	}
 
