@@ -82,6 +82,18 @@ func (h *Handler) portalCompanies(r *http.Request, userID int64, kind string) ([
 	return companies, nil
 }
 
+// OnlyHere reports whether somebody belongs to a portal and has no role in the application itself. The
+// start page would show them a menu of things they cannot open.
+func (h *Handler) OnlyHere(r *http.Request) (only bool, err error) {
+	user, err := portalUserID(r)
+	if err != nil || h.pool == nil {
+		return false, nil
+	}
+	err = h.pool.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM portal_users WHERE user_id=$1 AND active)
+		AND NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id=$1) AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments WHERE user_id=$1)`, user).Scan(&only)
+	return only, err
+}
+
 // openPortal returns the company whose portal the page shows, 0 for none.
 func (h *Handler) openPortal(r *http.Request) (int64, error) {
 	for _, kind := range []string{"CUSTOMER", "SUPPLIER", "EMPLOYEE"} {

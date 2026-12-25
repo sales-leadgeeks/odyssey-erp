@@ -1,26 +1,50 @@
 # Portal
 
-## Current status
+`/portal/app` is the page for customers, suppliers and employees: one entry for each thing they can
+look at or do, in the company they belong to. The code is in `internal/portal`.
 
-**Core foundation implemented; employee self-service delivered, other portals remain
-read-only.** Odyssey includes a secure external Portal system with authenticated
-customer, supplier, and employee views. The core logic is located in
-`internal/portal/`; RFQ negotiation, chat, and analytics remain outside the
-certified scope.
+## Who sees what
 
-## Supported scope
+| As | Lists | Can do |
+|---|---|---|
+| Customer | invoices with what is unpaid, orders with their delivery, payments, credit notes | send documents, write to the company |
+| Supplier | our orders, goods we received, their invoices, debit notes, requests for quotation | offer a price until a request closes, send documents, write to the company |
+| Employee | payslips, attendance, project hours | ask for leave and overtime, claim expenses, ask to change personal details |
 
-- **Authentication & Invitations:** Secure email-based invitation flows with token hashing, expiration, and portal-specific user linking.
-- **Customer Portal:** Read-only access to a customer's invoices, sales orders (with delivery status), payments, and credit notes. Includes secure document upload capabilities.
-- **Supplier Portal:** Read-only access to a supplier's invoices, purchase orders, deliveries (GRNs), and debit notes. Includes secure document upload capabilities.
-- **Employee Portal:** Self-service access to employee timesheets, payroll payslips, leave requests, and attendance records.
-- **Document Submissions:** External users can securely upload documents which are automatically routed and classified into the internal Document Management system.
+- Drafts are never shown, nor the papers of another customer, supplier or company.
+- Somebody who belongs to several companies chooses one at the top of the page.
+- Somebody who has a portal and no role goes from the start page straight to the portal.
+- Documents arrive in document management, in the category "Portal Uploads".
+- A price that a supplier offers is input for the negotiation. It is not a bid: bids are entered by
+  the buyer and compared in procurement.
+
+Paying an invoice from the portal is not possible yet; staff send the payment link.
+
+## For staff
+
+`/portal/admin` needs the permission `portal.manage` and shows the company in which somebody works:
+
+- **Invite** a customer or supplier. The link holds for 72 hours. With `APP_BASE_URL` set it goes by
+  email to the invited person and to nobody else. Without it the page shows the link once; whoever has
+  the link can become that person, so give it to them alone.
+- **Take back** an invitation that nobody has accepted.
+- **Close or open the access** of somebody who is in already.
+- **Read and answer messages.** A conversation belongs to a customer or supplier; everybody who
+  represents them reads it. "Not answered" marks those where they wrote last.
+- **See the prices** that suppliers have offered.
+
+Invitations, invitations taken back and changes of access are in the audit log. `v0.10-core` does not
+have this page; there `POST /portal/admin/invitations` makes invitations.
+
+The link opens the sign-in page, which asks for a password. A new address gets an account. An address
+that has an account keeps it, and its own password is needed to connect the portal. The token stands
+behind the `#` of the link, so it reaches no server log.
 
 ## Employee self-service
 
 Employee self-service endpoints live under `/portal/employee`. Authorization is an
 active `hr_employees` link for the session user and company; no extra RBAC
-permission is required. The same endpoints serve the employee view of `/portal/app`.
+permission is required. The page "Leave and claims" of `/portal/app` uses them.
 
 | Endpoint | Purpose |
 |---|---|
@@ -45,12 +69,10 @@ request is rejected with 403.
 
 ### Scripts and CSP
 
-The app sets `script-src 'self'`, so inline `<script>` blocks and inline
-`on*=` handlers never run. `portal_app.html` loads `/static/js/pages/portal.js`
-(`defer`) and wires navigation through `data-tab` / `data-rfq-id` attributes.
-Do not add inline scripts; pass server data through `data-*` attributes or a
-`<script type="application/json">` block. `TestPortalAppHasNoInlineExecutableScript`
-enforces this.
+The app sets `script-src 'self'`, so inline `<script>` blocks and inline `on*=` handlers never run.
+The page loads `/static/js/pages/portal.js` as a module and works without it except for its forms. Do
+not add inline scripts; pass server data through `data-*` attributes.
+`TestPortalAppHasNoInlineExecutableScript` enforces this.
 
 ### Policy prerequisites
 
@@ -62,9 +84,3 @@ and the recommended approver steps (use an HR/finance role step for `HR_PROFILE`
 not "Employee manager"). Approved expense claims stop at `APPROVED`; nothing is
 posted to AP or payroll. An approved `BANK` change creates a new compensation
 assignment effective on the decision date.
-
-## Gaps
-
-Advanced RFQ negotiations/bidding, real-time chat with internal agents, and embedded
-analytics/dashboards for external users are not currently supported. Customer and
-supplier portals remain read-only apart from document uploads.

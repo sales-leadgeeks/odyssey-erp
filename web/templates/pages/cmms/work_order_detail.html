@@ -58,7 +58,7 @@
                     {{ if .IssuedAt }}{{ .IssuedAt.Format "2006-01-02 15:04" }}{{ else }}
                     <form action="/cmms/work-order-spare-parts/{{ .ID }}/issue" method="POST">
                       <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
-                      <button class="btn btn-sm btn-outline-primary" type="submit">Issue</button>
+                      <button class="btn btn--sm btn-outline-primary" type="submit">Issue</button>
                     </form>
                     {{ end }}
                   </td>

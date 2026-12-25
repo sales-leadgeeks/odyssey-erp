@@ -1,0 +1,20 @@
+{{ define "pages/portal/conversation.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Portal{{ end }}
+{{ define "head" }}<link rel="stylesheet" href="/static/css/pages/portal.css">{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Data.Name }}</h1><p class="page-subtitle">Pesan di portal / Messages in the portal</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/portal/admin">Portal</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-label="Pesan / Messages">
+            <ol class="portal-chat">{{ range .Data.Messages }}<li class="portal-chat__message{{ if .Staff }} portal-chat__message--mine{{ end }}">{{ with .Sender }}<strong>{{ . }}</strong>{{ end }}<p>{{ .Message }}</p><time>{{ formatDateTime .CreatedAt }}</time></li>{{ else }}<li>Belum ada pesan / No messages yet</li>{{ end }}</ol>
+            <form method="post" action="{{ .Data.Path }}" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-group"><label class="form-label" for="message">Balasan / Reply</label><textarea class="form-textarea" id="message" name="message" rows="3" maxlength="4000" required></textarea></div>
+                <button type="submit" class="btn btn--primary">Kirim / Send</button>
+            </form>
+        </section>
+    </div>
+</div>
+{{ end }}

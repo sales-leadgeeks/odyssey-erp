@@ -171,9 +171,15 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   should only look, and leave refunds to `pos.manage`.
 - Material issued to production moves its value to work in progress, so issuing
   needs the accounts for work in progress and stock that completion needed before.
+- With `APP_BASE_URL` set, `POST /portal/admin/invitations` mails the invitation and no longer
+  returns its token.
 
 ### Fixed
 
+- `/portal/app` shows customers, suppliers and employees their own papers, requests for
+  quotation, messages and documents. It showed an invented person, invented requests and an
+  invented conversation, and most data had no page. Staff invite people, answer messages and
+  close access at `/portal/admin`; invitations go by email.
 - Delivery orders are made by choosing a sales order and entering quantities; the
   form asked for numbers of database rows. Editing shows the lines and keeps the
   vehicle, tracking number, notes and lines, which it dropped without a word. A

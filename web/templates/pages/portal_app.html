@@ -1,410 +1,216 @@
-{{ define "pages/portal_app.html" }}
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+{{ define "pages/portal_app.html" }}{{ template "layouts/public.html" . }}{{ end }}
+{{ define "title" }}Portal{{ end }}
+{{ define "head" }}
     <meta name="csrf-token" content="{{ .CSRFToken }}">
-    <title>{{ .Title }} · Odyssey B2B Portal</title>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --primary: #4f46e5;
-            --primary-hover: #4338ca;
-            --bg: #f9fafb;
-            --surface: #ffffff;
-            --text-main: #111827;
-            --text-muted: #6b7280;
-            --border: #e5e7eb;
-        }
-
-        body {
-            margin: 0;
-            font-family: 'Outfit', sans-serif;
-            background: var(--bg);
-            color: var(--text-main);
-            display: flex;
-            height: 100vh;
-            overflow: hidden;
-        }
-
-        .sidebar {
-            width: 280px;
-            background: var(--surface);
-            border-right: 1px solid var(--border);
-            display: flex;
-            flex-direction: column;
-            padding: 1.5rem;
-        }
-
-        .brand {
-            font-size: 1.5rem;
-            font-weight: 700;
-            color: var(--primary);
-            margin-bottom: 2rem;
-            display: flex;
-            align-items: center;
-            gap: 0.75rem;
-        }
-
-        .nav-link {
-            padding: 0.875rem 1rem;
-            border-radius: 8px;
-            color: var(--text-muted);
-            text-decoration: none;
-            font-weight: 500;
-            margin-bottom: 0.5rem;
-            transition: all 0.2s;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            gap: 0.75rem;
-        }
-
-        .nav-link:hover, .nav-link.active {
-            background: var(--primary);
-            color: white;
-        }
-
-        .main-content {
-            flex: 1;
-            overflow-y: auto;
-            padding: 2rem 3rem;
-        }
-
-        .header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 2rem;
-        }
-
-        .header h1 {
-            margin: 0;
-            font-size: 2rem;
-        }
-
-        .user-profile {
-            display: flex;
-            align-items: center;
-            gap: 1rem;
-        }
-        
-        .avatar {
-            width: 40px; height: 40px;
-            background: var(--primary);
-            border-radius: 50%;
-            display: flex; align-items: center; justify-content: center;
-            color: white; font-weight: bold;
-        }
-
-        /* Glassmorphism Card */
-        .card {
-            background: rgba(255, 255, 255, 0.7);
-            backdrop-filter: blur(10px);
-            border: 1px solid rgba(255, 255, 255, 0.5);
-            border-radius: 16px;
-            padding: 1.5rem;
-            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
-            margin-bottom: 1.5rem;
-            animation: slideUp 0.4s ease-out;
-        }
-
-        @keyframes slideUp {
-            from { opacity: 0; transform: translateY(10px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-
-        .grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-            gap: 1.5rem;
-        }
-
-        /* Forms */
-        .form-group {
-            margin-bottom: 1rem;
-        }
-        .form-group label {
-            display: block; margin-bottom: 0.5rem; font-weight: 500; color: var(--text-muted);
-        }
-        .form-control {
-            width: 100%; padding: 0.75rem; border: 1px solid var(--border); border-radius: 8px; font-family: 'Outfit';
-        }
-        .btn {
-            background: var(--primary); color: white; border: none; padding: 0.75rem 1.5rem; border-radius: 8px; cursor: pointer; font-weight: 600; transition: 0.2s;
-        }
-        .btn:hover { background: var(--primary-hover); transform: translateY(-1px); }
-
-        /* Chat styles */
-        .chat-box {
-            height: 400px; border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; background: white;
-        }
-        .chat-messages {
-            flex: 1; padding: 1rem; overflow-y: auto; display: flex; flex-direction: column; gap: 1rem;
-        }
-        .msg {
-            max-width: 80%; padding: 1rem; border-radius: 12px;
-        }
-        .msg.received { background: #f3f4f6; align-self: flex-start; border-bottom-left-radius: 0; }
-        .msg.sent { background: var(--primary); color: white; align-self: flex-end; border-bottom-right-radius: 0; }
-        .chat-input {
-            padding: 1rem; border-top: 1px solid var(--border); display: flex; gap: 0.5rem;
-        }
-        .chat-input input { flex: 1; }
-
-
-        /* Employee self-service */
-        .hr-section h3 { margin-top: 0; }
-        .hr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1.5rem; }
-        .hr-row { display: flex; gap: 0.75rem; }
-        .hr-row .form-group { flex: 1; }
-        .hr-msg { min-height: 1.25rem; margin: 0.5rem 0 0; font-size: 0.9rem; color: var(--text-muted); }
-        .hr-msg.error { color: #b91c1c; }
-        .hr-msg.ok { color: #047857; }
-        .hr-hint { font-size: 0.85rem; color: #92400e; margin: 0.25rem 0 0; }
-        .hr-list { list-style: none; margin: 1rem 0 0; padding: 0; }
-        .hr-list li { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.625rem 0; border-top: 1px solid var(--border); }
-        .hr-status { font-size: 0.75rem; font-weight: 600; padding: 0.125rem 0.5rem; border-radius: 999px; background: #e5e7eb; }
-        .hr-status.PENDING { background: #fef3c7; color: #92400e; }
-        .hr-status.APPROVED { background: #d1fae5; color: #065f46; }
-        .hr-status.REJECTED { background: #fee2e2; color: #991b1b; }
-        .hr-balances { font-size: 0.9rem; color: var(--text-muted); margin: 0 0 1rem; }
-        .checkbox-label { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
-        .btn-sm { padding: 0.375rem 0.875rem; font-size: 0.85rem; }
-        [hidden] { display: none !important; }
-
-        /* Hide views by default */
-        .view { display: none; }
-        .view.active { display: block; }
-    </style>
-</head>
-<body>
-    <aside class="sidebar">
-        <div class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:inline-block; vertical-align:middle; margin-right:8px;"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Odyssey Portal</div>
-        <a class="nav-link active" data-tab="dashboard">Dashboard</a>
-        <a class="nav-link" data-tab="profile">My Profile</a>
-        <a class="nav-link" data-tab="rfq">RFQ Negotiations</a>
-        <a class="nav-link" data-tab="chat">Messages</a>
-        <a class="nav-link" id="nav-hr">My HR</a>
-    </aside>
-
-    <main class="main-content">
-        <div class="header">
-            <h1 id="pageTitle">Welcome back, Partner!</h1>
-            {{ if gt (len .Data.Memberships) 1 }}
-            {{ if pathAllowed "POST /portal/company" }}<form method="post" action="/portal/company">
-                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                <label>Perusahaan / Company
-                    <select name="company_id" class="form-select">
-                        {{ range .Data.Memberships }}<option value="{{ .CompanyID }}"{{ if eq .CompanyID $.Data.CompanyID }} selected{{ end }}>{{ .Company }}</option>{{ end }}
-                    </select>
-                </label>
-                <button type="submit" class="btn btn-sm">Pilih / Select</button>
-            </form>{{ end }}
-            {{ end }}
-            <div class="user-profile">
-                <span>Jane Doe</span>
-                <div class="avatar">JD</div>
-            </div>
-        </div>
-
-        <!-- Dashboard View -->
-        <div id="view-dashboard" class="view active">
-            <div class="grid">
-                <div class="card">
-                    <h3>Pending RFQs</h3>
-                    <h2 style="font-size: 2.5rem; color: var(--primary); margin: 0.5rem 0;">3</h2>
-                    <p class="text-muted">Requires your attention</p>
-                </div>
-                <div class="card">
-                    <h3>Unread Messages</h3>
-                    <h2 style="font-size: 2.5rem; color: var(--primary); margin: 0.5rem 0;">1</h2>
-                    <p class="text-muted">From purchasing team</p>
-                </div>
-            </div>
-        </div>
-
-        <!-- Profile View -->
-        <div id="view-profile" class="view">
-            <div class="card" style="max-width: 500px;">
-                <h3>Update Profile</h3>
-                <form id="profileForm">
-                    <div class="form-group">
-                        <label>Display Name</label>
-                        <input type="text" id="profName" class="form-input" value="Jane Doe">
-                    </div>
-                    <div class="form-group">
-                        <label>Phone Number</label>
-                        <input type="text" id="profPhone" class="form-input" value="+62 812 3456 7890">
-                    </div>
-                    <button type="submit" class="btn">Save Changes</button>
-                </form>
-            </div>
-        </div>
-
-        <!-- RFQ View -->
-        <div id="view-rfq" class="view">
-            <div class="card">
-                <h3>Active Negotiations</h3>
-                <div class="table-responsive">
-                    <table class="table">
-                        <tr style="border-bottom: 1px solid var(--border); text-align: left;">
-                            <th style="padding: 1rem;">RFQ Ref</th>
-                            <th style="padding: 1rem;">Item</th>
-                            <th style="padding: 1rem;">Target Price</th>
-                            <th style="padding: 1rem;">Your Offer</th>
-                            <th style="padding: 1rem;">Action</th>
-                        </tr>
-                        <tr style="border-bottom: 1px solid var(--border);">
-                            <td style="padding: 1rem;">RFQ-2026-001</td>
-                            <td style="padding: 1rem;">Industrial Steel Pipe</td>
-                            <td style="padding: 1rem;">$500.00</td>
-                            <td style="padding: 1rem;">$520.00</td>
-                            <td style="padding: 1rem;">
-                                <button class="btn" style="padding: 0.5rem 1rem;" data-rfq-id="1">Revise Offer</button>
-                            </td>
-                        </tr>
-                    </table>
-                </div>
-            </div>
-        </div>
-
-        <!-- Chat View -->
-        <div id="view-chat" class="view">
-            <div class="chat-box">
-                <div class="chat-messages" id="chatList">
-                    <div class="msg received">Hello! Please review the attached specs for the new RFQ.</div>
-                    <div class="msg sent">Got it. I'll send over a revised quote by tomorrow.</div>
-                </div>
-                <form class="chat-input" id="chatForm">
-                    <input type="text" id="chatMsg" class="form-input" placeholder="Type a message..." required>
-                    <button type="submit" class="btn">Send</button>
-                </form>
-            </div>
-        </div>
-
-        <!-- Employee self-service View -->
-        <div id="view-hr" class="view">
-            <p id="hr-unavailable" class="hr-msg error" hidden></p>
-            <div class="hr-grid">
-                <section id="section-leave-request" class="card hr-section">
-                    <h3>Request leave</h3>
-                    <p id="leave-balances" class="hr-balances"></p>
+    <link rel="stylesheet" href="/static/css/pages/portal.css">
+    <script src="/static/js/pages/portal.js" type="module"></script>
+{{ end }}
+{{ define "content" }}
+{{ $page := .Data }}
+<div class="portal">
+    <header class="portal-header">
+        <div class="portal-header__names"><span class="portal-header__company">{{ or $page.Company "Portal" }}</span><span class="portal-header__user">{{ $page.Name }}</span></div>
+        {{ if and (gt (len $page.Memberships) 1) (pathAllowed "POST /portal/company") }}
+        <form method="post" action="/portal/company" class="portal-header__form">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <label class="form-label" for="company_id">Perusahaan / Company</label>
+            <select id="company_id" name="company_id" class="form-select">{{ range $page.Memberships }}<option value="{{ .CompanyID }}"{{ if eq .CompanyID $page.CompanyID }} selected{{ end }}>{{ .Company }}</option>{{ end }}</select>
+            <button type="submit" class="btn btn--secondary">Pilih / Select</button>
+        </form>
+        {{ end }}
+        <form method="post" action="/auth/logout" class="portal-header__form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--secondary">Keluar / Sign out</button></form>
+    </header>
+    {{ if $page.Sections }}
+    <nav class="portal-nav" aria-label="Portal">{{ range $page.Sections }}<a href="/portal/app?view={{ .Name }}" class="portal-nav__link{{ if eq .Name $page.View }} portal-nav__link--current{{ end }}"{{ if eq .Name $page.View }} aria-current="page"{{ end }}>{{ .Title }}</a>{{ end }}</nav>
+    {{ end }}
+    <main class="portal-main">
+    {{ with $page.List }}
+        <section class="card" aria-labelledby="list-title">
+            <h1 class="card__title" id="list-title">{{ .Title }}</h1>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="list-title">
+                <thead><tr>{{ range .Columns }}<th{{ if or (eq .Kind "money") (eq .Kind "number") }} class="text-right"{{ end }}>{{ .Title }}</th>{{ end }}</tr></thead>
+                <tbody>
+                {{ range .Rows }}<tr>{{ range . }}{{ if eq .Kind "money" }}<td class="text-right">{{ formatCurrency .Currency .Value }}</td>
+                    {{- else if eq .Kind "number" }}<td class="text-right">{{ formatQuantity .Value }}</td>
+                    {{- else if eq .Kind "day" }}<td>{{ if .Value }}{{ formatDatePtr .Value }}{{ else }}—{{ end }}</td>
+                    {{- else if eq .Kind "moment" }}<td>{{ if .Value }}{{ formatDateTime .Value }}{{ else }}—{{ end }}</td>
+                    {{- else if eq .Kind "file" }}<td>{{ if pathAllowed "GET /payroll/payslips/{id}.pdf" }}<a href="{{ .Value }}">PDF</a>{{ else }}—{{ end }}</td>
+                    {{- else }}<td>{{ or .Value "—" }}</td>{{ end }}{{ end }}</tr>
+                {{ else }}<tr><td colspan="{{ len .Columns }}" class="table-empty">Belum ada / Nothing yet</td></tr>{{ end }}
+                </tbody>
+            </table></div>
+        </section>
+    {{ else }}{{ if eq $page.View "requests" }}
+        <section class="card" aria-labelledby="requests-title">
+            <h1 class="card__title" id="requests-title">Permintaan penawaran / Requests for quotation</h1>
+            <p class="portal-message">Harga yang Anda kirim adalah penawaran untuk seluruh permintaan. Anda dapat mengirim harga baru sampai batas waktunya. / The price you send is an offer for the whole request. You can send a new one until the closing time.</p>
+            <ul class="portal-list">
+            {{ range $page.Requests }}
+                <li class="portal-request">
+                    <div><strong>{{ .Number }}</strong><div>{{ .Goods }}</div>{{ with .Terms }}<div>{{ . }}</div>{{ end }}
+                        <div><span>Ditutup / Closes</span> <span>{{ formatDateTime .Due }}</span></div>
+                        <div><span>Penawaran terakhir Anda / Your last offer</span> <span>{{ if .Offer }}{{ formatCurrency .Currency .Offer }}{{ else }}—{{ end }}</span></div></div>
+                    {{ if .Open }}<form class="portal-offer" data-offer="{{ .ID }}">
+                        <label class="form-label" for="offer-{{ .ID }}"><span>Harga dalam / Price in</span> <span>{{ .Currency }}</span></label>
+                        <input class="form-input" id="offer-{{ .ID }}" name="price" inputmode="decimal" required>
+                        <button type="submit" class="btn btn--primary">Kirim penawaran / Send offer</button>
+                        <p class="portal-message" role="status"></p>
+                    </form>{{ else }}<span class="badge badge--neutral">Ditutup / Closed</span>{{ end }}
+                </li>
+            {{ else }}<li>Belum ada / Nothing yet</li>{{ end }}
+            </ul>
+        </section>
+    {{ else if eq $page.View "documents" }}
+        <section class="card" aria-labelledby="documents-title">
+            <h1 class="card__title" id="documents-title">Dokumen / Documents</h1>
+            <form id="uploadForm" data-url="{{ $page.UploadTo }}" class="mt-4">
+                <div class="form-group"><label class="form-label" for="file">Kirim dokumen, paling besar 10 MB / Send a document, 10 MB at most</label><input class="form-input" type="file" id="file" name="file" required></div>
+                <button type="submit" class="btn btn--primary">Kirim / Send</button>
+                <p class="portal-message" role="status"></p>
+            </form>
+            <ul class="portal-list">{{ range $page.Uploads }}<li><span>{{ .Title }}</span><span>{{ formatDateTime .At }}</span></li>{{ else }}<li>Anda belum mengirim apa pun / You have not sent anything yet</li>{{ end }}</ul>
+        </section>
+    {{ else if eq $page.View "messages" }}
+        <section class="card" aria-labelledby="messages-title">
+            <h1 class="card__title" id="messages-title">Pesan / Messages</h1>
+            <ol class="portal-chat" id="chat">{{ range $page.Messages }}<li class="portal-chat__message{{ if .Mine }} portal-chat__message--mine{{ end }}">{{ if not .Mine }}<strong>{{ or .Sender $page.Company }}</strong>{{ end }}<p>{{ .Message }}</p><time>{{ formatDateTime .CreatedAt }}</time></li>{{ else }}<li>Belum ada pesan / No messages yet</li>{{ end }}</ol>
+            <form id="chatForm" class="mt-4">
+                <div class="form-group"><label class="form-label" for="chatMsg">Pesan Anda / Your message</label><textarea class="form-textarea" id="chatMsg" rows="3" maxlength="4000" required></textarea></div>
+                <button type="submit" class="btn btn--primary">Kirim / Send</button>
+                <p class="portal-message" role="status"></p>
+            </form>
+        </section>
+    {{ else if eq $page.View "profile" }}
+        <section class="card" aria-labelledby="profile-title">
+            <h1 class="card__title" id="profile-title">Data Anda / Your details</h1>
+            <form id="profileForm" class="mt-4">
+                <div class="form-group"><label class="form-label" for="profName">Nama / Name</label><input class="form-input" id="profName" value="{{ $page.Name }}" maxlength="200" autocomplete="name" required></div>
+                <div class="form-group"><label class="form-label" for="profPhone">Telepon / Phone</label><input class="form-input" type="tel" id="profPhone" value="{{ $page.Phone }}" maxlength="40" autocomplete="tel"></div>
+                <button type="submit" class="btn btn--primary">Simpan / Save</button>
+                <p class="portal-message" role="status"></p>
+            </form>
+            <p class="mt-4"><a href="/settings">Bahasa dan kata sandi / Language and password</a></p>
+        </section>
+    {{ else if eq $page.View "hr" }}
+            <p id="hr-unavailable" class="portal-message portal-message--error" hidden></p>
+            <div class="portal-grid">
+                <section id="section-leave-request" class="card">
+                    <h2 class="card__title">Ajukan cuti / Request leave</h2>
+                    <p id="leave-balances" class="portal-message"></p>
                     <form id="leaveForm">
                         <div class="form-group">
-                            <label for="leaveType">Leave type</label>
-                            <select id="leaveType" class="form-select form-control" required></select>
+                            <label class="form-label" for="leaveType">Jenis cuti / Leave type</label>
+                            <select id="leaveType" class="form-select" required></select>
                         </div>
-                        <div class="hr-row">
-                            <div class="form-group"><label for="leaveStart">Start date</label><input type="date" id="leaveStart" class="form-input form-control" required></div>
-                            <div class="form-group"><label for="leaveEnd">End date</label><input type="date" id="leaveEnd" class="form-input form-control" required></div>
+                        <div class="portal-row">
+                            <div class="form-group"><label class="form-label" for="leaveStart">Tanggal mulai / Start date</label><input type="date" id="leaveStart" class="form-input" required></div>
+                            <div class="form-group"><label class="form-label" for="leaveEnd">Tanggal selesai / End date</label><input type="date" id="leaveEnd" class="form-input" required></div>
                         </div>
-                        <label class="checkbox-label"><input class="checkbox-input" type="checkbox" id="leaveStartHalf"><span class="checkbox-text">Start date is a half day</span></label>
-                        <label class="checkbox-label"><input class="checkbox-input" type="checkbox" id="leaveEndHalf"><span class="checkbox-text">End date is a half day</span></label>
-                        <p id="leave-holiday-hint" class="hr-hint" hidden></p>
+                        <label class="checkbox-label"><input class="checkbox-input" type="checkbox" id="leaveStartHalf"><span class="checkbox-text">Hari pertama setengah hari / Start date is a half day</span></label>
+                        <label class="checkbox-label"><input class="checkbox-input" type="checkbox" id="leaveEndHalf"><span class="checkbox-text">Hari terakhir setengah hari / End date is a half day</span></label>
+                        <p id="leave-holiday-hint" class="portal-message" hidden></p>
                         <div class="form-group">
-                            <label for="leaveReason">Reason</label>
-                            <input type="text" id="leaveReason" class="form-input form-control">
+                            <label class="form-label" for="leaveReason">Alasan / Reason</label>
+                            <input type="text" id="leaveReason" class="form-input">
                         </div>
-                        <button type="submit" class="btn">Submit request</button>
-                        <p id="leave-msg" class="hr-msg" role="status"></p>
+                        <button type="submit" class="btn btn--primary">Ajukan / Submit request</button>
+                        <p id="leave-msg" class="portal-message" role="status"></p>
                     </form>
-                    <ul id="leave-list" class="hr-list"></ul>
+                    <ul id="leave-list" class="portal-list"></ul>
                 </section>
 
-                <section id="section-overtime-request" class="card hr-section">
-                    <h3>Request overtime</h3>
+                <section id="section-overtime-request" class="card">
+                    <h2 class="card__title">Ajukan lembur / Request overtime</h2>
                     <form id="overtimeForm">
-                        <div class="hr-row">
-                            <div class="form-group"><label for="otDate">Date worked</label><input type="date" id="otDate" class="form-input form-control" required></div>
-                            <div class="form-group"><label for="otMinutes">Minutes</label><input type="number" id="otMinutes" class="form-input form-control" min="1" max="720" required></div>
+                        <div class="portal-row">
+                            <div class="form-group"><label class="form-label" for="otDate">Tanggal kerja / Date worked</label><input type="date" id="otDate" class="form-input" required></div>
+                            <div class="form-group"><label class="form-label" for="otMinutes">Menit / Minutes</label><input type="number" id="otMinutes" class="form-input" min="1" max="720" required></div>
                         </div>
                         <div class="form-group">
-                            <label for="otReason">Reason</label>
-                            <input type="text" id="otReason" class="form-input form-control">
+                            <label class="form-label" for="otReason">Alasan / Reason</label>
+                            <input type="text" id="otReason" class="form-input">
                         </div>
-                        <button type="submit" class="btn">Submit request</button>
-                        <p id="overtime-msg" class="hr-msg" role="status"></p>
+                        <button type="submit" class="btn btn--primary">Ajukan / Submit request</button>
+                        <p id="overtime-msg" class="portal-message" role="status"></p>
                     </form>
-                    <ul id="overtime-list" class="hr-list"></ul>
+                    <ul id="overtime-list" class="portal-list"></ul>
                 </section>
 
-                <section id="section-expense-claim" class="card hr-section">
-                    <h3>Expense claim</h3>
+                <section id="section-expense-claim" class="card">
+                    <h2 class="card__title">Klaim biaya / Expense claim</h2>
                     <form id="expenseForm">
-                        <div class="hr-row">
-                            <div class="form-group"><label for="exDate">Claim date</label><input type="date" id="exDate" class="form-input form-control" required></div>
-                            <div class="form-group"><label for="exAmount">Amount</label><input type="text" inputmode="decimal" id="exAmount" class="form-input form-control" placeholder="125000.50" required></div>
+                        <div class="portal-row">
+                            <div class="form-group"><label class="form-label" for="exDate">Tanggal klaim / Claim date</label><input type="date" id="exDate" class="form-input" required></div>
+                            <div class="form-group"><label class="form-label" for="exAmount">Jumlah / Amount</label><input type="text" inputmode="decimal" id="exAmount" class="form-input" placeholder="125000.50" required></div>
                         </div>
                         <div class="form-group">
-                            <label for="exCategory">Category</label>
-                            <input type="text" id="exCategory" class="form-input form-control" required>
+                            <label class="form-label" for="exCategory">Kategori / Category</label>
+                            <input type="text" id="exCategory" class="form-input" required>
                         </div>
                         <div class="form-group">
-                            <label for="exDescription">Description</label>
-                            <input type="text" id="exDescription" class="form-input form-control">
+                            <label class="form-label" for="exDescription">Keterangan / Description</label>
+                            <input type="text" id="exDescription" class="form-input">
                         </div>
                         <div class="form-group">
-                            <label for="exDocument">Receipt document ID (optional)</label>
-                            <input type="number" id="exDocument" class="form-input form-control" min="1">
+                            <label class="form-label" for="exDocument">Nomor dokumen bukti (opsional) / Receipt document ID (optional)</label>
+                            <input type="number" id="exDocument" class="form-input" min="1">
                         </div>
-                        <button type="submit" class="btn">Submit claim</button>
-                        <p id="expense-msg" class="hr-msg" role="status"></p>
+                        <button type="submit" class="btn btn--primary">Ajukan klaim / Submit claim</button>
+                        <p id="expense-msg" class="portal-message" role="status"></p>
                     </form>
-                    <ul id="expense-list" class="hr-list"></ul>
+                    <ul id="expense-list" class="portal-list"></ul>
                 </section>
 
-                <section id="section-profile-change" class="card hr-section">
-                    <h3>Request a profile change</h3>
-                    <p id="profile-current" class="hr-balances"></p>
+                <section id="section-profile-change" class="card">
+                    <h2 class="card__title">Ajukan perubahan data / Request a profile change</h2>
+                    <p id="profile-current" class="portal-message"></p>
                     <form id="profileChangeForm">
                         <div class="form-group">
-                            <label for="pcType">Change type</label>
-                            <select id="pcType" class="form-select form-control">
-                                <option value="ADDRESS">Address</option>
-                                <option value="BANK">Bank account</option>
-                                <option value="EMERGENCY_CONTACT">Emergency contact</option>
+                            <label class="form-label" for="pcType">Jenis perubahan / Change type</label>
+                            <select id="pcType" class="form-select">
+                                <option value="ADDRESS" data-bilingual>Alamat / Address</option>
+                                <option value="BANK" data-bilingual>Rekening bank / Bank account</option>
+                                <option value="EMERGENCY_CONTACT" data-bilingual>Kontak darurat / Emergency contact</option>
                             </select>
                         </div>
                         <div data-pc-type="ADDRESS">
-                            <div class="form-group"><label for="pc-address_line1">Address line 1</label><input type="text" id="pc-address_line1" class="form-input form-control" data-field="address_line1"></div>
-                            <div class="form-group"><label for="pc-address_line2">Address line 2</label><input type="text" id="pc-address_line2" class="form-input form-control" data-field="address_line2"></div>
-                            <div class="hr-row">
-                                <div class="form-group"><label for="pc-city">City</label><input type="text" id="pc-city" class="form-input form-control" data-field="city"></div>
-                                <div class="form-group"><label for="pc-province">Province</label><input type="text" id="pc-province" class="form-input form-control" data-field="province"></div>
+                            <div class="form-group"><label class="form-label" for="pc-address_line1">Alamat baris 1 / Address line 1</label><input type="text" id="pc-address_line1" class="form-input" data-field="address_line1"></div>
+                            <div class="form-group"><label class="form-label" for="pc-address_line2">Alamat baris 2 / Address line 2</label><input type="text" id="pc-address_line2" class="form-input" data-field="address_line2"></div>
+                            <div class="portal-row">
+                                <div class="form-group"><label class="form-label" for="pc-city">Kota / City</label><input type="text" id="pc-city" class="form-input" data-field="city"></div>
+                                <div class="form-group"><label class="form-label" for="pc-province">Provinsi / Province</label><input type="text" id="pc-province" class="form-input" data-field="province"></div>
                             </div>
-                            <div class="hr-row">
-                                <div class="form-group"><label for="pc-postal_code">Postal code</label><input type="text" id="pc-postal_code" class="form-input form-control" data-field="postal_code"></div>
-                                <div class="form-group"><label for="pc-country">Country</label><input type="text" id="pc-country" class="form-input form-control" data-field="country"></div>
+                            <div class="portal-row">
+                                <div class="form-group"><label class="form-label" for="pc-postal_code">Kode pos / Postal code</label><input type="text" id="pc-postal_code" class="form-input" data-field="postal_code"></div>
+                                <div class="form-group"><label class="form-label" for="pc-country">Negara / Country</label><input type="text" id="pc-country" class="form-input" data-field="country"></div>
                             </div>
-                            <div class="form-group"><label for="pc-phone">Phone</label><input type="text" id="pc-phone" class="form-input form-control" data-field="phone"></div>
+                            <div class="form-group"><label class="form-label" for="pc-phone">Telepon / Phone</label><input type="text" id="pc-phone" class="form-input" data-field="phone"></div>
                         </div>
                         <div data-pc-type="BANK" hidden>
-                            <div class="form-group"><label for="pc-bank_code">Bank code</label><input type="text" id="pc-bank_code" class="form-input form-control" data-field="bank_code"></div>
-                            <div class="form-group"><label for="pc-bank_account_number">Account number</label><input type="text" id="pc-bank_account_number" class="form-input form-control" data-field="bank_account_number" autocomplete="off"></div>
-                            <div class="form-group"><label for="pc-bank_account_name">Account holder name</label><input type="text" id="pc-bank_account_name" class="form-input form-control" data-field="bank_account_name"></div>
+                            <div class="form-group"><label class="form-label" for="pc-bank_code">Kode bank / Bank code</label><input type="text" id="pc-bank_code" class="form-input" data-field="bank_code"></div>
+                            <div class="form-group"><label class="form-label" for="pc-bank_account_number">Nomor rekening / Account number</label><input type="text" id="pc-bank_account_number" class="form-input" data-field="bank_account_number" autocomplete="off"></div>
+                            <div class="form-group"><label class="form-label" for="pc-bank_account_name">Nama pemilik rekening / Account holder name</label><input type="text" id="pc-bank_account_name" class="form-input" data-field="bank_account_name"></div>
                         </div>
                         <div data-pc-type="EMERGENCY_CONTACT" hidden>
-                            <div class="form-group"><label for="pc-contact_id">Existing contact to update</label><select id="pc-contact_id" class="form-select form-control" data-field="contact_id"><option value="">New contact</option></select></div>
-                            <div class="form-group"><label for="pc-name">Name</label><input type="text" id="pc-name" class="form-input form-control" data-field="name"></div>
-                            <div class="form-group"><label for="pc-relationship">Relationship</label><input type="text" id="pc-relationship" class="form-input form-control" data-field="relationship"></div>
-                            <div class="hr-row">
-                                <div class="form-group"><label for="pc-contact-phone">Phone</label><input type="text" id="pc-contact-phone" class="form-input form-control" data-field="phone"></div>
-                                <div class="form-group"><label for="pc-email">Email</label><input type="email" id="pc-email" class="form-input form-control" data-field="email"></div>
+                            <div class="form-group"><label class="form-label" for="pc-contact_id">Kontak yang diubah / Existing contact to update</label><select id="pc-contact_id" class="form-select" data-field="contact_id"><option value="" data-bilingual>Kontak baru / New contact</option></select></div>
+                            <div class="form-group"><label class="form-label" for="pc-name">Nama / Name</label><input type="text" id="pc-name" class="form-input" data-field="name"></div>
+                            <div class="form-group"><label class="form-label" for="pc-relationship">Hubungan / Relationship</label><input type="text" id="pc-relationship" class="form-input" data-field="relationship"></div>
+                            <div class="portal-row">
+                                <div class="form-group"><label class="form-label" for="pc-contact-phone">Telepon / Phone</label><input type="text" id="pc-contact-phone" class="form-input" data-field="phone"></div>
+                                <div class="form-group"><label class="form-label" for="pc-email">Email</label><input type="email" id="pc-email" class="form-input" data-field="email"></div>
                             </div>
-                            <label class="checkbox-label"><input class="checkbox-input" type="checkbox" id="pc-is_primary" data-field="is_primary"><span class="checkbox-text">Primary contact</span></label>
+                            <label class="checkbox-label"><input class="checkbox-input" type="checkbox" id="pc-is_primary" data-field="is_primary"><span class="checkbox-text">Kontak utama / Primary contact</span></label>
                         </div>
-                        <button type="submit" class="btn">Submit for approval</button>
-                        <p id="profile-change-msg" class="hr-msg" role="status"></p>
+                        <button type="submit" class="btn btn--primary">Ajukan untuk disetujui / Submit for approval</button>
+                        <p id="profile-change-msg" class="portal-message" role="status"></p>
                     </form>
-                    <ul id="profile-change-list" class="hr-list"></ul>
+                    <ul id="profile-change-list" class="portal-list"></ul>
                 </section>
             </div>
-        </div>
+    {{ else }}
+        <section class="card"><h1 class="card__title">Portal</h1><p class="mt-4">Akun Anda belum terhubung dengan portal perusahaan mana pun. Minta undangan kepada perusahaan yang bekerja sama dengan Anda. / Your account is not connected to the portal of any company. Ask the company you work with for an invitation.</p>
+        <p class="mt-4"><a href="/">Ke halaman utama / To the main page</a></p></section>
+    {{ end }}{{ end }}
     </main>
-
-    <script src="/static/js/pages/portal.js" defer></script>
-</body>
-</html>
+</div>
 {{ end }}

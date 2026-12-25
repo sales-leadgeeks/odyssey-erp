@@ -4,6 +4,8 @@
 
 {{ define "title" }}Masuk · Odyssey ERP{{ end }}
 
+{{ define "head" }}<script src="/static/js/pages/portal-invitation.js" type="module"></script>{{ end }}
+
 {{ define "content" }}
 <div class="login-page">
     <!-- Background -->
@@ -66,7 +68,7 @@
                 </a>
 
                 <!-- Login Card -->
-                <div class="login-card">
+                <div class="login-card" id="sign-in">
                     <!-- Header - Moment of trust -->
                     <div class="login-header">
                         <div class="login-logo-mobile">
@@ -84,6 +86,7 @@
                         <p class="login-security-note">Akses Anda dilindungi dan seluruh aktivitas tercatat.</p>
                     </div>
 
+                    <p class="login-security-note" id="accepted" role="status" hidden>Undangan diterima. Masuk dengan email Anda dan kata sandi tadi. / The invitation was accepted. Sign in with your email and that password.</p>
                     {{ with .Flash }}<div class="login-alert" role="status"><span>{{ .Message }}</span></div>{{ end }}
                     {{ with .Data.Error }}<div class="login-alert" role="alert"><span>{{ . }}</span></div>{{ end }}
 
@@ -128,6 +131,22 @@
                                 <polyline points="12 5 19 12 12 19" />
                             </svg>
                         </button>
+                    </form>
+                </div>
+
+                <!-- An invitation to the portal: the script shows this instead when the link brings one -->
+                <div class="login-card" id="invitation" hidden>
+                    <div class="login-header">
+                        <div class="login-card-header"><h1 class="login-title">Terima undangan / Accept the invitation</h1></div>
+                        <p class="login-subtitle">Buat kata sandi untuk portal, paling sedikit 12 karakter. Kalau email Anda sudah mempunyai akun di sini, pakai kata sandi akun itu. / Choose a password for the portal, at least 12 characters. If your email already has an account here, use the password of that account.</p>
+                    </div>
+                    <div class="login-alert" role="alert" hidden><span></span></div>
+                    <form class="login-form">
+                        <div class="form-group">
+                            <label for="invitation-password" class="form-label">Kata sandi / Password</label>
+                            <input type="password" id="invitation-password" name="password" minlength="12" required autocomplete="new-password" class="form-input">
+                        </div>
+                        <button type="submit" class="btn btn--primary btn-login">Terima undangan / Accept the invitation</button>
                     </form>
                 </div>
 

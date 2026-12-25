@@ -182,17 +182,48 @@ func (h *Handler) sendChatMessage(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, http.StatusBadRequest, decodeErr)
 		return
 	}
-	in.Message = strings.TrimSpace(in.Message)
-	if in.Message == "" || len(in.Message) > maxPortalMessage {
-		http.Error(w, "message must have 1 to 4000 characters", http.StatusBadRequest)
-		return
-	}
 	uid, _ := strconv.ParseInt(shared.SessionFromContext(r.Context()).User(), 10, 64)
-	if _, err := h.pool.Exec(r.Context(), `INSERT INTO portal_chat_messages(company_id, sender_id, context, message) VALUES($1,$2,$3,$4)`, conversation.company, uid, conversation.thread, in.Message); err != nil {
+	if err := h.say(r.Context(), conversation, uid, in.Message); errors.Is(err, errMessage) {
+		http.Error(w, explain(err), http.StatusBadRequest)
+		return
+	} else if err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
+}
+
+var errMessage = shared.NewValidationError("", "Pesan 1 sampai 4000 karakter / message must have 1 to 4000 characters")
+
+// say adds a message to a conversation.
+func (h *Handler) say(ctx context.Context, conversation chat, user int64, message string) error {
+	message = strings.TrimSpace(message)
+	if message == "" || len(message) > maxPortalMessage {
+		return errMessage
+	}
+	_, err := h.pool.Exec(ctx, `INSERT INTO portal_chat_messages(company_id, sender_id, context, message) VALUES($1,$2,$3,$4)`, conversation.company, user, conversation.thread, message)
+	return err
+}
+
+// chatMessage is a message of a conversation.
+type chatMessage struct {
+	SenderID  int64     `json:"sender_id"`
+	Mine      bool      `json:"mine"`
+	Message   string    `json:"message"`
+	CreatedAt time.Time `json:"created_at"`
+	Sender    string    `json:"sender"`
+	Staff     bool      `json:"staff"` // written by the company that runs the portal
+}
+
+// messages returns the last messages of a conversation, the newest at the end.
+func (h *Handler) messages(ctx context.Context, conversation chat, user int64) ([]chatMessage, error) {
+	rows, err := h.pool.Query(ctx, `SELECT m.sender_id, m.sender_id=$3, m.message, m.created_at, COALESCE(u.name,''),
+			NOT EXISTS (SELECT 1 FROM portal_users p WHERE p.user_id=m.sender_id AND p.company_id=$1 AND $2 IN ('customer:'||p.customer_id,'supplier:'||p.supplier_id))
+		FROM (SELECT id, sender_id, message, created_at FROM portal_chat_messages WHERE company_id=$1 AND context=$2 ORDER BY id DESC LIMIT 200) m LEFT JOIN users u ON u.id=m.sender_id ORDER BY m.id`, conversation.company, conversation.thread, user)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[chatMessage])
 }
 
 func (h *Handler) getChatMessages(w http.ResponseWriter, r *http.Request) {
@@ -202,19 +233,7 @@ func (h *Handler) getChatMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid, _ := strconv.ParseInt(shared.SessionFromContext(r.Context()).User(), 10, 64)
-	type message struct {
-		SenderID  int64     `json:"sender_id"`
-		Mine      bool      `json:"mine"`
-		Message   string    `json:"message"`
-		CreatedAt time.Time `json:"created_at"`
-	}
-	rows, err := h.pool.Query(r.Context(), `SELECT sender_id, sender_id=$3, message, created_at FROM (
-		SELECT id, sender_id, message, created_at FROM portal_chat_messages WHERE company_id=$1 AND context=$2 ORDER BY id DESC LIMIT 200) recent ORDER BY id`, conversation.company, conversation.thread, uid)
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
-		return
-	}
-	messages, err := pgx.CollectRows(rows, pgx.RowToStructByPos[message])
+	messages, err := h.messages(r.Context(), conversation, uid)
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
@@ -237,14 +256,21 @@ func (h *Handler) negotiateRFQ(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		RFQID         int64       `json:"rfq_id"`
 		ProposedPrice json.Number `json:"proposed_price"`
+		Price         string      `json:"price"` // as a person typed it
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
 		return
 	}
-	price, err := accountingmoney.Parse(in.ProposedPrice.String(), 4)
+	offered := in.ProposedPrice.String()
+	if in.Price != "" {
+		if offered, err = shared.ParseMoneyText(in.Price); err != nil {
+			offered = ""
+		}
+	}
+	price, err := accountingmoney.Parse(offered, 4)
 	if err != nil || price.Cmp(accountingmoney.Must("0", 4)) <= 0 {
-		http.Error(w, "proposed_price must be a positive amount", http.StatusBadRequest)
+		http.Error(w, "Isi harga lebih dari nol, misalnya 1500000.50 / proposed_price must be a positive amount, such as 1500000.50", http.StatusBadRequest)
 		return
 	}
 	tag, err := h.pool.Exec(r.Context(), `INSERT INTO portal_rfq_negotiations(company_id, rfq_id, supplier_id, proposed_price)

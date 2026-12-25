@@ -38,7 +38,7 @@
               <td>{{ if .NextDueDate }}{{ .NextDueDate.Format "2006-01-02" }}{{ else }}-{{ end }}</td>
               <td>{{ if .Active }}<span class="badge bg-success">Active</span>{{ else }}<span class="badge bg-secondary">Inactive</span>{{ end }}</td>
               <td>
-                <a href="/cmms/pm-schedules/{{ .ID }}" class="btn btn-sm btn-outline-info">View</a>
+                <a href="/cmms/pm-schedules/{{ .ID }}" class="btn btn--sm btn-outline-info">View</a>
               </td>
             </tr>
             {{ end }}

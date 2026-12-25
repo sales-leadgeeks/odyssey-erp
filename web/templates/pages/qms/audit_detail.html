@@ -73,7 +73,7 @@
                 <form action="/qms/audits/{{ $.Data.Audit.ID }}/findings/{{ .ID }}/calibration" method="POST" class="d-inline flex items-center gap-2">
                   <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                   <input type="number" name="asset_id" class="form-input form-input-sm" placeholder="Asset ID" required>
-                  <button type="submit" class="btn btn-warning btn-sm"><i class="bi bi-tools"></i> Request Calibration</button>
+                  <button type="submit" class="btn btn-warning btn--sm"><i class="bi bi-tools"></i> Request Calibration</button>
                 </form>
               </div>
             </div>

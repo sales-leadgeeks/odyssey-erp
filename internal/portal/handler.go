@@ -11,12 +11,14 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/signin"
@@ -31,6 +33,11 @@ type Handler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	signIn    *signin.Checker
+
+	// For the pages of staff (see staff.go).
+	mailer    Mailer
+	publicURL string
+	choices   *choices.Service
 
 	// Employee self-service dependencies (see employee_selfservice.go).
 	leave           LeaveService
@@ -78,6 +85,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Post("/admin/invitations", h.createInvitation)
 		})
 		r.With(invitationRateLimiter()).Post("/invitations/accept", h.acceptInvitation)
+		r.Group(h.mountStaff)
 		r.Get("/customer", h.customer)
 		r.Get("/customer/orders", h.customerOrders)
 		r.Get("/customer/payments", h.customerPayments)
@@ -115,35 +123,6 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	})
 }
 
-// app renders the portal shell with the session CSRF token so the page's
-// postJSON helper can send X-CSRF-Token on every write.
-func (h *Handler) app(w http.ResponseWriter, r *http.Request) {
-	token := shared.CSRFTokenFromContext(r.Context())
-	if h.csrf != nil {
-		if sess := shared.SessionFromContext(r.Context()); sess != nil {
-			if t, err := h.csrf.EnsureToken(r.Context(), sess); err == nil {
-				token = t
-			}
-		}
-	}
-	var page struct {
-		Memberships []membership
-		CompanyID   int64
-	}
-	if userID, err := portalUserID(r); err == nil {
-		if page.Memberships, err = h.memberships(r, userID); err == nil {
-			page.CompanyID, err = h.openPortal(r)
-		}
-		if err != nil {
-			shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
-			return
-		}
-	}
-	if err := h.templates.Render(w, "pages/portal_app.html", view.TemplateData{Title: "Portal", CSRFToken: token, Data: page}); err != nil {
-		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
-	}
-}
-
 func invitationToken() (string, string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -163,64 +142,35 @@ func (h *Handler) createInvitation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	var in struct {
-		Email        string `json:"email"`
-		DisplayName  string `json:"display_name"`
-		PortalType   string `json:"portal_type"`
-		CustomerID   *int64 `json:"customer_id"`
-		SupplierID   *int64 `json:"supplier_id"`
-		ExpiresHours int    `json:"expires_hours"`
-	}
+	var in newInvitation
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
-	if in.ExpiresHours <= 0 || in.ExpiresHours > 168 {
-		in.ExpiresHours = 72
-	}
-	if in.Email == "" {
-		http.Error(w, "email is required", http.StatusBadRequest)
+	in.Email = strings.TrimSpace(in.Email)
+	id, token, err := h.asked(r.Context(), cid, uid, in)
+	if invalid := (*shared.ValidationError)(nil); errors.As(err, &invalid) {
+		http.Error(w, invalid.Error(), http.StatusBadRequest)
 		return
 	}
-	plain, hash, err := invitationToken()
 	if err != nil {
-		shared.WriteErrorStatus(w, 500, err)
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
 	}
-	// The party must be the inviting company's own.
-	partyTable := map[string]string{"CUSTOMER": "customers", "SUPPLIER": "suppliers"}[in.PortalType]
-	partyID := in.CustomerID
-	if in.PortalType == "SUPPLIER" {
-		partyID = in.SupplierID
-	}
-	// Only the one that has been checked is stored.
-	if in.PortalType != "CUSTOMER" {
-		in.CustomerID = nil
-	}
-	if in.PortalType != "SUPPLIER" {
-		in.SupplierID = nil
-	}
-	if partyTable != "" {
-		var own bool
-		if partyID != nil {
-			if err := h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM `+partyTable+` WHERE id=$1 AND company_id=$2)`, *partyID, cid).Scan(&own); err != nil {
-				shared.WriteErrorStatus(w, 500, err)
-				return
-			}
-		}
-		if !own {
-			http.Error(w, "customer or supplier not found", http.StatusBadRequest)
+	answer := map[string]any{"id": id, "email": in.Email, "portal_type": in.PortalType, "expires_in_hours": in.hours()}
+	// Whoever holds the token becomes the invited person, so it goes to them alone if that is possible.
+	if h.mails() {
+		if err := h.send(r.Context(), cid, id, in, token); err != nil {
+			shared.WriteErrorStatus(w, http.StatusBadGateway, err)
 			return
 		}
+		answer["sent"] = true
+	} else {
+		answer["token"] = token
 	}
-	var id int64
-	err = h.pool.QueryRow(r.Context(), `INSERT INTO portal_invitations(company_id,email,display_name,portal_type,customer_id,supplier_id,token_hash,expires_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,NOW()+make_interval(hours => $8),$9) RETURNING id`, cid, in.Email, in.DisplayName, in.PortalType, in.CustomerID, in.SupplierID, hash, in.ExpiresHours, uid).Scan(&id)
-	if err != nil {
-		shared.WriteErrorStatus(w, 400, err)
-		return
-	}
-	portalJSON(w, map[string]any{"id": id, "email": in.Email, "portal_type": in.PortalType, "token": plain, "expires_in_hours": in.ExpiresHours})
+	portalJSON(w, answer)
 }
+
 func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 	if h.pool == nil {
 		http.Error(w, "portal database is unavailable", http.StatusServiceUnavailable)
@@ -228,7 +178,7 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct{ Token, Password string }
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.Password) < 12 {
-		http.Error(w, "token and password of at least 12 characters are required", http.StatusBadRequest)
+		http.Error(w, "Kata sandi paling sedikit 12 karakter / token and password of at least 12 characters are required", http.StatusBadRequest)
 		return
 	}
 	sum := sha256.Sum256([]byte(in.Token))
@@ -246,7 +196,7 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 	}
 	err = tx.QueryRow(r.Context(), `SELECT id,company_id,email,display_name,portal_type,customer_id,supplier_id FROM portal_invitations WHERE token_hash=$1 AND accepted_at IS NULL AND expires_at>NOW() AND failed_attempts<$2 FOR UPDATE`, hash, maxInvitationAttempts).Scan(&inv.ID, &inv.CompanyID, &inv.Email, &inv.DisplayName, &inv.PortalType, &inv.CustomerID, &inv.SupplierID)
 	if err != nil {
-		http.Error(w, "invalid or expired invitation", http.StatusBadRequest)
+		http.Error(w, "Undangan ini tidak berlaku lagi / invalid or expired invitation", http.StatusBadRequest)
 		return
 	}
 	uid, err := h.invitedUser(r.Context(), tx, inv.Email, inv.DisplayName, in.Password, shared.ClientNetwork(r.RemoteAddr))
@@ -261,11 +211,11 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 			shared.WriteErrorStatus(w, 500, err)
 			return
 		}
-		http.Error(w, "this email already has an account; accept with that account's password", http.StatusConflict)
+		http.Error(w, "Email ini sudah mempunyai akun; pakai kata sandi akun itu / this email already has an account; accept with that account's password", http.StatusConflict)
 		return
 	}
 	if errors.Is(err, errChooseFirst) {
-		http.Error(w, "sign in once and choose your own password, then accept the invitation with it", http.StatusConflict)
+		http.Error(w, "Masuk sekali dan pilih kata sandi Anda sendiri, lalu terima undangan dengan itu / sign in once and choose your own password, then accept the invitation with it", http.StatusConflict)
 		return
 	}
 	if errors.Is(err, signin.ErrTooManyAttempts) || errors.Is(err, signin.ErrNetworkBusy) {

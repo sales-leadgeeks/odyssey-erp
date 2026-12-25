@@ -765,6 +765,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		documentsService.Control(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
 	}
 	portalHandler.SetDocumentsService(documentsService)
+	portalHandler.SetStaff(notificationEmailQueue{client: jobClient}, cfg.AppBaseURL, choices.NewService(dbpool))
 	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, jobClient, nil)
 
 	cmmsRepo := cmms.NewRepository(dbpool)

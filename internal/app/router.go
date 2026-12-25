@@ -452,6 +452,14 @@ func NewRouter(params RouterParams) http.Handler {
 			http.Redirect(w, r, "/welcome", http.StatusSeeOther)
 			return
 		}
+		if params.PortalHandler != nil {
+			if only, err := params.PortalHandler.OnlyHere(r); err != nil {
+				params.Logger.Error("look for the portal of a user", slog.Any("error", err))
+			} else if only {
+				http.Redirect(w, r, "/portal/app", http.StatusSeeOther)
+				return
+			}
+		}
 
 		csrfToken, _ := params.CSRFManager.EnsureToken(r.Context(), sess)
 		var flash *shared.FlashMessage

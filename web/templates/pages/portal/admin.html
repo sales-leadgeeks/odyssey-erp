@@ -1,0 +1,61 @@
+{{ define "pages/portal/admin.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Portal{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Portal pelanggan dan pemasok / Portal of customers and suppliers</h1><p class="page-subtitle">Undang orang, balas pesannya, dan lihat penawarannya. / Invite people, answer their messages, and see their offers.</p></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert-error" role="alert">{{ . }}</div>{{ end }}
+        {{ with .Data.Link }}<div class="alert alert-warning" role="status"><div><p>{{ if $.Data.Mails }}Email undangan tidak dapat dikirim. / The invitation could not be mailed.{{ else }}Sistem ini tidak mengirim email undangan. / This system does not mail invitations.{{ end }}</p><p>Salin alamat tautan ini dan berikan hanya kepada orang yang diundang; ini tidak ditampilkan lagi. / Copy the address of this link and give it only to the invited person; it is not shown again.</p><p><a href="{{ . }}" rel="noreferrer" id="invitation-link">Tautan undangan / Invitation link</a></p></div></div>{{ end }}
+        <section class="card" aria-labelledby="invite">
+            <h2 class="card__title" id="invite">Undang / Invite</h2>
+            <form method="post" action="/portal/admin/invite" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="email">Email</label><input class="form-input" type="email" id="email" name="email" maxlength="200" value="{{ if .Data.Problem }}{{ .Data.Form.Get "email" }}{{ end }}" required></div>
+                    <div class="form-group"><label class="form-label" for="display_name">Nama / Name</label><input class="form-input" id="display_name" name="display_name" maxlength="200" value="{{ if .Data.Problem }}{{ .Data.Form.Get "display_name" }}{{ end }}" required></div>
+                    <div class="form-group"><label class="form-label" for="party">Untuk / On behalf of</label><select class="form-select" id="party" name="party" required><option value="">—</option>
+                        <optgroup label="Pelanggan / Customers">{{ range .Data.Customers }}<option value="CUSTOMER:{{ .ID }}">{{ .Code }} — {{ .Name }}</option>{{ end }}</optgroup>
+                        <optgroup label="Pemasok / Suppliers">{{ range .Data.Suppliers }}<option value="SUPPLIER:{{ .ID }}">{{ with .Code }}{{ . }} — {{ end }}{{ .Name }}</option>{{ end }}</optgroup></select></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Undang / Invite</button>
+            </form>
+            {{ if .Data.Invitations }}
+            <h3 class="card__title mt-6" id="waiting">Undangan yang belum diterima / Invitations not accepted yet</h3>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="waiting">
+                <thead><tr><th>Email</th><th>Nama / Name</th><th>Untuk / On behalf of</th><th>Berlaku sampai / Valid until</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Invitations }}<tr><td>{{ .Email }}</td><td>{{ or .Name "—" }}</td><td>{{ or .Party "—" }}</td><td>{{ if .Waiting }}{{ formatDateTime .Expires }}{{ else }}<span class="badge badge--neutral">Tidak berlaku lagi / No longer valid</span>{{ end }}</td>
+                    <td class="table__actions"><form method="post" action="/portal/admin/invitations/{{ .ID }}/revoke"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Tarik kembali / Take back</button></form></td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ end }}
+        </section>
+        <section class="card" aria-labelledby="talks">
+            <h2 class="card__title" id="talks">Pesan / Messages</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="talks">
+                <thead><tr><th>Dari / From</th><th>Pesan terakhir / Last message</th><th>Waktu / Time</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Talks }}<tr><td><a href="/portal/admin/conversations/{{ .Kind }}/{{ .ID }}">{{ .Party }}</a></td><td>{{ .Last }}</td><td>{{ formatDateTime .At }}</td><td>{{ if .Unanswered }}<span class="badge badge--warning">Belum dibalas / Not answered</span>{{ end }}</td></tr>{{ else }}<tr><td colspan="4" class="table-empty">Belum ada pesan / No messages yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if .Data.Offers }}
+        <section class="card" aria-labelledby="offers">
+            <h2 class="card__title" id="offers">Penawaran pemasok / Offers of suppliers</h2>
+            <p class="mt-4">Harga dari portal adalah masukan untuk negosiasi, bukan penawaran resmi dalam perbandingan. / Prices from the portal are input for the negotiation, not formal bids in the comparison.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="offers">
+                <thead><tr><th>Permintaan / Request</th><th>Pemasok / Supplier</th><th class="text-right">Harga / Price</th><th>Waktu / Time</th></tr></thead>
+                <tbody>{{ range .Data.Offers }}<tr><td>{{ .Number }}</td><td>{{ .Supplier }}</td><td class="text-right">{{ formatCurrency .Currency .Price }}</td><td>{{ formatDateTime .At }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+        <section class="card" aria-labelledby="members">
+            <h2 class="card__title" id="members">Yang memakai portal / Who uses the portal</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="members">
+                <thead><tr><th>Email</th><th>Nama / Name</th><th>Untuk / On behalf of</th><th>Akses / Access</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Members }}<tr><td>{{ .Email }}</td><td>{{ or .Name "—" }}</td><td>{{ if .Party }}{{ if or (eq .Kind "CUSTOMER") (eq .Kind "SUPPLIER") }}<a href="/portal/admin/conversations/{{ lower .Kind }}/{{ .PartyID }}">{{ .Party }}</a>{{ end }}{{ else }}Karyawan / Employee{{ end }}</td>
+                    <td>{{ if .Active }}<span class="badge badge--success">Terbuka / Open</span>{{ else }}<span class="badge badge--neutral">Tertutup / Closed</span>{{ end }}</td>
+                    <td class="table__actions"><form method="post" action="/portal/admin/members/{{ .ID }}/access"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="active" value="{{ if .Active }}false{{ else }}true{{ end }}"><button type="submit" class="btn btn--secondary btn--sm">{{ if .Active }}Tutup akses / Close access{{ else }}Buka akses / Open access{{ end }}</button></form></td></tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada / Nobody yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

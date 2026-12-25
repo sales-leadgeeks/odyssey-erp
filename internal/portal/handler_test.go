@@ -690,7 +690,7 @@ func TestPortalAppRendersEmployeeSelfServiceSections(t *testing.T) {
 			t.Errorf("portal.js must build DOM with createElement/textContent, found %s", bad)
 		}
 	}
-	if !strings.Contains(body, `<script src="/static/js/pages/portal.js" defer></script>`) {
+	if !strings.Contains(body, `<script src="/static/js/pages/portal.js" type="module"></script>`) {
 		t.Errorf("portal app must load /static/js/pages/portal.js")
 	}
 }

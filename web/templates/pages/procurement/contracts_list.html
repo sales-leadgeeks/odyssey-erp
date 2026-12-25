@@ -41,15 +41,15 @@
           <td>
             {{ if eq .Status "DRAFT" }}
               <form method="POST" action="/procurement/contracts/{{ .ID }}/approve" style="display:inline;">
-                <button type="submit" class="btn btn-sm btn-success">Approve</button>
+                <button type="submit" class="btn btn--sm btn-success">Approve</button>
               </form>
             {{ else if eq .Status "APPROVAL" }}
               <form method="POST" action="/procurement/contracts/{{ .ID }}/reject" style="display:inline;">
-                <button type="submit" class="btn btn-sm btn-warning">Reject</button>
+                <button type="submit" class="btn btn--sm btn-warning">Reject</button>
               </form>
             {{ else if eq .Status "ACTIVE" }}
               <form method="POST" action="/procurement/contracts/{{ .ID }}/terminate" style="display:inline;">
-                <button type="submit" class="btn btn-sm btn-danger">Terminate</button>
+                <button type="submit" class="btn btn--sm btn-danger">Terminate</button>
               </form>
             {{ end }}
           </td>

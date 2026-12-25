@@ -76,7 +76,7 @@
                 {{ if eq .Status "ACTIVE" }}
                 <form action="/qms/holds/{{ .ID }}/release" method="POST" class="d-inline">
                   <input type="hidden" name="csrf_token" value="{{ $csrf }}">
-                  <button type="submit" class="btn btn-sm btn-light border shadow-sm text-danger rounded-pill px-3">
+                  <button type="submit" class="btn btn--sm btn-light border shadow-sm text-danger rounded-pill px-3">
                     Release <i class="bi bi-unlock ms-1"></i>
                   </button>
                 </form>
