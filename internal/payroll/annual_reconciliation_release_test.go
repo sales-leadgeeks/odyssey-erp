@@ -114,14 +114,14 @@ func TestSettleTheYear(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []Money{116324000, 11, 50000}, []Money{tax.GrossIncome, Money(tax.Months), tax.LastTaxPeriodPPh21}, "5% of another million")
 
-	basis.Problem = ErrMonthsMissing
+	basis.Problem = &MonthsError{Missing: 2}
 	_, err = basis.settle(54000000, 1000000, 0)
-	require.ErrorIs(t, err, ErrMonthsMissing)
+	require.ErrorIs(t, err, basis.Problem)
 }
 
 // TestTaxThatComesBackIsADebit: a department can get more tax back than it owes.
 func TestTaxThatComesBackIsADebit(t *testing.T) {
-	posting := Posting{Accounts: AccountMappings{1, 2, 3, 4, 5}, Groups: []PostingGroup{{EmployerBPJS: 500, EmployeeBPJS: 300, Tax: -250, Net: 9950}}}
+	posting := Posting{Accounts: AccountMappings{1, 2, 3, 4, 5}, Groups: []PostingGroup{{EmployerBPJS: 500, EmployeeBPJS: 300, Tax: -250, Net: 9950}, {Tax: -127742, Net: 127700}}}
 	entry := journalOf(posting, 1)
 	var debit, credit float64
 	for _, line := range entry.Lines {

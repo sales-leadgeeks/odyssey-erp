@@ -96,6 +96,7 @@ type Period struct {
 	Open                bool
 	RunID               int64
 	Used                bool
+	Submitted           bool // its run waits for approval or is posted
 }
 
 // RuleVersion is a version of the rates that every company uses.
@@ -144,7 +145,7 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings,
 		return s, err
 	}
 	if rows, err = r.pool.Query(ctx, `SELECT p.id,p.code,p.starts_on,p.ends_on,p.pay_date,p.status='OPEN',COALESCE((SELECT MAX(r.id) FROM payroll_runs r WHERE r.period_id=p.id AND r.status<>'REVERSED'),0),
-			EXISTS (SELECT 1 FROM payroll_adjustments a WHERE a.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_thr t WHERE t.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_overtime o WHERE o.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=p.id)
+			EXISTS (SELECT 1 FROM payroll_adjustments a WHERE a.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_thr t WHERE t.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_overtime o WHERE o.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=p.id),EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=p.id AND r.status IN ('APPROVAL','POSTED'))
 		FROM payroll_periods p WHERE p.company_id=$1 ORDER BY p.starts_on DESC LIMIT 36`, companyID); err != nil {
 		return s, err
 	}
@@ -371,5 +372,31 @@ func (r *Repository) RemovePeriod(ctx context.Context, companyID, actorID, id in
 			return invalid("Periode ini sudah dipakai", "This period is in use")
 		}
 		return record(ctx, tx, companyID, actorID, "payroll.period.removed", "payroll_period", id, map[string]any{"code": code})
+	})
+}
+
+// PaidElsewhere closes a period that is not paid with Odyssey, so that nothing waits for it, or opens
+// it again. Its month needs opening figures for the tax of the year.
+func (r *Repository) PaidElsewhere(ctx context.Context, companyID, actorID, id int64, reason string, open bool) error {
+	action := "payroll.period.reopened"
+	if !open {
+		var err error
+		if reason, err = reasonOf(reason); err != nil {
+			return err
+		}
+		action = "payroll.period.paid_elsewhere"
+	}
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := lockCompany(ctx, tx, companyID); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE payroll_periods p SET status=CASE WHEN $3 THEN 'OPEN' ELSE 'CLOSED' END,updated_at=NOW() WHERE p.id=$2 AND p.company_id=$1 AND (p.status='OPEN')<>$3 AND NOT EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=p.id AND r.status IN ('APPROVAL','POSTED'))`, companyID, id, open)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return invalid("Penggajian periode ini sudah diajukan atau dibukukan", "The payroll of this period was submitted or posted")
+		}
+		return record(ctx, tx, companyID, actorID, action, "payroll_period", id, map[string]any{"reason": reason})
 	})
 }

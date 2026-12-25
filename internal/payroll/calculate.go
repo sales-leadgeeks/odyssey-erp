@@ -62,9 +62,14 @@ func (r *Repository) Calculate(ctx context.Context, runID int64) (Run, error) {
 // into it meanwhile.
 func lockDraft(ctx context.Context, tx pgx.Tx, runID int64) error {
 	var status string
-	err := tx.QueryRow(ctx, `SELECT r.status FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1 FOR UPDATE OF r,p`, runID).Scan(&status)
-	if err == nil && status != StatusDraft {
+	var open bool
+	err := tx.QueryRow(ctx, `SELECT r.status,p.status='OPEN' FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1 FOR UPDATE OF r,p`, runID).Scan(&status, &open)
+	switch {
+	case err != nil:
+	case status != StatusDraft:
 		err = ErrInvalidState
+	case !open:
+		err = ErrPeriodDone
 	}
 	if err != nil {
 		return err
@@ -169,7 +174,8 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 	for _, d := range drafts {
 		result, err := payOf(d, items[d.EmployeeID], annual[d.EmployeeID], rules, policy)
 		var around *RunError
-		if errors.As(err, &around) || errors.Is(err, ErrMonthsMissing) || errors.Is(err, ErrMonthsTwice) || errors.Is(err, ErrNothingLeft) || errors.Is(err, ErrMissingRule) || errors.Is(err, ErrInvalidInput) {
+		var gap *MonthsError
+		if errors.As(err, &around) || errors.As(err, &gap) || errors.Is(err, ErrMonthsTwice) || errors.Is(err, ErrNothingLeft) || errors.Is(err, ErrMissingRule) || errors.Is(err, ErrInvalidInput) {
 			problems = append(problems, PersonProblem{Name: d.Name, Err: err})
 			continue
 		}
@@ -299,6 +305,7 @@ func (e PeopleError) Error() string {
 	for _, p := range e {
 		reason := [2]string{"angka tidak masuk akal", "a figure makes no sense"}
 		var around *RunError
+		var gap *MonthsError
 		switch {
 		case errors.As(p.Err, &around) && around.Later:
 			reason = [2]string{"periode sesudahnya, " + around.Period + ", sudah diajukan tanpa penggajian ini", "the later period " + around.Period + " was submitted without this payroll"}
@@ -312,8 +319,8 @@ func (e PeopleError) Error() string {
 			reason = [2]string{"status PTKP atau tarif tidak dikenal", "unknown PTKP status or rate"}
 		case errors.Is(p.Err, ErrNotPaid):
 			reason = [2]string{"mempunyai tambahan, potongan atau THR tetapi tidak dibayar pada periode ini; hapus dahulu", "has a one-off or a holiday allowance but is not paid in this period; remove it first"}
-		case errors.Is(p.Err, ErrMonthsMissing):
-			reason = [2]string{"angka pajak beberapa bulan tahun ini belum ada; isi angka awal di halaman pajak setahun", "tax figures of some months of this year are missing; enter opening figures on the page of the annual tax"}
+		case errors.As(p.Err, &gap):
+			reason = [2]string{fmt.Sprintf("angka pajak %d bulan tahun ini belum ada; isi angka awal di halaman pajak setahun", gap.Missing), fmt.Sprintf("tax figures of %d months of this year are missing; enter opening figures on the page of the annual tax", gap.Missing)}
 		}
 		id, en = append(id, p.Name+" ("+reason[0]+")"), append(en, p.Name+" ("+reason[1]+")")
 	}

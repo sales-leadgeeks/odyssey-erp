@@ -387,7 +387,7 @@ func TestTheTaxOfTheYearIsSettled(t *testing.T) {
 	second := f.signIn("second")
 	require.Contains(t, second.do(http.MethodGet, "/payroll/settings", nil, nil).Body.String(), "≤ Rp 60.000.000")
 	require.Equal(t, http.StatusSeeOther, second.do(http.MethodPost, fmt.Sprintf("/payroll/settings/annual-rules/%d/review", rule), nil, nil).Code)
-	f.refused(path+"/calculate", nil, "Cici (tax figures of some months of this year are missing")
+	f.refused(path+"/calculate", nil, "Cici (tax figures of 9 months of this year are missing")
 	opening := url.Values{"year": {"2026"}, "employee": {"E3"}, "months": {"9"}, "gross": {"94356000"}, "pension": {"2700000"}, "withheld": {"2358900"}, "opening_source": {"Januari-September, sistem lama"}}
 	f.press("/payroll/tax/openings", opening)
 	f.press(path+"/calculate", nil)
@@ -532,6 +532,9 @@ func TestAPayrollIsPaidAndReversed(t *testing.T) {
 	// A run of an earlier release does not say which account it used. The settings name another one now.
 	f.exec(`UPDATE payroll_payment_batches SET payable_account_id=NULL WHERE run_id=$1`, next)
 	settings := url.Values{"salary_account_id": {fmt.Sprint(f.accounts["SALARY"])}, "employer_bpjs_account_id": {fmt.Sprint(f.accounts["EMPLOYER"])}, "payable_account_id": {fmt.Sprint(f.accounts["COOP"])}, "pph21_account_id": {fmt.Sprint(f.accounts["PPH21"])}, "bpjs_account_id": {fmt.Sprint(f.accounts["BPJS"])}}
+	f.press("/payroll/settings/accounts", settings)
+	f.refused(nextPath+"/pay", pay, "used another account for payroll payable")
+	settings.Set("payable_account_id", fmt.Sprint(f.accounts["BPJS"])) // credited, too, but for another part
 	f.press("/payroll/settings/accounts", settings)
 	f.refused(nextPath+"/pay", pay, "used another account for payroll payable")
 	settings.Set("payable_account_id", fmt.Sprint(f.accounts["PAYABLE"]))
@@ -696,11 +699,90 @@ func TestTheTaxOfAYearPaidInArrears(t *testing.T) {
 	f.press("/payroll", url.Values{"period_id": {period}})
 	run, path := f.run()
 	w := f.c.do(http.MethodPost, path+"/calculate", nil, nil)
-	require.Contains(t, w.Body.String(), "Cannot be calculated: Ayu (tax figures of some months")
+	require.Contains(t, w.Body.String(), "Cannot be calculated: Ayu (tax figures of 11 months")
 	require.NotContains(t, w.Body.String(), "Budi (")
 	f.press("/payroll/tax/openings", url.Values{"year": {"2026"}, "employee": {"E1"}, "months": {"11"}, "gross": {"92259200"}, "pension": {"2640000"}, "withheld": {"1383888"}, "opening_source": {"x"}})
 	f.press(path+"/calculate", nil)
 	// 100,646,400 less 5,032,320, 2,880,000 and 54,000,000 are 38,734,080: 1,936,700.
 	require.Contains(t, f.pays(run, "E1"), " 552812 0 ")
 	require.Contains(t, f.pays(run, "E2"), " 0 0 7680000")
+}
+
+// TestMonthsThatWerePaidElsewhere: a trial payroll that was rejected, a month that was paid with another
+// system, somebody whose salary was entered late, and a leaver whose tax was settled by hand. None of
+// them is forgotten, and none of them stops the others for ever.
+func TestMonthsThatWerePaidElsewhere(t *testing.T) {
+	f := newPayrollSuite(t)
+	f.pay = time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+	f.setUp()
+	f.press("/payroll/settings/policies", url.Values{"policy_from": {"2026-10-01"}, "divisor": {"173"}, "overtime_base": {"base"}, "first_hour": {"1.5"}, "later_hours": {"2"}, "risk_class": {"LOW"}, "rounding": {"100"}})
+	f.user("second", f.company, "payroll.policy.admin")
+	f.annualRule("500000")
+	october := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	f.employee("E1", "Ayu", october, 8_000_000)
+	budi := f.employee("E2", "Budi", october, 8_000_000)
+	cici := f.employee("E3", "Cici", october, 8_000_000)
+	dewi := f.employee("E4", "Dewi", october, 8_000_000)
+	f.exec(`UPDATE payroll_compensation_assignments SET effective_from=DATE '2026-12-01' WHERE employee_id=$1`, dewi)
+	f.exec(`UPDATE hr_employees SET department_id=$2 WHERE id=$1`, cici, f.id(`INSERT INTO hr_departments(company_id,code,name) VALUES($1,'ALONE','Alone') RETURNING id`, f.company))
+
+	// October was paid with the old system, and tried here once.
+	trial := fmt.Sprint(f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company))
+	f.press("/payroll", url.Values{"period_id": {trial}})
+	run, path := f.run()
+	f.press(path+"/submit", f.figures(path))
+	f.refused("/payroll/settings/periods/"+trial+"/elsewhere", url.Values{"elsewhere_reason": {"x"}}, "was submitted or posted")
+	f.decide(f.boss, f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run), "reject")
+	f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-11-20' WHERE id=$1`, budi)
+	november := f.period("2026-11", "2026-11-01", "2026-11-30", "2026-11-30")
+	f.press("/payroll", url.Values{"period_id": {november}})
+	_, next := f.run()
+	f.refused(next+"/calculate", nil, "Budi (the payroll of period 2026-10 is not posted yet)")
+	f.press("/payroll/settings/periods/"+trial+"/elsewhere", url.Values{"elsewhere_reason": {"dibayar dengan sistem lama"}})
+	require.Contains(t, f.c.do(http.MethodGet, "/payroll/settings", nil, nil).Body.String(), "Not paid here")
+	f.refused(path+"/calculate", nil, "This period is done")
+	f.refused(next+"/calculate", nil, "Budi (tax figures of 1 months of this year are missing")
+	opening := url.Values{"year": {"2026"}, "employee": {"E2"}, "months": {"1"}, "gross": {"8387200"}, "pension": {"240000"}, "withheld": {"125808"}, "opening_source": {"sistem lama"}}
+	f.press("/payroll/tax/openings", opening)
+	f.press(next+"/calculate", nil)
+	f.post()
+
+	// Cici left in November, too, and was alone in her department. What she gets back is not rounded:
+	// 125,808 of October, which she has from the opening figures, and of November.
+	f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-11-25' WHERE id=$1`, cici)
+	for _, number := range []string{"E1", "E3"} {
+		opening.Set("employee", number)
+		f.press("/payroll/tax/openings", opening)
+	}
+	december := f.period("2026-12", "2026-12-01", "2026-12-31", "2026-12-31")
+	f.press("/payroll", url.Values{"period_id": {december}})
+	run, path = f.run()
+	page := func() string { return f.c.do(http.MethodGet, path, nil, nil).Body.String() }
+
+	// Dewi worked since October, and nobody was asked what she had until December.
+	f.refused(path+"/calculate", nil, "Cannot be calculated: Dewi (tax figures of 2 months of this year are missing")
+	opening.Set("employee", "E4")
+	f.press("/payroll/tax/openings", opening)
+	f.refused(path+"/calculate", nil, "Dewi (tax figures of 1 months")
+	opening.Set("months", "2")
+	f.press("/payroll/tax/openings", opening)
+	f.press(path+"/calculate", nil)
+	require.Equal(t, "0 0 0 0 0 0 -251616 0 251616", f.pays(run, "E3"))
+	require.Regexp(t, `(?s)Left, and get back what was withheld too much.*Cici`, page())
+
+	// Somebody has settled it with her by hand; then again they have not.
+	settled := fmt.Sprintf("/payroll/tax/settled/%d", cici)
+	f.refused(fmt.Sprintf("/payroll/tax/settled/%d", dewi), url.Values{"year": {"2026"}, "settled_reason": {"x"}}, "Only for somebody who has left")
+	f.press(settled, url.Values{"year": {"2026"}, "settled_reason": {"dibayar tunai"}})
+	f.press(path+"/calculate", nil)
+	require.NotContains(t, page(), "Cici")
+	require.Contains(t, f.c.do(http.MethodGet, "/payroll/tax?year=2026", nil, nil).Body.String(), "Settled elsewhere")
+	f.press(settled, url.Values{"year": {"2026"}})
+	f.press(path+"/calculate", nil)
+	f.press(path+"/submit", f.figures(path))
+	f.decide(f.boss, f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run), "approve")
+	require.Equal(t, "POSTED", f.text(`SELECT status FROM payroll_runs WHERE id=$1`, run))
+	require.Equal(t, f.text(`SELECT SUM(-net_pay)::bigint::text FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id WHERE r.company_id=$1 AND r.status='POSTED'`, f.company),
+		f.text(`SELECT SUM(l.debit-l.credit)::bigint::text FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE e.company_id=$1 AND l.account_id=$2`, f.company, f.accounts["PAYABLE"]))
+	f.refused(settled, url.Values{"year": {"2026"}, "settled_reason": {"x"}}, "was settled in a payroll that was submitted")
 }

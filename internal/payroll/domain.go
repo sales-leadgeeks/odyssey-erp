@@ -78,13 +78,6 @@ type Posting struct {
 	PeriodID int64
 }
 
-func (p Posting) total() (sum Money) {
-	for _, g := range p.Groups {
-		sum += g.salaries() + g.EmployerBPJS + max(-g.Tax, 0)
-	}
-	return sum
-}
-
 type Store interface {
 	CreateDraft(context.Context, int64, int64, int64) (Run, error)
 	Calculate(context.Context, int64) (Run, error)

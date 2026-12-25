@@ -4504,6 +4504,14 @@ type PayrollTaxOpening struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type PayrollTaxSettled struct {
+	EmployeeID int64              `json:"employee_id"`
+	TaxYear    int32              `json:"tax_year"`
+	Reason     string             `json:"reason"`
+	CreatedBy  int64              `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
 type PayrollTerBracket struct {
 	ID            int64          `json:"id"`
 	RuleVersionID int64          `json:"rule_version_id"`

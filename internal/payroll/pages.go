@@ -123,6 +123,12 @@ func (h *Handler) mountSettings(r chi.Router) {
 			}
 			return h.repo.AddPeriod(r.Context(), user, in)
 		})
+		set("periods/{id}/elsewhere", "Periode ini tidak dibayar di sini / This period is not paid here", func(r *http.Request, company, user, id int64) error {
+			return h.repo.PaidElsewhere(r.Context(), company, user, id, r.PostFormValue("elsewhere_reason"), false)
+		})
+		set("periods/{id}/reopen", "Periode dibuka lagi / The period is open again", func(r *http.Request, company, user, id int64) error {
+			return h.repo.PaidElsewhere(r.Context(), company, user, id, "", true)
+		})
 		set("periods/{id}/remove", "Periode dihapus / The period was removed", func(r *http.Request, company, user, id int64) error {
 			return h.repo.RemovePeriod(r.Context(), company, user, id)
 		})

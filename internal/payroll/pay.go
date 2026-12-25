@@ -63,8 +63,8 @@ func openPeriod(ctx context.Context, q rowQuerier, day time.Time) (id int64, err
 }
 
 // creditedPayable is the account for payroll payable of the settings of company $1, if the journal of
-// run $3 has credited it. Runs of earlier releases do not say which one they used.
-const creditedPayable = `(SELECT m.account_id FROM payroll_account_mappings m JOIN payroll_runs r ON r.id=$3 WHERE m.company_id=$1 AND m.mapping_type='PAYROLL_PAYABLE' AND EXISTS (SELECT 1 FROM journal_lines l WHERE l.je_id=r.journal_entry_id AND l.account_id=m.account_id AND l.credit>0))`
+// run $3 has credited it with what is paid. Runs of earlier releases do not say which one they used.
+const creditedPayable = `(SELECT m.account_id FROM payroll_account_mappings m JOIN payroll_runs r ON r.id=$3 WHERE m.company_id=$1 AND m.mapping_type='PAYROLL_PAYABLE' AND (SELECT SUM(l.credit) FROM journal_lines l WHERE l.je_id=r.journal_entry_id AND l.account_id=m.account_id)>=(SELECT SUM(x.net_pay) FROM payroll_run_lines x WHERE x.run_id=r.id))`
 
 // lockPosted locks a posted run of a company, and says whether it was paid.
 func lockPosted(ctx context.Context, tx pgx.Tx, companyID, runID int64) (run Run, paid bool, err error) {

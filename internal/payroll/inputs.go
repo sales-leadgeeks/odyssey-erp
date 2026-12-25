@@ -304,6 +304,7 @@ type Detail struct {
 	Adjustments []Adjustment
 	THRs        []THR
 	Unpaid      []string // employees without a salary for the pay day
+	Returned    []string // people who left, and who get tax of the year back with this run
 	Unsettled   []string // people who left, and whose tax of the year this run does not settle
 	NoBank      []string // employees who are not in the file for the bank
 	Late        []string // overtime that HR could not approve, because the run of its period was posted
@@ -399,6 +400,9 @@ func (r *Repository) Detail(ctx context.Context, companyID, runID int64, search 
 		return d, err
 	}
 	if d.Unpaid, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_periods p JOIN hr_employees e ON e.company_id=p.company_id AND `+payrollEligibleEmployeeSQL+` WHERE p.id=$1 AND p.company_id=$2 AND NOT EXISTS `+salaryOfPeriod+` ORDER BY e.name LIMIT 101`, d.PeriodID, companyID)); err != nil {
+		return d, err
+	}
+	if d.Returned, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_run_lines l JOIN payroll_periods p ON p.id=$1 AND p.company_id=$2 JOIN hr_employees e ON e.id=l.employee_id AND e.termination_date<p.starts_on WHERE l.run_id=$3 ORDER BY e.name LIMIT 101`, d.PeriodID, companyID, runID)); err != nil {
 		return d, err
 	}
 	if d.Unsettled, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_periods p JOIN `+leftUnsettled+` WHERE p.id=$1 AND p.company_id=$2 AND NOT EXISTS (SELECT 1 FROM payroll_run_lines l WHERE l.run_id=$3 AND l.employee_id=e.id) ORDER BY e.name LIMIT 101`, d.PeriodID, companyID, runID)); err != nil {

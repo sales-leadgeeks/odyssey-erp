@@ -31,6 +31,9 @@ func (h *Handler) mountAnnual(r chi.Router) {
 			}
 			return h.repo.SetOpening(r.Context(), company, user, r.PostFormValue("employee"), in)
 		}))
+		r.Post("/tax/settled/{id}", h.saveYear("Dicatat / Recorded", func(r *http.Request, company, user, id int64) error {
+			return h.repo.SettleElsewhere(r.Context(), company, user, id, taxYearOf(r), r.PostFormValue("settled_reason"))
+		}))
 		r.Post("/tax/openings/{id}/remove", h.saveYear("Angka awal dihapus / The opening figures were removed", func(r *http.Request, company, user, id int64) error {
 			return h.repo.RemoveOpening(r.Context(), company, user, id, taxYearOf(r))
 		}))

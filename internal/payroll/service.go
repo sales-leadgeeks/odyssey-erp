@@ -153,26 +153,35 @@ func (s *Service) Post(ctx context.Context, runID, actorID int64) (Run, error) {
 	return run, nil
 }
 
+// total is the amount of the journal of a run.
+func (p Posting) total() (sum Money) {
+	for _, line := range journalOf(p, 0).Lines {
+		sum += Money(line.Debit)
+	}
+	return sum
+}
+
 func journalOf(p Posting, actorID int64) journals.PostingInput {
 	company := p.Run.CompanyID
 	input := journals.PostingInput{CompanyID: company, PeriodID: p.PeriodID, Date: p.Run.PayDate, SourceModule: "PAYROLL", SourceID: p.Run.RunUUID, Memo: "Payroll " + p.Run.PeriodCode, PostedBy: actorID}
 	for _, group := range p.Groups {
-		add := func(account int64, debit, credit Money) {
-			if debit != 0 || credit != 0 {
-				input.Lines = append(input.Lines, journals.PostingLineInput{AccountID: account, Debit: float64(debit), Credit: float64(credit), CompanyID: &company, DepartmentID: group.DepartmentID, CostCenterID: group.CostCenterID})
+		// What is negative, such as tax that comes back, goes to the other side.
+		add := func(account int64, debit Money) {
+			if debit != 0 {
+				input.Lines = append(input.Lines, journals.PostingLineInput{AccountID: account, Debit: float64(max(debit, 0)), Credit: float64(max(-debit, 0)), CompanyID: &company, DepartmentID: group.DepartmentID, CostCenterID: group.CostCenterID})
 			}
 		}
 		owed := group.Net + group.OtherDeductions
 		for _, part := range group.Withheld {
 			owed -= part.Amount
 		}
-		add(p.Accounts.SalaryExpense, group.salaries(), 0)
-		add(p.Accounts.EmployerBPJSExpense, group.EmployerBPJS, 0)
-		add(p.Accounts.PayrollPayable, 0, owed)
-		add(p.Accounts.PPh21Payable, max(-group.Tax, 0), max(group.Tax, 0)) // tax of the year can come back
-		add(p.Accounts.BPJSPayable, 0, group.EmployeeBPJS+group.EmployerBPJS)
+		add(p.Accounts.SalaryExpense, group.salaries())
+		add(p.Accounts.EmployerBPJSExpense, group.EmployerBPJS)
+		add(p.Accounts.PayrollPayable, -owed)
+		add(p.Accounts.PPh21Payable, -group.Tax)
+		add(p.Accounts.BPJSPayable, -group.EmployeeBPJS-group.EmployerBPJS)
 		for _, part := range group.Withheld {
-			add(part.AccountID, 0, part.Amount)
+			add(part.AccountID, -part.Amount)
 		}
 	}
 	return input

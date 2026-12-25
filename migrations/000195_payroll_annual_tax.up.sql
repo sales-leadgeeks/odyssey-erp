@@ -27,6 +27,16 @@ CREATE TABLE payroll_annual_tax_brackets (
     UNIQUE NULLS NOT DISTINCT (rule_id, upper_bound)
 );
 
+-- Somebody who left, and whose tax of the year was settled without Odyssey. They get nothing back here.
+CREATE TABLE payroll_tax_settled (
+    employee_id BIGINT NOT NULL REFERENCES hr_employees (id) ON DELETE CASCADE,
+    tax_year INTEGER NOT NULL CHECK (tax_year BETWEEN 2000 AND 2200),
+    reason TEXT NOT NULL CHECK (reason <> ''),
+    created_by BIGINT NOT NULL REFERENCES users (id) ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (employee_id, tax_year)
+);
+
 -- What an employee had in a tax year before it was paid with Odyssey.
 CREATE TABLE payroll_tax_openings (
     employee_id BIGINT NOT NULL REFERENCES hr_employees (id) ON DELETE CASCADE,

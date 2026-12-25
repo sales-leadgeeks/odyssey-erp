@@ -65,15 +65,18 @@ withheld too much goes back to the employee with that pay.
   mistake enter them again for the same year: the latest approved ones count, and the old ones stay
   with the runs that used them.
 - **Figures of the year** are those of the posted runs: gross with the taxable contributions of the
-  employer, JHT and JP that the employee paid, PPh 21. For months that the company paid outside
-  Odyssey enter opening figures on `/payroll/tax`. A run is refused while they are missing for
-  somebody who worked in such a month, or repeat a month that was paid here.
+  employer, JHT and JP that the employee paid, PPh 21. A run is refused while there are months in which
+  somebody was employed and was not paid here; it says how many. Enter opening figures for all of them
+  on `/payroll/tax`, zero for months without pay. They cannot repeat months that were paid here.
 - **Order**: every payroll of the year has to be posted before the one that settles it. Two payments in
-  December are posted one after the other.
+  December are posted one after the other. A period that will not be paid with Odyssey, such as one
+  of a trial, is marked **Not paid here** on `/payroll/settings`, with a reason; its month then needs
+  opening figures.
 - **Somebody who comes back** in the year in which they left is settled again, with all of the year.
 - **Somebody whose leaving is recorded after their last payroll** gets a line of their own in the next run
-  of the year, if tax comes back. If too little was withheld, the page of the run names them: they
-  settle it in their own return. After December they stay on `/payroll/tax` as not settled.
+  of the year, if tax comes back; the page of the run names them. If that was settled by hand, say so on
+  `/payroll/tax` and calculate again. If too little was withheld, they settle it in
+  their own return. After December they stay on `/payroll/tax` as not settled.
 - The tax year and month are those of the pay day. PTKP is deducted for the whole year, with the status
   on the pay day: change it from 1 January only.
 - `/payroll/tax` shows the year by employee and exports it as CSV, for the certificates (BPA1), which

@@ -93,8 +93,9 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
 - Before the payroll of December, or when somebody leaves: enter the rules for the annual PPh 21 on
   `/payroll/settings` with the payroll adviser, have a second person approve them, and enter opening
   figures on `/payroll/tax` for the months that were paid outside Odyssey (decision 92). Earlier
-  releases withheld by monthly rates in those months, too: runs of a past December, or of people who
-  left, have to be settled by hand.
+  releases withheld by monthly rates in those months, too. A past December has to be settled by hand.
+  People who left earlier this year get back what was withheld too much with the next run, once
+  there are rules: if that was settled by hand already, say so on `/payroll/tax` before it.
 - Sales at the till are reported in total only for a company that says so in its tax identity; the
   tax adviser has to agree that it may (decision 89).
 - Tax is withheld from suppliers with the payment, on the amount without VAT, and at the exchange

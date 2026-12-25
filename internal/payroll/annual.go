@@ -1,14 +1,15 @@
 package payroll
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var (
 	ErrInvalidAnnualInput  = errors.New("payroll: invalid annual PPh 21 input")
 	ErrInvalidAnnualPolicy = errors.New("payroll: invalid annual PPh 21 policy")
 	// ErrNoAnnualRules refuses a run with somebody's last tax period.
 	ErrNoAnnualRules = errors.New("payroll: no reviewed rules for the tax of the year")
-	// ErrMonthsMissing refuses to settle a year of which figures are missing.
-	ErrMonthsMissing = errors.New("payroll: figures of the tax year are missing")
 	// ErrMonthsTwice refuses opening figures for months that were paid with Odyssey.
 	ErrMonthsTwice = errors.New("payroll: opening figures repeat months of the tax year")
 )
@@ -68,6 +69,13 @@ type PPh21AnnualResult struct {
 	AnnualPPh21                    Money
 	WithheldBeforeLastTaxPeriod    Money
 	LastTaxPeriodPPh21             Money
+}
+
+// MonthsError refuses to settle a year of which figures are missing.
+type MonthsError struct{ Missing int }
+
+func (e *MonthsError) Error() string {
+	return fmt.Sprintf("payroll: figures of %d months of the tax year are missing", e.Missing)
 }
 
 // RunError refuses to settle a year around a payroll that would be left out of it.
