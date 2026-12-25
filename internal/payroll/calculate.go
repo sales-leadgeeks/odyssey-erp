@@ -164,11 +164,21 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 	if err != nil {
 		return err
 	}
-	var last []int64
+	var last, everybody []int64
+	paid := map[int64]bool{}
 	for _, d := range drafts {
+		everybody, paid[d.EmployeeID] = append(everybody, d.EmployeeID), true
 		if lastTaxPeriod(d, run.PayDate) {
 			last = append(last, d.EmployeeID)
 		}
+	}
+	others, err := otherRuns(ctx, tx, run, everybody)
+	if err != nil {
+		return err
+	}
+	month, err := monthSoFar(ctx, tx, run)
+	if err != nil {
+		return err
 	}
 	annual, err := loadAnnual(ctx, tx, run, last, true)
 	if err != nil {
@@ -177,7 +187,11 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 	var problems PeopleError
 	var lines lineBatch
 	for _, d := range drafts {
-		result, err := payOf(d, items[d.EmployeeID], annual[d.EmployeeID], rules, policy)
+		var result Result
+		err := inTheWay(others[d.EmployeeID], annual[d.EmployeeID] != nil)
+		if err == nil {
+			result, err = payOf(d, items[d.EmployeeID], month[d.EmployeeID], annual[d.EmployeeID], rules, policy)
+		}
 		var around *RunError
 		var gap *MonthsError
 		if errors.As(err, &around) || errors.As(err, &gap) || errors.Is(err, ErrMonthsTwice) || errors.Is(err, ErrNothingLeft) || errors.Is(err, ErrMissingRule) || errors.Is(err, ErrInvalidInput) {
@@ -191,7 +205,7 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 			return err
 		}
 	}
-	if err := settleLeavers(ctx, tx, run, rules, policy, &lines); err != nil {
+	if err := settleOthers(ctx, tx, run, paid, rules, policy, &lines); err != nil {
 		return err
 	}
 	if err := tx.SendBatch(ctx, &lines.batch).Close(); err != nil {
@@ -245,13 +259,13 @@ func draftItems(ctx context.Context, tx pgx.Tx, runID int64) (map[int64][]draftI
 	return items, err
 }
 
-func payOf(d draftRow, items []draftItem, annual *AnnualBasis, rules Rules, policy Policy) (Result, error) {
+func payOf(d draftRow, items []draftItem, month MonthSoFar, annual *AnnualBasis, rules Rules, policy Policy) (Result, error) {
 	leaveDays, leaveDaysExact, err := normalizeLeaveDays(d.LeaveDays)
 	if err != nil {
 		return Result{}, err
 	}
 	in := Input{EmployeeID: d.EmployeeID, PTKPCode: d.PTKP, BaseSalary: d.Base, THR: d.THR, BPJSWage: d.Base, OvertimeDays: d.OvertimeDays,
-		BPJSHealth: d.Health, BPJSEmployment: d.Employment, AttendanceDays: d.AttendanceDays, LeaveDays: leaveDays, LeaveDaysExact: leaveDaysExact, Annual: annual}
+		BPJSHealth: d.Health, BPJSEmployment: d.Employment, AttendanceDays: d.AttendanceDays, LeaveDays: leaveDays, LeaveDaysExact: leaveDaysExact, Month: month, Annual: annual}
 	for _, item := range items {
 		in.Items = append(in.Items, Item{ComponentID: item.ComponentID, Code: item.Code, Name: item.Name, Kind: item.Kind, OneOff: item.OneOff, Amount: item.Amount})
 		if item.Kind == KindDeduction {
@@ -267,7 +281,7 @@ func payOf(d draftRow, items []draftItem, annual *AnnualBasis, rules Rules, poli
 			}
 		}
 		if !item.Taxable {
-			in.NotTaxable += max(item.Amount, 0)
+			in.NotTaxable += item.Amount
 		}
 	}
 	return Calculate(in, rules, policy)
@@ -317,7 +331,7 @@ func (e PeopleError) Error() string {
 		case errors.As(p.Err, &around):
 			reason = [2]string{"penggajian periode " + around.Period + " belum dibukukan", "the payroll of period " + around.Period + " is not posted yet"}
 		case errors.Is(p.Err, ErrMonthsTwice):
-			reason = [2]string{"angka awal pajaknya mengulang bulan yang sudah dibayar di sini", "the opening figures of the tax repeat months that were paid here"}
+			reason = [2]string{"angka awal pajaknya untuk lebih banyak bulan daripada yang tidak dibayar di sini", "the opening figures of the tax are for more months than were not paid here"}
 		case errors.Is(p.Err, ErrNothingLeft):
 			reason = [2]string{"potongan melebihi upah", "the deductions exceed the pay"}
 		case errors.Is(p.Err, ErrMissingRule):

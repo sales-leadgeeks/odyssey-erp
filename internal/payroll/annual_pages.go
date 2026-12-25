@@ -32,7 +32,11 @@ func (h *Handler) mountAnnual(r chi.Router) {
 			return h.repo.SetOpening(r.Context(), company, user, r.PostFormValue("employee"), in)
 		}))
 		r.Post("/tax/settled/{id}", h.saveYear("Dicatat / Recorded", func(r *http.Request, company, user, id int64) error {
-			return h.repo.SettleElsewhere(r.Context(), company, user, id, taxYearOf(r), r.PostFormValue("settled_reason"))
+			returned, err := shared.ParseOptionalMoney(r.PostFormValue("returned"))
+			if err != nil {
+				return err
+			}
+			return h.repo.SettleElsewhere(r.Context(), company, user, id, taxYearOf(r), Money(returned), r.PostFormValue("settled_reason"))
 		}))
 		r.Post("/tax/openings/{id}/remove", h.saveYear("Angka awal dihapus / The opening figures were removed", func(r *http.Request, company, user, id int64) error {
 			return h.repo.RemoveOpening(r.Context(), company, user, id, taxYearOf(r))
@@ -131,7 +135,7 @@ func (h *Handler) taxYear(w http.ResponseWriter, r *http.Request, problem error)
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
-	h.render(w, r, "tax_year", "PPh 21 setahun / PPh 21 of a year", map[string]any{"People": people, "Year": year}, problem)
+	h.render(w, r, "tax_year", "PPh 21 setahun / PPh 21 of a year", map[string]any{"People": people, "Year": year, "Past": year < shared.BusinessToday().Year()}, problem)
 }
 
 func (h *Handler) taxYearCSV(w http.ResponseWriter, r *http.Request) {

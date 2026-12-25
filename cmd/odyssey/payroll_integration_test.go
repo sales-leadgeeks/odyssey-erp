@@ -409,7 +409,7 @@ func TestTheTaxOfTheYearIsSettled(t *testing.T) {
 	require.Empty(t, f.text(`SELECT COALESCE(MAX(e.name),'') FROM payroll_run_lines l JOIN hr_employees e ON e.id=l.employee_id WHERE l.run_id=$1 AND e.employee_number='E3'`, run))
 	post(run, path)
 	f.refused("/payroll/tax/openings", opening, "was settled in a payroll that was submitted")
-	f.refused(fmt.Sprintf("/payroll/settings/annual-rules/%d/delete", rule), nil, "was calculated with these rules")
+	f.refused(fmt.Sprintf("/payroll/settings/annual-rules/%d/delete", rule), nil, "These rules were approved")
 
 	october := fmt.Sprintf("/payroll/%d", f.id(`SELECT MIN(id) FROM payroll_runs WHERE company_id=$1`, f.company))
 	f.refused(october+"/reverse", url.Values{"reverse_reason": {"x"}}, "A later payroll calculated the annual PPh 21 with this one")
@@ -647,7 +647,7 @@ func TestAYearInWhichPeopleComeAndGo(t *testing.T) {
 	f.press("/payroll/tax/openings", opening)
 	f.press("/payroll", url.Values{"period_id": {first}})
 	_, path := f.run()
-	f.refused(path+"/calculate", nil, "Ayu (the opening figures of the tax repeat months that were paid here)")
+	f.refused(path+"/calculate", nil, "Ayu (the opening figures of the tax are for more months than were not paid here)")
 	f.press(fmt.Sprintf("/payroll/tax/openings/%d/remove", f.id(`SELECT id FROM hr_employees WHERE company_id=$1 AND employee_number='E1'`, f.company)), url.Values{"year": {"2026"}})
 	f.press(path+"/calculate", nil)
 	f.press("/payroll", url.Values{"period_id": {second}})
@@ -768,7 +768,7 @@ func TestMonthsThatWerePaidElsewhere(t *testing.T) {
 	f.press("/payroll/tax/openings", opening)
 	f.press(path+"/calculate", nil)
 	require.Equal(t, "0 0 0 0 0 0 -251616 0 251616", f.pays(run, "E3"))
-	require.Regexp(t, `(?s)Left, and get back what was withheld too much.*Cici`, page())
+	require.Regexp(t, `(?s)Not paid by this run, but given back what was withheld too much.*Cici`, page())
 
 	// Somebody has settled it with her by hand; then again they have not.
 	settled := fmt.Sprintf("/payroll/tax/settled/%d", cici)

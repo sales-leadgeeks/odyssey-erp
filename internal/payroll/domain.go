@@ -93,6 +93,7 @@ type Store interface {
 	Post(ctx context.Context, runID int64, journal func(pgx.Tx, Posting) (entryID int64, err error)) (Run, []RunLine, error)
 	Pay(ctx context.Context, companyID, actorID, runID, bankAccountID int64, day time.Time, ledger JournalPoster) error
 	UndoPayment(ctx context.Context, companyID, actorID, runID int64, reason string, ledger JournalPoster) error
+	BackToDraft(ctx context.Context, companyID, actorID, runID int64, reason string) error
 	Reverse(ctx context.Context, companyID, actorID, runID int64, reason string, ledger JournalPoster) error
 	PendingPayslips(context.Context, int64) ([]RunLine, error)
 	Payslip(context.Context, int64, int64, bool) (RunLine, error)

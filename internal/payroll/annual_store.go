@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // AnnualRule holds the rates for the tax of a year, from a year on. It counts once somebody else has
@@ -143,18 +145,19 @@ func (r *Repository) ReviewAnnualRule(ctx context.Context, companyID, actorID, i
 	})
 }
 
-// DeleteAnnualRule deletes a rule that no submitted payroll was calculated with.
+// DeleteAnnualRule deletes a rule that nobody has approved. One that was approved is corrected with
+// another: otherwise one person could bring back the rules before it.
 func (r *Repository) DeleteAnnualRule(ctx context.Context, companyID, actorID, id int64) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		if err := lockCompany(ctx, tx, companyID); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM payroll_annual_tax_rules r WHERE r.id=$2 AND r.company_id=$1 AND NOT EXISTS (SELECT 1 FROM payroll_run_lines l JOIN payroll_runs p ON p.id=l.run_id AND p.company_id=$1 AND p.status<>'DRAFT' WHERE (l.breakdown->'Annual'->>'RuleID')::bigint=r.id)`, companyID, id)
+		tag, err := tx.Exec(ctx, `DELETE FROM payroll_annual_tax_rules WHERE id=$2 AND company_id=$1 AND reviewed_at IS NULL`, companyID, id)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return invalid("Aturan ini sudah dipakai oleh penggajian", "A payroll was calculated with these rules")
+			return invalid("Aturan ini sudah disetujui; perbaiki dengan memasukkan yang baru", "These rules were approved; correct them by entering new ones")
 		}
 		return record(ctx, tx, companyID, actorID, "payroll.annual_rule.deleted", "payroll_annual_tax_rule", id, nil)
 	})
@@ -166,11 +169,13 @@ const pensionOfLine = `(SELECT COALESCE(SUM((c->>'Employee')::bigint),0) FROM js
 
 // unpaidMonths counts the months of the tax year before period $1 in which each of the employees $2 was
 // employed and got no payroll. A month has the periods that were paid in it; where there is none, or
-// none that was paid here, it is as long as period $1 and as far from its pay day.
+// none that was paid here, it is as long as period $1 and as far from its pay day, unless a period that
+// was paid in another month has all of its days.
 const unpaidMonths = `WITH now AS (SELECT * FROM payroll_periods WHERE id=$1),
 	months AS (SELECT m AS month,(EXTRACT(MONTH FROM now.pay_date)-EXTRACT(MONTH FROM m))::int AS ago FROM now,GENERATE_SERIES(DATE_TRUNC('year',now.pay_date::timestamp),DATE_TRUNC('month',now.pay_date::timestamp)-INTERVAL '1 month',INTERVAL '1 month') m),
 	here AS (SELECT m.month,o.starts_on AS first,LEAST(o.pay_date,o.ends_on) AS last FROM now JOIN months m ON TRUE JOIN payroll_periods o ON o.company_id=now.company_id AND DATE_TRUNC('month',o.pay_date::timestamp)=m.month AND (o.status='OPEN' OR EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=o.id AND r.status='POSTED'))),
-	windows AS (SELECT * FROM here UNION ALL SELECT m.month,(now.starts_on-MAKE_INTERVAL(months=>m.ago))::date,(LEAST(now.pay_date,now.ends_on)-MAKE_INTERVAL(months=>m.ago))::date FROM now,months m WHERE NOT EXISTS (SELECT 1 FROM here h WHERE h.month=m.month))
+	windows AS (SELECT * FROM here UNION ALL SELECT m.month,w.first,w.last FROM now CROSS JOIN months m CROSS JOIN LATERAL (SELECT (now.starts_on-MAKE_INTERVAL(months=>m.ago))::date AS first,(LEAST(now.pay_date,now.ends_on)-MAKE_INTERVAL(months=>m.ago))::date AS last) w
+		WHERE NOT EXISTS (SELECT 1 FROM here h WHERE h.month=m.month) AND NOT EXISTS (SELECT 1 FROM payroll_periods o WHERE o.company_id=now.company_id AND o.starts_on<=w.first AND o.ends_on>=w.last AND (o.status='OPEN' OR EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=o.id AND r.status='POSTED'))))
 	SELECT e.id,COUNT(DISTINCT w.month)::int FROM windows w JOIN hr_employees e ON e.id=ANY($2)
 	WHERE e.hire_date<=w.last AND (e.termination_date IS NULL OR e.termination_date>=w.first)
 		AND (NOT EXISTS (SELECT 1 FROM hr_employee_job_history j WHERE j.employee_id=e.id AND j.valid_from<=w.last AND (j.valid_to IS NULL OR j.valid_to>=w.first))
@@ -242,7 +247,7 @@ func loadAnnual(ctx context.Context, tx pgx.Tx, run Run, ids []int64, works bool
 		switch {
 		case months < missing[employee]:
 			b.Problem = &MonthsError{Missing: missing[employee] - months}
-		case months > missing[employee]+1: // one month can have been paid in part
+		case months > missing[employee]:
 			b.Problem = ErrMonthsTwice
 		default:
 			b.Problem = nil
@@ -251,52 +256,115 @@ func loadAnnual(ctx context.Context, tx pgx.Tx, run Run, ids []int64, works bool
 	}); err != nil {
 		return nil, err
 	}
-	// A payroll of the year that is not posted would be left out, and one that comes later has
-	// counted without this one.
-	if rows, err = tx.Query(ctx, `SELECT e.id,p.code,p.later FROM payroll_periods now JOIN LATERAL (SELECT o.*,(o.pay_date,o.starts_on)>(now.pay_date,now.starts_on) AS later FROM payroll_periods o WHERE o.company_id=now.company_id AND o.id<>now.id AND EXTRACT(YEAR FROM o.pay_date)=EXTRACT(YEAR FROM now.pay_date)) p ON TRUE JOIN hr_employees e ON e.id=ANY($2)
-		WHERE now.id=$1 AND CASE WHEN p.later THEN EXISTS (SELECT 1 FROM payroll_runs r JOIN payroll_run_lines l ON l.run_id=r.id AND l.employee_id=e.id WHERE r.period_id=p.id AND r.status IN ('APPROVAL','POSTED'))
-			ELSE p.status='OPEN' AND NOT EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=p.id AND r.status='POSTED') AND `+payrollEligibleEmployeeSQL+` AND EXISTS `+salaryOfPeriod+` END
-		ORDER BY p.pay_date DESC,p.starts_on DESC`, run.PeriodID, ids); err != nil {
+	// What was given back by hand to somebody who has come back since.
+	if rows, err = tx.Query(ctx, `SELECT employee_id,returned FROM payroll_tax_settled WHERE tax_year=$1 AND employee_id=ANY($2)`, year, ids); err != nil {
 		return nil, err
 	}
-	var other RunError
-	_, err = pgx.ForEachRow(rows, []any{&employee, &other.Period, &other.Later}, func() error {
-		found := other
-		basis[employee].Problem = &found
+	var returned Money
+	_, err = pgx.ForEachRow(rows, []any{&employee, &returned}, func() error {
+		basis[employee].Earlier = append(basis[employee].Earlier, PPh21Period{Withheld: -returned})
 		return nil
 	})
 	return basis, err
 }
 
-// leftUnsettled finds employees e who left before period p of their company, and whose tax of the year
-// in which it is paid was not settled: they were still paid like everybody when their last payroll was
-// made. last is their latest line.
-const leftUnsettled = `hr_employees e ON e.company_id=p.company_id AND e.termination_date<p.starts_on
-	JOIN LATERAL (SELECT l.department_id,l.ptkp_code,l.breakdown->'Annual'->>'RuleID' AS rule FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.status='POSTED' JOIN payroll_periods o ON o.id=r.period_id AND EXTRACT(YEAR FROM o.pay_date)=EXTRACT(YEAR FROM p.pay_date) AND (o.pay_date,o.starts_on)<(p.pay_date,p.starts_on)
-		WHERE l.employee_id=e.id ORDER BY o.pay_date DESC,o.starts_on DESC LIMIT 1) last ON last.rule IS NULL AND NOT EXISTS (SELECT 1 FROM payroll_tax_settled d WHERE d.employee_id=e.id AND d.tax_year=EXTRACT(YEAR FROM p.pay_date))`
+// otherRun is a payroll of the same tax year that stands in the way of one.
+type otherRun struct {
+	RunError
+	SameMonth bool
+	Annual    bool // it has settled the year
+}
 
-// settleLeavers adds a line for those who left without their year being settled, if they get tax back. A
-// line cannot ask for money; they pay what is missing with their own return, and the page of the
-// run names them.
-func settleLeavers(ctx context.Context, tx pgx.Tx, run Run, rules Rules, policy Policy, lines *lineBatch) error {
-	rows, err := tx.Query(ctx, `SELECT e.id,e.name,last.department_id,last.ptkp_code FROM payroll_periods p JOIN `+leftUnsettled+`
+// matters says whether a payroll has to wait for the other one. The last tax period needs all of the
+// year, any other one its month, and nothing can come before what has settled the year.
+func (o otherRun) matters(last bool) bool { return last || o.SameMonth || o.Later && o.Annual }
+
+// otherRuns finds payrolls of the tax year of a run that would be left out of it: earlier ones that are
+// not posted, and later ones that were submitted. The first of an employee is the earliest.
+func otherRuns(ctx context.Context, tx pgx.Tx, run Run, ids []int64) (map[int64][]otherRun, error) {
+	rows, err := tx.Query(ctx, `SELECT e.id,p.code,p.later,DATE_TRUNC('month',p.pay_date::timestamp)=DATE_TRUNC('month',now.pay_date::timestamp),COALESCE(line.annual,FALSE)
+		FROM payroll_periods now JOIN LATERAL (SELECT o.*,(o.pay_date,o.starts_on)>(now.pay_date,now.starts_on) AS later FROM payroll_periods o WHERE o.company_id=now.company_id AND o.id<>now.id AND EXTRACT(YEAR FROM o.pay_date)=EXTRACT(YEAR FROM now.pay_date)) p ON TRUE JOIN hr_employees e ON e.id=ANY($2)
+		LEFT JOIN LATERAL (SELECT BOOL_OR(l.breakdown->'Annual'->>'RuleID' IS NOT NULL) AS annual FROM payroll_runs r JOIN payroll_run_lines l ON l.run_id=r.id AND l.employee_id=e.id WHERE p.later AND r.period_id=p.id AND r.status IN ('APPROVAL','POSTED') HAVING COUNT(*)>0) line ON TRUE
+		WHERE now.id=$1 AND CASE WHEN p.later THEN line.annual IS NOT NULL
+			ELSE p.status='OPEN' AND NOT EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=p.id AND r.status='POSTED') AND `+payrollEligibleEmployeeSQL+` AND EXISTS `+salaryOfPeriod+` END
+		ORDER BY p.pay_date,p.starts_on`, run.PeriodID, ids)
+	if err != nil {
+		return nil, err
+	}
+	others := map[int64][]otherRun{}
+	var employee int64
+	var other otherRun
+	_, err = pgx.ForEachRow(rows, []any{&employee, &other.Period, &other.Later, &other.SameMonth, &other.Annual}, func() error {
+		others[employee] = append(others[employee], other)
+		return nil
+	})
+	return others, err
+}
+
+// inTheWay returns what an employee's pay has to wait for, or nil.
+func inTheWay(others []otherRun, last bool) error {
+	for _, other := range others {
+		if other.matters(last) {
+			found := other.RunError
+			return &found
+		}
+	}
+	return nil
+}
+
+// monthSoFar returns what other payrolls of the month of a run had, by employee.
+func monthSoFar(ctx context.Context, tx pgx.Tx, run Run) (map[int64]MonthSoFar, error) {
+	rows, err := tx.Query(ctx, `SELECT l.employee_id,SUM(COALESCE((l.breakdown->>'TaxableGross')::bigint,l.gross::bigint))::bigint,SUM(l.pph21)::bigint
+		FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.company_id=$1 AND r.status='POSTED' AND r.id<>$2 JOIN payroll_periods p ON p.id=r.period_id AND DATE_TRUNC('month',p.pay_date::timestamp)=DATE_TRUNC('month',$3::timestamp) GROUP BY 1`, run.CompanyID, run.ID, run.PayDate)
+	if err != nil {
+		return nil, err
+	}
+	months := map[int64]MonthSoFar{}
+	var employee int64
+	var month MonthSoFar
+	_, err = pgx.ForEachRow(rows, []any{&employee, &month.Gross, &month.Withheld}, func() error {
+		months[employee] = month
+		return nil
+	})
+	return months, err
+}
+
+// notSettled finds employees e of the company of period p who had income in the year in which it is
+// paid, and whose tax of that year nobody has settled: everybody who left before it, and in the last
+// payroll of the year everybody else, who may be on leave or without a salary. last is their latest
+// line, also of a run that waits for approval.
+const notSettled = `hr_employees e ON e.company_id=p.company_id
+	JOIN LATERAL (SELECT l.department_id,l.ptkp_code,l.breakdown->'Annual'->>'RuleID' AS rule FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.status IN ('APPROVAL','POSTED') JOIN payroll_periods o ON o.id=r.period_id AND EXTRACT(YEAR FROM o.pay_date)=EXTRACT(YEAR FROM p.pay_date) AND (o.pay_date,o.starts_on)<(p.pay_date,p.starts_on)
+		WHERE l.employee_id=e.id ORDER BY o.pay_date DESC,o.starts_on DESC LIMIT 1) last ON last.rule IS NULL AND NOT EXISTS (SELECT 1 FROM payroll_tax_settled d WHERE d.employee_id=e.id AND d.tax_year=EXTRACT(YEAR FROM p.pay_date))
+		AND (e.termination_date<p.starts_on OR EXTRACT(MONTH FROM p.pay_date)=12 AND NOT EXISTS (SELECT 1 FROM payroll_periods o WHERE o.company_id=p.company_id AND o.status='OPEN' AND EXTRACT(YEAR FROM o.pay_date)=EXTRACT(YEAR FROM p.pay_date) AND (o.pay_date,o.starts_on)>(p.pay_date,p.starts_on)))`
+
+// yearsLeftOpen counts who was paid by a company in the year before a day, and whose tax of that year
+// nobody has settled.
+const yearsLeftOpen = `SELECT COUNT(*) FROM (SELECT DISTINCT ON (l.employee_id) l.employee_id,l.breakdown->'Annual'->>'RuleID' AS rule FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.company_id=$1 AND r.status='POSTED' JOIN payroll_periods p ON p.id=r.period_id AND EXTRACT(YEAR FROM p.pay_date)=EXTRACT(YEAR FROM $2::date)-1 ORDER BY l.employee_id,p.pay_date DESC,p.starts_on DESC) last
+	WHERE last.rule IS NULL AND NOT EXISTS (SELECT 1 FROM payroll_tax_settled d WHERE d.employee_id=last.employee_id AND d.tax_year=EXTRACT(YEAR FROM $2::date)-1)`
+
+// settleOthers adds a line for those whose year nobody else settles, if they get tax back. A line
+// cannot ask for money; they pay what is missing with their own return, and the page of the run
+// names them. paid are those whom the run pays.
+func settleOthers(ctx context.Context, tx pgx.Tx, run Run, paid map[int64]bool, rules Rules, policy Policy, lines *lineBatch) error {
+	rows, err := tx.Query(ctx, `SELECT e.id,last.department_id,last.ptkp_code FROM payroll_periods p JOIN `+notSettled+`
 		WHERE p.id=$1 AND NOT EXISTS (SELECT 1 FROM payroll_adjustments a WHERE a.period_id=p.id AND a.employee_id=e.id) AND NOT EXISTS (SELECT 1 FROM payroll_thr t WHERE t.period_id=p.id AND t.employee_id=e.id) ORDER BY e.id`, run.PeriodID)
 	if err != nil {
 		return err
 	}
-	type leaver struct {
+	type person struct {
 		ID           int64
-		Name         string
 		DepartmentID *int64
 		PTKP         string
 	}
-	leavers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[leaver])
+	people, err := pgx.CollectRows(rows, pgx.RowToStructByPos[person])
 	if err != nil {
 		return err
 	}
+	people = slices.DeleteFunc(people, func(p person) bool { return paid[p.ID] })
 	var ids []int64
-	for _, l := range leavers {
-		ids = append(ids, l.ID)
+	for _, p := range people {
+		ids = append(ids, p.ID)
 	}
 	basis, err := loadAnnual(ctx, tx, run, ids, false)
 	if errors.Is(err, ErrNoAnnualRules) {
@@ -305,13 +373,20 @@ func settleLeavers(ctx context.Context, tx pgx.Tx, run Run, rules Rules, policy 
 	if err != nil {
 		return err
 	}
+	others, err := otherRuns(ctx, tx, run, ids)
+	if err != nil {
+		return err
+	}
 	policy.RoundingUnit = 1 // tax that comes back is no wage
-	for _, l := range leavers {
-		result, err := Calculate(Input{EmployeeID: l.ID, PTKPCode: l.PTKP, LeaveDaysExact: "0", Annual: basis[l.ID]}, rules, policy)
-		if err != nil {
+	for _, p := range people {
+		if inTheWay(others[p.ID], true) != nil {
 			continue
 		}
-		if err := lines.add(run.ID, l.DepartmentID, result); err != nil {
+		result, err := Calculate(Input{EmployeeID: p.ID, PTKPCode: p.PTKP, LeaveDaysExact: "0", Annual: basis[p.ID]}, rules, policy)
+		if err != nil || result.Short > 0 {
+			continue
+		}
+		if err := lines.add(run.ID, p.DepartmentID, result); err != nil {
 			return err
 		}
 	}
@@ -326,9 +401,10 @@ type Opening struct {
 	Source                   string
 }
 
-// settledYear says whether the latest payroll of an employee in a year has settled its tax. Somebody who
-// came back since is paid like everybody.
-const settledYear = `SELECT COALESCE((SELECT l.breakdown->'Annual'->>'RuleID' IS NOT NULL FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.status IN ('APPROVAL','POSTED') JOIN payroll_periods p ON p.id=r.period_id WHERE l.employee_id=$1 AND EXTRACT(YEAR FROM p.pay_date)=$2 ORDER BY p.pay_date DESC,p.starts_on DESC LIMIT 1),FALSE)`
+// settledYear says whether the latest payroll of an employee in a year has settled its tax for good.
+// Somebody who left and works here again will be settled once more.
+const settledYear = `SELECT COALESCE((SELECT l.breakdown->'Annual'->>'RuleID' IS NOT NULL AND (e.termination_date IS NOT NULL OR EXTRACT(MONTH FROM p.pay_date)=12) FROM payroll_run_lines l JOIN hr_employees e ON e.id=l.employee_id JOIN payroll_runs r ON r.id=l.run_id AND r.status IN ('APPROVAL','POSTED') JOIN payroll_periods p ON p.id=r.period_id
+	WHERE l.employee_id=$1 AND EXTRACT(YEAR FROM p.pay_date)=$2 ORDER BY p.pay_date DESC,p.starts_on DESC LIMIT 1),FALSE)`
 
 // SetOpening stores the opening figures of somebody, found by number.
 func (r *Repository) SetOpening(ctx context.Context, companyID, actorID int64, employee string, in Opening) error {
@@ -336,8 +412,8 @@ func (r *Repository) SetOpening(ctx context.Context, companyID, actorID int64, e
 	switch {
 	case in.Year < 2000 || in.Year > 2200:
 		return invalid("Isi tahun pajak", "Enter the tax year")
-	case in.Months < 1 || in.Months > 12:
-		return invalid("Jumlah bulan antara 1 dan 12", "The number of months is between 1 and 12")
+	case in.Months < 0 || in.Months > 12:
+		return invalid("Jumlah bulan antara 0 dan 12", "The number of months is between 0 and 12")
 	case in.Gross < 0 || in.Pension < 0 || in.Withheld < 0 || in.Pension+in.Withheld > in.Gross:
 		return invalid("Iuran dan pajak tidak dapat melebihi penghasilan bruto", "Contributions and tax cannot exceed the gross income")
 	case in.Source == "" || len(in.Source) > 200:
@@ -390,12 +466,15 @@ func (r *Repository) RemoveOpening(ctx context.Context, companyID, actorID, empl
 	})
 }
 
-// SettleElsewhere says that the tax of somebody's year was settled without Odyssey after they left. An
-// empty reason takes that back.
-func (r *Repository) SettleElsewhere(ctx context.Context, companyID, actorID, employeeID int64, year int, reason string) error {
+// SettleElsewhere says that the tax of somebody's year was settled without Odyssey, and what they were
+// given back. It is for people who left, and for years that are over. An empty reason takes it back.
+func (r *Repository) SettleElsewhere(ctx context.Context, companyID, actorID, employeeID int64, year int, returned Money, reason string) error {
 	reason = strings.TrimSpace(reason)
-	if len(reason) > 200 {
+	switch {
+	case len(reason) > 200:
 		return invalid("Alasannya terlalu panjang", "The reason is too long")
+	case returned < 0:
+		return invalid("Jumlah tidak boleh negatif", "The amount cannot be negative")
 	}
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		if err := lockCompany(ctx, tx, companyID); err != nil {
@@ -405,19 +484,20 @@ func (r *Repository) SettleElsewhere(ctx context.Context, companyID, actorID, em
 			return err
 		}
 		if reason == "" {
-			if _, err := tx.Exec(ctx, `DELETE FROM payroll_tax_settled WHERE employee_id=$1 AND tax_year=$2`, employeeID, year); err != nil {
+			if _, err := tx.Exec(ctx, `DELETE FROM payroll_tax_settled d USING hr_employees e WHERE e.id=d.employee_id AND e.company_id=$1 AND d.employee_id=$2 AND d.tax_year=$3`, companyID, employeeID, year); err != nil {
 				return err
 			}
 			return record(ctx, tx, companyID, actorID, "payroll.tax_year.reopened", "hr_employee", employeeID, map[string]any{"year": year})
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO payroll_tax_settled(employee_id,tax_year,reason,created_by) SELECT e.id,$3::int,$4,$5 FROM hr_employees e WHERE e.id=$2 AND e.company_id=$1 AND EXTRACT(YEAR FROM e.termination_date)<=$3::int ON CONFLICT(employee_id,tax_year) DO UPDATE SET reason=EXCLUDED.reason,created_by=EXCLUDED.created_by,created_at=NOW()`, companyID, employeeID, year, reason, actorID)
+		tag, err := tx.Exec(ctx, `INSERT INTO payroll_tax_settled(employee_id,tax_year,reason,returned,created_by) SELECT e.id,$3::int,$4,$6,$5 FROM hr_employees e WHERE e.id=$2 AND e.company_id=$1 AND (EXTRACT(YEAR FROM e.termination_date)<=$3::int OR $3::int<EXTRACT(YEAR FROM $7::date))
+			ON CONFLICT(employee_id,tax_year) DO UPDATE SET reason=EXCLUDED.reason,returned=EXCLUDED.returned,created_by=EXCLUDED.created_by,created_at=NOW()`, companyID, employeeID, year, reason, actorID, int64(returned), shared.BusinessToday())
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return invalid("Hanya untuk karyawan yang sudah berhenti", "Only for somebody who has left")
+			return invalid("Hanya untuk karyawan yang sudah berhenti, atau tahun yang sudah lewat", "Only for somebody who has left, or a year that is over")
 		}
-		return record(ctx, tx, companyID, actorID, "payroll.tax_year.settled_elsewhere", "hr_employee", employeeID, map[string]any{"year": year, "reason": reason})
+		return record(ctx, tx, companyID, actorID, "payroll.tax_year.settled_elsewhere", "hr_employee", employeeID, map[string]any{"year": year, "reason": reason, "returned": int64(returned)})
 	})
 }
 
@@ -435,6 +515,14 @@ type TaxYear struct {
 	JobExpense, Net, PTKPAnnual, Taxable, Owed Money
 }
 
+// Short is what was withheld too little of a year that is settled.
+func (y TaxYear) Short() Money {
+	if !y.Final {
+		return 0
+	}
+	return max(y.Owed-y.Withheld, 0)
+}
+
 // TaxYears lists the tax of a year by employee.
 func (r *Repository) TaxYears(ctx context.Context, companyID int64, year int) ([]TaxYear, error) {
 	rows, err := r.pool.Query(ctx, `WITH paid AS (
@@ -442,7 +530,7 @@ func (r *Repository) TaxYears(ctx context.Context, companyID int64, year int) ([
 			FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.company_id=$1 AND r.status='POSTED' JOIN payroll_periods p ON p.id=r.period_id AND EXTRACT(YEAR FROM p.pay_date)=$2),
 		sums AS (SELECT employee_id,COUNT(DISTINCT month) AS months,SUM(gross) AS gross,SUM(tax) AS tax,SUM(pension) AS pension FROM paid GROUP BY 1),
 		latest AS (SELECT DISTINCT ON (employee_id) employee_id,ptkp_code,annual FROM paid ORDER BY employee_id,pay_date DESC,starts_on DESC)
-		SELECT e.id,e.employee_number,e.name,e.tax_id,COALESCE(latest.ptkp_code,''),LEAST(COALESCE(s.months,0)+COALESCE(o.months,0),12)::bigint,(COALESCE(s.gross,0)+COALESCE(o.gross,0))::bigint,(COALESCE(s.pension,0)+COALESCE(o.pension,0))::bigint,(COALESCE(s.tax,0)+COALESCE(o.withheld,0))::bigint,
+		SELECT e.id,e.employee_number,e.name,e.tax_id,COALESCE(latest.ptkp_code,''),LEAST(COALESCE(s.months,0)+COALESCE(o.months,0),12)::bigint,(COALESCE(s.gross,0)+COALESCE(o.gross,0))::bigint,(COALESCE(s.pension,0)+COALESCE(o.pension,0))::bigint,(COALESCE(s.tax,0)+COALESCE(o.withheld,0)-COALESCE((SELECT d.returned FROM payroll_tax_settled d WHERE d.employee_id=e.id AND d.tax_year=$2),0))::bigint,
 			o.employee_id IS NOT NULL,COALESCE(o.source,''),COALESCE((latest.annual->>'RuleID')::bigint,0)>0,COALESCE(EXTRACT(YEAR FROM e.termination_date)<=$2,FALSE),COALESCE((SELECT d.reason FROM payroll_tax_settled d WHERE d.employee_id=e.id AND d.tax_year=$2),''),
 			COALESCE((latest.annual->>'JobExpense')::bigint,0),COALESCE((latest.annual->>'NetIncome')::bigint,0),COALESCE((latest.annual->>'PTKPAnnual')::bigint,0),COALESCE((latest.annual->>'TaxableIncome')::bigint,0),COALESCE((latest.annual->>'AnnualPPh21')::bigint,0)
 		FROM hr_employees e LEFT JOIN sums s ON s.employee_id=e.id LEFT JOIN latest ON latest.employee_id=e.id LEFT JOIN payroll_tax_openings o ON o.employee_id=e.id AND o.tax_year=$2

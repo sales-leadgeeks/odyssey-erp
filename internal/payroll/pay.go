@@ -187,6 +187,33 @@ func takeBack(ctx context.Context, tx pgx.Tx, ledger JournalPoster, companyID, a
 	return err
 }
 
+// BackToDraft implements Store: a run that was approved and cannot be posted, because its books are
+// closed or an account is gone. It can be corrected, or its period let go.
+func (r *Repository) BackToDraft(ctx context.Context, companyID, actorID, runID int64, reason string) error {
+	reason, err := reasonOf(reason)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		var request int64
+		err := tx.QueryRow(ctx, `UPDATE payroll_runs r SET status='DRAFT',approval_request_id=NULL,submitted_at=NULL,updated_at=NOW() FROM approval_requests q WHERE r.id=$2 AND r.company_id=$1 AND r.status='APPROVAL' AND q.id=r.approval_request_id AND q.status='APPROVED' RETURNING q.id`, companyID, runID).Scan(&request)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvalidState
+		}
+		if err != nil {
+			return err
+		}
+		// Whoever approved it has nothing left to do.
+		if _, err := tx.Exec(ctx, `UPDATE approval_requests SET applied_at=NOW() WHERE id=$1 AND applied_at IS NULL`, request); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO payroll_run_events(run_id,event_type,actor_id,note) VALUES($1,'REJECTED',$2,$3)`, runID, actorID, reason); err != nil {
+			return err
+		}
+		return record(ctx, tx, companyID, actorID, "payroll.back_to_draft", "payroll_run", runID, map[string]any{"reason": reason})
+	})
+}
+
 // Reverse implements Store: a posted run that was wrong. Its period can be calculated anew.
 func (r *Repository) Reverse(ctx context.Context, companyID, actorID, runID int64, reason string, ledger JournalPoster) error {
 	reason, err := reasonOf(reason)
@@ -246,6 +273,11 @@ func (s *Service) Pay(ctx context.Context, companyID, actorID, runID, bankAccoun
 // UndoPayment takes the record of a payment back.
 func (s *Service) UndoPayment(ctx context.Context, companyID, actorID, runID int64, reason string) error {
 	return s.store.UndoPayment(ctx, companyID, actorID, runID, reason, s.ledger)
+}
+
+// BackToDraft takes an approved run back that cannot be posted.
+func (s *Service) BackToDraft(ctx context.Context, companyID, actorID, runID int64, reason string) error {
+	return s.store.BackToDraft(ctx, companyID, actorID, runID, reason)
 }
 
 // Reverse takes a posted run back that was not paid.

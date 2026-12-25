@@ -95,7 +95,12 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
   figures on `/payroll/tax` for the months that were paid outside Odyssey (decision 92). Earlier
   releases withheld by monthly rates in those months, too. A past December has to be settled by hand.
   People who left earlier this year get back what was withheld too much with the next run, once
-  there are rules: if that was settled by hand already, say so on `/payroll/tax` before it.
+  there are rules: if that was settled by hand already, say so on `/payroll/tax` before it. The last
+  payroll of the year does the same for people it does not pay, such as those on leave (decision 96).
+  Payrolls name how many people were not settled in the year before; say on `/payroll/tax` how that was done.
+- `v0.10-core` has the list of payrolls only, as it was released. Setting payroll up, one-offs, paying,
+  reversing and the tax of the year need `v0.11-finance` or `full`; under `v0.10-core` a payroll of
+  December is refused until rules were entered there (decision 95).
 - Sales at the till are reported in total only for a company that says so in its tax identity; the
   tax adviser has to agree that it may (decision 89).
 - Tax is withheld from suppliers with the payment, on the amount without VAT, and at the exchange

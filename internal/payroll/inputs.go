@@ -51,15 +51,13 @@ func mustBePaid(ctx context.Context, tx pgx.Tx, periodID, employeeID int64) erro
 	return nil
 }
 
-func usableComponent(ctx context.Context, tx pgx.Tx, companyID, id int64) error {
-	var usable bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_components WHERE id=$2 AND company_id=$1 AND is_active AND kind IN ('EARNING','DEDUCTION'))`, companyID, id).Scan(&usable); err != nil {
-		return err
+// usableComponent returns the kind of a component that is offered.
+func usableComponent(ctx context.Context, tx pgx.Tx, companyID, id int64) (kind string, err error) {
+	err = tx.QueryRow(ctx, `SELECT kind FROM payroll_components WHERE id=$2 AND company_id=$1 AND is_active AND kind IN ('EARNING','DEDUCTION')`, companyID, id).Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = invalid("Pilih komponennya", "Choose the component")
 	}
-	if !usable {
-		return invalid("Pilih komponennya", "Choose the component")
-	}
-	return nil
+	return kind, err
 }
 
 func positive(amount Money) error {
@@ -69,11 +67,15 @@ func positive(amount Money) error {
 	return nil
 }
 
-// AddAdjustment pays or deducts something once, in a period.
+// LastYear is the tax year before that of the run.
+func (d Detail) LastYear() int { return d.PayDate.Year() - 1 }
+
+// AddAdjustment pays or deducts something once, in a period. An addition below zero takes pay away that
+// was not earned, such as for days before somebody began: unlike a deduction it is not taxed.
 func (r *Repository) AddAdjustment(ctx context.Context, companyID, actorID, periodID int64, employee string, componentID int64, amount Money, reason string) error {
 	reason = strings.TrimSpace(reason)
-	if err := positive(amount); err != nil {
-		return err
+	if amount == 0 {
+		return positive(amount)
 	}
 	if reason == "" || len(reason) > 200 {
 		return invalid("Tulis alasannya", "Say why")
@@ -89,8 +91,12 @@ func (r *Repository) AddAdjustment(ctx context.Context, companyID, actorID, peri
 		if err := mustBePaid(ctx, tx, periodID, employeeID); err != nil {
 			return err
 		}
-		if err := usableComponent(ctx, tx, companyID, componentID); err != nil {
+		kind, err := usableComponent(ctx, tx, companyID, componentID)
+		if err != nil {
 			return err
+		}
+		if kind == KindDeduction && amount < 0 {
+			return positive(amount)
 		}
 		var id int64
 		err = tx.QueryRow(ctx, `INSERT INTO payroll_adjustments(employee_id,period_id,component_id,amount,reason,created_by) SELECT $1,$2,$3,$4,$5,$6
@@ -232,7 +238,7 @@ func (r *Repository) AddRecurring(ctx context.Context, companyID, actorID int64,
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM hr_employees WHERE id=$1 FOR NO KEY UPDATE`, id); err != nil {
 			return err
 		}
-		if err := usableComponent(ctx, tx, companyID, componentID); err != nil {
+		if _, err := usableComponent(ctx, tx, companyID, componentID); err != nil {
 			return err
 		}
 		var taken bool
@@ -304,8 +310,10 @@ type Detail struct {
 	Adjustments []Adjustment
 	THRs        []THR
 	Unpaid      []string // employees without a salary for the pay day
-	Returned    []string // people who left, and who get tax of the year back with this run
-	Unsettled   []string // people who left, and whose tax of the year this run does not settle
+	Returned    []string // people whom this run does not pay, and who get tax of the year back with it
+	Short       []string // people whose tax was more than their pay
+	LeftOpen    int      // people whose tax of the year before nobody has settled
+	Unsettled   []string // people whose tax of the year this run would settle, and cannot
 	NoBank      []string // employees who are not in the file for the bank
 	Late        []string // overtime that HR could not approve, because the run of its period was posted
 	Components  []Component
@@ -402,10 +410,16 @@ func (r *Repository) Detail(ctx context.Context, companyID, runID int64, search 
 	if d.Unpaid, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_periods p JOIN hr_employees e ON e.company_id=p.company_id AND `+payrollEligibleEmployeeSQL+` WHERE p.id=$1 AND p.company_id=$2 AND NOT EXISTS `+salaryOfPeriod+` ORDER BY e.name LIMIT 101`, d.PeriodID, companyID)); err != nil {
 		return d, err
 	}
-	if d.Returned, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_run_lines l JOIN payroll_periods p ON p.id=$1 AND p.company_id=$2 JOIN hr_employees e ON e.id=l.employee_id AND e.termination_date<p.starts_on WHERE l.run_id=$3 ORDER BY e.name LIMIT 101`, d.PeriodID, companyID, runID)); err != nil {
+	if d.Returned, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_run_lines l JOIN payroll_periods p ON p.id=$1 AND p.company_id=$2 JOIN hr_employees e ON e.id=l.employee_id AND l.base_salary=0 AND l.net_pay>0 AND l.breakdown->'Annual'->>'RuleID' IS NOT NULL WHERE l.run_id=$3 ORDER BY e.name LIMIT 101`, d.PeriodID, companyID, runID)); err != nil {
 		return d, err
 	}
-	if d.Unsettled, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_periods p JOIN `+leftUnsettled+` WHERE p.id=$1 AND p.company_id=$2 AND NOT EXISTS (SELECT 1 FROM payroll_run_lines l WHERE l.run_id=$3 AND l.employee_id=e.id) ORDER BY e.name LIMIT 101`, d.PeriodID, companyID, runID)); err != nil {
+	if err = r.pool.QueryRow(ctx, yearsLeftOpen, companyID, d.PayDate).Scan(&d.LeftOpen); err != nil {
+		return d, err
+	}
+	if d.Short, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name||' · Rp '||(l.breakdown->>'Short') FROM payroll_run_lines l JOIN payroll_periods p ON p.id=$1 AND p.company_id=$2 JOIN hr_employees e ON e.id=l.employee_id WHERE l.run_id=$3 AND (l.breakdown->>'Short')::bigint>0 ORDER BY e.name LIMIT 101`, d.PeriodID, companyID, runID)); err != nil {
+		return d, err
+	}
+	if d.Unsettled, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_periods p JOIN `+notSettled+` WHERE p.id=$1 AND p.company_id=$2 AND NOT EXISTS (SELECT 1 FROM payroll_run_lines l WHERE l.run_id=$3 AND l.employee_id=e.id) ORDER BY e.name LIMIT 101`, d.PeriodID, companyID, runID)); err != nil {
 		return d, err
 	}
 	if d.NoBank, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN LATERAL `+bankOnPayDay+` c ON TRUE

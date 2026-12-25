@@ -46,12 +46,22 @@ missing.
    **Propose for everybody** fills in a month of pay (base salary and fixed allowances) after a year of
    service and a twelfth for each month before, for those who had none this year. Employees who celebrate
    another holiday have to be removed.
+   For days that were not worked enter an addition below zero, with a taxed component: it lowers gross,
+   tax and expense. A deduction does not; it is taken from pay that was earned and taxed.
 3. Submitting calculates once more. If the figures are not those that the page showed, the new ones are
    shown and nothing is submitted. It is also refused while an account or an open accounting period is missing.
 4. The approval posts the run: journal, status, payment batch and payslips in one transaction. If it
    cannot be posted then, the run says so, and **Post** (`payroll.post`) does it later. After a
-   rejection it is a draft again, with the reason.
+   rejection it is a draft again, with the reason. One that will never be posted, because its books were
+   closed meanwhile, is made a draft again with a reason (`payroll.post`).
 5. The bank file has everybody with a bank account.
+
+## Tax of a month
+
+The monthly rate is that of everything paid in a month. A second payment in it withholds what the month
+owes less what the first one withheld, so the first one has to be posted before. If the tax is more than
+the pay, as much is withheld as there is, and the page of the run says who still owes how much; the
+last payroll of the year takes it into account. With a deduction on top, the run is refused instead.
 
 ## The tax of the year
 
@@ -67,16 +77,20 @@ withheld too much goes back to the employee with that pay.
 - **Figures of the year** are those of the posted runs: gross with the taxable contributions of the
   employer, JHT and JP that the employee paid, PPh 21. A run is refused while there are months in which
   somebody was employed and was not paid here; it says how many. Enter opening figures for all of them
-  on `/payroll/tax`, zero for months without pay. They cannot repeat months that were paid here.
+  on `/payroll/tax`, zero for months without pay. The number of months is exactly that of the months
+  that were not paid here; it is 0 if only part of a month was paid elsewhere.
 - **Order**: every payroll of the year has to be posted before the one that settles it. Two payments in
   December are posted one after the other. A period that will not be paid with Odyssey, such as one
   of a trial, is marked **Not paid here** on `/payroll/settings`, with a reason; its month then needs
   opening figures.
 - **Somebody who comes back** in the year in which they left is settled again, with all of the year.
+- **Somebody whom the last payroll of the year does not pay**, because they are on leave or have no salary,
+  is settled with it, too, if tax comes back. The page of the run names those who are not settled.
 - **Somebody whose leaving is recorded after their last payroll** gets a line of their own in the next run
   of the year, if tax comes back; the page of the run names them. If that was settled by hand, say so on
-  `/payroll/tax` and calculate again. If too little was withheld, they settle it in
-  their own return. After December they stay on `/payroll/tax` as not settled.
+  `/payroll/tax`, with what was given back, and calculate again. If too little was withheld, they settle it in
+  their own return. A year that is over and was not settled is shown there, and on the payrolls of the
+  year after it, until somebody says how it was settled.
 - The tax year and month are those of the pay day. PTKP is deducted for the whole year, with the status
   on the pay day: change it from 1 January only.
 - `/payroll/tax` shows the year by employee and exports it as CSV, for the certificates (BPA1), which
@@ -112,7 +126,7 @@ Offboarding relies on this rule. Starting an offboarding checklist records `term
 
 `Repository.CreatePeriod` creates OPEN periods and rejects any period that overlaps an existing period of the same company (`ErrPeriodOverlap`), checked in the same transaction. There is no database exclusion constraint, so pre-existing overlapping data cannot break migrations.
 
-**Final-period pay is not prorated.** A leaver whose termination date falls inside a period receives the full base salary and allowances for that period; the engine does not scale by days worked. If a partial month is owed, enter a one-off deduction adjustment for the difference on that period before the run is submitted for approval. The same applies to a rehire that starts mid-period.
+**Final-period pay is not prorated.** A leaver whose termination date falls inside a period receives the full base salary and allowances for that period; the engine does not scale by days worked. If a partial month is owed, enter a one-off addition below zero, with a taxed component, for the difference on that period before the run is submitted for approval. A deduction would leave the tax on pay that nobody received. The same applies to a rehire that starts mid-period.
 
 **Rehire.** Recording an ACTIVE job change effective after the termination date clears `termination_date` and `termination_reason` (audited `EMPLOYEE_REHIRED`), so the employee is selected again by the rule above. The scheduled `hr:apply_job_changes` job skips employees that still have a termination date.
 

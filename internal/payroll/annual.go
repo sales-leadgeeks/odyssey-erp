@@ -10,7 +10,7 @@ var (
 	ErrInvalidAnnualPolicy = errors.New("payroll: invalid annual PPh 21 policy")
 	// ErrNoAnnualRules refuses a run with somebody's last tax period.
 	ErrNoAnnualRules = errors.New("payroll: no reviewed rules for the tax of the year")
-	// ErrMonthsTwice refuses opening figures for months that were paid with Odyssey.
+	// ErrMonthsTwice refuses opening figures for more months than were not paid with Odyssey.
 	ErrMonthsTwice = errors.New("payroll: opening figures repeat months of the tax year")
 )
 

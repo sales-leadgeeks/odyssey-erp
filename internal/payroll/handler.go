@@ -66,6 +66,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/{id}/post", h.act("Penggajian dibukukan / The payroll was posted", func(r *http.Request, _, user, id int64) error {
 			return h.service.Finish(r.Context(), id, user)
 		}))
+		r.Post("/{id}/draft", h.act("Kembali menjadi draf / It is a draft again", func(r *http.Request, company, user, id int64) error {
+			return h.service.BackToDraft(r.Context(), company, user, id, r.PostFormValue("draft_reason"))
+		}))
 		r.Post("/{id}/pay", h.act("Pembayaran dicatat / The payment was recorded", func(r *http.Request, company, user, id int64) error {
 			bank, _ := strconv.ParseInt(r.PostFormValue("bank_account_id"), 10, 64)
 			day, err := shared.DayOr(r.PostFormValue("paid_on"), time.Time{})

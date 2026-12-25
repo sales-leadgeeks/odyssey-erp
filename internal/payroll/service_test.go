@@ -72,6 +72,7 @@ func (s *storeFake) Pay(context.Context, int64, int64, int64, int64, time.Time, 
 func (s *storeFake) UndoPayment(context.Context, int64, int64, int64, string, JournalPoster) error {
 	return nil
 }
+func (s *storeFake) BackToDraft(context.Context, int64, int64, int64, string) error { return nil }
 func (s *storeFake) Reverse(context.Context, int64, int64, int64, string, JournalPoster) error {
 	return nil
 }

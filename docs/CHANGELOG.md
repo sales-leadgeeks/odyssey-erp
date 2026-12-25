@@ -66,7 +66,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   Migration `000194`.
 - PPh 21 of December, and of the month in which somebody leaves, is that of the whole year less what was
   withheld ([guide](guides/payroll.md#the-tax-of-the-year)). Such a payroll needs rules for the year, which
-  a second person approves, and is refused without them. Migration `000195`.
+  a second person approves, and is refused without them. The last payroll of the year also settles
+  people it does not pay, and a second payday in a month is taxed with the first. Migration `000195`.
 - A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
   reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
   runs that were paid. Migration `000196`.

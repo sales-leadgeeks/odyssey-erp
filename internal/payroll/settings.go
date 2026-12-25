@@ -146,7 +146,7 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings,
 	}
 	if rows, err = r.pool.Query(ctx, `SELECT p.id,p.code,p.starts_on,p.ends_on,p.pay_date,p.status='OPEN',COALESCE((SELECT MAX(r.id) FROM payroll_runs r WHERE r.period_id=p.id AND r.status<>'REVERSED'),0),
 			EXISTS (SELECT 1 FROM payroll_adjustments a WHERE a.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_thr t WHERE t.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_overtime o WHERE o.period_id=p.id) OR EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=p.id),EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=p.id AND r.status IN ('APPROVAL','POSTED'))
-		FROM payroll_periods p WHERE p.company_id=$1 ORDER BY p.starts_on DESC LIMIT 36`, companyID); err != nil {
+		FROM payroll_periods p WHERE p.company_id=$1 ORDER BY p.starts_on DESC LIMIT 120`, companyID); err != nil {
 		return s, err
 	}
 	if s.Periods, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Period]); err != nil {

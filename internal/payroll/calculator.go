@@ -69,9 +69,14 @@ type Input struct {
 	// LeaveDaysExact is the unrounded approved leave total (e.g. "1.5"); informational only.
 	LeaveDaysExact             string
 	BPJSHealth, BPJSEmployment bool
+	// Month is what earlier payrolls of the same month had: the monthly rate is for all of it.
+	Month MonthSoFar
 	// Annual is set in the last tax period of the employee.
 	Annual *AnnualBasis
 }
+
+// MonthSoFar is the taxable income of a month and the tax withheld from it.
+type MonthSoFar struct{ Gross, Withheld Money }
 
 // Item is an addition to somebody's pay or a deduction from it.
 type Item struct {
@@ -101,14 +106,16 @@ type Result struct {
 	Contributions                         []Contribution
 	Items                                 []Item
 	// Annual is how PPh21 came about in the last tax period; TERRateBPS is 0 then.
-	Annual                    *AnnualTax `json:",omitempty"`
+	Annual *AnnualTax `json:",omitempty"`
+	// Short is tax that could not be withheld, because it is more than the pay.
+	Short                     Money `json:",omitempty"`
 	AttendanceDays, LeaveDays int64
 	LeaveDaysExact            string
 }
 
 func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 	category := rules.PTKPCategory[in.PTKPCode]
-	if in.EmployeeID <= 0 || in.BaseSalary < 0 || in.Allowances < 0 || in.THR < 0 || in.OtherDeductions < 0 || in.BPJSWage < 0 || in.NotTaxable < 0 || policy.OvertimeDivisor <= 0 || policy.RoundingUnit <= 0 {
+	if in.EmployeeID <= 0 || in.BaseSalary < 0 || in.Allowances < 0 || in.THR < 0 || in.OtherDeductions < 0 || in.BPJSWage < 0 || policy.OvertimeDivisor <= 0 || policy.RoundingUnit <= 0 {
 		return Result{}, ErrInvalidInput
 	}
 	ptkpAnnual := rules.PTKPAnnual[in.PTKPCode]
@@ -122,7 +129,7 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 	overtime := overtimePay(hourly, in.OvertimeDays, policy)
 	gross := Round(in.BaseSalary+in.Allowances+overtime+in.THR+in.Adjustments, policy.RoundingUnit)
 	if gross < 0 {
-		return Result{}, ErrInvalidInput
+		return Result{}, ErrNothingLeft
 	}
 	result := Result{EmployeeID: in.EmployeeID, TaxVersionID: rules.TaxVersionID, BPJSVersionID: rules.BPJSVersionID, PolicyID: policy.VersionID, PTKPCode: in.PTKPCode, PTKPAnnual: ptkpAnnual, TERCategory: category, BaseSalary: in.BaseSalary, Allowances: in.Allowances, Overtime: overtime, THR: in.THR, Adjustments: in.Adjustments, Gross: gross, OtherDeductions: in.OtherDeductions, AttendanceDays: in.AttendanceDays, LeaveDays: in.LeaveDays, LeaveDaysExact: in.LeaveDaysExact, Items: in.Items}
 	taxableEmployer, pension := Money(0), Money(0)
@@ -149,11 +156,11 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 		result.Contributions = append(result.Contributions, contribution)
 	}
 	result.TaxableGross = max(gross-in.NotTaxable, 0) + taxableEmployer
-	result.TERRateBPS, _ = FindTERRate(category, result.TaxableGross, rules.TER)
+	result.TERRateBPS, _ = FindTERRate(category, result.TaxableGross+in.Month.Gross, rules.TER)
 	if result.TERRateBPS < 0 {
 		return Result{}, ErrMissingRule
 	}
-	result.PPh21 = Percent(result.TaxableGross, result.TERRateBPS)
+	result.PPh21 = Percent(result.TaxableGross+in.Month.Gross, result.TERRateBPS) - in.Month.Withheld
 	if in.Annual != nil {
 		var err error
 		if result.Annual, err = in.Annual.settle(ptkpAnnual, result.TaxableGross, pension); err != nil {
@@ -161,7 +168,13 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 		}
 		result.PPh21, result.TERRateBPS = result.Annual.LastTaxPeriodPPh21, 0
 	}
-	result.NetPay = Round(gross-result.EmployeeBPJS-result.PPh21-in.OtherDeductions, policy.RoundingUnit)
+	// Tax cannot take more than there is; what is missing is named, and nobody goes without a payroll
+	// for it. Deductions have to wait, though.
+	left := gross - result.EmployeeBPJS - in.OtherDeductions
+	if result.PPh21 > left && left >= 0 && in.OtherDeductions == 0 {
+		result.Short, result.PPh21 = result.PPh21-left, left
+	}
+	result.NetPay = Round(left-result.PPh21, policy.RoundingUnit)
 	if result.NetPay < 0 {
 		return Result{}, ErrNothingLeft
 	}
