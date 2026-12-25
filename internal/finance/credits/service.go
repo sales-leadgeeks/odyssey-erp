@@ -277,13 +277,13 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 }
 
 // move puts money of a payment on an invoice today, or with a negative amount takes it off. The day
-// is that of the database, as for the note that takes its place.
+// is that of the database, as for the note that takes its place, but not before the payment.
 func move(ctx context.Context, tx pgx.Tx, side Side, id, invoiceID int64, amount fx.Decimal) error {
 	query := `INSERT INTO ar_payment_allocations(ar_payment_id,ar_invoice_id,amount,original_currency_amount,base_amount,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,applied_on)
-		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,CURRENT_DATE FROM ar_payments p WHERE p.id=$1`
+		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,GREATEST(CURRENT_DATE,p.paid_at::date) FROM ar_payments p WHERE p.id=$1`
 	if side == Payable {
 		query = `INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount,original_currency_amount,base_amount,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,applied_on)
-		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,CURRENT_DATE FROM ap_payments p WHERE p.id=$1`
+		SELECT p.id,$2,$3::numeric,$3::numeric,$3::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,GREATEST(CURRENT_DATE,p.paid_at::date) FROM ap_payments p WHERE p.id=$1`
 	}
 	_, err := tx.Exec(ctx, query, id, invoiceID, amount.String())
 	return err

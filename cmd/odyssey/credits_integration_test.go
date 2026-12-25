@@ -240,6 +240,15 @@ func TestMoneyThatSettlesNoInvoice(t *testing.T) {
 			agrees()
 			everyDay("reversed while it was used")
 
+			// Money of a payment that is dated ahead is not moved before it was there.
+			ahead := pay(post("50"), "100", "50")
+			f.exec(`UPDATE `+side.name+`_payments SET paid_at=NOW()+INTERVAL '2 days' WHERE id=$1`, ahead)
+			do(c, ahead, "settle", form(post("30"), "30"))
+			require.Equal(t, "0", f.text(`SELECT COUNT(*)::text FROM `+side.name+`_payment_allocations a JOIN `+side.name+`_payments p ON p.id=a.`+side.name+`_payment_id WHERE p.id=$1 AND a.applied_on<p.paid_at::date`, ahead))
+			require.Equal(t, "1", f.text(`SELECT COUNT(applied_on)::text FROM `+side.name+`_payment_allocations WHERE `+side.name+`_payment_id=$1`, ahead))
+			f.exec(`UPDATE `+side.name+`_payments SET paid_at=NOW() WHERE id=$1`, ahead) // as its journal, which stayed
+			f.exec(`UPDATE `+side.name+`_payment_allocations SET applied_on=CURRENT_DATE WHERE `+side.name+`_payment_id=$1 AND applied_on IS NOT NULL`, ahead)
+
 			// Somebody records a refund while somebody else takes the payment back: one of the two is
 			// told why not, and neither waits for the other for ever.
 			for range 12 {
