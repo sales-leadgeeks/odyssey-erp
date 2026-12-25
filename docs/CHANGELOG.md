@@ -71,6 +71,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
   reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
   runs that were paid. Migration `000196`.
+- CRM: contacts have pages, leads and opportunities can be corrected, a lead can be given up and taken
+  up again, and customers, products and owners are chosen by name ([guide](guides/crm.md)). Times are those
+  of the business and not of the server, also in other lists with a time. One reminder that cannot be
+  sent does not stop the others. Whoever sees the whole CRM needs the permission in that company under
+  `v0.11-finance`. Migration `000198`.
 - Quotations and orders name products by code and take prices, taxes and units from them; a form with a
   mistake keeps what was typed. The credit limit of a customer, the validity of a quotation and
   inactive customers are enforced, and an order can be sent by email from its page

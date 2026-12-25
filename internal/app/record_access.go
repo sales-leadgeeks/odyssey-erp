@@ -74,6 +74,7 @@ var pathRecords = map[string]string{
 	"/cmms/work-order-spare-parts/{id}":                     ownerOfSparePart,
 	"/cmms/work-orders/{id}":                                ownedBy("work_orders"),
 	"/crm/activities/{id}":                                  ownedBy("crm_activities"),
+	"/crm/contacts/{id}":                                    ownedBy("crm_contacts"),
 	"/crm/leads/{id}":                                       ownedBy("crm_leads"),
 	"/crm/opportunities/{id}":                               ownedBy("crm_opportunities"),
 	"/delivery/orders/returns/{returnID}":                   ownedBy("return_delivery_orders"),

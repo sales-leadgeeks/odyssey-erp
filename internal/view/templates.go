@@ -82,7 +82,16 @@ func formatDate(v any) string {
 	if t := moment(v); t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0 {
 		return formatMoment(v, "02 Jan 2006")
 	}
-	return formatMoment(v, "02 Jan 2006 15:04")
+	return formatLocal(v, "02 Jan 2006 15:04")
+}
+
+// formatLocal writes a moment as the clocks of the business show it, wherever the server is.
+func formatLocal(v any, layout string) string {
+	t := moment(v)
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(shared.BusinessLocation).Format(layout)
 }
 
 func formatMoment(v any, layout string) string {
@@ -158,7 +167,7 @@ func NewEngine(opts ...Option) (*Engine, error) {
 			return values
 		},
 		"formatDate":     formatDate,
-		"formatDateTime": func(v any) string { return formatMoment(v, "02 Jan 2006 15:04") },
+		"formatDateTime": func(v any) string { return formatLocal(v, "02 Jan 2006 15:04") },
 		"formatTime":     func(v any) string { return formatMoment(v, "15:04") },
 		"formatDecimal":  func(v any) string { return printer.Sprintf("%.2f", numberOf(v)) },
 		// dict passes several values to a part: name, value, name, value.

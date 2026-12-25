@@ -12,6 +12,8 @@ import (
 )
 
 type storeFake struct {
+	Store                           // what the tests do not need
+	retried                         []int64
 	stages                          []Stage
 	leads                           map[int64]Lead
 	opportunities                   map[int64]Opportunity
@@ -26,6 +28,11 @@ type storeFake struct {
 	}
 	activityInput ActivityInput
 	winLoss       WinLoss
+}
+
+func (f *storeFake) RetryReminder(_ context.Context, id int64, _ time.Time) error {
+	f.retried = append(f.retried, id)
+	return nil
 }
 
 func newStoreFake() *storeFake {
@@ -377,4 +384,37 @@ func TestWinLossReportKeepsNumericOpportunityValues(t *testing.T) {
 	if got.WonValue != 1500000000.25 || got.LostValue != 987654321.75 || got.Reasons[0].Value != 987654321.75 {
 		t.Fatalf("numeric report=%+v", got)
 	}
+}
+
+// TestAReminderThatFailsLetsOthersPass: it waits for its next try, and one that is late already is
+// not reported a second time.
+func TestAReminderThatFailsLetsOthersPass(t *testing.T) {
+	now := time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC)
+	due := now.Add(-time.Hour)
+	f := newStoreFake()
+	f.due = []Activity{{ID: 1, OwnerID: 2, Subject: "No address"}, {ID: 2, OwnerID: 3, Subject: "Told already", DueAt: &due, EscalatedAt: &due}}
+	notifier := &failingNotifier{fails: 1}
+	svc := NewService(f, nil, nil, notifier)
+	svc.now = func() time.Time { return now }
+	if err := svc.DispatchReminders(context.Background(), 100); err == nil {
+		t.Fatal("the failure is not reported")
+	}
+	if len(f.retried) != 1 || f.retried[0] != 1 {
+		t.Fatalf("retried=%v", f.retried)
+	}
+	if len(f.reminders) != 1 || f.reminders[0] {
+		t.Fatalf("marks=%v", f.reminders)
+	}
+}
+
+type failingNotifier struct {
+	Notifier
+	fails int64
+}
+
+func (n *failingNotifier) Reminder(_ context.Context, a Activity, _ bool) error {
+	if a.ID == n.fails {
+		return errors.New("no address")
+	}
+	return nil
 }

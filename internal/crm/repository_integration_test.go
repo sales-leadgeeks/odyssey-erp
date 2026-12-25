@@ -103,6 +103,12 @@ func TestRepositoryCRMWorkflow(t *testing.T) {
 		t.Fatalf("converted=%+v err=%v", converted, err)
 	}
 	manager := Scope{CompanyID: companyID, UserID: managerID, ViewAll: true}
+	if err = repo.Reassign(ctx, manager, "OPPORTUNITY", opp.ID, managerID, managerID); !errors.Is(err, ErrOwner) {
+		t.Fatalf("somebody who does not work in the company owns a record: %v", err)
+	}
+	if _, err = pool.Exec(ctx, `WITH role AS (INSERT INTO roles(name,description) VALUES($3,'test') RETURNING id) INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,$2,id FROM role`, companyID, managerID, fmt.Sprintf("crm-%d", suffix)); err != nil {
+		t.Fatal(err)
+	}
 	if err = repo.Reassign(ctx, manager, "OPPORTUNITY", opp.ID, managerID, managerID); err != nil {
 		t.Fatal(err)
 	}

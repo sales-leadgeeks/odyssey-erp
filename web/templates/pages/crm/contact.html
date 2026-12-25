@@ -1,0 +1,34 @@
+{{ define "pages/crm/contact.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Kontak / Contact{{ end }}
+{{ define "content" }}{{ $c := .Data.Contact }}{{ $known := false }}{{ $customer := "" }}{{ with $c.CustomerID }}{{ $customer = printf "%d" (val .) }}{{ end }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ $c.Name }}</h1><p class="page-subtitle"><span>{{ or $c.Title "—" }}</span> · <span>{{ or $c.Customer "—" }}</span></p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/crm/contacts">Kontak / Contacts</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="contact">
+            <h2 class="card__title" id="contact">Kontak / Contact</h2>
+            {{ if .Data.Edits }}
+            <form method="post" action="/crm/contacts/{{ $c.ID }}" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="200" required value="{{ $c.Name }}"></div>
+                    <div class="form-group"><label class="form-label" for="title">Jabatan / Position</label><input class="form-input" id="title" name="title" maxlength="100" value="{{ $c.Title }}"></div>
+                    <div class="form-group"><label class="form-label" for="email">Email</label><input class="form-input" type="email" id="email" name="email" maxlength="200" value="{{ $c.Email }}"></div>
+                    <div class="form-group"><label class="form-label" for="phone">Telepon / Phone</label><input class="form-input" id="phone" name="phone" maxlength="50" value="{{ $c.Phone }}"></div>
+                    <div class="form-group"><label class="form-label" for="customer_id">Pelanggan / Customer</label><select class="form-select" id="customer_id" name="customer_id"><option value="">—</option>{{ range .Data.Customers }}<option value="{{ .ID }}"{{ if $c.CustomerID }}{{ if eq (printf "%d" .ID) $customer }}{{ $known = true }} selected{{ end }}{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}{{ if and $c.CustomerID (not $known) }}<option value="{{ $c.CustomerID }}" selected>{{ $c.Customer }}</option>{{ end }}</select></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+            {{ else }}<p class="mt-4"><span>{{ or $c.Email "—" }}</span> · <span>{{ or $c.Phone "—" }}</span></p>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="opportunities">
+            <h2 class="card__title" id="opportunities">Peluang / Opportunities</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="opportunities">
+                <thead><tr><th>Nama / Name</th><th>Tahap / Stage</th><th class="text-right">Nilai / Value</th></tr></thead>
+                <tbody>{{ range .Data.Opportunities }}<tr><td><a href="/crm/opportunities/{{ .ID }}">{{ .Name }}</a></td><td>{{ .StageName }}</td><td class="text-right">{{ formatCurrency $.Data.Currency .ExpectedValue }}</td></tr>{{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

@@ -12,7 +12,11 @@ customer are separate records:
 
 - A lead is an unqualified prospect with source and owner.
 - Qualification creates one contact and one opportunity. Contact email is unique
-  per company, so duplicate contact data is rejected.
+  per company. If a contact has the email of a lead already, qualification asks
+  whether to use that contact.
+- Contacts are on `/crm/contacts` (not under `v0.10-core`), also those that come from
+  no lead. Whoever does not see the whole company sees the contacts that they entered
+  and those of their own leads and opportunities.
 - A customer remains sales master data. Conversion links an existing matching
   customer or creates one through `sales/customers` with deterministic code
   `CRM-Lnnnnnn`.
@@ -24,13 +28,15 @@ scoped to the active company.
 
 ## Workflow
 
-1. Create a lead in the pipeline board/list.
+1. Create a lead in the pipeline board/list. While it is new, its owner can correct it
+   or give it up with a reason, and take it up again.
 2. Qualify it to create a contact and an opportunity in the first open stage.
 3. Schedule calls, emails, meetings, tasks, or notes on the lead/opportunity.
 4. Move opportunities forward through ordered open stages. Backward movement is
-   rejected; won/lost states are terminal, and loss requires a reason.
+   rejected; won/lost states are terminal, and loss requires a reason. Name, value and
+   expected closing date can be corrected while it is open.
 5. For a won opportunity, explicitly link/create a customer and optionally
-   create a draft quotation. Quotation lines are passed to the existing
+   create a draft quotation, with products by code as in [Sales](sales.md). Quotation lines are passed to the existing
    quotation service, so its calculations and later approval/order lifecycle
    remain authoritative.
 
@@ -55,7 +61,9 @@ defined in the
 The worker scans every minute. A reminder is sent to the activity owner when
 `reminder_at` is reached. When an incomplete activity passes `due_at`, an
 escalation is sent to the owner's active HR manager; if no mapped manager exists,
-it falls back to the owner. Notification preferences apply independently to:
+it falls back to the owner. A reminder that cannot be sent waits 15 minutes and does not hold up the others; one that
+is late already before the reminder goes out is only escalated. Times are typed and shown in
+the time zone of the business. Notification preferences apply independently to:
 
 - `crm_activity_reminder`
 - `crm_activity_escalated`
@@ -65,10 +73,11 @@ it falls back to the owner. Notification preferences apply independently to:
 
 - `crm.view`: owned CRM records.
 - `crm.create`: leads, qualification, and activities.
-- `crm.edit`: forward stage updates.
+- `crm.edit`: forward stage updates, corrections, giving leads up.
 - `crm.convert`: won-opportunity conversion.
 - `crm.team.view`: all records for the active company.
-- `crm.manage`: company-wide administration and owner reassignment.
+- `crm.manage`: company-wide administration and owner reassignment. New owners have to
+  work in the company.
 
 Run focused verification with:
 

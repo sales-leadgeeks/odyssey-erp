@@ -772,6 +772,8 @@ type Querier interface {
 	ListCarrierRateCards(ctx context.Context, carrierID int64) ([]CarrierRateCard, error)
 	ListCarriers(ctx context.Context, arg ListCarriersParams) ([]Carrier, error)
 	ListChecklistItems(ctx context.Context, periodCloseRunID int64) ([]PeriodCloseChecklistItem, error)
+	// Who works in a company now.
+	ListColleagues(ctx context.Context, companyID int64) ([]ListColleaguesRow, error)
 	ListCompanies(ctx context.Context) ([]ListCompaniesRow, error)
 	ListConnections(ctx context.Context, companyID int64) ([]ConnectorConnection, error)
 	ListCustomerChoices(ctx context.Context, companyID int64) ([]ListCustomerChoicesRow, error)

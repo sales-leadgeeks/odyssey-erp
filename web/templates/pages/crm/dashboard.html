@@ -1,3 +1,26 @@
 {{ define "pages/crm/dashboard.html" }}{{ template "layouts/base.html" . }}{{ end }}
-{{ define "title" }}CRM Win/Loss{{ end }}
-{{ define "content" }}<div class="page-container"><header class="page-header"><div class="page-header__content"><h1 class="page-title">Win/loss dashboard</h1><p class="page-subtitle">Closed opportunity outcomes for your visible pipeline.</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/crm">Pipeline</a></div></header><div class="page-content"><div class="responsive-grid responsive-grid--wide"><section class="card"><h2 class="card__title">Won</h2><strong class="text-xl">{{ .Data.WonCount }}</strong><p>Rp {{ .Data.WonValue }}</p></section><section class="card"><h2 class="card__title">Lost</h2><strong class="text-xl">{{ .Data.LostCount }}</strong><p>Rp {{ .Data.LostValue }}</p></section></div><section class="card card-table" data-component="datatable"><div class="card__header"><h2 class="card__title">Loss reasons</h2></div><div class="table-responsive"><table class="table table--sticky" data-datatable="crm-loss-reasons"><thead><tr><th>Reason</th><th class="numeric-right">Count</th><th class="numeric-right">Value</th></tr></thead><tbody>{{ range .Data.Reasons }}<tr><td>{{ .Reason }}</td><td class="numeric-right">{{ .Count }}</td><td class="numeric-right">Rp {{ .Value }}</td></tr>{{ else }}<tr><td colspan="3" class="table-empty">No lost opportunities.</td></tr>{{ end }}</tbody></table></div></section></div></div>{{ end }}
+{{ define "title" }}Menang dan kalah / Won and lost{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Menang dan kalah / Won and lost</h1><p class="page-subtitle">Peluang yang sudah selesai. / Opportunities that are closed.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/crm">Peluang / Pipeline</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="results">
+            <h2 class="card__title" id="results">Hasil / Results</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="results">
+                <thead><tr><th>Hasil / Result</th><th class="text-right">Peluang / Opportunities</th><th class="text-right">Nilai / Value</th></tr></thead>
+                <tbody><tr><td>Dimenangkan / Won</td><td class="text-right">{{ .Data.WonCount }}</td><td class="text-right">{{ formatCurrency .Data.Currency .Data.WonValue }}</td></tr><tr><td>Kalah / Lost</td><td class="text-right">{{ .Data.LostCount }}</td><td class="text-right">{{ formatCurrency .Data.Currency .Data.LostValue }}</td></tr></tbody>
+            </table></div>
+        </section>
+        <section class="card" aria-labelledby="reasons">
+            <h2 class="card__title" id="reasons">Alasan kalah / Why they were lost</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="reasons">
+                <thead><tr><th>Alasan / Reason</th><th class="text-right">Peluang / Opportunities</th><th class="text-right">Nilai / Value</th></tr></thead>
+                <tbody>{{ range .Data.Reasons }}<tr><td>{{ .Reason }}</td><td class="text-right">{{ .Count }}</td><td class="text-right">{{ formatCurrency $.Data.Currency .Value }}</td></tr>{{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

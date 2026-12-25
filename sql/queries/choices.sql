@@ -19,6 +19,12 @@ WHERE b.company_id = @company_id::bigint ORDER BY w.name, w.id;
 -- name: ListCustomerChoices :many
 SELECT id, code, name FROM customers WHERE company_id = @company_id::bigint AND is_active ORDER BY name, id LIMIT 5000;
 
+-- name: ListColleagues :many
+-- Who works in a company now.
+SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email)::text AS name FROM users u
+WHERE u.is_active AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = @company_id::bigint AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()))
+ORDER BY 2, 1 LIMIT 2000;
+
 -- name: NamesOfUsers :many
 SELECT id, COALESCE(NULLIF(name, ''), email)::text AS name FROM users WHERE id = ANY(@ids::bigint[]);
 

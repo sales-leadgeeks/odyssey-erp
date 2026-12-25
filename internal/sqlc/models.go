@@ -1947,6 +1947,7 @@ type CrmActivity struct {
 	CreatedBy      int64              `json:"created_by"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	RetryAt        pgtype.Timestamptz `json:"retry_at"`
 }
 
 type CrmContact struct {

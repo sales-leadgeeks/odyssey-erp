@@ -116,6 +116,16 @@ func (s *Service) Customers(ctx context.Context, companyID int64) ([]Option, err
 	return options, err
 }
 
+// Colleagues lists the people who work in a company by name.
+func (s *Service) Colleagues(ctx context.Context, companyID int64) ([]Option, error) {
+	rows, err := s.queries.ListColleagues(ctx, companyID)
+	options := make([]Option, len(rows))
+	for i, row := range rows {
+		options[i] = Option{ID: row.ID, Name: row.Name}
+	}
+	return options, err
+}
+
 // Who returns the name of a user, and nothing for nobody.
 func (s *Service) Who(ctx context.Context, id *int64) (string, error) {
 	if s == nil || id == nil {

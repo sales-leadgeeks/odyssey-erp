@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,68 @@ func (s *Service) CreateLead(ctx context.Context, scope Scope, in CreateLeadInpu
 	}
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
 	return s.store.CreateLead(ctx, in)
+}
+
+// ChangeLead corrects a lead that is still new.
+func (s *Service) ChangeLead(ctx context.Context, scope Scope, id int64, change LeadChange) error {
+	if change.Name = strings.TrimSpace(change.Name); !validScope(scope) || change.Name == "" {
+		return ErrInvalidInput
+	}
+	if change.Source == "" {
+		change.Source = "OTHER"
+	}
+	change.Email = strings.ToLower(strings.TrimSpace(change.Email))
+	return s.store.ChangeLead(ctx, scope, id, change)
+}
+
+// Disqualify gives a lead up, with a reason.
+func (s *Service) Disqualify(ctx context.Context, scope Scope, id int64, reason string) error {
+	if reason = strings.TrimSpace(reason); !validScope(scope) || reason == "" {
+		return ErrInvalidInput
+	}
+	return s.store.SetLeadStatus(ctx, scope, id, "NEW", "DISQUALIFIED", reason)
+}
+
+// Reopen takes a lead up again that was given up.
+func (s *Service) Reopen(ctx context.Context, scope Scope, id int64) error {
+	if !validScope(scope) {
+		return ErrInvalidInput
+	}
+	return s.store.SetLeadStatus(ctx, scope, id, "DISQUALIFIED", "NEW", "")
+}
+
+// ChangeOpportunity corrects an opportunity that is still open.
+func (s *Service) ChangeOpportunity(ctx context.Context, scope Scope, id int64, change OpportunityChange) error {
+	if change.Name = strings.TrimSpace(change.Name); !validScope(scope) || change.Name == "" || change.ExpectedValue < 0 {
+		return ErrInvalidInput
+	}
+	return s.store.ChangeOpportunity(ctx, scope, id, change)
+}
+
+// Contacts lists the people that somebody may see, by name.
+func (s *Service) Contacts(ctx context.Context, scope Scope, search string, limit, offset int) ([]Contact, error) {
+	if !validScope(scope) {
+		return nil, ErrInvalidInput
+	}
+	return s.store.Contacts(ctx, scope, strings.TrimSpace(search), limit, offset)
+}
+
+// Contact returns somebody with their opportunities.
+func (s *Service) Contact(ctx context.Context, scope Scope, id int64) (Contact, []Opportunity, error) {
+	if !validScope(scope) || id <= 0 {
+		return Contact{}, nil, ErrInvalidInput
+	}
+	return s.store.Contact(ctx, scope, id)
+}
+
+// SaveContact adds somebody, or corrects them if they have an id.
+func (s *Service) SaveContact(ctx context.Context, scope Scope, contact Contact) (int64, error) {
+	contact.Name, contact.Email = strings.TrimSpace(contact.Name), strings.ToLower(strings.TrimSpace(contact.Email))
+	contact.Phone, contact.Title = strings.TrimSpace(contact.Phone), strings.TrimSpace(contact.Title)
+	if !validScope(scope) || contact.Name == "" || contact.Email != "" && salesshared.Validate.Var(contact.Email, "email") != nil {
+		return 0, ErrInvalidInput
+	}
+	return s.store.SaveContact(ctx, scope, contact)
 }
 func (s *Service) Lead(ctx context.Context, scope Scope, id int64) (Lead, []Activity, []Event, error) {
 	if !validScope(scope) || id <= 0 {
@@ -118,11 +181,15 @@ func (s *Service) Move(ctx context.Context, scope Scope, id, stageID int64, reas
 	}
 	return s.store.Move(ctx, scope, id, target, strings.TrimSpace(reason), scope.UserID)
 }
+
+// ActivityTypes are the kinds of activities.
+var ActivityTypes = []string{"CALL", "EMAIL", "MEETING", "TASK", "NOTE"}
+
 func (s *Service) AddActivity(ctx context.Context, scope Scope, in ActivityInput) (Activity, error) {
 	if !validScope(scope) || strings.TrimSpace(in.Subject) == "" || in.Type == "" || (in.LeadID == nil && in.OpportunityID == nil) {
 		return Activity{}, ErrInvalidInput
 	}
-	if in.ReminderAt != nil && in.DueAt != nil && in.ReminderAt.After(*in.DueAt) {
+	if !slices.Contains(ActivityTypes, in.Type) || in.ReminderAt != nil && in.DueAt != nil && in.ReminderAt.After(*in.DueAt) {
 		return Activity{}, ErrInvalidInput
 	}
 	in.CompanyID = scope.CompanyID
@@ -292,6 +359,11 @@ func (s *Service) WinLoss(ctx context.Context, scope Scope) (WinLoss, error) {
 	return s.store.WinLoss(ctx, scope)
 }
 
+// retryReminder is how long a reminder waits that could not be sent.
+const retryReminder = 15 * time.Minute
+
+// DispatchReminders reminds of what is due, and tells the manager of what is late. One that fails is tried
+// again later, so that it does not take the place of others.
 func (s *Service) DispatchReminders(ctx context.Context, limit int) error {
 	if limit <= 0 {
 		limit = 100
@@ -303,15 +375,16 @@ func (s *Service) DispatchReminders(ctx context.Context, limit int) error {
 	}
 	var failures []error
 	for _, activity := range items {
-		escalated := activity.DueAt != nil && activity.DueAt.Before(now)
+		late := activity.DueAt != nil && activity.DueAt.Before(now) && activity.EscalatedAt == nil
+		var err error
 		if s.notifier != nil {
-			err = s.notifier.Reminder(ctx, activity, escalated)
+			err = s.notifier.Reminder(ctx, activity, late)
 		}
 		if err == nil {
-			err = s.store.MarkReminder(ctx, activity.ID, escalated, now)
+			err = s.store.MarkReminder(ctx, activity.ID, late, now)
 		}
 		if err != nil {
-			failures = append(failures, err)
+			failures = append(failures, fmt.Errorf("activity %d: %w", activity.ID, err), s.store.RetryReminder(ctx, activity.ID, now.Add(retryReminder)))
 		}
 	}
 	return errors.Join(failures...)

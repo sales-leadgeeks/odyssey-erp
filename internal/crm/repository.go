@@ -40,11 +40,18 @@ func (r *Repository) Stages(ctx context.Context, scope Scope) ([]Stage, error) {
 	return out, rows.Err()
 }
 
+// What is read of leads l and opportunities o with their stage s.
+const (
+	leadColumns        = `l.id,l.company_id,l.owner_id,l.source,l.name,l.organization,l.email,l.phone,l.status,l.notes,l.converted_customer_id,l.converted_contact_id,l.created_by,l.created_at,l.updated_at,(SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=l.owner_id)`
+	opportunityColumns = `o.id,o.company_id,o.lead_id,o.contact_id,o.customer_id,o.quotation_id,o.owner_id,o.stage_id,o.name,o.source,o.expected_value,o.close_date,o.status,o.win_loss_reason,s.name,o.created_by,o.created_at,o.updated_at,(SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=o.owner_id)`
+	ofOpportunities    = ` FROM crm_opportunities o JOIN crm_pipeline_stages s ON s.id=o.stage_id `
+)
+
 func scanLead(row pgx.Row, x *Lead) error {
-	return row.Scan(&x.ID, &x.CompanyID, &x.OwnerID, &x.Source, &x.Name, &x.Organization, &x.Email, &x.Phone, &x.Status, &x.Notes, &x.CustomerID, &x.ContactID, &x.CreatedBy, &x.CreatedAt, &x.UpdatedAt)
+	return row.Scan(&x.ID, &x.CompanyID, &x.OwnerID, &x.Source, &x.Name, &x.Organization, &x.Email, &x.Phone, &x.Status, &x.Notes, &x.CustomerID, &x.ContactID, &x.CreatedBy, &x.CreatedAt, &x.UpdatedAt, &x.OwnerName)
 }
 func scanOpportunity(row pgx.Row, x *Opportunity) error {
-	return row.Scan(&x.ID, &x.CompanyID, &x.LeadID, &x.ContactID, &x.CustomerID, &x.QuotationID, &x.OwnerID, &x.StageID, &x.Name, &x.Source, &x.ExpectedValue, &x.CloseDate, &x.Status, &x.Reason, &x.StageName, &x.CreatedBy, &x.CreatedAt, &x.UpdatedAt)
+	return row.Scan(&x.ID, &x.CompanyID, &x.LeadID, &x.ContactID, &x.CustomerID, &x.QuotationID, &x.OwnerID, &x.StageID, &x.Name, &x.Source, &x.ExpectedValue, &x.CloseDate, &x.Status, &x.Reason, &x.StageName, &x.CreatedBy, &x.CreatedAt, &x.UpdatedAt, &x.OwnerName)
 }
 
 func (r *Repository) Pipeline(ctx context.Context, scope Scope) (Pipeline, error) {
@@ -55,7 +62,7 @@ func (r *Repository) Pipeline(ctx context.Context, scope Scope) (Pipeline, error
 		return out, err
 	}
 	where, args := visibility(scope, "o.company_id", "o.owner_id")
-	rows, err := r.pool.Query(ctx, `SELECT o.id,o.company_id,o.lead_id,o.contact_id,o.customer_id,o.quotation_id,o.owner_id,o.stage_id,o.name,o.source,o.expected_value,o.close_date,o.status,o.win_loss_reason,s.name,o.created_by,o.created_at,o.updated_at FROM crm_opportunities o JOIN crm_pipeline_stages s ON s.id=o.stage_id WHERE `+where+` ORDER BY s.position,o.close_date NULLS LAST,o.id`, args...)
+	rows, err := r.pool.Query(ctx, `SELECT `+opportunityColumns+ofOpportunities+`WHERE `+where+` AND (o.status='OPEN' OR o.updated_at>NOW()-INTERVAL '90 days') ORDER BY s.position,o.close_date NULLS LAST,o.id LIMIT 2000`, args...)
 	if err != nil {
 		return out, err
 	}
@@ -70,8 +77,8 @@ func (r *Repository) Pipeline(ctx context.Context, scope Scope) (Pipeline, error
 	if err = rows.Err(); err != nil {
 		return out, err
 	}
-	leadWhere, leadArgs := visibility(scope, "company_id", "owner_id")
-	leadRows, err := r.pool.Query(ctx, `SELECT id,company_id,owner_id,source,name,organization,email,phone,status,notes,converted_customer_id,converted_contact_id,created_by,created_at,updated_at FROM crm_leads WHERE `+leadWhere+` AND status='NEW' ORDER BY created_at DESC`, leadArgs...)
+	leadWhere, leadArgs := visibility(scope, "l.company_id", "l.owner_id")
+	leadRows, err := r.pool.Query(ctx, `SELECT `+leadColumns+` FROM crm_leads l WHERE `+leadWhere+` AND (l.status='NEW' OR l.status='DISQUALIFIED' AND l.updated_at>NOW()-INTERVAL '90 days') ORDER BY l.status DESC,l.created_at DESC LIMIT 1000`, leadArgs...)
 	if err != nil {
 		return out, err
 	}
@@ -89,7 +96,13 @@ func (r *Repository) Pipeline(ctx context.Context, scope Scope) (Pipeline, error
 func (r *Repository) CreateLead(ctx context.Context, in CreateLeadInput) (Lead, error) {
 	var x Lead
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO crm_leads(company_id,owner_id,source,name,organization,email,phone,notes,created_by) VALUES($1,$2,$3,$4,$5,LOWER($6),$7,$8,$9) RETURNING id,company_id,owner_id,source,name,organization,email,phone,status,notes,converted_customer_id,converted_contact_id,created_by,created_at,updated_at`, in.CompanyID, in.OwnerID, in.Source, in.Name, in.Organization, in.Email, in.Phone, in.Notes, in.CreatedBy).Scan(&x.ID, &x.CompanyID, &x.OwnerID, &x.Source, &x.Name, &x.Organization, &x.Email, &x.Phone, &x.Status, &x.Notes, &x.CustomerID, &x.ContactID, &x.CreatedBy, &x.CreatedAt, &x.UpdatedAt); err != nil {
+		if err := worksHere(ctx, tx, in.CompanyID, in.OwnerID, in.CreatedBy); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO crm_leads(company_id,owner_id,source,name,organization,email,phone,notes,created_by) VALUES($1,$2,$3,$4,$5,LOWER($6),$7,$8,$9) RETURNING id`, in.CompanyID, in.OwnerID, in.Source, in.Name, in.Organization, in.Email, in.Phone, in.Notes, in.CreatedBy).Scan(&x.ID); err != nil {
+			return err
+		}
+		if err := scanLead(tx.QueryRow(ctx, `SELECT `+leadColumns+` FROM crm_leads l WHERE l.id=$1 AND l.company_id=$2`, x.ID, in.CompanyID), &x); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO crm_events(company_id,entity_type,entity_id,event_type,actor_id) VALUES($1,'LEAD',$2,'CREATED',$3)`, x.CompanyID, x.ID, in.CreatedBy)
@@ -100,9 +113,9 @@ func (r *Repository) CreateLead(ctx context.Context, in CreateLeadInput) (Lead, 
 
 func (r *Repository) Lead(ctx context.Context, scope Scope, id int64) (Lead, error) {
 	var x Lead
-	where, args := visibility(scope, "company_id", "owner_id")
+	where, args := visibility(scope, "l.company_id", "l.owner_id")
 	args = append(args, id)
-	err := scanLead(r.pool.QueryRow(ctx, `SELECT id,company_id,owner_id,source,name,organization,email,phone,status,notes,converted_customer_id,converted_contact_id,created_by,created_at,updated_at FROM crm_leads WHERE `+where+fmt.Sprintf(" AND id=$%d", len(args)), args...), &x)
+	err := scanLead(r.pool.QueryRow(ctx, `SELECT `+leadColumns+` FROM crm_leads l WHERE `+where+fmt.Sprintf(" AND l.id=$%d", len(args)), args...), &x)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -112,29 +125,32 @@ func (r *Repository) Lead(ctx context.Context, scope Scope, id int64) (Lead, err
 func (r *Repository) Qualify(ctx context.Context, scope Scope, in QualifyInput) (out Opportunity, err error) {
 	err = pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
 		var lead Lead
-		where, args := visibility(scope, "company_id", "owner_id")
+		where, args := visibility(scope, "l.company_id", "l.owner_id")
 		args = append(args, in.LeadID)
-		if e := scanLead(tx.QueryRow(ctx, `SELECT id,company_id,owner_id,source,name,organization,email,phone,status,notes,converted_customer_id,converted_contact_id,created_by,created_at,updated_at FROM crm_leads WHERE `+where+fmt.Sprintf(" AND id=$%d FOR UPDATE", len(args)), args...), &lead); e != nil {
+		if e := scanLead(tx.QueryRow(ctx, `SELECT `+leadColumns+` FROM crm_leads l WHERE `+where+fmt.Sprintf(" AND l.id=$%d FOR UPDATE", len(args)), args...), &lead); e != nil {
 			return e
 		}
 		if lead.Status == "QUALIFIED" || lead.Status == "CONVERTED" {
-			return scanOpportunity(tx.QueryRow(ctx, `SELECT o.id,o.company_id,o.lead_id,o.contact_id,o.customer_id,o.quotation_id,o.owner_id,o.stage_id,o.name,o.source,o.expected_value,o.close_date,o.status,o.win_loss_reason,s.name,o.created_by,o.created_at,o.updated_at FROM crm_opportunities o JOIN crm_pipeline_stages s ON s.id=o.stage_id WHERE o.lead_id=$1`, lead.ID), &out)
+			return scanOpportunity(tx.QueryRow(ctx, `SELECT `+opportunityColumns+ofOpportunities+`WHERE o.lead_id=$1`, lead.ID), &out)
 		}
 		if lead.Status != "NEW" {
-			return ErrInvalidStage
+			return ErrNotNew
 		}
 		var contactID int64
 		if lead.Email != "" {
 			var exists int64
 			e := tx.QueryRow(ctx, `SELECT id FROM crm_contacts WHERE company_id=$1 AND LOWER(email)=LOWER($2)`, lead.CompanyID, lead.Email).Scan(&exists)
-			if e == nil {
+			if e == nil && !in.UseContact {
 				return ErrDuplicateContact
 			}
-			if !errors.Is(e, pgx.ErrNoRows) {
+			if e != nil && !errors.Is(e, pgx.ErrNoRows) {
 				return e
 			}
+			contactID = exists
 		}
-		if e := tx.QueryRow(ctx, `INSERT INTO crm_contacts(company_id,lead_id,name,email,phone,created_by) VALUES($1,$2,$3,LOWER($4),$5,$6) ON CONFLICT (company_id,LOWER(email)) WHERE email <> '' DO NOTHING RETURNING id`, lead.CompanyID, lead.ID, lead.Name, lead.Email, lead.Phone, in.ActorID).Scan(&contactID); e != nil {
+		if contactID != 0 {
+			// They are known already.
+		} else if e := tx.QueryRow(ctx, `INSERT INTO crm_contacts(company_id,lead_id,name,email,phone,created_by) VALUES($1,$2,$3,LOWER($4),$5,$6) ON CONFLICT (company_id,LOWER(email)) WHERE email <> '' DO NOTHING RETURNING id`, lead.CompanyID, lead.ID, lead.Name, lead.Email, lead.Phone, in.ActorID).Scan(&contactID); e != nil {
 			if errors.Is(e, pgx.ErrNoRows) {
 				return ErrDuplicateContact
 			}
@@ -164,7 +180,7 @@ func (r *Repository) Qualify(ctx context.Context, scope Scope, in QualifyInput) 
 		if _, e := tx.Exec(ctx, `INSERT INTO crm_events(company_id,entity_type,entity_id,event_type,actor_id,details) VALUES($1,'OPPORTUNITY',$2,'CREATED',$3,jsonb_build_object('lead_id',$4::bigint))`, lead.CompanyID, out.ID, in.ActorID, lead.ID); e != nil {
 			return e
 		}
-		return scanOpportunity(tx.QueryRow(ctx, `SELECT o.id,o.company_id,o.lead_id,o.contact_id,o.customer_id,o.quotation_id,o.owner_id,o.stage_id,o.name,o.source,o.expected_value,o.close_date,o.status,o.win_loss_reason,s.name,o.created_by,o.created_at,o.updated_at FROM crm_opportunities o JOIN crm_pipeline_stages s ON s.id=o.stage_id WHERE o.id=$1`, out.ID), &out)
+		return scanOpportunity(tx.QueryRow(ctx, `SELECT `+opportunityColumns+ofOpportunities+`WHERE o.id=$1`, out.ID), &out)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
@@ -184,7 +200,7 @@ func (r *Repository) Opportunity(ctx context.Context, scope Scope, id int64) (Op
 	var x Opportunity
 	where, args := visibility(scope, "o.company_id", "o.owner_id")
 	args = append(args, id)
-	err := scanOpportunity(r.pool.QueryRow(ctx, `SELECT o.id,o.company_id,o.lead_id,o.contact_id,o.customer_id,o.quotation_id,o.owner_id,o.stage_id,o.name,o.source,o.expected_value,o.close_date,o.status,o.win_loss_reason,s.name,o.created_by,o.created_at,o.updated_at FROM crm_opportunities o JOIN crm_pipeline_stages s ON s.id=o.stage_id WHERE `+where+fmt.Sprintf(" AND o.id=$%d", len(args)), args...), &x)
+	err := scanOpportunity(r.pool.QueryRow(ctx, `SELECT `+opportunityColumns+ofOpportunities+`WHERE `+where+fmt.Sprintf(" AND o.id=$%d", len(args)), args...), &x)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -195,15 +211,24 @@ func (r *Repository) Move(ctx context.Context, scope Scope, id int64, stage Stag
 	where, args := visibility(scope, "company_id", "owner_id")
 	args = append(args, stage.ID, stage.Type, reason, id)
 	stageArg := len(args) - 3
-	tag, err := r.pool.Exec(ctx, `UPDATE crm_opportunities SET stage_id=$`+fmt.Sprint(stageArg)+`,status=$`+fmt.Sprint(len(args)-2)+`,win_loss_reason=$`+fmt.Sprint(len(args)-1)+`,updated_at=NOW() WHERE `+where+fmt.Sprintf(" AND id=$%d AND status='OPEN'", len(args))+` AND EXISTS (SELECT 1 FROM crm_pipeline_stages s WHERE s.id=$`+fmt.Sprint(stageArg)+` AND s.company_id=crm_opportunities.company_id)`, args...)
+	details, err := json.Marshal(map[string]any{"stage": stage.Name, "stage_id": stage.ID, "reason": reason})
 	if err != nil {
 		return Opportunity{}, err
 	}
-	if tag.RowsAffected() != 1 {
-		return Opportunity{}, ErrInvalidStage
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE crm_opportunities SET stage_id=$`+fmt.Sprint(stageArg)+`,status=$`+fmt.Sprint(len(args)-2)+`,win_loss_reason=$`+fmt.Sprint(len(args)-1)+`,updated_at=NOW() WHERE `+where+fmt.Sprintf(" AND id=$%d AND status='OPEN'", len(args))+` AND EXISTS (SELECT 1 FROM crm_pipeline_stages s WHERE s.id=$`+fmt.Sprint(stageArg)+` AND s.company_id=crm_opportunities.company_id)`, args...)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrInvalidStage
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO crm_events(company_id,entity_type,entity_id,event_type,actor_id,details) VALUES($1,'OPPORTUNITY',$2,$3,$4,$5)`, scope.CompanyID, id, stage.Type, actor, string(details))
+		return err
+	})
+	if err != nil {
+		return Opportunity{}, err
 	}
-	details, _ := json.Marshal(map[string]any{"stage_id": stage.ID, "reason": reason})
-	_, _ = r.pool.Exec(ctx, `INSERT INTO crm_events(company_id,entity_type,entity_id,event_type,actor_id,details) VALUES($1,'OPPORTUNITY',$2,$3,$4,$5)`, scope.CompanyID, id, stage.Type, actor, string(details))
 	return r.Opportunity(ctx, scope, id)
 }
 
@@ -212,6 +237,9 @@ func (r *Repository) AddActivity(ctx context.Context, scope Scope, in ActivityIn
 		return Activity{}, ErrForbidden
 	}
 	var x Activity
+	if err := worksHere(ctx, r.pool, in.CompanyID, in.OwnerID, in.CreatedBy); err != nil {
+		return x, err
+	}
 	err := r.pool.QueryRow(ctx, `INSERT INTO crm_activities(company_id,lead_id,opportunity_id,contact_id,owner_id,activity_type,subject,body,due_at,reminder_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,company_id,lead_id,opportunity_id,contact_id,owner_id,activity_type,subject,body,due_at,completed_at,reminder_at,reminder_sent_at,escalated_at,created_by,created_at`, in.CompanyID, in.LeadID, in.OpportunityID, in.ContactID, in.OwnerID, in.Type, in.Subject, in.Body, in.DueAt, in.ReminderAt, in.CreatedBy).Scan(&x.ID, &x.CompanyID, &x.LeadID, &x.OpportunityID, &x.ContactID, &x.OwnerID, &x.Type, &x.Subject, &x.Body, &x.DueAt, &x.CompletedAt, &x.ReminderAt, &x.ReminderSentAt, &x.EscalatedAt, &x.CreatedBy, &x.CreatedAt)
 	return x, err
 }
@@ -271,6 +299,9 @@ func (r *Repository) Reassign(ctx context.Context, scope Scope, entity string, i
 	if !validEntity(entity) {
 		return ErrInvalidInput
 	}
+	if err := worksHere(ctx, r.pool, scope.CompanyID, owner, 0); err != nil {
+		return err
+	}
 	table := "crm_opportunities"
 	switch entity {
 	case "LEAD":
@@ -296,7 +327,7 @@ func validEntity(entity string) bool {
 }
 
 func (r *Repository) DueActivities(ctx context.Context, now time.Time, limit int) ([]Activity, error) {
-	rows, err := r.pool.Query(ctx, `SELECT a.id,a.company_id,a.lead_id,a.opportunity_id,a.contact_id,a.owner_id,a.activity_type,a.subject,a.body,a.due_at,a.completed_at,a.reminder_at,a.reminder_sent_at,a.escalated_at,a.created_by,a.created_at,COALESCE(manager_user.id,a.owner_id) FROM crm_activities a LEFT JOIN hr_employees owner_employee ON owner_employee.user_id=a.owner_id AND owner_employee.company_id=a.company_id LEFT JOIN hr_employees manager_employee ON manager_employee.id=owner_employee.manager_id LEFT JOIN users manager_user ON manager_user.id=manager_employee.user_id AND manager_user.is_active=TRUE WHERE a.completed_at IS NULL AND ((a.reminder_at<=$1 AND a.reminder_sent_at IS NULL) OR (a.due_at<$1 AND a.escalated_at IS NULL)) ORDER BY COALESCE(a.reminder_at,a.due_at),a.id LIMIT $2`, now, limit)
+	rows, err := r.pool.Query(ctx, `SELECT a.id,a.company_id,a.lead_id,a.opportunity_id,a.contact_id,a.owner_id,a.activity_type,a.subject,a.body,a.due_at,a.completed_at,a.reminder_at,a.reminder_sent_at,a.escalated_at,a.created_by,a.created_at,COALESCE(manager_user.id,a.owner_id) FROM crm_activities a LEFT JOIN hr_employees owner_employee ON owner_employee.user_id=a.owner_id AND owner_employee.company_id=a.company_id LEFT JOIN hr_employees manager_employee ON manager_employee.id=owner_employee.manager_id LEFT JOIN users manager_user ON manager_user.id=manager_employee.user_id AND manager_user.is_active=TRUE WHERE a.completed_at IS NULL AND (a.retry_at IS NULL OR a.retry_at<=$1) AND ((a.reminder_at<=$1 AND a.reminder_sent_at IS NULL) OR (a.due_at<$1 AND a.escalated_at IS NULL)) ORDER BY COALESCE(a.reminder_at,a.due_at),a.id LIMIT $2`, now, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -311,14 +342,21 @@ func (r *Repository) DueActivities(ctx context.Context, now time.Time, limit int
 	}
 	return out, rows.Err()
 }
+
+// MarkReminder says that somebody was reminded, or that their manager knows that they are late. Then a
+// reminder that was not sent before has no use any more.
 func (r *Repository) MarkReminder(ctx context.Context, id int64, escalated bool, at time.Time) error {
-	column := "reminder_sent_at"
-	if escalated {
-		column = "escalated_at"
-	}
-	_, err := r.pool.Exec(ctx, `UPDATE crm_activities SET `+column+`=$2,updated_at=$2 WHERE id=$1 AND `+column+` IS NULL`, id, at)
+	_, err := r.pool.Exec(ctx, `UPDATE crm_activities SET retry_at=NULL,updated_at=$2,escalated_at=CASE WHEN $3 THEN COALESCE(escalated_at,$2) ELSE escalated_at END,
+		reminder_sent_at=CASE WHEN reminder_at<=$2 THEN COALESCE(reminder_sent_at,$2) ELSE reminder_sent_at END WHERE id=$1`, id, at, escalated)
 	return err
 }
+
+// RetryReminder lets a reminder wait that could not be sent.
+func (r *Repository) RetryReminder(ctx context.Context, id int64, at time.Time) error {
+	_, err := r.pool.Exec(ctx, `UPDATE crm_activities SET retry_at=$2 WHERE id=$1`, id, at)
+	return err
+}
+
 func (r *Repository) CustomerByEmail(ctx context.Context, companyID int64, email string) (int64, error) {
 	var id int64
 	err := r.pool.QueryRow(ctx, `SELECT id FROM customers WHERE company_id=$1 AND LOWER(email)=LOWER($2) ORDER BY id LIMIT 1`, companyID, email).Scan(&id)

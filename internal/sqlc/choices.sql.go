@@ -121,6 +121,38 @@ func (q *Queries) LastPurchasePrices(ctx context.Context, arg LastPurchasePrices
 	return items, nil
 }
 
+const listColleagues = `-- name: ListColleagues :many
+SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email)::text AS name FROM users u
+WHERE u.is_active AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = $1::bigint AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()))
+ORDER BY 2, 1 LIMIT 2000
+`
+
+type ListColleaguesRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// Who works in a company now.
+func (q *Queries) ListColleagues(ctx context.Context, companyID int64) ([]ListColleaguesRow, error) {
+	rows, err := q.db.Query(ctx, listColleagues, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListColleaguesRow
+	for rows.Next() {
+		var i ListColleaguesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomerChoices = `-- name: ListCustomerChoices :many
 SELECT id, code, name FROM customers WHERE company_id = $1::bigint AND is_active ORDER BY name, id LIMIT 5000
 `

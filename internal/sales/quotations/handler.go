@@ -218,11 +218,16 @@ func (h *Handler) lines(r *http.Request, companyID int64, currency string, befor
 		return lines, err
 	}
 	understood, err := h.forms.Understand(r.Context(), companyID, currency, salesshared.FormLines(r.PostForm), false, before...)
+	return LinesOf(understood), err
+}
+
+// LinesOf returns the lines of a form for a quotation.
+func LinesOf(understood []salesshared.Line) []CreateQuotationLineReq {
 	lines := make([]CreateQuotationLineReq, len(understood))
 	for i, l := range understood {
 		lines[i] = CreateQuotationLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.Unit, UnitPrice: l.Price, DiscountPercent: l.Discount, TaxPercent: l.Tax, Notes: l.Note, LineOrder: l.Number}
 	}
-	return lines, err
+	return lines
 }
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {

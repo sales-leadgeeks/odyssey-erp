@@ -20,6 +20,6 @@ func TestDatesOfEveryKind(t *testing.T) {
 		require.Empty(t, formatMoment(value, time.DateOnly), "%T", value)
 	}
 	require.Equal(t, "04 Mar 2026", formatDate(day))
-	require.Equal(t, "04 Mar 2026 12:00", formatDate(&noon))
+	require.Equal(t, "04 Mar 2026 19:00", formatDate(&noon))
 	require.Empty(t, formatDate((*time.Time)(nil)))
 }

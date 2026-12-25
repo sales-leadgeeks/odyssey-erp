@@ -1,3 +1,32 @@
 {{ define "pages/crm/conversion.html" }}{{ template "layouts/base.html" . }}{{ end }}
-{{ define "title" }}Convert CRM Opportunity{{ end }}
-{{ define "content" }}<div class="page-container"><header class="page-header"><div class="page-header__content"><h1 class="page-title">Convert {{ .Data.Name }}</h1><p class="page-subtitle">Link or create a customer, then optionally create a draft quotation.</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/crm">Back to pipeline</a></div></header><div class="page-content"><section class="card"><form method="post" action="/crm/opportunities/{{ .Data.ID }}/convert" data-component="form"><div class="form-section"><div class="form-section__header"><h2 class="form-section__title">Customer</h2></div><div class="form-grid"><label class="form-group"><span class="form-label">Existing customer ID</span><input class="form-input" type="number" min="1" name="customer_id"></label><label class="form-group"><span class="form-label">New customer name</span><input class="form-input" name="customer_name"></label><label class="form-group"><span class="form-label">Country</span><input class="form-input" name="country" value="ID" maxlength="2"></label></div></div><div class="form-section"><div class="form-section__header"><h2 class="form-section__title">Optional quotation</h2><p class="form-section__desc">Leave product blank to convert only the customer.</p></div><div class="form-grid"><label class="form-group"><span class="form-label">Product ID</span><input class="form-input" type="number" min="1" name="product_id"></label><label class="form-group"><span class="form-label">Quantity</span><input class="form-input" type="number" min="0.01" step="0.01" name="quantity"></label><label class="form-group"><span class="form-label">UOM</span><input class="form-input" name="uom" value="EA"></label><label class="form-group"><span class="form-label">Unit price</span><input class="form-input" type="number" min="0" step="0.01" name="unit_price"></label><label class="form-group"><span class="form-label">Currency</span><input class="form-input" name="currency" value="IDR" maxlength="3"></label><label class="form-group"><span class="form-label">Quote date</span><input class="form-input" type="date" name="quote_date"></label><label class="form-group"><span class="form-label">Valid until</span><input class="form-input" type="date" name="valid_until"></label></div></div><div class="card__footer flex justify-end gap-3"><a class="btn btn--secondary" href="/crm">Cancel</a><button class="btn btn--primary">Convert explicitly</button></div><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"></form></section></div></div>{{ end }}
+{{ define "title" }}Jadikan pelanggan / Make a customer{{ end }}
+{{ define "content" }}{{ $o := .Data.Opportunity }}{{ $form := .Data.Form }}{{ $customer := index $form "customer_id" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ $o.Name }}</h1><p class="page-subtitle">Pilih atau buat pelanggannya, dan bila perlu tawarkan barangnya. / Choose or make the customer, and offer the goods if you like.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/crm/opportunities/{{ $o.ID }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/crm/opportunities/{{ $o.ID }}/convert" class="card p-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            {{ if not $o.CustomerID }}
+            <h2 class="card__title">Pelanggan / Customer</h2>
+            <div class="form-grid mt-4 mb-6">
+                <div class="form-group"><label class="form-label" for="customer_id">Pelanggan / Customer</label><select class="form-select" id="customer_id" name="customer_id"><option data-bilingual value="">Dari prospek ini / From this lead</option>{{ range .Data.Customers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $customer }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="customer_name">Nama pelanggan baru / Name of a new customer</label><input class="form-input" id="customer_name" name="customer_name" maxlength="200" value="{{ index $form "customer_name" }}"></div>
+                <div class="form-group"><label class="form-label" for="country">Negara, dua huruf / Country, two letters</label><input class="form-input" id="country" name="country" maxlength="2" value="{{ index $form "country" }}"></div>
+            </div>
+            {{ end }}
+            <h2 class="card__title">Penawaran / Quotation</h2>
+            <p class="text-muted">Tanpa baris, hanya pelanggannya yang dibuat. / Without lines only the customer is made.</p>
+            <div class="form-grid mt-4 mb-6">
+                <div class="form-group"><label class="form-label" for="currency">Mata uang / Currency</label><input class="form-input" id="currency" name="currency" minlength="3" maxlength="3" required value="{{ index $form "currency" }}"></div>
+                <div class="form-group"><label class="form-label" for="quote_date">Tanggal penawaran / Quotation date</label><input class="form-input" type="date" id="quote_date" name="quote_date" required value="{{ index $form "quote_date" }}"></div>
+                <div class="form-group"><label class="form-label" for="valid_until">Berlaku sampai / Valid until</label><input class="form-input" type="date" id="valid_until" name="valid_until" required value="{{ index $form "valid_until" }}"></div>
+            </div>
+            {{ template "partials/forms/sales_lines.html" (dict "Lines" .Data.Lines "Blank" .Data.Blank "Products" .Data.Products "Rates" .Data.Rates "Base" .Data.Base "Warehouses" false) }}
+            <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+        </form>
+    </div>
+</div>
+{{ end }}

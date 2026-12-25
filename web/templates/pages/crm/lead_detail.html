@@ -1,3 +1,54 @@
 {{ define "pages/crm/lead_detail.html" }}{{ template "layouts/base.html" . }}{{ end }}
-{{ define "title" }}CRM Lead{{ end }}
-{{ define "content" }}{{ $lead := .Data.Lead }}<div class="page-container"><header class="page-header"><div class="page-header__content"><h1 class="page-title">{{ $lead.Name }}</h1><p class="page-subtitle">Lead · {{ $lead.Organization }} · {{ template "partials/ui/status_badge.html" $lead.Status }}</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/crm">Pipeline</a></div></header><div class="page-content"><section class="card"><div class="card__header"><h2 class="card__title">Lead details</h2></div><dl class="responsive-grid responsive-grid--wide"><div><dt class="label">Email</dt><dd>{{ $lead.Email }}</dd></div><div><dt class="label">Phone</dt><dd>{{ $lead.Phone }}</dd></div><div><dt class="label">Source</dt><dd>{{ $lead.Source }}</dd></div><div><dt class="label">Owner</dt><dd>#{{ $lead.OwnerID }}</dd></div></dl><form method="post" action="/crm/lead/{{ $lead.ID }}/reassign" class="form-grid mt-6" data-component="form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><label class="form-group"><span class="form-label">New owner ID</span><input class="form-input" type="number" min="1" name="owner_id" required></label><div class="form-group form-group--actions"><button class="btn btn--secondary">Reassign owner</button></div></form>{{ if eq $lead.Status "NEW" }}<div class="divider"></div><h2 class="card__title">Qualify lead</h2><form method="post" action="/crm/leads/{{ $lead.ID }}/qualify" class="form-grid" data-component="form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><label class="form-group"><span class="form-label">Opportunity name</span><input class="form-input" name="name"></label><label class="form-group"><span class="form-label">Expected value (Rp)</span><input class="form-input" type="number" min="0" step="0.01" name="expected_value"></label><label class="form-group"><span class="form-label">Close date</span><input class="form-input" type="date" name="close_date"></label><div class="form-group form-group--actions"><button class="btn btn--primary">Qualify and create opportunity</button></div></form>{{ end }}</section><section class="card"><div class="card__header"><h2 class="card__title">Schedule activity</h2></div><form method="post" action="/crm/activities" class="form-grid" data-component="form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="lead_id" value="{{ $lead.ID }}"><label class="form-group"><span class="form-label">Type</span><select class="form-select" name="type"><option>CALL</option><option>EMAIL</option><option>MEETING</option><option>TASK</option><option>NOTE</option></select></label><label class="form-group"><span class="form-label">Subject</span><input class="form-input" name="subject" required></label><label class="form-group"><span class="form-label">Due</span><input class="form-input" type="datetime-local" name="due_at"></label><label class="form-group"><span class="form-label">Reminder</span><input class="form-input" type="datetime-local" name="reminder_at"></label><label class="form-group"><span class="form-label">Notes</span><textarea class="form-textarea" name="body"></textarea></label><div class="form-group form-group--actions"><button class="btn btn--primary">Add activity</button></div></form></section><section class="card"><div class="card__header"><h2 class="card__title">Activity timeline</h2></div>{{ range .Data.Activities }}<article class="card card--muted mb-3"><strong>{{ .Type }} · {{ .Subject }}</strong><p>{{ .Body }}</p><small class="text-muted">{{ formatDate .CreatedAt }}</small>{{ if not .CompletedAt }}<form method="post" action="/crm/activities/{{ .ID }}/complete"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button class="btn btn--secondary btn--sm mt-3">Complete</button></form>{{ end }}</article>{{ else }}<p class="text-muted">No activities yet.</p>{{ end }}{{ range .Data.Events }}<article class="card card--muted mb-3"><strong>{{ .EventType }}</strong><small class="text-muted">{{ formatDate .CreatedAt }}</small></article>{{ end }}</section></div></div>{{ end }}
+{{ define "title" }}Prospek / Lead{{ end }}
+{{ define "content" }}{{ $lead := .Data.Lead }}{{ $new := pathAllowed "POST /crm/leads/{id}/edit" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ $lead.Name }}</h1><p class="page-subtitle"><span>{{ or $lead.Organization "—" }}</span> · <span>{{ $lead.OwnerName }}</span></p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/crm">Peluang / Pipeline</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="lead">
+            <h2 class="card__title" id="lead">Prospek / Lead</h2>
+            {{ if and (eq $lead.Status "NEW") $new .Data.Edits }}
+            <form method="post" action="/crm/leads/{{ $lead.ID }}/edit" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-grid">{{ template "partials/crm/lead_fields.html" $lead }}</div>
+                <button type="submit" class="btn btn--secondary mt-4">Simpan perubahan / Save the changes</button>
+            </form>
+            {{ else }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="lead"><tbody>
+                <tr><td>Email</td><td>{{ or $lead.Email "—" }}</td></tr><tr><td>Telepon / Phone</td><td>{{ or $lead.Phone "—" }}</td></tr><tr><td>Asal / Source</td><td>{{ template "partials/crm/word.html" $lead.Source }}</td></tr><tr><td>Catatan / Notes</td><td>{{ or $lead.Notes "—" }}</td></tr>
+            </tbody></table></div>
+            {{ end }}
+            {{ if .Data.Assigns }}{{ template "partials/crm/owner.html" (dict "Path" (printf "/crm/lead/%d/reassign" $lead.ID) "People" .Data.People "Owner" $lead.OwnerID "CSRF" .CSRFToken) }}{{ end }}
+            {{ if and $lead.ContactID $new }}<p class="mt-4"><a href="/crm/contacts/{{ $lead.ContactID }}">Kontaknya / Their contact</a></p>{{ end }}
+        </section>
+        {{ if eq $lead.Status "NEW" }}
+        {{ if .Data.Creates }}
+        <section class="card" aria-labelledby="qualify">
+            <h2 class="card__title" id="qualify">Jadikan peluang / Make it an opportunity</h2>
+            <form method="post" action="/crm/leads/{{ $lead.ID }}/qualify" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="opportunity_name">Nama peluang / Name of the opportunity</label><input class="form-input" id="opportunity_name" name="name" maxlength="200" placeholder="{{ or $lead.Organization $lead.Name }}"></div>
+                    <div class="form-group"><label class="form-label" for="expected_value">Nilai yang diharapkan / Expected value</label><input class="form-input" id="expected_value" name="expected_value" inputmode="decimal"></div>
+                    <div class="form-group"><label class="form-label" for="close_date">Perkiraan selesai / Expected to close</label><input class="form-input" type="date" id="close_date" name="close_date"></div>
+                </div>
+                <div class="form-group mt-4"><label class="check"><input class="check__input" type="checkbox" name="use_contact" value="1"><span>Bila emailnya sudah milik sebuah kontak, pakai kontak itu / If a contact has this email already, use that contact</span></label></div>
+                <button type="submit" class="btn btn--primary mt-4">Jadikan peluang / Make it an opportunity</button>
+            </form>
+        </section>
+        {{ end }}
+        {{ if and .Data.Edits $new }}
+        <form method="post" action="/crm/leads/{{ $lead.ID }}/disqualify" class="card"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <div class="form-grid"><div class="form-group"><label class="form-label" for="reason">Tidak dilanjutkan, karena / Not pursued, because</label><input class="form-input" id="reason" name="reason" maxlength="500" required></div></div>
+            <button type="submit" class="btn btn--secondary mt-4">Hentikan prospek / Give the lead up</button>
+        </form>
+        {{ end }}
+        {{ else if and (eq $lead.Status "DISQUALIFIED") .Data.Edits $new }}
+        <form method="post" action="/crm/leads/{{ $lead.ID }}/reopen" class="card"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <p>Prospek ini dihentikan. / This lead was given up.</p><button type="submit" class="btn btn--secondary mt-4">Buka kembali / Open it again</button>
+        </form>
+        {{ end }}
+        {{ template "partials/crm/timeline.html" (dict "Field" "lead_id" "ID" $lead.ID "Types" .Data.Types "Activities" .Data.Activities "Events" .Data.Events "Creates" .Data.Creates "Edits" .Data.Edits "CSRF" .CSRFToken) }}
+    </div>
+</div>
+{{ end }}

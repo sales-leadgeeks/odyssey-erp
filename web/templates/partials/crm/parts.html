@@ -1,0 +1,51 @@
+{{/* What a word of the CRM is called. */}}
+{{ define "partials/crm/word.html" }}{{ if eq . "CALL" }}Telepon / Call{{ else if eq . "EMAIL" }}Email{{ else if eq . "MEETING" }}Pertemuan / Meeting{{ else if eq . "TASK" }}Tugas / Task{{ else if eq . "NOTE" }}Catatan / Note{{ else if eq . "CREATED" }}Dibuat / Created{{ else if eq . "CHANGED" }}Diubah / Changed{{ else if eq . "QUALIFIED" }}Menjadi peluang / Became an opportunity{{ else if eq . "DISQUALIFIED" }}Dihentikan / Given up{{ else if eq . "REOPENED" }}Dibuka kembali / Reopened{{ else if eq . "REASSIGNED" }}Penanggung jawab diganti / Owner changed{{ else if eq . "OPEN" }}Tahap diubah / Stage changed{{ else if eq . "WON" }}Dimenangkan / Won{{ else if eq . "LOST" }}Kalah / Lost{{ else if eq . "CONVERTED" }}Menjadi pelanggan / Became a customer{{ else if eq . "WEBSITE" }}Situs web / Website{{ else if eq . "REFERRAL" }}Rekomendasi / Referral{{ else if eq . "EVENT" }}Acara / Event{{ else if eq . "OTHER" }}Lainnya / Other{{ else }}{{ . }}{{ end }}{{ end }}
+
+{{/* Fields of a lead. The argument is a lead, or nothing. */}}
+{{ define "partials/crm/lead_fields.html" }}
+<div class="form-group"><label class="form-label" for="lead_name">Nama / Name</label><input class="form-input" id="lead_name" name="name" maxlength="200" required value="{{ with . }}{{ .Name }}{{ end }}"></div>
+<div class="form-group"><label class="form-label" for="organization">Perusahaan / Organization</label><input class="form-input" id="organization" name="organization" maxlength="200" value="{{ with . }}{{ .Organization }}{{ end }}"></div>
+<div class="form-group"><label class="form-label" for="email">Email</label><input class="form-input" type="email" id="email" name="email" maxlength="200" value="{{ with . }}{{ .Email }}{{ end }}"></div>
+<div class="form-group"><label class="form-label" for="phone">Telepon / Phone</label><input class="form-input" id="phone" name="phone" maxlength="50" value="{{ with . }}{{ .Phone }}{{ end }}"></div>
+{{ $source := "" }}{{ with . }}{{ $source = .Source }}{{ end }}<div class="form-group"><label class="form-label" for="source">Asal / Source</label><input class="form-input" id="source" name="source" maxlength="50" list="lead-sources" value="{{ $source }}"><datalist id="lead-sources"><option value="WEBSITE"></option><option value="REFERRAL"></option><option value="EVENT"></option><option value="OTHER"></option></datalist></div>
+<div class="form-group"><label class="form-label" for="lead_notes">Catatan / Notes</label><textarea class="form-textarea" id="lead_notes" name="notes" rows="2" maxlength="2000">{{ with . }}{{ .Notes }}{{ end }}</textarea></div>
+{{ end }}
+
+{{/* The form that gives a record to somebody else. The argument has Path, People, Owner and CSRF. */}}
+{{ define "partials/crm/owner.html" }}{{ $owner := .Owner }}
+<form method="post" action="{{ .Path }}" class="form-grid mt-6"><input type="hidden" name="csrf_token" value="{{ .CSRF }}">
+    <div class="form-group"><label class="form-label" for="owner_id">Penanggung jawab / Owner</label><select class="form-select" id="owner_id" name="owner_id" required>{{ range .People }}<option value="{{ .ID }}"{{ if eq .ID $owner }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+    <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Ganti / Change</button></div>
+</form>
+{{ end }}
+
+{{/* Activities and history of a lead or an opportunity. The argument has Field, ID, Types, Activities, Events, Creates, Edits and CSRF. */}}
+{{ define "partials/crm/timeline.html" }}{{ $csrf := .CSRF }}{{ $edits := .Edits }}
+{{ if .Creates }}
+<section class="card" aria-labelledby="new-activity">
+    <h2 class="card__title" id="new-activity">Aktivitas baru / New activity</h2>
+    <form method="post" action="/crm/activities" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRF }}"><input type="hidden" name="{{ .Field }}" value="{{ .ID }}">
+        <div class="form-grid">
+            <div class="form-group"><label class="form-label" for="type">Jenis / Kind</label><select class="form-select" id="type" name="type">{{ range .Types }}<option data-bilingual value="{{ . }}">{{ template "partials/crm/word.html" . }}</option>{{ end }}</select></div>
+            <div class="form-group"><label class="form-label" for="subject">Perihal / Subject</label><input class="form-input" id="subject" name="subject" maxlength="200" required></div>
+            <div class="form-group"><label class="form-label" for="due_at">Tenggat / Due</label><input class="form-input" type="datetime-local" id="due_at" name="due_at"></div>
+            <div class="form-group"><label class="form-label" for="reminder_at">Ingatkan / Remind</label><input class="form-input" type="datetime-local" id="reminder_at" name="reminder_at"></div>
+            <div class="form-group"><label class="form-label" for="body">Catatan / Notes</label><textarea class="form-textarea" id="body" name="body" rows="2" maxlength="4000"></textarea></div>
+        </div>
+        <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+    </form>
+</section>
+{{ end }}
+<section class="card" aria-labelledby="activities">
+    <h2 class="card__title" id="activities">Aktivitas / Activities</h2>
+    <div class="table-wrap mt-4"><table class="table" aria-labelledby="activities">
+        <thead><tr><th>Jenis / Kind</th><th>Perihal / Subject</th><th>Tenggat / Due</th><th>Selesai / Done</th></tr></thead>
+        <tbody>{{ range .Activities }}<tr><td>{{ template "partials/crm/word.html" .Type }}</td><td><span>{{ .Subject }}</span>{{ with .Body }}<br><small class="text-muted">{{ . }}</small>{{ end }}</td><td>{{ or (formatDateTime .DueAt) "—" }}</td>
+            <td>{{ if .CompletedAt }}{{ formatDateTime .CompletedAt }}{{ else if $edits }}<form method="post" action="/crm/activities/{{ .ID }}/complete" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Selesai / Done</button></form>{{ else }}—{{ end }}</td></tr>{{ else }}<tr><td colspan="4" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+    </table></div>
+</section>
+<section class="card" aria-labelledby="history">
+    <h2 class="card__title" id="history">Riwayat / History</h2>
+    <div class="table-wrap mt-4"><table class="table" aria-labelledby="history"><tbody>{{ range .Events }}<tr><td>{{ formatDateTime .CreatedAt }}</td><td>{{ template "partials/crm/word.html" .EventType }}</td><td>{{ .Note }}</td></tr>{{ else }}<tr><td class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody></table></div>
+</section>
+{{ end }}

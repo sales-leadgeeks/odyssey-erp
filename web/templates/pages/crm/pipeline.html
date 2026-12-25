@@ -1,9 +1,33 @@
 {{ define "pages/crm/pipeline.html" }}{{ template "layouts/base.html" . }}{{ end }}
-{{ define "title" }}CRM Pipeline{{ end }}
+{{ define "title" }}Prospek dan peluang / Leads and opportunities{{ end }}
 {{ define "content" }}
-<div class="page-container"><header class="page-header"><div class="page-header__content"><h1 class="page-title">CRM pipeline</h1><p class="page-subtitle">Leads and opportunities feeding the existing quotation lifecycle.</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/crm/dashboard">Win/loss dashboard</a></div></header>
-<div class="page-content"><section class="card"><div class="card__header"><h2 class="card__title">Create lead</h2></div><form method="post" action="/crm/leads" class="form-grid" data-component="form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><label class="form-group"><span class="form-label">Name</span><input class="form-input" name="name" required></label><label class="form-group"><span class="form-label">Organization</span><input class="form-input" name="organization"></label><label class="form-group"><span class="form-label">Email</span><input class="form-input" type="email" name="email"></label><label class="form-group"><span class="form-label">Phone</span><input class="form-input" name="phone"></label><label class="form-group"><span class="form-label">Source</span><select class="form-select" name="source"><option>REFERRAL</option><option>WEBSITE</option><option>EVENT</option><option>OUTBOUND</option><option>OTHER</option></select></label><div class="form-group form-group--actions"><button class="btn btn--primary">Add lead</button></div></form></section>
-<section class="card card-table" data-component="datatable"><div class="card__header"><h2 class="card__title">Unqualified leads</h2></div><div class="table-responsive"><table class="table table--sticky" data-datatable="crm-leads"><thead><tr><th>Name</th><th>Organization</th><th>Source</th><th>Owner</th></tr></thead><tbody>{{ range .Data.Leads }}<tr><td><a class="link font-medium" href="/crm/leads/{{ .ID }}">{{ .Name }}</a></td><td>{{ .Organization }}</td><td>{{ .Source }}</td><td>#{{ .OwnerID }}</td></tr>{{ else }}<tr><td colspan="4" class="table-empty">No new leads.</td></tr>{{ end }}</tbody></table></div></section>
-<section class="responsive-grid responsive-grid--wide">{{ range $stage := .Data.Stages }}<article class="card"><div class="card__header"><h2 class="card__title">{{ $stage.Name }}</h2><span class="sys-badge">{{ $stage.Probability }}%</span></div>{{ range $.Data.Opportunities }}{{ if eq .StageID $stage.ID }}<div class="card card--muted mb-3"><a class="link font-medium" href="/crm/opportunities/{{ .ID }}">{{ .Name }}</a><p>Rp {{ .ExpectedValue }}</p><small class="text-muted">Owner #{{ .OwnerID }}</small></div>{{ end }}{{ end }}</article>{{ end }}</section>
-<section class="card card-table" data-component="datatable"><div class="card__header"><h2 class="card__title">Opportunity list</h2></div><div class="table-responsive"><table class="table table--sticky" data-datatable="crm-opportunities"><thead><tr><th>Opportunity</th><th>Stage</th><th>Status</th><th class="numeric-right">Expected value</th><th>Close date</th><th>Owner</th></tr></thead><tbody>{{ range .Data.Opportunities }}<tr><td><a class="link font-medium" href="/crm/opportunities/{{ .ID }}">{{ .Name }}</a></td><td>{{ .StageName }}</td><td>{{ template "partials/ui/status_badge.html" .Status }}</td><td class="numeric-right">Rp {{ .ExpectedValue }}</td><td>{{ if .CloseDate }}{{ .CloseDate.Format "2006-01-02" }}{{ end }}</td><td>#{{ .OwnerID }}</td></tr>{{ else }}<tr><td colspan="6" class="table-empty">No opportunities.</td></tr>{{ end }}</tbody></table></div></section></div></div>
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Prospek dan peluang / Leads and opportunities</h1><p class="page-subtitle">Yang sedang dikerjakan, dan yang selesai dalam 90 hari terakhir. / What is in progress, and what was closed in the last 90 days.</p></div>
+        <div class="page-header__actions">{{ if pathAllowed "GET /crm/contacts" }}<a class="btn btn--secondary" href="/crm/contacts">Kontak / Contacts</a>{{ end }}<a class="btn btn--secondary" href="/crm/dashboard">Menang dan kalah / Won and lost</a></div>
+    </header>
+    <div class="page-content">
+        {{ if .Data.Creates }}
+        <section class="card" aria-labelledby="new-lead">
+            <h2 class="card__title" id="new-lead">Prospek baru / New lead</h2>
+            <form method="post" action="/crm/leads" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-grid">{{ template "partials/crm/lead_fields.html" }}</div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+        {{ end }}
+        <section class="card" aria-labelledby="leads">
+            <h2 class="card__title" id="leads">Prospek / Leads</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="leads">
+                <thead><tr><th>Nama / Name</th><th>Perusahaan / Organization</th><th>Asal / Source</th><th>Penanggung jawab / Owner</th><th>Status</th></tr></thead>
+                <tbody>{{ range .Data.Leads }}<tr><td><a href="/crm/leads/{{ .ID }}">{{ .Name }}</a></td><td>{{ or .Organization "—" }}</td><td>{{ template "partials/crm/word.html" .Source }}</td><td>{{ .OwnerName }}</td><td>{{ if eq .Status "NEW" }}<span class="badge badge--info">Baru / New</span>{{ else }}<span class="badge badge--neutral">Dihentikan / Given up</span>{{ end }}</td></tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada prospek / No leads yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section aria-label="Tahap / Stages"><div class="responsive-grid responsive-grid--wide">{{ range $stage := .Data.Stages }}
+            <article class="card"><h2 class="card__title"><span>{{ $stage.Name }}</span> <span class="badge badge--neutral">{{ $stage.Probability }}%</span></h2>
+                {{ range $.Data.Opportunities }}{{ if eq .StageID $stage.ID }}<div class="card card--muted mb-3"><a href="/crm/opportunities/{{ .ID }}">{{ .Name }}</a><p>{{ formatCurrency $.Data.Currency .ExpectedValue }}</p><small class="text-muted"><span>{{ .OwnerName }}</span>{{ with .CloseDate }} · <span>{{ formatDate . }}</span>{{ end }}</small></div>{{ end }}{{ end }}
+            </article>{{ end }}
+        </div></section>
+    </div>
+</div>
 {{ end }}

@@ -1,0 +1,36 @@
+{{ define "pages/crm/contacts.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Kontak / Contacts{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Kontak / Contacts</h1><p class="page-subtitle">Orang di pelanggan dan calon pelanggan. / People at customers and future customers.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/crm">Peluang / Pipeline</a></div>
+    </header>
+    <div class="page-content">
+        {{ if .Data.Creates }}
+        <section class="card" aria-labelledby="new-contact">
+            <h2 class="card__title" id="new-contact">Kontak baru / New contact</h2>
+            <form method="post" action="/crm/contacts" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="200" required value=""></div>
+                    <div class="form-group"><label class="form-label" for="title">Jabatan / Position</label><input class="form-input" id="title" name="title" maxlength="100" value=""></div>
+                    <div class="form-group"><label class="form-label" for="email">Email</label><input class="form-input" type="email" id="email" name="email" maxlength="200" value=""></div>
+                    <div class="form-group"><label class="form-label" for="phone">Telepon / Phone</label><input class="form-input" id="phone" name="phone" maxlength="50" value=""></div>
+                    <div class="form-group"><label class="form-label" for="customer_id">Pelanggan / Customer</label><select class="form-select" id="customer_id" name="customer_id"><option value="">—</option>{{ range .Data.Customers }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+        {{ end }}
+        <section class="card" aria-labelledby="contacts">
+            <h2 class="card__title" id="contacts">Kontak / Contacts</h2>
+            <form method="get" action="/crm/contacts" class="form-grid mt-4" role="search"><div class="form-group"><label class="form-label" for="q">Cari / Search</label><input class="form-input" type="search" id="q" name="q" maxlength="100" value="{{ .Data.Search }}"></div><div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Cari / Search</button></div></form>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="contacts">
+                <thead><tr><th>Nama / Name</th><th>Jabatan / Position</th><th>Pelanggan / Customer</th><th>Email</th><th>Telepon / Phone</th></tr></thead>
+                <tbody>{{ range .Data.Contacts }}<tr><td><a href="/crm/contacts/{{ .ID }}">{{ .Name }}</a></td><td>{{ or .Title "—" }}</td><td>{{ or .Customer "—" }}</td><td>{{ or .Email "—" }}</td><td>{{ or .Phone "—" }}</td></tr>{{ else }}<tr><td colspan="5" class="table-empty">Tidak ada kontak / No contacts</td></tr>{{ end }}</tbody>
+            </table></div>
+            <div class="button-group mt-4">{{ if .Data.Previous }}<a class="btn btn--secondary" href="/crm/contacts?q={{ .Data.Search }}&page={{ .Data.Previous }}">Sebelumnya / Previous</a>{{ end }}{{ if .Data.Next }}<a class="btn btn--secondary" href="/crm/contacts?q={{ .Data.Search }}&page={{ .Data.Next }}">Berikutnya / Next</a>{{ end }}</div>
+        </section>
+    </div>
+</div>
+{{ end }}
