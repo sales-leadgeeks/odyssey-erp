@@ -3,6 +3,7 @@ package connectors_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 type reconciliationStoreFake struct {
 	candidates  []connectors.PaymentReconciliationCandidate
 	transition  connectors.PaymentTransitionResult
+	applied     []connectors.PaymentIntentEventInput
 	applyErr    error
 	runs        []connectors.PaymentReconciliationRun
 	issues      []connectors.PaymentReconciliationIssue
@@ -33,6 +35,7 @@ func (f *reconciliationStoreFake) ApplyPaymentIntentEvent(_ context.Context, inp
 	if input.ProviderEventID == "" {
 		return connectors.PaymentTransitionResult{}, errors.New("provider event ID missing")
 	}
+	f.applied = append(f.applied, input)
 	return f.transition, nil
 }
 func (f *reconciliationStoreFake) RecordPaymentReconciliationRun(_ context.Context, run connectors.PaymentReconciliationRun) error {
@@ -152,6 +155,33 @@ func TestPaymentReconciliationAlertsLookupFailure(t *testing.T) {
 	}
 	if len(alerts.issues) != 1 || len(store.alerted) != 1 {
 		t.Fatalf("alerts=%#v persisted=%#v", alerts.issues, store.alerted)
+	}
+}
+
+// TestPaymentReconciliationWaitsForLinksThatNobodyOpened: the provider has not heard of the
+// payment. That is no problem, and after two days it is the end.
+func TestPaymentReconciliationWaitsForLinksThatNobodyOpened(t *testing.T) {
+	look := func(status connectors.PaymentStatus, age time.Duration) (*reconciliationStoreFake, connectors.PaymentReconciliationReport) {
+		store := &reconciliationStoreFake{
+			candidates: []connectors.PaymentReconciliationCandidate{{
+				Intent:     connectors.PaymentIntent{ID: 9, CompanyID: 7, ConnectionID: 3, ProviderReference: "order-9", Status: status, CreatedAt: time.Now().Add(-age)},
+				Connection: connectors.Connection{ID: 3, CompanyID: 7, Provider: "cert", Type: "payment"},
+			}},
+			transition: connectors.PaymentTransitionResult{Applied: true, FromStatus: status, ToStatus: connectors.PaymentStatusExpired},
+		}
+		registry := connectors.NewRegistry()
+		registry.Register("cert", &reconciliationAdapterFake{err: fmt.Errorf("no such order: %w", connectors.ErrPaymentUnknown)})
+		report, _ := connectors.NewPaymentReconciliationService(store, registry, slog.Default(), nil, nil).Reconcile(context.Background())
+		return store, report
+	}
+	if store, report := look(connectors.PaymentStatusPending, time.Hour); len(store.issues) != 0 || report.Matched != 1 || len(store.applied) != 0 {
+		t.Fatalf("report = %+v, issues = %+v, applied = %+v", report, store.issues, store.applied)
+	}
+	if store, report := look(connectors.PaymentStatusCreated, 49*time.Hour); len(store.issues) != 0 || report.Recovered != 1 || store.applied[0].EventType != "payment.expired" {
+		t.Fatalf("report = %+v, issues = %+v, applied = %+v", report, store.issues, store.applied)
+	}
+	if store, _ := look(connectors.PaymentStatusSettled, 49*time.Hour); len(store.issues) != 1 {
+		t.Fatalf("a payment that has been made cannot be unknown: %+v", store.issues)
 	}
 }
 

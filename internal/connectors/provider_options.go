@@ -46,7 +46,17 @@ func (o ProviderOptions) HTTPClientOrDefault() *http.Client {
 	if o.HTTPClient != nil {
 		return o.HTTPClient
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return HTTPClient(o.DevelopmentMode)
+}
+
+// HTTPClient returns the client for providers. Users enter some of their addresses, so it
+// reaches the public internet only, except in development.
+func HTTPClient(development bool) *http.Client {
+	const timeout = 15 * time.Second
+	if development {
+		return &http.Client{Timeout: timeout}
+	}
+	return shared.PublicHTTPClient(timeout)
 }
 
 func (o ProviderOptions) RetryPolicyOrDefault() RetryPolicy {
@@ -110,7 +120,7 @@ func ProviderPayloadID(payload []byte) string {
 // The caller owns and must close the returned response body.
 func DoWithRetry(ctx context.Context, client *http.Client, method, url string, body []byte, headers http.Header, policy RetryPolicy) (*http.Response, []byte, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = HTTPClient(false)
 	}
 	policy = (ProviderOptions{RetryPolicy: policy}).RetryPolicyOrDefault()
 

@@ -121,7 +121,7 @@ func (a *Adapter) CheckHealth(ctx context.Context, conn *connectors.Connection) 
 	if statusCode == 404 || (statusCode >= 200 && statusCode < 300) {
 		return connectors.StatusHealthy, nil
 	}
-	return connectors.StatusActionRequired, fmt.Errorf("midtrans: health check returned %d: %s", statusCode, responseMessage(body))
+	return connectors.StatusActionRequired, apiError(statusCode, body)
 }
 
 func (a *Adapter) RefreshToken(ctx context.Context, conn *connectors.Connection) error {
@@ -264,10 +264,6 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 		return nil, errors.New("midtrans: webhook order_id and transaction_status are required")
 	}
 
-	eventTime := time.Now().UTC()
-	if parsed, err := parseTransactionTime(notif.TransactionTime); err == nil {
-		eventTime = parsed
-	}
 	causationID := connectors.Header(headers, "X-Midtrans-Event-Id", "X-Provider-Event-Id")
 	if causationID == "" {
 		causationID = notif.TransactionID
@@ -279,7 +275,7 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 		CompanyID:     conn.CompanyID,
 		ConnectionID:  conn.ID,
 		EventType:     notif.eventType(),
-		EventTime:     eventTime,
+		EventTime:     notif.happened(),
 		CorrelationID: notif.OrderID,
 		CausationID:   causationID,
 		Payload:       payload,
@@ -292,6 +288,9 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 	for _, refund := range notif.refunds() {
 		one := event
 		one.Payment = refund
+		if !refund.At.IsZero() {
+			one.EventTime = refund.At
+		}
 		events = append(events, &one)
 	}
 	return events, nil
@@ -300,6 +299,33 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 func (n *WebhookNotification) refunded() bool {
 	status := strings.ToLower(strings.TrimSpace(n.TransactionStatus))
 	return status == "refund" || status == "partial_refund"
+}
+
+// paidAt is when the money of a payment came, or zero: transaction_time is when the customer
+// asked for a bank account to pay to, which may be days before.
+func (n *WebhookNotification) paidAt() time.Time {
+	for _, text := range []string{n.SettlementTime, n.TransactionTime} {
+		if at, err := parseTransactionTime(text); err == nil {
+			return at
+		}
+	}
+	return time.Time{}
+}
+
+// happened is the time of what a notice says. Midtrans does not give one for a cancellation,
+// an expiry or a refusal, so that is now.
+func (n *WebhookNotification) happened() time.Time {
+	switch strings.ToLower(strings.TrimSpace(n.TransactionStatus)) {
+	case "capture", "settlement":
+		if at := n.paidAt(); !at.IsZero() {
+			return at
+		}
+	case "authorize", "pending":
+		if at, err := parseTransactionTime(n.TransactionTime); err == nil {
+			return at
+		}
+	}
+	return time.Now().UTC()
 }
 
 func (n *WebhookNotification) payment() connectors.PaymentFacts {
@@ -325,7 +351,10 @@ func (n *WebhookNotification) refunds() []connectors.PaymentFacts {
 		if id == "" && refund.ID != 0 {
 			id = strconv.FormatInt(refund.ID, 10)
 		}
-		refunds[i] = connectors.PaymentFacts{Amount: refund.RefundAmount, Currency: n.currency(), ObjectID: n.TransactionID, RefundID: id, Reason: refund.Reason, Captured: n.GrossAmount}
+		refunds[i] = connectors.PaymentFacts{Amount: refund.RefundAmount, Currency: n.currency(), ObjectID: n.TransactionID, RefundID: id, Reason: refund.Reason, Captured: n.GrossAmount, CapturedAt: n.paidAt()}
+		if at, err := parseTransactionTime(refund.CreatedAt); err == nil {
+			refunds[i].At = at
+		}
 	}
 	return refunds
 }
@@ -421,6 +450,7 @@ type Refund struct {
 	RefundKey    string `json:"refund_key"`
 	RefundAmount string `json:"refund_amount"`
 	Reason       string `json:"reason"`
+	CreatedAt    string `json:"created_at"`
 }
 
 // LookupPaymentStatus resolves an ambiguous checkout or refund request by
@@ -437,16 +467,12 @@ func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Conn
 	if err != nil {
 		return connectors.PaymentStatusSnapshot{}, err
 	}
-	eventTime := time.Now().UTC()
-	if parsed, parseErr := parseTransactionTime(status.TransactionTime); parseErr == nil {
-		eventTime = parsed
-	}
 	snapshot := connectors.PaymentStatusSnapshot{
 		ProviderReference: status.OrderID,
 		TransactionID:     status.TransactionID,
 		Status:            status.TransactionStatus,
 		EventType:         status.eventType(),
-		OccurredAt:        eventTime,
+		OccurredAt:        status.happened(),
 		Payment:           status.payment(),
 	}
 	if status.refunded() {
@@ -482,17 +508,6 @@ func parseTransactionTime(raw string) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return parsed.UTC(), nil
-}
-
-func responseMessage(body []byte) string {
-	message := strings.TrimSpace(string(body))
-	if message == "" {
-		return "provider request failed"
-	}
-	if len(message) > 1024 {
-		return message[:1024]
-	}
-	return message
 }
 
 // Compile-time assertion that *Adapter satisfies ProviderAdapter.

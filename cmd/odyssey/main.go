@@ -435,7 +435,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	}
 	providerOptions := connectors.ProviderOptions{
 		Vault:           vault,
-		HTTPClient:      &http.Client{Timeout: 15 * time.Second},
+		HTTPClient:      providerClient(cfg.ConnectorDevelopmentMode),
 		DevelopmentMode: cfg.ConnectorDevelopmentMode,
 	}
 	connectorsRegistry.Register("stripe", stripe.NewAdapter(logger, providerOptions))

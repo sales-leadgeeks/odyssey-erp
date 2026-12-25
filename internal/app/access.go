@@ -23,6 +23,7 @@ import (
 var publicPaths = []string{
 	"/", // redirects anonymous visitors to the landing page
 	"/healthz",
+	"/pay/done", // where customers arrive after paying
 	"/welcome",
 	"/portal/invitations/accept", // the invitation token is the credential
 	"/metrics/prometheus",        // bearer token, see metricsAccess

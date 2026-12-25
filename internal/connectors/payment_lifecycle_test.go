@@ -81,6 +81,38 @@ func TestApplyPaymentTransitionCoversExpiryAndRefundBranches(t *testing.T) {
 	}
 }
 
+// TestMoneyCountsWheneverTheNewsArrives: news without money grow old, the others do not.
+func TestMoneyCountsWheneverTheNewsArrives(t *testing.T) {
+	last := time.Date(2026, 8, 10, 8, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		from    connectors.PaymentStatus
+		event   string
+		applied bool
+	}{
+		{connectors.PaymentStatusPending, "payment.captured", true},
+		{connectors.PaymentStatusExpired, "payment.settled", true},
+		{connectors.PaymentStatusFailed, "payment.captured", true},
+		{connectors.PaymentStatusCaptured, "payment.refunded", true},
+		{connectors.PaymentStatusPartiallyRefunded, "payment.refunded", true},
+		{connectors.PaymentStatusDisputed, "payment.refunded", true},
+		{connectors.PaymentStatusCaptured, "payment.disputed", true},
+		{connectors.PaymentStatusRefunded, "payment.disputed", false},
+		{connectors.PaymentStatusCancelled, "payment.captured", false},
+		{connectors.PaymentStatusPending, "payment.expired", false},
+		{connectors.PaymentStatusPending, "payment.failed", false},
+		{connectors.PaymentStatusCaptured, "payment.pending", false},
+	} {
+		result, err := connectors.ApplyPaymentTransition(test.from, last, connectors.PaymentEvent{EventType: test.event, OccurredAt: last.Add(-time.Hour)})
+		if err != nil || result.Applied != test.applied {
+			t.Errorf("%s after %s: %+v, %v", test.event, test.from, result, err)
+		}
+	}
+	again, err := connectors.ApplyPaymentTransition(connectors.PaymentStatusFailed, last, connectors.PaymentEvent{EventType: "payment.pending", OccurredAt: last.Add(time.Hour)})
+	if err != nil || !again.Applied {
+		t.Errorf("another card on the same page: %+v, %v", again, err)
+	}
+}
+
 func TestReconcileSettlement(t *testing.T) {
 	matched, err := connectors.ReconcileSettlement(connectors.PaymentSettlement{
 		ProviderReference: "order-1",

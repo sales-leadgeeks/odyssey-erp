@@ -71,7 +71,7 @@ func (r *PGRepository) UpdateConnectionStatus(ctx context.Context, companyID, co
 		ID:        connectionID,
 		CompanyID: companyID,
 		Status:    string(status),
-		LastError: optionalText(problem),
+		LastError: optionalText(shared.CleanText(problem, 1000)),
 	})
 	if err != nil {
 		return Connection{}, err
@@ -262,7 +262,7 @@ func (r *PGRepository) MarkPaymentRefundFailed(ctx context.Context, companyID, c
 		WHERE r.payment_intent_id = i.id
 		  AND i.company_id = $1 AND i.connection_id = $2
 		  AND r.provider_reference = $3
-		  AND r.status NOT IN ('REFUNDED', 'SUCCEEDED', 'PARTIALLY_REFUNDED')`, companyID, connectionID, refundKey, cause.Error())
+		  AND r.status NOT IN ('REFUNDED', 'SUCCEEDED', 'PARTIALLY_REFUNDED')`, companyID, connectionID, refundKey, shared.CleanText(cause.Error(), 2000))
 	return err
 }
 
@@ -284,15 +284,16 @@ func (r *PGRepository) ApplyPaymentIntentEvent(ctx context.Context, input Paymen
 // It returns pgx.ErrNoRows for a payment that was not started here.
 func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, input PaymentIntentEventInput) (PaymentTransitionResult, error) {
 	var intent PaymentIntent
-	var current, amount string
+	var status, amount string
 	if err := tx.QueryRow(ctx, `
-		SELECT id, source_type, source_id, amount::text, currency, status, provider_reference
+		SELECT id, source_type, source_id, amount::text, currency, status, provider_reference, COALESCE(provider_object_id, '')
 		FROM payment_intents
 		WHERE company_id = $1 AND connection_id = $2 AND (provider_reference = $3 OR provider_object_id = $3)
 		ORDER BY provider_reference = $3 DESC LIMIT 1
-		FOR UPDATE`, input.CompanyID, input.ConnectionID, input.ProviderReference).Scan(&intent.ID, &intent.SourceType, &intent.SourceID, &amount, &intent.Currency, &current, &intent.ProviderReference); err != nil {
+		FOR UPDATE`, input.CompanyID, input.ConnectionID, input.ProviderReference).Scan(&intent.ID, &intent.SourceType, &intent.SourceID, &amount, &intent.Currency, &status, &intent.ProviderReference, &intent.ProviderObjectID); err != nil {
 		return PaymentTransitionResult{}, err
 	}
+	current := PaymentStatus(status)
 	eventID := input.ProviderEventID
 	if eventID != "" {
 		var duplicate bool
@@ -300,15 +301,22 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 			return PaymentTransitionResult{}, err
 		}
 		if duplicate {
-			return PaymentTransitionResult{Duplicate: true, FromStatus: PaymentStatus(current), ToStatus: PaymentStatus(current), IgnoredReason: "provider event already applied"}, nil
+			return PaymentTransitionResult{Duplicate: true, FromStatus: current, ToStatus: current, IgnoredReason: "provider event already applied"}, nil
 		}
 	}
 
 	target, _ := PaymentStatusForEvent(input.EventType)
+	// A card payment is cancelled, or a bank takes a transfer back, after the money has come:
+	// all of it is gone again.
+	returned := (target == PaymentStatusCancelled || target == PaymentStatusFailed) && movesMoney(current)
+	if returned {
+		if input.Payment.ObjectID != "" && intent.ProviderObjectID != "" && input.Payment.ObjectID != intent.ProviderObjectID {
+			return PaymentTransitionResult{OutOfOrder: true, FromStatus: current, ToStatus: current, IgnoredReason: "it is about another attempt to pay"}, nil
+		}
+		input.EventType = "payment.cancelled"
+	}
 	if target == PaymentStatusRefunded || target == PaymentStatusPartiallyRefunded {
-		switch PaymentStatus(current) {
-		case PaymentStatusCaptured, PaymentStatusSettled, PaymentStatusPartiallyRefunded, PaymentStatusRefunded, PaymentStatusDisputed:
-		default:
+		if !movesMoney(current) && current != PaymentStatusCancelled {
 			// The news of the payment itself is late, or was lost.
 			if input.Payment.Captured == "" {
 				return PaymentTransitionResult{}, ErrRefundBeforePayment
@@ -316,6 +324,9 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 			payment := input
 			payment.EventType, payment.ProviderEventID = "payment.captured", eventID+":payment"
 			payment.Payment = PaymentFacts{Amount: input.Payment.Captured, Currency: input.Payment.Currency, ObjectID: input.Payment.ObjectID}
+			if !input.Payment.CapturedAt.IsZero() {
+				payment.OccurredAt = input.Payment.CapturedAt
+			}
 			input.Payment.Captured = ""
 			if _, err := r.applyPaymentIntentEvent(ctx, tx, payment); err != nil {
 				return PaymentTransitionResult{}, err
@@ -327,7 +338,7 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 			return PaymentTransitionResult{}, err
 		}
 		if known {
-			return PaymentTransitionResult{Duplicate: true, FromStatus: PaymentStatus(current), ToStatus: PaymentStatus(current), IgnoredReason: "refund is known already"}, nil
+			return PaymentTransitionResult{Duplicate: true, FromStatus: current, ToStatus: current, IgnoredReason: "refund is known already"}, nil
 		}
 		// What has been refunded decides, not the name of the event.
 		if input.EventType = "payment.partially_refunded"; whole {
@@ -339,12 +350,17 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(occurred_at), 'epoch') FROM payment_intent_transitions WHERE payment_intent_id = $1`, intent.ID).Scan(&lastEventAt); err != nil {
 		return PaymentTransitionResult{}, err
 	}
-	transition, err := ApplyPaymentTransition(PaymentStatus(current), lastEventAt, PaymentEvent{EventType: input.EventType, ProviderEventID: eventID, OccurredAt: input.OccurredAt})
+	transition, err := ApplyPaymentTransition(current, lastEventAt, PaymentEvent{EventType: input.EventType, ProviderEventID: eventID, OccurredAt: input.OccurredAt})
 	if err != nil {
 		return PaymentTransitionResult{}, err
 	}
 	if !transition.Applied {
-		_, err := tx.Exec(ctx, `UPDATE payment_intents SET updated_at = NOW() WHERE id = $1 AND company_id = $2`, intent.ID, input.CompanyID)
+		// A refund that gets here is a new one. News of money that change nothing need a person.
+		refund := target == PaymentStatusRefunded || target == PaymentStatusPartiallyRefunded
+		transition.Duplicate = transition.Duplicate && !refund
+		if refund || returned || !transition.Duplicate && (target == PaymentStatusDisputed || current == PaymentStatusCancelled && movesMoney(target)) {
+			err = openPaymentIssue(ctx, tx, input, intent.ID, PaymentIssueStateMismatch, fmt.Sprintf("The payment is %s: %s", current, transition.IgnoredReason))
+		}
 		return transition, err
 	}
 
@@ -373,8 +389,12 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 	if currency == "" {
 		currency = intent.Currency
 	}
+	news := input.EventType
+	if returned {
+		news = "payment.refunded"
+	}
 	_, err = r.outbox.InsertEventTx(ctx, tx, outbox.PublishRequest{
-		CompanyID: input.CompanyID, CorrelationID: uuid.New(), EventType: input.EventType,
+		CompanyID: input.CompanyID, CorrelationID: uuid.New(), EventType: news,
 		AggregateType: "PaymentIntent", AggregateID: intent.ID,
 		Payload: map[string]any{"payment": PaymentNews{
 			IntentID: intent.ID, SourceType: intent.SourceType, SourceID: intent.SourceID, Reference: intent.ProviderReference,
@@ -382,6 +402,17 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 		}},
 	})
 	return transition, err
+}
+
+// openPaymentIssue shows people something about a payment that the program cannot settle.
+func openPaymentIssue(ctx context.Context, tx pgx.Tx, input PaymentIntentEventInput, intentID int64, kind, details string) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO payment_reconciliation_issues (company_id, connection_id, payment_intent_id, provider, provider_reference, issue_type, observed_status, details)
+		SELECT company_id, id, NULLIF($3::bigint, 0), provider, $4, $5, $6, $7 FROM connector_connections WHERE id = $2 AND company_id = $1
+		ON CONFLICT (company_id, connection_id, provider_reference, issue_type)
+		DO UPDATE SET status = 'OPEN', observed_status = EXCLUDED.observed_status, details = EXCLUDED.details, resolved_at = NULL, last_seen_at = NOW(), updated_at = NOW()`,
+		input.CompanyID, input.ConnectionID, intentID, input.ProviderReference, kind, input.EventType, details)
+	return err
 }
 
 // PaymentNews tells other modules what happened to a payment that was started for one of
@@ -473,19 +504,17 @@ func (r *PGRepository) tellModules(ctx context.Context, tx pgx.Tx, inbox InboxEv
 		if event.Payment.RefundID != "" { // a callback may list several
 			eventID += ":" + event.Payment.RefundID
 		}
-		_, err := r.applyPaymentIntentEvent(ctx, tx, PaymentIntentEventInput{
+		input := PaymentIntentEventInput{
 			CompanyID: inbox.CompanyID, ConnectionID: inbox.ConnectionID, ProviderReference: event.CorrelationID, EventType: event.EventType,
 			// The id of the callback, and not of the payment: Midtrans uses one
 			// transaction_id for all states of a payment.
 			ProviderEventID: eventID, OccurredAt: event.EventTime, RawPayload: event.Payload, Payment: event.Payment,
-		})
+		}
+		_, err := r.applyPaymentIntentEvent(ctx, tx, input)
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Another shop may use the same merchant account. It is kept and shown,
 			// but nothing is booked for it.
-			_, err = tx.Exec(ctx, `
-				INSERT INTO payment_reconciliation_issues (company_id, connection_id, provider, provider_reference, issue_type, observed_status, details)
-				SELECT company_id, id, provider, $3, $4, $5, 'The payment was not started here' FROM connector_connections WHERE id = $2 AND company_id = $1
-				ON CONFLICT DO NOTHING`, inbox.CompanyID, inbox.ConnectionID, event.CorrelationID, PaymentIssueMissingIntent, event.EventType)
+			err = openPaymentIssue(ctx, tx, input, 0, PaymentIssueMissingIntent, "The payment was not started here")
 		}
 		if err != nil {
 			return fmt.Errorf("apply payment event: %w", err)
@@ -513,24 +542,30 @@ func (r *PGRepository) tellModules(ctx context.Context, tx pgx.Tx, inbox InboxEv
 	return nil
 }
 
+// ListPaymentReconciliationCandidates returns the payments to ask providers about next, and
+// notes that they were asked: whatever the answer, the others have their turn first. Where
+// the money has come, news of a refund may have been lost; once a day is enough for that.
 func (r *PGRepository) ListPaymentReconciliationCandidates(ctx context.Context, limit int, staleBefore time.Time) ([]PaymentReconciliationCandidate, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	rows, err := r.pool.Query(ctx, `
-		SELECT p.id, p.company_id, p.connection_id, p.source_type, p.source_id,
+		UPDATE payment_intents p SET looked_up_at = NOW()
+		FROM connector_connections c
+		WHERE c.id = p.connection_id AND c.company_id = p.company_id AND p.id IN (
+			SELECT q.id FROM payment_intents q JOIN connector_connections d ON d.id = q.connection_id AND d.company_id = q.company_id
+			WHERE q.provider_reference IS NOT NULL AND d.status <> 'disabled' AND q.updated_at <= $1
+			  AND CASE WHEN q.status IN ('CREATED', 'PENDING', 'AUTHORIZED') THEN COALESCE(q.looked_up_at, q.created_at) <= $1 AND q.created_at > NOW() - INTERVAL '180 days'
+			           WHEN q.status = 'FAILED' THEN COALESCE(q.looked_up_at, q.created_at) <= $1 AND q.created_at > NOW() - INTERVAL '2 days'
+			           WHEN q.status IN ('CAPTURED', 'SETTLED', 'PARTIALLY_REFUNDED') THEN COALESCE(q.looked_up_at, q.updated_at) <= NOW() - INTERVAL '1 day' AND q.created_at > NOW() - INTERVAL '180 days'
+			      END
+			ORDER BY q.looked_up_at NULLS FIRST, q.id
+			LIMIT $2 FOR UPDATE OF q SKIP LOCKED)
+		RETURNING p.id, p.company_id, p.connection_id, p.source_type, p.source_id,
 		       p.amount::text, p.currency, p.status, COALESCE(p.provider_reference, ''),
 		       COALESCE(p.checkout_url, ''), COALESCE(p.provider_object_id, ''), p.created_at, p.updated_at,
 		       c.id, c.company_id, c.provider, c.type, c.name, c.secret_ref, c.status,
-		       c.created_at, c.updated_at
-		FROM payment_intents p
-		JOIN connector_connections c ON c.id = p.connection_id AND c.company_id = p.company_id
-		WHERE p.provider_reference IS NOT NULL
-		  AND p.status IN ('CREATED', 'PENDING', 'AUTHORIZED', 'CAPTURED', 'SETTLED', 'PARTIALLY_REFUNDED')
-		  AND p.updated_at <= $1 AND c.status <> 'disabled'
-		  AND p.created_at > NOW() - INTERVAL '180 days'
-		ORDER BY p.updated_at ASC, p.id ASC
-		LIMIT $2`, staleBefore, limit)
+		       c.created_at, c.updated_at`, staleBefore, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -563,7 +598,7 @@ func (r *PGRepository) RecordPaymentReconciliationRun(ctx context.Context, run P
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,''))`,
 		run.StartedAt, run.FinishedAt, run.Status, run.ScannedCount, run.RecoveredCount,
 		run.MatchedCount, run.UnmatchedCount, run.UnsupportedCount, run.ErrorCount,
-		run.RefundsPersisted, run.DeadLetterCount, run.ErrorMessage)
+		run.RefundsPersisted, run.DeadLetterCount, shared.CleanText(run.ErrorMessage, 4000))
 	return err
 }
 
@@ -573,6 +608,7 @@ func (r *PGRepository) UpsertPaymentReconciliationIssue(ctx context.Context, iss
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	issue.Details = shared.CleanText(issue.Details, 2000)
 	now := time.Now().UTC()
 	var issueID int64
 	var status string
@@ -642,7 +678,7 @@ func (r *PGRepository) RecordConnectorDeadLetter(ctx context.Context, command Ou
 		SET attempts = EXCLUDED.attempts, error_message = EXCLUDED.error_message,
 		    dead_lettered_at = NOW(), alerted_at = NULL, replayed_at = NULL, updated_at = NOW()`,
 		command.ID, command.CompanyID, command.ConnectionID, command.CommandType,
-		command.CorrelationID, command.Attempts+1, cause.Error())
+		command.CorrelationID, command.Attempts+1, shared.CleanText(cause.Error(), 2000))
 	return err
 }
 

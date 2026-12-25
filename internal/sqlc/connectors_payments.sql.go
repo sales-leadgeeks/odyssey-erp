@@ -57,7 +57,7 @@ INSERT INTO payment_intents (
     company_id, connection_id, source_type, source_id, amount, currency, status, provider_reference, checkout_url
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9
-) RETURNING id, company_id, connection_id, source_type, source_id, amount, currency, status, provider_reference, checkout_url, created_at, updated_at, provider_object_id
+) RETURNING id, company_id, connection_id, source_type, source_id, amount, currency, status, provider_reference, checkout_url, created_at, updated_at, provider_object_id, looked_up_at
 `
 
 type CreatePaymentIntentParams struct {
@@ -99,6 +99,7 @@ func (q *Queries) CreatePaymentIntent(ctx context.Context, arg CreatePaymentInte
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ProviderObjectID,
+		&i.LookedUpAt,
 	)
 	return i, err
 }
@@ -145,7 +146,7 @@ func (q *Queries) CreatePaymentRefund(ctx context.Context, arg CreatePaymentRefu
 }
 
 const getPaymentIntent = `-- name: GetPaymentIntent :one
-SELECT id, company_id, connection_id, source_type, source_id, amount, currency, status, provider_reference, checkout_url, created_at, updated_at, provider_object_id FROM payment_intents
+SELECT id, company_id, connection_id, source_type, source_id, amount, currency, status, provider_reference, checkout_url, created_at, updated_at, provider_object_id, looked_up_at FROM payment_intents
 WHERE id = $1 AND company_id = $2
 `
 
@@ -171,12 +172,13 @@ func (q *Queries) GetPaymentIntent(ctx context.Context, arg GetPaymentIntentPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ProviderObjectID,
+		&i.LookedUpAt,
 	)
 	return i, err
 }
 
 const getPaymentIntentByProviderRef = `-- name: GetPaymentIntentByProviderRef :one
-SELECT id, company_id, connection_id, source_type, source_id, amount, currency, status, provider_reference, checkout_url, created_at, updated_at, provider_object_id FROM payment_intents
+SELECT id, company_id, connection_id, source_type, source_id, amount, currency, status, provider_reference, checkout_url, created_at, updated_at, provider_object_id, looked_up_at FROM payment_intents
 WHERE company_id = $1 AND connection_id = $2 AND provider_reference = $3
 `
 
@@ -203,6 +205,7 @@ func (q *Queries) GetPaymentIntentByProviderRef(ctx context.Context, arg GetPaym
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ProviderObjectID,
+		&i.LookedUpAt,
 	)
 	return i, err
 }
@@ -247,7 +250,7 @@ func (q *Queries) InsertPaymentIntentTransition(ctx context.Context, arg InsertP
 }
 
 const listPaymentIntentsOfSource = `-- name: ListPaymentIntentsOfSource :many
-SELECT i.id, i.company_id, i.connection_id, i.source_type, i.source_id, i.amount, i.currency, i.status, i.provider_reference, i.checkout_url, i.created_at, i.updated_at, i.provider_object_id, COALESCE((SELECT SUM(r.amount) FROM payment_refunds r WHERE r.payment_intent_id = i.id AND r.status <> 'FAILED'), 0)::numeric AS refunded
+SELECT i.id, i.company_id, i.connection_id, i.source_type, i.source_id, i.amount, i.currency, i.status, i.provider_reference, i.checkout_url, i.created_at, i.updated_at, i.provider_object_id, i.looked_up_at, COALESCE((SELECT SUM(r.amount) FROM payment_refunds r WHERE r.payment_intent_id = i.id AND r.status <> 'FAILED'), 0)::numeric AS refunded
 FROM payment_intents i
 WHERE i.company_id = $1 AND i.source_type = $2 AND i.source_id = $3
 ORDER BY i.id DESC
@@ -288,6 +291,7 @@ func (q *Queries) ListPaymentIntentsOfSource(ctx context.Context, arg ListPaymen
 			&i.PaymentIntent.CreatedAt,
 			&i.PaymentIntent.UpdatedAt,
 			&i.PaymentIntent.ProviderObjectID,
+			&i.PaymentIntent.LookedUpAt,
 			&i.Refunded,
 		); err != nil {
 			return nil, err

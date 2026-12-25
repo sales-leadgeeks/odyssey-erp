@@ -101,8 +101,8 @@ func (h *Handler) DeliverDue(ctx context.Context, client *http.Client, limit int
 		} else {
 			attempt := d.attempts + 1
 			delay := time.Duration(1<<min(attempt, 6)) * time.Minute
-			_, err = h.pool.Exec(ctx, `UPDATE webhook_deliveries SET attempt_count=$1,response_status=NULLIF($2,0),last_error=LEFT($3,500),next_attempt_at=$4,
-				dead_lettered_at=CASE WHEN $1>=8 THEN NOW() END WHERE id=$5`, attempt, status, err.Error(), time.Now().Add(delay), d.id)
+			_, err = h.pool.Exec(ctx, `UPDATE webhook_deliveries SET attempt_count=$1,response_status=NULLIF($2,0),last_error=$3,next_attempt_at=$4,
+				dead_lettered_at=CASE WHEN $1>=8 THEN NOW() END WHERE id=$5`, attempt, status, shared.CleanText(err.Error(), 500), time.Now().Add(delay), d.id)
 		}
 		if err != nil {
 			return count, err

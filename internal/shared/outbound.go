@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -15,8 +16,23 @@ import (
 // internet.
 var ErrPrivateAddress = errors.New("shared: address is not public")
 
-// carrierNAT is shared address space (RFC 6598), which netip does not call private.
-var carrierNAT = netip.MustParsePrefix("100.64.0.0/10")
+// reserved are the ranges that netip calls neither private nor local, but that lead to no
+// machine on the internet, or to an IPv4 address that is hidden in them.
+var reserved = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"), // carrier NAT
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+// nat64 is how a server without IPv4 reaches IPv4 addresses: the last four bytes are one.
+var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
 // PublicHTTPClient is for addresses that a user of the program has entered. It looks at the
 // address that a name stands for when it connects, so neither a name nor a redirect leads
@@ -41,5 +57,9 @@ func PublicHTTPClient(timeout time.Duration) *http.Client {
 
 func publicAddress(address netip.Addr) bool {
 	address = address.Unmap()
-	return address.IsGlobalUnicast() && !address.IsPrivate() && !carrierNAT.Contains(address)
+	if nat64.Contains(address) {
+		bytes := address.As16()
+		return publicAddress(netip.AddrFrom4([4]byte(bytes[12:])))
+	}
+	return address.IsGlobalUnicast() && !address.IsPrivate() && !slices.ContainsFunc(reserved, func(p netip.Prefix) bool { return p.Contains(address) })
 }

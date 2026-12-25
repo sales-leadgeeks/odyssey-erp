@@ -4076,6 +4076,7 @@ type PaymentIntent struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 	ProviderObjectID  pgtype.Text        `json:"provider_object_id"`
+	LookedUpAt        pgtype.Timestamptz `json:"looked_up_at"`
 }
 
 type PaymentIntentTransition struct {

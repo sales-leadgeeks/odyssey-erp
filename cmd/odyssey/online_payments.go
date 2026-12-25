@@ -12,6 +12,9 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 )
 
+// providerClient is replaced in tests, which have no providers to connect to.
+var providerClient = connectors.HTTPClient
+
 // onlinePayments lets the pages of receivables use the connections to payment providers.
 type onlinePayments struct{ svc *connectors.Service }
 
@@ -29,9 +32,10 @@ func (o onlinePayments) Of(ctx context.Context, companyID, invoiceID int64) ([]a
 	payments := make([]ar.OnlinePayment, len(started))
 	for i, p := range started {
 		payments[i] = ar.OnlinePayment{ID: p.ID, Reference: p.ProviderReference, Status: string(p.Status), Currency: p.Currency, Amount: p.Amount, Refunded: p.Refunded, StartedAt: p.CreatedAt}
-		switch p.Status {
-		case connectors.PaymentStatusPending:
+		if p.PageOpen() {
 			payments[i].URL = p.CheckoutURL
+		}
+		switch p.Status {
 		case connectors.PaymentStatusCaptured, connectors.PaymentStatusSettled, connectors.PaymentStatusPartiallyRefunded:
 			payments[i].Refundable = p.Refunded < p.Amount
 		}

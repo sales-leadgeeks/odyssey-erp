@@ -386,6 +386,12 @@ type CheckoutOrder struct {
 // one: no provider keeps it open for longer than a day.
 const checkoutLife = 23 * time.Hour
 
+// PageOpen reports whether the customer can still pay on the page of the provider. After a
+// card was refused, another one can be tried on it.
+func (p PaymentIntent) PageOpen() bool {
+	return p.CheckoutURL != "" && (p.Status == PaymentStatusPending || p.Status == PaymentStatusFailed) && time.Since(p.CreatedAt) < checkoutLife
+}
+
 // CreateCheckoutIntent asks a provider for a page on which a customer pays, and remembers
 // for what. While such a page is open for the same amount, it is returned again, so that
 // nobody has two of them.
@@ -413,6 +419,9 @@ func (s *Service) CreateCheckoutIntent(ctx context.Context, req CreateCheckoutIn
 	if err != nil {
 		return CreateCheckoutIntentResult{}, err
 	}
+	if conn.Type != "payment" {
+		return CreateCheckoutIntentResult{}, ErrConnectionNotFound
+	}
 	payments, _ := s.repo.(PaymentIntentRepository)
 	if payments != nil {
 		started, err := payments.PaymentsOf(ctx, req.CompanyID, req.SourceType, req.SourceID)
@@ -420,8 +429,7 @@ func (s *Service) CreateCheckoutIntent(ctx context.Context, req CreateCheckoutIn
 			return CreateCheckoutIntentResult{}, fmt.Errorf("connectors: look for open payments: %w", err)
 		}
 		for _, p := range started {
-			if p.ConnectionID == conn.ID && p.Status == PaymentStatusPending && p.CheckoutURL != "" && p.Currency == req.Currency &&
-				math.Abs(p.Amount-req.Amount) < 0.005 && time.Since(p.CreatedAt) < checkoutLife {
+			if p.ConnectionID == conn.ID && p.PageOpen() && p.Currency == req.Currency && math.Abs(p.Amount-req.Amount) < 0.005 {
 				return CreateCheckoutIntentResult{PaymentIntentID: p.ID, RedirectURL: p.CheckoutURL}, nil
 			}
 		}

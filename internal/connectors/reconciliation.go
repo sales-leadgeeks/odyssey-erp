@@ -157,6 +157,10 @@ func NewPaymentReconciliationService(
 	}
 }
 
+// abandonedAfter is when a link that nobody has opened cannot be opened any more. No provider
+// keeps its page for longer than a day.
+const abandonedAfter = 48 * time.Hour
+
 // Reconcile performs one bounded reconciliation pass. Provider failures are
 // recorded as open issues and returned after the pass so one bad connection
 // cannot starve every other tenant's recovery work.
@@ -208,6 +212,16 @@ func (s *PaymentReconciliationService) Reconcile(ctx context.Context) (PaymentRe
 		}
 
 		snapshot, err := lookup.LookupPaymentStatus(ctx, &candidate.Connection, PaymentReference{OrderID: candidate.Intent.ProviderReference, ObjectID: candidate.Intent.ProviderObjectID})
+		if errors.Is(err, ErrPaymentUnknown) && !movesMoney(candidate.Intent.Status) {
+			if started.Sub(candidate.Intent.CreatedAt) < abandonedAfter {
+				report.Matched++
+				if err := s.store.ResolvePaymentReconciliationIssues(ctx, candidate.Intent.CompanyID, candidate.Intent.ConnectionID, candidate.Intent.ProviderReference); err != nil {
+					failures = append(failures, err)
+				}
+				continue
+			}
+			snapshot, err = PaymentStatusSnapshot{Status: "unknown", EventType: "payment.expired", OccurredAt: started}, nil
+		}
 		if err != nil {
 			report.Errors++
 			report.Unmatched++

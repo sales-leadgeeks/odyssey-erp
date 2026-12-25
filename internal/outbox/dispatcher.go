@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // ErrPermanent marks a handler failure that no retry can fix (for example an
@@ -162,10 +164,7 @@ func (d *Dispatcher) markPublished(ctx context.Context, id int64) {
 // again; any other failure is retried until publish_attempts reaches the
 // claim ceiling.
 func (d *Dispatcher) markFailed(ctx context.Context, id int64, errStr string, permanent bool) {
-	// Let's cap the error string length
-	if len(errStr) > 2000 {
-		errStr = errStr[:2000]
-	}
+	errStr = shared.CleanText(errStr, 2000)
 	var err error
 	if permanent {
 		err = d.store.MarkPermanentlyFailed(ctx, id, errStr)

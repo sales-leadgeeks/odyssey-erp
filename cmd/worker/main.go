@@ -547,7 +547,7 @@ func main() {
 	}
 	providerOptions := connectors.ProviderOptions{
 		Vault:           vault,
-		HTTPClient:      &http.Client{Timeout: 15 * time.Second},
+		HTTPClient:      connectors.HTTPClient(cfg.ConnectorDevelopmentMode),
 		DevelopmentMode: cfg.ConnectorDevelopmentMode,
 	}
 	connectorsRegistry.Register("stripe", stripe.NewAdapter(logger, providerOptions))

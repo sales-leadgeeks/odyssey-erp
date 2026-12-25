@@ -98,8 +98,8 @@ func TestMidtransSandboxCertification(t *testing.T) {
 		t.Fatalf("full refund state = %#v", mainPayment)
 	}
 
-	// Expiry is terminal and a later stale settlement cannot produce an AR
-	// payment.
+	// A settlement counts whenever the news of it arrives, also after that of the expiry:
+	// the money is there.
 	if err := createCheckout(adapter, conn, "cert-expire", 50000); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestMidtransSandboxCertification(t *testing.T) {
 	expiredAt := settledAt.Add(4 * time.Hour)
 	applyCallback(t, adapter, conn, expiredPayment, "cert-expire", "expire", "txn-expire", "50000.00", expiredAt)
 	lateSettlement := applyCallback(t, adapter, conn, expiredPayment, "cert-expire", "settlement", "txn-expire", "50000.00", expiredAt.Add(-time.Minute))
-	if expiredPayment.status != connectors.PaymentStatusExpired || expiredPayment.confirmations != 0 || !lateSettlement.OutOfOrder {
+	if expiredPayment.status != connectors.PaymentStatusSettled || expiredPayment.confirmations != 1 || !lateSettlement.Applied {
 		t.Fatalf("expiry recovery state = %#v, late=%#v", expiredPayment, lateSettlement)
 	}
 

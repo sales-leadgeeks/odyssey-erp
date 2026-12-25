@@ -13,14 +13,31 @@ The worker registers two scheduled tasks:
 | `payments:reconcile` | every 5 minutes | Checks up to 100 stale payment intents through a provider status API |
 | `connectors:dead_letter_audit` | every 5 minutes | Audits up to 100 unreplayed connector dead letters |
 
-Reconciliation considers intents of the last 180 days that were not looked at for two minutes, in `CREATED`, `PENDING`,
-`AUTHORIZED`, `CAPTURED`, `SETTLED`, or `PARTIALLY_REFUNDED`. A provider lookup is
-passed through the same monotonic reducer as a webhook, and books what it finds. Duplicate and
-out-of-order results are safe to acknowledge and cannot reopen a terminal payment.
+Reconciliation takes the payments whose last lookup (`payment_intents.looked_up_at`) is the
+longest ago, so that none of them holds up the others:
+
+| State | Asked again after | Until |
+|---|---|---|
+| `CREATED`, `PENDING`, `AUTHORIZED` | two minutes | 180 days after the start |
+| `FAILED` (another card may be tried) | two minutes | two days after the start |
+| `CAPTURED`, `SETTLED`, `PARTIALLY_REFUNDED` | a day, for refunds whose notice was lost | 180 days after the start |
+
+A link that nobody has opened is unknown to the provider. That is no issue, and after two days
+the payment is `EXPIRED`.
+
+A lookup is passed through the same rules as a webhook, and books what it finds. News without
+money (pending, failed, expired) is ignored when newer news is known. News of money counts
+whenever it arrives, on the day the provider names: a payment, a refund, a dispute, and a
+cancellation or refusal after the money had come, which takes the whole payment back. If it
+cannot be booked, for example a refund of more than was paid, it opens an issue.
 
 Run the worker and web application from the same release commit. Apply migration
 `000120_payment_reconciliation_operations` before starting a worker that contains
-these tasks.
+these tasks. When upgrading, stop the earlier worker before the new web application starts: it
+does not understand the events that the new one writes.
+
+Connections reach public addresses only, whatever address was entered, and follow no redirects.
+In `CONNECTORS_DEVELOPMENT_MODE` they reach every address.
 
 ## Durable evidence
 

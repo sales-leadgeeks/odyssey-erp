@@ -6,9 +6,11 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -154,10 +156,45 @@ func TestMidtransAdapter_TranslateWebhook(t *testing.T) {
 			if events[0].CorrelationID != "inv-55-1700000001" || events[0].CausationID != "txn-abc" {
 				t.Fatalf("unexpected event identifiers: %#v", events[0])
 			}
-			if !events[0].EventTime.Equal(time.Date(2026, 8, 10, 5, 0, 0, 0, time.UTC)) {
-				t.Fatalf("unexpected event time: %s", events[0].EventTime)
+			// transaction_time is when the payment was started. Of what ended it, only a
+			// settlement and a refund say when that was.
+			begun := time.Date(2026, 8, 10, 5, 0, 0, 0, time.UTC)
+			switch status {
+			case "settlement", "capture", "authorize", "pending":
+				if !events[0].EventTime.Equal(begun) {
+					t.Fatalf("unexpected event time: %s", events[0].EventTime)
+				}
+			default:
+				if time.Since(events[0].EventTime) > time.Minute {
+					t.Fatalf("unexpected event time: %s", events[0].EventTime)
+				}
 			}
 		})
+	}
+}
+
+// TestMidtransAdapter_Days: an account to pay to was opened on the 22nd, the money came on the
+// 25th, and went back in two parts later.
+func TestMidtransAdapter_Days(t *testing.T) {
+	adapter := midtrans.NewAdapter(silentLogger(), newTestVault(t))
+	translate := func(status string) []*connectors.CanonicalEvent {
+		payload := []byte(`{"order_id":"inv-1","transaction_id":"t","gross_amount":"100.00","status_code":"200","transaction_status":"` + status + `","transaction_time":"2026-12-22 09:00:00","settlement_time":"2026-12-25 01:30:00",
+			"refunds":[{"refund_key":"a","refund_amount":"40.00","created_at":"2027-01-03 08:00:00"},{"refund_chargeback_id":2,"refund_amount":"60.00","created_at":"2027-02-01 08:00:00"}]}`)
+		events, err := adapter.TranslateWebhook(context.Background(), &connectors.Connection{ID: 1, CompanyID: 42}, nil, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events
+	}
+	settled := time.Date(2026, 12, 24, 18, 30, 0, 0, time.UTC)
+	if at := translate("settlement")[0].EventTime; !at.Equal(settled) {
+		t.Fatalf("settled at %s", at)
+	}
+	refunds := translate("refund")
+	for i, day := range []time.Time{time.Date(2027, 1, 3, 1, 0, 0, 0, time.UTC), time.Date(2027, 2, 1, 1, 0, 0, 0, time.UTC)} {
+		if !refunds[i].EventTime.Equal(day) || !refunds[i].Payment.CapturedAt.Equal(settled) {
+			t.Fatalf("refund %d: %+v", i, refunds[i])
+		}
 	}
 }
 
@@ -418,4 +455,28 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Exit(m.Run())
+}
+
+// TestMidtransAdapter_StaysOutOfTheNetworkOfTheServer: whoever may enter a connection also
+// enters its address.
+func TestMidtransAdapter_StaysOutOfTheNetworkOfTheServer(t *testing.T) {
+	asked := false
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked = true
+		http.Error(w, "internal", http.StatusTeapot)
+	}))
+	defer server.Close()
+	vault := newTestVault(t)
+	adapter := midtrans.NewAdapter(silentLogger(), vault, connectors.ProviderOptions{RetryPolicy: connectors.RetryPolicy{MaxAttempts: 1}})
+	_, err := adapter.CheckHealth(context.Background(), encryptedConn(t, vault, `{"server_key":"x","base_url":"`+server.URL+`"}`))
+	if !errors.Is(err, shared.ErrPrivateAddress) || asked {
+		t.Fatalf("asked = %v, err = %v", asked, err)
+	}
+
+	// What another server answers is not shown either.
+	adapter = midtrans.NewAdapter(silentLogger(), vault, connectors.ProviderOptions{HTTPClient: server.Client(), RetryPolicy: connectors.RetryPolicy{MaxAttempts: 1}})
+	_, err = adapter.CheckHealth(context.Background(), encryptedConn(t, vault, `{"server_key":"x","base_url":"`+server.URL+`"}`))
+	if err == nil || strings.Contains(err.Error(), "internal") || !strings.Contains(err.Error(), "418") {
+		t.Fatalf("err = %v", err)
+	}
 }

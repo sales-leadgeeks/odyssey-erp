@@ -635,10 +635,7 @@ func (s *Service) applyBank(ctx context.Context, tx pgx.Tx, a approvals.Request,
 
 // markApplyError records a failed apply on the still-PENDING row (best effort).
 func (s *Service) markApplyError(ctx context.Context, requestID int64, cause error) {
-	msg := cause.Error()
-	if len(msg) > 500 {
-		msg = msg[:500]
-	}
+	msg := shared.CleanText(cause.Error(), 500)
 	_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE hr_profile_change_requests SET apply_error=$2, updated_at=NOW() WHERE id=$1 AND status='PENDING'`, requestID, msg)
 }
 

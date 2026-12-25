@@ -42,7 +42,9 @@ type gateways struct {
 	down     bool
 	sessions map[string]map[string]any // Stripe checkout sessions by id
 	orders   map[string]map[string]any // Midtrans transactions by order
+	intents  map[string]map[string]any // Stripe payments by id
 	refunds  []url.Values              // that Stripe was asked for
+	made     []map[string]any          // refunds of the payment that Stripe is asked about
 }
 
 func (g *gateways) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -66,6 +68,10 @@ func (g *gateways) RoundTrip(req *http.Request) (*http.Response, error) {
 		g.sessions[id] = answer
 	case strings.HasPrefix(path, "GET api.stripe.com/v1/checkout/sessions/"):
 		answer = g.sessions[id]
+	case strings.HasPrefix(path, "GET api.stripe.com/v1/payment_intents/"):
+		answer = g.intents[id]
+	case path == "GET api.stripe.com/v1/refunds":
+		answer = map[string]any{"object": "list", "data": g.made, "has_more": false}
 	case path == "POST api.stripe.com/v1/refunds":
 		g.refunds = append(g.refunds, form)
 		answer = map[string]any{"id": "re_1", "object": "refund", "status": "pending"}
@@ -96,11 +102,11 @@ func (g *gateways) RoundTrip(req *http.Request) (*http.Response, error) {
 // and the worker into the books, and back.
 func TestCustomersPayOnline(t *testing.T) {
 	t.Setenv("APP_BASE_URL", "https://erp.example.test")
+	gate := &gateways{t: t, sessions: map[string]map[string]any{}, orders: map[string]map[string]any{}, intents: map[string]map[string]any{}}
+	client := providerClient
+	providerClient = func(bool) *http.Client { return &http.Client{Transport: gate} }
+	t.Cleanup(func() { providerClient = client })
 	f := newHTTPSuiteFor(t, "full")
-	gate := &gateways{t: t, sessions: map[string]map[string]any{}, orders: map[string]map[string]any{}}
-	network := http.DefaultTransport
-	http.DefaultTransport = gate
-	t.Cleanup(func() { http.DefaultTransport = network })
 
 	company, customer, _ := f.company("A")
 	other, _, _ := f.company("B")
@@ -114,13 +120,13 @@ func TestCustomersPayOnline(t *testing.T) {
 	f.mapping("FX", "fx.realized.gain", gain)
 	f.mapping("FX", "fx.realized.loss", gain)
 	f.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
-	f.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,10000,'MANUAL')`)
+	f.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) SELECT 'IDR','USD',CURRENT_DATE-n,10000,'MANUAL' FROM generate_series(0,9) n`)
 
 	// What the worker does, with the same parts.
 	quiet := slog.New(slog.DiscardHandler)
 	vault, err := shared.NewVault()
 	require.NoError(t, err)
-	options := connectors.ProviderOptions{Vault: vault, HTTPClient: &http.Client{Timeout: time.Second}}
+	options := connectors.ProviderOptions{Vault: vault, HTTPClient: providerClient(false)}
 	registry := connectors.NewRegistry()
 	registry.Register("stripe", stripe.NewAdapter(quiet, options))
 	registry.Register("midtrans", midtrans.NewAdapter(quiet, vault, options))
@@ -144,7 +150,7 @@ func TestCustomersPayOnline(t *testing.T) {
 	}
 	lookUp := func() {
 		t.Helper()
-		f.exec(`UPDATE payment_intents SET updated_at=NOW()-INTERVAL '1 hour'`)
+		f.exec(`UPDATE payment_intents SET updated_at=NOW()-INTERVAL '2 days', looked_up_at=NOW()-INTERVAL '2 days'`) // it is their turn
 		_, _ = connectors.NewPaymentReconciliationService(store, registry, quiet, nil, nil).Reconcile(t.Context())
 		work()
 	}
@@ -191,9 +197,10 @@ func TestCustomersPayOnline(t *testing.T) {
 		return w.Code
 	}
 	notices := 0
+	made := time.Now // when the next card notice was made
 	card := func(kind string, object map[string]any) int {
 		notices++
-		body, err := json.Marshal(map[string]any{"id": fmt.Sprintf("evt_%d_%s", notices, f.suffix), "object": "event", "api_version": "2020-08-27", "created": time.Now().Unix(), "type": kind, "data": map[string]any{"object": object}})
+		body, err := json.Marshal(map[string]any{"id": fmt.Sprintf("evt_%d_%s", notices, f.suffix), "object": "event", "api_version": "2020-08-27", "created": made().Unix(), "type": kind, "data": map[string]any{"object": object}})
 		require.NoError(t, err)
 		now := time.Now()
 		header := http.Header{"Stripe-Signature": {fmt.Sprintf("t=%d,v1=%s", now.Unix(), hex.EncodeToString(webhook.ComputeSignature(now, body, "whsec_suite")))}}
@@ -360,5 +367,141 @@ func TestCustomersPayOnline(t *testing.T) {
 		require.Contains(t, page, "the current company does not have")
 		require.Equal(t, http.StatusNotFound, strange.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/pay-online", bill), url.Values{"connection_id": {fmt.Sprint(foreign)}}, nil).Code)
 	})
-	require.Equal(t, http.StatusOK, c.do(http.MethodGet, "/pay/done", nil, nil).Code)
+
+	t.Run("whenever the news of money arrives", func(t *testing.T) {
+		ago := func(d time.Duration) func() time.Time {
+			return func() time.Time { return time.Now().Add(-d) }
+		}
+		defer func() { made = time.Now }()
+		buy := func(payment string) (bill int64, order string) {
+			bill = invoice("USD", "10.00")
+			_, order = start(bill, cards)
+			made = ago(3 * time.Hour)
+			require.Equal(t, http.StatusAccepted, card("charge.succeeded", map[string]any{"id": "ch_" + payment, "object": "charge", "captured": true, "amount_captured": 1000, "currency": "usd", "payment_intent": payment, "metadata": map[string]any{"odyssey_order_id": order}}))
+			work()
+			require.Equal(t, "PAID 10.00", state(bill))
+			return bill, order
+		}
+		back := func(payment, id string, cents int) map[string]any {
+			return map[string]any{"id": id, "object": "refund", "status": "succeeded", "amount": cents, "currency": "usd", "payment_intent": payment, "created": made().Unix()}
+		}
+		dispute := func(payment string) int {
+			return card("charge.dispute.created", map[string]any{"id": "dp_" + payment, "object": "dispute", "amount": 1000, "currency": "usd", "payment_intent": payment})
+		}
+		issues := func(order string) int64 {
+			return f.id(`SELECT COUNT(*) FROM payment_reconciliation_issues i JOIN payment_intents p ON p.id=i.payment_intent_id WHERE p.provider_reference=$1 AND i.status='OPEN'`, order)
+		}
+
+		// The second of two refunds first.
+		bill, order := buy("pi_a")
+		made = ago(time.Hour)
+		card("refund.created", back("pi_a", "re_a2", 400))
+		made = ago(2 * time.Hour)
+		card("refund.created", back("pi_a", "re_a1", 600))
+		work()
+		require.Equal(t, "REFUNDED", intent(order))
+		require.Equal(t, "POSTED 0.00", state(bill))
+		require.Zero(t, issues(order))
+		card("refund.created", back("pi_a", "re_a3", 100)) // more than was paid
+		require.EqualValues(t, 1, issues(order))
+
+		// A dispute, and then all of the money. A dispute about what is back already is shown.
+		bill, order = buy("pi_b")
+		made = ago(2 * time.Hour)
+		dispute("pi_b")
+		require.Equal(t, "DISPUTED", intent(order))
+		made = ago(4 * time.Hour) // whatever the clocks say
+		card("refund.created", back("pi_b", "re_b", 1000))
+		work()
+		require.Equal(t, "REFUNDED", intent(order))
+		require.Equal(t, "POSTED 0.00", state(bill))
+		dispute("pi_b")
+		require.EqualValues(t, 1, issues(order))
+
+		// A card is refused and another accepted, but only the first notice arrives. The page
+		// stays on offer, and asking finds the payment of the day before, and its refund.
+		bill = invoice("USD", "10.00")
+		_, order = start(bill, cards)
+		made = time.Now
+		card("charge.failed", map[string]any{"id": "ch_c1", "object": "charge", "captured": false, "currency": "usd", "payment_intent": "pi_c", "metadata": map[string]any{"odyssey_order_id": order}})
+		_, again := start(bill, cards)
+		require.Equal(t, order, again)
+		page := f.text(`SELECT provider_object_id FROM payment_intents WHERE provider_reference=$1`, order)
+		charge := map[string]any{"id": "ch_c2", "object": "charge", "created": time.Now().Add(-26 * time.Hour).Unix()}
+		gate.sessions[page]["payment_status"], gate.sessions[page]["status"] = "paid", "complete"
+		gate.sessions[page]["payment_intent"] = map[string]any{"id": "pi_c", "object": "payment_intent", "latest_charge": charge}
+		f.exec(`UPDATE ar_invoices SET posted_at=posted_at-INTERVAL '3 days' WHERE id=$1`, bill)
+		lookUp()
+		require.Equal(t, "PAID 10.00", state(bill))
+		yesterday := time.Now().Add(-26 * time.Hour).Format(time.DateOnly)
+		require.Equal(t, yesterday, f.text(`SELECT paid_at::date::text FROM ar_payments WHERE number=$1`, "PAY-ONL-"+order))
+		gate.intents["pi_c"] = map[string]any{"id": "pi_c", "object": "payment_intent", "status": "succeeded", "amount_received": 1000, "currency": "usd", "latest_charge": charge}
+		made = ago(25 * time.Hour)
+		gate.made = []map[string]any{back("pi_c", "re_c", 1000)}
+		lookUp()
+		require.Equal(t, "REFUNDED", intent(order))
+		require.Equal(t, "POSTED 0.00", state(bill))
+		require.Zero(t, issues(order))
+
+		// Midtrans: paid three days after the customer chose a bank, which is not when the
+		// money came.
+		wib := func(t time.Time) string {
+			return t.In(time.FixedZone("WIB", 7*3600)).Format("2006-01-02 15:04:05")
+		}
+		pay := func(status string) (int64, string) {
+			bill := invoice("IDR", "5000")
+			f.exec(`UPDATE ar_invoices SET posted_at=posted_at-INTERVAL '9 days' WHERE id=$1`, bill)
+			_, order := start(bill, rupiah)
+			require.Equal(t, http.StatusAccepted, transfer(order, "5000.00", map[string]any{"transaction_status": status, "fraud_status": "accept", "transaction_time": wib(time.Now().AddDate(0, 0, -4)), "settlement_time": wib(time.Now().Add(-26 * time.Hour))}))
+			work()
+			require.Equal(t, "PAID 5000.00", state(bill))
+			require.Equal(t, yesterday, f.text(`SELECT paid_at::date::text FROM ar_payments WHERE number=$1`, "PAY-ONL-"+order))
+			return bill, order
+		}
+		reversed := func(order string) string {
+			return f.text(`SELECT COALESCE(MAX(r.paid_at)::date::text,'-') FROM ar_payments r JOIN ar_payments p ON p.id=r.reverses_id WHERE p.number=$1`, "PAY-ONL-"+order)
+		}
+		today := time.Now().Format(time.DateOnly)
+		for _, end := range []struct{ paid, status string }{{"capture", "cancel"}, {"settlement", "deny"}} {
+			bill, order = pay(end.paid)
+			transfer(order, "5000.00", map[string]any{"transaction_status": "deny", "transaction_id": "another-card"})
+			work()
+			require.Equal(t, "PAID 5000.00", state(bill), "another attempt was refused")
+			transfer(order, "5000.00", map[string]any{"transaction_status": end.status, "transaction_time": wib(time.Now().AddDate(0, 0, -4))})
+			work()
+			require.Equal(t, "CANCELLED", intent(order), end.status)
+			require.Equal(t, "POSTED 0.00", state(bill), end.status)
+			require.Equal(t, today, reversed(order))
+			require.Zero(t, issues(order))
+		}
+		_, order = pay("settlement")
+		transfer(order, "5000.00", map[string]any{"transaction_status": "refund", "transaction_time": wib(time.Now().AddDate(0, 0, -4)), "settlement_time": wib(time.Now().Add(-26 * time.Hour)), "refunds": []map[string]any{{"refund_key": "k" + order, "refund_amount": "5000.00", "created_at": wib(time.Now())}}})
+		work()
+		require.Equal(t, today, reversed(order))
+	})
+
+	t.Run("behind a hundred links that nobody opened", func(t *testing.T) {
+		f.exec(`UPDATE payment_intents SET looked_up_at=NOW()`)
+		f.exec(`INSERT INTO payment_intents(company_id,connection_id,source_type,source_id,amount,currency,status,provider_reference,checkout_url,created_at,updated_at)
+			SELECT $1,$2,'ar_invoice',0,1,'IDR','PENDING','unopened-'||n,'https://x.test',NOW()-n*INTERVAL '1 hour',NOW()-INTERVAL '1 hour' FROM generate_series(1,100) n`, company, rupiah)
+		bill := invoice("IDR", "6000")
+		_, order := start(bill, rupiah)
+		gate.orders[order]["transaction_status"], gate.orders[order]["transaction_id"] = "settlement", "tx-"+order
+		delete(gate.orders, "unopened-1")
+		f.exec(`UPDATE payment_intents SET updated_at=NOW()-INTERVAL '1 hour',created_at=NOW()-INTERVAL '1 hour' WHERE provider_reference=$1`, order)
+		opened := f.id(`SELECT COUNT(*) FROM payment_reconciliation_issues`)
+		for range 2 {
+			_, err := connectors.NewPaymentReconciliationService(store, registry, quiet, nil, nil).Reconcile(t.Context())
+			require.NoError(t, err)
+		}
+		work()
+		require.Equal(t, "PAID 6000.00", state(bill))
+		require.Equal(t, opened, f.id(`SELECT COUNT(*) FROM payment_reconciliation_issues`))
+		require.Equal(t, "47 53", f.text(`SELECT COUNT(*) FILTER (WHERE status='PENDING')||' '||COUNT(*) FILTER (WHERE status='EXPIRED') FROM payment_intents WHERE provider_reference LIKE 'unopened-%'`), "those of the last two days can still be opened")
+	})
+
+	// Customers have no account here.
+	anonymous := httptest.NewRecorder()
+	f.router.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, "/pay/done", nil))
+	require.Equal(t, http.StatusOK, anonymous.Code)
 }

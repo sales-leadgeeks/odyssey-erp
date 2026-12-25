@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/reports"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -293,11 +294,7 @@ func mergeMetadata(maps ...map[string]any) map[string]any {
 }
 
 func truncateError(msg string) string {
-	msg = strings.TrimSpace(msg)
-	if len(msg) > 500 {
-		return msg[:500]
-	}
-	return msg
+	return shared.CleanText(strings.TrimSpace(msg), 500)
 }
 
 func int8ToPointerInt8Original(i *int64) pgtype.Int8 {

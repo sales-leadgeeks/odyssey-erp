@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 const (
@@ -135,12 +136,18 @@ func (c *Client) GetTransactionStatus(ctx context.Context, orderID string) (*Web
 	if err != nil {
 		return nil, fmt.Errorf("midtrans: get transaction status request failed: %w", err)
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("midtrans: %q: %w", orderID, connectors.ErrPaymentUnknown)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, apiError(resp.StatusCode, responseBody)
 	}
 	var status WebhookNotification
 	if err := json.Unmarshal(responseBody, &status); err != nil {
 		return nil, fmt.Errorf("midtrans: invalid transaction status response: %w", err)
+	}
+	if status.StatusCode == "404" { // it may also say so in the answer only
+		return nil, fmt.Errorf("midtrans: %q: %w", orderID, connectors.ErrPaymentUnknown)
 	}
 	return &status, nil
 }
@@ -237,7 +244,8 @@ func apiError(status int, body []byte) error {
 		StatusMessage string   `json:"status_message"`
 		ErrorMessages []string `json:"error_messages"`
 	}
-	message := strings.TrimSpace(string(body))
+	// Only what Midtrans means to say. Any other text comes from something else.
+	var message string
 	if json.Unmarshal(body, &response) == nil {
 		if response.StatusMessage != "" {
 			message = response.StatusMessage
@@ -248,8 +256,5 @@ func apiError(status int, body []byte) error {
 	if message == "" {
 		message = "provider request failed"
 	}
-	if len(message) > 1024 {
-		message = message[:1024]
-	}
-	return fmt.Errorf("midtrans API error (status %d): %s", status, message)
+	return fmt.Errorf("midtrans API error (status %d): %s", status, shared.CleanText(message, 500))
 }

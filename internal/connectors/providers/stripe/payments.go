@@ -26,10 +26,11 @@ const (
 )
 
 // decimals returns how many decimals the smallest unit of a currency stands for. The rupiah
-// has two here: https://docs.stripe.com/currencies
+// has two here, and so do ISK and UGX, although they are only taken in whole amounts:
+// https://docs.stripe.com/currencies
 func decimals(currency string) int {
 	switch strings.ToUpper(currency) {
-	case "BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF":
+	case "BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "VND", "VUV", "XAF", "XOF", "XPF":
 		return 0
 	case "BHD", "JOD", "KWD", "OMR", "TND":
 		return 3
@@ -50,7 +51,11 @@ func toUnits(value, currency string) (int64, error) {
 	if amount.Mul(amount, scale(currency)); !amount.IsInt() || !amount.Num().IsInt64() {
 		return 0, fmt.Errorf("stripe: %s %s is not a whole number of the smallest unit", currency, value)
 	}
-	return amount.Num().Int64(), nil
+	units := amount.Num().Int64()
+	if c := strings.ToUpper(currency); (c == "ISK" || c == "UGX") && units%100 != 0 {
+		return 0, fmt.Errorf("stripe: %s is only taken in whole amounts, not %s", currency, value)
+	}
+	return units, nil
 }
 
 // fromUnits is the opposite of toUnits.
@@ -143,7 +148,15 @@ func refundFacts(r *stripego.Refund) connectors.PaymentFacts {
 	if id == "" {
 		id = r.ID
 	}
-	return connectors.PaymentFacts{Amount: fromUnits(r.Amount, r.Currency), Currency: strings.ToUpper(string(r.Currency)), RefundID: id, Reason: string(r.Reason)}
+	return connectors.PaymentFacts{Amount: fromUnits(r.Amount, r.Currency), Currency: strings.ToUpper(string(r.Currency)), RefundID: id, Reason: string(r.Reason), At: time.Unix(r.Created, 0).UTC()}
+}
+
+// paidAt is the time of a payment that was found by asking for it, or now if it is not said.
+func paidAt(intent *stripego.PaymentIntent) time.Time {
+	if intent == nil || intent.LatestCharge == nil || intent.LatestCharge.Created == 0 {
+		return time.Now().UTC()
+	}
+	return time.Unix(intent.LatestCharge.Created, 0).UTC()
 }
 
 func sessionFacts(s *stripego.CheckoutSession) connectors.PaymentFacts {
@@ -170,13 +183,14 @@ func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Conn
 	case strings.HasPrefix(payment.ObjectID, "cs_"):
 		params := &stripego.CheckoutSessionParams{}
 		params.Context = ctx
+		params.AddExpand("payment_intent.latest_charge")
 		page, err := (session.Client{B: a.backend(), Key: creds.APIKey}).Get(payment.ObjectID, params)
 		if err != nil {
 			return snapshot, fmt.Errorf("stripe: look up checkout: %w", err)
 		}
 		snapshot.Status, snapshot.EventType, snapshot.Payment = string(page.Status)+"/"+string(page.PaymentStatus), "payment.pending", sessionFacts(page)
 		if paidSession(page) {
-			snapshot.EventType = "payment.captured"
+			snapshot.EventType, snapshot.OccurredAt = "payment.captured", paidAt(page.PaymentIntent)
 		} else if page.Status == stripego.CheckoutSessionStatusExpired {
 			snapshot.EventType = "payment.expired"
 		}
@@ -184,6 +198,7 @@ func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Conn
 	case strings.HasPrefix(payment.ObjectID, "pi_"):
 		params := &stripego.PaymentIntentParams{}
 		params.Context = ctx
+		params.AddExpand("latest_charge")
 		intent, err := (paymentintent.Client{B: a.backend(), Key: creds.APIKey}).Get(payment.ObjectID, params)
 		if err != nil {
 			return snapshot, fmt.Errorf("stripe: look up payment: %w", err)
@@ -196,7 +211,7 @@ func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Conn
 		if intent.Status != stripego.PaymentIntentStatusSucceeded {
 			return snapshot, nil
 		}
-		snapshot.EventType = "payment.captured"
+		snapshot.EventType, snapshot.OccurredAt = "payment.captured", paidAt(intent)
 		list := &stripego.RefundListParams{PaymentIntent: stripego.String(intent.ID)}
 		list.Context = ctx
 		refunds := (refund.Client{B: a.backend(), Key: creds.APIKey}).List(list)
@@ -211,7 +226,7 @@ func (a *Adapter) LookupPaymentStatus(ctx context.Context, conn *connectors.Conn
 		slices.Reverse(snapshot.Refunds) // the oldest first
 		return snapshot, nil
 	}
-	return snapshot, fmt.Errorf("stripe: the payment %q was never opened at Stripe", payment.OrderID)
+	return snapshot, fmt.Errorf("stripe: %q was never opened: %w", payment.OrderID, connectors.ErrPaymentUnknown)
 }
 
 // TranslateWebhook parses a Stripe event. What is not about a payment of ours gives none:
@@ -263,22 +278,20 @@ func payment(event stripego.Event) (eventType, reference string, facts connector
 			eventType = "payment.pending" // a bank transfer that is on its way
 		}
 		return eventType, page.Metadata[orderNote], sessionFacts(&page), nil
-	case stripego.EventTypeChargeSucceeded, stripego.EventTypeChargeFailed:
+	// A charge that failed is one card that was refused. The page stays open for another.
+	case stripego.EventTypeChargeSucceeded:
 		var charge stripego.Charge
 		if err = json.Unmarshal(event.Data.Raw, &charge); err != nil {
 			return "", "", facts, err
 		}
-		if eventType = "payment.failed"; event.Type == stripego.EventTypeChargeSucceeded {
-			if !charge.Captured {
-				return "", "", facts, nil // only authorised
-			}
-			eventType = "payment.captured"
+		if !charge.Captured {
+			return "", "", facts, nil // only authorised
 		}
 		facts = connectors.PaymentFacts{Amount: fromUnits(charge.AmountCaptured, charge.Currency), Currency: strings.ToUpper(string(charge.Currency))}
 		if charge.PaymentIntent != nil {
 			facts.ObjectID = charge.PaymentIntent.ID
 		}
-		return eventType, charge.Metadata[orderNote], facts, nil
+		return "payment.captured", charge.Metadata[orderNote], facts, nil
 	case stripego.EventTypeRefundCreated, stripego.EventTypeRefundUpdated, stripego.EventTypeChargeRefundUpdated:
 		var r stripego.Refund
 		if err = json.Unmarshal(event.Data.Raw, &r); err != nil {

@@ -99,6 +99,9 @@ type PaymentFacts struct {
 	RefundID string
 	Reason   string // of a refund
 	Captured string // the whole payment, with news of a refund
+
+	// At is when the refund was made, CapturedAt when the payment that it is about was.
+	At, CapturedAt time.Time
 }
 
 // OutboxCommand represents a domain module's request for a provider action.

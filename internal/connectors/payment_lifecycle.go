@@ -61,6 +61,9 @@ func (s PaymentStatusSnapshot) events(companyID, connectionID int64, reference s
 	for _, refund := range s.Refunds {
 		event.EventType, event.Payment = "payment.partially_refunded", refund
 		event.ProviderEventID = "status-" + reference + "-refund-" + refund.RefundID
+		if !refund.At.IsZero() {
+			event.OccurredAt = refund.At
+		}
 		events = append(events, event)
 	}
 	return events
@@ -69,6 +72,10 @@ func (s PaymentStatusSnapshot) events(companyID, connectionID int64, reference s
 // PaymentReference names a payment to its provider: by the order number that we gave it,
 // and by the name that the provider did.
 type PaymentReference struct{ OrderID, ObjectID string }
+
+// ErrPaymentUnknown is the answer of a lookup when the provider has never heard of the
+// payment. It has not, as long as the customer has only been given the link.
+var ErrPaymentUnknown = errors.New("connectors: the provider does not know the payment")
 
 // PaymentStatusLookup is implemented by adapters that can query a provider
 // after a timeout or worker crash before retrying a financial operation.
@@ -135,7 +142,7 @@ func ApplyPaymentTransition(current PaymentStatus, lastEventAt time.Time, event 
 	}
 	result := PaymentTransitionResult{FromStatus: current, ToStatus: target}
 
-	if !event.OccurredAt.IsZero() && !lastEventAt.IsZero() && event.OccurredAt.Before(lastEventAt) {
+	if !movesMoney(target) && !event.OccurredAt.IsZero() && !lastEventAt.IsZero() && event.OccurredAt.Before(lastEventAt) {
 		result.OutOfOrder = true
 		result.IgnoredReason = "event occurred before the latest accepted provider event"
 		return result, nil
@@ -154,12 +161,22 @@ func ApplyPaymentTransition(current PaymentStatus, lastEventAt time.Time, event 
 	return result, nil
 }
 
+// movesMoney reports whether a state says that money has come, gone or is contested. That is
+// true whenever the news of it arrives; news of the other states grow old.
+func movesMoney(status PaymentStatus) bool {
+	switch status {
+	case PaymentStatusCaptured, PaymentStatusSettled, PaymentStatusPartiallyRefunded, PaymentStatusRefunded, PaymentStatusDisputed:
+		return true
+	}
+	return false
+}
+
 func paymentTransitionAllowed(from, to PaymentStatus) bool {
 	switch to {
 	case PaymentStatusCreated:
 		return false
-	case PaymentStatusPending:
-		return from == PaymentStatusCreated
+	case PaymentStatusPending: // also when another card may be tried on the same page
+		return from == PaymentStatusCreated || from == PaymentStatusFailed
 	case PaymentStatusAuthorized:
 		return from == PaymentStatusCreated || from == PaymentStatusPending
 	// Another card may work after one has failed, and the news of the payment may arrive
@@ -173,11 +190,9 @@ func paymentTransitionAllowed(from, to PaymentStatus) bool {
 	case PaymentStatusFailed:
 		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized
 	case PaymentStatusCancelled:
-		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusCaptured
-	case PaymentStatusPartiallyRefunded:
-		return from == PaymentStatusCaptured || from == PaymentStatusSettled || from == PaymentStatusPartiallyRefunded
-	case PaymentStatusRefunded:
-		return from == PaymentStatusCaptured || from == PaymentStatusSettled || from == PaymentStatusPartiallyRefunded
+		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusFailed || from == PaymentStatusCaptured || from == PaymentStatusSettled
+	case PaymentStatusPartiallyRefunded, PaymentStatusRefunded:
+		return from == PaymentStatusCaptured || from == PaymentStatusSettled || from == PaymentStatusPartiallyRefunded || from == PaymentStatusDisputed
 	case PaymentStatusDisputed:
 		return from == PaymentStatusCaptured || from == PaymentStatusSettled || from == PaymentStatusPartiallyRefunded
 	default:
