@@ -250,6 +250,7 @@ type Querier interface {
 	CreateUser(ctx context.Context, arg CreateUserParams) (int64, error)
 	CreateVehicle(ctx context.Context, arg CreateVehicleParams) (int64, error)
 	CreateWarehouse(ctx context.Context, arg CreateWarehouseParams) (Warehouse, error)
+	CreditsOfReturn(ctx context.Context, returnID int64) ([]CreditsOfReturnRow, error)
 	DeactivateRateCard(ctx context.Context, arg DeactivateRateCardParams) error
 	DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error)
 	DeleteBankStatement(ctx context.Context, id int64) error
@@ -716,6 +717,10 @@ type Querier interface {
 	KpiSummary(ctx context.Context, arg KpiSummaryParams) (KpiSummaryRow, error)
 	// What the products cost in the last order of a supplier that was approved, in a currency.
 	LastPurchasePrices(ctx context.Context, arg LastPurchasePricesParams) ([]LastPurchasePricesRow, error)
+	LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error)
+	// The lines of a posted receipt with what can still go back, less what other returns have, those
+	// included that are not confirmed yet.
+	LinesToReturn(ctx context.Context, arg LinesToReturnParams) ([]LinesToReturnRow, error)
 	LinkWorkOrderPMSchedule(ctx context.Context, arg LinkWorkOrderPMScheduleParams) error
 	ListAPDebitNoteAllocations(ctx context.Context, apDebitNoteID int64) ([]ListAPDebitNoteAllocationsRow, error)
 	ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64) ([]ApDebitNoteLine, error)
@@ -1044,12 +1049,14 @@ type Querier interface {
 	// cross-company ID therefore cannot be updated or generate an event.
 	ResolveAPExceptionForCompany(ctx context.Context, arg ResolveAPExceptionForCompanyParams) (int64, error)
 	ResolvePredictiveAlert(ctx context.Context, arg ResolvePredictiveAlertParams) error
+	ReturnToSupplier(ctx context.Context, arg ReturnToSupplierParams) (ReturnToSupplierRow, error)
 	// What went back to a supplier, by line of the receipt, what debit notes have credited of that,
 	// what was kept of the line, and what was kept of the order and is on no invoice for its receipt.
 	ReturnedGoods(ctx context.Context, arg ReturnedGoodsParams) ([]ReturnedGoodsRow, error)
 	// Per line of the delivery order: the delivered quantity and what returns
 	// that are not CANCELLED already take back. Run after LockDeliveryOrderLines.
 	ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantitiesRow, error)
+	ReturnsToSuppliers(ctx context.Context, arg ReturnsToSuppliersParams) ([]ReturnsToSuppliersRow, error)
 	RolesCreateRole(ctx context.Context, arg RolesCreateRoleParams) (Role, error)
 	RolesListRoles(ctx context.Context, arg RolesListRolesParams) ([]Role, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error

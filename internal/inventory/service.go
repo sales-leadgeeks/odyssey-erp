@@ -299,7 +299,17 @@ func (s *Service) postAdjustments(ctx context.Context, tx TxRepository, inputs [
 		if s.integration == nil || input.SkipIntegration {
 			continue
 		}
-		if err := s.integration.HandleInventoryAdjustmentPosted(ctx, tx.PGXTx(), adjustmentPostedEvent(input, entries[i])); err != nil {
+		event := adjustmentPostedEvent(input, entries[i])
+		if input.Qty < 0 && input.CostOf != "" {
+			cost, found, err := tx.MovementCost(ctx, input.CostOf, input.ProductID)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				event.ReceiptCost = cost
+			}
+		}
+		if err := s.integration.HandleInventoryAdjustmentPosted(ctx, tx.PGXTx(), event); err != nil {
 			return nil, err
 		}
 	}
@@ -386,6 +396,7 @@ func adjustmentPostedEvent(input AdjustmentInput, entry StockCardEntry) Adjustme
 		ProductID:   input.ProductID,
 		Qty:         input.Qty,
 		UnitCost:    entry.UnitCost,
+		ReceiptCost: entry.UnitCost,
 		PostedAt:    entry.PostedAt,
 		RefModule:   input.RefModule,
 		RefID:       input.RefID,

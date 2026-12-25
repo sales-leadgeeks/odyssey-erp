@@ -272,6 +272,12 @@ var (
 	ErrNotFound = errors.New("procurement: not found")
 	// ErrValidation indicates invalid input.
 	ErrValidation = errors.New("procurement: invalid input")
+	// ErrReturnsTooMuch refuses to send back more of a receipt than is left of it.
+	ErrReturnsTooMuch = errors.New("procurement: more goods returned than received")
+	// ErrNothingReturned refuses a return without goods or without a reason.
+	ErrNothingReturned = errors.New("procurement: return without goods")
+	// ErrReturnReason refuses a return that does not say why.
+	ErrReturnReason = errors.New("procurement: return without a reason")
 	// ErrGoodsReturnNotFound indicates a goods return record was not found.
 	ErrGoodsReturnNotFound = errors.New("procurement: goods return not found")
 	// ErrGoodsReturnAlreadyConfirmed indicates the return is already confirmed.

@@ -1021,10 +1021,10 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, po := range pos {
 		var poID int64
 		err := tx.QueryRow(ctx, `
-			INSERT INTO pos (number, supplier_id, status, currency, note)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO pos (number, supplier_id, status, currency, note, company_id)
+			VALUES ($1, $2, $3, $4, $5, (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $6))
 			ON CONFLICT (company_id, number) DO UPDATE SET number = EXCLUDED.number
-			RETURNING id`, po.number, supplierID, po.status, po.currency, po.note).Scan(&poID)
+			RETURNING id`, po.number, supplierID, po.status, po.currency, po.note, warehouseID).Scan(&poID)
 		if err != nil {
 			return err
 		}
@@ -1045,8 +1045,8 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 	if err == nil {
 		var grnID int64
 		err = tx.QueryRow(ctx, `
-			INSERT INTO grns (number, po_id, supplier_id, warehouse_id, status, note)
-			VALUES ('GRN-202412-0001', $1, $2, $3, 'POSTED', 'Barang diterima lengkap')
+			INSERT INTO grns (number, po_id, supplier_id, warehouse_id, status, note, company_id)
+			VALUES ('GRN-202412-0001', $1, $2, $3, 'POSTED', 'Barang diterima lengkap', (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $3))
 			ON CONFLICT (company_id, number) DO UPDATE SET number = EXCLUDED.number
 			RETURNING id`, approvedPOID, supplierID, warehouseID).Scan(&grnID)
 		if err != nil {

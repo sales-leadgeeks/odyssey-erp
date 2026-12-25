@@ -10,6 +10,7 @@
         </div>
         <div class="page-header__actions">
             <a href="/procurement/grns" class="btn btn--secondary">Kembali / Back</a>
+            {{ if .Data.CanReturn }}<a href="/procurement/grns/{{ $grn.ID }}/return" class="btn btn--secondary">Kembalikan barang / Return goods</a>{{ end }}
             {{ if .Data.CanPost }}
             {{ if .Data.CanCancel }}
             <form method="post" action="/procurement/grns/{{ $grn.ID }}/cancel" class="inline-form" data-confirm="Batalkan penerimaan ini? / Cancel this receipt?">
@@ -43,6 +44,12 @@
                 </table>
             </div>
         </div>
+        {{ if .Data.Returns }}
+        <section class="card mt-6" aria-labelledby="returns">
+            <h2 class="card__title" id="returns">Pengembalian / Returns</h2>
+            <ul>{{ range .Data.Returns }}<li><a href="/procurement/returns/{{ .ID }}">{{ .Number }}</a> · <span>{{ .Status }}</span> · <span>{{ .Reason }}</span></li>{{ end }}</ul>
+        </section>
+        {{ end }}
     </div>
 </div>
 {{ end }}

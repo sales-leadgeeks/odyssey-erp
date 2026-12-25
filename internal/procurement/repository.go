@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
@@ -243,10 +244,10 @@ func (r *Repository) GRNCurrencies(ctx context.Context, id, companyID int64) (cu
 // GRNDocument reads a goods receipt of the company, or ErrNotFound.
 func (r *Repository) GRNDocument(ctx context.Context, companyID, id int64) (GRNDocument, error) {
 	var d GRNDocument
-	err := r.pool.QueryRow(ctx, `SELECT g.id, g.number, g.status, g.received_at, g.note, s.name, w.name, COALESCE(o.number, ''), COALESCE(o.currency, ''), COALESCE(TRIM_SCALE(g.fx_rate)::text || ' (' || g.fx_rate_source || ', ' || g.fx_rate_date || ')', '')
+	err := r.pool.QueryRow(ctx, `SELECT g.id, COALESCE(g.company_id, 0), g.number, g.status, g.received_at, g.note, s.name, w.name, COALESCE(o.number, ''), COALESCE(o.currency, ''), COALESCE(TRIM_SCALE(g.fx_rate)::text || ' (' || g.fx_rate_source || ', ' || g.fx_rate_date || ')', '')
 		FROM grns g JOIN suppliers s ON s.id=g.supplier_id JOIN warehouses w ON w.id=g.warehouse_id JOIN branches b ON b.id=w.branch_id LEFT JOIN pos o ON o.id=g.po_id
 		WHERE g.id=$1 AND COALESCE(g.company_id, b.company_id)=$2`, id, companyID).
-		Scan(&d.GRN.ID, &d.GRN.Number, &d.GRN.Status, &d.GRN.ReceivedAt, &d.GRN.Note, &d.Supplier, &d.Warehouse, &d.PONumber, &d.Currency, &d.Rate)
+		Scan(&d.GRN.ID, &d.GRN.CompanyID, &d.GRN.Number, &d.GRN.Status, &d.GRN.ReceivedAt, &d.GRN.Note, &d.Supplier, &d.Warehouse, &d.PONumber, &d.Currency, &d.Rate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return GRNDocument{}, ErrNotFound
 	}
@@ -890,6 +891,11 @@ func (tx *txRepo) InsertGoodsReturnGRNLine(ctx context.Context, line GoodsReturn
 		Notes:            toText(line.Notes),
 		LineOrder:        int32(line.LineOrder),
 	})
+	// The trigger adds up what other returns have, with the line of the receipt locked.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "P0001" {
+		return ErrReturnsTooMuch
+	}
 	return err
 }
 

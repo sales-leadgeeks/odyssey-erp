@@ -234,7 +234,7 @@ WHERE id = $1 AND status = 'DRAFT';
 -- name: CancelGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CANCELLED', voided_by = $2, voided_at = NOW(), updated_at = NOW()
-WHERE id = $1 AND status IN ('DRAFT', 'CONFIRMED');
+WHERE id = $1 AND status = 'DRAFT';
 
 -- name: GetGoodsReturnGRN :one
 SELECT
@@ -261,3 +261,34 @@ SELECT
 FROM goods_return_grns r
 ORDER BY r.created_at DESC;
 
+-- name: LinesToReturn :many
+-- The lines of a posted receipt with what can still go back, less what other returns have, those
+-- included that are not confirmed yet.
+SELECT l.id, l.product_id, p.sku, p.name, u.name AS unit, l.qty::text AS received, l.unit_cost::text AS unit_cost, COALESCE(l.lot_number, '')::text AS lot_number,
+    (l.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = l.id AND h.status <> 'CANCELLED'), 0))::text AS quantity_left
+FROM grn_lines l JOIN grns g ON g.id = l.grn_id JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id
+WHERE g.id = @receipt_id AND g.company_id = @company_id::bigint AND g.status = 'POSTED' ORDER BY l.id;
+
+-- name: ReturnsToSuppliers :many
+SELECT h.id, h.number, h.return_date, h.status::text AS status, h.reason, h.grn_id, g.number AS receipt, s.name AS supplier, w.name AS warehouse,
+    EXISTS (SELECT 1 FROM ap_debit_notes d WHERE d.goods_return_grn_id = h.id AND d.status <> 'VOID')::boolean AS credited
+FROM goods_return_grns h JOIN grns g ON g.id = h.grn_id JOIN suppliers s ON s.id = h.supplier_id JOIN warehouses w ON w.id = h.warehouse_id
+WHERE h.company_id = @company_id AND (@receipt_id::bigint = 0 OR h.grn_id = @receipt_id::bigint) AND (@status::text = '' OR h.status::text = @status::text)
+    AND (@search::text = '' OR POSITION(LOWER(@search::text) IN LOWER(h.number || ' ' || g.number || ' ' || s.name)) > 0)
+ORDER BY h.return_date DESC, h.id DESC LIMIT 201;
+
+-- name: ReturnToSupplier :one
+SELECT h.id, h.number, h.return_date, h.status::text AS status, h.reason, COALESCE(h.notes, '')::text AS notes, h.grn_id, g.number AS receipt, s.name AS supplier, w.name AS warehouse,
+    COALESCE(NULLIF(c.name, ''), c.email)::text AS author, COALESCE(NULLIF(k.name, ''), k.email, '')::text AS confirmer, h.confirmed_at
+FROM goods_return_grns h JOIN grns g ON g.id = h.grn_id JOIN suppliers s ON s.id = h.supplier_id JOIN warehouses w ON w.id = h.warehouse_id
+JOIN users c ON c.id = h.created_by LEFT JOIN users k ON k.id = h.confirmed_by
+WHERE h.id = @id AND h.company_id = @company_id;
+
+-- name: LinesOfReturn :many
+SELECT p.sku, p.name, u.name AS unit, x.quantity_returned::text AS quantity, COALESCE(l.lot_number, '')::text AS lot_number, COALESCE(x.notes, '')::text AS notes
+FROM goods_return_grn_lines x JOIN grn_lines l ON l.id = x.grn_line_id JOIN products p ON p.id = x.product_id JOIN units u ON u.id = p.unit_id
+WHERE x.goods_return_grn_id = $1 ORDER BY x.line_order, x.id;
+
+-- name: CreditsOfReturn :many
+SELECT d.id, d.number, d.status::text AS status, d.currency, d.total::numeric(18,2)::text AS total, i.number AS invoice
+FROM ap_debit_notes d JOIN ap_invoices i ON i.id = d.ap_invoice_id WHERE d.goods_return_grn_id = @return_id::bigint ORDER BY d.id;

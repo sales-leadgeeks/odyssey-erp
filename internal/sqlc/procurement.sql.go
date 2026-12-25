@@ -31,7 +31,7 @@ func (q *Queries) CancelGRN(ctx context.Context, arg CancelGRNParams) (int64, er
 const cancelGoodsReturnGRN = `-- name: CancelGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CANCELLED', voided_by = $2, voided_at = NOW(), updated_at = NOW()
-WHERE id = $1 AND status IN ('DRAFT', 'CONFIRMED')
+WHERE id = $1 AND status = 'DRAFT'
 `
 
 type CancelGoodsReturnGRNParams struct {
@@ -263,6 +263,47 @@ func (q *Queries) CreatePR(ctx context.Context, arg CreatePRParams) (int64, erro
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const creditsOfReturn = `-- name: CreditsOfReturn :many
+SELECT d.id, d.number, d.status::text AS status, d.currency, d.total::numeric(18,2)::text AS total, i.number AS invoice
+FROM ap_debit_notes d JOIN ap_invoices i ON i.id = d.ap_invoice_id WHERE d.goods_return_grn_id = $1::bigint ORDER BY d.id
+`
+
+type CreditsOfReturnRow struct {
+	ID       int64  `json:"id"`
+	Number   string `json:"number"`
+	Status   string `json:"status"`
+	Currency string `json:"currency"`
+	Total    string `json:"total"`
+	Invoice  string `json:"invoice"`
+}
+
+func (q *Queries) CreditsOfReturn(ctx context.Context, returnID int64) ([]CreditsOfReturnRow, error) {
+	rows, err := q.db.Query(ctx, creditsOfReturn, returnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CreditsOfReturnRow
+	for rows.Next() {
+		var i CreditsOfReturnRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Status,
+			&i.Currency,
+			&i.Total,
+			&i.Invoice,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deletePOLines = `-- name: DeletePOLines :exec
@@ -689,6 +730,104 @@ func (q *Queries) KnownSerials(ctx context.Context, arg KnownSerialsParams) ([]s
 			return nil, err
 		}
 		items = append(items, serial_number)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const linesOfReturn = `-- name: LinesOfReturn :many
+SELECT p.sku, p.name, u.name AS unit, x.quantity_returned::text AS quantity, COALESCE(l.lot_number, '')::text AS lot_number, COALESCE(x.notes, '')::text AS notes
+FROM goods_return_grn_lines x JOIN grn_lines l ON l.id = x.grn_line_id JOIN products p ON p.id = x.product_id JOIN units u ON u.id = p.unit_id
+WHERE x.goods_return_grn_id = $1 ORDER BY x.line_order, x.id
+`
+
+type LinesOfReturnRow struct {
+	Sku       string `json:"sku"`
+	Name      string `json:"name"`
+	Unit      string `json:"unit"`
+	Quantity  string `json:"quantity"`
+	LotNumber string `json:"lot_number"`
+	Notes     string `json:"notes"`
+}
+
+func (q *Queries) LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error) {
+	rows, err := q.db.Query(ctx, linesOfReturn, goodsReturnGrnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LinesOfReturnRow
+	for rows.Next() {
+		var i LinesOfReturnRow
+		if err := rows.Scan(
+			&i.Sku,
+			&i.Name,
+			&i.Unit,
+			&i.Quantity,
+			&i.LotNumber,
+			&i.Notes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const linesToReturn = `-- name: LinesToReturn :many
+SELECT l.id, l.product_id, p.sku, p.name, u.name AS unit, l.qty::text AS received, l.unit_cost::text AS unit_cost, COALESCE(l.lot_number, '')::text AS lot_number,
+    (l.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = l.id AND h.status <> 'CANCELLED'), 0))::text AS quantity_left
+FROM grn_lines l JOIN grns g ON g.id = l.grn_id JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id
+WHERE g.id = $1 AND g.company_id = $2::bigint AND g.status = 'POSTED' ORDER BY l.id
+`
+
+type LinesToReturnParams struct {
+	ReceiptID int64 `json:"receipt_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type LinesToReturnRow struct {
+	ID           int64  `json:"id"`
+	ProductID    int64  `json:"product_id"`
+	Sku          string `json:"sku"`
+	Name         string `json:"name"`
+	Unit         string `json:"unit"`
+	Received     string `json:"received"`
+	UnitCost     string `json:"unit_cost"`
+	LotNumber    string `json:"lot_number"`
+	QuantityLeft string `json:"quantity_left"`
+}
+
+// The lines of a posted receipt with what can still go back, less what other returns have, those
+// included that are not confirmed yet.
+func (q *Queries) LinesToReturn(ctx context.Context, arg LinesToReturnParams) ([]LinesToReturnRow, error) {
+	rows, err := q.db.Query(ctx, linesToReturn, arg.ReceiptID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LinesToReturnRow
+	for rows.Next() {
+		var i LinesToReturnRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.Sku,
+			&i.Name,
+			&i.Unit,
+			&i.Received,
+			&i.UnitCost,
+			&i.LotNumber,
+			&i.QuantityLeft,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1231,6 +1370,121 @@ func (q *Queries) ProductsToReorder(ctx context.Context, companyID int64) ([]Pro
 			&i.ProductID,
 			&i.Sku,
 			&i.Qty,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const returnToSupplier = `-- name: ReturnToSupplier :one
+SELECT h.id, h.number, h.return_date, h.status::text AS status, h.reason, COALESCE(h.notes, '')::text AS notes, h.grn_id, g.number AS receipt, s.name AS supplier, w.name AS warehouse,
+    COALESCE(NULLIF(c.name, ''), c.email)::text AS author, COALESCE(NULLIF(k.name, ''), k.email, '')::text AS confirmer, h.confirmed_at
+FROM goods_return_grns h JOIN grns g ON g.id = h.grn_id JOIN suppliers s ON s.id = h.supplier_id JOIN warehouses w ON w.id = h.warehouse_id
+JOIN users c ON c.id = h.created_by LEFT JOIN users k ON k.id = h.confirmed_by
+WHERE h.id = $1 AND h.company_id = $2
+`
+
+type ReturnToSupplierParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type ReturnToSupplierRow struct {
+	ID          int64              `json:"id"`
+	Number      string             `json:"number"`
+	ReturnDate  pgtype.Date        `json:"return_date"`
+	Status      string             `json:"status"`
+	Reason      string             `json:"reason"`
+	Notes       string             `json:"notes"`
+	GrnID       int64              `json:"grn_id"`
+	Receipt     string             `json:"receipt"`
+	Supplier    string             `json:"supplier"`
+	Warehouse   string             `json:"warehouse"`
+	Author      string             `json:"author"`
+	Confirmer   string             `json:"confirmer"`
+	ConfirmedAt pgtype.Timestamptz `json:"confirmed_at"`
+}
+
+func (q *Queries) ReturnToSupplier(ctx context.Context, arg ReturnToSupplierParams) (ReturnToSupplierRow, error) {
+	row := q.db.QueryRow(ctx, returnToSupplier, arg.ID, arg.CompanyID)
+	var i ReturnToSupplierRow
+	err := row.Scan(
+		&i.ID,
+		&i.Number,
+		&i.ReturnDate,
+		&i.Status,
+		&i.Reason,
+		&i.Notes,
+		&i.GrnID,
+		&i.Receipt,
+		&i.Supplier,
+		&i.Warehouse,
+		&i.Author,
+		&i.Confirmer,
+		&i.ConfirmedAt,
+	)
+	return i, err
+}
+
+const returnsToSuppliers = `-- name: ReturnsToSuppliers :many
+SELECT h.id, h.number, h.return_date, h.status::text AS status, h.reason, h.grn_id, g.number AS receipt, s.name AS supplier, w.name AS warehouse,
+    EXISTS (SELECT 1 FROM ap_debit_notes d WHERE d.goods_return_grn_id = h.id AND d.status <> 'VOID')::boolean AS credited
+FROM goods_return_grns h JOIN grns g ON g.id = h.grn_id JOIN suppliers s ON s.id = h.supplier_id JOIN warehouses w ON w.id = h.warehouse_id
+WHERE h.company_id = $1 AND ($2::bigint = 0 OR h.grn_id = $2::bigint) AND ($3::text = '' OR h.status::text = $3::text)
+    AND ($4::text = '' OR POSITION(LOWER($4::text) IN LOWER(h.number || ' ' || g.number || ' ' || s.name)) > 0)
+ORDER BY h.return_date DESC, h.id DESC LIMIT 201
+`
+
+type ReturnsToSuppliersParams struct {
+	CompanyID int64  `json:"company_id"`
+	ReceiptID int64  `json:"receipt_id"`
+	Status    string `json:"status"`
+	Search    string `json:"search"`
+}
+
+type ReturnsToSuppliersRow struct {
+	ID         int64       `json:"id"`
+	Number     string      `json:"number"`
+	ReturnDate pgtype.Date `json:"return_date"`
+	Status     string      `json:"status"`
+	Reason     string      `json:"reason"`
+	GrnID      int64       `json:"grn_id"`
+	Receipt    string      `json:"receipt"`
+	Supplier   string      `json:"supplier"`
+	Warehouse  string      `json:"warehouse"`
+	Credited   bool        `json:"credited"`
+}
+
+func (q *Queries) ReturnsToSuppliers(ctx context.Context, arg ReturnsToSuppliersParams) ([]ReturnsToSuppliersRow, error) {
+	rows, err := q.db.Query(ctx, returnsToSuppliers,
+		arg.CompanyID,
+		arg.ReceiptID,
+		arg.Status,
+		arg.Search,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReturnsToSuppliersRow
+	for rows.Next() {
+		var i ReturnsToSuppliersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.ReturnDate,
+			&i.Status,
+			&i.Reason,
+			&i.GrnID,
+			&i.Receipt,
+			&i.Supplier,
+			&i.Warehouse,
+			&i.Credited,
 		); err != nil {
 			return nil, err
 		}

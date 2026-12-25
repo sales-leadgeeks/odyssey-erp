@@ -9,6 +9,9 @@ type AdjustmentPostedEvent struct {
 	ProductID   int64
 	Qty         float64
 	UnitCost    float64
+	// ReceiptCost is the unit cost at which goods came that go back to the
+	// supplier, the same as UnitCost where it is not known.
+	ReceiptCost float64
 	PostedAt    time.Time
 	RefModule   string
 	RefID       string

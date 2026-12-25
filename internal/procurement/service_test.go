@@ -590,7 +590,7 @@ func TestCreateGoodsReturnPreventsDuplicateQuantities(t *testing.T) {
 			{GRNLineID: 9, ProductID: 100, QuantityReturned: 3, UnitCost: 12},
 		},
 	})
-	require.ErrorContains(t, err, "quantity returned exceeds GRN line quantity")
+	require.ErrorIs(t, err, ErrReturnsTooMuch)
 }
 
 func TestCreateGoodsReturnUsesExactCumulativeQuantities(t *testing.T) {

@@ -1,0 +1,33 @@
+{{ define "pages/procurement/returns.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Pengembalian ke pemasok / Returns to suppliers{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Pengembalian ke pemasok / Returns to suppliers</h1>
+            <p class="page-subtitle">Buat pengembalian dari halaman penerimaan barang. / Make a return on the page of its goods receipt.</p>
+        </div>
+        <div class="page-header__actions"><a href="/procurement/grns?status=POSTED" class="btn btn--secondary">Penerimaan barang / Goods receipts</a></div>
+    </header>
+    <div class="page-content">
+        <form method="get" action="/procurement/returns" class="card" role="search">
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="search">Cari nomor atau pemasok / Find a number or supplier</label><input class="form-input" id="search" name="search" maxlength="100" value="{{ .Data.Filter.Search }}"></div>
+                <div class="form-group"><label class="form-label" for="status">Status</label><select class="form-select" id="status" name="status"><option value="">Semua / All</option>{{ range .Data.Statuses }}<option value="{{ . }}"{{ if eq . $.Data.Filter.Status }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+            </div>
+            <button type="submit" class="btn btn--primary mt-4">Tampilkan / Show</button>
+        </form>
+        {{ if .Data.More }}<p class="text-muted">Hanya 200 yang terakhir; persempit pencarian. / Only the last 200; narrow the search.</p>{{ end }}
+        <section class="card">
+            <div class="table-wrap"><table class="table" aria-label="Pengembalian / Returns">
+                <thead><tr><th>Nomor / Number</th><th>Tanggal / Date</th><th>Pemasok / Supplier</th><th>Penerimaan / Receipt</th><th>Alasan / Reason</th><th>Status</th><th>Kredit / Credit</th></tr></thead>
+                <tbody>{{ range .Data.Returns }}<tr>
+                    <td><a href="/procurement/returns/{{ .ID }}">{{ .Number }}</a></td><td>{{ formatDate .ReturnDate }}</td><td>{{ .Supplier }}</td><td><a href="/procurement/grns/{{ .GrnID }}">{{ .Receipt }}</a></td><td>{{ .Reason }}</td>
+                    <td>{{ if eq .Status "CONFIRMED" }}<span class="badge badge--success">Sudah keluar / Has left</span>{{ else if eq .Status "CANCELLED" }}<span class="badge badge--neutral">Dibatalkan / Cancelled</span>{{ else }}<span class="badge badge--warning">Menunggu / Waiting</span>{{ end }}</td>
+                    <td>{{ if .Credited }}Ada / Made{{ else if eq .Status "CONFIRMED" }}<span class="badge badge--warning">Belum / Missing</span>{{ else }}—{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="7" class="table-empty">Belum ada pengembalian / No returns yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

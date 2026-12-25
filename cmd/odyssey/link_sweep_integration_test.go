@@ -18,11 +18,20 @@ import (
 
 var assetURL = regexp.MustCompile(`(?:src|href)="(/static/[^"?#]+)`)
 
+// rawValue finds what a template prints of a value that it should have formatted: {L-1 true} is a
+// nullable text, 0xc000012345 a pointer, %!d a format that does not fit, 0001-01-01 no date.
+var rawValue = regexp.MustCompile(`>\s*\{[^{}<>"&]{0,80} (true|false)\}|0xc[0-9a-f]{9}|%![a-zA-Z(]|&lt;nil&gt;|map\[[^\]<]{0,40}\]|0001-01-01|01 Jan 0001|ZgotmplZ`)
+
 // TestLinksLeadSomewhere crawls every page as an administrator of the seeded
 // company, in each release profile, and follows what the pages offer: a link
 // has to open, a form has to have a route, a script or style has to exist.
-func TestLinksLeadSomewhere(t *testing.T) {
-	for _, profile := range releaseProfiles {
+func TestLinksLeadSomewhere(t *testing.T) { followLinks(t, releaseProfiles...) }
+
+// TestRealisticLinksLeadSomewhere opens the same pages with much more on them.
+func TestRealisticLinksLeadSomewhere(t *testing.T) { followLinks(t, "full") }
+
+func followLinks(t *testing.T, profiles ...string) {
+	for _, profile := range profiles {
 		t.Run(profile, func(t *testing.T) {
 			f := newHTTPSuiteFor(t, profile)
 			seeded := f.id(`SELECT MIN(id) FROM companies`)
@@ -77,6 +86,9 @@ func TestLinksLeadSomewhere(t *testing.T) {
 				body := w.Body.String()
 				if n, tokens := strings.Count(strings.ToLower(body), `method="post"`), len(csrfInput.FindAllString(body, -1)); tokens < n {
 					report("%s has %d POST forms and %d tokens", shape, n, tokens)
+				}
+				for _, raw := range rawValue.FindAllString(body, 3) {
+					report("%s shows a value of the program: %s", shape, raw)
 				}
 				links, forms := harvest(body)
 				for _, link := range links {

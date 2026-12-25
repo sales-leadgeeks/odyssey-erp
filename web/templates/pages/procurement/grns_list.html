@@ -12,6 +12,7 @@
             <p class="page-subtitle">Kelola catatan penerimaan barang / goods receipt notes.</p>
         </div>
         <div class="page-header__actions">
+            {{ if .Data.Returns }}<a href="/procurement/returns" class="btn btn--secondary">Pengembalian ke pemasok / Returns to suppliers</a>{{ end }}
             <a href="/procurement/grns/new" class="btn btn--primary">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <line x1="12" y1="5" x2="12" y2="19" />

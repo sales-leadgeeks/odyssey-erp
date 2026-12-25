@@ -75,6 +75,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/grns/{id}", h.showGRN)
 		if h.details {
 			r.Get("/pos/{id}", h.showOrder)
+			r.Get("/returns", h.listReturns)
+			r.Get("/returns/{id}", h.showReturn)
 		}
 	})
 	r.Group(func(r chi.Router) {
@@ -101,6 +103,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 				return h.service.CancelPurchaseOrder(r.Context(), id)
 			}))
 			r.Post("/grns/{id}/cancel", h.cancelReceipt)
+			r.Get("/grns/{id}/return", h.newReturn)
+			r.Post("/grns/{id}/return", h.createReturn)
+			r.Post("/returns/{id}/confirm", h.returnAction("Barang keluar dari stok / The goods have left the stock", h.service.ConfirmGoodsReturnGRN))
+			r.Post("/returns/{id}/cancel", h.returnAction("Pengembalian dibatalkan / The return was cancelled", h.service.CancelGoodsReturnGRN))
 			r.Post("/pos/{id}/close", h.orderAction("Pesanan ditutup / The order was closed", func(r *http.Request, id int64) error {
 				return h.service.ClosePurchaseOrder(r.Context(), id)
 			}))
@@ -235,6 +241,7 @@ func (h *Handler) handleListGRNs(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, r, "pages/procurement/grns_list.html", map[string]any{
 		"GRNs":    items,
+		"Returns": h.details,
 		"Total":   total,
 		"Limit":   limit,
 		"Offset":  offset,
@@ -350,6 +357,7 @@ func (h *Handler) grnPage(w http.ResponseWriter, r *http.Request, problem string
 		"GRN": doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
 		"Currency": doc.Currency, "Rate": doc.Rate, "Problem": problem,
 		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, "procurement.edit"), "CanCancel": h.details,
+		"CanReturn": h.details && doc.GRN.Status == GRNStatusPosted && doc.GRN.CompanyID != 0 && len(doc.Lines) > 0 && slices.Contains(granted, "procurement.edit"), "Returns": h.returnsOf(r, companyID, id),
 	}, status)
 }
 

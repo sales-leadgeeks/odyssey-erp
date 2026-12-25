@@ -47,6 +47,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Stock movements take from lots and return to them, and `/inventory/lots` shows lots and serial
   numbers ([guide](guides/inventory-replenishment.md#lots)). Migration `000191` reduces lots to
   the stock; stop the earlier release first, and count the lots that it marks as estimated.
+- Goods can be returned to a supplier from the page of their receipt
+  ([guide](guides/procurement.md#mengembalikan-barang-ke-pemasok)).
 - Projects have pages for tasks, members, milestones, schedule and hours. Migration
   `000171` adds `projects.time` for booking own hours; give it to the roles of those who
   only work on projects. Nobody approves their own hours.

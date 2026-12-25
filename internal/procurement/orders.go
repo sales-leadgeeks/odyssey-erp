@@ -29,6 +29,9 @@ func init() {
 		ErrInvalidState:       "Status dokumen tidak mengizinkan ini lagi; mungkin sudah diproses orang lain / The document is no longer in a state that allows this; somebody else may have dealt with it",
 		ErrNotFound:           "Dokumen tidak ditemukan / There is no such document",
 		ErrValidation:         "Periksa pemasok, gudang, produk, dan jumlahnya / Check the supplier, the warehouse, the products and their quantities",
+		ErrReturnsTooMuch:     "Lebih banyak daripada yang tersisa dari penerimaan ini / More than is left of this receipt",
+		ErrNothingReturned:    "Isi jumlah setidaknya satu barang / Enter the quantity of at least one item",
+		ErrReturnReason:       "Tuliskan alasan pengembalian / Say why the goods go back",
 		ErrOrderWithoutPrice:  "Isi harga pesanan ini sebelum diajukan / Enter the prices of this order before you submit it",
 	} {
 		shared.RegisterUserSafeMessage(err, message)

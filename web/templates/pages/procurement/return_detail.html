@@ -1,0 +1,52 @@
+{{ define "pages/procurement/return_detail.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Data.Return.Number }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    {{ with .Data.Return }}
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Pengembalian ke pemasok / Return to a supplier</h1>
+            <p class="page-subtitle">{{ .Number }} · {{ formatDate .ReturnDate }} · {{ .Supplier }}</p>
+            {{ if eq .Status "CONFIRMED" }}<span class="badge badge--success">Sudah keluar / Has left</span>{{ else if eq .Status "CANCELLED" }}<span class="badge badge--neutral">Dibatalkan / Cancelled</span>{{ else }}<span class="badge badge--warning">Menunggu / Waiting</span>{{ end }}
+        </div>
+        <div class="page-header__actions">
+            <a href="/procurement/returns" class="btn btn--secondary">Kembali / Back</a>
+            {{ if and $.Data.Edits (eq .Status "DRAFT") }}
+            <form method="post" action="/procurement/returns/{{ .ID }}/cancel" class="inline-form" data-confirm="Batalkan pengembalian ini? / Cancel this return?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Batalkan / Cancel</button></form>
+            <form method="post" action="/procurement/returns/{{ .ID }}/confirm" class="inline-form" data-confirm="Barang sudah keluar dari gudang? Stok akan berkurang. / Have the goods left the warehouse? The stock will go down."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Barang sudah keluar / The goods have left</button></form>
+            {{ end }}
+            {{ if and $.Data.Credit (eq .Status "CONFIRMED") }}
+            <form method="post" action="/finance/ap/debit-notes/from-return/{{ .ID }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Buat nota debit / Make a debit note</button></form>
+            {{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        <section class="card">
+            <p><strong>Penerimaan / Receipt</strong> <a href="/procurement/grns/{{ .GrnID }}">{{ .Receipt }}</a> · <span>{{ .Warehouse }}</span></p>
+            <p><strong>Alasan / Reason</strong> <span>{{ .Reason }}</span></p>
+            {{ with .Notes }}<p><strong>Catatan / Notes</strong> <span>{{ . }}</span></p>{{ end }}
+            <p><strong>Dibuat oleh / Made by</strong> <span>{{ .Author }}</span></p>
+            {{ if .ConfirmedAt.Valid }}<p><strong>Dikonfirmasi / Confirmed</strong> <span>{{ .Confirmer }}</span> · <span>{{ formatDateTime .ConfirmedAt }}</span></p>{{ end }}
+        </section>
+        {{ end }}
+        <section class="card">
+            <div class="table-wrap"><table class="table" aria-label="Barang / Goods">
+                <thead><tr><th>Barang / Item</th><th>Lot</th><th class="text-right">Jumlah / Quantity</th></tr></thead>
+                <tbody>{{ range .Data.Lines }}<tr><td><span>{{ .Name }}</span> <span class="text-muted">{{ .Sku }}</span></td><td>{{ or .LotNumber "—" }}</td><td class="text-right"><span>{{ formatQuantity .Quantity }}</span> <span class="text-muted">{{ .Unit }}</span></td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if eq .Data.Return.Status "CONFIRMED" }}
+        <section class="card" aria-labelledby="credits">
+            <h2 class="card__title" id="credits">Nota debit / Debit notes</h2>
+            {{ if .Data.Credits }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="credits">
+                <thead><tr><th>Nomor / Number</th><th>Faktur / Invoice</th><th>Status</th><th class="text-right">Total</th></tr></thead>
+                <tbody>{{ range .Data.Credits }}<tr><td>{{ if $.Data.SeesCredits }}<a href="/finance/ap/debit-notes/{{ .ID }}">{{ .Number }}</a>{{ else }}{{ .Number }}{{ end }}</td><td>{{ .Invoice }}</td><td>{{ .Status }}</td><td class="text-right">{{ formatCurrency .Currency .Total }}</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ else }}<p class="text-muted">Belum ada. Nota debit hanya dibutuhkan untuk barang yang sudah difakturkan. / None yet. Only goods that were invoiced need one.</p>{{ end }}
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

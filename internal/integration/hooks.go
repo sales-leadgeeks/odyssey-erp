@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
@@ -682,13 +683,30 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, evt inventory.Ad
 		if err != nil {
 			return nil, err
 		}
-		amount := round2(abs(evt.Qty) * evt.UnitCost)
-		if amount == 0 {
+		// The receipt credited its own cost to goods received and not invoiced, and
+		// that is what the supplier takes back. Stock gives up the average cost; the
+		// difference is a gain or a loss.
+		amount, received := round2(abs(evt.Qty)*evt.UnitCost), round2(abs(evt.Qty)*evt.ReceiptCost)
+		if amount == 0 && received == 0 {
 			return nil, nil
 		}
+		lines := []journals.PostingLineInput{{AccountID: grir, Debit: received}, {AccountID: inventoryAccount, Credit: amount}}
+		if difference := round2(received - amount); difference > 0 {
+			gain, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.gain")
+			if err != nil {
+				return nil, err
+			}
+			lines = append(lines, journals.PostingLineInput{AccountID: gain, Credit: difference})
+		} else if difference < 0 {
+			loss, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.loss")
+			if err != nil {
+				return nil, err
+			}
+			lines = append(lines, journals.PostingLineInput{AccountID: loss, Debit: -difference})
+		}
+		lines = slices.DeleteFunc(lines, func(l journals.PostingLineInput) bool { return l.Debit == 0 && l.Credit == 0 })
 		return &journals.PostingInput{PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.GOODS_RETURN",
-			SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID))), Memo: "Goods Return " + evt.Code,
-			Lines: []journals.PostingLineInput{{AccountID: grir, Debit: amount}, {AccountID: inventoryAccount, Credit: amount}}}, nil
+			SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID))), Memo: "Goods Return " + evt.Code, Lines: lines}, nil
 	}
 	gainAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.gain")
 	if err != nil {

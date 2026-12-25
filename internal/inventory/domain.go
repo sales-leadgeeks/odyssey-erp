@@ -91,7 +91,9 @@ type AdjustmentInput struct {
 	// Without it such a quantity is booked at zero.
 	CostFromStock bool
 	// CostOf is the code of the movement whose goods come back: they return at
-	// the cost at which they left.
+	// the cost at which they left. With a negative quantity it is the receipt
+	// whose goods go back to the supplier: they leave at the average cost, as
+	// everything does, and the ledger gets the cost of the receipt as well.
 	CostOf string
 	// LotNumber is the lot that somebody named, empty when nobody did. Goods
 	// that are added to a lot new to the warehouse open it with ExpiryDate.

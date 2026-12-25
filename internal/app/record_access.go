@@ -146,6 +146,7 @@ var pathRecords = map[string]string{
 	"/pos/terminals/{id}":                                   ownedBy("pos_terminals"),
 	"/pos/tickets/{id}":                                     ownedBy("pos_tickets"),
 	"/procurement/contracts/{id}":                           ownedBy("supplier_contracts"),
+	"/procurement/returns/{id}":                             ownedBy("goods_return_grns"),
 	"/procurement/grns/{id}":                                ownedBy("grns"),
 	"/procurement/pos/{id}":                                 ownedBy("pos"),
 	"/procurement/prs/{id}":                                 ownedBy("prs"),

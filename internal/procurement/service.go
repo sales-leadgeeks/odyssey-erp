@@ -594,6 +594,9 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
 	return nil
 }
 
+// receiptMovement names the stock movement of a line of a receipt.
+func receiptMovement(receipt, line int64) string { return fmt.Sprintf("GRN-%d-%d", receipt, line) }
+
 // receiptPostings is what a receipt posts to the ledger and to stock, at costs in
 // the currency of the company.
 func receiptPostings(grn GoodsReceipt, lines []GRNLine, rate fx.FXQuote, actor int64) (GRNPostedEvent, []inventory.InboundInput, error) {
@@ -608,7 +611,7 @@ func receiptPostings(grn GoodsReceipt, lines []GRNLine, rate fx.FXQuote, actor i
 		}
 		evt.Lines = append(evt.Lines, GRNLineEvent{ProductID: line.ProductID, Qty: line.Qty, UnitCost: line.UnitCost})
 		receipts = append(receipts, inventory.InboundInput{
-			Code:          fmt.Sprintf("GRN-%d-%d", grn.ID, line.ID),
+			Code:          receiptMovement(grn.ID, line.ID),
 			WarehouseID:   grn.WarehouseID,
 			ProductID:     line.ProductID,
 			Qty:           line.Qty,
@@ -771,14 +774,14 @@ func (s *Service) CreateGoodsReturnGRN(ctx context.Context, input CreateGoodsRet
 			}
 			requestedQty[line.GRNLineID] = requestedQty[line.GRNLineID].Add(returnedQty)
 			if requestedQty[line.GRNLineID].Cmp(originalQty) > 0 {
-				return fmt.Errorf("quantity returned exceeds GRN line quantity")
+				return ErrReturnsTooMuch
 			}
 			if err := tx.InsertGoodsReturnGRNLine(ctx, GoodsReturnGRNLine{
 				GoodsReturnGRNID: id,
 				GRNLineID:        line.GRNLineID,
 				ProductID:        line.ProductID,
 				QuantityReturned: line.QuantityReturned,
-				UnitCost:         line.UnitCost,
+				UnitCost:         originalLine.UnitCost,
 				Notes:            line.Notes,
 				LineOrder:        line.LineOrder,
 			}); err != nil {
@@ -790,6 +793,7 @@ func (s *Service) CreateGoodsReturnGRN(ctx context.Context, input CreateGoodsRet
 	if err != nil {
 		return GoodsReturnGRN{}, err
 	}
+	s.recordAudit(ctx, "GOODS_RETURN_CREATE", id, map[string]any{"number": number, "grn_id": input.GRNID})
 	return s.getGoodsReturnGRN(ctx, id)
 }
 
@@ -854,7 +858,7 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID i
 			ProductID:   line.ProductID,
 			Qty:         -line.QuantityReturned,
 			LotNumber:   line.LotNumber,
-			UnitCost:    line.UnitCost,
+			CostOf:      receiptMovement(ret.GRNID, line.GRNLineID),
 			Note:        fmt.Sprintf("Goods return %s", ret.Number),
 			ActorID:     actorID,
 			RefModule:   "PURCHASE_RETURN",

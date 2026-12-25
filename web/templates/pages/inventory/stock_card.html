@@ -55,15 +55,6 @@
             </form>
         </section>
 
-        <!-- Debug Info -->
-        <div class="alert alert--info mb-4">
-            <h4 class="alert__title">Debug Info</h4>
-            <p>WarehouseID: {{ .Data.WarehouseID }}</p>
-            <p>ProductID: {{ .Data.ProductID }}</p>
-            <p>Entries Count: {{ len .Data.Entries }}</p>
-            <p>Errors: {{ .Data.Errors }}</p>
-        </div>
-
         <!-- Flash Messages -->
         {{ if .Data.Errors.general }}
         <div class="alert alert--danger mb-4">

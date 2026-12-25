@@ -94,6 +94,23 @@ Required permissions are `procurement.rfq.view`, `procurement.rfq.manage`, and
 * **Biaya persediaan tidak sesuai** – periksa cost method produk dan baris GRN untuk unit cost yang salah.
 * **PDF kosong** – pastikan layanan Gotenberg berjalan dan endpoint `/report/ping` mengembalikan status OK.
 
+## Mengembalikan barang ke pemasok
+
+Tersedia di `v0.11-finance` dan `full`.
+
+1. Buka penerimaan barang yang sudah diposting, pilih **Kembalikan barang**, isi jumlah dan alasan.
+   Jumlah tidak dapat melebihi sisa penerimaan itu; pengembalian lain yang belum dikonfirmasi
+   ikut dihitung.
+2. Pilih **Barang sudah keluar** saat barang meninggalkan gudang. Stok berkurang dari lot
+   penerimaan itu dengan biaya rata-rata. Akun barang diterima belum ditagih (GR/IR) didebit
+   sebesar biaya penerimaan; selisihnya menjadi laba atau rugi penyesuaian stok. Barang yang
+   sudah terjual atau ditahan QMS tidak dapat dikembalikan.
+3. Jika barang itu sudah difakturkan, pilih **Buat nota debit** pada halaman pengembalian (izin
+   `finance.ap.debit_note.create`), lalu posting nota debit itu di utang usaha. Kolom
+   **Kredit** pada `/procurement/returns` menunjukkan pengembalian yang belum memiliki nota.
+
+Pengembalian yang belum dikonfirmasi dapat dibatalkan.
+
 ## Pencocokan faktur
 
 Halaman `/finance/ap/matching/{id}` (tidak ada di profil `v0.10-core`) membandingkan faktur

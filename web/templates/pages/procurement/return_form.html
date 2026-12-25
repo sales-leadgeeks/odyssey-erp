@@ -1,0 +1,35 @@
+{{ define "pages/procurement/return_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Kembalikan barang / Return goods{{ end }}
+{{ define "content" }}
+{{ $grn := .Data.GRN }}{{ $form := .Data.Form }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Kembalikan barang / Return goods</h1>
+            <p class="page-subtitle">{{ $grn.Number }} · {{ .Data.Supplier }} · {{ .Data.Warehouse }}</p>
+        </div>
+        <div class="page-header__actions"><a href="/procurement/grns/{{ $grn.ID }}" class="btn btn--secondary">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ if .Data.Problem }}<div class="alert alert-error" role="alert">{{ .Data.Problem }}</div>{{ end }}
+        <form method="post" action="/procurement/grns/{{ $grn.ID }}/return" class="card">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="return_date">Tanggal / Date</label><input class="form-input" type="date" id="return_date" name="return_date" required value="{{ or ($form.Get "return_date") .Data.Today }}"></div>
+                <div class="form-group"><label class="form-label" for="reason">Alasan / Reason</label><input class="form-input" id="reason" name="reason" maxlength="300" required value="{{ $form.Get "reason" }}"></div>
+                <div class="form-group"><label class="form-label" for="notes">Catatan / Notes</label><input class="form-input" id="notes" name="notes" maxlength="1000" value="{{ $form.Get "notes" }}"></div>
+            </div>
+            <div class="table-wrap mt-4"><table class="table" aria-label="Barang / Goods">
+                <thead><tr><th>Barang / Item</th><th>Lot</th><th class="text-right">Diterima / Received</th><th class="text-right">Dapat kembali / Can go back</th><th>Kembalikan / Return</th></tr></thead>
+                <tbody>{{ range .Data.Lines }}<tr>
+                    <td><span>{{ .Name }}</span> <span class="text-muted">{{ .Sku }}</span></td><td>{{ or .LotNumber "—" }}</td>
+                    <td class="text-right">{{ formatQuantity .Received }}</td><td class="text-right"><span>{{ formatQuantity .QuantityLeft }}</span> <span class="text-muted">{{ .Unit }}</span></td>
+                    <td><input class="form-input" type="number" step="any" min="0" max="{{ plainNumber .QuantityLeft }}" name="quantity_{{ .ID }}" value="{{ $form.Get (printf "quantity_%d" .ID) }}" aria-label="Jumlah {{ .Name }} / Quantity of {{ .Name }}"></td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+            <p class="text-muted mt-4">Stok baru berkurang saat pengembalian dikonfirmasi. / The stock goes down when the return is confirmed.</p>
+            <button type="submit" class="btn btn--primary mt-4">Buat pengembalian / Make the return</button>
+        </form>
+    </div>
+</div>
+{{ end }}
