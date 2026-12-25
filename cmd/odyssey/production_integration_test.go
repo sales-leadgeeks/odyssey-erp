@@ -655,6 +655,11 @@ func TestPoliciesOfSignatures(t *testing.T) {
 	require.Equal(t, "false {"+role+"} 3650 2", f.text(`SELECT active||' '||REPLACE(approver_roles::text,'"','')||' '||retention_days||' '||(SELECT COUNT(*) FROM mrp_audit_events WHERE company_id=$1 AND event_type='POLICY_CHANGED') FROM mrp_controlled_record_policies WHERE company_id=$1`, f.company))
 	require.Equal(t, "{}", f.text(`INSERT INTO mrp_controlled_record_policies(company_id,record_type) VALUES($1,'CAPA') RETURNING approver_roles::text`, f.company), "nobody until somebody says who")
 
+	// Without any role it can only be switched off.
+	form.Del("approver_role")
+	f.tells(owner, "/mrp/policies", form, "The policy was saved")
+	require.Equal(t, "false {}", f.text(`SELECT active||' '||approver_roles::text FROM mrp_controlled_record_policies WHERE company_id=$1 AND record_type='BOM'`, f.company))
+
 	core := newHTTPSuiteFor(t, "v0.10-core")
 	company, _, _ := core.company("A")
 	core.user("owner", company, "mrp.manage", "permissions.assign")

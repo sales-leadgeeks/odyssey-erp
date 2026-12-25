@@ -77,3 +77,8 @@ ALTER TABLE mrp_controlled_record_policies ALTER COLUMN approver_roles SET DEFAU
 CREATE INDEX IF NOT EXISTS idx_mrp_electronic_signatures_record ON mrp_electronic_signatures (company_id, record_type, record_id);
 CREATE INDEX IF NOT EXISTS idx_mrp_audit_events_company ON mrp_audit_events (company_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_mrp_exceptions_left_out ON mrp_exceptions (company_id) WHERE resolved_action = 'leave_out';
+
+-- Planning asks what every open order was issued, and what was dismissed before.
+CREATE INDEX idx_mrp_material_movements_order ON mrp_material_movements (work_order_id, product_id);
+CREATE INDEX idx_inventory_lots_number ON inventory_lots (UPPER(lot_number)); -- to trace one
+CREATE INDEX idx_mrp_exceptions_dismissed ON mrp_exceptions (company_id, fingerprint) WHERE status = 'DISMISSED';

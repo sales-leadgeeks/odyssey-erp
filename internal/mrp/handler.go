@@ -287,14 +287,16 @@ func (h *Handler) act(status int, action, done string, do func(context.Context, 
 		}
 		held, isHeld := inventory.QualityHoldMessage(err)
 		switch {
+		case isHeld && errors.Is(err, ErrInvalidState): // of the order
+			shared.WriteHTTPError(w, http.StatusBadRequest, held)
+		case isHeld: // of its goods
+			shared.WriteHTTPError(w, http.StatusConflict, held)
 		case errors.Is(err, errForbidden):
 			shared.WriteHTTPError(w, http.StatusForbidden, "")
 		case errors.Is(err, ErrNotFound):
 			shared.WriteHTTPError(w, http.StatusNotFound, "not found")
 		case errors.Is(err, ErrInvalidState), errors.Is(err, ErrIdempotencyKeyRequired), errors.Is(err, ErrInvalidPlanningInput), errors.Is(err, ErrInvalidSchedule):
 			shared.WriteHTTPError(w, http.StatusBadRequest, shared.UserMessage(err))
-		case isHeld:
-			shared.WriteHTTPError(w, http.StatusConflict, held)
 		case err != nil:
 			slog.WarnContext(ctx, "mrp", slog.String("path", r.URL.Path), slog.Any("error", err))
 			shared.WriteErrorStatus(w, http.StatusBadRequest, err)

@@ -287,6 +287,9 @@ const enough = 0.00005
 func (p *planner) net(key PlanningKey) {
 	supplies := p.supplies[key]
 	slices.SortStableFunc(supplies, func(a, b PlanningSupply) int {
+		if a.Order != b.Order { // stock is there, also for what was needed yesterday
+			return map[bool]int{false: -1, true: 1}[a.Order]
+		}
 		if c := a.AvailableDate.Compare(b.AvailableDate); c != 0 {
 			return c
 		}
@@ -295,7 +298,7 @@ func (p *planner) net(key PlanningKey) {
 	policy, ruled := p.policies[key]
 	available, next := 0.0, 0
 	for _, d := range p.days(key) {
-		for next < len(supplies) && !supplies[next].AvailableDate.After(d.due) {
+		for next < len(supplies) && (!supplies[next].Order || !supplies[next].AvailableDate.After(d.due)) {
 			available += supplies[next].Quantity
 			next++
 		}

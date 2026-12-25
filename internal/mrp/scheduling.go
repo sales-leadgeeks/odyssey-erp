@@ -9,9 +9,9 @@ import (
 
 var ErrInvalidSchedule = errors.New("mrp: invalid schedule")
 
-// CapacityDay is what a workplace can do on a day: Hours of work between Opens and Closes, times of the
-// day. Two machines in one shift of eight hours have 16.
-type CapacityDay struct {
+// Shift is what a workplace can do in one stretch of a day: Hours of work between Opens and Closes, times of
+// the day. Two machines in a shift of eight hours have 16; one piece of work after the other uses both.
+type Shift struct {
 	WorkCenterID  int64
 	Date          time.Time
 	Hours         float64
@@ -42,26 +42,32 @@ const (
 	scheduleDependency = "DEPENDENCY"
 )
 
-// ScheduleFinite finds days for all operations that nobody has planned by hand, those of the most urgent
-// order first. An operation uses the free hours of its workplace from the day on which what comes before
-// it ends; predecessors that are not in the list are finished. It is pure to keep scheduling repeatable
-// and testable.
-func ScheduleFinite(asOf time.Time, capacity []CapacityDay, operations []SchedulableOperation) ([]SchedulableOperation, []ScheduleException, error) {
+// ScheduleFinite finds times for all operations that nobody has planned by hand, those of the most urgent
+// order first. An operation uses the free hours of its workplace from when what comes before it ends;
+// predecessors that are not in the list are finished. It is pure to keep scheduling repeatable and testable.
+func ScheduleFinite(asOf time.Time, shifts []Shift, operations []SchedulableOperation) ([]SchedulableOperation, []ScheduleException, error) {
 	if asOf.IsZero() {
 		return nil, nil, ErrInvalidSchedule
 	}
-	s := scheduler{asOf: asOf, days: map[capacityKey]*capacityDay{}, byID: map[int64]*SchedulableOperation{}, state: map[int64]int{}}
-	for _, day := range capacity {
-		if day.WorkCenterID <= 0 || day.Hours < 0 || day.Date.IsZero() {
+	s := scheduler{asOf: asOf, free: map[int64][]window{}, byID: map[int64]*SchedulableOperation{}, state: map[int64]int{}, ends: map[int64]time.Time{}}
+	for _, shift := range shifts {
+		if shift.WorkCenterID <= 0 || shift.Hours < 0 || shift.Date.IsZero() {
 			return nil, nil, ErrInvalidSchedule
 		}
-		if day.Closes <= day.Opens {
-			day.Closes = day.Opens + 24*time.Hour - day.Opens%(24*time.Hour)
+		if shift.Closes <= shift.Opens {
+			shift.Closes = shift.Opens + 24*time.Hour - shift.Opens%(24*time.Hour)
 		}
-		s.days[keyOf(day.WorkCenterID, day.Date)] = &capacityDay{CapacityDay: day, free: day.Hours}
-		if day.Date.After(s.last) {
-			s.last = day.Date
+		day := dayStart(shift.Date)
+		w := window{from: day.Add(shift.Opens), to: day.Add(shift.Closes), rate: shift.Hours / (shift.Closes - shift.Opens).Hours()}
+		if w.from.Before(asOf) {
+			w.from = asOf
 		}
+		if w.rate > 0 && w.to.After(w.from) {
+			s.free[shift.WorkCenterID] = append(s.free[shift.WorkCenterID], w)
+		}
+	}
+	for _, free := range s.free {
+		slices.SortFunc(free, func(a, b window) int { return a.from.Compare(b.from) })
 	}
 	slices.SortStableFunc(operations, func(a, b SchedulableOperation) int {
 		if a.Due.IsZero() != b.Due.IsZero() { // what nobody waits for comes last
@@ -86,54 +92,93 @@ func ScheduleFinite(asOf time.Time, capacity []CapacityDay, operations []Schedul
 	return operations, s.issues, nil
 }
 
-type capacityKey struct {
-	workCenter int64
-	day        string
-}
-
-func keyOf(workCenter int64, day time.Time) capacityKey {
-	return capacityKey{workCenter, day.Format(time.DateOnly)}
-}
-
-type capacityDay struct {
-	CapacityDay
-	free float64
-}
-
-// clock is the time at which so many hours of a day are used.
-func (d *capacityDay) clock(used float64) time.Time {
-	opens := dayStart(d.Date).Add(d.Opens)
-	if d.Hours <= 0 {
-		return opens
-	}
-	return opens.Add(time.Duration(float64(d.Closes-d.Opens) * used / d.Hours)).Truncate(time.Minute)
+// window is time in which a workplace is free, and the hours of work that it does in an hour.
+type window struct {
+	from, to time.Time
+	rate     float64
 }
 
 type scheduler struct {
-	asOf, last time.Time
-	days       map[capacityKey]*capacityDay
-	byID       map[int64]*SchedulableOperation
-	state      map[int64]int
-	issues     []ScheduleException
+	asOf   time.Time
+	free   map[int64][]window // of each workplace, by when they begin
+	byID   map[int64]*SchedulableOperation
+	state  map[int64]int
+	ends   map[int64]time.Time // when what comes after an operation can begin
+	issues []ScheduleException
 }
 
 func (s *scheduler) issue(op *SchedulableOperation, kind, detail string) {
 	s.issues = append(s.issues, ScheduleException{op.ID, kind, detail})
 }
 
-func (s *scheduler) keep(op *SchedulableOperation) {
-	const placed = 2
-	s.state[op.ID] = placed
-	remaining := op.DurationHours
-	for day := dayStart(op.Start); !op.Start.IsZero() && !day.After(op.End) && remaining > 0; day = day.AddDate(0, 0, 1) {
-		if d := s.days[keyOf(op.WorkCenterID, day)]; d != nil {
-			take := min(d.free, remaining)
-			d.free -= take
-			remaining -= take
+// use takes hours of work out of the free time of a workplace, from a moment on and not after another one, if that is
+// given. It says when the work begins and ends, and how many hours have found no place.
+func (s *scheduler) use(workCenter int64, from, until time.Time, hours float64) (start, end time.Time, left float64) {
+	free := s.free[workCenter]
+	var after []window // what is left of the time that was free
+	for i, w := range free {
+		if hours < 1e-9 || !until.IsZero() && !w.from.Before(until) {
+			after = append(after, free[i:]...)
+			break
+		}
+		begins, closes := w.from, w.to
+		if begins.Before(from) {
+			begins = from
+		}
+		if !until.IsZero() && closes.After(until) {
+			closes = until
+		}
+		if !closes.After(begins) {
+			after = append(after, w)
+			continue
+		}
+		// Whole minutes, so that nothing overlaps.
+		stops := begins.Add(time.Duration(hours / w.rate * float64(time.Hour)))
+		if rest := stops.Sub(stops.Truncate(time.Minute)); rest > time.Millisecond {
+			stops = stops.Truncate(time.Minute).Add(time.Minute)
+		} else {
+			stops = stops.Truncate(time.Minute)
+		}
+		if stops.Before(closes) {
+			hours = 0
+		} else {
+			hours = max(hours-closes.Sub(begins).Hours()*w.rate, 0)
+			stops = closes
+		}
+		if start.IsZero() || begins.Before(start) {
+			start = begins
+		}
+		if stops.After(end) {
+			end = stops
+		}
+		if begins.After(w.from) {
+			after = append(after, window{w.from, begins, w.rate})
+		}
+		if w.to.After(stops) {
+			after = append(after, window{stops, w.to, w.rate})
 		}
 	}
-	// Days before today have no hours any more; that is no overload.
-	if remaining > 0.01 && !op.Start.Before(s.asOf) {
+	s.free[workCenter] = after
+	return start, end, hours
+}
+
+const visiting, placed = 1, 2
+
+// keep takes the hours of an operation that somebody has planned by hand. What is left of one whose time has passed is
+// still to be done: it takes the next free hours, and what comes after it waits for them.
+func (s *scheduler) keep(op *SchedulableOperation) {
+	s.state[op.ID] = placed
+	s.ends[op.ID] = op.End
+	if !op.End.After(s.asOf) {
+		if _, end, left := s.use(op.WorkCenterID, s.asOf, time.Time{}, op.DurationHours); left < 1e-9 {
+			s.ends[op.ID] = end
+		} else {
+			s.ends[op.ID] = time.Time{}
+		}
+		s.issue(op, scheduleLate, "Waktu yang dipilih sudah lewat, tetapi pekerjaannya belum selesai / The time that was chosen has passed, and the work is not finished")
+		return
+	}
+	if _, _, left := s.use(op.WorkCenterID, op.Start, op.End, op.DurationHours); left > 0.01 {
 		s.issue(op, scheduleOverload, "Hari yang dipilih tidak punya cukup jam / The days that were chosen do not have enough hours")
 	}
 	s.late(op)
@@ -146,7 +191,6 @@ func (s *scheduler) late(op *SchedulableOperation) {
 }
 
 func (s *scheduler) place(op *SchedulableOperation) {
-	const visiting, placed = 1, 2
 	if s.state[op.ID] != 0 {
 		return
 	}
@@ -160,47 +204,24 @@ func (s *scheduler) place(op *SchedulableOperation) {
 			continue
 		}
 		s.place(before)
-		if before.End.IsZero() {
+		ends := s.ends[id]
+		if ends.IsZero() {
 			s.issue(op, scheduleDependency, "Langkah sebelumnya belum punya jadwal / What comes before it has no date")
 			return
 		}
-		if before.End.After(from) {
-			from = before.End
+		if ends.After(from) {
+			from = ends
 		}
 	}
-	remaining := op.DurationHours
-	var taken []func()
-	for day := dayStart(from); !day.After(s.last); day = day.AddDate(0, 0, 1) {
-		d := s.days[keyOf(op.WorkCenterID, day)]
-		if d == nil || d.free <= 0 {
-			continue
-		}
-		start, free := d.clock(d.Hours-d.free), d.free
-		if start.Before(from) { // the hours before it can begin are lost to it
-			start = from
-			free = min(free, d.Hours*float64(dayStart(d.Date).Add(d.Closes).Sub(from))/float64(d.Closes-d.Opens))
-		}
-		if free <= 0 {
-			continue
-		}
-		take := min(free, remaining)
-		if op.Start.IsZero() {
-			op.Start = start
-		}
-		d.free -= take
-		taken = append(taken, func() { d.free += take })
-		remaining -= take
-		if remaining < 1e-9 {
-			op.End = start.Add(d.clock(take).Sub(d.clock(0)))
-			s.late(op)
-			return
-		}
+	before := s.free[op.WorkCenterID]
+	start, end, left := s.use(op.WorkCenterID, from, time.Time{}, op.DurationHours)
+	if start.IsZero() || left > 1e-9 {
+		s.free[op.WorkCenterID] = before // others can use the hours
+		s.issue(op, scheduleNoCapacity, "Tempat kerja ini tidak punya jam kosong dalam jangka waktu penjadwalan / This workplace has no free hours in the days that are scheduled")
+		return
 	}
-	for _, giveBack := range taken { // others can use the hours
-		giveBack()
-	}
-	op.Start = time.Time{}
-	s.issue(op, scheduleNoCapacity, "Tempat kerja ini tidak punya jam kosong dalam jangka waktu penjadwalan / This workplace has no free hours in the days that are scheduled")
+	op.Start, op.End, s.ends[op.ID] = start, end, end
+	s.late(op)
 }
 
 func dayStart(t time.Time) time.Time {

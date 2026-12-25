@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -132,28 +133,45 @@ func (s *PlanningRunService) Run(ctx context.Context, companyID, actorID int64, 
 		if err != nil {
 			return err
 		}
-		recommendations := map[PlanningKey]map[time.Time]int64{}
-		for _, r := range result.Recommendations {
-			var id int64
-			if err := tx.QueryRow(ctx, `INSERT INTO mrp_planning_recommendations(run_id,product_id,warehouse_id,order_type,quantity,release_date,due_date,demand_source_ref,late) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, run.ID, r.ProductID, r.WarehouseID, r.OrderType, r.Quantity, r.ReleaseDate, r.DueDate, r.DemandSourceRef, r.Late).Scan(&id); err != nil {
-				return err
-			}
-			if recommendations[r.PlanningKey] == nil {
-				recommendations[r.PlanningKey] = map[time.Time]int64{}
-			}
-			recommendations[r.PlanningKey][r.DueDate] = id
+		recommendations := map[string]int64{}
+		of := func(key PlanningKey, due time.Time) string {
+			return fmt.Sprint(key.ProductID, key.WarehouseID, due.Format(time.DateOnly))
+		}
+		orders, err := json.Marshal(append([]PlanningRecommendation{}, result.Recommendations...))
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `INSERT INTO mrp_planning_recommendations(run_id,product_id,warehouse_id,order_type,quantity,release_date,due_date,demand_source_ref,late)
+			SELECT $1,(r->>'ProductID')::bigint,(r->>'WarehouseID')::bigint,r->>'OrderType',(r->>'Quantity')::numeric,(r->>'ReleaseDate')::date,(r->>'DueDate')::date,r->>'DemandSourceRef',(r->>'Late')::boolean
+			FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS x(r,place) ORDER BY place RETURNING id,product_id,warehouse_id,due_date`, run.ID, string(orders))
+		if err != nil {
+			return err
+		}
+		var id int64
+		var key PlanningKey
+		var due time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&id, &key.ProductID, &key.WarehouseID, &due}, func() error {
+			recommendations[of(key, due)] = id
+			return nil
+		}); err != nil {
+			return err
 		}
 		run.Recommendations, run.Issues = result.Recommendations, append(notes, result.Issues...)
+		var found []Exception
 		var still []string
+		seen := map[string]int{}
 		for _, issue := range run.Issues {
 			e := PlanningException(companyID, issue)
-			if id := recommendations[issue.PlanningKey][issue.DueDate]; issue.Reason == ReasonLateOrder && id != 0 {
+			if id := recommendations[of(issue.PlanningKey, issue.DueDate)]; issue.Reason == ReasonLateOrder && id != 0 {
 				e.RecommendationID = &id
 			}
-			if err := upsertException(ctx, tx, e); err != nil {
-				return err
+			if seen[e.Fingerprint]++; seen[e.Fingerprint] > 1 { // the same on another day
+				e.Fingerprint += fmt.Sprintf("#%d", seen[e.Fingerprint])
 			}
-			still = append(still, e.Fingerprint)
+			found, still = append(found, e), append(still, e.Fingerprint)
+		}
+		if err := upsertExceptions(ctx, tx, companyID, found); err != nil {
+			return err
 		}
 		return resolveOthers(ctx, tx, companyID, "planning:", still)
 	})
@@ -304,7 +322,8 @@ func loadPlanningInput(ctx context.Context, tx pgx.Tx, companyID int64, asOf tim
 	}
 
 	// Goods of a delivery that is confirmed or on its way have left the stock, but count as delivered only when they
-	// arrive. An open production order still needs what its recipe says for all pieces, less what it was issued.
+	// arrive. An open production order still needs what its recipe says for all pieces, less what it was issued. A draft
+	// gets the recipe that Release will give it.
 	rows, err = tx.Query(ctx, `SELECT product_id,warehouse_id,due,quantity::float8,ref FROM (
 			SELECT l.product_id,l.fulfillment_warehouse_id AS warehouse_id,COALESCE(o.expected_delivery_date,o.order_date) AS due,
 				ROUND(l.quantity-l.quantity_delivered-COALESCE((SELECT SUM(d.quantity_to_deliver) FROM delivery_order_lines d JOIN delivery_orders h ON h.id=d.delivery_order_id WHERE d.sales_order_line_id=l.id AND h.status IN ('CONFIRMED','IN_TRANSIT')),0),4) AS quantity,o.doc_number AS ref
@@ -313,7 +332,8 @@ func loadPlanningInput(ctx context.Context, tx pgx.Tx, companyID int64, asOf tim
 			UNION ALL
 			SELECT c.component_product_id,o.warehouse_id,COALESCE(o.planned_start_date,$2::date),
 				ROUND(o.planned_qty*c.quantity*(1+b.scrap_pct/100)*(1+c.scrap_pct/100)-COALESCE((SELECT SUM(CASE m.movement_type WHEN 'ISSUE' THEN m.quantity ELSE -m.quantity END) FROM mrp_material_movements m WHERE m.work_order_id=o.id AND m.product_id=c.component_product_id),0),4),o.number
-			FROM mrp_work_orders o JOIN mrp_boms b ON b.id=o.bom_id JOIN mrp_bom_lines c ON c.bom_id=b.id
+			FROM mrp_work_orders o JOIN mrp_boms b ON b.id=CASE WHEN o.status='DRAFT' THEN COALESCE((SELECT r.id FROM mrp_boms r WHERE r.company_id=$1 AND r.product_id=o.product_id AND r.active AND r.revision_status='APPROVED' AND r.effective_from<=GREATEST(o.planned_start_date,$2::date)
+				AND (r.effective_to IS NULL OR r.effective_to>=GREATEST(o.planned_start_date,$2::date)) ORDER BY r.effective_from DESC,r.id DESC LIMIT 1),o.bom_id) ELSE o.bom_id END JOIN mrp_bom_lines c ON c.bom_id=b.id
 			WHERE o.company_id=$1 AND o.status IN ('DRAFT','RELEASED','IN_PROGRESS') AND o.warehouse_id IS NOT NULL) needs
 		WHERE quantity>0 ORDER BY due,ref,product_id`, companyID, asOf)
 	if err != nil {

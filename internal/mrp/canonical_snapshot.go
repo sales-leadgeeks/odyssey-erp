@@ -214,13 +214,13 @@ func snapshotQuery(normalizedType string, lock bool) string {
 			)::text, b.version || ':' || b.revision_status || COALESCE(':' || b.effective_to, ''), COALESCE(b.approved_at, TIMESTAMPTZ 'epoch'), b.created_by
 			FROM mrp_boms b
 			WHERE b.company_id = $1 AND b.id = $2`
-	case "WORK_ORDER":
+	case "WORK_ORDER": // when a step is planned for is no part of it: that changes every night
 		query = `
 			SELECT jsonb_build_object(
 				'record_type', 'WORK_ORDER',
 				'record_id', wo.id,
 				'record', to_jsonb(wo),
-				'operations', COALESCE((SELECT jsonb_agg(to_jsonb(op) ORDER BY op.sequence, op.id)
+				'operations', COALESCE((SELECT jsonb_agg(to_jsonb(op) - ARRAY['scheduled_start_at', 'scheduled_end_at', 'schedule_sequence', 'scheduled_by', 'schedule_manual', 'updated_at'] ORDER BY op.sequence, op.id)
 					FROM mrp_work_order_operations op WHERE op.work_order_id = wo.id), '[]'::jsonb)
 			)::text, '', wo.updated_at, wo.created_by
 			FROM mrp_work_orders wo

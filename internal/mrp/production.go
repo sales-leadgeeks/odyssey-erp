@@ -33,6 +33,7 @@ type OperationReportInput struct {
 	CompanyID, ActorID, WorkOrderID, OperationID          int64
 	SetupMinutes, RunMinutes, GoodQuantity, ScrapQuantity float64
 	Complete                                              bool
+	Seen                                                  string // what was reported before, as the page had it
 }
 
 type MaterialMovementInput struct {
@@ -248,14 +249,30 @@ func findLots(ctx context.Context, tx pgx.Tx, orderID int64, held []holding) err
 }
 
 // take picks so much of a product from what an order holds, and says how much is missing. Material of no known lot comes
-// first, as stock takes it.
-func take(held []holding, product, need int64) (parts []part, missing int64) {
+// first, as stock takes it. If somebody has named a lot, it takes that one only.
+func take(held []holding, product, need int64, lot string) (parts []part, missing int64) {
 	for i := range held {
 		h := &held[i]
 		if h.product != product || need == 0 {
 			continue
 		}
 		here := min(need, h.units)
+		if lot != "" {
+			named := int64(0)
+			for j := range h.lots {
+				if h.lots[j].lot == lot {
+					some := min(h.lots[j].units, here-named)
+					h.lots[j].units -= some
+					named += some
+				}
+			}
+			if named > 0 {
+				parts = append(parts, part{h.warehouse, lot, named})
+				h.units -= named
+				need -= named
+			}
+			continue
+		}
 		need -= here
 		h.units -= here
 		known := int64(0)
@@ -387,6 +404,9 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 	if err := e.stock.LockStockTx(ctx, tx, stock); err != nil {
 		return err
 	}
+	if _, err := asCounted(ctx, tx, held); err != nil {
+		return err
+	}
 	if err := findLots(ctx, tx, order.ID, held); err != nil {
 		return err
 	}
@@ -396,7 +416,7 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 		if need <= 0 { // rounded up before
 			continue
 		}
-		parts, missing := take(held, line.product, need)
+		parts, missing := take(held, line.product, need, "")
 		if missing > 0 {
 			return refuse(fmt.Sprintf("Bahan %s kurang %v di perintah produksi ini; keluarkan dulu / Material %s: %v more has to be issued to this order first", line.sku, fromUnits(missing), line.sku, fromUnits(missing)))
 		}
@@ -494,6 +514,17 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 		if err := e.checkWorkOrderHold(ctx, tx, in.CompanyID, in.WorkOrderID); err != nil {
 			return err
 		}
+		// The page says what was reported when it was made. The same report sent twice, or that of two people at once,
+		// would count twice.
+		if in.Seen != "" {
+			var now string
+			if err := tx.QueryRow(ctx, `SELECT `+reportedSoFar+` FROM mrp_work_order_operations s WHERE s.id=$1 AND s.work_order_id=$2`, in.OperationID, order.ID).Scan(&now); err != nil {
+				return missing(err)
+			}
+			if now != in.Seen {
+				return refuse("Langkah ini baru saja dilaporkan. Periksa angkanya, lalu laporkan lagi bila perlu. / Somebody has just reported on this step. Look at its figures, and report again if you have to.")
+			}
+		}
 		err := tx.QueryRow(ctx, `UPDATE mrp_work_order_operations op SET status=CASE WHEN $4 THEN 'COMPLETED' ELSE 'IN_PROGRESS' END,actual_setup_minutes=actual_setup_minutes+$5,actual_run_minutes=actual_run_minutes+$6,good_quantity=good_quantity+$7,scrap_quantity=scrap_quantity+$8,operator_id=$3,started_at=COALESCE(started_at,NOW()),completed_at=CASE WHEN $4 THEN NOW() END,updated_at=NOW()
 			WHERE op.id=$1 AND op.work_order_id=$2 AND op.status IN ('READY','IN_PROGRESS')
 			RETURNING op.id,op.company_id,op.work_order_id,COALESCE(op.routing_operation_id,0),op.work_center_id,op.sequence,op.code,op.name,op.status,op.planned_setup_minutes::float8,op.planned_run_minutes::float8,op.actual_setup_minutes::float8,op.actual_run_minutes::float8,op.good_quantity::float8,op.scrap_quantity::float8,op.operator_id`,
@@ -511,13 +542,14 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 				return err
 			}
 		}
-		if order.Status == "RELEASED" {
-			return setStatus(ctx, tx, order, "IN_PROGRESS")
-		}
-		return nil
+		// The steps are part of what is signed about an order, so it is another version of it now.
+		return setStatus(ctx, tx, order, "IN_PROGRESS")
 	})
 	return out, err
 }
+
+// reportedSoFar is what the page of an order remembers of a step.
+const reportedSoFar = `s.status||'/'||TRIM_SCALE(s.actual_setup_minutes)||'/'||TRIM_SCALE(s.actual_run_minutes)||'/'||TRIM_SCALE(s.good_quantity)||'/'||TRIM_SCALE(s.scrap_quantity)`
 
 // MoveMaterial issues material to an order, or takes it back.
 func (e *ProductionExecutor) MoveMaterial(ctx context.Context, in MaterialMovementInput) error {
@@ -586,14 +618,17 @@ func (e *ProductionExecutor) MoveMaterials(ctx context.Context, companyID, actor
 				if held, err = heldMaterial(ctx, tx, orderID); err != nil {
 					return err
 				}
-				if err := e.lockHeld(ctx, tx, order, held); err != nil {
+				if _, err := e.lockHeld(ctx, tx, order, held); err != nil {
 					return err
 				}
 				if err := findLots(ctx, tx, orderID, held); err != nil {
 					return err
 				}
 			}
-			parts, missing := take(held, line.ProductID, m.part.units)
+			parts, missing := take(held, line.ProductID, m.part.units, m.part.lot)
+			if missing > 0 && m.part.lot != "" {
+				return refuse("Perintah produksi ini tidak punya lot itu sebanyak itu / This order does not have that much of that lot")
+			}
 			if missing > 0 {
 				return refuse("Perintah produksi ini tidak punya bahan sebanyak itu untuk dikembalikan / This order does not have that much material to give back")
 			}
@@ -604,13 +639,10 @@ func (e *ProductionExecutor) MoveMaterials(ctx context.Context, companyID, actor
 	return err
 }
 
-// split makes one movement for each part. When somebody has named the lot, all of it is of that one.
+// split makes one movement for each part.
 func (m move) split(parts []part, store int64) (moves []move) {
 	for i, p := range parts {
 		next := m
-		if m.part.lot != "" {
-			p.lot = m.part.lot
-		}
 		next.part, next.from, next.to, next.Quantity = p, p.warehouse, store, fromUnits(p.units)
 		if i > 0 {
 			next.key = fmt.Sprintf("%s/%d", m.key, i+1)
@@ -655,12 +687,33 @@ func wipWarehouse(ctx context.Context, tx pgx.Tx, order *WorkOrder, line Materia
 	return warehouse, nil
 }
 
-func (e *ProductionExecutor) lockHeld(ctx context.Context, tx pgx.Tx, order *WorkOrder, held []holding) error {
+// lockHeld holds the stock that an order has, and says how much of it is not there any more.
+func (e *ProductionExecutor) lockHeld(ctx context.Context, tx pgx.Tx, order *WorkOrder, held []holding) ([]holding, error) {
 	var stock []inventory.StockKey
 	for _, h := range held {
 		stock = append(stock, inventory.StockKey{WarehouseID: h.warehouse, ProductID: h.product}, inventory.StockKey{WarehouseID: order.WarehouseID, ProductID: h.product})
 	}
-	return e.stock.LockStockTx(ctx, tx, stock)
+	if err := e.stock.LockStockTx(ctx, tx, stock); err != nil {
+		return nil, err
+	}
+	return asCounted(ctx, tx, held)
+}
+
+// asCounted leaves an order no more than there is: a stock count, or an earlier release, may have taken some of what it
+// was issued. It returns what is gone. The caller holds the balances.
+func asCounted(ctx context.Context, tx pgx.Tx, held []holding) (gone []holding, err error) {
+	for i := range held {
+		h := &held[i]
+		var there int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT FLOOR(GREATEST(qty,0)*10000)::bigint FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2),0)`, h.warehouse, h.product).Scan(&there); err != nil {
+			return nil, err
+		}
+		if there < h.units {
+			gone = append(gone, holding{warehouse: h.warehouse, product: h.product, units: h.units - there})
+			h.units = there
+		}
+	}
+	return gone, nil
 }
 
 // post makes movements: all balances are locked in the order of every posting, stock moves, and then the ledger follows,
@@ -678,6 +731,11 @@ func (e *ProductionExecutor) post(ctx context.Context, tx pgx.Tx, moves []move) 
 		if err := tx.QueryRow(ctx, `INSERT INTO mrp_material_movements(company_id,work_order_id,operation_id,product_id,source_warehouse_id,destination_warehouse_id,quantity,movement_type,idempotency_key,created_by) VALUES($1,$2,NULLIF($3::bigint,0),$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
 			m.CompanyID, m.WorkOrderID, m.OperationID, m.ProductID, m.from, m.to, m.Quantity, m.kind, m.key, m.ActorID).Scan(&m.id); err != nil {
 			return err
+		}
+		if m.kind == "ISSUE" && m.part.lot != "" { // no other one in its place
+			if err := e.stock.CheckLotTx(ctx, tx, m.from, m.ProductID, m.part.lot, m.Quantity); err != nil {
+				return err
+			}
 		}
 		code, note, ref := fmt.Sprintf("MRP-%s-%d", m.kind, m.id), "MRP material "+strings.ToLower(m.kind), fmt.Sprint(m.WorkOrderID)
 		var entry inventory.StockCardEntry
@@ -745,15 +803,22 @@ func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orde
 			if leftover != LeftoverReturned && leftover != LeftoverUsed {
 				return refuse("Masih ada bahan di perintah produksi ini. Pilih apakah bahan itu kembali atau habis terpakai. / This order still has material. Say whether it went back or was used up.")
 			}
-			if err := e.lockHeld(ctx, tx, order, held); err != nil {
+			gone, err := e.lockHeld(ctx, tx, order, held)
+			if err != nil {
 				return err
+			}
+			for _, h := range gone { // the count has booked it
+				if err := shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "mrp.material.missing", Entity: "mrp_work_order", EntityID: fmt.Sprint(order.ID),
+					Meta: map[string]any{"order": order.Number, "product_id": h.product, "warehouse_id": h.warehouse, "quantity": fromUnits(h.units)}}); err != nil {
+					return err
+				}
 			}
 			if err := findLots(ctx, tx, order.ID, held); err != nil {
 				return err
 			}
 			var moves []move
 			for _, h := range held {
-				parts, _ := take([]holding{h}, h.product, h.units)
+				parts, _ := take([]holding{h}, h.product, h.units, "")
 				m := move{MaterialMovementInput: MaterialMovementInput{CompanyID: companyID, ActorID: actorID, WorkOrderID: orderID, ProductID: h.product}, kind: "RETURN", key: fmt.Sprintf("close-%d-%d", h.warehouse, h.product)}
 				if leftover == LeftoverUsed {
 					m.kind = "SCRAP"

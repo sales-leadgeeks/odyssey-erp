@@ -53,36 +53,65 @@ func (s *SchedulingService) Run(ctx context.Context, companyID, actorID int64, a
 		if _, err = tx.Exec(ctx, `UPDATE mrp_schedule_exceptions SET resolved_at=NOW() WHERE company_id=$1 AND resolved_at IS NULL`, companyID); err != nil {
 			return err
 		}
+		type slot struct {
+			ID    int64      `json:"id"`
+			Start *time.Time `json:"start"` // none is better than the one of an earlier run
+			End   *time.Time `json:"end"`
+			Place int        `json:"place"`
+		}
+		slots := []slot{}
 		for n, op := range scheduled {
 			if op.Manual {
 				continue
 			}
-			var start, end *time.Time // none is better than the one of an earlier run
+			one := slot{ID: op.ID, Place: n + 1}
 			if !op.Start.IsZero() {
-				start, end = &op.Start, &op.End
+				one.Start, one.End = &op.Start, &op.End
 			}
-			if _, err = tx.Exec(ctx, `UPDATE mrp_work_order_operations SET scheduled_start_at=$1,scheduled_end_at=$2,schedule_sequence=$3,scheduled_by=$4,updated_at=NOW() WHERE id=$5 AND company_id=$6 AND NOT schedule_manual AND status<>'COMPLETED'`, start, end, n+1, actorID, op.ID, companyID); err != nil {
-				return err
-			}
+			slots = append(slots, one)
 		}
-		var still []string
-		for _, issue := range issues {
-			if _, err = tx.Exec(ctx, `INSERT INTO mrp_schedule_exceptions(company_id,operation_id,exception_type,detail) VALUES($1,$2,$3,$4)`, companyID, issue.OperationID, issue.Type, issue.Detail); err != nil {
-				return err
-			}
+		plan, err := json.Marshal(slots)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE mrp_work_order_operations op SET scheduled_start_at=x.start,scheduled_end_at=x."end",schedule_sequence=x.place,scheduled_by=$2,updated_at=NOW()
+			FROM jsonb_to_recordset($1::jsonb) AS x(id bigint,start timestamptz,"end" timestamptz,place int) WHERE op.id=x.id AND op.company_id=$3 AND NOT op.schedule_manual AND op.status<>'COMPLETED' AND (op.scheduled_start_at,op.scheduled_end_at,op.schedule_sequence) IS DISTINCT FROM (x.start,x."end",x.place)`, string(plan), actorID, companyID); err != nil {
+			return err
+		}
+		found, still := make([]Exception, len(issues)), make([]string, len(issues))
+		ids, kinds, details := make([]int64, len(issues)), make([]string, len(issues)), make([]string, len(issues))
+		byOperation := map[int64][]int{}
+		for i, issue := range issues {
+			ids[i], kinds[i], details[i] = issue.OperationID, issue.Type, issue.Detail
+			byOperation[issue.OperationID] = append(byOperation[issue.OperationID], i)
 			kind := "MISSING_CAPACITY"
 			if issue.Type == scheduleLate {
 				kind = "LATE_WORK_ORDER"
 			}
 			detail, _ := json.Marshal(map[string]string{"reason": issue.Type, "detail": issue.Detail})
-			e := Exception{CompanyID: companyID, Fingerprint: fmt.Sprintf("schedule:%s:%d", issue.Type, issue.OperationID), Type: kind, Severity: "HIGH", OperationID: &issue.OperationID, Explanation: detail}
-			if err := tx.QueryRow(ctx, `SELECT o.id,o.product_id,o.warehouse_id,o.planned_due_date FROM mrp_work_order_operations p JOIN mrp_work_orders o ON o.id=p.work_order_id WHERE p.id=$1`, issue.OperationID).Scan(&e.WorkOrderID, &e.ProductID, &e.WarehouseID, &e.DueDate); err != nil {
-				return err
+			still[i] = fmt.Sprintf("schedule:%s:%d", issue.Type, issue.OperationID)
+			found[i] = Exception{CompanyID: companyID, Fingerprint: still[i], Type: kind, Severity: "HIGH", OperationID: &ids[i], Explanation: detail}
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO mrp_schedule_exceptions(company_id,operation_id,exception_type,detail) SELECT $1,x.id,x.kind,x.detail FROM unnest($2::bigint[],$3::text[],$4::text[]) AS x(id,kind,detail)`, companyID, ids, kinds, details); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT p.id,o.id,o.product_id,o.warehouse_id,o.planned_due_date FROM mrp_work_order_operations p JOIN mrp_work_orders o ON o.id=p.work_order_id WHERE p.id=ANY($1)`, ids)
+		if err != nil {
+			return err
+		}
+		var operation int64
+		var order, product, warehouse *int64
+		var due *time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&operation, &order, &product, &warehouse, &due}, func() error {
+			for _, i := range byOperation[operation] {
+				found[i].WorkOrderID, found[i].ProductID, found[i].WarehouseID, found[i].DueDate = order, product, warehouse, due
 			}
-			if err := upsertException(ctx, tx, e); err != nil {
-				return err
-			}
-			still = append(still, e.Fingerprint)
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := upsertExceptions(ctx, tx, companyID, found); err != nil {
+			return err
 		}
 		return resolveOthers(ctx, tx, companyID, "schedule:", still)
 	})
@@ -168,29 +197,33 @@ func (s *SchedulingService) Split(ctx context.Context, companyID, operationID, w
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE mrp_work_order_operations SET planned_run_minutes=planned_run_minutes-$2,updated_at=NOW() WHERE id=$1`, operationID, minutes)
+		if err == nil { // what was signed about the order had other steps
+			_, err = tx.Exec(ctx, `UPDATE mrp_work_orders SET updated_at=NOW() WHERE id=$1`, order)
+		}
 		return err
 	})
 	return part, err
 }
 
-// loadCapacity reads the hours of all workplaces. One without shifts works its hours per day from Monday to Friday, from
-// eight o'clock on. An exception replaces the hours of its day.
-func loadCapacity(ctx context.Context, tx pgx.Tx, companyID int64, start time.Time, days int) ([]CapacityDay, error) {
-	rows, err := tx.Query(ctx, `SELECT c.id,d.day,COALESCE(x.capacity_hours,s.hours,CASE WHEN has.shifts OR EXTRACT(ISODOW FROM d.day)>5 THEN 0 ELSE LEAST(c.capacity_hours_per_day,999) END)::float8,
-			COALESCE(EXTRACT(EPOCH FROM s.opens),28800)::float8,COALESCE(EXTRACT(EPOCH FROM s.closes),28800+LEAST(c.capacity_hours_per_day,16)*3600)::float8
+// loadCapacity reads the shifts of all workplaces. One without any works its hours per day from Monday to Friday, from
+// eight o'clock on. An exception replaces the hours of its day, whichever shifts it has.
+func loadCapacity(ctx context.Context, tx pgx.Tx, companyID int64, start time.Time, days int) ([]Shift, error) {
+	rows, err := tx.Query(ctx, `SELECT c.id,d.day,CASE WHEN x.capacity_hours IS NULL THEN COALESCE(s.capacity_hours,CASE WHEN has.shifts OR EXTRACT(ISODOW FROM d.day)>5 THEN 0 ELSE LEAST(c.capacity_hours_per_day,999) END)
+				ELSE x.capacity_hours*COALESCE(s.capacity_hours/SUM(s.capacity_hours) OVER (PARTITION BY c.id,d.day),1) END::float8,
+			COALESCE(EXTRACT(EPOCH FROM s.start_time),28800)::float8,COALESCE(EXTRACT(EPOCH FROM s.end_time),28800+LEAST(c.capacity_hours_per_day,16)*3600)::float8
 		FROM mrp_work_centers c CROSS JOIN (SELECT $2::date+n AS day FROM generate_series(0,$3::int-1) n) d
 			CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM mrp_work_center_shifts WHERE work_center_id=c.id AND active) AS shifts) has
-			LEFT JOIN LATERAL (SELECT SUM(capacity_hours) AS hours,MIN(start_time) AS opens,MAX(end_time) AS closes FROM mrp_work_center_shifts WHERE work_center_id=c.id AND active AND weekday=EXTRACT(DOW FROM d.day)) s ON TRUE
+			LEFT JOIN mrp_work_center_shifts s ON s.work_center_id=c.id AND s.active AND s.weekday=EXTRACT(DOW FROM d.day)
 			LEFT JOIN mrp_work_center_calendar_exceptions x ON x.work_center_id=c.id AND x.exception_date=d.day
-		WHERE c.company_id=$1 AND c.active ORDER BY c.id,d.day`, companyID, start.Format(time.DateOnly), days)
+		WHERE c.company_id=$1 AND c.active ORDER BY c.id,d.day,s.start_time`, companyID, start.Format(time.DateOnly), days)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (day CapacityDay, err error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (shift Shift, err error) {
 		var opens, closes float64
-		err = row.Scan(&day.WorkCenterID, &day.Date, &day.Hours, &opens, &closes)
-		day.Date, day.Opens, day.Closes = here(day.Date), time.Duration(opens)*time.Second, time.Duration(closes)*time.Second
-		return day, err
+		err = row.Scan(&shift.WorkCenterID, &shift.Date, &shift.Hours, &opens, &closes)
+		shift.Date, shift.Opens, shift.Closes = here(shift.Date), time.Duration(opens)*time.Second, time.Duration(closes)*time.Second
+		return shift, err
 	})
 }
 

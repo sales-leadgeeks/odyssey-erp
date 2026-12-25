@@ -6,6 +6,9 @@ BEGIN
     END IF;
 END $$;
 
+DROP INDEX IF EXISTS idx_mrp_exceptions_dismissed;
+DROP INDEX IF EXISTS idx_inventory_lots_number;
+DROP INDEX IF EXISTS idx_mrp_material_movements_order;
 DROP INDEX IF EXISTS idx_mrp_exceptions_left_out;
 DROP INDEX IF EXISTS idx_mrp_audit_events_company;
 DROP INDEX IF EXISTS idx_mrp_electronic_signatures_record;

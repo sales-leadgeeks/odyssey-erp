@@ -201,6 +201,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   when one product cannot be planned. The schedule goes on after a finished step and keeps the hours of steps planned by hand.
   Exceptions are resolved by what they are about, not by a click that did nothing. What programs send about an inspection is
   kept. Signatures on inspections, nonconformities and actions read the records of quality.
+- Manufacturing at size: planning 2,000 products with 5,000 lines of sales orders takes two seconds and no longer runs into
+  the limit of a request. A schedule never gives two steps the same machine at the same time, and knows breaks between
+  shifts. A lot that is not there is refused instead of replaced by another one.
 - Maintenance: schedules by meter reading can be made, and a schedule has steps with which its work orders
   begin. Work orders take steps, an assignee and dates. Locations and sensors with their alerts have pages. A new
   spare part leads to the list, which shows its stock, not to a page that is not there.

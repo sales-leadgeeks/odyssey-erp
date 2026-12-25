@@ -806,6 +806,7 @@ func TestQMAHoldBlocksMRPCompletion(t *testing.T) {
 	rec := httptest.NewRecorder()
 	qmsRouter.ServeHTTP(rec, completeReq)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), fmt.Sprintf("#%d", hold.ID))
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM mrp_production_events WHERE work_order_id=$1`, workOrderID))
 
 	// The hold list shows it under the WORK_ORDER filter.

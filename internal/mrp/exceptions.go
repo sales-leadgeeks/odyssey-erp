@@ -2,6 +2,7 @@ package mrp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,18 +25,42 @@ type Exception struct {
 type ExceptionService struct{ pool *pgxpool.Pool }
 
 func NewExceptionService(pool *pgxpool.Pool) *ExceptionService { return &ExceptionService{pool: pool} }
-func upsertException(ctx context.Context, tx pgx.Tx, e Exception) error {
-	if e.CompanyID <= 0 || e.Fingerprint == "" || e.Type == "" || e.Severity == "" {
-		return ErrInvalidState
+
+// upsertExceptions stores what was found about a company, each fingerprint once.
+func upsertExceptions(ctx context.Context, tx pgx.Tx, companyID int64, found []Exception) error {
+	type row struct {
+		Fingerprint      string          `json:"fingerprint"`
+		Type             string          `json:"kind"`
+		Severity         string          `json:"severity"`
+		ProductID        *int64          `json:"product_id"`
+		WarehouseID      *int64          `json:"warehouse_id"`
+		WorkOrderID      *int64          `json:"work_order_id"`
+		OperationID      *int64          `json:"operation_id"`
+		RecommendationID *int64          `json:"recommendation_id"`
+		DueDate          *time.Time      `json:"due_date"`
+		Explanation      json.RawMessage `json:"explanation"`
 	}
-	if len(e.Explanation) == 0 {
-		e.Explanation = []byte("{}")
+	rows := make([]row, len(found))
+	for i, e := range found {
+		if e.CompanyID != companyID || companyID <= 0 || e.Fingerprint == "" || e.Type == "" || e.Severity == "" {
+			return ErrInvalidState
+		}
+		if len(e.Explanation) == 0 {
+			e.Explanation = []byte("{}")
+		}
+		rows[i] = row{e.Fingerprint, e.Type, e.Severity, e.ProductID, e.WarehouseID, e.WorkOrderID, e.OperationID, e.RecommendationID, e.DueDate, json.RawMessage(e.Explanation)}
+	}
+	list, err := json.Marshal(rows)
+	if err != nil {
+		return err
 	}
 	// What somebody has dismissed stays so until it goes away; it comes back when it is found anew after that.
-	_, err := tx.Exec(ctx, `INSERT INTO mrp_exceptions(company_id,fingerprint,exception_type,severity,product_id,warehouse_id,work_order_id,operation_id,recommendation_id,due_date,explanation)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb WHERE NOT EXISTS (SELECT 1 FROM mrp_exceptions WHERE company_id=$1 AND fingerprint=$2 AND status='DISMISSED')
+	_, err = tx.Exec(ctx, `INSERT INTO mrp_exceptions(company_id,fingerprint,exception_type,severity,product_id,warehouse_id,work_order_id,operation_id,recommendation_id,due_date,explanation)
+		SELECT $1,x.fingerprint,x.kind,x.severity,x.product_id,x.warehouse_id,x.work_order_id,x.operation_id,x.recommendation_id,x.due_date,x.explanation
+		FROM jsonb_to_recordset($2::jsonb) AS x(fingerprint text,kind text,severity text,product_id bigint,warehouse_id bigint,work_order_id bigint,operation_id bigint,recommendation_id bigint,due_date date,explanation jsonb)
+		WHERE NOT EXISTS (SELECT 1 FROM mrp_exceptions d WHERE d.company_id=$1 AND d.fingerprint=x.fingerprint AND d.status='DISMISSED')
 		ON CONFLICT(company_id,fingerprint) WHERE status IN ('OPEN','ASSIGNED') DO UPDATE SET severity=EXCLUDED.severity,due_date=EXCLUDED.due_date,explanation=EXCLUDED.explanation,recommendation_id=EXCLUDED.recommendation_id,updated_at=NOW()`,
-		e.CompanyID, e.Fingerprint, e.Type, e.Severity, e.ProductID, e.WarehouseID, e.WorkOrderID, e.OperationID, e.RecommendationID, e.DueDate, string(e.Explanation))
+		companyID, string(list))
 	return err
 }
 
@@ -43,7 +68,7 @@ func upsertException(ctx context.Context, tx pgx.Tx, e Exception) error {
 // it is reported when it comes back; a supply that is left out stays so.
 func resolveOthers(ctx context.Context, tx pgx.Tx, companyID int64, prefix string, still []string) error {
 	_, err := tx.Exec(ctx, `UPDATE mrp_exceptions SET status='RESOLVED',resolved_action=COALESCE(resolved_action,'gone'),resolved_at=COALESCE(resolved_at,NOW()),updated_at=NOW()
-		WHERE company_id=$1 AND starts_with(fingerprint,$2) AND status IN ('OPEN','ASSIGNED','DISMISSED') AND COALESCE(resolved_action,'')<>'leave_out' AND fingerprint<>ALL($3)`, companyID, prefix, append([]string{}, still...))
+		WHERE company_id=$1 AND starts_with(fingerprint,$2) AND status IN ('OPEN','ASSIGNED','DISMISSED') AND COALESCE(resolved_action,'')<>'leave_out' AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) AS found(fingerprint) WHERE found.fingerprint=mrp_exceptions.fingerprint)`, companyID, prefix, append([]string{}, still...))
 	return err
 }
 
@@ -123,9 +148,14 @@ func PlanningException(companyID int64, issue PlanningIssue) Exception {
 	if issue.Reason == ReasonNoWarehouse {
 		severity = "LOW"
 	}
+	// What it is about, and not a day: that of a need without one of its own moves with the run, and what was dismissed
+	// would come back every morning.
 	about := issue.SupplyRef
 	if about == "" {
-		about = issue.DueDate.Format(time.DateOnly)
+		about = issue.SourceRef
+	}
+	if len(about) > 200 { // it is part of an index
+		about = fmt.Sprintf("%x", sha256.Sum256([]byte(about)))
 	}
 	x, _ := json.Marshal(map[string]any{"reason": issue.Reason, "quantity": issue.Quantity, "demand_source": issue.SourceRef, "supply": issue.SupplyRef, "available_date": issue.AvailableDate, "due_date": issue.DueDate})
 	e := Exception{CompanyID: companyID, Fingerprint: fmt.Sprintf("planning:%s:%d:%d:%s", issue.Reason, issue.ProductID, issue.WarehouseID, about), Type: kind, Severity: severity, ProductID: &issue.ProductID, DueDate: &issue.DueDate, Explanation: x}

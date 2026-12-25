@@ -309,6 +309,7 @@ func (s *ComplianceService) SavePolicy(ctx context.Context, companyID, actorID i
 	if policy.Active && policy.RequiresSignature && len(policy.ApproverRoles) == 0 {
 		return refuse("Pilih paling sedikit satu peran yang menandatangani / Choose at least one role that signs")
 	}
+	policy.ApproverRoles = append([]string{}, policy.ApproverRoles...) // none, and not unknown
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var known int
 		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM roles WHERE name=ANY($1)`, policy.ApproverRoles).Scan(&known); err != nil {

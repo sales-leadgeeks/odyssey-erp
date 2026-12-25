@@ -8,14 +8,14 @@ import (
 )
 
 // week gives a workplace eight hours a day, from eight to four.
-func week(workCenter int64, days int) (list []CapacityDay) {
+func week(workCenter int64, days int) (list []Shift) {
 	for i := range days {
-		list = append(list, CapacityDay{WorkCenterID: workCenter, Date: in(i), Hours: 8, Opens: 8 * time.Hour, Closes: 16 * time.Hour})
+		list = append(list, Shift{WorkCenterID: workCenter, Date: in(i), Hours: 8, Opens: 8 * time.Hour, Closes: 16 * time.Hour})
 	}
 	return list
 }
 
-func schedule(t *testing.T, asOf time.Time, capacity []CapacityDay, operations ...SchedulableOperation) (map[int64]string, map[int64]string) {
+func schedule(t *testing.T, asOf time.Time, capacity []Shift, operations ...SchedulableOperation) (map[int64]string, map[int64]string) {
 	t.Helper()
 	list, found, err := ScheduleFinite(asOf, capacity, operations)
 	require.NoError(t, err)
@@ -56,8 +56,39 @@ func TestScheduleKeepsWhatPeopleDecided(t *testing.T) {
 	byHand.DurationHours = 9
 	_, issues = schedule(t, planned, week(1, 5), byHand)
 	require.Equal(t, map[int64]string{1: scheduleOverload}, issues)
-	_, issues = schedule(t, in(3), week(1, 5), byHand)
-	require.Empty(t, issues, "a day that has passed")
+}
+
+// Time that has passed does no work: what is left of it is done next, and what waits for it waits on.
+func TestScheduleFinishesWhatWasPlannedByHandBefore(t *testing.T) {
+	byHand := SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 12, Manual: true, Start: in(1).Add(8 * time.Hour), End: in(1).Add(14 * time.Hour)}
+	times, issues := schedule(t, in(3), append(week(1, 9), week(2, 9)...), byHand,
+		SchedulableOperation{ID: 2, WorkCenterID: 2, DurationHours: 1, Predecessors: []int64{1}}, SchedulableOperation{ID: 3, WorkCenterID: 1, DurationHours: 1})
+	require.Equal(t, map[int64]string{1: "4 08:00 - 4 14:00", 2: "7 12:00 - 7 13:00", 3: "7 12:00 - 7 13:00"}, times)
+	require.Equal(t, map[int64]string{1: scheduleLate}, issues)
+}
+
+// A workplace does one thing after the other, whatever has to wait for what, and uses the time in between.
+func TestScheduleDoesNotBookTheSameHoursTwice(t *testing.T) {
+	at := func(hour int) time.Time { return planned.Add(time.Duration(hour) * time.Hour) }
+	shifts := append(week(1, 2), week(2, 2)...)
+	first := SchedulableOperation{ID: 1, WorkCenterID: 2, DurationHours: 6, Due: in(1)} // until two o'clock
+	times, _ := schedule(t, planned, shifts, first, SchedulableOperation{ID: 2, WorkCenterID: 1, DurationHours: 2, Due: in(2), Predecessors: []int64{1}},
+		SchedulableOperation{ID: 3, WorkCenterID: 1, DurationHours: 2, Due: in(3), Predecessors: []int64{1}}, SchedulableOperation{ID: 4, WorkCenterID: 1, DurationHours: 7, Due: in(4)})
+	require.Equal(t, map[int64]string{1: "3 08:00 - 3 14:00", 2: "3 14:00 - 3 16:00", 3: "4 08:00 - 4 10:00", 4: "3 08:00 - 4 11:00"}, times)
+
+	times, issues := schedule(t, planned, week(1, 2), SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 4, Manual: true, Start: at(12), End: at(16)}, SchedulableOperation{ID: 2, WorkCenterID: 1, DurationHours: 5})
+	require.Equal(t, map[int64]string{1: "3 12:00 - 3 16:00", 2: "3 08:00 - 4 09:00"}, times)
+	require.Empty(t, issues)
+	_, issues = schedule(t, planned, week(1, 2), SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 4, Manual: true, Start: at(12), End: at(16)}, SchedulableOperation{ID: 2, WorkCenterID: 1, DurationHours: 3, Manual: true, Start: at(11), End: at(14)})
+	require.Equal(t, map[int64]string{2: scheduleOverload}, issues, "two by hand at once")
+}
+
+// Nobody works between two shifts.
+func TestScheduleOfANightShift(t *testing.T) {
+	night := []Shift{{WorkCenterID: 1, Date: planned, Hours: 6, Closes: 6 * time.Hour}, {WorkCenterID: 1, Date: planned, Hours: 2, Opens: 22 * time.Hour, Closes: 24 * time.Hour}, {WorkCenterID: 1, Date: in(1), Hours: 6, Closes: 6 * time.Hour}}
+	times, issues := schedule(t, planned.Add(5*time.Hour), night, SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 2, Due: in(1)}, SchedulableOperation{ID: 2, WorkCenterID: 1, DurationHours: 1.5, Due: in(2)})
+	require.Empty(t, issues)
+	require.Equal(t, map[int64]string{1: "3 05:00 - 3 23:00", 2: "3 23:00 - 4 00:30"}, times)
 }
 
 func TestScheduleSaysWhyThereIsNoDate(t *testing.T) {
@@ -74,7 +105,7 @@ func TestScheduleSaysWhyThereIsNoDate(t *testing.T) {
 
 // Two machines do sixteen hours between eight and four.
 func TestScheduleOfTwoMachines(t *testing.T) {
-	capacity := []CapacityDay{{WorkCenterID: 1, Date: planned, Hours: 16, Opens: 8 * time.Hour, Closes: 16 * time.Hour}}
+	capacity := []Shift{{WorkCenterID: 1, Date: planned, Hours: 16, Opens: 8 * time.Hour, Closes: 16 * time.Hour}}
 	times, _ := schedule(t, planned, capacity, SchedulableOperation{ID: 1, WorkCenterID: 1, DurationHours: 4, Due: in(1)}, SchedulableOperation{ID: 2, WorkCenterID: 1, DurationHours: 12, Due: in(2)})
 	require.Equal(t, map[int64]string{1: "3 08:00 - 3 10:00", 2: "3 10:00 - 3 16:00"}, times)
 }

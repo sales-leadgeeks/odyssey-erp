@@ -264,7 +264,15 @@ func (h *Handler) createWorkCenterShift(ctx context.Context, q *request) (int64,
 	if start == "" || end == "" || hours <= 0 {
 		return 0, nil, refuse("Isi jam mulai, jam selesai, dan jam kerja / Enter when the shift begins and ends, and its hours of work")
 	}
-	if end <= start {
+	opens, errOpens := time.Parse("15:04", start)
+	closes, errCloses := time.Parse("15:04", end)
+	if closes.Hour() == 0 && closes.Minute() == 0 {
+		closes, end = closes.AddDate(0, 0, 1), "24:00" // midnight ends the day
+	}
+	if errOpens != nil || errCloses != nil && end != "24:00" {
+		return 0, nil, refuse("Tulis jam seperti 08:00 / Write a time like 08:00")
+	}
+	if !closes.After(opens) {
 		return 0, nil, refuse("Jam selesai harus setelah jam mulai; bagi giliran malam menjadi dua / A shift ends after it begins; enter a night shift in two parts")
 	}
 	tag, err := h.pool.Exec(ctx, `INSERT INTO mrp_work_center_shifts(company_id,work_center_id,weekday,start_time,end_time,capacity_hours) SELECT $1,id,$3,$4::time,$5::time,$6 FROM mrp_work_centers WHERE id=$2 AND company_id=$1
@@ -384,7 +392,7 @@ func (h *Handler) reportOperation(ctx context.Context, q *request) (int64, any, 
 	if err != nil {
 		return 0, nil, err
 	}
-	step, err := h.executor.ReportOperation(ctx, OperationReportInput{CompanyID: q.company, ActorID: q.user, WorkOrderID: q.id, OperationID: operation, SetupMinutes: numbers[0], RunMinutes: numbers[1], GoodQuantity: numbers[2], ScrapQuantity: numbers[3], Complete: yes(q.PostFormValue("complete"))})
+	step, err := h.executor.ReportOperation(ctx, OperationReportInput{CompanyID: q.company, ActorID: q.user, WorkOrderID: q.id, OperationID: operation, SetupMinutes: numbers[0], RunMinutes: numbers[1], GoodQuantity: numbers[2], ScrapQuantity: numbers[3], Complete: yes(q.PostFormValue("complete")), Seen: strings.TrimSpace(q.PostFormValue("seen"))})
 	return q.id, step, err
 }
 

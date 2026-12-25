@@ -872,6 +872,15 @@ func (s *Service) CheckLot(ctx context.Context, warehouseID, productID int64, nu
 	})
 }
 
+// CheckLotTx is CheckLot for a caller that holds the balance in its own transaction.
+func (s *Service) CheckLotTx(ctx context.Context, tx pgx.Tx, warehouseID, productID int64, number string, qty float64) error {
+	held, err := s.onTx(tx)
+	if err != nil {
+		return err
+	}
+	return lotHolds(ctx, held, warehouseID, productID, number, qty)
+}
+
 func lotHolds(ctx context.Context, tx TxRepository, warehouseID, productID int64, number string, qty float64) error {
 	lots, err := tx.LotsToTakeFrom(ctx, warehouseID, productID, shared.BusinessToday())
 	if err != nil {

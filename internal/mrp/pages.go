@@ -138,7 +138,7 @@ type orderStep struct {
 	PlannedMinutes, DoneMinutes   float64
 	Good, Scrap                   string
 	Start, End                    *time.Time
-	Waits                         string
+	Waits, Seen                   string
 }
 
 func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +185,7 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		steps, err := rowsOf[orderStep](ctx, h, `SELECT s.id,s.sequence,s.code,s.name,c.name,s.status,(s.planned_setup_minutes+s.planned_run_minutes)::float8,(s.actual_setup_minutes+s.actual_run_minutes)::float8,TRIM_SCALE(s.good_quantity)::text,TRIM_SCALE(s.scrap_quantity)::text,s.scheduled_start_at,s.scheduled_end_at,
-				COALESCE((SELECT STRING_AGG(b.name,', ' ORDER BY b.sequence) FROM mrp_operation_dependencies d JOIN mrp_work_order_operations b ON b.id=d.predecessor_operation_id AND b.status<>'COMPLETED' WHERE d.operation_id=s.id),'')
+				COALESCE((SELECT STRING_AGG(b.name,', ' ORDER BY b.sequence) FROM mrp_operation_dependencies d JOIN mrp_work_order_operations b ON b.id=d.predecessor_operation_id AND b.status<>'COMPLETED' WHERE d.operation_id=s.id),''),`+reportedSoFar+`
 			FROM mrp_work_order_operations s JOIN mrp_work_centers c ON c.id=s.work_center_id WHERE s.work_order_id=$1 AND s.company_id=$2 ORDER BY s.sequence`, id, company)
 		if err != nil {
 			return nil, err
@@ -563,13 +563,17 @@ func (h *Handler) tracePage(w http.ResponseWriter, r *http.Request) {
 		if lot == "" {
 			return data, nil
 		}
-		// Orders that made the lot, or used it.
-		uses, err := rowsOf[use](ctx, h, `WITH moved AS (
-				SELECT e.work_order_id,l.product_id,x.lot_number,-l.qty AS qty,l.lot_assumed,FALSE AS made,e.created_at FROM mrp_production_events e JOIN mrp_production_receipt_costs c ON c.production_event_id=e.id
-					JOIN inventory_tx t ON t.code='MRP-WIP-CONSUME-'||e.work_order_id||'-'||e.id||'-'||c.component_product_id||CASE WHEN c.part>1 THEN '-'||c.part ELSE '' END JOIN inventory_tx_lines l ON l.tx_id=t.id JOIN inventory_lots x ON x.id=l.lot_id WHERE e.company_id=$1
+		// Orders that made the lot, or used it: the codes of the stock movements name them.
+		uses, err := rowsOf[use](ctx, h, `WITH about AS MATERIALIZED (
+				SELECT DISTINCT o.id AS work_order_id FROM inventory_lots x JOIN inventory_tx_lines l ON l.lot_id=x.id JOIN inventory_tx t ON t.id=l.tx_id
+					JOIN mrp_work_orders o ON o.company_id=$1 AND o.id=CASE WHEN t.code LIKE 'MRP-WIP-CONSUME-%' THEN SPLIT_PART(t.code,'-',4)::bigint WHEN t.code LIKE 'MRP-RECEIPT-%' THEN SPLIT_PART(t.code,'-',3)::bigint END
+				WHERE UPPER(x.lot_number)=UPPER($2) ORDER BY o.id DESC LIMIT 300),
+			events AS (SELECT e.* FROM mrp_production_events e JOIN about a ON a.work_order_id=e.work_order_id WHERE e.company_id=$1),
+			moved AS (
+				SELECT e.work_order_id,l.product_id,x.lot_number,-l.qty AS qty,l.lot_assumed,FALSE AS made,e.created_at FROM events e JOIN mrp_production_receipt_costs c ON c.production_event_id=e.id
+					JOIN inventory_tx t ON t.code='MRP-WIP-CONSUME-'||e.work_order_id||'-'||e.id||'-'||c.component_product_id||CASE WHEN c.part>1 THEN '-'||c.part ELSE '' END JOIN inventory_tx_lines l ON l.tx_id=t.id JOIN inventory_lots x ON x.id=l.lot_id
 				UNION ALL
-				SELECT e.work_order_id,l.product_id,x.lot_number,l.qty,FALSE,TRUE,e.created_at FROM mrp_production_events e JOIN inventory_tx t ON t.code='MRP-RECEIPT-'||e.work_order_id||'-'||e.id JOIN inventory_tx_lines l ON l.tx_id=t.id JOIN inventory_lots x ON x.id=l.lot_id WHERE e.company_id=$1),
-			about AS (SELECT DISTINCT work_order_id FROM moved WHERE UPPER(lot_number)=UPPER($2))
+				SELECT e.work_order_id,l.product_id,x.lot_number,l.qty,FALSE,TRUE,e.created_at FROM events e JOIN inventory_tx t ON t.code='MRP-RECEIPT-'||e.work_order_id||'-'||e.id JOIN inventory_tx_lines l ON l.tx_id=t.id JOIN inventory_lots x ON x.id=l.lot_id)
 			SELECT o.id,o.number,g.sku||' · '||g.name,COALESCE((SELECT STRING_AGG(DISTINCT m.lot_number,', ') FROM moved m WHERE m.work_order_id=o.id AND m.made),''),COALESCE(p.sku||' · '||p.name,''),COALESCE(u.lots,''),COALESCE(TRIM_SCALE(u.qty)::text,''),u.at,COALESCE(u.assumed,FALSE)
 			FROM about a JOIN mrp_work_orders o ON o.id=a.work_order_id AND o.company_id=$1 JOIN products g ON g.id=o.product_id
 				LEFT JOIN LATERAL (SELECT m.product_id,STRING_AGG(DISTINCT m.lot_number,', ') AS lots,SUM(m.qty) AS qty,MAX(m.created_at) AS at,BOOL_OR(m.lot_assumed) AS assumed FROM moved m WHERE m.work_order_id=o.id AND NOT m.made GROUP BY m.product_id) u ON TRUE LEFT JOIN products p ON p.id=u.product_id

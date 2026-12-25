@@ -53,6 +53,9 @@ steps that they were released with.
 receipt uses what the recipe needs for all pieces made so far, less what was used before, so roundings do not add up, and
 is refused while material is missing. The finished goods cost what that material did. Work and machines are not part of the
 cost.
+A lot that somebody names is the one that moves: if it is not there, or the order does not have it, nothing does. When a
+stock count has found less at the workplace than the order was issued, the order goes on with what is there, and closing
+it leaves the rest to what the count has booked; the audit log says how much was missing.
 
 **Closing.** An order that made nothing becomes cancelled, another one closed. Material that is left goes back to the store,
 or was used up; then its value is an expense (`inventory.adjustment.loss`).
@@ -82,13 +85,18 @@ in the warehouse of the order itself; the page shows what other warehouses have,
   that back.
 - A product without a rule or an approved recipe, or that is made of itself, is reported; the others are planned.
 - What was dismissed is not reported again until it has gone away and comes back.
+- What is in stock counts for every need, also for one of yesterday. A draft is planned with the recipe that it will get.
 
 ## Schedule
 
 Steps that nobody has given a date fill the free hours of their workplace, the most urgent order first, up to 180 days
 ahead. A step begins when those before it end. Steps with a date given by hand keep it and use hours as well. A workplace
 without shifts works its hours per day from Monday to Friday, from eight o'clock. Two machines in one shift of eight hours
-have 16 hours of work. A night shift is entered in two parts.
+have 16 hours of work. A night shift is entered in two parts, the first of them until 00:00;
+nobody works between two shifts. A special day has the hours of work that are entered for it, whichever shifts it has.
+A workplace does one thing after the other, each with all of its machines. A step that somebody planned by hand keeps
+its time. When that has passed and the step is not finished, it is reported, and what waits for it is planned after the
+work that is left.
 
 A split step can go to another workplace. The next step waits for both parts.
 
@@ -130,6 +138,7 @@ Server-rendered pages over the controlled-record tables (`mrp_controlled_record_
 - Policy rows must use the canonical record type names `BOM`, `WORK_ORDER`, `OPERATION`, `ROUTING`, `INSPECTION`, `QUALITY_HOLD`, `NCR` and `CAPA`. The gate page normalizes the URL type to these names before looking up the policy.
 - `INSPECTION`, `NCR` and `CAPA` are the records of quality with that number, inspections those of production orders. Their versions begin with `qms:`. A signature without it belongs to a record that this module kept before quality did, and is shown as such.
 - The version of a recipe contains its state and its last day: a signature on a draft is stale once it is approved, and one on an approved recipe when a later recipe ends it.
+- The version of a production order changes with what is reported on its steps and when one is split, but not with their schedule.
 - For `QUALITY_HOLD` the record id is the `qms_holds` id of a work-order hold. Releasing the hold changes its version, so a signature taken while the hold was active shows as stale afterwards.
 - The dev, realistic and staging seeders install default policies for every canonical record type (`make seed` grants `mrp.quality.approve` to `admin` and `manager`; the realistic seeder grants it to `admin` and `qa_manager`; the staging seeder grants no MRP permission).
 - Policies are set on the gate page of their record type by whoever has `mrp.manage` and `permissions.assign`, as they decide who signs. Each change is in the audit log of the signatures. `v0.10-core` does not have that form; there, create policies with SQL, for example:
