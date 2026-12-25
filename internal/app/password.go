@@ -68,6 +68,7 @@ func (p RouterParams) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before := sess.ID
+	auth.ForgetProvider(sess) // the new password took the links away, and they know it
 	sess.SetEpoch(epoch)
 	sess.Renew()
 	if err := auth.RenameSession(ctx, p.Pool, before, sess.ID); err != nil {

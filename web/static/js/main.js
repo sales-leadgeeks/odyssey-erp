@@ -41,6 +41,13 @@ import { Export } from './components/export.js';
 import { Charts } from './components/charts.js';
 import { Progress } from './components/progress.js';
 
+// An address that was opened again for somebody from another site (internal/app/arrive.go) goes without the mark: with
+// it, it would not be opened again for whoever gets a copy.
+if (/[?&]arrived=1(&|$)/.test(window.location.search)) {
+    const search = window.location.search.replace(/([?&])arrived=1(&|$)/, (_, before, after) => (after ? before : ''));
+    window.history.replaceState(window.history.state, '', window.location.pathname + search + window.location.hash);
+}
+
 const FLASH_KIND_TO_TOAST_VARIANT = {
     'success': 'success',
     'error': 'error',

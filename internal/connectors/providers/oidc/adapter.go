@@ -195,8 +195,32 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 	}}, nil
 }
 
+// mostBytes is far more than a provider has to say.
+const mostBytes = 1 << 20
+
+type shortAnswers struct{ http.RoundTripper }
+
+func (t shortAnswers) RoundTrip(r *http.Request) (*http.Response, error) {
+	transport := t.RoundTripper
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	response, err := transport.RoundTrip(r)
+	if err == nil {
+		response.Body = http.MaxBytesReader(nil, response.Body, mostBytes)
+	}
+	return response, err
+}
+
+// httpClient does not read an answer without an end.
+func (a *Adapter) httpClient() *http.Client {
+	client := *a.options.HTTPClientOrDefault()
+	client.Transport = shortAnswers{client.Transport}
+	return &client
+}
+
 func (a *Adapter) provider(ctx context.Context, creds Credentials) (*oidc.Provider, error) {
-	return oidc.NewProvider(oidc.ClientContext(ctx, a.options.HTTPClientOrDefault()), creds.Issuer)
+	return oidc.NewProvider(oidc.ClientContext(ctx, a.httpClient()), creds.Issuer)
 }
 
 func (a *Adapter) verifyLogout(ctx context.Context, creds Credentials, payload []byte) (*oidc.LogoutToken, error) {

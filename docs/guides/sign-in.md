@@ -100,7 +100,8 @@ A browser leaves the session cookie out when somebody follows a link on another 
 one in a web mail, because it is `SameSite=Strict`. The server answers such a page view with a
 small page that opens the same address again (`internal/app/arrive.go`), and then the cookie is
 there. It goes by the `Sec-Fetch-*` headers; a browser from before 2023 that does not send them
-shows the form, and its user has to sign in again.
+shows the form, and its user has to sign in again. So a page must not change anything when it is
+opened (`TestOpeningAPageChangesNothing`).
 
 ## Single sign-on
 
@@ -108,16 +109,21 @@ Not under `v0.10-core`. A company can let its people sign in with its OpenID Con
 such as Microsoft Entra ID, Google Workspace or Keycloak (`internal/auth/sso.go`). It needs
 `APP_BASE_URL`, and `APP_MASTER_KEY` for the secret.
 
-1. Register Odyssey with the provider as a web application with a client secret, with the
-   address `<APP_BASE_URL>/auth/sso/callback` to come back to.
+1. Register Odyssey with the provider as a web application with a client secret. The redirect
+   address comes in step 3.
 2. Under **Settings → Integrations** (`org.edit`) connect "OIDC/SSO" with
    `{"issuer": "https://…", "client_id": "…", "client_secret": "…"}`, and enable it. That asks
-   the provider for its addresses, and says so if it does not answer.
-3. Give the link of the connection to the people of the company. There is no button on the
-   form, because the form does not know from which company somebody is.
+   the provider for its addresses, which all have to be `https://`, and says so if it does not
+   answer.
+3. The list now shows two addresses of this connection. Enter the one to send people back to as
+   the redirect address with the provider, exactly as it is and as the only one. Give the other
+   one, the link, to the people of the company. There is no button on the form, because the form
+   does not know from which company somebody is. A new connection has other addresses.
 4. Whoever uses the link for the first time signs in with their password once more, and
    confirms that this identity may sign in as them. Accounts are not made by the provider: an
    administrator adds the user first.
+5. In a browser where they have not done so before, people are asked whether the account is theirs.
+   Otherwise a page on another site could put them into an account of somebody else.
 
 Who runs the identity provider can sign in as everybody who has linked their account. So:
 
@@ -125,9 +131,10 @@ Who runs the identity provider can sign in as everybody who has linked their acc
   day on, or a role of `RBAC_GLOBAL_ROLES`, or the portal of another company, signs in with
   their password. This is asked again with every request: a second company ends the session.
 - The subject of the token decides, never the email: that may change hands.
+- Whoever is signed in stays who they are; for another account they sign out first.
 - Whoever uses a second step takes it here as well.
 - Such a session ends after 12 hours, because the provider does not tell us when somebody
-  leaves. Deactivate the account too; that counts at once.
+  leaves. Deactivate the account too; that counts at once. API keys go on until they are revoked.
 - Disabling the connection ends its sessions at once. A new connection of the same provider,
   for a new secret, goes on with the same people.
 - A new password takes the links away. People see theirs, and can remove them, under

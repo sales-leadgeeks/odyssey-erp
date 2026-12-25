@@ -1,0 +1,86 @@
+{{ define "pages/sso_enter.html" }}
+{{ template "layouts/public.html" . }}
+{{ end }}
+
+{{ define "title" }}Masuk · Odyssey ERP{{ end }}
+
+{{ define "content" }}
+<div class="login-page">
+    <div class="login-bg">
+        <div class="login-gradient"></div>
+        <div class="login-glow"></div>
+    </div>
+    
+    <div class="login-wrapper">
+        <div class="login-branding">
+            <div class="branding-content">
+                <a href="/welcome" class="login-logo-large">
+                    <svg class="logo-icon" viewBox="0 0 32 32" fill="none">
+                        <circle cx="16" cy="16" r="14" stroke="currentColor" stroke-width="2" />
+                        <path d="M16 6C10.477 6 6 10.477 6 16s4.477 10 10 10 10-4.477 10-10" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                        <circle cx="16" cy="16" r="4" fill="currentColor" />
+                    </svg>
+                </a>
+                <span class="branding-eyebrow">OPERATIONS PLATFORM</span>
+                <h2 class="branding-title">Odyssey ERP</h2>
+                <p class="branding-tagline">Satu workspace untuk mengelola penjualan, persediaan, dan keuangan perusahaan.</p>
+
+                <div class="branding-features">
+                    <div class="branding-feature">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12" /></svg>
+                        Keamanan Berlapis
+                    </div>
+                    <div class="branding-feature">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12" /></svg>
+                        Autentikasi 2-Langkah
+                    </div>
+                </div>
+
+                <p class="branding-caption">© Odyssey ERP · Workspace aman untuk tim Anda.</p>
+            </div>
+        </div>
+
+        <div class="login-form-panel">
+            <div class="login-form-container">
+                <a href="/" class="login-back">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="19" y1="12" x2="5" y2="12" />
+                        <polyline points="12 19 5 12 12 5" />
+                    </svg>
+                    Batal
+                </a>
+
+                <div class="login-card">
+                    <div class="login-header">
+                        <div class="login-logo-mobile">
+                            <svg class="logo-icon" viewBox="0 0 32 32" fill="none">
+                                <circle cx="16" cy="16" r="14" stroke="currentColor" stroke-width="2" />
+                                <path d="M16 6C10.477 6 6 10.477 6 16s4.477 10 10 10 10-4.477 10-10" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                                <circle cx="16" cy="16" r="4" fill="currentColor" />
+                            </svg>
+                        </div>
+                        <h1 class="login-title">Masuk ke akun ini? / Sign in to this account?</h1>
+                        <p class="login-subtitle">Penyedia identitas sudah mengonfirmasinya. / The identity provider has confirmed it.</p>
+                    </div>
+
+                    {{ with .Flash }}<div class="login-alert" role="status"><span>{{ .Message }}</span></div>{{ end }}
+
+                    <p class="mt-4"><span>Akun Odyssey / Odyssey account</span>: <strong data-verbatim>{{ .Data.Account }}</strong></p>
+                    <p><span>Perusahaan / Company</span>: <span data-verbatim>{{ .Data.Company }}</span></p>
+                    <p class="mt-4 mb-6">Bila ini bukan akun Anda, tutup halaman ini. / If this is not your account, close this page.</p>
+
+                    <form method="post" action="/auth/provider/enter" class="login-form">
+                        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                        <input type="hidden" name="identity" value="{{ .Data.Mark }}">
+                        <button type="submit" class="btn btn--primary btn-login">Masuk / Sign in</button>
+                    </form>
+                </div>
+
+                <p class="login-footer">
+                    &copy; Odyssey ERP. All rights reserved.
+                </p>
+            </div>
+        </div>
+    </div>
+</div>
+{{ end }}

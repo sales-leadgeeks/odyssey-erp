@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/auth"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -38,7 +40,7 @@ func TestActiveUserMiddlewareRejectsDeactivatedSession(t *testing.T) {
 	}
 	reached := 0
 	stack := append(MiddlewareStack(MiddlewareConfig{Logger: logger, SessionManager: sessions, CSRFManager: shared.NewCSRFManager("csrfsecret")}),
-		activeUserMiddleware(lookup, nil, sessions, logger))
+		activeUserMiddleware(lookup, (*auth.SingleSignOn)(nil), sessions, logger)) // as where it is not configured
 	handler := applyMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached++
 		w.WriteHeader(http.StatusOK)
@@ -67,6 +69,18 @@ func TestActiveUserMiddlewareRejectsDeactivatedSession(t *testing.T) {
 		id := login("42")
 		res := get("/hr/employees", id)
 		require.Equal(t, http.StatusOK, res.Code)
+	})
+
+	t.Run("a session that began at a provider ends where nobody can check it", func(t *testing.T) {
+		before := reached
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		sess, err := sessions.Load(context.Background(), req)
+		require.NoError(t, err)
+		sess.SetUser("42")
+		sess.Set("sso", `{"Identity":1,"Connection":1,"Company":1,"Since":`+strconv.FormatInt(time.Now().Unix(), 10)+`}`)
+		require.NoError(t, sessions.Commit(context.Background(), httptest.NewRecorder(), req, sess))
+		require.Equal(t, http.StatusUnauthorized, get("/hr/employees", sess.ID).Code)
+		require.Equal(t, before, reached)
 	})
 
 	t.Run("deactivated user is rejected and the session destroyed", func(t *testing.T) {

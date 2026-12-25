@@ -30,6 +30,7 @@ type identityProvider struct {
 	subject  string
 	claims   func(map[string]any)
 	unsigned bool
+	asked    int                   // for a token
 	codes    map[string]url.Values // the question that each code answers
 }
 
@@ -53,6 +54,7 @@ func newIdentityProvider(t *testing.T) *identityProvider {
 		http.Redirect(w, r, p.meet(r.URL.String()), http.StatusFound)
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		p.asked++
 		question, known := p.codes[r.PostFormValue("code")]
 		delete(p.codes, r.PostFormValue("code"))
 		id, secret, _ := r.BasicAuth()
@@ -118,16 +120,17 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		}
 
 		// The company connects its provider and gives the link to its people.
+		var known http.Header // the browser remembers who entered with a provider
 		boss := f.signIn("boss")
 		connect := func() int64 {
 			_, body := boss.tell("/settings/integrations", url.Values{"provider": {"oidc"}, "name": {"Corp login"}, "secret": {fmt.Sprintf(`{"issuer":%q,"client_id":"odyssey","client_secret":"s3cret"}`, provider.URL)}})
 			id := f.id(`SELECT MAX(id) FROM connector_connections WHERE company_id=$1`, company)
-			require.Contains(t, body, fmt.Sprintf("%s/auth/sso/login?connection_id=%d", home, id))
-			require.Contains(t, body, home+"/auth/sso/callback")
+			require.Contains(t, body, fmt.Sprintf("<code>%s/auth/provider/%d</code>", home, id))
+			require.Contains(t, body, fmt.Sprintf("<code>%s/auth/provider/%d/return</code>", home, id))
 			return id
 		}
 		connection := connect()
-		start := fmt.Sprintf("/auth/sso/login?connection_id=%d", connection)
+		start := fmt.Sprintf("/auth/provider/%d", connection)
 		require.Contains(t, show(visitor(), start), "Single sign-on of this company is off")
 		status := func(status string) {
 			boss.tell(fmt.Sprintf("/settings/integrations/%d/status", connection), url.Values{"status": {status}})
@@ -148,35 +151,103 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		require.False(t, signedIn(c))
 		c.open(t)
 		w := c.do(http.MethodPost, "/auth/login", url.Values{"email": {f.email("ann")}, "password": {suitePassword}}, nil)
-		require.Equal(t, "/auth/sso/link", w.Header().Get("Location"))
-		page := show(c, "/auth/sso/link")
+		require.Equal(t, "/auth/provider/link", w.Header().Get("Location"))
+		page := show(c, "/auth/provider/link")
 		c.csrf = csrfInput.FindStringSubmatch(page)[1]
 		require.Contains(t, page, "ann-1@corp.test")
 		require.Contains(t, page, f.email("ann"))
 		require.Contains(t, page, "can sign in as you")
+		mark := func(page string) string { return between(t, page, `name="identity" value="`, `"`) }
+		first := mark(page)
+		// Another identity arrives in another tab: the page that names ann-1 does not link it.
+		provider.subject = "colleague-7"
+		page = show(c, begin(c))
+		require.Contains(t, page, "colleague-7@corp.test")
+		_, body := c.tell("/auth/provider/link", url.Values{"password": {suitePassword}, "identity": {first}})
+		require.Contains(t, body, "The identity has changed since this page was opened")
+		provider.subject = "ann-1"
+		page = show(c, begin(c))
+		require.Equal(t, first, mark(page))
 		links := func(user int64) int64 {
 			return f.id(`SELECT COUNT(*) FROM user_identities WHERE user_id=$1`, user)
 		}
-		_, body := c.tell("/auth/sso/link", url.Values{"password": {"wrong"}})
+		_, body = c.tell("/auth/provider/link", url.Values{"password": {"wrong"}, "identity": {first}})
 		require.NotContains(t, body, "The account is linked")
 		require.Zero(t, links(ann))
-		_, body = c.tell("/auth/sso/link", url.Values{"password": {suitePassword}})
+		_, body = c.tell("/auth/provider/link", url.Values{"password": {suitePassword}, "identity": {first}})
 		require.Contains(t, body, "The account is linked")
 		require.EqualValues(t, 1, links(ann))
-		require.Contains(t, show(c, "/auth/sso/link"), "It took too long, or began in another browser", "used up")
+		require.Contains(t, show(c, "/auth/provider/link"), "It took too long, or began in another browser", "used up")
 
-		// From now on without.
+		// From now on without. In a browser where nobody has done so yet they are asked whether it is their account:
+		// somebody else may have sent them there to work in another one.
+		asked := func(c *sweepClient, back, user string) {
+			t.Helper()
+			w := c.do(http.MethodGet, back, nil, nil)
+			require.Equal(t, "/auth/provider/enter", w.Header().Get("Location"))
+			require.False(t, signedIn(c))
+			page := show(c, "/auth/provider/enter")
+			require.Contains(t, page, f.email(user))
+			c.csrf = csrfInput.FindStringSubmatch(page)[1]
+			require.Equal(t, http.StatusBadRequest, c.do(http.MethodPost, "/auth/provider/enter", url.Values{"identity": {"x"}}, nil).Code)
+			require.False(t, signedIn(c))
+			w = c.do(http.MethodPost, "/auth/provider/enter", url.Values{"identity": {mark(page)}}, http.Header{"User-Agent": {"x\xff"}})
+			require.Equal(t, http.StatusSeeOther, w.Code)
+			for _, cookie := range w.Result().Cookies() {
+				if cookie.Name == "odyssey_provider" {
+					known = http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}}
+				}
+			}
+		}
+		c = visitor()
+		asked(c, begin(c), "ann")
+		require.True(t, signedIn(c))
+		require.NotNil(t, known)
 		enter := func() *sweepClient {
 			t.Helper()
 			c := visitor()
-			w := c.do(http.MethodGet, begin(c), nil, nil)
+			w := c.do(http.MethodGet, begin(c), nil, known)
 			require.Equal(t, "/", w.Header().Get("Location"))
 			require.True(t, signedIn(c))
 			return c
 		}
 		c = enter()
 		require.Contains(t, show(c, "/profile"), f.email("ann"))
-		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE actor_id=$1 AND action='sign_in.sso'`, ann))
+		require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM audit_logs WHERE actor_id=$1 AND action='sign_in.sso'`, ann))
+		require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM sessions WHERE user_id=$1 AND expires_at BETWEEN NOW()+INTERVAL '11 hours' AND NOW()+INTERVAL '13 hours'`, ann))
+
+		// If that cannot be written down, nobody is in.
+		f.exec(`ALTER TABLE sessions ADD CONSTRAINT suite_refuses CHECK (ua<>'refuse me')`)
+		c = visitor()
+		w = c.do(http.MethodGet, begin(c), nil, http.Header{"Cookie": known["Cookie"], "User-Agent": {"refuse me"}})
+		f.exec(`ALTER TABLE sessions DROP CONSTRAINT suite_refuses`)
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		require.False(t, signedIn(c))
+
+		// What one provider answers is not taken to another one, whose company could use it.
+		theirs := newIdentityProvider(t)
+		f.user("mallory", other, "org.view", "org.edit")
+		mallory := f.signIn("mallory")
+		mallory.tell("/settings/integrations", url.Values{"provider": {"oidc"}, "name": {"Theirs"}, "secret": {fmt.Sprintf(`{"issuer":%q,"client_id":"odyssey","client_secret":"s3cret"}`, theirs.URL)}})
+		their := f.id(`SELECT id FROM connector_connections WHERE company_id=$1`, other)
+		mallory.tell(fmt.Sprintf("/settings/integrations/%d/status", their), url.Values{"status": {"healthy"}})
+		c = visitor()
+		w = c.do(http.MethodGet, fmt.Sprintf("/auth/provider/%d", their), nil, nil)
+		left, err := url.Parse(w.Header().Get("Location"))
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(left.String(), theirs.URL))
+		fromOurs := provider.meet(provider.URL + "/auth?" + url.Values{"redirect_uri": {fmt.Sprintf("%s/auth/provider/%d/return", home, connection)}, "state": {left.Query().Get("state")}, "nonce": {"n"}, "code_challenge": {"c"}}.Encode())
+		require.Contains(t, show(c, strings.TrimPrefix(fromOurs, home)), "It took too long, or began in another browser")
+		require.Zero(t, theirs.asked)
+		c = visitor()
+		before := provider.asked
+		require.Contains(t, show(c, begin(c)+"&iss="+url.QueryEscape(theirs.URL)), "did not confirm who you are")
+		require.Equal(t, before, provider.asked, "a provider that names itself is believed before anything is sent to ours")
+
+		// Whoever is signed in stays who they are.
+		c = f.signIn("bob")
+		require.Contains(t, show(c, begin(c)), "Another account is signed in")
+		require.Contains(t, show(c, "/profile"), f.email("bob"))
 
 		// Only by the way that this browser began, once, and with a word of the provider for it.
 		refused := func(c *sweepClient, back, says string) {
@@ -189,12 +260,12 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		back := begin(c)
 		refused(visitor(), back, expired)
 		refused(c, strings.Replace(back, "state=", "state=x", 1), expired)
-		show(c, back)
+		c.do(http.MethodGet, back, nil, known)
 		require.True(t, signedIn(c), "an address that somebody else made up does not spoil it")
 		require.Contains(t, show(c, back), expired, "once")
 		c = visitor()
 		back = begin(c)
-		refused(c, "/auth/sso/callback?error=access_denied&"+back[strings.Index(back, "state="):], failed)
+		refused(c, start+"/return?error=access_denied&"+back[strings.Index(back, "state="):], failed)
 		for name, change := range map[string]func(map[string]any){
 			"of another sign-in": func(c map[string]any) { c["nonce"] = "x" }, "for another program": func(c map[string]any) { c["aud"] = "x" },
 			"of another provider": func(c map[string]any) { c["iss"] = "https://x.test" }, "too old": func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() },
@@ -253,7 +324,7 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		c = f.signIn("bob")
 		page = show(c, begin(c))
 		c.csrf = csrfInput.FindStringSubmatch(page)[1]
-		_, body = c.tell("/auth/sso/link", url.Values{"password": {suitePassword}})
+		_, body = c.tell("/auth/provider/link", url.Values{"password": {suitePassword}, "identity": {mark(page)}})
 		require.Contains(t, body, elsewhere)
 		require.Zero(t, links(bob))
 		f.exec(`DELETE FROM rbac_user_role_assignments WHERE user_id=$1 AND company_id=$2`, bob, other)
@@ -262,7 +333,7 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		provider.subject = "ann-1"
 		c = f.signIn("bob")
 		identity := f.id(`SELECT id FROM user_identities WHERE user_id=$1`, ann)
-		remove := fmt.Sprintf("/auth/sso/link/%d/remove", identity)
+		remove := fmt.Sprintf("/auth/provider/link/%d/remove", identity)
 		c.tell(remove, nil)
 		require.EqualValues(t, 1, links(ann))
 		c = enter()
@@ -283,7 +354,7 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		form.Set("password", suitePassword)
 		require.Contains(t, c.do(http.MethodPost, "/auth/mfa/setup", form, nil).Body.String(), "Simpan kode pemulihan")
 		c = visitor()
-		w = c.do(http.MethodGet, begin(c), nil, nil)
+		w = c.do(http.MethodGet, begin(c), nil, known)
 		require.Equal(t, "/auth/mfa/verify", w.Header().Get("Location"))
 		require.False(t, signedIn(c))
 		c.csrf = csrfInput.FindStringSubmatch(show(c, "/auth/mfa/verify"))[1]
@@ -295,17 +366,30 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		f.exec(`UPDATE users SET mfa_enabled=FALSE WHERE id=$1`, ann)
 
 		// A connection with a new secret goes on with the same people.
-		first := connection
+		old := connection
 		connection = connect()
-		start = fmt.Sprintf("/auth/sso/login?connection_id=%d", connection)
+		start = fmt.Sprintf("/auth/provider/%d", connection)
 		status("healthy")
-		require.NotEqual(t, first, connection)
+		require.NotEqual(t, old, connection)
 		c = enter()
 
-		// A new password throws everybody out who came another way.
-		f.exec(`UPDATE users SET password_hash='changed' WHERE id=$1`, ann)
+		// Without the link the form is next, not the provider that would offer it again.
+		c.csrf = csrfInput.FindStringSubmatch(show(c, "/auth/mfa/setup"))[1]
+		c.do(http.MethodPost, fmt.Sprintf("/auth/provider/link/%d/remove", f.id(`SELECT id FROM user_identities WHERE user_id=$1`, ann)), nil, nil)
 		require.Zero(t, links(ann))
-		require.False(t, signedIn(c))
+		require.Equal(t, "/auth/login", c.do(http.MethodGet, "/profile", nil, http.Header{"Accept": {"text/html"}}).Header().Get("Location"))
+
+		// A new password throws everybody out who came another way, but not whoever has chosen it.
+		f.exec(`INSERT INTO user_identities(company_id,user_id,issuer,subject) VALUES($1,$2,$3,'ann-1')`, company, ann, provider.URL)
+		c = visitor()
+		asked(c, begin(c), "ann")
+		elsewhereToo := enter()
+		c.csrf = csrfInput.FindStringSubmatch(show(c, "/settings"))[1]
+		_, body = c.tell("/settings/security/password", url.Values{"current_password": {suitePassword}, "new_password": {"another-one-1"}, "confirm_password": {"another-one-1"}})
+		require.Contains(t, body, "The password is changed")
+		require.Zero(t, links(ann))
+		require.True(t, signedIn(c))
+		require.False(t, signedIn(elsewhereToo))
 	})
 }
 
@@ -318,7 +402,7 @@ func between(t *testing.T, text, from, to string) string {
 }
 
 // TestSomebodyWhoFollowsALinkKeepsTheirSession: the browser leaves the cookie out when a link on another site is
-// followed. They get a page that opens the address again, and no session in the place of theirs.
+// followed. They get a page that opens the address again, once, and no session in the place of theirs.
 func TestSomebodyWhoFollowsALinkKeepsTheirSession(t *testing.T) {
 	f := newHTTPSuite(t)
 	open := func(path, site, dest string) *httptest.ResponseRecorder {
@@ -328,10 +412,14 @@ func TestSomebodyWhoFollowsALinkKeepsTheirSession(t *testing.T) {
 	w := open(`/finance/ar/invoices/1?x="><b>&y=1`, "cross-site", "document")
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Empty(t, w.Header().Values("Set-Cookie"))
-	require.Contains(t, w.Body.String(), `<meta http-equiv="refresh" content="0;url=/finance/ar/invoices/1?x=`)
+	require.Contains(t, w.Body.String(), `<a id="arrive" href="/finance/ar/invoices/1?x=`)
+	require.Contains(t, w.Body.String(), `&amp;y=1&amp;arrived=1">`)
+	require.Contains(t, w.Body.String(), `<script src="/static/js/pages/arrive.js"></script>`)
 	require.NotContains(t, w.Body.String(), "<b>")
+	require.Equal(t, http.StatusOK, open("/static/js/pages/arrive.js", "same-origin", "script").Code)
+	require.Equal(t, "/auth/login", open("/finance/ar/invoices/1?arrived=1", "cross-site", "document").Header().Get("Location"), "once")
 	require.Equal(t, "/auth/login", open("/finance/ar/invoices/1", "same-origin", "document").Header().Get("Location"))
 	require.Equal(t, "/auth/login", open("/finance/ar/invoices/1", "none", "document").Header().Get("Location"))
-	require.NotContains(t, open("//evil.test/x", "cross-site", "document").Body.String(), "url=//evil.test")
-	require.NotContains(t, open("/finance/ar/invoices/1", "cross-site", "iframe").Body.String(), "refresh")
+	require.NotContains(t, open("//evil.test/x", "cross-site", "document").Body.String(), "arrive")
+	require.NotContains(t, open("/finance/ar/invoices/1", "cross-site", "iframe").Body.String(), "arrive.js")
 }

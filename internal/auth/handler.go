@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"image/png"
@@ -123,7 +124,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/auth/mfa/verify", http.StatusSeeOther)
 		return
 	}
-	if err := h.service.repo.InTx(r.Context(), func(tx pgx.Tx) error { return h.enter(r, tx, sess, user, "password") }); err != nil {
+	if err := h.service.repo.InTx(r.Context(), func(tx pgx.Tx) error { return h.enter(r, tx, sess, user, "password", nil) }); err != nil {
 		h.logger.Error("record sign-in", slog.Any("error", err))
 		h.sessionManager.Destroy(sess)
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
@@ -150,17 +151,23 @@ func askSecondStep(sess *shared.Session, user *User) {
 	sess.Delete(mfaPendingSSO)
 }
 
-// enter gives the user a session of their own, under a new id.
-func (h *Handler) enter(r *http.Request, tx pgx.Tx, sess *shared.Session, user *User, method string) error {
+// enter gives the user a session of their own, under a new id. start is how it began, if at a provider. Whoever gets an
+// error has to end the session.
+func (h *Handler) enter(r *http.Request, tx pgx.Tx, sess *shared.Session, user *User, method string, start *begun) error {
 	waiting := sess.Get(ssoNewcomer)
 	sess.SignIn(user.ID, user.SessionEpoch)
 	if waiting != "" {
 		sess.Set(ssoNewcomer, waiting)
 	}
+	lifetime := h.sessionManager.TTL()
+	if start != nil { // before anything can fail
+		keep(sess, ssoSession, *start)
+		lifetime = min(lifetime, singleSignOnTime)
+	}
 	if _, err := h.csrfManager.EnsureToken(r.Context(), sess); err != nil {
 		return err
 	}
-	return h.service.repo.RecordSignIn(r.Context(), tx, SignIn{SessionID: sess.ID, UserID: user.ID, Method: method, ExpiresAt: time.Now().Add(h.sessionManager.TTL()), IP: r.RemoteAddr, Agent: r.UserAgent()})
+	return h.service.repo.RecordSignIn(r.Context(), tx, SignIn{SessionID: sess.ID, UserID: user.ID, Method: method, ExpiresAt: time.Now().Add(lifetime), IP: r.RemoteAddr, Agent: shared.CleanText(r.UserAgent(), 500)})
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -228,7 +235,15 @@ func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		h.back(w, r, "/auth/login", "error", "Masukkan password sekali lagi / Enter your password again")
 		return
 	}
-	method, provider := "", sess.Get(mfaPendingSSO)
+	method := ""
+	var start *begun
+	if text := sess.Get(mfaPendingSSO); text != "" {
+		start = new(begun)
+		if err := json.Unmarshal([]byte(text), start); err != nil {
+			h.back(w, r, "/auth/login", "error", shared.UserSafeMessage(errSSOExpired))
+			return
+		}
+	}
 	err := h.service.repo.InTx(ctx, func(tx pgx.Tx) error {
 		var err error
 		if method, err = h.service.checker.Code(ctx, tx, userID, r.PostFormValue("code"), true); err != nil {
@@ -241,13 +256,7 @@ func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		if !user.IsActive || !user.MFAEnabled || user.SessionEpoch != epoch {
 			return errSignedOut
 		}
-		if err := h.enter(r, tx, sess, user, method); err != nil {
-			return err
-		}
-		if provider != "" {
-			sess.Set(ssoSession, provider)
-		}
-		return nil
+		return h.enter(r, tx, sess, user, method, start)
 	})
 	switch {
 	case errors.Is(err, errSignedOut):

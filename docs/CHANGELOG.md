@@ -195,7 +195,7 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Single sign-on: a company can connect its OpenID Connect provider, and its people link their account once with their
   password. Nobody who also works in another company can use it. Migration `000213`; not part of `v0.10-core`; see
   [Sign-in](guides/sign-in.md#single-sign-on).
-- Following a link from another site, such as a web mail, no longer signs people out.
+- Following a link from another site, such as a web mail, no longer signs people out, under every profile.
 - Tax invoices for Coretax: `/tax/coretax` writes an import file for output invoices like the template of the tax office,
   once that has been uploaded and reviewed, lists what an invoice still misses, and takes the numbers that Coretax gives.
   A company chooses with its tax identity that Coretax gives its numbers; nothing changes for others. Migration `000212`;

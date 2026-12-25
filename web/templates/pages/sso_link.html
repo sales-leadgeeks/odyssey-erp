@@ -70,7 +70,8 @@
                     <p><span>Identitas / Identity</span>: <strong data-verbatim>{{ or .Data.Email .Data.Connection }}</strong>, <span data-verbatim>{{ .Data.Connection }} ({{ .Data.Company }})</span></p>
                     <p class="mt-4 mb-6">Siapa pun yang mengelola penyedia identitas itu dapat masuk sebagai Anda. Hubungkan hanya bila ini penyedia perusahaan Anda. / Whoever runs that identity provider can sign in as you. Link your account only if it is the provider of your company.</p>
 
-                    <form method="post" action="/auth/sso/link" class="login-form">
+                    <form method="post" action="/auth/provider/link" class="login-form">
+                        <input type="hidden" name="identity" value="{{ .Data.Mark }}">
                         <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                         <div class="form-group">
                             <label for="password" class="form-label">Password Odyssey Anda / Your Odyssey password</label>

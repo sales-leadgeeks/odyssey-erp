@@ -432,12 +432,11 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	identityProvider := oidc.NewAdapter(logger, providerOptions)
 	connectorsRegistry.Register("oidc", identityProvider)
 	// v0.10-core has no page to connect a provider, nor the table of those who use one. A provider needs the address
-	// to send people back to.
-	var singleSignOn app.SingleSignOn
+	// to send people back to. A nil *SingleSignOn still ends the sessions that began at one.
+	var singleSignOn *auth.SingleSignOn
 	if releaseProfile != app.ReleaseProfileV010Core && cfg.AppBaseURL != "" {
-		sso := auth.NewSingleSignOn(dbpool, identityProvider, cfg.GlobalRoleNames(), cfg.AppBaseURL)
-		authHandler.SetSingleSignOn(sso)
-		singleSignOn = sso
+		singleSignOn = auth.NewSingleSignOn(dbpool, identityProvider, cfg.GlobalRoleNames(), cfg.AppBaseURL, cfg.SecureCookies())
+		authHandler.SetSingleSignOn(singleSignOn)
 	}
 	connectorsRegistry.Register("shopify", shopify.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, providerOptions))

@@ -17,14 +17,19 @@ import (
 // not known is asked for at once.
 const discoveryTime = time.Hour
 
+// afterFailure is how long nobody asks again a provider that did not answer.
+const afterFailure = 30 * time.Second
+
 type known struct {
 	provider *oidc.Provider
+	err      error
 	until    time.Time
 }
 
 // Attempt is what one sign-in is bound to. The provider gives it back, or proof of it.
 type Attempt struct {
 	Redirect, State, Nonce, Verifier string
+	Issuer                           string // as the provider names itself on the way back, if it does
 }
 
 // Identity is what the provider says about a person. Subject never changes; the email is shown and decides nothing.
@@ -34,14 +39,37 @@ type Identity struct {
 
 func (a *Adapter) discovered(ctx context.Context, creds Credentials) (*oidc.Provider, error) {
 	if found, ok := a.providers.Load(creds.Issuer); ok && time.Now().Before(found.(known).until) {
-		return found.(known).provider, nil
+		return found.(known).provider, found.(known).err
 	}
 	provider, err := a.provider(ctx, creds)
-	if err != nil {
-		return nil, fmt.Errorf("oidc: provider discovery failed: %w", err)
+	if err == nil {
+		err = a.overHTTPS(provider)
 	}
-	a.providers.Store(creds.Issuer, known{provider, time.Now().Add(discoveryTime)})
+	if err != nil {
+		err = fmt.Errorf("oidc: provider discovery failed: %w", err)
+		if ctx.Err() == nil {
+			a.providers.Store(creds.Issuer, known{nil, err, time.Now().Add(afterFailure)})
+		}
+		return nil, err
+	}
+	a.providers.Store(creds.Issuer, known{provider, nil, time.Now().Add(discoveryTime)})
 	return provider, nil
+}
+
+// overHTTPS refuses a provider that would have people, the secret or its keys travel without it.
+func (a *Adapter) overHTTPS(provider *oidc.Provider) error {
+	var addresses struct {
+		Keys string `json:"jwks_uri"`
+	}
+	if err := provider.Claims(&addresses); err != nil {
+		return err
+	}
+	for _, address := range []string{provider.Endpoint().AuthURL, provider.Endpoint().TokenURL, addresses.Keys} {
+		if !a.options.DevelopmentMode && !strings.HasPrefix(address, "https://") {
+			return errors.New("the provider has addresses without HTTPS")
+		}
+	}
+	return nil
 }
 
 func (a *Adapter) client(ctx context.Context, conn *connectors.Connection, redirect string) (oauth2.Config, *oidc.Provider, error) {
@@ -62,19 +90,19 @@ func (a *Adapter) SignInURL(ctx context.Context, conn *connectors.Connection, at
 	if err != nil {
 		return "", err
 	}
-	if !a.options.DevelopmentMode && !strings.HasPrefix(client.Endpoint.AuthURL, "https://") {
-		return "", errors.New("oidc: the provider wants people to sign in without HTTPS")
-	}
 	return client.AuthCodeURL(attempt.State, oidc.Nonce(attempt.Nonce), oauth2.S256ChallengeOption(attempt.Verifier)), nil
 }
 
-// SignIn asks the provider who came back with a code.
+// SignIn asks the provider who came back with a code. A code that another provider gave is not sent to this one.
 func (a *Adapter) SignIn(ctx context.Context, conn *connectors.Connection, attempt Attempt, code string) (Identity, error) {
 	client, provider, err := a.client(ctx, conn, attempt.Redirect)
 	if err != nil {
 		return Identity{}, err
 	}
-	tokens, err := client.Exchange(oidc.ClientContext(ctx, a.options.HTTPClientOrDefault()), code, oauth2.VerifierOption(attempt.Verifier))
+	if creds, err := a.credentials(conn); err != nil || attempt.Issuer != "" && attempt.Issuer != creds.Issuer {
+		return Identity{}, errors.New("oidc: another provider answers")
+	}
+	tokens, err := client.Exchange(oidc.ClientContext(ctx, a.httpClient()), code, oauth2.VerifierOption(attempt.Verifier))
 	if err != nil {
 		return Identity{}, fmt.Errorf("oidc: exchange the code: %w", err)
 	}

@@ -98,7 +98,8 @@ func (h *AdminHandler) connectionViews(connections []Connection) []ConnectionVie
 			views[i].Callback = fmt.Sprintf("%s/webhooks/connectors/%d/%d", h.publicURL, c.CompanyID, c.ID)
 		}
 		if entry.SignIn {
-			views[i].SignIn, views[i].Return = fmt.Sprintf("%s/auth/sso/login?connection_id=%d", h.publicURL, c.ID), h.publicURL+"/auth/sso/callback"
+			views[i].SignIn = fmt.Sprintf("%s/auth/provider/%d", h.publicURL, c.ID)
+			views[i].Return = views[i].SignIn + "/return"
 		}
 	}
 	return views

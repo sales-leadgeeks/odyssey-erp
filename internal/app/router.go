@@ -89,7 +89,7 @@ type RouterParams struct {
 	Config             *Config
 	Templates          *view.Engine
 	SessionManager     *shared.SessionManager
-	SingleSignOn       SingleSignOn // nil where nobody signs in with a provider
+	SingleSignOn       SingleSignOn
 	CSRFManager        *shared.CSRFManager
 	AuthHandler        *auth.Handler
 	AccountingHandler  *accounting.Handler

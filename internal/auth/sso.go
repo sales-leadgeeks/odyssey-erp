@@ -33,13 +33,23 @@ const (
 	// singleSignOnTime is how long a session lasts that began at a provider. It cannot tell us that somebody has left.
 	singleSignOnTime = 12 * time.Hour
 
-	linkPath = "/auth/sso/link"
+	// The addresses. Each connection has one of its own to come back to, so that what the provider of one company
+	// answers is never taken to that of another.
+	providerPath = "/auth/provider/"
+	enterPath    = providerPath + "enter"
+	linkPath     = providerPath + "link"
 
-	// What a session keeps: the way to a provider, somebody whom a provider knows and we do not, and how it began.
+	// What a session keeps: the way to a provider, somebody whom a provider knows and we do not, somebody who has to
+	// say that they want to enter, and how the session began.
 	ssoAttempt    = "sso_attempt"
 	ssoNewcomer   = "sso_newcomer"
+	ssoEntering   = "sso_entering"
 	ssoSession    = "sso"
 	mfaPendingSSO = "mfa_pending_sso"
+
+	// knownCookie names the account that somebody has entered through a provider in this browser before.
+	knownCookie = "odyssey_provider"
+	knownTime   = 180 * 24 * time.Hour
 )
 
 var (
@@ -48,6 +58,8 @@ var (
 	errSSOFailed    = errors.New("auth: the identity provider did not let the visitor in")
 	errSSOElsewhere = errors.New("auth: the account reaches beyond the company of the identity provider")
 	errSSOTaken     = errors.New("auth: identity or account is linked already")
+	errSSOOther     = errors.New("auth: somebody else is signed in")
+	errSSOChanged   = errors.New("auth: the identity on the page is not the one that waits")
 )
 
 func init() {
@@ -56,6 +68,8 @@ func init() {
 		errSSOExpired:   "Waktunya habis, atau dimulai di peramban lain. Mulai lagi dari tautan perusahaan Anda / It took too long, or began in another browser. Start again from the link of your company",
 		errSSOFailed:    "Penyedia identitas tidak mengonfirmasi Anda. Coba lagi, atau masuk dengan password / The identity provider did not confirm who you are. Try again, or use your password",
 		errSSOElsewhere: "Akun Anda tidak hanya bekerja di perusahaan ini, jadi masuknya dengan password / Your account does not work in this company alone, so you sign in with your password",
+		errSSOOther:     "Akun lain sedang masuk di peramban ini; keluar dahulu / Another account is signed in in this browser; sign out first",
+		errSSOChanged:   "Identitasnya berubah sejak halaman ini dibuka; periksa lagi / The identity has changed since this page was opened; look again",
 		errSSOTaken:     "Identitas ini sudah terhubung dengan akun lain, atau akun Anda dengan identitas lain / This identity is linked with another account already, or your account with another identity",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -73,27 +87,43 @@ type SingleSignOn struct {
 	pool     *pgxpool.Pool
 	provider IdentityProvider
 	global   []string // roles that work in every company
-	callback string
+	baseURL  string
+	secure   bool
 }
 
 // NewSingleSignOn constructs it. baseURL is the address of the application on the internet.
-func NewSingleSignOn(pool *pgxpool.Pool, provider IdentityProvider, globalRoles []string, baseURL string) *SingleSignOn {
-	s := &SingleSignOn{pool: pool, provider: provider, global: []string{}, callback: strings.TrimRight(baseURL, "/") + "/auth/sso/callback"}
+func NewSingleSignOn(pool *pgxpool.Pool, provider IdentityProvider, globalRoles []string, baseURL string, secure bool) *SingleSignOn {
+	s := &SingleSignOn{pool: pool, provider: provider, global: []string{}, baseURL: strings.TrimRight(baseURL, "/"), secure: secure}
 	for _, role := range globalRoles {
 		s.global = append(s.global, strings.ToLower(strings.TrimSpace(role)))
 	}
 	return s
 }
 
+// SignInAddress is the link of a connection for the people of its company, and ReturnAddress where its provider sends
+// them back to.
+func SignInAddress(baseURL string, connection int64) string {
+	return strings.TrimRight(baseURL, "/") + providerPath + strconv.FormatInt(connection, 10)
+}
+
+// ReturnAddress is described with SignInAddress.
+func ReturnAddress(baseURL string, connection int64) string {
+	return SignInAddress(baseURL, connection) + "/return"
+}
+
 // SetSingleSignOn switches it on.
 func (h *Handler) SetSingleSignOn(s *SingleSignOn) { h.sso = s }
 
 func (h *Handler) mountSSO(r chi.Router) {
-	r.Get("/sso/login", h.startSSO)
-	r.Get("/sso/callback", h.finishSSO)
-	r.Get("/sso/link", h.showLink)
-	r.Post("/sso/link", h.link)
-	r.Post("/sso/link/{identityID}/remove", h.unlink)
+	r.Get("/sso/login", h.ssoUnavailable) // of an earlier release
+	r.Get("/sso/callback", h.ssoUnavailable)
+	r.Get("/provider/{connectionID}", h.startSSO)
+	r.Get("/provider/{connectionID}/return", h.finishSSO)
+	r.Get("/provider/enter", h.showEntering)
+	r.Post("/provider/enter", h.enterConfirmed)
+	r.Get("/provider/link", h.showLink)
+	r.Post("/provider/link", h.link)
+	r.Post("/provider/link/{identityID}/remove", h.unlink)
 }
 
 // attempt is the way of one browser to a provider and back.
@@ -108,10 +138,17 @@ type newcomer struct {
 	Identity          oidc.Identity
 }
 
-// begun is how a session began at a provider.
+// mark tells newcomers apart on the page that shows one.
+func (n newcomer) mark() string {
+	return shared.Digest(strings.Join([]string{strconv.FormatInt(n.Connection, 10), n.Identity.Issuer, n.Identity.Subject}, "\x00"))
+}
+
+// begun is how a session began at a provider. Identity is the link of the account.
 type begun struct {
 	Identity, Connection, Company, Since int64
 }
+
+func (b begun) mark() string { return shared.Digest("identity:" + strconv.FormatInt(b.Identity, 10)) }
 
 func keep(sess *shared.Session, key string, value any) {
 	body, _ := json.Marshal(value) // numbers and texts
@@ -123,9 +160,13 @@ func kept(sess *shared.Session, key string, value any, since *int64) bool {
 	return sess != nil && json.Unmarshal([]byte(sess.Get(key)), value) == nil && time.Since(time.Unix(*since, 0)) < handshakeTime
 }
 
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // connection returns one through which people may sign in, and the name of its company.
-func (s *SingleSignOn) connection(ctx context.Context, id int64) (conn connectors.Connection, company string, err error) {
-	err = s.pool.QueryRow(ctx, `SELECT n.id,n.company_id,n.name,n.secret_ref,c.name FROM connector_connections n JOIN companies c ON c.id=n.company_id WHERE n.id=$1 AND n.provider='oidc' AND n.status<>'disabled'`, id).Scan(&conn.ID, &conn.CompanyID, &conn.Name, &conn.SecretRef, &company)
+func (s *SingleSignOn) connection(ctx context.Context, db querier, id int64) (conn connectors.Connection, company string, err error) {
+	err = db.QueryRow(ctx, `SELECT n.id,n.company_id,n.name,n.secret_ref,c.name FROM connector_connections n JOIN companies c ON c.id=n.company_id WHERE n.id=$1 AND n.provider='oidc' AND n.status<>'disabled'`, id).Scan(&conn.ID, &conn.CompanyID, &conn.Name, &conn.SecretRef, &company)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return conn, "", errSSOOff
 	}
@@ -142,9 +183,9 @@ const worksOnlyIn = `u.id=$1 AND u.is_active
 	AND NOT EXISTS (SELECT 1 FROM portal_users p WHERE p.user_id=u.id AND p.company_id<>$2 AND p.active)
 	AND NOT EXISTS (SELECT 1 FROM user_roles o JOIN roles r ON r.id=o.role_id WHERE o.user_id=u.id AND LOWER(TRIM(r.name))=ANY($3::text[]))`
 
-func (s *SingleSignOn) allowed(ctx context.Context, tx pgx.Tx, userID, companyID int64) error {
+func (s *SingleSignOn) allowed(ctx context.Context, db querier, userID, companyID int64) error {
 	var ok bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users u WHERE `+worksOnlyIn+`)`, userID, companyID, s.global).Scan(&ok); err != nil {
+	if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users u WHERE `+worksOnlyIn+`)`, userID, companyID, s.global).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {
@@ -155,7 +196,7 @@ func (s *SingleSignOn) allowed(ctx context.Context, tx pgx.Tx, userID, companyID
 
 // Holds says whether a session is still good that the user began at a provider: not too old, its connection on, the
 // link there, and the user at work in that company only. If not, again is where to start over. A session that began with
-// a password is always good.
+// a password is always good. Without single sign-on, on a nil s, none that began at a provider is.
 func (s *SingleSignOn) Holds(ctx context.Context, userID int64, sess *shared.Session) (holds bool, again string, err error) {
 	text := sess.Get(ssoSession)
 	if text == "" {
@@ -165,14 +206,21 @@ func (s *SingleSignOn) Holds(ctx context.Context, userID int64, sess *shared.Ses
 	if err := json.Unmarshal([]byte(text), &b); err != nil || s == nil {
 		return false, "/auth/login", nil
 	}
-	again = "/auth/sso/login?connection_id=" + strconv.FormatInt(b.Connection, 10)
+	again = providerPath + strconv.FormatInt(b.Connection, 10)
 	if time.Since(time.Unix(b.Since, 0)) > singleSignOnTime {
 		return false, again, nil
 	}
-	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id AND i.company_id=$2 JOIN connector_connections n ON n.company_id=i.company_id WHERE `+worksOnlyIn+` AND i.id=$4 AND n.id=$5 AND n.provider='oidc' AND n.status<>'disabled')`,
-		userID, b.Company, s.global, b.Identity, b.Connection).Scan(&holds)
+	var linked bool
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities WHERE id=$4 AND user_id=$1),EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id AND i.company_id=$2 JOIN connector_connections n ON n.company_id=i.company_id WHERE `+worksOnlyIn+` AND i.id=$4 AND n.id=$5 AND n.provider='oidc' AND n.status<>'disabled')`,
+		userID, b.Company, s.global, b.Identity, b.Connection).Scan(&linked, &holds)
+	if !linked { // it was removed, and the provider would only offer to link again
+		again = "/auth/login"
+	}
 	return holds, again, err
 }
+
+// ForgetProvider lets a session go on as one that began with a password, which the user has just entered.
+func ForgetProvider(sess *shared.Session) { sess.Delete(ssoSession) }
 
 func (h *Handler) ssoRefused(w http.ResponseWriter, r *http.Request, path string, err error) {
 	h.logger.Warn("single sign-on", slog.Any("error", err))
@@ -182,21 +230,26 @@ func (h *Handler) ssoRefused(w http.ResponseWriter, r *http.Request, path string
 	h.back(w, r, path, "error", shared.UserSafeMessage(err))
 }
 
+func connectionID(r *http.Request) int64 {
+	id, _ := strconv.ParseInt(chi.URLParam(r, "connectionID"), 10, 64)
+	return id
+}
+
 // startSSO sends the visitor to the provider of the company whose link they followed.
 func (h *Handler) startSSO(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.URL.Query().Get("connection_id"), 10, 64)
+	id := connectionID(r)
 	sess := shared.SessionFromContext(r.Context())
 	if h.sso == nil || id <= 0 || sess == nil {
 		h.ssoUnavailable(w, r)
 		return
 	}
-	conn, _, err := h.sso.connection(r.Context(), id)
+	conn, _, err := h.sso.connection(r.Context(), h.sso.pool, id)
 	if err != nil {
 		h.ssoRefused(w, r, "/auth/login", err)
 		return
 	}
 	a := attempt{Connection: id, Since: time.Now().Unix(), State: rand.Text(), Nonce: rand.Text(), Verifier: rand.Text() + rand.Text()}
-	address, err := h.sso.provider.SignInURL(r.Context(), &conn, oidc.Attempt{Redirect: h.sso.callback, State: a.State, Nonce: a.Nonce, Verifier: a.Verifier})
+	address, err := h.sso.provider.SignInURL(r.Context(), &conn, h.sso.atProvider(a, ""))
 	if err != nil {
 		h.ssoRefused(w, r, "/auth/login", err)
 		return
@@ -206,78 +259,160 @@ func (h *Handler) startSSO(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, address, http.StatusSeeOther)
 }
 
+func (s *SingleSignOn) atProvider(a attempt, issuer string) oidc.Attempt {
+	return oidc.Attempt{Redirect: ReturnAddress(s.baseURL, a.Connection), State: a.State, Nonce: a.Nonce, Verifier: a.Verifier, Issuer: issuer}
+}
+
 // finishSSO receives whoever comes back from the provider.
 func (h *Handler) finishSSO(w http.ResponseWriter, r *http.Request) {
-	if h.sso == nil {
+	sess := shared.SessionFromContext(r.Context())
+	if h.sso == nil || sess == nil {
 		h.ssoUnavailable(w, r)
 		return
 	}
-	next, err := h.enterSSO(r)
-	if err != nil {
+	start, userID, err := h.whoComes(r, sess)
+	switch {
+	case err != nil && sess.User() != "": // whoever is signed in stays so
+		h.ssoRefused(w, r, "/", err)
+	case err != nil:
 		h.ssoRefused(w, r, "/auth/login", err)
-		return
+	case start.Identity == 0:
+		http.Redirect(w, r, linkPath, http.StatusSeeOther)
+	case sess.User() == strconv.FormatInt(userID, 10) || h.sso.knows(r, start):
+		h.complete(w, r, sess, start, userID)
+	default:
+		// Somebody else may have sent them here to work in an account that is not theirs. They see whose it is.
+		keep(sess, ssoEntering, start)
+		http.Redirect(w, r, enterPath, http.StatusSeeOther)
 	}
-	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
-func (h *Handler) enterSSO(r *http.Request) (next string, err error) {
-	ctx := r.Context()
-	sess := shared.SessionFromContext(ctx)
+// whoComes asks the provider, and returns whose account that is. Without one, a newcomer waits in the session.
+func (h *Handler) whoComes(r *http.Request, sess *shared.Session) (start begun, userID int64, err error) {
+	ctx, query := r.Context(), r.URL.Query()
 	var a attempt
-	if !kept(sess, ssoAttempt, &a, &a.Since) || subtle.ConstantTimeCompare([]byte(a.State), []byte(r.URL.Query().Get("state"))) != 1 {
-		return "", errSSOExpired
+	// Before anything is sent to a provider: the way back has to be that of the connection on which they left.
+	if !kept(sess, ssoAttempt, &a, &a.Since) || a.Connection != connectionID(r) || subtle.ConstantTimeCompare([]byte(a.State), []byte(query.Get("state"))) != 1 {
+		return start, 0, errSSOExpired
 	}
 	sess.Delete(ssoAttempt)
-	code := r.URL.Query().Get("code")
+	code := query.Get("code")
 	if code == "" {
-		return "", fmt.Errorf("%w: %s", errSSOFailed, shared.CleanText(r.URL.Query().Get("error"), 100))
+		return start, 0, fmt.Errorf("%w: %s", errSSOFailed, shared.CleanText(query.Get("error"), 100))
 	}
-	conn, _, err := h.sso.connection(ctx, a.Connection)
+	conn, _, err := h.sso.connection(ctx, h.sso.pool, a.Connection)
 	if err != nil {
-		return "", err
+		return start, 0, err
 	}
-	identity, err := h.sso.provider.SignIn(ctx, &conn, oidc.Attempt{Redirect: h.sso.callback, State: a.State, Nonce: a.Nonce, Verifier: a.Verifier}, code)
+	identity, err := h.sso.provider.SignIn(ctx, &conn, h.sso.atProvider(a, query.Get("iss")), code)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errSSOFailed, err)
+		return start, 0, fmt.Errorf("%w: %w", errSSOFailed, err)
 	}
 	identity.Email = shared.CleanText(identity.Email, 200)
-	next = "/"
-	err = h.service.repo.InTx(ctx, func(tx pgx.Tx) error {
-		var link, userID int64
-		err := tx.QueryRow(ctx, `UPDATE user_identities SET used_at=NOW(),email=$4 WHERE company_id=$1 AND issuer=$2 AND subject=$3 RETURNING id,user_id`, conn.CompanyID, identity.Issuer, identity.Subject, identity.Email).Scan(&link, &userID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			next = linkPath
-			keep(sess, ssoNewcomer, newcomer{conn.ID, time.Now().Unix(), identity})
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := h.sso.allowed(ctx, tx, userID, conn.CompanyID); err != nil {
+	start = begun{Connection: conn.ID, Company: conn.CompanyID, Since: time.Now().Unix()}
+	err = h.sso.pool.QueryRow(ctx, `UPDATE user_identities SET email=$4 WHERE company_id=$1 AND issuer=$2 AND subject=$3 RETURNING id,user_id`, conn.CompanyID, identity.Issuer, identity.Subject, identity.Email).Scan(&start.Identity, &userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		keep(sess, ssoNewcomer, newcomer{conn.ID, time.Now().Unix(), identity})
+		return start, 0, nil
+	}
+	if err != nil {
+		return start, 0, err
+	}
+	if sess.User() != "" && sess.User() != strconv.FormatInt(userID, 10) {
+		return start, 0, errSSOOther
+	}
+	return start, userID, h.sso.allowed(ctx, h.sso.pool, userID, conn.CompanyID)
+}
+
+// knows says whether somebody has entered this account in this browser before.
+func (s *SingleSignOn) knows(r *http.Request, start begun) bool {
+	cookie, err := r.Cookie(knownCookie)
+	return err == nil && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(start.mark())) == 1
+}
+
+type enterPageData struct {
+	Account, Company, Mark string
+}
+
+// entering returns the account that waits to be entered, or answers itself.
+func (h *Handler) entering(w http.ResponseWriter, r *http.Request) (start begun, userID int64, page enterPageData, ok bool) {
+	sess := shared.SessionFromContext(r.Context())
+	if h.sso == nil || !kept(sess, ssoEntering, &start, &start.Since) || sess.User() != "" {
+		h.back(w, r, "/", "error", shared.UserSafeMessage(errSSOExpired))
+		return start, 0, page, false
+	}
+	err := h.sso.pool.QueryRow(r.Context(), `SELECT u.id,u.email,c.name FROM user_identities i JOIN users u ON u.id=i.user_id JOIN companies c ON c.id=i.company_id WHERE i.id=$1`, start.Identity).Scan(&userID, &page.Account, &page.Company)
+	if err != nil {
+		h.ssoRefused(w, r, "/auth/login", err)
+		return start, 0, page, false
+	}
+	page.Mark = start.mark()
+	return start, userID, page, true
+}
+
+func (h *Handler) showEntering(w http.ResponseWriter, r *http.Request) {
+	if _, _, page, ok := h.entering(w, r); ok {
+		h.render(w, r, http.StatusOK, "pages/sso_enter.html", "Masuk / Sign in", page)
+	}
+}
+
+func (h *Handler) enterConfirmed(w http.ResponseWriter, r *http.Request) {
+	start, userID, page, ok := h.entering(w, r)
+	if !ok {
+		return
+	}
+	if r.PostFormValue("identity") != page.Mark {
+		h.render(w, r, http.StatusBadRequest, "pages/sso_enter.html", "Masuk / Sign in", page)
+		return
+	}
+	h.complete(w, r, shared.SessionFromContext(r.Context()), start, userID)
+}
+
+// complete lets somebody in whom a provider has confirmed, or asks for their second step.
+func (h *Handler) complete(w http.ResponseWriter, r *http.Request, sess *shared.Session, start begun, userID int64) {
+	ctx, next, entered := r.Context(), "/", false
+	start.Since = time.Now().Unix()
+	err := h.service.repo.InTx(ctx, func(tx pgx.Tx) error {
+		if err := h.sso.allowed(ctx, tx, userID, start.Company); err != nil {
 			return err
 		}
 		user, err := h.service.repo.FindByID(ctx, tx, userID)
 		if err != nil {
 			return err
 		}
-		start := begun{link, conn.ID, conn.CompanyID, time.Now().Unix()}
+		if _, err := tx.Exec(ctx, `UPDATE user_identities SET used_at=NOW() WHERE id=$1`, start.Identity); err != nil {
+			return err
+		}
+		sess.Delete(ssoEntering)
 		if user.MFAEnabled {
 			askSecondStep(sess, user)
 			keep(sess, mfaPendingSSO, start)
 			next = "/auth/mfa/verify"
 			return nil
 		}
-		if err := h.enter(r, tx, sess, user, "sso"); err != nil {
-			return err
-		}
-		keep(sess, ssoSession, start)
-		return nil
+		entered = true
+		return h.enter(r, tx, sess, user, "sso", &start)
 	})
-	return next, err
+	if err != nil {
+		if entered || !errors.Is(err, errSSOElsewhere) { // nobody stays signed in without a record of it
+			h.logger.Error("record sign-in", slog.Any("error", err))
+			h.sessionManager.Destroy(sess)
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+		h.ssoRefused(w, r, "/auth/login", err)
+		return
+	}
+	h.remember(w, start)
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+func (h *Handler) remember(w http.ResponseWriter, start begun) {
+	http.SetCookie(w, &http.Cookie{Name: knownCookie, Value: start.mark(), Path: "/auth/provider", MaxAge: int(knownTime.Seconds()), HttpOnly: true, Secure: h.sso.secure, SameSite: http.SameSiteStrictMode})
 }
 
 type linkPageData struct {
-	Company, Connection, Email, Account, Error string
+	Company, Connection, Email, Account, Mark, Error string
 }
 
 // linkable returns the newcomer of this session and who is signed in, or answers itself.
@@ -302,12 +437,12 @@ func (h *Handler) showLink(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) linkPage(w http.ResponseWriter, r *http.Request, n newcomer, user *User, wrong error) {
-	conn, company, err := h.sso.connection(r.Context(), n.Connection)
+	conn, company, err := h.sso.connection(r.Context(), h.sso.pool, n.Connection)
 	if err != nil {
 		h.ssoRefused(w, r, "/", err)
 		return
 	}
-	data := linkPageData{Company: company, Connection: conn.Name, Email: n.Identity.Email, Account: user.Email}
+	data := linkPageData{Company: company, Connection: conn.Name, Email: n.Identity.Email, Account: user.Email, Mark: n.mark()}
 	status := http.StatusOK
 	if wrong != nil {
 		status, data.Error = http.StatusBadRequest, shared.UserSafeMessage(wrong)
@@ -321,24 +456,29 @@ func (h *Handler) link(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if r.PostFormValue("identity") != n.mark() {
+		h.linkPage(w, r, n, user, errSSOChanged)
+		return
+	}
 	ctx := r.Context()
+	start := begun{Connection: n.Connection}
 	err := h.service.repo.InTx(ctx, func(tx pgx.Tx) error {
 		if err := h.service.checker.Own(ctx, tx, user.ID, r.PostFormValue("password")); err != nil {
 			return err
 		}
-		conn, _, err := h.sso.connection(ctx, n.Connection)
+		conn, _, err := h.sso.connection(ctx, tx, n.Connection)
 		if err != nil {
 			return err
 		}
 		if err := h.sso.allowed(ctx, tx, user.ID, conn.CompanyID); err != nil {
 			return err
 		}
-		done, err := tx.Exec(ctx, `INSERT INTO user_identities(company_id,user_id,issuer,subject,email) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, conn.CompanyID, user.ID, n.Identity.Issuer, n.Identity.Subject, n.Identity.Email)
+		err = tx.QueryRow(ctx, `INSERT INTO user_identities(company_id,user_id,issuer,subject,email) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id`, conn.CompanyID, user.ID, n.Identity.Issuer, n.Identity.Subject, n.Identity.Email).Scan(&start.Identity)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errSSOTaken
+		}
 		if err != nil {
 			return err
-		}
-		if done.RowsAffected() == 0 {
-			return errSSOTaken
 		}
 		return h.service.repo.Audit(ctx, tx, user.ID, "single_sign_on.linked")
 	})
@@ -350,6 +490,7 @@ func (h *Handler) link(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	shared.SessionFromContext(ctx).Delete(ssoNewcomer)
+	h.remember(w, start)
 	h.back(w, r, "/", "success", "Akun terhubung; lain kali masuk lewat tautan perusahaan Anda / The account is linked; next time, sign in with the link of your company")
 }
 
