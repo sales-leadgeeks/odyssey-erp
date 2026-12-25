@@ -744,7 +744,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	portalHandler.SetHRServices(hrLeaveService, hrOvertimeService, hrExpenseService, hrProfileChangeService, hrScheduleService)
 	portalHandler.SetEmployeeProfileService(hrEmployeeService)
 	posHandler := pos.NewHandler(pos.NewService(pos.NewRepository(dbpool)), rbacMiddleware, dbpool)
-	posHandler.SetTill(pos.NewTill(dbpool, inventoryService, integrationHooks, taxService))
+	posHandler.SetTill(pos.NewTill(dbpool, inventoryService, integrationHooks))
 	projectsHandler := projects.NewHandler(logger, projects.NewService(dbpool, rates), rbacMiddleware, templates, csrfManager)
 	mrpHandler := mrp.NewHandler(mrp.NewService(mrp.NewRepository(dbpool)), rbacMiddleware, dbpool)
 	mrpHandler.SetSignIn(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))

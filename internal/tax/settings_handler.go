@@ -102,6 +102,14 @@ func (s *SettingsHandler) page(w http.ResponseWriter, r *http.Request, problem e
 	}
 	data := map[string]any{"Settings": settings, "AccountChoices": accounts, "Categories": Categories, "Manages": manages, "Shares": manages && mdshared.ScopeFrom(ctx).Shared,
 		"User": taxActorID(r), "Today": time.Now().Format(time.DateOnly), "Form": url.Values{}, "Lines": []RuleLine{{}}, "Blank": RuleLine{}}
+	if len(settings.Identities) > 0 { // what is there now, so that a new address keeps the rest
+		now := settings.Identities[0]
+		form := url.Values{"legal_name": {now.LegalName}, "npwp": {now.NPWP}, "nitku": {now.NITKU}, "pkp": {now.PKP}, "address": {now.Address}}
+		if now.Retail {
+			form.Set("retail_in_total", "1")
+		}
+		data["Form"] = form
+	}
 	status := http.StatusOK
 	if problem != nil {
 		s.h.logger.Warn("change tax settings", slog.Any("error", problem))

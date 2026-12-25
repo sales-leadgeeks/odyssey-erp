@@ -23,6 +23,8 @@ var (
 	ErrUnsettled     = errors.New("tax: paid settlements are not booked")
 	ErrPeriodNotOver = errors.New("tax: period is not over")
 	ErrNotIssued     = errors.New("tax: document is cancelled or replaced")
+	// ErrStillRecording says that the worker goes on with a long list.
+	ErrStillRecording = errors.New("tax: sales at the till are still being recorded")
 )
 
 func init() {
@@ -31,6 +33,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrUnrecorded, "Ada dokumen tanpa catatan pajak pada periode ini; lihat daftarnya di atas dan lengkapi pengaturannya / This period has documents without a tax record; see the list above and complete the settings they need")
 	shared.RegisterUserSafeMessage(ErrUnsettled, "Ada pembayaran yang sudah keluar melalui penyedia tetapi belum dibukukan; selesaikan dahulu di operasi pembayaran / Money that left through a provider has not been booked yet; deal with it under payment operations first")
 	shared.RegisterUserSafeMessage(ErrPeriodNotOver, "Periode ini belum berakhir / This period is not over yet")
+	shared.RegisterUserSafeMessage(ErrStillRecording, "Dokumen lain sudah dicatat; penjualan kasir masih dicatat di latar belakang. Lihat lagi beberapa menit lagi. / Other documents are recorded; sales at the till are still being recorded in the background. Look again in a few minutes.")
 	shared.RegisterUserSafeMessage(ErrNotIssued, "Dokumen pajak ini sudah dibatalkan atau diganti / This tax document has been cancelled or replaced already")
 	shared.RegisterUserSafeMessage(ErrReconciliation, "The tax ledger does not agree with the general ledger.")
 }
@@ -114,6 +117,8 @@ type Store interface {
 	CaptureAPInvoice(context.Context, int64, int64) (Document, error)
 	CaptureAPDebitNote(context.Context, int64, int64) (Document, error)
 	CaptureTicket(ctx context.Context, id, actorID int64) (Document, error)
+	CaptureRefund(context.Context, int64, int64) (Document, error)
+	QueueTickets(ctx context.Context, companyID, periodID, actorID int64) error
 	RetailSales(ctx context.Context, companyID, periodID int64) ([]RetailDay, error)
 	CaptureAPPayment(context.Context, int64, int64) ([]Withholding, error)
 	CancelDocument(context.Context, int64, int64, string) error

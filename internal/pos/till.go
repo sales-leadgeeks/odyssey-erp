@@ -82,18 +82,11 @@ type Till struct {
 	pool   *pgxpool.Pool
 	stock  *inventory.Service
 	ledger Ledger
-	tax    Tax
 }
 
-// Tax takes back the tax record of a ticket that is refunded, on its transaction. The record itself
-// is made from a queue: a sale does not wait for it.
-type Tax interface {
-	CancelTicket(ctx context.Context, tx pgx.Tx, ticketID, actorID int64, reason string) error
-}
-
-// NewTill returns a till that posts to stock, ledger and tax.
-func NewTill(pool *pgxpool.Pool, stock *inventory.Service, ledger Ledger, tax Tax) *Till {
-	return &Till{pool: pool, stock: stock, ledger: ledger, tax: tax}
+// NewTill returns a till that posts to stock and ledger. The database queues what tax has to record.
+func NewTill(pool *pgxpool.Pool, stock *inventory.Service, ledger Ledger) *Till {
+	return &Till{pool: pool, stock: stock, ledger: ledger}
 }
 
 func (t *Till) inTx(ctx context.Context, do func(tx pgx.Tx) error) error {
@@ -429,10 +422,7 @@ func (t *Till) Refund(ctx context.Context, c Cashier, ticketID int64, reason str
 				return err
 			}
 		}
-		if err := t.ledger.HandlePOSRefunded(ctx, tx, ticketID, c.UserID); err != nil {
-			return err
-		}
-		return t.tax.CancelTicket(ctx, tx, ticketID, c.UserID, reason)
+		return t.ledger.HandlePOSRefunded(ctx, tx, ticketID, c.UserID)
 	})
 	if err != nil {
 		return Ticket{}, err

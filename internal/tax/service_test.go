@@ -48,6 +48,10 @@ func (f *fakeStore) CaptureAPInvoice(context.Context, int64, int64) (Document, e
 func (f *fakeStore) CaptureTicket(context.Context, int64, int64) (Document, error) {
 	return Document{}, nil
 }
+func (f *fakeStore) CaptureRefund(context.Context, int64, int64) (Document, error) {
+	return Document{}, nil
+}
+func (f *fakeStore) QueueTickets(context.Context, int64, int64, int64) error        { return nil }
 func (f *fakeStore) RetailSales(context.Context, int64, int64) ([]RetailDay, error) { return nil, nil }
 func (f *fakeStore) CaptureAPDebitNote(context.Context, int64, int64) (Document, error) {
 	f.captured = append(f.captured, "AP_DEBIT_NOTE")
@@ -91,8 +95,12 @@ func (f *fakeStore) RecordExport(_ context.Context, companyID, periodID, schemaI
 	f.recorded.hash, f.recorded.count, f.recorded.base, f.recorded.amount, f.recorded.actorID = hash, int64(count), base, amount, actorID
 	return f.exportID, nil
 }
-func (f *fakeStore) PendingCaptures(context.Context, int) ([]PendingCapture, error) {
-	return f.pending, nil
+
+// PendingCaptures gives each item to one caller, as the lease in the database does.
+func (f *fakeStore) PendingCaptures(_ context.Context, limit int) ([]PendingCapture, error) {
+	claimed := f.pending[:min(limit, len(f.pending))]
+	f.pending = f.pending[len(claimed):]
+	return claimed, nil
 }
 func (f *fakeStore) CompleteCapture(_ context.Context, id int64) error {
 	f.completed = append(f.completed, id)
@@ -221,6 +229,16 @@ func TestProcessPendingCompletesDurableCapture(t *testing.T) {
 	}
 	if len(f.completed) != 1 || f.completed[0] != 8 {
 		t.Fatalf("completed=%v", f.completed)
+	}
+}
+
+func TestProcessPendingEmptiesALongQueue(t *testing.T) {
+	f := &fakeStore{}
+	for id := range int64(25) {
+		f.pending = append(f.pending, PendingCapture{ID: id, SourceType: "POS_TICKET", SourceID: id, ActorID: 3})
+	}
+	if err := NewService(f, nil).ProcessPending(context.Background(), 10); err != nil || len(f.completed) != 25 {
+		t.Fatalf("completed %d: %v", len(f.completed), err)
 	}
 }
 

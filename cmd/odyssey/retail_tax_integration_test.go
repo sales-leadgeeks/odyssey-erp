@@ -15,7 +15,7 @@ import (
 
 // TestSalesAtTheTillAreReportedInTotal: a company says with its tax identity that it reports retail
 // sales in total. Its tickets get a tax record then, without a number or a buyer, and the tax period
-// agrees with the ledger; a refund takes the record back.
+// agrees with the ledger; a refund has a record of its own.
 func TestSalesAtTheTillAreReportedInTotal(t *testing.T) {
 	f := newTillSuite(t)
 	clerk, c := f.everything("clerk", f.company)
@@ -32,7 +32,7 @@ func TestSalesAtTheTillAreReportedInTotal(t *testing.T) {
 		return ticket
 	}
 	outstanding := func() int64 {
-		return f.id(`SELECT COUNT(*) FROM tax_capture_outbox o JOIN pos_tickets t ON t.id=o.source_id WHERE o.source_type='POS_TICKET' AND o.completed_at IS NULL AND t.company_id=$1`, f.company)
+		return f.id(`SELECT COUNT(*) FROM tax_capture_outbox o JOIN pos_tickets t ON t.id=o.source_id WHERE o.source_type LIKE 'POS_%' AND o.completed_at IS NULL AND t.company_id=$1 AND NOT EXISTS (SELECT 1 FROM tax_documents d WHERE d.source_type=o.source_type AND d.source_id=o.source_id)`, f.company)
 	}
 
 	// Two units at 100 with 11.5% and one at 5 without tax. Nobody has said how to report it.
@@ -55,11 +55,21 @@ func TestSalesAtTheTillAreReportedInTotal(t *testing.T) {
 	require.Equal(t, "0 documents, 0 of 0, ledger 23, difference -23", recap())
 	settings := func() string { return c.do(http.MethodGet, "/tax/settings", nil, nil).Body.String() }
 	require.Contains(t, settings(), "say in the identity whether retail sales are reported in total")
+	require.NoError(t, service.BuildPeriod(t.Context(), f.company, month, clerk), "tickets do not stop the invoices")
 
 	// The company says so, from the first of the month on.
 	first := f.text(`SELECT start_date::text FROM accounting_periods WHERE id=$1`, period)
 	identity := url.Values{"legal_name": {"PT Toko"}, "npwp": {"0123456789012345"}, "nitku": {"0123456789012345000000"}, "address": {"Jakarta"}, "identity_from": {first}, "retail_in_total": {"1"}}
+	middle := url.Values{}
+	for name, value := range identity {
+		middle[name] = value
+	}
+	middle.Set("identity_from", first[:8]+"15")
+	w := c.do(http.MethodPost, "/tax/settings/identity", middle, nil)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "can only change on the first day of a month")
 	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/tax/settings/identity", identity, nil).Code)
+	require.Regexp(t, `name="retail_in_total" value="1" checked`, settings(), "a new address keeps the choice")
 	require.NotContains(t, settings(), "say in the identity whether")
 	require.Contains(t, settings(), "Gabungan / In total")
 	next := f.id(`SELECT MAX(next_number) FROM tax_invoice_number_ranges WHERE company_id=$1`, f.company)
@@ -83,19 +93,49 @@ func TestSalesAtTheTillAreReportedInTotal(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, documents)
 
-	// A refund takes the record back; one that waits is not recorded any more.
+	// A refund gives the tax back on its day, also when nobody has recorded the sale yet.
 	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", early), `{"reason":"broken"}`)
-	require.Equal(t, "3 documents, 12 of 100, ledger 12, difference 0", recap())
+	waiting := sell(f.line(f.a, 1))
+	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", waiting), `{"reason":"broken"}`)
+	require.EqualValues(t, 3, outstanding())
+	require.Equal(t, "2 documents, 35 of 300, ledger 12, difference 23", recap())
+	_ = service.ProcessPending(t.Context(), 1000)
+	require.Zero(t, outstanding())
+	require.Equal(t, "5 documents, 12 of 100, ledger 12, difference 0", recap())
 	days, err := service.RetailSales(t.Context(), f.company, month)
 	require.NoError(t, err)
 	require.Len(t, days, 1)
-	require.Equal(t, []int64{2, 100, 12}, []int64{days[0].Tickets, int64(days[0].TaxableBase), int64(days[0].TaxAmount)})
-	waiting := sell(f.line(f.a, 1))
-	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", waiting), `{"reason":"broken"}`)
-	require.Zero(t, outstanding())
-	_ = service.ProcessPending(t.Context(), 1000)
-	require.Equal(t, "3 documents, 12 of 100, ledger 12, difference 0", recap())
+	require.Equal(t, []int64{3, 100, 12}, []int64{days[0].Tickets, int64(days[0].TaxableBase), int64(days[0].TaxAmount)})
 	require.Equal(t, "COMPLETED", f.text(`SELECT status FROM pos_tickets WHERE id=$1`, late))
+
+	// Sales of last month. One is recorded and the month locked; its goods come back today.
+	lastMonth := func(ticket int64) {
+		f.exec(`UPDATE pos_tickets SET completed_at=$2::date-10 WHERE id=$1`, ticket, first)
+		f.exec(`UPDATE journal_entries SET date=$2::date-10 WHERE source_module='POS.SALE' AND memo=$1`, fmt.Sprintf("POS sale %d", ticket), first)
+	}
+	old, unknown := sell(f.line(f.a, 1)), sell(f.line(f.a, 1))
+	lastMonth(old)
+	lastMonth(unknown)
+	f.exec(`DELETE FROM tax_capture_outbox WHERE source_type='POS_TICKET' AND source_id=ANY($1)`, []int64{old, unknown}) // sold before the company chose this
+	require.Equal(t, "5 documents, 12 of 100, ledger 12, difference 0", recap())
+	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", unknown), `{"reason":"broken"}`)
+	_ = service.ProcessPending(t.Context(), 1000)
+	require.Equal(t, "6 documents, 0 of 0, ledger 0, difference 0", recap(), "the refund counts, though the sale was reported elsewhere")
+
+	now := month
+	f.exec(`INSERT INTO accounting_periods(name,start_date,end_date,status) SELECT 'Last '||$1,$2::date-INTERVAL '1 month',$2::date-1,'OPEN' WHERE NOT EXISTS (SELECT 1 FROM accounting_periods WHERE $2::date-10 BETWEEN start_date AND end_date)`, f.suffix, first)
+	month = f.id(`INSERT INTO tax_periods(company_id,accounting_period_id) SELECT $1,id FROM accounting_periods WHERE $2::date-10 BETWEEN start_date AND end_date ORDER BY id LIMIT 1 RETURNING id`, f.company, first)
+	require.NoError(t, service.BuildPeriod(t.Context(), f.company, month, clerk))
+	require.Equal(t, "0 documents, 0 of 0, ledger 24, difference -24", recap(), "not reported in total then")
+	f.exec(`UPDATE company_tax_identities SET retail_in_total=TRUE WHERE company_id=$1`, f.company)
+	require.NoError(t, service.BuildPeriod(t.Context(), f.company, month, clerk))
+	require.Equal(t, "2 documents, 24 of 200, ledger 24, difference 0", recap(), "the sale that was refunded since, too")
+	require.NoError(t, service.Lock(t.Context(), f.company, month, clerk))
+	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", old), `{"reason":"broken"}`)
+	_ = service.ProcessPending(t.Context(), 1000)
+	require.Equal(t, "2 documents, 24 of 200, ledger 24, difference 0", recap())
+	month = now
+	require.Equal(t, "7 documents, -12 of -100, ledger -12, difference 0", recap())
 
 	// Another company learns nothing of it.
 	other, _, _ := f.httpSuite.company("B")

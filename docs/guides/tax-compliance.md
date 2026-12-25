@@ -71,13 +71,14 @@ keys and never read editable browser totals.
 
 Retail customers get no tax invoice, so a shop reports what it sold in total. Whether a company
 may do that is for its tax adviser to say; then tick **Penjualan di kasir dilaporkan gabungan**
-in the identity of the company, from the day on which it holds. From then on every completed
+in the identity of the company, from the first day of a month. From then on every completed
 ticket with VAT gets a tax record without a number, from the same queue as invoices, and
-**Rebuild from posted sources** makes those for tickets since that day. A refund takes the
-record back on its own day. `/tax` shows the sales by day; the export of tax invoices leaves
-them out. Without that setting, a period with VAT from the till does not agree with the ledger
-and cannot be locked. A ticket counts on the day on which its last payment was taken; one of a
-release before migration `000193` counts on the day on which it was made.
+**Rebuild from posted sources** makes those for tickets since that day; the worker goes on with
+a long list. A refund has a record of its own on its own day, so it also works when the month of
+the sale is locked, or was reported elsewhere. `/tax` shows the sales by day; the export of tax
+invoices leaves them out. Without that setting, a period with VAT from the till does not agree
+with the ledger and cannot be locked. A ticket counts on the day on which its last payment was
+taken; one of a release before migration `000193` counts on the day on which it was made.
 
 ## Tax withheld from suppliers
 

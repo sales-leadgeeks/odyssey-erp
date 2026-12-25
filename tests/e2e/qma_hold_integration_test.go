@@ -191,8 +191,6 @@ func (qmaNoLedger) HandlePOSSalePosted(context.Context, pgx.Tx, pos.SalePostedEv
 }
 func (qmaNoLedger) HandlePOSRefunded(context.Context, pgx.Tx, int64, int64) error { return nil }
 
-func (qmaNoLedger) CancelTicket(context.Context, pgx.Tx, int64, int64, string) error { return nil }
-
 // qmaHoldHarness wires the real inventory service with the real QMS service
 // as its hold checker (what wireQualityHolds does under RELEASE_PROFILE=full)
 // and mounts every outbound-move route that has an HTTP entry point
@@ -235,7 +233,7 @@ func newQMAHoldHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture) *qmaHoldHar
 	wmsHandler := wms.NewHandler(wms.NewService(wms.NewRepository(p)), rbacMW, p)
 	wmsHandler.SetInventoryService(h.inv)
 	posHandler := pos.NewHandler(pos.NewService(pos.NewRepository(p)), rbacMW, p)
-	posHandler.SetTill(pos.NewTill(p, h.inv, qmaNoLedger{}, qmaNoLedger{}))
+	posHandler.SetTill(pos.NewTill(p, h.inv, qmaNoLedger{}))
 
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)

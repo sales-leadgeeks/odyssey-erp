@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -65,12 +66,21 @@ func (r *Repository) CaptureAPDebitNote(ctx context.Context, id, actorID int64) 
 	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("n")+`,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
 }
 
-// CaptureTicket records a sale at the till of a company that reports its retail sales in total. It
-// has no buyer and no number. The day is that of the last payment, as in the ledger.
+// taxedLines is the taxed part of ticket t.
+const taxedLines = `COALESCE((SELECT ROUND(SUM(l.quantity*l.unit_price-l.discount)) FROM pos_ticket_lines l WHERE l.ticket_id=t.id AND l.tax_amount>0),0)::bigint,ROUND(t.tax_amount)::bigint,ROUND(t.total)::bigint`
+
+// CaptureTicket records the tax of a sale at the till, also of one that has been refunded since:
+// the refund has a record of its own.
 func (r *Repository) CaptureTicket(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT t.company_id,t.id,'POS_TICKET',t.number,'INVOICE','OUTPUT',COALESCE(t.completed_at,t.created_at),'Eceran / Retail','',t.currency='IDR',
-		COALESCE((SELECT ROUND(SUM(l.quantity*l.unit_price-l.discount)) FROM pos_ticket_lines l WHERE l.ticket_id=t.id AND l.tax_amount>0),0)::bigint,ROUND(t.tax_amount)::bigint,ROUND(t.total)::bigint,1
-		FROM pos_tickets t WHERE t.id=$1 AND t.status='COMPLETED' FOR NO KEY UPDATE OF t`)
+	return r.capture(ctx, id, actorID, `SELECT t.company_id,t.id,'POS_TICKET',t.number,'INVOICE','OUTPUT',COALESCE(t.completed_at,t.created_at),'Eceran / Retail','',t.currency='IDR',`+taxedLines+`,1
+		FROM pos_tickets t WHERE t.id=$1 AND t.status IN ('COMPLETED','REFUNDED')`)
+}
+
+// CaptureRefund records the tax that a refund at the till gives back, on the day of the refund. The
+// month of the sale may be locked by then, or be before the company used this.
+func (r *Repository) CaptureRefund(ctx context.Context, id, actorID int64) (Document, error) {
+	return r.capture(ctx, id, actorID, `SELECT t.company_id,t.id,'POS_REFUND',t.number,'CREDIT_NOTE','OUTPUT',f.created_at,'Eceran / Retail','',t.currency='IDR',`+taxedLines+`,-1
+		FROM pos_tickets t JOIN pos_refunds f ON f.ticket_id=t.id WHERE t.id=$1 AND t.status='REFUNDED'`)
 }
 
 const documentColumns = `id,company_id,tax_period_id,source_id,rule_version_id,source_type,source_number,document_kind,direction,COALESCE(tax_number,''),counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,ROUND(gross_amount)::bigint,sign,status`
@@ -90,7 +100,7 @@ func (r *Repository) capture(ctx context.Context, sourceID, actorID int64, query
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		retail := s.sourceType == "POS_TICKET"
+		retail := strings.HasPrefix(s.sourceType, "POS_")
 		if s.companyID <= 0 || s.counterpartyTaxID == "" && !retail || !known {
 			return ErrConfiguration
 		}
@@ -391,7 +401,7 @@ func (r *Repository) OutstandingCaptures(ctx context.Context, companyID int64) (
 			UNION ALL SELECT n.number, c.company_id FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE o.source_type='AR_CREDIT_NOTE' AND n.id=o.source_id
 			UNION ALL SELECT i.number, COALESCE(i.company_id,v.company_id) FROM ap_invoices i JOIN suppliers v ON v.id=i.supplier_id WHERE o.source_type='AP_INVOICE' AND i.id=o.source_id
 			UNION ALL SELECT n.number, v.company_id FROM ap_debit_notes n JOIN suppliers v ON v.id=n.supplier_id WHERE o.source_type='AP_DEBIT_NOTE' AND n.id=o.source_id
-			UNION ALL SELECT t.number, t.company_id FROM pos_tickets t WHERE o.source_type='POS_TICKET' AND t.id=o.source_id
+			UNION ALL SELECT t.number, t.company_id FROM pos_tickets t WHERE o.source_type IN ('POS_TICKET','POS_REFUND') AND t.id=o.source_id AND o.last_error IS NOT NULL
 			UNION ALL SELECT p.number, v.company_id FROM ap_payments p JOIN suppliers v ON v.id=p.supplier_id WHERE o.source_type='AP_PAYMENT' AND p.id=o.source_id AND o.last_error IS NOT NULL
 		) s ON s.company_id=$1
 		WHERE o.completed_at IS NULL
@@ -450,7 +460,7 @@ func (r *Repository) ReplaceDocument(ctx context.Context, originalID, replacemen
 }
 
 func (r *Repository) ListDocuments(ctx context.Context, companyID, periodID int64) ([]Document, error) {
-	rows, err := r.pool.Query(ctx, `SELECT `+documentColumns+` FROM v_tax_document_status WHERE company_id=$1 AND ($2=0 OR tax_period_id=$2) AND source_type<>'POS_TICKET' ORDER BY issue_date,id`, companyID, periodID)
+	rows, err := r.pool.Query(ctx, `SELECT `+documentColumns+` FROM v_tax_document_status WHERE company_id=$1 AND ($2=0 OR tax_period_id=$2) AND source_type NOT IN ('POS_TICKET','POS_REFUND') ORDER BY issue_date,id`, companyID, periodID)
 	if err != nil {
 		return nil, err
 	}
@@ -476,7 +486,7 @@ type RetailDay struct {
 // RetailSales adds up the sales at the till of a tax period, which are reported in total.
 func (r *Repository) RetailSales(ctx context.Context, companyID, periodID int64) ([]RetailDay, error) {
 	rows, err := r.pool.Query(ctx, `SELECT l.source_date,COUNT(*) FILTER (WHERE l.source_type='POS_TICKET'),ROUND(SUM(l.taxable_base*l.sign))::bigint,ROUND(SUM(l.tax_amount*l.sign))::bigint
-		FROM tax_ledger_entries l WHERE l.company_id=$1 AND l.tax_period_id=$2 AND l.category='VAT_OUTPUT' AND l.source_type IN ('POS_TICKET','POS_TICKET_CANCEL') GROUP BY l.source_date ORDER BY l.source_date`, companyID, periodID)
+		FROM tax_ledger_entries l WHERE l.company_id=$1 AND l.tax_period_id=$2 AND l.category='VAT_OUTPUT' AND l.source_type IN ('POS_TICKET','POS_REFUND') GROUP BY l.source_date ORDER BY l.source_date`, companyID, periodID)
 	if err != nil {
 		return nil, err
 	}
@@ -501,35 +511,40 @@ func (r *Repository) ListPeriods(ctx context.Context, companyID int64) ([]Period
 }
 
 // postedSources lists the documents of company $1 that were posted in its tax period $2, but not
-// payments: what was withheld with them is recorded for itself.
+// payments: what was withheld with them is recorded for itself. Refunds of releases that did not
+// keep them are missing, with their sales.
 const postedSources = `SELECT source_type,source_id,source_date FROM (
 		 SELECT 'AR_INVOICE' source_type,i.id source_id,COALESCE(i.posted_at,i.created_at)::date source_date FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE c.company_id=$1 AND i.status IN ('POSTED','PAID')
 		 UNION ALL SELECT 'AR_CREDIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ar_credit_notes n JOIN customers c ON c.id=n.customer_id WHERE c.company_id=$1 AND n.status='POSTED'
 		 UNION ALL SELECT 'AP_INVOICE',i.id,COALESCE(i.posted_at,i.created_at)::date FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND i.status IN ('POSTED','PAID')
 		 UNION ALL SELECT 'AP_DEBIT_NOTE',n.id,COALESCE(n.posted_at,n.created_at)::date FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE COALESCE(i.company_id,s.company_id)=$1 AND n.status='POSTED'
-		 UNION ALL SELECT 'POS_TICKET',t.id,COALESCE(t.completed_at,t.created_at)::date FROM pos_tickets t WHERE t.company_id=$1 AND t.status='COMPLETED' AND t.tax_amount>0
+		 UNION ALL SELECT 'POS_TICKET',t.id,COALESCE(t.completed_at,t.created_at)::date FROM pos_tickets t WHERE t.company_id=$1 AND t.tax_amount>0 AND (t.status='COMPLETED' OR t.status='REFUNDED' AND EXISTS (SELECT 1 FROM pos_refunds f WHERE f.ticket_id=t.id))
+		 UNION ALL SELECT 'POS_REFUND',t.id,f.created_at::date FROM pos_tickets t JOIN pos_refunds f ON f.ticket_id=t.id WHERE t.company_id=$1 AND t.tax_amount>0 AND t.status='REFUNDED'
 		) sources JOIN (SELECT ap.start_date,ap.end_date FROM tax_periods tp JOIN accounting_periods ap ON ap.id=tp.accounting_period_id WHERE tp.id=$2 AND tp.company_id=$1) bounds ON source_date BETWEEN bounds.start_date AND bounds.end_date`
 
+// openTickets says whether p, one of postedSources, is a sale or refund at the till that the company
+// reports in total on that day and that has no record yet.
+const openTickets = `p.source_type IN ('POS_TICKET','POS_REFUND') AND NOT EXISTS (SELECT 1 FROM tax_documents d WHERE d.source_type=p.source_type AND d.source_id=p.source_id)
+	AND EXISTS (SELECT 1 FROM company_tax_identities t WHERE t.company_id=$1 AND t.retail_in_total AND t.effective_from<=p.source_date AND (t.effective_to IS NULL OR t.effective_to>=p.source_date))`
+
 func (r *Repository) ListPostedSources(ctx context.Context, companyID, periodID int64) ([]PostedSource, error) {
-	rows, err := r.pool.Query(ctx, `SELECT source_type,source_id FROM (`+postedSources+`) p WHERE source_type<>'POS_TICKET' OR NOT EXISTS (SELECT 1 FROM tax_documents d WHERE d.source_type=p.source_type AND d.source_id=p.source_id) ORDER BY source_date,source_type,source_id`, companyID, periodID)
+	rows, err := r.pool.Query(ctx, `SELECT source_type,source_id FROM (`+postedSources+`) p WHERE source_type NOT IN ('POS_TICKET','POS_REFUND') OR `+openTickets+` ORDER BY source_type IN ('POS_TICKET','POS_REFUND'),source_date,source_type,source_id`, companyID, periodID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []PostedSource
-	for rows.Next() {
-		var source PostedSource
-		if err = rows.Scan(&source.Type, &source.ID); err != nil {
-			return nil, err
-		}
-		out = append(out, source)
-	}
-	return out, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[PostedSource])
+}
+
+// QueueTickets hands what is missing of the till to the worker.
+func (r *Repository) QueueTickets(ctx context.Context, companyID, periodID, actorID int64) error {
+	_, err := r.pool.Exec(ctx, `INSERT INTO tax_capture_outbox(source_type,source_id,actor_id) SELECT p.source_type,p.source_id,$3 FROM (`+postedSources+`) p WHERE `+openTickets+`
+		ON CONFLICT (source_type,source_id) DO UPDATE SET completed_at=NULL,available_at=NOW(),updated_at=NOW() WHERE tax_capture_outbox.completed_at IS NOT NULL`, companyID, periodID, actorID)
+	return err
 }
 
 // documentJournals says where the ledger posts the tax of a category. What else moves its
 // account, such as paying the tax office, is no tax of a document.
-const documentJournals = `(VALUES ('VAT_OUTPUT','AR.INVOICE'),('VAT_OUTPUT','AR.CREDIT_NOTE'),('VAT_OUTPUT','POS.SALE'),('VAT_INPUT','PROCUREMENT.AP_INVOICE'),('VAT_INPUT','PROCUREMENT.AP_DEBIT_NOTE'),
+const documentJournals = `(VALUES ('VAT_OUTPUT','AR.INVOICE'),('VAT_OUTPUT','AR.CREDIT_NOTE'),('VAT_OUTPUT','POS.SALE'),('VAT_OUTPUT','POS.REFUND'),('VAT_INPUT','PROCUREMENT.AP_INVOICE'),('VAT_INPUT','PROCUREMENT.AP_DEBIT_NOTE'),
 	('PPh23','PROCUREMENT.AP_PAYMENT'),('PPh4(2)','PROCUREMENT.AP_PAYMENT'),('PPh23','FINANCE.MIDTRANS_IRIS'),('PPh4(2)','FINANCE.MIDTRANS_IRIS'))`
 
 func (r *Repository) Recap(ctx context.Context, companyID, periodID int64) ([]RecapLine, error) {
@@ -614,7 +629,7 @@ func (r *Repository) LoadExport(ctx context.Context, companyID, periodID int64, 
 	if err != nil {
 		return s, nil, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT COALESCE(tax_number,''),source_number,counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,sign FROM v_tax_document_status WHERE company_id=$1 AND tax_period_id=$2 AND direction='OUTPUT' AND status='ISSUED' AND source_type<>'POS_TICKET' ORDER BY issue_date,id`, companyID, periodID)
+	rows, err := r.pool.Query(ctx, `SELECT COALESCE(tax_number,''),source_number,counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,sign FROM v_tax_document_status WHERE company_id=$1 AND tax_period_id=$2 AND direction='OUTPUT' AND status='ISSUED' AND source_type NOT IN ('POS_TICKET','POS_REFUND') ORDER BY issue_date,id`, companyID, periodID)
 	if err != nil {
 		return s, nil, err
 	}

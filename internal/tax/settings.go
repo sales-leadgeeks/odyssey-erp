@@ -253,6 +253,13 @@ func (r *Repository) SetIdentity(ctx context.Context, companyID, actorID int64, 
 		return invalid("Isi tanggal mulai berlaku", "Enter the day from which it holds")
 	}
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		var before bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT retail_in_total FROM company_tax_identities WHERE company_id=$1 AND effective_from<$2::date ORDER BY effective_from DESC LIMIT 1),FALSE)`, companyID, in.From).Scan(&before); err != nil {
+			return err
+		}
+		if in.Retail != before && in.From.Day() != 1 {
+			return invalid("Cara melaporkan penjualan kasir hanya dapat berubah pada tanggal 1; bulan yang bercampur tidak dapat dikunci", "How sales at the till are reported can only change on the first day of a month; a mixed month could not be locked")
+		}
 		same, err := since(ctx, tx, "company_tax_identities", "", companyID, in.From)
 		if err != nil {
 			return err

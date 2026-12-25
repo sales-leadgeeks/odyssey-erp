@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -82,12 +83,6 @@ func (s *Service) CancelAPInvoice(ctx context.Context, tx pgx.Tx, invoiceID, act
 	return s.store.CancelSource(ctx, tx, "AP_INVOICE", invoiceID, actorID, reason)
 }
 
-// CancelTicket takes back the tax of a sale at the till that is refunded. The caller holds the lock
-// on the ticket.
-func (s *Service) CancelTicket(ctx context.Context, tx pgx.Tx, ticketID, actorID int64, reason string) error {
-	return s.store.CancelSource(ctx, tx, "POS_TICKET", ticketID, actorID, reason)
-}
-
 // RetailSales adds up the sales at the till of a tax period by day.
 func (s *Service) RetailSales(ctx context.Context, companyID, periodID int64) ([]RetailDay, error) {
 	if companyID <= 0 || periodID <= 0 {
@@ -104,6 +99,10 @@ func (s *Service) CancelAPPayment(ctx context.Context, tx pgx.Tx, paymentID, act
 	}
 	return s.store.CancelPayment(ctx, tx, paymentID, day)
 }
+
+// buildTime is how long somebody who rebuilds a period waits for the tickets of a till. The worker
+// records the others.
+const buildTime = 8 * time.Second
 
 func (s *Service) Replace(ctx context.Context, originalID, replacementID, actorID int64, reason string) error {
 	if originalID <= 0 || replacementID <= 0 || originalID == replacementID || actorID <= 0 || reason == "" {
@@ -127,12 +126,22 @@ func (s *Service) BuildPeriod(ctx context.Context, companyID, periodID, actorID 
 	if companyID <= 0 || periodID <= 0 || actorID <= 0 {
 		return ErrInvalidInput
 	}
+	if err := s.store.QueueTickets(ctx, companyID, periodID, actorID); err != nil {
+		return err
+	}
 	sources, err := s.store.ListPostedSources(ctx, companyID, periodID)
 	if err != nil {
 		return err
 	}
 	var failures []error
+	started := time.Now()
 	for _, source := range sources {
+		if strings.HasPrefix(source.Type, "POS_") && time.Since(started) > buildTime { // they come last
+			if len(failures) == 0 {
+				return ErrStillRecording
+			}
+			break
+		}
 		switch source.Type {
 		case "AR_INVOICE":
 			err = s.RecordARInvoice(ctx, source.ID, actorID)
@@ -144,6 +153,8 @@ func (s *Service) BuildPeriod(ctx context.Context, companyID, periodID, actorID 
 			err = s.RecordAPDebitNote(ctx, source.ID, actorID)
 		case "POS_TICKET":
 			_, err = s.store.CaptureTicket(ctx, source.ID, actorID)
+		case "POS_REFUND":
+			_, err = s.store.CaptureRefund(ctx, source.ID, actorID)
 		default:
 			err = ErrInvalidInput
 		}
@@ -168,9 +179,26 @@ func (s *Service) ProcessPending(ctx context.Context, limit int) error {
 	if limit <= 0 {
 		limit = 100
 	}
+	var failures []error
+	for started := time.Now(); ; {
+		done, err := s.processBatch(ctx, limit)
+		if err != nil {
+			failures = append(failures, err)
+		}
+		// One that failed is not due again for a while, so this ends.
+		if done < limit || time.Since(started) > processTime || ctx.Err() != nil {
+			return errors.Join(failures...)
+		}
+	}
+}
+
+// processTime is less than the time between two runs.
+const processTime = 4 * time.Minute
+
+func (s *Service) processBatch(ctx context.Context, limit int) (int, error) {
 	items, err := s.store.PendingCaptures(ctx, limit)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var failures []error
 	for _, item := range items {
@@ -185,6 +213,8 @@ func (s *Service) ProcessPending(ctx context.Context, limit int) error {
 			err = s.RecordAPDebitNote(ctx, item.SourceID, item.ActorID)
 		case "POS_TICKET":
 			_, err = s.store.CaptureTicket(ctx, item.SourceID, item.ActorID)
+		case "POS_REFUND":
+			_, err = s.store.CaptureRefund(ctx, item.SourceID, item.ActorID)
 		case "AP_PAYMENT":
 			err = s.RecordAPPayment(ctx, item.SourceID, item.ActorID)
 		default:
@@ -199,7 +229,7 @@ func (s *Service) ProcessPending(ctx context.Context, limit int) error {
 			failures = append(failures, err)
 		}
 	}
-	return errors.Join(failures...)
+	return len(items), errors.Join(failures...)
 }
 func (s *Service) Recap(ctx context.Context, companyID, periodID int64) ([]RecapLine, error) {
 	if companyID <= 0 || periodID <= 0 {
