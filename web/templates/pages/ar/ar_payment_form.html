@@ -45,9 +45,9 @@
             <label class="form-label" for="method">Cara bayar / Method</label>
             <input class="form-input" type="text" id="method" name="method" value="{{ or ($form.Get "method") "BANK" }}" list="payment-methods" required>
             <datalist id="payment-methods">
-                <option value="BANK">Transfer bank / Bank transfer</option>
-                <option value="CASH">Tunai / Cash</option>
-                <option value="CHEQUE">Cek / Cheque</option>
+                <option data-bilingual value="BANK">Transfer bank / Bank transfer</option>
+                <option data-bilingual value="CASH">Tunai / Cash</option>
+                <option data-bilingual value="CHEQUE">Cek / Cheque</option>
             </datalist>
         </div>
     </div>

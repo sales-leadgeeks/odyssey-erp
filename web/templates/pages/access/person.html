@@ -44,7 +44,7 @@
             {{ if and $may.permissions_assign .Data.NotGiven }}<p class="text-muted text-sm mt-4">{{ .Data.NotGiven }}</p>{{ else if $may.permissions_assign }}
             <form class="form-grid mt-6" method="post" action="/access/users/{{ $p.ID }}/roles">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                <label class="form-group"><span class="form-label">Peran / Role</span><select class="form-select" name="role_id" required><option value="">-- pilih / choose --</option>{{ range $p.Roles }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Peran / Role</span><select class="form-select" name="role_id" required><option data-bilingual value="">-- pilih / choose --</option>{{ range $p.Roles }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Sampai dengan / Until and including</span><input class="form-input" type="date" name="until"></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Beri peran / Give role</button></div>
             </form>

@@ -39,7 +39,7 @@
             {{ if and .Own $.Data.Controlled }}<p class="text-muted text-sm mt-4">Orang lain yang meninjau versi Anda. / Somebody else reviews your version.</p>{{ else }}
             <form class="form-grid mt-4" action="{{ $version }}/review" method="post">
                 <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="step_id" value="{{ .StepID }}">
-                <label class="form-group"><span class="form-label">Keputusan / Decision</span><select class="form-select" name="decision" required><option value="">-- pilih / choose --</option><option value="APPROVED">Setujui / Approve</option><option value="REJECTED">Tolak / Reject</option></select></label>
+                <label class="form-group"><span class="form-label">Keputusan / Decision</span><select class="form-select" name="decision" required><option data-bilingual value="">-- pilih / choose --</option><option data-bilingual value="APPROVED">Setujui / Approve</option><option data-bilingual value="REJECTED">Tolak / Reject</option></select></label>
                 <label class="form-group"><span class="form-label">Catatan / Comment</span><input class="form-input" name="comments" maxlength="1000"></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Simpan keputusan / Save decision</button></div>
             </form>{{ end }}

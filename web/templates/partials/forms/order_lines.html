@@ -5,7 +5,7 @@
     <td><input class="form-input" name="qty" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ .Line.Quantity }}"></td>
     {{ if .Priced }}
     <td><input class="form-input" name="price" inputmode="decimal" aria-label="Harga satuan / Unit price" value="{{ .Line.Price }}"></td>
-    <td><select class="form-select" name="tax_id" aria-label="Pajak / Tax"><option value="product">Sesuai produk / As the product</option><option value="0"{{ if eq .Line.TaxID "0" }} selected{{ end }}>Tanpa pajak / No tax</option>{{ $chosen := .Line.TaxID }}{{ range .Taxes }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $chosen }} selected{{ end }}>{{ .Name }} ({{ .Rate }}%)</option>{{ end }}</select></td>
+    <td><select class="form-select" name="tax_id" aria-label="Pajak / Tax"><option data-bilingual value="product">Sesuai produk / As the product</option><option data-bilingual value="0"{{ if eq .Line.TaxID "0" }} selected{{ end }}>Tanpa pajak / No tax</option>{{ $chosen := .Line.TaxID }}{{ range .Taxes }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $chosen }} selected{{ end }}>{{ .Name }} ({{ .Rate }}%)</option>{{ end }}</select></td>
     {{ end }}
     <td><input class="form-input" name="line_note" maxlength="500" aria-label="Catatan baris / Note of the line" value="{{ .Line.Note }}"></td>
     <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>

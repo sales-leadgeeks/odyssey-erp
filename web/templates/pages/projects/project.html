@@ -39,7 +39,7 @@
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                 <label class="form-group"><span class="form-label">Kode / Code</span><input class="form-input" name="code" maxlength="50" required></label>
                 <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="300" required></label>
-                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="assignee_id"><option value="">-- belum ada / none yet --</option>{{ range .Data.Members }}<option value="{{ .UserID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="assignee_id"><option data-bilingual value="">-- belum ada / none yet --</option>{{ range .Data.Members }}<option value="{{ .UserID }}">{{ .Name }}</option>{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Mulai / Start</span><input class="form-input" type="date" name="starts_on"></label>
                 <label class="form-group"><span class="form-label">Selesai / End</span><input class="form-input" type="date" name="ends_on"></label>
                 <label class="form-group"><span class="form-label">Perkiraan (jam) / Estimate (hours)</span><input class="form-input" name="estimated_hours" inputmode="decimal"></label>
@@ -70,7 +70,7 @@
             {{ if $change }}
             <form class="form-grid mt-6" method="post" action="/projects/workspace/{{ $p.ID }}/members">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="user_id" required><option value="">-- pilih / choose --</option>{{ range .Data.People }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="user_id" required><option data-bilingual value="">-- pilih / choose --</option>{{ range .Data.People }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
                 <label class="form-group"><span class="form-label"><span>Tarif per jam / Rate per hour</span> ({{ $p.Currency }})</span><input class="form-input" name="rate" inputmode="decimal" placeholder="Kosong: tetap / Blank: unchanged"></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Simpan anggota / Save member</button></div>
             </form>
@@ -129,7 +129,7 @@
             <form class="form-grid" method="post" action="/projects/workspace/{{ $p.ID }}">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                 <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" value="{{ $p.Name }}" maxlength="200" required></label>
-                <label class="form-group"><span class="form-label">Manajer / Manager</span><select class="form-select" name="manager_id"><option value="">-- tanpa / none --</option>
+                <label class="form-group"><span class="form-label">Manajer / Manager</span><select class="form-select" name="manager_id"><option data-bilingual value="">-- tanpa / none --</option>
                     {{ $listed := false }}{{ range .Data.People }}{{ $is := false }}{{ if $p.ManagerID }}{{ if eq .ID (val $p.ManagerID) }}{{ $is = true }}{{ $listed = true }}{{ end }}{{ end }}<option value="{{ .ID }}"{{ if $is }} selected{{ end }}>{{ .Name }}</option>{{ end }}
                     {{ if and $p.ManagerID (not $listed) }}<option value="{{ val $p.ManagerID }}" selected>{{ $p.Manager }}</option>{{ end }}</select></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Simpan / Save</button></div>

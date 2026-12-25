@@ -23,7 +23,7 @@
                         <label class="form-label" for="{{ .Field }}">{{ .Label }}</label>
                         <input type="hidden" name="opened:{{ .Field }}" value="{{ .Mapped }}">
                         <select class="form-select" id="{{ .Field }}" name="{{ .Field }}" {{ if not $.Data.MayChange }}disabled{{ end }} {{ if .Missing }}aria-describedby="{{ .Field }}-missing"{{ end }}>
-                            <option value="">-- belum dipilih / not chosen --</option>
+                            <option data-bilingual value="">-- belum dipilih / not chosen --</option>
                             {{ range .Choices }}<option value="{{ .ID }}" {{ if .Selected }}selected{{ end }}>{{ .Code }} — {{ .Name }}</option>{{ end }}
                         </select>
                         {{ if .Changed }}<p class="text-danger text-sm">Diubah oleh orang lain / Changed by somebody else</p>{{ end }}

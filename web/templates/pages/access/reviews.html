@@ -37,7 +37,7 @@
             <div class="card__header"><h2 class="card__title">Buka tinjauan / Open a review</h2></div>
             <form class="form-grid" method="post" action="/access/reviews">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="person" required><option value="">-- pilih / choose --</option>{{ range .Data.People }}{{ if ne .ID $.Data.Me }}<option value="{{ .ID }}">{{ .Email }}</option>{{ end }}{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="person" required><option data-bilingual value="">-- pilih / choose --</option>{{ range .Data.People }}{{ if ne .ID $.Data.Me }}<option value="{{ .ID }}">{{ .Email }}</option>{{ end }}{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Nama tinjauan / Name of the review</span><input class="form-input" name="review_key" value="{{ .Data.ReviewKey }}" maxlength="100" required></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Buka / Open</button></div>
             </form>

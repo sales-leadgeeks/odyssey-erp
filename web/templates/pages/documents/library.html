@@ -16,9 +16,9 @@
     <div class="page-content">
         <form method="get" class="card form-grid mb-6" action="/documents/library">
             <label class="form-group"><span class="form-label">Cari / Search</span><input class="form-input" type="search" name="q" value="{{ .Data.Search }}" placeholder="Nomor, judul, deskripsi"></label>
-            <label class="form-group"><span class="form-label">Status</span><select name="status" class="form-select"><option value="">Semua / All</option>{{ range .Data.Statuses }}<option value="{{ . }}"{{ if eq (print .) $.Data.Status }} selected{{ end }}>{{ . }}</option>{{ end }}</select></label>
-            <label class="form-group"><span class="form-label">Kategori / Category</span><select name="category_id" class="form-select"><option value="">Semua / All</option>{{ range .Data.Categories }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Category }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
-            <label class="form-group"><span class="form-label">Klasifikasi / Classification</span><select name="classification_id" class="form-select"><option value="">Semua / All</option>{{ range .Data.Classifications }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Classification }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Status</span><select name="status" class="form-select"><option data-bilingual value="">Semua / All</option>{{ range .Data.Statuses }}<option value="{{ . }}"{{ if eq (print .) $.Data.Status }} selected{{ end }}>{{ . }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Kategori / Category</span><select name="category_id" class="form-select"><option data-bilingual value="">Semua / All</option>{{ range .Data.Categories }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Category }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Klasifikasi / Classification</span><select name="classification_id" class="form-select"><option data-bilingual value="">Semua / All</option>{{ range .Data.Classifications }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Classification }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
             <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Terapkan / Apply</button></div>
         </form>
         <section class="card card-table">

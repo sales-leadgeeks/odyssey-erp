@@ -19,7 +19,7 @@
         {{ if and (not .Data.Order) .Data.Requests }}
         <form method="get" action="/procurement/pos/new" class="card p-4 mb-6 flex gap-2 items-end">
             <div class="form-group"><label class="form-label" for="request">Permintaan / Request</label>
-                <select class="form-select" id="request" name="pr_id"><option value="">Tanpa permintaan / Without a request</option>{{ range .Data.Requests }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $request }} selected{{ end }}>{{ .Number }} — {{ .Products }}</option>{{ end }}</select></div>
+                <select class="form-select" id="request" name="pr_id"><option data-bilingual value="">Tanpa permintaan / Without a request</option>{{ range .Data.Requests }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $request }} selected{{ end }}>{{ .Number }} — {{ .Products }}</option>{{ end }}</select></div>
             <button type="submit" class="btn btn--secondary">Ambil barisnya / Take its lines</button>
         </form>
         {{ end }}

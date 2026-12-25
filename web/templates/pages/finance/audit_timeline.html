@@ -43,8 +43,8 @@
                 <label class="form-group form-label">
                     <span>Catatan / Records</span>
                     <select class="form-select" name="records">
-                        <option value="">Perusahaan ini / This company</option>
-                        <option value="installation"{{ if $filters.Installation }} selected{{ end }}>Tanpa perusahaan / Of no company</option>
+                        <option data-bilingual value="">Perusahaan ini / This company</option>
+                        <option data-bilingual value="installation"{{ if $filters.Installation }} selected{{ end }}>Tanpa perusahaan / Of no company</option>
                     </select>
                 </label>
                 {{ end }}

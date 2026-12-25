@@ -20,7 +20,7 @@
                 <div class="form-group">
                     <label for="rule_id" class="form-label">Select Rule</label>
                     <select id="rule_id" name="rule_id" class="form-select" required>
-                        <option value="">-- Pilih aturan / Choose rule --</option>
+                        <option data-bilingual value="">-- Pilih aturan / Choose rule --</option>
                         {{ range $rule := .Data.Rules }}
                         <option value="{{ $rule.ID }}">{{ $rule.Name }}</option>
                         {{ end }}

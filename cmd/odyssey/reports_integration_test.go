@@ -96,7 +96,7 @@ func TestReportsOverTwoFiscalYears(t *testing.T) {
 		form := url.Values{"code": {"A" + f.suffix}, "name": {"A"}, "fiscal_year_start": {"7"}}
 		code, page := c.tell(path+"/edit", form)
 		require.Equal(t, http.StatusSeeOther, code, page)
-		require.Contains(t, c.do(http.MethodGet, path+"/edit", nil, nil).Body.String(), `<option value="7" selected>`)
+		require.Contains(t, c.do(http.MethodGet, path+"/edit", nil, nil).Body.String(), `<option data-bilingual value="7" selected>`)
 		sheet := read("/accounting/balance-sheet?as_of=2011-08-31")
 		require.Contains(t, sheet, "Laba tahun-tahun lalu / Earnings of earlier years 249,75")
 		require.Contains(t, sheet, "Laba tahun berjalan / Earnings of this year 7,00")

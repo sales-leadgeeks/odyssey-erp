@@ -44,7 +44,7 @@
                         <select name="status" id="status" class="form-select">
                             <option value="">All Statuses</option>
                             <option value="DRAFT" {{ if eq .Data.Filters.Status "DRAFT" }}selected{{ end }}>Draft</option>
-                            <option value="APPROVAL" {{ if eq .Data.Filters.Status "APPROVAL" }}selected{{ end }}>Menunggu persetujuan / Pending approval</option>
+                            <option data-bilingual value="APPROVAL" {{ if eq .Data.Filters.Status "APPROVAL" }}selected{{ end }}>Menunggu persetujuan / Pending approval</option>
                             <option value="APPROVED" {{ if eq .Data.Filters.Status "APPROVED" }}selected{{ end }}>Approved</option>
                             <option value="CLOSED" {{ if eq .Data.Filters.Status "CLOSED" }}selected{{ end }}>Closed</option>
                             <option value="CANCELLED" {{ if eq .Data.Filters.Status "CANCELLED" }}selected{{ end }}>Cancelled</option>

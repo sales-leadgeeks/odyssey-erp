@@ -15,7 +15,7 @@
             <div class="form-group col">
                 <label class="form-label" for="customer">Pelanggan / Customer</label>
                 <select class="form-select" id="customer" name="customer" required>
-                    <option value="">Pilih / Choose</option>
+                    <option data-bilingual value="">Pilih / Choose</option>
                     {{ range .Data.Customers }}<option value="{{ .ID }}"{{ if eq .ID $.Data.Customer }} selected{{ end }}>{{ .Name }} ({{ .Code }})</option>{{ end }}
                 </select>
             </div>

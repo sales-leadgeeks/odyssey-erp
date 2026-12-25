@@ -36,7 +36,7 @@
             <div class="card__header"><h2 class="card__title">Tambah entri / Add an entry</h2></div>
             <form class="form-grid" action="/documents/library/{{ $doc.ID }}/acl" method="post">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                <label class="form-group"><span class="form-label">Untuk / For</span><select class="form-select" name="principal" required><option value="">-- pilih / choose --</option>{{ range .Data.Principals }}<option value="{{ .Type }}:{{ .ID }}">{{ if eq .Type "ROLE" }}[role] {{ end }}{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Untuk / For</span><select class="form-select" name="principal" required><option data-bilingual value="">-- pilih / choose --</option>{{ range .Data.Principals }}<option value="{{ .Type }}:{{ .ID }}">{{ if eq .Type "ROLE" }}[role] {{ end }}{{ .Name }}</option>{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Akses / Access</span><select class="form-select" name="permission" required>{{ range .Data.Rights }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Dampak / Effect</span><select class="form-select" name="effect">{{ range .Data.Effects }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Sampai (UTC) / Until (UTC)</span><input class="form-input" type="datetime-local" name="expires_at"></label>

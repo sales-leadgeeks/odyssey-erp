@@ -62,7 +62,7 @@
             <div class="form-group">
                 <label class="form-label" for="withholding_type_id">Jenis / Type</label>
                 <select class="form-select" id="withholding_type_id" name="withholding_type_id">
-                    <option value="0">Tidak ada / None</option>
+                    <option data-bilingual value="0">Tidak ada / None</option>
                     {{range .Data.WithholdingTypes}}<option value="{{.ID}}"{{if and $.Data.Withholding (eq $.Data.Withholding.ID .ID)}} selected{{end}}>{{.Code}}: {{.Name}}, {{.Percent}}%</option>{{end}}
                 </select>
             </div>

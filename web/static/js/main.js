@@ -24,8 +24,6 @@ import { Upload } from './features/upload/index.js';
 import { Slideout } from './features/slideout/index.js';
 import { Form } from './features/form/index.js';
 import { ComboBox } from './features/combobox/index.js';
-import * as QuotationForm from './features/quotation-form/index.js';
-import * as SalesOrder from './features/sales-order/index.js';
 import { GlobalSearch } from './features/global-search/index.js';
 import { StockTake } from './features/inventory/stock-take.js';
 import { Confirm } from './features/confirm/index.js';
@@ -79,11 +77,14 @@ function bridgeServerFlashToToast() {
     flashEl.remove();
 }
 
-function localizeBilingualContent(language) {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+// Texts of a page have both languages. Options are often names, so only those that are marked are
+// texts; lines that a form adds come from a template.
+function localizeBilingualContent(language, root = document.body) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
             const parent = node.parentElement;
-            if (!parent || ['SCRIPT', 'STYLE', 'TEXTAREA', 'OPTION'].includes(parent.tagName)) return NodeFilter.FILTER_REJECT;
+            if (!parent || ['SCRIPT', 'STYLE', 'TEXTAREA'].includes(parent.tagName)) return NodeFilter.FILTER_REJECT;
+            if (parent.tagName === 'OPTION' && !parent.hasAttribute('data-bilingual')) return NodeFilter.FILTER_REJECT;
             return node.nodeValue.includes(' / ') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
         }
     });
@@ -93,6 +94,13 @@ function localizeBilingualContent(language) {
     nodes.forEach((node) => {
         node.nodeValue = inLanguage(node.nodeValue, language);
     });
+    root.querySelectorAll('[placeholder*=" / "], [aria-label*=" / "]').forEach((element) => {
+        ['placeholder', 'aria-label'].forEach((name) => {
+            const text = element.getAttribute(name);
+            if (text?.includes(' / ')) element.setAttribute(name, inLanguage(text, language));
+        });
+    });
+    root.querySelectorAll('template').forEach((template) => localizeBilingualContent(language, template.content));
 }
 
 function applyShellLanguage(language) {
@@ -300,8 +308,6 @@ document.addEventListener('DOMContentLoaded', () => {
     Form.init();
     ComboBox.init();
     DataTable.init();
-    QuotationForm.init();
-    SalesOrder.init();
     StockTake.init();
     Confirm.init();
     APPaymentAllocation.init();

@@ -13,7 +13,7 @@
         <form method="get" action="/procurement/returns" class="card" role="search">
             <div class="form-grid">
                 <div class="form-group"><label class="form-label" for="search">Cari nomor atau pemasok / Find a number or supplier</label><input class="form-input" id="search" name="search" maxlength="100" value="{{ .Data.Filter.Search }}"></div>
-                <div class="form-group"><label class="form-label" for="status">Status</label><select class="form-select" id="status" name="status"><option value="">Semua / All</option>{{ range .Data.Statuses }}<option value="{{ . }}"{{ if eq . $.Data.Filter.Status }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="status">Status</label><select class="form-select" id="status" name="status"><option data-bilingual value="">Semua / All</option>{{ range .Data.Statuses }}<option value="{{ . }}"{{ if eq . $.Data.Filter.Status }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
             </div>
             <button type="submit" class="btn btn--primary mt-4">Tampilkan / Show</button>
         </form>

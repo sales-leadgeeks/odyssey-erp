@@ -25,7 +25,7 @@
             {{ if $post }}
             <form class="form-grid mb-6" id="post-rows" method="post" action="/finance/banking/pending">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="bank_account_id" value="{{ $a.ID }}">
-                <label class="form-group"><span class="form-label">Akun lawan untuk baris yang dicentang / Other account for the ticked rows</span><select class="form-select" name="contra_account_id" required><option value="">-- pilih / choose --</option>{{ range .Data.Ledger }}{{ if ne .ID $a.GLAccountID }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Akun lawan untuk baris yang dicentang / Other account for the ticked rows</span><select class="form-select" name="contra_account_id" required><option data-bilingual value="">-- pilih / choose --</option>{{ range .Data.Ledger }}{{ if ne .ID $a.GLAccountID }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}{{ end }}</select></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Jurnal / Post</button></div>
             </form>
             {{ end }}
@@ -93,7 +93,7 @@
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="request" value="{{ .Data.Request }}">
                 <label class="form-group"><span class="form-label">Tanggal / Date</span><input class="form-input" type="date" name="date" value="{{ now | formatDateInput }}" required></label>
                 <label class="form-group"><span class="form-label"><span>Jumlah, negatif untuk uang keluar / Amount, negative for money out</span> ({{ $a.Currency }})</span><input class="form-input" name="amount" inputmode="decimal" placeholder="-25000" required></label>
-                <label class="form-group"><span class="form-label">Akun lawan / Other account</span><select class="form-select" name="contra_account_id" required><option value="">-- pilih / choose --</option>{{ range .Data.Ledger }}{{ if ne .ID $a.GLAccountID }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Akun lawan / Other account</span><select class="form-select" name="contra_account_id" required><option data-bilingual value="">-- pilih / choose --</option>{{ range .Data.Ledger }}{{ if ne .ID $a.GLAccountID }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Keterangan / Description</span><input class="form-input" name="description" maxlength="500" required></label>
                 <label class="form-group"><span class="form-label">Referensi / Reference</span><input class="form-input" name="reference" maxlength="200"></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Catat / Record</button></div>

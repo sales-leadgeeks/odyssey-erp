@@ -47,10 +47,10 @@
             <div class="card__body">
                 <form method="get" action="/procurement/prs" class="flex gap-2 items-end">
                     <div class="form-group"><label class="form-label" for="status">Status</label>
-                        <select class="form-select" id="status" name="status"><option value="">Semua / All</option>
-                            <option value="DRAFT"{{ if eq .Data.Status "DRAFT" }} selected{{ end }}>Draf / Draft</option>
-                            <option value="SUBMITTED"{{ if eq .Data.Status "SUBMITTED" }} selected{{ end }}>Diajukan / Submitted</option>
-                            <option value="CLOSED"{{ if eq .Data.Status "CLOSED" }} selected{{ end }}>Sudah dipesan / Ordered</option></select></div>
+                        <select class="form-select" id="status" name="status"><option data-bilingual value="">Semua / All</option>
+                            <option data-bilingual value="DRAFT"{{ if eq .Data.Status "DRAFT" }} selected{{ end }}>Draf / Draft</option>
+                            <option data-bilingual value="SUBMITTED"{{ if eq .Data.Status "SUBMITTED" }} selected{{ end }}>Diajukan / Submitted</option>
+                            <option data-bilingual value="CLOSED"{{ if eq .Data.Status "CLOSED" }} selected{{ end }}>Sudah dipesan / Ordered</option></select></div>
                     <button type="submit" class="btn btn--secondary">Tampilkan / Show</button>
                 </form>
             </div>
