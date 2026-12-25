@@ -75,6 +75,14 @@ func TestTheTillBeforeAndAfter000208(t *testing.T) {
 	exec(`INSERT INTO pos_settlements(company_id,request,day,gross,received,note,created_by) VALUES($1,GEN_RANDOM_UUID(),CURRENT_DATE,1,0,'x',$2)`, company, user)
 	refuses("money of the till was settled")
 	exec(`UPDATE pos_settlements SET undone_at=NOW() WHERE company_id=$1`, company)
+	// Two whole refunds whose numbers are those of each other's ticket.
+	id(`SELECT SETVAL('pos_tickets_id_seq',$1::bigint)`, refund)
+	one, two := ticket("X1", "REFUNDED"), ticket("X2", "REFUNDED")
+	for _, pair := range [][2]int64{{one, two}, {two, one}} {
+		exec(`INSERT INTO pos_refunds(id,ticket_id,session_id,cash_amount,reason,created_by) VALUES($1,$2,$3,0,'x',$4)`, pair[0], pair[1], session, user)
+		exec(`INSERT INTO pos_refund_lines(refund_id,ticket_line_id,quantity,amount,tax_amount) SELECT $1,id,2,190,21 FROM pos_ticket_lines WHERE ticket_id=$2`, pair[0], pair[1])
+	}
 	require.NoError(t, run(name+".down.sql"))
 	require.Contains(t, waiting(), "POS_REFUND "+text(`SELECT $1::bigint::text`, sold), "by ticket, as the release before looks for it")
+	require.Contains(t, waiting(), text(`SELECT 'POS_REFUND '||$1::bigint||',POS_REFUND '||$2::bigint`, two, one))
 }

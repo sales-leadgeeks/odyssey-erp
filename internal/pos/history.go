@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -133,6 +136,9 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	if session.Closed == nil { // the cashier counts before anybody can tell them
+		money = slices.DeleteFunc(money, func(m MethodRow) bool { return m.Method == "CASH" })
+	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = min(max(page, 1), 100000)
 	tickets, err := ticketRows(h.pool.Query(r.Context(), `SELECT`+ticketQuery+`k.session_id=$2 ORDER BY k.id DESC LIMIT $3 OFFSET $4`, c.CompanyID, id, ticketsPerPage+1, (page-1)*ticketsPerPage))
@@ -186,13 +192,37 @@ type LineRow struct {
 type RefundRow struct {
 	ID                          int64
 	At                          time.Time
-	By, Reason, Amount, Methods string
+	By, Reason, Amount, Methods string // CASH=7.00 CARD=13.00
 	Goods                       string
 	SessionID                   int64
 }
 
-// Ways are the methods by which the money went back.
-func (r RefundRow) Ways() []string { return strings.Fields(r.Methods) }
+// Way is money that goes back by one method.
+type Way struct{ Method, Amount string }
+
+// Ways says how much went back by which method.
+func (r RefundRow) Ways() []Way {
+	var out []Way
+	for _, part := range strings.Fields(r.Methods) {
+		method, amount, _ := strings.Cut(part, "=")
+		out = append(out, Way{method, amount})
+	}
+	return out
+}
+
+// giveOut says what to hand out, and by which method: the machine for cards has to be told.
+func giveOut(currency string, money []MethodCents) string {
+	if len(money) == 0 {
+		return "Pengembalian dicatat; tidak ada uang yang kembali / The return was recorded; no money goes back"
+	}
+	var indonesian, english []string
+	for _, part := range money {
+		names := map[string][2]string{"CASH": {"tunai", "cash"}, "CARD": {"kartu", "card"}, "BANK": {"QRIS atau transfer", "QRIS or transfer"}}[part.Method]
+		amount := message.NewPrinter(language.Indonesian).Sprintf("%s %.2f", currency, float64(part.Cents)/100)
+		indonesian, english = append(indonesian, names[0]+" "+amount), append(english, names[1]+" "+amount)
+	}
+	return "Pengembalian dicatat. Kembalikan " + strings.Join(indonesian, ", ") + " / The return was recorded. Give back " + strings.Join(english, ", ")
+}
 
 func (h *Handler) ticket(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.cashier(w, r)
@@ -219,7 +249,7 @@ func (h *Handler) ticket(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	if rows, err = h.pool.Query(r.Context(), `SELECT r.id,r.created_at,COALESCE(NULLIF(u.name,''),u.email),r.reason,COALESCE((SELECT SUM(amount) FROM pos_refund_payments WHERE refund_id=r.id),0)::text,COALESCE((SELECT STRING_AGG(method,' ') FROM pos_refund_payments WHERE refund_id=r.id),''),
+	if rows, err = h.pool.Query(r.Context(), `SELECT r.id,r.created_at,COALESCE(NULLIF(u.name,''),u.email),r.reason,COALESCE((SELECT SUM(amount) FROM pos_refund_payments WHERE refund_id=r.id),0)::text,COALESCE((SELECT STRING_AGG(method||'='||amount,' ' ORDER BY method DESC) FROM pos_refund_payments WHERE refund_id=r.id),''),
 			COALESCE((SELECT STRING_AGG(TRIM_SCALE(b.quantity)||' × '||p.sku,', ' ORDER BY l.id) FROM pos_refund_lines b JOIN pos_ticket_lines l ON l.id=b.ticket_line_id JOIN products p ON p.id=l.product_id WHERE b.refund_id=r.id),''),r.session_id
 		FROM pos_refunds r JOIN users u ON u.id=r.created_by WHERE r.ticket_id=$1 ORDER BY r.id`, id); err != nil {
 		h.fail(w, r, err)
@@ -266,10 +296,11 @@ func (h *Handler) giveBack(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id := pageID(r)
+	var returned Ticket
 	if err == nil {
-		_, err = h.till.Refund(r.Context(), c, id, in)
+		returned, err = h.till.Refund(r.Context(), c, id, in)
 	}
-	h.outcome(w, r, ticketPath(id), "Pengembalian dicatat / The return was recorded", err)
+	h.outcome(w, r, ticketPath(id), giveOut(returned.Currency, returned.Returned), err)
 }
 
 func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {

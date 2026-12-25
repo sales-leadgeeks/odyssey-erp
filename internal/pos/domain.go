@@ -84,6 +84,14 @@ type Ticket struct {
 	PaidCents     int64  `json:"paid_cents"`
 	Status        string `json:"status"`
 	Number        string `json:"number,omitempty"`
+	// Returned is what a refund gives back, by method.
+	Returned []MethodCents `json:"returned,omitempty"`
+}
+
+// MethodCents is an amount by one method.
+type MethodCents struct {
+	Method string `json:"method"`
+	Cents  int64  `json:"cents"`
 }
 
 func (t *Ticket) UnmarshalJSON(data []byte) error {

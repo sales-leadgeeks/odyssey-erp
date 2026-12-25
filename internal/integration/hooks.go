@@ -454,6 +454,14 @@ func (h *Hooks) HandlePOSRefunded(ctx context.Context, tx pgx.Tx, evt pos.Refund
 	if err != nil {
 		return err
 	}
+	// The sale says which accounts it earned on: the mapping may have changed since.
+	earned, err := creditsOf(ctx, tx, posSale(evt.TicketID))
+	if err != nil {
+		return err
+	}
+	for i := range min(len(lines), len(earned)) {
+		lines[i].AccountID = earned[i]
+	}
 	lines = slices.DeleteFunc(lines, func(l journals.PostingLineInput) bool { return l.Credit == 0 })
 	for i := range lines {
 		lines[i].Debit, lines[i].Credit = lines[i].Credit, 0
@@ -468,6 +476,16 @@ func (h *Hooks) HandlePOSRefunded(ctx context.Context, tx pgx.Tx, evt pos.Refund
 		lines = append(lines, journals.PostingLineInput{AccountID: account, Credit: round2(part.Amount)})
 	}
 	return h.postDocument(ctx, tx, document{"POS.REFUND", fmt.Sprintf("POSREFUND:%d", evt.RefundID), fmt.Sprintf("POS return %d of sale %d", evt.RefundID, evt.TicketID), ownerOfTicket, evt.TicketID}, time.Now(), evt.ActorID, lines)
+}
+
+// creditsOf returns the accounts that the journal of a document credits, in the order in which it was posted: revenue,
+// then tax for a sale at the till.
+func creditsOf(ctx context.Context, tx pgx.Tx, d document) ([]int64, error) {
+	rows, err := tx.Query(ctx, `SELECT l.account_id FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id WHERE s.module=$1 AND s.ref_id=$2 AND l.credit>0 ORDER BY l.id`, d.module, d.sourceID())
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 // HandleDrawerAccepted posts what a drawer had too much or too little.

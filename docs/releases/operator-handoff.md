@@ -87,8 +87,8 @@ WHERE (b.status = 'SETTLED' AND i.status = 'POSTED') OR (b.status IN ('APPROVED'
 
 Card, QRIS and transfer payments of the past are listed on `/finance/banking/till` as on their way to
 the bank, and earlier differences of drawers on `/pos/history?differences=1` as not accepted. Whoever
-knows the books says which of them were posted by hand ("Posted before"), before anybody records new
-arrivals. Choose the accounts below first if card money should not stay in the account of the till.
+knows the books takes those that were posted by hand off the list ("Everything until a day was posted
+before"), before anybody records new arrivals. Choose the accounts below first if card money should not stay in the account of the till.
 
 ## Accounts that automatic postings need
 

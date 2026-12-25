@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,8 +88,11 @@ func (t *Till) Refund(ctx context.Context, c Cashier, ticketID int64, in Return)
 		}
 		if in.Request != "" {
 			var known bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pos_refunds WHERE ticket_id=$1 AND request=$2)`, ticketID, in.Request).Scan(&known); err != nil || known {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pos_refunds WHERE ticket_id=$1 AND request=$2)`, ticketID, in.Request).Scan(&known); err != nil {
 				return err
+			}
+			if known {
+				return ErrRecorded
 			}
 		}
 		completed := sold.Status == "COMPLETED"
@@ -128,12 +132,12 @@ func (t *Till) Refund(ctx context.Context, c Cashier, ticketID int64, in Return)
 					return ErrInvalidAmount
 				}
 			}
-			event.Gross, event.Tax, event.Money = float64(gross)/100, float64(taxes)/100, money(back)
+			event.Gross, event.Tax = float64(gross)/100, float64(taxes)/100
 		}
+		back = slices.DeleteFunc(back, func(part held) bool { return part.Cents <= 0 })
+		event.Money, sold.Returned = money(back), []MethodCents{}
 		for _, part := range back {
-			if part.Cents <= 0 {
-				continue
-			}
+			sold.Returned = append(sold.Returned, MethodCents{Method: part.Method, Cents: part.Cents})
 			if part.Method == "CASH" {
 				if !open {
 					return ErrNoDrawer
@@ -198,7 +202,7 @@ func linesBack(ctx context.Context, tx pgx.Tx, refund, ticketID int64, wanted ma
 		return false, false, 0, 0, ErrNotFound
 	}
 	var tooMany, old bool
-	err = tx.QueryRow(ctx, `SELECT BOOL_OR(x.back>l.quantity),BOOL_AND(x.back=l.quantity),BOOL_AND(x.now=l.quantity),(COALESCE(SUM(x.price+x.tax),0)*100)::bigint,(COALESCE(SUM(x.tax),0)*100)::bigint,BOOL_OR(t.completed_at IS NULL)
+	err = tx.QueryRow(ctx, `SELECT COALESCE(BOOL_OR(x.back>l.quantity),FALSE),COALESCE(BOOL_AND(x.back=l.quantity),TRUE),COALESCE(BOOL_AND(x.now=l.quantity),TRUE),(COALESCE(SUM(x.price+x.tax),0)*100)::bigint,(COALESCE(SUM(x.tax),0)*100)::bigint,COALESCE(BOOL_OR(t.completed_at IS NULL),FALSE)
 		FROM pos_ticket_lines l JOIN pos_tickets t ON t.id=l.ticket_id
 		CROSS JOIN LATERAL (SELECT COALESCE(SUM(quantity),0) AS back,COALESCE(SUM(quantity) FILTER (WHERE refund_id=$1),0) AS now,SUM(amount) FILTER (WHERE refund_id=$1) AS price,SUM(tax_amount) FILTER (WHERE refund_id=$1) AS tax FROM pos_refund_lines WHERE ticket_line_id=l.id) x
 		WHERE l.ticket_id=$2`, refund, ticketID).Scan(&tooMany, &all, &whole, &gross, &taxes, &old)
@@ -241,7 +245,8 @@ func (t *Till) Accept(ctx context.Context, c Cashier, sessionID int64, day time.
 	return t.inTx(ctx, func(tx pgx.Tx) error {
 		var differenceCents int64
 		var own, accepted, closed bool
-		err := tx.QueryRow(ctx, `SELECT (COALESCE(variance,0)*100)::bigint,$3 IN (cashier_id,COALESCE(closed_by,cashier_id)),accepted_at IS NOT NULL,status='CLOSED' FROM pos_sessions WHERE id=$1 AND company_id=$2 FOR UPDATE`, sessionID, c.CompanyID, c.UserID).Scan(&differenceCents, &own, &accepted, &closed)
+		var opened time.Time
+		err := tx.QueryRow(ctx, `SELECT (COALESCE(variance,0)*100)::bigint,$3 IN (cashier_id,COALESCE(closed_by,cashier_id)),accepted_at IS NOT NULL,status='CLOSED',opened_at FROM pos_sessions WHERE id=$1 AND company_id=$2 FOR UPDATE`, sessionID, c.CompanyID, c.UserID).Scan(&differenceCents, &own, &accepted, &closed, &opened)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return ErrNotFound
@@ -253,6 +258,8 @@ func (t *Till) Accept(ctx context.Context, c Cashier, sessionID int64, day time.
 			return ErrAccepted
 		case own:
 			return ErrOwnDrawer
+		case !booked && (day.Before(shared.BusinessDate(opened)) || day.After(shared.BusinessToday())):
+			return ErrDrawerDay
 		}
 		if _, err := tx.Exec(ctx, `UPDATE pos_sessions SET accepted_by=$2,accepted_at=NOW(),accepted_note=$3 WHERE id=$1`, sessionID, c.UserID, note); err != nil {
 			return err

@@ -32,6 +32,8 @@ var (
 	ErrOwnDrawer     = errors.New("pos: difference of one's own drawer")
 	ErrAccepted      = errors.New("pos: difference was accepted before")
 	ErrNoDifference  = errors.New("pos: drawer has no difference")
+	ErrRecorded      = errors.New("pos: return was recorded before")
+	ErrDrawerDay     = errors.New("pos: difference is posted after the session began and not in the future")
 )
 
 func init() {
@@ -54,6 +56,8 @@ func init() {
 		ErrOwnDrawer:     "Selisih laci diterima oleh orang lain, bukan kasirnya atau yang menghitungnya / Somebody else accepts the difference of a drawer, not its cashier or who counted it",
 		ErrAccepted:      "Selisih ini sudah diterima / This difference has been accepted already",
 		ErrNoDifference:  "Laci ini tidak memiliki selisih / This drawer has no difference",
+		ErrRecorded:      "Pengembalian ini sudah dicatat; buka lagi halaman tiketnya untuk yang berikutnya / This return was recorded before; open the page of the ticket again for the next one",
+		ErrDrawerDay:     "Tanggal jurnal tidak boleh sebelum sesi dibuka atau setelah hari ini / The date of the journal is not before the session was opened, nor after today",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
 	}

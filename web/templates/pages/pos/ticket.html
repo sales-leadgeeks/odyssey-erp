@@ -33,7 +33,7 @@
             <div class="card__header"><h2 class="card__title">Pengembalian / Returns</h2></div>
             <div class="table-wrap"><table class="table">
                 <thead><tr><th>Waktu / Time</th><th>Oleh / By</th><th>Barang / Goods</th><th>Alasan / Reason</th><th>Uang lewat / Money by</th><th class="numeric-right">Jumlah / Amount</th></tr></thead>
-                <tbody>{{ range .Data.Refunds }}<tr><td><a href="/pos/history/sessions/{{ .SessionID }}">{{ formatDateTime .At }}</a></td><td data-verbatim>{{ .By }}</td><td data-verbatim>{{ .Goods }}</td><td data-verbatim>{{ .Reason }}</td><td>{{ range .Ways }}<span>{{ template "pos_method" . }}</span> {{ end }}</td><td class="numeric-right">{{ formatCurrency $t.Currency .Amount }}</td></tr>{{ end }}</tbody>
+                <tbody>{{ range .Data.Refunds }}<tr><td><a href="/pos/history/sessions/{{ .SessionID }}">{{ formatDateTime .At }}</a></td><td data-verbatim>{{ .By }}</td><td data-verbatim>{{ .Goods }}</td><td data-verbatim>{{ .Reason }}</td><td>{{ range .Ways }}<span>{{ template "pos_method" .Method }}</span> <span>{{ formatCurrency $t.Currency .Amount }}</span><br>{{ end }}</td><td class="numeric-right">{{ formatCurrency $t.Currency .Amount }}</td></tr>{{ end }}</tbody>
             </table></div>
         </section>{{ end }}
     </div>

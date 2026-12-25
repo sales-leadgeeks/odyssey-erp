@@ -1,6 +1,7 @@
 -- The release before knows one refund of a whole ticket, by the number of the ticket, and nothing of settlements. This
 -- stops while there is something that it would read wrongly: goods that came back one by one, a refund with a tax record
--- of its own number, and money that was settled.
+-- of its own number, and money that was settled. It also forgets on which account card money is, so take what is on
+-- its way off that account by hand before coming back to 000208.
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM pos_refunds r JOIN pos_tickets t ON t.id = r.ticket_id
         WHERE t.status = 'COMPLETED' OR EXISTS (SELECT 1 FROM pos_refunds o WHERE o.ticket_id = r.ticket_id AND o.id <> r.id)) THEN
@@ -30,7 +31,9 @@ $$;
 CREATE TRIGGER trg_pos_ticket_tax_capture AFTER UPDATE OF status ON pos_tickets
     FOR EACH ROW WHEN (NEW.tax_amount > 0 AND NEW.completed_at IS NOT NULL AND (NEW.status = 'COMPLETED' AND OLD.status <> 'COMPLETED' OR NEW.status = 'REFUNDED' AND OLD.status = 'COMPLETED')) EXECUTE FUNCTION enqueue_pos_ticket_tax_capture();
 -- What still waits to be recorded goes by ticket again.
-UPDATE tax_capture_outbox o SET source_id = r.ticket_id FROM pos_refunds r WHERE o.source_type = 'POS_REFUND' AND r.id = o.source_id AND r.id <> r.ticket_id;
+-- Below zero first: the number of one can be that of the other's ticket.
+UPDATE tax_capture_outbox o SET source_id = -r.ticket_id FROM pos_refunds r WHERE o.source_type = 'POS_REFUND' AND r.id = o.source_id AND r.id <> r.ticket_id;
+UPDATE tax_capture_outbox SET source_id = -source_id WHERE source_type = 'POS_REFUND' AND source_id < 0;
 
 ALTER TABLE pos_sessions DROP COLUMN accepted_note, DROP COLUMN accepted_at, DROP COLUMN accepted_by, DROP COLUMN closed_by;
 DROP INDEX idx_pos_sessions_company;

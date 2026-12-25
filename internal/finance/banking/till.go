@@ -1,9 +1,11 @@
 package banking
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -29,6 +32,7 @@ var (
 	ErrBaseOnly     = errors.New("banking: money of the till is in the base currency")
 	ErrUndone       = errors.New("banking: settlement was taken back before")
 	ErrWhy          = errors.New("banking: reason is required")
+	ErrArrivalDay   = errors.New("banking: money arrives after it was taken and not in the future")
 )
 
 func init() {
@@ -38,6 +42,7 @@ func init() {
 		ErrBaseOnly:     "Pilih rekening dalam mata uang perusahaan / Choose an account in the currency of the company",
 		ErrUndone:       "Penerimaan ini sudah dibatalkan / This settlement was taken back before",
 		ErrWhy:          "Tulis alasannya / Enter the reason",
+		ErrArrivalDay:   "Tanggal masuk tidak boleh sebelum hari penjualan yang dipilih atau setelah hari ini / The day of arrival is not before a chosen day of sale, nor after today",
 	} {
 		shared.RegisterUserSafeMessage(err, text)
 	}
@@ -75,47 +80,32 @@ const (
 	tillAccount = `(SELECT m.account_id FROM account_mappings m WHERE m.module='POS' AND m.key='pos.cash' LIMIT 1)`
 	// onTheWay follows the tables p, a payment or part of a refund, k, its ticket, s, the session of the sale. A
 	// refund of an early release is written down nowhere but in the status of the ticket, so it leaves nothing.
-	onTheWay  = ` k.company_id=$1 AND p.method<>'CASH' AND p.settlement_id IS NULL AND (k.status='COMPLETED' OR k.status='REFUNDED' AND EXISTS (SELECT 1 FROM pos_refunds o WHERE o.ticket_id=k.id))`
-	taken     = ` FROM pos_payments p JOIN pos_tickets k ON k.id=p.ticket_id JOIN pos_sessions s ON s.id=k.session_id WHERE` + onTheWay
-	givenBack = ` FROM pos_refund_payments p JOIN pos_refunds r ON r.id=p.refund_id JOIN pos_tickets k ON k.id=r.ticket_id JOIN pos_sessions s ON s.id=k.session_id WHERE` + onTheWay
-	soldOn    = `COALESCE(k.completed_at,k.created_at)::date`
-	ofGroup   = ` AND s.terminal_id=$2 AND p.method=$3 AND COALESCE(p.account_id,` + tillAccount + `,0)=$4 AND `
+	onTheWay = ` k.company_id=$1 AND p.method<>'CASH' AND p.settlement_id IS NULL AND (k.status='COMPLETED' OR k.status='REFUNDED' AND EXISTS (SELECT 1 FROM pos_refunds o WHERE o.ticket_id=k.id))`
+	// waitingMoney is every payment, and every part of a refund, that is on its way.
+	waitingMoney = ` waiting AS (SELECT p.id AS payment,NULL::bigint AS refund,s.terminal_id,p.method,COALESCE(k.completed_at,k.created_at)::date AS day,COALESCE(p.account_id,` + tillAccount + `,0) AS account_id,p.amount
+			FROM pos_payments p JOIN pos_tickets k ON k.id=p.ticket_id JOIN pos_sessions s ON s.id=k.session_id WHERE` + onTheWay + `
+		UNION ALL SELECT NULL,p.refund_id,s.terminal_id,p.method,r.created_at::date,COALESCE(p.account_id,` + tillAccount + `,0),-p.amount
+			FROM pos_refund_payments p JOIN pos_refunds r ON r.id=p.refund_id JOIN pos_tickets k ON k.id=r.ticket_id JOIN pos_sessions s ON s.id=k.session_id WHERE` + onTheWay + `)`
+	// settled marks what picked holds with settlement $2.
+	settled = `,came AS (UPDATE pos_payments p SET settlement_id=$2 FROM picked x WHERE p.id=x.payment RETURNING x.place,x.amount),
+		went AS (UPDATE pos_refund_payments p SET settlement_id=$2 FROM picked x WHERE p.refund_id=x.refund AND p.method=x.method RETURNING x.place,x.amount),
+		moved AS (SELECT place,SUM(amount) AS amount FROM (SELECT * FROM came UNION ALL SELECT * FROM went) m GROUP BY place)`
+	tillRows = 300
 )
 
-// TillMoney lists what is on its way to the bank until a day, the oldest first.
-func (s *Service) TillMoney(ctx context.Context, company int64, until time.Time) ([]OnTheWay, error) {
-	rows, err := s.pool.Query(ctx, `SELECT m.terminal_id,t.code||' '||t.name,m.method,m.day::timestamptz,COALESCE(m.account_id,`+tillAccount+`,0) AS account_id,'',COUNT(*)::int,SUM(m.amount)::numeric(20,2)::text
-		FROM (SELECT s.terminal_id,p.method,`+soldOn+` AS day,p.account_id,p.amount`+taken+`
-			UNION ALL SELECT s.terminal_id,p.method,r.created_at::date,p.account_id,-p.amount`+givenBack+`) m JOIN pos_terminals t ON t.id=m.terminal_id
-		WHERE m.day<=$2 GROUP BY 1,2,3,m.day,5 ORDER BY m.day,2,3,5 LIMIT 300`, company, until)
+// TillMoney lists what is on its way to the bank between two days, the oldest first; from may be zero. more says that
+// it is not all.
+func (s *Service) TillMoney(ctx context.Context, company int64, from, until time.Time) (list []OnTheWay, more bool, err error) {
+	rows, err := s.pool.Query(ctx, `WITH`+waitingMoney+` SELECT w.terminal_id,t.code||' '||t.name,w.method,w.day::timestamptz,w.account_id,COALESCE(a.code||' '||a.name,''),COUNT(*)::int,SUM(w.amount)::numeric(20,2)::text
+		FROM waiting w JOIN pos_terminals t ON t.id=w.terminal_id LEFT JOIN accounts a ON a.id=w.account_id
+		WHERE w.day BETWEEN $2 AND $3 GROUP BY 1,2,3,w.day,5,6 ORDER BY w.day,2,3,5 LIMIT $4`, company, from, until, tillRows+1)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[OnTheWay])
-	if err != nil {
-		return nil, err
+	if list, err = pgx.CollectRows(rows, pgx.RowToStructByPos[OnTheWay]); len(list) > tillRows {
+		return list[:tillRows], true, err
 	}
-	names := map[int64]string{}
-	if rows, err = s.pool.Query(ctx, `SELECT id,code||' '||name FROM accounts WHERE id=ANY($1)`, accountsOf(list)); err != nil {
-		return nil, err
-	}
-	var id int64
-	var name string
-	if _, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error { names[id] = name; return nil }); err != nil {
-		return nil, err
-	}
-	for i := range list {
-		list[i].Account = names[list[i].AccountID]
-	}
-	return list, nil
-}
-
-func accountsOf(list []OnTheWay) []int64 {
-	out := make([]int64, len(list))
-	for i, m := range list {
-		out[i] = m.AccountID
-	}
-	return out
+	return list, false, err
 }
 
 // Arrival is money of the till that the bank has paid out.
@@ -145,11 +135,66 @@ const (
 	tillPath   = "/finance/banking/till"
 )
 
+// oneSettlement lets one person at a time settle the money of a company, so that nobody waits for the rows of another
+// in a different order.
+func oneSettlement(ctx context.Context, tx pgx.Tx, company int64) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('till_money',$1))`, company)
+	return err
+}
+
+func (s *Service) newSettlement(ctx context.Context, tx pgx.Tx, actor Actor, in Arrival, bank int64) (id int64, err error) {
+	if err := oneSettlement(ctx, tx, actor.CompanyID); err != nil {
+		return 0, err
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO pos_settlements(company_id,request,bank_account_id,day,gross,received,note,created_by) VALUES($1,$2,NULLIF($3::bigint,0),$4,0,0,$5,$6) RETURNING id`,
+		actor.CompanyID, in.Request, bank, in.Day, in.Note, actor.UserID).Scan(&id)
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23505" {
+		return 0, ErrTwice
+	}
+	return id, err
+}
+
+// MarkPosted takes everything until a day off the list, because somebody has posted it before: an earlier release did
+// not follow this money.
+func (s *Service) MarkPosted(ctx context.Context, actor Actor, request uuid.UUID, until time.Time, note string) error {
+	if note = shared.CleanText(strings.TrimSpace(note), 200); note == "" {
+		return ErrWhy
+	}
+	if until.IsZero() || until.After(shared.BusinessToday()) {
+		return ErrDate
+	}
+	if request == uuid.Nil {
+		request = uuid.New()
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		settlement, err := s.newSettlement(ctx, tx, actor, Arrival{Request: request, Day: until, Note: note}, 0)
+		if err != nil {
+			return err
+		}
+		var gross *string
+		if err := tx.QueryRow(ctx, `WITH`+waitingMoney+`,picked AS (SELECT *,1::bigint AS place FROM waiting WHERE day<=$3)`+settled+` SELECT amount::numeric(20,2)::text FROM moved UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT 1 FROM moved)`, actor.CompanyID, settlement, until).Scan(&gross); err != nil {
+			return err
+		}
+		if gross == nil {
+			return ErrNoRows
+		}
+		if _, err := tx.Exec(ctx, `UPDATE pos_settlements SET gross=$2::numeric WHERE id=$1`, settlement, *gross); err != nil {
+			return err
+		}
+		return s.record(ctx, tx, actor, "till_money.marked", "pos_settlement", strconv.FormatInt(settlement, 10), map[string]any{"until": until.Format(time.DateOnly), "gross": *gross, "note": note, "booked_before": true})
+	})
+}
+
+// place is an account of the ledger, and the warehouse and branch that a sale named.
+type place struct{ account, warehouse, branch int64 }
+
 // Settle records that chosen money of the till has reached a bank account. What is missing is the charge of the bank.
+// When more was given back than taken, the bank takes money.
 func (s *Service) Settle(ctx context.Context, actor Actor, in Arrival) error {
-	in.Note = shared.CleanText(strings.TrimSpace(in.Note), 500)
+	in.Note = shared.CleanText(strings.TrimSpace(in.Note), 200)
 	switch {
-	case len(in.Money) == 0 || len(in.Money) > 300:
+	case len(in.Money) == 0 || len(in.Money) > tillRows:
 		return ErrNoRows
 	case in.Day.IsZero():
 		return ErrDate
@@ -159,11 +204,27 @@ func (s *Service) Settle(ctx context.Context, actor Actor, in Arrival) error {
 	if in.Request == uuid.Nil {
 		in.Request = uuid.New()
 	}
+	slices.Sort(in.Money)
+	var terminals, accounts []int64
+	var kinds, days, amounts []string
+	for _, name := range slices.Compact(in.Money) {
+		money, ok := parseOnTheWay(name)
+		if !ok {
+			return ErrInvalid
+		}
+		if !in.Booked && (money.Day.After(in.Day) || in.Day.After(shared.BusinessToday())) {
+			return ErrArrivalDay
+		}
+		if _, err := fx.ParseDecimal(money.Amount); err != nil {
+			return ErrInvalid
+		}
+		terminals, kinds, days, accounts, amounts = append(terminals, money.TerminalID), append(kinds, money.Method), append(days, money.Day.Format(time.DateOnly)), append(accounts, money.AccountID), append(amounts, money.Amount)
+	}
 	var bank BankAccount
 	received := fx.Decimal{}
 	if !in.Booked {
 		var err error
-		if received, err = amountOf(in.Received); err != nil || received.Cmp(fx.Decimal{}) <= 0 {
+		if received, err = amountOf(in.Received); err != nil {
 			return ErrAmount
 		}
 		if bank, err = account(ctx, s.pool, actor.CompanyID, in.BankID); err != nil {
@@ -181,48 +242,44 @@ func (s *Service) Settle(ctx context.Context, actor Actor, in Arrival) error {
 		}
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var settlement int64
-		err := tx.QueryRow(ctx, `INSERT INTO pos_settlements(company_id,request,bank_account_id,day,gross,received,note,created_by) VALUES($1,$2,NULLIF($3::bigint,0),$4,0,$5::numeric,$6,$7) RETURNING id`,
-			actor.CompanyID, in.Request, bank.ID, in.Day, received.String(), in.Note, actor.UserID).Scan(&settlement)
-		var pg *pgconn.PgError
-		if errors.As(err, &pg) && pg.Code == "23505" {
-			return ErrTwice
-		}
+		settlement, err := s.newSettlement(ctx, tx, actor, in, bank.ID)
 		if err != nil {
 			return err
 		}
-		gross, moves := fx.Decimal{}, map[int64]fx.Decimal{}
-		slices.Sort(in.Money) // everybody locks in one order
-		for _, name := range slices.Compact(in.Money) {
-			money, ok := parseOnTheWay(name)
-			if !ok {
-				return ErrInvalid
-			}
-			var amount string
-			if err := tx.QueryRow(ctx, `WITH came AS (UPDATE pos_payments SET settlement_id=$6 WHERE id IN (SELECT p.id`+taken+ofGroup+soldOn+`=$5 FOR UPDATE OF p) RETURNING amount),
-					went AS (UPDATE pos_refund_payments b SET settlement_id=$6 WHERE (b.refund_id,b.method) IN (SELECT p.refund_id,p.method`+givenBack+ofGroup+`r.created_at::date=$5 FOR UPDATE OF p) RETURNING amount)
-				SELECT (COALESCE((SELECT SUM(amount) FROM came),0)-COALESCE((SELECT SUM(amount) FROM went),0))::numeric(20,2)::text`,
-				actor.CompanyID, money.TerminalID, money.Method, money.AccountID, money.Day, settlement).Scan(&amount); err != nil {
-				return err
-			}
-			if amount != money.Amount {
-				return ErrMoneyChanged
-			}
-			value, err := fx.ParseDecimal(amount)
-			if err != nil {
-				return err
-			}
-			gross, moves[money.AccountID] = gross.Add(value), moves[money.AccountID].Sub(value)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE pos_settlements SET gross=$2::numeric WHERE id=$1`, settlement, gross.String()); err != nil {
+		rows, err := tx.Query(ctx, `WITH`+waitingMoney+`,chosen AS (SELECT * FROM UNNEST($3::bigint[],$4::text[],$5::text[]::date[],$6::bigint[],$7::text[]::numeric[]) WITH ORDINALITY AS c(terminal_id,method,day,account_id,amount,place)),
+				picked AS (SELECT w.*,c.place FROM waiting w JOIN chosen c USING (terminal_id,method,day,account_id))`+settled+`
+			SELECT c.account_id,COALESCE(w.id,0),COALESCE(w.branch_id,0),COALESCE(m.amount,0)::numeric(20,2)::text,COALESCE(m.amount=c.amount,FALSE)
+			FROM chosen c LEFT JOIN moved m USING (place) LEFT JOIN pos_terminals t ON t.id=c.terminal_id LEFT JOIN warehouses w ON w.id=t.warehouse_id`, actor.CompanyID, settlement, terminals, kinds, days, accounts, amounts)
+		if err != nil {
 			return err
 		}
+		gross, moves, same := fx.Decimal{}, map[place]fx.Decimal{}, true
+		var from place
+		var amount string
+		var seen bool
+		if _, err := pgx.ForEachRow(rows, []any{&from.account, &from.warehouse, &from.branch, &amount, &seen}, func() error {
+			value, err := fx.ParseDecimal(amount)
+			gross, moves[from], same = gross.Add(value), moves[from].Sub(value), same && seen
+			return err
+		}); err != nil {
+			return err
+		}
+		if !same {
+			return ErrMoneyChanged
+		}
 		meta := map[string]any{"gross": gross.String(), "received": received.String(), "note": in.Note, "booked_before": in.Booked}
+		if _, err := tx.Exec(ctx, `UPDATE pos_settlements SET gross=$2::numeric,received=$3::numeric WHERE id=$1`, settlement, gross.String(), received.String()); err != nil {
+			return err
+		}
 		if in.Booked {
 			return s.record(ctx, tx, actor, "till_money.marked", "pos_settlement", strconv.FormatInt(settlement, 10), meta)
 		}
+		nothing := fx.Decimal{}
+		if received.Cmp(nothing) <= 0 && gross.Cmp(nothing) > 0 {
+			return ErrAmount
+		}
 		fee := gross.Sub(received)
-		if fee.Cmp(fx.Decimal{}) < 0 {
+		if fee.Cmp(nothing) < 0 {
 			return ErrTooMuch
 		}
 		if !fee.IsZero() {
@@ -230,36 +287,54 @@ func (s *Service) Settle(ctx context.Context, actor Actor, in Arrival) error {
 			if err != nil {
 				return err
 			}
-			moves[charges.AccountID] = moves[charges.AccountID].Add(fee)
+			moves[place{account: charges.AccountID}] = fee
 		}
-		moves[bank.GLAccountID] = moves[bank.GLAccountID].Add(received)
-		journal, err := s.postMoves(ctx, tx, actor, in, moves)
+		moves[place{account: bank.GLAccountID}] = moves[place{account: bank.GLAccountID}].Add(received)
+		journal, err := s.postMoves(ctx, tx, actor, in, bank.GLAccountID, moves)
 		if err != nil {
 			return err
 		}
-		if err := insert(ctx, tx, in.Request, bank.ID, Entry{Date: in.Day, Reference: in.Note}, received, "Uang kartu dan transfer dari kasir / Card and transfer money of the till", journal); err != nil {
-			return err
+		if !received.IsZero() {
+			if err := insert(ctx, tx, in.Request, bank.ID, Entry{Date: in.Day, Reference: in.Note}, received, "Uang kartu dan transfer dari kasir / Card and transfer money of the till", journal); err != nil {
+				return err
+			}
 		}
 		meta["bank_account_id"], meta["journal_id"], meta["fee"] = bank.ID, journal, fee.String()
 		return s.record(ctx, tx, actor, "till_money.settled", "pos_settlement", strconv.FormatInt(settlement, 10), meta)
 	})
 }
 
-// postMoves posts what each account gains or loses. The till and the bank may share an account of the ledger, which
-// then has nothing to move.
-func (s *Service) postMoves(ctx context.Context, tx pgx.Tx, actor Actor, in Arrival, moves map[int64]fx.Decimal) (*int64, error) {
+// postMoves posts what each account gains or loses, where the sales have named a warehouse and a branch. The till and
+// the bank may share an account of the ledger, which then has nothing to move.
+func (s *Service) postMoves(ctx context.Context, tx pgx.Tx, actor Actor, in Arrival, bank int64, moves map[place]fx.Decimal) (*int64, error) {
 	period, err := OpenPeriod(ctx, tx, actor.CompanyID, in.Day)
 	if err != nil {
 		return nil, err
 	}
-	var lines []journals.PostingLineInput
-	for _, id := range sortedKeys(moves) {
-		switch amount := moves[id]; amount.Cmp(fx.Decimal{}) {
-		case 1:
-			lines = append(lines, journals.PostingLineInput{AccountID: id, DebitDecimal: amount})
-		case -1:
-			lines = append(lines, journals.PostingLineInput{AccountID: id, CreditDecimal: negative(amount)})
+	for at, amount := range moves {
+		if at.account == bank && at != (place{account: bank}) {
+			moves[place{account: bank}] = moves[place{account: bank}].Add(amount)
+			delete(moves, at)
 		}
+	}
+	places := slices.SortedFunc(maps.Keys(moves), func(a, b place) int {
+		return cmp.Or(cmp.Compare(a.account, b.account), cmp.Compare(a.warehouse, b.warehouse), cmp.Compare(a.branch, b.branch))
+	})
+	var lines []journals.PostingLineInput
+	for _, at := range places {
+		line := journals.PostingLineInput{AccountID: at.account}
+		if at.warehouse > 0 {
+			line.Warehouse, line.BranchID = &at.warehouse, &at.branch
+		}
+		switch amount := moves[at]; amount.Cmp(fx.Decimal{}) {
+		case 0:
+			continue
+		case 1:
+			line.DebitDecimal = amount
+		default:
+			line.CreditDecimal = negative(amount)
+		}
+		lines = append(lines, line)
 	}
 	if len(lines) == 0 {
 		return nil, nil
@@ -269,15 +344,6 @@ func (s *Service) postMoves(ctx context.Context, tx pgx.Tx, actor Actor, in Arri
 	}
 	entry, err := s.ledger.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: actor.CompanyID, PeriodID: period, Date: in.Day, SourceModule: moduleTill, SourceID: in.Request, Memo: "Card and transfer money of the till", PostedBy: actor.UserID, OpenPeriodOnly: true, Lines: lines})
 	return &entry.ID, err
-}
-
-func sortedKeys(moves map[int64]fx.Decimal) []int64 {
-	keys := make([]int64, 0, len(moves))
-	for id := range moves {
-		keys = append(keys, id)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // Settlements lists the last ones.
@@ -293,7 +359,7 @@ func (s *Service) Settlements(ctx context.Context, company int64) ([]Settlement,
 // Unsettle takes a settlement back on a day: the opposite journal and bank transaction, and the money is on its way
 // again.
 func (s *Service) Unsettle(ctx context.Context, actor Actor, id int64, day time.Time, why string) error {
-	if why = shared.CleanText(strings.TrimSpace(why), 500); why == "" {
+	if why = shared.CleanText(strings.TrimSpace(why), 200); why == "" {
 		return ErrWhy
 	}
 	if day.IsZero() {
@@ -304,7 +370,11 @@ func (s *Service) Unsettle(ctx context.Context, actor Actor, id int64, day time.
 		var bank *int64
 		var amount string
 		var undone bool
-		err := tx.QueryRow(ctx, `SELECT request,bank_account_id,received::text,undone_at IS NOT NULL FROM pos_settlements WHERE id=$1 AND company_id=$2 FOR UPDATE`, id, actor.CompanyID).Scan(&request, &bank, &amount, &undone)
+		var posted time.Time
+		if err := oneSettlement(ctx, tx, actor.CompanyID); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `SELECT request,bank_account_id,received::text,undone_at IS NOT NULL,day FROM pos_settlements WHERE id=$1 AND company_id=$2 FOR UPDATE`, id, actor.CompanyID).Scan(&request, &bank, &amount, &undone, &posted)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -319,11 +389,6 @@ func (s *Service) Unsettle(ctx context.Context, actor Actor, id int64, day time.
 			if err != nil {
 				return err
 			}
-			var journal *int64
-			var posted time.Time
-			if err := tx.QueryRow(ctx, `SELECT gl_journal_id,date FROM bank_transactions WHERE id=$1`, request).Scan(&journal, &posted); err != nil {
-				return err
-			}
 			if day.Before(posted) {
 				return ErrDate
 			}
@@ -331,15 +396,18 @@ func (s *Service) Unsettle(ctx context.Context, actor Actor, id int64, day time.
 			if err != nil {
 				return err
 			}
-			if journal != nil {
-				entry, err := s.ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: actor.CompanyID, SourceModule: moduleTill, SourceID: request, PeriodID: period, Date: day, Memo: "Taken back: card and transfer money of the till", PostedBy: actor.UserID})
-				if err != nil {
+			// Without a journal the till and the bank share an account.
+			var journal *int64
+			entry, err := s.ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: actor.CompanyID, SourceModule: moduleTill, SourceID: request, PeriodID: period, Date: day, Memo: "Taken back: card and transfer money of the till", PostedBy: actor.UserID})
+			if err == nil {
+				journal = &entry.ID
+			} else if !errors.Is(err, accountingshared.ErrJournalNotFound) {
+				return err
+			}
+			if !received.IsZero() {
+				if err := insert(ctx, tx, uuid.NewSHA1(request, []byte("undone")), *bank, Entry{Date: day, Reference: why}, negative(received), "Dibatalkan: uang kartu dan transfer dari kasir / Taken back: card and transfer money of the till", journal); err != nil {
 					return err
 				}
-				journal = &entry.ID
-			}
-			if err := insert(ctx, tx, uuid.NewSHA1(request, []byte("undone")), *bank, Entry{Date: day, Reference: why}, negative(received), "Dibatalkan: uang kartu dan transfer dari kasir / Taken back: card and transfer money of the till", journal); err != nil {
-				return err
 			}
 		}
 		if _, err := tx.Exec(ctx, `WITH came AS (UPDATE pos_payments SET settlement_id=NULL WHERE settlement_id=$1),went AS (UPDATE pos_refund_payments SET settlement_id=NULL WHERE settlement_id=$1)
@@ -361,7 +429,8 @@ func (h *Handler) till(w http.ResponseWriter, r *http.Request) {
 	if until.IsZero() {
 		until = shared.BusinessToday()
 	}
-	money, err := h.service.TillMoney(r.Context(), company, until)
+	from := formDate(r, "from")
+	money, more, err := h.service.TillMoney(r.Context(), company, from, until)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -382,12 +451,17 @@ func (h *Handler) till(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accounts = slices.DeleteFunc(accounts, func(a Summary) bool { return a.Account.Currency != base || a.Account.usable() != nil })
-	h.render(w, r, "pages/finance/banking/till.html", "Uang kartu dari kasir / Card money of the till", http.StatusOK, map[string]any{"Money": money, "Accounts": accounts, "Settlements": settlements, "Currency": base, "Until": until})
+	h.render(w, r, "pages/finance/banking/till.html", "Uang kartu dari kasir / Card money of the till", http.StatusOK, map[string]any{"Money": money, "Accounts": accounts, "Settlements": settlements, "Currency": base, "From": from, "Until": until, "More": more, "Rows": tillRows, "Yesterday": shared.BusinessToday().AddDate(0, 0, -1)})
 }
 
 func (h *Handler) settle(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	request, _ := uuid.Parse(r.FormValue("request"))
+	if r.FormValue("everything") == "1" {
+		err := h.service.MarkPosted(r.Context(), actorOf(r), request, formDate(r, "date"), r.FormValue("note"))
+		h.outcome(w, r, tillPath, "Dikeluarkan dari daftar / Taken off the list", err)
+		return
+	}
 	err := h.service.Settle(r.Context(), actorOf(r), Arrival{Request: request, Money: r.PostForm["money"], BankID: formID(r, "bank_account_id"), Day: formDate(r, "date"), Received: r.FormValue("received"), Note: r.FormValue("note"), Booked: r.FormValue("booked") == "1"})
 	if errors.Is(err, ErrNotFound) {
 		h.fail(w, r, err)

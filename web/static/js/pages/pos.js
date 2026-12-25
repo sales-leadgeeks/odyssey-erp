@@ -292,13 +292,14 @@
         const name = t => (list.dataset.history && state.cashier.manages
             ? `<a href="${esc(list.dataset.history)}${t.id}" target="_blank" rel="noopener">${esc(t.number)}</a>` : esc(t.number));
         const refundable = t => state.cashier.manages && (t.status === 'COMPLETED' || (t.status === 'DRAFT' && t.paid_cents > 0));
-        const status = t => (t.status === 'DRAFT' && t.paid_cents > 0 ? `DIBAYAR SEBAGIAN ${formatMoney(t.paid_cents)}` : t.status);
+        const status = t => (t.status === 'DRAFT' && t.paid_cents > 0 ? `DIBAYAR SEBAGIAN ${formatMoney(t.paid_cents)}`
+            : `${t.status}${t.returned_cents > 0 ? ` · dikembalikan ${formatMoney(t.returned_cents)}` : ''}`);
         list.innerHTML = !tickets || tickets.length === 0
             ? `<p class="pos-form-label">${tickets ? 'Tidak ada tiket.' : 'Tiket tidak dapat dimuat.'}</p>`
             : tickets.map(t => `
                 <div class="pos-terminal-row">
                     <div><strong>${name(t)}</strong><br><small>${esc(new Date(t.created_at).toLocaleString('id-ID'))} · ${esc(status(t))}</small></div>
-                    <div>${formatMoney(t.total_cents)} ${refundable(t) ? `<button class="btn pos-action-btn" data-refund="${t.id}">Refund</button>` : ''}</div>
+                    <div>${formatMoney(t.total_cents)} ${refundable(t) ? `<button class="btn pos-action-btn" data-refund="${t.id}" data-left="${t.paid_cents - t.returned_cents}">Refund ${formatMoney(t.paid_cents - t.returned_cents)}</button>` : ''}</div>
                 </div>`).join('');
     }
 
@@ -308,11 +309,13 @@
         document.getElementById('posTicketsModal').classList.add('is-open');
     }
 
-    async function refundTicket(id) {
-        const reason = prompt('Alasan pengembalian uang:');
+    async function refundTicket(id, left) {
+        const reason = prompt(`Alasan pengembalian ${formatMoney(left)}:`);
         if (!reason || !reason.trim()) return;
         try {
-            await send(`/pos/tickets/${id}/refund`, { reason: reason.trim() });
+            const names = { CASH: 'tunai', CARD: 'kartu, di mesinnya', BANK: 'QRIS atau transfer' };
+            const refunded = await send(`/pos/tickets/${id}/refund`, { reason: reason.trim() });
+            alert(`Kembalikan ${(refunded.returned || []).map(part => `${formatMoney(part.cents)} ${names[part.method]}`).join(', ')}.`);
         } catch (err) {
             alert(err.message);
         }
@@ -975,7 +978,7 @@ Kembalian         : ${formatMoney(data.change)}
         document.getElementById('posTicketsBtn')?.addEventListener('click', openTicketsModal);
         document.getElementById('posTicketList')?.addEventListener('click', e => {
             const btn = e.target.closest('[data-refund]');
-            if (btn) refundTicket(Number(btn.dataset.refund));
+            if (btn) refundTicket(Number(btn.dataset.refund), Number(btn.dataset.left));
         });
 
         // Modal Close buttons

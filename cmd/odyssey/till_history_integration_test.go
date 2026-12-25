@@ -90,7 +90,14 @@ func TestGoodsComeBackOneByOne(t *testing.T) {
 
 	// One of three: 99.97 and 11.50. The cash that was paid is not enough, so the rest goes to the card.
 	f.stock(f.a, 7, 60) // something dearer has arrived
-	require.Contains(t, f.returns(f.manager, sale, "CASH", line, "1"), "The return was recorded")
+	form := url.Values{"reason": {"broken"}, "method": {"CASH"}, "request": {uuid.NewString()}, "ticket_line_id": {line}, "quantity": {"1"}}
+	_, said := f.manager.tell(ticketPage(sale)+"/return", form)
+	require.Regexp(t, `Give back cash \w+ 39,39, card \w+ 72,08`, said, "whoever stands at the till has to know")
+	form.Set("quantity", "2")
+	_, said = f.manager.tell(ticketPage(sale)+"/return", form)
+	require.Contains(t, said, "recorded before", "the same form, sent again with something else")
+	require.Regexp(t, `"returned_cents":11147,?`, f.manager.do(http.MethodGet, "/pos/tickets/recent", nil, nil).Body.String())
+	f.exec(`UPDATE account_mappings SET account_id=$1 WHERE key='pos.sales'`, f.chosen("pos.other", "REVENUE")) // the sale stays where it was
 	require.Equal(t, "CASH 39.39, CARD 72.08", f.text(`SELECT STRING_AGG(b.method||' '||TRIM_SCALE(b.amount),', ' ORDER BY b.method DESC) FROM pos_refund_payments b JOIN pos_refunds r ON r.id=b.refund_id WHERE r.ticket_id=$1`, sale))
 	require.Equal(t, "COMPLETED", f.text(`SELECT status FROM pos_tickets WHERE id=$1`, sale))
 	require.Equal(t, "0 227.92", f.balance(f.accounts[0])+" "+f.balance(card))
@@ -98,11 +105,13 @@ func TestGoodsComeBackOneByOne(t *testing.T) {
 	require.Contains(t, f.returns(f.manager, sale, "CASH", line, "1", other, "1"), "The return was recorded")
 	body := f.manager.do(http.MethodGet, ticketPage(sale), nil, nil).Body.String()
 	require.Contains(t, body, "1 × ")
+	require.Contains(t, body, "72,08")
 	require.Contains(t, f.returns(f.manager, sale, "CASH", other, "1"), "More than what is left")
 
-	// The same form twice is one return, and somebody at the terminal takes the rest back.
+	// Somebody at the terminal takes the rest back.
 	require.Contains(t, money(), "CARD 116.45")
-	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", sale), `{"reason":"all of it"}`)
+	require.Contains(t, f.call(f.manager, fmt.Sprintf("/tickets/%d/refund", sale), `{"reason":"all of it"}`).Body.String(), `"returned":[{"method":"CARD","cents":11147}]`)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE e.company_id=$1 AND l.debit=0 AND l.credit=0`, f.company))
 	require.Equal(t, "REFUNDED", f.text(`SELECT status FROM pos_tickets WHERE id=$1`, sale))
 	require.Equal(t, "339.39 34.49", f.text(`SELECT TRIM_SCALE(SUM(b.amount+b.tax_amount))||' '||TRIM_SCALE(SUM(b.tax_amount)) FROM pos_refund_lines b JOIN pos_refunds r ON r.id=b.refund_id WHERE r.ticket_id=$1`, sale))
 	require.Equal(t, "0 0 0", f.books())
@@ -119,13 +128,14 @@ func TestGoodsComeBackOneByOne(t *testing.T) {
 	require.GreaterOrEqual(t, at, 0)
 	require.Equal(t, 4, int(recap[at].DocumentCount))
 	require.Zero(t, recap[at].Difference, "each document as its journal is rounded")
+	require.Equal(t, "34 35", f.text(`SELECT STRING_AGG(v::text,' ' ORDER BY v) FROM (SELECT SUM(ROUND(vat_amount)) AS v FROM tax_documents WHERE company_id=$1 AND source_type LIKE 'POS_%' GROUP BY source_type) x`, f.company), "34.49 sold; 11.50, 11.49 and 11.50 returned, each in whole rupiah")
 	require.EqualValues(t, 3, f.id(`SELECT COUNT(*) FROM tax_documents d JOIN pos_refunds r ON r.id=d.source_id WHERE d.source_type='POS_REFUND' AND r.ticket_id=$1`, sale))
 
 	// Two at once cannot give back more than there is, and a form that is sent twice counts once.
 	second := f.sell(f.cashier, session, f.line(f.a, 4))
 	f.did(f.cashier, fmt.Sprintf("/tickets/%d/payments", second), pay("CASH", f.id(`SELECT (total*100)::bigint FROM pos_tickets WHERE id=$1`, second), "k"))
 	line = f.lineOf(second, f.a)
-	form := url.Values{"reason": {"x"}, "request": {uuid.NewString()}, "ticket_line_id": {line}, "quantity": {"1"}}
+	form = url.Values{"reason": {"x"}, "request": {uuid.NewString()}, "ticket_line_id": {line}, "quantity": {"1"}}
 	var wg sync.WaitGroup
 	for i := range 12 {
 		c := f.signIn("manager")
@@ -145,9 +155,14 @@ func TestGoodsComeBackOneByOne(t *testing.T) {
 	f.did(f.cashier, fmt.Sprintf("/tickets/%d/payments", old), pay("CASH", 1000, "k"))
 	f.exec(`UPDATE pos_tickets SET completed_at=NULL WHERE id=$1`, old)
 	require.Contains(t, f.returns(f.manager, old, "", f.lineOf(old, f.b), "1"), "only be refunded as a whole")
-	_, said := f.manager.tell(ticketPage(old)+"/return", url.Values{"all": {"1"}, "reason": {"x"}})
+	_, said = f.manager.tell(ticketPage(old)+"/return", url.Values{"all": {"1"}, "reason": {"x"}})
 	require.Contains(t, said, "The return was recorded")
 	require.Equal(t, "REFUNDED", f.text(`SELECT status FROM pos_tickets WHERE id=$1`, old))
+	// One of the first release may have no lines.
+	bare := f.id(`INSERT INTO pos_tickets(company_id,session_id,number,currency,total,status,created_by) SELECT company_id,session_id,'BARE'||id,currency,10,'COMPLETED',created_by FROM pos_tickets WHERE id=$1 RETURNING id`, old)
+	f.exec(`INSERT INTO pos_payments(ticket_id,method,amount,idempotency_key) VALUES($1,'CARD',10,'k')`, bare)
+	_, said = f.manager.tell(ticketPage(bare)+"/return", url.Values{"all": {"1"}, "reason": {"x"}})
+	require.Contains(t, said, "Give back card")
 }
 
 // TestSessionsAndTheirDifferences: the sessions of a company are listed with what was counted, and what a drawer had
@@ -161,9 +176,12 @@ func TestSessionsAndTheirDifferences(t *testing.T) {
 	sale := f.sell(f.cashier, session, f.line(f.b, 4))
 	f.did(f.cashier, fmt.Sprintf("/tickets/%d/payments", sale), pay("CASH", 2000, "k"))
 	at := fmt.Sprintf("/pos/history/sessions/%d", session)
+	paidByCard := f.sell(f.cashier, session, f.line(f.b, 1))
+	f.did(f.cashier, fmt.Sprintf("/tickets/%d/payments", paidByCard), pay("CARD", 500, "k"))
 	open := other.do(http.MethodGet, at, nil, nil).Body.String()
 	require.Contains(t, open, "The drawer is still open")
-	require.NotContains(t, open, "120,00", "the cashier counts first")
+	require.Contains(t, open, "Kartu / Card</td>")
+	require.NotContains(t, open, "Tunai / Cash</td>", "the cashier counts first")
 
 	require.Equal(t, http.StatusOK, f.call(f.manager, fmt.Sprintf("/sessions/%d/close", session), `{"closing_amount":118.5}`).Code)
 	list := other.do(http.MethodGet, "/pos/history", nil, nil).Body.String()
@@ -183,10 +201,12 @@ func TestSessionsAndTheirDifferences(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, f.signIn("viewer").do(http.MethodPost, at+"/accept", form, nil).Code)
 	_, said = other.tell(at+"/accept", url.Values{"note": {" "}})
 	require.Contains(t, said, "Enter the reason")
+	_, said = other.tell(at+"/accept", url.Values{"note": {"x"}, "date": {shared.BusinessToday().AddDate(0, 0, -1).Format(time.DateOnly)}})
+	require.Contains(t, said, "not before the session was opened")
 	_, said = other.tell(at+"/accept", form)
 	require.Contains(t, said, "The difference was accepted")
 	require.Contains(t, said, "wrong change")
-	require.Equal(t, "18.5 1.5", f.balance(f.accounts[0])+" "+f.balance(difference), "20 were taken")
+	require.Equal(t, "23.5 1.5", f.balance(f.accounts[0])+" "+f.balance(difference), "20 in cash, and 5 by card, which has no account of its own")
 	_, said = other.tell(at+"/accept", form)
 	require.Contains(t, said, "accepted already")
 	require.NotContains(t, other.do(http.MethodGet, "/pos/history?differences=1", nil, nil).Body.String(), at+`"`)
@@ -259,6 +279,10 @@ func TestCardMoneyReachesTheBank(t *testing.T) {
 	require.Contains(t, arrives("120", foreign, money...), "in the currency of the company")
 	require.Contains(t, arrives("136.51", bank, money...), "More was received")
 	require.Contains(t, arrives("0", bank, money...), "amount")
+	_, said := c.tell(page, url.Values{"money": money, "received": {"120"}, "bank_account_id": {fmt.Sprint(bank)}, "date": {shared.BusinessToday().AddDate(0, 0, -1).Format(time.DateOnly)}})
+	require.Contains(t, said, "not before a chosen day of sale")
+	_, said = c.tell(page, url.Values{"money": money, "received": {"120"}, "bank_account_id": {fmt.Sprint(bank)}, "date": {shared.BusinessToday().AddDate(0, 0, 1).Format(time.DateOnly)}})
+	require.Contains(t, said, "nor after today")
 	require.Contains(t, arrives("120", bank), "at least one row")
 	sell("CARD", f.b, 1)
 	require.Contains(t, arrives("120", bank, money...), "look again", "somebody has sold something since")
@@ -272,18 +296,25 @@ func TestCardMoneyReachesTheBank(t *testing.T) {
 	require.Contains(t, arrives("139", bank, money...), "look again")
 	require.Equal(t, "139 CLEARED", f.text(`SELECT STRING_AGG(TRIM_SCALE(amount)||' '||status,',') FROM bank_transactions WHERE bank_account_id=$1`, bank))
 
+	require.Equal(t, "-131.5 1", f.text(`SELECT TRIM_SCALE(SUM(l.debit-l.credit))||' '||COUNT(DISTINCT l.dim_branch_id) FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE e.source_module='FINANCE.BANKING.TILL' AND e.company_id=$1 AND l.account_id=$2 AND l.dim_warehouse_id=$3`, f.company, card, f.warehouse), "where the sales were")
+
 	// A refund of money that the bank has paid out already waits by itself.
 	f.did(f.manager, fmt.Sprintf("/tickets/%d/refund", yesterday), `{"reason":"x"}`)
 	require.Len(t, waiting(), 1)
 	require.Contains(t, waiting()[0], "|-111.50")
 	require.Contains(t, arrives("1", bank, waiting()...), "More was received")
+	require.Contains(t, arrives("-112", bank, waiting()...), "The money was recorded at the bank", "the bank takes it, and a charge")
+	require.Equal(t, "27 3 0", f.balance(ledger)+" "+f.balance(fee)+" "+f.balance(card))
+	_, said = c.tell(fmt.Sprintf("%s/%d/undo", page, f.id(`SELECT MAX(id) FROM pos_settlements WHERE company_id=$1`, f.company)), url.Values{"date": {today}, "reason": {"wrong"}})
+	require.Contains(t, said, "The settlement was taken back")
+	require.Equal(t, "139 2.5 -111.5", f.balance(ledger)+" "+f.balance(fee)+" "+f.balance(card))
 	sell("CARD", f.a, 2)
 	require.Contains(t, waiting()[0], "|111.50")
 
 	// Taking it back turns everything round, once.
 	settlement := f.id(`SELECT id FROM pos_settlements WHERE company_id=$1 AND undone_at IS NULL`, f.company)
 	undo := fmt.Sprintf("%s/%d/undo", page, settlement)
-	_, said := c.tell(undo, url.Values{"date": {today}})
+	_, said = c.tell(undo, url.Values{"date": {today}})
 	require.Contains(t, said, "Enter the reason")
 	_, said = c.tell(undo, url.Values{"date": {"2020-01-01"}, "reason": {"wrong account"}})
 	require.NotContains(t, said, "was taken back")
@@ -325,6 +356,22 @@ func TestCardMoneyReachesTheBank(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, done)
+	require.Equal(t, "100", f.balance(ledger))
+
+	// What an earlier release took is said to be posted at once, however much it is.
+	sell("CARD", f.b, 1)
+	f.exec(`INSERT INTO pos_tickets(company_id,session_id,number,currency,total,status,created_by,completed_at) SELECT $1,$2,'OLD-'||n||'-'||$2::bigint,'IDR',1,'COMPLETED',$3,NOW()-n*INTERVAL '1 day' FROM GENERATE_SERIES(1,400) n`, f.company, session, f.managerID)
+	f.exec(`INSERT INTO pos_payments(ticket_id,method,amount,idempotency_key) SELECT id,'CARD',1,'k' FROM pos_tickets WHERE session_id=$1 AND number LIKE 'OLD-%'`, session)
+	require.Len(t, waiting(), 300)
+	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "Only the 300 oldest rows")
+	require.NotContains(t, c.do(http.MethodGet, page+"?from="+today, nil, nil).Body.String(), "Only the 300 oldest rows")
+	everything := url.Values{"everything": {"1"}, "date": {shared.BusinessToday().AddDate(0, 0, -1).Format(time.DateOnly)}, "request": {uuid.NewString()}}
+	_, said = c.tell(page, everything)
+	require.Contains(t, said, "Enter the reason")
+	everything.Set("note", "by hand")
+	_, said = c.tell(page, everything)
+	require.Contains(t, said, "Taken off the list")
+	require.Len(t, waiting(), 1, "that of today")
 	require.Equal(t, "100", f.balance(ledger))
 
 	other, _, _ := f.httpSuite.company("B")

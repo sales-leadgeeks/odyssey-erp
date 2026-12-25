@@ -401,6 +401,7 @@ type RecentTicket struct {
 	Status        string    `json:"status"`
 	CreatedAt     time.Time `json:"created_at"`
 	Method        string    `json:"method"` // of the last payment
+	ReturnedCents int64     `json:"returned_cents"`
 }
 
 func (h *Handler) catalog(w http.ResponseWriter, r *http.Request) {
@@ -484,7 +485,8 @@ func (h *Handler) recentTickets(w http.ResponseWriter, r *http.Request) {
 		)
 		SELECT t.id, t.number, t.currency, (t.subtotal * 100)::bigint, (t.tax_amount * 100)::bigint,
 		       (t.total * 100)::bigint, COALESCE((SELECT SUM(amount*100) FROM pos_payments WHERE ticket_id = t.id), 0)::bigint,
-		       t.status, t.created_at, COALESCE((SELECT method FROM pos_payments WHERE ticket_id = t.id ORDER BY id DESC LIMIT 1), '')
+		       t.status, t.created_at, COALESCE((SELECT method FROM pos_payments WHERE ticket_id = t.id ORDER BY id DESC LIMIT 1), ''),
+		       COALESCE((SELECT SUM(b.amount*100) FROM pos_refund_payments b JOIN pos_refunds r ON r.id = b.refund_id WHERE r.ticket_id = t.id), 0)::bigint
 		FROM (SELECT id, MIN(place) AS place FROM picked GROUP BY id) p JOIN pos_tickets t ON t.id = p.id
 		ORDER BY p.place, t.id DESC
 	`, companyID, strings.TrimSpace(r.URL.Query().Get("number")))

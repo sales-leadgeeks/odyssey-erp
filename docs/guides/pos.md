@@ -67,12 +67,15 @@ several methods debits the account of each.
 lines back, in whole pieces.
 
 - Each return needs a reason. It takes the goods back at the cost at which they left.
-- A line gives back its part of price, discount and tax. All returns together are the
-  ticket to the cent.
+- A line gives back its part of price, discount and tax. In money and in the accounts of
+  the sale, all returns together are the ticket to the cent. Tax records are in whole
+  rupiah, each rounded by itself like every tax document, so those of many small returns
+  can differ from that of the sale by a rupiah each. The value of the goods is rounded for
+  each movement as well, and can differ by a cent.
 - Money goes back the way it was paid. If a ticket was paid by several methods, whoever
   records the return chooses which comes first, and what that one cannot cover goes
-  back by the others. Money of cards and QRIS is given back at their machine; here it is
-  only recorded.
+  back by the others. The page says how much to give back by which method. Money of cards
+  and QRIS is given back at their machine; here it is only recorded.
 - Cash comes out of the drawer that is open at the terminal of the sale, so one has to
   be open.
 - A ticket that comes back at once has its journal reversed. Otherwise each return has
@@ -102,11 +105,16 @@ later. If somebody sells something on a chosen day meanwhile, the record is refu
 the list has to be looked at again. An arrival can be taken back with a reason: the
 opposite journal and transaction, and the money waits again.
 
+If more was given back than taken on the chosen days, the bank takes money: enter it with a
+minus. The page shows the 300 oldest rows and says when there are more; narrow the dates.
+The journal names the warehouse and branch of the terminals, as the sales do.
+
 The bank account has to be in the base currency of the company.
 
 ## Closing
 
-The expected amount is the opening float, plus the cash taken, less the cash given
+While a drawer is open the page of its session does not show the cash that was taken: the
+cashier counts first. The expected amount is the opening float, plus the cash taken, less the cash given
 back out of this drawer. Closing records the counted amount and the difference and
 posts nothing. Somebody who is neither the cashier nor who counted then accepts the
 difference on the page of the session, with a reason and a date. That posts it between
@@ -120,9 +128,10 @@ at the top. Search that list by number to refund an older sale.
 Migration `000208` adds returns of single lines, arrivals at the bank and accepted
 differences.
 
-- `/finance/banking/till` shows all card and transfer payments of the past as on their
-  way, on the account of the till, where earlier releases debited them. Tick those that
-  were posted by hand, and "Posted before": they leave the list without a journal.
+- `/finance/banking/till` lists card and transfer payments of the past as on their way,
+  on the account of the till, where earlier releases debited them. If they were posted by
+  hand, use "Everything until a day was posted before" at the end of the page: they leave
+  the list at once, without a journal. "Posted before" does the same for single rows.
 - Differences of drawers that were closed before are listed as not accepted. The same
   choice is there for those that were posted by hand.
 - Going back to the release before is refused while there are returns of single lines,
