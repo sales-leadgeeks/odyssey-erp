@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
 // TestWhatIsOwedOnADay: receivables and payables of two companies, with payments and notes
@@ -111,6 +112,25 @@ func TestWhatIsOwedOnADay(t *testing.T) {
 	got, err = aging.Payables(t.Context(), f.pool, company, &branch, day)
 	require.NoError(t, err)
 	require.Equal(t, aging.Buckets{Older: 150005}, got)
+
+	// In a foreign currency the same is open for the revaluation.
+	f.exec(`UPDATE ar_invoices SET currency='USD' WHERE number LIKE '%'||$1`, f.suffix)
+	f.exec(`UPDATE ap_invoices SET currency='USD' WHERE number LIKE '%'||$1`, f.suffix)
+	balances, err := fx.NewSQLRevaluationRepository(f.pool).ListOutstandingBalances(t.Context(), day)
+	require.NoError(t, err)
+	open := map[fx.DocumentType]float64{}
+	for _, b := range balances {
+		table := "ar_invoices"
+		if b.DocumentType == fx.DocumentType("AP_INVOICE") {
+			table = "ap_invoices"
+		}
+		if f.id(`SELECT COUNT(*) FROM `+table+` WHERE id=$1 AND number LIKE '%'||$2 AND total<>999`, b.DocumentID, f.suffix) == 1 {
+			open[b.DocumentType] += b.PreviousBaseAmount.Float64()
+		}
+	}
+	require.Equal(t, map[fx.DocumentType]float64{"AR_INVOICE": 151852, "AP_INVOICE": 151852}, open)
+	f.exec(`UPDATE ar_invoices SET currency='IDR' WHERE number LIKE '%'||$1`, f.suffix)
+	f.exec(`UPDATE ap_invoices SET currency='IDR' WHERE number LIKE '%'||$1`, f.suffix)
 
 	c := f.signIn("accountant")
 	for _, side := range []string{"ar", "ap"} {
