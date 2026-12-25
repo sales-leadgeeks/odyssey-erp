@@ -12,7 +12,7 @@ dump.rdb
 # Binaries
 /odyssey
 /worker
-bootstrap-admin
+/bootstrap-admin
 *.exe
 *.dll
 *.so
