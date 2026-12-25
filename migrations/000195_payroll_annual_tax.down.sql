@@ -5,6 +5,7 @@ DO $$ BEGIN
         RAISE EXCEPTION 'annual tax rules or opening figures would be lost; export and delete them first';
     END IF;
 END $$;
+DROP INDEX idx_payroll_run_lines_employee;
 DROP TABLE payroll_tax_openings;
 DROP TABLE payroll_annual_tax_brackets;
 DROP TABLE payroll_annual_tax_rules;

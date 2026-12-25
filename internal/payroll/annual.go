@@ -9,6 +9,8 @@ var (
 	ErrNoAnnualRules = errors.New("payroll: no reviewed rules for the tax of the year")
 	// ErrMonthsMissing refuses to settle a year of which figures are missing.
 	ErrMonthsMissing = errors.New("payroll: figures of the tax year are missing")
+	// ErrMonthsTwice refuses opening figures for months that were paid with Odyssey.
+	ErrMonthsTwice = errors.New("payroll: opening figures repeat months of the tax year")
 )
 
 // PPh21Period is the gross income and withholding recorded for one tax
@@ -68,16 +70,29 @@ type PPh21AnnualResult struct {
 	LastTaxPeriodPPh21             Money
 }
 
+// RunError refuses to settle a year around a payroll that would be left out of it.
+type RunError struct {
+	Period string
+	Later  bool // and submitted already
+}
+
+func (e *RunError) Error() string {
+	if e.Later {
+		return "payroll: the later period " + e.Period + " was submitted already"
+	}
+	return "payroll: the earlier period " + e.Period + " is not posted"
+}
+
 // AnnualBasis is what the tax year of somebody had before their last tax period.
 type AnnualBasis struct {
 	RuleID   int64
 	Policy   PPh21AnnualPolicy // without the limit of the job expense, which depends on the months
 	CapMonth Money
 	Month    int
-	Months   int           // with figures, the last one included
-	Expected int           // since they were hired, or since January
+	Months   int           // with income, the last one included
 	Earlier  []PPh21Period // month 0 for opening figures
 	Pension  Money
+	Problem  error // why the year cannot be settled
 }
 
 // AnnualTax is how the tax of the last tax period came about.
@@ -89,8 +104,8 @@ type AnnualTax struct {
 
 // settle calculates the tax of the last tax period from the income of the year.
 func (b AnnualBasis) settle(ptkp, gross, pension Money) (*AnnualTax, error) {
-	if b.Months < b.Expected {
-		return nil, ErrMonthsMissing
+	if b.Problem != nil {
+		return nil, b.Problem
 	}
 	months := min(b.Months, b.Month) // opening figures may repeat a month
 	byMonth := map[int]*PPh21Period{b.Month: {Month: b.Month, Gross: gross}}

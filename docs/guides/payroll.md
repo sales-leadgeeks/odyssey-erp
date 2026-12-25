@@ -61,11 +61,19 @@ withheld too much goes back to the employee with that pay.
 
 - **Rules**: `/payroll/settings`, *Annual PPh 21*. Job expense (rate, and limit for each month), brackets
   and rounding, from a tax year on, with their source. Nothing is preset, and they hold once somebody
-  else with `payroll.policy.admin` has approved them. Without them such a run is refused.
+  else with `payroll.policy.admin` has approved them. Without them such a run is refused. To correct a
+  mistake enter them again for the same year: the latest approved ones count, and the old ones stay
+  with the runs that used them.
 - **Figures of the year** are those of the posted runs: gross with the taxable contributions of the
   employer, JHT and JP that the employee paid, PPh 21. For months that the company paid outside
-  Odyssey enter opening figures on `/payroll/tax`. A run is refused while a month is missing since
-  January, or since the employee was hired; for a month without pay enter opening figures of zero.
+  Odyssey enter opening figures on `/payroll/tax`. A run is refused while they are missing for
+  somebody who worked in such a month, or repeat a month that was paid here.
+- **Order**: every payroll of the year has to be posted before the one that settles it. Two payments in
+  December are posted one after the other.
+- **Somebody who comes back** in the year in which they left is settled again, with all of the year.
+- **Somebody whose leaving is recorded after their last payroll** gets a line of their own in the next run
+  of the year, if tax comes back. If too little was withheld, the page of the run names them: they
+  settle it in their own return. After December they stay on `/payroll/tax` as not settled.
 - The tax year and month are those of the pay day. PTKP is deducted for the whole year, with the status
   on the pay day: change it from 1 January only.
 - `/payroll/tax` shows the year by employee and exports it as CSV, for the certificates (BPA1), which

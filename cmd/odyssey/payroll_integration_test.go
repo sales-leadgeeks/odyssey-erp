@@ -537,3 +537,144 @@ func TestAPayrollIsPaidAndReversed(t *testing.T) {
 	}
 	require.NotContains(t, clerk.do(http.MethodGet, nextPath, nil, nil).Body.String(), nextPath+"/reverse")
 }
+
+// annualRule enters rules for the tax of a year and has them approved.
+func (f *payrollSuite) annualRule(limit string) {
+	f.t.Helper()
+	f.press("/payroll/settings/annual-rules", url.Values{"from_year": {"2026"}, "job_expense": {"5"}, "job_expense_cap": {limit}, "tax_rounding": {"1000"}, "source": {"PMK 168/2023"}, "upper": {"60000000", ""}, "rate": {"5", "15"}})
+	rule := f.id(`SELECT MAX(id) FROM payroll_annual_tax_rules WHERE company_id=$1`, f.company)
+	require.Equal(f.t, http.StatusSeeOther, f.signIn("second").do(http.MethodPost, fmt.Sprintf("/payroll/settings/annual-rules/%d/review", rule), nil, nil).Code)
+}
+
+func (f *payrollSuite) period(code, from, until, paid string) string {
+	f.t.Helper()
+	day, err := time.Parse(time.DateOnly, paid)
+	require.NoError(f.t, err)
+	f.books(day)
+	f.press("/payroll/settings/periods", url.Values{"period_code": {code}, "starts_on": {from}, "ends_on": {until}, "pay_date": {paid}})
+	return fmt.Sprint(f.id(`SELECT id FROM payroll_periods WHERE company_id=$1 AND code=$2`, f.company, code))
+}
+
+func (f *payrollSuite) post() int64 {
+	f.t.Helper()
+	run, path := f.run()
+	f.press(path+"/submit", f.figures(path))
+	f.decide(f.boss, f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run), "approve")
+	require.Equal(f.t, "POSTED", f.text(`SELECT status FROM payroll_runs WHERE id=$1`, run))
+	return run
+}
+
+// TestAYearInWhichPeopleComeAndGo: somebody comes back in the year in which they left, somebody's leaving
+// is recorded after their last payroll, a month is paid in two parts, and the rules had a mistake.
+func TestAYearInWhichPeopleComeAndGo(t *testing.T) {
+	f := newPayrollSuite(t)
+	f.pay = time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC)
+	f.setUp()
+	f.user("second", f.company, "payroll.policy.admin")
+	march := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	f.employee("E1", "Ayu", march, 8_000_000)
+	budi, cici := f.employee("E2", "Budi", march, 8_000_000), f.employee("E3", "Cici", march, 8_000_000)
+	month := func(m int) {
+		from := time.Date(2026, time.Month(m), 1, 0, 0, 0, 0, time.UTC)
+		until := from.AddDate(0, 1, -1).Format(time.DateOnly)
+		id := fmt.Sprint(f.id(`SELECT COALESCE(MAX(id),0) FROM payroll_periods WHERE company_id=$1 AND code=$2`, f.company, from.Format("2006-01")))
+		if id == "0" {
+			id = f.period(from.Format("2006-01"), from.Format(time.DateOnly), until, until)
+		}
+		f.press("/payroll", url.Values{"period_id": {id}})
+	}
+	for m := 3; m <= 5; m++ {
+		month(m)
+		f.post()
+	}
+
+	// Budi leaves in June, which is settled with rules that have a mistake: he gets all of it back.
+	f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-06-15' WHERE id=$1`, budi)
+	f.annualRule("5000000")
+	month(6)
+	require.Equal(t, "8000000 0 0 0 8000000 320000 -377424 0 8057424", f.pays(f.post(), "E2"))
+	f.annualRule("500000")
+	require.Contains(t, f.c.do(http.MethodGet, "/payroll/settings", nil, nil).Body.String(), "Diganti / Replaced")
+	for m := 7; m <= 9; m++ {
+		month(m)
+		require.Zero(t, f.id(`SELECT COUNT(*) FROM payroll_run_lines WHERE run_id=$1 AND employee_id=$2`, f.post(), budi), "settled already")
+	}
+
+	// He comes back in October. Cici leaves in November, which HR records when it has been paid.
+	f.exec(`UPDATE hr_employees SET termination_date=NULL WHERE id=$1`, budi)
+	f.exec(`INSERT INTO hr_employee_job_history(company_id,employee_id,status,employment_type,valid_from,valid_to) VALUES($1,$2,'ACTIVE','PERMANENT','2026-03-01','2026-06-15'),($1,$2,'INACTIVE','PERMANENT','2026-06-16','2026-09-30'),($1,$2,'ACTIVE','PERMANENT','2026-10-01',NULL)`, f.company, budi)
+	for m := 10; m <= 11; m++ {
+		month(m)
+		require.Contains(t, f.pays(f.post(), "E3"), " 125808 0 7554192")
+	}
+	f.exec(`UPDATE hr_employees SET termination_date=DATE '2026-11-20' WHERE id=$1`, cici)
+	require.Regexp(t, `(?s)Cici.*Left, not settled`, f.c.do(http.MethodGet, "/payroll/tax?year=2026", nil, nil).Body.String())
+
+	// December is paid in two parts. The second waits for the first, and nobody pays the first after
+	// it. Opening figures cannot repeat what was paid here.
+	first := f.period("2026-12a", "2026-12-01", "2026-12-15", "2026-12-15")
+	second := f.period("2026-12b", "2026-12-16", "2026-12-31", "2026-12-31")
+	opening := url.Values{"year": {"2026"}, "employee": {"E1"}, "months": {"12"}, "gross": {"1000000"}, "pension": {"0"}, "withheld": {"0"}, "opening_source": {"x"}}
+	f.press("/payroll/tax/openings", opening)
+	f.press("/payroll", url.Values{"period_id": {first}})
+	_, path := f.run()
+	f.refused(path+"/calculate", nil, "Ayu (the opening figures of the tax repeat months that were paid here)")
+	f.press(fmt.Sprintf("/payroll/tax/openings/%d/remove", f.id(`SELECT id FROM hr_employees WHERE company_id=$1 AND employee_number='E1'`, f.company)), url.Values{"year": {"2026"}})
+	f.press(path+"/calculate", nil)
+	f.press("/payroll", url.Values{"period_id": {second}})
+	_, later := f.run()
+	f.refused(later+"/calculate", nil, "Ayu (the payroll of period 2026-12a is not posted yet)")
+
+	// Cici gets a line of her own. Nine months of 8,387,200 less 3,774,240, 2,160,000 and 54,000,000 are
+	// 15,550,560, which owes 777,500; 1,132,272 was withheld.
+	run := f.id(`SELECT MIN(r.id) FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.company_id=$1 AND p.code='2026-12a'`, f.company)
+	require.Equal(t, "0 0 0 0 0 0 -354772 0 354772", f.pays(run, "E3"))
+	// Budi worked seven months: 58,710,400 less 2,935,520, 1,680,000 and 54,000,000 are 94,880, which
+	// owes 4,700. Of what was withheld before June he has everything back, and 251,616 since.
+	require.Equal(t, "8000000 0 0 0 8000000 320000 -246916 0 7926916", f.pays(run, "E2"))
+	require.EqualValues(t, f.id(`SELECT MAX(id) FROM payroll_annual_tax_rules WHERE company_id=$1`, f.company), f.id(`SELECT MIN((breakdown->'Annual'->>'RuleID')::bigint) FROM payroll_run_lines WHERE run_id=$1`, run), "the corrected rules")
+	f.press(path+"/submit", f.figures(path))
+	f.decide(f.boss, f.id(`SELECT approval_request_id FROM payroll_runs WHERE id=$1`, run), "approve")
+	f.press(later+"/calculate", nil)
+	f.post()
+	page := f.c.do(http.MethodGet, "/payroll/tax?year=2026", nil, nil).Body.String()
+	require.NotContains(t, page, "Left, not settled")
+	years, err := payroll.NewRepository(f.pool).TaxYears(t.Context(), f.company, 2026)
+	require.NoError(t, err)
+	require.Len(t, years, 3)
+	for _, y := range years {
+		require.True(t, y.Final, y.Name)
+		require.Equal(t, y.Owed, y.Withheld, y.Name)
+	}
+
+	// Whoever settles too late is told which payroll went ahead.
+	f.press(later+"/reverse", url.Values{"reverse_reason": {"x"}})
+	f.press(path+"/reverse", url.Values{"reverse_reason": {"x"}})
+	f.press("/payroll", url.Values{"period_id": {second}})
+	_, later = f.run()
+	f.refused(later+"/calculate", nil, "period 2026-12a is not posted yet")
+}
+
+// TestTheTaxOfAYearPaidInArrears: the salary of November is paid in December, the first time with
+// Odyssey. Who has worked before needs opening figures, and who was hired in November does not.
+func TestTheTaxOfAYearPaidInArrears(t *testing.T) {
+	f := newPayrollSuite(t)
+	f.pay = time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC)
+	f.setUp()
+	f.press(fmt.Sprintf("/payroll/settings/periods/%d/remove", f.id(`SELECT id FROM payroll_periods WHERE company_id=$1`, f.company)), nil)
+	f.user("second", f.company, "payroll.policy.admin")
+	f.annualRule("500000")
+	f.employee("E1", "Ayu", time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), 8_000_000)
+	f.employee("E2", "Budi", time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC), 8_000_000)
+	period := f.period("2026-11", "2026-11-01", "2026-11-30", "2026-12-05")
+	f.press("/payroll", url.Values{"period_id": {period}})
+	run, path := f.run()
+	w := f.c.do(http.MethodPost, path+"/calculate", nil, nil)
+	require.Contains(t, w.Body.String(), "Cannot be calculated: Ayu (tax figures of some months")
+	require.NotContains(t, w.Body.String(), "Budi (")
+	f.press("/payroll/tax/openings", url.Values{"year": {"2026"}, "employee": {"E1"}, "months": {"11"}, "gross": {"92259200"}, "pension": {"2640000"}, "withheld": {"1383888"}, "opening_source": {"x"}})
+	f.press(path+"/calculate", nil)
+	// 100,646,400 less 5,032,320, 2,880,000 and 54,000,000 are 38,734,080: 1,936,700.
+	require.Contains(t, f.pays(run, "E1"), " 552812 0 ")
+	require.Contains(t, f.pays(run, "E2"), " 0 0 7680000")
+}

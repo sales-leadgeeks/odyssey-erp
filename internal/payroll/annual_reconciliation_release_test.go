@@ -1,14 +1,10 @@
 package payroll
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
-	"os"
-	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -104,7 +100,7 @@ func TestAnnualPPh21AllowsRefundWhenPriorWithholdingIsHigher(t *testing.T) {
 // limit of the job expense for the months worked.
 func TestSettleTheYear(t *testing.T) {
 	upper := Money(60000000)
-	basis := AnnualBasis{RuleID: 7, CapMonth: 500000, Month: 11, Months: 11, Expected: 11, Pension: 3000000,
+	basis := AnnualBasis{RuleID: 7, CapMonth: 500000, Month: 11, Months: 11, Pension: 3000000,
 		Policy:  PPh21AnnualPolicy{JobExpenseRateBPS: 500, TaxableRoundingUnit: 1000, ProgressiveBrackets: []PPh21AnnualBracket{{UpperBound: &upper, RateBPS: 500}, {RateBPS: 1500}}},
 		Earlier: []PPh21Period{{Month: 10, Gross: 10484000, Withheld: 262100}, {Gross: 94356000, Withheld: 2358900}}}
 	tax, err := basis.settle(54000000, 10484000, 300000)
@@ -118,7 +114,7 @@ func TestSettleTheYear(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []Money{116324000, 11, 50000}, []Money{tax.GrossIncome, Money(tax.Months), tax.LastTaxPeriodPPh21}, "5% of another million")
 
-	basis.Months = 10
+	basis.Problem = ErrMonthsMissing
 	_, err = basis.settle(54000000, 1000000, 0)
 	require.ErrorIs(t, err, ErrMonthsMissing)
 }
@@ -135,33 +131,4 @@ func TestTaxThatComesBackIsADebit(t *testing.T) {
 	}
 	require.InDelta(t, debit, credit, 0)
 	require.InDelta(t, float64(posting.total()), credit, 0)
-}
-
-// TestExpectedMonths evaluates the expression that calculates runs, against literal rows.
-func TestExpectedMonths(t *testing.T) {
-	dsn := os.Getenv("PG_DSN")
-	if dsn == "" || !strings.Contains(dsn, "@127.0.0.1") && !strings.Contains(dsn, "@localhost") {
-		t.Skip("a local PG_DSN is required")
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, dsn)
-	require.NoError(t, err)
-	defer func() { _ = conn.Close(ctx) }()
-	for name, tc := range map[string]struct {
-		hired, ends, paid string
-		want              int
-	}{
-		"there for years":                    {"2020-05-01", "2026-12-31", "2026-12-31", 12},
-		"hired in October":                   {"2026-10-05", "2026-12-31", "2026-12-31", 3},
-		"hired in this month":                {"2026-12-01", "2026-12-31", "2026-12-31", 1},
-		"always paid in the month after":     {"2020-05-01", "2026-11-30", "2026-12-05", 12},
-		"so and hired in March":              {"2026-03-10", "2026-11-30", "2026-12-05", 9},
-		"so and hired in December last year": {"2025-12-10", "2026-11-30", "2026-12-05", 12},
-		"leaves in June, hired in February":  {"2026-02-01", "2026-06-30", "2026-06-30", 5},
-		"December paid in January":           {"2020-05-01", "2025-12-31", "2026-01-05", 1},
-	} {
-		var got int
-		require.NoError(t, conn.QueryRow(ctx, `SELECT `+expectedMonths+` FROM (SELECT $1::date AS hire_date) e,(SELECT $2::date AS ends_on,$3::date AS pay_date) p`, tc.hired, tc.ends, tc.paid).Scan(&got), name)
-		require.Equal(t, tc.want, got, name)
-	}
 }

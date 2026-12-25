@@ -1,6 +1,8 @@
 -- In the last tax period of an employee, December or the month in which they leave, PPh 21 is what
 -- the whole year owes less what was withheld. The rates for that are entered for each company and
--- approved by a second person; nothing is preset. Without them such a payroll is refused.
+-- approved by a second person; nothing is preset. Without them such a payroll is refused. The latest
+-- approved ones of a year count, so that a mistake can be corrected; earlier ones stay for the
+-- payrolls that were calculated with them.
 CREATE TABLE payroll_annual_tax_rules (
     id BIGSERIAL PRIMARY KEY,
     company_id BIGINT NOT NULL REFERENCES companies (id) ON DELETE CASCADE,
@@ -13,10 +15,11 @@ CREATE TABLE payroll_annual_tax_rules (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     reviewed_by BIGINT REFERENCES users (id) ON DELETE RESTRICT,
     reviewed_at TIMESTAMPTZ,
-    UNIQUE (company_id, from_year),
     CHECK ((reviewed_by IS NULL) = (reviewed_at IS NULL)),
     CHECK (reviewed_by <> created_by)
 );
+CREATE INDEX idx_payroll_annual_tax_rules_company ON payroll_annual_tax_rules (company_id, from_year);
+CREATE INDEX idx_payroll_run_lines_employee ON payroll_run_lines (employee_id);
 CREATE TABLE payroll_annual_tax_brackets (
     rule_id BIGINT NOT NULL REFERENCES payroll_annual_tax_rules (id) ON DELETE CASCADE,
     upper_bound BIGINT CHECK (upper_bound > 0),
