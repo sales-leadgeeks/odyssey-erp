@@ -69,6 +69,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
@@ -590,10 +591,14 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apService.SetFXResolver(rates)
 	treasuryService.SetPayables(batchPayments{pool: dbpool, payables: apService})
 	apHandler := ap.NewHandler(logger, apService, templates, csrfManager, sessionManager, rbacMiddleware)
+	var creditsHandler *credits.Handler
 	reversalsHandler := reversals.NewHandler(logger, reversals.NewService(dbpool, integrationHooks, taxService), templates, rbacMiddleware)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		arHandler.OfferReversals()
 		apHandler.OfferReversals()
+		creditsHandler = credits.NewHandler(logger, credits.NewService(dbpool, integrationHooks), templates, rbacMiddleware)
+		arService.KeepCredits(credits.Freer(credits.Receivable))
+		apService.KeepCredits(credits.Freer(credits.Payable))
 		apHandler.OfferMatching()
 		apHandler.OfferWithholding()
 		taxHandler.OfferSettings(taxRepo)
@@ -819,6 +824,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		PermissionsHandler:     permissionsHandler,
 		BankingHandler:         bankingHandler,
 		ReversalsHandler:       reversalsHandler,
+		CreditsHandler:         creditsHandler,
 		BankFeedsHandler:       bankFeedsHandler,
 		ForecastingHandler:     forecastHandler,
 		TreasuryHandler:        treasuryHandler,

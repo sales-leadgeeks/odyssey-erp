@@ -213,6 +213,46 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	return nil
 }
 
+// refundDocument is the document of money that was paid back.
+func refundDocument(side string, id int64, number string) document {
+	if side == "ap" {
+		return document{"PROCUREMENT.AP_REFUND", fmt.Sprintf("APREF:%d", id), "Refund by a supplier " + number, ownerOfAPPayment, id}
+	}
+	return document{"AR.REFUND", fmt.Sprintf("ARREF:%d", id), "Refund to a customer " + number, ownerOfARPayment, id}
+}
+
+// PostRefundTx posts money of a payment that was paid back: by a supplier, or to a customer.
+func (h *Hooks) PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, number string, amount float64, day time.Time, actorID int64) error {
+	module, debit, credit := "AR", "ar.payment.ar", "ar.payment.cash"
+	if side == "ap" {
+		module, debit, credit = "AP", "ap.payment.cash", "ap.payment.ap"
+	}
+	return h.postPair(ctx, tx, refundDocument(side, refundID, number), day, actorID, amount, module, debit, credit, 0)
+}
+
+// ReverseRefundTx takes back the journal of a refund that did not happen.
+func (h *Hooks) ReverseRefundTx(ctx context.Context, tx pgx.Tx, side string, refundID int64, day time.Time, actorID int64) error {
+	h = h.on(tx)
+	if err := h.ledgerReady(); err != nil {
+		return err
+	}
+	ledger, ok := h.ledger.(TransactionalLedger)
+	if !ok {
+		return errors.New("integration: ledger does not support caller transaction")
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, day)
+	if err != nil {
+		return err
+	}
+	d := refundDocument(side, refundID, "")
+	company, err := h.companyOf(ctx, tx, d.owner, d.id)
+	if err != nil {
+		return err
+	}
+	_, err = ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: company, SourceModule: d.module, SourceID: d.sourceID(), PeriodID: period.ID, Date: day, Memo: "Reversed refund", PostedBy: actorID})
+	return err
+}
+
 func (h *Hooks) postFXTx(ctx context.Context, tx pgx.Tx, sourceKey string, input journals.PostingInput) error {
 	var journalID int64
 	err := tx.QueryRow(ctx, `SELECT journal_entry_id FROM fx_journal_idempotency WHERE source_key=$1`, sourceKey).Scan(&journalID)

@@ -22,7 +22,7 @@ WITH events AS (
     SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
     FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = $1 AND n.status = 'POSTED'
     UNION ALL
-    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, CASE WHEN p.reverses_id IS NULL THEN 3 ELSE 4 END, p.id, p.number, i.id, -p.amount
+    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, CASE WHEN p.refunds_id IS NOT NULL THEN 6 WHEN p.reverses_id IS NULL THEN 3 ELSE 4 END, p.id, p.number, i.id, -p.amount
     FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = $1
 ), balanced AS (
     SELECT e.currency, e.day, e.kind, e.id, e.number, e.invoice_id, e.amount, SUM(e.amount) OVER (PARTITION BY e.currency ORDER BY e.day, e.kind, e.id) AS balance FROM events e WHERE e.day <= $2::date
@@ -437,6 +437,55 @@ func (q *Queries) GetARInvoiceByNumber(ctx context.Context, number string) (GetA
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const invoicesToCollect = `-- name: InvoicesToCollect :many
+SELECT i.id, i.number, c.name AS customer, i.currency::text AS currency, b.balance::numeric(18,2)::text AS balance
+FROM ar_invoices i JOIN customers c ON c.id = i.customer_id
+CROSS JOIN LATERAL (SELECT i.total - COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id = i.id), 0)
+    - COALESCE((SELECT SUM(n.amount) FROM ar_credit_note_allocations n WHERE n.ar_invoice_id = i.id), 0) AS balance) b
+WHERE c.company_id = $1 AND i.status = 'POSTED' AND b.balance > 0
+ORDER BY i.id <> $2::bigint, c.name, i.due_at, i.id LIMIT 500
+`
+
+type InvoicesToCollectParams struct {
+	CompanyID int64 `json:"company_id"`
+	First     int64 `json:"first"`
+}
+
+type InvoicesToCollectRow struct {
+	ID       int64  `json:"id"`
+	Number   string `json:"number"`
+	Customer string `json:"customer"`
+	Currency string `json:"currency"`
+	Balance  string `json:"balance"`
+}
+
+// What customers still owe; first is listed in any case, however many there are.
+func (q *Queries) InvoicesToCollect(ctx context.Context, arg InvoicesToCollectParams) ([]InvoicesToCollectRow, error) {
+	rows, err := q.db.Query(ctx, invoicesToCollect, arg.CompanyID, arg.First)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InvoicesToCollectRow
+	for rows.Next() {
+		var i InvoicesToCollectRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Customer,
+			&i.Currency,
+			&i.Balance,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listARInvoiceLines = `-- name: ListARInvoiceLines :many

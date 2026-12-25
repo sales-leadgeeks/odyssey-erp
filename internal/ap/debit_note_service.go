@@ -84,7 +84,7 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 	if note.GoodsReturnGRNID != nil {
 		evt.GoodsReturnID = *note.GoodsReturnGRNID
 	}
-	if err := s.repo.PostAPDebitNote(ctx, note.ID, invoice.ID, input.PostedBy, note.Total, func(ctx context.Context, tx pgx.Tx) error {
+	if err := s.repo.PostAPDebitNote(ctx, note.ID, invoice.ID, input.PostedBy, note.Total, s.free, func(ctx context.Context, tx pgx.Tx) error {
 		if s.integration == nil {
 			return nil
 		}

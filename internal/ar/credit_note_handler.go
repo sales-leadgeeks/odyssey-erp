@@ -42,7 +42,7 @@ func (h *Handler) showCreditNote(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, http.StatusNotFound, err)
 		return
 	}
-	h.render(w, r, "pages/ar/ar_credit_note_detail.html", map[string]any{"CreditNote": note}, http.StatusOK)
+	h.render(w, r, "pages/ar/ar_credit_note_detail.html", map[string]any{"CreditNote": note, "Credits": h.reversals}, http.StatusOK)
 }
 
 func (h *Handler) createCreditNoteFromReturn(w http.ResponseWriter, r *http.Request) {

@@ -18,7 +18,7 @@ FROM (
     CROSS JOIN LATERAL (
         SELECT COALESCE(SUM(s.amount), 0) AS amount, COALESCE(SUM(s.amount) FILTER (WHERE s.day > t.day), 0) AS later
         FROM (
-            SELECT a.amount, p.paid_at::date AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id = a.ar_payment_id WHERE a.ar_invoice_id = i.id
+            SELECT a.amount, COALESCE(a.applied_on, p.paid_at::date) AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id = a.ar_payment_id WHERE a.ar_invoice_id = i.id
             UNION ALL SELECT a.amount, COALESCE(n.posted_at, a.created_at)::date FROM ar_credit_note_allocations a JOIN ar_credit_notes n ON n.id = a.ar_credit_note_id WHERE a.ar_invoice_id = i.id
         ) s
     ) settled
@@ -44,7 +44,7 @@ FROM (
     CROSS JOIN LATERAL (
         SELECT COALESCE(SUM(s.amount), 0) AS amount, COALESCE(SUM(s.amount) FILTER (WHERE s.day > t.day), 0) AS later
         FROM (
-            SELECT a.amount, p.paid_at AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id = a.ap_payment_id WHERE a.ap_invoice_id = i.id
+            SELECT a.amount, COALESCE(a.applied_on, p.paid_at) AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id = a.ap_payment_id WHERE a.ap_invoice_id = i.id
             UNION ALL SELECT a.amount, COALESCE(n.posted_at, a.created_at)::date FROM ap_debit_note_allocations a JOIN ap_debit_notes n ON n.id = a.ap_debit_note_id WHERE a.ap_invoice_id = i.id
         ) s
     ) settled
@@ -52,3 +52,15 @@ FROM (
         AND (i.status <> 'VOID' OR i.voided_at::date > t.day)
         AND (sqlc.narg(branch_id)::bigint IS NULL OR w.branch_id = sqlc.narg(branch_id)::bigint)
 ) o;
+
+-- name: UnusedCustomerMoney :one
+-- What customers had paid at the end of a day that settled no invoice then.
+SELECT COALESCE(SUM(ROUND((p.amount - COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id AND COALESCE(a.applied_on, p.paid_at::date) <= @as_of::date), 0)) * COALESCE(p.fx_rate, 1), 2)), 0)::float8 AS amount
+FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id JOIN customers c ON c.id = i.customer_id
+WHERE c.company_id = @company_id AND p.paid_at::date <= @as_of::date AND (p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id));
+
+-- name: UnusedSupplierMoney :one
+-- What suppliers had got at the end of a day that settled no invoice then.
+SELECT COALESCE(SUM(ROUND((p.amount - COALESCE((SELECT SUM(a.amount - a.withheld) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id AND COALESCE(a.applied_on, p.paid_at) <= @as_of::date), 0)) * COALESCE(p.fx_rate, 1), 2)), 0)::float8 AS amount
+FROM ap_payments p JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id)) JOIN suppliers s ON s.id = i.supplier_id
+WHERE COALESCE(i.company_id, s.company_id) = @company_id::bigint AND p.paid_at <= @as_of::date AND (p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id));

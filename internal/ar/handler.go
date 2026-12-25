@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -404,16 +405,22 @@ func (h *Handler) showCreatePaymentForm(w http.ResponseWriter, r *http.Request) 
 		unauthorized(w)
 		return
 	}
-	// Get outstanding invoices for allocation
-	invoices, _ := h.service.ListARInvoices(r.Context(), ident.CompanyID, ListARInvoicesRequest{
-		Status: ARStatusPosted,
-		Limit:  100,
-	})
+	h.paymentForm(w, r, ident.CompanyID, url.Values{"ar_invoice_id": {r.URL.Query().Get("invoice")}}, nil)
+}
 
-	h.render(w, r, "pages/ar/ar_payment_form.html", map[string]any{
-		"Errors":   formErrors{},
-		"Invoices": invoices,
-	}, http.StatusOK)
+// paymentForm offers the open invoices of a company, and shows after a mistake what was typed.
+func (h *Handler) paymentForm(w http.ResponseWriter, r *http.Request, companyID int64, form url.Values, problem error) {
+	first, _ := strconv.ParseInt(form.Get("ar_invoice_id"), 10, 64)
+	open, err := h.service.OpenInvoices(r.Context(), companyID, first)
+	if err != nil {
+		h.logger.Error("open invoices of customers", slog.Any("error", err))
+	}
+	data, status := map[string]any{"Errors": formErrors{}, "Invoices": open, "Form": form, "Today": shared.BusinessToday().Format(time.DateOnly), "Surplus": h.reversals}, http.StatusOK
+	if problem != nil {
+		h.logger.Error("create AR payment", slog.Any("error", problem))
+		data["Errors"], status = formErrors{"general": shared.UserSafeMessage(problem)}, http.StatusBadRequest
+	}
+	h.render(w, r, "pages/ar/ar_payment_form.html", data, status)
 }
 
 // createARPayment handles payment creation.
@@ -435,6 +442,12 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 		paidAt = time.Now()
 	}
 
+	// More than the invoice needs stays with the customer.
+	forInvoice := amount
+	if text := r.PostFormValue("allocation_amount"); h.reversals && err == nil && strings.TrimSpace(text) != "" {
+		forInvoice, err = shared.ParseMoney(text)
+	}
+
 	if err == nil {
 		_, err = h.service.RegisterARPayment(r.Context(), ident.CompanyID, CreateARPaymentInput{
 			Amount:    amount,
@@ -443,15 +456,12 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 			Note:      r.PostFormValue("note"),
 			CreatedBy: ident.UserID,
 			Allocations: []PaymentAllocationInput{
-				{ARInvoiceID: invoiceID, Amount: amount},
+				{ARInvoiceID: invoiceID, Amount: forInvoice},
 			},
 		})
 	}
 	if err != nil {
-		h.logger.Error("create AR payment", slog.Any("error", err))
-		h.render(w, r, "pages/ar/ar_payment_form.html", map[string]any{
-			"Errors": formErrors{"general": shared.UserSafeMessage(err)},
-		}, http.StatusBadRequest)
+		h.paymentForm(w, r, ident.CompanyID, r.PostForm, err)
 		return
 	}
 

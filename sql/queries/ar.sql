@@ -175,7 +175,7 @@ WITH events AS (
     SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
     FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = @customer_id AND n.status = 'POSTED'
     UNION ALL
-    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, CASE WHEN p.reverses_id IS NULL THEN 3 ELSE 4 END, p.id, p.number, i.id, -p.amount
+    SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, CASE WHEN p.refunds_id IS NOT NULL THEN 6 WHEN p.reverses_id IS NULL THEN 3 ELSE 4 END, p.id, p.number, i.id, -p.amount
     FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = @customer_id
 ), balanced AS (
     SELECT e.*, SUM(e.amount) OVER (PARTITION BY e.currency ORDER BY e.day, e.kind, e.id) AS balance FROM events e WHERE e.day <= @to_date::date
@@ -186,3 +186,12 @@ UNION ALL
 SELECT b.currency, b.day, b.kind::int, b.number, b.invoice_id, b.amount::float8, b.balance::float8, b.id
 FROM balanced b WHERE b.day >= @from_date::date
 ORDER BY 1, 2 NULLS FIRST, 3, 8;
+
+-- name: InvoicesToCollect :many
+-- What customers still owe; first is listed in any case, however many there are.
+SELECT i.id, i.number, c.name AS customer, i.currency::text AS currency, b.balance::numeric(18,2)::text AS balance
+FROM ar_invoices i JOIN customers c ON c.id = i.customer_id
+CROSS JOIN LATERAL (SELECT i.total - COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id = i.id), 0)
+    - COALESCE((SELECT SUM(n.amount) FROM ar_credit_note_allocations n WHERE n.ar_invoice_id = i.id), 0) AS balance) b
+WHERE c.company_id = @company_id AND i.status = 'POSTED' AND b.balance > 0
+ORDER BY i.id <> @first::bigint, c.name, i.due_at, i.id LIMIT 500;

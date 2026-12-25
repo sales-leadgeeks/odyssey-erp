@@ -135,7 +135,8 @@ func TestARequestBecomesAnOrder(t *testing.T) {
 	boss, decider := p.everything("boss", p.company)
 	policy := p.id(`INSERT INTO approval_policies(name,module,company_id,min_amount,created_by) VALUES('dear','PO',$1,100000,$2) RETURNING id`, p.company, boss)
 	p.exec(`INSERT INTO approval_policy_steps(policy_id,step_order,name,approver_user_id) VALUES($1,1,'one',$2)`, policy, boss)
-	p.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,10000,'MANUAL') ON CONFLICT DO NOTHING`)
+	p.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`) // other tests leave theirs
+	p.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,10000,'MANUAL')`)
 	order["currency"], order["price"] = []string{"usd"}, []string{"1", "1"}
 	c.do(http.MethodPost, mine+"/edit", order, nil)
 	c.do(http.MethodGet, mine, nil, nil)
@@ -310,7 +311,8 @@ func TestAnOrderIsApprovedAsItWasSubmitted(t *testing.T) {
 	p.buyer.tell(order+"/edit", form)
 	require.Equal(t, "PENDING 2 x 60000000 of 1", state())
 	p.exec(`UPDATE po_contract_variances SET approval_status='APPROVED' WHERE id=$1`, accepted)
-	p.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,10000,'MANUAL') ON CONFLICT DO NOTHING`)
+	p.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`) // other tests leave theirs
+	p.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,10000,'MANUAL')`)
 	form["currency"] = []string{"USD"}
 	p.buyer.tell(order+"/edit", form)
 	require.Equal(t, "PENDING 2 x 60000000 of 1", state(), "dollars are another price")

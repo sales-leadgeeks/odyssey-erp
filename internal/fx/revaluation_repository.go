@@ -41,14 +41,14 @@ func (r *SQLRevaluationRepository) ListOutstandingBalances(ctx context.Context, 
 SELECT 'AR_INVOICE', i.id, i.currency, COALESCE(i.base_currency,co.base_currency,'IDR'), o.open::text, (o.open*COALESCE(i.fx_rate,1))::text
 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id JOIN companies co ON co.id=c.company_id
 CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$1::date),0) AS open FROM (
-	SELECT a.amount,p.paid_at::date AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE a.ar_invoice_id=i.id
+	SELECT a.amount,COALESCE(a.applied_on,p.paid_at::date) AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE a.ar_invoice_id=i.id
 	UNION ALL SELECT a.amount,COALESCE(n.posted_at,a.created_at)::date FROM ar_credit_note_allocations a JOIN ar_credit_notes n ON n.id=a.ar_credit_note_id WHERE a.ar_invoice_id=i.id) x) o
 WHERE (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$1::date)) AND i.posted_at::date<=$1::date AND i.currency<>COALESCE(i.base_currency,co.base_currency,'IDR') AND o.open>0
 UNION ALL
 SELECT 'AP_INVOICE', i.id, i.currency, COALESCE(i.base_currency,co.base_currency,'IDR'), o.open::text, (o.open*COALESCE(i.fx_rate,1))::text
 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN companies co ON co.id=COALESCE(i.company_id,s.company_id)
 CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$1::date),0) AS open FROM (
-	SELECT a.amount,p.paid_at AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.ap_invoice_id=i.id
+	SELECT a.amount,COALESCE(a.applied_on,p.paid_at) AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.ap_invoice_id=i.id
 	UNION ALL SELECT a.amount,COALESCE(n.posted_at,a.created_at)::date FROM ap_debit_note_allocations a JOIN ap_debit_notes n ON n.id=a.ap_debit_note_id WHERE a.ap_invoice_id=i.id) x) o
 WHERE (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$1::date)) AND i.posted_at::date<=$1::date AND i.currency<>COALESCE(i.base_currency,co.base_currency,'IDR') AND o.open>0`, asOf)
 	if err != nil {

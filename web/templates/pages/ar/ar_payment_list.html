@@ -12,6 +12,7 @@
             <p class="page-subtitle">Penerimaan pembayaran dari pelanggan.</p>
         </div>
         <div class="page-header__actions">
+            {{ if .Data.Reversals }}<a href="/finance/ar/credits" class="btn btn--secondary">Dana belum dipakai / Unused money</a>{{ end }}
             <a href="/finance/ar/invoices" class="btn btn--secondary">Invoice</a>
             <a href="/finance/ar/payments/new" class="btn btn--primary">Pembayaran baru / New payment</a>
         </div>

@@ -5,63 +5,61 @@
 {{ define "title" }}Record AR Payment{{ end }}
 
 {{ define "content" }}
+{{ $form := .Data.Form }}
 <div class="page-container">
 <header class="page-header">
-    <div class="page-header__content"><h1 class="page-title">Record AR Payment</h1><p class="page-subtitle">Register a payment received from a customer for an outstanding invoice.</p></div>
-    <div class="page-header__actions"><a href="/finance/ar/payments" class="btn btn--secondary">Cancel</a></div>
+    <div class="page-header__content"><h1 class="page-title">Catat pembayaran pelanggan / Record a customer payment</h1><p class="page-subtitle">Uang yang diterima untuk sebuah faktur. / Money that was received for an invoice.</p></div>
+    <div class="page-header__actions"><a href="/finance/ar/payments" class="btn btn--secondary">Batal / Cancel</a></div>
 </header>
 
 <div class="page-content"><form method="post" action="/finance/ar/payments" class="card form-section" data-component="form" data-validate="true">
     <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+    {{ with index .Data.Errors "general" }}<div class="alert alert--danger" role="alert">{{ . }}</div>{{ end }}
 
     <div class="form-group">
-        <label class="form-label" for="number">Payment Number</label>
-        <input class="form-input" type="text" id="number" name="number" required placeholder="e.g. PAY-2023-001">
+        <label class="form-label" for="ar_invoice_id">Faktur / Invoice</label>
+        <select class="form-select" id="ar_invoice_id" name="ar_invoice_id" required>
+            <option value="">—</option>
+            {{ range .Data.Invoices }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) ($form.Get "ar_invoice_id") }} selected{{ end }}>{{ .Customer }} · {{ .Number }} · {{ formatCurrency .Currency .Balance }}</option>
+            {{ end }}
+        </select>
     </div>
 
     <div class="form-grid">
         <div class="form-group">
-            <label class="form-label" for="ar_invoice_id">AR Invoice ID</label>
-            <input class="form-input" type="number" id="ar_invoice_id" name="ar_invoice_id" required>
+            <label class="form-label" for="amount">Jumlah yang diterima / Amount received</label>
+            <input class="form-input" type="number" step="0.01" min="0.01" id="amount" name="amount" required value="{{ $form.Get "amount" }}">
         </div>
-
+        {{ if .Data.Surplus }}
         <div class="form-group">
-            <label class="form-label" for="amount">Payment Amount</label>
-            <input class="form-input" type="number" step="0.01" id="amount" name="amount" required>
+            <label class="form-label" for="allocation_amount">Untuk faktur ini, jika kurang dari itu / For this invoice, if less than that</label>
+            <input class="form-input" type="number" step="0.01" min="0.01" id="allocation_amount" name="allocation_amount" value="{{ $form.Get "allocation_amount" }}" aria-describedby="surplus_help">
+            <p class="text-muted text-sm" id="surplus_help">Sisanya menjadi dana pelanggan yang belum dipakai. / The rest becomes unused money of the customer.</p>
         </div>
-    </div>
-
-    <div class="form-grid">
+        {{ end }}
         <div class="form-group">
-            <label class="form-label" for="paid_at">Payment Date</label>
-            <input class="form-input" type="date" id="paid_at" name="paid_at" required>
+            <label class="form-label" for="paid_at">Tanggal / Day</label>
+            <input class="form-input" type="date" id="paid_at" name="paid_at" required value="{{ or ($form.Get "paid_at") .Data.Today }}">
         </div>
-
         <div class="form-group">
-            <label class="form-label" for="method">Payment Method</label>
-            <input class="form-input" type="text" id="method" name="method" value="BANK" list="payment-methods" required>
+            <label class="form-label" for="method">Cara bayar / Method</label>
+            <input class="form-input" type="text" id="method" name="method" value="{{ or ($form.Get "method") "BANK" }}" list="payment-methods" required>
             <datalist id="payment-methods">
-                <option value="BANK">Bank Transfer</option>
-                <option value="CASH">Cash</option>
-                <option value="CHEQUE">Cheque</option>
+                <option value="BANK">Transfer bank / Bank transfer</option>
+                <option value="CASH">Tunai / Cash</option>
+                <option value="CHEQUE">Cek / Cheque</option>
             </datalist>
         </div>
     </div>
 
     <div class="form-group">
-        <label class="form-label" for="note">Note</label>
-        <textarea class="form-textarea" id="note" name="note" rows="3" placeholder="Optional transaction details..."></textarea>
+        <label class="form-label" for="note">Catatan / Note</label>
+        <textarea class="form-textarea" id="note" name="note" rows="3" maxlength="500">{{ $form.Get "note" }}</textarea>
     </div>
-
-    {{ if .Data.Errors }}
-    <div class="alert alert--danger" role="alert">
-        {{ index .Data.Errors "general" }}
-    </div>
-    {{ end }}
 
     <div class="form-actions">
-        <button type="submit" class="btn btn--primary">Record Payment</button>
-        <a href="/finance/ar/payments" class="btn btn--secondary">Cancel</a>
+        <button type="submit" class="btn btn--primary">Catat pembayaran / Record payment</button>
+        <a href="/finance/ar/payments" class="btn btn--secondary">Batal / Cancel</a>
     </div>
 </form></div></div>
 {{ end }}

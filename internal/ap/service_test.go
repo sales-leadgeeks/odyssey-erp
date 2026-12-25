@@ -316,7 +316,7 @@ func (r *memoryAPRepo) ListAPDebitNotes(ctx context.Context, req ListAPDebitNote
 	return notes, nil
 }
 
-func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error {
+func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, _ Freer, journal func(context.Context, pgx.Tx) error) error {
 	note, err := r.GetAPDebitNote(ctx, id)
 	if err != nil {
 		return err

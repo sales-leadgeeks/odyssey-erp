@@ -49,6 +49,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   the stock; stop the earlier release first, and count the lots that it marks as estimated.
 - Goods can be returned to a supplier from the page of their receipt
   ([guide](guides/procurement.md#mengembalikan-barang-ke-pemasok)).
+- A credit or debit note can be posted for an invoice that was paid already. The money that is
+  left over is used for another invoice or paid back ([guide](guides/accounting.md)), and the
+  ageing shows it, also what earlier payments left over, so its totals can change. The form for
+  customer payments offers the open invoices instead of asking for their row number.
 - Projects have pages for tasks, members, milestones, schedule and hours. Migration
   `000171` adds `projects.time` for booking own hours; give it to the roles of those who
   only work on projects. Nobody approves their own hours.

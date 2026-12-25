@@ -58,6 +58,7 @@ type Service struct {
 	tax                TaxServicePort
 	fxResolver         FXRateResolver
 	audit              AuditPort
+	free               Freer // nil: a note cannot be more than what is open on its invoice
 }
 
 // legacyFloat is only used to populate UI-compatible float fields after the
@@ -143,6 +144,9 @@ func NewService(repo Repository, procService *procurement.Service) *Service {
 func (s *Service) SetIntegrationHandler(handler procurement.IntegrationHandler) {
 	s.integration = handler
 }
+
+// KeepCredits lets notes be more than what is open on their invoice.
+func (s *Service) KeepCredits(free Freer) { s.free = free }
 
 func (s *Service) SetTaxService(service TaxServicePort) { s.tax = service }
 

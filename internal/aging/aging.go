@@ -11,7 +11,11 @@ import (
 )
 
 // Buckets are the open amounts by the days they are overdue, in the currency of the company.
-type Buckets struct{ NotDue, Days30, Days60, Days90, Older float64 }
+type Buckets struct {
+	NotDue, Days30, Days60, Days90, Older float64
+	// Unused is money of payments that settles no invoice. It is owed the other way.
+	Unused float64
+}
 
 // Bucket is one of them with its name.
 type Bucket struct {
@@ -21,24 +25,38 @@ type Bucket struct {
 
 // List returns the buckets, the youngest first.
 func (b Buckets) List() []Bucket {
-	return []Bucket{{"Belum jatuh tempo / Not due", b.NotDue}, {"1–30 hari / days", b.Days30}, {"31–60 hari / days", b.Days60}, {"61–90 hari / days", b.Days90}, {"Lebih dari 90 hari / Over 90 days", b.Older}}
+	buckets := []Bucket{{"Belum jatuh tempo / Not due", b.NotDue}, {"1–30 hari / days", b.Days30}, {"31–60 hari / days", b.Days60}, {"61–90 hari / days", b.Days90}, {"Lebih dari 90 hari / Over 90 days", b.Older}}
+	if b.Unused != 0 {
+		buckets = append(buckets, Bucket{"Dana yang belum dipakai / Money not used yet", -b.Unused})
+	}
+	return buckets
 }
 
-// Total is everything that is open.
-func (b Buckets) Total() float64 { return b.NotDue + b.Days30 + b.Days60 + b.Days90 + b.Older }
+// Total is everything that is open, less money that is not used. The control account shows the same.
+func (b Buckets) Total() float64 {
+	return b.NotDue + b.Days30 + b.Days60 + b.Days90 + b.Older - b.Unused
+}
 
 // Receivables is what customers of a company owe at the end of a day. A branch limits it to
 // invoices of deliveries from its warehouses.
 func Receivables(ctx context.Context, db sqlc.DBTX, companyID int64, branchID *int64, day time.Time) (Buckets, error) {
 	row, err := sqlc.New(db).OpenReceivables(ctx, sqlc.OpenReceivablesParams{AsOf: date(day), CompanyID: companyID, BranchID: branch(branchID)})
-	return Buckets(row), err
+	open := Buckets{NotDue: row.NotDue, Days30: row.Days30, Days60: row.Days60, Days90: row.Days90, Older: row.Older}
+	if err == nil && branchID == nil { // money of customers has no branch
+		open.Unused, err = sqlc.New(db).UnusedCustomerMoney(ctx, sqlc.UnusedCustomerMoneyParams{AsOf: date(day), CompanyID: companyID})
+	}
+	return open, err
 }
 
 // Payables is what a company owes its suppliers at the end of a day. A branch limits it to
 // invoices of receipts in its warehouses.
 func Payables(ctx context.Context, db sqlc.DBTX, companyID int64, branchID *int64, day time.Time) (Buckets, error) {
 	row, err := sqlc.New(db).OpenPayables(ctx, sqlc.OpenPayablesParams{AsOf: date(day), CompanyID: companyID, BranchID: branch(branchID)})
-	return Buckets(row), err
+	open := Buckets{NotDue: row.NotDue, Days30: row.Days30, Days60: row.Days60, Days90: row.Days90, Older: row.Older}
+	if err == nil && branchID == nil {
+		open.Unused, err = sqlc.New(db).UnusedSupplierMoney(ctx, sqlc.UnusedSupplierMoneyParams{AsOf: date(day), CompanyID: companyID})
+	}
+	return open, err
 }
 
 func date(day time.Time) pgtype.Date { return pgtype.Date{Time: day, Valid: true} }

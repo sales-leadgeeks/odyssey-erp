@@ -317,15 +317,24 @@ func (r *Repository) ListARCreditNotes(ctx context.Context, req ListARCreditNote
 	return notes, rows.Err()
 }
 
+// Freer takes money of payments off an invoice, which it does not need any more. It becomes a
+// credit of the customer.
+type Freer func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal) error
+
 // PostARCreditNote posts a DRAFT credit note and allocates amount to its
-// invoice, in a READ COMMITTED transaction running postCreditNoteTx.
-func (r *Repository) PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error {
+// invoice, in a READ COMMITTED transaction running postCreditNoteTx. With free
+// it may be more than what is open.
+func (r *Repository) PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, free Freer, journal func(context.Context, pgx.Tx) error) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := postCreditNoteTx(ctx, &txRepo{tx: tx}, id, invoiceID, postedBy, amount); err != nil {
+	var more func(fx.Decimal) error
+	if free != nil {
+		more = func(amount fx.Decimal) error { return free(ctx, tx, invoiceID, amount) }
+	}
+	if err := postCreditNoteTx(ctx, &txRepo{tx: tx}, id, invoiceID, postedBy, amount, more); err != nil {
 		return err
 	}
 	if err := journal(ctx, tx); err != nil {
@@ -346,9 +355,9 @@ type creditNotePostTx interface {
 
 // postCreditNoteTx locks the invoice (the lock RegisterARPayment takes too),
 // reads its balance with payments and credit notes both subtracted, and
-// refuses amount above it with ErrCreditExceedsBalance before posting and
-// allocating.
-func postCreditNoteTx(ctx context.Context, tx creditNotePostTx, id, invoiceID, postedBy int64, amount float64) error {
+// asks more to free what is above it before posting and allocating. Without
+// more that is refused with ErrCreditExceedsBalance.
+func postCreditNoteTx(ctx context.Context, tx creditNotePostTx, id, invoiceID, postedBy int64, amount float64, more func(fx.Decimal) error) error {
 	ids := []int64{invoiceID}
 	locked, err := tx.LockInvoicesForUpdate(ctx, ids)
 	if err != nil {
@@ -373,7 +382,12 @@ func postCreditNoteTx(ctx context.Context, tx creditNotePostTx, id, invoiceID, p
 		return err
 	}
 	if requested.Cmp(available) > 0 {
-		return ErrCreditExceedsBalance
+		if more == nil {
+			return ErrCreditExceedsBalance
+		}
+		if err := more(requested.Sub(available)); err != nil {
+			return err
+		}
 	}
 	posted, err := tx.markCreditNotePosted(ctx, id, postedBy)
 	if err != nil {

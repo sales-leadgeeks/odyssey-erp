@@ -46,7 +46,7 @@ const (
 	ownerOfWarehouse  = "SELECT w.id, b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = ANY($1)"
 	ownerOfAPInvoice  = "SELECT i.id, COALESCE(i.company_id, s.company_id) FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = ANY($1)"
 	ownerOfPayslip    = "SELECT p.id, r.company_id FROM payroll_payslips p JOIN payroll_run_lines l ON l.id = p.run_line_id JOIN payroll_runs r ON r.id = l.run_id WHERE p.id = ANY($1)"
-	ownerOfPaymentAP  = "SELECT a.ap_payment_id, COALESCE(i.company_id, s.company_id) FROM ap_payment_allocations a JOIN ap_invoices i ON i.id = a.ap_invoice_id JOIN suppliers s ON s.id = i.supplier_id WHERE a.ap_payment_id = ANY($1)"
+	ownerOfPaymentAP  = "SELECT p.id, COALESCE(i.company_id, s.company_id) FROM ap_payments p JOIN ap_invoices i ON i.id = COALESCE((SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id), p.ap_invoice_id) JOIN suppliers s ON s.id = i.supplier_id WHERE p.id = ANY($1)"
 	ownerOfPaymentAR  = "SELECT p.id, c.company_id FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id JOIN customers c ON c.id = i.customer_id WHERE p.id = ANY($1)"
 	ownerOfDebitNote  = "SELECT n.id, COALESCE(i.company_id, s.company_id) FROM ap_debit_notes n JOIN ap_invoices i ON i.id = n.ap_invoice_id JOIN suppliers s ON s.id = n.supplier_id WHERE n.id = ANY($1)"
 	ownerOfException  = "SELECT e.id, COALESCE(i.company_id, s.company_id) FROM ap_exceptions e JOIN ap_invoices i ON i.id = e.ap_invoice_id JOIN suppliers s ON s.id = i.supplier_id WHERE e.id = ANY($1)"
@@ -98,6 +98,10 @@ var pathRecords = map[string]string{
 	"/finance/ap/matching-policies/{id}":                    "SELECT id, company_id FROM ap_matching_policies WHERE id = ANY($1) AND company_id IS NOT NULL",
 	"/finance/ap/payments/{id}":                             ownerOfPaymentAP,
 	"/finance/ar/invoices/{id}/online-payments/{paymentID}": ownedBy("payment_intents"),
+	"/finance/ap/credits/{id}":                              ownerOfPaymentAP,
+	"/finance/ap/credits/{id}/refunds/{refundID}":           ownerOfPaymentAP,
+	"/finance/ar/credits/{id}":                              ownerOfPaymentAR,
+	"/finance/ar/credits/{id}/refunds/{refundID}":           ownerOfPaymentAR,
 	"/finance/ap/payment-reversals/{id}":                    ownerOfPaymentAP,
 	"/finance/ar/payment-reversals/{id}":                    ownerOfPaymentAR,
 	"/finance/ar/credit-notes/from-return/{returnID}":       ownedBy("return_delivery_orders"),
@@ -301,6 +305,8 @@ var recordForms = []recordForm{
 		"step_id":           ownedBy("document_review_steps"),
 		"version_id":        ownedBy("document_versions"),
 	}},
+	{"/finance/ap/credits", []string{"finance/credits"}, map[string]string{"invoice_id": ownerOfAPInvoice}},
+	{"/finance/ar/credits", []string{"finance/credits"}, map[string]string{"invoice_id": ownedThrough("ar_invoices", "customer_id", "customers")}},
 	{"/finance/ap", []string{"ap"}, map[string]string{
 		"ap_invoice_id": ownerOfAPInvoice,
 		"grn_id":        ownedBy("grns"),

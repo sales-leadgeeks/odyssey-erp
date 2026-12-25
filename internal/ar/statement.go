@@ -25,6 +25,7 @@ const (
 	StatementPayment
 	StatementReversal
 	StatementVoid
+	StatementRefund
 )
 
 // Label names the kind.
@@ -40,6 +41,8 @@ func (k StatementKind) Label() string {
 		return "Pembalikan pembayaran / Payment reversed"
 	case StatementVoid:
 		return "Faktur dibatalkan / Invoice voided"
+	case StatementRefund:
+		return "Dana dikembalikan / Money paid back"
 	}
 	return ""
 }

@@ -215,7 +215,7 @@ func TestLotsAreCountedAndCorrected(t *testing.T) {
 	require.Contains(t, count(l.c, late, "4.5", "2031-01-02"), "was saved")
 	require.Contains(t, count(l.c, fresh, "2.5", ""), "was saved")
 	require.Equal(t, "LATE 4.5, NEW 2.5; 7", l.lots(l.warehouse))
-	require.Equal(t, "2031-01-02 5 4.5", l.text(`SELECT l.expiry_date||' '||(a.meta->>'qty_before')||' '||(a.meta->>'qty') FROM inventory_lots l JOIN audit_logs a ON a.entity='inventory_lot' AND a.entity_id=l.id::text WHERE l.id=$1 AND a.company_id=$2`, late, l.company))
+	require.Equal(t, "2031-01-02 5 4.5", l.text(`SELECT l.expiry_date||' '||(a.meta->>'qty_before')||' '||(a.meta->>'qty') FROM inventory_lots l JOIN audit_logs a ON a.entity='inventory_lot' AND a.entity_id=l.id::text WHERE l.id=$1 AND a.company_id=$2 ORDER BY a.id DESC LIMIT 1`, late, l.company))
 	for _, c := range []*sweepClient{stranger, reader} {
 		c.do(http.MethodPost, fmt.Sprintf("/inventory/lots/%d/count", late), url.Values{"qty": {"0"}}, nil)
 	}

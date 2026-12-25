@@ -64,7 +64,7 @@ func (r *creditNoteMemoryRepo) ListARCreditNotes(_ context.Context, req ListARCr
 	return notes, nil
 }
 
-func (r *creditNoteMemoryRepo) PostARCreditNote(ctx context.Context, id, _ int64, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error {
+func (r *creditNoteMemoryRepo) PostARCreditNote(ctx context.Context, id, _ int64, postedBy int64, amount float64, _ Freer, journal func(context.Context, pgx.Tx) error) error {
 	note := r.notes[id]
 	note.Status = ARCreditNoteStatusPosted
 	note.PostedBy = &postedBy

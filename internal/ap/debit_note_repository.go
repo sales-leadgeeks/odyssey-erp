@@ -206,9 +206,13 @@ func (r *pgRepository) ListAPDebitNotes(ctx context.Context, req ListAPDebitNote
 	return notes, rows.Err()
 }
 
-// PostAPDebitNote posts the note against what is open on the invoice, and then
-// runs journal on the same transaction.
-func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error {
+// Freer takes money of payments off an invoice, which it does not need any more. It becomes a
+// credit with the supplier.
+type Freer func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount fx.Decimal) error
+
+// PostAPDebitNote posts the note against what is open on the invoice, and then runs journal on the
+// same transaction. With free it may be more than that; without it is refused then.
+func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, free Freer, journal func(context.Context, pgx.Tx) error) error {
 	requested, err := fx.FromLegacyFloat(amount, 2)
 	if err != nil {
 		return err
@@ -229,7 +233,12 @@ func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, poste
 			return ErrInPaymentBatch
 		}
 		if requested.Cmp(invoice.Balance) > 0 {
-			return ErrDebitExceedsBalance
+			if free == nil {
+				return ErrDebitExceedsBalance
+			}
+			if err := free(ctx, tx, invoiceID, requested.Sub(invoice.Balance)); err != nil {
+				return err
+			}
 		}
 		cmd, err := tx.Exec(ctx, `UPDATE ap_debit_notes SET status='POSTED', posted_at=NOW(), posted_by=$2, updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, id, postedBy)
 		if err != nil {

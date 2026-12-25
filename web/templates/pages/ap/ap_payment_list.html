@@ -8,7 +8,7 @@
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content"><h1 class="page-title">Pembayaran hutang / AP payments</h1><p class="page-subtitle">Pantau pembayaran kepada pemasok.</p></div>
-        <div class="page-header__actions"><a href="/finance/ap/invoices" class="btn btn--secondary">Invoice / Invoices</a><a href="/finance/ap/aging" class="btn btn--secondary">Laporan aging / Aging report</a><a href="/finance/ap/payments/new" class="btn btn--primary">Catat pembayaran / Record payment</a></div>
+        <div class="page-header__actions">{{ if .Data.Reversals }}<a href="/finance/ap/credits" class="btn btn--secondary">Dana belum dipakai / Unused money</a>{{ end }}<a href="/finance/ap/invoices" class="btn btn--secondary">Invoice / Invoices</a><a href="/finance/ap/aging" class="btn btn--secondary">Laporan aging / Aging report</a><a href="/finance/ap/payments/new" class="btn btn--primary">Catat pembayaran / Record payment</a></div>
     </header>
     <div class="page-content">
 

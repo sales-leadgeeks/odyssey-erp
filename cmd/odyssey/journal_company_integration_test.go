@@ -121,6 +121,14 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.HandleAPPaymentPosted(ctx, tx, procurement.APPaymentPostedEvent{ID: paid, BaseAmount: 100, PaidAt: now})
 		})
+		for side, refund := range map[string]int64{
+			"ar": f.id(`INSERT INTO ar_payments(number,ar_invoice_id,amount,refunds_id) VALUES($1,$2,-5,$3) RETURNING id`, "K"+number, invoice, payment),
+			"ap": f.id(`INSERT INTO ap_payments(number,ap_invoice_id,amount,refunds_id) VALUES($1,$2,-5,$3) RETURNING id`, "K"+number, bill, paid),
+		} {
+			tx(func(ctx context.Context, tx pgx.Tx) error {
+				return hooks.PostRefundTx(ctx, tx, side, refund, number, 5, now, user)
+			})
+		}
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.CreateAPRealizedFXJournalTx(ctx, tx, &ap.APPayment{ID: paid, FXRate: rate("3"), PaidAt: now}, &ap.APInvoice{ID: bill, FXRate: rate("2")}, ap.APAllocationValuation{InvoiceID: bill, OriginalAmount: base})
 		})
@@ -166,8 +174,10 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	}
 
 	want := posted()
-	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id>$1`, first)
-	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1`, first)
+	// What the migration finds companies for. Refunds are younger than it, and always had one.
+	const old = `source_module NOT IN ('AR.REFUND','PROCUREMENT.AP_REFUND')`
+	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id IN (SELECT id FROM journal_entries WHERE id>$1 AND `+old+`)`, first)
+	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1 AND `+old, first)
 	// Nobody can tell whose this one is.
 	lost := f.id(`INSERT INTO journal_entries(period_id,date,source_module,source_id,memo) VALUES($1,CURRENT_DATE,'AR.INVOICE',gen_random_uuid(),'x') RETURNING id`, period)
 	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,1,0),($1,$3,0,1)`, lost, debit, credit)

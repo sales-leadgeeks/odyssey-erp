@@ -1081,6 +1081,7 @@ type ApPayment struct {
 	FxRateSource           pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	ReversesID             pgtype.Int8        `json:"reverses_id"`
+	RefundsID              pgtype.Int8        `json:"refunds_id"`
 }
 
 type ApPaymentAllocation struct {
@@ -1099,6 +1100,7 @@ type ApPaymentAllocation struct {
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	Rounding               pgtype.Numeric     `json:"rounding"`
 	Withheld               pgtype.Numeric     `json:"withheld"`
+	AppliedOn              pgtype.Date        `json:"applied_on"`
 }
 
 type ApiKey struct {
@@ -1328,6 +1330,7 @@ type ArPayment struct {
 	FxRateSource           pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	ReversesID             pgtype.Int8        `json:"reverses_id"`
+	RefundsID              pgtype.Int8        `json:"refunds_id"`
 }
 
 type ArPaymentAllocation struct {
@@ -1345,6 +1348,7 @@ type ArPaymentAllocation struct {
 	FxRateSource           pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	Rounding               pgtype.Numeric     `json:"rounding"`
+	AppliedOn              pgtype.Date        `json:"applied_on"`
 }
 
 type Asset struct {
@@ -3365,6 +3369,21 @@ type InventoryTxLine struct {
 	LotAssumed     bool           `json:"lot_assumed"`
 }
 
+type InvoiceBalance struct {
+	Side      string             `json:"side"`
+	ID        int64              `json:"id"`
+	Number    string             `json:"number"`
+	PartyID   int64              `json:"party_id"`
+	CompanyID int64              `json:"company_id"`
+	Currency  string             `json:"currency"`
+	Status    string             `json:"status"`
+	DueAt     pgtype.Timestamptz `json:"due_at"`
+	Balance   int32              `json:"balance"`
+	IsForeign bool               `json:"is_foreign"`
+	InBatch   bool               `json:"in_batch"`
+	TaxDue    bool               `json:"tax_due"`
+}
+
 type JournalEntry struct {
 	ID           int64              `json:"id"`
 	Number       int64              `json:"number"`
@@ -4068,6 +4087,19 @@ type OutboxEvent struct {
 	PublishAttempts  int32              `json:"publish_attempts"`
 	LastError        pgtype.Text        `json:"last_error"`
 	NextAttemptAt    pgtype.Timestamptz `json:"next_attempt_at"`
+}
+
+type PaymentCredit struct {
+	Side       string      `json:"side"`
+	ID         int64       `json:"id"`
+	Number     string      `json:"number"`
+	PartyID    int64       `json:"party_id"`
+	Party      string      `json:"party"`
+	CompanyID  int64       `json:"company_id"`
+	Currency   string      `json:"currency"`
+	PaidAt     pgtype.Date `json:"paid_at"`
+	Open       int32       `json:"open"`
+	ByProvider interface{} `json:"by_provider"`
 }
 
 type PaymentDispute struct {

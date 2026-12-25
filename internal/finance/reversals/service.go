@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -24,6 +25,7 @@ var (
 	ErrReason     = errors.New("reversals: reason required")
 	ErrTooEarly   = errors.New("reversals: day before the payment")
 	ErrByProvider = errors.New("reversals: payment was settled by a provider")
+	ErrRefunded   = errors.New("reversals: money of the payment was paid back")
 )
 
 func init() {
@@ -32,6 +34,7 @@ func init() {
 		ErrReversed:   "Pembayaran ini sudah dibalik, atau merupakan pembalikan / This payment has been reversed, or is a reversal",
 		ErrReason:     "Tulis alasannya / Give a reason",
 		ErrTooEarly:   "Tanggal pembalikan tidak boleh sebelum pembayarannya / The day of the reversal cannot be before the payment",
+		ErrRefunded:   "Sebagian dana pembayaran ini sudah dikembalikan; batalkan pengembalian itu dahulu pada halaman sisa dana / Money of this payment was paid back; take that back first on the page of unused money",
 		ErrByProvider: "Pembayaran ini diselesaikan oleh penyedia pembayaran; dananya harus kembali melalui penyedia itu / This payment was settled by a payment provider; the money has to come back through it",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -111,7 +114,7 @@ func (s *Service) Payment(ctx context.Context, side Side, companyID, id int64) (
 		party = `(SELECT v.name FROM suppliers v WHERE v.id=i.supplier_id)`
 	}
 	rows, err := s.pool.Query(ctx, side.sql(`SELECT p.number,COALESCE(p.currency,i.currency)::text,p.amount::text,p.paid_at::date,p.method,p.note,`+party+`,
-			p.reverses_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),i.id,i.number,a.amount::text
+			p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),i.id,i.number,a.amount::text
 		FROM {ar}_payments p JOIN {ar}_payment_allocations a ON a.{ar}_payment_id=p.id JOIN {ar}_invoices i ON i.id=a.{ar}_invoice_id
 		WHERE p.id=$1 AND {owner}=$2 ORDER BY i.id`), id, companyID)
 	if err != nil {
@@ -163,7 +166,7 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 		var number string
 		var reversed, early, provider bool
 		var paid time.Time
-		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,p.paid_at::date,
+		if err := tx.QueryRow(ctx, side.sql(`SELECT p.number,p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),p.paid_at::date>$2::date,p.paid_at::date,
 			EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text) OR ('{ar}'='ar' AND p.number LIKE 'PAY-ONL-%' AND NOT EXISTS (
 				SELECT 1 FROM payment_intents o WHERE o.company_id=$3 AND starts_with(p.number,'PAY-ONL-'||o.provider_reference) AND o.status IN ('PARTIALLY_REFUNDED','REFUNDED','DISPUTED','CANCELLED')))
 			FROM {ar}_payments p WHERE p.id=$1`), in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID).Scan(&number, &reversed, &early, &paid, &provider); err != nil {
@@ -178,6 +181,13 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 			in.Day = paid // the provider did not say when the payment was made
 		case early:
 			return ErrTooEarly
+		}
+		refunded, err := credits.Refunded(ctx, tx, credits.Side(side), in.PaymentID)
+		if err != nil {
+			return err
+		}
+		if refunded {
+			return ErrRefunded
 		}
 		columns := `{ar}_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at`
 		header, party := columns+`,method`, ""
@@ -200,7 +210,8 @@ func (s *Service) Reverse(ctx context.Context, side Side, in Input) (reversal in
 			return err
 		}
 		if side == Payable { // receivables have a trigger for it
-			if _, err := tx.Exec(ctx, `UPDATE ap_invoices SET status='POSTED',updated_at=NOW() WHERE id=ANY($1) AND status='PAID'`, invoices); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE ap_invoices i SET status='POSTED',updated_at=NOW() WHERE i.id=ANY($1) AND i.status='PAID'
+				AND i.total>COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a WHERE a.ap_invoice_id=i.id),0)+COALESCE((SELECT SUM(n.amount) FROM ap_debit_note_allocations n WHERE n.ap_invoice_id=i.id),0)`, invoices); err != nil {
 				return err
 			}
 			if err := s.tax.CancelAPPayment(ctx, tx, in.PaymentID, in.UserID, in.Day, in.Reason); err != nil {

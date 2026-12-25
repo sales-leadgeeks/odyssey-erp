@@ -28,6 +28,16 @@ part of `v0.10-core`.
   invoices are open again, and the journal, exchange differences and tax withheld are taken
   back on that day, which needs an open accounting period and tax period. A payment that a
   provider settled goes back through the provider. Not part of `v0.10-core`.
+- Money that settles no invoice is on `/finance/ar/credits` and `/finance/ap/credits` (from the
+  list of payments). It comes from a payment of more than its invoice, or from a credit or debit
+  note for an invoice that was paid already: the note takes money of the latest payment off the
+  invoice. Use it for another open invoice of the same customer or supplier, which needs no
+  journal, or record that it was paid back, which posts one (`ar.payment.ar` against
+  `ar.payment.cash`, or `ap.payment.cash` against `ap.payment.ap`). A refund that was recorded
+  by mistake can be taken back. The ageing shows unused money with a minus, so that its total
+  is that of the control account. Not possible yet: invoices in a foreign currency, invoices
+  whose payment had tax withheld, and paying back by hand what a payment provider settled. Not
+  part of `v0.10-core`.
 - Reconciliation and statement import are managed under `/accounting/banks`.
 - Use the reports at `/accounting/trial-balance`, `/accounting/pnl`,
   `/accounting/balance-sheet`, `/accounting/cash-flow`, and `/accounting/budget`.

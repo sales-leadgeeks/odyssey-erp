@@ -35,7 +35,7 @@ type CreditNoteRepositoryPort interface {
 	ListARCreditNotes(ctx context.Context, req ListARCreditNotesRequest) ([]ARCreditNote, error)
 	// PostARCreditNote posts the note against what is open on the invoice, and
 	// then runs journal on the same transaction.
-	PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, journal func(context.Context, pgx.Tx) error) error
+	PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, free Freer, journal func(context.Context, pgx.Tx) error) error
 	VoidARCreditNote(ctx context.Context, id, voidedBy int64, reason string) error
 	GenerateCreditNoteNumber(ctx context.Context) (string, error)
 	GetInvoiceCreditAvailable(ctx context.Context, invoiceID int64) (float64, error)
@@ -219,12 +219,12 @@ func (s *Service) PostARCreditNote(ctx context.Context, companyID int64, input P
 	if err != nil {
 		return err
 	}
-	if creditNote.Total > available {
+	if creditNote.Total > available && s.free == nil {
 		return ErrCreditExceedsBalance
 	}
 	posted := *creditNote
 	posted.Status, posted.PostedBy = ARCreditNoteStatusPosted, &input.PostedBy
-	if err := s.creditNotes.PostARCreditNote(ctx, creditNote.ID, invoice.ID, input.PostedBy, creditNote.Total, func(ctx context.Context, tx pgx.Tx) error {
+	if err := s.creditNotes.PostARCreditNote(ctx, creditNote.ID, invoice.ID, input.PostedBy, creditNote.Total, s.free, func(ctx context.Context, tx pgx.Tx) error {
 		if s.accounting == nil {
 			return nil
 		}

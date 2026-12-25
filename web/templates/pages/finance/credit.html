@@ -1,0 +1,59 @@
+{{ define "pages/finance/credit.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $side := .Data.Side }}{{ $c := .Data.Credit }}{{ $csrf := .CSRFToken }}{{ $form := .Data.Form }}{{ $uses := .Data.Uses }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Dana yang belum dipakai / Unused money</h1>
+            <p class="page-subtitle">{{ $c.Number }} · {{ $c.Party }} · {{ formatDate $c.PaidAt }}</p>
+        </div>
+        <div class="page-header__actions"><a href="/finance/{{ $side }}/credits" class="btn btn--secondary">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <section class="card">
+            <p><strong>Belum dipakai / Unused</strong> <span>{{ formatCurrency $c.Currency $c.Open }}</span></p>
+            {{ if $c.Foreign }}<p class="text-muted">Dana dalam valuta asing belum dapat dipakai di sini; balik pembayarannya dan catat lagi. / Money in a foreign currency cannot be used here yet; reverse the payment and record it again.</p>{{ end }}
+        </section>
+        {{ if and $uses (not $c.Foreign) $c.Left }}
+        <section class="card" aria-labelledby="settle">
+            <h2 class="card__title" id="settle">Pakai untuk faktur / Use for an invoice</h2>
+            {{ if $c.Invoices }}
+            <form method="post" action="/finance/{{ $side }}/credits/{{ $c.ID }}/settle" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="invoice_id">Faktur terbuka / Open invoice</label><select class="form-select" id="invoice_id" name="invoice_id" required><option value="">—</option>{{ range $c.Invoices }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) ($form.Get "invoice_id") }} selected{{ end }}>{{ .Number }} · {{ formatCurrency $c.Currency .Open }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="settle_amount">Jumlah / Amount</label><input class="form-input" id="settle_amount" name="amount" inputmode="decimal" required value="{{ if $form.Get "invoice_id" }}{{ $form.Get "amount" }}{{ end }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Pakai / Use</button>
+            </form>
+            {{ else }}<p class="text-muted">Tidak ada faktur terbuka dari pihak ini. / This party has no open invoice.</p>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="refund">
+            <h2 class="card__title" id="refund">{{ if eq $side "ar" }}Sudah dikembalikan ke pelanggan / Paid back to the customer{{ else }}Sudah dikembalikan oleh pemasok / Paid back by the supplier{{ end }}</h2>
+            <p class="text-muted">Halaman ini mencatat uang yang sudah ditransfer; ia tidak mengirim uang. / This records money that has been transferred; it does not send any.</p>
+            <form method="post" action="/finance/{{ $side }}/credits/{{ $c.ID }}/refund" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="refund_amount">Jumlah / Amount</label><input class="form-input" id="refund_amount" name="amount" inputmode="decimal" required value="{{ if not ($form.Get "invoice_id") }}{{ $form.Get "amount" }}{{ end }}"></div>
+                    <div class="form-group"><label class="form-label" for="day">Tanggal / Day</label><input class="form-input" type="date" id="day" name="day" required value="{{ or ($form.Get "day") .Data.Today }}"></div>
+                    <div class="form-group"><label class="form-label" for="note">Alasan / Reason</label><input class="form-input" id="note" name="note" maxlength="500" required value="{{ $form.Get "note" }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Catat / Record</button>
+            </form>
+        </section>
+        {{ end }}
+        <section class="card" aria-labelledby="history">
+            <h2 class="card__title" id="history">Pemakaian dana / What the money was used for</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="history">
+                <thead><tr><th>Tanggal / Day</th><th>Faktur / Invoice</th><th class="numeric-right">Jumlah / Amount</th><th>Catatan / Note</th>{{ if $uses }}<th><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
+                <tbody>{{ range $c.Uses }}<tr>
+                    <td>{{ formatDate .Day }}</td><td>{{ if .Invoice }}{{ .Invoice }}{{ else }}Dikembalikan / Paid back{{ end }}</td><td class="numeric-right">{{ formatCurrency $c.Currency .Amount }}</td><td>{{ .Note }}</td>
+                    {{ if $uses }}<td>{{ if .Back }}<form method="post" action="/finance/{{ $side }}/credits/{{ $c.ID }}/refunds/{{ .ID }}/reverse" class="inline-form" data-confirm="Batalkan pengembalian ini? / Take this refund back?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="note" maxlength="500" required aria-label="Alasan pembatalan / Reason for taking it back" placeholder="Alasan / Reason"><button type="submit" class="btn btn--secondary btn--sm">Batalkan / Take back</button></form>{{ end }}</td>{{ end }}
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

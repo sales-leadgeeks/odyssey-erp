@@ -28,7 +28,7 @@ FROM (
     CROSS JOIN LATERAL (
         SELECT COALESCE(SUM(s.amount), 0) AS amount, COALESCE(SUM(s.amount) FILTER (WHERE s.day > t.day), 0) AS later
         FROM (
-            SELECT a.amount, p.paid_at AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id = a.ap_payment_id WHERE a.ap_invoice_id = i.id
+            SELECT a.amount, COALESCE(a.applied_on, p.paid_at) AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id = a.ap_payment_id WHERE a.ap_invoice_id = i.id
             UNION ALL SELECT a.amount, COALESCE(n.posted_at, a.created_at)::date FROM ap_debit_note_allocations a JOIN ap_debit_notes n ON n.id = a.ap_debit_note_id WHERE a.ap_invoice_id = i.id
         ) s
     ) settled
@@ -83,7 +83,7 @@ FROM (
     CROSS JOIN LATERAL (
         SELECT COALESCE(SUM(s.amount), 0) AS amount, COALESCE(SUM(s.amount) FILTER (WHERE s.day > t.day), 0) AS later
         FROM (
-            SELECT a.amount, p.paid_at::date AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id = a.ar_payment_id WHERE a.ar_invoice_id = i.id
+            SELECT a.amount, COALESCE(a.applied_on, p.paid_at::date) AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id = a.ar_payment_id WHERE a.ar_invoice_id = i.id
             UNION ALL SELECT a.amount, COALESCE(n.posted_at, a.created_at)::date FROM ar_credit_note_allocations a JOIN ar_credit_notes n ON n.id = a.ar_credit_note_id WHERE a.ar_invoice_id = i.id
         ) s
     ) settled
@@ -120,4 +120,42 @@ func (q *Queries) OpenReceivables(ctx context.Context, arg OpenReceivablesParams
 		&i.Older,
 	)
 	return i, err
+}
+
+const unusedCustomerMoney = `-- name: UnusedCustomerMoney :one
+SELECT COALESCE(SUM(ROUND((p.amount - COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id AND COALESCE(a.applied_on, p.paid_at::date) <= $1::date), 0)) * COALESCE(p.fx_rate, 1), 2)), 0)::float8 AS amount
+FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id JOIN customers c ON c.id = i.customer_id
+WHERE c.company_id = $2 AND p.paid_at::date <= $1::date AND (p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id))
+`
+
+type UnusedCustomerMoneyParams struct {
+	AsOf      pgtype.Date `json:"as_of"`
+	CompanyID int64       `json:"company_id"`
+}
+
+// What customers had paid at the end of a day that settled no invoice then.
+func (q *Queries) UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (float64, error) {
+	row := q.db.QueryRow(ctx, unusedCustomerMoney, arg.AsOf, arg.CompanyID)
+	var amount float64
+	err := row.Scan(&amount)
+	return amount, err
+}
+
+const unusedSupplierMoney = `-- name: UnusedSupplierMoney :one
+SELECT COALESCE(SUM(ROUND((p.amount - COALESCE((SELECT SUM(a.amount - a.withheld) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id AND COALESCE(a.applied_on, p.paid_at) <= $1::date), 0)) * COALESCE(p.fx_rate, 1), 2)), 0)::float8 AS amount
+FROM ap_payments p JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id)) JOIN suppliers s ON s.id = i.supplier_id
+WHERE COALESCE(i.company_id, s.company_id) = $2::bigint AND p.paid_at <= $1::date AND (p.refunds_id IS NOT NULL OR EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))
+`
+
+type UnusedSupplierMoneyParams struct {
+	AsOf      pgtype.Date `json:"as_of"`
+	CompanyID int64       `json:"company_id"`
+}
+
+// What suppliers had got at the end of a day that settled no invoice then.
+func (q *Queries) UnusedSupplierMoney(ctx context.Context, arg UnusedSupplierMoneyParams) (float64, error) {
+	row := q.db.QueryRow(ctx, unusedSupplierMoney, arg.AsOf, arg.CompanyID)
+	var amount float64
+	err := row.Scan(&amount)
+	return amount, err
 }

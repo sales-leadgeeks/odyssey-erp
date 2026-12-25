@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // Error definitions
@@ -196,6 +197,7 @@ type Service struct {
 	tax            TaxServicePort
 	fxResolver     FXRateResolver
 	audit          AuditPort
+	free           Freer // nil: a note cannot be more than what is open on its invoice
 }
 
 // legacyFloat is only used when populating the pre-decimal UI-compatible
@@ -223,6 +225,23 @@ func (s *Service) SetDeliveryService(delivery DeliveryServicePort) {
 func (s *Service) SetAccountingService(accounting AccountingServicePort) {
 	s.accounting = accounting
 }
+
+// OpenInvoice is one that a customer still owes something of.
+type OpenInvoice = sqlc.InvoicesToCollectRow
+
+// OpenInvoices lists what customers of a company still owe, with the invoice first in any case.
+func (s *Service) OpenInvoices(ctx context.Context, companyID, first int64) ([]OpenInvoice, error) {
+	repo, ok := s.repo.(interface {
+		OpenInvoices(ctx context.Context, companyID, first int64) ([]OpenInvoice, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return repo.OpenInvoices(ctx, companyID, first)
+}
+
+// KeepCredits lets notes be more than what is open on their invoice.
+func (s *Service) KeepCredits(free Freer) { s.free = free }
 
 func (s *Service) SetTaxService(service TaxServicePort) { s.tax = service }
 

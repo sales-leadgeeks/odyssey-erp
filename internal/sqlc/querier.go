@@ -707,6 +707,8 @@ type Querier interface {
 	// =============================================================================
 	InsertWorkOrderTask(ctx context.Context, arg InsertWorkOrderTaskParams) (int64, error)
 	InvoiceWithholding(ctx context.Context, arg InvoiceWithholdingParams) (InvoiceWithholdingRow, error)
+	// What customers still owe; first is listed in any case, however many there are.
+	InvoicesToCollect(ctx context.Context, arg InvoicesToCollectParams) ([]InvoicesToCollectRow, error)
 	// Invoices of a company that can be paid, with what is paid and what is withheld of the rest.
 	InvoicesToPay(ctx context.Context, arg InvoicesToPayParams) ([]InvoicesToPayRow, error)
 	IsAPPaymentPosted(ctx context.Context, arg IsAPPaymentPostedParams) (bool, error)
@@ -1098,6 +1100,10 @@ type Querier interface {
 	TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error)
 	TakeFromLot(ctx context.Context, arg TakeFromLotParams) error
 	TerminateSupplierContract(ctx context.Context, id int64) error
+	// What customers had paid at the end of a day that settled no invoice then.
+	UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (float64, error)
+	// What suppliers had got at the end of a day that settled no invoice then.
+	UnusedSupplierMoney(ctx context.Context, arg UnusedSupplierMoneyParams) (float64, error)
 	// Legacy non-terminal state update. Terminal transitions must use
 	// ResolveAPException so immutable resolution evidence cannot be bypassed.
 	UpdateAPExceptionStatus(ctx context.Context, arg UpdateAPExceptionStatusParams) error

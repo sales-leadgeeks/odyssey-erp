@@ -151,6 +151,11 @@ func (r *memoryARRepo) GetARInvoiceWithDetails(ctx context.Context, id int64) (*
 	}, nil
 }
 
+func (r *memoryARRepo) OpenInvoices(_ context.Context, companyID, _ int64) ([]OpenInvoice, error) {
+	r.listCompanies = append(r.listCompanies, companyID)
+	return nil, nil
+}
+
 func (r *memoryARRepo) ListARInvoices(ctx context.Context, req ListARInvoicesRequest) ([]ARInvoice, error) {
 	r.listCompanies = append(r.listCompanies, req.CompanyID)
 	var out []ARInvoice

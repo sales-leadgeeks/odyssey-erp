@@ -13,6 +13,7 @@ import (
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // Repository provides PostgreSQL backed persistence for AR.
@@ -562,6 +563,11 @@ func (r *Repository) PaymentByNumber(ctx context.Context, number string) (id int
 	return id, err
 }
 
+// OpenInvoices implements Service.OpenInvoices.
+func (r *Repository) OpenInvoices(ctx context.Context, companyID, first int64) ([]OpenInvoice, error) {
+	return sqlc.New(r.pool).InvoicesToCollect(ctx, sqlc.InvoicesToCollectParams{CompanyID: companyID, First: first})
+}
+
 // ListARPayments returns the payments of a company, scoped through each
 // payment's own invoice link.
 func (r *Repository) ListARPayments(ctx context.Context, companyID int64) ([]ARPayment, error) {
@@ -571,7 +577,7 @@ func (r *Repository) ListARPayments(ctx context.Context, companyID int64) ([]ARP
 		SELECT p.id, p.number, p.ar_invoice_id, p.amount, p.paid_at, p.method, p.note,
 			p.created_by, p.created_at, p.updated_at,
 			COALESCE(i.number, ''), COALESCE(c.name, ''),
-			p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id = p.id)
+			p.reverses_id IS NULL AND p.refunds_id IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id = p.id)
 				AND EXISTS (SELECT 1 FROM ar_payment_allocations a WHERE a.ar_payment_id = p.id)
 		FROM ar_payments p
 		JOIN ar_invoices i ON i.id = p.ar_invoice_id

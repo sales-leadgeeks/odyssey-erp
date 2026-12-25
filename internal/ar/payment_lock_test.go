@@ -166,12 +166,12 @@ func TestPaymentThenCreditNoteExceedingTotal(t *testing.T) {
 	require.NoError(t, err)
 
 	l.calls = nil
-	require.ErrorIs(t, postCreditNoteTx(ctx, l, 9, invoiceID, 4, 40), ErrCreditExceedsBalance)
+	require.ErrorIs(t, postCreditNoteTx(ctx, l, 9, invoiceID, 4, 40, nil), ErrCreditExceedsBalance)
 	ids := fmt.Sprintf("%v", []int64{invoiceID})
 	require.Equal(t, []string{"lock" + ids, "balances" + ids}, l.calls, "a refused credit note must not be posted or allocated")
 	require.Zero(t, l.credits[invoiceID])
 
-	require.NoError(t, postCreditNoteTx(ctx, l, 9, invoiceID, 4, 30))
+	require.NoError(t, postCreditNoteTx(ctx, l, 9, invoiceID, 4, 30, nil))
 	require.InDelta(t, 30, l.credits[invoiceID], 1e-9)
 }
 
@@ -183,7 +183,7 @@ func TestCreditNoteThenPaymentExceedingTotal(t *testing.T) {
 	l := newLockLedger()
 	svc := NewService(l)
 	invoiceID := postedInvoice(t, svc, "INV-CP", 100)
-	require.NoError(t, postCreditNoteTx(ctx, l, 9, invoiceID, 4, 40))
+	require.NoError(t, postCreditNoteTx(ctx, l, 9, invoiceID, 4, 40, nil))
 
 	_, err := svc.RegisterARPayment(ctx, testCompanyID, CreateARPaymentInput{
 		Number: "PAY-CP", Amount: 70, CreatedBy: 2, Allocations: []PaymentAllocationInput{{ARInvoiceID: invoiceID, Amount: 70}},

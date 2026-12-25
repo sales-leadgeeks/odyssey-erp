@@ -22,6 +22,7 @@
         </div>
     </header>
     <div class="page-content">
+        {{ if and .Data.Credits (eq (printf "%s" $cn.Status) "DRAFT") }}<p class="text-muted">Jika fakturnya sudah dibayar, kelebihannya menjadi <a href="/finance/ar/credits">dana yang belum dipakai</a>. / If its invoice has been paid, what is too much becomes <a href="/finance/ar/credits">unused money</a>.</p>{{ end }}
         <section class="card">
             <div class="card__header"><div><h2 class="card__title">Credit Summary</h2><p class="card__desc">{{ $cn.Reason }}</p></div></div>
             <div class="responsive-grid responsive-grid--wide gap-6">
