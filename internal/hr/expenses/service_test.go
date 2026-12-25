@@ -502,7 +502,7 @@ func TestCancelCompanyRequired(t *testing.T) {
 
 // ---- Lists -----------------------------------------------------------------
 
-var listColNames = append(append([]string{}, claimColNames...), "name", "employee_number", "department", "paid_on")
+var listColNames = append(append([]string{}, claimColNames...), "name", "employee_number", "department", "paid_on", "settled_note")
 
 func TestListAllScopedAndFiltered(t *testing.T) {
 	db, svc, _ := newService(t, nil)
@@ -512,7 +512,7 @@ func TestListAllScopedAndFiltered(t *testing.T) {
 	db.ExpectQuery(regexp.QuoteMeta("WHERE c.company_id=$1 AND c.status=$2 AND c.employee_id=$3 AND c.claim_date>=$4 AND c.claim_date<=$5 AND (LOWER(e.name) LIKE $6")).
 		WithArgs(companyA, "PENDING", emp, time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC), to, "%ann%").
 		WillReturnRows(pgxmock.NewRows(listColNames).
-			AddRow(claimID, companyA, employeeID, claimDate, "Travel", "x", "125000.50", "IDR", ptr(documentID), StatusPending, ptr(approvalID), "", (*int64)(nil), (*time.Time)(nil), createdAt, createdAt, "Ann", "E-1", "Finance", (*time.Time)(nil)))
+			AddRow(claimID, companyA, employeeID, claimDate, "Travel", "x", "125000.50", "IDR", ptr(documentID), StatusPending, ptr(approvalID), "", (*int64)(nil), (*time.Time)(nil), createdAt, createdAt, "Ann", "E-1", "Finance", (*time.Time)(nil), ""))
 
 	out, err := svc.ListAll(context.Background(), companyA, Filter{Status: "pending", EmployeeID: &emp, From: &from, To: &to, Search: "Ann"})
 	require.NoError(t, err)

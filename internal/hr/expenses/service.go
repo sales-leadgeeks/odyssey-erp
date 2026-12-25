@@ -108,6 +108,7 @@ type Claim struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	PaidOn            *time.Time // on list queries
+	SettledNote       string     // how it was paid, if not from the page for that
 }
 
 // SubmitInput is an employee's expense claim. Amount is a decimal string.
@@ -485,7 +486,7 @@ func scanClaim(row pgx.Row) (Claim, error) {
 	return c, err
 }
 
-const listCols = `c.id, c.company_id, c.employee_id, c.claim_date, c.category, c.description, c.amount::text, c.currency, c.document_id, c.status, c.approval_request_id, c.apply_error, c.decided_by, c.decided_at, c.created_at, c.updated_at, e.name, e.employee_number, COALESCE(d.name,''), COALESCE(c.settled_on,(SELECT p.paid_on FROM expense_payments p WHERE p.id=c.payment_id))`
+const listCols = `c.id, c.company_id, c.employee_id, c.claim_date, c.category, c.description, c.amount::text, c.currency, c.document_id, c.status, c.approval_request_id, c.apply_error, c.decided_by, c.decided_at, c.created_at, c.updated_at, e.name, e.employee_number, COALESCE(d.name,''), COALESCE((c.settled_at AT TIME ZONE 'Asia/Jakarta')::date,(SELECT p.paid_on FROM expense_payments p WHERE p.id=c.payment_id)), COALESCE(c.settled_note,'')`
 
 const listFrom = ` FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id AND e.company_id=c.company_id LEFT JOIN hr_departments d ON d.id=e.department_id`
 
@@ -498,7 +499,7 @@ func (s *Service) list(ctx context.Context, query string, args ...any) ([]Claim,
 	var out []Claim
 	for rows.Next() {
 		var c Claim
-		if err := rows.Scan(&c.ID, &c.CompanyID, &c.EmployeeID, &c.ClaimDate, &c.Category, &c.Description, &c.Amount, &c.Currency, &c.DocumentID, &c.Status, &c.ApprovalRequestID, &c.ApplyError, &c.DecidedBy, &c.DecidedAt, &c.CreatedAt, &c.UpdatedAt, &c.EmployeeName, &c.EmployeeNumber, &c.Department, &c.PaidOn); err != nil {
+		if err := rows.Scan(&c.ID, &c.CompanyID, &c.EmployeeID, &c.ClaimDate, &c.Category, &c.Description, &c.Amount, &c.Currency, &c.DocumentID, &c.Status, &c.ApprovalRequestID, &c.ApplyError, &c.DecidedBy, &c.DecidedAt, &c.CreatedAt, &c.UpdatedAt, &c.EmployeeName, &c.EmployeeNumber, &c.Department, &c.PaidOn, &c.SettledNote); err != nil {
 			return nil, fmt.Errorf("list expenses: %w", err)
 		}
 		out = append(out, c)

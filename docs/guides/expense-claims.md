@@ -30,6 +30,7 @@ fails because of the ledger.
 
 Claims that were approved before this release wait there, too. Mark those as **paid another way** that were
 reimbursed already, one by one or all until a day. They get no entry here, and employees see them as paid.
+Your own claims are left out, and a mistake can be undone with a reason.
 
 ## Payment
 

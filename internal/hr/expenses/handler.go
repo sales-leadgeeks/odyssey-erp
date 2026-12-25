@@ -2,6 +2,7 @@ package expenses
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -25,7 +26,8 @@ type HandlerService interface {
 	SaveCategory(ctx context.Context, companyID, actorID int64, name string, accountID int64, active bool) error
 	Post(ctx context.Context, companyID, claimID, actorID, accountID int64, day time.Time) error
 	Withdraw(ctx context.Context, companyID, claimID, actorID int64, reason string) error
-	Settle(ctx context.Context, companyID, actorID int64, claims []int64, until time.Time, reason string) (int, error)
+	Settle(ctx context.Context, companyID, actorID int64, claims []int64, until time.Time, reason string) (count int64, amount string, err error)
+	Unsettle(ctx context.Context, companyID, actorID int64, at time.Time, reason string) error
 	Pay(ctx context.Context, companyID, actorID, bankAccountID int64, claims []int64, day time.Time) error
 	UndoPayment(ctx context.Context, companyID, paymentID, actorID int64, reason string) error
 }
@@ -71,9 +73,16 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/{id}/withdraw", h.act("Klaim ditarik / The claim was withdrawn", func(ctx context.Context, a action) error {
 			return h.service.Withdraw(ctx, a.company, a.id, a.user, a.r.PostFormValue("reason"))
 		}))
-		r.Post("/settle", h.act("Klaim ditandai sudah dibayar / The claims were marked as paid", func(ctx context.Context, a action) error {
-			_, err := h.service.Settle(ctx, a.company, a.user, a.claims(), a.day("until"), a.r.PostFormValue("reason"))
-			return err
+		r.Post("/settle", h.tell(func(ctx context.Context, a action) (string, error) {
+			count, amount, err := h.service.Settle(ctx, a.company, a.user, a.claims(), a.day("until"), a.r.PostFormValue("reason"))
+			return fmt.Sprintf("%d klaim, Rp %s, ditandai sudah dibayar / %d claims, Rp %s, were marked as paid", count, amount, count, amount), err
+		}))
+		r.Post("/settle/undo", h.act("Tanda sudah dibayar dibatalkan / The claims are open again", func(ctx context.Context, a action) error {
+			at, err := time.Parse(time.RFC3339Nano, a.r.PostFormValue("at"))
+			if err != nil {
+				return shared.ErrInvalidInput
+			}
+			return h.service.Unsettle(ctx, a.company, a.user, at, a.r.PostFormValue("reason"))
 		}))
 		r.Post("/settings", h.act("Pengaturan disimpan / The settings were saved", func(ctx context.Context, a action) error {
 			return h.service.SetPayable(ctx, a.company, a.user, number(a.r.PostFormValue("payable_account_id")))
@@ -200,6 +209,11 @@ func (a action) claims() (ids []int64) {
 
 // act does something and goes back to the page for posting and paying, with a message.
 func (h *Handler) act(message string, do func(ctx context.Context, a action) error) http.HandlerFunc {
+	return h.tell(func(ctx context.Context, a action) (string, error) { return message, do(ctx, a) })
+}
+
+// tell is act with a message that depends on what was done.
+func (h *Handler) tell(do func(ctx context.Context, a action) (string, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ident, ok := shared.IdentityFromContext(r.Context())
 		if !ok {
@@ -211,8 +225,9 @@ func (h *Handler) act(message string, do func(ctx context.Context, a action) err
 			return
 		}
 		id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+		message, err := do(r.Context(), action{r: r, company: ident.CompanyID, user: ident.UserID, id: id})
 		flash := shared.FlashMessage{Kind: "success", Message: message}
-		if err := do(r.Context(), action{r: r, company: ident.CompanyID, user: ident.UserID, id: id}); err != nil {
+		if err != nil {
 			h.logger.Warn("expense claims", slog.String("path", r.URL.Path), slog.Any("error", err))
 			flash = shared.FlashMessage{Kind: "error", Message: flashError(err)}
 		}

@@ -30,6 +30,7 @@ const (
 	ActionPosted      = "EXPENSE_POSTED"
 	ActionWithdrawn   = "EXPENSE_WITHDRAWN"
 	ActionSettled     = "EXPENSE_SETTLED"
+	ActionUnsettled   = "EXPENSE_SETTLEMENT_UNDONE"
 	ActionPaid        = "EXPENSE_PAID"
 	ActionPaymentUndo = "EXPENSE_PAYMENT_UNDONE"
 	ActionSettings    = "EXPENSE_SETTINGS"
@@ -43,6 +44,7 @@ var (
 	errBank          = shared.NewValidationError("", "Pilih rekening bank dalam rupiah / Choose a bank account in rupiah")
 	errDay           = shared.NewValidationError("", "Isi harinya, paling lambat hari ini / Enter the day, today at the latest")
 	errChanged       = shared.NewValidationError("", "Status klaim ini sudah berubah; muat ulang halaman / The state of this claim has changed; reload the page")
+	errEither        = shared.NewValidationError("", "Pilih klaimnya atau isi harinya, bukan keduanya / Choose the claims or enter the day, not both")
 	errNoClaims      = shared.NewValidationError("", "Pilih klaimnya / Choose the claims")
 	errWhy           = shared.NewValidationError("", "Tulis alasannya / Say why")
 )
@@ -106,8 +108,21 @@ type Books struct {
 	Post, Pay  []Open // not posted yet, and posted but not paid
 	// How many of them there are, more than are shown at once.
 	PostTotal, PayTotal int64
+	PostSum             string // of the claims that are not posted
 	Payments            []Payment
+	Settlements         []Settlement
 }
+
+// Settlement is claims that somebody marked as paid another way together.
+type Settlement struct {
+	At       time.Time
+	Claims   int64
+	Amount   string
+	By, Note string
+}
+
+// Key names the settlement when it is taken back.
+func (s Settlement) Key() string { return s.At.UTC().Format(time.RFC3339Nano) }
 
 // How many claims the page shows at once. Each to post has a list of accounts.
 const (
@@ -117,7 +132,7 @@ const (
 
 // own is the condition that a claim c of an employee e is that of user $2: linked to them now, or handed
 // in by them, whatever has happened to the link since.
-const own = `(e.user_id IS NOT DISTINCT FROM $2 OR EXISTS (SELECT 1 FROM approval_requests q WHERE q.id=c.approval_request_id AND q.requester_id=$2))`
+const own = `(e.user_id IS NOT DISTINCT FROM $2::bigint OR EXISTS (SELECT 1 FROM approval_requests q WHERE q.id=c.approval_request_id AND q.requester_id=$2))`
 
 func rowsOf[T any](ctx context.Context, q db, query string, args ...any) ([]T, error) {
 	rows, err := q.Query(ctx, query, args...)
@@ -130,24 +145,26 @@ func rowsOf[T any](ctx context.Context, q db, query string, args ...any) ([]T, e
 // Books reads what is approved and not paid, the latest payments, and the settings of a company.
 func (s *Service) Books(ctx context.Context, companyID, userID int64) (b Books, err error) {
 	if err = s.pool.QueryRow(ctx, `SELECT COALESCE((SELECT x.payable_account_id FROM expense_settings x JOIN accounts a ON a.id=x.payable_account_id AND a.is_active WHERE x.company_id=$1),0),
-			COUNT(*) FILTER (WHERE posted_on IS NULL),COUNT(*) FILTER (WHERE posted_on IS NOT NULL)
-		FROM hr_expense_claims WHERE company_id=$1 AND status='APPROVED' AND payment_id IS NULL AND settled_on IS NULL`, companyID).Scan(&b.Payable, &b.PostTotal, &b.PayTotal); err != nil {
+			COUNT(*) FILTER (WHERE posted_on IS NULL),COUNT(*) FILTER (WHERE posted_on IS NOT NULL),COALESCE(SUM(amount) FILTER (WHERE posted_on IS NULL),0)::text
+		FROM hr_expense_claims WHERE company_id=$1 AND status='APPROVED' AND payment_id IS NULL AND settled_at IS NULL`, companyID).Scan(&b.Payable, &b.PostTotal, &b.PayTotal, &b.PostSum); err != nil {
 		return b, err
 	}
-	var errs [7]error
+	var errs [8]error
 	b.Categories, errs[0] = rowsOf[Category](ctx, s.pool, `SELECT c.id,c.account_id,c.name,a.code||' '||a.name||CASE WHEN a.is_active THEN '' ELSE ' (nonaktif / inactive)' END,c.is_active FROM expense_categories c JOIN accounts a ON a.id=c.account_id WHERE c.company_id=$1 ORDER BY NOT c.is_active,LOWER(c.name)`, companyID)
 	b.Accounts, errs[1] = rowsOf[Choice](ctx, s.pool, `SELECT id,code||' '||name FROM accounts WHERE is_active AND type IN ('EXPENSE','ASSET') AND (company_id=$1 OR company_id IS NULL) ORDER BY type DESC,code`, companyID)
 	b.Payables, errs[2] = rowsOf[Choice](ctx, s.pool, `SELECT id,code||' '||name FROM accounts WHERE is_active AND type='LIABILITY' AND (company_id=$1 OR company_id IS NULL) ORDER BY code`, companyID)
 	b.Banks, errs[3] = rowsOf[Choice](ctx, s.pool, `SELECT b.id,b.name||' · '||b.account_number FROM bank_accounts b JOIN accounts a ON a.id=b.gl_account_id AND a.is_active WHERE b.company_id=$1 AND b.is_active AND b.currency='IDR' ORDER BY b.name,b.id`, companyID)
 	const open = `SELECT c.id,e.name,e.employee_number,c.claim_date,c.category,c.description,c.amount::text,c.document_id,c.posted_on,COALESCE(k.account_id,0),` + own + `,c.currency::text
 		FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id LEFT JOIN expense_categories k ON k.company_id=c.company_id AND k.is_active AND LOWER(TRIM(k.name))=LOWER(TRIM(c.category))
-		WHERE c.company_id=$1 AND c.status='APPROVED' AND c.payment_id IS NULL AND c.settled_on IS NULL AND (c.posted_on IS NOT NULL)=$3 ORDER BY c.claim_date,c.id LIMIT $4`
+		WHERE c.company_id=$1 AND c.status='APPROVED' AND c.payment_id IS NULL AND c.settled_at IS NULL AND (c.posted_on IS NOT NULL)=$3 ORDER BY c.claim_date,c.id LIMIT $4`
 	b.Post, errs[4] = rowsOf[Open](ctx, s.pool, open, companyID, userID, false, shownToPost)
 	b.Pay, errs[6] = rowsOf[Open](ctx, s.pool, open, companyID, userID, true, shownToPay)
 	b.Payments, errs[5] = rowsOf[Payment](ctx, s.pool, `SELECT p.id,p.paid_on,b.name,p.amount::text,
 			COALESCE((SELECT STRING_AGG(e.name||' '||c.amount::text,', ' ORDER BY c.id) FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id WHERE c.payment_id=p.id),''),
 			COALESCE(NULLIF(u.name,''),u.email),p.undone_at,p.undone_reason,(SELECT COALESCE(NULLIF(x.name,''),x.email) FROM users x WHERE x.id=p.undone_by)
 		FROM expense_payments p JOIN bank_accounts b ON b.id=p.bank_account_id JOIN users u ON u.id=p.created_by WHERE p.company_id=$1 ORDER BY p.id DESC LIMIT 50`, companyID)
+	b.Settlements, errs[7] = rowsOf[Settlement](ctx, s.pool, `SELECT c.settled_at,COUNT(*),SUM(c.amount)::text,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=c.settled_by),''),c.settled_note
+		FROM hr_expense_claims c WHERE c.company_id=$1 AND c.settled_at IS NOT NULL GROUP BY c.settled_at,c.settled_by,c.settled_note ORDER BY c.settled_at DESC LIMIT 20`, companyID)
 	return b, errors.Join(errs[:]...)
 }
 
@@ -230,7 +247,7 @@ type posting struct {
 }
 
 func lockClaim(ctx context.Context, tx pgx.Tx, companyID, actorID, claimID int64) (p posting, err error) {
-	err = tx.QueryRow(ctx, `SELECT c.id,c.company_id,`+own+`,c.currency=b.base_currency,e.name,CASE WHEN c.settled_on IS NULL THEN c.status ELSE 'SETTLED' END,c.category,c.amount::text,c.currency::text,c.posting,c.posted_on,c.payment_id,c.claim_date,
+	err = tx.QueryRow(ctx, `SELECT c.id,c.company_id,`+own+`,c.currency=b.base_currency,e.name,CASE WHEN c.settled_at IS NULL THEN c.status ELSE 'SETTLED' END,c.category,c.amount::text,c.currency::text,c.posting,c.posted_on,c.payment_id,c.claim_date,
 			COALESCE(c.payable_account_id,(SELECT x.payable_account_id FROM expense_settings x JOIN accounts a ON a.id=x.payable_account_id AND a.is_active WHERE x.company_id=c.company_id),0),
 			COALESCE((SELECT k.account_id FROM expense_categories k JOIN accounts a ON a.id=k.account_id AND a.is_active WHERE k.company_id=c.company_id AND k.is_active AND LOWER(TRIM(k.name))=LOWER(TRIM(c.category))),0)
 		FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id JOIN companies b ON b.id=c.company_id WHERE c.id=$3 AND c.company_id=$1 FOR UPDATE OF c`, companyID, actorID, claimID).
@@ -314,23 +331,36 @@ func (s *Service) postApproved(ctx context.Context, tx pgx.Tx, companyID, claimI
 }
 
 // Settle marks claims as paid another way, such as before this page existed: the chosen ones, or all that were
-// approved until a day. They reach no ledger here, because they are in it already.
-func (s *Service) Settle(ctx context.Context, companyID, actorID int64, claims []int64, until time.Time, reason string) (int, error) {
-	if reason = strings.TrimSpace(reason); reason == "" || len(reason) > 500 {
-		return 0, errWhy
+// approved until a day. They reach no ledger here, because they are in it already. As with paying, nobody
+// does that for their own; "all until" passes over those. It returns how many claims they were, and their sum.
+func (s *Service) Settle(ctx context.Context, companyID, actorID int64, claims []int64, until time.Time, reason string) (count int64, amount string, err error) {
+	reason = strings.TrimSpace(reason)
+	switch {
+	case reason == "" || len(reason) > 500:
+		return 0, "", errWhy
+	case len(claims) == 0 && until.IsZero():
+		return 0, "", errNoClaims
+	case len(claims) > 0 && !until.IsZero():
+		return 0, "", errEither
+	case until.After(shared.BusinessToday()):
+		return 0, "", errDay
 	}
-	if len(claims) == 0 && until.IsZero() {
-		return 0, errNoClaims
-	}
-	var settled []int64
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `UPDATE hr_expense_claims c SET settled_on=$2,settled_by=$3,settled_note=$4,updated_at=NOW()
-			WHERE company_id=$1 AND status='APPROVED' AND posted_on IS NULL AND settled_on IS NULL
-				AND CASE WHEN CARDINALITY($5::bigint[])>0 THEN id=ANY($5) ELSE (decided_at AT TIME ZONE 'Asia/Jakarta')::date<=$6::date END RETURNING id`, companyID, shared.BusinessToday(), actorID, reason, append([]int64{}, claims...), until)
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		var mine bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id WHERE c.company_id=$1 AND c.id=ANY($3) AND `+own+`)`, companyID, actorID, append([]int64{}, claims...)).Scan(&mine); err != nil {
+			return err
+		}
+		if mine {
+			return errOwnClaim
+		}
+		rows, err := tx.Query(ctx, `UPDATE hr_expense_claims x SET settled_at=NOW(),settled_by=$2,settled_note=$3,updated_at=NOW()
+			FROM hr_expense_claims c JOIN hr_employees e ON e.id=c.employee_id WHERE x.id=c.id AND c.company_id=$1 AND x.status='APPROVED' AND x.posted_on IS NULL AND x.settled_at IS NULL AND NOT `+own+`
+				AND CASE WHEN CARDINALITY($4::bigint[])>0 THEN c.id=ANY($4) ELSE (c.decided_at AT TIME ZONE 'Asia/Jakarta')::date<=$5::date END RETURNING x.id`, companyID, actorID, reason, append([]int64{}, claims...), until)
 		if err != nil {
 			return err
 		}
-		if settled, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+		settled, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
 			return err
 		}
 		if len(settled) == 0 {
@@ -341,9 +371,35 @@ func (s *Service) Settle(ctx context.Context, companyID, actorID int64, claims [
 				return err
 			}
 		}
+		return tx.QueryRow(ctx, `SELECT COUNT(*),SUM(amount)::text FROM hr_expense_claims WHERE company_id=$1 AND id=ANY($2)`, companyID, settled).Scan(&count, &amount)
+	})
+	return count, amount, err
+}
+
+// Unsettle takes back what somebody marked as paid another way by mistake.
+func (s *Service) Unsettle(ctx context.Context, companyID, actorID int64, at time.Time, reason string) error {
+	if reason = strings.TrimSpace(reason); reason == "" || len(reason) > 500 {
+		return errWhy
+	}
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE hr_expense_claims SET settled_at=NULL,settled_by=NULL,settled_note=NULL,updated_at=NOW() WHERE company_id=$1 AND settled_at=$2 RETURNING id`, companyID, at)
+		if err != nil {
+			return err
+		}
+		claims, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		if len(claims) == 0 {
+			return errChanged
+		}
+		for _, id := range claims {
+			if err := s.ledgerAudit(ctx, tx, companyID, actorID, ActionUnsettled, entity, id, map[string]any{"reason": reason}); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
-	return len(settled), err
 }
 
 // Withdraw ends an approved claim that is not paid, and takes its entry back.

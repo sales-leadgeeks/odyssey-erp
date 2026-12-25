@@ -133,6 +133,10 @@ func numberOf(v any) float64 {
 	case string:
 		f, _ := shared.ParseAmount(n)
 		return f
+	case *string:
+		if n != nil {
+			return numberOf(*n)
+		}
 	case fmt.Stringer: // exact amounts
 		f, _ := shared.ParseAmount(n.String())
 		return f

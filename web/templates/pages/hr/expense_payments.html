@@ -26,9 +26,10 @@
             </table></div>
             {{ if $books.Post }}
             {{ $all := len $books.Post }}{{ if gt $books.PostTotal $all }}<p class="mt-4">{{ $all }} dari {{ $books.PostTotal }} ditampilkan / {{ $all }} of {{ $books.PostTotal }} shown</p>{{ end }}
-            <form method="post" action="/hr/expenses/settle" id="settle" class="mt-6"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+            <form method="post" action="/hr/expenses/settle" id="settle" class="mt-6" data-confirm="Tandai klaim ini sudah dibayar? Klaim itu hilang dari daftar ini tanpa jurnal. / Mark these claims as paid? They leave this list without an entry."><input type="hidden" name="csrf_token" value="{{ $csrf }}">
                 <h3 class="card__title">Sudah dibayar dengan cara lain / Already paid another way</h3>
                 <p class="mt-4">Untuk klaim yang sudah dibayar dan dicatat di luar halaman ini. Pilih klaimnya, atau semua yang disetujui sampai suatu hari. / For claims that were paid and booked outside this page. Choose them, or all that were approved until a day.</p>
+                <p class="mt-4"><span>Belum dicatat / Not posted</span>: <span>{{ $books.PostTotal }} · {{ formatCurrency "IDR" $books.PostSum }}</span></p>
                 <div class="form-grid mt-4">
                     <div class="form-group"><label class="form-label" for="until">Semua sampai / All until</label><input class="form-input" type="date" id="until" name="until" max="{{ $today }}"></div>
                     <div class="form-group"><label class="form-label" for="settled">Dibayar bagaimana / How it was paid</label><input class="form-input" id="settled" name="reason" maxlength="500" required></div>
@@ -65,6 +66,16 @@
                 {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
         </section>
+        {{ if $books.Settlements }}
+        <section class="card" aria-labelledby="settled-before">
+            <h2 class="card__title" id="settled-before">Ditandai sudah dibayar / Marked as paid</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="settled-before">
+                <thead><tr><th>Pada / At</th><th class="text-right">Klaim / Claims</th><th class="text-right">Jumlah / Amount</th><th>Dibayar bagaimana / How it was paid</th><th>Oleh / By</th><th></th></tr></thead>
+                <tbody>{{ range $books.Settlements }}<tr><td>{{ formatDateTime .At }}</td><td class="text-right">{{ .Claims }}</td><td class="text-right">{{ formatCurrency "IDR" .Amount }}</td><td data-verbatim>{{ .Note }}</td><td data-verbatim>{{ .By }}</td>
+                    <td><form method="post" action="/hr/expenses/settle/undo" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="at" value="{{ .Key }}"><input class="form-input" name="reason" maxlength="500" required placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary btn--sm">Batalkan / Undo</button></form></td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
         <section class="card" aria-labelledby="settings">
             <h2 class="card__title" id="settings">Pengaturan / Settings</h2>
             <form method="post" action="/hr/expenses/settings" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">

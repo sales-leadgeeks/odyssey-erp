@@ -50,9 +50,10 @@ ALTER TABLE hr_expense_claims
     ADD COLUMN posting INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN payable_account_id BIGINT REFERENCES accounts(id) ON DELETE RESTRICT,
     ADD COLUMN payment_id BIGINT REFERENCES expense_payments(id) ON DELETE RESTRICT,
-    ADD COLUMN settled_on DATE, -- paid another way, without an entry here
+    ADD COLUMN settled_at TIMESTAMPTZ, -- paid another way, without an entry here; one time for those done together
     ADD COLUMN settled_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
     ADD COLUMN settled_note TEXT,
     ADD CONSTRAINT hr_expense_claims_posted CHECK ((posted_on IS NULL) = (payable_account_id IS NULL) AND (payment_id IS NULL OR posted_on IS NOT NULL)
-        AND (posted_on IS NULL OR status = 'APPROVED') AND (settled_on IS NULL OR status = 'APPROVED' AND posted_on IS NULL));
+        AND (posted_on IS NULL OR status = 'APPROVED') AND (settled_at IS NULL OR status = 'APPROVED' AND posted_on IS NULL));
+CREATE INDEX idx_hr_expense_claims_settled ON hr_expense_claims (company_id, settled_at) WHERE settled_at IS NOT NULL;
 CREATE INDEX idx_hr_expense_claims_payment ON hr_expense_claims (payment_id) WHERE payment_id IS NOT NULL;
