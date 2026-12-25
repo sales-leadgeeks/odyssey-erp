@@ -34,7 +34,7 @@
                     {{- else if eq .Kind "number" }}<td class="text-right">{{ formatQuantity .Value }}</td>
                     {{- else if eq .Kind "day" }}<td>{{ if .Value }}{{ formatDatePtr .Value }}{{ else }}—{{ end }}</td>
                     {{- else if eq .Kind "moment" }}<td>{{ if .Value }}{{ formatDateTime .Value }}{{ else }}—{{ end }}</td>
-                    {{- else if eq .Kind "file" }}<td>{{ if pathAllowed "GET /portal/employee/payslips/{id}.pdf" }}<a href="{{ .Value }}">PDF</a>{{ else }}—{{ end }}</td>
+                    {{- else if eq .Kind "file" }}<td><a href="{{ if pathAllowed "GET /portal/employee/payslips/{id}.pdf" }}/portal/employee{{ else }}/payroll{{ end }}/payslips/{{ .Value }}.pdf">PDF</a></td>
                     {{- else if eq .Kind "state" }}<td>{{ or .Value "—" }}</td>
                     {{- else }}<td data-verbatim>{{ or .Value "—" }}</td>{{ end }}{{ end }}</tr>
                 {{ else }}<tr><td colspan="{{ len .Columns }}" class="table-empty">Belum ada / Nothing yet</td></tr>{{ end }}
@@ -64,7 +64,7 @@
     {{ else if eq $page.View "documents" }}
         <section class="card" aria-labelledby="documents-title">
             <h1 class="card__title" id="documents-title">Dokumen / Documents</h1>
-            <form id="uploadForm" data-url="{{ $page.UploadTo }}" class="mt-4">
+            <form id="uploadForm" data-url="{{ $page.UploadTo }}" class="mt-4"><input type="hidden" name="company_id" value="{{ $page.CompanyID }}">
                 <div class="form-group"><label class="form-label" for="file">Kirim dokumen, paling besar 10 MB / Send a document, 10 MB at most</label><input class="form-input" type="file" id="file" name="file" required></div>
                 <button type="submit" class="btn btn--primary">Kirim / Send</button>
                 <p class="portal-message" role="status"></p>

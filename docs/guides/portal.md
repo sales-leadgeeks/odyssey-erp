@@ -18,7 +18,8 @@ look at or do, in the company they belong to. The code is in `internal/portal`.
   at the top. What they see as an employee is that of the company where they work, and names it.
 - Whoever is customer and supplier of a company has a conversation as each.
 - Somebody who has a portal and no role goes from the start page straight to the portal.
-- Payslips are printed from the page and need no permission.
+- Employees print their own payslips from the page without a permission (in `v0.10-core` they need
+  `payroll.payslip.own`). Managers do not see those of their staff here.
 - Documents arrive in document management, in the category "Portal Uploads".
 - A price that a supplier offers is input for the negotiation. It is not a bid: bids are entered by
   the buyer and compared in procurement.
@@ -37,8 +38,10 @@ Paying an invoice from the portal is not possible yet; staff send the payment li
   invitations; accepting one uses up the others for the same address.
 - **Give a new password** to somebody who has forgotten theirs. It is shown once, ends their sessions, and
   has to be changed after signing in. This works for accounts that open nothing but the portal of this
-  company; for others the administrator of the company where they work can help. There is no reset by
-  email yet, so somebody with portals of several companies and no employer needs the operator.
+  company; anybody with a role gets help from the administrator where they work. There is no reset by
+  email yet, so somebody with portals of several companies, or an employment and no role, needs the
+  operator. The person who hands a password over knows it until it is changed, so use this only when
+  the owner asks. After many wrong passwords a new one is refused for up to 15 minutes, too.
 - **Read and answer messages.** A conversation belongs to a customer or supplier; everybody who
   represents them reads it. "Not answered" marks those where they wrote last.
 - **See the prices** that suppliers have offered.

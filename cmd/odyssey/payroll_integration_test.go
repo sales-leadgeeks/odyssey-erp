@@ -270,6 +270,22 @@ func TestPayrollFromNothing(t *testing.T) {
 	require.Regexp(t, `(?s)Overtime decided after the payroll.*Ayu · [0-9-]+ · 45 min`, page())
 	f.press(path+"/discard", nil)
 	require.Equal(t, http.StatusNotFound, f.c.do(http.MethodGet, path, nil, nil).Code)
+
+	// In the portal everybody prints their own payslip without a role, and nobody that of somebody else, not
+	// even of those whom they manage.
+	slip := slips[0][strings.LastIndex(slips[0], "/")+1:]
+	worker := f.id(`SELECT l.employee_id FROM payroll_payslips p JOIN payroll_run_lines l ON l.id=p.run_line_id WHERE p.id=$1::bigint`, strings.TrimSuffix(slip, ".pdf"))
+	chief := f.employee("M1", "Chief", f.pay.AddDate(-3, 0, 0), 0)
+	for name, id := range map[string]int64{"worker": worker, "chief": chief} {
+		f.exec(`UPDATE hr_employees SET user_id=$1 WHERE id=$2`, f.user(name, f.company), id)
+		f.exec(`DELETE FROM rbac_user_role_assignments WHERE user_id=(SELECT user_id FROM hr_employees WHERE id=$1)`, id)
+	}
+	f.exec(`UPDATE hr_employees SET manager_id=$1 WHERE id=$2`, chief, worker)
+	mine, theirs := f.signIn("worker"), f.signIn("chief")
+	require.Contains(t, mine.portal(t, "payslips"), `href="/portal/employee/payslips/`+slip+`"`)
+	require.Equal(t, http.StatusOK, mine.do(http.MethodGet, "/portal/employee/payslips/"+slip, nil, nil).Code)
+	require.Equal(t, http.StatusNotFound, theirs.do(http.MethodGet, "/portal/employee/payslips/"+slip, nil, nil).Code)
+	require.NotContains(t, theirs.portal(t, "payslips"), slip)
 }
 
 // TestPayrollIsPostedAsAWhole: a release before posted the journal first and could stop there. Such

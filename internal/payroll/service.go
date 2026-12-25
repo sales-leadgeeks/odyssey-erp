@@ -217,6 +217,16 @@ func (s *Service) Payslip(ctx context.Context, payslipID, actorID int64, payroll
 	return s.store.Payslip(ctx, payslipID, actorID, payrollStaff)
 }
 
+// OwnPayslip returns a payslip to the employee whose it is, and to nobody else: Payslip answers their
+// manager as well, who needs a permission for that.
+func (s *Service) OwnPayslip(ctx context.Context, payslipID, userID int64) (RunLine, error) {
+	line, err := s.Payslip(ctx, payslipID, userID, false)
+	if err == nil && (line.UserID == nil || *line.UserID != userID) {
+		return RunLine{}, ErrUnauthorized
+	}
+	return line, err
+}
+
 func (s *Service) BankCSV(ctx context.Context, runID int64) ([]byte, error) {
 	run, err := s.store.GetRun(ctx, runID)
 	if err != nil {

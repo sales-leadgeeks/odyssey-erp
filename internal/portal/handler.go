@@ -683,6 +683,11 @@ func (h *Handler) uploadDocument(w http.ResponseWriter, r *http.Request, kind st
 		return
 	}
 	defer shared.RemoveUploads(r)
+	// Another company may have been chosen since the page was opened, or this one has closed the access.
+	if named := r.FormValue("company_id"); named != "" && named != strconv.FormatInt(cid, 10) {
+		http.Error(w, "Halaman ini milik perusahaan lain; muat ulang, lalu kirim lagi / This page belongs to another company; reload it and send the document again", http.StatusConflict)
+		return
+	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, "Pilih dokumennya / file is required", http.StatusBadRequest)

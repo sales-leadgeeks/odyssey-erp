@@ -766,7 +766,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	portalHandler.SetDocumentsService(documentsService)
 	portalHandler.SetStaff(notificationEmailQueue{client: jobClient}, cfg.AppBaseURL, choices.NewService(dbpool), releaseProfile.Offers("GET /portal/admin"))
 	portalHandler.SetPayslips(func(ctx context.Context, payslipID, userID int64) ([]byte, error) {
-		line, err := payrollService.Payslip(ctx, payslipID, userID, false)
+		line, err := payrollService.OwnPayslip(ctx, payslipID, userID)
 		if err != nil {
 			return nil, errors.Join(shared.ErrNotFound, err) // missing or somebody else's
 		}

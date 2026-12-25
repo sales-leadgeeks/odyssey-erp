@@ -74,7 +74,7 @@ var lists = []list{
 		query: `SELECT n.number,(COALESCE(n.posted_at,n.created_at) AT TIME ZONE 'Asia/Jakarta')::date,n.status::text,n.total::float8,n.currency::text
 			FROM ap_debit_notes n JOIN suppliers s ON s.id=n.supplier_id AND s.company_id=$1 WHERE n.supplier_id=$2 AND (n.status::text IN ('POSTED','PAID') OR n.status::text='VOID' AND n.posted_at IS NOT NULL) ORDER BY n.id DESC LIMIT 200`},
 	{Kind: "EMPLOYEE", Name: "payslips", Title: "Slip gaji / Payslips", Columns: []column{{"Masa / Period", "text"}, {"Dibayar / Paid on", "day"}, {"Diterima / Received", "money"}, {"Slip / Payslip", "file"}},
-		query: `SELECT p.code,p.pay_date,l.net_pay::float8,'/portal/employee/payslips/'||s.id||'.pdf',(SELECT c.base_currency::text FROM companies c WHERE c.id=r.company_id)
+		query: `SELECT p.code,p.pay_date,l.net_pay::float8,s.id,(SELECT c.base_currency::text FROM companies c WHERE c.id=r.company_id)
 			FROM payroll_payslips s JOIN payroll_run_lines l ON l.id=s.run_line_id JOIN payroll_runs r ON r.id=l.run_id AND r.status='POSTED' AND r.company_id=$1 JOIN payroll_periods p ON p.id=r.period_id WHERE l.employee_id=$2 ORDER BY p.pay_date DESC,s.id DESC LIMIT 120`},
 	{Kind: "EMPLOYEE", Name: "attendance", Title: "Kehadiran / Attendance", Columns: []column{columnDate, {"Masuk / In", "moment"}, {"Keluar / Out", "moment"}, columnState},
 		query: `SELECT a.attendance_date,a.check_in,a.check_out,a.status,'' FROM hr_attendance a JOIN hr_employees e ON e.id=a.employee_id AND e.company_id=$1 WHERE a.employee_id=$2 ORDER BY a.attendance_date DESC LIMIT 200`},

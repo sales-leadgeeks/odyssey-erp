@@ -256,6 +256,15 @@ func TestPortalShowsEachPartyItsOwnPapers(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, buyer.portal(t, "documents"), "bukti.pdf")
 	require.NotContains(t, seller.portal(t, "documents"), "bukti.pdf")
+	require.Contains(t, buyer.portal(t, "documents"), fmt.Sprintf(`name="company_id" value="%d"`, company))
+	var stale bytes.Buffer
+	form = multipart.NewWriter(&stale)
+	require.NoError(t, form.WriteField("company_id", "1"))
+	part, _ = form.CreateFormFile("file", "salah.pdf")
+	_, _ = part.Write([]byte("%PDF-1.4\n%%EOF\n"))
+	require.NoError(t, form.Close())
+	require.Equal(t, http.StatusConflict, buyer.sendAs(form.FormDataContentType(), http.MethodPost, "/portal/customer/documents", stale.String()).Code, "a page that was opened for another company")
+	require.NotContains(t, buyer.portal(t, "documents"), "salah.pdf")
 }
 
 // TestPortalOfAnEmployee shows them their own hours, attendance and payslips.
@@ -387,6 +396,19 @@ func TestPortalAccessStaysClosed(t *testing.T) {
 	f.password(c, "guest", own)
 	require.Contains(t, c.portal(t, "purchase-orders"), "Our orders")
 	require.NotZero(t, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='portal.member.password' AND company_id=$1`, company))
+
+	// Another company's invitation is being accepted at this moment.
+	accepting, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = accepting.Exec(t.Context(), `WITH u AS (UPDATE users SET updated_at=NOW() WHERE email=$1 RETURNING id) INSERT INTO portal_users(company_id,user_id,portal_type,supplier_id) SELECT $2,id,'SUPPLIER',$3 FROM u`, f.email("guest"), other, otherSupplier)
+	require.NoError(t, err)
+	late := make(chan string, 1)
+	go func() { late <- manager.do(http.MethodPost, reset, nil, nil).Body.String() }()
+	f.waitForLock()
+	require.NoError(t, accepting.Commit(t.Context()))
+	require.NotContains(t, <-late, "new-password")
+	f.exec(`DELETE FROM portal_users WHERE company_id=$1`, other)
+	manager = f.signIn("manager") // the message of the refusal is still waiting
 
 	// Not for an account that opens more than this portal.
 	f.exec(`INSERT INTO portal_users(company_id,user_id,portal_type,supplier_id) SELECT $1,id,'SUPPLIER',$2 FROM users WHERE email=$3`, other, otherSupplier, f.email("guest"))

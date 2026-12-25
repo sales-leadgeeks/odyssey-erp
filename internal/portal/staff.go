@@ -286,11 +286,15 @@ func (h *Handler) newPassword(w http.ResponseWriter, r *http.Request) {
 	var address string
 	if err == nil {
 		err = pgx.BeginFunc(r.Context(), h.pool, func(tx pgx.Tx) error {
+			// Locked first and judged afterwards: they may be accepting an invitation of another company.
+			if _, err := tx.Exec(r.Context(), `SELECT 1 FROM users u JOIN portal_users x ON x.user_id=u.id WHERE x.id=$1 AND x.company_id=$2 FOR UPDATE OF u`, id, company); err != nil {
+				return err
+			}
 			var account int64
 			err := tx.QueryRow(r.Context(), `UPDATE users u SET password_hash=$3,password_change_required=TRUE,session_epoch=u.session_epoch+1,updated_at=NOW()
 				FROM portal_users x WHERE x.id=$2 AND x.company_id=$1 AND u.id=x.user_id AND `+ours+` RETURNING u.id,u.email`, company, id, string(hash)).Scan(&account, &address)
 			if errors.Is(err, pgx.ErrNoRows) {
-				return shared.NewValidationError("", "Akun ini juga dipakai di luar portal ini; administrator perusahaan yang mempekerjakannya dapat membantu / This account is used beyond this portal; the administrator of the company where they work can help")
+				return shared.NewValidationError("", "Akun ini juga dipakai di luar portal ini. Administrator tempat ia bekerja, atau pengelola sistem, yang harus membantu / This account is used beyond this portal. The administrator where they work has to help, or the operator of the system")
 			}
 			if err != nil {
 				return err
