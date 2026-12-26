@@ -392,7 +392,11 @@ func (r *Repository) NamePieces(ctx context.Context, companyID, actorID, id int6
 
 // PiecesArriveTx puts the pieces that were named for a movement where all its goods have arrived.
 func (s *Service) PiecesArriveTx(ctx context.Context, tx pgx.Tx, companyID, productID int64, code string, warehouseID int64) error {
-	return sqlc.New(tx).PiecesArrive(ctx, sqlc.PiecesArriveParams{WarehouseID: pgtype.Int8{Int64: warehouseID, Valid: true}, Code: code, CompanyID: companyID, ProductID: productID})
+	queries := sqlc.New(tx)
+	if err := queries.LockMovementByCode(ctx, sqlc.LockMovementByCodeParams{Code: code, CompanyID: companyID}); err != nil {
+		return err
+	}
+	return queries.PiecesArrive(ctx, sqlc.PiecesArriveParams{WarehouseID: pgtype.Int8{Int64: warehouseID, Valid: true}, Code: code, CompanyID: companyID, ProductID: productID})
 }
 
 // fromPage is the page of ours that a movement was opened from, or nothing.

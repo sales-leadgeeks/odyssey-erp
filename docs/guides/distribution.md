@@ -77,7 +77,8 @@ Each step is one transaction with its movements, its journal and its line in the
 trail. The same page sent twice is carried out once, and a page that is out of date is
 refused. The page of an order shows its movements, its journals (with `finance.gl.view`)
 and who did what. Serial numbers that somebody names for the goods that left are in the
-destination once all goods of the line have arrived.
+destination once all goods of the line have arrived. If a part of them is lost, the page
+asks which ones came.
 
 | Step | Debit | Credit |
 | --- | --- | --- |
@@ -86,9 +87,11 @@ destination once all goods of the line have arrived.
 | Close with goods missing | `inventory.adjustment.loss` | `inventory.transfer.in_transit` |
 
 Goods on their way stay in the branch that they left. Without an account for them they stay
-in the account of the stock. The ledger then agrees with the stock at any time: the account
-of the stock with what the warehouses hold, that of goods on their way with
-`v_goods_in_transit`.
+in the account of the stock. They leave the account into which the dispatch put them, even
+if another one has been chosen since. A transfer keeps the account of goods on their way
+equal to `v_goods_in_transit`, and changes that of the stock by what the warehouses lose and
+gain, to the cent; averages of the stock itself are rounded to four decimals, and may leave
+a difference of cents there.
 
 Migration `000235` sends orders that an earlier release calls dispatched or in transit back
 to approved, with a note, because their goods were never taken out of the stock. Send them

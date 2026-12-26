@@ -1308,10 +1308,19 @@ func (h *Hooks) PostMaterialToWIP(ctx context.Context, tx pgx.Tx, movementID, ac
 		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}}})
 }
 
+// accountOnTheWay is the account that the journal of the dispatch put the goods of a transfer order into, or
+// pgx.ErrNoRows while it has none.
+func accountOnTheWay(ctx context.Context, tx pgx.Tx, company int64, step inventory.TransitStep) (account int64, err error) {
+	left := inventory.TransitStep{Kind: inventory.GoodsLeft, TransferID: step.TransferID}
+	err = tx.QueryRow(ctx, `SELECT l.account_id FROM source_links s JOIN journal_entries e ON e.id=s.je_id JOIN journal_lines l ON l.je_id=e.id
+		WHERE s.module=$1 AND s.ref_id=$2 AND e.company_id=$3 AND l.debit>0 ORDER BY e.id,l.id LIMIT 1`, inventory.TransitModule, left.SourceID(), company).Scan(&account)
+	return account, err
+}
+
 // PostGoodsInTransit books goods of a transfer order that leave a warehouse, arrive in the other, or are given up on
 // the way. Between both they are in an account of their own, in the branch that they left, so that it is empty there
 // once everything has arrived; a loss belongs to that branch as well. A company that has not chosen an account keeps
-// them with its stock. Unlike postTx it reports a step that was booked before: the movement must not happen again.
+// them with its stock. They leave the account that they were put into, whatever is chosen by then. Unlike postTx it reports a step that was booked before: the movement must not happen again.
 func (h *Hooks) PostGoodsInTransit(ctx context.Context, tx pgx.Tx, step inventory.TransitStep) error {
 	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
 		return nil
@@ -1345,9 +1354,12 @@ func (h *Hooks) PostGoodsInTransit(ctx context.Context, tx pgx.Tx, step inventor
 	if err != nil {
 		return err
 	}
-	transit, err := h.resolveAccount(ctx, "INVENTORY", "inventory.transfer.in_transit")
-	if errors.Is(err, shared.ErrMappingNotFound) {
-		transit, err = stock, nil
+	transit, err := accountOnTheWay(ctx, tx, from.Company, step)
+	if errors.Is(err, pgx.ErrNoRows) {
+		transit, err = h.resolveAccount(ctx, "INVENTORY", "inventory.transfer.in_transit")
+		if errors.Is(err, shared.ErrMappingNotFound) {
+			transit, err = stock, nil
+		}
 	}
 	if err != nil {
 		return err

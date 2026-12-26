@@ -156,6 +156,12 @@ func (h *TransferHandler) list(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, http.StatusOK, "pages/distribution/transfers.html", "Transfer antar gudang / Transfers between warehouses", data)
 }
 
+// unsortedPieces are serial numbers of a transfer of which some arrived.
+type unsortedPieces struct {
+	ProductID       int64
+	Product, Pieces string
+}
+
 func (h *TransferHandler) show(w http.ResponseWriter, r *http.Request) {
 	ctx, by := r.Context(), actorOf(r)
 	t, err := h.service.Get(ctx, by.CompanyID, pathNumber(r))
@@ -188,7 +194,7 @@ func (h *TransferHandler) show(w http.ResponseWriter, r *http.Request) {
 		lines[i] = inventory.TakenLine{Code: leftCode(line.ID), Product: line.Product, ProductID: line.ProductID, Qty: decimal(line.Asked).Float64()}
 	}
 	data["Value"] = value.String()
-	proposesFrom := int64(0)
+	proposesFrom, unsorted := int64(0), []unsortedPieces(nil)
 	if t.Is(TransferApproved) {
 		proposesFrom = t.FromID // nothing has left: which lots to take
 	}
@@ -200,6 +206,18 @@ func (h *TransferHandler) show(w http.ResponseWriter, r *http.Request) {
 		}
 		taken.Back, taken.Names = transferPath(t.ID), can["Name"]
 		data["Taken"] = taken
+		// Of the pieces that were named some have arrived and some are lost, and only people know which.
+		for i, line := range t.Lines {
+			if !t.Is(TransferReceived) || decimal(line.Lost).IsZero() || decimal(line.Received).IsZero() {
+				continue
+			}
+			for _, row := range taken.Rows {
+				if row.Code == lines[i].Code && row.Serial && decimal(line.Lost).Cmp(fx.MustDecimal(strconv.Itoa(len(row.Pieces)))) < 0 {
+					unsorted = append(unsorted, unsortedPieces{line.ProductID, line.Product, strings.Join(row.Pieces, ", ")})
+				}
+			}
+		}
+		data["Unsorted"] = unsorted
 	}
 	if t.Is(TransferApproved) && can["Dispatch"] {
 		if data["Carriers"], data["Vehicles"], data["Drivers"], err = h.service.transports(ctx, by.CompanyID); err != nil {

@@ -54,6 +54,7 @@ func init() {
 
 // StockMover takes goods out of a warehouse and brings them into another. *inventory.Service does it.
 type StockMover interface {
+	LockStockTx(ctx context.Context, tx pgx.Tx, keys []inventory.StockKey) error
 	PostAdjustmentsTx(ctx context.Context, tx pgx.Tx, inputs []inventory.AdjustmentInput) ([]inventory.StockCardEntry, error)
 	CheckLotTx(ctx context.Context, tx pgx.Tx, warehouseID, productID int64, number string, qty float64) error
 	PiecesArriveTx(ctx context.Context, tx pgx.Tx, companyID, productID int64, code string, warehouseID int64) error
@@ -432,7 +433,26 @@ func (s *Transfers) Dispatch(ctx context.Context, by Actor, id int64, seen strin
 		if err := d.Transport.check(ctx, tx, by.CompanyID); err != nil {
 			return err
 		}
-		needs := map[int64]fx.Decimal{} // two lines may be of the same product
+		// Nobody else takes from this stock until the goods are gone, so what is read of it from here on holds.
+		var stock []inventory.StockKey
+		for _, line := range t.Lines {
+			if !d.Parts[line.ID].Quantity.IsZero() {
+				stock = append(stock, inventory.StockKey{WarehouseID: t.FromID, ProductID: line.ProductID})
+			}
+		}
+		if err := s.stock.LockStockTx(ctx, tx, stock); err != nil {
+			return err
+		}
+		now, err := readTransfer(ctx, tx, by.CompanyID, id)
+		if err != nil {
+			return err
+		}
+		t.Lines = now.Lines
+		type named struct {
+			product int64
+			lot     string
+		}
+		needs, lots := map[int64]fx.Decimal{}, map[named]fx.Decimal{} // two lines may be of the same product, or lot
 		var goods []string
 		for _, line := range t.Lines {
 			part := d.Parts[line.ID]
@@ -450,7 +470,9 @@ func (s *Transfers) Dispatch(ctx context.Context, by Actor, id int64, seen strin
 				return lineProblem(line, "hanya ada "+line.InWarehouse+" di "+t.From, "there are only "+line.InWarehouse+" in "+t.From)
 			}
 			if part.Lot != "" {
-				if err := s.stock.CheckLotTx(ctx, tx, t.FromID, line.ProductID, part.Lot, part.Quantity.Float64()); err != nil {
+				lot := named{line.ProductID, part.Lot}
+				lots[lot] = lots[lot].Add(part.Quantity)
+				if err := s.stock.CheckLotTx(ctx, tx, t.FromID, line.ProductID, part.Lot, lots[lot].Float64()); err != nil {
 					return err
 				}
 			}
@@ -462,6 +484,10 @@ func (s *Transfers) Dispatch(ctx context.Context, by Actor, id int64, seen strin
 		if len(moved) == 0 {
 			return shared.NewValidationError("", "Isi jumlah yang dikirim / Enter what leaves")
 		}
+		// Lines without a lot take what expires first, and must not take what another line names.
+		slices.SortStableFunc(moved, func(a, b inventory.AdjustmentInput) int {
+			return cmp.Compare(min(len(b.LotNumber), 1), min(len(a.LotNumber), 1))
+		})
 		entries, err := s.stock.PostAdjustmentsTx(ctx, tx, moved)
 		if err != nil {
 			return err

@@ -91,11 +91,12 @@ ORDER BY s.status NOT IN ('IN_STOCK', 'RESERVED'), s.updated_at DESC, s.serial_n
 LIMIT 501;
 
 -- name: MovementsWithoutSerials :many
--- What left of a product with fewer serial numbers named than pieces.
-SELECT * FROM (SELECT t.id, t.code, t.posted_at, t.note, (-SUM(l.qty))::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
+-- What left of a product with fewer serial numbers named than pieces. PiecesAway says the same of one movement.
+SELECT * FROM (SELECT t.id, t.code, t.posted_at, t.note, (CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END)::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
     FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+    LEFT JOIN transfer_order_lines x ON x.id = CASE WHEN t.ref_module = 'TRANSFER_ORDER' AND t.code LIKE 'TO-%-OUT' THEN SPLIT_PART(t.code, '-', 2)::bigint END AND x.company_id = b.company_id
     WHERE b.company_id = @company_id AND l.product_id = @product_id AND l.qty < 0 AND t.tx_type <> 'TRANSFER'
-    GROUP BY t.id) m
+    GROUP BY t.id, x.id) m
 WHERE m.named < m.qty
 ORDER BY m.posted_at DESC
 LIMIT 200;
@@ -119,10 +120,17 @@ ORDER BY s.id FOR UPDATE OF s;
 
 -- name: LockMovementOfSerials :one
 -- A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
-SELECT t.warehouse_id, t.ref_module, COALESCE((SELECT -SUM(l.qty) FROM inventory_tx_lines l WHERE l.tx_id = t.id AND l.product_id = @product_id), 0)::numeric(14,4) AS qty
-FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+SELECT t.warehouse_id, t.ref_module FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
 WHERE t.id = @id AND b.company_id = @company_id AND t.tx_type <> 'TRANSFER'
 FOR UPDATE OF t;
+
+-- name: PiecesAway :one
+-- How many pieces of a product a movement took away, asked under the lock on it. Those of a transfer order are away
+-- until all of them have arrived in the other warehouse; then only what was lost still is. The company is that of the
+-- warehouse, because movements of an earlier release may not have one.
+SELECT COALESCE((SELECT CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+    LEFT JOIN transfer_order_lines x ON x.id = CASE WHEN t.ref_module = 'TRANSFER_ORDER' AND t.code LIKE 'TO-%-OUT' THEN SPLIT_PART(t.code, '-', 2)::bigint END AND x.company_id = b.company_id
+    WHERE t.id = @id AND b.company_id = @company_id AND l.product_id = @product_id AND l.qty < 0 GROUP BY x.id), 0)::numeric(14,4) AS qty;
 
 -- name: SerialsNamedFor :one
 SELECT COUNT(*) FROM inventory_serials WHERE left_tx_id = @tx_id;
@@ -135,6 +143,10 @@ WHERE id = ANY(@ids::bigint[]);
 UPDATE inventory_serials s SET status = 'IN_STOCK', left_tx_id = NULL, warehouse_id = @warehouse_id, note = @note, updated_at = NOW(),
     lot_id = (SELECT n.id FROM inventory_lots n JOIN inventory_lots o ON o.id = s.lot_id AND n.product_id = o.product_id AND n.lot_number = o.lot_number WHERE n.warehouse_id = @warehouse_id)
 WHERE s.id = ANY(@ids::bigint[]);
+
+-- name: LockMovementByCode :exec
+-- Whoever names pieces for a movement holds it, too.
+SELECT 1 FROM inventory_tx WHERE code = @code AND company_id = @company_id::bigint FOR UPDATE;
 
 -- name: PiecesArrive :exec
 -- Pieces that somebody named for a movement are where all its goods have arrived.
@@ -194,10 +206,13 @@ SELECT 1 FROM inventory_tx WHERE code = ANY(@codes::text[])
 SELECT c.refuse_expired_lots FROM companies c WHERE c.id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = @warehouse_id);
 
 -- name: LotsAboutToExpire :many
--- Lots with stock that expire within the days that their company chose, and that nobody was told about with this date.
+-- Lots with stock, or with goods on their way to another warehouse, that expire within the days that their company chose,
+-- and that nobody was told about with this date.
 SELECT c.id AS company_id, l.id, l.lot_number, l.expiry_date, l.qty_on_hand, p.name AS product_name, w.name AS warehouse_name
 FROM companies c JOIN branches b ON b.company_id = c.id JOIN warehouses w ON w.branch_id = b.id JOIN inventory_lots l ON l.warehouse_id = w.id JOIN products p ON p.id = l.product_id
-WHERE c.expiry_notice_days IS NOT NULL AND l.qty_on_hand > 0 AND l.expiry_date - c.expiry_notice_days <= @today::date AND l.expiry_told IS DISTINCT FROM l.expiry_date
+WHERE c.expiry_notice_days IS NOT NULL AND (l.qty_on_hand > 0 OR EXISTS (SELECT 1 FROM v_goods_in_transit g JOIN inventory_tx t ON t.code = 'TO-' || g.line_id || '-OUT' AND t.company_id = g.company_id
+        JOIN inventory_tx_lines m ON m.tx_id = t.id WHERE g.company_id = c.id AND m.lot_id = l.id))
+    AND l.expiry_date - c.expiry_notice_days <= @today::date AND l.expiry_told IS DISTINCT FROM l.expiry_date
 ORDER BY c.id, l.expiry_date, l.id;
 
 -- name: ToldAboutLots :exec

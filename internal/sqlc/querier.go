@@ -884,6 +884,8 @@ type Querier interface {
 	LockEliminationRule(ctx context.Context, id int64) error
 	LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error
 	LockMovement(ctx context.Context, arg LockMovementParams) (int64, error)
+	// Whoever names pieces for a movement holds it, too.
+	LockMovementByCode(ctx context.Context, arg LockMovementByCodeParams) error
 	// A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
 	LockMovementOfSerials(ctx context.Context, arg LockMovementOfSerialsParams) (LockMovementOfSerialsRow, error)
 	// One invoice of an order is posted at a time.
@@ -903,7 +905,8 @@ type Querier interface {
 	LotMovements(ctx context.Context, arg LotMovementsParams) ([]LotMovementsRow, error)
 	// Read once to know which balance to lock, and again under that lock.
 	LotToCount(ctx context.Context, arg LotToCountParams) (LotToCountRow, error)
-	// Lots with stock that expire within the days that their company chose, and that nobody was told about with this date.
+	// Lots with stock, or with goods on their way to another warehouse, that expire within the days that their company chose,
+	// and that nobody was told about with this date.
 	LotsAboutToExpire(ctx context.Context, today pgtype.Date) ([]LotsAboutToExpireRow, error)
 	// Every lot of a product in a warehouse, also those that are empty now.
 	LotsInWarehouse(ctx context.Context, arg LotsInWarehouseParams) ([]LotsInWarehouseRow, error)
@@ -955,7 +958,7 @@ type Querier interface {
 	// Movements that took goods of a product with lots or serial numbers away, by their codes or an id. Transfers take their
 	// lots along, and material of production belongs to its order.
 	MovementsToTrace(ctx context.Context, arg MovementsToTraceParams) ([]MovementsToTraceRow, error)
-	// What left of a product with fewer serial numbers named than pieces.
+	// What left of a product with fewer serial numbers named than pieces. PiecesAway says the same of one movement.
 	MovementsWithoutSerials(ctx context.Context, arg MovementsWithoutSerialsParams) ([]MovementsWithoutSerialsRow, error)
 	NamesOfUsers(ctx context.Context, ids []int64) ([]NamesOfUsersRow, error)
 	// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
@@ -994,6 +997,10 @@ type Querier interface {
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
 	// Pieces that somebody named for a movement are where all its goods have arrived.
 	PiecesArrive(ctx context.Context, arg PiecesArriveParams) error
+	// How many pieces of a product a movement took away, asked under the lock on it. Those of a transfer order are away
+	// until all of them have arrived in the other warehouse; then only what was lost still is. The company is that of the
+	// warehouse, because movements of an earlier release may not have one.
+	PiecesAway(ctx context.Context, arg PiecesAwayParams) (pgtype.Numeric, error)
 	PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error)
 	PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) (int64, error)
 	PostAdjustmentHeader(ctx context.Context, arg PostAdjustmentHeaderParams) (int64, error)

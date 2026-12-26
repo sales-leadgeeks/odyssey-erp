@@ -268,6 +268,7 @@ type ReorderAlert struct {
 	WarehouseID         int64
 	WarehouseName       string
 	CurrentQty          float64
+	Coming              float64 // on its way from another warehouse
 	ReorderTarget       float64
 	PreferredSupplierID int64
 }

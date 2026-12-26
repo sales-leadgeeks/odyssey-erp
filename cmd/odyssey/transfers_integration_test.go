@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
@@ -104,14 +107,15 @@ func (f *transferSuite) status(transfer int64) string {
 
 func transferPath(transfer int64) string { return fmt.Sprintf("/distribution/transfers/%d", transfer) }
 
-// draft writes a transfer down on the page. goods are a product and a quantity in turn.
+// draft writes a transfer down on the page. goods are a product, with a lot after it if one is named, and a quantity in turn.
 func (f *transferSuite) draft(goods ...string) int64 {
 	f.t.Helper()
 	form := url.Values{"from_warehouse_id": {fmt.Sprint(f.from)}, "to_warehouse_id": {fmt.Sprint(f.to)}, "notes": {"for the shop"}, "planned_arrival_date": {shared.BusinessToday().AddDate(0, 0, 2).Format(time.DateOnly)}}
 	for i := 0; i < len(goods); i += 2 {
-		form.Add("product", goods[i]+f.suffix)
+		product, lot, _ := strings.Cut(goods[i], " ")
+		form.Add("product", product+f.suffix)
 		form.Add("qty", goods[i+1])
-		form.Add("lot_number", "")
+		form.Add("lot_number", lot)
 	}
 	code, page := f.people["creator"].tell("/distribution/transfers", form)
 	require.Equal(f.t, http.StatusSeeOther, code, messages(page))
@@ -470,4 +474,178 @@ func TestGoodsOnTheirWayCount(t *testing.T) {
 	require.Equal(t, "true"+strings.TrimPrefix(before, "false"), value(), "worth as much as before")
 	f.step("closer", transfer, "close", url.Values{"reason": {"gone"}})
 	require.Equal(t, "3", short())
+}
+
+// TestGoodsLeaveTheAccountThatTheyWerePutInto, although another one is chosen while they are on their way.
+func TestGoodsLeaveTheAccountThatTheyWerePutInto(t *testing.T) {
+	f := newTransferSuite(t)
+	f.arrive(f.from, f.bolts, "", 0, 20, 2)
+	choose := func(chosen bool) { // for this company or the installation
+		if chosen {
+			f.exec(`UPDATE account_mappings SET key='inventory.transfer.in_transit' WHERE key='set aside' AND (company_id=$1 OR company_id IS NULL)`, f.company)
+		} else {
+			f.exec(`UPDATE account_mappings SET key='set aside' WHERE key='inventory.transfer.in_transit' AND (company_id=$1 OR company_id IS NULL)`, f.company)
+		}
+	}
+	t.Cleanup(func() { choose(true) })
+	choose(false)
+	arrives, lost := f.approved("BOLT", "5"), f.approved("BOLT", "4")
+	f.step("sender", arrives, "dispatch", nil)
+	f.step("sender", lost, "dispatch", nil)
+	require.Equal(t, "40 0 0", f.ledger())
+	choose(true)
+	f.step("receiver", arrives, "receive", url.Values{"quantity": {"2"}})
+	f.step("receiver", arrives, "receive", nil)
+	require.Equal(t, "40 0 0", f.ledger(), "they were never in the account that was chosen since")
+	f.step("closer", lost, "close", url.Values{"reason": {"gone"}})
+	require.Equal(t, "32 0 8", f.ledger())
+
+	// And from one account to another.
+	again := f.approved("BOLT", "3")
+	f.step("sender", again, "dispatch", nil)
+	require.Equal(t, "26 6 8", f.ledger())
+	other := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,$1,'ASSET') RETURNING id`, "WAY2"+f.suffix[8:])
+	f.exec(`UPDATE account_mappings SET account_id=$1 WHERE company_id=$2 AND key='inventory.transfer.in_transit'`, other, f.company)
+	f.step("receiver", again, "receive", nil)
+	require.Equal(t, "32 0 8", f.ledger())
+	require.EqualValues(t, 0, f.balance(other))
+}
+
+// TestALotGivesNoMoreThanItHolds: to several lines of a transfer, and to two transfers at the same moment.
+func TestALotGivesNoMoreThanItHolds(t *testing.T) {
+	f := newTransferSuite(t)
+	f.arrive(f.from, f.milk, "SOON", 5, 4, 100)
+	f.arrive(f.from, f.milk, "LATE", 50, 8, 100)
+	taken := func(transfer int64) string {
+		return f.text(`SELECT STRING_AGG(o.lot_number||' '||TRIM_SCALE(-l.qty),', ' ORDER BY x.id,o.expiry_date) FROM transfer_order_lines x JOIN inventory_tx t ON t.code='TO-'||x.id||'-OUT' JOIN inventory_tx_lines l ON l.tx_id=t.id JOIN inventory_lots o ON o.id=l.lot_id WHERE x.transfer_order_id=$1`, transfer)
+	}
+	both := f.approved("MILK SOON", "3", "MILK SOON", "3")
+	require.Contains(t, messages(f.step("sender", both, "dispatch", nil)), "lot")
+	require.Equal(t, "APPROVED 12@100 SOON 4 5, LATE 8 50", f.status(both)+" "+f.here(f.from, f.milk))
+
+	// A line without a lot leaves what the next one names.
+	mixed := f.approved("MILK", "2", "MILK SOON", "1")
+	f.step("sender", mixed, "dispatch", nil)
+	require.Equal(t, "SOON 2, SOON 1", taken(mixed))
+	rest := f.approved("MILK", "2", "MILK SOON", "1")
+	f.step("sender", rest, "dispatch", nil)
+	require.Equal(t, "LATE 2, SOON 1", taken(rest))
+
+	// Two at once want four each of a lot that has six. The stock would do for both, with another lot.
+	f.arrive(f.from, f.milk, "MORE", 90, 8, 100)
+	first, second := f.approved("MILK LATE", "4"), f.approved("MILK LATE", "4")
+	busy, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = busy.Exec(t.Context(), `SELECT 1 FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE`, f.from, f.milk)
+	require.NoError(t, err)
+	forms := map[int64]url.Values{}
+	for _, transfer := range []int64{first, second} {
+		form, _ := formTo(t, f.people["sender"].do(http.MethodGet, transferPath(transfer), nil, nil).Body.String(), transferPath(transfer)+"/dispatch")
+		require.Equal(t, []string{"LATE"}, form["lot_number"])
+		forms[transfer] = form
+	}
+	var wg sync.WaitGroup
+	for transfer, form := range forms {
+		client := f.signIn("sender")
+		wg.Go(func() { client.do(http.MethodPost, transferPath(transfer)+"/dispatch", form, nil) })
+	}
+	require.Eventually(t, func() bool {
+		return f.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) == 2
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, busy.Rollback(t.Context()))
+	wg.Wait()
+	require.Equal(t, "APPROVED IN_TRANSIT", f.text(`SELECT STRING_AGG(status,' ' ORDER BY status) FROM transfer_orders WHERE id=ANY($1)`, []int64{first, second}))
+	require.Equal(t, "10@100 LATE 2 50, MORE 8 90", f.here(f.from, f.milk))
+}
+
+// TestPiecesThatHaveArrivedAreNotNamedAsGone: the page of lots offers the movement of a transfer only as long as pieces
+// are away with it, and says what to do when some came and some are lost.
+func TestPiecesThatHaveArrivedAreNotNamedAsGone(t *testing.T) {
+	f := newTransferSuite(t)
+	f.exec(`UPDATE products SET track_serial=TRUE WHERE id=$1`, f.bolts)
+	_, err := inventory.NewService(inventory.NewRepository(f.pool), nil, nil, inventory.ServiceConfig{}, nil).PostInbound(t.Context(), inventory.InboundInput{Code: "IN" + f.suffix, WarehouseID: f.from, ProductID: f.bolts, Qty: 6, UnitCost: 2, ActorID: f.staff(), RefModule: "PROCUREMENT", SerialNumbers: []string{"S1", "S2", "S3", "S4", "S5", "S6"}})
+	require.NoError(t, err)
+	_, keeper := f.everything("keeper", f.company)
+	code := func(transfer int64) string {
+		return f.text(`SELECT 'TO-'||id||'-OUT' FROM transfer_order_lines WHERE transfer_order_id=$1`, transfer)
+	}
+	offered := func(transfer int64) bool {
+		page := keeper.do(http.MethodGet, fmt.Sprintf("/inventory/lots?product_id=%d", f.bolts), nil, nil).Body.String()
+		return regexp.MustCompile(`<option value="\d+">[^<]*` + code(transfer) + `</option>`).MatchString(page)
+	}
+	say := func(what string, transfer, place int64, serials ...string) string {
+		form := url.Values{"product_id": {fmt.Sprint(f.bolts)}, "what": {what}, "movement_id": {f.text(`SELECT id::text FROM inventory_tx WHERE code=$1`, code(transfer))}, "warehouse_id": {fmt.Sprint(place)}, "note": {""}}
+		for _, serial := range serials {
+			form.Add("serial_id", f.text(`SELECT id::text FROM inventory_serials WHERE product_id=$1 AND serial_number=$2`, f.bolts, serial))
+		}
+		_, page := keeper.tell("/inventory/lots/serials", form)
+		return messages(page)
+	}
+	pieces := func() string {
+		return f.text(`SELECT STRING_AGG(serial_number||' '||status||CASE WHEN warehouse_id=$2 THEN '' ELSE ' there' END,', ' ORDER BY serial_number) FROM inventory_serials WHERE product_id=$1`, f.bolts, f.from)
+	}
+	whole := f.approved("BOLT", "2")
+	f.step("sender", whole, "dispatch", nil)
+	require.True(t, offered(whole))
+	f.step("receiver", whole, "receive", nil)
+	require.False(t, offered(whole), "both have arrived, whichever they are")
+	require.Contains(t, say("left", whole, 0, "S1"), "have not come back")
+	require.NotContains(t, pieces(), "VOID")
+	require.Contains(t, say("found", whole, f.to, "S1", "S2"), "were saved")
+
+	part := f.approved("BOLT", "3")
+	f.step("sender", part, "dispatch", nil)
+	require.Contains(t, say("left", part, 0, "S3", "S4", "S5"), "were saved")
+	f.step("receiver", part, "receive", url.Values{"quantity": {"2"}})
+	page := f.step("closer", part, "close", url.Values{"reason": {"one fell off"}})
+	require.Contains(t, page, "Some of these serial numbers have arrived and some are lost")
+	require.Contains(t, page, "S3, S4, S5")
+	require.False(t, offered(part), "all of them are named")
+	require.Contains(t, say("found", part, f.to, "S3", "S5"), "were saved")
+	require.Equal(t, "S1 IN_STOCK there, S2 IN_STOCK there, S3 IN_STOCK there, S4 VOID, S5 IN_STOCK there, S6 IN_STOCK", pieces())
+	require.NotContains(t, f.people["viewer"].do(http.MethodGet, transferPath(part), nil, nil).Body.String(), "Some of these serial numbers", "it is clear now")
+	require.Contains(t, say("left", part, 0, "S6"), "have not come back", "one is lost, and it has a name")
+
+	// A movement of an earlier release has no company of its own.
+	last := f.approved("BOLT", "1")
+	f.step("sender", last, "dispatch", nil)
+	f.exec(`UPDATE inventory_tx SET company_id=NULL,ref_module='ADJUSTMENT',code='OLD'||code WHERE code=$1`, code(last))
+	form := url.Values{"product_id": {fmt.Sprint(f.bolts)}, "what": {"left"}, "movement_id": {f.text(`SELECT id::text FROM inventory_tx WHERE code=$1`, "OLD"+code(last))}, "serial_id": {f.text(`SELECT id::text FROM inventory_serials WHERE product_id=$1 AND serial_number='S6'`, f.bolts)}}
+	_, page = keeper.tell("/inventory/lots/serials", form)
+	require.Contains(t, messages(page), "were saved")
+	require.Contains(t, pieces(), "S6 VOID")
+}
+
+// TestNobodyIsToldToBuyWhatIsOnItsWay: the page of the stock counts like the button for reorder requests.
+func TestNobodyIsToldToBuyWhatIsOnItsWay(t *testing.T) {
+	f := newTransferSuite(t)
+	f.arrive(f.from, f.bolts, "", 0, 9, 2)
+	f.arrive(f.to, f.bolts, "", 0, 1, 2)
+	f.exec(`UPDATE products SET min_stock=5 WHERE id=$1`, f.bolts)
+	_, keeper := f.everything("keeper", f.company)
+	asks := func() string {
+		page := keeper.do(http.MethodGet, "/inventory/dashboard", nil, nil).Body.String()
+		if found := regexp.MustCompile(fmt.Sprintf(`/procurement/prs\?product_id=%d&(?:amp;)?qty=([0-9.]+)`, f.bolts)).FindStringSubmatch(page); found != nil {
+			return found[1]
+		}
+		return "nothing"
+	}
+	require.Equal(t, "4", asks())
+	some, all := f.approved("BOLT", "3"), f.approved("BOLT", "1")
+	f.step("sender", some, "dispatch", nil)
+	require.Equal(t, "1", asks())
+	f.step("sender", all, "dispatch", nil)
+	require.Equal(t, "nothing", asks())
+}
+
+// TestLotsOnTheirWayExpireAsWell: whoever looks after the stock is told, although they are in no warehouse.
+func TestLotsOnTheirWayExpireAsWell(t *testing.T) {
+	f := newTransferSuite(t)
+	f.arrive(f.from, f.milk, "SOON", 5, 4, 100)
+	transfer := f.approved("MILK", "4")
+	f.step("sender", transfer, "dispatch", nil)
+	f.exec(`UPDATE companies SET expiry_notice_days=10 WHERE id=$1`, f.company)
+	lots, err := sqlc.New(f.pool).LotsAboutToExpire(t.Context(), pgtype.Date{Time: shared.BusinessToday(), Valid: true})
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(lots, func(lot sqlc.LotsAboutToExpireRow) bool { return lot.CompanyID == f.company && lot.LotNumber == "SOON" }))
 }
