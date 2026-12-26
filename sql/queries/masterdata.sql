@@ -64,18 +64,19 @@ WHERE id = $7;
 -- =============================================================================
 
 -- name: MdGetCompany :one
-SELECT id, code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month
+SELECT id, code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days
 FROM companies WHERE id = $1;
 
 -- name: CreateCompany :one
-INSERT INTO companies (code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month)
-VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(ar_reminder_interval_days), COALESCE(sqlc.narg(fiscal_year_start_month)::smallint, 1))
+INSERT INTO companies (code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days)
+VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(ar_reminder_interval_days), COALESCE(sqlc.narg(fiscal_year_start_month)::smallint, 1), sqlc.arg(refuse_expired_lots), sqlc.narg(expiry_notice_days))
 RETURNING id, code, name, address, tax_id, created_at, updated_at;
 
 -- name: UpdateCompany :exec
 UPDATE companies 
 SET code = $1, name = $2, address = $3, tax_id = $4, updated_at = $5, ar_reminder_interval_days = sqlc.narg(ar_reminder_interval_days),
-    fiscal_year_start_month = COALESCE(sqlc.narg(fiscal_year_start_month)::smallint, fiscal_year_start_month)
+    fiscal_year_start_month = COALESCE(sqlc.narg(fiscal_year_start_month)::smallint, fiscal_year_start_month),
+    refuse_expired_lots = sqlc.arg(refuse_expired_lots), expiry_notice_days = sqlc.narg(expiry_notice_days)
 WHERE id = $6;
 
 -- =============================================================================

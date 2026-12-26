@@ -23,7 +23,7 @@ WHERE h.company_id = (
   AND h.product_id = $2::bigint
   AND h.status = 'ACTIVE'
   AND (h.warehouse_id IS NULL OR h.warehouse_id = $1::bigint)
-  AND (h.lot_id IS NULL OR $3::bigint = 0 OR h.lot_id = $3::bigint)
+  AND (h.lot_id IS NULL OR $3::bigint = 0 OR lot_on_hold($3::bigint))
 ORDER BY h.id
 LIMIT 1
 `

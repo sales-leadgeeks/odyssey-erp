@@ -17,6 +17,7 @@ const (
 	TypePaymentReconciliationUnmatched = "payment_reconciliation_unmatched"
 	TypeConnectorDeadLetter            = "connector_dead_letter"
 	TypeLedgerIntegrity                = "ledger_integrity"
+	TypeLotsExpire                     = "lots_expire"
 	// TypeFinancePaymentRecovery is emitted by the v0.11 finance payment
 	// recovery scan. It is intentionally separate from the legacy connector
 	// reconciliation alert so operators can route the two workflows

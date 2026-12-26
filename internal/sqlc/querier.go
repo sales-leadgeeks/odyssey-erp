@@ -523,8 +523,9 @@ type Querier interface {
 	// company, starting at the fixed epoch marker, idempotent on the company
 	// scope key.
 	GrantCompanyWideAssignment(ctx context.Context, arg GrantCompanyWideAssignmentParams) (int64, error)
-	// Goods come back to the lots that they left from: nobody names others until they are there.
-	HoldMovement(ctx context.Context, code string) error
+	// Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
+	// same goods back.
+	HoldMovements(ctx context.Context, codes []string) error
 	IndexDocumentSearch(ctx context.Context, arg IndexDocumentSearchParams) (int64, error)
 	InsertAccountingPeriod(ctx context.Context, arg InsertAccountingPeriodParams) (int64, error)
 	InsertAdjustment(ctx context.Context, arg InsertAdjustmentParams) (int64, error)
@@ -921,6 +922,8 @@ type Querier interface {
 	LotMovements(ctx context.Context, arg LotMovementsParams) ([]LotMovementsRow, error)
 	// Read once to know which balance to lock, and again under that lock.
 	LotToCount(ctx context.Context, arg LotToCountParams) (LotToCountRow, error)
+	// Lots with stock that expire within the days that their company chose, and that nobody was told about with this date.
+	LotsAboutToExpire(ctx context.Context, today pgtype.Date) ([]LotsAboutToExpireRow, error)
 	// Every lot of a product in a warehouse, also those that are empty now.
 	LotsInWarehouse(ctx context.Context, arg LotsInWarehouseParams) ([]LotsInWarehouseRow, error)
 	// What movements took from which lots, and from none.
@@ -1048,6 +1051,7 @@ type Querier interface {
 	// PRICE HISTORY (Immutable)
 	// =============================================================================
 	RecordPriceHistory(ctx context.Context, arg RecordPriceHistoryParams) (int64, error)
+	RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error)
 	RejectPOVariance(ctx context.Context, arg RejectPOVarianceParams) error
 	// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
 	// already released).
@@ -1120,6 +1124,7 @@ type Querier interface {
 	TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error)
 	TakeFromLot(ctx context.Context, arg TakeFromLotParams) error
 	TerminateSupplierContract(ctx context.Context, id int64) error
+	ToldAboutLots(ctx context.Context, ids []int64) error
 	// Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
 	// began before the close look again.
 	TouchLedgerMonth(ctx context.Context, id int64) error

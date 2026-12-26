@@ -118,6 +118,9 @@ func (r *repository) Get(ctx context.Context, id int64) (Company, error) {
 
 		ARReminderDays:  int(row.ArReminderIntervalDays.Int32),
 		FiscalYearStart: int(row.FiscalYearStartMonth),
+
+		RefuseExpiredLots: row.RefuseExpiredLots,
+		ExpiryNoticeDays:  int(row.ExpiryNoticeDays.Int32),
 	}
 	if row.CreatedAt.Valid {
 		c.CreatedAt = row.CreatedAt.Time
@@ -147,7 +150,9 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 		CreatedAt: pgtype.Timestamptz{Time: now, Valid: true},
 		UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
 
-		ArReminderIntervalDays: reminderDays(company),
+		ArReminderIntervalDays: days(company.ARReminderDays),
+		RefuseExpiredLots:      company.RefuseExpiredLots,
+		ExpiryNoticeDays:       days(company.ExpiryNoticeDays),
 		FiscalYearStartMonth:   pgtype.Int2{Int16: int16(company.FiscalYearStart), Valid: company.FiscalYearStart > 0},
 	})
 	if err != nil {
@@ -173,7 +178,11 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 		Address: row.Address,
 		TaxID:   row.TaxID,
 
-		ARReminderDays:  company.ARReminderDays,
+		ARReminderDays: company.ARReminderDays,
+
+		RefuseExpiredLots: company.RefuseExpiredLots,
+		ExpiryNoticeDays:  company.ExpiryNoticeDays,
+
 		FiscalYearStart: max(company.FiscalYearStart, 1),
 		CreatedAt:       now,
 		UpdatedAt:       now,
@@ -193,14 +202,14 @@ func (r *repository) Update(ctx context.Context, id int64, company Company) erro
 		UpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		ID:        id,
 
-		ArReminderIntervalDays: reminderDays(company),
+		ArReminderIntervalDays: days(company.ARReminderDays),
+		RefuseExpiredLots:      company.RefuseExpiredLots,
+		ExpiryNoticeDays:       days(company.ExpiryNoticeDays),
 		FiscalYearStartMonth:   pgtype.Int2{Int16: int16(company.FiscalYearStart), Valid: company.FiscalYearStart > 0},
 	})
 }
 
-func reminderDays(company Company) pgtype.Int4 {
-	return pgtype.Int4{Int32: int32(company.ARReminderDays), Valid: company.ARReminderDays > 0}
-}
+func days(n int) pgtype.Int4 { return pgtype.Int4{Int32: int32(n), Valid: n > 0} }
 
 func (r *repository) Delete(ctx context.Context, id int64) error {
 	return shared.Delete(ctx, r.pool, shared.Companies, id)

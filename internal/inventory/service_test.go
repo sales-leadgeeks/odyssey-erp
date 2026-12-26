@@ -228,6 +228,10 @@ func (tx *memoryTx) AddToLot(context.Context, InventoryLot) (int64, error) { ret
 
 func (tx *memoryTx) EstimateLots(context.Context, int64, int64) error { return nil }
 
+func (tx *memoryTx) HoldMovements(context.Context, []string) error { return nil }
+
+func (tx *memoryTx) RefusesExpiredLots(context.Context, int64) (bool, error) { return false, nil }
+
 func (tx *memoryTx) LotsThatLeft(context.Context, string, int64) ([]lotShare, int64, error) {
 	return nil, 0, nil
 }

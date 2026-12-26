@@ -66,6 +66,11 @@ type TxRepository interface {
 	AddToLot(ctx context.Context, lot InventoryLot) (int64, error)
 	// EstimateLots marks lots that goods may have left from.
 	EstimateLots(ctx context.Context, warehouseID, productID int64) error
+	// HoldMovements lets nobody else bring back what these movements took, or name other lots of theirs. It comes before
+	// the lock of a balance.
+	HoldMovements(ctx context.Context, codes []string) error
+	// RefusesExpiredLots reports whether the company of a warehouse sells nothing out of an expired lot.
+	RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error)
 	// LotsThatLeft returns what a movement took from lots and has not come back, and the id of the
 	// movement, 0 when there is none.
 	LotsThatLeft(ctx context.Context, code string, productID int64) ([]lotShare, int64, error)

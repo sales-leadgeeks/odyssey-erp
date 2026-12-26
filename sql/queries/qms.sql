@@ -521,7 +521,7 @@ WHERE h.company_id = (
   AND h.product_id = sqlc.arg(product_id)::bigint
   AND h.status = 'ACTIVE'
   AND (h.warehouse_id IS NULL OR h.warehouse_id = sqlc.arg(warehouse_id)::bigint)
-  AND (h.lot_id IS NULL OR sqlc.arg(lot_id)::bigint = 0 OR h.lot_id = sqlc.arg(lot_id)::bigint)
+  AND (h.lot_id IS NULL OR sqlc.arg(lot_id)::bigint = 0 OR lot_on_hold(sqlc.arg(lot_id)::bigint))
 ORDER BY h.id
 LIMIT 1;
 

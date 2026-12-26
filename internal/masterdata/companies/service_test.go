@@ -56,8 +56,8 @@ func TestServiceValidate(t *testing.T) {
 		in   Company
 		want string
 	}{
-		{name: "missing code", in: Company{Name: "Acme"}, want: "company code is required"},
-		{name: "missing name", in: Company{Code: "ACME"}, want: "company name is required"},
+		{name: "missing code", in: Company{Name: "Acme"}, want: "code: Isi kode perusahaan / Enter the code of the company"},
+		{name: "missing name", in: Company{Code: "ACME"}, want: "name: Isi nama perusahaan / Enter the name of the company"},
 		{name: "valid", in: Company{Code: "ACME", Name: "Acme"}},
 	}
 	for _, tc := range cases {

@@ -287,6 +287,17 @@ func (s *Service) postAdjustments(ctx context.Context, tx TxRepository, inputs [
 	slices.SortStableFunc(sorted, func(a, b AdjustmentInput) int {
 		return cmp.Or(cmp.Compare(a.WarehouseID, b.WarehouseID), cmp.Compare(a.ProductID, b.ProductID), cmp.Compare(takesCost(a), takesCost(b)))
 	})
+	var back []string
+	for _, input := range sorted {
+		if input.Qty > 0 && input.CostOf != "" {
+			back = append(back, input.CostOf)
+		}
+	}
+	if len(back) > 0 {
+		if err := tx.HoldMovements(ctx, back); err != nil {
+			return nil, err
+		}
+	}
 	entries := make([]StockCardEntry, 0, len(sorted))
 	for _, input := range sorted {
 		entry, err := s.postAdjustmentMovement(ctx, tx, input)

@@ -96,15 +96,18 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		Address: r.PostFormValue("address"),
 		TaxID:   r.PostFormValue("tax_id"),
 
-		ARReminderDays:  reminderDaysField(r),
+		ARReminderDays:  daysField(r, "ar_reminder_days"),
 		FiscalYearStart: fiscalYearStartField(r),
+
+		RefuseExpiredLots: r.PostFormValue("expired_lots") == "refuse",
+		ExpiryNoticeDays:  daysField(r, "expiry_notice_days"),
 	}
 
 	created, err := h.service.Create(r.Context(), company)
 	if err != nil {
 		h.logger.Error("create company failed", "error", err)
 		h.render(w, r, "pages/masterdata/company_form.html", map[string]any{
-			"Errors":  map[string]string{"general": internalShared.UserSafeMessage(err)},
+			"Errors":  map[string]string{"general": internalShared.UserMessage(err)},
 			"Company": nil,
 		}, http.StatusBadRequest)
 		return
@@ -127,10 +130,10 @@ func fiscalYearStartField(r *http.Request) int {
 	return month
 }
 
-// reminderDaysField reads the optional interval. Text that is not a number
+// daysField reads an optional number of days. Text that is not a number
 // becomes -1, which the service refuses.
-func reminderDaysField(r *http.Request) int {
-	raw := strings.TrimSpace(r.PostFormValue("ar_reminder_days"))
+func daysField(r *http.Request, name string) int {
+	raw := strings.TrimSpace(r.PostFormValue(name))
 	if raw == "" {
 		return 0
 	}
@@ -179,15 +182,18 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		Address: r.PostFormValue("address"),
 		TaxID:   r.PostFormValue("tax_id"),
 
-		ARReminderDays:  reminderDaysField(r),
+		ARReminderDays:  daysField(r, "ar_reminder_days"),
 		FiscalYearStart: fiscalYearStartField(r),
+
+		RefuseExpiredLots: r.PostFormValue("expired_lots") == "refuse",
+		ExpiryNoticeDays:  daysField(r, "expiry_notice_days"),
 	}
 
 	err = h.service.Update(r.Context(), id, company)
 	if err != nil {
 		h.logger.Error("update company failed", "error", err, "id", id)
 		h.render(w, r, "pages/masterdata/company_form.html", map[string]any{
-			"Errors":  map[string]string{"general": internalShared.UserSafeMessage(err)},
+			"Errors":  map[string]string{"general": internalShared.UserMessage(err)},
 			"Company": company,
 		}, http.StatusBadRequest)
 		return
@@ -206,7 +212,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	err = h.service.Delete(r.Context(), id)
 	if err != nil {
 		h.logger.Error("delete company failed", "error", err, "id", id)
-		h.redirectWithFlash(w, r, "/masterdata/companies", "error", internalShared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/masterdata/companies", "error", internalShared.UserMessage(err))
 		return
 	}
 

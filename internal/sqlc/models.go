@@ -1723,6 +1723,8 @@ type Company struct {
 	// Days between overdue reminders for one AR invoice; NULL sends none
 	ArReminderIntervalDays pgtype.Int4 `json:"ar_reminder_interval_days"`
 	FiscalYearStartMonth   int16       `json:"fiscal_year_start_month"`
+	RefuseExpiredLots      bool        `json:"refuse_expired_lots"`
+	ExpiryNoticeDays       pgtype.Int4 `json:"expiry_notice_days"`
 }
 
 type CompanyModuleFeature struct {
@@ -3335,6 +3337,8 @@ type InventoryLot struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 	Estimated   bool               `json:"estimated"`
+	CountedAt   pgtype.Timestamptz `json:"counted_at"`
+	ExpiryTold  pgtype.Date        `json:"expiry_told"`
 }
 
 type InventoryLotCorrection struct {

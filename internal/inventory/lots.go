@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -16,7 +17,7 @@ import (
 // change only in postMovement, under the lock of the balance. When nobody names the lot, the
 // system assumes that people take what expires first, marks the line as assumed and the lots as
 // estimated. No movement is refused because of lots: the goods in somebody's hands are right, and
-// the books may be wrong.
+// the books may be wrong. Only a company that wants it sells nothing out of an expired lot.
 
 var (
 	// ErrLotShort refuses a line that names a lot which is not there, or not enough of it.
@@ -25,12 +26,19 @@ var (
 	ErrNoLotTracking = errors.New("inventory: product does not use lot tracking")
 	// ErrSerialKnown refuses to receive a piece that is in stock.
 	ErrSerialKnown = errors.New("inventory: serial number is in stock")
+	// ErrLotExpired refuses to sell goods of an expired lot, in a company that wants it so.
+	ErrLotExpired = errors.New("inventory: only expired lots are left")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrLotShort, "Lot ini tidak ada di gudang tersebut, atau isinya kurang dari jumlah itu / This lot is not in that warehouse, or holds less than that")
+	shared.RegisterUserSafeMessage(ErrLotExpired, "Sisa barang ini hanya ada di lot kedaluwarsa, dan perusahaan ini tidak menjualnya; periksa daftar lot / What is left of these goods is in expired lots, and this company does not sell them; see the list of lots")
 	shared.RegisterUserSafeMessage(ErrNoLotTracking, "Produk ini tidak memakai nomor lot / This product does not use lot numbers")
 	shared.RegisterUserSafeMessage(ErrSerialKnown, "Nomor seri ini sudah ada di stok, atau milik perusahaan lain / This serial number is in stock already, or another company had it")
+}
+
+func (l InventoryLot) expired(day time.Time) bool {
+	return l.ExpiryDate != nil && l.ExpiryDate.Format(time.DateOnly) < day.Format(time.DateOnly)
 }
 
 // lotShare is the part of a movement that belongs to a lot, or to none when the lot has no number.
@@ -128,6 +136,15 @@ func (s *Service) moveLots(ctx context.Context, tx TxRepository, balance Balance
 			return nil, nil, err
 		}
 		shares = takeFromLots(lots, toUnits(balance.Qty), -units, params.LotNumber)
+		if sale := params.RefModule == "DELIVERY" || params.RefModule == "POS"; sale && slices.ContainsFunc(shares, func(share lotShare) bool { return share.lot.expired(shared.BusinessToday()) }) {
+			refuses, err := tx.RefusesExpiredLots(ctx, params.WarehouseID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if refuses {
+				return nil, nil, ErrLotExpired
+			}
+		}
 	} else if len(shares) == 0 {
 		shares = []lotShare{{units: units}}
 	}
@@ -231,10 +248,15 @@ func (r *txRepo) EstimateLots(ctx context.Context, warehouseID, productID int64)
 	return r.queries.EstimateLots(ctx, sqlc.EstimateLotsParams{WarehouseID: warehouseID, ProductID: productID})
 }
 
+func (r *txRepo) HoldMovements(ctx context.Context, codes []string) error {
+	return r.queries.HoldMovements(ctx, codes)
+}
+
+func (r *txRepo) RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error) {
+	return r.queries.RefusesExpiredLots(ctx, warehouseID)
+}
+
 func (r *txRepo) LotsThatLeft(ctx context.Context, code string, productID int64) ([]lotShare, int64, error) {
-	if err := r.queries.HoldMovement(ctx, code); err != nil {
-		return nil, 0, err
-	}
 	rows, err := r.queries.LotsThatLeft(ctx, sqlc.LotsThatLeftParams{Code: code, ProductID: productID})
 	if err != nil {
 		return nil, 0, err

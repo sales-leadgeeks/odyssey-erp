@@ -4,7 +4,7 @@
 SELECT l.id, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.unit_cost
 FROM inventory_lots l
 WHERE l.product_id = @product_id AND l.warehouse_id = @warehouse_id AND l.qty_on_hand > 0
-ORDER BY EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE'), COALESCE(l.expiry_date < @today::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id;
+ORDER BY lot_on_hold(l.id), COALESCE(l.expiry_date < @today::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id;
 
 -- name: TakeFromLot :exec
 UPDATE inventory_lots SET qty_on_hand = qty_on_hand - @qty, updated_at = NOW() WHERE id = @id;
@@ -49,7 +49,7 @@ WHERE s.status IN ('SOLD', 'VOID') AND (SELECT b.company_id FROM warehouses w JO
 -- name: ListLots :many
 -- With a product also its empty lots.
 SELECT l.id, l.product_id, p.sku, p.name AS product_name, w.name AS warehouse_name, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.estimated,
-    EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE')::boolean AS held
+    lot_on_hold(l.id)::boolean AS held
 FROM inventory_lots l JOIN products p ON p.id = l.product_id JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = @company_id AND (l.product_id = @product_id::bigint OR @product_id::bigint = 0 AND l.qty_on_hand > 0)
     AND (@warehouse_id::bigint = 0 OR l.warehouse_id = @warehouse_id::bigint)
@@ -109,7 +109,8 @@ WHERE l.id = @id AND b.company_id = @company_id;
 
 -- name: CountLot :exec
 -- Whoever only corrects the expiry date has not counted anything.
-UPDATE inventory_lots SET qty_on_hand = @qty, expiry_date = @expiry_date, estimated = estimated AND qty_on_hand = @qty AND expiry_date IS DISTINCT FROM @expiry_date, updated_at = NOW() WHERE id = @id;
+UPDATE inventory_lots SET qty_on_hand = @qty, expiry_date = @expiry_date, estimated = estimated AND qty_on_hand = @qty AND expiry_date IS DISTINCT FROM @expiry_date,
+    counted_at = CASE WHEN qty_on_hand = @qty AND expiry_date IS DISTINCT FROM @expiry_date THEN counted_at ELSE clock_timestamp() END, updated_at = NOW() WHERE id = @id;
 
 -- name: LockSerials :many
 SELECT s.id, s.serial_number, s.status FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
@@ -162,7 +163,7 @@ ORDER BY s.left_tx_id, s.serial_number;
 
 -- name: LotsInWarehouse :many
 -- Every lot of a product in a warehouse, also those that are empty now.
-SELECT l.id, l.lot_number, l.expiry_date, l.qty_on_hand, EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE')::boolean AS held
+SELECT l.id, l.lot_number, l.expiry_date, l.qty_on_hand, l.received_at, l.counted_at, lot_on_hold(l.id)::boolean AS held
 FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = @company_id AND l.warehouse_id = @warehouse_id AND l.product_id = @product_id
 ORDER BY l.expiry_date NULLS LAST, l.received_at, l.id;
@@ -177,9 +178,23 @@ FOR UPDATE OF t;
 SELECT EXISTS (SELECT 1 FROM inventory_tx b JOIN inventory_tx t ON t.id = b.returns_tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches h ON h.id = w.branch_id
     WHERE t.id = @id AND h.company_id = @company_id)::boolean;
 
--- name: HoldMovement :exec
--- Goods come back to the lots that they left from: nobody names others until they are there.
-SELECT 1 FROM inventory_tx WHERE code = @code FOR KEY SHARE;
+-- name: HoldMovements :exec
+-- Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
+-- same goods back.
+SELECT 1 FROM inventory_tx WHERE code = ANY(@codes::text[]) ORDER BY id FOR NO KEY UPDATE;
+
+-- name: RefusesExpiredLots :one
+SELECT c.refuse_expired_lots FROM companies c JOIN branches b ON b.company_id = c.id JOIN warehouses w ON w.branch_id = b.id WHERE w.id = @warehouse_id;
+
+-- name: LotsAboutToExpire :many
+-- Lots with stock that expire within the days that their company chose, and that nobody was told about with this date.
+SELECT c.id AS company_id, l.id, l.lot_number, l.expiry_date, l.qty_on_hand, p.name AS product_name, w.name AS warehouse_name
+FROM companies c JOIN branches b ON b.company_id = c.id JOIN warehouses w ON w.branch_id = b.id JOIN inventory_lots l ON l.warehouse_id = w.id JOIN products p ON p.id = l.product_id
+WHERE c.expiry_notice_days IS NOT NULL AND l.qty_on_hand > 0 AND l.expiry_date - c.expiry_notice_days <= @today::date AND l.expiry_told IS DISTINCT FROM l.expiry_date
+ORDER BY c.id, l.expiry_date, l.id;
+
+-- name: ToldAboutLots :exec
+UPDATE inventory_lots SET expiry_told = expiry_date WHERE id = ANY(@ids::bigint[]);
 
 -- name: MoveLineToLot :exec
 -- One more line of a movement, from a lot or from none, like the others that it has.

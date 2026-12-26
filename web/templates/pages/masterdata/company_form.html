@@ -18,6 +18,16 @@
         <small class="text-muted" id="ar_reminder_help">Kosongkan untuk tidak mengirim email pengingat ke pelanggan. / Leave empty to send customers no reminders.</small>
     </div>
     <div class="form-group">
+        <label class="form-label" for="expired_lots">Lot kedaluwarsa pada penjualan / Expired lots in sales</label>
+        <select class="form-select" id="expired_lots" name="expired_lots" aria-describedby="expired_lots_help"><option data-bilingual value="warn">Beri peringatan / Warn</option><option data-bilingual value="refuse"{{ with .Data.Company }}{{ if .RefuseExpiredLots }} selected{{ end }}{{ end }}>Tolak / Refuse</option></select>
+        <small class="text-muted" id="expired_lots_help">Berlaku untuk pengiriman dan kasir, bila hanya tersisa barang dari lot kedaluwarsa. / For deliveries and the till, when only goods of expired lots are left.</small>
+    </div>
+    <div class="form-group">
+        <label class="form-label" for="expiry_notice_days">Beri tahu sebelum lot kedaluwarsa (hari) / Notice before lots expire (days)</label>
+        <input class="form-input" id="expiry_notice_days" name="expiry_notice_days" type="number" min="1" max="365" aria-describedby="expiry_notice_help" value="{{ with .Data.Company }}{{ if gt .ExpiryNoticeDays 0 }}{{ .ExpiryNoticeDays }}{{ end }}{{ end }}">
+        <small class="text-muted" id="expiry_notice_help">Dikirim kepada yang boleh mengubah stok, sekali untuk setiap lot. Kosongkan untuk tidak mengirim. / Goes to those who may change the stock, once for each lot. Leave empty to send none.</small>
+    </div>
+    <div class="form-group">
         {{ $start := 1 }}{{ with .Data.Company }}{{ if .FiscalYearStart }}{{ $start = .FiscalYearStart }}{{ end }}{{ end }}
         <label class="form-label" for="fiscal_year_start">Tahun buku mulai / Fiscal year starts in</label>
         <select class="form-select" id="fiscal_year_start" name="fiscal_year_start" aria-describedby="fiscal_year_help"><option data-bilingual value="1"{{ if eq $start 1 }} selected{{ end }}>Januari / January</option><option data-bilingual value="2"{{ if eq $start 2 }} selected{{ end }}>Februari / February</option><option data-bilingual value="3"{{ if eq $start 3 }} selected{{ end }}>Maret / March</option><option value="4"{{ if eq $start 4 }} selected{{ end }}>April</option><option data-bilingual value="5"{{ if eq $start 5 }} selected{{ end }}>Mei / May</option><option data-bilingual value="6"{{ if eq $start 6 }} selected{{ end }}>Juni / June</option><option data-bilingual value="7"{{ if eq $start 7 }} selected{{ end }}>Juli / July</option><option data-bilingual value="8"{{ if eq $start 8 }} selected{{ end }}>Agustus / August</option><option value="9"{{ if eq $start 9 }} selected{{ end }}>September</option><option data-bilingual value="10"{{ if eq $start 10 }} selected{{ end }}>Oktober / October</option><option value="11"{{ if eq $start 11 }} selected{{ end }}>November</option><option data-bilingual value="12"{{ if eq $start 12 }} selected{{ end }}>Desember / December</option></select>

@@ -1,23 +1,24 @@
 package companies
 
 import (
-	"errors"
 	"strings"
+
+	internalShared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 func (s *Service) validate(c Company) error {
-	if strings.TrimSpace(c.Code) == "" {
-		return errors.New("company code is required")
-	}
-	if strings.TrimSpace(c.Name) == "" {
-		return errors.New("company name is required")
-	}
-	// Add more validation as needed (e.g. tax ID format)
-	if c.ARReminderDays < 0 || c.ARReminderDays > 365 {
-		return errors.New("overdue reminder interval must be 1 to 365 days, or empty")
-	}
-	if c.FiscalYearStart < 0 || c.FiscalYearStart > 12 {
-		return errors.New("fiscal year starts in a month from 1 to 12")
+	bad := internalShared.NewValidationError
+	switch {
+	case strings.TrimSpace(c.Code) == "":
+		return bad("code", "Isi kode perusahaan / Enter the code of the company")
+	case strings.TrimSpace(c.Name) == "":
+		return bad("name", "Isi nama perusahaan / Enter the name of the company")
+	case c.ARReminderDays < 0 || c.ARReminderDays > 365:
+		return bad("ar_reminder_days", "Pengingat piutang setiap 1 sampai 365 hari, atau kosong / Overdue reminders every 1 to 365 days, or empty")
+	case c.ExpiryNoticeDays < 0 || c.ExpiryNoticeDays > 365:
+		return bad("expiry_notice_days", "Pemberitahuan lot 1 sampai 365 hari sebelumnya, atau kosong / A notice 1 to 365 days before lots expire, or empty")
+	case c.FiscalYearStart < 0 || c.FiscalYearStart > 12:
+		return bad("fiscal_year_start", "Tahun buku mulai pada bulan 1 sampai 12 / The fiscal year starts in a month from 1 to 12")
 	}
 	return nil
 }

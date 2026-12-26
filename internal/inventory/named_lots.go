@@ -48,6 +48,7 @@ type LotTaken struct {
 	Assumed bool    // nobody named it
 	Expired bool    // on the day of the movement
 	Held    bool
+	Counted bool // since the movement, so what is there is known
 }
 
 // MovementTrace is a movement that took goods with lots or serial numbers away.
@@ -135,13 +136,13 @@ func (r *Repository) Movement(ctx context.Context, companyID, id int64) (Movemen
 	taken := trace.Lots
 	trace.Lots = trace.Lots[:0:0]
 	for _, lot := range lots {
-		row := LotTaken{ID: lot.ID, Number: lot.LotNumber, Expiry: timeOf(lot.ExpiryDate), Left: numericToFloat(lot.QtyOnHand), Held: lot.Held}
+		row := LotTaken{ID: lot.ID, Number: lot.LotNumber, Expiry: timeOf(lot.ExpiryDate), Left: numericToFloat(lot.QtyOnHand), Held: lot.Held, Counted: lot.CountedAt.Valid && lot.CountedAt.Time.After(trace.At)}
 		if i := slices.IndexFunc(taken, func(t LotTaken) bool { return t.ID == lot.ID }); i >= 0 {
 			row.Qty, row.Assumed, row.Expired = taken[i].Qty, taken[i].Assumed, taken[i].Expired
 		} else {
 			row.Expired = row.Expiry != nil && row.Expiry.Format(time.DateOnly) < trace.At.Format(time.DateOnly)
 		}
-		if row.Qty > 0 || row.Left > 0 {
+		if row.Qty > 0 || (row.Left > 0 || row.Counted) && !lot.ReceivedAt.Time.After(trace.At) {
 			trace.Lots = append(trace.Lots, row)
 		}
 	}
@@ -185,7 +186,7 @@ func (r *Repository) Suggest(ctx context.Context, companyID, warehouseID int64, 
 		}
 		for _, share := range takeFromLots(have.lots, have.units, toUnits(need.Qty), "") {
 			lot := share.lot
-			answers[i] = append(answers[i], LotTaken{ID: lot.ID, Number: lot.LotNumber, Expiry: lot.ExpiryDate, Qty: fromUnits(share.units), Assumed: true, Expired: lot.ExpiryDate != nil && lot.ExpiryDate.Format(time.DateOnly) < today.Format(time.DateOnly)})
+			answers[i] = append(answers[i], LotTaken{ID: lot.ID, Number: lot.LotNumber, Expiry: lot.ExpiryDate, Qty: fromUnits(share.units), Assumed: true, Expired: lot.expired(today)})
 			have.units -= share.units
 			for j := range have.lots { // the next line takes from what is left
 				if have.lots[j].ID == lot.ID {
@@ -263,12 +264,13 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 	return r.WithTx(ctx, func(ctx context.Context, repo TxRepository) error {
 		tx := repo.PGXTx()
 		queries := sqlc.New(tx)
-		// Every movement holds the balance while it changes lots, and whoever brings goods back waits for the movement.
-		balance, err := repo.GetBalanceForUpdate(ctx, before.WarehouseID, before.ProductID)
-		if err != nil {
+		// First the movement, like whoever brings its goods back, and then the balance, which every movement holds while
+		// it changes lots.
+		if _, err := queries.LockMovement(ctx, sqlc.LockMovementParams{ID: id, CompanyID: companyID}); err != nil {
 			return err
 		}
-		if _, err := queries.LockMovement(ctx, sqlc.LockMovementParams{ID: id, CompanyID: companyID}); err != nil {
+		balance, err := repo.GetBalanceForUpdate(ctx, before.WarehouseID, before.ProductID)
+		if err != nil {
 			return err
 		}
 		returned, err := queries.MovementCameBack(ctx, sqlc.MovementCameBackParams{ID: id, CompanyID: companyID})
@@ -282,20 +284,28 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 		if err != nil {
 			return err
 		}
+		there, err := queries.LotsInWarehouse(ctx, sqlc.LotsInWarehouseParams{CompanyID: companyID, WarehouseID: before.WarehouseID, ProductID: before.ProductID})
+		if err != nil {
+			return err
+		}
+		// A lot that was counted since holds what they found, whatever left before.
+		counted := map[int64]bool{}
+		for _, lot := range there {
+			counted[lot.ID] = lot.CountedAt.Valid && lot.CountedAt.Time.After(before.At)
+		}
 		var total int64
 		old, taken := make([]int64, len(lines)), map[int64]float64{}
 		for i, line := range lines {
 			qty := numericToFloat(line.Qty) // below zero
 			total -= toUnits(qty)
 			old[i], taken[line.LotID] = line.ID, taken[line.LotID]-qty
-			if line.LotID != 0 {
+			if line.LotID != 0 && !counted[line.LotID] {
 				if err := repo.TakeFromLot(ctx, line.LotID, qty); err != nil {
 					return err
 				}
 			}
 		}
-		there, err := queries.LotsInWarehouse(ctx, sqlc.LotsInWarehouseParams{CompanyID: companyID, WarehouseID: before.WarehouseID, ProductID: before.ProductID})
-		if err != nil {
+		if there, err = queries.LotsInWarehouse(ctx, sqlc.LotsInWarehouseParams{CompanyID: companyID, WarehouseID: before.WarehouseID, ProductID: before.ProductID}); err != nil {
 			return err
 		}
 		var inLots int64
@@ -318,16 +328,18 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 			if units == 0 {
 				continue
 			}
-			if units < 0 || units > has {
+			if units < 0 || !counted[lot.ID] && units > has || taken[lot.ID] == 0 && lot.ReceivedAt.Time.After(before.At) {
 				return ErrLotShort
 			}
 			if rest -= units; rest < 0 {
 				return ErrMoreThanLeft
 			}
-			inLots -= units
 			says[lot.LotNumber] = fromUnits(units)
-			if err := repo.TakeFromLot(ctx, lot.ID, fromUnits(units)); err != nil {
-				return err
+			if !counted[lot.ID] {
+				inLots -= units
+				if err := repo.TakeFromLot(ctx, lot.ID, fromUnits(units)); err != nil {
+					return err
+				}
 			}
 			if err := move(lot.ID, units); err != nil {
 				return err
@@ -336,10 +348,10 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 		if len(named) > 0 { // of another product or warehouse
 			return ErrLotShort
 		}
+		if inLots > max(toUnits(balance.Qty), 0) {
+			return ErrLotsExceedStock
+		}
 		if rest > 0 {
-			if inLots > max(toUnits(balance.Qty), 0) {
-				return ErrLotsExceedStock
-			}
 			says[""] = fromUnits(rest)
 			if err := move(0, rest); err != nil {
 				return err

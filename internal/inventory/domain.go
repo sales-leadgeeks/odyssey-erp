@@ -375,7 +375,7 @@ var ErrNoLines = errors.New("inventory: document has no lines")
 var ErrNotDraft = errors.New("inventory: document is not a draft")
 
 func init() {
-	shared.RegisterUserSafeMessage(ErrNegativeStock, "There is not enough stock.")
+	shared.RegisterUserSafeMessage(ErrNegativeStock, "Stok di gudang ini tidak cukup / There is not enough stock in this warehouse")
 	shared.RegisterUserSafeMessage(ErrInvalidQuantity, "The quantity cannot be zero.")
 	shared.RegisterUserSafeMessage(ErrInvalidUnitCost, "The unit cost must be a number, and not a negative one.")
 	shared.RegisterUserSafeMessage(ErrCostUnknown, "The cost of this product is not known. Enter its unit cost, 0 if it has no value.")

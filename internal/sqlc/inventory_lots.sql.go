@@ -52,7 +52,8 @@ func (q *Queries) AddToLot(ctx context.Context, arg AddToLotParams) (int64, erro
 }
 
 const countLot = `-- name: CountLot :exec
-UPDATE inventory_lots SET qty_on_hand = $1, expiry_date = $2, estimated = estimated AND qty_on_hand = $1 AND expiry_date IS DISTINCT FROM $2, updated_at = NOW() WHERE id = $3
+UPDATE inventory_lots SET qty_on_hand = $1, expiry_date = $2, estimated = estimated AND qty_on_hand = $1 AND expiry_date IS DISTINCT FROM $2,
+    counted_at = CASE WHEN qty_on_hand = $1 AND expiry_date IS DISTINCT FROM $2 THEN counted_at ELSE clock_timestamp() END, updated_at = NOW() WHERE id = $3
 `
 
 type CountLotParams struct {
@@ -92,13 +93,14 @@ func (q *Queries) EstimateLots(ctx context.Context, arg EstimateLotsParams) erro
 	return err
 }
 
-const holdMovement = `-- name: HoldMovement :exec
-SELECT 1 FROM inventory_tx WHERE code = $1 FOR KEY SHARE
+const holdMovements = `-- name: HoldMovements :exec
+SELECT 1 FROM inventory_tx WHERE code = ANY($1::text[]) ORDER BY id FOR NO KEY UPDATE
 `
 
-// Goods come back to the lots that they left from: nobody names others until they are there.
-func (q *Queries) HoldMovement(ctx context.Context, code string) error {
-	_, err := q.db.Exec(ctx, holdMovement, code)
+// Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
+// same goods back.
+func (q *Queries) HoldMovements(ctx context.Context, codes []string) error {
+	_, err := q.db.Exec(ctx, holdMovements, codes)
 	return err
 }
 
@@ -139,7 +141,7 @@ func (q *Queries) LinesThatLeft(ctx context.Context, arg LinesThatLeftParams) ([
 
 const listLots = `-- name: ListLots :many
 SELECT l.id, l.product_id, p.sku, p.name AS product_name, w.name AS warehouse_name, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.estimated,
-    EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE')::boolean AS held
+    lot_on_hold(l.id)::boolean AS held
 FROM inventory_lots l JOIN products p ON p.id = l.product_id JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = $1 AND (l.product_id = $2::bigint OR $2::bigint = 0 AND l.qty_on_hand > 0)
     AND ($3::bigint = 0 OR l.warehouse_id = $3::bigint)
@@ -453,8 +455,54 @@ func (q *Queries) LotToCount(ctx context.Context, arg LotToCountParams) (LotToCo
 	return i, err
 }
 
+const lotsAboutToExpire = `-- name: LotsAboutToExpire :many
+SELECT c.id AS company_id, l.id, l.lot_number, l.expiry_date, l.qty_on_hand, p.name AS product_name, w.name AS warehouse_name
+FROM companies c JOIN branches b ON b.company_id = c.id JOIN warehouses w ON w.branch_id = b.id JOIN inventory_lots l ON l.warehouse_id = w.id JOIN products p ON p.id = l.product_id
+WHERE c.expiry_notice_days IS NOT NULL AND l.qty_on_hand > 0 AND l.expiry_date - c.expiry_notice_days <= $1::date AND l.expiry_told IS DISTINCT FROM l.expiry_date
+ORDER BY c.id, l.expiry_date, l.id
+`
+
+type LotsAboutToExpireRow struct {
+	CompanyID     int64          `json:"company_id"`
+	ID            int64          `json:"id"`
+	LotNumber     string         `json:"lot_number"`
+	ExpiryDate    pgtype.Date    `json:"expiry_date"`
+	QtyOnHand     pgtype.Numeric `json:"qty_on_hand"`
+	ProductName   string         `json:"product_name"`
+	WarehouseName string         `json:"warehouse_name"`
+}
+
+// Lots with stock that expire within the days that their company chose, and that nobody was told about with this date.
+func (q *Queries) LotsAboutToExpire(ctx context.Context, today pgtype.Date) ([]LotsAboutToExpireRow, error) {
+	rows, err := q.db.Query(ctx, lotsAboutToExpire, today)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LotsAboutToExpireRow
+	for rows.Next() {
+		var i LotsAboutToExpireRow
+		if err := rows.Scan(
+			&i.CompanyID,
+			&i.ID,
+			&i.LotNumber,
+			&i.ExpiryDate,
+			&i.QtyOnHand,
+			&i.ProductName,
+			&i.WarehouseName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lotsInWarehouse = `-- name: LotsInWarehouse :many
-SELECT l.id, l.lot_number, l.expiry_date, l.qty_on_hand, EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE')::boolean AS held
+SELECT l.id, l.lot_number, l.expiry_date, l.qty_on_hand, l.received_at, l.counted_at, lot_on_hold(l.id)::boolean AS held
 FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = $1 AND l.warehouse_id = $2 AND l.product_id = $3
 ORDER BY l.expiry_date NULLS LAST, l.received_at, l.id
@@ -467,11 +515,13 @@ type LotsInWarehouseParams struct {
 }
 
 type LotsInWarehouseRow struct {
-	ID         int64          `json:"id"`
-	LotNumber  string         `json:"lot_number"`
-	ExpiryDate pgtype.Date    `json:"expiry_date"`
-	QtyOnHand  pgtype.Numeric `json:"qty_on_hand"`
-	Held       bool           `json:"held"`
+	ID         int64              `json:"id"`
+	LotNumber  string             `json:"lot_number"`
+	ExpiryDate pgtype.Date        `json:"expiry_date"`
+	QtyOnHand  pgtype.Numeric     `json:"qty_on_hand"`
+	ReceivedAt pgtype.Timestamptz `json:"received_at"`
+	CountedAt  pgtype.Timestamptz `json:"counted_at"`
+	Held       bool               `json:"held"`
 }
 
 // Every lot of a product in a warehouse, also those that are empty now.
@@ -489,6 +539,8 @@ func (q *Queries) LotsInWarehouse(ctx context.Context, arg LotsInWarehouseParams
 			&i.LotNumber,
 			&i.ExpiryDate,
 			&i.QtyOnHand,
+			&i.ReceivedAt,
+			&i.CountedAt,
 			&i.Held,
 		); err != nil {
 			return nil, err
@@ -613,7 +665,7 @@ const lotsToTakeFrom = `-- name: LotsToTakeFrom :many
 SELECT l.id, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.unit_cost
 FROM inventory_lots l
 WHERE l.product_id = $1 AND l.warehouse_id = $2 AND l.qty_on_hand > 0
-ORDER BY EXISTS (SELECT 1 FROM qms_holds h WHERE h.lot_id = l.id AND h.status = 'ACTIVE'), COALESCE(l.expiry_date < $3::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id
+ORDER BY lot_on_hold(l.id), COALESCE(l.expiry_date < $3::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id
 `
 
 type LotsToTakeFromParams struct {
@@ -890,6 +942,17 @@ func (q *Queries) ReceiveSerial(ctx context.Context, arg ReceiveSerialParams) (i
 	return result.RowsAffected(), nil
 }
 
+const refusesExpiredLots = `-- name: RefusesExpiredLots :one
+SELECT c.refuse_expired_lots FROM companies c JOIN branches b ON b.company_id = c.id JOIN warehouses w ON w.branch_id = b.id WHERE w.id = $1
+`
+
+func (q *Queries) RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, refusesExpiredLots, warehouseID)
+	var refuse_expired_lots bool
+	err := row.Scan(&refuse_expired_lots)
+	return refuse_expired_lots, err
+}
+
 const serialsByNumber = `-- name: SerialsByNumber :many
 SELECT s.id, s.serial_number FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id
 WHERE b.company_id = $1 AND s.product_id = $2 AND s.serial_number = ANY($3::text[]) AND s.status IN ('IN_STOCK', 'RESERVED')
@@ -1054,5 +1117,14 @@ type TakeFromLotParams struct {
 
 func (q *Queries) TakeFromLot(ctx context.Context, arg TakeFromLotParams) error {
 	_, err := q.db.Exec(ctx, takeFromLot, arg.Qty, arg.ID)
+	return err
+}
+
+const toldAboutLots = `-- name: ToldAboutLots :exec
+UPDATE inventory_lots SET expiry_told = expiry_date WHERE id = ANY($1::bigint[])
+`
+
+func (q *Queries) ToldAboutLots(ctx context.Context, ids []int64) error {
+	_, err := q.db.Exec(ctx, toldAboutLots, ids)
 	return err
 }
