@@ -485,6 +485,22 @@ func (h *Handler) runPlanning(ctx context.Context, q *request) (int64, any, erro
 	return run.ID, run, err
 }
 
+func (h *Handler) savePlanningTimetable(ctx context.Context, q *request) (int64, any, error) {
+	at, err := timeOfDay(strings.TrimSpace(q.PostFormValue("start")))
+	if err != nil {
+		return 0, nil, refuse("Tulis jam seperti 08:00 / Write a time like 08:00")
+	}
+	table := PlanningTimetable{Active: yes(q.PostFormValue("active")), At: at}
+	for _, raw := range q.PostForm["weekday"] {
+		day, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return 0, nil, refuse("Pilih harinya / Choose the day of the week")
+		}
+		table.Weekdays = append(table.Weekdays, day)
+	}
+	return q.company, nil, h.planner.SaveTimetable(ctx, q.company, q.user, table)
+}
+
 func (h *Handler) firmPlanningRecommendation(ctx context.Context, q *request) (int64, any, error) {
 	firmed, err := h.planner.FirmRecommendation(ctx, q.company, q.user, q.id)
 	return q.id, firmed, err

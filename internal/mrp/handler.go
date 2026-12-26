@@ -184,6 +184,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		post(r, "/work-orders/{id}/release", http.StatusOK, "mrp.work_order.release", "Perintah produksi dirilis / The production order was released", h.release)
 		post(r, "/planning-policies", http.StatusCreated, "mrp.planning_rule.save", "Aturan disimpan / The rule was saved", h.createPlanningPolicy)
 		post(r, "/planning-runs", http.StatusCreated, "mrp.planning_run.create", "Perencanaan selesai / Planning is done", h.runPlanning)
+		post(r, "/planning-timetable", http.StatusNoContent, "mrp.planning_timetable.save", "Jadwal perencanaan disimpan / The timetable of planning was saved", h.savePlanningTimetable)
 		post(r, "/planning-recommendations/{id}/firm", http.StatusCreated, "mrp.planning_recommendation.firm", "Pesanan dibuat sebagai draf / The order was made as a draft", h.firmPlanningRecommendation)
 		post(r, "/exceptions/{id}/actions", http.StatusNoContent, "mrp.exception.act", "Tersimpan / Saved", h.exceptionAction)
 		post(r, "/scheduling/run", http.StatusOK, "mrp.schedule.run", "Jadwal dihitung / The schedule was worked out", h.runScheduling)

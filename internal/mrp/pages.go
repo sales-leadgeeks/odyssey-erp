@@ -457,6 +457,7 @@ type finding struct {
 	Owner, Comment                            string
 	Reason, For, Supply, Quantity             string
 	Comes                                     *time.Time
+	New                                       bool // not found by the run before the last
 }
 
 func (h *Handler) findings(ctx context.Context, company int64, where string) ([]finding, error) {
@@ -468,8 +469,10 @@ func (h *Handler) findings(ctx context.Context, company int64, where string) ([]
 		Due                                       *time.Time
 		Explanation                               json.RawMessage
 		Owner, Comment                            string
+		New                                       bool
 	}
-	rows, err := rowsOf[row](ctx, h, `SELECT e.id,e.severity,e.status,COALESCE(p.sku,''),COALESCE(p.name,''),COALESCE(w.name,''),COALESCE(o.number,''),o.id,CASE WHEN r.status='PLANNED' THEN r.id END,e.due_date,e.explanation,COALESCE(NULLIF(u.name,''),u.email,''),e.comment
+	rows, err := rowsOf[row](ctx, h, `SELECT e.id,e.severity,e.status,COALESCE(p.sku,''),COALESCE(p.name,''),COALESCE(w.name,''),COALESCE(o.number,''),o.id,CASE WHEN r.status='PLANNED' THEN r.id END,e.due_date,e.explanation,COALESCE(NULLIF(u.name,''),u.email,''),e.comment,
+			COALESCE(e.created_at>=(SELECT x.created_at FROM mrp_planning_runs x WHERE x.company_id=$1 ORDER BY x.id DESC LIMIT 1),FALSE) AND starts_with(e.fingerprint,'planning:') AND (SELECT COUNT(*) FROM (SELECT 1 FROM mrp_planning_runs x WHERE x.company_id=$1 LIMIT 2) two)=2
 		FROM mrp_exceptions e LEFT JOIN products p ON p.id=e.product_id LEFT JOIN warehouses w ON w.id=e.warehouse_id LEFT JOIN mrp_work_orders o ON o.id=e.work_order_id LEFT JOIN mrp_planning_recommendations r ON r.id=e.recommendation_id LEFT JOIN users u ON u.id=e.owner_id
 		WHERE e.company_id=$1 AND `+where+` ORDER BY CASE e.severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END,e.due_date NULLS LAST,e.id LIMIT 200`, company)
 	if err != nil {
@@ -477,7 +480,7 @@ func (h *Handler) findings(ctx context.Context, company int64, where string) ([]
 	}
 	list := make([]finding, len(rows))
 	for i, r := range rows {
-		f := finding{ID: r.ID, Severity: r.Severity, Status: r.Status, SKU: r.SKU, Product: r.Product, Warehouse: r.Warehouse, Order: r.Order, OrderID: r.OrderID, RecommendationID: r.RecommendationID, Due: r.Due, Owner: r.Owner, Comment: r.Comment}
+		f := finding{ID: r.ID, Severity: r.Severity, Status: r.Status, SKU: r.SKU, Product: r.Product, Warehouse: r.Warehouse, Order: r.Order, OrderID: r.OrderID, RecommendationID: r.RecommendationID, Due: r.Due, Owner: r.Owner, Comment: r.Comment, New: r.New}
 		var said struct {
 			Reason        string    `json:"reason"`
 			Quantity      float64   `json:"quantity"`
@@ -501,14 +504,40 @@ func (h *Handler) findings(ctx context.Context, company int64, where string) ([]
 func (h *Handler) planningPage(w http.ResponseWriter, r *http.Request) {
 	h.page(w, r, "pages/mrp/planning.html", "Perencanaan / Planning", func(ctx context.Context, company int64) (map[string]any, error) {
 		type run struct {
-			ID   int64
-			AsOf time.Time
-			At   time.Time
-			By   string
+			ID                    int64
+			AsOf                  time.Time
+			At                    time.Time
+			By                    string
+			Timetable             bool
+			NewOrders, NewFinding *int
+			Before                *time.Time
 		}
-		runs, err := rowsOf[run](ctx, h, `SELECT x.id,x.as_of_date,x.created_at,COALESCE(NULLIF(u.name,''),u.email,'') FROM mrp_planning_runs x LEFT JOIN users u ON u.id=x.created_by WHERE x.company_id=$1 ORDER BY x.id DESC LIMIT 1`, company)
+		runs, err := rowsOf[run](ctx, h, `SELECT x.id,x.as_of_date,x.created_at,COALESCE(NULLIF(u.name,''),u.email,''),x.scheduled_for IS NOT NULL,x.new_orders,x.new_findings,(SELECT b.created_at FROM mrp_planning_runs b WHERE b.company_id=x.company_id AND b.id<x.id ORDER BY b.id DESC LIMIT 1)
+			FROM mrp_planning_runs x LEFT JOIN users u ON u.id=x.created_by WHERE x.company_id=$1 ORDER BY x.id DESC LIMIT 10`, company)
 		if err != nil {
 			return nil, err
+		}
+		type timetable struct {
+			Active   bool
+			Weekdays []int32
+			At       string
+			Failed   *time.Time
+			By       string
+		}
+		tables, err := rowsOf[timetable](ctx, h, `SELECT t.active,t.weekdays,TO_CHAR(t.runs_at,'HH24:MI'),t.failed_at,COALESCE(NULLIF(u.name,''),u.email,'') FROM mrp_planning_timetables t JOIN users u ON u.id=t.updated_by WHERE t.company_id=$1`, company)
+		if err != nil {
+			return nil, err
+		}
+		if len(tables) == 0 {
+			tables = []timetable{{Weekdays: []int32{1, 2, 3, 4, 5}, At: "05:30"}}
+		}
+		type weekday struct {
+			Day    int
+			Chosen bool
+		}
+		var week []weekday
+		for _, day := range []int{1, 2, 3, 4, 5, 6, 0} {
+			week = append(week, weekday{day, slices.Contains(tables[0].Weekdays, int32(day))})
 		}
 		type order struct {
 			ID                                  int64
@@ -521,14 +550,15 @@ func (h *Handler) planningPage(w http.ResponseWriter, r *http.Request) {
 			WorkOrderID                         *int64
 			WorkOrder, Request                  string
 			Elsewhere                           string
+			New                                 bool
 			Total                               int64
 		}
-		data := map[string]any{}
+		data := map[string]any{"Runs": runs, "Timetable": tables[0], "Week": week}
 		var orders []order
 		if len(runs) > 0 {
 			data["Run"] = runs[0]
 			orders, err = rowsOf[order](ctx, h, `SELECT r.id,p.sku,p.name,COALESCE(u.code,''),w.name,r.order_type,TRIM_SCALE(r.quantity)::text,r.release_date,r.due_date,r.demand_source_ref,r.late,r.status,o.id,COALESCE(o.number,''),COALESCE(q.number,''),
-					COALESCE((SELECT STRING_AGG(TRIM_SCALE(b.qty)||' · '||x.name,', ' ORDER BY b.qty DESC) FROM inventory_balances b JOIN warehouses x ON x.id=b.warehouse_id JOIN branches y ON y.id=x.branch_id AND y.company_id=$1 WHERE b.product_id=r.product_id AND b.warehouse_id<>r.warehouse_id AND b.qty>0 AND NOT EXISTS (SELECT 1 FROM mrp_wip_locations l WHERE l.wip_warehouse_id=b.warehouse_id)),''),COUNT(*) OVER ()
+					COALESCE((SELECT STRING_AGG(TRIM_SCALE(b.qty)||' · '||x.name,', ' ORDER BY b.qty DESC) FROM inventory_balances b JOIN warehouses x ON x.id=b.warehouse_id JOIN branches y ON y.id=x.branch_id AND y.company_id=$1 WHERE b.product_id=r.product_id AND b.warehouse_id<>r.warehouse_id AND b.qty>0 AND NOT EXISTS (SELECT 1 FROM mrp_wip_locations l WHERE l.wip_warehouse_id=b.warehouse_id)),''),NOT `+inRunBefore+` AND EXISTS (SELECT 1 FROM mrp_planning_runs x WHERE x.company_id=$1 AND x.id<r.run_id),COUNT(*) OVER ()
 				FROM mrp_planning_recommendations r JOIN products p ON p.id=r.product_id LEFT JOIN units u ON u.id=p.unit_id JOIN warehouses w ON w.id=r.warehouse_id LEFT JOIN mrp_work_orders o ON o.id=r.firmed_work_order_id LEFT JOIN prs q ON q.id=r.firmed_pr_id
 				WHERE r.run_id=$2 ORDER BY r.status='PLANNED' DESC,r.release_date,p.sku,r.id LIMIT 300`, company, runs[0].ID)
 			if err != nil {

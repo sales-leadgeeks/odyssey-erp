@@ -146,7 +146,7 @@ The program follows these rules; whether they are enough for a standard or an au
 
 ## Planning
 
-Planning runs when somebody presses the button. For every product with a rule in a warehouse it compares, day by day:
+Planning runs when somebody presses the button, and by a timetable if the company has one. For every product with a rule in a warehouse it compares, day by day:
 
 - what is needed: open sales orders, what released and draft production orders still take, and the safety stock. Goods of a
   delivery that is confirmed have left the stock and are not needed again.
@@ -164,6 +164,17 @@ in the warehouse of the order itself; the page shows what other warehouses have,
 - A product without a rule or an approved recipe, or that is made of itself, is reported; the others are planned.
 - What was dismissed is not reported again until it has gone away and comes back.
 - What is in stock counts for every need, also for one of yesterday. A draft is planned with the recipe that it will get.
+
+**Timetable.** Somebody with `mrp.planner` or `mrp.manage` switches it on at the end of the page: the days of the week and a
+time, in Jakarta. It is off until then. The worker looks every five minutes and plans each company once for each time. After a
+time away it catches up on the same day; what was missed on an earlier day is left to the next run. When a run fails, the page
+says so and shows the result before it; it is tried three times, and then again at the next time. `v0.10-core` has no timetable.
+
+The page says when and by whom planning ran last, and how much is new since the run before: orders that were not
+recommended then for the same need, or for less, and findings that nobody had seen. Both are marked in the lists, and the
+last ten runs are listed. Nobody gets a message yet; what a run has found is handed to
+`jobs/mrp_planning.go`, which is where notices belong. A run replaces the recommendations of the one before, also when
+nobody has looked at them, and makes no orders by itself.
 
 ## Schedule
 
@@ -196,7 +207,7 @@ code, disposition and measurements of an inspection are kept in its description,
 ## Not covered
 
 - Standard costs, and overheads other than in the cost of an hour. Changing the cost of goods that were received already.
-- Planning on a timetable, across warehouses, or for goods that several companies share.
+- Planning across warehouses, or for goods that several companies share. Notices about what planning has found.
 - Decisions about single steps of an order, about splitting or moving them, and about releasing quality holds, which has its
   own right (`qms.hold.manage`).
 - One-time challenges for signatures.

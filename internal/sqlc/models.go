@@ -3914,6 +3914,21 @@ type MrpPlanningRun struct {
 	InputSnapshot []byte             `json:"input_snapshot"`
 	CreatedBy     int64              `json:"created_by"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	ScheduledFor  pgtype.Timestamptz `json:"scheduled_for"`
+	NewOrders     pgtype.Int4        `json:"new_orders"`
+	NewFindings   pgtype.Int4        `json:"new_findings"`
+}
+
+type MrpPlanningTimetable struct {
+	CompanyID int64              `json:"company_id"`
+	Active    bool               `json:"active"`
+	Weekdays  []int32            `json:"weekdays"`
+	RunsAt    pgtype.Time        `json:"runs_at"`
+	LastSlot  pgtype.Timestamptz `json:"last_slot"`
+	Failures  int32              `json:"failures"`
+	FailedAt  pgtype.Timestamptz `json:"failed_at"`
+	UpdatedBy int64              `json:"updated_by"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
 type MrpProductPlanningPolicy struct {

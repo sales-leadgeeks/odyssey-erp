@@ -54,3 +54,6 @@
 
 {{/* What people type to name a record of a type. */}}
 {{ define "partials/mrp/record_words.html" }}{{ if eq . "BOM" }}Product code and version of the recipe{{ else if eq . "ROUTING" }}Product code and version of the steps{{ else if eq . "OPERATION" }}Order number and code of the step{{ else if eq . "WORK_ORDER" }}Order number{{ else if or (eq . "INSPECTION") (eq . "QUALITY_HOLD") }}Number of its production order{{ else }}Number{{ end }}{{ end }}
+
+{{/* A day of the week; 0 is Sunday. */}}
+{{ define "partials/mrp/weekday.html" }}{{ if eq . 0 }}Minggu / Sunday{{ else if eq . 1 }}Senin / Monday{{ else if eq . 2 }}Selasa / Tuesday{{ else if eq . 3 }}Rabu / Wednesday{{ else if eq . 4 }}Kamis / Thursday{{ else if eq . 5 }}Jumat / Friday{{ else }}Sabtu / Saturday{{ end }}{{ end }}

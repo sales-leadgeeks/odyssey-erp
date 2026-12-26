@@ -35,6 +35,8 @@ type PlanningRun struct {
 	CreatedAt       time.Time
 	Recommendations []PlanningRecommendation
 	Issues          []PlanningIssue
+
+	newOrders, newFindings int // that the run before did not have
 }
 
 // FirmedRecommendation is the durable result of converting a planning
@@ -102,6 +104,11 @@ func lockPlanning(ctx context.Context, tx pgx.Tx, companyID int64) error {
 // Run plans a company as of a day. Recommendations of earlier runs that nobody has firmed are dismissed, and exceptions
 // of planning that are not true any more are resolved.
 func (s *PlanningRunService) Run(ctx context.Context, companyID, actorID int64, asOf time.Time) (PlanningRun, error) {
+	return s.run(ctx, companyID, actorID, asOf, time.Time{})
+}
+
+// run plans a company for somebody, or for a time of its timetable.
+func (s *PlanningRunService) run(ctx context.Context, companyID, actorID int64, asOf, slot time.Time) (PlanningRun, error) {
 	if s == nil || s.pool == nil || companyID <= 0 || actorID <= 0 {
 		return PlanningRun{}, ErrInvalidPlanningInput
 	}
@@ -112,6 +119,15 @@ func (s *PlanningRunService) Run(ctx context.Context, companyID, actorID int64, 
 	var run PlanningRun
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := lockPlanning(ctx, tx, companyID); err != nil {
+			return err
+		}
+		var scheduled any
+		if !slot.IsZero() {
+			if err := takeSlot(ctx, tx, companyID, slot); err != nil {
+				return err
+			}
+			scheduled = slot
+		} else if _, err := tx.Exec(ctx, `UPDATE mrp_planning_timetables SET failed_at=NULL WHERE company_id=$1 AND failed_at IS NOT NULL`, companyID); err != nil { // there is a newer result than that of the run that failed
 			return err
 		}
 		input, notes, err := loadPlanningInput(ctx, tx, companyID, asOf)
@@ -129,7 +145,7 @@ func (s *PlanningRunService) Run(ctx context.Context, companyID, actorID int64, 
 		if _, err := tx.Exec(ctx, `UPDATE mrp_planning_recommendations r SET status='DISMISSED' FROM mrp_planning_runs x WHERE x.id=r.run_id AND x.company_id=$1 AND r.status='PLANNED'`, companyID); err != nil {
 			return err
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO mrp_planning_runs(company_id,as_of_date,status,input_snapshot,created_by) VALUES($1,$2,'COMPLETED',$3::jsonb,$4) RETURNING id,company_id,as_of_date::timestamptz,status,created_by,created_at`, companyID, asOf, string(snapshot), actorID).Scan(&run.ID, &run.CompanyID, &run.AsOfDate, &run.Status, &run.CreatedBy, &run.CreatedAt)
+		err = tx.QueryRow(ctx, `INSERT INTO mrp_planning_runs(company_id,as_of_date,status,input_snapshot,created_by,scheduled_for) VALUES($1,$2,'COMPLETED',$3::jsonb,$4,$5) RETURNING id,company_id,as_of_date::timestamptz,status,created_by,created_at`, companyID, asOf, string(snapshot), actorID, scheduled).Scan(&run.ID, &run.CompanyID, &run.AsOfDate, &run.Status, &run.CreatedBy, &run.CreatedAt)
 		if err != nil {
 			return err
 		}
@@ -173,7 +189,10 @@ func (s *PlanningRunService) Run(ctx context.Context, companyID, actorID int64, 
 		if err := upsertExceptions(ctx, tx, companyID, found); err != nil {
 			return err
 		}
-		return resolveOthers(ctx, tx, companyID, "planning:", still)
+		if err := resolveOthers(ctx, tx, companyID, "planning:", still); err != nil {
+			return err
+		}
+		return countNews(ctx, tx, &run)
 	})
 	return run, err
 }

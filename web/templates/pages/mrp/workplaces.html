@@ -1,6 +1,5 @@
 {{ define "pages/mrp/workplaces.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}Tempat kerja / Workplaces{{ end }}
-{{ define "partials/mrp/weekday.html" }}{{ if eq . 0 }}Minggu / Sunday{{ else if eq . 1 }}Senin / Monday{{ else if eq . 2 }}Selasa / Tuesday{{ else if eq . 3 }}Rabu / Wednesday{{ else if eq . 4 }}Kamis / Thursday{{ else if eq . 5 }}Jumat / Friday{{ else }}Sabtu / Saturday{{ end }}{{ end }}
 {{ define "content" }}
 {{ $d := .Data }}{{ $csrf := .CSRFToken }}
 <div class="page-container">
