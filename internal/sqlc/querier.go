@@ -71,7 +71,7 @@ type Querier interface {
 	CancelTreasuryPaymentBatch(ctx context.Context, arg CancelTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error)
 	CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error)
 	CheckWarehouseExists(ctx context.Context, id int64) (bool, error)
-	ClaimBankFeedEvent(ctx context.Context, id int64) (int64, error)
+	ClaimBankFeedEvent(ctx context.Context, arg ClaimBankFeedEventParams) (int64, error)
 	// Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 	// attempts and leases the row for 10 minutes so an overlapping sweep skips it.
 	ClaimOutboxCommand(ctx context.Context, arg ClaimOutboxCommandParams) (ConnectorOutboxCommand, error)
@@ -86,6 +86,8 @@ type Querier interface {
 	// provider, whose signature is checked next, the event that it leaves behind, and the tasks
 	// that an earlier release has queued.
 	CompanyOfBankConnection(ctx context.Context, connectionID int64) (int64, error)
+	// Nothing but the company, for a task that an earlier release has queued without it.
+	CompanyOfBankFeedEvent(ctx context.Context, id int64) (int64, error)
 	// Nothing but the company, for a task that an earlier release has queued without it.
 	CompanyOfBoardPack(ctx context.Context, id int64) (int64, error)
 	// Nothing but the company, for a task that an earlier release has queued without it.
@@ -328,7 +330,7 @@ type Querier interface {
 	GetATEIntegration(ctx context.Context, arg GetATEIntegrationParams) (QmsAteIntegration, error)
 	GetAccounts(ctx context.Context) ([]GetAccountsRow, error)
 	GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatchingPolicyParams) (GetActiveMatchingPolicyRow, error)
-	GetAdjustment(ctx context.Context, id int64) (GetAdjustmentRow, error)
+	GetAdjustment(ctx context.Context, arg GetAdjustmentParams) (GetAdjustmentRow, error)
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]GetAdjustmentLinesRow, error)
 	GetApplicableRateCard(ctx context.Context, arg GetApplicableRateCardParams) (RateCard, error)
 	GetAsset(ctx context.Context, arg GetAssetParams) (GetAssetRow, error)
@@ -338,7 +340,7 @@ type Querier interface {
 	GetBankAccount(ctx context.Context, arg GetBankAccountParams) (BankAccount, error)
 	GetBankConnection(ctx context.Context, arg GetBankConnectionParams) (BankConnection, error)
 	GetBankConnectionAccount(ctx context.Context, arg GetBankConnectionAccountParams) (BankConnectionAccount, error)
-	GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error)
+	GetBankFeedEvent(ctx context.Context, arg GetBankFeedEventParams) (BankFeedEvent, error)
 	GetBoardPack(ctx context.Context, arg GetBoardPackParams) (GetBoardPackRow, error)
 	// =============================================================================
 	// BRANCHES (id, company_id, code, name, address, created_at, updated_at)
@@ -465,7 +467,7 @@ type Querier interface {
 	GetStockBalance(ctx context.Context, arg GetStockBalanceParams) (InventoryBalance, error)
 	// The latest movements, the last one at the end.
 	GetStockCard(ctx context.Context, arg GetStockCardParams) ([]GetStockCardRow, error)
-	GetStockTake(ctx context.Context, id int64) (GetStockTakeRow, error)
+	GetStockTake(ctx context.Context, arg GetStockTakeParams) (GetStockTakeRow, error)
 	GetStockTakeLines(ctx context.Context, stockTakeID int64) ([]GetStockTakeLinesRow, error)
 	GetStockValuation(ctx context.Context, arg GetStockValuationParams) ([]GetStockValuationRow, error)
 	// =============================================================================
@@ -876,7 +878,7 @@ type Querier interface {
 	// Serialises what changes the state of one version, and keeps its document from being
 	// archived meanwhile. The document is locked first, as when publishing.
 	LockDocumentVersionStatus(ctx context.Context, arg LockDocumentVersionStatusParams) (LockDocumentVersionStatusRow, error)
-	LockDraftStockTake(ctx context.Context, id int64) (int64, error)
+	LockDraftStockTake(ctx context.Context, arg LockDraftStockTakeParams) (int64, error)
 	// One posting at a time between two companies, and for either of them: several rules may
 	// take off the same account, and the balances have to include what another one took.
 	LockEliminationRule(ctx context.Context, id int64) error
@@ -1107,7 +1109,7 @@ type Querier interface {
 	UpdateAccountingPeriodStatus(ctx context.Context, arg UpdateAccountingPeriodStatusParams) (int64, error)
 	UpdateBankConnectionAccountCursor(ctx context.Context, arg UpdateBankConnectionAccountCursorParams) error
 	UpdateBankConnectionStatus(ctx context.Context, arg UpdateBankConnectionStatusParams) (int64, error)
-	UpdateBankFeedEventStatus(ctx context.Context, arg UpdateBankFeedEventStatusParams) error
+	UpdateBankFeedEventStatus(ctx context.Context, arg UpdateBankFeedEventStatusParams) (int64, error)
 	UpdateBankFeedSyncRun(ctx context.Context, arg UpdateBankFeedSyncRunParams) error
 	UpdateBranch(ctx context.Context, arg UpdateBranchParams) (int64, error)
 	UpdateCarrierStatus(ctx context.Context, arg UpdateCarrierStatusParams) (int64, error)

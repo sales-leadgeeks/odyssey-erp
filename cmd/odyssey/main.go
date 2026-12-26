@@ -141,7 +141,7 @@ type notificationEmailQueue struct{ client *jobs.Client }
 type payrollDeliveryQueue struct{ client *jobs.Client }
 
 func (q payrollDeliveryQueue) EnqueuePayslip(ctx context.Context, line payroll.RunLine) error {
-	return jobs.EnqueuePayslip(ctx, q.client.AsynqClient(), line.PayslipID)
+	return jobs.EnqueuePayslip(ctx, q.client.AsynqClient(), line.CompanyID, line.PayslipID)
 }
 
 func (q notificationEmailQueue) EnqueueEmail(ctx context.Context, email notifications.Email) error {
@@ -414,8 +414,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 			logger.Warn("close job client", slog.Any("error", err))
 		}
 	})
-	bankFeedsHandler.SetEventEnqueuer(func(ctx context.Context, eventID int64) error {
-		_, err := jobClient.EnqueueBankFeedsEvent(ctx, eventID)
+	bankFeedsHandler.SetEventEnqueuer(func(ctx context.Context, companyID, eventID int64) error {
+		_, err := jobClient.EnqueueBankFeedsEvent(ctx, companyID, eventID)
 		return err
 	})
 	outboxRepo := outbox.NewRepository(dbpool)

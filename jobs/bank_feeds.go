@@ -24,7 +24,8 @@ type BankFeedsSyncPayload struct {
 }
 
 type BankFeedsEventPayload struct {
-	EventID int64 `json:"event_id"`
+	CompanyID int64 `json:"company_id,omitempty"` // 0 in tasks of a release that did not name it
+	EventID   int64 `json:"event_id"`
 }
 
 // NewBankFeedsSyncScanTask creates the profile-gated scheduler task that
@@ -50,11 +51,11 @@ func NewBankFeedsSyncTask(companyID, connectionID int64) (*asynq.Task, error) {
 
 // NewBankFeedsEventTask creates the durable consumer task used by the HTTP
 // inbox. The event itself remains the idempotency boundary in PostgreSQL.
-func NewBankFeedsEventTask(eventID int64) (*asynq.Task, error) {
-	if eventID <= 0 {
-		return nil, fmt.Errorf("bank feed event id is required")
+func NewBankFeedsEventTask(companyID, eventID int64) (*asynq.Task, error) {
+	if companyID <= 0 || eventID <= 0 {
+		return nil, fmt.Errorf("bank feed company and event id are required")
 	}
-	body, err := json.Marshal(BankFeedsEventPayload{EventID: eventID})
+	body, err := json.Marshal(BankFeedsEventPayload{CompanyID: companyID, EventID: eventID})
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +152,7 @@ func (p *BankFeedsProcessor) ProcessEventTask(ctx context.Context, t *asynq.Task
 	if p.logger != nil {
 		p.logger.Info("Processing bank feed event", "event_id", payload.EventID)
 	}
-	if err := p.service.ProcessWebhookEvent(ctx, payload.EventID); err != nil {
+	if err := p.service.ProcessWebhookEvent(ctx, payload.CompanyID, payload.EventID); err != nil {
 		if p.logger != nil {
 			p.logger.Error("bank feed event processing failed", "event_id", payload.EventID, "error", err)
 		}

@@ -91,17 +91,23 @@ ON CONFLICT (connection_id, payload_hash) WHERE payload_hash <> ''
 DO UPDATE SET updated_at = bank_feed_events.updated_at
 RETURNING *;
 
+-- name: CompanyOfBankFeedEvent :one
+-- Nothing but the company, for a task that an earlier release has queued without it.
+SELECT c.id FROM companies c JOIN bank_connections b ON b.company_id = c.id JOIN bank_feed_events e ON e.connection_id = b.id WHERE e.id = @id;
+
 -- name: GetBankFeedEvent :one
-SELECT * FROM bank_feed_events WHERE id = $1;
+SELECT e.* FROM bank_feed_events e JOIN bank_connections b ON b.id = e.connection_id WHERE e.id = @id AND b.company_id = @company_id;
 
 -- name: ClaimBankFeedEvent :execrows
-UPDATE bank_feed_events
+UPDATE bank_feed_events e
 SET status = 'PROCESSING', updated_at = NOW()
-WHERE id = $1
+FROM bank_connections b
+WHERE e.id = @id AND b.id = e.connection_id AND b.company_id = @company_id
   AND (
-      status IN ('PENDING', 'FAILED')
-      OR (status = 'PROCESSING' AND updated_at < NOW() - INTERVAL '15 minutes')
+      e.status IN ('PENDING', 'FAILED')
+      OR (e.status = 'PROCESSING' AND e.updated_at < NOW() - INTERVAL '15 minutes')
   );
 
--- name: UpdateBankFeedEventStatus :exec
-UPDATE bank_feed_events SET status = $2, error_details = $3, updated_at = NOW() WHERE id = $1;
+-- name: UpdateBankFeedEventStatus :execrows
+UPDATE bank_feed_events e SET status = @status, error_details = sqlc.narg(error_details), updated_at = NOW()
+FROM bank_connections b WHERE e.id = @id AND b.id = e.connection_id AND b.company_id = @company_id;

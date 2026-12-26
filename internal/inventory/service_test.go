@@ -73,7 +73,7 @@ func (r *memoryRepo) GetStockCard(ctx context.Context, filter StockCardFilter) (
 	return result, nil
 }
 
-func (r *memoryRepo) GetStockTake(ctx context.Context, id int64) (StockTake, error) {
+func (r *memoryRepo) GetStockTake(ctx context.Context, _, id int64) (StockTake, error) {
 	return r.takes[id], nil
 }
 
@@ -97,7 +97,7 @@ func (r *memoryRepo) InsertAdjustment(ctx context.Context, arg AdjustmentInsert)
 	return 1, nil
 }
 
-func (r *memoryRepo) GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error) {
+func (r *memoryRepo) GetAdjustment(ctx context.Context, _, id int64) (StockAdjustment, error) {
 	return StockAdjustment{}, nil
 }
 
@@ -200,7 +200,7 @@ func (tx *memoryTx) ReplaceStockTakeLine(ctx context.Context, arg StockTakeLineI
 	return nil
 }
 
-func (tx *memoryTx) GetStockTake(ctx context.Context, id int64) (StockTake, error) {
+func (tx *memoryTx) GetStockTake(ctx context.Context, _, id int64) (StockTake, error) {
 	return tx.repo.takes[id], nil
 }
 
@@ -242,7 +242,7 @@ func (tx *memoryTx) InsertAdjustment(ctx context.Context, arg AdjustmentInsert) 
 	return 1, nil
 }
 
-func (tx *memoryTx) GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error) {
+func (tx *memoryTx) GetAdjustment(ctx context.Context, _, id int64) (StockAdjustment, error) {
 	return StockAdjustment{}, nil
 }
 
@@ -526,7 +526,7 @@ func TestStockTakeSkipsHoldCheck(t *testing.T) {
 	svc.SetHoldChecker(checker)
 
 	repo.takes[9] = StockTake{ID: 9, Number: "ST-9", WarehouseID: 1, Status: StockTakeStatusDraft, Lines: []StockTakeLine{{ProductID: 1, VarianceQty: -2}}}
-	require.NoError(t, svc.PostStockTake(context.Background(), 9, 3))
+	require.NoError(t, svc.PostStockTake(context.Background(), 1, 9, 3))
 	require.Empty(t, checker.calls)
 	require.InDelta(t, 3, repo.balances[key(1, 1)].Qty, 1e-9)
 	require.Equal(t, StockTakeStatusPosted, repo.takes[9].Status)

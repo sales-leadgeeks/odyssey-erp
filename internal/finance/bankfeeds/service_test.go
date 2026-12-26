@@ -77,10 +77,16 @@ func (r *bankFeedRepoFake) CreateBankFeedEvent(_ context.Context, input CreateBa
 	r.event = BankFeedEvent{ID: 51, ConnectionID: input.ConnectionID, ProviderID: input.ProviderID, Status: "PENDING"}
 	return r.event, nil
 }
-func (r *bankFeedRepoFake) GetBankFeedEvent(context.Context, int64) (BankFeedEvent, error) {
+func (r *bankFeedRepoFake) CompanyOfBankFeedEvent(context.Context, int64) (int64, error) {
+	return r.connection.CompanyID, nil
+}
+func (r *bankFeedRepoFake) GetBankFeedEvent(_ context.Context, companyID, _ int64) (BankFeedEvent, error) {
+	if companyID != r.connection.CompanyID {
+		return BankFeedEvent{}, pgx.ErrNoRows
+	}
 	return r.event, nil
 }
-func (r *bankFeedRepoFake) ClaimBankFeedEvent(context.Context, int64) (bool, error) {
+func (r *bankFeedRepoFake) ClaimBankFeedEvent(context.Context, int64, int64) (bool, error) {
 	if r.claimed || r.event.Status == "PROCESSED" {
 		return false, nil
 	}
@@ -168,13 +174,13 @@ func TestProcessWebhookEventConvergesThroughIdempotentSync(t *testing.T) {
 	}
 	service := NewService(repo, bankingService, map[string]FeedPort{"fake": feed})
 
-	if err := service.ProcessWebhookEvent(context.Background(), 51); err != nil {
+	if err := service.ProcessWebhookEvent(context.Background(), 7, 51); err != nil {
 		t.Fatal(err)
 	}
 	if repo.event.Status != "PROCESSED" || feed.calls != 1 || feed.validationCalls != 1 || bankingService.calls != 1 {
 		t.Fatalf("event=%+v feed_calls=%d validation_calls=%d import_calls=%d", repo.event, feed.calls, feed.validationCalls, bankingService.calls)
 	}
-	if err := service.ProcessWebhookEvent(context.Background(), 51); err != nil {
+	if err := service.ProcessWebhookEvent(context.Background(), 7, 51); err != nil {
 		t.Fatal(err)
 	}
 	if feed.calls != 1 || bankingService.calls != 1 {
@@ -223,7 +229,7 @@ func TestBankFeedServiceOperationsFailClosedWithoutRepository(t *testing.T) {
 	if err := service.SyncStatementTransport(context.Background(), 7, 9, &statementTransportFake{}); err == nil || err.Error() != "bank feed repository is not configured" {
 		t.Fatalf("SyncStatementTransport() error = %v, want missing repository", err)
 	}
-	if err := service.ProcessWebhookEvent(context.Background(), 9); err == nil || err.Error() != "bank feed repository is not configured" {
+	if err := service.ProcessWebhookEvent(context.Background(), 7, 9); err == nil || err.Error() != "bank feed repository is not configured" {
 		t.Fatalf("ProcessWebhookEvent() error = %v, want missing repository", err)
 	}
 }

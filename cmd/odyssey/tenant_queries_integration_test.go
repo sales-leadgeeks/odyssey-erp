@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -60,7 +61,9 @@ type ownedLookup struct {
 	insert      string // makes a record when the demo data has none
 	prepare     string // what else the record needs, and keeps
 	call        func(ctx context.Context, company, id int64) error
+	owner       string // whose the record is, when its table does not say it
 	changes     bool   // the record
+	shows       string // what of the record $1 changes, unless it is its own row
 	missing     error  // what another company is told, when it could fail for other reasons as well
 	silent      string // why it is no error that nothing has changed
 }
@@ -100,37 +103,42 @@ func TestRealisticRecordsAreFoundInTheirCompanyOnly(t *testing.T) {
 				_, err := pool.Exec(ctx, c.prepare)
 				require.NoError(t, err)
 			}
-			record := `SELECT id, company_id FROM ` + c.table + ` WHERE company_id IS NOT NULL`
+			whose := cmp.Or(c.owner, "company_id")
+			record := `SELECT id, ` + whose + ` FROM ` + c.table + ` WHERE ` + whose + ` IS NOT NULL`
 			if c.where != "" {
 				record += ` AND ` + c.where
 			}
 			if err := pool.QueryRow(ctx, record+` ORDER BY id LIMIT 1`).Scan(&id, &owner); err != nil {
 				require.ErrorIs(t, err, pgx.ErrNoRows, record)
 				require.NotEmpty(t, c.insert, "the demo data has no record of "+c.table)
-				require.NoError(t, pool.QueryRow(ctx, c.insert+` RETURNING id, company_id`).Scan(&id, &owner))
+				require.NoError(t, pool.QueryRow(ctx, c.insert+` RETURNING id, `+whose).Scan(&id, &owner))
 				t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM `+c.table+` WHERE id=$1`, id) })
 			}
 			require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM companies WHERE id <> $1 ORDER BY id LIMIT 1`, owner).Scan(&other))
 
 			state := func() (row string) {
 				t.Helper()
-				require.NoError(t, pool.QueryRow(ctx, `SELECT to_jsonb(t)::text FROM `+c.table+` t WHERE id=$1`, id).Scan(&row), "the record is gone")
+				err := pool.QueryRow(ctx, cmp.Or(c.shows, `SELECT to_jsonb(t)::text FROM `+c.table+` t WHERE id=$1`), id).Scan(&row)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return "gone"
+				}
+				require.NoError(t, err)
 				return row
 			}
 			before := state()
+			require.NotEqual(t, "gone", before)
 			err := c.call(ctx, other, id)
 			require.Equal(t, before, state(), "another company has changed the record")
-			if c.silent != "" {
-				return
-			}
-			require.Error(t, err, "another company finds the record")
-			if c.missing != nil {
-				require.ErrorIs(t, err, c.missing)
-			}
-			if c.changes {
-				return
+			if c.silent == "" {
+				require.Error(t, err, "another company finds the record")
+				if c.missing != nil {
+					require.ErrorIs(t, err, c.missing)
+				}
 			}
 			require.NoError(t, c.call(ctx, owner, id), "its own company does not find it")
+			if c.changes {
+				require.NotEqual(t, before, state(), "its own company has not changed the record")
+			}
 		})
 	}
 }
@@ -158,6 +166,8 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		approvalLookups(pool),
 		sellingLookups(pool),
 		belongingLookups(pool),
+		stockDocumentLookups(pool),
+		queuedLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -514,6 +524,12 @@ func sourcingLookups(pool *pgxpool.Pool) []ownedLookup {
 		bid       = asked + `INSERT INTO rfq_bids(rfq_id, supplier_id, company_id, currency, fx_rate, fx_rate_date, status, created_by) SELECT r.id, s.id, r.company_id, 'IDR', 1, CURRENT_DATE, 'DRAFT', 1 FROM rfq r JOIN LATERAL (SELECT id FROM suppliers WHERE company_id = r.company_id OR company_id IS NULL ORDER BY id LIMIT 1) s ON TRUE`
 		award     = asked + `INSERT INTO rfq_awards(rfq_id, company_id, expected_warehouse_id, status, note, created_by) SELECT r.id, r.company_id, w.id, '%s', '', 1 FROM rfq r JOIN LATERAL (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = r.company_id ORDER BY w.id LIMIT 1) w ON TRUE`
 	)
+	awarded := `WITH rfq AS (` + fmt.Sprintf(rfq, "CLOSED") + ` RETURNING id, company_id),
+		asked AS (INSERT INTO rfq_lines(rfq_id, product_id, quantity) SELECT r.id, (SELECT MIN(id) FROM products WHERE company_id IS NULL), 1 FROM rfq r RETURNING id),
+		bid AS (INSERT INTO rfq_bids(rfq_id, supplier_id, company_id, currency, fx_rate, fx_rate_date, status, created_by) SELECT r.id, (SELECT MIN(id) FROM suppliers WHERE company_id = r.company_id OR company_id IS NULL), r.company_id, 'IDR', 1, CURRENT_DATE, 'SUBMITTED', 1 FROM rfq r RETURNING id, supplier_id),
+		offered AS (INSERT INTO rfq_bid_lines(bid_id, rfq_line_id, quantity, unit_price, unit_price_base) SELECT bid.id, asked.id, 1, 1, 1 FROM bid, asked RETURNING id),
+		award AS (INSERT INTO rfq_awards(rfq_id, company_id, expected_warehouse_id, status, note, created_by) SELECT r.id, r.company_id, (SELECT MIN(w.id) FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = r.company_id), 'APPROVED', '', 1 FROM rfq r RETURNING id)
+		INSERT INTO rfq_award_lines(award_id, rfq_line_id, bid_line_id, supplier_id, quantity, unit_price) SELECT award.id, asked.id, offered.id, bid.supplier_id, 1, 1 FROM award, asked, offered, bid`
 	score := accountingmoney.Must("1", 2)
 	return []ownedLookup{
 		{name: "contract", table: "supplier_contracts", insert: fmt.Sprintf(contract, "DRAFT"), call: found(r.GetContract)},
@@ -524,7 +540,7 @@ func sourcingLookups(pool *pgxpool.Pool) []ownedLookup {
 			return r.ApproveContract(ctx, company, id, 1)
 		}},
 		{name: "contract ended", table: "supplier_contracts", where: "status = 'ACTIVE' AND version = 99", insert: fmt.Sprintf(contract, "ACTIVE"), changes: true, call: r.TerminateContract},
-		{name: "price of a contract", table: "supplier_contracts", where: "status = 'DRAFT'", insert: fmt.Sprintf(contract, "DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
+		{name: "price of a contract", table: "supplier_contracts", where: "status = 'DRAFT'", insert: fmt.Sprintf(contract, "DRAFT"), changes: true, shows: `SELECT COUNT(*)::text FROM contract_price_lines WHERE contract_id = $1`, call: func(ctx context.Context, company, id int64) error {
 			var product int64
 			if err := pool.QueryRow(ctx, `SELECT p.id FROM products p JOIN supplier_contracts c ON c.id = $1 AND (p.company_id = c.company_id OR p.company_id IS NULL) ORDER BY p.id LIMIT 1`, id).Scan(&product); err != nil {
 				return nil // not what is asked here
@@ -567,7 +583,7 @@ func sourcingLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "award rejected", table: "rfq_awards", where: "status = 'APPROVAL'", insert: fmt.Sprintf(award, "CLOSED", "APPROVAL"), changes: true, call: func(ctx context.Context, company, id int64) error {
 			return s.UpdateAwardStatus(ctx, company, id, procurement.AwardStatusApproval, procurement.AwardStatusRejected, 1)
 		}},
-		{name: "award ordered", table: "rfq_awards", where: "status = 'APPROVED'", insert: fmt.Sprintf(award, "CLOSED", "APPROVED"), changes: true, call: s.GenerateAwardPOs},
+		{name: "award ordered", table: "rfq_awards", where: "status = 'APPROVED'", prepare: awarded, changes: true, shows: `SELECT COUNT(*)::text FROM rfq_award_lines WHERE award_id = $1 AND po_line_id IS NOT NULL`, call: s.GenerateAwardPOs},
 	}
 }
 
@@ -675,10 +691,10 @@ func taxLookups(pool *pgxpool.Pool) []ownedLookup {
 			}
 			return r.CaptureRefund(ctx, company, refund, actor)
 		})},
-		{name: "tax document cancelled", table: "tax_documents", where: issued, prepare: document, changes: true, missing: tax.ErrNotIssued, call: func(ctx context.Context, company, id int64) error {
+		{name: "tax document cancelled", table: "tax_documents", where: issued, prepare: document, changes: true, shows: `SELECT COALESCE(STRING_AGG(event_type, ' '), '') FROM tax_document_events WHERE tax_document_id = $1`, missing: tax.ErrNotIssued, call: func(ctx context.Context, company, id int64) error {
 			return r.CancelDocument(ctx, company, id, 1, "suite")
 		}},
-		{name: "tax document replaced", table: "tax_documents", where: issued, prepare: document, changes: true, missing: tax.ErrNotIssued, call: func(ctx context.Context, company, id int64) error {
+		{name: "tax document replaced", table: "tax_documents", where: issued, prepare: document, changes: true, shows: `SELECT COALESCE(STRING_AGG(event_type, ' '), '') FROM tax_document_events WHERE tax_document_id = $1`, missing: tax.ErrNotIssued, call: func(ctx context.Context, company, id int64) error {
 			return r.ReplaceDocument(ctx, company, id, id, 1, "suite")
 		}},
 		{name: "tax of a sale at the till", table: "pos_tickets", where: "completed_at IS NOT NULL AND status IN ('COMPLETED', 'REFUNDED')", prepare: sale, call: recorded(r.CaptureTicket)},
@@ -713,10 +729,28 @@ func moneyLookups(pool *pgxpool.Pool) []ownedLookup {
 func payrollLookups(pool *pgxpool.Pool) []ownedLookup {
 	r := payroll.NewRepository(pool)
 	const (
-		draft = `WITH period AS (INSERT INTO payroll_periods(company_id, code, starts_on, ends_on, pay_date) SELECT company_id, 'SUITE' || gen_random_uuid(), DATE '2019-01-01', DATE '2019-01-31', DATE '2019-01-25' FROM payroll_runs ORDER BY id LIMIT 1 RETURNING id, company_id)
+		draft = `WITH period AS (INSERT INTO payroll_periods(company_id, code, starts_on, ends_on, pay_date) SELECT company_id, 'SUITE' || gen_random_uuid(), DATE '2026-09-01', DATE '2026-09-30', DATE '2026-09-25' FROM payroll_runs ORDER BY id LIMIT 1 RETURNING id, company_id)
 			INSERT INTO payroll_runs(run_uuid, company_id, period_id, tax_rule_version_id, bpjs_rule_version_id, company_policy_id, status, created_by) SELECT gen_random_uuid(), p.company_id, p.id, o.tax_rule_version_id, o.bpjs_rule_version_id, o.company_policy_id, '%s', 1 FROM period p, (SELECT * FROM payroll_runs ORDER BY id LIMIT 1) o`
 		paid = "status = 'POSTED'"
 	)
+	// calculated makes the run of its own company ready; the periods of the lookups before count as done. Nothing happens
+	// for another company.
+	calculated := func(ctx context.Context, company, id int64, status string) (string, error) {
+		own, err := pool.Exec(ctx, `UPDATE payroll_periods p SET status = CASE WHEN p.id = r.period_id THEN 'OPEN' ELSE 'CLOSED' END FROM payroll_runs r WHERE r.id = $1 AND r.company_id = $2 AND p.company_id = $2 AND p.code LIKE 'SUITE%'`, id, company)
+		if err != nil || own.RowsAffected() == 0 {
+			return "", err
+		}
+		if _, err := pool.Exec(ctx, `UPDATE payroll_runs SET status = 'DRAFT' WHERE id = $1`, id); err != nil {
+			return "", err
+		}
+		if _, err := r.Calculate(ctx, company, id); err != nil {
+			return "", err
+		}
+		if _, err := pool.Exec(ctx, `UPDATE payroll_runs SET status = $2 WHERE id = $1`, id, status); err != nil {
+			return "", err
+		}
+		return r.Figures(ctx, id)
+	}
 	return []ownedLookup{
 		{name: "payroll", table: "payroll_runs", call: found(r.GetRun)},
 		{name: "payroll with its lines", table: "payroll_runs", call: func(ctx context.Context, company, id int64) error {
@@ -748,13 +782,28 @@ func payrollLookups(pool *pgxpool.Pool) []ownedLookup {
 			return r.Discard(ctx, company, id, 1)
 		}},
 		{name: "payroll submitted", table: "payroll_runs", where: "status = 'DRAFT'", insert: fmt.Sprintf(draft, "DRAFT"), changes: true, missing: pgx.ErrNoRows, call: func(ctx context.Context, company, id int64) error {
-			return r.Submit(ctx, company, id, "", func(pgx.Tx, payroll.Run) (int64, error) { return 0, nil })
+			seen, err := calculated(ctx, company, id, "DRAFT")
+			if err != nil {
+				return err
+			}
+			return r.Submit(ctx, company, id, seen, func(tx pgx.Tx, _ payroll.Run) (request int64, err error) {
+				err = tx.QueryRow(ctx, `WITH policy AS (INSERT INTO approval_policies(name, module, created_by) VALUES ('Suite', 'PAYROLL', 1) RETURNING id)
+					INSERT INTO approval_requests(policy_id, module, document_id, company_id, amount, requester_id, current_step, status) SELECT id, 'PAYROLL', $1, $2, 1, 1, 1, 'PENDING' FROM policy RETURNING id`, id, company).Scan(&request)
+				return request, err
+			})
 		}},
 		{name: "payroll rejected", table: "payroll_runs", where: "status = 'APPROVAL'", insert: fmt.Sprintf(draft, "APPROVAL"), changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.ResetRejected(ctx, company, id, 1, "suite")
 		}},
 		{name: "payroll posted", table: "payroll_runs", where: "status = 'APPROVAL'", insert: fmt.Sprintf(draft, "APPROVAL"), changes: true, missing: pgx.ErrNoRows, call: func(ctx context.Context, company, id int64) error {
-			_, _, err := r.Post(ctx, company, id, func(pgx.Tx, payroll.Posting) (int64, error) { return 0, errors.New("suite") })
+			if _, err := calculated(ctx, company, id, "APPROVAL"); err != nil {
+				return err
+			}
+			var entry int64
+			if err := pool.QueryRow(ctx, `SELECT MIN(e.id) FROM journal_entries e JOIN payroll_runs r ON r.company_id = e.company_id WHERE r.id = $1`, id).Scan(&entry); err != nil {
+				return nil // fails the test
+			}
+			_, _, err := r.Post(ctx, company, id, func(pgx.Tx, payroll.Posting) (int64, error) { return entry, nil })
 			return err
 		}},
 	}
@@ -817,7 +866,7 @@ func sellingLookups(pool *pgxpool.Pool) []ownedLookup {
 			return prospects.RetryReminder(ctx, company, id, time.Now())
 		}},
 		{name: "product changed", table: "products", changes: true, missing: mdshared.ErrNotFound, call: func(ctx context.Context, company, id int64) error {
-			return products.NewRepository(pool).Update(mdshared.WithScope(ctx, mdshared.Scope{CompanyID: company, Companies: []int64{company}}), id, products.Product{Code: "SUITE", Name: "Suite"})
+			return products.NewRepository(pool).Update(mdshared.WithScope(ctx, mdshared.Scope{CompanyID: company, Companies: []int64{company}}), id, products.Product{Code: "SUITE", Name: "Suite", CategoryID: 1, UnitID: 1, CostMethod: "AVG"})
 		}},
 	}
 }
@@ -962,6 +1011,80 @@ func belongingLookups(pool *pgxpool.Pool) []ownedLookup {
 			}
 			return held, err
 		})},
+	}
+}
+
+// stockDocumentLookups are of a company through their warehouse.
+func stockDocumentLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := inventory.NewRepository(pool)
+	service := inventory.NewService(r, nil, nil, inventory.ServiceConfig{AllowNegativeStock: true}, nil)
+	const (
+		owner = `(SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = warehouse_id)`
+		draft = `INSERT INTO %s(number, warehouse_id, status, created_by) SELECT 'SUITE' || gen_random_uuid(), MIN(id), 'DRAFT', 1 FROM warehouses`
+		lines = `SELECT COUNT(*)::text FROM %s_lines WHERE %s = $1`
+	)
+	adjustments, counts := ownedLookup{table: "inventory_adjustments", owner: owner, where: "status = 'DRAFT'", insert: fmt.Sprintf(draft, "inventory_adjustments")}, ownedLookup{table: "inventory_stock_takes", owner: owner, where: "status = 'DRAFT'", insert: fmt.Sprintf(draft, "inventory_stock_takes")}
+	named := func(l ownedLookup, name, shows string, changes bool, missing error, call func(ctx context.Context, company, id int64) error) ownedLookup {
+		l.name, l.shows, l.changes, l.missing, l.call = name, shows, changes, missing, call
+		return l
+	}
+	one, added := 1.0, fmt.Sprintf(lines, "inventory_adjustment", "adjustment_id")
+	adjust := func(ctx context.Context, company, id int64) error {
+		return service.AddAdjustmentLine(ctx, company, id, inventory.AddAdjustmentLineInput{ProductID: 1, Qty: 1, UnitCost: &one})
+	}
+	count := func(ctx context.Context, company, id int64) error {
+		return service.AddStockTakeLine(ctx, inventory.AddStockTakeLineInput{CompanyID: company, StockTakeID: id, ProductID: 1, PhysicalQty: 1, UnitCost: &one})
+	}
+	return []ownedLookup{
+		named(adjustments, "stock adjustment", "", false, pgx.ErrNoRows, found(service.GetAdjustment)),
+		named(adjustments, "line of a stock adjustment", added, true, inventory.ErrNotDraft, adjust),
+		named(adjustments, "stock adjustment posted", "", true, inventory.ErrNotDraft, func(ctx context.Context, company, id int64) error {
+			if err := adjust(ctx, company, id); err != nil {
+				return err
+			}
+			return service.PostAdjustmentDocument(ctx, company, id, 1)
+		}),
+		named(adjustments, "header of a stock adjustment", "", true, inventory.ErrNotDraft, func(ctx context.Context, company, id int64) error {
+			return r.WithTx(ctx, func(ctx context.Context, tx inventory.TxRepository) error {
+				return tx.PostAdjustmentHeader(ctx, inventory.DocumentPosting{CompanyID: company, ID: id, PostedBy: 1, PostedAt: time.Now()})
+			})
+		}),
+		named(counts, "stock count", "", false, pgx.ErrNoRows, found(service.GetStockTake)),
+		named(counts, "line of a stock count", fmt.Sprintf(lines, "inventory_stock_take", "stock_take_id"), true, pgx.ErrNoRows, count),
+		named(counts, "line of a stock count replaced", fmt.Sprintf(lines, "inventory_stock_take", "stock_take_id"), true, inventory.ErrNotDraft, func(ctx context.Context, company, id int64) error {
+			return r.WithTx(ctx, func(ctx context.Context, tx inventory.TxRepository) error {
+				return tx.ReplaceStockTakeLine(ctx, inventory.StockTakeLineInsert{CompanyID: company, StockTakeID: id, ProductID: 2, PhysicalQty: 1, UnitCost: &one})
+			})
+		}),
+		named(counts, "stock count posted", "", true, inventory.ErrNotDraft, func(ctx context.Context, company, id int64) error {
+			return service.PostStockTake(ctx, company, id, 1)
+		}),
+	}
+}
+
+// queuedLookups are records that a task of the worker names.
+func queuedLookups(pool *pgxpool.Pool) []ownedLookup {
+	slips, feeds := payroll.NewRepository(pool), bankfeeds.NewPGRepository(pool)
+	const (
+		ofRun        = `(SELECT r.company_id FROM payroll_run_lines l JOIN payroll_runs r ON r.id = l.run_id WHERE l.id = run_line_id)`
+		ofConnection = `(SELECT c.company_id FROM bank_connections c WHERE c.id = connection_id)`
+		connection   = `INSERT INTO bank_connections(company_id, provider_id, connection_ref) VALUES (1, 'suite', gen_random_uuid()::text)`
+		event        = `INSERT INTO bank_feed_events(connection_id, provider_id, event_type, payload, payload_hash, occurred_at) SELECT MAX(id), 'suite', 'suite', '{}', 'suite', NOW() FROM bank_connections`
+		slip         = `WITH period AS (INSERT INTO payroll_periods(company_id, code, starts_on, ends_on, pay_date, status) SELECT company_id, 'SUITE' || gen_random_uuid(), DATE '2019-01-01', DATE '2019-01-31', DATE '2019-01-25', 'CLOSED' FROM payroll_runs ORDER BY id LIMIT 1 RETURNING id, company_id),
+			run AS (INSERT INTO payroll_runs(run_uuid, company_id, period_id, tax_rule_version_id, bpjs_rule_version_id, company_policy_id, status, created_by) SELECT gen_random_uuid(), p.company_id, p.id, o.tax_rule_version_id, o.bpjs_rule_version_id, o.company_policy_id, 'APPROVAL', 1 FROM period p, (SELECT * FROM payroll_runs ORDER BY id LIMIT 1) o RETURNING id),
+			line AS (INSERT INTO payroll_run_lines(run_id, employee_id, ptkp_code, ter_category, base_salary, gross, net_pay, breakdown) SELECT run.id, l.employee_id, l.ptkp_code, l.ter_category, 1, 1, 1, '{}' FROM run, (SELECT * FROM payroll_run_lines ORDER BY id LIMIT 1) l RETURNING id)
+			INSERT INTO payroll_payslips(run_line_id, document_key, checksum) SELECT id, 'suite' || id, '' FROM line`
+	)
+	return []ownedLookup{
+		{name: "payslip delivered", table: "payroll_payslips", owner: ofRun, where: "delivered_at IS NULL AND id = (SELECT MAX(id) FROM payroll_payslips)", prepare: slip, changes: true, missing: payroll.ErrPayslipNotFound, call: func(ctx context.Context, company, id int64) error {
+			_, err := slips.DeliverPayslipOnce(ctx, company, id, func(context.Context, payroll.PayslipRecord) error { return nil })
+			return err
+		}},
+		{name: "event of a bank", table: "bank_feed_events", owner: ofConnection, prepare: connection, insert: event, call: found(feeds.GetBankFeedEvent)},
+		{name: "event of a bank claimed", table: "bank_feed_events", owner: ofConnection, prepare: connection, insert: event, changes: true, call: some(feeds.ClaimBankFeedEvent)},
+		{name: "event of a bank processed", table: "bank_feed_events", owner: ofConnection, prepare: connection, insert: event, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return feeds.UpdateBankFeedEventStatus(ctx, bankfeeds.UpdateBankFeedEventStatusInput{CompanyID: company, ID: id, Status: "PROCESSED"})
+		}},
 	}
 }
 

@@ -115,14 +115,15 @@ func HandlePayrollPayslipDispatch(dispatcher PayslipOutboxDispatcher) asynq.Hand
 }
 
 type PayrollPayslipPayload struct {
+	CompanyID int64 `json:"company_id,omitempty"` // 0 in tasks of a release that did not name it
 	PayslipID int64 `json:"payslip_id"`
 }
 
-func NewPayrollPayslipTask(payslipID int64) (*asynq.Task, error) {
-	if payslipID <= 0 {
-		return nil, fmt.Errorf("jobs: payslip id required")
+func NewPayrollPayslipTask(companyID, payslipID int64) (*asynq.Task, error) {
+	if companyID <= 0 || payslipID <= 0 {
+		return nil, fmt.Errorf("jobs: company and payslip id required")
 	}
-	body, err := json.Marshal(PayrollPayslipPayload{PayslipID: payslipID})
+	body, err := json.Marshal(PayrollPayslipPayload{CompanyID: companyID, PayslipID: payslipID})
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +131,7 @@ func NewPayrollPayslipTask(payslipID int64) (*asynq.Task, error) {
 }
 
 type PayslipEmailer interface {
-	DeliverPayslip(context.Context, int64) error
+	DeliverPayslip(ctx context.Context, companyID, payslipID int64) error
 }
 
 func HandlePayrollPayslipEmail(sender PayslipEmailer) asynq.HandlerFunc {
@@ -142,7 +143,7 @@ func HandlePayrollPayslipEmail(sender PayslipEmailer) asynq.HandlerFunc {
 		if err := json.Unmarshal(task.Payload(), &payload); err != nil || payload.PayslipID <= 0 {
 			return fmt.Errorf("invalid payslip task: %w", asynq.SkipRetry)
 		}
-		err := sender.DeliverPayslip(ctx, payload.PayslipID)
+		err := sender.DeliverPayslip(ctx, payload.CompanyID, payload.PayslipID)
 		if errors.Is(err, payroll.ErrPayslipNotFound) {
 			return fmt.Errorf("payslip %d: %w: %w", payload.PayslipID, err, asynq.SkipRetry)
 		}

@@ -410,7 +410,7 @@ var citationAnchors = map[string]string{
 	"jobs/asynq_server.go:99-101":        "TaskBIExport",
 	"jobs/asynq_server.go:186-193":       "TaskID(payload.CorrelationID)",
 	"jobs/bi_export.go:55-63":            "GenerateBIExport",
-	"jobs/tasks.go:146-148":              "ErrPayslipNotFound",
+	"jobs/tasks.go:147-149":              "ErrPayslipNotFound",
 }
 
 // TestScenarioTextCitationsMatchSource checks that every file:line citation

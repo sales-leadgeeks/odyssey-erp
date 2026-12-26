@@ -107,7 +107,7 @@ func TestPayslipDeliveryConcurrentDuplicateSendsOnce(t *testing.T) {
 	processor := payroll.NewPayslipProcessor(repo, payslipPDFStub{}, mailer)
 
 	firstErr := make(chan error, 1)
-	go func() { firstErr <- processor.DeliverPayslip(ctx, payslipID) }()
+	go func() { firstErr <- processor.DeliverPayslip(ctx, 0, payslipID) }()
 
 	select {
 	case <-mailer.entered:
@@ -119,7 +119,7 @@ func TestPayslipDeliveryConcurrentDuplicateSendsOnce(t *testing.T) {
 
 	// Concurrent duplicate while the first delivery is mid-send.
 	secondDone := make(chan error, 1)
-	go func() { secondDone <- processor.DeliverPayslip(ctx, payslipID) }()
+	go func() { secondDone <- processor.DeliverPayslip(ctx, 0, payslipID) }()
 	select {
 	case err := <-secondDone:
 		require.NoError(t, err, "duplicate delivery must skip, not fail")
@@ -139,14 +139,18 @@ func TestPayslipDeliveryConcurrentDuplicateSendsOnce(t *testing.T) {
 
 	// Third, sequential redelivery: nothing rendered or sent, delivered_at unchanged.
 	invoked := false
-	delivered, err := repo.DeliverPayslipOnce(ctx, payslipID, func(context.Context, payroll.PayslipRecord) error {
+	company, err := repo.CompanyOfPayslip(ctx, payslipID) // the tasks above are of a release that did not name it
+	require.NoError(t, err)
+	_, err = repo.DeliverPayslipOnce(ctx, company+1, payslipID, nil)
+	require.ErrorIs(t, err, payroll.ErrPayslipNotFound, "another company")
+	delivered, err := repo.DeliverPayslipOnce(ctx, company, payslipID, func(context.Context, payroll.PayslipRecord) error {
 		invoked = true
 		return nil
 	})
 	require.NoError(t, err)
 	require.False(t, delivered)
 	require.False(t, invoked)
-	require.NoError(t, processor.DeliverPayslip(ctx, payslipID))
+	require.NoError(t, processor.DeliverPayslip(ctx, 0, payslipID))
 	require.Equal(t, 1, mailer.Calls())
 	require.True(t, deliveredAt.Equal(*payslipDeliveredAt(t, p, payslipID)), "delivered_at set exactly once")
 }
@@ -158,7 +162,7 @@ func TestPayslipDeliveryFailedSendLeavesPayslipUndeliveredAndUnlocked(t *testing
 	repo := payroll.NewRepository(p)
 
 	failing := &barrierMailer{err: errors.New("smtp unavailable")}
-	err := payroll.NewPayslipProcessor(repo, payslipPDFStub{}, failing).DeliverPayslip(ctx, payslipID)
+	err := payroll.NewPayslipProcessor(repo, payslipPDFStub{}, failing).DeliverPayslip(ctx, 0, payslipID)
 	require.ErrorContains(t, err, "smtp unavailable")
 	require.Equal(t, 1, failing.Calls())
 	require.Nil(t, payslipDeliveredAt(t, p, payslipID))
@@ -172,7 +176,7 @@ func TestPayslipDeliveryFailedSendLeavesPayslipUndeliveredAndUnlocked(t *testing
 
 	// The retry delivers and marks it.
 	ok := &barrierMailer{}
-	require.NoError(t, payroll.NewPayslipProcessor(repo, payslipPDFStub{}, ok).DeliverPayslip(ctx, payslipID))
+	require.NoError(t, payroll.NewPayslipProcessor(repo, payslipPDFStub{}, ok).DeliverPayslip(ctx, 0, payslipID))
 	require.Equal(t, 1, ok.Calls())
 	require.NotNil(t, payslipDeliveredAt(t, p, payslipID))
 }
@@ -180,7 +184,7 @@ func TestPayslipDeliveryFailedSendLeavesPayslipUndeliveredAndUnlocked(t *testing
 func TestPayslipDeliveryNotFound(t *testing.T) {
 	p := openPayslipPool(t)
 	repo := payroll.NewRepository(p)
-	delivered, err := repo.DeliverPayslipOnce(context.Background(), 9_000_000_000, func(context.Context, payroll.PayslipRecord) error {
+	delivered, err := repo.DeliverPayslipOnce(context.Background(), 1, 9_000_000_000, func(context.Context, payroll.PayslipRecord) error {
 		t.Fatal("deliver must not be called for a missing payslip")
 		return nil
 	})
@@ -211,6 +215,11 @@ func TestPayslipDeliveryUsesOneConnectionAndBoundsIdleTimeout(t *testing.T) {
 	newCtx := func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), 10*time.Second)
 	}
+	companyOf := func(t *testing.T, repo *payroll.Repository, payslipID int64) int64 {
+		company, err := repo.CompanyOfPayslip(context.Background(), payslipID)
+		require.NoError(t, err)
+		return company
+	}
 	noDeliver := func(context.Context, payroll.PayslipRecord) error {
 		t.Fatal("deliver must not be called")
 		return nil
@@ -219,7 +228,7 @@ func TestPayslipDeliveryUsesOneConnectionAndBoundsIdleTimeout(t *testing.T) {
 	t.Run("missing payslip", func(t *testing.T) {
 		ctx, cancel := newCtx()
 		defer cancel()
-		delivered, err := repo.DeliverPayslipOnce(ctx, 9_000_000_001, noDeliver)
+		delivered, err := repo.DeliverPayslipOnce(ctx, 0, 9_000_000_001, noDeliver)
 		require.ErrorIs(t, err, payroll.ErrPayslipNotFound, "the probe must reuse the delivery connection")
 		require.False(t, delivered)
 	})
@@ -234,7 +243,7 @@ func TestPayslipDeliveryUsesOneConnectionAndBoundsIdleTimeout(t *testing.T) {
 
 		ctx, cancel := newCtx()
 		defer cancel()
-		delivered, err := repo.DeliverPayslipOnce(ctx, payslipID, noDeliver)
+		delivered, err := repo.DeliverPayslipOnce(ctx, companyOf(t, repo, payslipID), payslipID, noDeliver)
 		require.NoError(t, err, "a locked row is skipped, not an error")
 		require.False(t, delivered)
 	})
@@ -244,7 +253,7 @@ func TestPayslipDeliveryUsesOneConnectionAndBoundsIdleTimeout(t *testing.T) {
 		ctx, cancel := newCtx()
 		defer cancel()
 		invoked := 0
-		delivered, err := repo.DeliverPayslipOnce(ctx, payslipID, func(context.Context, payroll.PayslipRecord) error {
+		delivered, err := repo.DeliverPayslipOnce(ctx, companyOf(t, repo, payslipID), payslipID, func(context.Context, payroll.PayslipRecord) error {
 			invoked++
 			return nil
 		})
@@ -254,7 +263,7 @@ func TestPayslipDeliveryUsesOneConnectionAndBoundsIdleTimeout(t *testing.T) {
 		require.NotNil(t, payslipDeliveredAt(t, p, payslipID))
 
 		// Already delivered: the probe also runs on the single connection.
-		delivered, err = repo.DeliverPayslipOnce(ctx, payslipID, noDeliver)
+		delivered, err = repo.DeliverPayslipOnce(ctx, companyOf(t, repo, payslipID), payslipID, noDeliver)
 		require.NoError(t, err)
 		require.False(t, delivered)
 	})

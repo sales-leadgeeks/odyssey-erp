@@ -180,25 +180,30 @@ func (r *PGRepository) CreateBankFeedEvent(ctx context.Context, input CreateBank
 	return mapBankFeedEvent(row), nil
 }
 
-func (r *PGRepository) GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error) {
-	row, err := r.queries.GetBankFeedEvent(ctx, id)
+func (r *PGRepository) CompanyOfBankFeedEvent(ctx context.Context, id int64) (int64, error) {
+	return r.queries.CompanyOfBankFeedEvent(ctx, id)
+}
+
+func (r *PGRepository) GetBankFeedEvent(ctx context.Context, companyID, id int64) (BankFeedEvent, error) {
+	row, err := r.queries.GetBankFeedEvent(ctx, sqlc.GetBankFeedEventParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return BankFeedEvent{}, err
 	}
 	return mapBankFeedEvent(row), nil
 }
 
-func (r *PGRepository) ClaimBankFeedEvent(ctx context.Context, id int64) (bool, error) {
-	rows, err := r.queries.ClaimBankFeedEvent(ctx, id)
+func (r *PGRepository) ClaimBankFeedEvent(ctx context.Context, companyID, id int64) (bool, error) {
+	rows, err := r.queries.ClaimBankFeedEvent(ctx, sqlc.ClaimBankFeedEventParams{ID: id, CompanyID: companyID})
 	return rows == 1, err
 }
 
 func (r *PGRepository) UpdateBankFeedEventStatus(ctx context.Context, input UpdateBankFeedEventStatusInput) error {
-	return r.queries.UpdateBankFeedEventStatus(ctx, sqlc.UpdateBankFeedEventStatusParams{
+	return shared.Changed(r.queries.UpdateBankFeedEventStatus(ctx, sqlc.UpdateBankFeedEventStatusParams{
+		CompanyID:    input.CompanyID,
 		ID:           input.ID,
 		Status:       input.Status,
 		ErrorDetails: optionalText(input.ErrorDetails),
-	})
+	}))
 }
 
 func (r *PGRepository) GetBankAccount(ctx context.Context, companyID, id int64) (banking.BankAccount, error) {

@@ -19,7 +19,7 @@ import (
 type RepositoryPort interface {
 	WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
 	GetStockCard(ctx context.Context, filter StockCardFilter) ([]StockCardEntry, error)
-	GetStockTake(ctx context.Context, id int64) (StockTake, error)
+	GetStockTake(ctx context.Context, companyID, id int64) (StockTake, error)
 	ListStockTakes(ctx context.Context, companyID int64) ([]StockTake, error)
 	GetValuation(ctx context.Context, companyID, warehouseID int64) ([]ValuationEntry, error)
 	GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error)
@@ -27,7 +27,7 @@ type RepositoryPort interface {
 
 	// Stock Adjustments
 	InsertAdjustment(ctx context.Context, input AdjustmentInsert) (int64, error)
-	GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error)
+	GetAdjustment(ctx context.Context, companyID, id int64) (StockAdjustment, error)
 	ListAdjustments(ctx context.Context, companyID int64) ([]StockAdjustment, error)
 	InsertAdjustmentLine(ctx context.Context, input AdjustmentLineInsert) error
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]StockAdjustmentLine, error)
@@ -682,7 +682,7 @@ func (s *Service) AddStockTakeLine(ctx context.Context, input AddStockTakeLineIn
 	if input.UnitCost != nil && *input.UnitCost < 0 {
 		return ErrInvalidUnitCost
 	}
-	st, err := s.repo.GetStockTake(ctx, input.StockTakeID)
+	st, err := s.repo.GetStockTake(ctx, input.CompanyID, input.StockTakeID)
 	if err != nil {
 		return err
 	}
@@ -697,6 +697,7 @@ func (s *Service) AddStockTakeLine(ctx context.Context, input AddStockTakeLineIn
 			}
 		}
 		return tx.ReplaceStockTakeLine(ctx, StockTakeLineInsert{
+			CompanyID:   input.CompanyID,
 			StockTakeID: input.StockTakeID,
 			ProductID:   input.ProductID,
 			SystemQty:   balance.Qty,
@@ -710,13 +711,13 @@ func (s *Service) AddStockTakeLine(ctx context.Context, input AddStockTakeLineIn
 // PostStockTake posts the differences of a stock take, all or none. A draft
 // written before counts replaced each other may hold a product twice: the last
 // count is the one that applies.
-func (s *Service) PostStockTake(ctx context.Context, id int64, postedBy int64) error {
+func (s *Service) PostStockTake(ctx context.Context, companyID, id, postedBy int64) error {
 	var adjustments []AdjustmentInput
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.PostStockTakeHeader(ctx, DocumentPosting{ID: id, PostedBy: postedBy, PostedAt: time.Now()}); err != nil {
+		if err := tx.PostStockTakeHeader(ctx, DocumentPosting{CompanyID: companyID, ID: id, PostedBy: postedBy, PostedAt: time.Now()}); err != nil {
 			return err
 		}
-		st, err := tx.GetStockTake(ctx, id)
+		st, err := tx.GetStockTake(ctx, companyID, id)
 		if err != nil {
 			return err
 		}
@@ -785,8 +786,8 @@ func (s *Service) GetReorderAlerts(ctx context.Context, companyID int64) ([]Reor
 	return s.repo.GetReorderAlerts(ctx, companyID)
 }
 
-func (s *Service) GetStockTake(ctx context.Context, id int64) (StockTake, error) {
-	return s.repo.GetStockTake(ctx, id)
+func (s *Service) GetStockTake(ctx context.Context, companyID, id int64) (StockTake, error) {
+	return s.repo.GetStockTake(ctx, companyID, id)
 }
 
 // --- Stock Adjustments ---
@@ -819,8 +820,8 @@ func (s *Service) ListAdjustments(ctx context.Context, companyID int64) ([]Stock
 	return s.repo.ListAdjustments(ctx, companyID)
 }
 
-func (s *Service) GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error) {
-	return s.repo.GetAdjustment(ctx, id)
+func (s *Service) GetAdjustment(ctx context.Context, companyID, id int64) (StockAdjustment, error) {
+	return s.repo.GetAdjustment(ctx, companyID, id)
 }
 
 type AddAdjustmentLineInput struct {
@@ -833,7 +834,7 @@ type AddAdjustmentLineInput struct {
 	ExpiryDate *time.Time `json:"expiry_date"`
 }
 
-func (s *Service) AddAdjustmentLine(ctx context.Context, adjustmentID int64, input AddAdjustmentLineInput) error {
+func (s *Service) AddAdjustmentLine(ctx context.Context, companyID, adjustmentID int64, input AddAdjustmentLineInput) error {
 	if math.Abs(input.Qty) < 1e-9 {
 		return ErrInvalidQuantity
 	}
@@ -841,14 +842,15 @@ func (s *Service) AddAdjustmentLine(ctx context.Context, adjustmentID int64, inp
 		return ErrInvalidUnitCost
 	}
 	if input.Qty > 0 && input.UnitCost == nil {
-		if err := s.costKnown(ctx, adjustmentID, input.ProductID); err != nil {
+		if err := s.costKnown(ctx, companyID, adjustmentID, input.ProductID); err != nil {
 			return err
 		}
 	}
-	if err := s.checkLot(ctx, adjustmentID, input); err != nil {
+	if err := s.checkLot(ctx, companyID, adjustmentID, input); err != nil {
 		return err
 	}
 	return s.repo.InsertAdjustmentLine(ctx, AdjustmentLineInsert{
+		CompanyID:    companyID,
 		AdjustmentID: adjustmentID,
 		ProductID:    input.ProductID,
 		Qty:          input.Qty,
@@ -861,11 +863,11 @@ func (s *Service) AddAdjustmentLine(ctx context.Context, adjustmentID int64, inp
 
 // checkLot tells whoever writes a line at once that a lot is not known, or holds less. The posting
 // refuses nothing because of lots.
-func (s *Service) checkLot(ctx context.Context, adjustmentID int64, input AddAdjustmentLineInput) error {
+func (s *Service) checkLot(ctx context.Context, companyID, adjustmentID int64, input AddAdjustmentLineInput) error {
 	if input.LotNumber == "" {
 		return nil
 	}
-	adj, err := s.repo.GetAdjustment(ctx, adjustmentID)
+	adj, err := s.repo.GetAdjustment(ctx, companyID, adjustmentID)
 	if err != nil {
 		return err
 	}
@@ -914,8 +916,8 @@ func lotHolds(ctx context.Context, tx TxRepository, warehouseID, productID int64
 }
 
 // costKnown refuses a line at once that could not be posted for want of a cost.
-func (s *Service) costKnown(ctx context.Context, adjustmentID, productID int64) error {
-	adj, err := s.repo.GetAdjustment(ctx, adjustmentID)
+func (s *Service) costKnown(ctx context.Context, companyID, adjustmentID, productID int64) error {
+	adj, err := s.repo.GetAdjustment(ctx, companyID, adjustmentID)
 	if err != nil {
 		return err
 	}
@@ -930,13 +932,13 @@ func (s *Service) costKnown(ctx context.Context, adjustmentID, productID int64) 
 }
 
 // PostAdjustmentDocument posts every line of an adjustment, or none.
-func (s *Service) PostAdjustmentDocument(ctx context.Context, id int64, userID int64) error {
+func (s *Service) PostAdjustmentDocument(ctx context.Context, companyID, id, userID int64) error {
 	var adjustments []AdjustmentInput
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.PostAdjustmentHeader(ctx, DocumentPosting{ID: id, PostedBy: userID, PostedAt: time.Now()}); err != nil {
+		if err := tx.PostAdjustmentHeader(ctx, DocumentPosting{CompanyID: companyID, ID: id, PostedBy: userID, PostedAt: time.Now()}); err != nil {
 			return err
 		}
-		adj, err := tx.GetAdjustment(ctx, id)
+		adj, err := tx.GetAdjustment(ctx, companyID, id)
 		if err != nil {
 			return err
 		}

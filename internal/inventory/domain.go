@@ -280,6 +280,7 @@ type CreateStockTakeInput struct {
 
 // AddStockTakeLineInput for session items.
 type AddStockTakeLineInput struct {
+	CompanyID   int64
 	StockTakeID int64
 	ProductID   int64
 	PhysicalQty float64
@@ -297,6 +298,7 @@ type StockTakeInsert struct {
 }
 
 type StockTakeLineInsert struct {
+	CompanyID   int64
 	StockTakeID int64
 	ProductID   int64
 	SystemQty   float64
@@ -307,9 +309,10 @@ type StockTakeLineInsert struct {
 
 // DocumentPosting turns a draft stock document into a posted one.
 type DocumentPosting struct {
-	ID       int64
-	PostedBy int64
-	PostedAt time.Time
+	CompanyID int64
+	ID        int64
+	PostedBy  int64
+	PostedAt  time.Time
 }
 
 type AdjustmentInsert struct {
@@ -322,6 +325,7 @@ type AdjustmentInsert struct {
 }
 
 type AdjustmentLineInsert struct {
+	CompanyID    int64
 	AdjustmentID int64
 	ProductID    int64
 	Qty          float64

@@ -250,7 +250,7 @@ func (f fxJobFetcher) FetchDailyRates(ctx context.Context, base string, date tim
 }
 
 func (q payrollDeliveryQueue) EnqueuePayslip(ctx context.Context, line payroll.RunLine) error {
-	return jobs.EnqueuePayslip(ctx, q.client, line.PayslipID)
+	return jobs.EnqueuePayslip(ctx, q.client, line.CompanyID, line.PayslipID)
 }
 
 func (q notificationEmailQueue) EnqueueEmail(ctx context.Context, email notifications.Email) error {

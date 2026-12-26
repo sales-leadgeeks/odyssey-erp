@@ -78,23 +78,6 @@ type ScorecardCalculationInput struct {
 	CreatedBy   int64
 }
 
-// POApprovalHook checks if PO can be approved based on variance status
-// Called before PO approval is allowed
-func (s *ContractService) CanApprovePO(ctx context.Context, companyID, poID int64) (bool, error) {
-	variances, err := s.repo.ListPOVariancesByPO(ctx, companyID, poID)
-	if err != nil {
-		return false, fmt.Errorf("failed to get po variances: %w", err)
-	}
-
-	for _, v := range variances {
-		if v.ApprovalStatus == "PENDING" {
-			return false, nil
-		}
-	}
-
-	return true, nil
-}
-
 // RecordPOPriceObservation records the PO line price in price history
 // Called after PO approval to track actual prices paid
 func (s *ContractService) RecordPOPriceObservation(ctx context.Context, poID int64, poLineID int64, supplierID int64, productID int64, companyID int64, quantity string, unitPrice string, currency string) error {

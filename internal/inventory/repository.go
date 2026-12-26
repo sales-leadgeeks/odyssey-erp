@@ -48,14 +48,14 @@ type TxRepository interface {
 	// ReplaceStockTakeLine stores the count of a product instead of an earlier
 	// one, ErrNotDraft once the stock take is posted.
 	ReplaceStockTakeLine(ctx context.Context, input StockTakeLineInsert) error
-	GetStockTake(ctx context.Context, id int64) (StockTake, error)
+	GetStockTake(ctx context.Context, companyID, id int64) (StockTake, error)
 	// PostStockTakeHeader locks the document and marks it as posted,
 	// ErrNotDraft when it is no draft. A second posting waits for the first.
 	PostStockTakeHeader(ctx context.Context, posting DocumentPosting) error
 
 	// Stock Adjustments
 	InsertAdjustment(ctx context.Context, input AdjustmentInsert) (int64, error)
-	GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error)
+	GetAdjustment(ctx context.Context, companyID, id int64) (StockAdjustment, error)
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]StockAdjustmentLine, error)
 	// PostAdjustmentHeader is PostStockTakeHeader for an adjustment.
 	PostAdjustmentHeader(ctx context.Context, posting DocumentPosting) error
@@ -116,8 +116,8 @@ func (r *Repository) TransactionRepository(tx pgx.Tx) TxRepository {
 	return &txRepo{queries: r.queries.WithTx(tx), tx: tx}
 }
 
-func (r *Repository) GetStockTake(ctx context.Context, id int64) (StockTake, error) {
-	row, err := r.queries.GetStockTake(ctx, id)
+func (r *Repository) GetStockTake(ctx context.Context, companyID, id int64) (StockTake, error) {
+	row, err := r.queries.GetStockTake(ctx, sqlc.GetStockTakeParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return StockTake{}, err
 	}
@@ -389,7 +389,7 @@ func (r *txRepo) InsertStockTake(ctx context.Context, input StockTakeInsert) (in
 }
 
 func (r *txRepo) ReplaceStockTakeLine(ctx context.Context, input StockTakeLineInsert) error {
-	if _, err := r.queries.LockDraftStockTake(ctx, input.StockTakeID); err != nil {
+	if _, err := r.queries.LockDraftStockTake(ctx, sqlc.LockDraftStockTakeParams{ID: input.StockTakeID, CompanyID: input.CompanyID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotDraft
 		}
@@ -410,13 +410,13 @@ func (r *txRepo) ReplaceStockTakeLine(ctx context.Context, input StockTakeLineIn
 
 func (r *txRepo) PostStockTakeHeader(ctx context.Context, posting DocumentPosting) error {
 	return postedOne(r.queries.PostStockTakeHeader(ctx, sqlc.PostStockTakeHeaderParams{
-		ID: posting.ID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
+		ID: posting.ID, CompanyID: posting.CompanyID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
 	}))
 }
 
 func (r *txRepo) PostAdjustmentHeader(ctx context.Context, posting DocumentPosting) error {
 	return postedOne(r.queries.PostAdjustmentHeader(ctx, sqlc.PostAdjustmentHeaderParams{
-		ID: posting.ID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
+		ID: posting.ID, CompanyID: posting.CompanyID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
 	}))
 }
 
@@ -428,8 +428,8 @@ func postedOne(rows int64, err error) error {
 	return err
 }
 
-func (r *txRepo) GetStockTake(ctx context.Context, id int64) (StockTake, error) {
-	row, err := r.queries.GetStockTake(ctx, id)
+func (r *txRepo) GetStockTake(ctx context.Context, companyID, id int64) (StockTake, error) {
+	row, err := r.queries.GetStockTake(ctx, sqlc.GetStockTakeParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return StockTake{}, err
 	}
@@ -481,8 +481,8 @@ func (r *txRepo) InsertAdjustment(ctx context.Context, input AdjustmentInsert) (
 	})
 }
 
-func (r *txRepo) GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error) {
-	row, err := r.queries.GetAdjustment(ctx, id)
+func (r *txRepo) GetAdjustment(ctx context.Context, companyID, id int64) (StockAdjustment, error) {
+	row, err := r.queries.GetAdjustment(ctx, sqlc.GetAdjustmentParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return StockAdjustment{}, err
 	}
@@ -519,8 +519,8 @@ func (r *Repository) InsertAdjustment(ctx context.Context, input AdjustmentInser
 	})
 }
 
-func (r *Repository) GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error) {
-	row, err := r.queries.GetAdjustment(ctx, id)
+func (r *Repository) GetAdjustment(ctx context.Context, companyID, id int64) (StockAdjustment, error) {
+	row, err := r.queries.GetAdjustment(ctx, sqlc.GetAdjustmentParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return StockAdjustment{}, err
 	}
@@ -559,6 +559,7 @@ func (r *Repository) ListAdjustments(ctx context.Context, companyID int64) ([]St
 
 func (r *Repository) InsertAdjustmentLine(ctx context.Context, input AdjustmentLineInsert) error {
 	return postedOne(r.queries.InsertAdjustmentLine(ctx, sqlc.InsertAdjustmentLineParams{
+		CompanyID:    input.CompanyID,
 		AdjustmentID: input.AdjustmentID,
 		ProductID:    int32(input.ProductID),
 		Qty:          floatToNumeric(input.Qty),

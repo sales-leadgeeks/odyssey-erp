@@ -15,7 +15,7 @@ import (
 type Handler struct {
 	service *Service
 	logger  *slog.Logger
-	enqueue func(context.Context, int64) error
+	enqueue func(ctx context.Context, companyID, eventID int64) error
 }
 
 func NewHandler(service *Service, logger *slog.Logger) *Handler {
@@ -27,7 +27,7 @@ func NewHandler(service *Service, logger *slog.Logger) *Handler {
 
 // SetEventEnqueuer connects the HTTP inbox to the worker queue after both
 // application dependencies have been initialized.
-func (h *Handler) SetEventEnqueuer(enqueue func(context.Context, int64) error) {
+func (h *Handler) SetEventEnqueuer(enqueue func(ctx context.Context, companyID, eventID int64) error) {
 	h.enqueue = enqueue
 }
 
@@ -89,7 +89,7 @@ func (h *Handler) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if err := h.enqueue(r.Context(), event.ID); err != nil {
+	if err := h.enqueue(r.Context(), event.CompanyID, event.ID); err != nil {
 		if h.logger != nil {
 			h.logger.Error("failed to enqueue webhook event", "event_id", event.ID, "error", err)
 		}

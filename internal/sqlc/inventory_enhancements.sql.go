@@ -29,9 +29,15 @@ const getStockTake = `-- name: GetStockTake :one
 SELECT st.id, st.uuid, st.number, st.warehouse_id, st.status, st.note, st.taken_at, st.created_by, st.posted_by, st.posted_at, st.created_at, w.name as warehouse_name, u.email as creator_email
 FROM inventory_stock_takes st
 JOIN warehouses w ON st.warehouse_id = w.id
+JOIN branches b ON b.id = w.branch_id
 JOIN users u ON st.created_by = u.id
-WHERE st.id = $1
+WHERE st.id = $1 AND b.company_id = $2
 `
+
+type GetStockTakeParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetStockTakeRow struct {
 	ID            int64              `json:"id"`
@@ -49,8 +55,8 @@ type GetStockTakeRow struct {
 	CreatorEmail  string             `json:"creator_email"`
 }
 
-func (q *Queries) GetStockTake(ctx context.Context, id int64) (GetStockTakeRow, error) {
-	row := q.db.QueryRow(ctx, getStockTake, id)
+func (q *Queries) GetStockTake(ctx context.Context, arg GetStockTakeParams) (GetStockTakeRow, error) {
+	row := q.db.QueryRow(ctx, getStockTake, arg.ID, arg.CompanyID)
 	var i GetStockTakeRow
 	err := row.Scan(
 		&i.ID,
@@ -293,30 +299,41 @@ func (q *Queries) ListStockTakes(ctx context.Context, companyID int64) ([]ListSt
 }
 
 const lockDraftStockTake = `-- name: LockDraftStockTake :one
-SELECT id FROM inventory_stock_takes WHERE id = $1 AND status = 'DRAFT' FOR UPDATE
+SELECT id FROM inventory_stock_takes t WHERE t.id = $1 AND t.status = 'DRAFT' AND t.warehouse_id IN (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = $2) FOR UPDATE OF t
 `
 
-func (q *Queries) LockDraftStockTake(ctx context.Context, id int64) (int64, error) {
-	row := q.db.QueryRow(ctx, lockDraftStockTake, id)
-	var id_2 int64
-	err := row.Scan(&id_2)
-	return id_2, err
+type LockDraftStockTakeParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) LockDraftStockTake(ctx context.Context, arg LockDraftStockTakeParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockDraftStockTake, arg.ID, arg.CompanyID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const postStockTakeHeader = `-- name: PostStockTakeHeader :execrows
-UPDATE inventory_stock_takes
-SET status = 'POSTED', posted_by = $2, posted_at = $3
-WHERE id = $1 AND status = 'DRAFT'
+UPDATE inventory_stock_takes t
+SET status = 'POSTED', posted_by = $1, posted_at = $2
+WHERE t.id = $3 AND t.status = 'DRAFT' AND t.warehouse_id IN (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = $4)
 `
 
 type PostStockTakeHeaderParams struct {
-	ID       int64              `json:"id"`
-	PostedBy pgtype.Int8        `json:"posted_by"`
-	PostedAt pgtype.Timestamptz `json:"posted_at"`
+	PostedBy  pgtype.Int8        `json:"posted_by"`
+	PostedAt  pgtype.Timestamptz `json:"posted_at"`
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
 }
 
 func (q *Queries) PostStockTakeHeader(ctx context.Context, arg PostStockTakeHeaderParams) (int64, error) {
-	result, err := q.db.Exec(ctx, postStockTakeHeader, arg.ID, arg.PostedBy, arg.PostedAt)
+	result, err := q.db.Exec(ctx, postStockTakeHeader,
+		arg.PostedBy,
+		arg.PostedAt,
+		arg.ID,
+		arg.CompanyID,
+	)
 	if err != nil {
 		return 0, err
 	}

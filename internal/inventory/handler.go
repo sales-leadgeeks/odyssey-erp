@@ -347,7 +347,7 @@ func (h *Handler) handleCreateAdjustment(w http.ResponseWriter, r *http.Request)
 
 func (h *Handler) handleShowAdjustment(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	adj, err := h.service.GetAdjustment(r.Context(), id)
+	adj, err := h.service.GetAdjustment(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		h.logger.Error("get adjustment", slog.Any("error", err), slog.Int64("id", id))
 		http.Error(w, "Penyesuaian tidak ditemukan", http.StatusNotFound)
@@ -375,7 +375,7 @@ func (h *Handler) handleAddAdjustmentLine(w http.ResponseWriter, r *http.Request
 	expiry, expiryErr := expiryDate(r)
 	err := errors.Join(costErr, expiryErr, h.usable(r, productID))
 	if err == nil {
-		err = h.service.AddAdjustmentLine(r.Context(), id, AddAdjustmentLineInput{
+		err = h.service.AddAdjustmentLine(r.Context(), sessionCompany(r), id, AddAdjustmentLineInput{
 			ProductID: productID,
 			Qty:       qty,
 			UnitCost:  unitCost,
@@ -420,7 +420,7 @@ func (h *Handler) handlePostAdjustment(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(r.Context())
 	userID := currentUserID(sess)
 
-	if err := h.service.PostAdjustmentDocument(r.Context(), id, userID); err != nil {
+	if err := h.service.PostAdjustmentDocument(r.Context(), sessionCompany(r), id, userID); err != nil {
 		h.logger.Error("post adjustment", slog.Any("error", err), slog.Int64("id", id))
 		if sess != nil {
 			msg, held := QualityHoldMessage(err)
@@ -618,7 +618,7 @@ func (h *Handler) handleCreateStockTake(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) handleShowStockTake(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	st, err := h.service.repo.GetStockTake(r.Context(), id)
+	st, err := h.service.GetStockTake(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		http.Error(w, "Stock Take not found", http.StatusNotFound)
 		return
@@ -654,6 +654,7 @@ func (h *Handler) handleAddStockTakeLine(w http.ResponseWriter, r *http.Request)
 	}
 	if err == nil {
 		err = h.service.AddStockTakeLine(r.Context(), AddStockTakeLineInput{
+			CompanyID:   sessionCompany(r),
 			StockTakeID: id,
 			ProductID:   productID,
 			PhysicalQty: physicalQty,
@@ -673,7 +674,7 @@ func (h *Handler) handlePostStockTake(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	sess := shared.SessionFromContext(r.Context())
 
-	if err := h.service.PostStockTake(r.Context(), id, currentUserID(sess)); err != nil {
+	if err := h.service.PostStockTake(r.Context(), sessionCompany(r), id, currentUserID(sess)); err != nil {
 		h.logger.Error("post stock take failed", slog.Any("error", err))
 		message, held := QualityHoldMessage(err)
 		if !held {

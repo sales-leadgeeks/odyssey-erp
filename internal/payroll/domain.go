@@ -34,6 +34,7 @@ type Run struct {
 
 type RunLine struct {
 	ID, PayslipID, RunID, EmployeeID int64
+	CompanyID                        int64 // of a payslip that waits for its delivery
 	EmployeeName, Email, PeriodCode  string
 	UserID, ManagerUserID            *int64
 	DepartmentID                     *int64
@@ -127,7 +128,9 @@ type PayslipRecord struct {
 // loaded record, and marks the payslip delivered only after deliver succeeds,
 // all inside one transaction. It returns (false, nil) when the payslip is
 // already delivered or is locked by another in-flight delivery, and
-// ErrPayslipNotFound when no payslip with that ID exists.
+// ErrPayslipNotFound when the company has no payslip with that ID.
 type PayslipStore interface {
-	DeliverPayslipOnce(ctx context.Context, payslipID int64, deliver func(context.Context, PayslipRecord) error) (delivered bool, err error)
+	// CompanyOfPayslip answers for a task that an earlier release has queued without the company.
+	CompanyOfPayslip(ctx context.Context, payslipID int64) (int64, error)
+	DeliverPayslipOnce(ctx context.Context, companyID, payslipID int64, deliver func(context.Context, PayslipRecord) error) (delivered bool, err error)
 }

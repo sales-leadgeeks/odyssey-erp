@@ -14,12 +14,12 @@ import (
 // EnqueuePayslip queues the mail of a payslip once a day. One that has failed for good keeps its
 // id for months, and nobody would try again if it were the same every day. Two at the same time
 // do no harm: whoever delivers locks the payslip.
-func EnqueuePayslip(ctx context.Context, client *asynq.Client, payslipID int64) error {
-	return enqueuePayslip(ctx, client, payslipID, shared.BusinessToday())
+func EnqueuePayslip(ctx context.Context, client *asynq.Client, companyID, payslipID int64) error {
+	return enqueuePayslip(ctx, client, companyID, payslipID, shared.BusinessToday())
 }
 
-func enqueuePayslip(ctx context.Context, client *asynq.Client, payslipID int64, day time.Time) error {
-	task, err := NewPayrollPayslipTask(payslipID)
+func enqueuePayslip(ctx context.Context, client *asynq.Client, companyID, payslipID int64, day time.Time) error {
+	task, err := NewPayrollPayslipTask(companyID, payslipID)
 	if err != nil {
 		return err
 	}

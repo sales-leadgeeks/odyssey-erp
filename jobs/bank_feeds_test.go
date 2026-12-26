@@ -48,7 +48,7 @@ func TestEnqueueBankFeedsSyncFailsClosedWithoutQueueClient(t *testing.T) {
 
 func TestEnqueueBankFeedsEventFailsClosedWithoutQueueClient(t *testing.T) {
 	var client *Client
-	if _, err := client.EnqueueBankFeedsEvent(context.Background(), 42); err == nil {
+	if _, err := client.EnqueueBankFeedsEvent(context.Background(), 7, 42); err == nil {
 		t.Fatal("expected missing queue client error")
 	}
 }

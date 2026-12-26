@@ -48,12 +48,19 @@ func (p *PayslipProcessor) Render(ctx context.Context, record PayslipRecord) ([]
 // another worker is delivering right now, returns nil without rendering or
 // sending. Delivery is at-least-once: a crash or database failure after the
 // SMTP server accepted the message and before the delivery commit re-sends the
-// payslip on retry (see Repository.DeliverPayslipOnce).
-func (p *PayslipProcessor) DeliverPayslip(ctx context.Context, payslipID int64) error {
+// payslip on retry (see Repository.DeliverPayslipOnce). companyID is 0 in tasks of a
+// release that did not name it.
+func (p *PayslipProcessor) DeliverPayslip(ctx context.Context, companyID, payslipID int64) error {
 	if p.store == nil || p.mailer == nil {
 		return ErrConfiguration
 	}
-	delivered, err := p.store.DeliverPayslipOnce(ctx, payslipID, func(ctx context.Context, record PayslipRecord) error {
+	if companyID == 0 {
+		var err error
+		if companyID, err = p.store.CompanyOfPayslip(ctx, payslipID); err != nil {
+			return err
+		}
+	}
+	delivered, err := p.store.DeliverPayslipOnce(ctx, companyID, payslipID, func(ctx context.Context, record PayslipRecord) error {
 		pdf, err := p.Render(ctx, record)
 		if err != nil {
 			return err

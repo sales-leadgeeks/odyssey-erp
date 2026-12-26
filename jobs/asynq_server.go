@@ -275,8 +275,8 @@ func EnqueueCashForecastRefresh(ctx context.Context, client *asynq.Client, compa
 
 // EnqueueBankFeedsEvent enqueues a callback consumer with a stable task ID so
 // duplicate provider deliveries do not create duplicate worker work.
-func (c *Client) EnqueueBankFeedsEvent(ctx context.Context, eventID int64) (*asynq.TaskInfo, error) {
-	task, err := NewBankFeedsEventTask(eventID)
+func (c *Client) EnqueueBankFeedsEvent(ctx context.Context, companyID, eventID int64) (*asynq.TaskInfo, error) {
+	task, err := NewBankFeedsEventTask(companyID, eventID)
 	if err != nil {
 		return nil, err
 	}
