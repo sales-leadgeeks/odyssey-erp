@@ -1779,6 +1779,20 @@ type CompanyRole struct {
 	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
+type CompanySignIn struct {
+	CompanyID    int64              `json:"company_id"`
+	ConnectionID int64              `json:"connection_id"`
+	RequiredBy   int64              `json:"required_by"`
+	RequiredAt   pgtype.Timestamptz `json:"required_at"`
+}
+
+type CompanySignInException struct {
+	CompanyID int64              `json:"company_id"`
+	UserID    int64              `json:"user_id"`
+	AddedBy   int64              `json:"added_by"`
+	AddedAt   pgtype.Timestamptz `json:"added_at"`
+}
+
 type CompanyTaxIdentity struct {
 	ID                int64              `json:"id"`
 	CompanyID         int64              `json:"company_id"`
@@ -4340,6 +4354,13 @@ type OutboxEvent struct {
 	AlertedAt        pgtype.Timestamptz `json:"alerted_at"`
 }
 
+type PasswordLink struct {
+	TokenDigest string             `json:"token_digest"`
+	UserID      int64              `json:"user_id"`
+	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
 type PaymentCredit struct {
 	Side       string      `json:"side"`
 	ID         int64       `json:"id"`
@@ -5911,12 +5932,13 @@ type ScopedUserRole struct {
 }
 
 type Session struct {
-	ID        string             `json:"id"`
-	UserID    int64              `json:"user_id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
-	Ip        pgtype.Text        `json:"ip"`
-	Ua        pgtype.Text        `json:"ua"`
+	ID              string             `json:"id"`
+	UserID          int64              `json:"user_id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
+	Ip              pgtype.Text        `json:"ip"`
+	Ua              pgtype.Text        `json:"ua"`
+	ProviderSession pgtype.Text        `json:"provider_session"`
 }
 
 type Shipment struct {
@@ -6684,14 +6706,15 @@ type User struct {
 }
 
 type UserIdentity struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	UserID    int64              `json:"user_id"`
-	Issuer    string             `json:"issuer"`
-	Subject   string             `json:"subject"`
-	Email     string             `json:"email"`
-	LinkedAt  pgtype.Timestamptz `json:"linked_at"`
-	UsedAt    pgtype.Timestamptz `json:"used_at"`
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	UserID      int64              `json:"user_id"`
+	Issuer      string             `json:"issuer"`
+	Subject     string             `json:"subject"`
+	Email       string             `json:"email"`
+	LinkedAt    pgtype.Timestamptz `json:"linked_at"`
+	UsedAt      pgtype.Timestamptz `json:"used_at"`
+	SignedOutAt pgtype.Timestamptz `json:"signed_out_at"`
 }
 
 type UserRecoveryCode struct {

@@ -165,6 +165,13 @@ func InvoiceIssued(recipientID, invoiceID int64, number string) Message {
 func ApprovalRequested(recipientID, poID int64, number string) Message {
 	return Message{RecipientID: recipientID, DedupeKey: fmt.Sprintf("purchase-order:%d", poID), Type: TypeApprovalRequested, Title: "Approval requested", Body: fmt.Sprintf("Purchase order %s is awaiting approval.", number), URL: fmt.Sprintf("/procurement/pos/%d", poID)}
 }
+
+// PasswordGiven tells somebody that a person who manages accounts has given them a new password.
+func PasswordGiven(recipientID int64, eventID string) Message {
+	return Message{RecipientID: recipientID, DedupeKey: "password-given:" + eventID, Type: TypePasswordReset, Title: "Password baru dari pengelola akun / New password from whoever manages accounts",
+		Body: "Pengelola akun membuat password baru untuk Anda dan akan memberikannya. Bila Anda tidak memintanya, tanyakan. / Somebody who manages accounts has made a new password for you, and will give it to you. If you did not ask for it, ask them.", URL: "/settings"}
+}
+
 func ReportDelivered(recipientID, reportID int64) Message {
 	return Message{RecipientID: recipientID, DedupeKey: fmt.Sprintf("report:%d", reportID), Type: TypeReportDelivered, Title: "Report delivered", Body: "Your report is ready to download.", URL: fmt.Sprintf("/board-packs/%d", reportID)}
 }

@@ -179,6 +179,7 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 		correlationID = logoutToken.SessionID
 	}
 	claims := map[string]string{
+		"issuer":     logoutToken.Issuer,
 		"subject":    logoutToken.Subject,
 		"session_id": logoutToken.SessionID,
 		"token_id":   logoutToken.TokenID,

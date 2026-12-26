@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/cache"
@@ -480,6 +481,23 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
 	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: jobClient}, connectorsService).LinkTo(cfg.AppBaseURL)
+	if singleSignOn != nil {
+		rules := singleSignOn.Rules()
+		connectorsAdminHandler.SetSignInRules(rules)
+		authHandler.SetExceptionNotice(func(ctx context.Context, userID int64) {
+			if err := rules.TellAboutException(ctx, notificationDispatcher, userID); err != nil {
+				logger.Warn("tell about an emergency password", slog.Any("error", err))
+			}
+		})
+	}
+	if releaseProfile != app.ReleaseProfileV010Core {
+		authHandler.SetPasswordLinks(auth.NewPasswordLinks(dbpool, sessionManager.Attempts(), notificationEmailQueue{client: jobClient}, notificationDispatcher, cfg.AppBaseURL, logger))
+	}
+	accessHandler.OnNewPassword(func(ctx context.Context, userID int64) {
+		if err := notificationDispatcher.Dispatch(ctx, notifications.PasswordGiven(userID, rand.Text())); err != nil {
+			logger.Warn("tell about a new password", slog.Any("error", err))
+		}
+	})
 	notificationHandler := notifications.NewHandler(notificationService)
 	approvalRepo := approvalengine.NewRepository(dbpool)
 	approvalRepo.SetAccess(cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))

@@ -24,6 +24,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/auth"
 	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -599,6 +600,7 @@ func main() {
 	arService := newWorkerARService(pool, taxService, fxResolver)
 	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, newOnlineBooks(pool, taxService, connectorsRepo, cfg.WorkerSystemUserID), logger)
 
+	outboxDispatcher.Register(auth.LoggedOutEvent, auth.EndAtProvider(pool))
 	// Nobody has to do anything about these: the ledger has the disposal already, and a message that arrives is no news.
 	outboxDispatcher.Ignore("fixed_assets.asset.disposed", "messaging.sent", "messaging.delivered", "messaging.read", "messaging.unknown")
 	// These wait for the modules that will take them.

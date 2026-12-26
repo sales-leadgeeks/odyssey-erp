@@ -164,6 +164,8 @@ var coreOnlyBlockedPrefixes = []string{
 	"/tax/settings",
 	"/tax/coretax",
 	"/auth/provider",
+	"/auth/forgotten",
+	"/auth/new-password",
 	"/permissions/scoped-assignments",
 	"/permissions/access-reviews",
 }
