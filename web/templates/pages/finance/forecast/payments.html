@@ -1,7 +1,7 @@
 {{ define "pages/finance/forecast/payments.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-{{ $csrf := .CSRFToken }}{{ $manage := .Data.Manage }}
+{{ $csrf := .CSRFToken }}{{ $choose := .Data.Choose }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
@@ -13,26 +13,27 @@
     <div class="page-content">
         {{ with .Data.Ended }}<section class="card mb-6" aria-labelledby="ended">
             <h2 class="card__title" id="ended">Hubungan yang berakhir / Links that have ended</h2>
-            <ul class="mt-4">{{ range . }}<li class="mb-4"><strong data-verbatim>{{ .Label }}</strong>: <span>baris / row</span> {{ formatDate .Day }}, {{ formatCurrency .Currency .Amount }}.
-                <span>{{ if eq .Ended "GONE" }}Barisnya tidak ada lagi; pembayaran ini dikurangkan lagi bila tidak ada baris lain. / The row is gone; the payment is taken off again unless there is another row.{{ else if eq .Ended "ENTRY" }}Barisnya ternyata sama dengan transaksi yang sudah dicatat; pembayaran ini dikurangkan lagi bila tidak ada baris lain. / The row turned out to be an entry that was recorded before; the payment is taken off again unless there is another row.{{ else if eq .Ended "WAITING" }}Pembukuan atau pencocokan barisnya dibatalkan; pilih lagi bila memang ini barisnya. / The row is not booked or reconciled any more; choose it again if it is the one.{{ else }}Pembayarannya dibatalkan. / The payment was undone.{{ end }}</span>
+            <ul class="mt-4">{{ range . }}<li class="mb-4"><strong data-verbatim>{{ .Label }}</strong>: <span>baris / row</span> {{ formatDate .Day }}{{ if $choose }}, {{ formatCurrency .Currency .Amount }}{{ end }}.
+                <span>{{ if eq .Ended "GONE" }}Barisnya tidak ada lagi; pembayaran ini dikurangkan lagi bila tidak ada baris lain. / The row is gone; the payment is taken off again unless there is another row.{{ else if eq .Ended "ENTRY" }}Barisnya ternyata sama dengan transaksi yang sudah dicatat; bila itu pembayaran ini, pilih transaksinya. / The row turned out to be an entry that was recorded before; if that is this payment, choose the entry.{{ else if eq .Ended "WAITING" }}Pembukuan atau pencocokan barisnya dibatalkan; pilih lagi bila memang ini barisnya. / The row is not booked or reconciled any more; choose it again if it is the one.{{ else if eq .Ended "BOOKED" }}Barisnya kemudian dibukukan sebagai hal lain; pilih lagi bila memang ini barisnya. / The row was booked as something else later; choose it again if it is the one.{{ else }}Pembayarannya dibatalkan. / The payment was undone.{{ end }}</span>
                 <span class="text-muted text-sm"><span>Dihubungkan oleh / Linked by</span> <span data-verbatim>{{ .SaidBy }}</span>, {{ formatDateTime .SaidAt }}</span>
-                {{ if and $manage (eq .Ended "UNDONE") }}<form method="post" action="/finance/forecasting/payments" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="payment" value="{{ .Payment }}"><button type="submit" class="btn btn--secondary btn--sm" name="answer" value="undo">Hapus / Remove</button></form>
-                {{ else if $manage }}<a class="btn btn--secondary btn--sm" href="/finance/forecasting/payments?payment={{ .Payment }}">Pilih baris / Choose rows</a>{{ end }}</li>{{ end }}</ul>
+                {{ if and $choose (eq .Ended "UNDONE") }}<form method="post" action="/finance/forecasting/payments" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="payment" value="{{ .Payment }}"><button type="submit" class="btn btn--secondary btn--sm" name="answer" value="undo">Hapus / Remove</button></form>
+                {{ else if $choose }}<a class="btn btn--secondary btn--sm" href="/finance/forecasting/payments?payment={{ .Payment }}">Pilih baris / Choose rows</a>{{ end }}</li>{{ end }}</ul>
         </section>{{ end }}
+        {{ if and .Data.Manage (not $choose) }}<div class="alert alert-info" role="status">Memilih baris mutasi untuk sebuah pembayaran juga membutuhkan izin finance.gl.view, sama seperti melihat rekening bank; mintalah kepada administrator. / Choosing the rows of a payment also needs the permission finance.gl.view, as looking at bank accounts does; ask an administrator for it.</div>{{ end }}
         <section class="card" aria-label="Pembayaran / Payments">
             <p class="text-muted text-sm mb-4">Program hanya mengenali baris dengan jumlah yang sama di rekening yang sama, dari lima hari sebelum sampai 31 hari sesudah hari pembayarannya; atau, untuk gaji dan klaim, satu baris untuk setiap transfer dalam lima hari. Yang lain dikurangkan sampai seseorang memilih barisnya. / The program only recognises a row of the same amount on the same account, from five days before the day of the payment to 31 days after it; or, for payroll and claims, a row for every single transfer within five days. The others are taken off until somebody chooses their rows.</p>
             <div class="table-wrap"><table class="table">
-                <thead><tr><th scope="col">Dibayar / Paid</th><th scope="col">Pembayaran / Payment</th><th scope="col">Di mutasi bank? / On the statement?</th><th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col" class="numeric-right">Dikurangkan / Taken off</th>{{ if $manage }}<th scope="col"><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
+                <thead><tr><th scope="col">Dibayar / Paid</th><th scope="col">Pembayaran / Payment</th><th scope="col">Di mutasi bank? / On the statement?</th><th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col" class="numeric-right">Dikurangkan / Taken off</th>{{ if $choose }}<th scope="col"><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
                 <tbody>{{ range .Data.Payments }}<tr>
                     <td class="whitespace-nowrap">{{ formatDate .Day }}</td>
                     <td>{{ if and .Link (pathAllowed .Link.Route) }}<a href="{{ .Link.Href }}" data-verbatim>{{ .Label }}</a>{{ else }}<span data-verbatim>{{ .Label }}</span>{{ end }}</td>
                     <td>{{ template "payment_state" . }}
                         {{- if .Rows }}<br><span class="text-muted text-sm"><span>{{ len .Rows }} baris, dari / {{ len .Rows }} rows, from</span> {{ formatDate (index .Rows 0).Day }}</span>{{ end }}
                         {{- range .Same }}<br><span class="text-muted text-sm"><span>Mungkin / Maybe</span> {{ formatDate .Day }}, <span data-verbatim>{{ .Account }}</span>{{ template "payment_row_marks" . }}</span>{{ end }}
-                        {{- if .Others }}<br><span class="text-muted text-sm">{{ .Others }} baris lain dengan jumlah lain pada hari-hari itu / {{ .Others }} other rows of other amounts in those days</span>{{ end }}</td>
+                        {{- if .Others }}<br><span class="text-muted text-sm">{{ .Others }} baris lain yang bisa dipilih / {{ .Others }} other rows to choose from</span>{{ end }}</td>
                     <td class="numeric-right whitespace-nowrap">{{ formatCurrency .Currency .Amount }}</td>
-                    <td class="numeric-right whitespace-nowrap">{{ if or (eq .State "SEEN") (eq .State "LINKED") }}-{{ else }}{{ formatCurrency .Currency .Missing }}{{ end }}</td>
-                    {{ if $manage }}<td><a class="btn btn--secondary btn--sm" href="/finance/forecasting/payments?payment={{ .Key }}">{{ if or (eq .State "SEEN") (eq .State "LINKED") }}Periksa / Check{{ else }}Pilih baris / Choose rows{{ end }}</a></td>{{ end }}
+                    <td class="numeric-right whitespace-nowrap">{{ if or (eq .State "SEEN") (eq .State "LINKED") (eq .State "OFF") }}-{{ else }}{{ formatCurrency .Currency .Missing }}{{ end }}</td>
+                    {{ if $choose }}<td><a class="btn btn--secondary btn--sm" href="/finance/forecasting/payments?payment={{ .Key }}">{{ if or (eq .State "SEEN") (eq .State "LINKED") }}Periksa / Check{{ else }}Pilih baris / Choose rows{{ end }}</a></td>{{ end }}
                 </tr>{{ else }}<tr><td colspan="6" class="table-empty">Tidak ada pembayaran seperti itu / There are no such payments</td></tr>{{ end }}</tbody>
             </table></div>
             {{ if or .Data.Earlier .Data.Later }}<p class="text-muted text-sm mt-4">{{ .Data.First }}–{{ .Data.Until }} <span>dari / of</span> {{ .Data.Count }}

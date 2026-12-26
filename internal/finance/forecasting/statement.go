@@ -39,26 +39,48 @@ type bankRow struct {
 	Day         time.Time
 	State       string // WAITING for somebody to book it, STATED: on a statement and dealt with, or RECORDED here before
 	Elsewhere   bool   // booked, but not to an account to which payments go
+	Matched     bool   // an entry that is counted with its row on the statement already
+	ByHand      bool   // an entry that no document has made
 
 	entry    bool       // it is the same money as an entry that was recorded before
 	payments []*payment // it is these: several only when somebody has linked it to them
 	left     int64      // of its amount, what is linked to no payment
+	abroad   bool       // it is linked to a payment in another currency
 }
 
 func (r *bankRow) explained() bool { return r.entry || len(r.payments) > 0 }
 
-// The rows of an account that is switched on and that wait, whatever their age, the entries that can be the same money,
-// and the other rows of statements of about three months: as many days as payments below, and more.
+// rest is what no payment explains of the amount. What the program matches is a payment altogether.
+func (r *bankRow) rest() int64 {
+	if len(r.payments) > 0 && !r.payments[0].linked {
+		return 0
+	}
+	return r.left
+}
+
+// was is what is written down about a row when somebody links it.
+func (r *bankRow) was() string {
+	if r.Elsewhere && r.State == "STATED" {
+		return "ELSEWHERE"
+	}
+	return r.State
+}
+
+// The rows of an account that is switched on and that wait, whatever their age, and the entries that can be the same
+// money; the other rows of statements, and entries that people have made by hand, of about three months: as many days as
+// payments below, and more.
 const bankRows = `WITH waiting AS MATERIALIZED (SELECT t.id,t.bank_account_id,t.amount,t.date FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id WHERE b.company_id=$1 AND b.is_active AND t.status='PENDING' AND t.gl_journal_id IS NULL AND t.date<=$2::date),
 	pays AS MATERIALIZED (SELECT account_id FROM account_mappings WHERE key IN ('ap.payment.ap','ap.payment.cash','ar.payment.ar','ar.payment.cash') AND (company_id=$1 OR company_id IS NULL)
 		UNION SELECT account_id FROM payroll_account_mappings WHERE company_id=$1 AND mapping_type='PAYROLL_PAYABLE' UNION SELECT p.payable_account_id FROM payroll_payment_batches p JOIN payroll_runs r ON r.id=p.run_id WHERE r.company_id=$1
 		UNION SELECT payable_account_id FROM expense_settings WHERE company_id=$1 UNION SELECT payable_account_id FROM hr_expense_claims WHERE company_id=$1 AND payable_account_id IS NOT NULL),
-	taken AS (SELECT id,'WAITING' AS state,FALSE AS elsewhere FROM waiting
-		UNION ALL SELECT r.id,'RECORDED',FALSE FROM bank_transactions r WHERE r.import_run_id IS NULL AND r.status IN ('PENDING','CLEARED','RECONCILED') AND (r.status<>'PENDING' OR r.gl_journal_id IS NOT NULL) AND r.date<=$2::date
-			AND EXISTS (SELECT 1 FROM waiting w WHERE w.bank_account_id=r.bank_account_id AND w.amount=r.amount) AND NOT EXISTS (SELECT 1 FROM bank_transactions other WHERE other.same_as=r.id)
-		UNION ALL SELECT t.id,'STATED',t.gl_journal_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM journal_lines l JOIN pays p ON p.account_id=l.account_id WHERE l.je_id=t.gl_journal_id AND l.account_id<>b.gl_account_id)
-			FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id WHERE b.company_id=$1 AND t.import_run_id IS NOT NULL AND t.status<>'MATCHED' AND (t.status<>'PENDING' OR t.gl_journal_id IS NOT NULL OR NOT b.is_active) AND t.date BETWEEN $2::date-105 AND $2::date)
-	SELECT t.id::text,b.id,b.name,t.description,b.currency,(t.amount*100)::bigint,t.date,x.state,x.elsewhere FROM taken x JOIN bank_transactions t ON t.id=x.id JOIN bank_accounts b ON b.id=t.bank_account_id ORDER BY t.date,t.created_at,t.id`
+	entries AS (SELECT r.*,other.id IS NOT NULL AS matched,r.gl_journal_id IS NULL OR j.source_module LIKE 'FINANCE.BANKING%' AS by_hand FROM bank_transactions r JOIN bank_accounts b ON b.id=r.bank_account_id
+		LEFT JOIN bank_transactions other ON other.same_as=r.id LEFT JOIN journal_entries j ON j.id=r.gl_journal_id
+		WHERE b.company_id=$1 AND r.import_run_id IS NULL AND r.status IN ('PENDING','CLEARED','RECONCILED') AND (r.status<>'PENDING' OR r.gl_journal_id IS NOT NULL) AND r.date<=$2::date),
+	taken AS (SELECT id,'WAITING' AS state,FALSE AS matched,FALSE AS by_hand FROM waiting
+		UNION ALL SELECT id,'RECORDED',matched,by_hand FROM entries WHERE by_hand AND amount<0 AND date>=$2::date-105 OR NOT matched AND (bank_account_id,amount) IN (SELECT w.bank_account_id,w.amount FROM waiting w)
+		UNION ALL SELECT t.id,'STATED',FALSE,FALSE FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id WHERE b.company_id=$1 AND t.import_run_id IS NOT NULL AND t.status<>'MATCHED' AND (t.status<>'PENDING' OR t.gl_journal_id IS NOT NULL OR NOT b.is_active) AND t.date BETWEEN $2::date-105 AND $2::date)
+	SELECT t.id::text,b.id,b.name,t.description,b.currency,(t.amount*100)::bigint,t.date,x.state,
+		t.gl_journal_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM journal_lines l JOIN pays p ON p.account_id=l.account_id WHERE l.je_id=t.gl_journal_id AND l.account_id<>b.gl_account_id),x.matched,x.by_hand FROM taken x JOIN bank_transactions t ON t.id=x.id JOIN bank_accounts b ON b.id=t.bank_account_id ORDER BY t.date,t.created_at,t.id`
 
 // payment is money that somebody recorded as paid, and that its bank account knows nothing of. Receipts of customers
 // are among them: the rows that show them are not to be taken for something else.
@@ -70,6 +92,7 @@ type payment struct {
 	Cents    int64 // below zero, except for receipts
 	Day      time.Time
 	Account  int64 // 0 when it names none
+	Off      bool  // that account is switched off: its balance does not count, and what has left it neither
 
 	missing int64 // of its amount, what is on no statement
 	rows    []*bankRow
@@ -78,20 +101,21 @@ type payment struct {
 	said    []link          // all that was said about it, also of rows that are gone
 }
 
-const payments = `SELECT x.key,x.ref,x.label,x.currency,x.cents,x.day,COALESCE(x.account,0) FROM (
+const payments = `SELECT x.key,x.ref,x.label,x.currency,x.cents,x.day,COALESCE(x.account,0),COALESCE(NOT k.is_active,FALSE) FROM (
 		SELECT 'payroll:'||x.id AS key,'payroll-run:'||x.run_id AS ref,p.code AS label,b.currency::text,(-x.amount*100)::bigint AS cents,x.paid_on AS day,b.id AS account FROM payroll_payments x JOIN payroll_runs r ON r.id=x.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN bank_accounts b ON b.id=x.bank_account_id WHERE r.company_id=$1 AND x.undone_at IS NULL
 		UNION ALL SELECT 'claims:'||x.id,'expense-payment:'||x.id,TO_CHAR(x.paid_on,'YYYY-MM-DD'),b.currency,(-x.amount*100)::bigint,x.paid_on,b.id FROM expense_payments x JOIN bank_accounts b ON b.id=x.bank_account_id WHERE x.company_id=$1 AND x.undone_at IS NULL
 		UNION ALL SELECT 'supplier:'||p.id,'ap-payment:'||p.id,p.number||COALESCE(' · '||s.name,''),COALESCE(p.currency::text,c.base_currency),(-p.amount*100)::bigint,p.paid_at,NULL FROM ap_payments p JOIN companies c ON c.id=p.company_id LEFT JOIN suppliers s ON s.id=p.supplier_id
 			WHERE p.company_id=$1 AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
 		UNION ALL SELECT 'customer:'||p.id,'ar-payment:'||p.id,p.number,COALESCE(p.currency::text,c.base_currency),(p.amount*100)::bigint,p.paid_at::date,NULL FROM ar_payments p JOIN companies c ON c.id=p.company_id
 			WHERE p.company_id=$1 AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND p.paid_at::date<=$2::date AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id=p.id)) x
-	WHERE x.day>$2::date-100 AND x.day<$3::date ORDER BY x.day,x.key`
+	LEFT JOIN bank_accounts k ON k.id=x.account AND k.company_id=$1 WHERE x.day>$2::date-100 AND x.day<$3::date ORDER BY x.day,x.key`
 
 // link is what somebody said about a payment and a row of a statement: that they are the same money, or that they are not.
 type link struct {
 	Payment, Row string
 	Is           bool
-	Ended        string // GONE, ENTRY or WAITING when the row is not what it was; UNDONE when the payment is not there
+	Was          string // the row at that time, as bankRow.was says
+	Ended        string // GONE, ENTRY, WAITING or BOOKED when the row is not what it was; UNDONE when the payment is not there
 	Label        string // of the payment
 	Currency     string
 	Cents        int64 // of the row, as its day
@@ -100,12 +124,24 @@ type link struct {
 	SaidAt       time.Time
 }
 
-// An import can be undone, a row can turn out to be an entry that was recorded before, and one that was booked or
-// reconciled can wait again. What was said about it does not hold any more then.
-const links = `SELECT l.payment,l.bank_transaction_id::text,l.is_payment,CASE WHEN t.id IS NULL THEN 'GONE' WHEN t.status='MATCHED' THEN 'ENTRY' WHEN l.dealt_with AND t.status='PENDING' AND t.gl_journal_id IS NULL THEN 'WAITING' ELSE '' END,
+// An import can be undone, and a row can turn out to be an entry that was recorded before. What was said about it does not
+// hold any more then. For what else can become of a row see endedBy.
+const links = `SELECT l.payment,l.bank_transaction_id::text,l.is_payment,l.was,CASE WHEN t.id IS NULL THEN 'GONE' WHEN t.status='MATCHED' THEN 'ENTRY' ELSE '' END,
 		l.label,l.currency,(l.amount*100)::bigint,l.day,COALESCE(NULLIF(u.name,''),u.email,''),l.said_at
 	FROM forecast_payment_rows l LEFT JOIN (bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id AND b.company_id=$1) ON t.id=l.bank_transaction_id LEFT JOIN users u ON u.id=l.said_by
-	WHERE l.company_id=$1 ORDER BY l.day,l.bank_transaction_id`
+	WHERE l.company_id=$1 ORDER BY l.said_at,l.payment,l.day,l.bank_transaction_id`
+
+// endedBy says why a link does not hold any more: a row that was booked or reconciled waits again, or one that was not
+// booked as something else is now.
+func (l link) endedBy(row *bankRow) string {
+	switch now := row.was(); {
+	case now == "WAITING" && l.Was != "WAITING":
+		return "WAITING"
+	case now == "ELSEWHERE" && l.Was != "ELSEWHERE":
+		return "BOOKED"
+	}
+	return ""
+}
 
 // paidParts are the transfers of a payroll, one for each employee, and of claims that were paid together: one for each
 // employee or for each claim. Way tells these two apart.
@@ -198,7 +234,7 @@ func (c calendar) at(p *payment, cents int64, apart, early int) *bankRow {
 
 // statement is what the rows of the bank accounts explain.
 type statement struct {
-	rows     []*bankRow // of statements, and others that wait
+	rows     []*bankRow // by day
 	payments []*payment
 	ended    []link // that somebody made and that do not hold any more
 }
@@ -235,13 +271,11 @@ func newStatement(all []*bankRow, paid []*payment, said []link, consists func() 
 	s := &statement{payments: paid}
 	var entries []*payment
 	for _, row := range all {
-		if row.State == "RECORDED" {
+		if row.left = row.Cents; row.State == "RECORDED" && !row.Matched {
 			entries = append(entries, &payment{Account: row.Account, Currency: row.Currency, Cents: row.Cents, Day: row.Day})
-			continue
 		}
-		row.left = row.Cents
-		s.rows = append(s.rows, row)
 	}
+	s.rows = slices.SortedStableFunc(slices.Values(all), func(a, b *bankRow) int { return a.Day.Compare(b.Day) })
 	for _, p := range paid {
 		p.missing, p.refused = p.Cents, map[string]bool{}
 	}
@@ -252,7 +286,7 @@ func newStatement(all []*bankRow, paid []*payment, said []link, consists func() 
 		if row.State == "WAITING" {
 			waiting.put(row)
 		}
-		if !row.Elsewhere {
+		if row.State != "RECORDED" && !row.Elsewhere {
 			shown.put(row)
 		}
 	}
@@ -313,7 +347,8 @@ func (p *payment) together(amounts []int64, rows calendar) {
 	}
 }
 
-// follow does what people have said. A row can be several payments, up to its amount: banks take many out as one.
+// follow does what people have said. A row can be several payments, up to its amount: banks take many out as one. In
+// another currency nobody knows how much of it is a payment, so it is all of each.
 func (s *statement) follow(said []link) {
 	rows, paid := map[string]*bankRow{}, map[string]*payment{}
 	for _, row := range s.rows {
@@ -324,6 +359,9 @@ func (s *statement) follow(said []link) {
 	}
 	for _, l := range said {
 		p, row := paid[l.Payment], rows[l.Row]
+		if l.Is && l.Ended == "" && row != nil {
+			l.Ended = l.endedBy(row)
+		}
 		if p != nil {
 			p.said = append(p.said, l)
 		} else {
@@ -338,8 +376,12 @@ func (s *statement) follow(said []link) {
 		case !l.Is:
 			p.refused[l.Row] = true
 		default:
-			most := max(p.missing, row.left) // both are below zero
-			p.linked, p.missing, row.left = true, p.missing-most, row.left-most
+			if p.linked = true; row.Currency != p.Currency {
+				p.missing, row.left, row.abroad = 0, 0, true
+			} else {
+				most := max(p.missing, row.left) // both are below zero
+				p.missing, row.left = p.missing-most, row.left-most
+			}
 			p.rows, row.payments = append(p.rows, row), append(row.payments, p)
 		}
 	}
@@ -350,23 +392,37 @@ func (s *statement) unbooked() []*bankRow {
 	return slices.DeleteFunc(slices.Clone(s.rows), func(row *bankRow) bool { return row.State != "WAITING" || row.entry })
 }
 
-// candidates are the rows that somebody can link to a payment: those of the same amount first, then those of the nearest
-// days. What is linked to other payments altogether is not among them.
+// offered calls do for each row that somebody can link to a payment: money that has left an account within a month before
+// or after it, on a statement or as an entry that somebody has made by hand. Rows that are other payments altogether, as
+// somebody has said, are not among them.
+func (s *statement) offered(p *payment, do func(*bankRow)) {
+	first, _ := slices.BinarySearchFunc(s.rows, p.Day.AddDate(0, 0, -lateDays), func(row *bankRow, day time.Time) int { return row.Day.Compare(day) })
+	for _, row := range s.rows[first:] {
+		if daysApart(p.Day, row.Day) > lateDays {
+			return
+		}
+		if row.Cents < 0 && (row.State != "RECORDED" || row.ByHand) && (row.left != 0 || row.abroad && row.Currency != p.Currency || slices.Contains(row.payments, p)) {
+			do(row)
+		}
+	}
+}
+
+// candidates are these rows: those of the same amount first, then the others in that currency, then those in other ones,
+// each beginning with the nearest days.
 func (s *statement) candidates(p *payment) []*bankRow {
 	var list []*bankRow
-	for _, row := range s.rows {
-		if apart := daysApart(p.Day, row.Day); row.Cents < 0 && row.Currency == p.Currency && apart >= -lateDays && apart <= lateDays && (row.left != 0 || slices.Contains(row.payments, p)) {
-			list = append(list, row)
-		}
-	}
-	rank := func(row *bankRow) int {
+	places := map[*bankRow]int{}
+	s.offered(p, func(row *bankRow) {
 		apart := daysApart(p.Day, row.Day)
-		if row.Cents != p.Cents {
-			apart += 1000
+		place := max(apart, -apart)
+		if row.Currency != p.Currency {
+			place += 2000
+		} else if row.Cents != p.Cents {
+			place += 1000
 		}
-		return max(apart, -apart)
-	}
-	slices.SortStableFunc(list, func(a, b *bankRow) int { return rank(a) - rank(b) })
+		list, places[row] = append(list, row), place
+	})
+	slices.SortStableFunc(list, func(a, b *bankRow) int { return places[a] - places[b] })
 	return list
 }
 
@@ -422,7 +478,7 @@ func (s *statement) entries(today time.Time) []entry {
 		if !p.reported(today) {
 			continue
 		}
-		if p.missing == 0 {
+		if p.missing == 0 || p.Off {
 			continue
 		}
 		e := entry{Kind: string(SourceTypeUnseenPayment), Ref: p.Ref, Label: p.Label, Currency: p.Currency, Amount: amountOf(p.missing), Day: today, Certainty: string(CertaintyCommitted), Count: 1, Counts: true}

@@ -669,15 +669,16 @@ func (q *Queries) RemoveForecastScenario(ctx context.Context, arg RemoveForecast
 }
 
 const sayForecastPaymentRows = `-- name: SayForecastPaymentRows :exec
-INSERT INTO forecast_payment_rows (company_id, payment, bank_transaction_id, is_payment, dealt_with, label, currency, amount, day, said_by)
-SELECT b.company_id, $1, t.id, $2, NOT (t.status = 'PENDING' AND t.gl_journal_id IS NULL), $3, b.currency, t.amount, t.date, $4::bigint
-FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id WHERE b.company_id = $5 AND t.id = ANY($6::uuid[])
-ON CONFLICT (company_id, payment, bank_transaction_id) DO UPDATE SET is_payment = EXCLUDED.is_payment, dealt_with = EXCLUDED.dealt_with, said_by = EXCLUDED.said_by, said_at = NOW()
+INSERT INTO forecast_payment_rows (company_id, payment, bank_transaction_id, is_payment, was, label, currency, amount, day, said_by)
+SELECT b.company_id, $1, t.id, $2, $3, $4, b.currency, t.amount, t.date, $5::bigint
+FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id WHERE b.company_id = $6 AND t.id = ANY($7::uuid[])
+ON CONFLICT (company_id, payment, bank_transaction_id) DO UPDATE SET is_payment = EXCLUDED.is_payment, was = EXCLUDED.was, said_by = EXCLUDED.said_by, said_at = NOW()
 `
 
 type SayForecastPaymentRowsParams struct {
 	Payment          string        `json:"payment"`
 	IsPayment        bool          `json:"is_payment"`
+	Was              string        `json:"was"`
 	Label            string        `json:"label"`
 	SaidBy           int64         `json:"said_by"`
 	CompanyID        int64         `json:"company_id"`
@@ -689,6 +690,7 @@ func (q *Queries) SayForecastPaymentRows(ctx context.Context, arg SayForecastPay
 	_, err := q.db.Exec(ctx, sayForecastPaymentRows,
 		arg.Payment,
 		arg.IsPayment,
+		arg.Was,
 		arg.Label,
 		arg.SaidBy,
 		arg.CompanyID,

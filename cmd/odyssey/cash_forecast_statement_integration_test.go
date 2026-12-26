@@ -48,10 +48,14 @@ func (w *forecastSuite) supplied(amount string, day int) string {
 // booked is a row of a statement that somebody has booked to an account.
 func (w *forecastSuite) booked(amount string, day int, account int64) string {
 	row := w.stated(amount, day)
+	w.books(row, amount, account)
+	return row
+}
+
+func (w *forecastSuite) books(row, amount string, account int64) {
 	entry := w.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,company_id) SELECT MAX(id),CURRENT_DATE,'FINANCE.BANKING','x',$1 FROM periods RETURNING id`, w.company)
 	w.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,-$4::numeric,0),($1,$3,0,-$4::numeric)`, entry, account, w.ledger, amount)
 	w.exec(`UPDATE bank_transactions SET status='CLEARED',gl_journal_id=$2 WHERE id=$1`, row, entry)
-	return row
 }
 
 func (w *forecastSuite) account(name, kind string) int64 {
@@ -176,8 +180,9 @@ func TestSomebodyLinksAPaymentToItsRows(t *testing.T) {
 	eachForecast(t, "rows of other amounts", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
 		other, _, _ := w.httpSuite.company("B")
 		w.httpSuite.user("viewer", w.company, "finance.forecast.view")
-		w.httpSuite.user("elsewhere", other, "finance.forecast.manage")
-		viewer, elsewhere, clerk := w.signIn("viewer"), w.signIn("elsewhere"), (*sweepClient)(nil)
+		w.httpSuite.user("manager", w.company, "finance.forecast.manage")
+		w.httpSuite.user("elsewhere", other, "finance.forecast.manage", "finance.gl.view")
+		viewer, manager, elsewhere, clerk := w.signIn("viewer"), w.signIn("manager"), w.signIn("elsewhere"), (*sweepClient)(nil)
 		look := func(c *sweepClient, path string) string { return c.do(http.MethodGet, path, nil, nil).Body.String() }
 
 		key := w.paid(w.payroll(-3, 900), -3)
@@ -185,12 +190,16 @@ func TestSomebodyLinksAPaymentToItsRows(t *testing.T) {
 		opening("98193", "the program cannot tell, and says so")
 		require.Equal(t, "1 -900.00", w.remark("UNSEEN"))
 		require.Contains(t, look(w.c, forecastPath), `href="`+paymentsPath+`"`)
-		require.Contains(t, look(w.c, paymentsPath), "3 other rows of other amounts")
+		require.Contains(t, look(w.c, paymentsPath), "3 other rows to choose from")
 
-		// Who only looks at the forecast does not see the rows, and others see nothing at all.
-		require.NotContains(t, look(viewer, paymentsPath)+look(viewer, paymentsPath+"?payment="+key), one)
+		// Who may not see the statement does not see its rows here, and others see nothing at all.
 		form := w.form(w.c, key, "link", one, two)
-		require.Equal(t, http.StatusForbidden, viewer.do(http.MethodPost, paymentsPath, form, nil).Code)
+		for _, c := range []*sweepClient{viewer, manager} {
+			require.NotContains(t, look(c, paymentsPath)+look(c, paymentsPath+"?payment="+key), one)
+			require.Equal(t, http.StatusForbidden, c.do(http.MethodPost, paymentsPath, form, nil).Code)
+		}
+		require.Contains(t, look(manager, paymentsPath), "also needs the permission finance.gl.view")
+		require.NotContains(t, look(viewer, paymentsPath)+look(w.c, paymentsPath), "finance.gl.view")
 		require.Equal(t, http.StatusNotFound, elsewhere.do(http.MethodPost, paymentsPath, form, nil).Code)
 		require.Equal(t, http.StatusNotFound, elsewhere.do(http.MethodGet, paymentsPath+"?payment="+key, nil, nil).Code)
 		require.NotContains(t, look(elsewhere, paymentsPath), key)
@@ -230,6 +239,11 @@ func TestSomebodyLinksAPaymentToItsRows(t *testing.T) {
 		}
 		opening("99099", "the payment is not on the statement any more")
 		require.Contains(t, look(w.c, paymentsPath), "The row is gone")
+		require.Contains(t, look(w.c, paymentsPath), "-450,00")
+		for _, c := range []*sweepClient{viewer, manager} {
+			require.Contains(t, look(c, paymentsPath), "The row is gone")
+			require.NotContains(t, look(c, paymentsPath), "450,00", "it may be a salary")
+		}
 
 		// Its link ends when a row is not reconciled any more, and when the payment is undone.
 		again := w.stated("-900", -20)
@@ -279,6 +293,63 @@ func TestSomebodyLinksAPaymentToItsRows(t *testing.T) {
 		require.Contains(t, w.c.do(http.MethodGet, paymentsPath, nil, nil).Body.String(), "booked as something else")
 		w.says(key, "link", row)
 		opening("95000", "somebody knows better")
+	})
+	eachForecast(t, "a row that is booked as something else later", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		key, row := w.supplied("5000", -2), w.stated("-5000", -20)
+		opening("90000", "too far from the payment")
+		w.says(key, "link", row)
+		opening("95000", "linked while it waits")
+		w.books(row, "-5000", w.account("RENT", "EXPENSE"))
+		opening("90000", "now the books say that it is the rent")
+		require.Contains(t, w.c.do(http.MethodGet, paymentsPath, nil, nil).Body.String(), "booked as something else later")
+		w.says(key, "link", row)
+		opening("95000", "somebody has seen that, and says it again")
+	})
+	eachForecast(t, "a bill in another currency", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		w.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source,fetched_at) VALUES('IDR','XTS',CURRENT_DATE,100,'MANUAL',NOW()) ON CONFLICT DO NOTHING`)
+		key := w.supplied("10", -2)
+		w.exec(`UPDATE ap_payments SET currency='XTS' WHERE company_id=$1`, w.company)
+		lowest := func() string {
+			w.refresh(w.scenario())
+			return w.text(`SELECT status||' '||TRIM_SCALE(lowest) FROM forecast_runs WHERE id=(SELECT MAX(id) FROM forecast_runs WHERE company_id=$1)`, w.company)
+		}
+		page := func() string { return w.c.do(http.MethodGet, paymentsPath+"?payment="+key, nil, nil).Body.String() }
+		require.Contains(t, page(), "There are no rows to choose")
+		row := w.stated("-1000", -1)
+		require.Equal(t, "COMPLETED 98000", lowest(), "1,000 have left, and the 10 are worth as much")
+		require.NotContains(t, page(), "There are no rows to choose")
+		require.Contains(t, page(), "IDR -1.000,00")
+		w.says(key, "link", row)
+		require.Equal(t, "COMPLETED 99000", lowest(), "they are the same money")
+	})
+	eachForecast(t, "an entry that somebody has made", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		key, entry := w.supplied("5000", -2), w.recorded("-5000", -1)
+		opening("90000", "the program does not know what the entry is")
+		page := func(path string) string { return w.c.do(http.MethodGet, path, nil, nil).Body.String() }
+		require.Contains(t, page(paymentsPath), "recorded by hand")
+		w.says(key, "link", entry)
+		opening("95000", "it is the payment")
+
+		// The statement comes, and somebody links its row before it is matched with the entry.
+		w.says(key, "undo")
+		row := w.stated("-5000", 0)
+		w.says(key, "link", row)
+		_, clerk := w.everything("clerk", w.company)
+		clerk.tell("/finance/banking/transactions/"+row+"/reconcile", url.Values{"same_as": {entry}})
+		require.Equal(t, "MATCHED", w.text(`SELECT status FROM bank_transactions WHERE id=$1`, row))
+		opening("90000", "the row does not count any more")
+		require.Contains(t, page(paymentsPath), "if that is this payment, choose the entry")
+		w.says(key, "link", entry)
+		opening("95000", "the entry counts in its place")
+	})
+	eachForecast(t, "an account that is switched off", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		old := w.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Old','O'||$2,'IDR',$3) RETURNING id`, w.company, w.suffix, w.ledger)
+		w.bank = old
+		w.paid(w.payroll(-3, 920), -3)
+		opening("99080", "not on the statement yet")
+		w.exec(`UPDATE bank_accounts SET is_active=FALSE WHERE id=$1`, old)
+		opening("100000", "the balance of that account does not count, and what has left it neither")
+		require.Contains(t, w.c.do(http.MethodGet, paymentsPath, nil, nil).Body.String(), "Account switched off")
 	})
 	eachForecast(t, "one row for two payments", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
 		one, two, three := w.supplied("900", -2), w.supplied("600", -2), w.supplied("100", -2)

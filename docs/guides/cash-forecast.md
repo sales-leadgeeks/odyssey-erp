@@ -7,15 +7,17 @@ people add to that. Served by `v0.11-finance` and `full`.
 | What | Permission |
 |---|---|
 | See the forecast, what it is made of, scenarios, comparisons and exports | `finance.forecast.view` or `finance.forecast.manage` |
-| Refresh it, keep scenarios and adjustments, link payments to rows of the statement, be told when cash runs short | `finance.forecast.manage` |
+| Refresh it, keep scenarios and adjustments, be told when cash runs short | `finance.forecast.manage` |
+| Link payments to rows of the statement | `finance.forecast.manage` and `finance.gl.view` |
 | Switch it on, for how many weeks, and what it assumes | `finance.automation.manage`, on `/finance/treasury/rules` |
 
 A line leads to its invoice, order, payroll, batch or bank account only for those who may open
 that page. Everybody who sees the forecast sees numbers, names and amounts of the lines. **The
 total of a payroll run is one of them: where a company has one employee, that is the salary of that
 person.** Give `finance.forecast.view` only to people who may know that. Expense claims are one line,
-without names. Who has `finance.forecast.manage` also sees money out on the statements, with its
-description, when they choose the rows of a payment; for a payroll these can be single salaries.
+without names. Rows of statements can be single salaries; only who may look at the bank accounts
+(`finance.gl.view`) sees them here, when they choose the rows of a payment. When somebody has linked a payroll
+to all of its transfers but one, what is left of it is that one, in the forecast as well.
 
 ## Every morning
 
@@ -93,18 +95,20 @@ A row that somebody has booked to an account that is not for payments (an expens
 matched, nor are sums. **Everything else is taken off the balance and named**, and a person links it.
 
 `/finance/forecasting/payments` lists the payments of the last month, with rows of the same amount that may
-be the one. Somebody with `finance.forecast.manage` opens a payment and chooses
+be the one. Somebody who may link them opens a payment and chooses
 
 - **These rows are the payment**: one or several, of any amount, from 31 days before the payment to 31 days
   after it. If they come to less, the rest is still taken off. A row can be chosen for several
-  payments, up to its amount, as banks take a list of transfers out as one;
+  payments, up to its amount, as banks take a list of transfers out as one. Entries that somebody has made
+  by hand are among them, and rows in other currencies: such a row is the whole payment;
 - **None of these**: the program does not match the rows on that page with this payment. Rows that
   come later are not meant.
 
 What people have linked comes before what the program matches. A link ends when its row is gone (the
-import was undone), turns out to be an entry that was recorded before, or is not booked or
-reconciled any more, and when the payment is undone. The page says so for a month, and the payment
-is taken off again. All of this counts for all scenarios from the next refresh on, and is in the audit
+import was undone), turns out to be an entry that was recorded before, is not booked or
+reconciled any more, or is booked as something else later, and when the payment is undone. The page says
+so for a month, and the payment is taken off again until somebody links it anew. A payment from a
+bank account that is switched off is not taken off, as the balance of that account does not count. All of this counts for all scenarios from the next refresh on, and is in the audit
 trail (`forecast_payment_rows`).
 
 ### Taxes

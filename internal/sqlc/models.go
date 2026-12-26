@@ -2669,7 +2669,7 @@ type ForecastPaymentRow struct {
 	Payment           string             `json:"payment"`
 	BankTransactionID pgtype.UUID        `json:"bank_transaction_id"`
 	IsPayment         bool               `json:"is_payment"`
-	DealtWith         bool               `json:"dealt_with"`
+	Was               string             `json:"was"`
 	Label             string             `json:"label"`
 	Currency          string             `json:"currency"`
 	Amount            pgtype.Numeric     `json:"amount"`

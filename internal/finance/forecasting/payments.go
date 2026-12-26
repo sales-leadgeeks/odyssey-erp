@@ -23,23 +23,24 @@ type shownPayment struct {
 	Day                  time.Time
 	Link                 *Link
 	Amount, Missing      string
-	State                string // SEEN by the program; LINKED or PARTLY by somebody; NONE of the rows, said somebody; UNSEEN
+	State                string // SEEN by the program; LINKED or PARTLY by somebody; NONE of the rows, said somebody; UNSEEN, or OFF with its account
 	Rows                 []shownRow
 	Said                 bool // something was, which can be undone
 	SaidBy               string
 	SaidAt               time.Time
 	Same                 []shownRow // which somebody may link to it, of the same amount: the first few
-	Others               int        // and of other amounts
+	Others               int        // and any others
 }
 
 // shownRow is a row of a statement, and why the program does not take it for the payment.
 type shownRow struct {
 	ID, Account, Description string
 	Day                      time.Time
-	Amount                   string
+	Currency, Amount         string
 	Elsewhere                bool   // it was booked to an account to which no payments go
 	OtherAccount             bool   // it is on another bank account than the payment names
 	Entry                    bool   // it is the same money as an entry that was recorded before
+	ByHand                   bool   // it is an entry that somebody has made
 	For                      string // the payment that it is
 	Linked, Refused          bool   // somebody said that it is this payment, or that it is not
 }
@@ -48,15 +49,19 @@ func (p *payment) state() string {
 	switch {
 	case p.linked && p.missing == 0:
 		return "LINKED"
-	case p.linked:
-		return "PARTLY"
 	case p.missing == 0:
 		return "SEEN"
+	case p.Off:
+		return "OFF"
+	case p.linked:
+		return "PARTLY"
 	case len(p.refused) > 0:
 		return "NONE"
 	}
 	return "UNSEEN"
 }
+
+func (p *payment) takenOff() bool { return p.missing != 0 && !p.Off }
 
 // asSeen changes whenever somebody says something about the payment.
 func (p *payment) asSeen() string {
@@ -68,7 +73,7 @@ func (p *payment) asSeen() string {
 }
 
 func (p *payment) shown(row *bankRow) shownRow {
-	s := shownRow{ID: row.ID, Account: row.Name, Description: row.Description, Day: row.Day, Amount: amountOf(row.Cents), Elsewhere: row.Elsewhere, OtherAccount: p.Account != 0 && p.Account != row.Account, Entry: row.entry, Refused: p.refused[row.ID]}
+	s := shownRow{ID: row.ID, Account: row.Name, Description: row.Description, Day: row.Day, Currency: row.Currency, Amount: amountOf(row.Cents), Elsewhere: row.Elsewhere, OtherAccount: p.Account != 0 && p.Account != row.Account, Entry: row.entry, ByHand: row.State == "RECORDED", Refused: p.refused[row.ID]}
 	for _, other := range row.payments {
 		if other == p {
 			s.Linked = p.linked
@@ -99,6 +104,7 @@ func (p *Pages) payments(w http.ResponseWriter, r *http.Request) {
 	identity, _ := shared.IdentityFromContext(r.Context())
 	granted := p.granted(r)
 	manage := anyOf(shared.PermFinanceForecastManage, granted)
+	choose := manage && anyOf(shared.PermFinanceGLView, granted) // whoever may not see the statement does not see its rows here
 	var bank *statement
 	var list []*payment
 	err := pgx.BeginTxFunc(r.Context(), p.pool, booksAtOnce, func(tx pgx.Tx) (err error) {
@@ -109,7 +115,7 @@ func (p *Pages) payments(w http.ResponseWriter, r *http.Request) {
 		p.failed(w, r, err)
 		return
 	}
-	data := map[string]any{"Manage": manage}
+	data := map[string]any{"Manage": manage, "Choose": choose}
 	page := pageOf(r.URL.Query().Get("page"))
 	part := func(count int) (first, last int) {
 		first = min((page-1)*linesPerPage, count)
@@ -122,6 +128,7 @@ func (p *Pages) payments(w http.ResponseWriter, r *http.Request) {
 		for _, row := range one.rows {
 			s.Rows = append(s.Rows, one.shown(row))
 		}
+		slices.SortStableFunc(s.Rows, func(a, b shownRow) int { return a.Day.Compare(b.Day) })
 		for _, l := range one.said {
 			if l.Ended == "" && l.SaidAt.After(s.SaidAt) {
 				s.SaidBy, s.SaidAt = l.SaidBy, l.SaidAt
@@ -129,7 +136,7 @@ func (p *Pages) payments(w http.ResponseWriter, r *http.Request) {
 		}
 		return s
 	}
-	if key := r.URL.Query().Get("payment"); key != "" && manage { // who only looks at the forecast does not see the statement
+	if key := r.URL.Query().Get("payment"); key != "" && choose {
 		at := slices.IndexFunc(list, func(p *payment) bool { return p.Key == key })
 		if at < 0 {
 			p.failed(w, r, ErrNotFound)
@@ -151,15 +158,22 @@ func (p *Pages) payments(w http.ResponseWriter, r *http.Request) {
 	shown := make([]shownPayment, 0, last-first)
 	for _, one := range list[first:last] {
 		s := show(one)
-		if s.State != "SEEN" && s.State != "LINKED" {
-			for _, row := range bank.candidates(one) {
-				switch {
-				case row.Cents != one.Cents:
+		if one.takenOff() {
+			var same []*bankRow
+			bank.offered(one, func(row *bankRow) {
+				if row.Cents == one.Cents && row.Currency == one.Currency && !one.refused[row.ID] {
+					same = append(same, row)
+				} else {
 					s.Others++
-				case len(s.Same) < 3 && !one.refused[row.ID]:
-					s.Same = append(s.Same, one.shown(row))
 				}
+			})
+			slices.SortStableFunc(same, func(a, b *bankRow) int {
+				return max(daysApart(one.Day, a.Day), daysApart(a.Day, one.Day)) - max(daysApart(one.Day, b.Day), daysApart(b.Day, one.Day))
+			})
+			for _, row := range same[:min(3, len(same))] {
+				s.Same = append(s.Same, one.shown(row))
 			}
+			s.Others += len(same) - len(s.Same)
 		}
 		shown = append(shown, s)
 	}
@@ -238,12 +252,14 @@ func (s *Scenarios) LinkRows(ctx context.Context, by shared.RequestIdentity, key
 			return invalid("Pilih jawabannya / Choose the answer")
 		}
 		var named []map[string]any
+		said := map[string][]string{} // by what each of them is now
 		for _, id := range rows {
 			row := offered[id]
 			if row == nil {
 				return shared.ErrChangedMeanwhile // it is gone, or it was linked to another payment
 			}
-			named = append(named, map[string]any{"id": id, "day": row.Day.Format(time.DateOnly), "amount": amountOf(row.Cents)})
+			named = append(named, map[string]any{"id": id, "day": row.Day.Format(time.DateOnly), "currency": row.Currency, "amount": amountOf(row.Cents)})
+			said[row.was()] = append(said[row.was()], id)
 		}
 		for _, l := range p.said {
 			// A box that is empty now, and links that have ended.
@@ -252,12 +268,12 @@ func (s *Scenarios) LinkRows(ctx context.Context, by shared.RequestIdentity, key
 			}
 		}
 		meta["document"], meta["amount"], meta["currency"], meta["rows"], meta["before"] = p.Label, amountOf(p.Cents), p.Currency, named, p.state()
-		return say(ctx, tx, by, sqlc.SayForecastPaymentRowsParams{Payment: key, IsPayment: form.Answer == "link", Label: shared.CleanText(p.Label, 200)}, rows, forget, meta)
+		return say(ctx, tx, by, sqlc.SayForecastPaymentRowsParams{Payment: key, IsPayment: form.Answer == "link", Label: shared.CleanText(p.Label, 200)}, said, forget, meta)
 	})
 }
 
-// say writes it down, for all scenarios.
-func say(ctx context.Context, tx pgx.Tx, by shared.RequestIdentity, about sqlc.SayForecastPaymentRowsParams, rows, forget []string, meta map[string]any) error {
+// say writes it down, for all scenarios. Said has rows by what they are now.
+func say(ctx context.Context, tx pgx.Tx, by shared.RequestIdentity, about sqlc.SayForecastPaymentRowsParams, said map[string][]string, forget []string, meta map[string]any) error {
 	gone, err := uuids(forget)
 	if err != nil {
 		return err
@@ -267,8 +283,8 @@ func say(ctx context.Context, tx pgx.Tx, by shared.RequestIdentity, about sqlc.S
 		return err
 	}
 	action := "delete"
-	if len(rows) > 0 {
-		action, about.CompanyID, about.SaidBy = "update", by.CompanyID, by.UserID
+	for was, rows := range said {
+		action, about.CompanyID, about.SaidBy, about.Was = "update", by.CompanyID, by.UserID, was
 		if about.BankTransactions, err = uuids(rows); err != nil {
 			return err
 		}

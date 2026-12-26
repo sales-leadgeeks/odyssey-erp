@@ -96,8 +96,8 @@ func (w *forecastSuite) stated(amount string, day int) string {
 	return w.text(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status,import_run_id) VALUES($1,CURRENT_DATE+$2::int,$3::numeric,'row','PENDING',$4) RETURNING id::text`, w.bank, day, amount, run)
 }
 
-func (w *forecastSuite) recorded(amount string, day int) {
-	w.exec(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status) VALUES($1,CURRENT_DATE+$2::int,$3::numeric,'entry','CLEARED')`, w.bank, day, amount)
+func (w *forecastSuite) recorded(amount string, day int) string {
+	return w.text(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status) VALUES($1,CURRENT_DATE+$2::int,$3::numeric,'entry','CLEARED') RETURNING id::text`, w.bank, day, amount)
 }
 
 // TestATreasurerUsesTheForecast goes the whole way: from the rule that switches it on, over scenarios, to the notice.
@@ -639,13 +639,22 @@ func TestForecastsAreComparedWithWhatCame(t *testing.T) {
 	w.stated("-250", int(came.Sub(today)/(24*time.Hour)))
 	w.stated("-4000", int(came.Sub(today)/(24*time.Hour))) // which is the payment above
 	w.refresh(main)                                        // the older forecast keeps its sums
-	page := w.c.do(http.MethodGet, forecastPath+"/actuals", nil, nil)
-	require.Equal(t, http.StatusOK, page.Code)
-	text := strings.Join(strings.Fields(strings.NewReplacer("<td>", " ", "</td>", " ", `<td class="numeric-right">`, " ").Replace(page.Body.String())), " ")
+	look := func() string {
+		page := w.c.do(http.MethodGet, forecastPath+"/actuals", nil, nil)
+		require.Equal(t, http.StatusOK, page.Code)
+		return strings.Join(strings.Fields(strings.NewReplacer("<td>", " ", "</td>", " ", `<td class="numeric-right">`, " ").Replace(page.Body.String())), " ")
+	}
+	text := look()
 	require.Contains(t, text, "Pelanggan / Customers 9.000,00 7.500,00 -1.500,00")
 	require.Contains(t, text, "Pemasok / Suppliers -4.000,00 -4.000,00 0,00", "what was paid today is of another week")
 	require.Equal(t, "sum", w.text(`SELECT STRING_AGG(DISTINCT l.source_ref,',') FROM forecast_source_lines l JOIN forecast_runs r ON r.id=l.run_id WHERE r.company_id=$1 AND r.as_of=$2`, w.company, sunday))
 	require.Contains(t, text, "Bank rows that nobody has booked 0,00 -250,00 -250,00")
 	require.Contains(t, text, "Without a forecast of the week before")
+	// Of a row that somebody has linked to a payment, the rest is not booked.
+	ago := int(came.Sub(today) / (24 * time.Hour))
+	w.says(w.supplied("900", ago), "link", w.stated("-1500", ago))
+	text = look()
+	require.Contains(t, text, "Pemasok / Suppliers -4.000,00 -4.900,00 -900,00")
+	require.Contains(t, text, "Bank rows that nobody has booked 0,00 -850,00 -850,00")
 	require.Equal(t, http.StatusOK, w.c.do(http.MethodGet, forecastPath+"/actuals?money=committed&scenario="+main, nil, nil).Code)
 }

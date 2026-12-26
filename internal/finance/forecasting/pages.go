@@ -71,7 +71,7 @@ func (h *Handler) MountPages(r chi.Router, require func(...string) func(http.Han
 	r.Group(func(r chi.Router) {
 		r.Use(require(shared.PermFinanceForecastManage))
 		r.Post("/refresh", p.refresh)
-		r.Post("/payments", p.linkRows)
+		r.With(require(shared.PermFinanceGLView)).Post("/payments", p.linkRows) // they are rows of statements
 		r.Post("/scenarios", p.addScenario)
 		r.Post("/scenarios/{id}", p.changeScenario)
 		r.Post("/scenarios/{id}/remove", p.removeScenario)

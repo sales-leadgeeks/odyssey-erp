@@ -18,8 +18,8 @@
             {{ if $p.Said }}<form method="post" action="/finance/forecasting/payments" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="payment" value="{{ $p.Key }}"><input type="hidden" name="as_seen" value="{{ .Data.AsSeen }}" autocomplete="off"><button type="submit" class="btn btn--secondary btn--sm" name="answer" value="undo">Batalkan yang dikatakan / Undo what was said</button></form>{{ end }}
         </section>
         <section class="card" aria-labelledby="rows">
-            <h2 class="card__title" id="rows">Baris mutasi / Rows of the statement</h2>
-            <p class="text-muted text-sm mt-4">Pilih satu atau beberapa baris yang merupakan pembayaran ini. Bila jumlahnya kurang, sisanya tetap dikurangkan. Satu baris boleh dipilih untuk beberapa pembayaran, sampai jumlahnya habis, bila bank menggabungkannya. / Choose the row or rows that are this payment. If they come to less, the rest is still taken off. A row can be chosen for several payments, up to its amount, if the bank took them out as one.</p>
+            <h2 class="card__title" id="rows">Uang keluar dari rekening bank / Money that left the bank accounts</h2>
+            <p class="text-muted text-sm mt-4">Pilih satu atau beberapa baris yang merupakan pembayaran ini. Bila jumlahnya kurang, sisanya tetap dikurangkan. Satu baris boleh dipilih untuk beberapa pembayaran, sampai jumlahnya habis, bila bank menggabungkannya. Baris dalam mata uang lain berlaku untuk seluruh pembayaran. / Choose the row or rows that are this payment. If they come to less, the rest is still taken off. A row can be chosen for several payments, up to its amount, if the bank took them out as one. A row in another currency is the whole payment.</p>
             <form method="post" action="/finance/forecasting/payments" class="mt-4">
                 <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="payment" value="{{ $p.Key }}"><input type="hidden" name="as_seen" value="{{ .Data.AsSeen }}" autocomplete="off">
                 <div class="table-wrap"><table class="table" aria-labelledby="rows">
@@ -27,8 +27,8 @@
                     <tbody>{{ range .Data.Rows }}<tr>
                         <td><input type="hidden" name="shown" value="{{ .ID }}"><label class="check"><input class="check__input" type="checkbox" name="row" value="{{ .ID }}"{{ if .Linked }} checked{{ end }}> <span data-verbatim>{{ .Description }}</span></label><br><span class="text-muted text-sm"><span data-verbatim>{{ .Account }}</span>{{ template "payment_row_marks" . }}</span></td>
                         <td class="whitespace-nowrap">{{ formatDate .Day }}</td>
-                        <td class="numeric-right whitespace-nowrap">{{ formatCurrency $p.Currency .Amount }}</td>
-                    </tr>{{ else }}<tr><td colspan="3" class="table-empty">Tidak ada uang keluar di mutasi bank pada hari-hari itu / No money left on a statement in those days</td></tr>{{ end }}</tbody>
+                        <td class="numeric-right whitespace-nowrap">{{ formatCurrency .Currency .Amount }}</td>
+                    </tr>{{ else }}<tr><td colspan="3" class="table-empty">Tidak ada baris yang bisa dipilih: dari 31 hari sebelum sampai 31 hari sesudahnya, semua uang keluar di rekening bank sudah menjadi pembayaran lain, atau tidak ada / There are no rows to choose: from 31 days before to 31 days after it, all money that left the bank accounts is other payments, or there is none</td></tr>{{ end }}</tbody>
                 </table></div>
                 {{ if .Data.Rows }}<div class="flex flex-wrap gap-2 mt-4"><button type="submit" class="btn btn--primary" name="answer" value="link">Baris ini pembayarannya / These rows are the payment</button> <button type="submit" class="btn btn--secondary" name="answer" value="none">Tidak satu pun dari ini / None of these</button></div>
                 <p class="text-muted text-sm mt-4">“Tidak satu pun” berlaku untuk baris di halaman ini, dan tidak untuk yang datang kemudian. / “None of these” holds for the rows on this page, and not for those that come later.</p>{{ end }}

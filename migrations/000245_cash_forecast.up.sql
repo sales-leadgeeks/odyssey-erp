@@ -72,10 +72,11 @@ CREATE TABLE forecast_payment_rows (
     payment TEXT NOT NULL, -- 'payroll:', 'claims:' or 'supplier:' and the number of the payment
     bank_transaction_id UUID NOT NULL,
     is_payment BOOLEAN NOT NULL,
-    dealt_with BOOLEAN NOT NULL, -- the row was booked or reconciled at that time
+    -- What the row was at that time: it waited for somebody to book it, was dealt with, was booked as something else, or
+    -- was no row of a statement but an entry of a person.
+    was TEXT NOT NULL CHECK (was IN ('WAITING', 'STATED', 'ELSEWHERE', 'RECORDED')),
     label TEXT NOT NULL, -- of the payment
-    -- What the row was.
-    currency TEXT NOT NULL,
+    currency TEXT NOT NULL, -- of the row, as its amount and day
     amount NUMERIC(15, 2) NOT NULL,
     day DATE NOT NULL,
     said_by BIGINT REFERENCES users (id) ON DELETE SET NULL,
