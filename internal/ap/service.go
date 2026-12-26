@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"time"
@@ -183,6 +182,14 @@ func (s *Service) CreateAPInvoice(ctx context.Context, input CreateAPInvoiceInpu
 // createInvoice stores an invoice. lines, if any, says in the transaction what is left to bill of an order: two people
 // may bill the same at the same moment.
 func (s *Service) createInvoice(ctx context.Context, input CreateAPInvoiceInput, lines func(ctx context.Context, tx TxRepository) ([]CreateAPInvoiceLineInput, error)) (APInvoice, error) {
+	// The table refuses it as well. Asked here, before the transaction, it needs no second connection.
+	if document := input.SupplierDocumentNumber; document != nil && *document != "" {
+		if taken, err := s.repo.CheckDuplicateInvoice(ctx, input.CompanyID, input.SupplierID, *document); err != nil {
+			return APInvoice{}, err
+		} else if taken {
+			return APInvoice{}, ErrDocumentTaken
+		}
+	}
 	var invoiceID int64
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if lines != nil {
@@ -201,18 +208,6 @@ func (s *Service) createInvoice(ctx context.Context, input CreateAPInvoiceInput,
 				return err
 			}
 			input.Number = num
-		}
-
-		if input.SupplierDocumentNumber != nil && *input.SupplierDocumentNumber != "" {
-			isDuplicate, err := s.repo.CheckDuplicateInvoice(ctx, input.SupplierID, *input.SupplierDocumentNumber)
-			if err != nil {
-				return err
-			}
-			if isDuplicate {
-				// According to Q1, we can return an error or flag it. The db has a unique constraint anyway,
-				// but let's prevent the DB constraint error and return a clear error.
-				return ErrDocumentTaken
-			}
 		}
 
 		// Calculate totals from lines
@@ -605,7 +600,7 @@ func (v APAllocationValuation) with(d tax.Deduction) (APAllocationValuation, err
 	return v, err
 }
 
-func cents(amount float64) float64 { return math.Round(amount*100) / 100 }
+func cents(amount float64) float64 { return fx.RoundFloat(amount, 2) }
 
 // perInvoice adds up what one payment allocates to the same invoice: it is
 // valued, and its exchange difference booked, once for each invoice.

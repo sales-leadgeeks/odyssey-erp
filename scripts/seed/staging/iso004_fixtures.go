@@ -470,8 +470,8 @@ func iso004InvoiceStep(name, purpose, supplierRef string, withPO bool, total int
 	}
 	return iso004Step{
 		Name: name, Table: "ap_invoices", Purpose: purpose,
-		Lookup:     `SELECT id FROM ap_invoices WHERE number = $1`,
-		LookupArgs: func(r *iso004Refs) []any { return []any{r.str(numberRef)} },
+		Lookup:     `SELECT id FROM ap_invoices WHERE number = $1 AND company_id = $2`,
+		LookupArgs: func(r *iso004Refs) []any { return []any{r.str(numberRef), r.id("company_b")} },
 		Insert:     insertSQL,
 		InsertArgs: insertArgs,
 		OwnerByID:  `SELECT 'company:' || i.company_id || CASE WHEN s.company_id = i.company_id THEN '' ELSE '/supplier-mismatch' END FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = $1`,

@@ -654,8 +654,8 @@ func seedStagingFixtures(ctx context.Context, pool *pgxpool.Pool, creds baseCred
 			VALUES ($1, $2, 'IDR', 100000.00, 'POSTED', NOW() + INTERVAL '30 days', NOW(), NOW()) ON CONFLICT DO NOTHING RETURNING id`,
 		InsertArgs: []any{baseOtherInvoiceNo, otherCustomerID},
 		Lookup: `SELECT i.id, 'company:' || c.company_id FROM ar_invoices i JOIN customers c ON c.id = i.customer_id
-			WHERE i.number = $1`,
-		LookupArgs: []any{baseOtherInvoiceNo},
+			WHERE i.number = $1 AND c.company_id = $2`,
+		LookupArgs: []any{baseOtherInvoiceNo, otherCompanyID},
 		Want:       companyState(otherCompanyID),
 	}); err != nil {
 		return nil, err

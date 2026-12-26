@@ -47,7 +47,7 @@ type Repository interface {
 	VoidAPDebitNote(ctx context.Context, companyID, id, voidedBy int64, reason string) error
 
 	// Q1 Additions
-	CheckDuplicateInvoice(ctx context.Context, supplierID int64, docNumber string) (bool, error)
+	CheckDuplicateInvoice(ctx context.Context, companyID, supplierID int64, docNumber string) (bool, error)
 
 	// Q2 Additions
 	GetActiveMatchingPolicy(ctx context.Context, companyID, supplierID, categoryID *int64) (*MatchingPolicy, error)
@@ -176,8 +176,9 @@ func (r *pgRepository) PostAPInvoiceWithValuation(ctx context.Context, input Pos
 	return tx.Commit(ctx)
 }
 
-func (r *pgRepository) CheckDuplicateInvoice(ctx context.Context, supplierID int64, docNumber string) (bool, error) {
+func (r *pgRepository) CheckDuplicateInvoice(ctx context.Context, companyID, supplierID int64, docNumber string) (bool, error) {
 	_, err := r.q.CheckDuplicateInvoice(ctx, sqlc.CheckDuplicateInvoiceParams{
+		CompanyID:              companyID,
 		SupplierID:             supplierID,
 		SupplierDocumentNumber: toNullString(&docNumber),
 	})
@@ -1005,7 +1006,7 @@ func (tx *pgTxRepository) CloseSupersededExceptions(ctx context.Context, invoice
 
 func (tx *pgTxRepository) SaveBill(ctx context.Context, in BilledInvoice, supplierID int64, lines map[int64]amounts, sum amounts) error {
 	if in.DocumentNumber != "" {
-		taken, err := tx.q.SupplierDocumentTaken(ctx, sqlc.SupplierDocumentTakenParams{SupplierID: supplierID, SupplierDocumentNumber: pgtype.Text{String: in.DocumentNumber, Valid: true}, ID: in.InvoiceID})
+		taken, err := tx.q.SupplierDocumentTaken(ctx, sqlc.SupplierDocumentTakenParams{CompanyID: in.CompanyID, SupplierID: supplierID, SupplierDocumentNumber: pgtype.Text{String: in.DocumentNumber, Valid: true}, ID: in.InvoiceID})
 		if err != nil {
 			return err
 		}

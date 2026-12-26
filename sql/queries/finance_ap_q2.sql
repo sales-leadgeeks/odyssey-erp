@@ -136,8 +136,8 @@ SET quantity = @quantity, unit_price = @unit_price, tax_pct = @tax_pct, subtotal
 WHERE id = @id AND ap_invoice_id = @ap_invoice_id;
 
 -- name: SupplierDocumentTaken :one
--- Whether another invoice of the supplier that was not voided has this number.
-SELECT EXISTS (SELECT 1 FROM ap_invoices WHERE supplier_id = $1 AND supplier_document_number = $2 AND status <> 'VOID' AND id <> $3);
+-- Whether another invoice of the supplier in the company, not voided, has this number.
+SELECT EXISTS (SELECT 1 FROM ap_invoices WHERE company_id = @company_id::bigint AND id <> @id AND supplier_id = @supplier_id AND supplier_document_number = @supplier_document_number AND status <> 'VOID');
 
 -- name: SuppliersOfCompany :many
 SELECT id, name FROM suppliers WHERE company_id = @company_id::bigint OR company_id IS NULL ORDER BY name, id LIMIT 2000;

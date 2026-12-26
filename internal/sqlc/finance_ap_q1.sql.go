@@ -14,11 +14,12 @@ import (
 const checkDuplicateInvoice = `-- name: CheckDuplicateInvoice :one
 SELECT id, status, total, issued_at 
 FROM ap_invoices
-WHERE supplier_id = $1 AND supplier_document_number = $2 AND status != 'VOID'
+WHERE company_id = $1::bigint AND supplier_id = $2 AND supplier_document_number = $3 AND status != 'VOID'
 LIMIT 1
 `
 
 type CheckDuplicateInvoiceParams struct {
+	CompanyID              int64       `json:"company_id"`
 	SupplierID             int64       `json:"supplier_id"`
 	SupplierDocumentNumber pgtype.Text `json:"supplier_document_number"`
 }
@@ -31,7 +32,7 @@ type CheckDuplicateInvoiceRow struct {
 }
 
 func (q *Queries) CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error) {
-	row := q.db.QueryRow(ctx, checkDuplicateInvoice, arg.SupplierID, arg.SupplierDocumentNumber)
+	row := q.db.QueryRow(ctx, checkDuplicateInvoice, arg.CompanyID, arg.SupplierID, arg.SupplierDocumentNumber)
 	var i CheckDuplicateInvoiceRow
 	err := row.Scan(
 		&i.ID,

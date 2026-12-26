@@ -73,5 +73,14 @@ func TestReceivablesAndPayablesGetTheirCompany(t *testing.T) {
 	refused("ar_invoices_number_company_key", `INSERT INTO ar_invoices(number,customer_id,currency,total,status,due_at) VALUES('TYPED/1',$1,'IDR',1,'DRAFT',NOW())`, ofA)
 	refused("needs a company", `INSERT INTO ap_invoices(number,supplier_id,total,status) VALUES('X',$1,1,'DRAFT')`, shared)
 	refused("belongs to company", `INSERT INTO ap_payments(number,ap_invoice_id,company_id,amount,paid_at,method,note) VALUES('X',$1,$2,1,NOW(),'x','')`, bill, b)
+	// The number that a supplier has given its invoice counts in the company, too.
+	billed := func(number string, company int64) string {
+		return `INSERT INTO ap_invoices(number,supplier_id,supplier_document_number,company_id,total,status) VALUES('` + number + `',$1,'S-100',$2,1,'DRAFT')`
+	}
+	for number, company := range map[string]int64{"S1": a, "S2": b} {
+		_, err := tx.Exec(ctx, billed(number, company), shared, company)
+		require.NoError(t, err)
+	}
+	refused("idx_ap_invoices_supplier_doc", billed("S3", b), shared, b)
 	require.ErrorContains(t, run(name+".down.sql"), "ar_invoices_number_key", "the earlier release cannot have both")
 }

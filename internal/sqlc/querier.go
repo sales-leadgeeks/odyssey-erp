@@ -132,7 +132,6 @@ type Querier interface {
 	// AP DEBIT NOTES
 	// =============================================================================
 	CreateAPDebitNote(ctx context.Context, arg CreateAPDebitNoteParams) (int64, error)
-	CreateAPDebitNoteAllocation(ctx context.Context, arg CreateAPDebitNoteAllocationParams) (int64, error)
 	CreateAPDebitNoteLine(ctx context.Context, arg CreateAPDebitNoteLineParams) (int64, error)
 	CreateAPException(ctx context.Context, arg CreateAPExceptionParams) (int64, error)
 	CreateAPInvoice(ctx context.Context, arg CreateAPInvoiceParams) (int64, error)
@@ -326,7 +325,6 @@ type Querier interface {
 	GetAPExceptionForCompany(ctx context.Context, arg GetAPExceptionForCompanyParams) (ApException, error)
 	GetAPInvoice(ctx context.Context, arg GetAPInvoiceParams) (GetAPInvoiceRow, error)
 	GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, arg GetAPInvoiceBalanceWithDebitNotesParams) (GetAPInvoiceBalanceWithDebitNotesRow, error)
-	GetAPInvoiceByNumber(ctx context.Context, number string) (GetAPInvoiceByNumberRow, error)
 	GetATEIntegration(ctx context.Context, arg GetATEIntegrationParams) (QmsAteIntegration, error)
 	GetAccounts(ctx context.Context) ([]GetAccountsRow, error)
 	GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatchingPolicyParams) (GetActiveMatchingPolicyRow, error)
@@ -696,7 +694,6 @@ type Querier interface {
 	InvoicesToCollect(ctx context.Context, arg InvoicesToCollectParams) ([]InvoicesToCollectRow, error)
 	// Invoices of a company that can be paid, with what is paid and what is withheld of the rest.
 	InvoicesToPay(ctx context.Context, arg InvoicesToPayParams) ([]InvoicesToPayRow, error)
-	IsAPPaymentPosted(ctx context.Context, arg IsAPPaymentPostedParams) (bool, error)
 	IsColleague(ctx context.Context, arg IsColleagueParams) (bool, error)
 	// Issues a usage of a work order of the company once; a second call matches
 	// no row.
@@ -717,11 +714,7 @@ type Querier interface {
 	// included that are not confirmed yet.
 	LinesToReturn(ctx context.Context, arg LinesToReturnParams) ([]LinesToReturnRow, error)
 	LinkWorkOrderPMSchedule(ctx context.Context, arg LinkWorkOrderPMScheduleParams) error
-	ListAPDebitNoteAllocations(ctx context.Context, apDebitNoteID int64) ([]ListAPDebitNoteAllocationsRow, error)
 	ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64) ([]ApDebitNoteLine, error)
-	ListAPDebitNotes(ctx context.Context) ([]ListAPDebitNotesRow, error)
-	ListAPDebitNotesByStatus(ctx context.Context, status ApDebitNoteStatus) ([]ListAPDebitNotesByStatusRow, error)
-	ListAPDebitNotesBySupplier(ctx context.Context, supplierID int64) ([]ListAPDebitNotesBySupplierRow, error)
 	ListAPExceptionResolutionEventsForCompany(ctx context.Context, arg ListAPExceptionResolutionEventsForCompanyParams) ([]ApExceptionResolutionEvent, error)
 	ListAPExceptions(ctx context.Context, arg ListAPExceptionsParams) ([]ApException, error)
 	// Scope before applying workbench filters so pagination cannot leak or skip
@@ -732,7 +725,6 @@ type Querier interface {
 	// The release before 000151 leaves the company out, also while the new one is
 	// being rolled out; its supplier then says whose invoice it is.
 	ListAPInvoices(ctx context.Context, arg ListAPInvoicesParams) ([]ListAPInvoicesRow, error)
-	ListAPPaymentAllocations(ctx context.Context, apPaymentID int64) ([]ListAPPaymentAllocationsRow, error)
 	ListAPPayments(ctx context.Context, companyID int64) ([]ListAPPaymentsRow, error)
 	ListActiveContractsBySupplier(ctx context.Context, arg ListActiveContractsBySupplierParams) ([]SupplierContract, error)
 	ListAdjustments(ctx context.Context, companyID int64) ([]ListAdjustmentsRow, error)
@@ -1090,7 +1082,7 @@ type Querier interface {
 	StockAndTraces(ctx context.Context, arg StockAndTracesParams) ([]StockAndTracesRow, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	SupplierBelongsToCompany(ctx context.Context, arg SupplierBelongsToCompanyParams) (bool, error)
-	// Whether another invoice of the supplier that was not voided has this number.
+	// Whether another invoice of the supplier in the company, not voided, has this number.
 	SupplierDocumentTaken(ctx context.Context, arg SupplierDocumentTakenParams) (bool, error)
 	// =============================================================================
 	// SUPPLIER VISIBILITY

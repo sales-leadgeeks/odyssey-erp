@@ -42,17 +42,6 @@ FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
 WHERE i.id = @id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint;
 
--- name: GetAPInvoiceByNumber :one
-SELECT 
-    i.id, i.number, i.supplier_id, s.name AS supplier_name, i.grn_id, i.po_id, i.currency, 
-    i.supplier_document_number, i.attachment_hash, i.duplicate_status,
-    subtotal, tax_amount, total, status, due_at, 
-    posted_at, posted_by, voided_at, voided_by, void_reason,
-    created_by, created_at, updated_at 
-FROM ap_invoices i
-JOIN suppliers s ON s.id = i.supplier_id
-WHERE i.number = $1;
-
 -- name: CreateAPInvoiceLine :one
 INSERT INTO ap_invoice_lines (
     ap_invoice_id, grn_line_id, po_line_id, product_id, description,
@@ -131,22 +120,6 @@ JOIN ap_payment_allocations pa ON pa.ap_payment_id = p.id
 WHERE pa.ap_invoice_id = $1
 ORDER BY p.paid_at;
 
--- name: ListAPPaymentAllocations :many
-SELECT
-    pa.id, pa.ap_payment_id, pa.ap_invoice_id, pa.amount,
-    i.number AS invoice_number, i.po_id, i.total, i.status, i.due_at
-FROM ap_payment_allocations pa
-JOIN ap_invoices i ON i.id = pa.ap_invoice_id
-WHERE pa.ap_payment_id = $1
-ORDER BY i.number;
-
--- name: IsAPPaymentPosted :one
-SELECT EXISTS (
-    SELECT 1
-    FROM journal_entries
-    WHERE source_module = $1 AND source_id = $2 AND status = 'POSTED'
-);
-
 -- =============================================================================
 -- AP DEBIT NOTES
 -- =============================================================================
@@ -165,12 +138,6 @@ INSERT INTO ap_debit_note_lines (
     description, quantity, unit_price, discount_pct, tax_pct,
     subtotal, tax_amount, total, created_at
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
-RETURNING id;
-
--- name: CreateAPDebitNoteAllocation :one
-INSERT INTO ap_debit_note_allocations (
-    ap_debit_note_id, ap_invoice_id, amount, created_at
-) VALUES ($1, $2, $3, NOW())
 RETURNING id;
 
 -- name: GetAPDebitNote :one
@@ -192,53 +159,6 @@ SELECT
     description, quantity, unit_price, discount_pct, tax_pct,
     subtotal, tax_amount, total, created_at
 FROM ap_debit_note_lines
-WHERE ap_debit_note_id = $1
-ORDER BY id;
-
--- name: ListAPDebitNotes :many
-SELECT
-    d.id, d.number, d.supplier_id, COALESCE(s.name, '') AS supplier_name,
-    d.ap_invoice_id, d.goods_return_grn_id,
-    d.currency, d.reason, d.subtotal, d.tax_amount, d.total,
-    d.status, d.posted_at, d.posted_by, d.voided_at, d.voided_by, d.void_reason,
-    d.created_by, d.created_at, d.updated_at,
-    COALESCE(i.number, '') AS invoice_number
-FROM ap_debit_notes d
-LEFT JOIN suppliers s ON s.id = d.supplier_id
-LEFT JOIN ap_invoices i ON i.id = d.ap_invoice_id
-ORDER BY d.created_at DESC;
-
--- name: ListAPDebitNotesByStatus :many
-SELECT
-    d.id, d.number, d.supplier_id, COALESCE(s.name, '') AS supplier_name,
-    d.ap_invoice_id, d.goods_return_grn_id,
-    d.currency, d.reason, d.subtotal, d.tax_amount, d.total,
-    d.status, d.posted_at, d.posted_by, d.voided_at, d.voided_by, d.void_reason,
-    d.created_by, d.created_at, d.updated_at,
-    COALESCE(i.number, '') AS invoice_number
-FROM ap_debit_notes d
-LEFT JOIN suppliers s ON s.id = d.supplier_id
-LEFT JOIN ap_invoices i ON i.id = d.ap_invoice_id
-WHERE d.status = $1
-ORDER BY d.created_at DESC;
-
--- name: ListAPDebitNotesBySupplier :many
-SELECT
-    d.id, d.number, d.supplier_id, COALESCE(s.name, '') AS supplier_name,
-    d.ap_invoice_id, d.goods_return_grn_id,
-    d.currency, d.reason, d.subtotal, d.tax_amount, d.total,
-    d.status, d.posted_at, d.posted_by, d.voided_at, d.voided_by, d.void_reason,
-    d.created_by, d.created_at, d.updated_at,
-    COALESCE(i.number, '') AS invoice_number
-FROM ap_debit_notes d
-LEFT JOIN suppliers s ON s.id = d.supplier_id
-LEFT JOIN ap_invoices i ON i.id = d.ap_invoice_id
-WHERE d.supplier_id = $1
-ORDER BY d.created_at DESC;
-
--- name: ListAPDebitNoteAllocations :many
-SELECT id, ap_debit_note_id, ap_invoice_id, amount, created_at
-FROM ap_debit_note_allocations
 WHERE ap_debit_note_id = $1
 ORDER BY id;
 

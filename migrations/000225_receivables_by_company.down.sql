@@ -24,3 +24,5 @@ ALTER TABLE ar_payments DROP COLUMN company_id;
 ALTER TABLE ar_credit_notes DROP COLUMN company_id;
 ALTER TABLE ap_payments DROP COLUMN company_id;
 ALTER TABLE ap_debit_notes DROP COLUMN company_id;
+DROP INDEX idx_ap_invoices_supplier_doc;
+CREATE UNIQUE INDEX idx_ap_invoices_supplier_doc ON ap_invoices (supplier_id, supplier_document_number) WHERE supplier_document_number IS NOT NULL AND status <> 'VOID';

@@ -132,7 +132,7 @@ func (r *memoryAPRepo) PaymentInCompany(_ context.Context, _, id int64) (bool, e
 	return ok, nil
 }
 
-func (m *memoryAPRepo) CheckDuplicateInvoice(ctx context.Context, supplierID int64, docNumber string) (bool, error) {
+func (m *memoryAPRepo) CheckDuplicateInvoice(ctx context.Context, companyID, supplierID int64, docNumber string) (bool, error) {
 	for _, inv := range m.invoices {
 		if inv.SupplierID == supplierID && inv.SupplierDocumentNumber != nil && *inv.SupplierDocumentNumber == docNumber {
 			return true, nil

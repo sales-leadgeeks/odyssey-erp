@@ -71,6 +71,9 @@ ALTER TABLE ar_credit_notes DROP CONSTRAINT ar_credit_notes_number_key, ADD CONS
 ALTER TABLE ap_invoices DROP CONSTRAINT ap_invoices_number_key, ADD CONSTRAINT ap_invoices_number_company_key UNIQUE NULLS NOT DISTINCT (number, company_id);
 ALTER TABLE ap_payments DROP CONSTRAINT ap_payments_number_key, ADD CONSTRAINT ap_payments_number_company_key UNIQUE NULLS NOT DISTINCT (number, company_id);
 ALTER TABLE ap_debit_notes DROP CONSTRAINT ap_debit_notes_number_key, ADD CONSTRAINT ap_debit_notes_number_company_key UNIQUE NULLS NOT DISTINCT (number, company_id);
+-- So are the numbers that a supplier gives its invoices: one that all companies share would tell who else buys there.
+DROP INDEX idx_ap_invoices_supplier_doc;
+CREATE UNIQUE INDEX idx_ap_invoices_supplier_doc ON ap_invoices (supplier_id, supplier_document_number, company_id) NULLS NOT DISTINCT WHERE supplier_document_number IS NOT NULL AND status <> 'VOID';
 CREATE INDEX idx_ar_invoices_company ON ar_invoices(company_id, status);
 CREATE INDEX idx_ar_payments_company ON ar_payments(company_id, paid_at);
 CREATE INDEX idx_ar_credit_notes_company ON ar_credit_notes(company_id);

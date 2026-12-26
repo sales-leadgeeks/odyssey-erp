@@ -743,18 +743,24 @@ func (q *Queries) SetInvoiceWithholding(ctx context.Context, arg SetInvoiceWithh
 }
 
 const supplierDocumentTaken = `-- name: SupplierDocumentTaken :one
-SELECT EXISTS (SELECT 1 FROM ap_invoices WHERE supplier_id = $1 AND supplier_document_number = $2 AND status <> 'VOID' AND id <> $3)
+SELECT EXISTS (SELECT 1 FROM ap_invoices WHERE company_id = $1::bigint AND id <> $2 AND supplier_id = $3 AND supplier_document_number = $4 AND status <> 'VOID')
 `
 
 type SupplierDocumentTakenParams struct {
+	CompanyID              int64       `json:"company_id"`
+	ID                     int64       `json:"id"`
 	SupplierID             int64       `json:"supplier_id"`
 	SupplierDocumentNumber pgtype.Text `json:"supplier_document_number"`
-	ID                     int64       `json:"id"`
 }
 
-// Whether another invoice of the supplier that was not voided has this number.
+// Whether another invoice of the supplier in the company, not voided, has this number.
 func (q *Queries) SupplierDocumentTaken(ctx context.Context, arg SupplierDocumentTakenParams) (bool, error) {
-	row := q.db.QueryRow(ctx, supplierDocumentTaken, arg.SupplierID, arg.SupplierDocumentNumber, arg.ID)
+	row := q.db.QueryRow(ctx, supplierDocumentTaken,
+		arg.CompanyID,
+		arg.ID,
+		arg.SupplierID,
+		arg.SupplierDocumentNumber,
+	)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

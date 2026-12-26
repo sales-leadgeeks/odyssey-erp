@@ -18,7 +18,10 @@ branch and is complete only when `.autopilot/STATE.md` says `COMPLETE`.
    nobody works, or set `lock_timeout` for the user that migrates and try again.
 6. Start the web application, then the worker of the same release.
 
-To go back, stop both again, run the `down` migrations, and only then start the earlier release.
+To go back, stop both again, run the `down` migrations, and only then start the earlier release. With several
+companies this works until the first invoice, payment or note after `000225`: from then on two companies may use the
+same number, which the earlier release cannot have, and the way back is the backup. A `down` migration that refuses
+changes nothing, but marks its version as begun; `migrate force <its own version>` takes the mark away.
 
 ## After the upgrade
 
@@ -64,6 +67,8 @@ shared supplier whose company nobody knows. Set `ap_invoices.company_id` for the
 SELECT i.id, i.number, i.total FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id
 WHERE i.company_id IS NULL AND s.company_id IS NULL;
 ```
+
+Afterwards it takes the same for `ap_payments` and `ap_debit_notes` of that bill, in one transaction.
 
 ## Before the tax module is used on existing data
 
