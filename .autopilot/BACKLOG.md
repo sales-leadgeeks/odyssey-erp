@@ -297,7 +297,7 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | FA-2 (M) | Pages for bank accounts of suppliers and payment batches: list, one batch, proposal from due invoices, hold and reject; the CSV for the bank has ids in place of name and account number (`treasury/export.go:24`) | FA-1 | done (this commit, migration 000228, `TestABatchGoesFromTheProposalToThePayment`) |
 | FA-3 (L) | Payment through a provider under `full` (a retry of the worker may go out after the cut-off time): connect Iris on the settings page, worker that asks for results (`Coordinator.Settle` has no caller), an unclear payment that turns out paid is booked, F-76 | FA-2 | done (this commit, migration 000229, `TestSuppliersArePaidThroughAProvider`) |
 | FA-4 (M) | A payment names its bank account; F-83 (revaluation of foreign bank balances); statement rows are compared with payments and batches too | | done (this commit, migration 000233, `TestPaymentsNameTheirBankAccount`, `TestMoneyInTheBankIsRevalued`, `TestMoneyMovesInAnyOrder`) |
-| FA-5 (L) | Bank feeds: a provider built on the documented contract, pages for connection, mapping, runs, retry | FA-1, FA-4 | todo |
+| FA-5 (L) | Bank feeds: a provider built on the documented contract, pages for connection, mapping, runs, retry | FA-1, FA-4 | done (this commit, migration 000234, `TestABankIsConnected`; the sandbox of a bank is for the operator) |
 | FA-6 (M) | Pages for the forecast: scenarios, adjustments, detail of a day, minimum cash notice, forecast against actual, export | FA-1 | todo |
 
 ### Procurement, freight, logistics

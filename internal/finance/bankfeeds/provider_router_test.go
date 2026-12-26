@@ -14,12 +14,6 @@ func (p *routerFeed) ValidateConnection(context.Context, automation.ConnectionRe
 	p.validationCalls++
 	return nil
 }
-func (routerFeed) ListAccounts(context.Context, automation.ConnectionRef) ([]Account, error) {
-	return nil, nil
-}
-func (routerFeed) Balances(context.Context, automation.ConnectionRef, []automation.ExternalReference) ([]Balance, error) {
-	return nil, nil
-}
 func (routerFeed) Transactions(context.Context, SyncRequest) (TransactionPage, error) {
 	return TransactionPage{}, nil
 }

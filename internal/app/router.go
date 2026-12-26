@@ -367,23 +367,6 @@ func NewRouter(params RouterParams) http.Handler {
 		}
 		applyScopedPermissions(router, coreScoped, params.RBACMiddleware, permissions...)
 	}
-	useCoreScopeExceptPath := func(router chi.Router, skipPrefix string, permissions ...string) {
-		if coreScoped {
-			router.Use(func(next http.Handler) http.Handler {
-				scoped := rbac.ScopedRoute(next)
-				if viewFirst {
-					scoped = params.RBACMiddleware.RequireAnyInScope(permissions...)(scoped)
-				}
-				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if strings.HasPrefix(r.URL.Path, skipPrefix) {
-						next.ServeHTTP(w, r)
-						return
-					}
-					scoped.ServeHTTP(w, r)
-				})
-			})
-		}
-	}
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1186,13 +1169,11 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Group(companyScoped(params.ReversalsHandler.MountRoutes))
 	}
 	if params.BankFeedsHandler != nil {
-		r.Route("/finance/bankfeeds", companyScoped(func(r chi.Router) {
-			// Provider callbacks are authenticated by their adapter signature and
-			// intentionally bypass browser-session RBAC; all future browser routes
-			// under this prefix remain company/branch scoped.
-			useCoreScopeExceptPath(r, "/finance/bankfeeds/webhooks/", shared.PermFinanceBankFeedManage)
-			params.BankFeedsHandler.MountRoutes(r)
-		}))
+		r.Route("/finance/bankfeeds", func(r chi.Router) {
+			// Notices of a provider are checked by their signature; there is nobody who could have a right.
+			r.Group(companyScoped(params.BankFeedsHandler.MountRoutes))
+			r.Group(guarded([]string{shared.PermFinanceBankFeedManage}, []string{shared.PermFinanceBankFeedManage}, params.BankFeedsHandler.MountPages))
+		})
 	}
 	if params.ForecastingHandler != nil {
 		r.Route("/finance/forecasting", companyScoped(func(r chi.Router) {

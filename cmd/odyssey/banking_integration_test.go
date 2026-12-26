@@ -471,12 +471,6 @@ type feedOfSuite struct {
 }
 
 func (*feedOfSuite) ValidateConnection(context.Context, automation.ConnectionRef) error { return nil }
-func (*feedOfSuite) ListAccounts(context.Context, automation.ConnectionRef) ([]bankfeeds.Account, error) {
-	return nil, nil
-}
-func (*feedOfSuite) Balances(context.Context, automation.ConnectionRef, []automation.ExternalReference) ([]bankfeeds.Balance, error) {
-	return nil, nil
-}
 func (f *feedOfSuite) Transactions(_ context.Context, request bankfeeds.SyncRequest) (bankfeeds.TransactionPage, error) {
 	var page bankfeeds.TransactionPage
 	for _, payment := range f.payments {

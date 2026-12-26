@@ -51,6 +51,33 @@ An import by a user can be undone on the page while none of its rows has been po
 matched or reconciled. Rows that a later import passed over as known are gone as well then:
 import that file again.
 
+### Straight from the bank
+
+Transactions can come from the bank without a file (not in `v0.10-core`). The program speaks the
+bank statement service of SNAP, the national standard that Bank Indonesia prescribes to banks.
+
+1. Ask the bank for access to **Bank Statement** (service code 14) and give it your public key.
+2. An administrator (`org.edit`) adds **Bank (SNAP BI)** under `/settings/integrations`. The secret
+   is a JSON object with what the bank gave: `base_url` (all that stands before `/v1.0`),
+   `client_key`, `client_secret`, `partner_id`, `channel_id`, and your `private_key` in PEM format,
+   its lines separated by `\n`. Switching the connection on asks the bank whether the keys are right.
+   BCA wants `"whole_days": true` as well. A bank that writes signatures in hexadecimal needs
+   `"hex_signatures": true`.
+3. Whoever has `finance.bank_feed.manage` chooses under `/finance/bankfeeds` which bank accounts are
+   fetched, and from which day. **Fetch now** asks for them. The worker does it by itself when the
+   [payment rules](supplier-payment-batches.md) say so, at the pace that is set there.
+
+Rows come once, whenever they are fetched, and wait for a journal like those of a file. A row that a
+file had brought before is recognised. Only days that are over are fetched, as a bank may still
+change those of today; the last three days are looked at again, for what was booked late. The page
+shows what each attempt brought and why one failed. After a failure the worker tries again in an
+hour. Whoever stops an account keeps its transactions.
+
+Not certified with a bank: the interface was built from the published standard and tested with a
+stand-in that checks tokens and signatures. Try it with the sandbox of the bank first.
+
+### Files
+
 A CSV file needs a column for the date (`date`, `tanggal`) and one for the amount
 (`amount`, `jumlah`, `nominal`), or one each for `debit` and `credit`. Columns may be in any
 order; the separator is a comma, a semicolon or a tab. A description and a reference are

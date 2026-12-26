@@ -31,7 +31,7 @@ INSERT INTO bank_connection_accounts (
 SELECT * FROM bank_connection_accounts WHERE connection_id = $1 AND external_account_id = $2;
 
 -- name: ListBankConnectionAccounts :many
-SELECT * FROM bank_connection_accounts WHERE connection_id = $1;
+SELECT * FROM bank_connection_accounts WHERE connection_id = $1 ORDER BY id;
 
 -- name: UpdateBankConnectionAccountCursor :exec
 UPDATE bank_connection_accounts SET cursor = $2, last_synced_at = NOW(), updated_at = NOW() WHERE id = $1;
@@ -44,11 +44,12 @@ INSERT INTO bank_feed_sync_runs (
 ) RETURNING *;
 
 -- name: UpdateBankFeedSyncRun :exec
-UPDATE bank_feed_sync_runs SET status = $2, completed_at = $3, error_details = $4 WHERE id = $1;
+UPDATE bank_feed_sync_runs SET status = $2, completed_at = $3, error_details = $4, new_rows = $5 WHERE id = $1;
 
 -- name: ListDueBankFeedConnections :many
 -- The scheduler runs at a fixed cadence, while each company controls its own
--- sync interval. A failed run is eligible for recovery on the next scan;
+-- sync interval. A failed run is repeated after an hour, so that a bank does not
+-- lock keys that it refuses;
 -- an abandoned PENDING run is recoverable after the same 15-minute lease
 -- window used by the connection sync task. Consent and status are checked in
 -- SQL so a queued scanner task cannot broaden into disconnected or expired
@@ -66,9 +67,14 @@ LEFT JOIN latest ON latest.connection_id = bc.id
 WHERE fas.bank_feed_auto_sync_enabled
   AND bc.status = 'ACTIVE'
   AND (bc.consent_expires_at IS NULL OR bc.consent_expires_at > NOW())
+  AND EXISTS (SELECT 1 FROM bank_connection_accounts a WHERE a.connection_id = bc.id)
+  AND NOT EXISTS (SELECT 1 FROM connector_connections k WHERE k.id::text = bc.connection_ref AND k.company_id = bc.company_id AND k.status = 'disabled')
   AND (
       latest.connection_id IS NULL
-      OR latest.status = 'FAILED'
+      OR (
+          latest.status = 'FAILED'
+          AND COALESCE(latest.completed_at, latest.started_at) <= NOW() - INTERVAL '1 hour'
+      )
       OR (
           latest.status = 'PENDING'
           AND latest.started_at <= NOW() - INTERVAL '15 minutes'
@@ -111,3 +117,59 @@ WHERE e.id = @id AND b.id = e.connection_id AND b.company_id = @company_id
 -- name: UpdateBankFeedEventStatus :execrows
 UPDATE bank_feed_events e SET status = @status, error_details = sqlc.narg(error_details), updated_at = NOW()
 FROM bank_connections b WHERE e.id = @id AND b.id = e.connection_id AND b.company_id = @company_id;
+
+-- name: BankFeedAccounts :many
+-- The bank accounts of a company that are fetched from their bank.
+SELECT a.id, a.connection_id, a.bank_account_id, b.name, b.currency, a.external_account_id, a.starts_on, COALESCE(a.cursor, '')::text AS until, a.last_synced_at,
+    COALESCE(k.name, c.provider_id)::text AS connection, COALESCE(k.status = 'disabled', TRUE)::boolean AS disabled
+FROM bank_connection_accounts a
+JOIN bank_connections c ON c.id = a.connection_id
+JOIN bank_accounts b ON b.id = a.bank_account_id AND b.company_id = c.company_id
+LEFT JOIN connector_connections k ON k.id::text = c.connection_ref AND k.company_id = c.company_id AND k.provider = c.provider_id
+WHERE c.company_id = @company_id::bigint
+ORDER BY connection, a.connection_id, b.name, a.id;
+
+-- name: BankFeedRuns :many
+SELECT r.id, r.status, r.started_at, r.completed_at, COALESCE(r.error_details, '')::text AS problem, r.new_rows, COALESCE(k.name, c.provider_id)::text AS connection,
+    (r.status = 'PENDING' AND r.started_at < NOW() - INTERVAL '15 minutes')::boolean AS broken_off
+FROM bank_feed_sync_runs r
+JOIN bank_connections c ON c.id = r.connection_id
+LEFT JOIN connector_connections k ON k.id::text = c.connection_ref AND k.company_id = c.company_id AND k.provider = c.provider_id
+WHERE c.company_id = @company_id::bigint
+ORDER BY r.id DESC LIMIT 20;
+
+-- name: BankFeedConnections :many
+-- The connections to banks that people have made on the settings page.
+SELECT id, name FROM connector_connections
+WHERE company_id = @company_id::bigint AND provider = ANY(@providers::text[]) AND status <> 'disabled'
+ORDER BY name, id;
+
+-- name: BankAccountsWithoutFeed :many
+SELECT b.id, b.name, b.account_number, b.currency FROM bank_accounts b
+WHERE b.company_id = @company_id::bigint AND b.is_active AND NOT EXISTS (SELECT 1 FROM bank_connection_accounts a WHERE a.bank_account_id = b.id)
+ORDER BY b.name, b.id;
+
+-- name: FetchesBankFeeds :one
+SELECT COALESCE((SELECT bank_feed_auto_sync_enabled FROM finance_automation_settings WHERE company_id = @company_id::bigint), FALSE)::boolean;
+
+-- name: OpenBankFeed :one
+INSERT INTO bank_connections (company_id, provider_id, connection_ref)
+SELECT k.company_id, k.provider, k.id::text FROM connector_connections k
+WHERE k.id = @connection_id::bigint AND k.company_id = @company_id::bigint AND k.provider = ANY(@providers::text[]) AND k.status <> 'disabled'
+ON CONFLICT (company_id, provider_id, connection_ref) DO UPDATE SET updated_at = NOW()
+RETURNING id;
+
+-- name: BankAccountToFeed :one
+SELECT account_number FROM bank_accounts WHERE id = $1 AND company_id = $2 AND is_active FOR SHARE;
+
+-- name: AddBankFeedAccount :one
+INSERT INTO bank_connection_accounts (connection_id, bank_account_id, external_account_id, starts_on)
+VALUES (@connection_id, @bank_account_id, @external_account_id, @starts_on::date) RETURNING id;
+
+-- name: RemoveBankFeedAccount :one
+DELETE FROM bank_connection_accounts a USING bank_connections c
+WHERE a.id = $1 AND c.id = a.connection_id AND c.company_id = $2 RETURNING a.bank_account_id;
+
+-- name: ConnectionOfBankFeed :one
+SELECT k.id FROM bank_connections c JOIN connector_connections k ON k.id::text = c.connection_ref AND k.company_id = c.company_id AND k.provider = c.provider_id
+WHERE c.id = $1 AND c.company_id = $2;

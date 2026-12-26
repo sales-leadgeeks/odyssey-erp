@@ -94,15 +94,6 @@
 }
 
 /* Row actions appear on hover */
-.table .row-actions {
-    opacity: 0;
-    transition: opacity var(--dur-2) var(--ease-standard);
-}
-
-.table tbody tr:hover .row-actions {
-    opacity: 1;
-}
-
 /* Compact mode */
 .table--compact thead th,
 .table--compact tbody td {

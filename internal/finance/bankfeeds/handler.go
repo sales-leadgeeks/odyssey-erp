@@ -3,6 +3,7 @@ package bankfeeds
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,13 +11,18 @@ import (
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 )
 
 type Handler struct {
 	service *Service
 	logger  *slog.Logger
 	enqueue func(ctx context.Context, companyID, eventID int64) error
+	pages   *Pages
 }
+
+// SetPages adds the pages on which people connect their bank accounts.
+func (h *Handler) SetPages(pages *Pages) { h.pages = pages }
 
 func NewHandler(service *Service, logger *slog.Logger) *Handler {
 	return &Handler{
@@ -31,8 +37,16 @@ func (h *Handler) SetEventEnqueuer(enqueue func(ctx context.Context, companyID, 
 	h.enqueue = enqueue
 }
 
+// MountRoutes adds the inbox for notices of providers.
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Post("/webhooks/{provider}", h.handleWebhook)
+}
+
+// MountPages adds what people use.
+func (h *Handler) MountPages(r chi.Router) {
+	if h != nil && h.pages != nil {
+		h.pages.mount(r)
+	}
 }
 
 func (h *Handler) handleWebhook(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +100,14 @@ func (h *Handler) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		if h.logger != nil {
 			h.logger.Error("failed to save webhook event", "error", err)
 		}
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		switch { // also of a connection that does not exist: who asks is not known yet
+		case errors.Is(err, ErrProviderUnavailable), errors.Is(err, errNoNotices), errors.Is(err, pgx.ErrNoRows):
+			http.Error(w, "not found", http.StatusNotFound)
+		case errors.Is(err, errSignature):
+			http.Error(w, "invalid signature", http.StatusUnauthorized)
+		default:
+			http.Error(w, "internal error", http.StatusInternalServerError)
+		}
 		return
 	}
 	if err := h.enqueue(r.Context(), event.CompanyID, event.ID); err != nil {

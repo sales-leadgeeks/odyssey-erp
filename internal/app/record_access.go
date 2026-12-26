@@ -110,6 +110,8 @@ var pathRecords = map[string]string{
 	"/finance/ap/credits/{id}/refunds/{refundID}":           ownedBy("ap_payments"),
 	"/finance/ar/credits/{id}":                              ownedBy("ar_payments"),
 	"/finance/ar/credits/{id}/refunds/{refundID}":           ownedBy("ar_payments"),
+	"/finance/bankfeeds/accounts/{id}":                      ownedThrough("bank_connection_accounts", "connection_id", "bank_connections"),
+	"/finance/bankfeeds/connections/{id}":                   ownedBy("bank_connections"),
 	"/finance/ap/payment-reversals/{id}":                    ownedBy("ap_payments"),
 	"/finance/ar/payment-reversals/{id}":                    ownedBy("ar_payments"),
 	"/finance/ar/credit-notes/from-return/{returnID}":       ownedBy("return_delivery_orders"),
@@ -362,6 +364,10 @@ var recordForms = []recordForm{
 		"connection_id":   ownedBy("connector_connections"),
 		"customer_id":     ownedBy("customers"),
 		"so_id":           ownedBy("sales_orders"),
+	}},
+	{"/finance/bankfeeds", []string{"finance/bankfeeds"}, map[string]string{
+		"bank_account_id": ownedBy("bank_accounts"),
+		"connection_id":   ownedBy("connector_connections"),
 	}},
 	{"/finance/banking", []string{"finance/banking"}, map[string]string{
 		"bank_account_id":   ownedBy("bank_accounts"),

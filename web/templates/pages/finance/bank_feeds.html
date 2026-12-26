@@ -1,0 +1,61 @@
+{{ define "pages/finance/bank_feeds.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $form := .Data.Form }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Rekening bank yang mutasinya diambil langsung dari bank. / Bank accounts whose transactions come straight from the bank.</p>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger" role="alert">{{ . }}</div>{{ end }}
+        <section class="card" aria-labelledby="accounts">
+            <h2 class="card__title" id="accounts">Rekening / Accounts</h2>
+            <p class="text-muted">{{ if .Data.Automatic }}Mutasi diambil secara otomatis. / Transactions are fetched automatically.{{ else }}Mutasi hanya diambil bila diminta di sini. / Transactions are only fetched when somebody asks for it here.{{ end }}</p>
+            <p><a href="/finance/treasury/rules">Aturan pengambilan / Rules for fetching</a></p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="accounts">
+                <thead><tr><th scope="col">Rekening / Account</th><th scope="col">Nomor di bank / Number at the bank</th><th scope="col">Koneksi / Connection</th><th scope="col">Sejak / Since</th><th scope="col">Diambil sampai / Fetched until</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Data.Accounts }}<tr>
+                    <td><a href="/finance/banking/accounts/{{ .BankAccountID }}" data-verbatim>{{ .Name }}</a> <span class="text-muted">{{ .Currency }}</span></td>
+                    <td data-verbatim>{{ .ExternalAccountID }}</td>
+                    <td><span data-verbatim>{{ .Connection }}</span>{{ if .Disabled }} <span class="badge badge--warning">Dimatikan / Switched off</span>{{ end }}</td>
+                    <td>{{ formatDate .StartsOn.Time }}</td>
+                    <td>{{ with .Until }}{{ . }}{{ else }}<span class="text-muted">Belum pernah / Never</span>{{ end }}</td>
+                    <td>
+                        {{ if not .Disabled }}<form method="post" action="/finance/bankfeeds/connections/{{ .ConnectionID }}/fetch" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Ambil sekarang / Fetch now</button></form>{{ end }}
+                        <form method="post" action="/finance/bankfeeds/accounts/{{ .ID }}/remove" data-confirm="Berhenti mengambil mutasi rekening ini? Yang sudah diambil tetap ada. / Stop fetching this account? What was fetched stays." class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hentikan / Stop</button></form>
+                    </td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada rekening yang dihubungkan / No account is connected yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card" aria-labelledby="add">
+            <h2 class="card__title" id="add">Hubungkan rekening / Connect an account</h2>
+            {{ if not .Data.Connections }}<p class="mt-4">Belum ada koneksi ke bank. Seorang administrator membuatnya di halaman integrasi, dengan kunci dari bank. / There is no connection to a bank yet. An administrator makes one on the page of integrations, with the keys of the bank. <a href="/settings/integrations">Integrasi / Integrations</a></p>
+            {{ else if not .Data.Free }}<p class="mt-4">Semua rekening bank sudah dihubungkan. / All bank accounts are connected.</p>
+            {{ else }}<form method="post" action="/finance/bankfeeds/accounts" class="form-grid mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <label class="form-group"><span class="form-label">Koneksi / Connection</span><select class="form-select" name="connection_id" required>{{ range .Data.Connections }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $form.Connection }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Rekening / Account</span><select class="form-select" name="bank_account_id" required>{{ range .Data.Free }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $form.Account }} selected{{ end }} data-verbatim>{{ .Name }} {{ .AccountNumber }} ({{ .Currency }})</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Nomor di bank, bila lain / Number at the bank, if it differs</span><input class="form-input" name="number" value="{{ $form.Number }}" maxlength="40"></label>
+                <label class="form-group"><span class="form-label">Sejak hari / From day</span><input class="form-input" type="date" name="from" value="{{ $form.From }}" required></label>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--primary">Hubungkan / Connect</button></div>
+            </form>
+            <p class="text-muted text-sm mt-4">Bank menyimpan mutasi untuk waktu terbatas; BCA 31 hari. Hari ini belum diambil, karena bank masih dapat mengubahnya. / Banks keep transactions for a limited time; BCA 31 days. Today is not fetched yet, as the bank may still change it.</p>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="runs">
+            <h2 class="card__title" id="runs">Pengambilan terakhir / Latest attempts</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="runs">
+                <thead><tr><th scope="col">Waktu / Time</th><th scope="col">Koneksi / Connection</th><th scope="col">Hasil / Result</th><th scope="col" class="numeric-right">Mutasi baru / New transactions</th></tr></thead>
+                <tbody>{{ range .Data.Runs }}<tr>
+                    <td>{{ formatDateTime .StartedAt.Time }}</td>
+                    <td data-verbatim>{{ .Connection }}</td>
+                    <td>{{ if eq .Status "COMPLETED" }}<span class="badge badge--success">Berhasil / Done</span>{{ else if eq .Status "FAILED" }}<span class="badge badge--danger">Gagal / Failed</span> {{ .Problem }}{{ else if .BrokenOff }}<span class="badge badge--danger">Terputus / Broken off</span>{{ else }}<span class="badge badge--neutral">Berjalan / Running</span>{{ end }}</td>
+                    <td class="numeric-right">{{ .NewRows }}</td>
+                </tr>{{ else }}<tr><td colspan="4" class="table-empty">Belum pernah / Never</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

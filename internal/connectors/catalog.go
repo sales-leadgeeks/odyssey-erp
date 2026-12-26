@@ -27,6 +27,8 @@ var Catalog = []CatalogEntry{
 		Secret: `{"api_key": "sk_live_…", "webhook_secret": "whsec_…"}`},
 	{Key: "midtrans_iris", Provider: "Midtrans Payouts (Iris)", Type: "payout", Icon: "banknote", Description: "Pay suppliers in rupiah from payment batches.",
 		Secret: `{"api_key": "IRIS-…", "is_prod": true}`},
+	{Key: "snap_bank", Provider: "Bank (SNAP BI)", Type: "bank", Icon: "landmark", Description: "Fetch the transactions of bank accounts from any bank that offers the bank statement of the national standard.",
+		Secret: `{"base_url": "https://…", "client_key": "…", "client_secret": "…", "private_key": "-----BEGIN PRIVATE KEY-----\n…", "partner_id": "…", "channel_id": "…"}`},
 	{Key: "mockpay", Provider: "MockPay", Type: "payment", Icon: "banknote", Description: "Test payment gateway for sandbox environments.", Callbacks: true},
 	{Key: "shopify", Provider: "Shopify", Type: "marketplace", Icon: "shopping-bag", Description: "Sync products, orders, and customers.", Callbacks: true,
 		Secret: `{"shop_url": "https://….myshopify.com", "access_token": "…", "webhook_secret": "…"}`},

@@ -242,6 +242,7 @@ var menu = []MenuGroup{
 	{Label: "Kas dan periode / Cash and periods", Icon: `<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>`, Items: []MenuItem{
 		{Path: "/accounting/periods", Label: "Periode dan tutup buku / Periods and closing", Opens: "finance.period.close"},
 		{Path: "/finance/banking/accounts", Label: "Rekening bank / Bank accounts", Opens: "finance.gl.edit finance.gl.view"},
+		{Path: "/finance/bankfeeds", Label: "Mutasi dari bank / Transactions from the bank", Opens: "finance.bank_feed.manage"},
 		{Path: "/finance/banking/till", Label: "Uang kartu dari kasir / Card money of the till", Opens: "finance.gl.edit finance.gl.view"},
 		{Path: "/accounting/banks/statements", Label: "Mutasi bank / Bank statements", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 		{Path: "/accounting/cash-flow", Label: "Arus kas / Cash flow", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},

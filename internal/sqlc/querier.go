@@ -27,6 +27,7 @@ type Querier interface {
 	ActiveConsolidationPeriod(ctx context.Context) (string, error)
 	// The oldest ACTIVE hold on (module, reference_id) in the company.
 	ActiveQMSHoldForReference(ctx context.Context, arg ActiveQMSHoldForReferenceParams) (ActiveQMSHoldForReferenceRow, error)
+	AddBankFeedAccount(ctx context.Context, arg AddBankFeedAccountParams) (int64, error)
 	AddShipmentLine(ctx context.Context, arg AddShipmentLineParams) (int64, error)
 	// A lot keeps its earlier expiry date: whoever typed another one can correct it on the page of lots.
 	AddToLot(ctx context.Context, arg AddToLotParams) (int64, error)
@@ -52,6 +53,13 @@ type Querier interface {
 	// The average cost of a product in the other warehouses of the company, null
 	// when none of them has it.
 	AverageCostElsewhere(ctx context.Context, arg AverageCostElsewhereParams) (pgtype.Numeric, error)
+	BankAccountToFeed(ctx context.Context, arg BankAccountToFeedParams) (string, error)
+	BankAccountsWithoutFeed(ctx context.Context, companyID int64) ([]BankAccountsWithoutFeedRow, error)
+	// The bank accounts of a company that are fetched from their bank.
+	BankFeedAccounts(ctx context.Context, companyID int64) ([]BankFeedAccountsRow, error)
+	// The connections to banks that people have made on the settings page.
+	BankFeedConnections(ctx context.Context, arg BankFeedConnectionsParams) ([]BankFeedConnectionsRow, error)
+	BankFeedRuns(ctx context.Context, companyID int64) ([]BankFeedRunsRow, error)
 	BaseCurrency(ctx context.Context, companyID int64) (string, error)
 	// The lines of posted invoices for receipts or orders, with what debit notes took off them,
 	// those included that are not posted yet.
@@ -101,6 +109,7 @@ type Querier interface {
 	CompleteQMSInspection(ctx context.Context, arg CompleteQMSInspectionParams) (int64, error)
 	CompleteWorkOrder(ctx context.Context, arg CompleteWorkOrderParams) (int64, error)
 	ConfirmGoodsReturnGRN(ctx context.Context, arg ConfirmGoodsReturnGRNParams) (int64, error)
+	ConnectionOfBankFeed(ctx context.Context, arg ConnectionOfBankFeedParams) (int64, error)
 	// What the companies of a statement have in each group account, debit less credit, in their
 	// own currency. Without from_date it is the balance on to_date. An entry between companies,
 	// such as an elimination, counts only when all of them are in the statement.
@@ -306,6 +315,7 @@ type Querier interface {
 	EnsureBalance(ctx context.Context, arg EnsureBalanceParams) error
 	// Nobody said which lot the goods came from, so all of them are an estimate until they are counted.
 	EstimateLots(ctx context.Context, arg EstimateLotsParams) error
+	FetchesBankFeeds(ctx context.Context, companyID int64) (bool, error)
 	FilledInBy(ctx context.Context, arg FilledInByParams) ([]int64, error)
 	// A document of a kind by its number, and whose it is: a customer or a supplier, or zero. As it is written comes first;
 	// alike says how many there are if case does not matter.
@@ -769,7 +779,8 @@ type Querier interface {
 	ListDocuments(ctx context.Context, arg ListDocumentsParams) ([]ListDocumentsRow, error)
 	ListDrivers(ctx context.Context, arg ListDriversParams) ([]Driver, error)
 	// The scheduler runs at a fixed cadence, while each company controls its own
-	// sync interval. A failed run is eligible for recovery on the next scan;
+	// sync interval. A failed run is repeated after an hour, so that a bank does not
+	// lock keys that it refuses;
 	// an abandoned PENDING run is recoverable after the same 15-minute lease
 	// window used by the connection sync task. Consent and status are checked in
 	// SQL so a queued scanner task cannot broaden into disconnected or expired
@@ -968,6 +979,7 @@ type Querier interface {
 	NextQMSDocumentSequence(ctx context.Context, arg NextQMSDocumentSequenceParams) (int64, error)
 	// WO-<year>-<number>
 	NextWorkOrderNumber(ctx context.Context, companyID int64) (string, error)
+	OpenBankFeed(ctx context.Context, arg OpenBankFeedParams) (int64, error)
 	// Quantity reserved on each line of the sales order by open delivery orders
 	// (DRAFT reserves too), excluding delivery order $2. Run after
 	// LockSalesOrderLines in the same READ COMMITTED transaction: lock first,
@@ -1036,6 +1048,7 @@ type Querier interface {
 	ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error)
 	// Gives back a batch of which nothing went to a provider.
 	ReleaseTreasuryPaymentBatch(ctx context.Context, arg ReleaseTreasuryPaymentBatchParams) error
+	RemoveBankFeedAccount(ctx context.Context, arg RemoveBankFeedAccountParams) (int64, error)
 	RemoveRoleFromUser(ctx context.Context, arg RemoveRoleFromUserParams) error
 	RemoveTreasuryPaymentBatchItem(ctx context.Context, arg RemoveTreasuryPaymentBatchItemParams) (TreasuryPaymentBatchItem, error)
 	// =============================================================================

@@ -1482,6 +1482,7 @@ type BankConnectionAccount struct {
 	LastSyncedAt      pgtype.Timestamptz `json:"last_synced_at"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	StartsOn          pgtype.Date        `json:"starts_on"`
 }
 
 type BankFeedEvent struct {
@@ -1505,6 +1506,7 @@ type BankFeedSyncRun struct {
 	StartedAt    pgtype.Timestamptz `json:"started_at"`
 	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
 	ErrorDetails pgtype.Text        `json:"error_details"`
+	NewRows      int32              `json:"new_rows"`
 }
 
 type BankStatement struct {

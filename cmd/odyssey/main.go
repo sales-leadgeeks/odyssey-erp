@@ -52,6 +52,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/mockpay"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/oidc"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/snapbank"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/stripe"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/whatsapp"
 	"github.com/odyssey-erp/odyssey-erp/internal/consol"
@@ -349,14 +350,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	bankingService := banking.NewService(dbpool, logger, journalService, rates)
 	bankingHandler := banking.NewHandler(logger, bankingService, templates, csrfManager)
 
-	bankfeedsRepo := bankfeeds.NewPGRepository(dbpool)
-	bankfeedsRouter := bankfeeds.NewProviderRouter(nil)
-	if len(bankfeedsRouter.Providers()) == 0 {
-		logger.Warn("bank-feed provider adapters are not configured; sync and webhook operations will fail closed")
-	}
-	bankfeedsService := bankfeeds.NewServiceWithProviderRouter(bankfeedsRepo, bankingService, bankfeedsRouter)
-	bankFeedsHandler := bankfeeds.NewHandler(bankfeedsService, logger)
-
 	forecastRepo := forecasting.NewPGRepository(dbpool)
 	forecastReaders := forecasting.NewDatabaseReaders(dbpool)
 	forecastService := forecasting.NewServiceWithFXResolver(
@@ -411,10 +404,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 			logger.Warn("close job client", slog.Any("error", err))
 		}
 	})
-	bankFeedsHandler.SetEventEnqueuer(func(ctx context.Context, companyID, eventID int64) error {
-		_, err := jobClient.EnqueueBankFeedsEvent(ctx, companyID, eventID)
-		return err
-	})
 	outboxRepo := outbox.NewRepository(dbpool)
 	connectorsRepo := connectors.NewRepository(dbpool)
 	connectorsRegistry := connectors.NewRegistry()
@@ -444,6 +433,17 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsRegistry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, providerOptions))
 	connectorsRegistry.Register("dhl", dhl.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
+	connectorsRegistry.Register(snapbank.Provider, snapbank.Connector{Adapter: snapbank.NewAdapter(snapbank.Options{ProviderOptions: providerOptions})})
+	bankFeedPorts := snapbank.Ports(dbpool, connectorsRepo, providerOptions)
+	bankFeedsHandler := bankfeeds.NewHandler(bankfeeds.NewServiceWithProviderRouter(bankfeeds.NewPGRepository(dbpool), bankingService, bankFeedPorts), logger)
+	bankFeedsHandler.SetEventEnqueuer(func(ctx context.Context, companyID, eventID int64) error {
+		_, err := jobClient.EnqueueBankFeedsEvent(ctx, companyID, eventID)
+		return err
+	})
+	bankFeedsHandler.SetPages(bankfeeds.NewPages(dbpool, logger, templates, csrfManager, bankFeedPorts, func(ctx context.Context, companyID, connectionID int64) error {
+		_, err := jobClient.EnqueueBankFeedsSync(ctx, companyID, connectionID)
+		return err
+	}))
 	payoutDesk := payout.New(dbpool, connectorsRepo, treasuryRepo, payout.Options{Providers: providerOptions, RealMoney: cfg.IsProduction()}, logger)
 	if cfg.PaysThroughProviders() {
 		connectorsRegistry.Register(midtransiris.Provider, midtransiris.Connector{Adapter: payoutDesk.Provider})

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
+	"time"
 
 	"github.com/hibiken/asynq"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
@@ -62,9 +62,9 @@ func NewBankFeedsEventTask(companyID, eventID int64) (*asynq.Task, error) {
 	return asynq.NewTask(TypeBankFeedsEvent, body), nil
 }
 
-// EnqueueBankFeedsSync submits one already-scoped connection for polling. The
-// stable task ID collapses duplicate scheduler ticks or operator requests
-// while the task is queued; a later tick can enqueue it after completion.
+// EnqueueBankFeedsSync submits one already-scoped connection for polling. The same
+// request counts once while it waits, for a quarter of an hour at most: with an ID of its
+// own, a task that had failed for good would keep the connection from being asked again.
 func EnqueueBankFeedsSync(ctx context.Context, client *asynq.Client, companyID, connectionID int64) (*asynq.TaskInfo, error) {
 	task, err := NewBankFeedsSyncTask(companyID, connectionID)
 	if err != nil {
@@ -76,9 +76,9 @@ func EnqueueBankFeedsSync(ctx context.Context, client *asynq.Client, companyID, 
 	info, err := client.EnqueueContext(ctx, task,
 		asynq.Queue(QueueDefault),
 		asynq.MaxRetry(10),
-		asynq.TaskID("bank-feed-sync:"+strconv.FormatInt(connectionID, 10)),
+		asynq.Unique(15*time.Minute),
 	)
-	if errors.Is(err, asynq.ErrTaskIDConflict) {
+	if errors.Is(err, asynq.ErrDuplicateTask) {
 		return nil, nil
 	}
 	return info, err
@@ -121,9 +121,15 @@ func (p *BankFeedsProcessor) ProcessSyncTask(ctx context.Context, t *asynq.Task)
 	if err == nil {
 		err = p.service.SyncConnection(ctx, payload.CompanyID, payload.ConnectionID)
 	}
+	if errors.Is(err, bankfeeds.ErrSyncInProgress) {
+		return nil // somebody else is at it
+	}
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Error("Bank feed sync failed", "connection_id", payload.ConnectionID, "error", err)
+		}
+		if errors.Is(err, bankfeeds.ErrFetch) {
+			return nil // the run says why; the scan asks again in an hour, and people whenever they like
 		}
 		return err
 	}

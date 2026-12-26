@@ -96,7 +96,8 @@ or lost on money that has left as well. Listed and not valued, as nobody could s
 - an account with rows of a statement that were reconciled by hand, without a journal. Take the reconciliation back, and
   match the row with its entry, or post it. If the payment went to the cash account of all payments, post it against
   that one: this moves the money to where it is. If the row is in a closed period, add the bank account anew with an
-  account of the ledger of its own, and transfer the balance;
+  account of the ledger of its own, and transfer the balance. What the old account then has below zero is on the cash
+  account of all payments: move it with a journal;
 - an account whose opening balance is not in the ledger on that day, or that was added after the month and used in it.
 
 ## Local acceptance result

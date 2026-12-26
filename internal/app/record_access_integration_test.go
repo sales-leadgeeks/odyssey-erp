@@ -147,8 +147,8 @@ func TestRealisticRecordTablesFitTheirModules(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	rows, err := pool.Query(t.Context(), `SELECT c.conrelid::regclass::text, a.attname::text, c.confrelid::regclass::text
-		FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-		WHERE c.contype = 'f' AND ARRAY_LENGTH(c.conkey, 1) = 1`)
+		FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+		WHERE c.contype = 'f' AND (ARRAY_LENGTH(c.conkey, 1) = 1 OR a.attname <> 'company_id')`)
 	if err != nil {
 		t.Fatal(err)
 	}

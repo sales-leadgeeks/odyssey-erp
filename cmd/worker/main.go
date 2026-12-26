@@ -33,6 +33,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/mockpay"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/oidc"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/snapbank"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/stripe"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/whatsapp"
 	"github.com/odyssey-erp/odyssey-erp/internal/consol"
@@ -576,7 +577,7 @@ func main() {
 	// Without a ledger and rates the service only imports statements. Their rows wait
 	// until somebody posts, matches or reconciles them on the page.
 	bankingService := banking.NewService(pool, logger, nil, nil)
-	bankfeedsService := bankfeeds.NewService(bankfeedsRepo, bankingService, nil)
+	bankfeedsService := bankfeeds.NewServiceWithProviderRouter(bankfeedsRepo, bankingService, snapbank.Ports(pool, connectorsRepo, providerOptions))
 	bankFeedsProcessor := jobs.NewBankFeedsProcessor(bankfeedsService, logger)
 	financeAutomationOutbox := automation.NewOutboxRepository(pool)
 	financeAutomationDispatcher := automation.NewDispatcher(

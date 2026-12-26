@@ -22,9 +22,8 @@ var ErrProviderUnavailable = errors.New("bankfeeds: provider adapter unavailable
 var ErrInvalidProviderRegistration = errors.New("bankfeeds: invalid provider registration")
 
 // ProviderRouter resolves provider-neutral bank-feed ports by the
-// company-scoped connection reference. The application currently constructs
-// an empty router because no live bank adapter has been approved; an empty
-// router therefore fails closed for every sync and webhook operation.
+// company-scoped connection reference. An empty router fails closed for every
+// sync and webhook operation.
 type ProviderRouter struct {
 	ports           map[string]FeedPort
 	registrationErr error
