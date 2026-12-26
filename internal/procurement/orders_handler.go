@@ -541,7 +541,7 @@ func (h *Handler) setsCosts(r *http.Request) bool { return h.may(r, shared.PermP
 
 func (h *Handler) receiptForm(w http.ResponseWriter, r *http.Request, companyID, order int64, f form, problem error) {
 	f.template = "pages/procurement/grn_form.html"
-	f.extra = map[string]any{"Costs": h.setsCosts(r), "Receives": h.may(r, h.receives())}
+	f.extra = map[string]any{"Costs": h.setsCosts(r), "Receives": h.may(r, h.receives()), "Right": h.receives()}
 	if h.documentsOf != nil {
 		open, err := h.documentsOf.OpenOrders(r.Context(), companyID)
 		if err != nil {

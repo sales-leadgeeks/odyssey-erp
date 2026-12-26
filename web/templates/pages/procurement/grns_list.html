@@ -104,7 +104,7 @@
                                     </div>
                                     <h3>Belum ada penerimaan barang / No goods receipts found</h3>
                                     <p>Start by receiving goods from your purchase orders.</p>
-                                    <a href="/procurement/grns/new" class="btn btn--primary mt-4">GRN baru / New GRN</a>
+                                    {{ if .Data.Receives }}<a href="/procurement/grns/new" class="btn btn--primary mt-4">GRN baru / New GRN</a>{{ end }}
                                 </div>
                             </td>
                         </tr>

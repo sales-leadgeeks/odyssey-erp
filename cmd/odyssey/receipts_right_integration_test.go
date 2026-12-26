@@ -27,6 +27,8 @@ func TestWhoeverReceivesDoesNotOrder(t *testing.T) {
 	form := url.Values{"po_id": {fmt.Sprint(order)}, "warehouse_id": {fmt.Sprint(p.warehouse)}, "received_at": {"2026-12-01"}, "product": {wire}, "qty": {"4"}, "unit_cost": {"1"}}
 
 	require.Equal(t, http.StatusForbidden, orders.do(http.MethodPost, "/procurement/grns", form, nil).Code)
+	require.NotContains(t, page(orders, "/procurement/grns"), "/procurement/grns/new", "also while there is none")
+	require.Contains(t, page(store, "/procurement/grns"), "/procurement/grns/new")
 	require.Equal(t, http.StatusForbidden, store.do(http.MethodGet, "/procurement/pos", nil, nil).Code)
 	require.Contains(t, page(store, "/"), `href="/procurement/grns"`)
 	fresh := page(store, fmt.Sprintf("/procurement/grns/new?po_id=%d", order))
