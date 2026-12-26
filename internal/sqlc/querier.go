@@ -93,6 +93,9 @@ type Querier interface {
 	CompanyOfBoardPack(ctx context.Context, id int64) (int64, error)
 	// Nothing but the company, for a task that an earlier release has queued without it.
 	CompanyOfOCRJob(ctx context.Context, id int64) (int64, error)
+	// Nothing but the company, for an approval that was asked for without one. An order of an
+	// earlier release may have none, which is no row.
+	CompanyOfOrder(ctx context.Context, id int64) (int64, error)
 	CompareMonthlyNetRevenue(ctx context.Context, arg CompareMonthlyNetRevenueParams) ([]CompareMonthlyNetRevenueRow, error)
 	// CompleteQMSInspection records the outcome of a results post (PASSED or
 	// HOLD) as a compare-and-set from PLANNED/IN_PROGRESS: 0 rows means the
@@ -393,13 +396,14 @@ type Querier interface {
 	GetFreightCharge(ctx context.Context, arg GetFreightChargeParams) (FreightCharge, error)
 	GetFreightCostCenter(ctx context.Context, arg GetFreightCostCenterParams) (GetFreightCostCenterRow, error)
 	GetFreightCostCenterByCode(ctx context.Context, arg GetFreightCostCenterByCodeParams) (GetFreightCostCenterByCodeRow, error)
-	GetGRN(ctx context.Context, id int64) (GetGRNRow, error)
+	// As GetPR.
+	GetGRN(ctx context.Context, arg GetGRNParams) (GetGRNRow, error)
 	// =============================================================================
 	// GOODS RETURNS (from GRN)
 	// =============================================================================
 	GetGRNLine(ctx context.Context, id int64) (GrnLine, error)
 	GetGRNLines(ctx context.Context, grnID int64) ([]GetGRNLinesRow, error)
-	GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnGrn, error)
+	GetGoodsReturnGRN(ctx context.Context, arg GetGoodsReturnGRNParams) (GoodsReturnGrn, error)
 	GetGroup(ctx context.Context, id int64) (GetGroupRow, error)
 	// What is still there came in last.
 	GetInboundHistory(ctx context.Context, arg GetInboundHistoryParams) ([]GetInboundHistoryRow, error)
@@ -431,9 +435,11 @@ type Querier interface {
 	GetObjectMappingByRemote(ctx context.Context, arg GetObjectMappingByRemoteParams) (ConnectorObjectMapping, error)
 	GetOrderFacts(ctx context.Context, poID int64) ([]GetOrderFactsRow, error)
 	GetPMSchedule(ctx context.Context, arg GetPMScheduleParams) (GetPMScheduleRow, error)
-	GetPO(ctx context.Context, id int64) (GetPORow, error)
+	// As GetPR.
+	GetPO(ctx context.Context, arg GetPOParams) (GetPORow, error)
 	GetPOLines(ctx context.Context, poID int64) ([]GetPOLinesRow, error)
-	GetPR(ctx context.Context, id int64) (GetPRRow, error)
+	// Of a company, or one of an earlier release that has none.
+	GetPR(ctx context.Context, arg GetPRParams) (GetPRRow, error)
 	GetPRLines(ctx context.Context, prID int64) ([]PrLine, error)
 	GetPaymentIntent(ctx context.Context, arg GetPaymentIntentParams) (PaymentIntent, error)
 	GetPaymentIntentByProviderRef(ctx context.Context, arg GetPaymentIntentByProviderRefParams) (PaymentIntent, error)

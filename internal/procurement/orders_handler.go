@@ -251,10 +251,11 @@ func (h *Handler) createRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) submitRequest(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
 		return
 	}
-	if err := h.service.SubmitPurchaseRequest(r.Context(), number(chi.URLParam(r, "id")), currentUser(r)); err != nil {
+	if err := h.service.SubmitPurchaseRequest(r.Context(), companyID, number(chi.URLParam(r, "id")), currentUser(r)); err != nil {
 		if writeCompanyScopeError(w, r, err) {
 			return
 		}
@@ -287,10 +288,7 @@ func (h *Handler) newOrder(w http.ResponseWriter, r *http.Request) {
 		h.orderForm(w, r, companyID, f, nil)
 		return
 	}
-	pr, lines, err := h.documentsOf.GetPR(r.Context(), id)
-	if err == nil && pr.CompanyID != companyID {
-		err = ErrNotFound
-	}
+	pr, lines, err := h.documentsOf.GetPR(r.Context(), companyID, id)
 	if errors.Is(err, ErrNotFound) {
 		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
@@ -559,7 +557,7 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return GoodsReceipt{}, err
 		}
-		input := CreateGRNInput{POID: order, WarehouseID: number(r.PostFormValue("warehouse_id")), SupplierID: number(r.PostFormValue("supplier_id")), Number: strings.TrimSpace(r.PostFormValue("number")), Note: strings.TrimSpace(r.PostFormValue("note"))}
+		input := CreateGRNInput{CompanyID: companyID, POID: order, WarehouseID: number(r.PostFormValue("warehouse_id")), SupplierID: number(r.PostFormValue("supplier_id")), Number: strings.TrimSpace(r.PostFormValue("number")), Note: strings.TrimSpace(r.PostFormValue("note"))}
 		if input.ReceivedAt, err = day(r.PostFormValue("received_at")); err != nil {
 			return GoodsReceipt{}, err
 		}

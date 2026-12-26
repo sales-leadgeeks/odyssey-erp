@@ -236,12 +236,15 @@ func (s *Service) CreateAPInvoice(ctx context.Context, input CreateAPInvoiceInpu
 // CreateAPInvoiceFromGRN creates an invoice from a Goods Receipt Note.
 func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvoiceFromGRNInput) (APInvoice, error) {
 	// 1. Get GRN details
-	grn, lines, err := s.procurementService.GetGRNWithLines(ctx, input.GRNID)
+	if input.CompanyID <= 0 {
+		return APInvoice{}, ErrSourceNotFound
+	}
+	grn, lines, err := s.procurementService.GetGRNWithLines(ctx, input.CompanyID, input.GRNID)
+	if errors.Is(err, procurement.ErrNotFound) {
+		return APInvoice{}, ErrSourceNotFound
+	}
 	if err != nil {
 		return APInvoice{}, fmt.Errorf("failed to get GRN: %w", err)
-	}
-	if input.CompanyID <= 0 || grn.CompanyID != input.CompanyID {
-		return APInvoice{}, ErrSourceNotFound
 	}
 	count, err := s.repo.CountInvoicesByGRN(ctx, input.GRNID)
 	if err != nil {
@@ -272,7 +275,7 @@ func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvo
 		Currency:   currency,
 		Number:     input.Number,
 	}
-	po, poLines, err := s.procurementService.GetPOWithLines(ctx, grn.POID)
+	po, poLines, err := s.procurementService.GetPOWithLines(ctx, input.CompanyID, grn.POID)
 	if err != nil {
 		return APInvoice{}, fmt.Errorf("failed to load PO for GRN: %w", err)
 	}
@@ -304,12 +307,15 @@ func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvo
 
 // CreateAPInvoiceFromPO creates an invoice from an approved PO.
 func (s *Service) CreateAPInvoiceFromPO(ctx context.Context, input CreateAPInvoiceFromPOInput) (APInvoice, error) {
-	po, lines, err := s.procurementService.GetPOWithLines(ctx, input.POID)
+	if input.CompanyID <= 0 {
+		return APInvoice{}, ErrSourceNotFound
+	}
+	po, lines, err := s.procurementService.GetPOWithLines(ctx, input.CompanyID, input.POID)
+	if errors.Is(err, procurement.ErrNotFound) {
+		return APInvoice{}, ErrSourceNotFound
+	}
 	if err != nil {
 		return APInvoice{}, fmt.Errorf("failed to get PO: %w", err)
-	}
-	if input.CompanyID <= 0 || po.CompanyID != input.CompanyID {
-		return APInvoice{}, ErrSourceNotFound
 	}
 	if input.DueDate.IsZero() {
 		input.DueDate = time.Now().AddDate(0, 0, 30)
@@ -649,7 +655,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			return APPayment{}, fmt.Errorf("invoice %s must be posted before payment allocation", inv.Number)
 		}
 		if inv.POID != nil {
-			po, _, err := s.procurementService.GetPOWithLines(ctx, *inv.POID)
+			po, _, err := s.procurementService.GetPOWithLines(ctx, input.CompanyID, *inv.POID)
 			if err != nil {
 				return APPayment{}, fmt.Errorf("failed to load PO for invoice %s: %w", inv.Number, err)
 			}

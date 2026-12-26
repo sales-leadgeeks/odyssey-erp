@@ -24,11 +24,13 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/branches"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/categories"
 	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/suppliers"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
@@ -106,6 +108,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		documentLookups(pool),
 		treasuryLookups(pool),
 		payableLookups(pool),
+		purchaseLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -377,6 +380,56 @@ func payableLookups(pool *pgxpool.Pool) []ownedLookup {
 		})},
 		{name: "invoice of a supplier paid", table: "ap_invoices", insert: supplierInvoice, where: "status = 'DRAFT'", changes: true, call: inTx(func(ctx context.Context, tx ap.TxRepository, company, id int64) error {
 			return tx.UpdateAPStatus(ctx, company, id, ap.APStatusPaid)
+		})},
+	}
+}
+
+func purchaseLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := procurement.NewRepository(pool)
+	inTx := func(call func(ctx context.Context, tx procurement.TxRepository, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return r.WithTx(ctx, func(ctx context.Context, tx procurement.TxRepository) error { return call(ctx, tx, company, id) })
+		}
+	}
+	const (
+		receipt = `INSERT INTO grns(company_id, number, supplier_id, warehouse_id, status, received_at) SELECT company_id, 'SUITE', supplier_id, warehouse_id, 'DRAFT', NOW() FROM grns WHERE company_id IS NOT NULL LIMIT 1`
+		back    = `INSERT INTO goods_return_grns(company_id, number, supplier_id, grn_id, warehouse_id, return_date, status, reason, created_by) SELECT company_id, 'SUITE', supplier_id, id, warehouse_id, CURRENT_DATE, 'DRAFT', 'suite', 1 FROM grns WHERE company_id IS NOT NULL LIMIT 1`
+	)
+	return []ownedLookup{
+		{name: "purchase request", table: "prs", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GetPR(ctx, company, id)
+			return err
+		}},
+		{name: "purchase order", table: "pos", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GetPO(ctx, company, id)
+			return err
+		}},
+		{name: "purchase order approved", table: "pos", changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.SetPOApproval(ctx, company, id, 1, time.Now())
+		})},
+		{name: "receipt", table: "grns", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GetGRN(ctx, company, id)
+			return err
+		}},
+		{name: "currency of a receipt", table: "grns", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GRNCurrencies(ctx, id, company)
+			return err
+		}},
+		{name: "receipt cancelled", table: "grns", where: "status = 'DRAFT'", insert: receipt, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.CancelGRN(ctx, id, company)
+		})},
+		{name: "receipt posted", table: "grns", where: "status = 'DRAFT'", insert: receipt, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.PostGRNHeader(ctx, id, company, fx.FXQuote{})
+		})},
+		{name: "return to a supplier", table: "goods_return_grns", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GetGoodsReturnGRN(ctx, company, id)
+			return err
+		}},
+		{name: "return to a supplier confirmed", table: "goods_return_grns", where: "status = 'DRAFT'", insert: back, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.ConfirmGoodsReturnGRN(ctx, company, id, 1)
+		})},
+		{name: "return to a supplier cancelled", table: "goods_return_grns", where: "status = 'DRAFT'", insert: back, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.CancelGoodsReturnGRN(ctx, company, id, 1)
 		})},
 	}
 }

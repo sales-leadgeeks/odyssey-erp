@@ -43,13 +43,13 @@ type TxRepository interface {
 	// keep their product stay, with what refers to them.
 	UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []POLine) error
 	// ReadPO reads an order that this transaction has locked.
-	ReadPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error)
+	ReadPO(ctx context.Context, companyID, id int64) (PurchaseOrder, []POLine, error)
 	// CancelGRN drops a draft receipt, ErrInvalidState when it is none.
 	CancelGRN(ctx context.Context, id, companyID int64) error
 	// MovePOStatus locks the order and refuses one whose status is no longer that
 	// of po.
 	MovePOStatus(ctx context.Context, po PurchaseOrder, to POStatus) error
-	SetPOApproval(ctx context.Context, id int64, approvedBy int64, approvedAt time.Time) error
+	SetPOApproval(ctx context.Context, companyID, id, approvedBy int64, approvedAt time.Time) error
 	CreateGRN(ctx context.Context, grn GoodsReceipt) (int64, error)
 	// ValidateGRNQuantities locks the purchase order and verifies that the
 	// requested receipt still fits within its remaining quantity. It must run
@@ -69,8 +69,8 @@ type TxRepository interface {
 	// Goods return operations
 	CreateGoodsReturnGRN(ctx context.Context, ret GoodsReturnGRN) (int64, error)
 	InsertGoodsReturnGRNLine(ctx context.Context, line GoodsReturnGRNLine) error
-	ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error
-	CancelGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error
+	ConfirmGoodsReturnGRN(ctx context.Context, companyID, id, actorID int64) error
+	CancelGoodsReturnGRN(ctx context.Context, companyID, id, actorID int64) error
 
 	// PGXTx is the transaction, for stock and ledger.
 	PGXTx() pgx.Tx
@@ -126,9 +126,15 @@ func (r *Repository) WithReadCommittedTx(ctx context.Context, fn func(context.Co
 
 // Fetch helpers
 
+// ofCompany is the company of a document, or none: a document of an earlier release may have
+// none, and is found by companyID 0 only.
+func ofCompany(companyID int64) pgtype.Int8 {
+	return pgtype.Int8{Int64: companyID, Valid: companyID != 0}
+}
+
 // GetPR returns purchase request and lines.
-func (r *Repository) GetPR(ctx context.Context, id int64) (PurchaseRequest, []PRLine, error) {
-	row, err := r.queries.GetPR(ctx, id)
+func (r *Repository) GetPR(ctx context.Context, companyID, id int64) (PurchaseRequest, []PRLine, error) {
+	row, err := r.queries.GetPR(ctx, sqlc.GetPRParams{ID: id, CompanyID: ofCompany(companyID)})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PurchaseRequest{}, nil, ErrNotFound
@@ -170,17 +176,26 @@ func (r *Repository) GetPR(ctx context.Context, id int64) (PurchaseRequest, []PR
 	return pr, lines, nil
 }
 
+// CompanyOfOrder implements RepositoryPort.
+func (r *Repository) CompanyOfOrder(ctx context.Context, id int64) (int64, error) {
+	companyID, err := r.queries.CompanyOfOrder(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return companyID, err
+}
+
 // GetPO returns purchase order and lines.
-func (r *Repository) GetPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error) {
-	return readPO(ctx, r.queries, id)
+func (r *Repository) GetPO(ctx context.Context, companyID, id int64) (PurchaseOrder, []POLine, error) {
+	return readPO(ctx, r.queries, companyID, id)
 }
 
-func (tx *txRepo) ReadPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error) {
-	return readPO(ctx, tx.queries, id)
+func (tx *txRepo) ReadPO(ctx context.Context, companyID, id int64) (PurchaseOrder, []POLine, error) {
+	return readPO(ctx, tx.queries, companyID, id)
 }
 
-func readPO(ctx context.Context, queries *sqlc.Queries, id int64) (PurchaseOrder, []POLine, error) {
-	row, err := queries.GetPO(ctx, id)
+func readPO(ctx context.Context, queries *sqlc.Queries, companyID, id int64) (PurchaseOrder, []POLine, error) {
+	row, err := queries.GetPO(ctx, sqlc.GetPOParams{ID: id, CompanyID: ofCompany(companyID)})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PurchaseOrder{}, nil, ErrNotFound
@@ -237,7 +252,7 @@ func readPO(ctx context.Context, queries *sqlc.Queries, id int64) (PurchaseOrder
 // GetGRN returns GRN and lines.
 // GRNCurrencies implements RepositoryPort.
 func (r *Repository) GRNCurrencies(ctx context.Context, id, companyID int64) (currency, base string, err error) {
-	row, err := r.queries.GRNCurrencies(ctx, sqlc.GRNCurrenciesParams{ID: id, CompanyID: companyID})
+	row, err := r.queries.GRNCurrencies(ctx, sqlc.GRNCurrenciesParams{ID: id, CompanyID: ofCompany(companyID)})
 	return row.Currency, row.BaseCurrency, err
 }
 
@@ -262,8 +277,8 @@ func (r *Repository) GRNDocument(ctx context.Context, companyID, id int64) (GRND
 	return d, err
 }
 
-func (r *Repository) GetGRN(ctx context.Context, id int64) (GoodsReceipt, []GRNLine, error) {
-	row, err := r.queries.GetGRN(ctx, id)
+func (r *Repository) GetGRN(ctx context.Context, companyID, id int64) (GoodsReceipt, []GRNLine, error) {
+	row, err := r.queries.GetGRN(ctx, sqlc.GetGRNParams{ID: id, CompanyID: ofCompany(companyID)})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return GoodsReceipt{}, nil, ErrNotFound
@@ -613,11 +628,11 @@ func (tx *txRepo) MovePRStatus(ctx context.Context, pr PurchaseRequest, to PRSta
 }
 
 func (tx *txRepo) CancelGRN(ctx context.Context, id, companyID int64) error {
-	return changedOne(tx.queries.CancelGRN(ctx, sqlc.CancelGRNParams{ID: id, CompanyID: companyID}))
+	return changedOne(tx.queries.CancelGRN(ctx, sqlc.CancelGRNParams{ID: id, CompanyID: ofCompany(companyID)}))
 }
 
 func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []POLine) error {
-	was, _, err := tx.ReadPO(ctx, po.ID)
+	was, _, err := tx.ReadPO(ctx, po.CompanyID, po.ID)
 	if err != nil {
 		return err
 	}
@@ -625,7 +640,7 @@ func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []P
 		Currency: po.Currency, ExpectedDate: pgtype.Date{Time: po.ExpectedDate, Valid: !po.ExpectedDate.IsZero()}, Note: po.Note, IsService: po.Service})); err != nil {
 		return err
 	}
-	_, left, err := tx.ReadPO(ctx, po.ID)
+	_, left, err := tx.ReadPO(ctx, po.CompanyID, po.ID)
 	if err != nil {
 		return err
 	}
@@ -694,7 +709,7 @@ func (tx *txRepo) MovePOStatus(ctx context.Context, po PurchaseOrder, to POStatu
 	return changedOne(tx.queries.MovePOStatus(ctx, sqlc.MovePOStatusParams{ID: po.ID, CompanyID: po.CompanyID, FromStatus: string(po.Status), ToStatus: string(to)}))
 }
 
-func (tx *txRepo) SetPOApproval(ctx context.Context, id int64, approvedBy int64, approvedAt time.Time) error {
+func (tx *txRepo) SetPOApproval(ctx context.Context, companyID, id, approvedBy int64, approvedAt time.Time) error {
 	var appBy pgtype.Int8
 	if approvedBy != 0 {
 		appBy = pgtype.Int8{Int64: approvedBy, Valid: true}
@@ -708,6 +723,7 @@ func (tx *txRepo) SetPOApproval(ctx context.Context, id int64, approvedBy int64,
 		ApprovedBy: appBy,
 		ApprovedAt: appAt,
 		ID:         id,
+		CompanyID:  ofCompany(companyID),
 	})
 }
 
@@ -845,7 +861,7 @@ func changedOne(rows int64, err error) error {
 }
 
 func (tx *txRepo) PostGRNHeader(ctx context.Context, id, companyID int64, rate fx.FXQuote) error {
-	params := sqlc.PostGRNHeaderParams{ID: id, CompanyID: companyID}
+	params := sqlc.PostGRNHeaderParams{ID: id, CompanyID: ofCompany(companyID)}
 	if !rate.Rate.IsZero() {
 		if err := params.FxRate.Scan(rate.Rate.String()); err != nil {
 			return err
@@ -860,7 +876,7 @@ func (tx *txRepo) ProductsBookedForGRN(ctx context.Context, id, companyID int64,
 	if _, err := tx.tx.Exec(ctx, `SELECT 1 FROM grns WHERE id=$1 FOR UPDATE`, id); err != nil {
 		return nil, err
 	}
-	params := sqlc.ProductsBookedForGRNParams{ID: id, CompanyID: companyID}
+	params := sqlc.ProductsBookedForGRNParams{ID: id, CompanyID: ofCompany(companyID)}
 	for _, ref := range refs {
 		params.Refs = append(params.Refs, pgtype.UUID{Bytes: ref, Valid: true})
 	}
@@ -900,22 +916,24 @@ func (tx *txRepo) InsertGoodsReturnGRNLine(ctx context.Context, line GoodsReturn
 	return err
 }
 
-func (tx *txRepo) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error {
+func (tx *txRepo) ConfirmGoodsReturnGRN(ctx context.Context, companyID, id, actorID int64) error {
 	return changedOne(tx.queries.ConfirmGoodsReturnGRN(ctx, sqlc.ConfirmGoodsReturnGRNParams{
+		CompanyID:   companyID,
 		ID:          id,
 		ConfirmedBy: pgtype.Int8{Int64: actorID, Valid: true},
 	}))
 }
 
-func (tx *txRepo) CancelGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error {
+func (tx *txRepo) CancelGoodsReturnGRN(ctx context.Context, companyID, id, actorID int64) error {
 	return changedOne(tx.queries.CancelGoodsReturnGRN(ctx, sqlc.CancelGoodsReturnGRNParams{
-		ID:       id,
-		VoidedBy: pgtype.Int8{Int64: actorID, Valid: true},
+		CompanyID: companyID,
+		ID:        id,
+		VoidedBy:  pgtype.Int8{Int64: actorID, Valid: true},
 	}))
 }
 
-func (r *Repository) GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error) {
-	row, err := r.queries.GetGoodsReturnGRN(ctx, id)
+func (r *Repository) GetGoodsReturnGRN(ctx context.Context, companyID, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error) {
+	row, err := r.queries.GetGoodsReturnGRN(ctx, sqlc.GetGoodsReturnGRNParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		return GoodsReturnGRN{}, nil, ErrGoodsReturnNotFound
 	}

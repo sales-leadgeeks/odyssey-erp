@@ -17,8 +17,9 @@ SELECT pr.id, p.id, @qty, @note FROM prs pr JOIN products p ON p.company_id = pr
 WHERE pr.id = @pr_id AND p.id = @product_id;
 
 -- name: GetPR :one
+-- Of a company, or one of an earlier release that has none.
 SELECT id, number, supplier_id, request_by, status, note, company_id
-FROM prs WHERE id = $1;
+FROM prs WHERE id = @id AND company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
 
 -- name: GetPRLines :many
 SELECT id, pr_id, product_id, qty, note
@@ -76,7 +77,7 @@ UPDATE po_lines l SET qty = @qty, price = @price, tax_id = @tax_id, note = @note
 DELETE FROM po_lines WHERE po_id = $1 AND id = ANY(@lines::bigint[]);
 
 -- name: CancelGRN :execrows
-UPDATE grns SET status = 'CANCELLED' WHERE id = @id AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0);
+UPDATE grns SET status = 'CANCELLED' WHERE id = @id AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
 
 -- name: KnownSerials :many
 -- Those that cannot be received: they are in stock, or another company had them.
@@ -134,9 +135,15 @@ LEFT JOIN (SELECT y.product_id, SUM(GREATEST(y.qty - COALESCE((SELECT SUM(gl.qty
 WHERE p.is_active AND p.deleted_at IS NULL AND n.qty > COALESCE(q.qty, 0) + COALESCE(o.qty, 0)
 ORDER BY supplier_id, p.sku;
 
+-- name: CompanyOfOrder :one
+-- Nothing but the company, for an approval that was asked for without one. An order of an
+-- earlier release may have none, which is no row.
+SELECT c.id FROM companies c JOIN pos p ON p.company_id = c.id WHERE p.id = @id;
+
 -- name: GetPO :one
+-- As GetPR.
 SELECT id, number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id, is_service
-FROM pos WHERE id = $1;
+FROM pos WHERE id = @id AND company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
 
 -- name: GetPOLines :many
 SELECT id, po_id, product_id, qty, price, tax_id, note
@@ -147,7 +154,7 @@ UPDATE pos SET status = sqlc.arg(to_status)
 WHERE id = sqlc.arg(id) AND COALESCE(company_id, 0) = sqlc.arg(company_id)::bigint AND status = sqlc.arg(from_status);
 
 -- name: SetPOApproval :exec
-UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3;
+UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3 AND company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
 
 -- =============================================================================
 -- GOODS RECEIPTS (GRN)
@@ -163,8 +170,9 @@ INSERT INTO grn_lines (grn_id, product_id, qty, unit_cost)
 VALUES ($1, $2, $3, $4);
 
 -- name: GetGRN :one
+-- As GetPR.
 SELECT id, number, po_id, supplier_id, warehouse_id, status, received_at, note, company_id
-FROM grns WHERE id = $1;
+FROM grns WHERE id = @id AND company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
 
 -- name: GetGRNLines :many
 SELECT id, grn_id, product_id, qty, unit_cost
@@ -178,7 +186,7 @@ JOIN grn_lines gl ON gl.grn_id = g.id
 JOIN inventory_tx t ON t.code = 'GRN-' || g.number || '-' || gl.product_id AND t.warehouse_id = g.warehouse_id
     AND t.ref_id = ANY(@refs::uuid[]) -- a number may repeat, the reference does not
 JOIN inventory_tx_lines l ON l.tx_id = t.id AND l.product_id = gl.product_id
-WHERE g.id = @id AND g.company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0)
+WHERE g.id = @id AND g.company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint
 GROUP BY l.product_id;
 
 -- name: GRNCurrencies :one
@@ -190,11 +198,11 @@ JOIN warehouses w ON w.id = g.warehouse_id
 JOIN branches b ON b.id = w.branch_id
 JOIN companies c ON c.id = COALESCE(g.company_id, b.company_id)
 LEFT JOIN pos o ON o.id = g.po_id
-WHERE g.id = @id AND g.company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0);
+WHERE g.id = @id AND g.company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
 
 -- name: PostGRNHeader :execrows
 UPDATE grns SET status = 'POSTED', fx_rate = sqlc.narg('fx_rate'), fx_rate_date = sqlc.narg('fx_rate_date'), fx_rate_source = sqlc.narg('fx_rate_source')
-WHERE id = @id AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0);
+WHERE id = @id AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
 
 -- name: POExistsByNumber :one
 SELECT EXISTS(SELECT 1 FROM pos WHERE number = @number AND company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0)) AS exists;
@@ -225,12 +233,12 @@ RETURNING id;
 -- name: ConfirmGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CONFIRMED', confirmed_by = $2, confirmed_at = NOW(), updated_at = NOW()
-WHERE id = $1 AND status = 'DRAFT';
+WHERE id = $1 AND company_id = $3 AND status = 'DRAFT';
 
 -- name: CancelGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CANCELLED', voided_by = $2, voided_at = NOW(), updated_at = NOW()
-WHERE id = $1 AND status = 'DRAFT';
+WHERE id = $1 AND company_id = $3 AND status = 'DRAFT';
 
 -- name: GetGoodsReturnGRN :one
 SELECT
@@ -239,7 +247,7 @@ SELECT
     r.created_by, r.confirmed_by, r.confirmed_at, r.voided_by, r.voided_at,
     r.created_at, r.updated_at
 FROM goods_return_grns r
-WHERE r.id = $1;
+WHERE r.company_id = $1 AND r.id = $2;
 
 -- name: ListGoodsReturnGRNLines :many
 SELECT l.id, l.goods_return_grn_id, l.grn_line_id, l.product_id,

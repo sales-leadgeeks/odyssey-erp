@@ -343,7 +343,7 @@ func TestLotsThatDocumentsKnow(t *testing.T) {
 	back := l.id(`INSERT INTO goods_return_grns(number,company_id,supplier_id,grn_id,warehouse_id,return_date,status,reason,created_by) VALUES($1,$2,$3,$4,$5,CURRENT_DATE,'DRAFT','x',$6) RETURNING id`, "R"+l.suffix, l.company, supplier, receipt, l.warehouse, l.keeper)
 	l.exec(`INSERT INTO goods_return_grn_lines(goods_return_grn_id,grn_line_id,product_id,quantity_returned,unit_cost) VALUES($1,$2,$3,2,10)`, back, line, l.product)
 	returns := procurement.NewService(slog.New(slog.DiscardHandler), procurement.NewRepository(l.pool), l.stock, nil, nil, nil, nil)
-	_, err = returns.ConfirmGoodsReturnGRN(t.Context(), back, l.keeper)
+	_, err = returns.ConfirmGoodsReturnGRN(t.Context(), l.company, back, l.keeper)
 	require.NoError(t, err)
 	require.Equal(t, "SOON 5, LATE 1; 6", l.lots(l.warehouse))
 }

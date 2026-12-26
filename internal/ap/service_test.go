@@ -573,25 +573,29 @@ func (s *stubProcRepo) WithTx(ctx context.Context, fn func(context.Context, proc
 	return errors.New("not implemented")
 }
 
-func (s *stubProcRepo) GetPR(ctx context.Context, id int64) (procurement.PurchaseRequest, []procurement.PRLine, error) {
+func (s *stubProcRepo) GetPR(ctx context.Context, _, id int64) (procurement.PurchaseRequest, []procurement.PRLine, error) {
 	return procurement.PurchaseRequest{}, nil, procurement.ErrNotFound
 }
 
-func (s *stubProcRepo) GetPO(ctx context.Context, id int64) (procurement.PurchaseOrder, []procurement.POLine, error) {
+func (s *stubProcRepo) GetPO(ctx context.Context, companyID, id int64) (procurement.PurchaseOrder, []procurement.POLine, error) {
 	po, ok := s.pos[id]
-	if !ok {
+	if !ok || po.CompanyID != companyID {
 		return procurement.PurchaseOrder{}, nil, procurement.ErrNotFound
 	}
 	return po, append([]procurement.POLine(nil), s.poLines[id]...), nil
+}
+
+func (s *stubProcRepo) CompanyOfOrder(_ context.Context, id int64) (int64, error) {
+	return s.pos[id].CompanyID, nil
 }
 
 func (*stubProcRepo) GRNCurrencies(context.Context, int64, int64) (string, string, error) {
 	return "IDR", "IDR", nil
 }
 
-func (s *stubProcRepo) GetGRN(ctx context.Context, id int64) (procurement.GoodsReceipt, []procurement.GRNLine, error) {
+func (s *stubProcRepo) GetGRN(ctx context.Context, companyID, id int64) (procurement.GoodsReceipt, []procurement.GRNLine, error) {
 	grn, ok := s.grns[id]
-	if !ok {
+	if !ok || grn.CompanyID != companyID {
 		return procurement.GoodsReceipt{}, nil, procurement.ErrNotFound
 	}
 	return grn, append([]procurement.GRNLine(nil), s.grnLines[id]...), nil
