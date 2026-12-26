@@ -112,8 +112,8 @@ func TestTaxOfForeignInvoicesIsInRupiah(t *testing.T) {
 
 	// What is cancelled cannot be replaced, or the tax would go back twice.
 	cancelled := f.id(`SELECT id FROM tax_documents WHERE source_type='AR_INVOICE' AND source_id=$1`, old)
-	require.ErrorIs(t, service.Replace(t.Context(), cancelled, cancelled-1, user, "x"), tax.ErrNotIssued)
-	require.ErrorIs(t, service.Cancel(t.Context(), cancelled, user, "x"), tax.ErrNotIssued)
+	require.ErrorIs(t, service.Replace(t.Context(), company, cancelled, cancelled-1, user, "x"), tax.ErrNotIssued)
+	require.ErrorIs(t, service.Cancel(t.Context(), company, cancelled, user, "x"), tax.ErrNotIssued)
 }
 
 // withholding sets up what a company withholds from payments for services, on an account, and

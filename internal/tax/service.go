@@ -59,11 +59,11 @@ func (s *Service) RecordAPPayment(ctx context.Context, companyID, id, actorID in
 	_, err := s.store.CaptureAPPayment(ctx, companyID, id, actorID)
 	return err
 }
-func (s *Service) Cancel(ctx context.Context, documentID, actorID int64, reason string) error {
-	if documentID <= 0 || actorID <= 0 || reason == "" {
+func (s *Service) Cancel(ctx context.Context, companyID, documentID, actorID int64, reason string) error {
+	if companyID <= 0 || documentID <= 0 || actorID <= 0 || reason == "" {
 		return ErrInvalidInput
 	}
-	return s.store.CancelDocument(ctx, documentID, actorID, reason)
+	return s.store.CancelDocument(ctx, companyID, documentID, actorID, reason)
 }
 
 // CancelARInvoice cancels the tax document of an invoice on the transaction that
@@ -105,11 +105,11 @@ func (s *Service) CancelAPPayment(ctx context.Context, tx pgx.Tx, paymentID, act
 // records the others.
 const buildTime = 8 * time.Second
 
-func (s *Service) Replace(ctx context.Context, originalID, replacementID, actorID int64, reason string) error {
-	if originalID <= 0 || replacementID <= 0 || originalID == replacementID || actorID <= 0 || reason == "" {
+func (s *Service) Replace(ctx context.Context, companyID, originalID, replacementID, actorID int64, reason string) error {
+	if companyID <= 0 || originalID <= 0 || replacementID <= 0 || originalID == replacementID || actorID <= 0 || reason == "" {
 		return ErrInvalidInput
 	}
-	return s.store.ReplaceDocument(ctx, originalID, replacementID, actorID, reason)
+	return s.store.ReplaceDocument(ctx, companyID, originalID, replacementID, actorID, reason)
 }
 func (s *Service) Documents(ctx context.Context, companyID, periodID int64) ([]Document, error) {
 	if companyID <= 0 {

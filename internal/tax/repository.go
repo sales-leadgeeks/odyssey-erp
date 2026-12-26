@@ -277,29 +277,29 @@ func (r *Repository) CaptureAPPayment(ctx context.Context, companyID, paymentID,
 	return out, err
 }
 
-func (r *Repository) CancelDocument(ctx context.Context, documentID, actorID int64, reason string) error {
+func (r *Repository) CancelDocument(ctx context.Context, companyID, documentID, actorID int64, reason string) error {
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		return cancelDocument(ctx, tx, documentID, actorID, reason)
+		return cancelDocument(ctx, tx, companyID, documentID, actorID, reason)
 	})
 }
 
-// lockInvoices locks the invoices that tax documents are of. It comes before the lock of the period, as when an invoice
+// lockInvoices locks the invoices that tax documents of a company are of. It comes before the lock of the period, as when an invoice
 // is posted or voided.
-func lockInvoices(ctx context.Context, tx pgx.Tx, documents ...int64) error {
-	_, err := tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id=ANY(ARRAY(SELECT source_id FROM tax_documents WHERE id=ANY($1) AND source_type='AR_INVOICE')) ORDER BY id FOR NO KEY UPDATE`, documents)
+func lockInvoices(ctx context.Context, tx pgx.Tx, companyID int64, documents ...int64) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id=ANY(ARRAY(SELECT source_id FROM tax_documents WHERE id=ANY($1) AND company_id=$2 AND source_type='AR_INVOICE')) ORDER BY id FOR NO KEY UPDATE`, documents, companyID)
 	return err
 }
 
-func cancelDocument(ctx context.Context, tx pgx.Tx, documentID, actorID int64, reason string) error {
-	if err := lockInvoices(ctx, tx, documentID); err != nil {
+func cancelDocument(ctx context.Context, tx pgx.Tx, companyID, documentID, actorID int64, reason string) error {
+	if err := lockInvoices(ctx, tx, companyID, documentID); err != nil {
 		return err
 	}
-	var companyID, periodID, sourceID, accountID int64
+	var periodID, sourceID, accountID int64
 	var sourceType string
 	var category string
 	var base, amount Money
 	var sign int
-	if err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.status='ISSUED'`, documentID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign); errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, `SELECT d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.company_id=$2 AND d.status='ISSUED'`, documentID, companyID).Scan(&periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign); errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotIssued
 	} else if err != nil {
 		return err
@@ -330,15 +330,15 @@ func (r *Repository) CancelSource(ctx context.Context, tx pgx.Tx, sourceType str
 	if _, err := tx.Exec(ctx, `UPDATE tax_capture_outbox SET completed_at=NOW(),updated_at=NOW() WHERE source_type=$1 AND source_id=$2 AND completed_at IS NULL`, sourceType, sourceID); err != nil {
 		return err
 	}
-	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM v_tax_document_status WHERE source_type=$1 AND source_id=$2 AND status='ISSUED'`, sourceType, sourceID).Scan(&id)
+	var id, companyID int64
+	err := tx.QueryRow(ctx, `SELECT id,company_id FROM v_tax_document_status WHERE source_type=$1 AND source_id=$2 AND status='ISSUED'`, sourceType, sourceID).Scan(&id, &companyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // never recorded, or corrected by hand already
 	}
 	if err != nil {
 		return err
 	}
-	if err := cancelDocument(ctx, tx, id, actorID, reason); err != nil || sourceType != "AP_INVOICE" {
+	if err := cancelDocument(ctx, tx, companyID, id, actorID, reason); err != nil || sourceType != "AP_INVOICE" {
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
@@ -420,27 +420,27 @@ func (r *Repository) OutstandingCaptures(ctx context.Context, companyID int64) (
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[OutstandingCapture])
 }
 
-func (r *Repository) ReplaceDocument(ctx context.Context, originalID, replacementID, actorID int64, reason string) error {
+func (r *Repository) ReplaceDocument(ctx context.Context, companyID, originalID, replacementID, actorID int64, reason string) error {
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := lockInvoices(ctx, tx, originalID, replacementID); err != nil {
+		if err := lockInvoices(ctx, tx, companyID, originalID, replacementID); err != nil {
 			return err
 		}
-		var companyID, periodID, accountID, sourceID int64
+		var periodID, accountID, sourceID int64
 		var category, sourceType string
 		var base, amount Money
 		var sign int
-		err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.status='ISSUED'`, originalID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign)
+		err := tx.QueryRow(ctx, `SELECT d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.company_id=$2 AND d.status='ISSUED'`, originalID, companyID).Scan(&periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotIssued
 		}
 		if err != nil {
 			return err
 		}
-		var replacementCompany int64
-		if err = tx.QueryRow(ctx, `SELECT company_id FROM tax_documents WHERE id=$1`, replacementID).Scan(&replacementCompany); err != nil {
+		var known bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tax_documents WHERE id=$1 AND company_id=$2)`, replacementID, companyID).Scan(&known); err != nil {
 			return err
 		}
-		if replacementCompany != companyID {
+		if !known {
 			return ErrInvalidInput
 		}
 		periodID, day, err := today(ctx, tx, companyID, periodID)
