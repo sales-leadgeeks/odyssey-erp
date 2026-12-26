@@ -555,7 +555,7 @@ func (h *Handler) createSubcontractOperation(ctx context.Context, q *request) (i
 	if err != nil {
 		return 0, nil, err
 	}
-	in := SendInput{CompanyID: q.company, ActorID: q.user, OperationID: number(q.PostFormValue("operation_id")), SupplierID: number(q.PostFormValue("supplier_id")), Quantity: numbers[0], ServiceOrder: q.PostFormValue("service_order")}
+	in := SendInput{CompanyID: q.company, ActorID: q.user, OperationID: number(q.PostFormValue("operation_id")), SupplierID: number(q.PostFormValue("supplier_id")), Quantity: numbers[0], ServiceOrder: q.PostFormValue("service_order"), IdempotencyKey: q.PostFormValue("idempotency_key")}
 	if strings.TrimSpace(q.PostFormValue("cost")) != "" || strings.TrimSpace(in.ServiceOrder) == "" {
 		in.Cost = &numbers[1]
 	}
@@ -572,15 +572,31 @@ func (h *Handler) receiveSubcontractOperation(ctx context.Context, q *request) (
 	if quantity <= 0 {
 		return 0, nil, refuse("Isi jumlah lebih dari nol / Enter a quantity above zero")
 	}
-	return q.id, nil, h.executor.ReceiveFromSupplier(ctx, q.company, q.user, q.id, quantity, yes(q.PostFormValue("inspect")), number(q.PostFormValue("inspection_id")))
+	return q.id, nil, h.executor.ReceiveFromSupplier(ctx, ReceiveInput{CompanyID: q.company, ActorID: q.user, ID: q.id, Quantity: quantity, Inspect: yes(q.PostFormValue("inspect")), InspectionID: number(q.PostFormValue("inspection_id")), IdempotencyKey: q.PostFormValue("idempotency_key")})
+}
+
+func outcomeOf(q *request) (OutcomeInput, error) {
+	numbers, err := amounts(q.PostFormValue("accepted"), q.PostFormValue("back"), q.PostFormValue("refused"))
+	if err != nil {
+		return OutcomeInput{}, err
+	}
+	return OutcomeInput{CompanyID: q.company, ActorID: q.user, ID: q.id, DeliveryID: number(q.PostFormValue("delivery_id")), Accepted: numbers[0], Back: numbers[1], Refused: numbers[2], Reason: q.PostFormValue("reason"), IdempotencyKey: q.PostFormValue("idempotency_key")}, nil
 }
 
 func (h *Handler) judgeSubcontractOperation(ctx context.Context, q *request) (int64, any, error) {
-	numbers, err := amounts(q.PostFormValue("accepted"), q.PostFormValue("back"), q.PostFormValue("refused"))
+	in, err := outcomeOf(q)
 	if err != nil {
 		return 0, nil, err
 	}
-	return q.id, nil, h.executor.JudgeSupplierGoods(ctx, q.company, q.user, q.id, numbers[0], numbers[1], numbers[2])
+	return q.id, nil, h.executor.JudgeSupplierGoods(ctx, in)
+}
+
+func (h *Handler) takeBackSubcontractGoods(ctx context.Context, q *request) (int64, any, error) {
+	in, err := outcomeOf(q)
+	if err != nil {
+		return 0, nil, err
+	}
+	return q.id, nil, h.executor.TakeBackSupplierGoods(ctx, in)
 }
 
 func (h *Handler) takeBackReport(ctx context.Context, q *request) (int64, any, error) {

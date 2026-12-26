@@ -432,6 +432,7 @@ var recordForms = []recordForm{
 	}},
 	{"/mrp", []string{"mrp"}, map[string]string{
 		"bom_id":               ownedBy("mrp_boms"),
+		"delivery_id":          ownedBy("mrp_subcontract_deliveries"),
 		"lot_id":               fmt.Sprintf(ownerThroughStore, "inventory_lots"),
 		"operation_id":         ownedBy("mrp_work_order_operations"),
 		"produced_lot_id":      fmt.Sprintf(ownerThroughStore, "inventory_lots"),

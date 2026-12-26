@@ -74,9 +74,15 @@ a later step has been worked on, its reports go first. The page points out steps
 goods were received. A program that reports with an `Idempotency-Key` may send the same report again.
 
 **Work done by a supplier** starts with sending the goods, for an agreed cost or with the number of the purchase order for the
-service. They come back at once or in parts, and are accepted or inspected first. What was inspected is accepted, goes back
-to be done again, or is refused, and then nobody pays for it. If the inspection is one of quality, it has to pass first, or
-quality has to release what it held.
+service. They come back at once or in parts, and each delivery is accepted or inspected first. What was inspected is
+accepted, goes back to be done again, or is refused, and then nobody pays for it. If the delivery has an inspection of
+quality, that has to pass first, or quality has to release what it held. Such an inspection is one of the same order and
+belongs to one delivery: what comes later takes another.
+
+Goods that were accepted and turn out to be bad, or that were received by mistake, are taken back on the page of the order
+with a reason, for as long as the order is open: they go back to the supplier, where they can be received again, or are
+refused. The order gets back what they have cost. After it has closed, the supplier owes a debit note on the invoice, which
+is written under purchasing.
 
 ## Cost
 
@@ -87,20 +93,21 @@ Goods cost what their material did. Two more things become part of it as soon as
 - **Suppliers**: the agreed cost of a step, for the goods that were accepted. It takes an account for
   `manufacturing.subcontract.cost`. Use the one that invoices for services go to (`ap.invoice.expense`), so that the two settle
   each other; the invoice of an order for a service that was named when the goods were sent goes there in any case. What an
-  invoice charges more or less than was agreed stays on that account as an expense.
+  invoice charges more or less than was agreed stays on that account as an expense, and so does what comes after the order
+  has closed. That is why it cannot be an account of what the company owes.
 
 Both also take an account for `manufacturing.variance`. Without a rate or without these accounts nothing changes: minutes and
 suppliers are written down and cost nothing. They are chosen on the page of the
 [account mapping](../reference/account-mapping.md); `v0.10-core` has neither.
 
-What enters work in progress is posted at that moment, in cents: a report, accepted goods, and their opposite when a report is
+What enters work in progress is posted at that moment, in cents: a report, accepted goods, and their opposite when either is
 taken back. A receipt of goods takes their part of it: for each step what was reported so far, divided by the good pieces
 that were reported there, or by those of the whole order if nobody said how many. The last goods take what is left. Minutes
 that are taken back after goods have taken them come off the next goods, but goods never cost less than nothing.
 
 When an order closes, what is left of its work goes to `manufacturing.variance`: the work for pieces that were never made, for
-example. So do the cents that come together because every journal is rounded; without that account they stay in work in
-progress, as before, until an order closes when there is one. Costs of a supplier that come after the order has closed are an
+example. So do the cents that come together because every journal is rounded, also those of stock counts of material that
+orders hold; without that account they stay in work in progress, as before, until an order closes when there is one. Costs of a supplier that come after the order has closed are an
 expense, as the invoice says.
 
 The page of an order shows these amounts to people with `mrp.manage`. Rates hold from the next report on. The program does not
@@ -206,7 +213,9 @@ code, disposition and measurements of an inspection are kept in its description,
 
 `POST /mrp/work-orders/{id}/reports/{report}/take-back` takes a `reason`. `POST /mrp/subcontract-operations` takes `cost` or
 `service_order`; `…/{id}/receive` takes `inspect` or an `inspection_id`, and `…/{id}/judge` the quantities `accepted`, `back` and
-`refused`.
+`refused`. `…/{id}/take-back` takes `back`, `refused` and a `reason`. The last two take the `delivery_id` that they are
+about, which is only needed when there are several. With an `Idempotency-Key` each of the four can be sent again and is done
+once; the same key with something else is refused.
 
 ## Not covered
 

@@ -434,6 +434,195 @@ func TestGoodsOfASupplierAreInspected(t *testing.T) {
 	require.Equal(t, "0 0", f.account(f.progress)+" "+f.account(f.suppliers))
 }
 
+// sends gives ten pieces of the first step of an order to the supplier for 100, and returns the address of that.
+func (f *books) sends(order int64) string {
+	f.t.Helper()
+	form := url.Values{"operation_id": {fmt.Sprint(f.id(`SELECT id FROM mrp_work_order_operations WHERE work_order_id=$1 AND name='Rakit'`, order))}, "supplier_id": {fmt.Sprint(f.id(`SELECT id FROM suppliers WHERE company_id=$1`, f.company))}, "quantity": {"10"}, "cost": {"100"}}
+	f.tells(f.c, "/mrp/subcontract-operations", form, "Sent to the supplier")
+	return fmt.Sprintf("/mrp/subcontract-operations/%d", f.id(`SELECT MAX(id) FROM mrp_subcontract_operations WHERE company_id=$1`, f.company))
+}
+
+// inspects makes an inspection of quality of an order that has a result.
+func (f *books) inspects(order int64, status string) string {
+	return fmt.Sprint(f.id(`INSERT INTO qms_inspections(company_id,name,reference_module,reference_id,status,created_by,updated_by) VALUES($1,$3,'WORK_ORDER',$2,$3,$4,$4) RETURNING id`, f.company, order, status, f.boss))
+}
+
+// outside is a step at a supplier: how much of it has come back, is being inspected, and was refused.
+func (f *books) outside(at string) string {
+	return f.text(`SELECT status||' '||TRIM_SCALE(received_quantity)||' '||TRIM_SCALE(inspecting_quantity)||' '||TRIM_SCALE(rejected_quantity) FROM mrp_subcontract_operations WHERE $1='/mrp/subcontract-operations/'||id`, at)
+}
+
+// TestEachDeliveryHasItsInspection: goods that passed say nothing about those that came with them, before them, or for
+// another order.
+func TestEachDeliveryHasItsInspection(t *testing.T) {
+	f := newBooks(t, "")
+	order, path := f.order("10")
+	another, _ := f.order("10")
+	at := f.sends(order)
+	receive := func(inspection, want string) {
+		t.Helper()
+		f.tells(f.c, at+"/receive", url.Values{"quantity": {"5"}, "inspection_id": {inspection}}, want)
+	}
+	last := func() string {
+		return f.text(`SELECT MAX(id)::text FROM mrp_subcontract_deliveries WHERE company_id=$1`, f.company)
+	}
+	judge := func(delivery, accepted, back, want string) {
+		t.Helper()
+		f.tells(f.c, at+"/judge", url.Values{"delivery_id": {delivery}, "accepted": {accepted}, "back": {back}}, want)
+	}
+	receive(f.inspects(another, "PASSED"), "its inspection was not found for these goods")
+	receive(f.inspects(order, "FAILED"), "Received from the supplier")
+	bad := last()
+	passed := f.inspects(order, "PASSED")
+	receive(passed, "Received from the supplier")
+	good := last()
+	require.Equal(t, "INSPECTING 10 10 0", f.outside(at))
+	page := f.page(f.c, path+"/dispatch")
+	require.Contains(t, page, `name="delivery_id" value="`+bad+`"`)
+	require.Contains(t, page, ">FAILED</a>")
+
+	judge("", "10", "", "There are several deliveries; choose which one")
+	judge(bad, "5", "", "Its inspection has not passed")
+	judge(good, "10", "", "Not that much is being inspected")
+	judge(good, "5", "", "The outcome of the inspection was saved")
+	require.Equal(t, "INSPECTING 10 5 0 -50", f.outside(at)+" "+f.account(f.suppliers))
+	judge(good, "5", "", "Not that much is being inspected")
+	judge("", "5", "", "Its inspection has not passed") // there is one only
+	judge(bad, "", "5", "The outcome of the inspection was saved")
+	receive(passed, "its inspection was not found for these goods") // it was about others
+	theirs := newBooks(t, "")
+	elsewhere, _ := theirs.order("10")
+	theirs.tells(theirs.c, theirs.sends(elsewhere)+"/receive", url.Values{"quantity": {"1"}, "inspect": {"true"}}, "Received from the supplier")
+	require.Equal(t, http.StatusBadRequest, f.c.do(http.MethodPost, at+"/judge", url.Values{"accepted": {"1"}, "delivery_id": {theirs.text(`SELECT MAX(id)::text FROM mrp_subcontract_deliveries WHERE company_id=$1`, theirs.company)}}, nil).Code)
+	second := f.sends(order)
+	f.tells(f.c, second+"/receive", url.Values{"quantity": {"1"}, "inspect": {"true"}}, "Received from the supplier")
+	judge(last(), "1", "", "Not that much is being inspected") // it is one of the other goods
+	receive("", "Received from the supplier")
+	require.Equal(t, "RECEIVED 10 0 0 -100", f.outside(at)+" "+f.account(f.suppliers))
+}
+
+// TestWorkOfASupplierIsBookedOnce, however often a program or a browser sends it.
+func TestWorkOfASupplierIsBookedOnce(t *testing.T) {
+	f := newBooks(t, "")
+	order, path := f.order("10")
+	at := f.sends(order)
+	for _, form := range strings.SplitAfter(f.page(f.c, path+"/dispatch"), "</form>") {
+		if strings.Contains(form, `action="/mrp/subcontract-operations`) {
+			require.Contains(t, form, `name="idempotency_key"`)
+		}
+	}
+	program := f.signIn("boss")
+	twice := func(key, path, body, other string) {
+		t.Helper()
+		program.key = key
+		for range 2 {
+			w := program.sendJSON(http.MethodPost, path, body)
+			require.Less(t, w.Code, 300, w.Body.String())
+		}
+		w := program.sendJSON(http.MethodPost, path, other)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.Contains(t, w.Body.String(), "the key of another one")
+	}
+	step, supplier := f.id(`SELECT operation_id FROM mrp_subcontract_operations WHERE company_id=$1`, f.company), f.id(`SELECT id FROM suppliers WHERE company_id=$1`, f.company)
+	sent := fmt.Sprintf(`{"operation_id":%d,"supplier_id":%d,"quantity":`, step, supplier)
+	twice("s", "/mrp/subcontract-operations", sent+`3,"cost":9}`, sent+`3,"cost":8}`)
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM mrp_subcontract_operations WHERE company_id=$1`, f.company), "the first, and one with a key")
+
+	twice("r", at+"/receive", `{"quantity":4}`, `{"quantity":4,"inspect":true}`)
+	require.Equal(t, "SENT 4 0 0", f.outside(at))
+	twice("i", at+"/receive", `{"quantity":4,"inspect":true}`, `{"quantity":3,"inspect":true}`)
+	require.Equal(t, "INSPECTING 8 4 0", f.outside(at))
+	twice("j", at+"/judge", `{"accepted":1,"back":1}`, `{"accepted":1,"refused":1}`)
+	require.Equal(t, "INSPECTING 7 2 0", f.outside(at))
+	twice("t", at+"/take-back", `{"delivery_id":`+f.text(`SELECT MIN(id)::text FROM mrp_subcontract_deliveries WHERE company_id=$1`, f.company)+`,"back":2,"reason":"rust"}`, `{"back":2,"reason":"dust"}`)
+	require.Equal(t, "INSPECTING 5 2 0", f.outside(at))
+	require.Equal(t, "-30", f.account(f.suppliers), "three of ten")
+
+	// The same form at the same moment.
+	form := url.Values{"quantity": {"2"}, "idempotency_key": {key()}}
+	require.Equal(t, 2, f.atOnce("boss", at+"/receive", form))
+	require.Equal(t, "INSPECTING 7 2 0 -50", f.outside(at)+" "+f.account(f.suppliers))
+}
+
+// TestAcceptedGoodsOfASupplierAreTakenBack, with what they have cost.
+func TestAcceptedGoodsOfASupplierAreTakenBack(t *testing.T) {
+	f := newBooks(t, "")
+	f.receives(f.leg, "", 0, 100, 10)
+	f.receives(f.paint, "P", 90, 10, 10)
+	order, path := f.order("10")
+	f.tells(f.operator, path+"/materials/issue", f.issues(path, "20", "1", ""), "The material was issued")
+	at := f.sends(order)
+	f.tells(f.c, at+"/receive", url.Values{"quantity": {"10"}}, "Received from the supplier")
+	require.Contains(t, f.page(f.c, path+"/dispatch"), "was that wrong?")
+	f.takes(path, "4")
+	require.Equal(t, "-100 186", f.account(f.suppliers)+" "+f.account(f.progress))
+	back := func(back, refused, reason, want string) {
+		t.Helper()
+		f.tells(f.c, at+"/take-back", url.Values{"back": {back}, "refused": {refused}, "reason": {reason}}, want)
+	}
+	back("3", "", "", "Write the reason")
+	back("", "", "rust", "Enter a quantity above zero")
+	back("-3", "", "rust", "Enter a quantity above zero")
+	back("8", "3", "rust", "Not that much of this delivery was accepted")
+	require.Equal(t, http.StatusForbidden, f.operator.do(http.MethodPost, at+"/take-back", nil, nil).Code)
+	require.Equal(t, http.StatusNotFound, f.stranger.do(http.MethodPost, at+"/take-back", nil, nil).Code)
+	back("3", "1", "rust", "The accepted goods were taken back")
+	require.Equal(t, "SENT 6 0 1 -60", f.outside(at)+" "+f.account(f.suppliers))
+	f.agrees("four went back", 0)
+	f.tells(f.c, at+"/receive", url.Values{"quantity": {"3"}}, "Received from the supplier")
+	require.Equal(t, "RECEIVED 9 0 1 -90", f.outside(at)+" "+f.account(f.suppliers))
+	f.takes(path, "6")
+	require.Equal(t, "90", f.text(`SELECT TRIM_SCALE(SUM(work_cost))::text FROM mrp_production_events WHERE work_order_id=$1`, order))
+	f.agrees("all goods", 0)
+	f.closes(path, "")
+	require.Equal(t, "0 0", f.account(f.progress)+" "+f.account(f.variance))
+	require.NotContains(t, f.page(f.c, path+"/dispatch"), "was that wrong?")
+	back("1", "", "rust", "Ask for a debit note")
+}
+
+// TestCostsOfSuppliersAreAnExpense: goods that come after an order has closed are not credited anywhere, so what their
+// invoice says has to stay where an expense belongs.
+func TestCostsOfSuppliersAreAnExpense(t *testing.T) {
+	f := newBooks(t, "")
+	f.user("accountant", f.company, "finance.gl.view", "finance.gl.edit", "org.edit")
+	c := f.signIn("accountant")
+	owed := fmt.Sprint(f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Owed','LIABILITY',$2) RETURNING id`, "OWED"+f.suffix[8:], f.company))
+	const page = "/accounting/account-mappings?own=1"
+	choose := func(key string, account int64) url.Values {
+		return url.Values{"opened:INVENTORY:" + key: {fmt.Sprint(account)}, "INVENTORY:" + key: {owed}}
+	}
+	w := c.do(http.MethodPost, page, choose("manufacturing.subcontract.cost", f.suppliers), nil)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "cannot receive this posting")
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, page, choose("manufacturing.work.absorbed", f.work), nil).Code, "wages may still be owed")
+}
+
+// TestCentsOfStockCounts: a count of material that orders hold is posted in cents, too.
+func TestCentsOfStockCounts(t *testing.T) {
+	f := newBooks(t, "")
+	gain := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'Found','REVENUE',$2) RETURNING id`, "FOUND"+f.suffix[8:], f.company)
+	f.exec(`INSERT INTO account_mappings(module,key,account_id,company_id) VALUES('INVENTORY','inventory.adjustment.gain',$1,$2)`, gain, f.company)
+	f.user("counter", f.company, "inventory.view", "inventory.edit")
+	f.receives(f.leg, "", 0, 100, 3.333)
+	f.receives(f.paint, "P", 90, 10, 0.34)
+	_, waits := f.order("1") // nothing of it is ever counted
+	f.tells(f.operator, waits+"/materials/issue", f.issues(waits, "", "0.1", ""), "The material was issued")
+	for range 8 {
+		_, path := f.order("1")
+		f.tells(f.operator, path+"/materials/issue", f.issues(path, "3", "0.1", ""), "The material was issued")
+		f.count(f.wip, f.leg, "2", "")
+		f.takes(path, "1")
+		f.closes(path, "used")      // it has a leg that is not there
+		f.agrees("one more", 0.006) // half a cent, as one order is open
+	}
+	require.NotEqual(t, "0", f.account(f.loss))
+	f.closes(waits, "returned")
+	require.Equal(t, "0", f.account(f.progress))
+	f.agrees("closed", 0)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM mrp_count_roundings WHERE company_id=$1 AND taken_by IS NULL`, f.company))
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM mrp_work_order_roundings WHERE company_id=$1 AND taken_by IS NULL`, f.company), "the last has what is left of all")
+}
+
 // TestPeopleCostAnOrderAtOnce: reports, goods, a report that is taken back and the end of the order come at the same time.
 func TestPeopleCostAnOrderAtOnce(t *testing.T) {
 	f := newBooks(t, "47")

@@ -1216,8 +1216,16 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 	// progress, and the rest in that of the stock.
 	inProgress := 0.0
 	if evt.RefModule == "STOCK_TAKE" || evt.RefModule == "STOCK_ADJUSTMENT" {
-		if inProgress, err = heldByOrders(ctx, tx, evt); err != nil {
+		exact, err := heldByOrders(ctx, tx, evt)
+		if err != nil {
 			return nil, err
+		}
+		inProgress = round2(exact)
+		// The rest of a cent goes when an order closes, as that of the journals of orders does.
+		if rest := fx.Exact(inProgress).Sub(fx.Exact(exact)).Round(6).Float64(); rest != 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO mrp_count_roundings(company_id,rounding) VALUES($1,$2)`, whose.Company, rest); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var lines []journals.PostingLineInput
@@ -1274,7 +1282,7 @@ func heldByOrders(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPosted
 	}
 	before := max(fx.Exact(evt.BalanceQty).Sub(fx.Exact(evt.Qty)).Round(4).Float64(), 0)
 	was := fx.Exact(min(held, before)).Mul(fx.Exact(evt.CostBefore))
-	return fx.Exact(min(held, max(evt.BalanceQty, 0))).Mul(fx.Exact(evt.BalanceCost)).Sub(was).Round(2).Float64(), nil
+	return fx.Exact(min(held, max(evt.BalanceQty, 0))).Mul(fx.Exact(evt.BalanceCost)).Sub(was).Float64(), nil
 }
 
 // PostMaterialToWIP moves the value of issued material from stock to work in

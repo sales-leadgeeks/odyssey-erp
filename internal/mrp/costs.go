@@ -2,7 +2,6 @@ package mrp
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -108,7 +107,10 @@ func (e *ProductionExecutor) settle(ctx context.Context, tx pgx.Tx, order *WorkO
 		return err
 	}
 	if c.differences { // else the cents wait for an order that closes when there is an account for them
-		if err := tx.QueryRow(ctx, `UPDATE mrp_work_order_roundings r SET settled=(SELECT ROUND(SUM(x.rounding-x.settled),2) FROM mrp_work_order_roundings x WHERE x.company_id=$2 AND x.closed_at IS NOT NULL) WHERE r.work_order_id=$1 RETURNING settled::float8`, order.ID, order.CompanyID).Scan(&cents); err != nil {
+		if err := tx.QueryRow(ctx, `WITH counts AS (UPDATE mrp_count_roundings SET taken_by=$1 WHERE company_id=$2 AND taken_by IS NULL RETURNING rounding),
+				orders AS (UPDATE mrp_work_order_roundings SET taken_by=$1 WHERE company_id=$2 AND closed_at IS NOT NULL AND taken_by IS NULL AND work_order_id<>$1 RETURNING rounding-settled AS rounding),
+				open AS (SELECT COALESCE(SUM(rounding),0) AS cents FROM (SELECT * FROM counts UNION ALL SELECT * FROM orders) x)
+			UPDATE mrp_work_order_roundings r SET rounding=r.rounding+open.cents,settled=ROUND(r.rounding+open.cents,2) FROM open WHERE r.work_order_id=$1 RETURNING r.settled::float8`, order.ID, order.CompanyID).Scan(&cents); err != nil {
 			return err
 		}
 	}
@@ -142,22 +144,11 @@ func (e *ProductionExecutor) report(ctx context.Context, tx pgx.Tx, order *WorkO
 	return e.charge(ctx, tx, order, in.ActorID, charge{operation: in.OperationID, report: id, amount: fx.Prorate(*rate, minutes, 60, 2)})
 }
 
-// reportedBefore says that a program has sent this report before; a key belongs to one report.
+// reportedBefore says that a program has sent this report before.
 func reportedBefore(ctx context.Context, tx pgx.Tx, in OperationReportInput) (bool, error) {
-	key := strings.TrimSpace(in.IdempotencyKey)
-	if key == "" {
-		return false, nil
-	}
-	var same bool
-	err := tx.QueryRow(ctx, `SELECT (setup_minutes,run_minutes,good_quantity,scrap_quantity,finished)=(ROUND($3::numeric,2),ROUND($4::numeric,2),ROUND($5::numeric,4),ROUND($6::numeric,4),$7::boolean) FROM mrp_operation_reports WHERE operation_id=$1 AND company_id=$2 AND idempotency_key=$8`,
-		in.OperationID, in.CompanyID, in.SetupMinutes, in.RunMinutes, in.GoodQuantity, in.ScrapQuantity, in.Complete, key).Scan(&same)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err == nil && !same {
-		err = errKeyReused
-	}
-	return true, err
+	id, err := doneBefore(ctx, tx, strings.TrimSpace(in.IdempotencyKey), `SELECT id,(setup_minutes,run_minutes,good_quantity,scrap_quantity,finished)=(ROUND($4::numeric,2),ROUND($5::numeric,2),ROUND($6::numeric,4),ROUND($7::numeric,4),$8::boolean) FROM mrp_operation_reports WHERE idempotency_key=$1 AND operation_id=$2 AND company_id=$3`,
+		in.OperationID, in.CompanyID, in.SetupMinutes, in.RunMinutes, in.GoodQuantity, in.ScrapQuantity, in.Complete)
+	return id != 0, err
 }
 
 // afterStep are the steps that wait for the step $2 of the order $1, as ReportOperation finds them.

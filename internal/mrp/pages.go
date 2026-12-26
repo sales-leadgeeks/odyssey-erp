@@ -206,6 +206,20 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
+		type back struct { // a delivery
+			ID, Outside          int64
+			At                   time.Time
+			Quantity, Good, Open string // Open is still being inspected
+			Accepted, Judging    bool
+			InspectionID         *int64
+			Inspection           string
+		}
+		deliveries, err := rowsOf[back](ctx, h, `SELECT d.id,d.subcontract_id,d.received_at,TRIM_SCALE(d.quantity)::text,TRIM_SCALE(d.accepted_quantity)::text,TRIM_SCALE(left_over.quantity)::text,d.accepted_quantity>0,left_over.quantity>0,i.id,COALESCE(i.name,'')
+			FROM mrp_subcontract_deliveries d JOIN mrp_subcontract_operations x ON x.id=d.subcontract_id JOIN mrp_work_order_operations o ON o.id=x.operation_id LEFT JOIN qms_inspections i ON i.id=d.qms_inspection_id,LATERAL (SELECT d.quantity-d.accepted_quantity-d.returned_quantity-d.rejected_quantity AS quantity) left_over
+			WHERE o.work_order_id=$1 AND d.company_id=$2 AND (d.accepted_quantity>0 OR left_over.quantity>0) ORDER BY d.id`, id, company)
+		if err != nil {
+			return nil, err
+		}
 		type sent struct {
 			ID                                     int64
 			Step, Supplier, Sent, Received, Status string
@@ -215,13 +229,21 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			OrderID                                *int64 // for the service
 			OrderNumber                            string
 			Cost                                   float64
-			Out, Judging                           bool
+			Out                                    bool
+			Deliveries                             []back `db:"-"`
 		}
 		outside, err := rowsOf[sent](ctx, h, `SELECT x.id,o.name,s.name,TRIM_SCALE(x.sent_quantity)::text,TRIM_SCALE(x.received_quantity)::text,x.status,TRIM_SCALE(GREATEST(x.sent_quantity-x.received_quantity-x.rejected_quantity,0))::text,x.sent_at,
-				TRIM_SCALE(x.inspecting_quantity)::text,TRIM_SCALE(x.rejected_quantity)::text,p.id,COALESCE(p.number,''),x.sent_cost::float8,x.sent_quantity>x.received_quantity+x.rejected_quantity,x.inspecting_quantity>0
+				TRIM_SCALE(x.inspecting_quantity)::text,TRIM_SCALE(x.rejected_quantity)::text,p.id,COALESCE(p.number,''),x.sent_cost::float8,x.sent_quantity>x.received_quantity+x.rejected_quantity
 			FROM mrp_subcontract_operations x JOIN mrp_work_order_operations o ON o.id=x.operation_id JOIN suppliers s ON s.id=x.supplier_id LEFT JOIN pos p ON p.id=x.po_id AND p.company_id=x.company_id WHERE o.work_order_id=$1 AND x.company_id=$2 ORDER BY x.id`, id, company)
 		if err != nil {
 			return nil, err
+		}
+		for i := range outside {
+			for _, d := range deliveries {
+				if d.Outside == outside[i].ID {
+					outside[i].Deliveries = append(outside[i].Deliveries, d)
+				}
+			}
 		}
 		suppliers, err := choices.NewService(h.pool).Suppliers(ctx, company)
 		if err != nil {

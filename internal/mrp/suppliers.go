@@ -5,16 +5,19 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 )
 
-// Steps that a supplier does. The goods go out, come back at once or in parts, and are taken as they are or inspected
-// first. What was inspected is accepted, goes back to the supplier to be done again, or is refused for good. Accepted
-// goods bring their part of the agreed cost into work in progress. The invoice of the supplier comes through purchasing;
-// with the number of the order for the service it settles that cost.
+// Steps that a supplier does. The goods go out, come back at once or in parts, and each delivery is taken as it is or
+// inspected first. What was inspected is accepted, goes back to the supplier to be done again, or is refused for good.
+// Accepted goods bring their part of the agreed cost into work in progress, and take it out again if they turn out to be
+// bad. The invoice of the supplier comes through purchasing; with the number of the order for the service it settles that
+// cost. Whatever has the key of a request that was done before is not done again.
 
 // SendInput sends goods of a step to a supplier.
 type SendInput struct {
@@ -22,6 +25,7 @@ type SendInput struct {
 	Quantity                                    float64
 	Cost                                        *float64 // that was agreed; nil takes the value of the order for the service
 	ServiceOrder                                string   // its number, if there is one
+	IdempotencyKey                              string
 }
 
 // Send writes down that goods went to a supplier.
@@ -29,7 +33,12 @@ func (e *ProductionExecutor) Send(ctx context.Context, in SendInput) (id int64, 
 	if units(in.Quantity) <= 0 || in.Cost != nil && (*in.Cost < 0 || math.IsNaN(*in.Cost)) {
 		return 0, refuse("Isi jumlah lebih dari nol / Enter a quantity above zero")
 	}
+	key := strings.TrimSpace(in.IdempotencyKey)
 	_, err = e.ofStep(ctx, in.CompanyID, `SELECT work_order_id FROM mrp_work_order_operations WHERE id=$1 AND company_id=$2`, in.OperationID, func(tx pgx.Tx, order *WorkOrder) error {
+		if id, err = doneBefore(ctx, tx, key, `SELECT s.id,(s.supplier_id,s.sent_quantity,UPPER(COALESCE(p.number,'')))=($3::bigint,ROUND($4::numeric,4),UPPER(TRIM($5::text))) AND COALESCE(s.sent_cost=ROUND($6::numeric,2),TRUE)
+			FROM mrp_subcontract_operations s LEFT JOIN pos p ON p.id=s.po_id WHERE s.idempotency_key=$1 AND s.operation_id=$2`, in.OperationID, in.SupplierID, in.Quantity, in.ServiceOrder, in.Cost); err != nil || id != 0 {
+			return err
+		}
 		cost := 0.0
 		if in.Cost != nil {
 			cost = *in.Cost
@@ -53,9 +62,9 @@ func (e *ProductionExecutor) Send(ctx context.Context, in SendInput) (id int64, 
 				cost = value
 			}
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO mrp_subcontract_operations(company_id,operation_id,supplier_id,sent_quantity,sent_cost,po_id)
-			SELECT $1,op.id,s.id,$4,$5,NULLIF($6::bigint,0) FROM mrp_work_order_operations op JOIN suppliers s ON s.id=$3 AND COALESCE(s.company_id,$1)=$1
-			WHERE op.id=$2 AND op.company_id=$1 AND op.status<>'COMPLETED' AND $7 IN ('RELEASED','IN_PROGRESS') RETURNING id`, in.CompanyID, in.OperationID, in.SupplierID, in.Quantity, cost, service, order.Status).Scan(&id)
+		err := tx.QueryRow(ctx, `INSERT INTO mrp_subcontract_operations(company_id,operation_id,supplier_id,sent_quantity,sent_cost,po_id,idempotency_key)
+			SELECT $1,op.id,s.id,$4,$5,NULLIF($6::bigint,0),NULLIF($8,'') FROM mrp_work_order_operations op JOIN suppliers s ON s.id=$3 AND COALESCE(s.company_id,$1)=$1
+			WHERE op.id=$2 AND op.company_id=$1 AND op.status<>'COMPLETED' AND $7 IN ('RELEASED','IN_PROGRESS') RETURNING id`, in.CompanyID, in.OperationID, in.SupplierID, in.Quantity, cost, service, order.Status, key).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return refuse("Pilih langkah yang belum selesai dan pemasoknya / Choose a step that is not finished and its supplier")
 		}
@@ -79,9 +88,26 @@ func (e *ProductionExecutor) ofStep(ctx context.Context, companyID int64, query 
 	return e.inOrder(ctx, companyID, order, do)
 }
 
+// doneBefore finds what a request with the same key has made. A key belongs to one request: query, which begins with the
+// key, also says whether the two are the same.
+func doneBefore(ctx context.Context, tx pgx.Tx, key, query string, args ...any) (id int64, err error) {
+	if key == "" {
+		return 0, nil
+	}
+	var same bool
+	err = tx.QueryRow(ctx, query, append([]any{key}, args...)...).Scan(&id, &same)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err == nil && !same {
+		err = errKeyReused
+	}
+	return id, err
+}
+
 // outside is a step at a supplier, in units.
 type outside struct {
-	id, operation, inspection              int64
+	id, operation                          int64
 	sent, received, inspecting, refusedFor int64
 	cost                                   float64
 }
@@ -91,8 +117,8 @@ func (o outside) still() int64 { return o.sent - o.received - o.refusedFor }
 func (e *ProductionExecutor) atSupplier(ctx context.Context, companyID, id int64, do func(pgx.Tx, *WorkOrder, *outside) error) error {
 	_, err := e.ofStep(ctx, companyID, `SELECT o.work_order_id FROM mrp_subcontract_operations s JOIN mrp_work_order_operations o ON o.id=s.operation_id WHERE s.id=$1 AND s.company_id=$2`, id, func(tx pgx.Tx, order *WorkOrder) error {
 		o := outside{id: id}
-		if err := tx.QueryRow(ctx, `SELECT operation_id,COALESCE(qms_inspection_id,0),(sent_quantity*10000)::bigint,(received_quantity*10000)::bigint,(inspecting_quantity*10000)::bigint,(rejected_quantity*10000)::bigint,sent_cost::float8 FROM mrp_subcontract_operations WHERE id=$1 AND company_id=$2 FOR UPDATE`, id, companyID).
-			Scan(&o.operation, &o.inspection, &o.sent, &o.received, &o.inspecting, &o.refusedFor, &o.cost); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT operation_id,(sent_quantity*10000)::bigint,(received_quantity*10000)::bigint,(inspecting_quantity*10000)::bigint,(rejected_quantity*10000)::bigint,sent_cost::float8 FROM mrp_subcontract_operations WHERE id=$1 AND company_id=$2 FOR UPDATE`, id, companyID).
+			Scan(&o.operation, &o.sent, &o.received, &o.inspecting, &o.refusedFor, &o.cost); err != nil {
 			return missing(err)
 		}
 		return do(tx, order, &o)
@@ -100,67 +126,100 @@ func (e *ProductionExecutor) atSupplier(ctx context.Context, companyID, id int64
 	return err
 }
 
-// keep saves the quantities, and charges the order for what has been accepted by now.
-func (e *ProductionExecutor) keep(ctx context.Context, tx pgx.Tx, order *WorkOrder, actorID int64, o *outside, accepted int64) error {
-	if _, err := tx.Exec(ctx, `UPDATE mrp_subcontract_operations SET received_quantity=$3,inspecting_quantity=$4,rejected_quantity=$5,qms_inspection_id=NULLIF($6::bigint,0),
+// keep saves the quantities, and charges the order for what is accepted by now.
+func (e *ProductionExecutor) keep(ctx context.Context, tx pgx.Tx, order *WorkOrder, actorID int64, o *outside) error {
+	if _, err := tx.Exec(ctx, `UPDATE mrp_subcontract_operations SET received_quantity=$3,inspecting_quantity=$4,rejected_quantity=$5,
 			status=CASE WHEN $4::numeric>0 THEN 'INSPECTING' WHEN $3::numeric+$5::numeric<sent_quantity THEN 'SENT' WHEN $3::numeric=0 THEN 'CLOSED' ELSE 'RECEIVED' END
-		WHERE id=$1 AND company_id=$2`, o.id, order.CompanyID, fromUnits(o.received), fromUnits(o.inspecting), fromUnits(o.refusedFor), o.inspection); err != nil {
+		WHERE id=$1 AND company_id=$2`, o.id, order.CompanyID, fromUnits(o.received), fromUnits(o.inspecting), fromUnits(o.refusedFor)); err != nil {
 		return err
 	}
 	c, err := e.costing(ctx, tx, order.CompanyID)
-	if err != nil || accepted == 0 || !c.suppliers || order.Status == "CLOSED" || order.Status == "CANCELLED" { // what comes after an order has closed is an expense, as its invoice says
+	if err != nil || !c.suppliers || order.Status == "CLOSED" || order.Status == "CANCELLED" { // what comes after an order has closed is an expense, as its invoice says
 		return err
 	}
 	var charged float64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(amount),0)::float8 FROM mrp_work_order_costs WHERE subcontract_id=$1 AND company_id=$2`, o.id, order.CompanyID).Scan(&charged); err != nil {
+	var pieces int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(amount),0)::float8,COALESCE((SUM(quantity)*10000)::bigint,0) FROM mrp_work_order_costs WHERE subcontract_id=$1 AND company_id=$2`, o.id, order.CompanyID).Scan(&charged, &pieces); err != nil {
 		return err
 	}
-	due := fx.Prorate(o.cost, fromUnits(o.received-o.inspecting), fromUnits(o.sent), 2)
-	return e.charge(ctx, tx, order, actorID, charge{operation: o.operation, subcontract: o.id, quantity: fromUnits(accepted), amount: fx.RoundFloat(due-charged, 2)})
+	accepted := o.received - o.inspecting
+	due := fx.Prorate(o.cost, fromUnits(accepted), fromUnits(o.sent), 2)
+	return e.charge(ctx, tx, order, actorID, charge{operation: o.operation, subcontract: o.id, quantity: fromUnits(accepted - pieces), amount: fx.RoundFloat(due-charged, 2)})
 }
 
-// ReceiveFromSupplier adds goods that a supplier has sent back. With inspect, or an inspection of quality, they are
-// accepted later.
-func (e *ProductionExecutor) ReceiveFromSupplier(ctx context.Context, companyID, actorID, id int64, quantity float64, inspect bool, inspection int64) error {
-	return e.atSupplier(ctx, companyID, id, func(tx pgx.Tx, order *WorkOrder, o *outside) error {
-		n := units(quantity)
-		known := inspection == 0
-		if !known {
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM qms_inspections WHERE id=$1 AND company_id=$2)`, inspection, companyID).Scan(&known); err != nil {
+// ReceiveInput are goods that a supplier has sent back. With Inspect, or an inspection of quality, they are accepted later.
+type ReceiveInput struct {
+	CompanyID, ActorID, ID int64
+	Quantity               float64
+	Inspect                bool
+	InspectionID           int64
+	IdempotencyKey         string
+}
+
+// ReceiveFromSupplier adds a delivery. Its inspection is one of this order, and of no other delivery.
+func (e *ProductionExecutor) ReceiveFromSupplier(ctx context.Context, in ReceiveInput) error {
+	return e.atSupplier(ctx, in.CompanyID, in.ID, func(tx pgx.Tx, order *WorkOrder, o *outside) error {
+		key, inspect := strings.TrimSpace(in.IdempotencyKey), in.Inspect || in.InspectionID != 0
+		if id, err := doneBefore(ctx, tx, key, `SELECT id,(quantity,inspected,COALESCE(qms_inspection_id,0))=(ROUND($3::numeric,4),$4::boolean,$5::bigint) FROM mrp_subcontract_deliveries WHERE idempotency_key=$1 AND subcontract_id=$2`, o.id, in.Quantity, inspect, in.InspectionID); err != nil || id != 0 {
+			return err
+		}
+		n := units(in.Quantity)
+		known := in.InspectionID == 0
+		if !known { // v0.10-core takes any of the company, as it was certified; nothing is accepted by it there
+			err := tx.QueryRow(ctx, `SELECT NOT $4 OR reference_module=$5 AND reference_id=$3 AND NOT EXISTS (SELECT 1 FROM mrp_subcontract_deliveries d WHERE d.qms_inspection_id=i.id) FROM qms_inspections i WHERE id=$1 AND company_id=$2 FOR UPDATE`,
+				in.InspectionID, in.CompanyID, order.ID, e.costs, qms.HoldModuleWorkOrder).Scan(&known)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 		}
 		if n <= 0 || n > o.still() || !known {
-			return refuse("Tidak ada kiriman terbuka sebanyak itu, atau pemeriksaannya tidak ditemukan / No open delivery of that size, or its inspection was not found")
+			return refuse("Tidak ada kiriman terbuka sebanyak itu, atau pemeriksaannya tidak ditemukan untuk barang ini / No open delivery of that size, or its inspection was not found for these goods")
 		}
 		o.received += n
-		if !inspect && inspection == 0 {
-			return e.keep(ctx, tx, order, actorID, o, n)
+		accepted := n
+		if inspect {
+			o.inspecting, accepted = o.inspecting+n, 0
 		}
-		o.inspecting += n
-		if inspection != 0 {
-			o.inspection = inspection
+		if _, err := tx.Exec(ctx, `INSERT INTO mrp_subcontract_deliveries(company_id,subcontract_id,quantity,accepted_quantity,inspected,qms_inspection_id,idempotency_key,received_by) VALUES($1,$2,$3,$4,$5,NULLIF($6::bigint,0),NULLIF($7,''),$8)`,
+			in.CompanyID, o.id, fromUnits(n), fromUnits(accepted), inspect, in.InspectionID, key, in.ActorID); err != nil {
+			return err
 		}
-		return e.keep(ctx, tx, order, actorID, o, 0)
+		if _, err := tx.Exec(ctx, `UPDATE mrp_subcontract_operations SET received_at=NOW() WHERE id=$1 AND company_id=$2`, o.id, in.CompanyID); err != nil {
+			return err
+		}
+		return e.keep(ctx, tx, order, in.ActorID, o)
 	})
+}
+
+// OutcomeInput says what became of goods of a delivery. Without DeliveryID it is the only one that it can be.
+type OutcomeInput struct {
+	CompanyID, ActorID, ID, DeliveryID int64
+	Accepted, Back, Refused            float64
+	Reason                             string // to take back what was accepted
+	IdempotencyKey                     string
 }
 
 // JudgeSupplierGoods says what became of goods that were inspected: they are accepted, go back to be done again, or are
 // refused for good, so that nobody pays for them. Goods with an inspection of quality are accepted when that has passed,
 // or when quality has released what it held.
-func (e *ProductionExecutor) JudgeSupplierGoods(ctx context.Context, companyID, actorID, id int64, accepted, back, refused float64) error {
-	return e.atSupplier(ctx, companyID, id, func(tx pgx.Tx, order *WorkOrder, o *outside) error {
-		yes, again, no := units(accepted), units(back), units(refused)
-		if yes < 0 || again < 0 || no < 0 || yes+again+no == 0 {
-			return refuse("Isi jumlah lebih dari nol / Enter a quantity above zero")
+func (e *ProductionExecutor) JudgeSupplierGoods(ctx context.Context, in OutcomeInput) error {
+	yes, again, no := units(in.Accepted), units(in.Back), units(in.Refused)
+	if yes < 0 || again < 0 || no < 0 || yes+again+no == 0 {
+		return refuse("Isi jumlah lebih dari nol / Enter a quantity above zero")
+	}
+	in.Reason = ""
+	return e.outcome(ctx, in, yes, again, no, func(tx pgx.Tx, order *WorkOrder, o *outside) error {
+		d, err := deliveryOf(ctx, tx, o.id, in.DeliveryID, `quantity-accepted_quantity-returned_quantity-rejected_quantity`)
+		if err != nil {
+			return err
 		}
-		if yes+again+no > o.inspecting {
+		if yes+again+no > d.quantity {
 			return refuse("Tidak sebanyak itu yang sedang diperiksa / Not that much is being inspected")
 		}
-		if yes > 0 && o.inspection != 0 {
+		if yes > 0 && d.inspection != 0 {
 			var passed bool
-			if err := tx.QueryRow(ctx, `SELECT i.status IN ('PASSED','CLOSED') OR i.status='HOLD' AND NOT EXISTS (SELECT 1 FROM qms_holds h WHERE h.company_id=i.company_id AND h.status='ACTIVE' AND (h.reference_module='INSPECTION' AND h.reference_id=i.id OR h.reference_module=i.reference_module AND h.reference_id=i.reference_id))
-				FROM qms_inspections i WHERE i.id=$1 AND i.company_id=$2`, o.inspection, companyID).Scan(&passed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			if err := tx.QueryRow(ctx, `SELECT i.reference_module=$3 AND i.reference_id=$4 AND (i.status IN ('PASSED','CLOSED') OR i.status='HOLD' AND NOT EXISTS (SELECT 1 FROM qms_holds h WHERE h.company_id=i.company_id AND h.status='ACTIVE' AND (h.reference_module='INSPECTION' AND h.reference_id=i.id OR h.reference_module=i.reference_module AND h.reference_id=i.reference_id)))
+				FROM qms_inspections i WHERE i.id=$1 AND i.company_id=$2`, d.inspection, in.CompanyID, qms.HoldModuleWorkOrder, order.ID).Scan(&passed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			if !passed {
@@ -168,11 +227,81 @@ func (e *ProductionExecutor) JudgeSupplierGoods(ctx context.Context, companyID, 
 			}
 		}
 		o.inspecting -= yes + again + no
-		o.received -= again + no
-		o.refusedFor += no
-		if o.inspecting == 0 && again > 0 { // the next time is another inspection
-			o.inspection = 0
-		}
-		return e.keep(ctx, tx, order, actorID, o, yes)
+		return e.write(ctx, tx, order, in, o, d.id, yes, again, no)
 	})
+}
+
+// TakeBackSupplierGoods is for goods that were accepted and turn out to be bad, or that were received by mistake. They go
+// back to the supplier, where they are open again, or are refused. The order gets back what they have cost.
+func (e *ProductionExecutor) TakeBackSupplierGoods(ctx context.Context, in OutcomeInput) error {
+	again, no := units(in.Back), units(in.Refused)
+	if again < 0 || no < 0 || again+no == 0 {
+		return refuse("Isi jumlah lebih dari nol / Enter a quantity above zero")
+	}
+	if in.Reason = strings.TrimSpace(in.Reason); in.Reason == "" || utf8.RuneCountInString(in.Reason) > 500 {
+		return refuse("Tulis alasannya, paling banyak 500 huruf / Write the reason, at most 500 letters")
+	}
+	return e.outcome(ctx, in, -again-no, again, no, func(tx pgx.Tx, order *WorkOrder, o *outside) error {
+		if order.Status != "RELEASED" && order.Status != "IN_PROGRESS" {
+			return refuse("Perintah produksi ini sudah berakhir. Minta nota debit untuk tagihan pemasoknya di pembelian. / This order has ended. Ask for a debit note on the invoice of the supplier under purchasing.")
+		}
+		d, err := deliveryOf(ctx, tx, o.id, in.DeliveryID, `accepted_quantity`)
+		if err != nil {
+			return err
+		}
+		if again+no > d.quantity {
+			return refuse("Tidak sebanyak itu yang diterima baik dari kiriman ini / Not that much of this delivery was accepted")
+		}
+		return e.write(ctx, tx, order, in, o, d.id, -again-no, again, no)
+	})
+}
+
+// outcome does something about the goods of a delivery once for each key.
+func (e *ProductionExecutor) outcome(ctx context.Context, in OutcomeInput, accepted, back, refused int64, do func(pgx.Tx, *WorkOrder, *outside) error) error {
+	return e.atSupplier(ctx, in.CompanyID, in.ID, func(tx pgx.Tx, order *WorkOrder, o *outside) error {
+		id, err := doneBefore(ctx, tx, strings.TrimSpace(in.IdempotencyKey), `SELECT x.id,(x.accepted,x.returned,x.rejected,x.reason)=($3::numeric,$4::numeric,$5::numeric,$6::text) AND $7::bigint IN (0,d.id) FROM mrp_subcontract_outcomes x JOIN mrp_subcontract_deliveries d ON d.id=x.delivery_id WHERE x.idempotency_key=$1 AND d.subcontract_id=$2`,
+			o.id, fromUnits(accepted), fromUnits(back), fromUnits(refused), in.Reason, in.DeliveryID)
+		if err != nil || id != 0 {
+			return err
+		}
+		return do(tx, order, o)
+	})
+}
+
+// delivery is one from a supplier, with the quantity that something can be said about.
+type delivery struct{ id, inspection, quantity int64 }
+
+// deliveryOf finds a delivery of a step at a supplier that has some of a quantity left.
+func deliveryOf(ctx context.Context, tx pgx.Tx, outside, id int64, quantity string) (delivery, error) {
+	rows, err := tx.Query(ctx, `SELECT id,COALESCE(qms_inspection_id,0),((`+quantity+`)*10000)::bigint FROM mrp_subcontract_deliveries WHERE subcontract_id=$1 AND $2::bigint IN (0,id) AND `+quantity+`>0 ORDER BY id LIMIT 2`, outside, id)
+	if err != nil {
+		return delivery{}, err
+	}
+	var found []delivery
+	var d delivery
+	if _, err := pgx.ForEachRow(rows, []any{&d.id, &d.inspection, &d.quantity}, func() error { found = append(found, d); return nil }); err != nil {
+		return delivery{}, err
+	}
+	switch len(found) {
+	case 0:
+		return delivery{}, nil // nothing is always too little
+	case 1:
+		return found[0], nil
+	}
+	return delivery{}, refuse("Ada beberapa kiriman; pilih yang mana / There are several deliveries; choose which one")
+}
+
+// write saves what was said about goods of a delivery.
+func (e *ProductionExecutor) write(ctx context.Context, tx pgx.Tx, order *WorkOrder, in OutcomeInput, o *outside, delivery, accepted, back, refused int64) error {
+	o.received -= back + refused
+	o.refusedFor += refused
+	if _, err := tx.Exec(ctx, `INSERT INTO mrp_subcontract_outcomes(company_id,delivery_id,accepted,returned,rejected,reason,idempotency_key,decided_by) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8)`,
+		in.CompanyID, delivery, fromUnits(accepted), fromUnits(back), fromUnits(refused), in.Reason, strings.TrimSpace(in.IdempotencyKey), in.ActorID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE mrp_subcontract_deliveries SET accepted_quantity=accepted_quantity+$3,returned_quantity=returned_quantity+$4,rejected_quantity=rejected_quantity+$5 WHERE id=$1 AND company_id=$2`,
+		delivery, in.CompanyID, fromUnits(accepted), fromUnits(back), fromUnits(refused)); err != nil {
+		return err
+	}
+	return e.keep(ctx, tx, order, in.ActorID, o)
 }

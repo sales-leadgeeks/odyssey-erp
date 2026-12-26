@@ -3701,6 +3701,14 @@ type MrpControlledRecordPolicy struct {
 	ReauthenticationRequired bool     `json:"reauthentication_required"`
 }
 
+type MrpCountRounding struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	Rounding  pgtype.Numeric     `json:"rounding"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	TakenBy   pgtype.Int8        `json:"taken_by"`
+}
+
 type MrpDecision struct {
 	ID          int64              `json:"id"`
 	CompanyID   int64              `json:"company_id"`
@@ -4037,6 +4045,21 @@ type MrpScheduleException struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
+type MrpSubcontractDelivery struct {
+	ID               int64              `json:"id"`
+	CompanyID        int64              `json:"company_id"`
+	SubcontractID    int64              `json:"subcontract_id"`
+	Quantity         pgtype.Numeric     `json:"quantity"`
+	AcceptedQuantity pgtype.Numeric     `json:"accepted_quantity"`
+	ReturnedQuantity pgtype.Numeric     `json:"returned_quantity"`
+	RejectedQuantity pgtype.Numeric     `json:"rejected_quantity"`
+	Inspected        bool               `json:"inspected"`
+	QmsInspectionID  pgtype.Int8        `json:"qms_inspection_id"`
+	IdempotencyKey   pgtype.Text        `json:"idempotency_key"`
+	ReceivedBy       pgtype.Int8        `json:"received_by"`
+	ReceivedAt       pgtype.Timestamptz `json:"received_at"`
+}
+
 type MrpSubcontractOperation struct {
 	ID                 int64              `json:"id"`
 	CompanyID          int64              `json:"company_id"`
@@ -4053,6 +4076,20 @@ type MrpSubcontractOperation struct {
 	InspectingQuantity pgtype.Numeric     `json:"inspecting_quantity"`
 	RejectedQuantity   pgtype.Numeric     `json:"rejected_quantity"`
 	PoID               pgtype.Int8        `json:"po_id"`
+	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
+}
+
+type MrpSubcontractOutcome struct {
+	ID             int64              `json:"id"`
+	CompanyID      int64              `json:"company_id"`
+	DeliveryID     int64              `json:"delivery_id"`
+	Accepted       pgtype.Numeric     `json:"accepted"`
+	Returned       pgtype.Numeric     `json:"returned"`
+	Rejected       pgtype.Numeric     `json:"rejected"`
+	Reason         string             `json:"reason"`
+	IdempotencyKey pgtype.Text        `json:"idempotency_key"`
+	DecidedBy      int64              `json:"decided_by"`
+	DecidedAt      pgtype.Timestamptz `json:"decided_at"`
 }
 
 type MrpWipLocation struct {
@@ -4168,6 +4205,7 @@ type MrpWorkOrderRounding struct {
 	Settled     pgtype.Numeric     `json:"settled"`
 	WorkLeft    pgtype.Numeric     `json:"work_left"`
 	ClosedAt    pgtype.Timestamptz `json:"closed_at"`
+	TakenBy     pgtype.Int8        `json:"taken_by"`
 }
 
 type Ncr struct {

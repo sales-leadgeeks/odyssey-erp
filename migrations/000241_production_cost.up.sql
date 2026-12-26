@@ -47,11 +47,13 @@ FROM mrp_work_order_operations s JOIN mrp_work_orders o ON o.id = s.work_order_i
 WHERE s.status IN ('IN_PROGRESS', 'COMPLETED');
 
 -- Of what a supplier has sent back (received_quantity), some may still have to be inspected; what was refused does not come
--- again. po_id is the order for the service, whose invoice settles what the step has cost.
+-- again. po_id is the order for the service, whose invoice settles what the step has cost. qms_inspection_id is what earlier
+-- releases knew; from now on each delivery has its own.
 ALTER TABLE mrp_subcontract_operations
     ADD COLUMN inspecting_quantity NUMERIC(18,4) NOT NULL DEFAULT 0,
     ADD COLUMN rejected_quantity NUMERIC(18,4) NOT NULL DEFAULT 0,
-    ADD COLUMN po_id BIGINT REFERENCES pos(id);
+    ADD COLUMN po_id BIGINT REFERENCES pos(id),
+    ADD COLUMN idempotency_key TEXT CHECK (idempotency_key <> '');
 UPDATE mrp_subcontract_operations SET inspecting_quantity = received_quantity WHERE status = 'INSPECTING';
 -- NOT VALID: an earlier release may have written something else, which stays as it is until somebody changes the row. To
 -- see it: SELECT * FROM mrp_subcontract_operations WHERE received_quantity > sent_quantity OR received_quantity < 0;
@@ -59,6 +61,52 @@ ALTER TABLE mrp_subcontract_operations ADD CONSTRAINT mrp_subcontract_operations
     CHECK (inspecting_quantity >= 0 AND rejected_quantity >= 0 AND received_quantity >= inspecting_quantity AND received_quantity + rejected_quantity <= sent_quantity) NOT VALID;
 SELECT keep_numbers_finite('mrp_subcontract_operations');
 CREATE INDEX mrp_subcontract_operations_po ON mrp_subcontract_operations (po_id) WHERE po_id IS NOT NULL;
+CREATE UNIQUE INDEX mrp_subcontract_operations_key ON mrp_subcontract_operations (operation_id, idempotency_key);
+
+-- Each time that goods come back from a supplier, with the inspection of these goods. What is neither accepted, nor back at
+-- the supplier, nor refused is still being inspected.
+CREATE TABLE mrp_subcontract_deliveries (
+    id                BIGSERIAL PRIMARY KEY,
+    company_id        BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    subcontract_id    BIGINT NOT NULL,
+    quantity          NUMERIC(18,4) NOT NULL,
+    accepted_quantity NUMERIC(18,4) NOT NULL DEFAULT 0 CHECK (accepted_quantity >= 0),
+    returned_quantity NUMERIC(18,4) NOT NULL DEFAULT 0 CHECK (returned_quantity >= 0),
+    rejected_quantity NUMERIC(18,4) NOT NULL DEFAULT 0 CHECK (rejected_quantity >= 0),
+    inspected         BOOLEAN NOT NULL, -- before anything of it is accepted
+    qms_inspection_id BIGINT REFERENCES qms_inspections(id),
+    idempotency_key   TEXT CHECK (idempotency_key <> ''),
+    received_by       BIGINT REFERENCES users(id), -- NULL: an earlier release did not know
+    received_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (id, company_id),
+    UNIQUE (subcontract_id, idempotency_key),
+    FOREIGN KEY (subcontract_id, company_id) REFERENCES mrp_subcontract_operations(id, company_id) ON DELETE CASCADE,
+    CHECK (quantity > 0 AND accepted_quantity + returned_quantity + rejected_quantity <= quantity)
+);
+CREATE INDEX mrp_subcontract_deliveries_inspection ON mrp_subcontract_deliveries (qms_inspection_id) WHERE qms_inspection_id IS NOT NULL;
+SELECT keep_numbers_finite('mrp_subcontract_deliveries');
+INSERT INTO mrp_subcontract_deliveries (company_id, subcontract_id, quantity, accepted_quantity, inspected, qms_inspection_id, received_at)
+SELECT company_id, id, received_quantity, received_quantity - inspecting_quantity, inspecting_quantity > 0, qms_inspection_id, COALESCE(received_at, sent_at)
+FROM mrp_subcontract_operations WHERE received_quantity > 0 ORDER BY id;
+
+-- What somebody has said about the goods of a delivery. accepted is negative, and has a reason, for goods that were accepted
+-- before and turned out to be bad.
+CREATE TABLE mrp_subcontract_outcomes (
+    id              BIGSERIAL PRIMARY KEY,
+    company_id      BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    delivery_id     BIGINT NOT NULL,
+    accepted        NUMERIC(18,4) NOT NULL,
+    returned        NUMERIC(18,4) NOT NULL CHECK (returned >= 0),
+    rejected        NUMERIC(18,4) NOT NULL CHECK (rejected >= 0),
+    reason          TEXT NOT NULL DEFAULT '',
+    idempotency_key TEXT CHECK (idempotency_key <> ''),
+    decided_by      BIGINT NOT NULL REFERENCES users(id),
+    decided_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (delivery_id, idempotency_key),
+    FOREIGN KEY (delivery_id, company_id) REFERENCES mrp_subcontract_deliveries(id, company_id) ON DELETE CASCADE,
+    CHECK (accepted >= 0 OR accepted = -returned - rejected AND reason <> '')
+);
+SELECT keep_numbers_finite('mrp_subcontract_outcomes');
 
 -- What has entered work in progress besides material: the minutes of a report, or goods that a supplier has worked on. Each
 -- has a journal of its amount; what is taken back is an entry of its own.
@@ -82,6 +130,8 @@ CREATE TABLE mrp_work_order_costs (
     CHECK ((report_id IS NULL) <> (subcontract_id IS NULL))
 );
 CREATE INDEX mrp_work_order_costs_order ON mrp_work_order_costs (work_order_id);
+CREATE INDEX mrp_work_order_costs_operation ON mrp_work_order_costs (operation_id);
+CREATE INDEX mrp_work_order_costs_report ON mrp_work_order_costs (report_id) WHERE report_id IS NOT NULL;
 CREATE INDEX mrp_work_order_costs_subcontract ON mrp_work_order_costs (subcontract_id) WHERE subcontract_id IS NOT NULL;
 SELECT keep_numbers_finite('mrp_work_order_costs');
 
@@ -91,7 +141,8 @@ SELECT keep_numbers_finite('mrp_production_events');
 
 -- Journals are in whole cents, goods are not. rounding is what the journals of an order have left in the account of work in
 -- progress that its goods are not worth. When an order closes, the cents that have come together are taken out (settled),
--- and with them the work that no goods have taken (work_left).
+-- and with them the work that no goods have taken (work_left). What is left of a cent goes to the next order that closes:
+-- taken_by, whose rounding has it from then on.
 CREATE TABLE mrp_work_order_roundings (
     work_order_id BIGINT PRIMARY KEY,
     company_id    BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -99,7 +150,22 @@ CREATE TABLE mrp_work_order_roundings (
     settled       NUMERIC(18,2) NOT NULL DEFAULT 0,
     work_left     NUMERIC(18,2) NOT NULL DEFAULT 0,
     closed_at     TIMESTAMPTZ,
+    taken_by      BIGINT REFERENCES mrp_work_orders(id) ON DELETE CASCADE,
     FOREIGN KEY (work_order_id, company_id) REFERENCES mrp_work_orders(id, company_id) ON DELETE CASCADE
 );
-CREATE INDEX mrp_work_order_roundings_open ON mrp_work_order_roundings (company_id) WHERE closed_at IS NOT NULL AND rounding <> settled;
+CREATE INDEX mrp_work_order_roundings_open ON mrp_work_order_roundings (company_id) WHERE closed_at IS NOT NULL AND taken_by IS NULL;
+CREATE INDEX mrp_work_order_roundings_taken ON mrp_work_order_roundings (taken_by) WHERE taken_by IS NOT NULL;
 SELECT keep_numbers_finite('mrp_work_order_roundings');
+
+-- The same for the journal of a stock count or write-off, whose part for material that open orders hold is in cents, too.
+-- It belongs to no single order. A row of its own needs no lock that somebody who works on an order could hold.
+CREATE TABLE mrp_count_roundings (
+    id         BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    rounding   NUMERIC(18,6) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    taken_by   BIGINT REFERENCES mrp_work_orders(id) ON DELETE CASCADE
+);
+CREATE INDEX mrp_count_roundings_open ON mrp_count_roundings (company_id) WHERE taken_by IS NULL;
+CREATE INDEX mrp_count_roundings_taken ON mrp_count_roundings (taken_by) WHERE taken_by IS NOT NULL;
+SELECT keep_numbers_finite('mrp_count_roundings');

@@ -209,6 +209,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		post(r, "/subcontract-operations", http.StatusCreated, "mrp.subcontract.send", "Dikirim ke pemasok / Sent to the supplier", h.createSubcontractOperation)
 		post(r, "/subcontract-operations/{id}/receive", http.StatusNoContent, "mrp.subcontract.receive", "Diterima dari pemasok / Received from the supplier", h.receiveSubcontractOperation)
 		post(r, "/subcontract-operations/{id}/judge", http.StatusNoContent, "mrp.subcontract.judge", "Hasil pemeriksaan disimpan / The outcome of the inspection was saved", h.judgeSubcontractOperation)
+		post(r, "/subcontract-operations/{id}/take-back", http.StatusNoContent, "mrp.subcontract.unaccept", "Barang yang sudah diterima ditarik kembali / The accepted goods were taken back", h.takeBackSubcontractGoods)
 		post(r, "/inspections", http.StatusAccepted, "mrp.quality.inspection", "Pemeriksaan diminta / The inspection was asked for", h.createInspection)
 		post(r, "/inspection-plans", http.StatusAccepted, "mrp.quality.plan", "Rencana pemeriksaan diminta / The inspection plan was asked for", h.createInspectionPlan)
 		post(r, "/quality-holds", http.StatusAccepted, "mrp.quality.hold", "Penahanan diminta; berlaku sebentar lagi / The hold was asked for and takes effect shortly", h.createQualityHold)
@@ -267,7 +268,7 @@ func (h *Handler) orPage(program, page http.HandlerFunc) http.HandlerFunc {
 // body reads what the pages and other programs send. The lists are the materials of a recipe or an issue and the steps of a
 // routing.
 var body = shared.FormBody{
-	Names: []string{"product_id", "warehouse_id", "wip_warehouse_id", "work_center_id", "bom_id", "operation_id", "lot_id", "serial_id", "produced_lot_id", "produced_serial_id", "supplier_id", "work_order_id", "routing_operation_id", "inspection_id", "plan_id", "ncr_id", "owner_id",
+	Names: []string{"product_id", "warehouse_id", "wip_warehouse_id", "work_center_id", "bom_id", "operation_id", "lot_id", "serial_id", "produced_lot_id", "produced_serial_id", "supplier_id", "work_order_id", "routing_operation_id", "inspection_id", "delivery_id", "plan_id", "ncr_id", "owner_id",
 		"product", "number", "code", "name", "version", "effective_from", "change_reason", "scrap_pct", "capacity_hours_per_day", "weekday", "start", "end", "capacity_hours", "date", "type", "note", "active", "change", "remove", "order_type", "lead_days", "safety_stock", "lot_sizing", "lot_quantity", "inactive",
 		"as_of_date", "as_of", "run_minutes", "setup_minutes", "good_quantity", "scrap_quantity", "complete", "action", "comment", "quantity", "cost", "service_order", "inspect", "accepted", "back", "refused", "hourly_rate", "lot_number", "expiry_date", "idempotency_key", "close", "leftover", "planned_qty", "planned_start", "planned_due",
 		"record_type", "requires_signature", "retention_days", "approver_role", "description", "reason", "result", "status", "defect_code", "disposition", "due_date", "required",
