@@ -42,20 +42,38 @@ func (r *PGRepository) ListConnections(ctx context.Context, companyID int64) ([]
 	return connections, nil
 }
 
-func (r *PGRepository) CreateConnection(ctx context.Context, input ConnectionCreateInput) (Connection, error) {
-	row, err := r.queries.CreateConnection(ctx, sqlc.CreateConnectionParams{
-		CompanyID:   input.CompanyID,
-		Provider:    input.Provider,
-		Type:        input.Type,
-		Name:        input.Name,
-		SecretRef:   input.SecretRef,
-		Status:      string(StatusDisabled),
-		TokenExpiry: optionalTimestamp(input.TokenExpiry),
+// CreateConnection stores a connection.
+func (r *PGRepository) CreateConnection(ctx context.Context, input ConnectionCreateInput) (conn Connection, err error) {
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		row, err := sqlc.New(tx).CreateConnection(ctx, sqlc.CreateConnectionParams{
+			CompanyID:   input.CompanyID,
+			Provider:    input.Provider,
+			Type:        input.Type,
+			Name:        input.Name,
+			SecretRef:   input.SecretRef,
+			Status:      string(StatusDisabled),
+			TokenExpiry: optionalTimestamp(input.TokenExpiry),
+		})
+		if err != nil {
+			return err
+		}
+		conn = mapConnection(row)
+		return auditConnection(ctx, tx, conn, "create", nil)
 	})
-	if err != nil {
-		return Connection{}, err
+	return conn, err
+}
+
+// auditConnection notes what the person whose request this is did with a connection. The worker has no session.
+func auditConnection(ctx context.Context, tx pgx.Tx, conn Connection, action string, meta map[string]any) error {
+	who, ok := shared.IdentityFromContext(ctx)
+	if !ok {
+		return nil
 	}
-	return mapConnection(row), nil
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["provider"], meta["name"] = conn.Provider, conn.Name
+	return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: conn.CompanyID, ActorID: who.UserID, Action: action, Entity: "connection", EntityID: strconv.FormatInt(conn.ID, 10), Meta: meta})
 }
 
 func (r *PGRepository) GetConnection(ctx context.Context, companyID, connectionID int64) (Connection, error) {
@@ -66,17 +84,24 @@ func (r *PGRepository) GetConnection(ctx context.Context, companyID, connectionI
 	return mapConnection(row), nil
 }
 
-func (r *PGRepository) UpdateConnectionStatus(ctx context.Context, companyID, connectionID int64, status ConnectionStatus, problem string) (Connection, error) {
-	row, err := r.queries.UpdateConnectionStatus(ctx, sqlc.UpdateConnectionStatusParams{
-		ID:        connectionID,
-		CompanyID: companyID,
-		Status:    string(status),
-		LastError: optionalText(shared.CleanText(problem, 1000)),
+// UpdateConnectionStatus stores how a connection is, after somebody has changed or tested it.
+func (r *PGRepository) UpdateConnectionStatus(ctx context.Context, companyID, connectionID int64, status ConnectionStatus, problem string) (conn Connection, err error) {
+	// The provider may have taken long enough for somebody to go away.
+	ctx = context.WithoutCancel(ctx)
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		row, err := sqlc.New(tx).UpdateConnectionStatus(ctx, sqlc.UpdateConnectionStatusParams{
+			ID:        connectionID,
+			CompanyID: companyID,
+			Status:    string(status),
+			LastError: optionalText(shared.CleanText(problem, 1000)),
+		})
+		if err != nil {
+			return err
+		}
+		conn = mapConnection(row)
+		return auditConnection(ctx, tx, conn, "status", map[string]any{"status": status, "problem": shared.CleanText(problem, 300)})
 	})
-	if err != nil {
-		return Connection{}, err
-	}
-	return mapConnection(row), nil
+	return conn, err
 }
 
 func (r *PGRepository) CreatePaymentIntent(ctx context.Context, input PaymentIntentInput) (int64, error) {
@@ -848,7 +873,7 @@ func (r *PGRepository) RecordConnectorDeadLetter(ctx context.Context, command Ou
 		SET attempts = EXCLUDED.attempts, error_message = EXCLUDED.error_message,
 		    dead_lettered_at = NOW(), alerted_at = NULL, replayed_at = NULL, updated_at = NOW()`,
 		command.ID, command.CompanyID, command.ConnectionID, command.CommandType,
-		command.CorrelationID, command.Attempts+1, shared.CleanText(cause.Error(), 2000))
+		command.CorrelationID, command.Attempts, shared.CleanText(cause.Error(), 2000))
 	return err
 }
 
@@ -862,8 +887,9 @@ func (r *PGRepository) ListConnectorDeadLetters(ctx context.Context, limit int) 
 		       d.dead_lettered_at, d.alerted_at, d.replayed_at
 		FROM connector_dead_letter_events d
 		JOIN connector_connections c ON c.id = d.connection_id AND c.company_id = d.company_id
+		JOIN connector_outbox_commands o ON o.id = d.command_id AND o.state = 'dead_letter' -- and not sent again since
 		WHERE d.replayed_at IS NULL
-		ORDER BY d.dead_lettered_at ASC, d.id ASC
+		ORDER BY d.alerted_at IS NOT NULL, d.dead_lettered_at ASC, d.id ASC
 		LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -887,33 +913,6 @@ func (r *PGRepository) MarkConnectorDeadLetterAlerted(ctx context.Context, compa
 		UPDATE connector_dead_letter_events SET alerted_at = $2, updated_at = $2
 		WHERE id = $1 AND company_id = $3 AND replayed_at IS NULL`, deadLetterID, at, companyID)
 	return err
-}
-
-func (r *PGRepository) ReplayConnectorDeadLetter(ctx context.Context, companyID, deadLetterID int64) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var commandID int64
-	if err := tx.QueryRow(ctx, `
-		SELECT command_id FROM connector_dead_letter_events
-		WHERE id = $1 AND company_id = $2 AND replayed_at IS NULL
-		FOR UPDATE`, deadLetterID, companyID).Scan(&commandID); err != nil {
-		return err
-	}
-	var updatedID int64
-	if err := tx.QueryRow(ctx, `
-		UPDATE connector_outbox_commands
-		SET state = 'pending', attempts = 0, next_attempt = NOW(), updated_at = NOW()
-		WHERE id = $1 AND state = 'dead_letter'
-		RETURNING id`, commandID).Scan(&updatedID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `UPDATE connector_dead_letter_events SET replayed_at = NOW(), updated_at = NOW() WHERE id = $1`, deadLetterID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 func (r *PGRepository) EnqueueOutboxCommand(ctx context.Context, input OutboxEnqueueInput) (int64, error) {
@@ -960,8 +959,16 @@ func (r *PGRepository) ClaimOutboxCommand(ctx context.Context, companyID, id int
 	return mapOutboxCommand(row), nil
 }
 
-func (r *PGRepository) DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error) {
-	return r.queries.DeadLetterExhaustedOutboxCommands(ctx)
+func (r *PGRepository) DeadLetterExhaustedOutboxCommands(ctx context.Context) ([]OutboxCommand, error) {
+	rows, err := r.queries.BuryLostCommands(ctx, LostCommand)
+	if err != nil {
+		return nil, err
+	}
+	commands := make([]OutboxCommand, len(rows))
+	for i, row := range rows {
+		commands[i] = mapOutboxCommand(row)
+	}
+	return commands, nil
 }
 
 func (r *PGRepository) UpdateOutboxCommandState(ctx context.Context, update OutboxCommandStateUpdate) error {
@@ -970,6 +977,8 @@ func (r *PGRepository) UpdateOutboxCommandState(ctx context.Context, update Outb
 		ID:          update.ID,
 		State:       update.State,
 		NextAttempt: pgtype.Timestamptz{Time: update.NextAttempt, Valid: true},
+		Problem:     optionalText(update.Problem),
+		Answer:      update.Answer,
 	})
 	return err
 }
@@ -988,6 +997,9 @@ func mapConnection(row sqlc.ConnectorConnection) Connection {
 		TokenExpiry: timestampPtr(row.TokenExpiry),
 		CreatedAt:   row.CreatedAt.Time,
 		UpdatedAt:   row.UpdatedAt.Time,
+
+		CheckedAt:    timestampPtr(row.CheckedAt),
+		FailingSince: timestampPtr(row.FailingSince),
 	}
 }
 

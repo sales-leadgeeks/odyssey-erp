@@ -107,7 +107,7 @@ func (a *alertList) AlertUnmatchedPayment(_ context.Context, issue connectors.Pa
 	return nil
 }
 
-func (a *alertList) AlertConnectorDeadLetter(context.Context, connectors.ConnectorDeadLetter) error {
+func (a *alertList) AlertConnectorDeadLetter(context.Context, connectors.ConnectorDeadLetter, int) error {
 	return nil
 }
 

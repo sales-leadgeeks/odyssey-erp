@@ -36,6 +36,26 @@ Provider adapters resolve `Connection.SecretRef` through the application vault. 
 
 Webhook inbox keys use provider event IDs where available and a SHA-256 payload key otherwise. This prevents identical callbacks from being accepted repeatedly even when a provider omits an event ID. Outbound commands retain their durable outbox correlation and command IDs as provider idempotency keys where the provider supports request headers; S3 exports use deterministic object keys.
 
+## Looking after a connection
+
+The list under `/settings/integrations` leads to a page for each connection (`org.view`; changes need `org.edit`):
+
+- **State:** the worker asks each provider every hour whether the connection works. After one failure it asks again five
+  minutes later; after the second the connection does not work, payments no longer leave through it, and people with
+  `org.edit` are told. When the provider takes it again, it works again by itself. "Check now" asks at once.
+- **Secret:** a new one is tried first and stored only if the provider takes it, unless somebody says otherwise, for a
+  provider that is down. It has to belong to the same account: payments that are on their way are looked up with it. Notices
+  that were signed with the old secret are refused; providers send them again.
+- **What was sent:** commands with their attempts, the answer of the provider, and why it refused. Those that have stopped
+  come first and can be sent again or closed, see the [runbook](payment-recovery.md#dead-letter-recovery).
+- **What was received:** notices, and whether they were handled.
+- **Mappings** (marketplaces): the numbers of the provider for products (by SKU), customers and warehouses. Orders are
+  mapped when they come, and keep that, so that none comes twice.
+
+News between modules that could not be handled ten times, such as a finding from production for a product that does not exist,
+are listed below the connections with the reason. Put it right and try again, or close it. News about payments are under
+`/finance/ar/online-payments`.
+
 ## Devices
 
 Sensors and test equipment have no session. They send JSON to `/api/v1`, which only `full` serves, with an API key in the
@@ -207,8 +227,8 @@ issue when a later provider lookup succeeds.
 Refund requests are persisted before their `payment.refund` command is queued. They
 move through `PENDING` → `PROCESSING` → provider-confirmed `PARTIALLY_REFUNDED` or
 `REFUNDED`; a command that exhausts retries becomes `FAILED`. Connector dead letters
-are retained in `connector_dead_letter_events`, alerted once per hour, and require an
-explicit replay decision rather than automatic resubmission.
+are retained in `connector_dead_letter_events`, told once, and [sent again](#looking-after-a-connection)
+by people only.
 
 Recovery counters are exposed on the worker's `WORKER_METRICS_ADDR` endpoint
 (default `:9091`) as Prometheus metrics, including

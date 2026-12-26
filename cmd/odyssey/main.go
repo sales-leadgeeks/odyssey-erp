@@ -475,6 +475,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsService.SetReturnURL(paymentDonePage(cfg.AppBaseURL))
 	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
 	connectorsAdminHandler.SetPublicURL(cfg.AppBaseURL)
+	connectorsAdminHandler.SetOperations(connectors.NewOperations(dbpool, connectorsService, logger))
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)

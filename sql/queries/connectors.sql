@@ -16,8 +16,10 @@ ORDER BY created_at DESC;
 
 -- name: UpdateConnectionStatus :one
 UPDATE connector_connections
-SET status = $2, last_error = $3, updated_at = NOW()
-WHERE id = $1 AND company_id = $4
+SET status = @status::text, last_error = sqlc.narg(last_error)::text, updated_at = NOW(),
+	checked_at = CASE WHEN @status::text = 'disabled' THEN checked_at ELSE NOW() END,
+	failing_since = CASE WHEN @status::text <> 'disabled' AND sqlc.narg(last_error)::text IS NOT NULL THEN COALESCE(failing_since, NOW()) END
+WHERE id = @id AND company_id = @company_id
 RETURNING *;
 
 -- name: EnqueueOutboxCommand :one
@@ -51,20 +53,14 @@ WHERE o.id = $1 AND o.company_id = $2
   AND EXISTS (SELECT 1 FROM connector_connections c WHERE c.id = o.connection_id AND c.status <> 'disabled')
 RETURNING *;
 
--- name: DeadLetterExhaustedOutboxCommands :execrows
-UPDATE connector_outbox_commands
-SET state = 'dead_letter',
-    updated_at = NOW()
-WHERE state IN ('pending', 'processing')
-  AND attempts >= 5
-  AND next_attempt <= NOW();
-
 -- name: UpdateOutboxCommandState :one
 UPDATE connector_outbox_commands
-SET state = $2,
-    next_attempt = $3,
+SET state = @state,
+    next_attempt = @next_attempt,
+    last_error = sqlc.narg(problem),
+    answer = sqlc.narg(answer),
     updated_at = NOW()
-WHERE id = $1 AND company_id = $4
+WHERE id = @id AND company_id = @company_id
 RETURNING *;
 
 -- name: InsertInboxEvent :one

@@ -32,6 +32,9 @@ type Connection struct {
 	TokenExpiry *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+
+	CheckedAt    *time.Time // when its provider was asked last
+	FailingSince *time.Time
 }
 
 // GetCredentials securely decrypts the SecretRef using the application Vault.
@@ -69,7 +72,8 @@ type ProviderAdapter interface {
 	// VerifyCallbackSignature ensures an incoming webhook is authentic.
 	VerifyCallbackSignature(ctx context.Context, conn *Connection, headers map[string]string, payload []byte) error
 
-	// ExecuteCommand handles an outbound command for this provider.
+	// ExecuteCommand handles an outbound command for this provider. It leaves the answer of the provider, in JSON, in the
+	// payload.
 	ExecuteCommand(ctx context.Context, conn *Connection, cmd *OutboxCommand) error
 
 	// TranslateWebhook parses a raw provider webhook into zero or more canonical events.

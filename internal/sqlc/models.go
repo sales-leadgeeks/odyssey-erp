@@ -1808,18 +1808,20 @@ type ConnectorCanonicalEvent struct {
 }
 
 type ConnectorConnection struct {
-	ID          int64              `json:"id"`
-	CompanyID   int64              `json:"company_id"`
-	Provider    string             `json:"provider"`
-	Type        string             `json:"type"`
-	Name        string             `json:"name"`
-	SecretRef   string             `json:"secret_ref"`
-	Status      string             `json:"status"`
-	LastSync    pgtype.Timestamptz `json:"last_sync"`
-	LastError   pgtype.Text        `json:"last_error"`
-	TokenExpiry pgtype.Timestamptz `json:"token_expiry"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	Provider     string             `json:"provider"`
+	Type         string             `json:"type"`
+	Name         string             `json:"name"`
+	SecretRef    string             `json:"secret_ref"`
+	Status       string             `json:"status"`
+	LastSync     pgtype.Timestamptz `json:"last_sync"`
+	LastError    pgtype.Text        `json:"last_error"`
+	TokenExpiry  pgtype.Timestamptz `json:"token_expiry"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	CheckedAt    pgtype.Timestamptz `json:"checked_at"`
+	FailingSince pgtype.Timestamptz `json:"failing_since"`
 }
 
 type ConnectorDeadLetterEvent struct {
@@ -1873,6 +1875,8 @@ type ConnectorOutboxCommand struct {
 	NextAttempt   pgtype.Timestamptz `json:"next_attempt"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	LastError     pgtype.Text        `json:"last_error"`
+	Answer        []byte             `json:"answer"`
 }
 
 type ConnectorSyncRun struct {
@@ -4162,6 +4166,7 @@ type OutboxEvent struct {
 	PublishAttempts  int32              `json:"publish_attempts"`
 	LastError        pgtype.Text        `json:"last_error"`
 	NextAttemptAt    pgtype.Timestamptz `json:"next_attempt_at"`
+	AlertedAt        pgtype.Timestamptz `json:"alerted_at"`
 }
 
 type PaymentCredit struct {

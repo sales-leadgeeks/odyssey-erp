@@ -129,6 +129,8 @@ type OutboxCommandStateUpdate struct {
 	ID          int64
 	State       string
 	NextAttempt time.Time
+	Problem     string // why the last attempt failed
+	Answer      []byte // of the provider, in JSON
 }
 
 type InboxRepository interface {
@@ -145,9 +147,9 @@ type OutboxRepository interface {
 	// bumps attempts and leases the row. It returns pgx.ErrNoRows when the
 	// command is owned by another run, not yet due, or exhausted.
 	ClaimOutboxCommand(ctx context.Context, companyID, id int64) (OutboxCommand, error)
-	// DeadLetterExhaustedOutboxCommands moves due commands whose attempts are
-	// exhausted to dead_letter and returns how many rows changed.
-	DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error)
+	// DeadLetterExhaustedOutboxCommands closes commands during whose last attempt the program stopped, records them as
+	// dead letters, and returns them.
+	DeadLetterExhaustedOutboxCommands(ctx context.Context) ([]OutboxCommand, error)
 	UpdateOutboxCommandState(ctx context.Context, update OutboxCommandStateUpdate) error
 }
 
@@ -268,23 +270,33 @@ func (s *Service) UpdateConnectionStatus(ctx context.Context, companyID int64, c
 	if err != nil {
 		return Connection{}, err
 	}
+	health, problem, err := s.probe(ctx, conn)
+	if err != nil {
+		return Connection{}, err
+	}
+	return s.repo.UpdateConnectionStatus(ctx, companyID, connectionID, health, problem)
+}
+
+// probe asks the provider of a connection whether it works with the secret that it is given with, and says what is wrong.
+func (s *Service) probe(ctx context.Context, conn Connection) (health ConnectionStatus, problem string, err error) {
 	adapter, err := s.registry.GetAdapter(conn.Provider)
 	if err != nil {
-		return Connection{}, fmt.Errorf("%w: %w", ErrUnknownProvider, err)
+		return "", "", fmt.Errorf("%w: %w", ErrUnknownProvider, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
-	health, problem := StatusActionRequired, ""
-	err = adapter.ValidateConnection(ctx, &conn)
-	if err == nil {
-		health, err = adapter.CheckHealth(ctx, &conn)
+	health = StatusActionRequired
+	refusal := adapter.ValidateConnection(ctx, &conn)
+	if refusal == nil {
+		health, refusal = adapter.CheckHealth(ctx, &conn)
 	}
-	if err != nil {
-		if problem = err.Error(); health == "" || health == StatusHealthy {
-			health = StatusActionRequired
-		}
+	if refusal == nil {
+		return health, "", nil
 	}
-	return s.repo.UpdateConnectionStatus(context.WithoutCancel(ctx), companyID, connectionID, health, problem)
+	if health == "" || health == StatusHealthy {
+		health = StatusActionRequired
+	}
+	return health, refusal.Error(), nil
 }
 
 // connection returns a connection that may be used, and its adapter.

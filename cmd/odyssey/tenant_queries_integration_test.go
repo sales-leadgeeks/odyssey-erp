@@ -278,7 +278,6 @@ func connectionLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "letter that somebody was told about", table: "connector_dead_letter_events", insert: letter, changes: true, silent: "somebody may have sent it again meanwhile", call: func(ctx context.Context, company, id int64) error {
 			return commands.MarkConnectorDeadLetterAlerted(ctx, company, id, time.Now())
 		}},
-		{name: "letter sent again", table: "connector_dead_letter_events", insert: letter, changes: true, call: commands.ReplayConnectorDeadLetter},
 		{name: "bank connection", table: "bank_connections", insert: feed, call: found(feeds.GetBankConnection)},
 		{name: "bank connection status", table: "bank_connections", insert: feed, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return feeds.UpdateBankConnectionStatus(ctx, bankfeeds.UpdateBankConnectionStatusInput{CompanyID: company, ID: id, Status: "DISABLED", HealthStatus: "UNKNOWN"})

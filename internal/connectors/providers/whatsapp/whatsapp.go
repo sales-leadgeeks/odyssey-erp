@@ -213,8 +213,10 @@ func (a *Adapter) handleSendWhatsApp(ctx context.Context, conn *connectors.Conne
 	if cmd.ID > 0 {
 		key = fmt.Sprintf("odyssey-command-%d", cmd.ID)
 	}
-	if _, err := client.SendTextMessageWithIdempotency(ctx, reqPayload.To, reqPayload.Content, key); err != nil {
+	answer, err := client.SendTextMessageWithIdempotency(ctx, reqPayload.To, reqPayload.Content, key)
+	if err != nil {
 		return err
 	}
-	return nil
+	cmd.Payload, err = json.Marshal(answer) // later news name the message by its id
+	return err
 }

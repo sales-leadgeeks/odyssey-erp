@@ -11,7 +11,7 @@ The worker registers two scheduled tasks:
 | Task | Schedule | Scope |
 |---|---:|---|
 | `payments:reconcile` | every 5 minutes | Checks up to 100 stale payment intents through a provider status API |
-| `connectors:dead_letter_audit` | every 5 minutes | Audits up to 100 unreplayed connector dead letters |
+| `connectors:dead_letter_audit` | every 5 minutes | Tells about commands and news that have stopped, and asks the providers of connections that are due |
 
 Reconciliation takes the payments whose last lookup (`payment_intents.looked_up_at`) is the
 longest ago, so that none of them holds up the others:
@@ -101,6 +101,7 @@ SELECT d.id, d.company_id, d.connection_id, c.provider, d.command_type,
 FROM connector_dead_letter_events d
 JOIN connector_connections c
   ON c.id = d.connection_id AND c.company_id = d.company_id
+JOIN connector_outbox_commands o ON o.id = d.command_id AND o.state = 'dead_letter'
 WHERE d.replayed_at IS NULL
 ORDER BY d.dead_lettered_at ASC;
 
@@ -176,21 +177,18 @@ For a `PENDING` or `PROCESSING` refund:
 
 ## Dead-letter recovery
 
-After five failed connector attempts, the outbox command enters `dead_letter`, a
-row is written to `connector_dead_letter_events`, and the associated refund is
-marked `FAILED` when applicable. The audit task alerts administrators once per hour.
+After five failed attempts a command stops (`dead_letter`), a row is written to
+`connector_dead_letter_events`, and the associated refund is marked `FAILED` when
+applicable. So does a command during whose last attempt the worker stopped; it says that
+nobody knows whether the provider did it. People with `org.edit` are told once, and
+together about those of one connection.
 
-Replay is deliberately explicit. Before replaying, confirm that the provider did
-not already accept the command and that its idempotency/correlation key is safe to
-reuse. The application service boundary is
-`PaymentReconciliationService.ReplayDeadLetter(ctx, deadLetterID)`; expose that
-method only through an authenticated, audited operator surface. Do not replay by
-editing the outbox row directly and do not automatically replay ambiguous financial
-commands.
-
-After an approved replay, verify that the outbox command returns to `pending`, the
-dead-letter row receives `replayed_at`, and the next sweep produces the expected
-provider callback or a new, actionable failure.
+`/settings/integrations/{id}` shows them first, with the reason. **Send again** gives a
+command five more attempts; before that, check that the provider has not done it
+already, for example in its console. **Close** ends it without sending. Both are in the
+audit trail. A refund is not sent again from there: another one may have been made since.
+Ask for it again under `/finance/ar/online-payments`, which knows what is left of the
+payment. Do not edit the rows in SQL.
 
 ## Metrics and health checks
 

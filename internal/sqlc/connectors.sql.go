@@ -22,7 +22,7 @@ WHERE o.id = $1 AND o.company_id = $2
   AND next_attempt <= NOW()
   AND attempts < 5
   AND EXISTS (SELECT 1 FROM connector_connections c WHERE c.id = o.connection_id AND c.status <> 'disabled')
-RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at
+RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer
 `
 
 type ClaimOutboxCommandParams struct {
@@ -47,6 +47,8 @@ func (q *Queries) ClaimOutboxCommand(ctx context.Context, arg ClaimOutboxCommand
 		&i.NextAttempt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LastError,
+		&i.Answer,
 	)
 	return i, err
 }
@@ -56,7 +58,7 @@ INSERT INTO connector_connections (
     company_id, provider, type, name, secret_ref, status, token_expiry
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7
-) RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at
+) RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since
 `
 
 type CreateConnectionParams struct {
@@ -93,6 +95,8 @@ func (q *Queries) CreateConnection(ctx context.Context, arg CreateConnectionPara
 		&i.TokenExpiry,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CheckedAt,
+		&i.FailingSince,
 	)
 	return i, err
 }
@@ -177,29 +181,12 @@ func (q *Queries) CreateSyncRun(ctx context.Context, arg CreateSyncRunParams) (C
 	return i, err
 }
 
-const deadLetterExhaustedOutboxCommands = `-- name: DeadLetterExhaustedOutboxCommands :execrows
-UPDATE connector_outbox_commands
-SET state = 'dead_letter',
-    updated_at = NOW()
-WHERE state IN ('pending', 'processing')
-  AND attempts >= 5
-  AND next_attempt <= NOW()
-`
-
-func (q *Queries) DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, deadLetterExhaustedOutboxCommands)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const enqueueOutboxCommand = `-- name: EnqueueOutboxCommand :one
 INSERT INTO connector_outbox_commands (
     company_id, connection_id, command_type, correlation_id, payload
 ) VALUES (
     $1, $2, $3, $4, $5
-) RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at
+) RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer
 `
 
 type EnqueueOutboxCommandParams struct {
@@ -231,12 +218,14 @@ func (q *Queries) EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCom
 		&i.NextAttempt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LastError,
+		&i.Answer,
 	)
 	return i, err
 }
 
 const getConnection = `-- name: GetConnection :one
-SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at FROM connector_connections
+SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since FROM connector_connections
 WHERE id = $1 AND company_id = $2
 `
 
@@ -261,6 +250,8 @@ func (q *Queries) GetConnection(ctx context.Context, arg GetConnectionParams) (C
 		&i.TokenExpiry,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CheckedAt,
+		&i.FailingSince,
 	)
 	return i, err
 }
@@ -334,7 +325,7 @@ func (q *Queries) GetObjectMappingByRemote(ctx context.Context, arg GetObjectMap
 }
 
 const getPendingOutboxCommands = `-- name: GetPendingOutboxCommands :many
-SELECT id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at FROM connector_outbox_commands o
+SELECT id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer FROM connector_outbox_commands o
 WHERE state IN ('pending', 'processing')
   AND next_attempt <= NOW()
   AND EXISTS (SELECT 1 FROM connector_connections c WHERE c.id = o.connection_id AND c.status <> 'disabled')
@@ -364,6 +355,8 @@ func (q *Queries) GetPendingOutboxCommands(ctx context.Context, limit int32) ([]
 			&i.NextAttempt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.LastError,
+			&i.Answer,
 		); err != nil {
 			return nil, err
 		}
@@ -499,7 +492,7 @@ func (q *Queries) InsertInboxEvent(ctx context.Context, arg InsertInboxEventPara
 }
 
 const listConnections = `-- name: ListConnections :many
-SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at FROM connector_connections
+SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since FROM connector_connections
 WHERE company_id = $1
 ORDER BY created_at DESC
 `
@@ -526,6 +519,8 @@ func (q *Queries) ListConnections(ctx context.Context, companyID int64) ([]Conne
 			&i.TokenExpiry,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CheckedAt,
+			&i.FailingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -539,23 +534,25 @@ func (q *Queries) ListConnections(ctx context.Context, companyID int64) ([]Conne
 
 const updateConnectionStatus = `-- name: UpdateConnectionStatus :one
 UPDATE connector_connections
-SET status = $2, last_error = $3, updated_at = NOW()
-WHERE id = $1 AND company_id = $4
-RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at
+SET status = $1::text, last_error = $2::text, updated_at = NOW(),
+	checked_at = CASE WHEN $1::text = 'disabled' THEN checked_at ELSE NOW() END,
+	failing_since = CASE WHEN $1::text <> 'disabled' AND $2::text IS NOT NULL THEN COALESCE(failing_since, NOW()) END
+WHERE id = $3 AND company_id = $4
+RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since
 `
 
 type UpdateConnectionStatusParams struct {
-	ID        int64       `json:"id"`
 	Status    string      `json:"status"`
 	LastError pgtype.Text `json:"last_error"`
+	ID        int64       `json:"id"`
 	CompanyID int64       `json:"company_id"`
 }
 
 func (q *Queries) UpdateConnectionStatus(ctx context.Context, arg UpdateConnectionStatusParams) (ConnectorConnection, error) {
 	row := q.db.QueryRow(ctx, updateConnectionStatus,
-		arg.ID,
 		arg.Status,
 		arg.LastError,
+		arg.ID,
 		arg.CompanyID,
 	)
 	var i ConnectorConnection
@@ -572,31 +569,39 @@ func (q *Queries) UpdateConnectionStatus(ctx context.Context, arg UpdateConnecti
 		&i.TokenExpiry,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CheckedAt,
+		&i.FailingSince,
 	)
 	return i, err
 }
 
 const updateOutboxCommandState = `-- name: UpdateOutboxCommandState :one
 UPDATE connector_outbox_commands
-SET state = $2,
-    next_attempt = $3,
+SET state = $1,
+    next_attempt = $2,
+    last_error = $3,
+    answer = $4,
     updated_at = NOW()
-WHERE id = $1 AND company_id = $4
-RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at
+WHERE id = $5 AND company_id = $6
+RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer
 `
 
 type UpdateOutboxCommandStateParams struct {
-	ID          int64              `json:"id"`
 	State       string             `json:"state"`
 	NextAttempt pgtype.Timestamptz `json:"next_attempt"`
+	Problem     pgtype.Text        `json:"problem"`
+	Answer      []byte             `json:"answer"`
+	ID          int64              `json:"id"`
 	CompanyID   int64              `json:"company_id"`
 }
 
 func (q *Queries) UpdateOutboxCommandState(ctx context.Context, arg UpdateOutboxCommandStateParams) (ConnectorOutboxCommand, error) {
 	row := q.db.QueryRow(ctx, updateOutboxCommandState,
-		arg.ID,
 		arg.State,
 		arg.NextAttempt,
+		arg.Problem,
+		arg.Answer,
+		arg.ID,
 		arg.CompanyID,
 	)
 	var i ConnectorOutboxCommand
@@ -612,6 +617,8 @@ func (q *Queries) UpdateOutboxCommandState(ctx context.Context, arg UpdateOutbox
 		&i.NextAttempt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LastError,
+		&i.Answer,
 	)
 	return i, err
 }
