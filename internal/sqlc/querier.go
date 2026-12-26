@@ -29,7 +29,6 @@ type Querier interface {
 	ActiveQMSHoldForReference(ctx context.Context, arg ActiveQMSHoldForReferenceParams) (ActiveQMSHoldForReferenceRow, error)
 	AddBankFeedAccount(ctx context.Context, arg AddBankFeedAccountParams) (int64, error)
 	AddClearing(ctx context.Context, arg AddClearingParams) (int64, error)
-	AddShipmentLine(ctx context.Context, arg AddShipmentLineParams) (int64, error)
 	// A lot keeps its earlier expiry date: whoever typed another one can correct it on the page of lots.
 	AddToLot(ctx context.Context, arg AddToLotParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
@@ -38,8 +37,6 @@ type Querier interface {
 	// A role given together with an assignment in a company: it goes when that ends.
 	AssignRoleOfCompany(ctx context.Context, arg AssignRoleOfCompanyParams) error
 	AssignRoleToUser(ctx context.Context, arg AssignRoleToUserParams) error
-	AssignShipmentTransportCarrier(ctx context.Context, arg AssignShipmentTransportCarrierParams) (int64, error)
-	AssignShipmentTransportFleet(ctx context.Context, arg AssignShipmentTransportFleetParams) (int64, error)
 	AttachPermissionToRole(ctx context.Context, arg AttachPermissionToRoleParams) error
 	// Same rows and order, capped in SQL. The exports ask for one row more than they
 	// hold, so that they can tell that the result was cut.
@@ -232,7 +229,6 @@ type Querier interface {
 	CreateSPCSample(ctx context.Context, arg CreateSPCSampleParams) (int64, error)
 	CreateSalesOrder(ctx context.Context, arg CreateSalesOrderParams) (int64, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) error
-	CreateShipment(ctx context.Context, arg CreateShipmentParams) (int64, error)
 	CreateSupplier(ctx context.Context, arg CreateSupplierParams) (CreateSupplierRow, error)
 	// =============================================================================
 	// SUPPLIER CONTRACTS (Phase 3: Vendor Intelligence)
@@ -443,7 +439,6 @@ type Querier interface {
 	GetSalesOrderByDocNumber(ctx context.Context, arg GetSalesOrderByDocNumberParams) (SalesOrder, error)
 	GetSalesOrderDetails(ctx context.Context, arg GetSalesOrderDetailsParams) (GetSalesOrderDetailsRow, error)
 	GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error)
-	GetShipment(ctx context.Context, arg GetShipmentParams) (Shipment, error)
 	GetSnapshot(ctx context.Context, arg GetSnapshotParams) (GetSnapshotRow, error)
 	GetSparePart(ctx context.Context, arg GetSparePartParams) (SparePart, error)
 	GetStockBalance(ctx context.Context, arg GetStockBalanceParams) (InventoryBalance, error)
@@ -1176,7 +1171,6 @@ type Querier interface {
 	UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams) (int64, error)
 	UpdateSalesOrderLineDelivered(ctx context.Context, arg UpdateSalesOrderLineDeliveredParams) error
 	UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrderStatusParams) (int64, error)
-	UpdateShipmentStatus(ctx context.Context, arg UpdateShipmentStatusParams) (int64, error)
 	UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) (int64, error)
 	UpdateSupplierQuality(ctx context.Context, arg UpdateSupplierQualityParams) (int64, error)
 	UpdateTax(ctx context.Context, arg UpdateTaxParams) error
@@ -1211,8 +1205,6 @@ type Querier interface {
 	// The months that the rules of a company name, whoever keeps them.
 	VarPeriodNames(ctx context.Context, companyID int64) ([]VarPeriodNamesRow, error)
 	VarUpdateStatus(ctx context.Context, arg VarUpdateStatusParams) error
-	// Shipments, which move with the loads of distribution. Carriers, vehicles, drivers and trips are read in internal/logistics/transport.go.
-	VehicleType(ctx context.Context, arg VehicleTypeParams) (string, error)
 	VoidAPInvoice(ctx context.Context, arg VoidAPInvoiceParams) (int64, error)
 	// warehouses has no company_id; the company is the branch's.
 	WarehouseInCompany(ctx context.Context, arg WarehouseInCompanyParams) (bool, error)

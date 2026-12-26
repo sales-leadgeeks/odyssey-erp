@@ -41,6 +41,9 @@ func Once(ctx context.Context) string {
 	return key
 }
 
+// PartOfOnce is for steps inside of an action that has asked FirstTime for itself.
+func PartOfOnce(ctx context.Context) context.Context { return context.WithValue(ctx, onceKey{}, "") }
+
 // FirstTime refuses, with ErrSentTwice, what the same page has done before. It belongs into the transaction that does
 // it: a second request waits for the first, and may go on if that has failed. Actions without a key are all new.
 func FirstTime(ctx context.Context, tx interface {

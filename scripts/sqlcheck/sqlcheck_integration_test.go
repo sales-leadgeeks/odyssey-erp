@@ -18,7 +18,7 @@ import (
 // maxDynamic is how many statements are assembled at run time and therefore
 // not checked here. Lower it when one becomes static; raising it needs a test
 // that runs the new statement.
-const maxDynamic = 97
+const maxDynamic = 95
 
 // TestStaticSQLPlansAgainstTheSchema: a statement naming a column that does not exist, or one that PostgreSQL refuses
 // for another reason, compiles fine and only fails for the first user who reaches it.

@@ -252,10 +252,6 @@ var nonPagePrefixes = []string{
 // terminal application). They are covered by their API/handler tests rather
 // than the app-shell assertions below.
 var nonPageExactPaths = map[string]struct{}{
-	"/distribution/loads":              {},
-	"/distribution/planning/horizons":  {},
-	"/distribution/planning/rules":     {},
-	"/distribution/routes":             {},
 	"/finance/forecasting/runs/latest": {},
 	"/mrp/boms/revisions":              {},
 	"/mrp/dispatch":                    {},

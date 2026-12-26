@@ -539,8 +539,10 @@ func (s *Service) MarkInTransit(ctx context.Context, id, companyID int64, req Ma
 	}
 
 	updates := map[string]interface{}{}
-	if req.TrackingNumber != nil {
-		updates["tracking_number"] = req.TrackingNumber
+	for column, value := range map[string]*string{"tracking_number": req.TrackingNumber, "driver_name": req.DriverName, "vehicle_number": req.VehicleNumber} {
+		if value != nil {
+			updates[column] = value
+		}
 	}
 
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {

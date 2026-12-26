@@ -176,11 +176,13 @@ var menu = []MenuGroup{
 		{Path: "/wms/operations", Label: "Operasi gudang / Warehouse operations", Opens: "wms.manage wms.view"},
 	}},
 	{Label: "Pengiriman / Logistics", Icon: `<rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>`, Items: []MenuItem{
+		{Path: "/distribution/loads", Label: "Muatan / Loads", Opens: "distribution.loads.create distribution.loads.dispatch distribution.loads.view"},
 		{Path: "/logistics/trips", Label: "Perjalanan / Trips", Opens: "logistics.dispatch.manage logistics.freight.manage logistics.plan.manage logistics.plan.view"},
 		{Path: "/logistics/shipments", Label: "Kiriman / Shipments", Opens: "logistics.dispatch.manage logistics.freight.manage logistics.plan.manage logistics.plan.view"},
 		{Path: "/logistics/fleet", Label: "Kendaraan / Vehicles", Opens: "logistics.fleet.manage logistics.fleet.view", Also: []string{"/logistics/vehicles", "/logistics/fleets"}},
 		{Path: "/logistics/drivers", Label: "Pengemudi / Drivers", Opens: "logistics.fleet.manage logistics.fleet.view"},
 		{Path: "/logistics/carriers", Label: "Ekspedisi / Carriers", Opens: "logistics.carrier.manage logistics.carrier.view"},
+		{Path: "/distribution/planning/rules", Label: "Aturan muatan / Rules for loads", Opens: "distribution.planning.manage distribution.planning.view"},
 		{Path: "/logistics/rate-cards", Label: "Tarif pengiriman / Rate cards", Opens: "logistics.freight.manage logistics.freight.view"},
 		{Path: "/logistics/freight", Label: "Biaya pengiriman / Freight charges", Opens: "logistics.freight.manage logistics.freight.view"},
 	}},

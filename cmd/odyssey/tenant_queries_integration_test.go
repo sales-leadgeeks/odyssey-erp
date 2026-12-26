@@ -24,6 +24,7 @@ import (
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
@@ -180,6 +181,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		stockDocumentLookups(pool),
 		queuedLookups(pool),
 		transferLookups(pool),
+		loadLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -187,9 +189,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 }
 
 func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
-	r, transport := logistics.NewRepository(pool), logistics.NewTransport(pool)
-	one := int64(1)
-	express := logistics.CarrierServiceExpress
+	transport := logistics.NewTransport(pool)
 	now := time.Now()
 	by := func(company int64) logistics.Actor { return logistics.Actor{UserID: 1, CompanyID: company} }
 	const (
@@ -240,19 +240,9 @@ func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
 			_, err := transport.SaveDriver(ctx, by(company), logistics.Driver{ID: id, Code: "SUITE", Name: "Suite", Licence: "SUITE", Class: "B", Status: "ON_LEAVE"})
 			return err
 		}},
-		{name: "shipment", table: "shipments", call: found(r.GetShipment)},
-		{name: "shipment on its page", table: "shipments", call: found(transport.Shipment)},
+		{name: "shipment", table: "shipments", call: found(transport.Shipment)},
 		{name: "shipment without an order", table: "shipments", where: waiting, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return transport.LinkShipment(ctx, by(company), id, "")
-		}},
-		{name: "shipment status", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateShipmentStatus(ctx, company, id, logistics.ShipmentStatusCancelled)
-		}},
-		{name: "shipment with a vehicle", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateShipmentDispatch(ctx, company, id, &one, &one, nil, nil)
-		}},
-		{name: "shipment with a carrier", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateShipmentDispatch(ctx, company, id, nil, nil, &one, &express)
 		}},
 		{name: "trip", table: "trips", call: found(transport.Trip)},
 		{name: "trip planned anew", table: "trips", where: leaves, prepare: planned, changes: true, call: func(ctx context.Context, company, id int64) error {
@@ -1242,6 +1232,63 @@ func transferLookups(pool *pgxpool.Pool) []ownedLookup {
 			}
 			return service.Edit(ctx, by, id, distribution.TransferDraftInput{FromID: in.FromID, ToID: in.ToID, Lines: []distribution.TransferDraftLine{{ProductID: 1, Quantity: fx.MustDecimal("2")}}})
 		}),
+	}
+}
+
+// loadLookups go through the life of a load with a transfer on it.
+func loadLookups(pool *pgxpool.Pool) []ownedLookup {
+	transfers := distribution.NewTransfers(pool, inventory.NewService(inventory.NewRepository(pool), nil, nil, inventory.ServiceConfig{AllowNegativeStock: true}, nil), (*integration.Hooks)(nil))
+	service := distribution.NewLoads(pool, transfers, nil, app.LoadTrips{Transport: logistics.NewTransport(pool)})
+	const (
+		last  = `id = (SELECT MAX(id) FROM loads)`
+		parts = `SELECT COALESCE(STRING_AGG(d::text, ' ' ORDER BY id), 'empty') FROM load_documents d WHERE load_id = $1`
+		laden = `WITH place AS (SELECT MIN(w.id) AS from_id, MAX(w.id) AS to_id, b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id GROUP BY b.company_id HAVING COUNT(*) > 2 ORDER BY 3 LIMIT 1),
+			stock AS (INSERT INTO inventory_balances(warehouse_id, product_id, qty, avg_cost) SELECT from_id, 1, 1000, 1 FROM place ON CONFLICT (warehouse_id, product_id) DO UPDATE SET qty = 1000),
+			t AS (INSERT INTO transfer_orders(company_id, transfer_number, from_warehouse_id, to_warehouse_id, status, created_by) SELECT p.company_id, 'SUITE' || gen_random_uuid(), p.from_id, w.id, '%s', 1 FROM place p JOIN branches b ON b.company_id = p.company_id JOIN warehouses w ON w.branch_id = b.id AND w.id <> p.from_id ORDER BY w.id LIMIT 2 RETURNING id, company_id),
+			lines AS (INSERT INTO transfer_order_lines(company_id, transfer_order_id, product_id, quantity_requested, quantity_shipped, unit_cost) SELECT company_id, id, 1, 1, %s, 1 FROM t),
+			c AS (INSERT INTO carriers(company_id, carrier_code, carrier_name, created_by, updated_by) SELECT company_id, 'SUITE' || gen_random_uuid(), 'Suite', 1, 1 FROM place RETURNING id),
+			l AS (INSERT INTO loads(company_id, load_number, status, origin_warehouse_id, carrier_id, created_by) SELECT p.company_id, 'SUITE' || gen_random_uuid(), '%s', p.from_id, c.id, 1 FROM place p, c RETURNING id, company_id)
+			INSERT INTO load_documents(company_id, load_id, transfer_order_id, stop) SELECT l.company_id, l.id, t.id, ROW_NUMBER() OVER (ORDER BY t.id) FROM l, t WHERE '%[3]s' <> 'DISPATCHED'`
+	)
+	both := []string{distribution.KindDelivery, distribution.KindTransfer}
+	of := func(name, status, shows string, do func(ctx context.Context, by distribution.Actor, id, document int64) error) ownedLookup {
+		transfer, sent := distribution.TransferApproved, "NULL"
+		if status == distribution.LoadInTransit {
+			transfer, sent = distribution.TransferInTransit, "1"
+		}
+		return ownedLookup{name: name, table: "loads", where: last, prepare: fmt.Sprintf(laden, transfer, sent, status), shows: shows, changes: true, missing: distribution.ErrLoadNotFound, call: func(ctx context.Context, company, id int64) error {
+			var document int64 // the last one
+			if err := pool.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) FROM load_documents WHERE load_id = $1`, id).Scan(&document); err != nil {
+				return err
+			}
+			return do(ctx, distribution.Actor{UserID: 2, CompanyID: company}, id, document)
+		}}
+	}
+	return []ownedLookup{
+		{name: "load", table: "loads", where: last, prepare: fmt.Sprintf(laden, distribution.TransferApproved, "NULL", distribution.LoadPlanned), missing: distribution.ErrLoadNotFound, call: found(service.Get)},
+		of("load with less on it", distribution.LoadPlanned, parts, service.Remove),
+		of("load in another order", distribution.LoadPlanned, parts, service.Earlier),
+		of("load without its carrier", distribution.LoadPlanned, "", func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			return service.HandOver(ctx, by, id, "", distribution.Handed{})
+		}),
+		of("load that leaves", distribution.LoadPlanned, "", func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			return service.Dispatch(ctx, by, id, "", both)
+		}),
+		of("load cancelled", distribution.LoadPlanned, parts, func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			return service.Cancel(ctx, by, id, "", "suite")
+		}),
+		of("load that arrives", distribution.LoadInTransit, "", func(ctx context.Context, by distribution.Actor, id, document int64) error {
+			return service.Arrive(ctx, by, id, document, time.Now(), both)
+		}),
+		of("load that does not arrive", distribution.LoadInTransit, parts, func(ctx context.Context, by distribution.Actor, id, document int64) error {
+			return service.Fail(ctx, by, id, document, "suite", true, both)
+		}),
+		of("load of an earlier release", distribution.LoadUnfinished, "", func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			return service.Finish(ctx, by, id, "", false, "suite")
+		}),
+		{name: "rule for loads", table: "planning_rules", changes: true, insert: `INSERT INTO planning_rules(company_id, warehouse_id, rule_name, rule_type, max_items_per_load, created_by) SELECT b.company_id, w.id, 'suite', 'CAPACITY', 5, 1 FROM warehouses w JOIN branches b ON b.id = w.branch_id ORDER BY b.company_id, w.id LIMIT 1`, missing: distribution.ErrRuleNotFound, call: func(ctx context.Context, company, id int64) error {
+			return service.SwitchRule(ctx, distribution.Actor{UserID: 2, CompanyID: company}, id, false)
+		}},
 	}
 }
 

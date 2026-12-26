@@ -22,17 +22,14 @@ import (
 
 // TransferHandler serves the pages of transfer orders.
 type TransferHandler struct {
-	logger    *slog.Logger
-	service   *Transfers
-	lots      *inventory.Repository
-	rbac      rbac.Middleware
-	templates *view.Engine
-	csrf      *shared.CSRFManager
+	desk
+	service *Transfers
+	lots    *inventory.Repository
 }
 
 // NewTransferHandler builds the handler.
 func NewTransferHandler(logger *slog.Logger, service *Transfers, middleware rbac.Middleware, templates *view.Engine, csrf *shared.CSRFManager) *TransferHandler {
-	return &TransferHandler{logger: logger, service: service, lots: inventory.NewRepository(service.pool), rbac: middleware, templates: templates, csrf: csrf}
+	return &TransferHandler{desk: desk{logger, middleware, templates, csrf}, service: service, lots: inventory.NewRepository(service.pool)}
 }
 
 // MountRoutes registers the routes below /distribution/transfers.
@@ -73,65 +70,8 @@ func actorOf(r *http.Request) Actor {
 func pathNumber(r *http.Request) int64 { return shared.FormID(chi.URLParam(r, "id")) }
 
 func (h *TransferHandler) may(r *http.Request) map[string]bool {
-	granted, err := h.rbac.Granted(r)
-	if err != nil {
-		h.logger.ErrorContext(r.Context(), "transfer permissions", slog.Any("error", err))
-	}
-	can := map[string]bool{}
-	for name, permission := range map[string]string{"Create": shared.PermDistributionTransfersCreate, "Approve": shared.PermDistributionTransfersApprove, "Dispatch": shared.PermDistributionTransfersDispatch,
-		"Receive": shared.PermDistributionTransfersReceive, "Close": shared.PermDistributionTransfersClose, "Name": shared.PermInventoryEdit, "Costs": shared.PermInventoryView, "Ledger": shared.PermFinanceGLView} {
-		can[name] = slices.Contains(granted, permission)
-	}
-	can["Trip"] = slices.ContainsFunc(shared.TripReaders(), func(p string) bool { return slices.Contains(granted, p) })
-	return can
-}
-
-func (h *TransferHandler) render(w http.ResponseWriter, r *http.Request, status int, page, title string, data map[string]any) {
-	sess := shared.SessionFromContext(r.Context())
-	token, _ := h.csrf.EnsureToken(r.Context(), sess)
-	var flash *shared.FlashMessage
-	if sess != nil {
-		flash = sess.PopFlash()
-	}
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
-	if err := h.templates.Render(w, page, view.TemplateData{Title: title, CSRFToken: token, Flash: flash, CurrentPath: r.URL.Path, Data: data}); err != nil {
-		h.logger.ErrorContext(r.Context(), "render a transfer", slog.Any("error", err))
-	}
-}
-
-func (h *TransferHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, ErrTransferNotFound) {
-		shared.WriteHTTPError(w, http.StatusNotFound, "")
-		return
-	}
-	h.logger.ErrorContext(r.Context(), "transfers", slog.String("path", r.URL.Path), slog.Any("error", err))
-	shared.WriteHTTPError(w, http.StatusInternalServerError, "")
-}
-
-// refusal is what somebody reads about an error.
-func refusal(err error) string {
-	if held, ok := inventory.QualityHoldMessage(err); ok {
-		return held
-	}
-	return shared.UserMessage(err)
-}
-
-func (h *TransferHandler) outcome(w http.ResponseWriter, r *http.Request, path, done string, err error) {
-	if errors.Is(err, ErrTransferNotFound) {
-		shared.WriteHTTPError(w, http.StatusNotFound, "")
-		return
-	}
-	message := shared.FlashMessage{Kind: "success", Message: done}
-	if err != nil {
-		h.logger.WarnContext(r.Context(), "transfer refused", slog.String("path", r.URL.Path), slog.Any("error", err))
-		message = shared.FlashMessage{Kind: "danger", Message: refusal(err)}
-	}
-	if sess := shared.SessionFromContext(r.Context()); sess != nil {
-		sess.AddFlash(message)
-	}
-	http.Redirect(w, r, path, http.StatusSeeOther)
+	return h.granted(r, map[string][]string{"Create": {shared.PermDistributionTransfersCreate}, "Approve": {shared.PermDistributionTransfersApprove}, "Dispatch": {shared.PermDistributionTransfersDispatch},
+		"Receive": {shared.PermDistributionTransfersReceive}, "Close": {shared.PermDistributionTransfersClose}, "Name": {shared.PermInventoryEdit}, "Costs": {shared.PermInventoryView}, "Ledger": {shared.PermFinanceGLView}, "Trip": shared.TripReaders(), "Load": shared.LoadReaders()})
 }
 
 func (h *TransferHandler) list(w http.ResponseWriter, r *http.Request) {

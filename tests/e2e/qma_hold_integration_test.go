@@ -25,6 +25,9 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/delivery"
+	"github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
+	"github.com/odyssey-erp/odyssey-erp/internal/distribution"
+	"github.com/odyssey-erp/odyssey-erp/internal/integration"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
@@ -178,7 +181,8 @@ func (p qmaHoldPerms) EffectivePermissions(_ context.Context, userID int64) ([]s
 	}
 	return []string{
 		"inventory.view", "inventory.edit", "wms.manage", "pos.manage",
-		shared.PermDeliveryOrderView, shared.PermDeliveryOrderCreate, shared.PermDeliveryOrderConfirm,
+		shared.PermDeliveryOrderView, shared.PermDeliveryOrderCreate, shared.PermDeliveryOrderConfirm, shared.PermDeliveryOrderShip,
+		shared.PermDistributionLoadsCreate, shared.PermDistributionLoadsDispatch,
 	}, nil
 }
 
@@ -252,15 +256,10 @@ func newQMAHoldHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture) *qmaHoldHar
 	})
 	r.Route("/wms", wmsHandler.MountRoutes)
 	r.Route("/pos", posHandler.MountRoutes)
-	// app.NewDistributionHandler is the cmd/odyssey wiring, including the
-	// inventory gateway that implements distribution.OutboundHoldChecker.
-	r.Route("/distribution", func(r chi.Router) {
-		// Route permissions are covered by the access sweep; this suite is
-		// about holds.
-		app.NewDistributionHandler(p, logistics.NewService(p), h.inv).MountRoutes(r, func(...string) func(http.Handler) http.Handler {
-			return func(next http.Handler) http.Handler { return next }
-		})
-	})
+	deliveries := orders.NewService(orders.NewRepository(p))
+	deliveries.SetInventory(orders.NewInventoryAdapter(h.inv))
+	loads := distribution.NewLoads(p, distribution.NewTransfers(p, h.inv, (*integration.Hooks)(nil)), app.LoadDeliveries{Orders: deliveries}, app.LoadTrips{Transport: logistics.NewTransport(p)})
+	r.Route("/distribution", distribution.NewLoadHandler(logger, loads, rbacMW, templates, csrf).MountRoutes)
 	h.router = r
 
 	h.cat = h.id(`INSERT INTO categories(code,name,company_id) VALUES($1,'QMA hold cat',$2) RETURNING id`, h.uniq("QMAHCAT"), f.CompanyID)
@@ -431,7 +430,7 @@ func (h *qmaHoldHarness) posPay(ticketID, totalCents int64) rc11Result {
 // TestQMAHoldBlocksOutbound (S24): with the QMS service wired as the
 // inventory hold checker, an ACTIVE company-wide PRODUCT hold on the fixture
 // product blocks every outbound caller before any stock moves, and the
-// multi-line callers (POS, procurement return, distribution) move nothing for
+// multi-line callers (POS, procurement return, loads) move nothing for
 // a free line 1 when line 2 is held. Releasing the hold lets each succeed.
 // Transfers (MRP material issue) and stock takes are not gated. A hold of
 // another company and a hold scoped to another warehouse do not block.
@@ -458,34 +457,37 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 	require.NoError(t, h.inv.AddAdjustmentLine(ctx, f.CompanyID, adjID, inventory.AddAdjustmentLineInput{ProductID: held, Qty: -1, Note: "QMA out"}))
 	adjPath := fmt.Sprintf("/inventory/adjustments/%d/post", adjID)
 
-	// Delivery order for the held product, created through the route.
-	soID := h.id(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,status,currency,created_by)
-		VALUES($1,$2,$3,CURRENT_DATE,'CONFIRMED','IDR',$4) RETURNING id`, h.uniq("SO-QMAH"), f.CompanyID, f.CustomerID, f.AdminID)
-	soLineID := h.id(`INSERT INTO sales_order_lines(sales_order_id,product_id,quantity,uom,unit_price,line_total,fulfillment_warehouse_id)
-		VALUES($1,$2,1,'EA',100,100,$3) RETURNING id`, soID, held, f.WarehouseID)
 	// generate_delivery_order_number numbers per company and month while
 	// delivery_orders.doc_number is globally unique, so a fresh fixture
 	// company collides with any earlier DO of the same month. Pick a
 	// far-future month and retry another one on a collision (the form then
 	// re-renders with 200).
-	var create rc11Result
-	for attempt := int64(0); attempt < 8; attempt++ {
-		m := n/1000 + attempt*7919
-		doDate := time.Date(2100+int(m%800), time.Month(1+(m/800)%12), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
-		create = h.postForm("/delivery/orders", url.Values{
-			"sales_order_id": {strconv.FormatInt(soID, 10)},
-			"warehouse_id":   {strconv.FormatInt(f.WarehouseID, 10)},
-			"delivery_date":  {doDate},
-			"so_line_id[]":   {strconv.FormatInt(soLineID, 10)},
-			"product_id[]":   {strconv.FormatInt(held, 10)},
-			"quantity[]":     {"1"},
-		})
-		if create.status == http.StatusSeeOther {
-			break
+	ordered := func(products ...int64) int64 {
+		t.Helper()
+		soID := h.id(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,status,currency,created_by)
+			VALUES($1,$2,$3,CURRENT_DATE,'CONFIRMED','IDR',$4) RETURNING id`, h.uniq("SO-QMAH"), f.CompanyID, f.CustomerID, f.AdminID)
+		form := url.Values{"sales_order_id": {strconv.FormatInt(soID, 10)}, "warehouse_id": {strconv.FormatInt(f.WarehouseID, 10)}}
+		for _, product := range products {
+			line := h.id(`INSERT INTO sales_order_lines(sales_order_id,product_id,quantity,uom,unit_price,line_total,fulfillment_warehouse_id)
+				VALUES($1,$2,1,'EA',100,100,$3) RETURNING id`, soID, product, f.WarehouseID)
+			form.Add("so_line_id[]", strconv.FormatInt(line, 10))
+			form.Add("product_id[]", strconv.FormatInt(product, 10))
+			form.Add("quantity[]", "1")
 		}
+		var create rc11Result
+		for attempt := int64(0); attempt < 8; attempt++ {
+			m := n/1000 + soID + attempt*7919
+			form.Set("delivery_date", time.Date(2100+int(m%800), time.Month(1+(m/800)%12), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02"))
+			if create = h.postForm("/delivery/orders", form); create.status == http.StatusSeeOther {
+				break
+			}
+		}
+		require.Equal(t, http.StatusSeeOther, create.status, string(create.body))
+		return h.id(`SELECT id FROM delivery_orders WHERE sales_order_id=$1 AND company_id=$2`, soID, f.CompanyID)
 	}
-	require.Equal(t, http.StatusSeeOther, create.status, string(create.body))
-	doID := h.id(`SELECT id FROM delivery_orders WHERE sales_order_id=$1 AND company_id=$2`, soID, f.CompanyID)
+
+	// Delivery order for the held product, created through the route.
+	doID := ordered(held)
 	doStatus := h.str(`SELECT status::text FROM delivery_orders WHERE id=$1`, doID)
 	confirmPath := fmt.Sprintf("/delivery/orders/%d/confirm", doID)
 
@@ -537,27 +539,26 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 	singleTicket, singleTotal := h.posTicket(posSessionID, held)
 	multiTicket, multiTotal := h.posTicket(posSessionID, free, held)
 
-	// Distribution load in transit with a free item 1 and a held item 2.
-	today := time.Now().UTC().Format("2006-01-02")
-	res := h.postJSON("/distribution/planning/horizons", map[string]any{
-		"warehouse_id": f.WarehouseID, "planning_start_date": today, "planning_end_date": time.Now().UTC().AddDate(0, 0, 7).Format("2006-01-02"),
-	})
-	require.Less(t, res.status, 300, string(res.body))
-	res = h.postJSON("/distribution/loads/", map[string]any{"origin_warehouse_id": f.WarehouseID, "destination_city": "Jakarta", "destination_country": "ID"})
-	require.Equal(t, http.StatusCreated, res.status, string(res.body))
+	// A load with a delivery of the free product and one of both, which was
+	// confirmed before the hold: the goods have left the books and are still in
+	// the warehouse.
+	loaded := []int64{ordered(free), ordered(free, held)}
+	var labels []string
+	for _, id := range loaded {
+		h.postForm(fmt.Sprintf("/delivery/orders/%d/confirm", id), url.Values{})
+		require.Equal(t, "CONFIRMED", h.str(`SELECT status::text FROM delivery_orders WHERE id=$1`, id))
+		labels = append(labels, "DELIVERY "+h.str(`SELECT doc_number FROM delivery_orders WHERE id=$1`, id))
+	}
+	res := h.postForm("/distribution/loads", url.Values{"warehouse_id": {strconv.FormatInt(f.WarehouseID, 10)}, "document": labels})
+	require.Equal(t, http.StatusSeeOther, res.status, string(res.body))
 	loadID := h.id(`SELECT id FROM loads WHERE company_id=$1 ORDER BY id DESC LIMIT 1`, f.CompanyID)
-	res = h.postJSON(fmt.Sprintf("/distribution/loads/%d/shipments", loadID), map[string]any{
-		"shipment_number": h.uniq("QMAH-SHIP"), "shipment_type": "DELIVERY",
-		"lines": []map[string]any{{"product_id": free, "quantity": 1}, {"product_id": held, "quantity": 1}},
-	})
-	require.Equal(t, http.StatusCreated, res.status, string(res.body))
-	res = h.postJSON(fmt.Sprintf("/distribution/loads/%d/ready", loadID), map[string]any{})
-	require.Equal(t, http.StatusOK, res.status, string(res.body))
 	carrierID := h.id(`INSERT INTO carriers(company_id,carrier_name,carrier_code,created_by,updated_by) VALUES($1,'QMA carrier',$2,$3,$3) RETURNING id`, f.CompanyID, h.uniq("QMAH-CAR"), f.AdminID)
-	res = h.postJSON(fmt.Sprintf("/distribution/loads/%d/dispatch", loadID), map[string]any{"carrier_id": carrierID, "carrier_service_type": "STANDARD"})
-	require.Equal(t, http.StatusOK, res.status, string(res.body))
-	require.Equal(t, "IN_TRANSIT", h.str(`SELECT status FROM loads WHERE id=$1`, loadID))
-	deliverPath := fmt.Sprintf("/distribution/loads/%d/deliver", loadID)
+	res = h.postForm(fmt.Sprintf("/distribution/loads/%d/carrier", loadID), url.Values{"carrier_id": {strconv.FormatInt(carrierID, 10)}, "service": {"STANDARD"}})
+	require.Equal(t, "success", res.flash.Kind, res.flash.Message)
+	dispatchPath := fmt.Sprintf("/distribution/loads/%d/dispatch", loadID)
+	loadStatus := func() string {
+		return h.str(`SELECT l.status||' '||(SELECT STRING_AGG(o.status::text,' ' ORDER BY o.id) FROM delivery_orders o WHERE o.id=ANY($2)) FROM loads l WHERE l.id=$1`, loadID, loaded)
+	}
 
 	// --- The hold: ACTIVE, PRODUCT, company-wide (no warehouse). ---
 	holdID := h.hold(f.CompanyID, held, nil)
@@ -616,10 +617,11 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 		require.Equal(t, 2, h.count(`SELECT COUNT(*) FROM pos_tickets WHERE id IN ($1,$2) AND status='DRAFT'`, singleTicket, multiTicket))
 		requireNoMove("pos sale")
 
-		// Distribution load with a free item 1 and a held item 2: neither moves.
-		h.requireHold409(h.postJSON(deliverPath, map[string]any{}), holdID)
-		require.Equal(t, "IN_TRANSIT", h.str(`SELECT status FROM loads WHERE id=$1`, loadID))
-		requireNoMove("distribution deliver")
+		// The load stays, and the delivery of the free product with it.
+		res := h.postForm(dispatchPath, url.Values{})
+		require.Contains(t, res.flash.Message, fmt.Sprintf("Quality hold #%d: ", holdID))
+		require.Equal(t, "PLANNED CONFIRMED CONFIRMED", loadStatus())
+		requireNoMove("load")
 
 		// A stock take with a negative variance on the held product posts.
 		before := h.balance(f.WarehouseID, held)
@@ -668,12 +670,13 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 		require.Equal(t, http.StatusOK, res.status, string(res.body))
 		require.Equal(t, 2, h.count(`SELECT COUNT(*) FROM pos_tickets WHERE id IN ($1,$2) AND status='COMPLETED'`, singleTicket, multiTicket))
 
-		res = h.postJSON(deliverPath, map[string]any{})
-		require.Equal(t, http.StatusOK, res.status, string(res.body))
-		require.Equal(t, "DELIVERED", h.str(`SELECT status FROM loads WHERE id=$1`, loadID))
+		res = h.postForm(dispatchPath, url.Values{})
+		require.Equal(t, "success", res.flash.Kind, res.flash.Message)
+		require.Equal(t, "IN_TRANSIT IN_TRANSIT IN_TRANSIT", loadStatus())
 
-		// The free product left in the multi-line return, POS ticket and load.
-		require.Equal(t, freeMoves+3, h.moves(free))
+		// The free product left in the multi-line return and the POS ticket; that of
+		// the load had left when its deliveries were confirmed.
+		require.Equal(t, freeMoves+2, h.moves(free))
 	})
 
 	t.Run("another company's hold has no effect", func(t *testing.T) {

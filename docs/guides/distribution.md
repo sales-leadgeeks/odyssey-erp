@@ -1,56 +1,60 @@
-# Distribution planning and load execution
+# Loads and transfer orders
 
-## Current status
+What leaves a warehouse together, and what goes from one warehouse to another. Pages under
+`/distribution`, in the menu under Logistics and Stock.
 
-The distribution module exposes a usable core outbound lifecycle. It is mounted
-under `/distribution` and coordinates planning-owned records with the existing
-logistics and inventory services.
+## Loads
 
-The supported core flow is:
+A load (`/distribution/loads`) is a list of confirmed delivery orders and approved transfer orders
+of one warehouse that leave with one vehicle or one carrier. It moves no stock itself: its documents
+do, each in its own way, and its page does it for all of them at once.
 
-```text
-planning horizon → load → shipment line → ready → dispatch → in transit
-→ delivery → inventory adjustment → existing inventory/GL integration
-```
-
-`DispatchLoad` advances linked logistics shipments to `IN_TRANSIT`, and
-`DeliverLoad` posts one deterministic negative inventory adjustment per load
-item and marks the shipments and the load delivered. Each happens in one
-transaction with the shipments, the stock and its journals, or not at all, and a
-refusal says why. The application adapter
-keeps SQLC and logistics repository types out of the distribution package.
-
-## HTTP endpoints
-
-All endpoints require an authenticated session with a `company_id` scope.
-
-| Method | Path | Purpose |
+| Step | Who | What happens |
 | --- | --- | --- |
-| `GET` | `/distribution/planning/horizons` | List active horizons |
-| `POST` | `/distribution/planning/horizons` | Create a warehouse horizon |
-| `GET` | `/distribution/planning/rules` | List the active rules of the company, or of `warehouse_id` |
-| `POST` | `/distribution/planning/rules` | Add a capacity, weight, time-window or vehicle rule; the last is asked when own transport is dispatched |
-| `POST` | `/distribution/planning/rules/{id}/active` | Switch a rule on or off; a rule with an expression from an earlier release blocks its warehouse until it is off |
-| `GET` | `/distribution/loads` | List company loads; accepts `status` |
-| `POST` | `/distribution/loads` | Create a draft load |
-| `GET` | `/distribution/loads/{id}` | Read a load and its items |
-| `POST` | `/distribution/loads/{id}/shipments` | Create a logistics shipment and link its lines to the load |
-| `POST` | `/distribution/loads/{id}/ready` | Validate rules and mark the load ready |
-| `POST` | `/distribution/loads/{id}/dispatch` | Assign carrier/service or vehicle/driver and start transit |
-| `POST` | `/distribution/loads/{id}/deliver` | Post outbound inventory and complete delivery |
-| `GET` | `/distribution/loads/{id}/utilization` | Return weight, volume, and item utilization |
-| `POST` | `/distribution/routes` | Create a route for a ready/planned load |
-| `POST` | `/distribution/routes/{id}/stops` | Add a manually sequenced stop |
-| `POST` | `/distribution/routes/{id}/optimize` | Calculate deterministic v1 stop order/metrics and mark a route optimized |
-| `POST` | `/distribution/routes/{id}/approve` | Approve an optimized route |
-| `GET` | `/distribution/routes/{id}/metrics` | Return stop completion metrics |
+| New | `distribution.loads.create` | On the page of what waits in a warehouse, with weight and volume where products have them. "Add up first" says what the chosen documents come to, and whether that fits the vehicle and the rules, before anything is made. A document is on one open load, or on a [trip](logistics.md#trips) by itself, never on both. |
+| Add, take off | `distribution.loads.create` | Until the load has left. |
+| Order of the stops | `distribution.routes.create` | Documents for one customer or warehouse are one stop. |
+| Who carries it | a trip: `logistics.plan.manage`; a carrier: `distribution.loads.create` or `.dispatch` | A trip that is planned, or a carrier with its service and the tracking number. A load on a trip is taken off on the page of the trip. |
+| Send it off | `distribution.loads.dispatch`, and `delivery.order.ship` or `distribution.transfers.dispatch` for what is on it | Every delivery order is on its way and every transfer in transit with all that was approved, in one transaction, or nothing has happened and the page names the document and the line that hinders: too little stock, a quality hold, a document that somebody cancelled or sent by itself, a missing right. |
+| It got there | `delivery.order.complete` for a delivery, `distribution.transfers.receive` for a transfer | One by one. A transfer is received with all that is on its way; if something is missing, on its own page. |
+| It did not get there | `distribution.loads.dispatch` to try again; `delivery.order.ship` or `distribution.transfers.receive` when the goods came back | With a reason. To try again, the document stays on its way and the load open; when its trip is over, the page asks for another one or a carrier. A delivery whose goods came back is confirmed again and waits for another load; to give the goods up, cancel it on its page. A transfer whose goods came back [is over](#transfer-orders). |
+| Cancel | `distribution.loads.create` or `.dispatch` | With a reason, before it has left. Its documents wait again, and a planned trip does not carry it any more. |
 
-The planning rules are asked when a load is made ready, when a shipment joins a ready load,
-and again when it is dispatched. A rule that became stricter meanwhile stops the load until
-the rule is switched off; a load without a pickup date does not pass a time window.
+A load is complete when none of its documents is open any more, whoever finished the last one and
+on whatever page. How it stands is not stored but read from its documents (`v_loads`,
+`v_load_documents`). When everything came back, it counts as cancelled.
 
-Transfer orders have pages instead, see below. JSON error responses use the shared HTTP error boundary and never expose raw
-database errors.
+The stock of a delivery order leaves the books when the order is confirmed, which is what reserves
+it, and its cost is posted then. So the departure of a load posts nothing about deliveries. Goods of
+transfers leave the stock when the load leaves.
+
+### Weight, volume and rules
+
+A product has a weight and a volume on its page, both of one unit with its packing. The page counts
+the products that have none, because the load is more than it says then. A load that is heavier than
+its vehicle may carry, with all else on the trip, does not leave. More volume than the vehicle has
+is a warning. What a carrier takes is not known to the program.
+
+`/distribution/planning/rules` has the rules of each warehouse (`distribution.planning.view`, to
+change them `distribution.planning.manage`): at most so much weight, volume or quantity, hours of
+departure (in Jakarta time), or a type of the own vehicle. A rule either holds a load back or only
+warns. The page of a load shows every rule that counts with what it says, to everybody who sees the
+load, and a refused departure names the rule. Rules with an expression of an earlier release cannot
+be checked and hold loads back until somebody switches them off.
+
+### Loads of earlier releases
+
+They name goods without a document. Those that were sent and never finished, because delivering
+them failed or nobody did, are under "Left open by an earlier release" in the list
+(`/distribution/loads?status=DISPATCHED`), which also says that there are some. On its page somebody
+with `distribution.loads.dispatch` says either that the goods got there: then they leave the stock
+now as cost of sales, or go to the own warehouse for which the load was. Or that they never left:
+then the stock stays as it is. Loads that were only planned have to be cancelled and made again from
+documents.
+
+The requests in JSON for loads, routes, horizons and rules are gone; nothing in the program used
+them. What was stored about routes and horizons stays in the tables `delivery_routes`,
+`route_stops` and `planning_horizons`.
 
 ## Transfer orders
 
@@ -99,51 +103,12 @@ Migration `000235` sends orders that an earlier release calls dispatched or in t
 to approved, with a note, because their goods were never taken out of the stock. Send them
 again, or cancel them if somebody has corrected the stock by hand.
 
-## Persistence notes
-
-Migration `000080_distribution_planning_phase5` creates the planning, load,
-route, and transfer tables. Migration
-`000114_distribution_lifecycle_repair` permits draft and approved transfer
-orders to exist without transport assignment. Since `000235` a transfer needs none at all,
-but still never both a vehicle and a carrier.
-
-The repository uses typed dates, times, and exact `NUMERIC` values. Load and route
-numbers are assigned from the inserted row ID rather than relying on undeclared database
-sequences; transfers are numbered by month like other documents (`TO-2612-00001`). Queries also match the actual migration
-columns: the child tables do not have `updated_at`, and routes do not have an
-`actual_duration_minutes` column.
-
-Route optimization persists stop resequencing, estimated distance, duration, and
-coverage score atomically with the `OPTIMIZED` transition. The v1 estimator uses a
-deterministic haversine nearest-neighbor order when coordinates are complete and
-falls back to the saved manual order when they are not; it does not call live traffic
-or carrier routing providers.
-
-## Inventory and GL behavior
-
-Loads do not write journals directly. The application adapter calls
-`inventory.Service.PostAdjustmentsTx` with `RefModule: "DISTRIBUTION"` and a
-deterministic reference code. The inventory service invokes its configured
-integration hooks, which resolve the open accounting period and inventory
-adjustment mappings before posting GL. A production environment must therefore
-have the normal inventory accounts and mappings configured before delivery is
-enabled.
-
 ## Tests
 
-The normal package suite contains a complete lifecycle test with fake module
-ports. The database-backed lifecycle is opt-in and uses the real distribution,
-logistics, and inventory services:
+Over HTTP, with the rows, the stock and the ledger afterwards: loads in
+`cmd/odyssey/loads_integration_test.go`, also steps in any order by several people at once, and
+transfer orders in `cmd/odyssey/transfers_integration_test.go`. Run them with
+`PG_DSN=<local server> make integration-test`.
 
-```bash
-make migrate-up
-DISTRIBUTION_TEST_DSN="$PG_DSN" \
-  go test -tags=integration ./internal/distribution \
-  -run TestDatabaseLoadLifecycle -v
-```
-
-Transfer orders are tested over HTTP with stock, lots and journals in
-`cmd/odyssey/transfers_integration_test.go`.
-
-Remaining work includes loads that carry transfer orders, proof of delivery, carrier API execution, and pages for planners.
-Carriers, vehicles and trips have [a guide of their own](logistics.md), and so has [freight](freight.md), also that of a transfer.
+Proof of delivery and the interfaces of carriers are not there. Carriers, vehicles and trips have
+[a guide of their own](logistics.md), and so has [freight](freight.md), also that of a transfer.

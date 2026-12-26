@@ -44,6 +44,8 @@ type ConfirmRequest struct {
 
 // MarkInTransitRequest represents request to mark DO as in transit.
 type MarkInTransitRequest struct {
+	DriverName     *string `json:"driver_name,omitempty" validate:"omitempty,max=200"`
+	VehicleNumber  *string `json:"vehicle_number,omitempty" validate:"omitempty,max=50"`
 	TrackingNumber *string `json:"tracking_number,omitempty" validate:"omitempty,max=100"`
 	UpdatedBy      int64   `json:"updated_by" validate:"required,gt=0"`
 }

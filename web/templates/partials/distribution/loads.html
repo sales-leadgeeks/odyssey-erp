@@ -1,0 +1,51 @@
+{{/* How a load stands. The argument is its status, or FAILED for the filter. Inside of an option the caller adds data-bilingual. */}}
+{{ define "partials/distribution/load_word.html" -}}
+{{- if eq . "PLANNED" }}Disiapkan / Being prepared{{ else if eq . "IN_TRANSIT" }}Dalam perjalanan / On the way{{ else if eq . "FAILED" }}Ada yang tidak sampai / Something did not get there{{ else if eq . "DISPATCHED" }}Belum selesai dari versi lama / Left open by an earlier release{{ else if eq . "DELIVERED" }}Selesai / Complete{{ else if eq . "CANCELLED" }}Dibatalkan / Cancelled{{ else }}{{ . }}{{ end -}}
+{{ end }}
+{{ define "partials/distribution/load_status.html" }}<span class="badge{{ if eq . "IN_TRANSIT" }} badge--info{{ else if eq . "DELIVERED" }} badge--success{{ else if eq . "DISPATCHED" }} badge--warning{{ else }} badge--neutral{{ end }}">{{ template "partials/distribution/load_word.html" . }}</span>{{ end }}
+
+{{/* How a document of a load stands. */}}
+{{ define "partials/distribution/document_status.html" }}<span class="badge{{ if eq . "IN_TRANSIT" }} badge--info{{ else if eq . "ARRIVED" }} badge--success{{ else if or (eq . "BACK") (eq . "CANCELLED") }} badge--warning{{ else }} badge--neutral{{ end }}">{{ if eq . "WAITING" }}Menunggu / Waiting{{ else if eq . "IN_TRANSIT" }}Dalam perjalanan / On the way{{ else if eq . "ARRIVED" }}Sudah sampai / Got there{{ else if eq . "BACK" }}Kembali / Came back{{ else if eq . "CANCELLED" }}Dibatalkan / Cancelled{{ else }}{{ . }}{{ end }}</span>{{ end }}
+
+{{/* What the vehicle and the rules say. The argument is a list of findings. */}}
+{{ define "partials/distribution/findings.html" }}
+<div class="table-wrap mt-4"><table class="table">
+    <caption class="sr-only">Batas dan aturan / Limits and rules</caption>
+    <thead><tr><th scope="col">Aturan / Rule</th><th scope="col">Keadaan / State</th><th scope="col">Akibat / Outcome</th></tr></thead>
+    <tbody>{{ range . }}<tr>
+        <td>{{ if .Rule }}<span data-verbatim>{{ .Rule }}</span>{{ else }}<span class="text-muted">Bukan aturan / Not a rule</span>{{ end }}</td><td>{{ .Text }}</td>
+        <td>{{ if .Open }}<span class="badge badge--neutral">Belum diketahui / Not known yet</span>{{ else if .Holds }}<span class="badge badge--danger">Tidak dapat berangkat / Cannot leave</span>{{ else if .Breaks }}<span class="badge badge--warning">Perhatikan / Take note</span>{{ else }}<span class="badge badge--success">Sesuai / Fits</span>{{ end }}</td>
+    </tr>{{ else }}<tr><td colspan="3" class="table-empty">Tidak ada batas atau aturan untuk gudang ini. / There are no limits or rules for this warehouse.</td></tr>{{ end }}</tbody>
+</table></div>
+{{ end }}
+
+{{/* Documents that wait, to be chosen in a form. The argument has Waiting, More, and Can of the page. */}}
+{{ define "partials/distribution/waiting.html" }}
+{{ $can := .Can }}
+<div class="table-wrap mt-4"><table class="table">
+    <caption class="sr-only">Yang menunggu / What waits</caption>
+    <thead><tr><th scope="col"><span class="sr-only">Pilih / Choose</span></th><th scope="col">Dokumen / Document</th><th scope="col">Tujuan / Goes to</th><th scope="col">Barang / Goods</th><th scope="col">Tanggal / Day</th><th scope="col" class="numeric-right">Berat (kg) / Weight (kg)</th><th scope="col" class="numeric-right">Volume (m³)</th></tr></thead>
+    <tbody>{{ range .Waiting }}<tr>
+        <td>{{ if .OnTrip }}—{{ else }}<label class="check"><input class="check__input" type="checkbox" name="document" value="{{ .Label }}"{{ if .Chosen }} checked{{ end }}><span class="sr-only" data-verbatim>{{ .Number }}</span></label>{{ end }}</td>
+        <td>{{ template "partials/distribution/document_link.html" (dict "Kind" .Kind "ID" .DocumentID "Number" .Number "Can" $can) }}{{ if .OnTrip }}<br><small><span class="text-muted">Sudah ikut perjalanan sendiri / Goes with a trip by itself</span> <span data-verbatim>{{ .OnTrip }}</span></small>{{ end }}{{ if .Picking }}<br><span class="badge badge--warning">Belum selesai diambil di gudang / Not picked yet</span>{{ end }}</td>
+        <td><span data-verbatim>{{ .Party }}</span>{{ if .Address }}<br><small class="text-muted" data-verbatim>{{ .Address }}</small>{{ end }}</td>
+        <td data-verbatim>{{ .Goods }}</td><td>{{ if .Due }}{{ formatDatePtr .Due }}{{ else }}—{{ end }}</td>
+        <td class="numeric-right">{{ template "partials/distribution/amount.html" (dict "Amount" .Weight "Unknown" .Unweighed) }}</td><td class="numeric-right">{{ template "partials/distribution/amount.html" (dict "Amount" .Volume "Unknown" .Unmeasured) }}</td>
+    </tr>{{ else }}<tr><td colspan="7" class="table-empty">Tidak ada yang menunggu. / Nothing waits.</td></tr>{{ end }}</tbody>
+</table></div>
+{{ if .More }}<p class="mt-4 text-muted">Ada lebih banyak; cari untuk menemukannya. / There is more; search to find it.</p>{{ end }}
+{{ end }}
+
+{{/* A weight or a volume. Unknown is the number of products that have none. */}}
+{{ define "partials/distribution/amount.html" }}{{ if and .Unknown (eq .Amount "0") }}<span class="text-muted">belum diketahui / not known</span>{{ else }}<span>{{ formatQuantity .Amount }}</span>{{ if .Unknown }} <span class="text-muted">atau lebih / or more</span>{{ end }}{{ end }}{{ end }}
+
+{{/* A document with a link for whoever may open it. */}}
+{{ define "partials/distribution/document_link.html" }}<span>{{ template "partials/logistics/word.html" .Kind }}</span> {{ if and (eq .Kind "DELIVERY") .Can.Deliveries (pathAllowed "GET /delivery/orders/{id}") }}<a href="/delivery/orders/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else if and (eq .Kind "TRANSFER") .Can.Transfers }}<a href="/distribution/transfers/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}{{ end }}
+
+{{/* What can be said about a document that is on its way. The argument has X (the document), Path of its load, Can, Now, CSRF and Once. */}}
+{{ define "partials/distribution/arrival.html" }}
+{{ $delivery := eq .X.Kind "DELIVERY" }}{{ $path := printf "%s/documents/%d" .Path .X.ID }}{{ $back := or (and $delivery .Can.Ship) (and (not $delivery) .Can.Receive) }}
+{{ if or (and $delivery .Can.Complete) (and (not $delivery) .Can.Receive) }}<form method="post" action="{{ $path }}/arrive"><input type="hidden" name="csrf_token" value="{{ .CSRF }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">{{ if $delivery }}<input class="form-input" type="datetime-local" name="at" value="{{ .Now }}" aria-label="Sampai pada / Got there at">{{ end }}<button type="submit" class="btn btn--primary btn--sm mt-2">{{ if $delivery }}Sudah sampai / It got there{{ else }}Semua sudah tiba / All of it is here{{ end }}</button></form>{{ if and (not $delivery) .Can.Transfers }} <a href="/distribution/transfers/{{ .X.DocumentID }}">Ada yang kurang / Something is missing</a>{{ end }}{{ end }}
+{{ if or .Can.Dispatch $back }}<details class="mt-2"><summary>Tidak sampai / It did not get there</summary><form method="post" action="{{ $path }}/fail" class="mt-2"><input type="hidden" name="csrf_token" value="{{ .CSRF }}"><input type="hidden" name="once" value="{{ .Once }}-no" autocomplete="off"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason">
+    <div class="button-group mt-2">{{ if .Can.Dispatch }}<button type="submit" class="btn btn--secondary btn--sm">Coba lagi nanti / Try again later</button>{{ end }}{{ if $back }}<button type="submit" class="btn btn--secondary btn--sm" name="back" value="true">Barang sudah kembali / The goods came back</button>{{ end }}</div></form></details>{{ end }}
+{{ end }}

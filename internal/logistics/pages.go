@@ -651,7 +651,7 @@ func (h *Pages) addCost(r *http.Request, by Actor, id int64, _ string) error {
 // ---------------------------------------------------------------- shipments
 
 func (h *Pages) shipments(w http.ResponseWriter, r *http.Request) {
-	statuses := []string{string(ShipmentStatusDraft), string(ShipmentStatusConfirmed), string(ShipmentStatusDispatched), string(ShipmentStatusInTransit), string(ShipmentStatusDelivered), string(ShipmentStatusCancelled)}
+	statuses := []string{"DRAFT", "CONFIRMED", "DISPATCHED", "IN_TRANSIT", "DELIVERED", "CANCELLED"}
 	f := filterOf(r, statuses...)
 	list, more, err := h.transport.Shipments(r.Context(), actorOf(r).CompanyID, f)
 	if err != nil {

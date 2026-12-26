@@ -160,7 +160,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		Price:      price,
 		CostMethod: r.PostFormValue("cost_method"),
 		MinStock:   minStock, ReorderTarget: reorderTarget, PreferredSupplierID: preferredSupplierID,
-		WeightKg: amount(r, "weight_kg"), TrackBatch: r.PostFormValue("track_batch") == "on", TrackSerial: r.PostFormValue("track_serial") == "on",
+		WeightKg: amount(r, "weight_kg"), VolumeCbm: amount(r, "volume_cbm"), TrackBatch: r.PostFormValue("track_batch") == "on", TrackSerial: r.PostFormValue("track_serial") == "on",
 		IsActive: active, ForEveryone: r.PostFormValue("for_everyone") == "on",
 	}
 
@@ -256,7 +256,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		Price:      price,
 		CostMethod: r.PostFormValue("cost_method"),
 		MinStock:   minStock, ReorderTarget: reorderTarget, PreferredSupplierID: preferredSupplierID,
-		WeightKg: amount(r, "weight_kg"), TrackBatch: r.PostFormValue("track_batch") == "on", TrackSerial: r.PostFormValue("track_serial") == "on",
+		WeightKg: amount(r, "weight_kg"), VolumeCbm: amount(r, "volume_cbm"), TrackBatch: r.PostFormValue("track_batch") == "on", TrackSerial: r.PostFormValue("track_serial") == "on",
 		IsActive: active,
 	}
 

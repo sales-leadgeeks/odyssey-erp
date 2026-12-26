@@ -55,7 +55,7 @@ mutation coverage.
 |---|---|
 | Accounting banks | Corrected bank statement/reconciliation template types and verified the statement detail page plus bank mutations. |
 | CMMS | Corrected PM schedule data access and supplied CSRF tokens to the CMMS shells; dashboard, schedule, and work-order routes pass. |
-| Distribution | Kept the distribution load/planning/route/transfer endpoints as JSON contracts and covered their guarded mutations; they are not advertised as HTML pages by the sweep. |
+| Distribution | Loads, their rules and transfer orders are pages; the JSON contracts of the first sweep are gone. |
 | Documents | Blank browser searches render the document library, blank JSON searches return an empty result set, and the workspace has a CSRF token. |
 | Finance banking/forecasting | Typed the banking account detail model and corrected its template fields; forecasting latest-run remains a JSON endpoint and its guarded run route passes. |
 | MRP | Bare BOM pages select a seeded product when needed, page shells receive CSRF tokens, and advanced JSON endpoints are classified separately from HTML pages. |

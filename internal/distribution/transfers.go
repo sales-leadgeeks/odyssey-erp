@@ -57,6 +57,7 @@ type StockMover interface {
 	LockStockTx(ctx context.Context, tx pgx.Tx, keys []inventory.StockKey) error
 	PostAdjustmentsTx(ctx context.Context, tx pgx.Tx, inputs []inventory.AdjustmentInput) ([]inventory.StockCardEntry, error)
 	CheckLotTx(ctx context.Context, tx pgx.Tx, warehouseID, productID int64, number string, qty float64) error
+	PostTransferTx(ctx context.Context, tx pgx.Tx, input inventory.TransferInput) (out, in inventory.StockCardEntry, err error)
 	PiecesArriveTx(ctx context.Context, tx pgx.Tx, companyID, productID int64, code string, warehouseID int64) error
 	RecordAdjustmentAudit(ctx context.Context, input inventory.AdjustmentInput)
 }
@@ -136,6 +137,24 @@ func (t Transfer) has(lines []int64) error {
 		}
 	}
 	return nil
+}
+
+// all is everything that was approved.
+func (t Transfer) all() map[int64]Part {
+	parts := make(map[int64]Part, len(t.Lines))
+	for _, line := range t.Lines {
+		parts[line.ID] = Part{Quantity: decimal(line.Asked), Lot: line.Lot}
+	}
+	return parts
+}
+
+// rest is everything that is still on its way.
+func (t Transfer) rest() map[int64]fx.Decimal {
+	rest := make(map[int64]fx.Decimal, len(t.Lines))
+	for _, line := range t.Lines {
+		rest[line.ID] = decimal(line.OnTheWay)
+	}
+	return rest
 }
 
 // TransferLine is one product of a transfer. Quantities are written as numbers without zeros at the end.
@@ -543,6 +562,27 @@ func (s *Transfers) Dispatch(ctx context.Context, by Actor, id int64, seen strin
 		s.audit(ctx, moved)
 	}
 	return err
+}
+
+// together reads the transfers among documents that leave at once, and locks the stock that they need. One after the other
+// would do it in another order than somebody else who sends the same products.
+func (s *Transfers) together(ctx context.Context, tx pgx.Tx, company int64, documents []LoadDocument) (map[int64]Transfer, error) {
+	transfers := map[int64]Transfer{}
+	var stock []inventory.StockKey
+	for _, d := range documents {
+		if d.Kind != KindTransfer {
+			continue
+		}
+		t, err := s.Get(ctx, company, d.DocumentID)
+		if err != nil {
+			return nil, err
+		}
+		transfers[t.ID] = t
+		for _, line := range t.Lines {
+			stock = append(stock, inventory.StockKey{WarehouseID: t.FromID, ProductID: line.ProductID})
+		}
+	}
+	return transfers, s.stock.LockStockTx(ctx, tx, stock)
 }
 
 // audit records the movements like those of every other module, once they are there to stay.

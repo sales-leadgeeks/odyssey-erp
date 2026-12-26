@@ -24,10 +24,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
-- A load is dispatched and delivered as a whole. Loads that an earlier release left in
-  `DISPATCHED` with shipments that never started are found with
-  `SELECT l.id, l.load_number FROM loads l WHERE l.status = 'DISPATCHED'`; set them back to
-  `READY` and dispatch them again.
+- Loads have pages and carry delivery orders and transfer orders instead of loose goods; the JSON
+  requests for loads, routes, horizons and rules are gone. Loads that an earlier release sent and
+  never finished are listed at `/distribution/loads?status=DISPATCHED`, where somebody says whether
+  the goods got there; until then their stock is not taken out
+  ([guide](guides/distribution.md#loads-of-earlier-releases)).
 - The balance sheet includes the earnings of this and earlier years, shows liabilities and
   equity as positive amounts, and warns when the two sides differ. The trial balance and the
   cash flow statement start with the fiscal year and have an opening balance; both can be
