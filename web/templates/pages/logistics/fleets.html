@@ -1,0 +1,19 @@
+{{ define "pages/logistics/fleets.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Kelompok kendaraan dan tempatnya. / Groups of vehicles and where they stand.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/fleet">Kendaraan / Vehicles</a>{{ if $d.Can.Fleet }}<a class="btn btn--primary" href="/logistics/fleets/new">Armada baru / New fleet</a>{{ end }}</div>
+    </header>
+    <div class="page-content"><section class="card card-table"><div class="table-wrap"><table class="table">
+        <caption class="sr-only">Armada / Fleets</caption>
+        <thead><tr><th scope="col">Nama / Name</th><th scope="col">Jenis / Type</th><th scope="col">Tempat / Place</th><th scope="col" class="numeric-right">Kendaraan / Vehicles</th><th scope="col" class="numeric-right">Di jalan / On the road</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+        <tbody>{{ range $d.Fleets }}<tr>
+            <td><span data-verbatim>{{ .Name }}</span><br><small class="text-muted" data-verbatim>{{ .Code }}</small></td><td>{{ template "partials/logistics/word.html" .Type }}</td><td data-verbatim>{{ or .Warehouse .City "—" }}</td><td class="numeric-right">{{ .Vehicles }}</td><td class="numeric-right">{{ .Busy }}</td><td>{{ template "partials/logistics/badge.html" .Status }}</td>
+            <td>{{ if $d.Can.Fleet }}<a class="btn btn--secondary btn--sm" href="/logistics/fleets/{{ .ID }}/edit">Ubah / Edit</a>{{ end }}</td>
+        </tr>{{ else }}<tr><td colspan="7" class="table-empty">Tidak ada armada. / No fleets.</td></tr>{{ end }}</tbody>
+    </table></div></section></div>
+</div>
+{{ end }}

@@ -15,8 +15,8 @@ some operational integrations remain.
   variance controls, price observations, weighted scorecards, evidence sample sizes,
   draft persistence, and publication locking.
 - [x] Transport and freight core: company-scoped rate-card/charge/landed-cost/audit
-  persistence, guarded charge status transitions, shipment tracking, active-trip
-  metrics, and fleet utilization.
+  persistence, guarded charge status transitions, and
+  [pages for carriers, vehicles, drivers and trips](logistics.md).
 - [ ] End-to-end orchestration: receipt-to-landed-cost allocation, real AP/GL posting,
   monthly scorecard scheduling, expiry notifications, and operational SSR workbenches.
 
@@ -29,9 +29,9 @@ business-critical path:
   surcharges, charges, landed costs, cost centers, and audit records. Optional filters
   use the empty/zero sentinels passed by the repository, and charge transitions are
   guarded against moving backward from `INVOICED` or `PAID`.
-- Logistics tracking is derived from shipment, trip, and stop records. Active trips
-  include both `DISPATCHED` and `IN_PROGRESS`, and fleet utilization counts available,
-  in-use, and maintenance vehicles plus linked active shipments.
+- A trip is an own vehicle with its driver; it is planned, on the road (`IN_PROGRESS`),
+  completed or cancelled, and says what it carries and what it cost. The page of vehicles
+  counts those that are available, on the road and in maintenance.
 - Scorecard evidence uses the current PO, posted-GRN, and confirmed supplier-return
   schema. Component ratios and the weighted overall score use exact decimal arithmetic;
   evidence-free categories are excluded from the denominator, sample sizes are stored,
@@ -190,9 +190,8 @@ notifications and the monthly background calculation coordinator remain follow-u
 - Add planner and dispatcher workbenches under `/logistics/distribution-plans`,
   `/logistics/shipments`, and `/logistics/trips`.
 
-Shipment tracking, trip completion timestamps, active-trip listing, fleet utilization,
-and deterministic v1 route resequencing are implemented from persisted transport
-records. Inventory movement, related-order closure, audit/notification side effects,
+Trips with their stops, times, documents and costs, and deterministic v1 route
+resequencing are implemented from persisted transport records. Inventory movement, related-order closure, audit/notification side effects,
 and provider-backed routing remain open integration work.
 
 ### 6. Freight planning, reconciliation, and accounting
@@ -231,8 +230,9 @@ accounting and inventory services.
    and PO generation.
 3. **Vendor intelligence:** contracts, PO variance controls, price history, and
    scorecards are implemented; expiry notifications and the monthly scheduler remain.
-4. **Transport execution:** carrier/fleet masters, shipments, trips, stops, tracking,
-   and active-trip/fleet metrics are implemented; delivery/WMS side effects remain.
+4. **Transport execution:** carriers linked to suppliers, fleets, vehicles, drivers, trips
+   with stops, times and costs, and orders of shipments have pages; proof of delivery and
+   posting of what trips cost remain.
 5. **Distribution planning:** planning horizons, load building, shipment linkage,
   dispatch/delivery, manual routes, deterministic v1 route optimization, transfer-order
   lifecycle, and capacity/schedule validation are implemented in the core path; transfer
@@ -267,8 +267,7 @@ permissions outside administrators.
   allocation fallbacks, partial stock consumption, balanced
   clearing/COGS/inventory journals, and outbound expense posting.
 - Freight repository CRUD, optional-filter behavior, exact charge calculations, guarded
-  invoice/payment transitions, shipment tracking, active-trip aggregation, and fleet
-  utilization.
+  invoice/payment transitions, and trips from the plan to the return.
 - SSR route, RBAC, CSRF, validation, template-render, pagination/filter, and audit-event
   tests.
 - Run focused package suites throughout, then run:

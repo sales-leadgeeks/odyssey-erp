@@ -36,6 +36,7 @@ var (
 	PaymentNumbers         = DocumentSeries{Table: "ap_payments", Column: "number", Prefix: "APPAY"}
 	DebitNoteNumbers       = DocumentSeries{Table: "ap_debit_notes", Column: "number", Prefix: "DN"}
 	TransferOrderNumbers   = DocumentSeries{Table: "transfer_orders", Column: "transfer_number", Prefix: "TO"}
+	TripNumbers            = DocumentSeries{Table: "trips", Column: "trip_number", Prefix: "TRP"}
 	StockTransferNumbers   = DocumentSeries{Table: "inventory_tx", Column: "code", Prefix: "TRF", Suffix: "-OUT"}
 )
 

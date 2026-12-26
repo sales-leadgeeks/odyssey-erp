@@ -1,0 +1,16 @@
+{{ define "pages/logistics/trips.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Kendaraan perusahaan di jalan: apa yang dibawa, kapan berangkat dan kembali. / Vehicles of the company on the road: what they carry, when they leave and come back.</p></div>
+        <div class="page-header__actions">{{ if $d.Can.Plan }}<a class="btn btn--primary" href="/logistics/trips/new">Perjalanan baru / New trip</a>{{ end }}</div>
+    </header>
+    <div class="page-content"><section class="card card-table">
+        {{ template "partials/logistics/filter.html" (dict "Data" $d "Path" "/logistics/trips" "Hint" "Nomor, pelat, pengemudi, atau dokumen / Number, plate, driver or document") }}
+        {{ template "partials/logistics/trips_table.html" (dict "Trips" $d.Trips "Costs" $d.Can.Costs) }}
+        {{ template "partials/logistics/pages.html" $d }}
+    </section></div>
+</div>
+{{ end }}

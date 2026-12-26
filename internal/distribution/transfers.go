@@ -98,8 +98,11 @@ type Transfer struct {
 	ApprovedAt                     *time.Time
 	Notes, Reason                  string
 	Receipts                       int
-	Late                           bool           // it should have left, or arrived, before today
-	Version                        string         // changes with the order; a page sends the one that it showed
+	Late                           bool   // it should have left, or arrived, before today
+	Version                        string // changes with the order; a page sends the one that it showed
+	TripID                         int64  // the latest one of an own vehicle that carries it
+	Trip                           string
+	TripVehicle, TripDriver        int64
 	Lines                          []TransferLine `db:"-"`
 }
 
@@ -130,8 +133,10 @@ type TransferLine struct {
 const transferColumns = `t.id,t.transfer_number,t.status,t.from_warehouse_id,t.to_warehouse_id,f.name,w.name,t.planned_dispatch_date,t.planned_arrival_date,t.actual_dispatch_at,t.actual_arrival_at,t.vehicle_id,t.driver_id,t.carrier_id,
 	COALESCE((SELECT v.license_plate||' · '||d.driver_name FROM vehicles v,drivers d WHERE v.id=t.vehicle_id AND d.id=t.driver_id),(SELECT c.carrier_name FROM carriers c WHERE c.id=t.carrier_id),''),
 	t.created_by,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=t.created_by),''),t.created_at,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=t.approved_by),''),t.approved_at,COALESCE(t.notes,''),t.reason,t.receipts,
-	COALESCE(CASE WHEN t.status='IN_TRANSIT' THEN t.planned_arrival_date<$2 WHEN t.status IN ('DRAFT','APPROVED') THEN t.planned_dispatch_date<$2 END,FALSE),EXTRACT(EPOCH FROM t.updated_at)::text
-	FROM transfer_orders t JOIN warehouses f ON f.id=t.from_warehouse_id JOIN warehouses w ON w.id=t.to_warehouse_id`
+	COALESCE(CASE WHEN t.status='IN_TRANSIT' THEN t.planned_arrival_date<$2 WHEN t.status IN ('DRAFT','APPROVED') THEN t.planned_dispatch_date<$2 END,FALSE),EXTRACT(EPOCH FROM t.updated_at)::text,
+	COALESCE(x.id,0),COALESCE(x.trip_number,''),COALESCE(x.vehicle_id,0),COALESCE(x.driver_id,0)
+	FROM transfer_orders t JOIN warehouses f ON f.id=t.from_warehouse_id JOIN warehouses w ON w.id=t.to_warehouse_id
+	LEFT JOIN LATERAL (SELECT x.id,x.trip_number,x.vehicle_id,x.driver_id FROM trip_stops p JOIN trips x ON x.id=p.trip_id WHERE p.transfer_order_id=t.id AND x.status<>'CANCELLED' ORDER BY x.id DESC LIMIT 1) x ON TRUE`
 
 // querier is a pool or a transaction.
 type querier interface {

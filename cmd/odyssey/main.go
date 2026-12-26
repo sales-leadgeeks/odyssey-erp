@@ -865,7 +865,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		ForecastingHandler:     forecastHandler,
 		TreasuryHandler:        treasuryHandler,
 		InventoryService:       inventoryService,
-		LogisticsService:       logisticsService,
+		LogisticsPages:         logistics.NewPages(logger, logistics.NewTransport(dbpool), rbacMiddleware, templates, csrfManager, releaseProfile.Offers),
 		DistributionHandler:    distributionHandler,
 		TransferHandler:        transferHandler,
 		FreightService:         freightService,

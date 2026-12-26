@@ -1,0 +1,28 @@
+{{ define "pages/logistics/trip_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+{{ $f := .Data.Form }}{{ $vehicle := $f.Get "vehicle_id" }}{{ $driver := $f.Get "driver_id" }}{{ $from := $f.Get "origin_warehouse_id" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ if $d.ID }}Ubah perjalanan / Edit trip{{ else }}Perjalanan baru / New trip{{ end }}</h1><p class="page-subtitle">Yang dibawa dan tujuannya ditambahkan setelah disimpan. / What it carries and where it goes is added once it is saved.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/trips{{ with $d.ID }}/{{ . }}{{ end }}">Batal / Cancel</a></div>
+    </header>
+    <div class="page-content">
+        {{ with $d.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/logistics/trips/{{ if $d.ID }}{{ $d.ID }}/edit{{ else }}new{{ end }}" class="card p-4">
+            {{ template "partials/logistics/form_start.html" . }}
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="vehicle_id">Kendaraan / Vehicle</label><select class="form-select" id="vehicle_id" name="vehicle_id" required><option value="">—</option>{{ range $d.Vehicles }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $vehicle }} selected{{ end }}>{{ .Plate }} · {{ .Code }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="driver_id">Pengemudi / Driver</label><select class="form-select" id="driver_id" name="driver_id" required><option value="">—</option>{{ range $d.Drivers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $driver }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="origin_warehouse_id">Berangkat dari gudang / Leaves from warehouse</label><select class="form-select" id="origin_warehouse_id" name="origin_warehouse_id"><option value="">—</option>{{ range $d.Warehouses }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $from }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="planned_start">Rencana berangkat / Planned to leave</label><input class="form-input" type="datetime-local" id="planned_start" name="planned_start" value="{{ $f.Get "planned_start" }}"></div>
+                <div class="form-group"><label class="form-label" for="planned_end">Rencana kembali / Planned to be back</label><input class="form-input" type="datetime-local" id="planned_end" name="planned_end" value="{{ $f.Get "planned_end" }}"></div>
+                {{ if not $d.ID }}<div class="form-group"><label class="form-label" for="trip_number">Nomor / Number</label><input class="form-input" id="trip_number" name="trip_number" maxlength="50" placeholder="Otomatis / Automatic" value="{{ $f.Get "trip_number" }}"></div>{{ end }}
+                <div class="form-group"><label class="form-label" for="notes">Catatan / Note</label><input class="form-input" id="notes" name="notes" maxlength="1000" value="{{ $f.Get "notes" }}"></div>
+            </div>
+            <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+        </form>
+    </div>
+</div>
+{{ end }}

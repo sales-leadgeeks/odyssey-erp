@@ -1,0 +1,31 @@
+{{ define "pages/logistics/carrier.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+{{ $c := .Data.C }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $c.Name }}</h1><p class="page-subtitle"><span data-verbatim>{{ $c.Code }}</span> {{ template "partials/logistics/badge.html" $c.Status }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/carriers">Semua ekspedisi / All carriers</a>{{ if $d.Can.Carriers }}<a class="btn btn--primary" href="/logistics/carriers/{{ $c.ID }}/edit">Ubah / Edit</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        {{ if not $c.Supplier }}<div class="alert alert--warning mb-6" role="status">Pilih pemasok yang menagihkan jasanya; tanpa itu tagihannya tidak dapat dicocokkan. / Choose the supplier that sends its invoices; without one they cannot be matched.</div>{{ end }}
+        <section class="card p-4 mb-6"><dl class="form-grid">
+            <div><dt class="form-label">Pemasok / Supplier</dt><dd data-verbatim>{{ or $c.Supplier "—" }}</dd></div>
+            <div><dt class="form-label">Kontak / Contact</dt><dd data-verbatim>{{ or $c.Contact "—" }}</dd></div>
+            <div><dt class="form-label">Telepon / Phone</dt><dd data-verbatim>{{ or $c.Phone "—" }}</dd></div>
+            <div><dt class="form-label">Email</dt><dd data-verbatim>{{ or $c.Email "—" }}</dd></div>
+            <div><dt class="form-label">Asuransi / Insurance</dt><dd><span data-verbatim>{{ or $c.Insurer "—" }}{{ with $c.Policy }} · {{ . }}{{ end }}</span></dd></div>
+            <div><dt class="form-label">Berlaku sampai / Valid until</dt><dd>{{ if $c.InsuredUntil }}{{ formatDatePtr $c.InsuredUntil }}{{ else }}—{{ end }}{{ if $c.Uninsured }} <span class="badge badge--error">Lewat / Expired</span>{{ end }}</dd></div>
+        </dl></section>
+        <section class="card p-4" aria-labelledby="jobs">
+            <h2 class="card__title" id="jobs">Yang terakhir dibawa / Carried lately</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="jobs">
+                <thead><tr><th scope="col">Dokumen / Document</th><th scope="col">Dari / From</th><th scope="col">Ke / To</th><th scope="col">Tanggal / Date</th><th scope="col">Status</th></tr></thead>
+                <tbody>{{ range $d.Jobs }}<tr><td><span>{{ template "partials/logistics/word.html" .Kind }}</span> {{ if and (eq .Kind "TRANSFER") (pathAllowed "GET /distribution/transfers/{id}") }}<a href="/distribution/transfers/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}</td><td data-verbatim>{{ .From }}</td><td data-verbatim>{{ .To }}</td><td>{{ if .Day }}{{ formatDatePtr .Day }}{{ else }}—{{ end }}</td><td>{{ template "partials/logistics/badge.html" .Status }}</td></tr>
+                {{ else }}<tr><td colspan="5" class="table-empty">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

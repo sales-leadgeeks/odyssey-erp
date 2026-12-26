@@ -1,0 +1,39 @@
+{{ define "pages/logistics/vehicle_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+{{ $f := .Data.Form }}{{ $fleet := $f.Get "fleet_id" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ if $d.ID }}Ubah kendaraan / Edit vehicle{{ else }}Kendaraan baru / New vehicle{{ end }}</h1></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="{{ if $d.ID }}/logistics/vehicles/{{ $d.ID }}{{ else }}/logistics/fleet{{ end }}">Batal / Cancel</a></div>
+    </header>
+    <div class="page-content">
+        {{ with $d.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="{{ if $d.ID }}/logistics/vehicles/{{ $d.ID }}/edit{{ else }}/logistics/fleet/new{{ end }}" class="card p-4">
+            {{ template "partials/logistics/form_start.html" . }}
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="license_plate">Pelat nomor / Plate number</label><input class="form-input" id="license_plate" name="license_plate" required maxlength="20" value="{{ $f.Get "license_plate" }}"></div>
+                <div class="form-group"><label class="form-label" for="registration">Kode kendaraan / Vehicle code</label><input class="form-input" id="registration" name="registration" required maxlength="50" value="{{ $f.Get "registration" }}"></div>
+                <div class="form-group"><label class="form-label" for="type">Jenis / Type</label><select class="form-select" id="type" name="type" required>{{ template "partials/logistics/options.html" (dict "Values" $d.Types "Chosen" ($f.Get "type")) }}</select></div>
+                {{ if $d.Fleets }}<div class="form-group"><label class="form-label" for="fleet_id">Armada / Fleet</label><select class="form-select" id="fleet_id" name="fleet_id" required><option value="">—</option>{{ range $d.Fleets }}{{ if or (eq .Status "ACTIVE") (eq (printf "%d" .ID) $fleet) }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $fleet }} selected{{ end }}>{{ .Name }}</option>{{ end }}{{ end }}</select></div>
+                {{ else }}<div class="form-group"><label class="form-label" for="fleet_name">Armada baru / New fleet</label><input class="form-input" id="fleet_name" name="fleet_name" required maxlength="100" value="{{ $f.Get "fleet_name" }}" aria-describedby="fleet_help"><p class="text-muted text-sm" id="fleet_help">Perusahaan ini belum memiliki armada. / This company has no fleet yet.</p></div>{{ end }}
+                {{ if eq ($f.Get "status") "IN_USE" }}<div class="form-group"><span class="form-label">Status</span><p>{{ template "partials/logistics/badge.html" "IN_USE" }}</p><input type="hidden" name="status" value="IN_USE"></div>
+                {{ else }}<div class="form-group"><label class="form-label" for="status">Status</label><select class="form-select" id="status" name="status">{{ template "partials/logistics/options.html" (dict "Values" $d.Statuses "Chosen" ($f.Get "status")) }}</select></div>{{ end }}
+                <div class="form-group"><label class="form-label" for="max_weight">Muatan paling banyak (kg) / Largest load (kg)</label><input class="form-input" id="max_weight" name="max_weight" inputmode="decimal" value="{{ $f.Get "max_weight" }}"></div>
+                <div class="form-group"><label class="form-label" for="max_volume">Ruang muatan (m³) / Load space (m³)</label><input class="form-input" id="max_volume" name="max_volume" inputmode="decimal" value="{{ $f.Get "max_volume" }}"></div>
+                <div class="form-group"><label class="form-label" for="make">Merek / Make</label><input class="form-input" id="make" name="make" maxlength="100" value="{{ $f.Get "make" }}"></div>
+                <div class="form-group"><label class="form-label" for="model">Model</label><input class="form-input" id="model" name="model" maxlength="100" value="{{ $f.Get "model" }}"></div>
+                <div class="form-group"><label class="form-label" for="year">Tahun pembuatan / Year of manufacture</label><input class="form-input" id="year" name="year" inputmode="numeric" maxlength="4" value="{{ $f.Get "year" }}"></div>
+                <div class="form-group"><label class="form-label" for="vin">Nomor rangka / Chassis number</label><input class="form-input" id="vin" name="vin" maxlength="50" value="{{ $f.Get "vin" }}"></div>
+                <div class="form-group"><label class="form-label" for="insurance_expires">Asuransi sampai / Insured until</label><input class="form-input" type="date" id="insurance_expires" name="insurance_expires" value="{{ $f.Get "insurance_expires" }}"></div>
+                <div class="form-group"><label class="form-label" for="serviced_on">Perawatan terakhir / Last maintenance</label><input class="form-input" type="date" id="serviced_on" name="serviced_on" value="{{ $f.Get "serviced_on" }}"></div>
+                <div class="form-group"><label class="form-label" for="service_due">Perawatan berikutnya / Next maintenance</label><input class="form-input" type="date" id="service_due" name="service_due" value="{{ $f.Get "service_due" }}"></div>
+                <div class="form-group"><label class="form-label" for="tracker">Alat pelacak / Tracker</label><input class="form-input" id="tracker" name="tracker" maxlength="100" value="{{ $f.Get "tracker" }}"></div>
+                <div class="form-group"><label class="form-label" for="notes">Catatan / Note</label><input class="form-input" id="notes" name="notes" maxlength="1000" value="{{ $f.Get "notes" }}"></div>
+            </div>
+            <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+        </form>
+    </div>
+</div>
+{{ end }}

@@ -50,6 +50,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	salesorders "github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
@@ -181,29 +182,64 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 }
 
 func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
-	r := logistics.NewRepository(pool)
+	r, transport := logistics.NewRepository(pool), logistics.NewTransport(pool)
 	one := int64(1)
 	express := logistics.CarrierServiceExpress
 	now := time.Now()
-	const job = `INSERT INTO logistics_route_optimization_jobs(company_id, trip_id, status, engine) SELECT company_id, id, 'PROCESSING', 'suite' FROM trips LIMIT 1`
+	by := func(company int64) logistics.Actor { return logistics.Actor{UserID: 1, CompanyID: company} }
+	const (
+		// A trip that has not left, with two stops, and one on the road.
+		planned = `WITH f AS (SELECT company_id, id, 'SUITE-' || clock_timestamp() AS name FROM fleets ORDER BY id DESC LIMIT 1),
+			v AS (INSERT INTO vehicles(company_id, fleet_id, vehicle_registration, license_plate, vehicle_type, created_by) SELECT company_id, id, name, name, 'VAN', 1 FROM f RETURNING id, company_id),
+			d AS (INSERT INTO drivers(company_id, driver_code, driver_name, license_number, license_class, created_by) SELECT company_id, name, name, name, 'B', 1 FROM f RETURNING id),
+			t AS (INSERT INTO trips(company_id, trip_number, vehicle_id, driver_id, created_by) SELECT v.company_id, f.name, v.id, d.id, 1 FROM f, v, d RETURNING id, company_id)
+			INSERT INTO trip_stops(company_id, trip_id, stop_sequence, stop_type, location_city) SELECT t.company_id, t.id, n, 'DELIVERY', 'Bogor' FROM t, generate_series(1, 2) n`
+		leaves  = "status = 'PLANNED' AND trip_number LIKE 'SUITE-%'"
+		road    = "status = 'IN_PROGRESS'"
+		stop    = `SELECT MAX(id) FROM trip_stops WHERE trip_id = $1`
+		spent   = `WITH c AS (INSERT INTO trip_costs(company_id, trip_id, kind, amount, spent_on, created_by) SELECT company_id, id, 'TOLL', 5, CURRENT_DATE, 1 FROM trips WHERE status = 'IN_PROGRESS' LIMIT 1 RETURNING id) SELECT id FROM c`
+		waiting = "status = 'DRAFT'"
+	)
+	// with is a call about something that belongs to the trip.
+	with := func(find string, do func(ctx context.Context, by logistics.Actor, trip, part int64) error) func(ctx context.Context, company, id int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			var part int64
+			if err := pool.QueryRow(ctx, find, id).Scan(&part); err != nil {
+				return nil // fails the test
+			}
+			return do(ctx, by(company), id, part)
+		}
+	}
 	return []ownedLookup{
-		{name: "carrier", table: "carriers", call: found(r.GetCarrier)},
-		{name: "carrier status", table: "carriers", changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateCarrierStatus(ctx, company, id, logistics.CarrierStatusInactive)
+		{name: "carrier", table: "carriers", call: found(transport.Carrier)},
+		{name: "carrier changed", table: "carriers", changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := transport.SaveCarrier(ctx, by(company), logistics.Carrier{ID: id, Code: "SUITE", Name: "Suite", Status: "INACTIVE"})
+			return err
 		}},
-		{name: "fleet", table: "fleets", call: found(r.GetFleet)},
-		{name: "fleet status", table: "fleets", changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateFleetStatus(ctx, company, id, logistics.FleetStatusInactive)
+		{name: "fleet", table: "fleets", call: found(transport.Fleet)},
+		{name: "fleet changed", table: "fleets", changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := transport.SaveFleet(ctx, by(company), logistics.Fleet{ID: id, Code: "SUITE", Name: "Suite", Type: "OWN", Status: "INACTIVE"})
+			return err
 		}},
-		{name: "vehicle", table: "vehicles", call: found(r.GetVehicle)},
-		{name: "vehicle status", table: "vehicles", changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateVehicleStatus(ctx, company, id, logistics.VehicleStatusMaintenance)
+		{name: "vehicle", table: "vehicles", call: found(transport.Vehicle)},
+		{name: "vehicle changed", table: "vehicles", where: "status = 'AVAILABLE'", changes: true, call: func(ctx context.Context, company, id int64) error {
+			var fleet int64
+			if err := pool.QueryRow(ctx, `SELECT COALESCE(MIN(id), 0) FROM fleets WHERE company_id = $1`, company).Scan(&fleet); err != nil {
+				return err
+			}
+			_, err := transport.SaveVehicle(ctx, by(company), logistics.Vehicle{ID: id, FleetID: fleet, Code: "SUITE", Plate: "SUITE", Type: "VAN", Status: "MAINTENANCE"}, "Suite")
+			return err
 		}},
-		{name: "driver", table: "drivers", call: found(r.GetDriver)},
-		{name: "driver status", table: "drivers", changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateDriverStatus(ctx, company, id, logistics.DriverStatusInactive)
+		{name: "driver", table: "drivers", call: found(transport.Driver)},
+		{name: "driver changed", table: "drivers", changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := transport.SaveDriver(ctx, by(company), logistics.Driver{ID: id, Code: "SUITE", Name: "Suite", Licence: "SUITE", Class: "B", Status: "ON_LEAVE"})
+			return err
 		}},
 		{name: "shipment", table: "shipments", call: found(r.GetShipment)},
+		{name: "shipment on its page", table: "shipments", call: found(transport.Shipment)},
+		{name: "shipment without an order", table: "shipments", where: waiting, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return transport.LinkShipment(ctx, by(company), id, "")
+		}},
 		{name: "shipment status", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateShipmentStatus(ctx, company, id, logistics.ShipmentStatusCancelled)
 		}},
@@ -213,16 +249,34 @@ func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "shipment with a carrier", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateShipmentDispatch(ctx, company, id, nil, nil, &one, &express)
 		}},
-		{name: "trip", table: "trips", call: found(r.GetTrip)},
-		{name: "trip status", table: "trips", changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateTripStatus(ctx, company, id, logistics.TripStatusCancelled)
+		{name: "trip", table: "trips", call: found(transport.Trip)},
+		{name: "trip planned anew", table: "trips", where: leaves, prepare: planned, changes: true, call: func(ctx context.Context, company, id int64) error {
+			var vehicle, driver int64
+			if err := pool.QueryRow(ctx, `SELECT COALESCE((SELECT MAX(id) FROM vehicles WHERE company_id = $1), 0), COALESCE((SELECT MAX(id) FROM drivers WHERE company_id = $1), 0)`, company).Scan(&vehicle, &driver); err != nil {
+				return err
+			}
+			return transport.ReplanTrip(ctx, by(company), id, logistics.TripPlan{VehicleID: vehicle, DriverID: driver, Notes: "suite"})
 		}},
-		{name: "trip status at a time", table: "trips", changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateTripStatusAt(ctx, company, id, logistics.TripStatusCompleted, now)
+		{name: "trip with one more stop", table: "trips", where: leaves, prepare: planned, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return transport.AddStop(ctx, by(company), id, logistics.NewStop{City: "Solo"})
 		}},
-		{name: "route optimization job", table: "logistics_route_optimization_jobs", insert: job, call: found(r.GetRouteOptimizationJob)},
-		{name: "route optimization job status", table: "logistics_route_optimization_jobs", insert: job, changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateRouteOptimizationJobStatus(ctx, company, id, "FAILED", "suite", &now)
+		{name: "trip in another order", table: "trips", where: leaves, prepare: planned, changes: true, call: with(stop, transport.StopEarlier)},
+		{name: "trip with one stop less", table: "trips", where: leaves, prepare: planned, changes: true, call: with(stop, transport.RemoveStop)},
+		{name: "trip that leaves", table: "trips", where: leaves, prepare: planned, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return transport.Start(ctx, by(company), id, "", now)
+		}},
+		{name: "trip cancelled", table: "trips", where: leaves, prepare: planned, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return transport.Cancel(ctx, by(company), id, "", "suite")
+		}},
+		{name: "trip that arrives", table: "trips", where: road, changes: true, call: with(stop, func(ctx context.Context, by logistics.Actor, trip, stop int64) error {
+			return transport.Arrive(ctx, by, trip, stop, now)
+		})},
+		{name: "trip that costs something", table: "trips", where: road, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return transport.AddCost(ctx, by(company), id, logistics.TripCost{Kind: "TOLL", Amount: "5", Day: shared.BusinessToday()})
+		}},
+		{name: "trip that costs less", table: "trips", where: road, prepare: spent, changes: true, call: with(`SELECT MAX(id) FROM trip_costs WHERE trip_id = $1`, transport.RemoveCost)},
+		{name: "trip that is back", table: "trips", where: road, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return transport.Finish(ctx, by(company), id, "", now, "", "")
 		}},
 	}
 }
@@ -886,7 +940,7 @@ func sellingLookups(pool *pgxpool.Pool) []ownedLookup {
 
 // belongingLookups ask for what belongs to a record, by the id or the number of that record.
 func belongingLookups(pool *pgxpool.Pool) []ownedLookup {
-	trips, rates, statements := logistics.NewRepository(pool), freight.NewPostgresRepository(sqlc.New(pool)), ar.NewRepository(pool)
+	transport, rates, statements := logistics.NewTransport(pool), freight.NewPostgresRepository(sqlc.New(pool)), ar.NewRepository(pool)
 	packs, snapshots, runs, closing := boardpack.NewRepository(pool), variance.NewRepository(pool), elimination.NewRepository(pool), periodclose.NewRepository(pool)
 	buying, sales, quality, stock := procurement.NewRepository(pool), salesorders.NewRepository(pool), qms.NewRepository(pool), inventory.NewRepository(pool)
 	// of asks for what a record leads to, such as the snapshot of a rule.
@@ -945,12 +999,21 @@ func belongingLookups(pool *pgxpool.Pool) []ownedLookup {
 	)
 	return []ownedLookup{
 		{name: "stops of a trip", table: "trips", where: "EXISTS (SELECT 1 FROM trip_stops s WHERE s.trip_id = trips.id)", call: func(ctx context.Context, company, id int64) error {
-			stops, err := trips.GetTripStops(ctx, company, id)
+			stops, err := transport.Stops(ctx, company, id)
 			return any(len(stops) > 0, err)
 		}},
-		{name: "vehicles of a fleet", table: "fleets", where: "EXISTS (SELECT 1 FROM vehicles v WHERE v.fleet_id = fleets.id AND v.status <> 'RETIRED')", call: func(ctx context.Context, company, id int64) error {
-			vehicles, err := trips.ListVehiclesByFleet(ctx, company, id)
-			return any(len(vehicles) > 0, err)
+		{name: "costs of a trip", table: "trips", where: "EXISTS (SELECT 1 FROM trip_costs c WHERE c.trip_id = trips.id)", call: func(ctx context.Context, company, id int64) error {
+			costs, err := transport.Costs(ctx, company, id)
+			return any(len(costs) > 0, err)
+		}},
+		{name: "trips of a vehicle", table: "vehicles", where: "EXISTS (SELECT 1 FROM trips t WHERE t.vehicle_id = vehicles.id)", call: func(ctx context.Context, company, id int64) error {
+			found, err := transport.TripsWith(ctx, company, id, 0)
+			return any(len(found) > 0, err)
+		}},
+		{name: "jobs of a carrier", table: "carriers", where: "EXISTS (SELECT 1 FROM transfer_orders t WHERE t.carrier_id = carriers.id)", prepare: `WITH w AS (SELECT w.id, b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id)
+			INSERT INTO transfer_orders(company_id, transfer_number, from_warehouse_id, to_warehouse_id, carrier_id, created_by) SELECT c.company_id, 'SUITE', (SELECT MIN(id) FROM w WHERE company_id = c.company_id), (SELECT MAX(id) FROM w WHERE company_id = c.company_id), c.id, 1 FROM (SELECT * FROM carriers ORDER BY id DESC LIMIT 1) c`, call: func(ctx context.Context, company, id int64) error {
+			jobs, err := transport.CarrierJobs(ctx, company, id)
+			return any(len(jobs) > 0, err)
 		}},
 		{name: "surcharges of a rate card", table: "rate_cards", where: "EXISTS (SELECT 1 FROM rate_surcharges s WHERE s.rate_card_id = rate_cards.id)", prepare: `WITH c AS (INSERT INTO rate_cards(company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, base_rate, effective_date, created_by)
 				SELECT company_id, id, 'Bogor', 'ID', 'Tegal', 'ID', 'STANDARD', 1, CURRENT_DATE, 1 FROM carriers LIMIT 1 RETURNING id, company_id)

@@ -62,8 +62,9 @@ pick up new ones; it does not change the password unless told to.
 | `/accounting`, `/finance/banking` | `finance.gl.view` | `finance.gl.edit` |
 | `/finance/treasury` | `finance.payment.view` | `finance.payment.propose`, `.approve`, `.export`, `.execute` per step |
 | `/finance/forecasting` | `finance.forecast.view` | `finance.forecast.manage` |
-| `/logistics/fleet` | `logistics.fleet.view` | `logistics.fleet.manage` |
-| `/logistics/trips` | `logistics.plan.view` | `logistics.plan.manage` |
+| `/logistics/carriers` | `logistics.carrier.view` | `logistics.carrier.manage` |
+| `/logistics/fleet`, `/logistics/vehicles`, `/logistics/fleets`, `/logistics/drivers` | `logistics.fleet.view` | `logistics.fleet.manage` |
+| `/logistics/trips`, `/logistics/shipments` | `logistics.plan.view` | `logistics.plan.manage`; that a trip left, arrived or is back `logistics.dispatch.manage`; its costs `logistics.freight.manage` or `logistics.dispatch.manage` |
 | `/logistics/freight`, `/logistics/rate-cards`, `/api/freight` | `logistics.freight.view` | `logistics.freight.manage` |
 | `/distribution` | `distribution.*.view` | one permission per duty; approving a transfer is `distribution.transfers.approve`, writing off what never arrived `distribution.transfers.close` |
 | `/report` | `report.view` | `report.view` |

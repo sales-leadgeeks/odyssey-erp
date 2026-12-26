@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -73,15 +74,21 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 
 		carrierIDs := make(map[string]int64)
 		for _, c := range carriers {
-			var cid int64
+			// A carrier sends invoices, so it is a supplier.
+			var supplierID, cid int64
+			if err := tx.QueryRow(ctx, `INSERT INTO suppliers (code, name, phone, email, company_id) VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (code, company_id) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+				strings.Replace(c.code, "CARRIER", "SUP", 1), c.name, c.contactPhone, c.contactEmail, sctx.CompanyNTPID).Scan(&supplierID); err != nil {
+				return fmt.Errorf("upsert supplier of carrier %q: %w", c.code, err)
+			}
 			err := tx.QueryRow(ctx, `
 				INSERT INTO carriers (
 					company_id, carrier_name, carrier_code, status,
 					contact_name, contact_email, contact_phone,
 					insurance_provider, insurance_policy_number, insurance_expires_at,
-					created_at, updated_at, created_by, updated_by
+					created_at, updated_at, created_by, updated_by, supplier_id
 				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW(), $11, $11)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW(), $11, $11, $12)
 				ON CONFLICT (company_id, carrier_code) DO UPDATE SET
 					carrier_name = EXCLUDED.carrier_name,
 					status = EXCLUDED.status,
@@ -91,13 +98,14 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 					insurance_provider = EXCLUDED.insurance_provider,
 					insurance_policy_number = EXCLUDED.insurance_policy_number,
 					insurance_expires_at = EXCLUDED.insurance_expires_at,
+					supplier_id = EXCLUDED.supplier_id,
 					updated_at = NOW(),
 					updated_by = EXCLUDED.updated_by
 				RETURNING id`,
 				sctx.CompanyNTPID, c.name, c.code, c.status,
 				c.contactName, c.contactEmail, c.contactPhone,
 				c.insProvider, c.insPolicy, c.insExpiry,
-				adminID,
+				adminID, supplierID,
 			).Scan(&cid)
 			if err != nil {
 				return fmt.Errorf("upsert carrier %q: %w", c.code, err)
@@ -108,54 +116,47 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 		// -------------------------------------------------------------------------
 		// 2. Carrier Rate Cards
 		// -------------------------------------------------------------------------
+		// A charge is the base rate and the rate for each kilogram.
 		type rateCardDef struct {
-			carrierCode string
-			fromCity    string
-			toCity      string
-			weightFrom  float64
-			weightTo    float64
-			volFrom     float64
-			volTo       float64
-			rate        float64
-			unit        string
-			currency    string
-			effFrom     string
-			minCharge   float64
-			fuelPct     float64
+			carrierCode   string
+			service       string
+			fromCity      string
+			toCity        string
+			weightFrom    float64
+			weightTo      float64
+			base          float64
+			perKg         float64
+			fuelSurcharge float64
 		}
 
 		rateCards := []rateCardDef{
-			// JNE Express rates (Express parcel & lightweight cargo)
-			{"CARRIER-JNE", "Jakarta", "Surabaya", 0, 10, 0, 0.1, 35000, "KG", "IDR", "2026-01-01", 35000, 3.5},
-			{"CARRIER-JNE", "Jakarta", "Surabaya", 10.0001, 100, 0.1, 1.0, 28000, "KG", "IDR", "2026-01-01", 350000, 3.5},
-			{"CARRIER-JNE", "Jakarta", "Bandung", 0, 50, 0, 0.5, 18000, "KG", "IDR", "2026-01-01", 18000, 2.5},
-			{"CARRIER-JNE", "Jakarta", "Semarang", 0, 100, 0, 1.0, 24000, "KG", "IDR", "2026-01-01", 24000, 3.0},
-			{"CARRIER-JNE", "Jakarta", "Medan", 0, 100, 0, 1.0, 48000, "KG", "IDR", "2026-01-01", 48000, 4.5},
-			{"CARRIER-JNE", "Jakarta", "Balikpapan", 0, 100, 0, 1.0, 55000, "KG", "IDR", "2026-01-01", 55000, 5.0},
-			// Dakota Cargo rates (Heavy industrial pallets & bulk hardware)
-			{"CARRIER-DAKOTA", "Jakarta", "Surabaya", 50, 1000, 0.5, 10.0, 3500, "KG", "IDR", "2026-01-01", 175000, 4.0},
-			{"CARRIER-DAKOTA", "Jakarta", "Bandung", 50, 1000, 0.5, 10.0, 2200, "KG", "IDR", "2026-01-01", 110000, 3.0},
-			{"CARRIER-DAKOTA", "Jakarta", "Semarang", 50, 1000, 0.5, 10.0, 2800, "KG", "IDR", "2026-01-01", 140000, 3.5},
-			{"CARRIER-DAKOTA", "Cikarang", "Jakarta", 20, 1000, 0.2, 10.0, 1500, "KG", "IDR", "2026-01-01", 75000, 2.0},
+			// Parcels and light goods
+			{"CARRIER-JNE", "EXPRESS", "Jakarta", "Surabaya", 0, 10, 15000, 35000, 3500},
+			{"CARRIER-JNE", "EXPRESS", "Jakarta", "Surabaya", 10.0001, 100, 50000, 28000, 9800},
+			{"CARRIER-JNE", "EXPRESS", "Jakarta", "Bandung", 0, 50, 10000, 18000, 2500},
+			{"CARRIER-JNE", "EXPRESS", "Jakarta", "Semarang", 0, 100, 10000, 24000, 3000},
+			{"CARRIER-JNE", "EXPRESS", "Jakarta", "Medan", 0, 100, 20000, 48000, 6500},
+			{"CARRIER-JNE", "EXPRESS", "Jakarta", "Balikpapan", 0, 100, 20000, 55000, 7500},
+			// Pallets and bulk goods
+			{"CARRIER-DAKOTA", "STANDARD", "Jakarta", "Surabaya", 50, 1000, 175000, 3500, 25000},
+			{"CARRIER-DAKOTA", "STANDARD", "Jakarta", "Bandung", 50, 1000, 110000, 2200, 12000},
+			{"CARRIER-DAKOTA", "STANDARD", "Jakarta", "Semarang", 50, 1000, 140000, 2800, 18000},
+			{"CARRIER-DAKOTA", "STANDARD", "Cikarang", "Jakarta", 20, 1000, 75000, 1500, 5000},
 		}
 
 		for _, rc := range rateCards {
-			cid := carrierIDs[rc.carrierCode]
-			effDate := ParseDate(rc.effFrom)
 			_, err := tx.Exec(ctx, `
-				INSERT INTO carrier_rate_cards (
-					company_id, carrier_id, route_from_city, route_to_city,
-					weight_from, weight_to, volume_from, volume_to,
-					rate_per_unit, rate_unit, currency, effective_from,
-					minimum_charge, fuel_surcharge_pct, created_at
+				WITH card AS (
+					INSERT INTO rate_cards (company_id, carrier_id, origin_city, origin_country, destination_city, destination_country,
+						service_level, min_weight, max_weight, base_rate, per_kg_rate, currency, effective_date, created_by)
+					SELECT $1::bigint, $2::bigint, $3::text, 'Indonesia', $4::text, 'Indonesia', $5::text, $6::numeric, $7::numeric, $8::numeric, $9::numeric, 'IDR', '2026-01-01', $11
+					WHERE NOT EXISTS (SELECT 1 FROM rate_cards WHERE company_id = $1 AND carrier_id = $2 AND origin_city = $3 AND destination_city = $4 AND min_weight = $6::numeric)
+					RETURNING id
 				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
-				ON CONFLICT (company_id, carrier_id, route_from_city, route_to_city, weight_from, weight_to, effective_from)
-				DO NOTHING`,
-				sctx.CompanyNTPID, cid, rc.fromCity, rc.toCity,
-				rc.weightFrom, rc.weightTo, rc.volFrom, rc.volTo,
-				rc.rate, rc.unit, rc.currency, effDate,
-				rc.minCharge, rc.fuelPct,
+				INSERT INTO rate_surcharges (company_id, rate_card_id, surcharge_type, surcharge_name, surcharge_amount, effective_date)
+				SELECT $1, id, 'FUEL', 'Bahan bakar / Fuel', $10::numeric, '2026-01-01' FROM card`,
+				sctx.CompanyNTPID, carrierIDs[rc.carrierCode], rc.fromCity, rc.toCity, rc.service,
+				rc.weightFrom, rc.weightTo, rc.base, rc.perKg, rc.fuelSurcharge, adminID,
 			)
 			if err != nil {
 				return fmt.Errorf("insert rate card %s -> %s: %w", rc.fromCity, rc.toCity, err)
@@ -670,6 +671,11 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 				return fmt.Errorf("upsert shipment %q: %w", s.number, err)
 			}
 			shipmentIDs[s.number] = shpID
+			if _, number, found := strings.Cut(strings.TrimSuffix(s.notes, ")"), "(Ref "); found {
+				if _, err := tx.Exec(ctx, `UPDATE shipments SET delivery_order_id = (SELECT id FROM delivery_orders WHERE company_id = $2 AND doc_number = $3) WHERE id = $1`, shpID, sctx.CompanyNTPID, number); err != nil {
+					return fmt.Errorf("order of shipment %q: %w", s.number, err)
+				}
+			}
 
 			// Insert shipment lines
 			for _, line := range s.lines {
@@ -926,6 +932,21 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 				)
 				if err != nil {
 					return fmt.Errorf("upsert trip stop seq %d for trip %s: %w", stop.seq, t.number, err)
+				}
+			}
+
+			for _, cost := range []struct {
+				kind, note string
+				amount     float64
+			}{
+				{"FUEL", "Solar", t.fuelLiters * 6800},
+				{"TOLL", "", 87500},
+				{"DRIVER", "Uang jalan", 150000},
+			} {
+				if _, err := tx.Exec(ctx, `INSERT INTO trip_costs (company_id, trip_id, kind, amount, spent_on, note, created_by)
+					SELECT $1, $2, $3, $4::numeric, $5::date, $6, $7 WHERE NOT EXISTS (SELECT 1 FROM trip_costs WHERE trip_id = $2 AND kind = $3)`,
+					sctx.CompanyNTPID, tripID, cost.kind, cost.amount, *t.actualStart, cost.note, warehouseLeadID); err != nil {
+					return fmt.Errorf("cost of trip %s: %w", t.number, err)
 				}
 			}
 		}

@@ -1,0 +1,36 @@
+{{ define "pages/logistics/vehicles.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+{{ $opens := pathAllowed "GET /logistics/vehicles/{id}" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Kendaraan perusahaan, dan di mana mereka sekarang. / The vehicles of the company, and where they are now.</p></div>
+        <div class="page-header__actions">{{ if pathAllowed "GET /logistics/fleets" }}<a class="btn btn--secondary" href="/logistics/fleets">Armada / Fleets</a>{{ end }}{{ if $d.Can.Fleet }}<a class="btn btn--primary" href="/logistics/fleet/new">Kendaraan baru / New vehicle</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        <section class="card p-4 mb-6"><dl class="form-grid">
+            <div><dt class="form-label">Semua kendaraan / All vehicles</dt><dd><strong>{{ $d.Counts.All }}</strong></dd></div>
+            <div><dt class="form-label">Tersedia / Available</dt><dd><strong>{{ $d.Counts.Available }}</strong></dd></div>
+            <div><dt class="form-label">Di jalan / On the road</dt><dd><strong>{{ $d.Counts.InUse }}</strong></dd></div>
+            <div><dt class="form-label">Dalam perawatan / In maintenance</dt><dd><strong>{{ $d.Counts.Maintenance }}</strong></dd></div>
+        </dl></section>
+        <section class="card card-table">
+            {{ template "partials/logistics/filter.html" (dict "Data" $d "Path" "/logistics/fleet" "Hint" "Pelat, kode, merek, atau armada / Plate, code, make or fleet") }}
+            <div class="table-wrap"><table class="table">
+                <caption class="sr-only">Kendaraan / Vehicles</caption>
+                <thead><tr><th scope="col">Pelat nomor / Plate</th><th scope="col">Jenis / Type</th><th scope="col">Armada / Fleet</th><th scope="col" class="numeric-right">Muatan (kg) / Load (kg)</th><th scope="col">Asuransi sampai / Insured until</th><th scope="col">Perawatan / Maintenance</th><th scope="col">Status</th></tr></thead>
+                <tbody>{{ range $d.Vehicles }}<tr>
+                    <td>{{ if $opens }}<a href="/logistics/vehicles/{{ .ID }}" data-verbatim>{{ .Plate }}</a>{{ else }}<strong data-verbatim>{{ .Plate }}</strong>{{ end }}<br><small class="text-muted" data-verbatim>{{ .Code }}</small></td>
+                    <td><span>{{ template "partials/logistics/word.html" .Type }}</span><br><small class="text-muted" data-verbatim>{{ .Make }} {{ .Model }}</small></td><td data-verbatim>{{ .Fleet }}</td>
+                    <td class="numeric-right">{{ if .MaxWeight }}{{ formatQuantity .MaxWeight }}{{ else }}—{{ end }}</td>
+                    <td>{{ if .InsuredTill }}{{ formatDatePtr .InsuredTill }}{{ else }}—{{ end }}{{ if .Uninsured }} <span class="badge badge--error">Lewat / Expired</span>{{ end }}</td>
+                    <td>{{ if .ServiceDue }}{{ formatDatePtr .ServiceDue }}{{ else }}—{{ end }}{{ if .Overdue }} <span class="badge badge--warning">Sudah waktunya / Due</span>{{ end }}</td>
+                    <td>{{ template "partials/logistics/badge.html" .Status }}{{ if .Trip }} {{ if pathAllowed "GET /logistics/trips/{id}" }}<a href="/logistics/trips/{{ .TripID }}" data-verbatim>{{ .Trip }}</a>{{ else }}<span data-verbatim>{{ .Trip }}</span>{{ end }}{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="7" class="table-empty">Tidak ada kendaraan. / No vehicles.</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ template "partials/logistics/pages.html" $d }}
+        </section>
+    </div>
+</div>
+{{ end }}
