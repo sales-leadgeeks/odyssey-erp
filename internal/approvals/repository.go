@@ -648,7 +648,7 @@ func scanDecided(row pgx.Row) (q Request, err error) {
 
 // FindDecidedRequest implements Store.
 func (r *Repository) FindDecidedRequest(ctx context.Context, companyID int64, module string, documentID int64) (Request, error) {
-	return scanDecided(r.pool.QueryRow(ctx, decidedRequest+` AND r.company_id IS NOT DISTINCT FROM NULLIF($1::bigint,0) AND r.module=$2 AND r.document_id=$3`, companyID, module, documentID))
+	return scanDecided(r.pool.QueryRow(ctx, decidedRequest+` AND (r.company_id=$1 OR r.company_id IS NULL) AND r.module=$2 AND r.document_id=$3`, companyID, module, documentID))
 }
 
 // OwnDecision implements Store.
@@ -712,6 +712,6 @@ func (r *Repository) EndDelegation(ctx context.Context, delegatorID, companyID, 
 
 func (r *Repository) FindPendingRequest(ctx context.Context, companyID int64, module string, documentID int64) (Request, error) {
 	var q Request
-	err := r.pool.QueryRow(ctx, `SELECT id,policy_id,module,document_id,company_id,amount,requester_id,current_step,status,submitted_at FROM approval_requests WHERE module=$1 AND document_id=$2 AND company_id IS NOT DISTINCT FROM NULLIF($3::bigint,0) AND status='PENDING'`, module, documentID, companyID).Scan(&q.ID, &q.PolicyID, &q.Module, &q.DocumentID, &q.CompanyID, &q.Amount, &q.RequesterID, &q.CurrentStep, &q.Status, &q.SubmittedAt)
+	err := r.pool.QueryRow(ctx, `SELECT id,policy_id,module,document_id,company_id,amount,requester_id,current_step,status,submitted_at FROM approval_requests WHERE module=$1 AND document_id=$2 AND (company_id=$3 OR company_id IS NULL) AND status='PENDING'`, module, documentID, companyID).Scan(&q.ID, &q.PolicyID, &q.Module, &q.DocumentID, &q.CompanyID, &q.Amount, &q.RequesterID, &q.CurrentStep, &q.Status, &q.SubmittedAt)
 	return q, err
 }

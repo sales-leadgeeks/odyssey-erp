@@ -71,7 +71,8 @@ type Store interface {
 	// Delegations lists what somebody has delegated and has not ended.
 	Delegations(ctx context.Context, delegatorID int64) ([]Delegation, error)
 	EndDelegation(ctx context.Context, delegatorID, companyID, id int64) error
-	// FindPendingRequest finds what a company has asked about a document; a request without a company is that of 0.
+	// FindPendingRequest finds what was asked about a document that the caller has found in the company. A request of an
+	// earlier release may name no company.
 	FindPendingRequest(ctx context.Context, companyID int64, module string, documentID int64) (Request, error)
 	// FindDecidedRequest returns the last request of a document when it has been decided, with its last decision.
 	FindDecidedRequest(ctx context.Context, companyID int64, module string, documentID int64) (Request, error)
@@ -207,7 +208,7 @@ func (s *Service) apply(ctx context.Context, req Request) (DecisionResult, error
 	return DecisionResult{Request: req, Finalized: true}, nil
 }
 
-// DecideDocument decides the request that a company has made about a document, or the one without a company with 0.
+// DecideDocument decides the request about a document that the caller has found in the company.
 func (s *Service) DecideDocument(ctx context.Context, companyID int64, module string, documentID, actorID int64, decision, note string) (DecisionResult, error) {
 	module = strings.ToUpper(strings.TrimSpace(module))
 	req, err := s.store.FindPendingRequest(ctx, companyID, module, documentID)
