@@ -202,8 +202,8 @@ func paymentTransitionAllowed(from, to PaymentStatus) bool {
 		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusFailed || from == PaymentStatusExpired
 	case PaymentStatusSettled:
 		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusCaptured || from == PaymentStatusFailed || from == PaymentStatusExpired
-	case PaymentStatusExpired: // also what could not be started
-		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusFailed
+	case PaymentStatusExpired: // also what could not be started, and what a card had only reserved
+		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized || from == PaymentStatusFailed
 	case PaymentStatusFailed:
 		return from == PaymentStatusCreated || from == PaymentStatusPending || from == PaymentStatusAuthorized
 	case PaymentStatusCancelled:
