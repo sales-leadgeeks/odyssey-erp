@@ -12,11 +12,14 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
@@ -238,7 +241,12 @@ func TestAnOrderWaitsForItsDecision(t *testing.T) {
 		_, err := f.pool.Exec(t.Context(), change, f.company)
 		require.Error(t, err, change)
 	}
-	for _, change := range []string{`UPDATE mrp_decisions SET status='OPEN',closed_at=NULL WHERE company_id=$1`, `DELETE FROM mrp_decisions WHERE company_id=$1`} {
+	// An open one goes on only with its votes, whoever writes to the table.
+	_, other, _ := f.draft()
+	f.asks(f.c, "ORDER_RELEASE", other)
+	for _, change := range []string{`UPDATE mrp_decisions SET status='APPROVED',closed_at=NOW() WHERE company_id=$1 AND status='OPEN'`, `UPDATE mrp_decisions SET status='REFUSED',closed_at=NOW() WHERE company_id=$1 AND status='OPEN'`, `UPDATE mrp_decisions SET step=2 WHERE company_id=$1 AND status='OPEN'`,
+		`INSERT INTO mrp_decisions(company_id,event,work_order_id,record_hash,rule,asked_by,status,closed_at) SELECT company_id,'ORDER_CLOSE',work_order_id,'x',rule,asked_by,'APPROVED',NOW() FROM mrp_decisions WHERE company_id=$1 AND status='OPEN'`,
+		`UPDATE mrp_decisions SET status='OPEN',closed_at=NULL WHERE company_id=$1`, `DELETE FROM mrp_decisions WHERE company_id=$1`} {
 		_, err := f.pool.Exec(t.Context(), change, f.company)
 		require.ErrorContains(t, err, "a decision about production", change)
 	}
@@ -355,31 +363,36 @@ func TestDecisionsAreKeptAsLongAsTheirPolicySays(t *testing.T) {
 		handle := jobs.HandleProductionDecisions(slog.New(slog.DiscardHandler), mrp.NewDecisionService(f.pool, nil), f.boss)
 		require.NoError(t, handle(t.Context(), asynq.NewTask(jobs.TaskProductionDecisions, nil)))
 	}
-	// ended has a decision that was asked for under a policy, got a vote, and ended so many days ago.
-	ended := func(kept, status, days string) (decision, order int64) {
+	// ended has a decision that was asked for under a policy, and was taken so many days ago.
+	ended := func(kept, outcome, days string) (decision, order int64) {
 		t.Helper()
 		f.wants("ORDER_RELEASE", "retention_days", kept)
 		order, number, _ := f.draft()
 		at := f.asks(f.c, "ORDER_RELEASE", number)
-		vote := f.voteFor("1", "approve", "")
-		vote.Set("reference", "REP-1")
-		voter := f.leader
-		if f.id(`SELECT COUNT(*) FROM mrp_decision_votes WHERE decided_by=$1`, f.leaderID) >= 4 { // five in a minute
-			voter = f.deputy
+		if outcome == "approve" {
+			f.approved(at)
+		} else {
+			vote := f.voteFor("1", outcome, "no")
+			vote.Set("reference", "REP-1")
+			f.tells(f.leader, at+"/vote", vote, "It was refused")
 		}
-		f.tells(voter, at+"/vote", vote, "the next one waits")
 		decision = f.id(`SELECT MAX(id) FROM mrp_decisions WHERE company_id=$1`, f.company)
-		f.exec(`UPDATE mrp_decisions SET status=$2,closed_at=NOW()-$3::int*INTERVAL '1 day' WHERE id=$1`, decision, status, days)
+		// Nobody can change it any more. Only time goes by.
+		require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `ALTER TABLE mrp_decisions DISABLE TRIGGER keep_mrp_decision; UPDATE mrp_decisions SET closed_at=NOW()-INTERVAL '`+days+` days' WHERE id=`+fmt.Sprint(decision)+`; ALTER TABLE mrp_decisions ENABLE TRIGGER keep_mrp_decision`)
+			return err
+		}))
 		return decision, order
 	}
 	there := func(id int64) string {
 		return f.text(`SELECT (SELECT COUNT(*) FROM mrp_decisions WHERE id=$1)||' '||(SELECT COUNT(*) FROM mrp_decision_votes WHERE decision_id=$1)||' '||(SELECT COUNT(*) FROM mrp_decision_evidence WHERE decision_id=$1)`, id)
 	}
 	const whole, gone = "1 1 1", "0 0 0"
-	promised, _ := ended("365", "REFUSED", "40")
-	old, _ := ended("30", "REFUSED", "40")
-	recent, _ := ended("30", "REFUSED", "20")
-	protects, order := ended("30", "APPROVED", "40")
+	always, _ := ended("0", "refuse", "400")
+	promised, _ := ended("365", "refuse", "40")
+	old, _ := ended("30", "refuse", "40")
+	recent, _ := ended("30", "refuse", "20")
+	protects, order := ended("30", "approve", "40")
 	f.wants("ORDER_RELEASE", "active", "", "retention_days", "30")
 	signatures := func() int64 {
 		return f.id(`SELECT COUNT(*) FROM mrp_electronic_signatures WHERE company_id=$1`, f.company)
@@ -396,7 +409,7 @@ func TestDecisionsAreKeptAsLongAsTheirPolicySays(t *testing.T) {
 	f.wants("ORDER_RELEASE", "retention_days", "30")
 	tidy()
 	require.Equal(t, gone, there(old))
-	require.Equal(t, whole+", "+whole+", "+whole, there(recent)+", "+there(protects)+", "+there(promised), "too early, still in use, and promised for longer")
+	require.Equal(t, whole+", 1 2 2, "+whole+", "+whole, there(recent)+", "+there(protects)+", "+there(promised)+", "+there(always), "too early, still in use, promised for longer, and for ever")
 	require.Equal(t, signed, signatures())
 	require.Equal(t, logged+3, events(), "two changes of the policy and one removal")
 	require.Equal(t, "1", f.text(`SELECT detail->>'evidence' FROM mrp_audit_events WHERE company_id=$1 AND event_type='DECISION_REMOVED'`, f.company))
@@ -404,12 +417,102 @@ func TestDecisionsAreKeptAsLongAsTheirPolicySays(t *testing.T) {
 	// What an approval protects is over: the days begin with the end of the order.
 	f.exec(`UPDATE mrp_work_orders SET status='CANCELLED',updated_at=NOW()-INTERVAL '10 days' WHERE id=$1`, order)
 	tidy()
-	require.Equal(t, whole, there(protects))
+	require.Equal(t, "1 2 2", there(protects))
 	f.exec(`UPDATE mrp_work_orders SET updated_at=NOW()-INTERVAL '31 days' WHERE id=$1`, order)
 	tidy()
 	require.Equal(t, gone, there(protects))
 	tidy()
 	require.Equal(t, signed, signatures())
+	require.Equal(t, whole, there(always))
+}
+
+// TestWhatIsReleasedIsWhatWasDecided: a draft gets its recipe and its steps when it is released. The decision is about
+// them, too.
+func TestWhatIsReleasedIsWhatWasDecided(t *testing.T) {
+	f := newCouncil(t, "full")
+	f.approve("v1")
+	f.wants("ORDER_RELEASE")
+	revise := func(version, legs string) {
+		t.Helper()
+		f.tells(f.c, fmt.Sprintf("/mrp/boms/%d/revisions", f.id(`SELECT MAX(id) FROM mrp_boms WHERE company_id=$1`, f.company)), url.Values{"version": {version}, "effective_from": {shared.BusinessToday().Format(time.DateOnly)}, "change_reason": {"because"}, "scrap_pct": {"0"},
+			"line_product": {f.label(f.leg)}, "line_quantity": {legs}, "line_scrap_pct": {"0"}}, "The revision was saved as a draft")
+		f.approve(version)
+	}
+	released := func(order int64) string {
+		return f.text(`SELECT o.status||' '||b.version||' '||r.version FROM mrp_work_orders o JOIN mrp_boms b ON b.id=o.bom_id JOIN mrp_routings r ON r.id=o.routing_id WHERE o.id=$1`, order)
+	}
+	order, number, path := f.draft()
+	at := f.asks(f.c, "ORDER_RELEASE", number)
+	require.Contains(t, f.page(f.leader, at), ">v1, v1<")
+	f.approved(at)
+	revise("v2", "3")
+	f.tells(f.c, path+"/release", nil, "or its recipe or steps have")
+	require.Contains(t, f.page(f.c, path+"/dispatch"), "Changed since it was approved")
+	at = f.asks(f.c, "ORDER_RELEASE", number)
+	require.Contains(t, f.page(f.leader, at), ">v2, v1<")
+
+	// It changes while they decide.
+	steps := url.Values{"product_id": {fmt.Sprint(f.table)}, "code": {f.text(`SELECT code FROM mrp_routings WHERE company_id=$1`, f.company)}, "version": {"w2"}, "step_name": {"Semua"}, "step_work_center_id": {f.text(`SELECT id::text FROM mrp_work_centers WHERE company_id=$1`, f.company)}, "step_setup_minutes": {"0"}, "step_run_minutes": {"5"}, "step_per_piece": {"true"}, "step_yield_pct": {"100"}}
+	f.tells(f.c, "/mrp/routings", steps, "The steps were saved")
+	vote := f.voteFor("1", "approve", "")
+	vote.Set("reference", "REP-1")
+	f.tells(f.leader, at+"/vote", vote, "or its recipe or steps have")
+	f.tells(f.leader, at+"/vote", f.voteFor("1", "refuse", "other steps"), "It was refused")
+	f.approved(f.asks(f.c, "ORDER_RELEASE", number))
+	f.tells(f.c, path+"/release", nil, "The production order was released")
+	require.Equal(t, "RELEASED v2 w2", released(order))
+	require.Equal(t, "v2 w2 3", f.text(`SELECT x.snapshot#>>'{release,recipe,version}'||' '||(x.snapshot#>>'{release,steps,version}')||' '||TRIM_SCALE((x.snapshot#>>'{release,recipe,lines,0,quantity}')::numeric) FROM mrp_electronic_signatures s JOIN mrp_record_snapshots x ON x.id=s.snapshot_id WHERE s.company_id=$1 ORDER BY s.id DESC LIMIT 1`, f.company), "and people have signed them")
+
+	// A recipe that begins later changes nothing about an order that starts before.
+	order, number, path = f.draft()
+	f.approved(f.asks(f.c, "ORDER_RELEASE", number))
+	f.tells(f.c, fmt.Sprintf("/mrp/boms/%d/revisions", f.id(`SELECT MAX(id) FROM mrp_boms WHERE company_id=$1`, f.company)), url.Values{"version": {"v3"}, "effective_from": {shared.BusinessToday().AddDate(0, 0, 9).Format(time.DateOnly)}, "change_reason": {"because"}, "scrap_pct": {"0"},
+		"line_product": {f.label(f.leg)}, "line_quantity": {"5"}, "line_scrap_pct": {"0"}}, "The revision was saved as a draft")
+	f.approve("v3")
+	f.tells(f.c, path+"/release", nil, "The production order was released")
+	require.Equal(t, "RELEASED v2 w2", released(order))
+}
+
+// TestWhoMadeItDoesNotDecide, also if a colleague asks.
+func TestWhoMadeItDoesNotDecide(t *testing.T) {
+	f := newCouncil(t, "full")
+	f.wants("BOM_APPROVE")
+	f.wants("ORDER_RELEASE")
+	f.user("colleague", f.company, "mrp.manage")
+	colleague := f.signIn("colleague")
+	f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r,permissions p WHERE r.name=$1 AND p.name='mrp.quality.approve'`, f.named("boss"))
+	f.works(f.boss, f.company, f.id(`SELECT id FROM roles WHERE name=$1`, f.named("lead")))
+	vote := f.voteFor("1", "approve", "")
+	vote.Set("reference", "REP-1")
+	at := f.asks(colleague, "BOM_APPROVE", "TABLE"+f.suffix+" v1")
+	f.tells(f.c, at+"/vote", vote, "Whoever made this order or recipe does not take part")
+	f.approved(at)
+	f.approve("v1")
+	_, number, _ := f.draft()
+	at = f.asks(colleague, "ORDER_RELEASE", number)
+	f.tells(f.c, at+"/vote", vote, "Whoever made this order or recipe does not take part")
+	require.NotContains(t, f.page(f.c, "/mrp/decisions"), "Waits for you")
+	f.approved(at)
+}
+
+// TestADecisionThatNobodyNeedsEnds: what has been cancelled, or has happened without it, waits for nobody.
+func TestADecisionThatNobodyNeedsEnds(t *testing.T) {
+	f := newCouncil(t, "full")
+	f.approve("v1")
+	f.wants("ORDER_RELEASE")
+	_, number, path := f.draft()
+	at := f.asks(f.c, "ORDER_RELEASE", number)
+	require.Contains(t, f.page(f.leader, "/mrp/decisions"), "Waits for you")
+	f.tells(f.c, path+"/complete", url.Values{"close": {"true"}}, "Saved")
+	require.NotContains(t, f.page(f.leader, "/mrp/decisions"), number)
+	require.Contains(t, f.page(f.leader, at), "Taken back")
+	require.Equal(t, "CANCELLED", f.text(`SELECT detail->>'because' FROM mrp_audit_events WHERE company_id=$1 AND event_type='DECISION_WITHDRAWN'`, f.company))
+
+	_, number, path = f.draft()
+	f.asks(f.c, "ORDER_RELEASE", number)
+	f.wants("ORDER_RELEASE", "active", "")
+	f.tells(f.c, path+"/release", nil, "The production order was released")
+	require.NotContains(t, f.page(f.leader, "/mrp/decisions"), number)
 }
 
 // TestCoreDoesNotWaitForDecisions, as nobody could take them there.

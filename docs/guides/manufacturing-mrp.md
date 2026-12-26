@@ -122,14 +122,18 @@ A policy has a name, one to five steps with the roles that decide each of them, 
 reference as evidence. Whoever may bring the event about asks for the decision on the page of the order or recipe, or on
 `/mrp/decisions`, by the number of the order or by product and version of the recipe.
 
-- A step waits for the one before it. One person decides one step, and whoever asked decides none, whatever roles or
-  rights they have. The page of the policies shows how many people have the roles of a step.
+- A step waits for the one before it. One person decides one step. Whoever asked decides none, and neither does whoever made
+  the order or the recipe, also if a colleague asked; no role, right or setting changes that. The page of the policies shows
+  how many people have the roles of a step.
 - Each step is signed with the password or an authenticator code. The signature covers the record as it is at that moment
   and stays in the log of signatures.
 - Evidence belongs to a step. Files have at most 10 MB. Nobody can change or remove evidence, nor add to a step that was
   decided; the database refuses it as well.
 - A decision about a recipe or about releasing an order counts for the record as it was when somebody asked. If that has
-  changed, it has to be asked for again.
+  changed, it has to be asked for again. An order gets its recipe and steps when it is released: the decision covers the
+  ones that it would get, its page names their versions, and with others in force it has to be asked for again as well.
+- A decision ends by itself when it is not needed any more: the draft was cancelled, or the order released without it after
+  the policy was switched off. The list shows it as taken back.
 - A decision that was refused, taken back or has lapsed can be asked for again. The earlier one stays in the list.
 - A step can have a time limit. After it the step goes on waiting and is marked, or the decision lapses, or people with
   other roles may decide as well. Nothing is approved because nobody answered.
@@ -138,7 +142,7 @@ reference as evidence. Whoever may bring the event about asks for the decision o
 **How long they are kept.** With 0 days, or without a policy in force, for ever. Otherwise the worker removes decisions with
 their evidence every night once they are older than the policy says, counted from the decision or, if that was later, from
 the end of the order or the approval of the recipe. Decisions that were asked for while the policy promised more are kept
-for that long. Signatures, the versions of records that were signed, and the audit log always stay, and the log says what
+for that long, and those that were promised to be kept for ever stay for ever. Signatures, the versions of records that were signed, and the audit log always stay, and the log says what
 was removed.
 
 The program follows these rules; whether they are enough for a standard or an authority is for the company to judge.

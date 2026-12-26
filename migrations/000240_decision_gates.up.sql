@@ -32,7 +32,9 @@ CREATE TABLE mrp_decisions (
     event         TEXT NOT NULL,
     bom_id        BIGINT,
     work_order_id BIGINT,
-    record_hash   TEXT NOT NULL, -- of the record as it was when somebody asked
+    record_hash   TEXT NOT NULL, -- of the record as it was when somebody asked, for a draft with what its release would give it
+    recipe        TEXT NOT NULL DEFAULT '', -- the versions of the recipe and the steps that this would be
+    steps         TEXT NOT NULL DEFAULT '',
     rule          JSONB NOT NULL, -- the policy as it was then, by which the decision is taken
     step          INT NOT NULL DEFAULT 1 CHECK (step BETWEEN 1 AND 5), -- that is waiting, or was the last
     step_since    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -86,17 +88,18 @@ CREATE INDEX mrp_decision_evidence_decision ON mrp_decision_evidence (decision_i
 
 -- Whether a decision is older than the policy that is in force keeps it: counted from the day on which it was taken, or on
 -- which its order ended or its recipe was approved, if that was later. A policy that keeps less from now on does not
--- shorten what was promised before. What still protects something stays.
+-- shorten what was promised before, and what was promised for ever stays for ever. So does what still protects something.
 CREATE FUNCTION mrp_decision_expired(d mrp_decisions) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
     SELECT d.status <> 'OPEN' AND EXISTS (
         SELECT 1 FROM mrp_decision_policies p LEFT JOIN mrp_work_orders o ON o.id = d.work_order_id LEFT JOIN mrp_boms b ON b.id = d.bom_id
-        WHERE p.company_id = d.company_id AND p.event = d.event AND p.active AND p.retention_days > 0
+        WHERE p.company_id = d.company_id AND p.event = d.event AND p.active AND p.retention_days > 0 AND (d.rule ->> 'retention_days')::int > 0
             AND (d.status <> 'APPROVED' OR o.status IN ('CLOSED', 'CANCELLED') OR b.revision_status <> 'DRAFT')
             AND GREATEST(d.closed_at, CASE WHEN d.status = 'APPROVED' THEN COALESCE(o.updated_at, b.approved_at) END)
                 < NOW() - MAKE_INTERVAL(days => GREATEST(p.retention_days, (d.rule ->> 'retention_days')::int)))
 $$;
 
--- What was decided stays as it is, and so does what it was decided by.
+-- A decision begins open, goes on from step to step with the vote of each, and ends with those that it takes, whoever writes
+-- to the table. What was decided stays as it is, and so does what it was decided by.
 CREATE FUNCTION keep_mrp_decision() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
@@ -105,13 +108,24 @@ BEGIN
         END IF;
         RETURN OLD;
     END IF;
-    IF OLD.status <> 'OPEN' OR (OLD.company_id, OLD.event, OLD.bom_id, OLD.work_order_id, OLD.record_hash, OLD.rule, OLD.note, OLD.asked_by, OLD.asked_at)
-        IS DISTINCT FROM (NEW.company_id, NEW.event, NEW.bom_id, NEW.work_order_id, NEW.record_hash, NEW.rule, NEW.note, NEW.asked_by, NEW.asked_at) THEN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'OPEN' OR NEW.step <> 1 THEN
+            RAISE EXCEPTION 'a decision about production begins with its first step';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF OLD.status <> 'OPEN' OR (OLD.company_id, OLD.event, OLD.bom_id, OLD.work_order_id, OLD.record_hash, OLD.recipe, OLD.steps, OLD.rule, OLD.note, OLD.asked_by, OLD.asked_at)
+        IS DISTINCT FROM (NEW.company_id, NEW.event, NEW.bom_id, NEW.work_order_id, NEW.record_hash, NEW.recipe, NEW.steps, NEW.rule, NEW.note, NEW.asked_by, NEW.asked_at) THEN
         RAISE EXCEPTION 'a decision about production is immutable';
+    END IF;
+    IF NEW.step <> OLD.step AND NOT (NEW.step = OLD.step + 1 AND EXISTS (SELECT 1 FROM mrp_decision_votes v WHERE v.decision_id = OLD.id AND v.step = OLD.step AND v.approved))
+        OR NEW.status = 'APPROVED' AND (SELECT COUNT(*) FROM mrp_decision_votes v WHERE v.decision_id = OLD.id AND v.approved) <> JSONB_ARRAY_LENGTH(OLD.rule -> 'steps')
+        OR NEW.status = 'REFUSED' AND NOT EXISTS (SELECT 1 FROM mrp_decision_votes v WHERE v.decision_id = OLD.id AND NOT v.approved) THEN
+        RAISE EXCEPTION 'a decision about production needs its votes';
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER keep_mrp_decision BEFORE UPDATE OR DELETE ON mrp_decisions FOR EACH ROW EXECUTE FUNCTION keep_mrp_decision();
+CREATE TRIGGER keep_mrp_decision BEFORE INSERT OR UPDATE OR DELETE ON mrp_decisions FOR EACH ROW EXECUTE FUNCTION keep_mrp_decision();
 
 -- Votes and evidence come while their step is waiting, and go with the decision only.
 CREATE FUNCTION keep_mrp_decision_part() RETURNS trigger LANGUAGE plpgsql AS $$

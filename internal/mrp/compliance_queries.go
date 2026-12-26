@@ -277,7 +277,7 @@ func (s *ComplianceService) CurrentRecordVersion(ctx context.Context, companyID 
 		return "", "", fmt.Errorf("begin read-only snapshot transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, companyID, recordType, recordID, false)
+	snapshot, err := s.load(ctx, tx, companyID, recordType, recordID, false)
 	if err != nil {
 		return "", "", err
 	}

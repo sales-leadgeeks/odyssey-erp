@@ -64,6 +64,7 @@ func NewHandler(s *Service, m rbac.Middleware, pools ...*pgxpool.Pool) *Handler 
 // whether they need the role to sign in the company of the record.
 func (h *Handler) SetSignIn(checker *signin.Checker, rolesInCompany bool) {
 	signer := NewComplianceService(h.pool, checker, rolesInCompany)
+	signer.releases = h.gates
 	h.compliance, h.decisions = signer, NewDecisionService(h.pool, signer)
 }
 
@@ -71,6 +72,7 @@ func (h *Handler) SetSignIn(checker *signin.Checker, rolesInCompany bool) {
 // people decide leaves it off.
 func (h *Handler) SetDecisionGates(on bool) {
 	h.gates = on
+	h.decisions.signer.releases = on
 	if h.executor != nil {
 		h.executor.gates = on
 	}

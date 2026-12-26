@@ -374,7 +374,7 @@ func (h *Handler) createWorkOrder(ctx context.Context, q *request) (int64, any, 
 }
 
 func (h *Handler) release(ctx context.Context, q *request) (int64, any, error) {
-	order, err := h.executor.Release(ctx, q.company, q.id)
+	order, err := h.executor.Release(ctx, q.company, q.user, q.id)
 	return order.ID, order, err
 }
 

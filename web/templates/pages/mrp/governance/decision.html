@@ -15,6 +15,7 @@
             <dl class="form-grid mt-4">
                 <div><dt class="form-label">Produk / Product</dt><dd data-verbatim>{{ $d.Product }}</dd></div>
                 <div><dt class="form-label">Diminta oleh / Asked by</dt><dd><span data-verbatim>{{ $d.Asker }}</span>, {{ formatDateTime $d.AskedAt }}</dd></div>
+                {{ if or $d.Recipe $d.Steps }}<div><dt class="form-label">Yang akan dirilis: resep, langkah kerja / What is released: recipe, steps</dt><dd data-verbatim>{{ or $d.Recipe "—" }}, {{ or $d.Steps "—" }}</dd></div>{{ end }}
                 {{ if $d.Note }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $d.Note }}</dd></div>{{ end }}
                 {{ if $d.Due }}<div><dt class="form-label">Batas waktu / Time limit</dt><dd>{{ formatDateTime $d.Due }}</dd></div>{{ end }}
             </dl>

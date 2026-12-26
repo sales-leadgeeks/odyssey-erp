@@ -89,12 +89,20 @@ func (e *ProductionExecutor) SetHoldChecker(checker inventory.HoldChecker) {
 	e.holds = checker
 }
 
-// decided refuses what the company wants to have decided first.
-func (e *ProductionExecutor) decided(ctx context.Context, tx pgx.Tx, order *WorkOrder, event string) error {
+// decided refuses what the company wants to have decided first. plan is what a draft is about to get.
+func (e *ProductionExecutor) decided(ctx context.Context, tx pgx.Tx, order *WorkOrder, event string, plan *releasePlan) error {
 	if !e.gates {
 		return nil
 	}
-	return passGate(ctx, tx, order.CompanyID, event, order.ID)
+	return passGate(ctx, tx, order.CompanyID, event, order.ID, plan)
+}
+
+// noMoreDecisions ends what somebody still waits for although it cannot happen to the order any more.
+func (e *ProductionExecutor) noMoreDecisions(ctx context.Context, tx pgx.Tx, order *WorkOrder, actorID int64) error {
+	if !e.gates {
+		return nil
+	}
+	return endDecisions(ctx, tx, order.CompanyID, actorID, "WORK_ORDER", order.ID, order.Status)
 }
 
 // refuse is ErrInvalidState with words for the person who asked.
@@ -136,30 +144,27 @@ func setStatus(ctx context.Context, tx pgx.Tx, order *WorkOrder, status string) 
 }
 
 // Release gives an order the recipe that is in force on the day on which it starts, and the steps of the routing.
-func (e *ProductionExecutor) Release(ctx context.Context, companyID, orderID int64) (WorkOrder, error) {
+func (e *ProductionExecutor) Release(ctx context.Context, companyID, actorID, orderID int64) (WorkOrder, error) {
 	return e.inOrder(ctx, companyID, orderID, func(tx pgx.Tx, order *WorkOrder) error {
 		if order.Status != "DRAFT" {
 			return refuse("Hanya draf yang dapat dirilis / Only a draft can be released")
 		}
-		if err := e.decided(ctx, tx, order, EventOrderRelease); err != nil {
-			return err
-		}
-		starts := shared.BusinessToday()
-		if order.PlannedStart != nil && order.PlannedStart.After(starts) {
-			starts = *order.PlannedStart
-		}
-		var routing int64
-		err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT id FROM mrp_boms WHERE company_id=$1 AND product_id=$2 AND active AND revision_status='APPROVED' AND effective_from<=$3 AND (effective_to IS NULL OR effective_to>=$3) ORDER BY effective_from DESC,id DESC LIMIT 1),0),
-			COALESCE((SELECT id FROM mrp_routings WHERE company_id=$1 AND product_id=$2 AND active ORDER BY id DESC LIMIT 1),0)`, companyID, order.ProductID, starts).Scan(&order.BOMID, &routing)
+		// Chosen once: what was decided about has to be what the order gets.
+		plan, err := planRelease(ctx, tx, companyID, order.ID)
 		if err != nil {
 			return err
 		}
-		if order.BOMID == 0 {
+		if err := e.decided(ctx, tx, order, EventOrderRelease, plan); err != nil {
+			return err
+		}
+		if plan.BOM == 0 {
 			return errNoRecipe
 		}
-		if routing == 0 {
+		if plan.Routing == 0 {
 			return refuse("Produk ini belum punya langkah kerja (routing) / This product has no steps (routing) yet")
 		}
+		order.BOMID = plan.BOM
+		routing := plan.Routing
 		// An operation that loses some pieces has to do more of them.
 		steps, err := tx.Exec(ctx, `INSERT INTO mrp_work_order_operations(company_id,work_order_id,routing_operation_id,work_center_id,sequence,code,name,status,planned_setup_minutes,planned_run_minutes)
 			SELECT $1,$2,id,work_center_id,sequence,code,name,CASE WHEN sequence=MIN(sequence) OVER () THEN 'READY' ELSE 'PENDING' END,setup_minutes,LEAST(CASE WHEN per_piece THEN run_minutes*$4*100/yield_pct ELSE run_minutes END,99999999)
@@ -176,7 +181,10 @@ func (e *ProductionExecutor) Release(ctx context.Context, companyID, orderID int
 		if _, err := tx.Exec(ctx, `UPDATE mrp_work_orders SET bom_id=$1,routing_id=$2 WHERE id=$3`, order.BOMID, routing, order.ID); err != nil {
 			return err
 		}
-		return setStatus(ctx, tx, order, "RELEASED")
+		if err := setStatus(ctx, tx, order, "RELEASED"); err != nil {
+			return err
+		}
+		return e.noMoreDecisions(ctx, tx, order, actorID)
 	})
 }
 
@@ -394,7 +402,7 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 	if err := e.checkWorkOrderHold(ctx, tx, input.CompanyID, order.ID); err != nil {
 		return err
 	}
-	if err := e.decided(ctx, tx, order, EventOrderReceive); err != nil {
+	if err := e.decided(ctx, tx, order, EventOrderReceive, nil); err != nil {
 		return err
 	}
 	lot, err := e.producedLot(ctx, tx, order, input)
@@ -483,6 +491,9 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 		order.Status = "COMPLETED"
 	}
 	if _, err := tx.Exec(ctx, `UPDATE mrp_work_orders SET completed_qty=$1,status=$2,updated_at=NOW() WHERE id=$3`, order.CompletedQty, order.Status, order.ID); err != nil {
+		return err
+	}
+	if err := e.noMoreDecisions(ctx, tx, order, input.ActorID); err != nil {
 		return err
 	}
 	response, err := json.Marshal(order)
@@ -846,7 +857,7 @@ func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orde
 			return refuse("Perintah produksi ini sudah ditutup / This order is closed")
 		}
 		if order.Status != "DRAFT" { // a draft that nobody wants, or that was refused, is simply cancelled
-			if err := e.decided(ctx, tx, order, EventOrderClose); err != nil {
+			if err := e.decided(ctx, tx, order, EventOrderClose, nil); err != nil {
 				return err
 			}
 		}
@@ -902,6 +913,9 @@ func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orde
 		if units(order.CompletedQty) == 0 {
 			status = "CANCELLED"
 		}
-		return setStatus(ctx, tx, order, status)
+		if err := setStatus(ctx, tx, order, status); err != nil {
+			return err
+		}
+		return e.noMoreDecisions(ctx, tx, order, actorID)
 	})
 }

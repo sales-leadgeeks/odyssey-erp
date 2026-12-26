@@ -141,7 +141,7 @@ func (r *SQLRepository) ApproveBOM(ctx context.Context, companyID, bomID, actorI
 		return BOM{}, refuse("Hanya draf yang dapat disetujui / Only a draft can be approved")
 	}
 	if r.gates {
-		if err := passGate(ctx, tx, companyID, EventBOMApprove, bomID); err != nil {
+		if err := passGate(ctx, tx, companyID, EventBOMApprove, bomID, nil); err != nil {
 			return BOM{}, err
 		}
 	}
@@ -158,6 +158,11 @@ func (r *SQLRepository) ApproveBOM(ctx context.Context, companyID, bomID, actorI
 	}
 	if out.EffectiveTo.Year() == 1 {
 		out.EffectiveTo = out.EffectiveTo.UTC()
+	}
+	if r.gates { // one that was asked for before the company stopped wanting it
+		if err := endDecisions(ctx, tx, companyID, actorID, "BOM", bomID, BOMRevisionApproved); err != nil {
+			return BOM{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return BOM{}, err

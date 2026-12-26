@@ -57,6 +57,7 @@ type ComplianceService struct {
 	pool           *pgxpool.Pool
 	checker        *signin.Checker
 	rolesInCompany bool
+	releases       bool // a signature on a draft covers what its release would give it; v0.10-core signs as it was certified
 }
 
 // NewComplianceService returns a service whose signers prove themselves to
@@ -109,7 +110,7 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 		return err
 	}
 
-	snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, companyID, in.RecordType, in.RecordID, true)
+	snapshot, err := s.load(ctx, tx, companyID, in.RecordType, in.RecordID, true)
 	if err != nil {
 		return err
 	}
@@ -120,6 +121,14 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func (s *ComplianceService) load(ctx context.Context, tx pgx.Tx, companyID int64, recordType string, recordID int64, lock bool) (canonicalRecordSnapshot, error) {
+	if !s.releases {
+		return loadCanonicalRecordSnapshot(ctx, tx, companyID, recordType, recordID, lock)
+	}
+	snapshot, _, err := loadWithRelease(ctx, tx, companyID, recordType, recordID, lock)
+	return snapshot, err
 }
 
 // signSnapshot writes down that somebody, who proves with token who they are, has signed a record as it is now.

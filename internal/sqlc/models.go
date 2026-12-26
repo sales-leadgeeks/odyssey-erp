@@ -3708,6 +3708,8 @@ type MrpDecision struct {
 	BomID       pgtype.Int8        `json:"bom_id"`
 	WorkOrderID pgtype.Int8        `json:"work_order_id"`
 	RecordHash  string             `json:"record_hash"`
+	Recipe      string             `json:"recipe"`
+	Steps       string             `json:"steps"`
 	Rule        []byte             `json:"rule"`
 	Step        int32              `json:"step"`
 	StepSince   pgtype.Timestamptz `json:"step_since"`

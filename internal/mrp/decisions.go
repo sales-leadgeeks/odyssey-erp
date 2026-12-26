@@ -110,13 +110,14 @@ type Decision struct {
 	RecordID        int64
 	Record, Product string
 	RecordHash      string
+	Recipe, Steps   string // the versions that a draft would get
 	Rule            DecisionRule
 	Step            int
 	Status          string
 	Due             *time.Time
 	Overdue         bool
 	Note            string
-	AskedBy         int64
+	AskedBy, Maker  int64 // who asked, and who made the order or recipe
 	Asker           string
 	AskedAt         time.Time
 	ClosedAt        *time.Time
@@ -280,8 +281,8 @@ func (s *DecisionService) SavePolicy(ctx context.Context, companyID, actorID int
 const (
 	decisionDue    = `CASE WHEN (d.rule->>'timeout_hours')::int>0 AND d.status='OPEN' THEN d.step_since+MAKE_INTERVAL(hours=>(d.rule->>'timeout_hours')::int) END`
 	decisionStatus = `CASE WHEN d.rule->>'on_timeout'='LAPSE' AND COALESCE(` + decisionDue + `<=NOW(),FALSE) THEN 'LAPSED' ELSE d.status END`
-	decisionQuery  = `SELECT d.id,d.event,COALESCE(d.bom_id,d.work_order_id),COALESCE(o.number,p.sku||' '||b.version),p.sku||' · '||p.name,d.record_hash,d.rule,d.step,` + decisionStatus + `,` + decisionDue + `,COALESCE(` + decisionDue + `<=NOW(),FALSE),
-		d.note,d.asked_by,COALESCE(NULLIF(u.name,''),u.email,''),d.asked_at,d.closed_at
+	decisionQuery  = `SELECT d.id,d.event,COALESCE(d.bom_id,d.work_order_id),COALESCE(o.number,p.sku||' '||b.version),p.sku||' · '||p.name,d.record_hash,d.recipe,d.steps,d.rule,d.step,` + decisionStatus + `,` + decisionDue + `,COALESCE(` + decisionDue + `<=NOW(),FALSE),
+		d.note,d.asked_by,COALESCE(o.created_by,b.created_by,0),COALESCE(NULLIF(u.name,''),u.email,''),d.asked_at,d.closed_at
 		FROM mrp_decisions d LEFT JOIN mrp_boms b ON b.id=d.bom_id LEFT JOIN mrp_work_orders o ON o.id=d.work_order_id JOIN products p ON p.id=COALESCE(o.product_id,b.product_id) JOIN users u ON u.id=d.asked_by WHERE d.company_id=$1`
 )
 
@@ -296,7 +297,7 @@ func (s *DecisionService) decisions(ctx context.Context, q querier, where string
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Decision, error) {
 		var d Decision
-		err := row.Scan(&d.ID, &d.Event, &d.RecordID, &d.Record, &d.Product, &d.RecordHash, &d.Rule, &d.Step, &d.Status, &d.Due, &d.Overdue, &d.Note, &d.AskedBy, &d.Asker, &d.AskedAt, &d.ClosedAt)
+		err := row.Scan(&d.ID, &d.Event, &d.RecordID, &d.Record, &d.Product, &d.RecordHash, &d.Recipe, &d.Steps, &d.Rule, &d.Step, &d.Status, &d.Due, &d.Overdue, &d.Note, &d.AskedBy, &d.Maker, &d.Asker, &d.AskedAt, &d.ClosedAt)
 		if event, ok := decisionEvent(d.Event); ok {
 			d.Label, d.RecordType = event.Label, event.RecordType
 		}
@@ -345,6 +346,8 @@ func (s *DecisionService) mayDecide(ctx context.Context, tx pgx.Tx, companyID, u
 		return refuse("Keputusan ini sudah selesai / This decision is closed")
 	case d.AskedBy == userID:
 		return refuse("Siapa yang meminta keputusan tidak ikut memutuskan / Whoever asks for a decision does not take part in it")
+	case d.Maker == userID:
+		return refuse("Siapa yang membuat perintah atau resep ini tidak ikut memutuskan, juga bila orang lain yang meminta / Whoever made this order or recipe does not take part in the decision, also if somebody else asks for it")
 	case slices.ContainsFunc(d.Votes, func(v DecisionVote) bool { return v.DecidedBy == userID }):
 		return refuse("Satu orang memutuskan satu langkah saja / One person decides one step only")
 	}
@@ -431,7 +434,7 @@ func (s *DecisionService) Ask(ctx context.Context, in AskInput) (id int64, err e
 		return 0, refuse("Catatan paling banyak 500 huruf / The note has at most 500 letters")
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, in.CompanyID, event.RecordType, record, true)
+		snapshot, plan, err := loadWithRelease(ctx, tx, in.CompanyID, event.RecordType, record, true)
 		if err != nil {
 			return err
 		}
@@ -457,9 +460,12 @@ func (s *DecisionService) Ask(ctx context.Context, in AskInput) (id int64, err e
 		case gate.Passed():
 			return refuse("Keputusan ini sudah disetujui / This decision has been approved")
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO mrp_decisions(company_id,event,bom_id,work_order_id,record_hash,rule,note,asked_by)
-			SELECT p.company_id,p.event,CASE WHEN p.event='BOM_APPROVE' THEN $3::bigint END,CASE WHEN p.event<>'BOM_APPROVE' THEN $3::bigint END,$4,to_jsonb(p)-ARRAY['id','company_id','event','active','updated_by','updated_at'],$5,$6
-			FROM mrp_decision_policies p WHERE p.company_id=$1 AND p.event=$2 RETURNING id`, in.CompanyID, in.Event, record, snapshot.Hash, in.Note, in.UserID).Scan(&id); err != nil {
+		if plan == nil {
+			plan = &releasePlan{}
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO mrp_decisions(company_id,event,bom_id,work_order_id,record_hash,rule,note,asked_by,recipe,steps)
+			SELECT p.company_id,p.event,CASE WHEN p.event='BOM_APPROVE' THEN $3::bigint END,CASE WHEN p.event<>'BOM_APPROVE' THEN $3::bigint END,$4,to_jsonb(p)-ARRAY['id','company_id','event','active','updated_by','updated_at'],$5,$6,$7,$8
+			FROM mrp_decision_policies p WHERE p.company_id=$1 AND p.event=$2 RETURNING id`, in.CompanyID, in.Event, record, snapshot.Hash, in.Note, in.UserID, plan.Recipe, plan.Steps).Scan(&id); err != nil {
 			return err
 		}
 		if err := addEvidence(ctx, tx, in.CompanyID, in.UserID, id, 1, in.Evidence); err != nil {
@@ -551,7 +557,7 @@ func (s *DecisionService) Vote(ctx context.Context, in VoteInput) (d Decision, e
 			return err
 		}
 		event, _ := decisionEvent(d.Event)
-		snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, in.CompanyID, event.RecordType, d.RecordID, true)
+		snapshot, _, err := loadWithRelease(ctx, tx, in.CompanyID, event.RecordType, d.RecordID, true)
 		if err != nil {
 			return err
 		}
@@ -570,7 +576,7 @@ func (s *DecisionService) Vote(ctx context.Context, in VoteInput) (d Decision, e
 		step := d.Rule.Steps[d.Step-1]
 		if in.Approve {
 			if event.asItIs && snapshot.Hash != d.RecordHash {
-				return refuse("Ini sudah berubah sejak diminta; tolak, agar diminta lagi / It has changed since the decision was asked for; refuse it, so that it is asked for again")
+				return refuse("Ini, resepnya, atau langkah kerjanya sudah berubah sejak diminta; tolak, agar diminta lagi / It has changed since the decision was asked for, or its recipe or steps have; refuse it, so that it is asked for again")
 			}
 			var proved bool
 			if err := tx.QueryRow(ctx, `SELECT $3='NONE' OR EXISTS (SELECT 1 FROM mrp_decision_evidence WHERE decision_id=$1 AND step=$2 AND ($3='ANY' OR $3='FILE' AND content IS NOT NULL OR $3='REFERENCE' AND reference<>''))`, d.ID, d.Step, step.Evidence).Scan(&proved); err != nil {
@@ -666,8 +672,9 @@ func gateOf(ctx context.Context, tx pgx.Tx, companyID int64, event DecisionEvent
 	return &g, err
 }
 
-// passGate refuses what has to be decided first. The caller holds the record, so that it stays as it is.
-func passGate(ctx context.Context, tx pgx.Tx, companyID int64, code string, record int64) error {
+// passGate refuses what has to be decided first. The caller holds the record, so that it stays as it is; plan is what a
+// draft gets when it is released.
+func passGate(ctx context.Context, tx pgx.Tx, companyID int64, code string, record int64, plan *releasePlan) error {
 	event, ok := decisionEvent(code)
 	if !ok {
 		return fmt.Errorf("mrp: no event %q", code)
@@ -675,6 +682,9 @@ func passGate(ctx context.Context, tx pgx.Tx, companyID int64, code string, reco
 	var hash string
 	if event.asItIs {
 		snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, companyID, event.RecordType, record, false)
+		if err == nil {
+			snapshot, err = snapshot.releasing(plan)
+		}
 		if err != nil {
 			return err
 		}
@@ -692,7 +702,7 @@ func passGate(ctx context.Context, tx pgx.Tx, companyID int64, code string, reco
 		reason := plain(gate.Reason)
 		return refuse(fmt.Sprintf("Keputusan %s ditolak: %s. Perbaiki, lalu minta lagi. / The decision %s was refused: %s. Put it right, and ask again.", name, reason, name, reason))
 	case "APPROVED":
-		return refuse(fmt.Sprintf("Ini sudah berubah sejak keputusan %s; minta lagi / It has changed since the decision %s; ask for it again", name, name))
+		return refuse(fmt.Sprintf("Ini, resepnya, atau langkah kerjanya sudah berubah sejak keputusan %s; minta lagi / It has changed since the decision %s, or its recipe or steps have; ask for it again", name, name))
 	}
 	return refuse(fmt.Sprintf("Ini memerlukan keputusan %s; mintalah dulu / This needs the decision %s; ask for it first", name, name))
 }
@@ -713,7 +723,7 @@ func (s *DecisionService) Gates(ctx context.Context, companyID int64, recordType
 				continue
 			}
 			if event.asItIs && hash == "" {
-				snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, companyID, recordType, record, false)
+				snapshot, _, err := loadWithRelease(ctx, tx, companyID, recordType, record, false)
 				if err != nil {
 					return err
 				}
@@ -730,6 +740,21 @@ func (s *DecisionService) Gates(ctx context.Context, companyID int64, recordType
 		return nil
 	})
 	return gates, err
+}
+
+// endDecisions takes back what was asked for about a record and cannot happen to it any more in the state that it has now:
+// a draft that was cancelled is not released. Nobody has to decide about it.
+func endDecisions(ctx context.Context, tx pgx.Tx, companyID, actorID int64, recordType string, record int64, status string) error {
+	over := []string{}
+	for _, event := range DecisionEvents {
+		if event.RecordType == recordType && !slices.Contains(event.states, status) {
+			over = append(over, event.Code)
+		}
+	}
+	_, err := tx.Exec(ctx, `WITH ended AS (UPDATE mrp_decisions SET status='WITHDRAWN',closed_at=NOW() WHERE company_id=$1 AND event=ANY($2) AND COALESCE(bom_id,work_order_id)=$3 AND status='OPEN' RETURNING *)
+		INSERT INTO mrp_audit_events(company_id,record_type,record_id,event_type,actor_id,detail)
+		SELECT company_id,$4,$3,'DECISION_WITHDRAWN',$5::bigint,jsonb_build_object('decision_id',id,'event',event,'gate',rule->>'name','step',step,'because',$6::text) FROM ended`, companyID, over, record, recordType, actorID, status)
+	return err
 }
 
 // lapse closes decisions that nobody took in time: about one record, or all of them with a company of 0.
