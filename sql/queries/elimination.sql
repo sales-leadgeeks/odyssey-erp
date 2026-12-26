@@ -98,7 +98,8 @@ SELECT e.source_module, e.source_id FROM elimination_runs r JOIN journal_entries
 UPDATE elimination_runs SET status = $2 WHERE id = $1;
 
 -- name: LookupAccountID :one
-SELECT id FROM accounts WHERE code = $1;
+-- The account that a company uses under a code: its own, or a shared one. There is never both.
+SELECT id FROM accounts WHERE code = @code AND (company_id = @company_id::bigint OR company_id IS NULL);
 
 -- name: ElimLoadAccountingPeriod :one
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date

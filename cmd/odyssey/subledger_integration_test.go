@@ -38,7 +38,7 @@ func (f *httpSuite) controlAccounts() map[string]int64 {
 			var module, k string
 			_, err := fmt.Sscan(key, &module, &k)
 			require.NoError(f.t, err)
-			f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES($1,$2,$3) ON CONFLICT (module,key) DO UPDATE SET account_id=$3`, module, k, accounts[name])
+			f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES($1,$2,$3) ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=$3`, module, k, accounts[name])
 		}
 	}
 	return accounts

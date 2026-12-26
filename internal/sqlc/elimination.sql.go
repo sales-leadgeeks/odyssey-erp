@@ -508,11 +508,17 @@ func (q *Queries) LockEliminationRule(ctx context.Context, id int64) error {
 }
 
 const lookupAccountID = `-- name: LookupAccountID :one
-SELECT id FROM accounts WHERE code = $1
+SELECT id FROM accounts WHERE code = $1 AND (company_id = $2::bigint OR company_id IS NULL)
 `
 
-func (q *Queries) LookupAccountID(ctx context.Context, code string) (int64, error) {
-	row := q.db.QueryRow(ctx, lookupAccountID, code)
+type LookupAccountIDParams struct {
+	Code      string `json:"code"`
+	CompanyID int64  `json:"company_id"`
+}
+
+// The account that a company uses under a code: its own, or a shared one. There is never both.
+func (q *Queries) LookupAccountID(ctx context.Context, arg LookupAccountIDParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lookupAccountID, arg.Code, arg.CompanyID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err

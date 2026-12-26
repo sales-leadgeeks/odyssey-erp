@@ -129,7 +129,7 @@ func TestHorizonSchemaAndAdminPermissions(t *testing.T) {
 	if err := p.QueryRow(ctx, `INSERT INTO accounts(code,name,type) VALUES('HS-'||substr(md5(gen_random_uuid()::text),1,10),'Horizon POS sales','REVENUE') RETURNING id`).Scan(&salesAccount); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Exec(ctx, `INSERT INTO account_mappings(module,key,account_id) VALUES('POS','pos.cash',$1),('POS','pos.sales',$2) ON CONFLICT(module,key) DO UPDATE SET account_id=EXCLUDED.account_id`, cashAccount, salesAccount); err != nil {
+	if _, err := p.Exec(ctx, `INSERT INTO account_mappings(module,key,account_id) VALUES('POS','pos.cash',$1),('POS','pos.sales',$2) ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=EXCLUDED.account_id`, cashAccount, salesAccount); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.QueryRow(ctx, `SELECT id FROM periods WHERE status IN ('OPEN','CLOSED') AND start_date<=CURRENT_DATE AND end_date>=CURRENT_DATE ORDER BY id LIMIT 1`).Scan(&periodID); err != nil {

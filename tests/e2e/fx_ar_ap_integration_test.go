@@ -152,7 +152,7 @@ func seedFXFixture(t *testing.T, p *pgxpool.Pool, suffix string) fxIDs {
 	}
 	mustQuery(t, p, `INSERT INTO accounts(code,name,type) VALUES ('1100-FX-'||$1,'AR FX','ASSET'),('2100-FX-'||$1,'AP FX','LIABILITY'),('4200-FX-'||$1,'FX gain','REVENUE'),('5200-FX-'||$1,'FX loss','EXPENSE')`, suffix)
 	for _, item := range []struct{ key, code string }{{"fx.realized.gain", "4200-FX-" + suffix}, {"fx.realized.loss", "5200-FX-" + suffix}, {"fx.revaluation.gain", "4200-FX-" + suffix}, {"fx.revaluation.loss", "5200-FX-" + suffix}} {
-		mustQuery(t, p, `INSERT INTO account_mappings(module,key,account_id) SELECT 'FX',$1,id FROM accounts WHERE code=$2 ON CONFLICT(module,key) DO UPDATE SET account_id=EXCLUDED.account_id`, item.key, item.code)
+		mustQuery(t, p, `INSERT INTO account_mappings(module,key,account_id) SELECT 'FX',$1,id FROM accounts WHERE code=$2 ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=EXCLUDED.account_id`, item.key, item.code)
 	}
 	if err := p.QueryRow(ctx, `INSERT INTO periods(code,start_date,end_date,status) VALUES($1,(SELECT COALESCE(MAX(end_date), DATE '2090-01-01') + 1 FROM periods),(SELECT COALESCE(MAX(end_date), DATE '2090-01-01') + 31 FROM periods),'OPEN') RETURNING id`, "2026-01-FX-"+suffix).Scan(&ids.periodID); err != nil {
 		t.Fatal(err)

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -750,19 +751,11 @@ func settlementMapping(ctx context.Context, tx pgx.Tx, companyID int64, key stri
 }
 
 func settlementMappingForModule(ctx context.Context, tx pgx.Tx, companyID int64, module, key string) (int64, error) {
-	var accountID int64
-	if err := tx.QueryRow(ctx, `
-		SELECT am.account_id
-		FROM account_mappings am
-		JOIN accounts a ON a.id = am.account_id AND a.is_active
-		WHERE am.module = $1 AND am.key = $2
-		  AND (am.company_id = $3 OR am.company_id IS NULL)
-		  AND (a.company_id = $3 OR a.company_id IS NULL)
-		ORDER BY (am.company_id = $3) DESC, (a.company_id = $3) DESC
-		LIMIT 1`, module, key, companyID).Scan(&accountID); err != nil {
+	mapping, err := mappings.NewRepository(tx).Get(ctx, companyID, module, key)
+	if err != nil {
 		return 0, fmt.Errorf("treasury: account mapping %s.%q: %w", module, key, err)
 	}
-	return accountID, nil
+	return mapping.AccountID, nil
 }
 
 // treasuryBatchItemIDs parses the canonical object ID produced for each

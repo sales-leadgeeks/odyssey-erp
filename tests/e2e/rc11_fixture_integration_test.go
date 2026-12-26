@@ -155,7 +155,7 @@ func rc11SeedLedger(t *testing.T, p *pgxpool.Pool, f *rc11Fixture) {
 		err := p.QueryRow(ctx, `SELECT id FROM accounts WHERE code=$1`, a.code).Scan(&id)
 		if err != nil {
 			require.NoError(t, p.QueryRow(ctx,
-				`INSERT INTO accounts(code,name,type) VALUES($1,$2,$3::account_type) ON CONFLICT (code) DO UPDATE SET code=EXCLUDED.code RETURNING id`,
+				`INSERT INTO accounts(code,name,type) VALUES($1,$2,$3::account_type) ON CONFLICT (code, company_id) DO UPDATE SET code=EXCLUDED.code RETURNING id`,
 				a.code, a.name, a.typ).Scan(&id), "account %s", a.code)
 		}
 		accountIDs[a.code] = id
@@ -164,7 +164,7 @@ func rc11SeedLedger(t *testing.T, p *pgxpool.Pool, f *rc11Fixture) {
 	for _, m := range rc11Mappings {
 		// (module, key) is globally unique: an existing row is reused as is.
 		_, err := p.Exec(ctx,
-			`INSERT INTO account_mappings(module,key,account_id) VALUES($1,$2,$3) ON CONFLICT (module,key) DO NOTHING`,
+			`INSERT INTO account_mappings(module,key,account_id) VALUES($1,$2,$3) ON CONFLICT (module, key, company_id) DO NOTHING`,
 			m.module, m.key, accountIDs[m.code])
 		require.NoError(t, err, "mapping %s/%s", m.module, m.key)
 	}

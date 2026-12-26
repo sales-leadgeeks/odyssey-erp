@@ -79,7 +79,7 @@ func parseOnTheWay(name string) (OnTheWay, bool) {
 }
 
 const (
-	tillAccount = `(SELECT m.account_id FROM account_mappings m WHERE m.module='POS' AND m.key='pos.cash' LIMIT 1)`
+	tillAccount = `(SELECT m.account_id FROM account_mappings m WHERE m.module='POS' AND m.key='pos.cash' AND (m.company_id=$1 OR m.company_id IS NULL) ORDER BY m.company_id NULLS LAST LIMIT 1)`
 	// onTheWay follows the tables p, a payment or part of a refund, k, its ticket, s, the session of the sale. A
 	// refund of an early release is written down nowhere but in the status of the ticket, so it leaves nothing.
 	onTheWay = ` k.company_id=$1 AND p.method<>'CASH' AND p.settlement_id IS NULL AND (k.status='COMPLETED' OR k.status='REFUNDED' AND EXISTS (SELECT 1 FROM pos_refunds o WHERE o.ticket_id=k.id))`
@@ -285,7 +285,7 @@ func (s *Service) Settle(ctx context.Context, actor Actor, in Arrival) error {
 			return ErrTooMuch
 		}
 		if !fee.IsZero() {
-			charges, err := mappings.NewRepository(tx).Get(ctx, "POS", "pos.fee")
+			charges, err := mappings.NewRepository(tx).Get(ctx, actor.CompanyID, "POS", "pos.fee")
 			if err != nil {
 				return err
 			}

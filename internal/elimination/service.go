@@ -143,11 +143,11 @@ func (s *Service) PostRun(ctx context.Context, companies Reach, id int64, actorI
 		if err != nil {
 			return err
 		}
-		source, err := repo.LookupAccountID(ctx, run.Rule.AccountSource)
+		source, err := repo.LookupAccountID(ctx, run.Rule.SourceCompanyID, run.Rule.AccountSource)
 		if err != nil {
 			return err
 		}
-		target, err := repo.LookupAccountID(ctx, run.Rule.AccountTarget)
+		target, err := repo.LookupAccountID(ctx, run.Rule.TargetCompanyID, run.Rule.AccountTarget)
 		if err != nil {
 			return err
 		}

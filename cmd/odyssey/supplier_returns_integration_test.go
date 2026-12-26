@@ -21,7 +21,7 @@ func TestGoodsGoBackToTheSupplier(t *testing.T) {
 	ledger := p.controlAccounts()
 	loss := p.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','EXPENSE') RETURNING id`, "LOSS"+p.suffix[8:])
 	for key, account := range map[string]int64{"loss": loss, "gain": loss, "inventory": ledger["INVENTORY"]} {
-		p.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('INVENTORY',$1,$2) ON CONFLICT (module,key) DO UPDATE SET account_id=$2`, "inventory.adjustment."+key, account)
+		p.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('INVENTORY',$1,$2) ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=$2`, "inventory.adjustment."+key, account)
 	}
 	code := p.goods(p.company, "WIRE", "track_batch=TRUE")
 	product := p.id(`SELECT id FROM products WHERE sku=$1`, code)

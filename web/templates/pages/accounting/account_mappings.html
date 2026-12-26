@@ -5,15 +5,15 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1 class="page-title">{{ .Title }}</h1>
-            <p class="page-subtitle">Akun yang dipakai jurnal otomatis, untuk semua perusahaan. / The accounts that automatic journals use, for every company.</p>
+            <p class="page-subtitle">{{ if .Data.Own }}Akun yang dipakai jurnal otomatis perusahaan ini. Yang tidak dipilih memakai akun untuk semua perusahaan. / The accounts that automatic journals of this company use. What is not chosen uses the account for all companies.{{ else }}Akun yang dipakai jurnal otomatis, untuk semua perusahaan yang tidak memilih akunnya sendiri. / The accounts that automatic journals use, for every company that has not chosen its own.{{ end }}</p>
         </div>
-        <div class="page-header__actions"><a class="btn btn--secondary" href="/accounting/coa">Daftar akun / Chart of accounts</a></div>
+        <div class="page-header__actions">{{ if .Data.Own }}<a class="btn btn--secondary" href="/accounting/account-mappings">Untuk semua perusahaan / For all companies</a>{{ else if .Data.Company }}<a class="btn btn--secondary" href="/accounting/account-mappings?own=1">Untuk perusahaan ini saja / For this company only</a>{{ end }} <a class="btn btn--secondary" href="/accounting/coa">Daftar akun / Chart of accounts</a></div>
     </header>
     <div class="page-content">
         {{ if .Data.Error }}<div class="alert alert-error" role="alert">{{ .Data.Error }}</div>{{ end }}
         {{ if .Data.Missing }}<div class="alert alert-warning" role="status"><strong>{{ .Data.Missing }}</strong> <span>posting belum memiliki akun; dokumennya akan ditolak. / postings have no account yet; their documents are refused.</span></div>{{ end }}
         <form method="post" action="/accounting/account-mappings">
-            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">{{ if .Data.Own }}<input type="hidden" name="own" value="1">{{ end }}
             {{ range .Data.Groups }}
             <section class="card mb-6">
                 <div class="card-header"><h2 class="card-title">{{ .Title }}</h2></div>
@@ -23,7 +23,7 @@
                         <label class="form-label" for="{{ .Field }}">{{ .Label }}</label>
                         <input type="hidden" name="opened:{{ .Field }}" value="{{ .Mapped }}">
                         <select class="form-select" id="{{ .Field }}" name="{{ .Field }}" {{ if not $.Data.MayChange }}disabled{{ end }} {{ if .Missing }}aria-describedby="{{ .Field }}-missing"{{ end }}>
-                            <option data-bilingual value="">-- belum dipilih / not chosen --</option>
+                            {{ if .ForAll }}<option value="">= {{ .ForAll }}</option>{{ else }}<option data-bilingual value="">-- {{ if $.Data.Own }}seperti semua perusahaan / as for all companies{{ else }}belum dipilih / not chosen{{ end }} --</option>{{ end }}
                             {{ range .Choices }}<option value="{{ .ID }}" {{ if .Selected }}selected{{ end }}>{{ .Code }} — {{ .Name }}</option>{{ end }}
                         </select>
                         {{ if .Changed }}<p class="text-danger text-sm">Diubah oleh orang lain / Changed by somebody else</p>{{ end }}

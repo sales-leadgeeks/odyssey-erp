@@ -200,7 +200,7 @@ func seedMatchingPolicyAndMappings(ctx context.Context, pool *pgxpool.Pool) erro
 			tag, err := tx.Exec(ctx, `
 				INSERT INTO account_mappings (module, key, account_id)
 				SELECT $1, $2, a.id FROM accounts a WHERE a.code = $3
-				ON CONFLICT (module, key) DO NOTHING`, posting.Module, posting.Key, devMappings[posting.Key])
+				ON CONFLICT (module, key, company_id) DO NOTHING`, posting.Module, posting.Key, devMappings[posting.Key])
 			if err != nil {
 				return fmt.Errorf("account mapping %s: %w", posting.Key, err)
 			}
@@ -648,7 +648,7 @@ func seedMasterData(ctx context.Context, pool *pgxpool.Pool) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO branches (company_id, code, name, address)
 			SELECT c.id, $2, $3, $4 FROM companies c WHERE c.code = $1
-			ON CONFLICT (code) DO NOTHING`, b.companyCode, b.code, b.name, b.address)
+			ON CONFLICT (code, company_id) DO NOTHING`, b.companyCode, b.code, b.name, b.address)
 		if err != nil {
 			return err
 		}
@@ -671,7 +671,7 @@ func seedMasterData(ctx context.Context, pool *pgxpool.Pool) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO warehouses (branch_id, code, name, address)
 			SELECT b.id, $2, $3, $4 FROM branches b WHERE b.code = $1
-			ON CONFLICT (code) DO NOTHING`, w.branchCode, w.code, w.name, w.address)
+			ON CONFLICT (code, branch_id) DO NOTHING`, w.branchCode, w.code, w.name, w.address)
 		if err != nil {
 			return err
 		}
@@ -736,7 +736,7 @@ func seedMasterData(ctx context.Context, pool *pgxpool.Pool) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO categories (code, name, parent_id)
 			VALUES ($1, $2, $3)
-			ON CONFLICT (code) DO NOTHING`, c.code, c.name, c.parentID)
+			ON CONFLICT (code, company_id) DO NOTHING`, c.code, c.name, c.parentID)
 		if err != nil {
 			return err
 		}
@@ -760,7 +760,7 @@ func seedMasterData(ctx context.Context, pool *pgxpool.Pool) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO suppliers (code, name, phone, email, address, is_active)
 			VALUES ($1, $2, $3, $4, $5, TRUE)
-			ON CONFLICT (code) DO NOTHING`, s.code, s.name, s.phone, s.email, s.address)
+			ON CONFLICT (code, company_id) DO NOTHING`, s.code, s.name, s.phone, s.email, s.address)
 		if err != nil {
 			return err
 		}
@@ -792,7 +792,7 @@ func seedMasterData(ctx context.Context, pool *pgxpool.Pool) error {
 			SELECT $1, $2, c.id, u.id, $5, t.id, TRUE
 			FROM categories c, units u, taxes t
 			WHERE c.code = $3 AND u.code = $4 AND t.code = $6
-			ON CONFLICT (sku) DO NOTHING`, p.sku, p.name, p.categoryCode, p.unitCode, p.price, p.taxCode)
+			ON CONFLICT (sku, company_id) DO NOTHING`, p.sku, p.name, p.categoryCode, p.unitCode, p.price, p.taxCode)
 		if err != nil {
 			return err
 		}
@@ -863,7 +863,7 @@ func seedAccounting(ctx context.Context, pool *pgxpool.Pool) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO accounts (code, name, type, is_active)
 			VALUES ($1, $2, $3::account_type, TRUE)
-			ON CONFLICT (code) DO NOTHING`, a.code, a.name, a.accType)
+			ON CONFLICT (code, company_id) DO NOTHING`, a.code, a.name, a.accType)
 		if err != nil {
 			return err
 		}

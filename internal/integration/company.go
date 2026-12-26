@@ -69,6 +69,7 @@ type books struct {
 func (h *Hooks) booksOf(ctx context.Context, tx pgx.Tx, query owner, id int64) (books, error) {
 	if h.owns != nil {
 		company, err := h.owns(query, id)
+		h.company = company
 		return books{Company: company}, err
 	}
 	var company *int64
@@ -80,6 +81,6 @@ func (h *Hooks) booksOf(ctx context.Context, tx pgx.Tx, query owner, id int64) (
 	if company == nil || *company <= 0 {
 		return b, fmt.Errorf("integration: document %d: %w", id, shared.ErrCompanyRequired)
 	}
-	b.Company = *company
+	b.Company, h.company = *company, *company
 	return b, nil
 }

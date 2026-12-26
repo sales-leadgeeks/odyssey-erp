@@ -109,7 +109,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			err := tx.QueryRow(ctx, `
 				INSERT INTO accounts (code, name, type, parent_id, is_active, company_id, created_at, updated_at)
 				VALUES ($1, $2, $3::account_type, $4, TRUE, NULL, NOW(), NOW())
-				ON CONFLICT (code) DO UPDATE SET
+				ON CONFLICT (code, company_id) DO UPDATE SET
 					name = EXCLUDED.name,
 					type = EXCLUDED.type,
 					parent_id = EXCLUDED.parent_id,
@@ -225,12 +225,11 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			}
 
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO account_mappings (module, key, account_id, company_id, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, NOW(), NOW())
-				ON CONFLICT (module, key) DO UPDATE SET
+				INSERT INTO account_mappings (module, key, account_id, created_at, updated_at)
+				VALUES ($1, $2, $3, NOW(), NOW())
+				ON CONFLICT (module, key, company_id) DO UPDATE SET
 					account_id = EXCLUDED.account_id,
-					company_id = EXCLUDED.company_id,
-					updated_at = NOW()`, module, key, accID, sctx.CompanyNTPID); err != nil {
+					updated_at = NOW()`, module, key, accID); err != nil {
 				return fmt.Errorf("upsert account mapping %q -> %q: %w", key, accCode, err)
 			}
 		}

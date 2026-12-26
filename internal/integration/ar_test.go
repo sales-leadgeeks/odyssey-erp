@@ -31,7 +31,7 @@ func (f periodFake) FindOpenPeriodByDate(context.Context, int64, time.Time) (per
 
 type mappingFake map[string]int64
 
-func (f mappingFake) Get(_ context.Context, _ string, key string) (mappings.AccountMapping, error) {
+func (f mappingFake) Get(_ context.Context, _ int64, _ string, key string) (mappings.AccountMapping, error) {
 	return mappings.AccountMapping{Key: key, AccountID: f[key]}, nil
 }
 

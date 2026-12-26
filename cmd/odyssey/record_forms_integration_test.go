@@ -25,7 +25,7 @@ func (f *httpSuite) everything(name string, companies ...int64) (int64, *sweepCl
 }
 
 func (f *httpSuite) product(company int64, name string) int64 {
-	category := f.id(`INSERT INTO categories(code,name) VALUES($1,'x') ON CONFLICT (code) DO UPDATE SET name='x' RETURNING id`, "C"+f.suffix)
+	category := f.id(`INSERT INTO categories(code,name) VALUES($1,'x') ON CONFLICT (code, company_id) DO UPDATE SET name='x' RETURNING id`, "C"+f.suffix)
 	unit := f.id(`INSERT INTO units(code,name) VALUES($1,'Unit') ON CONFLICT (code) DO UPDATE SET name='Unit' RETURNING id`, "U"+f.suffix)
 	return f.id(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) VALUES($1,$1,$2,$3,1,$4) RETURNING id`, name+f.suffix, category, unit, company)
 }

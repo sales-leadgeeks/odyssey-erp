@@ -228,9 +228,9 @@ func (r *Repository) SetStatus(ctx context.Context, id int64, status RunStatus) 
 	return r.queries.SetRunStatus(ctx, sqlc.SetRunStatusParams{ID: id, Status: sqlc.EliminationRunStatus(status)})
 }
 
-// LookupAccountID resolves an account code to identifier.
-func (r *Repository) LookupAccountID(ctx context.Context, code string) (int64, error) {
-	id, err := r.queries.LookupAccountID(ctx, code)
+// LookupAccountID returns the account that a company uses under a code.
+func (r *Repository) LookupAccountID(ctx context.Context, companyID int64, code string) (int64, error) {
+	id, err := r.queries.LookupAccountID(ctx, sqlc.LookupAccountIDParams{Code: code, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, ErrAccountNotFound

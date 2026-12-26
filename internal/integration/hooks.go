@@ -44,7 +44,7 @@ type PeriodRepository interface {
 
 // AccountMappingRepository provides mapping lookups.
 type AccountMappingRepository interface {
-	Get(ctx context.Context, module, key string) (mappings.AccountMapping, error)
+	Get(ctx context.Context, companyID int64, module, key string) (mappings.AccountMapping, error)
 }
 
 // Hooks wires domain events from operational modules into the general ledger.
@@ -53,6 +53,7 @@ type Hooks struct {
 	periodRepo  PeriodRepository
 	mappingRepo AccountMappingRepository
 	owns        func(owner, int64) (int64, error) // replaces the queries of booksOf in tests
+	company     int64                             // in whose books this posting goes, see booksOf
 }
 
 // ErrLedgerNotConfigured is returned by a posting hook whose ledger, period
@@ -77,10 +78,13 @@ func NewHooks(ledger Ledger, periodRepo PeriodRepository, mappingRepo AccountMap
 // second connection from the pool while holding one lets simultaneous postings
 // wait for each other.
 func (h *Hooks) on(tx pgx.Tx) *Hooks {
-	if h == nil || tx == nil {
-		return h
+	if h == nil {
+		return nil
 	}
 	bound := *h
+	if tx == nil {
+		return &bound
+	}
 	if repo, ok := h.periodRepo.(interface {
 		OnTx(tx pgx.Tx) periods.Repository
 	}); ok {
@@ -94,8 +98,12 @@ func (h *Hooks) on(tx pgx.Tx) *Hooks {
 	return &bound
 }
 
+// resolveAccount returns the account of the company whose books booksOf has found.
 func (h *Hooks) resolveAccount(ctx context.Context, module, key string) (int64, error) {
-	mapping, err := h.mappingRepo.Get(ctx, module, key)
+	if h.company <= 0 {
+		return 0, fmt.Errorf("integration: account %s.%s: %w", module, key, shared.ErrCompanyRequired)
+	}
+	mapping, err := h.mappingRepo.Get(ctx, h.company, module, key)
 	if err != nil {
 		return 0, err
 	}
@@ -464,6 +472,9 @@ func (h *Hooks) HandlePOSSalePosted(ctx context.Context, tx pgx.Tx, evt pos.Sale
 	if evt.TicketID == 0 || gross <= 0 {
 		return nil, errors.New("integration: POS sale amount required")
 	}
+	if _, err := h.booksOf(ctx, tx, ownerOfTicket, evt.TicketID); err != nil {
+		return nil, err
+	}
 	money := evt.Money
 	if len(money) == 0 {
 		money = []pos.Money{{Method: "CASH", Amount: gross}}
@@ -557,6 +568,9 @@ func (h *Hooks) HandlePOSRefunded(ctx context.Context, tx pgx.Tx, evt pos.Refund
 	if gross == 0 {
 		return nil // goods that were given away
 	}
+	if _, err := h.booksOf(ctx, tx, ownerOfTicket, evt.TicketID); err != nil {
+		return err
+	}
 	lines, err := h.tillRevenue(ctx, gross, tax)
 	if err != nil {
 		return err
@@ -599,6 +613,9 @@ func creditsOf(ctx context.Context, tx pgx.Tx, d document) ([]int64, error) {
 func (h *Hooks) HandleDrawerAccepted(ctx context.Context, tx pgx.Tx, evt pos.DrawerPostedEvent) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
+		return err
+	}
+	if _, err := h.booksOf(ctx, tx, ownerOfSession, evt.SessionID); err != nil {
 		return err
 	}
 	cash, err := h.resolveAccount(ctx, "POS", "pos.cash")

@@ -35,7 +35,7 @@ func TestTheWorkerBooksThePaymentsItRegisters(t *testing.T) {
 	invoice := id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,total,status,due_at,posted_at) VALUES($1,$2,'IDR',1000,1000,'POSTED',CURRENT_DATE,NOW()) RETURNING id`, "W"+suffix, customer)
 	for _, key := range []string{"ar.payment.cash", "ar.payment.ar"} {
 		account := id(`INSERT INTO accounts(code,name,type) VALUES($1,'x','ASSET') RETURNING id`, key[len(key)-2:]+suffix[8:])
-		_, err := pool.Exec(t.Context(), `INSERT INTO account_mappings(module,key,account_id) VALUES('AR',$1,$2) ON CONFLICT (module,key) DO NOTHING`, key, account)
+		_, err := pool.Exec(t.Context(), `INSERT INTO account_mappings(module,key,account_id) VALUES('AR',$1,$2) ON CONFLICT (module, key, company_id) DO NOTHING`, key, account)
 		require.NoError(t, err)
 	}
 	service := newWorkerARService(pool, nil, fx.Resolver{Repo: fx.NewRepository(pool)})

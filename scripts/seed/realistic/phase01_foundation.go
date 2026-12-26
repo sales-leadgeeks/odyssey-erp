@@ -394,7 +394,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 			err := tx.QueryRow(ctx, `
 				INSERT INTO branches (company_id, code, name, address, created_at, updated_at)
 				VALUES ($1, $2, $3, $4, NOW(), NOW())
-				ON CONFLICT (code) DO UPDATE SET
+				ON CONFLICT (code, company_id) DO UPDATE SET
 					company_id = EXCLUDED.company_id,
 					name = EXCLUDED.name,
 					address = EXCLUDED.address,
@@ -429,7 +429,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 			err := tx.QueryRow(ctx, `
 				INSERT INTO warehouses (branch_id, code, name, address, created_at, updated_at)
 				VALUES ($1, $2, $3, $4, NOW(), NOW())
-				ON CONFLICT (code) DO UPDATE SET
+				ON CONFLICT (code, branch_id) DO UPDATE SET
 					branch_id = EXCLUDED.branch_id,
 					name = EXCLUDED.name,
 					address = EXCLUDED.address,
@@ -566,7 +566,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 			err := tx.QueryRow(ctx, `
 				INSERT INTO categories (code, name, parent_id)
 				VALUES ($1, $2, NULL)
-				ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name
+				ON CONFLICT (code, company_id) DO UPDATE SET name = EXCLUDED.name
 				RETURNING id`, c.code, c.name).Scan(&catID)
 			if err != nil {
 				return fmt.Errorf("upsert category %q: %w", c.code, err)
@@ -628,7 +628,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 			err := tx.QueryRow(ctx, `
 				INSERT INTO products (sku, name, category_id, unit_id, price, tax_id, is_active, company_id, min_stock, reorder_target, cost_method, track_batch, track_serial)
 				VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8, $9, $10, $11, $12)
-				ON CONFLICT (sku) DO UPDATE SET
+				ON CONFLICT (sku, company_id) DO UPDATE SET
 					name = EXCLUDED.name,
 					category_id = EXCLUDED.category_id,
 					unit_id = EXCLUDED.unit_id,
@@ -675,7 +675,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 			err := tx.QueryRow(ctx, `
 				INSERT INTO suppliers (code, name, phone, email, address, is_active, company_id, tax_id)
 				VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7)
-				ON CONFLICT (code) DO UPDATE SET
+				ON CONFLICT (code, company_id) DO UPDATE SET
 					name = EXCLUDED.name,
 					phone = EXCLUDED.phone,
 					email = EXCLUDED.email,

@@ -35,7 +35,7 @@ func newTillSuite(t *testing.T) *tillSuite {
 	f.terminal = f.id(`INSERT INTO pos_terminals(company_id,code,name,warehouse_id) VALUES($1,'K1','Kasir',$2) RETURNING id`, f.company, f.warehouse)
 	for _, m := range []struct{ module, key, kind string }{{"POS", "pos.cash", "ASSET"}, {"POS", "pos.sales", "REVENUE"}, {"AR", "ar.invoice.tax", "LIABILITY"}} {
 		account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite',$2::account_type) RETURNING id`, m.key[len(m.key)-4:]+f.suffix[8:], m.kind)
-		f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES($1,$2,$3) ON CONFLICT (module,key) DO UPDATE SET account_id=$3`, m.module, m.key, account)
+		f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES($1,$2,$3) ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=$3`, m.module, m.key, account)
 		f.accounts = append(f.accounts, account)
 	}
 	// Money of cards stays with the till, unless a test chooses an account for it.

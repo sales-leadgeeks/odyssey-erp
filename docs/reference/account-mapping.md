@@ -5,8 +5,16 @@ account that is not chosen refuses the documents that need it; nothing falls bac
 to another one.
 
 - Choose them under Finance, Account mapping (`/accounting/account-mappings`, not
-  in `v0.10-core`). A mapping holds for every company, so changing it takes
-  `org.edit` and an account that all companies use. Each change is audited.
+  in `v0.10-core`). What is chosen there holds for every company, so changing it
+  takes `org.edit` and an account that all companies use. Each change is audited.
+- **For this company only** opens the same list for the active company, for
+  whoever has `finance.gl.edit` there. It may choose its own accounts or shared
+  ones; what it leaves empty is the account of all companies. If its own account
+  is switched off, its documents are refused: they do not go to the account of
+  the others in silence.
+- Change `grn.grir` or a receivable or payable account when it is empty: what was
+  posted before stays where it is, and the invoice that settles it goes to the
+  new account.
 - `make seed-phase4` fills them for the chart in `samples/coa.csv`, and
   `make seed-realistic` for its own.
 - They are stored in `account_mappings`. The list is

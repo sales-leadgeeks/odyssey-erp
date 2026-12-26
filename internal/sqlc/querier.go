@@ -55,7 +55,7 @@ type Querier interface {
 	// company uses or from before 000179, are read with company_id NULL, which the page allows
 	// to administrators of the whole installation.
 	AuditTimelineWindow(ctx context.Context, arg AuditTimelineWindowParams) ([]AuditTimelineWindowRow, error)
-	AuthGetUserByEmail(ctx context.Context, email string) (AuthGetUserByEmailRow, error)
+	AuthGetUserByEmail(ctx context.Context, dollar_1 string) (AuthGetUserByEmailRow, error)
 	AuthGetUserByID(ctx context.Context, id int64) (AuthGetUserByIDRow, error)
 	// The average cost of a product in the other warehouses of the company, null
 	// when none of them has it.
@@ -917,7 +917,8 @@ type Querier interface {
 	// locked in id order so no two writers can take them in opposite orders.
 	LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error)
 	LockSerials(ctx context.Context, arg LockSerialsParams) ([]LockSerialsRow, error)
-	LookupAccountID(ctx context.Context, code string) (int64, error)
+	// The account that a company uses under a code: its own, or a shared one. There is never both.
+	LookupAccountID(ctx context.Context, arg LookupAccountIDParams) (int64, error)
 	// Where the goods of a lot came from and went, in all warehouses of the company.
 	LotMovements(ctx context.Context, arg LotMovementsParams) ([]LotMovementsRow, error)
 	// Read once to know which balance to lock, and again under that lock.

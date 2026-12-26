@@ -10,11 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/integration"
 )
 
 func TestAccountsOfAutomaticPostingsCanBeChosen(t *testing.T) {
@@ -85,8 +90,75 @@ func TestAccountsOfAutomaticPostingsCanBeChosen(t *testing.T) {
 	// An account that is not active any more takes no postings.
 	f.exec(`UPDATE accounts SET is_active=FALSE WHERE id=$1::bigint`, till)
 	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "AR:ar.payment.cash-missing")
-	_, err := mappings.NewRepository(f.pool).Get(context.Background(), "AR", "ar.payment.cash")
+	_, err := mappings.NewRepository(f.pool).Get(context.Background(), company, "AR", "ar.payment.cash")
 	require.ErrorIs(t, err, accountingshared.ErrMappingNotFound)
+}
+
+// TestACompanyPostsToItsOwnAccounts: what it chooses for itself takes the place of what holds for all, and nobody else
+// notices. Without a choice, or after taking it back, the account of all companies is used.
+func TestACompanyPostsToItsOwnAccounts(t *testing.T) {
+	f := newHTTPSuiteFor(t, "v0.11-finance")
+	first, customer, _ := f.company("A")
+	second, theirs, _ := f.company("B")
+	const page = "/accounting/account-mappings?own=1"
+	accountant := f.user("accountant", first, "finance.gl.view", "finance.gl.edit", "finance.ar.view", "finance.ar.post", "finance.ar.edit")
+	f.user("reader", first, "finance.gl.view")
+	account := func(code, kind string, owner any) int64 {
+		return f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,$1,$2::account_type,$3) RETURNING id`, code+f.suffix[8:], kind, owner)
+	}
+	general, sales := account("GEN", "ASSET", nil), account("SAL", "REVENUE", nil)
+	mine, foreign := account("MINE", "ASSET", first), account("FOREIGN", "ASSET", second)
+	kept := "keep" + f.suffix[8:]
+	f.exec(`CREATE TABLE ` + kept + ` AS SELECT * FROM account_mappings`)
+	t.Cleanup(func() {
+		_, err := f.pool.Exec(context.Background(), `DELETE FROM account_mappings; INSERT INTO account_mappings SELECT * FROM `+kept+`; DROP TABLE `+kept)
+		require.NoError(t, err)
+	})
+	f.exec(`DELETE FROM account_mappings WHERE key IN ('ar.invoice.ar','ar.invoice.revenue')`)
+	f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('AR','ar.invoice.ar',$1),('AR','ar.invoice.revenue',$2)`, general, sales)
+	used := func(company, customer int64) string {
+		t.Helper()
+		id := f.id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,total,status,due_at,posted_at) VALUES('M-'||nextval('ar_invoices_id_seq')||$1,$2,'IDR',100,100,'POSTED',NOW(),NOW()) RETURNING id`, f.suffix, customer)
+		hooks := integration.NewHooks(journals.NewService(journals.NewRepository(f.pool), nil, nil), periods.NewRepository(f.pool), mappings.NewRepository(f.pool))
+		now := time.Now()
+		if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			return hooks.CreateARPostingJournalTx(t.Context(), tx, &ar.ARInvoice{ID: id, Number: "M", Total: 100, Currency: "IDR", PostedAt: &now, PostedBy: &accountant})
+		}); err != nil {
+			return err.Error()
+		}
+		return f.text(`SELECT a.name||' '||e.company_id FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id JOIN accounts a ON a.id=l.account_id WHERE l.debit>0 AND e.company_id=$1 ORDER BY e.id DESC LIMIT 1`, company)
+	}
+	name := func(code string, company int64) string { return fmt.Sprint(code, f.suffix[8:], " ", company) }
+	require.Equal(t, name("GEN", first), used(first, customer))
+
+	c := f.signIn("accountant")
+	form := func(opened, id int64) url.Values {
+		value := ""
+		if id != 0 {
+			value = fmt.Sprint(id)
+		}
+		return url.Values{"own": {"1"}, "opened:AR:ar.invoice.ar": {fmt.Sprint(opened)}, "AR:ar.invoice.ar": {value}}
+	}
+	body := c.do(http.MethodGet, page, nil, nil).Body.String()
+	require.Contains(t, body, "= GEN"+f.suffix[8:])
+	require.Contains(t, body, "MINE"+f.suffix[8:])
+	require.NotContains(t, body, "FOREIGN"+f.suffix[8:])
+	require.Equal(t, http.StatusBadRequest, c.do(http.MethodPost, page, form(0, foreign), nil).Code)
+	require.Equal(t, http.StatusForbidden, f.signIn("reader").do(http.MethodPost, page, form(0, mine), nil).Code)
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, page, form(0, mine), nil).Code)
+	require.Equal(t, name("MINE", first), used(first, customer))
+	require.Equal(t, name("GEN", second), used(second, theirs), "nobody else")
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='account_mapping' AND entity_id='AR:ar.invoice.ar' AND company_id=$1 AND actor_id=$2`, first, accountant))
+	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), fmt.Sprintf(`<option value="%d" selected>`, mine))
+
+	// Its own account is switched off: the books of the others are not used in silence.
+	f.exec(`UPDATE accounts SET is_active=FALSE WHERE id=$1`, mine)
+	require.Contains(t, used(first, customer), "mapping not found")
+	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), `AR:ar.invoice.ar-missing`)
+	require.Equal(t, http.StatusConflict, c.do(http.MethodPost, page, form(general, 0), nil).Code, "somebody else has changed it")
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, page, form(mine, 0), nil).Code)
+	require.Equal(t, name("GEN", first), used(first, customer))
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM account_mappings WHERE company_id=$1`, first))
 }
 
 // TestARateCanBeEntered: a document in a foreign currency waits for one.

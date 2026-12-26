@@ -18,7 +18,7 @@ func TestGetRejectsIncompleteMappingKeyBeforeDatabase(t *testing.T) {
 		{module: "", key: "invoice"},
 		{module: "sales", key: ""},
 	} {
-		if _, err := repo.Get(context.Background(), tc.module, tc.key); err == nil {
+		if _, err := repo.Get(context.Background(), 7, tc.module, tc.key); err == nil {
 			t.Fatalf("Get(%q, %q) accepted an incomplete key", tc.module, tc.key)
 		}
 	}
@@ -31,11 +31,11 @@ func TestGetNormalizesModuleAndMapsRows(t *testing.T) {
 	}
 	defer db.Close()
 	repo := &repository{db: db}
-	db.ExpectQuery("FROM account_mappings m JOIN accounts a ON a.id=m.account_id AND a.is_active").
-		WithArgs("SALES", "invoice").
+	db.ExpectQuery("company_id NULLS LAST LIMIT 1\\) m JOIN accounts a ON a.id=m.account_id AND a.is_active").
+		WithArgs("SALES", "invoice", int64(7)).
 		WillReturnRows(pgxmock.NewRows([]string{"module", "key", "account_id", "created_at", "updated_at"}).
 			AddRow("SALES", "invoice", int64(12), nil, nil))
-	mapping, err := repo.Get(context.Background(), "sales", "invoice")
+	mapping, err := repo.Get(context.Background(), 7, "sales", "invoice")
 	if err != nil || mapping.Module != "SALES" || mapping.AccountID != 12 {
 		t.Fatalf("Get() = %#v, %v", mapping, err)
 	}
@@ -51,9 +51,9 @@ func TestGetMapsMissingRowsToDomainError(t *testing.T) {
 	}
 	defer db.Close()
 	repo := &repository{db: db}
-	db.ExpectQuery("FROM account_mappings m JOIN accounts a ON a.id=m.account_id AND a.is_active").
-		WithArgs("SALES", "missing").WillReturnRows(pgxmock.NewRows([]string{"module", "key", "account_id", "created_at", "updated_at"}))
-	_, err = repo.Get(context.Background(), "SALES", "missing")
+	db.ExpectQuery("company_id NULLS LAST LIMIT 1\\) m JOIN accounts a ON a.id=m.account_id AND a.is_active").
+		WithArgs("SALES", "missing", int64(7)).WillReturnRows(pgxmock.NewRows([]string{"module", "key", "account_id", "created_at", "updated_at"}))
+	_, err = repo.Get(context.Background(), 7, "SALES", "missing")
 	if !errors.Is(err, shared.ErrMappingNotFound) {
 		t.Fatalf("Get() error = %v", err)
 	}

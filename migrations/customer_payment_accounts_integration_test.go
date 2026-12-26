@@ -11,7 +11,7 @@ import (
 
 func TestCustomerPaymentsGetTheAccountsAlreadyInUse(t *testing.T) {
 	const name = "000162_customer_payment_accounts"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000219_account_mapping_by_company", name) // which changed the key of the table
 	ctx := context.Background()
 	account := func(code string) (id int64) {
 		require.NoError(t, tx.QueryRow(ctx, `INSERT INTO accounts(code,name,type) VALUES($1,'x','ASSET') RETURNING id`, code).Scan(&id))

@@ -44,6 +44,7 @@ func (h *Hooks) PostRevaluationTx(ctx context.Context, tx pgx.Tx, p revaluation.
 	if err := h.ledgerReady(); err != nil {
 		return err
 	}
+	h.company = p.CompanyID
 	periods, days, err := h.monthsOf(ctx, p.CompanyID, p.Day)
 	if err != nil {
 		return err

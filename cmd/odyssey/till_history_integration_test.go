@@ -26,7 +26,7 @@ import (
 // chosen gives the till an account of its own for a purpose, for the time of the test.
 func (f *tillSuite) chosen(key, kind string) int64 {
 	account := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,$2,$3::account_type) RETURNING id`, key[4:min(len(key), 8)]+f.suffix[6:], key, kind)
-	f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('POS',$1,$2) ON CONFLICT (module,key) DO UPDATE SET account_id=$2`, key, account)
+	f.exec(`INSERT INTO account_mappings(module,key,account_id) VALUES('POS',$1,$2) ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=$2`, key, account)
 	f.t.Cleanup(func() {
 		_, err := f.pool.Exec(context.Background(), `DELETE FROM account_mappings WHERE module='POS' AND key=$1`, key)
 		require.NoError(f.t, err)

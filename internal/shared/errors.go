@@ -117,6 +117,12 @@ func UserSafeMessage(err error) string {
 		}
 	}
 
+	// The database refuses a second row with the same code or number. That is no secret, and somebody can do something about it.
+	var refused interface{ SQLState() string }
+	if errors.As(err, &refused) && refused.SQLState() == "23505" {
+		return "Kode atau nomor ini sudah dipakai / This code or number is already used"
+	}
+
 	// For unknown errors, return generic message (don't leak internals)
 	return "An unexpected error occurred. Please try again."
 }

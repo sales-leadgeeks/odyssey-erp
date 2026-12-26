@@ -3,7 +3,10 @@ package shared
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestRegisterUserSafeMessage(t *testing.T) {
@@ -26,5 +29,15 @@ func TestRegisterUserSafeMessage(t *testing.T) {
 				t.Fatalf("UserSafeMessage=%q want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestACodeThatIsTakenSaysSo(t *testing.T) {
+	taken := fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23505", Message: "duplicate key value violates unique constraint \"suppliers_code_key\""})
+	if got := UserSafeMessage(taken); !strings.Contains(got, "already used") || strings.Contains(got, "suppliers") {
+		t.Fatalf("UserSafeMessage() = %q", got)
+	}
+	if got := UserSafeMessage(&pgconn.PgError{Code: "23503"}); strings.Contains(got, "already used") {
+		t.Fatalf("UserSafeMessage() = %q", got)
 	}
 }

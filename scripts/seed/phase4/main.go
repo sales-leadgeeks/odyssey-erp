@@ -75,7 +75,7 @@ func seedChartOfAccounts(ctx context.Context, pool *pgxpool.Pool) error {
 		var id int64
 		err := tx.QueryRow(ctx, `INSERT INTO accounts (code, name, type, parent_id, is_active, created_at, updated_at)
 VALUES ($1,$2,$3,$4,TRUE,NOW(),NOW())
-ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, type=EXCLUDED.type, parent_id=EXCLUDED.parent_id, is_active=EXCLUDED.is_active, updated_at=NOW()
+ON CONFLICT (code, company_id) DO UPDATE SET name=EXCLUDED.name, type=EXCLUDED.type, parent_id=EXCLUDED.parent_id, is_active=EXCLUDED.is_active, updated_at=NOW()
 RETURNING id`, code, name, accType, parent).Scan(&id)
 		if err != nil {
 			return fmt.Errorf("upsert account %s: %w", code, err)
@@ -144,7 +144,7 @@ func seedMappings(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO account_mappings (module, key, account_id, created_at, updated_at)
 VALUES ($1,$2,$3,NOW(),NOW())
-ON CONFLICT (module, key) DO UPDATE SET account_id=EXCLUDED.account_id, updated_at=NOW()`, module, mappingKey, accountID); err != nil {
+ON CONFLICT (module, key, company_id) DO UPDATE SET account_id=EXCLUDED.account_id, updated_at=NOW()`, module, mappingKey, accountID); err != nil {
 			return fmt.Errorf("upsert mapping %s: %w", key, err)
 		}
 	}
