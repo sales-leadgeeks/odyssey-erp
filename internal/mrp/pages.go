@@ -270,9 +270,9 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 		}
 		// What it has cost so far. Goods are those that were received; Left is work that they have not taken.
 		type sums struct{ Material, Work, Suppliers, InGoods, Left, Each, Difference float64 }
-		costs, err := rowsOf[sums](ctx, h, `WITH x AS (SELECT COALESCE((SELECT SUM(c.extended_amount) FROM mrp_production_receipt_costs c JOIN mrp_production_events e ON e.id=c.production_event_id WHERE e.work_order_id=$1),0) AS material,
-				COALESCE((SELECT SUM(amount) FILTER (WHERE report_id IS NOT NULL) FROM mrp_work_order_costs WHERE work_order_id=$1),0) AS work,COALESCE((SELECT SUM(amount) FILTER (WHERE subcontract_id IS NOT NULL) FROM mrp_work_order_costs WHERE work_order_id=$1),0) AS suppliers,
-				COALESCE((SELECT SUM(work_cost) FROM mrp_production_events WHERE work_order_id=$1),0) AS taken,COALESCE((SELECT work_left+settled FROM mrp_work_order_roundings WHERE work_order_id=$1 AND closed_at IS NOT NULL),0) AS difference,(SELECT completed_qty FROM mrp_work_orders WHERE id=$1 AND company_id=$2) AS made)
+		costs, err := rowsOf[sums](ctx, h, `WITH x AS (SELECT COALESCE((SELECT SUM(c.extended_amount) FROM mrp_production_receipt_costs c JOIN mrp_production_events e ON e.id=c.production_event_id WHERE e.work_order_id=$1 AND e.company_id=$2),0) AS material,
+				COALESCE((SELECT SUM(amount) FILTER (WHERE report_id IS NOT NULL) FROM mrp_work_order_costs WHERE work_order_id=$1 AND company_id=$2),0) AS work,COALESCE((SELECT SUM(amount) FILTER (WHERE subcontract_id IS NOT NULL) FROM mrp_work_order_costs WHERE work_order_id=$1 AND company_id=$2),0) AS suppliers,
+				COALESCE((SELECT SUM(work_cost) FROM mrp_production_events WHERE work_order_id=$1 AND company_id=$2),0) AS taken,COALESCE((SELECT work_left+settled FROM mrp_work_order_roundings WHERE work_order_id=$1 AND company_id=$2 AND closed_at IS NOT NULL),0) AS difference,(SELECT completed_qty FROM mrp_work_orders WHERE id=$1 AND company_id=$2) AS made)
 			SELECT material::float8,work::float8,suppliers::float8,(material+taken)::float8,(work+suppliers-taken)::float8,COALESCE((material+taken)/NULLIF(made,0),0)::float8,difference::float8 FROM x`, id, company)
 		if err != nil {
 			return nil, err

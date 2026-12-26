@@ -290,8 +290,9 @@ type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-func (s *DecisionService) decisions(ctx context.Context, q querier, where string, args ...any) ([]Decision, error) {
-	rows, err := q.Query(ctx, decisionQuery+where, args...)
+// decisions reads those of a query that begins with decisionQuery.
+func (s *DecisionService) decisions(ctx context.Context, q querier, query string, args ...any) ([]Decision, error) {
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -310,11 +311,11 @@ func (s *DecisionService) decisions(ctx context.Context, q querier, where string
 
 // load reads a decision with its votes and evidence; lock holds it.
 func (s *DecisionService) load(ctx context.Context, tx pgx.Tx, companyID, id int64, lock bool) (Decision, error) {
-	where := ` AND d.id=$2`
+	query := decisionQuery + ` AND d.id=$2`
 	if lock {
-		where += ` FOR UPDATE OF d`
+		query = decisionQuery + ` AND d.id=$2 FOR UPDATE OF d`
 	}
-	found, err := s.decisions(ctx, tx, where, companyID, id)
+	found, err := s.decisions(ctx, tx, query, companyID, id)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -383,7 +384,7 @@ const listedDecisions = 100
 // List returns decisions, those that wait first. waiting leaves out what is closed.
 func (s *DecisionService) List(ctx context.Context, companyID, userID int64, waiting bool, page int) (list []Decision, more bool, err error) {
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		list, err = s.decisions(ctx, tx, ` AND (NOT $2 OR `+decisionStatus+`='OPEN') ORDER BY `+decisionStatus+`='OPEN' DESC,d.id DESC LIMIT $3 OFFSET $4`, companyID, waiting, listedDecisions+1, (page-1)*listedDecisions)
+		list, err = s.decisions(ctx, tx, decisionQuery+` AND (NOT $2 OR `+decisionStatus+`='OPEN') ORDER BY `+decisionStatus+`='OPEN' DESC,d.id DESC LIMIT $3 OFFSET $4`, companyID, waiting, listedDecisions+1, (page-1)*listedDecisions)
 		if err != nil {
 			return err
 		}

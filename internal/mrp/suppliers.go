@@ -36,7 +36,7 @@ func (e *ProductionExecutor) Send(ctx context.Context, in SendInput) (id int64, 
 	key := strings.TrimSpace(in.IdempotencyKey)
 	_, err = e.ofStep(ctx, in.CompanyID, `SELECT work_order_id FROM mrp_work_order_operations WHERE id=$1 AND company_id=$2`, in.OperationID, func(tx pgx.Tx, order *WorkOrder) error {
 		if id, err = doneBefore(ctx, tx, key, `SELECT s.id,(s.supplier_id,s.sent_quantity,UPPER(COALESCE(p.number,'')))=($3::bigint,ROUND($4::numeric,4),UPPER(TRIM($5::text))) AND COALESCE(s.sent_cost=ROUND($6::numeric,2),TRUE)
-			FROM mrp_subcontract_operations s LEFT JOIN pos p ON p.id=s.po_id WHERE s.idempotency_key=$1 AND s.operation_id=$2`, in.OperationID, in.SupplierID, in.Quantity, in.ServiceOrder, in.Cost); err != nil || id != 0 {
+			FROM mrp_subcontract_operations s LEFT JOIN pos p ON p.id=s.po_id WHERE s.idempotency_key=$1 AND s.operation_id=$2 AND s.company_id=$7`, in.OperationID, in.SupplierID, in.Quantity, in.ServiceOrder, in.Cost, in.CompanyID); err != nil || id != 0 {
 			return err
 		}
 		cost := 0.0
@@ -165,7 +165,7 @@ type ReceiveInput struct {
 func (e *ProductionExecutor) ReceiveFromSupplier(ctx context.Context, in ReceiveInput) error {
 	return e.atSupplier(ctx, in.CompanyID, in.ID, func(tx pgx.Tx, order *WorkOrder, o *outside) error {
 		key, inspect := strings.TrimSpace(in.IdempotencyKey), in.Inspect || in.InspectionID != 0
-		if id, err := doneBefore(ctx, tx, key, `SELECT id,(quantity,inspected,COALESCE(qms_inspection_id,0))=(ROUND($3::numeric,4),$4::boolean,$5::bigint) FROM mrp_subcontract_deliveries WHERE idempotency_key=$1 AND subcontract_id=$2`, o.id, in.Quantity, inspect, in.InspectionID); err != nil || id != 0 {
+		if id, err := doneBefore(ctx, tx, key, `SELECT id,(quantity,inspected,COALESCE(qms_inspection_id,0))=(ROUND($3::numeric,4),$4::boolean,$5::bigint) FROM mrp_subcontract_deliveries WHERE idempotency_key=$1 AND subcontract_id=$2 AND company_id=$6`, o.id, in.Quantity, inspect, in.InspectionID, in.CompanyID); err != nil || id != 0 {
 			return err
 		}
 		n := units(in.Quantity)
@@ -215,7 +215,7 @@ func (e *ProductionExecutor) JudgeSupplierGoods(ctx context.Context, in OutcomeI
 	}
 	in.Reason = ""
 	return e.outcome(ctx, in, yes, again, no, func(tx pgx.Tx, order *WorkOrder, o *outside) error {
-		d, err := deliveryOf(ctx, tx, o.id, in.DeliveryID, `quantity-accepted_quantity-returned_quantity-rejected_quantity`)
+		d, err := deliveryOf(ctx, tx, o.id, in.DeliveryID, false)
 		if err != nil {
 			return err
 		}
@@ -251,7 +251,7 @@ func (e *ProductionExecutor) TakeBackSupplierGoods(ctx context.Context, in Outco
 		if order.Status != "RELEASED" && order.Status != "IN_PROGRESS" {
 			return refuse("Perintah produksi ini sudah berakhir. Minta nota debit untuk tagihan pemasoknya di pembelian. / This order has ended. Ask for a debit note on the invoice of the supplier under purchasing.")
 		}
-		d, err := deliveryOf(ctx, tx, o.id, in.DeliveryID, `accepted_quantity`)
+		d, err := deliveryOf(ctx, tx, o.id, in.DeliveryID, true)
 		if err != nil {
 			return err
 		}
@@ -265,8 +265,8 @@ func (e *ProductionExecutor) TakeBackSupplierGoods(ctx context.Context, in Outco
 // outcome does something about the goods of a delivery once for each key.
 func (e *ProductionExecutor) outcome(ctx context.Context, in OutcomeInput, accepted, back, refused int64, do func(pgx.Tx, *WorkOrder, *outside) error) error {
 	return e.atSupplier(ctx, in.CompanyID, in.ID, func(tx pgx.Tx, order *WorkOrder, o *outside) error {
-		id, err := doneBefore(ctx, tx, strings.TrimSpace(in.IdempotencyKey), `SELECT x.id,(x.accepted,x.returned,x.rejected,x.reason)=($3::numeric,$4::numeric,$5::numeric,$6::text) AND $7::bigint IN (0,d.id) FROM mrp_subcontract_outcomes x JOIN mrp_subcontract_deliveries d ON d.id=x.delivery_id WHERE x.idempotency_key=$1 AND d.subcontract_id=$2`,
-			o.id, fromUnits(accepted), fromUnits(back), fromUnits(refused), in.Reason, in.DeliveryID)
+		id, err := doneBefore(ctx, tx, strings.TrimSpace(in.IdempotencyKey), `SELECT x.id,(x.accepted,x.returned,x.rejected,x.reason)=($3::numeric,$4::numeric,$5::numeric,$6::text) AND $7::bigint IN (0,d.id) FROM mrp_subcontract_outcomes x JOIN mrp_subcontract_deliveries d ON d.id=x.delivery_id WHERE x.idempotency_key=$1 AND d.subcontract_id=$2 AND d.company_id=$8`,
+			o.id, fromUnits(accepted), fromUnits(back), fromUnits(refused), in.Reason, in.DeliveryID, in.CompanyID)
 		if err != nil || id != 0 {
 			return err
 		}
@@ -277,9 +277,11 @@ func (e *ProductionExecutor) outcome(ctx context.Context, in OutcomeInput, accep
 // delivery is one from a supplier, with the quantity that something can be said about.
 type delivery struct{ id, inspection, quantity int64 }
 
-// deliveryOf finds a delivery of a step at a supplier that has some of a quantity left.
-func deliveryOf(ctx context.Context, tx pgx.Tx, outside, id int64, quantity string) (delivery, error) {
-	rows, err := tx.Query(ctx, `SELECT id,COALESCE(qms_inspection_id,0),((`+quantity+`)*10000)::bigint FROM mrp_subcontract_deliveries WHERE subcontract_id=$1 AND $2::bigint IN (0,id) AND `+quantity+`>0 ORDER BY id LIMIT 2`, outside, id)
+// deliveryOf finds a delivery of a step at a supplier with goods that were accepted, or that are still being inspected.
+func deliveryOf(ctx context.Context, tx pgx.Tx, outside, id int64, accepted bool) (delivery, error) {
+	rows, err := tx.Query(ctx, `SELECT d.id,COALESCE(d.qms_inspection_id,0),(q.quantity*10000)::bigint
+		FROM mrp_subcontract_deliveries d,LATERAL (SELECT CASE WHEN $3::boolean THEN d.accepted_quantity ELSE d.quantity-d.accepted_quantity-d.returned_quantity-d.rejected_quantity END AS quantity) q
+		WHERE d.subcontract_id=$1 AND $2::bigint IN (0,d.id) AND q.quantity>0 ORDER BY d.id LIMIT 2`, outside, id, accepted)
 	if err != nil {
 		return delivery{}, err
 	}
