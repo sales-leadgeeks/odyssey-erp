@@ -189,9 +189,13 @@ func (p RouterParams) loadMasterDataScope(r *http.Request, globalRoles []string)
 }
 
 // inCompaniesWith leaves only the companies in which the user holds one of the permissions, for pages that show or
-// change figures of several companies at once. It follows masterDataScope.
+// change figures of several companies at once. It follows masterDataScope. Where a role counts in every company, as in
+// v0.10-core, there is nothing to leave out.
 func (p RouterParams) inCompaniesWith(permissions ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
+		if p.Config == nil || !ScopesPermissions(p.Config.ReleaseProfile) {
+			return next
+		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			scope := mdshared.ScopeFrom(r.Context())
 			if scope.UserID == 0 {

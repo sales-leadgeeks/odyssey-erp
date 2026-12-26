@@ -172,3 +172,22 @@ func TestAGroupIsSetUpOnItsPages(t *testing.T) {
 		})
 	}
 }
+
+// TestCoreShowsConsolidatedFigures: in v0.10-core a role counts in every company, so whoever works in all companies of a
+// group sees its figures, as before.
+func TestCoreShowsConsolidatedFigures(t *testing.T) {
+	for profile, want := range map[string]int{"v0.10-core": http.StatusOK, "full": http.StatusNotFound} {
+		f := newHTTPSuiteFor(t, profile)
+		home, _, _ := f.company("A")
+		abroad, _, _ := f.company("B")
+		user := f.user("controller", home, shared.PermFinanceConsolView)
+		f.user("clerk", abroad, "inventory.view")
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,$2,id FROM roles WHERE name=$3`, abroad, user, "clerk-"+f.suffix)
+		group := f.id(`INSERT INTO consol_groups(name,reporting_currency) VALUES($1,'IDR') RETURNING id`, f.suffix)
+		f.exec(`INSERT INTO consol_members(group_id,company_id) VALUES($1,$2),($1,$3)`, group, home, abroad)
+		c := f.signIn("controller")
+		c.tell("/company/select", url.Values{"company_id": {fmt.Sprint(home)}})
+		month := f.text(`SELECT TO_CHAR(MAX(start_date),'YYYY-MM') FROM periods WHERE start_date<=CURRENT_DATE`)
+		require.Equal(t, want, c.do(http.MethodGet, fmt.Sprintf("/finance/consol/bs?group=%d&period=%s", group, month), nil, nil).Code, profile)
+	}
+}
