@@ -2,17 +2,17 @@
 {{ template "layouts/base.html" . }}
 {{ end }}
 
-{{ define "title" }}{{ if .Data.Customer }}Edit Customer{{ else }}New Customer{{ end }}{{ end }}
+{{ define "title" }}{{ if .Data.ID }}Edit Customer{{ else }}New Customer{{ end }}{{ end }}
 
-{{ define "content" }}
+{{ define "content" }}{{ $v := .Data.V }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
-            <h1 class="page-title">{{ if .Data.Customer }}Edit Customer {{ .Data.Customer.Code }}{{ else }}New Customer{{ end }}</h1>
-            <p class="page-subtitle">{{ if .Data.Customer }}Update customer information and settings{{ else }}Add a new customer to the system{{ end }}</p>
+            <h1 class="page-title">{{ if .Data.ID }}Edit Customer {{ .Data.V.code }}{{ else }}New Customer{{ end }}</h1>
+            <p class="page-subtitle">{{ if .Data.ID }}Update customer information and settings{{ else }}Add a new customer to the system{{ end }}</p>
         </div>
         <div class="page-header__actions">
-            <a href="{{ if .Data.Customer }}/sales/customers/{{ .Data.Customer.ID }}{{ else }}/sales/customers{{ end }}" class="btn btn--secondary">Cancel</a>
+            <a href="{{ if .Data.ID }}/sales/customers/{{ .Data.ID }}{{ else }}/sales/customers{{ end }}" class="btn btn--secondary">Cancel</a>
         </div>
     </header>
 
@@ -33,8 +33,8 @@
         {{ end }}
 
         <div class="card">
-            <form method="post" action="{{ if .Data.Customer }}/sales/customers/{{ .Data.Customer.ID }}/edit{{ else }}/sales/customers{{ end }}" data-component="form">
-                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <form method="post" action="{{ if .Data.ID }}/sales/customers/{{ .Data.ID }}/edit{{ else }}/sales/customers{{ end }}" data-component="form">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">{{ with .Seen }}<input type="hidden" name="seen" value="{{ . }}">{{ end }}
 
                 <!-- Basic Information -->
                 <section class="form-section">
@@ -43,18 +43,18 @@
                         <div class="form-group {{ if .Data.Errors.code }}is-invalid{{ end }}">
                             <label for="code" class="form-label">Customer Code <span class="text-danger">*</span></label>
                             <input type="text" name="code" id="code" class="form-input" required maxlength="50"
-                                value="{{ if .Data.Customer }}{{ .Data.Customer.Code }}{{ else }}{{ .Data.GeneratedCode }}{{ end }}"
-                                {{ if .Data.Customer }}readonly{{ end }}>
+                                value="{{ $v.code }}"
+                                {{ if .Data.ID }}readonly{{ end }}>
                             {{ if .Data.Errors.code }}
                             <span class="error-text">{{ .Data.Errors.code }}</span>
-                            {{ else if not .Data.Customer }}
+                            {{ else if not .Data.ID }}
                             <span class="help">Auto-generated code, you can modify before saving</span>
                             {{ end }}
                         </div>
                         <div class="form-group {{ if .Data.Errors.name }}is-invalid{{ end }}">
                             <label for="name" class="form-label">Customer Name <span class="text-danger">*</span></label>
                             <input type="text" name="name" id="name" class="form-input" required maxlength="200"
-                                value="{{ if .Data.Customer }}{{ .Data.Customer.Name }}{{ end }}"
+                                value="{{ $v.name }}"
                                 placeholder="Company or person name">
                             {{ if .Data.Errors.name }}
                             <span class="error-text">{{ .Data.Errors.name }}</span>
@@ -66,13 +66,13 @@
                         <div class="form-group">
                             <label for="email" class="form-label">Email</label>
                             <input type="email" name="email" id="email" class="form-input" maxlength="100"
-                                value="{{ if .Data.Customer }}{{ if .Data.Customer.Email }}{{ .Data.Customer.Email }}{{ end }}{{ end }}"
+                                value="{{ $v.email }}"
                                 placeholder="customer@example.com">
                         </div>
                         <div class="form-group">
                             <label for="phone" class="form-label">Phone</label>
                             <input type="tel" name="phone" id="phone" class="form-input" maxlength="50"
-                                value="{{ if .Data.Customer }}{{ if .Data.Customer.Phone }}{{ .Data.Customer.Phone }}{{ end }}{{ end }}"
+                                value="{{ $v.phone }}"
                                 placeholder="+62 21 1234 5678">
                         </div>
                     </div>
@@ -81,18 +81,13 @@
                         <div class="form-group">
                             <label for="tax_id" class="form-label">Tax ID / NPWP</label>
                             <input type="text" name="tax_id" id="tax_id" class="form-input" maxlength="50"
-                                value="{{ if .Data.Customer }}{{ if .Data.Customer.TaxID }}{{ .Data.Customer.TaxID }}{{ end }}{{ end }}"
+                                value="{{ $v.tax_id }}"
                                 placeholder="12.345.678.9-012.345">
                         </div>
                         <div class="form-group">
                             <label for="country" class="form-label">Country <span class="text-danger">*</span></label>
                             <select name="country" id="country" class="form-select" required>
-                                <option value="ID" {{ if .Data.Customer }}{{ if eq .Data.Customer.Country "ID" }}selected{{ end }}{{ else }}selected{{ end }}>Indonesia</option>
-                                <option value="SG" {{ if .Data.Customer }}{{ if eq .Data.Customer.Country "SG" }}selected{{ end }}{{ end }}>Singapore</option>
-                                <option value="MY" {{ if .Data.Customer }}{{ if eq .Data.Customer.Country "MY" }}selected{{ end }}{{ end }}>Malaysia</option>
-                                <option value="TH" {{ if .Data.Customer }}{{ if eq .Data.Customer.Country "TH" }}selected{{ end }}{{ end }}>Thailand</option>
-                                <option value="US" {{ if .Data.Customer }}{{ if eq .Data.Customer.Country "US" }}selected{{ end }}{{ end }}>United States</option>
-                                <option value="CN" {{ if .Data.Customer }}{{ if eq .Data.Customer.Country "CN" }}selected{{ end }}{{ end }}>China</option>
+                                {{ range .Data.Countries }}<option value="{{ .Code }}" {{ if eq .Code $v.country }}selected{{ end }}>{{ .Name }}</option>{{ end }}
                             </select>
                         </div>
                     </div>
@@ -106,32 +101,32 @@
                     <div class="form-group mb-6">
                         <label for="address_line1" class="form-label">Address Line 1</label>
                         <input type="text" name="address_line1" id="address_line1" class="form-input" maxlength="200"
-                            value="{{ if .Data.Customer }}{{ if .Data.Customer.AddressLine1 }}{{ .Data.Customer.AddressLine1 }}{{ end }}{{ end }}"
+                            value="{{ $v.address_line1 }}"
                             placeholder="Street address">
                     </div>
                     <div class="form-group mb-6">
                         <label for="address_line2" class="form-label">Address Line 2</label>
                         <input type="text" name="address_line2" id="address_line2" class="form-input" maxlength="200"
-                            value="{{ if .Data.Customer }}{{ if .Data.Customer.AddressLine2 }}{{ .Data.Customer.AddressLine2 }}{{ end }}{{ end }}"
+                            value="{{ $v.address_line2 }}"
                             placeholder="Building, floor, unit">
                     </div>
                     <div class="form-grid form-grid--3">
                         <div class="form-group">
                             <label for="city" class="form-label">City</label>
                             <input type="text" name="city" id="city" class="form-input" maxlength="100"
-                                value="{{ if .Data.Customer }}{{ if .Data.Customer.City }}{{ .Data.Customer.City }}{{ end }}{{ end }}"
+                                value="{{ $v.city }}"
                                 placeholder="Jakarta">
                         </div>
                         <div class="form-group">
                             <label for="state" class="form-label">State / Province</label>
                             <input type="text" name="state" id="state" class="form-input" maxlength="100"
-                                value="{{ if .Data.Customer }}{{ if .Data.Customer.State }}{{ .Data.Customer.State }}{{ end }}{{ end }}"
+                                value="{{ $v.state }}"
                                 placeholder="DKI Jakarta">
                         </div>
                         <div class="form-group">
                             <label for="postal_code" class="form-label">Postal Code</label>
                             <input type="text" name="postal_code" id="postal_code" class="form-input" maxlength="20"
-                                value="{{ if .Data.Customer }}{{ if .Data.Customer.PostalCode }}{{ .Data.Customer.PostalCode }}{{ end }}{{ end }}"
+                                value="{{ $v.postal_code }}"
                                 placeholder="12345">
                         </div>
                     </div>
@@ -146,13 +141,13 @@
                         <div class="form-group">
                             <label for="credit_limit" class="form-label">Batas kredit, 0 untuk tanpa batas / Credit limit, 0 for none</label>
                             <input type="number" name="credit_limit" id="credit_limit" class="form-input" required min="0" step="0.01"
-                                value="{{ if .Data.Customer }}{{ printf "%.2f" .Data.Customer.CreditLimit }}{{ else }}0.00{{ end }}">
+                                value="{{ $v.credit_limit }}">
                             <span class="help">Maximum outstanding balance allowed</span>
                         </div>
                         <div class="form-group">
                             <label for="payment_terms_days" class="form-label">Payment Terms (Days) <span class="text-danger">*</span></label>
                             <input type="number" name="payment_terms_days" id="payment_terms_days" class="form-input" required min="0" max="365"
-                                value="{{ if .Data.Customer }}{{ .Data.Customer.PaymentTermsDays }}{{ else }}30{{ end }}">
+                                value="{{ $v.payment_terms_days }}">
                             <span class="help">Default payment due date (0-365 days)</span>
                         </div>
                     </div>
@@ -163,26 +158,17 @@
                 <!-- Additional Information -->
                 <section class="form-section">
                     <h2 class="form-section__title">Additional Information</h2>
-                    {{ if .Data.Customer }}
-                    <div class="form-group mb-6">
-                        <label class="check">
-                            <input class="check__input" type="checkbox" name="is_active" id="is_active" value="true" {{ if .Data.Customer.IsActive }}checked{{ end }}>
-                            <span>Customer is active</span>
-                        </label>
-                        <span class="help">Inactive customers cannot be selected in new transactions</span>
-                    </div>
-                    {{ end }}
                     <div class="form-group">
                         <label for="notes" class="form-label">Notes</label>
-                        <textarea name="notes" id="notes" class="form-textarea" rows="4" placeholder="Internal notes about this customer">{{ if .Data.Customer }}{{ if .Data.Customer.Notes }}{{ .Data.Customer.Notes }}{{ end }}{{ end }}</textarea>
+                        <textarea name="notes" id="notes" class="form-textarea" rows="4" placeholder="Internal notes about this customer">{{ $v.notes }}</textarea>
                     </div>
                 </section>
 
                 <div class="form-actions mt-8">
                     <button type="submit" class="btn btn--primary">
-                        {{ if .Data.Customer }}Update Customer{{ else }}Create Customer{{ end }}
+                        {{ if .Data.ID }}Update Customer{{ else }}Create Customer{{ end }}
                     </button>
-                    <a href="{{ if .Data.Customer }}/sales/customers/{{ .Data.Customer.ID }}{{ else }}/sales/customers{{ end }}" class="btn btn--secondary">Cancel</a>
+                    <a href="{{ if .Data.ID }}/sales/customers/{{ .Data.ID }}{{ else }}/sales/customers{{ end }}" class="btn btn--secondary">Cancel</a>
                 </div>
             </form>
         </div>

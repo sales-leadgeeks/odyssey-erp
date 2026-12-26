@@ -127,7 +127,7 @@
             <div class="card__header"><h2 class="card__title">Proyek / Project</h2></div>
             {{ if $change }}
             <form class="form-grid" method="post" action="/projects/workspace/{{ $p.ID }}">
-                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
                 <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" value="{{ $p.Name }}" maxlength="200" required></label>
                 <label class="form-group"><span class="form-label">Manajer / Manager</span><select class="form-select" name="manager_id"><option data-bilingual value="">-- tanpa / none --</option>
                     {{ $listed := false }}{{ range .Data.People }}{{ $is := false }}{{ if $p.ManagerID }}{{ if eq .ID (val $p.ManagerID) }}{{ $is = true }}{{ $listed = true }}{{ end }}{{ end }}<option value="{{ .ID }}"{{ if $is }} selected{{ end }}>{{ .Name }}</option>{{ end }}

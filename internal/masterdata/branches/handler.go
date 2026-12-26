@@ -151,6 +151,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	err = h.service.Update(r.Context(), id, branch)
 	if err != nil {
+		branch.ID = id
 		h.logger.Error("update branch failed", "error", err, "id", id)
 		h.render(w, r, "pages/masterdata/branch_form.html", map[string]any{
 			"Errors": map[string]string{"general": internalShared.UserSafeMessage(err)},

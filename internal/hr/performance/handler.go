@@ -523,7 +523,10 @@ func (h *Handler) updateGoal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := h.service.UpdateGoal(r.Context(), ident.CompanyID, pathID(r, "gid"), ident.UserID, a.admin, goalInput(r))
+	err := shared.StillAsSeen(r.Context())
+	if err == nil {
+		err = h.service.UpdateGoal(r.Context(), ident.CompanyID, pathID(r, "gid"), ident.UserID, a.admin, goalInput(r))
+	}
 	h.redirect(w, r, reviewURL(p.ID), err, "Goal updated")
 }
 

@@ -247,83 +247,16 @@ func (r *repository) Create(ctx context.Context, customer Customer) (int64, erro
 }
 
 func (r *repository) Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error {
-	query := "UPDATE customers SET updated_at = NOW()"
-	var args []interface{}
-	argPos := 1
-
-	if v, ok := updates["name"]; ok {
-		query += fmt.Sprintf(", name = $%d", argPos)
-		args = append(args, v)
-		argPos++
+	const query = `UPDATE customers SET updated_at = NOW(), name = COALESCE($3, name), country = COALESCE($4, country), is_active = COALESCE($5, is_active),
+		credit_limit = COALESCE($6, credit_limit), payment_terms_days = COALESCE($7, payment_terms_days),
+		email = NULLIF(COALESCE($8, email), ''), phone = NULLIF(COALESCE($9, phone), ''), tax_id = NULLIF(COALESCE($10, tax_id), ''),
+		address_line1 = NULLIF(COALESCE($11, address_line1), ''), address_line2 = NULLIF(COALESCE($12, address_line2), ''), city = NULLIF(COALESCE($13, city), ''),
+		state = NULLIF(COALESCE($14, state), ''), postal_code = NULLIF(COALESCE($15, postal_code), ''), notes = NULLIF(COALESCE($16, notes), '')
+		WHERE id = $1 AND company_id = $2`
+	args := []any{id, companyID}
+	for _, name := range []string{"name", "country", "is_active", "credit_limit", "payment_terms_days", "email", "phone", "tax_id", "address_line1", "address_line2", "city", "state", "postal_code", "notes"} {
+		args = append(args, updates[name]) // nil: it stays
 	}
-	if v, ok := updates["email"]; ok {
-		query += fmt.Sprintf(", email = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["phone"]; ok {
-		query += fmt.Sprintf(", phone = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["tax_id"]; ok {
-		query += fmt.Sprintf(", tax_id = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["credit_limit"]; ok {
-		query += fmt.Sprintf(", credit_limit = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["payment_terms_days"]; ok {
-		query += fmt.Sprintf(", payment_terms_days = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["address_line1"]; ok {
-		query += fmt.Sprintf(", address_line1 = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["address_line2"]; ok {
-		query += fmt.Sprintf(", address_line2 = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["city"]; ok {
-		query += fmt.Sprintf(", city = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["state"]; ok {
-		query += fmt.Sprintf(", state = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["postal_code"]; ok {
-		query += fmt.Sprintf(", postal_code = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["country"]; ok {
-		query += fmt.Sprintf(", country = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["is_active"]; ok {
-		query += fmt.Sprintf(", is_active = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-	if v, ok := updates["notes"]; ok {
-		query += fmt.Sprintf(", notes = $%d", argPos)
-		args = append(args, v)
-		argPos++
-	}
-
-	query += fmt.Sprintf(" WHERE id = $%d AND company_id = $%d", argPos, argPos+1)
-	args = append(args, id, companyID)
 
 	tag, err := r.db.Exec(ctx, query, args...)
 	if err != nil {

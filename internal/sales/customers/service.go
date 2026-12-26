@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type Service struct {
@@ -75,6 +76,9 @@ func (s *Service) Create(ctx context.Context, req CreateCustomerRequest, created
 // Update changes a customer of the company; a customer of another company
 // (or a companyID <= 0) answers ErrNotFound.
 func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateCustomerRequest) (*Customer, error) {
+	if err := shared.StillAsSeen(ctx); err != nil {
+		return nil, err
+	}
 	if err := salesshared.Struct(req); err != nil {
 		return nil, err
 	}

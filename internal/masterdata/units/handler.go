@@ -147,6 +147,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	err = h.service.Update(r.Context(), id, unit)
 	if err != nil {
+		unit.ID = id
 		h.logger.Error("update unit failed", "error", err, "id", id)
 		h.render(w, r, "pages/masterdata/unit_form.html", map[string]any{
 			"Errors": map[string]string{"general": internalShared.UserSafeMessage(err)},

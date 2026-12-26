@@ -389,6 +389,9 @@ func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	in, err := profileForm(r)
 	if err == nil {
+		err = shared.StillAsSeen(r.Context())
+	}
+	if err == nil {
 		in.ActorID = ident.UserID
 		in.IncludeSensitive = h.permissions(r, ident.UserID).sensitive && r.PostForm.Has("national_id")
 		_, err = h.service.Update(r.Context(), ident.CompanyID, id, in)

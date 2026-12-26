@@ -90,7 +90,11 @@ func (s Scope) Args() []any {
 // Find reports whether the request sees a row, and with change whether it may
 // change it. Otherwise it returns ErrNotFound or ErrSharedRecord.
 func Find(ctx context.Context, db sqlc.DBTX, table Table, id int64, change bool) error {
-	return find(ctx, db, table, id, change, "")
+	err := find(ctx, db, table, id, change, "")
+	if err == nil && change {
+		err = internalShared.StillAsSeen(ctx)
+	}
+	return err
 }
 
 func find(ctx context.Context, db sqlc.DBTX, table Table, id int64, change bool, lock string) error {

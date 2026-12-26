@@ -1,0 +1,254 @@
+//go:build integration
+
+package main
+
+import (
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/net/html"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
+)
+
+// noticesItself are the routes that change a record without editPages, each with its reason.
+var noticesItself = map[string]string{
+	"/delivery/orders/{id}/edit":                 "compares when the draft was changed, in the same transaction",
+	"/access/roles/{id}":                         "sends which permissions were on the page, and changes only what was changed there",
+	"/hr/checklists/templates/{tid}/update":      "all templates are on one page, with the three fields that this saves",
+	"/hr/employees/{id}/update":                  "has no page any more; it changes the fields that it is sent",
+	"/projects/hours/{sheetID}":                  "only the person whose hours they are changes them",
+	"/finance/ap/matching/{id}":                  "an invoice is matched once",
+	"/inventory/lots/movements/{id}":             "adds the numbers of a movement, and refuses too many",
+	"/accounting/budgets/{id}":                   "compares each month that was changed, in the same transaction",
+	"/finance/ar/payment-reversals/{id}":         "a payment is reversed once",
+	"/finance/ap/payment-reversals/{id}":         "a payment is reversed once",
+	"/portal/admin/conversations/{kind}/{party}": "adds a message",
+	"/profile":          "only the person who has signed in changes it",
+	"/customer/profile": "only the customer who has signed in changes it",
+	"/supplier/profile": "only the supplier who has signed in changes it",
+}
+
+// formTo finds the form of a page that is sent to path, with what is in its fields.
+func formTo(t *testing.T, page, path string) (url.Values, bool) {
+	t.Helper()
+	root, err := html.Parse(strings.NewReader(page))
+	require.NoError(t, err)
+	attr := func(n *html.Node, name string) (string, bool) {
+		for _, a := range n.Attr {
+			if a.Key == name {
+				return a.Val, true
+			}
+		}
+		return "", false
+	}
+	var text func(n *html.Node) string
+	text = func(n *html.Node) string {
+		if n.Type == html.TextNode {
+			return n.Data
+		}
+		all := ""
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			all += text(c)
+		}
+		return all
+	}
+	var found *html.Node
+	form := url.Values{}
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if n.Data == "form" && found == nil {
+			if action, _ := attr(n, "action"); action == path {
+				found = n
+			}
+		}
+		if found != nil && n.Type == html.ElementNode {
+			name, _ := attr(n, "name")
+			value, _ := attr(n, "value")
+			kind, _ := attr(n, "type")
+			_, checked := attr(n, "checked")
+			switch {
+			case name == "" || n.Data == "input" && kind == "submit" || n.Data == "button" && form.Has(name):
+			case n.Data == "button": // the first one is pressed
+				form.Add(name, value)
+			case n.Data == "input" && (kind == "checkbox" || kind == "radio"):
+				if checked {
+					form.Add(name, value)
+				}
+			case n.Data == "input":
+				form.Add(name, value)
+			case n.Data == "textarea":
+				form.Add(name, text(n))
+			case n.Data == "select":
+				chosen, first := "", true
+				var options func(o *html.Node)
+				options = func(o *html.Node) {
+					if o.Data == "option" {
+						value, ok := attr(o, "value")
+						if !ok {
+							value = text(o)
+						}
+						if _, selected := attr(o, "selected"); selected || first {
+							chosen, first = value, false
+						}
+					}
+					for c := o.FirstChild; c != nil; c = c.NextSibling {
+						options(c)
+					}
+				}
+				options(n)
+				form.Add(name, chosen)
+			}
+		}
+		inside := found
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+			if inside == nil && found != nil {
+				return // the form is read
+			}
+		}
+	}
+	walk(root)
+	return form, found != nil
+}
+
+// TestRealisticEditPagesNoticeOthers opens each page that changes a record, changes the record as somebody else would,
+// and saves the page: that is refused, says why, and what the colleague wrote stays. Opened again, it can be saved.
+func TestRealisticEditPagesNoticeOthers(t *testing.T) {
+	f := newHTTPSuite(t)
+	company := f.id(`SELECT id FROM companies WHERE code='NTP-HQ'`)
+	_, c := f.everything("editor", company)
+	f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r,permissions p WHERE r.name=$1 AND p.name='org.edit'`, "editor"+f.suffix)
+	of := func(table, where string) string {
+		return `SELECT MAX(id) FROM ` + table + ` WHERE ` + where
+	}
+	// The table of the record, how to find one, and the column that a colleague changes.
+	records := map[string][3]string{
+		"/masterdata/units/{id}/edit":      {"units", of("units", "$1>0"), "name"},
+		"/masterdata/taxes/{id}/edit":      {"taxes", of("taxes", "$1>0"), "name"},
+		"/masterdata/categories/{id}/edit": {"categories", of("categories", "company_id=$1 OR company_id IS NULL"), "name"},
+		"/masterdata/companies/{id}/edit":  {"companies", of("companies", "id=$1"), "address"},
+		"/masterdata/branches/{id}/edit":   {"branches", of("branches", "company_id=$1"), "address"},
+		"/masterdata/warehouses/{id}/edit": {"warehouses", of("warehouses", "branch_id IN (SELECT id FROM branches WHERE company_id=$1)"), "address"},
+		"/masterdata/products/{id}/edit":   {"products", of("products", "company_id=$1 AND deleted_at IS NULL"), "name"},
+		"/masterdata/suppliers/{id}/edit":  {"suppliers", of("suppliers", "company_id=$1 AND length(regexp_replace(tax_id,'[^0-9]','','g')) IN (15,16)"), "address"},
+		"/sales/customers/{id}/edit":       {"customers", of("customers", "company_id=$1"), "notes"},
+		"/sales/quotations/{id}/edit":      {"quotations", `UPDATE quotations SET status='DRAFT' WHERE id=(SELECT MAX(id) FROM quotations q WHERE company_id=$1 AND NOT EXISTS (SELECT 1 FROM sales_orders WHERE quotation_id=q.id)) RETURNING id`, "notes"},
+		"/sales/orders/{id}/edit":          {"sales_orders", `UPDATE sales_orders SET status='DRAFT' WHERE id=(SELECT MAX(id) FROM sales_orders o WHERE company_id=$1 AND NOT EXISTS (SELECT 1 FROM delivery_orders WHERE sales_order_id=o.id)) RETURNING id`, "notes"},
+		"/procurement/pos/{id}/edit": {"pos", `WITH o AS (INSERT INTO pos(number,supplier_id,status,company_id,expected_warehouse_id) SELECT 'EDITED',MAX(id),'DRAFT',$1,(SELECT MIN(w.id) FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1) FROM suppliers WHERE company_id=$1 RETURNING id)
+			INSERT INTO po_lines(po_id,product_id,qty,price) SELECT o.id,(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),1,1 FROM o RETURNING po_id`, "note"},
+		"/accounting/coa/{id}/edit":    {"accounts", `INSERT INTO accounts(code,name,type,company_id) VALUES('EDITED','Edited','EXPENSE',$1) RETURNING id`, "name"},
+		"/crm/leads/{id}/edit":         {"crm_leads", `INSERT INTO crm_leads(company_id,name,owner_id,created_by) SELECT $1,'Lead',MAX(id),MAX(id) FROM users RETURNING id`, "notes"},
+		"/crm/opportunities/{id}/edit": {"crm_opportunities", `INSERT INTO crm_opportunities(company_id,name,stage_id,owner_id,created_by) SELECT $1,'Deal',(SELECT MIN(id) FROM crm_pipeline_stages WHERE company_id=$1),MAX(id),MAX(id) FROM users RETURNING id`, "name"},
+		"/crm/contacts/{id}":           {"crm_contacts", `INSERT INTO crm_contacts(company_id,name,created_by) SELECT $1,'Contact',MAX(id) FROM users RETURNING id`, "name"},
+		"/hr/employees/{id}/profile":   {"hr_employees", of("hr_employees", "company_id=$1 AND status='ACTIVE'"), "name"},
+		"/hr/performance/reviews/{pid}/goals/{gid}/update": {"hr_performance_goals", `WITH c AS (INSERT INTO hr_performance_cycles(company_id,name,period_start,period_end,self_review_due,manager_review_due,status) VALUES($1,'Edited',CURRENT_DATE,CURRENT_DATE+30,CURRENT_DATE+40,CURRENT_DATE+50,'ACTIVE') RETURNING id),
+			p AS (INSERT INTO hr_performance_participants(company_id,cycle_id,employee_id) SELECT $1,c.id,(SELECT MAX(id) FROM hr_employees WHERE company_id=$1 AND status='ACTIVE') FROM c RETURNING id)
+			INSERT INTO hr_performance_goals(company_id,participant_id,seq,title,weight) SELECT $1,p.id,1,'Goal',100 FROM p RETURNING id`, "title"},
+		"/projects/workspace/{id}":                {"projects", of("projects", "company_id=$1"), "name"},
+		"/projects/workspace/{id}/tasks/{taskID}": {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "name"},
+		"/access/users/{id}":                      {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
+	}
+	const refused = "Somebody else has changed this since you opened the page"
+	watched := app.EditPages()
+	for _, route := range slices.Sorted(maps.Keys(watched)) {
+		page := watched[route]
+		t.Run(strings.Trim(route, "/"), func(t *testing.T) {
+			f := f.under(t)
+			record, known := records[route]
+			require.True(t, known, "%s has no example here", route)
+			id := f.id(record[1], company)
+			fill := func(pattern string) string {
+				outer := id
+				switch record[0] {
+				case "project_tasks":
+					outer = f.id(`SELECT project_id FROM project_tasks WHERE id=$1`, id)
+				case "hr_performance_goals":
+					outer = f.id(`SELECT participant_id FROM hr_performance_goals WHERE id=$1`, id)
+				case "users":
+					if f.id(`SELECT COUNT(*) FROM rbac_user_role_assignments WHERE user_id=$1`, id) > 0 {
+						break
+					}
+					f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,$2,MIN(id) FROM roles ON CONFLICT DO NOTHING`, company, id)
+				}
+				return strings.NewReplacer("{id}", fmt.Sprint(outer), "{pid}", fmt.Sprint(outer), "{taskID}", fmt.Sprint(id), "{gid}", fmt.Sprint(id)).Replace(pattern)
+			}
+			column := func() string { return f.text(`SELECT COALESCE(`+record[2]+`,'') FROM `+record[0]+` WHERE id=$1`, id) }
+			open := func() url.Values {
+				recorder := c.do(http.MethodGet, fill(page), nil, nil)
+				require.Equal(t, http.StatusOK, recorder.Code, fill(page))
+				form, found := formTo(t, recorder.Body.String(), fill(route))
+				require.True(t, found, "%s has no form for %s", page, route)
+				require.NotEmpty(t, form.Get("seen"), "%s does not carry what it showed", page)
+				require.Contains(t, form, record[2])
+				return form
+			}
+			form := open()
+			f.exec(`UPDATE `+record[0]+` SET `+record[2]+`=COALESCE(`+record[2]+`,'')||' theirs' WHERE id=$1`, id)
+			before := column()
+			form.Set(record[2], "Mine")
+			status, said := c.tell(fill(route), form)
+			require.Contains(t, said, refused, "status %d", status)
+			require.Equal(t, before, column(), "what the colleague wrote stays")
+			if again, still := formTo(t, said, fill(route)); still && status >= 400 {
+				require.Equal(t, "Mine", again.Get(record[2]), "what was typed stays on the page")
+			}
+			form = open()
+			form.Set(record[2], "Mine")
+			if route == "/sales/orders/{id}/edit" { // from before there were several warehouses to choose from
+				for i := range form["fulfillment_warehouse_id"] {
+					form["fulfillment_warehouse_id"][i] = f.text(`SELECT MIN(w.id)::text FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1`, company)
+				}
+			}
+			_, said = c.tell(fill(route), form)
+			require.NotContains(t, said, refused)
+			require.Equal(t, "Mine", column(), said)
+		})
+	}
+
+	// Those who save at the same moment do not undo each other either.
+	unit := f.id(`INSERT INTO units(code,name) VALUES('ATONCE','Before') RETURNING id`)
+	path := fmt.Sprintf("/masterdata/units/%d/edit", unit)
+	form, _ := formTo(t, c.do(http.MethodGet, path, nil, nil).Body.String(), path)
+	form.Set("name", "After")
+	require.Equal(t, 1, f.atOnce("editor", path, form), "one of them saves")
+
+	// Every other route that changes a record has a reason to do without.
+	changes := regexp.MustCompile(`/(edit|update|profile)$`)
+	routes, ok := f.router.(chi.Routes)
+	require.True(t, ok)
+	shown := map[string]bool{}
+	var posts []string
+	require.NoError(t, chi.Walk(routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		route = strings.TrimSuffix(strings.ReplaceAll(route, "/*/", "/"), "/")
+		if method == http.MethodGet {
+			shown[route] = true
+		}
+		if method == http.MethodPost {
+			posts = append(posts, route)
+		}
+		return nil
+	}))
+	for _, route := range slices.Compact(slices.Sorted(slices.Values(posts))) {
+		if changes.MatchString(route) || strings.HasSuffix(route, "}") && shown[route] {
+			if watched[route] == "" && noticesItself[route] == "" {
+				t.Errorf("%s changes a record and undoes what others have changed: put it in editPages (internal/app/edits.go), or say here why not", route)
+			}
+		}
+	}
+}
+
+// under lets a subtest fail alone.
+func (f *httpSuite) under(t *testing.T) *httpSuite {
+	one := *f
+	one.t = t
+	return &one
+}

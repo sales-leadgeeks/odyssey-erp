@@ -10,7 +10,7 @@
         <section class="card" aria-labelledby="lead">
             <h2 class="card__title" id="lead">Prospek / Lead</h2>
             {{ if and (eq $lead.Status "NEW") $new .Data.Edits }}
-            <form method="post" action="/crm/leads/{{ $lead.ID }}/edit" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <form method="post" action="/crm/leads/{{ $lead.ID }}/edit" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
                 <div class="form-grid">{{ template "partials/crm/lead_fields.html" $lead }}</div>
                 <button type="submit" class="btn btn--secondary mt-4">Simpan perubahan / Save the changes</button>
             </form>

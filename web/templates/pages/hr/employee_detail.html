@@ -65,7 +65,7 @@
                         </div>
                         {{ if .Data.CanAdmin }}
                         <form method="post" action="/hr/employees/{{ $emp.ID }}/profile" class="hr-modal-form">
-                            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
                             <div class="hr-form-row">
                                 <label class="form-group"><span class="form-label">Employee Number</span><input class="form-input" name="employee_number" value="{{ $emp.EmployeeNumber }}" required></label>
                                 <label class="form-group"><span class="form-label">Full Name</span><input class="form-input" name="name" value="{{ $emp.Name }}" required></label>

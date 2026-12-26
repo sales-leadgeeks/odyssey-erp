@@ -84,6 +84,18 @@ not add new ones for new code.
 
 Adhering to these patterns keeps our handlers predictable, testable, and easy to maintain.
 
+## Pages that change a record
+
+Two people can open the same record, and the second to save would undo the changes of the first. So the page sends
+back what the record was like when it was read:
+
+- the form has `<input type="hidden" name="seen" value="{{ .Seen }}">` (`view.TemplateData.Seen`, filled for every page);
+- the route is in `editPages` (`internal/app/edits.go`), with the query for the state of the record and its lines;
+- what saves it asks `shared.StillAsSeen(ctx)` first and shows `shared.ErrChangedMeanwhile` like any other error.
+
+After an error the page shows what was typed, for the same record. `TestRealisticEditPagesNoticeOthers` finds a
+route that changes a record and is in neither list.
+
 ## Records of another company
 
 `internal/app/record_access.go` refuses a request that names a record of another

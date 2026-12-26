@@ -49,6 +49,9 @@ type TemplateData struct {
 	CurrentPath string
 	Lang        string
 	Data        any
+	// Seen is what the record of a page for changing it was like when it was read. The form sends it back in the
+	// field "seen", so that nobody undoes what a colleague has changed meanwhile (editPages in internal/app).
+	Seen string
 
 	served func(string) bool
 	viewer Viewer
@@ -419,6 +422,9 @@ func (e *Engine) RenderStatus(w http.ResponseWriter, name string, data TemplateD
 		return fmt.Errorf("template %s not found", name)
 	}
 	data.served, data.viewer = e.served, viewerOf(w)
+	if record := writerAs[interface{ Seen() string }](w); record != nil {
+		data.Seen = record.Seen()
+	}
 	var buf bytes.Buffer
 	if err := tpl.ExecuteTemplate(&buf, name, data); err != nil {
 		return err

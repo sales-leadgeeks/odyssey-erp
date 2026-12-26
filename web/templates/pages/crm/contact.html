@@ -10,7 +10,7 @@
         <section class="card" aria-labelledby="contact">
             <h2 class="card__title" id="contact">Kontak / Contact</h2>
             {{ if .Data.Edits }}
-            <form method="post" action="/crm/contacts/{{ $c.ID }}" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <form method="post" action="/crm/contacts/{{ $c.ID }}" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
                 <div class="form-grid">
                     <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="200" required value="{{ $c.Name }}"></div>
                     <div class="form-group"><label class="form-label" for="title">Jabatan / Position</label><input class="form-input" id="title" name="title" maxlength="100" value="{{ $c.Title }}"></div>

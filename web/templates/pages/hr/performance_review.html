@@ -177,7 +177,7 @@
         <button type="button" class="btn btn--icon" data-dialog-close aria-label="Close dialog">✕</button>
     </div>
     <form method="post" action="/hr/performance/reviews/{{ $v.ID }}/goals/{{ .ID }}/update" class="hr-modal-form native-dialog__content--padded">
-        <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+        <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="seen" value="{{ $.Seen }}">
         <label class="form-group"><span class="form-label">Goal</span><input class="form-input" name="title" value="{{ .Title }}" required></label>
         <div class="hr-form-row">
             <label class="form-group"><span class="form-label">KPI Target</span><input class="form-input" name="kpi_target" value="{{ .KPITarget }}"></label>

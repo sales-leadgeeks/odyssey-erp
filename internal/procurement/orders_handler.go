@@ -449,6 +449,9 @@ func (h *Handler) saveOrder(w http.ResponseWriter, r *http.Request) {
 		before[i] = line.ProductID
 	}
 	input, err := h.readOrder(r, doc.CompanyID, lines, before...)
+	if stale := shared.StillAsSeen(r.Context()); stale != nil {
+		err = stale
+	}
 	if err == nil {
 		err = h.service.EditPurchaseOrder(r.Context(), doc.ID, input)
 	}

@@ -379,6 +379,11 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := shared.StillAsSeen(r.Context()); err != nil {
+		h.renderUpdateError(w, r, ident.CompanyID, id, err)
+		return
+	}
+
 	req := UpdateSalesOrderRequest{ActorID: ident.UserID}
 
 	if req.OrderDate, err = salesshared.ParseOptionalDate("order_date", r.PostFormValue("order_date")); err != nil {

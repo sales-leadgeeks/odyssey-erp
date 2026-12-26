@@ -65,7 +65,7 @@ func Status(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, ErrOwn), errors.Is(err, ErrGlobalRole), errors.Is(err, ErrNoLonger), errors.Is(err, ErrMoreRights), errors.Is(err, ErrOtherCompany), errors.Is(err, ErrEveryCompany):
 		return http.StatusForbidden
-	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrBusy), errors.Is(err, ErrChanged), errors.Is(err, ErrLastOfItsKind):
+	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrBusy), errors.Is(err, ErrChanged), errors.Is(err, shared.ErrChangedMeanwhile), errors.Is(err, ErrLastOfItsKind):
 		return http.StatusConflict
 	case errors.Is(err, ErrInvalid), errors.Is(err, ErrRole), errors.Is(err, ErrBranch):
 		return http.StatusBadRequest
@@ -219,7 +219,11 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request) {
 	ctx, actor, id := r.Context(), ActorOf(r), pathID(r)
 	switch r.PostFormValue("action") {
 	case "rename":
-		h.done(w, r, personPath(id), "Data disimpan / Saved", h.service.Rename(ctx, actor, id, r.PostFormValue("name"), r.PostFormValue("email")))
+		err := shared.StillAsSeen(ctx)
+		if err == nil {
+			err = h.service.Rename(ctx, actor, id, r.PostFormValue("name"), r.PostFormValue("email"))
+		}
+		h.done(w, r, personPath(id), "Data disimpan / Saved", err)
 	case "close":
 		h.done(w, r, personPath(id), "Akun ditutup dan sesinya berakhir / The account is closed and its sessions have ended", h.service.SetActive(ctx, actor, id, false))
 	case "reopen":

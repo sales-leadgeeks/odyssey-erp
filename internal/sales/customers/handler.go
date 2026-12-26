@@ -4,7 +4,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
@@ -156,11 +158,7 @@ func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {
 		code = ""
 	}
 
-	h.render(w, r, "pages/sales/customer_form.html", map[string]any{
-		"Errors":        formErrors{},
-		"GeneratedCode": code,
-		"Customer":      nil,
-	}, http.StatusOK)
+	h.form(w, r, 0, map[string]string{"code": code, "country": "ID", "credit_limit": "0.00", "payment_terms_days": "30"}, nil)
 }
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
@@ -227,11 +225,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		h.logger.Error("create customer failed", "error", err)
-		h.render(w, r, "pages/sales/customer_form.html", map[string]any{
-			"Errors":        formErrors{"general": salesshared.UserMessage(err)},
-			"GeneratedCode": req.Code,
-			"Customer":      nil,
-		}, http.StatusBadRequest)
+		h.form(w, r, 0, typed(r), err)
 		return
 	}
 
@@ -258,10 +252,7 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.render(w, r, "pages/sales/customer_form.html", map[string]any{
-		"Errors":   formErrors{},
-		"Customer": customer,
-	}, http.StatusOK)
+	h.form(w, r, id, stored(customer), nil)
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
@@ -282,57 +273,32 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req := UpdateCustomerRequest{}
-
-	// Parse optional fields
-	if name := r.PostFormValue("name"); name != "" {
-		req.Name = &name
+	// What the form names is stored, also when it is empty now. A program may leave out what stays.
+	named := func(name string) *string {
+		if !r.PostForm.Has(name) {
+			return nil
+		}
+		value := strings.TrimSpace(r.PostFormValue(name))
+		return &value
 	}
-	if email := r.PostFormValue("email"); email != "" {
-		req.Email = &email
-	}
-	if phone := r.PostFormValue("phone"); phone != "" {
-		req.Phone = &phone
-	}
-	if taxID := r.PostFormValue("tax_id"); taxID != "" {
-		req.TaxID = &taxID
+	req := UpdateCustomerRequest{Name: named("name"), Email: named("email"), Phone: named("phone"), TaxID: named("tax_id"), AddressLine1: named("address_line1"), AddressLine2: named("address_line2"),
+		City: named("city"), State: named("state"), PostalCode: named("postal_code"), Notes: named("notes")}
+	if country := named("country"); country != nil && *country != "" {
+		req.Country = country
 	}
 	var creditErr error
-	if creditLimit := r.PostFormValue("credit_limit"); creditLimit != "" {
-		var val float64
-		if val, creditErr = shared.ParseMoney(creditLimit); creditErr == nil {
-			req.CreditLimit = &val
+	if limit := named("credit_limit"); limit != nil {
+		var amount float64
+		if amount, creditErr = shared.ParseMoney(*limit); creditErr == nil {
+			req.CreditLimit = &amount
 		}
 	}
-	if paymentTerms := r.PostFormValue("payment_terms_days"); paymentTerms != "" {
-		if val, err := strconv.Atoi(paymentTerms); err == nil {
-			req.PaymentTermsDays = &val
+	if terms := named("payment_terms_days"); terms != nil {
+		days, err := strconv.Atoi(*terms)
+		if err != nil {
+			days = -1 // refused by the service, with its message
 		}
-	}
-	if addr1 := r.PostFormValue("address_line1"); addr1 != "" {
-		req.AddressLine1 = &addr1
-	}
-	if addr2 := r.PostFormValue("address_line2"); addr2 != "" {
-		req.AddressLine2 = &addr2
-	}
-	if city := r.PostFormValue("city"); city != "" {
-		req.City = &city
-	}
-	if state := r.PostFormValue("state"); state != "" {
-		req.State = &state
-	}
-	if postal := r.PostFormValue("postal_code"); postal != "" {
-		req.PostalCode = &postal
-	}
-	if country := r.PostFormValue("country"); country != "" {
-		req.Country = &country
-	}
-	if notes := r.PostFormValue("notes"); notes != "" {
-		req.Notes = &notes
-	}
-	if isActive := r.PostFormValue("is_active"); isActive != "" {
-		val := isActive == "true"
-		req.IsActive = &val
+		req.PaymentTermsDays = &days
 	}
 
 	var customer *Customer
@@ -341,14 +307,48 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		h.logger.Error("update customer failed", "error", err, "id", id)
-		h.render(w, r, "pages/sales/customer_form.html", map[string]any{
-			"Errors":   formErrors{"general": salesshared.UserMessage(err)},
-			"Customer": customer,
-		}, http.StatusBadRequest)
+		h.form(w, r, id, typed(r), err)
 		return
 	}
 
 	h.redirectWithFlash(w, r, "/sales/customers/"+strconv.FormatInt(customer.ID, 10), "success", "Customer updated successfully")
+}
+
+// country is one that a customer can have.
+type country struct{ Code, Name string }
+
+var countries = []country{{"ID", "Indonesia"}, {"SG", "Singapore"}, {"MY", "Malaysia"}, {"TH", "Thailand"}, {"US", "United States"}, {"CN", "China"}}
+
+// form shows what somebody typed, or a customer as it is stored; id 0 is a new one.
+func (h *Handler) form(w http.ResponseWriter, r *http.Request, id int64, values map[string]string, err error) {
+	errs, status := formErrors{}, http.StatusOK
+	if err != nil {
+		errs["general"], status = salesshared.UserMessage(err), http.StatusBadRequest
+	}
+	choices := countries
+	if code := values["country"]; code != "" && !slices.ContainsFunc(choices, func(c country) bool { return c.Code == code }) {
+		choices = append(slices.Clone(choices), country{code, code}) // from elsewhere; it stays unless somebody changes it
+	}
+	h.render(w, r, "pages/sales/customer_form.html", map[string]any{"Errors": errs, "ID": id, "V": values, "Countries": choices}, status)
+}
+
+func typed(r *http.Request) map[string]string {
+	values := map[string]string{}
+	for name := range r.PostForm {
+		values[name] = r.PostFormValue(name)
+	}
+	return values
+}
+
+func stored(c *Customer) map[string]string {
+	text := func(value *string) string {
+		if value == nil {
+			return ""
+		}
+		return *value
+	}
+	return map[string]string{"code": c.Code, "name": c.Name, "email": text(c.Email), "phone": text(c.Phone), "tax_id": text(c.TaxID), "country": c.Country, "address_line1": text(c.AddressLine1), "address_line2": text(c.AddressLine2),
+		"city": text(c.City), "state": text(c.State), "postal_code": text(c.PostalCode), "credit_limit": strconv.FormatFloat(c.CreditLimit, 'f', 2, 64), "payment_terms_days": strconv.Itoa(c.PaymentTermsDays), "notes": text(c.Notes)}
 }
 
 // Deactivate marks the customer inactive (POST /customers/{id}/deactivate,

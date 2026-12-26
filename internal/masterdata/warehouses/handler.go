@@ -179,6 +179,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	err = h.service.Update(r.Context(), id, warehouse)
 	if err != nil {
+		warehouse.ID = id
 		h.logger.Error("update warehouse failed", "error", err, "id", id)
 		branchesList, _, _ := h.branchService.List(r.Context(), shared.ListFilters{})
 		h.render(w, r, "pages/masterdata/warehouse_form.html", map[string]any{

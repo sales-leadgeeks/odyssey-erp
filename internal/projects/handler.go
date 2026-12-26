@@ -222,8 +222,11 @@ func (h *Handler) project(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
-	id := pathID(r, "id")
-	h.outcome(w, r, projectPath(id), "Proyek disimpan / Project saved", h.service.Update(r.Context(), actorOf(r), id, r.PostFormValue("name"), optionalID(r.PostFormValue("manager_id"))))
+	id, err := pathID(r, "id"), shared.StillAsSeen(r.Context())
+	if err == nil {
+		err = h.service.Update(r.Context(), actorOf(r), id, r.PostFormValue("name"), optionalID(r.PostFormValue("manager_id")))
+	}
+	h.outcome(w, r, projectPath(id), "Proyek disimpan / Project saved", err)
 }
 
 func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request) {
@@ -258,9 +261,11 @@ func (h *Handler) task(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) saveTask(w http.ResponseWriter, r *http.Request) {
-	id := pathID(r, "id")
-	_, err := h.service.SaveTask(r.Context(), actorOf(r), id, pathID(r, "taskID"), TaskEntry{Code: r.PostFormValue("code"), Name: r.PostFormValue("name"), Status: r.PostFormValue("status"),
-		Assignee: optionalID(r.PostFormValue("assignee_id")), Starts: r.PostFormValue("starts_on"), Ends: r.PostFormValue("ends_on"), Estimate: r.PostFormValue("estimated_hours")})
+	id, err := pathID(r, "id"), shared.StillAsSeen(r.Context())
+	if err == nil {
+		_, err = h.service.SaveTask(r.Context(), actorOf(r), id, pathID(r, "taskID"), TaskEntry{Code: r.PostFormValue("code"), Name: r.PostFormValue("name"), Status: r.PostFormValue("status"),
+			Assignee: optionalID(r.PostFormValue("assignee_id")), Starts: r.PostFormValue("starts_on"), Ends: r.PostFormValue("ends_on"), Estimate: r.PostFormValue("estimated_hours")})
+	}
 	path := projectPath(id)
 	if err != nil && pathID(r, "taskID") != 0 {
 		path = r.URL.Path

@@ -14,7 +14,7 @@
         <section class="card">
             {{ if .Data.Ended }}<p class="text-muted">Proyek ini tidak menerima perubahan. / This project does not take changes.</p>{{ else }}
             <form class="form-grid" method="post" action="/projects/workspace/{{ .Data.Project.ID }}/tasks/{{ $t.ID }}">
-                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
                 <label class="form-group"><span class="form-label">Kode / Code</span><input class="form-input" name="code" value="{{ $t.Code }}" maxlength="50" required></label>
                 <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" value="{{ $t.Name }}" maxlength="300" required></label>
                 <label class="form-group"><span class="form-label">Status</span><select class="form-select" name="status">{{ range .Data.TaskStatuses }}<option{{ if eq . $t.Status }} selected{{ end }}>{{ . }}</option>{{ end }}</select></label>

@@ -19,8 +19,8 @@ type CreateCustomerRequest struct {
 }
 
 type UpdateCustomerRequest struct {
-	Name             *string  `json:"name,omitempty" validate:"omitempty,max=200"`
-	Email            *string  `json:"email,omitempty" validate:"omitempty,email"`
+	Name             *string  `json:"name,omitempty" validate:"omitempty,min=1,max=200"`
+	Email            *string  `json:"email,omitempty" validate:"omitempty,len=0|email"`
 	Phone            *string  `json:"phone,omitempty" validate:"omitempty,max=50"`
 	TaxID            *string  `json:"tax_id,omitempty"`
 	CreditLimit      *float64 `json:"credit_limit,omitempty" validate:"omitempty,gte=0,finite,lte=999999999999999"`

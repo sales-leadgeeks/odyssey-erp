@@ -265,6 +265,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		err = h.service.Update(r.Context(), id, product)
 	}
 	if err != nil {
+		product.ID = id
 		h.logger.Error("update product failed", "error", err, "id", id)
 		cats, _, _ := h.categoryService.List(r.Context(), shared.ListFilters{})
 		us, _, _ := h.unitService.List(r.Context(), shared.ListFilters{})

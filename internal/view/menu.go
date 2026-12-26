@@ -37,18 +37,21 @@ type Viewer interface {
 	May(opens, needs string) bool
 }
 
-func viewerOf(w http.ResponseWriter) Viewer {
+func viewerOf(w http.ResponseWriter) Viewer { return writerAs[Viewer](w) }
+
+// writerAs finds the writer that can do T among those wrapped in each other.
+func writerAs[T any](w http.ResponseWriter) (found T) {
 	for w != nil {
-		if viewer, ok := w.(Viewer); ok {
-			return viewer
+		if one, ok := w.(T); ok {
+			return one
 		}
 		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
-			return nil
+			return found
 		}
 		w = wrapped.Unwrap()
 	}
-	return nil
+	return found
 }
 
 // menuFor leaves out what the release profile does not serve and what the viewer may not open, and marks where

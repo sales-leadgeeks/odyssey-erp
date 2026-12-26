@@ -24,7 +24,7 @@
         </form>
         {{ end }}
         <form method="post" action="/procurement/pos{{ with .Data.Order }}/{{ .ID }}/edit{{ end }}" class="card p-4">
-            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
             {{ if $request }}<input type="hidden" name="pr_id" value="{{ $request }}">{{ end }}
             <div class="form-grid mb-6">
                 <div class="form-group"><label class="form-label" for="supplier_id">Pemasok / Supplier</label>

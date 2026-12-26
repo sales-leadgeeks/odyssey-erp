@@ -336,6 +336,11 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := shared.StillAsSeen(r.Context()); err != nil {
+		h.renderUpdateError(w, r, ident.CompanyID, id, err)
+		return
+	}
+
 	req := UpdateQuotationRequest{}
 
 	if req.QuoteDate, err = salesshared.ParseOptionalDate("quote_date", r.PostFormValue("quote_date")); err != nil {

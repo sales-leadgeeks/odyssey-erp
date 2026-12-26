@@ -228,7 +228,10 @@ func (h *Handler) leadPage(w http.ResponseWriter, r *http.Request, err error, me
 }
 
 func (h *Handler) changeLead(w http.ResponseWriter, r *http.Request) {
-	err := h.service.ChangeLead(r.Context(), h.scope(r), routeID(r), LeadChange{Name: r.FormValue("name"), Organization: r.FormValue("organization"), Email: r.FormValue("email"), Phone: r.FormValue("phone"), Source: r.FormValue("source"), Notes: r.FormValue("notes")})
+	err := shared.StillAsSeen(r.Context())
+	if err == nil {
+		err = h.service.ChangeLead(r.Context(), h.scope(r), routeID(r), LeadChange{Name: r.FormValue("name"), Organization: r.FormValue("organization"), Email: r.FormValue("email"), Phone: r.FormValue("phone"), Source: r.FormValue("source"), Notes: r.FormValue("notes")})
+	}
 	h.leadPage(w, r, err, "Perubahan disimpan / The changes were saved")
 }
 
@@ -243,7 +246,7 @@ func (h *Handler) reopen(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) changeOpportunity(w http.ResponseWriter, r *http.Request) {
 	value, err := shared.ParseOptionalMoney(r.FormValue("expected_value"))
 	closes, err2 := parseDate(r.FormValue("close_date"))
-	if err = cmp.Or(err, err2); err == nil {
+	if err = cmp.Or(shared.StillAsSeen(r.Context()), err, err2); err == nil {
 		err = h.service.ChangeOpportunity(r.Context(), h.scope(r), routeID(r), OpportunityChange{Name: r.FormValue("name"), ExpectedValue: value, CloseDate: closes})
 	}
 	h.redirect(w, r, "/crm/opportunities/"+strconv.FormatInt(routeID(r), 10), err, "Perubahan disimpan / The changes were saved")
@@ -278,7 +281,10 @@ func (h *Handler) contact(w http.ResponseWriter, r *http.Request) {
 // saveContact adds somebody, or corrects the contact in the path.
 func (h *Handler) saveContact(w http.ResponseWriter, r *http.Request) {
 	id := routeID(r)
-	saved, err := h.service.SaveContact(r.Context(), h.scope(r), Contact{ID: id, Name: r.FormValue("name"), Email: r.FormValue("email"), Phone: r.FormValue("phone"), Title: r.FormValue("title"), CustomerID: nullableID(r.FormValue("customer_id"))})
+	saved, err := int64(0), shared.StillAsSeen(r.Context())
+	if err == nil {
+		saved, err = h.service.SaveContact(r.Context(), h.scope(r), Contact{ID: id, Name: r.FormValue("name"), Email: r.FormValue("email"), Phone: r.FormValue("phone"), Title: r.FormValue("title"), CustomerID: nullableID(r.FormValue("customer_id"))})
+	}
 	target := "/crm/contacts"
 	if saved = max(saved, id); saved != 0 {
 		target += "/" + strconv.FormatInt(saved, 10)

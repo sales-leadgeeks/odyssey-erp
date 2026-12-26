@@ -101,6 +101,9 @@ func (h *Handler) newForm(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) load(w http.ResponseWriter, r *http.Request, change bool) (Account, bool) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	err := mdshared.Find(r.Context(), h.pool, table, id, change)
+	if errors.Is(err, shared.ErrChangedMeanwhile) {
+		err = nil // save says so, and what was typed stays
+	}
 	var a Account
 	if err == nil {
 		err = h.pool.QueryRow(r.Context(), `SELECT id, code, name, type, parent_id, is_active FROM accounts WHERE id=$1`, id).Scan(&a.ID, &a.Code, &a.Name, &a.Type, &a.ParentID, &a.IsActive)
@@ -185,6 +188,9 @@ func (h *Handler) save(r *http.Request, a *Account, owner *int64) error {
 				return err
 			}
 		} else {
+			if err := shared.StillAsSeen(ctx); err != nil {
+				return err
+			}
 			action = "account.update"
 			var kind AccountType
 			var posted, mapped bool

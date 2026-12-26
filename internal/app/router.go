@@ -342,6 +342,7 @@ func NewRouter(params RouterParams) http.Handler {
 	r.Use(activeCompanyMiddleware(params.Pool, params.Logger, globalRoles))
 	if params.Pool != nil {
 		r.Use(recordAccess(params.Pool, r, params.Logger, params.offerOtherCompany(globalRoles)))
+		r.Use(keepEdits(params.Pool, r, params.Logger))
 	}
 	// All profiles but v0.10-core check route permissions in the active
 	// company (rbac.ScopedRoute, rbac_user_role_assignments).
