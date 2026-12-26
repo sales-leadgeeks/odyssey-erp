@@ -32,10 +32,10 @@ type Handler struct {
 	productsHandler   *products.Handler
 }
 
-// NewHandler builds Handler instance.
-func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, csrf *shared.CSRFManager, sessions *shared.SessionManager, rbac rbac.Middleware) *Handler {
+// NewHandler builds Handler instance. globalRoles are the roles that work in every company.
+func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, csrf *shared.CSRFManager, sessions *shared.SessionManager, rbac rbac.Middleware, globalRoles ...string) *Handler {
 	// Repositories
-	companyRepo := companies.NewRepository(db)
+	companyRepo := companies.NewRepository(db, globalRoles...)
 	branchRepo := branches.NewRepository(db)
 	warehouseRepo := warehouses.NewRepository(db)
 	unitRepo := units.NewRepository(db)

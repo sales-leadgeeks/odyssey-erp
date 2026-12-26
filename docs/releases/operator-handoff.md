@@ -113,17 +113,27 @@ before"), before anybody records new arrivals. Choose the accounts below first i
 ## Before `RELEASE_PROFILE=full` is upgraded
 
 Rights count in the company where somebody holds the role, as in `v0.11-finance`. Until now a role that
-somebody held in one company counted in every company where they worked. This lists who loses something:
-roles that the operator gave and that nobody holds in a company, and roles held for one branch only.
+somebody held in one company counted in every company where they worked. This lists who loses what: each role
+with the companies in which its holder works without holding it there (roles for one branch count nowhere).
 
 ```sql
-SELECT u.id, u.name, r.name AS role FROM user_roles ur JOIN users u ON u.id = ur.user_id AND u.is_active JOIN roles r ON r.id = ur.role_id
-WHERE NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.role_id = r.id AND a.branch_id IS NULL
-                  AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()));
+WITH held AS (
+    SELECT user_id, role_id, company_id, branch_id FROM rbac_user_role_assignments
+    WHERE valid_from <= NOW() AND (valid_to IS NULL OR valid_to > NOW())
+)
+SELECT DISTINCT u.id, u.name, r.name AS role, c.code AS not_any_more_in
+FROM user_roles ur
+JOIN users u ON u.id = ur.user_id AND u.is_active
+JOIN roles r ON r.id = ur.role_id
+LEFT JOIN held works ON works.user_id = u.id
+LEFT JOIN companies c ON c.id = works.company_id
+WHERE NOT EXISTS (SELECT 1 FROM held h WHERE h.user_id = u.id AND h.role_id = r.id AND h.company_id = c.id AND h.branch_id IS NULL)
+ORDER BY u.id, role, not_any_more_in;
 ```
 
 Give them the role in the companies where they need it (`/settings/access`), or name a role that has to work
-everywhere in `RBAC_GLOBAL_ROLES`: it counts in every company then, also in new ones. API keys can be made by
+everywhere in `RBAC_GLOBAL_ROLES`: it counts in every company then, also in new ones, for everybody who
+holds it. The server and the worker need the same list; each applies its own, and they would undo each other. API keys can be made by
 whoever holds `api.manage` in that company. Notices about online payments go to those with
 `finance.ar.payment` in the company of the payment, and no longer to administrators of others.
 

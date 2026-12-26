@@ -922,8 +922,16 @@ func TestARoleOfEveryCompanyCountsInEach(t *testing.T) {
 		require.Equal(t, "0 0 1 0", held(ours)+" "+held(given), "no longer on the list")
 		sync(name)
 		require.Equal(t, "1 1", held(ours))
+
+		// Whoever makes a company holds the same roles in it, and this one is still the operator's.
+		f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE name IN ('org.view','org.edit','master.view','master.edit')`, role)
+		form := url.Values{"code": {"N" + f.suffix}, "name": {"New"}, "address": {"x"}}
+		require.Equal(t, http.StatusSeeOther, f.signIn("ann").do(http.MethodPost, "/masterdata/companies", form, nil).Code)
+		made := f.id(`SELECT id FROM companies WHERE code=$1`, "N"+f.suffix)
+		require.Equal(t, "1 1", held(made))
 		f.exec(`DELETE FROM user_roles WHERE user_id=$1 AND role_id=$2`, ann, role)
 		sync(name)
+		require.Equal(t, "0 0", held(made))
 		require.Equal(t, "0 0 1 0", held(ours)+" "+held(given), "taken from the person")
 		require.Zero(t, f.id(`SELECT COUNT(*) FROM user_roles WHERE user_id=$1 AND role_id=$2`, ann, role), "and it does not come back")
 	})

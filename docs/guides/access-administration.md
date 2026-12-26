@@ -94,6 +94,7 @@ list of people of each company then. Taken out of `user_roles` or off that list,
 Roles for one branch are not given: no profile limits rights to a branch yet. Existing
 ones count as before on `v0.10-core`, for the whole company, and nowhere else.
 
-Everything is in the audit log: `users.role_given`, `users.role_ended`,
+What administrators do is in the audit log (what the operator does on the server, such as roles for every
+company, is not): `users.role_given`, `users.role_ended`,
 `users.renamed`, `users.closed`, `users.reopened`, `users.password_reset`,
 `access_review.*`, `roles.permissions_changed`.

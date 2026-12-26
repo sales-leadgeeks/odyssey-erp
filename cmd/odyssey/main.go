@@ -680,7 +680,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	crmHandler := crm.NewHandler(logger, crmService, templates, csrfManager, rbacMiddleware)
 	crmHandler.SetForms(salesshared.Forms{Choices: choices.NewService(dbpool)})
 
-	masterdataHandler := masterdata.NewHandler(logger, dbpool, templates, csrfManager, sessionManager, rbacMiddleware)
+	masterdataHandler := masterdata.NewHandler(logger, dbpool, templates, csrfManager, sessionManager, rbacMiddleware, cfg.GlobalRoleNames()...)
 
 	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil)
 	payrollHandler := payroll.NewHandler(logger, payrollService, payrollRepo, payrollProcessor, templates, csrfManager, rbacMiddleware)

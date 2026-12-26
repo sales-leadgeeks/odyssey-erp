@@ -143,7 +143,7 @@ func startWorkerMetricsServer(addr string, logger *slog.Logger) (func(context.Co
 	return server.Shutdown, nil
 }
 
-func (s *paymentAlertSink) recipients(ctx context.Context, companyID int64) ([]int64, error) {
+func (s *paymentAlertSink) recipients(ctx context.Context, companyID int64, permission string) ([]int64, error) {
 	if s == nil || s.pool == nil {
 		return nil, nil
 	}
@@ -154,15 +154,15 @@ func (s *paymentAlertSink) recipients(ctx context.Context, companyID int64) ([]i
 		JOIN role_permissions rp ON rp.role_id = a.role_id
 		JOIN permissions p ON p.id = rp.permission_id
 		-- Those who can deal with it on the page that the notice leads
-		-- to, in the company whose payment it is. An administrator of
+		-- to, in the company whose matter it is. An administrator of
 		-- another company learns nothing of it.
 		WHERE
-			p.name = 'finance.ar.payment'
+			p.name = $2
 			AND a.company_id = $1
 			AND a.branch_id IS NULL
 			AND a.valid_from <= NOW()
 			AND (a.valid_to IS NULL OR a.valid_to > NOW())
-		ORDER BY user_id`, companyID)
+		ORDER BY user_id`, companyID, permission)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func (s *paymentAlertSink) AlertUnmatchedPayment(ctx context.Context, issue conn
 	if s == nil || s.dispatcher == nil {
 		return nil
 	}
-	recipients, err := s.recipients(ctx, issue.CompanyID)
+	recipients, err := s.recipients(ctx, issue.CompanyID, "finance.ar.payment")
 	if err != nil {
 		return err
 	}
@@ -213,7 +213,7 @@ func (s *paymentAlertSink) AlertConnectorDeadLetter(ctx context.Context, deadLet
 	if s == nil || s.dispatcher == nil {
 		return nil
 	}
-	recipients, err := s.recipients(ctx, deadLetter.CompanyID)
+	recipients, err := s.recipients(ctx, deadLetter.CompanyID, "org.edit")
 	if err != nil {
 		return err
 	}

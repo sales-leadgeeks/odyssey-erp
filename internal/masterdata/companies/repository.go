@@ -20,12 +20,20 @@ type Repository interface {
 }
 
 type repository struct {
-	pool    *pgxpool.Pool
-	queries *sqlc.Queries
+	pool        *pgxpool.Pool
+	queries     *sqlc.Queries
+	globalRoles []string
 }
 
-func NewRepository(pool *pgxpool.Pool) Repository {
+// NewRepository returns a repository. globalRoles are the roles that work in every company; the operator gives and
+// takes them, see access.Service.
+func NewRepository(pool *pgxpool.Pool, globalRoles ...string) Repository {
+	if globalRoles == nil {
+		globalRoles = []string{}
+	}
 	return &repository{
+		globalRoles: globalRoles,
+
 		pool:    pool,
 		queries: sqlc.New(pool),
 	}
@@ -161,11 +169,12 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 	// Nobody works in a new company yet, so nobody could open it: the user who
 	// creates it holds the same roles there as where they created it from. The
 	// first company of an installation is created from none, with global roles.
+	// What is the operator's to take away stays that.
 	scope := shared.ScopeFrom(ctx)
-	if _, err := tx.Exec(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id)
-		SELECT DISTINCT $1::bigint, user_id, role_id FROM rbac_user_role_assignments
-		WHERE user_id=$2 AND company_id=$3 AND branch_id IS NULL AND valid_from <= NOW() AND (valid_to IS NULL OR valid_to > NOW())
-		UNION SELECT $1::bigint, user_id, role_id FROM user_roles WHERE user_id=$2 AND $3::bigint=0`, row.ID, scope.UserID, scope.CompanyID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,from_global)
+		SELECT $1::bigint, user_id, role_id, BOOL_AND(from_global) FROM rbac_user_role_assignments
+		WHERE user_id=$2 AND company_id=$3 AND branch_id IS NULL AND valid_from <= NOW() AND (valid_to IS NULL OR valid_to > NOW()) GROUP BY user_id, role_id
+		UNION ALL SELECT $1::bigint, ur.user_id, ur.role_id, LOWER(TRIM(r.name))=ANY($4) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=$2 AND $3::bigint=0`, row.ID, scope.UserID, scope.CompanyID, r.globalRoles); err != nil {
 		return Company{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
