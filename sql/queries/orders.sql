@@ -4,7 +4,7 @@ SELECT id, doc_number, company_id, sales_order_id, warehouse_id, customer_id,
        notes, created_by, confirmed_by, confirmed_at, delivered_at,
        created_at, updated_at
 FROM delivery_orders
-WHERE id = $1;
+WHERE company_id = $1 AND id = $2;
 
 -- name: GetByDocNumber :one
 SELECT id, doc_number, company_id, sales_order_id, warehouse_id, customer_id,
@@ -42,7 +42,7 @@ INNER JOIN customers c ON c.id = dor.customer_id
 INNER JOIN users u_created ON u_created.id = dor.created_by
 LEFT JOIN users u_confirmed ON u_confirmed.id = dor.confirmed_by
 LEFT JOIN delivery_order_lines dol ON dol.delivery_order_id = dor.id
-WHERE dor.id = $1
+WHERE dor.company_id = $1 AND dor.id = $2
 GROUP BY dor.id, dor.doc_number, dor.company_id, dor.sales_order_id, dor.warehouse_id,
             dor.customer_id, dor.delivery_date, dor.status, dor.driver_name,
             dor.vehicle_number, dor.tracking_number, dor.notes, dor.created_by,
@@ -146,7 +146,7 @@ ORDER BY dol.id;
 
 -- name: LockReturnDeliveryOrder :one
 -- Locks the return row before its credit-note check and status change.
-SELECT id, status FROM return_delivery_orders WHERE id = $1 FOR UPDATE;
+SELECT id, status FROM return_delivery_orders WHERE company_id = $1 AND id = $2 FOR UPDATE;
 
 -- name: GenerateDocNumber :one
 SELECT generate_delivery_order_number($1, $2);
@@ -154,7 +154,7 @@ SELECT generate_delivery_order_number($1, $2);
 -- name: GetSalesOrderDetails :one
 SELECT id, doc_number, company_id, customer_id, status
 FROM sales_orders
-WHERE id = $1;
+WHERE company_id = $1 AND id = $2;
 
 -- name: CheckWarehouseExists :one
 SELECT EXISTS(SELECT 1 FROM warehouses WHERE id = $1);

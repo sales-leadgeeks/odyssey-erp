@@ -18,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
 	periodclose "github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+	"github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
@@ -109,6 +110,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		treasuryLookups(pool),
 		payableLookups(pool),
 		purchaseLookups(pool),
+		deliveryLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -430,6 +432,30 @@ func purchaseLookups(pool *pgxpool.Pool) []ownedLookup {
 		})},
 		{name: "return to a supplier cancelled", table: "goods_return_grns", where: "status = 'DRAFT'", insert: back, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
 			return tx.CancelGoodsReturnGRN(ctx, company, id, 1)
+		})},
+	}
+}
+
+func deliveryLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := orders.NewRepository(pool)
+	inTx := func(call func(ctx context.Context, tx orders.TxRepository, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return r.WithTx(ctx, func(ctx context.Context, tx orders.TxRepository) error { return call(ctx, tx, company, id) })
+		}
+	}
+	const back = `INSERT INTO return_delivery_orders(company_id, number, customer_id, original_delivery_order_id, warehouse_id, return_date, status, created_by) SELECT company_id, 'SUITE', customer_id, id, warehouse_id, CURRENT_DATE, 'DRAFT', 1 FROM delivery_orders LIMIT 1`
+	return []ownedLookup{
+		{name: "delivery order", table: "delivery_orders", call: found(r.GetByID)},
+		{name: "delivery order with its names", table: "delivery_orders", call: found(r.GetWithDetails)},
+		{name: "sales order to deliver", table: "sales_orders", call: found(r.GetSalesOrderDetails)},
+		{name: "sales order to deliver in a transaction", table: "sales_orders", call: inTx(func(ctx context.Context, tx orders.TxRepository, company, id int64) error {
+			_, err := tx.GetSalesOrderDetails(ctx, company, id)
+			return err
+		})},
+		{name: "return of a delivery", table: "return_delivery_orders", insert: back, call: found(r.GetReturnByID)},
+		{name: "return of a delivery locked", table: "return_delivery_orders", insert: back, call: inTx(func(ctx context.Context, tx orders.TxRepository, company, id int64) error {
+			_, err := tx.LockReturnDeliveryOrder(ctx, company, id)
+			return err
 		})},
 	}
 }

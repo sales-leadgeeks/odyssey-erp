@@ -25,13 +25,16 @@ type returnRepoFake struct {
 	calls []string
 }
 
-func (r *returnRepoFake) GetByID(context.Context, int64) (*DeliveryOrder, error) {
+func (r *returnRepoFake) GetByID(_ context.Context, companyID, _ int64) (*DeliveryOrder, error) {
+	if r.delivery != nil && r.delivery.CompanyID != companyID {
+		return nil, ErrNotFound
+	}
 	return r.delivery, nil
 }
 func (r *returnRepoFake) GetByDocNumber(context.Context, int64, string) (*DeliveryOrder, error) {
 	return nil, nil
 }
-func (r *returnRepoFake) GetWithDetails(context.Context, int64) (*WithDetails, error) {
+func (r *returnRepoFake) GetWithDetails(context.Context, int64, int64) (*WithDetails, error) {
 	return nil, nil
 }
 func (r *returnRepoFake) GetLinesWithDetails(context.Context, int64) ([]LineWithDetails, error) {
@@ -43,7 +46,10 @@ func (r *returnRepoFake) List(context.Context, ListRequest) ([]WithDetails, int,
 func (r *returnRepoFake) GetDeliverableSOLines(context.Context, int64) ([]DeliverableSOLine, error) {
 	return nil, nil
 }
-func (r *returnRepoFake) GetReturnByID(context.Context, int64) (*ReturnDeliveryOrder, error) {
+func (r *returnRepoFake) GetReturnByID(_ context.Context, companyID, _ int64) (*ReturnDeliveryOrder, error) {
+	if r.returned != nil && r.returned.CompanyID != companyID {
+		return nil, ErrNotFound
+	}
 	return r.returned, nil
 }
 func (r *returnRepoFake) ListReturns(context.Context, ListReturnRequest) ([]ReturnDeliveryOrderWithDetails, int, error) {
@@ -60,7 +66,7 @@ func (r *returnRepoFake) HasCreditNoteForReturn(context.Context, int64) (bool, e
 func (r *returnRepoFake) GenerateDocNumber(context.Context, int64, time.Time) (string, error) {
 	return "DO", nil
 }
-func (r *returnRepoFake) GetSalesOrderDetails(context.Context, int64) (*SalesOrderInfo, error) {
+func (r *returnRepoFake) GetSalesOrderDetails(context.Context, int64, int64) (*SalesOrderInfo, error) {
 	return nil, nil
 }
 func (r *returnRepoFake) CheckWarehouseExists(context.Context, int64) (bool, error) { return true, nil }
@@ -92,8 +98,8 @@ func (t *returnTxFake) LockDeliveryOrder(context.Context, int64) (Status, error)
 	return t.repo.delivery.Status, nil
 }
 
-func (t *returnTxFake) GetSalesOrderDetails(ctx context.Context, id int64) (*SalesOrderInfo, error) {
-	return t.repo.GetSalesOrderDetails(ctx, id)
+func (t *returnTxFake) GetSalesOrderDetails(ctx context.Context, companyID, id int64) (*SalesOrderInfo, error) {
+	return t.repo.GetSalesOrderDetails(ctx, companyID, id)
 }
 func (*returnTxFake) GetDeliverableSOLines(context.Context, int64) ([]DeliverableSOLine, error) {
 	return nil, nil
@@ -157,9 +163,9 @@ func (t *returnTxFake) ReturnedQuantities(_ context.Context, deliveryOrderID int
 	return out, nil
 }
 
-func (t *returnTxFake) LockReturnDeliveryOrder(_ context.Context, id int64) (ReturnStatus, error) {
+func (t *returnTxFake) LockReturnDeliveryOrder(_ context.Context, companyID, id int64) (ReturnStatus, error) {
 	t.repo.calls = append(t.repo.calls, fmt.Sprintf("lock-return:%d", id))
-	if t.repo.returned == nil {
+	if t.repo.returned == nil || t.repo.returned.CompanyID != companyID {
 		return "", ErrNotFound
 	}
 	if t.repo.lockedReturnStatus != nil {

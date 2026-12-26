@@ -150,8 +150,8 @@ func (t *txRepository) UpdateLineQuantity(ctx context.Context, lineID int64, qua
 }
 
 // GetSalesOrderDetails reads the sales order through the transaction.
-func (t *txRepository) GetSalesOrderDetails(ctx context.Context, salesOrderID int64) (*SalesOrderInfo, error) {
-	return getSalesOrderDetails(ctx, t.queries, salesOrderID)
+func (t *txRepository) GetSalesOrderDetails(ctx context.Context, companyID, salesOrderID int64) (*SalesOrderInfo, error) {
+	return getSalesOrderDetails(ctx, t.queries, companyID, salesOrderID)
 }
 
 // GetDeliverableSOLines reads the deliverable lines through the transaction.
@@ -212,8 +212,8 @@ func (t *txRepository) ReturnedQuantities(ctx context.Context, deliveryOrderID i
 }
 
 // LockReturnDeliveryOrder locks the return row and returns its status.
-func (t *txRepository) LockReturnDeliveryOrder(ctx context.Context, id int64) (ReturnStatus, error) {
-	row, err := t.queries.LockReturnDeliveryOrder(ctx, id)
+func (t *txRepository) LockReturnDeliveryOrder(ctx context.Context, companyID, id int64) (ReturnStatus, error) {
+	row, err := t.queries.LockReturnDeliveryOrder(ctx, sqlc.LockReturnDeliveryOrderParams{CompanyID: companyID, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}

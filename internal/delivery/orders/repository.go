@@ -18,14 +18,15 @@ import (
 // Repository defines the interface for delivery order persistence.
 type Repository interface {
 	// Read operations
-	GetByID(ctx context.Context, id int64) (*DeliveryOrder, error)
+	// Documents are found in their company; ErrNotFound for one of another.
+	GetByID(ctx context.Context, companyID, id int64) (*DeliveryOrder, error)
 	GetByDocNumber(ctx context.Context, companyID int64, docNumber string) (*DeliveryOrder, error)
-	GetWithDetails(ctx context.Context, id int64) (*WithDetails, error)
+	GetWithDetails(ctx context.Context, companyID, id int64) (*WithDetails, error)
 	GetLinesWithDetails(ctx context.Context, deliveryOrderID int64) ([]LineWithDetails, error)
 	List(ctx context.Context, req ListRequest) ([]WithDetails, int, error)
 	GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error)
 
-	GetReturnByID(ctx context.Context, id int64) (*ReturnDeliveryOrder, error)
+	GetReturnByID(ctx context.Context, companyID, id int64) (*ReturnDeliveryOrder, error)
 	ListReturns(ctx context.Context, req ListReturnRequest) ([]ReturnDeliveryOrderWithDetails, int, error)
 
 	// Write operations (transactional)
@@ -43,7 +44,7 @@ type Repository interface {
 
 	// Helpers
 	GenerateDocNumber(ctx context.Context, companyID int64, date time.Time) (string, error)
-	GetSalesOrderDetails(ctx context.Context, salesOrderID int64) (*SalesOrderInfo, error)
+	GetSalesOrderDetails(ctx context.Context, companyID, salesOrderID int64) (*SalesOrderInfo, error)
 	CheckWarehouseExists(ctx context.Context, warehouseID int64) (bool, error)
 	WarehouseBelongsToCompany(ctx context.Context, warehouseID, companyID int64) (bool, error)
 	GenerateReturnDocNumber(ctx context.Context, companyID int64, date time.Time) (string, error)
@@ -67,7 +68,7 @@ type TxRepository interface {
 
 	// Reads through the transaction, taken after the locks above so they see
 	// what every earlier lock holder committed (READ COMMITTED).
-	GetSalesOrderDetails(ctx context.Context, salesOrderID int64) (*SalesOrderInfo, error)
+	GetSalesOrderDetails(ctx context.Context, companyID, salesOrderID int64) (*SalesOrderInfo, error)
 	GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error)
 	// OpenDeliveryQuantities returns every line of the sales order with the
 	// quantity reserved by open delivery orders other than
@@ -82,8 +83,8 @@ type TxRepository interface {
 	// delivered quantity and what returns that are not CANCELLED take back.
 	ReturnedQuantities(ctx context.Context, deliveryOrderID int64) ([]ReturnedQuantity, error)
 	// LockReturnDeliveryOrder locks the return row and returns its status;
-	// ErrNotFound when there is none.
-	LockReturnDeliveryOrder(ctx context.Context, id int64) (ReturnStatus, error)
+	// ErrNotFound when the company has none.
+	LockReturnDeliveryOrder(ctx context.Context, companyID, id int64) (ReturnStatus, error)
 	// HasCreditNoteForReturn reports whether a credit note that is not VOID
 	// references the return; return cancel asks it under
 	// LockReturnDeliveryOrder.
@@ -213,8 +214,8 @@ func (t *txRepository) LockDeliveryOrder(ctx context.Context, id int64) (Status,
 }
 
 // GetByID retrieves a delivery order by ID with lines.
-func (r *repository) GetByID(ctx context.Context, id int64) (*DeliveryOrder, error) {
-	row, err := r.queries.GetByID(ctx, id)
+func (r *repository) GetByID(ctx context.Context, companyID, id int64) (*DeliveryOrder, error) {
+	row, err := r.queries.GetByID(ctx, sqlc.GetByIDParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -342,8 +343,8 @@ func (r *repository) GetByDocNumber(ctx context.Context, companyID int64, docNum
 }
 
 // GetWithDetails retrieves a delivery order with enriched details.
-func (r *repository) GetWithDetails(ctx context.Context, id int64) (*WithDetails, error) {
-	row, err := r.queries.GetWithDetails(ctx, id)
+func (r *repository) GetWithDetails(ctx context.Context, companyID, id int64) (*WithDetails, error) {
+	row, err := r.queries.GetWithDetails(ctx, sqlc.GetWithDetailsParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -611,14 +612,14 @@ func (r *repository) GenerateDocNumber(ctx context.Context, companyID int64, dat
 }
 
 // GetSalesOrderDetails retrieves basic sales order info.
-func (r *repository) GetSalesOrderDetails(ctx context.Context, salesOrderID int64) (*SalesOrderInfo, error) {
-	return getSalesOrderDetails(ctx, r.queries, salesOrderID)
+func (r *repository) GetSalesOrderDetails(ctx context.Context, companyID, salesOrderID int64) (*SalesOrderInfo, error) {
+	return getSalesOrderDetails(ctx, r.queries, companyID, salesOrderID)
 }
 
 // getSalesOrderDetails reads the sales order through q (the pool or a
 // transaction).
-func getSalesOrderDetails(ctx context.Context, q *sqlc.Queries, salesOrderID int64) (*SalesOrderInfo, error) {
-	row, err := q.GetSalesOrderDetails(ctx, salesOrderID)
+func getSalesOrderDetails(ctx context.Context, q *sqlc.Queries, companyID, salesOrderID int64) (*SalesOrderInfo, error) {
+	row, err := q.GetSalesOrderDetails(ctx, sqlc.GetSalesOrderDetailsParams{CompanyID: companyID, ID: salesOrderID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -719,7 +720,7 @@ func (r *repository) GenerateReturnDocNumber(ctx context.Context, companyID int6
 	return number, err
 }
 
-func (r *repository) GetReturnByID(ctx context.Context, id int64) (*ReturnDeliveryOrder, error) {
+func (r *repository) GetReturnByID(ctx context.Context, companyID, id int64) (*ReturnDeliveryOrder, error) {
 	query := `
 		SELECT r.id, r.number, r.company_id, r.customer_id, r.original_delivery_order_id, r.warehouse_id,
 		       r.return_date, r.status, r.reason, r.notes, r.created_by, r.confirmed_by, r.confirmed_at,
@@ -733,9 +734,9 @@ func (r *repository) GetReturnByID(ctx context.Context, id int64) (*ReturnDelive
 		INNER JOIN warehouses w ON w.id = r.warehouse_id
 		INNER JOIN users u_created ON u_created.id = r.created_by
 		LEFT JOIN users u_confirmed ON u_confirmed.id = r.confirmed_by
-		WHERE r.id = $1`
+		WHERE r.id = $1 AND r.company_id = $2`
 
-	row := r.pool.QueryRow(ctx, query, id)
+	row := r.pool.QueryRow(ctx, query, id, companyID)
 
 	var rdo ReturnDeliveryOrder
 	var reason, notes, confirmedByName pgtype.Text

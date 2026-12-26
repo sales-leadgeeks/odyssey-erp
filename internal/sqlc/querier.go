@@ -360,7 +360,7 @@ type Querier interface {
 	// =============================================================================
 	GetBranch(ctx context.Context, arg GetBranchParams) (Branch, error)
 	GetByDocNumber(ctx context.Context, arg GetByDocNumberParams) (DeliveryOrder, error)
-	GetByID(ctx context.Context, id int64) (DeliveryOrder, error)
+	GetByID(ctx context.Context, arg GetByIDParams) (DeliveryOrder, error)
 	GetCAPA(ctx context.Context, arg GetCAPAParams) (Capa, error)
 	GetCarrier(ctx context.Context, arg GetCarrierParams) (Carrier, error)
 	GetCarrierApplicableRateCard(ctx context.Context, arg GetCarrierApplicableRateCardParams) (CarrierRateCard, error)
@@ -474,7 +474,7 @@ type Querier interface {
 	// =============================================================================
 	GetSalesOrder(ctx context.Context, arg GetSalesOrderParams) (SalesOrder, error)
 	GetSalesOrderByDocNumber(ctx context.Context, arg GetSalesOrderByDocNumberParams) (SalesOrder, error)
-	GetSalesOrderDetails(ctx context.Context, id int64) (GetSalesOrderDetailsRow, error)
+	GetSalesOrderDetails(ctx context.Context, arg GetSalesOrderDetailsParams) (GetSalesOrderDetailsRow, error)
 	GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error)
 	GetShipment(ctx context.Context, arg GetShipmentParams) (Shipment, error)
 	GetSnapshot(ctx context.Context, id int64) (GetSnapshotRow, error)
@@ -519,7 +519,7 @@ type Querier interface {
 	// WAREHOUSES (id, branch_id, code, name, address, created_at, updated_at)
 	// =============================================================================
 	GetWarehouse(ctx context.Context, id int64) (Warehouse, error)
-	GetWithDetails(ctx context.Context, id int64) (GetWithDetailsRow, error)
+	GetWithDetails(ctx context.Context, arg GetWithDetailsParams) (GetWithDetailsRow, error)
 	GetWorkOrder(ctx context.Context, arg GetWorkOrderParams) (GetWorkOrderRow, error)
 	// Scoped through the work order's company.
 	GetWorkOrderSparePart(ctx context.Context, arg GetWorkOrderSparePartParams) (WorkOrderSparePart, error)
@@ -919,7 +919,7 @@ type Querier interface {
 	// One invoice of an order is posted at a time.
 	LockOrderForPosting(ctx context.Context, arg LockOrderForPostingParams) error
 	// Locks the return row before its credit-note check and status change.
-	LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error)
+	LockReturnDeliveryOrder(ctx context.Context, arg LockReturnDeliveryOrderParams) (LockReturnDeliveryOrderRow, error)
 	// Nobody edits, confirms or cancels an order while its credit is checked.
 	LockSalesOrder(ctx context.Context, arg LockSalesOrderParams) error
 	// The shared first lock of every writer that guards a sales order's delivered

@@ -51,7 +51,7 @@ type transitionRepo struct {
 	inserted []Line
 }
 
-func (r *transitionRepo) GetSalesOrderDetails(context.Context, int64) (*SalesOrderInfo, error) {
+func (r *transitionRepo) GetSalesOrderDetails(context.Context, int64, int64) (*SalesOrderInfo, error) {
 	if r.salesOrder != nil {
 		return r.salesOrder, nil
 	}
@@ -140,9 +140,9 @@ func (t *transitionTx) UpdateReturnStatus(_ context.Context, _ int64, from []Ret
 	return nil
 }
 
-func (t *transitionTx) GetSalesOrderDetails(ctx context.Context, id int64) (*SalesOrderInfo, error) {
+func (t *transitionTx) GetSalesOrderDetails(ctx context.Context, companyID, id int64) (*SalesOrderInfo, error) {
 	t.r.log = append(t.r.log, "so-status")
-	so, _ := t.r.GetSalesOrderDetails(ctx, id)
+	so, _ := t.r.GetSalesOrderDetails(ctx, companyID, id)
 	info := *so
 	if t.r.txSOStatus != "" {
 		info.Status = t.r.txSOStatus
