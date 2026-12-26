@@ -14,7 +14,7 @@ import (
 const authGetUserByEmail = `-- name: AuthGetUserByEmail :one
 SELECT id, email, password_hash, is_active, mfa_enabled, totp_secret, session_epoch, created_at, updated_at
 FROM users
-WHERE email = $1
+WHERE email = LOWER(BTRIM($1::text))
 `
 
 type AuthGetUserByEmailRow struct {
@@ -29,8 +29,8 @@ type AuthGetUserByEmailRow struct {
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) AuthGetUserByEmail(ctx context.Context, email string) (AuthGetUserByEmailRow, error) {
-	row := q.db.QueryRow(ctx, authGetUserByEmail, email)
+func (q *Queries) AuthGetUserByEmail(ctx context.Context, dollar_1 string) (AuthGetUserByEmailRow, error) {
+	row := q.db.QueryRow(ctx, authGetUserByEmail, dollar_1)
 	var i AuthGetUserByEmailRow
 	err := row.Scan(
 		&i.ID,

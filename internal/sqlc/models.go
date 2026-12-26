@@ -1207,6 +1207,15 @@ type ApprovalRequest struct {
 	AppliedAt   pgtype.Timestamptz `json:"applied_at"`
 }
 
+type ApprovalStandIn struct {
+	RequestID int64              `json:"request_id"`
+	StepOrder int32              `json:"step_order"`
+	UserID    int64              `json:"user_id"`
+	NamedBy   int64              `json:"named_by"`
+	Reason    string             `json:"reason"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
 type ArCreditNote struct {
 	ID                    int64              `json:"id"`
 	Number                string             `json:"number"`
@@ -1397,20 +1406,6 @@ type Audit struct {
 	CreatedBy     int64              `json:"created_by"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-}
-
-type AuditEvent struct {
-	ID            int64              `json:"id"`
-	CompanyID     int64              `json:"company_id"`
-	CorrelationID pgtype.UUID        `json:"correlation_id"`
-	CausationID   pgtype.UUID        `json:"causation_id"`
-	DecisionID    pgtype.Int8        `json:"decision_id"`
-	EntityType    pgtype.Text        `json:"entity_type"`
-	EntityID      pgtype.Int8        `json:"entity_id"`
-	Action        pgtype.Text        `json:"action"`
-	ActorID       pgtype.Int8        `json:"actor_id"`
-	Details       []byte             `json:"details"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
 type AuditFinding struct {
@@ -1771,22 +1766,6 @@ type CompanyTaxIdentity struct {
 	RetailInTotal     bool               `json:"retail_in_total"`
 	CoretaxNumbers    bool               `json:"coretax_numbers"`
 	TransactionCode   string             `json:"transaction_code"`
-}
-
-type ComplianceDecision struct {
-	ID              int64              `json:"id"`
-	CompanyID       int64              `json:"company_id"`
-	PolicyVersionID int64              `json:"policy_version_id"`
-	RecordType      string             `json:"record_type"`
-	RecordID        int64              `json:"record_id"`
-	Action          string             `json:"action"`
-	ActorID         int64              `json:"actor_id"`
-	Reason          pgtype.Text        `json:"reason"`
-	DecisionID      pgtype.UUID        `json:"decision_id"`
-	RecordVersion   pgtype.Text        `json:"record_version"`
-	RecordHash      pgtype.Text        `json:"record_hash"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	SnapshotID      pgtype.Int8        `json:"snapshot_id"`
 }
 
 type ConnectorCanonicalEvent struct {
@@ -2472,14 +2451,6 @@ type EliminationRun struct {
 	PostedAt       pgtype.Timestamptz   `json:"posted_at"`
 	JournalEntryID pgtype.Int8          `json:"journal_entry_id"`
 	Summary        []byte               `json:"summary"`
-}
-
-type EvidenceRecord struct {
-	ID           int64              `json:"id"`
-	DecisionID   int64              `json:"decision_id"`
-	EvidenceType pgtype.Text        `json:"evidence_type"`
-	Content      []byte             `json:"content"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 type ExpenseCategory struct {
@@ -4373,6 +4344,10 @@ type PayrollCompanyPolicy struct {
 	EffectiveFrom               pgtype.Date `json:"effective_from"`
 	EffectiveTo                 pgtype.Date `json:"effective_to"`
 	OvertimeWithAllowances      bool        `json:"overtime_with_allowances"`
+	RestHours                   pgtype.Int2 `json:"rest_hours"`
+	RestFirstBps                pgtype.Int8 `json:"rest_first_bps"`
+	RestNextBps                 pgtype.Int8 `json:"rest_next_bps"`
+	RestLaterBps                pgtype.Int8 `json:"rest_later_bps"`
 }
 
 type PayrollCompensationAssignment struct {
@@ -4404,6 +4379,17 @@ type PayrollComponent struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	IsActive  bool               `json:"is_active"`
 	AccountID pgtype.Int8        `json:"account_id"`
+	Religious bool               `json:"religious"`
+}
+
+type PayrollFormerEmployer struct {
+	EmployeeID int64              `json:"employee_id"`
+	TaxYear    int32              `json:"tax_year"`
+	Net        int64              `json:"net"`
+	Withheld   int64              `json:"withheld"`
+	Source     string             `json:"source"`
+	CreatedBy  int64              `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
 type PayrollOvertime struct {
@@ -4759,25 +4745,6 @@ type PoMatchingFact struct {
 	BilledQty      pgtype.Numeric `json:"billed_qty"`
 	LineOrderedQty pgtype.Numeric `json:"line_ordered_qty"`
 	LineBilledQty  pgtype.Numeric `json:"line_billed_qty"`
-}
-
-type PolicyVersion struct {
-	ID                  int64              `json:"id"`
-	CompanyID           int64              `json:"company_id"`
-	RecordType          string             `json:"record_type"`
-	DecisionName        string             `json:"decision_name"`
-	EffectiveFrom       pgtype.Timestamptz `json:"effective_from"`
-	EffectiveTo         pgtype.Timestamptz `json:"effective_to"`
-	EnforcementMode     string             `json:"enforcement_mode"`
-	SignatureRequired   bool               `json:"signature_required"`
-	ApproverRoles       []string           `json:"approver_roles"`
-	SeparationOfDuties  pgtype.Bool        `json:"separation_of_duties"`
-	RequiredEvidence    []string           `json:"required_evidence"`
-	RetentionPeriodDays pgtype.Int4        `json:"retention_period_days"`
-	Version             int32              `json:"version"`
-	Status              string             `json:"status"`
-	CreatedAt           pgtype.Timestamptz `json:"created_at"`
-	CreatedBy           int64              `json:"created_by"`
 }
 
 type PortalAnalyticsEvent struct {
@@ -5242,52 +5209,6 @@ type QmsSpcSample struct {
 	OperatorID int64              `json:"operator_id"`
 	IsOutlier  bool               `json:"is_outlier"`
 	Notes      pgtype.Text        `json:"notes"`
-}
-
-type QualityCapa struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	Number    string             `json:"number"`
-	Status    string             `json:"status"`
-	CreatedBy int64              `json:"created_by"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-}
-
-type QualityHold struct {
-	ID           int64              `json:"id"`
-	CompanyID    int64              `json:"company_id"`
-	InspectionID pgtype.Int8        `json:"inspection_id"`
-	RecordType   pgtype.Text        `json:"record_type"`
-	RecordID     pgtype.Int8        `json:"record_id"`
-	Status       string             `json:"status"`
-	CreatedBy    int64              `json:"created_by"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
-}
-
-type QualityInspection struct {
-	ID               int64              `json:"id"`
-	CompanyID        int64              `json:"company_id"`
-	ProductID        int64              `json:"product_id"`
-	WorkOrderID      pgtype.Int8        `json:"work_order_id"`
-	OperationID      pgtype.Int8        `json:"operation_id"`
-	InspectionPlanID pgtype.Int8        `json:"inspection_plan_id"`
-	Status           string             `json:"status"`
-	ResultSnapshot   []byte             `json:"result_snapshot"`
-	ResultVersion    pgtype.Text        `json:"result_version"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-}
-
-type QualityNcr struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	Number    string             `json:"number"`
-	Status    string             `json:"status"`
-	CreatedBy int64              `json:"created_by"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
 type QualityObjective struct {
@@ -5821,24 +5742,6 @@ type ShipmentLine struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
-type SignatureChallenge struct {
-	ID                       int64              `json:"id"`
-	ChallengeID              pgtype.UUID        `json:"challenge_id"`
-	PolicyVersionID          int64              `json:"policy_version_id"`
-	RecordID                 int64              `json:"record_id"`
-	RecordVersion            pgtype.Text        `json:"record_version"`
-	Expiry                   pgtype.Timestamptz `json:"expiry"`
-	ReauthenticationRequired bool               `json:"reauthentication_required"`
-	Used                     bool               `json:"used"`
-	CreatedAt                pgtype.Timestamptz `json:"created_at"`
-	CompanyID                pgtype.Int8        `json:"company_id"`
-	RecordType               pgtype.Text        `json:"record_type"`
-	SignerID                 pgtype.Int8        `json:"signer_id"`
-	RecordHash               pgtype.Text        `json:"record_hash"`
-	ReauthenticationMethod   pgtype.Text        `json:"reauthentication_method"`
-	ReauthenticatedAt        pgtype.Timestamptz `json:"reauthenticated_at"`
-}
-
 type SourceLink struct {
 	ID        int64              `json:"id"`
 	Module    string             `json:"module"`
@@ -5895,18 +5798,6 @@ type StorageBlob struct {
 	ReferenceCount      int32              `json:"reference_count"`
 	CreatedAt           pgtype.Timestamptz `json:"created_at"`
 	CreatedBy           int64              `json:"created_by"`
-}
-
-type SubcontractReceipt struct {
-	ID          int64              `json:"id"`
-	CompanyID   int64              `json:"company_id"`
-	WorkOrderID int64              `json:"work_order_id"`
-	OperationID int64              `json:"operation_id"`
-	Status      string             `json:"status"`
-	SentQty     pgtype.Numeric     `json:"sent_qty"`
-	ReceivedQty pgtype.Numeric     `json:"received_qty"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Supplier struct {

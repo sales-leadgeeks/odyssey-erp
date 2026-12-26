@@ -37,6 +37,26 @@ To go back, stop both again, run the `down` migrations, and only then start the 
 - **Activities of the CRM** that were entered before show seven hours later than they were typed,
   which is when their reminders went out.
 
+## Data that stops an upgrade
+
+Three migrations refuse to go on, before they change anything, when they find what only somebody who knows the
+data can decide. Run these first; no rows is what you want:
+
+```sql
+-- 000221: two accounts with the same email address but for capital letters
+SELECT LOWER(BTRIM(email)), ARRAY_AGG(id) FROM users GROUP BY 1 HAVING COUNT(*) > 1;
+-- 000222: tables that no release uses, unless somebody has filled them by hand
+SELECT 'policy_versions' FROM policy_versions UNION SELECT 'compliance_decisions' FROM compliance_decisions
+UNION SELECT 'signature_challenges' FROM signature_challenges UNION SELECT 'evidence_records' FROM evidence_records
+UNION SELECT 'audit_events' FROM audit_events UNION SELECT 'quality_inspections' FROM quality_inspections
+UNION SELECT 'quality_holds' FROM quality_holds UNION SELECT 'quality_ncrs' FROM quality_ncrs
+UNION SELECT 'quality_capas' FROM quality_capas UNION SELECT 'subcontract_receipts' FROM subcontract_receipts;
+-- 000223: amounts that are no number. This prints a statement for each column; run what it prints
+SELECT format('SELECT %L, COUNT(*) FROM %I WHERE %I = ''NaN'' HAVING COUNT(*) > 0;', table_name || '.' || column_name, table_name, column_name)
+FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND data_type IN ('numeric', 'double precision', 'real');
+```
+
 ## Before the tax module is used on existing data
 
 Migration 000187 corrects tax documents of foreign invoices in open tax periods. Two things stay as
@@ -96,6 +116,7 @@ Everything goes on as before until somebody makes them:
 
 - `/payroll/settings`: rates for overtime on holidays and rest days. Until then it is paid like on
   working days; ask the payroll adviser which rates hold. Shifts and holidays have to be right first.
+- `/accounting/account-mappings?own=1`: accounts of its own for a company with its own chart.
 - `/masterdata/companies`: whether goods of expired lots may be sold, and notices before lots expire.
 
 ## Accounts that automatic postings need

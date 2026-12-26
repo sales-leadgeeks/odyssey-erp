@@ -1,7 +1,7 @@
 -- name: AuthGetUserByEmail :one
 SELECT id, email, password_hash, is_active, mfa_enabled, totp_secret, session_epoch, created_at, updated_at
 FROM users
-WHERE email = $1;
+WHERE email = LOWER(BTRIM($1::text));
 
 -- name: AuthGetUserByID :one
 SELECT id, email, password_hash, is_active, mfa_enabled, totp_secret, session_epoch, created_at, updated_at

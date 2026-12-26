@@ -64,7 +64,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | S-29 | `[S]` Journal, account, budget, elimination and consolidation scope (`internal/accounting`, `elimination`, `consol`) | done: budgets belong to a company (000170) |
 | S-30 | An order whose approval was rejected cannot be freed: no reject route and the inbox entry is not reused; the repeater of an approval is recorded as its approver (`internal/approvals`) | done: decisions that did not arrive are repeated from the list, in the name of whoever took them (`TestADecisionReachesItsOrder`) |
 | S-31 | Cross-docking accepts a receipt without a company (`internal/wms`) | done: the receipt has to carry the company |
-| S-32 | Codes of branches, warehouses and other master data are unique in the installation, so a second company cannot have a branch `HQ` (000001 `branches_code_key`); belongs to Phase 2 | todo |
+| S-32 | Codes of branches, warehouses and other master data are unique in the installation, so a second company cannot have a branch `HQ` (000001 `branches_code_key`); belongs to Phase 2 | done, 000220; numbers of receivables and payables are D-13 |
 | S-33 | Styles of single pages apply everywhere: `analytics.css` aligns every cell of `.table-responsive` to the right, `close.css` and `login.css` restyle headers, cards and form labels. Mark numeric columns, then scope the rules; belongs to Phase 5, interface | todo |
 | S-34 | Rights for one branch: `rbac_user_role_assignments.branch_id` exists, but `v0.11-finance` does not serve `/branch/select` and the other profiles ignore the branch. No longer offered; existing rows count for the company. Belongs to Phase 2 | todo |
 | S-35 | The language of a page is chosen by a script that cuts every text at " / " (`localizeBilingualContent` in `web/static/js/main.js`), so a name such as "Kabel / Wire" is shown in part. Texts of the templates are checked (`TestValuesAreShownInBothLanguages`); values need the choice on the server. Belongs to Phase 4, locale. The marker `data-verbatim` (`web/static/js/main.js`) exists since the portal fixes; names and free text on all other pages still need it | todo |
@@ -120,7 +120,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-49 | An edit page that was opened before a colleague saved overwrites what they changed. Delivery drafts refuse it now (`Seen` in `internal/delivery/orders/dto.go`); quotations, sales orders, purchase orders, requisitions and master data still have to be checked. Belongs to Phase 2, concurrency | todo |
 | F-50 | Pages of journals, bank statements, fixed assets and the stock valuation printed a fixed "IDR" | done with the commit of this row: `TestPagesNameTheCurrencyOfTheirMoney`. Payroll and the HR dashboard are in rupiah |
 | F-51 | Consolidation groups, members, group accounts and the mapping of accounts exist only through the seed. They need a page (`finance.manage_consolidation`), with a suggestion by account code. Belongs to Phase 3, consolidation | todo |
-| F-52 | The account mapping has one account for the whole installation, so companies with a chart of their own cannot post automatically: the ledger refuses an account of another company. `account_mappings.company_id` exists, but its unique key is `(module, key)`. Belongs to Phase 2 | todo |
+| F-52 | The account mapping has one account for the whole installation, so companies with a chart of their own cannot post automatically: the ledger refuses an account of another company. `account_mappings.company_id` exists, but its unique key is `(module, key)`. Belongs to Phase 2 | done, 000219: a company chooses its own accounts, and what it does not choose is that of all companies |
 | F-53 | Automatic postings name no branch, so the branch filter of the dashboards finds only freight and payroll. The warehouse of the document leads to one (`internal/integration/company.go`) | done with the commit of this row: `internal/integration/company.go`, `TestPostingsNameWhereItHappened`. Settlements of a payment provider (sandbox) still name none |
 | F-54 | A second `make seed-realistic` doubled ten tables, among them the allocations of supplier payments, and `scripts/seed/realistic/verify.sh` failed beside the data of `make seed`, on an old name of a posting and on exchange rates that go on until today | done with the commit of this row: 106 of 106 checks after `make seed` and two runs, and planted errors are found |
 | F-55 | Bank import, low: a number that starts again at 1 in every file, `1,500` with a missing cell, daily files with two-digit years of the 24th to 26th, phrases under titles that are not known (the preview warns) | done as far as a file can say it: rows are compared by date, amount and reference together (`known` in `internal/finance/banking/statements.go`), and what stays unclear is on the preview before anything is recorded |
@@ -265,7 +265,27 @@ title and module only. Rediscover the detail from the code; fix them early.
 | X-18 | `/portal/admin/invitations` stores a second party id of the other type unchecked (`internal/portal`) | done: `TestPortalInvitationNamesTheCompanysOwnParty` |
 | X-19 | Templates use classes that no stylesheet defines, among them `form-error` and `feedback--*` (`web/static/css`), so messages have no style; check classes like links | done: `web/static/css/core/compat.css`, `TestClassesHaveAStyle`; 46 names that only mark a place are listed beside the test |
 
-## Phases 2 to 6
+## Phase 2: data integrity and tenancy
+
+Opened in iteration 6. F-49, F-52, S-32, S-34, S-36 and S-38 above belong here as well.
+
+| ID | Item | Status |
+|---|---|---|
+| D-01 | Journals and audit logs have a company, strict readers | done with F-25 (000175 to 000179) |
+| D-02 | Emails are unique and signed in with regardless of capitals | done, 000221 |
+| D-03 | Wider column for connector secrets | done, 000182 (`secret_ref` is TEXT) |
+| D-04 | No numeric column accepts NaN or infinity | done, 000223; `TestEveryNumberIsOne` finds a new column without the check |
+| D-05 | Indexes for `journal_lines(je_id)`, audit events and signatures of MRP | done: `idx_journal_lines_entry`, `idx_mrp_audit_events_company`, `idx_mrp_electronic_signatures_record`; the queries filter by company and time |
+| D-06 | Valid default for `approver_roles` | done, 000205: none, and a policy without roles cannot require signatures |
+| D-07 | Drop the orphaned tables of 000081 | done, 000222: no code of any release reads or writes the ten tables |
+| D-08 | `tenancy-check` asks for `company_id` in the filter, not only in the SELECT list | todo |
+| D-09 | Exact money instead of `float64` arithmetic on ledger, tax, payment, FX and stock valuation; `float64` occurs most in `internal/ap`, `internal/ar`, `internal/inventory`, `internal/consol`, `internal/sales` | todo |
+| D-10 | Prove idempotency and concurrency for every posting, payment, numbering and stock path; reconciliation tests (with S-38) | todo |
+| D-11 | Split view from manage permissions wherever a view permission can write, starting with POS and accounting POST routes | todo |
+| D-12 | Role-permission administration page | done, `154548a` (`/settings/access`, `internal/access`) |
+| D-13 | Numbers of receivables and payables are unique in the installation (`ar_invoices_number_key` and its siblings), so somebody who types a number that another company has is refused and learns that it exists | todo |
+
+## Phases 3 to 6
 Seeded from the prompt, section 6; split into items when the phase opens. Extra
 input from the inventory:
 - Privacy service is a mock (`internal/users/privacy.go`); `internal/reporting` has no callers.

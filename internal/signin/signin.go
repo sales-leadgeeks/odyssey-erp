@@ -297,7 +297,7 @@ func Disable(ctx context.Context, tx pgx.Tx, userID int64) (int32, error) {
 // Reset switches the second step of an account off for somebody who has lost it.
 func Reset(ctx context.Context, tx pgx.Tx, email string) error {
 	var userID int64
-	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE email=$1`, email).Scan(&userID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE email=LOWER(BTRIM($1))`, email).Scan(&userID); err != nil {
 		return err
 	}
 	if _, err := Disable(ctx, tx, userID); err != nil {
