@@ -2102,6 +2102,17 @@ type CustomerComplaint struct {
 	UpdatedBy        int64              `json:"updated_by"`
 }
 
+type DashboardWidget struct {
+	ID         int64              `json:"id"`
+	CompanyID  int64              `json:"company_id"`
+	UserID     int64              `json:"user_id"`
+	ReportID   pgtype.Int8        `json:"report_id"`
+	Definition []byte             `json:"definition"`
+	TotalOf    string             `json:"total_of"`
+	Place      int32              `json:"place"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
 // Delivery orders for fulfilling sales orders with inventory integration
 type DeliveryOrder struct {
 	ID int64 `json:"id"`
@@ -5889,6 +5900,27 @@ type SalesOrderLine struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	FulfillmentWarehouseID pgtype.Int8        `json:"fulfillment_warehouse_id"`
+}
+
+type SavedReport struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	OwnerID   int64              `json:"owner_id"`
+	Name      string             `json:"name"`
+	Shared    bool               `json:"shared"`
+	Version   int32              `json:"version"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	RemovedAt pgtype.Timestamptz `json:"removed_at"`
+}
+
+type SavedReportVersion struct {
+	ReportID   int64              `json:"report_id"`
+	Version    int32              `json:"version"`
+	CompanyID  int64              `json:"company_id"`
+	Definition []byte             `json:"definition"`
+	CreatedBy  int64              `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
 type ScopedUserRole struct {

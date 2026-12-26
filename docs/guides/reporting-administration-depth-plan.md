@@ -3,8 +3,8 @@
 **Status:** Planned. Odyssey currently provides finance analytics, accounting and
 consolidation reports, board packs, scheduled P&L/budget delivery, operational module
 views, RBAC, Indonesian/English user preferences, and company-specific accounting
-period overlays, and a report builder over datasets in code ([guide](reports.md)). It does not
-yet provide saved reports, configurable dashboard widgets, complete operational/HR reporting, a current cross-module role
+period overlays, and a report builder over datasets in code ([guide](reports.md))
+with saved reports and dashboard widgets. It does not yet provide complete operational/HR reporting, a current cross-module role
 matrix, or explicit language/timezone/fiscal-calendar policy.
 
 ## Summary

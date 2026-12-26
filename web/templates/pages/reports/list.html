@@ -7,9 +7,13 @@
             <h1 class="page-title">{{ .Title }}</h1>
             <p class="page-subtitle">Pilih data, kolom, saringan, dan periode, lalu lihat hasilnya atau unduh sebagai CSV atau XLSX. / Choose data, columns, filters and a period, then look at the result or take it as CSV or XLSX.</p>
         </div>
-        {{ if .Data.Settings }}<div class="page-header__actions"><a class="btn btn--secondary" href="/reports/settings">Pengaturan / Settings</a></div>{{ end }}
+        <div class="page-header__actions flex-wrap"><a class="btn btn--secondary" href="/reports/widgets">Di dasbor / On the dashboard</a>{{ if .Data.Settings }} <a class="btn btn--secondary" href="/reports/settings">Pengaturan / Settings</a>{{ end }}</div>
     </header>
     <div class="page-content">
+        {{ if .Data.Own }}<section class="card mb-6" aria-labelledby="own"><h2 class="card__title" id="own">Laporan saya / My reports</h2>
+            <ul class="mt-4">{{ range .Data.Own }}<li class="mb-4"><a class="link" href="/reports/saved/{{ .ID }}" data-verbatim>{{ .Name }}</a>{{ if .Shared }} <span class="badge badge--info">Dibagikan / Shared</span>{{ end }}<br><span class="text-muted text-sm">{{ .Set.Name }}</span></li>{{ end }}</ul></section>{{ end }}
+        {{ if .Data.Others }}<section class="card mb-6" aria-labelledby="others"><h2 class="card__title" id="others">Dibagikan oleh orang lain / Shared by others</h2>
+            <ul class="mt-4">{{ range .Data.Others }}<li class="mb-4"><a class="link" href="/reports/saved/{{ .ID }}" data-verbatim>{{ .Name }}</a><br><span class="text-muted text-sm"><span>{{ .Set.Name }}</span> · <span data-verbatim>{{ .Owner }}</span></span></li>{{ end }}</ul></section>{{ end }}
         <h2 class="mb-4">Laporan baru / New report</h2>
         {{ range .Data.Groups }}
         <section class="card mb-6">

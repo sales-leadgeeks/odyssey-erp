@@ -1,0 +1,23 @@
+{{ define "pages/reports/widgets.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $last := sub (len .Data.Widgets) 1 }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/reports">Laporan / Reports</a></p>
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle"><span>Paling banyak {{ .Data.Most }} di dasbor Anda sendiri. Buka laporan lalu pilih "Taruh di dasbor". / At most {{ .Data.Most }} on your own dashboard. Open a report and choose "Put on the dashboard".</span></p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/">Dasbor / Dashboard</a></div>
+    </header>
+    <div class="page-content"><section class="card">
+        <ul class="list">{{ range $i, $w := .Data.Widgets }}<li class="list__item flex-wrap">
+            <span>{{ if $w.Gone }}<span class="text-muted">Laporan ini sudah tidak ada atau tidak lagi dibagikan / This report is gone or no longer shared</span>{{ else }}<a class="link" href="{{ $w.Link }}"{{ if $w.ReportID }} data-verbatim{{ end }}>{{ $w.Name }}</a>{{ with $w.Column }} · <span>{{ . }}</span>{{ end }}{{ end }}</span>
+            {{ if gt $i 0 }}<form method="post" action="/reports/widgets/{{ $w.ID }}/move" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="to" value="before"><button type="submit" class="btn btn--ghost btn--sm">Naik / Up</button></form>{{ end }}
+            {{ if lt $i $last }}<form method="post" action="/reports/widgets/{{ $w.ID }}/move" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="to" value="after"><button type="submit" class="btn btn--ghost btn--sm">Turun / Down</button></form>{{ end }}
+            <form method="post" action="/reports/widgets/{{ $w.ID }}/remove" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Keluarkan / Take off</button></form>
+        </li>{{ else }}<li class="list__item">Belum ada laporan di dasbor Anda. / There is no report on your dashboard yet.</li>{{ end }}</ul>
+    </section></div>
+</div>
+{{ end }}

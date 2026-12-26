@@ -39,12 +39,31 @@ Salaries, overtime cost and the value of leave are no datasets.
 ## Rights
 
 `report.run` opens the pages, and each dataset needs its own permission as well. Both are read in the whole company at the
-moment of the request; a role in one branch opens nothing. `report.settings.manage` opens the settings. Migration `000268`
-gives both to the administrator role; every file that is taken is in the audit trail (`report.export`).
+moment of the request; a role in one branch opens nothing. `report.share` shares reports, and `report.settings.manage`
+opens the settings. Migrations `000268` and `000269` give them to the administrator role. Every file that is taken is in
+the audit trail (`report.export`), as is every change of a saved report.
 
 **Few people.** A group of fewer than five people is not shown by itself: small groups are put together before anything
 is filtered, and with the next larger one if they are still few. The number is a setting of the company; with 1 every
 group is shown. Data with names offers no counts.
+
+## Saved reports
+
+A report that is shown can be saved with a name. It belongs to whoever saved it. With `report.share` it can be shared with
+the company; then it is listed for everybody who may see its data, and is still read with the rights of whoever looks at
+it: somebody without the permission of the data gets neither the page nor a file, and is told why. A shared report is
+changed by its owner or by somebody with `report.share`.
+
+Every change is a new version. Earlier versions can be looked at and used again, which makes another version.
+
+When a release takes a column away, or it becomes something else, the report names it and is not shown until somebody
+chooses its columns again. It is never made without the column.
+
+## On the dashboard
+
+Everybody can put up to eight reports on their own dashboard, saved or not: the first five rows with the totals of all of
+them, or the total of one column. Each is read when the dashboard is opened, with the rights that its user has then. The
+rule about few people counts here as well. `/reports/widgets` changes their order.
 
 ## Rows, sums and limits
 

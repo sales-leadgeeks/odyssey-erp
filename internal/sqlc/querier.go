@@ -36,12 +36,15 @@ type Querier interface {
 	AddContract(ctx context.Context, arg AddContractParams) (int64, error)
 	// No row when the product belongs to another company.
 	AddContractLine(ctx context.Context, arg AddContractLineParams) (int64, error)
+	AddDashboardWidget(ctx context.Context, arg AddDashboardWidgetParams) (int64, error)
 	AddOfferedLine(ctx context.Context, arg AddOfferedLineParams) (int64, error)
 	AddOrderDifference(ctx context.Context, arg AddOrderDifferenceParams) error
 	AddQuotationRequest(ctx context.Context, arg AddQuotationRequestParams) (int64, error)
 	// No row when the product belongs to another company. It is tied to the line of a purchase request that asks for the same
 	// product, whatever became of that: the award refuses to order a second time.
 	AddRequestedLine(ctx context.Context, arg AddRequestedLineParams) (int64, error)
+	AddSavedReport(ctx context.Context, arg AddSavedReportParams) (int64, error)
+	AddSavedReportVersion(ctx context.Context, arg AddSavedReportVersionParams) error
 	// No row when there is one for the month.
 	AddScorecard(ctx context.Context, arg AddScorecardParams) (int64, error)
 	AddShipmentLine(ctx context.Context, arg AddShipmentLineParams) (int64, error)
@@ -483,6 +486,8 @@ type Querier interface {
 	GetSalesOrderByDocNumber(ctx context.Context, arg GetSalesOrderByDocNumberParams) (SalesOrder, error)
 	GetSalesOrderDetails(ctx context.Context, arg GetSalesOrderDetailsParams) (GetSalesOrderDetailsRow, error)
 	GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error)
+	// One that a user may look at, in a version or, for 0, as it is now.
+	GetSavedReport(ctx context.Context, arg GetSavedReportParams) (GetSavedReportRow, error)
 	GetScorecard(ctx context.Context, arg GetScorecardParams) (GetScorecardRow, error)
 	GetShipment(ctx context.Context, arg GetShipmentParams) (Shipment, error)
 	GetSnapshot(ctx context.Context, arg GetSnapshotParams) (GetSnapshotRow, error)
@@ -774,6 +779,8 @@ type Querier interface {
 	ListContracts(ctx context.Context, arg ListContractsParams) ([]ListContractsRow, error)
 	ListCustomerChoices(ctx context.Context, companyID int64) ([]ListCustomerChoicesRow, error)
 	ListCustomerComplaints(ctx context.Context, arg ListCustomerComplaintsParams) ([]ListCustomerComplaintsRow, error)
+	// Those of a user. A report that was removed, or is no longer shared with them, has no name.
+	ListDashboardWidgets(ctx context.Context, arg ListDashboardWidgetsParams) ([]ListDashboardWidgetsRow, error)
 	ListDocumentACLs(ctx context.Context, arg ListDocumentACLsParams) ([]DocumentAcl, error)
 	// =============================================================================
 	// DOCUMENT CATEGORIES
@@ -842,6 +849,9 @@ type Querier interface {
 	ListRecentPeriods(ctx context.Context, arg ListRecentPeriodsParams) ([]ListRecentPeriodsRow, error)
 	ListRolePermissions(ctx context.Context, roleID int64) ([]Permission, error)
 	ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsRow, error)
+	ListSavedReportVersions(ctx context.Context, arg ListSavedReportVersionsParams) ([]ListSavedReportVersionsRow, error)
+	// Those of a user and those that are shared.
+	ListSavedReports(ctx context.Context, arg ListSavedReportsParams) ([]ListSavedReportsRow, error)
 	ListScorecards(ctx context.Context, arg ListScorecardsParams) ([]ListScorecardsRow, error)
 	ListSerials(ctx context.Context, arg ListSerialsParams) ([]ListSerialsRow, error)
 	ListSnapshots(ctx context.Context, arg ListSnapshotsParams) ([]ListSnapshotsRow, error)
@@ -886,6 +896,8 @@ type Querier interface {
 	LockContract(ctx context.Context, arg LockContractParams) (SupplierContract, error)
 	// Orders of a customer are confirmed one after the other, so that each counts those before.
 	LockCustomerCredit(ctx context.Context, arg LockCustomerCreditParams) error
+	// Changes of what is on the dashboard of a user wait for each other.
+	LockDashboard(ctx context.Context, userID int64) error
 	// Locks a delivery order's lines in id order: the return create takes it
 	// before ReturnedQuantities, so concurrent returns of the same delivery order
 	// run one after the other (READ COMMITTED: lock first, then sum).
@@ -919,6 +931,7 @@ type Querier interface {
 	// quantity (sales order Cancel here, the delivery writers in S8): lines are
 	// locked in id order so no two writers can take them in opposite orders.
 	LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error)
+	LockSavedReport(ctx context.Context, arg LockSavedReportParams) (LockSavedReportRow, error)
 	LockScorecard(ctx context.Context, arg LockScorecardParams) (LockScorecardRow, error)
 	LockSerials(ctx context.Context, arg LockSerialsParams) ([]LockSerialsRow, error)
 	// Versions of scorecards count by supplier.
@@ -992,6 +1005,7 @@ type Querier interface {
 	MovementsToTrace(ctx context.Context, arg MovementsToTraceParams) ([]MovementsToTraceRow, error)
 	// What left of a product with fewer serial numbers named than pieces. PiecesAway says the same of one movement.
 	MovementsWithoutSerials(ctx context.Context, arg MovementsWithoutSerialsParams) ([]MovementsWithoutSerialsRow, error)
+	NameSavedReport(ctx context.Context, arg NameSavedReportParams) error
 	NamesOfUsers(ctx context.Context, ids []int64) ([]NamesOfUsersRow, error)
 	// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
 	// NCR, CAPA, AUD or CMPL; period is the year): the first call of a period
@@ -1052,6 +1066,7 @@ type Querier interface {
 	// warehouse, because movements of an earlier release may not have one.
 	PiecesAway(ctx context.Context, arg PiecesAwayParams) (pgtype.Numeric, error)
 	PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error)
+	PlaceDashboardWidget(ctx context.Context, arg PlaceDashboardWidgetParams) (int64, error)
 	PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) (int64, error)
 	PostAdjustmentHeader(ctx context.Context, arg PostAdjustmentHeaderParams) (int64, error)
 	PostGRNHeader(ctx context.Context, arg PostGRNHeaderParams) (int64, error)
@@ -1098,7 +1113,9 @@ type Querier interface {
 	// Gives back a batch of which nothing went to a provider.
 	ReleaseTreasuryPaymentBatch(ctx context.Context, arg ReleaseTreasuryPaymentBatchParams) error
 	RemoveBankFeedAccount(ctx context.Context, arg RemoveBankFeedAccountParams) (int64, error)
+	RemoveDashboardWidget(ctx context.Context, arg RemoveDashboardWidgetParams) (int64, error)
 	RemoveRoleFromUser(ctx context.Context, arg RemoveRoleFromUserParams) error
+	RemoveSavedReport(ctx context.Context, arg RemoveSavedReportParams) error
 	RemoveTreasuryPaymentBatchItem(ctx context.Context, arg RemoveTreasuryPaymentBatchItemParams) (TreasuryPaymentBatchItem, error)
 	ReplaceConnectionSecret(ctx context.Context, arg ReplaceConnectionSecretParams) (ConnectorConnection, error)
 	// =============================================================================
@@ -1280,6 +1297,7 @@ type Querier interface {
 	UpsertBalance(ctx context.Context, arg UpsertBalanceParams) error
 	UpsertFxRate(ctx context.Context, arg UpsertFxRateParams) error
 	UpsertRole(ctx context.Context, arg UpsertRoleParams) (Role, error)
+	UseSavedReportVersion(ctx context.Context, arg UseSavedReportVersionParams) error
 	UserEffectivePermissions(ctx context.Context, userID int64) ([]string, error)
 	UserGlobalRoleNames(ctx context.Context, userID int64) ([]string, error)
 	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)

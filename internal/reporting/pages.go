@@ -1,6 +1,7 @@
 package reporting
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"html/template"
@@ -51,7 +52,22 @@ func (p *Pages) MountRoutes(r chi.Router, require func(...string) func(http.Hand
 	r.Group(func(r chi.Router) {
 		r.Use(require(shared.PermReportRun))
 		r.Get("/", p.list)
-		r.Get("/build", func(w http.ResponseWriter, r *http.Request) { p.build(w, r, http.StatusOK, nil) })
+		r.Get("/build", func(w http.ResponseWriter, r *http.Request) { p.build(w, r, http.StatusOK, nil, true) })
+		r.Post("/saved", p.save)
+		r.Get("/saved/{id}", func(w http.ResponseWriter, r *http.Request) { p.showSaved(w, r, http.StatusOK, nil, nil) })
+		r.Get("/saved/{id}/export.csv", p.exportSaved(CSV))
+		r.Get("/saved/{id}/export.xlsx", p.exportSaved(XLSX))
+		r.Get("/saved/{id}/edit", func(w http.ResponseWriter, r *http.Request) { p.build(w, r, http.StatusOK, nil, true) })
+		r.Post("/saved/{id}", p.act("report.change", "Versi baru disimpan / A new version was saved", "", p.saveVersion))
+		r.Post("/saved/{id}/restore", p.act("report.restore", "Versi ini dipakai lagi / This version is used again", "", p.restore))
+		r.Post("/saved/{id}/name", p.act("report.rename", "Laporan diubah / The report was changed", "", p.rename))
+		r.Post("/saved/{id}/remove", p.act("report.remove", "Laporan dihapus / The report was removed", Path, p.remove))
+		r.Get("/widgets", p.listWidgets)
+		r.Get("/widgets/board", p.board)
+		r.Get("/widgets/{id}", p.widget)
+		r.Post("/widgets", p.addWidget)
+		r.Post("/widgets/{id}/move", p.moveWidget)
+		r.Post("/widgets/{id}/remove", p.removeWidget)
 		r.Get("/export.csv", p.export(CSV))
 		r.Get("/export.xlsx", p.export(XLSX))
 	})
@@ -94,7 +110,7 @@ func (p *Pages) failed(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, shared.ErrNotFound) || errors.Is(err, pgx.ErrNoRows):
 		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
-	case errors.Is(err, ErrNotAllowed):
+	case errors.Is(err, ErrNotAllowed) || errors.Is(err, errNotYours):
 		shared.WriteHTTPError(w, http.StatusForbidden, shared.UserMessage(err))
 		return
 	}
@@ -141,7 +157,12 @@ func (p *Pages) list(w http.ResponseWriter, r *http.Request) {
 		p.failed(w, r, err)
 		return
 	}
-	p.render(w, r, http.StatusOK, "list", "Laporan / Reports", map[string]any{"Groups": groupsFor(who.granted), "Settings": who.may(shared.PermReportSettings)})
+	own, others, err := p.library(r.Context(), who)
+	if err != nil {
+		p.failed(w, r, err)
+		return
+	}
+	p.render(w, r, http.StatusOK, "list", "Laporan / Reports", map[string]any{"Groups": groupsFor(who.granted), "Own": own, "Others": others, "Settings": who.may(shared.PermReportSettings)})
 }
 
 // choice is a column as the page offers it.
@@ -252,14 +273,28 @@ func address(def Definition) template.URL {
 	return template.URL(def.Query().Encode()) //nolint:gosec // encoded here
 }
 
-// build shows a report while somebody puts it together. Problem is why something else than looking did not work.
-func (p *Pages) build(w http.ResponseWriter, r *http.Request, status int, problem error) {
+// build shows a report while somebody puts it together, a new one or a saved one that is changed. Problem is why something
+// else than looking did not work; if that was no fault of the report, it is shown nevertheless.
+func (p *Pages) build(w http.ResponseWriter, r *http.Request, status int, problem error, show bool) {
 	who, err := p.caller(r)
 	if err != nil {
 		p.failed(w, r, err)
 		return
 	}
-	set, ok := Find(r.FormValue("dataset"))
+	dataset, title := r.FormValue("dataset"), ""
+	var report *Saved
+	if chi.URLParam(r, "id") != "" {
+		found, err := p.saved(r, who, 0)
+		if err == nil && !found.changedBy(who) {
+			err = errNotYours
+		}
+		if err != nil {
+			p.failed(w, r, err)
+			return
+		}
+		report, title, dataset = &found, found.Name, found.Definition.Dataset
+	}
+	set, ok := Find(dataset)
 	if !ok {
 		p.failed(w, r, shared.ErrNotFound)
 		return
@@ -269,26 +304,32 @@ func (p *Pages) build(w http.ResponseWriter, r *http.Request, status int, proble
 		return
 	}
 	def := set.NewDefinition()
+	if report != nil {
+		def = report.Definition
+	}
 	if r.Form.Has("period") {
 		def = FromQuery(r.Form)
+		def.Dataset = set.Key
 	}
-	data := map[string]any{"Set": set, "Def": def, "Columns": choicesOf(set, def), "Words": Words, "Problem": "", "Address": address(def)}
-	if problem == nil {
-		var result *Result
-		if result, problem = p.reader.Read(r.Context(), who.CompanyID, who.granted, def); problem == nil {
-			data["Table"] = tableOf(result, set.Name, previewRows)
-		} else if !inWords(problem) {
-			p.failed(w, r, problem)
+	data := map[string]any{"Set": set, "Def": def, "Columns": choicesOf(set, def), "Words": Words, "Problem": "", "Address": address(def), "Report": report, "Figures": figuresOf(def), "Share": who.may(shared.PermReportShare)}
+	if show {
+		result, err := p.reader.Read(r.Context(), who.CompanyID, who.granted, def)
+		if err == nil {
+			data["Table"], data["Good"] = tableOf(result, set.Name, previewRows), true
+		} else if !inWords(err) {
+			p.failed(w, r, err)
 			return
+		} else {
+			problem = err
 		}
 	}
 	if problem != nil {
-		data["Problem"] = shared.UserMessage(problem)
+		data["Problem"], data["Name"] = shared.UserMessage(problem), r.PostForm.Get("name")
 		if status == http.StatusOK {
 			status = http.StatusUnprocessableEntity
 		}
 	}
-	p.render(w, r, status, "build", set.Name, data)
+	p.render(w, r, status, "build", cmp.Or(title, set.Name), data)
 }
 
 // export gives a report as a file.
@@ -307,7 +348,7 @@ func (p *Pages) export(format Format) http.HandlerFunc {
 		result, err := p.reader.Read(r.Context(), who.CompanyID, who.granted, def)
 		if err != nil {
 			if inWords(err) && !errors.Is(err, ErrNotAllowed) {
-				p.build(w, r, http.StatusUnprocessableEntity, err)
+				p.build(w, r, http.StatusUnprocessableEntity, err, false)
 				return
 			}
 			p.failed(w, r, err)

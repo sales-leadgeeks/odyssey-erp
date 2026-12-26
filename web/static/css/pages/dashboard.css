@@ -6,6 +6,7 @@
 /* Dashboard Layout */
 .dashboard {
     display: grid;
+    grid-template-columns: minmax(0, 1fr); /* a wide table scrolls and does not widen the page */
     gap: var(--space-6);
 }
 
@@ -168,7 +169,7 @@
 
 @media (max-width: 1024px) {
     .dashboard-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 
@@ -218,6 +219,11 @@
 
 .panel-body.padded {
     padding: var(--space-4);
+}
+
+/* A report of a user is as narrow as its panel. */
+[data-report-widget] .table {
+    min-width: 0;
 }
 
 /* Mini Table (for dashboard) */

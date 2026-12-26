@@ -1,0 +1,46 @@
+{{ define "pages/reports/saved.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $r := .Data.Report }}{{ $csrf := .CSRFToken }}{{ $old := ne $r.Shown $r.Version }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/reports">Laporan / Reports</a></p>
+            <h1 class="page-title" data-verbatim>{{ $r.Name }}</h1>
+            <p class="page-subtitle"><span>{{ .Data.Set.Name }}</span> · <span>Milik / Owned by</span> <span data-verbatim>{{ $r.Owner }}</span>{{ if $r.Shared }} · <span class="badge badge--info">Dibagikan / Shared</span>{{ end }}{{ if $old }} · <span class="badge badge--warning">Versi {{ $r.Shown }}, bukan yang terakhir / Version {{ $r.Shown }}, not the last one</span>{{ end }}</p>
+        </div>
+        <div class="page-header__actions flex-wrap">
+            {{ if and .Data.Change (not $old) }}<a class="btn btn--primary" href="/reports/saved/{{ $r.ID }}/edit">Ubah / Change</a>{{ end }}
+            {{ if $old }}<a class="btn btn--secondary" href="/reports/saved/{{ $r.ID }}">Versi terakhir / Last version</a>{{ else if .Data.Table }}<a class="btn btn--secondary" href="/reports/saved/{{ $r.ID }}/export.csv">CSV</a>
+            <a class="btn btn--secondary" href="/reports/saved/{{ $r.ID }}/export.xlsx">XLSX</a>{{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Refused }}<div class="alert alert-error" role="alert"><span>{{ . }}</span></div>{{ end }}
+        {{ with .Data.Problem }}<div class="alert alert-error" role="alert"><span><strong>Laporan ini tidak dapat ditampilkan / This report cannot be shown</strong>: <span>{{ . }}</span></span></div>{{ end }}
+        {{ with .Data.Table }}{{ template "partials/reports/result" . }}{{ end }}
+        {{ if and .Data.Table (not $old) }}<section class="card mt-6" aria-labelledby="dashboard">
+            <h2 class="card__title" id="dashboard">Di dasbor saya / On my dashboard</h2>
+            <form method="post" action="/reports/widgets" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ .Once }}"><input type="hidden" name="report_id" value="{{ $r.ID }}">
+                {{ template "partials/reports/shows" .Data.Figures }}
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Taruh di dasbor / Put on the dashboard</button></div>
+            </form>
+        </section>{{ end }}
+        <section class="card mt-6" aria-labelledby="versions">
+            <h2 class="card__title" id="versions">Versi / Versions</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="versions"><thead><tr><th scope="col">Versi / Version</th><th scope="col">Disimpan / Saved</th><th scope="col">Oleh / By</th><th scope="col"><span class="sr-only">Tindakan / Actions</span></th></tr></thead>
+            <tbody>{{ range .Data.Versions }}<tr><td>{{ .Version }}</td><td class="whitespace-nowrap">{{ formatDateTime .CreatedAt }}</td><td data-verbatim>{{ .Author }}</td>
+                <td>{{ if ne .Version $r.Version }}<div class="flex gap-2"><a class="btn btn--ghost btn--sm" href="/reports/saved/{{ $r.ID }}?version={{ .Version }}">Lihat / Look</a>{{ if $.Data.Change }}<form method="post" action="/reports/saved/{{ $r.ID }}/restore" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $r.Version }}"><input type="hidden" name="old" value="{{ .Version }}"><button type="submit" class="btn btn--secondary btn--sm">Pakai lagi / Use again</button></form>{{ end }}</div>{{ else }}<span class="text-muted">yang terakhir / the last one</span>{{ end }}</td></tr>{{ end }}</tbody></table></div>
+        </section>
+        {{ if .Data.Change }}<section class="card mt-6" aria-labelledby="about">
+            <h2 class="card__title" id="about">Nama dan siapa yang melihatnya / Name and who sees it</h2>
+            <form method="post" action="/reports/saved/{{ $r.ID }}/name" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="name_was" value="{{ $r.Name }}"><input type="hidden" name="shared_was" value="{{ $r.Shared }}">
+                <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="120" required value="{{ $r.Name }}"></div>
+                {{ if .Data.Share }}<div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="shared" value="1"{{ if $r.Shared }} checked{{ end }}><span>Bagikan dengan perusahaan; setiap orang hanya melihatnya bila boleh melihat datanya / Share with the company; everybody only sees it if they may see its data</span></label></div>{{ end }}
+                <button type="submit" class="btn btn--secondary">Simpan / Save</button>
+            </form>
+            <form method="post" action="/reports/saved/{{ $r.ID }}/remove" class="mt-4" data-confirm="Hapus laporan ini? Laporan tidak lagi muncul di mana pun. / Remove this report? It will not appear anywhere any more."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--danger">Hapus laporan / Remove the report</button></form>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

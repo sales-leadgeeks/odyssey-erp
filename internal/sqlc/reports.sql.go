@@ -7,7 +7,81 @@ package sqlc
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const addDashboardWidget = `-- name: AddDashboardWidget :one
+INSERT INTO dashboard_widgets (company_id, user_id, report_id, definition, total_of, place)
+SELECT $1::bigint, $2::bigint, $3::bigint, $4::jsonb, $5::text, COALESCE((SELECT MAX(w.place) FROM dashboard_widgets w WHERE w.company_id = $1::bigint AND w.user_id = $2::bigint), 0) + 1 RETURNING id
+`
+
+type AddDashboardWidgetParams struct {
+	CompanyID  int64       `json:"company_id"`
+	UserID     int64       `json:"user_id"`
+	ReportID   pgtype.Int8 `json:"report_id"`
+	Definition []byte      `json:"definition"`
+	TotalOf    string      `json:"total_of"`
+}
+
+func (q *Queries) AddDashboardWidget(ctx context.Context, arg AddDashboardWidgetParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addDashboardWidget,
+		arg.CompanyID,
+		arg.UserID,
+		arg.ReportID,
+		arg.Definition,
+		arg.TotalOf,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const addSavedReport = `-- name: AddSavedReport :one
+INSERT INTO saved_reports (company_id, owner_id, name, shared) VALUES ($1, $2, $3, $4) RETURNING id
+`
+
+type AddSavedReportParams struct {
+	CompanyID int64  `json:"company_id"`
+	OwnerID   int64  `json:"owner_id"`
+	Name      string `json:"name"`
+	Shared    bool   `json:"shared"`
+}
+
+func (q *Queries) AddSavedReport(ctx context.Context, arg AddSavedReportParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addSavedReport,
+		arg.CompanyID,
+		arg.OwnerID,
+		arg.Name,
+		arg.Shared,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const addSavedReportVersion = `-- name: AddSavedReportVersion :exec
+INSERT INTO saved_report_versions (report_id, version, company_id, definition, created_by) VALUES ($1, $2, $3, $4, $5)
+`
+
+type AddSavedReportVersionParams struct {
+	ReportID   int64  `json:"report_id"`
+	Version    int32  `json:"version"`
+	CompanyID  int64  `json:"company_id"`
+	Definition []byte `json:"definition"`
+	CreatedBy  int64  `json:"created_by"`
+}
+
+func (q *Queries) AddSavedReportVersion(ctx context.Context, arg AddSavedReportVersionParams) error {
+	_, err := q.db.Exec(ctx, addSavedReportVersion,
+		arg.ReportID,
+		arg.Version,
+		arg.CompanyID,
+		arg.Definition,
+		arg.CreatedBy,
+	)
+	return err
+}
 
 const getReportSettings = `-- name: GetReportSettings :one
 SELECT COALESCE(s.smallest_group, 5)::int AS smallest_group FROM companies c LEFT JOIN report_settings s ON s.company_id = c.id WHERE c.id = $1
@@ -19,6 +93,306 @@ func (q *Queries) GetReportSettings(ctx context.Context, companyID int64) (int32
 	var smallest_group int32
 	err := row.Scan(&smallest_group)
 	return smallest_group, err
+}
+
+const getSavedReport = `-- name: GetSavedReport :one
+SELECT r.id, r.name, r.shared, r.owner_id, COALESCE(NULLIF(u.name, ''), u.email)::text AS owner, r.version, v.version AS shown, v.definition, r.updated_at
+FROM saved_reports r JOIN saved_report_versions v ON v.report_id = r.id AND v.version = CASE WHEN $1::int = 0 THEN r.version ELSE $1::int END JOIN users u ON u.id = r.owner_id
+WHERE r.id = $2 AND r.company_id = $3 AND r.removed_at IS NULL AND (r.owner_id = $4 OR r.shared)
+`
+
+type GetSavedReportParams struct {
+	Version   int32 `json:"version"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+	UserID    int64 `json:"user_id"`
+}
+
+type GetSavedReportRow struct {
+	ID         int64              `json:"id"`
+	Name       string             `json:"name"`
+	Shared     bool               `json:"shared"`
+	OwnerID    int64              `json:"owner_id"`
+	Owner      string             `json:"owner"`
+	Version    int32              `json:"version"`
+	Shown      int32              `json:"shown"`
+	Definition []byte             `json:"definition"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
+// One that a user may look at, in a version or, for 0, as it is now.
+func (q *Queries) GetSavedReport(ctx context.Context, arg GetSavedReportParams) (GetSavedReportRow, error) {
+	row := q.db.QueryRow(ctx, getSavedReport,
+		arg.Version,
+		arg.ID,
+		arg.CompanyID,
+		arg.UserID,
+	)
+	var i GetSavedReportRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Shared,
+		&i.OwnerID,
+		&i.Owner,
+		&i.Version,
+		&i.Shown,
+		&i.Definition,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const listDashboardWidgets = `-- name: ListDashboardWidgets :many
+SELECT w.id, w.report_id, w.definition, w.total_of, w.place, COALESCE(r.name, '')::text AS report_name
+FROM dashboard_widgets w LEFT JOIN saved_reports r ON r.id = w.report_id AND r.company_id = w.company_id AND r.removed_at IS NULL AND (r.owner_id = w.user_id OR r.shared)
+WHERE w.company_id = $1 AND w.user_id = $2 ORDER BY w.place, w.id
+`
+
+type ListDashboardWidgetsParams struct {
+	CompanyID int64 `json:"company_id"`
+	UserID    int64 `json:"user_id"`
+}
+
+type ListDashboardWidgetsRow struct {
+	ID         int64       `json:"id"`
+	ReportID   pgtype.Int8 `json:"report_id"`
+	Definition []byte      `json:"definition"`
+	TotalOf    string      `json:"total_of"`
+	Place      int32       `json:"place"`
+	ReportName string      `json:"report_name"`
+}
+
+// Those of a user. A report that was removed, or is no longer shared with them, has no name.
+func (q *Queries) ListDashboardWidgets(ctx context.Context, arg ListDashboardWidgetsParams) ([]ListDashboardWidgetsRow, error) {
+	rows, err := q.db.Query(ctx, listDashboardWidgets, arg.CompanyID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDashboardWidgetsRow
+	for rows.Next() {
+		var i ListDashboardWidgetsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ReportID,
+			&i.Definition,
+			&i.TotalOf,
+			&i.Place,
+			&i.ReportName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSavedReportVersions = `-- name: ListSavedReportVersions :many
+SELECT v.version, v.created_at, COALESCE(NULLIF(u.name, ''), u.email)::text AS author FROM saved_report_versions v JOIN users u ON u.id = v.created_by
+WHERE v.report_id = $1 AND v.company_id = $2 ORDER BY v.version DESC
+`
+
+type ListSavedReportVersionsParams struct {
+	ReportID  int64 `json:"report_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type ListSavedReportVersionsRow struct {
+	Version   int32              `json:"version"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Author    string             `json:"author"`
+}
+
+func (q *Queries) ListSavedReportVersions(ctx context.Context, arg ListSavedReportVersionsParams) ([]ListSavedReportVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listSavedReportVersions, arg.ReportID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSavedReportVersionsRow
+	for rows.Next() {
+		var i ListSavedReportVersionsRow
+		if err := rows.Scan(&i.Version, &i.CreatedAt, &i.Author); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSavedReports = `-- name: ListSavedReports :many
+SELECT r.id, r.name, r.shared, r.owner_id, COALESCE(NULLIF(u.name, ''), u.email)::text AS owner, r.version, v.definition, r.updated_at
+FROM saved_reports r JOIN saved_report_versions v ON v.report_id = r.id AND v.version = r.version JOIN users u ON u.id = r.owner_id
+WHERE r.company_id = $1 AND r.removed_at IS NULL AND (r.owner_id = $2 OR r.shared) ORDER BY LOWER(r.name), r.id
+`
+
+type ListSavedReportsParams struct {
+	CompanyID int64 `json:"company_id"`
+	UserID    int64 `json:"user_id"`
+}
+
+type ListSavedReportsRow struct {
+	ID         int64              `json:"id"`
+	Name       string             `json:"name"`
+	Shared     bool               `json:"shared"`
+	OwnerID    int64              `json:"owner_id"`
+	Owner      string             `json:"owner"`
+	Version    int32              `json:"version"`
+	Definition []byte             `json:"definition"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Those of a user and those that are shared.
+func (q *Queries) ListSavedReports(ctx context.Context, arg ListSavedReportsParams) ([]ListSavedReportsRow, error) {
+	rows, err := q.db.Query(ctx, listSavedReports, arg.CompanyID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSavedReportsRow
+	for rows.Next() {
+		var i ListSavedReportsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Shared,
+			&i.OwnerID,
+			&i.Owner,
+			&i.Version,
+			&i.Definition,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockDashboard = `-- name: LockDashboard :exec
+SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Changes of what is on the dashboard of a user wait for each other.
+func (q *Queries) LockDashboard(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, lockDashboard, userID)
+	return err
+}
+
+const lockSavedReport = `-- name: LockSavedReport :one
+SELECT owner_id, name, shared, version FROM saved_reports WHERE id = $1 AND company_id = $2 AND removed_at IS NULL AND (owner_id = $3 OR shared) FOR UPDATE
+`
+
+type LockSavedReportParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+	UserID    int64 `json:"user_id"`
+}
+
+type LockSavedReportRow struct {
+	OwnerID int64  `json:"owner_id"`
+	Name    string `json:"name"`
+	Shared  bool   `json:"shared"`
+	Version int32  `json:"version"`
+}
+
+func (q *Queries) LockSavedReport(ctx context.Context, arg LockSavedReportParams) (LockSavedReportRow, error) {
+	row := q.db.QueryRow(ctx, lockSavedReport, arg.ID, arg.CompanyID, arg.UserID)
+	var i LockSavedReportRow
+	err := row.Scan(
+		&i.OwnerID,
+		&i.Name,
+		&i.Shared,
+		&i.Version,
+	)
+	return i, err
+}
+
+const nameSavedReport = `-- name: NameSavedReport :exec
+UPDATE saved_reports SET name = $1, shared = $2, updated_at = NOW() WHERE id = $3 AND company_id = $4
+`
+
+type NameSavedReportParams struct {
+	Name      string `json:"name"`
+	Shared    bool   `json:"shared"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) NameSavedReport(ctx context.Context, arg NameSavedReportParams) error {
+	_, err := q.db.Exec(ctx, nameSavedReport,
+		arg.Name,
+		arg.Shared,
+		arg.ID,
+		arg.CompanyID,
+	)
+	return err
+}
+
+const placeDashboardWidget = `-- name: PlaceDashboardWidget :execrows
+UPDATE dashboard_widgets SET place = $1 WHERE id = $2 AND company_id = $3 AND user_id = $4
+`
+
+type PlaceDashboardWidgetParams struct {
+	Place     int32 `json:"place"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+	UserID    int64 `json:"user_id"`
+}
+
+func (q *Queries) PlaceDashboardWidget(ctx context.Context, arg PlaceDashboardWidgetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, placeDashboardWidget,
+		arg.Place,
+		arg.ID,
+		arg.CompanyID,
+		arg.UserID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const removeDashboardWidget = `-- name: RemoveDashboardWidget :execrows
+DELETE FROM dashboard_widgets WHERE id = $1 AND company_id = $2 AND user_id = $3
+`
+
+type RemoveDashboardWidgetParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+	UserID    int64 `json:"user_id"`
+}
+
+func (q *Queries) RemoveDashboardWidget(ctx context.Context, arg RemoveDashboardWidgetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeDashboardWidget, arg.ID, arg.CompanyID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const removeSavedReport = `-- name: RemoveSavedReport :exec
+UPDATE saved_reports SET removed_at = NOW() WHERE id = $1 AND company_id = $2
+`
+
+type RemoveSavedReportParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) RemoveSavedReport(ctx context.Context, arg RemoveSavedReportParams) error {
+	_, err := q.db.Exec(ctx, removeSavedReport, arg.ID, arg.CompanyID)
+	return err
 }
 
 const saveReportSettings = `-- name: SaveReportSettings :execrows
@@ -46,4 +420,19 @@ func (q *Queries) SaveReportSettings(ctx context.Context, arg SaveReportSettings
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const useSavedReportVersion = `-- name: UseSavedReportVersion :exec
+UPDATE saved_reports SET version = $1, updated_at = NOW() WHERE id = $2 AND company_id = $3
+`
+
+type UseSavedReportVersionParams struct {
+	Version   int32 `json:"version"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) UseSavedReportVersion(ctx context.Context, arg UseSavedReportVersionParams) error {
+	_, err := q.db.Exec(ctx, useSavedReportVersion, arg.Version, arg.ID, arg.CompanyID)
+	return err
 }

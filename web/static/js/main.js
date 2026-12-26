@@ -176,6 +176,8 @@ function applyInitialLanguage() {
     localizeBilingualContent(language);
     applyShellLanguage(language);
     document.documentElement.dataset.uiLocalized = 'true';
+    // What a script adds later says so, see js/pages/report-widgets.js.
+    document.addEventListener('odyssey:added', (event) => localizeBilingualContent(language, event.target));
 }
 
 async function applyWorkspacePreferences() {
