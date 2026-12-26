@@ -96,7 +96,7 @@ func newRC11DocsHarness(t *testing.T, p *pgxpool.Pool, f rc11Fixture) *rc11DocsH
 	sess.Set("company_id", strconv.FormatInt(f.CompanyID, 10))
 
 	svc := documents.NewService(documents.NewRepository(p), storage.NewLocalStorage(t.TempDir()))
-	h := documentshttp.NewHandler(logger, svc, templates, csrf, rbac.Middleware{Service: rc11DocumentPerms{userID: f.AdminID}, Logger: logger}, nil, nil)
+	h := documentshttp.NewHandler(logger, svc, templates, csrf, rbac.Middleware{Service: rc11DocumentPerms{userID: f.AdminID}, Logger: logger}, nil)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RealIP)

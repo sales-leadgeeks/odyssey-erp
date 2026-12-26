@@ -47,6 +47,7 @@ type Querier interface {
 	// No row when there is one for the month.
 	AddScorecard(ctx context.Context, arg AddScorecardParams) (int64, error)
 	AddShipmentLine(ctx context.Context, arg AddShipmentLineParams) (int64, error)
+	AddTextOfVersion(ctx context.Context, arg AddTextOfVersionParams) error
 	// A lot keeps its earlier expiry date: whoever typed another one can correct it on the page of lots.
 	AddToLot(ctx context.Context, arg AddToLotParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
@@ -220,6 +221,7 @@ type Querier interface {
 	CreateConnection(ctx context.Context, arg CreateConnectionParams) (ConnectorConnection, error)
 	CreateCustomer(ctx context.Context, arg CreateCustomerParams) (int64, error)
 	CreateDeliveryOrder(ctx context.Context, arg CreateDeliveryOrderParams) (int64, error)
+	// No row when the version has no file any more, or a reading that is not finished.
 	CreateDocumentOCRJob(ctx context.Context, arg CreateDocumentOCRJobParams) (int64, error)
 	CreateForecastRun(ctx context.Context, arg CreateForecastRunParams) (ForecastRun, error)
 	CreateFreightAuditLog(ctx context.Context, arg CreateFreightAuditLogParams) error
@@ -300,11 +302,13 @@ type Querier interface {
 	DeleteStorageBlob(ctx context.Context, arg DeleteStorageBlobParams) error
 	DetachPermissionFromRole(ctx context.Context, arg DetachPermissionFromRoleParams) error
 	DocumentByNumber(ctx context.Context, arg DocumentByNumberParams) (int64, error)
+	DocumentOCRJobWaits(ctx context.Context, arg DocumentOCRJobWaitsParams) error
 	DropAskedSuppliers(ctx context.Context, rfqID int64) error
 	DropContractLines(ctx context.Context, contractID int64) error
 	DropLines(ctx context.Context, ids []int64) error
 	DropOfferedLines(ctx context.Context, bidID int64) error
 	DropRequestedLines(ctx context.Context, rfqID int64) error
+	DropTextOfVersion(ctx context.Context, documentVersionID int64) error
 	// One that was rejected in an earlier release, or never submitted there, makes room for another.
 	DropUselessAward(ctx context.Context, arg DropUselessAwardParams) error
 	ElimGetRule(ctx context.Context, id int64) (EliminationRule, error)
@@ -346,7 +350,15 @@ type Querier interface {
 	// A document of a kind by its number, and whose it is: a customer or a supplier, or zero. As it is written comes first;
 	// alike says how many there are if case does not matter.
 	FindDocument(ctx context.Context, arg FindDocumentParams) (FindDocumentRow, error)
+	// Where the words of a search stand in some documents of a company: for each document in the version that is current if it
+	// has them, otherwise in the newest, and there on the page that fits best. As in TextOfVersion all words are marked, which
+	// takes as long as the text is. To let the database choose an excerpt takes longer with every word of the search, and
+	// seconds for a single page that repeats them. No page of a book has more than those 50,000 letters.
+	// The word that nobody searches for keeps an OR at the top for TS_RANK, which then takes one word after the other. Under
+	// an AND, which is left when one language has nothing but stop words, it compares every place of every word with all others.
+	FindInDocuments(ctx context.Context, arg FindInDocumentsParams) ([]FindInDocumentsRow, error)
 	FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error)
+	FinishDocumentOCRJob(ctx context.Context, arg FinishDocumentOCRJobParams) (int64, error)
 	ForecastAdjustmentByID(ctx context.Context, arg ForecastAdjustmentByIDParams) (ForecastAdjustmentByIDRow, error)
 	ForecastAdjustmentList(ctx context.Context, arg ForecastAdjustmentListParams) ([]ForecastAdjustmentListRow, error)
 	// That of the company first, then those of its bank accounts.
@@ -560,8 +572,6 @@ type Querier interface {
 	// Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
 	// same goods back.
 	HoldMovements(ctx context.Context, arg HoldMovementsParams) error
-	// A version that is read again replaces what was known of it.
-	IndexDocumentSearch(ctx context.Context, arg IndexDocumentSearchParams) (int64, error)
 	InsertAccountingPeriod(ctx context.Context, arg InsertAccountingPeriodParams) (int64, error)
 	InsertAdjustment(ctx context.Context, arg InsertAdjustmentParams) (int64, error)
 	// Waits for a posting under way, and adds nothing once it has gone through.
@@ -944,6 +954,8 @@ type Querier interface {
 	LockTreasuryBatchAccounts(ctx context.Context, arg LockTreasuryBatchAccountsParams) ([]LockTreasuryBatchAccountsRow, error)
 	// The account that a company uses under a code: its own, or a shared one. There is never both.
 	LookupAccountID(ctx context.Context, arg LookupAccountIDParams) (int64, error)
+	// Of all companies, for the worker: readings that nobody has touched for some time.
+	LostDocumentOCRJobs(ctx context.Context, minutes int32) ([]LostDocumentOCRJobsRow, error)
 	// Where the goods of a lot came from and went, in all warehouses of the company.
 	LotMovements(ctx context.Context, arg LotMovementsParams) ([]LotMovementsRow, error)
 	// Read once to know which balance to lock, and again under that lock.
@@ -1029,6 +1041,7 @@ type Querier interface {
 	// LockSalesOrderLines in the same READ COMMITTED transaction: lock first,
 	// then sum, so the sum sees every writer that held the lock before.
 	OpenDeliveryQuantities(ctx context.Context, arg OpenDeliveryQuantitiesParams) ([]OpenDeliveryQuantitiesRow, error)
+	OpenDocumentOCRJob(ctx context.Context, arg OpenDocumentOCRJobParams) (OpenDocumentOCRJobRow, error)
 	// Orders that goods can still arrive for.
 	OpenOrders(ctx context.Context, companyID int64) ([]OpenOrdersRow, error)
 	OpenPayables(ctx context.Context, arg OpenPayablesParams) (OpenPayablesRow, error)
@@ -1104,6 +1117,8 @@ type Querier interface {
 	RbacListOpenAccessReviews(ctx context.Context, companyID int64) ([]RbacAccessReview, error)
 	RbacListRoles(ctx context.Context) ([]Role, error)
 	RbacListScopedRoleAssignments(ctx context.Context, arg RbacListScopedRoleAssignmentsParams) ([]RbacUserRoleAssignment, error)
+	// The last reading of each version, and how many pages of its text there are.
+	ReadingsOfDocument(ctx context.Context, arg ReadingsOfDocumentParams) ([]ReadingsOfDocumentRow, error)
 	// A piece that left can come back, to the company that had it.
 	ReceiveSerial(ctx context.Context, arg ReceiveSerialParams) (int64, error)
 	// What the account has in all, with entries that belong to no order.
@@ -1155,7 +1170,6 @@ type Querier interface {
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
 	// That rows of statements are a payment, or that they are not.
 	SayForecastPaymentRows(ctx context.Context, arg SayForecastPaymentRowsParams) error
-	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)
 	// A refund that the provider refused is no longer kept free, and another one may have been made since. One of which nobody
 	// knows whether it was made still is: with the same key it is made once.
 	SendCommandAgain(ctx context.Context, arg SendCommandAgainParams) (SendCommandAgainRow, error)
@@ -1175,6 +1189,8 @@ type Querier interface {
 	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)
 	// A warehouse links to a spare part when its branch belongs to the company.
 	SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error)
+	// No row when it is finished. The message is that of the attempt before, if it has said why it ended, and otherwise empty.
+	StartDocumentOCRJob(ctx context.Context, arg StartDocumentOCRJobParams) (DocOcrJob, error)
 	// Where the stock of a product with lots or serial numbers is not all in lots, or has more or
 	// fewer serial numbers than pieces.
 	StockAndTraces(ctx context.Context, arg StockAndTracesParams) ([]StockAndTracesRow, error)
@@ -1209,6 +1225,8 @@ type Querier interface {
 	// Two documents at once wait for each other here.
 	TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error)
 	TakeFromLot(ctx context.Context, arg TakeFromLotParams) error
+	// Pages of a text. marked has the words of a search between marks, but lacks what looks like a tag.
+	TextOfVersion(ctx context.Context, arg TextOfVersionParams) ([]TextOfVersionRow, error)
 	ToldAboutContract(ctx context.Context, arg ToldAboutContractParams) error
 	ToldAboutLots(ctx context.Context, ids []int64) error
 	// The last forecast does not know of a change to the adjustments.
@@ -1257,7 +1275,6 @@ type Querier interface {
 	UpdateConnectionStatus(ctx context.Context, arg UpdateConnectionStatusParams) (ConnectorConnection, error)
 	UpdateCustomer(ctx context.Context, arg UpdateCustomerParams) error
 	UpdateDocument(ctx context.Context, arg UpdateDocumentParams) error
-	UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOCRJobParams) (int64, error)
 	UpdateDocumentVersionStatus(ctx context.Context, arg UpdateDocumentVersionStatusParams) error
 	UpdateDraftInvoice(ctx context.Context, arg UpdateDraftInvoiceParams) (int64, error)
 	UpdateDraftInvoiceLine(ctx context.Context, arg UpdateDraftInvoiceLineParams) (int64, error)

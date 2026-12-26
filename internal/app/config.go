@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -92,6 +93,16 @@ type Config struct {
 	// default resolved by DocumentStorageDir.
 	DocumentStorageDir string `envconfig:"DOCUMENT_STORAGE_DIR" default:""`
 
+	// DocumentText says how the worker reads the text of documents. The web
+	// process needs only the first: without it no file waits to be read.
+	DocumentText          bool          `envconfig:"DOCUMENT_TEXT" default:"true"`
+	DocumentTextLanguages string        `envconfig:"DOCUMENT_TEXT_LANGUAGES" default:"ind+eng"`
+	DocumentTextTimeout   time.Duration `envconfig:"DOCUMENT_TEXT_TIMEOUT" default:"5m"`
+	DocumentTextMaxPages  int           `envconfig:"DOCUMENT_TEXT_MAX_PAGES" default:"50"`
+	DocumentTextMaxMB     int64         `envconfig:"DOCUMENT_TEXT_MAX_MB" default:"50"`
+	DocumentTextMemoryMB  int           `envconfig:"DOCUMENT_TEXT_MEMORY_MB" default:"1024"`
+	DocumentTextAtOnce    int           `envconfig:"DOCUMENT_TEXT_AT_ONCE" default:"1"`
+
 	GotenbergURL        string `envconfig:"GOTENBERG_URL" default:"http://127.0.0.1:3000"`
 	BoardPackStorageDir string `envconfig:"BOARD_PACK_STORAGE" default:"./var/boardpacks"`
 
@@ -144,6 +155,9 @@ func LoadConfig() (*Config, error) {
 	if _, err := parseTrustedProxies(cfg.TrustedProxies); err != nil {
 		return nil, err
 	}
+	if err := cfg.checkDocumentText(); err != nil {
+		return nil, err
+	}
 	if cfg.MaxUploadMB < 1 || cfg.MaxUploadMB > 10240 {
 		return nil, errors.New("MAX_UPLOAD_MB must be between 1 and 10240")
 	}
@@ -181,6 +195,28 @@ func (c *Config) IsProduction() bool {
 func (c *Config) PaysThroughProviders() bool {
 	profile, err := ParseReleaseProfile(c.ReleaseProfile)
 	return err == nil && (profile == ReleaseProfileFull || profile == ReleaseProfileV011Finance && c.IsFinanceSandbox())
+}
+
+var textLanguages = regexp.MustCompile(`^[a-zA-Z_]+(\+[a-zA-Z_]+)*$`)
+
+// checkDocumentText refuses limits that are none. A task of the queue ends after 30 minutes, and so before one of the
+// longest files would.
+func (c *Config) checkDocumentText() error {
+	switch {
+	case !textLanguages.MatchString(c.DocumentTextLanguages):
+		return errors.New("DOCUMENT_TEXT_LANGUAGES must be codes of Tesseract such as ind+eng")
+	case c.DocumentTextTimeout < 10*time.Second || c.DocumentTextTimeout > 25*time.Minute:
+		return errors.New("DOCUMENT_TEXT_TIMEOUT must be between 10s and 25m")
+	case c.DocumentTextMaxPages < 1 || c.DocumentTextMaxPages > 1000:
+		return errors.New("DOCUMENT_TEXT_MAX_PAGES must be between 1 and 1000")
+	case c.DocumentTextMaxMB < 1 || c.DocumentTextMaxMB > 1024:
+		return errors.New("DOCUMENT_TEXT_MAX_MB must be between 1 and 1024")
+	case c.DocumentTextMemoryMB < 256 || c.DocumentTextMemoryMB > 16384:
+		return errors.New("DOCUMENT_TEXT_MEMORY_MB must be between 256 and 16384")
+	case c.DocumentTextAtOnce < 1 || c.DocumentTextAtOnce > 16:
+		return errors.New("DOCUMENT_TEXT_AT_ONCE must be between 1 and 16")
+	}
+	return nil
 }
 
 // IsFinanceSandbox reports whether the process is running in the isolated

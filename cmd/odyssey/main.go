@@ -65,6 +65,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	documentshttp "github.com/odyssey-erp/odyssey-erp/internal/documents/http"
+	"github.com/odyssey-erp/odyssey-erp/internal/documents/recognition"
 	eliminationpkg "github.com/odyssey-erp/odyssey-erp/internal/elimination"
 	eliminationhttp "github.com/odyssey-erp/odyssey-erp/internal/elimination/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
@@ -245,6 +246,13 @@ func main() {
 	// Workspace tenancy: holders of these roles see every company; everyone
 	// else sees the companies of their active role assignments.
 	logger.Info("rbac global roles", slog.Any("roles", cfg.GlobalRoleNames()))
+
+	// The programs with which the worker reads files run as the same user where both are installed on one machine.
+	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && cfg.DocumentText && profile.Offers("GET /documents/library/{id}/versions/{versionID}/ocr") {
+		if err := recognition.HideProcess(); err != nil {
+			logger.Error("hide the application from the programs that read files", slog.Any("error", err))
+		}
+	}
 
 	server := &http.Server{
 		Addr:         cfg.AppAddr,
@@ -773,6 +781,13 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		documentsService.Control(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
 	}
+	if releaseProfile.Offers("GET /documents/library/{id}/versions/{versionID}/ocr") {
+		queue := jobs.DocumentTextQueue(jobClient.AsynqClient())
+		if !cfg.DocumentText {
+			queue = nil
+		}
+		documentsService.ReadTexts(queue)
+	}
 	portalHandler.SetDocumentsService(documentsService)
 	portalHandler.SetStaff(notificationEmailQueue{client: jobClient}, cfg.AppBaseURL, choices.NewService(dbpool), releaseProfile.Offers("GET /portal/admin"))
 	portalHandler.SetPayslips(func(ctx context.Context, companyID, payslipID, userID int64) ([]byte, error) {
@@ -782,7 +797,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		}
 		return payrollProcessor.Render(ctx, payroll.PayslipRecord{ID: payslipID, Line: line, PeriodCode: line.PeriodCode})
 	})
-	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, jobClient, nil)
+	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, nil)
 
 	cmmsRepo := cmms.NewRepository(dbpool)
 	cmmsService := cmms.NewService(cmmsRepo)

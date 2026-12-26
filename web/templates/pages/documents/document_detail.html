@@ -37,17 +37,18 @@
             <div class="card__header"><h2 class="card__title">Versi / Versions</h2></div>
             <div class="table-wrap">
                 <table class="table">
-                    <thead><tr><th scope="col">Versi / Version</th><th scope="col">Status</th><th scope="col">Perubahan / Change</th><th scope="col">Oleh / By</th><th scope="col">Tanggal / Date</th></tr></thead>
+                    <thead><tr><th scope="col">Versi / Version</th><th scope="col">Status</th>{{ if .Data.Texts }}<th scope="col">Teks / Text</th>{{ end }}<th scope="col">Perubahan / Change</th><th scope="col">Oleh / By</th><th scope="col">Tanggal / Date</th></tr></thead>
                     <tbody>
                         {{ range .Data.Versions }}
                         <tr>
                             <td>v{{ .VersionNumber }}</td>
                             <td><span class="badge {{ if eq .Status "PUBLISHED" }}badge--success{{ else }}badge--muted{{ end }}">{{ .Status }}</span></td>
+                            {{ if $.Data.Texts }}{{ $fate := index $.Data.Fates .ID }}{{ $reading := index $.Data.Readings .ID }}<td>{{ if $fate.Disposed }}—{{ else if and (eq $reading.State "DONE") $reading.Pages }}<a href="/documents/library/{{ $doc.ID }}/versions/{{ .ID }}/ocr">Lihat teks / Show the text</a>{{ else if or $reading.State $.Data.ReadsTexts }}{{ template "partials/documents/reading.html" $reading }}{{ else }}—{{ end }}</td>{{ end }}
                             <td>{{ .ChangeSummary }}</td>
                             <td>{{ .CreatedByName }}</td>
                             <td>{{ formatDate .CreatedAt }}</td>
                         </tr>
-                        {{ else }}<tr><td colspan="5" class="table-empty">Belum ada versi. / No versions yet.</td></tr>{{ end }}
+                        {{ else }}<tr><td colspan="{{ if .Data.Texts }}6{{ else }}5{{ end }}" class="table-empty">Belum ada versi. / No versions yet.</td></tr>{{ end }}
                     </tbody>
                 </table>
             </div>

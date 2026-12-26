@@ -334,7 +334,7 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | CM-1 (M) | Devices send readings and results with an API key (`/cmms/iot/readings` and `/qms/ate/results` need a session today) | | done (migrations 000231, 000232; `TestDevicesSendReadings`, `TestADeviceThatStartsAgain`) |
 | CM-2 (M) | Limits for each sensor, upper and lower, on a page; a reading raises its alert; history; old readings are pruned | CM-1, QM-2 | done (migration 000232; notices with QM-2) |
 | CM-3 (M) | Spare parts issued and returned move stock and post; the page shows their names; parts, assets and schedules can be changed; the scan of schedules does nothing without `CMMS_SYSTEM_USER_ID` | | done (migration 000230) |
-| DO-1 (M) | Text recognition behind `OCRExtractor` with a local engine, started by the upload, shown on the page, search in the text on the page | | todo |
+| DO-1 (M) | Text recognition behind `OCRExtractor` with a local engine, started by the upload, shown on the page, search in the text on the page | | done (this commit, migration 000264, `TestAScanIsReadAndFound`, `TestTheProgramsReadFiles`) |
 | DO-2 (L) | Live updates of a document: who is there, status, comments; several reviewers | QM-2 | todo |
 | MP-1 (L) | Decision gates that decide: several steps, separation of duties, evidence, retention, page of all policies; off by default | QM-1 | done (merged with this commit, migration 000240) |
 | MP-2 (L) | Cost of work and of steps done by suppliers in the cost of the product; `INSPECTING` has no way out; S-44 | | done (merged with this commit, migration 000241) |

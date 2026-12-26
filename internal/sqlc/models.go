@@ -2199,6 +2199,12 @@ type DocOcrJob struct {
 	ErrorMessage      pgtype.Text        `json:"error_message"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	CompletedAt       pgtype.Timestamptz `json:"completed_at"`
+	RequestedBy       pgtype.Int8        `json:"requested_by"`
+	Attempts          int32              `json:"attempts"`
+	StartedAt         pgtype.Timestamptz `json:"started_at"`
+	Problem           string             `json:"problem"`
+	Recognized        bool               `json:"recognized"`
+	LeftOut           int32              `json:"left_out"`
 }
 
 type DocSearchIndex struct {
@@ -2209,6 +2215,8 @@ type DocSearchIndex struct {
 	Content           string             `json:"content"`
 	Keywords          pgtype.Text        `json:"keywords"`
 	IndexedAt         pgtype.Timestamptz `json:"indexed_at"`
+	Page              int32              `json:"page"`
+	Words             interface{}        `json:"words"`
 }
 
 type Document struct {
