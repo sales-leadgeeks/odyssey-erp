@@ -21,6 +21,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/branches"
@@ -102,6 +103,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		closingLookups(pool),
 		masterDataLookups(pool),
 		documentLookups(pool),
+		treasuryLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -316,6 +318,42 @@ func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 			return r.UpdateOCRJob(ctx, company, id, "FAILED", "", "suite", nil)
 		}},
 		{name: "collaboration session", table: "doc_collaboration_sessions", insert: session, call: found(r.GetCollaborationSession)},
+	}
+}
+
+func treasuryLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := treasury.NewPGRepository(pool)
+	batch := func(status string) string {
+		return `INSERT INTO treasury_payment_batches(company_id, reference_code, currency, proposed_by, status) VALUES (1, 'suite', 'IDR', 1, '` + status + `')`
+	}
+	const (
+		account = `INSERT INTO treasury_supplier_bank_accounts(company_id, supplier_id, bank_name, account_number, currency, effective_from, created_by)
+			SELECT company_id, id, 'suite', '1', 'IDR', NOW(), 1 FROM suppliers WHERE company_id IS NOT NULL LIMIT 1`
+	)
+	return []ownedLookup{
+		{name: "account of a supplier", table: "treasury_supplier_bank_accounts", insert: account, call: found(r.GetSupplierBankAccount)},
+		{name: "account of a supplier verified", table: "treasury_supplier_bank_accounts", insert: account, changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdateSupplierBankAccountVerification(ctx, treasury.SupplierBankAccountVerificationUpdate{CompanyID: company, ID: id, VerificationStatus: "VERIFIED"})
+			return err
+		}},
+		{name: "payment batch", table: "treasury_payment_batches", insert: batch("DRAFT"), call: found(r.GetPaymentBatch)},
+		{name: "payment batch status", table: "treasury_payment_batches", insert: batch("DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: company, ID: id, Was: "DRAFT", Revision: 1, Status: "PENDING_APPROVAL"})
+			return err
+		}},
+		{name: "payment batch released", table: "treasury_payment_batches", insert: batch("PROCESSING"), changes: true, call: r.ReleasePaymentBatch},
+		{name: "payment batch total", table: "treasury_payment_batches", insert: batch("DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdatePaymentBatchTotal(ctx, treasury.PaymentBatchTotalUpdate{CompanyID: company, ID: id, TotalAmount: treasury.MustParseAmount("1")})
+			return err
+		}},
+		{name: "payment batch exported", table: "treasury_payment_batches", insert: batch("APPROVED"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdatePaymentBatchExport(ctx, treasury.PaymentBatchExportUpdate{CompanyID: company, ID: id, ExportedFileHash: "suite", ExpectedRevisionNumber: 1})
+			return err
+		}},
+		{name: "payment batch settled", table: "treasury_payment_batches", insert: batch("EXPORTED"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdatePaymentBatchSettlement(ctx, treasury.PaymentBatchSettlementUpdate{CompanyID: company, ID: id})
+			return err
+		}},
 	}
 }
 

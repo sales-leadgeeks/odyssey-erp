@@ -63,6 +63,7 @@ func (r *PGRepository) CreateSupplierBankAccount(ctx context.Context, input Supp
 
 func (r *PGRepository) UpdateSupplierBankAccountVerification(ctx context.Context, input SupplierBankAccountVerificationUpdate) (SupplierBankAccount, error) {
 	row, err := r.queries.UpdateTreasurySupplierBankAccountVerification(ctx, sqlc.UpdateTreasurySupplierBankAccountVerificationParams{
+		CompanyID:          input.CompanyID,
 		ID:                 input.ID,
 		VerificationStatus: input.VerificationStatus,
 		HoldPayments:       input.HoldPayments,
@@ -74,8 +75,8 @@ func (r *PGRepository) UpdateSupplierBankAccountVerification(ctx context.Context
 	return mapSupplierBankAccount(row), nil
 }
 
-func (r *PGRepository) GetSupplierBankAccount(ctx context.Context, id int64) (SupplierBankAccount, error) {
-	row, err := r.queries.GetTreasurySupplierBankAccount(ctx, id)
+func (r *PGRepository) GetSupplierBankAccount(ctx context.Context, companyID, id int64) (SupplierBankAccount, error) {
+	row, err := r.queries.GetTreasurySupplierBankAccount(ctx, sqlc.GetTreasurySupplierBankAccountParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		return SupplierBankAccount{}, err
 	}
@@ -206,8 +207,8 @@ func (r *PGRepository) CreatePaymentBatch(ctx context.Context, input PaymentBatc
 	return mapPaymentBatch(row)
 }
 
-func (r *PGRepository) GetPaymentBatch(ctx context.Context, id int64) (PaymentBatch, error) {
-	row, err := r.queries.GetTreasuryPaymentBatch(ctx, id)
+func (r *PGRepository) GetPaymentBatch(ctx context.Context, companyID, id int64) (PaymentBatch, error) {
+	row, err := r.queries.GetTreasuryPaymentBatch(ctx, sqlc.GetTreasuryPaymentBatchParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		return PaymentBatch{}, err
 	}
@@ -216,6 +217,7 @@ func (r *PGRepository) GetPaymentBatch(ctx context.Context, id int64) (PaymentBa
 
 func (r *PGRepository) UpdatePaymentBatchStatus(ctx context.Context, input PaymentBatchStatusUpdate) (PaymentBatch, error) {
 	row, err := r.queries.UpdateTreasuryPaymentBatchStatus(ctx, sqlc.UpdateTreasuryPaymentBatchStatusParams{
+		CompanyID:  input.CompanyID,
 		ID:         input.ID,
 		Status:     input.Status,
 		ApprovedBy: optionalInt(input.ApprovedBy),
@@ -234,8 +236,8 @@ func (r *PGRepository) UpdatePaymentBatchStatus(ctx context.Context, input Payme
 }
 
 // ReleasePaymentBatch implements RepositoryPort.
-func (r *PGRepository) ReleasePaymentBatch(ctx context.Context, id int64) error {
-	return r.queries.ReleaseTreasuryPaymentBatch(ctx, id)
+func (r *PGRepository) ReleasePaymentBatch(ctx context.Context, companyID, id int64) error {
+	return r.queries.ReleaseTreasuryPaymentBatch(ctx, sqlc.ReleaseTreasuryPaymentBatchParams{CompanyID: companyID, ID: id})
 }
 
 // CancelPaymentBatch implements RepositoryPort.
@@ -258,8 +260,8 @@ func (r *PGRepository) CancelPaymentBatch(ctx context.Context, companyID, id, ac
 }
 
 // draftAgain follows a change of the items of a batch, which the caller has locked.
-func draftAgain(ctx context.Context, tx pgx.Tx, id int64) error {
-	changed, err := sqlc.New(tx).UpdateTreasuryPaymentBatchRevision(ctx, id)
+func draftAgain(ctx context.Context, tx pgx.Tx, companyID, id int64) error {
+	changed, err := sqlc.New(tx).UpdateTreasuryPaymentBatchRevision(ctx, sqlc.UpdateTreasuryPaymentBatchRevisionParams{CompanyID: companyID, BatchID: id})
 	if err == nil && changed == 0 {
 		err = ErrBatchOnItsWay
 	}
@@ -268,6 +270,7 @@ func draftAgain(ctx context.Context, tx pgx.Tx, id int64) error {
 
 func (r *PGRepository) UpdatePaymentBatchTotal(ctx context.Context, input PaymentBatchTotalUpdate) (PaymentBatch, error) {
 	row, err := r.queries.UpdateTreasuryPaymentBatchTotal(ctx, sqlc.UpdateTreasuryPaymentBatchTotalParams{
+		CompanyID:   input.CompanyID,
 		BatchID:     input.ID,
 		TotalAmount: numericOf(input.TotalAmount),
 	})
@@ -282,6 +285,7 @@ func (r *PGRepository) UpdatePaymentBatchExport(ctx context.Context, input Payme
 		return PaymentBatch{}, ErrPaymentBatchRevisionConflict
 	}
 	row, err := r.queries.UpdateTreasuryPaymentBatchExport(ctx, sqlc.UpdateTreasuryPaymentBatchExportParams{
+		CompanyID:              input.CompanyID,
 		ID:                     input.ID,
 		ExportedFileHash:       optionalText(input.ExportedFileHash),
 		ExportedBy:             optionalInt(input.ExportedBy),
@@ -298,6 +302,7 @@ func (r *PGRepository) UpdatePaymentBatchExport(ctx context.Context, input Payme
 
 func (r *PGRepository) UpdatePaymentBatchSettlement(ctx context.Context, input PaymentBatchSettlementUpdate) (PaymentBatch, error) {
 	row, err := r.queries.UpdateTreasuryPaymentBatchSettlement(ctx, sqlc.UpdateTreasuryPaymentBatchSettlementParams{
+		CompanyID: input.CompanyID,
 		ID:        input.ID,
 		SettledBy: optionalInt(input.SettledBy),
 	})
@@ -316,7 +321,7 @@ func (r *PGRepository) UpdatePaymentBatchSettlement(ctx context.Context, input P
 // posted invoice balance and all active treasury reservations after acquiring
 // the lock, then inserts the item before releasing it.
 func (r *PGRepository) CreatePaymentBatchItem(ctx context.Context, input PaymentBatchItemCreate) (PaymentBatchItem, error) {
-	if r == nil || r.pool == nil || input.BatchID <= 0 || input.SupplierID <= 0 || input.BankAccountID <= 0 {
+	if r == nil || r.pool == nil || input.CompanyID <= 0 || input.BatchID <= 0 || input.SupplierID <= 0 || input.BankAccountID <= 0 {
 		return PaymentBatchItem{}, errors.New("treasury: payment batch item repository is not configured")
 	}
 	if err := input.Amount.Validate(); err != nil || !input.Amount.IsPositive() {
@@ -333,8 +338,8 @@ func (r *PGRepository) CreatePaymentBatchItem(ctx context.Context, input Payment
 	if err := tx.QueryRow(ctx, `
 		SELECT status
 		FROM treasury_payment_batches
-		WHERE id = $1
-		FOR UPDATE`, input.BatchID).Scan(&batchStatus); err != nil {
+		WHERE id = $1 AND company_id = $2
+		FOR UPDATE`, input.BatchID, input.CompanyID).Scan(&batchStatus); err != nil {
 		return PaymentBatchItem{}, fmt.Errorf("treasury: lock payment batch: %w", err)
 	}
 	if !editable(batchStatus) {
@@ -420,7 +425,7 @@ func (r *PGRepository) CreatePaymentBatchItem(ctx context.Context, input Payment
 	if err != nil {
 		return PaymentBatchItem{}, err
 	}
-	if err := draftAgain(ctx, tx, input.BatchID); err != nil {
+	if err := draftAgain(ctx, tx, input.CompanyID, input.BatchID); err != nil {
 		return PaymentBatchItem{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -446,7 +451,7 @@ func (r *PGRepository) ListPaymentBatchItems(ctx context.Context, batchID int64)
 }
 
 // RemovePaymentBatchItem implements RepositoryPort.
-func (r *PGRepository) RemovePaymentBatchItem(ctx context.Context, batchID, itemID int64) error {
+func (r *PGRepository) RemovePaymentBatchItem(ctx context.Context, companyID, batchID, itemID int64) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		removed, err := sqlc.New(tx).RemoveTreasuryPaymentBatchItem(ctx, sqlc.RemoveTreasuryPaymentBatchItemParams{ID: itemID, BatchID: batchID})
 		if err == nil && removed == 0 {
@@ -455,7 +460,7 @@ func (r *PGRepository) RemovePaymentBatchItem(ctx context.Context, batchID, item
 		if err != nil {
 			return err
 		}
-		return draftAgain(ctx, tx, batchID)
+		return draftAgain(ctx, tx, companyID, batchID)
 	})
 }
 

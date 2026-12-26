@@ -20,16 +20,16 @@ type Repository interface {
 	SupplierBelongsToCompany(ctx context.Context, supplierID, companyID int64) (bool, error)
 	CreateSupplierBankAccount(ctx context.Context, input SupplierBankAccountCreate) (SupplierBankAccount, error)
 	UpdateSupplierBankAccountVerification(ctx context.Context, input SupplierBankAccountVerificationUpdate) (SupplierBankAccount, error)
-	GetSupplierBankAccount(ctx context.Context, id int64) (SupplierBankAccount, error)
+	GetSupplierBankAccount(ctx context.Context, companyID, id int64) (SupplierBankAccount, error)
 	ListSupplierBankAccounts(ctx context.Context, filter SupplierBankAccountFilter) ([]SupplierBankAccount, error)
 	GetPaymentPolicy(ctx context.Context, companyID int64) (PaymentPolicy, error)
 	APInvoiceEligibleForPayment(ctx context.Context, invoiceID, supplierID, companyID int64, currency string) (bool, error)
 
 	CreatePaymentBatch(ctx context.Context, input PaymentBatchCreate) (PaymentBatch, error)
-	GetPaymentBatch(ctx context.Context, id int64) (PaymentBatch, error)
+	GetPaymentBatch(ctx context.Context, companyID, id int64) (PaymentBatch, error)
 	UpdatePaymentBatchStatus(ctx context.Context, input PaymentBatchStatusUpdate) (PaymentBatch, error)
 	// ReleasePaymentBatch makes a batch editable again of which nothing went to a provider.
-	ReleasePaymentBatch(ctx context.Context, id int64) error
+	ReleasePaymentBatch(ctx context.Context, companyID, id int64) error
 	// CancelPaymentBatch ends an exported batch that the bank did not pay, ErrBatchNotExported if it is none.
 	CancelPaymentBatch(ctx context.Context, companyID, id, actorID int64, reason string) (PaymentBatch, error)
 	UpdatePaymentBatchTotal(ctx context.Context, input PaymentBatchTotalUpdate) (PaymentBatch, error)
@@ -39,7 +39,7 @@ type Repository interface {
 	// ErrBatchOnItsWay when it has gone out.
 	CreatePaymentBatchItem(ctx context.Context, input PaymentBatchItemCreate) (PaymentBatchItem, error)
 	ListPaymentBatchItems(ctx context.Context, batchID int64) ([]PaymentBatchItem, error)
-	RemovePaymentBatchItem(ctx context.Context, batchID, itemID int64) error
+	RemovePaymentBatchItem(ctx context.Context, companyID, batchID, itemID int64) error
 }
 
 // APInvoiceAllocationValidator is an optional persistence capability for
@@ -191,12 +191,9 @@ func (s *Service) ApproveBankAccount(ctx context.Context, companyID, accountID, 
 	if companyID <= 0 || accountID <= 0 || approverID <= 0 {
 		return SupplierBankAccount{}, errCompanyScopeRequired
 	}
-	account, err := s.repo.GetSupplierBankAccount(ctx, accountID)
+	account, err := s.repo.GetSupplierBankAccount(ctx, companyID, accountID)
 	if err != nil {
 		return SupplierBankAccount{}, fmt.Errorf("failed to get account: %w", err)
-	}
-	if account.CompanyID != companyID {
-		return SupplierBankAccount{}, errCompanyScopeMismatch
 	}
 	if strings.TrimSpace(account.EvidenceRef) == "" {
 		return SupplierBankAccount{}, ErrPaymentEvidenceRequired
@@ -214,6 +211,7 @@ func (s *Service) ApproveBankAccount(ctx context.Context, companyID, accountID, 
 	}
 
 	return s.repo.UpdateSupplierBankAccountVerification(ctx, SupplierBankAccountVerificationUpdate{
+		CompanyID:          companyID,
 		ID:                 accountID,
 		VerificationStatus: "VERIFIED",
 		HoldPayments:       false,
@@ -330,12 +328,9 @@ func (s *Service) ExecuteBatch(ctx context.Context, companyID, batchID, executor
 	if companyID <= 0 || batchID <= 0 || executorID <= 0 {
 		return ExecutionBatchResult{}, errCompanyScopeRequired
 	}
-	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
+	batch, err := s.repo.GetPaymentBatch(ctx, companyID, batchID)
 	if err != nil {
 		return ExecutionBatchResult{}, err
-	}
-	if batch.CompanyID != companyID {
-		return ExecutionBatchResult{}, errCompanyScopeMismatch
 	}
 	if err := s.validatePaymentExecutionSettings(ctx, companyID); err != nil {
 		return ExecutionBatchResult{}, err
@@ -352,13 +347,13 @@ func (s *Service) ExecuteBatch(ctx context.Context, companyID, batchID, executor
 	// The batch is taken before anything goes out, so that nobody changes or exports it meanwhile.
 	// It stays taken when only a part went out: executing it again sends the rest.
 	if batch.Status != "PROCESSING" {
-		if _, err := s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{ID: batchID, Was: batch.Status, Revision: batch.RevisionNumber, Status: "PROCESSING"}); err != nil {
+		if _, err := s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{CompanyID: companyID, ID: batchID, Was: batch.Status, Revision: batch.RevisionNumber, Status: "PROCESSING"}); err != nil {
 			return ExecutionBatchResult{}, err
 		}
 	}
 	result, err := s.executionEnqueuer.EnqueueBatchExecution(ctx, companyID, batchID, executorID)
 	if err != nil || result.CommandCount == 0 {
-		if releaseErr := s.repo.ReleasePaymentBatch(context.WithoutCancel(ctx), batchID); releaseErr != nil {
+		if releaseErr := s.repo.ReleasePaymentBatch(context.WithoutCancel(ctx), companyID, batchID); releaseErr != nil {
 			s.logError("failed to release a payment batch", releaseErr)
 		}
 	}
@@ -419,12 +414,9 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 	if !amount.IsPositive() {
 		return PaymentBatchItem{}, errors.New("payment amount must be greater than zero")
 	}
-	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
+	batch, err := s.repo.GetPaymentBatch(ctx, companyID, batchID)
 	if err != nil {
 		return PaymentBatchItem{}, err
-	}
-	if batch.CompanyID != companyID {
-		return PaymentBatchItem{}, errCompanyScopeMismatch
 	}
 	if !editable(batch.Status) {
 		return PaymentBatchItem{}, ErrBatchOnItsWay
@@ -436,7 +428,7 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 	if !canPay {
 		return PaymentBatchItem{}, errors.New("supplier cannot be paid (unverified or on hold)")
 	}
-	account, err := s.repo.GetSupplierBankAccount(ctx, bankAccountID)
+	account, err := s.repo.GetSupplierBankAccount(ctx, companyID, bankAccountID)
 	if err != nil {
 		return PaymentBatchItem{}, fmt.Errorf("failed to get beneficiary account: %w", err)
 	}
@@ -463,6 +455,7 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 	}
 
 	return s.repo.CreatePaymentBatchItem(ctx, PaymentBatchItemCreate{
+		CompanyID:     companyID,
 		BatchID:       batchID,
 		SupplierID:    supplierID,
 		BankAccountID: bankAccountID,
@@ -479,12 +472,9 @@ func (s *Service) SubmitBatch(ctx context.Context, companyID, batchID, proposerI
 	if companyID <= 0 || batchID <= 0 || proposerID <= 0 {
 		return PaymentBatch{}, errCompanyScopeRequired
 	}
-	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
+	batch, err := s.repo.GetPaymentBatch(ctx, companyID, batchID)
 	if err != nil {
 		return PaymentBatch{}, err
-	}
-	if batch.CompanyID != companyID {
-		return PaymentBatch{}, errCompanyScopeMismatch
 	}
 	if batch.ProposedBy != proposerID {
 		return PaymentBatch{}, errors.New("only the proposer can submit this batch")
@@ -504,26 +494,23 @@ func (s *Service) SubmitBatch(ctx context.Context, companyID, batchID, proposerI
 	}
 	// Recompute from ACTIVE rows immediately before entering review so the
 	// approval queue never displays a caller-supplied aggregate.
-	batch, err = s.repo.UpdatePaymentBatchTotal(ctx, PaymentBatchTotalUpdate{ID: batchID})
+	batch, err = s.repo.UpdatePaymentBatchTotal(ctx, PaymentBatchTotalUpdate{CompanyID: companyID, ID: batchID})
 	if err != nil {
 		return PaymentBatch{}, fmt.Errorf("failed to reconcile batch total: %w", err)
 	}
 	if err := batch.TotalAmount.Validate(); err != nil || !batch.TotalAmount.IsPositive() {
 		return PaymentBatch{}, errors.New("payment batch total must be greater than zero")
 	}
-	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{ID: batchID, Was: "DRAFT", Revision: batch.RevisionNumber, Status: "PENDING_APPROVAL"})
+	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{CompanyID: companyID, ID: batchID, Was: "DRAFT", Revision: batch.RevisionNumber, Status: "PENDING_APPROVAL"})
 }
 
 func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approverID int64) (PaymentBatch, error) {
 	if companyID <= 0 || batchID <= 0 || approverID <= 0 {
 		return PaymentBatch{}, errCompanyScopeRequired
 	}
-	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
+	batch, err := s.repo.GetPaymentBatch(ctx, companyID, batchID)
 	if err != nil {
 		return PaymentBatch{}, err
-	}
-	if batch.CompanyID != companyID {
-		return PaymentBatch{}, errCompanyScopeMismatch
 	}
 	if batch.Status != "PENDING_APPROVAL" {
 		return PaymentBatch{}, errors.New("batch is not pending approval")
@@ -546,7 +533,7 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 	// Reconcile the total on every approval attempt. The repository query uses
 	// SUM(amount) over ACTIVE items, making approval safe after retries or
 	// concurrent item changes.
-	batch, err = s.repo.UpdatePaymentBatchTotal(ctx, PaymentBatchTotalUpdate{ID: batchID})
+	batch, err = s.repo.UpdatePaymentBatchTotal(ctx, PaymentBatchTotalUpdate{CompanyID: companyID, ID: batchID})
 	if err != nil {
 		return PaymentBatch{}, fmt.Errorf("failed to reconcile batch total: %w", err)
 	}
@@ -587,7 +574,7 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 		if !canPay {
 			return PaymentBatch{}, fmt.Errorf("item %d supplier %d cannot be paid", item.ID, item.SupplierID)
 		}
-		account, err := s.repo.GetSupplierBankAccount(ctx, item.BankAccountID)
+		account, err := s.repo.GetSupplierBankAccount(ctx, companyID, item.BankAccountID)
 		if err != nil {
 			return PaymentBatch{}, fmt.Errorf("failed to validate item %d beneficiary: %w", item.ID, err)
 		}
@@ -606,6 +593,7 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 	}
 
 	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{
+		CompanyID:  companyID,
 		ID:         batchID,
 		Was:        "PENDING_APPROVAL",
 		Revision:   batch.RevisionNumber,
@@ -621,17 +609,14 @@ func (s *Service) RemoveBatchItem(ctx context.Context, companyID, batchID, itemI
 	if companyID <= 0 || batchID <= 0 || itemID <= 0 {
 		return errCompanyScopeRequired
 	}
-	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
+	batch, err := s.repo.GetPaymentBatch(ctx, companyID, batchID)
 	if err != nil {
 		return err
-	}
-	if batch.CompanyID != companyID {
-		return errCompanyScopeMismatch
 	}
 	if !editable(batch.Status) {
 		return ErrBatchOnItsWay
 	}
-	return s.repo.RemovePaymentBatchItem(ctx, batchID, itemID)
+	return s.repo.RemovePaymentBatchItem(ctx, companyID, batchID, itemID)
 }
 
 // ExportBatch generates a bank format representation and marks the batch exported.
@@ -642,12 +627,9 @@ func (s *Service) ExportBatch(ctx context.Context, companyID, batchID, actorID i
 	if encoder == nil {
 		return nil, errors.New("bank format encoder is not configured")
 	}
-	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
+	batch, err := s.repo.GetPaymentBatch(ctx, companyID, batchID)
 	if err != nil {
 		return nil, err
-	}
-	if batch.CompanyID != companyID {
-		return nil, errCompanyScopeMismatch
 	}
 	if batch.Status != "APPROVED" {
 		return nil, errors.New("only approved batches can be exported")
@@ -677,6 +659,7 @@ func (s *Service) ExportBatch(ctx context.Context, companyID, batchID, actorID i
 		return nil, fmt.Errorf("failed to encode batch: %w", err)
 	}
 	exportedBatch, err := s.repo.UpdatePaymentBatchExport(ctx, PaymentBatchExportUpdate{
+		CompanyID:              companyID,
 		ID:                     batchID,
 		ExportedFileHash:       hash,
 		ExportedBy:             int64Ptr(actorID),
@@ -729,12 +712,9 @@ func (s *Service) SettleBatch(ctx context.Context, companyID, batchID, actorID i
 	if companyID <= 0 || batchID <= 0 || actorID <= 0 {
 		return PaymentBatch{}, errCompanyScopeRequired
 	}
-	batch, err := s.repo.GetPaymentBatch(ctx, batchID)
+	batch, err := s.repo.GetPaymentBatch(ctx, companyID, batchID)
 	if err != nil {
 		return PaymentBatch{}, err
-	}
-	if batch.CompanyID != companyID {
-		return PaymentBatch{}, errCompanyScopeMismatch
 	}
 	if batch.Status == "SETTLED" {
 		return batch, nil
@@ -773,10 +753,10 @@ func (s *Service) SettleBatch(ctx context.Context, companyID, batchID, actorID i
 			return PaymentBatch{}, fmt.Errorf("failed to record the payment to supplier %d: %w", supplier, err)
 		}
 	}
-	settled, err := s.repo.UpdatePaymentBatchSettlement(ctx, PaymentBatchSettlementUpdate{ID: batchID, SettledBy: int64Ptr(actorID)})
+	settled, err := s.repo.UpdatePaymentBatchSettlement(ctx, PaymentBatchSettlementUpdate{CompanyID: companyID, ID: batchID, SettledBy: int64Ptr(actorID)})
 	if errors.Is(err, ErrBatchNotExported) {
 		// Somebody else confirmed it at the same time.
-		if batch, readErr := s.repo.GetPaymentBatch(ctx, batchID); readErr == nil && batch.Status == "SETTLED" {
+		if batch, readErr := s.repo.GetPaymentBatch(ctx, companyID, batchID); readErr == nil && batch.Status == "SETTLED" {
 			return batch, nil
 		}
 	}

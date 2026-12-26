@@ -85,6 +85,7 @@ type SupplierBankAccountCreate struct {
 }
 
 type SupplierBankAccountVerificationUpdate struct {
+	CompanyID          int64
 	ID                 int64
 	VerificationStatus string
 	HoldPayments       bool
@@ -108,6 +109,7 @@ type PaymentBatchCreate struct {
 // PaymentBatchStatusUpdate moves a batch on from the status and revision that were read. A batch
 // that somebody has changed since is not moved, ErrPaymentBatchRevisionConflict.
 type PaymentBatchStatusUpdate struct {
+	CompanyID  int64
 	ID         int64
 	Was        string
 	Revision   int32
@@ -117,11 +119,13 @@ type PaymentBatchStatusUpdate struct {
 }
 
 type PaymentBatchTotalUpdate struct {
+	CompanyID   int64
 	ID          int64
 	TotalAmount Amount
 }
 
 type PaymentBatchExportUpdate struct {
+	CompanyID        int64
 	ID               int64
 	ExportedFileHash string
 	ExportedBy       *int64
@@ -132,11 +136,13 @@ type PaymentBatchExportUpdate struct {
 }
 
 type PaymentBatchSettlementUpdate struct {
+	CompanyID int64
 	ID        int64
 	SettledBy *int64
 }
 
 type PaymentBatchItemCreate struct {
+	CompanyID     int64
 	BatchID       int64
 	SupplierID    int64
 	BankAccountID int64

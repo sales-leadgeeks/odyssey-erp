@@ -19,8 +19,8 @@ func TestCreatePaymentBatchItemLocksAndRechecksInvoiceBalance(t *testing.T) {
 
 	ctx := context.Background()
 	db.ExpectBegin()
-	db.ExpectQuery(`SELECT status\s+FROM treasury_payment_batches\s+WHERE id = \$1\s+FOR UPDATE`).
-		WithArgs(int64(20)).
+	db.ExpectQuery(`SELECT status\s+FROM treasury_payment_batches\s+WHERE id = \$1 AND company_id = \$2\s+FOR UPDATE`).
+		WithArgs(int64(20), int64(7)).
 		WillReturnRows(pgxmock.NewRows([]string{"status"}).AddRow("DRAFT"))
 	db.ExpectQuery(`SELECT \(i\.total - COALESCE\(\(SELECT w\.due`).
 		WithArgs(int64(101), int64(20), int64(55)).
@@ -31,11 +31,12 @@ func TestCreatePaymentBatchItemLocksAndRechecksInvoiceBalance(t *testing.T) {
 		WillReturnRows(pgxmock.NewRows([]string{
 			"id", "batch_id", "supplier_id", "bank_account_id", "amount", "ap_invoice_id", "status", "created_at",
 		}).AddRow(int64(301), int64(20), int64(55), int64(77), "65.00", int64(101), "ACTIVE", time.Now().UTC()))
-	db.ExpectExec(`UPDATE treasury_payment_batches\s+SET revision_number`).WithArgs(int64(20)).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
+	db.ExpectExec(`UPDATE treasury_payment_batches\s+SET revision_number`).WithArgs(int64(20), int64(7)).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	db.ExpectCommit()
 
 	repo := &PGRepository{queries: sqlc.New(db), pool: db}
 	item, err := repo.CreatePaymentBatchItem(ctx, PaymentBatchItemCreate{
+		CompanyID:     7,
 		BatchID:       20,
 		SupplierID:    55,
 		BankAccountID: 77,
@@ -56,7 +57,7 @@ func TestCreatePaymentBatchItemRejectsOverAllocationBeforeInsert(t *testing.T) {
 	ctx := context.Background()
 	db.ExpectBegin()
 	db.ExpectQuery(`SELECT status\s+FROM treasury_payment_batches`).
-		WithArgs(int64(20)).
+		WithArgs(int64(20), int64(7)).
 		WillReturnRows(pgxmock.NewRows([]string{"status"}).AddRow("PENDING_APPROVAL"))
 	db.ExpectQuery(`SELECT \(i\.total - COALESCE\(\(SELECT w\.due`).
 		WithArgs(int64(101), int64(20), int64(55)).
@@ -65,6 +66,7 @@ func TestCreatePaymentBatchItemRejectsOverAllocationBeforeInsert(t *testing.T) {
 
 	repo := &PGRepository{queries: sqlc.New(db), pool: db}
 	_, err = repo.CreatePaymentBatchItem(ctx, PaymentBatchItemCreate{
+		CompanyID:     7,
 		BatchID:       20,
 		SupplierID:    55,
 		BankAccountID: 77,

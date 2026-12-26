@@ -464,7 +464,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 			if parseErr != nil || accountID <= 0 {
 				return midtransiris.Beneficiary{}, fmt.Errorf("invalid bank account reference")
 			}
-			account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, accountID)
+			account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, connection.CompanyID, accountID)
 			if accountErr != nil {
 				return midtransiris.Beneficiary{}, accountErr
 			}

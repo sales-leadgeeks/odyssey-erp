@@ -50,12 +50,9 @@ func (e *BatchExecutionEnqueuer) EnqueueBatchExecution(ctx context.Context, comp
 	if companyID <= 0 || batchID <= 0 || executorID <= 0 {
 		return ExecutionBatchResult{}, errCompanyScopeRequired
 	}
-	batch, err := e.repo.GetPaymentBatch(ctx, batchID)
+	batch, err := e.repo.GetPaymentBatch(ctx, companyID, batchID)
 	if err != nil {
 		return ExecutionBatchResult{}, err
-	}
-	if batch.CompanyID != companyID {
-		return ExecutionBatchResult{}, errCompanyScopeMismatch
 	}
 	if err := validateExecutableBatch(batch); err != nil {
 		return ExecutionBatchResult{}, err

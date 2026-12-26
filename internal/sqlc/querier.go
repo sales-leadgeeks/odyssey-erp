@@ -495,9 +495,9 @@ type Querier interface {
 	// =============================================================================
 	GetTax(ctx context.Context, id int64) (Tax, error)
 	GetTemplate(ctx context.Context, id int64) (GetTemplateRow, error)
-	GetTreasuryPaymentBatch(ctx context.Context, id int64) (TreasuryPaymentBatch, error)
+	GetTreasuryPaymentBatch(ctx context.Context, arg GetTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error)
 	GetTreasuryPaymentPolicy(ctx context.Context, companyID int64) (TreasuryPaymentPolicy, error)
-	GetTreasurySupplierBankAccount(ctx context.Context, id int64) (TreasurySupplierBankAccount, error)
+	GetTreasurySupplierBankAccount(ctx context.Context, arg GetTreasurySupplierBankAccountParams) (TreasurySupplierBankAccount, error)
 	GetTrip(ctx context.Context, arg GetTripParams) (Trip, error)
 	// =============================================================================
 	// UNITS (id, code, name, created_at, updated_at)
@@ -1055,7 +1055,7 @@ type Querier interface {
 	// already released).
 	ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error)
 	// Gives back a batch of which nothing went to a provider.
-	ReleaseTreasuryPaymentBatch(ctx context.Context, id int64) error
+	ReleaseTreasuryPaymentBatch(ctx context.Context, arg ReleaseTreasuryPaymentBatchParams) error
 	RemoveRoleFromUser(ctx context.Context, arg RemoveRoleFromUserParams) error
 	RemoveTreasuryPaymentBatchItem(ctx context.Context, arg RemoveTreasuryPaymentBatchItemParams) (int64, error)
 	// =============================================================================
@@ -1189,7 +1189,7 @@ type Querier interface {
 	UpdateSupplierQuality(ctx context.Context, arg UpdateSupplierQualityParams) (int64, error)
 	UpdateTax(ctx context.Context, arg UpdateTaxParams) error
 	UpdateTreasuryPaymentBatchExport(ctx context.Context, arg UpdateTreasuryPaymentBatchExportParams) (TreasuryPaymentBatch, error)
-	UpdateTreasuryPaymentBatchRevision(ctx context.Context, batchID int64) (int64, error)
+	UpdateTreasuryPaymentBatchRevision(ctx context.Context, arg UpdateTreasuryPaymentBatchRevisionParams) (int64, error)
 	UpdateTreasuryPaymentBatchSettlement(ctx context.Context, arg UpdateTreasuryPaymentBatchSettlementParams) (TreasuryPaymentBatch, error)
 	// Nothing, when somebody has changed the batch since it was read.
 	UpdateTreasuryPaymentBatchStatus(ctx context.Context, arg UpdateTreasuryPaymentBatchStatusParams) (TreasuryPaymentBatch, error)
