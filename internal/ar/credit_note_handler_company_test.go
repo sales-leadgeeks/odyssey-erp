@@ -36,8 +36,11 @@ type cnReturnFake struct {
 	company int64
 }
 
-func (f *cnReturnFake) GetReturnForCreditNote(_ context.Context, id int64) (*ReturnDeliveryInfo, error) {
+func (f *cnReturnFake) GetReturnForCreditNote(_ context.Context, companyID, id int64) (*ReturnDeliveryInfo, error) {
 	f.calls++
+	if companyID != f.company {
+		return nil, ErrReturnNotFound
+	}
 	return &ReturnDeliveryInfo{
 		ID: id, CompanyID: f.company, OriginalDeliveryOrderID: 55, CustomerID: 5, Status: "CONFIRMED",
 		Lines: []ReturnDeliveryLineInfo{{ID: 8, DeliveryOrderLineID: 77, ProductID: 9, Quantity: 1}},

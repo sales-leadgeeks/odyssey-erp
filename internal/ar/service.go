@@ -75,13 +75,13 @@ type RepositoryPort interface {
 	// Invoice operations
 	// CreateARInvoice stores an invoice with its lines, or nothing.
 	CreateARInvoice(ctx context.Context, input CreateARInvoiceInput) (*ARInvoice, error)
-	GetARInvoice(ctx context.Context, id int64) (*ARInvoice, error)
-	GetARInvoiceByDelivery(ctx context.Context, deliveryOrderID int64) (*ARInvoice, error)
-	GetARInvoiceWithDetails(ctx context.Context, id int64) (*ARInvoiceWithDetails, error)
+	GetARInvoice(ctx context.Context, companyID, id int64) (*ARInvoice, error)
+	GetARInvoiceByDelivery(ctx context.Context, companyID, deliveryOrderID int64) (*ARInvoice, error)
+	GetARInvoiceWithDetails(ctx context.Context, companyID, id int64) (*ARInvoiceWithDetails, error)
 	ListARInvoices(ctx context.Context, req ListARInvoicesRequest) ([]ARInvoice, error)
 	ListARInvoiceLines(ctx context.Context, invoiceID int64) ([]ARInvoiceLine, error)
-	GetInvoiceBalance(ctx context.Context, id int64) (total, paid, balance float64, err error)
-	CountInvoicesByDelivery(ctx context.Context, deliveryOrderID int64) (int, error)
+	GetInvoiceBalance(ctx context.Context, companyID, id int64) (total, paid, balance float64, err error)
+	CountInvoicesByDelivery(ctx context.Context, companyID, deliveryOrderID int64) (int, error)
 	GenerateInvoiceNumber(ctx context.Context, companyID int64) (string, error)
 
 	// Payment operations
@@ -105,7 +105,8 @@ type RepositoryPort interface {
 
 // DeliveryServicePort for fetching delivery order details.
 type DeliveryServicePort interface {
-	GetDeliveryOrderForInvoicing(ctx context.Context, id int64) (*DeliveryOrderInfo, error)
+	// GetDeliveryOrderForInvoicing returns ErrDeliveryOrderNotFound unless the company has the order.
+	GetDeliveryOrderForInvoicing(ctx context.Context, companyID, id int64) (*DeliveryOrderInfo, error)
 }
 
 // DeliveryOrderInfo contains delivery order data for invoicing.
@@ -336,16 +337,13 @@ func (s *Service) CreateARInvoiceFromDelivery(ctx context.Context, companyID int
 
 	// Get delivery order details; a delivery order of another company is
 	// reported as missing before anything else is looked at.
-	do, err := s.delivery.GetDeliveryOrderForInvoicing(ctx, input.DeliveryOrderID)
+	do, err := s.delivery.GetDeliveryOrderForInvoicing(ctx, companyID, input.DeliveryOrderID)
 	if err != nil {
 		return nil, err
 	}
-	if do.CompanyID != companyID {
-		return nil, ErrDeliveryOrderNotFound
-	}
 
 	// Check if already invoiced
-	count, err := s.repo.CountInvoicesByDelivery(ctx, input.DeliveryOrderID)
+	count, err := s.repo.CountInvoicesByDelivery(ctx, companyID, input.DeliveryOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +412,7 @@ func (s *Service) GetARInvoice(ctx context.Context, companyID, id int64) (*ARInv
 	if err := s.invoiceForCompany(ctx, companyID, id); err != nil {
 		return nil, err
 	}
-	return s.repo.GetARInvoice(ctx, id)
+	return s.repo.GetARInvoice(ctx, companyID, id)
 }
 
 // GetARInvoiceWithDetails retrieves an invoice of companyID with lines and
@@ -423,7 +421,7 @@ func (s *Service) GetARInvoiceWithDetails(ctx context.Context, companyID, id int
 	if err := s.invoiceForCompany(ctx, companyID, id); err != nil {
 		return nil, err
 	}
-	return s.repo.GetARInvoiceWithDetails(ctx, id)
+	return s.repo.GetARInvoiceWithDetails(ctx, companyID, id)
 }
 
 // ListARInvoices returns the invoices of companyID with optional filtering;
@@ -445,7 +443,7 @@ func (s *Service) PostARInvoice(ctx context.Context, companyID int64, input Post
 	if err := s.invoiceForCompany(ctx, companyID, input.InvoiceID); err != nil {
 		return err
 	}
-	invoice, err := s.repo.GetARInvoice(ctx, input.InvoiceID)
+	invoice, err := s.repo.GetARInvoice(ctx, companyID, input.InvoiceID)
 	if err != nil {
 		return err
 	}
@@ -556,7 +554,7 @@ func (s *Service) VoidARInvoice(ctx context.Context, companyID int64, input Void
 	if strings.TrimSpace(input.VoidReason) == "" {
 		return ErrVoidReasonRequired
 	}
-	invoice, err := s.repo.GetARInvoice(ctx, input.InvoiceID)
+	invoice, err := s.repo.GetARInvoice(ctx, companyID, input.InvoiceID)
 	if err != nil {
 		return err
 	}
@@ -632,7 +630,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 		if err := s.invoiceForCompany(ctx, companyID, alloc.ARInvoiceID); err != nil {
 			return nil, err
 		}
-		invoice, err := s.repo.GetARInvoice(ctx, alloc.ARInvoiceID)
+		invoice, err := s.repo.GetARInvoice(ctx, companyID, alloc.ARInvoiceID)
 		if err != nil {
 			return nil, err
 		}
@@ -661,7 +659,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 		if err := s.invoiceForCompany(ctx, companyID, input.OnAccountOf); err != nil {
 			return nil, err
 		}
-		if firstInvoice, err = s.repo.GetARInvoice(ctx, input.OnAccountOf); err != nil {
+		if firstInvoice, err = s.repo.GetARInvoice(ctx, companyID, input.OnAccountOf); err != nil {
 			return nil, err
 		}
 		if firstInvoice == nil {

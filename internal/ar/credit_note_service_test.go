@@ -44,11 +44,14 @@ func (r *creditNoteMemoryRepo) CreditNoteCompanyID(_ context.Context, id int64) 
 	return r.companyOf(note.CustomerID), nil
 }
 
-func (r *creditNoteMemoryRepo) GetARCreditNote(_ context.Context, id int64) (*ARCreditNote, error) {
+func (r *creditNoteMemoryRepo) GetARCreditNote(_ context.Context, companyID, id int64) (*ARCreditNote, error) {
+	if note, ok := r.notes[id]; !ok || r.companyOf(note.CustomerID) != companyID {
+		return nil, ErrCreditNoteNotFound
+	}
 	return r.notes[id], nil
 }
 
-func (r *creditNoteMemoryRepo) GetARCreditNoteWithDetails(_ context.Context, id int64) (*ARCreditNoteWithDetails, error) {
+func (r *creditNoteMemoryRepo) GetARCreditNoteWithDetails(_ context.Context, _, id int64) (*ARCreditNoteWithDetails, error) {
 	return &ARCreditNoteWithDetails{ARCreditNote: *r.notes[id], Lines: r.lines[id]}, nil
 }
 
@@ -72,7 +75,7 @@ func (r *creditNoteMemoryRepo) PostARCreditNote(ctx context.Context, id, _ int64
 	return journal(ctx, nil)
 }
 
-func (r *creditNoteMemoryRepo) VoidARCreditNote(_ context.Context, id, voidedBy int64, reason string) error {
+func (r *creditNoteMemoryRepo) VoidARCreditNote(_ context.Context, _, id, voidedBy int64, reason string) error {
 	note := r.notes[id]
 	note.Status = ARCreditNoteStatusVoid
 	note.VoidedBy = &voidedBy
@@ -84,14 +87,17 @@ func (r *creditNoteMemoryRepo) GenerateCreditNoteNumber(context.Context, int64) 
 	return "CN-TEST-001", nil
 }
 
-func (r *creditNoteMemoryRepo) GetInvoiceCreditAvailable(context.Context, int64) (float64, error) {
+func (r *creditNoteMemoryRepo) GetInvoiceCreditAvailable(context.Context, int64, int64) (float64, error) {
 	return r.available, nil
 }
 
 type returnDeliveryFake struct{ info ReturnDeliveryInfo }
 
-func (f returnDeliveryFake) GetReturnForCreditNote(context.Context, int64) (*ReturnDeliveryInfo, error) {
+func (f returnDeliveryFake) GetReturnForCreditNote(_ context.Context, companyID, _ int64) (*ReturnDeliveryInfo, error) {
 	info := f.info
+	if info.CompanyID != companyID {
+		return nil, ErrReturnNotFound
+	}
 	return &info, nil
 }
 

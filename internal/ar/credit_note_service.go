@@ -30,19 +30,20 @@ func init() {
 type CreditNoteRepositoryPort interface {
 	CreateARCreditNote(ctx context.Context, input CreateARCreditNoteInput) (*ARCreditNote, error)
 	CreditNoteCompanyID(ctx context.Context, id int64) (int64, error)
-	GetARCreditNote(ctx context.Context, id int64) (*ARCreditNote, error)
-	GetARCreditNoteWithDetails(ctx context.Context, id int64) (*ARCreditNoteWithDetails, error)
+	GetARCreditNote(ctx context.Context, companyID, id int64) (*ARCreditNote, error)
+	GetARCreditNoteWithDetails(ctx context.Context, companyID, id int64) (*ARCreditNoteWithDetails, error)
 	ListARCreditNotes(ctx context.Context, req ListARCreditNotesRequest) ([]ARCreditNote, error)
 	// PostARCreditNote posts the note against what is open on the invoice, and
 	// then runs journal on the same transaction.
 	PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, free Freer, journal func(context.Context, pgx.Tx) error) error
-	VoidARCreditNote(ctx context.Context, id, voidedBy int64, reason string) error
+	VoidARCreditNote(ctx context.Context, companyID, id, voidedBy int64, reason string) error
 	GenerateCreditNoteNumber(ctx context.Context, companyID int64) (string, error)
-	GetInvoiceCreditAvailable(ctx context.Context, invoiceID int64) (float64, error)
+	GetInvoiceCreditAvailable(ctx context.Context, companyID, invoiceID int64) (float64, error)
 }
 
 type ReturnDeliveryServicePort interface {
-	GetReturnForCreditNote(ctx context.Context, id int64) (*ReturnDeliveryInfo, error)
+	// GetReturnForCreditNote returns ErrReturnNotFound unless the company has the return.
+	GetReturnForCreditNote(ctx context.Context, companyID, id int64) (*ReturnDeliveryInfo, error)
 }
 
 type ReturnDeliveryInfo struct {
@@ -90,12 +91,9 @@ func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, companyID in
 	if companyID <= 0 {
 		return nil, ErrReturnNotFound
 	}
-	returned, err := s.returnDelivery.GetReturnForCreditNote(ctx, input.ReturnDeliveryOrderID)
+	returned, err := s.returnDelivery.GetReturnForCreditNote(ctx, companyID, input.ReturnDeliveryOrderID)
 	if err != nil {
 		return nil, err
-	}
-	if returned.CompanyID != companyID {
-		return nil, ErrReturnNotFound
 	}
 	// Friendly early refusal only: CreateARCreditNote re-checks the status
 	// under the return's row lock (ErrReturnNotConfirmed).
@@ -103,7 +101,7 @@ func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, companyID in
 		return nil, errors.New("ar: return delivery order must be confirmed")
 	}
 
-	invoice, err := s.repo.GetARInvoiceByDelivery(ctx, returned.OriginalDeliveryOrderID)
+	invoice, err := s.repo.GetARInvoiceByDelivery(ctx, companyID, returned.OriginalDeliveryOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +112,7 @@ func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, companyID in
 		return nil, errors.New("ar: return customer does not match invoice customer")
 	}
 
-	details, err := s.repo.GetARInvoiceWithDetails(ctx, invoice.ID)
+	details, err := s.repo.GetARInvoiceWithDetails(ctx, companyID, invoice.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +165,7 @@ func (s *Service) GetARCreditNoteWithDetails(ctx context.Context, companyID, id 
 	if err := s.creditNoteForCompany(ctx, companyID, id); err != nil {
 		return nil, err
 	}
-	return s.creditNotes.GetARCreditNoteWithDetails(ctx, id)
+	return s.creditNotes.GetARCreditNoteWithDetails(ctx, companyID, id)
 }
 
 func (s *Service) ListARCreditNotes(ctx context.Context, companyID int64, req ListARCreditNotesRequest) ([]ARCreditNote, error) {
@@ -191,7 +189,7 @@ func (s *Service) PostARCreditNote(ctx context.Context, companyID int64, input P
 	if err := s.creditNoteForCompany(ctx, companyID, input.CreditNoteID); err != nil {
 		return err
 	}
-	creditNote, err := s.creditNotes.GetARCreditNote(ctx, input.CreditNoteID)
+	creditNote, err := s.creditNotes.GetARCreditNote(ctx, companyID, input.CreditNoteID)
 	if err != nil {
 		return err
 	}
@@ -208,14 +206,14 @@ func (s *Service) PostARCreditNote(ctx context.Context, companyID int64, input P
 	if err := s.invoiceForCompany(ctx, companyID, creditNote.ARInvoiceID); err != nil {
 		return err
 	}
-	invoice, err := s.repo.GetARInvoice(ctx, creditNote.ARInvoiceID)
+	invoice, err := s.repo.GetARInvoice(ctx, companyID, creditNote.ARInvoiceID)
 	if err != nil {
 		return err
 	}
 	if invoice.Status != ARStatusPosted && invoice.Status != ARStatusPaid {
 		return ErrInvalidStatus
 	}
-	available, err := s.creditNotes.GetInvoiceCreditAvailable(ctx, invoice.ID)
+	available, err := s.creditNotes.GetInvoiceCreditAvailable(ctx, companyID, invoice.ID)
 	if err != nil {
 		return err
 	}
@@ -245,7 +243,7 @@ func (s *Service) VoidARCreditNote(ctx context.Context, companyID int64, input V
 	if err := s.creditNoteForCompany(ctx, companyID, input.CreditNoteID); err != nil {
 		return err
 	}
-	creditNote, err := s.creditNotes.GetARCreditNote(ctx, input.CreditNoteID)
+	creditNote, err := s.creditNotes.GetARCreditNote(ctx, companyID, input.CreditNoteID)
 	if err != nil {
 		return err
 	}
@@ -258,5 +256,5 @@ func (s *Service) VoidARCreditNote(ctx context.Context, companyID int64, input V
 	if input.VoidReason == "" {
 		return ErrVoidReasonRequired
 	}
-	return s.creditNotes.VoidARCreditNote(ctx, creditNote.ID, input.VoidedBy, input.VoidReason)
+	return s.creditNotes.VoidARCreditNote(ctx, companyID, creditNote.ID, input.VoidedBy, input.VoidReason)
 }

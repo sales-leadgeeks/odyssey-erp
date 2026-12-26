@@ -61,10 +61,10 @@ type TxRepository interface {
 	LockSalesOrderLines(ctx context.Context, salesOrderID int64) error
 	// LockDeliveryOrder locks the delivery order row (the second lock of the
 	// global order) and returns its current status.
-	LockDeliveryOrder(ctx context.Context, id int64) (Status, error)
+	LockDeliveryOrder(ctx context.Context, companyID, id int64) (Status, error)
 	// UnchangedSince locks the delivery order row and reports ErrEdited unless it was
 	// last changed at seen.
-	UnchangedSince(ctx context.Context, id int64, seen time.Time) error
+	UnchangedSince(ctx context.Context, companyID, id int64, seen time.Time) error
 
 	// Reads through the transaction, taken after the locks above so they see
 	// what every earlier lock holder committed (READ COMMITTED).
@@ -92,10 +92,9 @@ type TxRepository interface {
 
 	CreateDeliveryOrder(ctx context.Context, do DeliveryOrder) (int64, error)
 	InsertLine(ctx context.Context, line Line) (int64, error)
-	UpdateDeliveryOrder(ctx context.Context, id int64, updates map[string]interface{}) error
 	// UpdateStatus moves the order to `to` only while its status is one of
 	// `from`; ErrStatusChanged when no row matched.
-	UpdateStatus(ctx context.Context, id int64, from []Status, to Status, updates map[string]interface{}) error
+	UpdateStatus(ctx context.Context, companyID, id int64, from []Status, to Status, updates map[string]interface{}) error
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
 	UpdateLineQuantity(ctx context.Context, lineID int64, quantityDelivered float64) error
 
@@ -103,7 +102,7 @@ type TxRepository interface {
 	InsertReturnLine(ctx context.Context, line ReturnLine) (int64, error)
 	// UpdateReturnStatus moves the return to `to` only while its status is
 	// one of `from`; ErrStatusChanged when no row matched.
-	UpdateReturnStatus(ctx context.Context, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error
+	UpdateReturnStatus(ctx context.Context, companyID, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error
 	DeleteReturnLines(ctx context.Context, returnDeliveryOrderID int64) error
 }
 
@@ -190,9 +189,9 @@ func (t *txRepository) LockSalesOrderLines(ctx context.Context, salesOrderID int
 }
 
 // LockDeliveryOrder locks the delivery order row and returns its status.
-func (t *txRepository) UnchangedSince(ctx context.Context, id int64, seen time.Time) error {
+func (t *txRepository) UnchangedSince(ctx context.Context, companyID, id int64, seen time.Time) error {
 	var same bool
-	if err := t.tx.QueryRow(ctx, `SELECT updated_at=$2 FROM delivery_orders WHERE id=$1 FOR UPDATE`, id, seen).Scan(&same); err != nil {
+	if err := t.tx.QueryRow(ctx, `SELECT updated_at=$2 FROM delivery_orders WHERE id=$1 AND company_id=$3 FOR UPDATE`, id, seen, companyID).Scan(&same); err != nil {
 		return fmt.Errorf("lock delivery order: %w", err)
 	}
 	if !same {
@@ -201,9 +200,9 @@ func (t *txRepository) UnchangedSince(ctx context.Context, id int64, seen time.T
 	return nil
 }
 
-func (t *txRepository) LockDeliveryOrder(ctx context.Context, id int64) (Status, error) {
+func (t *txRepository) LockDeliveryOrder(ctx context.Context, companyID, id int64) (Status, error) {
 	var status string
-	err := t.tx.QueryRow(ctx, `SELECT status::text FROM delivery_orders WHERE id = $1 FOR UPDATE`, id).Scan(&status)
+	err := t.tx.QueryRow(ctx, `SELECT status::text FROM delivery_orders WHERE id = $1 AND company_id = $2 FOR UPDATE`, id, companyID).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -955,17 +954,17 @@ func (t *txRepository) InsertReturnLine(ctx context.Context, line ReturnLine) (i
 	return id, mapReturnQuantityError(err)
 }
 
-func (t *txRepository) UpdateReturnStatus(ctx context.Context, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error {
+func (t *txRepository) UpdateReturnStatus(ctx context.Context, companyID, id int64, from []ReturnStatus, to ReturnStatus, updates map[string]interface{}) error {
 	fromText := make([]string, len(from))
 	for i, st := range from {
 		fromText[i] = string(st)
 	}
 	setClauses := []string{"status = $3", "updated_at = NOW()"}
-	args := []interface{}{id, fromText, string(to)}
+	args := []interface{}{id, fromText, string(to), companyID}
 	setClauses, args = appendSetClauses(setClauses, args, updates)
 
 	// status::text on both sides: pgx has no codec for arrays of the enum.
-	query := fmt.Sprintf("UPDATE return_delivery_orders SET %s WHERE id = $1 AND status::text = ANY($2::text[])", strings.Join(setClauses, ", "))
+	query := fmt.Sprintf("UPDATE return_delivery_orders SET %s WHERE id = $1 AND company_id = $4 AND status::text = ANY($2::text[])", strings.Join(setClauses, ", "))
 	cmd, err := t.tx.Exec(ctx, query, args...)
 	if err != nil {
 		return err

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
+	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
 	periodclose "github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -53,6 +54,17 @@ func found[T any](get func(ctx context.Context, company, id int64) (T, error)) f
 	return func(ctx context.Context, company, id int64) error {
 		_, err := get(ctx, company, id)
 		return err
+	}
+}
+
+// some is a lookup that finds nothing without an error.
+func some[T comparable](get func(ctx context.Context, company, id int64) (T, error)) func(context.Context, int64, int64) error {
+	return func(ctx context.Context, company, id int64) error {
+		var none T
+		if found, err := get(ctx, company, id); err != nil || found != none {
+			return err
+		}
+		return pgx.ErrNoRows
 	}
 }
 
@@ -115,6 +127,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		payableLookups(pool),
 		purchaseLookups(pool),
 		deliveryLookups(pool),
+		receivableLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -441,7 +454,7 @@ func purchaseLookups(pool *pgxpool.Pool) []ownedLookup {
 }
 
 func deliveryLookups(pool *pgxpool.Pool) []ownedLookup {
-	r := orders.NewRepository(pool)
+	r, billed := orders.NewRepository(pool), orders.NewInvoicingAdapter(pool)
 	inTx := func(call func(ctx context.Context, tx orders.TxRepository, company, id int64) error) func(context.Context, int64, int64) error {
 		return func(ctx context.Context, company, id int64) error {
 			return r.WithTx(ctx, func(ctx context.Context, tx orders.TxRepository) error { return call(ctx, tx, company, id) })
@@ -457,10 +470,50 @@ func deliveryLookups(pool *pgxpool.Pool) []ownedLookup {
 			return err
 		})},
 		{name: "return of a delivery", table: "return_delivery_orders", insert: back, call: found(r.GetReturnByID)},
+		{name: "delivery order locked", table: "delivery_orders", call: inTx(func(ctx context.Context, tx orders.TxRepository, company, id int64) error {
+			_, err := tx.LockDeliveryOrder(ctx, company, id)
+			return err
+		})},
+		{name: "delivery order as it was seen", table: "delivery_orders", call: inTx(func(ctx context.Context, tx orders.TxRepository, company, id int64) error {
+			var seen time.Time
+			if err := tx.PGXTx().QueryRow(ctx, `SELECT updated_at FROM delivery_orders WHERE id = $1`, id).Scan(&seen); err != nil {
+				return err
+			}
+			return tx.UnchangedSince(ctx, company, id, seen)
+		})},
+		{name: "delivery order status", table: "delivery_orders", changes: true, call: inTx(func(ctx context.Context, tx orders.TxRepository, company, id int64) error {
+			return tx.UpdateStatus(ctx, company, id, []orders.Status{orders.StatusDraft, orders.StatusConfirmed, orders.StatusInTransit, orders.StatusDelivered}, orders.StatusCancelled, nil)
+		})},
+		{name: "return of a delivery status", table: "return_delivery_orders", changes: true, call: inTx(func(ctx context.Context, tx orders.TxRepository, company, id int64) error {
+			return tx.UpdateReturnStatus(ctx, company, id, []orders.ReturnStatus{orders.ReturnStatusDraft, orders.ReturnStatusConfirmed}, orders.ReturnStatusCancelled, nil)
+		})},
+		{name: "delivery order to invoice", table: "delivery_orders", where: "status = 'DELIVERED'", call: found(billed.GetDeliveryOrderForInvoicing)},
+		{name: "return to credit", table: "return_delivery_orders", where: "EXISTS (SELECT 1 FROM return_delivery_order_lines l WHERE l.return_delivery_order_id = return_delivery_orders.id)", call: found(billed.GetReturnForCreditNote)},
 		{name: "return of a delivery locked", table: "return_delivery_orders", insert: back, call: inTx(func(ctx context.Context, tx orders.TxRepository, company, id int64) error {
 			_, err := tx.LockReturnDeliveryOrder(ctx, company, id)
 			return err
 		})},
+	}
+}
+
+func receivableLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := ar.NewRepository(pool)
+	const draft = `INSERT INTO ar_credit_notes(number, customer_id, ar_invoice_id, currency, reason, subtotal, tax_amount, total, status, created_by) SELECT 'SUITE', customer_id, id, currency, 'suite', 1, 0, 1, 'DRAFT', 1 FROM ar_invoices LIMIT 1`
+	return []ownedLookup{
+		{name: "invoice of a customer", table: "ar_invoices", call: found(r.GetARInvoice)},
+		{name: "invoice of a customer with its lines", table: "ar_invoices", call: found(r.GetARInvoiceWithDetails)},
+		{name: "balance of an invoice", table: "ar_invoices", call: func(ctx context.Context, company, id int64) error {
+			_, _, _, err := r.GetInvoiceBalance(ctx, company, id)
+			return err
+		}},
+		{name: "left to credit of an invoice", table: "ar_invoices", call: found(r.GetInvoiceCreditAvailable)},
+		{name: "invoice of a delivery", table: "delivery_orders", where: "EXISTS (SELECT 1 FROM ar_invoices i WHERE i.delivery_order_id = delivery_orders.id AND i.status IN ('POSTED', 'PAID'))", call: found(r.GetARInvoiceByDelivery)},
+		{name: "invoices of a delivery", table: "delivery_orders", where: "EXISTS (SELECT 1 FROM ar_invoices i WHERE i.delivery_order_id = delivery_orders.id AND i.status <> 'VOID')", call: some(r.CountInvoicesByDelivery)},
+		{name: "credit note", table: "ar_credit_notes", call: found(r.GetARCreditNote)},
+		{name: "credit note with its lines", table: "ar_credit_notes", call: found(r.GetARCreditNoteWithDetails)},
+		{name: "credit note void", table: "ar_credit_notes", where: "status = 'DRAFT'", insert: draft, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.VoidARCreditNote(ctx, company, id, 1, "suite")
+		}},
 	}
 }
 

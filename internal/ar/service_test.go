@@ -110,29 +110,29 @@ func (r *memoryARRepo) addLine(invoiceID int64, line CreateARInvoiceLineInput) {
 	})
 }
 
-func (r *memoryARRepo) GetARInvoice(ctx context.Context, id int64) (*ARInvoice, error) {
+func (r *memoryARRepo) GetARInvoice(ctx context.Context, companyID, id int64) (*ARInvoice, error) {
 	inv, ok := r.invoices[id]
-	if !ok {
+	if !ok || r.companyOf(inv.CustomerID) != companyID {
 		return nil, nil
 	}
 	return inv, nil
 }
 
-func (r *memoryARRepo) GetARInvoiceByDelivery(_ context.Context, deliveryOrderID int64) (*ARInvoice, error) {
+func (r *memoryARRepo) GetARInvoiceByDelivery(_ context.Context, companyID, deliveryOrderID int64) (*ARInvoice, error) {
 	for _, invoice := range r.invoices {
-		if invoice.DeliveryOrderID == deliveryOrderID && (invoice.Status == ARStatusPosted || invoice.Status == ARStatusPaid) {
+		if invoice.DeliveryOrderID == deliveryOrderID && r.companyOf(invoice.CustomerID) == companyID && (invoice.Status == ARStatusPosted || invoice.Status == ARStatusPaid) {
 			return invoice, nil
 		}
 	}
 	return nil, ErrInvoiceNotFound
 }
 
-func (r *memoryARRepo) GetARInvoiceWithDetails(ctx context.Context, id int64) (*ARInvoiceWithDetails, error) {
+func (r *memoryARRepo) GetARInvoiceWithDetails(ctx context.Context, companyID, id int64) (*ARInvoiceWithDetails, error) {
 	if r.failWith != nil {
 		return nil, r.failWith
 	}
 	inv, ok := r.invoices[id]
-	if !ok {
+	if !ok || r.companyOf(inv.CustomerID) != companyID {
 		return nil, nil
 	}
 	lines := r.invoiceLines[id]
@@ -223,9 +223,9 @@ func (r *memoryARRepo) VoidARInvoice(ctx context.Context, id int64, voidedBy int
 	return nil
 }
 
-func (r *memoryARRepo) GetInvoiceBalance(ctx context.Context, id int64) (total, paid, balance float64, err error) {
+func (r *memoryARRepo) GetInvoiceBalance(ctx context.Context, companyID, id int64) (total, paid, balance float64, err error) {
 	inv, ok := r.invoices[id]
-	if !ok {
+	if !ok || r.companyOf(inv.CustomerID) != companyID {
 		return 0, 0, 0, ErrInvoiceNotFound
 	}
 	for _, allocs := range r.allocations {
@@ -238,10 +238,10 @@ func (r *memoryARRepo) GetInvoiceBalance(ctx context.Context, id int64) (total, 
 	return inv.Total, paid, inv.Total - paid, nil
 }
 
-func (r *memoryARRepo) CountInvoicesByDelivery(ctx context.Context, deliveryOrderID int64) (int, error) {
+func (r *memoryARRepo) CountInvoicesByDelivery(ctx context.Context, companyID, deliveryOrderID int64) (int, error) {
 	count := 0
 	for _, inv := range r.invoices {
-		if inv.DeliveryOrderID == deliveryOrderID {
+		if inv.DeliveryOrderID == deliveryOrderID && r.companyOf(inv.CustomerID) == companyID {
 			count++
 		}
 	}
@@ -334,7 +334,7 @@ func (r *memoryARRepo) LockInvoicesForUpdate(_ context.Context, ids []int64) ([]
 func (r *memoryARRepo) InvoiceBalancesTx(ctx context.Context, ids []int64) (map[int64]float64, error) {
 	out := make(map[int64]float64, len(ids))
 	for _, id := range ids {
-		_, _, balance, err := r.GetInvoiceBalance(ctx, id)
+		_, _, balance, err := r.GetInvoiceBalance(ctx, r.companyOf(r.invoices[id].CustomerID), id)
 		if err != nil {
 			return nil, err
 		}
@@ -483,7 +483,7 @@ func TestPostARInvoice(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	updated, _ := repo.GetARInvoice(ctx, inv.ID)
+	updated, _ := repo.GetARInvoice(ctx, testCompanyID, inv.ID)
 	require.Equal(t, ARStatusPosted, updated.Status)
 	require.NotNil(t, updated.PostedAt)
 }
@@ -526,7 +526,7 @@ func TestVoidARInvoice(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	updated, _ := repo.GetARInvoice(ctx, inv.ID)
+	updated, _ := repo.GetARInvoice(ctx, testCompanyID, inv.ID)
 	require.Equal(t, ARStatusVoid, updated.Status)
 	require.Equal(t, "Customer cancelled", updated.VoidReason)
 }
@@ -561,7 +561,7 @@ func TestRegisterARPayment(t *testing.T) {
 	require.Equal(t, "PAY-001", pay.Number)
 	require.Equal(t, 500.0, pay.Amount)
 
-	_, paid, balance, _ := repo.GetInvoiceBalance(ctx, inv.ID)
+	_, paid, balance, _ := repo.GetInvoiceBalance(ctx, testCompanyID, inv.ID)
 	require.Equal(t, 500.0, paid)
 	require.Equal(t, 500.0, balance)
 }

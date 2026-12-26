@@ -235,11 +235,11 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 			return err
 		}
 		if req.Seen != nil {
-			if err := tx.UnchangedSince(ctx, id, *req.Seen); err != nil {
+			if err := tx.UnchangedSince(ctx, companyID, id, *req.Seen); err != nil {
 				return err
 			}
 		}
-		if err := tx.UpdateStatus(ctx, id, []Status{StatusDraft}, StatusDraft, updates); err != nil {
+		if err := tx.UpdateStatus(ctx, companyID, id, []Status{StatusDraft}, StatusDraft, updates); err != nil {
 			return err
 		}
 
@@ -443,7 +443,7 @@ func (s *Service) ConfirmSeen(ctx context.Context, id, companyID, confirmedBy in
 			return err
 		}
 		if !seen.IsZero() {
-			if err := tx.UnchangedSince(ctx, id, seen); err != nil {
+			if err := tx.UnchangedSince(ctx, companyID, id, seen); err != nil {
 				return err
 			}
 		}
@@ -451,7 +451,7 @@ func (s *Service) ConfirmSeen(ctx context.Context, id, companyID, confirmedBy in
 			"confirmed_by": confirmedBy,
 			"confirmed_at": confirmedAt,
 		}
-		if err := tx.UpdateStatus(ctx, id, []Status{StatusDraft}, StatusConfirmed, updates); err != nil {
+		if err := tx.UpdateStatus(ctx, companyID, id, []Status{StatusDraft}, StatusConfirmed, updates); err != nil {
 			return err
 		}
 		lines, err := tx.GetLines(ctx, id)
@@ -535,7 +535,7 @@ func (s *Service) MarkInTransit(ctx context.Context, id, companyID int64, req Ma
 	}
 
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
-		return tx.UpdateStatus(ctx, id, []Status{StatusConfirmed}, StatusInTransit, updates)
+		return tx.UpdateStatus(ctx, companyID, id, []Status{StatusConfirmed}, StatusInTransit, updates)
 	})
 
 	if err != nil {
@@ -570,7 +570,7 @@ func (s *Service) MarkDelivered(ctx context.Context, id, companyID int64, req Ma
 		if err := tx.LockSalesOrderLines(ctx, existing.SalesOrderID); err != nil {
 			return err
 		}
-		if err := tx.UpdateStatus(ctx, id, []Status{StatusInTransit}, StatusDelivered, updates); err != nil {
+		if err := tx.UpdateStatus(ctx, companyID, id, []Status{StatusInTransit}, StatusDelivered, updates); err != nil {
 			return err
 		}
 
@@ -621,7 +621,7 @@ func (s *Service) Cancel(ctx context.Context, id, companyID int64, req CancelReq
 		// concurrent Confirm (or Cancel) committed since, cancelling with
 		// the stale status would skip the restock of stock that Confirm
 		// reduced. Re-check it under the row lock.
-		current, err := tx.LockDeliveryOrder(ctx, id)
+		current, err := tx.LockDeliveryOrder(ctx, companyID, id)
 		if err != nil {
 			return err
 		}
@@ -631,7 +631,7 @@ func (s *Service) Cancel(ctx context.Context, id, companyID int64, req CancelReq
 		updates := map[string]interface{}{
 			"notes": appendedLine("Cancelled: " + req.Reason),
 		}
-		if err := tx.UpdateStatus(ctx, id, []Status{StatusDraft, StatusConfirmed}, StatusCancelled, updates); err != nil {
+		if err := tx.UpdateStatus(ctx, companyID, id, []Status{StatusDraft, StatusConfirmed}, StatusCancelled, updates); err != nil {
 			return err
 		}
 		if !wasConfirmed {
@@ -934,7 +934,7 @@ func (s *Service) ConfirmReturnDeliveryOrder(ctx context.Context, id, companyID,
 			"confirmed_by": confirmedBy,
 			"confirmed_at": confirmedAt,
 		}
-		if err := tx.UpdateReturnStatus(ctx, id, []ReturnStatus{ReturnStatusDraft}, ReturnStatusConfirmed, updates); err != nil {
+		if err := tx.UpdateReturnStatus(ctx, companyID, id, []ReturnStatus{ReturnStatusDraft}, ReturnStatusConfirmed, updates); err != nil {
 			return err
 		}
 		if s.inventory != nil {
@@ -1025,7 +1025,7 @@ func (s *Service) CancelReturnDeliveryOrder(ctx context.Context, id, companyID, 
 			"voided_at": time.Now(),
 			"reason":    reason,
 		}
-		if err := tx.UpdateReturnStatus(ctx, id, []ReturnStatus{existing.Status}, ReturnStatusCancelled, updates); err != nil {
+		if err := tx.UpdateReturnStatus(ctx, companyID, id, []ReturnStatus{existing.Status}, ReturnStatusCancelled, updates); err != nil {
 			return err
 		}
 		if wasConfirmed && s.inventory != nil {
