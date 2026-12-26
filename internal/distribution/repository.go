@@ -2,9 +2,7 @@ package distribution
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -13,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
-	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Repository defines data access for distribution planning. The repository
@@ -51,17 +48,6 @@ type Repository interface {
 	AddRouteStop(context.Context, AddRouteStopInput) (int64, error)
 	GetRouteStop(ctx context.Context, companyID, id int64) (*RouteStop, error)
 	GetRouteStops(ctx context.Context, companyID, routeID int64) ([]*RouteStop, error)
-
-	CreateTransferOrder(context.Context, CreateTransferOrderInput) (int64, error)
-	GetTransferOrder(ctx context.Context, companyID, id int64) (*TransferOrder, error)
-	ListTransferOrders(context.Context, int64, *TransferStatus) ([]*TransferOrder, error)
-	UpdateTransferStatus(ctx context.Context, companyID, id int64, from, to TransferStatus) error
-	ApproveTransfer(ctx context.Context, companyID, id, actorID int64) error
-	DispatchTransfer(ctx context.Context, companyID, id int64, vehicleID, driverID, carrierID *int64) error
-
-	AddTransferLine(context.Context, AddTransferLineInput) (int64, error)
-	GetTransferLines(ctx context.Context, companyID, transferID int64) ([]*TransferOrderLine, error)
-	UpdateTransferLineReceipt(ctx context.Context, companyID, id int64, received accountingmoney.Money) error
 }
 
 type DistributionRepository struct {
@@ -78,7 +64,7 @@ type database interface {
 }
 
 // InTx runs do in a transaction, with a repository that belongs to it. It locks the load
-// or transfer that it reads, so that nobody adds to one that is about to leave.
+// that it reads, so that nobody adds to one that is about to leave.
 func (r *DistributionRepository) InTx(ctx context.Context, do func(Repository, pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error { return do(&DistributionRepository{db: tx, lock: " FOR UPDATE"}, tx) })
 }
@@ -680,177 +666,6 @@ func (r *DistributionRepository) GetRouteStops(ctx context.Context, companyID, r
 	return result, rows.Err()
 }
 
-type CreateTransferOrderInput struct {
-	CompanyID           int64
-	FromWarehouseID     int64
-	ToWarehouseID       int64
-	PlannedDispatchDate *time.Time
-	PlannedArrivalDate  *time.Time
-	Notes               string
-	CreatedBy           int64
-}
-
-func (r *DistributionRepository) CreateTransferOrder(ctx context.Context, input CreateTransferOrderInput) (int64, error) {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	const insert = `
-		INSERT INTO transfer_orders
-			(company_id, transfer_number, from_warehouse_id, to_warehouse_id,
-			 planned_dispatch_date, planned_arrival_date, status, notes, created_by)
-		VALUES ($1, 'PENDING-' || md5(random()::text || clock_timestamp()::text),
-				$2, $3, $4, $5, 'DRAFT', $6, $7)
-		RETURNING id`
-	var id int64
-	err = tx.QueryRow(ctx, insert,
-		input.CompanyID,
-		input.FromWarehouseID,
-		input.ToWarehouseID,
-		dateValuePtr(input.PlannedDispatchDate),
-		dateValuePtr(input.PlannedArrivalDate),
-		input.Notes,
-		input.CreatedBy,
-	).Scan(&id)
-	if err != nil {
-		return 0, err
-	}
-	if _, err = tx.Exec(ctx, `UPDATE transfer_orders SET transfer_number = 'TRANSFER-' || TO_CHAR(CURRENT_DATE, 'YYYYMMDD') || '-' || id WHERE id = $1`, id); err != nil {
-		return 0, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return 0, err
-	}
-	return id, nil
-}
-
-const transferSelect = `
-	id, company_id, transfer_number, status, from_warehouse_id, to_warehouse_id,
-	load_id, vehicle_id, driver_id, carrier_id, carrier_service_type,
-	planned_dispatch_date, planned_arrival_date, actual_dispatch_at,
-	actual_arrival_at, total_weight_kg, total_volume_cbm, total_items,
-	in_transit_quantity, transfer_cost, transfer_cost_currency, notes,
-	created_at, updated_at, created_by`
-
-func (r *DistributionRepository) GetTransferOrder(ctx context.Context, companyID, id int64) (*TransferOrder, error) {
-	return scanTransfer(r.db.QueryRow(ctx, `SELECT `+transferSelect+` FROM transfer_orders WHERE company_id = $1 AND id = $2`+r.lock, companyID, id))
-}
-
-func (r *DistributionRepository) ListTransferOrders(ctx context.Context, companyID int64, status *TransferStatus) ([]*TransferOrder, error) {
-	rows, err := r.db.Query(ctx,
-		`SELECT `+transferSelect+` FROM transfer_orders WHERE company_id = $1 AND (status = $2 OR $2 IS NULL) ORDER BY created_at DESC`,
-		companyID, statusValue(status))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []*TransferOrder
-	for rows.Next() {
-		transfer, err := scanTransfer(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, transfer)
-	}
-	return result, rows.Err()
-}
-
-func (r *DistributionRepository) UpdateTransferStatus(ctx context.Context, companyID, id int64, from, to TransferStatus) error {
-	const query = `
-		UPDATE transfer_orders
-		SET status = $1,
-		    actual_dispatch_at = CASE
-				WHEN $1 IN ('DISPATCHED', 'IN_TRANSIT') THEN COALESCE(actual_dispatch_at, NOW())
-				ELSE actual_dispatch_at END,
-		    actual_arrival_at = CASE
-				WHEN $1 = 'RECEIVED' THEN COALESCE(actual_arrival_at, NOW())
-				ELSE actual_arrival_at END,
-		    updated_at = NOW()
-		WHERE company_id = $2 AND id = $3 AND status = $4`
-	return changed(r.db.Exec(ctx, query, string(to), companyID, id, string(from)))
-}
-
-// ApproveTransfer approves a draft on behalf of somebody other than its creator.
-func (r *DistributionRepository) ApproveTransfer(ctx context.Context, companyID, id, actorID int64) error {
-	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
-		if err := changed(tx.Exec(ctx, `UPDATE transfer_orders SET status='APPROVED',approved_by=$2,approved_at=NOW(),updated_at=NOW() WHERE id=$1 AND company_id=$3 AND status='DRAFT' AND created_by<>$2`, id, actorID, companyID)); err != nil {
-			return err
-		}
-		return new(shared.AuditLogger).RecordTx(ctx, tx, shared.AuditLog{ActorID: actorID, Action: "distribution.transfer_approved", Entity: "transfer_order", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"company_id": companyID}})
-	})
-}
-
-// DispatchTransfer does the same for a transfer.
-func (r *DistributionRepository) DispatchTransfer(ctx context.Context, companyID, id int64, vehicleID, driverID, carrierID *int64) error {
-	return changed(r.db.Exec(ctx, `
-		UPDATE transfer_orders
-		SET vehicle_id = $1, driver_id = $2, carrier_id = $3, status = 'DISPATCHED',
-		    actual_dispatch_at = COALESCE(actual_dispatch_at, NOW()), updated_at = NOW()
-		WHERE company_id = $4 AND id = $5 AND status = 'APPROVED'`, vehicleID, driverID, carrierID, companyID, id))
-}
-
-type AddTransferLineInput struct {
-	CompanyID         int64
-	TransferOrderID   int64
-	ProductID         int64
-	QuantityRequested accountingmoney.Money
-	LotNumber         string
-	SerialNumbers     []string
-}
-
-func (r *DistributionRepository) AddTransferLine(ctx context.Context, input AddTransferLineInput) (int64, error) {
-	const query = `
-		INSERT INTO transfer_order_lines
-			(company_id, transfer_order_id, product_id, quantity_requested,
-			 lot_number, serial_numbers)
-		SELECT $1, t.id, $3, $4, $5, $6 FROM (SELECT id FROM transfer_orders WHERE company_id = $1 AND id = $2 AND status = 'DRAFT' FOR UPDATE) t
-		RETURNING id`
-	var id int64
-	err := r.db.QueryRow(ctx, query,
-		input.CompanyID,
-		input.TransferOrderID,
-		input.ProductID,
-		moneyValue(&input.QuantityRequested),
-		input.LotNumber,
-		input.SerialNumbers,
-	).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrStatusChanged // approved meanwhile
-	}
-	return id, err
-}
-
-const transferLineSelect = `
-	id, company_id, transfer_order_id, product_id, quantity_requested,
-	quantity_shipped, quantity_received, lot_number, serial_numbers, created_at`
-
-func (r *DistributionRepository) GetTransferLines(ctx context.Context, companyID, transferID int64) ([]*TransferOrderLine, error) {
-	rows, err := r.db.Query(ctx, `SELECT `+transferLineSelect+` FROM transfer_order_lines WHERE company_id = $1 AND transfer_order_id = $2 ORDER BY created_at ASC`, companyID, transferID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var result []*TransferOrderLine
-	for rows.Next() {
-		line, err := scanTransferLine(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, line)
-	}
-	return result, rows.Err()
-}
-
-func (r *DistributionRepository) UpdateTransferLineReceipt(ctx context.Context, companyID, id int64, quantityReceived accountingmoney.Money) error {
-	return changed(r.db.Exec(ctx,
-		`UPDATE transfer_order_lines SET quantity_received = $1 WHERE company_id = $2 AND id = $3`,
-		moneyValue(&quantityReceived), companyID, id))
-}
-
 type rowScanner interface {
 	Scan(...any) error
 }
@@ -1046,76 +861,6 @@ func scanRouteStop(row rowScanner) (*RouteStop, error) {
 	result.ActualDepartureAt = timestamptzPtr(actualDeparture)
 	result.ItemsDelivered = intPtr(itemsDelivered)
 	result.Notes = notes.String
-	return &result, nil
-}
-
-func scanTransfer(row rowScanner) (*TransferOrder, error) {
-	var result TransferOrder
-	var status, carrierService, currency, notes pgtype.Text
-	var load, vehicle, driver, carrier pgtype.Int8
-	var dispatchDate, arrivalDate pgtype.Date
-	var actualDispatch, actualArrival, createdAt, updatedAt pgtype.Timestamptz
-	var weight, volume, inTransit, cost pgtype.Numeric
-	var totalItems pgtype.Int4
-	err := row.Scan(&result.ID, &result.CompanyID, &result.TransferNumber, &status,
-		&result.FromWarehouseID, &result.ToWarehouseID, &load, &vehicle, &driver,
-		&carrier, &carrierService, &dispatchDate, &arrivalDate, &actualDispatch,
-		&actualArrival, &weight, &volume, &totalItems, &inTransit, &cost, &currency,
-		&notes, &createdAt, &updatedAt, &result.CreatedBy)
-	if err != nil {
-		return nil, err
-	}
-	var conversionErr error
-	if result.TotalWeightKg, conversionErr = numericMoney(weight, 4); conversionErr != nil {
-		return nil, conversionErr
-	}
-	if result.TotalVolumeCbm, conversionErr = numericMoney(volume, 4); conversionErr != nil {
-		return nil, conversionErr
-	}
-	if result.InTransitQuantity, conversionErr = numericMoney(inTransit, 4); conversionErr != nil {
-		return nil, conversionErr
-	}
-	if result.TransferCost, conversionErr = numericMoney(cost, 4); conversionErr != nil {
-		return nil, conversionErr
-	}
-	result.Status = TransferStatus(status.String)
-	result.LoadID = int64Ptr(load)
-	result.VehicleID = int64Ptr(vehicle)
-	result.DriverID = int64Ptr(driver)
-	result.CarrierID = int64Ptr(carrier)
-	result.CarrierServiceType = textPtr(carrierService)
-	result.PlannedDispatchDate = datePtr(dispatchDate)
-	result.PlannedArrivalDate = datePtr(arrivalDate)
-	result.ActualDispatchAt = timestamptzPtr(actualDispatch)
-	result.ActualArrivalAt = timestamptzPtr(actualArrival)
-	result.TotalItems = intPtr(totalItems)
-	result.TransferCostCurrency = currency.String
-	result.Notes = notes.String
-	result.CreatedAt = createdAt.Time
-	result.UpdatedAt = updatedAt.Time
-	return &result, nil
-}
-
-func scanTransferLine(row rowScanner) (*TransferOrderLine, error) {
-	var result TransferOrderLine
-	var requested, shipped, received pgtype.Numeric
-	var lotNumber pgtype.Text
-	err := row.Scan(&result.ID, &result.CompanyID, &result.TransferOrderID, &result.ProductID,
-		&requested, &shipped, &received, &lotNumber, &result.SerialNumbers, &result.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	var conversionErr error
-	if result.QuantityRequested, conversionErr = numericValue(requested, 4); conversionErr != nil {
-		return nil, conversionErr
-	}
-	if result.QuantityShipped, conversionErr = numericMoney(shipped, 4); conversionErr != nil {
-		return nil, conversionErr
-	}
-	if result.QuantityReceived, conversionErr = numericMoney(received, 4); conversionErr != nil {
-		return nil, conversionErr
-	}
-	result.LotNumber = lotNumber.String
 	return &result, nil
 }
 

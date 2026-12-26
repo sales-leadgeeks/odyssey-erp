@@ -38,7 +38,7 @@ func init() {
 	for err, text := range map[error]string{
 		ErrLotsExceedStock: "Semua lot bersama akan melebihi stok di gudang ini; koreksi lot lain dahulu / All lots together would hold more than the stock of this warehouse; correct the other lots first",
 		ErrSerialsNotThere: "Sebagian nomor seri sudah tidak dalam keadaan itu; buka lagi halaman ini / Some of the serial numbers are no longer in that state; open the page again",
-		ErrTooManySerials:  "Lebih banyak nomor seri daripada barang yang keluar dengan transaksi ini / More serial numbers than pieces that left with this movement",
+		ErrTooManySerials:  "Lebih banyak nomor seri daripada barang yang keluar dengan transaksi ini dan belum kembali / More serial numbers than pieces that left with this movement and have not come back",
 		ErrSerialNote:      "Tuliskan apa yang terjadi dengan barang ini / Say what happened to these pieces",
 		ErrNoMovement:      "Pilih transaksi yang mengeluarkan barang ini / Choose the movement that these pieces left with",
 		ErrNoSerials:       "Pilih setidaknya satu nomor seri / Choose at least one serial number",
@@ -207,7 +207,11 @@ func (r *Repository) ChangeSerials(ctx context.Context, companyID, actorID int64
 			status = "IN_STOCK"
 			err = queries.SerialsFound(ctx, sqlc.SerialsFoundParams{Ids: change.Serials, WarehouseID: pgtype.Int8{Int64: change.WarehouseID, Valid: true}, Note: change.Note})
 		case change.MovementID != 0:
-			movement, readErr := queries.LockMovementOfSerials(ctx, sqlc.LockMovementOfSerialsParams{ID: change.MovementID, ProductID: change.ProductID, CompanyID: companyID})
+			movement, readErr := queries.LockMovementOfSerials(ctx, sqlc.LockMovementOfSerialsParams{ID: change.MovementID, CompanyID: companyID})
+			if readErr != nil {
+				return readErr
+			}
+			away, readErr := queries.PiecesAway(ctx, sqlc.PiecesAwayParams{ID: change.MovementID, ProductID: change.ProductID, CompanyID: companyID})
 			if readErr != nil {
 				return readErr
 			}
@@ -215,7 +219,7 @@ func (r *Repository) ChangeSerials(ctx context.Context, companyID, actorID int64
 			if readErr != nil {
 				return readErr
 			}
-			if toUnits(float64(named)+float64(len(pieces))) > toUnits(numericToFloat(movement.Qty)) {
+			if toUnits(float64(named)+float64(len(pieces))) > toUnits(numericToFloat(away)) {
 				return ErrTooManySerials
 			}
 			if sold[movement.RefModule] {

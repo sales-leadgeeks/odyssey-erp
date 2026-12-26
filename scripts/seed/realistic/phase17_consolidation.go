@@ -179,6 +179,7 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 			"1130": "GRP-1200", // Accounts Receivable
 			"1131": "GRP-1400", // Intercompany Receivables
 			"1300": "GRP-1300", // Inventory Asset
+			"1350": "GRP-1300", // Goods in Transit
 			"1410": "GRP-1200", // VAT In (Pajak Masukan)
 			"1500": "GRP-1500", // Fixed Assets Cost
 			"1510": "GRP-1500", // Accumulated Depreciation

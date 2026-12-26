@@ -11,30 +11,26 @@ import (
 )
 
 type fakeDistributionRepository struct {
-	nextID    int64
-	horizons  map[int64]*PlanningHorizon
-	rules     map[int64]*PlanningRule
-	loads     map[int64]*Load
-	items     map[int64][]*LoadItem
-	routes    map[int64]*DeliveryRoute
-	stops     map[int64][]*RouteStop
-	transfers map[int64]*TransferOrder
-	lines     map[int64][]*TransferOrderLine
+	nextID   int64
+	horizons map[int64]*PlanningHorizon
+	rules    map[int64]*PlanningRule
+	loads    map[int64]*Load
+	items    map[int64][]*LoadItem
+	routes   map[int64]*DeliveryRoute
+	stops    map[int64][]*RouteStop
 
 	routeOptimizationErr error
 }
 
 func newFakeDistributionRepository() *fakeDistributionRepository {
 	return &fakeDistributionRepository{
-		nextID:    1,
-		horizons:  map[int64]*PlanningHorizon{},
-		rules:     map[int64]*PlanningRule{},
-		loads:     map[int64]*Load{},
-		items:     map[int64][]*LoadItem{},
-		routes:    map[int64]*DeliveryRoute{},
-		stops:     map[int64][]*RouteStop{},
-		transfers: map[int64]*TransferOrder{},
-		lines:     map[int64][]*TransferOrderLine{},
+		nextID:   1,
+		horizons: map[int64]*PlanningHorizon{},
+		rules:    map[int64]*PlanningRule{},
+		loads:    map[int64]*Load{},
+		items:    map[int64][]*LoadItem{},
+		routes:   map[int64]*DeliveryRoute{},
+		stops:    map[int64][]*RouteStop{},
 	}
 }
 
@@ -286,78 +282,11 @@ func (r *fakeDistributionRepository) GetRouteStops(_ context.Context, _, routeID
 	return r.stops[routeID], nil
 }
 
-func (r *fakeDistributionRepository) CreateTransferOrder(_ context.Context, input CreateTransferOrderInput) (int64, error) {
-	id := r.id()
-	r.transfers[id] = &TransferOrder{ID: id, CompanyID: input.CompanyID, TransferNumber: fmt.Sprintf("TRANSFER-%d", id), Status: TransferStatusDraft, FromWarehouseID: input.FromWarehouseID, ToWarehouseID: input.ToWarehouseID, PlannedDispatchDate: input.PlannedDispatchDate, PlannedArrivalDate: input.PlannedArrivalDate, Notes: input.Notes, CreatedBy: input.CreatedBy}
-	return id, nil
-}
-
-func (r *fakeDistributionRepository) GetTransferOrder(_ context.Context, companyID, id int64) (*TransferOrder, error) {
-	value, ok := r.transfers[id]
-	if !ok || value.CompanyID != companyID {
-		return nil, pgx.ErrNoRows
-	}
-	return value, nil
-}
-
-func (r *fakeDistributionRepository) ListTransferOrders(_ context.Context, companyID int64, status *TransferStatus) ([]*TransferOrder, error) {
-	result := make([]*TransferOrder, 0)
-	for _, transfer := range r.transfers {
-		if transfer.CompanyID == companyID && (status == nil || transfer.Status == *status) {
-			result = append(result, transfer)
-		}
-	}
-	return result, nil
-}
-
-func (r *fakeDistributionRepository) UpdateTransferStatus(_ context.Context, companyID, id int64, from, status TransferStatus) error {
-	if r.transfers[id].CompanyID != companyID || r.transfers[id].Status != from {
-		return ErrStatusChanged
-	}
-	r.transfers[id].Status = status
-	return nil
-}
-
-func (r *fakeDistributionRepository) ApproveTransfer(ctx context.Context, companyID, id, _ int64) error {
-	return r.UpdateTransferStatus(ctx, companyID, id, TransferStatusDraft, TransferStatusApproved)
-}
-
-func (r *fakeDistributionRepository) DispatchTransfer(_ context.Context, companyID, id int64, vehicleID, driverID, carrierID *int64) error {
-	transfer := r.transfers[id]
-	if transfer.CompanyID != companyID || transfer.Status != TransferStatusApproved {
-		return ErrStatusChanged
-	}
-	transfer.VehicleID, transfer.DriverID, transfer.CarrierID, transfer.Status = vehicleID, driverID, carrierID, TransferStatusDispatched
-	return nil
-}
-
-func (r *fakeDistributionRepository) AddTransferLine(_ context.Context, input AddTransferLineInput) (int64, error) {
-	id := r.id()
-	r.lines[input.TransferOrderID] = append(r.lines[input.TransferOrderID], &TransferOrderLine{ID: id, CompanyID: input.CompanyID, TransferOrderID: input.TransferOrderID, ProductID: input.ProductID, QuantityRequested: input.QuantityRequested, LotNumber: input.LotNumber, SerialNumbers: input.SerialNumbers})
-	return id, nil
-}
-
-func (r *fakeDistributionRepository) GetTransferLines(_ context.Context, _, transferID int64) ([]*TransferOrderLine, error) {
-	return r.lines[transferID], nil
-}
-
-func (r *fakeDistributionRepository) UpdateTransferLineReceipt(_ context.Context, companyID, id int64, quantityReceived accountingmoney.Money) error {
-	for _, lines := range r.lines {
-		for _, line := range lines {
-			if line.ID == id && line.CompanyID == companyID {
-				line.QuantityReceived = &quantityReceived
-				return nil
-			}
-		}
-	}
-	return fmt.Errorf("line not found")
-}
-
 type fakeShipmentGateway struct {
 	nextID   int64
 	statuses map[int64]string
-	lines    map[int64][]ShipmentLine
 	created  []ShipmentCreateInput
+	lines    map[int64][]ShipmentLine
 }
 
 func newFakeShipmentGateway() *fakeShipmentGateway {

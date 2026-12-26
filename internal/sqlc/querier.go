@@ -886,6 +886,8 @@ type Querier interface {
 	LockEliminationRule(ctx context.Context, id int64) error
 	LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error
 	LockMovement(ctx context.Context, arg LockMovementParams) (int64, error)
+	// Whoever names pieces for a movement holds it, too.
+	LockMovementByCode(ctx context.Context, arg LockMovementByCodeParams) error
 	// A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
 	LockMovementOfSerials(ctx context.Context, arg LockMovementOfSerialsParams) (LockMovementOfSerialsRow, error)
 	// One invoice of an order is posted at a time.
@@ -909,7 +911,8 @@ type Querier interface {
 	LotToCount(ctx context.Context, arg LotToCountParams) (LotToCountRow, error)
 	// A row of a lot by its number, in a warehouse if one is given. A hold on it is on the lot wherever it is.
 	LotToHold(ctx context.Context, arg LotToHoldParams) (int64, error)
-	// Lots with stock that expire within the days that their company chose, and that nobody was told about with this date.
+	// Lots with stock, or with goods on their way to another warehouse, that expire within the days that their company chose,
+	// and that nobody was told about with this date.
 	LotsAboutToExpire(ctx context.Context, today pgtype.Date) ([]LotsAboutToExpireRow, error)
 	// Every lot of a product in a warehouse, also those that are empty now.
 	LotsInWarehouse(ctx context.Context, arg LotsInWarehouseParams) ([]LotsInWarehouseRow, error)
@@ -961,7 +964,7 @@ type Querier interface {
 	// Movements that took goods of a product with lots or serial numbers away, by their codes or an id. Transfers take their
 	// lots along, and material of production belongs to its order.
 	MovementsToTrace(ctx context.Context, arg MovementsToTraceParams) ([]MovementsToTraceRow, error)
-	// What left of a product with fewer serial numbers named than pieces.
+	// What left of a product with fewer serial numbers named than pieces. PiecesAway says the same of one movement.
 	MovementsWithoutSerials(ctx context.Context, arg MovementsWithoutSerialsParams) ([]MovementsWithoutSerialsRow, error)
 	NamesOfUsers(ctx context.Context, ids []int64) ([]NamesOfUsersRow, error)
 	// NextQMSDocumentSequence takes the next number of a QMS series (doc_type
@@ -999,6 +1002,12 @@ type Querier interface {
 	PeriodInUse(ctx context.Context, arg PeriodInUseParams) (bool, error)
 	// A month that the company only has from migration 000200 may have other dates than its calendar.
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
+	// Pieces that somebody named for a movement are where all its goods have arrived.
+	PiecesArrive(ctx context.Context, arg PiecesArriveParams) error
+	// How many pieces of a product a movement took away, asked under the lock on it. Those of a transfer order are away
+	// until all of them have arrived in the other warehouse; then only what was lost still is. The company is that of the
+	// warehouse, because movements of an earlier release may not have one.
+	PiecesAway(ctx context.Context, arg PiecesAwayParams) (pgtype.Numeric, error)
 	PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error)
 	PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) (int64, error)
 	PostAdjustmentHeader(ctx context.Context, arg PostAdjustmentHeaderParams) (int64, error)
@@ -1009,8 +1018,9 @@ type Querier interface {
 	// What a release before 000161 booked for a receipt before posting it failed:
 	// it named its movements after number and product, and committed each of them.
 	ProductsBookedForGRN(ctx context.Context, arg ProductsBookedForGRNParams) ([]int64, error)
-	// What warehouses of a company miss, less what is requested or ordered and has not come. Drafts
-	// of orders without any price do not count: those of earlier releases never become an order.
+	// What warehouses of a company miss, less what is on its way from another one, and what is requested
+	// or ordered and has not come. Drafts of orders without any price do not count: those of earlier
+	// releases never become an order.
 	ProductsToReorder(ctx context.Context, companyID int64) ([]ProductsToReorderRow, error)
 	// QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
 	// 0 rows means the CAPA changed concurrently (or is not the company's).

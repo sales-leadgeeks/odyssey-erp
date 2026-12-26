@@ -120,14 +120,16 @@ WHERE o.company_id = @company_id::bigint AND o.status = 'APPROVED' ORDER BY o.cr
 SELECT 1 FROM companies WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: ProductsToReorder :many
--- What warehouses of a company miss, less what is requested or ordered and has not come. Drafts
--- of orders without any price do not count: those of earlier releases never become an order.
+-- What warehouses of a company miss, less what is on its way from another one, and what is requested
+-- or ordered and has not come. Drafts of orders without any price do not count: those of earlier
+-- releases never become an order.
 SELECT p.preferred_supplier_id::bigint AS supplier_id, p.id AS product_id, p.sku, (n.qty - COALESCE(q.qty, 0) - COALESCE(o.qty, 0))::float8 AS qty
 FROM products p
 JOIN suppliers s ON s.id = p.preferred_supplier_id AND (s.company_id = @company_id::bigint OR s.company_id IS NULL)
-JOIN (SELECT b.product_id, SUM(GREATEST(x.reorder_target, x.min_stock) - b.qty) AS qty
+JOIN (SELECT b.product_id, SUM(GREATEST(x.reorder_target, x.min_stock) - b.qty - COALESCE(v.qty, 0)) AS qty
       FROM inventory_balances b JOIN products x ON x.id = b.product_id JOIN warehouses w ON w.id = b.warehouse_id JOIN branches br ON br.id = w.branch_id
-      WHERE br.company_id = @company_id::bigint AND b.qty < x.min_stock GROUP BY b.product_id) n ON n.product_id = p.id
+      LEFT JOIN (SELECT to_warehouse_id, product_id, SUM(qty) AS qty FROM v_goods_in_transit WHERE company_id = @company_id::bigint GROUP BY to_warehouse_id, product_id) v ON v.to_warehouse_id = b.warehouse_id AND v.product_id = b.product_id
+      WHERE br.company_id = @company_id::bigint AND b.qty + COALESCE(v.qty, 0) < x.min_stock GROUP BY b.product_id) n ON n.product_id = p.id
 LEFT JOIN (SELECT l.product_id, SUM(l.qty) AS qty FROM prs r JOIN pr_lines l ON l.pr_id = r.id WHERE r.company_id = @company_id AND r.status IN ('DRAFT', 'SUBMITTED') GROUP BY l.product_id) q ON q.product_id = p.id
 LEFT JOIN (SELECT y.product_id, SUM(GREATEST(y.qty - COALESCE((SELECT SUM(gl.qty) FROM grns g JOIN grn_lines gl ON gl.grn_id = g.id WHERE g.po_id = y.po_id AND g.status = 'POSTED' AND gl.product_id = y.product_id), 0), 0)) AS qty
            FROM (SELECT l.po_id, l.product_id, SUM(l.qty) AS qty FROM pos z JOIN po_lines l ON l.po_id = z.id WHERE z.company_id = @company_id AND NOT z.is_service AND (z.status IN ('APPROVAL', 'APPROVED') OR z.status = 'DRAFT' AND EXISTS (SELECT 1 FROM po_lines v WHERE v.po_id = z.id AND v.price > 0)) GROUP BY l.po_id, l.product_id) y

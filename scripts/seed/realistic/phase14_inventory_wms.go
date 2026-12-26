@@ -684,6 +684,27 @@ func seedPhase14InventoryWMS(ctx context.Context, sctx *SeedContext) error {
 			}
 		}
 
+		// Two transfers to Surabaya: one that is ready to leave, and one that somebody else has to approve first. Nothing
+		// has moved with either of them yet.
+		for _, transfer := range []struct {
+			number, status, notes string
+			sku                   string
+			quantity              float64
+			days                  int
+		}{
+			{"TO-2608-00001", "APPROVED", "Stok untuk peluncuran di Surabaya / Stock for the launch in Surabaya", "FG-IOT-GW01", 20, 2},
+			{"TO-2608-00002", "DRAFT", "Pengisian ulang bulanan / Monthly replenishment", "FG-IOT-FLT01", 40, 7},
+		} {
+			if _, err := tx.Exec(ctx, `WITH t AS (
+					INSERT INTO transfer_orders(company_id, transfer_number, from_warehouse_id, to_warehouse_id, status, planned_dispatch_date, planned_arrival_date, notes, created_by, approved_by, approved_at)
+					SELECT $1, $2, $3, $4, $5, CURRENT_DATE + $6::int, CURRENT_DATE + $6::int + 2, $7, $8, CASE WHEN $5 = 'APPROVED' THEN $9::bigint END, CASE WHEN $5 = 'APPROVED' THEN NOW() END
+					WHERE NOT EXISTS (SELECT 1 FROM transfer_orders WHERE company_id = $1 AND transfer_number = $2) RETURNING id)
+				INSERT INTO transfer_order_lines(company_id, transfer_order_id, product_id, quantity_requested) SELECT $1, t.id, p.id, $11 FROM t JOIN products p ON p.sku = $10`,
+				sctx.CompanyNTPID, transfer.number, whJktFG, whSbyDist, transfer.status, transfer.days, transfer.notes, warehouseLeadID, adminID, transfer.sku, transfer.quantity); err != nil {
+				return fmt.Errorf("transfer order %s: %w", transfer.number, err)
+			}
+		}
+
 		return nil
 	})
 }

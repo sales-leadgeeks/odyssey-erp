@@ -65,20 +65,6 @@ func (h *Handler) MountRoutes(r chi.Router, require func(...string) func(http.Ha
 			r.With(view).Get("/", h.GetRouteHandler)
 		})
 	})
-	r.Route("/transfers", func(r chi.Router) {
-		view := require(shared.PermDistributionTransfersView, shared.PermDistributionTransfersCreate, shared.PermDistributionTransfersApprove,
-			shared.PermDistributionTransfersDispatch, shared.PermDistributionTransfersReceive)
-		create := require(shared.PermDistributionTransfersCreate)
-		r.With(view).Get("/", h.ListTransfersHandler)
-		r.With(create).Post("/", h.CreateTransferHandler)
-		r.Route("/{id}", func(r chi.Router) {
-			r.With(create).Post("/lines", h.AddTransferItemHandler)
-			r.With(require(shared.PermDistributionTransfersApprove)).Post("/approve", h.ApproveTransferHandler)
-			r.With(require(shared.PermDistributionTransfersDispatch)).Post("/dispatch", h.DispatchTransferHandler)
-			r.With(require(shared.PermDistributionTransfersReceive)).Post("/receive", h.ReceiveTransferHandler)
-			r.With(view).Get("/", h.GetTransferHandler)
-		})
-	})
 }
 
 type CreatePlanningHorizonRequest struct {
@@ -687,206 +673,6 @@ func (h *Handler) AddRouteStopHandler(w http.ResponseWriter, r *http.Request) {
 	shared.JSONResponse(w, http.StatusCreated, map[string]any{"stop": stop})
 }
 
-type CreateTransferOrderRequest struct {
-	FromWarehouseID     int64   `json:"from_warehouse_id"`
-	ToWarehouseID       int64   `json:"to_warehouse_id"`
-	PlannedDispatchDate *string `json:"planned_dispatch_date"`
-	PlannedArrivalDate  *string `json:"planned_arrival_date"`
-	Notes               string  `json:"notes"`
-}
-
-func (h *Handler) CreateTransferHandler(w http.ResponseWriter, r *http.Request) {
-	companyID, userID, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	var request CreateTransferOrderRequest
-	if err := shared.DecodeJSON(r, &request); err != nil {
-		respondClientError(w, err)
-		return
-	}
-	dispatchDate, err := parseOptionalDate(request.PlannedDispatchDate)
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	arrivalDate, err := parseOptionalDate(request.PlannedArrivalDate)
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	transfer, err := h.service.CreateTransferOrder(r.Context(), CreateTransferOrderInput{
-		CompanyID:           companyID,
-		FromWarehouseID:     request.FromWarehouseID,
-		ToWarehouseID:       request.ToWarehouseID,
-		PlannedDispatchDate: dispatchDate,
-		PlannedArrivalDate:  arrivalDate,
-		Notes:               request.Notes,
-		CreatedBy:           userID,
-	})
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusCreated, map[string]any{"transfer": transfer})
-}
-
-func (h *Handler) ListTransfersHandler(w http.ResponseWriter, r *http.Request) {
-	companyID, _, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	status, err := parseTransferStatus(r.URL.Query().Get("status"))
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	transfers, err := h.service.ListTransfers(r.Context(), companyID, status)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"transfers": transfers})
-}
-
-func (h *Handler) GetTransferHandler(w http.ResponseWriter, r *http.Request) {
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	companyID, _, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	transfer, lines, err := h.service.GetTransfer(r.Context(), companyID, transferID)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"transfer": transfer, "lines": lines})
-}
-
-type AddTransferItemRequest struct {
-	ProductID     int64    `json:"product_id"`
-	Quantity      string   `json:"quantity"`
-	LotNumber     string   `json:"lot_number"`
-	SerialNumbers []string `json:"serial_numbers"`
-}
-
-func (h *Handler) AddTransferItemHandler(w http.ResponseWriter, r *http.Request) {
-	companyID, actorID, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	var request AddTransferItemRequest
-	if err := shared.DecodeJSON(r, &request); err != nil {
-		respondClientError(w, err)
-		return
-	}
-	quantity, err := parseRequiredMoney(request.Quantity, 4)
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	if err := h.service.AddTransferItem(r.Context(), companyID, transferID, actorID, request.ProductID, quantity, request.LotNumber, request.SerialNumbers); err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusCreated, map[string]any{"status": "added"})
-}
-
-func (h *Handler) ApproveTransferHandler(w http.ResponseWriter, r *http.Request) {
-	companyID, actorID, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	if err := h.service.ApproveTransfer(r.Context(), companyID, transferID, actorID); err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"status": TransferStatusApproved})
-}
-
-type DispatchTransferRequest struct {
-	VehicleID *int64 `json:"vehicle_id"`
-	DriverID  *int64 `json:"driver_id"`
-	CarrierID *int64 `json:"carrier_id"`
-}
-
-func (h *Handler) DispatchTransferHandler(w http.ResponseWriter, r *http.Request) {
-	companyID, _, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	var request DispatchTransferRequest
-	if err := shared.DecodeJSON(r, &request); err != nil {
-		respondClientError(w, err)
-		return
-	}
-	if err := h.service.DispatchTransfer(r.Context(), companyID, transferID, request.VehicleID, request.DriverID, request.CarrierID); err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"status": TransferStatusInTransit})
-}
-
-func (h *Handler) ReceiveTransferHandler(w http.ResponseWriter, r *http.Request) {
-	companyID, _, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	var request struct {
-		ReceivedAt *string `json:"received_at"`
-	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := shared.DecodeJSON(r, &request); err != nil {
-			respondClientError(w, err)
-			return
-		}
-	}
-	receivedAt := time.Now()
-	if request.ReceivedAt != nil {
-		receivedAt, err = parseTimestamp(*request.ReceivedAt)
-		if err != nil {
-			respondClientError(w, err)
-			return
-		}
-	}
-	if err := h.service.ReceiveTransfer(r.Context(), companyID, transferID, receivedAt); err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"status": TransferStatusReceived})
-}
-
 func (h *Handler) GetLoadUtilizationHandler(w http.ResponseWriter, r *http.Request) {
 	loadID, err := pathID(r, "id")
 	if err != nil {
@@ -1036,14 +822,6 @@ func parseMoney(value *string, scale int) (*accountingmoney.Money, error) {
 	return &parsed, nil
 }
 
-func parseRequiredMoney(value string, scale int) (accountingmoney.Money, error) {
-	parsed, err := accountingmoney.Parse(value, scale)
-	if err != nil {
-		return accountingmoney.Money{}, errors.New("quantity must be a valid decimal")
-	}
-	return parsed, nil
-}
-
 func parseLoadStatus(value string) (*LoadStatus, error) {
 	if strings.TrimSpace(value) == "" {
 		return nil, nil
@@ -1067,18 +845,5 @@ func parseRouteStatus(value string) (*RouteStatus, error) {
 		return &status, nil
 	default:
 		return nil, errors.New("invalid route status")
-	}
-}
-
-func parseTransferStatus(value string) (*TransferStatus, error) {
-	if strings.TrimSpace(value) == "" {
-		return nil, nil
-	}
-	status := TransferStatus(strings.ToUpper(value))
-	switch status {
-	case TransferStatusDraft, TransferStatusApproved, TransferStatusDispatched, TransferStatusInTransit, TransferStatusReceived, TransferStatusCancelled:
-		return &status, nil
-	default:
-		return nil, errors.New("invalid transfer status")
 	}
 }

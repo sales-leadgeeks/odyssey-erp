@@ -219,10 +219,11 @@ func (r *Repository) GetStockBalance(ctx context.Context, query StockBalanceQuer
 
 func (r *Repository) GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error) {
 	rows, err := r.pool.Query(ctx, `SELECT p.id, p.name, p.sku, p.min_stock, b.warehouse_id, w.name, b.qty,
-		p.reorder_target, p.preferred_supplier_id
+		p.reorder_target, p.preferred_supplier_id, COALESCE(v.qty, 0)
 		FROM products p JOIN inventory_balances b ON p.id = b.product_id JOIN warehouses w ON b.warehouse_id = w.id
 		JOIN branches br ON br.id = w.branch_id
-		WHERE br.company_id = $1 AND b.qty < p.min_stock AND p.is_active = true ORDER BY w.name, p.name`, companyID)
+		LEFT JOIN (SELECT to_warehouse_id, product_id, SUM(qty) AS qty FROM v_goods_in_transit WHERE company_id = $1 GROUP BY to_warehouse_id, product_id) v ON v.to_warehouse_id = b.warehouse_id AND v.product_id = b.product_id
+		WHERE br.company_id = $1 AND b.qty + COALESCE(v.qty, 0) < p.min_stock AND p.is_active = true ORDER BY w.name, p.name`, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -230,22 +231,18 @@ func (r *Repository) GetReorderAlerts(ctx context.Context, companyID int64) ([]R
 	var res []ReorderAlert
 	for rows.Next() {
 		var alert ReorderAlert
-		var minStock, currentQty, target pgtype.Numeric
+		var minStock, currentQty, target, coming pgtype.Numeric
 		var supplierID pgtype.Int8
-		if err := rows.Scan(&alert.ProductID, &alert.ProductName, &alert.SKU, &minStock, &alert.WarehouseID, &alert.WarehouseName, &currentQty, &target, &supplierID); err != nil {
+		if err := rows.Scan(&alert.ProductID, &alert.ProductName, &alert.SKU, &minStock, &alert.WarehouseID, &alert.WarehouseName, &currentQty, &target, &supplierID, &coming); err != nil {
 			return nil, err
 		}
 		alert.MinStock = numericToFloat(minStock)
-		alert.CurrentQty = numericToFloat(currentQty)
+		alert.CurrentQty, alert.Coming = numericToFloat(currentQty), numericToFloat(coming)
 		alert.ReorderTarget = numericToFloat(target)
 		if supplierID.Valid {
 			alert.PreferredSupplierID = supplierID.Int64
 		}
-		res = append(res, ReorderAlert{
-			ProductID: alert.ProductID, ProductName: alert.ProductName, SKU: alert.SKU, MinStock: alert.MinStock,
-			WarehouseID: alert.WarehouseID, WarehouseName: alert.WarehouseName, CurrentQty: alert.CurrentQty,
-			ReorderTarget: alert.ReorderTarget, PreferredSupplierID: alert.PreferredSupplierID,
-		})
+		res = append(res, alert)
 	}
 	return res, rows.Err()
 }

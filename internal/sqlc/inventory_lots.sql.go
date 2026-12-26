@@ -297,30 +297,42 @@ func (q *Queries) LockMovement(ctx context.Context, arg LockMovementParams) (int
 	return id, err
 }
 
+const lockMovementByCode = `-- name: LockMovementByCode :exec
+SELECT 1 FROM inventory_tx WHERE code = $1 AND company_id = $2::bigint FOR UPDATE
+`
+
+type LockMovementByCodeParams struct {
+	Code      string `json:"code"`
+	CompanyID int64  `json:"company_id"`
+}
+
+// Whoever names pieces for a movement holds it, too.
+func (q *Queries) LockMovementByCode(ctx context.Context, arg LockMovementByCodeParams) error {
+	_, err := q.db.Exec(ctx, lockMovementByCode, arg.Code, arg.CompanyID)
+	return err
+}
+
 const lockMovementOfSerials = `-- name: LockMovementOfSerials :one
-SELECT t.warehouse_id, t.ref_module, COALESCE((SELECT -SUM(l.qty) FROM inventory_tx_lines l WHERE l.tx_id = t.id AND l.product_id = $1), 0)::numeric(14,4) AS qty
-FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
-WHERE t.id = $2 AND b.company_id = $3 AND t.tx_type <> 'TRANSFER'
+SELECT t.warehouse_id, t.ref_module FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE t.id = $1 AND b.company_id = $2 AND t.tx_type <> 'TRANSFER'
 FOR UPDATE OF t
 `
 
 type LockMovementOfSerialsParams struct {
-	ProductID int64 `json:"product_id"`
 	ID        int64 `json:"id"`
 	CompanyID int64 `json:"company_id"`
 }
 
 type LockMovementOfSerialsRow struct {
-	WarehouseID pgtype.Int8    `json:"warehouse_id"`
-	RefModule   string         `json:"ref_module"`
-	Qty         pgtype.Numeric `json:"qty"`
+	WarehouseID pgtype.Int8 `json:"warehouse_id"`
+	RefModule   string      `json:"ref_module"`
 }
 
 // A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
 func (q *Queries) LockMovementOfSerials(ctx context.Context, arg LockMovementOfSerialsParams) (LockMovementOfSerialsRow, error) {
-	row := q.db.QueryRow(ctx, lockMovementOfSerials, arg.ProductID, arg.ID, arg.CompanyID)
+	row := q.db.QueryRow(ctx, lockMovementOfSerials, arg.ID, arg.CompanyID)
 	var i LockMovementOfSerialsRow
-	err := row.Scan(&i.WarehouseID, &i.RefModule, &i.Qty)
+	err := row.Scan(&i.WarehouseID, &i.RefModule)
 	return i, err
 }
 
@@ -464,7 +476,9 @@ func (q *Queries) LotToCount(ctx context.Context, arg LotToCountParams) (LotToCo
 const lotsAboutToExpire = `-- name: LotsAboutToExpire :many
 SELECT c.id AS company_id, l.id, l.lot_number, l.expiry_date, l.qty_on_hand, p.name AS product_name, w.name AS warehouse_name
 FROM companies c JOIN branches b ON b.company_id = c.id JOIN warehouses w ON w.branch_id = b.id JOIN inventory_lots l ON l.warehouse_id = w.id JOIN products p ON p.id = l.product_id
-WHERE c.expiry_notice_days IS NOT NULL AND l.qty_on_hand > 0 AND l.expiry_date - c.expiry_notice_days <= $1::date AND l.expiry_told IS DISTINCT FROM l.expiry_date
+WHERE c.expiry_notice_days IS NOT NULL AND (l.qty_on_hand > 0 OR EXISTS (SELECT 1 FROM v_goods_in_transit g JOIN inventory_tx t ON t.code = 'TO-' || g.line_id || '-OUT' AND t.company_id = g.company_id
+        JOIN inventory_tx_lines m ON m.tx_id = t.id WHERE g.company_id = c.id AND m.lot_id = l.id))
+    AND l.expiry_date - c.expiry_notice_days <= $1::date AND l.expiry_told IS DISTINCT FROM l.expiry_date
 ORDER BY c.id, l.expiry_date, l.id
 `
 
@@ -478,7 +492,8 @@ type LotsAboutToExpireRow struct {
 	WarehouseName string         `json:"warehouse_name"`
 }
 
-// Lots with stock that expire within the days that their company chose, and that nobody was told about with this date.
+// Lots with stock, or with goods on their way to another warehouse, that expire within the days that their company chose,
+// and that nobody was told about with this date.
 func (q *Queries) LotsAboutToExpire(ctx context.Context, today pgtype.Date) ([]LotsAboutToExpireRow, error) {
 	rows, err := q.db.Query(ctx, lotsAboutToExpire, today)
 	if err != nil {
@@ -831,10 +846,11 @@ func (q *Queries) MovementsToTrace(ctx context.Context, arg MovementsToTracePara
 }
 
 const movementsWithoutSerials = `-- name: MovementsWithoutSerials :many
-SELECT id, code, posted_at, note, qty, named FROM (SELECT t.id, t.code, t.posted_at, t.note, (-SUM(l.qty))::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
+SELECT id, code, posted_at, note, qty, named FROM (SELECT t.id, t.code, t.posted_at, t.note, (CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END)::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
     FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+    LEFT JOIN transfer_order_lines x ON x.id = CASE WHEN t.ref_module = 'TRANSFER_ORDER' AND t.code LIKE 'TO-%-OUT' THEN SPLIT_PART(t.code, '-', 2)::bigint END AND x.company_id = b.company_id
     WHERE b.company_id = $1 AND l.product_id = $2 AND l.qty < 0 AND t.tx_type <> 'TRANSFER'
-    GROUP BY t.id) m
+    GROUP BY t.id, x.id) m
 WHERE m.named < m.qty
 ORDER BY m.posted_at DESC
 LIMIT 200
@@ -854,7 +870,7 @@ type MovementsWithoutSerialsRow struct {
 	Named    int64              `json:"named"`
 }
 
-// What left of a product with fewer serial numbers named than pieces.
+// What left of a product with fewer serial numbers named than pieces. PiecesAway says the same of one movement.
 func (q *Queries) MovementsWithoutSerials(ctx context.Context, arg MovementsWithoutSerialsParams) ([]MovementsWithoutSerialsRow, error) {
 	rows, err := q.db.Query(ctx, movementsWithoutSerials, arg.CompanyID, arg.ProductID)
 	if err != nil {
@@ -880,6 +896,52 @@ func (q *Queries) MovementsWithoutSerials(ctx context.Context, arg MovementsWith
 		return nil, err
 	}
 	return items, nil
+}
+
+const piecesArrive = `-- name: PiecesArrive :exec
+UPDATE inventory_serials s SET status = 'IN_STOCK', left_tx_id = NULL, warehouse_id = $1, note = '', updated_at = NOW(),
+    lot_id = (SELECT n.id FROM inventory_lots n JOIN inventory_lots o ON o.id = s.lot_id AND n.product_id = o.product_id AND n.lot_number = o.lot_number WHERE n.warehouse_id = $1)
+FROM inventory_tx t WHERE t.id = s.left_tx_id AND t.code = $2 AND t.company_id = $3::bigint AND s.product_id = $4
+`
+
+type PiecesArriveParams struct {
+	WarehouseID pgtype.Int8 `json:"warehouse_id"`
+	Code        string      `json:"code"`
+	CompanyID   int64       `json:"company_id"`
+	ProductID   int64       `json:"product_id"`
+}
+
+// Pieces that somebody named for a movement are where all its goods have arrived.
+func (q *Queries) PiecesArrive(ctx context.Context, arg PiecesArriveParams) error {
+	_, err := q.db.Exec(ctx, piecesArrive,
+		arg.WarehouseID,
+		arg.Code,
+		arg.CompanyID,
+		arg.ProductID,
+	)
+	return err
+}
+
+const piecesAway = `-- name: PiecesAway :one
+SELECT COALESCE((SELECT CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+    LEFT JOIN transfer_order_lines x ON x.id = CASE WHEN t.ref_module = 'TRANSFER_ORDER' AND t.code LIKE 'TO-%-OUT' THEN SPLIT_PART(t.code, '-', 2)::bigint END AND x.company_id = b.company_id
+    WHERE t.id = $1 AND b.company_id = $2 AND l.product_id = $3 AND l.qty < 0 GROUP BY x.id), 0)::numeric(14,4) AS qty
+`
+
+type PiecesAwayParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+	ProductID int64 `json:"product_id"`
+}
+
+// How many pieces of a product a movement took away, asked under the lock on it. Those of a transfer order are away
+// until all of them have arrived in the other warehouse; then only what was lost still is. The company is that of the
+// warehouse, because movements of an earlier release may not have one.
+func (q *Queries) PiecesAway(ctx context.Context, arg PiecesAwayParams) (pgtype.Numeric, error) {
+	row := q.db.QueryRow(ctx, piecesAway, arg.ID, arg.CompanyID, arg.ProductID)
+	var qty pgtype.Numeric
+	err := row.Scan(&qty)
+	return qty, err
 }
 
 const piecesOfMovements = `-- name: PiecesOfMovements :many

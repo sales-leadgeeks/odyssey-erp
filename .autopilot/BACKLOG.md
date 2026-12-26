@@ -313,7 +313,7 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 ### Distribution
 | Id | Title | Needs | Status |
 |---|---|---|---|
-| DI-1 (M) | Transfer orders post stock and ledger: dispatch into transit, receipt in parts, difference, cancel | D-14 | todo |
+| DI-1 (M) | Transfer orders post stock and ledger: dispatch into transit, receipt in parts, difference, cancel | D-14 | done (migration 000235) |
 | DI-2 (L) | Pages for planning, loads, routes, dispatch, transfers; a load knows its delivery orders and transfers; a load to an own warehouse arrives; goods of a sale are cost of sales, not a loss; cancel | DI-1, PL-1 | todo |
 
 ### Documents, maintenance, quality, production

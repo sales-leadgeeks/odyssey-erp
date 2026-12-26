@@ -164,6 +164,13 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   than its creator, administrators included, and says by whom. The query at the top of
   migration `000169` lists those approved before. Only its
   creator adds lines to it.
+- Transfer orders move the stock and post it: goods leave one warehouse, are in transit, and
+  arrive in the other in one or several parts, at their cost and with their lots. They have
+  pages under `/distribution/transfers`; the JSON requests for them are gone. Migration
+  `000235` puts orders that were dispatched without moving any stock back to approved. Choose
+  an account for goods in transit in the
+  [account mapping](reference/account-mapping.md), or they stay in that of the stock
+  ([guide](guides/distribution.md#transfer-orders)).
 - Releasing a quality hold through `/mrp/quality-holds/{id}/release` also takes
   `qms.hold.manage`, and signing through `/mrp/compliance/signatures` takes
   `mrp.quality.approve` instead of `mrp.manage`, like the pages for both.

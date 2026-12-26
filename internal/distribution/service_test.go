@@ -30,10 +30,6 @@ func TestServiceRejectsInvalidPlanningInputsWithoutRepository(t *testing.T) {
 		{"load origin", func() error { _, err := svc.CreateLoad(ctx, CreateLoadInput{}); return err }, "origin warehouse is required"},
 		{"load destination", func() error { _, err := svc.CreateLoad(ctx, CreateLoadInput{OriginWarehouseID: 1}); return err }, "destination warehouse or city is required"},
 		{"route load", func() error { _, err := svc.PlanDeliveryRoute(ctx, CreateRouteInput{}); return err }, "load ID is required"},
-		{"transfer warehouses", func() error {
-			_, err := svc.CreateTransferOrder(ctx, CreateTransferOrderInput{FromWarehouseID: 1, ToWarehouseID: 1})
-			return err
-		}, "from and to warehouses cannot be the same"},
 	}
 
 	for _, tt := range tests {
@@ -126,8 +122,7 @@ func TestNobodyInAnotherCompanyFindsARecord(t *testing.T) {
 	repo.rules[1] = &PlanningRule{ID: 1, CompanyID: 7, WarehouseID: 10, IsActive: true}
 	repo.loads[1] = &Load{ID: 1, CompanyID: 7, OriginWarehouseID: 10, Status: LoadStatusReady}
 	repo.routes[1] = &DeliveryRoute{ID: 1, CompanyID: 7, Status: RouteStatusOptimized}
-	repo.transfers[1] = &TransferOrder{ID: 1, CompanyID: 7, Status: TransferStatusApproved, CreatedBy: 42}
-	vehicle, one := int64(1), accountingmoney.Must("1", 4)
+	vehicle := int64(1)
 	for name, call := range map[string]func(company int64) error{
 		"rule": func(c int64) error { return svc.SetRuleActive(ctx, c, 1, false) },
 		"load": func(c int64) error { _, _, err := svc.GetLoad(ctx, c, 1); return err },
@@ -147,20 +142,15 @@ func TestNobodyInAnotherCompanyFindsARecord(t *testing.T) {
 			_, err := svc.AddDeliveryStop(ctx, AddRouteStopInput{CompanyID: c, RouteID: 1})
 			return err
 		},
-		"route better":      func(c int64) error { return svc.OptimizeRoute(ctx, c, 1) },
-		"route approved":    func(c int64) error { return svc.ApproveRoute(ctx, c, 1) },
-		"route measured":    func(c int64) error { _, err := svc.GetRouteMetrics(ctx, c, 1); return err },
-		"transfer":          func(c int64) error { _, _, err := svc.GetTransfer(ctx, c, 1); return err },
-		"line":              func(c int64) error { return svc.AddTransferItem(ctx, c, 1, 42, 5, one, "", nil) },
-		"transfer approved": func(c int64) error { return svc.ApproveTransfer(ctx, c, 1, 43) },
-		"transfer sent":     func(c int64) error { return svc.DispatchTransfer(ctx, c, 1, &vehicle, &vehicle, nil) },
-		"transfer received": func(c int64) error { return svc.ReceiveTransfer(ctx, c, 1, time.Now()) },
+		"route better":   func(c int64) error { return svc.OptimizeRoute(ctx, c, 1) },
+		"route approved": func(c int64) error { return svc.ApproveRoute(ctx, c, 1) },
+		"route measured": func(c int64) error { _, err := svc.GetRouteMetrics(ctx, c, 1); return err },
 	} {
 		if err := call(8); !errors.Is(err, pgx.ErrNoRows) {
 			t.Errorf("%s in another company: %v", name, err)
 		}
 	}
-	if !repo.rules[1].IsActive || repo.loads[1].Status != LoadStatusReady || repo.routes[1].Status != RouteStatusOptimized || repo.transfers[1].Status != TransferStatusApproved || len(repo.lines) > 0 {
+	if !repo.rules[1].IsActive || repo.loads[1].Status != LoadStatusReady || repo.routes[1].Status != RouteStatusOptimized {
 		t.Error("something changed")
 	}
 }

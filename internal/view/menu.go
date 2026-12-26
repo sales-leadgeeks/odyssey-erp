@@ -170,6 +170,7 @@ var menu = []MenuGroup{
 		{Path: "/inventory/stock-card", Label: "Kartu stok / Stock card", Opens: "inventory.view"},
 		{Path: "/inventory/adjustments", Label: "Penyesuaian stok / Stock adjustments", Opens: "inventory.edit", Needs: "inventory.view"},
 		{Path: "/inventory/transfers", Label: "Transfer stok / Stock transfers", Opens: "inventory.edit", Needs: "inventory.view"},
+		{Path: "/distribution/transfers", Label: "Order transfer / Transfer orders", Opens: "distribution.transfers.approve distribution.transfers.close distribution.transfers.create distribution.transfers.dispatch distribution.transfers.receive distribution.transfers.view"},
 		{Path: "/inventory/stock-takes", Label: "Stok opname / Stock takes", Opens: "inventory.edit", Needs: "inventory.view"},
 		{Path: "/inventory/valuation", Label: "Nilai stok / Stock value", Opens: "inventory.edit", Needs: "inventory.view"},
 		{Path: "/wms/operations", Label: "Operasi gudang / Warehouse operations", Opens: "wms.manage wms.view"},

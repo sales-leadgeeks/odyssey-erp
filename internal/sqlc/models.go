@@ -6288,6 +6288,8 @@ type TransferOrder struct {
 	CreatedBy            int64              `json:"created_by"`
 	ApprovedBy           pgtype.Int8        `json:"approved_by"`
 	ApprovedAt           pgtype.Timestamptz `json:"approved_at"`
+	Receipts             int32              `json:"receipts"`
+	Reason               string             `json:"reason"`
 }
 
 type TransferOrderLine struct {
@@ -6301,6 +6303,8 @@ type TransferOrderLine struct {
 	LotNumber         pgtype.Text        `json:"lot_number"`
 	SerialNumbers     []string           `json:"serial_numbers"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	QuantityLost      pgtype.Numeric     `json:"quantity_lost"`
+	UnitCost          pgtype.Numeric     `json:"unit_cost"`
 }
 
 type TreasuryPaymentBatch struct {
@@ -6522,6 +6526,19 @@ type VArInvoiceBalance struct {
 	DueAt           pgtype.Timestamptz `json:"due_at"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	DaysOverdue     int32              `json:"days_overdue"`
+}
+
+type VGoodsInTransit struct {
+	CompanyID          int64          `json:"company_id"`
+	TransferOrderID    int64          `json:"transfer_order_id"`
+	TransferNumber     string         `json:"transfer_number"`
+	FromWarehouseID    int64          `json:"from_warehouse_id"`
+	ToWarehouseID      int64          `json:"to_warehouse_id"`
+	PlannedArrivalDate pgtype.Date    `json:"planned_arrival_date"`
+	LineID             int64          `json:"line_id"`
+	ProductID          int64          `json:"product_id"`
+	Qty                int32          `json:"qty"`
+	Value              pgtype.Numeric `json:"value"`
 }
 
 // Shows all sales and delivery permission assignments by role for easy verification

@@ -60,6 +60,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/crm"
 	"github.com/odyssey-erp/odyssey-erp/internal/dashboard"
 	deliveryorders "github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
+	"github.com/odyssey-erp/odyssey-erp/internal/distribution"
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	documentshttp "github.com/odyssey-erp/odyssey-erp/internal/documents/http"
@@ -765,6 +766,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	logisticsService := logistics.NewService(dbpool)
 	distributionHandler := app.NewDistributionHandler(dbpool, logisticsService, inventoryService)
+	transferHandler := distribution.NewTransferHandler(logger, distribution.NewTransfers(dbpool, inventoryService, integrationHooks), rbacMiddleware, templates, csrfManager)
 
 	// Init Freight Module
 	freightQueries := sqlc.New(dbpool)
@@ -814,6 +816,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		InventoryService:       inventoryService,
 		LogisticsService:       logisticsService,
 		DistributionHandler:    distributionHandler,
+		TransferHandler:        transferHandler,
 		FreightService:         freightService,
 		Metrics:                metrics,
 		DashboardHandler:       dashboardHandler,

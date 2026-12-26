@@ -50,7 +50,8 @@ Every movement of a product that has lots takes from them or adds to them:
 - **A quality hold on a lot** means that lot in every warehouse of the company, unless it names one.
 - **Goods that come back** return to the lots that they left from, at the cost
   at which they left.
-- **Transfers** take the lots along, with their expiry dates.
+- **Transfers** take the lots along, with their expiry dates. Those of a
+  [transfer order](distribution.md#transfer-orders) are in no warehouse until they arrive.
 - **Lots never stop a movement** and never change its cost. Whoever holds the goods is right,
   and the books may be wrong. A form that names a lot is refused if the lot holds less.
 

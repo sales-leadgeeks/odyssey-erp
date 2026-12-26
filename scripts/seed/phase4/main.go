@@ -105,6 +105,7 @@ func seedMappings(ctx context.Context, pool *pgxpool.Pool) error {
 		"inventory.adjustment.loss":      "5300",
 		"inventory.maintenance.expense":  "5200",
 		"inventory.adjustment.inventory": "1300",
+		"inventory.transfer.in_transit":  "1350",
 		"ar.invoice.ar":                  "1200",
 		"ar.invoice.revenue":             "4000",
 		"ar.invoice.tax":                 "4160",
