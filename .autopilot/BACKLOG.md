@@ -358,7 +358,47 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 
 Asset transfers, warranty and capitalisation (A1 to A3 of the finance plan) have no row in the matrix: Phase 4.
 
-## Phases 4 to 6
+## Phase 4: product depth
+From an inventory of both depth plans and the other plans against the code of `86848e8`. Every new stream is off until a company switches it on (P4-1), is outside `v0.10-core`, and has a test over HTTP against the database. First what a company needs to begin at all; then the depth streams, of which P4-2 to P4-5, P4-6 to P4-8, P4-9 to P4-11 and P4-12 to P4-13 can go side by side.
+
+| Id | Item | Acceptance | Depends on | Status |
+|---|---|---|---|---|
+| N-0 (S) | An installation without demonstration data: the first company, passwords that everybody knows, currency of a company | `bootstrap-admin` makes the first company; demonstration data only in development | | doing (`local/first-run`, in review) |
+| N-1 (L) | Master data from files: accounts, customers, suppliers, products, employees (`internal/masterdata/*/routes.go` has forms for single records only) | A preview names every bad row, all or nothing, a repeat changes nothing | N-0 | doing (`local/start`) |
+| N-9 (S) | A page that lists what is missing before the first posting | Links to each step, a line on the dashboard until all is there | N-0 | doing (`local/start`) |
+| N-2 (L) | Opening balances: trial balance, open invoices, stock, assets, leave (invoices post to revenue, stock to `adjustment.gain`, `CreateAsset` takes no earlier depreciation) | One page and one day; the parts agree with the ledger; touches neither revenue nor tax | N-1 | doing (`local/start`) |
+| N-3 (L) | Down payments, both sides (`ar/service.go`, `ap/service.go` refuse a payment without an invoice) | Money before an invoice is a liability or an advance, used up by later invoices; VAT as the company says | | todo |
+| N-4 (M) | Files on invoices, orders and receipts (`documents.AddLink` has no caller) | Attach and open on the page of the document, with its rights | DO-1 | todo |
+| N-5 (S) | Logo of the company on printed documents | Upload on the page of the company | | todo |
+| N-6 (M) | Price lists by customer, quantity and date | Fill quotation, order and till | | todo |
+| N-7 (M) | Units per product: buy by carton, sell by piece | Orders, receipts, sales and stock convert exactly | | todo |
+| N-8 (S) | Journals that repeat | A template makes a draft each month | | todo |
+| P4-1 (S) | Modules per company (`company_module_features`, 000082, has no reader) | Switched on the page of the company; menu, routes and worker leave out what is off, the data stays | | todo |
+| P4-2 (L) | Project schedule: dependencies of four kinds with lag, working days, critical path, baselines | On the project: cycles refused, fixed dates show their conflict, changing an active baseline needs a reason | P4-1 | todo |
+| P4-3 (M) | Project board (only `projects.manage` changes a task today) | A member moves a card, also without dragging; limits hold with two at once | P4-1 | todo |
+| P4-4 (L) | Project budget and cost, contains F-47 (`project_expenses` is written and never shown) | Versions approved by somebody else; orders, bills, stock, claims and hours name the project; each cost once; overruns need approval | P4-1 | todo |
+| P4-5 (M) | Invoice from hours (no `timesheet` in `internal/ar`) | Approved hours become a draft invoice, lock when it posts, are free when it is voided | P4-4 for the margin | todo |
+| P4-6 (L) | Customers and points at the till (`internal/pos/repository.go:28` inserts a member that no sale knows) | Points earned once, redeemed, given back by a refund, expired; rules with versions, a ledger per member | P4-1 | todo |
+| P4-7 (L) | Gift cards (a balance is inserted without a journal, `internal/pos/repository.go:34`) | Sold, loaded, used in part, refunded; liability in the ledger equals the cards; expiry only after the company has decided | P4-1 | todo |
+| P4-8 (M) | Receipt printer and drawer (`pos_hardware` is only inserted) | An agent with a key of its own fetches jobs; reprints are marked, failures are visible | P4-1 | todo |
+| P4-9 (L) | Recruitment | Request, candidates with consent, scorecards, offer approved by somebody else, exactly one employee with a checklist, anonymised after a time | P4-1 | todo |
+| P4-10 (M) | Performance in depth | Templates with weights of 100, peers, calibration with a reason, acknowledgement | P4-1 | todo |
+| P4-11 (L) | Training and certificates | Courses by role or person, sessions, matrix of gaps, notices before expiry; quality asks for them | P4-1 | todo |
+| P4-12 (M) | Consent and segments of CRM | Source and withdrawal, block list, a frozen list with reasons for each exclusion | P4-1 | todo |
+| P4-13 (L) | Email campaigns | Test, approval by somebody else, consent asked again at each send, unsubscribe without sign-in, nobody twice | P4-12 | todo |
+| P4-14 (M) | The rest of the operational datasets (returns, margin, commitments, stock value, on time, scrap, project hours, tills) | At `/reports`, each agrees with its source | RP-4 | todo |
+| P4-15 (M) | Reports of HR, and managers who see their own people only (`internal/hr/reports/handler.go:89`) | Service, leave, lateness, payroll variance, organisation chart | RP-4 | todo |
+| P4-16 (L) | Language on the server, contains S-35 (`internal/view/templates.go:187`) | Pages, emails, PDFs and files in the language of the person, else of the company; the browser cuts nothing | | todo |
+| P4-17 (L) | Timezone per company (`internal/shared/businesstime.go:19`, one setting for the database) | Days, timetables and due times follow it, dates of documents never move | | todo |
+| P4-18 (L) | Calendars of their own (4-4-5, adjustment periods); `fiscal_calendars` (000112) has no reader | | | shelved: nobody asked; decision 100 gives all companies the same months. For the owner |
+| P4-20 (M) | Fixed assets: place, holder, transfer, warranty, link to the equipment of maintenance (`cmms.fixed_asset_id` is unused) | On the page of the asset, with a notice before the warranty ends | | todo |
+| P4-21 (M) | Assets from purchases | A line of a bill proposes one asset per unit, accepted by somebody, with exact cost | P4-20 | todo |
+| P4-22 (S) | Proof of delivery: receiver, time and photo on a stop | It completes the delivery | DI-2 | todo |
+| P4-23 (S) | Expected against billed freight | Tolerance of the company, a reason beyond it | DI-2 | todo |
+
+Shelved, and for the owner: SMS and push (no provider chosen), an AI gateway (needs a policy for data), files for one BI tool.
+
+## Phases 5 and 6
 Seeded from the prompt, section 6; split into items when the phase opens. Extra
 input from the inventory:
 - Privacy service is a mock (`internal/users/privacy.go`); `internal/reporting` has no callers.

@@ -177,10 +177,10 @@ func records(ctx context.Context, db querier, companyID, reviewID int64, key str
 	rows, err := db.Query(ctx, `SELECT v.id,v.subject_user_id,v.review_key,CASE WHEN h.here THEN u.email ELSE 'user '||u.id END,CASE WHEN h.here THEN u.name ELSE '' END,
 			u.is_active AND h.now,u.mfa_enabled AND h.now,CASE WHEN h.now THEN (SELECT MAX(created_at) FROM sessions s WHERE s.user_id=u.id) END,
 			CASE WHEN v.status='OPEN' THEN COALESCE((SELECT STRING_AGG(DISTINCT r.name,', ' ORDER BY r.name) FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),'') ELSE '' END,
-			'',v.status='OPEN',COALESCE(v.decision='APPROVE',FALSE),CASE WHEN `+hereStill("v.opened_by_user_id")+` THEN o.email ELSE 'user '||o.id END,v.created_at,COALESCE(CASE WHEN `+hereStill("v.decided_by_user_id")+` THEN d.email ELSE 'user '||d.id END,''),v.decided_at,
+			'',v.status='OPEN',COALESCE(v.decision='APPROVE',FALSE),CASE WHEN `+hereStill+`v.opened_by_user_id) THEN o.email ELSE 'user '||o.id END,v.created_at,COALESCE(CASE WHEN `+hereStill+`v.decided_by_user_id) THEN d.email ELSE 'user '||d.id END,''),v.decided_at,
 			CASE WHEN h.now THEN COALESCE((SELECT MD5(STRING_AGG(DISTINCT a.role_id||':'||rp.permission_id,',' ORDER BY a.role_id||':'||rp.permission_id)) FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),'') ELSE '' END,v.record
 		FROM rbac_access_reviews v JOIN users u ON u.id=v.subject_user_id JOIN users o ON o.id=v.opened_by_user_id LEFT JOIN users d ON d.id=v.decided_by_user_id
-			CROSS JOIN LATERAL (SELECT x.here,x.here AND v.status='OPEN' AS now FROM (SELECT `+hereStill("v.subject_user_id")+` AS here) x) h
+			CROSS JOIN LATERAL (SELECT x.here,x.here AND v.status='OPEN' AS now FROM (SELECT `+hereStill+`v.subject_user_id) AS here) x) h
 		WHERE v.company_id=$1 AND ($2::bigint=0 OR v.id=$2) AND ($3::text='' OR v.review_key=$3)
 		ORDER BY v.status DESC,v.decided_at DESC,v.created_at,LOWER(u.name),u.email,v.id LIMIT NULLIF($4::int,0)`, companyID, reviewID, key, most)
 	if err != nil {
@@ -230,10 +230,8 @@ func records(ctx context.Context, db querier, companyID, reviewID int64, key str
 	return all, nil
 }
 
-// hereStill is the condition that somebody has a role in the company of review v.
-func hereStill(user string) string {
-	return `EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=` + user + ` AND a.company_id=v.company_id AND ` + lasting + `)`
-}
+// hereStill is the condition that somebody has a role in the company of review v. Who, and a closing parenthesis, follow it.
+const hereStill = `EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.company_id=v.company_id AND ` + lasting + ` AND a.user_id=`
 
 // Reviews lists the reviews of the company, the open ones first: all of one name, or without one up to most of all.
 func (s *Service) Reviews(ctx context.Context, actor Actor, key string, most int) ([]Review, error) {

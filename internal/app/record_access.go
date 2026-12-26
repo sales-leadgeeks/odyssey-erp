@@ -243,6 +243,7 @@ var pathRecords = map[string]string{
 // each with the reason.
 var otherPaths = map[string]string{
 	"/accounting/journals/{id}":                         "an entry carries its company on its lines and accounts; journals.Service checks them",
+	"/access/templates/{key}":                           "a word: templates are part of the program",
 	"/approvals/{id}":                                   "belongs to its approver, who may decide for several companies from one list; approvals checks the assignment",
 	"/api/notifications/{id}":                           "belongs to its recipient",
 	"/api/v1/keys/{id}":                                 "the API key names the company",
