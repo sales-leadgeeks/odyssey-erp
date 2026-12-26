@@ -184,3 +184,26 @@ SELECT * FROM work_orders WHERE id = $1 AND company_id = $2;
 		t.Fatalf("missing stale warning, stderr %q", errOut.String())
 	}
 }
+
+// TestTheFilterHasToNameTheCompany: to select it, to set it or to join by it says nothing about whose row it is.
+func TestTheFilterHasToNameTheCompany(t *testing.T) {
+	tables := map[string]bool{"work_orders": true, "suppliers": true}
+	for sql, flagged := range map[string]bool{
+		`SELECT id, company_id FROM work_orders WHERE id = $1`:                                                   true,
+		`SELECT w.id FROM work_orders w JOIN companies c ON c.id = w.company_id WHERE w.id = $1`:                 true,
+		`UPDATE work_orders SET company_id = $2 WHERE id = $1`:                                                   true,
+		`SELECT id FROM work_orders WHERE id = $1 ORDER BY company_id`:                                           true,
+		`SELECT id FROM work_orders WHERE id = $1 AND company_id = $2`:                                           false,
+		`SELECT id FROM work_orders WHERE id = @id AND (company_id = @company_id::bigint OR company_id IS NULL)`: false,
+		`SELECT id FROM work_orders WHERE id = sqlc.arg(id) AND company_id = sqlc.arg('company_id')`:             false,
+		`SELECT i.id FROM work_orders i JOIN suppliers s ON s.id = i.id AND s.company_id = $2 WHERE i.id = $1`:   false,
+		`SELECT id FROM work_orders WHERE id = $1 AND $2::bigint = company_id`:                                   false,
+		`SELECT id FROM work_orders WHERE id = $1 AND COALESCE(company_id, 0) = $2`:                              false,
+		`UPDATE work_orders SET title = $3 WHERE id = $1 AND company_id = $2 RETURNING company_id`:               false,
+	} {
+		hits, _ := check([]queryBlock{{File: "x.sql", Name: "Q", SQL: sql}}, tables, nil)
+		if (len(hits) == 1) != flagged {
+			t.Errorf("flagged = %v, want %v: %s", len(hits) == 1, flagged, sql)
+		}
+	}
+}
