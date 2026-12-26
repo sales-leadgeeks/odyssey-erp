@@ -3,7 +3,11 @@
 // nobody hears of it twice, is the same for all of them.
 package duties
 
-import "github.com/odyssey-erp/odyssey-erp/internal/notifications"
+import (
+	"strings"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
+)
 
 // Duty is a kind of thing that waits for people.
 type Duty struct {
@@ -17,11 +21,20 @@ type Duty struct {
 	Manages []string
 	Query   string
 	Undated bool // for once a day: it is so now, whichever day it is
+	Worded  bool // the names have words of ours, in both languages; the statement keeps the mark between them out of the rest
+}
+
+// plain keeps the mark between two languages out of what somebody wrote: a page shows only one side of it.
+func (d Duty) plain(name string) string {
+	if d.Worded {
+		return name
+	}
+	return strings.ReplaceAll(name, " / ", "/")
 }
 
 // A statement begins with the records that wait, and names for each: company_id; owner, the one whose it is, or NULL;
 // by, those who brought it about and know; key, which tells one occasion from the next; what it is called; why it waits,
-// "Indonesian / English"; url; and since when. A statement for once a day names company_id, owner, by, what and day.
+// "Indonesian / English", with what somebody wrote on both sides and without that mark in it; url; and since when. A statement for once a day names company_id, owner, by, what and day.
 //
 // Its parameters are Opens ($1), Manages ($2), and the kind or today ($3).
 const (
@@ -131,16 +144,24 @@ var Soon = []Duty{
 			FROM qms_inspections i WHERE i.status IN ('PLANNED','IN_PROGRESS')` + soonAll,
 	},
 	{
+		// Whoever manages complaints and heard that nobody has one hears again when it becomes theirs.
+		Kind: notifications.TypeComplaint, Route: "GET /qms/complaints/{id}", List: "/qms/complaints", Title: "Keluhan pelanggan / A complaint of a customer",
+		Opens: []string{"qms.complaint.view", "qms.admin"}, Manages: []string{"qms.complaint.manage"},
+		Query: `WITH records AS (SELECT c.company_id,c.assigned_to AS owner,ARRAY[c.updated_by] AS by,'complaint:'||c.id||CASE WHEN c.assigned_to IS NULL THEN '' ELSE ':assigned' END AS key,c.complaint_number||' · '||c.title AS what,
+				CASE WHEN c.assigned_to IS NULL THEN ` + nobodys + ` ELSE ` + yours + ` END AS why,'/qms/complaints/'||c.id AS url,c.updated_at AS since
+			FROM customer_complaints c WHERE c.status<>'CLOSED'` + soonAll,
+	},
+	{
 		Kind: notifications.TypeQualityHold, Route: "GET /qms/holds", List: "/qms/holds", Title: "Barang ditahan / Something was put on hold",
 		Opens: []string{"qms.hold.view"}, Manages: []string{"qms.hold.manage"},
-		Query: `WITH records AS (SELECT h.company_id,NULL::bigint AS owner,ARRAY[h.created_by] AS by,'hold:'||h.id AS key,` + heldGoods + ` AS what,h.reason AS why,'/qms/holds?company='||h.company_id AS url,h.created_at AS since
+		Query: `WITH records AS (SELECT h.company_id,NULL::bigint AS owner,ARRAY[h.created_by] AS by,'hold:'||h.id AS key,` + heldGoods + ` AS what,REPLACE(h.reason,' / ','/') AS why,'/qms/holds?company='||h.company_id AS url,h.created_at AS since
 			FROM qms_holds h` + heldFrom + `WHERE h.status='ACTIVE'` + soonAll,
 	},
 	{
 		// Whoever makes the goods learns why they cannot go on.
 		Kind: notifications.TypeQualityHold, Route: "GET /mrp/work-orders/{id}/dispatch", List: "/mrp/dispatch", Title: "Perintah produksi ditahan / A production order was put on hold",
 		Opens: production,
-		Query: `WITH records AS (SELECT h.company_id,o.created_by AS owner,ARRAY[h.created_by] AS by,'hold:'||h.id AS key,o.number AS what,h.reason AS why,'/mrp/work-orders/'||o.id||'/dispatch' AS url,h.created_at AS since
+		Query: `WITH records AS (SELECT h.company_id,o.created_by AS owner,ARRAY[h.created_by] AS by,'hold:'||h.id AS key,o.number AS what,REPLACE(h.reason,' / ','/') AS why,'/mrp/work-orders/'||o.id||'/dispatch' AS url,h.created_at AS since
 			FROM qms_holds h JOIN mrp_work_orders o ON o.id=h.reference_id AND o.company_id=h.company_id WHERE h.status='ACTIVE' AND h.reference_module='WORK_ORDER'` + soonAll,
 	},
 	{
@@ -156,20 +177,31 @@ var Soon = []Duty{
 		Kind: notifications.TypeDocumentDecided, Route: "GET /documents/library/{id}", List: "/documents/library", Title: "Dokumen Anda sudah ditinjau / Your document was reviewed",
 		Opens: []string{"documents.view"},
 		Query: `WITH records AS (SELECT r.company_id,v.created_by AS owner,ARRAY[r.reviewer_id] AS by,'review-decision:'||r.id AS key,d.document_number||' · '||d.title AS what,
-				CASE r.decision WHEN 'APPROVED' THEN 'Disetujui / Approved' ELSE 'Ditolak / Refused' END||COALESCE(': '||NULLIF(BTRIM(r.comment),''),'') AS why,'/documents/library/'||d.id AS url,r.decided_at AS since,d.id AS document,'READ' AS needed
+				CASE r.decision WHEN 'APPROVED' THEN 'Disetujui'||n.note||' / Approved'||n.note ELSE 'Ditolak'||n.note||' / Refused'||n.note END AS why,'/documents/library/'||d.id AS url,r.decided_at AS since,d.id AS document,'READ' AS needed
 			FROM document_review_decisions r JOIN document_review_steps s ON s.id=r.review_step_id JOIN document_versions v ON v.id=s.document_version_id JOIN documents d ON d.id=v.document_id
+				CROSS JOIN LATERAL (SELECT COALESCE(': '||NULLIF(BTRIM(REPLACE(r.comment,' / ','/')),''),'') AS note) n
 			WHERE r.decided_at>NOW()-INTERVAL '7 days' AND v.status<>'UNDER_REVIEW'` + soonDocuments,
+	},
+	{
+		// Whoever proposed it does not decide, as documents.DecideDisposals says. After a legal hold it waits once more.
+		Kind: notifications.TypeDocumentDisposal, Route: "GET /documents/control/retention", List: "/documents/control/retention", Title: "Pemusnahan dokumen menunggu keputusan / The disposal of a document waits for a decision",
+		Opens: []string{"documents.view"}, Manages: []string{"documents.admin"},
+		Query: `WITH records AS (SELECT q.company_id,NULL::bigint AS owner,ARRAY[q.requested_by] AS by,'disposal:'||q.id||COALESCE(':'||MD5(q.error_message),'') AS key,d.document_number||' · '||d.title AS what,` + yourChoice + ` AS why,
+				'/documents/control/retention?company='||q.company_id AS url,q.created_at AS since
+			FROM disposition_requests q JOIN document_versions v ON v.id=q.document_version_id JOIN documents d ON d.id=v.document_id WHERE q.status='PENDING'
+				AND (NOT EXISTS (SELECT 1 FROM legal_holds h WHERE h.company_id=q.company_id AND h.status='ACTIVE') OR NOT document_version_held(v.id))` + soonAll,
 	},
 	{
 		// As mrp.DecisionService.mayDecide: not whoever asked or made the record, nor took a step before.
 		Kind: notifications.TypeProductionDecision, Route: "GET /mrp/decisions/{id}", List: "/mrp/decisions", Title: "Keputusan produksi / A decision about production",
 		Opens: []string{"mrp.quality.approve"},
 		Query: `WITH records AS (SELECT DISTINCT d.company_id,a.user_id AS owner,ARRAY[d.asked_by,COALESCE(o.created_by,b.created_by,0)] AS by,'decision:'||d.id||':'||d.step AS key,
-				COALESCE(o.number,p.sku||' '||b.version)||' · '||(d.rule->>'name') AS what,` + yourChoice + `||COALESCE(': '||NULLIF(d.rule->'steps'->(d.step-1)->>'name',''),'') AS why,'/mrp/decisions/'||d.id AS url,d.step_since AS since
+				COALESCE(o.number,p.sku||' '||b.version)||' · '||(d.rule->>'name') AS what,REPLACE(` + yourChoice + `,' / ',n.note||' / ')||n.note AS why,'/mrp/decisions/'||d.id AS url,d.step_since AS since
 			FROM (SELECT x.*,(x.rule->>'timeout_hours')::int>0 AND x.step_since+MAKE_INTERVAL(hours=>(x.rule->>'timeout_hours')::int)<=NOW() AS overdue FROM mrp_decisions x WHERE x.status='OPEN') d
 				LEFT JOIN mrp_work_orders o ON o.id=d.work_order_id LEFT JOIN mrp_boms b ON b.id=d.bom_id LEFT JOIN products p ON p.id=b.product_id
 				JOIN roles r ON LOWER(BTRIM(r.name)) IN (SELECT LOWER(BTRIM(x)) FROM jsonb_array_elements_text(d.rule->'steps'->(d.step-1)->'roles'||CASE WHEN d.overdue AND d.rule->>'on_timeout'='OTHERS' THEN d.rule->'other_roles' ELSE '[]' END) x)
 				JOIN rbac_user_role_assignments a ON a.role_id=r.id AND a.company_id=d.company_id AND a.branch_id IS NULL AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW())
+				CROSS JOIN LATERAL (SELECT COALESCE(': '||NULLIF(REPLACE(d.rule->'steps'->(d.step-1)->>'name',' / ','/'),''),'') AS note) n
 			WHERE NOT (COALESCE(d.overdue,FALSE) AND d.rule->>'on_timeout'='LAPSE') AND NOT EXISTS (SELECT 1 FROM mrp_decision_votes v WHERE v.decision_id=d.id AND v.decided_by=a.user_id)` + soonAll,
 	},
 	{
@@ -179,7 +211,7 @@ var Soon = []Duty{
 		Query: `WITH records AS (SELECT w.company_id,o.created_by AS owner,ARRAY[COALESCE(w.by,0)] AS by,w.key,o.number||' · '||op.name||' · '||s.name AS what,w.why,'/mrp/work-orders/'||o.id||'/dispatch' AS url,w.since
 			FROM (
 				SELECT d.company_id,d.subcontract_id,x.decided_by AS by,'supplier-outcome:'||x.id AS key,x.decided_at AS since,
-					CASE WHEN x.accepted<0 THEN 'Ditarik kembali '||TRIM_SCALE(-x.accepted)||': '||x.reason||' / Taken back '||TRIM_SCALE(-x.accepted)||': '||x.reason
+					CASE WHEN x.accepted<0 THEN 'Ditarik kembali '||TRIM_SCALE(-x.accepted)||': '||REPLACE(x.reason,' / ','/')||' / Taken back '||TRIM_SCALE(-x.accepted)||': '||REPLACE(x.reason,' / ','/')
 						ELSE 'Diterima '||TRIM_SCALE(x.accepted)||', kembali '||TRIM_SCALE(x.returned)||', ditolak '||TRIM_SCALE(x.rejected)||' / Accepted '||TRIM_SCALE(x.accepted)||', back '||TRIM_SCALE(x.returned)||', refused '||TRIM_SCALE(x.rejected) END AS why
 				FROM mrp_subcontract_outcomes x JOIN mrp_subcontract_deliveries d ON d.id=x.delivery_id WHERE x.decided_at>NOW()-INTERVAL '7 days'
 				UNION ALL
@@ -190,7 +222,7 @@ var Soon = []Duty{
 	{
 		// Of the last run only, as each replaces what the one before has proposed. Whoever presses the button sees it.
 		Kind: notifications.TypePlanningNews, Route: "GET /mrp/exceptions", List: "/mrp/exceptions", Title: "Hasil perencanaan / What planning has found",
-		Opens: production, Manages: []string{"mrp.manage", "mrp.planner"},
+		Opens: production, Manages: []string{"mrp.manage", "mrp.planner"}, Worded: true,
 		Query: `WITH records AS (SELECT r.company_id,NULL::bigint AS owner,ARRAY[]::bigint[] AS by,'planning-run:'||r.id AS key,
 				'Perlu dipesan: '||r.new_orders||', perlu dilihat: '||r.new_findings||' / To order: '||r.new_orders||', to look at: '||r.new_findings AS what,
 				'Baru sejak perhitungan sebelumnya / New since the run before' AS why,'/mrp/exceptions?company='||r.company_id AS url,r.created_at AS since
@@ -220,11 +252,11 @@ var Daily = []Duty{
 	{
 		// The worker makes a work order of a schedule within the hour. One that is still due on the day after has none.
 		Kind: notifications.TypeMaintenanceDue, Route: "GET /cmms/pm-schedules", List: "/cmms/pm-schedules", Title: "Perawatan berkala jatuh tempo / Regular maintenance due",
-		Opens: []string{"cmms.plan.view"}, Manages: []string{"cmms.plan.manage"},
-		Query: `WITH records AS (SELECT x.company_id,NULL::bigint AS owner,` + nobody + ` AS by,x.what||CASE WHEN x.day<$3::date THEN ': tidak menjadi perintah kerja / did not become a work order' ELSE '' END AS what,x.day FROM (
-				SELECT p.company_id,p.name||' · '||a.name AS what,p.next_due_date AS day FROM pm_schedules p JOIN assets a ON a.id=p.asset_id WHERE p.active AND p.next_due_date IS NOT NULL
+		Opens: []string{"cmms.plan.view"}, Manages: []string{"cmms.plan.manage"}, Worded: true,
+		Query: `WITH records AS (SELECT x.company_id,NULL::bigint AS owner,` + nobody + ` AS by,CASE WHEN x.day<$3::date THEN x.what||': tidak menjadi perintah kerja / '||x.what||': did not become a work order' ELSE x.what END AS what,x.day FROM (
+				SELECT p.company_id,REPLACE(p.name||' · '||a.name,' / ','/') AS what,p.next_due_date AS day FROM pm_schedules p JOIN assets a ON a.id=p.asset_id WHERE p.active AND p.next_due_date IS NOT NULL
 				UNION ALL
-				SELECT p.company_id,p.name||' · '||a.name,(m.reading_date` + jakarta + ` FROM pm_schedules p JOIN assets a ON a.id=p.asset_id
+				SELECT p.company_id,REPLACE(p.name||' · '||a.name,' / ','/'),(m.reading_date` + jakarta + ` FROM pm_schedules p JOIN assets a ON a.id=p.asset_id
 					JOIN LATERAL (SELECT value,reading_date FROM meter_readings r WHERE r.asset_id=p.asset_id AND r.reading_type=p.meter_reading_type ORDER BY r.reading_date DESC,r.id DESC LIMIT 1) m ON m.value>=p.next_due_meter
 					WHERE p.active AND p.next_due_date IS NULL AND (m.reading_date` + jakarta + `<$3::date) x` + dailyAll,
 	},

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -23,8 +24,11 @@ const ChoicesPage = "/settings/notices"
 // DaysAhead is how many days before something is due people hear of it, unless their company has chosen otherwise.
 const DaysAhead = 3
 
+// Inbox is where people find all notices that they have got in the app.
+const Inbox = "/notices"
+
 // Choices is the page on which people choose how they get each kind of notice, and on which those who manage a company say
-// how early its people hear of what is due.
+// how early its people hear of what is due; and the page with the notices themselves.
 type Choices struct {
 	pool      *pgxpool.Pool
 	logger    *slog.Logger
@@ -50,6 +54,8 @@ func NewChoices(pool *pgxpool.Pool, logger *slog.Logger, templates *view.Engine,
 func (c *Choices) MountRoutes(r chi.Router, inCompany ...func(http.Handler) http.Handler) {
 	r.Get(ChoicesPage, c.show)
 	r.Post(ChoicesPage, c.save)
+	r.Get(Inbox, c.inbox)
+	r.Post(Inbox+"/read", c.read)
 	r.With(inCompany...).With(c.rbac.RequireAny(shared.PermOrgEdit)).Post(ChoicesPage+"/company", c.saveCompany)
 }
 
@@ -61,7 +67,6 @@ type choice struct {
 
 func (c *Choices) show(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	sess := shared.SessionFromContext(ctx)
 	person, ok := recipientID(r)
 	if !ok {
 		http.Redirect(w, r, shared.SignInPage(r), http.StatusSeeOther)
@@ -101,10 +106,81 @@ func (c *Choices) show(w http.ResponseWriter, r *http.Request) {
 		}
 		data["Days"], data["Manages"] = strconv.Itoa(days), slices.Contains(granted, shared.PermOrgEdit)
 	}
-	token, _ := c.csrf.EnsureToken(ctx, sess)
-	if err := c.templates.Render(w, "pages/settings_notices.html", view.TemplateData{Title: "Notifikasi / Notices", CSRFToken: token, Flash: sess.PopFlash(), CurrentPath: r.URL.Path, Data: data}); err != nil {
+	c.render(w, r, "settings_notices", "Pilihan notifikasi / Choices of notices", data)
+}
+
+func (c *Choices) render(w http.ResponseWriter, r *http.Request, page, title string, data map[string]any) {
+	sess := shared.SessionFromContext(r.Context())
+	token, _ := c.csrf.EnsureToken(r.Context(), sess)
+	if err := c.templates.Render(w, "pages/"+page+".html", view.TemplateData{Title: title, CSRFToken: token, Flash: sess.PopFlash(), CurrentPath: r.URL.Path, Data: data}); err != nil {
 		c.failed(w, r, err)
 	}
+}
+
+const inboxRows = 50
+
+// inbox shows the notices of somebody, the newest first: those that they have not read, those that they have, or all.
+func (c *Choices) inbox(w http.ResponseWriter, r *http.Request) {
+	person, ok := recipientID(r)
+	if !ok {
+		http.Redirect(w, r, shared.SignInPage(r), http.StatusSeeOther)
+		return
+	}
+	state := r.URL.Query().Get("show")
+	if state != "UNREAD" && state != "READ" {
+		state = ""
+	}
+	repo := NewRepository(c.pool)
+	found, err := repo.List(r.Context(), person, state, shared.FormID(r.URL.Query().Get("before")), inboxRows+1)
+	if err != nil {
+		c.failed(w, r, err)
+		return
+	}
+	unread, err := repo.UnreadCount(r.Context(), person)
+	if err != nil {
+		c.failed(w, r, err)
+		return
+	}
+	type notice struct {
+		Notification
+		Lines []string // each in both languages, or a name
+	}
+	notices := make([]notice, min(len(found), inboxRows))
+	for i := range notices {
+		notices[i] = notice{found[i], strings.Split(found[i].Body, "\n")}
+		if !strings.HasPrefix(found[i].URL, "/") || strings.HasPrefix(found[i].URL, "//") {
+			notices[i].URL = "" // as the bell does
+		}
+	}
+	data := map[string]any{"Notices": notices, "Show": state, "Unread": unread, "Chooses": len(c.groups) > 0, "From": r.URL.Query().Get("before") != ""}
+	if len(found) > inboxRows {
+		data["Older"] = notices[inboxRows-1].ID
+	}
+	c.render(w, r, "notices", "Notifikasi / Notices", data)
+}
+
+// read marks one notice as read, or all of them.
+func (c *Choices) read(w http.ResponseWriter, r *http.Request) {
+	person, ok := recipientID(r)
+	if !ok {
+		http.Redirect(w, r, shared.SignInPage(r), http.StatusSeeOther)
+		return
+	}
+	repo, now, err := NewRepository(c.pool), time.Now(), error(nil)
+	if id := shared.FormID(r.PostFormValue("id")); id > 0 {
+		_, err = repo.MarkRead(r.Context(), person, id, now) // one that is not theirs, or was read before, changes nothing
+	} else {
+		_, err = repo.MarkAllRead(r.Context(), person, now)
+	}
+	if err != nil {
+		c.failed(w, r, err)
+		return
+	}
+	back := Inbox
+	if show := r.PostFormValue("show"); show == "UNREAD" || show == "READ" {
+		back += "?show=" + show
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 func (c *Choices) chosen(ctx context.Context, person int64) (map[string]Channels, error) {

@@ -793,7 +793,7 @@ func main() {
 	teller := duties.NewTeller(pool, notificationDispatcher, profile.Offers)
 	handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskNoticesSoon, Handler: jobs.HandleNoticesSoon(logger, teller)}, jobs.TaskHandler{Type: jobs.TaskNoticesDaily, Handler: jobs.HandleNoticesDaily(logger, teller)})
 	cron = append(cron, jobs.CronRegistration{Spec: "2-59/5 * * * *", Task: asynq.NewTask(jobs.TaskNoticesSoon, nil), Options: []asynq.Option{asynq.MaxRetry(0)}}, // it comes round again soon enough
-		jobs.CronRegistration{Spec: "50 23,0,1 * * *", Task: asynq.NewTask(jobs.TaskNoticesDaily, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // at 6:50 in Jakarta, and twice more for a worker that was away
+		jobs.CronRegistration{Spec: "50 23,0-4 * * *", Task: asynq.NewTask(jobs.TaskNoticesDaily, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // at 6:50 in Jakarta, and every hour until noon for a worker that was away
 	if paymentResults != nil {
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskPaymentResults, Handler: jobs.HandlePaymentResults(paymentResults.Look)})
 		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPaymentResults, nil), Options: []asynq.Option{asynq.MaxRetry(3)}})

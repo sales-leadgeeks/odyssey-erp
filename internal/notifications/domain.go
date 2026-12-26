@@ -33,8 +33,10 @@ const (
 	TypeCorrectiveAction     = "corrective_action"
 	TypeInspectionAssigned   = "inspection_assigned"
 	TypeQualityHold          = "quality_hold"
+	TypeComplaint            = "complaint"
 	TypeDocumentReview       = "document_review"
 	TypeDocumentDecided      = "document_decided"
+	TypeDocumentDisposal     = "document_disposal"
 	TypeProductionDecision   = "production_decision"
 	TypeSupplierWork         = "supplier_work"
 	TypePlanningNews         = "planning_news"
@@ -75,8 +77,9 @@ type Message struct {
 	DedupeKey   string
 	Type        string
 	Title       string
-	Body        string
+	Body        string // of lines, each "Indonesian / English" or a name
 	URL         string
+	CompanyID   int64 // that it is about, if its address does not say so
 }
 
 type Channels struct {

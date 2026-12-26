@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,9 +201,9 @@ func TestMaintenanceFindsItsPeople(t *testing.T) {
 // not decide is not asked.
 func TestQualityFindsItsPeople(t *testing.T) {
 	d := newDesk(newHTTPSuiteFor(t, "full"), app.ReleaseProfileFull)
-	company, _, _ := d.company("A")
+	company, customer, _ := d.company("A")
 	other, _, _ := d.company("B")
-	boss := []string{"qms.ncr.view", "qms.ncr.create", "qms.ncr.manage", "qms.capa.view", "qms.capa.create", "qms.capa.manage", "qms.capa.verify", "qms.inspection.view", "qms.inspection.execute", "qms.hold.view", "qms.hold.manage"}
+	boss := []string{"qms.complaint.view", "qms.complaint.manage", "qms.ncr.view", "qms.ncr.create", "qms.ncr.manage", "qms.capa.view", "qms.capa.create", "qms.capa.manage", "qms.capa.verify", "qms.inspection.view", "qms.inspection.execute", "qms.hold.view", "qms.hold.manage"}
 	d.user("chief", company, boss...)
 	d.user("deputy", company, boss...)
 	d.user("stranger", other, boss...)
@@ -267,6 +268,24 @@ func TestQualityFindsItsPeople(t *testing.T) {
 	d.hears("deputy", "Cek awal | Belum ada yang ditugaskan")
 	silence()
 
+	// A complaint goes to those who manage them until one of them has it, and hears so.
+	complain := func(who, title, assignee string) string {
+		t.Helper()
+		d.tells(who, "/qms/complaints", url.Values{"customer_id": {fmt.Sprint(customer)}, "title": {title}, "description": {"x"}, "severity": {"LOW"}, "assigned_to": {assignee}}, "recorded")
+		return "/qms/complaints/" + latest("customer_complaints")
+	}
+	complaint := complain("chief", "Bocor / Rusak", "")
+	d.soon()
+	d.hears("deputy", "complaint: Keluhan pelanggan / A complaint of a customer | CMPL-")
+	silence()
+	d.tells("chief", complaint+"/status", url.Values{"status": {"TRIAGED"}, "assigned_to": {d.text(`SELECT id::text FROM users WHERE email=$1`, d.email("deputy"))}}, "Saved")
+	d.soon()
+	d.hears("deputy", "Bocor/Rusak | Ditugaskan kepada Anda / Assigned to you")
+	complain("chief", "Lecet", fmt.Sprint(worker))
+	d.soon()
+	d.hears("deputy", "Lecet | Pemegangnya tidak dapat membukanya lagi") // the worker cannot open it
+	silence()
+
 	product := d.product(company, "Baut")
 	d.tells("deputy", "/qms/holds", url.Values{"product": {d.text(`SELECT sku FROM products WHERE id=$1`, product)}, "reason": {"Diduga cacat"}}, "")
 	require.EqualValues(t, 1, d.id(`SELECT COUNT(*) FROM qms_holds WHERE company_id=$1`, company))
@@ -300,7 +319,7 @@ func TestDocumentsFindTheirReviewers(t *testing.T) {
 	d.hears("author")
 	d.tells("first", at+"/review", url.Values{"step_id": {step}, "decision": {"REJECTED"}, "comments": {"Halaman 2 kosong"}}, "recorded")
 	d.soon()
-	d.hears("author", "document_decided: Dokumen Anda sudah ditinjau / Your document was reviewed | ")
+	d.hears("author", "Terbuka | Ditolak: Halaman 2 kosong / Refused: Halaman 2 kosong")
 	for _, who := range []string{"first", "second", "reader"} {
 		d.hears(who)
 	}
@@ -322,6 +341,23 @@ func TestDocumentsFindTheirReviewers(t *testing.T) {
 	d.hears("second")
 	d.soon()
 	d.hears("author")
+
+	// Whoever proposed to dispose of something does not decide. Nobody is asked about what a legal hold keeps.
+	d.user("archivist", company, "documents.view", "documents.admin")
+	old := l.document(a, "Lama", 0)
+	d.tells("author", fmt.Sprintf("/documents/control/%d/versions/%d/dispose", old, l.version(a, old)), url.Values{"reason": {"over"}}, "Disposal proposed")
+	d.exec(`INSERT INTO legal_holds(company_id,name,scope_type,scope_id,issued_by) VALUES($1,'Case','COMPANY',$1,$2)`, company, author)
+	d.soon()
+	d.hears("archivist")
+	d.exec(`UPDATE legal_holds SET status='RELEASED' WHERE company_id=$1`, company)
+	d.soon()
+	d.hears("archivist", "document_disposal: Pemusnahan dokumen menunggu keputusan / The disposal of a document waits for a decision | ")
+	d.exec(`UPDATE disposition_requests SET error_message='Put on hold after the approval; decide again' WHERE company_id=$1`, company)
+	d.soon()
+	d.hears("archivist", "Lama | Menunggu keputusan Anda")
+	for _, who := range []string{"author", "first", "second", "reader"} {
+		d.hears(who)
+	}
 }
 
 // TestProductionFindsItsPeople: a decision goes from step to step, and whoever planned an order hears what became of the
@@ -343,7 +379,7 @@ func TestProductionFindsItsPeople(t *testing.T) {
 	_, number, _ := f.draft()
 	at := f.asks(f.c, "ORDER_RELEASE", number)
 	d.soon()
-	d.hears("lead", "production_decision: Keputusan produksi / A decision about production | "+number+" · Pintu ORDER_RELEASE | Menunggu keputusan Anda / Waits for your decision: Produksi")
+	d.hears("lead", "production_decision: Keputusan produksi / A decision about production | "+number+" · Pintu ORDER_RELEASE | Menunggu keputusan Anda: Produksi / Waits for your decision: Produksi")
 	d.hears("deputy", number)
 	silence()
 	vote := f.voteFor("1", "approve", "")
@@ -432,6 +468,7 @@ func TestEveryMorningPeopleHearWhatIsDue(t *testing.T) {
 	d.hears("chief", "Nobody")
 	silence()
 	d.exec(`DELETE FROM work_orders WHERE company_id=$1`, company)
+	d.mails = nil
 
 	// Each of the others once, with what has no owner for those who manage it.
 	asset := d.id(`INSERT INTO assets(company_id,code,name,warranty_expiry) VALUES($1,'P-1','Pompa',$2) RETURNING id`, company, day(2))
@@ -451,13 +488,22 @@ func TestEveryMorningPeopleHearWhatIsDue(t *testing.T) {
 	d.exec(`INSERT INTO mrp_subcontract_operations(company_id,operation_id,supplier_id,sent_quantity) VALUES($1,$2,$3,5)`, company, step, supplier)
 	d.daily(morning)
 	d.hears("chief",
-		fmt.Sprintf("maintenance_due: Perawatan berkala jatuh tempo / Regular maintenance due | Oli · Pompa: tidak menjadi perintah kerja / did not become a work order (%s) | Filter · Pompa (%s)", day(-1), day(1)),
+		fmt.Sprintf("maintenance_due: Perawatan berkala jatuh tempo / Regular maintenance due | Oli · Pompa: tidak menjadi perintah kerja (%[1]s) / Oli · Pompa: did not become a work order (%[1]s) | Filter · Pompa (%[2]s)", day(-1), day(1)),
 		fmt.Sprintf("warranty_ends: Garansi aset berakhir / The warranty of assets ends | P-1 · Pompa (%s)", day(2)),
 		"spare_parts_low: Suku cadang hampir habis / Spare parts run low | S-1 · Baut: 3 PCS",
 		fmt.Sprintf("nonconformities_due: Ketidaksesuaian jatuh tempo / Nonconformities due | N-1 · Retak (%s)", day(0)),
 		fmt.Sprintf("production_late: Perintah produksi terlambat / Production orders are late | MO-1 · %s (%s)", d.text(`SELECT name FROM products WHERE id=$1`, product), day(-1)),
 		"supplier_work_late: Pekerjaan pemasok belum kembali / Work of suppliers is not back | MO-1 · Cat · ",
 		fmt.Sprintf("bank_feed_failed: Mutasi bank gagal diambil / Transactions could not be fetched from the bank | snapbank (%s)", day(-1)))
+	mails := map[string][]string{}
+	for _, mail := range d.mails {
+		mails[mail.To] = append(mails[mail.To], mail.Subject+"\n"+mail.Body)
+	}
+	require.Len(t, mails[d.email("chief")], 1, "one email with all of it")
+	for _, part := range []string{"Jatuh tempo dan terlambat hari ini / Due and late today", "<h3>Perawatan berkala", "<h3>Garansi aset", "<h3>Suku cadang", "<h3>Ketidaksesuaian", "<h3>Perintah produksi", "<h3>Pekerjaan pemasok", "<h3>Mutasi bank", "S-1 · Baut: 3 PCS"} {
+		require.Contains(t, mails[d.email("chief")][0], part)
+	}
+	require.Len(t, mails[d.email("mechanic")], 1)
 	d.hears("mechanic", fmt.Sprintf("corrective_actions_due: Tindakan perbaikan jatuh tempo / Corrective actions due | C-1 · Cetakan (%s)", day(-2)), fmt.Sprintf("inspections_due: Pemeriksaan mutu jatuh tempo / Quality inspections due | Cek (%s)", day(1)))
 	silence()
 
@@ -471,6 +517,19 @@ func TestEveryMorningPeopleHearWhatIsDue(t *testing.T) {
 	d.exec(`DELETE FROM notifications WHERE type='maintenance_due'`)
 	d.daily(morning)
 	d.hears("chief", fmt.Sprintf("Nanti · Pompa (%s)", day(9)))
+
+	// Whoever works in another company as well reads which one it is about.
+	d.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,user_id,role_id FROM rbac_user_role_assignments WHERE user_id=$2`, other, mechanic)
+	d.exec(`UPDATE companies SET name='PT '||name WHERE id=$1`, company)
+	order("Two", mechanic, jakarta(1, "08:00"))
+	d.soon()
+	d.hears("mechanic", "work_order_assigned: Perintah kerja pemeliharaan · PT A / A maintenance work order · PT A | Two · Two")
+	d.mails = nil
+	d.daily(morning.AddDate(0, 0, 2))
+	d.hears("mechanic", "work_orders_due: Perintah kerja jatuh tempo · PT A / Maintenance work orders due · PT A | Two · Two", "corrective_actions_due: Tindakan perbaikan jatuh tempo · PT A", "inspections_due: ")
+	for _, mail := range d.mails {
+		require.Equal(t, mail.To == d.email("mechanic"), strings.Contains(mail.Body, "PT A"), "only for whoever works in several")
+	}
 }
 
 // TestPeopleChooseTheirNotices for each kind: in the app, by email, both or not at all.
@@ -487,7 +546,8 @@ func TestPeopleChooseTheirNotices(t *testing.T) {
 			require.Contains(t, shown, kind.Name)
 			if !kind.Always {
 				kinds.Add("kind", kind.Type)
-				require.Contains(t, shown, `name="email" value="`+kind.Type+`" aria-label="Email" checked`, "without a choice both ways")
+				require.Contains(t, shown, `name="email" value="`+kind.Type+`" aria-labelledby="kind-`+kind.Type+` email-`+kind.Type+`" checked`, "without a choice both ways")
+				require.Contains(t, shown, `id="kind-`+kind.Type+`">`, "whoever hears the box hears of which kind it is")
 			}
 		}
 	}
@@ -526,7 +586,7 @@ func TestPeopleChooseTheirNotices(t *testing.T) {
 	d.hears("mechanic", "W-2")
 	mailed()
 	choose(nil, []string{kind})
-	require.Regexp(t, `name="in_app" value="`+kind+`" aria-label="[^"]*">.*name="email" value="`+kind+`" aria-label="Email" checked>`, d.people["mechanic"].do(http.MethodGet, page, nil, nil).Body.String())
+	require.Regexp(t, `name="in_app" value="`+kind+`" aria-labelledby="[^"]*">(?s:.*)name="email" value="`+kind+`" aria-labelledby="[^"]*" checked>`, d.people["mechanic"].do(http.MethodGet, page, nil, nil).Body.String())
 	order()
 	d.hears("mechanic")
 	mailed(title)
@@ -540,6 +600,11 @@ func TestPeopleChooseTheirNotices(t *testing.T) {
 	d.hears("mechanic", "W-5")
 	require.Zero(t, d.id(`SELECT COUNT(*) FROM notification_preferences WHERE user_id=$1 AND notification_type=$2`, mechanic, notifications.TypePasswordReset), "it comes always")
 	require.Zero(t, d.id(`SELECT COUNT(*) FROM notification_preferences WHERE user_id=$1`, boss))
+
+	// Also when a choice is stored that the page does not offer.
+	d.exec(`INSERT INTO notification_preferences(user_id,notification_type,in_app_enabled,email_enabled) VALUES($1,$2,FALSE,FALSE)`, mechanic, notifications.TypePasswordReset)
+	d.people["mechanic"].do(http.MethodPost, "/settings/security/password", url.Values{"current_password": {suitePassword}, "new_password": {"another-one-8"}, "confirm_password": {"another-one-8"}}, nil)
+	d.hears("mechanic", "password_reset: Password changed")
 
 	// A release shows the kinds that it sends, and v0.10-core has no such page.
 	f := newHTTPSuiteFor(t, "v0.11-finance")
@@ -556,6 +621,67 @@ func TestPeopleChooseTheirNotices(t *testing.T) {
 	c = f.signIn("clerk")
 	require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, page, nil, nil).Code)
 	require.NotContains(t, c.do(http.MethodGet, "/settings", nil, nil).Body.String(), page)
+	require.Equal(t, http.StatusNotFound, c.do(http.MethodGet, notifications.Inbox, nil, nil).Code)
+	require.NotContains(t, c.do(http.MethodGet, "/settings", nil, nil).Body.String(), `href="`+notifications.Inbox+`"`)
+}
+
+// TestAllNoticesOfSomebody are on a page: those that they have not read, those that they have, and the older ones.
+func TestAllNoticesOfSomebody(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	reader, other := f.user("reader", company, "cmms.work_order.view"), f.user("other", company, "cmms.work_order.view")
+	f.exec(`INSERT INTO notifications(recipient_id,type,title,body,url,created_at) SELECT $1,'work_orders_due','N-'||LPAD(g::text,2,'0'),'','/cmms/work-orders',NOW()-g*INTERVAL '1 hour' FROM generate_series(1,60) g`, reader)
+	secret := f.id(`INSERT INTO notifications(recipient_id,type,title,body,url) VALUES($1,'x','Rahasia','','/x') RETURNING id`, other)
+	first := f.id(`INSERT INTO notifications(recipient_id,type,title,body,url) VALUES($1,'x','Judul / Title',$2,'javascript:alert(1)') RETURNING id`, reader, "W-1 <b>\nDitugaskan / Assigned")
+	c := f.signIn("reader")
+	shows := func(path string, want ...string) string {
+		t.Helper()
+		w := c.do(http.MethodGet, path, nil, nil)
+		require.Equal(t, http.StatusOK, w.Code)
+		body := w.Body.String()
+		for _, text := range want {
+			require.Contains(t, body, text)
+		}
+		require.NotContains(t, body, "Rahasia")
+		require.NotContains(t, body, "javascript:")
+		return body
+	}
+	page := shows("/notices", "61 not read yet", "Judul / Title", "<p>W-1 &lt;b&gt;</p><p>Ditugaskan / Assigned</p>", ">N-49<", `href="/cmms/work-orders" data-notification-id="`)
+	require.NotContains(t, page, ">N-50<")
+	require.Contains(t, page, `href="/notices">Semua notifikasi / All notices`, "the bell leads there")
+	older := fmt.Sprintf("/notices?show=&amp;before=%d", f.id(`SELECT id FROM notifications WHERE recipient_id=$1 AND title='N-49'`, reader))
+	require.Contains(t, page, older)
+	page = shows(strings.ReplaceAll(older, "&amp;", "&"), ">N-50<", ">N-60<", "Newest")
+	require.NotContains(t, page, ">N-49<")
+	require.NotContains(t, page, "Older")
+	require.NotContains(t, shows(fmt.Sprintf("/notices?before=%d", secret)), ">N-", "a place among those of somebody else is none")
+
+	w := c.do(http.MethodPost, "/notices/read", url.Values{"id": {fmt.Sprint(first)}, "show": {"UNREAD"}}, nil)
+	require.Equal(t, "/notices?show=UNREAD", w.Header().Get("Location"))
+	require.NotContains(t, shows("/notices?show=UNREAD", "60 not read yet", ">N-01<"), "Judul")
+	require.NotContains(t, shows("/notices?show=READ", "Judul"), ">N-01<")
+	c.do(http.MethodPost, "/notices/read", url.Values{"id": {fmt.Sprint(secret)}}, nil)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM notifications WHERE id=$1 AND read_at IS NOT NULL`, secret))
+	c.do(http.MethodPost, "/notices/read", nil, nil)
+	shows("/notices?show=UNREAD", "Everything has been read", "No notices")
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM notifications WHERE id=$1 AND read_at IS NOT NULL`, secret))
+}
+
+// TestTheWorkerSaysWhoIsLeftOut: whoever manages something for one branch only does not hear of what nobody has.
+func TestTheWorkerSaysWhoIsLeftOut(t *testing.T) {
+	d := newDesk(newHTTPSuiteFor(t, "full"), app.ReleaseProfileFull)
+	company, _, _ := d.company("A")
+	before, err := d.teller.InOneBranch(t.Context())
+	require.NoError(t, err)
+	d.user("chief", company, "qms.ncr.view", "qms.ncr.manage")
+	branch := d.user("branch", company, "qms.ncr.view", "qms.ncr.manage")
+	d.exec(`UPDATE rbac_user_role_assignments SET branch_id=$1 WHERE user_id=$2`, d.id(`INSERT INTO branches(company_id,code,name) VALUES($1,$2,'x') RETURNING id`, company, "B"+d.suffix), branch)
+	after, err := d.teller.InOneBranch(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, before+1, after)
+	var log strings.Builder
+	require.NoError(t, jobs.HandleNoticesDaily(slog.New(slog.NewTextHandler(&log, nil)), d.teller)(t.Context(), asynq.NewTask(jobs.TaskNoticesDaily, nil)))
+	require.Contains(t, log.String(), "one branch only")
 }
 
 // TestTenThousandThingsAreOneNotice: on the first day, or after an import, nobody gets thousands of them, and the worker is

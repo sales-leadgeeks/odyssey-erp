@@ -6,6 +6,7 @@ type Kind struct {
 	Name  string // "Indonesian / English"
 	Route string // of the pages that it is about; a release that does not serve them has no such notice
 	// Always is for what people have to learn even if somebody else has got into their account and would rather hide it.
+	// The dispatcher sees to it, whatever is stored about them.
 	Always bool
 }
 
@@ -40,6 +41,7 @@ var Kinds = []Group{
 		{Type: TypeNonconformity, Name: "Ketidaksesuaian untuk Anda, atau menunggu keputusan / A nonconformity for you, or for a decision", Route: "GET /qms/ncrs/{id}"},
 		{Type: TypeCorrectiveAction, Name: "Tindakan perbaikan untuk Anda, atau menunggu verifikasi / A corrective action for you, or to verify", Route: "GET /qms/capas/{id}"},
 		{Type: TypeInspectionAssigned, Name: "Pemeriksaan untuk Anda, atau yang belum ditugaskan / An inspection for you, or for nobody yet", Route: "GET /qms/inspections/{id}"},
+		{Type: TypeComplaint, Name: "Keluhan pelanggan untuk Anda, atau yang belum ditugaskan / A complaint of a customer for you, or for nobody yet", Route: "GET /qms/complaints/{id}"},
 		{Type: TypeQualityHold, Name: "Barang atau perintah produksi ditahan / Goods or a production order on hold", Route: "GET /qms/holds"},
 		{Type: TypeNonconformitiesDue, Name: "Setiap pagi: ketidaksesuaian jatuh tempo / Every morning: nonconformities due", Route: "GET /qms/ncrs"},
 		{Type: TypeCorrectiveActionsDue, Name: "Setiap pagi: tindakan perbaikan jatuh tempo / Every morning: corrective actions due", Route: "GET /qms/capas"},
@@ -48,6 +50,7 @@ var Kinds = []Group{
 	{"Dokumen / Documents", []Kind{
 		{Type: TypeDocumentReview, Name: "Dokumen menunggu tinjauan Anda / A document waits for your review", Route: "GET /documents/library/{id}"},
 		{Type: TypeDocumentDecided, Name: "Dokumen Anda disetujui atau ditolak / Your document was approved or refused", Route: "GET /documents/library/{id}"},
+		{Type: TypeDocumentDisposal, Name: "Pemusnahan dokumen menunggu orang kedua / The disposal of a document waits for a second person", Route: "GET /documents/control/retention"},
 		{Type: TypeDocumentReviewsDue, Name: "Setiap pagi: tinjauan yang menunggu / Every morning: reviews that wait", Route: "GET /documents/library"},
 	}},
 	{"Produksi / Production", []Kind{
@@ -88,3 +91,16 @@ var Kinds = []Group{
 		{Type: TypeEventsParked, Name: "Berita antar modul berhenti / News between modules that has stopped", Route: "GET /settings/integrations/{id}"},
 	}},
 }
+
+// always are the kinds that nobody can switch off.
+var always = func() map[string]bool {
+	kinds := map[string]bool{}
+	for _, group := range Kinds {
+		for _, kind := range group.Kinds {
+			if kind.Always {
+				kinds[kind.Type] = true
+			}
+		}
+	}
+	return kinds
+}()

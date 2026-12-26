@@ -23,9 +23,16 @@ has chosen: how many days ahead its people hear of what is due.
 ## Who gets what
 
 Everybody chooses on `/settings/notices` how they get each kind of notice: in the app, by email, both or not at all. Without a
-choice they get it both ways. That one's password was changed always comes. The page shows the kinds that the release sends;
-SMS and WhatsApp will be added to it with messaging. Whoever switches a kind on again hears of what is new from then on, not of
+choice they get it both ways. What is about somebody's own security always comes, both ways, whatever is stored: a new password,
+an identity of a provider that was linked, and a password for emergencies that was used (`Always` in `kinds.go`; the dispatcher
+sees to it). The page shows the kinds that the release sends; SMS and WhatsApp will be added to it with messaging. Whoever switches a kind on again hears of what is new from then on, not of
 what they have missed. `v0.10-core` has no such page.
+
+`/notices` lists everything that somebody has got in the app: what they have not read, what they have, and what is older. The bell
+shows the latest ten and leads there. Titles and lines are written as "Indonesian / English", and a page shows one side; whatever
+people wrote stands on both sides, without that mark in it (`notifications.AddToBoth`).
+
+A notice names the company if whoever gets it works in several.
 
 All kinds are in `internal/notifications/kinds.go`, with their names. `TestEveryKindThatIsSentCanBeChosen` reads the code and
 fails when a module sends one that is not there.
@@ -35,7 +42,9 @@ fails when a module sends one that is not there.
 `internal/duties` tells people what waits for them. Each duty is one statement about what waits now; who hears of it is the same
 for all: active people who may open the page in that company. What nobody has, or whose holder cannot open it any more, goes to
 those who manage it for the whole company. Whoever brought it about themselves is left out. A role that is held in one branch is
-enough for what somebody has in person.
+enough for what somebody has in person, but not for what nobody has, because records do not say of which branch they are. Older
+roles are often of this sort: every morning the worker writes into its log how many people that leaves out. Give them the role
+for the whole company if they should hear of it.
 
 **Within minutes** (`notices:soon`, every five minutes), once for each occasion:
 
@@ -48,8 +57,10 @@ enough for what somebody has in person.
 | Corrective action: opened, or found not effective | its owner | `qms.capa.manage` |
 | Corrective action to verify | | `qms.capa.verify`, but not its owner |
 | Quality inspection | its inspector | `qms.inspection.execute` |
+| Complaint of a customer | whoever has it | `qms.complaint.manage` |
 | Hold | who made the production order that is on hold | `qms.hold.manage` in any case |
 | Document to review | the reviewer, if one is named | `documents.review`, `documents.approve`, but not its author |
+| Disposal of a document, unless a legal hold keeps it; again when a hold has undone the approval | | `documents.admin`, but not who proposed it |
 | Document approved or refused | its author | nobody |
 | Decision about production | who has a role of the step, and those who stand in after its time limit | nobody |
 | Work of a supplier accepted, refused or taken back | who made the production order | `mrp.manage` |
@@ -58,8 +69,8 @@ enough for what somebody has in person.
 More than three new things of a kind at once are one notice with the first five and a count. So nobody gets thousands of them on
 the day on which these notices begin, or after an import.
 
-**Every morning** (`notices:daily`, at 06:50 in Jakarta, and again at 07:50 and 08:50 for a worker that was away), one notice for
-each kind with the first five, a count and a link to the list. It has what is late, and what is due within the days that the
+**Every morning** (`notices:daily`, at 06:50 in Jakarta, and every hour until 11:50 for a worker that was away), one notice for
+each kind with the first five, a count and a link to the list, and one email with all of them. It has what is late, and what is due within the days that the
 company has chosen: three, unless somebody with `org.edit` enters another number on `/settings/notices`. It comes every day until
 it is done.
 
@@ -93,7 +104,9 @@ mark another user's records.
 
 POST requests require the standard CSRF token. The workspace bell loads the
 recent list and unread count, then calls the mark-read endpoints as the user
-opens notification links or selects **Mark all read**.
+opens notification links or selects **Mark all as read**. It opens and closes
+like the menu of the user, also with the keyboard: Enter opens it, Escape
+closes it and goes back to the bell.
 
 ## Other notices
 

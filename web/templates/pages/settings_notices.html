@@ -1,20 +1,23 @@
 {{ define "pages/settings_notices.html" }}{{ template "layouts/base.html" . }}{{ end }}
-{{ define "title" }}Notifikasi / Notices{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
 {{ $d := .Data }}{{ $csrf := .CSRFToken }}
 <div class="page-container">
     <header class="page-header">
-        <div class="page-header__content"><h1 class="page-title">Notifikasi / Notices</h1><p class="page-subtitle">Pilih bagaimana Anda menerima setiap jenis. Anda hanya menerima kabar tentang halaman yang boleh Anda buka. / Choose how you get each kind. You only hear of pages that you may open.</p></div>
-        <div class="page-header__actions"><a class="btn btn--secondary" href="/settings">Pengaturan / Settings</a></div>
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Pilih bagaimana Anda menerima setiap jenis. Anda hanya menerima kabar tentang halaman yang boleh Anda buka. / Choose how you get each kind. You only hear of pages that you may open.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/notices">Notifikasi Anda / Your notices</a> <a class="btn btn--secondary" href="/settings">Pengaturan / Settings</a></div>
     </header>
     <div class="page-content">
         <form method="post" action="/settings/notices"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
             {{ range $i, $group := $d.Groups }}<section class="card" aria-labelledby="group-{{ $i }}">
                 <h2 class="card__title" id="group-{{ $i }}">{{ $group.Name }}</h2>
-                <div class="table-wrap mt-4"><table class="table" aria-labelledby="group-{{ $i }}">
-                    <thead><tr><th>Jenis / Kind</th><th>Di aplikasi / In the app</th><th>Email</th></tr></thead>
-                    <tbody>{{ range $group.Choices }}<tr><td>{{ .Name }}</td>{{ if .Always }}<td colspan="2">Selalu / Always</td>{{ else }}<td><input type="hidden" name="kind" value="{{ .Type }}"><input class="check__input" type="checkbox" name="in_app" value="{{ .Type }}" aria-label="Di aplikasi / In the app"{{ if .InApp }} checked{{ end }}></td><td><input class="check__input" type="checkbox" name="email" value="{{ .Type }}" aria-label="Email"{{ if .Email }} checked{{ end }}></td>{{ end }}</tr>{{ end }}</tbody>
-                </table></div>
+                <ul class="notice-choices mt-4">{{ range $group.Choices }}
+                    <li class="notice-choice"><span class="notice-choice__name" id="kind-{{ .Type }}">{{ .Name }}</span>
+                        {{ if .Always }}<span class="text-muted">Selalu, di aplikasi dan lewat email / Always, in the app and by email</span>{{ else }}<input type="hidden" name="kind" value="{{ .Type }}">
+                        <label class="check"><input class="check__input" type="checkbox" name="in_app" value="{{ .Type }}" aria-labelledby="kind-{{ .Type }} app-{{ .Type }}"{{ if .InApp }} checked{{ end }}><span id="app-{{ .Type }}">Di aplikasi / In the app</span></label>
+                        <label class="check"><input class="check__input" type="checkbox" name="email" value="{{ .Type }}" aria-labelledby="kind-{{ .Type }} email-{{ .Type }}"{{ if .Email }} checked{{ end }}><span id="email-{{ .Type }}">Email</span></label>{{ end }}
+                    </li>{{ end }}
+                </ul>
             </section>{{ end }}
             <button type="submit" class="btn btn--primary mt-4">Simpan pilihan / Save the choices</button>
         </form>
