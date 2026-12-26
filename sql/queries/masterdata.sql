@@ -31,7 +31,7 @@ UPDATE taxes SET code = $1, name = $2, rate = $3 WHERE id = $4;
 -- =============================================================================
 
 -- name: GetCategory :one
-SELECT id, code, name, parent_id, company_id, created_at, updated_at FROM categories WHERE id = $1;
+SELECT id, code, name, parent_id, company_id, created_at, updated_at FROM categories WHERE id = @id AND (company_id = @company_id::bigint OR company_id IS NULL);
 
 -- name: CreateCategory :one
 INSERT INTO categories (code, name, created_at, updated_at, company_id)
@@ -39,7 +39,8 @@ VALUES ($1, $2, $3, $4, sqlc.narg(company_id))
 RETURNING id, code, name, parent_id, company_id, created_at, updated_at;
 
 -- name: UpdateCategory :exec
-UPDATE categories SET code = $1, name = $2, updated_at = $3 WHERE id = $4;
+UPDATE categories SET code = @code, name = @name, updated_at = @updated_at
+WHERE id = @id AND (company_id = @company_id::bigint OR company_id IS NULL);
 
 -- =============================================================================
 -- SUPPLIERS (id, code, name, phone, email, address, is_active) - no timestamps
@@ -47,7 +48,7 @@ UPDATE categories SET code = $1, name = $2, updated_at = $3 WHERE id = $4;
 
 -- name: GetSupplier :one
 SELECT id, code, name, phone, email, address, is_active, company_id, tax_id
-FROM suppliers WHERE id = $1;
+FROM suppliers WHERE id = @id AND (company_id = @company_id::bigint OR company_id IS NULL);
 
 -- name: CreateSupplier :one
 INSERT INTO suppliers (code, name, phone, email, address, is_active, company_id, tax_id)
@@ -57,7 +58,7 @@ RETURNING id, code, name, phone, email, address, is_active, company_id;
 -- name: UpdateSupplier :exec
 UPDATE suppliers 
 SET code = $1, name = $2, phone = $3, email = $4, address = $5, is_active = $6, tax_id = @tax_id
-WHERE id = $7;
+WHERE id = $7 AND (company_id = @company_id::bigint OR company_id IS NULL);
 
 -- =============================================================================
 -- COMPANIES (id, code, name, address, tax_id, created_at, updated_at)
@@ -85,7 +86,7 @@ WHERE id = $6;
 
 -- name: GetBranch :one
 SELECT id, company_id, code, name, address, created_at, updated_at 
-FROM branches WHERE id = $1;
+FROM branches WHERE company_id = $1 AND id = $2;
 
 -- name: CreateBranch :one
 INSERT INTO branches (company_id, code, name, address, created_at, updated_at) 
@@ -94,8 +95,8 @@ RETURNING id, company_id, code, name, address, created_at, updated_at;
 
 -- name: UpdateBranch :exec
 UPDATE branches 
-SET company_id = $1, code = $2, name = $3, address = $4, updated_at = $5 
-WHERE id = $6;
+SET code = $3, name = $4, address = $5, updated_at = $6
+WHERE company_id = $1 AND id = $2;
 
 -- =============================================================================
 -- WAREHOUSES (id, branch_id, code, name, address, created_at, updated_at)

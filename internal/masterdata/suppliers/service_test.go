@@ -20,7 +20,7 @@ func (r *crudRepo) List(context.Context, shared.ListFilters) ([]Supplier, int, e
 	}
 	return out, len(out), nil
 }
-func (r *crudRepo) Get(_ context.Context, id int64) (Supplier, error) {
+func (r *crudRepo) Get(_ context.Context, _, id int64) (Supplier, error) {
 	v, ok := r.items[id]
 	if !ok {
 		return Supplier{}, shared.ErrNotFound
@@ -33,7 +33,7 @@ func (r *crudRepo) Create(_ context.Context, v Supplier) (Supplier, error) {
 	r.items[v.ID] = v
 	return v, nil
 }
-func (r *crudRepo) Update(_ context.Context, id int64, v Supplier) error {
+func (r *crudRepo) Update(_ context.Context, _, id int64, v Supplier) error {
 	if _, ok := r.items[id]; !ok {
 		return shared.ErrNotFound
 	}
@@ -76,10 +76,10 @@ func TestServiceValidate(t *testing.T) {
 func TestServiceRejectsInvalidIDsBeforeRepository(t *testing.T) {
 	svc := NewService(nil)
 	ctx := context.Background()
-	if _, err := svc.Get(ctx, 0); err == nil {
+	if _, err := svc.Get(ctx, 1, 0); err == nil {
 		t.Fatal("Get() accepted an invalid ID")
 	}
-	if err := svc.Update(ctx, 0, Supplier{}); err == nil {
+	if err := svc.Update(ctx, 1, 0, Supplier{}); err == nil {
 		t.Fatal("Update() accepted an invalid ID")
 	}
 	if err := svc.Delete(ctx, 0); err == nil {
@@ -99,10 +99,10 @@ func TestServiceCRUD(t *testing.T) {
 		t.Fatalf("List() = %d, %v", total, err)
 	}
 	created.Name = "Updated"
-	if err := svc.Update(ctx, created.ID, created); err != nil {
+	if err := svc.Update(ctx, 1, created.ID, created); err != nil {
 		t.Fatal(err)
 	}
-	got, err := svc.Get(ctx, created.ID)
+	got, err := svc.Get(ctx, 1, created.ID)
 	if err != nil || got.Name != "Updated" {
 		t.Fatalf("Get() = %#v, %v", got, err)
 	}

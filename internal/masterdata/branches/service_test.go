@@ -20,7 +20,7 @@ func (r *crudRepo) List(context.Context, shared.ListFilters) ([]Branch, int, err
 	}
 	return items, len(items), nil
 }
-func (r *crudRepo) Get(_ context.Context, id int64) (Branch, error) {
+func (r *crudRepo) Get(_ context.Context, _, id int64) (Branch, error) {
 	item, ok := r.items[id]
 	if !ok {
 		return Branch{}, shared.ErrNotFound
@@ -77,7 +77,7 @@ func TestServiceValidate(t *testing.T) {
 func TestServiceRejectsInvalidIDsBeforeRepository(t *testing.T) {
 	svc := NewService(nil)
 	ctx := context.Background()
-	if _, err := svc.Get(ctx, 0); err == nil {
+	if _, err := svc.Get(ctx, 1, 0); err == nil {
 		t.Fatal("Get() accepted an invalid ID")
 	}
 	if err := svc.Update(ctx, 0, Branch{}); err == nil {
@@ -104,7 +104,7 @@ func TestServiceCRUD(t *testing.T) {
 	if err := svc.Update(ctx, created.ID, updated); err != nil {
 		t.Fatal(err)
 	}
-	got, err := svc.Get(ctx, created.ID)
+	got, err := svc.Get(ctx, 1, created.ID)
 	if err != nil || got.Name != "Updated" {
 		t.Fatalf("Get() = %#v, %v", got, err)
 	}

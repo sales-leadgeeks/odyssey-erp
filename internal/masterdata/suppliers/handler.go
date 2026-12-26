@@ -66,7 +66,7 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supplier, err := h.service.Get(r.Context(), id)
+	supplier, err := h.service.Get(r.Context(), shared.ScopeFrom(r.Context()).CompanyID, id)
 	if err != nil {
 		h.logger.Error("get supplier failed", "error", err, "id", id)
 		http.Error(w, "Supplier not found", http.StatusNotFound)
@@ -123,7 +123,7 @@ func (h *Handler) EditForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supplier, err := h.service.Get(r.Context(), id)
+	supplier, err := h.service.Get(r.Context(), shared.ScopeFrom(r.Context()).CompanyID, id)
 	if err != nil {
 		h.logger.Error("get supplier failed", "error", err, "id", id)
 		http.Error(w, "Supplier not found", http.StatusNotFound)
@@ -159,7 +159,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		IsActive: r.PostFormValue("is_active") == "on", ForEveryone: r.PostFormValue("for_everyone") == "on",
 	}
 
-	err = h.service.Update(r.Context(), id, supplier)
+	err = h.service.Update(r.Context(), shared.ScopeFrom(r.Context()).CompanyID, id, supplier)
 	if err != nil {
 		h.logger.Error("update supplier failed", "error", err, "id", id)
 		supplier.ID = id

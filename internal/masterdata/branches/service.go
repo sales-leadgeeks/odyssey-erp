@@ -19,11 +19,11 @@ func (s *Service) List(ctx context.Context, filters shared.ListFilters) ([]Branc
 	return s.repo.List(ctx, filters)
 }
 
-func (s *Service) Get(ctx context.Context, id int64) (Branch, error) {
+func (s *Service) Get(ctx context.Context, companyID, id int64) (Branch, error) {
 	if id <= 0 {
 		return Branch{}, errors.New("invalid branch ID")
 	}
-	return s.repo.Get(ctx, id)
+	return s.repo.Get(ctx, companyID, id)
 }
 
 func (s *Service) Create(ctx context.Context, branch Branch) (Branch, error) {

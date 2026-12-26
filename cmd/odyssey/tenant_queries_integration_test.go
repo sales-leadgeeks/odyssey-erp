@@ -22,6 +22,10 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/branches"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/categories"
+	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/suppliers"
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
@@ -95,6 +99,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		periodLookups(pool),
 		connectionLookups(pool),
 		closingLookups(pool),
+		masterDataLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -234,6 +239,36 @@ func closingLookups(pool *pgxpool.Pool) []ownedLookup {
 			return packs.MarkFailed(ctx, company, id, "suite")
 		}},
 		{name: "month of a board pack", table: "accounting_periods", call: found(packs.GetPeriod)},
+	}
+}
+
+// masterDataLookups ask in the name of the owner of the record: for anybody else shared.Find,
+// which reads the scope of the request, refuses before the query runs.
+func masterDataLookups(pool *pgxpool.Pool) []ownedLookup {
+	asOwner := func(table string, call func(ctx context.Context, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			var owner int64
+			if err := pool.QueryRow(ctx, `SELECT company_id FROM `+table+` WHERE id=$1`, id).Scan(&owner); err != nil {
+				return nil // fails the test
+			}
+			return call(mdshared.WithScope(ctx, mdshared.Scope{CompanyID: owner, Companies: []int64{owner}}), company, id)
+		}
+	}
+	branch, category, supplier := branches.NewRepository(pool), categories.NewRepository(pool), suppliers.NewRepository(pool)
+	const own = `INSERT INTO categories(company_id, code, name) VALUES (1, 'SUITE', 'Suite')`
+	return []ownedLookup{
+		{name: "branch", table: "branches", call: asOwner("branches", found(branch.Get))},
+		{name: "branch changed", table: "branches", changes: true, call: asOwner("branches", func(ctx context.Context, company, id int64) error {
+			return branch.Update(ctx, id, branches.Branch{CompanyID: company, Code: "X", Name: "X"})
+		})},
+		{name: "category", table: "categories", insert: own, call: asOwner("categories", found(category.Get))},
+		{name: "category changed", table: "categories", insert: own, changes: true, call: asOwner("categories", func(ctx context.Context, company, id int64) error {
+			return category.Update(ctx, company, id, categories.Category{Code: "X", Name: "X"})
+		})},
+		{name: "supplier", table: "suppliers", call: asOwner("suppliers", found(supplier.Get))},
+		{name: "supplier changed", table: "suppliers", changes: true, call: asOwner("suppliers", func(ctx context.Context, company, id int64) error {
+			return supplier.Update(ctx, company, id, suppliers.Supplier{Code: "X", Name: "X"})
+		})},
 	}
 }
 

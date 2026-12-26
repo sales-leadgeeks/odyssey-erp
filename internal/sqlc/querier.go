@@ -351,7 +351,7 @@ type Querier interface {
 	// =============================================================================
 	// BRANCHES (id, company_id, code, name, address, created_at, updated_at)
 	// =============================================================================
-	GetBranch(ctx context.Context, id int64) (Branch, error)
+	GetBranch(ctx context.Context, arg GetBranchParams) (Branch, error)
 	GetByDocNumber(ctx context.Context, arg GetByDocNumberParams) (DeliveryOrder, error)
 	GetByID(ctx context.Context, id int64) (DeliveryOrder, error)
 	GetCAPA(ctx context.Context, arg GetCAPAParams) (Capa, error)
@@ -360,7 +360,7 @@ type Querier interface {
 	// =============================================================================
 	// CATEGORIES (id, code, name, created_at, updated_at, parent_id nullable)
 	// =============================================================================
-	GetCategory(ctx context.Context, id int64) (GetCategoryRow, error)
+	GetCategory(ctx context.Context, arg GetCategoryParams) (GetCategoryRow, error)
 	GetCollaborationSession(ctx context.Context, sessionToken string) (DocCollaborationSession, error)
 	GetCollaborationSessionByID(ctx context.Context, id int64) (DocCollaborationSession, error)
 	GetCompany(ctx context.Context, id int64) (GetCompanyRow, error)
@@ -482,7 +482,7 @@ type Querier interface {
 	// =============================================================================
 	// SUPPLIERS (id, code, name, phone, email, address, is_active) - no timestamps
 	// =============================================================================
-	GetSupplier(ctx context.Context, id int64) (Supplier, error)
+	GetSupplier(ctx context.Context, arg GetSupplierParams) (Supplier, error)
 	GetSupplierAudit(ctx context.Context, arg GetSupplierAuditParams) (SupplierAudit, error)
 	GetSupplierContractByVersion(ctx context.Context, arg GetSupplierContractByVersionParams) (SupplierContract, error)
 	GetSupplierQuality(ctx context.Context, arg GetSupplierQualityParams) (SupplierQuality, error)
