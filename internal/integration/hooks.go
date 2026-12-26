@@ -255,6 +255,18 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 			parts = append(parts, difference)
 		}
 	}
+	// What a provider paid has a journal of its own kind.
+	provider := ""
+	if side == "ap" {
+		var result string
+		err := tx.QueryRow(ctx, `SELECT result_id FROM payment_settlement_effect_links WHERE company_id=$1 AND entity_type='ap_payment' AND entity_id=$2::bigint::text`, whose.Company, paymentID).Scan(&result)
+		if err == nil {
+			provider = fmt.Sprintf("MIDTRANS_IRIS:%d:%s", whose.Company, result)
+			parts = append(parts, part{providerJournal, provider, day})
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
 	slices.SortStableFunc(parts, func(a, b part) int { return a.Day.Compare(b.Day) }) // as every journal locks its month
 	for _, p := range parts {
 		month, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, p.Day)
@@ -265,8 +277,29 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 			return err
 		}
 	}
-	return nil
+	if provider == "" {
+		return nil
+	}
+	// The money came back, but not what the provider charged for sending it.
+	return h.postWithDifference(ctx, tx, document{providerJournal + ".FEE", provider + ":FEE", "Fee of a payment that came back", ownerOfAPPayment, paymentID}, day, actorID, func(*Hooks) ([]journals.PostingLineInput, error) {
+		// Its journal debits the payable first and then the fee, if there is one, and ends with the bank.
+		var fee, bank int64
+		var charged string
+		err := tx.QueryRow(ctx, `WITH l AS (SELECT l.id,l.account_id,l.debit FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id WHERE s.module=$1 AND s.ref_id=$2)
+			SELECT f.account_id,f.debit::text,(SELECT account_id FROM l ORDER BY id DESC LIMIT 1) FROM l f WHERE f.debit>0 ORDER BY f.id OFFSET 1 LIMIT 1`, providerJournal, uuid.NewSHA1(uuid.Nil, []byte(provider))).Scan(&fee, &charged, &bank)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		amount, err := fx.ParseDecimal(charged)
+		return []journals.PostingLineInput{debitOf(fee, amount), debitOf(bank, fx.Decimal{}.Sub(amount))}, err
+	})
 }
+
+// providerJournal is the source of the journals of payments that a provider made, see treasury.TreasurySettlementEffects.
+const providerJournal = "FINANCE.MIDTRANS_IRIS"
 
 func moveKey(side string, paymentID, allocationID int64) string {
 	return fmt.Sprintf("%sPAY:%d:MOVE:%d", strings.ToUpper(side), paymentID, allocationID)

@@ -175,6 +175,13 @@ func (c *Config) IsProduction() bool {
 	return c != nil && c.AppEnv == "production"
 }
 
+// PaysThroughProviders reports whether suppliers can be paid through a connected provider: everywhere in the full
+// product, where each company decides about it, and in the sandbox of v0.11-finance.
+func (c *Config) PaysThroughProviders() bool {
+	profile, err := ParseReleaseProfile(c.ReleaseProfile)
+	return err == nil && (profile == ReleaseProfileFull || profile == ReleaseProfileV011Finance && c.IsFinanceSandbox())
+}
+
 // IsFinanceSandbox reports whether the process is running in the isolated
 // finance-automation certification environment. The environment is kept
 // distinct from staging so a v0.11 profile cannot be mistaken for the bounded

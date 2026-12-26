@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -32,7 +30,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/awss3"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/dhl"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/midtrans"
-	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/midtransiris"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/mockpay"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/oidc"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
@@ -47,6 +44,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/payout"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
@@ -302,6 +300,7 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskPaymentReconciliation:     {},
 	jobs.TaskConnectorDeadLetterAudit:  {},
 	jobs.TaskFinancePaymentRecovery:    {},
+	jobs.TaskPaymentResults:            {},
 }
 
 // taskTypeEnabledForProfile reports whether a task type is registered and
@@ -549,60 +548,7 @@ func main() {
 	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
 	connectorsRegistry.Register("midtrans", midtrans.NewAdapter(logger, vault, providerOptions))
 	connectorsRepo := connectors.NewRepository(pool)
-	treasuryRepo := treasury.NewPGRepository(pool)
 	financeAutomationSettings := automation.NewRepository(pool)
-	var paymentCoordinator *payments.Coordinator
-	financePaymentEnabled := cfg.IsFinanceSandbox() && strings.EqualFold(strings.TrimSpace(cfg.ReleaseProfile), string(app.ReleaseProfileV011Finance))
-	if financePaymentEnabled {
-		irisAdapter := midtransiris.NewAdapter(logger, vault, midtransiris.Options{
-			ProviderOptions: providerOptions,
-			SandboxOnly:     cfg.IsFinanceSandbox(),
-			ConnectionResolver: func(ctx context.Context, ref automation.ConnectionRef) (*connectors.Connection, error) {
-				conn, err := connectorsRepo.GetConnection(ctx, ref.CompanyID, ref.ConnectionID)
-				if err != nil {
-					return nil, err
-				}
-				if conn.CompanyID != ref.CompanyID {
-					return nil, fmt.Errorf("midtrans iris: connection company mismatch")
-				}
-				return &conn, nil
-			},
-			ScopedBeneficiaryResolver: func(ctx context.Context, connection automation.ConnectionRef, ref string) (midtransiris.Beneficiary, error) {
-				const prefix = "bank-account:"
-				value := strings.TrimPrefix(strings.TrimSpace(ref), prefix)
-				accountID, parseErr := strconv.ParseInt(value, 10, 64)
-				if parseErr != nil || accountID <= 0 {
-					return midtransiris.Beneficiary{}, fmt.Errorf("invalid bank account reference")
-				}
-				account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, connection.CompanyID, accountID)
-				if accountErr != nil {
-					return midtransiris.Beneficiary{}, accountErr
-				}
-				if account.CompanyID != connection.CompanyID {
-					return midtransiris.Beneficiary{}, fmt.Errorf("bank account is outside connection company scope")
-				}
-				bank := account.RoutingNumber
-				if strings.TrimSpace(bank) == "" {
-					bank = account.BankName
-				}
-				return midtransiris.Beneficiary{
-					Name:    fmt.Sprintf("Supplier %d", account.SupplierID),
-					Account: account.AccountNumber,
-					Bank:    bank,
-				}, nil
-			},
-		})
-		// Register one canonical Midtrans Iris key; the router normalizes the
-		// persisted hyphenated spelling and rejects duplicate normalized aliases.
-		paymentRouter := payments.NewProviderRouter(map[string]payments.ExecutionPort{
-			midtransiris.Provider: irisAdapter,
-			"midtransiris":        irisAdapter,
-			"iris":                irisAdapter,
-		})
-		paymentAuthorizer := payments.NewSeparationAuthorizer(automation.Settings{})
-		paymentAuthorizer.SettingsForCompany = financeAutomationSettings.Settings
-		paymentCoordinator = payments.NewCoordinator(paymentRouter, payments.NewPostgresStore(pool), paymentAuthorizer)
-	}
 	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger))
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
 	notificationDispatcher.SetMessaging(connectorsService)
@@ -638,13 +584,14 @@ func main() {
 		fmt.Sprintf("finance-worker-%d", os.Getpid()),
 		logger,
 	)
-	var financeSettlementService *payments.SettlementService
+	financePaymentEnabled := cfg.PaysThroughProviders()
+	var paymentResults *payments.Watcher
 	if financePaymentEnabled {
-		financeSettlementService = payments.NewPostgresSettlementService(pool, treasury.NewTreasurySettlementEffects())
-	}
-	if err := payments.RegisterPaymentExecutionHandlers(financeAutomationDispatcher, paymentCoordinator, financeSettlementService); err != nil {
-		logger.Error("register payment execution handlers", slog.Any("error", err))
-		os.Exit(1)
+		desk := payout.New(pool, connectorsRepo, treasury.NewPGRepository(pool), payout.Options{Providers: providerOptions, Vault: vault, TestOnly: !cfg.IsProduction()}, logger)
+		if paymentResults, err = desk.Work(financeAutomationDispatcher); err != nil {
+			logger.Error("register payment execution handlers", slog.Any("error", err))
+			os.Exit(1)
+		}
 	}
 	var financePaymentRecovery *payments.PaymentRecoveryScanner
 	if financePaymentEnabled {
@@ -784,6 +731,10 @@ func main() {
 	if profile != app.ReleaseProfileV010Core { // where neither lots nor the comparison have a page
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskStockWatch, Handler: jobs.HandleStockWatch(logger, pool, notificationDispatcher)})
 		cron = append(cron, jobs.CronRegistration{Spec: "40 23 * * *", Task: asynq.NewTask(jobs.TaskStockWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // before work begins in Jakarta
+	}
+	if paymentResults != nil {
+		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskPaymentResults, Handler: jobs.HandlePaymentResults(paymentResults.Look)})
+		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPaymentResults, nil), Options: []asynq.Option{asynq.MaxRetry(3)}})
 	}
 	if financePaymentRecovery != nil {
 		handlers = append(handlers, jobs.TaskHandler{

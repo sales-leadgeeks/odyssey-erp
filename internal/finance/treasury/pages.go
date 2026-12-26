@@ -31,6 +31,7 @@ const (
 type Pages struct {
 	*OperationsHandler
 	service *Service
+	payouts *Payouts // nil where payments go to the bank as a file only
 	pool    *pgxpool.Pool
 	queries *sqlc.Queries
 }
@@ -39,6 +40,9 @@ type Pages struct {
 func NewPages(shell *OperationsHandler, service *Service, pool *pgxpool.Pool) *Pages {
 	return &Pages{OperationsHandler: shell, service: service, pool: pool, queries: sqlc.New(pool)}
 }
+
+// SetPayouts lets batches go through a provider.
+func (p *Pages) SetPayouts(payouts *Payouts) { p.payouts = payouts }
 
 // SetPages adds the pages.
 func (h *Handler) SetPages(pages *Pages) { h.pages = pages }
@@ -71,6 +75,9 @@ func (p *Pages) mount(r chi.Router, require func(...string) func(http.Handler) h
 	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches/{id}/items/{item_id}/remove", p.removeItem)
 	r.With(require(shared.PermFinancePaymentPropose, shared.PermFinancePaymentApprove)).Post("/batches/{id}/send-back", p.batchAction)
 	r.With(require(duties...)).Post("/batches/{id}/drop", p.batchAction)
+	r.With(require(shared.PermFinancePaymentExecute, shared.PermFinancePaymentApprove)).Post("/batches/{id}/items/{item_id}/stop", p.decide)
+	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/items/{item_id}/found", p.decide)
+	r.With(require(shared.PermFinancePaymentApprove)).Post("/batches/{id}/items/{item_id}/absent", p.decide)
 }
 
 func (p *Pages) may(r *http.Request, permission string) bool {
@@ -373,10 +380,22 @@ func (p *Pages) batch(w http.ResponseWriter, r *http.Request) {
 		p.failed(w, r, err)
 		return
 	}
-	items, err := p.service.repo.ListPaymentBatchItems(r.Context(), identity.CompanyID, id)
+	items, err := p.queries.TreasuryBatchPayments(r.Context(), sqlc.TreasuryBatchPaymentsParams{CompanyID: identity.CompanyID, BatchID: id})
 	if err != nil {
 		p.failed(w, r, err)
 		return
+	}
+	var connections []Connection
+	if p.payouts != nil && batch.Status == "APPROVED" {
+		if connections, err = p.payouts.Connections(r.Context(), identity.CompanyID); err != nil {
+			p.failed(w, r, err)
+			return
+		}
+	}
+	through, unsent := false, false // a provider, and what can be sent to it again
+	for _, item := range items {
+		through = through || item.State != ""
+		unsent = unsent || batch.Status == "PROCESSING" && item.Status == "ACTIVE" && (item.State == "" || item.State == "APPROVED" && strings.HasPrefix(item.Command, "DEAD_LETTERED"))
 	}
 	people, err := p.queries.TreasuryBatchPeople(r.Context(), sqlc.TreasuryBatchPeopleParams{ID: id, CompanyID: identity.CompanyID})
 	if err != nil {
@@ -384,7 +403,25 @@ func (p *Pages) batch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.render(w, r, "pages/finance/payment_batch.html", batch.ReferenceCode, map[string]any{
-		"Batch": batch, "Items": items, "People": people, "May": p.duties(r), "Mine": batch.ProposedBy == identity.UserID, "Editable": editable(batch.Status), "Today": shared.BusinessToday().Format(time.DateOnly)})
+		"Batch": batch, "Items": items, "People": people, "May": p.duties(r), "Mine": batch.ProposedBy == identity.UserID, "Editable": editable(batch.Status), "Today": shared.BusinessToday().Format(time.DateOnly), "Connections": connections, "Through": through, "Unsent": unsent, "User": identity.UserID})
+}
+
+// decide says what is to become of a payment that goes through a provider.
+func (p *Pages) decide(w http.ResponseWriter, r *http.Request) {
+	identity, _ := shared.IdentityFromContext(r.Context())
+	id, _ := treasuryParamID(r, "id")
+	item, _ := treasuryParamID(r, "item_id")
+	if p.payouts == nil {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	what := lastPart(r)
+	said := map[string]string{
+		StopPayment:   "Pembayaran dihentikan; tagihannya dapat dibayar lagi / The payment is stopped; its invoice can be paid again",
+		FoundPayment:  "Nomornya dicatat; hasilnya dibukukan begitu penyedia membayar / The number is recorded; the result is booked as soon as the provider has paid",
+		AbsentPayment: "Dicatat; sisa tagihannya dapat dibayar lagi / Recorded; what is left of the invoice can be paid again",
+	}[what]
+	p.done(w, r, fmt.Sprintf("%s/%d", batchesPath, id), said, p.payouts.Decide(r.Context(), identity.CompanyID, id, item, identity.UserID, what, r.PostFormValue("number")))
 }
 
 func (p *Pages) removeItem(w http.ResponseWriter, r *http.Request) {
@@ -412,6 +449,14 @@ func (p *Pages) batchAction(w http.ResponseWriter, r *http.Request) {
 	case "export":
 		said = "Berkas untuk bank siap diunduh / The file for the bank is ready"
 		_, err = p.service.ExportBatch(r.Context(), identity.CompanyID, id, identity.UserID, &CSVEncoder{})
+	case "execute":
+		if p.payouts == nil {
+			err = refuse("Perusahaan ini tidak mengirim batch lewat penyedia pembayaran / This company does not send batches through a payment provider")
+			break
+		}
+		connection, _ := strconv.ParseInt(r.PostFormValue("connection_id"), 10, 64)
+		said = "Pembayaran sedang dikirim; hasilnya muncul di sini / The payments are being sent; the results appear here"
+		_, err = p.payouts.Send(r.Context(), identity.CompanyID, id, connection, identity.UserID)
 	case "settle":
 		said = "Pembayaran dicatat di utang / The payments are recorded in payables"
 		var paidAt time.Time

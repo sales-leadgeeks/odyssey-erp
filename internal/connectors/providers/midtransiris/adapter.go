@@ -281,32 +281,40 @@ func (a *Adapter) ValidateConnection(ctx context.Context, ref automation.Connect
 // stable idempotency identity; retries should use Lookup when the outcome is
 // unknown and must never blindly create another payout.
 func (a *Adapter) Submit(ctx context.Context, ref automation.ConnectionRef, instruction payments.Instruction) (payments.Submission, error) {
+	// Before anything is sent it is certain that nothing arrives, and the caller has to know that.
+	unsent := func(category automation.ErrorCategory, code string, err error) (payments.Submission, error) {
+		return payments.Submission{}, providerError("submit", category, code, err)
+	}
 	if err := validateConnectionRef(ref); err != nil {
-		return payments.Submission{}, err
+		return unsent(automation.ErrorInvalidRequest, "CONNECTION", err)
 	}
 	if instruction.Reference.Connection != ref {
-		return payments.Submission{}, fmt.Errorf("%w: instruction connection mismatch", automation.ErrInvalidReference)
+		return unsent(automation.ErrorInvalidRequest, "CONNECTION", fmt.Errorf("%w: instruction connection mismatch", automation.ErrInvalidReference))
 	}
 	if err := instruction.Validate(); err != nil {
-		return payments.Submission{}, err
+		return unsent(automation.ErrorInvalidRequest, "INSTRUCTION", err)
 	}
 	if err := validateIDR(instruction.Amount); err != nil {
-		return payments.Submission{}, err
+		return unsent(automation.ErrorInvalidRequest, "CURRENCY", err)
 	}
 	creds, err := a.resolveCredentials(ctx, ref)
 	if err != nil {
-		return payments.Submission{}, err
+		return unsent(automation.ErrorConfiguration, "CREDENTIALS", err)
 	}
 	beneficiary, err := a.resolveBeneficiary(ctx, ref, instruction.BeneficiaryRef, instruction.BeneficiaryName)
 	if err != nil {
-		return payments.Submission{}, err
+		category := automation.ErrorTransient
+		if errors.Is(err, ErrInvalidBeneficiary) {
+			category = automation.ErrorInvalidRequest
+		}
+		return unsent(category, "BENEFICIARY", err)
 	}
 
 	var result payoutResult
 	if creds.biSnap() {
 		body, marshalErr := a.biSnapSubmitBody(instruction, beneficiary)
 		if marshalErr != nil {
-			return payments.Submission{}, marshalErr
+			return unsent(automation.ErrorInvalidRequest, "ENCODE", marshalErr)
 		}
 		result, err = a.biSnapPayout(ctx, ref, creds, instruction, body)
 	} else {
@@ -319,7 +327,7 @@ func (a *Adapter) Submit(ctx context.Context, ref automation.ConnectionRef, inst
 			Notes:              payoutNotes(instruction),
 		}}})
 		if marshalErr != nil {
-			return payments.Submission{}, fmt.Errorf("midtrans iris: encode payout: %w", marshalErr)
+			return unsent(automation.ErrorInvalidRequest, "ENCODE", marshalErr)
 		}
 		result, err = a.legacyPayout(ctx, ref, creds, instruction, body)
 	}
@@ -327,7 +335,7 @@ func (a *Adapter) Submit(ctx context.Context, ref automation.ConnectionRef, inst
 		return payments.Submission{}, err
 	}
 	if err := validateReturnedAmount("submit", instruction.Amount, result.Amount); err != nil {
-		return payments.Submission{}, err
+		return payments.Submission{}, markAmbiguous(err)
 	}
 	providerID := strings.TrimSpace(result.ReferenceNo)
 	if providerID == "" {
@@ -577,10 +585,10 @@ func (a *Adapter) legacyPayout(ctx context.Context, ref automation.ConnectionRef
 	}
 	var decoded legacyPayoutResponse
 	if err := json.Unmarshal(responseBody, &decoded); err != nil {
-		return payoutResult{}, providerError("submit", automation.ErrorPermanent, "INVALID_RESPONSE", err)
+		return payoutResult{}, providerError("submit", automation.ErrorAmbiguous, "INVALID_RESPONSE", err)
 	}
 	if len(decoded.Payouts) == 0 {
-		return payoutResult{}, classifyProviderResponse("submit", resp.StatusCode, decoded.ErrorMessage, decoded.Errors, "")
+		return payoutResult{}, markAmbiguous(classifyProviderResponse("submit", resp.StatusCode, decoded.ErrorMessage, decoded.Errors, ""))
 	}
 	payout := decoded.Payouts[0]
 	if isFailureStatus(payout.Status) {
@@ -588,7 +596,7 @@ func (a *Adapter) legacyPayout(ctx context.Context, ref automation.ConnectionRef
 	}
 	amount, amountErr := exactAmount(payout.Amount, instruction.Amount.Currency)
 	if amountErr != nil && strings.TrimSpace(payout.Amount) != "" {
-		return payoutResult{}, providerError("submit", automation.ErrorPermanent, "INVALID_AMOUNT", amountErr)
+		return payoutResult{}, providerError("submit", automation.ErrorAmbiguous, "INVALID_AMOUNT", amountErr)
 	}
 	return payoutResult{ReferenceNo: payout.ReferenceNo, Status: payout.Status, Amount: amount, OccurredAt: parseProviderTime(payout.CreatedAt, payout.UpdatedAt), EndToEndReference: payout.Notes, ErrorCode: payout.ErrorCode, ErrorMessage: payout.ErrorMessage}, nil
 }
@@ -610,7 +618,7 @@ func (a *Adapter) legacyLookup(ctx context.Context, ref automation.ConnectionRef
 	if amountErr != nil && strings.TrimSpace(decoded.Amount) != "" {
 		return payoutResult{}, providerError("lookup", automation.ErrorPermanent, "INVALID_AMOUNT", amountErr)
 	}
-	return payoutResult{ReferenceNo: firstNonEmpty(decoded.ReferenceNo, payoutRef.ObjectID), Status: decoded.Status, Amount: amount, OccurredAt: parseProviderTime(decoded.CreatedAt, decoded.UpdatedAt), EndToEndReference: decoded.Notes, ErrorCode: decoded.ErrorCode, ErrorMessage: decoded.ErrorMessage}, nil
+	return payoutResult{ReferenceNo: firstNonEmpty(decoded.ReferenceNo, payoutRef.ObjectID), Status: decoded.Status, Amount: amount, OccurredAt: parseProviderTime(decoded.UpdatedAt, decoded.CreatedAt), EndToEndReference: decoded.Notes, ErrorCode: decoded.ErrorCode, ErrorMessage: decoded.ErrorMessage}, nil
 }
 
 func (a *Adapter) legacyCancel(ctx context.Context, ref automation.ConnectionRef, creds Credentials, payoutRef automation.ExternalReference) (payoutResult, error) {
@@ -648,7 +656,7 @@ func (a *Adapter) biSnapPayout(ctx context.Context, ref automation.ConnectionRef
 	}
 	decoded, err := decodeBISNAPResponse(responseBody)
 	if err != nil {
-		return payoutResult{}, providerError("submit", automation.ErrorPermanent, "INVALID_RESPONSE", err)
+		return payoutResult{}, providerError("submit", automation.ErrorAmbiguous, "INVALID_RESPONSE", err)
 	}
 	if !biSnapSuccess(resp.StatusCode, decoded) {
 		return payoutResult{}, classifyProviderResponse("submit", resp.StatusCode, decoded.ResponseMessage, nil, decoded.ResponseCode)
@@ -657,7 +665,7 @@ func (a *Adapter) biSnapPayout(ctx context.Context, ref automation.ConnectionRef
 	amountCurrency := firstNonEmpty(decoded.Amount.Currency, decoded.TransAmount.Currency, instruction.Amount.Currency)
 	amount, amountErr := exactAmount(amountValue, amountCurrency)
 	if amountErr != nil && strings.TrimSpace(amountValue) != "" {
-		return payoutResult{}, providerError("submit", automation.ErrorPermanent, "INVALID_AMOUNT", amountErr)
+		return payoutResult{}, providerError("submit", automation.ErrorAmbiguous, "INVALID_AMOUNT", amountErr)
 	}
 	return payoutResult{ReferenceNo: firstNonEmpty(decoded.ReferenceNo, decoded.PartnerReferenceNo, decoded.OriginalReferenceNo, decoded.OriginalPartnerReferenceNo), Status: biSnapStatus(decoded), Amount: amount, OccurredAt: parseProviderTime(decoded.DateTime, decoded.TransactionDate, decoded.PaidTime)}, nil
 }
@@ -700,7 +708,7 @@ func (a *Adapter) biSnapLookup(ctx context.Context, ref automation.ConnectionRef
 	if feeErr != nil && strings.TrimSpace(feeValue) != "" {
 		return payoutResult{}, providerError("lookup", automation.ErrorPermanent, "INVALID_FEE", feeErr)
 	}
-	return payoutResult{ReferenceNo: firstNonEmpty(decoded.ReferenceNo, decoded.PartnerReferenceNo, decoded.OriginalReferenceNo, decoded.OriginalPartnerReferenceNo, payoutRef.ObjectID), Status: biSnapStatus(decoded), Amount: amount, Fee: fee, OccurredAt: parseProviderTime(decoded.DateTime, decoded.TransactionDate, decoded.PaidTime)}, nil
+	return payoutResult{ReferenceNo: firstNonEmpty(decoded.ReferenceNo, decoded.PartnerReferenceNo, decoded.OriginalReferenceNo, decoded.OriginalPartnerReferenceNo, payoutRef.ObjectID), Status: biSnapStatus(decoded), Amount: amount, Fee: fee, OccurredAt: parseProviderTime(decoded.PaidTime, decoded.DateTime, decoded.TransactionDate), EndToEndReference: decoded.OriginalPartnerReferenceNo}, nil
 }
 
 func (a *Adapter) biSnapCancel(ctx context.Context, ref automation.ConnectionRef, creds Credentials, payoutRef, instructionRef automation.ExternalReference) (payoutResult, error) {
@@ -1235,8 +1243,11 @@ func payoutNotes(instruction payments.Instruction) string {
 }
 
 func idempotencyHeaders(value string) http.Header {
-	value = trimExternalID(value)
-	return http.Header{"Idempotency-Key": []string{value}}
+	if len(value) > 100 {
+		sum := sha256.Sum256([]byte(value))
+		value = hex.EncodeToString(sum[:])
+	}
+	return http.Header{"X-Idempotency-Key": []string{value}}
 }
 
 func transactionalSignature(method, path, token string, body []byte, timestamp, secret string) string {
@@ -1321,7 +1332,7 @@ func classifyProviderResponse(operation string, status int, message string, rawE
 		category = automation.ErrorAuthentication
 	case status == http.StatusTooManyRequests:
 		category = automation.ErrorRateLimited
-	case status >= 500:
+	case status >= 500 || status == http.StatusRequestTimeout:
 		category = automation.ErrorTransient
 	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
 		category = automation.ErrorInvalidRequest
@@ -1380,14 +1391,14 @@ func normalizeProviderStatus(value string) string { return strings.ToUpper(strin
 
 func mapSettlementStatus(status string) string {
 	switch normalizeProviderStatus(status) {
-	case "REQUESTED", "CREATED", "APPROVED", "PROCESSING", "INITIATED", "PENDING":
+	case "QUEUED", "REQUESTED", "CREATED", "APPROVED", "PROCESSED", "PROCESSING", "INITIATED", "PENDING": // completed comes after processed
 		return payments.SettlementStatusPending
 	case "COMPLETED", "SUCCESS", "SUCCEEDED", "SETTLED", "PAID":
 		return payments.SettlementStatusSettled
 	case "PARTIAL", "PARTIALLY_SETTLED":
 		return payments.SettlementStatusPartial
-	case "CANCELLED", "CANCELED", "REJECTED", "DECLINED", "FAILED", "EXPIRED":
-		if strings.Contains(normalizeProviderStatus(status), "CANCEL") {
+	case "CANCELLED", "CANCELED", "REFUNDED", "REJECTED", "DECLINED", "FAILED", "EXPIRED":
+		if strings.Contains(normalizeProviderStatus(status), "CANCEL") || normalizeProviderStatus(status) == "REFUNDED" { // it came back before it counted as paid
 			return payments.SettlementStatusCancelled
 		}
 		return payments.SettlementStatusFailed
@@ -1570,14 +1581,39 @@ func valueAt(values []string, index int) string {
 	return ""
 }
 
-func firstNonEmptyExact(value automation.ExactAmount, fallback automation.ExactAmount) automation.ExactAmount {
-	if value.Amount.String() != "0" || value.Currency != "" {
-		return value
-	}
-	return fallback
+// Connector lets people connect the provider, and see whether it takes their credentials, on the page of integrations.
+// Payments go through the methods above.
+type Connector struct{ *Adapter }
+
+var _ connectors.ProviderAdapter = Connector{}
+
+// ValidateConnection asks the provider whether it takes the credentials.
+func (c Connector) ValidateConnection(ctx context.Context, conn *connectors.Connection) error {
+	return c.Adapter.ValidateConnection(ctx, automation.ConnectionRef{CompanyID: conn.CompanyID, ConnectionID: conn.ID, Provider: conn.Provider})
 }
 
-// Keep this reference in the package so static analysis catches accidental
-// removal of the exact cryptographic primitive used by BI-SNAP.
-var _ = firstNonEmptyExact
-var _ = crypto.SHA256
+// CheckHealth does the same.
+func (c Connector) CheckHealth(ctx context.Context, conn *connectors.Connection) (connectors.ConnectionStatus, error) {
+	if err := c.ValidateConnection(ctx, conn); err != nil {
+		return connectors.StatusActionRequired, err
+	}
+	return connectors.StatusHealthy, nil
+}
+
+// RefreshToken has nothing to do: tokens are fetched when they are needed.
+func (Connector) RefreshToken(context.Context, *connectors.Connection) error { return nil }
+
+// VerifyCallbackSignature refuses every notice. The worker asks for results; nothing comes to us.
+func (Connector) VerifyCallbackSignature(context.Context, *connectors.Connection, map[string]string, []byte) error {
+	return connectors.ErrUnsupportedOperation
+}
+
+// ExecuteCommand refuses: payments are sent by the payment batches.
+func (Connector) ExecuteCommand(context.Context, *connectors.Connection, *connectors.OutboxCommand) error {
+	return connectors.ErrUnsupportedOperation
+}
+
+// TranslateWebhook has nothing to translate.
+func (Connector) TranslateWebhook(context.Context, *connectors.Connection, map[string]string, []byte) ([]*connectors.CanonicalEvent, error) {
+	return nil, connectors.ErrUnsupportedOperation
+}

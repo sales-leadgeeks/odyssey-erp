@@ -4164,6 +4164,7 @@ type PaymentExecution struct {
 	Payload      []byte             `json:"payload"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	LookedAt     pgtype.Timestamptz `json:"looked_at"`
 }
 
 type PaymentIntent struct {

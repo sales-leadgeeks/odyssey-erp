@@ -105,3 +105,15 @@ UPDATE treasury_payment_batch_items
 SET status = 'REMOVED'
 WHERE id = $1 AND batch_id = @batch_id AND status = 'ACTIVE'
 RETURNING *;
+
+-- name: TreasuryBatchPayments :many
+-- Every payment of a batch, with what has become of it at a provider and in the books.
+SELECT t.id, t.batch_id, t.supplier_id, s.name AS supplier, COALESCE(NULLIF(a.holder, ''), s.name)::text AS holder, a.bank_name, a.account_number, t.amount::text AS amount, COALESCE(t.ap_invoice_id, 0)::bigint AS invoice_id, COALESCE(i.number, '')::text AS invoice, i.due_at, t.status,
+    COALESCE(e.state, '')::text AS state, COALESCE(e.payload -> 'Submission' -> 'Reference' ->> 'ObjectID', '')::text AS provider_number, COALESCE(e.payload -> 'Transitions' -> -1 ->> 'Reason', '')::text AS why, COALESCE(e.payload ->> 'ExecutorID', '0')::bigint AS sent_by,
+    COALESCE((SELECT o.status || ' ' || COALESCE(o.last_error, '') FROM finance_automation_outbox o WHERE o.company_id = e.company_id AND o.aggregate_id = e.object_id AND o.operation = 'payment.execute' AND e.state = 'APPROVED' ORDER BY o.id DESC LIMIT 1), '')::text AS command,
+    COALESCE((SELECT MIN(p.id) FROM payment_settlement_results r JOIN payment_settlement_effect_links l ON l.company_id = r.company_id AND l.result_id = r.result_id AND l.entity_type = 'ap_payment' JOIN ap_payments p ON p.id::text = l.entity_id AND p.company_id = r.company_id WHERE r.company_id = e.company_id AND r.instruction_id = e.object_id), 0)::bigint AS payment_id
+FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id JOIN suppliers s ON s.id = t.supplier_id
+    JOIN treasury_supplier_bank_accounts a ON a.id = t.bank_account_id LEFT JOIN ap_invoices i ON i.id = t.ap_invoice_id
+    LEFT JOIN payment_executions e ON e.company_id = b.company_id AND e.object_id = 'treasury-batch-' || b.id || '-item-' || t.id
+WHERE t.batch_id = @batch_id AND b.company_id = @company_id AND t.status <> 'REMOVED'
+ORDER BY s.name, t.bank_account_id, t.id;

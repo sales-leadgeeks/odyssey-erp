@@ -1105,6 +1105,8 @@ type Querier interface {
 	// Those that wait for a decision come first.
 	TreasuryAccountsPage(ctx context.Context, arg TreasuryAccountsPageParams) ([]TreasuryAccountsPageRow, error)
 	TreasuryBatchFile(ctx context.Context, arg TreasuryBatchFileParams) (TreasuryBatchFileRow, error)
+	// Every payment of a batch, with what has become of it at a provider and in the books.
+	TreasuryBatchPayments(ctx context.Context, arg TreasuryBatchPaymentsParams) ([]TreasuryBatchPaymentsRow, error)
 	TreasuryBatchPeople(ctx context.Context, arg TreasuryBatchPeopleParams) (TreasuryBatchPeopleRow, error)
 	TreasuryBatchesPage(ctx context.Context, arg TreasuryBatchesPageParams) ([]TreasuryBatchesPageRow, error)
 	// What is left of the invoices of a company for the supplier, less what is in a batch already. Withheld tax does not go to

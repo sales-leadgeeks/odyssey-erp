@@ -374,6 +374,7 @@ var recordForms = []recordForm{
 		"payment_connection_id":  ownedBy("connector_connections"),
 		"source_bank_account_id": ownedBy("bank_accounts"),
 		"supplier_id":            ownedBy("suppliers"),
+		"connection_id":          ownedBy("connector_connections"),
 		"batch_id":               ownedBy("treasury_payment_batches"),
 		"invoice_id":             ownerOfAPInvoice,
 	}},

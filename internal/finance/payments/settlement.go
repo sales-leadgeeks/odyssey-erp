@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 )
 
@@ -442,6 +443,7 @@ func (r SettlementResultRecord) Validate() error {
 type SettlementResultStore interface {
 	GetSettlementResult(context.Context, int64, string) (SettlementResultRecord, error)
 	PutSettlementResult(context.Context, SettlementResultRecord) error
+	SettlementResultsOf(context.Context, automation.ExternalReference) ([]SettlementResultRecord, error)
 	MarkSettlementEffectApplied(context.Context, int64, string) error
 }
 
@@ -489,6 +491,18 @@ func (m *MemorySettlementResultStore) PutSettlementResult(_ context.Context, rec
 	}
 	m.results[key] = record
 	return nil
+}
+
+func (m *MemorySettlementResultStore) SettlementResultsOf(_ context.Context, reference automation.ExternalReference) ([]SettlementResultRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var records []SettlementResultRecord
+	for _, record := range m.results {
+		if record.Result.InstructionReference == reference {
+			records = append(records, record)
+		}
+	}
+	return records, nil
 }
 
 func (m *MemorySettlementResultStore) MarkSettlementEffectApplied(_ context.Context, companyID int64, resultID string) error {
@@ -584,6 +598,21 @@ func (s *SettlementService) ImportResult(ctx context.Context, input SettlementRe
 	if err := validateNewImportedStateTransition(execution.State, state); err != nil {
 		return SettlementResult{}, err
 	}
+	if state == StateSettled || state == StatePartiallySettled { // together with what was paid before
+		booked, err := s.booked(ctx, ref, execution.Instruction)
+		if err != nil {
+			return SettlementResult{}, err
+		}
+		switch booked.Add(settlement.SettledAmount.Amount).Cmp(execution.Instruction.Amount.Amount) {
+		case 0:
+			state = StateSettled
+		case 1:
+			return SettlementResult{}, fmt.Errorf("%w: settled amount exceeds instruction amount", ErrInvalidProviderResult)
+		default:
+			state = StatePartiallySettled
+		}
+		settlement.Status = string(state)
+	}
 	result := input.normalized(ref, settlement, state)
 	record = SettlementResultRecord{Result: result, Fingerprint: fingerprint, RecordedAt: result.RecordedAt}
 	if err := s.results.PutSettlementResult(ctx, record); err != nil {
@@ -600,6 +629,64 @@ func (s *SettlementService) ImportResult(ctx context.Context, input SettlementRe
 		return SettlementResult{}, err
 	}
 	return s.finishResult(ctx, record)
+}
+
+// booked is what has been entered of a payment so far.
+func (s *SettlementService) booked(ctx context.Context, reference automation.ExternalReference, instruction Instruction) (accountingmoney.Money, error) {
+	total := instruction.Amount.Amount.Sub(instruction.Amount.Amount)
+	records, err := s.results.SettlementResultsOf(ctx, reference)
+	for _, record := range records {
+		if record.Result.State == StateSettled || record.Result.State == StatePartiallySettled {
+			total = total.Add(record.Result.SettledAmount.Amount)
+		}
+	}
+	return total, err
+}
+
+// Book enters what a provider says has become of a payment. What could not be entered the last time comes first. The
+// amount of a provider is a total: what was entered before is taken off.
+func (s *SettlementService) Book(ctx context.Context, execution PaymentExecution, settlement Settlement) (PaymentExecution, error) {
+	reference := execution.Instruction.Reference
+	records, err := s.results.SettlementResultsOf(ctx, reference)
+	if err != nil {
+		return execution, err
+	}
+	for _, record := range records {
+		paid := record.Result.State == StateSettled || record.Result.State == StatePartiallySettled
+		if paid && !record.EffectApplied || record.Result.State != StatePartiallySettled && record.Result.State != execution.State {
+			s.mu.Lock()
+			_, err := s.finishResult(ctx, record)
+			s.mu.Unlock()
+			if err != nil {
+				return execution, err
+			}
+			return s.executions.Get(ctx, reference)
+		}
+	}
+	input := SettlementResultInput{
+		CompanyID: reference.Connection.CompanyID, InstructionReference: reference, ProviderReference: settlement.Reference, Status: settlement.Status,
+		ProviderFee: settlement.ProviderFee, SettledAt: settlement.SettledAt, EndToEndReference: settlement.EndToEndReference, Correlation: execution.Instruction.Correlation,
+	}
+	name := strings.ToLower(settlement.Status)
+	if settlement.Status == ResultStatusSettled || settlement.Status == ResultStatusPartial {
+		before, err := s.booked(ctx, reference, execution.Instruction)
+		if err != nil {
+			return execution, err
+		}
+		name = settlement.SettledAmount.Amount.String()
+		if settlement.SettledAmount.Amount = settlement.SettledAmount.Amount.Sub(before); !settlement.SettledAmount.IsPositive() {
+			return execution, nil // nothing new
+		}
+		input.SettledAmount = settlement.SettledAmount
+		if before.Cmp(before.Sub(before)) > 0 { // its fee is a total too, and is booked with the first part
+			input.ProviderFee = automation.ExactAmount{}
+		}
+	}
+	input.ResultID = reference.ObjectID + ":" + name
+	if _, err := s.ImportResult(ctx, input); err != nil {
+		return execution, err
+	}
+	return s.executions.Get(ctx, reference)
 }
 
 // HandleResultImport is an automation outbox operation handler. The outbox

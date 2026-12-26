@@ -14,6 +14,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   administrator role is granted them by migration `000147`; give other roles the
   ones they need (see the [RBAC reference](reference/rbac.md)). Accountants in
   particular need `finance.gl.view` or `finance.gl.edit` for `/accounting`.
+- Payments to suppliers through Midtrans Payouts (Iris) are served by `full` when
+  a company switches them on in its payment rules and connects the provider.
+  Outside `APP_ENV=production` keys for real money are refused.
 - A Prometheus scraper of the web application needs `METRICS_TOKEN`.
 - Customers are not sent overdue reminders until a company sets an interval on
   its master-data page.

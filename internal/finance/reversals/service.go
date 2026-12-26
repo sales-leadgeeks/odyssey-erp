@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -111,6 +112,7 @@ type Payment struct {
 	Note        string
 	Party       string
 	Reversed    bool // or a reversal itself
+	Provider    bool // made through a provider, whose money has to come back first
 	Allocations []Allocation
 }
 
@@ -122,14 +124,14 @@ func (s *Service) Payment(ctx context.Context, side Side, companyID, id int64) (
 		party = `(SELECT v.name FROM suppliers v WHERE v.id=i.supplier_id)`
 	}
 	rows, err := s.pool.Query(ctx, side.sql(`SELECT p.number,COALESCE(p.currency,i.currency)::text,p.amount::text,p.paid_at::date,p.method,p.note,`+party+`,
-			p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),i.id,i.number,COALESCE(a.amount::text,'')
+			p.reverses_id IS NOT NULL OR p.refunds_id IS NOT NULL OR p.amount=0 OR EXISTS (SELECT 1 FROM {ar}_payments r WHERE r.reverses_id=p.id),EXISTS (SELECT 1 FROM payment_settlement_effect_links l WHERE l.entity_type='{ar}_payment' AND l.entity_id=p.id::text),i.id,i.number,COALESCE(a.amount::text,'')
 		FROM {ar}_payments p LEFT JOIN {ar}_payment_allocations a ON a.{ar}_payment_id=p.id JOIN {ar}_invoices i ON i.id=COALESCE(a.{ar}_invoice_id,p.{ar}_invoice_id)
 		WHERE p.id=$1 AND {owner}=$2 AND (a.id IS NOT NULL OR {on_account}) ORDER BY i.id`), id, companyID)
 	if err != nil {
 		return p, err
 	}
 	p.Allocations, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (a Allocation, err error) {
-		err = row.Scan(&p.Number, &p.Currency, &p.Amount, &p.PaidAt, &p.Method, &p.Note, &p.Party, &p.Reversed, &a.InvoiceID, &a.Number, &a.Amount)
+		err = row.Scan(&p.Number, &p.Currency, &p.Amount, &p.PaidAt, &p.Method, &p.Note, &p.Party, &p.Reversed, &p.Provider, &a.InvoiceID, &a.Number, &a.Amount)
 		return a, err
 	})
 	if err == nil && len(p.Allocations) == 0 {
@@ -145,6 +147,7 @@ type Input struct {
 	Day                          time.Time
 	Reason                       string
 	Refunded                     bool // the provider has given the money back
+	Returned                     bool // so say people about a payment to a supplier that a provider made
 }
 
 // Reverse takes a payment back on a day: its invoices are open again, and the ledger, the
@@ -216,7 +219,7 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 		switch {
 		case reversed:
 			return ErrReversed
-		case provider && !in.Refunded:
+		case provider && !in.Refunded && (side != Payable || !in.Returned):
 			return ErrByProvider
 		case early && in.Refunded:
 			in.Day = paid // the provider did not say when the payment was made
@@ -258,6 +261,20 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 			}
 			if err := s.tax.CancelAPPayment(ctx, tx, in.PaymentID, in.UserID, in.Day, in.Reason); err != nil {
 				return err
+			}
+			if provider {
+				// What the statement of the bank will show, as for the money that left.
+				var original int64
+				if err := tx.QueryRow(ctx, `SELECT entity_id::bigint FROM payment_settlement_effect_links WHERE company_id=$1 AND link_type='settlement.gl_journal' AND effect_key IN (SELECT effect_key FROM payment_settlement_effect_links WHERE company_id=$1 AND entity_type='ap_payment' AND entity_id=$2::bigint::text)`, in.CompanyID, in.PaymentID).Scan(&original); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO bank_transactions(bank_account_id,date,amount,description,reference,status,gl_journal_id,external_reference,fingerprint,created_at,updated_at)
+					SELECT t.bank_account_id,$2::date,p.amount,'Returned payment '||p.number,'returned:'||l.result_id,'PENDING',(SELECT r.je_id FROM source_links r WHERE r.module='FINANCE.MIDTRANS_IRIS:REVERSAL' AND r.ref_id=$4),'returned:'||l.result_id,'returned:'||l.result_id,NOW(),NOW()
+					FROM ap_payments p JOIN payment_settlement_effect_links l ON l.company_id=$3 AND l.entity_type='ap_payment' AND l.entity_id=p.id::text
+						JOIN payment_settlement_effect_links b ON b.company_id=l.company_id AND b.effect_key=l.effect_key AND b.entity_type='bank_transaction' JOIN bank_transactions t ON t.id::text=b.entity_id WHERE p.id=$1`,
+					in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID, journals.ReversalSourceID(original)); err != nil {
+					return err
+				}
 			}
 		}
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: in.CompanyID, ActorID: in.UserID, Action: "reverse", Entity: string(side) + "_payment", EntityID: strconv.FormatInt(in.PaymentID, 10),

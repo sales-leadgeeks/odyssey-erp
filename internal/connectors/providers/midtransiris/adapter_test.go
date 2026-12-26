@@ -42,7 +42,7 @@ func TestLegacySubmitLookupCancelUsesStableReferencesAndExactAmount(t *testing.T
 			if len(payload.Payouts) != 1 || payload.Payouts[0].Amount != "10000.25" || payload.Payouts[0].BeneficiaryBank != "bca" || payload.Payouts[0].BeneficiaryAccount != "1234" {
 				t.Fatalf("payout payload = %+v", payload)
 			}
-			if got := r.Header.Get("Idempotency-Key"); got != "item-42" {
+			if got := r.Header.Get("X-Idempotency-Key"); got != "item-42" {
 				t.Fatalf("idempotency key = %q", got)
 			}
 			return fixtureResponse(r, http.StatusOK, `{"payouts":[{"reference_no":"iris-99","status":"requested"}]}`), nil

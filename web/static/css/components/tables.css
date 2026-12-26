@@ -207,3 +207,7 @@
 .table td.text-right {
     text-align: right;
 }
+
+.table td.text-right {
+    white-space: nowrap;
+}

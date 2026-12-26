@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -71,7 +69,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
-	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/payout"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
@@ -446,54 +444,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsRegistry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, providerOptions))
 	connectorsRegistry.Register("dhl", dhl.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
-	irisAdapter := midtransiris.NewAdapter(logger, vault, midtransiris.Options{
-		ProviderOptions: providerOptions,
-		SandboxOnly:     cfg.IsFinanceSandbox(),
-		ConnectionResolver: func(ctx context.Context, ref automation.ConnectionRef) (*connectors.Connection, error) {
-			conn, err := connectorsRepo.GetConnection(ctx, ref.CompanyID, ref.ConnectionID)
-			if err != nil {
-				return nil, err
-			}
-			if conn.CompanyID != ref.CompanyID {
-				return nil, fmt.Errorf("midtrans iris: connection company mismatch")
-			}
-			return &conn, nil
-		},
-		ScopedBeneficiaryResolver: func(ctx context.Context, connection automation.ConnectionRef, ref string) (midtransiris.Beneficiary, error) {
-			const prefix = "bank-account:"
-			value := strings.TrimPrefix(strings.TrimSpace(ref), prefix)
-			accountID, parseErr := strconv.ParseInt(value, 10, 64)
-			if parseErr != nil || accountID <= 0 {
-				return midtransiris.Beneficiary{}, fmt.Errorf("invalid bank account reference")
-			}
-			account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, connection.CompanyID, accountID)
-			if accountErr != nil {
-				return midtransiris.Beneficiary{}, accountErr
-			}
-			if account.CompanyID != connection.CompanyID {
-				return midtransiris.Beneficiary{}, fmt.Errorf("bank account is outside connection company scope")
-			}
-			bank := account.RoutingNumber
-			if strings.TrimSpace(bank) == "" {
-				bank = account.BankName
-			}
-			return midtransiris.Beneficiary{
-				Name:    fmt.Sprintf("Supplier %d", account.SupplierID),
-				Account: account.AccountNumber,
-				Bank:    bank,
-			}, nil
-		},
-	})
-	// Register one canonical Midtrans Iris key; the router normalizes the
-	// persisted hyphenated spelling and rejects duplicate normalized aliases.
-	paymentRouter := payments.NewProviderRouter(map[string]payments.ExecutionPort{
-		midtransiris.Provider: irisAdapter,
-		"midtransiris":        irisAdapter,
-		"iris":                irisAdapter,
-	})
-	paymentAuthorizer := payments.NewSeparationAuthorizer(automation.Settings{})
-	paymentAuthorizer.SettingsForCompany = financeAutomationSettings.Settings
-	paymentCoordinator := payments.NewCoordinator(paymentRouter, payments.NewPostgresStore(dbpool), paymentAuthorizer)
+	payoutDesk := payout.New(dbpool, connectorsRepo, treasuryRepo, payout.Options{Providers: providerOptions, Vault: vault, TestOnly: !cfg.IsProduction()}, logger)
+	if cfg.PaysThroughProviders() {
+		connectorsRegistry.Register(midtransiris.Provider, midtransiris.Connector{Adapter: payoutDesk.Provider})
+	}
 	financeAutomationOutbox := automation.NewOutboxRepository(dbpool)
 	operationsReader := treasury.NewOperationsRepository(dbpool)
 	treasuryPages := treasury.NewOperationsHandler(
@@ -505,22 +459,12 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	)
 	treasuryPages.SetRules(treasury.NewRulesRepository(dbpool))
 	treasuryHandler.SetOperationsHandler(treasuryPages)
-	treasuryHandler.SetPages(treasury.NewPages(treasuryPages, treasuryService, dbpool))
-	if cfg.IsFinanceSandbox() && strings.EqualFold(strings.TrimSpace(cfg.ReleaseProfile), string(app.ReleaseProfileV011Finance)) {
-		treasuryService.SetExecutionEnqueuer(treasury.NewBatchExecutionEnqueuer(
-			treasuryRepo,
-			financeAutomationOutbox,
-			paymentCoordinator,
-			func(ctx context.Context, companyID, connectionID int64) (automation.ConnectionRef, error) {
-				conn, err := connectorsRepo.GetConnection(ctx, companyID, connectionID)
-				if err != nil {
-					return automation.ConnectionRef{}, err
-				}
-				return automation.ConnectionRef{CompanyID: conn.CompanyID, ConnectionID: conn.ID, Provider: conn.Provider}, nil
-			},
-		))
-	} else {
-		logger.Info("treasury live execution disabled by release profile", slog.String("release_profile", cfg.ReleaseProfile))
+	batchPages := treasury.NewPages(treasuryPages, treasuryService, dbpool)
+	treasuryHandler.SetPages(batchPages)
+	if cfg.PaysThroughProviders() {
+		enqueuer := treasury.NewBatchExecutionEnqueuer(treasuryRepo, financeAutomationOutbox, payoutDesk.Coordinator, payoutDesk.Connection)
+		treasuryService.SetExecutionEnqueuer(enqueuer)
+		batchPages.SetPayouts(treasury.NewPayouts(enqueuer, treasuryService, dbpool))
 	}
 	connectorsProcessor := connectors.NewInboxProcessor(connectorsRepo, connectorsRegistry, logger)
 	connectorsHandler := connectors.NewWebhookHandler(connectorsProcessor)

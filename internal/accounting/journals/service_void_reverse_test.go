@@ -245,7 +245,7 @@ func newVRRepo(originalStatus periods.PeriodStatus) *vrRepo {
 }
 
 func reversalKey() string {
-	return linkKey("MANUAL:REVERSAL", reversalSourceID(testEntryID))
+	return linkKey("MANUAL:REVERSAL", ReversalSourceID(testEntryID))
 }
 
 func pgErr(code, constraint string) error {
@@ -254,10 +254,10 @@ func pgErr(code, constraint string) error {
 
 func TestReversalSourceIDIsDeterministic(t *testing.T) {
 	want := uuid.NewSHA1(uuid.Nil, []byte("journal-reversal:42"))
-	if got := reversalSourceID(42); got != want || reversalSourceID(42) != got {
+	if got := ReversalSourceID(42); got != want || ReversalSourceID(42) != got {
 		t.Fatalf("reversal id not deterministic: %s vs %s", got, want)
 	}
-	if reversalSourceID(42) == reversalSourceID(43) {
+	if ReversalSourceID(42) == ReversalSourceID(43) {
 		t.Fatal("different entries must have different reversal ids")
 	}
 }
@@ -462,7 +462,7 @@ func TestReverseJournal(t *testing.T) {
 			if in.PeriodID != tc.wantPeriod || !in.Date.Equal(tc.wantDate) {
 				t.Fatalf("reversal period/date = %d/%v, want %d/%v", in.PeriodID, in.Date, tc.wantPeriod, tc.wantDate)
 			}
-			if in.SourceModule != "MANUAL:REVERSAL" || in.SourceID != reversalSourceID(testEntryID) || in.PostedBy != testActorID {
+			if in.SourceModule != "MANUAL:REVERSAL" || in.SourceID != ReversalSourceID(testEntryID) || in.PostedBy != testActorID {
 				t.Fatalf("unexpected posting header %+v", in)
 			}
 			if got.ID != 900 || got.SourceModule != "MANUAL:REVERSAL" {

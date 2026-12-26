@@ -67,7 +67,21 @@ var (
 	ErrDuplicateExportBatch   = errors.New("finance payments: export batch contains a duplicate instruction")
 	ErrMixedExportConnections = errors.New("finance payments: export batch contains multiple connections")
 	ErrMixedExportArtifacts   = errors.New("finance payments: export batch contains multiple artifacts")
+	ErrOtherPayment           = errors.New("finance payments: the provider knows another payment by this number")
 )
+
+// NotSent says that a payment will not go out, and why. It ends the payment before anything has left.
+type NotSent struct{ Why string }
+
+func (n *NotSent) Error() string { return n.Why }
+
+// Gate looks at a payment in the last moment before it goes out. It returns NotSent, automation.Postponed, or nothing.
+type Gate func(context.Context, PaymentExecution) error
+
+// Books enters what has become of a payment according to its provider, and moves the payment on.
+type Books interface {
+	Book(context.Context, PaymentExecution, Settlement) (PaymentExecution, error)
+}
 
 // ErrSeparationOfDuties and ErrIncompatiblePaymentDuties retain the same
 // sentinel as the shared automation policy so callers can use errors.Is with
@@ -264,8 +278,16 @@ type Coordinator struct {
 	port       ExecutionPort
 	store      ExecutionStore
 	authorizer Authorizer
+	gate       Gate
+	books      Books
 	mu         sync.Mutex
 }
+
+// SetGate adds what is looked at before a payment goes out.
+func (c *Coordinator) SetGate(gate Gate) { c.gate = gate }
+
+// SetBooks lets news of a provider reach the ledger before the payment counts as paid.
+func (c *Coordinator) SetBooks(books Books) { c.books = books }
 
 func NewCoordinator(port ExecutionPort, store ExecutionStore, authorizer Authorizer) *Coordinator {
 	if store == nil {
@@ -415,34 +437,130 @@ func (c *Coordinator) Submit(ctx context.Context, reference automation.ExternalR
 	if err := c.authorizer.Authorize(ctx, ActionSubmit, execution, executorID); err != nil {
 		return PaymentExecution{}, err
 	}
+	if c.gate != nil {
+		if err := c.gate(ctx, execution); err != nil {
+			if stays := (*NotSent)(nil); errors.As(err, &stays) {
+				return c.finish(ctx, execution, StateFailed, stays.Why) // people are told about what failed
+			}
+			return PaymentExecution{}, err
+		}
+	}
 	if err := c.port.ValidateConnection(ctx, reference.Connection); err != nil {
 		return PaymentExecution{}, err
 	}
-	submission, err := c.port.Submit(ctx, reference.Connection, execution.Instruction)
-	if err != nil {
-		if isAmbiguousProviderError(err) {
-			execution.ExecutorID = executorID
-			if transitionErr := transition(&execution, StateAmbiguous, time.Now(), "provider submit outcome is ambiguous"); transitionErr != nil {
-				return PaymentExecution{}, transitionErr
-			}
-			if saveErr := c.store.Save(ctx, execution); saveErr != nil {
-				return PaymentExecution{}, saveErr
-			}
-			return execution, fmt.Errorf("%w: %w: %w", ErrAmbiguousSubmission, automation.ErrAmbiguousOutcome, err)
-		}
+	// Written down before it goes out. If the program stops in the middle, nobody may think that nothing was sent; and
+	// somebody who stopped the payment meanwhile has changed the record, so that this fails.
+	execution.ExecutorID = executorID
+	handed := cloneExecution(execution)
+	if err := transition(&handed, StateAmbiguous, time.Now(), "handed to the provider"); err != nil {
 		return PaymentExecution{}, err
 	}
+	if err := c.store.Save(ctx, handed); err != nil {
+		return PaymentExecution{}, err
+	}
+	handed.Version++
+	execution.Version = handed.Version
+	submission, err := c.port.Submit(ctx, reference.Connection, execution.Instruction)
+	ctx = context.WithoutCancel(ctx) // the answer is kept in any case
+	switch sent := whetherSent(err); {
+	case err == nil:
+		submission = normalizeSubmission(submission, reference)
+		execution.Submission = &submission
+		return c.finish(ctx, execution, StateSubmitted, "provider accepted submission")
+	case sent == refused:
+		why := err.Error()
+		if problem := (*automation.ProviderError)(nil); errors.As(err, &problem) && problem.Message != "" {
+			why = problem.Message
+		}
+		return c.finish(ctx, execution, StateFailed, why)
+	case sent == notNow:
+		execution.UpdatedAt = time.Now()
+		if saveErr := c.store.Save(ctx, execution); saveErr != nil {
+			return PaymentExecution{}, errors.Join(err, saveErr)
+		}
+		return PaymentExecution{}, err
+	default:
+		return handed, fmt.Errorf("%w: %w: %w", ErrAmbiguousSubmission, automation.ErrAmbiguousOutcome, err)
+	}
+}
 
-	submission = normalizeSubmission(submission, reference)
-	execution.Submission = &submission
-	execution.ExecutorID = executorID
-	if err := transition(&execution, StateSubmitted, time.Now(), "provider accepted submission"); err != nil {
+// finish moves a payment on and keeps it.
+func (c *Coordinator) finish(ctx context.Context, execution PaymentExecution, state ExecutionState, why string) (PaymentExecution, error) {
+	if err := transition(&execution, state, time.Now(), why); err != nil {
 		return PaymentExecution{}, err
 	}
 	if err := c.store.Save(ctx, execution); err != nil {
 		return PaymentExecution{}, err
 	}
 	return execution, nil
+}
+
+// What an error of a provider says about a payment.
+type outcome int
+
+const (
+	unclear outcome = iota // it may have arrived
+	refused                // the provider does not want it, now or later
+	notNow                 // nothing was sent, and it can be tried again
+)
+
+func whetherSent(err error) outcome {
+	var problem *automation.ProviderError
+	if !errors.As(err, &problem) || problem == nil {
+		return unclear
+	}
+	switch problem.Category {
+	case automation.ErrorInvalidRequest, automation.ErrorPermanent:
+		return refused
+	case automation.ErrorRateLimited, automation.ErrorTransient, automation.ErrorAuthentication, automation.ErrorConfiguration:
+		return notNow
+	default:
+		return unclear
+	}
+}
+
+// Found says by which number a provider knows a payment of which nobody knew whether it had arrived. The provider is
+// asked, and has to name the payment of ours and its amount.
+func (c *Coordinator) Found(ctx context.Context, reference automation.ExternalReference, number string) (PaymentExecution, error) {
+	port, ok := c.port.(InstructionReferenceLookup)
+	if number = strings.TrimSpace(number); !ok || number == "" {
+		return PaymentExecution{}, ErrInvalidInstruction
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	execution, err := c.store.Get(ctx, reference)
+	if err != nil {
+		return PaymentExecution{}, err
+	}
+	if execution.State != StateAmbiguous {
+		return PaymentExecution{}, invalidTransition(execution.State, StateSubmitted)
+	}
+	provider := automation.ExternalReference{Connection: reference.Connection, ObjectType: "provider_payment", ObjectID: number}
+	settlement, err := port.LookupWithInstruction(ctx, reference.Connection, reference, provider)
+	if err != nil {
+		return PaymentExecution{}, fmt.Errorf("%w: %w", ErrLookupRequired, err)
+	}
+	if settlement.EndToEndReference == "" || settlement.EndToEndReference != execution.Instruction.EndToEndReference || !hasExactAmount(settlement.SettledAmount) ||
+		settlement.SettledAmount.Currency != execution.Instruction.Amount.Currency || settlement.SettledAmount.Amount.Cmp(execution.Instruction.Amount.Amount) != 0 {
+		return PaymentExecution{}, ErrOtherPayment
+	}
+	execution.Submission = &Submission{Reference: provider, Status: settlement.Status, OccurredAt: time.Now()}
+	return c.finish(ctx, execution, StateSubmitted, "found at the provider as "+number)
+}
+
+// Absent ends a payment that the provider does not have, or of which it will not pay the rest.
+func (c *Coordinator) Absent(ctx context.Context, reference automation.ExternalReference, actorID int64) (PaymentExecution, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	execution, err := c.store.Get(ctx, reference)
+	if err != nil {
+		return PaymentExecution{}, err
+	}
+	if execution.State != StateAmbiguous && execution.State != StatePartiallySettled {
+		return PaymentExecution{}, invalidTransition(execution.State, StateCancelled)
+	}
+	execution.CancelledBy = actorID
+	return c.finish(ctx, execution, StateCancelled, "nothing more is paid, according to somebody who looked at the provider")
 }
 
 // ResolveAmbiguity performs the mandatory provider lookup for an ambiguous
@@ -725,6 +843,9 @@ func (c *Coordinator) lookupLocked(ctx context.Context, execution PaymentExecuti
 	if next == StateSubmitted && (execution.State == StateExported || execution.State == StatePartiallySettled) {
 		next = execution.State
 	}
+	if c.books != nil && next != StateSubmitted && next != StateExported && (next != execution.State || next == StatePartiallySettled) {
+		return c.books.Book(ctx, execution, settlement)
+	}
 	execution.Settlement = &settlement
 	if next != execution.State {
 		if err := transition(&execution, next, time.Now(), "provider lookup resolved execution state"); err != nil {
@@ -875,7 +996,7 @@ func allowedTransition(from, to ExecutionState) bool {
 	case StateProposed:
 		return to == StateApproved || to == StateCancelled
 	case StateApproved:
-		return to == StateSubmitted || to == StateExported || to == StateAmbiguous || to == StateCancelled
+		return to == StateSubmitted || to == StateExported || to == StateAmbiguous || to == StateCancelled || to == StateFailed
 	case StateSubmitted:
 		return to == StateAmbiguous || to == StatePartiallySettled || to == StateSettled || to == StateCancelled || to == StateFailed
 	case StateExported:
@@ -883,7 +1004,7 @@ func allowedTransition(from, to ExecutionState) bool {
 	case StateAmbiguous:
 		return to == StateSubmitted || to == StatePartiallySettled || to == StateSettled || to == StateCancelled || to == StateFailed
 	case StatePartiallySettled:
-		return to == StateSettled
+		return to == StateSettled || to == StateCancelled || to == StateFailed // the rest never comes
 	default:
 		return false
 	}
@@ -904,14 +1025,6 @@ func normalizeStatus(status string) string {
 	default:
 		return status
 	}
-}
-
-func isAmbiguousProviderError(err error) bool {
-	var providerErr *automation.ProviderError
-	if !errors.As(err, &providerErr) || providerErr == nil {
-		return false
-	}
-	return providerErr.Category == automation.ErrorAmbiguous || providerErr.Category == automation.ErrorDuplicate
 }
 
 func isZeroReference(reference automation.ExternalReference) bool {

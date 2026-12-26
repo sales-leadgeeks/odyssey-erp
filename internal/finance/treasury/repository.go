@@ -571,7 +571,7 @@ func (r *PGRepository) PaymentConnectionBelongsToCompany(ctx context.Context, co
 	err := r.pool.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM connector_connections
-			WHERE id = $1 AND company_id = $2 AND LOWER(status) <> 'disabled'
+			WHERE id = $1 AND company_id = $2 AND type = 'payout' AND LOWER(status) <> 'disabled'
 		)`, connectionID, companyID).Scan(&exists)
 	return exists, err
 }

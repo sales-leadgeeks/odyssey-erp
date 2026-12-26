@@ -17,7 +17,16 @@ type OutboxStore interface {
 	Complete(context.Context, int64, string) error
 	Fail(context.Context, int64, string, error, time.Time) (OutboxStatus, error)
 	DeadLetter(context.Context, int64, string, error) error
+	Postpone(context.Context, int64, string, string, time.Time) error
 }
+
+// Postponed is what a handler returns when a command has to wait, for example for the bank to open. It is no failure.
+type Postponed struct {
+	Until time.Time
+	Why   string
+}
+
+func (p *Postponed) Error() string { return p.Why }
 
 type OperationHandler func(context.Context, OutboxMessage) error
 
@@ -81,6 +90,12 @@ func (d *Dispatcher) DispatchFinanceAutomation(ctx context.Context, limit int) e
 		if err == nil {
 			if completeErr := d.store.Complete(ctx, message.ID, d.workerID); completeErr != nil {
 				failures = append(failures, fmt.Errorf("complete %s: %w", message, completeErr))
+			}
+			continue
+		}
+		if wait := (*Postponed)(nil); errors.As(err, &wait) {
+			if waitErr := d.store.Postpone(ctx, message.ID, d.workerID, wait.Why, wait.Until); waitErr != nil {
+				failures = append(failures, fmt.Errorf("postpone %s: %w", message, waitErr))
 			}
 			continue
 		}

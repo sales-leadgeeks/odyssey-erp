@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 )
 
 // PostgresSettlementResultStore is the durable result inbox. It stores the
@@ -86,6 +88,26 @@ func (s *PostgresSettlementResultStore) GetSettlementResult(ctx context.Context,
 		return SettlementResultRecord{}, err
 	}
 	return record, nil
+}
+
+// SettlementResultsOf returns what is known about a payment, oldest first.
+func (s *PostgresSettlementResultStore) SettlementResultsOf(ctx context.Context, reference automation.ExternalReference) ([]SettlementResultRecord, error) {
+	rows, err := s.db.Query(ctx, `SELECT result_id FROM payment_settlement_results WHERE company_id=$1 AND connection_id=$2 AND instruction_type=$3 AND instruction_id=$4 ORDER BY id`,
+		reference.Connection.CompanyID, reference.Connection.ConnectionID, reference.ObjectType, reference.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	records := make([]SettlementResultRecord, len(names))
+	for i, name := range names {
+		if records[i], err = s.GetSettlementResult(ctx, reference.Connection.CompanyID, name); err != nil {
+			return nil, err
+		}
+	}
+	return records, nil
 }
 
 func (s *PostgresSettlementResultStore) PutSettlementResult(ctx context.Context, record SettlementResultRecord) error {

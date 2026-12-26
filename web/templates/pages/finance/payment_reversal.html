@@ -35,6 +35,7 @@
             <p class="mb-6">Fakturnya terbuka lagi, dan jurnal, selisih kurs serta pajak yang dipotong dibalik pada tanggal ini. / Its invoices are open again, and the journal, exchange differences and tax withheld are taken back on this day.</p>
             <div class="form-group"><label class="form-label" for="day">Tanggal / Day</label><input class="form-input" type="date" id="day" name="day" value="{{ .Data.Day }}" required></div>
             <div class="form-group"><label class="form-label" for="reason">Alasan / Reason</label><input class="form-input" id="reason" name="reason" value="{{ .Data.Reason }}" maxlength="500" required></div>
+            {{ if $p.Provider }}{{ if eq .Data.Side "ap" }}<div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="returned" value="1" required> <span>Penyedia pembayaran atau bank sudah mengembalikan uangnya / The payment provider or the bank has sent the money back</span></label></div>{{ else }}<p class="text-muted">Pembayaran ini diselesaikan oleh penyedia; kembalikan uangnya lewat penyedia itu. / This payment was settled by a provider; give the money back through it.</p>{{ end }}{{ end }}
             <button class="btn btn--danger" type="submit">Balik pembayaran / Reverse the payment</button>
         </form>
         {{ end }}
