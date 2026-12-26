@@ -3,12 +3,14 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,7 +26,7 @@ func (m *matchingSuite) received(order, receipt int64) (row string, key string) 
 	require.NoError(m.t, err)
 	for _, o := range overview.Orders {
 		if o.OrderID == order && o.ReceiptID == receipt {
-			row, key = strings.Join([]string{o.Received, o.Returned, o.Invoiced, o.Cleared, o.Left, fmt.Sprint(o.Waiting)}, " "), o.Key()
+			row, key = strings.Join([]string{o.Received, o.Returned, o.Invoiced, o.Cleared, o.Left, cmp.Or(o.WaitsFor, "-")}, " "), o.Key()
 		}
 	}
 	// The page shows the ledger, whatever it finds by order.
@@ -67,24 +69,24 @@ func TestGoodsReceivedAndNotInvoiced(t *testing.T) {
 	// Ten at 1000 arrive. The supplier bills 990 each: that is all there will be, and 100 are left.
 	cheap := m.order(product, "10", "10x1000")
 	row, _ := m.received(cheap, 0)
-	require.Equal(t, "10000.00 0.00 0.00 0.00 10000.00 true", row)
+	require.Equal(t, "10000.00 0.00 0.00 0.00 10000.00 INVOICE", row)
 	invoice := m.draft("po", cheap)
 	m.bill(m.clerk, invoice, "10x990")
 	require.Contains(t, m.status(invoice), "DRAFT")
 	m.post(m.boss, invoice)
 	row, key := m.received(cheap, 0)
-	require.Equal(t, "10000.00 0.00 -9900.00 0.00 100.00 false", row)
+	require.Equal(t, "10000.00 0.00 -9900.00 0.00 100.00 -", row)
 	// Of another one 4 of 10 went back; six are billed, two of them too dear.
 	partly := m.order(product, "", "10x1000")
 	receipt := m.receive(partly, product, "10")
 	m.sendBack(receipt, "4")
 	row, _ = m.received(partly, 0)
-	require.Equal(t, "10000.00 -4000.00 0.00 0.00 6000.00 true", row)
+	require.Equal(t, "10000.00 -4000.00 0.00 0.00 6000.00 INVOICE", row)
 	invoice = m.draft("po", partly)
 	m.bill(m.clerk, invoice, "6x1050")
 	m.post(m.boss, invoice)
 	row, dear := m.received(partly, 0)
-	require.Equal(t, "10000.00 -4000.00 -6300.00 0.00 -300.00 false", row)
+	require.Equal(t, "10000.00 -4000.00 -6300.00 0.00 -300.00 -", row)
 	// A bill that does not come, and a receipt without an order.
 	late := m.order(product, "2", "2x1000")
 	_, silent := m.received(late, 0)
@@ -92,7 +94,7 @@ func TestGoodsReceivedAndNotInvoiced(t *testing.T) {
 	m.exec(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,2,1000)`, alone, product)
 	m.clerk.tell(fmt.Sprintf("/procurement/grns/%d/post", alone), nil)
 	row, free := m.received(0, alone)
-	require.Equal(t, "2000.00 0.00 0.00 0.00 2000.00 true", row)
+	require.Equal(t, "2000.00 0.00 0.00 0.00 2000.00 INVOICE", row)
 	// Settled orders are not on the page.
 	settled := m.order(product, "3", "3x1000")
 	invoice = m.draft("po", settled)
@@ -154,7 +156,7 @@ func TestGoodsReceivedAndNotInvoiced(t *testing.T) {
 	invoice = m.draft("po", late)
 	m.post(m.boss, invoice)
 	row, _ = m.received(late, 0)
-	require.Equal(t, "2000.00 0.00 -2000.00 -2000.00 -2000.00 false", row)
+	require.Equal(t, "2000.00 0.00 -2000.00 -2000.00 -2000.00 -", row)
 	// So the clearing is taken back.
 	last := m.text(`SELECT id::text FROM grir_clearings WHERE po_id=$1`, late)
 	require.Contains(t, show(m.clerk), page+"/clearings/"+last+"/undo")
@@ -253,4 +255,91 @@ func TestWhatIsLeftIsWhatTheDocumentsSay(t *testing.T) {
 	overview, err := received.NewService(m.pool, nil).Overview(t.Context(), m.company)
 	require.NoError(t, err)
 	require.False(t, overview.Different, "all of it belongs to orders")
+}
+
+// TestAnOrderWaitsForGoodsAsWell: what was billed and is not here, or not any more, is no difference.
+func TestAnOrderWaitsForGoodsAsWell(t *testing.T) {
+	m := newMatchingSuite(t)
+	m.billsBeforeGoods(m.company)
+	m.mapping("GRN", "grn.variance", m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Selisih','EXPENSE') RETURNING id`, "V"+m.suffix[6:]))
+	product := m.product(m.company, "P")
+	bill := func(order int64, quantity int) int64 {
+		id := m.id(`INSERT INTO ap_invoices(number,supplier_id,po_id,company_id,currency,subtotal,total,status,due_at) VALUES('EARLY-'||nextval('ap_invoices_id_seq')||$1,$2,$3,$4,'IDR',$5::numeric*1000,$5::numeric*1000,'DRAFT',NOW()) RETURNING id`, m.suffix, m.supplier, order, m.company, quantity)
+		m.exec(`INSERT INTO ap_invoice_lines(ap_invoice_id,po_line_id,product_id,description,quantity,unit_price,subtotal,total) SELECT $1,l.id,l.product_id,'x',$3::numeric,1000,$3::numeric*1000,$3::numeric*1000 FROM po_lines l WHERE l.po_id=$2`, id, order, quantity)
+		m.clerk.quiet()
+		said := m.post(m.boss, id)
+		require.Contains(t, m.status(id), "POSTED", said)
+		return id
+	}
+	clearing := func(tick bool, keys ...string) string {
+		form := url.Values{"order": keys, "day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}}
+		if tick {
+			form.Set("no_invoice", "1")
+		}
+		m.clerk.quiet()
+		_, said := m.clerk.tell(received.Path+"/clear", form)
+		return said
+	}
+
+	early := m.order(product, "4", "10x1000")
+	bill(early, 10)
+	row, key := m.received(early, 0)
+	require.Equal(t, "4000.00 0.00 -10000.00 0.00 -6000.00 GOODS", row)
+	require.Contains(t, clearing(false, key), "it waits for goods or a debit note")
+	returned := m.order(product, "", "10x1000")
+	receipt := m.receive(returned, product, "10")
+	bill(returned, 10)
+	m.sendBack(receipt, "4")
+	row, key = m.received(returned, 0)
+	require.Equal(t, "10000.00 -4000.00 -10000.00 0.00 -4000.00 GOODS", row)
+	require.Contains(t, clearing(true, key), "1 orders cleared")
+	nothing := m.order(product, "", "10x1000")
+	bill(nothing, 3)
+	row, key = m.received(nothing, 0)
+	require.Equal(t, "0.00 0.00 -3000.00 0.00 -3000.00 GOODS", row)
+	require.Contains(t, clearing(true, key), "void its invoice if nothing will")
+
+	// Orders of the first releases have no company.
+	old := m.order(product, "2", "2x1000")
+	m.exec(`UPDATE pos SET company_id=NULL WHERE id=$1`, old)
+	_, key = m.received(old, 0)
+	require.Contains(t, m.clerk.do(http.MethodGet, received.Path, nil, nil).Body.String(), m.text(`SELECT number FROM pos WHERE id=$1`, old))
+	require.Contains(t, clearing(true, key), "1 orders cleared")
+
+	// The company names another account between the receipt and the invoice.
+	moved := m.order(product, "1", "1x1000")
+	before := m.id(`SELECT account_id FROM account_mappings WHERE key='grn.grir'`)
+	defer m.exec(`UPDATE account_mappings SET account_id=$1 WHERE key='grn.grir'`, before)
+	m.exec(`UPDATE account_mappings SET account_id=$1 WHERE key='grn.grir'`, m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Baru','LIABILITY') RETURNING id`, "N"+m.suffix[6:]))
+	bill(moved, 1)
+	overview, err := received.NewService(m.pool, nil).Overview(t.Context(), m.company)
+	require.NoError(t, err)
+	require.Len(t, overview.Orders, 1)
+	require.Equal(t, "MOVED", overview.Orders[0].WaitsFor)
+	require.Contains(t, clearing(true, overview.Orders[0].Key()), "was received when the mapping named another account")
+}
+
+// TestClearingDoesNotStopInvoices: somebody clears two orders while others post the invoice of one of them.
+func TestClearingDoesNotStopInvoices(t *testing.T) {
+	m := newMatchingSuite(t)
+	m.policy("100", "")
+	m.mapping("GRN", "grn.variance", m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Selisih','EXPENSE') RETURNING id`, "V"+m.suffix[6:]))
+	product := m.product(m.company, "P")
+	for range 12 {
+		one, two := m.order(product, "3", "3x1000"), m.order(product, "3", "3x1000")
+		invoice := m.draft("po", two)
+		m.bill(m.clerk, invoice, "3x990")
+		_, first := m.received(one, 0)
+		_, second := m.received(two, 0)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			m.clerk.do(http.MethodPost, received.Path+"/clear", url.Values{"order": {first, second}, "day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}, "no_invoice": {"1"}}, nil)
+		})
+		wg.Go(func() { m.boss.do(http.MethodPost, fmt.Sprintf("/finance/ap/invoices/%d/post", invoice), nil, nil) })
+		wg.Wait()
+		require.Contains(t, m.status(invoice), "POSTED", "a deadlock would have ended it")
+		m.boss.quiet()
+		m.clerk.quiet()
+	}
+	require.Zero(t, m.id(`SELECT COALESCE(SUM(deadlocks),0)::bigint FROM pg_stat_database WHERE datname=current_database()`))
 }

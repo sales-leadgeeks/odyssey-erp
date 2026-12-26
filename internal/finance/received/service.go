@@ -37,7 +37,7 @@ type Order struct {
 	LastDay                                     time.Time
 	FirstReceipt                                *time.Time
 	Received, Returned, Invoiced, Cleared, Left string // in the currency of the company
-	Waiting                                     bool   // for an invoice of something that was received
+	WaitsFor                                    string // INVOICE, GOODS (or a note for them), or nothing. MOVED: its receipts are on another account
 }
 
 // Key names it in a form, together with what the page showed.
@@ -65,8 +65,8 @@ type querier interface {
 }
 
 // orders reads from the ledger itself, by the documents that have posted there, so that its sum can be compared with the
-// account. orderID and receiptID ask for one of them, open for those that have something left.
-func orders(ctx context.Context, db querier, companyID, orderID, receiptID int64, open bool) ([]Order, error) {
+// account. Without ids it returns all that have something left.
+func orders(ctx context.Context, db querier, companyID int64, orderIDs, receiptIDs []int64) ([]Order, error) {
 	rows, err := db.Query(ctx, `
 WITH grir AS (
 	SELECT account_id AS id FROM account_mappings m WHERE m.module = 'GRN' AND m.key = 'grn.grir' AND (m.company_id = $1::bigint OR m.company_id IS NULL)
@@ -91,7 +91,7 @@ WITH grir AS (
 ), posted AS (
 	SELECT d.kind, d.po_id, CASE WHEN d.po_id IS NULL THEN d.grn_id END AS grn_id, e.id AS je_id
 	FROM documents d JOIN source_links s ON s.module = d.module AND s.ref_id = d.source JOIN journal_entries e ON e.id = s.je_id
-	WHERE ($2::bigint = 0 OR d.po_id = $2::bigint) AND ($3::bigint = 0 OR d.po_id IS NULL AND d.grn_id = $3::bigint)
+	WHERE $2::bigint[] IS NULL OR d.po_id = ANY ($2) OR d.po_id IS NULL AND d.grn_id = ANY ($3::bigint[])
 ), entries AS (
 	SELECT kind, po_id, grn_id, je_id FROM posted
 	UNION ALL
@@ -105,39 +105,49 @@ WITH grir AS (
 		COALESCE(SUM(l.credit - l.debit) FILTER (WHERE n.kind = 'RETURN'), 0) AS returned,
 		COALESCE(SUM(l.credit - l.debit) FILTER (WHERE n.kind IN ('INVOICE', 'NOTE')), 0) AS invoiced,
 		COALESCE(SUM(l.credit - l.debit) FILTER (WHERE n.kind = 'CLEARING'), 0) AS cleared,
-		COALESCE(SUM(l.credit - l.debit), 0) AS rest
-	FROM entries n JOIN journal_entries e ON e.id = n.je_id AND e.status = 'POSTED' JOIN journal_lines l ON l.je_id = e.id JOIN grir ON grir.id = l.account_id
+		COALESCE(SUM(l.credit - l.debit), 0) AS rest,
+		BOOL_OR(n.kind = 'RECEIPT' AND l.id IS NULL) AS moved
+	FROM entries n JOIN journal_entries e ON e.id = n.je_id AND e.status = 'POSTED' LEFT JOIN journal_lines l ON l.je_id = e.id AND l.account_id = (SELECT id FROM grir)
 	GROUP BY n.po_id, n.grn_id
 )
 SELECT COALESCE(s.po_id, 0)::bigint AS po_id, COALESCE(s.grn_id, 0)::bigint AS grn_id, COALESCE(o.number, g.number, '')::text AS number, COALESCE(v.name, '')::text AS supplier, s.last_day, s.first_receipt,
 	s.received::numeric(20, 2)::text AS received, s.returned::numeric(20, 2)::text AS returned, s.invoiced::numeric(20, 2)::text AS invoiced, s.cleared::numeric(20, 2)::text AS cleared, s.rest::numeric(20, 2)::text AS rest,
-	CASE WHEN s.po_id IS NOT NULL THEN EXISTS (SELECT 1 FROM po_matching_facts f WHERE f.po_id = s.po_id AND f.received_qty > f.billed_qty)
-		ELSE NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.grn_id = s.grn_id AND i.status IN ('POSTED', 'PAID')) END AS waiting
+	CASE
+		-- An account that was chosen later has the invoice, and an earlier one the receipt.
+		WHEN s.moved THEN 'MOVED'
+		WHEN s.po_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.grn_id = s.grn_id AND i.status IN ('POSTED', 'PAID')) THEN 'INVOICE'
+		WHEN EXISTS (SELECT 1 FROM po_matching_facts f WHERE f.po_id = s.po_id AND f.received_qty > f.billed_qty) THEN 'INVOICE'
+		WHEN EXISTS (SELECT 1 FROM po_matching_facts f WHERE f.po_id = s.po_id AND f.received_qty < f.billed_qty) THEN 'GOODS'
+		ELSE '' END AS waits_for
 FROM sums s
-LEFT JOIN pos o ON o.id = s.po_id AND o.company_id = $1::bigint
+LEFT JOIN pos o ON o.id = s.po_id AND (o.company_id = $1::bigint OR o.company_id IS NULL)
 LEFT JOIN grns g ON g.id = s.grn_id
 LEFT JOIN suppliers v ON v.id = COALESCE(o.supplier_id, g.supplier_id)
-WHERE NOT $4::boolean OR s.rest <> 0
-ORDER BY s.first_receipt NULLS FIRST, s.po_id, s.grn_id`, companyID, orderID, receiptID, open)
+WHERE s.rest <> 0
+ORDER BY s.first_receipt NULLS FIRST, s.po_id, s.grn_id`, companyID, orderIDs, receiptIDs)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Order])
 }
 
+// shownOrders is how many orders fit on the page.
+const shownOrders = 500
+
 // Overview is what the account consists of.
 type Overview struct {
-	Orders    []Order
-	Left      string // of all orders
-	Account   string // in the ledger
-	Other     string // of entries that belong to no order
-	Different bool   // whether there are any
+	Orders    []Order // the oldest
+	More      int     // that are not in Orders, but in Left
+	Left      string  // of all orders
+	Account   string  // in the ledger
+	Other     string  // of entries that belong to no order
+	Different bool    // whether there are any
 	Clearings []sqlc.ClearingsRow
 }
 
 // Overview returns what a company has left.
 func (s *Service) Overview(ctx context.Context, companyID int64) (o Overview, err error) {
-	if o.Orders, err = orders(ctx, s.pool, companyID, 0, 0, true); err != nil {
+	if o.Orders, err = orders(ctx, s.pool, companyID, nil, nil); err != nil {
 		return o, err
 	}
 	q := sqlc.New(s.pool)
@@ -150,6 +160,9 @@ func (s *Service) Overview(ctx context.Context, companyID int64) (o Overview, er
 	}
 	other := fx.MustDecimal(o.Account).Sub(left)
 	o.Left, o.Other, o.Different = left.Round(2).String(), other.Round(2).String(), !other.IsZero()
+	if len(o.Orders) > shownOrders {
+		o.More, o.Orders = len(o.Orders)-shownOrders, o.Orders[:shownOrders]
+	}
 	o.Clearings, err = q.Clearings(ctx, companyID)
 	return o, err
 }
@@ -193,12 +206,17 @@ func (s *Service) Clear(ctx context.Context, companyID, actorID int64, keys []st
 			return err
 		}
 		q := sqlc.New(tx)
-		for _, w := range list {
-			receipt, err := w.receipt, error(nil)
+		// All orders are locked before the first journal: that one locks the month, for which whoever posts an invoice of
+		// another of these orders would wait.
+		first, orderIDs, receiptIDs := make([]int64, len(list)), []int64{}, []int64{}
+		for i, w := range list {
+			var err error
 			if w.order > 0 {
-				receipt, err = q.LockOrderForClearing(ctx, sqlc.LockOrderForClearingParams{ID: w.order, CompanyID: pgtype.Int8{Int64: companyID, Valid: true}})
+				orderIDs = append(orderIDs, w.order)
+				first[i], err = q.LockOrderForClearing(ctx, sqlc.LockOrderForClearingParams{ID: w.order, CompanyID: companyID})
 			} else {
-				_, err = q.LockReceiptForClearing(ctx, sqlc.LockReceiptForClearingParams{ID: w.receipt, CompanyID: companyID})
+				receiptIDs = append(receiptIDs, w.receipt)
+				first[i], err = q.LockReceiptForClearing(ctx, sqlc.LockReceiptForClearingParams{ID: w.receipt, CompanyID: companyID})
 			}
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errChanged
@@ -206,35 +224,57 @@ func (s *Service) Clear(ctx context.Context, companyID, actorID int64, keys []st
 			if err != nil {
 				return err
 			}
-			found, err := orders(ctx, tx, companyID, w.order, w.receipt, true)
-			if err != nil {
-				return err
-			}
-			if len(found) != 1 || found[0].Left != w.left {
+		}
+		found, err := orders(ctx, tx, companyID, orderIDs, receiptIDs)
+		if err != nil {
+			return err
+		}
+		chosen := make([]Order, len(list))
+		for i, w := range list {
+			at := slices.IndexFunc(found, func(o Order) bool { return o.OrderID == w.order && o.ReceiptID == w.receipt && o.Left == w.left })
+			if at < 0 {
 				return errChanged
 			}
-			order := found[0]
-			if order.Waiting && !noInvoice {
-				return shared.NewValidationError("", order.Number+" masih menunggu tagihan; centang bila tagihannya tidak akan datang / "+order.Number+" still waits for an invoice; tick the box if none will come")
+			chosen[i] = found[at]
+			if err := clearable(chosen[i], first[i], day, noInvoice); err != nil {
+				return err
 			}
-			if day.Before(order.LastDay) {
-				last := order.LastDay.Format("02 Jan 2006")
-				return shared.NewValidationError("", order.Number+" punya dokumen tanggal "+last+"; pilih hari itu atau sesudahnya / "+order.Number+" has a document of "+last+"; choose that day or a later one")
-			}
-			id, err := q.AddClearing(ctx, sqlc.AddClearingParams{CompanyID: companyID, PoID: w.order, GrnID: receipt, Amount: order.Left, ClearedOn: pgtype.Date{Time: day, Valid: true}, Reason: reason, ClearedBy: actorID})
+		}
+		for i, order := range chosen {
+			id, err := q.AddClearing(ctx, sqlc.AddClearingParams{CompanyID: companyID, PoID: order.OrderID, GrnID: first[i], Amount: order.Left, ClearedOn: pgtype.Date{Time: day, Valid: true}, Reason: reason, ClearedBy: actorID})
 			if err != nil {
 				return err
 			}
-			if err := s.ledger.PostClearingTx(ctx, tx, id, receipt, order.Number, order.Left, day, actorID); err != nil {
+			if err := s.ledger.PostClearingTx(ctx, tx, id, first[i], order.Number, order.Left, day, actorID); err != nil {
 				return err
 			}
-			if err := audit(ctx, tx, companyID, actorID, "clear", id, map[string]any{"order": order.Number, "amount": order.Left, "day": day.Format(time.DateOnly), "reason": reason, "waiting": order.Waiting}); err != nil {
+			if err := audit(ctx, tx, companyID, actorID, "clear", id, map[string]any{"order": order.Number, "amount": order.Left, "day": day.Format(time.DateOnly), "reason": reason, "waited_for": order.WaitsFor}); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	return len(list), err
+}
+
+// clearable says why an order cannot be cleared. nothingComes means that somebody has said that what it waits for will not
+// come.
+func clearable(order Order, firstReceipt int64, day time.Time, nothingComes bool) error {
+	n := order.Number
+	switch {
+	case order.WaitsFor == "MOVED":
+		return shared.NewValidationError("", n+" diterima ketika pemetaan menunjuk akun lain; betulkan dengan jurnal / "+n+" was received when the mapping named another account; put it right with a journal")
+	case firstReceipt == 0:
+		return shared.NewValidationError("", "Belum ada barang "+n+" yang datang; batalkan fakturnya bila tidak akan datang / Nothing of "+n+" has arrived; void its invoice if nothing will")
+	case order.WaitsFor == "INVOICE" && !nothingComes:
+		return shared.NewValidationError("", n+" masih menunggu tagihan; centang bila tidak akan datang / "+n+" still waits for an invoice; tick the box if none will come")
+	case order.WaitsFor == "GOODS" && !nothingComes:
+		return shared.NewValidationError("", n+" sudah ditagih lebih banyak daripada yang ada; ia menunggu barang atau nota debit. Centang bila tidak akan datang / More of "+n+" was invoiced than is here; it waits for goods or a debit note. Tick the box if none will come")
+	case day.Before(order.LastDay):
+		last := order.LastDay.Format("02 Jan 2006")
+		return shared.NewValidationError("", n+" punya dokumen tanggal "+last+"; pilih hari itu atau sesudahnya / "+n+" has a document of "+last+"; choose that day or a later one")
+	}
+	return nil
 }
 
 // Undo takes a clearing back today.

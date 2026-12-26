@@ -7,7 +7,9 @@ WHERE e.status = 'POSTED' AND l.dim_company_id = @company_id::bigint
 
 -- name: LockOrderForClearing :one
 -- An invoice that is being posted for the order holds the same lock.
-SELECT (SELECT MIN(g.id) FROM grns g WHERE g.po_id = o.id AND g.status = 'POSTED')::bigint AS first_receipt FROM pos o WHERE o.id = $1 AND o.company_id = $2 FOR NO KEY UPDATE;
+-- Orders of the first releases may have no company; their documents have. first_receipt is zero when nothing has arrived.
+SELECT COALESCE((SELECT MIN(g.id) FROM grns g WHERE g.po_id = o.id AND g.status = 'POSTED'), 0)::bigint AS first_receipt FROM pos o
+WHERE o.id = @id AND (o.company_id = @company_id::bigint OR o.company_id IS NULL) FOR NO KEY UPDATE;
 
 -- name: LockReceiptForClearing :one
 SELECT g.id FROM grns g JOIN warehouses w ON w.id = g.warehouse_id JOIN branches b ON b.id = w.branch_id

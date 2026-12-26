@@ -96,15 +96,17 @@ func (q *Queries) Clearings(ctx context.Context, companyID int64) ([]ClearingsRo
 }
 
 const lockOrderForClearing = `-- name: LockOrderForClearing :one
-SELECT (SELECT MIN(g.id) FROM grns g WHERE g.po_id = o.id AND g.status = 'POSTED')::bigint AS first_receipt FROM pos o WHERE o.id = $1 AND o.company_id = $2 FOR NO KEY UPDATE
+SELECT COALESCE((SELECT MIN(g.id) FROM grns g WHERE g.po_id = o.id AND g.status = 'POSTED'), 0)::bigint AS first_receipt FROM pos o
+WHERE o.id = $1 AND (o.company_id = $2::bigint OR o.company_id IS NULL) FOR NO KEY UPDATE
 `
 
 type LockOrderForClearingParams struct {
-	ID        int64       `json:"id"`
-	CompanyID pgtype.Int8 `json:"company_id"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
 }
 
 // An invoice that is being posted for the order holds the same lock.
+// Orders of the first releases may have no company; their documents have. first_receipt is zero when nothing has arrived.
 func (q *Queries) LockOrderForClearing(ctx context.Context, arg LockOrderForClearingParams) (int64, error) {
 	row := q.db.QueryRow(ctx, lockOrderForClearing, arg.ID, arg.CompanyID)
 	var first_receipt int64
