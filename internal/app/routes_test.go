@@ -165,12 +165,12 @@ func (r scopeSplitReader) EffectivePermissionsInScope(context.Context, int64, rb
 	return nil, nil
 }
 
-func TestScopedPermissionsApplyOnlyToFinanceProfile(t *testing.T) {
+func TestScopedPermissionsApplyToAllProfilesButCore(t *testing.T) {
 	for profile, want := range map[string]bool{
 		string(ReleaseProfileV010Core):    false,
 		string(ReleaseProfileV011Finance): true,
-		string(ReleaseProfileFull):        false,
-		"preview":                         false,
+		string(ReleaseProfileFull):        true,
+		"preview":                         false, // unknown profiles serve nothing
 	} {
 		if got := ScopesPermissions(profile); got != want {
 			t.Errorf("ScopesPermissions(%q) = %v, want %v", profile, got, want)

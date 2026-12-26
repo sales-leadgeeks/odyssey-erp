@@ -75,7 +75,7 @@ func TestTheMenuKnowsWhatOpens(t *testing.T) {
 					require.True(t, opens(item.Path), "%s with %v and %s", item.Path, first(item.Opens), one)
 				}
 				needed := item.Needs
-				if !app.ScopesPermissions(profile) {
+				if profile != "v0.11-finance" {
 					needed = "" // the others open it without
 				}
 				for _, without := range []string{item.Opens, needed} {

@@ -129,12 +129,11 @@ func TestUnknownReleaseProfileAllowsNoPaths(t *testing.T) {
 	}
 }
 
-func TestOnlyFinanceProfileRequiresScopedAccess(t *testing.T) {
+func TestAllProfilesButCoreRequireScopedAccess(t *testing.T) {
 	for profile, want := range map[ReleaseProfile]bool{
 		ReleaseProfileV010Core:    false,
 		ReleaseProfileV011Finance: true,
-		ReleaseProfileFull:        false,
-		ReleaseProfile("preview"): false,
+		ReleaseProfileFull:        true,
 	} {
 		if got := profile.RequiresScopedAccess(); got != want {
 			t.Errorf("RequiresScopedAccess(%q) = %v, want %v", profile, got, want)

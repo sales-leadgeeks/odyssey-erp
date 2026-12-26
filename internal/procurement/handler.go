@@ -121,8 +121,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			}))
 		}
 	})
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny(shared.PermProcurementRFQView))
+	r.Group(func(r chi.Router) { // it is kept, for whoever awards later
+		r.Use(h.rbac.RequireAny(shared.PermProcurementRFQManage, shared.PermProcurementRFQAward))
 		r.Post("/rfqs/{id}/comparison", h.compareRFQ)
 	})
 	r.Group(func(r chi.Router) {

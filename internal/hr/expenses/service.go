@@ -156,6 +156,10 @@ type Service struct {
 }
 
 // NewService builds a Service.
+// rightsHere are the permissions p that user $3 holds in company $2 now.
+const rightsHere = `rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id JOIN permissions p ON p.id=rp.permission_id
+	WHERE a.user_id=$3 AND a.company_id=$2 AND a.branch_id IS NULL AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW())`
+
 func NewService(pool *pgxpool.Pool, a Approvals, audit Audit) *Service {
 	return &Service{pool: pool, approvals: a, audit: audit}
 }
@@ -235,8 +239,8 @@ func (s *Service) Submit(ctx context.Context, in SubmitInput) (Claim, error) {
 	if in.DocumentID != nil {
 		var docID int64
 		// Their own, or one they may open: the answer does not tell of others.
-		err = tx.QueryRow(ctx, `SELECT d.id FROM documents d WHERE d.id=$1 AND d.company_id=$2 AND (d.owner_id=$3 OR (document_may(d.id,$3,'READ',FALSE) OR EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id JOIN permissions p ON p.id=rp.permission_id WHERE ur.user_id=$3 AND p.name='documents.admin'))
-			AND EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id JOIN permissions p ON p.id=rp.permission_id WHERE ur.user_id=$3 AND p.name IN ('documents.view','documents.admin')))`, *in.DocumentID, in.CompanyID, in.UserID).Scan(&docID)
+		err = tx.QueryRow(ctx, `SELECT d.id FROM documents d WHERE d.id=$1 AND d.company_id=$2 AND (d.owner_id=$3 OR (document_may(d.id,$3,'READ',TRUE) OR EXISTS (SELECT 1 FROM `+rightsHere+` AND p.name='documents.admin'))
+			AND EXISTS (SELECT 1 FROM `+rightsHere+` AND p.name IN ('documents.view','documents.admin')))`, *in.DocumentID, in.CompanyID, in.UserID).Scan(&docID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Claim{}, ErrDocumentNotFound
 		}

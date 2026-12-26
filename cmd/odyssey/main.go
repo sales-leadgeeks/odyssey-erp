@@ -396,6 +396,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	permissionsHandler := rbac.NewPermissionsHandler(logger, rbacService, templates, csrfManager, sessionManager, rbacMiddleware)
 	accessService := access.NewService(dbpool, cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
+	// The worker does this every 15 minutes; after an upgrade nobody should wait for it.
+	if err := accessService.SyncRoles(ctx); err != nil {
+		logger.Error("apply roles", slog.Any("error", err))
+	}
 	usersHandler.SetDirectory(accessService)
 	usersRepo.SetRights(accessService)
 	permissionsHandler.SetAdministration(access.JSON{Service: accessService, Read: rbacService})

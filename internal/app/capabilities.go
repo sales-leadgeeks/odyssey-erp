@@ -296,11 +296,11 @@ func (p ReleaseProfile) Offers(route string) bool {
 }
 
 // RequiresScopedAccess reports whether route permissions are checked in the
-// active company/branch scope (rbac_user_role_assignments). Only v0.11-finance
-// does; v0.10-core reads permissions from user_roles alone, and full keeps the
-// unscoped behavior.
+// active company (rbac_user_role_assignments). All profiles do but v0.10-core,
+// which keeps what it was released with: there, permissions come from user_roles
+// alone, and a role that somebody holds in one company counts in all where they work.
 func (p ReleaseProfile) RequiresScopedAccess() bool {
-	return p == ReleaseProfileV011Finance
+	return p != ReleaseProfileV010Core
 }
 
 // ReleaseProfileMiddleware turns unsupported preview routes into ordinary 404s.

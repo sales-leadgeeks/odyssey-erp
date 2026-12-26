@@ -237,7 +237,8 @@ func (h *Handler) bootstrapKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var allowed bool
-	err = h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id JOIN permissions p ON p.id=rp.permission_id WHERE ur.user_id=$1 AND p.name='api.manage')`, userID).Scan(&allowed)
+	err = h.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id JOIN permissions p ON p.id=rp.permission_id
+		WHERE a.user_id=$1 AND a.company_id=$2 AND a.branch_id IS NULL AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW()) AND p.name='api.manage')`, userID, companyID).Scan(&allowed)
 	if err != nil || !allowed {
 		apiError(w, ErrForbidden)
 		return

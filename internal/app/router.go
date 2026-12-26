@@ -343,24 +343,36 @@ func NewRouter(params RouterParams) http.Handler {
 	if params.Pool != nil {
 		r.Use(recordAccess(params.Pool, r, params.Logger, params.offerOtherCompany(globalRoles)))
 	}
-	// Only the v0.11-finance profile checks route permissions in the active
-	// company/branch scope (rbac.ScopedRoute, rbac_user_role_assignments).
+	// All profiles but v0.10-core check route permissions in the active
+	// company (rbac.ScopedRoute, rbac_user_role_assignments).
 	// v0.10-core keeps the rc.11 contract: permissions come only from
 	// user_roles; assignments only control which companies a user may select.
 	// The release profile boundary itself is applied above, before the
 	// session stack.
 	coreScoped := false
+	// v0.11-finance also asks for a right to look at a module before any other
+	// of it. full leaves that to the routes, which all name their rights.
+	viewFirst := false
 	if params.Config != nil {
-		coreScoped = ScopesPermissions(params.Config.ReleaseProfile)
+		if profile, err := ParseReleaseProfile(params.Config.ReleaseProfile); err == nil {
+			coreScoped, viewFirst = profile.RequiresScopedAccess(), profile == ReleaseProfileV011Finance
+		}
 	}
 	r.Use(menuViewer(params.RBACMiddleware, coreScoped, params.Logger))
 	useCoreScope := func(router chi.Router, permissions ...string) {
+		if coreScoped && !viewFirst {
+			router.Use(rbac.ScopedRoute)
+			return
+		}
 		applyScopedPermissions(router, coreScoped, params.RBACMiddleware, permissions...)
 	}
 	useCoreScopeExceptPath := func(router chi.Router, skipPrefix string, permissions ...string) {
 		if coreScoped {
 			router.Use(func(next http.Handler) http.Handler {
-				scoped := params.RBACMiddleware.RequireAnyInScope(permissions...)(rbac.ScopedRoute(next))
+				scoped := rbac.ScopedRoute(next)
+				if viewFirst {
+					scoped = params.RBACMiddleware.RequireAnyInScope(permissions...)(scoped)
+				}
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if strings.HasPrefix(r.URL.Path, skipPrefix) {
 						next.ServeHTTP(w, r)

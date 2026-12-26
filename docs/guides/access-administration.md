@@ -72,8 +72,8 @@ The JSON addresses under `/permissions/scoped-assignments` and
 
 | Profile | Rights come from | A role given in a company counts |
 | --- | --- | --- |
-| `v0.11-finance` | the roles held in the active company | there |
-| `v0.10-core`, `full` | all roles together (`user_roles`) | in every company the person works in. It takes an administrator of all of them, and somebody new to a company brings all their rights along, so these must not exceed the administrator's |
+| `v0.11-finance`, `full` | the roles held in the active company | there |
+| `v0.10-core` | all roles together (`user_roles`) | in every company the person works in. It takes an administrator of all of them, and somebody new to a company brings all their rights along, so these must not exceed the administrator's |
 
 `rbac_user_role_assignments` is the record of who holds what, where and until when.
 `user_roles` follows it: at once when a role is given or ended, and every 15 minutes in
@@ -87,8 +87,12 @@ A role that begins later counts at once when it is decided who may change an acc
 The permissions `roles.*` and `system.*` are about the installation, so every profile
 reads them from `user_roles`.
 
+A role named in `RBAC_GLOBAL_ROLES` is the operator's: it is given in `user_roles`, and the server and the
+worker write it down for every company (`from_global`), so that its holders can work there. They are on the
+list of people of each company then. Taken out of `user_roles` or off that list, it goes everywhere.
+
 Roles for one branch are not given: no profile limits rights to a branch yet. Existing
-ones count as before, on `v0.10-core` and `full` for the whole company.
+ones count as before on `v0.10-core`, for the whole company, and nowhere else.
 
 Everything is in the audit log: `users.role_given`, `users.role_ended`,
 `users.renamed`, `users.closed`, `users.reopened`, `users.password_reset`,

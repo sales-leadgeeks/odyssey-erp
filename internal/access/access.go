@@ -476,6 +476,9 @@ func (s *Service) end(ctx context.Context, tx pgx.Tx, userID int64, assignments 
 // mark from_company, and roles that work in every company, are the operator's and stay,
 // and what somebody took out by hand does not come back. userID nil means everybody.
 func (s *Service) syncRoles(ctx context.Context, tx pgx.Tx, userID *int64) error {
+	if err := s.syncGlobal(ctx, tx, userID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `WITH begun AS (UPDATE rbac_user_role_assignments a SET pending=FALSE WHERE pending AND a.valid_from<=clock_timestamp() AND ($1::bigint IS NULL OR a.user_id=$1) RETURNING a.user_id,a.role_id,`+lasting+` AS lasts)
 		INSERT INTO user_roles(user_id,role_id,from_company) SELECT DISTINCT user_id,role_id,TRUE FROM begun WHERE lasts ON CONFLICT DO NOTHING`, userID); err != nil {
 		return err
@@ -483,6 +486,22 @@ func (s *Service) syncRoles(ctx context.Context, tx pgx.Tx, userID *int64) error
 	_, err := tx.Exec(ctx, `DELETE FROM user_roles ur WHERE ur.from_company AND ($1::bigint IS NULL OR ur.user_id=$1)
 		AND NOT EXISTS (SELECT 1 FROM roles r WHERE r.id=ur.role_id AND LOWER(TRIM(r.name))=ANY($2))
 		AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=ur.user_id AND a.role_id=ur.role_id AND a.valid_from<=clock_timestamp() AND `+lasting+`)`, userID, s.globalRoles)
+	return err
+}
+
+// syncGlobal writes a role that works in every company down for each of them, where rights are read in the active
+// company, and takes it away again when the operator has: from the person, or from the list of such roles.
+func (s *Service) syncGlobal(ctx context.Context, tx pgx.Tx, userID *int64) error {
+	names := s.globalRoles
+	if !s.rolesInCompany || names == nil {
+		names = []string{}
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM rbac_user_role_assignments a WHERE a.from_global AND ($1::bigint IS NULL OR a.user_id=$1)
+		AND NOT EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id AND LOWER(TRIM(r.name))=ANY($2) WHERE ur.user_id=a.user_id AND ur.role_id=a.role_id)`, userID, names); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,from_global) SELECT c.id,ur.user_id,ur.role_id,TRUE FROM user_roles ur JOIN roles r ON r.id=ur.role_id AND LOWER(TRIM(r.name))=ANY($2) CROSS JOIN companies c
+		WHERE ($1::bigint IS NULL OR ur.user_id=$1) AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments m WHERE m.company_id=c.id AND m.user_id=ur.user_id AND m.role_id=ur.role_id AND `+holding+`)`, userID, names)
 	return err
 }
 

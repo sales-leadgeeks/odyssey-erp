@@ -386,28 +386,32 @@ var installationWide = regexp.MustCompile(`^/(roles|jobs|metrics)(/|$)`)
 // TestScopedProfileSweep gives a user every permission, but in one company,
 // and sweeps every route while they work in another where they hold none.
 func TestScopedProfileSweep(t *testing.T) {
-	f := newHTTPSuiteFor(t, "v0.11-finance")
-	home, _, _ := f.company("A")
-	away, _, _ := f.company("B")
-	user := f.user("member", home)
-	role := f.id(`INSERT INTO roles(name,description) VALUES($1,'suite') RETURNING id`, "all-"+f.suffix)
-	f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions`, role)
-	f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, user, role)
-	f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, away, user, role)
-	c := f.signIn("member")
-	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(home)}}, nil).Code)
-	var open []string
-	for _, e := range sweepRoutes(t, f.router, "v0.11-finance") {
-		key := e.Method + " " + e.Pattern
-		if publicRoutes[key] != "" || selfService[key] != "" || isMachineEndpoint(e.Pattern) || installationWide.MatchString(e.Pattern) {
-			continue
-		}
-		if w := c.do(e.Method, sweepPath(e.Pattern), nil, nil); !refused(w) {
-			open = append(open, fmt.Sprintf("%s -> %d", key, w.Code))
-		}
+	for _, profile := range []string{"v0.11-finance", "full"} {
+		t.Run(profile, func(t *testing.T) {
+			f := newHTTPSuiteFor(t, profile)
+			home, _, _ := f.company("A")
+			away, _, _ := f.company("B")
+			user := f.user("member", home)
+			role := f.id(`INSERT INTO roles(name,description) VALUES($1,'suite') RETURNING id`, "all-"+f.suffix)
+			f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions`, role)
+			f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, user, role)
+			f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, away, user, role)
+			c := f.signIn("member")
+			require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(home)}}, nil).Code)
+			var open []string
+			for _, e := range sweepRoutes(t, f.router, profile) {
+				key := e.Method + " " + e.Pattern
+				if publicRoutes[key] != "" || selfService[key] != "" || isMachineEndpoint(e.Pattern) || installationWide.MatchString(e.Pattern) {
+					continue
+				}
+				if w := c.do(e.Method, sweepPath(e.Pattern), nil, nil); !refused(w) {
+					open = append(open, fmt.Sprintf("%s -> %d", key, w.Code))
+				}
+			}
+			sort.Strings(open)
+			require.Empty(t, open, "%d routes read permissions held in another company:\n%s", len(open), strings.Join(open, "\n"))
+		})
 	}
-	sort.Strings(open)
-	require.Empty(t, open, "%d routes read permissions held in another company:\n%s", len(open), strings.Join(open, "\n"))
 }
 
 func TestMetricsToken(t *testing.T) {

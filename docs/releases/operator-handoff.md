@@ -110,6 +110,26 @@ the bank, and earlier differences of drawers on `/pos/history?differences=1` as 
 knows the books takes those that were posted by hand off the list ("Everything until a day was posted
 before"), before anybody records new arrivals. Choose the accounts below first if card money should not stay in the account of the till.
 
+## Before `RELEASE_PROFILE=full` is upgraded
+
+Rights count in the company where somebody holds the role, as in `v0.11-finance`. Until now a role that
+somebody held in one company counted in every company where they worked. This lists who loses something:
+roles that the operator gave and that nobody holds in a company, and roles held for one branch only.
+
+```sql
+SELECT u.id, u.name, r.name AS role FROM user_roles ur JOIN users u ON u.id = ur.user_id AND u.is_active JOIN roles r ON r.id = ur.role_id
+WHERE NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.role_id = r.id AND a.branch_id IS NULL
+                  AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()));
+```
+
+Give them the role in the companies where they need it (`/settings/access`), or name a role that has to work
+everywhere in `RBAC_GLOBAL_ROLES`: it counts in every company then, also in new ones. API keys can be made by
+whoever holds `api.manage` in that company. Notices about online payments go to those with
+`finance.ar.payment` in the company of the payment, and no longer to administrators of others.
+
+If a migration stops, nothing of it was changed, but its version is marked as begun. Put the data right, run
+`migrate force <the version before it>` with the same connection, and upgrade again.
+
 ## Choices that nobody has made yet
 
 Everything goes on as before until somebody makes them:

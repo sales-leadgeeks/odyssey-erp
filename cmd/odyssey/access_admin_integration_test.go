@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/access"
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/employees"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -56,7 +57,7 @@ func (f *httpSuite) rolesOf(user int64) string {
 
 func onBothProfiles(t *testing.T, test func(t *testing.T, f *httpSuite, inCompany bool)) {
 	for _, profile := range []string{"full", "v0.11-finance"} {
-		t.Run(profile, func(t *testing.T) { test(t, newHTTPSuiteFor(t, profile), profile == "v0.11-finance") })
+		t.Run(profile, func(t *testing.T) { test(t, newHTTPSuiteFor(t, profile), app.ScopesPermissions(profile)) })
 	}
 }
 
@@ -884,4 +885,46 @@ func TestTheLinkedAccountStays(t *testing.T) {
 	_, err = service.Update(t.Context(), company, employee, change)
 	require.NoError(t, err)
 	require.Equal(t, linked, f.id(`SELECT user_id FROM hr_employees WHERE id=$1`, employee))
+}
+
+// TestARoleOfEveryCompanyCountsInEach: the operator names it, and its holders do in every company what it allows, also in
+// one that is new. When the operator takes it away, from the person or from the list, nothing of it stays.
+func TestARoleOfEveryCompanyCountsInEach(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, _ bool) {
+		ours, _, _ := f.company("A")
+		ann := f.user("ann", ours)
+		role := f.role("everywhere", "sales.customer.view")
+		f.exec(`INSERT INTO user_roles(user_id,role_id) VALUES($1,$2)`, ann, role)
+		held := func(company int64) string {
+			return f.text(`SELECT COUNT(*)||' '||COUNT(*) FILTER (WHERE from_global) FROM rbac_user_role_assignments WHERE user_id=$1 AND role_id=$2 AND company_id=$3`, ann, role, company)
+		}
+		sync := func(names ...string) {
+			require.NoError(t, access.NewService(f.pool, names, true).SyncRoles(t.Context()))
+		}
+		name := " EVERYwhere-" + f.suffix
+		sync()
+		require.Equal(t, "0 0", held(ours))
+		require.Equal(t, http.StatusForbidden, f.signIn("ann").do(http.MethodGet, "/sales/customers", nil, nil).Code, "a role that is held in no company")
+		sync(name)
+		sync(name)
+		require.Equal(t, "1 1", held(ours))
+		require.Equal(t, http.StatusOK, f.signIn("ann").do(http.MethodGet, "/sales/customers", nil, nil).Code)
+		later, _, _ := f.company("B")
+		sync(name)
+		require.Equal(t, "1 1", held(later), "also in a company that is new")
+
+		// What somebody was given in one company is not the operator's.
+		given, _, _ := f.company("C")
+		f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) VALUES($1,$2,$3)`, given, ann, role)
+		sync(name)
+		require.Equal(t, "1 0", held(given))
+		sync("another")
+		require.Equal(t, "0 0 1 0", held(ours)+" "+held(given), "no longer on the list")
+		sync(name)
+		require.Equal(t, "1 1", held(ours))
+		f.exec(`DELETE FROM user_roles WHERE user_id=$1 AND role_id=$2`, ann, role)
+		sync(name)
+		require.Equal(t, "0 0 1 0", held(ours)+" "+held(given), "taken from the person")
+		require.Zero(t, f.id(`SELECT COUNT(*) FROM user_roles WHERE user_id=$1 AND role_id=$2`, ann, role), "and it does not come back")
+	})
 }

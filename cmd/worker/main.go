@@ -148,20 +148,20 @@ func (s *paymentAlertSink) recipients(ctx context.Context, companyID int64) ([]i
 		return nil, nil
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT DISTINCT user_id
-		FROM (
-			SELECT u.id AS user_id
-			FROM users u
-			JOIN user_roles ur ON ur.user_id = u.id
-			JOIN roles r ON r.id = ur.role_id
-			WHERE u.is_active AND LOWER(r.name) IN ('admin', 'administrator')
-			UNION
-			SELECT sur.user_id
-			FROM scoped_user_roles sur
-			JOIN company_roles cr ON cr.id = sur.role_id
-			JOIN users u ON u.id = sur.user_id AND u.is_active
-			WHERE sur.company_id = $1 AND LOWER(cr.name) IN ('admin', 'administrator')
-		) recipients
+		SELECT DISTINCT u.id AS user_id
+		FROM rbac_user_role_assignments a
+		JOIN users u ON u.id = a.user_id AND u.is_active
+		JOIN role_permissions rp ON rp.role_id = a.role_id
+		JOIN permissions p ON p.id = rp.permission_id
+		-- Those who can deal with it on the page that the notice leads
+		-- to, in the company whose payment it is. An administrator of
+		-- another company learns nothing of it.
+		WHERE
+			p.name = 'finance.ar.payment'
+			AND a.company_id = $1
+			AND a.branch_id IS NULL
+			AND a.valid_from <= NOW()
+			AND (a.valid_to IS NULL OR a.valid_to > NOW())
 		ORDER BY user_id`, companyID)
 	if err != nil {
 		return nil, err
