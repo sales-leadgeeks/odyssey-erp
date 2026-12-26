@@ -67,7 +67,8 @@ header `X-API-Key`:
 Somebody with `api.manage` makes keys under `/settings/api`: a name, what the key may do, and the day on which it ends, if
 there is one. The key is shown once. Give each device its own, so that revoking it stops one of them only. The page shows
 when a key was last used. A program that has a key with the scope `api.manage` can do the same with `POST /api/v1/keys`
-and `POST /api/v1/keys/{id}/revoke`.
+and `POST /api/v1/keys/{id}/revoke`. A key that it makes has at most its own scopes, ends when it ends, and is revoked with
+it. Closing the account of a person does not revoke the keys that they have made: the page shows whose they are.
 
 ## Webhooks
 
@@ -75,6 +76,9 @@ Under `/settings/api` (`api.manage`, `full` only) an address is subscribed to ev
 payments, purchase orders, receipts, products, customers, suppliers and projects. The list is on the page and in
 `/api/v1/openapi.json`. Whatever makes it happen, a page, the worker or an import, the event is written down in the same
 transaction (migration 000252), so what is rolled back is not announced and nothing is forgotten.
+
+People can only send elsewhere what they may see here: invoices need `finance.ar.view`, customers `sales.customer.view`, and
+so on. For a subscription that a program makes, the rights of the person who made its key count.
 
 The worker sends each event within a minute, as JSON with `POST`:
 
@@ -88,8 +92,12 @@ The worker sends each event within a minute, as JSON with `POST`:
 - **Repeated:** anything but an answer of the 200s within ten seconds is tried again after 2, 4, 8 minutes and so on, eight
   times in all. Then somebody sends it again on the page. An event can arrive more than once and out of order: keep
   `event_id`, and compare `occurred_at`.
+- **Left alone:** an address that fails gets nothing for one minute, then two, four and so on up to half an hour, and the
+  others do not wait for it. When it has taken nothing for three days, what waits for it is given up.
+- **Once:** `invoice.posted` is sent when an invoice is posted, not when a reversed payment opens it again; that is
+  `invoice.reopened`.
 - **Paused**, an address is not told of what happens meanwhile; what was waiting is sent when it goes on.
-- Deliveries are kept for 30 days, as they name people.
+- Deliveries are forgotten 30 days after they were sent or given up, as they name people.
 
 Secrets are sealed with `APP_MASTER_KEY`. Those of earlier releases, which were sealed with `SESSION_SECRET`, are sealed
 anew when they are used; change `SESSION_SECRET` only after every address has been sent something.

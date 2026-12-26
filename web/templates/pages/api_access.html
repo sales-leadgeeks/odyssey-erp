@@ -43,9 +43,9 @@
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="webhooks">
                 <thead><tr><th scope="col">Alamat / Address</th><th scope="col">Peristiwa / Event</th><th scope="col">Keadaan / State</th><th scope="col" class="numeric-right">Menunggu / Waiting</th><th scope="col" class="numeric-right">Gagal / Failed</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
                 <tbody>{{ range .Data.Webhooks }}<tr>
-                    <td data-verbatim>{{ .Endpoint }}</td>
+                    <td data-verbatim>{{ .Endpoint }}<div class="text-muted">{{ .By }}</div></td>
                     <td>{{ .Label }}</td>
-                    <td>{{ if .Active }}<span class="badge badge--success">Aktif / Active</span>{{ else }}<span class="badge badge--neutral">Berhenti / Paused</span>{{ end }}</td>
+                    <td>{{ if .Active }}<span class="badge badge--success">Aktif / Active</span>{{ else }}<span class="badge badge--neutral">Berhenti / Paused</span>{{ end }}{{ with .FailingSince }}<div class="text-muted"><span>Tidak menerima sejak / Has not taken anything since</span> <span>{{ formatDateTime . }}</span></div>{{ end }}</td>
                     <td class="numeric-right">{{ .Waiting }}</td>
                     <td class="numeric-right">{{ .Failed }}</td>
                     <td><div class="inline-form">

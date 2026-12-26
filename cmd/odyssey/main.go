@@ -702,6 +702,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	dashboardHandler := dashboard.NewHandler(logger, dashboardService, rbacMiddleware)
 	wmsHandler := wms.NewHandler(rbacMiddleware, dbpool, inventoryService, templates, csrfManager, logger)
 	apiHandler := apihttp.NewHandler(dbpool, vault, []byte(cfg.SessionSecret))
+	apiHandler.SetRights(rbacService)
 	portalHandler := portal.NewHandler(dbpool, templates, csrfManager, rbacMiddleware)
 	portalHandler.SetSignIn(signInChecker)
 	if releaseProfile.Offers("POST /portal/customer/invoices/{id}/pay") {
@@ -843,7 +844,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		CRMHandler:             crmHandler,
 		WMSHandler:             wmsHandler,
 		APIHandler:             apiHandler,
-		APIPages:               apihttp.NewPages(apiHandler, logger, templates),
+		APIPages:               apihttp.NewPages(apiHandler, logger, templates, rbacMiddleware),
 		PortalHandler:          portalHandler,
 		POSHandler:             posHandler,
 		ProjectsHandler:        projectsHandler,

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
@@ -47,8 +48,7 @@ func TestEveryEventIsAnnounced(t *testing.T) {
 		if len(x.Args) > 1 {
 			verbs = nil
 			for _, state := range x.Args[1:] {
-				_, verb, _ := strings.Cut(state, "=")
-				verbs = append(verbs, verb)
+				verbs = append(verbs, state[strings.Index(state, "=")+1:])
 			}
 		}
 		for _, verb := range verbs {
@@ -108,7 +108,7 @@ func TestOthersAreTold(t *testing.T) {
 	key := regexp.MustCompile(`odk_[0-9a-f]{64}`).FindString(said)
 	require.NotEmpty(t, key)
 	_, said = post(m.clerk, "/keys", form)
-	require.Contains(t, said, "has been recorded already", "the page was sent again")
+	require.Contains(t, said, "This page was sent twice", "nobody can see the first key any more")
 	require.NotContains(t, show(), "odk_")
 	require.EqualValues(t, 1, m.id(`SELECT COUNT(*) FROM api_keys WHERE company_id=$1`, m.company))
 	require.Contains(t, show(), "Never")
@@ -154,7 +154,7 @@ func TestOthersAreTold(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, code)
 		require.Contains(t, said, want)
 	}
-	_, said = post(m.clerk, "/webhooks", url.Values{"endpoint": {receiver.URL}, "event": {"invoice.posted", "invoice.paid", "payment.recorded", "project.created"}, "once": {"b"}})
+	_, said = post(m.clerk, "/webhooks", url.Values{"endpoint": {receiver.URL}, "event": {"invoice.posted", "invoice.paid", "invoice.reopened", "payment.recorded", "project.created"}, "once": {"b"}})
 	secret = regexp.MustCompile(`whsec_[0-9a-f]{48}`).FindString(said)
 	require.NotEmpty(t, secret)
 	require.NotContains(t, show(), "whsec_")
@@ -165,10 +165,15 @@ func TestOthersAreTold(t *testing.T) {
 	number := m.text(`SELECT number FROM ar_invoices WHERE id=$1`, invoice)
 	require.Equal(t, []string{"invoice.posted true " + number + " 250000 Pelanggan FM"}, deliver())
 	require.Empty(t, deliver(), "once")
-	m.paid(invoice, "250000", "250000")
+	payment := m.paid(invoice, "250000", "250000")
 	arrived := deliver()
 	require.Len(t, arrived, 2)
-	require.True(t, slices.ContainsFunc(arrived, func(s string) bool { return strings.HasPrefix(s, "payment.recorded") }) && slices.ContainsFunc(arrived, func(s string) bool { return strings.HasPrefix(s, "invoice.paid") }), arrived)
+	require.True(t, slices.ContainsFunc(arrived, func(s string) bool {
+		return strings.HasPrefix(s, "payment.recorded") && strings.HasSuffix(s, "Pelanggan FM")
+	}) && slices.ContainsFunc(arrived, func(s string) bool { return strings.HasPrefix(s, "invoice.paid") }), arrived)
+	// It is not posted again when its payment is reversed: whoever books on that would do so twice.
+	require.True(t, m.does(fmt.Sprintf("/finance/ar/payment-reversals/%d", payment), url.Values{"day": {time.Now().Format(time.DateOnly)}, "reason": {"x"}}))
+	require.Equal(t, []string{"invoice.reopened true " + number + " 250000 Pelanggan FM"}, deliver())
 	require.Equal(t, http.StatusCreated, program(key, http.MethodPost, "/api/v2/projects", `{"code":"P1","name":"Gudang"}`).Code)
 	require.Len(t, deliver(), 1)
 	// What is rolled back has not happened.
@@ -204,10 +209,12 @@ func TestOthersAreTold(t *testing.T) {
 	_, _ = post(m.clerk, "/webhooks/"+hook+"/test", nil)
 	for range 9 {
 		m.exec(`UPDATE webhook_deliveries SET next_attempt_at=NOW()-INTERVAL '1 minute' WHERE delivered_at IS NULL`)
+		m.exec(`UPDATE webhook_subscriptions SET quiet_until=NULL WHERE company_id=$1`, m.company)
 		deliver()
 	}
 	require.Equal(t, "8 500 t", m.text(`SELECT attempt_count||' '||response_status||' '||left((dead_lettered_at IS NOT NULL)::text,1) FROM webhook_deliveries WHERE delivered_at IS NULL AND subscription_id=$1::bigint`, hook))
 	require.Contains(t, show(), "webhook answered 500")
+	require.Contains(t, show(), "Has not taken anything since")
 	failed := m.text(`SELECT id::text FROM webhook_deliveries WHERE dead_lettered_at IS NOT NULL AND subscription_id=$1::bigint`, hook)
 	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, page+"/deliveries/"+failed+"/repeat", nil, nil).Code)
 	angry = false
@@ -248,5 +255,185 @@ func TestOthersAreTold(t *testing.T) {
 		migration, err := os.ReadFile("../../migrations/000252_webhook_events." + step + ".sql")
 		require.NoError(t, err)
 		m.exec(string(migration))
+	}
+}
+
+// TestNobodyWaitsForAWebhook: neither a document, nor another address, nor the rest of the worker.
+func TestNobodyWaitsForAWebhook(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	user := f.user("maker", company)
+	vault, err := shared.NewVault()
+	require.NoError(t, err)
+	sealed, err := vault.EncryptSecure("s")
+	require.NoError(t, err)
+	arrived, held := make(chan string, 200), make(chan struct{})
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- r.URL.Path
+		if r.URL.Path == "/hangs" {
+			<-held
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer receiver.Close()
+	subscribe := func(path, event string) int64 {
+		return f.id(`INSERT INTO webhook_subscriptions(company_id,event_type,endpoint,secret_ciphertext,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id`, company, event, receiver.URL+path, "vault:"+sealed, user)
+	}
+	project := func(code string) {
+		f.exec(`INSERT INTO projects(company_id,code,name,created_by) VALUES($1,$2,'x',$3)`, company, code, user)
+	}
+	waiting := func(subscription int64) int64 {
+		return f.id(`SELECT COUNT(*) FROM webhook_deliveries WHERE subscription_id=$1 AND delivered_at IS NULL AND dead_lettered_at IS NULL`, subscription)
+	}
+	f.exec(`UPDATE webhook_deliveries SET delivered_at=NOW() WHERE delivered_at IS NULL`)
+
+	// Somebody removes a subscription while a project is made.
+	gone := subscribe("/gone", "project.created")
+	tx, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = tx.Exec(t.Context(), `DELETE FROM webhook_subscriptions WHERE id=$1`, gone)
+	require.NoError(t, err)
+	hurry, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = f.pool.Exec(hurry, `INSERT INTO projects(company_id,code,name,created_by) VALUES($1,'DURING','x',$2)`, company, user)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(t.Context()))
+
+	// One address hangs with many events that came first, and another one has a single event.
+	hangs := subscribe("/hangs", "project.created")
+	for i := range 40 {
+		project(fmt.Sprint("H", i))
+	}
+	good := subscribe("/good", "project.created")
+	project("LAST")
+	worker := apihttp.NewHandler(f.pool, vault, nil)
+	type result struct {
+		tried int
+		err   error
+	}
+	over := make(chan result, 1)
+	go func() {
+		tried, err := worker.DeliverDue(t.Context(), receiver.Client(), 1000)
+		over <- result{tried, err}
+	}()
+	seen := map[string]int{}
+	for seen["/good"] == 0 || seen["/hangs"] < 2 {
+		select {
+		case path := <-arrived:
+			seen[path]++
+		case <-time.After(20 * time.Second):
+			t.Fatal("the good one waits for the other one", seen)
+		}
+	}
+	tried, err := worker.DeliverDue(t.Context(), receiver.Client(), 1000)
+	require.NoError(t, err)
+	require.Zero(t, tried, "another run is at it")
+	close(held)
+	first := <-over
+	require.NoError(t, first.err)
+	require.Equal(t, 3, first.tried, "it hung twice, and was left alone")
+	require.Empty(t, arrived)
+	require.Zero(t, waiting(good))
+	require.EqualValues(t, 41, waiting(hangs))
+	tried, err = worker.DeliverDue(t.Context(), receiver.Client(), 1000)
+	require.NoError(t, err)
+	require.Zero(t, tried, "not yet again")
+	// After three days nobody expects it any more. After a month it is forgotten.
+	f.exec(`UPDATE webhook_subscriptions SET failing_since=NOW()-INTERVAL '73 hours' WHERE id=$1`, hangs)
+	f.exec(`UPDATE webhook_deliveries SET created_at=NOW()-INTERVAL '2 hours' WHERE subscription_id=$1`, hangs)
+	_, err = worker.DeliverDue(t.Context(), receiver.Client(), 1000)
+	require.NoError(t, err)
+	require.Zero(t, waiting(hangs))
+	require.EqualValues(t, 41, f.id(`SELECT COUNT(*) FROM webhook_deliveries WHERE subscription_id=$1`, hangs))
+	f.exec(`UPDATE webhook_deliveries SET dead_lettered_at=NOW()-INTERVAL '31 days' WHERE subscription_id=$1`, hangs)
+	_, err = worker.DeliverDue(t.Context(), receiver.Client(), 1000)
+	require.NoError(t, err)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM webhook_deliveries WHERE subscription_id=$1`, hangs))
+
+	// What belongs to nobody is told to nobody, and what belongs to all to everybody.
+	orders, products := subscribe("/orders", "purchase_order.approved"), subscribe("/products", "product.created")
+	supplier := f.id(`INSERT INTO suppliers(code,name) VALUES($1,'Bersama') RETURNING id`, "S"+f.suffix)
+	order := f.id(`INSERT INTO pos(number,supplier_id,status,currency) VALUES($1,$2,'DRAFT','IDR') RETURNING id`, "PO"+f.suffix, supplier)
+	f.exec(`UPDATE pos SET status='APPROVED' WHERE id=$1`, order)
+	require.Zero(t, waiting(orders))
+	f.exec(`INSERT INTO products(sku,name,price,unit_id,category_id) SELECT $1,'Bersama',1,MIN(u.id),(SELECT MIN(id) FROM categories) FROM units u`, "SH"+f.suffix)
+	require.EqualValues(t, 1, waiting(products))
+	// Two changes in one transaction are told in their order.
+	changes := subscribe("/changes", "customer.changed")
+	customer := f.id(`INSERT INTO customers(code,name,company_id,created_by) VALUES($1,'x',$2,$3) RETURNING id`, "C"+f.suffix, company, user)
+	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+		for _, name := range []string{"earlier", "later"} {
+			if _, err := tx.Exec(t.Context(), `UPDATE customers SET name=$2 WHERE id=$1`, customer, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	require.Equal(t, "earlier later", f.text(`SELECT STRING_AGG(payload->'aggregate'->>'name',' ' ORDER BY payload->>'occurred_at') FROM webhook_deliveries WHERE subscription_id=$1`, changes))
+}
+
+// TestAKeyGivesNoMoreThanItHas, and nobody sends elsewhere what they may not see here.
+func TestAKeyGivesNoMoreThanItHas(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	f.user("integrator", company, "api.manage", shared.PermProjectsView)
+	who := f.signIn("integrator")
+	ask := func(key, method, path, body string) (int, map[string]any) {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("X-API-Key", key)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", body)
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, r)
+		answer := map[string]any{}
+		_ = json.Unmarshal(w.Body.Bytes(), &answer)
+		return w.Code, answer
+	}
+	made := func(scopes ...string) string {
+		w := who.do(http.MethodPost, apihttp.PagePath+"/keys", url.Values{"name": {"Induk"}, "scope": scopes, "expires": {time.Now().Format(time.DateOnly)}}, nil)
+		key := regexp.MustCompile(`odk_[0-9a-f]{64}`).FindString(w.Body.String())
+		require.NotEmpty(t, key)
+		return key
+	}
+	parent := made("api.manage", "projects.read", "webhooks.write")
+	code, _ := ask(parent, http.MethodPost, "/api/v1/keys", `{"name":"more","scopes":["projects.write"]}`)
+	require.Equal(t, http.StatusBadRequest, code)
+	code, child := ask(parent, http.MethodPost, "/api/v1/keys", `{"name":"child","scopes":["api.manage","projects.read"],"expires_at":"2099-01-01T00:00:00Z"}`)
+	require.Equal(t, http.StatusCreated, code, child)
+	code, grandchild := ask(child["key"].(string), http.MethodPost, "/api/v1/keys", `{"name":"grandchild","scopes":["projects.read"]}`)
+	require.Equal(t, http.StatusCreated, code, grandchild)
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(DISTINCT expires_at) FROM api_keys WHERE company_id=$1`, company), "they end together")
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM api_keys WHERE company_id=$1 AND expires_at IS NULL`, company))
+	last := grandchild["key"].(string)
+	code, _ = ask(last, http.MethodGet, "/api/v1/projects", "")
+	require.Equal(t, http.StatusOK, code)
+	other := made("api.manage")
+	code, _ = ask(other, http.MethodPost, fmt.Sprintf("/api/v1/keys/%v/revoke", child["id"]), "")
+	require.Equal(t, http.StatusOK, code)
+	code, _ = ask(last, http.MethodGet, "/api/v1/projects", "")
+	require.Equal(t, http.StatusUnauthorized, code, "it was made by the one that was revoked")
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND entity='api_key' AND action='revoke'`, company))
+
+	// The page offers what this person may see, and refuses the rest, also to their keys.
+	page := who.do(http.MethodGet, apihttp.PagePath, nil, nil).Body.String()
+	require.Contains(t, page, `value="project.created"`)
+	require.NotContains(t, page, `value="invoice.posted"`)
+	who.quiet()
+	w := who.do(http.MethodPost, apihttp.PagePath+"/webhooks", url.Values{"endpoint": {"https://x.example"}, "event": {"invoice.posted"}}, nil)
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
+	require.Contains(t, w.Body.String(), "Only who may see it here")
+	for event, want := range map[string]int{"customer.created": http.StatusBadRequest, "project.created": http.StatusCreated} {
+		code, answer := ask(parent, http.MethodPost, "/api/v1/webhooks", `{"event_type":"`+event+`","endpoint":"https://x.example","secret":"s"}`)
+		require.Equal(t, want, code, answer)
+	}
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM webhook_subscriptions WHERE company_id=$1`, company))
+
+	// Only the full profile serves the API, and so the page.
+	for _, profile := range []string{"v0.10-core", "v0.11-finance"} {
+		g := newHTTPSuiteFor(t, profile)
+		at, _, _ := g.company("A")
+		_, everything := g.everything("everything", at)
+		require.Equal(t, http.StatusNotFound, everything.do(http.MethodGet, apihttp.PagePath, nil, nil).Code, profile)
+		require.NotContains(t, everything.do(http.MethodGet, "/profile", nil, nil).Body.String(), apihttp.PagePath, profile)
 	}
 }

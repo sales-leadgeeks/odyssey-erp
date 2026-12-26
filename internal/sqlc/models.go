@@ -1116,6 +1116,7 @@ type ApiKey struct {
 	CreatedBy  int64              `json:"created_by"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
+	ParentID   pgtype.Int8        `json:"parent_id"`
 }
 
 type ApiKeyScope struct {
@@ -6709,6 +6710,9 @@ type WebhookSubscription struct {
 	Active           bool               `json:"active"`
 	CreatedBy        int64              `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	Failures         int32              `json:"failures"`
+	QuietUntil       pgtype.Timestamptz `json:"quiet_until"`
+	FailingSince     pgtype.Timestamptz `json:"failing_since"`
 }
 
 type WmsBarcodeAlias struct {

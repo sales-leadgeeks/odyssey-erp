@@ -1,51 +1,62 @@
 package api
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
 
 // Event is something that others can be told. Migration 000252 announces them, in the transaction in which they happen.
-type Event struct{ Type, Label string }
+type Event struct {
+	Type, Label string
+	Opens       string // the right to see such a thing on its page
+}
 
 // Test is sent when somebody asks for it, to see that an address answers.
 const testEvent = "webhook.test"
 
 // Events are those that can be subscribed to. TestEveryEventIsAnnounced compares them with the database.
 var Events = []Event{
-	{"sales_order.confirmed", "Pesanan penjualan dikonfirmasi / Sales order confirmed"},
-	{"sales_order.completed", "Pesanan penjualan selesai / Sales order completed"},
-	{"sales_order.cancelled", "Pesanan penjualan dibatalkan / Sales order cancelled"},
-	{"delivery.shipped", "Pengiriman berangkat / Delivery on its way"},
-	{"delivery.delivered", "Pengiriman diterima / Delivery received"},
-	{"delivery.cancelled", "Pengiriman dibatalkan / Delivery cancelled"},
-	{"invoice.posted", "Faktur diposting / Invoice posted"},
-	{"invoice.paid", "Faktur lunas / Invoice paid"},
-	{"invoice.voided", "Faktur dibatalkan / Invoice voided"},
-	{"credit_note.posted", "Nota kredit diposting / Credit note posted"},
-	{"credit_note.voided", "Nota kredit dibatalkan / Credit note voided"},
-	{"payment.recorded", "Pembayaran pelanggan dicatat / Customer payment recorded"},
-	{"payment.reversed", "Pembayaran pelanggan dibalik / Customer payment reversed"},
-	{"payment.refunded", "Uang dikembalikan ke pelanggan / Money paid back to a customer"},
-	{"purchase_order.approved", "Pesanan pembelian disetujui / Purchase order approved"},
-	{"purchase_order.closed", "Pesanan pembelian ditutup / Purchase order closed"},
-	{"purchase_order.cancelled", "Pesanan pembelian dibatalkan / Purchase order cancelled"},
-	{"goods_receipt.posted", "Barang diterima / Goods received"},
-	{"supplier_invoice.posted", "Tagihan pemasok diposting / Supplier invoice posted"},
-	{"supplier_invoice.paid", "Tagihan pemasok lunas / Supplier invoice paid"},
-	{"supplier_invoice.voided", "Tagihan pemasok dibatalkan / Supplier invoice voided"},
-	{"supplier_payment.recorded", "Pembayaran ke pemasok dicatat / Supplier payment recorded"},
-	{"supplier_payment.reversed", "Pembayaran ke pemasok dibalik / Supplier payment reversed"},
-	{"supplier_payment.refunded", "Uang kembali dari pemasok / Money back from a supplier"},
-	{"product.created", "Produk baru / New product"},
-	{"product.changed", "Produk diubah / Product changed"},
-	{"customer.created", "Pelanggan baru / New customer"},
-	{"customer.changed", "Pelanggan diubah / Customer changed"},
-	{"supplier.created", "Pemasok baru / New supplier"},
-	{"supplier.changed", "Pemasok diubah / Supplier changed"},
-	{"project.created", "Proyek baru / New project"},
-	{"project.changed", "Proyek diubah / Project changed"},
+	{"sales_order.confirmed", "Pesanan penjualan dikonfirmasi / Sales order confirmed", shared.PermSalesOrderView},
+	{"sales_order.completed", "Pesanan penjualan selesai / Sales order completed", shared.PermSalesOrderView},
+	{"sales_order.cancelled", "Pesanan penjualan dibatalkan / Sales order cancelled", shared.PermSalesOrderView},
+	{"delivery.shipped", "Pengiriman berangkat / Delivery on its way", shared.PermDeliveryOrderView},
+	{"delivery.delivered", "Pengiriman diterima / Delivery received", shared.PermDeliveryOrderView},
+	{"delivery.cancelled", "Pengiriman dibatalkan / Delivery cancelled", shared.PermDeliveryOrderView},
+	{"invoice.posted", "Faktur diposting / Invoice posted", shared.PermFinanceARView},
+	{"invoice.paid", "Faktur lunas / Invoice paid", shared.PermFinanceARView},
+	{"invoice.reopened", "Faktur terbuka lagi karena pembayarannya dibalik / Invoice open again, as its payment was reversed", shared.PermFinanceARView},
+	{"invoice.voided", "Faktur dibatalkan / Invoice voided", shared.PermFinanceARView},
+	{"credit_note.posted", "Nota kredit diposting / Credit note posted", shared.PermFinanceARView},
+	{"credit_note.voided", "Nota kredit dibatalkan / Credit note voided", shared.PermFinanceARView},
+	{"payment.recorded", "Pembayaran pelanggan dicatat / Customer payment recorded", shared.PermFinanceARView},
+	{"payment.reversed", "Pembayaran pelanggan dibalik / Customer payment reversed", shared.PermFinanceARView},
+	{"payment.refunded", "Uang dikembalikan ke pelanggan / Money paid back to a customer", shared.PermFinanceARView},
+	{"purchase_order.approved", "Pesanan pembelian disetujui / Purchase order approved", shared.PermProcurementView},
+	{"purchase_order.closed", "Pesanan pembelian ditutup / Purchase order closed", shared.PermProcurementView},
+	{"purchase_order.cancelled", "Pesanan pembelian dibatalkan / Purchase order cancelled", shared.PermProcurementView},
+	{"goods_receipt.posted", "Barang diterima / Goods received", shared.PermProcurementView},
+	{"supplier_invoice.posted", "Tagihan pemasok diposting / Supplier invoice posted", shared.PermFinanceAPView},
+	{"supplier_invoice.paid", "Tagihan pemasok lunas / Supplier invoice paid", shared.PermFinanceAPView},
+	{"supplier_invoice.reopened", "Tagihan pemasok terbuka lagi karena pembayarannya dibalik / Supplier invoice open again, as its payment was reversed", shared.PermFinanceAPView},
+	{"supplier_invoice.voided", "Tagihan pemasok dibatalkan / Supplier invoice voided", shared.PermFinanceAPView},
+	{"supplier_payment.recorded", "Pembayaran ke pemasok dicatat / Supplier payment recorded", shared.PermFinanceAPView},
+	{"supplier_payment.reversed", "Pembayaran ke pemasok dibalik / Supplier payment reversed", shared.PermFinanceAPView},
+	{"supplier_payment.refunded", "Uang kembali dari pemasok / Money back from a supplier", shared.PermFinanceAPView},
+	{"product.created", "Produk baru / New product", shared.PermMasterView},
+	{"product.changed", "Produk diubah / Product changed", shared.PermMasterView},
+	{"customer.created", "Pelanggan baru / New customer", shared.PermCustomerView},
+	{"customer.changed", "Pelanggan diubah / Customer changed", shared.PermCustomerView},
+	{"supplier.created", "Pemasok baru / New supplier", shared.PermMasterView},
+	{"supplier.changed", "Pemasok diubah / Supplier changed", shared.PermMasterView},
+	{"project.created", "Proyek baru / New project", shared.PermProjectsView},
+	{"project.changed", "Proyek diubah / Project changed", shared.PermProjectsView},
 }
 
-func known(event string) bool {
-	return slices.ContainsFunc(Events, func(e Event) bool { return e.Type == event })
+// EventsFor are those that somebody with these rights may send elsewhere: who may not see invoices here does not get them
+// at another address.
+func EventsFor(rights []string) []Event {
+	return slices.DeleteFunc(slices.Clone(Events), func(e Event) bool { return !slices.Contains(rights, e.Opens) })
 }
 
 // Scope is something that a key may do.

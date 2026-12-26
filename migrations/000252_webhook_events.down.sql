@@ -1,4 +1,11 @@
-ALTER TABLE api_keys DROP COLUMN last_used_at;
+-- The earlier release cannot open secrets that begin with vault:, and would try them for ever. They are paused, and need a
+-- subscription with a new secret there.
+UPDATE webhook_subscriptions SET active = FALSE WHERE secret_ciphertext LIKE 'vault:%';
+ALTER TABLE api_keys DROP COLUMN parent_id, DROP COLUMN last_used_at;
+ALTER TABLE webhook_subscriptions DROP COLUMN failing_since, DROP COLUMN quiet_until, DROP COLUMN failures;
+DROP INDEX idx_webhook_deliveries_waiting;
+ALTER TABLE webhook_deliveries ALTER COLUMN next_attempt_at DROP NOT NULL, ALTER COLUMN next_attempt_at DROP DEFAULT;
+DROP INDEX idx_webhook_deliveries_given_up;
 DROP INDEX idx_webhook_deliveries_delivered;
 DROP INDEX idx_webhook_deliveries_subscription;
 DROP INDEX idx_webhook_subscriptions_active;

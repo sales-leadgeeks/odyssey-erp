@@ -22,7 +22,7 @@ import (
 func TestAWebhookFailsAlone(t *testing.T) {
 	f := newHTTPSuiteFor(t, "full")
 	company, _, _ := f.company("A")
-	user := f.user("integrator", company)
+	user := f.user("integrator", company, shared.PermProjectsView)
 	key := f.id(`INSERT INTO api_keys(company_id,name,key_hash,created_by) VALUES($1,'suite',$2,$3) RETURNING id`, company, apihttp.HashKey("key"+f.suffix), user)
 	f.exec(`INSERT INTO api_key_scopes(api_key_id,scope) VALUES($1,'webhooks.write')`, key)
 	got := map[string]int{}
@@ -66,6 +66,7 @@ func TestAWebhookFailsAlone(t *testing.T) {
 
 	// The client of the worker does not reach into its own network.
 	f.exec(`UPDATE webhook_deliveries SET next_attempt_at=NOW()-INTERVAL '1 minute',attempt_count=7 WHERE delivered_at IS NULL`)
+	f.exec(`UPDATE webhook_subscriptions SET quiet_until=NULL WHERE company_id=$1`, company)
 	_, err = handler.DeliverDue(t.Context(), apihttp.WebhookClient(), 100)
 	require.NoError(t, err)
 	require.Equal(t, 1, got["/angry"])

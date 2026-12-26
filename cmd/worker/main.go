@@ -239,7 +239,7 @@ func (s *paymentAlertSink) AlertConnectorDeadLetter(ctx context.Context, deadLet
 }
 
 func (d webhookDispatcher) DispatchWebhookDeliveries(ctx context.Context) error {
-	_, err := d.handler.DeliverDue(ctx, apihttp.WebhookClient(), 100)
+	_, err := d.handler.DeliverDue(ctx, apihttp.WebhookClient(), 10000)
 	return err
 }
 
