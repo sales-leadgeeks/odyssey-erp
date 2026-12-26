@@ -45,7 +45,7 @@ func (f *httpSuite) posted(module, source string, user int64) string {
 func TestDocumentsReachTheLedger(t *testing.T) {
 	f := newHTTPSuite(t)
 	company, _, supplier := f.company("A")
-	user := f.user("bookkeeper", company, "procurement.view", "procurement.edit", "finance.ap.view", "finance.ap.create", "finance.ap.post", "finance.ap.payment", "finance.ap.debit_note.create", "finance.ap.debit_note.post")
+	user := f.user("bookkeeper", company, "procurement.view", "procurement.edit", "procurement.receive", "finance.ap.view", "finance.ap.create", "finance.ap.post", "finance.ap.payment", "finance.ap.debit_note.create", "finance.ap.debit_note.post")
 	c := f.signIn("bookkeeper")
 	unit := f.id(`INSERT INTO units(code,name) VALUES($1,'Unit') RETURNING id`, "U"+f.suffix)
 	category := f.id(`INSERT INTO categories(code,name) VALUES($1,'x') RETURNING id`, "C"+f.suffix)

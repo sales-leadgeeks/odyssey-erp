@@ -1,0 +1,38 @@
+{{ define "pages/access/compare.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $page := .Data.Page }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Hak yang dimiliki satu peran dan tidak dimiliki yang lain. / Rights that one role has and the other lacks.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/roles">Semua peran / All roles</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card filters-card mb-6">
+            <form class="filters-form" method="get" action="/access/compare">
+                <label class="form-group"><span class="form-label">Peran atau contoh / Role or template</span><select class="form-select" name="one" required><option data-bilingual value="">-- pilih / choose --</option>{{ range $page.Choices }}<option{{ if .Template }} data-bilingual{{ end }} value="{{ .Value }}"{{ if and $page.One (eq .Value $page.One.Value) }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Dengan / With</span><select class="form-select" name="other" required><option data-bilingual value="">-- pilih / choose --</option>{{ range $page.Choices }}<option{{ if .Template }} data-bilingual{{ end }} value="{{ .Value }}"{{ if and $page.Other (eq .Value $page.Other.Value) }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+                <div class="filters-actions"><button class="btn btn--primary" type="submit">Bandingkan / Compare</button></div>
+            </form>
+        </section>
+        {{ if and $page.One $page.Other }}
+        <section class="card card-table">
+            <p class="text-sm">{{ $page.Shared }} hak sama, {{ len $page.Differences }} berbeda / {{ $page.Shared }} rights in common, {{ len $page.Differences }} different</p>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Hak / Right</th><th scope="col"{{ if not $page.One.Template }} data-verbatim{{ end }}>{{ $page.One.Name }}</th><th scope="col"{{ if not $page.Other.Template }} data-verbatim{{ end }}>{{ $page.Other.Name }}</th></tr></thead>
+                    <tbody>
+                        {{ range $page.Differences }}
+                        <tr><td><code>{{ .Right }}</code><br><small class="text-muted">{{ .Text }}</small></td><td>{{ if .One }}Ya / Yes{{ else }}-{{ end }}</td><td>{{ if .One }}-{{ else }}Ya / Yes{{ end }}</td></tr>
+                        {{ else }}<tr><td colspan="3" class="table-empty">Tidak ada perbedaan. / No differences.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

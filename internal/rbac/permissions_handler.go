@@ -103,6 +103,7 @@ type scopedAssignmentRequest struct {
 	BranchID  *int64 `json:"branch_id"`
 	ValidFrom string `json:"valid_from"`
 	ValidTo   string `json:"valid_to"`
+	Reason    string `json:"reason"`
 }
 
 type accessReviewRequest struct {
@@ -172,6 +173,7 @@ func (h *PermissionsHandler) createScopedAssignment(w http.ResponseWriter, r *ht
 		BranchID:  request.BranchID,
 		ValidFrom: validFrom,
 		ValidTo:   validTo,
+		Reason:    request.Reason,
 	})
 	if err != nil {
 		h.logScopedError("create scoped assignment failed", err)
@@ -303,6 +305,7 @@ func decodeScopedAssignmentRequest(r *http.Request) (scopedAssignmentRequest, er
 		BranchID:  branchID,
 		ValidFrom: strings.TrimSpace(r.PostFormValue("valid_from")),
 		ValidTo:   strings.TrimSpace(r.PostFormValue("valid_to")),
+		Reason:    strings.TrimSpace(r.PostFormValue("reason")),
 	}, nil
 }
 

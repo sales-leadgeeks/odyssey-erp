@@ -2,7 +2,9 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -141,26 +143,99 @@ func (s *Service) rolesToGive(ctx context.Context, tx pgx.Tx, actor Actor) ([]Op
 	return give, nil
 }
 
-// Review is an open question whether somebody keeps the roles in the company.
+// Review is the question whether somebody keeps the roles in the company, and what was decided.
 type Review struct {
-	ID       int64
-	UserID   int64
-	Person   string
-	Roles    string
-	Key      string
-	OpenedBy string
-	OpenedAt time.Time
+	ID         int64
+	UserID     int64
+	Key        string
+	Person     string // email
+	Name       string
+	Active     bool
+	SecondStep bool
+	LastSignIn *time.Time
+	Roles      string // held now, or when it was decided
+	Combined   string // conflicts of duties, with the reasons for them, now or then
+	Open       bool
+	Kept       bool
+	OpenedBy   string
+	OpenedAt   time.Time
+	DecidedBy  string
+	DecidedAt  *time.Time
+	Rights     string // a digest of what the roles allow
 }
 
-// Reviews lists the open reviews of the company.
-func (s *Service) Reviews(ctx context.Context, actor Actor) ([]Review, error) {
-	rows, err := s.pool.Query(ctx, `SELECT v.id,v.subject_user_id,u.email,
-			COALESCE((SELECT STRING_AGG(DISTINCT r.name,', ' ORDER BY r.name) FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),''),
-			v.review_key,o.email,v.created_at
-		FROM rbac_access_reviews v JOIN users u ON u.id=v.subject_user_id JOIN users o ON o.id=v.opened_by_user_id
-		WHERE v.company_id=$1 AND v.status='OPEN' ORDER BY v.created_at,v.id`, actor.CompanyID)
+// Seen changes when the roles, what they allow, or the pairs do.
+func (r Review) Seen() string {
+	return shared.Digest(strings.Join([]string{r.Roles, r.Combined, r.Rights}, "\x00"))[:32]
+}
+
+// records reads the reviews of a company: one, those of a name, or with neither all, up to most if that is not 0. What has
+// been decided is as it was then: people change their names, and work elsewhere. Reviews of earlier releases kept no more
+// than the decision. Whoever has no role here any more is a number, also while a review is open: their name, their email and
+// when they sign in are a matter of where they work now.
+func records(ctx context.Context, db querier, companyID, reviewID int64, key string, most int) ([]Review, error) {
+	rows, err := db.Query(ctx, `SELECT v.id,v.subject_user_id,v.review_key,CASE WHEN h.here THEN u.email ELSE 'user '||u.id END,CASE WHEN h.here THEN u.name ELSE '' END,
+			u.is_active AND h.now,u.mfa_enabled AND h.now,CASE WHEN h.now THEN (SELECT MAX(created_at) FROM sessions s WHERE s.user_id=u.id) END,
+			CASE WHEN v.status='OPEN' THEN COALESCE((SELECT STRING_AGG(DISTINCT r.name,', ' ORDER BY r.name) FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),'') ELSE '' END,
+			'',v.status='OPEN',COALESCE(v.decision='APPROVE',FALSE),CASE WHEN `+hereStill("v.opened_by_user_id")+` THEN o.email ELSE 'user '||o.id END,v.created_at,COALESCE(CASE WHEN `+hereStill("v.decided_by_user_id")+` THEN d.email ELSE 'user '||d.id END,''),v.decided_at,
+			CASE WHEN h.now THEN COALESCE((SELECT MD5(STRING_AGG(DISTINCT a.role_id||':'||rp.permission_id,',' ORDER BY a.role_id||':'||rp.permission_id)) FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),'') ELSE '' END,v.record
+		FROM rbac_access_reviews v JOIN users u ON u.id=v.subject_user_id JOIN users o ON o.id=v.opened_by_user_id LEFT JOIN users d ON d.id=v.decided_by_user_id
+			CROSS JOIN LATERAL (SELECT x.here,x.here AND v.status='OPEN' AS now FROM (SELECT `+hereStill("v.subject_user_id")+` AS here) x) h
+		WHERE v.company_id=$1 AND ($2::bigint=0 OR v.id=$2) AND ($3::text='' OR v.review_key=$3)
+		ORDER BY v.status DESC,v.decided_at DESC,v.created_at,LOWER(u.name),u.email,v.id LIMIT NULLIF($4::int,0)`, companyID, reviewID, key, most)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[Review])
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		Review
+		Record []byte
+	}])
+	if err != nil {
+		return nil, err
+	}
+	all := make([]Review, len(found))
+	for i, f := range found {
+		all[i] = f.Review
+		if f.Record != nil {
+			if err := json.Unmarshal(f.Record, &all[i]); err != nil {
+				return nil, err
+			}
+			all[i].Open, all[i].Kept, all[i].DecidedAt = false, f.Kept, f.DecidedAt
+		}
+	}
+	var only int64
+	if reviewID > 0 && len(all) == 1 {
+		only = all[0].UserID
+	}
+	pairs, err := combinations(ctx, db, companyID, only)
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if !all[i].Open {
+			continue
+		}
+		var lines []string
+		for _, c := range pairs {
+			if c.UserID == all[i].UserID {
+				_, text, _ := strings.Cut(c.Conflict.Text, " / ")
+				if c.AcceptedAt != nil {
+					text += " (" + c.By + ": " + c.Reason + ")"
+				}
+				lines = append(lines, text)
+			}
+		}
+		all[i].Combined = strings.Join(lines, "; ")
+	}
+	return all, nil
+}
+
+// hereStill is the condition that somebody has a role in the company of review v.
+func hereStill(user string) string {
+	return `EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=` + user + ` AND a.company_id=v.company_id AND ` + lasting + `)`
+}
+
+// Reviews lists the reviews of the company, the open ones first: all of one name, or without one up to most of all.
+func (s *Service) Reviews(ctx context.Context, actor Actor, key string, most int) ([]Review, error) {
+	return records(ctx, s.pool, actor.CompanyID, 0, strings.TrimSpace(key), most)
 }

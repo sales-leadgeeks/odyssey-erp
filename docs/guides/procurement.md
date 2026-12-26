@@ -4,7 +4,8 @@
 Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokumentasi, dan dapat diaudit.
 
 ## Prasyarat
-* Role dengan permission `procurement.edit` dan `inventory.edit` untuk operasi create/post.
+* Role dengan `procurement.edit` untuk permintaan dan pesanan, dan `procurement.receive` untuk penerimaan
+  (`v0.10-core`: `procurement.edit` untuk semuanya).
 * Master data (produk, supplier, gudang) sudah tersedia.
 * Session CSRF aktif via aplikasi web.
 
@@ -39,6 +40,9 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
      dapat diterima lagi.
    - Periksa, lalu **Posting ke stok**: jumlah dan biaya persediaan bertambah, dalam mata uang
      perusahaan menurut kurs hari penerimaan.
+   - Penerimaan memerlukan `procurement.receive`. Orang gudang yang hanya memegang hak itu tidak melihat
+     harga; yang berlaku adalah harga pesanan. Role yang dahulu memegang `procurement.edit` mendapat
+     keduanya saat upgrade: pisahkan keduanya bila yang memesan tidak boleh mencatat penerimaannya.
 
 4. **Buat Invoice AP**
    - Buka `/finance/ap/invoices/new`, pilih GRN atau PO beserta nomornya, dan isi tanggal jatuh

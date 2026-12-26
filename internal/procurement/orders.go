@@ -25,7 +25,7 @@ var ErrReceiptWithoutCost = errors.New("procurement: receipt has no cost and its
 
 func init() {
 	for err, message := range map[error]string{
-		ErrReceiptWithoutCost: "Pesanan ini tidak memiliki harga; isi biaya setiap baris, dan 0 untuk barang gratis / This order has no prices; enter the cost of each line, and 0 for free goods",
+		ErrReceiptWithoutCost: "Pesanan ini tidak memiliki harga; isi biaya setiap baris, dan 0 untuk barang gratis. Itu memerlukan hak pembelian juga. / This order has no prices; enter the cost of each line, and 0 for free goods. That takes the right to purchase as well.",
 		ErrInvalidState:       "Status dokumen tidak mengizinkan ini lagi; mungkin sudah diproses orang lain / The document is no longer in a state that allows this; somebody else may have dealt with it",
 		ErrNotFound:           "Dokumen tidak ditemukan / There is no such document",
 		ErrValidation:         "Periksa pemasok, gudang, produk, dan jumlahnya / Check the supplier, the warehouse, the products and their quantities",

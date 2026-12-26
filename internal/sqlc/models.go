@@ -2435,6 +2435,16 @@ type Driver struct {
 	CreatedBy             int64              `json:"created_by"`
 }
 
+type DutyException struct {
+	CompanyID   int64              `json:"company_id"`
+	UserID      int64              `json:"user_id"`
+	Conflict    string             `json:"conflict"`
+	Reason      string             `json:"reason"`
+	Assignments []int64            `json:"assignments"`
+	AcceptedBy  int64              `json:"accepted_by"`
+	AcceptedAt  pgtype.Timestamptz `json:"accepted_at"`
+}
+
 type EliminationJournalHeader struct {
 	ID         int64              `json:"id"`
 	GroupID    int64              `json:"group_id"`
@@ -5593,6 +5603,7 @@ type RbacAccessReview struct {
 	DecidedAt       pgtype.Timestamptz `json:"decided_at"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	Record          []byte             `json:"record"`
 }
 
 type RbacUserRoleAssignment struct {
