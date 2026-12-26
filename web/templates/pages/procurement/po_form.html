@@ -23,7 +23,7 @@
             <button type="submit" class="btn btn--secondary">Ambil barisnya / Take its lines</button>
         </form>
         {{ end }}
-        <form method="post" action="/procurement/pos{{ with .Data.Order }}/{{ .ID }}/edit{{ end }}" class="card p-4">
+        <form method="post" action="/procurement/pos{{ with .Data.Order }}/{{ .ID }}/edit{{ end }}" class="card p-4"{{ if pathAllowed "GET /procurement/pos/terms" }} data-order-terms="/procurement/pos/terms"{{ end }}>
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
             {{ if $request }}<input type="hidden" name="pr_id" value="{{ $request }}">{{ end }}
             <div class="form-grid mb-6">
@@ -49,7 +49,7 @@
                 <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
             </div>
             {{ template "partials/forms/product_choices.html" .Data.Products }}
-            <p class="mt-4 text-muted">Harga diusulkan dari pesanan terakhir ke pemasok ini. / Prices are proposed from the last order with this supplier.</p>
+            <p class="mt-4 text-muted">{{ if pathAllowed "GET /procurement/pos/terms" }}Harga yang dikosongkan diambil dari kontrak dengan pemasok ini. Untuk permintaan, harga pesanan terakhir diusulkan jika tidak ada kontrak. / A price that is left empty is taken from the contract with this supplier. For a request the price of the last order is proposed if there is no contract.{{ else }}Harga diusulkan dari pesanan terakhir ke pemasok ini. / Prices are proposed from the last order with this supplier.{{ end }}</p>
             <button type="submit" class="btn btn--primary mt-4">Simpan sebagai draf / Save as a draft</button>
         </form>
     </div>

@@ -28,6 +28,19 @@ type Repository struct {
 	pool           dbPool
 	globalRoles    []string
 	rolesInCompany bool
+	checks         map[string]Check
+}
+
+// Check refuses the approval of a document that is not ready for it, on the transaction of the decision and before it is
+// taken. A rejection is not asked about.
+type Check func(ctx context.Context, tx pgx.Tx, request Request) error
+
+// SetCheck asks check before a document of the module is approved.
+func (r *Repository) SetCheck(module string, check Check) {
+	if r.checks == nil {
+		r.checks = map[string]Check{}
+	}
+	r.checks[module] = check
 }
 
 func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
@@ -321,6 +334,10 @@ func (r *Repository) Decide(ctx context.Context, requestID, actorID int64, decis
 	status := StatusApproved
 	if decision == DecisionReject {
 		status = StatusRejected
+	} else if check := r.checks[req.Module]; check != nil {
+		if err := check(ctx, tx, req); err != nil {
+			return DecisionResult{}, err
+		}
 	}
 	// For whom the actor decides may have changed since they were asked, and that
 	// person has had their say with this.

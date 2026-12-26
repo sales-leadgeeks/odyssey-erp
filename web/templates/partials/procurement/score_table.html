@@ -1,0 +1,13 @@
+{{/* Scorecards by month. Named shows whose they are. */}}
+{{ define "partials/procurement/score_table.html" }}
+<div class="table-wrap"><table class="table">
+    <caption class="sr-only">Nilai per bulan / Scores by month</caption>
+    <thead><tr><th scope="col">Bulan / Month</th>{{ if .Named }}<th scope="col">Pemasok / Supplier</th>{{ end }}<th scope="col" class="numeric-right">Nilai / Score</th><th scope="col" class="numeric-right">Pengiriman / Delivery</th><th scope="col" class="numeric-right">Mutu / Quality</th><th scope="col" class="numeric-right">Harga / Price</th><th scope="col" class="numeric-right">Jawaban / Answers</th><th scope="col" class="numeric-right">Penilaian / Judgement</th><th scope="col" class="numeric-right">Pesanan / Orders</th>{{ if .Named }}<th scope="col">Status</th>{{ end }}</tr></thead>
+    <tbody>{{ $named := .Named }}{{ range .Cards }}<tr>
+        <td><a href="/procurement/scorecards/{{ .ID }}">{{ .Month.Time.Format "01/2006" }}</a></td>{{ if $named }}<td data-verbatim>{{ .Supplier }}</td>{{ end }}
+        <td class="numeric-right"><strong>{{ if .Total }}{{ formatQuantity .Total }}{{ else }}—{{ end }}</strong></td>
+        <td class="numeric-right">{{ if .Delivery }}{{ formatQuantity .Delivery }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ if .Quality }}{{ formatQuantity .Quality }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ if .Price }}{{ formatQuantity .Price }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ if .Answers }}{{ formatQuantity .Answers }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ if .Judgement }}{{ formatQuantity .Judgement }}{{ else }}—{{ end }}</td>
+        <td class="numeric-right">{{ .Orders }}</td>{{ if $named }}<td>{{ if eq .Status "PUBLISHED" }}<span class="badge badge--success">Diterbitkan / Published</span>{{ else }}<span class="badge badge--neutral">Draf / Draft</span>{{ end }}</td>{{ end }}
+    </tr>{{ else }}<tr><td colspan="10" class="table-empty">Belum ada penilaian. / No scorecards yet.</td></tr>{{ end }}</tbody>
+</table></div>
+{{ end }}

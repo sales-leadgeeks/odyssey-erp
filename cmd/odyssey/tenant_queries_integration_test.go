@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
-	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
@@ -47,6 +46,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/suppliers"
 	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement/sourcing"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	salesorders "github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
@@ -165,6 +165,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		payableLookups(pool),
 		purchaseLookups(pool),
 		sourcingLookups(pool),
+		supplierLookups(pool),
 		deliveryLookups(pool),
 		receivableLookups(pool),
 		taxLookups(pool),
@@ -584,7 +585,7 @@ func purchaseLookups(pool *pgxpool.Pool) []ownedLookup {
 func sourcingLookups(pool *pgxpool.Pool) []ownedLookup {
 	r, s := procurement.NewContractRepository(pool), procurement.NewSourcingRepository(pool)
 	const (
-		contract  = `INSERT INTO supplier_contracts(company_id, supplier_id, version, status, currency, effective_from, created_by) SELECT company_id, id, 99, '%s', 'IDR', CURRENT_DATE, 1 FROM suppliers WHERE company_id IS NOT NULL ORDER BY id LIMIT 1`
+		contract  = `INSERT INTO supplier_contracts(company_id, supplier_id, number, version, status, currency, effective_from, created_by) SELECT company_id, id, 'SUITE' || gen_random_uuid(), 99, '%s', 'IDR', CURRENT_DATE, 1 FROM suppliers WHERE company_id IS NOT NULL ORDER BY id LIMIT 1`
 		scorecard = `INSERT INTO supplier_scorecards(company_id, supplier_id, version, period_start, period_end, status, created_by) SELECT company_id, id, 99, CURRENT_DATE - 30, CURRENT_DATE, 'DRAFT', 1 FROM suppliers WHERE company_id IS NOT NULL ORDER BY id LIMIT 1`
 		variance  = `INSERT INTO po_contract_variances(company_id, po_id, po_line_id, variance_type, variance_reason) SELECT o.company_id, o.id, l.id, 'NO_CONTRACT', 'suite' FROM pos o JOIN po_lines l ON l.po_id = o.id WHERE o.company_id IS NOT NULL ORDER BY l.id LIMIT 1`
 		rfq       = `INSERT INTO rfqs(company_id, number, status, currency, response_due_at, created_by) SELECT id, 'SUITE' || gen_random_uuid(), '%s', 'IDR', NOW(), 1 FROM companies ORDER BY id LIMIT 1`
@@ -598,7 +599,6 @@ func sourcingLookups(pool *pgxpool.Pool) []ownedLookup {
 		offered AS (INSERT INTO rfq_bid_lines(bid_id, rfq_line_id, quantity, unit_price, unit_price_base) SELECT bid.id, asked.id, 1, 1, 1 FROM bid, asked RETURNING id),
 		award AS (INSERT INTO rfq_awards(rfq_id, company_id, expected_warehouse_id, status, note, created_by) SELECT r.id, r.company_id, (SELECT MIN(w.id) FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = r.company_id), 'APPROVED', '', 1 FROM rfq r RETURNING id)
 		INSERT INTO rfq_award_lines(award_id, rfq_line_id, bid_line_id, supplier_id, quantity, unit_price) SELECT award.id, asked.id, offered.id, bid.supplier_id, 1, 1 FROM award, asked, offered, bid`
-	score := accountingmoney.Must("1", 2)
 	return []ownedLookup{
 		{name: "contract", table: "supplier_contracts", insert: fmt.Sprintf(contract, "DRAFT"), call: found(r.GetContract)},
 		{name: "contract status", table: "supplier_contracts", where: "status = 'DRAFT'", insert: fmt.Sprintf(contract, "DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
@@ -608,34 +608,13 @@ func sourcingLookups(pool *pgxpool.Pool) []ownedLookup {
 			return r.ApproveContract(ctx, company, id, 1)
 		}},
 		{name: "contract ended", table: "supplier_contracts", where: "status = 'ACTIVE' AND version = 99", insert: fmt.Sprintf(contract, "ACTIVE"), changes: true, call: r.TerminateContract},
-		{name: "price of a contract", table: "supplier_contracts", where: "status = 'DRAFT'", insert: fmt.Sprintf(contract, "DRAFT"), changes: true, shows: `SELECT COUNT(*)::text FROM contract_price_lines WHERE contract_id = $1`, call: func(ctx context.Context, company, id int64) error {
-			var product int64
-			if err := pool.QueryRow(ctx, `SELECT p.id FROM products p JOIN supplier_contracts c ON c.id = $1 AND (p.company_id = c.company_id OR p.company_id IS NULL) ORDER BY p.id LIMIT 1`, id).Scan(&product); err != nil {
-				return nil // not what is asked here
-			}
-			return r.InsertContractPriceLine(ctx, company, procurement.ContractPriceLineInput{ContractID: id, ProductID: product, MinQuantity: accountingmoney.Must("1", 4), UnitPrice: accountingmoney.Must("1", 4), TaxRate: accountingmoney.Must("0", 2), MOQ: accountingmoney.Must("1", 4)})
-		}},
 		{name: "scorecard", table: "supplier_scorecards", insert: scorecard, call: found(r.GetScorecard)},
 		{name: "scorecard published", table: "supplier_scorecards", insert: scorecard, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.PublishScorecard(ctx, company, id, 1)
 		}},
-		{name: "scorecard filled in", table: "supplier_scorecards", insert: scorecard, changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateScorecardScores(ctx, company, id, score, 1, score, 1, score, 1, score, 1, score, score)
-		}},
 		{name: "difference from a contract", table: "po_contract_variances", insert: variance, call: found(r.GetPOVariance)},
 		{name: "difference from a contract approved", table: "po_contract_variances", insert: variance, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.ApprovePOVariance(ctx, company, id, 1)
-		}},
-		{name: "differences of an order", table: "po_contract_variances", insert: variance, call: func(ctx context.Context, company, id int64) error {
-			var order int64
-			if err := pool.QueryRow(ctx, `SELECT po_id FROM po_contract_variances WHERE id = $1`, id).Scan(&order); err != nil {
-				return err
-			}
-			variances, err := r.ListPOVariancesByPO(ctx, company, order)
-			if err == nil && len(variances) == 0 {
-				return pgx.ErrNoRows
-			}
-			return err
 		}},
 		{name: "request for prices", table: "rfqs", insert: fmt.Sprintf(rfq, "DRAFT"), call: found(s.GetRFQ)},
 		{name: "request for prices issued", table: "rfqs", insert: fmt.Sprintf(rfq, "DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
@@ -652,6 +631,72 @@ func sourcingLookups(pool *pgxpool.Pool) []ownedLookup {
 			return s.UpdateAwardStatus(ctx, company, id, procurement.AwardStatusApproval, procurement.AwardStatusRejected, 1)
 		}},
 		{name: "award ordered", table: "rfq_awards", where: "status = 'APPROVED'", prepare: awarded, changes: true, shows: `SELECT COUNT(*)::text FROM rfq_award_lines WHERE award_id = $1 AND po_line_id IS NOT NULL`, call: s.GenerateAwardPOs},
+	}
+}
+
+// supplierLookups are those of the pages of contracts, requests for quotation and scorecards.
+func supplierLookups(pool *pgxpool.Pool) []ownedLookup {
+	s := sourcing.NewService(pool, nil)
+	const (
+		contract = `INSERT INTO supplier_contracts(company_id, supplier_id, number, status, currency, effective_from, created_by) SELECT company_id, id, 'SUITE' || gen_random_uuid(), '%s', 'IDR', CURRENT_DATE, 1 FROM suppliers WHERE company_id IS NOT NULL AND is_active ORDER BY id LIMIT 1`
+		request  = `INSERT INTO rfqs(company_id, number, status, currency, response_due_at, created_by) SELECT id, 'SUITE' || gen_random_uuid(), '%s', 'IDR', NOW() + INTERVAL '3 days', 1 FROM companies ORDER BY id LIMIT 1`
+		monthly  = `INSERT INTO supplier_scorecards(company_id, supplier_id, version, period_start, period_end, month) SELECT company_id, id, 98, '2020-01-01', '2020-01-31', '2020-01-01' FROM suppliers WHERE company_id IS NOT NULL ORDER BY id LIMIT 1`
+		waiting  = `INSERT INTO po_contract_variances(company_id, po_id, po_line_id, variance_type, variance_reason) SELECT o.company_id, o.id, l.id, 'NO_CONTRACT', 'suite' FROM pos o JOIN po_lines l ON l.po_id = o.id WHERE o.company_id IS NOT NULL AND o.status = 'APPROVAL' ORDER BY l.id LIMIT 1`
+	)
+	by := func(company int64) sourcing.Actor { return sourcing.Actor{UserID: 1, CompanyID: company} }
+	asked := func(do func(ctx context.Context, by sourcing.Actor, id int64, was string) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			var was string
+			if err := pool.QueryRow(ctx, `SELECT (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint::text FROM rfqs WHERE id = $1`, id).Scan(&was); err != nil {
+				return err
+			}
+			return do(ctx, by(company), id, was)
+		}
+	}
+	scored := func(do func(ctx context.Context, by sourcing.Actor, id int64, was string) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			var was string
+			if err := pool.QueryRow(ctx, `SELECT (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint::text FROM supplier_scorecards WHERE id = $1`, id).Scan(&was); err != nil {
+				return err
+			}
+			return do(ctx, by(company), id, was)
+		}
+	}
+	step := func(name string) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			var was string
+			if err := pool.QueryRow(ctx, `SELECT (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint::text FROM supplier_contracts WHERE id = $1`, id).Scan(&was); err != nil {
+				return err
+			}
+			return s.MoveContract(ctx, by(company), id, name, was, "suite")
+		}
+	}
+	return []ownedLookup{
+		{name: "contract on its page", table: "supplier_contracts", insert: fmt.Sprintf(contract, "DRAFT"), call: found(s.Contract), missing: sourcing.ErrNotFound},
+		{name: "contract cancelled on its page", table: "supplier_contracts", where: "status = 'DRAFT'", insert: fmt.Sprintf(contract, "DRAFT"), changes: true, call: step("cancel"), missing: sourcing.ErrNotFound},
+		{name: "contract with a new version", table: "supplier_contracts", where: "status = 'ACTIVE' AND number LIKE 'SUITE%'", insert: fmt.Sprintf(contract, "ACTIVE"), changes: true, shows: `SELECT COUNT(*)::text FROM supplier_contracts WHERE replaces_id = $1`, missing: sourcing.ErrNotFound, call: func(ctx context.Context, company, id int64) error {
+			_, _, err := s.NewVersion(ctx, by(company), id)
+			return err
+		}},
+		{name: "contract ended on its page", table: "supplier_contracts", where: "status = 'ACTIVE'", insert: fmt.Sprintf(contract, "ACTIVE"), changes: true, call: step("terminate"), missing: sourcing.ErrNotFound},
+		{name: "request for quotation on its page", table: "rfqs", insert: fmt.Sprintf(request, "ISSUED"), call: found(s.Request), missing: sourcing.ErrNotFound},
+		{name: "request for quotation issued", table: "rfqs", where: "status = 'DRAFT' AND response_due_at > NOW()", insert: fmt.Sprintf(request, "DRAFT"), changes: true, missing: sourcing.ErrNotFound, call: asked(s.Issue)},
+		{name: "request for quotation called off", table: "rfqs", where: "status = 'ISSUED'", insert: fmt.Sprintf(request, "ISSUED"), changes: true, missing: sourcing.ErrNotFound, call: asked(func(ctx context.Context, by sourcing.Actor, id int64, was string) error {
+			return s.CallOff(ctx, by, id, was, "suite")
+		})},
+		{name: "scorecard on its page", table: "supplier_scorecards", where: "month IS NOT NULL", insert: monthly, call: found(s.Scorecard), missing: sourcing.ErrNotFound},
+		{name: "scorecard judged", table: "supplier_scorecards", where: "month IS NOT NULL AND status = 'DRAFT'", insert: monthly, changes: true, missing: sourcing.ErrNotFound, call: scored(func(ctx context.Context, by sourcing.Actor, id int64, was string) error {
+			return s.Judge(ctx, by, id, was, "50", "suite")
+		})},
+		{name: "scorecard published on its page", table: "supplier_scorecards", where: "month IS NOT NULL AND status = 'DRAFT'", insert: monthly, changes: true, missing: sourcing.ErrNotFound, call: scored(s.PublishScore)},
+		{name: "order against its contracts", table: "pos", call: found(s.About), missing: procurement.ErrNoOrder},
+		{name: "difference accepted on its page", table: "po_contract_variances", where: "approval_status = 'PENDING' AND EXISTS (SELECT 1 FROM pos o WHERE o.id = po_id AND o.status = 'APPROVAL')", insert: waiting, changes: true, missing: sourcing.ErrNotFound, call: func(ctx context.Context, company, id int64) error {
+			var order int64
+			if err := pool.QueryRow(ctx, `SELECT po_id FROM po_contract_variances WHERE id = $1`, id).Scan(&order); err != nil {
+				return err
+			}
+			return s.AcceptDifferences(ctx, by(company), order, "suite")
+		}},
 	}
 }
 

@@ -179,7 +179,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | L-08 | Transfers are two transactions, use a typed unit cost and skip holds (`internal/inventory/service.go:376`) | done: `TestATransferKeepsTheValue`, `TestTransferRespectsHolds` |
 | L-09 | Reorder requests always fail over HTTP (`cmd/odyssey/main.go:319`) | done 594217b |
 | L-10 | Procurement audit never stored: actor 0 (`internal/procurement/service.go:902,530`) | done 81b7a25 |
-| L-11 | Contracts: create fixed in a0d318c; still no submit route, JSON-only, templates never rendered, scorecard and expiry jobs are TODO, variances never checked on PO approval (`internal/procurement/contracts_integration.go`) | doing |
+| L-11 | Contracts: create fixed in a0d318c; still no submit route, JSON-only, templates never rendered, scorecard and expiry jobs are TODO, variances never checked on PO approval (`internal/procurement/contracts_integration.go`) | done with PL-4 to PL-6 |
 | L-12 | Purchase returns have no routes (`internal/procurement/service.go:616`) | done with the commit of this row: `TestGoodsGoBackToTheSupplier` |
 | L-13 | Logistics: `logistics.NewHandler` never built, trip completion skips effects (`internal/logistics/service.go:262-437`), dead links, forms without tokens, invoice button posts nothing | doing: rate card form, form tokens and dead links done; `logistics.NewHandler`, trip effects and the invoice button open |
 | L-14 | WMS: wave and bin creation use a missing column (`internal/wms/handler.go:123`), ship never deducts stock (`repository.go:50`), `/wms/operations` is mock data | done with Q-19 |
@@ -310,9 +310,9 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | PL-1 (L) | Carriers, drivers, fleets, vehicles, trips from planned to completed on pages; the vehicle form offers a made-up fleet; dead links in `fleet_management.html`, `trip_management.html`, `freight_charges.html`; carrier linked to a supplier, shipment to an order | | done (merged with this commit, migration 000236, `cmd/odyssey/trips_integration_test.go`) |
 | PL-2 (L) | Freight charge to landed cost to stock value and ledger (S-45): "Invoice & Post to GL" only changes a status, `CalculateAndCreateLandedCost` has no caller; carrier's bill as a payable; one page that traces order, freight, receipt, landed cost, variance, invoice, payment; `/api/freight/rate-cards/{id}` is checked against the wrong table (`record_access.go`) | PL-1 | todo |
 | PL-3 (M) | Page that shows per order what is left on goods received not invoiced, and clears differences between receipt and invoice from goods received not invoiced (decision 29) | | done (this commit, migration 000247, `TestGoodsReceivedAndNotInvoiced`, `TestWhatIsLeftIsWhatTheDocumentsSay`) |
-| PL-4 (M) | Contracts on pages, from draft over approval by somebody else to active; approval of an order looks at its variances (`CheckAndCreatePOVariances` has no caller) | | todo |
-| PL-5 (M) | Notices before contracts expire, scorecards each month (`contracts_integration.go:145,168` are empty) | PL-4 | todo |
-| PL-6 (M) | Requests for quotation on pages | | todo |
+| PL-4 (M) | Contracts on pages, from draft over approval by somebody else to active; approval of an order looks at its variances (`CheckAndCreatePOVariances` has no caller) | | done (merged with this commit, migrations 000248 to 000251, `cmd/odyssey/contracts_integration_test.go`, `supplier_scores_integration_test.go`, `quotation_requests_integration_test.go`) |
+| PL-5 (M) | Notices before contracts expire, scorecards each month (`contracts_integration.go:145,168` are empty) | PL-4 | done (merged with this commit, migrations 000248 to 000251, `cmd/odyssey/contracts_integration_test.go`, `supplier_scores_integration_test.go`, `quotation_requests_integration_test.go`) |
+| PL-6 (M) | Requests for quotation on pages | | done (merged with this commit, migrations 000248 to 000251, `cmd/odyssey/contracts_integration_test.go`, `supplier_scores_integration_test.go`, `quotation_requests_integration_test.go`) |
 
 ### Distribution
 | Id | Title | Needs | Status |

@@ -1938,14 +1938,17 @@ type ConsolMember struct {
 }
 
 type ContractPriceLine struct {
-	ID           int64          `json:"id"`
-	ContractID   int64          `json:"contract_id"`
-	ProductID    int64          `json:"product_id"`
-	MinQuantity  pgtype.Numeric `json:"min_quantity"`
-	UnitPrice    pgtype.Numeric `json:"unit_price"`
-	TaxRate      pgtype.Numeric `json:"tax_rate"`
-	LeadTimeDays int32          `json:"lead_time_days"`
-	Moq          pgtype.Numeric `json:"moq"`
+	ID               int64          `json:"id"`
+	ContractID       int64          `json:"contract_id"`
+	ProductID        int64          `json:"product_id"`
+	MinQuantity      pgtype.Numeric `json:"min_quantity"`
+	UnitPrice        pgtype.Numeric `json:"unit_price"`
+	TaxRate          pgtype.Numeric `json:"tax_rate"`
+	LeadTimeDays     int32          `json:"lead_time_days"`
+	Moq              pgtype.Numeric `json:"moq"`
+	AgreedQuantity   pgtype.Numeric `json:"agreed_quantity"`
+	AgreedValue      pgtype.Numeric `json:"agreed_value"`
+	TolerancePercent pgtype.Numeric `json:"tolerance_percent"`
 }
 
 type CostCenter struct {
@@ -4929,6 +4932,7 @@ type Po struct {
 	ExpectedWarehouseID pgtype.Int8        `json:"expected_warehouse_id"`
 	RfqAwardID          pgtype.Int8        `json:"rfq_award_id"`
 	IsService           bool               `json:"is_service"`
+	WrittenBy           []int64            `json:"written_by"`
 }
 
 type PoContractVariance struct {
@@ -4946,6 +4950,7 @@ type PoContractVariance struct {
 	Note               string             `json:"note"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	RaisedBy           pgtype.Int8        `json:"raised_by"`
 }
 
 type PoLine struct {
@@ -4958,6 +4963,7 @@ type PoLine struct {
 	Note           string         `json:"note"`
 	RfqAwardLineID pgtype.Int8    `json:"rfq_award_line_id"`
 	TaxRate        pgtype.Numeric `json:"tax_rate"`
+	ContractLineID pgtype.Int8    `json:"contract_line_id"`
 }
 
 type PoLineProgress struct {
@@ -5207,24 +5213,16 @@ type PrLine struct {
 	Note      string         `json:"note"`
 }
 
-type PriceHistory struct {
-	ID                int64              `json:"id"`
-	CompanyID         int64              `json:"company_id"`
-	SupplierID        int64              `json:"supplier_id"`
-	ProductID         int64              `json:"product_id"`
-	SourceType        string             `json:"source_type"`
-	SourceID          int64              `json:"source_id"`
-	Currency          string             `json:"currency"`
-	UnitPrice         pgtype.Numeric     `json:"unit_price"`
-	Quantity          pgtype.Numeric     `json:"quantity"`
-	TaxRate           pgtype.Numeric     `json:"tax_rate"`
-	Moq               pgtype.Numeric     `json:"moq"`
-	LeadTimeDays      int32              `json:"lead_time_days"`
-	FxRate            pgtype.Numeric     `json:"fx_rate"`
-	BaseCurrencyPrice pgtype.Numeric     `json:"base_currency_price"`
-	ObservationDate   pgtype.Date        `json:"observation_date"`
-	Note              string             `json:"note"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+type ProcurementSetting struct {
+	CompanyID       int64              `json:"company_id"`
+	ContractRule    string             `json:"contract_rule"`
+	UpdatedBy       int64              `json:"updated_by"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	WeightDelivery  int32              `json:"weight_delivery"`
+	WeightQuality   int32              `json:"weight_quality"`
+	WeightPrice     int32              `json:"weight_price"`
+	WeightAnswers   int32              `json:"weight_answers"`
+	WeightJudgement int32              `json:"weight_judgement"`
 }
 
 type Product struct {
@@ -5730,6 +5728,7 @@ type Rfq struct {
 	Version              int32              `json:"version"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	StateNote            string             `json:"state_note"`
 }
 
 type RfqAward struct {
@@ -5737,7 +5736,7 @@ type RfqAward struct {
 	RfqID               int64              `json:"rfq_id"`
 	CompanyID           int64              `json:"company_id"`
 	Status              string             `json:"status"`
-	ExpectedWarehouseID int64              `json:"expected_warehouse_id"`
+	ExpectedWarehouseID pgtype.Int8        `json:"expected_warehouse_id"`
 	Note                string             `json:"note"`
 	CreatedBy           int64              `json:"created_by"`
 	ApprovedBy          pgtype.Int8        `json:"approved_by"`
@@ -5745,6 +5744,7 @@ type RfqAward struct {
 	Version             int32              `json:"version"`
 	CreatedAt           pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	Kind                string             `json:"kind"`
 }
 
 type RfqAwardLine struct {
@@ -5825,6 +5825,10 @@ type RfqSupplier struct {
 	InvitedAt        pgtype.Timestamptz `json:"invited_at"`
 	IssuedMessageRef string             `json:"issued_message_ref"`
 	Status           string             `json:"status"`
+	SentTo           string             `json:"sent_to"`
+	AnsweredOn       pgtype.Date        `json:"answered_on"`
+	AnswerNote       string             `json:"answer_note"`
+	EnteredBy        []int64            `json:"entered_by"`
 }
 
 type Role struct {
@@ -6079,25 +6083,33 @@ type SupplierAudit struct {
 }
 
 type SupplierContract struct {
-	ID                     int64              `json:"id"`
-	CompanyID              int64              `json:"company_id"`
-	SupplierID             int64              `json:"supplier_id"`
-	Version                int32              `json:"version"`
-	Status                 string             `json:"status"`
-	Currency               string             `json:"currency"`
-	EffectiveFrom          pgtype.Date        `json:"effective_from"`
-	EffectiveTo            pgtype.Date        `json:"effective_to"`
-	PaymentTerms           string             `json:"payment_terms"`
-	Incoterms              string             `json:"incoterms"`
-	RenewalNoticeDays      int32              `json:"renewal_notice_days"`
-	ExpiryNotificationSent bool               `json:"expiry_notification_sent"`
-	CreatedBy              int64              `json:"created_by"`
-	ApprovedBy             pgtype.Int8        `json:"approved_by"`
-	ApprovedAt             pgtype.Timestamptz `json:"approved_at"`
-	TerminatedAt           pgtype.Timestamptz `json:"terminated_at"`
-	Note                   string             `json:"note"`
-	CreatedAt              pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	ID                int64              `json:"id"`
+	CompanyID         int64              `json:"company_id"`
+	SupplierID        int64              `json:"supplier_id"`
+	Version           int32              `json:"version"`
+	Status            string             `json:"status"`
+	Currency          string             `json:"currency"`
+	EffectiveFrom     pgtype.Date        `json:"effective_from"`
+	EffectiveTo       pgtype.Date        `json:"effective_to"`
+	PaymentTerms      string             `json:"payment_terms"`
+	Incoterms         string             `json:"incoterms"`
+	RenewalNoticeDays int32              `json:"renewal_notice_days"`
+	CreatedBy         int64              `json:"created_by"`
+	ApprovedBy        pgtype.Int8        `json:"approved_by"`
+	ApprovedAt        pgtype.Timestamptz `json:"approved_at"`
+	TerminatedAt      pgtype.Timestamptz `json:"terminated_at"`
+	Note              string             `json:"note"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	Number            string             `json:"number"`
+	ReplacesID        pgtype.Int8        `json:"replaces_id"`
+	DocumentID        pgtype.Int8        `json:"document_id"`
+	ChangedBy         pgtype.Int8        `json:"changed_by"`
+	WrittenBy         []int64            `json:"written_by"`
+	StateBy           pgtype.Int8        `json:"state_by"`
+	StateNote         string             `json:"state_note"`
+	NoticeFor         pgtype.Date        `json:"notice_for"`
+	RfqAwardID        pgtype.Int8        `json:"rfq_award_id"`
 }
 
 type SupplierQuality struct {
@@ -6143,8 +6155,14 @@ type SupplierScorecard struct {
 	PublishedBy                 pgtype.Int8        `json:"published_by"`
 	PublishedAt                 pgtype.Timestamptz `json:"published_at"`
 	Note                        string             `json:"note"`
-	CreatedBy                   int64              `json:"created_by"`
+	CreatedBy                   pgtype.Int8        `json:"created_by"`
 	CreatedAt                   pgtype.Timestamptz `json:"created_at"`
+	Month                       pgtype.Date        `json:"month"`
+	Facts                       []byte             `json:"facts"`
+	Orders                      int32              `json:"orders"`
+	JudgedBy                    pgtype.Int8        `json:"judged_by"`
+	JudgedAt                    pgtype.Timestamptz `json:"judged_at"`
+	UpdatedAt                   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type TaskTemplate struct {

@@ -1,0 +1,45 @@
+{{ define "pages/procurement/contract_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $form := .Data.Form }}{{ $supplier := index $form "supplier_id" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">{{ with .Data.C }}<span data-verbatim>{{ .Number }}</span> <span>versi / version</span> {{ .Version }}{{ else }}Berlaku setelah orang lain menyetujuinya. / It counts after somebody else has approved it.{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/procurement/contracts{{ with .Data.C }}/{{ .ID }}{{ end }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/procurement/contracts{{ with .Data.C }}/{{ .ID }}/edit{{ end }}" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">{{ if .Data.C }}<input type="hidden" name="seen" value="{{ .Seen }}">{{ else }}<input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">{{ end }}
+            <div class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="supplier_id">Pemasok / Supplier</label>
+                    <select class="form-select" id="supplier_id" name="supplier_id" required><option value="">—</option>{{ range .Data.Suppliers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $supplier }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="currency">Mata uang / Currency</label><input class="form-input" id="currency" name="currency" required minlength="3" maxlength="3" value="{{ index $form "currency" }}"></div>
+                <div class="form-group"><label class="form-label" for="effective_from">Berlaku mulai / Counts from</label><input class="form-input" type="date" id="effective_from" name="effective_from" required value="{{ index $form "effective_from" }}"></div>
+                <div class="form-group"><label class="form-label" for="effective_to">Sampai dengan (kosong: tanpa akhir) / Until (empty: no end)</label><input class="form-input" type="date" id="effective_to" name="effective_to" value="{{ index $form "effective_to" }}"></div>
+                <div class="form-group"><label class="form-label" for="notice_days">Beri tahu berapa hari sebelum berakhir / Give notice how many days before the end</label><input class="form-input" type="number" id="notice_days" name="notice_days" required min="0" max="730" value="{{ index $form "notice_days" }}"></div>
+                <div class="form-group"><label class="form-label" for="payment_terms">Syarat pembayaran / Terms of payment</label><input class="form-input" id="payment_terms" name="payment_terms" maxlength="200" value="{{ index $form "payment_terms" }}"></div>
+                <div class="form-group"><label class="form-label" for="delivery_terms">Syarat penyerahan / Terms of delivery</label><input class="form-input" id="delivery_terms" name="delivery_terms" maxlength="200" value="{{ index $form "delivery_terms" }}"></div>
+                <div class="form-group"><label class="form-label" for="document">Nomor dokumen yang ditandatangani / Number of the signed document</label><input class="form-input" id="document" name="document" maxlength="100" placeholder="Dari pustaka dokumen / From the document library" value="{{ index $form "document" }}"></div>
+                <div class="form-group"><label class="form-label" for="note">Catatan / Note</label><input class="form-input" id="note" name="note" maxlength="1000" value="{{ index $form "note" }}"></div>
+            </div>
+            <div data-lines>
+                <div class="table-wrap"><table class="table">
+                    <caption class="sr-only">Produk dan harga / Products and prices</caption>
+                    <thead><tr><th scope="col">Produk / Product</th><th scope="col">Harga / Price</th><th scope="col">Mulai dari / From</th><th scope="col">Hari / Days</th><th scope="col">Total jumlah / Total pieces</th><th scope="col">Atau nilai / Or value</th><th scope="col">Toleransi / Tolerance</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/procurement/contract_line.html" . }}{{ end }}</tbody>
+                </table></div>
+                <template data-line-template>{{ template "partials/procurement/contract_line.html" .Data.Blank }}</template>
+                <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
+            </div>
+            {{ template "partials/forms/product_choices.html" .Data.Products }}
+            <p class="mt-4 text-muted">Harga berlaku mulai jumlah pada kolom ketiga; untuk harga bertingkat, tulis produk yang sama beberapa kali. Hari adalah lama pengiriman. Total adalah yang disepakati untuk dibeli selama kontrak, jumlah atau nilainya. Toleransi adalah berapa persen harga pesanan boleh lebih tinggi. / A price counts from the quantity in the third column; for prices in steps write the same product several times. Days is how long a delivery takes. The total is what was agreed to be bought under the contract, in pieces or in money. The tolerance is by how many per cent the price of an order may be higher.</p>
+            <p class="mt-4 text-muted">Siapa pun yang menyimpan formulir ini tidak dapat menyetujui kontraknya. / Whoever saves this form cannot approve the contract.</p>
+            <button type="submit" class="btn btn--primary mt-4">Simpan sebagai draf / Save as a draft</button>
+        </form>
+    </div>
+</div>
+{{ end }}
