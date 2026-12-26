@@ -61,6 +61,7 @@ func (r *Runner) RunQuery(ctx context.Context, companyID int64, datasetID uuid.U
 	}
 
 	updateErr := r.repo.UpdateReportRunStatus(ctx, ReportRunStatusUpdate{
+		CompanyID:       companyID,
 		ID:              runID,
 		Status:          status,
 		RowCount:        rowCount,

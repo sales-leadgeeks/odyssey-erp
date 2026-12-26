@@ -73,16 +73,17 @@ SET status = 'POSTED',
 WHERE id = $1;
 
 -- name: EliminationBalance :one
--- What a company has on an account, debit less credit: within the period for revenue and
--- expenses, else at its end. By the company of the lines, so that what was eliminated before
+-- What a company has on an account, debit less credit: within the month of a run for revenue
+-- and expenses, else at its end. By the company of the lines, so that what was eliminated before
 -- is taken off.
 SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::text AS balance
-FROM accounting_periods ap
+FROM elimination_runs er
+JOIN accounting_periods ap ON ap.id = er.period_id
 JOIN accounts acc ON acc.code = @code
 JOIN journal_lines jl ON jl.account_id = acc.id AND jl.dim_company_id = @company_id::bigint
 JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.date <= ap.end_date
     AND (acc.type NOT IN ('REVENUE', 'EXPENSE') OR je.date >= ap.start_date)
-WHERE ap.id = @period_id;
+WHERE er.id = @run_id;
 
 -- name: LockEliminationRule :exec
 -- One posting at a time between two companies, and for either of them: several rules may
@@ -102,16 +103,25 @@ UPDATE elimination_runs SET status = $2 WHERE id = $1;
 SELECT id FROM accounts WHERE code = @code AND (company_id = @company_id::bigint OR company_id IS NULL);
 
 -- name: ElimLoadAccountingPeriod :one
+-- One of the months that ElimListRecentPeriods offers in a company: its own, or one that it does not keep.
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
 FROM accounting_periods ap
-WHERE ap.id = $1;
+WHERE ap.id = @id AND (ap.company_id = @company_id OR NOT EXISTS (
+    SELECT 1 FROM accounting_periods own WHERE own.period_id = ap.period_id AND own.company_id = @company_id));
+
+-- name: ElimRunPeriod :one
+-- The month of a run, whoever keeps it: it belongs to the two companies of the rule.
+SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
+FROM elimination_runs er JOIN accounting_periods ap ON ap.id = er.period_id
+WHERE er.id = @run_id;
 
 -- name: ElimListRecentPeriods :many
--- An elimination is between companies, so each month once, whoever keeps it.
+-- An elimination is between companies, so each month once: from the company that is worked in, else from
+-- whoever keeps it.
 SELECT DISTINCT ON (ap.start_date, ap.period_id) ap.id, ap.period_id, p.code::text AS name, ap.start_date, ap.end_date
 FROM accounting_periods ap JOIN periods p ON p.id = ap.period_id
-ORDER BY ap.start_date DESC, ap.period_id, ap.id
-LIMIT $1;
+ORDER BY ap.start_date DESC, ap.period_id, ap.company_id <> @company_id, ap.id
+LIMIT @page_limit;
 
 -- name: ElimOneCurrency :one
 -- Whether two companies keep their books in the same currency.

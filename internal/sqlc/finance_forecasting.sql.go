@@ -367,7 +367,7 @@ SET status = $2,
     completed_at = $3,
     error_details = $4,
     fx_snapshot = COALESCE($5, fx_snapshot)
-WHERE id = $1
+WHERE id = $1 AND company_id = $6
 `
 
 type UpdateForecastRunStatusParams struct {
@@ -376,6 +376,7 @@ type UpdateForecastRunStatusParams struct {
 	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
 	ErrorDetails pgtype.Text        `json:"error_details"`
 	FxSnapshot   []byte             `json:"fx_snapshot"`
+	CompanyID    int64              `json:"company_id"`
 }
 
 func (q *Queries) UpdateForecastRunStatus(ctx context.Context, arg UpdateForecastRunStatusParams) error {
@@ -385,6 +386,7 @@ func (q *Queries) UpdateForecastRunStatus(ctx context.Context, arg UpdateForecas
 		arg.CompletedAt,
 		arg.ErrorDetails,
 		arg.FxSnapshot,
+		arg.CompanyID,
 	)
 	return err
 }

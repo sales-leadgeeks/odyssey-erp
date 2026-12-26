@@ -59,9 +59,9 @@ func (r *Repository) ListRules(ctx context.Context, companyID int64) ([]Rule, er
 	return rules, nil
 }
 
-// GetRule fetches by id.
-func (r *Repository) GetRule(ctx context.Context, id int64) (Rule, error) {
-	row, err := r.queries.VarGetRule(ctx, id)
+// GetRule fetches a rule of the company.
+func (r *Repository) GetRule(ctx context.Context, companyID, id int64) (Rule, error) {
+	row, err := r.queries.VarGetRule(ctx, sqlc.VarGetRuleParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Rule{}, ErrRuleNotFound
@@ -208,9 +208,9 @@ func (r *Repository) PeriodNames(ctx context.Context, companyID int64) (map[int6
 	return names, err
 }
 
-// LoadAccountingPeriod resolves ledger period id.
-func (r *Repository) LoadAccountingPeriod(ctx context.Context, id int64) (PeriodView, error) {
-	row, err := r.queries.VarLoadAccountingPeriod(ctx, id)
+// LoadAccountingPeriod resolves the ledger period of a month that the company can choose.
+func (r *Repository) LoadAccountingPeriod(ctx context.Context, companyID, id int64) (PeriodView, error) {
+	row, err := r.queries.VarLoadAccountingPeriod(ctx, sqlc.VarLoadAccountingPeriodParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PeriodView{}, ErrPeriodNotFound

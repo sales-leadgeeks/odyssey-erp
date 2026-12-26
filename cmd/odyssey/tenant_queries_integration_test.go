@@ -9,11 +9,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
+	"github.com/odyssey-erp/odyssey-erp/internal/freight"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/variance"
 )
 
 // ownedLookup is a method of a repository that takes the id of a record of table together
@@ -21,7 +28,7 @@ import (
 type ownedLookup struct {
 	name, table string
 	where       string // of the record to take, when not every one will do
-	insert      string // makes a record of company $1 when the demo data has none
+	insert      string // makes a record when the demo data has none
 	call        func(ctx context.Context, company, id int64) error
 	changes     bool // the record; without an error when it is another company's
 }
@@ -45,8 +52,8 @@ func TestRealisticRecordsAreFoundInTheirCompanyOnly(t *testing.T) {
 			if err := pool.QueryRow(ctx, record+` ORDER BY id LIMIT 1`).Scan(&id, &owner); err != nil {
 				require.ErrorIs(t, err, pgx.ErrNoRows, record)
 				require.NotEmpty(t, c.insert, "the demo data has no record of "+c.table)
-				require.NoError(t, pool.QueryRow(ctx, `SELECT company_id FROM sales_orders ORDER BY id LIMIT 1`).Scan(&owner))
-				require.NoError(t, pool.QueryRow(ctx, c.insert, owner).Scan(&id))
+				require.NoError(t, pool.QueryRow(ctx, c.insert+` RETURNING id, company_id`).Scan(&id, &owner))
+				t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM `+c.table+` WHERE id=$1`, id) })
 			}
 			require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM companies WHERE id <> $1 ORDER BY id LIMIT 1`, owner).Scan(&other))
 
@@ -71,6 +78,9 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 	var all []ownedLookup
 	for _, module := range [][]ownedLookup{
 		logisticsLookups(pool),
+		freightLookups(pool),
+		forecastLookups(pool),
+		periodLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -82,7 +92,7 @@ func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
 	one := int64(1)
 	express := logistics.CarrierServiceExpress
 	now := time.Now()
-	const job = `INSERT INTO logistics_route_optimization_jobs(company_id, trip_id, status, engine) SELECT $1, MIN(id), 'PROCESSING', 'suite' FROM trips RETURNING id`
+	const job = `INSERT INTO logistics_route_optimization_jobs(company_id, trip_id, status, engine) SELECT company_id, id, 'PROCESSING', 'suite' FROM trips LIMIT 1`
 	return []ownedLookup{
 		{name: "carrier", table: "carriers", call: func(ctx context.Context, company, id int64) error {
 			_, err := r.GetCarrier(ctx, company, id)
@@ -142,5 +152,98 @@ func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "route optimization job status", table: "logistics_route_optimization_jobs", insert: job, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateRouteOptimizationJobStatus(ctx, company, id, "FAILED", "suite", &now)
 		}},
+	}
+}
+
+func freightLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := freight.NewPostgresRepository(sqlc.New(pool))
+	return []ownedLookup{
+		{name: "surcharge deleted", table: "rate_surcharges", changes: true, insert: `WITH c AS (INSERT INTO rate_cards(company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, base_rate, effective_date, created_by)
+				SELECT company_id, id, 'Bogor', 'ID', 'Solo', 'ID', 'STANDARD', 1, CURRENT_DATE, 1 FROM carriers LIMIT 1 RETURNING id, company_id)
+			INSERT INTO rate_surcharges(company_id, rate_card_id, surcharge_type, surcharge_name, surcharge_amount, effective_date) SELECT company_id, id, 'FUEL', 'suite', 1, CURRENT_DATE FROM c`, call: r.DeleteRateSurcharge},
+	}
+}
+
+func forecastLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := forecasting.NewPGRepository(pool)
+	return []ownedLookup{
+		{name: "forecast run status", table: "forecast_runs", changes: true, insert: `WITH s AS (INSERT INTO forecast_scenarios(company_id, name, policy_version) VALUES (1, 'suite', '1') RETURNING id, company_id)
+			INSERT INTO forecast_runs(company_id, scenario_id, status) SELECT company_id, id, 'PENDING' FROM s`, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateForecastRunStatus(ctx, forecasting.ForecastRunStatusUpdate{CompanyID: company, ID: id, Status: "COMPLETED", CompletedAt: time.Now()})
+		}},
+	}
+}
+
+// keptByBoth is a month that the company which must not find the row keeps as well.
+const keptByBoth = `EXISTS (SELECT 1 FROM accounting_periods own WHERE own.period_id = accounting_periods.period_id
+	AND own.company_id = (SELECT MIN(id) FROM companies WHERE id <> accounting_periods.company_id))`
+
+func periodLookups(pool *pgxpool.Pool) []ownedLookup {
+	rules, runs := variance.NewRepository(pool), elimination.NewRepository(pool)
+	return []ownedLookup{
+		{name: "variance rule", table: "variance_rules", call: func(ctx context.Context, company, id int64) error {
+			_, err := rules.GetRule(ctx, company, id)
+			return err
+		}},
+		{name: "month of a variance", table: "accounting_periods", where: keptByBoth, call: func(ctx context.Context, company, id int64) error {
+			_, err := rules.LoadAccountingPeriod(ctx, company, id)
+			return err
+		}},
+		{name: "month of an elimination", table: "accounting_periods", where: keptByBoth, call: func(ctx context.Context, company, id int64) error {
+			_, err := runs.LoadAccountingPeriod(ctx, company, id)
+			return err
+		}},
+	}
+}
+
+// TestRealisticMonthsOfOthersServeACompanyWithoutThem: a company that keeps no months compares
+// and eliminates the months of the ledger that others keep, and is offered no more than it can
+// choose.
+func TestRealisticMonthsOfOthersServeACompanyWithoutThem(t *testing.T) {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	rules, runs := variance.NewRepository(pool), elimination.NewRepository(pool)
+	rows, err := pool.Query(ctx, `SELECT id FROM companies ORDER BY EXISTS (SELECT 1 FROM accounting_periods p WHERE p.company_id = companies.id), id`)
+	require.NoError(t, err)
+	companies, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	require.NoError(t, err)
+	for _, company := range companies {
+		compared, err := rules.ListPeriods(ctx, company)
+		require.NoError(t, err)
+		require.NotEmpty(t, compared)
+		for _, period := range compared {
+			_, err := rules.LoadAccountingPeriod(ctx, company, period.ID)
+			require.NoError(t, err, "company %d is offered %s", company, period.Name)
+		}
+		eliminated, err := runs.ListRecentPeriods(ctx, company, 12)
+		require.NoError(t, err)
+		require.NotEmpty(t, eliminated)
+		for _, period := range eliminated {
+			_, err := runs.LoadAccountingPeriod(ctx, company, period.ID)
+			require.NoError(t, err, "company %d is offered %s", company, period.Name)
+		}
+	}
+}
+
+// TestRealisticReportRunIsFinishedInItsCompanyOnly: the runs of reports are the ones with an
+// id that is no number.
+func TestRealisticReportRunIsFinishedInItsCompanyOnly(t *testing.T) {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	r := reporting.NewRepository(pool)
+	var dataset uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO reporting_datasets(company_id, key) VALUES (1, 'suite-' || gen_random_uuid()) RETURNING id`).Scan(&dataset))
+	run, err := r.CreateReportRun(ctx, reporting.ReportRunCreateInput{CompanyID: 1, DatasetID: dataset, ActorID: 1, Status: "RUNNING"})
+	require.NoError(t, err)
+	for i, want := range []string{"RUNNING", "COMPLETED"} { // for the other company, then for its own
+		company := int64(2 - i)
+		require.NoError(t, r.UpdateReportRunStatus(ctx, reporting.ReportRunStatusUpdate{CompanyID: company, ID: run, Status: "COMPLETED", StartedAt: time.Now(), CompletedAt: time.Now()}))
+		var status string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM report_runs WHERE id=$1`, run).Scan(&status))
+		require.Equal(t, want, status)
 	}
 }

@@ -123,9 +123,14 @@ func (q *Queries) ElimInsertRule(ctx context.Context, arg ElimInsertRuleParams) 
 const elimListRecentPeriods = `-- name: ElimListRecentPeriods :many
 SELECT DISTINCT ON (ap.start_date, ap.period_id) ap.id, ap.period_id, p.code::text AS name, ap.start_date, ap.end_date
 FROM accounting_periods ap JOIN periods p ON p.id = ap.period_id
-ORDER BY ap.start_date DESC, ap.period_id, ap.id
-LIMIT $1
+ORDER BY ap.start_date DESC, ap.period_id, ap.company_id <> $1, ap.id
+LIMIT $2
 `
+
+type ElimListRecentPeriodsParams struct {
+	CompanyID int64 `json:"company_id"`
+	PageLimit int32 `json:"page_limit"`
+}
 
 type ElimListRecentPeriodsRow struct {
 	ID        int64       `json:"id"`
@@ -135,9 +140,10 @@ type ElimListRecentPeriodsRow struct {
 	EndDate   pgtype.Date `json:"end_date"`
 }
 
-// An elimination is between companies, so each month once, whoever keeps it.
-func (q *Queries) ElimListRecentPeriods(ctx context.Context, limit int32) ([]ElimListRecentPeriodsRow, error) {
-	rows, err := q.db.Query(ctx, elimListRecentPeriods, limit)
+// An elimination is between companies, so each month once: from the company that is worked in, else from
+// whoever keeps it.
+func (q *Queries) ElimListRecentPeriods(ctx context.Context, arg ElimListRecentPeriodsParams) ([]ElimListRecentPeriodsRow, error) {
+	rows, err := q.db.Query(ctx, elimListRecentPeriods, arg.CompanyID, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -214,8 +220,14 @@ func (q *Queries) ElimListRules(ctx context.Context, arg ElimListRulesParams) ([
 const elimLoadAccountingPeriod = `-- name: ElimLoadAccountingPeriod :one
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
 FROM accounting_periods ap
-WHERE ap.id = $1
+WHERE ap.id = $1 AND (ap.company_id = $2 OR NOT EXISTS (
+    SELECT 1 FROM accounting_periods own WHERE own.period_id = ap.period_id AND own.company_id = $2))
 `
+
+type ElimLoadAccountingPeriodParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type ElimLoadAccountingPeriodRow struct {
 	ID        int64       `json:"id"`
@@ -225,8 +237,9 @@ type ElimLoadAccountingPeriodRow struct {
 	EndDate   pgtype.Date `json:"end_date"`
 }
 
-func (q *Queries) ElimLoadAccountingPeriod(ctx context.Context, id int64) (ElimLoadAccountingPeriodRow, error) {
-	row := q.db.QueryRow(ctx, elimLoadAccountingPeriod, id)
+// One of the months that ElimListRecentPeriods offers in a company: its own, or one that it does not keep.
+func (q *Queries) ElimLoadAccountingPeriod(ctx context.Context, arg ElimLoadAccountingPeriodParams) (ElimLoadAccountingPeriodRow, error) {
+	row := q.db.QueryRow(ctx, elimLoadAccountingPeriod, arg.ID, arg.CompanyID)
 	var i ElimLoadAccountingPeriodRow
 	err := row.Scan(
 		&i.ID,
@@ -255,27 +268,56 @@ func (q *Queries) ElimOneCurrency(ctx context.Context, arg ElimOneCurrencyParams
 	return column_1, err
 }
 
+const elimRunPeriod = `-- name: ElimRunPeriod :one
+SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
+FROM elimination_runs er JOIN accounting_periods ap ON ap.id = er.period_id
+WHERE er.id = $1
+`
+
+type ElimRunPeriodRow struct {
+	ID        int64       `json:"id"`
+	PeriodID  int64       `json:"period_id"`
+	Name      string      `json:"name"`
+	StartDate pgtype.Date `json:"start_date"`
+	EndDate   pgtype.Date `json:"end_date"`
+}
+
+// The month of a run, whoever keeps it: it belongs to the two companies of the rule.
+func (q *Queries) ElimRunPeriod(ctx context.Context, runID int64) (ElimRunPeriodRow, error) {
+	row := q.db.QueryRow(ctx, elimRunPeriod, runID)
+	var i ElimRunPeriodRow
+	err := row.Scan(
+		&i.ID,
+		&i.PeriodID,
+		&i.Name,
+		&i.StartDate,
+		&i.EndDate,
+	)
+	return i, err
+}
+
 const eliminationBalance = `-- name: EliminationBalance :one
 SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::text AS balance
-FROM accounting_periods ap
+FROM elimination_runs er
+JOIN accounting_periods ap ON ap.id = er.period_id
 JOIN accounts acc ON acc.code = $1
 JOIN journal_lines jl ON jl.account_id = acc.id AND jl.dim_company_id = $2::bigint
 JOIN journal_entries je ON je.id = jl.je_id AND je.status = 'POSTED' AND je.date <= ap.end_date
     AND (acc.type NOT IN ('REVENUE', 'EXPENSE') OR je.date >= ap.start_date)
-WHERE ap.id = $3
+WHERE er.id = $3
 `
 
 type EliminationBalanceParams struct {
 	Code      string `json:"code"`
 	CompanyID int64  `json:"company_id"`
-	PeriodID  int64  `json:"period_id"`
+	RunID     int64  `json:"run_id"`
 }
 
-// What a company has on an account, debit less credit: within the period for revenue and
-// expenses, else at its end. By the company of the lines, so that what was eliminated before
+// What a company has on an account, debit less credit: within the month of a run for revenue
+// and expenses, else at its end. By the company of the lines, so that what was eliminated before
 // is taken off.
 func (q *Queries) EliminationBalance(ctx context.Context, arg EliminationBalanceParams) (string, error) {
-	row := q.db.QueryRow(ctx, eliminationBalance, arg.Code, arg.CompanyID, arg.PeriodID)
+	row := q.db.QueryRow(ctx, eliminationBalance, arg.Code, arg.CompanyID, arg.RunID)
 	var balance string
 	err := row.Scan(&balance)
 	return balance, err

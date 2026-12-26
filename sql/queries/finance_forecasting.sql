@@ -23,7 +23,7 @@ SET status = $2,
     completed_at = $3,
     error_details = $4,
     fx_snapshot = COALESCE($5, fx_snapshot)
-WHERE id = $1;
+WHERE id = $1 AND company_id = $6;
 
 -- name: CreateForecastDailyBucket :one
 INSERT INTO forecast_daily_buckets (run_id, bank_account_id, currency, bucket_date, opening_balance, total_inflow, total_outflow, closing_balance)

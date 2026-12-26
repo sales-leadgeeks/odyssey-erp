@@ -196,9 +196,9 @@ func (r *Repository) CheckCurrency(ctx context.Context, source, target int64) er
 	return err
 }
 
-// Balance is what a company has on an account in, or at the end of, an accounting period.
-func (r *Repository) Balance(ctx context.Context, periodID, companyID int64, code string) (fx.Decimal, error) {
-	text, err := r.queries.EliminationBalance(ctx, sqlc.EliminationBalanceParams{PeriodID: periodID, CompanyID: companyID, Code: code})
+// Balance is what a company has on an account in, or at the end of, the month of a run.
+func (r *Repository) Balance(ctx context.Context, companyID, runID int64, code string) (fx.Decimal, error) {
+	text, err := r.queries.EliminationBalance(ctx, sqlc.EliminationBalanceParams{RunID: runID, CompanyID: companyID, Code: code})
 	if err != nil {
 		return fx.Decimal{}, err
 	}
@@ -240,9 +240,18 @@ func (r *Repository) LookupAccountID(ctx context.Context, companyID int64, code 
 	return id, nil
 }
 
-// LoadAccountingPeriod returns ledger metadata for run posting.
-func (r *Repository) LoadAccountingPeriod(ctx context.Context, id int64) (PeriodView, error) {
-	row, err := r.queries.ElimLoadAccountingPeriod(ctx, id)
+// LoadAccountingPeriod returns a month that can be chosen in the company.
+func (r *Repository) LoadAccountingPeriod(ctx context.Context, companyID, id int64) (PeriodView, error) {
+	row, err := r.queries.ElimLoadAccountingPeriod(ctx, sqlc.ElimLoadAccountingPeriodParams{CompanyID: companyID, ID: id})
+	return mapPeriod(sqlc.ElimRunPeriodRow(row), err)
+}
+
+// RunPeriod returns the month of a run for posting. Whoever asks has checked the run.
+func (r *Repository) RunPeriod(ctx context.Context, runID int64) (PeriodView, error) {
+	return mapPeriod(r.queries.ElimRunPeriod(ctx, runID))
+}
+
+func mapPeriod(row sqlc.ElimRunPeriodRow, err error) (PeriodView, error) {
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PeriodView{}, ErrPeriodNotFound
@@ -258,12 +267,12 @@ func (r *Repository) LoadAccountingPeriod(ctx context.Context, id int64) (Period
 	}, nil
 }
 
-// ListRecentPeriods fetches the latest accounting periods for UI selection.
-func (r *Repository) ListRecentPeriods(ctx context.Context, limit int) ([]PeriodView, error) {
+// ListRecentPeriods fetches the latest months that can be chosen in the company.
+func (r *Repository) ListRecentPeriods(ctx context.Context, companyID int64, limit int) ([]PeriodView, error) {
 	if limit <= 0 {
 		limit = 12
 	}
-	rows, err := r.queries.ElimListRecentPeriods(ctx, int32(limit))
+	rows, err := r.queries.ElimListRecentPeriods(ctx, sqlc.ElimListRecentPeriodsParams{CompanyID: companyID, PageLimit: int32(limit)})
 	if err != nil {
 		return nil, err
 	}

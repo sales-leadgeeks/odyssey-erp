@@ -58,4 +58,4 @@ SET status = $2,
     execution_time_ms = $6,
     started_at = $7,
     completed_at = $8
-WHERE id = $1;
+WHERE id = $1 AND company_id = $9;

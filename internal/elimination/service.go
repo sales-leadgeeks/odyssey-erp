@@ -71,7 +71,7 @@ func (s *Service) CreateRun(ctx context.Context, input CreateRunInput) (Run, err
 	if !rule.Within(input.Companies) {
 		return Run{}, ErrRuleNotFound
 	}
-	if _, err := s.repo.LoadAccountingPeriod(ctx, input.PeriodID); err != nil {
+	if _, err := s.repo.LoadAccountingPeriod(ctx, input.Companies.Active, input.PeriodID); err != nil {
 		return Run{}, err
 	}
 	return s.repo.InsertRun(ctx, input)
@@ -139,7 +139,7 @@ func (s *Service) PostRun(ctx context.Context, companies Reach, id int64, actorI
 		if summary.Eliminated.IsZero() {
 			return ErrNoElimination
 		}
-		period, err := repo.LoadAccountingPeriod(ctx, run.PeriodID)
+		period, err := repo.RunPeriod(ctx, run.ID)
 		if err != nil {
 			return err
 		}
@@ -182,7 +182,7 @@ func (s *Service) ReverseRun(ctx context.Context, companies Reach, id int64, act
 		if run.Status != RunStatusPosted || run.JournalEntry == nil {
 			return ErrInvalidStatus
 		}
-		period, err := repo.LoadAccountingPeriod(ctx, run.PeriodID)
+		period, err := repo.RunPeriod(ctx, run.ID)
 		if err != nil {
 			return err
 		}
@@ -206,8 +206,8 @@ func (s *Service) record(ctx context.Context, tx pgx.Tx, companies Reach, actorI
 }
 
 // RecentPeriods exposes the latest accounting periods for UI.
-func (s *Service) RecentPeriods(ctx context.Context, limit int) ([]PeriodView, error) {
-	return s.repo.ListRecentPeriods(ctx, limit)
+func (s *Service) RecentPeriods(ctx context.Context, companyID int64, limit int) ([]PeriodView, error) {
+	return s.repo.ListRecentPeriods(ctx, companyID, limit)
 }
 
 func calculate(ctx context.Context, repo *Repository, run Run) (SimulationSummary, error) {
@@ -215,11 +215,11 @@ func calculate(ctx context.Context, repo *Repository, run Run) (SimulationSummar
 	if err := repo.CheckCurrency(ctx, rule.SourceCompanyID, rule.TargetCompanyID); err != nil {
 		return SimulationSummary{}, err
 	}
-	source, err := repo.Balance(ctx, run.PeriodID, rule.SourceCompanyID, rule.AccountSource)
+	source, err := repo.Balance(ctx, rule.SourceCompanyID, run.ID, rule.AccountSource)
 	if err != nil {
 		return SimulationSummary{}, err
 	}
-	target, err := repo.Balance(ctx, run.PeriodID, rule.TargetCompanyID, rule.AccountTarget)
+	target, err := repo.Balance(ctx, rule.TargetCompanyID, run.ID, rule.AccountTarget)
 	if err != nil {
 		return SimulationSummary{}, err
 	}

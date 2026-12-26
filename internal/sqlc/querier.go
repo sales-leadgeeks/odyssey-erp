@@ -265,7 +265,7 @@ type Querier interface {
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
 	DeletePOLines(ctx context.Context, arg DeletePOLinesParams) error
 	DeleteQuotationLines(ctx context.Context, quotationID int64) error
-	DeleteRateSurcharge(ctx context.Context, id int64) error
+	DeleteRateSurcharge(ctx context.Context, arg DeleteRateSurchargeParams) error
 	DeleteRole(ctx context.Context, id int64) (int64, error)
 	DeleteSalesOrderLines(ctx context.Context, salesOrderID int64) error
 	DeleteSession(ctx context.Context, id string) error
@@ -276,14 +276,18 @@ type Querier interface {
 	ElimGetRule(ctx context.Context, id int64) (EliminationRule, error)
 	ElimGroupHoldsCompanies(ctx context.Context, arg ElimGroupHoldsCompaniesParams) (bool, error)
 	ElimInsertRule(ctx context.Context, arg ElimInsertRuleParams) (EliminationRule, error)
-	// An elimination is between companies, so each month once, whoever keeps it.
-	ElimListRecentPeriods(ctx context.Context, limit int32) ([]ElimListRecentPeriodsRow, error)
+	// An elimination is between companies, so each month once: from the company that is worked in, else from
+	// whoever keeps it.
+	ElimListRecentPeriods(ctx context.Context, arg ElimListRecentPeriodsParams) ([]ElimListRecentPeriodsRow, error)
 	ElimListRules(ctx context.Context, arg ElimListRulesParams) ([]EliminationRule, error)
-	ElimLoadAccountingPeriod(ctx context.Context, id int64) (ElimLoadAccountingPeriodRow, error)
+	// One of the months that ElimListRecentPeriods offers in a company: its own, or one that it does not keep.
+	ElimLoadAccountingPeriod(ctx context.Context, arg ElimLoadAccountingPeriodParams) (ElimLoadAccountingPeriodRow, error)
 	// Whether two companies keep their books in the same currency.
 	ElimOneCurrency(ctx context.Context, arg ElimOneCurrencyParams) (bool, error)
-	// What a company has on an account, debit less credit: within the period for revenue and
-	// expenses, else at its end. By the company of the lines, so that what was eliminated before
+	// The month of a run, whoever keeps it: it belongs to the two companies of the rule.
+	ElimRunPeriod(ctx context.Context, runID int64) (ElimRunPeriodRow, error)
+	// What a company has on an account, debit less credit: within the month of a run for revenue
+	// and expenses, else at its end. By the company of the lines, so that what was eliminated before
 	// is taken off.
 	EliminationBalance(ctx context.Context, arg EliminationBalanceParams) (string, error)
 	// Under which module and id the journal of a run was posted.
@@ -1196,13 +1200,14 @@ type Querier interface {
 	UserEffectivePermissions(ctx context.Context, userID int64) ([]string, error)
 	UserGlobalRoleNames(ctx context.Context, userID int64) ([]string, error)
 	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)
-	VarGetRule(ctx context.Context, id int64) (VarianceRule, error)
+	VarGetRule(ctx context.Context, arg VarGetRuleParams) (VarianceRule, error)
 	VarInsertRule(ctx context.Context, arg VarInsertRuleParams) (VarianceRule, error)
 	// The months of a company, and those of the ledger that it does not keep, from whoever does. Amounts are
 	// filtered by company when aggregated.
 	VarListPeriods(ctx context.Context, companyID int64) ([]VarListPeriodsRow, error)
 	VarListRules(ctx context.Context, companyID int64) ([]VarianceRule, error)
-	VarLoadAccountingPeriod(ctx context.Context, id int64) (VarLoadAccountingPeriodRow, error)
+	// One of the months that VarListPeriods offers the company: its own, or one that it does not keep.
+	VarLoadAccountingPeriod(ctx context.Context, arg VarLoadAccountingPeriodParams) (VarLoadAccountingPeriodRow, error)
 	// The months that the rules of a company name, whoever keeps them.
 	VarPeriodNames(ctx context.Context, companyID int64) ([]VarPeriodNamesRow, error)
 	VarUpdateStatus(ctx context.Context, arg VarUpdateStatusParams) error

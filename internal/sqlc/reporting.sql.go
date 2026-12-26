@@ -269,7 +269,7 @@ SET status = $2,
     execution_time_ms = $6,
     started_at = $7,
     completed_at = $8
-WHERE id = $1
+WHERE id = $1 AND company_id = $9
 `
 
 type UpdateReportRunStatusParams struct {
@@ -281,6 +281,7 @@ type UpdateReportRunStatusParams struct {
 	ExecutionTimeMs pgtype.Int4        `json:"execution_time_ms"`
 	StartedAt       pgtype.Timestamptz `json:"started_at"`
 	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
+	CompanyID       int64              `json:"company_id"`
 }
 
 func (q *Queries) UpdateReportRunStatus(ctx context.Context, arg UpdateReportRunStatusParams) error {
@@ -293,6 +294,7 @@ func (q *Queries) UpdateReportRunStatus(ctx context.Context, arg UpdateReportRun
 		arg.ExecutionTimeMs,
 		arg.StartedAt,
 		arg.CompletedAt,
+		arg.CompanyID,
 	)
 	return err
 }
