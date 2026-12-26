@@ -95,25 +95,29 @@ const later = `COALESCE((SELECT SUM(k.qty_in) FROM inventory_cards k JOIN invent
 const receiptCard = `(SELECT MAX(k.id) FROM inventory_cards k JOIN inventory_tx m ON m.id=k.tx_id WHERE k.warehouse_id=g.warehouse_id AND k.product_id=l.product_id
 	AND (k.tx_code='GRN-'||g.id||'-'||l.id OR k.tx_code='GRN-'||g.number||'-'||l.product_id AND m.ref_id=uuid_generate_v5(uuid_nil(),'GRN:'||g.id||':'||l.product_id)))`
 
+// arrivedLines ends where sharesOf goes on.
 const arrivedLines = `goods AS (
 	SELECT 'RECEIPT' AS kind,g.id AS document_id,g.number,l.id AS line_id,g.warehouse_id,l.product_id,l.qty,l.qty*l.unit_cost*COALESCE(g.fx_rate,1) AS value,
 		` + receiptCard + ` AS arrived
 	FROM c JOIN grns g ON g.status='POSTED' AND (g.po_id=c.po_id OR EXISTS (SELECT 1 FROM freight_charge_goods y WHERE y.charge_id=c.id AND y.grn_id=g.id)) JOIN grn_lines l ON l.grn_id=g.id
 	UNION ALL SELECT 'TRANSFER',t.id,t.transfer_number,l.id,t.to_warehouse_id,l.product_id,l.quantity_received,l.quantity_received*COALESCE(l.unit_cost,0),
 		(SELECT MAX(k.id) FROM inventory_cards k WHERE k.warehouse_id=t.to_warehouse_id AND k.product_id=l.product_id AND k.tx_code LIKE 'TO-'||l.id||'-IN-%')
-	FROM c JOIN transfer_orders t ON t.company_id=c.company_id AND t.status='RECEIVED' AND (t.id=c.transfer_order_id OR EXISTS (SELECT 1 FROM freight_charge_goods y WHERE y.charge_id=c.id AND y.transfer_order_id=t.id)) JOIN transfer_order_lines l ON l.transfer_order_id=t.id AND l.quantity_received>0)`
+	FROM c JOIN transfer_orders t ON t.company_id=c.company_id AND t.status='RECEIVED' AND (t.id=c.transfer_order_id OR EXISTS (SELECT 1 FROM freight_charge_goods y WHERE y.charge_id=c.id AND y.transfer_order_id=t.id)) JOIN transfer_order_lines l ON l.transfer_order_id=t.id AND l.quantity_received>0`
 
-const sharesOf = ` SELECT g.kind,g.number,g.document_id,g.line_id,g.product_id,p.sku,p.name,g.warehouse_id,w.name,TRIM_SCALE(g.qty)::text,COALESCE(TRIM_SCALE(g.qty*p.weight_kg)::text,''),ROUND(g.value,2)::text,%s,
+const (
+	sharesOf   = `) SELECT g.kind,g.number,g.document_id,g.line_id,g.product_id,p.sku,p.name,g.warehouse_id,w.name,TRIM_SCALE(g.qty)::text,COALESCE(TRIM_SCALE(g.qty*p.weight_kg)::text,''),ROUND(g.value,2)::text,`
+	sharesFrom = `,
 		CASE WHEN g.arrived IS NULL THEN '0' ELSE COALESCE((SELECT s.qty FROM inventory_balances s WHERE s.warehouse_id=g.warehouse_id AND s.product_id=g.product_id),0)::text END,` + later + `
 	FROM goods g JOIN warehouses w ON w.id=g.warehouse_id JOIN branches b ON b.id=w.branch_id AND b.company_id=$1 JOIN products p ON p.id=g.product_id ORDER BY g.kind,g.document_id,g.line_id`
+)
 
-var (
+const (
 	arrivedShares = `WITH c AS (SELECT c.id,c.company_id,COALESCE(c.po_id,x.po_id) AS po_id,x.transfer_order_id FROM freight_charges c LEFT JOIN shipments x ON x.id=c.shipment_id AND x.company_id=c.company_id WHERE c.company_id=$1 AND c.id=$2), ` +
-		arrivedLines + fmt.Sprintf(sharesOf, `'0','0','0'`)
+		arrivedLines + sharesOf + `'0','0','0'` + sharesFrom
 	postedShares = `WITH goods AS (SELECT CASE WHEN a.grn_line_id IS NULL THEN 'TRANSFER' ELSE 'RECEIPT' END AS kind,COALESCE(g.id,t.id) AS document_id,COALESCE(g.number,t.transfer_number) AS number,COALESCE(a.grn_line_id,a.transfer_line_id) AS line_id,a.warehouse_id,a.product_id,a.quantity AS qty,
 			COALESCE(l.qty*l.unit_cost*COALESCE(g.fx_rate,1),tl.quantity_received*tl.unit_cost,0) AS value,a.amount,a.still_there,a.in_stock,NULL::bigint AS arrived
-		FROM freight_allocations a LEFT JOIN grn_lines l ON l.id=a.grn_line_id LEFT JOIN grns g ON g.id=l.grn_id LEFT JOIN transfer_order_lines tl ON tl.id=a.transfer_line_id LEFT JOIN transfer_orders t ON t.id=tl.transfer_order_id WHERE a.company_id=$1 AND a.charge_id=$2)` +
-		fmt.Sprintf(sharesOf, `g.amount::text,TRIM_SCALE(g.still_there)::text,g.in_stock::text`)
+		FROM freight_allocations a LEFT JOIN grn_lines l ON l.id=a.grn_line_id LEFT JOIN grns g ON g.id=l.grn_id LEFT JOIN transfer_order_lines tl ON tl.id=a.transfer_line_id LEFT JOIN transfer_orders t ON t.id=tl.transfer_order_id WHERE a.company_id=$1 AND a.charge_id=$2` +
+		sharesOf + `g.amount::text,TRIM_SCALE(g.still_there)::text,g.in_stock::text` + sharesFrom
 )
 
 func readShares(ctx context.Context, db querier, statement string, company, charge int64) ([]Share, error) {
