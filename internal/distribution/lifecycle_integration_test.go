@@ -69,22 +69,22 @@ func TestDatabaseLoadLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shipmentID, err := distributionService.CreateShipmentForLoad(ctx, load.ID, ShipmentCreateInput{ShipmentNumber: "DIST-SHIP-" + suffix, ShipmentType: "DELIVERY", CreatedBy: userID}, []ShipmentLineInput{{ProductID: productID, Quantity: 2}})
+	shipmentID, err := distributionService.CreateShipmentForLoad(ctx, companyID, load.ID, ShipmentCreateInput{ShipmentNumber: "DIST-SHIP-" + suffix, ShipmentType: "DELIVERY", CreatedBy: userID}, []ShipmentLineInput{{ProductID: productID, Quantity: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := distributionService.MarkLoadReady(ctx, load.ID); err != nil {
+	if _, err := distributionService.MarkLoadReady(ctx, companyID, load.ID); err != nil {
 		t.Fatal(err)
 	}
 	carrierService := "STANDARD"
-	if err := distributionService.DispatchLoad(ctx, load.ID, nil, nil, &carrierID, &carrierService); err != nil {
+	if err := distributionService.DispatchLoad(ctx, companyID, load.ID, nil, nil, &carrierID, &carrierService); err != nil {
 		t.Fatal(err)
 	}
-	if err := distributionService.DeliverLoad(ctx, load.ID, userID, time.Now().UTC()); err != nil {
+	if err := distributionService.DeliverLoad(ctx, companyID, load.ID, userID, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 
-	finalLoad, _, err := distributionService.GetLoad(ctx, load.ID)
+	finalLoad, _, err := distributionService.GetLoad(ctx, companyID, load.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

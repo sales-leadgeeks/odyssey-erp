@@ -81,7 +81,7 @@ func (s *Service) SetupPlanningHorizon(ctx context.Context, input CreatePlanning
 	if err != nil {
 		return nil, fmt.Errorf("failed to create planning horizon: %w", err)
 	}
-	return s.repo.GetPlanningHorizon(ctx, horizonID)
+	return s.repo.GetPlanningHorizon(ctx, input.CompanyID, horizonID)
 }
 
 func (s *Service) ListPlanningHorizons(ctx context.Context, companyID int64) ([]*PlanningHorizon, error) {
@@ -121,7 +121,7 @@ func (s *Service) AddPlanningRule(ctx context.Context, input CreatePlanningRuleI
 	if err != nil {
 		return nil, fmt.Errorf("failed to create planning rule: %w", err)
 	}
-	return s.repo.GetPlanningRule(ctx, ruleID)
+	return s.repo.GetPlanningRule(ctx, input.CompanyID, ruleID)
 }
 
 // ListRules returns the active planning rules of a warehouse.
@@ -130,8 +130,8 @@ func (s *Service) ListRules(ctx context.Context, companyID, warehouseID int64) (
 }
 
 // SetRuleActive switches a planning rule on or off.
-func (s *Service) SetRuleActive(ctx context.Context, ruleID int64, active bool) error {
-	return s.repo.UpdateRuleActive(ctx, ruleID, active)
+func (s *Service) SetRuleActive(ctx context.Context, companyID, ruleID int64, active bool) error {
+	return s.repo.UpdateRuleActive(ctx, companyID, ruleID, active)
 }
 
 func (s *Service) CreateLoad(ctx context.Context, input CreateLoadInput) (*Load, error) {
@@ -155,7 +155,7 @@ func (s *Service) CreateLoad(ctx context.Context, input CreateLoadInput) (*Load,
 	if err != nil {
 		return nil, fmt.Errorf("failed to create load: %w", err)
 	}
-	return s.repo.GetLoad(ctx, loadID)
+	return s.repo.GetLoad(ctx, input.CompanyID, loadID)
 }
 
 func (s *Service) ListLoads(ctx context.Context, companyID int64, status *LoadStatus) ([]*Load, error) {
@@ -165,69 +165,37 @@ func (s *Service) ListLoads(ctx context.Context, companyID int64, status *LoadSt
 	return s.repo.ListLoads(ctx, companyID, status)
 }
 
-func (s *Service) GetLoad(ctx context.Context, loadID int64) (*Load, []*LoadItem, error) {
+func (s *Service) GetLoad(ctx context.Context, companyID, loadID int64) (*Load, []*LoadItem, error) {
 	if loadID == 0 {
 		return nil, nil, refusef("load ID is required")
 	}
-	load, err := s.repo.GetLoad(ctx, loadID)
+	load, err := s.repo.GetLoad(ctx, companyID, loadID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load not found: %w", err)
 	}
-	items, err := s.repo.GetLoadItems(ctx, loadID)
+	items, err := s.repo.GetLoadItems(ctx, companyID, loadID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load items: %w", err)
 	}
 	return load, items, nil
 }
 
-// AddShipmentToLoad records the relationship between an existing shipment
-// line and a load. New flows should use CreateShipmentForLoad, which creates
-// both the logistics line and the distribution relationship together.
-func (s *Service) AddShipmentToLoad(ctx context.Context, loadID, shipmentID, productID int64, quantity accountingmoney.Money, weightKg, volumeCbm *accountingmoney.Money) error {
-	load, err := s.repo.GetLoad(ctx, loadID)
-	if err != nil {
-		return fmt.Errorf("load not found: %w", err)
-	}
-	if load.Status != LoadStatusDraft && load.Status != LoadStatusPlanned {
-		return refusef("can only add items to DRAFT or PLANNED loads, current status: %s", load.Status)
-	}
-	if shipmentID == 0 || productID == 0 {
-		return refusef("shipment and product IDs are required")
-	}
-	if moneyIsNonPositive(quantity) {
-		return refusef("quantity must be positive")
-	}
-	_, err = s.repo.AddLoadItem(ctx, AddLoadItemInput{
-		CompanyID:  load.CompanyID,
-		LoadID:     loadID,
-		ShipmentID: &shipmentID,
-		ProductID:  productID,
-		Quantity:   quantity,
-		WeightKg:   weightKg,
-		VolumeCbm:  volumeCbm,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to add shipment to load: %w", err)
-	}
-	return nil
-}
-
 // CreateShipmentForLoad is the first complete distribution boundary: it
 // creates a logistics shipment, its lines, and the load-item links.
-func (s *Service) CreateShipmentForLoad(ctx context.Context, loadID int64, input ShipmentCreateInput, lines []ShipmentLineInput) (int64, error) {
+func (s *Service) CreateShipmentForLoad(ctx context.Context, companyID, loadID int64, input ShipmentCreateInput, lines []ShipmentLineInput) (int64, error) {
 	var id int64
 	err := s.atomically(ctx, func(s *Service) (err error) {
-		id, err = s.createShipmentForLoad(ctx, loadID, input, lines)
+		id, err = s.createShipmentForLoad(ctx, companyID, loadID, input, lines)
 		return err
 	})
 	return id, err
 }
 
-func (s *Service) createShipmentForLoad(ctx context.Context, loadID int64, input ShipmentCreateInput, lines []ShipmentLineInput) (int64, error) {
+func (s *Service) createShipmentForLoad(ctx context.Context, companyID, loadID int64, input ShipmentCreateInput, lines []ShipmentLineInput) (int64, error) {
 	if s.shipments == nil {
 		return 0, fmt.Errorf("distribution shipment gateway is not configured")
 	}
-	load, err := s.repo.GetLoad(ctx, loadID)
+	load, err := s.repo.GetLoad(ctx, companyID, loadID)
 	if err != nil {
 		return 0, fmt.Errorf("load not found: %w", err)
 	}
@@ -312,63 +280,63 @@ func (s *Service) createShipmentForLoad(ctx context.Context, loadID int64, input
 
 // loadFits refuses a load that breaks a planning rule.
 func (s *Service) loadFits(ctx context.Context, load *Load) error {
-	valid, violations, err := s.ValidateLoadAgainstRules(ctx, load.ID, load.OriginWarehouseID)
+	valid, violations, err := s.ValidateLoadAgainstRules(ctx, load.CompanyID, load.ID, load.OriginWarehouseID)
 	if err == nil && !valid {
 		return refusef("load violates planning rules: %s", strings.Join(violations, "; "))
 	}
 	return err
 }
 
-func (s *Service) MarkLoadReady(ctx context.Context, loadID int64) ([]string, error) {
+func (s *Service) MarkLoadReady(ctx context.Context, companyID, loadID int64) ([]string, error) {
 	var violations []string
 	err := s.atomically(ctx, func(s *Service) (err error) {
-		violations, err = s.markLoadReady(ctx, loadID)
+		violations, err = s.markLoadReady(ctx, companyID, loadID)
 		return err
 	})
 	return violations, err
 }
 
-func (s *Service) markLoadReady(ctx context.Context, loadID int64) ([]string, error) {
-	load, err := s.repo.GetLoad(ctx, loadID)
+func (s *Service) markLoadReady(ctx context.Context, companyID, loadID int64) ([]string, error) {
+	load, err := s.repo.GetLoad(ctx, companyID, loadID)
 	if err != nil {
 		return nil, fmt.Errorf("load not found: %w", err)
 	}
 	if load.Status != LoadStatusDraft && load.Status != LoadStatusPlanned {
 		return nil, refusef("can only ready DRAFT or PLANNED loads, current status: %s", load.Status)
 	}
-	items, err := s.repo.GetLoadItems(ctx, loadID)
+	items, err := s.repo.GetLoadItems(ctx, companyID, loadID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load items: %w", err)
 	}
 	if len(items) == 0 {
 		return nil, refusef("a load must contain at least one shipment line")
 	}
-	valid, violations, err := s.ValidateLoadAgainstRules(ctx, loadID, load.OriginWarehouseID)
+	valid, violations, err := s.ValidateLoadAgainstRules(ctx, companyID, loadID, load.OriginWarehouseID)
 	if err != nil {
 		return nil, err
 	}
 	if !valid {
 		return violations, refusef("load violates planning rules: %s", strings.Join(violations, "; "))
 	}
-	if err := s.repo.UpdateLoadStatus(ctx, loadID, load.Status, LoadStatusReady); err != nil {
+	if err := s.repo.UpdateLoadStatus(ctx, companyID, loadID, load.Status, LoadStatusReady); err != nil {
 		return nil, fmt.Errorf("failed to ready load: %w", err)
 	}
 	return violations, nil
 }
 
-func (s *Service) ValidateLoadAgainstRules(ctx context.Context, loadID, warehouseID int64) (bool, []string, error) {
-	load, err := s.repo.GetLoad(ctx, loadID)
+func (s *Service) ValidateLoadAgainstRules(ctx context.Context, companyID, loadID, warehouseID int64) (bool, []string, error) {
+	load, err := s.repo.GetLoad(ctx, companyID, loadID)
 	if err != nil {
 		return false, nil, fmt.Errorf("load not found: %w", err)
 	}
 	if warehouseID == 0 {
 		warehouseID = load.OriginWarehouseID
 	}
-	items, err := s.repo.GetLoadItems(ctx, loadID)
+	items, err := s.repo.GetLoadItems(ctx, companyID, loadID)
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to load items: %w", err)
 	}
-	rules, err := s.repo.ListPlanningRules(ctx, warehouseID)
+	rules, err := s.repo.CompanyRules(ctx, companyID, warehouseID)
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to load planning rules: %w", err)
 	}
@@ -420,17 +388,17 @@ func (s *Service) ValidateLoadAgainstRules(ctx context.Context, loadID, warehous
 	return len(violations) == 0, violations, nil
 }
 
-func (s *Service) DispatchLoad(ctx context.Context, loadID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
+func (s *Service) DispatchLoad(ctx context.Context, companyID, loadID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
 	return s.atomically(ctx, func(s *Service) error {
-		return s.dispatchLoad(ctx, loadID, vehicleID, driverID, carrierID, carrierService)
+		return s.dispatchLoad(ctx, companyID, loadID, vehicleID, driverID, carrierID, carrierService)
 	})
 }
 
-func (s *Service) dispatchLoad(ctx context.Context, loadID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
+func (s *Service) dispatchLoad(ctx context.Context, companyID, loadID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
 	if s.shipments == nil {
 		return fmt.Errorf("distribution shipment gateway is not configured")
 	}
-	load, err := s.repo.GetLoad(ctx, loadID)
+	load, err := s.repo.GetLoad(ctx, companyID, loadID)
 	if err != nil {
 		return fmt.Errorf("load not found: %w", err)
 	}
@@ -461,7 +429,7 @@ func (s *Service) dispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 		return err
 	}
 
-	items, err := s.repo.GetLoadItems(ctx, loadID)
+	items, err := s.repo.GetLoadItems(ctx, companyID, loadID)
 	if err != nil {
 		return fmt.Errorf("failed to load shipment lines: %w", err)
 	}
@@ -469,7 +437,7 @@ func (s *Service) dispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 	if len(shipmentIDs) == 0 {
 		return refusef("load has no linked shipments")
 	}
-	if err := s.repo.DispatchLoad(ctx, loadID, vehicleID, driverID, carrierID, carrierService); err != nil {
+	if err := s.repo.DispatchLoad(ctx, companyID, loadID, vehicleID, driverID, carrierID, carrierService); err != nil {
 		return fmt.Errorf("failed to mark load dispatched: %w", err)
 	}
 	for _, shipmentID := range shipmentIDs {
@@ -480,7 +448,7 @@ func (s *Service) dispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 			return fmt.Errorf("failed to start shipment %d: %w", shipmentID, err)
 		}
 	}
-	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusDispatched, LoadStatusInTransit); err != nil {
+	if err := s.repo.UpdateLoadStatus(ctx, companyID, loadID, LoadStatusDispatched, LoadStatusInTransit); err != nil {
 		return fmt.Errorf("failed to mark load in transit: %w", err)
 	}
 	return nil
@@ -489,7 +457,7 @@ func (s *Service) dispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 // vehicleAllowed checks the rules of the warehouse that require a type of vehicle. A
 // carrier brings what it needs.
 func (s *Service) vehicleAllowed(ctx context.Context, load *Load, vehicleID int64) error {
-	rules, err := s.repo.ListPlanningRules(ctx, load.OriginWarehouseID)
+	rules, err := s.repo.CompanyRules(ctx, load.CompanyID, load.OriginWarehouseID)
 	if err != nil {
 		return fmt.Errorf("failed to load planning rules: %w", err)
 	}
@@ -510,18 +478,18 @@ func (s *Service) vehicleAllowed(ctx context.Context, load *Load, vehicleID int6
 
 // DeliverLoad posts the physical inventory movement before closing each
 // shipment. Inventory's normal integration hook then creates the GL entry.
-func (s *Service) DeliverLoad(ctx context.Context, loadID, actorID int64, deliveredAt time.Time) error {
-	return s.atomically(ctx, func(s *Service) error { return s.deliverLoad(ctx, loadID, actorID, deliveredAt) })
+func (s *Service) DeliverLoad(ctx context.Context, companyID, loadID, actorID int64, deliveredAt time.Time) error {
+	return s.atomically(ctx, func(s *Service) error { return s.deliverLoad(ctx, companyID, loadID, actorID, deliveredAt) })
 }
 
-func (s *Service) deliverLoad(ctx context.Context, loadID, actorID int64, deliveredAt time.Time) error {
+func (s *Service) deliverLoad(ctx context.Context, companyID, loadID, actorID int64, deliveredAt time.Time) error {
 	if s.shipments == nil {
 		return fmt.Errorf("distribution shipment gateway is not configured")
 	}
 	if s.inventory == nil {
 		return fmt.Errorf("distribution inventory gateway is not configured")
 	}
-	load, err := s.repo.GetLoad(ctx, loadID)
+	load, err := s.repo.GetLoad(ctx, companyID, loadID)
 	if err != nil {
 		return fmt.Errorf("load not found: %w", err)
 	}
@@ -531,7 +499,7 @@ func (s *Service) deliverLoad(ctx context.Context, loadID, actorID int64, delive
 	if deliveredAt.IsZero() {
 		deliveredAt = time.Now()
 	}
-	items, err := s.repo.GetLoadItems(ctx, loadID)
+	items, err := s.repo.GetLoadItems(ctx, companyID, loadID)
 	if err != nil {
 		return fmt.Errorf("failed to load shipment lines: %w", err)
 	}
@@ -556,7 +524,7 @@ func (s *Service) deliverLoad(ctx context.Context, loadID, actorID int64, delive
 		})
 	}
 	// The status is changed first: it locks the load, so that nobody delivers it twice.
-	if err := s.repo.UpdateLoadStatus(ctx, loadID, LoadStatusInTransit, LoadStatusDelivered); err != nil {
+	if err := s.repo.UpdateLoadStatus(ctx, companyID, loadID, LoadStatusInTransit, LoadStatusDelivered); err != nil {
 		return fmt.Errorf("failed to mark load delivered: %w", err)
 	}
 	for _, shipmentID := range shipmentIDs {
@@ -578,33 +546,27 @@ func (s *Service) PlanDeliveryRoute(ctx context.Context, input CreateRouteInput)
 	if input.CompanyID == 0 {
 		return nil, refusef("company ID is required")
 	}
-	load, err := s.repo.GetLoad(ctx, input.LoadID)
+	load, err := s.repo.GetLoad(ctx, input.CompanyID, input.LoadID)
 	if err != nil {
 		return nil, fmt.Errorf("load not found: %w", err)
 	}
 	if load.Status != LoadStatusReady && load.Status != LoadStatusPlanned {
 		return nil, refusef("can only create routes for PLANNED or READY loads, current status: %s", load.Status)
 	}
-	if input.CompanyID != load.CompanyID {
-		return nil, refusef("route company does not match load company")
-	}
 	routeID, err := s.repo.CreateRoute(ctx, input)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create route: %w", err)
 	}
-	return s.repo.GetRoute(ctx, routeID)
+	return s.repo.GetRoute(ctx, input.CompanyID, routeID)
 }
 
 func (s *Service) AddDeliveryStop(ctx context.Context, input AddRouteStopInput) (*RouteStop, error) {
-	route, err := s.repo.GetRoute(ctx, input.RouteID)
+	route, err := s.repo.GetRoute(ctx, input.CompanyID, input.RouteID)
 	if err != nil {
 		return nil, fmt.Errorf("route not found: %w", err)
 	}
 	if route.Status != RouteStatusDraft && route.Status != RouteStatusOptimized {
 		return nil, refusef("can only add stops to DRAFT or OPTIMIZED routes, current status: %s", route.Status)
-	}
-	if input.CompanyID != route.CompanyID {
-		return nil, refusef("stop company does not match route company")
 	}
 	if input.StopSequence <= 0 {
 		return nil, refusef("stop sequence must be positive")
@@ -612,7 +574,7 @@ func (s *Service) AddDeliveryStop(ctx context.Context, input AddRouteStopInput) 
 	if input.StopType != StopTypeWarehouse && input.StopType != StopTypeCustomer && input.StopType != StopTypeDeliveryPoint {
 		return nil, refusef("invalid stop type")
 	}
-	existingStops, err := s.repo.GetRouteStops(ctx, input.RouteID)
+	existingStops, err := s.repo.GetRouteStops(ctx, input.CompanyID, input.RouteID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch route stops: %w", err)
 	}
@@ -623,14 +585,14 @@ func (s *Service) AddDeliveryStop(ctx context.Context, input AddRouteStopInput) 
 	if err != nil {
 		return nil, fmt.Errorf("failed to add route stop: %w", err)
 	}
-	return s.repo.GetRouteStop(ctx, stopID)
+	return s.repo.GetRouteStop(ctx, input.CompanyID, stopID)
 }
 
-func (s *Service) OptimizeRoute(ctx context.Context, routeID int64) error {
+func (s *Service) OptimizeRoute(ctx context.Context, companyID, routeID int64) error {
 	if routeID <= 0 {
 		return refusef("route ID is required")
 	}
-	route, err := s.repo.GetRoute(ctx, routeID)
+	route, err := s.repo.GetRoute(ctx, companyID, routeID)
 	if err != nil {
 		return fmt.Errorf("route not found: %w", err)
 	}
@@ -640,7 +602,7 @@ func (s *Service) OptimizeRoute(ctx context.Context, routeID int64) error {
 	if route.Status != RouteStatusDraft {
 		return refusef("can only optimize DRAFT routes, current status: %s", route.Status)
 	}
-	stops, err := s.repo.GetRouteStops(ctx, routeID)
+	stops, err := s.repo.GetRouteStops(ctx, companyID, routeID)
 	if err != nil {
 		return fmt.Errorf("failed to load route stops: %w", err)
 	}
@@ -663,15 +625,15 @@ func (s *Service) OptimizeRoute(ctx context.Context, routeID int64) error {
 	return nil
 }
 
-func (s *Service) ApproveRoute(ctx context.Context, routeID int64) error {
-	route, err := s.repo.GetRoute(ctx, routeID)
+func (s *Service) ApproveRoute(ctx context.Context, companyID, routeID int64) error {
+	route, err := s.repo.GetRoute(ctx, companyID, routeID)
 	if err != nil {
 		return fmt.Errorf("route not found: %w", err)
 	}
 	if route.Status != RouteStatusOptimized {
 		return refusef("can only approve OPTIMIZED routes, current status: %s", route.Status)
 	}
-	if err := s.repo.UpdateRouteStatus(ctx, routeID, RouteStatusOptimized, RouteStatusApproved); err != nil {
+	if err := s.repo.UpdateRouteStatus(ctx, companyID, routeID, RouteStatusOptimized, RouteStatusApproved); err != nil {
 		return fmt.Errorf("failed to approve route: %w", err)
 	}
 	return nil
@@ -694,7 +656,7 @@ func (s *Service) CreateTransferOrder(ctx context.Context, input CreateTransferO
 	if err != nil {
 		return nil, fmt.Errorf("failed to create transfer order: %w", err)
 	}
-	return s.repo.GetTransferOrder(ctx, transferID)
+	return s.repo.GetTransferOrder(ctx, input.CompanyID, transferID)
 }
 
 func (s *Service) ListTransfers(ctx context.Context, companyID int64, status *TransferStatus) ([]*TransferOrder, error) {
@@ -704,15 +666,15 @@ func (s *Service) ListTransfers(ctx context.Context, companyID int64, status *Tr
 	return s.repo.ListTransferOrders(ctx, companyID, status)
 }
 
-func (s *Service) GetTransfer(ctx context.Context, transferID int64) (*TransferOrder, []*TransferOrderLine, error) {
+func (s *Service) GetTransfer(ctx context.Context, companyID, transferID int64) (*TransferOrder, []*TransferOrderLine, error) {
 	if transferID == 0 {
 		return nil, nil, refusef("transfer ID is required")
 	}
-	transfer, err := s.repo.GetTransferOrder(ctx, transferID)
+	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("transfer order not found: %w", err)
 	}
-	lines, err := s.repo.GetTransferLines(ctx, transferID)
+	lines, err := s.repo.GetTransferLines(ctx, companyID, transferID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load transfer lines: %w", err)
 	}
@@ -721,8 +683,8 @@ func (s *Service) GetTransfer(ctx context.Context, transferID int64) (*TransferO
 
 // AddTransferItem adds a line to a draft of the actor. Others only approve it: whoever
 // could do both would decide about their own lines.
-func (s *Service) AddTransferItem(ctx context.Context, transferID, actorID, productID int64, quantity accountingmoney.Money, lotNumber string, serialNumbers []string) error {
-	transfer, err := s.repo.GetTransferOrder(ctx, transferID)
+func (s *Service) AddTransferItem(ctx context.Context, companyID, transferID, actorID, productID int64, quantity accountingmoney.Money, lotNumber string, serialNumbers []string) error {
+	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
 	if err != nil {
 		return fmt.Errorf("transfer order not found: %w", err)
 	}
@@ -751,8 +713,8 @@ func (s *Service) AddTransferItem(ctx context.Context, transferID, actorID, prod
 
 // ApproveTransfer releases a transfer for dispatch. Nobody approves their own,
 // whatever rights they hold.
-func (s *Service) ApproveTransfer(ctx context.Context, transferID, actorID int64) error {
-	transfer, err := s.repo.GetTransferOrder(ctx, transferID)
+func (s *Service) ApproveTransfer(ctx context.Context, companyID, transferID, actorID int64) error {
+	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
 	if err != nil {
 		return fmt.Errorf("transfer order not found: %w", err)
 	}
@@ -762,7 +724,7 @@ func (s *Service) ApproveTransfer(ctx context.Context, transferID, actorID int64
 	if actorID <= 0 || transfer.CreatedBy == actorID {
 		return ErrOwnTransfer
 	}
-	lines, err := s.repo.GetTransferLines(ctx, transferID)
+	lines, err := s.repo.GetTransferLines(ctx, companyID, transferID)
 	if err != nil {
 		return fmt.Errorf("failed to load transfer lines: %w", err)
 	}
@@ -774,18 +736,20 @@ func (s *Service) ApproveTransfer(ctx context.Context, transferID, actorID int64
 			return refusef("transfer line %d must have a positive quantity", line.ID)
 		}
 	}
-	if err := s.repo.ApproveTransfer(ctx, transferID, actorID); err != nil {
+	if err := s.repo.ApproveTransfer(ctx, companyID, transferID, actorID); err != nil {
 		return fmt.Errorf("failed to approve transfer: %w", err)
 	}
 	return nil
 }
 
-func (s *Service) DispatchTransfer(ctx context.Context, transferID int64, vehicleID, driverID, carrierID *int64) error {
-	return s.atomically(ctx, func(s *Service) error { return s.dispatchTransfer(ctx, transferID, vehicleID, driverID, carrierID) })
+func (s *Service) DispatchTransfer(ctx context.Context, companyID, transferID int64, vehicleID, driverID, carrierID *int64) error {
+	return s.atomically(ctx, func(s *Service) error {
+		return s.dispatchTransfer(ctx, companyID, transferID, vehicleID, driverID, carrierID)
+	})
 }
 
-func (s *Service) dispatchTransfer(ctx context.Context, transferID int64, vehicleID, driverID, carrierID *int64) error {
-	transfer, err := s.repo.GetTransferOrder(ctx, transferID)
+func (s *Service) dispatchTransfer(ctx context.Context, companyID, transferID int64, vehicleID, driverID, carrierID *int64) error {
+	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
 	if err != nil {
 		return fmt.Errorf("transfer order not found: %w", err)
 	}
@@ -800,36 +764,36 @@ func (s *Service) dispatchTransfer(ctx context.Context, transferID int64, vehicl
 	if hasOwnTransport && hasCarrier {
 		return refusef("cannot assign both vehicle+driver and carrier")
 	}
-	if err := s.repo.DispatchTransfer(ctx, transferID, vehicleID, driverID, carrierID); err != nil {
+	if err := s.repo.DispatchTransfer(ctx, companyID, transferID, vehicleID, driverID, carrierID); err != nil {
 		return fmt.Errorf("failed to mark transfer dispatched: %w", err)
 	}
-	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusDispatched, TransferStatusInTransit); err != nil {
+	if err := s.repo.UpdateTransferStatus(ctx, companyID, transferID, TransferStatusDispatched, TransferStatusInTransit); err != nil {
 		return fmt.Errorf("failed to mark transfer in transit: %w", err)
 	}
 	return nil
 }
 
-func (s *Service) ReceiveTransfer(ctx context.Context, transferID int64, receivedAt time.Time) error {
-	return s.atomically(ctx, func(s *Service) error { return s.receiveTransfer(ctx, transferID, receivedAt) })
+func (s *Service) ReceiveTransfer(ctx context.Context, companyID, transferID int64, receivedAt time.Time) error {
+	return s.atomically(ctx, func(s *Service) error { return s.receiveTransfer(ctx, companyID, transferID, receivedAt) })
 }
 
-func (s *Service) receiveTransfer(ctx context.Context, transferID int64, receivedAt time.Time) error {
-	transfer, err := s.repo.GetTransferOrder(ctx, transferID)
+func (s *Service) receiveTransfer(ctx context.Context, companyID, transferID int64, receivedAt time.Time) error {
+	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
 	if err != nil {
 		return fmt.Errorf("transfer order not found: %w", err)
 	}
 	if transfer.Status != TransferStatusInTransit {
 		return refusef("can only receive IN_TRANSIT transfers, current status: %s", transfer.Status)
 	}
-	lines, err := s.repo.GetTransferLines(ctx, transferID)
+	lines, err := s.repo.GetTransferLines(ctx, companyID, transferID)
 	if err != nil {
 		return fmt.Errorf("failed to load transfer lines: %w", err)
 	}
-	if err := s.repo.UpdateTransferStatus(ctx, transferID, TransferStatusInTransit, TransferStatusReceived); err != nil {
+	if err := s.repo.UpdateTransferStatus(ctx, companyID, transferID, TransferStatusInTransit, TransferStatusReceived); err != nil {
 		return fmt.Errorf("failed to mark transfer received: %w", err)
 	}
 	for _, line := range lines {
-		if err := s.repo.UpdateTransferLineReceipt(ctx, line.ID, line.QuantityRequested); err != nil {
+		if err := s.repo.UpdateTransferLineReceipt(ctx, companyID, line.ID, line.QuantityRequested); err != nil {
 			return fmt.Errorf("failed to receive transfer line %d: %w", line.ID, err)
 		}
 	}
@@ -837,16 +801,16 @@ func (s *Service) receiveTransfer(ctx context.Context, transferID int64, receive
 	return nil
 }
 
-func (s *Service) GetLoadUtilization(ctx context.Context, loadID int64) (*LoadUtilization, error) {
-	load, err := s.repo.GetLoad(ctx, loadID)
+func (s *Service) GetLoadUtilization(ctx context.Context, companyID, loadID int64) (*LoadUtilization, error) {
+	load, err := s.repo.GetLoad(ctx, companyID, loadID)
 	if err != nil {
 		return nil, fmt.Errorf("load not found: %w", err)
 	}
-	items, err := s.repo.GetLoadItems(ctx, loadID)
+	items, err := s.repo.GetLoadItems(ctx, companyID, loadID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load items: %w", err)
 	}
-	rules, err := s.repo.ListPlanningRules(ctx, load.OriginWarehouseID)
+	rules, err := s.repo.CompanyRules(ctx, load.CompanyID, load.OriginWarehouseID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load planning rules: %w", err)
 	}
@@ -917,12 +881,12 @@ func (s *Service) ListPendingTransfers(ctx context.Context, companyID int64) ([]
 	return result, nil
 }
 
-func (s *Service) GetRouteMetrics(ctx context.Context, routeID int64) (*RouteMetrics, error) {
-	route, err := s.repo.GetRoute(ctx, routeID)
+func (s *Service) GetRouteMetrics(ctx context.Context, companyID, routeID int64) (*RouteMetrics, error) {
+	route, err := s.repo.GetRoute(ctx, companyID, routeID)
 	if err != nil {
 		return nil, fmt.Errorf("route not found: %w", err)
 	}
-	stops, err := s.repo.GetRouteStops(ctx, routeID)
+	stops, err := s.repo.GetRouteStops(ctx, companyID, routeID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load route stops: %w", err)
 	}

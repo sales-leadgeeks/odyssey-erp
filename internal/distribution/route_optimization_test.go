@@ -19,7 +19,7 @@ func TestOptimizeRouteUsesStableNearestNeighborOrderAndPersistsMetrics(t *testin
 		optimizationStop(103, routeID, 7, 3, 0, 1),
 	}
 
-	if err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(context.Background(), routeID); err != nil {
+	if err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(context.Background(), 7, routeID); err != nil {
 		t.Fatalf("optimize route: %v", err)
 	}
 
@@ -50,7 +50,7 @@ func TestOptimizeRoutePreservesManualOrderForEqualNearestStops(t *testing.T) {
 		optimizationStop(122, routeID, 7, 2, 1, 0),
 	}
 
-	if err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(context.Background(), routeID); err != nil {
+	if err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(context.Background(), 7, routeID); err != nil {
 		t.Fatalf("optimize route: %v", err)
 	}
 
@@ -70,7 +70,7 @@ func TestOptimizeRouteUsesDeterministicFallbackWhenCoordinatesAreMissing(t *test
 		optimizationStop(133, routeID, 7, 3, 0, 1),
 	}
 
-	if err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(context.Background(), routeID); err != nil {
+	if err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(context.Background(), 7, routeID); err != nil {
 		t.Fatalf("optimize route: %v", err)
 	}
 
@@ -92,14 +92,14 @@ func TestOptimizeRouteRejectsInvalidAndEmptyRoutes(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("invalid route id", func(t *testing.T) {
-		if err := (&Service{}).OptimizeRoute(ctx, 0); err == nil || !strings.Contains(err.Error(), "route ID is required") {
+		if err := (&Service{}).OptimizeRoute(ctx, 7, 0); err == nil || !strings.Contains(err.Error(), "route ID is required") {
 			t.Fatalf("error=%v want route ID validation", err)
 		}
 	})
 
 	t.Run("missing route", func(t *testing.T) {
 		repo := newFakeDistributionRepository()
-		err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(ctx, 20)
+		err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(ctx, 7, 20)
 		if err == nil || !strings.Contains(err.Error(), "route not found") {
 			t.Fatalf("error=%v want route not found", err)
 		}
@@ -108,7 +108,7 @@ func TestOptimizeRouteRejectsInvalidAndEmptyRoutes(t *testing.T) {
 	t.Run("non draft route", func(t *testing.T) {
 		repo := newFakeDistributionRepository()
 		repo.routes[21] = &DeliveryRoute{ID: 21, CompanyID: 7, Status: RouteStatusOptimized}
-		err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(ctx, 21)
+		err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(ctx, 7, 21)
 		if err == nil || !strings.Contains(err.Error(), "can only optimize DRAFT routes") {
 			t.Fatalf("error=%v want lifecycle guard", err)
 		}
@@ -117,7 +117,7 @@ func TestOptimizeRouteRejectsInvalidAndEmptyRoutes(t *testing.T) {
 	t.Run("empty route", func(t *testing.T) {
 		repo := newFakeDistributionRepository()
 		repo.routes[22] = &DeliveryRoute{ID: 22, CompanyID: 7, Status: RouteStatusDraft}
-		err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(ctx, 22)
+		err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(ctx, 7, 22)
 		if err == nil || !strings.Contains(err.Error(), "without stops") {
 			t.Fatalf("error=%v want empty route validation", err)
 		}
@@ -127,7 +127,7 @@ func TestOptimizeRouteRejectsInvalidAndEmptyRoutes(t *testing.T) {
 		repo := newFakeDistributionRepository()
 		repo.routes[23] = &DeliveryRoute{ID: 23, CompanyID: 7, Status: RouteStatusDraft}
 		repo.stops[23] = []*RouteStop{optimizationStop(231, 23, 7, 0, 0, 0)}
-		err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(ctx, 23)
+		err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(ctx, 7, 23)
 		if err == nil || !strings.Contains(err.Error(), "invalid sequence") {
 			t.Fatalf("error=%v want invalid stop validation", err)
 		}
@@ -144,7 +144,7 @@ func TestOptimizeRouteDoesNotPartiallyUpdateWhenRepositoryFails(t *testing.T) {
 	}
 	repo.routeOptimizationErr = errors.New("injected update failure")
 
-	err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(context.Background(), routeID)
+	err := NewServiceWithDependencies(repo, Dependencies{}).OptimizeRoute(context.Background(), 7, routeID)
 	if err == nil || !strings.Contains(err.Error(), "failed to persist route optimization") {
 		t.Fatalf("error=%v want update failure", err)
 	}
