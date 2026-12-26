@@ -72,7 +72,7 @@ func (s *Service) DispatchOverdueReminders(ctx context.Context, limit int) error
 			DedupeKey:   overdueDedupeKey(o.taskID, today),
 			Type:        notifications.TypeChecklistTaskOverdue,
 			Title:       "Checklist task overdue",
-			Body:        fmt.Sprintf("%q for %s was due on %s.", o.title, o.employee, o.due.Format("2006-01-02")),
+			Body:        notifications.Plain(fmt.Sprintf("%q for %s was due on %s.", o.title, o.employee, o.due.Format("2006-01-02"))),
 			URL:         fmt.Sprintf("/hr/checklists/%d", o.checklistID),
 		}); err != nil {
 			errs = append(errs, fmt.Errorf("task %d: %w", o.taskID, err))

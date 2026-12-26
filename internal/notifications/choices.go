@@ -166,11 +166,16 @@ func (c *Choices) read(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, shared.SignInPage(r), http.StatusSeeOther)
 		return
 	}
-	repo, now, err := NewRepository(c.pool), time.Now(), error(nil)
-	if id := shared.FormID(r.PostFormValue("id")); id > 0 {
+	repo, now, id := NewRepository(c.pool), time.Now(), shared.FormID(r.PostFormValue("id"))
+	var err error
+	switch {
+	case id > 0:
 		_, err = repo.MarkRead(r.Context(), person, id, now) // one that is not theirs, or was read before, changes nothing
-	} else {
+	case r.PostFormValue("all") == "yes" && r.PostFormValue("id") == "":
 		_, err = repo.MarkAllRead(r.Context(), person, now)
+	default:
+		shared.WriteHTTPError(w, http.StatusBadRequest, "")
+		return
 	}
 	if err != nil {
 		c.failed(w, r, err)

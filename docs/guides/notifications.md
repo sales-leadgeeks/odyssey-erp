@@ -30,7 +30,9 @@ what they have missed. `v0.10-core` has no such page.
 
 `/notices` lists everything that somebody has got in the app: what they have not read, what they have, and what is older. The bell
 shows the latest ten and leads there. Titles and lines are written as "Indonesian / English", and a page shows one side; whatever
-people wrote stands on both sides, without that mark in it (`notifications.AddToBoth`).
+people or providers wrote stands on both sides, without that mark in it. The compiler asks every module for it: the body of a
+notice is a `notifications.Text`, which a name becomes through `notifications.Plain` only, and what belongs on both sides is added
+with `notifications.AddToBoth`.
 
 A notice names the company if whoever gets it works in several.
 
@@ -70,7 +72,8 @@ More than three new things of a kind at once are one notice with the first five 
 the day on which these notices begin, or after an import.
 
 **Every morning** (`notices:daily`, at 06:50 in Jakarta, and every hour until 11:50 for a worker that was away), one notice for
-each kind with the first five, a count and a link to the list, and one email with all of them. It has what is late, and what is due within the days that the
+each kind with the first five, a count and a link to the list, and one email with all of them. A morning has one email: what a
+later run finds on that day stands in the app, and in the email of the next morning if it is still so. It has what is late, and what is due within the days that the
 company has chosen: three, unless somebody with `org.edit` enters another number on `/settings/notices`. It comes every day until
 it is done.
 

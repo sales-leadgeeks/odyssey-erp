@@ -103,7 +103,7 @@ func TellAboutDifferences(ctx context.Context, pool *pgxpool.Pool, notifier Noti
 		people, err := notifications.PeopleWith(ctx, pool, company, shared.PermInventoryEdit)
 		for _, person := range people {
 			err = errors.Join(err, notifier.Dispatch(ctx, notifications.Message{RecipientID: person, Type: notifications.TypeStockDiffers, DedupeKey: fmt.Sprintf("stock-differs:%d:%d-%d:%x", company, year, week, state.Sum64()),
-				URL: shared.InCompany("/inventory/check", company), Title: "Stok tidak sama dengan mutasinya / Stock does not agree with its movements", Body: list}))
+				URL: shared.InCompany("/inventory/check", company), Title: "Stok tidak sama dengan mutasinya / Stock does not agree with its movements", Body: notifications.Plain(list)}))
 		}
 		failures = append(failures, err)
 	}

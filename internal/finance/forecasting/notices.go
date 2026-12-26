@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -38,13 +37,13 @@ func Notices(pool *pgxpool.Pool, dispatcher Dispatcher) func(ctx context.Context
 		if err != nil {
 			return err
 		}
-		name := strings.ReplaceAll(low.Name, " / ", "/") // which parts the languages
+		name := notifications.Plain(low.Name)
 		day, least, limit := low.LowestOn.Time.Format("02-01-2006"), money(low.BaseCurrency, low.Lowest), money(low.BaseCurrency, low.WarnBelow)
 		var failures []error
 		for _, person := range people {
 			failures = append(failures, dispatcher.Dispatch(ctx, notifications.Message{RecipientID: person, Type: notifications.TypeCashForecastLow, DedupeKey: fmt.Sprintf("cash-forecast:%d:%d", scenarioID, low.RunID),
 				Title: "Kas diperkirakan di bawah batas / Cash is expected to fall below the limit", URL: shared.InCompany(fmt.Sprintf("%s?scenario=%d", Path, scenarioID), companyID),
-				Body: fmt.Sprintf("%s: %s pada %s, batasnya %s / %s: %s on %s, the limit is %s", name, least, day, limit, name, least, day, limit)}))
+				Body: name + notifications.Text(fmt.Sprintf(": %s pada %s, batasnya %s / ", least, day, limit)) + name + notifications.Text(fmt.Sprintf(": %s on %s, the limit is %s", least, day, limit))}))
 		}
 		if err := errors.Join(failures...); err != nil || len(people) == 0 { // somebody may get the right tomorrow
 			return err

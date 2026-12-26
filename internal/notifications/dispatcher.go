@@ -43,7 +43,7 @@ func (d *Dispatcher) LinkTo(baseURL string) *Dispatcher {
 
 // emailBody is the text of a message as HTML, which emails are. Names in it are what somebody wrote.
 func (d *Dispatcher) emailBody(msg Message) string {
-	body := "<p>" + strings.ReplaceAll(html.EscapeString(msg.Body), "\n", "<br>") + "</p>"
+	body := "<p>" + strings.ReplaceAll(html.EscapeString(string(msg.Body)), "\n", "<br>") + "</p>"
 	if d.baseURL == "" || !strings.HasPrefix(msg.URL, "/") {
 		return body
 	}
@@ -91,12 +91,16 @@ type workplaces interface {
 // Dispatch tells somebody something, once for each key, in the ways that they have chosen. After an error it can be called
 // again: whoever was reached is not told a second time.
 func (d *Dispatcher) Dispatch(ctx context.Context, msg Message) error {
-	return d.DispatchTogether(ctx, msg.Title, []Message{msg})
+	return d.DispatchTogether(ctx, "", "", []Message{msg})
 }
 
+// together is the type under which the one email of an occasion is remembered.
+const together = "one_email"
+
 // DispatchTogether tells somebody several things at once: in the app each is a notice of its own, and all of them are one
-// email with this subject. Which of them come by email is chosen for each kind.
-func (d *Dispatcher) DispatchTogether(ctx context.Context, subject string, msgs []Message) error {
+// email with this subject. Which of them come by email is chosen for each kind. There is one email for each occasion, unless
+// that is empty: what comes up later stands in the app only.
+func (d *Dispatcher) DispatchTogether(ctx context.Context, subject, occasion string, msgs []Message) error {
 	told, remembers := d.prefs.(toldStore)
 	var news, mailed []Message
 	var one int64 // the notice in the app that goes with the email, if it is about one thing
@@ -126,9 +130,21 @@ func (d *Dispatcher) DispatchTogether(ctx context.Context, subject string, msgs 
 			mailed, one = append(mailed, msg), id
 		}
 	}
-	if len(mailed) > 0 {
-		if err := d.mail(ctx, subject, mailed, one); err != nil {
+	if len(mailed) > 0 && occasion != "" && remembers {
+		if sent, err := told.Told(ctx, mailed[0].RecipientID, together, occasion); err != nil {
 			return err
+		} else if sent {
+			mailed = nil
+		}
+	}
+	if len(mailed) > 0 {
+		if err := d.mail(ctx, subject, occasion, mailed, one); err != nil {
+			return err
+		}
+		if occasion != "" && remembers {
+			if err := told.RememberTold(ctx, mailed[0].RecipientID, together, occasion); err != nil {
+				return err
+			}
 		}
 	}
 	if remembers {
@@ -166,7 +182,7 @@ func (d *Dispatcher) titleFor(ctx context.Context, msg Message) (string, error) 
 	if err != nil || company == "" {
 		return msg.Title, err
 	}
-	return AddToBoth(msg.Title, " · "+strings.ReplaceAll(company, " / ", "/")), nil
+	return AddToBoth(msg.Title, " · "+string(Plain(company))), nil
 }
 
 // AddToBoth adds something to a text, on both sides if it is in both languages: a page shows one of them.
@@ -180,7 +196,7 @@ func AddToBoth(text, more string) string {
 // inAppAndByPhone returns the notice in the app, or 0 if there is none.
 func (d *Dispatcher) inAppAndByPhone(ctx context.Context, msg Message, channels Channels) (id int64, err error) {
 	create := func() error {
-		created, err := d.service.Create(ctx, Notification{RecipientID: msg.RecipientID, DedupeKey: msg.DedupeKey, Type: msg.Type, Title: msg.Title, Body: msg.Body, URL: msg.URL})
+		created, err := d.service.Create(ctx, Notification{RecipientID: msg.RecipientID, DedupeKey: msg.DedupeKey, Type: msg.Type, Title: msg.Title, Body: string(msg.Body), URL: msg.URL})
 		id = created.ID
 		return err
 	}
@@ -204,20 +220,23 @@ func (d *Dispatcher) inAppAndByPhone(ctx context.Context, msg Message, channels 
 }
 
 // mail queues one email about these things.
-func (d *Dispatcher) mail(ctx context.Context, subject string, msgs []Message, notificationID int64) error {
+func (d *Dispatcher) mail(ctx context.Context, subject, occasion string, msgs []Message, notificationID int64) error {
 	address, err := d.prefs.UserEmail(ctx, msgs[0].RecipientID)
 	if err != nil {
 		return err
 	}
-	if len(msgs) == 1 {
-		return d.email.EnqueueEmail(ctx, Email{To: address, Subject: msgs[0].Title, Body: d.emailBody(msgs[0]), CorrelationID: correlation("email", notificationID, msgs[0])})
+	mail := Email{To: address, Subject: msgs[0].Title, Body: d.emailBody(msgs[0]), CorrelationID: correlation("email", notificationID, msgs[0])}
+	if occasion != "" { // the queue takes one, too, if somebody stops the worker before it has noted that
+		mail.CorrelationID = fmt.Sprintf("notifications-email-%d-%x", msgs[0].RecipientID, sha256.Sum256([]byte(occasion)))
 	}
-	var body, keys strings.Builder
-	for _, msg := range msgs {
-		body.WriteString("<h3>" + html.EscapeString(msg.Title) + "</h3>" + d.emailBody(msg))
-		fmt.Fprintf(&keys, "%d:%s:%s\n", msg.RecipientID, msg.Type, msg.DedupeKey)
+	if len(msgs) > 1 {
+		var body strings.Builder
+		for _, msg := range msgs {
+			body.WriteString("<h3>" + html.EscapeString(msg.Title) + "</h3>" + d.emailBody(msg))
+		}
+		mail.Subject, mail.Body = subject, body.String()
 	}
-	return d.email.EnqueueEmail(ctx, Email{To: address, Subject: subject, Body: body.String(), CorrelationID: fmt.Sprintf("notifications-email-%x", sha256.Sum256([]byte(keys.String())))})
+	return d.email.EnqueueEmail(ctx, mail)
 }
 
 // correlation names what goes out for a notice, so that a queue takes it once.
@@ -244,14 +263,14 @@ func (d *Dispatcher) message(ctx context.Context, msg Message, channels Channels
 	if channels.WhatsApp {
 		channel = "whatsapp"
 	}
-	return d.messaging.EnqueueMessage(ctx, OutboundMessage{RecipientID: msg.RecipientID, To: phone, Content: msg.Title + "\n\n" + msg.Body, Channel: channel, CorrelationID: correlation("msg", notificationID, msg)})
+	return d.messaging.EnqueueMessage(ctx, OutboundMessage{RecipientID: msg.RecipientID, To: phone, Content: msg.Title + "\n\n" + string(msg.Body), Channel: channel, CorrelationID: correlation("msg", notificationID, msg)})
 }
 
 func InvoiceIssued(recipientID, invoiceID int64, number string) Message {
-	return Message{RecipientID: recipientID, DedupeKey: fmt.Sprintf("invoice:%d", invoiceID), Type: TypeInvoiceIssued, Title: "Invoice issued", Body: fmt.Sprintf("Invoice %s has been issued.", number), URL: fmt.Sprintf("/finance/ar/invoices/%d", invoiceID)}
+	return Message{RecipientID: recipientID, DedupeKey: fmt.Sprintf("invoice:%d", invoiceID), Type: TypeInvoiceIssued, Title: "Invoice issued", Body: Plain(fmt.Sprintf("Invoice %s has been issued.", number)), URL: fmt.Sprintf("/finance/ar/invoices/%d", invoiceID)}
 }
 func ApprovalRequested(recipientID, poID int64, number string) Message {
-	return Message{RecipientID: recipientID, DedupeKey: fmt.Sprintf("purchase-order:%d", poID), Type: TypeApprovalRequested, Title: "Approval requested", Body: fmt.Sprintf("Purchase order %s is awaiting approval.", number), URL: fmt.Sprintf("/procurement/pos/%d", poID)}
+	return Message{RecipientID: recipientID, DedupeKey: fmt.Sprintf("purchase-order:%d", poID), Type: TypeApprovalRequested, Title: "Approval requested", Body: Plain(fmt.Sprintf("Purchase order %s is awaiting approval.", number)), URL: fmt.Sprintf("/procurement/pos/%d", poID)}
 }
 
 // PasswordGiven tells somebody that a person who manages accounts has given them a new password.
@@ -263,7 +282,7 @@ func PasswordGiven(recipientID int64, eventID string) Message {
 // IdentityLinked tells the owner of an account that an identity of a provider may sign in to it from now on.
 func IdentityLinked(recipientID int64, email, eventID string) Message {
 	return Message{RecipientID: recipientID, DedupeKey: "identity-linked:" + eventID, Type: TypePasswordReset, Title: "Akun Anda terhubung dengan penyedia identitas / Your account was linked with an identity provider",
-		Body: "Mulai sekarang " + email + " dapat masuk ke akun Anda. Bila itu bukan Anda, beri tahu pengelola akun. / From now on " + email + " can sign in to your account. If that is not you, tell whoever manages accounts.", URL: "/auth/mfa/setup"}
+		Body: "Mulai sekarang " + Plain(email) + " dapat masuk ke akun Anda. Bila itu bukan Anda, beri tahu pengelola akun. / From now on " + Plain(email) + " can sign in to your account. If that is not you, tell whoever manages accounts.", URL: "/auth/mfa/setup"}
 }
 
 func ReportDelivered(recipientID, reportID int64) Message {

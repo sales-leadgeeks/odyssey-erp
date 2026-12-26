@@ -20,10 +20,11 @@ import (
 // day on which these notices begin, are one notice with the first few.
 const oneByOne = 3
 
-// Notifier sends notices to somebody, once for each key, also several with one email. *notifications.Dispatcher does.
+// Notifier sends notices to somebody, once for each key, also several with one email for an occasion.
+// *notifications.Dispatcher does.
 type Notifier interface {
 	Dispatch(context.Context, notifications.Message) error
-	DispatchTogether(ctx context.Context, subject string, msgs []notifications.Message) error
+	DispatchTogether(ctx context.Context, subject, occasion string, msgs []notifications.Message) error
 }
 
 // Teller tells people about their duties.
@@ -61,7 +62,7 @@ func (t *Teller) TellSoon(ctx context.Context) (int, error) {
 			}
 			if p.Count <= oneByOne {
 				for i, key := range p.Keys {
-					msg.DedupeKey, msg.Body, msg.URL = key, p.Names[i]+"\n"+p.Whys[i], p.URLs[i]
+					msg.DedupeKey, msg.Body, msg.URL = key, notifications.Text(p.Names[i]+"\n"+p.Whys[i]), p.URLs[i]
 					if err := t.notifier.Dispatch(ctx, msg); err != nil {
 						failures = append(failures, err)
 						continue
@@ -85,7 +86,8 @@ func (t *Teller) TellSoon(ctx context.Context) (int, error) {
 }
 
 // TellDaily tells everybody what is due soon or late on the day of now, once on that day: one notice for each kind and
-// company, and one email with all of them.
+// company, and one email with all of them. What a later run on that day finds stands in the app, and in the email of the
+// next morning if it is still so.
 func (t *Teller) TellDaily(ctx context.Context, now time.Time) (int, error) {
 	today := shared.BusinessDate(now)
 	var people []int64 // in the order in which they came up
@@ -122,7 +124,7 @@ func (t *Teller) TellDaily(ctx context.Context, now time.Time) (int, error) {
 	})
 	sent, failures := 0, []error{err}
 	for _, person := range people {
-		if err := t.notifier.DispatchTogether(ctx, "Jatuh tempo dan terlambat hari ini / Due and late today", news[person]); err != nil {
+		if err := t.notifier.DispatchTogether(ctx, "Jatuh tempo dan terlambat hari ini / Due and late today", today.Format(time.DateOnly), news[person]); err != nil {
 			failures = append(failures, err)
 			continue
 		}
@@ -164,12 +166,12 @@ func (t *Teller) each(duties []Duty, tell func(Duty) (int, error)) (int, error) 
 }
 
 // few writes the first names, and how many there are beyond them.
-func few(names []string, count int) string {
+func few(names []string, count int) notifications.Text {
 	text := strings.Join(names, "\n")
 	if more := count - len(names); more > 0 {
 		text += fmt.Sprintf("\n(+%d)", more)
 	}
-	return text
+	return notifications.Text(text)
 }
 
 func rowsOf[T any](ctx context.Context, pool *pgxpool.Pool, query string, args ...any) ([]T, error) {

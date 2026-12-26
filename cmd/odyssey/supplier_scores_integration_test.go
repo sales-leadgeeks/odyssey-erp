@@ -43,8 +43,9 @@ func TestPeopleAreToldBeforeAContractEnds(t *testing.T) {
 	c.active(url.Values{"effective_to": {c.day(31)}})
 	c.active(url.Values{"effective_to": {""}})
 	number := c.text(`SELECT number FROM supplier_contracts WHERE id=$1`, soon)
+	c.exec(`UPDATE suppliers SET name='Other / Lain' WHERE id=$1`, c.supplier) // a page shows one side of a text in two languages
 	c.watchSuppliers(manager)
-	once := fmt.Sprintf("manager %s, SA%s: %s", number, c.suffix, c.day(30))
+	once := fmt.Sprintf("manager %s, Other/Lain: %s", number, c.day(30))
 	require.Equal(t, once, told())
 	page := c.text(`SELECT url FROM notifications WHERE recipient_id=$1`, manager)
 	require.Equal(t, fmt.Sprintf("/procurement/contracts/%d?company=%d", soon, c.company), page)
@@ -55,7 +56,7 @@ func TestPeopleAreToldBeforeAContractEnds(t *testing.T) {
 	// Another last day is told about again. One that another version follows is not.
 	c.exec(`UPDATE supplier_contracts SET effective_to=effective_to-10 WHERE id=$1`, soon)
 	c.watchSuppliers(manager)
-	require.Equal(t, once+"; "+fmt.Sprintf("manager %s, SA%s: %s", number, c.suffix, c.day(20)), told())
+	require.Equal(t, once+"; "+fmt.Sprintf("manager %s, Other/Lain: %s", number, c.day(20)), told())
 	c.buyer.tell(fmt.Sprintf("/procurement/contracts/%d/versions", soon), nil)
 	next := c.id(`SELECT id FROM supplier_contracts WHERE replaces_id=$1`, soon)
 	_, saved := c.buyer.tell(fmt.Sprintf("/procurement/contracts/%d/edit", next), c.contract(url.Values{"effective_from": {c.day(15)}}))

@@ -49,7 +49,7 @@ func TellAboutExpiry(ctx context.Context, pool *pgxpool.Pool, notifier Notifier,
 		people, err := notifications.PeopleWith(ctx, pool, company, shared.PermInventoryEdit)
 		for _, person := range people {
 			err = errors.Join(err, notifier.Dispatch(ctx, notifications.Message{RecipientID: person, Type: notifications.TypeLotsExpire, DedupeKey: fmt.Sprintf("lots-expire:%d:%s", company, today.Format(time.DateOnly)),
-				URL: shared.InCompany("/inventory/lots", company), Title: "Lot segera kedaluwarsa / Lots expire soon", Body: list}))
+				URL: shared.InCompany("/inventory/lots", company), Title: "Lot segera kedaluwarsa / Lots expire soon", Body: notifications.Plain(list)}))
 		}
 		if err == nil && len(people) > 0 { // otherwise again tomorrow
 			err = queries.ToldAboutLots(ctx, ids)

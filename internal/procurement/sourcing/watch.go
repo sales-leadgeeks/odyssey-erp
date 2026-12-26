@@ -51,7 +51,7 @@ func (s *Service) tellAboutContracts(ctx context.Context, notifier Notifier, tod
 		var failed error
 		for _, person := range people[company] {
 			failed = errors.Join(failed, notifier.Dispatch(ctx, notifications.Message{RecipientID: person, Type: notifications.TypeContractEnds, DedupeKey: fmt.Sprintf("contract:%d:%s", contract.ID, day),
-				Title: "Kontrak pemasok segera berakhir / A supplier contract ends soon", Body: fmt.Sprintf("%s, %s: %s", contract.Number, contract.Supplier, day), URL: shared.InCompany(contractPage(contract.ID), company)}))
+				Title: "Kontrak pemasok segera berakhir / A supplier contract ends soon", Body: notifications.Plain(fmt.Sprintf("%s, %s: %s", contract.Number, contract.Supplier, day)), URL: shared.InCompany(contractPage(contract.ID), company)}))
 		}
 		if failed == nil && len(people[company]) > 0 { // otherwise again tomorrow
 			failed = s.q.ToldAboutContract(ctx, sqlc.ToldAboutContractParams{ID: contract.ID, CompanyID: company})

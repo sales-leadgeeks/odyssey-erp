@@ -33,7 +33,7 @@ func (n *NotificationAdapter) Reminder(ctx context.Context, a Activity, escalate
 	if escalated && a.EscalationRecipientID > 0 {
 		recipientID = a.EscalationRecipientID
 	}
-	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: recipientID, DedupeKey: key, Type: kind, Title: title, Body: a.Subject, URL: a.page()})
+	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: recipientID, DedupeKey: key, Type: kind, Title: title, Body: notifications.Plain(a.Subject), URL: a.page()})
 }
 func (n *NotificationAdapter) Reassigned(ctx context.Context, userID int64, entity string, id int64) error {
 	if n == nil || n.dispatcher == nil {
@@ -43,7 +43,7 @@ func (n *NotificationAdapter) Reassigned(ctx context.Context, userID int64, enti
 }
 
 // owned says what somebody became the owner of.
-var owned = map[string]string{"LEAD": "Prospek / Lead", "OPPORTUNITY": "Peluang / Opportunity", "ACTIVITY": "Aktivitas / Activity"}
+var owned = map[string]notifications.Text{"LEAD": "Prospek / Lead", "OPPORTUNITY": "Peluang / Opportunity", "ACTIVITY": "Aktivitas / Activity"}
 
 func pageOf(entity string, id int64) string {
 	switch entity {

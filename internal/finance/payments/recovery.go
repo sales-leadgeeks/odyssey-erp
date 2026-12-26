@@ -513,7 +513,7 @@ func financeRecoveryMessage(recipientID int64, item PaymentRecoveryCase) notific
 		DedupeKey:   item.Key() + ":" + time.Now().UTC().Format(time.DateOnly), // again tomorrow, if it is still so
 		Type:        notifications.TypeFinancePaymentRecovery,
 		Title:       title,
-		Body:        body,
+		Body:        notifications.Plain(body),
 		URL:         shared.InCompany(page, item.CompanyID),
 	}
 }
