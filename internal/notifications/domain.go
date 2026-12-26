@@ -21,6 +21,33 @@ const (
 	TypeLedgerIntegrity                = "ledger_integrity"
 	TypeLotsExpire                     = "lots_expire"
 	TypeStockDiffers                   = "stock_differs"
+	TypeChecklistTaskAssigned          = "hr_checklist_task_assigned"
+	TypeChecklistTaskOverdue           = "hr_checklist_task_overdue"
+
+	// What waits for somebody, see package duties. First what people hear of within minutes, then what is due.
+	TypeWorkOrderAssigned    = "work_order_assigned"
+	TypeSensorAlert          = "sensor_alert"
+	TypeNonconformity        = "nonconformity"
+	TypeCorrectiveAction     = "corrective_action"
+	TypeInspectionAssigned   = "inspection_assigned"
+	TypeQualityHold          = "quality_hold"
+	TypeDocumentReview       = "document_review"
+	TypeDocumentDecided      = "document_decided"
+	TypeProductionDecision   = "production_decision"
+	TypeSupplierWork         = "supplier_work"
+	TypePlanningNews         = "planning_news"
+	TypeWorkOrdersDue        = "work_orders_due"
+	TypeMaintenanceDue       = "maintenance_due"
+	TypeWarrantyEnds         = "warranty_ends"
+	TypeSparePartsLow        = "spare_parts_low"
+	TypeNonconformitiesDue   = "nonconformities_due"
+	TypeCorrectiveActionsDue = "corrective_actions_due"
+	TypeInspectionsDue       = "inspections_due"
+	TypeDocumentReviewsDue   = "document_reviews_due"
+	TypeProductionLate       = "production_late"
+	TypeSupplierWorkLate     = "supplier_work_late"
+	TypeBankFeedFailed       = "bank_feed_failed"
+
 	// TypeFinancePaymentRecovery is emitted by the v0.11 finance payment
 	// recovery scan. It is intentionally separate from the legacy connector
 	// reconciliation alert so operators can route the two workflows

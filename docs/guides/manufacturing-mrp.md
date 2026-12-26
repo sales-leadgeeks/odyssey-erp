@@ -189,13 +189,16 @@ again at the next time. `v0.10-core` has no timetable.
 
 The page says when and by whom planning ran last, and how much is new since the run before: orders that were not
 recommended then for the same need, or for less, and findings that nobody had seen. Both are marked in the lists, and the
-last ten runs are listed. Nobody gets a message yet; what a run has found is handed to
-`jobs/mrp_planning.go`, which is where notices belong. A run replaces the recommendations of the one before, also when
+last ten runs are listed. When a run by the timetable has found something new, `mrp.manage` and `mrp.planner` hear of it. A run replaces the recommendations of the one before, also when
 nobody has looked at them, and makes no orders by itself.
 
 **How long runs are kept.** The worker removes runs after 90 days, at night, with what they recommended and the figures that
 they were worked out from. Those from which something was ordered stay, and so do the last two of each company. Findings stay
 as well, with what people have noted about them. `v0.10-core` keeps all runs.
+
+**Notices.** People also hear of a decision that waits for them, of an order of theirs that was put on hold, and of the work of
+a supplier that was accepted or refused; every morning of production orders past their day and of work of suppliers that is not
+back. See [Notifications](notifications.md).
 
 ## Schedule
 
@@ -230,7 +233,7 @@ once; the same key with something else is refused.
 ## Not covered
 
 - Standard costs, and overheads other than in the cost of an hour. Changing the cost of goods that were received already.
-- Planning across warehouses, or for goods that several companies share. Notices about what planning has found.
+- Planning across warehouses, or for goods that several companies share.
 - Decisions about single steps of an order, about splitting or moving them, and about releasing quality holds, which has its
   own right (`qms.hold.manage`).
 - One-time challenges for signatures.

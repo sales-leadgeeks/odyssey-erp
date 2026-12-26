@@ -132,6 +132,7 @@ type RouterParams struct {
 	TreasuryHandler        *treasury.Handler
 	InventoryService       *inventory.Service
 	NotificationHandler    *notifications.Handler
+	NoticeChoices          *notifications.Choices
 	NotificationDispatcher *notifications.Dispatcher
 	ApprovalsHandler       *approvals.Handler
 	SignIn                 *signin.Checker
@@ -817,6 +818,9 @@ func NewRouter(params RouterParams) http.Handler {
 	})
 	if params.NotificationHandler != nil {
 		params.NotificationHandler.MountRoutes(r)
+	}
+	if params.NoticeChoices != nil {
+		params.NoticeChoices.MountRoutes(r, requireActiveCompany, params.scoped)
 	}
 	if params.ApprovalsHandler != nil {
 		// A policy may serve every company, like master data.

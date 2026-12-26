@@ -130,3 +130,9 @@ func (r *Repository) RememberTold(ctx context.Context, recipientID int64, notifi
 	_, err := r.db.Exec(ctx, `INSERT INTO notices_told(recipient_id,type,dedupe_key) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, recipientID, notificationType, dedupeKey)
 	return err
 }
+
+// RememberAll notes that somebody has been told about many things at once.
+func (r *Repository) RememberAll(ctx context.Context, recipientID int64, notificationType string, dedupeKeys []string) error {
+	_, err := r.db.Exec(ctx, `INSERT INTO notices_told(recipient_id,type,dedupe_key) SELECT $1,$2,k FROM UNNEST($3::text[]) k ON CONFLICT DO NOTHING`, recipientID, notificationType, dedupeKeys)
+	return err
+}

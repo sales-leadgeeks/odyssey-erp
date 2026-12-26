@@ -830,6 +830,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		DashboardHandler:       dashboardHandler,
 		SearchHandler:          search.NewHandler(logger, search.NewService(dbpool), rbacMiddleware),
 		NotificationHandler:    notificationHandler,
+		NoticeChoices:          notifications.NewChoices(dbpool, logger, templates, csrfManager, rbacMiddleware, releaseProfile.Offers),
 		NotificationDispatcher: notificationDispatcher,
 		ApprovalsHandler:       approvalsHandler,
 		SignIn:                 signInChecker,

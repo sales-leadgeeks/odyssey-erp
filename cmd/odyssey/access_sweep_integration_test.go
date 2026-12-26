@@ -241,6 +241,8 @@ var selfService = map[string]string{
 	"POST /profile":                       "own account",
 	"GET /settings":                       "own preferences",
 	"POST /settings":                      "own preferences",
+	"GET /settings/notices":               "own preferences",
+	"POST /settings/notices":              "own preferences",
 	"POST /settings/security/password":    "own password",
 	"GET /auth/mfa/setup":                 "own second factor",
 	"POST /auth/mfa/setup":                "own second factor",

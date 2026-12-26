@@ -161,6 +161,11 @@ must belong to one of the company's branches, and a lot needs a product and
 must be a lot of that product (and of the hold's warehouse, when one is
 set) in one of the company's warehouses.
 
+## Notices
+
+Assigned nonconformities, corrective actions and inspections, what waits for a decision or a verification, new holds, and every
+morning what is due or late: see [Notifications](notifications.md). Whoever may not decide by the rules below is not asked.
+
 ## Separation of duties
 
 - The user who detected or created an NCR cannot approve its disposition.

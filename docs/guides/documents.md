@@ -108,6 +108,12 @@ access entries are stored but not enforced, an author can approve their own vers
 signature needs no password, and nothing is published, archived or removed from the
 access page. Retention is started for each version by hand and counts from that day. The addresses under `/documents/control` do not exist there.
 
+## Notices
+
+Those who may review a document hear within minutes that one waits, and every morning as long as it does; its author hears that
+it was approved or refused. Access entries count: whoever may not read a document hears nothing of it. See
+[Notifications](notifications.md).
+
 ## Gaps
 
 Scanned-PDF/image OCR still requires an injected OCR provider; the default extractor

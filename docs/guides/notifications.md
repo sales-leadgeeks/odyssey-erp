@@ -12,38 +12,71 @@ Migration `000042_notifications` creates two independent tables:
 | Table | Purpose |
 |---|---|
 | `notifications` | Per-recipient notification records, including type, title, body, URL, read timestamp, audit timestamps, and an internal delivery dedupe key. |
-| `notification_preferences` | Per-user, per-notification-type channel switches for in-app and email delivery. |
+| `notification_preferences` | How somebody gets each kind of notice; a row for each kind that they have chosen for. |
 
 `users.ui_notifications` remains a global workspace UI toggle. It only controls
 whether the bell is visible and does not replace channel preferences.
 
-When a `notification_preferences` row does not exist, both channels default to
-enabled. To override a channel for a user and event type:
+`notices_told` remembers whom a notice has reached, by its type and key, for 400 days. `notice_settings` holds what a company
+has chosen: how many days ahead its people hear of what is due.
 
-```sql
-INSERT INTO notification_preferences
-    (user_id, notification_type, in_app_enabled, email_enabled)
-VALUES
-    (42, 'report_delivered', TRUE, FALSE)
-ON CONFLICT (user_id, notification_type) DO UPDATE
-SET in_app_enabled = EXCLUDED.in_app_enabled,
-    email_enabled = EXCLUDED.email_enabled,
-    updated_at = NOW();
-```
+## Who gets what
 
-Supported initial notification types are:
+Everybody chooses on `/settings/notices` how they get each kind of notice: in the app, by email, both or not at all. Without a
+choice they get it both ways. That one's password was changed always comes. The page shows the kinds that the release sends;
+SMS and WhatsApp will be added to it with messaging. Whoever switches a kind on again hears of what is new from then on, not of
+what they have missed. `v0.10-core` has no such page.
 
-- `invoice_issued`
-- `approval_requested`
-- `report_delivered`
-- `password_reset`
-- `approval_assigned`
-- `approval_escalated`
-- `approval_approved`
-- `approval_rejected`
-- `crm_activity_reminder`
-- `crm_activity_escalated`
-- `crm_owner_reassigned`
+All kinds are in `internal/notifications/kinds.go`, with their names. `TestEveryKindThatIsSentCanBeChosen` reads the code and
+fails when a module sends one that is not there.
+
+## What waits for people
+
+`internal/duties` tells people what waits for them. Each duty is one statement about what waits now; who hears of it is the same
+for all: active people who may open the page in that company. What nobody has, or whose holder cannot open it any more, goes to
+those who manage it for the whole company. Whoever brought it about themselves is left out. A role that is held in one branch is
+enough for what somebody has in person.
+
+**Within minutes** (`notices:soon`, every five minutes), once for each occasion:
+
+| Kind | Who hears of it | Who does if nobody has it |
+|---|---|---|
+| Maintenance work order | whoever has it | `cmms.work_order.close` |
+| Alert of a sensor without a work order, again when it gets worse | | `cmms.work_order.execute` |
+| Nonconformity: opened, or back from review | whoever has it | `qms.ncr.manage` |
+| Nonconformity under review | | `qms.ncr.manage`, but not who found or entered it |
+| Corrective action: opened, or found not effective | its owner | `qms.capa.manage` |
+| Corrective action to verify | | `qms.capa.verify`, but not its owner |
+| Quality inspection | its inspector | `qms.inspection.execute` |
+| Hold | who made the production order that is on hold | `qms.hold.manage` in any case |
+| Document to review | the reviewer, if one is named | `documents.review`, `documents.approve`, but not its author |
+| Document approved or refused | its author | nobody |
+| Decision about production | who has a role of the step, and those who stand in after its time limit | nobody |
+| Work of a supplier accepted, refused or taken back | who made the production order | `mrp.manage` |
+| Something new from planning by the timetable | | `mrp.manage`, `mrp.planner` |
+
+More than three new things of a kind at once are one notice with the first five and a count. So nobody gets thousands of them on
+the day on which these notices begin, or after an import.
+
+**Every morning** (`notices:daily`, at 06:50 in Jakarta, and again at 07:50 and 08:50 for a worker that was away), one notice for
+each kind with the first five, a count and a link to the list. It has what is late, and what is due within the days that the
+company has chosen: three, unless somebody with `org.edit` enters another number on `/settings/notices`. It comes every day until
+it is done.
+
+| Kind | Day |
+|---|---|
+| Maintenance work orders, calibrations among them | planned end, or else the planned start |
+| Regular maintenance; schedules that did not become a work order | next day of the schedule |
+| Warranties of assets | the day on which they end |
+| Spare parts at the level to order again, or under their minimum | |
+| Nonconformities, corrective actions, inspections | target day, day of the inspection |
+| Reviews of documents | the day set for them, or else that on which they were asked for |
+| Production orders past their day | due day |
+| Work of suppliers that is not back | day of the order for the service, or else of the step, or of the production order |
+| Bank feeds whose last run has failed since yesterday | |
+
+To add a duty, add its kind to `kinds.go` and its statement to `duties.go`. The key names the occasion: the record, and the state
+or day that makes it new.
 
 ## HTTP API and workspace bell
 
@@ -62,7 +95,7 @@ POST requests require the standard CSRF token. The workspace bell loads the
 recent list and unread count, then calls the mark-read endpoints as the user
 opens notification links or selects **Mark all read**.
 
-## Event integrations
+## Other notices
 
 The initial dispatcher hooks are:
 

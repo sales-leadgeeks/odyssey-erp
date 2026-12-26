@@ -41,6 +41,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/crm"
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
+	"github.com/odyssey-erp/odyssey-erp/internal/duties"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
@@ -328,6 +329,8 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskConnectorDeadLetterAudit:  {},
 	jobs.TaskFinancePaymentRecovery:    {},
 	jobs.TaskPaymentResults:            {},
+	jobs.TaskNoticesSoon:               {}, // there is no page on which people choose what they get
+	jobs.TaskNoticesDaily:              {},
 }
 
 // taskTypeEnabledForProfile reports whether a task type is registered and
@@ -776,6 +779,10 @@ func main() {
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskProductionPlanning, Handler: jobs.HandleProductionPlanning(logger, mrp.NewPlanningRunService(pool), cfg.WorkerSystemUserID)})
 		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskProductionPlanning, nil), Options: []asynq.Option{asynq.MaxRetry(0)}}) // it comes round again soon enough
 	}
+	teller := duties.NewTeller(pool, notificationDispatcher, profile.Offers)
+	handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskNoticesSoon, Handler: jobs.HandleNoticesSoon(logger, teller)}, jobs.TaskHandler{Type: jobs.TaskNoticesDaily, Handler: jobs.HandleNoticesDaily(logger, teller)})
+	cron = append(cron, jobs.CronRegistration{Spec: "2-59/5 * * * *", Task: asynq.NewTask(jobs.TaskNoticesSoon, nil), Options: []asynq.Option{asynq.MaxRetry(0)}}, // it comes round again soon enough
+		jobs.CronRegistration{Spec: "50 23,0,1 * * *", Task: asynq.NewTask(jobs.TaskNoticesDaily, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // at 6:50 in Jakarta, and twice more for a worker that was away
 	if paymentResults != nil {
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskPaymentResults, Handler: jobs.HandlePaymentResults(paymentResults.Look)})
 		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPaymentResults, nil), Options: []asynq.Option{asynq.MaxRetry(3)}})
