@@ -21,7 +21,7 @@
                 <caption class="sr-only">Kurs / Rates</caption>
                 <thead><tr><th>Pasangan / Pair</th><th>Rata-rata / Average</th><th>Penutup / Closing</th><th>Kurs harian / Daily rates</th></tr></thead>
                 <tbody>{{ range .Data.Rates }}<tr>
-                    <td><input type="hidden" name="pair" value="{{ .Pair }}">{{ if .Average }}<input type="hidden" name="was_{{ .Pair }}" value="{{ .Average }} {{ .Closing }}">{{ end }}<code>{{ .Pair }}</code>{{ if not .Average }} <span class="badge badge--warning">Belum disimpan / Not saved yet</span>{{ end }}</td>
+                    <td><input type="hidden" name="pair" value="{{ .Pair }}"><input type="hidden" name="was_{{ .Pair }}" value="{{ .Average }} {{ .Closing }}"><code>{{ .Pair }}</code>{{ if not .Average }} <span class="badge badge--warning">Belum disimpan / Not saved yet</span>{{ end }}</td>
                     <td><input class="form-input" name="average"{{ if not $.Data.MayEnter }} disabled{{ end }} inputmode="decimal" value="{{ or .Average .DailyAverage }}" aria-label="Kurs rata-rata {{ .Pair }} / Average rate {{ .Pair }}"></td>
                     <td><input class="form-input" name="closing"{{ if not $.Data.MayEnter }} disabled{{ end }} inputmode="decimal" value="{{ or .Closing .DailyClosing }}" aria-label="Kurs penutup {{ .Pair }} / Closing rate {{ .Pair }}"></td>
                     <td>{{ if .Days }}<span>{{ .Days }}</span> <span>hari; rata-rata / days; average</span> <span>{{ .DailyAverage }}</span>, <span>terakhir / last</span> <span>{{ .DailyClosing }}</span>{{ else }}—{{ end }}</td>

@@ -45,7 +45,7 @@ type editorKey struct{}
 func (h *Handler) asEditor(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scope := mdshared.ScopeFrom(r.Context())
-		companies, err := h.rbac.CompaniesWith(r, shared.PermFinanceConsolManage, scope.Companies)
+		companies, err := h.rbac.CompaniesWith(r, scope.Companies, shared.PermFinanceConsolManage)
 		if err != nil {
 			h.failed(w, err)
 			return
@@ -278,12 +278,12 @@ func (h *Handler) saveRates(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "")
 		return
 	}
-	var rates []consol.MonthRate
+	rates, before := make([]consol.MonthRate, len(pairs)), map[string]string{}
 	for i, pair := range pairs {
-		rate := consol.MonthRate{Pair: pair, Average: strings.TrimSpace(averages[i]), Closing: strings.TrimSpace(closings[i])}
-		if r.PostForm.Get("was_"+pair) != rate.Average+" "+rate.Closing { // somebody else may have changed the others meanwhile
-			rates = append(rates, rate)
+		rates[i] = consol.MonthRate{Pair: pair, Average: strings.TrimSpace(averages[i]), Closing: strings.TrimSpace(closings[i])}
+		if was, shown := r.PostForm["was_"+pair]; shown {
+			before[pair] = was[0]
 		}
 	}
-	h.done(w, r, to, "Kurs disimpan / The rates are saved", h.setup.SaveRates(r.Context(), editor(r), month, rates))
+	h.done(w, r, to, "Kurs disimpan / The rates are saved", h.setup.SaveRates(r.Context(), editor(r), month, rates, before))
 }

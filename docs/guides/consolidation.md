@@ -5,7 +5,8 @@ group of companies, as a page, CSV and PDF. They read the posted journals of the
 each time. "Entities" limits a statement to some of the members.
 
 Reading needs `finance.view_consolidation`, exporting `finance.export_consolidation`. A group is open to a
-user who works in all of its enabled members, while working in one of them.
+user who may see or set up consolidated figures in all of its enabled members (for the whole
+company, not in a branch only), while working in one of them.
 
 | Statement | Amounts | Rate |
 |---|---|---|

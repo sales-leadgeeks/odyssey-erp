@@ -1056,7 +1056,7 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.EliminationHandler != nil {
 		r.Group(func(r chi.Router) {
-			r.Use(params.masterDataScope(globalRoles))
+			r.Use(params.masterDataScope(globalRoles), params.inCompaniesWith(shared.PermFinanceConsolManage))
 			params.EliminationHandler.MountRoutes(r)
 		})
 	}
@@ -1172,7 +1172,7 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.ConsolHandler != nil {
 		r.Group(func(r chi.Router) {
-			r.Use(params.masterDataScope(globalRoles), params.consolidationGroup)
+			r.Use(params.masterDataScope(globalRoles), params.inCompaniesWith(shared.PermFinanceConsolView, shared.PermFinanceConsolExport, shared.PermFinanceConsolManage), params.consolidationGroup)
 			params.ConsolHandler.MountRoutes(r)
 		})
 	}

@@ -226,9 +226,9 @@ func (m Middleware) requireInScope(required []string, requireAll bool) func(http
 	}
 }
 
-// CompaniesWith returns those of the companies in which the user of the request holds a permission. The active one is
-// left to the guard of the route.
-func (m Middleware) CompaniesWith(r *http.Request, permission string, companies []int64) ([]int64, error) {
+// CompaniesWith returns those of the companies in which the user of the request holds one of the permissions for the
+// whole company, not only in a branch.
+func (m Middleware) CompaniesWith(r *http.Request, companies []int64, permissions ...string) ([]int64, error) {
 	reader, ok := m.scopedReader()
 	identity, signedIn := shared.IdentityFromContext(r.Context())
 	if !ok || !signedIn {
@@ -236,16 +236,13 @@ func (m Middleware) CompaniesWith(r *http.Request, permission string, companies 
 	}
 	held := make([]int64, 0, len(companies))
 	for _, company := range companies {
-		if company != identity.CompanyID {
-			granted, err := reader.EffectivePermissionsInScope(r.Context(), identity.UserID, AccessScope{CompanyID: company}, time.Now().UTC())
-			if err != nil {
-				return nil, err
-			}
-			if !slices.Contains(granted, permission) {
-				continue
-			}
+		granted, err := reader.EffectivePermissionsInScope(r.Context(), identity.UserID, AccessScope{CompanyID: company}, time.Now().UTC())
+		if err != nil {
+			return nil, err
 		}
-		held = append(held, company)
+		if slices.ContainsFunc(permissions, func(p string) bool { return slices.Contains(granted, p) }) {
+			held = append(held, company)
+		}
 	}
 	return held, nil
 }

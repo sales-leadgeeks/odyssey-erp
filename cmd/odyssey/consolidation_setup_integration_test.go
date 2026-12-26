@@ -38,7 +38,8 @@ func TestAGroupIsSetUpOnItsPages(t *testing.T) {
 			// This one may set up groups at home, and only looks at the stock abroad.
 			half := f.user("half", home, shared.PermFinanceConsolManage, shared.PermFinanceConsolView, shared.PermFinanceConsolExport)
 			f.user("clerk", abroad, "inventory.view")
-			f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,$2,id FROM roles WHERE name=$3`, abroad, half, "clerk"+f.suffix)
+			f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,$2,id FROM roles WHERE name=$3`, abroad, half, "clerk-"+f.suffix)
+			require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM rbac_user_role_assignments WHERE user_id=$1`, half))
 			f.user("viewer", home, shared.PermFinanceConsolView)
 			require.Equal(t, http.StatusForbidden, f.signIn("viewer").do(http.MethodGet, "/finance/consol/groups", nil, nil).Code)
 			ids := func(companies ...int64) (out []string) {
@@ -145,11 +146,19 @@ func TestAGroupIsSetUpOnItsPages(t *testing.T) {
 			press("/finance/consol/rates", save, "as numbers")
 			save.Set("closing", "300")
 			press("/finance/consol/rates", url.Values{"month": {month}, "pair": {"EURIDR"}, "average": {"1"}, "closing": {"1"}}, "None of your groups uses the pair")
+			save.Set("was_USDIDR", " ")
 			require.NotContains(t, press("/finance/consol/rates", save, "The rates are saved"), "Not saved yet")
+			press("/finance/consol/rates", url.Values{"month": {month}, "pair": {"USDIDR"}, "average": {"210"}, "closing": {"310"}, "was_USDIDR": {" "}}, "has been changed since you opened the page")
 
 			// 1000 at home, and 12 dollars abroad at 300.
 			for _, line := range []string{"ASSET,G1" + f.suffix[12:] + ",Kas,,4600.00", "Totals,,Balanced,,true", "# Warnings: none"} {
 				require.Contains(t, sheet(), line)
+			}
+			other.do(http.MethodGet, groups, nil, nil)
+			for _, path := range []string{"bs", "pl", "tb"} {
+				for _, form := range []string{"", "/export.csv"} {
+					require.Equal(t, http.StatusNotFound, other.do(http.MethodGet, fmt.Sprintf("/finance/consol/%s%s?group=%d&period=%s", path, form, group, month), nil, nil).Code, "the books of a company in which they see the stock only: "+path+form)
+				}
 			}
 			require.Contains(t, c.do(http.MethodGet, fmt.Sprintf("/finance/consol/pl/export.csv?group=%d&period=%s", group, month), nil, nil).Body.String(), "Penjualan bersih,,400.00", "two dollars at the average rate")
 

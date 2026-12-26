@@ -378,20 +378,30 @@ const pairsOf = `WITH needed AS (
 
 // Rates lists the pairs that statements of a month need.
 func (s *Setup) Rates(ctx context.Context, by Editor, month time.Time) ([]MonthRate, error) {
-	rows, err := s.pool.Query(ctx, pairsOf, by.Companies, month)
+	return ratesOf(ctx, s.pool, by, month)
+}
+
+func ratesOf(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, by Editor, month time.Time) ([]MonthRate, error) {
+	rows, err := db.Query(ctx, pairsOf, by.Companies, month)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[MonthRate])
 }
 
-// SaveRates keeps rates of a month. Every group uses the same ones.
-func (s *Setup) SaveRates(ctx context.Context, by Editor, month time.Time, rates []MonthRate) error {
-	known, err := s.Rates(ctx, by, month)
-	if err != nil {
-		return err
-	}
+// SaveRates keeps rates of a month. Every group uses the same ones. Before holds the average and the closing rate that
+// the page showed as saved, with a space between them: what somebody else has saved meanwhile stays.
+func (s *Setup) SaveRates(ctx context.Context, by Editor, month time.Time, rates []MonthRate, before map[string]string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `LOCK TABLE fx_rates IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		known, err := ratesOf(ctx, tx, by, month)
+		if err != nil {
+			return err
+		}
 		for _, rate := range rates {
 			i := slices.IndexFunc(known, func(k MonthRate) bool { return k.Pair == rate.Pair })
 			if i < 0 {
@@ -399,6 +409,9 @@ func (s *Setup) SaveRates(ctx context.Context, by Editor, month time.Time, rates
 			}
 			if rate.Average == "" && rate.Closing == "" || rate.Average == known[i].Average && rate.Closing == known[i].Closing {
 				continue
+			}
+			if was, shown := before[rate.Pair]; shown && was != known[i].Average+" "+known[i].Closing {
+				return shared.ErrChangedMeanwhile
 			}
 			for _, text := range []*string{&rate.Average, &rate.Closing} {
 				if *text, err = shared.ParseAmountText(*text); err != nil {
