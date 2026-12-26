@@ -73,8 +73,9 @@ type Config struct {
 	SMTPPassword string `envconfig:"SMTP_PASSWORD"`
 
 	// CMMSSystemUserID is the users.id the worker's hourly PM scan records
-	// as requester and actor of generated work orders. Required wherever the
-	// worker runs the scan; 0 disables the scan with a logged warning.
+	// as requester and actor of generated work orders. With 0 it is
+	// WorkerSystemUserID; under v0.10-core, 0 disables the scan with a logged
+	// warning.
 	CMMSSystemUserID int64 `envconfig:"CMMS_SYSTEM_USER_ID" default:"0"`
 
 	// WorkerSystemUserID is the users.id every worker-originated business

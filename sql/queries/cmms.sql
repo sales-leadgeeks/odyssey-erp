@@ -288,12 +288,13 @@ SELECT EXISTS (
 
 -- name: ListSparePartProductOptions :many
 -- Active products of the company plus shared ones, for the spare-part form;
--- the company's own products come first, the list is capped at 500.
+-- the company's own products come first, after the one that is chosen already;
+-- the list is capped at 500.
 SELECT id, sku, name
 FROM products
 WHERE (company_id IS NULL OR company_id = sqlc.arg(company_id))
-  AND is_active AND deleted_at IS NULL
-ORDER BY (company_id IS NULL), sku
+  AND (is_active AND deleted_at IS NULL OR id = sqlc.narg(chosen))
+ORDER BY (id = sqlc.narg(chosen)) DESC NULLS LAST, (company_id IS NULL), sku
 LIMIT 500;
 
 -- name: ListSparePartWarehouseOptions :many
@@ -310,32 +311,31 @@ ORDER BY w.code;
 
 -- name: InsertWorkOrderSparePart :one
 INSERT INTO work_order_spare_parts (work_order_id, spare_part_id, quantity, unit_cost, total_cost)
-VALUES ($1, $2, $3, $4, $5)
+VALUES ($1, $2, sqlc.arg(quantity)::float8, sqlc.arg(unit_cost)::float8, sqlc.arg(total_cost)::float8)
 RETURNING id;
 
 -- name: GetWorkOrderSparePart :one
 -- Scoped through the work order's company.
-SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
+       u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
+       u.product_id, u.warehouse_id, p.code, p.name, p.unit_of_measure,
+       (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id
+JOIN spare_parts p ON p.id = u.spare_part_id
 WHERE u.id = sqlc.arg(id) AND wo.company_id = sqlc.arg(company_id);
 
 -- name: ListWorkOrderSpareParts :many
 -- Scoped through the work order's company.
-SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
+       u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
+       u.product_id, u.warehouse_id, p.code, p.name, p.unit_of_measure,
+       (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id
+JOIN spare_parts p ON p.id = u.spare_part_id
 WHERE u.work_order_id = sqlc.arg(work_order_id) AND wo.company_id = sqlc.arg(company_id)
 ORDER BY u.id;
-
--- name: IssueWorkOrderSparePart :execrows
--- Issues a usage of a work order of the company once; a second call matches
--- no row.
-UPDATE work_order_spare_parts u
-SET issued_at = NOW(), issued_by = sqlc.arg(issued_by)
-FROM work_orders wo
-WHERE u.id = sqlc.arg(id) AND u.issued_at IS NULL
-  AND wo.id = u.work_order_id AND wo.company_id = sqlc.arg(company_id);
 
 -- =============================================================================
 -- METER READINGS

@@ -501,8 +501,8 @@ func (r *Repository) SparePartWarehouseVisible(ctx context.Context, warehouseID,
 	return r.queries.SparePartWarehouseVisible(ctx, sqlc.SparePartWarehouseVisibleParams{WarehouseID: warehouseID, CompanyID: companyID})
 }
 
-func (r *Repository) ListSparePartProductOptions(ctx context.Context, companyID int64) ([]SparePartOption, error) {
-	rows, err := r.queries.ListSparePartProductOptions(ctx, pgtype.Int8{Int64: companyID, Valid: true})
+func (r *Repository) ListSparePartProductOptions(ctx context.Context, companyID int64, chosen *int64) ([]SparePartOption, error) {
+	rows, err := r.queries.ListSparePartProductOptions(ctx, sqlc.ListSparePartProductOptionsParams{CompanyID: pgtype.Int8{Int64: companyID, Valid: true}, Chosen: optInt8(chosen)})
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +553,7 @@ func (r *Repository) GetWorkOrderSparePart(ctx context.Context, id, companyID in
 		}
 		return WorkOrderSparePart{}, err
 	}
-	return toWorkOrderSparePart(row), nil
+	return toWorkOrderSparePart(sqlc.ListWorkOrderSparePartsRow(row)), nil
 }
 
 // ListWorkOrderSpareParts lists the spare-part usages of a work order of the
@@ -568,21 +568,6 @@ func (r *Repository) ListWorkOrderSpareParts(ctx context.Context, companyID, wor
 		items[i] = toWorkOrderSparePart(row)
 	}
 	return items, nil
-}
-
-// IssueSparePart marks a usage of a work order of the company issued by
-// actorID. It reports false when the usage was already issued (or does not
-// exist in the company).
-func (r *Repository) IssueSparePart(ctx context.Context, id, companyID, actorID int64) (bool, error) {
-	n, err := r.queries.IssueWorkOrderSparePart(ctx, sqlc.IssueWorkOrderSparePartParams{
-		ID:        id,
-		CompanyID: companyID,
-		IssuedBy:  pgtype.Int8{Int64: actorID, Valid: true},
-	})
-	if err != nil {
-		return false, err
-	}
-	return n == 1, nil
 }
 
 // =============================================================================
@@ -1011,7 +996,7 @@ func toSparePart(row sqlc.SparePart) SparePart {
 	}
 }
 
-func toWorkOrderSparePart(row sqlc.WorkOrderSparePart) WorkOrderSparePart {
+func toWorkOrderSparePart(row sqlc.ListWorkOrderSparePartsRow) WorkOrderSparePart {
 	var issuedAt *time.Time
 	if row.IssuedAt.Valid {
 		issuedAt = &row.IssuedAt.Time
@@ -1024,12 +1009,19 @@ func toWorkOrderSparePart(row sqlc.WorkOrderSparePart) WorkOrderSparePart {
 		ID:          row.ID,
 		WorkOrderID: row.WorkOrderID,
 		SparePartID: row.SparePartID,
+		Code:        row.Code,
+		Name:        row.Name,
+		Unit:        row.UnitOfMeasure,
 		Quantity:    row.Quantity,
+		Returned:    row.ReturnedQuantity,
 		UnitCost:    row.UnitCost,
 		TotalCost:   row.TotalCost,
 		IssuedAt:    issuedAt,
 		IssuedBy:    issuedBy,
 		CreatedAt:   row.CreatedAt.Time,
+		ProductID:   int8Ptr(row.ProductID),
+		WarehouseID: int8Ptr(row.WarehouseID),
+		Stocked:     row.Stocked,
 	}
 }
 
@@ -1047,6 +1039,13 @@ func toMeterReading(row sqlc.MeterReading) MeterReading {
 }
 
 // Helper functions
+func int8Ptr(v pgtype.Int8) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	return &v.Int64
+}
+
 func valueOrZero(ptr *int64) int64 {
 	if ptr == nil {
 		return 0

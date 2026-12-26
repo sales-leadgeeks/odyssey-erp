@@ -63,10 +63,9 @@ type ServiceRepository interface {
 	ListSpareParts(ctx context.Context, companyID int64) ([]SparePart, error)
 	SparePartProductVisible(ctx context.Context, productID, companyID int64) (bool, error)
 	SparePartWarehouseVisible(ctx context.Context, warehouseID, companyID int64) (bool, error)
-	ListSparePartProductOptions(ctx context.Context, companyID int64) ([]SparePartOption, error)
+	ListSparePartProductOptions(ctx context.Context, companyID int64, chosen *int64) ([]SparePartOption, error)
 	ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]SparePartOption, error)
 	InsertWorkOrderSparePart(ctx context.Context, req AddSparePartRequest) (WorkOrderSparePart, error)
-	IssueSparePart(ctx context.Context, id, companyID, actorID int64) (bool, error)
 	GetIoTSensor(ctx context.Context, id, companyID int64) (IoTSensor, error)
 	CreateIoTSensor(ctx context.Context, sensor IoTSensor) (int64, error)
 	InsertIoTReadingAt(ctx context.Context, companyID, sensorID int64, value float64, timestamp time.Time) (int64, error)
@@ -106,6 +105,7 @@ type Service struct {
 	now                 func() time.Time
 	predictiveThreshold PredictiveThresholdRule
 	audit               AuditPort
+	stock               StockPort
 }
 
 // SetAuditLogger attaches the audit sink. Without one, writes are not audited.
@@ -395,12 +395,12 @@ func (s *Service) ListLocations(ctx context.Context, companyID int64) ([]Locatio
 
 // CreatePMSchedule creates a preventive maintenance schedule. The asset and
 // the task template, when set, must belong to req.CompanyID
-// (ErrAssetNotFound, ErrTaskTemplateNotFound).
+// (ErrAssetNotFound, ErrTaskTemplateNotFound), and the asset is not retired.
 func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequest) (PreventiveMaintenanceSchedule, error) {
 	if err := req.Validate(); err != nil {
 		return PreventiveMaintenanceSchedule{}, err
 	}
-	if _, err := s.AssetForCompany(ctx, req.AssetID, req.CompanyID); err != nil {
+	if err := s.inUse(ctx, req.CompanyID, req.AssetID); err != nil {
 		return PreventiveMaintenanceSchedule{}, err
 	}
 	if req.TaskTemplateID != nil {
@@ -408,24 +408,8 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 			return PreventiveMaintenanceSchedule{}, err
 		}
 	}
-	if req.FrequencyType == FrequencyMeterBased {
-		// A meter schedule is first due one frequency past the latest
-		// reading of its type (or at the frequency when there is none), the
-		// same rule migration 000139 backfills; it keeps a nil date.
-		readings, err := s.GetMeterReadings(ctx, req.CompanyID, req.AssetID, req.MeterReadingType, 1)
-		if err != nil {
-			return PreventiveMaintenanceSchedule{}, fmt.Errorf("cmms: latest meter reading: %w", err)
-		}
-		next := float64(req.FrequencyValue)
-		if len(readings) > 0 {
-			next += readings[0].Value
-		}
-		req.NextDueMeter = &next
-	} else if req.NextDueDate == nil {
-		// A calendar schedule without a first due date is due today,
-		// so the next run-due picks it up.
-		today := shared.BusinessDate(s.now())
-		req.NextDueDate = &today
+	if err := s.firstDue(ctx, &req); err != nil {
+		return PreventiveMaintenanceSchedule{}, err
 	}
 	if req.TaskTemplateID == nil {
 		template, err := s.stepsTemplate(ctx, req.CompanyID, req.Name, req.Steps)
@@ -444,6 +428,33 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 	}
 	s.record(ctx, req.ActorID, AuditEntityPMSchedule, "create", sched.ID, meta)
 	return sched, nil
+}
+
+// firstDue says when a schedule is due, where nobody has.
+func (s *Service) firstDue(ctx context.Context, req *CreatePMScheduleRequest) error {
+	if req.FrequencyType == FrequencyMeterBased {
+		if req.NextDueMeter != nil {
+			return nil
+		}
+		// A meter schedule is first due one frequency past the latest
+		// reading of its type (or at the frequency when there is none), the
+		// same rule migration 000139 backfills; it keeps a nil date.
+		readings, err := s.GetMeterReadings(ctx, req.CompanyID, req.AssetID, req.MeterReadingType, 1)
+		if err != nil {
+			return fmt.Errorf("cmms: latest meter reading: %w", err)
+		}
+		next := float64(req.FrequencyValue)
+		if len(readings) > 0 {
+			next += readings[0].Value
+		}
+		req.NextDueMeter = &next
+	} else if req.NextDueDate == nil {
+		// A calendar schedule without a first due date is due today,
+		// so the next run-due picks it up.
+		today := shared.BusinessDate(s.now())
+		req.NextDueDate = &today
+	}
+	return nil
 }
 
 // GetPMSchedule loads a PM schedule of the company; ErrPMScheduleNotFound
@@ -660,28 +671,13 @@ func (s *Service) GetMeterReadings(ctx context.Context, companyID, assetID int64
 // CreateSparePart creates a new spare part. An optional product link must
 // name a product of the company or a shared one (ErrProductNotFound); an
 // optional warehouse link must name a warehouse whose branch belongs to the
-// company (ErrWarehouseNotFound). No stock movement is posted.
+// company (ErrWarehouseNotFound).
 func (s *Service) CreateSparePart(ctx context.Context, req CreateSparePartRequest) (SparePart, error) {
 	if err := req.Validate(); err != nil {
 		return SparePart{}, err
 	}
-	if req.ProductID != nil {
-		ok, err := s.repo.SparePartProductVisible(ctx, *req.ProductID, req.CompanyID)
-		if err != nil {
-			return SparePart{}, fmt.Errorf("check spare part product: %w", err)
-		}
-		if !ok {
-			return SparePart{}, ErrProductNotFound
-		}
-	}
-	if req.WarehouseID != nil {
-		ok, err := s.repo.SparePartWarehouseVisible(ctx, *req.WarehouseID, req.CompanyID)
-		if err != nil {
-			return SparePart{}, fmt.Errorf("check spare part warehouse: %w", err)
-		}
-		if !ok {
-			return SparePart{}, ErrWarehouseNotFound
-		}
+	if err := s.checkStockLink(ctx, req); err != nil {
+		return SparePart{}, err
 	}
 	part, err := s.repo.InsertSparePart(ctx, req)
 	if err != nil {
@@ -694,13 +690,37 @@ func (s *Service) CreateSparePart(ctx context.Context, req CreateSparePartReques
 	return part, nil
 }
 
+// checkStockLink makes sure that the company may link a part to the product and the warehouse.
+func (s *Service) checkStockLink(ctx context.Context, req CreateSparePartRequest) error {
+	if req.ProductID != nil {
+		ok, err := s.repo.SparePartProductVisible(ctx, *req.ProductID, req.CompanyID)
+		if err != nil {
+			return fmt.Errorf("check spare part product: %w", err)
+		}
+		if !ok {
+			return ErrProductNotFound
+		}
+	}
+	if req.WarehouseID != nil {
+		ok, err := s.repo.SparePartWarehouseVisible(ctx, *req.WarehouseID, req.CompanyID)
+		if err != nil {
+			return fmt.Errorf("check spare part warehouse: %w", err)
+		}
+		if !ok {
+			return ErrWarehouseNotFound
+		}
+	}
+	return nil
+}
+
 // SparePartFormOptions returns the products (of the company or shared) and
-// the warehouses of the company offered as spare-part links.
-func (s *Service) SparePartFormOptions(ctx context.Context, companyID int64) (products, warehouses []SparePartOption, err error) {
+// the warehouses of the company offered as spare-part links. The product that is
+// chosen already is among them, even if it is not sold any more.
+func (s *Service) SparePartFormOptions(ctx context.Context, companyID int64, chosen *int64) (products, warehouses []SparePartOption, err error) {
 	if companyID <= 0 {
 		return nil, nil, errors.New("cmms: company id required")
 	}
-	if products, err = s.repo.ListSparePartProductOptions(ctx, companyID); err != nil {
+	if products, err = s.repo.ListSparePartProductOptions(ctx, companyID, chosen); err != nil {
 		return nil, nil, fmt.Errorf("list spare part product options: %w", err)
 	}
 	if warehouses, err = s.repo.ListSparePartWarehouseOptions(ctx, companyID); err != nil {
@@ -724,8 +744,8 @@ func (s *Service) ListSpareParts(ctx context.Context, companyID int64) ([]SpareP
 }
 
 // AddSparePartToWorkOrder adds a spare part of the company to an open work
-// order of the same company. No stock movement is created:
-// work_order_spare_parts carries no stock columns.
+// order of the same company. What it costs is typed, unless it comes from the
+// stock, which says so when it is issued.
 func (s *Service) AddSparePartToWorkOrder(ctx context.Context, req AddSparePartRequest) (WorkOrderSparePart, error) {
 	if err := req.Validate(); err != nil {
 		return WorkOrderSparePart{}, err
@@ -737,8 +757,15 @@ func (s *Service) AddSparePartToWorkOrder(ctx context.Context, req AddSparePartR
 	if !workOrderOpen(wo.Status) {
 		return WorkOrderSparePart{}, ErrWorkOrderNotOpen
 	}
-	if _, err := s.repo.GetSparePart(ctx, req.SparePartID, req.CompanyID); err != nil {
+	part, err := s.repo.GetSparePart(ctx, req.SparePartID, req.CompanyID)
+	if err != nil {
 		return WorkOrderSparePart{}, err
+	}
+	if s.stock != nil && part.ProductID != nil && part.WarehouseID != nil {
+		if err := checkStockQuantity(req.Quantity); err != nil {
+			return WorkOrderSparePart{}, err
+		}
+		req.UnitCost = 0
 	}
 	usage, err := s.repo.InsertWorkOrderSparePart(ctx, req)
 	if err != nil {
@@ -755,44 +782,6 @@ func (s *Service) ListWorkOrderSpareParts(ctx context.Context, companyID, workOr
 		return nil, errors.New("cmms: company id required")
 	}
 	return s.repo.ListWorkOrderSpareParts(ctx, companyID, workOrderID)
-}
-
-// IssueSparePart marks a spare-part usage of an open work order of the
-// company as issued by actorID. A usage that is already issued is returned
-// unchanged with ErrSparePartAlreadyIssued.
-func (s *Service) IssueSparePart(ctx context.Context, id, companyID, actorID int64) (WorkOrderSparePart, error) {
-	if actorID <= 0 {
-		return WorkOrderSparePart{}, errors.New("cmms: actor id required")
-	}
-	if companyID <= 0 {
-		return WorkOrderSparePart{}, errors.New("cmms: company id required")
-	}
-	usage, err := s.repo.GetWorkOrderSparePart(ctx, id, companyID)
-	if err != nil {
-		return WorkOrderSparePart{}, err
-	}
-	wo, err := s.workOrderForCompany(ctx, usage.WorkOrderID, companyID)
-	if err != nil {
-		if errors.Is(err, ErrWorkOrderNotFound) {
-			return WorkOrderSparePart{}, ErrSparePartUsageNotFound
-		}
-		return WorkOrderSparePart{}, err
-	}
-	if usage.IssuedAt != nil {
-		return usage, ErrSparePartAlreadyIssued
-	}
-	if !workOrderOpen(wo.Status) {
-		return usage, ErrWorkOrderNotOpen
-	}
-	issued, err := s.repo.IssueSparePart(ctx, id, companyID, actorID)
-	if err != nil {
-		return WorkOrderSparePart{}, err
-	}
-	if !issued {
-		return usage, ErrSparePartAlreadyIssued
-	}
-	s.record(ctx, actorID, AuditEntityWorkOrderSparePart, "issue", id, map[string]any{"work_order_id": usage.WorkOrderID})
-	return s.repo.GetWorkOrderSparePart(ctx, id, companyID)
 }
 
 // workOrderOpen reports whether spare parts may still be added or issued:
@@ -875,7 +864,7 @@ type CreatePMScheduleRequest struct {
 	MeterReadingType string
 	TaskTemplateID   *int64
 	NextDueDate      *time.Time // first due date; defaults to today for calendar schedules
-	NextDueMeter     *float64   // set by CreatePMSchedule for METER_BASED schedules
+	NextDueMeter     *float64   // for METER_BASED schedules; one frequency after the latest reading if nil
 	Steps            []string   // what every work order of the schedule starts with
 	Active           bool
 	ActorID          int64

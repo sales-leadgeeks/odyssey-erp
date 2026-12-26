@@ -84,6 +84,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			{"5200", "Beban Gaji & Tunjangan Karyawan", "EXPENSE", "5000"},
 			{"5210", "Beban BPJS Porsi Pemberi Kerja", "EXPENSE", "5000"},
 			{"5300", "Beban Operasional, Pemasaran & Administrasi", "EXPENSE", "5000"},
+			{"5310", "Beban Pemeliharaan Mesin & Peralatan", "EXPENSE", "5000"},
 			{"5400", "Beban Penyusutan Aset Tetap", "EXPENSE", "5000"},
 			{"5500", "Kerugian Selisih Kurs (FX Loss)", "EXPENSE", "5000"},
 			{"5600", "Selisih & Penyesuaian Persediaan (Stock Gain/Loss)", "EXPENSE", "5000"},
@@ -186,6 +187,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"ap.payment.fx_loss":             "5500", // FX Loss
 			"inventory.adjustment.gain":      "5600", // Stock gain
 			"inventory.adjustment.loss":      "5600", // Stock loss
+			"inventory.maintenance.expense":  "5310", // Spare parts of maintenance
 			"inventory.adjustment.inventory": "1300", // Inventory asset
 			"ar.invoice.ar":                  "1200", // Accounts Receivable IDR
 			"ar.invoice.revenue":             "4100", // Manufacturing IoT Revenue

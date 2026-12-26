@@ -487,9 +487,13 @@ func (q *Queries) GetWorkOrder(ctx context.Context, arg GetWorkOrderParams) (Get
 }
 
 const getWorkOrderSparePart = `-- name: GetWorkOrderSparePart :one
-SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
+       u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
+       u.product_id, u.warehouse_id, p.code, p.name, p.unit_of_measure,
+       (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id
+JOIN spare_parts p ON p.id = u.spare_part_id
 WHERE u.id = $1 AND wo.company_id = $2
 `
 
@@ -498,20 +502,46 @@ type GetWorkOrderSparePartParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
+type GetWorkOrderSparePartRow struct {
+	ID               int64              `json:"id"`
+	WorkOrderID      int64              `json:"work_order_id"`
+	SparePartID      int64              `json:"spare_part_id"`
+	Quantity         float64            `json:"quantity"`
+	ReturnedQuantity float64            `json:"returned_quantity"`
+	UnitCost         float64            `json:"unit_cost"`
+	TotalCost        float64            `json:"total_cost"`
+	IssuedAt         pgtype.Timestamptz `json:"issued_at"`
+	IssuedBy         pgtype.Int8        `json:"issued_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	ProductID        pgtype.Int8        `json:"product_id"`
+	WarehouseID      pgtype.Int8        `json:"warehouse_id"`
+	Code             string             `json:"code"`
+	Name             string             `json:"name"`
+	UnitOfMeasure    string             `json:"unit_of_measure"`
+	Stocked          bool               `json:"stocked"`
+}
+
 // Scoped through the work order's company.
-func (q *Queries) GetWorkOrderSparePart(ctx context.Context, arg GetWorkOrderSparePartParams) (WorkOrderSparePart, error) {
+func (q *Queries) GetWorkOrderSparePart(ctx context.Context, arg GetWorkOrderSparePartParams) (GetWorkOrderSparePartRow, error) {
 	row := q.db.QueryRow(ctx, getWorkOrderSparePart, arg.ID, arg.CompanyID)
-	var i WorkOrderSparePart
+	var i GetWorkOrderSparePartRow
 	err := row.Scan(
 		&i.ID,
 		&i.WorkOrderID,
 		&i.SparePartID,
 		&i.Quantity,
+		&i.ReturnedQuantity,
 		&i.UnitCost,
 		&i.TotalCost,
 		&i.IssuedAt,
 		&i.IssuedBy,
 		&i.CreatedAt,
+		&i.ProductID,
+		&i.WarehouseID,
+		&i.Code,
+		&i.Name,
+		&i.UnitOfMeasure,
+		&i.Stocked,
 	)
 	return i, err
 }
@@ -934,7 +964,7 @@ func (q *Queries) InsertWorkOrder(ctx context.Context, arg InsertWorkOrderParams
 const insertWorkOrderSparePart = `-- name: InsertWorkOrderSparePart :one
 
 INSERT INTO work_order_spare_parts (work_order_id, spare_part_id, quantity, unit_cost, total_cost)
-VALUES ($1, $2, $3, $4, $5)
+VALUES ($1, $2, $3::float8, $4::float8, $5::float8)
 RETURNING id
 `
 
@@ -995,30 +1025,6 @@ func (q *Queries) InsertWorkOrderTask(ctx context.Context, arg InsertWorkOrderTa
 	var id int64
 	err := row.Scan(&id)
 	return id, err
-}
-
-const issueWorkOrderSparePart = `-- name: IssueWorkOrderSparePart :execrows
-UPDATE work_order_spare_parts u
-SET issued_at = NOW(), issued_by = $1
-FROM work_orders wo
-WHERE u.id = $2 AND u.issued_at IS NULL
-  AND wo.id = u.work_order_id AND wo.company_id = $3
-`
-
-type IssueWorkOrderSparePartParams struct {
-	IssuedBy  pgtype.Int8 `json:"issued_by"`
-	ID        int64       `json:"id"`
-	CompanyID int64       `json:"company_id"`
-}
-
-// Issues a usage of a work order of the company once; a second call matches
-// no row.
-func (q *Queries) IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) (int64, error) {
-	result, err := q.db.Exec(ctx, issueWorkOrderSparePart, arg.IssuedBy, arg.ID, arg.CompanyID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const linkWorkOrderPMSchedule = `-- name: LinkWorkOrderPMSchedule :exec
@@ -1498,10 +1504,15 @@ const listSparePartProductOptions = `-- name: ListSparePartProductOptions :many
 SELECT id, sku, name
 FROM products
 WHERE (company_id IS NULL OR company_id = $1)
-  AND is_active AND deleted_at IS NULL
-ORDER BY (company_id IS NULL), sku
+  AND (is_active AND deleted_at IS NULL OR id = $2)
+ORDER BY (id = $2) DESC NULLS LAST, (company_id IS NULL), sku
 LIMIT 500
 `
+
+type ListSparePartProductOptionsParams struct {
+	CompanyID pgtype.Int8 `json:"company_id"`
+	Chosen    pgtype.Int8 `json:"chosen"`
+}
 
 type ListSparePartProductOptionsRow struct {
 	ID   int64  `json:"id"`
@@ -1510,9 +1521,10 @@ type ListSparePartProductOptionsRow struct {
 }
 
 // Active products of the company plus shared ones, for the spare-part form;
-// the company's own products come first, the list is capped at 500.
-func (q *Queries) ListSparePartProductOptions(ctx context.Context, companyID pgtype.Int8) ([]ListSparePartProductOptionsRow, error) {
-	rows, err := q.db.Query(ctx, listSparePartProductOptions, companyID)
+// the company's own products come first, after the one that is chosen already;
+// the list is capped at 500.
+func (q *Queries) ListSparePartProductOptions(ctx context.Context, arg ListSparePartProductOptionsParams) ([]ListSparePartProductOptionsRow, error) {
+	rows, err := q.db.Query(ctx, listSparePartProductOptions, arg.CompanyID, arg.Chosen)
 	if err != nil {
 		return nil, err
 	}
@@ -1724,9 +1736,13 @@ func (q *Queries) ListTaskTemplates(ctx context.Context, companyID int64) ([]Tas
 }
 
 const listWorkOrderSpareParts = `-- name: ListWorkOrderSpareParts :many
-SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
+       u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
+       u.product_id, u.warehouse_id, p.code, p.name, p.unit_of_measure,
+       (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id
+JOIN spare_parts p ON p.id = u.spare_part_id
 WHERE u.work_order_id = $1 AND wo.company_id = $2
 ORDER BY u.id
 `
@@ -1736,26 +1752,52 @@ type ListWorkOrderSparePartsParams struct {
 	CompanyID   int64 `json:"company_id"`
 }
 
+type ListWorkOrderSparePartsRow struct {
+	ID               int64              `json:"id"`
+	WorkOrderID      int64              `json:"work_order_id"`
+	SparePartID      int64              `json:"spare_part_id"`
+	Quantity         float64            `json:"quantity"`
+	ReturnedQuantity float64            `json:"returned_quantity"`
+	UnitCost         float64            `json:"unit_cost"`
+	TotalCost        float64            `json:"total_cost"`
+	IssuedAt         pgtype.Timestamptz `json:"issued_at"`
+	IssuedBy         pgtype.Int8        `json:"issued_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	ProductID        pgtype.Int8        `json:"product_id"`
+	WarehouseID      pgtype.Int8        `json:"warehouse_id"`
+	Code             string             `json:"code"`
+	Name             string             `json:"name"`
+	UnitOfMeasure    string             `json:"unit_of_measure"`
+	Stocked          bool               `json:"stocked"`
+}
+
 // Scoped through the work order's company.
-func (q *Queries) ListWorkOrderSpareParts(ctx context.Context, arg ListWorkOrderSparePartsParams) ([]WorkOrderSparePart, error) {
+func (q *Queries) ListWorkOrderSpareParts(ctx context.Context, arg ListWorkOrderSparePartsParams) ([]ListWorkOrderSparePartsRow, error) {
 	rows, err := q.db.Query(ctx, listWorkOrderSpareParts, arg.WorkOrderID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []WorkOrderSparePart
+	var items []ListWorkOrderSparePartsRow
 	for rows.Next() {
-		var i WorkOrderSparePart
+		var i ListWorkOrderSparePartsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.WorkOrderID,
 			&i.SparePartID,
 			&i.Quantity,
+			&i.ReturnedQuantity,
 			&i.UnitCost,
 			&i.TotalCost,
 			&i.IssuedAt,
 			&i.IssuedBy,
 			&i.CreatedAt,
+			&i.ProductID,
+			&i.WarehouseID,
+			&i.Code,
+			&i.Name,
+			&i.UnitOfMeasure,
+			&i.Stocked,
 		); err != nil {
 			return nil, err
 		}

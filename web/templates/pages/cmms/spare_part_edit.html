@@ -1,0 +1,34 @@
+{{ define "pages/cmms/spare_part_edit.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Ubah suku cadang / Change spare part{{ end }}
+{{ define "content" }}
+{{ $form := .Data.Form }}{{ $id := .Data.ID }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Ubah suku cadang / Change spare part</h1><p class="page-subtitle" data-verbatim>{{ .Data.Part.Code }} · {{ .Data.Part.Name }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/cmms/spare-parts#part-{{ $id }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card">
+            <form method="post" action="/cmms/spare-parts/{{ $id }}/edit"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="code">Kode / Code</label><input class="form-input" id="code" name="code" value="{{ $form.Get "code" }}" maxlength="50" required></div>
+                    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" value="{{ $form.Get "name" }}" maxlength="200" required></div>
+                    <div class="form-group"><label class="form-label" for="category">Kategori / Category</label><input class="form-input" id="category" name="category" value="{{ $form.Get "category" }}" maxlength="100"></div>
+                    <div class="form-group"><label class="form-label" for="unit_of_measure">Satuan / Unit</label><select class="form-select" id="unit_of_measure" name="unit_of_measure">{{ range .Data.UOMs }}<option value="{{ . }}"{{ if eq . ($form.Get "unit_of_measure") }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="product_id">Produk di stok / Product in stock</label><select class="form-select" id="product_id" name="product_id" aria-describedby="link-hint"><option value="">—</option>{{ range .Data.Products }}<option value="{{ .ID }}"{{ if eq (print .ID) ($form.Get "product_id") }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="warehouse_id">Gudang / Warehouse</label><select class="form-select" id="warehouse_id" name="warehouse_id" aria-describedby="link-hint"><option value="">—</option>{{ range .Data.Warehouses }}<option value="{{ .ID }}"{{ if eq (print .ID) ($form.Get "warehouse_id") }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="unit_cost">Harga satuan / Unit cost</label><input class="form-input" id="unit_cost" name="unit_cost" inputmode="decimal" value="{{ $form.Get "unit_cost" }}"></div>
+                    <div class="form-group"><label class="form-label" for="reorder_point">Pesan lagi pada / Order again at</label><input class="form-input" id="reorder_point" name="reorder_point" inputmode="decimal" value="{{ $form.Get "reorder_point" }}"></div>
+                    <div class="form-group"><label class="form-label" for="min_quantity">Paling sedikit / Minimum</label><input class="form-input" id="min_quantity" name="min_quantity" inputmode="decimal" value="{{ $form.Get "min_quantity" }}"></div>
+                    <div class="form-group"><label class="form-label" for="max_quantity">Paling banyak, 0 tanpa batas / Maximum, 0 for none</label><input class="form-input" id="max_quantity" name="max_quantity" inputmode="decimal" value="{{ $form.Get "max_quantity" }}"></div>
+                    <div class="form-group"><label class="form-label" for="lead_time_days">Lama pengiriman, hari / Delivery time, days</label><input class="form-input" type="number" id="lead_time_days" name="lead_time_days" min="0" value="{{ $form.Get "lead_time_days" }}"></div>
+                    <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="critical_spare" value="true"{{ if eq ($form.Get "critical_spare") "true" }} checked{{ end }}><span>Harus selalu ada / Has to be there at all times</span></label></div>
+                </div>
+                <div class="form-group mt-4"><label class="form-label" for="description">Keterangan / Description</label><textarea class="form-textarea" id="description" name="description" rows="3">{{ $form.Get "description" }}</textarea></div>
+                {{ template "partials/cmms/stock_link_hint.html" . }}
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+    </div>
+</div>
+{{ end }}

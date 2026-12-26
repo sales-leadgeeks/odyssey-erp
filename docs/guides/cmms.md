@@ -15,7 +15,11 @@ calibrated ML platform.
 - **Locations:** Hierarchical physical locations with GPS coordinates.
 - **Preventive Maintenance (PM):** Scheduling based on calendar frequency (daily, weekly, monthly, etc.) or meter readings (hours, cycles, distance). A meter-based schedule is due once the latest reading of its meter type reaches `next_due_meter`. Generating a PM work order is a compare-and-set on the schedule's `next_due_date`/`next_due_meter`, so two concurrent runs (the hourly worker scan and "Run due") create one work order per due point.
 - **Task Templates:** Reusable task templates with step-by-step instructions and safety notes for standardized maintenance procedures.
-- **Spare Parts:** A spare-part catalogue (unit cost, min/max quantity, reorder point, lead time) with optional product/warehouse links, and usage tracking on work orders: parts are added to an open work order and later marked issued. The create form offers the company's products (and shared ones) and the warehouses of the company's branches; a product or warehouse of another company is refused (migration `000146`, `spare_parts.product_id` / `warehouse_id`). The list shows the linked product SKU and warehouse code. Stock movement is not posted: the links are catalogue information only, and adding or issuing a part writes no inventory movement and no journal entry. A completed, closed or cancelled work order refuses new or issued parts.
+- **Spare Parts:** A catalogue (unit cost, minimum and maximum quantity, reorder point, delivery time) and what
+  each work order uses of it, see below.
+- **Changing records:** Assets, spare parts and schedules are changed on their pages. A schedule can be paused and
+  goes on later; what fell due in between is made up for once. When an asset is retired or scrapped, its schedules
+  are paused, and it takes no new one.
 - **Meter Readings:** Tracking of usage or environmental metrics (e.g., hours, temperature, pressure) against assets.
 - **IoT Readings:** Company-checked sensor readings are persisted with their event
   timestamp and update the sensor's latest state.
@@ -26,6 +30,31 @@ calibrated ML platform.
   alert, and the insert uses `ON CONFLICT DO NOTHING`, so retries and concurrent
   evaluations are safe. The default anomaly threshold is `1000`; callers can inject a
   finite anomaly-specific threshold rule.
+
+## Spare parts and the stock
+
+A spare part can be linked to a product and a warehouse, both of the company (or a product that all companies share).
+
+- **With both**, the part comes from the stock. Issuing it to a work order takes the quantity out of that warehouse, in
+  the unit of the product, at the average cost of the stock; the cost that somebody types does not count. The journal
+  debits the account that is chosen for spare parts of maintenance and credits the stock (`inventory.maintenance.expense`
+  and `inventory.adjustment.inventory` in the [account mapping](../reference/account-mapping.md)). Without the first
+  account, with too little stock, in a closed period or under a quality hold nothing is issued, and the page says why.
+- **What comes back** is entered on the page of the work order, as a whole or in parts, until the order is closed, so
+  also after the work is done or was cancelled. It goes back to the warehouse that it left, at the cost at which it
+  left, also if the part is linked to something else by then.
+- **Without a link**, or with one half of it, the typed cost stays and no stock moves.
+- What was issued before migration `000230` moved no stock. When some of that comes back, none moves either.
+- `v0.10-core` was certified with links that move nothing, and keeps it so: there, issuing sets the date only, nothing
+  comes back, and records are not changed on pages (`cmms.Service.MoveStock` is not called).
+
+Issuing and taking back need `cmms.work_order.execute`. The movements are called `CMMS-PART-<n>`, and
+`CMMS-PART-<n>-BACK-<q>` for what comes back.
+
+## Hourly scan of schedules
+
+The worker makes the work orders that are due every hour, in the name of `CMMS_SYSTEM_USER_ID`, or of
+`WORKER_SYSTEM_USER_ID` when that is `0`. Under `v0.10-core` the scan does nothing without the first.
 
 ## Data rules
 
@@ -45,9 +74,9 @@ calibrated ML platform.
   calibration work order for the asset, when the asset belongs to the event's company.
 - **Fixed assets:** none. CMMS does not handle `fixed_assets.asset.disposed`; the
   outbox dispatcher acknowledges those events as unhandled.
-- **Inventory, procurement and accounting:** a spare part may link to an inventory
-  product and warehouse (catalogue links only). Spare-part usage posts no stock
-  movement, purchase request or cost entry.
+- **Inventory and accounting:** a spare part that is linked to a product and a
+  warehouse leaves the stock when it is issued, with its journal. No purchase
+  request is made.
 
 ## Gaps
 

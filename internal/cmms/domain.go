@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -187,8 +188,8 @@ type SparePart struct {
 	LeadTimeDays  int
 	UnitCost      float64
 	CriticalSpare bool
-	// ProductID and WarehouseID are optional catalogue links to inventory;
-	// no stock movement is posted for spare-part usage.
+	// ProductID and WarehouseID link the part to the stock: with both of them, it leaves the
+	// stock when it is issued (see MoveStock).
 	ProductID   *int64
 	WarehouseID *int64
 	// ProductSKU and WarehouseCode are filled by ListSpareParts for display.
@@ -210,12 +211,24 @@ type WorkOrderSparePart struct {
 	ID          int64
 	WorkOrderID int64
 	SparePartID int64
+	Code, Name  string // of the spare part
+	Unit        string
 	Quantity    float64
+	Returned    float64 // of the quantity
 	UnitCost    float64
-	TotalCost   float64
+	TotalCost   float64 // of what has not come back
 	IssuedAt    *time.Time
 	IssuedBy    *int64
 	CreatedAt   time.Time
+	// ProductID and WarehouseID are the stock that it left when it was issued, nil when no stock moved.
+	ProductID   *int64
+	WarehouseID *int64
+	Stocked     bool // the part is linked to a product and a warehouse now
+}
+
+// Left is how much has not come back.
+func (u WorkOrderSparePart) Left() float64 {
+	return fx.Exact(u.Quantity).Sub(fx.Exact(u.Returned)).Float64()
 }
 
 // MeterReading represents an asset meter reading.

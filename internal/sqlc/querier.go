@@ -507,7 +507,7 @@ type Querier interface {
 	GetWithDetails(ctx context.Context, arg GetWithDetailsParams) (GetWithDetailsRow, error)
 	GetWorkOrder(ctx context.Context, arg GetWorkOrderParams) (GetWorkOrderRow, error)
 	// Scoped through the work order's company.
-	GetWorkOrderSparePart(ctx context.Context, arg GetWorkOrderSparePartParams) (WorkOrderSparePart, error)
+	GetWorkOrderSparePart(ctx context.Context, arg GetWorkOrderSparePartParams) (GetWorkOrderSparePartRow, error)
 	// Scoped through the work order's company.
 	GetWorkOrderTask(ctx context.Context, arg GetWorkOrderTaskParams) (WorkOrderTask, error)
 	GrantAllPermissionsToRole(ctx context.Context, roleID int64) error
@@ -695,9 +695,6 @@ type Querier interface {
 	// Invoices of a company that can be paid, with what is paid and what is withheld of the rest.
 	InvoicesToPay(ctx context.Context, arg InvoicesToPayParams) ([]InvoicesToPayRow, error)
 	IsColleague(ctx context.Context, arg IsColleagueParams) (bool, error)
-	// Issues a usage of a work order of the company once; a second call matches
-	// no row.
-	IssueWorkOrderSparePart(ctx context.Context, arg IssueWorkOrderSparePartParams) (int64, error)
 	// Those that cannot be received: they are in stock, or another company had them.
 	KnownSerials(ctx context.Context, arg KnownSerialsParams) ([]string, error)
 	KpiSummary(ctx context.Context, arg KpiSummaryParams) (KpiSummaryRow, error)
@@ -832,8 +829,9 @@ type Querier interface {
 	ListShipments(ctx context.Context, arg ListShipmentsParams) ([]Shipment, error)
 	ListSnapshots(ctx context.Context, arg ListSnapshotsParams) ([]ListSnapshotsRow, error)
 	// Active products of the company plus shared ones, for the spare-part form;
-	// the company's own products come first, the list is capped at 500.
-	ListSparePartProductOptions(ctx context.Context, companyID pgtype.Int8) ([]ListSparePartProductOptionsRow, error)
+	// the company's own products come first, after the one that is chosen already;
+	// the list is capped at 500.
+	ListSparePartProductOptions(ctx context.Context, arg ListSparePartProductOptionsParams) ([]ListSparePartProductOptionsRow, error)
 	// Warehouses whose branch belongs to the company, for the spare-part form.
 	ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]ListSparePartWarehouseOptionsRow, error)
 	// Carries the linked product's SKU and warehouse's code for display; the
@@ -861,7 +859,7 @@ type Querier interface {
 	ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]Vehicle, error)
 	ListWarehouseChoices(ctx context.Context, companyID int64) ([]ListWarehouseChoicesRow, error)
 	// Scoped through the work order's company.
-	ListWorkOrderSpareParts(ctx context.Context, arg ListWorkOrderSparePartsParams) ([]WorkOrderSparePart, error)
+	ListWorkOrderSpareParts(ctx context.Context, arg ListWorkOrderSparePartsParams) ([]ListWorkOrderSparePartsRow, error)
 	// Scoped through the work order's company.
 	ListWorkOrderTasks(ctx context.Context, arg ListWorkOrderTasksParams) ([]WorkOrderTask, error)
 	ListWorkOrders(ctx context.Context, arg ListWorkOrdersParams) ([]ListWorkOrdersRow, error)

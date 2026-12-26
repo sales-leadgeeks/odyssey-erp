@@ -57,7 +57,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		{"AR", "ar.invoice.ar"}, {"AR", "ar.invoice.revenue"}, {"AR", "ar.payment.cash"}, {"AR", "ar.payment.ar"}, {"AR", "ar.return.cogs"},
 		{"AP", "ap.invoice.expense"}, {"AP", "ap.invoice.ap"}, {"AP", "ap.payment.ap"}, {"AP", "ap.payment.cash"}, {"AP", "ap.debit_note.ap"}, {"AP", "ap.debit_note.expense"},
 		{"GRN", "grn.inventory"}, {"GRN", "grn.grir"}, {"POS", "pos.cash"}, {"POS", "pos.sales"}, {"POS", "pos.difference"},
-		{"INVENTORY", "inventory.adjustment.inventory"}, {"INVENTORY", "inventory.adjustment.gain"}, {"INVENTORY", "inventory.adjustment.loss"}, {"INVENTORY", "manufacturing.wip.inventory"}, {"INVENTORY", "manufacturing.finished_goods.inventory"},
+		{"INVENTORY", "inventory.adjustment.inventory"}, {"INVENTORY", "inventory.adjustment.gain"}, {"INVENTORY", "inventory.adjustment.loss"}, {"INVENTORY", "inventory.maintenance.expense"}, {"INVENTORY", "manufacturing.wip.inventory"}, {"INVENTORY", "manufacturing.finished_goods.inventory"},
 		{"FX", "fx.realized.gain"}, {"FX", "fx.realized.loss"}, {"FX", "fx.revaluation.gain"}, {"FX", "fx.revaluation.loss"},
 	} {
 		target := debit
@@ -168,7 +168,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		delivery := f.id(`INSERT INTO delivery_orders(doc_number,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,status,created_by) VALUES($1,$2,$3,$4,$5,$6::date,'DELIVERED',$7) RETURNING id`, "V"+number, company, sales, warehouse, customer, day, user)
 		back := f.id(`INSERT INTO return_delivery_orders(number,company_id,customer_id,original_delivery_order_id,warehouse_id,return_date,created_by) VALUES($1,$2,$3,$4,$5,$6::date,$7) RETURNING id`, "R"+number, company, customer, delivery, warehouse, day, user)
 		for _, move := range []struct{ code, module, ref string }{
-			{"ADJ-" + number, "ADJUSTMENT", ""}, {"RTN-" + number, "PURCHASE_RETURN", ""}, {fmt.Sprintf("RDO-R%s-C-%d", number, back), "RETURN_DELIVERY", fmt.Sprint(back)},
+			{"ADJ-" + number, "ADJUSTMENT", ""}, {"RTN-" + number, "PURCHASE_RETURN", ""}, {"CMMS-" + number, "MAINTENANCE", ""}, {fmt.Sprintf("RDO-R%s-C-%d", number, back), "RETURN_DELIVERY", fmt.Sprint(back)},
 		} {
 			stock := f.id(`INSERT INTO inventory_tx(code,tx_type,warehouse_id,ref_module) VALUES($1,'ADJUST',$2,$3) RETURNING id`, move.code, warehouse, move.module)
 			f.exec(`INSERT INTO inventory_tx_lines(tx_id,product_id,qty) VALUES($1,$2,1)`, stock, product)
@@ -182,8 +182,8 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	}
 
 	want := posted()
-	// What the migration finds companies for. Refunds, revaluations and what the till posts besides its sales are younger, and always had one.
-	const old = `source_module NOT IN ('AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK')`
+	// What the migration finds companies for. Refunds, revaluations, spare parts and what the till posts besides its sales are younger, and always had one.
+	const old = `source_module NOT IN ('MAINTENANCE.SPARE_PART','AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK')`
 	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id IN (SELECT id FROM journal_entries WHERE id>$1 AND `+old+`)`, first)
 	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1 AND `+old, first)
 	// Nobody can tell whose this one is.

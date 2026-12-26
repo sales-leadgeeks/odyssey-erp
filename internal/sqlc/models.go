@@ -6772,15 +6772,18 @@ type WorkOrder struct {
 }
 
 type WorkOrderSparePart struct {
-	ID          int64              `json:"id"`
-	WorkOrderID int64              `json:"work_order_id"`
-	SparePartID int64              `json:"spare_part_id"`
-	Quantity    float64            `json:"quantity"`
-	UnitCost    float64            `json:"unit_cost"`
-	TotalCost   float64            `json:"total_cost"`
-	IssuedAt    pgtype.Timestamptz `json:"issued_at"`
-	IssuedBy    pgtype.Int8        `json:"issued_by"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	ID               int64              `json:"id"`
+	WorkOrderID      int64              `json:"work_order_id"`
+	SparePartID      int64              `json:"spare_part_id"`
+	Quantity         pgtype.Numeric     `json:"quantity"`
+	UnitCost         pgtype.Numeric     `json:"unit_cost"`
+	TotalCost        pgtype.Numeric     `json:"total_cost"`
+	IssuedAt         pgtype.Timestamptz `json:"issued_at"`
+	IssuedBy         pgtype.Int8        `json:"issued_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	ReturnedQuantity pgtype.Numeric     `json:"returned_quantity"`
+	ProductID        pgtype.Int8        `json:"product_id"`
+	WarehouseID      pgtype.Int8        `json:"warehouse_id"`
 }
 
 type WorkOrderTask struct {

@@ -58,7 +58,7 @@
             </select>
           </div>
           <div class="col-12">
-            <small class="text-muted">Catalogue links only: using a spare part on a work order does not post a stock movement.</small>
+            {{ template "partials/cmms/stock_link_hint.html" . }}
           </div>
         </div>
 
