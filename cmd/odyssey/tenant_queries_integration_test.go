@@ -249,7 +249,7 @@ func connectionLookups(pool *pgxpool.Pool) []ownedLookup {
 		command = `WITH c AS (INSERT INTO connector_connections(company_id, provider, type, name, secret_ref, status) VALUES (1, 'suite', 'payment', 'suite', '', 'healthy') RETURNING id, company_id)
 			INSERT INTO connector_outbox_commands(company_id, connection_id, command_type, correlation_id, payload) SELECT company_id, id, 'suite', 'suite', '{}' FROM c`
 		letter = `WITH c AS (INSERT INTO connector_connections(company_id, provider, type, name, secret_ref, status) VALUES (1, 'suite', 'payment', 'letter', '', 'healthy') RETURNING id, company_id),
-			command AS (INSERT INTO connector_outbox_commands(company_id, connection_id, command_type, correlation_id, payload) SELECT company_id, id, 'suite', 'letter', '{}' FROM c RETURNING id, company_id, connection_id)
+			command AS (INSERT INTO connector_outbox_commands(company_id, connection_id, command_type, correlation_id, payload, state) SELECT company_id, id, 'suite', 'letter', '{}', 'dead_letter' FROM c RETURNING id, company_id, connection_id)
 			INSERT INTO connector_dead_letter_events(command_id, company_id, connection_id, command_type, correlation_id, attempts, error_message) SELECT id, company_id, connection_id, 'suite', 'letter', 5, 'suite' FROM command`
 		feed = `INSERT INTO bank_connections(company_id, provider_id, connection_ref) VALUES (1, 'suite', 'suite')`
 	)
@@ -261,6 +261,7 @@ func connectionLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "letter that somebody was told about", table: "connector_dead_letter_events", insert: letter, changes: true, silent: "somebody may have sent it again meanwhile", call: func(ctx context.Context, company, id int64) error {
 			return commands.MarkConnectorDeadLetterAlerted(ctx, company, id, time.Now())
 		}},
+		{name: "letter sent again", table: "connector_dead_letter_events", insert: letter, changes: true, call: commands.ReplayConnectorDeadLetter},
 		{name: "bank connection", table: "bank_connections", insert: feed, call: found(feeds.GetBankConnection)},
 		{name: "bank connection status", table: "bank_connections", insert: feed, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return feeds.UpdateBankConnectionStatus(ctx, bankfeeds.UpdateBankConnectionStatusInput{CompanyID: company, ID: id, Status: "DISABLED", HealthStatus: "UNKNOWN"})
@@ -649,6 +650,13 @@ func taxLookups(pool *pgxpool.Pool) []ownedLookup {
 		note   = `INSERT INTO ap_debit_notes(number, supplier_id, ap_invoice_id, currency, reason, subtotal, tax_amount, total, status, created_by) SELECT 'SUITE', supplier_id, id, currency, 'suite', 1, 0, 1, 'POSTED', 1 FROM ap_invoices LIMIT 1`
 		credit = `INSERT INTO ar_credit_notes(number, customer_id, ar_invoice_id, currency, reason, subtotal, tax_amount, total, status, created_by) SELECT 'SUITE', customer_id, id, currency, 'suite', 1, 0, 1, 'POSTED', 1 FROM ar_invoices LIMIT 1`
 	)
+	const (
+		issued   = "source_number LIKE 'SUITE%' AND EXISTS (SELECT 1 FROM v_tax_document_status d WHERE d.id = tax_documents.id AND d.status = 'ISSUED')"
+		document = `WITH d AS (INSERT INTO tax_documents(company_id, tax_period_id, source_type, source_id, source_number, source_posted_at, document_kind, direction, issue_date, counterparty_name, counterparty_tax_id, taxable_base, vat_amount, gross_amount, sign, rule_version_id, source_hash, created_by)
+				SELECT company_id, id, 'AR_CREDIT_NOTE', -(SELECT COUNT(*) + 1 FROM tax_documents), 'SUITE', NOW(), 'CREDIT_NOTE', 'OUTPUT', CURRENT_DATE, 'suite', '', 100, 11, 111, -1, (SELECT MIN(id) FROM tax_rule_versions), 'suite', 1 FROM tax_periods WHERE status = 'OPEN' ORDER BY id LIMIT 1 RETURNING id, company_id, tax_period_id, source_type, source_id)
+			INSERT INTO tax_ledger_entries(company_id, tax_period_id, category, tax_document_id, account_id, source_type, source_id, source_date, taxable_base, tax_amount, sign)
+				SELECT company_id, tax_period_id, 'VAT_OUTPUT', id, (SELECT MIN(id) FROM accounts), source_type, source_id, CURRENT_DATE, 100, 11, -1 FROM d`
+	)
 	sale := `WITH terminal AS (INSERT INTO pos_terminals(company_id, code, name) SELECT id, 'SUITE' || gen_random_uuid(), 'suite' FROM companies ORDER BY id LIMIT 1 RETURNING id, company_id),
 		session AS (INSERT INTO pos_sessions(company_id, terminal_id, cashier_id) SELECT company_id, id, 1 FROM terminal RETURNING id, company_id),
 		ticket AS (INSERT INTO pos_tickets(company_id, session_id, number, status, completed_at, created_by) SELECT company_id, id, 'SUITE' || gen_random_uuid(), 'REFUNDED', NOW(), 1 FROM session RETURNING id, session_id),
@@ -667,6 +675,12 @@ func taxLookups(pool *pgxpool.Pool) []ownedLookup {
 			}
 			return r.CaptureRefund(ctx, company, refund, actor)
 		})},
+		{name: "tax document cancelled", table: "tax_documents", where: issued, prepare: document, changes: true, missing: tax.ErrNotIssued, call: func(ctx context.Context, company, id int64) error {
+			return r.CancelDocument(ctx, company, id, 1, "suite")
+		}},
+		{name: "tax document replaced", table: "tax_documents", where: issued, prepare: document, changes: true, missing: tax.ErrNotIssued, call: func(ctx context.Context, company, id int64) error {
+			return r.ReplaceDocument(ctx, company, id, id, 1, "suite")
+		}},
 		{name: "tax of a sale at the till", table: "pos_tickets", where: "completed_at IS NOT NULL AND status IN ('COMPLETED', 'REFUNDED')", prepare: sale, call: recorded(r.CaptureTicket)},
 	}
 }
