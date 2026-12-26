@@ -14,9 +14,10 @@ import (
 // a message complete unless it still owns the lease.
 type OutboxStore interface {
 	Claim(context.Context, string, int, RetryPolicy) ([]OutboxMessage, error)
-	Complete(context.Context, int64, string) error
-	Fail(context.Context, int64, string, error, time.Time) (OutboxStatus, error)
-	DeadLetter(context.Context, int64, string, error) error
+	// What was claimed is finished in its company.
+	Complete(ctx context.Context, companyID, id int64, workerID string) error
+	Fail(ctx context.Context, companyID, id int64, workerID string, cause error, retryAt time.Time) (OutboxStatus, error)
+	DeadLetter(ctx context.Context, companyID, id int64, workerID string, cause error) error
 }
 
 type OperationHandler func(context.Context, OutboxMessage) error
@@ -69,7 +70,7 @@ func (d *Dispatcher) DispatchFinanceAutomation(ctx context.Context, limit int) e
 		handler := d.handlers[message.Operation]
 		if handler == nil {
 			failure := fmt.Errorf("finance automation operation %q is not configured", message.Operation)
-			if err := d.store.DeadLetter(ctx, message.ID, d.workerID, failure); err != nil {
+			if err := d.store.DeadLetter(ctx, message.CompanyID, message.ID, d.workerID, failure); err != nil {
 				failures = append(failures, fmt.Errorf("dead-letter %s: %w", message, err))
 			} else {
 				failures = append(failures, failure)
@@ -79,7 +80,7 @@ func (d *Dispatcher) DispatchFinanceAutomation(ctx context.Context, limit int) e
 
 		err := handler(ctx, message)
 		if err == nil {
-			if completeErr := d.store.Complete(ctx, message.ID, d.workerID); completeErr != nil {
+			if completeErr := d.store.Complete(ctx, message.CompanyID, message.ID, d.workerID); completeErr != nil {
 				failures = append(failures, fmt.Errorf("complete %s: %w", message, completeErr))
 			}
 			continue
@@ -88,7 +89,7 @@ func (d *Dispatcher) DispatchFinanceAutomation(ctx context.Context, limit int) e
 			d.logger.Error("finance automation command failed", slog.Any("error", err), slog.Int64("outbox_id", message.ID), slog.String("operation", message.Operation))
 		}
 		if !retryableOutboxError(err) {
-			if deadErr := d.store.DeadLetter(ctx, message.ID, d.workerID, err); deadErr != nil {
+			if deadErr := d.store.DeadLetter(ctx, message.CompanyID, message.ID, d.workerID, err); deadErr != nil {
 				failures = append(failures, fmt.Errorf("dead-letter %s: %w", message, deadErr))
 			} else {
 				failures = append(failures, err)
@@ -96,7 +97,7 @@ func (d *Dispatcher) DispatchFinanceAutomation(ctx context.Context, limit int) e
 			continue
 		}
 		retryAt := time.Now().Add(retryDelay(message.Attempts))
-		if _, failErr := d.store.Fail(ctx, message.ID, d.workerID, err, retryAt); failErr != nil {
+		if _, failErr := d.store.Fail(ctx, message.CompanyID, message.ID, d.workerID, err, retryAt); failErr != nil {
 			failures = append(failures, fmt.Errorf("retry %s: %w", message, failErr))
 		} else {
 			failures = append(failures, err)

@@ -164,11 +164,11 @@ func (s *Service) Detail(ctx context.Context, side Side, companyID, id int64) (d
 		return d, err
 	}
 	if side == Receivable {
-		rows, err = s.pool.Query(ctx, `SELECT 0::bigint AS id,i.number,a.amount::numeric(18,2)::text,COALESCE(a.applied_on,p.paid_at::date) AS day,'' AS note,FALSE FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id JOIN ar_invoices i ON i.id=a.ar_invoice_id WHERE p.id=$1
-			UNION ALL SELECT r.id,'',(-r.amount)::numeric(18,2)::text,r.paid_at::date,r.note,r.amount<0 AND r.provider_refund IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id) FROM ar_payments r WHERE r.refunds_id=$1 ORDER BY day,id`, id)
+		rows, err = s.pool.Query(ctx, `SELECT 0::bigint AS id,i.number,a.amount::numeric(18,2)::text,COALESCE(a.applied_on,p.paid_at::date) AS day,'' AS note,FALSE FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id JOIN ar_invoices i ON i.id=a.ar_invoice_id WHERE p.id=$1 AND p.company_id=$2
+			UNION ALL SELECT r.id,'',(-r.amount)::numeric(18,2)::text,r.paid_at::date,r.note,r.amount<0 AND r.provider_refund IS NULL AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id) FROM ar_payments r WHERE r.refunds_id=$1 AND r.company_id=$2 ORDER BY day,id`, id, companyID)
 	} else {
-		rows, err = s.pool.Query(ctx, `SELECT 0::bigint AS id,i.number,(a.amount-a.withheld)::numeric(18,2)::text,COALESCE(a.applied_on,p.paid_at) AS day,'' AS note,FALSE FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id JOIN ap_invoices i ON i.id=a.ap_invoice_id WHERE p.id=$1
-			UNION ALL SELECT r.id,'',(-r.amount)::numeric(18,2)::text,r.paid_at,r.note,r.amount<0 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id) FROM ap_payments r WHERE r.refunds_id=$1 ORDER BY day,id`, id)
+		rows, err = s.pool.Query(ctx, `SELECT 0::bigint AS id,i.number,(a.amount-a.withheld)::numeric(18,2)::text,COALESCE(a.applied_on,p.paid_at) AS day,'' AS note,FALSE FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id JOIN ap_invoices i ON i.id=a.ap_invoice_id WHERE p.id=$1 AND p.company_id=$2
+			UNION ALL SELECT r.id,'',(-r.amount)::numeric(18,2)::text,r.paid_at,r.note,r.amount<0 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id) FROM ap_payments r WHERE r.refunds_id=$1 AND r.company_id=$2 ORDER BY day,id`, id, companyID)
 	}
 	if err != nil {
 		return d, err
@@ -178,29 +178,30 @@ func (s *Service) Detail(ctx context.Context, side Side, companyID, id int64) (d
 }
 
 // lock lets nobody else use money of a payment until the transaction ends.
-func lock(ctx context.Context, tx pgx.Tx, side Side, id int64) error {
-	query := `UPDATE ar_payments SET updated_at=NOW() WHERE id=$1`
+func lock(ctx context.Context, tx pgx.Tx, side Side, companyID, id int64) error {
+	query := `UPDATE ar_payments SET updated_at=NOW() WHERE id=$1 AND company_id=$2`
 	if side == Payable {
-		query = `UPDATE ap_payments SET updated_at=NOW() WHERE id=$1`
+		query = `UPDATE ap_payments SET updated_at=NOW() WHERE id=$1 AND company_id=$2`
 	}
-	_, err := tx.Exec(ctx, query, id)
-	return err
+	return shared.ChangedBy(tx.Exec(ctx, query, id, companyID))
 }
 
 // lockInvoice locks the invoice that a refund of a payment names, before the payment as everywhere:
 // storing the refund would lock it afterwards.
-func lockInvoice(ctx context.Context, tx pgx.Tx, side Side, id int64) error {
-	query := `SELECT 1 FROM ar_invoices WHERE id=(SELECT COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)) FROM ar_payments p WHERE p.id=$1) FOR KEY SHARE`
+func lockInvoice(ctx context.Context, tx pgx.Tx, side Side, companyID, id int64) error {
+	query := `SELECT 1 FROM ar_invoices WHERE id=(SELECT COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)) FROM ar_payments p WHERE p.id=$1 AND p.company_id=$2) FOR KEY SHARE`
 	if side == Payable {
-		query = `SELECT 1 FROM ap_invoices WHERE id=(SELECT COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)) FROM ap_payments p WHERE p.id=$1) FOR KEY SHARE`
+		query = `SELECT 1 FROM ap_invoices WHERE id=(SELECT COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)) FROM ap_payments p WHERE p.id=$1 AND p.company_id=$2) FOR KEY SHARE`
 	}
-	_, err := tx.Exec(ctx, query, id)
+	_, err := tx.Exec(ctx, query, id, companyID)
 	return err
 }
 
 // free locks a payment and returns what is free of it.
 func free(ctx context.Context, tx pgx.Tx, side Side, companyID, id int64) (Credit, fx.Decimal, error) {
-	if err := lock(ctx, tx, side, id); err != nil {
+	if err := lock(ctx, tx, side, companyID, id); errors.Is(err, shared.ErrNotFound) {
+		return Credit{}, fx.Decimal{}, ErrNotFound
+	} else if err != nil {
 		return Credit{}, fx.Decimal{}, err
 	}
 	credit, err := find(ctx, tx, side, companyID, id)
@@ -233,11 +234,11 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// The invoice first, as a new payment does.
-		query := `SELECT 1 FROM ar_invoices WHERE id=$1 FOR UPDATE`
+		query := `SELECT 1 FROM ar_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE`
 		if side == Payable {
-			query = `SELECT 1 FROM ap_invoices WHERE id=$1 FOR UPDATE`
+			query = `SELECT 1 FROM ap_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE`
 		}
-		if _, err := tx.Exec(ctx, query, invoiceID); err != nil {
+		if _, err := tx.Exec(ctx, query, invoiceID, companyID); err != nil {
 			return err
 		}
 		credit, open, err := free(ctx, tx, side, companyID, id)
@@ -290,7 +291,7 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := lockInvoice(ctx, tx, side, id); err != nil {
+		if err := lockInvoice(ctx, tx, side, companyID, id); err != nil {
 			return err
 		}
 		credit, open, err := free(ctx, tx, side, companyID, id)
@@ -312,15 +313,15 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 		}
 		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
 			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ar_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)),p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at
-			FROM ar_payments p WHERE p.id=$1 RETURNING id,number`
+			FROM ar_payments p WHERE p.id=$1 AND p.company_id=$7 RETURNING id,number`
 		if side == Payable {
 			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
 			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ap_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)),p.supplier_id,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at
-			FROM ap_payments p WHERE p.id=$1 RETURNING id,number`
+			FROM ap_payments p WHERE p.id=$1 AND p.company_id=$7 RETURNING id,number`
 		}
 		var refund int64
 		var number string
-		if err := tx.QueryRow(ctx, query, id, amount.String(), day.Format(time.DateOnly), note, actorID, carried.String()).Scan(&refund, &number); err != nil {
+		if err := tx.QueryRow(ctx, query, id, amount.String(), day.Format(time.DateOnly), note, actorID, carried.String(), companyID).Scan(&refund, &number); err != nil {
 			return err
 		}
 		if err := s.ledger.PostRefundTx(ctx, tx, string(side), refund, number, paid, carried, day, actorID); err != nil {
@@ -379,7 +380,7 @@ func (s *Service) TakeBack(ctx context.Context, side Side, companyID, actorID, i
 func (s *Service) RefundFailed(ctx context.Context, companyID, actorID, id int64, name, note string) error {
 	var refund int64
 	var done bool
-	err := s.pool.QueryRow(ctx, `SELECT r.id,EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id) FROM ar_payments r WHERE r.refunds_id=$1 AND r.provider_refund=$2`, id, name).Scan(&refund, &done)
+	err := s.pool.QueryRow(ctx, `SELECT r.id,EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id) FROM ar_payments r WHERE r.refunds_id=$1 AND r.provider_refund=$2 AND r.company_id=$3`, id, name, companyID).Scan(&refund, &done)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -391,7 +392,7 @@ func (s *Service) RefundFailed(ctx context.Context, companyID, actorID, id int64
 
 func (s *Service) takeBack(ctx context.Context, side Side, companyID, actorID, id, refundID int64, note string, provider bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := lockInvoice(ctx, tx, side, id); err != nil {
+		if err := lockInvoice(ctx, tx, side, companyID, id); err != nil {
 			return err
 		}
 		credit, _, err := free(ctx, tx, side, companyID, id)
@@ -401,13 +402,13 @@ func (s *Service) takeBack(ctx context.Context, side Side, companyID, actorID, i
 		today := shared.BusinessToday()
 		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
 			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ar_invoice_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at
-			FROM ar_payments r WHERE r.id=$1 AND r.refunds_id=$2 AND r.amount<0 AND (r.provider_refund IS NOT NULL)=$6 AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id)`
+			FROM ar_payments r WHERE r.id=$1 AND r.company_id=$7 AND r.refunds_id=$2 AND r.amount<0 AND (r.provider_refund IS NOT NULL)=$6 AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id)`
 		if side == Payable {
 			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
 			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ap_invoice_id,r.supplier_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at
-			FROM ap_payments r WHERE r.id=$1 AND r.refunds_id=$2 AND r.amount<0 AND NOT $6 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id)`
+			FROM ap_payments r WHERE r.id=$1 AND r.company_id=$7 AND r.refunds_id=$2 AND r.amount<0 AND NOT $6 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id)`
 		}
-		tag, err := tx.Exec(ctx, query, refundID, id, note, actorID, today.Format(time.DateOnly), provider)
+		tag, err := tx.Exec(ctx, query, refundID, id, note, actorID, today.Format(time.DateOnly), provider, companyID)
 		if err != nil {
 			return err
 		}

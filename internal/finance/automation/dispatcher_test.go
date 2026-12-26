@@ -19,15 +19,15 @@ func (f *dispatcherStoreFake) Claim(context.Context, string, int, RetryPolicy) (
 	f.messages = nil
 	return messages, nil
 }
-func (f *dispatcherStoreFake) Complete(_ context.Context, id int64, _ string) error {
+func (f *dispatcherStoreFake) Complete(_ context.Context, _, id int64, _ string) error {
 	f.completed = append(f.completed, id)
 	return nil
 }
-func (f *dispatcherStoreFake) Fail(_ context.Context, id int64, _ string, _ error, _ time.Time) (OutboxStatus, error) {
+func (f *dispatcherStoreFake) Fail(_ context.Context, _, id int64, _ string, _ error, _ time.Time) (OutboxStatus, error) {
 	f.failures = append(f.failures, id)
 	return OutboxPending, nil
 }
-func (f *dispatcherStoreFake) DeadLetter(_ context.Context, id int64, _ string, _ error) error {
+func (f *dispatcherStoreFake) DeadLetter(_ context.Context, _, id int64, _ string, _ error) error {
 	f.deadLetter = append(f.deadLetter, id)
 	return nil
 }

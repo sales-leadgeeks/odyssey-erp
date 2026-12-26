@@ -23,7 +23,9 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
@@ -136,6 +138,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		deliveryLookups(pool),
 		receivableLookups(pool),
 		taxLookups(pool),
+		moneyLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -561,6 +564,31 @@ func taxLookups(pool *pgxpool.Pool) []ownedLookup {
 			return r.CaptureRefund(ctx, company, refund, actor)
 		})},
 		{name: "tax of a sale at the till", table: "pos_tickets", where: "completed_at IS NOT NULL AND status IN ('COMPLETED', 'REFUNDED')", prepare: sale, call: recorded(r.CaptureTicket)},
+	}
+}
+
+func moneyLookups(pool *pgxpool.Pool) []ownedLookup {
+	outbox, free := automation.NewOutboxRepository(pool), credits.NewService(pool, nil, nil)
+	const command = `INSERT INTO finance_automation_outbox(company_id, topic, aggregate_type, aggregate_id, operation, correlation_id, idempotency_key, status, locked_at, locked_by) SELECT id, 'suite', 'suite', '1', 'suite', 'suite', 'suite', 'PROCESSING', NOW(), 'suite' FROM companies ORDER BY id LIMIT 1`
+	return []ownedLookup{
+		{name: "command completed", table: "finance_automation_outbox", insert: command, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return outbox.Complete(ctx, company, id, "suite")
+		}},
+		{name: "command failed", table: "finance_automation_outbox", insert: command, changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := outbox.Fail(ctx, company, id, "suite", errors.New("suite"), time.Now())
+			return err
+		}},
+		{name: "command given up", table: "finance_automation_outbox", insert: command, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return outbox.DeadLetter(ctx, company, id, "suite", errors.New("suite"))
+		}},
+		{name: "free money of a customer", table: "ar_payments", where: "id IN (SELECT id FROM payment_credits WHERE side = 'ar')", call: func(ctx context.Context, company, id int64) error {
+			_, err := free.Detail(ctx, credits.Receivable, company, id)
+			return err
+		}},
+		{name: "free money at a supplier", table: "ap_payments", where: "id IN (SELECT id FROM payment_credits WHERE side = 'ap')", call: func(ctx context.Context, company, id int64) error {
+			_, err := free.Detail(ctx, credits.Payable, company, id)
+			return err
+		}},
 	}
 }
 

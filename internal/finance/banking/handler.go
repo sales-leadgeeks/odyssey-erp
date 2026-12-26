@@ -149,7 +149,7 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	imports, err := h.service.Imports(r.Context(), found[0].Account.ID)
+	imports, err := h.service.Imports(r.Context(), company, found[0].Account.ID)
 	if err != nil {
 		h.fail(w, r, err)
 		return
