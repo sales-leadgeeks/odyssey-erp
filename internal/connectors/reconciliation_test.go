@@ -62,7 +62,7 @@ func (f *reconciliationStoreFake) ResolvePaymentReconciliationIssues(_ context.C
 func (f *reconciliationStoreFake) ListConnectorDeadLetters(context.Context, int) ([]connectors.ConnectorDeadLetter, error) {
 	return f.deadLetters, nil
 }
-func (f *reconciliationStoreFake) MarkConnectorDeadLetterAlerted(_ context.Context, id int64, _ time.Time) error {
+func (f *reconciliationStoreFake) MarkConnectorDeadLetterAlerted(_ context.Context, _, id int64, _ time.Time) error {
 	f.deadAlerted = append(f.deadAlerted, id)
 	return nil
 }

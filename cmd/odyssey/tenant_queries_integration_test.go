@@ -23,6 +23,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
 	periodclose "github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+	"github.com/odyssey-erp/odyssey-erp/internal/crm"
 	"github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
@@ -36,11 +37,14 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/branches"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/categories"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/products"
 	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/suppliers"
 	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
+	salesorders "github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
@@ -150,6 +154,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		moneyLookups(pool),
 		payrollLookups(pool),
 		approvalLookups(pool),
+		sellingLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -240,12 +245,18 @@ func connectionLookups(pool *pgxpool.Pool) []ownedLookup {
 	const (
 		command = `WITH c AS (INSERT INTO connector_connections(company_id, provider, type, name, secret_ref, status) VALUES (1, 'suite', 'payment', 'suite', '', 'healthy') RETURNING id, company_id)
 			INSERT INTO connector_outbox_commands(company_id, connection_id, command_type, correlation_id, payload) SELECT company_id, id, 'suite', 'suite', '{}' FROM c`
+		letter = `WITH c AS (INSERT INTO connector_connections(company_id, provider, type, name, secret_ref, status) VALUES (1, 'suite', 'payment', 'letter', '', 'healthy') RETURNING id, company_id),
+			command AS (INSERT INTO connector_outbox_commands(company_id, connection_id, command_type, correlation_id, payload) SELECT company_id, id, 'suite', 'letter', '{}' FROM c RETURNING id, company_id, connection_id)
+			INSERT INTO connector_dead_letter_events(command_id, company_id, connection_id, command_type, correlation_id, attempts, error_message) SELECT id, company_id, connection_id, 'suite', 'letter', 5, 'suite' FROM command`
 		feed = `INSERT INTO bank_connections(company_id, provider_id, connection_ref) VALUES (1, 'suite', 'suite')`
 	)
 	return []ownedLookup{
 		{name: "command claimed", table: "connector_outbox_commands", insert: command, call: found(commands.ClaimOutboxCommand)},
 		{name: "command state", table: "connector_outbox_commands", insert: command, call: func(ctx context.Context, company, id int64) error {
 			return commands.UpdateOutboxCommandState(ctx, connectors.OutboxCommandStateUpdate{CompanyID: company, ID: id, State: "completed", NextAttempt: time.Now()})
+		}},
+		{name: "letter that somebody was told about", table: "connector_dead_letter_events", insert: letter, changes: true, silent: "somebody may have sent it again meanwhile", call: func(ctx context.Context, company, id int64) error {
+			return commands.MarkConnectorDeadLetterAlerted(ctx, company, id, time.Now())
 		}},
 		{name: "bank connection", table: "bank_connections", insert: feed, call: found(feeds.GetBankConnection)},
 		{name: "bank connection status", table: "bank_connections", insert: feed, changes: true, call: func(ctx context.Context, company, id int64) error {
@@ -747,6 +758,49 @@ func approvalLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "approval given", table: "approval_requests", where: "module = 'SUITE'", insert: fmt.Sprintf(asked, "APPROVED"), call: of(r.FindDecidedRequest)},
 		{name: "approval applied", table: "approval_requests", where: "module = 'SUITE'", insert: fmt.Sprintf(asked, "APPROVED"), changes: true, silent: "it may have been applied before", call: func(ctx context.Context, company, id int64) error {
 			return r.MarkApplied(ctx, approvals.Request{ID: id, CompanyID: &company})
+		}},
+	}
+}
+
+func sellingLookups(pool *pgxpool.Pool) []ownedLookup {
+	quotes, sales, prospects := quotations.NewRepository(pool), salesorders.NewRepository(pool), crm.NewRepository(pool)
+	anyOf := func(ctx context.Context, query string, id int64) (found int64, err error) {
+		err = pool.QueryRow(ctx, query, id).Scan(&found)
+		return found, err
+	}
+	const (
+		product   = `SELECT p.id FROM products p JOIN %s o ON o.id = $1 AND (p.company_id = o.company_id OR p.company_id IS NULL) ORDER BY p.id LIMIT 1`
+		warehouse = `SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id JOIN sales_orders o ON o.id = $1 AND o.company_id = b.company_id ORDER BY w.id LIMIT 1`
+	)
+	return []ownedLookup{
+		{name: "line of a quotation", table: "quotations", missing: quotations.ErrNotFound, call: func(ctx context.Context, company, id int64) error {
+			product, err := anyOf(ctx, fmt.Sprintf(product, "quotations"), id)
+			if err != nil {
+				return err
+			}
+			_, err = quotes.InsertLine(ctx, company, quotations.QuotationLine{QuotationID: id, ProductID: product, Quantity: 1, UOM: "EA", UnitPrice: 1, LineTotal: 1, LineOrder: 99})
+			return err
+		}},
+		{name: "line of a sales order", table: "sales_orders", missing: salesorders.ErrNotFound, call: func(ctx context.Context, company, id int64) error {
+			product, err := anyOf(ctx, fmt.Sprintf(product, "sales_orders"), id)
+			if err != nil {
+				return err
+			}
+			warehouse, err := anyOf(ctx, warehouse, id)
+			if err != nil {
+				return err
+			}
+			_, err = sales.InsertLine(ctx, company, salesorders.SalesOrderLine{SalesOrderID: id, ProductID: product, FulfillmentWarehouseID: &warehouse, Quantity: 1, UOM: "EA", UnitPrice: 1, LineTotal: 1, LineOrder: 99})
+			return err
+		}},
+		{name: "reminder sent", table: "crm_activities", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return prospects.MarkReminder(ctx, company, id, true, time.Now())
+		}},
+		{name: "reminder again", table: "crm_activities", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return prospects.RetryReminder(ctx, company, id, time.Now())
+		}},
+		{name: "product changed", table: "products", changes: true, missing: mdshared.ErrNotFound, call: func(ctx context.Context, company, id int64) error {
+			return products.NewRepository(pool).Update(mdshared.WithScope(ctx, mdshared.Scope{CompanyID: company, Companies: []int64{company}}), id, products.Product{Code: "SUITE", Name: "Suite"})
 		}},
 	}
 }

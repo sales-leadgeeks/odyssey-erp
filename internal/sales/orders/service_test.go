@@ -151,7 +151,7 @@ func (m *memoryRepo) Update(ctx context.Context, companyID, id int64, updates ma
 	return nil
 }
 
-func (m *memoryRepo) InsertLine(ctx context.Context, line SalesOrderLine) (int64, error) {
+func (m *memoryRepo) InsertLine(ctx context.Context, _ int64, line SalesOrderLine) (int64, error) {
 	o, ok := m.orders[line.SalesOrderID]
 	if !ok {
 		return 0, ErrNotFound

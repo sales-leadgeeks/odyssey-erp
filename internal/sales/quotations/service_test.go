@@ -97,7 +97,7 @@ func (m *memoryRepo) Update(ctx context.Context, companyID, id int64, updates ma
 	return nil
 }
 
-func (m *memoryRepo) InsertLine(ctx context.Context, line QuotationLine) (int64, error) {
+func (m *memoryRepo) InsertLine(ctx context.Context, _ int64, line QuotationLine) (int64, error) {
 	q, ok := m.quotations[line.QuotationID]
 	if !ok {
 		return 0, ErrNotFound

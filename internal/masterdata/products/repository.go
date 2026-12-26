@@ -204,11 +204,14 @@ func (r *repository) Update(ctx context.Context, id int64, product Product) erro
 	if product.PreferredSupplierID > 0 {
 		supplierID = &product.PreferredSupplierID
 	}
-	_, err := r.pool.Exec(ctx, `UPDATE products SET sku=$1, name=$2, category_id=$3, unit_id=$4, price=$5,
+	done, err := r.pool.Exec(ctx, `UPDATE products SET sku=$1, name=$2, category_id=$3, unit_id=$4, price=$5,
 		tax_id=NULLIF($6,0), is_active=$7, cost_method=$8, min_stock=$9, reorder_target=$10,
-		preferred_supplier_id=$11, track_batch=$12, track_serial=$13 WHERE id=$14`,
+		preferred_supplier_id=$11, track_batch=$12, track_serial=$13 WHERE id=$14 AND (company_id=$15 OR company_id IS NULL)`,
 		product.Code, product.Name, product.CategoryID, product.UnitID, product.Price, product.TaxID, product.IsActive,
-		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial, id)
+		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial, id, shared.ScopeFrom(ctx).CompanyID)
+	if err == nil && done.RowsAffected() == 0 {
+		return shared.ErrNotFound
+	}
 	return err
 }
 

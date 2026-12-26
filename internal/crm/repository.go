@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type Repository struct{ pool *pgxpool.Pool }
@@ -345,16 +347,14 @@ func (r *Repository) DueActivities(ctx context.Context, now time.Time, limit int
 
 // MarkReminder says that somebody was reminded, or that their manager knows that they are late. Then a
 // reminder that was not sent before has no use any more.
-func (r *Repository) MarkReminder(ctx context.Context, id int64, escalated bool, at time.Time) error {
-	_, err := r.pool.Exec(ctx, `UPDATE crm_activities SET retry_at=NULL,updated_at=$2,escalated_at=CASE WHEN $3 THEN COALESCE(escalated_at,$2) ELSE escalated_at END,
-		reminder_sent_at=CASE WHEN reminder_at<=$2 THEN COALESCE(reminder_sent_at,$2) ELSE reminder_sent_at END WHERE id=$1`, id, at, escalated)
-	return err
+func (r *Repository) MarkReminder(ctx context.Context, companyID, id int64, escalated bool, at time.Time) error {
+	return shared.ChangedBy(r.pool.Exec(ctx, `UPDATE crm_activities SET retry_at=NULL,updated_at=$2,escalated_at=CASE WHEN $3 THEN COALESCE(escalated_at,$2) ELSE escalated_at END,
+		reminder_sent_at=CASE WHEN reminder_at<=$2 THEN COALESCE(reminder_sent_at,$2) ELSE reminder_sent_at END WHERE id=$1 AND company_id=$4`, id, at, escalated, companyID))
 }
 
 // RetryReminder lets a reminder wait that could not be sent.
-func (r *Repository) RetryReminder(ctx context.Context, id int64, at time.Time) error {
-	_, err := r.pool.Exec(ctx, `UPDATE crm_activities SET retry_at=$2 WHERE id=$1`, id, at)
-	return err
+func (r *Repository) RetryReminder(ctx context.Context, companyID, id int64, at time.Time) error {
+	return shared.ChangedBy(r.pool.Exec(ctx, `UPDATE crm_activities SET retry_at=$2 WHERE id=$1 AND company_id=$3`, id, at, companyID))
 }
 
 func (r *Repository) CustomerOfContact(ctx context.Context, companyID, contactID int64) (int64, error) {

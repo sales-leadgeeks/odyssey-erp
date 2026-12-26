@@ -882,10 +882,10 @@ func (r *PGRepository) ListConnectorDeadLetters(ctx context.Context, limit int) 
 	return items, rows.Err()
 }
 
-func (r *PGRepository) MarkConnectorDeadLetterAlerted(ctx context.Context, deadLetterID int64, at time.Time) error {
+func (r *PGRepository) MarkConnectorDeadLetterAlerted(ctx context.Context, companyID, deadLetterID int64, at time.Time) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE connector_dead_letter_events SET alerted_at = $2, updated_at = $2
-		WHERE id = $1 AND replayed_at IS NULL`, deadLetterID, at)
+		WHERE id = $1 AND company_id = $3 AND replayed_at IS NULL`, deadLetterID, at, companyID)
 	return err
 }
 

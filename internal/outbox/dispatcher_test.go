@@ -39,12 +39,12 @@ func (s *memoryEventStore) ClaimNext(_ context.Context, held []string) (Event, b
 	return Event{}, false, nil
 }
 
-func (s *memoryEventStore) MarkPublished(_ context.Context, id int64) error {
+func (s *memoryEventStore) MarkPublished(_ context.Context, _, id int64) error {
 	s.published = append(s.published, id)
 	return nil
 }
 
-func (s *memoryEventStore) MarkFailed(_ context.Context, id int64, errStr string) error {
+func (s *memoryEventStore) MarkFailed(_ context.Context, _, id int64, errStr string) error {
 	if s.failed == nil {
 		s.failed = make(map[int64]string)
 	}
@@ -52,7 +52,7 @@ func (s *memoryEventStore) MarkFailed(_ context.Context, id int64, errStr string
 	return nil
 }
 
-func (s *memoryEventStore) MarkPermanentlyFailed(_ context.Context, id int64, errStr string) error {
+func (s *memoryEventStore) MarkPermanentlyFailed(_ context.Context, _, id int64, errStr string) error {
 	if s.permanent == nil {
 		s.permanent = make(map[int64]string)
 	}

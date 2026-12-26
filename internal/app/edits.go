@@ -20,7 +20,7 @@ import (
 type editPage struct {
 	page  string // where the form is shown
 	param string // names the record
-	state string // the record $1 as text
+	state string // the record $1 as text, of company $2 if it can be one's
 }
 
 // editPages holds them by the route that saves. TestRealisticEditPagesNoticeOthers fails when one is
@@ -28,24 +28,24 @@ type editPage struct {
 var editPages = map[string]editPage{
 	"/masterdata/units/{id}/edit":                      {"/masterdata/units/{id}/edit", "id", "SELECT md5(t::text) FROM units t WHERE t.id=$1"},
 	"/masterdata/taxes/{id}/edit":                      {"/masterdata/taxes/{id}/edit", "id", "SELECT md5(t::text) FROM taxes t WHERE t.id=$1"},
-	"/masterdata/categories/{id}/edit":                 {"/masterdata/categories/{id}/edit", "id", "SELECT md5(t::text) FROM categories t WHERE t.id=$1"},
+	"/masterdata/categories/{id}/edit":                 {"/masterdata/categories/{id}/edit", "id", "SELECT md5(t::text) FROM categories t WHERE t.id=$1 AND (t.company_id=$2 OR t.company_id IS NULL)"},
 	"/masterdata/companies/{id}/edit":                  {"/masterdata/companies/{id}/edit", "id", "SELECT md5(t::text) FROM companies t WHERE t.id=$1"},
-	"/masterdata/branches/{id}/edit":                   {"/masterdata/branches/{id}/edit", "id", "SELECT md5(t::text) FROM branches t WHERE t.id=$1"},
-	"/masterdata/warehouses/{id}/edit":                 {"/masterdata/warehouses/{id}/edit", "id", "SELECT md5(t::text) FROM warehouses t WHERE t.id=$1"},
-	"/masterdata/products/{id}/edit":                   {"/masterdata/products/{id}/edit", "id", "SELECT md5(t::text) FROM products t WHERE t.id=$1"},
-	"/masterdata/suppliers/{id}/edit":                  {"/masterdata/suppliers/{id}/edit", "id", "SELECT md5(t::text) FROM suppliers t WHERE t.id=$1"},
-	"/sales/customers/{id}/edit":                       {"/sales/customers/{id}/edit", "id", "SELECT md5(t::text) FROM customers t WHERE t.id=$1"},
-	"/sales/quotations/{id}/edit":                      {"/sales/quotations/{id}/edit", "id", "SELECT md5(t::text||COALESCE((SELECT string_agg(l::text,'' ORDER BY l.id) FROM quotation_lines l WHERE l.quotation_id=t.id),'')) FROM quotations t WHERE t.id=$1"},
-	"/sales/orders/{id}/edit":                          {"/sales/orders/{id}/edit", "id", "SELECT md5(t::text||COALESCE((SELECT string_agg(l::text,'' ORDER BY l.id) FROM sales_order_lines l WHERE l.sales_order_id=t.id),'')) FROM sales_orders t WHERE t.id=$1"},
-	"/procurement/pos/{id}/edit":                       {"/procurement/pos/{id}/edit", "id", "SELECT md5(t::text||COALESCE((SELECT string_agg(l::text,'' ORDER BY l.id) FROM po_lines l WHERE l.po_id=t.id),'')) FROM pos t WHERE t.id=$1"},
-	"/accounting/coa/{id}/edit":                        {"/accounting/coa/{id}/edit", "id", "SELECT md5(t::text) FROM accounts t WHERE t.id=$1"},
-	"/crm/leads/{id}/edit":                             {"/crm/leads/{id}", "id", "SELECT md5(t::text) FROM crm_leads t WHERE t.id=$1"},
-	"/crm/opportunities/{id}/edit":                     {"/crm/opportunities/{id}", "id", "SELECT md5(t::text) FROM crm_opportunities t WHERE t.id=$1"},
-	"/crm/contacts/{id}":                               {"/crm/contacts/{id}", "id", "SELECT md5(t::text) FROM crm_contacts t WHERE t.id=$1"},
-	"/hr/employees/{id}/profile":                       {"/hr/employees/{id}", "id", "SELECT md5(t::text) FROM hr_employees t WHERE t.id=$1"},
-	"/hr/performance/reviews/{pid}/goals/{gid}/update": {"/hr/performance/reviews/{pid}", "pid", "SELECT md5(COALESCE(string_agg(ROW(g.id,g.title,g.description,g.kpi_target,g.weight)::text,'' ORDER BY g.id),'')) FROM hr_performance_goals g WHERE g.participant_id=$1"},
-	"/projects/workspace/{id}":                         {"/projects/workspace/{id}", "id", "SELECT md5(t::text) FROM projects t WHERE t.id=$1"},
-	"/projects/workspace/{id}/tasks/{taskID}":          {"/projects/workspace/{id}/tasks/{taskID}", "taskID", "SELECT md5(t::text) FROM project_tasks t WHERE t.id=$1"},
+	"/masterdata/branches/{id}/edit":                   {"/masterdata/branches/{id}/edit", "id", "SELECT md5(t::text) FROM branches t WHERE t.id=$1 AND t.company_id=$2"},
+	"/masterdata/warehouses/{id}/edit":                 {"/masterdata/warehouses/{id}/edit", "id", "SELECT md5(t::text) FROM warehouses t JOIN branches b ON b.id=t.branch_id WHERE t.id=$1 AND b.company_id=$2"},
+	"/masterdata/products/{id}/edit":                   {"/masterdata/products/{id}/edit", "id", "SELECT md5(t::text) FROM products t WHERE t.id=$1 AND (t.company_id=$2 OR t.company_id IS NULL)"},
+	"/masterdata/suppliers/{id}/edit":                  {"/masterdata/suppliers/{id}/edit", "id", "SELECT md5(t::text) FROM suppliers t WHERE t.id=$1 AND (t.company_id=$2 OR t.company_id IS NULL)"},
+	"/sales/customers/{id}/edit":                       {"/sales/customers/{id}/edit", "id", "SELECT md5(t::text) FROM customers t WHERE t.id=$1 AND t.company_id=$2"},
+	"/sales/quotations/{id}/edit":                      {"/sales/quotations/{id}/edit", "id", "SELECT md5(t::text||COALESCE((SELECT string_agg(l::text,'' ORDER BY l.id) FROM quotation_lines l WHERE l.quotation_id=t.id),'')) FROM quotations t WHERE t.id=$1 AND t.company_id=$2"},
+	"/sales/orders/{id}/edit":                          {"/sales/orders/{id}/edit", "id", "SELECT md5(t::text||COALESCE((SELECT string_agg(l::text,'' ORDER BY l.id) FROM sales_order_lines l WHERE l.sales_order_id=t.id),'')) FROM sales_orders t WHERE t.id=$1 AND t.company_id=$2"},
+	"/procurement/pos/{id}/edit":                       {"/procurement/pos/{id}/edit", "id", "SELECT md5(t::text||COALESCE((SELECT string_agg(l::text,'' ORDER BY l.id) FROM po_lines l WHERE l.po_id=t.id),'')) FROM pos t WHERE t.id=$1 AND t.company_id=$2"},
+	"/accounting/coa/{id}/edit":                        {"/accounting/coa/{id}/edit", "id", "SELECT md5(t::text) FROM accounts t WHERE t.id=$1 AND (t.company_id=$2 OR t.company_id IS NULL)"},
+	"/crm/leads/{id}/edit":                             {"/crm/leads/{id}", "id", "SELECT md5(t::text) FROM crm_leads t WHERE t.id=$1 AND t.company_id=$2"},
+	"/crm/opportunities/{id}/edit":                     {"/crm/opportunities/{id}", "id", "SELECT md5(t::text) FROM crm_opportunities t WHERE t.id=$1 AND t.company_id=$2"},
+	"/crm/contacts/{id}":                               {"/crm/contacts/{id}", "id", "SELECT md5(t::text) FROM crm_contacts t WHERE t.id=$1 AND t.company_id=$2"},
+	"/hr/employees/{id}/profile":                       {"/hr/employees/{id}", "id", "SELECT md5(t::text) FROM hr_employees t WHERE t.id=$1 AND t.company_id=$2"},
+	"/hr/performance/reviews/{pid}/goals/{gid}/update": {"/hr/performance/reviews/{pid}", "pid", "SELECT md5(COALESCE(string_agg(ROW(g.id,g.title,g.description,g.kpi_target,g.weight)::text,'' ORDER BY g.id),'')) FROM hr_performance_goals g WHERE g.participant_id=$1 AND g.company_id=$2"},
+	"/projects/workspace/{id}":                         {"/projects/workspace/{id}", "id", "SELECT md5(t::text) FROM projects t WHERE t.id=$1 AND t.company_id=$2"},
+	"/projects/workspace/{id}/tasks/{taskID}":          {"/projects/workspace/{id}/tasks/{taskID}", "taskID", "SELECT md5(t::text) FROM project_tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND p.company_id=$2"},
 	"/access/users/{id}":                               {"/access/users/{id}", "id", "SELECT md5(ROW(u.name,u.email)::text) FROM users u WHERE u.id=$1"},
 }
 
@@ -104,8 +104,13 @@ func keepEdits(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger) fun
 				lock.Lock()
 				defer lock.Unlock()
 			}
+			args := []any{id}
+			if strings.Contains(edit.state, "$2") {
+				company, _ := shared.CompanyIDFromContext(r.Context())
+				args = append(args, company)
+			}
 			var now string
-			if err := db.QueryRow(r.Context(), edit.state, id).Scan(&now); err != nil {
+			if err := db.QueryRow(r.Context(), edit.state, args...).Scan(&now); err != nil {
 				// A record that is not there is the module's to report, and saving without knowing would undo changes.
 				if logger != nil {
 					logger.Warn("state of a record", slog.String("path", r.URL.Path), slog.Any("error", err))

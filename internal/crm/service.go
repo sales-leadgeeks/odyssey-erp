@@ -410,10 +410,10 @@ func (s *Service) DispatchReminders(ctx context.Context, limit int) error {
 			err = s.notifier.Reminder(ctx, activity, late)
 		}
 		if err == nil {
-			err = s.store.MarkReminder(ctx, activity.ID, late, now)
+			err = s.store.MarkReminder(ctx, activity.CompanyID, activity.ID, late, now)
 		}
 		if err != nil {
-			failures = append(failures, fmt.Errorf("activity %d: %w", activity.ID, err), s.store.RetryReminder(ctx, activity.ID, now.Add(retryReminder)))
+			failures = append(failures, fmt.Errorf("activity %d: %w", activity.ID, err), s.store.RetryReminder(ctx, activity.CompanyID, activity.ID, now.Add(retryReminder)))
 		}
 	}
 	return errors.Join(failures...)

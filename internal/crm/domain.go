@@ -168,13 +168,13 @@ type Store interface {
 	Timeline(context.Context, Scope, string, int64) ([]Activity, []Event, error)
 	Reassign(context.Context, Scope, string, int64, int64, int64) error
 	DueActivities(context.Context, time.Time, int) ([]Activity, error)
-	MarkReminder(context.Context, int64, bool, time.Time) error
+	MarkReminder(ctx context.Context, companyID, id int64, escalated bool, at time.Time) error
 	CustomerByEmail(context.Context, int64, string) (int64, error)
 	// CustomerOfContact returns 0 for a contact without a customer.
 	CustomerOfContact(ctx context.Context, companyID, contactID int64) (int64, error)
 	LinkConversion(context.Context, Scope, int64, int64, int64, int64) error
 	WinLoss(context.Context, Scope) (WinLoss, error)
-	RetryReminder(ctx context.Context, id int64, at time.Time) error
+	RetryReminder(ctx context.Context, companyID, id int64, at time.Time) error
 	ChangeLead(ctx context.Context, scope Scope, id int64, change LeadChange) error
 	SetLeadStatus(ctx context.Context, scope Scope, id int64, from, to, reason string) error
 	ChangeOpportunity(ctx context.Context, scope Scope, id int64, change OpportunityChange) error

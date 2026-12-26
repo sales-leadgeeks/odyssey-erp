@@ -33,11 +33,11 @@ type Handler func(ctx context.Context, event Event) error
 type eventStore interface {
 	// ClaimNext leases the next event that is due for ten minutes, or returns false.
 	ClaimNext(ctx context.Context, held []string) (Event, bool, error)
-	MarkPublished(ctx context.Context, id int64) error
-	MarkFailed(ctx context.Context, id int64, errStr string) error
+	MarkPublished(ctx context.Context, companyID, id int64) error
+	MarkFailed(ctx context.Context, companyID, id int64, errStr string) error
 	// MarkPermanentlyFailed records errStr and sets publish_attempts to the
 	// claim ceiling so the event is never claimed again.
-	MarkPermanentlyFailed(ctx context.Context, id int64, errStr string) error
+	MarkPermanentlyFailed(ctx context.Context, companyID, id int64, errStr string) error
 }
 
 type postgresEventStore struct {
@@ -148,17 +148,17 @@ func (d *Dispatcher) processEvent(ctx context.Context, e Event) {
 		if d.logger != nil {
 			d.logger.Warn("outbox handler failed", slog.Int64("event_id", e.ID), slog.String("event_type", e.EventType), slog.Bool("permanent", permanent), slog.Any("error", hasError))
 		}
-		d.markFailed(ctx, e.ID, hasError.Error(), permanent)
+		d.markFailed(ctx, e, hasError.Error(), permanent)
 	} else {
-		d.markPublished(ctx, e.ID)
+		d.markPublished(ctx, e)
 	}
 }
 
-func (d *Dispatcher) markPublished(ctx context.Context, id int64) {
-	err := d.store.MarkPublished(ctx, id)
+func (d *Dispatcher) markPublished(ctx context.Context, e Event) {
+	err := d.store.MarkPublished(ctx, e.CompanyID, e.ID)
 	if err != nil {
 		if d.logger != nil {
-			d.logger.Error("failed to mark event published", slog.Int64("event_id", id), slog.Any("error", err))
+			d.logger.Error("failed to mark event published", slog.Int64("event_id", e.ID), slog.Any("error", err))
 		}
 	}
 }
@@ -166,33 +166,30 @@ func (d *Dispatcher) markPublished(ctx context.Context, id int64) {
 // markFailed records a handler failure. A permanent failure is never claimed
 // again; any other failure is retried until publish_attempts reaches the
 // claim ceiling.
-func (d *Dispatcher) markFailed(ctx context.Context, id int64, errStr string, permanent bool) {
+func (d *Dispatcher) markFailed(ctx context.Context, e Event, errStr string, permanent bool) {
 	errStr = shared.CleanText(errStr, 2000)
 	var err error
 	if permanent {
-		err = d.store.MarkPermanentlyFailed(ctx, id, errStr)
+		err = d.store.MarkPermanentlyFailed(ctx, e.CompanyID, e.ID, errStr)
 	} else {
-		err = d.store.MarkFailed(ctx, id, errStr)
+		err = d.store.MarkFailed(ctx, e.CompanyID, e.ID, errStr)
 	}
 	if err != nil {
 		if d.logger != nil {
-			d.logger.Error("failed to mark event failed", slog.Int64("event_id", id), slog.Any("error", err))
+			d.logger.Error("failed to mark event failed", slog.Int64("event_id", e.ID), slog.Any("error", err))
 		}
 	}
 }
 
-func (s *postgresEventStore) MarkPublished(ctx context.Context, id int64) error {
-	_, err := s.pool.Exec(ctx, "UPDATE outbox_events SET published_at = NOW(), last_error = NULL WHERE id = $1", id)
-	return err
+func (s *postgresEventStore) MarkPublished(ctx context.Context, companyID, id int64) error {
+	return shared.ChangedBy(s.pool.Exec(ctx, "UPDATE outbox_events SET published_at = NOW(), last_error = NULL WHERE id = $1 AND company_id = $2", id, companyID))
 }
 
-func (s *postgresEventStore) MarkFailed(ctx context.Context, id int64, errStr string) error {
+func (s *postgresEventStore) MarkFailed(ctx context.Context, companyID, id int64, errStr string) error {
 	// It was claimed for the nth time: 2, 4, 8 minutes and so on, an hour at most.
-	_, err := s.pool.Exec(ctx, "UPDATE outbox_events SET last_error = $2, next_attempt_at = NOW() + LEAST(INTERVAL '1 minute' * (2 ^ publish_attempts), INTERVAL '1 hour') WHERE id = $1", id, errStr)
-	return err
+	return shared.ChangedBy(s.pool.Exec(ctx, "UPDATE outbox_events SET last_error = $2, next_attempt_at = NOW() + LEAST(INTERVAL '1 minute' * (2 ^ publish_attempts), INTERVAL '1 hour') WHERE id = $1 AND company_id = $3", id, errStr, companyID))
 }
 
-func (s *postgresEventStore) MarkPermanentlyFailed(ctx context.Context, id int64, errStr string) error {
-	_, err := s.pool.Exec(ctx, "UPDATE outbox_events SET last_error = $2, publish_attempts = $3 WHERE id = $1", id, errStr, maxPublishAttempts)
-	return err
+func (s *postgresEventStore) MarkPermanentlyFailed(ctx context.Context, companyID, id int64, errStr string) error {
+	return shared.ChangedBy(s.pool.Exec(ctx, "UPDATE outbox_events SET last_error = $2, publish_attempts = $3 WHERE id = $1 AND company_id = $4", id, errStr, maxPublishAttempts, companyID))
 }

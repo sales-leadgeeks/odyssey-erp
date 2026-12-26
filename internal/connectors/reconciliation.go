@@ -106,7 +106,7 @@ type PaymentReconciliationStore interface {
 	// that nobody was told about yet.
 	IssuesToAlert(context.Context) ([]PaymentReconciliationIssue, error)
 	ListConnectorDeadLetters(context.Context, int) ([]ConnectorDeadLetter, error)
-	MarkConnectorDeadLetterAlerted(context.Context, int64, time.Time) error
+	MarkConnectorDeadLetterAlerted(ctx context.Context, companyID, deadLetterID int64, at time.Time) error
 	ReplayConnectorDeadLetter(context.Context, int64) error
 }
 
@@ -430,7 +430,7 @@ func (s *PaymentReconciliationService) AuditDeadLetters(ctx context.Context, lim
 			failures = append(failures, err)
 			continue
 		}
-		if err := s.store.MarkConnectorDeadLetterAlerted(ctx, deadLetter.ID, s.now().UTC()); err != nil {
+		if err := s.store.MarkConnectorDeadLetterAlerted(ctx, deadLetter.CompanyID, deadLetter.ID, s.now().UTC()); err != nil {
 			failures = append(failures, err)
 		}
 	}

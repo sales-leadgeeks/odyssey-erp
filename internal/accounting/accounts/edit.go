@@ -106,7 +106,7 @@ func (h *Handler) load(w http.ResponseWriter, r *http.Request, change bool) (Acc
 	}
 	var a Account
 	if err == nil {
-		err = h.pool.QueryRow(r.Context(), `SELECT id, code, name, type, parent_id, is_active FROM accounts WHERE id=$1`, id).Scan(&a.ID, &a.Code, &a.Name, &a.Type, &a.ParentID, &a.IsActive)
+		err = h.pool.QueryRow(r.Context(), `SELECT id, code, name, type, parent_id, is_active FROM accounts WHERE id=$1 AND (company_id=$2 OR company_id IS NULL)`, id, mdshared.ScopeFrom(r.Context()).CompanyID).Scan(&a.ID, &a.Code, &a.Name, &a.Type, &a.ParentID, &a.IsActive)
 	}
 	switch {
 	case errors.Is(err, mdshared.ErrNotFound), errors.Is(err, pgx.ErrNoRows):

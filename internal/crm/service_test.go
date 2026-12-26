@@ -30,7 +30,7 @@ type storeFake struct {
 	winLoss       WinLoss
 }
 
-func (f *storeFake) RetryReminder(_ context.Context, id int64, _ time.Time) error {
+func (f *storeFake) RetryReminder(_ context.Context, _, id int64, _ time.Time) error {
 	f.retried = append(f.retried, id)
 	return nil
 }
@@ -98,7 +98,7 @@ func (f *storeFake) Reassign(_ context.Context, _ Scope, entity string, id, owne
 func (f *storeFake) DueActivities(context.Context, time.Time, int) ([]Activity, error) {
 	return f.due, nil
 }
-func (f *storeFake) MarkReminder(_ context.Context, _ int64, escalated bool, _ time.Time) error {
+func (f *storeFake) MarkReminder(_ context.Context, _, _ int64, escalated bool, _ time.Time) error {
 	f.reminders = append(f.reminders, escalated)
 	return nil
 }

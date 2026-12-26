@@ -66,7 +66,6 @@ type Repository interface {
 	// Trip Stops
 	AddTripStop(ctx context.Context, input AddTripStopInput) (int64, error)
 	GetTripStops(ctx context.Context, tripID int64) ([]*TripStop, error)
-	UpdateTripStopActualTimes(ctx context.Context, stopID int64, arrivedAt, departedAt *time.Time) error
 
 	// Route Optimization
 	CreateRouteOptimizationJob(ctx context.Context, job RouteOptimizationJob) (int64, error)
@@ -1005,16 +1004,6 @@ func (r *LogisticsRepository) GetTripStops(ctx context.Context, tripID int64) ([
 		})
 	}
 	return res, nil
-}
-
-func (r *LogisticsRepository) UpdateTripStopActualTimes(ctx context.Context, stopID int64, arrivedAt, departedAt *time.Time) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE trip_stops
-		SET actual_arrival_at = COALESCE($2, actual_arrival_at),
-		    actual_departure_at = COALESCE($3, actual_departure_at)
-		WHERE id = $1
-	`, stopID, arrivedAt, departedAt)
-	return err
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
