@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -117,9 +118,9 @@ func TestAHoldMeansTheLotWhereverItIs(t *testing.T) {
 		tx, err := l.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		hold, _, err := qms.NewRepository(l.pool).ActiveHoldForProduct(t.Context(), tx, l.product, warehouse, l.lot(number, warehouse))
+		goods, err := qms.NewRepository(l.pool).HeldGoods(t.Context(), tx, l.product, warehouse, 0)
 		require.NoError(t, err)
-		return hold != 0
+		return slices.ContainsFunc(goods, func(held inventory.HeldGoods) bool { return held.Lot == number })
 	}
 	hold := l.id(`INSERT INTO qms_holds(company_id,reference_module,reference_id,reason,created_by,product_id,lot_id) VALUES($1,'PRODUCT',$2,'x',$3,$2,$4) RETURNING id`, l.company, l.product, l.keeper, l.lot("A", l.warehouse))
 	require.True(t, held("A", l.warehouse))

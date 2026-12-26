@@ -26,11 +26,6 @@ type Querier interface {
 	// The period marked for consolidation, or the latest one that has begun:
 	// nothing in the application sets the mark.
 	ActiveConsolidationPeriod(ctx context.Context) (string, error)
-	// The oldest ACTIVE hold blocking an outbound move of the product from the
-	// warehouse. The company is the warehouse's (warehouses.branch_id ->
-	// branches.company_id). A hold without a warehouse blocks every warehouse of
-	// its company; a hold without a lot (or lot_id = 0) blocks every lot.
-	ActiveQMSHoldForProduct(ctx context.Context, arg ActiveQMSHoldForProductParams) (ActiveQMSHoldForProductRow, error)
 	// The oldest ACTIVE hold on (module, reference_id) in the company.
 	ActiveQMSHoldForReference(ctx context.Context, arg ActiveQMSHoldForReferenceParams) (ActiveQMSHoldForReferenceRow, error)
 	AddShipmentLine(ctx context.Context, arg AddShipmentLineParams) (int64, error)
@@ -518,6 +513,8 @@ type Querier interface {
 	// company, starting at the fixed epoch marker, idempotent on the company
 	// scope key.
 	GrantCompanyWideAssignment(ctx context.Context, arg GrantCompanyWideAssignmentParams) (int64, error)
+	// What active holds keep of a product in a warehouse, the oldest first, without what they keep at the destination as well.
+	HeldGoods(ctx context.Context, arg HeldGoodsParams) ([]HeldGoodsRow, error)
 	// Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
 	// same goods back.
 	HoldMovements(ctx context.Context, codes []string) error
@@ -814,7 +811,7 @@ type Querier interface {
 	// What a form offers to choose from. Records without a company are shared by all.
 	ListProductChoices(ctx context.Context, companyID int64) ([]ListProductChoicesRow, error)
 	ListPurchaseRequests(ctx context.Context, arg ListPurchaseRequestsParams) ([]ListPurchaseRequestsRow, error)
-	// The company's holds, newest first; module and reference_id filter when set.
+	// The company's holds, newest first; module and reference_id filter when set. What they are on has names for people.
 	ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]ListQMSHoldsRow, error)
 	ListQMSInspectionResults(ctx context.Context, arg ListQMSInspectionResultsParams) ([]ListQMSInspectionResultsRow, error)
 	ListQMSInspections(ctx context.Context, arg ListQMSInspectionsParams) ([]ListQMSInspectionsRow, error)
@@ -906,6 +903,8 @@ type Querier interface {
 	LotMovements(ctx context.Context, arg LotMovementsParams) ([]LotMovementsRow, error)
 	// Read once to know which balance to lock, and again under that lock.
 	LotToCount(ctx context.Context, arg LotToCountParams) (LotToCountRow, error)
+	// A row of a lot by its number, in a warehouse if one is given. A hold on it is on the lot wherever it is.
+	LotToHold(ctx context.Context, arg LotToHoldParams) (int64, error)
 	// Lots with stock that expire within the days that their company chose, and that nobody was told about with this date.
 	LotsAboutToExpire(ctx context.Context, today pgtype.Date) ([]LotsAboutToExpireRow, error)
 	// Every lot of a product in a warehouse, also those that are empty now.

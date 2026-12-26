@@ -36,10 +36,9 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
 - **Customer Complaints:** `/qms/complaints` records a complaint and moves it from `RECEIVED` through
   `TRIAGED`, `INVESTIGATING` and `RESPONDED` to `CLOSED` (`qms.complaint.manage`). Responding takes what the
   customer was told. An open complaint can lead to one nonconformity report and one corrective action.
-- **Quality Holds:** raised by failed inspections and by MRP events
+- **Quality Holds:** placed by people, by failed inspections and by MRP events
   (`mrp.quality_hold.requested`, `mrp.quality_hold.release_requested`),
-  enforced on outbound stock movements and MRP completion/operation reports
-  via `qms_holds`, listed at `GET /qms/holds/` (`qms.hold.view`, filters
+  kept in `qms_holds`, listed at `GET /qms/holds/` (`qms.hold.view`, filters
   `module` and `reference_id`) and released at
   `POST /qms/holds/{id}/release` (`qms.hold.manage`); see
   [Quality hold enforcement](#quality-hold-enforcement).
@@ -120,48 +119,38 @@ hold checker (`cmd/odyssey/wiring.go`, `wireQualityHolds`); the bounded
 profiles (`v0.10-core`, `v0.11-finance`) do not serve QMS and wire no checker,
 so their stock behaviour is unchanged.
 
-Every outbound adjustment (quantity below zero) asks for an `ACTIVE` hold
-with `product_id` = the moved product in the company of the source warehouse
-(`warehouses.branch_id` → `branches.company_id`). A hold without a warehouse
-blocks every warehouse of its company; a hold with `warehouse_id` blocks that
-warehouse only. A blocked move writes nothing and reports
-`Quality hold #<id>: <reason>`. The check applies whether or not the move
-posts to the general ledger.
+Goods leave a warehouse through adjustments below zero and through transfers,
+whichever module posts them: adjustment documents, deliveries, shipments of the
+warehouse, sales at the till, returns to suppliers, loads, material for
+production. Each asks, inside its transaction and with the balance locked, what
+active holds of the company keep there (`held_goods`, migration `000226`), writes
+nothing if it would take some of that, and says `Quality hold #<id>: <reason>`.
+What a hold keeps depends on what it is on:
 
-Gated:
+| Hold on | Keeps |
+|---|---|
+| a product, optionally in one warehouse | all of it |
+| a lot of a product | that lot, in whichever warehouse it is; the others go on leaving |
+| a goods receipt | the lots that it brought; of a product without lots as much as it brought, in its warehouse |
+| a work order | the lots that it made, or as much as it made; and the order itself: no completion and no report on a step |
+| an inspection that names no document | nothing |
 
-- inventory adjustment documents (`POST /inventory/adjustments/{id}/post`:
-  flash message, the document stays `DRAFT`);
-- delivery order confirmation (flash message, status unchanged);
-- WMS ship (`POST /wms/pick-tasks/{id}/ship`: `409` JSON with `hold_id` and
-  `reason`);
-- POS sale (`POST /pos/tickets/{id}/payments`: `409` JSON before the payment
-  is recorded, so no payment row is written);
-- MRP completion consuming a held component from WIP (the whole completion
-  rolls back);
-- procurement goods return confirmation and distribution load delivery
-  (the error reaches the caller through the existing error mapping);
-- MRP work-order completion (`POST /mrp/work-orders/{id}/complete`) and
-  operation reports (`POST /mrp/work-orders/{id}/operations/{operationID}/report`)
-  while the work order has an `ACTIVE` `WORK_ORDER` hold
-  (`reference_id` = the work order id; `400` with the hold error, nothing
-  written). A work-order hold blocks every operation of the work order;
-  operation-level holds are not supported.
+Goods without a lot cannot be told apart, so as many as are on hold have to stay
+behind. A movement that names no lot takes what is free first and is refused only
+when that is not enough. Several holds on one document mean the same goods. A
+transfer is allowed when the goods stay on hold where they arrive: a lot does,
+everything else in a warehouse that is itself on hold for the product
+(quarantine). Nothing leaves a quarantine before its hold is released. A receipt without lots goes on keeping its quantity where it was
+received: release its hold once the goods are in quarantine.
 
-POS, procurement returns and distribution post one movement per line in
-separate transactions, so they check every line before the first one moves:
-a held line 2 leaves line 1 unmoved.
+A stock take is never refused, because a count records what is there; it takes
+goods on hold last. The same goes for the count of a lot, which can turn stock
+without a lot into stock of that lot: look at the holds before counting. Goods
+that arrive are not asked.
 
-Not gated:
-
-- stock takes (a count records what is physically there);
-- transfers, including the MRP material issue to WIP;
-- inbound movements and refunds;
-- GRN putaway and lot-level enforcement (deferred).
-
-A product hold stops shipping that product company-wide until it is
-released at `/qms/holds`; check the hold before raising it. A release
-matching no `ACTIVE` hold of the session company answers `404`.
+Whoever has `qms.hold.manage` places holds at `/qms/holds`, by the number of a
+receipt or work order, or by product, lot and warehouse; the page of lots leads
+there. A release matching no `ACTIVE` hold of the session company answers `404`.
 
 Every hold's scope is checked against its company when it is raised: a
 `PRODUCT` hold's product is its reference (a different product is
@@ -187,12 +176,7 @@ list the NCRs and CAPAs that no other user of the company can move on.
 
 ## Gaps
 
-- Holds raised by failed inspections leave `lot_id` empty: inspections
-  carry no lot, so enforcement is per product (and warehouse), not per lot.
-  Lot-level enforcement, GRN putaway gating and transfer gating are deferred.
 - Severity rules for inspection NCRs and inspection-plan step enforcement are
   not implemented (every failure raises a `MAJOR` NCR).
-- SPC, ATE and LIMS have JSON write endpoints only; there are no list or
-  chart pages for them yet.
 - Calibration management beyond raising a CMMS calibration work order from
   an audit finding, and automated regulatory reporting, are not supported.

@@ -491,6 +491,7 @@ var recordForms = []recordForm{
 		"equipment_id": ownedBy("qms_ate_integrations"),
 		"sample_id":    ownedBy("qms_lab_samples"),
 		"supplier_id":  ownedBy("suppliers"),
+		"warehouse_id": ownerOfWarehouse,
 	}},
 	{"/sales", []string{"sales/customers", "sales/orders", "sales/quotations"}, map[string]string{
 		"customer_id":              ownedBy("customers"),
@@ -523,6 +524,7 @@ var recordForms = []recordForm{
 // otherFields holds the ids that recordAccess leaves alone, by module and
 // name, or by name for all modules, each with the reason.
 var otherFields = map[string]string{
+	"qms/http product":    "a code or a name, looked up among the products of the company",
 	"company_id":          "the workspace; whoever reads it checks the user's assignment",
 	"id":                  "the record that the body describes, new ones have none",
 	"actor_id":            "a user",

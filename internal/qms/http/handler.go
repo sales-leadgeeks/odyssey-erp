@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -123,6 +124,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/holds", func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermQMSHoldView))
 		r.Get("/", h.listHolds)
+		r.With(h.rbac.RequireAny(shared.PermQMSHoldManage)).Post("/", h.placeHold)
 		r.With(h.rbac.RequireAny(shared.PermQMSHoldManage)).Post("/{id}/release", h.releaseHold)
 	})
 
@@ -921,9 +923,9 @@ func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if reference := strings.TrimSpace(r.FormValue("reference")); reference != "" {
-		kinds := map[string][]string{"PROCUREMENT": {choices.GoodsReceipt}, "MANUFACTURING": {choices.WorkOrder}}[req.ReferenceModule]
+		kinds := map[string][]string{qms.HoldModuleGRN: {choices.GoodsReceipt}, qms.HoldModuleWorkOrder: {choices.WorkOrder}}[qms.NormaliseHoldModule(req.ReferenceModule)]
 		if kinds == nil {
-			h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", "Hanya inspeksi pengadaan dan produksi yang menyebut dokumen; kosongkan nomornya / Only inspections of procurement and manufacturing name a document; leave the number empty")
+			h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", "Hanya inspeksi penerimaan dan produksi yang menyebut dokumen; kosongkan nomornya / Only inspections of receipts and work orders name a document; leave the number empty")
 			return
 		}
 		id, _, _, err := choices.NewService(h.pool).Document(r.Context(), companyID, reference, kinds...)
@@ -990,6 +992,9 @@ func (h *Handler) listComplaints(w http.ResponseWriter, r *http.Request) {
 // Quality holds
 // ============================================================================
 
+// holdDocuments are the kinds of documents whose goods can be on hold.
+var holdDocuments = map[string]string{choices.GoodsReceipt: qms.HoldModuleGRN, choices.WorkOrder: qms.HoldModuleWorkOrder}
+
 // holdModules are the module filter options of the hold list.
 var holdModules = []string{qms.HoldModuleWorkOrder, qms.HoldModuleGRN, qms.HoldModuleProduct, qms.HoldModuleInspection}
 
@@ -1004,7 +1009,7 @@ func (h *Handler) listHolds(w http.ResponseWriter, r *http.Request) {
 			h.redirectWithFlash(w, r, "/qms/holds", "danger", qms.UserMessage(err))
 			return
 		}
-		referenceID, module = &id, map[string]string{choices.GoodsReceipt: qms.HoldModuleGRN, choices.WorkOrder: qms.HoldModuleWorkOrder}[kind]
+		referenceID, module = &id, holdDocuments[kind]
 	}
 	holds, err := h.service.ListQualityHolds(r.Context(), companyID, module, referenceID)
 	if err != nil {
@@ -1012,12 +1017,89 @@ func (h *Handler) listHolds(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	h.render(w, r, "pages/qms/holds.html", "Quality Holds", map[string]any{
+	data := map[string]any{
+		"Manages":   h.may(r, shared.PermQMSHoldManage),
 		"Holds":     holds,
 		"Modules":   holdModules,
 		"Module":    qms.NormaliseHoldModule(module),
 		"Reference": reference,
-	})
+		"Form":      r.URL.Query(),
+	}
+	if data["Manages"] == true {
+		offers := choices.NewService(h.pool)
+		documents, err := offers.Inspectable(r.Context(), companyID)
+		if err == nil {
+			data["Documents"] = documents
+			data["Products"], err = offers.Products(r.Context(), companyID)
+		}
+		if err == nil {
+			data["Warehouses"], err = offers.Warehouses(r.Context(), companyID)
+		}
+		if err != nil {
+			h.failed(w, r, err, nil)
+			return
+		}
+	}
+	h.render(w, r, "pages/qms/holds.html", "Quality Holds", data)
+}
+
+// placeHold puts goods on hold that somebody names: those of a receipt or a work order, or a product, one lot of it, or
+// what is in one warehouse. A form with a mistake comes back as it was.
+func (h *Handler) placeHold(w http.ResponseWriter, r *http.Request) {
+	req, err := h.holdFromForm(r)
+	if err == nil {
+		_, err = h.service.CreateQualityHold(r.Context(), req)
+	}
+	if err != nil {
+		h.logger.Warn("place quality hold", slog.Any("error", err))
+		typed := url.Values{}
+		for _, field := range []string{"document", "product", "warehouse_id", "lot", "reason"} {
+			typed.Set(field, r.PostFormValue(field))
+		}
+		h.redirectWithFlash(w, r, "/qms/holds?"+typed.Encode(), "danger", qms.UserMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, "/qms/holds", "success", "Barang ditahan / The goods are on hold")
+}
+
+func (h *Handler) holdFromForm(r *http.Request) (qms.CreateQualityHoldRequest, error) {
+	req := qms.CreateQualityHoldRequest{CompanyID: currentCompany(r), ActorID: currentUser(r), Reason: strings.TrimSpace(r.PostFormValue("reason"))}
+	document, product, lot := strings.TrimSpace(r.PostFormValue("document")), strings.TrimSpace(r.PostFormValue("product")), strings.TrimSpace(r.PostFormValue("lot"))
+	warehouse := parseInt64(r.PostFormValue("warehouse_id"))
+	offers := choices.NewService(h.pool)
+	switch {
+	case req.Reason == "" || utf8.RuneCountInString(req.Reason) > 500:
+		return req, shared.NewValidationError("reason", "Tulis alasannya, paling banyak 500 huruf / Write the reason, at most 500 characters")
+	case (document == "") == (product == ""):
+		return req, shared.NewValidationError("document", "Sebut dokumen atau produk, salah satu / Name a document or a product, one of them")
+	case document != "":
+		if lot != "" || warehouse > 0 {
+			return req, shared.NewValidationError("lot", "Lot dan gudang hanya untuk produk / A lot and a warehouse are for a product only")
+		}
+		id, _, kind, err := offers.Document(r.Context(), req.CompanyID, document, choices.GoodsReceipt, choices.WorkOrder)
+		req.ReferenceModule, req.ReferenceID = holdDocuments[kind], id
+		return req, err
+	}
+	found, err := offers.Find(r.Context(), req.CompanyID, []string{product})
+	if err != nil {
+		return req, err
+	}
+	named, ok := found[product]
+	if !ok {
+		return req, qms.ErrProductNotFound
+	}
+	req.ReferenceModule, req.ReferenceID = qms.HoldModuleProduct, named.ID
+	if warehouse > 0 {
+		req.WarehouseID = &warehouse
+	}
+	if lot != "" {
+		id, err := h.service.LotToHold(r.Context(), req.CompanyID, named.ID, warehouse, lot)
+		if err != nil {
+			return req, err
+		}
+		req.LotID = &id
+	}
+	return req, nil
 }
 
 // releaseHold releases an ACTIVE hold of the active company

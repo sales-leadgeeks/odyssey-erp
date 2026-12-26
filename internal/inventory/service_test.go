@@ -436,8 +436,7 @@ func TestCallerTxAdjustmentsLeaveAuditToCaller(t *testing.T) {
 	require.Equal(t, "Delivery X Confirmed", audit.logs[0].Meta["note"])
 }
 
-// fakeHoldChecker reports a hold for every product in held and records each
-// ActiveHold call.
+// fakeHoldChecker reports a hold for every product in held and records each call.
 type fakeHoldChecker struct {
 	held       map[int64]int64 // product id -> hold id
 	warehouses map[int64]int64 // warehouse id -> hold id
@@ -449,15 +448,16 @@ type holdCall struct {
 	productID, warehouseID int64
 }
 
-func (f *fakeHoldChecker) ActiveHold(_ context.Context, tx pgx.Tx, productID, warehouseID, _ int64) (int64, string, error) {
+func (f *fakeHoldChecker) HeldGoods(_ context.Context, tx pgx.Tx, productID, warehouseID, destination int64) ([]HeldGoods, error) {
 	f.calls = append(f.calls, holdCall{tx: tx, productID: productID, warehouseID: warehouseID})
-	if id, ok := f.held[productID]; ok {
-		return id, "contaminated batch", nil
+	id, ok := f.held[productID]
+	if !ok && f.warehouses[destination] == 0 {
+		id, ok = f.warehouses[warehouseID]
 	}
-	if id, ok := f.warehouses[warehouseID]; ok {
-		return id, "contaminated batch", nil
+	if !ok {
+		return nil, nil
 	}
-	return 0, "", nil
+	return []HeldGoods{{HoldID: id, Reason: "contaminated batch", Everything: true}}, nil
 }
 
 func (f *fakeHoldChecker) ActiveHoldForReference(context.Context, pgx.Tx, int64, string, int64) (int64, string, error) {
@@ -518,7 +518,7 @@ func TestTransferRespectsHolds(t *testing.T) {
 	require.InDelta(t, 1, repo.balances[key(3, 1)].Qty, 1e-9)
 }
 
-func TestStockTakeSkipsHoldCheck(t *testing.T) {
+func TestAStockTakeIsNotRefused(t *testing.T) {
 	repo := newMemoryRepo()
 	seedBalance(repo, 1, 1, 5)
 	checker := &fakeHoldChecker{held: map[int64]int64{1: 42}}
@@ -527,31 +527,9 @@ func TestStockTakeSkipsHoldCheck(t *testing.T) {
 
 	repo.takes[9] = StockTake{ID: 9, Number: "ST-9", WarehouseID: 1, Status: StockTakeStatusDraft, Lines: []StockTakeLine{{ProductID: 1, VarianceQty: -2}}}
 	require.NoError(t, svc.PostStockTake(context.Background(), 9, 3))
-	require.Empty(t, checker.calls)
+	require.Len(t, checker.calls, 1, "what is on hold is taken last, but nothing is refused")
 	require.InDelta(t, 3, repo.balances[key(1, 1)].Qty, 1e-9)
 	require.Equal(t, StockTakeStatusPosted, repo.takes[9].Status)
-}
-
-func TestCheckOutboundHolds(t *testing.T) {
-	inputs := []AdjustmentInput{
-		{WarehouseID: 1, ProductID: 7, Qty: 2},  // inbound: never checked
-		{WarehouseID: 1, ProductID: 1, Qty: -1}, // free
-		{WarehouseID: 1, ProductID: 2, Qty: -1}, // first held
-		{WarehouseID: 1, ProductID: 3, Qty: -1}, // also held, not reached
-	}
-
-	svc := NewService(newMemoryRepo(), nil, nil, ServiceConfig{}, nil)
-	require.False(t, svc.HoldCheckerConfigured())
-	require.NoError(t, svc.CheckOutboundHolds(context.Background(), inputs))
-
-	checker := &fakeHoldChecker{held: map[int64]int64{2: 20, 3: 30}}
-	svc.SetHoldChecker(checker)
-	err := svc.CheckOutboundHolds(context.Background(), inputs)
-	var qh *QualityHoldError
-	require.True(t, errors.As(err, &qh))
-	require.Equal(t, int64(20), qh.HoldID)
-	require.Equal(t, []holdCall{{productID: 1, warehouseID: 1}, {productID: 2, warehouseID: 1}}, checker.calls)
-	require.Nil(t, checker.calls[0].tx, "the pre-check runs on the pool")
 }
 
 // pgxTxMemoryRepo hands out a TxRepository that exposes a caller pgx.Tx the

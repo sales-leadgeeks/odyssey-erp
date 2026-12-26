@@ -706,7 +706,7 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				name:        "QC Masuk: Modul Seluler Quectel 4G LTE Lot #QCT-2026-03",
 				description: "Inspeksi visual kemasan reel, integritas pin SMD, scan nomor IMEI, dan uji loopback RF 4G",
-				module:      "PROCUREMENT",
+				module:      "GRN",
 				status:      "PASSED",
 				schedAt:     "2026-03-08 08:30:00",
 				startAt:     "2026-03-08 09:00:00",
@@ -720,7 +720,7 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				name:        "QC Masuk: Papan Bare PCB Mainboard PT Jaya PCB Batch #PCB-04",
 				description: "Verifikasi dimensi mekanikal, mask alignment, dan ketebalan lapisan emas ENIG",
-				module:      "PROCUREMENT",
+				module:      "GRN",
 				status:      "FAILED",
 				schedAt:     "2026-04-12 09:30:00",
 				startAt:     "2026-04-12 10:00:00",
@@ -1161,7 +1161,7 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 			{
 				name:   "Rencana Inspeksi Standar Komponen Masuk Elektronik (Incoming QC)",
 				desc:   "Prosedur baku verifikasi Certificate of Analysis, visual pin co-planarity, barcode, dan uji fungsional",
-				module: "PROCUREMENT",
+				module: "GRN",
 				steps: []struct {
 					seq   int
 					name  string
@@ -1211,7 +1211,7 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 		// Quality Hold for Quarantined Bare PCB Lot
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, status, created_by, created_at)
-			VALUES ($1, 'PROCUREMENT', 4, 'Ketebalan emas ENIG di bawah standar spesifikasi (0.025um < 0.050um) pada Batch #PCB-04', 'ACTIVE', $2, '2026-04-12 14:30:00')`,
+			VALUES ($1, 'INSPECTION', (SELECT id FROM qms_inspections WHERE company_id = $1 AND status = 'FAILED' ORDER BY id LIMIT 1), 'Ketebalan emas ENIG di bawah standar spesifikasi (0.025um < 0.050um) pada Batch #PCB-04', 'ACTIVE', $2, '2026-04-12 14:30:00')`,
 			companyID, qaMgrID); err != nil {
 			return fmt.Errorf("insert qms_hold: %w", err)
 		}

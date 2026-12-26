@@ -505,22 +505,12 @@ WHERE company_id = sqlc.arg(company_id)
 ORDER BY id
 LIMIT 1;
 
--- name: ActiveQMSHoldForProduct :one
--- The oldest ACTIVE hold blocking an outbound move of the product from the
--- warehouse. The company is the warehouse's (warehouses.branch_id ->
--- branches.company_id). A hold without a warehouse blocks every warehouse of
--- its company; a hold without a lot (or lot_id = 0) blocks every lot.
-SELECT h.id, h.reason
-FROM warehouses w
-JOIN branches b ON b.id = w.branch_id
-JOIN qms_holds h ON h.company_id = b.company_id
-WHERE w.id = sqlc.arg(warehouse_id)::bigint
-  AND h.product_id = sqlc.arg(product_id)::bigint
-  AND h.status = 'ACTIVE'
-  AND (h.warehouse_id IS NULL OR h.warehouse_id = sqlc.arg(warehouse_id)::bigint)
-  AND (h.lot_id IS NULL OR sqlc.arg(lot_id)::bigint = 0 OR lot_on_hold(sqlc.arg(lot_id)::bigint))
-ORDER BY h.id
-LIMIT 1;
+-- name: HeldGoods :many
+-- What active holds keep of a product in a warehouse, the oldest first, without what they keep at the destination as well.
+SELECT h.id, h.reason, g.document::text AS document, (g.lot IS NULL)::boolean AS everything, COALESCE(g.lot, '')::text AS lot, COALESCE(g.qty, 0)::numeric(14,4) AS qty
+FROM held_goods(@warehouse_id::bigint, @product_id::bigint) g JOIN qms_holds h ON h.id = g.hold_id
+WHERE NOT EXISTS (SELECT 1 FROM held_goods(@destination::bigint, @product_id::bigint) t WHERE t.lot IS NULL OR t.lot = g.lot AND g.lot <> '')
+ORDER BY h.id;
 
 -- name: CreateSPCChart :one
 INSERT INTO qms_spc_charts (
@@ -588,14 +578,26 @@ INSERT INTO qms_lab_tests (
 ) RETURNING id;
 
 -- name: ListQMSHolds :many
--- The company's holds, newest first; module and reference_id filter when set.
-SELECT id, company_id, reference_module, reference_id, reason, status, created_by, created_at, released_by, released_at
-FROM qms_holds
-WHERE company_id = sqlc.arg(company_id)
-  AND (sqlc.narg(reference_module)::text IS NULL OR reference_module = sqlc.narg(reference_module)::text)
-  AND (sqlc.narg(reference_id)::int8 IS NULL OR reference_id = sqlc.narg(reference_id)::int8)
-ORDER BY created_at DESC, id DESC
+-- The company's holds, newest first; module and reference_id filter when set. What they are on has names for people.
+SELECT h.id, h.company_id, h.reference_module, h.reference_id, h.reason, h.status, h.created_by, h.created_at, h.released_by, h.released_at,
+    COALESCE(g.number, o.number, i.name, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
+    raiser.name AS raised_by, COALESCE(releaser.name, '')::text AS released_by_name
+FROM qms_holds h JOIN users raiser ON raiser.id = h.created_by LEFT JOIN users releaser ON releaser.id = h.released_by
+    LEFT JOIN products p ON p.id = h.product_id LEFT JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id
+    LEFT JOIN grns g ON h.reference_module = 'GRN' AND g.id = h.reference_id AND g.company_id = h.company_id
+    LEFT JOIN mrp_work_orders o ON h.reference_module = 'WORK_ORDER' AND o.id = h.reference_id AND o.company_id = h.company_id
+    LEFT JOIN qms_inspections i ON h.reference_module = 'INSPECTION' AND i.id = h.reference_id AND i.company_id = h.company_id
+WHERE h.company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(reference_module)::text IS NULL OR h.reference_module = sqlc.narg(reference_module)::text)
+  AND (sqlc.narg(reference_id)::int8 IS NULL OR h.reference_id = sqlc.narg(reference_id)::int8)
+ORDER BY h.created_at DESC, h.id DESC
 LIMIT sqlc.arg(row_limit);
+
+-- name: LotToHold :one
+-- A row of a lot by its number, in a warehouse if one is given. A hold on it is on the lot wherever it is.
+SELECT l.id FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = @company_id AND l.product_id = @product_id AND l.lot_number = @lot_number AND (@warehouse_id::bigint = 0 OR w.id = @warehouse_id::bigint)
+ORDER BY l.id LIMIT 1;
 
 -- =============================================================================
 -- QMS INSPECTION PLANS

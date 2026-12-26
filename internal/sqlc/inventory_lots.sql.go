@@ -665,7 +665,7 @@ const lotsToTakeFrom = `-- name: LotsToTakeFrom :many
 SELECT l.id, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.unit_cost
 FROM inventory_lots l
 WHERE l.product_id = $1 AND l.warehouse_id = $2 AND l.qty_on_hand > 0
-ORDER BY lot_on_hold(l.id), COALESCE(l.expiry_date < $3::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id
+ORDER BY l.lot_number IN (SELECT COALESCE(g.lot, '') FROM held_goods($2, $1) g), COALESCE(l.expiry_date < $3::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id
 `
 
 type LotsToTakeFromParams struct {

@@ -265,7 +265,7 @@ func (h *Handler) showLots(w http.ResponseWriter, r *http.Request) {
 	}
 	granted, _ := h.rbac.Granted(r)
 	h.render(w, r, "pages/inventory/lots.html", map[string]any{
-		"Traces": traces, "Filter": filter, "Warehouses": warehouses, "Products": products, "Product": product, "Edits": slices.Contains(granted, "inventory.edit"),
+		"Traces": traces, "Filter": filter, "Warehouses": warehouses, "Products": products, "Product": product, "Edits": slices.Contains(granted, "inventory.edit"), "Holds": slices.Contains(granted, shared.PermQMSHoldManage),
 	}, http.StatusOK)
 }
 

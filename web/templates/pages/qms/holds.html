@@ -10,21 +10,38 @@
   <div class="qms-header-danger d-flex justify-content-between align-items-center mb-4">
     <div>
       <h1 class="h3 mb-1 fw-bold text-dark">
-        <i class="bi bi-sign-stop text-danger me-2"></i> Quality Holds
+        <i class="bi bi-sign-stop text-danger me-2"></i> <span>Penahanan mutu / Quality holds</span>
       </h1>
-      <p class="text-muted mb-0 small">An active hold blocks outbound stock moves of a product, or the completion and operation reports of a work order, until it is released.</p>
+      <p class="text-muted mb-0 small">Barang yang ditahan tidak dapat keluar dari gudang, dan perintah produksi yang ditahan tidak dapat diteruskan, sampai penahanannya dilepas. / Goods on hold cannot leave their warehouse, and a work order on hold cannot go on, until the hold is released.</p>
     </div>
   </div>
+
+  {{ if .Data.Manages }}
+  <section class="qms-card mb-4 p-4" aria-labelledby="place-hold">
+    <h2 class="h5 fw-bold" id="place-hold">Tahan barang / Put goods on hold</h2>
+    <p class="text-muted small">Sebut penerimaan atau perintah produksi, atau sebuah produk: semuanya, satu lot, atau yang ada di satu gudang. / Name a receipt or a work order, or a product: all of it, one lot, or what is in one warehouse.</p>
+    <form method="post" action="/qms/holds" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+      <label class="form-group"><span class="form-label">Penerimaan atau perintah produksi / Receipt or work order</span><input class="form-input" name="document" list="document-choices" autocomplete="off" value="{{ .Data.Form.Get "document" }}"></label>
+      <label class="form-group"><span class="form-label">Produk / Product</span><input class="form-input" name="product" list="product-choices" autocomplete="off" value="{{ .Data.Form.Get "product" }}"></label>
+      <label class="form-group"><span class="form-label">Nomor lot / Lot number</span><input class="form-input" name="lot" autocomplete="off" value="{{ .Data.Form.Get "lot" }}"></label>
+      <label class="form-group"><span class="form-label">Gudang / Warehouse</span><select class="form-select" name="warehouse_id"><option value="" data-bilingual>Semua / All</option>{{ $chosen := .Data.Form.Get "warehouse_id" }}{{ range .Data.Warehouses }}<option value="{{ .ID }}"{{ if eq (print .ID) $chosen }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+      <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" required maxlength="500" value="{{ .Data.Form.Get "reason" }}"></label>
+      <div class="form-group form-group--actions"><button type="submit" class="btn btn--primary">Tahan / Hold</button></div>
+    </form>
+    {{ template "partials/forms/document_choices.html" .Data.Documents }}{{ template "partials/forms/product_choices.html" .Data.Products }}
+  </section>
+  {{ end }}
 
   <div class="qms-card mb-4 p-4">
     <form method="get" action="/qms/holds" class="row g-3 align-items-end">
       <div class="col-md-3">
-        <label for="hold-module" class="form-label text-muted small fw-bold">MODULE</label>
+        <label for="hold-module" class="form-label text-muted small fw-bold">Jenis / Kind</label>
         <select id="hold-module" name="module" class="form-select border-0 bg-light shadow-sm">
-          <option value="">All Modules</option>
+          <option value="" data-bilingual>Semua / All</option>
           {{ $current := .Data.Module }}
           {{ range .Data.Modules }}
-          <option value="{{ . }}"{{ if eq . $current }} selected{{ end }}>{{ . }}</option>
+          <option value="{{ . }}"{{ if eq . $current }} selected{{ end }} data-bilingual>{{ if eq . "GRN" }}Penerimaan / Receipt{{ else if eq . "WORK_ORDER" }}Produksi / Production{{ else if eq . "INSPECTION" }}Inspeksi / Inspection{{ else }}Produk / Product{{ end }}</option>
           {{ end }}
         </select>
       </div>
@@ -34,7 +51,7 @@
       </div>
       <div class="col-md-2">
         <button type="submit" class="btn btn-dark w-100 shadow-sm border-0">
-          <i class="bi bi-search me-1"></i> Filter
+          <i class="bi bi-search me-1"></i> <span>Saring / Filter</span>
         </button>
       </div>
     </form>
@@ -45,16 +62,16 @@
       <table class="table qms-table mb-0 align-middle">
         <thead>
           <tr>
-            <th class="ps-4 py-3">Hold</th>
-            <th class="py-3">Reference</th>
+            <th class="ps-4 py-3">Penahanan / Hold</th>
+            <th class="py-3">Barang / Goods</th>
             <th class="py-3">Status</th>
-            <th class="py-3">Raised On</th>
-            <th class="pe-4 py-3 text-end">Actions</th>
+            <th class="py-3">Ditahan / Placed</th>
+            <th class="pe-4 py-3 text-end">Tindakan / Actions</th>
           </tr>
         </thead>
         <tbody>
           {{ if .Data.Holds }}
-            {{ $csrf := .CSRFToken }}
+            {{ $csrf := .CSRFToken }}{{ $manages := .Data.Manages }}
             {{ range .Data.Holds }}
             <tr>
               <td class="ps-4 py-3">
@@ -62,26 +79,29 @@
                 <div class="small text-muted text-truncate">{{ .Reason }}</div>
               </td>
               <td class="py-3">
-                <span class="qms-badge qms-badge-medium">{{ .ReferenceModule }}</span>
-                <span class="small text-muted ms-1">{{ .ReferenceID }}</span>
+                <span class="qms-badge qms-badge-medium" data-bilingual>{{ if eq .ReferenceModule "GRN" }}Penerimaan / Receipt{{ else if eq .ReferenceModule "WORK_ORDER" }}Produksi / Production{{ else if eq .ReferenceModule "INSPECTION" }}Inspeksi / Inspection{{ else if eq .ReferenceModule "PRODUCT" }}Produk / Product{{ else }}{{ .ReferenceModule }}{{ end }}</span>
+                {{ with .Document }}<div class="small">{{ . }}</div>{{ end }}
+                {{ with .Product }}<div class="small">{{ . }}</div>{{ end }}
+                {{ with .Lot }}<div class="small text-muted"><span>Lot</span> <span>{{ . }}</span></div>{{ end }}
+                {{ with .Warehouse }}<div class="small text-muted">{{ . }}</div>{{ end }}
               </td>
               <td class="py-3">
-                {{ if eq .Status "ACTIVE" }}<span class="qms-badge qms-badge-critical"><i class="bi bi-lock-fill me-1"></i>Active</span>
-                {{ else }}<span class="qms-badge status-badge-closed"><i class="bi bi-unlock me-1"></i>Released</span>{{ end }}
+                {{ if eq .Status "ACTIVE" }}<span class="qms-badge qms-badge-critical"><i class="bi bi-lock-fill me-1"></i><span>Ditahan / On hold</span></span>
+                {{ else }}<span class="qms-badge status-badge-closed"><i class="bi bi-unlock me-1"></i><span>Dilepas / Released</span></span>{{ end }}
               </td>
               <td class="py-3 text-muted small">
-                <i class="bi bi-calendar3 me-1"></i>{{ .CreatedAt.Format "Jan 02, 2006" }}
+                <i class="bi bi-calendar3 me-1"></i><span>{{ .CreatedAt.Format "02 Jan 2006" }}</span> <span>{{ .RaisedBy }}</span>
               </td>
               <td class="pe-4 py-3 text-end">
-                {{ if eq .Status "ACTIVE" }}
+                {{ if and (eq .Status "ACTIVE") $manages }}
                 <form action="/qms/holds/{{ .ID }}/release" method="POST" class="d-inline">
                   <input type="hidden" name="csrf_token" value="{{ $csrf }}">
                   <button type="submit" class="btn btn--sm btn-light border shadow-sm text-danger rounded-pill px-3">
-                    Release <i class="bi bi-unlock ms-1"></i>
+                    <span>Lepas / Release</span> <i class="bi bi-unlock ms-1"></i>
                   </button>
                 </form>
                 {{ else if .ReleasedAt }}
-                <span class="small text-muted">Released {{ .ReleasedAt.Format "Jan 02, 2006" }}</span>
+                <span class="small text-muted"><span>Dilepas / Released</span> <span>{{ .ReleasedAt.Format "02 Jan 2006" }}</span> <span>{{ .ReleasedByName }}</span></span>
                 {{ end }}
               </td>
             </tr>
@@ -89,9 +109,8 @@
           {{ else }}
             <tr>
               <td colspan="5" class="text-center py-5">
-                <h5 class="fw-bold text-dark">No Quality Holds Found</h5>
-                <p class="text-muted small">No holds match your filters.</p>
-              </td>
+                <h5 class="fw-bold text-dark">Tidak ada penahanan / No holds</h5>
+                              </td>
             </tr>
           {{ end }}
         </tbody>

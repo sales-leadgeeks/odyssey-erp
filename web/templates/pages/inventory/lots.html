@@ -1,7 +1,7 @@
 {{ define "pages/inventory/lots.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}Lot dan nomor seri / Lots and serial numbers{{ end }}
 {{ define "content" }}
-{{ $csrf := .CSRFToken }}{{ $f := .Data.Filter }}{{ $t := .Data.Traces }}{{ $product := .Data.Product }}{{ $edits := .Data.Edits }}
+{{ $csrf := .CSRFToken }}{{ $f := .Data.Filter }}{{ $t := .Data.Traces }}{{ $product := .Data.Product }}{{ $edits := .Data.Edits }}{{ $holds := and .Data.Holds (pathAllowed "POST /qms/holds") }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
@@ -29,7 +29,7 @@
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="lots">
                 <thead><tr><th>Lot</th><th>Produk / Product</th><th>Gudang / Warehouse</th><th>Kedaluwarsa / Expiry</th><th class="text-right">Jumlah / Quantity</th>{{ if $edits }}<th>Hasil hitung / Count</th>{{ end }}</tr></thead>
                 <tbody>{{ range $t.Lots }}<tr>
-                    <td><a href="/inventory/lots?product_id={{ .ProductID }}&amp;lot={{ .LotNumber }}">{{ .LotNumber }}</a></td>
+                    <td><a href="/inventory/lots?product_id={{ .ProductID }}&amp;lot={{ .LotNumber }}">{{ .LotNumber }}</a>{{ if and $holds (not .Held) }} <a class="btn btn--ghost btn--sm" href="/qms/holds?product={{ .Sku }}&amp;lot={{ .LotNumber }}">Tahan / Hold</a>{{ end }}</td>
                     <td><span>{{ .ProductName }}</span> <span class="text-muted">{{ .Sku }}</span></td>
                     <td>{{ .WarehouseName }}</td>
                     <td>{{ with .Expiry }}{{ .Format "02 Jan 2006" }}{{ else }}—{{ end }}{{ if .Expiry }} {{ if lt .DaysLeft 0 }}<span class="badge badge--error">Lewat / Expired</span>{{ else if le .DaysLeft 30 }}<span class="badge badge--warning"><span>{{ .DaysLeft }}</span> hari / days</span>{{ end }}{{ end }}</td>

@@ -158,6 +158,7 @@ func (r *Repository) Suggest(ctx context.Context, companyID, warehouseID int64, 
 	type stock struct {
 		lots  []InventoryLot
 		units int64
+		keep  int64 // on hold without a lot
 	}
 	stocks := map[int64]*stock{}
 	today := shared.BusinessToday()
@@ -171,9 +172,9 @@ func (r *Repository) Suggest(ctx context.Context, companyID, warehouseID int64, 
 				if err != nil || len(lots) == 0 {
 					return err
 				}
-				var qty float64
-				err = tx.PGXTx().QueryRow(ctx, `SELECT i.qty::float8 FROM inventory_balances i JOIN warehouses w ON w.id=i.warehouse_id JOIN branches b ON b.id=w.branch_id WHERE i.product_id=$1 AND i.warehouse_id=$2 AND b.company_id=$3`, need.ProductID, warehouseID, companyID).Scan(&qty)
-				have.lots, have.units = lots, toUnits(qty)
+				var qty, keep float64
+				err = tx.PGXTx().QueryRow(ctx, `SELECT i.qty::float8,(SELECT COALESCE(SUM(h.qty),0) FROM (SELECT MAX(g.qty) AS qty FROM held_goods(i.warehouse_id,i.product_id) g WHERE g.lot='' GROUP BY g.document) h)::float8 FROM inventory_balances i JOIN warehouses w ON w.id=i.warehouse_id JOIN branches b ON b.id=w.branch_id WHERE i.product_id=$1 AND i.warehouse_id=$2 AND b.company_id=$3`, need.ProductID, warehouseID, companyID).Scan(&qty, &keep)
+				have.lots, have.units, have.keep = lots, toUnits(qty), toUnits(keep)
 				return err
 			})
 			if err != nil {
@@ -184,7 +185,7 @@ func (r *Repository) Suggest(ctx context.Context, companyID, warehouseID int64, 
 		if len(have.lots) == 0 {
 			continue
 		}
-		for _, share := range takeFromLots(have.lots, have.units, toUnits(need.Qty), "") {
+		for _, share := range takeFromLots(have.lots, have.units, toUnits(need.Qty), "", have.keep) {
 			lot := share.lot
 			answers[i] = append(answers[i], LotTaken{ID: lot.ID, Number: lot.LotNumber, Expiry: lot.ExpiryDate, Qty: fromUnits(share.units), Assumed: true, Expired: lot.expired(today)})
 			have.units -= share.units

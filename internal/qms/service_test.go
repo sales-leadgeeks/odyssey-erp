@@ -420,7 +420,8 @@ func TestNormaliseHoldModule(t *testing.T) {
 		{"grn", HoldModuleGRN},
 		{" Product", HoldModuleProduct},
 		{"INSPECTION", HoldModuleInspection},
-		{"procurement", "PROCUREMENT"},
+		{"procurement", HoldModuleGRN},
+		{"MANUFACTURING", HoldModuleWorkOrder},
 		{"", ""},
 	}
 	for _, tt := range tests {

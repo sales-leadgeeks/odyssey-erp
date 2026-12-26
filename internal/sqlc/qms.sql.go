@@ -11,42 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const activeQMSHoldForProduct = `-- name: ActiveQMSHoldForProduct :one
-SELECT h.id, h.reason
-FROM warehouses w
-JOIN branches b ON b.id = w.branch_id
-JOIN qms_holds h ON h.company_id = b.company_id
-WHERE w.id = $1::bigint
-  AND h.product_id = $2::bigint
-  AND h.status = 'ACTIVE'
-  AND (h.warehouse_id IS NULL OR h.warehouse_id = $1::bigint)
-  AND (h.lot_id IS NULL OR $3::bigint = 0 OR lot_on_hold($3::bigint))
-ORDER BY h.id
-LIMIT 1
-`
-
-type ActiveQMSHoldForProductParams struct {
-	WarehouseID int64 `json:"warehouse_id"`
-	ProductID   int64 `json:"product_id"`
-	LotID       int64 `json:"lot_id"`
-}
-
-type ActiveQMSHoldForProductRow struct {
-	ID     int64  `json:"id"`
-	Reason string `json:"reason"`
-}
-
-// The oldest ACTIVE hold blocking an outbound move of the product from the
-// warehouse. The company is the warehouse's (warehouses.branch_id ->
-// branches.company_id). A hold without a warehouse blocks every warehouse of
-// its company; a hold without a lot (or lot_id = 0) blocks every lot.
-func (q *Queries) ActiveQMSHoldForProduct(ctx context.Context, arg ActiveQMSHoldForProductParams) (ActiveQMSHoldForProductRow, error) {
-	row := q.db.QueryRow(ctx, activeQMSHoldForProduct, arg.WarehouseID, arg.ProductID, arg.LotID)
-	var i ActiveQMSHoldForProductRow
-	err := row.Scan(&i.ID, &i.Reason)
-	return i, err
-}
-
 const activeQMSHoldForReference = `-- name: ActiveQMSHoldForReference :one
 SELECT id, reason
 FROM qms_holds
@@ -1152,6 +1116,56 @@ func (q *Queries) GetSupplierQualityBySupplier(ctx context.Context, arg GetSuppl
 	return i, err
 }
 
+const heldGoods = `-- name: HeldGoods :many
+SELECT h.id, h.reason, g.document::text AS document, (g.lot IS NULL)::boolean AS everything, COALESCE(g.lot, '')::text AS lot, COALESCE(g.qty, 0)::numeric(14,4) AS qty
+FROM held_goods($1::bigint, $2::bigint) g JOIN qms_holds h ON h.id = g.hold_id
+WHERE NOT EXISTS (SELECT 1 FROM held_goods($3::bigint, $2::bigint) t WHERE t.lot IS NULL OR t.lot = g.lot AND g.lot <> '')
+ORDER BY h.id
+`
+
+type HeldGoodsParams struct {
+	WarehouseID int64 `json:"warehouse_id"`
+	ProductID   int64 `json:"product_id"`
+	Destination int64 `json:"destination"`
+}
+
+type HeldGoodsRow struct {
+	ID         int64          `json:"id"`
+	Reason     string         `json:"reason"`
+	Document   string         `json:"document"`
+	Everything bool           `json:"everything"`
+	Lot        string         `json:"lot"`
+	Qty        pgtype.Numeric `json:"qty"`
+}
+
+// What active holds keep of a product in a warehouse, the oldest first, without what they keep at the destination as well.
+func (q *Queries) HeldGoods(ctx context.Context, arg HeldGoodsParams) ([]HeldGoodsRow, error) {
+	rows, err := q.db.Query(ctx, heldGoods, arg.WarehouseID, arg.ProductID, arg.Destination)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HeldGoodsRow
+	for rows.Next() {
+		var i HeldGoodsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Reason,
+			&i.Document,
+			&i.Everything,
+			&i.Lot,
+			&i.Qty,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertAudit = `-- name: InsertAudit :one
 
 INSERT INTO audits (company_id, number, title, description, audit_type, status, standard,
@@ -2188,12 +2202,18 @@ func (q *Queries) ListNCRs(ctx context.Context, arg ListNCRsParams) ([]Ncr, erro
 }
 
 const listQMSHolds = `-- name: ListQMSHolds :many
-SELECT id, company_id, reference_module, reference_id, reason, status, created_by, created_at, released_by, released_at
-FROM qms_holds
-WHERE company_id = $1
-  AND ($2::text IS NULL OR reference_module = $2::text)
-  AND ($3::int8 IS NULL OR reference_id = $3::int8)
-ORDER BY created_at DESC, id DESC
+SELECT h.id, h.company_id, h.reference_module, h.reference_id, h.reason, h.status, h.created_by, h.created_at, h.released_by, h.released_at,
+    COALESCE(g.number, o.number, i.name, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
+    raiser.name AS raised_by, COALESCE(releaser.name, '')::text AS released_by_name
+FROM qms_holds h JOIN users raiser ON raiser.id = h.created_by LEFT JOIN users releaser ON releaser.id = h.released_by
+    LEFT JOIN products p ON p.id = h.product_id LEFT JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id
+    LEFT JOIN grns g ON h.reference_module = 'GRN' AND g.id = h.reference_id AND g.company_id = h.company_id
+    LEFT JOIN mrp_work_orders o ON h.reference_module = 'WORK_ORDER' AND o.id = h.reference_id AND o.company_id = h.company_id
+    LEFT JOIN qms_inspections i ON h.reference_module = 'INSPECTION' AND i.id = h.reference_id AND i.company_id = h.company_id
+WHERE h.company_id = $1
+  AND ($2::text IS NULL OR h.reference_module = $2::text)
+  AND ($3::int8 IS NULL OR h.reference_id = $3::int8)
+ORDER BY h.created_at DESC, h.id DESC
 LIMIT $4
 `
 
@@ -2215,9 +2235,15 @@ type ListQMSHoldsRow struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	ReleasedBy      pgtype.Int8        `json:"released_by"`
 	ReleasedAt      pgtype.Timestamptz `json:"released_at"`
+	Document        string             `json:"document"`
+	Product         string             `json:"product"`
+	Warehouse       string             `json:"warehouse"`
+	Lot             string             `json:"lot"`
+	RaisedBy        string             `json:"raised_by"`
+	ReleasedByName  string             `json:"released_by_name"`
 }
 
-// The company's holds, newest first; module and reference_id filter when set.
+// The company's holds, newest first; module and reference_id filter when set. What they are on has names for people.
 func (q *Queries) ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]ListQMSHoldsRow, error) {
 	rows, err := q.db.Query(ctx, listQMSHolds,
 		arg.CompanyID,
@@ -2243,6 +2269,12 @@ func (q *Queries) ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]L
 			&i.CreatedAt,
 			&i.ReleasedBy,
 			&i.ReleasedAt,
+			&i.Document,
+			&i.Product,
+			&i.Warehouse,
+			&i.Lot,
+			&i.RaisedBy,
+			&i.ReleasedByName,
 		); err != nil {
 			return nil, err
 		}
@@ -2594,6 +2626,32 @@ func (q *Queries) ListSupplierQuality(ctx context.Context, arg ListSupplierQuali
 		return nil, err
 	}
 	return items, nil
+}
+
+const lotToHold = `-- name: LotToHold :one
+SELECT l.id FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id
+WHERE b.company_id = $1 AND l.product_id = $2 AND l.lot_number = $3 AND ($4::bigint = 0 OR w.id = $4::bigint)
+ORDER BY l.id LIMIT 1
+`
+
+type LotToHoldParams struct {
+	CompanyID   int64  `json:"company_id"`
+	ProductID   int64  `json:"product_id"`
+	LotNumber   string `json:"lot_number"`
+	WarehouseID int64  `json:"warehouse_id"`
+}
+
+// A row of a lot by its number, in a warehouse if one is given. A hold on it is on the lot wherever it is.
+func (q *Queries) LotToHold(ctx context.Context, arg LotToHoldParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lotToHold,
+		arg.CompanyID,
+		arg.ProductID,
+		arg.LotNumber,
+		arg.WarehouseID,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const maxAuditNumberSuffix = `-- name: MaxAuditNumberSuffix :one

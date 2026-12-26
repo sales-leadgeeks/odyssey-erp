@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -1006,8 +1007,7 @@ func (s *Service) ListComplaints(ctx context.Context, companyID int64, status, s
 // normalised (NormaliseHoldModule), so MRP producers sending "MRP" land as
 // WORK_ORDER. A PRODUCT hold takes ProductID = ReferenceID when unset and
 // refuses a different ProductID (ValidateHoldScope, ErrInvalidHoldScope).
-// Because ActiveQMSHoldForProduct blocks moves by product_id within the
-// hold's company, every hold's scope is checked against the company:
+// Every hold's scope is checked against the company:
 //   - ProductID (any module) must be visible to it (ErrProductNotFound);
 //   - WarehouseID must be one of its warehouses, through branches.company_id
 //     (ErrWarehouseNotFound);
@@ -1122,12 +1122,14 @@ func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID
 	return nil
 }
 
-// ActiveHold implements inventory.HoldChecker: it reports the active hold
-// blocking an outbound move of productID from warehouseID (lotID 0 = any
-// lot). The company is derived from the warehouse. With tx nil the query runs
-// on the pool; "no hold" is (0, "", nil).
-func (s *Service) ActiveHold(ctx context.Context, tx pgx.Tx, productID, warehouseID, lotID int64) (int64, string, error) {
-	return s.repo.ActiveHoldForProduct(ctx, tx, productID, warehouseID, lotID)
+// LotToHold finds a lot of the company by its number, in warehouseID unless it is 0.
+func (s *Service) LotToHold(ctx context.Context, companyID, productID, warehouseID int64, number string) (int64, error) {
+	return s.repo.LotToHold(ctx, companyID, productID, warehouseID, number)
+}
+
+// HeldGoods implements inventory.HoldChecker.
+func (s *Service) HeldGoods(ctx context.Context, tx pgx.Tx, productID, warehouseID, destination int64) ([]inventory.HeldGoods, error) {
+	return s.repo.HeldGoods(ctx, tx, productID, warehouseID, destination)
 }
 
 // ActiveHoldForReference implements inventory.HoldChecker: it reports the
