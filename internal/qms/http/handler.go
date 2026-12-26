@@ -1069,12 +1069,12 @@ func (h *Handler) holdFromForm(r *http.Request) (qms.CreateQualityHoldRequest, e
 	offers := choices.NewService(h.pool)
 	switch {
 	case req.Reason == "" || utf8.RuneCountInString(req.Reason) > 500:
-		return req, shared.NewValidationError("reason", "Tulis alasannya, paling banyak 500 huruf / Write the reason, at most 500 characters")
+		return req, shared.NewValidationError("", "Tulis alasannya, paling banyak 500 huruf / Write the reason, at most 500 characters")
 	case (document == "") == (product == ""):
-		return req, shared.NewValidationError("document", "Sebut dokumen atau produk, salah satu / Name a document or a product, one of them")
+		return req, shared.NewValidationError("", "Sebut dokumen atau produk, salah satu / Name a document or a product, one of them")
 	case document != "":
 		if lot != "" || warehouse > 0 {
-			return req, shared.NewValidationError("lot", "Lot dan gudang hanya untuk produk / A lot and a warehouse are for a product only")
+			return req, shared.NewValidationError("", "Lot dan gudang hanya untuk produk / A lot and a warehouse are for a product only")
 		}
 		id, _, kind, err := offers.Document(r.Context(), req.CompanyID, document, choices.GoodsReceipt, choices.WorkOrder)
 		req.ReferenceModule, req.ReferenceID = holdDocuments[kind], id

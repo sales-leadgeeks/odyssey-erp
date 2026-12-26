@@ -2,7 +2,6 @@ package treasury
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,8 +18,8 @@ import (
 // Rules are what a company decides about payments that go out in batches, about its cash forecast and about bank feeds.
 type Rules struct {
 	automation.Settings
-	Policy  PaymentPolicy
-	Version string // of what was read; saving compares it
+	Policy  PaymentPolicy // its holidays are there too when the bank takes payments every day, for when that changes
+	Version string        // of what was read; saving compares it
 }
 
 // Closed says why the bank takes no payments at a moment, and nothing when it does.
@@ -47,8 +46,8 @@ type RulesRepository struct{ pool *pgxpool.Pool }
 
 func NewRulesRepository(pool *pgxpool.Pool) *RulesRepository { return &RulesRepository{pool: pool} }
 
-const rulesVersion = `SELECT md5(s::text||COALESCE((SELECT p::text||COALESCE((SELECT string_agg(h.holiday_date::text,',' ORDER BY h.holiday_date) FROM treasury_payment_calendar_holidays h WHERE h.calendar_id=p.calendar_id),'')
-	FROM treasury_payment_policies p WHERE p.company_id=s.company_id),'')) FROM finance_automation_settings s WHERE s.company_id=$1 FOR UPDATE`
+const rulesVersion = `SELECT md5(s::text||COALESCE((SELECT p::text FROM treasury_payment_policies p WHERE p.company_id=s.company_id),'')
+	||COALESCE((SELECT string_agg(h.holiday_date::text,',' ORDER BY h.calendar_id,h.holiday_date) FROM treasury_payment_calendars c JOIN treasury_payment_calendar_holidays h ON h.calendar_id=c.id WHERE c.company_id=s.company_id),'')) FROM finance_automation_settings s WHERE s.company_id=$1 FOR UPDATE`
 
 // Rules reads the rules of a company. One that has saved none has the strict ones: nobody approves what they proposed.
 func (r *RulesRepository) Rules(ctx context.Context, companyID int64) (rules Rules, err error) {
@@ -66,7 +65,16 @@ func readRules(ctx context.Context, tx pgx.Tx, companyID int64) (rules Rules, er
 	if rules.Settings, err = automation.NewRepositoryOn(tx).Settings(ctx, companyID); err != nil {
 		return rules, err
 	}
-	rules.Policy, err = (&PGRepository{queries: sqlc.New(tx)}).GetPaymentPolicy(ctx, companyID)
+	if rules.Policy, err = (&PGRepository{queries: sqlc.New(tx)}).GetPaymentPolicy(ctx, companyID); err != nil {
+		return rules, err
+	}
+	rules.PaymentMakerCheckerEnabled = rules.PaymentMakerCheckerEnabled || rules.Policy.RequiresMakerChecker // kept twice
+	if rules.Policy.CalendarID == nil {
+		var rows pgx.Rows
+		if rows, err = tx.Query(ctx, `SELECT holiday_date FROM treasury_payment_calendar_holidays WHERE calendar_id=(SELECT MAX(id) FROM treasury_payment_calendars WHERE company_id=$1) ORDER BY 1`, companyID); err == nil {
+			rules.Policy.Holidays, err = pgx.CollectRows(rows, pgx.RowTo[time.Time])
+		}
+	}
 	return rules, err
 }
 
@@ -87,34 +95,37 @@ func (r *RulesRepository) Save(ctx context.Context, rules Rules, workingDays boo
 		if before.Version != rules.Version {
 			return shared.ErrChangedMeanwhile
 		}
+		// Not on the page: nothing uses them yet.
+		rules.P2PAutoPostEnabled, rules.AssetOperationsEnabled = before.P2PAutoPostEnabled, before.AssetOperationsEnabled
 		if _, err := automation.NewRepositoryOn(tx).SaveSettings(ctx, rules.Settings); err != nil {
 			return err
 		}
-		calendar := before.Policy.CalendarID
-		if !workingDays {
-			calendar = nil
-		} else if calendar == nil {
-			// The days of an earlier calendar are still there when somebody switches it on again.
+		days := before.Policy.CalendarID
+		if days == nil && (workingDays || len(rules.Policy.Holidays) > 0) {
 			var id int64
-			err := tx.QueryRow(ctx, `SELECT id FROM treasury_payment_calendars WHERE company_id=$1 ORDER BY id DESC LIMIT 1`, rules.CompanyID).Scan(&id)
-			if errors.Is(err, pgx.ErrNoRows) {
+			err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(id),0) FROM treasury_payment_calendars WHERE company_id=$1`, rules.CompanyID).Scan(&id)
+			if err == nil && id == 0 {
 				err = tx.QueryRow(ctx, `INSERT INTO treasury_payment_calendars(company_id,name) VALUES($1,'Bank') RETURNING id`, rules.CompanyID).Scan(&id)
 			}
 			if err != nil {
 				return err
 			}
-			calendar = &id
+			days = &id
+		}
+		calendar := days
+		if !workingDays {
+			calendar = nil
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO treasury_payment_policies(company_id,calendar_id,max_batch_amount,max_item_amount,cut_off_time,requires_maker_checker) VALUES($1,$2,NULLIF($3,'')::numeric,NULLIF($4,'')::numeric,NULLIF($5,'')::time,$6)
 			ON CONFLICT (company_id) DO UPDATE SET calendar_id=EXCLUDED.calendar_id,max_batch_amount=EXCLUDED.max_batch_amount,max_item_amount=EXCLUDED.max_item_amount,cut_off_time=EXCLUDED.cut_off_time,requires_maker_checker=EXCLUDED.requires_maker_checker,updated_at=NOW()`,
 			rules.CompanyID, calendar, string(rules.Policy.MaxBatchAmount), string(rules.Policy.MaxItemAmount), rules.Policy.cutOff(), rules.Policy.RequiresMakerChecker); err != nil {
 			return err
 		}
-		if calendar != nil {
-			if _, err := tx.Exec(ctx, `DELETE FROM treasury_payment_calendar_holidays WHERE calendar_id=$1`, *calendar); err != nil {
+		if days != nil {
+			if _, err := tx.Exec(ctx, `DELETE FROM treasury_payment_calendar_holidays WHERE calendar_id=$1`, *days); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO treasury_payment_calendar_holidays(calendar_id,holiday_date) SELECT $1,d FROM UNNEST($2::date[]) d ON CONFLICT DO NOTHING`, *calendar, rules.Policy.Holidays); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO treasury_payment_calendar_holidays(calendar_id,holiday_date) SELECT $1,d FROM UNNEST($2::date[]) d ON CONFLICT DO NOTHING`, *days, rules.Policy.Holidays); err != nil {
 				return err
 			}
 		}

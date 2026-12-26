@@ -1,0 +1,63 @@
+{{ define "pages/finance/supplier_accounts.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Rekening pemasok / Bank accounts of suppliers{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $may := .Data.May }}{{ $form := .Data.Form }}{{ $user := .Data.User }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Rekening pemasok / Bank accounts of suppliers</h1>
+            <p class="page-subtitle">Batch pembayaran hanya membayar ke rekening yang sudah disetujui orang lain. / Payment batches pay only to accounts that somebody else has approved.</p>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ if $may.Propose }}
+        <section class="card" aria-labelledby="record">
+            <h2 class="card__title" id="record">Catat rekening / Record an account</h2>
+            {{ with .Data.Problem }}<div class="alert alert-error mt-4" role="alert">{{ . }}</div>{{ end }}
+            <form method="post" action="/finance/treasury/accounts" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <label class="form-group"><span class="form-label">Pemasok / Supplier</span><select class="form-select" name="supplier_id" required><option value="">—</option>{{ range .Data.Suppliers }}<option value="{{ .ID }}"{{ if eq (print .ID) $form.Supplier }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+                    <label class="form-group"><span class="form-label">Atas nama, bila bukan nama pemasok / Holder, if not the name of the supplier</span><input class="form-input" name="holder" maxlength="255" autocomplete="off" value="{{ $form.Holder }}"></label>
+                    <label class="form-group"><span class="form-label">Bank</span><input class="form-input" name="bank_name" maxlength="255" required autocomplete="off" value="{{ $form.Bank }}"></label>
+                    <label class="form-group"><span class="form-label">Kode bank / Bank code</span><input class="form-input" name="routing_number" maxlength="100" autocomplete="off" value="{{ $form.BankCode }}"></label>
+                    <label class="form-group"><span class="form-label">Nomor rekening / Account number</span><input class="form-input" name="account_number" maxlength="100" required autocomplete="off" value="{{ $form.Number }}"></label>
+                    <label class="form-group"><span class="form-label">Mata uang / Currency</span><input class="form-input" name="currency" maxlength="3" required value="{{ $form.Currency }}"></label>
+                    <label class="form-group"><span class="form-label">Bukti, misalnya nomor surat pemasok / Evidence, for example the letter of the supplier</span><input class="form-input" name="evidence_ref" maxlength="255" required autocomplete="off" value="{{ $form.Evidence }}"></label>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Catat / Record</button>
+            </form>
+        </section>
+        {{ end }}
+        <section class="card mt-6" aria-labelledby="accounts">
+            <h2 class="card__title" id="accounts">Rekening / Accounts</h2>
+            <form method="get" action="/finance/treasury/accounts" class="form-grid mt-4" role="search">
+                <label class="form-group"><span class="form-label">Cari pemasok, bank, atau nomor / Find a supplier, bank, or number</span><input class="form-input" name="search" maxlength="100" value="{{ .Data.Search }}"></label>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Cari / Find</button></div>
+            </form>
+            {{ if .Data.More }}<p class="text-muted">Hanya 500 baris pertama yang tampil; persempit pencarian. / Only the first 500 rows are shown; narrow the search.</p>{{ end }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="accounts">
+                <thead><tr><th>Pemasok / Supplier</th><th>Rekening / Account</th><th>Bukti / Evidence</th><th>Status</th><th>Tindakan / Actions</th></tr></thead>
+                <tbody>{{ range .Data.Accounts }}<tr>
+                    <td><div>{{ .Supplier }}</div>{{ if ne .Supplier .Holder }}<div class="text-muted">{{ .Holder }}</div>{{ end }}</td>
+                    <td><div><span>{{ .BankName }}</span>{{ with .RoutingNumber }} <span class="text-muted">{{ . }}</span>{{ end }}</div><div><code>{{ .AccountNumber }}</code> <span class="text-muted">{{ .Currency }}</span></div></td>
+                    <td><div>{{ .Evidence }}</div><div class="text-muted"><span>{{ .RecordedBy }}</span> <span>{{ .CreatedAt.Time.Format "02 Jan 2006" }}</span></div></td>
+                    <td>{{ if .EffectiveTo.Valid }}<span class="badge badge--neutral">Ditutup / Closed</span>{{ else if eq .VerificationStatus "PENDING_APPROVAL" }}<span class="badge badge--warning">Menunggu persetujuan / Waiting for approval</span>{{ else if eq .VerificationStatus "REJECTED" }}<span class="badge badge--error">Ditolak / Rejected</span>{{ else if .HoldPayments }}<span class="badge badge--error">Ditahan / On hold</span>{{ else }}<span class="badge badge--success">Disetujui / Approved</span>{{ end }}
+                        {{ with .ApprovedBy }}<div class="text-muted">{{ . }}</div>{{ end }}{{ with .Note }}<div class="text-muted">{{ . }}</div>{{ end }}</td>
+                    <td>{{ if not .EffectiveTo.Valid }}
+                        {{ $base := printf "/finance/treasury/bank-accounts/%d" .ID }}
+                        {{ if and (eq .VerificationStatus "PENDING_APPROVAL") $may.Approve }}<form method="post" action="{{ $base }}/approve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Setujui / Approve</button></form>{{ end }}
+                        {{ if or $may.Propose $may.Approve $may.Execute }}<details><summary class="btn btn--ghost btn--sm">Lainnya / More</summary><form method="post" class="inline-form mt-4">
+                            <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                            <input class="form-input" name="reason" required maxlength="1000" aria-label="Alasan / Reason" placeholder="Alasan / Reason">
+                            {{ if and (eq .VerificationStatus "PENDING_APPROVAL") $may.Approve }}<button type="submit" formaction="{{ $base }}/reject" class="btn btn--secondary btn--sm">Tolak / Reject</button>{{ end }}
+                            {{ if and (eq .VerificationStatus "VERIFIED") (not .HoldPayments) }}<button type="submit" formaction="{{ $base }}/hold" class="btn btn--secondary btn--sm">Tahan / Hold</button>{{ end }}
+                            {{ if and (eq .VerificationStatus "VERIFIED") .HoldPayments $may.Approve }}<button type="submit" formaction="{{ $base }}/release" class="btn btn--secondary btn--sm">Lepas / Release</button>{{ end }}
+                            <button type="submit" formaction="{{ $base }}/close" class="btn btn--secondary btn--sm">Tutup / Close</button>
+                        </form></details>{{ end }}{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada rekening / No accounts yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

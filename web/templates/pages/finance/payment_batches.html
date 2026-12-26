@@ -1,0 +1,35 @@
+{{ define "pages/finance/payment_batches.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Batch pembayaran / Payment batches{{ end }}
+{{ define "content" }}
+{{ $status := .Data.Status }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Batch pembayaran / Payment batches</h1>
+            <p class="page-subtitle">Beberapa pembayaran ke pemasok yang disetujui dan dikirim ke bank bersama-sama. / Several payments to suppliers that are approved and go to the bank together.</p>
+        </div>
+        <div class="page-header__actions">{{ if .Data.May.Propose }}<a href="/finance/treasury/batches/new" class="btn btn--primary">Usulkan pembayaran / Propose payments</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        <form method="get" action="/finance/treasury/batches" class="card form-grid">
+            <label class="form-group"><span class="form-label">Status</span><select class="form-select" name="status"><option value="" data-bilingual>Semua / All</option>{{ range .Data.Statuses }}<option value="{{ . }}" data-bilingual{{ if eq . $status }} selected{{ end }}>{{ if eq . "DRAFT" }}Konsep / Draft{{ else if eq . "PENDING_APPROVAL" }}Menunggu persetujuan / Waiting for approval{{ else if eq . "APPROVED" }}Disetujui / Approved{{ else if eq . "PROCESSING" }}Sedang dikirim / Being sent{{ else if eq . "EXPORTED" }}Di bank / At the bank{{ else if eq . "SETTLED" }}Dibayar / Paid{{ else }}Dibatalkan / Cancelled{{ end }}</option>{{ end }}</select></label>
+            <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></div>
+        </form>
+        <section class="card mt-6">
+            {{ if .Data.More }}<p class="text-muted">Hanya 500 batch terakhir yang tampil. / Only the last 500 batches are shown.</p>{{ end }}
+            <div class="table-wrap"><table class="table">
+                <caption class="sr-only">Batch pembayaran / Payment batches</caption>
+                <thead><tr><th>Batch</th><th>Status</th><th class="text-right">Pembayaran / Payments</th><th class="text-right">Jumlah / Amount</th><th>Diusulkan / Proposed</th><th>Disetujui / Approved</th></tr></thead>
+                <tbody>{{ range .Data.Batches }}<tr>
+                    <td><a href="/finance/treasury/batches/{{ .ID }}">{{ .ReferenceCode }}</a></td>
+                    <td>{{ template "partials/finance/batch_status.html" .Status }}</td>
+                    <td class="text-right">{{ .Payments }}</td>
+                    <td class="text-right">{{ formatCurrency .Currency .Total }}</td>
+                    <td><span>{{ .ProposedBy }}</span> <span class="text-muted">{{ .CreatedAt.Time.Format "02 Jan 2006" }}</span></td>
+                    <td>{{ or .ApprovedBy "—" }}</td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada batch / No batches yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

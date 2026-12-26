@@ -15,6 +15,7 @@ import (
 type Handler struct {
 	service    *Service
 	operations *OperationsHandler
+	pages      *Pages
 }
 
 func NewHandler(service *Service) *Handler {
@@ -64,19 +65,23 @@ func (h *Handler) MountScopedRoutes(r chi.Router, require func(...string) func(h
 		r.Route("/operations", h.operations.MountRoutes)
 	}
 	h.operations.mountRules(r, require)
+	pages := h.pages
+	if pages != nil {
+		pages.mount(r, require)
+	}
 	r.With(require(shared.PermFinancePaymentView)).Get("/suppliers/{supplier_id}/bank-accounts", h.ListBankAccounts)
 	r.With(require(shared.PermFinancePaymentPropose)).Post("/suppliers/{supplier_id}/bank-accounts", h.AddBankAccount)
-	r.With(require(shared.PermFinancePaymentApprove)).Post("/bank-accounts/{id}/approve", h.ApproveBankAccount)
+	r.With(require(shared.PermFinancePaymentApprove)).Post("/bank-accounts/{id}/approve", either(pages.accountAction, h.ApproveBankAccount))
 
-	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches", h.CreateBatch)
+	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches", either(pages.propose, h.CreateBatch))
 	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches/{id}/items", h.AddBatchItem)
 	r.With(require(shared.PermFinancePaymentPropose)).Delete("/batches/{id}/items/{item_id}", h.RemoveBatchItem)
-	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches/{id}/submit", h.SubmitBatch)
-	r.With(require(shared.PermFinancePaymentApprove)).Post("/batches/{id}/approve", h.ApproveBatch)
-	r.With(require(shared.PermFinancePaymentExport)).Post("/batches/{id}/export", h.ExportBatch)
+	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches/{id}/submit", either(pages.batchAction, h.SubmitBatch))
+	r.With(require(shared.PermFinancePaymentApprove)).Post("/batches/{id}/approve", either(pages.batchAction, h.ApproveBatch))
+	r.With(require(shared.PermFinancePaymentExport)).Post("/batches/{id}/export", either(pages.batchAction, h.ExportBatch))
 	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/execute", h.ExecuteBatch)
-	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/settle", h.SettleBatch)
-	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/cancel", h.CancelBatch)
+	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/settle", either(pages.batchAction, h.SettleBatch))
+	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/cancel", either(pages.batchAction, h.CancelBatch))
 }
 
 func (h *Handler) AddBankAccount(w http.ResponseWriter, r *http.Request) {
@@ -97,13 +102,14 @@ func (h *Handler) AddBankAccount(w http.ResponseWriter, r *http.Request) {
 		RoutingNumber string `json:"routing_number"`
 		Currency      string `json:"currency"`
 		EvidenceRef   string `json:"evidence_ref"`
+		Holder        string `json:"holder"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
 		return
 	}
 
-	account, err := h.service.AddBankAccount(r.Context(), identity.CompanyID, supplierID, identity.UserID, payload.BankName, payload.AccountNumber, payload.RoutingNumber, payload.Currency, payload.EvidenceRef)
+	account, err := h.service.AddBankAccount(r.Context(), identity.CompanyID, supplierID, identity.UserID, payload.BankName, payload.AccountNumber, payload.RoutingNumber, payload.Currency, payload.EvidenceRef, payload.Holder)
 	if err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, err)
 		return
@@ -350,7 +356,7 @@ func (h *Handler) CancelBatch(w http.ResponseWriter, r *http.Request) {
 		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
 		return
 	}
-	batch, err := h.service.CancelBatch(r.Context(), identity.CompanyID, batchID, identity.UserID, payload.Reason)
+	batch, err := h.service.CancelBatch(r.Context(), identity.CompanyID, batchID, identity.UserID, payload.Reason, true)
 	if err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, err)
 		return

@@ -340,7 +340,7 @@ func treasuryLookups(pool *pgxpool.Pool) []ownedLookup {
 	return []ownedLookup{
 		{name: "account of a supplier", table: "treasury_supplier_bank_accounts", insert: account, call: found(r.GetSupplierBankAccount)},
 		{name: "account of a supplier verified", table: "treasury_supplier_bank_accounts", insert: account, changes: true, call: func(ctx context.Context, company, id int64) error {
-			_, err := r.UpdateSupplierBankAccountVerification(ctx, treasury.SupplierBankAccountVerificationUpdate{CompanyID: company, ID: id, VerificationStatus: "VERIFIED"})
+			_, err := r.ChangeSupplierBankAccount(ctx, treasury.SupplierBankAccountChange{Was: treasury.SupplierBankAccount{ID: id, CompanyID: company, VerificationStatus: "UNVERIFIED", HoldPayments: true}, VerificationStatus: "VERIFIED"})
 			return err
 		}},
 		{name: "payment batch", table: "treasury_payment_batches", insert: batch("DRAFT"), call: found(r.GetPaymentBatch)},

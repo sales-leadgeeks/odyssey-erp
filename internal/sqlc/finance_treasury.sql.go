@@ -52,14 +52,53 @@ func (q *Queries) APInvoiceEligibleForTreasuryPayment(ctx context.Context, arg A
 	return exists, err
 }
 
+const activeBankAccounts = `-- name: ActiveBankAccounts :many
+SELECT k.id, k.name, k.account_number
+FROM bank_accounts k JOIN accounts a ON a.id = k.gl_account_id AND a.is_active AND (a.company_id = k.company_id OR a.company_id IS NULL)
+WHERE k.company_id = $1::bigint AND k.currency = $2 AND k.is_active
+ORDER BY k.name, k.id
+`
+
+type ActiveBankAccountsParams struct {
+	CompanyID int64  `json:"company_id"`
+	Currency  string `json:"currency"`
+}
+
+type ActiveBankAccountsRow struct {
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	AccountNumber string `json:"account_number"`
+}
+
+// From which a company can pay in a currency: they need an account in its ledger.
+func (q *Queries) ActiveBankAccounts(ctx context.Context, arg ActiveBankAccountsParams) ([]ActiveBankAccountsRow, error) {
+	rows, err := q.db.Query(ctx, activeBankAccounts, arg.CompanyID, arg.Currency)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ActiveBankAccountsRow
+	for rows.Next() {
+		var i ActiveBankAccountsRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.AccountNumber); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createTreasurySupplierBankAccount = `-- name: CreateTreasurySupplierBankAccount :one
 INSERT INTO treasury_supplier_bank_accounts (
     company_id, supplier_id, bank_name, account_number, routing_number, 
     currency, effective_from, effective_to, verification_status, evidence_ref, 
-    hold_payments, created_by
+    hold_payments, created_by, holder
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, 'PENDING_APPROVAL', $9, TRUE, $10
-) RETURNING id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at
+    $1, $2, $3, $4, $5, $6, $7, $8, 'PENDING_APPROVAL', $9, TRUE, $10, $11
+) RETURNING id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at, holder, note
 `
 
 type CreateTreasurySupplierBankAccountParams struct {
@@ -73,6 +112,7 @@ type CreateTreasurySupplierBankAccountParams struct {
 	EffectiveTo   pgtype.Timestamptz `json:"effective_to"`
 	EvidenceRef   pgtype.Text        `json:"evidence_ref"`
 	CreatedBy     int64              `json:"created_by"`
+	Holder        string             `json:"holder"`
 }
 
 func (q *Queries) CreateTreasurySupplierBankAccount(ctx context.Context, arg CreateTreasurySupplierBankAccountParams) (TreasurySupplierBankAccount, error) {
@@ -87,6 +127,7 @@ func (q *Queries) CreateTreasurySupplierBankAccount(ctx context.Context, arg Cre
 		arg.EffectiveTo,
 		arg.EvidenceRef,
 		arg.CreatedBy,
+		arg.Holder,
 	)
 	var i TreasurySupplierBankAccount
 	err := row.Scan(
@@ -106,6 +147,8 @@ func (q *Queries) CreateTreasurySupplierBankAccount(ctx context.Context, arg Cre
 		&i.ApprovedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Holder,
+		&i.Note,
 	)
 	return i, err
 }
@@ -135,7 +178,7 @@ func (q *Queries) GetTreasuryPaymentPolicy(ctx context.Context, companyID int64)
 }
 
 const getTreasurySupplierBankAccount = `-- name: GetTreasurySupplierBankAccount :one
-SELECT id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at FROM treasury_supplier_bank_accounts WHERE company_id = $1 AND id = $2
+SELECT id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at, holder, note FROM treasury_supplier_bank_accounts WHERE company_id = $1 AND id = $2
 `
 
 type GetTreasurySupplierBankAccountParams struct {
@@ -163,12 +206,14 @@ func (q *Queries) GetTreasurySupplierBankAccount(ctx context.Context, arg GetTre
 		&i.ApprovedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Holder,
+		&i.Note,
 	)
 	return i, err
 }
 
 const listTreasurySupplierBankAccounts = `-- name: ListTreasurySupplierBankAccounts :many
-SELECT id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at FROM treasury_supplier_bank_accounts 
+SELECT id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at, holder, note FROM treasury_supplier_bank_accounts 
 WHERE supplier_id = $1 AND company_id = $2
 ORDER BY effective_from DESC
 `
@@ -204,6 +249,8 @@ func (q *Queries) ListTreasurySupplierBankAccounts(ctx context.Context, arg List
 			&i.ApprovedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Holder,
+			&i.Note,
 		); err != nil {
 			return nil, err
 		}
@@ -231,6 +278,184 @@ func (q *Queries) SupplierBelongsToCompany(ctx context.Context, arg SupplierBelo
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const treasuryAccountsPage = `-- name: TreasuryAccountsPage :many
+SELECT a.id, a.supplier_id, s.name AS supplier, COALESCE(NULLIF(a.holder, ''), s.name)::text AS holder, a.bank_name, COALESCE(a.routing_number, '')::text AS routing_number, a.account_number, a.currency, COALESCE(a.evidence_ref, '')::text AS evidence,
+    a.verification_status, a.hold_payments, a.note, a.created_at, a.created_by, a.effective_to, COALESCE(c.name, '')::text AS recorded_by, COALESCE(v.name, '')::text AS approved_by
+FROM treasury_supplier_bank_accounts a JOIN suppliers s ON s.id = a.supplier_id AND s.company_id = a.company_id LEFT JOIN users c ON c.id = a.created_by LEFT JOIN users v ON v.id = a.approved_by
+WHERE a.company_id = $1 AND ($2::text = '' OR POSITION(LOWER($2::text) IN LOWER(s.name || ' ' || a.holder || ' ' || a.bank_name || ' ' || a.account_number)) > 0)
+ORDER BY a.verification_status = 'PENDING_APPROVAL' DESC, a.effective_to IS NOT NULL, s.name, a.id DESC
+LIMIT 501
+`
+
+type TreasuryAccountsPageParams struct {
+	CompanyID int64  `json:"company_id"`
+	Search    string `json:"search"`
+}
+
+type TreasuryAccountsPageRow struct {
+	ID                 int64              `json:"id"`
+	SupplierID         int64              `json:"supplier_id"`
+	Supplier           string             `json:"supplier"`
+	Holder             string             `json:"holder"`
+	BankName           string             `json:"bank_name"`
+	RoutingNumber      string             `json:"routing_number"`
+	AccountNumber      string             `json:"account_number"`
+	Currency           string             `json:"currency"`
+	Evidence           string             `json:"evidence"`
+	VerificationStatus string             `json:"verification_status"`
+	HoldPayments       bool               `json:"hold_payments"`
+	Note               string             `json:"note"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	CreatedBy          int64              `json:"created_by"`
+	EffectiveTo        pgtype.Timestamptz `json:"effective_to"`
+	RecordedBy         string             `json:"recorded_by"`
+	ApprovedBy         string             `json:"approved_by"`
+}
+
+// Those that wait for a decision come first.
+func (q *Queries) TreasuryAccountsPage(ctx context.Context, arg TreasuryAccountsPageParams) ([]TreasuryAccountsPageRow, error) {
+	rows, err := q.db.Query(ctx, treasuryAccountsPage, arg.CompanyID, arg.Search)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TreasuryAccountsPageRow
+	for rows.Next() {
+		var i TreasuryAccountsPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SupplierID,
+			&i.Supplier,
+			&i.Holder,
+			&i.BankName,
+			&i.RoutingNumber,
+			&i.AccountNumber,
+			&i.Currency,
+			&i.Evidence,
+			&i.VerificationStatus,
+			&i.HoldPayments,
+			&i.Note,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.EffectiveTo,
+			&i.RecordedBy,
+			&i.ApprovedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const treasuryInvoicesToPay = `-- name: TreasuryInvoicesToPay :many
+SELECT x.id, x.number, x.supplier_id, x.supplier, x.due_at, x.open::text AS open
+FROM (
+    SELECT i.id, i.number, i.supplier_id, s.name AS supplier, i.due_at,
+        i.total - COALESCE((SELECT w.due FROM ap_invoice_withholding w WHERE w.ap_invoice_id = i.id), 0)
+            - COALESCE((SELECT SUM(p.amount) FROM ap_payment_allocations p WHERE p.ap_invoice_id = i.id), 0)
+            - COALESCE((SELECT SUM(d.amount) FROM ap_debit_note_allocations d WHERE d.ap_invoice_id = i.id), 0)
+            - COALESCE((SELECT SUM(r.amount) FROM treasury_reserved_items r WHERE r.ap_invoice_id = i.id), 0) AS open
+    FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id AND s.company_id = $1::bigint
+    WHERE i.status = 'POSTED' AND i.currency = $2 AND i.due_at::date <= $3::date
+) x
+WHERE x.open > 0
+ORDER BY x.due_at, x.supplier, x.id
+LIMIT 501
+`
+
+type TreasuryInvoicesToPayParams struct {
+	CompanyID int64       `json:"company_id"`
+	Currency  string      `json:"currency"`
+	Until     pgtype.Date `json:"until"`
+}
+
+type TreasuryInvoicesToPayRow struct {
+	ID         int64       `json:"id"`
+	Number     string      `json:"number"`
+	SupplierID int64       `json:"supplier_id"`
+	Supplier   string      `json:"supplier"`
+	DueAt      pgtype.Date `json:"due_at"`
+	Open       string      `json:"open"`
+}
+
+// What is left of the invoices of a company for the supplier, less what is in a batch already. Withheld tax does not go to
+// the supplier.
+func (q *Queries) TreasuryInvoicesToPay(ctx context.Context, arg TreasuryInvoicesToPayParams) ([]TreasuryInvoicesToPayRow, error) {
+	rows, err := q.db.Query(ctx, treasuryInvoicesToPay, arg.CompanyID, arg.Currency, arg.Until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TreasuryInvoicesToPayRow
+	for rows.Next() {
+		var i TreasuryInvoicesToPayRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.SupplierID,
+			&i.Supplier,
+			&i.DueAt,
+			&i.Open,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const treasuryPayableAccounts = `-- name: TreasuryPayableAccounts :many
+SELECT a.id, a.supplier_id, a.bank_name, a.account_number
+FROM treasury_supplier_bank_accounts a
+WHERE a.company_id = $1 AND a.currency = $2 AND a.verification_status = 'VERIFIED' AND NOT a.hold_payments AND a.effective_from <= NOW() AND (a.effective_to IS NULL OR a.effective_to >= NOW())
+ORDER BY a.supplier_id, a.id DESC
+`
+
+type TreasuryPayableAccountsParams struct {
+	CompanyID int64  `json:"company_id"`
+	Currency  string `json:"currency"`
+}
+
+type TreasuryPayableAccountsRow struct {
+	ID            int64  `json:"id"`
+	SupplierID    int64  `json:"supplier_id"`
+	BankName      string `json:"bank_name"`
+	AccountNumber string `json:"account_number"`
+}
+
+// The bank accounts to which a company may pay in a currency today.
+func (q *Queries) TreasuryPayableAccounts(ctx context.Context, arg TreasuryPayableAccountsParams) ([]TreasuryPayableAccountsRow, error) {
+	rows, err := q.db.Query(ctx, treasuryPayableAccounts, arg.CompanyID, arg.Currency)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TreasuryPayableAccountsRow
+	for rows.Next() {
+		var i TreasuryPayableAccountsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SupplierID,
+			&i.BankName,
+			&i.AccountNumber,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const treasuryPaymentHolidays = `-- name: TreasuryPaymentHolidays :many
@@ -262,29 +487,40 @@ func (q *Queries) TreasuryPaymentHolidays(ctx context.Context, companyID int64) 
 
 const updateTreasurySupplierBankAccountVerification = `-- name: UpdateTreasurySupplierBankAccountVerification :one
 UPDATE treasury_supplier_bank_accounts
-SET verification_status = $2,
-    hold_payments = $3,
-    approved_by = $4,
+SET verification_status = $1,
+    hold_payments = $2,
+    approved_by = COALESCE($3, approved_by),
+    effective_to = COALESCE($4, effective_to),
+    note = $5,
     updated_at = NOW()
-WHERE id = $1 AND company_id = $5
-RETURNING id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at
+WHERE id = $6 AND company_id = $7 AND verification_status = $8 AND hold_payments = $9 AND effective_to IS NULL
+RETURNING id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at, holder, note
 `
 
 type UpdateTreasurySupplierBankAccountVerificationParams struct {
-	ID                 int64       `json:"id"`
-	VerificationStatus string      `json:"verification_status"`
-	HoldPayments       bool        `json:"hold_payments"`
-	ApprovedBy         pgtype.Int8 `json:"approved_by"`
-	CompanyID          int64       `json:"company_id"`
+	VerificationStatus string             `json:"verification_status"`
+	HoldPayments       bool               `json:"hold_payments"`
+	ApprovedBy         pgtype.Int8        `json:"approved_by"`
+	EffectiveTo        pgtype.Timestamptz `json:"effective_to"`
+	Note               string             `json:"note"`
+	ID                 int64              `json:"id"`
+	CompanyID          int64              `json:"company_id"`
+	Was                string             `json:"was"`
+	WasHeld            bool               `json:"was_held"`
 }
 
+// Nothing, when somebody has changed the account since it was read.
 func (q *Queries) UpdateTreasurySupplierBankAccountVerification(ctx context.Context, arg UpdateTreasurySupplierBankAccountVerificationParams) (TreasurySupplierBankAccount, error) {
 	row := q.db.QueryRow(ctx, updateTreasurySupplierBankAccountVerification,
-		arg.ID,
 		arg.VerificationStatus,
 		arg.HoldPayments,
 		arg.ApprovedBy,
+		arg.EffectiveTo,
+		arg.Note,
+		arg.ID,
 		arg.CompanyID,
+		arg.Was,
+		arg.WasHeld,
 	)
 	var i TreasurySupplierBankAccount
 	err := row.Scan(
@@ -304,6 +540,8 @@ func (q *Queries) UpdateTreasurySupplierBankAccountVerification(ctx context.Cont
 		&i.ApprovedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Holder,
+		&i.Note,
 	)
 	return i, err
 }

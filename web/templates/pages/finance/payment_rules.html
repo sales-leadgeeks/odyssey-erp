@@ -32,12 +32,12 @@
         <section class="card mt-6" aria-labelledby="forecast">
             <h2 class="card__title" id="forecast">Prakiraan kas / Cash forecast</h2>
             <label class="check mt-4"><input class="check__input" type="checkbox" name="forecast"{{ if $rules.CashForecastEnabled }} checked{{ end }}> <span>Buat prakiraan setiap malam / Make a forecast every night</span></label>
-            <label class="form-group mt-4"><span class="form-label">Berapa minggu ke depan / How many weeks ahead</span><input class="form-input" type="number" name="forecast_weeks" min="1" max="26" required value="{{ $rules.ForecastHorizonWeeks }}"></label>
+            <label class="form-group mt-4"><span class="form-label">Berapa minggu ke depan / How many weeks ahead</span><input class="form-input" type="number" name="forecast_weeks" min="1" max="26" required value="{{ $text.Weeks }}"></label>
         </section>
         <section class="card mt-6" aria-labelledby="feeds">
             <h2 class="card__title" id="feeds">Mutasi bank / Bank transactions</h2>
             <label class="check mt-4"><input class="check__input" type="checkbox" name="bank_feeds"{{ if $rules.BankFeedAutoSyncEnabled }} checked{{ end }}> <span>Ambil mutasi dari bank yang terhubung secara otomatis / Fetch transactions of connected banks automatically</span></label>
-            <label class="form-group mt-4"><span class="form-label">Setiap berapa menit / Every how many minutes</span><input class="form-input" type="number" name="bank_feed_minutes" min="15" max="10080" required value="{{ $rules.BankFeedSyncIntervalMinutes }}"></label>
+            <label class="form-group mt-4"><span class="form-label">Setiap berapa menit / Every how many minutes</span><input class="form-input" type="number" name="bank_feed_minutes" min="15" max="10080" required value="{{ $text.Minutes }}"></label>
         </section>
         <button type="submit" class="btn btn--primary mt-6">Simpan / Save</button>
     </form>

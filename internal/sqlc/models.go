@@ -6301,6 +6301,8 @@ type TreasuryPaymentBatch struct {
 	SettledBy           pgtype.Int8        `json:"settled_by"`
 	PaymentConnectionID pgtype.Int8        `json:"payment_connection_id"`
 	SourceBankAccountID pgtype.Int8        `json:"source_bank_account_id"`
+	Note                string             `json:"note"`
+	ExportedFile        []byte             `json:"exported_file"`
 }
 
 type TreasuryPaymentBatchItem struct {
@@ -6368,6 +6370,8 @@ type TreasurySupplierBankAccount struct {
 	ApprovedBy         pgtype.Int8        `json:"approved_by"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	Holder             string             `json:"holder"`
+	Note               string             `json:"note"`
 }
 
 type Trip struct {

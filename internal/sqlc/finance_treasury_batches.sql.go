@@ -12,19 +12,26 @@ import (
 )
 
 const cancelTreasuryPaymentBatch = `-- name: CancelTreasuryPaymentBatch :one
-UPDATE treasury_payment_batches SET status = 'CANCELLED', updated_at = NOW()
-WHERE id = $1 AND company_id = $2 AND status = 'EXPORTED'
-RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
+UPDATE treasury_payment_batches SET status = 'CANCELLED', note = $2, updated_at = NOW()
+WHERE id = $1 AND company_id = $3 AND status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'EXPORTED') AND (status = 'EXPORTED') = $4::boolean
+RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id, note, exported_file
 `
 
 type CancelTreasuryPaymentBatchParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
+	ID        int64  `json:"id"`
+	Note      string `json:"note"`
+	CompanyID int64  `json:"company_id"`
+	Sent      bool   `json:"sent"`
 }
 
-// The bank did not pay it. Waits for whoever is confirming that it did.
+// Nobody wants to pay it any more, or the bank, which has it, did not (sent). Waits for whoever is confirming that it did.
 func (q *Queries) CancelTreasuryPaymentBatch(ctx context.Context, arg CancelTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error) {
-	row := q.db.QueryRow(ctx, cancelTreasuryPaymentBatch, arg.ID, arg.CompanyID)
+	row := q.db.QueryRow(ctx, cancelTreasuryPaymentBatch,
+		arg.ID,
+		arg.Note,
+		arg.CompanyID,
+		arg.Sent,
+	)
 	var i TreasuryPaymentBatch
 	err := row.Scan(
 		&i.ID,
@@ -46,6 +53,8 @@ func (q *Queries) CancelTreasuryPaymentBatch(ctx context.Context, arg CancelTrea
 		&i.SettledBy,
 		&i.PaymentConnectionID,
 		&i.SourceBankAccountID,
+		&i.Note,
+		&i.ExportedFile,
 	)
 	return i, err
 }
@@ -56,7 +65,7 @@ INSERT INTO treasury_payment_batches (
     payment_connection_id, source_bank_account_id
 ) VALUES (
     $1, $2, $3, $4, $5, $6
-) RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
+) RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id, note, exported_file
 `
 
 type CreateTreasuryPaymentBatchParams struct {
@@ -98,6 +107,8 @@ func (q *Queries) CreateTreasuryPaymentBatch(ctx context.Context, arg CreateTrea
 		&i.SettledBy,
 		&i.PaymentConnectionID,
 		&i.SourceBankAccountID,
+		&i.Note,
+		&i.ExportedFile,
 	)
 	return i, err
 }
@@ -141,7 +152,7 @@ func (q *Queries) CreateTreasuryPaymentBatchItem(ctx context.Context, arg Create
 }
 
 const getTreasuryPaymentBatch = `-- name: GetTreasuryPaymentBatch :one
-SELECT id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id FROM treasury_payment_batches WHERE company_id = $1 AND id = $2
+SELECT id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id, note, exported_file FROM treasury_payment_batches WHERE company_id = $1 AND id = $2
 `
 
 type GetTreasuryPaymentBatchParams struct {
@@ -172,23 +183,54 @@ func (q *Queries) GetTreasuryPaymentBatch(ctx context.Context, arg GetTreasuryPa
 		&i.SettledBy,
 		&i.PaymentConnectionID,
 		&i.SourceBankAccountID,
+		&i.Note,
+		&i.ExportedFile,
 	)
 	return i, err
 }
 
 const listTreasuryPaymentBatchItems = `-- name: ListTreasuryPaymentBatchItems :many
-SELECT id, batch_id, supplier_id, bank_account_id, amount, ap_invoice_id, status, created_at FROM treasury_payment_batch_items WHERE batch_id = $1 AND status = 'ACTIVE'
+SELECT t.id, t.batch_id, t.supplier_id, t.bank_account_id, t.amount, t.ap_invoice_id, t.status, t.created_at,
+    s.name AS supplier, COALESCE(NULLIF(a.holder, ''), s.name)::text AS holder, a.bank_name, COALESCE(a.routing_number, '')::text AS routing_number, a.account_number, COALESCE(i.number, '')::text AS invoice, i.due_at
+FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id JOIN suppliers s ON s.id = t.supplier_id
+    JOIN treasury_supplier_bank_accounts a ON a.id = t.bank_account_id LEFT JOIN ap_invoices i ON i.id = t.ap_invoice_id
+WHERE t.batch_id = $1 AND b.company_id = $2 AND t.status = 'ACTIVE'
+ORDER BY s.name, t.bank_account_id, t.id
 `
 
-func (q *Queries) ListTreasuryPaymentBatchItems(ctx context.Context, batchID int64) ([]TreasuryPaymentBatchItem, error) {
-	rows, err := q.db.Query(ctx, listTreasuryPaymentBatchItems, batchID)
+type ListTreasuryPaymentBatchItemsParams struct {
+	BatchID   int64 `json:"batch_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type ListTreasuryPaymentBatchItemsRow struct {
+	ID            int64              `json:"id"`
+	BatchID       int64              `json:"batch_id"`
+	SupplierID    int64              `json:"supplier_id"`
+	BankAccountID int64              `json:"bank_account_id"`
+	Amount        pgtype.Numeric     `json:"amount"`
+	ApInvoiceID   pgtype.Int8        `json:"ap_invoice_id"`
+	Status        string             `json:"status"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	Supplier      string             `json:"supplier"`
+	Holder        string             `json:"holder"`
+	BankName      string             `json:"bank_name"`
+	RoutingNumber string             `json:"routing_number"`
+	AccountNumber string             `json:"account_number"`
+	Invoice       string             `json:"invoice"`
+	DueAt         pgtype.Date        `json:"due_at"`
+}
+
+// With what the bank has to know about each.
+func (q *Queries) ListTreasuryPaymentBatchItems(ctx context.Context, arg ListTreasuryPaymentBatchItemsParams) ([]ListTreasuryPaymentBatchItemsRow, error) {
+	rows, err := q.db.Query(ctx, listTreasuryPaymentBatchItems, arg.BatchID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TreasuryPaymentBatchItem
+	var items []ListTreasuryPaymentBatchItemsRow
 	for rows.Next() {
-		var i TreasuryPaymentBatchItem
+		var i ListTreasuryPaymentBatchItemsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.BatchID,
@@ -198,6 +240,13 @@ func (q *Queries) ListTreasuryPaymentBatchItems(ctx context.Context, batchID int
 			&i.ApInvoiceID,
 			&i.Status,
 			&i.CreatedAt,
+			&i.Supplier,
+			&i.Holder,
+			&i.BankName,
+			&i.RoutingNumber,
+			&i.AccountNumber,
+			&i.Invoice,
+			&i.DueAt,
 		); err != nil {
 			return nil, err
 		}
@@ -244,6 +293,122 @@ func (q *Queries) RemoveTreasuryPaymentBatchItem(ctx context.Context, arg Remove
 	return result.RowsAffected(), nil
 }
 
+const treasuryBatchFile = `-- name: TreasuryBatchFile :one
+SELECT reference_code, exported_file FROM treasury_payment_batches WHERE id = $1 AND company_id = $2 AND exported_file IS NOT NULL
+`
+
+type TreasuryBatchFileParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type TreasuryBatchFileRow struct {
+	ReferenceCode string `json:"reference_code"`
+	ExportedFile  []byte `json:"exported_file"`
+}
+
+func (q *Queries) TreasuryBatchFile(ctx context.Context, arg TreasuryBatchFileParams) (TreasuryBatchFileRow, error) {
+	row := q.db.QueryRow(ctx, treasuryBatchFile, arg.ID, arg.CompanyID)
+	var i TreasuryBatchFileRow
+	err := row.Scan(&i.ReferenceCode, &i.ExportedFile)
+	return i, err
+}
+
+const treasuryBatchPeople = `-- name: TreasuryBatchPeople :one
+SELECT COALESCE(p.name, '')::text AS proposed_by, COALESCE(a.name, '')::text AS approved_by, COALESCE(e.name, '')::text AS exported_by, COALESCE(s.name, '')::text AS settled_by, COALESCE(k.name || ' ' || k.account_number, '')::text AS source, (b.exported_file IS NOT NULL)::boolean AS has_file
+FROM treasury_payment_batches b LEFT JOIN users p ON p.id = b.proposed_by LEFT JOIN users a ON a.id = b.approved_by LEFT JOIN users e ON e.id = b.exported_by LEFT JOIN users s ON s.id = b.settled_by
+    LEFT JOIN bank_accounts k ON k.id = b.source_bank_account_id AND k.company_id = b.company_id
+WHERE b.id = $1 AND b.company_id = $2
+`
+
+type TreasuryBatchPeopleParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type TreasuryBatchPeopleRow struct {
+	ProposedBy string `json:"proposed_by"`
+	ApprovedBy string `json:"approved_by"`
+	ExportedBy string `json:"exported_by"`
+	SettledBy  string `json:"settled_by"`
+	Source     string `json:"source"`
+	HasFile    bool   `json:"has_file"`
+}
+
+func (q *Queries) TreasuryBatchPeople(ctx context.Context, arg TreasuryBatchPeopleParams) (TreasuryBatchPeopleRow, error) {
+	row := q.db.QueryRow(ctx, treasuryBatchPeople, arg.ID, arg.CompanyID)
+	var i TreasuryBatchPeopleRow
+	err := row.Scan(
+		&i.ProposedBy,
+		&i.ApprovedBy,
+		&i.ExportedBy,
+		&i.SettledBy,
+		&i.Source,
+		&i.HasFile,
+	)
+	return i, err
+}
+
+const treasuryBatchesPage = `-- name: TreasuryBatchesPage :many
+SELECT b.id, b.reference_code, b.status, b.currency, b.total_amount::text AS total, b.created_at, b.exported_at, b.settled_at, COALESCE(p.name, '')::text AS proposed_by, COALESCE(a.name, '')::text AS approved_by,
+    (SELECT COUNT(*) FROM treasury_payment_batch_items t WHERE t.batch_id = b.id AND t.status = 'ACTIVE') AS payments
+FROM treasury_payment_batches b LEFT JOIN users p ON p.id = b.proposed_by LEFT JOIN users a ON a.id = b.approved_by
+WHERE b.company_id = $1 AND ($2::text = '' OR b.status = $2::text)
+ORDER BY b.id DESC
+LIMIT 501
+`
+
+type TreasuryBatchesPageParams struct {
+	CompanyID int64  `json:"company_id"`
+	Status    string `json:"status"`
+}
+
+type TreasuryBatchesPageRow struct {
+	ID            int64              `json:"id"`
+	ReferenceCode string             `json:"reference_code"`
+	Status        string             `json:"status"`
+	Currency      string             `json:"currency"`
+	Total         string             `json:"total"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	ExportedAt    pgtype.Timestamptz `json:"exported_at"`
+	SettledAt     pgtype.Timestamptz `json:"settled_at"`
+	ProposedBy    string             `json:"proposed_by"`
+	ApprovedBy    string             `json:"approved_by"`
+	Payments      int64              `json:"payments"`
+}
+
+func (q *Queries) TreasuryBatchesPage(ctx context.Context, arg TreasuryBatchesPageParams) ([]TreasuryBatchesPageRow, error) {
+	rows, err := q.db.Query(ctx, treasuryBatchesPage, arg.CompanyID, arg.Status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TreasuryBatchesPageRow
+	for rows.Next() {
+		var i TreasuryBatchesPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ReferenceCode,
+			&i.Status,
+			&i.Currency,
+			&i.Total,
+			&i.CreatedAt,
+			&i.ExportedAt,
+			&i.SettledAt,
+			&i.ProposedBy,
+			&i.ApprovedBy,
+			&i.Payments,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateTreasuryPaymentBatchRevision = `-- name: UpdateTreasuryPaymentBatchRevision :execrows
 UPDATE treasury_payment_batches
 SET revision_number = revision_number + 1,
@@ -277,12 +442,13 @@ func (q *Queries) UpdateTreasuryPaymentBatchRevision(ctx context.Context, arg Up
 
 const updateTreasuryPaymentBatchStatus = `-- name: UpdateTreasuryPaymentBatchStatus :one
 UPDATE treasury_payment_batches
-SET status = $2,
-    approved_by = COALESCE($3, approved_by),
-    approved_at = COALESCE($4, approved_at),
+SET status = $2::varchar,
+    approved_by = CASE WHEN $2::varchar <> 'DRAFT' THEN COALESCE($3, approved_by) END,
+    approved_at = CASE WHEN $2::varchar <> 'DRAFT' THEN COALESCE($4, approved_at) END,
+    note = COALESCE($5, note),
     updated_at = NOW()
-WHERE id = $1 AND company_id = $5 AND status = $6 AND revision_number = $7
-RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
+WHERE id = $1 AND company_id = $6 AND status = $7 AND revision_number = $8
+RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id, note, exported_file
 `
 
 type UpdateTreasuryPaymentBatchStatusParams struct {
@@ -290,6 +456,7 @@ type UpdateTreasuryPaymentBatchStatusParams struct {
 	Status         string             `json:"status"`
 	ApprovedBy     pgtype.Int8        `json:"approved_by"`
 	ApprovedAt     pgtype.Timestamptz `json:"approved_at"`
+	Note           pgtype.Text        `json:"note"`
 	CompanyID      int64              `json:"company_id"`
 	Was            string             `json:"was"`
 	RevisionNumber int32              `json:"revision_number"`
@@ -302,6 +469,7 @@ func (q *Queries) UpdateTreasuryPaymentBatchStatus(ctx context.Context, arg Upda
 		arg.Status,
 		arg.ApprovedBy,
 		arg.ApprovedAt,
+		arg.Note,
 		arg.CompanyID,
 		arg.Was,
 		arg.RevisionNumber,
@@ -327,6 +495,8 @@ func (q *Queries) UpdateTreasuryPaymentBatchStatus(ctx context.Context, arg Upda
 		&i.SettledBy,
 		&i.PaymentConnectionID,
 		&i.SourceBankAccountID,
+		&i.Note,
+		&i.ExportedFile,
 	)
 	return i, err
 }
@@ -340,7 +510,7 @@ SET total_amount = COALESCE((
     ), $2),
     updated_at = NOW()
 WHERE id = $1 AND company_id = $3
-RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
+RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id, note, exported_file
 `
 
 type UpdateTreasuryPaymentBatchTotalParams struct {
@@ -372,6 +542,8 @@ func (q *Queries) UpdateTreasuryPaymentBatchTotal(ctx context.Context, arg Updat
 		&i.SettledBy,
 		&i.PaymentConnectionID,
 		&i.SourceBankAccountID,
+		&i.Note,
+		&i.ExportedFile,
 	)
 	return i, err
 }

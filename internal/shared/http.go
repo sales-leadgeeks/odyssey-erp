@@ -68,7 +68,7 @@ func JSONError(w http.ResponseWriter, status int, message string) {
 
 // JSONErrorFrom writes a JSON error using the shared safe-message policy.
 func JSONErrorFrom(w http.ResponseWriter, status int, err error) {
-	JSONError(w, status, UserSafeMessage(err))
+	JSONError(w, status, UserMessage(err))
 }
 
 // RespondJSONError infers the HTTP status and safe response message from a

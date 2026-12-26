@@ -23,6 +23,8 @@ type Querier interface {
 	ARStatement(ctx context.Context, arg ARStatementParams) ([]ARStatementRow, error)
 	// Whom a statement can be about, with or without anything on it.
 	ARStatementCustomers(ctx context.Context, companyID int64) ([]ARStatementCustomersRow, error)
+	// From which a company can pay in a currency: they need an account in its ledger.
+	ActiveBankAccounts(ctx context.Context, arg ActiveBankAccountsParams) ([]ActiveBankAccountsRow, error)
 	// The period marked for consolidation, or the latest one that has begun:
 	// nothing in the application sets the mark.
 	ActiveConsolidationPeriod(ctx context.Context) (string, error)
@@ -65,7 +67,7 @@ type Querier interface {
 	CancelGRN(ctx context.Context, arg CancelGRNParams) (int64, error)
 	CancelGoodsReturnGRN(ctx context.Context, arg CancelGoodsReturnGRNParams) (int64, error)
 	CancelOtherCloseRuns(ctx context.Context, arg CancelOtherCloseRunsParams) (int64, error)
-	// The bank did not pay it. Waits for whoever is confirming that it did.
+	// Nobody wants to pay it any more, or the bank, which has it, did not (sent). Waits for whoever is confirming that it did.
 	CancelTreasuryPaymentBatch(ctx context.Context, arg CancelTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error)
 	CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error)
 	CheckWarehouseExists(ctx context.Context, id int64) (bool, error)
@@ -846,7 +848,8 @@ type Querier interface {
 	ListTaskTemplates(ctx context.Context, companyID int64) ([]TaskTemplate, error)
 	ListTaxChoices(ctx context.Context) ([]ListTaxChoicesRow, error)
 	ListTemplates(ctx context.Context, dollar_1 bool) ([]ListTemplatesRow, error)
-	ListTreasuryPaymentBatchItems(ctx context.Context, batchID int64) ([]TreasuryPaymentBatchItem, error)
+	// With what the bank has to know about each.
+	ListTreasuryPaymentBatchItems(ctx context.Context, arg ListTreasuryPaymentBatchItemsParams) ([]ListTreasuryPaymentBatchItemsRow, error)
 	ListTreasurySupplierBankAccounts(ctx context.Context, arg ListTreasurySupplierBankAccountsParams) ([]TreasurySupplierBankAccount, error)
 	ListTripStops(ctx context.Context, tripID int64) ([]TripStop, error)
 	ListTrips(ctx context.Context, arg ListTripsParams) ([]Trip, error)
@@ -1097,6 +1100,16 @@ type Querier interface {
 	// Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
 	// began before the close look again.
 	TouchLedgerMonth(ctx context.Context, id int64) error
+	// Those that wait for a decision come first.
+	TreasuryAccountsPage(ctx context.Context, arg TreasuryAccountsPageParams) ([]TreasuryAccountsPageRow, error)
+	TreasuryBatchFile(ctx context.Context, arg TreasuryBatchFileParams) (TreasuryBatchFileRow, error)
+	TreasuryBatchPeople(ctx context.Context, arg TreasuryBatchPeopleParams) (TreasuryBatchPeopleRow, error)
+	TreasuryBatchesPage(ctx context.Context, arg TreasuryBatchesPageParams) ([]TreasuryBatchesPageRow, error)
+	// What is left of the invoices of a company for the supplier, less what is in a batch already. Withheld tax does not go to
+	// the supplier.
+	TreasuryInvoicesToPay(ctx context.Context, arg TreasuryInvoicesToPayParams) ([]TreasuryInvoicesToPayRow, error)
+	// The bank accounts to which a company may pay in a currency today.
+	TreasuryPayableAccounts(ctx context.Context, arg TreasuryPayableAccountsParams) ([]TreasuryPayableAccountsRow, error)
 	TreasuryPaymentHolidays(ctx context.Context, companyID int64) ([]pgtype.Date, error)
 	// What customers had paid at the end of a day that settled no invoice then.
 	UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (float64, error)
@@ -1167,6 +1180,7 @@ type Querier interface {
 	// Nothing, when somebody has changed the batch since it was read.
 	UpdateTreasuryPaymentBatchStatus(ctx context.Context, arg UpdateTreasuryPaymentBatchStatusParams) (TreasuryPaymentBatch, error)
 	UpdateTreasuryPaymentBatchTotal(ctx context.Context, arg UpdateTreasuryPaymentBatchTotalParams) (TreasuryPaymentBatch, error)
+	// Nothing, when somebody has changed the account since it was read.
 	UpdateTreasurySupplierBankAccountVerification(ctx context.Context, arg UpdateTreasurySupplierBankAccountVerificationParams) (TreasurySupplierBankAccount, error)
 	UpdateTripStatus(ctx context.Context, arg UpdateTripStatusParams) error
 	UpdateUnit(ctx context.Context, arg UpdateUnitParams) error

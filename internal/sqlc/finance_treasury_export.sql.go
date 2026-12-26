@@ -15,20 +15,22 @@ const updateTreasuryPaymentBatchExport = `-- name: UpdateTreasuryPaymentBatchExp
 UPDATE treasury_payment_batches
 SET status = 'EXPORTED',
     exported_file_hash = $2,
+    exported_file = $4,
     exported_by = $3,
     exported_at = NOW(),
     updated_at = NOW()
 WHERE id = $1
-  AND company_id = $4
-  AND revision_number = $5
+  AND company_id = $5
+  AND revision_number = $6
   AND status = 'APPROVED'
-RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
+RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id, note, exported_file
 `
 
 type UpdateTreasuryPaymentBatchExportParams struct {
 	ID                     int64       `json:"id"`
 	ExportedFileHash       pgtype.Text `json:"exported_file_hash"`
 	ExportedBy             pgtype.Int8 `json:"exported_by"`
+	ExportedFile           []byte      `json:"exported_file"`
 	CompanyID              int64       `json:"company_id"`
 	ExpectedRevisionNumber int32       `json:"expected_revision_number"`
 }
@@ -38,6 +40,7 @@ func (q *Queries) UpdateTreasuryPaymentBatchExport(ctx context.Context, arg Upda
 		arg.ID,
 		arg.ExportedFileHash,
 		arg.ExportedBy,
+		arg.ExportedFile,
 		arg.CompanyID,
 		arg.ExpectedRevisionNumber,
 	)
@@ -62,6 +65,8 @@ func (q *Queries) UpdateTreasuryPaymentBatchExport(ctx context.Context, arg Upda
 		&i.SettledBy,
 		&i.PaymentConnectionID,
 		&i.SourceBankAccountID,
+		&i.Note,
+		&i.ExportedFile,
 	)
 	return i, err
 }

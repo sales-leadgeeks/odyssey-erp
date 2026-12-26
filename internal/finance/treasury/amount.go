@@ -86,6 +86,14 @@ func (a Amount) String() string {
 	return string(a)
 }
 
+// Short is the amount without the zeros that a table adds, and nothing for no amount.
+func (a Amount) Short() string {
+	if whole, decimals, found := strings.Cut(string(a), "."); found {
+		return strings.TrimSuffix(whole+"."+strings.TrimRight(decimals, "0"), ".")
+	}
+	return string(a)
+}
+
 func (a Amount) Validate() error {
 	_, err := ParseAmount(a.String())
 	return err

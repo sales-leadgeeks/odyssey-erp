@@ -1,4 +1,5 @@
 ALTER TABLE treasury_payment_policies
+    DROP CONSTRAINT treasury_payment_policies_values_check,
     DROP CONSTRAINT treasury_payment_policies_calendar_fkey,
     DROP CONSTRAINT treasury_payment_policies_company_fkey,
     DROP CONSTRAINT treasury_payment_policies_company_key;

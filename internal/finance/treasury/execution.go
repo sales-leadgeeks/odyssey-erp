@@ -70,7 +70,7 @@ func (e *BatchExecutionEnqueuer) EnqueueBatchExecution(ctx context.Context, comp
 	if connection.CompanyID != companyID {
 		return ExecutionBatchResult{}, errCompanyScopeMismatch
 	}
-	items, err := e.repo.ListPaymentBatchItems(ctx, batchID)
+	items, err := e.repo.ListPaymentBatchItems(ctx, companyID, batchID)
 	if err != nil {
 		return ExecutionBatchResult{}, err
 	}

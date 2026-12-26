@@ -294,8 +294,8 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | Id | Title | Needs | Status |
 |---|---|---|---|
 | FA-1 (S) | Page for the settings of finance automation and the payment policy: `automation.NewSettingsService` has no caller, nothing inserts `treasury_payment_policies`, so no bank account and no batch can be approved. Cut-off and calendar are read and not enforced (`treasury/contracts.go:26`), the forecast horizon is ignored | | done (this commit, migration 000227, `TestPaymentsFollowTheRulesOfTheCompany`) |
-| FA-2 (M) | Pages for bank accounts of suppliers and payment batches: list, one batch, proposal from due invoices, hold and reject; the CSV for the bank has ids in place of name and account number (`treasury/export.go:24`) | FA-1 | todo |
-| FA-3 (L) | Payment through a provider under `full`: connect Iris on the settings page, worker that asks for results (`Coordinator.Settle` has no caller), an unclear payment that turns out paid is booked, F-76 | FA-2 | todo |
+| FA-2 (M) | Pages for bank accounts of suppliers and payment batches: list, one batch, proposal from due invoices, hold and reject; the CSV for the bank has ids in place of name and account number (`treasury/export.go:24`) | FA-1 | done (this commit, migration 000228, `TestABatchGoesFromTheProposalToThePayment`) |
+| FA-3 (L) | Payment through a provider under `full` (a retry of the worker may go out after the cut-off time): connect Iris on the settings page, worker that asks for results (`Coordinator.Settle` has no caller), an unclear payment that turns out paid is booked, F-76 | FA-2 | todo |
 | FA-4 (M) | A payment names its bank account; F-83 (revaluation of foreign bank balances); statement rows are compared with payments and batches too | | todo |
 | FA-5 (L) | Bank feeds: a provider built on the documented contract, pages for connection, mapping, runs, retry | FA-1, FA-4 | todo |
 | FA-6 (M) | Pages for the forecast: scenarios, adjustments, detail of a day, minimum cash notice, forecast against actual, export | FA-1 | todo |

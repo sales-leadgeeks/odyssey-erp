@@ -12,9 +12,10 @@ SELECT * FROM treasury_payment_batches WHERE company_id = $1 AND id = $2;
 -- name: UpdateTreasuryPaymentBatchStatus :one
 -- Nothing, when somebody has changed the batch since it was read.
 UPDATE treasury_payment_batches
-SET status = $2,
-    approved_by = COALESCE($3, approved_by),
-    approved_at = COALESCE($4, approved_at),
+SET status = @status::varchar,
+    approved_by = CASE WHEN @status::varchar <> 'DRAFT' THEN COALESCE(sqlc.narg(approved_by), approved_by) END,
+    approved_at = CASE WHEN @status::varchar <> 'DRAFT' THEN COALESCE(sqlc.narg(approved_at), approved_at) END,
+    note = COALESCE(sqlc.narg(note), note),
     updated_at = NOW()
 WHERE id = $1 AND company_id = @company_id AND status = @was AND revision_number = @revision_number
 RETURNING *;
@@ -42,9 +43,9 @@ UPDATE treasury_payment_batches b SET status = 'APPROVED', updated_at = NOW()
 WHERE b.company_id = @company_id AND b.id = @id AND b.status = 'PROCESSING' AND NOT EXISTS (SELECT 1 FROM treasury_payment_batch_items t JOIN payment_executions e ON e.company_id = b.company_id AND e.object_id = 'treasury-batch-' || b.id || '-item-' || t.id WHERE t.batch_id = b.id);
 
 -- name: CancelTreasuryPaymentBatch :one
--- The bank did not pay it. Waits for whoever is confirming that it did.
-UPDATE treasury_payment_batches SET status = 'CANCELLED', updated_at = NOW()
-WHERE id = $1 AND company_id = @company_id AND status = 'EXPORTED'
+-- Nobody wants to pay it any more, or the bank, which has it, did not (sent). Waits for whoever is confirming that it did.
+UPDATE treasury_payment_batches SET status = 'CANCELLED', note = @note, updated_at = NOW()
+WHERE id = $1 AND company_id = @company_id AND status IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'EXPORTED') AND (status = 'EXPORTED') = @sent::boolean
 RETURNING *;
 
 -- name: UpdateTreasuryPaymentBatchTotal :one
@@ -66,7 +67,30 @@ INSERT INTO treasury_payment_batch_items (
 ) RETURNING *;
 
 -- name: ListTreasuryPaymentBatchItems :many
-SELECT * FROM treasury_payment_batch_items WHERE batch_id = $1 AND status = 'ACTIVE';
+-- With what the bank has to know about each.
+SELECT t.id, t.batch_id, t.supplier_id, t.bank_account_id, t.amount, t.ap_invoice_id, t.status, t.created_at,
+    s.name AS supplier, COALESCE(NULLIF(a.holder, ''), s.name)::text AS holder, a.bank_name, COALESCE(a.routing_number, '')::text AS routing_number, a.account_number, COALESCE(i.number, '')::text AS invoice, i.due_at
+FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id JOIN suppliers s ON s.id = t.supplier_id
+    JOIN treasury_supplier_bank_accounts a ON a.id = t.bank_account_id LEFT JOIN ap_invoices i ON i.id = t.ap_invoice_id
+WHERE t.batch_id = $1 AND b.company_id = @company_id AND t.status = 'ACTIVE'
+ORDER BY s.name, t.bank_account_id, t.id;
+
+-- name: TreasuryBatchesPage :many
+SELECT b.id, b.reference_code, b.status, b.currency, b.total_amount::text AS total, b.created_at, b.exported_at, b.settled_at, COALESCE(p.name, '')::text AS proposed_by, COALESCE(a.name, '')::text AS approved_by,
+    (SELECT COUNT(*) FROM treasury_payment_batch_items t WHERE t.batch_id = b.id AND t.status = 'ACTIVE') AS payments
+FROM treasury_payment_batches b LEFT JOIN users p ON p.id = b.proposed_by LEFT JOIN users a ON a.id = b.approved_by
+WHERE b.company_id = @company_id AND (@status::text = '' OR b.status = @status::text)
+ORDER BY b.id DESC
+LIMIT 501;
+
+-- name: TreasuryBatchPeople :one
+SELECT COALESCE(p.name, '')::text AS proposed_by, COALESCE(a.name, '')::text AS approved_by, COALESCE(e.name, '')::text AS exported_by, COALESCE(s.name, '')::text AS settled_by, COALESCE(k.name || ' ' || k.account_number, '')::text AS source, (b.exported_file IS NOT NULL)::boolean AS has_file
+FROM treasury_payment_batches b LEFT JOIN users p ON p.id = b.proposed_by LEFT JOIN users a ON a.id = b.approved_by LEFT JOIN users e ON e.id = b.exported_by LEFT JOIN users s ON s.id = b.settled_by
+    LEFT JOIN bank_accounts k ON k.id = b.source_bank_account_id AND k.company_id = b.company_id
+WHERE b.id = @id AND b.company_id = @company_id;
+
+-- name: TreasuryBatchFile :one
+SELECT reference_code, exported_file FROM treasury_payment_batches WHERE id = @id AND company_id = @company_id AND exported_file IS NOT NULL;
 
 -- name: RemoveTreasuryPaymentBatchItem :execrows
 UPDATE treasury_payment_batch_items

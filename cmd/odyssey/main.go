@@ -507,6 +507,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	)
 	treasuryPages.SetRules(treasury.NewRulesRepository(dbpool))
 	treasuryHandler.SetOperationsHandler(treasuryPages)
+	treasuryHandler.SetPages(treasury.NewPages(treasuryPages, treasuryService, dbpool))
 	if cfg.IsFinanceSandbox() && strings.EqualFold(strings.TrimSpace(cfg.ReleaseProfile), string(app.ReleaseProfileV011Finance)) {
 		treasuryService.SetExecutionEnqueuer(treasury.NewBatchExecutionEnqueuer(
 			treasuryRepo,

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -19,7 +21,7 @@ import (
 type Repository interface {
 	SupplierBelongsToCompany(ctx context.Context, supplierID, companyID int64) (bool, error)
 	CreateSupplierBankAccount(ctx context.Context, input SupplierBankAccountCreate) (SupplierBankAccount, error)
-	UpdateSupplierBankAccountVerification(ctx context.Context, input SupplierBankAccountVerificationUpdate) (SupplierBankAccount, error)
+	ChangeSupplierBankAccount(ctx context.Context, change SupplierBankAccountChange) (SupplierBankAccount, error)
 	GetSupplierBankAccount(ctx context.Context, companyID, id int64) (SupplierBankAccount, error)
 	ListSupplierBankAccounts(ctx context.Context, filter SupplierBankAccountFilter) ([]SupplierBankAccount, error)
 	GetPaymentPolicy(ctx context.Context, companyID int64) (PaymentPolicy, error)
@@ -30,15 +32,16 @@ type Repository interface {
 	UpdatePaymentBatchStatus(ctx context.Context, input PaymentBatchStatusUpdate) (PaymentBatch, error)
 	// ReleasePaymentBatch makes a batch editable again of which nothing went to a provider.
 	ReleasePaymentBatch(ctx context.Context, companyID, id int64) error
-	// CancelPaymentBatch ends an exported batch that the bank did not pay, ErrBatchNotExported if it is none.
-	CancelPaymentBatch(ctx context.Context, companyID, id, actorID int64, reason string) (PaymentBatch, error)
+	// CancelPaymentBatch ends a batch that has not gone out, ErrBatchOnItsWay for others, or with sent one that the
+	// bank has and did not pay, ErrBatchNotExported for others.
+	CancelPaymentBatch(ctx context.Context, companyID, id, actorID int64, reason string, sent bool) (PaymentBatch, error)
 	UpdatePaymentBatchTotal(ctx context.Context, input PaymentBatchTotalUpdate) (PaymentBatch, error)
 	UpdatePaymentBatchExport(ctx context.Context, input PaymentBatchExportUpdate) (PaymentBatch, error)
 	UpdatePaymentBatchSettlement(ctx context.Context, input PaymentBatchSettlementUpdate) (PaymentBatch, error)
 	// CreatePaymentBatchItem and RemovePaymentBatchItem lock the batch and make it a draft again,
 	// ErrBatchOnItsWay when it has gone out.
 	CreatePaymentBatchItem(ctx context.Context, input PaymentBatchItemCreate) (PaymentBatchItem, error)
-	ListPaymentBatchItems(ctx context.Context, batchID int64) ([]PaymentBatchItem, error)
+	ListPaymentBatchItems(ctx context.Context, companyID, batchID int64) ([]PaymentBatchItem, error)
 	RemovePaymentBatchItem(ctx context.Context, companyID, batchID, itemID int64) error
 }
 
@@ -120,6 +123,8 @@ var (
 	// ErrBatchNotExported refuses to end a batch that the bank does not have.
 	ErrBatchNotExported = errors.New("treasury: only an exported batch can be confirmed or cancelled")
 	// ErrCancelReason refuses to cancel a batch without saying why.
+	ErrAccountChanged = errors.New("treasury: bank account was changed meanwhile")
+	// ErrCancelReason refuses a cancellation without one.
 	ErrCancelReason = errors.New("treasury: a reason is required")
 	// ErrSettlementDay refuses a day on which the bank cannot have paid the batch.
 	ErrSettlementDay = errors.New("treasury: batch was not paid on that day")
@@ -132,6 +137,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrItemWithoutInvoice, "Setiap pembayaran dalam batch membutuhkan faktur / Every payment of a batch needs an invoice")
 	shared.RegisterUserSafeMessage(ErrBatchOnItsWay, "Batch ini sedang dibayar atau sudah selesai dan tidak dapat diubah / This batch is being paid or is finished, and cannot be changed")
 	shared.RegisterUserSafeMessage(ErrBatchNotExported, "Batch ini tidak sedang menunggu bank / This batch is not waiting for the bank")
+	shared.RegisterUserSafeMessage(ErrAccountChanged, "Rekening ini baru saja diubah atau sudah ditutup; muat ulang halamannya / This account has just been changed or is closed; load the page again")
 	shared.RegisterUserSafeMessage(ErrCancelReason, "Tuliskan mengapa bank tidak membayar batch ini / Say why the bank did not pay this batch")
 	shared.RegisterUserSafeMessage(ErrPaymentBatchRevisionConflict, "Batch ini baru saja diubah; buka lagi dan periksa / This batch has just been changed; open it again and check it")
 	shared.RegisterUserSafeMessage(ErrPaymentBatchLimit, "Batch ini melebihi batas per batch / This batch is above the limit for a batch")
@@ -163,7 +169,7 @@ func (s *Service) SetExecutionEnqueuer(enqueuer ExecutionEnqueuer) {
 }
 
 // AddBankAccount securely registers a new beneficiary account on hold.
-func (s *Service) AddBankAccount(ctx context.Context, companyID, supplierID, actorID int64, bankName, accountNumber, routingNumber, currency, evidenceRef string) (SupplierBankAccount, error) {
+func (s *Service) AddBankAccount(ctx context.Context, companyID, supplierID, actorID int64, bankName, accountNumber, routingNumber, currency, evidenceRef, holder string) (SupplierBankAccount, error) {
 	if companyID <= 0 || supplierID <= 0 || actorID <= 0 {
 		return SupplierBankAccount{}, errCompanyScopeRequired
 	}
@@ -194,6 +200,7 @@ func (s *Service) AddBankAccount(ctx context.Context, companyID, supplierID, act
 		EffectiveFrom: time.Now(),
 		EvidenceRef:   evidenceRef,
 		CreatedBy:     actorID,
+		Holder:        strings.TrimSpace(holder),
 	})
 }
 
@@ -221,14 +228,59 @@ func (s *Service) ApproveBankAccount(ctx context.Context, companyID, accountID, 
 		return SupplierBankAccount{}, refuse("Rekening ini tidak sedang menunggu persetujuan / This account is not waiting for approval")
 	}
 
-	return s.repo.UpdateSupplierBankAccountVerification(ctx, SupplierBankAccountVerificationUpdate{
-		CompanyID:          companyID,
-		ID:                 accountID,
-		VerificationStatus: "VERIFIED",
-		HoldPayments:       false,
-		ApprovedBy:         int64Ptr(approverID),
+	return s.repo.ChangeSupplierBankAccount(ctx, SupplierBankAccountChange{Was: account, VerificationStatus: "VERIFIED", ApprovedBy: int64Ptr(approverID), ActorID: approverID, Action: "approve"})
+}
+
+// RejectBankAccount refuses an account that waits for approval, and says why.
+func (s *Service) RejectBankAccount(ctx context.Context, companyID, accountID, actorID int64, why string) (SupplierBankAccount, error) {
+	return s.changeAccount(ctx, companyID, accountID, actorID, "reject", why, func(change *SupplierBankAccountChange) error {
+		if change.Was.VerificationStatus != "PENDING_APPROVAL" {
+			return refuse("Rekening ini tidak sedang menunggu persetujuan / This account is not waiting for approval")
+		}
+		change.VerificationStatus, change.HoldPayments = "REJECTED", true
+		return nil
 	})
 }
+
+// HoldBankAccount keeps payments from an approved account, or lets them go on.
+func (s *Service) HoldBankAccount(ctx context.Context, companyID, accountID, actorID int64, hold bool, why string) (SupplierBankAccount, error) {
+	action := map[bool]string{true: "hold", false: "release"}[hold]
+	return s.changeAccount(ctx, companyID, accountID, actorID, action, why, func(change *SupplierBankAccountChange) error {
+		if change.Was.VerificationStatus != "VERIFIED" {
+			return refuse("Rekening ini belum disetujui / This account has not been approved")
+		}
+		change.HoldPayments = hold
+		return nil
+	})
+}
+
+// CloseBankAccount ends the use of an account. Nobody opens it again: it is recorded and approved anew.
+func (s *Service) CloseBankAccount(ctx context.Context, companyID, accountID, actorID int64, why string) (SupplierBankAccount, error) {
+	return s.changeAccount(ctx, companyID, accountID, actorID, "close", why, func(change *SupplierBankAccountChange) error {
+		change.EffectiveTo, change.HoldPayments = timePtr(time.Now()), true
+		return nil
+	})
+}
+
+func (s *Service) changeAccount(ctx context.Context, companyID, accountID, actorID int64, action, why string, what func(*SupplierBankAccountChange) error) (SupplierBankAccount, error) {
+	if companyID <= 0 || accountID <= 0 || actorID <= 0 {
+		return SupplierBankAccount{}, errCompanyScopeRequired
+	}
+	account, err := s.repo.GetSupplierBankAccount(ctx, companyID, accountID)
+	if err != nil {
+		return SupplierBankAccount{}, fmt.Errorf("failed to get account: %w", err)
+	}
+	change := SupplierBankAccountChange{Was: account, VerificationStatus: account.VerificationStatus, HoldPayments: account.HoldPayments, Note: strings.TrimSpace(why), ActorID: actorID, Action: action}
+	if change.Note == "" || len(change.Note) > 1000 {
+		return SupplierBankAccount{}, errReason
+	}
+	if err := what(&change); err != nil {
+		return SupplierBankAccount{}, err
+	}
+	return s.repo.ChangeSupplierBankAccount(ctx, change)
+}
+
+var errReason = refuse("Tulis alasannya, paling banyak 1000 huruf / Write the reason, at most 1000 characters")
 
 // CanPaySupplier determines if the supplier has a valid, verified account.
 func (s *Service) CanPaySupplier(ctx context.Context, companyID, supplierID int64) (bool, error) {
@@ -309,7 +361,12 @@ func (s *Service) createPaymentBatch(ctx context.Context, companyID int64, refCo
 	if err != nil {
 		return PaymentBatch{}, refuse("Mata uang ditulis dengan tiga huruf, misalnya IDR / Write the currency in three letters, for example IDR")
 	}
-	return s.repo.CreatePaymentBatch(ctx, PaymentBatchCreate{CompanyID: companyID, ReferenceCode: refCode, Currency: currency, ProposedBy: actorID, PaymentConnectionID: paymentConnectionID, SourceBankAccountID: sourceBankAccountID})
+	batch, err := s.repo.CreatePaymentBatch(ctx, PaymentBatchCreate{CompanyID: companyID, ReferenceCode: refCode, Currency: currency, ProposedBy: actorID, PaymentConnectionID: paymentConnectionID, SourceBankAccountID: sourceBankAccountID})
+	var taken *pgconn.PgError
+	if errors.As(err, &taken) && taken.ConstraintName == "idx_treasury_payment_batches_ref" {
+		err = refuse("Referensi ini sudah dipakai / This reference is already used")
+	}
+	return batch, err
 }
 
 // ValidateLiveExecutionBoundary checks the immutable batch-level references
@@ -355,9 +412,25 @@ func (s *Service) ExecuteBatch(ctx context.Context, companyID, batchID, executor
 	if err := validateExecutableBatch(batch); err != nil {
 		return ExecutionBatchResult{}, err
 	}
+	// The same rules as for a file. Of a batch that is partly on its way the rest may follow, whatever the limits are now.
 	policy, err := s.repo.GetPaymentPolicy(ctx, companyID)
 	if err != nil {
 		return ExecutionBatchResult{}, fmt.Errorf("failed to get payment policy: %w", err)
+	}
+	if err := validateExportApproval(policy, batch); err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	if err := s.validateExportDuties(ctx, batch, executorID); err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	if batch.Status != "PROCESSING" {
+		items, err := s.repo.ListPaymentBatchItems(ctx, companyID, batchID)
+		if err != nil {
+			return ExecutionBatchResult{}, err
+		}
+		if err := policy.ValidateBatch(batch, items); err != nil {
+			return ExecutionBatchResult{}, err
+		}
 	}
 	if err := policy.Closed(time.Now()); err != nil {
 		return ExecutionBatchResult{}, err
@@ -365,7 +438,7 @@ func (s *Service) ExecuteBatch(ctx context.Context, companyID, batchID, executor
 	// The batch is taken before anything goes out, so that nobody changes or exports it meanwhile.
 	// It stays taken when only a part went out: executing it again sends the rest.
 	if batch.Status != "PROCESSING" {
-		if _, err := s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{CompanyID: companyID, ID: batchID, Was: batch.Status, Revision: batch.RevisionNumber, Status: "PROCESSING"}); err != nil {
+		if _, err := s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{CompanyID: companyID, ID: batchID, Was: batch.Status, Revision: batch.RevisionNumber, Status: "PROCESSING", ActorID: executorID, Action: "execute"}); err != nil {
 			return ExecutionBatchResult{}, err
 		}
 	}
@@ -500,7 +573,7 @@ func (s *Service) SubmitBatch(ctx context.Context, companyID, batchID, proposerI
 	if batch.Status != "DRAFT" {
 		return PaymentBatch{}, refuse("Batch ini sudah diajukan / This batch has been submitted already")
 	}
-	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
+	items, err := s.repo.ListPaymentBatchItems(ctx, companyID, batchID)
 	if err != nil {
 		return PaymentBatch{}, err
 	}
@@ -519,7 +592,25 @@ func (s *Service) SubmitBatch(ctx context.Context, companyID, batchID, proposerI
 	if err := batch.TotalAmount.Validate(); err != nil || !batch.TotalAmount.IsPositive() {
 		return PaymentBatch{}, refuse("Batch ini belum berisi pembayaran / There are no payments in this batch yet")
 	}
-	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{CompanyID: companyID, ID: batchID, Was: "DRAFT", Revision: batch.RevisionNumber, Status: "PENDING_APPROVAL"})
+	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{CompanyID: companyID, ID: batchID, Was: "DRAFT", Revision: batch.RevisionNumber, Status: "PENDING_APPROVAL", Note: new(string), ActorID: proposerID, Action: "submit"})
+}
+
+// SendBack makes a batch a draft again that waits for approval or has it, and says why.
+func (s *Service) SendBack(ctx context.Context, companyID, batchID, actorID int64, why string) (PaymentBatch, error) {
+	if companyID <= 0 || batchID <= 0 || actorID <= 0 {
+		return PaymentBatch{}, errCompanyScopeRequired
+	}
+	if why = strings.TrimSpace(why); why == "" || len(why) > 1000 {
+		return PaymentBatch{}, errReason
+	}
+	batch, err := s.repo.GetPaymentBatch(ctx, companyID, batchID)
+	if err != nil {
+		return PaymentBatch{}, err
+	}
+	if batch.Status != "PENDING_APPROVAL" && batch.Status != "APPROVED" {
+		return PaymentBatch{}, refuse("Batch ini tidak sedang menunggu persetujuan / This batch is not waiting for approval")
+	}
+	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{CompanyID: companyID, ID: batchID, Was: batch.Status, Revision: batch.RevisionNumber, Status: "DRAFT", Note: &why, ActorID: actorID, Action: "send_back"})
 }
 
 func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approverID int64) (PaymentBatch, error) {
@@ -541,7 +632,7 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 		return PaymentBatch{}, refuse("Yang mengusulkan batch tidak menyetujuinya; minta orang lain / Whoever proposed a batch does not approve it; ask somebody else")
 	}
 
-	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
+	items, err := s.repo.ListPaymentBatchItems(ctx, companyID, batchID)
 	if err != nil {
 		return PaymentBatch{}, err
 	}
@@ -618,6 +709,8 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 		Status:     "APPROVED",
 		ApprovedBy: int64Ptr(approverID),
 		ApprovedAt: timePtr(time.Now()),
+		ActorID:    approverID,
+		Action:     "approve",
 	})
 }
 
@@ -652,7 +745,7 @@ func (s *Service) ExportBatch(ctx context.Context, companyID, batchID, actorID i
 	if batch.Status != "APPROVED" {
 		return nil, refuse("Hanya batch yang disetujui dapat diekspor / Only an approved batch can be exported")
 	}
-	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
+	items, err := s.repo.ListPaymentBatchItems(ctx, companyID, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -683,6 +776,7 @@ func (s *Service) ExportBatch(ctx context.Context, companyID, batchID, actorID i
 		CompanyID:              companyID,
 		ID:                     batchID,
 		ExportedFileHash:       hash,
+		ExportedFile:           payload,
 		ExportedBy:             int64Ptr(actorID),
 		ExpectedRevisionNumber: batch.RevisionNumber,
 	})
@@ -753,7 +847,7 @@ func (s *Service) SettleBatch(ctx context.Context, companyID, batchID, actorID i
 	if day(paidAt) > day(time.Now()) || batch.ExportedAt != nil && day(paidAt) < day(batch.ExportedAt.Local()) {
 		return PaymentBatch{}, ErrSettlementDay
 	}
-	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
+	items, err := s.repo.ListPaymentBatchItems(ctx, companyID, batchID)
 	if err != nil {
 		return PaymentBatch{}, err
 	}
@@ -786,14 +880,14 @@ func (s *Service) SettleBatch(ctx context.Context, companyID, batchID, actorID i
 
 // CancelBatch ends an exported batch that the bank did not pay, so that its invoices can be paid
 // some other way. What was confirmed of it already stays booked.
-func (s *Service) CancelBatch(ctx context.Context, companyID, batchID, actorID int64, reason string) (PaymentBatch, error) {
+func (s *Service) CancelBatch(ctx context.Context, companyID, batchID, actorID int64, reason string, sent bool) (PaymentBatch, error) {
 	if companyID <= 0 || batchID <= 0 || actorID <= 0 {
 		return PaymentBatch{}, errCompanyScopeRequired
 	}
 	if reason = strings.TrimSpace(reason); reason == "" {
 		return PaymentBatch{}, ErrCancelReason
 	}
-	return s.repo.CancelPaymentBatch(ctx, companyID, batchID, actorID, reason)
+	return s.repo.CancelPaymentBatch(ctx, companyID, batchID, actorID, reason, sent)
 }
 
 func int64Ptr(value int64) *int64        { return &value }

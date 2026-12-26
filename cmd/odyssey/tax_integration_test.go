@@ -139,8 +139,10 @@ type withheld struct {
 	ledger                             map[string]int64
 }
 
-func newWithheld(t *testing.T) *withheld {
-	w := &withheld{httpSuite: newHTTPSuiteFor(t, "full")}
+func newWithheld(t *testing.T) *withheld { return newWithheldFor(t, "full") }
+
+func newWithheldFor(t *testing.T, profile string) *withheld {
+	w := &withheld{httpSuite: newHTTPSuiteFor(t, profile)}
 	w.company, _, w.supplier = w.httpSuite.company("A")
 	w.user, w.clerk = w.everything("clerk", w.company)
 	w.ledger = w.controlAccounts()
