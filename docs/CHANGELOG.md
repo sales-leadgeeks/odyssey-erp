@@ -17,6 +17,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Payments to suppliers through Midtrans Payouts (Iris) are served by `full` when
   a company switches them on in its payment rules and connects the provider.
   Outside `APP_ENV=production` keys for real money are refused.
+- The worker of `full` reads the text of uploaded documents, and the library searches it
+  ([guide](guides/documents.md#the-text-of-documents)). The image has the programs for it; on a server
+  of your own install `poppler-utils` and `tesseract-ocr` with `ind` and `eng` for the worker, or set
+  `DOCUMENT_TEXT=false` for the web process and the worker. Copies of the files are made under `TMPDIR`
+  while they are read. Versions from before are read when somebody asks for it. Migration `000264`
+  builds the search index again and locks the texts of documents meanwhile.
 - A Prometheus scraper of the web application needs `METRICS_TOKEN`.
 - Customers are not sent overdue reminders until a company sets an interval on
   its master-data page.

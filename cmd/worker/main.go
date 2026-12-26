@@ -42,6 +42,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/crm"
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
+	"github.com/odyssey-erp/odyssey-erp/internal/documents/recognition"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
@@ -329,6 +330,7 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskConnectorDeadLetterAudit:  {},
 	jobs.TaskFinancePaymentRecovery:    {},
 	jobs.TaskPaymentResults:            {},
+	jobs.TaskDocumentTextSweep:         {},
 }
 
 // taskTypeEnabledForProfile reports whether a task type is registered and
@@ -404,7 +406,12 @@ func main() {
 	logger.Info("worker release profile", slog.String("profile", string(profile)))
 	mailClient := shared.NewMailClient(shared.MailConfig{Host: cfg.SMTPHost, Port: cfg.SMTPPort, From: cfg.SMTPFrom, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword})
 
-	pool, err := db.NewWithMaxConns(ctx, cfg.PGDSN, cfg.PGMaxConns, workerDefaultPoolMaxConns)
+	textsAtOnce := 0
+	if profile.Offers("GET /documents/library/{id}/versions/{versionID}/ocr") {
+		textsAtOnce = cfg.DocumentTextAtOnce // each keeps a connection for as long as it reads
+	}
+	concurrency := jobs.WorkerConcurrency + textsAtOnce
+	pool, err := db.NewWithMaxConns(ctx, cfg.PGDSN, cfg.PGMaxConns, workerDefaultPoolMaxConns+int32(workerPoolConnsPerTask*textsAtOnce)) // #nosec G115 -- checked with the configuration
 	if err != nil {
 		logger.Error("connect database", slog.Any("error", err))
 		os.Exit(1)
@@ -415,11 +422,11 @@ func main() {
 		pool.Close()
 		os.Exit(1)
 	}
-	if maxConns := pool.Config().MaxConns; workerPoolUndersized(maxConns, jobs.WorkerConcurrency) {
+	if maxConns := pool.Config().MaxConns; workerPoolUndersized(maxConns, concurrency) {
 		logger.Warn("worker database pool is smaller than 3 x task concurrency; set PG_MAX_CONNS",
 			slog.Int("max_conns", int(maxConns)),
-			slog.Int("concurrency", jobs.WorkerConcurrency),
-			slog.Int("recommended_min", workerPoolConnsPerTask*jobs.WorkerConcurrency))
+			slog.Int("concurrency", concurrency),
+			slog.Int("recommended_min", workerPoolConnsPerTask*concurrency))
 	}
 
 	redisClient, err := cache.New(ctx, cfg.RedisAddr)
@@ -552,6 +559,17 @@ func main() {
 		logger.Warn("init documents storage", slog.String("dir", documentStorageDir), slog.Any("error", err))
 	}
 	documentsService := documents.NewService(documents.NewRepository(pool), docStorage).KeepRetention(cfg.WorkerSystemUserID, profile != app.ReleaseProfileV010Core)
+
+	reader := recognition.New(ctx, recognition.Options{Languages: cfg.DocumentTextLanguages, Timeout: cfg.DocumentTextTimeout, MaxPages: cfg.DocumentTextMaxPages, MaxBytes: cfg.DocumentTextMaxMB << 20, MemoryMB: cfg.DocumentTextMemoryMB, AtOnce: cfg.DocumentTextAtOnce})
+	if textsAtOnce > 0 {
+		documentsService.ReadTexts(jobs.DocumentTextQueue(asynqClient))
+		if cfg.DocumentText {
+			documentsService.WithOCRExtractor(reader)
+			if missing := reader.Missing(); len(missing) > 0 {
+				logger.Warn("not every document can be read: programs are not installed", slog.Any("missing", missing))
+			}
+		}
+	}
 
 	vault, err := shared.NewVault()
 	if err != nil {
@@ -689,6 +707,7 @@ func main() {
 			return err
 		})},
 		{Type: jobs.TaskDocumentOCR, Handler: jobs.HandleDocumentOCR(documentsService)},
+		{Type: jobs.TaskDocumentTextSweep, Handler: jobs.HandleDocumentTextSweep(documentsService, cfg.DocumentTextTimeout, reader.Tidy)},
 		{Type: jobs.TaskDocumentDisposition, Handler: jobs.HandleDocumentDisposition(documentsService)},
 		{Type: jobs.TaskConnectorOutboxSweep, Handler: jobs.HandleConnectorOutboxSweep(connectorsOutboxWorker)},
 		{Type: jobs.TaskPaymentReconciliation, Handler: jobs.HandlePaymentReconciliation(paymentReconciliation)},
@@ -735,6 +754,7 @@ func main() {
 		// Run CMMS PM generator hourly
 		{Spec: "0 * * * *", Task: asynq.NewTask(jobs.TypeCMMSPMGeneratorScan, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "5 0 * * *", Task: func() *asynq.Task { task, _ := jobs.NewFXDailyRatesTask(time.Time{}, false); return task }(), Options: []asynq.Option{asynq.MaxRetry(5)}},
+		{Spec: "*/10 * * * *", Task: asynq.NewTask(jobs.TaskDocumentTextSweep, nil), Options: []asynq.Option{asynq.MaxRetry(0)}},
 		{Spec: "0 18 * * *", Task: asynq.NewTask(jobs.TaskDocumentDisposition, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskConnectorOutboxSweep, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPaymentReconciliation, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
@@ -808,6 +828,7 @@ func main() {
 		Connectors:       connectorsService,
 		Cron:             workerCronForProfile(profile, cron),
 		SalesOrderEmail:  salesOrderEmail,
+		TextsAtOnce:      textsAtOnce,
 		DocumentEmail:    jobs.DocumentEmailConfig{Reader: docmail.NewReader(pool), Renderer: documentRenderer, Mailer: mailClient},
 	})
 	if err != nil {

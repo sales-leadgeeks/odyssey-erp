@@ -759,6 +759,13 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		documentsService.Control(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
 	}
+	if releaseProfile.Offers("GET /documents/library/{id}/versions/{versionID}/ocr") {
+		queue := jobs.DocumentTextQueue(jobClient.AsynqClient())
+		if !cfg.DocumentText {
+			queue = nil
+		}
+		documentsService.ReadTexts(queue)
+	}
 	portalHandler.SetDocumentsService(documentsService)
 	portalHandler.SetStaff(notificationEmailQueue{client: jobClient}, cfg.AppBaseURL, choices.NewService(dbpool), releaseProfile.Offers("GET /portal/admin"))
 	portalHandler.SetPayslips(func(ctx context.Context, companyID, payslipID, userID int64) ([]byte, error) {
@@ -768,7 +775,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		}
 		return payrollProcessor.Render(ctx, payroll.PayslipRecord{ID: payslipID, Line: line, PeriodCode: line.PeriodCode})
 	})
-	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, jobClient, nil)
+	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, nil)
 
 	cmmsRepo := cmms.NewRepository(dbpool)
 	cmmsService := cmms.NewService(cmmsRepo)

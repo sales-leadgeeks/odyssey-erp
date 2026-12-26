@@ -416,6 +416,8 @@ func masterDataLookups(pool *pgxpool.Pool) []ownedLookup {
 
 func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 	r := documents.NewRepository(pool)
+	texts := documents.NewService(r, &watchedStore{})
+	texts.ReadTexts(func(context.Context, int64, int64, int) error { return nil })
 	const (
 		step      = `INSERT INTO document_review_steps(company_id, document_version_id, step_order, name) SELECT company_id, id, 9, 'suite' FROM document_versions LIMIT 1`
 		job       = `INSERT INTO doc_ocr_jobs(company_id, document_version_id, blob_id, status) SELECT company_id, id, blob_id, 'PENDING' FROM document_versions LIMIT 1`
@@ -463,8 +465,19 @@ func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 			return r.UpdateReviewStepStatus(ctx, company, id, "APPROVED", 1)
 		}},
 		{name: "recognition job", table: "doc_ocr_jobs", insert: job, call: found(r.GetOCRJob)},
-		{name: "recognition job status", table: "doc_ocr_jobs", insert: job, changes: true, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateOCRJob(ctx, company, id, "FAILED", "", "suite", nil)
+		{name: "recognition job carried out", table: "doc_ocr_jobs", insert: job, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return texts.ProcessOCRJob(ctx, company, id, true)
+		}},
+		{name: "text of a version asked for", table: "document_versions", where: "blob_id IS NOT NULL AND disposed_at IS NULL", changes: true, shows: `SELECT COUNT(*)::text FROM doc_ocr_jobs WHERE document_version_id = $1`, call: func(ctx context.Context, company, id int64) error {
+			_, err := texts.InitiateOCRJob(ctx, company, id, 1)
+			return err
+		}},
+		{name: "text of a version", table: "document_versions", prepare: `INSERT INTO doc_search_indices(document_id, document_version_id, title, content) SELECT document_id, id, 'suite', 'suite' FROM document_versions ON CONFLICT DO NOTHING`, call: func(ctx context.Context, company, id int64) error {
+			pages, err := texts.TextOf(ctx, company, id, 1, 1, "", "", "")
+			if err == nil && len(pages) == 0 {
+				err = documents.ErrDocumentVersionNotFound
+			}
+			return err
 		}},
 		{name: "collaboration session", table: "doc_collaboration_sessions", insert: session, call: found(r.GetCollaborationSession)},
 	}

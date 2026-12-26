@@ -144,6 +144,11 @@ RBAC_GLOBAL_ROLES=
 DOCUMENT_STORAGE_DRIVER=local
 DOCUMENT_STORAGE_DIR=/var/lib/odyssey/storage
 
+# Text of documents (profile full): the worker reads it with poppler-utils and
+# tesseract-ocr, which have to be installed next to it. false switches it off, in
+# both processes. See docs/guides/documents.md for the limits.
+DOCUMENT_TEXT=true
+
 # TLS/HTTPS
 TLS_ENABLED=true
 TLS_CERT_FILE=/etc/odyssey/certs/server.crt
@@ -211,7 +216,8 @@ instead of retried; the recovery steps are in
 
 The worker opens its PostgreSQL pool with 16 connections by default. The
 worker runs 5 concurrent tasks and logs a startup warning when the effective
-pool is below 3 x that concurrency (15). The web process ignores the setting
+pool is below 3 x that concurrency (15). Under `full` each file whose text is read
+at the same time (`DOCUMENT_TEXT_AT_ONCE`) adds 3 to both. The web process ignores the setting
 below and keeps pgx's default pool size (`max(4, NumCPU)`).
 
 To change the worker pool size, set `PG_MAX_CONNS` (a positive integer, for

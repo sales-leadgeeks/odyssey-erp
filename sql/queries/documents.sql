@@ -98,7 +98,9 @@ WHERE d.company_id = sqlc.arg(company_id)
   AND (sqlc.arg(status)::text = '' OR d.status = sqlc.arg(status))
   AND (sqlc.arg(search)::text = '' OR d.title ILIKE '%' || sqlc.arg(search) || '%'
        OR d.description ILIKE '%' || sqlc.arg(search) || '%'
-       OR d.document_number ILIKE '%' || sqlc.arg(search) || '%')
+       OR d.document_number ILIKE '%' || sqlc.arg(search) || '%'
+       OR sqlc.arg(in_text)::boolean AND d.id IN (SELECT v.document_id FROM doc_search_indices i JOIN document_versions v ON v.id = i.document_version_id AND v.company_id = sqlc.arg(company_id) AND v.disposed_at IS NULL
+            WHERE i.words @@ (WEBSEARCH_TO_TSQUERY('indonesian', sqlc.arg(search)::text) || WEBSEARCH_TO_TSQUERY('english', sqlc.arg(search)::text))))
   AND (sqlc.arg(every)::boolean OR d.id NOT IN (SELECT documents_hidden(sqlc.arg(company_id)::bigint, sqlc.arg(viewer_id)::bigint, sqlc.arg(roles_in_company)::boolean)))
 ORDER BY d.updated_at DESC, d.id DESC
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
@@ -341,11 +343,13 @@ DELETE FROM storage_blobs
 WHERE id = $1 AND company_id = $2;
 
 -- name: CreateDocumentOCRJob :one
-INSERT INTO doc_ocr_jobs (
-    company_id, document_version_id, blob_id, status, created_at
-) VALUES (
-    $1, $2, $3, $4, NOW()
-) RETURNING id;
+-- No row when the version has no file any more, or a reading that is not finished.
+INSERT INTO doc_ocr_jobs (company_id, document_version_id, blob_id, status, requested_by)
+SELECT v.company_id, v.id, v.blob_id, 'PENDING', @actor_id::bigint FROM document_versions v WHERE v.id = @version_id AND v.company_id = @company_id AND v.blob_id IS NOT NULL AND v.disposed_at IS NULL
+ON CONFLICT (document_version_id) WHERE status IN ('PENDING', 'PROCESSING') DO NOTHING RETURNING id;
+
+-- name: OpenDocumentOCRJob :one
+SELECT id, attempts FROM doc_ocr_jobs WHERE document_version_id = @version_id AND company_id = @company_id AND status IN ('PENDING', 'PROCESSING');
 
 -- name: GetDocumentOCRJob :one
 SELECT * FROM doc_ocr_jobs WHERE id = $1 AND company_id = $2;
@@ -354,10 +358,26 @@ SELECT * FROM doc_ocr_jobs WHERE id = $1 AND company_id = $2;
 -- Nothing but the company, for a task that an earlier release has queued without it.
 SELECT c.id FROM companies c JOIN doc_ocr_jobs j ON j.company_id = c.id WHERE j.id = @id;
 
--- name: UpdateDocumentOCRJob :execrows
-UPDATE doc_ocr_jobs 
-SET status = $2, extracted_text = $3, error_message = $4, completed_at = $5
-WHERE id = $1 AND company_id = $6;
+-- name: StartDocumentOCRJob :one
+-- No row when it is finished.
+UPDATE doc_ocr_jobs SET status = 'PROCESSING', attempts = attempts + 1, started_at = NOW() WHERE id = @id AND company_id = @company_id AND status IN ('PENDING', 'PROCESSING') RETURNING *;
+
+-- name: FinishDocumentOCRJob :execrows
+UPDATE doc_ocr_jobs SET status = @status, problem = @problem, error_message = NULLIF(@error_message::text, ''), recognized = @recognized, left_out = @left_out, completed_at = NOW()
+WHERE id = @id AND company_id = @company_id AND status = 'PROCESSING' AND attempts = @attempts;
+
+-- name: DocumentOCRJobWaits :exec
+UPDATE doc_ocr_jobs SET status = 'PENDING' WHERE id = @id AND company_id = @company_id AND status = 'PROCESSING';
+
+-- name: LostDocumentOCRJobs :many
+-- Of all companies, for the worker: readings that nobody has touched for some time.
+SELECT id, company_id, attempts FROM doc_ocr_jobs WHERE status IN ('PENDING', 'PROCESSING') AND COALESCE(started_at, created_at) < NOW() - MAKE_INTERVAL(mins => @minutes::int) ORDER BY id LIMIT 1000;
+
+-- name: ReadingsOfDocument :many
+-- The last reading of each version, and how many pages of its text there are.
+SELECT DISTINCT ON (j.document_version_id) j.document_version_id AS version_id, j.status, j.problem, j.recognized, j.left_out, COALESCE(j.completed_at, j.started_at, j.created_at)::timestamptz AS since,
+    (SELECT COUNT(*) FROM doc_search_indices i WHERE i.document_version_id = j.document_version_id) AS pages
+FROM doc_ocr_jobs j JOIN document_versions v ON v.id = j.document_version_id WHERE v.document_id = @document_id AND v.company_id = @company_id ORDER BY j.document_version_id, j.id DESC;
 
 -- name: CreateCollaborationSession :one
 INSERT INTO doc_collaboration_sessions (
@@ -380,26 +400,30 @@ INSERT INTO doc_collaboration_changes (session_id, actor_id, operation, payload,
 VALUES ($1, $2, $3, $4, $5)
 RETURNING id, session_id, actor_id, operation, payload, occurred_at AS timestamp;
 
--- name: IndexDocumentSearch :one
--- A version that is read again replaces what was known of it.
-INSERT INTO doc_search_indices (
-    document_id, document_version_id, title, content, keywords, indexed_at
-) VALUES (
-    $1, $2, $3, $4, $5, NOW()
-) ON CONFLICT (document_version_id) DO UPDATE SET document_id = EXCLUDED.document_id, title = EXCLUDED.title, content = EXCLUDED.content, keywords = EXCLUDED.keywords, indexed_at = NOW()
-RETURNING id;
+-- name: DropTextOfVersion :exec
+DELETE FROM doc_search_indices WHERE document_version_id = $1;
 
--- name: SearchDocumentsFullText :many
-SELECT d.*, v.version_number
-FROM doc_search_indices i
-JOIN documents d ON i.document_id = d.id
-JOIN document_versions v ON i.document_version_id = v.id
-WHERE d.company_id = sqlc.arg(company_id)
-AND (sqlc.arg(every)::boolean OR d.id NOT IN (SELECT documents_hidden(sqlc.arg(company_id)::bigint, sqlc.arg(viewer_id)::bigint, sqlc.arg(roles_in_company)::boolean)))
-AND to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, ''))
-    @@ plainto_tsquery('english', sqlc.arg(query))
-ORDER BY ts_rank(
-    to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, '')),
-    plainto_tsquery('english', sqlc.arg(query))
-) DESC
-LIMIT sqlc.arg(row_limit);
+-- name: AddTextOfVersion :exec
+INSERT INTO doc_search_indices (document_id, document_version_id, title, content, page)
+SELECT d.id, v.id, d.title, @content, @page FROM document_versions v JOIN documents d ON d.id = v.document_id WHERE v.id = @version_id AND v.company_id = @company_id;
+
+-- name: TextOfVersion :many
+-- Pages of a text. marked has the words of a search between marks, but lacks what looks like a tag.
+SELECT i.page, i.content, CASE
+        WHEN @search::text = '' THEN ''
+        WHEN TO_TSVECTOR('indonesian', i.content) @@ WEBSEARCH_TO_TSQUERY('indonesian', @search::text) THEN TS_HEADLINE('indonesian', i.content, WEBSEARCH_TO_TSQUERY('indonesian', @search::text), @marks::text)
+        ELSE TS_HEADLINE('english', i.content, WEBSEARCH_TO_TSQUERY('english', @search::text), @marks::text) END::text AS marked
+FROM doc_search_indices i JOIN document_versions v ON v.id = i.document_version_id WHERE v.id = @version_id AND v.company_id = @company_id AND i.page >= @first_page ORDER BY i.page LIMIT @row_limit;
+
+-- name: FindInDocuments :many
+-- Where the words of a search stand in some documents of a company: for each document in the version that is current if it
+-- has them, otherwise in the newest, and there on the page that fits best.
+SELECT w.document_id, w.version_id, w.version_number, w.page, CASE
+        WHEN TO_TSVECTOR('indonesian', w.content) @@ WEBSEARCH_TO_TSQUERY('indonesian', @search::text) THEN TS_HEADLINE('indonesian', w.content, WEBSEARCH_TO_TSQUERY('indonesian', @search::text), @marks::text)
+        ELSE TS_HEADLINE('english', w.content, WEBSEARCH_TO_TSQUERY('english', @search::text), @marks::text) END::text AS excerpt
+FROM (
+    SELECT DISTINCT ON (d.id) d.id AS document_id, v.id AS version_id, v.version_number, i.page, i.content
+    FROM documents d JOIN document_versions v ON v.document_id = d.id AND v.disposed_at IS NULL JOIN doc_search_indices i ON i.document_version_id = v.id
+    WHERE d.company_id = @company_id AND d.id = ANY(@documents::bigint[]) AND i.words @@ (WEBSEARCH_TO_TSQUERY('indonesian', @search::text) || WEBSEARCH_TO_TSQUERY('english', @search::text))
+    ORDER BY d.id, (v.id = d.current_version_id) DESC NULLS LAST, v.version_number DESC, TS_RANK(i.words, (WEBSEARCH_TO_TSQUERY('indonesian', @search::text) || WEBSEARCH_TO_TSQUERY('english', @search::text))) DESC, i.page
+) w;
