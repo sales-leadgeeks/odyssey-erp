@@ -26,6 +26,9 @@ type cell struct {
 	Value          any
 }
 
+// kindPay is a column with the invoice that can be paid online, or zero.
+const kindPay = "pay"
+
 // list is what a customer, a supplier or an employee can look at. Its query gets the company and the
 // customer, supplier or employee. It returns a value for each column and, at the end, the currency of the
 // amounts in the row.
@@ -48,10 +51,11 @@ var (
 // lists are in the order of the menu. Nobody outside sees a draft, nor one that was dropped: cancelled or
 // voided papers are shown only if they had been sent.
 var lists = []list{
-	{Kind: "CUSTOMER", Name: "invoices", Title: "Faktur / Invoices", Columns: []column{columnNumber, columnDate, columnDue, columnState, columnAmount, {"Belum dibayar / Unpaid", "money"}},
-		query: `SELECT i.number,(COALESCE(i.posted_at,i.created_at) AT TIME ZONE 'Asia/Jakarta')::date,(i.due_at AT TIME ZONE 'Asia/Jakarta')::date,CASE i.status WHEN 'POSTED' THEN 'UNPAID' ELSE i.status END,i.total::float8,
-				CASE WHEN i.status='POSTED' THEN GREATEST(i.total-COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id),0)-COALESCE((SELECT SUM(n.amount) FROM ar_credit_note_allocations n WHERE n.ar_invoice_id=i.id),0),0) ELSE 0 END::float8,i.currency::text
-			FROM ar_invoices i JOIN customers c ON c.id=i.customer_id AND c.company_id=$1 WHERE i.customer_id=$2 AND (i.status::text IN ('POSTED','PAID') OR i.status::text='VOID' AND i.posted_at IS NOT NULL) ORDER BY i.id DESC LIMIT 200`},
+	{Kind: "CUSTOMER", Name: "invoices", Title: "Faktur / Invoices", Columns: []column{columnNumber, columnDate, columnDue, columnState, columnAmount, {"Belum dibayar / Unpaid", "money"}, {"Bayar / Pay", kindPay}},
+		query: `SELECT x.number,x.sent,x.due,x.status,x.total,x.open,CASE WHEN x.open>0 THEN x.id ELSE 0 END,x.currency FROM (
+				SELECT i.id,i.number,(COALESCE(i.posted_at,i.created_at) AT TIME ZONE 'Asia/Jakarta')::date AS sent,(i.due_at AT TIME ZONE 'Asia/Jakarta')::date AS due,CASE i.status WHEN 'POSTED' THEN 'UNPAID' ELSE i.status END AS status,i.total::float8 AS total,
+					CASE WHEN i.status='POSTED' THEN GREATEST(i.total-COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id),0)-COALESCE((SELECT SUM(n.amount) FROM ar_credit_note_allocations n WHERE n.ar_invoice_id=i.id),0),0) ELSE 0 END::float8 AS open,i.currency::text AS currency
+				FROM ar_invoices i JOIN customers c ON c.id=i.customer_id AND c.company_id=$1 WHERE i.customer_id=$2 AND (i.status::text IN ('POSTED','PAID') OR i.status::text='VOID' AND i.posted_at IS NOT NULL) ORDER BY i.id DESC LIMIT 200) x ORDER BY x.id DESC`},
 	{Kind: "CUSTOMER", Name: "orders", Title: "Pesanan / Orders", Columns: []column{columnNumber, columnDate, columnState, {"Pengiriman / Delivery", "state"}, columnAmount},
 		query: `SELECT o.doc_number,o.order_date,o.status::text,COALESCE((SELECT d.status::text FROM delivery_orders d WHERE d.sales_order_id=o.id AND d.status<>'CANCELLED' ORDER BY d.id DESC LIMIT 1),''),o.total_amount::float8,o.currency::text
 			FROM sales_orders o WHERE o.company_id=$1 AND o.customer_id=$2 AND o.status<>'DRAFT' AND (o.status<>'CANCELLED' OR o.confirmed_at IS NOT NULL) ORDER BY o.id DESC LIMIT 200`},
@@ -152,6 +156,7 @@ type portalPage struct {
 	View, UploadTo       string // how it is shown
 	Thread               string // of the messages that are shown
 	List                 *list
+	Ways                 []PaymentWay // to pay the invoices of the list
 	Messages             []chatMessage
 	Requests             []request
 	Uploads              []upload
@@ -168,8 +173,10 @@ const (
 // app is the page of customers, suppliers and employees. It shows one thing at a time.
 func (h *Handler) app(w http.ResponseWriter, r *http.Request) {
 	token := shared.CSRFTokenFromContext(r.Context())
+	var flash *shared.FlashMessage
 	if h.csrf != nil {
 		if sess := shared.SessionFromContext(r.Context()); sess != nil {
+			flash = sess.PopFlash()
 			if t, err := h.csrf.EnsureToken(r.Context(), sess); err == nil {
 				token = t
 			}
@@ -181,7 +188,7 @@ func (h *Handler) app(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
 	}
-	if err := h.templates.Render(w, "pages/portal_app.html", view.TemplateData{Title: "Portal", CSRFToken: token, Data: page}); err != nil {
+	if err := h.templates.Render(w, "pages/portal_app.html", view.TemplateData{Title: "Portal", CSRFToken: token, Flash: flash, Data: page}); err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 	}
 }
@@ -299,9 +306,31 @@ func (h *Handler) page(r *http.Request) (page portalPage, err error) {
 	default:
 		i := slices.IndexFunc(lists, func(l list) bool { return l.Name == page.View })
 		filled, failed := h.read(r.Context(), lists[i], roles[lists[i].Kind].company, roles[lists[i].Kind].party, user)
-		page.List, err = &filled, failed
+		if page.List, err = &filled, failed; err == nil {
+			err = h.payable(r.Context(), &page)
+		}
 	}
 	return page, err
+}
+
+// payable offers a way to pay for the invoices of a list, or takes the column for it away.
+func (h *Handler) payable(ctx context.Context, page *portalPage) (err error) {
+	i := slices.IndexFunc(page.List.Columns, func(c column) bool { return c.Kind == kindPay })
+	if i < 0 {
+		return nil
+	}
+	if h.payments != nil {
+		if page.Ways, err = h.payments.Ways(ctx, page.CompanyID); err != nil {
+			return err
+		}
+	}
+	if len(page.Ways) == 0 {
+		page.List.Columns = slices.Delete(slices.Clone(page.List.Columns), i, i+1)
+		for j := range page.List.Rows {
+			page.List.Rows[j] = slices.Delete(page.List.Rows[j], i, i+1)
+		}
+	}
+	return nil
 }
 
 // uploads lists what somebody has sent to a company.

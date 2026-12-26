@@ -756,6 +756,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apiHandler := apihttp.NewHandler(dbpool, []byte(cfg.SessionSecret))
 	portalHandler := portal.NewHandler(dbpool, templates, csrfManager, rbacMiddleware)
 	portalHandler.SetSignIn(signInChecker)
+	if releaseProfile.Offers("POST /portal/customer/invoices/{id}/pay") {
+		portalHandler.SetPayments(portalPayments{online: onlinePayments{svc: connectorsService, issues: connectorsRepo}, invoices: arService})
+	}
 	portalHandler.SetHRServices(hrLeaveService, hrOvertimeService, hrExpenseService, hrProfileChangeService, hrScheduleService)
 	portalHandler.SetEmployeeProfileService(hrEmployeeService)
 	posHandler := pos.NewHandler(pos.NewService(pos.NewRepository(dbpool)), rbacMiddleware, dbpool)

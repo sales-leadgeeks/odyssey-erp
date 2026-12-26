@@ -253,6 +253,7 @@ var otherPaths = map[string]string{
 	"/access/users/{id}":                               "people may work in several companies; access decides what may be seen and changed",
 	"/permissions/access-reviews/{id}":                 "see /access/reviews/{id}",
 	"/permissions/scoped-assignments/{id}":             "see /access/assignments/{id}",
+	"/portal/customer/invoices/{id}":                   "belongs to the signed-in customer; portal.Payments.Start checks it",
 	"/portal/employee/expenses/{id}":                   "belongs to the signed-in employee",
 	"/portal/employee/leave/{id}":                      "belongs to the signed-in employee",
 	"/portal/employee/overtime/{id}":                   "belongs to the signed-in employee",

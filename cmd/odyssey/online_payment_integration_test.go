@@ -932,4 +932,46 @@ func TestCustomersPayOnline(t *testing.T) {
 	anonymous := httptest.NewRecorder()
 	f.router.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, "/pay/done", nil))
 	require.Equal(t, http.StatusOK, anonymous.Code)
+
+	t.Run("a customer pays from the portal", func(t *testing.T) {
+		bill, done := invoice("IDR", "150000"), invoice("IDR", "10")
+		f.exec(`UPDATE ar_invoices SET status='PAID' WHERE id=$1`, done)
+		guest := func(name string, of int64) *sweepClient {
+			user := f.user(name, company)
+			f.exec(`DELETE FROM rbac_user_role_assignments WHERE user_id=$1`, user)
+			f.exec(`INSERT INTO portal_users(company_id,user_id,portal_type,customer_id) VALUES($1,$2,'CUSTOMER',$3)`, company, user, of)
+			return f.signIn(name)
+		}
+		buyer := guest("buyer", customer)
+		neighbour := guest("neighbour", f.id(`INSERT INTO customers(code,name,company_id,created_by) VALUES($1,'x',$2,$3) RETURNING id`, "N"+f.suffix, company, system))
+		pay := fmt.Sprintf("/portal/customer/invoices/%d/pay", bill)
+		list := func(c *sweepClient) string {
+			return c.do(http.MethodGet, "/portal/app?view=invoices", nil, nil).Body.String()
+		}
+		require.Contains(t, list(buyer), `action="`+pay+`"`)
+		require.NotContains(t, list(buyer), fmt.Sprintf("/invoices/%d/pay", done))
+		require.NotContains(t, list(neighbour), pay)
+		way := url.Values{"way": {fmt.Sprint(rupiah)}}
+		require.Equal(t, http.StatusNotFound, neighbour.do(http.MethodPost, pay, way, nil).Code)
+		require.Equal(t, http.StatusNotFound, buyer.do(http.MethodPost, fmt.Sprintf("/portal/customer/invoices/%d/pay", done), way, nil).Code)
+		require.GreaterOrEqual(t, c.do(http.MethodPost, pay, way, nil).Code, 400, "staff send the link")
+		_, page := buyer.tell(pay, url.Values{"way": {fmt.Sprint(foreign)}})
+		require.Contains(t, page, "no longer available", "the shop of another company")
+
+		first := buyer.do(http.MethodPost, pay, way, nil)
+		require.Equal(t, http.StatusSeeOther, first.Code)
+		order := f.text(`SELECT provider_reference FROM payment_intents WHERE source_id=$1`, bill)
+		require.Equal(t, f.text(`SELECT checkout_url FROM payment_intents WHERE source_id=$1`, bill), first.Header().Get("Location"))
+		require.Equal(t, first.Header().Get("Location"), buyer.do(http.MethodPost, pay, way, nil).Header().Get("Location"), "asking twice leads to one payment")
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM payment_intents WHERE source_id=$1`, bill))
+		require.Equal(t, http.StatusAccepted, transfer(order, "150000.00", map[string]any{"transaction_status": "settlement", "payment_type": "bank_transfer"}))
+		work()
+		require.Equal(t, "PAID 150000.00", state(bill))
+		require.NotContains(t, list(buyer), pay)
+
+		f.exec(`UPDATE connector_connections SET status='disabled' WHERE company_id=$1`, company)
+		defer f.exec(`UPDATE connector_connections SET status='healthy' WHERE company_id=$1`, company)
+		invoice("IDR", "20")
+		require.NotContains(t, list(buyer), "Bayar / Pay", "there is no way to pay")
+	})
 }

@@ -58,7 +58,9 @@ Provider adapters decrypt these values only while handling a request. They must 
 
 ## Payments of invoices
 
-On a posted invoice, under **Pembayaran online / Online payments**, users with
+Customers with access to the portal find a button for each connected provider in
+the list of their invoices. Staff can start the same payment and send the link:
+on a posted invoice, under **Pembayaran online / Online payments**, users with
 `finance.ar.edit` create a payment link for what is open and send it to the customer. While a
 link for the same amount is open, the same one is shown again.
 

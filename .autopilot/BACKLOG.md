@@ -227,7 +227,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-22 | Scheduled report emails contain relative links and no report (`jobs/report_schedule.go:46`) | doing: links use APP_BASE_URL 7378ff1; the mail still carries no report |
 | Q-23 | Navigation lacked ledger pages, reports, contracts, scorecards; `partials/nav.html` unused | done with the commit of this row: `TestLinksLeadSomewhere` finds pages that nothing leads to. Contracts and scorecards have no pages yet (Phase 3) |
 | Q-24 | The API takes webhook subscriptions, but no module publishes an event (`internal/api/webhooks.go` `Publish` has no caller). Their secrets are encrypted with `SESSION_SECRET`, so a new one makes them unreadable; it should be `APP_MASTER_KEY`. Belongs to Phase 3, connectors | todo |
-| Q-25 | The portal shows invoices without a way to pay them online; staff send the link. Belongs to Phase 3, portal | todo |
+| Q-25 | The portal shows invoices without a way to pay them online; staff send the link. Belongs to Phase 3, portal | done: CN-2 |
 | Q-26 | `users.closed`, `users.reopened` and `users.renamed` act on an account in every company but are in the audit trail of the active one only (review of ed47c39, B6) | done with the commit of this row: `recordAccount` in `internal/access/access.go`, a new password included |
 
 ### Added while working
@@ -336,9 +336,9 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 |---|---|---|---|
 | RP-1 (S) | PDFs of the consolidated statements in every build, cash flow as PDF, one client for Gotenberg, name of the group on the statements | | done (this commit) |
 | CN-1 (L) | Operations page of a connection: change the secret, test, health on a timetable, dead letters, parked events, mappings, runs; what a provider answers is kept; commands lost to crashes alert somebody; F-60 | | todo |
-| CN-2 (S) | Q-25: paying from the portal | | todo |
+| CN-2 (S) | Q-25: paying from the portal | | done (this commit) |
 | CN-3 (M) | Q-24: modules publish their webhooks in the transaction, secrets under `APP_MASTER_KEY`, pages for keys and subscriptions | | todo |
-| CN-4 (M) | S-48: notices of the identity provider, sign-on required with a way in for emergencies | | todo |
+| CN-4 (M) | S-48: notices of the identity provider, sign-on required with a way in for emergencies; S-39: a forgotten password by email | | todo |
 | CN-5 (M) | Messaging: phone and preferences of staff, check of the webhook by GET, templates, fallback when no connection exists | CN-1 | todo |
 | CN-6 (L) | Carrier: booking, label, pickup, cancel, tracking into delivery orders, on DHL's documented contract | CN-1 | todo |
 | CN-7 (L) | Marketplace: switch per connection (off), replay of held events, cancel, refund, fulfilment, stock (L-01); a refused call counts as done today (`shopify/client.go:95`) | CN-1 | todo |

@@ -40,6 +40,7 @@ type Handler struct {
 	choices   *choices.Service
 	staffed   bool // the release profile serves the pages of staff, so somebody reads what is written
 	payslip   func(ctx context.Context, payslipID, userID int64) ([]byte, error)
+	payments  Payments
 
 	// Employee self-service dependencies (see employee_selfservice.go).
 	leave           LeaveService
@@ -92,6 +93,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/customer/orders", h.customerOrders)
 		r.Get("/customer/payments", h.customerPayments)
 		r.Get("/customer/credit-notes", h.customerCreditNotes)
+		r.Post("/customer/invoices/{id}/pay", h.payInvoice)
 		r.Post("/customer/documents", h.uploadCustomerDocument)
 		r.Get("/supplier", h.supplier)
 		r.Get("/supplier/orders", h.supplierOrders)

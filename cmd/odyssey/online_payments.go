@@ -12,6 +12,8 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+	"github.com/odyssey-erp/odyssey-erp/internal/portal"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // providerClient is replaced in tests, which have no providers to connect to.
@@ -118,3 +120,32 @@ func paymentDonePage(baseURL string) string {
 }
 
 var _ ar.OnlinePayments = onlinePayments{}
+
+// portalPayments lets customers pay from the portal what staff would send them a link for.
+type portalPayments struct {
+	online   onlinePayments
+	invoices *ar.Service
+}
+
+func (p portalPayments) Ways(ctx context.Context, companyID int64) ([]portal.PaymentWay, error) {
+	ways, err := p.online.Ways(ctx, companyID)
+	out := make([]portal.PaymentWay, len(ways))
+	for i, way := range ways {
+		out[i] = portal.PaymentWay(way)
+	}
+	return out, err
+}
+
+func (p portalPayments) Start(ctx context.Context, companyID, customerID, wayID, invoiceID int64) (string, error) {
+	invoice, err := p.invoices.GetARInvoiceWithDetails(ctx, companyID, invoiceID)
+	if errors.Is(err, ar.ErrInvoiceNotFound) || err == nil && (invoice.CustomerID != customerID || invoice.Status != ar.ARStatusPosted) {
+		return "", portal.ErrNotTheirs
+	}
+	if err != nil {
+		return "", err
+	}
+	if invoice.Balance <= 0 {
+		return "", shared.NewValidationError("", "Tidak ada yang harus dibayar untuk faktur ini / Nothing is owed on this invoice")
+	}
+	return p.online.Start(ctx, companyID, wayID, invoice)
+}
