@@ -148,6 +148,12 @@ whoever holds `api.manage` in that company. Notices about online payments go to 
 If a migration stops, nothing of it was changed, but its version is marked as begun. Put the data right, run
 `migrate force <the version before it>` with the same connection, and upgrade again.
 
+## One server process
+
+Run one `odyssey` process for each database. Two people who save the same record at the same moment wait for each
+other in that process (`internal/app/edits.go`). A second process behind a load balancer would need a lock in the
+database there. Workers may be several.
+
 ## Choices that nobody has made yet
 
 Everything goes on as before until somebody makes them:

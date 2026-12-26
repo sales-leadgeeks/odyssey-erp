@@ -9,7 +9,7 @@ import (
 var ErrChangedMeanwhile = errors.New("the record has been changed since the page was opened")
 
 func init() {
-	RegisterUserSafeMessage(ErrChangedMeanwhile, "Data ini sudah diubah orang lain sejak halaman dibuka. Buka lagi halamannya untuk melihat perubahan itu, lalu ulangi perubahan Anda di sana. / Somebody else has changed this since you opened the page. Open the page again to see their changes, then make yours there.")
+	RegisterUserSafeMessage(ErrChangedMeanwhile, "Data ini sudah diubah sejak halaman dibuka. Buka lagi halamannya untuk melihat keadaannya sekarang, lalu ulangi perubahan Anda di sana. / This has been changed since you opened the page. Open the page again to see how it is now, then make your change there.")
 }
 
 type staleKey struct{}

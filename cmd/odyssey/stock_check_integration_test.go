@@ -100,12 +100,21 @@ func TestStockThatDoesNotAgreeIsFound(t *testing.T) {
 	require.Equal(t, "MOVEMENTS 11 8; LOTS 11 12", found())
 
 	value := `SELECT qty||' '||avg_cost FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2`
+	fifo := func() (total float64) {
+		entries, err := inventory.NewService(inventory.NewRepository(f.pool), nil, nil, inventory.ServiceConfig{}, nil).GetFIFOValuation(t.Context(), company, warehouse)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		return entries[0].Qty * entries[0].AvgCost
+	}
+	require.InDelta(t, 38, fifo(), 0.001, "5 at 4 and 6 at 3")
 	before, journals := f.text(value, warehouse, product), f.id(`SELECT COUNT(*) FROM journal_entries`)
 	f.atOnce("keeper", "/inventory/check", form)
 	require.Equal(t, "LOTS 11 12", found())
 	require.Equal(t, before, f.text(value, warehouse, product), "the stock itself stays")
 	require.Equal(t, journals, f.id(`SELECT COUNT(*) FROM journal_entries`))
-	require.Equal(t, "1 3.0000 Corrected by hand", f.text(`SELECT COUNT(*)||' '||SUM(l.qty)||' '||MAX(t.note) FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id=t.id WHERE t.ref_module='INVENTORY.CHECK' AND t.company_id=$1`, company), "two at once write it down once")
+	require.Equal(t, "1 3.0000 Corrected by hand", f.text(`SELECT COUNT(*)||' '||SUM(c.qty_in-c.qty_out)||' '||MAX(t.note) FROM inventory_tx t JOIN inventory_cards c ON c.tx_id=t.id WHERE t.ref_module='INVENTORY.CHECK' AND t.company_id=$1`, company), "two at once write it down once")
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id=t.id WHERE t.ref_module='INVENTORY.CHECK' AND t.company_id=$1`, company), "it is no receipt, and no lot moved with it")
+	require.InDelta(t, 38, fifo(), 0.001, "nor does it change what the goods have cost")
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND action='reconcile' AND actor_id=$2`, company, keeper))
 	require.Equal(t, 2, keys(), "something else is left")
 	move(-1, 0)

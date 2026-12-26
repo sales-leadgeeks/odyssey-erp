@@ -19,12 +19,15 @@ import (
 var (
 	ErrNotFound = errors.New("record not found")
 	// ErrInactive refuses new documents for a customer who does not buy any more.
-	ErrInactive      = errors.New("customer is not active")
-	ErrAlreadyExists = errors.New("record already exists")
+	ErrInactive = errors.New("customer is not active")
+	// errActiveElsewhere refuses a form that says so of a customer.
+	errActiveElsewhere = errors.New("whether a customer is active is changed elsewhere")
+	ErrAlreadyExists   = errors.New("record already exists")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrAlreadyExists, "Customer code already exists.")
+	shared.RegisterUserSafeMessage(errActiveElsewhere, "Pelanggan dinonaktifkan atau diaktifkan dengan tombol di halamannya / A customer is deactivated and reactivated with the buttons on their page")
 	shared.RegisterUserSafeMessage(ErrInactive, "Pelanggan ini tidak aktif; aktifkan dahulu untuk dokumen baru / This customer is not active; reactivate them first for new documents")
 }
 

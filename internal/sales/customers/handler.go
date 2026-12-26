@@ -302,7 +302,16 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var customer *Customer
-	if err = creditErr; err == nil {
+	err = creditErr
+	if active := named("is_active"); err == nil && active != nil {
+		// Whether a customer is active has buttons, and a permission, of its own.
+		if was, failed := h.service.Get(r.Context(), ident.CompanyID, id); failed != nil {
+			err = failed
+		} else if was.IsActive != (*active == "true") {
+			err = errActiveElsewhere
+		}
+	}
+	if err == nil {
 		customer, err = h.service.Update(r.Context(), ident.CompanyID, id, req)
 	}
 	if err != nil {

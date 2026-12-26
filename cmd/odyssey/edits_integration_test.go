@@ -157,7 +157,7 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/projects/workspace/{id}/tasks/{taskID}": {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "name"},
 		"/access/users/{id}":                      {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
 	}
-	const refused = "Somebody else has changed this since you opened the page"
+	const refused = "This has been changed since you opened the page"
 	watched := app.EditPages()
 	for _, route := range slices.Sorted(maps.Keys(watched)) {
 		page := watched[route]

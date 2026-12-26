@@ -41,17 +41,17 @@ type Difference struct {
 	Expected string
 }
 
-// differences is about company $1, 0 for all. A movement that leaves less than 0.0001 leaves nothing, so quantities
+// differences is about company $1, product $2 and warehouse $3, 0 for all. A movement that leaves less than 0.0001 leaves nothing, so quantities
 // may differ by a little.
 const differences = `WITH moved AS (
 	SELECT c.warehouse_id, c.product_id, SUM(c.qty_in - c.qty_out) AS qty, (ARRAY_AGG(c.balance_cost ORDER BY c.id DESC))[1] AS cost
-	FROM inventory_cards c JOIN warehouses w ON w.id = c.warehouse_id JOIN branches b ON b.id = w.branch_id WHERE $1 = 0 OR b.company_id = $1 GROUP BY 1, 2
+	FROM inventory_cards c JOIN warehouses w ON w.id = c.warehouse_id JOIN branches b ON b.id = w.branch_id WHERE ($1 = 0 OR b.company_id = $1) AND ($2 = 0 OR c.product_id = $2) AND ($3 = 0 OR c.warehouse_id = $3) GROUP BY 1, 2
 ), lots AS (
-	SELECT warehouse_id, product_id, SUM(qty_on_hand) AS qty FROM inventory_lots WHERE qty_on_hand > 0 GROUP BY 1, 2
+	SELECT warehouse_id, product_id, SUM(qty_on_hand) AS qty FROM inventory_lots WHERE qty_on_hand > 0 AND ($2 = 0 OR product_id = $2) GROUP BY 1, 2
 ), stock AS (
 	SELECT COALESCE(s.warehouse_id, m.warehouse_id) AS warehouse_id, COALESCE(s.product_id, m.product_id) AS product_id,
 		COALESCE(s.qty, 0) AS qty, COALESCE(s.avg_cost, 0) AS cost, COALESCE(m.qty, 0) AS moved, COALESCE(m.cost, 0) AS moved_cost
-	FROM inventory_balances s FULL JOIN moved m ON m.warehouse_id = s.warehouse_id AND m.product_id = s.product_id
+	FROM (SELECT * FROM inventory_balances WHERE ($2 = 0 OR product_id = $2) AND ($3 = 0 OR warehouse_id = $3)) s FULL JOIN moved m ON m.warehouse_id = s.warehouse_id AND m.product_id = s.product_id
 )
 SELECT b.company_id, s.warehouse_id, s.product_id, w.name, p.name, p.sku, k.kind, TRIM_SCALE(k.stock)::text, TRIM_SCALE(k.expected)::text
 FROM stock s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id JOIN products p ON p.id = s.product_id
@@ -66,21 +66,26 @@ type reader interface {
 
 // Differences lists what does not agree in a company, or in all of them for 0.
 func Differences(ctx context.Context, db reader, companyID int64) ([]Difference, error) {
-	rows, err := db.Query(ctx, differences, companyID)
+	return differencesOf(ctx, db, companyID, 0, 0)
+}
+
+func differencesOf(ctx context.Context, db reader, companyID, productID, warehouseID int64) ([]Difference, error) {
+	rows, err := db.Query(ctx, differences, companyID, productID, warehouseID)
 	if err != nil {
 		return nil, fmt.Errorf("compare stock with movements: %w", err)
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Difference])
 }
 
-// TellAboutDifferences tells those who may change the stock of a company what does not agree there, again only when
-// that is something else than before. It returns how many differences there are.
+// TellAboutDifferences tells those who may change the stock of a company what does not agree there: at once when that
+// is something else than before, and once a week as long as it stays. It returns how many differences there are.
 func TellAboutDifferences(ctx context.Context, pool *pgxpool.Pool, notifier Notifier) (int, error) {
 	found, err := Differences(ctx, pool, 0)
 	if err != nil {
 		return 0, err
 	}
 	var failures []error
+	year, week := shared.BusinessToday().ISOWeek()
 	for rest := found; len(rest) > 0; {
 		company, n, names, state := rest[0].CompanyID, 0, []string{}, fnv.New64a()
 		for ; n < len(rest) && rest[n].CompanyID == company; n++ {
@@ -97,7 +102,7 @@ func TellAboutDifferences(ctx context.Context, pool *pgxpool.Pool, notifier Noti
 		}
 		people, err := peopleWith(ctx, pool, company, shared.PermInventoryEdit)
 		for _, person := range people {
-			err = errors.Join(err, notifier.Dispatch(ctx, notifications.Message{RecipientID: person, Type: notifications.TypeStockDiffers, DedupeKey: fmt.Sprintf("stock-differs:%d:%x", company, state.Sum64()),
+			err = errors.Join(err, notifier.Dispatch(ctx, notifications.Message{RecipientID: person, Type: notifications.TypeStockDiffers, DedupeKey: fmt.Sprintf("stock-differs:%d:%d-%d:%x", company, year, week, state.Sum64()),
 				URL: shared.InCompany("/inventory/check", company), Title: "Stok tidak sama dengan mutasinya / Stock does not agree with its movements", Body: list}))
 		}
 		failures = append(failures, err)
@@ -106,7 +111,9 @@ func TellAboutDifferences(ctx context.Context, pool *pgxpool.Pool, notifier Noti
 }
 
 // Reconcile writes the difference of a product in a warehouse down as a movement, so that the movements lead to the
-// stock as it is. Quantity, cost and value of the stock stay, and nothing reaches the ledger. d is what somebody saw.
+// stock as it is. Quantity, cost and value of the stock stay, and nothing reaches the ledger. The movement is on the
+// stock card only and has no lines: nothing came or went, so it is no receipt for FIFO, and no lot or serial number
+// moved with it. d is what somebody saw.
 func (r *Repository) Reconcile(ctx context.Context, actorID int64, d Difference, reason string) error {
 	if reason = strings.TrimSpace(reason); reason == "" {
 		return errNoReason
@@ -116,13 +123,13 @@ func (r *Repository) Reconcile(ctx context.Context, actorID int64, d Difference,
 		if _, err := repo.GetBalanceForUpdate(ctx, d.WarehouseID, d.ProductID); err != nil {
 			return err
 		}
-		found, err := Differences(ctx, tx, d.CompanyID)
+		found, err := differencesOf(ctx, tx, d.CompanyID, d.ProductID, d.WarehouseID)
 		if err != nil {
 			return err
 		}
 		still := false
 		for _, now := range found {
-			still = still || now.WarehouseID == d.WarehouseID && now.ProductID == d.ProductID && now.Kind == d.Kind && now.Stock == d.Stock && now.Expected == d.Expected
+			still = still || now.Kind == d.Kind && now.Stock == d.Stock && now.Expected == d.Expected
 		}
 		if !still || d.Kind == "LOTS" { // lots are counted on their own page
 			return errNoDifference
@@ -134,9 +141,6 @@ func (r *Repository) Reconcile(ctx context.Context, actorID int64, d Difference,
 		), moved AS (
 			INSERT INTO inventory_tx (code, tx_type, warehouse_id, ref_module, note, posted_at, created_by, company_id)
 			SELECT 'CHECK-' || nextval('inventory_tx_id_seq'), 'ADJUST', $1, 'INVENTORY.CHECK', $3, NOW(), $4, $5 FROM stock RETURNING id, code
-		), line AS (
-			INSERT INTO inventory_tx_lines (tx_id, product_id, qty, unit_cost, src_warehouse_id, dst_warehouse_id)
-			SELECT m.id, $2, s.missing, s.avg_cost, CASE WHEN s.missing < 0 THEN $1 END, CASE WHEN s.missing > 0 THEN $1 END FROM moved m, stock s WHERE s.missing <> 0
 		)
 		INSERT INTO inventory_cards (warehouse_id, product_id, tx_id, tx_code, tx_type, qty_in, qty_out, balance_qty, unit_cost, balance_cost, posted_at, note)
 		SELECT $1, $2, m.id, m.code, 'ADJUST', GREATEST(s.missing, 0), GREATEST(-s.missing, 0), s.qty, s.avg_cost, s.avg_cost, NOW(), $3 FROM moved m, stock s RETURNING tx_id`,

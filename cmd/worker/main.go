@@ -783,8 +783,10 @@ func main() {
 			Options: []asynq.Option{asynq.MaxRetry(3)},
 		})
 	}
-	handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskStockWatch, Handler: jobs.HandleStockWatch(logger, pool, notificationDispatcher)})
-	cron = append(cron, jobs.CronRegistration{Spec: "40 23 * * *", Task: asynq.NewTask(jobs.TaskStockWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // before work begins in Jakarta
+	if profile != app.ReleaseProfileV010Core { // where neither lots nor the comparison have a page
+		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskStockWatch, Handler: jobs.HandleStockWatch(logger, pool, notificationDispatcher)})
+		cron = append(cron, jobs.CronRegistration{Spec: "40 23 * * *", Task: asynq.NewTask(jobs.TaskStockWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // before work begins in Jakarta
+	}
 	if financePaymentRecovery != nil {
 		handlers = append(handlers, jobs.TaskHandler{
 			Type:    jobs.TaskFinancePaymentRecovery,
