@@ -213,7 +213,7 @@ func (h *Handler) requestsPage(w http.ResponseWriter, r *http.Request, companyID
 		}
 	}
 	f.template = "pages/procurement/requests.html"
-	f.extra = map[string]any{"Requests": requests[:min(len(requests), requestsPerPage)], "Status": status, "Previous": page - 1, "Next": 0}
+	f.extra = map[string]any{"Asks": h.suppliers != nil && h.may(r, shared.PermProcurementRFQManage), "Requests": requests[:min(len(requests), requestsPerPage)], "Status": status, "Previous": page - 1, "Next": 0}
 	if len(requests) > requestsPerPage {
 		f.extra["Next"] = page + 1
 	}
@@ -312,6 +312,21 @@ func (h *Handler) newOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		f.lines = append(f.lines, proposal)
 	}
+	if terms := h.service.contracts; terms != nil && pr.SupplierID != 0 {
+		quantities := make([]string, len(lines))
+		for i := range lines {
+			quantities[i] = f.lines[i].Quantity
+		}
+		agreed, err := terms.Terms(r.Context(), companyID, pr.SupplierID, currency, ids, quantities)
+		if err != nil {
+			h.logger.Error("contracts of a new order", slog.Any("error", err), slog.Int64("pr_id", id))
+		}
+		for i, term := range agreed {
+			if term != nil && term.Own && term.Applies && term.Currency == currency {
+				f.lines[i].Price = term.Price
+			}
+		}
+	}
 	h.orderForm(w, r, companyID, f, nil)
 }
 
@@ -345,8 +360,18 @@ func (h *Handler) readOrder(r *http.Request, companyID int64, lines []choices.Li
 		return input, nil
 	}
 	values, err := h.understand(r, companyID, lines, false, before...)
-	for _, value := range values {
+	if err != nil {
+		return input, err
+	}
+	unpriced := make([]bool, len(values))
+	for i, value := range values {
 		input.Lines = append(input.Lines, POLineInput{ProductID: value.ID, TaxID: value.TaxID, Qty: value.Quantity, Price: value.Price, Note: value.Line.Note})
+		unpriced[i] = blank(value.Line.Price)
+	}
+	expected := input.ExpectedDate
+	err = h.atContractTerms(r.Context(), &input, unpriced)
+	if len(before) > 0 {
+		input.ExpectedDate = expected // of an order that is there already it is what somebody wrote, or left out
 	}
 	return input, err
 }
@@ -406,7 +431,9 @@ func (h *Handler) showOrder(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.Error("what is still to come", slog.Any("error", err))
 	}
-	h.render(w, r, "pages/procurement/po_detail.html", map[string]any{"Order": doc, "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service}, http.StatusOK)
+	contracts, actor := h.aboutContracts(r.Context(), currentCompany(r), doc.ID), currentUser(r)
+	h.render(w, r, "pages/procurement/po_detail.html", map[string]any{"Order": doc, "Contracts": contracts, "Accepts": h.may(r, "procurement.variance.approve"), "Mine": slices.Contains(contracts.Wrote, actor),
+		"SeesContracts": h.may(r, shared.PermProcurementContractView), "SeesRequests": h.may(r, shared.PermProcurementRFQView), "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service}, http.StatusOK)
 }
 
 func (h *Handler) editOrder(w http.ResponseWriter, r *http.Request) {

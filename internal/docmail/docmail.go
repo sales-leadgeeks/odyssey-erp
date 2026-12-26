@@ -80,6 +80,16 @@ var sources = map[jobs.DocumentKind]source{
 		lines: `SELECT CONCAT_WS(' — ', p.name, NULLIF(TRIM(l.note),'')), TRIM_SCALE(l.qty)::text, ROUND(l.price,2)::text, ROUND(l.qty*l.price*COALESCE(l.tax_rate,0)/100,2)::text, ROUND(l.qty*l.price*(1+COALESCE(l.tax_rate,0)/100),2)::text
 			FROM po_lines l JOIN products p ON p.id=l.product_id WHERE l.po_id=$1 ORDER BY l.id`,
 	},
+	// The supplier fills in the prices.
+	jobs.DocumentQuotationRequest: {
+		title: "Request for Quotation", party: "Pemasok / Supplier", released: []string{"ISSUED"},
+		header: `SELECT r.number, r.status, r.currency, co.name, COALESCE(co.address,''), s.name, TRIM(COALESCE(s.email,'')), ARRAY[COALESCE(s.address,'')],
+			(r.issued_at AT TIME ZONE 'Asia/Jakarta')::date, (r.response_due_at AT TIME ZONE 'Asia/Jakarta')::date, '', '', '', '', r.commercial_terms
+			FROM rfq_suppliers a JOIN rfqs r ON r.id=a.rfq_id JOIN suppliers s ON s.id=a.supplier_id JOIN companies co ON co.id=r.company_id
+			WHERE a.id=$1 AND r.company_id=$2 AND (s.company_id=r.company_id OR s.company_id IS NULL)`,
+		lines: `SELECT CONCAT_WS(' — ', p.name, NULLIF(TRIM(l.note),'')), TRIM_SCALE(l.quantity)::text || ' ' || u.code, '', '', ''
+			FROM rfq_lines l JOIN products p ON p.id=l.product_id JOIN units u ON u.id=p.unit_id WHERE l.rfq_id=(SELECT rfq_id FROM rfq_suppliers WHERE id=$1) ORDER BY l.line_order, l.id`,
+	},
 }
 
 // LoadDocumentEmail implements jobs.DocumentEmailReader.
@@ -119,8 +129,11 @@ func (r *Reader) LoadDocumentEmail(ctx context.Context, kind jobs.DocumentKind, 
 	doc.Fields = []jobs.DocumentField{{Label: "Tanggal / Date", Value: issued.Format("2006-01-02")}}
 	if due != nil {
 		label := "Jatuh tempo / Due"
-		if kind == jobs.DocumentPurchaseOrder {
+		switch kind {
+		case jobs.DocumentPurchaseOrder:
 			label = "Diharapkan / Expected"
+		case jobs.DocumentQuotationRequest:
+			label = "Jawab paling lambat / Answer by"
 		}
 		doc.Fields = append(doc.Fields, jobs.DocumentField{Label: label, Value: due.Format("2006-01-02")})
 	}
@@ -130,6 +143,9 @@ func (r *Reader) LoadDocumentEmail(ctx context.Context, kind jobs.DocumentKind, 
 	}
 	if doc.Lines, err = pgx.CollectRows(rows, pgx.RowToStructByPos[jobs.DocumentEmailLine]); err != nil {
 		return jobs.DocumentEmail{}, fmt.Errorf("load lines of %s %d: %w", kind, documentID, err)
+	}
+	if total == "" {
+		return doc, nil
 	}
 	doc.Totals = []jobs.DocumentField{{Label: "Subtotal", Value: subtotal}, {Label: "Pajak / Tax", Value: tax}, {Label: "Total", Value: total}}
 	if balance != "" && balance != total {

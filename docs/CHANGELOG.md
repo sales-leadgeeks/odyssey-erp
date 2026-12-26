@@ -52,6 +52,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   the stock; stop the earlier release first, and count the lots that it marks as estimated.
 - Goods can be returned to a supplier from the page of their receipt
   ([guide](guides/procurement.md#mengembalikan-barang-ke-pemasok)).
+- Contracts with suppliers bind orders (`v0.11-finance` and `full`). Contracts that are `ACTIVE` before the
+  upgrade count from the first day on: an order that is dearer, or goes to another supplier although a contract
+  names its product, is approved only after somebody else has accepted the difference. Only administrators hold
+  `procurement.variance.approve` for that; give it to whoever decides, look through `/procurement/contracts` and
+  end what does not count any more, or choose another rule in `/procurement/settings`
+  ([guide](guides/procurement.md#kontrak-pemasok)). Programs that used the JSON routes for contracts,
+  scorecards and requests for quotation find them in `v0.10-core` only. Migration `000251` stops if somebody
+  has written into the table `price_history`, which no release used.
 - A credit or debit note can be posted for an invoice that was paid already. The money that is
   left over is used for another invoice or paid back ([guide](guides/accounting.md)), and the
   ageing shows it, also what earlier payments left over, so its totals can change, in every
@@ -206,6 +214,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
+  provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
+  [Sign-in](guides/sign-in.md#with-the-provider-only).
+- Each connection to a provider has a page: its state, which the worker checks every hour, a new secret that is tried
+  before it is stored, what was sent and received, what has stopped, and mappings of a marketplace. See
+  [Integrations](guides/integrations.md#looking-after-a-connection).
+- Webhooks tell other programs of orders, deliveries, invoices, payments, receipts and master data. Keys and addresses have a
+  page. See [Webhooks](guides/integrations.md#webhooks).
 - Single sign-on: a company can connect its OpenID Connect provider, and its people link their account once with their
   password. Nobody who also works in another company can use it. Migration `000213`; not part of `v0.10-core`; see
   [Sign-in](guides/sign-in.md#single-sign-on).

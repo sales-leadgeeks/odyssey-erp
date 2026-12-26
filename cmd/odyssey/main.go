@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/cache"
@@ -105,6 +106,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/portal"
 	"github.com/odyssey-erp/odyssey-erp/internal/pos"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement/sourcing"
 	"github.com/odyssey-erp/odyssey-erp/internal/projects"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	qmshttp "github.com/odyssey-erp/odyssey-erp/internal/qms/http"
@@ -480,6 +482,29 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
 	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: jobClient}, connectorsService).LinkTo(cfg.AppBaseURL)
+	if singleSignOn != nil {
+		rules := singleSignOn.Rules()
+		connectorsAdminHandler.SetSignInRules(rules)
+		authHandler.SetExceptionNotice(func(ctx context.Context, userID int64) {
+			if err := rules.TellAboutException(ctx, notificationDispatcher, userID); err != nil {
+				logger.Warn("tell about an emergency password", slog.Any("error", err))
+			}
+		})
+	}
+	if releaseProfile != app.ReleaseProfileV010Core {
+		authHandler.SetPasswordLinks(auth.NewPasswordLinks(dbpool, sessionManager.Attempts(), notificationEmailQueue{client: jobClient}, notificationDispatcher, cfg.AppBaseURL, logger))
+	}
+	tellAboutPassword := func(ctx context.Context, userID int64) {
+		if err := notificationDispatcher.Dispatch(ctx, notifications.PasswordGiven(userID, rand.Text())); err != nil {
+			logger.Warn("tell about a new password", slog.Any("error", err))
+		}
+	}
+	accessHandler.OnNewPassword(tellAboutPassword)
+	authHandler.SetLinkNotice(func(ctx context.Context, userID int64, email string) {
+		if err := notificationDispatcher.Dispatch(ctx, notifications.IdentityLinked(userID, email, rand.Text())); err != nil {
+			logger.Warn("tell about a linked identity", slog.Any("error", err))
+		}
+	})
 	notificationHandler := notifications.NewHandler(notificationService)
 	approvalRepo := approvalengine.NewRepository(dbpool)
 	approvalRepo.SetAccess(cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
@@ -614,13 +639,18 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	inventoryHandler.SetReorder(procurementService.Reorder)
 	procurementHandler := procurement.NewHandler(logger, procurementService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender)
 	procurementHandler.SetForms(choices.NewService(dbpool), procurementRepo)
+	var supplierPages *sourcing.Handler
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		procurementHandler.OfferOrderPages()
 		inventoryHandler.OfferLots(inventoryRepo)
+		suppliers := sourcing.NewService(dbpool, rates)
+		procurementService.SetContracts(suppliers)
+		suppliers.SetOrders(procurementService)
+		approvalRepo.SetCheck("PO", suppliers.MayApprove)
+		supplierPages = sourcing.NewHandler(logger, suppliers, formChoices, templates, rbacMiddleware, documentSender)
+		procurementHandler.OfferSuppliers(supplierPages.MountRoutes)
 	}
-	procurementHandler.SetSourcingService(sourcingService)
-	procurementHandler.SetContractService(procurement.NewContractService(dbpool))
-	procurementHandler.SetScorecardService(procurement.NewScorecardService(dbpool))
+	procurementHandler.ServePrograms(sourcingService, procurement.NewContractService(dbpool), procurement.NewScorecardService(dbpool))
 
 	salesService := sales.NewService(dbpool)
 	salesService.Orders.SetRates(rates)
@@ -630,6 +660,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	crmHandler.SetForms(salesshared.Forms{Choices: choices.NewService(dbpool)})
 
 	masterdataHandler := masterdata.NewHandler(logger, dbpool, templates, csrfManager, sessionManager, rbacMiddleware, cfg.GlobalRoleNames()...)
+	if supplierPages != nil {
+		masterdataHandler.ShowCourse(supplierPages.SupplierCourse)
+	}
 
 	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil)
 	payrollHandler := payroll.NewHandler(logger, payrollService, payrollRepo, payrollProcessor, templates, csrfManager, rbacMiddleware)
@@ -706,6 +739,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apiHandler.SetRights(rbacService)
 	portalHandler := portal.NewHandler(dbpool, templates, csrfManager, rbacMiddleware)
 	portalHandler.SetSignIn(signInChecker)
+	portalHandler.OnNewPassword(tellAboutPassword)
+	if singleSignOn != nil {
+		portalHandler.SetBound(singleSignOn.Bound)
+	}
 	if releaseProfile.Offers("POST /portal/customer/invoices/{id}/pay") {
 		portalHandler.SetPayments(portalPayments{online: onlinePayments{svc: connectorsService, issues: connectorsRepo, pool: dbpool}, invoices: arService})
 	}

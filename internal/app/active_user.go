@@ -41,7 +41,9 @@ func poolUserActiveLookup(pool *pgxpool.Pool) userActiveLookup {
 
 // SingleSignOn knows whether a session that began at an identity provider still holds, and where to begin again.
 type SingleSignOn interface {
-	Holds(ctx context.Context, userID int64, sess *shared.Session) (holds bool, again string, err error)
+	Holds(ctx context.Context, userID int64, sess *shared.Session, path string) (holds bool, again string, err error)
+	// PasswordIdle says whether the password of somebody opens nothing, so that they need not choose another one.
+	PasswordIdle(ctx context.Context, userID int64) (bool, error)
 }
 
 // choosePasswordKey marks the requests of somebody who has to choose a password.
@@ -78,11 +80,16 @@ func activeUserMiddleware(lookup userActiveLookup, singleSignOn SingleSignOn, se
 				user, err = lookup(r.Context(), id)
 				if err == nil && user.Active && singleSignOn != nil {
 					var holds bool
-					if holds, again, err = singleSignOn.Holds(r.Context(), id, sess); !holds {
+					if holds, again, err = singleSignOn.Holds(r.Context(), id, sess, r.URL.Path); !holds {
 						user.Active = false
 					} else {
 						again = "/auth/login"
 					}
+				}
+				if err == nil && user.Active && user.ChoosePassword && singleSignOn != nil {
+					var idle bool
+					idle, err = singleSignOn.PasswordIdle(r.Context(), id)
+					user.ChoosePassword = !idle
 				}
 				if err != nil {
 					if logger != nil {

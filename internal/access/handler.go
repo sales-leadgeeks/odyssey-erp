@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -24,7 +25,11 @@ type Handler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
+	given     func(ctx context.Context, userID int64)
 }
+
+// OnNewPassword is called after somebody got a new password from whoever manages accounts.
+func (h *Handler) OnNewPassword(tell func(ctx context.Context, userID int64)) { h.given = tell }
 
 // NewHandler returns a handler.
 func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, middleware rbac.Middleware) *Handler {
@@ -65,7 +70,7 @@ func Status(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, ErrOwn), errors.Is(err, ErrGlobalRole), errors.Is(err, ErrNoLonger), errors.Is(err, ErrMoreRights), errors.Is(err, ErrOtherCompany), errors.Is(err, ErrEveryCompany):
 		return http.StatusForbidden
-	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrBusy), errors.Is(err, ErrChanged), errors.Is(err, shared.ErrChangedMeanwhile), errors.Is(err, ErrLastOfItsKind):
+	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrBusy), errors.Is(err, ErrChanged), errors.Is(err, shared.ErrChangedMeanwhile), errors.Is(err, ErrLastOfItsKind), errors.Is(err, ErrWayIn):
 		return http.StatusConflict
 	case errors.Is(err, ErrInvalid), errors.Is(err, ErrRole), errors.Is(err, ErrBranch):
 		return http.StatusBadRequest
@@ -233,6 +238,9 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			h.done(w, r, personPath(id), "", err)
 			return
+		}
+		if h.given != nil {
+			h.given(ctx, id)
 		}
 		h.personPage(w, r, password) // shown once, and in no session or log
 	default:

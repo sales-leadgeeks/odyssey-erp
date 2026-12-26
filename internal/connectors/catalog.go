@@ -39,7 +39,7 @@ var Catalog = []CatalogEntry{
 		Secret: `{"access_token": "…", "phone_number_id": "…", "app_secret": "…"}`},
 	{Key: "dhl", Provider: "DHL", Type: "shipping", Icon: "truck", Description: "Book shipments and track deliveries.", Callbacks: true,
 		Secret: `{"api_key": "…", "api_secret": "…", "account_number": "…", "webhook_secret": "…"}`},
-	{Key: "oidc", Provider: "OIDC/SSO", Type: "identity", Icon: "shield-check", Description: "People sign in with the identity provider of the company.", SignIn: true,
+	{Key: "oidc", Provider: "OIDC/SSO", Type: "identity", Icon: "shield-check", Description: "People sign in with the identity provider of the company.", SignIn: true, Callbacks: true,
 		Secret: `{"issuer": "https://…", "client_id": "…", "client_secret": "…"}`},
 }
 

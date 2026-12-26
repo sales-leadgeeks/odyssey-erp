@@ -1,0 +1,44 @@
+{{ define "pages/procurement/rfq_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $form := .Data.Form }}{{ $suppliers := .Data.Suppliers }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">{{ with .Data.R }}<span data-verbatim>{{ .Number }}</span>{{ else }}{{ with index $form "pr" }}<span>Untuk permintaan pembelian / For purchase request</span> <span data-verbatim>{{ . }}</span>{{ else }}Pemasok baru mengetahuinya setelah dikirim. / Suppliers learn of it once it is sent.{{ end }}{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/procurement/rfqs{{ with .Data.R }}/{{ .ID }}{{ end }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/procurement/rfqs{{ with .Data.R }}/{{ .ID }}/edit{{ end }}" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="pr" value="{{ index $form "pr" }}">{{ if .Data.R }}<input type="hidden" name="seen" value="{{ .Seen }}">{{ else }}<input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">{{ end }}
+            <div class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="until">Jawab paling lambat / Answer by</label><input class="form-input" type="date" id="until" name="until" required value="{{ index $form "until" }}"></div>
+                <div class="form-group"><label class="form-label" for="commercial_terms">Syarat untuk pemasok / Terms for the suppliers</label><input class="form-input" id="commercial_terms" name="commercial_terms" maxlength="1000" value="{{ index $form "commercial_terms" }}"></div>
+            </div>
+            <div data-lines class="mb-6">
+                <div class="table-wrap"><table class="table">
+                    <caption class="sr-only">Barang yang ditanyakan / Goods to ask for</caption>
+                    <thead><tr><th scope="col">Produk / Product</th><th scope="col">Jumlah / Quantity</th><th scope="col">Catatan untuk pemasok / Note for the suppliers</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/procurement/rfq_line.html" . }}{{ end }}</tbody>
+                </table></div>
+                <template data-line-template>{{ template "partials/procurement/rfq_line.html" .Data.Blank }}</template>
+                <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah barang / Add goods</button>
+            </div>
+            {{ template "partials/forms/product_choices.html" .Data.Products }}
+            <div data-lines>
+                <div class="table-wrap"><table class="table">
+                    <caption class="sr-only">Pemasok yang ditanya / Suppliers to ask</caption>
+                    <thead><tr><th scope="col">Pemasok / Supplier</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <tbody data-lines-body>{{ range .Data.Asked }}{{ template "partials/procurement/rfq_supplier.html" (dict "Suppliers" $suppliers "Chosen" .) }}{{ end }}</tbody>
+                </table></div>
+                <template data-line-template>{{ template "partials/procurement/rfq_supplier.html" (dict "Suppliers" $suppliers "Chosen" "") }}</template>
+                <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah pemasok / Add a supplier</button>
+            </div>
+            <button type="submit" class="btn btn--primary mt-6">Simpan sebagai draf / Save as a draft</button>
+        </form>
+    </div>
+</div>
+{{ end }}

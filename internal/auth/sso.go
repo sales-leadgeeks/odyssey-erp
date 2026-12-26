@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -60,6 +61,8 @@ var (
 	errSSOTaken     = errors.New("auth: identity or account is linked already")
 	errSSOOther     = errors.New("auth: somebody else is signed in")
 	errSSOChanged   = errors.New("auth: the identity on the page is not the one that waits")
+	errSSOAnother   = errors.New("auth: the company requires another provider")
+	errSSOKept      = errors.New("auth: a password alone does not remove a link that is required")
 )
 
 func init() {
@@ -70,6 +73,8 @@ func init() {
 		errSSOElsewhere: "Akun Anda tidak hanya bekerja di perusahaan ini, jadi masuknya dengan password / Your account does not work in this company alone, so you sign in with your password",
 		errSSOOther:     "Akun lain sedang masuk di peramban ini; keluar dahulu / Another account is signed in in this browser; sign out first",
 		errSSOChanged:   "Identitasnya berubah sejak halaman ini dibuka; periksa lagi / The identity has changed since this page was opened; look again",
+		errSSOAnother:   "Perusahaan Anda masuk lewat penyedia lain; pakai tautannya / Your company signs in with another provider; use the link of that one",
+		errSSOKept:      "Perusahaan Anda masuk lewat penyedianya, jadi hubungan ini tidak dihapus dengan password saja. Masuk lewat penyedia dulu / Your company signs in with its provider, so a password alone does not remove this link. Sign in with the provider first",
 		errSSOTaken:     "Identitas ini sudah terhubung dengan akun lain, atau akun Anda dengan identitas lain / This identity is linked with another account already, or your account with another identity",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -146,6 +151,7 @@ func (n newcomer) mark() string {
 // begun is how a session began at a provider. Identity is the link of the account.
 type begun struct {
 	Identity, Connection, Company, Since int64
+	Session                              string // as the provider calls it, if it does
 }
 
 func (b begun) mark() string { return shared.Digest("identity:" + strconv.FormatInt(b.Identity, 10)) }
@@ -204,13 +210,28 @@ func (s *SingleSignOn) allowed(ctx context.Context, db querier, userID, companyI
 	return nil
 }
 
+// PasswordIdle says whether the password of somebody opens nothing, as their company has them sign in with its provider.
+func (s *SingleSignOn) PasswordIdle(ctx context.Context, userID int64) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	connection, _, err := s.demands(ctx, s.pool, userID)
+	return connection != 0, err
+}
+
 // Holds says whether a session is still good that the user began at a provider: not too old, its connection on, the
-// link there, and the user at work in that company only. If not, again is where to start over. A session that began with
-// a password is always good. Without single sign-on, on a nil s, none that began at a provider is.
-func (s *SingleSignOn) Holds(ctx context.Context, userID int64, sess *shared.Session) (holds bool, again string, err error) {
+// link there, not signed out at the provider since, and the user at work in that company only. If not, again is where to
+// start over. A session that began with a password is good unless the company of the user has them sign in with its
+// provider. Then it opens only what it takes to link their account (TestAPasswordOnlyLinks). Without single sign-on, on a nil
+// s, none that began at a provider is good.
+func (s *SingleSignOn) Holds(ctx context.Context, userID int64, sess *shared.Session, path string) (holds bool, again string, err error) {
 	text := sess.Get(ssoSession)
 	if text == "" {
-		return true, "", nil
+		if s == nil || path == "/auth/login" || path == "/auth/logout" || path == forgottenPath || path == newPath || strings.HasPrefix(path, providerPath) {
+			return true, "", nil
+		}
+		connection, _, err := s.demands(ctx, s.pool, userID)
+		return connection == 0, providerPath + strconv.FormatInt(connection, 10), err
 	}
 	var b begun
 	if err := json.Unmarshal([]byte(text), &b); err != nil || s == nil {
@@ -221,8 +242,13 @@ func (s *SingleSignOn) Holds(ctx context.Context, userID int64, sess *shared.Ses
 		return false, again, nil
 	}
 	var linked bool
-	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities WHERE id=$4 AND user_id=$1),EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id AND i.company_id=$2 JOIN connector_connections n ON n.company_id=i.company_id WHERE `+worksOnlyIn+` AND i.id=$4 AND n.id=$5 AND n.provider='oidc' AND n.status<>'disabled')`,
-		userID, b.Company, s.global, b.Identity, b.Connection).Scan(&linked, &holds)
+	var another int64
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities WHERE id=$4 AND user_id=$1),EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id AND i.company_id=$2 JOIN connector_connections n ON n.company_id=i.company_id WHERE `+worksOnlyIn+` AND i.id=$4 AND n.id=$5 AND n.provider='oidc' AND n.status<>'disabled' AND (i.signed_out_at IS NULL OR i.signed_out_at<TO_TIMESTAMP($6))),
+			COALESCE((SELECT s.connection_id FROM company_sign_in s WHERE s.company_id=$2 AND s.connection_id<>$5 AND `+signin.RuleHolds+`),0)`,
+		userID, b.Company, s.global, b.Identity, b.Connection, b.Since).Scan(&linked, &holds, &another)
+	if another != 0 { // the company requires another of its providers by now
+		return false, providerPath + strconv.FormatInt(another, 10), err
+	}
 	if !linked { // it was removed, and the provider would only offer to link again
 		again = "/auth/login"
 	}
@@ -332,8 +358,8 @@ func (h *Handler) whoComes(r *http.Request, sess *shared.Session) (start begun, 
 		return start, 0, fmt.Errorf("%w: %w", errSSOFailed, err)
 	}
 	identity.Email = shared.CleanText(identity.Email, 200)
-	start = begun{Connection: conn.ID, Company: conn.CompanyID, Since: time.Now().Unix()}
-	err = h.sso.pool.QueryRow(ctx, `UPDATE user_identities SET email=$4 WHERE company_id=$1 AND issuer=$2 AND subject=$3 RETURNING id,user_id`, conn.CompanyID, identity.Issuer, identity.Subject, identity.Email).Scan(&start.Identity, &userID)
+	start = begun{Connection: conn.ID, Company: conn.CompanyID, Since: time.Now().Unix(), Session: shared.CleanText(identity.Session, 255)}
+	err = h.sso.pool.QueryRow(ctx, `UPDATE user_identities SET email=$4,provider_session=NULLIF($5,'') WHERE company_id=$1 AND issuer=$2 AND subject=$3 RETURNING id,user_id`, conn.CompanyID, identity.Issuer, identity.Subject, identity.Email, start.Session).Scan(&start.Identity, &userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		keep(sess, ssoNewcomer, newcomer{conn.ID, conn.CompanyID, time.Now().Unix(), identity})
 		return start, 0, nil
@@ -395,7 +421,7 @@ func (h *Handler) enterConfirmed(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request, sess *shared.Session, start begun, userID int64) {
 	ctx, next, entered := r.Context(), "/", false
 	page := shared.KeptPage(sess)
-	start.Since = time.Now().Unix()
+	// It counts from when the provider confirmed them, as they may have signed out there since.
 	err := h.service.repo.InTx(ctx, func(tx pgx.Tx) error {
 		if err := h.sso.allowed(ctx, tx, userID, start.Company); err != nil {
 			return err
@@ -404,7 +430,7 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request, sess *shared.
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE user_identities SET used_at=NOW() WHERE id=$1`, start.Identity); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE user_identities SET used_at=NOW(),connection_id=$2 WHERE id=$1`, start.Identity, start.Connection); err != nil {
 			return err
 		}
 		sess.Delete(ssoEntering)
@@ -501,6 +527,9 @@ func (h *Handler) link(w http.ResponseWriter, r *http.Request) {
 		if err := h.sso.allowed(ctx, tx, user.ID, conn.CompanyID); err != nil {
 			return err
 		}
+		if required, _, err := h.sso.demands(ctx, tx, user.ID); err != nil || required != 0 && required != conn.ID {
+			return cmp.Or(err, errSSOAnother)
+		}
 		err = tx.QueryRow(ctx, `INSERT INTO user_identities(company_id,user_id,issuer,subject,email) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id`, conn.CompanyID, user.ID, n.Identity.Issuer, n.Identity.Subject, n.Identity.Email).Scan(&start.Identity)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errSSOTaken
@@ -516,6 +545,9 @@ func (h *Handler) link(w http.ResponseWriter, r *http.Request) {
 		}
 		h.linkPage(w, r, n, user, err)
 		return
+	}
+	if h.linked != nil { // somebody else may know the password that an administrator gave them
+		h.linked(ctx, user.ID, n.Identity.Email)
 	}
 	sess, next := shared.SessionFromContext(ctx), "/"
 	sess.Delete(ssoNewcomer)
@@ -552,18 +584,27 @@ func (h *Handler) unlink(w http.ResponseWriter, r *http.Request) {
 		h.ssoUnavailable(w, r)
 		return
 	}
-	_, user := h.signedIn(w, r)
+	sess, user := h.signedIn(w, r)
 	if user == nil {
 		return
 	}
 	id, _ := strconv.ParseInt(chi.URLParam(r, "identityID"), 10, 64)
 	err := h.service.repo.InTx(r.Context(), func(tx pgx.Tx) error {
+		if sess.Get(ssoSession) == "" {
+			if required, _, err := h.sso.demands(r.Context(), tx, user.ID); err != nil || required != 0 {
+				return cmp.Or(err, errSSOKept)
+			}
+		}
 		done, err := tx.Exec(r.Context(), `DELETE FROM user_identities WHERE id=$1 AND user_id=$2`, id, user.ID)
 		if err != nil || done.RowsAffected() == 0 {
 			return err
 		}
 		return h.service.repo.Audit(r.Context(), tx, user.ID, "single_sign_on.unlinked")
 	})
+	if errors.Is(err, errSSOKept) {
+		h.back(w, r, "/", "error", shared.UserSafeMessage(err))
+		return
+	}
 	if err != nil {
 		h.logger.Error("unlink single sign-on", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")

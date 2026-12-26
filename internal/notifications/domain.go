@@ -18,9 +18,11 @@ const (
 	TypeConnectorDeadLetter            = "connector_dead_letter"
 	TypeConnectionFails                = "connection_fails"
 	TypeEventsParked                   = "events_parked"
+	TypeSignInException                = "sign_in_exception"
 	TypeLedgerIntegrity                = "ledger_integrity"
 	TypeLotsExpire                     = "lots_expire"
 	TypeStockDiffers                   = "stock_differs"
+	TypeContractEnds                   = "contract_ends"
 	TypeChecklistTaskAssigned          = "hr_checklist_task_assigned"
 	TypeChecklistTaskOverdue           = "hr_checklist_task_overdue"
 

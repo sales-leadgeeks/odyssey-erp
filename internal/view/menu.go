@@ -1,6 +1,7 @@
 package view
 
 import (
+	"cmp"
 	"html/template"
 	"net/http"
 	"slices"
@@ -15,6 +16,7 @@ type MenuItem struct {
 	// insists on it. TestTheMenuKnowsWhatOpens compares both with the router.
 	Opens, Needs string
 	Also         []string // other addresses that belong to the page
+	With         string   // a page that comes with it, where v0.10-core answers programs under the address of the page
 	Blank        bool     // opens in a tab of its own
 	Active       bool     // is being looked at
 }
@@ -58,7 +60,7 @@ func writerAs[T any](w http.ResponseWriter) (found T) {
 // the viewer is.
 func menuFor(current string, served func(string) bool, viewer Viewer) []MenuGroup {
 	shown := func(item MenuItem) bool {
-		return (served == nil || served("GET "+item.Path)) && (viewer == nil || viewer.May(item.Opens, item.Needs))
+		return (served == nil || served("GET "+cmp.Or(item.With, item.Path))) && (viewer == nil || viewer.May(item.Opens, item.Needs))
 	}
 	// The page is that of the longest address that the current one begins with.
 	here, length := "", -1
@@ -162,8 +164,13 @@ var menu = []MenuGroup{
 	}},
 	{Label: "Pengadaan / Purchasing", Icon: `<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>`, Items: []MenuItem{
 		{Path: "/procurement/prs", Label: "Permintaan pembelian / Purchase requests", Opens: "procurement.view"},
+		{Path: "/procurement/rfqs", Label: "Permintaan penawaran / Requests for quotation", Opens: "procurement.rfq.award procurement.rfq.manage procurement.rfq.view"},
 		{Path: "/procurement/pos", Label: "Pesanan pembelian / Purchase orders", Opens: "procurement.view"},
 		{Path: "/procurement/grns", Label: "Penerimaan barang / Goods receipts", Opens: "procurement.view"},
+		{Path: "/procurement/contracts", Label: "Kontrak pemasok / Supplier contracts", Opens: "procurement.contract.manage procurement.contract.view", With: "/procurement/contracts/new"},
+		{Path: "/procurement/differences", Label: "Selisih dari kontrak / Differences from contracts", Opens: "procurement.variance.approve procurement.variance.view"},
+		{Path: "/procurement/scorecards", Label: "Nilai pemasok / Scores of suppliers", Opens: "procurement.supplier_rating.manage procurement.supplier_rating.view"},
+		{Path: "/procurement/settings", Label: "Aturan pengadaan / Purchasing rules", Opens: "approvals.policy.admin"},
 	}},
 	{Label: "Persediaan / Stock", Icon: `<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>`, Items: []MenuItem{
 		{Path: "/inventory/dashboard", Label: "Ringkasan / Overview", Opens: "inventory.view"},

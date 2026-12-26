@@ -69,6 +69,7 @@ type Service struct {
 	idempotency    *shared.IdempotencyStore
 	integration    IntegrationHandler
 	rates          RateResolver
+	contracts      Contracts
 }
 
 // RateResolver returns what one unit of a currency is worth in the base
@@ -234,6 +235,12 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, companyID, poID, acto
 	if err != nil {
 		return err
 	}
+	keepsToContracts := func(context.Context, pgx.Tx) error { return nil }
+	if s.contracts != nil {
+		if keepsToContracts, err = s.contracts.Submitting(ctx, companyID, poID, actorID); err != nil {
+			return err
+		}
+	}
 	notify := func(context.Context) {}
 	// The order moves on and its request is made together, or neither is.
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
@@ -245,6 +252,9 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, companyID, poID, acto
 			return err
 		} else if order.Currency != po.Currency || !slices.Equal(now, lines) {
 			return ErrInvalidState
+		}
+		if err := keepsToContracts(ctx, tx.PGXTx()); err != nil {
+			return err
 		}
 		if s.approvalEngine != nil {
 			var owner *int64

@@ -57,6 +57,9 @@ var Kinds = []Group{
 		{Type: TypeProductionLate, Name: "Setiap pagi: perintah produksi terlambat / Every morning: production orders that are late", Route: "GET /mrp/dispatch"},
 		{Type: TypeSupplierWorkLate, Name: "Setiap pagi: pekerjaan pemasok yang belum kembali / Every morning: work of suppliers that is not back", Route: "GET /mrp/dispatch"},
 	}},
+	{"Pembelian / Purchasing", []Kind{
+		{Type: TypeContractEnds, Name: "Kontrak pemasok segera berakhir / Contracts with suppliers that end soon", Route: "GET /procurement/contracts"},
+	}},
 	{"Persediaan / Stock", []Kind{
 		{Type: TypeLotsExpire, Name: "Lot segera kedaluwarsa / Lots that expire soon", Route: "GET /inventory/lots"},
 		{Type: TypeStockDiffers, Name: "Stok tidak sama dengan mutasinya / Stock that does not agree with its movements", Route: "GET /inventory/check"},
@@ -79,6 +82,7 @@ var Kinds = []Group{
 		{Type: TypePaymentReconciliationUnmatched, Name: "Pembayaran online perlu ditindaklanjuti / Online payments that need attention", Route: "GET /finance/ar/online-payments"},
 	}},
 	{"Integrasi / Integrations", []Kind{
+		{Type: TypeSignInException, Name: "Password darurat dipakai, atau tidak ada jalan masuk darurat / An emergency password was used, or there is no way in for emergencies", Route: "GET /settings/integrations/{id}", Always: true},
 		{Type: TypeConnectorDeadLetter, Name: "Perintah ke penyedia berhenti / Commands to a provider that have stopped", Route: "GET /settings/integrations/{id}"},
 		{Type: TypeConnectionFails, Name: "Integrasi tidak bekerja / Integrations that do not work", Route: "GET /settings/integrations/{id}"},
 		{Type: TypeEventsParked, Name: "Berita antar modul berhenti / News between modules that has stopped", Route: "GET /settings/integrations/{id}"},
