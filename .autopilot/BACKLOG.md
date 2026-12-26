@@ -287,7 +287,69 @@ Opened in iteration 6. F-49, F-52, S-32, S-34, S-36 and S-38 above belong here a
 | D-13 | Numbers of receivables and payables are unique in the installation (`ar_invoices_number_key` and its siblings), so somebody who types a number that another company has is refused and learns that it exists | done: migration 000225 gives invoices, payments and notes their company, numbers are unique in it, and each company counts for itself (`TestEachCompanyNumbersItsOwnInvoices`) |
 | D-14 | `tenancy-check` reads `sql/queries` only. SQL written in Go is not looked at: `internal/distribution` finds and changes loads, routes and transfers by id without a company, `internal/ar` invoices, payments and notes, `internal/delivery/orders/invoicing.go` a return. `recordAccess` protects them. Let `scripts/sqlcheck`, which knows these statements, ask the same, and fix what it finds. The check itself sees `id = <parameter>` on the first table only, not `number =`, `= ANY()`, the id of a joined table, or `$2 = 0 OR company_id = $2`; in use without a company and checked by their services: `GetVarianceSnapshot`, `GetSnapshot`, `CancelOtherCloseRuns`, `PeriodHasActiveRun`, `ListVehiclesByFleet`, `ListCarrierRateCards`, `MovementCost` | todo |
 
-## Phases 3 to 6
+## Phase 3: finish every partial row of the matrix
+From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page" means a page in the menu that a person can do the whole job on.
+
+### Finance automation
+| Id | Title | Needs | Status |
+|---|---|---|---|
+| FA-1 (S) | Page for the settings of finance automation and the payment policy: `automation.NewSettingsService` has no caller, nothing inserts `treasury_payment_policies`, so no bank account and no batch can be approved. Cut-off and calendar are read and not enforced (`treasury/contracts.go:26`), the forecast horizon is ignored | | todo |
+| FA-2 (M) | Pages for bank accounts of suppliers and payment batches: list, one batch, proposal from due invoices, hold and reject; the CSV for the bank has ids in place of name and account number (`treasury/export.go:24`) | FA-1 | todo |
+| FA-3 (L) | Payment through a provider under `full`: connect Iris on the settings page, worker that asks for results (`Coordinator.Settle` has no caller), an unclear payment that turns out paid is booked, F-76 | FA-2 | todo |
+| FA-4 (M) | A payment names its bank account; F-83 (revaluation of foreign bank balances); statement rows are compared with payments and batches too | | todo |
+| FA-5 (L) | Bank feeds: a provider built on the documented contract, pages for connection, mapping, runs, retry | FA-1, FA-4 | todo |
+| FA-6 (M) | Pages for the forecast: scenarios, adjustments, detail of a day, minimum cash notice, forecast against actual, export | FA-1 | todo |
+
+### Procurement, freight, logistics
+| Id | Title | Needs | Status |
+|---|---|---|---|
+| PL-1 (L) | Carriers, drivers, fleets, vehicles, trips from planned to completed on pages; the vehicle form offers a made-up fleet; dead links in `fleet_management.html`, `trip_management.html`, `freight_charges.html`; carrier linked to a supplier, shipment to an order | | todo |
+| PL-2 (L) | Freight charge to landed cost to stock value and ledger (S-45): "Invoice & Post to GL" only changes a status, `CalculateAndCreateLandedCost` has no caller; carrier's bill as a payable; one page that traces order, freight, receipt, landed cost, variance, invoice, payment; `/api/freight/rate-cards/{id}` is checked against the wrong table (`record_access.go`) | PL-1 | todo |
+| PL-3 (S) | Page that clears differences between receipt and invoice from goods received not invoiced (decision 29) | | todo |
+| PL-4 (M) | Contracts on pages, from draft over approval by somebody else to active; approval of an order looks at its variances (`CheckAndCreatePOVariances` has no caller) | | todo |
+| PL-5 (M) | Notices before contracts expire, scorecards each month (`contracts_integration.go:145,168` are empty) | PL-4 | todo |
+| PL-6 (M) | Requests for quotation on pages | | todo |
+
+### Distribution
+| Id | Title | Needs | Status |
+|---|---|---|---|
+| DI-1 (M) | Transfer orders post stock and ledger: dispatch into transit, receipt in parts, difference, cancel | D-14 | todo |
+| DI-2 (L) | Pages for planning, loads, routes, dispatch, transfers; a load knows its delivery orders and transfers; a load to an own warehouse arrives; goods of a sale are cost of sales, not a loss; cancel | DI-1, PL-1 | todo |
+
+### Documents, maintenance, quality, production
+| Id | Title | Needs | Status |
+|---|---|---|---|
+| QM-1 (M) | Holds that hold: a failed inspection planned on the page raises a hold that no gate reads, a hold on a receipt or a lot is not looked at as such, no page places a hold | | todo |
+| QM-2 (M) | Notices of quality, maintenance, documents, production (assigned, due, late, alert) | | todo |
+| QM-3 (L) | Inspection plans with criteria on pages, asked for at receipt and at a step; decisions on goods (scrap, return, use as is) that move stock and release the hold; supplier status read by purchasing; S-41 | QM-1 | todo |
+| CM-1 (M) | Devices send readings and results with an API key (`/cmms/iot/readings` and `/qms/ate/results` need a session today) | | todo |
+| CM-2 (M) | Limits for each sensor, upper and lower, on a page; a reading raises its alert; history; old readings are pruned | CM-1, QM-2 | todo |
+| CM-3 (M) | Spare parts issued and returned move stock and post; the page shows their names; parts, assets and schedules can be changed; the scan of schedules does nothing without `CMMS_SYSTEM_USER_ID` | | todo |
+| DO-1 (M) | Text recognition behind `OCRExtractor` with a local engine, started by the upload, shown on the page, search in the text on the page | | todo |
+| DO-2 (L) | Live updates of a document: who is there, status, comments; several reviewers | QM-2 | todo |
+| MP-1 (L) | Decision gates that decide: several steps, separation of duties, evidence, retention, page of all policies; off by default | QM-1 | todo |
+| MP-2 (L) | Cost of work and of steps done by suppliers in the cost of the product; `INSPECTING` has no way out; S-44 | | todo |
+| MP-3 (S) | Planning on a timetable in the worker | QM-2 | todo |
+
+### Connectors, portal, reporting
+| Id | Title | Needs | Status |
+|---|---|---|---|
+| RP-1 (S) | PDFs of the consolidated statements in every build, cash flow as PDF, one client for Gotenberg, name of the group on the statements | | done (this commit) |
+| CN-1 (L) | Operations page of a connection: change the secret, test, health on a timetable, dead letters, parked events, mappings, runs; what a provider answers is kept; commands lost to crashes alert somebody; F-60 | | todo |
+| CN-2 (S) | Q-25: paying from the portal | | todo |
+| CN-3 (M) | Q-24: modules publish their webhooks in the transaction, secrets under `APP_MASTER_KEY`, pages for keys and subscriptions | | todo |
+| CN-4 (M) | S-48: notices of the identity provider, sign-on required with a way in for emergencies | | todo |
+| CN-5 (M) | Messaging: phone and preferences of staff, check of the webhook by GET, templates, fallback when no connection exists | CN-1 | todo |
+| CN-6 (L) | Carrier: booking, label, pickup, cancel, tracking into delivery orders, on DHL's documented contract | CN-1 | todo |
+| CN-7 (L) | Marketplace: switch per connection (off), replay of held events, cancel, refund, fulfilment, stock (L-01); a refused call counts as done today (`shopify/client.go:95`) | CN-1 | todo |
+| CN-8 (S) | Remove what pretends: the OpenAI adapter logs and reports success; dead code in `cmd/odyssey/cli` | | todo |
+| RP-2 (M) | Exchange rates of a month and groups with their mapping on pages (F-51) | FA-4 | todo |
+| RP-3 (M) | Role templates of newer modules, comparison of roles, conflicts of duties, export of reviews | | todo |
+| RP-4 (L) | Reports: datasets, builder with CSV and XLSX, saved and scheduled with the file (Q-22), sales by customer and product, stock turnover and dead stock, lead time of suppliers; delivery to S3 (Q-05); widgets | CN-1 | todo |
+
+Asset transfers, warranty and capitalisation (A1 to A3 of the finance plan) have no row in the matrix: Phase 4.
+
+## Phases 4 to 6
 Seeded from the prompt, section 6; split into items when the phase opens. Extra
 input from the inventory:
 - Privacy service is a mock (`internal/users/privacy.go`); `internal/reporting` has no callers.

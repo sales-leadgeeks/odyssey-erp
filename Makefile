@@ -73,7 +73,7 @@ integration-test:
 # Renders a PDF with a real Gotenberg and delivers it through a real SMTP server.
 # Needs GOTENBERG_URL, SMTP_HOST, SMTP_PORT and MAILPIT_URL on this machine.
 live-check:
-	$(GO_BIN) test -tags live -count=1 ./internal/docmail ./internal/analytics/export
+	$(GO_BIN) test -tags live -count=1 ./internal/docmail ./internal/analytics/export ./internal/consol/http
 
 docs-check:
 	bash scripts/check-docs.sh
@@ -90,15 +90,14 @@ finance-sandbox-check: docs-check
 	bash scripts/check-finance-sandbox-handoff.sh
 
 pdf-release-check:
-	$(GO_BIN) test -tags "production pdf" ./internal/consol/http
-	$(GO_BIN) build -tags "production pdf" ./...
+	$(GO_BIN) test -tags production ./internal/consol/http ./internal/accounting
+	$(GO_BIN) build -tags production ./...
 
 production-build-check: release-check
 	$(GO_BIN) test ./...
 	$(GO_BIN) vet ./...
 	CGO_ENABLED=0 GOOS=linux $(GO_BIN) build -tags production ./...
-	$(GO_BIN) test -tags "production pdf" ./internal/consol/http
-	CGO_ENABLED=0 GOOS=linux $(GO_BIN) build -tags "production pdf" ./...
+	$(GO_BIN) test -tags production ./internal/consol/http ./internal/accounting
 
 production-release-check: production-build-check
 	bash scripts/check-production-release.sh

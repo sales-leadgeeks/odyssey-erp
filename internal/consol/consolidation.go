@@ -31,7 +31,7 @@ func (e *MissingRatesError) UserMessage() string {
 }
 
 type fxRepository interface {
-	GroupReportingCurrency(ctx context.Context, groupID int64) (string, error)
+	GetGroup(ctx context.Context, groupID int64) (name, currency string, err error)
 	MemberCurrencies(ctx context.Context, groupID int64) (map[int64]string, error)
 	FxRateForPeriod(ctx context.Context, asOf time.Time, pair string) (fx.Quote, error)
 	Unmapped(ctx context.Context, groupID int64, companies []int64, period string, result bool) ([]string, error)
@@ -40,6 +40,7 @@ type fxRepository interface {
 // members are the companies of one statement, with the rate of each to the currency of
 // the group.
 type members struct {
+	group     string // its name
 	currency  string // of the group
 	companies []int64
 	rates     map[int64]float64 // by company
@@ -51,10 +52,11 @@ type members struct {
 // rate picks the rate of a quote that the statement uses.
 func chosen(ctx context.Context, repo fxRepository, groupID int64, period string, entities []int64, rate func(fx.Quote) float64) (members, error) {
 	var m members
-	currency, err := repo.GroupReportingCurrency(ctx, groupID)
+	name, currency, err := repo.GetGroup(ctx, groupID)
 	if err != nil {
 		return m, err
 	}
+	m.group = name
 	m.currency = strings.ToUpper(strings.TrimSpace(currency))
 	currencies, err := repo.MemberCurrencies(ctx, groupID)
 	if err != nil {

@@ -11,7 +11,7 @@ sequencing, and acceptance gates are defined in the [External Integrations Plan]
 | Public REST API | Implemented | `/api/v1`; API keys, scopes, authenticated `/me`, and idempotent project creation |
 | Webhooks | Partial | Signed secrets, retries, and company-scoped subscriptions; delivery only to public addresses. No module publishes an event to them yet |
 | SMTP/email | Implemented | Worker-owned SMTP delivery for transactional email; credentials remain environment configuration |
-| PDF/Gotenberg | Partial; release tag required | Server-side document rendering; the default non-production build disables the exporter and may return 503. CI verifies `production pdf` tags. |
+| PDF/Gotenberg | Implemented | Server-side document rendering, through one client (`report/gotenberg.go`); the pages answer 502 while Gotenberg is down. |
 | Indonesian tax/Coretax export | Code-complete; release validation pending | Versioned XML export and hashes; official portal/XSD acceptance remains an external gate |
 | Banking statement import | Code-complete | CSV/OFX statement import; no live bank API connection |
 | **Connector foundation** | **Code-complete; integration partial** | Provider-neutral `ProviderAdapter` interface, vault-encrypted `SecretRef`, transactional outbox/inbox, deduplication, canonical event routing to domain modules, and `/settings/integrations` administration UI |

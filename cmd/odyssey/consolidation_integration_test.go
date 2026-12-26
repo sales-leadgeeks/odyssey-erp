@@ -23,6 +23,7 @@ import (
 func TestAGroupAddsUpItsMembers(t *testing.T) {
 	for i, profile := range []string{"v0.11-finance", "full"} {
 		t.Run(profile, func(t *testing.T) {
+			paper := newPrinter(t)
 			f := newHTTPSuiteFor(t, profile)
 			home, _, _ := f.company("A")
 			abroad, _, _ := f.company("B")
@@ -94,6 +95,17 @@ func TestAGroupAddsUpItsMembers(t *testing.T) {
 			}
 			_, trial := page("tb", codeOf(second), "export.csv")
 			require.Contains(t, trial, "4000,G4000,,-36.75")
+			for report, amounts := range map[string][]string{"bs": {"G1000", "436.75", "406.25"}, "pl": {"G6000", "30.50", "-26.50"}, "tb": {"G4000", "-36.75"}} {
+				code, pdf := page(report, codeOf(second), "pdf")
+				require.Equal(t, http.StatusOK, code, report)
+				require.Contains(t, pdf, "%PDF-")
+				for _, text := range append(amounts, "Group"+f.suffix, codeOf(second)) {
+					require.Contains(t, paper.page, text, report)
+				}
+			}
+			paper.down = true
+			code, _ = page("bs", codeOf(second), "pdf")
+			require.Equal(t, http.StatusBadGateway, code)
 			_, body := page("bs", codeOf(first))
 			require.Contains(t, body, "430,75", "100 at home and 110.25 dollars")
 			for _, text := range []string{"PT Rumah", "Abroad Ltd", "Group" + f.suffix, "at closing rates"} {

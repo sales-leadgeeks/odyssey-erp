@@ -158,8 +158,7 @@ listed below.
       external gates.
 - [ ] Verify production connector secrets resolve from the managed secret store;
       `CONNECTORS_DEVELOPMENT_MODE` must remain `false`.
-- [ ] Verify Gotenberg availability and the `production pdf` build artifact if PDF
-      routes are in scope.
+- [ ] Verify Gotenberg availability if PDF routes are in scope.
 
 For rc.11, Coretax authority acceptance, payroll/legal review, and connector checks
 that belong only to the v0.11-finance profile may be recorded as profile-scoped

@@ -21,7 +21,6 @@ type ledger struct {
 	rates map[string]fx.Quote
 }
 
-func (l ledger) GroupReportingCurrency(context.Context, int64) (string, error) { return "USD", nil }
 func (l ledger) MemberCurrencies(context.Context, int64) (map[int64]string, error) {
 	return map[int64]string{1: "USD", 2: l.beta}, nil
 }

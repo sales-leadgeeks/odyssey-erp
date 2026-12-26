@@ -78,6 +78,7 @@ func pdfRoutes() []pdfRouteCase {
 		{"trial balance", "/accounting/finance/reports/trial-balance/pdf", "trial-balance.pdf", func(h *Handler) http.HandlerFunc { return h.handleTrialBalancePDF }},
 		{"profit and loss", "/accounting/finance/reports/pl/pdf", "profit-loss.pdf", func(h *Handler) http.HandlerFunc { return h.handleProfitLossPDF }},
 		{"balance sheet", "/accounting/finance/reports/bs/pdf", "balance-sheet.pdf", func(h *Handler) http.HandlerFunc { return h.handleBalanceSheetPDF }},
+		{"cash flow", "/accounting/finance/reports/cash-flow/pdf", "cash-flow.pdf", func(h *Handler) http.HandlerFunc { return h.handleCashFlowPDF }},
 	}
 }
 
@@ -91,6 +92,7 @@ func TestReportPDFRendersStatements(t *testing.T) {
 	tb := reports.BuildTrialBalance(balances)
 	bs := reports.BuildBalanceSheet(balances)
 	pl := reports.BuildProfitAndLoss(balances)
+	cf := reports.BuildCashFlow(balances)
 	want := map[string][]string{
 		"trial balance": {"Trial Balance · Period as of 30 Jun 2026 · Branch All", "1100 – Kas", "2100 – Utang Usaha",
 			f2(tb.TotalOpening), f2(tb.TotalDebit), f2(tb.TotalCredit), f2(tb.TotalClosing)},
@@ -98,6 +100,8 @@ func TestReportPDFRendersStatements(t *testing.T) {
 			f2(pl.Revenue.Total), f2(pl.Expense.Total), f2(pl.NetIncome)},
 		"balance sheet": {"Balance Sheet · Period as of 30 Jun 2026 · Branch All", "1100 – Kas", "3100 – Modal",
 			f2(bs.Assets.Total), f2(bs.Liabilities.Total), f2(bs.Equity.Total), f2(bs.TotalLiabilitiesAndEquity)},
+		"cash flow": {"Cash Flow · Period as of 30 Jun 2026 · Branch All · Movements from 01 Jan 2026", cf.Operating.Label, cf.Financing.Label,
+			f2(cf.Operating.Total), f2(cf.OpeningCash), f2(cf.NetChange), f2(cf.ClosingCash)},
 	}
 	for _, rc := range pdfRoutes() {
 		t.Run(rc.name, func(t *testing.T) {
@@ -327,6 +331,7 @@ func TestReportPagesLinkToPDF(t *testing.T) {
 	}{
 		{"trial balance", "/accounting/trial-balance?as_of=2026-03-31", func(h *Handler) http.HandlerFunc { return h.handleTrialBalance }, `href="/accounting/finance/reports/trial-balance/pdf?from=2026-01-01&amp;as_of=2026-03-31"`},
 		{"balance sheet", "/accounting/balance-sheet?as_of=2026-03-31", func(h *Handler) http.HandlerFunc { return h.handleBalanceSheet }, `href="/accounting/finance/reports/bs/pdf?as_of=2026-03-31"`},
+		{"cash flow", "/accounting/cash-flow?as_of=2026-03-31", func(h *Handler) http.HandlerFunc { return h.handleCashFlow }, `href="/accounting/finance/reports/cash-flow/pdf?from=2026-01-01&amp;as_of=2026-03-31"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := scopeTestHandler(t, &scopeRepo{}, engine)

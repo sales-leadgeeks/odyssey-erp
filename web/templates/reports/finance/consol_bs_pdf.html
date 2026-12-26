@@ -18,7 +18,7 @@
 <body>
     <h1 id="consol-bs-report-title">Consolidated Balance Sheet</h1>
     <div class="meta">
-        <p>Group ID {{ .Filters.GroupID }} &mdash; Period {{ .Filters.Period }} &mdash; {{ .Totals.Currency }}{{ if .Filters.FxOn }}, translated at closing rates{{ end }}</p>
+        <p>Group {{ .GroupName }} &mdash; Period {{ .Filters.Period }} &mdash; {{ .Totals.Currency }}{{ if .Filters.FxOn }}, translated at closing rates{{ end }}</p>
     </div>
     {{ if .Warnings }}
     <div class="warnings">

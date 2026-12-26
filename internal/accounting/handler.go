@@ -198,6 +198,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Get("/finance/reports/trial-balance/pdf", h.handleTrialBalancePDF)
 	r.Get("/finance/reports/pl/pdf", h.handleProfitLossPDF)
 	r.Get("/finance/reports/bs/pdf", h.handleBalanceSheetPDF)
+	r.Get("/finance/reports/cash-flow/pdf", h.handleCashFlowPDF)
 }
 
 func (h *Handler) companyID(r *http.Request) int64 {
@@ -694,27 +695,32 @@ func (h *Handler) handleProfitLoss(w http.ResponseWriter, r *http.Request) {
 	h.renderProfitLoss(w, r, reports.BuildProfitAndLoss(balances), books, year, month, filter)
 }
 
-func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
-	scope, ok := h.reportScope(w, r)
-	if !ok {
+// cashFlow makes the statement of the company for the dates of the request, or answers why there is none.
+func (h *Handler) cashFlow(w http.ResponseWriter, r *http.Request) (cf reports.CashFlow, scope reports.BalanceScope, books Books, ok bool) {
+	if scope, ok = h.reportScope(w, r); !ok {
 		return
 	}
-	books, ok := h.reportYear(w, r, &scope)
-	if !ok {
+	if books, ok = h.reportYear(w, r, &scope); !ok {
 		return
 	}
 	scope.CashOnly = true
 	balances, err := h.accountService.ListBalances(r.Context(), scope)
 	if writeScopeError(w, err) {
-		return
+		return cf, scope, books, false
 	}
 	if err != nil {
 		h.logger.Error("list balances for cash flow", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "Gagal memuat data laporan")
+		return cf, scope, books, false
+	}
+	return reports.BuildCashFlow(balances), scope, books, true
+}
+
+func (h *Handler) handleCashFlow(w http.ResponseWriter, r *http.Request) {
+	cf, scope, books, ok := h.cashFlow(w, r)
+	if !ok {
 		return
 	}
-
-	cf := reports.BuildCashFlow(balances)
 	viewData := view.TemplateData{
 		Title:     "Cash Flow",
 		CSRFToken: h.csrfToken(r),

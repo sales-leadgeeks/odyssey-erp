@@ -15,13 +15,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPrintedStockCardAndReceipt: the documents under /report show the goods of the company, to those
-// who may see them on their pages.
-func TestPrintedStockCardAndReceipt(t *testing.T) {
-	printed := ""
-	down := false
-	printer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if down {
+// printer stands in for Gotenberg: it keeps the page that it was asked to print last.
+type printer struct {
+	page string
+	down bool
+}
+
+// newPrinter has to come before the suite that prints on it.
+func newPrinter(t *testing.T) *printer {
+	p := &printer{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.down {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
 		}
@@ -31,11 +35,18 @@ func TestPrintedStockCardAndReceipt(t *testing.T) {
 			return
 		}
 		page, _ := io.ReadAll(file)
-		printed = html.UnescapeString(string(page))
+		p.page = html.UnescapeString(string(page))
 		_, _ = w.Write([]byte("%PDF-1.7 " + strings.Repeat("x", 2048)))
 	}))
-	t.Cleanup(printer.Close)
-	t.Setenv("GOTENBERG_URL", printer.URL)
+	t.Cleanup(server.Close)
+	t.Setenv("GOTENBERG_URL", server.URL)
+	return p
+}
+
+// TestPrintedStockCardAndReceipt: the documents under /report show the goods of the company, to those
+// who may see them on their pages.
+func TestPrintedStockCardAndReceipt(t *testing.T) {
+	paper := newPrinter(t)
 
 	p := newPurchasing(t, "full")
 	wire := p.goods(p.company, "WIRE", "")
@@ -45,7 +56,7 @@ func TestPrintedStockCardAndReceipt(t *testing.T) {
 		INSERT INTO inventory_cards(warehouse_id,product_id,tx_id,tx_code,tx_type,posted_at,qty_in,qty_out,balance_qty,unit_cost,balance_cost,note)
 		SELECT $1,$2,id,SPLIT_PART(code,'-',1)||'-'||SPLIT_PART(code,'-',2),'IN',posted_at,1.5,0,SPLIT_PART(code,'-',2)::int*1.5,20,0,'' FROM tx`, p.warehouse, product, p.suffix)
 	card := func(c *sweepClient, path string, query url.Values) *httptest.ResponseRecorder {
-		printed = ""
+		paper.page = ""
 		if query == nil {
 			query = url.Values{}
 		}
@@ -54,7 +65,7 @@ func TestPrintedStockCardAndReceipt(t *testing.T) {
 		return c.do(http.MethodGet, path+"?"+query.Encode(), nil, nil)
 	}
 
-	// The page shows the latest movements and leads to the printed card, which has all of them.
+	// The page shows the latest movements and leads to the paper.page card, which has all of them.
 	page := card(p.buyer, "/inventory/stock-card", nil).Body.String()
 	require.Contains(t, page, "MOVE-600<")
 	require.Contains(t, page, "MOVE-101<")
@@ -64,25 +75,25 @@ func TestPrintedStockCardAndReceipt(t *testing.T) {
 	w := card(p.buyer, "/report/stock-card/pdf", nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, "application/pdf", w.Header().Get("Content-Type"))
-	require.Contains(t, printed, "PT Cetak <1> · ")
-	require.Contains(t, printed, wire+" — Kabel / Wire")
-	require.Contains(t, printed, "MOVE-1<")
-	require.Contains(t, printed, `<td class="num">900</td><td class="num">20.00</td>`)
-	require.NotContains(t, printed, "No movements")
+	require.Contains(t, paper.page, "PT Cetak <1> · ")
+	require.Contains(t, paper.page, wire+" — Kabel / Wire")
+	require.Contains(t, paper.page, "MOVE-1<")
+	require.Contains(t, paper.page, `<td class="num">900</td><td class="num">20.00</td>`)
+	require.NotContains(t, paper.page, "No movements")
 	w = card(p.buyer, "/report/stock-card/pdf", url.Values{"to": {p.text(`SELECT (CURRENT_DATE-10)::text`)}})
 	require.Equal(t, http.StatusOK, w.Code)
-	require.NotContains(t, printed, "MOVE-600<")
+	require.NotContains(t, paper.page, "MOVE-600<")
 	require.Equal(t, http.StatusBadRequest, card(p.buyer, "/report/stock-card/pdf", url.Values{"to": {"yesterday"}}).Code)
 	// Page and paper know the same days: what moved a minute after midnight moved today.
 	p.exec(`UPDATE inventory_cards SET posted_at=CURRENT_DATE+INTERVAL '1 minute' WHERE product_id=$1 AND tx_code='MOVE-600'`, product)
 	today, yesterday := p.text(`SELECT CURRENT_DATE::text`), p.text(`SELECT (CURRENT_DATE-1)::text`)
 	require.Contains(t, card(p.buyer, "/inventory/stock-card", url.Values{"from": {today}, "to": {today}}).Body.String(), "MOVE-600<")
 	card(p.buyer, "/report/stock-card/pdf", url.Values{"from": {today}, "to": {today}})
-	require.Contains(t, printed, "MOVE-600<")
+	require.Contains(t, paper.page, "MOVE-600<")
 	require.NotContains(t, card(p.buyer, "/inventory/stock-card", url.Values{"to": {yesterday}}).Body.String(), "MOVE-600<")
 	card(p.buyer, "/report/stock-card/pdf", url.Values{"to": {yesterday}})
-	require.Contains(t, printed, "MOVE-590<")
-	require.NotContains(t, printed, "MOVE-600<")
+	require.Contains(t, paper.page, "MOVE-590<")
+	require.NotContains(t, paper.page, "MOVE-600<")
 
 	// The receipt.
 	number := "GRN-" + p.suffix
@@ -92,7 +103,7 @@ func TestPrintedStockCardAndReceipt(t *testing.T) {
 	require.Contains(t, p.buyer.do(http.MethodGet, fmt.Sprintf("/procurement/grns/%d", receipt), nil, nil).Body.String(), html.EscapeString(path))
 	require.Equal(t, http.StatusOK, p.buyer.do(http.MethodGet, path, nil, nil).Code)
 	for _, text := range []string{"PT Cetak <1>", number, "by the back door", wire, `<td class="num">2.5`, "1500"} {
-		require.Contains(t, printed, text)
+		require.Contains(t, paper.page, text)
 	}
 
 	// Those without the permission of the page, and other companies, get neither.
@@ -105,12 +116,12 @@ func TestPrintedStockCardAndReceipt(t *testing.T) {
 	}{"may only see reports": {p.signIn("reader"), http.StatusForbidden}, "another company": {stranger, http.StatusNotFound}} {
 		require.Equal(t, who.code, card(who.c, "/report/stock-card/pdf", nil).Code, name)
 		require.Equal(t, who.code, who.c.do(http.MethodGet, path, nil, nil).Code, name)
-		require.Empty(t, printed, name)
+		require.Empty(t, paper.page, name)
 	}
 	require.Equal(t, http.StatusNotFound, p.buyer.do(http.MethodGet, "/report/grn/pdf?number=nothing", nil, nil).Code)
 
 	// A printer that is down is no empty document.
-	down = true
+	paper.down = true
 	w = p.buyer.do(http.MethodGet, path, nil, nil)
 	require.Equal(t, http.StatusBadGateway, w.Code)
 	require.NotContains(t, w.Header().Get("Content-Type"), "pdf")

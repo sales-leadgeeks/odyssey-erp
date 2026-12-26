@@ -79,5 +79,13 @@ func (c *Client) RenderHTML(ctx context.Context, html string) ([]byte, error) {
 		reason, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
 		return nil, fmt.Errorf("render failed with status %d: %q", resp.StatusCode, strings.TrimSpace(string(reason)))
 	}
-	return io.ReadAll(resp.Body)
+	pdf, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	// A proxy in between may answer with a page of its own.
+	if !bytes.HasPrefix(pdf, []byte("%PDF-")) {
+		return nil, fmt.Errorf("render answered %d bytes that are not a PDF", len(pdf))
+	}
+	return pdf, nil
 }

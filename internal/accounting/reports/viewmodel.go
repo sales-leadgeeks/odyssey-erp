@@ -76,11 +76,18 @@ type BalanceSheetViewModel struct {
 type CashFlowViewModel struct {
 	CompanyName   string
 	PeriodLabel   string
+	From          string
 	BranchName    string
 	FilterPeriod  string
 	FilterBranch  string
 	FilterCompany string
+	Currency      string
 	Report        CashFlow
+}
+
+// Sections lists the activities in the order of the statement.
+func (m CashFlowViewModel) Sections() []CashFlowSection {
+	return []CashFlowSection{m.Report.Operating, m.Report.Investing, m.Report.Financing}
 }
 
 // BudgetVsActualViewModel contains data for the budget comparison report.

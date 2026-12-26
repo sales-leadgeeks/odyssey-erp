@@ -1,5 +1,3 @@
-//go:build production || pdf
-
 package http
 
 import (

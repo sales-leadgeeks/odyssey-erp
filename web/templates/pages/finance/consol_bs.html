@@ -10,7 +10,7 @@
     <div class="page-header__content">
         <h1>Consolidated Balance Sheet</h1>
         <div class="text-sm text-secondary">
-            {{ if .Data.Totals.Currency }}Group ID {{ .Data.Filters.GroupID }} &mdash; Period {{ .Data.Filters.Period }} &mdash; {{ .Data.Totals.Currency }}{{ if .Data.Filters.FxOn }}, <span>dengan kurs penutup / at closing rates</span>{{ end }}{{ end }}
+            {{ if .Data.Totals.Currency }}Group {{ .Data.GroupName }} &mdash; Period {{ .Data.Filters.Period }} &mdash; {{ .Data.Totals.Currency }}{{ if .Data.Filters.FxOn }}, <span>dengan kurs penutup / at closing rates</span>{{ end }}{{ end }}
         </div>
     </div>
     <div class="page-header__actions">

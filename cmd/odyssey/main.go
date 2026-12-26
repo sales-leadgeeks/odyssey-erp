@@ -700,27 +700,22 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	}
 	apHandler.SetDebitNotePDFRenderer(debitNotePDF)
 
-	consolPDFClient, err := consolhttp.NewPDFRenderClient(cfg.GotenbergURL)
-	if err != nil {
-		return nil, nil, fmt.Errorf("init consol pdf client: %w", err)
-	}
-
 	consolRepo := consol.NewRepository(dbpool)
 	consolService := consol.NewService(consolRepo)
 	consolBSService := consol.NewBalanceSheetService(consolRepo)
 	consolPLService := consol.NewProfitLossService(consolRepo)
 
-	consolBSHandler, err := consolhttp.NewBalanceSheetHandler(logger, consolBSService, templates, csrfManager, sessionManager, rbacMiddleware, consolPDFClient)
+	consolBSHandler, err := consolhttp.NewBalanceSheetHandler(logger, consolBSService, templates, csrfManager, sessionManager, rbacMiddleware, reportClient)
 	if err != nil {
 		return nil, nil, fmt.Errorf("init consol bs handler: %w", err)
 	}
 
-	consolPLHandler, err := consolhttp.NewProfitLossHandler(logger, consolPLService, templates, csrfManager, sessionManager, rbacMiddleware, consolPDFClient)
+	consolPLHandler, err := consolhttp.NewProfitLossHandler(logger, consolPLService, templates, csrfManager, sessionManager, rbacMiddleware, reportClient)
 	if err != nil {
 		return nil, nil, fmt.Errorf("init consol pl handler: %w", err)
 	}
 
-	consolHandler, err := consolhttp.NewHandler(logger, consolService, consolBSHandler, consolPLHandler, templates, csrfManager, sessionManager, rbacMiddleware, consolPDFClient)
+	consolHandler, err := consolhttp.NewHandler(logger, consolService, consolBSHandler, consolPLHandler, templates, csrfManager, sessionManager, rbacMiddleware, reportClient)
 	if err != nil {
 		return nil, nil, fmt.Errorf("init consolidation handler: %w", err)
 	}

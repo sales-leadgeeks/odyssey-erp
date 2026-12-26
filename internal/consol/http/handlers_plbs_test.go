@@ -78,11 +78,11 @@ func (r *stubPLRepo) ConsolBalancesByType(ctx context.Context, groupID int64, co
 	return out, nil
 }
 
-func (r *stubPLRepo) GroupReportingCurrency(ctx context.Context, groupID int64) (string, error) {
+func (r *stubPLRepo) GetGroup(ctx context.Context, groupID int64) (string, string, error) {
 	if r.groupCurrency != "" {
-		return r.groupCurrency, nil
+		return "Group", r.groupCurrency, nil
 	}
-	return "USD", nil
+	return "Group", "USD", nil
 }
 
 func (r *stubPLRepo) MemberCurrencies(ctx context.Context, groupID int64) (map[int64]string, error) {
@@ -116,11 +116,11 @@ func (r *stubBSRepo) ClosingBalances(ctx context.Context, groupID int64, compani
 	return out, nil
 }
 
-func (r *stubBSRepo) GroupReportingCurrency(ctx context.Context, groupID int64) (string, error) {
+func (r *stubBSRepo) GetGroup(ctx context.Context, groupID int64) (string, string, error) {
 	if r.groupCurrency != "" {
-		return r.groupCurrency, nil
+		return "Group", r.groupCurrency, nil
 	}
-	return "USD", nil
+	return "Group", "USD", nil
 }
 
 func (r *stubBSRepo) MemberCurrencies(ctx context.Context, groupID int64) (map[int64]string, error) {

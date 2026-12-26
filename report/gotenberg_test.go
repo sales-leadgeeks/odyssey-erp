@@ -70,3 +70,14 @@ func TestRenderHTMLSaysWhatWasWrong(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestRenderHTMLRefusesWhatIsNoPDF(t *testing.T) {
+	for _, answer := range []string{"", "<html>Sign in</html>"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(answer)) }))
+		pdf, err := NewClient(srv.URL).RenderHTML(context.Background(), "<p>x</p>")
+		srv.Close()
+		if err == nil || pdf != nil {
+			t.Errorf("answer %q was handed out as a PDF", answer)
+		}
+	}
+}
