@@ -22,12 +22,16 @@ func (b *Backup) Prune(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		whole := 0
+		kept := 0
 		for _, one := range all {
-			if one.done {
-				whole++
+			whole, why := b.Store.whole(ctx, one)
+			if why != nil && !errors.Is(why, errNotWhole) {
+				return why
 			}
-			if one.done && (whole <= fewest || now.Sub(one.At) <= Kept[kind]) || !one.done && now.Sub(one.At) <= 2*day {
+			if whole {
+				kept++
+			}
+			if whole && (kept <= fewest || now.Sub(one.At) <= Kept[kind]) || !whole && now.Sub(one.At) <= 2*day {
 				continue
 			}
 			if err := b.Store.remove(ctx, one); err != nil {
@@ -39,20 +43,40 @@ func (b *Backup) Prune(ctx context.Context) error {
 	return nil
 }
 
-// Check fails when a backup that should be there is not. It takes keys that can read the storage and nothing else, so that
-// another machine can ask as well.
+// Check fails when a backup that should be there is not, or has lost a part. It takes keys that can read the storage and
+// nothing else, so that another machine can ask as well.
 func Check(ctx context.Context, s *Store, now time.Time) error {
 	var missing []error
 	for _, kind := range []string{Hourly, Daily, Monthly} {
-		all, err := s.List(ctx, kind)
+		all, err := s.list(ctx, kind)
 		if err != nil {
 			return err
 		}
+		var newest *Stored
+		for i := range all {
+			whole, why := s.whole(ctx, all[i])
+			if why != nil && !errors.Is(why, errNotWhole) {
+				return why
+			}
+			_, finished := all[i].sizes[indexObject]
+			switch {
+			case all[i].At.After(now.Add(10 * time.Minute)): // it would hide for a long time that no others come
+				missing = append(missing, fmt.Errorf("%s is of a time to come: look at the clock, and remove it", all[i].Name()))
+				continue
+			case !whole && finished:
+				missing = append(missing, why)
+				continue
+			case !whole:
+				continue
+			}
+			newest = &all[i]
+			break
+		}
 		switch {
-		case len(all) == 0:
+		case newest == nil:
 			missing = append(missing, fmt.Errorf("there is no %s backup", kind))
-		case now.Sub(all[0].At) > Late[kind]:
-			missing = append(missing, fmt.Errorf("the last %s backup is of %s, %.0f hours ago", kind, all[0].At.Format(time.RFC3339), now.Sub(all[0].At).Hours()))
+		case now.Sub(newest.At) > Late[kind]:
+			missing = append(missing, fmt.Errorf("the last %s backup is of %s, %.0f hours ago", kind, newest.At.Format(time.RFC3339), now.Sub(newest.At).Hours()))
 		}
 	}
 	return errors.Join(missing...)

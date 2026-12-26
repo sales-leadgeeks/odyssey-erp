@@ -23,6 +23,7 @@ type bucket struct {
 	objects map[string][]byte
 	parts   map[string]map[string][]byte
 	refuse  func(r *http.Request) bool
+	lose    string // the end of names of which it says that they are stored, and forgets them
 }
 
 func newBucket(t *testing.T) *bucket {
@@ -72,7 +73,9 @@ func (b *bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for i := 1; i <= len(b.parts[upload]); i++ {
 			whole = append(whole, b.parts[upload][fmt.Sprint(i)]...)
 		}
-		b.objects[key] = whole
+		if b.lose == "" || !strings.HasSuffix(key, b.lose) {
+			b.objects[key] = whole
+		}
 		delete(b.parts, upload)
 		answer(struct {
 			XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
@@ -127,10 +130,13 @@ func TestPruneAndCheck(t *testing.T) {
 		name := Stored{Kind: kind, At: now.Add(-age)}.Name()
 		for _, object := range objects {
 			b.objects["erp/"+name+"/"+object] = []byte("x")
+			if object == indexObject {
+				b.objects["erp/"+name+"/"+object] = []byte(`{"database.dump.age":1,"manifest.json.age":1}`)
+			}
 		}
 		return name
 	}
-	whole := []string{databaseObject, manifestObject}
+	whole := []string{databaseObject, manifestObject, indexObject}
 	if err := Check(t.Context(), s, now); err == nil || strings.Count(err.Error(), "there is no") != 3 {
 		t.Fatalf("Check() = %v, want three kinds missing", err)
 	}
@@ -145,10 +151,10 @@ func TestPruneAndCheck(t *testing.T) {
 	if err := (&Backup{Store: s, Say: t.Logf, now: func() time.Time { return now }}).Prune(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(b.names("erp/hourly/")); got != 3*2+1+1 {
+	if got := len(b.names("erp/hourly/")); got != 3*3+1+1 {
 		t.Errorf("%d hourly objects are left: %v", got, b.names("erp/hourly/"))
 	}
-	if len(b.names("erp/monthly/")) != 2 || len(b.names("erp/daily/")) != 2 {
+	if len(b.names("erp/monthly/")) != 3 || len(b.names("erp/daily/")) != 3 {
 		t.Error("the last ones stay, however old")
 	}
 	err := Check(t.Context(), s, now)
@@ -157,6 +163,34 @@ func TestPruneAndCheck(t *testing.T) {
 	}
 	if err := Check(t.Context(), s, now.Add(2*time.Hour)); err == nil || !strings.Contains(err.Error(), "the last hourly backup") {
 		t.Errorf("Check() = %v, want the hourly one as well", err)
+	}
+
+	// A clock that was ahead once must not hide for a year that nothing comes.
+	early := put(Hourly, -365*day, whole...)
+	if err := Check(t.Context(), s, now.Add(200*day)); err == nil || !strings.Contains(err.Error(), early+" is of a time to come") || !strings.Contains(err.Error(), "the last hourly backup") {
+		t.Errorf("Check() = %v, want the date to come, and the last real one", err)
+	}
+	delete(b.objects, "erp/"+early+"/"+indexObject)
+
+	// The storage loses a part, or shortens it.
+	newest := put(Daily, 0, whole...)
+	delete(b.objects, "erp/"+newest+"/"+databaseObject)
+	if err := Check(t.Context(), s, now); err == nil || !strings.Contains(err.Error(), "database.dump.age of "+newest+" has 0 bytes in the storage, and should have 1") {
+		t.Errorf("Check() = %v, want the dump that is gone", err)
+	}
+	if all, err := s.List(t.Context(), Daily); err != nil || len(all) != 1 || all[0].Name() == newest {
+		t.Errorf("List() = %v, %v, want the older one alone", all, err)
+	}
+}
+
+// TestPartsGrow, as an upload has at most 10,000 of them.
+func TestPartsGrow(t *testing.T) {
+	var all int64
+	for number := int32(1); number <= 10_000; number++ {
+		all += int64(partSize(number))
+	}
+	if first := partSize(1); first != 32<<20 || all < 3<<40 {
+		t.Errorf("the first part has %d bytes and all have %d", first, all)
 	}
 }
 

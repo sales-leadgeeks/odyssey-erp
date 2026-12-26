@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -44,8 +43,12 @@ var ErrNotEmpty = errors.New("backup: the target is not empty")
 // when the data is there.
 func (r Restore) Run(ctx context.Context, s *Store, say func(string, ...any)) error {
 	kind, when, _ := strings.Cut(r.From, "/")
-	if _, err := time.Parse(stamp, when); err != nil || Kept[kind] == 0 {
+	at, err := time.Parse(stamp, when)
+	if err != nil || Kept[kind] == 0 {
 		return fmt.Errorf("name the backup as the list does, such as daily/%s", stamp)
+	}
+	if _, err := s.find(ctx, kind, at); err != nil {
+		return err
 	}
 	keys, err := os.ReadFile(r.Identity)
 	if err != nil {
@@ -69,7 +72,14 @@ func (r Restore) Run(ctx context.Context, s *Store, say func(string, ...any)) er
 	case withFiles && m.Files == nil:
 		return errors.New("an hourly backup has no files: take them from a daily one, and leave the directories out here")
 	}
-	say("%s: database %s at migration %d, PostgreSQL %s", r.From, m.Database, m.Migration, m.Server)
+	say("%s: database %s at migration %d, PostgreSQL %s, tables of the role %s", r.From, m.Database, m.Migration, m.Server, m.Owner)
+	tools, err := toolVersion(ctx, "pg_restore")
+	if err != nil {
+		return err
+	}
+	if tools < m.Tools {
+		return fmt.Errorf("pg_restore is of version %d, and the dump was written by version %d: install that or a newer one", tools, m.Tools)
+	}
 	if withFiles { // before anything is changed
 		for _, dir := range []string{r.Documents, r.BoardPacks} {
 			if err := emptyDirectory(dir); err != nil {
@@ -80,6 +90,16 @@ func (r Restore) Run(ctx context.Context, s *Store, say func(string, ...any)) er
 	owner := r.Owner
 	if owner == "" {
 		owner = m.Owner
+	}
+	if r.Overwrite { // what is there goes only when it is certain that something comes in its place
+		part, err := s.open(ctx, r.From+"/"+databaseObject, identities, func(io.Reader) error { return nil })
+		if err != nil {
+			return err
+		}
+		if part != (Part{Size: m.Dump.Size, SHA256: m.Dump.SHA256}) {
+			return errors.New("the dump is not the one that the manifest names; nothing was changed")
+		}
+		say("the dump was read to its end, and is whole")
 	}
 	if err := r.prepare(ctx, owner); err != nil {
 		return err
@@ -142,6 +162,16 @@ func (r Restore) prepare(ctx context.Context, owner string) error {
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	var able *bool
+	if err := conn.QueryRow(ctx, `SELECT (SELECT pg_has_role(CURRENT_USER,oid,'MEMBER') FROM pg_roles WHERE rolname=$1)`, owner).Scan(&able); err != nil {
+		return err
+	}
+	if able == nil {
+		return fmt.Errorf("there is no role %s here, to which the tables belong: create it, or name another with --owner", owner)
+	}
+	if !*able {
+		return fmt.Errorf("the user of PGUSER may not act as %s: connect as that role", owner)
+	}
 	var database string
 	var tables, others int
 	if err := conn.QueryRow(ctx, `SELECT CURRENT_DATABASE(),(SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','v','m','S') AND n.nspname<>'information_schema' AND n.nspname NOT LIKE 'pg\_%'),
@@ -304,29 +334,40 @@ func Verify(ctx context.Context, want Expected, say func(string, ...any)) error 
 	if want.Manifest != nil {
 		lost = want.Manifest.Lost
 	}
-	for _, look := range []struct {
-		dir, what string
-		missing   func(context.Context, *pgx.Conn, string) (map[string]error, int, error)
-	}{{want.Documents, "document files", documentsMissing}, {want.BoardPacks, "board packs", boardPacksMissing}} {
+	named, err := namedFiles(ctx, conn)
+	if err != nil {
+		return err
+	}
+	for _, look := range []struct{ dir, at, what string }{{want.Documents, documents, "document files"}, {want.BoardPacks, boardPacks, "board packs"}} {
 		if look.dir == "" {
 			continue
 		}
-		bad, all, err := look.missing(ctx, conn, look.dir)
-		if err != nil {
-			return err
-		}
-		said, known := 0, 0
-		for _, name := range slices.Sorted(maps.Keys(bad)) {
-			if slices.Contains(lost, name) {
+		all, fine, known, said := 0, 0, 0, 0
+		for _, file := range named {
+			relative, ours := strings.CutPrefix(file.at, look.at+"/")
+			if !ours {
+				continue
+			}
+			all++
+			sum, size, err := digest(filepath.Join(look.dir, filepath.FromSlash(relative)))
+			if err == nil && !file.is(Part{Size: size, SHA256: sum}) {
+				err = errors.New("it is not what the database describes")
+			}
+			switch {
+			case err == nil:
+				fine++
+			case slices.Contains(lost, file.String()):
 				known++
-			} else if said++; said <= 5 {
-				complain("%s: %w", name, bad[name])
+			default:
+				if said++; said <= 5 {
+					complain("%s: %w", file, err)
+				}
 			}
 		}
 		if said > 5 {
 			complain("%d more %s are missing or changed", said-5, look.what)
 		}
-		say("%d of %d %s are there and unchanged; %d were missing already when the backup was made", all-len(bad), all, look.what, known)
+		say("%d of %d %s are there and unchanged; %d were missing already when the backup was made", fine, all, look.what, known)
 	}
 	if want.EnvFile != "" {
 		if err := keyOpens(ctx, conn, want.EnvFile, say, complain); err != nil {
@@ -338,42 +379,29 @@ func Verify(ctx context.Context, want Expected, say func(string, ...any)) error 
 	return errors.Join(wrong...)
 }
 
-// documentsMissing looks for the files of all documents, and names those that are not there or not what was uploaded.
-func documentsMissing(ctx context.Context, conn *pgx.Conn, dir string) (bad map[string]error, all int, err error) {
-	rows, err := conn.Query(ctx, `SELECT company_id,storage_key,size_bytes,checksum_sha256 FROM storage_blobs WHERE storage_driver='local' ORDER BY id`)
-	if err != nil {
-		return nil, 0, err
-	}
-	type blob struct {
-		Company  int64
-		Key      string
-		Size     int64
-		Checksum string
-	}
-	blobs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[blob])
-	bad = map[string]error{}
-	for _, b := range blobs {
-		sum, size, err := digest(filepath.Join(dir, fmt.Sprintf("company-%d", b.Company), b.Key))
-		if err == nil && (size != b.Size || !strings.EqualFold(sum, b.Checksum)) {
-			err = errors.New("it is not what was uploaded")
-		}
-		if err != nil {
-			bad[fmt.Sprintf("document file %s of company %d", b.Key, b.Company)] = err
-		}
-	}
-	return bad, len(blobs), err
+// namedFile is a file that the database names: where it is in an archive, and what is known about it.
+type namedFile struct {
+	at, sum string
+	size    int64 // or -1
 }
 
-func boardPacksMissing(ctx context.Context, conn *pgx.Conn, dir string) (bad map[string]error, all int, err error) {
-	var paths []string
-	err = conn.QueryRow(ctx, `SELECT ARRAY(SELECT file_path FROM board_packs WHERE COALESCE(file_path,'')<>'' ORDER BY id)`).Scan(&paths)
-	bad = map[string]error{}
-	for _, file := range paths {
-		if _, err := os.Stat(filepath.Join(dir, filepath.Base(file))); err != nil {
-			bad["board pack "+filepath.Base(file)] = err
-		}
+func (f namedFile) String() string { return "file " + f.at }
+
+func (f namedFile) is(got Part) bool {
+	return (f.size < 0 || got.Size == f.size) && (f.sum == "" || strings.EqualFold(got.SHA256, f.sum))
+}
+
+// namedFiles returns the files on the disk that the database names. What the application keeps in object storage is not among
+// them (its board packs begin with board-packs/): that storage is backed up by itself.
+func namedFiles(ctx context.Context, db querier) ([]namedFile, error) {
+	rows, err := db.Query(ctx, `SELECT 'documents/company-'||company_id||'/'||storage_key,checksum_sha256,size_bytes FROM storage_blobs WHERE storage_driver='local'
+		UNION ALL SELECT 'board-packs/'||REGEXP_REPLACE(file_path,'^.*/',''),'',COALESCE(NULLIF(file_size,0),-1) FROM board_packs WHERE COALESCE(file_path,'')<>'' AND file_path NOT LIKE 'board-packs/%' ORDER BY 1`)
+	if err != nil {
+		return nil, err
 	}
-	return bad, len(paths), err
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (f namedFile, err error) {
+		return f, row.Scan(&f.at, &f.sum, &f.size)
+	})
 }
 
 func digest(file string) (sum string, size int64, err error) {

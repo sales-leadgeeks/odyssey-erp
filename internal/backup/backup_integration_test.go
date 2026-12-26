@@ -59,8 +59,8 @@ func newInstallation(t *testing.T) *installation {
 	i.identity = filepath.Join(t.TempDir(), "key.txt")
 	require.NoError(t, os.WriteFile(i.identity, []byte(key.String()+"\n"), 0o600))
 	i.store = i.bucket.store(t)
-	i.store.part = 1 << 20 // several parts
-	i.backup = New(Config{Recipients: []age.Recipient{key.Recipient()}, Documents: i.documents, BoardPacks: i.boardPacks}, i.store, i.say)
+	i.store.part = func(int32) int { return 1 << 20 } // several parts
+	i.backup = New(Config{Recipients: []age.Recipient{key.Recipient()}, Documents: i.documents, BoardPacks: i.boardPacks, NewerTools: true}, i.store, i.say) // the tools of this machine, tried here
 
 	// A document, a board pack, and a secret under the master key.
 	suffix := fmt.Sprint(time.Now().UnixNano())
@@ -75,12 +75,21 @@ func newInstallation(t *testing.T) *installation {
 		conn, err := pgx.ConnectConfig(context.Background(), config)
 		require.NoError(t, err)
 		_, err = conn.Exec(context.Background(), `DELETE FROM storage_blobs WHERE company_id=$1`, company)
+		require.NoError(t, err)
+		_, err = conn.Exec(context.Background(), `DELETE FROM board_packs WHERE company_id=$1`, company)
 		require.NoError(t, errors.Join(err, conn.Close(context.Background())))
 	})
 	i.id(`INSERT INTO storage_blobs(company_id,storage_key,storage_driver,size_bytes,checksum_sha256,created_by) VALUES($1,'ab/contract.pdf','local',$2,$3,$4) RETURNING id`, company, len(content), hex.EncodeToString(sum[:]), user)
 	require.NoError(t, os.WriteFile(filepath.Join(i.boardPacks, "board-pack-1.pdf"), []byte("%PDF"), 0o600))
 	sealed, err := shared.VaultWith("the right key").EncryptSecure("s3cret")
 	require.NoError(t, err)
+	ledger := i.id(`WITH made AS (INSERT INTO periods(code,start_date,end_date) VALUES('2089-05','2089-05-01','2089-05-31') ON CONFLICT DO NOTHING RETURNING id)
+		SELECT id FROM made UNION ALL SELECT id FROM periods WHERE start_date='2089-05-01' AND end_date='2089-05-31' LIMIT 1`)
+	period := i.id(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date) VALUES($1,$2,'May','2089-05-01','2089-05-31') RETURNING id`, ledger, company)
+	template := i.id(`INSERT INTO board_pack_templates(name,sections,created_by) VALUES('Backup','[]',$1) RETURNING id`, user)
+	for _, path := range []string{"/srv/somewhere/else/board-pack-1.pdf", "board-packs/in-object-storage.pdf"} {
+		i.id(`INSERT INTO board_packs(company_id,template_id,period_id,status,generated_by,file_path,file_size) VALUES($1,$2,$3,'READY',$4,$5,4) RETURNING id`, company, template, period, user, path)
+	}
 	i.id(`INSERT INTO connector_connections(company_id,provider,type,name,status,secret_ref) VALUES($1,'mockpay','payment','Backup','healthy',$2) RETURNING id`, company, sealed)
 	i.envFile = i.env("the right key")
 	return i
@@ -131,12 +140,16 @@ func TestABackupComesBack(t *testing.T) {
 	require.NoError(t, i.backup.Run(t.Context(), Daily))
 	time.Sleep(1100 * time.Millisecond) // backups are named to the second
 	require.NoError(t, i.backup.Run(t.Context(), Daily))
-	require.Len(t, i.bucket.names("erp/hourly/"), 2, "the database and the manifest")
-	require.Len(t, i.bucket.names("erp/daily/"), 2*3)
-	require.Len(t, i.bucket.names("erp/monthly/"), 3, "with the first one of the month only")
+	require.Len(t, i.bucket.names("erp/hourly/"), 3, "the database, the manifest and the index")
+	require.Len(t, i.bucket.names("erp/daily/"), 2*4)
+	require.Len(t, i.bucket.names("erp/monthly/"), 4, "with the first one of the month only")
 	require.Empty(t, i.bucket.parts)
 	require.NoError(t, Check(t.Context(), i.store, time.Now()))
 	for name, object := range i.bucket.objects {
+		if strings.HasSuffix(name, indexObject) {
+			require.Regexp(t, `^\{("[a-z.]+":\d+,?)+\}$`, string(object), "names of objects and their sizes, and nothing else")
+			continue
+		}
 		require.True(t, bytes.HasPrefix(object, []byte("age-encryption.org/v1\n")), name)
 		require.False(t, bytes.Contains(object, []byte("PGDMP")) || bytes.Contains(object, []byte("the contract that was signed")), name)
 	}
@@ -160,7 +173,7 @@ func TestABackupComesBack(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(full, "somebody's"), nil, 0o600))
 	for says, change := range map[string]func(r *Restore){
 		"name the backup as the list does": func(r *Restore) { r.From = "latest" },
-		"no such key":                      func(r *Restore) { r.From = "daily/2001-01-01T00-00-00Z" },
+		"there is no backup daily/2001":   func(r *Restore) { r.From = "daily/2001-01-01T00-00-00Z" },
 		"no identity matched":              func(r *Restore) { r.Identity = wrongKey },
 		"--database has to name":           func(r *Restore) { r.Database = "odyssey" },
 		"has files":                        func(r *Restore) { r.Documents = full },
@@ -180,7 +193,7 @@ func TestABackupComesBack(t *testing.T) {
 
 	i.said.Reset()
 	require.NoError(t, run(func(*Restore) {}), "%s", i.said)
-	for _, says := range []string{"1 of 1 document files are there and unchanged; 0 were missing", "0 of 0 board packs", "the master key opens all 1 sealed values", "tables have the rows that they had; 0 were too large"} {
+	for _, says := range []string{"1 of 1 document files are there and unchanged; 0 were missing", "1 of 1 board packs", "the master key opens all 1 sealed values", "tables have the rows that they had; 0 were too large"} {
 		require.Contains(t, i.said.String(), says)
 	}
 	restored, err := pgx.Connect(t.Context(), "")
@@ -196,7 +209,7 @@ func TestABackupComesBack(t *testing.T) {
 	require.Len(t, files, 1)
 	require.NoError(t, os.WriteFile(files[0], []byte("something else"), 0o600))
 	err = Verify(t.Context(), Expected{Documents: restore.Documents, EnvFile: i.env("another key"), Owner: "somebody"}, i.say)
-	for _, says := range []string{"it is not what was uploaded", "does not open 1 of 1 sealed values", "do not belong to somebody"} {
+	for _, says := range []string{"it is not what the database describes", "does not open 1 of 1 sealed values", "do not belong to somebody"} {
 		require.ErrorContains(t, err, says)
 	}
 
@@ -205,16 +218,67 @@ func TestABackupComesBack(t *testing.T) {
 	onlyDatabase := func(r *Restore) { r.Documents, r.BoardPacks = "", "" }
 	require.ErrorIs(t, run(onlyDatabase), ErrNotEmpty)
 	require.NoError(t, run(func(r *Restore) { onlyDatabase(r); r.Overwrite = true }), "%s", i.said)
+
+	// What is there stays when there is nothing to put in its place: the dump is shorter, or not the one of the manifest.
+	count := func() (tables int) {
+		conn, err := pgx.Connect(t.Context(), "")
+		require.NoError(t, err)
+		require.NoError(t, conn.QueryRow(t.Context(), `SELECT COUNT(*) FROM pg_tables WHERE schemaname='public'`).Scan(&tables))
+		require.NoError(t, conn.Close(t.Context()))
+		return tables
+	}
+	before, key := count(), "erp/"+daily+"/"+databaseObject
+	require.Positive(t, before)
+	dump := i.bucket.objects[key]
+	over := func() error { return run(func(r *Restore) { onlyDatabase(r); r.Overwrite = true }) }
+	i.bucket.objects[key] = dump[:len(dump)*3/4]
+	require.ErrorContains(t, over(), "bytes in the storage, and should have")
+	broken := bytes.Clone(dump)
+	broken[len(broken)/2] ^= 1
+	i.bucket.objects[key] = broken
+	require.Error(t, over())
+	require.Equal(t, before, count())
 }
 
-// TestAFileThatTheServerLost is said by the backup, and is no fault of the restored copy.
+// TestAFileThatTheServerLost is said by the backup until somebody writes it down, keeps nothing else from being made, and is no
+// fault of the restored copy.
 func TestAFileThatTheServerLost(t *testing.T) {
 	i := newInstallation(t)
 	require.NoError(t, os.Remove(i.document))
-	require.ErrorContains(t, i.backup.Run(t.Context(), Daily), "1 files that the database names are missing or changed on this server, such as document file ab/contract.pdf")
+	i.backup.Config.Prune = true
+	err := i.backup.Run(t.Context(), Daily)
+	require.ErrorContains(t, err, "is complete, but the database names files that this server does not have")
+	lines := strings.Split(err.Error(), "\n")
+	require.Regexp(t, `^file documents/company-\d+/ab/contract\.pdf$`, lines[1])
+	require.Contains(t, i.last(Monthly), Monthly, "it is made nevertheless")
+
+	i.backup.Config.KnownLost = filepath.Join(t.TempDir(), "known-lost")
+	require.NoError(t, os.WriteFile(i.backup.Config.KnownLost, []byte(lines[1]+"\n"), 0o600))
+	time.Sleep(1100 * time.Millisecond)
+	require.NoError(t, i.backup.Run(t.Context(), Daily))
+	require.Contains(t, i.said.String(), "1 files are known to be lost")
+
 	r := Restore{From: i.last(Daily), Identity: i.identity, Database: i.target(), Documents: t.TempDir(), BoardPacks: t.TempDir()}
 	require.NoError(t, r.Run(t.Context(), i.store, i.say))
 	require.Contains(t, i.said.String(), "1 were missing already when the backup was made")
+}
+
+// TestDirectoriesBehindLinks: a larger disk is often joined with a link, for all documents or for those of one company.
+func TestDirectoriesBehindLinks(t *testing.T) {
+	i := newInstallation(t)
+	disk := t.TempDir()
+	company := filepath.Base(filepath.Dir(filepath.Dir(i.document)))
+	require.NoError(t, os.Rename(filepath.Join(i.documents, company), filepath.Join(disk, "moved")))
+	require.NoError(t, os.Symlink(filepath.Join(disk, "moved"), filepath.Join(i.documents, company)))
+	require.NoError(t, os.Symlink(i.documents, filepath.Join(i.documents, "round-in-circles")))
+	link := filepath.Join(t.TempDir(), "documents")
+	require.NoError(t, os.Symlink(i.documents, link))
+	i.backup.Config.Documents = link
+	require.NoError(t, i.backup.Run(t.Context(), Daily))
+	r := Restore{From: i.last(Daily), Identity: i.identity, Database: i.target(), Documents: t.TempDir(), BoardPacks: t.TempDir()}
+	require.NoError(t, r.Run(t.Context(), i.store, i.say))
+	require.Contains(t, i.said.String(), "1 of 1 document files are there and unchanged")
+	require.FileExists(t, filepath.Join(r.Documents, company, "ab", "contract.pdf"))
 }
 
 // TestHalfABackupIsNone: storage that stops, or a dump that cannot be made, leaves nothing that looks like a backup.
@@ -235,10 +299,25 @@ func TestHalfABackupIsNone(t *testing.T) {
 	require.ErrorContains(t, Check(t.Context(), i.store, time.Now()), "there is no hourly backup")
 	i.bucket.refuse = nil
 
+	// Storage that says yes, and keeps nothing.
+	i.bucket.lose = manifestObject
+	time.Sleep(1100 * time.Millisecond)
+	require.ErrorContains(t, i.backup.Run(t.Context(), Hourly), "the storage does not have what was stored")
+	i.bucket.lose = ""
+
+	// What a later pg_dump writes may not go back.
+	newer := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(newer, "pg_dump"), []byte("#!/bin/sh\necho 'pg_dump (PostgreSQL) 99.1'\n"), 0o700)) // #nosec G306
+	t.Setenv("PATH", newer+":"+os.Getenv("PATH"))
+	i.backup.Config.NewerTools = false
+	require.ErrorContains(t, i.backup.Run(t.Context(), Hourly), "pg_dump is of version 99 and the server of")
+	t.Setenv("PATH", strings.TrimPrefix(os.Getenv("PATH"), newer+":"))
+	i.backup.Config.NewerTools = true
+
 	// A program that is not there, or fails in the middle, is an error and not a short backup.
 	path := os.Getenv("PATH")
 	tools := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tools, "pg_dump"), []byte("#!/bin/sh\necho half\necho 'out of memory' >&2\nexit 1\n"), 0o700)) // #nosec G306
+	require.NoError(t, os.WriteFile(filepath.Join(tools, "pg_dump"), []byte("#!/bin/sh\n[ \"$1\" = --version ] && echo 'pg_dump (PostgreSQL) 1.0' && exit\necho half\necho 'out of memory' >&2\nexit 1\n"), 0o700)) // #nosec G306
 	t.Setenv("PATH", tools+":"+path)
 	require.ErrorContains(t, i.backup.Run(t.Context(), Hourly), "out of memory")
 	t.Setenv("PATH", path)

@@ -25,7 +25,7 @@ const day = 24 * time.Hour
 // Kept is for how long a backup is there, and Late is how old the newest may be before somebody is told.
 var (
 	Kept = map[string]time.Duration{Hourly: 7 * day, Daily: 90 * day, Monthly: 365 * day}
-	Late = map[string]time.Duration{Hourly: 2 * time.Hour, Daily: 26 * time.Hour, Monthly: 32 * day}
+	Late = map[string]time.Duration{Hourly: 2 * time.Hour, Daily: 32 * time.Hour, Monthly: 32 * day}
 )
 
 // Config is where backups go and what they hold. The database is named as for every program of PostgreSQL: PGHOST,
@@ -35,6 +35,8 @@ type Config struct {
 	Recipients                       []age.Recipient
 	Documents, BoardPacks            string // directories
 	Prune                            bool
+	NewerTools                       bool   // pg_dump may be of a later version than the server
+	KnownLost                        string // file with the names of files that are known to be lost, one in a line
 	Mail                             Mail
 }
 
@@ -46,6 +48,7 @@ func FromEnv() (Config, error) {
 	c := Config{
 		Endpoint: os.Getenv("BACKUP_S3_ENDPOINT"), Region: os.Getenv("BACKUP_S3_REGION"), Bucket: os.Getenv("BACKUP_S3_BUCKET"), Prefix: strings.Trim(os.Getenv("BACKUP_S3_PREFIX"), "/"),
 		Documents: os.Getenv("BACKUP_DOCUMENTS_DIR"), BoardPacks: os.Getenv("BACKUP_BOARD_PACKS_DIR"), Prune: os.Getenv("BACKUP_PRUNE") == "yes",
+		NewerTools: os.Getenv("BACKUP_PG_DUMP_NEWER") == "yes", KnownLost: os.Getenv("BACKUP_KNOWN_LOST_FILE"),
 		Mail: Mail{Host: os.Getenv("BACKUP_SMTP_HOST"), Port: os.Getenv("BACKUP_SMTP_PORT"), From: os.Getenv("BACKUP_SMTP_FROM"), To: os.Getenv("BACKUP_SMTP_TO"), User: os.Getenv("BACKUP_SMTP_USER"), Password: os.Getenv("BACKUP_SMTP_PASSWORD")},
 	}
 	if c.Region == "" {
