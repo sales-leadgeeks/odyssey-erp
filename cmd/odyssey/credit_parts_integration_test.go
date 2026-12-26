@@ -47,6 +47,26 @@ func TestThePartsOfAReturnComeToTheInvoice(t *testing.T) {
 	}
 }
 
+// TestNotesOfEarlierReleasesLeaveWholeCents: their amounts have four decimals. What is left is credited in cents, and
+// never comes to more than is open.
+func TestNotesOfEarlierReleasesLeaveWholeCents(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, customer, _ := f.company("A")
+	product := f.product(company, "Bolt")
+	user := f.user("clerk", company)
+	repository := ar.NewRepository(f.pool)
+	invoice, err := repository.CreateARInvoice(t.Context(), ar.CreateARInvoiceInput{Number: "OLD" + f.suffix, CustomerID: customer, Currency: "IDR", Total: 1, DueDate: time.Now(), CreatedBy: user,
+		Lines: []ar.CreateARInvoiceLineInput{{ProductID: product, Quantity: 3, UnitPrice: 13450, DiscountPct: 5, TaxPct: 11}}})
+	require.NoError(t, err)
+	line := f.id(`SELECT id FROM ar_invoice_lines WHERE ar_invoice_id=$1`, invoice.ID)
+	old := f.id(`INSERT INTO ar_credit_notes(number,customer_id,ar_invoice_id,currency,reason,subtotal,tax_amount,total,status,created_by) VALUES($1,$2,$3,'IDR','',25555,2811.05,28366.05,'POSTED',$4) RETURNING id`, "OLDCN"+f.suffix, customer, invoice.ID, user)
+	f.exec(`INSERT INTO ar_credit_note_lines(ar_credit_note_id,ar_invoice_line_id,product_id,description,quantity,unit_price,discount_pct,tax_pct,subtotal,tax_amount,total) VALUES($1,$2,$3,'',2,13450,5,11,25555.0055,2811.0445,28366.05)`, old, line, product)
+	note, err := repository.CreateARCreditNote(t.Context(), ar.CreateARCreditNoteInput{Number: "NEWCN" + f.suffix, CustomerID: customer, ARInvoiceID: invoice.ID, Currency: "IDR", CreatedBy: user,
+		Lines: []ar.CreateARCreditNoteLineInput{{ARInvoiceLineID: line, ProductID: product, Quantity: 1, UnitPrice: 13450, DiscountPct: 5, TaxPct: 11}}})
+	require.NoError(t, err)
+	require.Equal(t, "true true", f.text(`SELECT (l.subtotal+l.tax_amount-SUM(c.subtotal+c.tax_amount) BETWEEN 0 AND 0.0199)||' '||(MAX(c.subtotal) FILTER (WHERE c.ar_credit_note_id=$2)=12777.49) FROM ar_invoice_lines l JOIN ar_credit_note_lines c ON c.ar_invoice_line_id=l.id WHERE l.id=$1 GROUP BY l.id`, line, note.ID))
+}
+
 // TestAMarkIsForOneAction: the Idempotency-Key of a program counts for one action of one person, and what books several
 // things in one request does not stop at the first.
 func TestAMarkIsForOneAction(t *testing.T) {

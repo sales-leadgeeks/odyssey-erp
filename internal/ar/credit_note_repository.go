@@ -177,11 +177,13 @@ func (t *txRepo) liveCreditNoteExists(ctx context.Context, returnID int64) (bool
 	return exists, nil
 }
 
+// leftToCredit takes whole cents: notes of earlier releases have four decimals, and rounding both parts up would come
+// to more than is open.
 func (t *txRepo) leftToCredit(ctx context.Context, invoiceID int64) (map[int64]creditedLine, error) {
 	if _, err := t.tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id=$1 FOR UPDATE`, invoiceID); err != nil {
 		return nil, fmt.Errorf("ar: lock invoice %d: %w", invoiceID, err)
 	}
-	rows, err := t.tx.Query(ctx, `SELECT l.id, (l.quantity-COALESCE(SUM(c.quantity),0))::text, ROUND(l.subtotal-COALESCE(SUM(c.subtotal),0),2)::text, ROUND(l.tax_amount-COALESCE(SUM(c.tax_amount),0),2)::text
+	rows, err := t.tx.Query(ctx, `SELECT l.id, (l.quantity-COALESCE(SUM(c.quantity),0))::text, TRUNC(l.subtotal-COALESCE(SUM(c.subtotal),0),2)::text, TRUNC(l.tax_amount-COALESCE(SUM(c.tax_amount),0),2)::text
 		FROM ar_invoice_lines l LEFT JOIN (ar_credit_note_lines c JOIN ar_credit_notes n ON n.id=c.ar_credit_note_id AND n.status<>'VOID') ON c.ar_invoice_line_id=l.id
 		WHERE l.ar_invoice_id=$1 GROUP BY l.id`, invoiceID)
 	if err != nil {

@@ -569,7 +569,7 @@ func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balanc
 		}
 	} else {
 		unitCost = balance.AvgCost
-		if math.Abs(newQty) <= 0.0001 {
+		if newQty < 0 && newQty >= -0.0001 { // allowed above, and nothing
 			newQty = 0
 		}
 		if newQty <= 0 {
