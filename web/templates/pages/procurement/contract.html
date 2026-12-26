@@ -13,6 +13,7 @@
             {{ if and (eq $c.Status "DRAFT") $can.Create }}<a class="btn btn--secondary" href="{{ $path }}/edit">Ubah / Edit</a>
             <form method="post" action="{{ $path }}/cancel" class="inline-form" data-confirm="Batalkan draf ini? / Cancel this draft?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><button type="submit" class="btn btn--danger">Batalkan / Cancel</button></form>{{ end }}
             {{ if and (eq $c.Status "DRAFT") $can.Submit }}<form method="post" action="{{ $path }}/submit" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><button type="submit" class="btn btn--primary">Ajukan / Submit</button></form>{{ end }}
+            {{ if and (eq $c.Status "APPROVAL") (or $can.Create $can.Submit) }}<form method="post" action="{{ $path }}/withdraw" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><button type="submit" class="btn btn--secondary">Tarik kembali / Take back</button></form>{{ end }}
             {{ if and (eq $c.Status "ACTIVE") $can.Create }}<form method="post" action="{{ $path }}/versions" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Versi baru / New version</button></form>{{ end }}
         </div>
     </header>
@@ -27,7 +28,7 @@
                 <form method="post" action="{{ $path }}/reject" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--danger">Kembalikan / Send back</button></form>
             </div>
         </section>
-        {{ else if $mine }}<div class="alert alert--info mb-6" role="status">Orang lain memutuskan kontrak ini, karena Anda ikut menulisnya. / Somebody else decides about this contract, because you have written into it.</div>{{ end }}
+        {{ else if $mine }}<div class="alert alert--info mb-6" role="status">Orang lain memutuskan kontrak ini, karena Anda ikut menulisnya. Bila tidak ada orang lain, tarik kembali, batalkan, dan buat yang baru yang ditulis satu orang. / Somebody else decides about this contract, because you have written into it. If there is nobody else, take it back, cancel it, and make a new one that one person writes.</div>{{ end }}
         {{ end }}
         <section class="card p-4 mb-6">
             <dl class="form-grid">

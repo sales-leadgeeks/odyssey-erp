@@ -60,7 +60,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/contracts/{id}/edit", h.saveContract)
 		r.Post("/contracts/{id}/versions", h.newVersion)
 	})
-	for name, permissions := range map[string][]string{"submit": {permContractSubmit, managed}, "cancel": {permContractCreate, managed}, "approve": {permContractApprove}, "reject": {permContractApprove}, "terminate": {permContractTerminate, managed}} {
+	for name, permissions := range map[string][]string{"submit": {permContractSubmit, managed}, "withdraw": {permContractCreate, permContractSubmit, managed}, "cancel": {permContractCreate, managed}, "approve": {permContractApprove}, "reject": {permContractApprove}, "terminate": {permContractTerminate, managed}} {
 		r.With(contracts.RequireAny(permissions...)).Post("/contracts/{id}/"+name, h.moveContract(name))
 	}
 

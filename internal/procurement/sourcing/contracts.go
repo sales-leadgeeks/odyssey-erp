@@ -193,9 +193,11 @@ type step struct {
 }
 
 var steps = map[string]step{
-	"submit":    {action: "submit", to: ContractApproval, from: []string{ContractDraft}},
-	"approve":   {action: "approve", to: ContractActive, from: []string{ContractApproval}, others: true},
-	"reject":    {action: "reject", to: ContractDraft, from: []string{ContractApproval}, others: true, reason: true},
+	"submit":  {action: "submit", to: ContractApproval, from: []string{ContractDraft}},
+	"approve": {action: "approve", to: ContractActive, from: []string{ContractApproval}, others: true},
+	"reject":  {action: "reject", to: ContractDraft, from: []string{ContractApproval}, others: true, reason: true},
+	// Whoever wrote it decides nothing by this. In a small company everybody who may decide can have written in it.
+	"withdraw":  {action: "withdraw", to: ContractDraft, from: []string{ContractApproval}},
 	"cancel":    {action: "cancel", to: ContractCancelled, from: []string{ContractDraft}},
 	"terminate": {action: "terminate", to: ContractTerminated, from: []string{ContractActive}, reason: true},
 }
@@ -267,8 +269,8 @@ func replace(ctx context.Context, q *sqlc.Queries, by Actor, c sqlc.SupplierCont
 }
 
 // NewVersion copies an active contract into a draft that will replace it, and returns that. If there is one already it
-// returns the one.
-func (s *Service) NewVersion(ctx context.Context, by Actor, id int64) (draft int64, err error) {
+// returns the one, and made is false.
+func (s *Service) NewVersion(ctx context.Context, by Actor, id int64) (draft int64, made bool, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		c, err := q.LockContract(ctx, sqlc.LockContractParams{ID: id, CompanyID: by.CompanyID})
@@ -315,9 +317,10 @@ func (s *Service) NewVersion(ctx context.Context, by Actor, id int64) (draft int
 		if draft, err = s.addContract(ctx, tx, by, in, 0, c.ID, c.Number, versions[0].Version+1); err != nil {
 			return err
 		}
+		made = true
 		return audit(ctx, tx, by, "new_version", contractEntity, draft, map[string]any{"number": c.Number, "version": versions[0].Version + 1, "replaces": c.Version})
 	})
-	return draft, err
+	return draft, made, err
 }
 
 func later(a, b time.Time) time.Time {

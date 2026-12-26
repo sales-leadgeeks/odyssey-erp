@@ -242,17 +242,21 @@ func (h *Handler) saveContract(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) newVersion(w http.ResponseWriter, r *http.Request) {
-	draft, err := h.service.NewVersion(r.Context(), actorOf(r), pathID(r))
+	draft, made, err := h.service.NewVersion(r.Context(), actorOf(r), pathID(r))
 	if err != nil {
 		h.outcome(w, r, contractPage(pathID(r)), "", err)
 		return
 	}
-	h.outcome(w, r, contractPage(draft), "Versi baru dibuat sebagai draf; yang lama berlaku sampai versi ini mulai / The new version was made as a draft; the old one counts until this one begins", nil)
+	message := "Versi baru dibuat sebagai draf; yang lama berlaku sampai versi ini mulai / The new version was made as a draft; the old one counts until this one begins"
+	if !made {
+		message = "Versi berikutnya sudah ada; ini halamannya / There is a next version already; this is its page"
+	}
+	h.outcome(w, r, contractPage(draft), message, nil)
 }
 
 func (h *Handler) moveContract(name string) http.HandlerFunc {
 	done := map[string]string{"submit": "Kontrak diajukan; orang lain memutuskannya / The contract was submitted; somebody else decides", "approve": "Kontrak disetujui / The contract was approved", "reject": "Kontrak dikembalikan / The contract was sent back",
-		"cancel": "Draf dibatalkan / The draft was cancelled", "terminate": "Kontrak diakhiri / The contract was ended"}[name]
+		"withdraw": "Kontrak menjadi draf lagi / The contract is a draft again", "cancel": "Draf dibatalkan / The draft was cancelled", "terminate": "Kontrak diakhiri / The contract was ended"}[name]
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := pathID(r)
 		h.outcome(w, r, contractPage(id), done, h.service.MoveContract(r.Context(), actorOf(r), id, name, r.PostFormValue("was"), r.PostFormValue("reason")))

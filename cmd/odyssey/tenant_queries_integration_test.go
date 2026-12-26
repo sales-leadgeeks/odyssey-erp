@@ -675,7 +675,7 @@ func supplierLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "contract on its page", table: "supplier_contracts", insert: fmt.Sprintf(contract, "DRAFT"), call: found(s.Contract), missing: sourcing.ErrNotFound},
 		{name: "contract cancelled on its page", table: "supplier_contracts", where: "status = 'DRAFT'", insert: fmt.Sprintf(contract, "DRAFT"), changes: true, call: step("cancel"), missing: sourcing.ErrNotFound},
 		{name: "contract with a new version", table: "supplier_contracts", where: "status = 'ACTIVE' AND number LIKE 'SUITE%'", insert: fmt.Sprintf(contract, "ACTIVE"), changes: true, shows: `SELECT COUNT(*)::text FROM supplier_contracts WHERE replaces_id = $1`, missing: sourcing.ErrNotFound, call: func(ctx context.Context, company, id int64) error {
-			_, err := s.NewVersion(ctx, by(company), id)
+			_, _, err := s.NewVersion(ctx, by(company), id)
 			return err
 		}},
 		{name: "contract ended on its page", table: "supplier_contracts", where: "status = 'ACTIVE'", insert: fmt.Sprintf(contract, "ACTIVE"), changes: true, call: step("terminate"), missing: sourcing.ErrNotFound},

@@ -357,6 +357,21 @@ func TestWhoeverWroteDoesNotDecide(t *testing.T) {
 		require.Contains(t, c.step(by, contract, "reject", url.Values{"reason": {"x"}}), "Somebody else has to decide", name)
 	}
 	require.EqualValues(t, 3, c.id(`SELECT CARDINALITY(written_by) FROM supplier_contracts WHERE id=$1`, contract), "each once")
+	// In a company of three nobody is left. It is taken back and cancelled, and one person writes another.
+	require.Contains(t, c.step(c.boss, contract, "withdraw", nil), "The contract is a draft again")
+	require.Contains(t, c.step(c.buyer, contract, "cancel", nil), "cancelled")
+	c.buyer.tell("/procurement/contracts", c.contract(nil))
+	contract = c.id(`SELECT MAX(id) FROM supplier_contracts WHERE company_id=$1`, c.company)
+	c.step(c.buyer, contract, "submit", nil)
+	require.Contains(t, c.step(c.boss, contract, "approve", nil), "The contract was approved")
+	version := func() string {
+		_, page := c.buyer.tell(fmt.Sprintf("/procurement/contracts/%d/versions", contract), nil)
+		return page
+	}
+	require.Contains(t, version(), "The new version was made as a draft")
+	require.Contains(t, version(), "There is a next version already")
+	contract = c.id(`SELECT MAX(id) FROM supplier_contracts WHERE company_id=$1`, c.company)
+	c.step(c.buyer, contract, "submit", nil)
 	_, fourth := c.everything("fourth", c.company)
 	require.Contains(t, c.step(fourth, contract, "approve", nil), "The contract was approved")
 

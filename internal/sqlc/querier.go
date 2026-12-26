@@ -165,6 +165,7 @@ type Querier interface {
 	// challenge is unknown, already used or expired, or was issued for another
 	// signature.
 	ConsumeDocumentSignatureChallenge(ctx context.Context, arg ConsumeDocumentSignatureChallengeParams) (ConsumeDocumentSignatureChallengeRow, error)
+	// Whoever entered the answer has written its prices.
 	ContractCameFromAward(ctx context.Context, arg ContractCameFromAwardParams) error
 	ContractLines(ctx context.Context, contractID int64) ([]ContractLinesRow, error)
 	ContractLinesOfOrder(ctx context.Context, arg ContractLinesOfOrderParams) ([]ContractLinesOfOrderRow, error)
@@ -1029,6 +1030,8 @@ type Querier interface {
 	// The lines of an order, with how many of each product all of them order.
 	OrderToCompare(ctx context.Context, arg OrderToCompareParams) ([]OrderToCompareRow, error)
 	OrderUnderContract(ctx context.Context, arg OrderUnderContractParams) error
+	// The purchase requests of a request that somebody has ordered since it was written.
+	OrderedMeanwhile(ctx context.Context, arg OrderedMeanwhileParams) (string, error)
 	// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or a
 	// delivery of it. Of an order that is done only what was delivered counts: its rest was cancelled.
 	OrdersNotInvoiced(ctx context.Context, arg OrdersNotInvoicedParams) ([]OrdersNotInvoicedRow, error)
@@ -1109,8 +1112,9 @@ type Querier interface {
 	// ended, gives way to the new entry; the same one again is left for the insert to refuse.
 	ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACLParams) ([]ReplaceDocumentACLRow, error)
 	// The request that an order was awarded for. A draft can be changed after that: other_supplier says that the order goes to
-	// somebody who was not chosen, and changed names the products that were chosen at another price or not at all.
+	// somebody who was not chosen, and changed names the products that were chosen at another price or quantity or not at all.
 	RequestOfOrder(ctx context.Context, arg RequestOfOrderParams) (RequestOfOrderRow, error)
+	// invited_at stays the first time: that is when the supplier could begin to answer.
 	RequestWasSent(ctx context.Context, arg RequestWasSentParams) error
 	RequestedLines(ctx context.Context, rfqID int64) ([]RequestedLinesRow, error)
 	ResetCloseRunChecklist(ctx context.Context, runID int64) error

@@ -59,7 +59,7 @@
                 {{ if $o.Note }}<div><dt class="form-label">Catatan / Note</dt><dd>{{ $o.Note }}</dd></div>{{ end }}
                 {{ if $o.Service }}<div><dt class="form-label">Jenis / Kind</dt><dd>Jasa / Services</dd></div>{{ end }}
                 {{ if $contracts.Request }}<div><dt class="form-label">Dari permintaan penawaran / From a request for quotation</dt><dd>{{ if .Data.SeesRequests }}<a href="/procurement/rfqs/{{ $contracts.RequestID }}" data-verbatim>{{ $contracts.Request }}</a>{{ else }}<span data-verbatim>{{ $contracts.Request }}</span>{{ end }}
-                    {{ if or $contracts.OtherSupplier $contracts.Changed }}<br><span class="badge badge--warning">Diubah sejak pemenang dipilih / Changed since the award</span>{{ if $contracts.OtherSupplier }}<br><small>Pemasoknya bukan yang dipilih / The supplier is not the one that was chosen</small>{{ end }}{{ with $contracts.Changed }}<br><small><span>Harga atau barangnya bukan yang dipilih: / Price or goods are not those that were chosen:</span> <span data-verbatim>{{ . }}</span></small>{{ end }}{{ end }}</dd></div>{{ end }}
+                    {{ if or $contracts.OtherSupplier $contracts.Changed }}<br><span class="badge badge--warning">Diubah sejak pemenang dipilih / Changed since the award</span>{{ if $contracts.OtherSupplier }}<br><small>Pemasoknya bukan yang dipilih / The supplier is not the one that was chosen</small>{{ end }}{{ with $contracts.Changed }}<br><small><span>Harga, jumlah, atau barangnya bukan yang dipilih: / Price, quantity or goods are not those that were chosen:</span> <span data-verbatim>{{ . }}</span></small>{{ end }}{{ end }}</dd></div>{{ end }}
             </dl>
         </section>
         <section class="card">

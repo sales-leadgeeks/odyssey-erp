@@ -379,17 +379,24 @@ func (q *Queries) CloseOrderedRequests(ctx context.Context, arg CloseOrderedRequ
 }
 
 const contractCameFromAward = `-- name: ContractCameFromAward :exec
-UPDATE supplier_contracts SET rfq_award_id = $1::bigint WHERE id = $2 AND company_id = $3
+UPDATE supplier_contracts SET rfq_award_id = $1::bigint, written_by = ARRAY(SELECT DISTINCT w FROM UNNEST(written_by || $2::bigint[]) w ORDER BY w) WHERE id = $3 AND company_id = $4
 `
 
 type ContractCameFromAwardParams struct {
-	AwardID   int64 `json:"award_id"`
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
+	AwardID   int64   `json:"award_id"`
+	Writers   []int64 `json:"writers"`
+	ID        int64   `json:"id"`
+	CompanyID int64   `json:"company_id"`
 }
 
+// Whoever entered the answer has written its prices.
 func (q *Queries) ContractCameFromAward(ctx context.Context, arg ContractCameFromAwardParams) error {
-	_, err := q.db.Exec(ctx, contractCameFromAward, arg.AwardID, arg.ID, arg.CompanyID)
+	_, err := q.db.Exec(ctx, contractCameFromAward,
+		arg.AwardID,
+		arg.Writers,
+		arg.ID,
+		arg.CompanyID,
+	)
 	return err
 }
 
@@ -704,6 +711,23 @@ func (q *Queries) OrderCameFromAward(ctx context.Context, arg OrderCameFromAward
 	return err
 }
 
+const orderedMeanwhile = `-- name: OrderedMeanwhile :one
+SELECT COALESCE(STRING_AGG(DISTINCT h.number, ', '), '')::text FROM rfqs r JOIN rfq_lines l ON l.rfq_id = r.id JOIN pr_lines x ON x.id = l.pr_line_id JOIN prs h ON h.id = x.pr_id WHERE r.id = $1 AND r.company_id = $2 AND h.status <> 'SUBMITTED'
+`
+
+type OrderedMeanwhileParams struct {
+	RfqID     int64 `json:"rfq_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// The purchase requests of a request that somebody has ordered since it was written.
+func (q *Queries) OrderedMeanwhile(ctx context.Context, arg OrderedMeanwhileParams) (string, error) {
+	row := q.db.QueryRow(ctx, orderedMeanwhile, arg.RfqID, arg.CompanyID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const purchaseRequestOfLine = `-- name: PurchaseRequestOfLine :one
 SELECT h.number, h.status FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = $1 AND x.product_id = $2 AND h.company_id = $3::bigint
 `
@@ -744,7 +768,7 @@ func (q *Queries) QuotationRequestChanged(ctx context.Context, arg QuotationRequ
 const requestOfOrder = `-- name: RequestOfOrder :one
 SELECT r.id, r.number, EXISTS (SELECT 1 FROM po_lines l JOIN rfq_award_lines x ON x.id = l.rfq_award_line_id WHERE l.po_id = o.id AND x.supplier_id <> o.supplier_id) AS other_supplier,
     COALESCE((SELECT STRING_AGG(p.sku, ', ' ORDER BY l.id) FROM po_lines l JOIN products p ON p.id = l.product_id LEFT JOIN (rfq_award_lines x JOIN rfq_bid_lines y ON y.id = x.bid_line_id JOIN rfq_bids b ON b.id = y.bid_id) ON x.id = l.rfq_award_line_id
-        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR b.currency <> o.currency)), '')::text AS changed
+        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR l.qty <> x.quantity OR b.currency <> o.currency)), '')::text AS changed
 FROM pos o JOIN rfq_awards a ON a.id = o.rfq_award_id JOIN rfqs r ON r.id = a.rfq_id WHERE o.id = $1 AND o.company_id = $2::bigint
 `
 
@@ -761,7 +785,7 @@ type RequestOfOrderRow struct {
 }
 
 // The request that an order was awarded for. A draft can be changed after that: other_supplier says that the order goes to
-// somebody who was not chosen, and changed names the products that were chosen at another price or not at all.
+// somebody who was not chosen, and changed names the products that were chosen at another price or quantity or not at all.
 func (q *Queries) RequestOfOrder(ctx context.Context, arg RequestOfOrderParams) (RequestOfOrderRow, error) {
 	row := q.db.QueryRow(ctx, requestOfOrder, arg.OrderID, arg.CompanyID)
 	var i RequestOfOrderRow
@@ -775,7 +799,7 @@ func (q *Queries) RequestOfOrder(ctx context.Context, arg RequestOfOrderParams) 
 }
 
 const requestWasSent = `-- name: RequestWasSent :exec
-UPDATE rfq_suppliers a SET sent_to = $1, invited_at = NOW(), status = CASE WHEN a.status = 'INVITED' THEN 'SENT' ELSE a.status END FROM rfqs r WHERE a.id = $2 AND r.id = a.rfq_id AND r.company_id = $3
+UPDATE rfq_suppliers a SET sent_to = $1, invited_at = CASE WHEN a.sent_to = '' THEN NOW() ELSE a.invited_at END, status = CASE WHEN a.status = 'INVITED' THEN 'SENT' ELSE a.status END FROM rfqs r WHERE a.id = $2 AND r.id = a.rfq_id AND r.company_id = $3
 `
 
 type RequestWasSentParams struct {
@@ -784,6 +808,7 @@ type RequestWasSentParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
+// invited_at stays the first time: that is when the supplier could begin to answer.
 func (q *Queries) RequestWasSent(ctx context.Context, arg RequestWasSentParams) error {
 	_, err := q.db.Exec(ctx, requestWasSent, arg.SentTo, arg.ID, arg.CompanyID)
 	return err

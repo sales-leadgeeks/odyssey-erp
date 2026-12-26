@@ -125,10 +125,14 @@ func TestSuppliersGetAScoreEachMonth(t *testing.T) {
 	// The short one was dearer than the last time, and as dear as its contract allows.
 	contract := c.active(url.Values{"price": {"100"}, "tolerance": {"10"}})
 	c.exec(`UPDATE po_lines SET contract_line_id=(SELECT id FROM contract_price_lines WHERE contract_id=$2) WHERE po_id=$1`, short, contract)
-	// One request was sent and not answered, one answered with a no by telephone, and one never left.
-	for number, status := range map[string][]string{"SILENT": {"SENT", "sales@supplier.test"}, "NO": {"DECLINED", ""}, "UNASKED": {"INVITED", ""}} {
+	// One request was sent and not answered, one answered with a no by telephone, one with a price in the portal, one was
+	// sent when it was over, and one never left.
+	for number, status := range map[string][]string{"SILENT": {"SENT", "sales@supplier.test", "9"}, "NO": {"DECLINED", "", ""}, "PORTAL": {"SENT", "sales@supplier.test", "9"}, "TOOLATE": {"SENT", "sales@supplier.test", "11"}, "UNASKED": {"INVITED", "", ""}} {
 		request := c.id(`INSERT INTO rfqs(company_id,number,status,currency,response_due_at,created_by) VALUES($1,$2,'ISSUED','IDR',$3::date+10,$4) RETURNING id`, c.company, number+c.suffix, month, buyer)
-		c.exec(`INSERT INTO rfq_suppliers(rfq_id,supplier_id,status,sent_to) VALUES($1,$2,$3,$4)`, request, c.supplier, status[0], status[1])
+		c.exec(`INSERT INTO rfq_suppliers(rfq_id,supplier_id,status,sent_to,invited_at) VALUES($1,$2,$3,$4,$5::date+NULLIF($6,'')::int)`, request, c.supplier, status[0], status[1], month, status[2])
+		if number == "PORTAL" {
+			c.exec(`INSERT INTO portal_rfq_negotiations(company_id,rfq_id,supplier_id,proposed_price) VALUES($1,$2,$3,100)`, c.company, request, c.supplier)
+		}
 	}
 
 	c.watchSuppliers(0)
@@ -141,13 +145,14 @@ func TestSuppliersGetAScoreEachMonth(t *testing.T) {
 		return c.text(`SELECT CONCAT_WS(' ',status,orders,delivery_otif_score,delivery_otif_sample_size,quality_score,quality_sample_size,price_adherence_score,price_adherence_sample_size,rfq_responsiveness_score,rfq_responsiveness_sample_size,reviewer_assessment_score,overall_score) FROM supplier_scorecards WHERE id=$1`, id)
 	}
 	// Delivery: one of three. Quality: half of a receipt, three whole ones, and one that was refused. Price: two of three.
-	// Together (33.33×35 + 70×25 + 66.67×20 + 50×10) / 90.
-	require.Equal(t, "DRAFT 3 33.33 3 70.00 5 66.67 3 50.00 2 52.78", scores())
+	// Together (33.33×35 + 70×25 + 66.67×20 + 66.67×10) / 90.
+	require.Equal(t, "DRAFT 3 33.33 3 70.00 5 66.67 3 66.67 3 54.63", scores())
 	page := viewer.do(http.MethodGet, card, nil, nil).Body.String()
-	for _, said := range []string{"52,78", "From 3 orders", "GOOD" + c.suffix, "Complete after the expected day", "Not complete", "Not conforming at inspection", "Partly sent back", "Some lines were dearer", "SILENT" + c.suffix, "Did not answer", "None yet"} {
+	for _, said := range []string{"54,63", "From 3 orders", "GOOD" + c.suffix, "Complete after the expected day", "Not complete", "Not conforming at inspection", "Partly sent back", "Some lines were dearer", "SILENT" + c.suffix, "Did not answer", "None yet"} {
 		require.Contains(t, page, said)
 	}
 	require.NotContains(t, page, "UNASKED"+c.suffix)
+	require.NotContains(t, page, "TOOLATE"+c.suffix)
 	require.NotContains(t, page, "HURRY"+c.suffix)
 	require.NotContains(t, page, card+"/", "who may only look gets no form")
 	require.Contains(t, viewer.do(http.MethodGet, list+"?month="+month.Format("2006-01"), nil, nil).Body.String(), card+`"`)
@@ -174,17 +179,17 @@ func TestSuppliersGetAScoreEachMonth(t *testing.T) {
 	}
 	_, page = judge.tell(card+"/judge", was(opinion))
 	require.Contains(t, page, "quick to &lt;answer&gt; the phone")
-	require.Equal(t, "DRAFT 3 33.33 3 70.00 5 66.67 3 50.00 2 90.00 56.50", scores())
+	require.Equal(t, "DRAFT 3 33.33 3 70.00 5 66.67 3 66.67 3 90.00 58.17", scores())
 	// Other weights count when it is measured again, and so does what went back since.
 	_, page = c.boss.tell("/procurement/settings", url.Values{"contract_rule": {"WARN"}, "delivery": {"100"}, "quality": {"10"}, "price": {"0"}, "answers": {"0"}, "judgement": {"0"}})
 	require.Contains(t, page, "The weights have to add up to 100")
 	c.boss.tell("/procurement/settings", url.Values{"contract_rule": {"WARN"}, "delivery": {"50"}, "quality": {"50"}, "price": {"0"}, "answers": {"0"}, "judgement": {"0"}})
-	require.Equal(t, "DRAFT 3 33.33 3 70.00 5 66.67 3 50.00 2 90.00 56.50", scores())
+	require.Equal(t, "DRAFT 3 33.33 3 70.00 5 66.67 3 66.67 3 90.00 58.17", scores())
 	sentBack(received(late, 20, 1), 1, "CONFIRMED")
 	opened := was(nil)
 	_, page = judge.tell(card+"/measure", opened)
 	require.Contains(t, page, "It was measured again")
-	require.Equal(t, "DRAFT 3 33.33 3 58.33 6 66.67 3 50.00 2 90.00 45.83", scores())
+	require.Equal(t, "DRAFT 3 33.33 3 58.33 6 66.67 3 66.67 3 90.00 45.83", scores())
 	_, page = judge.tell(card+"/judge", url.Values{"was": opened["was"], "score": {"1"}, "note": {"x"}})
 	require.Contains(t, page, "Somebody else has changed or decided this meanwhile")
 

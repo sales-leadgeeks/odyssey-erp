@@ -54,6 +54,10 @@ FROM rfqs r JOIN products p ON p.company_id = r.company_id OR p.company_id IS NU
 -- name: PurchaseRequestOfLine :one
 SELECT h.number, h.status FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = @id AND x.product_id = @product_id AND h.company_id = @company_id::bigint;
 
+-- name: OrderedMeanwhile :one
+-- The purchase requests of a request that somebody has ordered since it was written.
+SELECT COALESCE(STRING_AGG(DISTINCT h.number, ', '), '')::text FROM rfqs r JOIN rfq_lines l ON l.rfq_id = r.id JOIN pr_lines x ON x.id = l.pr_line_id JOIN prs h ON h.id = x.pr_id WHERE r.id = @rfq_id AND r.company_id = @company_id AND h.status <> 'SUBMITTED';
+
 -- name: AskSupplier :execrows
 INSERT INTO rfq_suppliers (rfq_id, supplier_id) SELECT r.id, s.id FROM rfqs r JOIN suppliers s ON (s.company_id = r.company_id OR s.company_id IS NULL) AND s.is_active WHERE r.id = @rfq_id AND r.company_id = @company_id AND s.id = @supplier_id ON CONFLICT DO NOTHING;
 
@@ -61,7 +65,8 @@ INSERT INTO rfq_suppliers (rfq_id, supplier_id) SELECT r.id, s.id FROM rfqs r JO
 UPDATE rfqs SET status = @to_status::text, state_note = @reason, version = version + 1, updated_at = NOW(), issued_at = CASE WHEN @to_status::text = 'ISSUED' THEN NOW() ELSE issued_at END, awarded_at = CASE WHEN @to_status::text = 'AWARDED' THEN NOW() ELSE awarded_at END WHERE id = @id AND company_id = @company_id;
 
 -- name: RequestWasSent :exec
-UPDATE rfq_suppliers a SET sent_to = @sent_to, invited_at = NOW(), status = CASE WHEN a.status = 'INVITED' THEN 'SENT' ELSE a.status END FROM rfqs r WHERE a.id = @id AND r.id = a.rfq_id AND r.company_id = @company_id;
+-- invited_at stays the first time: that is when the supplier could begin to answer.
+UPDATE rfq_suppliers a SET sent_to = @sent_to, invited_at = CASE WHEN a.sent_to = '' THEN NOW() ELSE a.invited_at END, status = CASE WHEN a.status = 'INVITED' THEN 'SENT' ELSE a.status END FROM rfqs r WHERE a.id = @id AND r.id = a.rfq_id AND r.company_id = @company_id;
 
 -- name: SaveOffer :one
 INSERT INTO rfq_bids (rfq_id, supplier_id, company_id, status, currency, fx_rate, fx_rate_date, payment_terms, source_reference, valid_until, submitted_at, created_by)
@@ -122,7 +127,8 @@ UPDATE rfq_award_lines a SET po_id = line.po_id, po_line_id = line.id FROM line 
 SELECT l.id FROM po_lines l JOIN pos o ON o.id = l.po_id WHERE o.id = @id AND o.company_id = @company_id::bigint ORDER BY l.id;
 
 -- name: ContractCameFromAward :exec
-UPDATE supplier_contracts SET rfq_award_id = @award_id::bigint WHERE id = @id AND company_id = @company_id;
+-- Whoever entered the answer has written its prices.
+UPDATE supplier_contracts SET rfq_award_id = @award_id::bigint, written_by = ARRAY(SELECT DISTINCT w FROM UNNEST(written_by || @writers::bigint[]) w ORDER BY w) WHERE id = @id AND company_id = @company_id;
 
 -- name: CloseOrderedRequests :many
 -- The purchase requests whose lines were awarded are ordered now. One that somebody has ordered already comes back with
@@ -145,10 +151,10 @@ SELECT a.bid_line_id FROM rfq_award_lines a JOIN rfq_awards w ON w.id = a.award_
 
 -- name: RequestOfOrder :one
 -- The request that an order was awarded for. A draft can be changed after that: other_supplier says that the order goes to
--- somebody who was not chosen, and changed names the products that were chosen at another price or not at all.
+-- somebody who was not chosen, and changed names the products that were chosen at another price or quantity or not at all.
 SELECT r.id, r.number, EXISTS (SELECT 1 FROM po_lines l JOIN rfq_award_lines x ON x.id = l.rfq_award_line_id WHERE l.po_id = o.id AND x.supplier_id <> o.supplier_id) AS other_supplier,
     COALESCE((SELECT STRING_AGG(p.sku, ', ' ORDER BY l.id) FROM po_lines l JOIN products p ON p.id = l.product_id LEFT JOIN (rfq_award_lines x JOIN rfq_bid_lines y ON y.id = x.bid_line_id JOIN rfq_bids b ON b.id = y.bid_id) ON x.id = l.rfq_award_line_id
-        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR b.currency <> o.currency)), '')::text AS changed
+        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR l.qty <> x.quantity OR b.currency <> o.currency)), '')::text AS changed
 FROM pos o JOIN rfq_awards a ON a.id = o.rfq_award_id JOIN rfqs r ON r.id = a.rfq_id WHERE o.id = @order_id AND o.company_id = @company_id::bigint;
 
 -- name: QuotationRequestChanged :exec

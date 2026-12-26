@@ -455,8 +455,9 @@ WITH due AS (
     UNION ALL
     SELECT s.supplier_id, 'ANSWERS', 0, r.id, r.number, (r.response_due_at AT TIME ZONE 'Asia/Jakarta')::date, CASE WHEN x.answered THEN 100 ELSE 0 END, CASE WHEN x.answered THEN '' ELSE 'SILENT' END
     FROM rfqs r JOIN rfq_suppliers s ON s.rfq_id = r.id
-    CROSS JOIN LATERAL (SELECT s.status = 'DECLINED' OR EXISTS (SELECT 1 FROM rfq_bids b WHERE b.rfq_id = r.id AND b.supplier_id = s.supplier_id AND b.status = 'SUBMITTED') AS answered) x
-    WHERE r.company_id = $1::bigint AND ($2::bigint = 0 OR s.supplier_id = $2::bigint) AND r.status NOT IN ('DRAFT', 'CANCELLED') AND (s.sent_to <> '' OR x.answered)
+    CROSS JOIN LATERAL (SELECT s.status = 'DECLINED' OR EXISTS (SELECT 1 FROM rfq_bids b WHERE b.rfq_id = r.id AND b.supplier_id = s.supplier_id AND b.status = 'SUBMITTED')
+        OR EXISTS (SELECT 1 FROM portal_rfq_negotiations n WHERE n.company_id = r.company_id AND n.rfq_id = r.id AND n.supplier_id = s.supplier_id) AS answered) x
+    WHERE r.company_id = $1::bigint AND ($2::bigint = 0 OR s.supplier_id = $2::bigint) AND r.status NOT IN ('DRAFT', 'CANCELLED') AND (x.answered OR s.sent_to <> '' AND s.invited_at < r.response_due_at)
         AND (r.response_due_at AT TIME ZONE 'Asia/Jakarta')::date >= $3::date AND (r.response_due_at AT TIME ZONE 'Asia/Jakarta')::date < $4::date
 )
 SELECT f.supplier_id::bigint AS supplier_id, f.kind::text AS kind, f.order_id::bigint AS order_id, f.document_id::bigint AS document_id, f.number::text AS number, f.day::date AS day, f.good::numeric(5,2)::text AS good, f.note::text AS note

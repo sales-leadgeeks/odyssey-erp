@@ -64,7 +64,7 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
 1. **Ask.** Start from a submitted purchase request (**Minta penawaran** in the list of requests) or by
    hand: goods, the last day for an answer, terms, and the suppliers. The note of a line goes to the
    suppliers, also one that comes from the purchase request. It is a draft until you send it. Goods whose
-   purchase request has been ordered meanwhile cannot be saved in it any more; the page names the request.
+   purchase request has been ordered meanwhile can be neither saved in it nor sent; the page names the request.
 2. **Send.** Every supplier with an email address gets the request as a PDF without prices, the same way
    as purchase orders. The page names those without an address; the request can be sent again to one
    supplier. Nothing of it changes after that. Suppliers with portal access see it there as well, once it
@@ -80,7 +80,7 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
    is not the cheapest, a reason is needed. The rates of that day are kept. The award makes, for each supplier, a draft order (and closes the
    purchase request; one that somebody has ordered meanwhile stops the award) or a draft contract with the
    quantity as what was agreed (the purchase request stays open). Both are approved as usual. An order
-   whose supplier, currency, price or goods are changed after that says so next to the request it came from.
+   whose supplier, currency, price, quantity or goods are changed after that says so next to the request it came from.
 
 | Step | Permission |
 | --- | --- |
@@ -183,7 +183,12 @@ toleransi harga. Dokumen yang ditandatangani disebut dengan nomornya di pustaka 
 | Membuat, mengubah draf, membatalkan draf, membuat versi baru | `create` atau `manage` |
 | Mengajukan | `submit` atau `manage` |
 | Menyetujui atau mengembalikan dengan alasan | `approve`; bukan siapa pun yang pernah menulis di dalamnya, administrator pun tidak |
+| Menarik kembali yang sudah diajukan menjadi draf | `create`, `submit` atau `manage`, juga siapa yang menulisnya |
 | Mengakhiri dengan alasan | `terminate` atau `manage` |
+
+Siapa pun yang menyimpan formulir kontrak ikut menulisnya, dan begitu pula yang mencatat jawaban pemasok
+yang menjadi kontrak. Bila di perusahaan kecil tidak ada lagi yang boleh memutuskan, kontrak ditarik
+kembali dan dibatalkan, lalu satu orang menulis yang baru.
 
 - **Versi baru** menyalin kontrak yang berlaku menjadi draf dengan nomor yang sama. Setelah disetujui,
   versi lama berakhir sehari sebelum versi baru mulai. Jika versi baru diakhiri sebelum mulai, versi lama
@@ -220,7 +225,7 @@ penilaian, dan bagian tanpa dokumen tidak mendapat nilai, juga bukan nol.
 | Tepat waktu dan lengkap | Pesanan barang yang diharapkan pada bulan itu | Semuanya diterima paling lambat hari itu. Pesanan yang baru disetujui setelah hari itu tidak dihitung |
 | Tidak ditolak atau dikembalikan | Penerimaan bulan itu | Bagian yang tidak dikembalikan, rata-rata per baris; nol jika pemeriksaan mutu menemukan yang tidak sesuai |
 | Harga | Pesanan yang disetujui bulan itu, per baris | Tidak lebih mahal dari kontrak dengan toleransinya, atau tanpa kontrak dari harga terakhir pemasok itu dalam mata uang yang sama. Baris tanpa pembanding tidak dihitung |
-| Menjawab permintaan penawaran | Permintaan yang berakhir bulan itu dan dikirim ke pemasok itu | Ada jawaban, juga jika jawabannya tidak. Tanpa email yang terkirim dan tanpa jawaban tidak dihitung |
+| Menjawab permintaan penawaran | Permintaan yang berakhir bulan itu dan dikirim ke pemasok itu | Ada jawaban, juga jika jawabannya tidak, atau harga yang diusulkan di portal. Tanpa email dari program sebelum hari terakhir dan tanpa jawaban tidak dihitung. Email yang diantre dianggap terkirim, juga bila server email kemudian menolaknya |
 | Penilaian orang | Nilai 0–100 dengan alasan | — |
 
 Nilai keseluruhan adalah rata-rata bagian yang memiliki nilai menurut bobot perusahaan

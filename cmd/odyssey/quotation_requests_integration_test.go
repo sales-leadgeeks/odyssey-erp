@@ -351,7 +351,13 @@ func TestGoodsAreNotOrderedTwice(t *testing.T) {
 		require.Contains(t, page, "Line 1: purchase request "+number+" has been ordered already", address)
 	}
 	require.Equal(t, "before "+line, q.text(`SELECT r.commercial_terms||' '||l.pr_line_id FROM rfqs r JOIN rfq_lines l ON l.rfq_id=r.id WHERE r.company_id=$1`, q.company), "one draft, as it was")
+	_, page = q.asker.tell(path+"/send", url.Values{"was": {q.was(id)}, "once": {fmt.Sprint(rand.Int63())}})
+	require.Contains(t, page, number+" has been ordered already", "and no supplier is asked for nothing")
+	require.Equal(t, "DRAFT", q.text(`SELECT status FROM rfqs WHERE id=$1`, id))
+	// It was sent before the goods were ordered.
+	q.exec(`UPDATE prs SET status='SUBMITTED' WHERE id=$1`, wanted)
 	q.asker.tell(path+"/send", url.Values{"was": {q.was(id)}, "once": {fmt.Sprint(rand.Int63())}})
+	q.exec(`UPDATE prs SET status='CLOSED' WHERE id=$1`, wanted)
 	q.answer(q.asker, id, q.near, "IDR", nil, "1000")
 	q.answer(q.asker, id, q.far, "IDR", url.Values{"declined": {"1"}})
 	_, page = q.award(q.chooser, id, url.Values{"supplier_id": {fmt.Sprint(q.near)}})

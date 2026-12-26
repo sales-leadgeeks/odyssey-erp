@@ -159,6 +159,13 @@ func (s *Service) Issue(ctx context.Context, by Actor, id int64, was string) err
 		if request.ResponseDueAt.Time.Before(time.Now()) {
 			return refuse("Hari terakhir untuk menjawab sudah lewat; ubah dulu / The last day for an answer is over; change it first")
 		}
+		ordered, err := q.OrderedMeanwhile(ctx, sqlc.OrderedMeanwhileParams{RfqID: id, CompanyID: by.CompanyID})
+		if err != nil {
+			return err
+		}
+		if ordered != "" {
+			return refuse("Permintaan pembelian " + ordered + " sudah dipesan; hapus barisnya, atau batalkan permintaan penawaran ini / Purchase request " + ordered + " has been ordered already; remove its lines, or call this request off")
+		}
 		if err := q.MoveQuotationRequest(ctx, sqlc.MoveQuotationRequestParams{ID: id, CompanyID: by.CompanyID, ToStatus: RequestIssued}); err != nil {
 			return err
 		}
@@ -699,7 +706,7 @@ func (s *Service) contractFrom(ctx context.Context, tx pgx.Tx, by Actor, r Reque
 	if err != nil {
 		return err
 	}
-	if err := sqlc.New(tx).ContractCameFromAward(ctx, sqlc.ContractCameFromAwardParams{ID: contract, CompanyID: by.CompanyID, AwardID: award}); err != nil {
+	if err := sqlc.New(tx).ContractCameFromAward(ctx, sqlc.ContractCameFromAwardParams{ID: contract, CompanyID: by.CompanyID, AwardID: award, Writers: supplier.EnteredBy}); err != nil {
 		return err
 	}
 	return audit(ctx, tx, by, "create", contractEntity, contract, map[string]any{"supplier_id": in.SupplierID, "lines": len(in.Lines), "request": r.Number})

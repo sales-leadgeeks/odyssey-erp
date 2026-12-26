@@ -323,7 +323,7 @@ WHERE al.award_id=$1 AND al.po_line_id IS NULL ORDER BY al.supplier_id, b.curren
 				return err
 			}
 			var poID int64
-			if err := tx.QueryRow(ctx, `INSERT INTO pos (number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id, created_at, rfq_award_id) VALUES ($1,$2,'DRAFT',$3,CURRENT_DATE,$4,$5,$6,NOW(),$7) RETURNING id`, number, first.supplierID, first.currency, warehouseID, fmt.Sprintf("RFQ award %d", awardID), companyID, awardID).Scan(&poID); err != nil {
+			if err := tx.QueryRow(ctx, `INSERT INTO pos (number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id, created_at, rfq_award_id, written_by) VALUES ($1,$2,'DRAFT',$3,CURRENT_DATE,$4,$5,$6,NOW(),$7,ARRAY(SELECT a.created_by FROM rfq_awards a WHERE a.id=$7 AND a.created_by IS NOT NULL)) RETURNING id`, number, first.supplierID, first.currency, warehouseID, fmt.Sprintf("RFQ award %d", awardID), companyID, awardID).Scan(&poID); err != nil {
 				return err
 			}
 			for _, line := range lines {
