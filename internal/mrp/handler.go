@@ -34,6 +34,9 @@ type Handler struct {
 	exceptions *ExceptionService
 	analytics  *ManufacturingAnalytics
 	compliance GovernanceStore
+	decisions  *DecisionService
+	gates      bool
+	costs      bool
 	templates  *view.Engine
 	csrf       *shared.CSRFManager
 	qms        QMSService
@@ -52,19 +55,42 @@ func NewHandler(s *Service, m rbac.Middleware, pools ...*pgxpool.Pool) *Handler 
 	if len(pools) > 0 {
 		p = pools[0]
 	}
-	return &Handler{service: s, rbac: m, pool: p, planner: NewPlanningRunService(p), scheduler: NewSchedulingService(p), exceptions: NewExceptionService(p), analytics: NewManufacturingAnalytics(p), compliance: NewComplianceService(p, nil, false)}
+	h := &Handler{service: s, rbac: m, pool: p, planner: NewPlanningRunService(p), scheduler: NewSchedulingService(p), exceptions: NewExceptionService(p), analytics: NewManufacturingAnalytics(p)}
+	h.SetSignIn(nil, false)
+	return h
 }
 
 // SetSignIn connects the check of the password or code with which users sign, and says
 // whether they need the role to sign in the company of the record.
 func (h *Handler) SetSignIn(checker *signin.Checker, rolesInCompany bool) {
-	h.compliance = NewComplianceService(h.pool, checker, rolesInCompany)
+	signer := NewComplianceService(h.pool, checker, rolesInCompany)
+	signer.releases = h.gates
+	h.compliance, h.decisions = signer, NewDecisionService(h.pool, signer)
+}
+
+// SetDecisionGates lets production wait for the decisions that a company wants. A profile without the pages on which
+// people decide leaves it off.
+func (h *Handler) SetDecisionGates(on bool) {
+	h.gates = on
+	h.decisions.signer.releases = on
+	if h.executor != nil {
+		h.executor.gates = on
+	}
+}
+
+// SetProductionCosts lets the minutes at workplaces and the work of suppliers become part of the cost of goods.
+func (h *Handler) SetProductionCosts(on bool) {
+	h.costs = on
+	if h.executor != nil {
+		h.executor.costs = on
+	}
 }
 
 func (h *Handler) SetInventoryService(stock *inventory.Service) {
 	h.stock = stock
 	h.executor = NewProductionExecutor(h.pool, stock)
 	h.executor.SetHoldChecker(h.holds)
+	h.executor.gates, h.executor.costs = h.gates, h.costs
 }
 func (h *Handler) SetQMSService(qms QMSService) {
 	h.qms = qms
@@ -111,6 +137,7 @@ const (
 	permManage   = "mrp.manage"
 	permPlanner  = "mrp.planner"
 	permOperator = "mrp.operator"
+	permPolicy   = "mrp.policy.manage"
 )
 
 // MountRoutes registers the routes below /mrp. Pages and other programs use the same addresses: a program that
@@ -149,6 +176,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		post(r, "/work-orders/{id}/start", http.StatusOK, "mrp.work_order.start", "Produksi dimulai / Production has started", h.start)
 		post(r, "/work-orders/{id}/complete", http.StatusOK, "mrp.work_order.complete", "Tersimpan / Saved", h.complete)
 		post(r, "/work-orders/{id}/operations/{operationID}/report", http.StatusOK, "mrp.work_order.report", "Laporan disimpan / The report was saved", h.reportOperation)
+		post(r, "/work-orders/{id}/reports/{reportID}/take-back", http.StatusOK, "mrp.work_order.unreport", "Laporan ditarik kembali / The report was taken back", h.takeBackReport)
 		post(r, "/work-orders/{id}/materials/issue", http.StatusNoContent, "mrp.work_order.issue", "Bahan dikeluarkan / The material was issued", h.moveMaterial(false))
 		post(r, "/work-orders/{id}/materials/return", http.StatusNoContent, "mrp.work_order.return", "Bahan dikembalikan / The material went back", h.moveMaterial(true))
 	})
@@ -158,6 +186,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		post(r, "/work-orders/{id}/release", http.StatusOK, "mrp.work_order.release", "Perintah produksi dirilis / The production order was released", h.release)
 		post(r, "/planning-policies", http.StatusCreated, "mrp.planning_rule.save", "Aturan disimpan / The rule was saved", h.createPlanningPolicy)
 		post(r, "/planning-runs", http.StatusCreated, "mrp.planning_run.create", "Perencanaan selesai / Planning is done", h.runPlanning)
+		post(r, "/planning-timetable", http.StatusNoContent, "mrp.planning_timetable.save", "Jadwal perencanaan disimpan / The timetable of planning was saved", h.savePlanningTimetable)
 		post(r, "/planning-recommendations/{id}/firm", http.StatusCreated, "mrp.planning_recommendation.firm", "Pesanan dibuat sebagai draf / The order was made as a draft", h.firmPlanningRecommendation)
 		post(r, "/exceptions/{id}/actions", http.StatusNoContent, "mrp.exception.act", "Tersimpan / Saved", h.exceptionAction)
 		post(r, "/scheduling/run", http.StatusOK, "mrp.schedule.run", "Jadwal dihitung / The schedule was worked out", h.runScheduling)
@@ -179,6 +208,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		post(r, "/wip-locations/{id}/deactivate", http.StatusNoContent, "mrp.wip_location.deactivate", "Tidak dipakai lagi / Not in use any more", h.deactivateWIPLocation)
 		post(r, "/subcontract-operations", http.StatusCreated, "mrp.subcontract.send", "Dikirim ke pemasok / Sent to the supplier", h.createSubcontractOperation)
 		post(r, "/subcontract-operations/{id}/receive", http.StatusNoContent, "mrp.subcontract.receive", "Diterima dari pemasok / Received from the supplier", h.receiveSubcontractOperation)
+		post(r, "/subcontract-operations/{id}/judge", http.StatusNoContent, "mrp.subcontract.judge", "Hasil pemeriksaan disimpan / The outcome of the inspection was saved", h.judgeSubcontractOperation)
+		post(r, "/subcontract-operations/{id}/take-back", http.StatusNoContent, "mrp.subcontract.unaccept", "Barang yang sudah diterima ditarik kembali / The accepted goods were taken back", h.takeBackSubcontractGoods)
 		post(r, "/inspections", http.StatusAccepted, "mrp.quality.inspection", "Pemeriksaan diminta / The inspection was asked for", h.createInspection)
 		post(r, "/inspection-plans", http.StatusAccepted, "mrp.quality.plan", "Rencana pemeriksaan diminta / The inspection plan was asked for", h.createInspectionPlan)
 		post(r, "/quality-holds", http.StatusAccepted, "mrp.quality.hold", "Penahanan diminta; berlaku sebentar lagi / The hold was asked for and takes effect shortly", h.createQualityHold)
@@ -195,6 +226,19 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/decisions/audit", h.auditLogViewer)
 		r.Get("/gates/{gateType}/status", h.gateStatusDisplay)
 	})
+	// Decisions that production waits for. Whoever may do something asks for its decision; who takes a step is in the
+	// policy.
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(permView, permManage, permPlanner, permOperator, permissionQualityApprove, permPolicy))
+		r.Get("/decisions", h.decisionsPage)
+		r.Get("/decisions/{id}", h.decisionPage)
+		r.Get("/decisions/{id}/evidence/{evidenceID}", h.evidenceFile)
+		r.With(h.rbac.RequireAny(permManage, permPlanner, permOperator)).Post("/decisions/ask", h.askDecision)
+		r.With(h.rbac.RequireAny(permManage, permPlanner, permOperator)).Post("/decisions/{id}/withdraw", h.withdrawDecision)
+		r.With(h.rbac.RequireAny(permManage, permPlanner, permOperator, permissionQualityApprove)).Post("/decisions/{id}/evidence", h.addEvidence)
+	})
+	r.With(h.rbac.RequireAny(permPolicy)).Get("/decision-policies", h.decisionPoliciesPage)
+	r.With(h.rbac.RequireAny(permPolicy)).Post("/decision-policies", h.saveDecisionPolicy)
 	// Governance signing: the decision form and its POST need
 	// mrp.quality.approve; which record types a signer may sign is still
 	// decided per policy (approver_roles) inside ComplianceService.Sign. Both
@@ -203,9 +247,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny("mrp.quality.approve"))
 		r.Get("/decisions/form", h.decisionSubmissionForm)
-		limited := r.With(decisionRateLimiter())
+		limited := r.With(decisionRateLimiter(decisionRateLimit))
 		limited.Post("/decisions", h.submitDecision)
 		limited.Post("/compliance/signatures", h.signControlledRecord)
+		r.With(decisionRateLimiter(voteRateLimit)).Post("/decisions/{id}/vote", h.vote)
 	})
 }
 
@@ -223,13 +268,13 @@ func (h *Handler) orPage(program, page http.HandlerFunc) http.HandlerFunc {
 // body reads what the pages and other programs send. The lists are the materials of a recipe or an issue and the steps of a
 // routing.
 var body = shared.FormBody{
-	Names: []string{"product_id", "warehouse_id", "wip_warehouse_id", "work_center_id", "bom_id", "operation_id", "lot_id", "serial_id", "produced_lot_id", "produced_serial_id", "supplier_id", "work_order_id", "routing_operation_id", "inspection_id", "plan_id", "ncr_id", "owner_id",
+	Names: []string{"product_id", "warehouse_id", "wip_warehouse_id", "work_center_id", "bom_id", "operation_id", "lot_id", "serial_id", "produced_lot_id", "produced_serial_id", "supplier_id", "work_order_id", "routing_operation_id", "inspection_id", "delivery_id", "plan_id", "ncr_id", "owner_id",
 		"product", "number", "code", "name", "version", "effective_from", "change_reason", "scrap_pct", "capacity_hours_per_day", "weekday", "start", "end", "capacity_hours", "date", "type", "note", "active", "change", "remove", "order_type", "lead_days", "safety_stock", "lot_sizing", "lot_quantity", "inactive",
-		"as_of_date", "as_of", "run_minutes", "setup_minutes", "good_quantity", "scrap_quantity", "complete", "action", "comment", "quantity", "cost", "lot_number", "expiry_date", "idempotency_key", "close", "leftover", "planned_qty", "planned_start", "planned_due",
+		"as_of_date", "as_of", "run_minutes", "setup_minutes", "good_quantity", "scrap_quantity", "complete", "action", "comment", "quantity", "cost", "service_order", "inspect", "accepted", "back", "refused", "hourly_rate", "lot_number", "expiry_date", "idempotency_key", "close", "leftover", "planned_qty", "planned_start", "planned_due",
 		"record_type", "requires_signature", "retention_days", "approver_role", "description", "reason", "result", "status", "defect_code", "disposition", "due_date", "required",
 		"line_product_id", "line_product", "line_quantity", "line_scrap_pct", "line_lot_id", "line_lot", "line_operation_id",
 		"step_work_center_id", "step_sequence", "step_code", "step_name", "step_setup_minutes", "step_run_minutes", "step_yield_pct", "step_per_piece"},
-	Amounts: []string{"scrap_pct", "capacity_hours_per_day", "capacity_hours", "safety_stock", "lot_quantity", "run_minutes", "setup_minutes", "good_quantity", "scrap_quantity", "quantity", "cost", "planned_qty", "line_quantity", "line_scrap_pct", "step_setup_minutes", "step_run_minutes", "step_yield_pct"},
+	Amounts: []string{"scrap_pct", "capacity_hours_per_day", "capacity_hours", "safety_stock", "lot_quantity", "run_minutes", "setup_minutes", "good_quantity", "scrap_quantity", "quantity", "cost", "accepted", "back", "refused", "hourly_rate", "planned_qty", "line_quantity", "line_scrap_pct", "step_setup_minutes", "step_run_minutes", "step_yield_pct"},
 	Lists:   map[string]string{"lines": "line_", "operations": "step_"},
 }
 

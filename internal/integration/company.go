@@ -56,6 +56,8 @@ const (
 	ownerOfSession   owner = `SELECT d.company_id,place.warehouse,place.branch FROM pos_sessions d` + placed + `t.warehouse_id FROM pos_terminals t WHERE t.id=d.terminal_id` + inBooksOf + `d.company_id) place WHERE d.id=$1`
 	// Material goes from the store to the shop floor, and back; the order says where it is made.
 	ownerOfMaterial owner = `SELECT d.company_id,place.warehouse,place.branch FROM mrp_material_movements d` + placed + `COALESCE(o.warehouse_id,CASE WHEN d.movement_type='RETURN' THEN d.destination_warehouse_id ELSE d.source_warehouse_id END) FROM mrp_work_orders o WHERE o.id=d.work_order_id` + inBooksOf + `d.company_id) place WHERE d.id=$1`
+	ownerOfWork     owner = `SELECT d.company_id,place.warehouse,place.branch FROM mrp_work_order_costs d` + placed + `o.warehouse_id FROM mrp_work_orders o WHERE o.id=d.work_order_id` + inBooksOf + `d.company_id) place WHERE d.id=$1`
+	ownerOfOrder    owner = `SELECT d.company_id,place.warehouse,place.branch FROM mrp_work_orders d` + placed + `d.warehouse_id` + inBooksOf + `d.company_id) place WHERE d.id=$1`
 	ownerOfOutput   owner = `SELECT d.company_id,place.warehouse,place.branch FROM mrp_production_events d` + placed + `o.warehouse_id FROM mrp_work_orders o WHERE o.id=d.work_order_id` + inBooksOf + `d.company_id) place WHERE d.id=$1`
 )
 

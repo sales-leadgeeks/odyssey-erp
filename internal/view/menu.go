@@ -193,7 +193,9 @@ var menu = []MenuGroup{
 		{Path: "/mrp/wip-locations/manage", Label: "Tempat kerja / Workplaces", Opens: "mrp.manage mrp.operator mrp.planner mrp.view"},
 		{Path: "/mrp/genealogy", Label: "Telusuri lot / Trace lots", Opens: "mrp.manage mrp.operator mrp.planner mrp.view"},
 		{Path: "/mrp/analytics", Label: "Hasil produksi / Production results", Opens: "mrp.manage mrp.operator mrp.planner mrp.view"},
-		{Path: "/mrp/decisions/audit", Label: "Tanda tangan elektronik / Electronic signatures", Opens: "mrp.manage mrp.view", Also: []string{"/mrp/decisions", "/mrp/gates"}},
+		{Path: "/mrp/decisions", Label: "Keputusan / Decisions", Opens: "mrp.manage mrp.operator mrp.planner mrp.policy.manage mrp.quality.approve mrp.view"},
+		{Path: "/mrp/decision-policies", Label: "Kebijakan keputusan / Decision policies", Opens: "mrp.policy.manage"},
+		{Path: "/mrp/decisions/audit", Label: "Tanda tangan elektronik / Electronic signatures", Opens: "mrp.manage mrp.view", Also: []string{"/mrp/decisions/form", "/mrp/gates"}},
 	}},
 	{Label: "Mutu / Quality", Icon: `<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>`, Items: []MenuItem{
 		{Path: "/qms/inspections", Label: "Pemeriksaan / Inspections", Opens: "qms.admin qms.inspection.view"},

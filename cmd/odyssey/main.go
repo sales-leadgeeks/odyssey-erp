@@ -718,7 +718,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		posHandler.ShowLots(inventoryRepo)
 	}
 	projectsHandler := projects.NewHandler(logger, projects.NewService(dbpool, rates), rbacMiddleware, templates, csrfManager)
-	mrpHandler := mrp.NewHandler(mrp.NewService(mrp.NewRepository(dbpool)), rbacMiddleware, dbpool)
+	afterCore := releaseProfile != app.ReleaseProfileV010Core // which has no pages to decide on, and none for accounts
+	mrpHandler := mrp.NewHandler(mrp.NewService(mrp.NewRepository(dbpool).WithDecisionGates(afterCore)), rbacMiddleware, dbpool)
+	mrpHandler.SetDecisionGates(afterCore)
+	mrpHandler.SetProductionCosts(afterCore)
 	mrpHandler.SetSignIn(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
 	mrpHandler.SetInventoryService(inventoryService)
 	mrpHandler.SetManufacturingAccounting(integrationHooks)

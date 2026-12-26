@@ -51,6 +51,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/checklists"
+	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
@@ -764,6 +765,12 @@ func main() {
 		cron = append(cron, jobs.CronRegistration{Spec: "10 19 * * *", Task: asynq.NewTask(jobs.TaskCMMSOldReadings, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // in the night of Jakarta
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskStockWatch, Handler: jobs.HandleStockWatch(logger, pool, notificationDispatcher)})
 		cron = append(cron, jobs.CronRegistration{Spec: "40 23 * * *", Task: asynq.NewTask(jobs.TaskStockWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // before work begins in Jakarta
+	}
+	if profile != app.ReleaseProfileV010Core { // where nobody decides about production, and planning has no timetable
+		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskProductionDecisions, Handler: jobs.HandleProductionDecisions(logger, mrp.NewDecisionService(pool, nil), mrp.NewPlanningRunService(pool), cfg.WorkerSystemUserID)})
+		cron = append(cron, jobs.CronRegistration{Spec: "50 18 * * *", Task: asynq.NewTask(jobs.TaskProductionDecisions, nil), Options: []asynq.Option{asynq.MaxRetry(3)}})
+		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskProductionPlanning, Handler: jobs.HandleProductionPlanning(logger, mrp.NewPlanningRunService(pool), cfg.WorkerSystemUserID)})
+		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskProductionPlanning, nil), Options: []asynq.Option{asynq.MaxRetry(0)}}) // it comes round again soon enough
 	}
 	if paymentResults != nil {
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskPaymentResults, Handler: jobs.HandlePaymentResults(paymentResults.Look)})

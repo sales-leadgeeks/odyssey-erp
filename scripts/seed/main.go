@@ -169,6 +169,7 @@ var devMappings = map[string]string{
 	"ap.invoice.ap": "2110", "ap.payment.ap": "2110", "ap.debit_note.ap": "2110", "ap.invoice.expense": "5200", "ap.debit_note.expense": "5200", "ap.invoice.inventory": "1300", "ap.debit_note.inventory": "1300",
 	"ap.invoice.tax_input": "1230", "ap.payment.cash": "1120", "ap.payment.fee": "5300", "ap.payment.fx_loss": "5300",
 	"inventory.adjustment.inventory": "1300", "inventory.adjustment.gain": "4200", "inventory.adjustment.loss": "5300", "inventory.maintenance.expense": "5200", "inventory.transfer.in_transit": "1350", "manufacturing.wip.inventory": "1300", "manufacturing.finished_goods.inventory": "1300",
+	"manufacturing.work.absorbed": "5210", "manufacturing.subcontract.cost": "5200", "manufacturing.variance": "5300",
 	"fx.realized.gain": "4200", "fx.realized.loss": "5300", "fx.revaluation.gain": "4200", "fx.revaluation.loss": "5300",
 }
 
@@ -356,6 +357,7 @@ func seedPermissions(ctx context.Context, pool *pgxpool.Pool) error {
 		{"mrp.view", "View manufacturing planning"},
 		{"mrp.manage", "Manage BOMs and work orders"},
 		{"mrp.quality.approve", "Release quality holds and dispositions"},
+		{"mrp.policy.manage", "Say which steps of production need a decision, and whose"},
 		{"pos.view", "View point of sale"},
 		{"pos.sell", "Open a till, sell and take payments"},
 		{"pos.manage", "Manage terminals and POS sessions"},

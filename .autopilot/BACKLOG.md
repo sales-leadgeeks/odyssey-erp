@@ -150,6 +150,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-84 | Medium, with PL-2: a receipt without an order cannot be invoiced (`ErrGRNHasNoPO`, `internal/ap/service.go`), so its value stays on goods received not invoiced until somebody clears it, and the bill of the supplier is an expense | todo |
 | F-85 | Medium, Phase 4: the public API reads no documents, only projects, so whoever is told of an invoice gets its head and cannot ask for its lines (`internal/api`) | todo |
 | F-86 | Low, Phase 5: the raw notices of providers (`connector_inbox_events.raw_payload`) name customers and are kept for ever; the page of integrations is in English only | todo |
+| F-87 | Low, from the review of MP-2: the average of the stock has 4 decimals, so work in progress keeps up to 0.00005 per piece each time the average changes; closing an order does not take that out (`internal/inventory/service.go`) | todo |
 | F-76 | Medium, sandbox only: a transfer to a supplier that a provider sends back cannot be booked. The state machine allows nothing after `SETTLED` and the reversal page refers to the provider (`internal/finance/payments/coordinator.go`), also: after `PARTIALLY_SETTLED` only `SETTLED` can follow, so an item whose rest never comes stays reserved (from the review of 2173544). With the settlement worker of phase 3; tests with a returned transfer and with a rest that never comes | done: FA-3 |
 | F-77 | Low: deleting an approved tax rule that has not begun loses the end that somebody had entered for the one before; stopping a range of invoice numbers loses their width, so the numbers that were used can be registered again with another split (never issued twice: unique index) (`internal/tax/settings.go`) (from the review of 2173544). The end and the width are kept, tests | done with the commit of this row: `shortened_by`, `planned_to` and `digits`, migration 000209, `TestTaxIsSetUpOnAPage` |
 | F-78 | Medium: unused money (`internal/finance/credits`) works only in the currency of the company: a note for a paid invoice in a foreign currency is refused, as its parts have other rates and revaluation does not know credits; the same after tax was withheld with the payment (needs a correction of the withholding slip, F-73), and money that a provider settled cannot be paid back in part (F-65) | done: `internal/finance/credits/moves.go`, migration 000215, `TestMoneyMovesInAnyOrder`, `TestUnusedForeignMoney`. Money of a provider goes back through it (F-65) |
@@ -330,9 +331,9 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | CM-3 (M) | Spare parts issued and returned move stock and post; the page shows their names; parts, assets and schedules can be changed; the scan of schedules does nothing without `CMMS_SYSTEM_USER_ID` | | done (migration 000230) |
 | DO-1 (M) | Text recognition behind `OCRExtractor` with a local engine, started by the upload, shown on the page, search in the text on the page | | todo |
 | DO-2 (L) | Live updates of a document: who is there, status, comments; several reviewers | QM-2 | todo |
-| MP-1 (L) | Decision gates that decide: several steps, separation of duties, evidence, retention, page of all policies; off by default | QM-1 | todo |
-| MP-2 (L) | Cost of work and of steps done by suppliers in the cost of the product; `INSPECTING` has no way out; S-44 | | todo |
-| MP-3 (S) | Planning on a timetable in the worker | QM-2 | todo |
+| MP-1 (L) | Decision gates that decide: several steps, separation of duties, evidence, retention, page of all policies; off by default | QM-1 | done (merged with this commit, migration 000240) |
+| MP-2 (L) | Cost of work and of steps done by suppliers in the cost of the product; `INSPECTING` has no way out; S-44 | | done (merged with this commit, migration 000241) |
+| MP-3 (S) | Planning on a timetable in the worker | QM-2 | done (merged with this commit, migration 000242) |
 
 ### Connectors, portal, reporting
 | Id | Title | Needs | Status |
