@@ -273,6 +273,8 @@ var menu = []MenuGroup{
 		{Path: "/finance/consol/pl", Label: "Laba rugi konsolidasi / Consolidated profit and loss", Opens: "finance.view_consolidation"},
 		{Path: "/finance/consol/tb", Label: "Neraca saldo konsolidasi / Consolidated trial balance", Opens: "finance.view_consolidation"},
 		{Path: "/finance/consol/bs", Label: "Neraca konsolidasi / Consolidated balance sheet", Opens: "finance.view_consolidation"},
+		{Path: "/finance/consol/groups", Label: "Grup dan akunnya / Groups and their accounts", Opens: "finance.manage_consolidation"},
+		{Path: "/finance/consol/rates", Label: "Kurs bulanan / Monthly rates", Opens: "finance.manage_consolidation"},
 		{Path: "/eliminations/rules", Label: "Eliminasi / Eliminations", Opens: "finance.manage_consolidation"},
 		{Path: "/variance/snapshots", Label: "Selisih / Variance", Opens: "finance.period.close"},
 	}},
