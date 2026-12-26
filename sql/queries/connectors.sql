@@ -101,10 +101,3 @@ WHERE company_id = $1 AND connection_id = $2 AND local_entity_type = $3 AND loca
 -- name: GetObjectMappingByRemote :one
 SELECT * FROM connector_object_mappings
 WHERE company_id = $1 AND connection_id = $2 AND remote_entity_type = $3 AND remote_entity_id = $4;
-
--- name: CreateSyncRun :one
-INSERT INTO connector_sync_runs (
-    company_id, connection_id, sync_type, status, cursor_value
-) VALUES (
-    $1, $2, $3, $4, $5
-) RETURNING *;

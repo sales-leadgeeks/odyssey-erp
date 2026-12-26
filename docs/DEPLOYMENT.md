@@ -171,8 +171,8 @@ RATE_LIMIT_WINDOW=1m
 
 `WORKER_SYSTEM_USER_ID` is the `users.id` that every worker-originated
 business write records as its actor (today the AR payment registered from an
-online `payment.captured` / `payment.settled` event; the marketplace order
-import uses the same user once it is re-enabled). It is required: at start the
+online `payment.captured` / `payment.settled` event, and the sales orders made
+of the orders of [web shops](guides/web-shops.md)). It is required: at start the
 worker exits non-zero with `worker system user` in its log when the variable is
 unset, or when it does not name an existing user with `is_active = TRUE` (one
 `SELECT is_active FROM users WHERE id = $1`). Omit the variable rather than

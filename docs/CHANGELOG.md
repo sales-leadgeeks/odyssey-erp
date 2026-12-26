@@ -204,8 +204,18 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   planning run after the upgrade replaces the open recommendations and exceptions of earlier ones. Signatures on recipes are
   shown as stale, as their versions now contain the state of the recipe: sign again what has to be signed.
 
+- Web shops (`full` only): orders of Shopify that an earlier release has held arrive on `/sales/shop-orders` within minutes of
+  the upgrade and wait there. Nothing is made of them, and the shop is told nothing, until somebody with `org.edit` switches it
+  on for the connection. Choose the day from which orders are taken over so that none comes a second time that was entered by
+  hand. Let the shop send the notices `orders/cancelled` and `refunds/create` as well. Migration `000266`; `000267` drops
+  `connector_sync_runs`, to which nothing has ever written. See the [guide](guides/web-shops.md#after-an-upgrade).
+
 ### Fixed
 
+- Web shops (Shopify): orders become drafts of sales orders with the total of the shop, discounts, tax and shipping included, or
+  the page says what is missing or differs. The shop is told of shipments and of what can still be sold. The adapter speaks
+  release `2026-07` of the API instead of `2024-04`, which is not supported any more, and an answer in the 400s no longer counts
+  as done. Not tried against a real shop yet. See [Web shops](guides/web-shops.md).
 - A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
   provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
   [Sign-in](guides/sign-in.md#with-the-provider-only).

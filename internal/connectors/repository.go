@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -762,7 +763,9 @@ func (r *PGRepository) tellModules(ctx context.Context, tx pgx.Tx, inbox InboxEv
 		causation = &id
 	}
 	var payload map[string]any
-	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+	exact := json.NewDecoder(bytes.NewReader(event.Payload))
+	exact.UseNumber() // numbers of a provider can be longer than what a float keeps
+	if err := exact.Decode(&payload); err != nil {
 		payload = map[string]any{"raw": string(event.Payload)}
 	}
 	if _, err := r.outbox.InsertEventTx(ctx, tx, outbox.PublishRequest{

@@ -169,7 +169,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 ### Inventory, procurement and logistics
 | Id | Item | Status |
 |---|---|---|
-| L-01 | Inventory sync always queued for company 1 and requires connector values that do not exist (`internal/integration/hooks.go:441`, `internal/connectors/service.go:466`) | doing: the queueing that could never succeed is gone; a sync of available quantities with a product and location mapping belongs to the connector work of Phase 3 |
+| L-01 | Inventory sync always queued for company 1 and requires connector values that do not exist (`internal/integration/hooks.go:441`, `internal/connectors/service.go:466`) | done (CN-7, migration 000266, `TestWhatCanStillBeSold`): the shop is told what can still be sold of the mapped products, at the place that is set for its connection |
 | L-02 | Freight records the company as actor (`internal/freight/service.go:208,219,272,324`, `gl_posting.go:264,345,367`) | done: the person who acts is recorded (`TestStatusTransition_InvoicedToPaid`) |
 | L-03 | Stock take and adjustment reuse one transaction code per line, so 2+ lines never post, and the ledger entry of line 1 survives (`internal/inventory/service.go:665,834`) | done: `TestAnAdjustmentPostsAllItsLines`, `TestAStockTakePostsTheLastCountOfEachProduct` |
 | L-04 | Numbering clashes: `ADJ/YYYYMM/nano%1000`, nano-based PR/PO/GRN/ST numbers, unlocked MAX+1 for returns (000041:185), CMMS work orders COUNT+1; use `document_sequences` per company | doing: one locked generator (000152 to 000160) for sales, purchasing, stock, payables, receivables and maintenance; shipments, trips and customer codes keep their own |
@@ -345,7 +345,7 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | CN-4 (M) | S-48: notices of the identity provider, sign-on required with a way in for emergencies; S-39: a forgotten password by email | | done (this commit, migration 000255, `TestACompanySignsInWithItsProviderOnly`, `TestTheProviderSignsPeopleOut`, `TestAForgottenPassword`) |
 | CN-5 (M) | Messaging: phone and preferences of staff, check of the webhook by GET, templates, fallback when no connection exists | CN-1 | todo |
 | CN-6 (L) | Carrier: booking, label, pickup, cancel, tracking into delivery orders, on DHL's documented contract | CN-1 | todo |
-| CN-7 (L) | Marketplace: switch per connection (off), replay of held events, cancel, refund, fulfilment, stock (L-01); a refused call counts as done today (`shopify/client.go:95`) | CN-1 | todo |
+| CN-7 (L) | Marketplace: switch per connection (off), replay of held events, cancel, refund, fulfilment, stock (L-01); a refused call counts as done today (`shopify/client.go:95`) | CN-1 | done (this commit, migrations 000266 and 000267, `cmd/odyssey/marketplace_integration_test.go`, guide `web-shops.md`). Not tried against a real shop; lost notices are not looked for |
 | CN-8 (S) | Remove what pretends: the OpenAI adapter logs and reports success; dead code in `cmd/odyssey/cli` | | done (this commit) |
 | RP-2 (M) | Exchange rates of a month and groups with their mapping on pages (F-51) | FA-4 | done (this commit, `TestAGroupIsSetUpOnItsPages`) |
 | RP-3 (M) | Role templates of newer modules, comparison of roles, conflicts of duties, export of reviews | | todo |

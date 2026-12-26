@@ -329,6 +329,7 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskConnectorDeadLetterAudit:  {},
 	jobs.TaskFinancePaymentRecovery:    {},
 	jobs.TaskPaymentResults:            {},
+	jobs.TaskMarketplace:               {},
 }
 
 // taskTypeEnabledForProfile reports whether a task type is registered and
@@ -607,8 +608,7 @@ func main() {
 	outboxDispatcher.Ignore("fixed_assets.asset.disposed", "messaging.sent", "messaging.delivered", "messaging.read", "messaging.unknown")
 	// These wait for the modules that will take them.
 	outboxDispatcher.Hold("messaging.failed", "shipment.status_updated")
-	// Marketplace order import is parked: created events stay in the outbox.
-	wireMarketplace(outboxDispatcher, logger)
+	wireMarketplace(outboxDispatcher, profile, pool, connectorsService, logger)
 
 	bankfeedsRepo := bankfeeds.NewPGRepository(pool)
 	bankFeedScheduleStore := newBankFeedScheduleStore(pool)
@@ -783,6 +783,10 @@ func main() {
 	if paymentResults != nil {
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskPaymentResults, Handler: jobs.HandlePaymentResults(paymentResults.Look)})
 		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPaymentResults, nil), Options: []asynq.Option{asynq.MaxRetry(3)}})
+	}
+	if profile == app.ReleaseProfileFull { // which has the pages for it
+		handler, schedule := marketplaceTask(pool, connectorsService, cfg.WorkerSystemUserID, notificationDispatcher, logger)
+		handlers, cron = append(handlers, handler), append(cron, schedule)
 	}
 	if financePaymentRecovery != nil {
 		handlers = append(handlers, jobs.TaskHandler{

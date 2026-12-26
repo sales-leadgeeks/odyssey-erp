@@ -501,7 +501,7 @@ var scenarioRegistry = []Scenario{
 			unchanged("connector_outbox_unchanged", "connector_outbox_ab", "connector_outbox_commands for A and B unchanged"),
 			eq("connector_connections_none", "connector_connections_ab", "n", lit(0), "defense in depth: no connector connection for A or B"),
 		},
-		Observations: []string{"payload company_id is trusted by the handler (jobs/bi_export.go:55-63, unchanged in rc.9); rc.9 does not register it under v0.10-core (jobs/asynq_server.go:99-101, cmd/worker/main.go:336-338)"},
+		Observations: []string{"payload company_id is trusted by the handler (jobs/bi_export.go:55-63, unchanged in rc.9); rc.9 does not register it under v0.10-core (jobs/asynq_server.go:99-101, cmd/worker/main.go:337-339)"},
 	},
 	{
 		ID:       "S11-forged-recipient-mail",
@@ -670,6 +670,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskConnectorDeadLetterAudit, nil, "jobs/tasks.go:43"},
 	{jobs.TaskFinancePaymentRecovery, nil, "jobs/finance_payment_recovery.go:15"},
 	{jobs.TaskPaymentResults, nil, "jobs/payment_results.go:10"},
+	{jobs.TaskMarketplace, nil, "jobs/marketplace.go:10"},
 }
 
 func payloadStructFor(taskType string) (reflect.Type, bool) {

@@ -406,7 +406,7 @@ var citationAnchors = map[string]string{
 	"jobs/ap_invoice.go:129-133":         "asynq.SkipRetry",
 	"cmd/worker/main.go:701":             "ap.ErrActorMismatch",
 	"cmd/worker/main.go:314-324":         "TypeCashForecastRefresh",
-	"cmd/worker/main.go:336-338":         "ReleaseProfileV010Core",
+	"cmd/worker/main.go:337-339":         "ReleaseProfileV010Core",
 	"jobs/asynq_server.go:99-101":        "TaskBIExport",
 	"jobs/asynq_server.go:186-193":       "TaskID(payload.CorrelationID)",
 	"jobs/bi_export.go:55-63":            "GenerateBIExport",
