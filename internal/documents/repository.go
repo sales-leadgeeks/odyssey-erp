@@ -468,8 +468,8 @@ func (r *Repository) ListDocumentVersions(ctx context.Context, filter ListVersio
 	return items, nil
 }
 
-func (r *Repository) GetLatestVersion(ctx context.Context, documentID int64) (DocumentVersion, error) {
-	row, err := r.queries.GetLatestDocumentVersion(ctx, documentID)
+func (r *Repository) GetLatestVersion(ctx context.Context, companyID, documentID int64) (DocumentVersion, error) {
+	row, err := r.queries.GetLatestDocumentVersion(ctx, sqlc.GetLatestDocumentVersionParams{DocumentID: documentID, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DocumentVersion{}, ErrDocumentVersionNotFound
@@ -715,29 +715,6 @@ func (r *Repository) DeleteLink(ctx context.Context, companyID, id int64) error 
 	return shared.Changed(r.queries.DeleteDocumentLink(ctx, sqlc.DeleteDocumentLinkParams{ID: id, CompanyID: companyID}))
 }
 
-func (r *Repository) ListLinks(ctx context.Context, documentVersionID int64) ([]DocumentLink, error) {
-	rows, err := r.queries.ListDocumentLinks(ctx, documentVersionID)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]DocumentLink, len(rows))
-	for i, row := range rows {
-		items[i] = DocumentLink{
-			ID:                row.ID,
-			CompanyID:         row.CompanyID,
-			DocumentVersionID: row.DocumentVersionID,
-			TargetModule:      row.TargetModule,
-			TargetID:          row.TargetID,
-			TargetCompanyID:   row.TargetCompanyID,
-			LinkType:          row.LinkType,
-			Description:       row.Description.String,
-			CreatedBy:         row.CreatedBy,
-			CreatedAt:         row.CreatedAt.Time,
-		}
-	}
-	return items, nil
-}
-
 // Review Steps
 
 // GetReviewStep loads one review step of the company.
@@ -815,8 +792,8 @@ func (r *Repository) UpdateReviewStepStatus(ctx context.Context, companyID, step
 	}))
 }
 
-func (r *Repository) AreAllReviewStepsApproved(ctx context.Context, documentVersionID int64) (bool, error) {
-	return r.queries.AreAllReviewStepsApproved(ctx, documentVersionID)
+func (r *Repository) AreAllReviewStepsApproved(ctx context.Context, companyID, documentVersionID int64) (bool, error) {
+	return r.queries.AreAllReviewStepsApproved(ctx, sqlc.AreAllReviewStepsApprovedParams{DocumentVersionID: documentVersionID, CompanyID: companyID})
 }
 
 // Review Decisions
@@ -988,12 +965,12 @@ func parseChallengeID(challengeID string) (pgtype.UUID, error) {
 	return pgtype.UUID{Bytes: id, Valid: true}, nil
 }
 
-func (r *Repository) GetSignatureChallenge(ctx context.Context, challengeID string) (DocumentSignatureChallenge, error) {
+func (r *Repository) GetSignatureChallenge(ctx context.Context, companyID int64, challengeID string) (DocumentSignatureChallenge, error) {
 	pgUUID, err := parseChallengeID(challengeID)
 	if err != nil {
 		return DocumentSignatureChallenge{}, err
 	}
-	row, err := r.queries.GetDocumentSignatureChallenge(ctx, pgUUID)
+	row, err := r.queries.GetDocumentSignatureChallenge(ctx, sqlc.GetDocumentSignatureChallengeParams{ChallengeID: pgUUID, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DocumentSignatureChallenge{}, ErrChallengeUnavailable
@@ -1068,15 +1045,11 @@ func (r *Repository) SignWithChallenge(ctx context.Context, req SignDocumentRequ
 		if err := allowed(status, archived); err != nil {
 			return err
 		}
-		challenge, err := tx.queries.ConsumeDocumentSignatureChallenge(ctx, pgUUID)
-		if err != nil {
+		if _, err := tx.queries.ConsumeDocumentSignatureChallenge(ctx, sqlc.ConsumeDocumentSignatureChallengeParams{ChallengeID: pgUUID, CompanyID: req.CompanyID, DocumentVersionID: req.DocumentVersionID, SignerID: req.SignerID}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrChallengeUnavailable
 			}
 			return err
-		}
-		if challenge.CompanyID != req.CompanyID || challenge.DocumentVersionID != req.DocumentVersionID || challenge.SignerID != req.SignerID {
-			return ErrChallengeUnavailable
 		}
 		sig, err = tx.InsertSignature(ctx, req, recordVersion, recordHash, policyVersion, authMethod)
 		if err != nil {

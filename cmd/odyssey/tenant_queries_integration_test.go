@@ -325,10 +325,11 @@ func masterDataLookups(pool *pgxpool.Pool) []ownedLookup {
 func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 	r := documents.NewRepository(pool)
 	const (
-		step    = `INSERT INTO document_review_steps(company_id, document_version_id, step_order, name) SELECT company_id, id, 9, 'suite' FROM document_versions LIMIT 1`
-		job     = `INSERT INTO doc_ocr_jobs(company_id, document_version_id, blob_id, status) SELECT company_id, id, blob_id, 'PENDING' FROM document_versions LIMIT 1`
-		session = `INSERT INTO doc_collaboration_sessions(company_id, document_version_id, session_token, host_user_id, expires_at) SELECT company_id, id, 'suite', 1, NOW() FROM document_versions LIMIT 1`
-		link    = `INSERT INTO document_links(company_id, document_version_id, target_module, target_id, target_company_id, link_type, created_by) SELECT company_id, id, 'SUITE', 1, company_id, 'REFERENCE', 1 FROM document_versions LIMIT 1`
+		step      = `INSERT INTO document_review_steps(company_id, document_version_id, step_order, name) SELECT company_id, id, 9, 'suite' FROM document_versions LIMIT 1`
+		job       = `INSERT INTO doc_ocr_jobs(company_id, document_version_id, blob_id, status) SELECT company_id, id, blob_id, 'PENDING' FROM document_versions LIMIT 1`
+		session   = `INSERT INTO doc_collaboration_sessions(company_id, document_version_id, session_token, host_user_id, expires_at) SELECT company_id, id, 'suite', 1, NOW() FROM document_versions LIMIT 1`
+		challenge = `INSERT INTO document_signature_challenges(challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry) SELECT gen_random_uuid(), company_id, id, 1, 'suite', 1, NOW() FROM document_versions LIMIT 1`
+		link      = `INSERT INTO document_links(company_id, document_version_id, target_module, target_id, target_company_id, link_type, created_by) SELECT company_id, id, 'SUITE', 1, company_id, 'REFERENCE', 1 FROM document_versions LIMIT 1`
 	)
 	return []ownedLookup{
 		{name: "document classification", table: "document_classifications", call: found(r.GetClassification)},
@@ -345,6 +346,16 @@ func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 			return r.SetCurrentVersion(ctx, company, id, id)
 		}},
 		{name: "document version", table: "document_versions", call: found(r.GetDocumentVersion)},
+		{name: "latest version of a document", table: "documents", where: "EXISTS (SELECT 1 FROM document_versions v WHERE v.document_id = documents.id)", call: found(r.GetLatestVersion)},
+		{name: "time for which a version is kept", table: "document_versions", prepare: `INSERT INTO retention_policies(company_id, code, name, retention_period_days, trigger_event, active, created_by) SELECT company_id, 'SUITE', 'Suite', 1, 'CREATION', TRUE, 1 FROM document_versions ORDER BY id LIMIT 1`, call: documents.NewService(r, nil).ApplyRetention},
+		{name: "signature begun", table: "document_signature_challenges", insert: challenge, call: func(ctx context.Context, company, id int64) error {
+			var challenge string
+			if err := pool.QueryRow(ctx, `SELECT challenge_id::text FROM document_signature_challenges WHERE id = $1`, id).Scan(&challenge); err != nil {
+				return err
+			}
+			_, err := r.GetSignatureChallenge(ctx, company, challenge)
+			return err
+		}},
 		{name: "document version locked", table: "document_versions", call: func(ctx context.Context, company, id int64) error {
 			_, _, err := r.LockVersionStatus(ctx, company, id)
 			return err

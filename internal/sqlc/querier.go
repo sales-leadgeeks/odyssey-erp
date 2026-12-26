@@ -36,7 +36,7 @@ type Querier interface {
 	AddTripStop(ctx context.Context, arg AddTripStopParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
-	AreAllReviewStepsApproved(ctx context.Context, documentVersionID int64) (bool, error)
+	AreAllReviewStepsApproved(ctx context.Context, arg AreAllReviewStepsApprovedParams) (bool, error)
 	// A role given together with an assignment in a company: it goes when that ends.
 	AssignRoleOfCompany(ctx context.Context, arg AssignRoleOfCompanyParams) error
 	AssignRoleToUser(ctx context.Context, arg AssignRoleToUserParams) error
@@ -112,8 +112,9 @@ type Querier interface {
 	// Posted entries that do not say whose they are, so no statement of a group has them.
 	ConsolWithoutCompany(ctx context.Context, toDate pgtype.Date) (int64, error)
 	// Atomically marks an unused, unexpired challenge as used. No row means the
-	// challenge is unknown, already used or expired.
-	ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error)
+	// challenge is unknown, already used or expired, or was issued for another
+	// signature.
+	ConsumeDocumentSignatureChallenge(ctx context.Context, arg ConsumeDocumentSignatureChallengeParams) (ConsumeDocumentSignatureChallengeRow, error)
 	ContributionByBranch(ctx context.Context, arg ContributionByBranchParams) ([]ContributionByBranchRow, error)
 	// Whoever only corrects the expiry date has not counted anything.
 	CountLot(ctx context.Context, arg CountLotParams) error
@@ -371,7 +372,7 @@ type Querier interface {
 	// DOCUMENT REVIEW STEPS
 	// =============================================================================
 	GetDocumentReviewStep(ctx context.Context, arg GetDocumentReviewStepParams) (DocumentReviewStep, error)
-	GetDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (GetDocumentSignatureChallengeRow, error)
+	GetDocumentSignatureChallenge(ctx context.Context, arg GetDocumentSignatureChallengeParams) (GetDocumentSignatureChallengeRow, error)
 	GetDocumentVersion(ctx context.Context, arg GetDocumentVersionParams) (GetDocumentVersionRow, error)
 	GetDriver(ctx context.Context, arg GetDriverParams) (Driver, error)
 	GetFleet(ctx context.Context, arg GetFleetParams) (Fleet, error)
@@ -393,7 +394,7 @@ type Querier interface {
 	GetLabSample(ctx context.Context, arg GetLabSampleParams) (QmsLabSample, error)
 	GetLandedCost(ctx context.Context, arg GetLandedCostParams) (LandedCost, error)
 	GetLandedCostByShipment(ctx context.Context, arg GetLandedCostByShipmentParams) (LandedCost, error)
-	GetLatestDocumentVersion(ctx context.Context, documentID int64) (GetLatestDocumentVersionRow, error)
+	GetLatestDocumentVersion(ctx context.Context, arg GetLatestDocumentVersionParams) (GetLatestDocumentVersionRow, error)
 	GetLatestForecastRun(ctx context.Context, arg GetLatestForecastRunParams) (ForecastRun, error)
 	GetLatestMatchingRun(ctx context.Context, apInvoiceID int64) (ApMatchingRun, error)
 	GetLatestSupplierScorecard(ctx context.Context, arg GetLatestSupplierScorecardParams) (SupplierScorecard, error)
@@ -760,7 +761,6 @@ type Querier interface {
 	// DOCUMENT CLASSIFICATIONS
 	// =============================================================================
 	ListDocumentClassifications(ctx context.Context, companyID int64) ([]DocumentClassification, error)
-	ListDocumentLinks(ctx context.Context, documentVersionID int64) ([]DocumentLink, error)
 	// =============================================================================
 	// DOCUMENT NUMBERING RULES
 	// =============================================================================

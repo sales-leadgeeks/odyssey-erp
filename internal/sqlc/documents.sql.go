@@ -16,12 +16,17 @@ const areAllReviewStepsApproved = `-- name: AreAllReviewStepsApproved :one
 SELECT NOT EXISTS (
     SELECT 1
     FROM document_review_steps
-    WHERE document_version_id = $1 AND status != 'APPROVED'
+    WHERE document_version_id = $1 AND company_id = $2 AND status != 'APPROVED'
 )
 `
 
-func (q *Queries) AreAllReviewStepsApproved(ctx context.Context, documentVersionID int64) (bool, error) {
-	row := q.db.QueryRow(ctx, areAllReviewStepsApproved, documentVersionID)
+type AreAllReviewStepsApprovedParams struct {
+	DocumentVersionID int64 `json:"document_version_id"`
+	CompanyID         int64 `json:"company_id"`
+}
+
+func (q *Queries) AreAllReviewStepsApproved(ctx context.Context, arg AreAllReviewStepsApprovedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, areAllReviewStepsApproved, arg.DocumentVersionID, arg.CompanyID)
 	var not_exists bool
 	err := row.Scan(&not_exists)
 	return not_exists, err
@@ -42,9 +47,16 @@ func (q *Queries) CompanyOfOCRJob(ctx context.Context, id int64) (int64, error) 
 const consumeDocumentSignatureChallenge = `-- name: ConsumeDocumentSignatureChallenge :one
 UPDATE document_signature_challenges
 SET used = TRUE
-WHERE challenge_id = $1 AND used = FALSE AND expiry > NOW()
+WHERE challenge_id = $1 AND company_id = $2 AND document_version_id = $3 AND signer_id = $4 AND used = FALSE AND expiry > NOW()
 RETURNING challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry, used, created_at
 `
+
+type ConsumeDocumentSignatureChallengeParams struct {
+	ChallengeID       pgtype.UUID `json:"challenge_id"`
+	CompanyID         int64       `json:"company_id"`
+	DocumentVersionID int64       `json:"document_version_id"`
+	SignerID          int64       `json:"signer_id"`
+}
 
 type ConsumeDocumentSignatureChallengeRow struct {
 	ChallengeID       pgtype.UUID        `json:"challenge_id"`
@@ -59,9 +71,15 @@ type ConsumeDocumentSignatureChallengeRow struct {
 }
 
 // Atomically marks an unused, unexpired challenge as used. No row means the
-// challenge is unknown, already used or expired.
-func (q *Queries) ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error) {
-	row := q.db.QueryRow(ctx, consumeDocumentSignatureChallenge, challengeID)
+// challenge is unknown, already used or expired, or was issued for another
+// signature.
+func (q *Queries) ConsumeDocumentSignatureChallenge(ctx context.Context, arg ConsumeDocumentSignatureChallengeParams) (ConsumeDocumentSignatureChallengeRow, error) {
+	row := q.db.QueryRow(ctx, consumeDocumentSignatureChallenge,
+		arg.ChallengeID,
+		arg.CompanyID,
+		arg.DocumentVersionID,
+		arg.SignerID,
+	)
 	var i ConsumeDocumentSignatureChallengeRow
 	err := row.Scan(
 		&i.ChallengeID,
@@ -482,8 +500,13 @@ func (q *Queries) GetDocumentReviewStep(ctx context.Context, arg GetDocumentRevi
 const getDocumentSignatureChallenge = `-- name: GetDocumentSignatureChallenge :one
 SELECT challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry, used, created_at
 FROM document_signature_challenges
-WHERE challenge_id = $1
+WHERE challenge_id = $1 AND company_id = $2
 `
+
+type GetDocumentSignatureChallengeParams struct {
+	ChallengeID pgtype.UUID `json:"challenge_id"`
+	CompanyID   int64       `json:"company_id"`
+}
 
 type GetDocumentSignatureChallengeRow struct {
 	ChallengeID       pgtype.UUID        `json:"challenge_id"`
@@ -497,8 +520,8 @@ type GetDocumentSignatureChallengeRow struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 }
 
-func (q *Queries) GetDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (GetDocumentSignatureChallengeRow, error) {
-	row := q.db.QueryRow(ctx, getDocumentSignatureChallenge, challengeID)
+func (q *Queries) GetDocumentSignatureChallenge(ctx context.Context, arg GetDocumentSignatureChallengeParams) (GetDocumentSignatureChallengeRow, error) {
+	row := q.db.QueryRow(ctx, getDocumentSignatureChallenge, arg.ChallengeID, arg.CompanyID)
 	var i GetDocumentSignatureChallengeRow
 	err := row.Scan(
 		&i.ChallengeID,
@@ -597,10 +620,15 @@ FROM document_versions dv
 LEFT JOIN documents d ON dv.document_id = d.id
 LEFT JOIN storage_blobs b ON dv.blob_id = b.id
 LEFT JOIN users u ON dv.created_by = u.id
-WHERE dv.document_id = $1
+WHERE dv.document_id = $1 AND dv.company_id = $2
 ORDER BY dv.version_number DESC
 LIMIT 1
 `
+
+type GetLatestDocumentVersionParams struct {
+	DocumentID int64 `json:"document_id"`
+	CompanyID  int64 `json:"company_id"`
+}
 
 type GetLatestDocumentVersionRow struct {
 	ID                    int64              `json:"id"`
@@ -626,8 +654,8 @@ type GetLatestDocumentVersionRow struct {
 	CreatedByName         pgtype.Text        `json:"created_by_name"`
 }
 
-func (q *Queries) GetLatestDocumentVersion(ctx context.Context, documentID int64) (GetLatestDocumentVersionRow, error) {
-	row := q.db.QueryRow(ctx, getLatestDocumentVersion, documentID)
+func (q *Queries) GetLatestDocumentVersion(ctx context.Context, arg GetLatestDocumentVersionParams) (GetLatestDocumentVersionRow, error) {
+	row := q.db.QueryRow(ctx, getLatestDocumentVersion, arg.DocumentID, arg.CompanyID)
 	var i GetLatestDocumentVersionRow
 	err := row.Scan(
 		&i.ID,
@@ -1279,44 +1307,6 @@ func (q *Queries) ListDocumentClassifications(ctx context.Context, companyID int
 			&i.MaxSizeBytes,
 			&i.SortOrder,
 			&i.Active,
-			&i.CreatedAt,
-			&i.CreatedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listDocumentLinks = `-- name: ListDocumentLinks :many
-SELECT id, company_id, document_version_id, target_module, target_id, target_company_id, link_type, description, created_at, created_by
-FROM document_links
-WHERE document_version_id = $1
-ORDER BY created_at DESC
-`
-
-func (q *Queries) ListDocumentLinks(ctx context.Context, documentVersionID int64) ([]DocumentLink, error) {
-	rows, err := q.db.Query(ctx, listDocumentLinks, documentVersionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DocumentLink
-	for rows.Next() {
-		var i DocumentLink
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.DocumentVersionID,
-			&i.TargetModule,
-			&i.TargetID,
-			&i.TargetCompanyID,
-			&i.LinkType,
-			&i.Description,
 			&i.CreatedAt,
 			&i.CreatedBy,
 		); err != nil {
