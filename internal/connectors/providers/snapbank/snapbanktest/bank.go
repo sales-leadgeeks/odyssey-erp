@@ -45,6 +45,7 @@ type Bank struct {
 	Most     int  // rows in an answer; what is left out shows only in the totals, unless Silent
 	Silent   bool
 	NoCode   bool              // of the answer with a token, where it is optional
+	Holiday  string            // a day; whoever asks until then gets the rows of the day after as well, as at BCA
 	Barred   map[string]string // accounts with the case of a 403
 	Refuse   map[string]any    // code and message in place of a statement
 	Status   int               // of the refusal
@@ -176,6 +177,9 @@ func (b *Bank) statement(r *http.Request, body []byte) *http.Response {
 		if from.Hour() != 0 || to.Hour() != 0 || to.Second() != 0 {
 			return refuse(r, 400, service, "01", "Invalid Field Format toDateTime")
 		}
+		if to.Format(time.DateOnly) == b.Holiday {
+			to = to.AddDate(0, 0, 1)
+		}
 		to = to.AddDate(0, 0, 1).Add(-time.Second)
 	}
 	var rows []Row
@@ -208,8 +212,11 @@ func (b *Bank) statement(r *http.Request, body []byte) *http.Response {
 		rows = rows[:b.Most]
 	}
 	if !b.Silent {
-		result["totalCreditEntries"] = map[string]any{"numberOfEntries": fmt.Sprint(count["CREDIT"])}
+		result["totalCreditEntries"] = map[string]any{"numberOfEntries": fmt.Sprintf("%05d", count["CREDIT"])}
 		result["totalDebitEntries"] = map[string]any{"numberOfEntries": count["DEBIT"]} // some send a number
+		if count["DEBIT"] == 0 {
+			result["totalDebitEntries"] = map[string]any{"numberOfEntries": ""}
+		}
 	}
 	var list []map[string]any
 	for _, row := range rows {

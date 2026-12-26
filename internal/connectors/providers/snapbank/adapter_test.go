@@ -156,6 +156,22 @@ func TestABankThatGivesLessThanItHas(t *testing.T) {
 	}
 }
 
+// TestAPeriodThatEndsOnAHoliday comes with the rows of the next working day, which are counted in the totals.
+func TestAPeriodThatEndsOnAHoliday(t *testing.T) {
+	for ago := 1; ago < 9; ago++ {
+		bank := snapbanktest.New()
+		bank.Whole, bank.Holiday = true, daysAgo(ago, 0).Format(time.DateOnly)
+		for i := range 10 {
+			if i != ago {
+				bank.Rows = append(bank.Rows, snapbanktest.Row{Account: "1", Remark: fmt.Sprint(i), Type: "CREDIT", Amount: "1.00", At: daysAgo(i, 16)})
+			}
+		}
+		if rows, _ := fetch(t, adapterFor(bank, bank.Secret(nil)), "1", daysAgo(9, 0), ""); len(marks(rows)) != 8 {
+			t.Fatalf("holiday %d days ago: %d of 8 rows", ago, len(marks(rows)))
+		}
+	}
+}
+
 // TestAFullAnswerWithoutTotals may be all that the bank gives.
 func TestAFullAnswerWithoutTotals(t *testing.T) {
 	bank := snapbanktest.New()
