@@ -289,13 +289,14 @@ func (s *Service) postAdjustments(ctx context.Context, tx TxRepository, inputs [
 		return cmp.Or(cmp.Compare(a.WarehouseID, b.WarehouseID), cmp.Compare(a.ProductID, b.ProductID), cmp.Compare(takesCost(a), takesCost(b)))
 	})
 	var back []string
+	var arrivesAt []int64
 	for _, input := range sorted {
 		if input.Qty > 0 && input.CostOf != "" {
-			back = append(back, input.CostOf)
+			back, arrivesAt = append(back, input.CostOf), append(arrivesAt, input.WarehouseID)
 		}
 	}
 	if len(back) > 0 {
-		if err := tx.HoldMovements(ctx, back); err != nil {
+		if err := tx.HoldMovements(ctx, arrivesAt, back); err != nil {
 			return nil, err
 		}
 	}
@@ -313,7 +314,7 @@ func (s *Service) postAdjustments(ctx context.Context, tx TxRepository, inputs [
 		}
 		event := adjustmentPostedEvent(input, entries[i])
 		if input.Qty < 0 && input.CostOf != "" {
-			cost, found, err := tx.MovementCost(ctx, input.CostOf, input.ProductID)
+			cost, found, err := tx.MovementCost(ctx, input.WarehouseID, input.CostOf, input.ProductID)
 			if err != nil {
 				return nil, err
 			}
@@ -358,7 +359,7 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, LotNumber: input.LotNumber,
 	}
 	if input.Qty > 0 && input.CostOf != "" {
-		cost, found, err := tx.MovementCost(ctx, input.CostOf, input.ProductID)
+		cost, found, err := tx.MovementCost(ctx, input.WarehouseID, input.CostOf, input.ProductID)
 		if err == nil && !found {
 			// Moved by a release that named its movements differently.
 			if cost, err = s.stockCost(ctx, tx, balance); errors.Is(err, ErrCostUnknown) {
@@ -369,7 +370,7 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 			return StockCardEntry{}, err
 		}
 		input.UnitCost = cost
-		left, returns, err := tx.LotsThatLeft(ctx, input.CostOf, input.ProductID)
+		left, returns, err := tx.LotsThatLeft(ctx, input.WarehouseID, input.CostOf, input.ProductID)
 		if err != nil {
 			return StockCardEntry{}, err
 		}

@@ -372,14 +372,14 @@ func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy i
 		if err := repo.LockLines(ctx, id); err != nil {
 			return err
 		}
-		pending, err := repo.CountPendingDeliveries(ctx, id)
+		pending, err := repo.CountPendingDeliveries(ctx, companyID, id)
 		if err != nil {
 			return fmt.Errorf("count pending deliveries: %w", err)
 		}
 		if pending > 0 {
 			return ErrHasDeliveries
 		}
-		open, err := repo.CountOpenDeliveries(ctx, id)
+		open, err := repo.CountOpenDeliveries(ctx, companyID, id)
 		if err != nil {
 			return fmt.Errorf("count open deliveries: %w", err)
 		}

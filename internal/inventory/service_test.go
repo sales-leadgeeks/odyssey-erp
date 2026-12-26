@@ -176,7 +176,7 @@ func (tx *memoryTx) InsertStockTake(ctx context.Context, arg StockTakeInsert) (i
 
 func (tx *memoryTx) PGXTx() pgx.Tx { return tx.tx }
 
-func (tx *memoryTx) MovementCost(context.Context, string, int64) (float64, bool, error) {
+func (tx *memoryTx) MovementCost(context.Context, int64, string, int64) (float64, bool, error) {
 	return 0, false, nil
 }
 
@@ -228,11 +228,11 @@ func (tx *memoryTx) AddToLot(context.Context, InventoryLot) (int64, error) { ret
 
 func (tx *memoryTx) EstimateLots(context.Context, int64, int64) error { return nil }
 
-func (tx *memoryTx) HoldMovements(context.Context, []string) error { return nil }
+func (tx *memoryTx) HoldMovements(context.Context, []int64, []string) error { return nil }
 
 func (tx *memoryTx) RefusesExpiredLots(context.Context, int64) (bool, error) { return false, nil }
 
-func (tx *memoryTx) LotsThatLeft(context.Context, string, int64) ([]lotShare, int64, error) {
+func (tx *memoryTx) LotsThatLeft(context.Context, int64, string, int64) ([]lotShare, int64, error) {
 	return nil, 0, nil
 }
 

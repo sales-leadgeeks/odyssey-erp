@@ -77,9 +77,9 @@ func (r *Repository) StatementCustomers(ctx context.Context, companyID int64) ([
 	return customers, nil
 }
 
-// Statements returns the statements of a customer over some days, one for each currency.
-func (r *Repository) Statements(ctx context.Context, customerID int64, from, to time.Time) ([]Statement, error) {
-	rows, err := sqlc.New(r.pool).ARStatement(ctx, sqlc.ARStatementParams{CustomerID: customerID, FromDate: pgtype.Date{Time: from, Valid: true}, ToDate: pgtype.Date{Time: to, Valid: true}})
+// Statements returns the statements of a customer of a company over some days, one for each currency.
+func (r *Repository) Statements(ctx context.Context, companyID, customerID int64, from, to time.Time) ([]Statement, error) {
+	rows, err := sqlc.New(r.pool).ARStatement(ctx, sqlc.ARStatementParams{CustomerID: customerID, CompanyID: pgtype.Int8{Int64: companyID, Valid: true}, FromDate: pgtype.Date{Time: from, Valid: true}, ToDate: pgtype.Date{Time: to, Valid: true}})
 	if err != nil {
 		return nil, err
 	}
@@ -111,5 +111,5 @@ func (s *Service) Statements(ctx context.Context, companyID, customerID int64, f
 	if owner != companyID {
 		return nil, ErrCustomerNotFound
 	}
-	return s.repo.Statements(ctx, customerID, from, to)
+	return s.repo.Statements(ctx, companyID, customerID, from, to)
 }

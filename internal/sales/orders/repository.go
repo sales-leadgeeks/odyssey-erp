@@ -43,9 +43,9 @@ type Repository interface {
 	// LockLines takes the shared first lock (LockSalesOrderLines).
 	LockLines(ctx context.Context, orderID int64) error
 	// CountOpenDeliveries counts the order's delivery orders that are not CANCELLED.
-	CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error)
+	CountOpenDeliveries(ctx context.Context, companyID, orderID int64) (int64, error)
 	// CountPendingDeliveries counts those that have not arrived yet.
-	CountPendingDeliveries(ctx context.Context, orderID int64) (int64, error)
+	CountPendingDeliveries(ctx context.Context, companyID, orderID int64) (int64, error)
 	// DeliveredQuantity sums quantity_delivered over the order's lines.
 	DeliveredQuantity(ctx context.Context, orderID int64) (float64, error)
 	UpdateQuotationStatus(ctx context.Context, companyID, quotationID int64, status quotations.QuotationStatus) error
@@ -112,12 +112,12 @@ func (r *repository) LockLines(ctx context.Context, orderID int64) error {
 	return nil
 }
 
-func (r *repository) CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error) {
-	return r.queries.CountOpenDeliveriesForOrder(ctx, orderID)
+func (r *repository) CountOpenDeliveries(ctx context.Context, companyID, orderID int64) (int64, error) {
+	return r.queries.CountOpenDeliveriesForOrder(ctx, sqlc.CountOpenDeliveriesForOrderParams{SalesOrderID: orderID, CompanyID: companyID})
 }
 
-func (r *repository) CountPendingDeliveries(ctx context.Context, orderID int64) (int64, error) {
-	return r.queries.CountPendingDeliveriesForOrder(ctx, orderID)
+func (r *repository) CountPendingDeliveries(ctx context.Context, companyID, orderID int64) (int64, error) {
+	return r.queries.CountPendingDeliveriesForOrder(ctx, sqlc.CountPendingDeliveriesForOrderParams{SalesOrderID: orderID, CompanyID: companyID})
 }
 
 func (r *repository) DeliveredQuantity(ctx context.Context, orderID int64) (float64, error) {

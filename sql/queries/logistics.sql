@@ -60,24 +60,6 @@ INSERT INTO carrier_rate_cards (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
 ) RETURNING id;
 
--- name: GetCarrierApplicableRateCard :one
-SELECT * FROM carrier_rate_cards
-WHERE carrier_id = $1
-  AND route_from_city = $2
-  AND route_to_city = $3
-  AND weight_from <= $4 AND weight_to >= $4
-  AND volume_from <= $5 AND volume_to >= $5
-  AND effective_from <= CURRENT_DATE
-  AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
-ORDER BY effective_from DESC
-LIMIT 1;
-
--- name: ListCarrierRateCards :many
-SELECT * FROM carrier_rate_cards
-WHERE carrier_id = $1
-  AND effective_from <= CURRENT_DATE
-ORDER BY effective_from DESC;
-
 -- ═══════════════════════════════════════════════════════════════════════════
 -- FLEETS & VEHICLES
 -- ═══════════════════════════════════════════════════════════════════════════
@@ -117,7 +99,7 @@ SELECT * FROM vehicles WHERE id = $1 AND company_id = $2;
 
 -- name: ListVehiclesByFleet :many
 SELECT * FROM vehicles 
-WHERE fleet_id = $1 
+WHERE fleet_id = @fleet_id AND company_id = @company_id
   AND status IN ('AVAILABLE', 'IN_USE', 'MAINTENANCE')
 ORDER BY vehicle_registration ASC;
 
@@ -213,9 +195,6 @@ INSERT INTO shipment_lines (
     $1, $2, $3, $4, $5, $6
 ) RETURNING id;
 
--- name: ListShipmentLines :many
-SELECT * FROM shipment_lines WHERE shipment_id = $1;
-
 -- ═══════════════════════════════════════════════════════════════════════════
 -- TRIPS & STOPS
 -- ═══════════════════════════════════════════════════════════════════════════
@@ -253,4 +232,4 @@ INSERT INTO trip_stops (
 ) RETURNING id;
 
 -- name: ListTripStops :many
-SELECT * FROM trip_stops WHERE trip_id = $1 ORDER BY stop_sequence ASC;
+SELECT * FROM trip_stops WHERE trip_id = @trip_id AND company_id = @company_id ORDER BY stop_sequence ASC;

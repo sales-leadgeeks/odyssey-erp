@@ -46,5 +46,3 @@ INSERT INTO forecast_adjustments (company_id, scenario_id, adjustment_type, desc
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
 
--- name: ListForecastAdjustments :many
-SELECT * FROM forecast_adjustments WHERE scenario_id = $1;

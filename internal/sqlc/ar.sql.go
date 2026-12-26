@@ -14,29 +14,30 @@ import (
 const aRStatement = `-- name: ARStatement :many
 WITH events AS (
     SELECT i.currency::text AS currency, COALESCE(i.posted_at, i.created_at)::date AS day, 1 AS kind, i.id, i.number, i.id AS invoice_id, i.total AS amount
-    FROM ar_invoices i WHERE i.customer_id = $1 AND (i.status IN ('POSTED', 'PAID') OR (i.status = 'VOID' AND i.posted_at IS NOT NULL))
+    FROM ar_invoices i WHERE i.customer_id = $1 AND i.company_id = $2 AND (i.status IN ('POSTED', 'PAID') OR (i.status = 'VOID' AND i.posted_at IS NOT NULL))
     UNION ALL
     SELECT i.currency::text, i.voided_at::date, 5, i.id, i.number, i.id, -i.total
-    FROM ar_invoices i WHERE i.customer_id = $1 AND i.status = 'VOID' AND i.posted_at IS NOT NULL
+    FROM ar_invoices i WHERE i.customer_id = $1 AND i.company_id = $2 AND i.status = 'VOID' AND i.posted_at IS NOT NULL
     UNION ALL
     SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
-    FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = $1 AND n.status = 'POSTED'
+    FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = $1 AND i.company_id = $2 AND n.status = 'POSTED'
     UNION ALL
     SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, CASE WHEN p.refunds_id IS NOT NULL THEN 6 WHEN p.reverses_id IS NULL THEN 3 ELSE 4 END, p.id, p.number, i.id, -p.amount
-    FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = $1
+    FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = $1 AND i.company_id = $2
 ), balanced AS (
-    SELECT e.currency, e.day, e.kind, e.id, e.number, e.invoice_id, e.amount, SUM(e.amount) OVER (PARTITION BY e.currency ORDER BY e.day, e.kind, e.id) AS balance FROM events e WHERE e.day <= $2::date
+    SELECT e.currency, e.day, e.kind, e.id, e.number, e.invoice_id, e.amount, SUM(e.amount) OVER (PARTITION BY e.currency ORDER BY e.day, e.kind, e.id) AS balance FROM events e WHERE e.day <= $3::date
 )
-SELECT b.currency, NULL::date AS day, 0::int AS kind, ''::text AS number, 0::bigint AS invoice_id, 0::float8 AS amount, COALESCE(SUM(b.amount) FILTER (WHERE b.day < $3::date), 0)::float8 AS balance, 0::bigint AS id
+SELECT b.currency, NULL::date AS day, 0::int AS kind, ''::text AS number, 0::bigint AS invoice_id, 0::float8 AS amount, COALESCE(SUM(b.amount) FILTER (WHERE b.day < $4::date), 0)::float8 AS balance, 0::bigint AS id
 FROM balanced b GROUP BY b.currency
 UNION ALL
 SELECT b.currency, b.day, b.kind::int, b.number, b.invoice_id, b.amount::float8, b.balance::float8, b.id
-FROM balanced b WHERE b.day >= $3::date
+FROM balanced b WHERE b.day >= $4::date
 ORDER BY 1, 2 NULLS FIRST, 3, 8
 `
 
 type ARStatementParams struct {
 	CustomerID int64       `json:"customer_id"`
+	CompanyID  pgtype.Int8 `json:"company_id"`
 	ToDate     pgtype.Date `json:"to_date"`
 	FromDate   pgtype.Date `json:"from_date"`
 }
@@ -55,7 +56,12 @@ type ARStatementRow struct {
 // What happened between a company and a customer, by currency: first what was open before
 // from_date, then each invoice, payment and credit note with the balance after it.
 func (q *Queries) ARStatement(ctx context.Context, arg ARStatementParams) ([]ARStatementRow, error) {
-	rows, err := q.db.Query(ctx, aRStatement, arg.CustomerID, arg.ToDate, arg.FromDate)
+	rows, err := q.db.Query(ctx, aRStatement,
+		arg.CustomerID,
+		arg.CompanyID,
+		arg.ToDate,
+		arg.FromDate,
+	)
 	if err != nil {
 		return nil, err
 	}

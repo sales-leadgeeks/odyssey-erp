@@ -13,7 +13,6 @@ import (
 type ShipmentGateway interface {
 	CreateShipment(context.Context, ShipmentCreateInput) (int64, error)
 	AddShipmentLine(context.Context, ShipmentLineInput) error
-	GetShipmentLines(context.Context, int64) ([]ShipmentLine, error)
 	// What follows names the company before the shipment or the vehicle.
 	DispatchShipment(ctx context.Context, companyID, shipmentID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error
 	MarkShipmentInTransit(ctx context.Context, companyID, shipmentID int64) error

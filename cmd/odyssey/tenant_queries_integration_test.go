@@ -34,6 +34,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/branches"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/categories"
@@ -42,6 +43,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/suppliers"
 	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	salesorders "github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
@@ -155,6 +157,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		payrollLookups(pool),
 		approvalLookups(pool),
 		sellingLookups(pool),
+		belongingLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -802,6 +805,149 @@ func sellingLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "product changed", table: "products", changes: true, missing: mdshared.ErrNotFound, call: func(ctx context.Context, company, id int64) error {
 			return products.NewRepository(pool).Update(mdshared.WithScope(ctx, mdshared.Scope{CompanyID: company, Companies: []int64{company}}), id, products.Product{Code: "SUITE", Name: "Suite"})
 		}},
+	}
+}
+
+// belongingLookups ask for what belongs to a record, by the id or the number of that record.
+func belongingLookups(pool *pgxpool.Pool) []ownedLookup {
+	trips, rates, statements := logistics.NewRepository(pool), freight.NewPostgresRepository(sqlc.New(pool)), ar.NewRepository(pool)
+	packs, snapshots, runs, closing := boardpack.NewRepository(pool), variance.NewRepository(pool), elimination.NewRepository(pool), periodclose.NewRepository(pool)
+	buying, sales, quality, stock := procurement.NewRepository(pool), salesorders.NewRepository(pool), qms.NewRepository(pool), inventory.NewRepository(pool)
+	// of asks for what a record leads to, such as the snapshot of a rule.
+	of := func(query string, call func(ctx context.Context, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, record int64) error {
+			var id int64
+			if err := pool.QueryRow(ctx, query, record).Scan(&id); err != nil {
+				return nil // fails the test
+			}
+			return call(ctx, company, id)
+		}
+	}
+	any := func(there bool, err error) error {
+		if err == nil && !there {
+			return pgx.ErrNoRows
+		}
+		return err
+	}
+	closed := func(call func(ctx context.Context, tx pgx.Tx, company, id int64) (bool, error)) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return any(call(ctx, tx, company, id)) })
+		}
+	}
+	bought := func(call func(ctx context.Context, tx procurement.TxRepository, company, id, product int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return buying.WithTx(ctx, func(ctx context.Context, tx procurement.TxRepository) error {
+				var product int64
+				if err := tx.PGXTx().QueryRow(ctx, `SELECT id FROM products WHERE company_id IS NULL ORDER BY id LIMIT 1`).Scan(&product); err != nil {
+					return nil // fails the test
+				}
+				return call(ctx, tx, company, id, product)
+			})
+		}
+	}
+	// moved asks for a movement of stock from a warehouse of the company.
+	moved := func(call func(ctx context.Context, tx inventory.TxRepository, warehouse int64, code string, product int64) (bool, error)) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return stock.WithTx(ctx, func(ctx context.Context, tx inventory.TxRepository) error {
+				var warehouse, product int64
+				var code string
+				if err := tx.PGXTx().QueryRow(ctx, `SELECT (SELECT MIN(w.id) FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = $2), t.code, l.product_id
+					FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id = t.id WHERE t.id = $1 LIMIT 1`, id, company).Scan(&warehouse, &code, &product); err != nil {
+					return nil // fails the test
+				}
+				return any(call(ctx, tx, warehouse, code, product))
+			})
+		}
+	}
+	const (
+		moves  = "code = 'SUITE'"
+		moving = `WITH t AS (INSERT INTO inventory_tx(code, tx_type, warehouse_id, company_id) SELECT 'SUITE', 'OUT', w.id, b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id ORDER BY w.id LIMIT 1 ON CONFLICT DO NOTHING RETURNING id, warehouse_id)
+			INSERT INTO inventory_tx_lines(tx_id, product_id, qty, unit_cost, src_warehouse_id) SELECT t.id, (SELECT MIN(id) FROM products), -1, 5, t.warehouse_id FROM t`
+		snapshot  = `SELECT id FROM variance_snapshots WHERE rule_id = $1 LIMIT 1`
+		eliminate = `SELECT id FROM elimination_runs WHERE period_id = $1 AND journal_entry_id IS NOT NULL LIMIT 1`
+		elsewhere = "EXISTS (SELECT 1 FROM elimination_runs r JOIN elimination_rules u ON u.id = r.rule_id WHERE r.period_id = accounting_periods.id AND r.journal_entry_id IS NOT NULL AND accounting_periods.company_id IN (u.source_company_id, u.target_company_id) AND (SELECT MIN(id) FROM companies) NOT IN (u.source_company_id, u.target_company_id))"
+	)
+	return []ownedLookup{
+		{name: "stops of a trip", table: "trips", where: "EXISTS (SELECT 1 FROM trip_stops s WHERE s.trip_id = trips.id)", call: func(ctx context.Context, company, id int64) error {
+			stops, err := trips.GetTripStops(ctx, company, id)
+			return any(len(stops) > 0, err)
+		}},
+		{name: "vehicles of a fleet", table: "fleets", where: "EXISTS (SELECT 1 FROM vehicles v WHERE v.fleet_id = fleets.id AND v.status <> 'RETIRED')", call: func(ctx context.Context, company, id int64) error {
+			vehicles, err := trips.ListVehiclesByFleet(ctx, company, id)
+			return any(len(vehicles) > 0, err)
+		}},
+		{name: "surcharges of a rate card", table: "rate_cards", where: "EXISTS (SELECT 1 FROM rate_surcharges s WHERE s.rate_card_id = rate_cards.id)", prepare: `WITH c AS (INSERT INTO rate_cards(company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, base_rate, effective_date, created_by)
+				SELECT company_id, id, 'Bogor', 'ID', 'Tegal', 'ID', 'STANDARD', 1, CURRENT_DATE, 1 FROM carriers LIMIT 1 RETURNING id, company_id)
+			INSERT INTO rate_surcharges(company_id, rate_card_id, surcharge_type, surcharge_name, surcharge_amount, effective_date) SELECT company_id, id, 'FUEL', 'suite', 1, CURRENT_DATE FROM c`, call: func(ctx context.Context, company, id int64) error {
+			surcharges, err := rates.ListRateSurcharges(ctx, company, id)
+			return any(len(surcharges) > 0, err)
+		}},
+		{name: "statement of a customer", table: "customers", where: "EXISTS (SELECT 1 FROM ar_invoices i JOIN ar_payments p ON p.ar_invoice_id = i.id WHERE i.customer_id = customers.id AND i.status IN ('POSTED', 'PAID'))", call: func(ctx context.Context, company, id int64) error {
+			found, err := statements.Statements(ctx, company, id, time.Now().AddDate(-10, 0, 0), time.Now().AddDate(1, 0, 0))
+			return any(len(found) > 0, err)
+		}},
+		{name: "snapshot of a variance", table: "variance_rules", where: "EXISTS (SELECT 1 FROM variance_snapshots s WHERE s.rule_id = variance_rules.id)", missing: variance.ErrSnapshotNotFound, call: of(snapshot, found(snapshots.GetSnapshot))},
+		{name: "snapshot for a board pack", table: "variance_rules", where: "EXISTS (SELECT 1 FROM variance_snapshots s WHERE s.rule_id = variance_rules.id)", call: of(snapshot, found(packs.GetVarianceSnapshot))},
+		{name: "board packs of a month", table: "accounting_periods", where: "EXISTS (SELECT 1 FROM board_packs p WHERE p.period_id = accounting_periods.id)", call: func(ctx context.Context, company, id int64) error {
+			listed, err := packs.ListBoardPacks(ctx, boardpack.ListFilter{CompanyID: company, PeriodID: id})
+			return any(len(listed) > 0, err)
+		}},
+		{name: "close that is under way", table: "accounting_periods", where: "EXISTS (SELECT 1 FROM period_close_runs r WHERE r.period_id = accounting_periods.id AND r.status <> 'CANCELLED')", call: closed(closing.PeriodHasActiveRun)},
+		{name: "close cancelled for another", table: "period_close_runs", where: "status <> 'CANCELLED'", changes: true, call: closed(func(ctx context.Context, tx pgx.Tx, company, id int64) (bool, error) {
+			var month int64
+			if err := tx.QueryRow(ctx, `SELECT period_id FROM period_close_runs WHERE id = $1`, id).Scan(&month); err != nil {
+				return true, nil // fails the test
+			}
+			cancelled, err := closing.CancelOtherRuns(ctx, tx, company, month, 0)
+			return cancelled > 0, err
+		})},
+		{name: "month of the ledger", table: "accounting_periods", call: closed(func(ctx context.Context, tx pgx.Tx, company, id int64) (bool, error) {
+			touched, err := sqlc.New(tx).TouchLedgerMonth(ctx, sqlc.TouchLedgerMonthParams{ID: id, CompanyID: company})
+			return touched > 0, err
+		})},
+		{name: "month of an elimination run", table: "accounting_periods", where: elsewhere, missing: elimination.ErrPeriodNotFound, call: of(eliminate, found(runs.RunPeriod))},
+		{name: "journal of an elimination run", table: "accounting_periods", where: elsewhere, call: of(eliminate, func(ctx context.Context, company, id int64) error {
+			_, _, err := runs.Source(ctx, company, id)
+			return err
+		})},
+		{name: "line of a purchase request", table: "prs", missing: procurement.ErrValidation, call: bought(func(ctx context.Context, tx procurement.TxRepository, company, id, product int64) error {
+			return tx.InsertPRLine(ctx, company, procurement.PRLine{PRID: id, ProductID: product, Qty: 1})
+		})},
+		{name: "line of a purchase order", table: "pos", missing: procurement.ErrValidation, call: bought(func(ctx context.Context, tx procurement.TxRepository, company, id, product int64) error {
+			return tx.InsertPOLine(ctx, company, procurement.POLine{POID: id, ProductID: product, Qty: 1, Price: 1})
+		})},
+		{name: "what is still to come", table: "pos", where: "EXISTS (SELECT 1 FROM po_lines l WHERE l.po_id = pos.id) AND NOT EXISTS (SELECT 1 FROM grns g WHERE g.po_id = pos.id)", call: func(ctx context.Context, company, id int64) error {
+			lines, err := buying.StillToCome(ctx, company, id)
+			return any(len(lines) > 0, err)
+		}},
+		{name: "credits of a return", table: "goods_return_grns", where: "EXISTS (SELECT 1 FROM ap_debit_notes d WHERE d.goods_return_grn_id = goods_return_grns.id)", call: func(ctx context.Context, company, id int64) error {
+			credits, err := sqlc.New(pool).CreditsOfReturn(ctx, sqlc.CreditsOfReturnParams{ReturnID: id, CompanyID: company})
+			return any(len(credits) > 0, err)
+		}},
+		{name: "deliveries of an order", table: "sales_orders", where: "EXISTS (SELECT 1 FROM delivery_orders d WHERE d.sales_order_id = sales_orders.id AND d.status <> 'CANCELLED')", call: some(sales.CountOpenDeliveries)},
+		{name: "deliveries under way", table: "sales_orders", where: "EXISTS (SELECT 1 FROM delivery_orders d WHERE d.sales_order_id = sales_orders.id AND d.status IN ('DRAFT', 'CONFIRMED', 'IN_TRANSIT'))", call: some(sales.CountPendingDeliveries)},
+		{name: "hold on a product", table: "qms_holds", where: "reason = 'suite'", insert: `INSERT INTO qms_holds(company_id, reference_module, reference_id, product_id, reason, created_by) SELECT 2, 'PRODUCT', id, id, 'suite', 1 FROM products ORDER BY id LIMIT 1`, call: func(ctx context.Context, company, id int64) error {
+			var warehouse, product int64
+			if err := pool.QueryRow(ctx, `SELECT w.id, h.product_id FROM qms_holds h, warehouses w JOIN branches b ON b.id = w.branch_id WHERE h.id = $1 AND b.company_id = $2 ORDER BY w.id LIMIT 1`, id, company).Scan(&warehouse, &product); err != nil {
+				return nil // fails the test
+			}
+			hold, _, err := quality.ActiveHoldForProduct(ctx, nil, product, warehouse, 0)
+			return any(hold == id, err)
+		}},
+		{name: "cost of a movement", table: "inventory_tx", where: moves, prepare: moving, call: moved(func(ctx context.Context, tx inventory.TxRepository, warehouse int64, code string, product int64) (bool, error) {
+			_, known, err := tx.MovementCost(ctx, warehouse, code, product)
+			return known, err
+		})},
+		{name: "lots of a movement", table: "inventory_tx", where: moves, prepare: moving, call: moved(func(ctx context.Context, tx inventory.TxRepository, warehouse int64, code string, product int64) (bool, error) {
+			_, movement, err := tx.LotsThatLeft(ctx, warehouse, code, product)
+			return movement != 0, err
+		})},
+		{name: "movement held", table: "inventory_tx", where: moves, prepare: moving, call: moved(func(ctx context.Context, tx inventory.TxRepository, warehouse int64, code string, _ int64) (held bool, err error) {
+			if err = tx.HoldMovements(ctx, []int64{warehouse}, []string{code}); err == nil {
+				err = tx.PGXTx().QueryRow(ctx, `SELECT xmax = pg_current_xact_id()::xid FROM inventory_tx WHERE code = $1`, code).Scan(&held)
+			}
+			return held, err
+		})},
 	}
 }
 

@@ -560,58 +560,6 @@ func (q *Queries) GetCarrier(ctx context.Context, arg GetCarrierParams) (Carrier
 	return i, err
 }
 
-const getCarrierApplicableRateCard = `-- name: GetCarrierApplicableRateCard :one
-SELECT id, company_id, carrier_id, route_from_city, route_to_city, weight_from, weight_to, volume_from, volume_to, rate_per_unit, rate_unit, currency, effective_from, effective_to, minimum_charge, fuel_surcharge_pct, created_at FROM carrier_rate_cards
-WHERE carrier_id = $1
-  AND route_from_city = $2
-  AND route_to_city = $3
-  AND weight_from <= $4 AND weight_to >= $4
-  AND volume_from <= $5 AND volume_to >= $5
-  AND effective_from <= CURRENT_DATE
-  AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
-ORDER BY effective_from DESC
-LIMIT 1
-`
-
-type GetCarrierApplicableRateCardParams struct {
-	CarrierID     int64          `json:"carrier_id"`
-	RouteFromCity string         `json:"route_from_city"`
-	RouteToCity   string         `json:"route_to_city"`
-	WeightFrom    pgtype.Numeric `json:"weight_from"`
-	VolumeFrom    pgtype.Numeric `json:"volume_from"`
-}
-
-func (q *Queries) GetCarrierApplicableRateCard(ctx context.Context, arg GetCarrierApplicableRateCardParams) (CarrierRateCard, error) {
-	row := q.db.QueryRow(ctx, getCarrierApplicableRateCard,
-		arg.CarrierID,
-		arg.RouteFromCity,
-		arg.RouteToCity,
-		arg.WeightFrom,
-		arg.VolumeFrom,
-	)
-	var i CarrierRateCard
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.CarrierID,
-		&i.RouteFromCity,
-		&i.RouteToCity,
-		&i.WeightFrom,
-		&i.WeightTo,
-		&i.VolumeFrom,
-		&i.VolumeTo,
-		&i.RatePerUnit,
-		&i.RateUnit,
-		&i.Currency,
-		&i.EffectiveFrom,
-		&i.EffectiveTo,
-		&i.MinimumCharge,
-		&i.FuelSurchargePct,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const getDriver = `-- name: GetDriver :one
 SELECT id, company_id, driver_name, driver_code, status, email, phone, license_number, license_class, license_expires_at, emergency_contact_name, emergency_contact_phone, notes, created_at, updated_at, created_by FROM drivers WHERE id = $1 AND company_id = $2
 `
@@ -898,51 +846,6 @@ func (q *Queries) ListAvailableVehicles(ctx context.Context, companyID int64) ([
 	return items, nil
 }
 
-const listCarrierRateCards = `-- name: ListCarrierRateCards :many
-SELECT id, company_id, carrier_id, route_from_city, route_to_city, weight_from, weight_to, volume_from, volume_to, rate_per_unit, rate_unit, currency, effective_from, effective_to, minimum_charge, fuel_surcharge_pct, created_at FROM carrier_rate_cards
-WHERE carrier_id = $1
-  AND effective_from <= CURRENT_DATE
-ORDER BY effective_from DESC
-`
-
-func (q *Queries) ListCarrierRateCards(ctx context.Context, carrierID int64) ([]CarrierRateCard, error) {
-	rows, err := q.db.Query(ctx, listCarrierRateCards, carrierID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CarrierRateCard
-	for rows.Next() {
-		var i CarrierRateCard
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.CarrierID,
-			&i.RouteFromCity,
-			&i.RouteToCity,
-			&i.WeightFrom,
-			&i.WeightTo,
-			&i.VolumeFrom,
-			&i.VolumeTo,
-			&i.RatePerUnit,
-			&i.RateUnit,
-			&i.Currency,
-			&i.EffectiveFrom,
-			&i.EffectiveTo,
-			&i.MinimumCharge,
-			&i.FuelSurchargePct,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCarriers = `-- name: ListCarriers :many
 SELECT id, company_id, carrier_name, carrier_code, status, contact_name, contact_email, contact_phone, insurance_provider, insurance_policy_number, insurance_expires_at, created_at, updated_at, created_by, updated_by FROM carriers 
 WHERE company_id = $1 
@@ -1080,41 +983,6 @@ func (q *Queries) ListFleets(ctx context.Context, companyID int64) ([]Fleet, err
 	return items, nil
 }
 
-const listShipmentLines = `-- name: ListShipmentLines :many
-SELECT id, company_id, shipment_id, product_id, quantity, weight_kg, volume_cbm, lot_number, serial_numbers, created_at FROM shipment_lines WHERE shipment_id = $1
-`
-
-func (q *Queries) ListShipmentLines(ctx context.Context, shipmentID int64) ([]ShipmentLine, error) {
-	rows, err := q.db.Query(ctx, listShipmentLines, shipmentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ShipmentLine
-	for rows.Next() {
-		var i ShipmentLine
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.ShipmentID,
-			&i.ProductID,
-			&i.Quantity,
-			&i.WeightKg,
-			&i.VolumeCbm,
-			&i.LotNumber,
-			&i.SerialNumbers,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listShipments = `-- name: ListShipments :many
 SELECT id, company_id, shipment_number, status, shipment_type, origin_warehouse_id, destination_warehouse_id, destination_address, destination_city, destination_country, destination_contact_name, destination_contact_phone, vehicle_id, driver_id, carrier_id, carrier_service_type, planned_dispatch_at, planned_delivery_at, actual_dispatch_at, actual_delivery_at, total_weight_kg, total_volume_cbm, freight_charge, freight_currency, notes, created_at, updated_at, created_by FROM shipments 
 WHERE company_id = $1 
@@ -1177,11 +1045,16 @@ func (q *Queries) ListShipments(ctx context.Context, arg ListShipmentsParams) ([
 }
 
 const listTripStops = `-- name: ListTripStops :many
-SELECT id, company_id, trip_id, shipment_id, stop_sequence, stop_type, warehouse_id, location_address, location_city, location_lat, location_lon, contact_name, contact_phone, planned_arrival_at, actual_arrival_at, actual_departure_at, notes, created_at FROM trip_stops WHERE trip_id = $1 ORDER BY stop_sequence ASC
+SELECT id, company_id, trip_id, shipment_id, stop_sequence, stop_type, warehouse_id, location_address, location_city, location_lat, location_lon, contact_name, contact_phone, planned_arrival_at, actual_arrival_at, actual_departure_at, notes, created_at FROM trip_stops WHERE trip_id = $1 AND company_id = $2 ORDER BY stop_sequence ASC
 `
 
-func (q *Queries) ListTripStops(ctx context.Context, tripID int64) ([]TripStop, error) {
-	rows, err := q.db.Query(ctx, listTripStops, tripID)
+type ListTripStopsParams struct {
+	TripID    int64 `json:"trip_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ListTripStops(ctx context.Context, arg ListTripStopsParams) ([]TripStop, error) {
+	rows, err := q.db.Query(ctx, listTripStops, arg.TripID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1272,13 +1145,18 @@ func (q *Queries) ListTrips(ctx context.Context, arg ListTripsParams) ([]Trip, e
 
 const listVehiclesByFleet = `-- name: ListVehiclesByFleet :many
 SELECT id, company_id, fleet_id, vehicle_registration, vehicle_type, status, max_weight_kg, max_volume_cbm, license_plate, vin, make, model, year_manufactured, last_maintenance_at, next_maintenance_due, insurance_expires_at, gps_device_id, notes, created_at, updated_at, created_by FROM vehicles 
-WHERE fleet_id = $1 
+WHERE fleet_id = $1 AND company_id = $2
   AND status IN ('AVAILABLE', 'IN_USE', 'MAINTENANCE')
 ORDER BY vehicle_registration ASC
 `
 
-func (q *Queries) ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]Vehicle, error) {
-	rows, err := q.db.Query(ctx, listVehiclesByFleet, fleetID)
+type ListVehiclesByFleetParams struct {
+	FleetID   int64 `json:"fleet_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ListVehiclesByFleet(ctx context.Context, arg ListVehiclesByFleetParams) ([]Vehicle, error) {
+	rows, err := q.db.Query(ctx, listVehiclesByFleet, arg.FleetID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}

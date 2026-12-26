@@ -25,7 +25,7 @@ func TestFinanceEnqueueMethodsFailClosedWithoutQueueClient(t *testing.T) {
 		{
 			name: "variance snapshot",
 			call: func(client *Client) error {
-				_, err := client.EnqueueVarianceSnapshot(ctx, 7)
+				_, err := client.EnqueueVarianceSnapshot(ctx, 1, 7)
 				return err
 			},
 		},
@@ -61,10 +61,10 @@ func TestFinanceEnqueueMethodsDeduplicateResourceTasks(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 
-	variance, err := client.EnqueueVarianceSnapshot(context.Background(), 7)
+	variance, err := client.EnqueueVarianceSnapshot(context.Background(), 1, 7)
 	require.NoError(t, err)
 	require.NotNil(t, variance)
-	duplicateVariance, err := client.EnqueueVarianceSnapshot(context.Background(), 7)
+	duplicateVariance, err := client.EnqueueVarianceSnapshot(context.Background(), 1, 7)
 	require.NoError(t, err)
 	require.Nil(t, duplicateVariance)
 

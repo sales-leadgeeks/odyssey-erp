@@ -90,7 +90,7 @@ FROM board_packs bp
 JOIN companies c ON c.id = bp.company_id
 JOIN accounting_periods ap ON ap.id = bp.period_id
 JOIN board_pack_templates tpl ON tpl.id = bp.template_id
-WHERE ($1::bigint = 0 OR bp.company_id = $1)
+WHERE bp.company_id = $1::bigint
   AND ($2::bigint = 0 OR bp.period_id = $2)
   AND ($3::text = '' OR bp.status::TEXT = $3)
 ORDER BY bp.created_at DESC
@@ -139,7 +139,7 @@ LIMIT @page_limit;
 SELECT vs.id, COALESCE(vr.name,'') as rule_name, vs.period_id, vr.company_id, vs.status
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
-WHERE vs.id = $1;
+WHERE vs.id = @id AND vr.company_id = @company_id;
 
 -- name: AggregateAccountBalances :many
 WITH target_period AS (

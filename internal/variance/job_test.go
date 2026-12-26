@@ -21,7 +21,7 @@ type snapshotProcessorFake struct {
 	calls atomic.Int32
 }
 
-func (f *snapshotProcessorFake) ProcessSnapshot(context.Context, int64) error {
+func (f *snapshotProcessorFake) ProcessSnapshot(context.Context, int64, int64) error {
 	f.calls.Add(1)
 	return f.err
 }
@@ -92,9 +92,9 @@ func TestWorkerArchivesMissingVarianceSnapshotWithoutRetry(t *testing.T) {
 	go func() { errCh <- worker.Run(ctx) }()
 
 	// A forged snapshot ID enqueued twice collapses to one task.
-	_, err = client.EnqueueVarianceSnapshot(ctx, 9_000_001)
+	_, err = client.EnqueueVarianceSnapshot(ctx, 1, 9_000_001)
 	require.NoError(t, err)
-	dup, err := client.EnqueueVarianceSnapshot(ctx, 9_000_001)
+	dup, err := client.EnqueueVarianceSnapshot(ctx, 1, 9_000_001)
 	require.NoError(t, err)
 	require.Nil(t, dup)
 

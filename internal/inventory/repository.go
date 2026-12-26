@@ -41,7 +41,7 @@ type TxRepository interface {
 	AverageCostElsewhere(ctx context.Context, warehouseID, productID int64) (float64, bool, error)
 	// MovementCost returns the unit cost at which a movement booked a product,
 	// false when there is no such movement.
-	MovementCost(ctx context.Context, code string, productID int64) (float64, bool, error)
+	MovementCost(ctx context.Context, warehouseID int64, code string, productID int64) (float64, bool, error)
 	UpsertBalance(ctx context.Context, balance Balance) error
 	InsertCardEntry(ctx context.Context, card StockCardEntry, warehouseID, productID int64, txID int64) error
 	InsertStockTake(ctx context.Context, input StockTakeInsert) (int64, error)
@@ -68,12 +68,12 @@ type TxRepository interface {
 	EstimateLots(ctx context.Context, warehouseID, productID int64) error
 	// HoldMovements lets nobody else bring back what these movements took, or name other lots of theirs. It comes before
 	// the lock of a balance.
-	HoldMovements(ctx context.Context, codes []string) error
+	HoldMovements(ctx context.Context, warehouseIDs []int64, codes []string) error
 	// RefusesExpiredLots reports whether the company of a warehouse sells nothing out of an expired lot.
 	RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error)
 	// LotsThatLeft returns what a movement took from lots and has not come back, and the id of the
 	// movement, 0 when there is none.
-	LotsThatLeft(ctx context.Context, code string, productID int64) ([]lotShare, int64, error)
+	LotsThatLeft(ctx context.Context, warehouseID int64, code string, productID int64) ([]lotShare, int64, error)
 	// ReceiveSerial stores a piece that arrives, ErrSerialKnown when it is in stock already.
 	ReceiveSerial(ctx context.Context, productID, warehouseID int64, lotNumber, serialNumber string) error
 
@@ -343,8 +343,8 @@ func (r *txRepo) AverageCostElsewhere(ctx context.Context, warehouseID, productI
 	return numericToFloat(cost), cost.Valid, err
 }
 
-func (r *txRepo) MovementCost(ctx context.Context, code string, productID int64) (float64, bool, error) {
-	cost, err := r.queries.MovementCost(ctx, sqlc.MovementCostParams{Code: code, ProductID: productID})
+func (r *txRepo) MovementCost(ctx context.Context, warehouseID int64, code string, productID int64) (float64, bool, error) {
+	cost, err := r.queries.MovementCost(ctx, sqlc.MovementCostParams{WarehouseID: warehouseID, Code: code, ProductID: productID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}

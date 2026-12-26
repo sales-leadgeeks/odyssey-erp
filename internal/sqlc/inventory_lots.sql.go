@@ -94,13 +94,19 @@ func (q *Queries) EstimateLots(ctx context.Context, arg EstimateLotsParams) erro
 }
 
 const holdMovements = `-- name: HoldMovements :exec
-SELECT 1 FROM inventory_tx WHERE code = ANY($1::text[]) ORDER BY id FOR NO KEY UPDATE
+SELECT 1 FROM inventory_tx WHERE code = ANY($1::text[])
+    AND company_id = ANY(SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = ANY($2::bigint[])) ORDER BY id FOR NO KEY UPDATE
 `
+
+type HoldMovementsParams struct {
+	Codes        []string `json:"codes"`
+	WarehouseIds []int64  `json:"warehouse_ids"`
+}
 
 // Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
 // same goods back.
-func (q *Queries) HoldMovements(ctx context.Context, codes []string) error {
-	_, err := q.db.Exec(ctx, holdMovements, codes)
+func (q *Queries) HoldMovements(ctx context.Context, arg HoldMovementsParams) error {
+	_, err := q.db.Exec(ctx, holdMovements, arg.Codes, arg.WarehouseIds)
 	return err
 }
 
@@ -612,14 +618,15 @@ SELECT t.id AS tx_id, COALESCE(o.lot_number, '')::text AS lot_number, o.expiry_d
     (-SUM(l.qty) - COALESCE((SELECT SUM(bl.qty) FROM inventory_tx b JOIN inventory_tx_lines bl ON bl.tx_id = b.id LEFT JOIN inventory_lots r ON r.id = bl.lot_id
         WHERE b.returns_tx_id = t.id AND bl.product_id = $1 AND COALESCE(r.lot_number, '') = COALESCE(o.lot_number, '')), 0))::numeric(14,4) AS qty
 FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id = t.id LEFT JOIN inventory_lots o ON o.id = l.lot_id
-WHERE t.code = $2 AND l.product_id = $1
+WHERE t.code = $2 AND l.product_id = $1 AND t.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $3)
 GROUP BY t.id, o.id
 ORDER BY MIN(l.id)
 `
 
 type LotsThatLeftParams struct {
-	ProductID int64  `json:"product_id"`
-	Code      string `json:"code"`
+	ProductID   int64  `json:"product_id"`
+	Code        string `json:"code"`
+	WarehouseID int64  `json:"warehouse_id"`
 }
 
 type LotsThatLeftRow struct {
@@ -632,9 +639,9 @@ type LotsThatLeftRow struct {
 	Qty        pgtype.Numeric     `json:"qty"`
 }
 
-// The lots that a movement took goods from, less what has come back to them, wherever it arrived.
+// The lots that a movement took goods from, less what has come back to them, wherever in the company it arrived.
 func (q *Queries) LotsThatLeft(ctx context.Context, arg LotsThatLeftParams) ([]LotsThatLeftRow, error) {
-	rows, err := q.db.Query(ctx, lotsThatLeft, arg.ProductID, arg.Code)
+	rows, err := q.db.Query(ctx, lotsThatLeft, arg.ProductID, arg.Code, arg.WarehouseID)
 	if err != nil {
 		return nil, err
 	}
@@ -943,7 +950,7 @@ func (q *Queries) ReceiveSerial(ctx context.Context, arg ReceiveSerialParams) (i
 }
 
 const refusesExpiredLots = `-- name: RefusesExpiredLots :one
-SELECT c.refuse_expired_lots FROM companies c JOIN branches b ON b.company_id = c.id JOIN warehouses w ON w.branch_id = b.id WHERE w.id = $1
+SELECT c.refuse_expired_lots FROM companies c WHERE c.id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $1)
 `
 
 func (q *Queries) RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error) {

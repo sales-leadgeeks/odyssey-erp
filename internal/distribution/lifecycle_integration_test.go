@@ -124,22 +124,6 @@ func (g integrationShipmentGateway) AddShipmentLine(ctx context.Context, input S
 	return err
 }
 
-func (g integrationShipmentGateway) GetShipmentLines(ctx context.Context, shipmentID int64) ([]ShipmentLine, error) {
-	lines, err := g.service.GetShipmentLines(ctx, shipmentID)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]ShipmentLine, 0, len(lines))
-	for _, line := range lines {
-		quantity, parseErr := strconv.ParseFloat(line.Quantity.String(), 64)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		result = append(result, ShipmentLine{ProductID: line.ProductID, Quantity: quantity})
-	}
-	return result, nil
-}
-
 func (g integrationShipmentGateway) DispatchShipment(ctx context.Context, companyID, shipmentID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
 	var serviceType *logistics.CarrierServiceType
 	if carrierService != nil {

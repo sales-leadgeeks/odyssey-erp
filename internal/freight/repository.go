@@ -30,7 +30,7 @@ type Repository interface {
 
 	// Rate Surcharge operations
 	CreateRateSurcharge(ctx context.Context, companyID, rateCardID int64, input CreateRateSurchargeInput) (*RateSurcharge, error)
-	ListRateSurcharges(ctx context.Context, rateCardID int64) ([]*RateSurcharge, error)
+	ListRateSurcharges(ctx context.Context, companyID, rateCardID int64) ([]*RateSurcharge, error)
 	DeleteRateSurcharge(ctx context.Context, companyID, surchargeID int64) error
 
 	// Freight Charge operations
@@ -688,8 +688,8 @@ func (r *postgresRepository) CreateRateSurcharge(ctx context.Context, companyID,
 	}
 	return mapRateSurcharge(res), nil
 }
-func (r *postgresRepository) ListRateSurcharges(ctx context.Context, rateCardID int64) ([]*RateSurcharge, error) {
-	rows, err := r.q.ListRateSurcharges(ctx, rateCardID)
+func (r *postgresRepository) ListRateSurcharges(ctx context.Context, companyID, rateCardID int64) ([]*RateSurcharge, error) {
+	rows, err := r.q.ListRateSurcharges(ctx, sqlc.ListRateSurchargesParams{RateCardID: rateCardID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}

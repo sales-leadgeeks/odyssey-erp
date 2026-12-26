@@ -32,16 +32,17 @@ func (q *Queries) CancelCloseRun(ctx context.Context, arg CancelCloseRunParams) 
 
 const cancelOtherCloseRuns = `-- name: CancelOtherCloseRuns :execrows
 UPDATE period_close_runs SET status = 'CANCELLED', updated_at = NOW()
-WHERE period_id = $1 AND id <> $2 AND status <> 'CANCELLED'
+WHERE company_id = $1 AND period_id = $2 AND id <> $3 AND status <> 'CANCELLED'
 `
 
 type CancelOtherCloseRunsParams struct {
-	PeriodID int64 `json:"period_id"`
-	RunID    int64 `json:"run_id"`
+	CompanyID int64 `json:"company_id"`
+	PeriodID  int64 `json:"period_id"`
+	RunID     int64 `json:"run_id"`
 }
 
 func (q *Queries) CancelOtherCloseRuns(ctx context.Context, arg CancelOtherCloseRunsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, cancelOtherCloseRuns, arg.PeriodID, arg.RunID)
+	result, err := q.db.Exec(ctx, cancelOtherCloseRuns, arg.CompanyID, arg.PeriodID, arg.RunID)
 	if err != nil {
 		return 0, err
 	}
@@ -597,12 +598,17 @@ func (q *Queries) OtherCalendar(ctx context.Context, arg OtherCalendarParams) (b
 
 const periodHasActiveRun = `-- name: PeriodHasActiveRun :one
 SELECT 1 FROM period_close_runs
-WHERE period_id = $1 AND status <> 'CANCELLED'
+WHERE period_id = $1 AND company_id = $2 AND status <> 'CANCELLED'
 LIMIT 1
 `
 
-func (q *Queries) PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error) {
-	row := q.db.QueryRow(ctx, periodHasActiveRun, periodID)
+type PeriodHasActiveRunParams struct {
+	PeriodID  int64 `json:"period_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) PeriodHasActiveRun(ctx context.Context, arg PeriodHasActiveRunParams) (int32, error) {
+	row := q.db.QueryRow(ctx, periodHasActiveRun, arg.PeriodID, arg.CompanyID)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -668,16 +674,24 @@ func (q *Queries) ResetCloseRunChecklist(ctx context.Context, runID int64) error
 	return err
 }
 
-const touchLedgerMonth = `-- name: TouchLedgerMonth :exec
+const touchLedgerMonth = `-- name: TouchLedgerMonth :execrows
 UPDATE periods SET updated_at = NOW()
-WHERE id = (SELECT period_id FROM accounting_periods WHERE accounting_periods.id = $1)
+WHERE id = (SELECT period_id FROM accounting_periods WHERE accounting_periods.id = $1 AND accounting_periods.company_id = $2)
 `
+
+type TouchLedgerMonthParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 // Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
 // began before the close look again.
-func (q *Queries) TouchLedgerMonth(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, touchLedgerMonth, id)
-	return err
+func (q *Queries) TouchLedgerMonth(ctx context.Context, arg TouchLedgerMonthParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchLedgerMonth, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateAccountingPeriodStatus = `-- name: UpdateAccountingPeriodStatus :execrows

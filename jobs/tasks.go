@@ -232,6 +232,7 @@ func NewAnomalyScanTask(window int, z float64) (*asynq.Task, error) {
 
 // VarianceSnapshotPayload requests a variance snapshot processing.
 type VarianceSnapshotPayload struct {
+	CompanyID  int64 `json:"company_id,omitempty"` // 0 in tasks of a release that did not name it
 	SnapshotID int64 `json:"snapshot_id"`
 }
 
@@ -242,11 +243,11 @@ type BoardPackPayload struct {
 }
 
 // NewVarianceSnapshotTask enqueues a variance snapshot job.
-func NewVarianceSnapshotTask(snapshotID int64) (*asynq.Task, error) {
-	if snapshotID == 0 {
-		return nil, fmt.Errorf("jobs: snapshot id required")
+func NewVarianceSnapshotTask(companyID, snapshotID int64) (*asynq.Task, error) {
+	if companyID == 0 || snapshotID == 0 {
+		return nil, fmt.Errorf("jobs: company and snapshot id required")
 	}
-	body, err := json.Marshal(VarianceSnapshotPayload{SnapshotID: snapshotID})
+	body, err := json.Marshal(VarianceSnapshotPayload{CompanyID: companyID, SnapshotID: snapshotID})
 	if err != nil {
 		return nil, err
 	}

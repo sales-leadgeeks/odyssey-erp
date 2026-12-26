@@ -377,10 +377,6 @@ func (g *fakeShipmentGateway) AddShipmentLine(_ context.Context, input ShipmentL
 	return nil
 }
 
-func (g *fakeShipmentGateway) GetShipmentLines(_ context.Context, shipmentID int64) ([]ShipmentLine, error) {
-	return g.lines[shipmentID], nil
-}
-
 func (g *fakeShipmentGateway) DispatchShipment(_ context.Context, _, shipmentID int64, _, _, _ *int64, _ *string) error {
 	g.statuses[shipmentID] = "DISPATCHED"
 	return nil

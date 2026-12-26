@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
@@ -22,8 +21,6 @@ type Repository interface {
 
 	// Rate Cards
 	CreateRateCard(ctx context.Context, input CreateRateCardInput) (int64, error)
-	GetApplicableRateCard(ctx context.Context, carrierID int64, fromCity, toCity string, weightKg, volumeCbm float64) (*CarrierRateCard, error)
-	ListRateCards(ctx context.Context, carrierID int64) ([]*CarrierRateCard, error)
 
 	// Fleets
 	CreateFleet(ctx context.Context, input CreateFleetInput) (int64, error)
@@ -34,7 +31,7 @@ type Repository interface {
 	// Vehicles
 	CreateVehicle(ctx context.Context, input CreateVehicleInput) (int64, error)
 	GetVehicle(ctx context.Context, companyID, vehicleID int64) (*Vehicle, error)
-	ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]*Vehicle, error)
+	ListVehiclesByFleet(ctx context.Context, companyID, fleetID int64) ([]*Vehicle, error)
 	ListAvailableVehicles(ctx context.Context, companyID int64) ([]*Vehicle, error)
 	UpdateVehicleStatus(ctx context.Context, companyID, vehicleID int64, status VehicleStatus) error
 
@@ -54,7 +51,6 @@ type Repository interface {
 
 	// Shipment Lines
 	AddShipmentLine(ctx context.Context, input AddShipmentLineInput) (int64, error)
-	GetShipmentLines(ctx context.Context, shipmentID int64) ([]*ShipmentLine, error)
 
 	// Trips
 	CreateTrip(ctx context.Context, input CreateTripInput) (int64, error)
@@ -65,7 +61,7 @@ type Repository interface {
 
 	// Trip Stops
 	AddTripStop(ctx context.Context, input AddTripStopInput) (int64, error)
-	GetTripStops(ctx context.Context, tripID int64) ([]*TripStop, error)
+	GetTripStops(ctx context.Context, companyID, tripID int64) ([]*TripStop, error)
 
 	// Route Optimization
 	CreateRouteOptimizationJob(ctx context.Context, job RouteOptimizationJob) (int64, error)
@@ -221,54 +217,6 @@ func (r *LogisticsRepository) CreateRateCard(ctx context.Context, input CreateRa
 	})
 }
 
-func (r *LogisticsRepository) GetApplicableRateCard(ctx context.Context, carrierID int64, fromCity, toCity string, weightKg, volumeCbm float64) (*CarrierRateCard, error) {
-	queries := sqlc.New(r.db)
-	c, err := queries.GetCarrierApplicableRateCard(ctx, sqlc.GetCarrierApplicableRateCardParams{
-		CarrierID:     carrierID,
-		RouteFromCity: fromCity,
-		RouteToCity:   toCity,
-		WeightFrom:    floatToNumeric(weightKg),
-		VolumeFrom:    floatToNumeric(volumeCbm),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mapRateCard(c), nil
-}
-
-func (r *LogisticsRepository) ListRateCards(ctx context.Context, carrierID int64) ([]*CarrierRateCard, error) {
-	queries := sqlc.New(r.db)
-	rows, err := queries.ListCarrierRateCards(ctx, carrierID)
-	if err != nil {
-		return nil, err
-	}
-
-	var res []*CarrierRateCard
-	for _, row := range rows {
-		res = append(res, mapRateCard(row))
-	}
-	return res, nil
-}
-
-func mapRateCard(c sqlc.CarrierRateCard) *CarrierRateCard {
-	// Dummy conversion from pgtype.Numeric to accountingmoney.Money, since our domain expects Money.
-	// Normally we'd do a real parse. For this system, we parse as string.
-	// accountingmoney.Parse is usually something like: amount, _ := accountingmoney.Parse("...", 4)
-	return &CarrierRateCard{
-		ID:            c.ID,
-		CompanyID:     c.CompanyID,
-		CarrierID:     c.CarrierID,
-		RouteFromCity: c.RouteFromCity,
-		RouteTCity:    c.RouteToCity,
-		// Omitted mapping the money fields cleanly for brevity; would use proper numeric->Money conversion
-		RateUnit:      RateUnit(c.RateUnit),
-		Currency:      c.Currency,
-		EffectiveFrom: c.EffectiveFrom.Time,
-		EffectiveTo:   optDateToTime(c.EffectiveTo),
-		CreatedAt:     c.CreatedAt.Time,
-	}
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // FLEET OPERATIONS
 // ═══════════════════════════════════════════════════════════════════════════
@@ -411,9 +359,9 @@ func (r *LogisticsRepository) GetVehicle(ctx context.Context, companyID, vehicle
 	return mapVehicle(v), nil
 }
 
-func (r *LogisticsRepository) ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]*Vehicle, error) {
+func (r *LogisticsRepository) ListVehiclesByFleet(ctx context.Context, companyID, fleetID int64) ([]*Vehicle, error) {
 	queries := sqlc.New(r.db)
-	rows, err := queries.ListVehiclesByFleet(ctx, fleetID)
+	rows, err := queries.ListVehiclesByFleet(ctx, sqlc.ListVehiclesByFleetParams{FleetID: fleetID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -772,42 +720,6 @@ func (r *LogisticsRepository) AddShipmentLine(ctx context.Context, input AddShip
 	})
 }
 
-func (r *LogisticsRepository) GetShipmentLines(ctx context.Context, shipmentID int64) ([]*ShipmentLine, error) {
-	queries := sqlc.New(r.db)
-	rows, err := queries.ListShipmentLines(ctx, shipmentID)
-	if err != nil {
-		return nil, err
-	}
-
-	var res []*ShipmentLine
-	for _, row := range rows {
-		quantity, err := numericToMoney(row.Quantity, 4)
-		if err != nil {
-			return nil, err
-		}
-		weight, err := optionalNumericToMoney(row.WeightKg, 4)
-		if err != nil {
-			return nil, err
-		}
-		volume, err := optionalNumericToMoney(row.VolumeCbm, 4)
-		if err != nil {
-			return nil, err
-		}
-		res = append(res, &ShipmentLine{
-			ID:         row.ID,
-			CompanyID:  row.CompanyID,
-			ShipmentID: row.ShipmentID,
-			ProductID:  row.ProductID,
-			Quantity:   quantity,
-			WeightKg:   weight,
-			VolumeCbm:  volume,
-			LotNumber:  row.LotNumber.String,
-			CreatedAt:  row.CreatedAt.Time,
-		})
-	}
-	return res, nil
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // TRIP OPERATIONS
 // ═══════════════════════════════════════════════════════════════════════════
@@ -965,9 +877,9 @@ func (r *LogisticsRepository) AddTripStop(ctx context.Context, input AddTripStop
 	})
 }
 
-func (r *LogisticsRepository) GetTripStops(ctx context.Context, tripID int64) ([]*TripStop, error) {
+func (r *LogisticsRepository) GetTripStops(ctx context.Context, companyID, tripID int64) ([]*TripStop, error) {
 	queries := sqlc.New(r.db)
-	rows, err := queries.ListTripStops(ctx, tripID)
+	rows, err := queries.ListTripStops(ctx, sqlc.ListTripStopsParams{TripID: tripID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -1140,29 +1052,4 @@ func optFloatToNumeric(f *float64) pgtype.Numeric {
 	var n pgtype.Numeric
 	_ = n.Scan(fmt.Sprintf("%f", *f))
 	return n
-}
-
-func numericToMoney(n pgtype.Numeric, scale int) (accountingmoney.Money, error) {
-	if !n.Valid {
-		return accountingmoney.Money{}, nil
-	}
-	f, err := n.Float64Value()
-	if err != nil {
-		return accountingmoney.Money{}, err
-	}
-	if !f.Valid {
-		return accountingmoney.Money{}, nil
-	}
-	return accountingmoney.Parse(fmt.Sprintf("%.*f", scale, f.Float64), scale)
-}
-
-func optionalNumericToMoney(n pgtype.Numeric, scale int) (*accountingmoney.Money, error) {
-	if !n.Valid {
-		return nil, nil
-	}
-	m, err := numericToMoney(n, scale)
-	if err != nil {
-		return nil, err
-	}
-	return &m, nil
 }

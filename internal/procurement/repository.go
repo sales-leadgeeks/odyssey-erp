@@ -34,11 +34,11 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 // TxRepository exposes transactional operations.
 type TxRepository interface {
 	CreatePR(ctx context.Context, pr PurchaseRequest) (int64, error)
-	InsertPRLine(ctx context.Context, line PRLine) error
+	InsertPRLine(ctx context.Context, companyID int64, line PRLine) error
 	// MovePRStatus refuses a request whose status is no longer that of pr.
 	MovePRStatus(ctx context.Context, pr PurchaseRequest, to PRStatus) error
 	CreatePO(ctx context.Context, po PurchaseOrder) (int64, error)
-	InsertPOLine(ctx context.Context, line POLine) error
+	InsertPOLine(ctx context.Context, companyID int64, line POLine) error
 	// UpdateDraftPO replaces a draft with its lines; ErrInvalidState when it is none. Lines that
 	// keep their product stay, with what refers to them.
 	UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []POLine) error
@@ -608,10 +608,11 @@ func (tx *txRepo) CreatePR(ctx context.Context, pr PurchaseRequest) (int64, erro
 	return id, notOurs(err)
 }
 
-func (tx *txRepo) InsertPRLine(ctx context.Context, line PRLine) error {
+func (tx *txRepo) InsertPRLine(ctx context.Context, companyID int64, line PRLine) error {
 	qty := numericOf(line.Qty)
 
 	n, err := tx.queries.InsertPRLine(ctx, sqlc.InsertPRLineParams{
+		CompanyID: companyID,
 		PrID:      line.PRID,
 		ProductID: line.ProductID,
 		Qty:       qty,
@@ -647,7 +648,7 @@ func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []P
 	for _, line := range lines {
 		i := slices.IndexFunc(left, func(was POLine) bool { return was.ProductID == line.ProductID })
 		if i < 0 {
-			if err := tx.InsertPOLine(ctx, line); err != nil {
+			if err := tx.InsertPOLine(ctx, po.CompanyID, line); err != nil {
 				return err
 			}
 			continue
@@ -683,7 +684,7 @@ func (tx *txRepo) CreatePO(ctx context.Context, po PurchaseOrder) (int64, error)
 	return id, notOurs(err)
 }
 
-func (tx *txRepo) InsertPOLine(ctx context.Context, line POLine) error {
+func (tx *txRepo) InsertPOLine(ctx context.Context, companyID int64, line POLine) error {
 	qty := numericOf(line.Qty)
 	price := numericOf(line.Price)
 	var taxID pgtype.Int8
@@ -692,6 +693,7 @@ func (tx *txRepo) InsertPOLine(ctx context.Context, line POLine) error {
 	}
 
 	n, err := tx.queries.InsertPOLine(ctx, sqlc.InsertPOLineParams{
+		CompanyID: companyID,
 		PoID:      line.POID,
 		ProductID: line.ProductID,
 		Qty:       qty,

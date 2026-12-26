@@ -182,7 +182,7 @@ func (s *Service) CreatePurchaseRequest(ctx context.Context, input CreatePRInput
 			if line.ProductID == 0 || line.Qty <= 0 {
 				return ErrValidation
 			}
-			if err := tx.InsertPRLine(ctx, PRLine{PRID: prID, ProductID: line.ProductID, Qty: line.Qty, Note: line.Note}); err != nil {
+			if err := tx.InsertPRLine(ctx, input.CompanyID, PRLine{PRID: prID, ProductID: line.ProductID, Qty: line.Qty, Note: line.Note}); err != nil {
 				return err
 			}
 		}

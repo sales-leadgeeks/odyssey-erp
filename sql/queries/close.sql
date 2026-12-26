@@ -120,11 +120,11 @@ SET status = sqlc.arg(status)::accounting_period_status,
     updated_at = NOW()
 WHERE company_id = sqlc.arg(company_id) AND id = sqlc.arg(id);
 
--- name: TouchLedgerMonth :exec
+-- name: TouchLedgerMonth :execrows
 -- Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
 -- began before the close look again.
 UPDATE periods SET updated_at = NOW()
-WHERE id = (SELECT period_id FROM accounting_periods WHERE accounting_periods.id = $1);
+WHERE id = (SELECT period_id FROM accounting_periods WHERE accounting_periods.id = @id AND accounting_periods.company_id = @company_id);
 
 -- name: PeriodRangeConflict :one
 -- A month that the company only has from migration 000200 may have other dates than its calendar.
@@ -137,7 +137,7 @@ LIMIT 1;
 
 -- name: PeriodHasActiveRun :one
 SELECT 1 FROM period_close_runs
-WHERE period_id = $1 AND status <> 'CANCELLED'
+WHERE period_id = @period_id AND company_id = @company_id AND status <> 'CANCELLED'
 LIMIT 1;
 
 -- name: InsertCloseRun :one
@@ -183,7 +183,7 @@ WHERE period_close_run_id = $1 AND status NOT IN ('DONE','SKIPPED');
 
 -- name: CancelOtherCloseRuns :execrows
 UPDATE period_close_runs SET status = 'CANCELLED', updated_at = NOW()
-WHERE period_id = sqlc.arg(period_id) AND id <> sqlc.arg(run_id) AND status <> 'CANCELLED';
+WHERE company_id = sqlc.arg(company_id) AND period_id = sqlc.arg(period_id) AND id <> sqlc.arg(run_id) AND status <> 'CANCELLED';
 
 -- name: ResetCloseRunChecklist :exec
 UPDATE period_close_checklist_items

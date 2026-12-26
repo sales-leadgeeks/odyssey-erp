@@ -189,7 +189,7 @@ func (r *Repository) InsertPeriod(ctx context.Context, tx pgx.Tx, in CreatePerio
 // DeletePeriod removes a month of a company that nothing refers to.
 func (r *Repository) DeletePeriod(ctx context.Context, tx pgx.Tx, period Period) error {
 	q := sqlc.New(tx)
-	if err := q.TouchLedgerMonth(ctx, period.ID); err != nil { // a posting may be under way
+	if err := shared.Changed(q.TouchLedgerMonth(ctx, sqlc.TouchLedgerMonthParams{ID: period.ID, CompanyID: period.CompanyID})); err != nil { // a posting may be under way
 		return err
 	}
 	used, err := q.PeriodInUse(ctx, sqlc.PeriodInUseParams{ID: period.ID, CompanyID: period.CompanyID})
@@ -209,7 +209,7 @@ func (r *Repository) DeletePeriod(ctx context.Context, tx pgx.Tx, period Period)
 // month of the ledger; it is written first, so that this waits for them.
 func (r *Repository) UpdatePeriodStatus(ctx context.Context, tx pgx.Tx, companyID, periodID int64, status PeriodStatus, actorID int64) error {
 	q := sqlc.New(tx)
-	if err := q.TouchLedgerMonth(ctx, periodID); err != nil {
+	if err := shared.Changed(q.TouchLedgerMonth(ctx, sqlc.TouchLedgerMonthParams{ID: periodID, CompanyID: companyID})); err != nil {
 		return err
 	}
 	return shared.Changed(q.UpdateAccountingPeriodStatus(ctx, sqlc.UpdateAccountingPeriodStatusParams{
@@ -237,9 +237,9 @@ func (r *Repository) PeriodRangeConflict(ctx context.Context, companyID int64, s
 }
 
 // PeriodHasActiveRun returns true when a period already has an in-progress run.
-func (r *Repository) PeriodHasActiveRun(ctx context.Context, tx pgx.Tx, periodID int64) (bool, error) {
+func (r *Repository) PeriodHasActiveRun(ctx context.Context, tx pgx.Tx, companyID, periodID int64) (bool, error) {
 	q := sqlc.New(tx)
-	_, err := q.PeriodHasActiveRun(ctx, periodID)
+	_, err := q.PeriodHasActiveRun(ctx, sqlc.PeriodHasActiveRunParams{PeriodID: periodID, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -367,8 +367,8 @@ func (r *Repository) ResetChecklist(ctx context.Context, tx pgx.Tx, runID int64)
 }
 
 // CancelOtherRuns cancels every run of the period but the one given.
-func (r *Repository) CancelOtherRuns(ctx context.Context, tx pgx.Tx, periodID, runID int64) (int64, error) {
-	return sqlc.New(tx).CancelOtherCloseRuns(ctx, sqlc.CancelOtherCloseRunsParams{PeriodID: periodID, RunID: runID})
+func (r *Repository) CancelOtherRuns(ctx context.Context, tx pgx.Tx, companyID, periodID, runID int64) (int64, error) {
+	return sqlc.New(tx).CancelOtherCloseRuns(ctx, sqlc.CancelOtherCloseRunsParams{CompanyID: companyID, PeriodID: periodID, RunID: runID})
 }
 
 // CancelRun marks a run cancelled and keeps the reason with its notes.

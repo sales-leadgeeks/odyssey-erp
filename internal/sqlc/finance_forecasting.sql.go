@@ -220,41 +220,6 @@ func (q *Queries) ForecastScenarioBelongsToCompany(ctx context.Context, arg Fore
 	return exists, err
 }
 
-const listForecastAdjustments = `-- name: ListForecastAdjustments :many
-SELECT id, company_id, scenario_id, adjustment_type, description, amount, currency, expected_date, created_at, updated_at FROM forecast_adjustments WHERE scenario_id = $1
-`
-
-func (q *Queries) ListForecastAdjustments(ctx context.Context, scenarioID int64) ([]ForecastAdjustment, error) {
-	rows, err := q.db.Query(ctx, listForecastAdjustments, scenarioID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ForecastAdjustment
-	for rows.Next() {
-		var i ForecastAdjustment
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.ScenarioID,
-			&i.AdjustmentType,
-			&i.Description,
-			&i.Amount,
-			&i.Currency,
-			&i.ExpectedDate,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listForecastDailyBuckets = `-- name: ListForecastDailyBuckets :many
 SELECT id, run_id, bank_account_id, currency, bucket_date, opening_balance, total_inflow, total_outflow, closing_balance, created_at FROM forecast_daily_buckets WHERE run_id = $1 ORDER BY bucket_date
 `

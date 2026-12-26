@@ -140,7 +140,7 @@ func (tx *memoryProcTx) CreatePR(ctx context.Context, pr PurchaseRequest) (int64
 	return id, nil
 }
 
-func (tx *memoryProcTx) InsertPRLine(ctx context.Context, line PRLine) error {
+func (tx *memoryProcTx) InsertPRLine(ctx context.Context, _ int64, line PRLine) error {
 	line.ID = tx.nextID()
 	tx.repo.prLines[line.PRID] = append(tx.repo.prLines[line.PRID], line)
 	return nil
@@ -178,7 +178,7 @@ func (tx *memoryProcTx) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lin
 	tx.repo.pos[po.ID] = po
 	delete(tx.repo.poLines, po.ID)
 	for _, line := range lines {
-		if err := tx.InsertPOLine(ctx, line); err != nil {
+		if err := tx.InsertPOLine(ctx, po.CompanyID, line); err != nil {
 			return err
 		}
 	}
@@ -192,7 +192,7 @@ func (tx *memoryProcTx) CreatePO(ctx context.Context, po PurchaseOrder) (int64, 
 	return id, nil
 }
 
-func (tx *memoryProcTx) InsertPOLine(ctx context.Context, line POLine) error {
+func (tx *memoryProcTx) InsertPOLine(ctx context.Context, _ int64, line POLine) error {
 	line.ID = tx.nextID()
 	tx.repo.poLines[line.POID] = append(tx.repo.poLines[line.POID], line)
 	return nil

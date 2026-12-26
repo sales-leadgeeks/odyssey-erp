@@ -93,6 +93,8 @@ type Querier interface {
 	// Nothing but the company, for an approval that was asked for without one. An order of an
 	// earlier release may have none, which is no row.
 	CompanyOfOrder(ctx context.Context, id int64) (int64, error)
+	// Nothing but the company, for a task that an earlier release has queued without it.
+	CompanyOfSnapshot(ctx context.Context, id int64) (int64, error)
 	CompareMonthlyNetRevenue(ctx context.Context, arg CompareMonthlyNetRevenueParams) ([]CompareMonthlyNetRevenueRow, error)
 	// CompleteQMSInspection records the outcome of a results post (PASSED or
 	// HOLD) as a compare-and-set from PLANNED/IN_PROGRESS: 0 rows means the
@@ -121,9 +123,9 @@ type Querier interface {
 	// CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
 	// not yet EFFECTIVE or CLOSED (the NCR close guard).
 	CountOpenCAPAsForNCR(ctx context.Context, arg CountOpenCAPAsForNCRParams) (int64, error)
-	CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
+	CountOpenDeliveriesForOrder(ctx context.Context, arg CountOpenDeliveriesForOrderParams) (int64, error)
 	CountPendingChecklistItems(ctx context.Context, periodCloseRunID int64) (int64, error)
-	CountPendingDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error)
+	CountPendingDeliveriesForOrder(ctx context.Context, arg CountPendingDeliveriesForOrderParams) (int64, error)
 	CountRuns(ctx context.Context, arg CountRunsParams) (int64, error)
 	CountSnapshots(ctx context.Context, companyID int64) (int64, error)
 	// =============================================================================
@@ -256,7 +258,7 @@ type Querier interface {
 	CreateUser(ctx context.Context, arg CreateUserParams) (int64, error)
 	CreateVehicle(ctx context.Context, arg CreateVehicleParams) (int64, error)
 	CreateWarehouse(ctx context.Context, arg CreateWarehouseParams) (Warehouse, error)
-	CreditsOfReturn(ctx context.Context, returnID int64) ([]CreditsOfReturnRow, error)
+	CreditsOfReturn(ctx context.Context, arg CreditsOfReturnParams) ([]CreditsOfReturnRow, error)
 	// What a customer may owe their company, and whether they still buy.
 	CustomerCreditTerms(ctx context.Context, arg CustomerCreditTermsParams) (CustomerCreditTermsRow, error)
 	DeactivateRateCard(ctx context.Context, arg DeactivateRateCardParams) error
@@ -290,13 +292,13 @@ type Querier interface {
 	// Whether two companies keep their books in the same currency.
 	ElimOneCurrency(ctx context.Context, arg ElimOneCurrencyParams) (bool, error)
 	// The month of a run, whoever keeps it: it belongs to the two companies of the rule.
-	ElimRunPeriod(ctx context.Context, runID int64) (ElimRunPeriodRow, error)
+	ElimRunPeriod(ctx context.Context, arg ElimRunPeriodParams) (ElimRunPeriodRow, error)
 	// What a company has on an account, debit less credit: within the month of a run for revenue
 	// and expenses, else at its end. By the company of the lines, so that what was eliminated before
 	// is taken off.
 	EliminationBalance(ctx context.Context, arg EliminationBalanceParams) (string, error)
 	// Under which module and id the journal of a run was posted.
-	EliminationSource(ctx context.Context, id int64) (EliminationSourceRow, error)
+	EliminationSource(ctx context.Context, arg EliminationSourceParams) (EliminationSourceRow, error)
 	// A policy of the company does not count any more, from this day on. Those of all companies
 	// are not changed here.
 	EndMatchingPolicy(ctx context.Context, arg EndMatchingPolicyParams) (int64, error)
@@ -346,7 +348,6 @@ type Querier interface {
 	GetByID(ctx context.Context, arg GetByIDParams) (DeliveryOrder, error)
 	GetCAPA(ctx context.Context, arg GetCAPAParams) (Capa, error)
 	GetCarrier(ctx context.Context, arg GetCarrierParams) (Carrier, error)
-	GetCarrierApplicableRateCard(ctx context.Context, arg GetCarrierApplicableRateCardParams) (CarrierRateCard, error)
 	// =============================================================================
 	// CATEGORIES (id, code, name, created_at, updated_at, parent_id nullable)
 	// =============================================================================
@@ -429,7 +430,6 @@ type Querier interface {
 	// Those of a disabled connection wait until it is enabled.
 	GetPendingOutboxCommands(ctx context.Context, limit int32) ([]ConnectorOutboxCommand, error)
 	GetPeriod(ctx context.Context, arg GetPeriodParams) (GetPeriodRow, error)
-	GetPriceHistoryBySource(ctx context.Context, arg GetPriceHistoryBySourceParams) ([]PriceHistory, error)
 	GetQMSInspection(ctx context.Context, arg GetQMSInspectionParams) (GetQMSInspectionRow, error)
 	// GetQMSInspectionForUpdate loads an inspection of the company and locks it
 	// for the results transaction (RecordInspectionResults).
@@ -460,7 +460,7 @@ type Querier interface {
 	GetSalesOrderDetails(ctx context.Context, arg GetSalesOrderDetailsParams) (GetSalesOrderDetailsRow, error)
 	GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error)
 	GetShipment(ctx context.Context, arg GetShipmentParams) (Shipment, error)
-	GetSnapshot(ctx context.Context, id int64) (GetSnapshotRow, error)
+	GetSnapshot(ctx context.Context, arg GetSnapshotParams) (GetSnapshotRow, error)
 	GetSparePart(ctx context.Context, arg GetSparePartParams) (SparePart, error)
 	GetStockBalance(ctx context.Context, arg GetStockBalanceParams) (InventoryBalance, error)
 	// The latest movements, the last one at the end.
@@ -496,7 +496,7 @@ type Querier interface {
 	GetUnit(ctx context.Context, id int64) (Unit, error)
 	GetUnprocessedInboxEvents(ctx context.Context, arg GetUnprocessedInboxEventsParams) ([]ConnectorInboxEvent, error)
 	GetUnpublishedOutboxEvents(ctx context.Context, arg GetUnpublishedOutboxEventsParams) ([]GetUnpublishedOutboxEventsRow, error)
-	GetVarianceSnapshot(ctx context.Context, id int64) (GetVarianceSnapshotRow, error)
+	GetVarianceSnapshot(ctx context.Context, arg GetVarianceSnapshotParams) (GetVarianceSnapshotRow, error)
 	GetVehicle(ctx context.Context, arg GetVehicleParams) (Vehicle, error)
 	// =============================================================================
 	// WAREHOUSES (id, branch_id, code, name, address, created_at, updated_at)
@@ -518,7 +518,7 @@ type Querier interface {
 	GrantCompanyWideAssignment(ctx context.Context, arg GrantCompanyWideAssignmentParams) (int64, error)
 	// Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
 	// same goods back.
-	HoldMovements(ctx context.Context, codes []string) error
+	HoldMovements(ctx context.Context, arg HoldMovementsParams) error
 	// A version that is read again replaces what was known of it.
 	IndexDocumentSearch(ctx context.Context, arg IndexDocumentSearchParams) (int64, error)
 	InsertAccountingPeriod(ctx context.Context, arg InsertAccountingPeriodParams) (int64, error)
@@ -743,7 +743,6 @@ type Querier interface {
 	// Every filter is nullable: NULL means "any".
 	ListCAPAs(ctx context.Context, arg ListCAPAsParams) ([]Capa, error)
 	ListCAPAsForNCR(ctx context.Context, arg ListCAPAsForNCRParams) ([]Capa, error)
-	ListCarrierRateCards(ctx context.Context, carrierID int64) ([]CarrierRateCard, error)
 	ListCarriers(ctx context.Context, arg ListCarriersParams) ([]Carrier, error)
 	ListChecklistItems(ctx context.Context, periodCloseRunID int64) ([]PeriodCloseChecklistItem, error)
 	// Who works in a company now.
@@ -779,7 +778,6 @@ type Querier interface {
 	// session time zone.
 	ListDuePMSchedules(ctx context.Context, arg ListDuePMSchedulesParams) ([]ListDuePMSchedulesRow, error)
 	ListFleets(ctx context.Context, companyID int64) ([]Fleet, error)
-	ListForecastAdjustments(ctx context.Context, scenarioID int64) ([]ForecastAdjustment, error)
 	ListForecastDailyBuckets(ctx context.Context, runID int64) ([]ForecastDailyBucket, error)
 	ListForecastDailyBucketsByRun(ctx context.Context, runID int64) ([]ForecastDailyBucket, error)
 	ListForecastScenarios(ctx context.Context, companyID int64) ([]ForecastScenario, error)
@@ -802,7 +800,6 @@ type Querier interface {
 	// match nothing).
 	ListNCRs(ctx context.Context, arg ListNCRsParams) ([]Ncr, error)
 	ListPMSchedules(ctx context.Context, arg ListPMSchedulesParams) ([]ListPMSchedulesRow, error)
-	ListPOVariancesByPO(ctx context.Context, poID int64) ([]PoContractVariance, error)
 	ListPaymentIntentsOfSource(ctx context.Context, arg ListPaymentIntentsOfSourceParams) ([]ListPaymentIntentsOfSourceRow, error)
 	ListPendingVariances(ctx context.Context, companyID int64) ([]PoContractVariance, error)
 	ListPeriods(ctx context.Context, arg ListPeriodsParams) ([]ListPeriodsRow, error)
@@ -820,14 +817,13 @@ type Querier interface {
 	ListQualityObjectiveMeasurements(ctx context.Context, arg ListQualityObjectiveMeasurementsParams) ([]QualityObjectiveMeasurement, error)
 	ListQualityObjectives(ctx context.Context, arg ListQualityObjectivesParams) ([]QualityObjective, error)
 	ListRateCards(ctx context.Context, arg ListRateCardsParams) ([]RateCard, error)
-	ListRateSurcharges(ctx context.Context, rateCardID int64) ([]RateSurcharge, error)
+	ListRateSurcharges(ctx context.Context, arg ListRateSurchargesParams) ([]RateSurcharge, error)
 	ListRecentPeriods(ctx context.Context, arg ListRecentPeriodsParams) ([]ListRecentPeriodsRow, error)
 	ListReportingDatasetFields(ctx context.Context, datasetID pgtype.UUID) ([]ReportingDatasetField, error)
 	ListReportingDatasets(ctx context.Context, companyID int64) ([]ReportingDataset, error)
 	ListRolePermissions(ctx context.Context, roleID int64) ([]Permission, error)
 	ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsRow, error)
 	ListSerials(ctx context.Context, arg ListSerialsParams) ([]ListSerialsRow, error)
-	ListShipmentLines(ctx context.Context, shipmentID int64) ([]ShipmentLine, error)
 	ListShipments(ctx context.Context, arg ListShipmentsParams) ([]Shipment, error)
 	ListSnapshots(ctx context.Context, arg ListSnapshotsParams) ([]ListSnapshotsRow, error)
 	// Active products of the company plus shared ones, for the spare-part form;
@@ -850,14 +846,14 @@ type Querier interface {
 	ListTemplates(ctx context.Context, dollar_1 bool) ([]ListTemplatesRow, error)
 	ListTreasuryPaymentBatchItems(ctx context.Context, batchID int64) ([]TreasuryPaymentBatchItem, error)
 	ListTreasurySupplierBankAccounts(ctx context.Context, arg ListTreasurySupplierBankAccountsParams) ([]TreasurySupplierBankAccount, error)
-	ListTripStops(ctx context.Context, tripID int64) ([]TripStop, error)
+	ListTripStops(ctx context.Context, arg ListTripStopsParams) ([]TripStop, error)
 	ListTrips(ctx context.Context, arg ListTripsParams) ([]Trip, error)
 	// Workspace tenancy (v0.10.0-rc.11). Company visibility comes from active
 	// rbac_user_role_assignments rows, company-wide or branch-scoped; permission
 	// evaluation stays on user_roles (UserEffectivePermissions).
 	ListUserCompanies(ctx context.Context, userID int64) ([]ListUserCompaniesRow, error)
 	ListVarianceSnapshots(ctx context.Context, arg ListVarianceSnapshotsParams) ([]ListVarianceSnapshotsRow, error)
-	ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]Vehicle, error)
+	ListVehiclesByFleet(ctx context.Context, arg ListVehiclesByFleetParams) ([]Vehicle, error)
 	ListWarehouseChoices(ctx context.Context, companyID int64) ([]ListWarehouseChoicesRow, error)
 	// Scoped through the work order's company.
 	ListWorkOrderSpareParts(ctx context.Context, arg ListWorkOrderSparePartsParams) ([]WorkOrderSparePart, error)
@@ -911,7 +907,7 @@ type Querier interface {
 	LotsInWarehouse(ctx context.Context, arg LotsInWarehouseParams) ([]LotsInWarehouseRow, error)
 	// What movements took from which lots, and from none.
 	LotsOfMovements(ctx context.Context, arg LotsOfMovementsParams) ([]LotsOfMovementsRow, error)
-	// The lots that a movement took goods from, less what has come back to them, wherever it arrived.
+	// The lots that a movement took goods from, less what has come back to them, wherever in the company it arrived.
 	LotsThatLeft(ctx context.Context, arg LotsThatLeftParams) ([]LotsThatLeftRow, error)
 	// The lots of a product in a warehouse in the order in which goods leave: unexpired ones first,
 	// then the one that expires first. Lots on hold come last.
@@ -952,7 +948,7 @@ type Querier interface {
 	MovePRStatus(ctx context.Context, arg MovePRStatusParams) (int64, error)
 	// Asked after the lock: what waited for it sees what was committed meanwhile.
 	MovementCameBack(ctx context.Context, arg MovementCameBackParams) (bool, error)
-	// The unit cost at which a movement booked a product.
+	// The unit cost at which a movement of the company of a warehouse booked a product.
 	MovementCost(ctx context.Context, arg MovementCostParams) (pgtype.Numeric, error)
 	// Movements that took goods of a product with lots or serial numbers away, by their codes or an id. Transfers take their
 	// lots along, and material of production belongs to its order.
@@ -980,7 +976,7 @@ type Querier interface {
 	OrderHeader(ctx context.Context, arg OrderHeaderParams) (OrderHeaderRow, error)
 	// The products of an order that have not come, drafts of receipts included, at their price. What
 	// went back to the supplier can come again.
-	OrderIsStillToCome(ctx context.Context, poID int64) ([]OrderIsStillToComeRow, error)
+	OrderIsStillToCome(ctx context.Context, arg OrderIsStillToComeParams) ([]OrderIsStillToComeRow, error)
 	OrderLines(ctx context.Context, poID int64) ([]OrderLinesRow, error)
 	// What a customer has ordered and was not billed for yet, by currency. Invoices name the order, or a
 	// delivery of it. Of an order that is done only what was delivered counts: its rest was cancelled.
@@ -989,7 +985,7 @@ type Querier interface {
 	// whose months differ from those of others already.
 	OtherCalendar(ctx context.Context, arg OtherCalendarParams) (bool, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
-	PeriodHasActiveRun(ctx context.Context, periodID int64) (int32, error)
+	PeriodHasActiveRun(ctx context.Context, arg PeriodHasActiveRunParams) (int32, error)
 	// Whether anything refers to the month of a company.
 	PeriodInUse(ctx context.Context, arg PeriodInUseParams) (bool, error)
 	// A month that the company only has from migration 000200 may have other dates than its calendar.
@@ -1096,7 +1092,7 @@ type Querier interface {
 	ToldAboutLots(ctx context.Context, ids []int64) error
 	// Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
 	// began before the close look again.
-	TouchLedgerMonth(ctx context.Context, id int64) error
+	TouchLedgerMonth(ctx context.Context, arg TouchLedgerMonthParams) (int64, error)
 	// What customers had paid at the end of a day that settled no invoice then.
 	UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (float64, error)
 	// What suppliers had got at the end of a day that settled no invoice then.

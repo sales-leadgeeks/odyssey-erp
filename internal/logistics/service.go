@@ -3,13 +3,11 @@ package logistics
 import (
 	"context"
 	"fmt"
-	"math/big"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
-	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Service handles business logic for logistics operations
@@ -232,15 +230,6 @@ func (s *Service) AddItemToShipment(ctx context.Context, input AddShipmentLineIn
 	}, nil
 }
 
-// GetShipmentLines exposes shipment data through the logistics service
-// boundary without leaking SQLC rows to callers.
-func (s *Service) GetShipmentLines(ctx context.Context, shipmentID int64) ([]*ShipmentLine, error) {
-	if shipmentID == 0 {
-		return nil, fmt.Errorf("shipment ID is required")
-	}
-	return s.repo.GetShipmentLines(ctx, shipmentID)
-}
-
 // DispatchShipment assigns transport (vehicle+driver OR carrier+service) and transitions to DISPATCHED
 func (s *Service) DispatchShipment(ctx context.Context, companyID, shipmentID int64, vehicleID *int64, driverID *int64, carrierID *int64, carrierService *CarrierServiceType) error {
 	shipment, err := s.repo.GetShipment(ctx, companyID, shipmentID)
@@ -377,7 +366,7 @@ func (s *Service) AddStopToTrip(ctx context.Context, input AddTripStopInput) (*T
 	}
 
 	// Get existing stops to validate sequence
-	existingStops, err := s.repo.GetTripStops(ctx, input.TripID)
+	existingStops, err := s.repo.GetTripStops(ctx, input.CompanyID, input.TripID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch trip stops: %w", err)
 	}
@@ -391,7 +380,7 @@ func (s *Service) AddStopToTrip(ctx context.Context, input AddTripStopInput) (*T
 		return nil, fmt.Errorf("failed to add trip stop: %w", err)
 	}
 
-	stops, err := s.repo.GetTripStops(ctx, input.TripID)
+	stops, err := s.repo.GetTripStops(ctx, input.CompanyID, input.TripID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch created trip stop: %w", err)
 	}
@@ -415,7 +404,7 @@ func (s *Service) DispatchTrip(ctx context.Context, companyID, tripID int64) err
 	}
 
 	// Verify trip has at least 1 stop
-	stops, err := s.repo.GetTripStops(ctx, tripID)
+	stops, err := s.repo.GetTripStops(ctx, companyID, tripID)
 	if err != nil {
 		return fmt.Errorf("failed to fetch trip stops: %w", err)
 	}
@@ -471,7 +460,7 @@ func (s *Service) CompleteTrip(ctx context.Context, companyID, tripID int64, com
 	if err := s.repo.UpdateVehicleStatus(ctx, companyID, trip.VehicleID, VehicleStatusAvailable); err != nil {
 		return fmt.Errorf("failed to mark vehicle available: %w", err)
 	}
-	stops, err := s.repo.GetTripStops(ctx, tripID)
+	stops, err := s.repo.GetTripStops(ctx, companyID, tripID)
 	if err != nil {
 		return fmt.Errorf("failed to fetch trip stops: %w", err)
 	}
@@ -503,88 +492,6 @@ func (s *Service) CompleteTrip(ctx context.Context, companyID, tripID int64, com
 // RATE CALCULATION
 // ═══════════════════════════════════════════════════════════════════════════
 
-// CalculateFreight calculates shipping cost based on rate card
-func (s *Service) CalculateFreight(ctx context.Context, carrierID int64, fromCity, toCity string, weightKg *accountingmoney.Money, volumeCbm *accountingmoney.Money) (accountingmoney.Money, error) {
-	if carrierID == 0 || fromCity == "" || toCity == "" {
-		return accountingmoney.Money{}, fmt.Errorf("carrier ID and route cities are required")
-	}
-	var w, v float64
-	if weightKg != nil {
-		parsed, err := shared.ParseAmount(weightKg.Amount)
-		if err != nil {
-			return accountingmoney.Money{}, fmt.Errorf("invalid weight: %w", err)
-		}
-		w = parsed
-	}
-	if volumeCbm != nil {
-		parsed, err := shared.ParseAmount(volumeCbm.Amount)
-		if err != nil {
-			return accountingmoney.Money{}, fmt.Errorf("invalid volume: %w", err)
-		}
-		v = parsed
-	}
-
-	rateCard, err := s.repo.GetApplicableRateCard(ctx, carrierID, fromCity, toCity, w, v)
-	if err != nil {
-		return accountingmoney.Money{}, fmt.Errorf("no applicable rate card found: %w", err)
-	}
-
-	var charge accountingmoney.Money
-	switch rateCard.RateUnit {
-	case RateUnitKG:
-		if weightKg == nil {
-			return accountingmoney.Money{}, fmt.Errorf("weight is required for KG rate")
-		}
-		charge = multiplyMoney(*weightKg, rateCard.RatePerUnit)
-	case RateUnitCBM:
-		if volumeCbm == nil {
-			return accountingmoney.Money{}, fmt.Errorf("volume is required for CBM rate")
-		}
-		charge = multiplyMoney(*volumeCbm, rateCard.RatePerUnit)
-	case RateUnitShipment:
-		charge = rateCard.RatePerUnit
-	default:
-		return accountingmoney.Money{}, fmt.Errorf("unsupported rate unit %q", rateCard.RateUnit)
-	}
-	if rateCard.MinimumCharge != nil && charge.Cmp(*rateCard.MinimumCharge) < 0 {
-		charge = *rateCard.MinimumCharge
-	}
-	if rateCard.FuelSurchargePct != nil && rateCard.FuelSurchargePct.Cmp(accountingmoney.Must("0", rateCard.FuelSurchargePct.Scale)) > 0 {
-		surcharge := percentageOf(charge, *rateCard.FuelSurchargePct)
-		charge = charge.Add(surcharge)
-	}
-	return charge, nil
-}
-
-func multiplyMoney(a, b accountingmoney.Money) accountingmoney.Money {
-	left, ok := new(big.Rat).SetString(a.Amount)
-	if !ok {
-		return accountingmoney.Money{}
-	}
-	right, ok := new(big.Rat).SetString(b.Amount)
-	if !ok {
-		return accountingmoney.Money{}
-	}
-	scale := a.Scale
-	if b.Scale > scale {
-		scale = b.Scale
-	}
-	return accountingmoney.Money{Amount: new(big.Rat).Mul(left, right).FloatString(scale), Scale: scale}
-}
-
-func percentageOf(value, percentage accountingmoney.Money) accountingmoney.Money {
-	percent, ok := new(big.Rat).SetString(percentage.Amount)
-	if !ok {
-		return accountingmoney.Money{}
-	}
-	percent.Quo(percent, big.NewRat(100, 1))
-	amount, ok := new(big.Rat).SetString(value.Amount)
-	if !ok {
-		return accountingmoney.Money{}
-	}
-	return accountingmoney.Money{Amount: new(big.Rat).Mul(amount, percent).FloatString(value.Scale), Scale: value.Scale}
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // QUERY & REPORTING
 // ═══════════════════════════════════════════════════════════════════════════
@@ -613,7 +520,7 @@ func (s *Service) GetShipmentTracking(ctx context.Context, companyID, shipmentID
 		return nil, fmt.Errorf("failed to query shipment trips: %w", err)
 	}
 	for _, trip := range trips {
-		stops, err := s.repo.GetTripStops(ctx, trip.ID)
+		stops, err := s.repo.GetTripStops(ctx, companyID, trip.ID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to query trip %d stops: %w", trip.ID, err)
 		}
@@ -687,7 +594,7 @@ func (s *Service) GetFleetUtilization(ctx context.Context, companyID, fleetID in
 	if _, err := s.repo.GetFleet(ctx, companyID, fleetID); err != nil {
 		return nil, fmt.Errorf("fleet not found: %w", err)
 	}
-	vehicles, err := s.repo.ListVehiclesByFleet(ctx, fleetID)
+	vehicles, err := s.repo.ListVehiclesByFleet(ctx, companyID, fleetID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list fleet vehicles: %w", err)
 	}
@@ -719,7 +626,7 @@ func (s *Service) GetFleetUtilization(ctx context.Context, companyID, fleetID in
 			continue
 		}
 		metrics.ActiveTrips++
-		stops, err := s.repo.GetTripStops(ctx, trip.ID)
+		stops, err := s.repo.GetTripStops(ctx, companyID, trip.ID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list stops for trip %d: %w", trip.ID, err)
 		}
@@ -768,7 +675,7 @@ func (s *Service) OptimizeRoute(ctx context.Context, companyID, tripID int64, en
 		return nil, fmt.Errorf("failed to fetch trip: %w", err)
 	}
 
-	stops, err := s.repo.GetTripStops(ctx, tripID)
+	stops, err := s.repo.GetTripStops(ctx, companyID, tripID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch trip stops: %w", err)
 	}

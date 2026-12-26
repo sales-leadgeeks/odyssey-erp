@@ -209,8 +209,8 @@ const boundedObjectTaskMaxRetry = 5
 
 // EnqueueVarianceSnapshot enqueues a variance snapshot task with a stable task
 // ID; a duplicate enqueue while the task exists returns (nil, nil).
-func (c *Client) EnqueueVarianceSnapshot(ctx context.Context, snapshotID int64) (*asynq.TaskInfo, error) {
-	task, err := NewVarianceSnapshotTask(snapshotID)
+func (c *Client) EnqueueVarianceSnapshot(ctx context.Context, companyID, snapshotID int64) (*asynq.TaskInfo, error) {
+	task, err := NewVarianceSnapshotTask(companyID, snapshotID)
 	if err != nil {
 		return nil, err
 	}

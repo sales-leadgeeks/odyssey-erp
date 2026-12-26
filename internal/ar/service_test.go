@@ -348,7 +348,7 @@ func (r *memoryARRepo) StatementCustomers(_ context.Context, companyID int64) ([
 	return nil, nil
 }
 
-func (r *memoryARRepo) Statements(_ context.Context, customerID int64, _, _ time.Time) ([]Statement, error) {
+func (r *memoryARRepo) Statements(_ context.Context, companyID, customerID int64, _, _ time.Time) ([]Statement, error) {
 	statement := Statement{Currency: "IDR"}
 	for _, inv := range r.invoices {
 		if inv.CustomerID == customerID {

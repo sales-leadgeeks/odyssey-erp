@@ -634,7 +634,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskAnalyticsAnomalyScan, reflect.TypeOf(jobs.AnomalyScanPayload{}), "jobs/tasks.go:213"},
 	{jobs.TaskConsolidateRefresh, reflect.TypeOf(jobs.ConsolidateRefreshPayload{}), "jobs/consolidate_refresh.go:24"},
 	{jobs.TaskVarianceSnapshotProcess, reflect.TypeOf(jobs.VarianceSnapshotPayload{}), "jobs/tasks.go:234"},
-	{jobs.TaskBoardPackGenerate, reflect.TypeOf(jobs.BoardPackPayload{}), "jobs/tasks.go:239"},
+	{jobs.TaskBoardPackGenerate, reflect.TypeOf(jobs.BoardPackPayload{}), "jobs/tasks.go:240"},
 	{jobs.TaskPayrollPayslipEmail, reflect.TypeOf(jobs.PayrollPayslipPayload{}), "jobs/tasks.go:117"},
 	{jobs.TypeBankFeedsSync, reflect.TypeOf(jobs.BankFeedsSyncPayload{}), "jobs/bank_feeds.go:21"},
 	{jobs.TypeBankFeedsEvent, reflect.TypeOf(jobs.BankFeedsEventPayload{}), "jobs/bank_feeds.go:26"},

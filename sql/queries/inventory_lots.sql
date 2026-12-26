@@ -27,13 +27,13 @@ UPDATE inventory_lots SET estimated = TRUE, updated_at = NOW()
 WHERE product_id = @product_id AND warehouse_id = @warehouse_id AND qty_on_hand > 0 AND NOT estimated;
 
 -- name: LotsThatLeft :many
--- The lots that a movement took goods from, less what has come back to them, wherever it arrived.
+-- The lots that a movement took goods from, less what has come back to them, wherever in the company it arrived.
 SELECT t.id AS tx_id, COALESCE(o.lot_number, '')::text AS lot_number, o.expiry_date, o.received_at, COALESCE(o.unit_cost, 0)::numeric(14,4) AS unit_cost,
     BOOL_OR(l.lot_assumed)::boolean AS assumed,
     (-SUM(l.qty) - COALESCE((SELECT SUM(bl.qty) FROM inventory_tx b JOIN inventory_tx_lines bl ON bl.tx_id = b.id LEFT JOIN inventory_lots r ON r.id = bl.lot_id
         WHERE b.returns_tx_id = t.id AND bl.product_id = @product_id AND COALESCE(r.lot_number, '') = COALESCE(o.lot_number, '')), 0))::numeric(14,4) AS qty
 FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id = t.id LEFT JOIN inventory_lots o ON o.id = l.lot_id
-WHERE t.code = @code AND l.product_id = @product_id
+WHERE t.code = @code AND l.product_id = @product_id AND t.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = @warehouse_id)
 GROUP BY t.id, o.id
 ORDER BY MIN(l.id);
 
@@ -181,10 +181,11 @@ SELECT EXISTS (SELECT 1 FROM inventory_tx b JOIN inventory_tx t ON t.id = b.retu
 -- name: HoldMovements :exec
 -- Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
 -- same goods back.
-SELECT 1 FROM inventory_tx WHERE code = ANY(@codes::text[]) ORDER BY id FOR NO KEY UPDATE;
+SELECT 1 FROM inventory_tx WHERE code = ANY(@codes::text[])
+    AND company_id = ANY(SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = ANY(@warehouse_ids::bigint[])) ORDER BY id FOR NO KEY UPDATE;
 
 -- name: RefusesExpiredLots :one
-SELECT c.refuse_expired_lots FROM companies c JOIN branches b ON b.company_id = c.id JOIN warehouses w ON w.branch_id = b.id WHERE w.id = @warehouse_id;
+SELECT c.refuse_expired_lots FROM companies c WHERE c.id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = @warehouse_id);
 
 -- name: LotsAboutToExpire :many
 -- Lots with stock that expire within the days that their company chose, and that nobody was told about with this date.

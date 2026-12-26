@@ -100,7 +100,7 @@ func (r *Repository) GetBoardPack(ctx context.Context, companyID, id int64) (Boa
 	return mapBoardPackFromGet(row), nil
 }
 
-// ListBoardPacks returns paginated rows filtered by optional company, period, and status.
+// ListBoardPacks returns paginated rows of a company, filtered by optional period and status.
 func (r *Repository) ListBoardPacks(ctx context.Context, filter ListFilter) ([]BoardPack, error) {
 	limit := filter.Limit
 	if limit <= 0 || limit > 200 {
@@ -248,9 +248,9 @@ func (r *Repository) ListVarianceSnapshots(ctx context.Context, companyID int64,
 	return snaps, nil
 }
 
-// GetVarianceSnapshot returns snapshot metadata for validation and UI.
-func (r *Repository) GetVarianceSnapshot(ctx context.Context, id int64) (VarianceSnapshot, error) {
-	row, err := r.queries.GetVarianceSnapshot(ctx, id)
+// GetVarianceSnapshot returns the metadata of a snapshot of the company for validation and UI.
+func (r *Repository) GetVarianceSnapshot(ctx context.Context, companyID, id int64) (VarianceSnapshot, error) {
+	row, err := r.queries.GetVarianceSnapshot(ctx, sqlc.GetVarianceSnapshotParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return VarianceSnapshot{}, fmt.Errorf("boardpack: variance snapshot %d tidak ditemukan", id)

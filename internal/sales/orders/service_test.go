@@ -66,7 +66,7 @@ func (m *memoryRepo) CreditTerms(context.Context, int64, int64, int64, time.Time
 	return CreditTerms{Active: !m.inactive, Limit: m.creditLimit, Currency: "IDR", Invoiced: m.invoiced, Ordered: m.ordered}, nil
 }
 
-func (m *memoryRepo) CountPendingDeliveries(context.Context, int64) (int64, error) {
+func (m *memoryRepo) CountPendingDeliveries(context.Context, int64, int64) (int64, error) {
 	m.calls = append(m.calls, "pending")
 	return m.pendingDeliveries, nil
 }
@@ -191,7 +191,7 @@ func (m *memoryRepo) LockLines(ctx context.Context, orderID int64) error {
 	return nil
 }
 
-func (m *memoryRepo) CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error) {
+func (m *memoryRepo) CountOpenDeliveries(ctx context.Context, _, orderID int64) (int64, error) {
 	m.calls = append(m.calls, "count")
 	return m.openDeliveries, nil
 }

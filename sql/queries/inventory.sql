@@ -37,9 +37,9 @@ WHERE b.product_id = @product_id AND b.qty > 0 AND b.warehouse_id <> @warehouse_
   AND br.company_id = (SELECT own.company_id FROM warehouses hw JOIN branches own ON own.id = hw.branch_id WHERE hw.id = @warehouse_id);
 
 -- name: MovementCost :one
--- The unit cost at which a movement booked a product.
+-- The unit cost at which a movement of the company of a warehouse booked a product.
 SELECT l.unit_cost FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id = t.id
-WHERE t.code = @code AND l.product_id = @product_id LIMIT 1;
+WHERE t.code = @code AND l.product_id = @product_id AND t.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = @warehouse_id) LIMIT 1;
 
 -- name: GetBalanceForUpdate :one
 SELECT warehouse_id, product_id, qty, avg_cost, updated_at 

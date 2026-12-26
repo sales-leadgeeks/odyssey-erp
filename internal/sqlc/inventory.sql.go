@@ -256,17 +256,18 @@ func (q *Queries) InsertTransaction(ctx context.Context, arg InsertTransactionPa
 
 const movementCost = `-- name: MovementCost :one
 SELECT l.unit_cost FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id = t.id
-WHERE t.code = $1 AND l.product_id = $2 LIMIT 1
+WHERE t.code = $1 AND l.product_id = $2 AND t.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $3) LIMIT 1
 `
 
 type MovementCostParams struct {
-	Code      string `json:"code"`
-	ProductID int64  `json:"product_id"`
+	Code        string `json:"code"`
+	ProductID   int64  `json:"product_id"`
+	WarehouseID int64  `json:"warehouse_id"`
 }
 
-// The unit cost at which a movement booked a product.
+// The unit cost at which a movement of the company of a warehouse booked a product.
 func (q *Queries) MovementCost(ctx context.Context, arg MovementCostParams) (pgtype.Numeric, error) {
-	row := q.db.QueryRow(ctx, movementCost, arg.Code, arg.ProductID)
+	row := q.db.QueryRow(ctx, movementCost, arg.Code, arg.ProductID, arg.WarehouseID)
 	var unit_cost pgtype.Numeric
 	err := row.Scan(&unit_cost)
 	return unit_cost, err

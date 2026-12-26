@@ -248,16 +248,16 @@ func (r *txRepo) EstimateLots(ctx context.Context, warehouseID, productID int64)
 	return r.queries.EstimateLots(ctx, sqlc.EstimateLotsParams{WarehouseID: warehouseID, ProductID: productID})
 }
 
-func (r *txRepo) HoldMovements(ctx context.Context, codes []string) error {
-	return r.queries.HoldMovements(ctx, codes)
+func (r *txRepo) HoldMovements(ctx context.Context, warehouseIDs []int64, codes []string) error {
+	return r.queries.HoldMovements(ctx, sqlc.HoldMovementsParams{Codes: codes, WarehouseIds: warehouseIDs})
 }
 
 func (r *txRepo) RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error) {
 	return r.queries.RefusesExpiredLots(ctx, warehouseID)
 }
 
-func (r *txRepo) LotsThatLeft(ctx context.Context, code string, productID int64) ([]lotShare, int64, error) {
-	rows, err := r.queries.LotsThatLeft(ctx, sqlc.LotsThatLeftParams{Code: code, ProductID: productID})
+func (r *txRepo) LotsThatLeft(ctx context.Context, warehouseID int64, code string, productID int64) ([]lotShare, int64, error) {
+	rows, err := r.queries.LotsThatLeft(ctx, sqlc.LotsThatLeftParams{WarehouseID: warehouseID, Code: code, ProductID: productID})
 	if err != nil {
 		return nil, 0, err
 	}
