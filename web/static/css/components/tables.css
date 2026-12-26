@@ -93,7 +93,6 @@
     text-align: right;
 }
 
-/* Row actions appear on hover */
 /* Compact mode */
 .table--compact thead th,
 .table--compact tbody td {
