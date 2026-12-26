@@ -58,16 +58,22 @@ Do not pass `*sqlc.Queries`, `sqlc.*Params`, or `pgtype.*` values through servic
 domain, or handler interfaces. Define a local input/row contract and map it in
 the repository implementation instead.
 
-Scope by-id queries in SQL, not only in the service: a query in `sql/queries/*.sql`
-that reads or writes a company-scoped table `WHERE id = ...` must also compare
-`company_id` with a parameter (child tables join their company-bearing parent). To
-select the company and compare it afterwards is not enough. `make tenancy-check`
-(part of `make release-check`) runs `scripts/tenancycheck`, which learns the
-company-scoped tables from `migrations/*.up.sql` and fails on any unscoped by-id
-query. The list of exceptions, `scripts/tenancycheck/allowlist.txt`, is empty: pass
-the company down to the query instead of adding to it. A job that was queued without
-a company asks for it with a `CompanyOf...` query, which returns nothing else. The
-check does not see SQL that is written in Go.
+Scope queries in SQL, not only in the service: whatever names a row of a
+company-scoped table, by its id, its number or code, or the id of its parent, must
+also compare `company_id` with a parameter (child tables join their company-bearing
+parent). To select the company and compare it afterwards is not enough, and neither
+is `$1 = 0 OR company_id = $1`. A change that finds no row has to fail: see
+`shared.Changed` and `shared.ChangedBy`. `make tenancy-check` (part of
+`make release-check`) runs `scripts/tenancycheck`, which learns the company-scoped
+tables from `migrations/*.up.sql` and looks at `sql/queries` and at the SQL that is
+written in Go. The list of exceptions, `scripts/tenancycheck/allowlist.txt`, is
+empty: pass the company down to the query instead of adding to it. A job that was
+queued without a company asks for it with a `CompanyOf...` query, which returns
+nothing else.
+
+The check does not see lists that are not limited to a company at all, the lines of a
+document that have no `company_id` of their own, and what is sent to a transaction
+(`tx`): lock the row that it is about in its company first.
 
 ## 4. Testing
 

@@ -109,9 +109,10 @@ func TestCheck(t *testing.T) {
 		{"by-id on table without company_id passes", `SELECT id, code FROM units WHERE id = $1;`, false},
 		{"child table by-id passes", `UPDATE work_order_tasks SET note = $2 WHERE id = $1;`, false},
 		{"child-join query passes", `SELECT t.id, t.note FROM work_orders wo JOIN work_order_tasks t ON t.work_order_id = wo.id WHERE t.id = $1 AND wo.company_id = $2;`, false},
-		{"insert skipped", `INSERT INTO work_orders (company_id, title) SELECT company_id, title FROM work_orders WHERE id = $1 ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title;`, false},
+		{"plain insert passes", `INSERT INTO work_orders (company_id, title) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title;`, false},
+		{"insert that copies a row flagged", `INSERT INTO work_orders (company_id, title) SELECT company_id, title FROM work_orders WHERE id = $1;`, true},
 		{"for update is not a target", `SELECT id FROM work_order_tasks WHERE id = $1 FOR UPDATE;`, false},
-		{"filter on other id column passes", `SELECT id FROM work_orders WHERE asset_id = $1;`, false},
+		{"rows of a parent flagged", `SELECT id FROM work_orders WHERE asset_id = $1;`, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,16 +166,45 @@ SELECT * FROM work_orders WHERE id = $1;
 -- name: GetWOScoped :one
 SELECT * FROM work_orders WHERE id = $1 AND company_id = $2;
 `)
+	write("internal/cmms/repository.go", `package cmms
 
+func (r *Repo) Title(ctx context.Context, id int64) {
+	r.db.QueryRow(ctx, "SELECT title FROM work_orders WHERE id=$1", id)
+}
+
+func (r *Repo) Rename(ctx context.Context, companyID, id int64) {
+	r.db.Exec(ctx, "UPDATE work_orders SET title='x' WHERE id=$1 AND company_id=$2", id, companyID)
+}
+
+func close(ctx context.Context, tx pgx.Tx, id int64) {
+	tx.Exec(ctx, "UPDATE work_orders SET title='x' WHERE id=$1", id)
+}
+
+func (r *Repo) List(ctx context.Context, order string, id int64) {
+	r.db.Query(ctx, "SELECT id FROM work_orders WHERE id=$1 ORDER BY "+order, id)
+}
+`)
+	write("internal/cmms/repository_test.go", `package cmms
+
+func seed(db DB) { db.Exec(ctx, "DELETE FROM work_orders WHERE id=$1", 1) }
+`)
+	write("internal/sqlc/cmms.sql.go", `package sqlc
+
+func (q *Queries) GetWO(ctx context.Context, id int64) {
+	q.db.QueryRow(ctx, "SELECT * FROM work_orders WHERE id = $1", id)
+}
+`)
+
+	const inGo = "internal/cmms/repository.go:4 Title work_orders\ninternal/cmms/repository.go:16 List work_orders\n"
 	var out, errOut bytes.Buffer
 	if code := run(root, "allow.txt", &out, &errOut); code != 1 {
 		t.Fatalf("exit = %d, want 1 (stderr %q)", code, errOut.String())
 	}
-	if got, want := out.String(), "sql/queries/cmms.sql:1 GetWO work_orders\n"; got != want {
+	if got, want := out.String(), "sql/queries/cmms.sql:1 GetWO work_orders\n"+inGo; got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
 
-	write("allow.txt", "sql/queries/cmms.sql:GetWO # pre-existing\nsql/queries/cmms.sql:Old # stale\n")
+	write("allow.txt", "internal/cmms/repository.go:Title # pre-existing\ninternal/cmms/repository.go:List # pre-existing\nsql/queries/cmms.sql:GetWO # pre-existing\nsql/queries/cmms.sql:Old # stale\n")
 	out.Reset()
 	errOut.Reset()
 	if code := run(root, "allow.txt", &out, &errOut); code != 0 {
@@ -204,6 +234,118 @@ func TestTheFilterHasToNameTheCompany(t *testing.T) {
 		hits, _ := check([]queryBlock{{File: "x.sql", Name: "Q", SQL: sql}}, tables, nil)
 		if (len(hits) == 1) != flagged {
 			t.Errorf("flagged = %v, want %v: %s", len(hits) == 1, flagged, sql)
+		}
+	}
+}
+
+// TestWhatNamesARow: other ways than its id to name a row, or the rows of one that has a company.
+func TestWhatNamesARow(t *testing.T) {
+	tables := map[string]bool{"work_orders": true, "suppliers": true, "branches": true}
+	for sql, table := range map[string]string{
+		`SELECT id FROM work_orders WHERE $1 = id`:                                                                                               "work_orders",
+		`SELECT id FROM work_orders WHERE id = ANY($1)`:                                                                                          "work_orders",
+		`SELECT id FROM work_orders WHERE id = ANY(@ids::bigint[]) ORDER BY id`:                                                                  "work_orders",
+		`SELECT id FROM work_orders WHERE id IN ($1, $2)`:                                                                                        "work_orders",
+		`SELECT id FROM work_orders WHERE number = $1`:                                                                                           "work_orders",
+		`SELECT id FROM suppliers s WHERE s.tax_code = sqlc.arg(tax_code)`:                                                                       "suppliers",
+		`UPDATE work_orders SET status = 'DONE' WHERE plan_id = $1`:                                                                              "work_orders",
+		`SELECT u.id FROM units u JOIN work_orders w ON w.unit_id = u.id WHERE u.id = $1`:                                                        "work_orders", // the id of something else than the table of a company
+		`SELECT w.title FROM units u JOIN work_orders w ON w.unit_id = u.id WHERE w.id = $1`:                                                     "work_orders",
+		`SELECT u.code, (SELECT w.title FROM work_orders w WHERE w.id = $1) FROM units u`:                                                        "work_orders", // in the list
+		`SELECT EXISTS (SELECT 1 FROM work_orders WHERE id = $1)`:                                                                                "work_orders",
+		`WITH w AS (SELECT * FROM work_orders WHERE id = $1) SELECT title FROM w`:                                                                "work_orders",
+		`SELECT id FROM work_orders WHERE id = $1 AND company_id = $2 UNION ALL SELECT id FROM suppliers WHERE id = $1`:                          "suppliers", // a part of its own
+		`DELETE FROM work_orders USING suppliers s WHERE work_orders.id = $1 AND s.id = work_orders.supplier_id`:                                 "work_orders",
+		`SELECT EXTRACT(YEAR FROM w.day) FROM work_orders w WHERE w.id = $1`:                                                                     "work_orders",
+		`UPDATE work_orders SET title = $2, supplier_id = $3 WHERE company_id = $1`:                                                              "", // to set a column names nothing
+		`SELECT id FROM work_orders WHERE status = $1 AND user_id = $2`:                                                                          "", // somebody's, in every company
+		`SELECT id FROM work_orders WHERE role_id = $1`:                                                                                          "",
+		`SELECT code FROM units WHERE code = $1`:                                                                                                 "",
+		`SELECT id FROM work_orders WHERE title = 'WHERE id = $1'`:                                                                               "", // a text
+		`SELECT t.note FROM work_order_tasks t WHERE t.id = $1 AND EXISTS (SELECT 1 FROM work_orders w WHERE w.id = t.work_order_id)`:            "", // by the id of its task
+		`SELECT w.id FROM work_orders w WHERE w.company_id = $1 AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = w.supplier_id AND s.id = $2)`: "", // around it
+	} {
+		if got := rowOf(sql, tables, true); got != table {
+			t.Errorf("rowOf = %q, want %q: %s", got, table, sql)
+		}
+	}
+}
+
+// TestWhatSaysWhose: what counts as naming the company, and what only looks like it.
+func TestWhatSaysWhose(t *testing.T) {
+	tables := map[string]bool{"work_orders": true, "suppliers": true, "branches": true, "elimination_rules": true, "journal_lines": true}
+	const row = `SELECT w.id FROM work_orders w WHERE w.id = $1 AND `
+	for sql, flagged := range map[string]bool{
+		row + `w.company_id = $2`:                                               false,
+		row + `w.company_id = ANY($2)`:                                          false,
+		row + `w.company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)`:         false,
+		row + `COALESCE(w.company_id, $2) = $2`:                                 false,
+		row + `(w.company_id = $2 OR w.company_id IS NULL)`:                     false,
+		row + `($2 = 0 OR w.company_id = $2)`:                                   true, // everybody's for a 0
+		row + `($2::bigint IS NULL OR w.company_id = $2)`:                       true,
+		row + `(w.company_id = $2 OR $2 = 0)`:                                   true,
+		row + `($3 OR w.company_id = $2)`:                                       true,
+		row + `w.company_id IS DISTINCT FROM $2`:                                true,
+		row + `w.company_id <> $2`:                                              true,
+		row + `w.company_id = (SELECT company_id FROM suppliers WHERE id = $2)`: true, // that of another row
+		row + `w.company_id = (SELECT b.company_id FROM warehouses h JOIN branches b ON b.id = h.branch_id WHERE h.id = $2)`:         false,
+		row + `w.company_id = ANY(SELECT b.company_id FROM warehouses h JOIN branches b ON b.id = h.branch_id WHERE h.id = ANY($2))`: false,
+		row + `w.approver_id = 1 AND w.user_id = $2`: false, // somebody asks for their own
+		row + `(w.user_id = $2 OR w.done)`:           true,
+		`SELECT w.id FROM work_orders w JOIN companies c ON c.id = w.company_id WHERE w.id = $1 AND c.id = $2`: false,
+		`SELECT id FROM elimination_rules WHERE id = $1 AND $2 IN (source_company_id, target_company_id)`:      false,
+		`SELECT je_id FROM journal_lines WHERE account_id = $1 AND dim_company_id = $2`:                        false,
+	} {
+		if got := rowOf(sql, tables, true) != ""; got != flagged {
+			t.Errorf("flagged = %v, want %v: %s", got, flagged, sql)
+		}
+	}
+}
+
+// TestWhoAsksForTheOwner has to compare the answer. A query in sql/queries says in its name and its list that it returns
+// the company, and nothing else.
+func TestWhoAsksForTheOwner(t *testing.T) {
+	tables := map[string]bool{"work_orders": true}
+	for sql, flagged := range map[string][2]bool{ // in sql/queries, in Go
+		`SELECT c.id FROM companies c JOIN work_orders w ON w.company_id = c.id WHERE w.id = $1`: {false, false},
+		`SELECT company_id FROM work_orders WHERE id = $1`:                                       {true, false},
+		`SELECT id, company_id, branch_id FROM work_orders WHERE id = ANY($1)`:                   {true, false},
+		`SELECT COALESCE(w.company_id, w.branch_id) FROM work_orders w WHERE w.id = $1`:          {true, false},
+		`SELECT company_id, title FROM work_orders WHERE id = $1`:                                {true, true},
+		`SELECT id FROM work_orders WHERE id = $1`:                                               {true, true},
+		`SELECT COALESCE(company_id, supplier_id) FROM work_orders WHERE id = $1`:                {true, true},
+		`UPDATE work_orders SET title = $2 WHERE id = $1 RETURNING company_id`:                   {true, true},
+	} {
+		for i, inGo := range []bool{false, true} {
+			if got := rowOf(sql, tables, inGo) != ""; got != flagged[i] {
+				t.Errorf("in Go %v: flagged = %v, want %v: %s", inGo, got, flagged[i], sql)
+			}
+		}
+	}
+}
+
+// TestStatementsInGo: a transaction goes on with a row that it has found, and what is assembled at run time is checked as
+// far as it is known.
+func TestStatementsInGo(t *testing.T) {
+	tables := map[string]bool{"work_orders": true}
+	byID := `UPDATE work_orders SET title = $2 WHERE id = $1`
+	for _, c := range []struct {
+		on, sql string
+		flagged bool
+	}{
+		{"tx", byID, false},
+		{"t.tx", byID, false},
+		{"r.pool", byID, true},
+		{"db", byID, true},
+		{"r.ctx", byID, true},
+		{"", byID, true}, // kept in a variable
+		{"r.pool", "SELECT … FROM work_orders WHERE id=$ … AND company_id=$ … ", false},
+		{"r.pool", "SELECT … FROM work_orders WHERE id=$ … ", true},
+		{"r.pool", "SELECT id FROM work_orders WHERE … ", false},
+	} {
+		hits, _ := check([]queryBlock{{File: "internal/x/y.go", Name: "F", On: c.on, SQL: c.sql}}, tables, nil)
+		if (len(hits) == 1) != c.flagged {
+			t.Errorf("sent to %q: flagged = %v, want %v: %s", c.on, len(hits) == 1, c.flagged, c.sql)
 		}
 	}
 }
