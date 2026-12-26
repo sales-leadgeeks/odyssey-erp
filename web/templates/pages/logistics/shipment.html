@@ -1,0 +1,32 @@
+{{ define "pages/logistics/shipment.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+{{ $s := .Data.S }}{{ $order := printf "%s %s" $s.OrderKind $s.Order }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $s.Number }}</h1><p class="page-subtitle"><span data-verbatim>{{ or $s.From "—" }} → {{ or $s.To "—" }}</span> {{ template "partials/logistics/badge.html" $s.Status }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/shipments">Semua kiriman / All shipments</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card p-4 mb-6"><dl class="form-grid">
+            <div><dt class="form-label">Pesanan / Order</dt><dd>{{ if $s.Order }}<span>{{ template "partials/logistics/word.html" $s.OrderKind }}</span> {{ if and (eq $s.OrderKind "DELIVERY") (pathAllowed "GET /delivery/orders/{id}") }}<a href="/delivery/orders/{{ $s.OrderID }}" data-verbatim>{{ $s.Order }}</a>{{ else if and (eq $s.OrderKind "TRANSFER") (pathAllowed "GET /distribution/transfers/{id}") }}<a href="/distribution/transfers/{{ $s.OrderID }}" data-verbatim>{{ $s.Order }}</a>{{ else if and (eq $s.OrderKind "PURCHASE") (pathAllowed "GET /procurement/pos/{id}") }}<a href="/procurement/pos/{{ $s.OrderID }}" data-verbatim>{{ $s.Order }}</a>{{ end }}{{ else }}<span class="badge badge--warning">Belum dipilih / Not chosen</span>{{ end }}</dd></div>
+            <div><dt class="form-label">Muatan / Load</dt><dd data-verbatim>{{ or $s.Load "—" }}</dd></div>
+            <div><dt class="form-label">Dibawa oleh / Carried by</dt><dd data-verbatim>{{ or $s.By "—" }}</dd></div>
+            <div><dt class="form-label">Berat / Weight</dt><dd>{{ if $s.Weight }}{{ formatQuantity $s.Weight }} kg{{ else }}—{{ end }}</dd></div>
+            <div><dt class="form-label">Dikirim / Sent</dt><dd>{{ if $s.Left }}{{ formatDateTime $s.Left }}{{ else if $s.Leaves }}<span>{{ formatDateTime $s.Leaves }}</span> <span class="text-muted">rencana / planned</span>{{ else }}—{{ end }}</dd></div>
+            <div><dt class="form-label">Tiba / Arrived</dt><dd>{{ if $s.Landed }}{{ formatDateTime $s.Landed }}{{ else if $s.Due }}<span>{{ formatDateTime $s.Due }}</span> <span class="text-muted">diharapkan / expected</span>{{ else }}—{{ end }}</dd></div>
+            <div><dt class="form-label">Barang / Goods</dt><dd data-verbatim>{{ or $s.Goods "—" }}</dd></div>
+            {{ if $s.Notes }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $s.Notes }}</dd></div>{{ end }}
+        </dl></section>
+        {{ if $d.Can.Plan }}
+        <section class="card p-4" aria-labelledby="order-title">
+            <h2 class="card__title" id="order-title">Untuk pesanan yang mana? / For which order?</h2>
+            <form method="post" action="/logistics/shipments/{{ $s.ID }}/order" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <select class="form-select" name="order" aria-label="Pesanan / Order"><option data-bilingual value="">Tidak ada / None</option>{{ $found := false }}{{ range $d.Orders }}<option value="{{ .Label }}"{{ if eq .Label $order }}{{ $found = true }} selected{{ end }}>{{ .Number }} — {{ .Party }}</option>{{ end }}{{ if and $s.Order (not $found) }}<option value="{{ $order }}" selected>{{ $s.Order }}</option>{{ end }}</select>
+                <button type="submit" class="btn btn--secondary">Simpan / Save</button></form>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

@@ -306,7 +306,7 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 ### Procurement, freight, logistics
 | Id | Title | Needs | Status |
 |---|---|---|---|
-| PL-1 (L) | Carriers, drivers, fleets, vehicles, trips from planned to completed on pages; the vehicle form offers a made-up fleet; dead links in `fleet_management.html`, `trip_management.html`, `freight_charges.html`; carrier linked to a supplier, shipment to an order | | todo |
+| PL-1 (L) | Carriers, drivers, fleets, vehicles, trips from planned to completed on pages; the vehicle form offers a made-up fleet; dead links in `fleet_management.html`, `trip_management.html`, `freight_charges.html`; carrier linked to a supplier, shipment to an order | | done (merged with this commit, migration 000236, `cmd/odyssey/trips_integration_test.go`) |
 | PL-2 (L) | Freight charge to landed cost to stock value and ledger (S-45): "Invoice & Post to GL" only changes a status, `CalculateAndCreateLandedCost` has no caller; carrier's bill as a payable; one page that traces order, freight, receipt, landed cost, variance, invoice, payment; `/api/freight/rate-cards/{id}` is checked against the wrong table (`record_access.go`) | PL-1 | todo |
 | PL-3 (M) | Page that shows per order what is left on goods received not invoiced, and clears differences between receipt and invoice from goods received not invoiced (decision 29) | | done (this commit, migration 000247, `TestGoodsReceivedAndNotInvoiced`, `TestWhatIsLeftIsWhatTheDocumentsSay`) |
 | PL-4 (M) | Contracts on pages, from draft over approval by somebody else to active; approval of an order looks at its variances (`CheckAndCreatePOVariances` has no caller) | | todo |

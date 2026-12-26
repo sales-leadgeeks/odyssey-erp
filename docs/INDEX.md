@@ -42,6 +42,7 @@ Detailed guides for various business domains and technical workflows.
 * [Procurement](./guides/procurement.md)
 * [Procurement Logistics Depth Plan](./guides/procurement-logistics-depth-plan.md)
 * [Distribution](./guides/distribution.md)
+* [Carriers, vehicles and trips](./guides/logistics.md)
 * [Manufacturing MRP](./guides/manufacturing-mrp.md)
 * [Manufacturing Governance Index](./guides/INDEX-MANUFACTURING-GOVERNANCE.md)
 * [Manufacturing Governance Plan](./guides/manufacturing-governance-plan.md)

@@ -63,7 +63,7 @@ under `/inventory/transfers` moves them at once.
 | New, change | `distribution.transfers.create` | A draft with products, quantities, and lots if they are known. Only its creator changes it. Nothing moves. |
 | Approve | `distribution.transfers.approve` | Somebody other than the creator, administrators included. |
 | Cancel | `.create` or `.approve` | With a reason, until something has left. |
-| Send | `distribution.transfers.dispatch` | What really leaves, not more than was approved. It is taken from the stock at its average cost and with its lots. A quality hold keeps it there, unless the destination is on hold as well. A vehicle with its driver, or a carrier, can be named. |
+| Send | `distribution.transfers.dispatch` | What really leaves, not more than was approved. It is taken from the stock at its average cost and with its lots. A quality hold keeps it there, unless the destination is on hold as well. A vehicle with its driver, or a carrier, can be named; those of the [trip](logistics.md#trips) that carries it are proposed. |
 | Receive | `distribution.transfers.receive` | In one or several parts, together not more than was sent. The goods are in stock at the destination at the cost at which they left, with their lots and expiry dates. The order is complete with the last part. |
 | Close | `distribution.transfers.close` | What is still on its way is written off, with a reason. This cannot be undone. |
 
@@ -143,5 +143,5 @@ DISTRIBUTION_TEST_DSN="$PG_DSN" \
 Transfer orders are tested over HTTP with stock, lots and journals in
 `cmd/odyssey/transfers_integration_test.go`.
 
-Remaining work includes loads that carry transfer orders, proof of delivery, carrier API execution, freight costing, and planner/dispatcher SSR
-workbenches.
+Remaining work includes loads that carry transfer orders, proof of delivery, carrier API execution, freight costing, and pages for planners.
+Carriers, vehicles and trips have [a guide of their own](logistics.md).

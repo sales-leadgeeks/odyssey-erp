@@ -1,76 +1,21 @@
-{{ define "pages/logistics/rate_cards.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Rate Cards - Freight Finance{{ end }}
-
+{{ define "pages/logistics/rate_cards.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
 <div class="page-container">
     <header class="page-header">
-        <div class="page-header__content">
-            <h1 class="page-title">Rate Cards</h1>
-            <p class="page-subtitle">Configure freight pricing by route, carrier, and service level.</p>
-        </div>
-        <div class="page-header__actions">
-            {{ if pathAllowed "GET /logistics/rate-cards/new" }}<a href="/logistics/rate-cards/new" class="btn btn--primary">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                New Rate Card
-            </a>{{ end }}
-        </div>
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Harga angkutan menurut rute, ekspedisi, dan tingkat layanan. / The price of transport by route, carrier and service level.</p></div>
+        <div class="page-header__actions">{{ if pathAllowed "GET /logistics/rate-cards/new" }}<a href="/logistics/rate-cards/new" class="btn btn--primary">Tarif baru / New rate card</a>{{ end }}</div>
     </header>
-
-    <div class="page-content">
-        <div class="card table-wrap">
-            <table class="table" aria-label="Rate Cards">
-                <thead>
-                    <tr>
-                        <th>Route</th>
-                        <th>Carrier</th>
-                        <th>Service Level</th>
-                        <th>Base Rate</th>
-                        <th>Per Kg</th>
-                        <th>Per CBM</th>
-                        <th>Weight Range</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {{ range .Data.RateCards }}
-                    <tr>
-                        <td>
-                            <div style="font-weight: 500;">{{ .OriginCity }} &rarr; {{ .DestinationCity }}</div>
-                            <small style="color: var(--color-gray-500);">{{ .OriginCountry }} - {{ .DestinationCountry }}</small>
-                        </td>
-                        <td>{{ if .CarrierID }}ID: {{ .CarrierID }}{{ else }}All Carriers{{ end }}</td>
-                        <td><span class="badge badge--primary">{{ .ServiceLevel }}</span></td>
-                        <td>{{ .Currency }} {{ .BaseRate }}</td>
-                        <td>{{ if .PerKgRate }}{{ .Currency }} {{ .PerKgRate }}{{ else }}-{{ end }}</td>
-                        <td>{{ if .PerCbmRate }}{{ .Currency }} {{ .PerCbmRate }}{{ else }}-{{ end }}</td>
-                        <td>
-                            <small>{{ if .MinWeightKg }}{{ .MinWeightKg }}kg{{ else }}0kg{{ end }} - {{ if .MaxWeightKg }}{{ .MaxWeightKg }}kg{{ else }}&infin;{{ end }}</small>
-                        </td>
-                        <td>
-                            {{ if .IsActive }}
-                                <span class="badge badge--success">Active</span>
-                            {{ else }}
-                                <span class="badge badge--gray">Inactive</span>
-                            {{ end }}
-                        </td>
-                        <td>
-                            <a href="/logistics/rate-cards/{{ .ID }}" class="btn btn--secondary btn--sm">View</a>
-                        </td>
-                    </tr>
-                    {{ else }}
-                    <tr>
-                        <td colspan="9" style="text-align: center; padding: 2rem;">
-                            <p>No rate cards configured.</p>
-                        </td>
-                    </tr>
-                    {{ end }}
-                </tbody>
-            </table>
-        </div>
-    </div>
+    <div class="page-content"><section class="card card-table"><div class="table-wrap"><table class="table">
+        <caption class="sr-only">Tarif pengiriman / Rate cards</caption>
+        <thead><tr><th scope="col">Rute / Route</th><th scope="col">Ekspedisi / Carrier</th><th scope="col">Layanan / Service</th><th scope="col" class="numeric-right">Tarif dasar / Base rate</th><th scope="col" class="numeric-right">Per kg</th><th scope="col" class="numeric-right">Per m³</th><th scope="col">Berat / Weight</th><th scope="col">Status</th></tr></thead>
+        <tbody>{{ range .Data.RateCards }}<tr>
+            <td data-verbatim>{{ .OriginCity }} → {{ .DestinationCity }}<br><small class="text-muted">{{ .OriginCountry }} – {{ .DestinationCountry }}</small></td>
+            <td>{{ if .Carrier }}<span data-verbatim>{{ .Carrier }}</span>{{ else }}Semua / All of them{{ end }}</td><td data-verbatim>{{ .ServiceLevel }}</td>
+            <td class="numeric-right">{{ formatCurrency .Currency (printf "%s" .BaseRate) }}</td><td class="numeric-right">{{ if .PerKgRate }}{{ formatCurrency .Currency (printf "%s" .PerKgRate) }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ if .PerCbmRate }}{{ formatCurrency .Currency (printf "%s" .PerCbmRate) }}{{ else }}—{{ end }}</td>
+            <td>{{ if .MinWeightKg }}{{ formatQuantity (printf "%s" .MinWeightKg) }}{{ else }}0{{ end }} – {{ if .MaxWeightKg }}{{ formatQuantity (printf "%s" .MaxWeightKg) }}{{ else }}∞{{ end }} kg</td>
+            <td>{{ if .IsActive }}<span class="badge badge--success">Aktif / Active</span>{{ else }}<span class="badge badge--neutral">Tidak aktif / Inactive</span>{{ end }}</td>
+        </tr>{{ else }}<tr><td colspan="8" class="table-empty">Belum ada tarif. / No rate cards.</td></tr>{{ end }}</tbody>
+    </table></div></section></div>
 </div>
 {{ end }}

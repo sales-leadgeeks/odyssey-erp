@@ -1642,6 +1642,7 @@ type Carrier struct {
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
 	CreatedBy             int64              `json:"created_by"`
 	UpdatedBy             int64              `json:"updated_by"`
+	SupplierID            pgtype.Int8        `json:"supplier_id"`
 }
 
 type CarrierRateCard struct {
@@ -5777,6 +5778,9 @@ type Shipment struct {
 	CreatedAt               pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt               pgtype.Timestamptz `json:"updated_at"`
 	CreatedBy               int64              `json:"created_by"`
+	DeliveryOrderID         pgtype.Int8        `json:"delivery_order_id"`
+	TransferOrderID         pgtype.Int8        `json:"transfer_order_id"`
+	PoID                    pgtype.Int8        `json:"po_id"`
 }
 
 type ShipmentLine struct {
@@ -6442,6 +6446,19 @@ type Trip struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 	CreatedBy         int64              `json:"created_by"`
+	Reason            string             `json:"reason"`
+}
+
+type TripCost struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	TripID    int64              `json:"trip_id"`
+	Kind      string             `json:"kind"`
+	Amount    pgtype.Numeric     `json:"amount"`
+	SpentOn   pgtype.Date        `json:"spent_on"`
+	Note      string             `json:"note"`
+	CreatedBy int64              `json:"created_by"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type TripStop struct {
@@ -6463,6 +6480,10 @@ type TripStop struct {
 	ActualDepartureAt pgtype.Timestamptz `json:"actual_departure_at"`
 	Notes             pgtype.Text        `json:"notes"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	DeliveryOrderID   pgtype.Int8        `json:"delivery_order_id"`
+	TransferOrderID   pgtype.Int8        `json:"transfer_order_id"`
+	LoadID            pgtype.Int8        `json:"load_id"`
+	WeightKg          pgtype.Numeric     `json:"weight_kg"`
 }
 
 type Unit struct {
