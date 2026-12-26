@@ -92,7 +92,7 @@ func (r *pgRepository) InvoiceWithholding(ctx context.Context, companyID, invoic
 // Without mayPost only what changes no journal can be chosen: what goes with a posted invoice does.
 func (s *Service) SetWithholding(ctx context.Context, companyID, invoiceID, typeID, actorID int64, mayPost bool) error {
 	ctx = shared.WithAuditCompany(ctx, companyID)
-	if _, err := s.ownInvoice(ctx, companyID, invoiceID); err != nil {
+	if _, err := s.repo.GetAPInvoice(ctx, companyID, invoiceID); err != nil {
 		return err
 	}
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {

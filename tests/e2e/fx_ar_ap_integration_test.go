@@ -70,7 +70,7 @@ func TestFXARAPDatabaseIntegration(t *testing.T) {
 	apService := ap.NewService(apRepo, procurement.NewService(nil, procurement.NewRepository(p), nil, nil, nil, nil, nil))
 	apService.SetFXResolver(resolver)
 	// An AP invoice must pass three-way matching before it can be posted.
-	matchRun, err := ap.NewMatchingService(apRepo).RunMatch(ctx, mustID(t, apInvoice), ids.userID)
+	matchRun, err := ap.NewMatchingService(apRepo).RunMatch(ctx, ids.companyID, mustID(t, apInvoice), ids.userID)
 	if err != nil {
 		t.Fatalf("run AP matching: %v", err)
 	}

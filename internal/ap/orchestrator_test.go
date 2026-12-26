@@ -65,9 +65,9 @@ func (f *orchestratorFakeRepo) ExceptionExists(_ context.Context, invoiceID int6
 	return false, nil
 }
 
-func (f *orchestratorFakeRepo) GetAPInvoice(ctx context.Context, id int64) (APInvoice, error) {
+func (f *orchestratorFakeRepo) GetAPInvoice(ctx context.Context, companyID, id int64) (APInvoice, error) {
 	f.getCalls++
-	return f.memoryAPRepo.GetAPInvoice(ctx, id)
+	return f.memoryAPRepo.GetAPInvoice(ctx, companyID, id)
 }
 
 func (f *orchestratorFakeRepo) GetActiveMatchingPolicy(ctx context.Context, companyID, supplierID, categoryID *int64) (*MatchingPolicy, error) {
@@ -130,6 +130,7 @@ func TestOrchestrator_ProcessInvoice(t *testing.T) {
 		name           string
 		setup          func(f *orchestratorFakeRepo)
 		createdBy      int64
+		company        *int64 // testCompany when nil
 		wantErr        error
 		wantAnyErr     bool
 		wantNoGet      bool
@@ -157,6 +158,31 @@ func TestOrchestrator_ProcessInvoice(t *testing.T) {
 			name:      "invoice not found",
 			setup:     func(f *orchestratorFakeRepo) { delete(f.invoices, invoiceID) },
 			createdBy: 123,
+			wantErr:   ErrInvoiceNotFound,
+		},
+		{
+			name:      "invoice of another company is not found",
+			createdBy: 123,
+			company:   int64Ptr(testCompany + 1),
+			wantErr:   ErrInvoiceNotFound,
+		},
+		{
+			name:         "task of an earlier release names no company",
+			createdBy:    123,
+			company:      int64Ptr(0),
+			wantRuns:     1,
+			wantPosts:    1,
+			wantPostedBy: 123,
+		},
+		{
+			name: "invoice without a company is not found",
+			setup: func(f *orchestratorFakeRepo) {
+				inv := f.invoices[invoiceID]
+				inv.CompanyID = nil
+				f.invoices[invoiceID] = inv
+			},
+			createdBy: 123,
+			company:   int64Ptr(0),
 			wantErr:   ErrInvoiceNotFound,
 		},
 		{
@@ -309,7 +335,11 @@ func TestOrchestrator_ProcessInvoice(t *testing.T) {
 			before := f.writes()
 			orchestrator := NewOrchestrator(NewMatchingService(f), NewExceptionService(f), NewService(f, nil), f)
 
-			err := orchestrator.ProcessInvoice(ctx, invoiceID, tc.createdBy)
+			company := testCompany
+			if tc.company != nil {
+				company = *tc.company
+			}
+			err := orchestrator.ProcessInvoice(ctx, company, invoiceID, tc.createdBy)
 
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
@@ -366,7 +396,7 @@ func TestOrchestrator_ProcessInvoiceRedeliveryIsIdempotent(t *testing.T) {
 			f.invoices[1] = APInvoice{ID: 1, CompanyID: &testCompany, POID: int64Ptr(4), Status: APStatusDraft, CreatedBy: 123, Total: tc.total}
 			orchestrator := NewOrchestrator(NewMatchingService(f), NewExceptionService(f), NewService(f, nil), f)
 			for i := 0; i < 3; i++ {
-				require.NoError(t, orchestrator.ProcessInvoice(ctx, 1, 123))
+				require.NoError(t, orchestrator.ProcessInvoice(ctx, testCompany, 1, 123))
 			}
 			require.Len(t, f.runs, tc.wantRuns)
 			require.Len(t, f.exceptions, tc.wantExceptions)
@@ -386,7 +416,7 @@ func TestOrchestrator_ProcessInvoiceBusyIsRetryable(t *testing.T) {
 
 	f.lockBusy = true
 	for i := 0; i < 3; i++ {
-		err := orchestrator.ProcessInvoice(ctx, 1, 123)
+		err := orchestrator.ProcessInvoice(ctx, testCompany, 1, 123)
 		require.Error(t, err, "busy must not look like success")
 		require.ErrorIs(t, err, ErrInvoiceProcessingBusy)
 		require.NotErrorIs(t, err, asynq.SkipRetry, "busy must be retried, not archived on first delivery")
@@ -400,8 +430,8 @@ func TestOrchestrator_ProcessInvoiceBusyIsRetryable(t *testing.T) {
 	// Once the holder is gone a retry converges: exactly one run and one
 	// auto-post, and any later redelivery is a no-op.
 	f.lockBusy = false
-	require.NoError(t, orchestrator.ProcessInvoice(ctx, 1, 123))
-	require.NoError(t, orchestrator.ProcessInvoice(ctx, 1, 123))
+	require.NoError(t, orchestrator.ProcessInvoice(ctx, testCompany, 1, 123))
+	require.NoError(t, orchestrator.ProcessInvoice(ctx, testCompany, 1, 123))
 	require.Len(t, f.runs, 1)
 	require.Len(t, f.posts, 1)
 	require.Equal(t, 2, f.releaseCalls)

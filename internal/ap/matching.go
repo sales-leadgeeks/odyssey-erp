@@ -82,14 +82,13 @@ func NewMatchingService(repo Repository) *MatchingService {
 	return &MatchingService{repo: repo}
 }
 
-// RunMatch compares an invoice with its order and stores the result. It always makes a new
+// RunMatch compares an invoice of the company with its order and stores the result. It always makes a new
 // run; the latest one counts.
-func (s *MatchingService) RunMatch(ctx context.Context, invoiceID int64, runBy int64) (MatchingRun, error) {
-	invoice, err := s.repo.GetAPInvoiceWithDetails(ctx, invoiceID)
+func (s *MatchingService) RunMatch(ctx context.Context, companyID, invoiceID, runBy int64) (MatchingRun, error) {
+	invoice, err := s.repo.GetAPInvoiceWithDetails(ctx, companyID, invoiceID)
 	if err != nil {
 		return MatchingRun{}, err
 	}
-	// An invoice without a company, of an earlier release, has the policies of all.
 	policy, err := s.repo.GetActiveMatchingPolicy(ctx, invoice.CompanyID, &invoice.SupplierID, nil)
 	if err != nil {
 		return MatchingRun{}, err

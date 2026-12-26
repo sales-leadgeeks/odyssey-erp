@@ -83,6 +83,8 @@ type Querier interface {
 	CloseSupersededExceptions(ctx context.Context, arg CloseSupersededExceptionsParams) error
 	CloseWorkOrder(ctx context.Context, arg CloseWorkOrderParams) (int64, error)
 	CompanyCurrency(ctx context.Context, id int64) (string, error)
+	// Nothing but the company, for a task that an earlier release has queued without it.
+	CompanyOfAPInvoice(ctx context.Context, id int64) (int64, error)
 	// Nothing but the company, for what knows a connection by its id alone: the webhook of a
 	// provider, whose signature is checked next, the event that it leaves behind, and the tasks
 	// that an earlier release has queued.
@@ -329,8 +331,8 @@ type Querier interface {
 	// The company is derived from the invoice first, with the supplier fallback
 	// retained for invoices created before company_id was populated.
 	GetAPExceptionForCompany(ctx context.Context, arg GetAPExceptionForCompanyParams) (ApException, error)
-	GetAPInvoice(ctx context.Context, id int64) (GetAPInvoiceRow, error)
-	GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, id int64) (GetAPInvoiceBalanceWithDebitNotesRow, error)
+	GetAPInvoice(ctx context.Context, arg GetAPInvoiceParams) (GetAPInvoiceRow, error)
+	GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, arg GetAPInvoiceBalanceWithDebitNotesParams) (GetAPInvoiceBalanceWithDebitNotesRow, error)
 	GetAPInvoiceByNumber(ctx context.Context, number string) (GetAPInvoiceByNumberRow, error)
 	GetAPPayment(ctx context.Context, id int64) (GetAPPaymentRow, error)
 	GetARInvoice(ctx context.Context, id int64) (GetARInvoiceRow, error)
@@ -909,7 +911,7 @@ type Querier interface {
 	// A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
 	LockMovementOfSerials(ctx context.Context, arg LockMovementOfSerialsParams) (LockMovementOfSerialsRow, error)
 	// One invoice of an order is posted at a time.
-	LockOrderForPosting(ctx context.Context, invoiceID int64) error
+	LockOrderForPosting(ctx context.Context, arg LockOrderForPostingParams) error
 	// Locks the return row before its credit-note check and status change.
 	LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error)
 	// Nobody edits, confirms or cancels an order while its credit is checked.
@@ -1065,10 +1067,6 @@ type Querier interface {
 	// ended, gives way to the new entry; the same one again is left for the insert to refuse.
 	ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACLParams) ([]ReplaceDocumentACLRow, error)
 	ResetCloseRunChecklist(ctx context.Context, runID int64) error
-	// Lock the current exception, apply one terminal transition, and append its
-	// resolution evidence in the same statement/transaction. A terminal row is
-	// deliberately not transitioned a second time.
-	ResolveAPException(ctx context.Context, arg ResolveAPExceptionParams) (int64, error)
 	// The company predicate is applied while acquiring the row lock; a
 	// cross-company ID therefore cannot be updated or generate an event.
 	ResolveAPExceptionForCompany(ctx context.Context, arg ResolveAPExceptionForCompanyParams) (int64, error)
@@ -1133,7 +1131,6 @@ type Querier interface {
 	// Legacy non-terminal state update. Terminal transitions must use the
 	// company-scoped resolver so immutable resolution evidence cannot be bypassed.
 	UpdateAPExceptionStatusForCompany(ctx context.Context, arg UpdateAPExceptionStatusForCompanyParams) (int64, error)
-	UpdateAPInvoiceDuplicateStatus(ctx context.Context, arg UpdateAPInvoiceDuplicateStatusParams) error
 	UpdateAPStatus(ctx context.Context, arg UpdateAPStatusParams) error
 	UpdateARStatus(ctx context.Context, arg UpdateARStatusParams) error
 	UpdateAccountingPeriodStatus(ctx context.Context, arg UpdateAccountingPeriodStatusParams) error

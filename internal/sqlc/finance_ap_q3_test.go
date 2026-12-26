@@ -85,26 +85,6 @@ func TestUpdateAPExceptionStatusForCompanyWritesOnlyScopedRows(t *testing.T) {
 	require.NoError(t, db.ExpectationsWereMet())
 }
 
-func TestResolveAPExceptionAppendsResolutionEventAtomically(t *testing.T) {
-	db, err := pgxmock.NewPool()
-	require.NoError(t, err)
-	defer db.Close()
-
-	db.ExpectQuery("WITH target AS MATERIALIZED").
-		WithArgs("RESOLVED", "quantity confirmed", int64(2), int64(101)).
-		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(int64(501)))
-
-	eventID, err := New(db).ResolveAPException(context.Background(), ResolveAPExceptionParams{
-		ToStatus:    "RESOLVED",
-		Comment:     "quantity confirmed",
-		ResolvedBy:  2,
-		ExceptionID: 101,
-	})
-	require.NoError(t, err)
-	require.Equal(t, int64(501), eventID)
-	require.NoError(t, db.ExpectationsWereMet())
-}
-
 func TestResolveAPExceptionForCompanyScopesTransitionAndEvent(t *testing.T) {
 	db, err := pgxmock.NewPool()
 	require.NoError(t, err)
@@ -132,14 +112,15 @@ func TestResolveAPExceptionReturnsNoRowsForAlreadyTerminalException(t *testing.T
 	defer db.Close()
 
 	db.ExpectQuery("WITH target AS MATERIALIZED").
-		WithArgs("RESOLVED", "duplicate attempt", int64(2), int64(101)).
+		WithArgs("RESOLVED", "duplicate attempt", int64(2), int64(101), int64(7)).
 		WillReturnError(pgx.ErrNoRows)
 
-	_, err = New(db).ResolveAPException(context.Background(), ResolveAPExceptionParams{
+	_, err = New(db).ResolveAPExceptionForCompany(context.Background(), ResolveAPExceptionForCompanyParams{
 		ToStatus:    "RESOLVED",
 		Comment:     "duplicate attempt",
 		ResolvedBy:  2,
 		ExceptionID: 101,
+		CompanyID:   7,
 	})
 	require.ErrorIs(t, err, pgx.ErrNoRows)
 	require.NoError(t, db.ExpectationsWereMet())

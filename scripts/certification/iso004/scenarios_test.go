@@ -403,7 +403,7 @@ var citationAnchors = map[string]string{
 	"internal/documents/ocr.go:106-107":  "does not match document version",
 	"jobs/document_ocr.go:62":            "ProcessOCRJob",
 	"internal/ap/orchestrator.go:94-101": "ErrActorMismatch",
-	"jobs/ap_invoice.go:124-128":         "asynq.SkipRetry",
+	"jobs/ap_invoice.go:129-133":         "asynq.SkipRetry",
 	"cmd/worker/main.go:716":             "ap.ErrActorMismatch",
 	"cmd/worker/main.go:302-312":         "TypeCashForecastRefresh",
 	"cmd/worker/main.go:346-348":         "ReleaseProfileV010Core",

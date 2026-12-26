@@ -95,13 +95,12 @@ func (s *ExceptionService) GetExceptionForCompany(ctx context.Context, companyID
 	return s.repo.GetAPExceptionForCompany(ctx, companyID, id)
 }
 
-// ResolveExceptionWithComment decides about an exception, with the reason, which cannot be
-// changed afterwards.
-func (s *ExceptionService) ResolveExceptionWithComment(ctx context.Context, id int64, resolvedBy int64, resolution, comment string) error {
-	return s.resolveException(ctx, 0, id, resolvedBy, resolution, comment)
-}
-
-func (s *ExceptionService) resolveException(ctx context.Context, companyID, id, resolvedBy int64, resolution, comment string) error {
+// ResolveExceptionForCompanyWithComment decides about an exception of the company, with the
+// reason, which cannot be changed afterwards. Both are written in one transaction.
+func (s *ExceptionService) ResolveExceptionForCompanyWithComment(ctx context.Context, companyID, id, resolvedBy int64, resolution, comment string) error {
+	if companyID <= 0 {
+		return ErrExceptionCompanyScopeRequired
+	}
 	if resolvedBy <= 0 {
 		return ErrExceptionResolverRequired
 	}
@@ -110,13 +109,7 @@ func (s *ExceptionService) resolveException(ctx context.Context, companyID, id, 
 		return ErrInvalidExceptionResolution
 	}
 	comment = strings.TrimSpace(comment)
-	var exc APException
-	var err error
-	if companyID > 0 {
-		exc, err = s.repo.GetAPExceptionForCompany(ctx, companyID, id)
-	} else {
-		exc, err = s.repo.GetAPException(ctx, id)
-	}
+	exc, err := s.repo.GetAPExceptionForCompany(ctx, companyID, id)
 	if err != nil {
 		return err
 	}
@@ -129,7 +122,7 @@ func (s *ExceptionService) resolveException(ctx context.Context, companyID, id, 
 	if resolution == "RESOLVED" {
 		// Accepting a difference pays more than was agreed. Neither who made the invoice
 		// decides that, nor anybody who has filled it in.
-		invoice, err := s.repo.GetAPInvoice(ctx, exc.APInvoiceID)
+		invoice, err := s.repo.GetAPInvoice(ctx, companyID, exc.APInvoiceID)
 		if err != nil {
 			return err
 		}
@@ -143,20 +136,8 @@ func (s *ExceptionService) resolveException(ctx context.Context, companyID, id, 
 	}
 
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if companyID > 0 {
-			return tx.ResolveAPExceptionForCompany(ctx, companyID, id, resolution, resolvedBy, comment)
-		}
-		return tx.ResolveAPException(ctx, id, resolution, resolvedBy, comment)
+		return tx.ResolveAPExceptionForCompany(ctx, companyID, id, resolution, resolvedBy, comment)
 	})
-}
-
-// ResolveExceptionForCompanyWithComment performs a tenant-scoped terminal
-// transition and appends its comment in the same database transaction.
-func (s *ExceptionService) ResolveExceptionForCompanyWithComment(ctx context.Context, companyID, id, resolvedBy int64, resolution, comment string) error {
-	if companyID <= 0 {
-		return ErrExceptionCompanyScopeRequired
-	}
-	return s.resolveException(ctx, companyID, id, resolvedBy, resolution, comment)
 }
 
 // ListResolutionEventsForCompany returns append-only terminal-resolution

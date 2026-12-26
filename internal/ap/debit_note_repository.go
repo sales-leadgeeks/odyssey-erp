@@ -50,7 +50,7 @@ func (r *pgRepository) CreateAPDebitNotesFromReturn(ctx context.Context, input C
 }
 
 func createDebitNote(ctx context.Context, q *sqlc.Queries, input CreateAPDebitNoteFromReturnInput, invoiceID int64, lines []CreateAPDebitNoteLineInput) (int64, error) {
-	invoice, err := q.GetAPInvoice(ctx, invoiceID)
+	invoice, err := q.GetAPInvoice(ctx, sqlc.GetAPInvoiceParams{ID: invoiceID, CompanyID: input.CompanyID})
 	if err != nil {
 		return 0, err
 	}

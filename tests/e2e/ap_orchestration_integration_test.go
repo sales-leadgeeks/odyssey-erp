@@ -241,7 +241,7 @@ func TestAPOrchestrationIntegration(t *testing.T) {
 			inv := createAPCaseInvoice(t, stack.svc, fix, tc)
 
 			// Forged actor before any processing: rejected with no writes.
-			err := stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.forgerID)
+			err := stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.forgerID)
 			require.ErrorIs(t, err, ap.ErrActorMismatch)
 			runs, excs := apCounts(t, p, inv.ID)
 			require.Zero(t, runs)
@@ -254,7 +254,7 @@ func TestAPOrchestrationIntegration(t *testing.T) {
 			// the retryable busy error immediately, with no write (it must not
 			// look like success: the holder could be an orphan).
 			firstErr := make(chan error, 1)
-			go func() { firstErr <- stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID) }()
+			go func() { firstErr <- stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID) }()
 			select {
 			case <-stack.barrier.entered:
 			case err := <-firstErr:
@@ -263,7 +263,7 @@ func TestAPOrchestrationIntegration(t *testing.T) {
 				t.Fatal("first delivery never reached the barrier")
 			}
 			secondErr := make(chan error, 1)
-			go func() { secondErr <- stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID) }()
+			go func() { secondErr <- stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID) }()
 			select {
 			case err := <-secondErr:
 				require.ErrorIs(t, err, ap.ErrInvoiceProcessingBusy)
@@ -277,19 +277,19 @@ func TestAPOrchestrationIntegration(t *testing.T) {
 
 			// The busy duplicate's retry (or any later redelivery) finds the
 			// work done and is a no-op.
-			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID))
-			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID))
+			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID))
+			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID))
 
 			assertAPOutcome(t, p, fix, inv.ID, tc)
 
 			// Forged actor after processing (including on a POSTED invoice).
-			err = stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.forgerID)
+			err = stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.forgerID)
 			require.ErrorIs(t, err, ap.ErrActorMismatch)
 
 			// Redelivery after a user resolved the exception creates nothing.
 			_, err = p.Exec(ctx, `UPDATE ap_exceptions SET status='RESOLVED', resolved_at=NOW() WHERE ap_invoice_id=$1`, inv.ID)
 			require.NoError(t, err)
-			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID))
+			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID))
 			runs, excs = apCounts(t, p, inv.ID)
 			require.Equal(t, tc.wantRuns, runs, "matching runs after resolved redelivery")
 			require.Equal(t, tc.wantExceptions, excs, "exceptions after resolved redelivery")
@@ -399,7 +399,7 @@ func TestAPOrchestrationOrphanedLockIsRetryable(t *testing.T) {
 			// Redeliveries while the orphan holds the lock: retryable busy
 			// error, no run, no exception, invoice untouched.
 			for attempt := 1; attempt <= 3; attempt++ {
-				err := stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID)
+				err := stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID)
 				require.Error(t, err, "attempt %d: a busy lock must never look like success", attempt)
 				require.ErrorIs(t, err, ap.ErrInvoiceProcessingBusy, "attempt %d", attempt)
 				require.NotErrorIs(t, err, asynq.SkipRetry, "attempt %d: busy must be retried", attempt)
@@ -412,11 +412,11 @@ func TestAPOrchestrationOrphanedLockIsRetryable(t *testing.T) {
 
 			// The orphan goes away; the next retry converges.
 			release()
-			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID))
+			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID))
 			assertAPOutcome(t, p, fix, inv.ID, tc)
 
 			// A further redelivery is a no-op.
-			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID))
+			require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID))
 			assertAPOutcome(t, p, fix, inv.ID, tc)
 		})
 	}
@@ -438,7 +438,7 @@ func TestAPOrchestrationTerminatedOrphanConverges(t *testing.T) {
 	appName := "ap-orphan-term-" + suffix
 	_, _ = holdOrphanedAPLock(t, appName, inv.ID)
 
-	err := stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID)
+	err := stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID)
 	require.ErrorIs(t, err, ap.ErrInvoiceProcessingBusy)
 
 	var terminated bool
@@ -449,7 +449,7 @@ func TestAPOrchestrationTerminatedOrphanConverges(t *testing.T) {
 		return p.QueryRow(ctx, `SELECT COUNT(*) FROM pg_stat_activity WHERE application_name = $1`, appName).Scan(&n) == nil && n == 0
 	}, 10*time.Second, 50*time.Millisecond)
 
-	require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, inv.ID, fix.creatorID))
+	require.NoError(t, stack.orchestrator.ProcessInvoice(ctx, fix.companyID, inv.ID, fix.creatorID))
 	assertAPOutcome(t, p, fix, inv.ID, tc)
 }
 

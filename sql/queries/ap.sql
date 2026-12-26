@@ -12,19 +12,24 @@ INSERT INTO ap_invoices (
 ) RETURNING id;
 
 -- name: UpdateAPStatus :exec
-UPDATE ap_invoices 
+UPDATE ap_invoices i
 SET status = $2, updated_at = NOW()
-WHERE id = $1;
+WHERE i.id = $1 AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint);
 
 -- name: PostAPInvoice :exec
-UPDATE ap_invoices 
+UPDATE ap_invoices i
 SET status = 'POSTED', posted_at = NOW(), posted_by = $2, updated_at = NOW()
-WHERE id = $1 AND status = 'DRAFT';
+WHERE i.id = $1 AND i.status = 'DRAFT' AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint);
 
 -- name: VoidAPInvoice :exec
-UPDATE ap_invoices 
+UPDATE ap_invoices i
 SET status = 'VOID', voided_at = NOW(), voided_by = $2, void_reason = $3, updated_at = NOW()
-WHERE id = $1 AND status IN ('DRAFT', 'POSTED');
+WHERE i.id = $1 AND i.status IN ('DRAFT', 'POSTED') AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint);
+
+-- name: CompanyOfAPInvoice :one
+-- Nothing but the company, for a task that an earlier release has queued without it.
+SELECT c.id FROM companies c WHERE c.id = (
+    SELECT COALESCE(i.company_id, s.company_id) FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = @id);
 
 -- name: GetAPInvoice :one
 SELECT 
@@ -35,7 +40,7 @@ SELECT
     created_by, created_at, updated_at 
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
-WHERE i.id = $1;
+WHERE i.id = @id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint;
 
 -- name: GetAPInvoiceByNumber :one
 SELECT 
@@ -267,6 +272,7 @@ SELECT
     (COALESCE(pa.paid_amount, 0) + COALESCE(dna.debit_amount, 0))::NUMERIC AS paid_amount,
     (i.total - COALESCE(pa.paid_amount, 0) - COALESCE(dna.debit_amount, 0))::NUMERIC AS balance
 FROM ap_invoices i
+JOIN suppliers s ON s.id = i.supplier_id
 LEFT JOIN (
     SELECT ap_invoice_id, SUM(amount) AS paid_amount
     FROM ap_payment_allocations
@@ -277,7 +283,7 @@ LEFT JOIN (
     FROM ap_debit_note_allocations
     GROUP BY ap_invoice_id
 ) dna ON dna.ap_invoice_id = i.id
-WHERE i.id = $1;
+WHERE i.id = @id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint;
 
 -- name: GenerateAPDebitNoteNumber :one
 SELECT generate_ap_debit_note_number();

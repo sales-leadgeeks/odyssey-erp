@@ -140,7 +140,7 @@ func TestRC11StagingSeedLetsARAndAPCaptureTax(t *testing.T) {
 	apService, orchestrator := rc11APServer(p)
 	apInvoice, err := apService.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{CompanyID: companyID, GRNID: grnID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: adminID, Number: "RC11-TAX-AP-1"})
 	require.NoError(t, err)
-	require.NoError(t, orchestrator.ProcessInvoice(ctx, apInvoice.ID, adminID))
+	require.NoError(t, orchestrator.ProcessInvoice(ctx, companyID, apInvoice.ID, adminID))
 	var status string
 	require.NoError(t, p.QueryRow(ctx, `SELECT status FROM ap_invoices WHERE id = $1`, apInvoice.ID).Scan(&status))
 	if status == string(ap.APStatusDraft) {

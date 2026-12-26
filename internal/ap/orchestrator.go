@@ -72,7 +72,7 @@ func NewOrchestrator(ms *MatchingService, es *ExceptionService, as *Service, rep
 // "re-run matching" action must call MatchingService.RunMatch directly, which
 // always creates a new run row; exceptions for that new run are keyed by the
 // new run ID and are therefore not suppressed by this dedupe.
-func (o *Orchestrator) ProcessInvoice(ctx context.Context, invoiceID, createdBy int64) error {
+func (o *Orchestrator) ProcessInvoice(ctx context.Context, companyID, invoiceID, createdBy int64) error {
 	release, acquired, err := o.repo.AcquireProcessingLock(ctx, invoiceID)
 	if err != nil {
 		return fmt.Errorf("acquire AP processing lock: %w", err)
@@ -83,7 +83,7 @@ func (o *Orchestrator) ProcessInvoice(ctx context.Context, invoiceID, createdBy 
 	}
 	defer release()
 
-	inv, err := o.repo.GetAPInvoice(ctx, invoiceID)
+	inv, err := o.invoice(ctx, companyID, invoiceID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrInvoiceNotFound) {
 			return fmt.Errorf("%w: id %d", ErrInvoiceNotFound, invoiceID)
@@ -112,7 +112,7 @@ func (o *Orchestrator) ProcessInvoice(ctx context.Context, invoiceID, createdBy 
 		return fmt.Errorf("load latest matching run: %w", err)
 	}
 	if run == nil {
-		matchRun, err := o.matchingService.RunMatch(ctx, invoiceID, actor)
+		matchRun, err := o.matchingService.RunMatch(ctx, *inv.CompanyID, invoiceID, actor)
 		if err != nil {
 			if errors.Is(err, ErrMatchingPolicyNotFound) {
 				return o.createExceptionOnce(ctx, APException{
@@ -148,12 +148,8 @@ func (o *Orchestrator) evaluateRun(ctx context.Context, inv APInvoice, actor int
 		if run.ActionRecommended != "AUTO_POST" {
 			return nil // somebody with finance.ap.post looks at it
 		}
-		var company int64 // an invoice without one cannot be posted, which the exception below reports
-		if inv.CompanyID != nil {
-			company = *inv.CompanyID
-		}
 		postErr := o.apService.PostAPInvoice(ctx, PostAPInvoiceInput{
-			CompanyID: company,
+			CompanyID: *inv.CompanyID,
 			InvoiceID: invoiceID,
 			PostedBy:  actor,
 			Automatic: true,
@@ -173,6 +169,18 @@ func (o *Orchestrator) evaluateRun(ctx context.Context, inv APInvoice, actor int
 		return nil
 	}
 	return nil
+}
+
+// invoice loads the invoice of a task. A task that an earlier release has queued names no
+// company, and finds it first. An invoice without a company is not found, as on every page.
+func (o *Orchestrator) invoice(ctx context.Context, companyID, invoiceID int64) (APInvoice, error) {
+	if companyID == 0 {
+		var err error
+		if companyID, err = o.repo.CompanyOfAPInvoice(ctx, invoiceID); err != nil {
+			return APInvoice{}, err
+		}
+	}
+	return o.repo.GetAPInvoice(ctx, companyID, invoiceID)
 }
 
 // createExceptionOnce creates exc unless an exception of the same type already

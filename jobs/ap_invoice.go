@@ -12,6 +12,7 @@ import (
 )
 
 type ProcessAPInvoicePayload struct {
+	CompanyID int64 `json:"company_id,omitempty"` // 0 in tasks of a release that did not name it
 	InvoiceID int64 `json:"invoice_id"`
 	CreatedBy int64 `json:"created_by"`
 }
@@ -60,9 +61,12 @@ func APInvoiceProcessTaskID(invoiceID int64) string {
 	return "ap-invoice-process:" + strconv.FormatInt(invoiceID, 10)
 }
 
-func EnqueueProcessAPInvoice(client *asynq.Client, invoiceID, createdBy int64) error {
+func EnqueueProcessAPInvoice(client *asynq.Client, companyID, invoiceID, createdBy int64) error {
 	if client == nil {
 		return errors.New("AP invoice queue client not configured")
+	}
+	if companyID <= 0 {
+		return errors.New("AP invoice company required")
 	}
 	if invoiceID <= 0 {
 		return errors.New("AP invoice id required")
@@ -71,6 +75,7 @@ func EnqueueProcessAPInvoice(client *asynq.Client, invoiceID, createdBy int64) e
 		return errors.New("AP invoice creator required")
 	}
 	payload, err := json.Marshal(ProcessAPInvoicePayload{
+		CompanyID: companyID,
 		InvoiceID: invoiceID,
 		CreatedBy: createdBy,
 	})
@@ -99,7 +104,7 @@ func EnqueueProcessAPInvoice(client *asynq.Client, invoiceID, createdBy int64) e
 // asynq.SkipRetry so they archive on first delivery. Every other error,
 // including ap.ErrInvoiceProcessingBusy (the per-invoice lock is held), is
 // returned as is so asynq retries it.
-func HandleProcessAPInvoice(processFn func(ctx context.Context, invoiceID, createdBy int64) error, permanentErrs ...error) asynq.HandlerFunc {
+func HandleProcessAPInvoice(processFn func(ctx context.Context, companyID, invoiceID, createdBy int64) error, permanentErrs ...error) asynq.HandlerFunc {
 	return func(ctx context.Context, t *asynq.Task) error {
 		if processFn == nil {
 			return fmt.Errorf("AP invoice processor not configured: %w", asynq.SkipRetry)
@@ -117,7 +122,7 @@ func HandleProcessAPInvoice(processFn func(ctx context.Context, invoiceID, creat
 		if p.CreatedBy <= 0 {
 			return fmt.Errorf("ap invoice process: invalid created_by %d: %w", p.CreatedBy, asynq.SkipRetry)
 		}
-		err := processFn(ctx, p.InvoiceID, p.CreatedBy)
+		err := processFn(ctx, p.CompanyID, p.InvoiceID, p.CreatedBy)
 		if err == nil {
 			return nil
 		}

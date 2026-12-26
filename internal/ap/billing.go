@@ -245,14 +245,14 @@ func (s *Service) EnterBill(ctx context.Context, in BilledInvoice) (MatchingRun,
 // MatchAgain compares a draft with its order as it is now. The result replaces the last one,
 // and what somebody decided about that.
 func (s *Service) MatchAgain(ctx context.Context, companyID, invoiceID, userID int64) (MatchingRun, error) {
-	invoice, err := s.ownInvoice(ctx, companyID, invoiceID)
+	invoice, err := s.repo.GetAPInvoice(ctx, companyID, invoiceID)
 	if err != nil {
 		return MatchingRun{}, err
 	}
 	if invoice.Status != APStatusDraft {
 		return MatchingRun{}, ErrInvalidStatus
 	}
-	run, err := NewMatchingService(s.repo).RunMatch(ctx, invoiceID, userID)
+	run, err := NewMatchingService(s.repo).RunMatch(ctx, companyID, invoiceID, userID)
 	if err != nil || run.Status != MatchException {
 		return run, err
 	}

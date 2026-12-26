@@ -94,19 +94,3 @@ func (q *Queries) GetOrderFacts(ctx context.Context, poID int64) ([]GetOrderFact
 	}
 	return items, nil
 }
-
-const updateAPInvoiceDuplicateStatus = `-- name: UpdateAPInvoiceDuplicateStatus :exec
-UPDATE ap_invoices
-SET duplicate_status = $2, updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateAPInvoiceDuplicateStatusParams struct {
-	ID              int64  `json:"id"`
-	DuplicateStatus string `json:"duplicate_status"`
-}
-
-func (q *Queries) UpdateAPInvoiceDuplicateStatus(ctx context.Context, arg UpdateAPInvoiceDuplicateStatusParams) error {
-	_, err := q.db.Exec(ctx, updateAPInvoiceDuplicateStatus, arg.ID, arg.DuplicateStatus)
-	return err
-}

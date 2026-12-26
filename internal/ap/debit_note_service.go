@@ -28,7 +28,7 @@ func (s *Service) ownDebitNote(ctx context.Context, companyID, id int64) (*APDeb
 	if err != nil {
 		return nil, APInvoice{}, err
 	}
-	invoice, err := s.ownInvoice(ctx, companyID, note.APInvoiceID)
+	invoice, err := s.repo.GetAPInvoice(ctx, companyID, note.APInvoiceID)
 	if errors.Is(err, ErrInvoiceNotFound) {
 		err = ErrDebitNoteNotFound
 	}

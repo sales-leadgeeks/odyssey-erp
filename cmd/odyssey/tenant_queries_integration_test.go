@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
 	periodclose "github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -104,6 +105,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		masterDataLookups(pool),
 		documentLookups(pool),
 		treasuryLookups(pool),
+		payableLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -357,7 +359,32 @@ func treasuryLookups(pool *pgxpool.Pool) []ownedLookup {
 	}
 }
 
-const boardPack = `INSERT INTO board_packs(company_id, period_id, template_id) SELECT p.company_id, p.id, t.id FROM accounting_periods p, board_pack_templates t LIMIT 1`
+func payableLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := ap.NewRepository(pool)
+	inTx := func(call func(ctx context.Context, tx ap.TxRepository, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return r.WithTx(ctx, func(ctx context.Context, tx ap.TxRepository) error { return call(ctx, tx, company, id) })
+		}
+	}
+	return []ownedLookup{
+		{name: "invoice of a supplier", table: "ap_invoices", call: found(r.GetAPInvoice)},
+		{name: "invoice of a supplier with its lines", table: "ap_invoices", call: found(r.GetAPInvoiceWithDetails)},
+		{name: "invoice of a supplier posted", table: "ap_invoices", insert: supplierInvoice, where: "status = 'DRAFT'", changes: true, call: inTx(func(ctx context.Context, tx ap.TxRepository, company, id int64) error {
+			return tx.PostAPInvoice(ctx, ap.PostAPInvoiceInput{CompanyID: company, InvoiceID: id, PostedBy: 1})
+		})},
+		{name: "invoice of a supplier void", table: "ap_invoices", insert: supplierInvoice, where: "status = 'DRAFT'", changes: true, call: inTx(func(ctx context.Context, tx ap.TxRepository, company, id int64) error {
+			return tx.VoidAPInvoice(ctx, ap.VoidAPInvoiceInput{CompanyID: company, InvoiceID: id, VoidedBy: 1, VoidReason: "suite"})
+		})},
+		{name: "invoice of a supplier paid", table: "ap_invoices", insert: supplierInvoice, where: "status = 'DRAFT'", changes: true, call: inTx(func(ctx context.Context, tx ap.TxRepository, company, id int64) error {
+			return tx.UpdateAPStatus(ctx, company, id, ap.APStatusPaid)
+		})},
+	}
+}
+
+const (
+	supplierInvoice = `INSERT INTO ap_invoices(company_id, number, supplier_id, total, due_at, status) SELECT company_id, 'SUITE', id, 1, CURRENT_DATE, 'DRAFT' FROM suppliers WHERE company_id IS NOT NULL LIMIT 1`
+	boardPack       = `INSERT INTO board_packs(company_id, period_id, template_id) SELECT p.company_id, p.id, t.id FROM accounting_periods p, board_pack_templates t LIMIT 1`
+)
 
 // TestRealisticMonthsOfOthersServeACompanyWithoutThem: a company that keeps no months compares
 // and eliminates the months of the ledger that others keep, and is offered no more than it can

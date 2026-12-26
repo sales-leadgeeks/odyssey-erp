@@ -34,6 +34,19 @@ func (q *Queries) APPaymentInCompany(ctx context.Context, arg APPaymentInCompany
 	return column_1, err
 }
 
+const companyOfAPInvoice = `-- name: CompanyOfAPInvoice :one
+SELECT c.id FROM companies c WHERE c.id = (
+    SELECT COALESCE(i.company_id, s.company_id) FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = $1)
+`
+
+// Nothing but the company, for a task that an earlier release has queued without it.
+func (q *Queries) CompanyOfAPInvoice(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, companyOfAPInvoice, id)
+	var id_2 int64
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const createAPDebitNote = `-- name: CreateAPDebitNote :one
 
 INSERT INTO ap_debit_notes (
@@ -413,8 +426,13 @@ SELECT
     created_by, created_at, updated_at 
 FROM ap_invoices i
 JOIN suppliers s ON s.id = i.supplier_id
-WHERE i.id = $1
+WHERE i.id = $1 AND COALESCE(i.company_id, s.company_id) = $2::bigint
 `
+
+type GetAPInvoiceParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetAPInvoiceRow struct {
 	ID                     int64              `json:"id"`
@@ -442,8 +460,8 @@ type GetAPInvoiceRow struct {
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) GetAPInvoice(ctx context.Context, id int64) (GetAPInvoiceRow, error) {
-	row := q.db.QueryRow(ctx, getAPInvoice, id)
+func (q *Queries) GetAPInvoice(ctx context.Context, arg GetAPInvoiceParams) (GetAPInvoiceRow, error) {
+	row := q.db.QueryRow(ctx, getAPInvoice, arg.ID, arg.CompanyID)
 	var i GetAPInvoiceRow
 	err := row.Scan(
 		&i.ID,
@@ -479,6 +497,7 @@ SELECT
     (COALESCE(pa.paid_amount, 0) + COALESCE(dna.debit_amount, 0))::NUMERIC AS paid_amount,
     (i.total - COALESCE(pa.paid_amount, 0) - COALESCE(dna.debit_amount, 0))::NUMERIC AS balance
 FROM ap_invoices i
+JOIN suppliers s ON s.id = i.supplier_id
 LEFT JOIN (
     SELECT ap_invoice_id, SUM(amount) AS paid_amount
     FROM ap_payment_allocations
@@ -489,8 +508,13 @@ LEFT JOIN (
     FROM ap_debit_note_allocations
     GROUP BY ap_invoice_id
 ) dna ON dna.ap_invoice_id = i.id
-WHERE i.id = $1
+WHERE i.id = $1 AND COALESCE(i.company_id, s.company_id) = $2::bigint
 `
+
+type GetAPInvoiceBalanceWithDebitNotesParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetAPInvoiceBalanceWithDebitNotesRow struct {
 	Total      pgtype.Numeric `json:"total"`
@@ -498,8 +522,8 @@ type GetAPInvoiceBalanceWithDebitNotesRow struct {
 	Balance    pgtype.Numeric `json:"balance"`
 }
 
-func (q *Queries) GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, id int64) (GetAPInvoiceBalanceWithDebitNotesRow, error) {
-	row := q.db.QueryRow(ctx, getAPInvoiceBalanceWithDebitNotes, id)
+func (q *Queries) GetAPInvoiceBalanceWithDebitNotes(ctx context.Context, arg GetAPInvoiceBalanceWithDebitNotesParams) (GetAPInvoiceBalanceWithDebitNotesRow, error) {
+	row := q.db.QueryRow(ctx, getAPInvoiceBalanceWithDebitNotes, arg.ID, arg.CompanyID)
 	var i GetAPInvoiceBalanceWithDebitNotesRow
 	err := row.Scan(&i.Total, &i.PaidAmount, &i.Balance)
 	return i, err
@@ -1298,34 +1322,36 @@ func (q *Queries) PostAPDebitNote(ctx context.Context, arg PostAPDebitNoteParams
 }
 
 const postAPInvoice = `-- name: PostAPInvoice :exec
-UPDATE ap_invoices 
+UPDATE ap_invoices i
 SET status = 'POSTED', posted_at = NOW(), posted_by = $2, updated_at = NOW()
-WHERE id = $1 AND status = 'DRAFT'
+WHERE i.id = $1 AND i.status = 'DRAFT' AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = $3::bigint)
 `
 
 type PostAPInvoiceParams struct {
-	ID       int64       `json:"id"`
-	PostedBy pgtype.Int8 `json:"posted_by"`
+	ID        int64       `json:"id"`
+	PostedBy  pgtype.Int8 `json:"posted_by"`
+	CompanyID int64       `json:"company_id"`
 }
 
 func (q *Queries) PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) error {
-	_, err := q.db.Exec(ctx, postAPInvoice, arg.ID, arg.PostedBy)
+	_, err := q.db.Exec(ctx, postAPInvoice, arg.ID, arg.PostedBy, arg.CompanyID)
 	return err
 }
 
 const updateAPStatus = `-- name: UpdateAPStatus :exec
-UPDATE ap_invoices 
+UPDATE ap_invoices i
 SET status = $2, updated_at = NOW()
-WHERE id = $1
+WHERE i.id = $1 AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = $3::bigint)
 `
 
 type UpdateAPStatusParams struct {
-	ID     int64  `json:"id"`
-	Status string `json:"status"`
+	ID        int64  `json:"id"`
+	Status    string `json:"status"`
+	CompanyID int64  `json:"company_id"`
 }
 
 func (q *Queries) UpdateAPStatus(ctx context.Context, arg UpdateAPStatusParams) error {
-	_, err := q.db.Exec(ctx, updateAPStatus, arg.ID, arg.Status)
+	_, err := q.db.Exec(ctx, updateAPStatus, arg.ID, arg.Status, arg.CompanyID)
 	return err
 }
 
@@ -1347,18 +1373,24 @@ func (q *Queries) VoidAPDebitNote(ctx context.Context, arg VoidAPDebitNoteParams
 }
 
 const voidAPInvoice = `-- name: VoidAPInvoice :exec
-UPDATE ap_invoices 
+UPDATE ap_invoices i
 SET status = 'VOID', voided_at = NOW(), voided_by = $2, void_reason = $3, updated_at = NOW()
-WHERE id = $1 AND status IN ('DRAFT', 'POSTED')
+WHERE i.id = $1 AND i.status IN ('DRAFT', 'POSTED') AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = $4::bigint)
 `
 
 type VoidAPInvoiceParams struct {
 	ID         int64       `json:"id"`
 	VoidedBy   pgtype.Int8 `json:"voided_by"`
 	VoidReason pgtype.Text `json:"void_reason"`
+	CompanyID  int64       `json:"company_id"`
 }
 
 func (q *Queries) VoidAPInvoice(ctx context.Context, arg VoidAPInvoiceParams) error {
-	_, err := q.db.Exec(ctx, voidAPInvoice, arg.ID, arg.VoidedBy, arg.VoidReason)
+	_, err := q.db.Exec(ctx, voidAPInvoice,
+		arg.ID,
+		arg.VoidedBy,
+		arg.VoidReason,
+		arg.CompanyID,
+	)
 	return err
 }

@@ -20,7 +20,7 @@ func (m *mockExceptionRepo) WithTx(ctx context.Context, fn func(context.Context,
 }
 
 // GetAPInvoice is one that user 1 entered.
-func (m *mockExceptionRepo) GetAPInvoice(_ context.Context, id int64) (APInvoice, error) {
+func (m *mockExceptionRepo) GetAPInvoice(_ context.Context, _, id int64) (APInvoice, error) {
 	return APInvoice{ID: id, CreatedBy: 1}, nil
 }
 
@@ -41,11 +41,6 @@ func (m *mockExceptionRepo) UpdateAPExceptionStatus(ctx context.Context, id int6
 
 func (m *mockExceptionRepo) UpdateAPExceptionStatusForCompany(ctx context.Context, companyID, id int64, status string, resolvedBy *int64) error {
 	args := m.Called(ctx, companyID, id, status, resolvedBy)
-	return args.Error(0)
-}
-
-func (m *mockExceptionRepo) ResolveAPException(ctx context.Context, id int64, status string, resolvedBy int64, comment string) error {
-	args := m.Called(ctx, id, status, resolvedBy, comment)
 	return args.Error(0)
 }
 
@@ -103,15 +98,15 @@ func TestExceptionService_CreateAndResolve(t *testing.T) {
 		ID:     100,
 		Status: "OPEN",
 	}
-	repo.On("GetAPException", ctx, int64(100)).Return(existingExc, nil)
+	repo.On("GetAPExceptionForCompany", ctx, int64(7), int64(100)).Return(existingExc, nil)
 
 	resolvedBy := int64(2)
-	repo.On("ResolveAPException", ctx, int64(100), "RESOLVED", resolvedBy, "agreed by phone").Return(nil)
+	repo.On("ResolveAPExceptionForCompany", ctx, int64(7), int64(100), "RESOLVED", resolvedBy, "agreed by phone").Return(nil)
 
-	require.ErrorIs(t, svc.ResolveExceptionWithComment(ctx, 100, resolvedBy, "RESOLVED", " "), ErrExceptionReason)
-	require.ErrorIs(t, svc.ResolveExceptionWithComment(ctx, 100, 1, "RESOLVED", "mine"), ErrOwnException, "whoever made the invoice")
-	require.ErrorIs(t, svc.ResolveExceptionWithComment(ctx, 100, 3, "RESOLVED", "mine"), ErrOwnException, "whoever entered what it bills")
-	require.NoError(t, svc.ResolveExceptionWithComment(ctx, 100, resolvedBy, "RESOLVED", "agreed by phone"))
+	require.ErrorIs(t, svc.ResolveExceptionForCompanyWithComment(ctx, 7, 100, resolvedBy, "RESOLVED", " "), ErrExceptionReason)
+	require.ErrorIs(t, svc.ResolveExceptionForCompanyWithComment(ctx, 7, 100, 1, "RESOLVED", "mine"), ErrOwnException, "whoever made the invoice")
+	require.ErrorIs(t, svc.ResolveExceptionForCompanyWithComment(ctx, 7, 100, 3, "RESOLVED", "mine"), ErrOwnException, "whoever entered what it bills")
+	require.NoError(t, svc.ResolveExceptionForCompanyWithComment(ctx, 7, 100, resolvedBy, "RESOLVED", "agreed by phone"))
 
 	repo.AssertExpectations(t)
 }
@@ -137,40 +132,26 @@ func TestExceptionService_ResolveWithCommentAppendsImmutableEvent(t *testing.T) 
 	existing := APException{ID: 100, Status: "IN_REVIEW"}
 	resolvedBy := int64(2)
 
-	repo.On("GetAPException", ctx, int64(100)).Return(existing, nil)
-	repo.On("ResolveAPException", ctx, int64(100), "RESOLVED", resolvedBy, "operator confirmed quantity").Return(nil)
-
-	require.NoError(t, svc.ResolveExceptionWithComment(ctx, 100, resolvedBy, "resolved", "  operator confirmed quantity  "))
-	repo.AssertExpectations(t)
-}
-
-func TestExceptionService_ResolveForCompanyWithCommentScopesAndAppendsEvent(t *testing.T) {
-	repo := new(mockExceptionRepo)
-	svc := NewExceptionService(repo)
-	ctx := context.Background()
-	resolvedBy := int64(2)
-	existing := APException{ID: 100, Status: "OPEN"}
-
 	repo.On("GetAPExceptionForCompany", ctx, int64(7), int64(100)).Return(existing, nil)
-	repo.On("ResolveAPExceptionForCompany", ctx, int64(7), int64(100), "REJECTED", resolvedBy, "supplier declined correction").Return(nil)
+	repo.On("ResolveAPExceptionForCompany", ctx, int64(7), int64(100), "RESOLVED", resolvedBy, "operator confirmed quantity").Return(nil)
 
-	require.NoError(t, svc.ResolveExceptionForCompanyWithComment(ctx, 7, 100, resolvedBy, "rejected", " supplier declined correction "))
+	require.NoError(t, svc.ResolveExceptionForCompanyWithComment(ctx, 7, 100, resolvedBy, "resolved", "  operator confirmed quantity  "))
 	repo.AssertExpectations(t)
 }
 
 func TestExceptionService_RejectsResolverlessResolution(t *testing.T) {
 	svc := NewExceptionService(new(mockExceptionRepo))
-	require.ErrorIs(t, svc.ResolveExceptionWithComment(context.Background(), 100, 0, "RESOLVED", "x"), ErrExceptionResolverRequired)
+	require.ErrorIs(t, svc.ResolveExceptionForCompanyWithComment(context.Background(), 7, 100, 0, "RESOLVED", "x"), ErrExceptionResolverRequired)
 }
 
 func TestExceptionService_RejectsAlreadyClosedException(t *testing.T) {
 	repo := new(mockExceptionRepo)
 	svc := NewExceptionService(repo)
 	ctx := context.Background()
-	repo.On("GetAPException", ctx, int64(100)).Return(APException{ID: 100, Status: "RESOLVED"}, nil)
+	repo.On("GetAPExceptionForCompany", ctx, int64(7), int64(100)).Return(APException{ID: 100, Status: "RESOLVED"}, nil)
 
-	require.ErrorIs(t, svc.ResolveExceptionWithComment(ctx, 100, 2, "REJECTED", "x"), ErrExceptionAlreadyClosed)
-	repo.AssertNotCalled(t, "ResolveAPException", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	require.ErrorIs(t, svc.ResolveExceptionForCompanyWithComment(ctx, 7, 100, 2, "REJECTED", "x"), ErrExceptionAlreadyClosed)
+	repo.AssertNotCalled(t, "ResolveAPExceptionForCompany", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
 func TestExceptionService_ListsScopedResolutionEvents(t *testing.T) {

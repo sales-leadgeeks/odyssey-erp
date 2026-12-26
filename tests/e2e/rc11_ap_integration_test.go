@@ -115,7 +115,7 @@ func TestRC11APGRNInvoicePostsJournal(t *testing.T) {
 	assert.Equal(t, lines, linked, "every GRN invoice line must carry the PO line it bills")
 
 	// The matching run the worker (or, after rc.11, the create request) runs.
-	require.NoError(t, orchestrator.ProcessInvoice(ctx, inv.ID, f.AdminID))
+	require.NoError(t, orchestrator.ProcessInvoice(ctx, f.CompanyID, inv.ID, f.AdminID))
 	run, exceptions := rc11APMatchingState(t, p, inv.ID)
 	t.Logf("matching run=%q exceptions=%v", run, exceptions)
 
@@ -161,7 +161,7 @@ func TestRC11APWorkerOrchestratorPostsJournal(t *testing.T) {
 	inv, err := server.CreateAPInvoiceFromGRN(ctx, ap.CreateAPInvoiceFromGRNInput{CompanyID: f.CompanyID, GRNID: f.GRNID, DueDate: time.Now().AddDate(0, 0, 30), CreatedBy: f.AdminID, Number: number})
 	require.NoError(t, err)
 
-	require.NoError(t, rc11APWorker(p).ProcessInvoice(ctx, inv.ID, f.AdminID))
+	require.NoError(t, rc11APWorker(p).ProcessInvoice(ctx, f.CompanyID, inv.ID, f.AdminID))
 	run, exceptions := rc11APMatchingState(t, p, inv.ID)
 	var status string
 	require.NoError(t, p.QueryRow(ctx, `SELECT status FROM ap_invoices WHERE id=$1`, inv.ID).Scan(&status))
@@ -206,7 +206,7 @@ func TestRC11APPostJournalAuditActor(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, orchestrator.ProcessInvoice(ctx, inv.ID, f.AdminID))
+	require.NoError(t, orchestrator.ProcessInvoice(ctx, f.CompanyID, inv.ID, f.AdminID))
 	run, exceptions := rc11APMatchingState(t, p, inv.ID)
 	var status string
 	require.NoError(t, p.QueryRow(ctx, `SELECT status FROM ap_invoices WHERE id=$1`, inv.ID).Scan(&status))
