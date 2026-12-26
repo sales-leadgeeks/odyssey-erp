@@ -61,7 +61,12 @@ func NewStore(ctx context.Context, c Config) (*Store, error) {
 			o.RequestChecksumCalculation, o.ResponseChecksumValidation = aws.RequestChecksumCalculationWhenRequired, aws.ResponseChecksumValidationWhenRequired
 		}
 	})
-	return &Store{client: client, bucket: c.Bucket, prefix: c.Prefix, part: partSize}, nil
+	return &Store{client: client, bucket: c.Bucket, prefix: c.Prefix, part: func(number int32) int {
+		if c.PartMB > 0 {
+			return c.PartMB << 20
+		}
+		return partSize(number)
+	}}, nil
 }
 
 // put stores what it reads, of any length, and returns how much that was. Nothing is there under the key unless all of it was read.
@@ -158,8 +163,8 @@ func (s *Store) whole(ctx context.Context, b Stored) (bool, error) {
 	if err := json.NewDecoder(io.LimitReader(body, 1<<16)).Decode(&index); err != nil {
 		return false, fmt.Errorf("%w: the index of %s: %w", errNotWhole, b.Name(), err)
 	}
-	if index[databaseObject] == 0 || index[manifestObject] == 0 {
-		return false, fmt.Errorf("%w: the index of %s names no database", errNotWhole, b.Name())
+	if index[databaseObject] == 0 || index[manifestObject] == 0 || index[filesObject] == 0 && b.Kind != Hourly {
+		return false, fmt.Errorf("%w: the index of %s does not name all parts", errNotWhole, b.Name())
 	}
 	for name, size := range index {
 		if got, there := b.sizes[name]; !there || got != size {

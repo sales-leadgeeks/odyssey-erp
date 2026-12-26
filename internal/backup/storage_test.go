@@ -131,12 +131,12 @@ func TestPruneAndCheck(t *testing.T) {
 		for _, object := range objects {
 			b.objects["erp/"+name+"/"+object] = []byte("x")
 			if object == indexObject {
-				b.objects["erp/"+name+"/"+object] = []byte(`{"database.dump.age":1,"manifest.json.age":1}`)
+				b.objects["erp/"+name+"/"+object] = []byte(`{"database.dump.age":1,"manifest.json.age":1,"files.tar.age":1}`)
 			}
 		}
 		return name
 	}
-	whole := []string{databaseObject, manifestObject, indexObject}
+	whole := []string{databaseObject, filesObject, manifestObject, indexObject}
 	if err := Check(t.Context(), s, now); err == nil || strings.Count(err.Error(), "there is no") != 3 {
 		t.Fatalf("Check() = %v, want three kinds missing", err)
 	}
@@ -151,10 +151,10 @@ func TestPruneAndCheck(t *testing.T) {
 	if err := (&Backup{Store: s, Say: t.Logf, now: func() time.Time { return now }}).Prune(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(b.names("erp/hourly/")); got != 3*3+1+1 {
+	if got := len(b.names("erp/hourly/")); got != 3*4+1+1 {
 		t.Errorf("%d hourly objects are left: %v", got, b.names("erp/hourly/"))
 	}
-	if len(b.names("erp/monthly/")) != 3 || len(b.names("erp/daily/")) != 3 {
+	if len(b.names("erp/monthly/")) != 4 || len(b.names("erp/daily/")) != 4 {
 		t.Error("the last ones stay, however old")
 	}
 	err := Check(t.Context(), s, now)

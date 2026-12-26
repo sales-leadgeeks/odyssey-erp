@@ -87,6 +87,11 @@ func (r Restore) Run(ctx context.Context, s *Store, say func(string, ...any)) er
 			}
 		}
 	}
+	if r.EnvFile != "" {
+		if _, err := settingOf(r.EnvFile, "APP_MASTER_KEY"); err != nil {
+			return err
+		}
+	}
 	owner := r.Owner
 	if owner == "" {
 		owner = m.Owner
@@ -332,7 +337,7 @@ func Verify(ctx context.Context, want Expected, say func(string, ...any)) error 
 	}
 	var lost []string
 	if want.Manifest != nil {
-		lost = want.Manifest.Lost
+		lost = slices.Concat(want.Manifest.Lost, want.Manifest.Disposed)
 	}
 	named, err := namedFiles(ctx, conn)
 	if err != nil {
@@ -367,7 +372,7 @@ func Verify(ctx context.Context, want Expected, say func(string, ...any)) error 
 		if said > 5 {
 			complain("%d more %s are missing or changed", said-5, look.what)
 		}
-		say("%d of %d %s are there and unchanged; %d were missing already when the backup was made", fine, all, look.what, known)
+		say("%d of %d %s are there and unchanged; %d were missing already, or disposed of, when the backup was made", fine, all, look.what, known)
 	}
 	if want.EnvFile != "" {
 		if err := keyOpens(ctx, conn, want.EnvFile, say, complain); err != nil {
@@ -392,10 +397,12 @@ func (f namedFile) is(got Part) bool {
 }
 
 // namedFiles returns the files on the disk that the database names. What the application keeps in object storage is not among
-// them (its board packs begin with board-packs/): that storage is backed up by itself.
+// them (its board packs begin with board-packs/): that storage is backed up by itself. Of a document that was disposed of the
+// row stays, and the file does not.
 func namedFiles(ctx context.Context, db querier) ([]namedFile, error) {
-	rows, err := db.Query(ctx, `SELECT 'documents/company-'||company_id||'/'||storage_key,checksum_sha256,size_bytes FROM storage_blobs WHERE storage_driver='local'
-		UNION ALL SELECT 'board-packs/'||REGEXP_REPLACE(file_path,'^.*/',''),'',COALESCE(NULLIF(file_size,0),-1) FROM board_packs WHERE COALESCE(file_path,'')<>'' AND file_path NOT LIKE 'board-packs/%' ORDER BY 1`)
+	rows, err := db.Query(ctx, `SELECT 'documents/company-'||company_id||'/'||storage_key,checksum_sha256,size_bytes FROM storage_blobs b
+		WHERE storage_driver='local' AND NOT (EXISTS (SELECT 1 FROM document_versions v WHERE v.blob_id=b.id) AND NOT EXISTS (SELECT 1 FROM document_versions v WHERE v.blob_id=b.id AND v.disposed_at IS NULL))
+		UNION SELECT 'board-packs/'||REGEXP_REPLACE(file_path,'^.*/',''),'',COALESCE(NULLIF(file_size,0),-1) FROM board_packs WHERE COALESCE(file_path,'')<>'' AND file_path NOT LIKE 'board-packs/%' ORDER BY 1`)
 	if err != nil {
 		return nil, err
 	}

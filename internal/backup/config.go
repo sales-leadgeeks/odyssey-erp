@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +39,7 @@ type Config struct {
 	Prune                            bool
 	NewerTools                       bool   // pg_dump may be of a later version than the server
 	KnownLost                        string // file with the names of files that are known to be lost, one in a line
+	PartMB                           int    // of an upload, if the storage wants parts of the same size
 	Mail                             Mail
 }
 
@@ -58,6 +61,12 @@ func FromEnv() (Config, error) {
 		c.Prefix += "/"
 	}
 	var wrong []error
+	if text := os.Getenv("BACKUP_S3_PART_MB"); text != "" {
+		var err error
+		if c.PartMB, err = strconv.Atoi(text); err != nil || c.PartMB < 5 || c.PartMB > 5000 {
+			wrong = append(wrong, errors.New("BACKUP_S3_PART_MB has to be between 5 and 5000"))
+		}
+	}
 	if c.Bucket == "" {
 		wrong = append(wrong, errors.New("BACKUP_S3_BUCKET is not set"))
 	}
@@ -76,6 +85,14 @@ func FromEnv() (Config, error) {
 		c.Recipients = append(c.Recipients, recipient)
 	}
 	return c, errors.Join(wrong...)
+}
+
+// where a file of the application is on this server.
+func (c Config) where(file namedFile) string {
+	if below, ours := strings.CutPrefix(file.at, documents+"/"); ours {
+		return filepath.Join(c.Documents, filepath.FromSlash(below))
+	}
+	return filepath.Join(c.BoardPacks, filepath.FromSlash(strings.TrimPrefix(file.at, boardPacks+"/")))
 }
 
 // complete refuses to make backups that nobody could read, or that leave files out in silence.

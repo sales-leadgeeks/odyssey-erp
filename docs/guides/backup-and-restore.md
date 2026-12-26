@@ -17,8 +17,10 @@ were waiting there are gone (events that the application must not lose are in th
 - **A backup is there when its index is**, which is written last, and when every part is as large as the index says. The
   manifest, encrypted like the rest, names the last migration, the owner of the tables, the number of rows of every table
   at that moment, and the checksums. A restore is compared with it.
-- **It says what the server has lost.** If the database names a document whose file did not go into the archive, or is not
-  what was uploaded, the backup is made and the unit fails all the same, so that somebody looks. The journal names the
+- **Files are those that the database names** at the moment of the dump, also behind links to another disk. Whatever else lies in
+  the directories is left out. What is disposed of while the backup runs is in the manifest, and no loss.
+- **It says what the server has lost.** If the file of a document is not there, or is not what was uploaded, the backup is
+  made and the unit fails all the same, so that somebody looks. The journal names the
   files. Those that cannot be brought back go, line by line, into the file of `BACKUP_KNOWN_LOST_FILE`; from then on
   only others are reported.
 - **Not in it**, so keep it in another place than the server, for instance in a password manager, and look at it whenever
@@ -108,7 +110,10 @@ the private key for as long as it takes, and what the list above says to keep in
    sudo -u postgres createdb --owner odyssey_user odyssey_new
    ```
 
-4. **Restore**, as a user who may write the two new directories; `PGDATABASE` in `restore.env` and `--database` name the
+4. **The environment file** of the application, from where you keep it, at `/opt/odyssey/.env`. Leave `--env-file` out below if you
+   do not have it; then nobody checks that the master key fits.
+
+5. **Restore**, as a user who may write the two new directories; `PGDATABASE` in `restore.env` and `--database` name the
    same database, so that nobody hits another by accident:
 
    ```bash

@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -39,9 +38,8 @@ type Manifest struct {
 	Skipped   []string         `json:"skipped"`         // tables that were too large to count
 	Dump      Part             `json:"database_dump"`   // plain text
 	Files     *Part            `json:"files,omitempty"` // plain text
-	Vanished  int              `json:"vanished_files"`  // disposed of while they were copied
+	Disposed  []string         `json:"disposed_files"`  // that somebody disposed of between the dump and the copy
 	Lost      []string         `json:"lost_files"`      // that the server did not have when the backup was made
-	NoFiles   int              `json:"no_files"`        // sockets and the like in the directories
 }
 
 // Part is one object of a backup before it was encrypted.
@@ -83,7 +81,8 @@ func (b *Backup) Run(ctx context.Context, kind string) error {
 	if failed != nil {
 		return errors.Join(err, failed)
 	}
-	if month := "2006-01"; len(monthly) == 0 || monthly[0].At.Format(month) != b.now().UTC().Format(month) {
+	thisMonth := func(one Stored) bool { return one.At.Format("2006-01") == b.now().UTC().Format("2006-01") }
+	if !slices.ContainsFunc(monthly, thisMonth) {
 		if failed := b.make(ctx, Monthly); failed != nil && !errors.Is(failed, errLost) {
 			return errors.Join(err, failed)
 		}
@@ -103,20 +102,16 @@ func (b *Backup) make(ctx context.Context, kind string) error {
 	begun := b.now().UTC()
 	name := Stored{Kind: kind, At: begun}.Name()
 	m := Manifest{Format: 1, Kind: kind, MadeAt: begun}
-	if err := b.dump(ctx, name, &m); err != nil {
+	named, err := b.dump(ctx, name, &m)
+	if err != nil {
 		return fmt.Errorf("back the database up: %w", err)
 	}
 	stored := map[string]int64{databaseObject: m.Dump.stored}
 	if kind != Hourly { // after the database, so that every file it names has been written
-		archived, err := b.files(ctx, name, &m)
-		if err != nil {
+		if err := b.files(ctx, name, named, &m); err != nil {
 			return fmt.Errorf("back the files up: %w", err)
 		}
 		stored[filesObject] = m.Files.stored
-		// What went into the archive counts, and not what lies on the disk.
-		if err := b.lost(ctx, archived, &m); err != nil {
-			return err
-		}
 	}
 	body, err := json.Marshal(m)
 	if err != nil {
@@ -139,10 +134,7 @@ func (b *Backup) make(ctx context.Context, kind string) error {
 	}
 	b.Say("%s: migration %d, %d tables, database %s in %.1f s", name, m.Migration, len(m.Rows)+len(m.Skipped), bytesOf(m.Dump.Size), m.Dump.Seconds)
 	if m.Files != nil {
-		b.Say("%s: %d files, %s in %.1f s, %d disposed of meanwhile", name, m.Files.Count, bytesOf(m.Files.Size), m.Files.Seconds, m.Vanished)
-	}
-	if m.NoFiles > 0 {
-		b.Say("%s: %d things in the directories are no files, and were left out", name, m.NoFiles)
+		b.Say("%s: %d files, %s in %.1f s, %d disposed of meanwhile", name, m.Files.Count, bytesOf(m.Files.Size), m.Files.Seconds, len(m.Disposed))
 	}
 	return b.tell(name, m.Lost)
 }
@@ -150,10 +142,10 @@ func (b *Backup) make(ctx context.Context, kind string) error {
 // tell names the files that the server has lost, except those that somebody has written down as known.
 func (b *Backup) tell(name string, lost []string) error {
 	known := map[string]bool{}
-	if b.Config.KnownLost != "" {
+	if b.Config.KnownLost != "" && len(lost) > 0 {
 		text, err := os.ReadFile(b.Config.KnownLost)
-		if err != nil {
-			return err
+		if err != nil { // then none is known
+			b.Say("BACKUP_KNOWN_LOST_FILE: %v", err)
 		}
 		for line := range strings.Lines(string(text)) {
 			known[strings.TrimSpace(line)] = true
@@ -167,26 +159,6 @@ func (b *Backup) tell(name string, lost []string) error {
 		return nil
 	}
 	return fmt.Errorf("%s is complete, but %w. Bring them back, or write these lines into the file of BACKUP_KNOWN_LOST_FILE:\n%s", name, errLost, strings.Join(fresh[:min(len(fresh), 200)], "\n"))
-}
-
-// lost notes the files that the database names and the archive does not have.
-func (b *Backup) lost(ctx context.Context, archived map[string]Part, m *Manifest) error {
-	conn, err := pgx.Connect(ctx, "")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	named, err := namedFiles(ctx, conn)
-	if err != nil {
-		return err
-	}
-	for _, file := range named {
-		if got, there := archived[file.at]; !there || !file.is(got) {
-			m.Lost = append(m.Lost, file.String())
-		}
-	}
-	slices.Sort(m.Lost)
-	return nil
 }
 
 // seal stores what write writes, encrypted. Nothing of it touches the disk.
@@ -223,13 +195,13 @@ func (m *measured) Write(p []byte) (int, error) {
 }
 
 // dump stores the database as it is at one moment, and what a restored one has to have.
-func (b *Backup) dump(ctx context.Context, name string, m *Manifest) error {
+func (b *Backup) dump(ctx context.Context, name string, m *Manifest) (named []namedFile, err error) {
 	conn, err := pgx.Connect(ctx, "") // PGHOST and the others
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		// The dump may take longer than an idle transaction is allowed to live.
 		if _, err := tx.Exec(ctx, `SET LOCAL idle_in_transaction_session_timeout=0`); err != nil {
 			return err
@@ -252,6 +224,9 @@ func (b *Backup) dump(ctx context.Context, name string, m *Manifest) error {
 		if m.Rows, m.Skipped, err = count(ctx, tx, nil); err != nil {
 			return err
 		}
+		if named, err = namedFiles(ctx, tx); err != nil {
+			return err
+		}
 		m.Dump, err = b.seal(ctx, name+"/"+databaseObject, func(w io.Writer) error {
 			// Which database, as whom and with what password stands in the environment, not in the list of processes.
 			command := exec.CommandContext(ctx, "pg_dump", "--format=custom", "--no-password", "--no-privileges", "--snapshot="+snapshot)
@@ -259,6 +234,7 @@ func (b *Backup) dump(ctx context.Context, name string, m *Manifest) error {
 		})
 		return err
 	})
+	return named, err
 }
 
 // run runs a program of PostgreSQL and returns what it complained about.
@@ -341,82 +317,78 @@ const (
 	boardPacks = "board-packs"
 )
 
-// files archives all that is in the directories, and returns what went into the archive.
-func (b *Backup) files(ctx context.Context, name string, m *Manifest) (archived map[string]Part, err error) {
-	archived = map[string]Part{}
+// files archives what the dump names, and nothing else that lies in the directories. Links to another disk are followed, as
+// for the application.
+func (b *Backup) files(ctx context.Context, name string, named []namedFile, m *Manifest) error {
+	var missing []namedFile
+	copied := 0
 	part, err := b.seal(ctx, name+"/"+filesObject, func(w io.Writer) error {
 		archive := tar.NewWriter(w)
-		for _, at := range []string{documents, boardPacks} {
-			root := map[string]string{documents: b.Config.Documents, boardPacks: b.Config.BoardPacks}[at]
-			if err := b.walk(ctx, archive, root, at, map[string]bool{}, archived, m); err != nil {
+		var got Part
+		var err error
+		for i, file := range named {
+			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if i == 0 || named[i-1].at != file.at { // two rows may name one file
+				if got, err = add(archive, b.Config.where(file), file.at); err == nil {
+					copied++
+				}
+			}
+			switch {
+			case errors.Is(err, errNoFile):
+				missing = append(missing, file)
+			case err != nil:
+				return err
+			case !file.is(got): // stored as it is
+				m.Lost = append(m.Lost, file.String())
 			}
 		}
 		return archive.Close()
 	})
-	part.Count, m.Files = len(archived), &part
-	return archived, err
-}
-
-// walk goes through a directory, also where it is a link to another disk. been are the directories it has seen, as links can
-// go round in circles.
-func (b *Backup) walk(ctx context.Context, archive *tar.Writer, dir, at string, been map[string]bool, archived map[string]Part, m *Manifest) error {
-	real, err := filepath.EvalSymlinks(dir)
+	part.Count, m.Files = copied, &part
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	// Somebody may have disposed of them since the dump. Otherwise they are lost.
+	conn, err := pgx.Connect(ctx, "")
 	if err != nil {
 		return err
 	}
-	if been[real] {
-		return nil
-	}
-	been[real] = true
-	entries, err := os.ReadDir(real)
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	now, err := namedFiles(ctx, conn)
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return err
+	for _, file := range missing {
+		if slices.Contains(now, file) {
+			m.Lost = append(m.Lost, file.String())
+		} else {
+			m.Disposed = append(m.Disposed, file.String())
 		}
-		file, name := filepath.Join(real, entry.Name()), path.Join(at, entry.Name())
-		about, err := os.Stat(file) // of what a link leads to
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			m.Vanished++
-			continue
-		case err != nil:
-			return err
-		case about.IsDir():
-			if err := b.walk(ctx, archive, file, name, been, archived, m); err != nil {
-				return err
-			}
-			continue
-		case !about.Mode().IsRegular():
-			m.NoFiles++
-			continue
-		}
-		part, err := add(archive, file, name)
-		if errors.Is(err, fs.ErrNotExist) {
-			m.Vanished++
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		archived[name] = part
 	}
+	slices.Sort(m.Lost)
 	return nil
 }
 
+var errNoFile = errors.New("there is no such file")
+
 func add(archive *tar.Writer, file, name string) (Part, error) {
+	about, err := os.Stat(file)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !about.Mode().IsRegular() {
+		return Part{}, errNoFile
+	}
+	if err != nil {
+		return Part{}, err
+	}
 	opened, err := os.Open(file) // #nosec G304 -- below the directories that the operator names
+	if errors.Is(err, fs.ErrNotExist) {
+		return Part{}, errNoFile
+	}
 	if err != nil {
 		return Part{}, err
 	}
 	defer func() { _ = opened.Close() }()
-	about, err := opened.Stat()
-	if err != nil {
-		return Part{}, err
-	}
 	if err := archive.WriteHeader(&tar.Header{Name: name, Size: about.Size(), Mode: 0o640, ModTime: about.ModTime(), Typeflag: tar.TypeReg}); err != nil {
 		return Part{}, err
 	}
