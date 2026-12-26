@@ -23,6 +23,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Before migrating, run the read-only queries at the top of migrations `000150`
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
+- After upgrading, look at `/access/duties`: it lists people who already hold duties that check each other, without a
+  reason yet. Nothing is taken from them.
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
 - A load is dispatched and delivered as a whole. Loads that an earlier release left in
   `DISPATCHED` with shipments that never started are found with
@@ -206,6 +208,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Giving somebody a role with which they hold duties that check each other, such as proposing and approving payments,
+  needs a reason; a page lists who does. Access reviews can be opened for everybody, keep what was decided about, and are exported as
+  CSV. Roles can be made from templates and compared. See
+  [People, roles and access reviews](guides/access-administration.md#separation-of-duties).
 - A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
   provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
   [Sign-in](guides/sign-in.md#with-the-provider-only).

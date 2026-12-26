@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -141,26 +142,69 @@ func (s *Service) rolesToGive(ctx context.Context, tx pgx.Tx, actor Actor) ([]Op
 	return give, nil
 }
 
-// Review is an open question whether somebody keeps the roles in the company.
+// Review is the question whether somebody keeps the roles in the company, and what was decided.
 type Review struct {
-	ID       int64
-	UserID   int64
-	Person   string
-	Roles    string
-	Key      string
-	OpenedBy string
-	OpenedAt time.Time
+	ID         int64
+	UserID     int64
+	Key        string
+	Person     string // email
+	Name       string
+	Active     bool
+	SecondStep bool
+	LastSignIn *time.Time
+	Roles      string // held now, or when it was decided
+	Combined   string // conflicts of duties, with the reasons for them, now or then
+	Open       bool
+	Kept       bool
+	OpenedBy   string
+	OpenedAt   time.Time
+	DecidedBy  string
+	DecidedAt  *time.Time
 }
 
-// Reviews lists the open reviews of the company.
-func (s *Service) Reviews(ctx context.Context, actor Actor) ([]Review, error) {
-	rows, err := s.pool.Query(ctx, `SELECT v.id,v.subject_user_id,u.email,
-			COALESCE((SELECT STRING_AGG(DISTINCT r.name,', ' ORDER BY r.name) FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),''),
-			v.review_key,o.email,v.created_at
-		FROM rbac_access_reviews v JOIN users u ON u.id=v.subject_user_id JOIN users o ON o.id=v.opened_by_user_id
-		WHERE v.company_id=$1 AND v.status='OPEN' ORDER BY v.created_at,v.id`, actor.CompanyID)
+// records reads the reviews of a company: one, those of a name, or with neither the open ones and the last thousand.
+func records(ctx context.Context, db querier, companyID, reviewID int64, key string) ([]Review, error) {
+	rows, err := db.Query(ctx, `SELECT v.id,v.subject_user_id,v.review_key,u.email,u.name,u.is_active,u.mfa_enabled,(SELECT MAX(created_at) FROM sessions s WHERE s.user_id=u.id),
+			CASE WHEN v.status='OPEN' THEN COALESCE((SELECT STRING_AGG(DISTINCT r.name,', ' ORDER BY r.name) FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),'') ELSE COALESCE(v.held,'') END,
+			COALESCE(v.combined,''),v.status='OPEN',COALESCE(v.decision='APPROVE',FALSE),o.email,v.created_at,COALESCE(d.email,''),v.decided_at
+		FROM rbac_access_reviews v JOIN users u ON u.id=v.subject_user_id JOIN users o ON o.id=v.opened_by_user_id LEFT JOIN users d ON d.id=v.decided_by_user_id
+		WHERE v.company_id=$1 AND ($2::bigint=0 OR v.id=$2) AND ($3::text='' OR v.review_key=$3)
+		ORDER BY v.status DESC,v.decided_at DESC,v.created_at,LOWER(u.name),u.email,v.id LIMIT CASE WHEN $3::text='' THEN 1000 END`, companyID, reviewID, key)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[Review])
+	all, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Review])
+	if err != nil {
+		return nil, err
+	}
+	var only int64
+	if reviewID > 0 && len(all) == 1 {
+		only = all[0].UserID
+	}
+	found, err := combinations(ctx, db, companyID, only)
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if !all[i].Open {
+			continue
+		}
+		var lines []string
+		for _, c := range found {
+			if c.UserID == all[i].UserID {
+				_, text, _ := strings.Cut(c.Conflict.Text, " / ")
+				if c.AcceptedAt != nil {
+					text += " (" + c.By + ": " + c.Reason + ")"
+				}
+				lines = append(lines, text)
+			}
+		}
+		all[i].Combined = strings.Join(lines, "; ")
+	}
+	return all, nil
+}
+
+// Reviews lists the reviews of the company, the open ones first, or all of one name.
+func (s *Service) Reviews(ctx context.Context, actor Actor, key string) ([]Review, error) {
+	return records(ctx, s.pool, actor.CompanyID, 0, strings.TrimSpace(key))
 }

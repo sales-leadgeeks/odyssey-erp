@@ -1,0 +1,65 @@
+{{ define "pages/access/duties.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $page := .Data.Page }}{{ $review := .Data.May.permissions_review }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Siapa di perusahaan ini memegang tugas yang seharusnya saling mengawasi? / Who in this company holds duties that should check each other?</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/access/reviews">Tinjauan akses / Access reviews</a></div>
+    </header>
+    <div class="page-content">
+        {{ if $page.Open }}<div class="alert alert--warning mb-6" role="status"><span>{{ $page.Open }} orang tanpa alasan / {{ $page.Open }} people without a reason</span></div>{{ end }}
+        <section class="card card-table mb-6">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Orang / Person</th><th scope="col">Tugas, dan melalui peran mana / Duties, and through which roles</th><th scope="col">Alasan / Reason</th></tr></thead>
+                    <tbody>
+                        {{ range $who := $page.People }}{{ range $i, $c := .Held }}{{ if .AcceptedAt }}
+                        <tr>
+                            <td><a href="/access/users/{{ .UserID }}" data-verbatim>{{ .Person }}</a></td>
+                            <td><span>{{ .Conflict.Text }}</span><br><small class="text-muted" data-verbatim>{{ .Roles }}</small></td>
+                            <td><span data-verbatim>{{ .Reason }}</span><br><small class="text-muted"><span data-verbatim>{{ .By }}</span>, {{ formatDate .AcceptedAt }}</small>
+                                {{ if and $review (not $who.Own) }}<form method="post" action="/access/duties">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="person" value="{{ .UserID }}"><input type="hidden" name="conflict" value="{{ .Conflict.Key }}">
+                                    <button class="btn btn--secondary btn--sm" name="decision" value="reopen" type="submit">Cabut / Take back</button>
+                                </form>{{ end }}</td>
+                        </tr>{{ end }}{{ end }}{{ if .Open }}
+                        <tr>
+                            <td><a href="/access/users/{{ .UserID }}" data-verbatim>{{ .Person }}</a></td>
+                            <td>{{ range .Held }}{{ if not .AcceptedAt }}<div class="mb-2"><span>{{ .Conflict.Text }}</span> <small class="text-muted" data-verbatim>{{ .Roles }}</small></div>{{ end }}{{ end }}</td>
+                            <td>{{ if .Own }}Diberikan orang lain / Given by somebody else{{ else if $review }}
+                                <form method="post" action="/access/duties">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="person" value="{{ .UserID }}">
+                                    {{ range .Held }}{{ if not .AcceptedAt }}<input type="hidden" name="conflict" value="{{ .Conflict.Key }}">{{ end }}{{ end }}
+                                    <input class="form-input mb-2" name="reason" maxlength="500" required aria-label="Alasan / Reason">
+                                    <button class="btn btn--primary btn--sm" name="decision" value="accept" type="submit">Terima / Accept</button>
+                                </form>{{ else }}-{{ end }}</td>
+                        </tr>{{ end }}
+                        {{ else }}<tr><td colspan="3" class="table-empty">Tidak ada. / None.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {{ if $page.Roles }}
+        <section class="card card-table mb-6">
+            <div class="card__header"><h2 class="card__title">Peran yang menggabungkannya sendiri / Roles that combine them by themselves</h2></div>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Peran / Role</th><th scope="col">Tugas / Duties</th></tr></thead>
+                    <tbody>{{ range $page.Roles }}
+                        <tr><td><a href="/access/roles/{{ .ID }}" data-verbatim>{{ .Name }}</a></td><td>{{ range $i, $c := .Conflicts }}{{ if $i }}<br>{{ end }}<span>{{ $c.Text }}</span>{{ end }}</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {{ end }}
+        <details class="card">
+            <summary>Yang diawasi / What is watched</summary>
+            <ul>{{ range .Data.Watched }}<li><span>{{ .Text }}</span><br><small class="text-muted">{{ range $i, $p := .One }}{{ if $i }}, {{ end }}<code>{{ $p }}</code>{{ end }} + {{ range $i, $p := .Other }}{{ if $i }}, {{ end }}<code>{{ $p }}</code>{{ end }}</small></li>{{ end }}</ul>
+        </details>
+    </div>
+</div>
+{{ end }}

@@ -7,20 +7,23 @@
             <h1 class="page-title">{{ .Title }}</h1>
             <p class="page-subtitle">Apakah seseorang tetap memegang perannya di perusahaan ini? / Does somebody keep their roles in this company?</p>
         </div>
-        <div class="page-header__actions"><a class="btn btn--secondary" href="/users">Pengguna / Users</a></div>
+        <div class="page-header__actions">
+            <a class="btn btn--secondary" href="/access/duties">Pemisahan tugas / Separation of duties</a>
+            <a class="btn btn--secondary" href="/access/reviews/export{{ if .Data.Name }}?name={{ .Data.Name }}{{ end }}">Unduh CSV / Download CSV</a>
+        </div>
     </header>
     <div class="page-content">
         <section class="card card-table mb-6">
             <div class="table-wrap">
                 <table class="table">
-                    <thead><tr><th scope="col">Orang / Person</th><th scope="col">Peran / Roles</th><th scope="col">Tinjauan / Review</th><th scope="col">Dibuka oleh / Opened by</th><th scope="col">Keputusan / Decision</th></tr></thead>
+                    <thead><tr><th scope="col">Orang / Person</th><th scope="col">Peran / Roles</th><th scope="col">Terakhir masuk / Last sign-in</th><th scope="col">Tinjauan / Review</th><th scope="col">Keputusan / Decision</th></tr></thead>
                     <tbody>
                         {{ range .Data.Reviews }}
                         <tr>
-                            <td><a href="/access/users/{{ .UserID }}">{{ .Person }}</a></td>
-                            <td>{{ if .Roles }}{{ .Roles }}{{ else }}-{{ end }}</td>
-                            <td>{{ .Key }}</td>
-                            <td>{{ .OpenedBy }}, {{ formatDate .OpenedAt }}</td>
+                            <td><a href="/access/users/{{ .UserID }}" data-verbatim>{{ .Person }}</a>{{ if not .Active }}<br><small class="text-muted">Akun ditutup / Closed account</small>{{ else if not .SecondStep }}<br><small class="text-muted">Tanpa verifikasi dua langkah / No second step</small>{{ end }}</td>
+                            <td>{{ if .Roles }}<span data-verbatim>{{ .Roles }}</span>{{ else }}-{{ end }}{{ with .Combined }}<br><small class="text-danger"><span>Tugas yang saling mengawasi / Duties that check each other</span>: <span data-verbatim>{{ . }}</span></small>{{ end }}</td>
+                            <td>{{ if .LastSignIn }}{{ formatDate .LastSignIn }}{{ else }}Belum pernah / Never{{ end }}</td>
+                            <td><span data-verbatim>{{ .Key }}</span><br><small class="text-muted"><span data-verbatim>{{ .OpenedBy }}</span>, {{ formatDate .OpenedAt }}</small></td>
                             <td>{{ if eq .UserID $.Data.Me }}Diputuskan orang lain / Decided by somebody else{{ else }}
                                 <form class="button-group" method="post" action="/access/reviews/{{ .ID }}">
                                     <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
@@ -33,14 +36,36 @@
                 </table>
             </div>
         </section>
-        <section class="card">
+        <section class="card mb-6">
             <div class="card__header"><h2 class="card__title">Buka tinjauan / Open a review</h2></div>
             <form class="form-grid" method="post" action="/access/reviews">
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="person" required><option data-bilingual value="">-- pilih / choose --</option>{{ range .Data.People }}{{ if ne .ID $.Data.Me }}<option value="{{ .ID }}">{{ .Email }}</option>{{ end }}{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Orang / Person</span><select class="form-select" name="person" required><option data-bilingual value="all">Semua orang di perusahaan ini / Everybody in this company</option>{{ range .Data.People }}{{ if ne .ID $.Data.Me }}<option value="{{ .ID }}">{{ .Email }}</option>{{ end }}{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Nama tinjauan / Name of the review</span><input class="form-input" name="review_key" value="{{ .Data.ReviewKey }}" maxlength="100" required></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Buka / Open</button></div>
             </form>
+        </section>
+        <section class="card card-table">
+            <div class="card__header"><h2 class="card__title">Sudah diputuskan / Decided</h2></div>
+            <form class="filters-form" method="get" action="/access/reviews">
+                <label class="form-group"><span class="form-label">Nama tinjauan / Name of the review</span><input class="form-input" name="name" value="{{ .Data.Name }}" maxlength="100"></label>
+                <div class="filters-actions"><button class="btn btn--secondary" type="submit">Cari / Search</button></div>
+            </form>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Orang / Person</th><th scope="col">Peran saat itu / Roles then</th><th scope="col">Tinjauan / Review</th><th scope="col">Keputusan / Decision</th></tr></thead>
+                    <tbody>
+                        {{ range .Data.Decided }}
+                        <tr>
+                            <td data-verbatim>{{ .Person }}</td>
+                            <td>{{ if .Roles }}<span data-verbatim>{{ .Roles }}</span>{{ else }}-{{ end }}{{ with .Combined }}<br><small class="text-muted" data-verbatim>{{ . }}</small>{{ end }}</td>
+                            <td data-verbatim>{{ .Key }}</td>
+                            <td>{{ if .Kept }}Dipertahankan / Kept{{ else }}Peran diakhiri / Roles ended{{ end }}<br><small class="text-muted"><span data-verbatim>{{ .DecidedBy }}</span>, {{ formatDate .DecidedAt }}</small></td>
+                        </tr>
+                        {{ else }}<tr><td colspan="4" class="table-empty">Belum ada. / None yet.</td></tr>{{ end }}
+                    </tbody>
+                </table>
+            </div>
         </section>
     </div>
 </div>

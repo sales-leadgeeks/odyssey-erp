@@ -79,6 +79,7 @@ type createUserForm struct {
 	Name   string
 	Email  string
 	RoleID int64
+	Reason string
 }
 
 type roleOption struct {
@@ -205,8 +206,9 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	form := createUserForm{
-		Name:  strings.TrimSpace(r.PostFormValue("name")),
-		Email: strings.TrimSpace(r.PostFormValue("email")),
+		Name:   strings.TrimSpace(r.PostFormValue("name")),
+		Email:  strings.TrimSpace(r.PostFormValue("email")),
+		Reason: strings.TrimSpace(r.PostFormValue("reason")),
 	}
 	errs := formErrors{}
 	if raw := strings.TrimSpace(r.PostFormValue("role_id")); raw != "" {
@@ -234,6 +236,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		CompanyID:        companyID,
 		ActorID:          actorID,
 		ActorPermissions: perms,
+		Reason:           form.Reason,
 	})
 	if err != nil {
 		var verr *ValidationError
@@ -257,6 +260,12 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrEmailTaken):
 			errs["email"] = "A user with this email already exists."
 			h.renderForm(w, r, perms, form, errs, http.StatusConflict)
+		case errors.Is(err, access.ErrDuties):
+			errs["reason"] = access.Words(err)
+			h.renderForm(w, r, perms, form, errs, http.StatusUnprocessableEntity)
+		case errors.Is(err, access.ErrInvalid):
+			errs["reason"] = "Alasan paling banyak 500 karakter / At most 500 characters"
+			h.renderForm(w, r, perms, form, errs, http.StatusUnprocessableEntity)
 		case errors.Is(err, access.ErrNoLonger), errors.Is(err, access.ErrBusy):
 			errs["general"] = shared.UserSafeMessage(err)
 			h.renderForm(w, r, perms, form, errs, access.Status(err))

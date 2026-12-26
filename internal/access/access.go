@@ -50,6 +50,8 @@ var (
 	ErrBusy          = errors.New("access: another change takes too long")
 	ErrBranch        = errors.New("access: roles for one branch are not supported")
 	ErrReviewName    = errors.New("access: a review with this name has been decided")
+	ErrDuties        = errors.New("access: conflicts of duties without a reason")
+	ErrRoleName      = errors.New("access: a role with this name exists")
 )
 
 func init() {
@@ -70,6 +72,8 @@ func init() {
 		ErrBusy:          "Perubahan lain sedang berjalan; coba lagi sebentar / Another change is under way; try again shortly",
 		ErrBranch:        "Peran untuk satu cabang belum didukung / Roles for one branch are not supported yet",
 		ErrReviewName:    "Tinjauan dengan nama ini sudah diputuskan; pilih nama lain / A review with this name has been decided; choose another name",
+		ErrDuties:        "Dengan peran ini orang itu memegang tugas yang saling mengawasi; berikan alasan / With this role the person holds duties that check each other; give a reason",
+		ErrRoleName:      "Peran dengan nama ini sudah ada / A role with this name exists already",
 		ErrLastOfItsKind: "Anda akan kehilangan akses ke halaman ini / You would lose access to this page",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -363,6 +367,7 @@ type NewRole struct {
 	BranchID *int64     // refused: no profile limits rights to a branch yet
 	From     *time.Time // now when nil
 	Until    *time.Time
+	Reason   string // why the person may hold duties that check each other, if the role makes them
 }
 
 // mayGive refuses to give a role to somebody. On a profile that reads the roles of a
@@ -421,7 +426,9 @@ func (s *Service) GiveRole(ctx context.Context, actor Actor, userID int64, in Ne
 			return ErrInvalid
 		}
 		later := from.After(now)
-		if err := tx.QueryRow(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,valid_to,pending) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, actor.CompanyID, userID, in.RoleID, from, in.Until, later).Scan(&assignmentID); err != nil {
+		if err := s.giveDuties(ctx, tx, actor, userID, in.Reason, func() error {
+			return tx.QueryRow(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,valid_to,pending) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, actor.CompanyID, userID, in.RoleID, from, in.Until, later).Scan(&assignmentID)
+		}); err != nil {
 			return err
 		}
 		if !later {
@@ -606,6 +613,27 @@ func (s *Service) OpenReview(ctx context.Context, actor Actor, userID int64, key
 	return reviewID, err
 }
 
+// OpenReviews asks about everybody who has a role in the company, now or later, and returns for how many it is new.
+// The page leaves out the actor's own, which somebody else opens or decides.
+func (s *Service) OpenReviews(ctx context.Context, actor Actor, key string) (opened int64, err error) {
+	if key = strings.TrimSpace(key); key == "" || len(key) > 100 {
+		return 0, ErrInvalid
+	}
+	err = s.begin(ctx, actor, shared.PermPermissionsReview, func(tx pgx.Tx) error {
+		done, err := tx.Exec(ctx, `INSERT INTO rbac_access_reviews(company_id,subject_user_id,review_key,opened_by_user_id)
+			SELECT DISTINCT a.company_id,a.user_id,$2,$3::bigint FROM rbac_user_role_assignments a JOIN users u ON u.id=a.user_id WHERE a.company_id=$1 AND u.is_active AND `+lasting+`
+			ON CONFLICT (company_id,subject_user_id,review_key) DO NOTHING`, actor.CompanyID, key, actor.UserID)
+		if err != nil {
+			return err
+		}
+		if opened = done.RowsAffected(); opened == 0 {
+			return nil
+		}
+		return s.record(ctx, tx, actor, "access_review.opened_for_all", "company", actor.CompanyID, map[string]any{"key": key, "people": opened})
+	})
+	return opened, err
+}
+
 // DecideReview lets the person keep the roles, or ends all of them in the company,
 // which takes the rights to end each of them. Nobody decides about their own.
 func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64, keep bool) error {
@@ -624,6 +652,10 @@ func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64,
 		}
 		if status != "OPEN" {
 			return ErrReviewClosed
+		}
+		about, err := records(ctx, tx, actor.CompanyID, reviewID, "")
+		if err != nil {
+			return err
 		}
 		decision := "APPROVE"
 		if !keep {
@@ -647,7 +679,7 @@ func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64,
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE rbac_access_reviews SET status='COMPLETED',decision=$2,decided_by_user_id=$3,decided_at=NOW(),updated_at=NOW() WHERE id=$1`, reviewID, decision, actor.UserID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE rbac_access_reviews SET status='COMPLETED',decision=$2,decided_by_user_id=$3,decided_at=NOW(),updated_at=NOW(),held=$4,combined=$5 WHERE id=$1`, reviewID, decision, actor.UserID, about[0].Roles, about[0].Combined); err != nil {
 			return err
 		}
 		return s.record(ctx, tx, actor, "access_review."+strings.ToLower(decision), "access_review", reviewID, map[string]any{"user_id": userID})

@@ -348,7 +348,7 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | CN-7 (L) | Marketplace: switch per connection (off), replay of held events, cancel, refund, fulfilment, stock (L-01); a refused call counts as done today (`shopify/client.go:95`) | CN-1 | todo |
 | CN-8 (S) | Remove what pretends: the OpenAI adapter logs and reports success; dead code in `cmd/odyssey/cli` | | done (this commit) |
 | RP-2 (M) | Exchange rates of a month and groups with their mapping on pages (F-51) | FA-4 | done (this commit, `TestAGroupIsSetUpOnItsPages`) |
-| RP-3 (M) | Role templates of newer modules, comparison of roles, conflicts of duties, export of reviews | | todo |
+| RP-3 (M) | Role templates of newer modules, comparison of roles, conflicts of duties, export of reviews | | done (this commit, migration 000263, `TestDutiesThatCheckEachOther`, `TestRoleTemplates`, `TestReviewsOfEverybody`) |
 | RP-4 (L) | Reports: datasets, builder with CSV and XLSX, saved and scheduled with the file (Q-22), sales by customer and product, stock turnover and dead stock, lead time of suppliers; delivery to S3 (Q-05); widgets | CN-1 | todo |
 
 Asset transfers, warranty and capitalisation (A1 to A3 of the finance plan) have no row in the matrix: Phase 4.
