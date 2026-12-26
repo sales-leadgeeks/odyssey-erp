@@ -680,7 +680,7 @@ func (q *Queries) TouchLedgerMonth(ctx context.Context, id int64) error {
 	return err
 }
 
-const updateAccountingPeriodStatus = `-- name: UpdateAccountingPeriodStatus :exec
+const updateAccountingPeriodStatus = `-- name: UpdateAccountingPeriodStatus :execrows
 UPDATE accounting_periods
 SET status = $1::accounting_period_status,
     soft_closed_by = CASE
@@ -714,14 +714,17 @@ type UpdateAccountingPeriodStatusParams struct {
 	ID           int64                  `json:"id"`
 }
 
-func (q *Queries) UpdateAccountingPeriodStatus(ctx context.Context, arg UpdateAccountingPeriodStatusParams) error {
-	_, err := q.db.Exec(ctx, updateAccountingPeriodStatus,
+func (q *Queries) UpdateAccountingPeriodStatus(ctx context.Context, arg UpdateAccountingPeriodStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateAccountingPeriodStatus,
 		arg.Status,
 		arg.SoftClosedBy,
 		arg.CompanyID,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateChecklistStatus = `-- name: UpdateChecklistStatus :one
@@ -758,7 +761,7 @@ func (q *Queries) UpdateChecklistStatus(ctx context.Context, arg UpdateChecklist
 	return i, err
 }
 
-const updateRunStatus = `-- name: UpdateRunStatus :exec
+const updateRunStatus = `-- name: UpdateRunStatus :execrows
 UPDATE period_close_runs
 SET status = $1::period_close_run_status,
     completed_at = CASE WHEN $1::period_close_run_status = 'COMPLETED' THEN NOW() ELSE completed_at END,
@@ -772,7 +775,10 @@ type UpdateRunStatusParams struct {
 	ID        int64                `json:"id"`
 }
 
-func (q *Queries) UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams) error {
-	_, err := q.db.Exec(ctx, updateRunStatus, arg.Status, arg.CompanyID, arg.ID)
-	return err
+func (q *Queries) UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateRunStatus, arg.Status, arg.CompanyID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

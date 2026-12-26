@@ -1545,7 +1545,7 @@ func (q *Queries) ReturnsToSuppliers(ctx context.Context, arg ReturnsToSuppliers
 	return items, nil
 }
 
-const setPOApproval = `-- name: SetPOApproval :exec
+const setPOApproval = `-- name: SetPOApproval :execrows
 UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3 AND company_id IS NOT DISTINCT FROM $4::bigint
 `
 
@@ -1556,14 +1556,17 @@ type SetPOApprovalParams struct {
 	CompanyID  pgtype.Int8        `json:"company_id"`
 }
 
-func (q *Queries) SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error {
-	_, err := q.db.Exec(ctx, setPOApproval,
+func (q *Queries) SetPOApproval(ctx context.Context, arg SetPOApprovalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPOApproval,
 		arg.ApprovedBy,
 		arg.ApprovedAt,
 		arg.ID,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateDraftPO = `-- name: UpdateDraftPO :execrows

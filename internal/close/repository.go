@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -211,12 +212,12 @@ func (r *Repository) UpdatePeriodStatus(ctx context.Context, tx pgx.Tx, companyI
 	if err := q.TouchLedgerMonth(ctx, periodID); err != nil {
 		return err
 	}
-	return q.UpdateAccountingPeriodStatus(ctx, sqlc.UpdateAccountingPeriodStatusParams{
+	return shared.Changed(q.UpdateAccountingPeriodStatus(ctx, sqlc.UpdateAccountingPeriodStatusParams{
 		CompanyID:    companyID,
 		ID:           periodID,
 		Status:       sqlc.AccountingPeriodStatus(status),
 		SoftClosedBy: int8FromInt64(actorID),
-	})
+	}))
 }
 
 // PeriodRangeConflict reports whether a company already has a period overlapping the provided range.
@@ -378,11 +379,11 @@ func (r *Repository) CancelRun(ctx context.Context, tx pgx.Tx, companyID, runID 
 // UpdateRunStatus sets the run status and completion timestamp.
 func (r *Repository) UpdateRunStatus(ctx context.Context, tx pgx.Tx, companyID, runID int64, status RunStatus) error {
 	q := sqlc.New(tx)
-	return openRunError(q.UpdateRunStatus(ctx, sqlc.UpdateRunStatusParams{
+	return openRunError(shared.Changed(q.UpdateRunStatus(ctx, sqlc.UpdateRunStatusParams{
 		CompanyID: companyID,
 		ID:        runID,
 		Status:    sqlc.PeriodCloseRunStatus(status),
-	}))
+	})))
 }
 
 // openRunError names the refusal of a second open run for a period.

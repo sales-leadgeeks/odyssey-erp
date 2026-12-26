@@ -109,7 +109,7 @@ SET title = $2, description = $3, category_id = $4, classification_id = $5,
     owner_id = $6, updated_by = $7, updated_at = NOW()
 WHERE id = $1 AND company_id = $8;
 
--- name: DeleteDocument :exec
+-- name: DeleteDocument :execrows
 UPDATE documents
 SET status = 'ARCHIVED', updated_at = NOW()
 WHERE id = $1 AND company_id = $2;
@@ -168,7 +168,7 @@ WHERE dv.document_id = $1
 ORDER BY dv.version_number DESC
 LIMIT 1;
 
--- name: SetCurrentDocumentVersion :exec
+-- name: SetCurrentDocumentVersion :execrows
 UPDATE documents
 SET current_version_id = $2, updated_at = NOW()
 WHERE id = $1 AND company_id = $3;
@@ -250,7 +250,7 @@ INSERT INTO document_links (company_id, document_version_id, target_module, targ
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING id;
 
--- name: DeleteDocumentLink :exec
+-- name: DeleteDocumentLink :execrows
 DELETE FROM document_links WHERE id = $1 AND company_id = $2;
 
 -- name: ListDocumentLinks :many
@@ -273,7 +273,7 @@ WHERE id = $1 AND company_id = $2;
 INSERT INTO document_review_steps (company_id, document_version_id, step_order, name, reviewer_role_id, reviewer_user_id, required_approvals, status, due_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
--- name: UpdateReviewStepStatus :exec
+-- name: UpdateReviewStepStatus :execrows
 UPDATE document_review_steps
 SET status = $2
 WHERE id = $1 AND company_id = $3;
@@ -359,7 +359,7 @@ SELECT * FROM doc_ocr_jobs WHERE id = $1 AND company_id = $2;
 -- Nothing but the company, for a task that an earlier release has queued without it.
 SELECT c.id FROM companies c JOIN doc_ocr_jobs j ON j.company_id = c.id WHERE j.id = @id;
 
--- name: UpdateDocumentOCRJob :exec
+-- name: UpdateDocumentOCRJob :execrows
 UPDATE doc_ocr_jobs 
 SET status = $2, extracted_text = $3, error_message = $4, completed_at = $5
 WHERE id = $1 AND company_id = $6;

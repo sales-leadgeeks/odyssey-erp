@@ -153,7 +153,7 @@ FROM po_lines WHERE po_id = $1 ORDER BY id;
 UPDATE pos SET status = sqlc.arg(to_status)
 WHERE id = sqlc.arg(id) AND COALESCE(company_id, 0) = sqlc.arg(company_id)::bigint AND status = sqlc.arg(from_status);
 
--- name: SetPOApproval :exec
+-- name: SetPOApproval :execrows
 UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3 AND company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
 
 -- =============================================================================

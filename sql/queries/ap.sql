@@ -11,17 +11,17 @@ INSERT INTO ap_invoices (
     $12, $13, @company_id::bigint, NOW(), NOW()
 ) RETURNING id;
 
--- name: UpdateAPStatus :exec
+-- name: UpdateAPStatus :execrows
 UPDATE ap_invoices i
 SET status = $2, updated_at = NOW()
 WHERE i.id = $1 AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint);
 
--- name: PostAPInvoice :exec
+-- name: PostAPInvoice :execrows
 UPDATE ap_invoices i
 SET status = 'POSTED', posted_at = NOW(), posted_by = $2, updated_at = NOW()
 WHERE i.id = $1 AND i.status = 'DRAFT' AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint);
 
--- name: VoidAPInvoice :exec
+-- name: VoidAPInvoice :execrows
 UPDATE ap_invoices i
 SET status = 'VOID', voided_at = NOW(), voided_by = $2, void_reason = $3, updated_at = NOW()
 WHERE i.id = $1 AND i.status IN ('DRAFT', 'POSTED') AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint);

@@ -94,7 +94,7 @@ INSERT INTO accounting_periods (period_id, company_id, name, start_date, end_dat
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING id;
 
--- name: UpdateAccountingPeriodStatus :exec
+-- name: UpdateAccountingPeriodStatus :execrows
 UPDATE accounting_periods
 SET status = sqlc.arg(status)::accounting_period_status,
     soft_closed_by = CASE
@@ -197,7 +197,7 @@ SET status = 'CANCELLED',
     updated_at = NOW()
 WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
--- name: UpdateRunStatus :exec
+-- name: UpdateRunStatus :execrows
 UPDATE period_close_runs
 SET status = sqlc.arg(status)::period_close_run_status,
     completed_at = CASE WHEN sqlc.arg(status)::period_close_run_status = 'COMPLETED' THEN NOW() ELSE completed_at END,

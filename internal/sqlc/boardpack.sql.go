@@ -651,7 +651,7 @@ func (q *Queries) ListVarianceSnapshots(ctx context.Context, arg ListVarianceSna
 	return items, nil
 }
 
-const markFailed = `-- name: MarkFailed :exec
+const markFailed = `-- name: MarkFailed :execrows
 UPDATE board_packs SET status = 'FAILED', error_message = $2, updated_at = NOW() WHERE id = $1 AND company_id = $3
 `
 
@@ -661,9 +661,12 @@ type MarkFailedParams struct {
 	CompanyID    int64       `json:"company_id"`
 }
 
-func (q *Queries) MarkFailed(ctx context.Context, arg MarkFailedParams) error {
-	_, err := q.db.Exec(ctx, markFailed, arg.ID, arg.ErrorMessage, arg.CompanyID)
-	return err
+func (q *Queries) MarkFailed(ctx context.Context, arg MarkFailedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markFailed, arg.ID, arg.ErrorMessage, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const markInProgress = `-- name: MarkInProgress :exec
@@ -682,7 +685,7 @@ func (q *Queries) MarkInProgress(ctx context.Context, arg MarkInProgressParams) 
 	return err
 }
 
-const markReady = `-- name: MarkReady :exec
+const markReady = `-- name: MarkReady :execrows
 UPDATE board_packs
 SET status = 'READY', file_path = $2, file_size = $3, page_count = $4, metadata = $5,
     generated_at = $6, updated_at = NOW()
@@ -699,8 +702,8 @@ type MarkReadyParams struct {
 	CompanyID   int64              `json:"company_id"`
 }
 
-func (q *Queries) MarkReady(ctx context.Context, arg MarkReadyParams) error {
-	_, err := q.db.Exec(ctx, markReady,
+func (q *Queries) MarkReady(ctx context.Context, arg MarkReadyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markReady,
 		arg.ID,
 		arg.FilePath,
 		arg.FileSize,
@@ -709,5 +712,8 @@ func (q *Queries) MarkReady(ctx context.Context, arg MarkReadyParams) error {
 		arg.GeneratedAt,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

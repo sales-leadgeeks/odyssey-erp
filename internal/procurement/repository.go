@@ -719,12 +719,12 @@ func (tx *txRepo) SetPOApproval(ctx context.Context, companyID, id, approvedBy i
 		appAt = pgtype.Timestamptz{Time: approvedAt, Valid: true}
 	}
 
-	return tx.queries.SetPOApproval(ctx, sqlc.SetPOApprovalParams{
+	return shared.Changed(tx.queries.SetPOApproval(ctx, sqlc.SetPOApprovalParams{
 		ApprovedBy: appBy,
 		ApprovedAt: appAt,
 		ID:         id,
 		CompanyID:  ofCompany(companyID),
-	})
+	}))
 }
 
 func (tx *txRepo) CreateGRN(ctx context.Context, grn GoodsReceipt) (int64, error) {

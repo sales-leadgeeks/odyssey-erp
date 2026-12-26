@@ -44,7 +44,8 @@ type ownedLookup struct {
 	where       string // of the record to take, when not every one will do
 	insert      string // makes a record when the demo data has none
 	call        func(ctx context.Context, company, id int64) error
-	changes     bool // the record; without an error when it is another company's
+	changes     bool   // the record
+	silent      string // why it is no error that nothing has changed
 }
 
 // found is a lookup of which only the error counts.
@@ -87,10 +88,13 @@ func TestRealisticRecordsAreFoundInTheirCompanyOnly(t *testing.T) {
 			before := state()
 			err := c.call(ctx, other, id)
 			require.Equal(t, before, state(), "another company has changed the record")
-			if c.changes {
+			if c.silent != "" {
 				return
 			}
 			require.Error(t, err, "another company finds the record")
+			if c.changes {
+				return
+			}
 			require.NoError(t, c.call(ctx, owner, id), "its own company does not find it")
 		})
 	}
@@ -242,7 +246,7 @@ func closingLookups(pool *pgxpool.Pool) []ownedLookup {
 			return runs.UpdateRunStatus(ctx, tx, company, id, periodclose.RunStatusCompleted)
 		})},
 		{name: "board pack", table: "board_packs", call: found(packs.GetBoardPack)},
-		{name: "board pack begun", table: "board_packs", insert: boardPack, where: "status = 'PENDING'", changes: true, call: packs.MarkInProgress},
+		{name: "board pack begun", table: "board_packs", insert: boardPack, where: "status = 'PENDING'", changes: true, silent: "a second attempt goes on with one that is in progress", call: packs.MarkInProgress},
 		{name: "board pack ready", table: "board_packs", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return packs.MarkReady(ctx, company, id, "/suite.pdf", 1, nil, time.Now(), nil)
 		}},
@@ -348,7 +352,7 @@ func treasuryLookups(pool *pgxpool.Pool) []ownedLookup {
 			_, err := r.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: company, ID: id, Was: "DRAFT", Revision: 1, Status: "PENDING_APPROVAL"})
 			return err
 		}},
-		{name: "payment batch released", table: "treasury_payment_batches", insert: batch("PROCESSING"), changes: true, call: r.ReleasePaymentBatch},
+		{name: "payment batch released", table: "treasury_payment_batches", insert: batch("PROCESSING"), changes: true, silent: "a batch of which something went out stays as it is", call: r.ReleasePaymentBatch},
 		{name: "payment batch total", table: "treasury_payment_batches", insert: batch("DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
 			_, err := r.UpdatePaymentBatchTotal(ctx, treasury.PaymentBatchTotalUpdate{CompanyID: company, ID: id, TotalAmount: treasury.MustParseAmount("1")})
 			return err

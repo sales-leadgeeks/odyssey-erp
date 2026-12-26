@@ -406,7 +406,7 @@ func (q *Queries) UpdateBankConnectionAccountCursor(ctx context.Context, arg Upd
 	return err
 }
 
-const updateBankConnectionStatus = `-- name: UpdateBankConnectionStatus :exec
+const updateBankConnectionStatus = `-- name: UpdateBankConnectionStatus :execrows
 UPDATE bank_connections SET status = $2, health_status = $3, error_details = $4, updated_at = NOW() WHERE id = $1 AND company_id = $5
 `
 
@@ -418,15 +418,18 @@ type UpdateBankConnectionStatusParams struct {
 	CompanyID    int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateBankConnectionStatus(ctx context.Context, arg UpdateBankConnectionStatusParams) error {
-	_, err := q.db.Exec(ctx, updateBankConnectionStatus,
+func (q *Queries) UpdateBankConnectionStatus(ctx context.Context, arg UpdateBankConnectionStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateBankConnectionStatus,
 		arg.ID,
 		arg.Status,
 		arg.HealthStatus,
 		arg.ErrorDetails,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateBankFeedEventStatus = `-- name: UpdateBankFeedEventStatus :exec

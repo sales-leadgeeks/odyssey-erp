@@ -791,7 +791,7 @@ func (q *Queries) ListAPPayments(ctx context.Context, companyID int64) ([]ListAP
 	return items, nil
 }
 
-const postAPInvoice = `-- name: PostAPInvoice :exec
+const postAPInvoice = `-- name: PostAPInvoice :execrows
 UPDATE ap_invoices i
 SET status = 'POSTED', posted_at = NOW(), posted_by = $2, updated_at = NOW()
 WHERE i.id = $1 AND i.status = 'DRAFT' AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = $3::bigint)
@@ -803,12 +803,15 @@ type PostAPInvoiceParams struct {
 	CompanyID int64       `json:"company_id"`
 }
 
-func (q *Queries) PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) error {
-	_, err := q.db.Exec(ctx, postAPInvoice, arg.ID, arg.PostedBy, arg.CompanyID)
-	return err
+func (q *Queries) PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, postAPInvoice, arg.ID, arg.PostedBy, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateAPStatus = `-- name: UpdateAPStatus :exec
+const updateAPStatus = `-- name: UpdateAPStatus :execrows
 UPDATE ap_invoices i
 SET status = $2, updated_at = NOW()
 WHERE i.id = $1 AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = $3::bigint)
@@ -820,12 +823,15 @@ type UpdateAPStatusParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateAPStatus(ctx context.Context, arg UpdateAPStatusParams) error {
-	_, err := q.db.Exec(ctx, updateAPStatus, arg.ID, arg.Status, arg.CompanyID)
-	return err
+func (q *Queries) UpdateAPStatus(ctx context.Context, arg UpdateAPStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateAPStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const voidAPInvoice = `-- name: VoidAPInvoice :exec
+const voidAPInvoice = `-- name: VoidAPInvoice :execrows
 UPDATE ap_invoices i
 SET status = 'VOID', voided_at = NOW(), voided_by = $2, void_reason = $3, updated_at = NOW()
 WHERE i.id = $1 AND i.status IN ('DRAFT', 'POSTED') AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = $4::bigint)
@@ -838,12 +844,15 @@ type VoidAPInvoiceParams struct {
 	CompanyID  int64       `json:"company_id"`
 }
 
-func (q *Queries) VoidAPInvoice(ctx context.Context, arg VoidAPInvoiceParams) error {
-	_, err := q.db.Exec(ctx, voidAPInvoice,
+func (q *Queries) VoidAPInvoice(ctx context.Context, arg VoidAPInvoiceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, voidAPInvoice,
 		arg.ID,
 		arg.VoidedBy,
 		arg.VoidReason,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

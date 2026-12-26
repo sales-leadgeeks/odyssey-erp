@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -63,13 +64,13 @@ func (r *PGRepository) ListBankConnections(ctx context.Context, companyID int64)
 }
 
 func (r *PGRepository) UpdateBankConnectionStatus(ctx context.Context, input UpdateBankConnectionStatusInput) error {
-	return r.queries.UpdateBankConnectionStatus(ctx, sqlc.UpdateBankConnectionStatusParams{
+	return shared.Changed(r.queries.UpdateBankConnectionStatus(ctx, sqlc.UpdateBankConnectionStatusParams{
 		CompanyID:    input.CompanyID,
 		ID:           input.ID,
 		Status:       input.Status,
 		HealthStatus: input.HealthStatus,
 		ErrorDetails: optionalText(input.ErrorDetails),
-	})
+	}))
 }
 
 func (r *PGRepository) CreateBankConnectionAccount(ctx context.Context, input CreateBankConnectionAccountInput) (BankConnectionAccount, error) {

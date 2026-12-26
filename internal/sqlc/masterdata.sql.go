@@ -556,7 +556,7 @@ func (q *Queries) MdGetCompany(ctx context.Context, id int64) (MdGetCompanyRow, 
 	return i, err
 }
 
-const updateBranch = `-- name: UpdateBranch :exec
+const updateBranch = `-- name: UpdateBranch :execrows
 UPDATE branches 
 SET code = $3, name = $4, address = $5, updated_at = $6
 WHERE company_id = $1 AND id = $2
@@ -571,8 +571,8 @@ type UpdateBranchParams struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
-func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) error {
-	_, err := q.db.Exec(ctx, updateBranch,
+func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateBranch,
 		arg.CompanyID,
 		arg.ID,
 		arg.Code,
@@ -580,10 +580,13 @@ func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) erro
 		arg.Address,
 		arg.UpdatedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateCategory = `-- name: UpdateCategory :exec
+const updateCategory = `-- name: UpdateCategory :execrows
 UPDATE categories SET code = $1, name = $2, updated_at = $3
 WHERE id = $4 AND (company_id = $5::bigint OR company_id IS NULL)
 `
@@ -596,15 +599,18 @@ type UpdateCategoryParams struct {
 	CompanyID int64              `json:"company_id"`
 }
 
-func (q *Queries) UpdateCategory(ctx context.Context, arg UpdateCategoryParams) error {
-	_, err := q.db.Exec(ctx, updateCategory,
+func (q *Queries) UpdateCategory(ctx context.Context, arg UpdateCategoryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCategory,
 		arg.Code,
 		arg.Name,
 		arg.UpdatedAt,
 		arg.ID,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateCompany = `-- name: UpdateCompany :exec
@@ -644,7 +650,7 @@ func (q *Queries) UpdateCompany(ctx context.Context, arg UpdateCompanyParams) er
 	return err
 }
 
-const updateSupplier = `-- name: UpdateSupplier :exec
+const updateSupplier = `-- name: UpdateSupplier :execrows
 UPDATE suppliers 
 SET code = $1, name = $2, phone = $3, email = $4, address = $5, is_active = $6, tax_id = $8
 WHERE id = $7 AND (company_id = $9::bigint OR company_id IS NULL)
@@ -662,8 +668,8 @@ type UpdateSupplierParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) error {
-	_, err := q.db.Exec(ctx, updateSupplier,
+func (q *Queries) UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateSupplier,
 		arg.Code,
 		arg.Name,
 		arg.Phone,
@@ -674,7 +680,10 @@ func (q *Queries) UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) 
 		arg.TaxID,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateTax = `-- name: UpdateTax :exec

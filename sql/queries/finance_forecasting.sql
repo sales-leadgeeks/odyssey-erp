@@ -17,7 +17,7 @@ INSERT INTO forecast_runs (company_id, scenario_id, status, fx_snapshot)
 VALUES ($1, $2, $3, $4)
 RETURNING *;
 
--- name: UpdateForecastRunStatus :exec
+-- name: UpdateForecastRunStatus :execrows
 UPDATE forecast_runs
 SET status = $2,
     completed_at = $3,

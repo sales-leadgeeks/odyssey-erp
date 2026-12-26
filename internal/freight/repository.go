@@ -700,7 +700,7 @@ func (r *postgresRepository) ListRateSurcharges(ctx context.Context, rateCardID 
 	return result, nil
 }
 func (r *postgresRepository) DeleteRateSurcharge(ctx context.Context, companyID, surchargeID int64) error {
-	return r.q.DeleteRateSurcharge(ctx, sqlc.DeleteRateSurchargeParams{CompanyID: companyID, ID: surchargeID})
+	return shared.Changed(r.q.DeleteRateSurcharge(ctx, sqlc.DeleteRateSurchargeParams{CompanyID: companyID, ID: surchargeID}))
 }
 func (r *postgresRepository) ListFreightCharges(ctx context.Context, companyID int64, filter FreightChargeFilter) ([]*FreightCharge, error) {
 	var shipmentID, loadID, carrierID int64

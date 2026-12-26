@@ -17,7 +17,7 @@ SELECT c.id FROM companies c JOIN bank_connections b ON b.company_id = c.id WHER
 -- name: ListBankConnections :many
 SELECT * FROM bank_connections WHERE company_id = $1 ORDER BY created_at DESC;
 
--- name: UpdateBankConnectionStatus :exec
+-- name: UpdateBankConnectionStatus :execrows
 UPDATE bank_connections SET status = $2, health_status = $3, error_details = $4, updated_at = NOW() WHERE id = $1 AND company_id = $5;
 
 -- name: CreateBankConnectionAccount :one

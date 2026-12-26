@@ -1101,28 +1101,28 @@ func (tx *pgTxRepository) ResolveAPExceptionForCompany(ctx context.Context, comp
 }
 
 func (tx *pgTxRepository) UpdateAPStatus(ctx context.Context, companyID, id int64, status APInvoiceStatus) error {
-	return tx.q.UpdateAPStatus(ctx, sqlc.UpdateAPStatusParams{
+	return shared.Changed(tx.q.UpdateAPStatus(ctx, sqlc.UpdateAPStatusParams{
 		CompanyID: companyID,
 		ID:        id,
 		Status:    string(status),
-	})
+	}))
 }
 
 func (tx *pgTxRepository) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) error {
-	return tx.q.PostAPInvoice(ctx, sqlc.PostAPInvoiceParams{
+	return shared.Changed(tx.q.PostAPInvoice(ctx, sqlc.PostAPInvoiceParams{
 		CompanyID: input.CompanyID,
 		ID:        input.InvoiceID,
 		PostedBy:  toNullInt64(&input.PostedBy),
-	})
+	}))
 }
 
 func (tx *pgTxRepository) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) error {
-	return tx.q.VoidAPInvoice(ctx, sqlc.VoidAPInvoiceParams{
+	return shared.Changed(tx.q.VoidAPInvoice(ctx, sqlc.VoidAPInvoiceParams{
 		CompanyID:  input.CompanyID,
 		ID:         input.InvoiceID,
 		VoidedBy:   toNullInt64(&input.VoidedBy),
 		VoidReason: toText(input.VoidReason),
-	})
+	}))
 }
 
 func (tx *pgTxRepository) CreateAPPayment(ctx context.Context, input CreateAPPaymentInput) (int64, error) {

@@ -361,7 +361,7 @@ func (q *Queries) ListForecastSourceLines(ctx context.Context, arg ListForecastS
 	return items, nil
 }
 
-const updateForecastRunStatus = `-- name: UpdateForecastRunStatus :exec
+const updateForecastRunStatus = `-- name: UpdateForecastRunStatus :execrows
 UPDATE forecast_runs
 SET status = $2,
     completed_at = $3,
@@ -379,8 +379,8 @@ type UpdateForecastRunStatusParams struct {
 	CompanyID    int64              `json:"company_id"`
 }
 
-func (q *Queries) UpdateForecastRunStatus(ctx context.Context, arg UpdateForecastRunStatusParams) error {
-	_, err := q.db.Exec(ctx, updateForecastRunStatus,
+func (q *Queries) UpdateForecastRunStatus(ctx context.Context, arg UpdateForecastRunStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateForecastRunStatus,
 		arg.ID,
 		arg.Status,
 		arg.CompletedAt,
@@ -388,5 +388,8 @@ func (q *Queries) UpdateForecastRunStatus(ctx context.Context, arg UpdateForecas
 		arg.FxSnapshot,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

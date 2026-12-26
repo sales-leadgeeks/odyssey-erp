@@ -101,13 +101,13 @@ UPDATE board_packs
 SET status = 'IN_PROGRESS', error_message = NULL, updated_at = NOW()
 WHERE company_id = @company_id AND id = @id AND status = 'PENDING';
 
--- name: MarkReady :exec
+-- name: MarkReady :execrows
 UPDATE board_packs
 SET status = 'READY', file_path = $2, file_size = $3, page_count = $4, metadata = $5,
     generated_at = $6, updated_at = NOW()
 WHERE id = $1 AND company_id = $7;
 
--- name: MarkFailed :exec
+-- name: MarkFailed :execrows
 UPDATE board_packs SET status = 'FAILED', error_message = $2, updated_at = NOW() WHERE id = $1 AND company_id = $3;
 
 -- name: ListCompanies :many

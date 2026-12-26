@@ -142,7 +142,7 @@ func (r *Repository) MarkReady(ctx context.Context, companyID, id int64, filePat
 		return err
 	}
 
-	return r.queries.MarkReady(ctx, sqlc.MarkReadyParams{
+	return shared.Changed(r.queries.MarkReady(ctx, sqlc.MarkReadyParams{
 		CompanyID:   companyID,
 		ID:          id,
 		FilePath:    pgtype.Text{String: filePath, Valid: true},
@@ -150,16 +150,16 @@ func (r *Repository) MarkReady(ctx context.Context, companyID, id int64, filePat
 		PageCount:   intFromIntPointer(pageCount),
 		Metadata:    payload,
 		GeneratedAt: pgtype.Timestamptz{Time: generatedAt, Valid: true},
-	})
+	}))
 }
 
 // MarkFailed captures the error message and switches the status to failed.
 func (r *Repository) MarkFailed(ctx context.Context, companyID, id int64, msg string) error {
-	return r.queries.MarkFailed(ctx, sqlc.MarkFailedParams{
+	return shared.Changed(r.queries.MarkFailed(ctx, sqlc.MarkFailedParams{
 		CompanyID:    companyID,
 		ID:           id,
 		ErrorMessage: pgtype.Text{String: truncateError(msg), Valid: true},
-	})
+	}))
 }
 
 // GetCompany returns company metadata by id.

@@ -178,7 +178,7 @@ func (q *Queries) CreateDocumentOCRJob(ctx context.Context, arg CreateDocumentOC
 	return id, err
 }
 
-const deleteDocument = `-- name: DeleteDocument :exec
+const deleteDocument = `-- name: DeleteDocument :execrows
 UPDATE documents
 SET status = 'ARCHIVED', updated_at = NOW()
 WHERE id = $1 AND company_id = $2
@@ -189,12 +189,15 @@ type DeleteDocumentParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) DeleteDocument(ctx context.Context, arg DeleteDocumentParams) error {
-	_, err := q.db.Exec(ctx, deleteDocument, arg.ID, arg.CompanyID)
-	return err
+func (q *Queries) DeleteDocument(ctx context.Context, arg DeleteDocumentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDocument, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const deleteDocumentLink = `-- name: DeleteDocumentLink :exec
+const deleteDocumentLink = `-- name: DeleteDocumentLink :execrows
 DELETE FROM document_links WHERE id = $1 AND company_id = $2
 `
 
@@ -203,9 +206,12 @@ type DeleteDocumentLinkParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) DeleteDocumentLink(ctx context.Context, arg DeleteDocumentLinkParams) error {
-	_, err := q.db.Exec(ctx, deleteDocumentLink, arg.ID, arg.CompanyID)
-	return err
+func (q *Queries) DeleteDocumentLink(ctx context.Context, arg DeleteDocumentLinkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDocumentLink, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteStorageBlob = `-- name: DeleteStorageBlob :exec
@@ -1775,7 +1781,7 @@ func (q *Queries) SearchDocumentsFullText(ctx context.Context, arg SearchDocumen
 	return items, nil
 }
 
-const setCurrentDocumentVersion = `-- name: SetCurrentDocumentVersion :exec
+const setCurrentDocumentVersion = `-- name: SetCurrentDocumentVersion :execrows
 UPDATE documents
 SET current_version_id = $2, updated_at = NOW()
 WHERE id = $1 AND company_id = $3
@@ -1787,9 +1793,12 @@ type SetCurrentDocumentVersionParams struct {
 	CompanyID        int64       `json:"company_id"`
 }
 
-func (q *Queries) SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) error {
-	_, err := q.db.Exec(ctx, setCurrentDocumentVersion, arg.ID, arg.CurrentVersionID, arg.CompanyID)
-	return err
+func (q *Queries) SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setCurrentDocumentVersion, arg.ID, arg.CurrentVersionID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const takeDocumentSequence = `-- name: TakeDocumentSequence :one
@@ -1862,7 +1871,7 @@ func (q *Queries) UpdateDocument(ctx context.Context, arg UpdateDocumentParams) 
 	return err
 }
 
-const updateDocumentOCRJob = `-- name: UpdateDocumentOCRJob :exec
+const updateDocumentOCRJob = `-- name: UpdateDocumentOCRJob :execrows
 UPDATE doc_ocr_jobs 
 SET status = $2, extracted_text = $3, error_message = $4, completed_at = $5
 WHERE id = $1 AND company_id = $6
@@ -1877,8 +1886,8 @@ type UpdateDocumentOCRJobParams struct {
 	CompanyID     int64              `json:"company_id"`
 }
 
-func (q *Queries) UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOCRJobParams) error {
-	_, err := q.db.Exec(ctx, updateDocumentOCRJob,
+func (q *Queries) UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOCRJobParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateDocumentOCRJob,
 		arg.ID,
 		arg.Status,
 		arg.ExtractedText,
@@ -1886,7 +1895,10 @@ func (q *Queries) UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOC
 		arg.CompletedAt,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateDocumentVersionStatus = `-- name: UpdateDocumentVersionStatus :exec
@@ -1906,7 +1918,7 @@ func (q *Queries) UpdateDocumentVersionStatus(ctx context.Context, arg UpdateDoc
 	return err
 }
 
-const updateReviewStepStatus = `-- name: UpdateReviewStepStatus :exec
+const updateReviewStepStatus = `-- name: UpdateReviewStepStatus :execrows
 UPDATE document_review_steps
 SET status = $2
 WHERE id = $1 AND company_id = $3
@@ -1918,7 +1930,10 @@ type UpdateReviewStepStatusParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateReviewStepStatus(ctx context.Context, arg UpdateReviewStepStatusParams) error {
-	_, err := q.db.Exec(ctx, updateReviewStepStatus, arg.ID, arg.Status, arg.CompanyID)
-	return err
+func (q *Queries) UpdateReviewStepStatus(ctx context.Context, arg UpdateReviewStepStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateReviewStepStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

@@ -9,7 +9,7 @@ RETURNING id;
 -- name: GetRouteOptimizationJob :one
 SELECT * FROM logistics_route_optimization_jobs WHERE id = $1 AND company_id = $2;
 
--- name: UpdateRouteOptimizationJobStatus :exec
+-- name: UpdateRouteOptimizationJobStatus :execrows
 UPDATE logistics_route_optimization_jobs
 SET status = $2, error_message = $3, completed_at = $4
 WHERE id = $1 AND company_id = $5;
@@ -46,7 +46,7 @@ WHERE company_id = $1
   AND ($2::text = '' OR status = $2)
 ORDER BY carrier_name ASC;
 
--- name: UpdateCarrierStatus :exec
+-- name: UpdateCarrierStatus :execrows
 UPDATE carriers 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;
@@ -98,7 +98,7 @@ WHERE company_id = $1
   AND status = 'ACTIVE'
 ORDER BY fleet_name ASC;
 
--- name: UpdateFleetStatus :exec
+-- name: UpdateFleetStatus :execrows
 UPDATE fleets 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;
@@ -127,7 +127,7 @@ WHERE company_id = $1
   AND status = 'AVAILABLE'
 ORDER BY vehicle_registration ASC;
 
--- name: UpdateVehicleStatus :exec
+-- name: UpdateVehicleStatus :execrows
 UPDATE vehicles 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;
@@ -154,7 +154,7 @@ WHERE company_id = $1
   AND ($2::text = '' OR status = $2)
 ORDER BY driver_name ASC;
 
--- name: UpdateDriverStatus :exec
+-- name: UpdateDriverStatus :execrows
 UPDATE drivers 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;
@@ -182,7 +182,7 @@ WHERE company_id = $1
   AND ($2::text = '' OR status = $2)
 ORDER BY created_at DESC;
 
--- name: UpdateShipmentStatus :exec
+-- name: UpdateShipmentStatus :execrows
 UPDATE shipments 
 SET status = $2,
     actual_dispatch_at = CASE
@@ -196,12 +196,12 @@ SET status = $2,
     updated_at = NOW()
 WHERE id = $1 AND company_id = $3;
 
--- name: AssignShipmentTransportCarrier :exec
+-- name: AssignShipmentTransportCarrier :execrows
 UPDATE shipments
 SET carrier_id = $2, carrier_service_type = $3, vehicle_id = NULL, driver_id = NULL, updated_at = NOW()
 WHERE id = $1 AND company_id = $4;
 
--- name: AssignShipmentTransportFleet :exec
+-- name: AssignShipmentTransportFleet :execrows
 UPDATE shipments
 SET vehicle_id = $2, driver_id = $3, carrier_id = NULL, carrier_service_type = NULL, updated_at = NOW()
 WHERE id = $1 AND company_id = $4;
@@ -237,7 +237,7 @@ WHERE company_id = $1
   AND ($2::text = '' OR status = $2)
 ORDER BY created_at DESC;
 
--- name: UpdateTripStatus :exec
+-- name: UpdateTripStatus :execrows
 UPDATE trips 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -340,7 +341,7 @@ func (r *Repository) UpdateDocument(ctx context.Context, companyID, id int64, re
 }
 
 func (r *Repository) DeleteDocument(ctx context.Context, companyID, id int64, actorID int64) error {
-	return r.queries.DeleteDocument(ctx, sqlc.DeleteDocumentParams{ID: id, CompanyID: companyID})
+	return shared.Changed(r.queries.DeleteDocument(ctx, sqlc.DeleteDocumentParams{ID: id, CompanyID: companyID}))
 }
 
 // Document Versions
@@ -496,11 +497,11 @@ func (r *Repository) GetLatestVersion(ctx context.Context, documentID int64) (Do
 }
 
 func (r *Repository) SetCurrentVersion(ctx context.Context, companyID, documentID, versionID int64) error {
-	return r.queries.SetCurrentDocumentVersion(ctx, sqlc.SetCurrentDocumentVersionParams{
+	return shared.Changed(r.queries.SetCurrentDocumentVersion(ctx, sqlc.SetCurrentDocumentVersionParams{
 		CompanyID:        companyID,
 		ID:               documentID,
 		CurrentVersionID: pgtype.Int8{Int64: versionID, Valid: true},
-	})
+	}))
 }
 
 func (r *Repository) SetVersionStatus(ctx context.Context, companyID, versionID int64, status Status, actorID int64) (DocumentVersion, error) {
@@ -711,7 +712,7 @@ func (r *Repository) InsertLink(ctx context.Context, req CreateLinkRequest) (Doc
 }
 
 func (r *Repository) DeleteLink(ctx context.Context, companyID, id int64) error {
-	return r.queries.DeleteDocumentLink(ctx, sqlc.DeleteDocumentLinkParams{ID: id, CompanyID: companyID})
+	return shared.Changed(r.queries.DeleteDocumentLink(ctx, sqlc.DeleteDocumentLinkParams{ID: id, CompanyID: companyID}))
 }
 
 func (r *Repository) ListLinks(ctx context.Context, documentVersionID int64) ([]DocumentLink, error) {
@@ -807,11 +808,11 @@ func (r *Repository) InsertReviewStep(ctx context.Context, step DocumentReviewSt
 }
 
 func (r *Repository) UpdateReviewStepStatus(ctx context.Context, companyID, stepID int64, decision string, decidedBy int64) error {
-	return r.queries.UpdateReviewStepStatus(ctx, sqlc.UpdateReviewStepStatusParams{
+	return shared.Changed(r.queries.UpdateReviewStepStatus(ctx, sqlc.UpdateReviewStepStatusParams{
 		CompanyID: companyID,
 		ID:        stepID,
 		Status:    decision,
-	})
+	}))
 }
 
 func (r *Repository) AreAllReviewStepsApproved(ctx context.Context, documentVersionID int64) (bool, error) {
@@ -1163,14 +1164,14 @@ func (r *Repository) UpdateOCRJob(ctx context.Context, companyID, id int64, stat
 		compAt = pgtype.Timestamptz{Time: *completedAt, Valid: true}
 	}
 
-	return r.queries.UpdateDocumentOCRJob(ctx, sqlc.UpdateDocumentOCRJobParams{
+	return shared.Changed(r.queries.UpdateDocumentOCRJob(ctx, sqlc.UpdateDocumentOCRJobParams{
 		CompanyID:     companyID,
 		ID:            id,
 		Status:        status,
 		ExtractedText: extracted,
 		ErrorMessage:  errorMsg,
 		CompletedAt:   compAt,
-	})
+	}))
 }
 
 func (r *Repository) CreateCollaborationSession(ctx context.Context, session DocumentCollaborationSession) (int64, error) {
