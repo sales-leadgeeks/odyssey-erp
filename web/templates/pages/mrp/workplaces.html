@@ -1,11 +1,11 @@
 {{ define "pages/mrp/workplaces.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}Tempat kerja / Workplaces{{ end }}
-{{ define "partials/mrp/weekday.html" }}{{ if eq . 0 }}Minggu / Sunday{{ else if eq . 1 }}Senin / Monday{{ else if eq . 2 }}Selasa / Tuesday{{ else if eq . 3 }}Rabu / Wednesday{{ else if eq . 4 }}Kamis / Thursday{{ else if eq . 5 }}Jumat / Friday{{ else }}Sabtu / Saturday{{ end }}{{ end }}
 {{ define "content" }}
 {{ $d := .Data }}{{ $csrf := .CSRFToken }}
 <div class="page-container">
     <header class="page-header"><div class="page-header__content"><h1 class="page-title">Tempat kerja / Workplaces</h1><p class="page-subtitle">Mesin dan bagian yang bekerja, jam kerjanya, dan gudang untuk barang dalam proses. / Machines and departments, their hours, and the warehouses for work in progress.</p></div></header>
     <div class="page-content">
+        {{ if and $d.Rated $d.Can.Manage (not $d.Booked.Work) (pathAllowed "GET /accounting/account-mappings") }}<div class="alert alert-warning mb-6" role="status"><span>Biaya per jam belum masuk biaya barang: akun untuk kerja, atau untuk selisih produksi, belum dipilih. / The cost of an hour is not in the cost of goods yet: no account was chosen for work, or for differences of production.</span> <a href="/accounting/account-mappings">Pemetaan akun / Account mapping</a></div>{{ end }}
         {{ range $c := $d.Centers }}
         <section class="card" aria-labelledby="center-{{ .ID }}">
             <h2 class="card__title" id="center-{{ .ID }}"><span data-verbatim>{{ .Code }} · {{ .Name }}</span>{{ if not .Active }} <span class="badge badge--neutral">Tidak dipakai / Not in use</span>{{ end }}</h2>
@@ -36,6 +36,7 @@
                 <form method="post" action="/mrp/work-centers" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="change" value="true"><input type="hidden" name="code" value="{{ .Code }}">
                     <div class="form-group"><label class="form-label" for="name-{{ .ID }}">Nama / Name</label><input class="form-input" id="name-{{ .ID }}" name="name" required maxlength="200" value="{{ .Name }}"></div>
                     <div class="form-group"><label class="form-label" for="daily-{{ .ID }}">Jam kerja per hari, semua mesin / Hours of work a day, all machines</label><input class="form-input" id="daily-{{ .ID }}" name="capacity_hours_per_day" inputmode="decimal" required value="{{ .Hours }}"></div>
+                    {{ if pathAllowed "GET /accounting/account-mappings" }}<div class="form-group"><label class="form-label" for="rate-{{ .ID }}">Biaya satu jam; kosong berarti tidak masuk biaya barang / Cost of an hour; empty leaves it out of the cost of goods</label><input class="form-input" id="rate-{{ .ID }}" name="hourly_rate" inputmode="decimal" value="{{ .Rate }}"></div>{{ end }}
                     <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="active" value="true"{{ if .Active }} checked{{ end }}><span>Dipakai / In use</span></label></div>
                     <div class="form-group"><button type="submit" class="btn btn--secondary">Simpan / Save</button></div></form></details>
             {{ end }}
@@ -48,6 +49,7 @@
                 <div class="form-group"><label class="form-label" for="code">Kode / Code</label><input class="form-input" id="code" name="code" required maxlength="50"></div>
                 <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" required maxlength="200"></div>
                 <div class="form-group"><label class="form-label" for="hours">Jam kerja per hari, semua mesin / Hours of work a day, all machines</label><input class="form-input" id="hours" name="capacity_hours_per_day" inputmode="decimal" required value="8"></div>
+                {{ if pathAllowed "GET /accounting/account-mappings" }}<div class="form-group"><label class="form-label" for="rate">Biaya satu jam; kosong berarti tidak masuk biaya barang / Cost of an hour; empty leaves it out of the cost of goods</label><input class="form-input" id="rate" name="hourly_rate" inputmode="decimal"></div>{{ end }}
                 <div class="form-group"><button type="submit" class="btn btn--primary">Buat / Create</button></div></form>
         </section>
         {{ end }}

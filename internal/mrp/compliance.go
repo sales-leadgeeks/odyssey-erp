@@ -57,6 +57,7 @@ type ComplianceService struct {
 	pool           *pgxpool.Pool
 	checker        *signin.Checker
 	rolesInCompany bool
+	releases       bool // a signature on a draft covers what its release would give it; v0.10-core signs as it was certified
 }
 
 // NewComplianceService returns a service whose signers prove themselves to
@@ -109,55 +110,74 @@ func (s *ComplianceService) Sign(ctx context.Context, companyID, actorID int64, 
 		return err
 	}
 
-	snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, companyID, in.RecordType, in.RecordID, true)
+	snapshot, err := s.load(ctx, tx, companyID, in.RecordType, in.RecordID, true)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(in.RecordVersion) != "" && in.RecordVersion != snapshot.RecordVersion {
 		return ErrRecordVersionMismatch
 	}
+	if _, err := s.signSnapshot(ctx, tx, snapshot, actorID, retentionDays, strings.TrimSpace(in.Meaning), strings.TrimSpace(in.ChallengeID), token); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
 
+func (s *ComplianceService) load(ctx context.Context, tx pgx.Tx, companyID int64, recordType string, recordID int64, lock bool) (canonicalRecordSnapshot, error) {
+	if !s.releases {
+		return loadCanonicalRecordSnapshot(ctx, tx, companyID, recordType, recordID, lock)
+	}
+	snapshot, _, err := loadWithRelease(ctx, tx, companyID, recordType, recordID, lock)
+	return snapshot, err
+}
+
+// signSnapshot writes down that somebody, who proves with token who they are, has signed a record as it is now.
+func (s *ComplianceService) signSnapshot(ctx context.Context, tx pgx.Tx, snapshot canonicalRecordSnapshot, actorID int64, retentionDays int, meaning, challenge, token string) (int64, error) {
 	authMethod, err := s.reauthenticate(ctx, tx, actorID, token)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	snapshotID, err := persistCanonicalSnapshot(ctx, tx, snapshot, actorID, &retentionDays)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	evidence := fmt.Sprintf("auth_method=%s;verified_at=%s", authMethod, time.Now().UTC().Format(time.RFC3339Nano))
-	if strings.TrimSpace(in.ChallengeID) != "" {
-		evidence += ";challenge_id=" + strings.TrimSpace(in.ChallengeID)
+	if challenge != "" {
+		evidence += ";challenge_id=" + challenge
 	}
-	if _, err := tx.Exec(ctx, `
+	var signature int64
+	if err := tx.QueryRow(ctx, `
 		INSERT INTO mrp_electronic_signatures (
 			company_id, record_type, record_id, record_version, record_hash,
 			meaning, signer_id, reauthentication_evidence, snapshot_id, auth_method
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		companyID, snapshot.RecordType, in.RecordID, snapshot.RecordVersion, snapshot.Hash,
-		strings.TrimSpace(in.Meaning), actorID, evidence, snapshotID, authMethod); err != nil {
-		return err
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		RETURNING id`,
+		snapshot.CompanyID, snapshot.RecordType, snapshot.RecordID, snapshot.RecordVersion, snapshot.Hash,
+		meaning, actorID, evidence, snapshotID, authMethod).Scan(&signature); err != nil {
+		return 0, err
 	}
-
-	detail, err := json.Marshal(map[string]any{
+	return signature, recordEvent(ctx, tx, snapshot.CompanyID, actorID, snapshot.RecordType, snapshot.RecordID, "ELECTRONIC_SIGNATURE", map[string]any{
 		"snapshot_id":    snapshotID,
 		"record_version": snapshot.RecordVersion,
 		"record_hash":    snapshot.Hash,
-		"meaning":        strings.TrimSpace(in.Meaning),
+		"meaning":        meaning,
 		"auth_method":    authMethod,
 	})
+}
+
+// recordEvent adds to the audit log of signatures and decisions, which nobody can change.
+func recordEvent(ctx context.Context, tx pgx.Tx, companyID, actorID int64, recordType string, recordID int64, event string, detail map[string]any) error {
+	text, err := json.Marshal(detail)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO mrp_audit_events(company_id, record_type, record_id, event_type, actor_id, detail)
-		VALUES ($1, $2, $3, 'ELECTRONIC_SIGNATURE', $4, $5::jsonb)`,
-		companyID, snapshot.RecordType, in.RecordID, actorID, string(detail)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+		companyID, recordType, recordID, event, actorID, string(text))
+	return err
 }
 
 func (s *ComplianceService) validateSignatureActor(ctx context.Context, tx pgx.Tx, companyID, actorID int64, requiredRoles []string) error {

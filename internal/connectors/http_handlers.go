@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
@@ -38,6 +39,8 @@ type AdminHandler struct {
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
 	publicURL string
+	// operations are nil in tests of the list.
+	operations *Operations
 }
 
 func NewAdminHandler(service *Service, logger *slog.Logger, templates *view.Engine, csrf *shared.CSRFManager, rbacMiddleware rbac.Middleware) *AdminHandler {
@@ -68,6 +71,9 @@ func (h *AdminHandler) MountSettingsRoutes(r chi.Router) {
 		r.Post("/", h.handleCreate)
 		r.Post("/{id}/status", h.handleUpdateStatus)
 	})
+	if h.operations != nil {
+		h.mountOperations(r)
+	}
 }
 
 // CatalogView is a catalog entry as rendered on the settings page.
@@ -183,6 +189,15 @@ func (h *AdminHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		csrfToken, _ = h.csrf.EnsureToken(r.Context(), sess)
 	}
 
+	var parked []sqlc.ParkedEventsRow
+	if h.operations != nil {
+		if parked, err = h.operations.Parked(r.Context(), companyID); err != nil {
+			h.logger.Error("list parked events", slog.Any("error", err))
+			http.Error(w, "Failed to load connections", http.StatusInternalServerError)
+			return
+		}
+	}
+
 	catalog := h.catalogViews(connections)
 	canManage := h.canManage(r)
 	// ?provider=<key> (from a card link) preselects an available provider.
@@ -200,6 +215,8 @@ func (h *AdminHandler) handleList(w http.ResponseWriter, r *http.Request) {
 			"Catalog":          catalog,
 			"CanManage":        canManage,
 			"SelectedProvider": selected,
+			"Parked":           parked,
+			"Detailed":         h.operations != nil,
 		},
 		Flash: sess.PopFlash(),
 	})
@@ -299,5 +316,9 @@ func (h *AdminHandler) handleUpdateStatus(w http.ResponseWriter, r *http.Request
 		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: "Connection status updated"})
 	}
 
-	http.Redirect(w, r, "/settings/integrations", http.StatusSeeOther)
+	page := "/settings/integrations"
+	if h.operations != nil && r.PostFormValue("back") == "detail" {
+		page = fmt.Sprintf("%s/%d", page, id)
+	}
+	http.Redirect(w, r, page, http.StatusSeeOther)
 }

@@ -128,3 +128,15 @@ func PeopleWith(ctx context.Context, db DB, companyID int64, permission string) 
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
+
+// Told reports whether a notice has reached somebody.
+func (r *Repository) Told(ctx context.Context, recipientID int64, notificationType, dedupeKey string) (told bool, err error) {
+	err = r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM notices_told WHERE recipient_id=$1 AND type=$2 AND dedupe_key=$3)`, recipientID, notificationType, dedupeKey).Scan(&told)
+	return told, err
+}
+
+// RememberTold notes that a notice has reached somebody.
+func (r *Repository) RememberTold(ctx context.Context, recipientID int64, notificationType, dedupeKey string) error {
+	_, err := r.db.Exec(ctx, `INSERT INTO notices_told(recipient_id,type,dedupe_key) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, recipientID, notificationType, dedupeKey)
+	return err
+}

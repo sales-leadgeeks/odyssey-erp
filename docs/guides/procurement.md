@@ -154,12 +154,16 @@ dibuat dengan tangan tidak milik pesanan mana pun dan ditunjukkan terpisah.
 
 - **Menunggu tagihan**: ada barang yang sudah datang dan belum ditagih. Pada akhir bulan inilah utang
   yang belum ada tagihannya.
-- **Selisih**: semuanya sudah ditagih, tetapi harga atau kurs pada fakturnya lain.
+- **Menunggu barang atau nota**: yang ditagih lebih banyak daripada yang ada, karena fakturnya datang
+  lebih dulu atau barangnya dikembalikan dan nota debitnya belum ada.
+- **Selisih**: yang ditagih sama banyak dengan yang ada, tetapi harga atau kursnya lain.
+- **Diterima pada akun lain**: pemetaan `grn.grir` diganti di antara penerimaan dan tagihan. Pindahkan
+  nilainya dengan jurnal.
 
 Yang juga berizin `finance.gl.edit` memilih pesanan dan membersihkannya, dengan alasan dan tanggal
 jurnal. Sisanya pindah ke akun pemetaan `grn.variance`. Selama perusahaan belum memilih akun itu tidak
 ada yang dapat dibersihkan, dan tidak pernah ada yang dibersihkan sendiri oleh program. Pesanan yang
-masih menunggu perlu tanda centang bahwa tagihannya tidak akan datang. Jika tagihannya datang juga,
+masih menunggu perlu tanda centang bahwa yang ditunggu tidak akan datang. Jika datang juga,
 pesanan itu muncul lagi dengan nilai di bawah nol: batalkan pembersihannya. Tanggalnya tidak boleh
 sebelum dokumen terakhir pesanan, dan periodenya harus terbuka.
 

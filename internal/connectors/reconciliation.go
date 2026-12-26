@@ -26,6 +26,7 @@ const (
 	PaymentIssueUnexpectedNews = "UNEXPECTED_NEWS" // money moved in a way that does not fit
 	PaymentIssueDisputed       = "DISPUTED"
 	PaymentIssueRefundFailed   = "REFUND_FAILED"
+	PaymentIssueRefundUnknown  = "REFUND_UNKNOWN" // whether the provider has made it
 	PaymentIssueNotBooked      = "NOT_BOOKED"
 )
 
@@ -107,7 +108,6 @@ type PaymentReconciliationStore interface {
 	IssuesToAlert(context.Context) ([]PaymentReconciliationIssue, error)
 	ListConnectorDeadLetters(context.Context, int) ([]ConnectorDeadLetter, error)
 	MarkConnectorDeadLetterAlerted(ctx context.Context, companyID, deadLetterID int64, at time.Time) error
-	ReplayConnectorDeadLetter(ctx context.Context, companyID, deadLetterID int64) error
 }
 
 // PaymentReconciliationAlertSink delivers durable operator alerts. The
@@ -115,7 +115,8 @@ type PaymentReconciliationStore interface {
 // notification channel is unavailable.
 type PaymentReconciliationAlertSink interface {
 	AlertUnmatchedPayment(context.Context, PaymentReconciliationIssue) error
-	AlertConnectorDeadLetter(context.Context, ConnectorDeadLetter) error
+	// AlertConnectorDeadLetter tells about a command that was not carried out, and of how many others of its connection.
+	AlertConnectorDeadLetter(ctx context.Context, first ConnectorDeadLetter, others int) error
 }
 
 // PaymentRecoveryMetrics is intentionally small so the reconciliation service
@@ -404,8 +405,8 @@ func (s *PaymentReconciliationService) openIssue(ctx context.Context, issue Paym
 	return nil
 }
 
-// AuditDeadLetters alerts on connector commands that exhausted their retry
-// budget. Replays are explicit and remain available through ReplayDeadLetter.
+// AuditDeadLetters tells once about each command that was not carried out, and together about those of a connection: a
+// provider that is down fails many. People send them again on the page of the connection.
 func (s *PaymentReconciliationService) AuditDeadLetters(ctx context.Context, limit int) (int, error) {
 	if s == nil || s.store == nil {
 		return 0, errors.New("connectors: dead-letter audit is not configured")
@@ -413,35 +414,32 @@ func (s *PaymentReconciliationService) AuditDeadLetters(ctx context.Context, lim
 	if limit <= 0 {
 		limit = 100
 	}
-	deadLetters, err := s.store.ListConnectorDeadLetters(ctx, limit)
+	letters, err := s.store.ListConnectorDeadLetters(ctx, limit)
 	if err != nil {
 		return 0, err
 	}
+	untold := map[int64][]ConnectorDeadLetter{}
+	for _, letter := range letters {
+		if letter.AlertedAt == nil {
+			untold[letter.ConnectionID] = append(untold[letter.ConnectionID], letter)
+		}
+	}
 	var failures []error
-	alertBefore := s.now().UTC().Add(-time.Hour)
-	for _, deadLetter := range deadLetters {
-		if s.metrics != nil {
-			s.metrics.ObserveDeadLetter(deadLetter.CommandType)
+	for _, of := range untold {
+		if s.alerts != nil {
+			if err := s.alerts.AlertConnectorDeadLetter(ctx, of[0], len(of)-1); err != nil {
+				failures = append(failures, err)
+				continue
+			}
 		}
-		if s.alerts == nil || (deadLetter.AlertedAt != nil && deadLetter.AlertedAt.After(alertBefore)) {
-			continue
-		}
-		if err := s.alerts.AlertConnectorDeadLetter(ctx, deadLetter); err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		if err := s.store.MarkConnectorDeadLetterAlerted(ctx, deadLetter.CompanyID, deadLetter.ID, s.now().UTC()); err != nil {
-			failures = append(failures, err)
+		for _, letter := range of {
+			if s.metrics != nil {
+				s.metrics.ObserveDeadLetter(letter.CommandType)
+			}
+			if err := s.store.MarkConnectorDeadLetterAlerted(ctx, letter.CompanyID, letter.ID, s.now().UTC()); err != nil {
+				failures = append(failures, err)
+			}
 		}
 	}
-	return len(deadLetters), errors.Join(failures...)
-}
-
-// ReplayDeadLetter requeues one operator-selected dead letter. It does not
-// automatically replay financial commands after a timeout or ambiguous result.
-func (s *PaymentReconciliationService) ReplayDeadLetter(ctx context.Context, companyID, deadLetterID int64) error {
-	if s == nil || s.store == nil || deadLetterID <= 0 {
-		return errors.New("connectors: dead-letter ID is required")
-	}
-	return s.store.ReplayConnectorDeadLetter(ctx, companyID, deadLetterID)
+	return len(letters), errors.Join(failures...)
 }

@@ -15,6 +15,7 @@
         <form class="card p-4" method="post" action="/logistics/rate-cards/new">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
             <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="carrier_id">Ekspedisi / Carrier</label><select class="form-select" id="carrier_id" name="carrier_id"><option data-bilingual value="">Semua / All of them</option>{{ $carrier := $form.Get "carrier_id" }}{{ range $id, $name := .Data.Carriers }}<option value="{{ $id }}"{{ if eq (printf "%d" $id) $carrier }} selected{{ end }}>{{ $name }}</option>{{ end }}</select></div>
                 <div class="form-group"><label class="form-label" for="origin_city">Kota asal / Origin city</label><input class="form-input" id="origin_city" name="origin_city" required maxlength="100" value="{{ $form.Get "origin_city" }}"></div>
                 <div class="form-group"><label class="form-label" for="origin_country">Negara asal / Origin country</label><input class="form-input" id="origin_country" name="origin_country" required maxlength="100" value="{{ or ($form.Get "origin_country") "ID" }}"></div>
                 <div class="form-group"><label class="form-label" for="destination_city">Kota tujuan / Destination city</label><input class="form-input" id="destination_city" name="destination_city" required maxlength="100" value="{{ $form.Get "destination_city" }}"></div>

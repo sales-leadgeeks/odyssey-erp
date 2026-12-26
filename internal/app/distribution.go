@@ -100,11 +100,7 @@ func (g logisticsDistributionGateway) MarkShipmentDelivered(ctx context.Context,
 }
 
 func (g logisticsDistributionGateway) VehicleType(ctx context.Context, companyID, vehicleID int64) (string, error) {
-	vehicle, err := g.service.GetVehicle(ctx, companyID, vehicleID)
-	if err != nil {
-		return "", err
-	}
-	return string(vehicle.VehicleType), nil
+	return g.service.VehicleType(ctx, companyID, vehicleID)
 }
 
 // inventoryDistributionGateway posts stock, in a transaction of distribution when it has

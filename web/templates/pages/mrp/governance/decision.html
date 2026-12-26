@@ -1,0 +1,58 @@
+{{ define "pages/mrp/governance/decision.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Keputusan / Decision{{ end }}
+{{ define "content" }}
+{{ $d := .Data.D }}{{ $p := .Data }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title"><span data-verbatim>{{ $d.Record }}</span></h1><p class="page-subtitle"><span>{{ $d.Label }}</span> · <span data-verbatim>{{ $d.Rule.Name }}</span> {{ template "partials/mrp/decision_status.html" $d }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="{{ $p.Link }}">{{ if eq $d.Event "BOM_APPROVE" }}Resep / Recipe{{ else }}Perintah produksi / Production order{{ end }}</a><a class="btn btn--secondary" href="/mrp/decisions">Semua keputusan / All decisions</a></div>
+    </header>
+    <div class="page-content">
+        {{ with $p.Error }}<div class="alert alert-danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        {{ if and $d.Overdue (eq $d.Status "OPEN") }}<div class="alert alert-warning mb-6" role="status">{{ if eq $d.Rule.OnTimeout "OTHERS" }}Batas waktunya lewat; peran lain yang disebut kebijakan boleh memutuskan juga. / The time limit has passed; the other roles in the policy may decide as well.{{ else }}Batas waktunya lewat; langkah ini masih menunggu. / The time limit has passed; this step still waits.{{ end }}</div>{{ end }}
+        <section class="card" aria-labelledby="about">
+            <h2 class="card__title" id="about">Permintaan / Request</h2>
+            <dl class="form-grid mt-4">
+                <div><dt class="form-label">Produk / Product</dt><dd data-verbatim>{{ $d.Product }}</dd></div>
+                <div><dt class="form-label">Diminta oleh / Asked by</dt><dd><span data-verbatim>{{ $d.Asker }}</span>, {{ formatDateTime $d.AskedAt }}</dd></div>
+                {{ if or $d.Recipe $d.Steps }}<div><dt class="form-label">Yang akan dirilis: resep, langkah kerja / What is released: recipe, steps</dt><dd data-verbatim>{{ or $d.Recipe "—" }}, {{ or $d.Steps "—" }}</dd></div>{{ end }}
+                {{ if $d.Note }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $d.Note }}</dd></div>{{ end }}
+                {{ if $d.Due }}<div><dt class="form-label">Batas waktu / Time limit</dt><dd>{{ formatDateTime $d.Due }}</dd></div>{{ end }}
+            </dl>
+            {{ if and (or (eq $d.Status "REFUSED") (eq $d.Status "LAPSED") (eq $d.Status "WITHDRAWN")) }}<p class="mt-4">Perbaiki apa yang kurang, lalu minta keputusan ini sekali lagi. / Put right what is missing, then ask for this decision once more.</p><p class="mt-4"><a class="btn btn--primary" href="/mrp/decisions?event={{ $d.Event }}&amp;record={{ $d.Record }}">Minta lagi / Ask again</a></p>{{ end }}
+            {{ if eq $d.Status "APPROVED" }}<p class="mt-4">Produksi dapat berlanjut. / Production can go on.</p>{{ end }}
+            {{ if $p.CanWithdraw }}<form method="post" action="/mrp/decisions/{{ $d.ID }}/withdraw" class="inline-form mt-4" data-confirm="Tarik kembali permintaan ini? / Take this request back?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Tarik kembali / Take back</button></form>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="steps">
+            <h2 class="card__title" id="steps">Langkah / Steps</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="steps">
+                <thead><tr><th>Langkah / Step</th><th>Diputuskan oleh peran / Decided by the role</th><th>Hasil / Outcome</th><th>Bukti / Evidence</th></tr></thead>
+                <tbody>{{ range $i, $step := $d.Rule.Steps }}{{ $n := add $i 1 }}<tr>
+                    <td><span>{{ $n }}.</span> <span data-verbatim>{{ $step.Name }}</span></td>
+                    <td data-verbatim>{{ range $j, $role := $step.Roles }}{{ if $j }}, {{ end }}{{ $role }}{{ end }}</td>
+                    <td>{{ range $d.Votes }}{{ if eq .Step $n }}<span class="badge badge--{{ if .Approved }}success{{ else }}danger{{ end }}">{{ if .Approved }}Disetujui / Approved{{ else }}Ditolak / Refused{{ end }}</span> <span data-verbatim>{{ .Who }}</span>, {{ formatDateTime .At }}{{ if .Reason }}<br><span data-verbatim>{{ .Reason }}</span>{{ end }}{{ end }}{{ end }}{{ if and $p.Open (eq $d.Step $n) }}<span class="badge badge--info">Ditunggu / Waiting</span>{{ end }}</td>
+                    <td>{{ range $d.Evidence }}{{ if eq .Step $n }}<div>{{ if .Reference }}<span data-verbatim>{{ .Reference }}</span>{{ else }}<a href="/mrp/decisions/{{ $d.ID }}/evidence/{{ .ID }}" data-verbatim>{{ .FileName }}</a> <span class="text-muted">SHA-256 {{ slice .SHA256 0 12 }}…</span>{{ end }} · <span data-verbatim>{{ .Who }}</span></div>{{ end }}{{ end }}{{ if ne $step.Evidence "NONE" }}<span class="text-muted">{{ if eq $step.Evidence "FILE" }}Perlu berkas / Needs a file{{ else if eq $step.Evidence "REFERENCE" }}Perlu rujukan / Needs a reference{{ else }}Perlu berkas atau rujukan / Needs a file or a reference{{ end }}</span>{{ end }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if $p.CanAdd }}
+        <section class="card" aria-labelledby="evidence">
+            <h2 class="card__title" id="evidence">Tambah bukti / Add evidence</h2>
+            <p class="mt-4">Bukti tidak dapat diubah atau dihapus lagi. / Evidence cannot be changed or removed any more.</p>
+            <form method="post" action="/mrp/decisions/{{ $d.ID }}/evidence" enctype="multipart/form-data" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-group"><label class="form-label" for="reference">Rujukan / Reference</label><input class="form-input" id="reference" name="reference" maxlength="500" value="{{ $p.Reference }}"></div>
+                <div class="form-group"><label class="form-label" for="file">Berkas, paling besar 10 MB / File, at most 10 MB</label><input class="form-input" type="file" id="file" name="file"></div>
+                <div class="form-group"><button type="submit" class="btn btn--secondary">Tambah / Add</button></div></form>
+        </section>
+        {{ end }}
+        {{ if $p.CanVote }}
+        <section class="card" aria-labelledby="vote">
+            <h2 class="card__title" id="vote"><span>Putuskan langkah ini / Decide this step</span>: <span data-verbatim>{{ $d.WaitsFor }}</span></h2>
+            <form method="post" action="/mrp/decisions/{{ $d.ID }}/vote" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="step" value="{{ $d.Step }}">
+                <div class="form-group"><label class="form-label" for="reason">Alasan; wajib bila menolak / Reason; needed to refuse</label><textarea class="form-textarea" id="reason" name="reason" rows="3" maxlength="500">{{ $p.Reason }}</textarea></div>
+                <div class="form-group"><label class="form-label" for="token">Password atau kode autentikator Anda / Your password or authenticator code</label><input class="form-input" type="password" id="token" name="reauth_token" autocomplete="current-password" required></div>
+                <div class="form-group"><button type="submit" class="btn btn--primary" name="outcome" value="approve">Setujui / Approve</button> <button type="submit" class="btn btn--danger" name="outcome" value="refuse">Tolak / Refuse</button></div></form>
+        </section>
+        {{ else if and $p.Open $p.WhyNot }}<section class="card"><p>{{ $p.WhyNot }}</p></section>{{ end }}
+    </div>
+</div>
+{{ end }}

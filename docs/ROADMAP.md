@@ -97,7 +97,7 @@ capability status.
 | Payment gateway — Midtrans (Phase A1) | ✅ Implemented | Snap checkout, SHA-512 webhook signature verification, `payment.captured/authorized/failed` canonical events, automatic AR invoice allocation; `internal/connectors/providers/midtrans/`; 17-test suite |
 | Payment gateway — Stripe (Phase A1) | 🟡 Partial | Checkout intent and `payment.captured` translation implemented; full AR webhook allocation wired via shared outbox handler; `internal/connectors/providers/stripe/` |
 | Freight charge workbench | 🟡 Partial | Rate cards, surcharges, freight charge calculation, landed costs, cost centers; not posted to the ledger; `internal/freight/`; 5-test suite with mock repository |
-| Logistics UI (fleet/trip/dispatch) | 🟡 Partial | Fleet, vehicle, driver, trip, and cargo management screens implemented; `internal/logistics/`; rate cards and freight charges UI linked from sidebar |
+| Logistics UI (fleet/trip/dispatch) | 🟡 Partial | Carriers, fleets, vehicles, drivers, trips with cargo, times and costs, and shipments have [pages](guides/logistics.md); trip costs and freight are not posted; `internal/logistics/` |
 
 The phase descriptions below are retained for reference. **Completed phases (10, 11, and
 most of 12) are kept for historical context; focus new work on the "Remaining Priorities"

@@ -91,7 +91,7 @@
                     {{ end }}
                     {{ range .Data.Connections }}
                     <tr>
-                        <td><strong>{{ .Name }}</strong>{{ with .Callback }}<br><small class="text-muted"><span>Alamat notifikasi / Notification address</span>: <code>{{ . }}</code></small>{{ end }}{{ with .SignIn }}<br><small class="text-muted"><span>Tautan masuk untuk karyawan / Link with which people sign in</span>: <code>{{ . }}</code></small>{{ end }}{{ with .Return }}<br><small class="text-muted"><span>Alamat kembali untuk penyedia / Address to send people back to, for the provider</span>: <code>{{ . }}</code></small>{{ end }}</td>
+                        <td>{{ if $.Data.Detailed }}<a href="/settings/integrations/{{ .ID }}"><strong>{{ .Name }}</strong></a>{{ else }}<strong>{{ .Name }}</strong>{{ end }}{{ with .Callback }}<br><small class="text-muted"><span>Alamat notifikasi / Notification address</span>: <code>{{ . }}</code></small>{{ end }}{{ with .SignIn }}<br><small class="text-muted"><span>Tautan masuk untuk karyawan / Link with which people sign in</span>: <code>{{ . }}</code></small>{{ end }}{{ with .Return }}<br><small class="text-muted"><span>Alamat kembali untuk penyedia / Address to send people back to, for the provider</span>: <code>{{ . }}</code></small>{{ end }}</td>
                         <td>{{ .Provider }}</td>
                         <td>{{ .Type }}</td>
                         <td>
@@ -118,6 +118,29 @@
             </table>
         </div>
     </section>
+
+    {{ if .Data.Parked }}
+    <section class="card integrations-connections" aria-labelledby="parked-title">
+        <header class="card__header">
+            <h2 class="card__title" id="parked-title">Berita yang berhenti / News that has stopped</h2>
+        </header>
+        <p class="text-muted">Satu modul memberi tahu yang lain, dan yang lain tidak dapat mengolahnya. Betulkan sebabnya, lalu coba lagi. / One module told another, which could not handle it. Put the reason right, and try again.</p>
+        <div class="table-wrap mt-4">
+            <table class="table" aria-labelledby="parked-title">
+                <thead><tr><th scope="col">Waktu / Time</th><th scope="col">Berita / News</th><th scope="col">Sebab / Reason</th>{{ if .Data.CanManage }}<th scope="col"><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
+                <tbody>{{ range .Data.Parked }}<tr>
+                    <td>{{ formatDateTime .CreatedAt.Time }}</td>
+                    <td data-verbatim>{{ .EventType }}<div class="text-muted">{{ .AggregateType }} {{ .AggregateID }}</div></td>
+                    <td data-verbatim>{{ .Problem }}</td>
+                    {{ if $.Data.CanManage }}<td><div class="inline-form">
+                        <form method="post" action="/settings/integrations/events/{{ .ID }}/repeat"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button type="submit" class="btn btn--primary btn--sm">Coba lagi / Try again</button></form>
+                        <form method="post" action="/settings/integrations/events/{{ .ID }}/close" data-confirm="Tutup tanpa mengolahnya? / Close without handling it?"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button type="submit" class="btn btn--secondary btn--sm">Tutup / Close</button></form>
+                    </div></td>{{ end }}
+                </tr>{{ end }}</tbody>
+            </table>
+        </div>
+    </section>
+    {{ end }}
 
     {{ if .Data.CanManage }}
     <section class="card integrations-new" id="new-integration" aria-labelledby="new-integration-title">

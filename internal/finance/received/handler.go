@@ -41,7 +41,7 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) { h.page(w, r, ni
 // page shows the orders. After a mistake it has what was chosen.
 func (h *Handler) page(w http.ResponseWriter, r *http.Request, problem error) {
 	company, _ := shared.CompanyIDFromContext(r.Context())
-	overview, err := h.service.Overview(r.Context(), company)
+	overview, err := h.service.Overview(r.Context(), company, r.FormValue("q"))
 	if err != nil {
 		h.logger.Error("goods received and not invoiced", slog.Any("error", err))
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
@@ -56,7 +56,7 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request, problem error) {
 		NoInvoice   bool
 		Chosen      map[string]bool
 	}{Day: shared.BusinessToday().Format(time.DateOnly), Chosen: map[string]bool{}}
-	data, status := map[string]any{"Overview": overview, "May": slices.Contains(granted, shared.PermFinanceGLEdit)}, http.StatusOK
+	data, status := map[string]any{"Overview": overview, "May": slices.Contains(granted, shared.PermFinanceGLEdit), "Search": r.FormValue("q")}, http.StatusOK
 	if problem != nil {
 		data["Problem"], status = shared.UserMessage(problem), http.StatusUnprocessableEntity
 		form.Day, form.Reason, form.NoInvoice = r.PostFormValue("day"), r.PostFormValue("reason"), r.PostForm.Has("no_invoice")

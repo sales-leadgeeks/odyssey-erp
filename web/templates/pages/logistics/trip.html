@@ -1,0 +1,100 @@
+{{ define "pages/logistics/trip.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+{{ $t := .Data.T }}{{ $csrf := .CSRFToken }}{{ $path := printf "/logistics/trips/%d" $t.ID }}
+{{ $planned := eq $t.Status "PLANNED" }}{{ $road := eq $t.Status "IN_PROGRESS" }}{{ $plans := and $planned $d.Can.Plan }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $t.Number }}</h1><p class="page-subtitle"><span data-verbatim>{{ $t.Vehicle }} · {{ $t.Driver }}</span> {{ template "partials/logistics/badge.html" $t.Status }}{{ if $t.Late }} <span class="badge badge--warning">Terlambat / Late</span>{{ end }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/trips">Semua perjalanan / All trips</a>{{ if $plans }}<a class="btn btn--secondary" href="{{ $path }}/edit">Ubah / Edit</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        {{ if $t.Heavy }}<div class="alert alert--{{ if $planned }}danger{{ else }}warning{{ end }} mb-6" role="status">Muatannya {{ formatQuantity $t.Weight }} kg, kendaraan ini hanya boleh {{ formatQuantity $t.MaxWeight }} kg. / It carries {{ formatQuantity $t.Weight }} kg, and this vehicle may carry {{ formatQuantity $t.MaxWeight }} kg.</div>{{ end }}
+        <section class="card p-4 mb-6"><dl class="form-grid">
+            <div><dt class="form-label">Dari / From</dt><dd data-verbatim>{{ or $t.From "—" }}</dd></div>
+            <div><dt class="form-label">Berangkat / Left</dt><dd>{{ if $t.Left }}{{ formatDateTime $t.Left }}{{ else if $t.Leaves }}<span>{{ formatDateTime $t.Leaves }}</span> <span class="text-muted">rencana / planned</span>{{ else }}—{{ end }}</dd></div>
+            <div><dt class="form-label">Kembali / Back</dt><dd>{{ if $t.Back }}{{ formatDateTime $t.Back }}{{ else if $t.Returns }}<span>{{ formatDateTime $t.Returns }}</span> <span class="text-muted">rencana / planned</span>{{ else }}—{{ end }}</dd></div>
+            <div><dt class="form-label">Berat muatan / Weight of the load</dt><dd>{{ if ne $t.Weight "0" }}<span>{{ formatQuantity $t.Weight }} kg</span>{{ else }}<span>belum diketahui / not known</span>{{ end }}</dd></div>
+            {{ if $t.Distance }}<div><dt class="form-label">Jarak / Distance</dt><dd>{{ formatQuantity $t.Distance }} km</dd></div>{{ end }}
+            {{ if $t.Fuel }}<div><dt class="form-label">Bahan bakar / Fuel</dt><dd>{{ formatQuantity $t.Fuel }} l</dd></div>{{ end }}
+            <div><dt class="form-label">Direncanakan oleh / Planned by</dt><dd data-verbatim>{{ $t.Creator }}</dd></div>
+            {{ if $t.Notes }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $t.Notes }}</dd></div>{{ end }}
+            {{ if $t.Reason }}<div><dt class="form-label">Alasan / Reason</dt><dd data-verbatim>{{ $t.Reason }}</dd></div>{{ end }}
+        </dl>
+        {{ if and $d.Can.Dispatch $planned }}<form method="post" action="{{ $path }}/start" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $t.Version }}"><input class="form-input" type="datetime-local" name="at" value="{{ $d.Now }}" aria-label="Berangkat pada / Left at"><button type="submit" class="btn btn--primary">Berangkat / It has left</button></form>{{ end }}
+        {{ if and $d.Can.Dispatch $road }}<form method="post" action="{{ $path }}/finish" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $t.Version }}"><input class="form-input" type="datetime-local" name="at" value="{{ $d.Now }}" aria-label="Kembali pada / Back at"><input class="form-input" name="distance" inputmode="decimal" placeholder="Jarak (km) / Distance (km)" aria-label="Jarak (km) / Distance (km)"><input class="form-input" name="fuel" inputmode="decimal" placeholder="Bahan bakar (l) / Fuel (l)" aria-label="Bahan bakar (l) / Fuel (l)"><button type="submit" class="btn btn--primary">Sudah kembali / It is back</button></form>{{ end }}
+        </section>
+        <section class="card p-4 mb-6" aria-labelledby="stops">
+            <h2 class="card__title" id="stops">Yang dibawa dan tujuannya / What it carries and where</h2>
+            <p class="mt-4">Stok bergerak di dokumennya sendiri, bukan di sini. / The stock moves with the document itself, not here.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="stops">
+                <thead><tr><th scope="col">Tujuan / Stop</th><th scope="col">Dokumen / Document</th><th scope="col" class="numeric-right">Berat (kg) / Weight (kg)</th><th scope="col">Tiba / Arrived</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $i, $s := $d.Stops }}<tr>
+                    <td><span data-verbatim>{{ or $s.Place "—" }}</span>{{ if eq $s.Type "PICKUP" }} <span class="badge badge--neutral">Ambil / Pick up</span>{{ end }}{{ if $s.Contact }}<br><small class="text-muted" data-verbatim>{{ $s.Contact }}</small>{{ end }}{{ if $s.Notes }}<br><small data-verbatim>{{ $s.Notes }}</small>{{ end }}</td>
+                    <td>{{ if $s.Kind }}<span>{{ template "partials/logistics/word.html" $s.Kind }}</span> {{ if and (eq $s.Kind "DELIVERY") (pathAllowed "GET /delivery/orders/{id}") }}<a href="/delivery/orders/{{ $s.DocumentID }}" data-verbatim>{{ $s.Number }}</a>{{ else if and (eq $s.Kind "TRANSFER") (pathAllowed "GET /distribution/transfers/{id}") }}<a href="/distribution/transfers/{{ $s.DocumentID }}" data-verbatim>{{ $s.Number }}</a>{{ else if eq $s.Kind "SHIPMENT" }}<a href="/logistics/shipments/{{ $s.DocumentID }}" data-verbatim>{{ $s.Number }}</a>{{ else }}<span data-verbatim>{{ $s.Number }}</span>{{ end }} {{ template "partials/logistics/badge.html" $s.Status }}{{ if and $planned (eq $s.Status "CANCELLED") }}<br><span class="badge badge--error">Hapus sebelum berangkat / Take it off before it leaves</span>{{ end }}{{ if and $road $s.Waiting }}<br><span class="badge badge--warning">Belum dicatat keluar gudang / Not recorded as sent yet</span>{{ end }}{{ else }}—{{ end }}</td>
+                    <td class="numeric-right">{{ if $s.Weight }}{{ formatQuantity $s.Weight }}{{ else }}—{{ end }}</td>
+                    <td>{{ if $s.Arrived }}{{ formatDateTime $s.Arrived }}{{ else if $s.Due }}<span>{{ formatDateTime $s.Due }}</span> <span class="text-muted">rencana / planned</span>{{ else if eq $t.Status "COMPLETED" }}<span class="badge badge--warning">Tidak dicatat / Not recorded</span>{{ else }}—{{ end }}</td>
+                    <td>{{ if $plans }}{{ if gt $i 0 }}<form method="post" action="{{ $path }}/stops/{{ $s.ID }}/earlier" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Lebih dahulu / Earlier</button></form>{{ end }}<form method="post" action="{{ $path }}/stops/{{ $s.ID }}/remove" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Hapus / Remove</button></form>
+                        {{ else if and $road $d.Can.Dispatch (not $s.Arrived) }}<form method="post" action="{{ $path }}/stops/{{ $s.ID }}/arrive" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" type="datetime-local" name="at" value="{{ $d.Now }}" aria-label="Tiba pada / Arrived at"><button type="submit" class="btn btn--secondary btn--sm">Sudah tiba / It arrived</button></form>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if $plans }}
+            <form method="post" action="{{ $path }}/stops" class="mt-6"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">
+                <h3>Tambah / Add</h3>
+                <div class="form-grid mt-4">
+                    <div class="form-group"><label class="form-label" for="document">Dibawa / Carries</label><select class="form-select" id="document" name="document"><option data-bilingual value="">Hanya alamat / An address only</option>{{ range $d.Cargo }}<option value="{{ .Label }}">{{ .Number }} — {{ .Party }}{{ with .City }} ({{ . }}){{ end }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="address">Alamat (jika lain) / Address (if another)</label><input class="form-input" id="address" name="address" maxlength="300"></div>
+                    <div class="form-group"><label class="form-label" for="city">Kota / City</label><input class="form-input" id="city" name="city" maxlength="100"></div>
+                    <div class="form-group"><label class="form-label" for="weight">Berat (kg) / Weight (kg)</label><input class="form-input" id="weight" name="weight" inputmode="decimal"></div>
+                    <div class="form-group"><label class="form-label" for="due">Rencana tiba / Planned arrival</label><input class="form-input" type="datetime-local" id="due" name="due"></div>
+                    <div class="form-group"><label class="form-label" for="contact_name">Kontak / Contact</label><input class="form-input" id="contact_name" name="contact_name" maxlength="200"></div>
+                    <div class="form-group"><label class="form-label" for="contact_phone">Telepon / Phone</label><input class="form-input" type="tel" id="contact_phone" name="contact_phone" maxlength="50"></div>
+                    <div class="form-group"><label class="form-label" for="notes">Catatan / Note</label><input class="form-input" id="notes" name="notes" maxlength="500"></div>
+                    <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="pickup" value="1"><span>Barang diambil di sini / Goods are fetched here</span></label></div>
+                </div>
+                <button type="submit" class="btn btn--secondary">Tambah / Add</button>
+            </form>
+            {{ end }}
+        </section>
+        {{ if and $d.Can.Costs (or $road (eq $t.Status "COMPLETED")) }}
+        <section class="card p-4 mb-6" aria-labelledby="costs">
+            <h2 class="card__title" id="costs">Biaya / Costs</h2>
+            <p class="mt-4">Catatan ini belum dibukukan ke buku besar. / These notes are not posted to the ledger yet.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="costs">
+                <thead><tr><th scope="col">Tanggal / Date</th><th scope="col">Untuk / For</th><th scope="col">Catatan / Note</th><th scope="col">Oleh / By</th><th scope="col" class="numeric-right">Nilai / Amount</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $d.Costs }}<tr><td>{{ formatDate .Day }}</td><td>{{ template "partials/logistics/word.html" .Kind }}</td><td data-verbatim>{{ or .Note "—" }}</td><td data-verbatim>{{ .Name }}</td><td class="numeric-right">{{ formatDecimal .Amount }}</td>
+                    <td>{{ if $d.Can.Spend }}<form method="post" action="{{ $path }}/costs/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus biaya ini? / Remove this cost?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Hapus / Remove</button></form>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="6" class="table-empty">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody>
+                {{ if $d.Costs }}<tfoot><tr><td colspan="4"><strong>Total</strong></td><td class="numeric-right"><strong>{{ formatCurrency $d.Currency $t.Cost }}</strong></td><td></td></tr></tfoot>{{ end }}
+            </table></div>
+            {{ if $d.Can.Spend }}
+            <form method="post" action="{{ $path }}/costs" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">
+                <div class="form-group"><label class="form-label" for="kind">Untuk / For</label><select class="form-select" id="kind" name="kind" required>{{ template "partials/logistics/options.html" (dict "Values" $d.CostKinds "Chosen" "") }}</select></div>
+                <div class="form-group"><label class="form-label" for="amount">Nilai / Amount</label><input class="form-input" id="amount" name="amount" inputmode="decimal" required></div>
+                <div class="form-group"><label class="form-label" for="spent_on">Tanggal / Date</label><input class="form-input" type="date" id="spent_on" name="spent_on" required value="{{ formatDateInput $d.Today }}"></div>
+                <div class="form-group"><label class="form-label" for="cost_note">Catatan / Note</label><input class="form-input" id="cost_note" name="note" maxlength="500"></div>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Catat biaya / Record the cost</button></div></form>
+            {{ end }}
+        </section>
+        {{ end }}
+        {{ if $plans }}
+        <section class="card p-4 mb-6" aria-labelledby="cancel">
+            <h2 class="card__title" id="cancel">Batalkan / Cancel</h2>
+            <form method="post" action="{{ $path }}/cancel" class="inline-form mt-4" data-confirm="Batalkan perjalanan ini? / Cancel this trip?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $t.Version }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary">Batalkan perjalanan / Cancel the trip</button></form>
+        </section>
+        {{ end }}
+        {{ if $d.History }}
+        <section class="card p-4" aria-labelledby="history">
+            <h2 class="card__title" id="history">Riwayat / History</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="history">
+                <thead><tr><th scope="col">Waktu / Time</th><th scope="col">Apa / What</th><th scope="col">Rincian / Detail</th><th scope="col">Oleh / By</th></tr></thead>
+                <tbody>{{ range $d.History }}<tr><td>{{ formatDateTime .At }}</td>
+                    <td>{{ if eq .What "planned" }}Direncanakan / Planned{{ else if eq .What "replanned" }}Rencana diubah / Plan changed{{ else if eq .What "stop_added" }}Tujuan ditambahkan / Stop added{{ else if eq .What "stop_removed" }}Tujuan dihapus / Stop removed{{ else if eq .What "reordered" }}Urutan diubah / Order changed{{ else if eq .What "started" }}Berangkat / Left{{ else if eq .What "arrived" }}Tiba / Arrived{{ else if eq .What "finished" }}Kembali / Back{{ else if eq .What "cancelled" }}Dibatalkan / Cancelled{{ else if eq .What "cost_added" }}Biaya dicatat / Cost recorded{{ else if eq .What "cost_removed" }}Biaya dihapus / Cost removed{{ else }}{{ .What }}{{ end }}</td>
+                    <td data-verbatim>{{ or .Detail "—" }}</td><td data-verbatim>{{ .Actor }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

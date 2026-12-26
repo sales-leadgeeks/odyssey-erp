@@ -30,6 +30,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/awss3"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/dhl"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/midtrans"
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/midtransiris"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/mockpay"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/oidc"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
@@ -50,6 +51,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/checklists"
+	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
@@ -208,39 +210,63 @@ func (s *paymentAlertSink) AlertUnmatchedPayment(ctx context.Context, issue conn
 	return errors.Join(failures...)
 }
 
-func (s *paymentAlertSink) AlertConnectorDeadLetter(ctx context.Context, deadLetter connectors.ConnectorDeadLetter) error {
+// tell sends a notice to those who can change connections.
+func (s *paymentAlertSink) tell(ctx context.Context, companyID int64, msg notifications.Message) error {
 	if s == nil || s.dispatcher == nil {
 		return nil
 	}
-	recipients, err := s.recipients(ctx, deadLetter.CompanyID, "org.edit")
+	recipients, err := s.recipients(ctx, companyID, "org.edit")
 	if err != nil {
 		return err
 	}
-	if len(recipients) == 0 {
-		if s.logger != nil {
-			s.logger.Warn("connector dead letter has no administrator recipient", slog.Int64("company_id", deadLetter.CompanyID), slog.Int64("dead_letter_id", deadLetter.ID))
-		}
-		return nil
+	if len(recipients) == 0 && s.logger != nil {
+		s.logger.Warn("nobody can be told", slog.Int64("company_id", companyID), slog.String("about", msg.DedupeKey))
 	}
 	var failures []error
-	for _, recipientID := range recipients {
-		err := s.dispatcher.Dispatch(ctx, notifications.Message{
-			RecipientID: recipientID,
-			DedupeKey:   fmt.Sprintf("connector-dead-letter:%d:%d", deadLetter.ID, time.Now().Truncate(time.Hour).Unix()),
-			Type:        notifications.TypeConnectorDeadLetter,
-			Title:       "Connector command moved to dead letter",
-			Body:        fmt.Sprintf("Provider %s command %s (%s) exhausted retries: %s", deadLetter.Provider, deadLetter.CommandType, deadLetter.CorrelationID, deadLetter.ErrorMessage),
-			URL:         "/settings/integrations",
-		})
-		if err != nil {
-			failures = append(failures, err)
-		}
+	for _, msg.RecipientID = range recipients {
+		failures = append(failures, s.dispatcher.Dispatch(ctx, msg))
 	}
 	return errors.Join(failures...)
 }
 
+func (s *paymentAlertSink) AlertConnectorDeadLetter(ctx context.Context, first connectors.ConnectorDeadLetter, others int) error {
+	more := ""
+	if others > 0 {
+		more = fmt.Sprintf(" (+%d)", others)
+	}
+	return s.tell(ctx, first.CompanyID, notifications.Message{
+		DedupeKey: fmt.Sprintf("connector-dead-letter:%d:%d", first.ID, first.DeadLetteredAt.Unix()),
+		Type:      notifications.TypeConnectorDeadLetter,
+		Title:     "Perintah ke penyedia berhenti / A command to a provider has stopped",
+		Body:      fmt.Sprintf("%s: %s (%s)%s: %s", first.Provider, first.CommandType, first.CorrelationID, more, first.ErrorMessage),
+		URL:       fmt.Sprintf("/settings/integrations/%d", first.ConnectionID),
+	})
+}
+
+// ConnectionFails implements connectors.OperatorAlerts.
+func (s *paymentAlertSink) ConnectionFails(ctx context.Context, conn connectors.Connection, since time.Time, problem string) error {
+	return s.tell(ctx, conn.CompanyID, notifications.Message{
+		DedupeKey: fmt.Sprintf("connection-fails:%d:%d", conn.ID, since.Unix()),
+		Type:      notifications.TypeConnectionFails,
+		Title:     "Sebuah integrasi tidak bekerja / An integration does not work",
+		Body:      fmt.Sprintf("%s: %s", conn.Name, problem),
+		URL:       fmt.Sprintf("/settings/integrations/%d", conn.ID),
+	})
+}
+
+// EventsParked implements connectors.OperatorAlerts.
+func (s *paymentAlertSink) EventsParked(ctx context.Context, companyID int64, events []int64, eventType string) error {
+	return s.tell(ctx, companyID, notifications.Message{
+		DedupeKey: fmt.Sprintf("events-parked:%d:%d", companyID, events[len(events)-1]),
+		Type:      notifications.TypeEventsParked,
+		Title:     "Berita antar modul berhenti / News between modules has stopped",
+		Body:      fmt.Sprintf("%s (%d)", eventType, len(events)),
+		URL:       shared.InCompany("/settings/integrations", companyID),
+	})
+}
+
 func (d webhookDispatcher) DispatchWebhookDeliveries(ctx context.Context) error {
-	_, err := d.handler.DeliverDue(ctx, apihttp.WebhookClient(), 100)
+	_, err := d.handler.DeliverDue(ctx, apihttp.WebhookClient(), 10000)
 	return err
 }
 
@@ -513,7 +539,6 @@ func main() {
 	fxResolver := fxservice.Resolver{Repo: fxRepo, MaxAge: cfg.FXMaxRateAge}
 	fxProvider := fxservice.NewExchangeRateAPI(fxservice.ProviderConfig{BaseURL: cfg.FXAPIBaseURL, APIKey: cfg.FXAPIKey, Timeout: cfg.FXFetchTimeout})
 	fxDailyService := &fxservice.Service{Provider: fxProvider, Repo: fxRepo, MaxRateAge: cfg.FXMaxRateAge}
-	apiHandler := apihttp.NewHandler(pool, []byte(cfg.SessionSecret))
 	boardpackJob.SetNotificationDispatcher(notificationDispatcher)
 
 	qmsService := qms.NewService(qms.NewRepository(pool))
@@ -534,6 +559,7 @@ func main() {
 		logger.Error("init vault", slog.Any("error", err))
 		os.Exit(1)
 	}
+	apiHandler := apihttp.NewHandler(pool, vault, []byte(cfg.SessionSecret))
 
 	connectorsRegistry := connectors.NewRegistry()
 	if cfg.ConnectorDevelopmentMode {
@@ -551,19 +577,22 @@ func main() {
 	connectorsRegistry.Register("dhl", dhl.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
 	connectorsRegistry.Register("midtrans", midtrans.NewAdapter(logger, vault, providerOptions))
+	connectorsRegistry.Register(snapbank.Provider, snapbank.Connector{Adapter: snapbank.NewAdapter(snapbank.Options{ProviderOptions: providerOptions})})
 	connectorsRepo := connectors.NewRepository(pool)
 	financeAutomationSettings := automation.NewRepository(pool)
-	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger))
+	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger), connectors.WithOutboxWorkerVault(vault))
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
 	notificationDispatcher.SetMessaging(connectorsService)
 	recoveryMetrics := observability.NewPaymentRecoveryMetrics(nil)
+	operatorAlerts := &paymentAlertSink{pool: pool, dispatcher: notificationDispatcher, logger: logger}
 	paymentReconciliation := connectors.NewPaymentReconciliationService(
 		connectorsRepo,
 		connectorsRegistry,
 		logger,
 		recoveryMetrics,
-		&paymentAlertSink{pool: pool, dispatcher: notificationDispatcher, logger: logger},
+		operatorAlerts,
 	)
+	connectionCaretaker := connectors.NewCaretaker(connectors.NewOperations(pool, connectorsService, logger), paymentReconciliation, operatorAlerts)
 	outboxRepo := outbox.NewRepository(pool)
 	outboxDispatcher := outbox.NewDispatcher(pool, outboxRepo, logger)
 	cmms.RegisterOutboxHandlers(outboxDispatcher, cmmsService, logger)
@@ -572,6 +601,10 @@ func main() {
 	arService := newWorkerARService(pool, taxService, fxResolver)
 	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, newOnlineBooks(pool, taxService, connectorsRepo, cfg.WorkerSystemUserID), logger)
 
+	// Nobody has to do anything about these: the ledger has the disposal already, and a message that arrives is no news.
+	outboxDispatcher.Ignore("fixed_assets.asset.disposed", "messaging.sent", "messaging.delivered", "messaging.read", "messaging.unknown")
+	// These wait for the modules that will take them.
+	outboxDispatcher.Hold("messaging.failed", "shipment.status_updated")
 	// Marketplace order import is parked: created events stay in the outbox.
 	wireMarketplace(outboxDispatcher, logger)
 
@@ -592,6 +625,7 @@ func main() {
 	var paymentResults *payments.Watcher
 	if financePaymentEnabled {
 		desk := payout.New(pool, connectorsRepo, treasury.NewPGRepository(pool), payout.Options{Providers: providerOptions, RealMoney: cfg.IsProduction()}, logger)
+		connectorsRegistry.Register(midtransiris.Provider, midtransiris.Connector{Adapter: desk.Provider})
 		if paymentResults, err = desk.Work(financeAutomationDispatcher); err != nil {
 			logger.Error("register payment execution handlers", slog.Any("error", err))
 			os.Exit(1)
@@ -658,7 +692,7 @@ func main() {
 		{Type: jobs.TaskDocumentDisposition, Handler: jobs.HandleDocumentDisposition(documentsService)},
 		{Type: jobs.TaskConnectorOutboxSweep, Handler: jobs.HandleConnectorOutboxSweep(connectorsOutboxWorker)},
 		{Type: jobs.TaskPaymentReconciliation, Handler: jobs.HandlePaymentReconciliation(paymentReconciliation)},
-		{Type: jobs.TaskConnectorDeadLetterAudit, Handler: jobs.HandleConnectorDeadLetterAudit(paymentReconciliation)},
+		{Type: jobs.TaskConnectorDeadLetterAudit, Handler: jobs.HandleConnectorDeadLetterAudit(connectionCaretaker)},
 		{Type: jobs.TaskHRChecklistReminders, Handler: jobs.HandleHRChecklistReminders(checklistService)},
 		{Type: jobs.TaskRoleSync, Handler: jobs.HandleRoleSync(access.NewService(pool, cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile)).SyncRoles)},
 		{Type: jobs.TaskApprovalReminders, Handler: jobs.HandleApprovalReminders(logger, approvals.NewService(approvalRepo, approvals.NewNotificationAdapter(notificationDispatcher)))},
@@ -742,6 +776,12 @@ func main() {
 		cron = append(cron, jobs.CronRegistration{Spec: "10 19 * * *", Task: asynq.NewTask(jobs.TaskCMMSOldReadings, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // in the night of Jakarta
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskStockWatch, Handler: jobs.HandleStockWatch(logger, pool, notificationDispatcher)})
 		cron = append(cron, jobs.CronRegistration{Spec: "40 23 * * *", Task: asynq.NewTask(jobs.TaskStockWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // before work begins in Jakarta
+	}
+	if profile != app.ReleaseProfileV010Core { // where nobody decides about production, and planning has no timetable
+		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskProductionDecisions, Handler: jobs.HandleProductionDecisions(logger, mrp.NewDecisionService(pool, nil), mrp.NewPlanningRunService(pool), cfg.WorkerSystemUserID)})
+		cron = append(cron, jobs.CronRegistration{Spec: "50 18 * * *", Task: asynq.NewTask(jobs.TaskProductionDecisions, nil), Options: []asynq.Option{asynq.MaxRetry(3)}})
+		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskProductionPlanning, Handler: jobs.HandleProductionPlanning(logger, mrp.NewPlanningRunService(pool), cfg.WorkerSystemUserID)})
+		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskProductionPlanning, nil), Options: []asynq.Option{asynq.MaxRetry(0)}}) // it comes round again soon enough
 	}
 	if paymentResults != nil {
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskPaymentResults, Handler: jobs.HandlePaymentResults(paymentResults.Look)})

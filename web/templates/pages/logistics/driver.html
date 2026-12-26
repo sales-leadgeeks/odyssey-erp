@@ -1,0 +1,23 @@
+{{ define "pages/logistics/driver.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+{{ $r := .Data.D }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $r.Name }}</h1><p class="page-subtitle"><span data-verbatim>{{ $r.Code }}</span> {{ template "partials/logistics/badge.html" $r.Status }}{{ if $r.Trip }} {{ if $d.Can.Trips }}<a href="/logistics/trips/{{ $r.TripID }}" data-verbatim>{{ $r.Trip }}</a>{{ else }}<span data-verbatim>{{ $r.Trip }}</span>{{ end }}{{ end }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/drivers">Semua pengemudi / All drivers</a>{{ if $d.Can.Fleet }}<a class="btn btn--primary" href="/logistics/drivers/{{ $r.ID }}/edit">Ubah / Edit</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        <section class="card p-4 mb-6"><dl class="form-grid">
+            <div><dt class="form-label">Telepon / Phone</dt><dd data-verbatim>{{ or $r.Phone "—" }}</dd></div>
+            <div><dt class="form-label">Email</dt><dd data-verbatim>{{ or $r.Email "—" }}</dd></div>
+            <div><dt class="form-label">SIM / Driving licence</dt><dd data-verbatim>{{ $r.Licence }}{{ with $r.Class }} ({{ . }}){{ end }}</dd></div>
+            <div><dt class="form-label">Berlaku sampai / Valid until</dt><dd>{{ if $r.LicenceTill }}{{ formatDatePtr $r.LicenceTill }}{{ else }}—{{ end }}{{ if $r.Expired }} <span class="badge badge--error">Lewat / Expired</span>{{ end }}</dd></div>
+            <div><dt class="form-label">Kontak darurat / Emergency contact</dt><dd data-verbatim>{{ or $r.Emergency "—" }}{{ with $r.EmergencyPhone }} · {{ . }}{{ end }}</dd></div>
+            {{ if $r.Notes }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $r.Notes }}</dd></div>{{ end }}
+        </dl></section>
+        <section class="card p-4" aria-labelledby="trips"><h2 class="card__title mb-4" id="trips">Perjalanan terakhir / Latest trips</h2>{{ template "partials/logistics/trips_table.html" (dict "Trips" $d.Trips "Costs" $d.Can.Costs "Opens" $d.Can.Trips) }}</section>
+    </div>
+</div>
+{{ end }}

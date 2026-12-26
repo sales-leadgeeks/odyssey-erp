@@ -1,0 +1,51 @@
+{{/* What statuses, kinds and types are called. The argument is the value; inside of an option the caller adds data-bilingual. */}}
+{{ define "partials/logistics/word.html" -}}
+{{- if eq . "ACTIVE" }}Aktif / Active{{ else if eq . "INACTIVE" }}Tidak aktif / Inactive{{ else if eq . "SUSPENDED" }}Ditangguhkan / Suspended{{ else if eq . "RETIRED" }}Tidak dipakai lagi / Retired
+{{- else if eq . "AVAILABLE" }}Tersedia / Available{{ else if eq . "IN_USE" }}Di jalan / On the road{{ else if eq . "MAINTENANCE" }}Dalam perawatan / In maintenance
+{{- else if eq . "ON_LEAVE" }}Cuti / On leave{{ else if eq . "TERMINATED" }}Sudah keluar / Left the company
+{{- else if eq . "OWN" }}Milik sendiri / Own{{ else if eq . "CONTRACTED" }}Sewa / Contracted{{ else if eq . "MIXED" }}Campuran / Mixed
+{{- else if eq . "TRUCK" }}Truk / Truck{{ else if eq . "LORRY" }}Truk besar / Lorry{{ else if eq . "VAN" }}Mobil boks / Van{{ else if eq . "CAR" }}Mobil / Car{{ else if eq . "BIKE" }}Sepeda motor / Motorcycle
+{{- else if eq . "LATE" }}Terlambat / Late{{ else if eq . "DRAFT" }}Draf / Draft{{ else if eq . "PLANNED" }}Direncanakan / Planned{{ else if eq . "READY" }}Siap / Ready{{ else if eq . "APPROVED" }}Disetujui / Approved{{ else if eq . "CONFIRMED" }}Dikonfirmasi / Confirmed
+{{- else if eq . "IN_PROGRESS" }}Di jalan / On the road{{ else if eq . "DISPATCHED" }}Dikirim / Sent{{ else if eq . "IN_TRANSIT" }}Dalam perjalanan / On the way{{ else if eq . "DELIVERED" }}Terkirim / Delivered{{ else if eq . "RECEIVED" }}Diterima / Received{{ else if eq . "COMPLETED" }}Selesai / Complete{{ else if eq . "CANCELLED" }}Dibatalkan / Cancelled
+{{- else if eq . "DELIVERY" }}Pengiriman / Delivery{{ else if eq . "TRANSFER" }}Transfer / Transfer{{ else if eq . "LOAD" }}Muatan / Load{{ else if eq . "SHIPMENT" }}Kiriman / Shipment{{ else if eq . "PURCHASE" }}Pembelian / Purchase{{ else if eq . "PICKUP" }}Ambil / Pick up
+{{- else if eq . "FUEL" }}Bahan bakar / Fuel{{ else if eq . "TOLL" }}Tol / Toll{{ else if eq . "PARKING" }}Parkir / Parking{{ else if eq . "FERRY" }}Penyeberangan / Ferry{{ else if eq . "DRIVER" }}Uang jalan pengemudi / Driver's allowance{{ else if eq . "REPAIR" }}Perbaikan / Repair{{ else if eq . "OTHER" }}Lainnya / Other
+{{- else }}{{ . }}{{ end -}}
+{{ end }}
+
+{{ define "partials/logistics/badge.html" }}<span class="badge{{ if or (eq . "IN_USE") (eq . "IN_PROGRESS") (eq . "IN_TRANSIT") (eq . "DISPATCHED") }} badge--info{{ else if or (eq . "ACTIVE") (eq . "AVAILABLE") (eq . "COMPLETED") (eq . "DELIVERED") (eq . "RECEIVED") }} badge--success{{ else if or (eq . "MAINTENANCE") (eq . "SUSPENDED") (eq . "ON_LEAVE") }} badge--warning{{ else }} badge--neutral{{ end }}">{{ template "partials/logistics/word.html" . }}</span>{{ end }}
+
+{{/* The options of a list. The argument has Values and Chosen. */}}
+{{ define "partials/logistics/options.html" }}{{ $chosen := .Chosen }}{{ range .Values }}<option data-bilingual value="{{ . }}"{{ if eq . $chosen }} selected{{ end }}>{{ template "partials/logistics/word.html" . }}</option>{{ end }}{{ end }}
+
+{{/* The filter above a list, and the pages below it. The argument is the data of the page with Path and Hint. */}}
+{{ define "partials/logistics/filter.html" }}
+<form class="form-grid mb-6" method="get" action="{{ .Path }}">
+    <label class="form-group"><span class="form-label">Cari / Search</span><input class="form-input" name="q" value="{{ .Data.Search }}" placeholder="{{ .Hint }}"></label>
+    <label class="form-group"><span class="form-label">Status</span><select class="form-select" name="status"><option data-bilingual value="">Semua / All</option>{{ template "partials/logistics/options.html" (dict "Values" .Data.Statuses "Chosen" .Data.Status) }}</select></label>
+    <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Tampilkan / Show</button></div>
+</form>
+{{ end }}
+{{ define "partials/logistics/pages.html" }}{{ if or .Before .After }}
+<nav class="button-group mt-6" aria-label="Halaman / Pages">
+    {{ with .Before }}<a class="btn btn--secondary btn--sm" href="?page={{ . }}&amp;status={{ $.Status }}&amp;q={{ $.Search }}">Sebelumnya / Previous</a>{{ end }}
+    {{ with .After }}<a class="btn btn--secondary btn--sm" href="?page={{ . }}&amp;status={{ $.Status }}&amp;q={{ $.Search }}">Berikutnya / Next</a>{{ end }}
+</nav>{{ end }}{{ end }}
+
+{{/* Trips. The argument has Trips, and whether somebody sees what they cost (Costs) and may open them (Opens). */}}
+{{ define "partials/logistics/trips_table.html" }}
+{{ $costs := .Costs }}{{ $opens := and .Opens (pathAllowed "GET /logistics/trips/{id}") }}
+<div class="table-wrap"><table class="table">
+    <caption class="sr-only">Perjalanan / Trips</caption>
+    <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Kendaraan / Vehicle</th><th scope="col">Pengemudi / Driver</th><th scope="col">Dibawa / Carries</th><th scope="col">Berangkat / Left</th><th scope="col">Kembali / Back</th>{{ if $costs }}<th scope="col" class="numeric-right">Biaya / Cost</th>{{ end }}<th scope="col">Status</th></tr></thead>
+    <tbody>{{ range .Trips }}<tr>
+        <td>{{ if $opens }}<a href="/logistics/trips/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}</td><td data-verbatim>{{ .Vehicle }}</td><td data-verbatim>{{ .Driver }}</td><td data-verbatim>{{ or .Cargo "—" }}</td>
+        <td>{{ if .Left }}{{ formatDateTime .Left }}{{ else if .Leaves }}<span>{{ formatDateTime .Leaves }}</span> <span class="text-muted">rencana / planned</span>{{ else }}—{{ end }}</td>
+        <td>{{ if .Back }}{{ formatDateTime .Back }}{{ else if .Returns }}<span>{{ formatDateTime .Returns }}</span> <span class="text-muted">rencana / planned</span>{{ else }}—{{ end }}</td>
+        {{ if $costs }}<td class="numeric-right">{{ formatDecimal .Cost }}</td>{{ end }}
+        <td>{{ template "partials/logistics/badge.html" .Status }}{{ if .Late }} <span class="badge badge--warning">Terlambat / Late</span>{{ end }}</td>
+    </tr>{{ else }}<tr><td colspan="{{ if $costs }}8{{ else }}7{{ end }}" class="table-empty">Tidak ada perjalanan. / No trips.</td></tr>{{ end }}</tbody>
+</table></div>
+{{ end }}
+
+{{/* What a form begins with. The argument is that of the page. */}}
+{{ define "partials/logistics/form_start.html" }}<input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">{{ if .Data.ID }}<input type="hidden" name="seen" value="{{ .Seen }}">{{ else }}<input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">{{ end }}{{ end }}

@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // ComplianceGateError represents an error from the compliance gate
@@ -206,6 +208,67 @@ func loadCanonicalRecordSnapshot(ctx context.Context, tx pgx.Tx, companyID int64
 		CapturedAt:    time.Now(),
 		CreatedBy:     int8Pointer(&createdBy),
 	}, nil
+}
+
+// releasePlan is what a draft of a production order gets when it is released: the recipe that is in force on the day on
+// which it starts, and the steps of its product. Both can change while the order does not.
+type releasePlan struct {
+	BOM, Routing  int64  // 0 without one
+	Recipe, Steps string // their versions
+	content       []byte
+}
+
+// planRelease returns nil for an order that is no draft. A recipe that was approved and the steps never change, so what
+// is in them says all; until when they are in force is no part of it.
+func planRelease(ctx context.Context, tx pgx.Tx, companyID, orderID int64) (*releasePlan, error) {
+	var plan releasePlan
+	err := tx.QueryRow(ctx, `WITH o AS (SELECT product_id,GREATEST(planned_start_date,$3::date) AS starts FROM mrp_work_orders WHERE id=$1 AND company_id=$2 AND status='DRAFT')
+		SELECT COALESCE(b.id,0),COALESCE(r.id,0),COALESCE(b.version,''),COALESCE(r.version,''),jsonb_build_object(
+			'recipe',CASE WHEN b.id IS NOT NULL THEN jsonb_build_object('id',b.id,'version',b.version,'scrap_pct',b.scrap_pct,'lines',(SELECT jsonb_agg(jsonb_build_object('product_id',l.component_product_id,'quantity',l.quantity,'scrap_pct',l.scrap_pct) ORDER BY l.id) FROM mrp_bom_lines l WHERE l.bom_id=b.id)) END,
+			'steps',CASE WHEN r.id IS NOT NULL THEN jsonb_build_object('id',r.id,'version',r.version,'lines',(SELECT jsonb_agg(jsonb_build_object('sequence',s.sequence,'code',s.code,'name',s.name,'work_center_id',s.work_center_id,'setup_minutes',s.setup_minutes,'run_minutes',s.run_minutes,'per_piece',s.per_piece,'yield_pct',s.yield_pct) ORDER BY s.sequence,s.id) FROM mrp_routing_operations s WHERE s.routing_id=r.id)) END)::text
+		FROM o LEFT JOIN LATERAL (SELECT * FROM mrp_boms b WHERE b.company_id=$2 AND b.product_id=o.product_id AND b.active AND b.revision_status='APPROVED' AND b.effective_from<=o.starts AND (b.effective_to IS NULL OR b.effective_to>=o.starts) ORDER BY b.effective_from DESC,b.id DESC LIMIT 1) b ON TRUE
+			LEFT JOIN LATERAL (SELECT * FROM mrp_routings r WHERE r.company_id=$2 AND r.product_id=o.product_id AND r.active ORDER BY r.id DESC LIMIT 1) r ON TRUE`, orderID, companyID, shared.BusinessToday()).
+		Scan(&plan.BOM, &plan.Routing, &plan.Recipe, &plan.Steps, &plan.content)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &plan, err
+}
+
+// releasing adds to the snapshot of a draft what its release would give it. That makes another version of it.
+func (s canonicalRecordSnapshot) releasing(plan *releasePlan) (canonicalRecordSnapshot, error) {
+	if plan == nil {
+		return s, nil
+	}
+	parts := map[string]json.RawMessage{}
+	if err := json.Unmarshal(s.CanonicalJSON, &parts); err != nil {
+		return s, err
+	}
+	parts["release"] = plan.content
+	text, err := json.Marshal(parts)
+	if err != nil {
+		return s, err
+	}
+	if s.CanonicalJSON, err = canonicalizeJSON(text); err != nil {
+		return s, err
+	}
+	s.Hash = hashCanonicalJSON(s.CanonicalJSON)
+	s.RecordVersion += fmt.Sprintf(":recipe=%d:steps=%d", plan.BOM, plan.Routing)
+	return s, nil
+}
+
+// loadWithRelease is loadCanonicalRecordSnapshot with what the release of a draft would give it.
+func loadWithRelease(ctx context.Context, tx pgx.Tx, companyID int64, recordType string, recordID int64, lock bool) (canonicalRecordSnapshot, *releasePlan, error) {
+	snapshot, err := loadCanonicalRecordSnapshot(ctx, tx, companyID, recordType, recordID, lock)
+	if err != nil || snapshot.RecordType != "WORK_ORDER" {
+		return snapshot, nil, err
+	}
+	plan, err := planRelease(ctx, tx, companyID, recordID)
+	if err != nil {
+		return snapshot, nil, err
+	}
+	snapshot, err = snapshot.releasing(plan)
+	return snapshot, plan, err
 }
 
 // snapshotQuery returns the SQL that loads the canonical snapshot of a record

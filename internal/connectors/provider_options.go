@@ -5,9 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -94,6 +98,43 @@ func (o ProviderOptions) ResolveSecret(conn *Connection) (string, error) {
 		return "", errors.New("connectors: resolved credential secret is empty")
 	}
 	return secret, nil
+}
+
+// authorization is how a header names a secret, also together with a name and in another writing.
+var authorization = regexp.MustCompile(`(?i)\b(basic|bearer)\s+[a-z0-9+/=._~-]{6,}`)
+
+// withoutSecrets replaces every value of the secret of a connection in a text: that of each field if it is an object, or all
+// of it.
+func withoutSecrets(vault *shared.Vault, conn *Connection, text string) string {
+	text = authorization.ReplaceAllString(text, "$1 […]")
+	if vault == nil || conn == nil || conn.SecretRef == "" {
+		return text
+	}
+	secret, err := conn.GetCredentials(vault)
+	if err != nil {
+		return text
+	}
+	values := []string{secret}
+	var fields map[string]any
+	if json.Unmarshal([]byte(secret), &fields) == nil {
+		values = values[:0]
+		for name, value := range fields {
+			// An address or the number of an account is no secret, and explains the text.
+			if value, ok := value.(string); ok && !strings.HasSuffix(name, "_url") && name != "issuer" && !strings.HasSuffix(name, "_id") {
+				values = append(values, value)
+			}
+		}
+	}
+	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) }) // one may contain another
+	for _, value := range values {
+		if value = strings.TrimSpace(value); len(value) >= 4 {
+			inJSON, _ := json.Marshal(value)
+			for _, written := range []string{value, url.QueryEscape(value), string(inJSON[1 : len(inJSON)-1])} {
+				text = strings.ReplaceAll(text, written, "[…]")
+			}
+		}
+	}
+	return text
 }
 
 // Header returns the first matching header using case-insensitive lookup.

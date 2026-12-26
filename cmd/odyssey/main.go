@@ -476,6 +476,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsService.SetReturnURL(paymentDonePage(cfg.AppBaseURL))
 	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
 	connectorsAdminHandler.SetPublicURL(cfg.AppBaseURL)
+	connectorsAdminHandler.SetOperations(connectors.NewOperations(dbpool, connectorsService, logger))
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
@@ -710,7 +711,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	dashboardService := dashboard.NewService(dbpool)
 	dashboardHandler := dashboard.NewHandler(logger, dashboardService, rbacMiddleware)
 	wmsHandler := wms.NewHandler(rbacMiddleware, dbpool, inventoryService, templates, csrfManager, logger)
-	apiHandler := apihttp.NewHandler(dbpool, []byte(cfg.SessionSecret))
+	apiHandler := apihttp.NewHandler(dbpool, vault, []byte(cfg.SessionSecret))
+	apiHandler.SetRights(rbacService)
 	portalHandler := portal.NewHandler(dbpool, templates, csrfManager, rbacMiddleware)
 	portalHandler.SetSignIn(signInChecker)
 	if releaseProfile.Offers("POST /portal/customer/invoices/{id}/pay") {
@@ -725,7 +727,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		posHandler.ShowLots(inventoryRepo)
 	}
 	projectsHandler := projects.NewHandler(logger, projects.NewService(dbpool, rates), rbacMiddleware, templates, csrfManager)
-	mrpHandler := mrp.NewHandler(mrp.NewService(mrp.NewRepository(dbpool)), rbacMiddleware, dbpool)
+	afterCore := releaseProfile != app.ReleaseProfileV010Core // which has no pages to decide on, and none for accounts
+	mrpHandler := mrp.NewHandler(mrp.NewService(mrp.NewRepository(dbpool).WithDecisionGates(afterCore)), rbacMiddleware, dbpool)
+	mrpHandler.SetDecisionGates(afterCore)
+	mrpHandler.SetProductionCosts(afterCore)
 	mrpHandler.SetSignIn(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
 	mrpHandler.SetInventoryService(inventoryService)
 	mrpHandler.SetManufacturingAccounting(integrationHooks)
@@ -826,7 +831,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		ForecastingHandler:     forecastHandler,
 		TreasuryHandler:        treasuryHandler,
 		InventoryService:       inventoryService,
-		LogisticsService:       logisticsService,
+		LogisticsPages:         logistics.NewPages(logger, logistics.NewTransport(dbpool), rbacMiddleware, templates, csrfManager, releaseProfile.Offers),
 		DistributionHandler:    distributionHandler,
 		TransferHandler:        transferHandler,
 		FreightService:         freightService,
@@ -852,6 +857,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		CRMHandler:             crmHandler,
 		WMSHandler:             wmsHandler,
 		APIHandler:             apiHandler,
+		APIPages:               apihttp.NewPages(apiHandler, logger, templates, rbacMiddleware),
 		PortalHandler:          portalHandler,
 		POSHandler:             posHandler,
 		ProjectsHandler:        projectsHandler,

@@ -18,9 +18,12 @@ var (
 	ErrIssueNotFound = errors.New("connectors: open payment issue not found")
 	ErrIssueNote     = errors.New("connectors: what was done is not said")
 	ErrIssueChanged  = errors.New("connectors: the issue says more than somebody has seen")
+	// ErrIssueRefundOpen keeps the amount of a refund from being reserved without anybody knowing.
+	ErrIssueRefundOpen = errors.New("connectors: the refund is still open")
 )
 
 func init() {
+	shared.RegisterUserSafeMessage(ErrIssueRefundOpen, "Jumlah ini masih disisihkan. Kirim lagi atau tutup perintahnya di halaman koneksinya di Integrasi. / This amount is still reserved. Send its request again or close it, on the page of the connection under Integrations.")
 	shared.RegisterUserSafeMessage(ErrIssueNote, "Tulis apa yang sudah dilakukan / Say what has been done")
 	shared.RegisterUserSafeMessage(ErrIssueChanged, "Ada kabar baru tentang pembayaran ini. Baca dulu, lalu simpan lagi. / There is more news about this payment. Read it first, and save again.")
 }
@@ -109,6 +112,12 @@ func (r *PGRepository) SettlePaymentIssue(ctx context.Context, companyID, issueI
 		return ErrIssueNote
 	}
 	return r.closeIssue(ctx, companyID, issueID, actorID, "settle", seen, note, func(tx pgx.Tx, kind string, intentID int64) error {
+		if kind == PaymentIssueRefundUnknown {
+			var open bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_refunds r JOIN payment_intents i ON i.id = r.payment_intent_id AND i.company_id = $1 WHERE i.id = $2 AND r.status IN ('PENDING', 'PROCESSING'))`, companyID, intentID).Scan(&open); err != nil || open {
+				return errors.Join(err, ErrIssueRefundOpen)
+			}
+		}
 		if kind != PaymentIssueNotBooked {
 			return nil
 		}

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -86,6 +87,24 @@ func (f *fakeGovernanceStore) CurrentRecordVersion(_ context.Context, _ int64, r
 	return f.version, f.hash, f.versionErr
 }
 
+// The only record of the fake store has the id 42.
+const recordOnFile = "TABLE v1"
+
+func (f *fakeGovernanceStore) FindRecord(_ context.Context, _ int64, _, name string) (int64, error) {
+	if name != recordOnFile {
+		return 0, ErrNotFound
+	}
+	return 42, nil
+}
+
+func (f *fakeGovernanceStore) RecordNames(_ context.Context, _ int64, _ string, ids ...int64) (map[int64]string, error) {
+	names := map[int64]string{}
+	if slices.Contains(ids, 42) {
+		names[42] = recordOnFile
+	}
+	return names, nil
+}
+
 var (
 	governanceEngineOnce sync.Once
 	governanceEngine     *view.Engine
@@ -152,7 +171,7 @@ func serve(router http.Handler, req *http.Request) *httptest.ResponseRecorder {
 func validDecisionForm() url.Values {
 	return url.Values{
 		"record_type":  {"BOM"},
-		"record_id":    {"42"},
+		"record":       {recordOnFile},
 		"meaning":      {"Approve"},
 		"reason":       {"structure verified"},
 		"reauth_token": {"s3cret-token"},
@@ -202,7 +221,7 @@ func TestGovernanceDecisionFormGET(t *testing.T) {
 			name:     "prefilled from gate link",
 			policies: []ControlledRecordPolicy{bomPolicy()},
 			target:   "/mrp/decisions/form?record_type=BOM&record_id=42&record_version=3",
-			want:     []string{`<input type="hidden" name="record_version" value="3">`, "Signing record version: <code>3</code>", `<option value="BOM" selected>`, `value="42"`},
+			want:     []string{`<input type="hidden" name="record_version" value="3">`, "Signing record version: <code>3</code>", `<option value="BOM" selected>`, `value="TABLE v1"`},
 		},
 		{
 			name:     "overlong record version ignored",
@@ -245,7 +264,7 @@ func TestGovernanceSubmitDecisionValid(t *testing.T) {
 		t.Fatalf("SignatureInput = %+v, want %+v", got, want)
 	}
 	flash := sess.PopFlash()
-	if flash == nil || flash.Kind != "success" || flash.Message != "Signature recorded for BOM #42" {
+	if flash == nil || flash.Kind != "success" || flash.Message != "Signature recorded for BOM TABLE v1" {
 		t.Fatalf("flash = %+v", flash)
 	}
 }
@@ -256,6 +275,8 @@ func TestGovernanceSubmitDecisionAliasAndNoReason(t *testing.T) {
 	form := validDecisionForm()
 	form.Set("record_type", "work-order")
 	form.Del("reason")
+	form.Del("record")
+	form.Set("record_id", "42") // as programs do
 	rr := serve(router, sessionRequest(http.MethodPost, "/mrp/decisions", form, newGovernanceSession()))
 	if rr.Code != http.StatusSeeOther || rr.Header().Get("Location") != "/mrp/gates/WORK_ORDER/status?record_id=42" {
 		t.Fatalf("status = %d, Location = %q", rr.Code, rr.Header().Get("Location"))
@@ -286,7 +307,7 @@ func TestGovernanceSubmitDecisionSignErrors(t *testing.T) {
 				t.Fatalf("status = %d", rr.Code)
 			}
 			body := rr.Body.String()
-			assertContains(t, body, html.EscapeString(tc.want), `value="42"`, "structure verified")
+			assertContains(t, body, html.EscapeString(tc.want), `value="TABLE v1"`, "structure verified")
 			assertNotContains(t, body, "s3cret-token", "pq: internal detail", "detail-value")
 			if tc.name != "unknown" {
 				assertNotContains(t, body, "An unexpected error occurred")
@@ -305,8 +326,8 @@ func TestGovernanceSubmitDecisionValidation(t *testing.T) {
 		value string
 		want  string
 	}{
-		{"zero record id", "record_id", "0", "Record ID must be a positive number"},
-		{"non-numeric record id", "record_id", "abc", "Record ID must be a positive number"},
+		{"no record", "record", "", "Record number is required"},
+		{"unknown record", "record", "TABLE v9", "That number was not found"},
 		{"missing record type", "record_type", "", "Record type is required"},
 		{"unsupported record type", "record_type", "INVOICE", "Record type is not a supported controlled record type"},
 		{"missing token", "reauth_token", "", "Enter your current password or authenticator code"},
@@ -375,7 +396,7 @@ func TestGovernanceFlashRoundTrip(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("gate status = %d", rr.Code)
 	}
-	assertContains(t, rr.Body.String(), `data-flash-message="Signature recorded for BOM #42"`)
+	assertContains(t, rr.Body.String(), `data-flash-message="Signature recorded for BOM TABLE v1"`)
 	rr = serve(router, sessionRequest(http.MethodGet, location, nil, sess))
 	assertNotContains(t, rr.Body.String(), "data-flash-message")
 
@@ -584,7 +605,7 @@ func TestGovernanceGateStatus(t *testing.T) {
 		{
 			name: "quality hold label", store: &fakeGovernanceStore{policies: []ControlledRecordPolicy{{RecordType: "QUALITY_HOLD", RequiresSignature: true}}},
 			perms: allGovernancePerms, target: "/mrp/gates/hold/status", status: http.StatusOK, lookupType: "QUALITY_HOLD",
-			want: []string{"QMS hold id (work-order holds)", `href="/mrp/gates/QUALITY_HOLD/status"`},
+			want: []string{"Number of its production order", `href="/mrp/gates/QUALITY_HOLD/status"`},
 		},
 	}
 	for _, tc := range cases {
