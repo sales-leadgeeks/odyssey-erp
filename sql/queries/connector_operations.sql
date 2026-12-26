@@ -71,7 +71,7 @@ SELECT command_type, correlation_id, refund_key FROM closed;
 -- name: BuryLostCommands :many
 -- Commands of which nobody was told: the program stopped during the last attempt, or before it wrote down how that ended.
 WITH lost AS (
-	UPDATE connector_outbox_commands SET state = 'dead_letter', updated_at = NOW(), last_error = COALESCE(last_error, @problem::text)
+	UPDATE connector_outbox_commands SET state = 'dead_letter', updated_at = NOW(), last_error = COALESCE(last_error, @problem::text), uncertain = TRUE
 	WHERE state IN ('pending', 'processing') AND attempts >= 5 AND next_attempt <= NOW()
 	RETURNING id
 ), letters AS (

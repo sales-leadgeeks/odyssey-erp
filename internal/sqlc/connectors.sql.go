@@ -13,7 +13,8 @@ import (
 
 const claimOutboxCommand = `-- name: ClaimOutboxCommand :one
 UPDATE connector_outbox_commands o
-SET state = 'processing',
+SET uncertain = uncertain OR state = 'processing', -- the worker stopped during the attempt before
+    state = 'processing',
     attempts = attempts + 1,
     next_attempt = NOW() + INTERVAL '10 minutes',
     updated_at = NOW()
@@ -22,7 +23,7 @@ WHERE o.id = $1 AND o.company_id = $2
   AND next_attempt <= NOW()
   AND attempts < 5
   AND EXISTS (SELECT 1 FROM connector_connections c WHERE c.id = o.connection_id AND c.status <> 'disabled')
-RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer
+RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer, uncertain
 `
 
 type ClaimOutboxCommandParams struct {
@@ -49,6 +50,7 @@ func (q *Queries) ClaimOutboxCommand(ctx context.Context, arg ClaimOutboxCommand
 		&i.UpdatedAt,
 		&i.LastError,
 		&i.Answer,
+		&i.Uncertain,
 	)
 	return i, err
 }
@@ -187,7 +189,7 @@ INSERT INTO connector_outbox_commands (
     company_id, connection_id, command_type, correlation_id, payload
 ) VALUES (
     $1, $2, $3, $4, $5
-) RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer
+) RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer, uncertain
 `
 
 type EnqueueOutboxCommandParams struct {
@@ -221,6 +223,7 @@ func (q *Queries) EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCom
 		&i.UpdatedAt,
 		&i.LastError,
 		&i.Answer,
+		&i.Uncertain,
 	)
 	return i, err
 }
@@ -327,7 +330,7 @@ func (q *Queries) GetObjectMappingByRemote(ctx context.Context, arg GetObjectMap
 }
 
 const getPendingOutboxCommands = `-- name: GetPendingOutboxCommands :many
-SELECT id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer FROM connector_outbox_commands o
+SELECT id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer, uncertain FROM connector_outbox_commands o
 WHERE state IN ('pending', 'processing')
   AND next_attempt <= NOW()
   AND EXISTS (SELECT 1 FROM connector_connections c WHERE c.id = o.connection_id AND c.status <> 'disabled')
@@ -359,6 +362,7 @@ func (q *Queries) GetPendingOutboxCommands(ctx context.Context, limit int32) ([]
 			&i.UpdatedAt,
 			&i.LastError,
 			&i.Answer,
+			&i.Uncertain,
 		); err != nil {
 			return nil, err
 		}
@@ -585,9 +589,10 @@ SET state = $1,
     next_attempt = $2,
     last_error = $3,
     answer = $4,
+    uncertain = uncertain OR $5::boolean,
     updated_at = NOW()
-WHERE id = $5 AND company_id = $6
-RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer
+WHERE id = $6 AND company_id = $7
+RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at, last_error, answer, uncertain
 `
 
 type UpdateOutboxCommandStateParams struct {
@@ -595,6 +600,7 @@ type UpdateOutboxCommandStateParams struct {
 	NextAttempt pgtype.Timestamptz `json:"next_attempt"`
 	Problem     pgtype.Text        `json:"problem"`
 	Answer      []byte             `json:"answer"`
+	Unclear     bool               `json:"unclear"`
 	ID          int64              `json:"id"`
 	CompanyID   int64              `json:"company_id"`
 }
@@ -605,6 +611,7 @@ func (q *Queries) UpdateOutboxCommandState(ctx context.Context, arg UpdateOutbox
 		arg.NextAttempt,
 		arg.Problem,
 		arg.Answer,
+		arg.Unclear,
 		arg.ID,
 		arg.CompanyID,
 	)
@@ -623,6 +630,7 @@ func (q *Queries) UpdateOutboxCommandState(ctx context.Context, arg UpdateOutbox
 		&i.UpdatedAt,
 		&i.LastError,
 		&i.Answer,
+		&i.Uncertain,
 	)
 	return i, err
 }

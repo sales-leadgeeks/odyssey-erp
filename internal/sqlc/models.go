@@ -1879,6 +1879,7 @@ type ConnectorOutboxCommand struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 	LastError     pgtype.Text        `json:"last_error"`
 	Answer        []byte             `json:"answer"`
+	Uncertain     bool               `json:"uncertain"`
 }
 
 type ConnectorSyncRun struct {

@@ -510,7 +510,7 @@ func financeRecoveryMessage(recipientID int64, item PaymentRecoveryCase) notific
 	}
 	return notifications.Message{
 		RecipientID: recipientID,
-		DedupeKey:   item.Key(),
+		DedupeKey:   item.Key() + ":" + time.Now().UTC().Format(time.DateOnly), // again tomorrow, if it is still so
 		Type:        notifications.TypeFinancePaymentRecovery,
 		Title:       title,
 		Body:        body,

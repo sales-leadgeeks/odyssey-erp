@@ -131,6 +131,7 @@ type OutboxCommandStateUpdate struct {
 	State       string
 	NextAttempt time.Time
 	Problem     string // why the last attempt failed
+	Unclear     bool   // whether the provider has done it nevertheless
 	Answer      []byte // of the provider, in JSON
 }
 
@@ -222,10 +223,14 @@ type refusal struct{ error }
 
 func (r refusal) Unwrap() []error { return []error{r.error, ErrRefused} }
 
-// Refused marks the error of an answer in the 400s, except those that say to try later. After any other failure, such as
-// no answer, nobody knows whether the provider has done it.
+// Refused marks the error of an answer in the 400s, except those that say to try later, or that it was asked for before
+// (Midtrans answers 406 to a refund that it has made under the same key). After any other failure, such as no answer,
+// nobody knows whether the provider has done it. The answer is about this attempt only: an earlier one may have worked.
 func Refused(status int, err error) error {
-	if status < 400 || status > 499 || status == http.StatusRequestTimeout || status == http.StatusConflict || status == http.StatusTooEarly || status == http.StatusTooManyRequests {
+	switch {
+	case status < 400 || status > 499:
+		return err
+	case status == http.StatusNotAcceptable || status == http.StatusRequestTimeout || status == http.StatusConflict || status == http.StatusTooEarly || status == http.StatusTooManyRequests:
 		return err
 	}
 	return refusal{err}
@@ -289,11 +294,17 @@ func (s *Service) UpdateConnectionStatus(ctx context.Context, companyID int64, c
 	if err != nil {
 		return Connection{}, err
 	}
-	health, problem, err := s.probe(ctx, conn)
-	if err != nil {
-		return Connection{}, err
+	for {
+		health, problem, err := s.probe(ctx, conn)
+		if err != nil {
+			return Connection{}, err
+		}
+		stored, err := s.repo.UpdateConnectionStatus(ctx, companyID, connectionID, health, problem)
+		if err != nil || stored.SecretRef == "" || stored.SecretRef == conn.SecretRef || ctx.Err() != nil {
+			return stored, err
+		}
+		conn = stored // somebody has replaced the secret meanwhile; that one is meant
 	}
-	return s.repo.UpdateConnectionStatus(ctx, companyID, connectionID, health, problem)
 }
 
 // probe asks the provider of a connection whether it works with the secret that it is given with, and says what is wrong.

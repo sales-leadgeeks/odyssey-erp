@@ -271,6 +271,8 @@ func (r *PGRepository) RequestPaymentRefund(ctx context.Context, input PaymentRe
 			SET state = CASE WHEN connector_outbox_commands.state IN ('dead_letter', 'failed') THEN 'pending' ELSE connector_outbox_commands.state END,
 			    attempts = CASE WHEN connector_outbox_commands.state IN ('dead_letter', 'failed') THEN 0 ELSE connector_outbox_commands.attempts END,
 			    next_attempt = CASE WHEN connector_outbox_commands.state IN ('dead_letter', 'failed') THEN NOW() ELSE connector_outbox_commands.next_attempt END,
+			    -- Whoever closed it has looked: the provider had not made it.
+			    uncertain = connector_outbox_commands.uncertain AND connector_outbox_commands.state <> 'failed',
 			    updated_at = NOW()
 			RETURNING id`, input.CompanyID, connectionID, input.RefundKey, payload).Scan(&result.OutboxCommandID); err != nil {
 			return err
@@ -1016,6 +1018,7 @@ func (r *PGRepository) UpdateOutboxCommandState(ctx context.Context, update Outb
 		NextAttempt: pgtype.Timestamptz{Time: update.NextAttempt, Valid: true},
 		Problem:     optionalText(update.Problem),
 		Answer:      update.Answer,
+		Unclear:     update.Unclear,
 	})
 	return err
 }
@@ -1063,6 +1066,7 @@ func mapOutboxCommand(row sqlc.ConnectorOutboxCommand) OutboxCommand {
 		Payload:       row.Payload,
 		State:         row.State,
 		Attempts:      int(row.Attempts),
+		Uncertain:     row.Uncertain,
 		NextAttempt:   row.NextAttempt.Time,
 		CreatedAt:     row.CreatedAt.Time,
 		UpdatedAt:     row.UpdatedAt.Time,

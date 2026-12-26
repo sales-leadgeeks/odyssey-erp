@@ -188,16 +188,17 @@ command five more attempts; before that, check that the provider has not done it
 already, for example in its console. **Close** ends it without sending. Both are in the
 audit trail. Do not edit the rows in SQL.
 
-Refunds depend on how the last attempt ended:
+Refunds depend on how the attempts ended:
 
-- **The provider refused it** (an answer in the 400s): the refund is `FAILED` and its amount
+- **The provider refused it every time** (answers in the 400s): the refund is `FAILED` and its amount
   can be refunded again. Ask for it on the page of the invoice; the command cannot be sent
   again, as another refund may have been made since.
-- **Nobody knows** (no answer, an answer in the 500s, or the worker stopped): the refund
+- **Nobody knows** (once no answer, an answer in the 500s, or the worker stopped): the refund
   stays `PENDING` or `PROCESSING`, its amount stays reserved, and `/finance/ar/online-payments`
   shows `REFUND_UNKNOWN`. Look at the pages of the provider. Sending the command again uses
-  the same key, so that the money goes back once. Closing it says that the provider has not
-  made the refund, and frees the amount. News of the provider that it was made settle it, too.
+  the same key, and first asks the provider which refunds it has made, so that the money goes
+  back once. Closing it says that the provider has not made the refund, and frees the amount.
+  News of the provider that it was made settle it, too.
 
 ## Metrics and health checks
 

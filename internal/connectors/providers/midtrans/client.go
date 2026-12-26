@@ -181,7 +181,10 @@ func (c *Client) RefundTransaction(ctx context.Context, req RefundRequest) (*Web
 		return nil, fmt.Errorf("midtrans: encode refund request: %w", err)
 	}
 
-	resp, responseBody, err := c.request(ctx, http.MethodPost, c.apiBaseURL+"/v2/"+url.PathEscape(req.OrderID)+"/refund", payload)
+	// Once: whoever calls has to know of each attempt whether it had an answer.
+	once := *c
+	once.retryPolicy.MaxAttempts = 1
+	resp, responseBody, err := once.request(ctx, http.MethodPost, c.apiBaseURL+"/v2/"+url.PathEscape(req.OrderID)+"/refund", payload)
 	if err != nil {
 		return nil, fmt.Errorf("midtrans: refund request failed: %w", err)
 	}
@@ -197,7 +200,7 @@ func (c *Client) RefundTransaction(ctx context.Context, req RefundRequest) (*Web
 		result.OrderID = req.OrderID
 	}
 	if result.TransactionStatus != "refund" && result.TransactionStatus != "partial_refund" {
-		return nil, fmt.Errorf("midtrans: refund response has unexpected transaction_status %q", result.TransactionStatus)
+		return nil, fmt.Errorf("midtrans: refund response has unexpected transaction_status %q: %w", result.TransactionStatus, apiError(resp.StatusCode, responseBody))
 	}
 	return &result, nil
 }

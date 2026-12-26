@@ -23,6 +23,7 @@ func TestProvidersDoNotRepeatSecrets(t *testing.T) {
 			`{"key":"-----BEGIN\nabc-----"}`:          `{"key":"[…]"}`,
 			"https://toko.example does not answer":    "https://toko.example does not answer",
 		},
+		`{"api_key":"KEY","api_secret":"SECRET"}`: {"401 for authorization: Basic S0VZOlNFQ1JFVA==": "401 for authorization: Basic […]"},
 		"sk_live_1":               {"Invalid API Key provided: sk_live_1": "Invalid API Key provided: […]"},
 		`{"api_key":"x","n":123}`: {"x marks 123": "x marks 123"},
 	} {
@@ -41,7 +42,7 @@ func TestProvidersDoNotRepeatSecrets(t *testing.T) {
 // TestOnlySomeAnswersAreRefusals: after the others nobody knows whether money has moved.
 func TestOnlySomeAnswersAreRefusals(t *testing.T) {
 	cause := errors.New("no")
-	for status, want := range map[int]bool{0: false, 200: false, 302: false, 400: true, 401: true, 404: true, 408: false, 409: false, 412: true, 422: true, 425: false, 429: false, 500: false, 503: false} {
+	for status, want := range map[int]bool{0: false, 200: false, 302: false, 400: true, 401: true, 404: true, 406: false, 408: false, 409: false, 412: true, 422: true, 425: false, 429: false, 500: false, 503: false} {
 		err := fmt.Errorf("refund: %w", Refused(status, cause))
 		if errors.Is(err, ErrRefused) != want || !errors.Is(err, cause) || err.Error() != "refund: no" {
 			t.Errorf("%d: %v, refused %v", status, err, errors.Is(err, ErrRefused))

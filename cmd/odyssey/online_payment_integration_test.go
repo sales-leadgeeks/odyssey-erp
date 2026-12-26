@@ -792,6 +792,27 @@ func TestCustomersPayOnline(t *testing.T) {
 		gate.down = false
 		require.Equal(t, "PENDING dead_letter 5 untold", of(k1))
 
+		// One answer is lost, and then the provider refuses: it may have made it all the same.
+		require.Contains(t, at(k1, "close"), "Closed")
+		asks(k1, "10.00")
+		gate.silent = true
+		tries(1)
+		gate.silent, gate.down = false, true
+		tries(4)
+		gate.down = false
+		require.Equal(t, "PENDING dead_letter 5 untold", of(k1))
+		require.Contains(t, issues(), "REFUND_UNKNOWN")
+		settle(seen(), "looked", "This amount is still reserved")
+
+		// It is asked what it has made before it is asked again.
+		gate.made = []map[string]any{{"id": "re_u", "object": "refund", "status": "pending", "amount": 1000, "currency": "usd", "payment_intent": "pi_u", "metadata": map[string]any{"odyssey_refund_key": f.text(`SELECT provider_reference FROM payment_refunds WHERE provider_reference LIKE '%'||LEFT($1,13)`, k1)}}}
+		sent = len(gate.refunds)
+		at(k1, "repeat")
+		tries(1)
+		require.Equal(t, "PROCESSING completed 1 closed", of(k1))
+		require.Len(t, gate.refunds, sent)
+		gate.made = nil
+
 		// The provider says itself that it made it.
 		key := f.text(`SELECT provider_reference FROM payment_refunds WHERE provider_reference LIKE '%'||LEFT($1,13)`, k1)
 		require.Equal(t, http.StatusAccepted, card("refund.updated", map[string]any{"id": "re_u", "object": "refund", "status": "succeeded", "amount": 1000, "currency": "usd", "payment_intent": "pi_u", "created": made().Unix(), "metadata": map[string]any{"odyssey_refund_key": key}}))

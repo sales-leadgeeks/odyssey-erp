@@ -160,6 +160,11 @@ func (o *Operations) SendAgain(ctx context.Context, companyID, actorID, connecti
 // GiveUp closes a command that was not carried out and need not be any more. The amount of a refund can be refunded again.
 func (o *Operations) GiveUp(ctx context.Context, companyID, actorID, connectionID, commandID int64) error {
 	return o.act(ctx, companyID, actorID, "close", "connector_command", commandID, func(tx pgx.Tx, q *sqlc.Queries) (map[string]any, error) {
+		// The payment before the command, as where a refund is asked for.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM payment_intents i WHERE i.company_id = $2 AND i.id = (SELECT r.payment_intent_id FROM connector_outbox_commands o JOIN payment_refunds r ON r.provider_reference = o.payload->>'refund_key'
+			JOIN payment_intents p ON p.id = r.payment_intent_id AND p.company_id = o.company_id AND p.connection_id = o.connection_id WHERE o.id = $1 AND o.company_id = $2 AND o.command_type = 'payment.refund') FOR UPDATE`, commandID, companyID); err != nil {
+			return nil, err
+		}
 		row, err := q.GiveUpCommand(ctx, sqlc.GiveUpCommandParams{ID: commandID, ConnectionID: connectionID, CompanyID: companyID})
 		if err == nil && row.RefundKey != "" {
 			err = refundNotMade(ctx, tx, companyID, connectionID, row.RefundKey)

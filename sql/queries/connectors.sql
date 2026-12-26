@@ -42,7 +42,8 @@ LIMIT $1;
 -- Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 -- attempts and leases the row for 10 minutes so an overlapping sweep skips it.
 UPDATE connector_outbox_commands o
-SET state = 'processing',
+SET uncertain = uncertain OR state = 'processing', -- the worker stopped during the attempt before
+    state = 'processing',
     attempts = attempts + 1,
     next_attempt = NOW() + INTERVAL '10 minutes',
     updated_at = NOW()
@@ -59,6 +60,7 @@ SET state = @state,
     next_attempt = @next_attempt,
     last_error = sqlc.narg(problem),
     answer = sqlc.narg(answer),
+    uncertain = uncertain OR @unclear::boolean,
     updated_at = NOW()
 WHERE id = @id AND company_id = @company_id
 RETURNING *;

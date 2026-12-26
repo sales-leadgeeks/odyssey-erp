@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -99,9 +100,13 @@ func (o ProviderOptions) ResolveSecret(conn *Connection) (string, error) {
 	return secret, nil
 }
 
+// authorization is how a header names a secret, also together with a name and in another writing.
+var authorization = regexp.MustCompile(`(?i)\b(basic|bearer)\s+[a-z0-9+/=._~-]{6,}`)
+
 // withoutSecrets replaces every value of the secret of a connection in a text: that of each field if it is an object, or all
 // of it.
 func withoutSecrets(vault *shared.Vault, conn *Connection, text string) string {
+	text = authorization.ReplaceAllString(text, "$1 […]")
 	if vault == nil || conn == nil || conn.SecretRef == "" {
 		return text
 	}

@@ -13,7 +13,7 @@ import (
 
 const buryLostCommands = `-- name: BuryLostCommands :many
 WITH lost AS (
-	UPDATE connector_outbox_commands SET state = 'dead_letter', updated_at = NOW(), last_error = COALESCE(last_error, $1::text)
+	UPDATE connector_outbox_commands SET state = 'dead_letter', updated_at = NOW(), last_error = COALESCE(last_error, $1::text), uncertain = TRUE
 	WHERE state IN ('pending', 'processing') AND attempts >= 5 AND next_attempt <= NOW()
 	RETURNING id
 ), letters AS (
@@ -28,7 +28,7 @@ WHERE o.id IN (
 ON CONFLICT (command_id) DO UPDATE SET attempts = EXCLUDED.attempts, error_message = EXCLUDED.error_message, dead_lettered_at = NOW(), alerted_at = NULL, replayed_at = NULL, updated_at = NOW()
 RETURNING command_id
 )
-SELECT o.id, o.company_id, o.connection_id, o.command_type, o.correlation_id, o.payload, o.state, o.attempts, o.next_attempt, o.created_at, o.updated_at, o.last_error, o.answer FROM connector_outbox_commands o JOIN letters l ON l.command_id = o.id
+SELECT o.id, o.company_id, o.connection_id, o.command_type, o.correlation_id, o.payload, o.state, o.attempts, o.next_attempt, o.created_at, o.updated_at, o.last_error, o.answer, o.uncertain FROM connector_outbox_commands o JOIN letters l ON l.command_id = o.id
 `
 
 // Commands of which nobody was told: the program stopped during the last attempt, or before it wrote down how that ended.
@@ -55,6 +55,7 @@ func (q *Queries) BuryLostCommands(ctx context.Context, problem string) ([]Conne
 			&i.UpdatedAt,
 			&i.LastError,
 			&i.Answer,
+			&i.Uncertain,
 		); err != nil {
 			return nil, err
 		}

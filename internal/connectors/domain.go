@@ -122,6 +122,7 @@ type OutboxCommand struct {
 	Payload       []byte // JSON encoded canonical schema
 	State         string // "pending", "processing", "completed", "failed", "dead_letter"
 	Attempts      int
+	Uncertain     bool // an attempt has ended without a clear answer: the provider may have done it
 	NextAttempt   time.Time
 	CreatedAt     time.Time
 	UpdatedAt     time.Time

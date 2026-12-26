@@ -599,6 +599,10 @@ func main() {
 	arService := newWorkerARService(pool, taxService, fxResolver)
 	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, newOnlineBooks(pool, taxService, connectorsRepo, cfg.WorkerSystemUserID), logger)
 
+	// Nobody has to do anything about these: the ledger has the disposal already, and a message that arrives is no news.
+	outboxDispatcher.Ignore("fixed_assets.asset.disposed", "messaging.sent", "messaging.delivered", "messaging.read", "messaging.unknown")
+	// These wait for the modules that will take them.
+	outboxDispatcher.Hold("messaging.failed", "shipment.status_updated")
 	// Marketplace order import is parked: created events stay in the outbox.
 	wireMarketplace(outboxDispatcher, logger)
 

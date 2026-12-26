@@ -133,6 +133,23 @@ func (a *Adapter) refundPayment(ctx context.Context, cmd *connectors.OutboxComma
 	if err != nil {
 		return err
 	}
+	once := a.backend()
+	once.SetMaxNetworkRetries(0) // whoever calls has to know of each attempt whether it had an answer
+	refunds := refund.Client{B: once, Key: creds.APIKey}
+	if cmd.Uncertain { // Stripe forgets the key of a request after a day
+		list := &stripego.RefundListParams{PaymentIntent: stripego.String(order.ObjectID)}
+		list.Context = ctx
+		made := refunds.List(list)
+		for made.Next() {
+			if r := made.Refund(); r.Metadata[refundNote] == order.RefundKey {
+				cmd.Payload, err = json.Marshal(map[string]string{"id": r.ID, "status": string(r.Status)})
+				return err
+			}
+		}
+		if err := made.Err(); err != nil {
+			return fmt.Errorf("stripe: look for the refund: %w", err)
+		}
+	}
 	params := &stripego.RefundParams{
 		PaymentIntent: stripego.String(order.ObjectID),
 		Amount:        stripego.Int64(units),
@@ -140,7 +157,7 @@ func (a *Adapter) refundPayment(ctx context.Context, cmd *connectors.OutboxComma
 	}
 	params.Context = ctx
 	params.IdempotencyKey = stripego.String("odyssey-refund-" + order.RefundKey)
-	made, err := (refund.Client{B: a.backend(), Key: creds.APIKey}).New(params)
+	made, err := refunds.New(params)
 	if err != nil {
 		status := 0
 		if answer := (*stripego.Error)(nil); errors.As(err, &answer) {

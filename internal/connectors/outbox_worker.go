@@ -183,7 +183,7 @@ func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, e
 		nextAttempt = time.Now().Add(backoffDuration)
 	}
 
-	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt, Problem: shared.CleanText(execErr.Error(), 2000)}); err != nil {
+	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt, Problem: shared.CleanText(execErr.Error(), 2000), Unclear: !errors.Is(execErr, ErrRefused)}); err != nil {
 		w.logger.Error("connector outbox failure update failed", slog.Int64("outbox_id", sqlCmd.ID), slog.Any("error", err))
 		return
 	}
@@ -206,8 +206,11 @@ func refusedWith(err error) int {
 	return 0
 }
 
-// refundFailed tells the payment, if the command was a refund.
+// refundFailed tells the payment, if the command was a refund. A refusal counts only if no earlier attempt may have worked.
 func (w *OutboxWorker) refundFailed(ctx context.Context, sqlCmd *OutboxCommand, execErr error) {
+	if sqlCmd.Uncertain && errors.Is(execErr, ErrRefused) {
+		execErr = errors.New(execErr.Error())
+	}
 	if refundRepo, ok := w.repo.(PaymentRefundStateRepository); ok && sqlCmd.CommandType == "payment.refund" {
 		if refundKey := refundKeyFromPayload(sqlCmd.Payload); refundKey != "" {
 			if err := refundRepo.MarkPaymentRefundFailed(ctx, sqlCmd.CompanyID, sqlCmd.ConnectionID, refundKey, execErr); err != nil {
