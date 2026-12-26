@@ -41,6 +41,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/received"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
@@ -125,6 +126,7 @@ type RouterParams struct {
 	BankingHandler         *banking.Handler
 	ReversalsHandler       *reversals.Handler
 	CreditsHandler         *credits.Handler
+	ReceivedHandler        *received.Handler
 	BankFeedsHandler       *bankfeeds.Handler
 	ForecastingHandler     *forecasting.Handler
 	TreasuryHandler        *treasury.Handler
@@ -1165,6 +1167,9 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.BankingHandler != nil {
 		r.Route("/finance/banking", guarded([]string{shared.PermFinanceGLView}, []string{shared.PermFinanceGLEdit}, params.BankingHandler.MountRoutes))
+	}
+	if params.ReceivedHandler != nil {
+		r.Route(received.Path, companyScoped(params.ReceivedHandler.MountRoutes))
 	}
 	if params.CreditsHandler != nil {
 		r.Group(companyScoped(params.CreditsHandler.MountRoutes))

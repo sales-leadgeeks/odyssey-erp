@@ -56,7 +56,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	for _, m := range [][2]string{
 		{"AR", "ar.invoice.ar"}, {"AR", "ar.invoice.revenue"}, {"AR", "ar.payment.cash"}, {"AR", "ar.payment.ar"}, {"AR", "ar.return.cogs"},
 		{"AP", "ap.invoice.expense"}, {"AP", "ap.invoice.ap"}, {"AP", "ap.payment.ap"}, {"AP", "ap.payment.cash"}, {"AP", "ap.debit_note.ap"}, {"AP", "ap.debit_note.expense"},
-		{"GRN", "grn.inventory"}, {"GRN", "grn.grir"}, {"POS", "pos.cash"}, {"POS", "pos.sales"}, {"POS", "pos.difference"},
+		{"GRN", "grn.inventory"}, {"GRN", "grn.grir"}, {"GRN", "grn.variance"}, {"POS", "pos.cash"}, {"POS", "pos.sales"}, {"POS", "pos.difference"},
 		{"INVENTORY", "inventory.adjustment.inventory"}, {"INVENTORY", "inventory.adjustment.gain"}, {"INVENTORY", "inventory.adjustment.loss"}, {"INVENTORY", "inventory.maintenance.expense"}, {"INVENTORY", "manufacturing.wip.inventory"}, {"INVENTORY", "manufacturing.finished_goods.inventory"},
 		{"FX", "fx.realized.gain"}, {"FX", "fx.realized.loss"}, {"FX", "fx.revaluation.gain"}, {"FX", "fx.revaluation.loss"},
 	} {
@@ -115,6 +115,9 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		f.exec(`INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount) VALUES($1,$2,100)`, paid, bill)
 		debitNote := f.id(`INSERT INTO ap_debit_notes(number,supplier_id,ap_invoice_id,created_by) VALUES($1,$2,$3,$4) RETURNING id`, "D"+number, supplier, bill, user)
 		receipt := f.id(`INSERT INTO grns(number,supplier_id,warehouse_id,status) VALUES($1,$2,$3,'POSTED') RETURNING id`, "G"+number, supplier, warehouse)
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.PostClearingTx(ctx, tx, 1<<40+company, receipt, "G"+number, "5", now, user)
+		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.HandleAPInvoicePosted(ctx, tx, procurement.APInvoicePostedEvent{ID: bill, Total: 100, PostedAt: now})
 		})
@@ -183,7 +186,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 
 	want := posted()
 	// What the migration finds companies for. Refunds, revaluations, spare parts and what the till posts besides its sales are younger, and always had one.
-	const old = `source_module NOT IN ('MAINTENANCE.SPARE_PART','AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK','FX.REVALUATION.BANK')`
+	const old = `source_module NOT IN ('MAINTENANCE.SPARE_PART','AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK','FX.REVALUATION.BANK','PROCUREMENT.GRIR_CLEARING')`
 	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id IN (SELECT id FROM journal_entries WHERE id>$1 AND `+old+`)`, first)
 	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1 AND `+old, first)
 	// Nobody can tell whose this one is.

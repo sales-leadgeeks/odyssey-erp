@@ -44,6 +44,7 @@ to another one.
 | --- | --- | --- | --- |
 | `GRN` | `grn.inventory` | Stock received | ASSET |
 | `GRN` | `grn.grir` | Goods received not invoiced | LIABILITY |
+| `GRN` | `grn.variance` | Difference between receipt and invoice, when somebody [clears it](../guides/procurement.md#barang-diterima-belum-ditagih); empty = nobody can | REVENUE or EXPENSE |
 | `AP` | `ap.invoice.ap` | Payables | LIABILITY |
 | `AP` | `ap.invoice.expense` | Expense without a receipt | EXPENSE |
 | `AP` | `ap.invoice.tax_input` | Input tax | LIABILITY or ASSET |

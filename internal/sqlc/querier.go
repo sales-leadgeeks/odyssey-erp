@@ -28,6 +28,7 @@ type Querier interface {
 	// The oldest ACTIVE hold on (module, reference_id) in the company.
 	ActiveQMSHoldForReference(ctx context.Context, arg ActiveQMSHoldForReferenceParams) (ActiveQMSHoldForReferenceRow, error)
 	AddBankFeedAccount(ctx context.Context, arg AddBankFeedAccountParams) (int64, error)
+	AddClearing(ctx context.Context, arg AddClearingParams) (int64, error)
 	AddShipmentLine(ctx context.Context, arg AddShipmentLineParams) (int64, error)
 	// A lot keeps its earlier expiry date: whoever typed another one can correct it on the page of lots.
 	AddToLot(ctx context.Context, arg AddToLotParams) (int64, error)
@@ -80,6 +81,7 @@ type Querier interface {
 	// Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 	// attempts and leases the row for 10 minutes so an overlapping sweep skips it.
 	ClaimOutboxCommand(ctx context.Context, arg ClaimOutboxCommandParams) (ConnectorOutboxCommand, error)
+	Clearings(ctx context.Context, companyID int64) ([]ClearingsRow, error)
 	// A new comparison replaces what the earlier ones asked somebody to decide. It comes before the
 	// comparison is stored: whoever decides locks the exception first and then the invoice, too.
 	CloseSupersededExceptions(ctx context.Context, arg CloseSupersededExceptionsParams) error
@@ -892,8 +894,11 @@ type Querier interface {
 	LockMovementByCode(ctx context.Context, arg LockMovementByCodeParams) error
 	// A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
 	LockMovementOfSerials(ctx context.Context, arg LockMovementOfSerialsParams) (LockMovementOfSerialsRow, error)
+	// An invoice that is being posted for the order holds the same lock.
+	LockOrderForClearing(ctx context.Context, arg LockOrderForClearingParams) (int64, error)
 	// One invoice of an order is posted at a time.
 	LockOrderForPosting(ctx context.Context, arg LockOrderForPostingParams) error
+	LockReceiptForClearing(ctx context.Context, arg LockReceiptForClearingParams) (int64, error)
 	// Locks the return row before its credit-note check and status change.
 	LockReturnDeliveryOrder(ctx context.Context, arg LockReturnDeliveryOrderParams) (LockReturnDeliveryOrderRow, error)
 	// Nobody edits, confirms or cancels an order while its credit is checked.
@@ -1041,6 +1046,8 @@ type Querier interface {
 	RbacListScopedRoleAssignments(ctx context.Context, arg RbacListScopedRoleAssignmentsParams) ([]RbacUserRoleAssignment, error)
 	// A piece that left can come back, to the company that had it.
 	ReceiveSerial(ctx context.Context, arg ReceiveSerialParams) (int64, error)
+	// What the account has in all, with entries that belong to no order.
+	ReceivedNotInvoicedInLedger(ctx context.Context, companyID int64) (string, error)
 	// =============================================================================
 	// PRICE HISTORY (Immutable)
 	// =============================================================================
@@ -1127,6 +1134,7 @@ type Querier interface {
 	// The bank accounts to which a company may pay in a currency today.
 	TreasuryPayableAccounts(ctx context.Context, arg TreasuryPayableAccountsParams) ([]TreasuryPayableAccountsRow, error)
 	TreasuryPaymentHolidays(ctx context.Context, companyID int64) ([]pgtype.Date, error)
+	UndoClearing(ctx context.Context, arg UndoClearingParams) (UndoClearingRow, error)
 	// What customers had paid at the end of a day that settled no invoice then.
 	UnusedCustomerMoney(ctx context.Context, arg UnusedCustomerMoneyParams) (float64, error)
 	// What suppliers had got at the end of a day that settled no invoice then.

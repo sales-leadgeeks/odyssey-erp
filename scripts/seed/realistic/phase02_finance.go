@@ -174,6 +174,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 		mappings := map[string]string{
 			"grn.inventory":                  "1300", // Raw & finished inventory asset
 			"grn.grir":                       "2400", // GR/IR Clearing liability
+			"grn.variance":                   "5300", // Differences between receipts and invoices
 			"ap.invoice.ap":                  "2100", // Accounts Payable IDR
 			"ap.invoice.inventory":           "1300", // Inventory stock
 			"ap.invoice.expense":             "5300", // Operating expense

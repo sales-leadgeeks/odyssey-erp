@@ -72,6 +72,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payout"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/received"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
@@ -552,6 +553,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apHandler := ap.NewHandler(logger, apService, templates, csrfManager, sessionManager, rbacMiddleware)
 	apHandler.SetChoices(formChoices)
 	var creditsHandler *credits.Handler
+	receivedHandler := received.NewHandler(logger, received.NewService(dbpool, integrationHooks), templates, rbacMiddleware)
 	reversalsHandler := reversals.NewHandler(logger, reversals.NewService(dbpool, integrationHooks, taxService), templates, rbacMiddleware)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		arHandler.OfferReversals()
@@ -810,6 +812,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		BankingHandler:         bankingHandler,
 		ReversalsHandler:       reversalsHandler,
 		CreditsHandler:         creditsHandler,
+		ReceivedHandler:        receivedHandler,
 		BankFeedsHandler:       bankFeedsHandler,
 		ForecastingHandler:     forecastHandler,
 		TreasuryHandler:        treasuryHandler,

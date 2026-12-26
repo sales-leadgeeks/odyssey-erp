@@ -111,6 +111,7 @@ var pathRecords = map[string]string{
 	"/finance/ap/credits/{id}/refunds/{refundID}":           ownedBy("ap_payments"),
 	"/finance/ar/credits/{id}":                              ownedBy("ar_payments"),
 	"/finance/ar/credits/{id}/refunds/{refundID}":           ownedBy("ar_payments"),
+	"/finance/ap/received/clearings/{id}":                   ownedBy("grir_clearings"),
 	"/finance/bankfeeds/accounts/{id}":                      ownedThrough("bank_connection_accounts", "connection_id", "bank_connections"),
 	"/finance/bankfeeds/connections/{id}":                   ownedBy("bank_connections"),
 	"/finance/ap/payment-reversals/{id}":                    ownedBy("ap_payments"),

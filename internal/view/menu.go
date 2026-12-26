@@ -261,6 +261,7 @@ var menu = []MenuGroup{
 		{Path: "/finance/treasury/accounts", Label: "Rekening pemasok / Bank accounts of suppliers", Opens: "finance.payment.view"},
 		{Path: "/finance/treasury/rules", Label: "Aturan pembayaran / Payment rules", Opens: "finance.automation.manage"},
 		{Path: "/finance/ap/aging", Label: "Umur utang / Payables ageing", Opens: "finance.ap.view"},
+		{Path: "/finance/ap/received", Label: "Diterima belum ditagih / Received not invoiced", Opens: "finance.ap.view"},
 		{Path: "/finance/ap/exceptions", Label: "Selisih tagihan / Invoice differences", Opens: "procurement.p2p_exception.view", Needs: "finance.ap.view"},
 	}},
 	{Label: "Piutang / Receivables", Icon: `<rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><polyline points="6 15 9 15 9 12"/>`, Items: []MenuItem{

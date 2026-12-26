@@ -2834,6 +2834,21 @@ type GoodsReturnGrnLine struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
+type GrirClearing struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	PoID         pgtype.Int8        `json:"po_id"`
+	GrnID        int64              `json:"grn_id"`
+	Amount       pgtype.Numeric     `json:"amount"`
+	ClearedOn    pgtype.Date        `json:"cleared_on"`
+	Reason       string             `json:"reason"`
+	ClearedBy    int64              `json:"cleared_by"`
+	ClearedAt    pgtype.Timestamptz `json:"cleared_at"`
+	UndoneBy     pgtype.Int8        `json:"undone_by"`
+	UndoneAt     pgtype.Timestamptz `json:"undone_at"`
+	UndoneReason string             `json:"undone_reason"`
+}
+
 type Grn struct {
 	ID           int64              `json:"id"`
 	Number       string             `json:"number"`
