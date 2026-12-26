@@ -120,6 +120,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(stockTake).Post("/stock-takes/{id}/post", h.handlePostStockTake)
 		r.Get("/valuation", h.handleValuation)
 		if h.lots != nil {
+			r.Get("/check", h.showCheck)
+			r.Post("/check", h.reconcile)
 			r.Post("/lots/{id}/count", h.countLot)
 			r.Post("/lots/serials", h.changeSerials)
 			r.Post("/lots/movements/{id}", h.nameLots)

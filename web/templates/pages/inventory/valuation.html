@@ -11,6 +11,7 @@
             <h1 class="page-title">Valuasi Stok</h1>
             <p class="page-subtitle">Nilai inventaris berdasarkan metode {{ if eq .Data.Method "FIFO" }}FIFO{{ else }}Moving Average{{ end }}.</p>
         </div>
+        {{ if pathAllowed "GET /inventory/check" }}<div class="page-header__actions"><a href="/inventory/check" class="btn btn--secondary">Periksa stok / Check the stock</a></div>{{ end }}
     </header>
 
     <div class="card mb-6">

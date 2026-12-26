@@ -189,6 +189,11 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		ExpiryNoticeDays:  daysField(r, "expiry_notice_days"),
 	}
 
+	if !r.PostForm.Has("expired_lots") { // the page leaves out what this release does not use
+		if was, err := h.service.Get(r.Context(), id); err == nil {
+			company.RefuseExpiredLots, company.ExpiryNoticeDays = was.RefuseExpiredLots, was.ExpiryNoticeDays
+		}
+	}
 	err = h.service.Update(r.Context(), id, company)
 	if err != nil {
 		company.ID = id

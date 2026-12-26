@@ -399,6 +399,32 @@ func seedPhase14InventoryWMS(ctx context.Context, sctx *SeedContext) error {
 			}
 		}
 
+		// What the stock was before these movements, so that all of them together lead to it.
+		if _, err := tx.Exec(ctx, `WITH stock AS (
+				SELECT b.warehouse_id, b.product_id, b.avg_cost, br.company_id, 'OPEN-' || b.warehouse_id || '-' || b.product_id AS code,
+					b.qty - COALESCE((SELECT SUM(c.qty_in - c.qty_out) FROM inventory_cards c WHERE c.warehouse_id = b.warehouse_id AND c.product_id = b.product_id AND c.tx_code NOT LIKE 'OPEN-%'), 0) AS qty
+				FROM inventory_balances b JOIN warehouses w ON w.id = b.warehouse_id JOIN branches br ON br.id = w.branch_id WHERE w.id = ANY($1)
+			), opened AS (
+				INSERT INTO inventory_tx (code, tx_type, warehouse_id, note, posted_at, created_by, company_id)
+				SELECT code, 'ADJUST', warehouse_id, 'Saldo awal', '2026-01-01', $2, company_id FROM stock ON CONFLICT (code) DO UPDATE SET note = EXCLUDED.note RETURNING id, code
+			), gone AS (
+				DELETE FROM inventory_cards c USING opened o WHERE c.tx_id = o.id RETURNING c.id
+			), no_lines AS (
+				DELETE FROM inventory_tx_lines l USING opened o WHERE l.tx_id = o.id RETURNING l.id
+			), lines AS (
+				INSERT INTO inventory_tx_lines (tx_id, product_id, qty, unit_cost, dst_warehouse_id) SELECT o.id, s.product_id, s.qty, s.avg_cost, s.warehouse_id FROM opened o JOIN stock s USING (code)
+			)
+			INSERT INTO inventory_cards (warehouse_id, product_id, tx_id, tx_code, tx_type, qty_in, qty_out, balance_qty, unit_cost, balance_cost, posted_at, note)
+			SELECT s.warehouse_id, s.product_id, o.id, o.code, 'ADJUST', GREATEST(s.qty, 0), GREATEST(-s.qty, 0), s.qty, s.avg_cost, s.avg_cost, '2026-01-01', 'Saldo awal' FROM opened o JOIN stock s USING (code)`, allWarehouses, warehouseLeadID); err != nil {
+			return fmt.Errorf("opening stock: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE inventory_cards c SET balance_qty = r.qty, balance_cost = r.avg_cost FROM (
+				SELECT c.id, b.avg_cost, SUM(c.qty_in - c.qty_out) OVER (PARTITION BY c.warehouse_id, c.product_id ORDER BY c.posted_at, c.id) AS qty
+				FROM inventory_cards c JOIN inventory_balances b ON b.warehouse_id = c.warehouse_id AND b.product_id = c.product_id WHERE c.warehouse_id = ANY($1)
+			) r WHERE r.id = c.id`, allWarehouses); err != nil {
+			return fmt.Errorf("stock cards: %w", err)
+		}
+
 		// -------------------------------------------------------------------------
 		// 3. Inventory Stock Takes (1 POSTED with Variances, 1 DRAFT)
 		// -------------------------------------------------------------------------

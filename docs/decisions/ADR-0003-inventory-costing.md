@@ -16,6 +16,8 @@ Inventory valuation underpins procurement, fulfillment, and financial reporting.
 ## Consequences
 * Integration with procurement simply calls the inventory service with inbound payloads; no costing logic leaks into procurement.
 * Average cost recalculation happens inside the transaction pipeline ensuring atomicity but requires consistent unit cost inputs for adjustments.
-* No job compares the balances with the movements yet. The nightly revaluation job of earlier releases did nothing and was removed.
+* Every night, and on `/inventory/check` (not in `v0.10-core`), balances, average costs and lots are compared with the
+  movements. Those who may change the stock are told what does not agree. They can write a difference down as a
+  movement: the stock and its value stay, and nothing is posted to the ledger.
 * FIFO valuation uses inbound movement history in chronological order. Product
   configuration, lots, and serial numbers are stored alongside inventory data.

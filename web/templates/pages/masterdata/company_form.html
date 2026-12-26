@@ -17,6 +17,7 @@
         <input class="form-input" id="ar_reminder_days" name="ar_reminder_days" type="number" min="1" max="365" aria-describedby="ar_reminder_help" value="{{ with .Data.Company }}{{ if gt .ARReminderDays 0 }}{{ .ARReminderDays }}{{ end }}{{ end }}">
         <small class="text-muted" id="ar_reminder_help">Kosongkan untuk tidak mengirim email pengingat ke pelanggan. / Leave empty to send customers no reminders.</small>
     </div>
+    {{ if pathAllowed "GET /inventory/lots" }}
     <div class="form-group">
         <label class="form-label" for="expired_lots">Lot kedaluwarsa pada penjualan / Expired lots in sales</label>
         <select class="form-select" id="expired_lots" name="expired_lots" aria-describedby="expired_lots_help"><option data-bilingual value="warn">Beri peringatan / Warn</option><option data-bilingual value="refuse"{{ with .Data.Company }}{{ if .RefuseExpiredLots }} selected{{ end }}{{ end }}>Tolak / Refuse</option></select>
@@ -27,6 +28,7 @@
         <input class="form-input" id="expiry_notice_days" name="expiry_notice_days" type="number" min="1" max="365" aria-describedby="expiry_notice_help" value="{{ with .Data.Company }}{{ if gt .ExpiryNoticeDays 0 }}{{ .ExpiryNoticeDays }}{{ end }}{{ end }}">
         <small class="text-muted" id="expiry_notice_help">Dikirim kepada yang boleh mengubah stok, sekali untuk setiap lot. Kosongkan untuk tidak mengirim. / Goes to those who may change the stock, once for each lot. Leave empty to send none.</small>
     </div>
+    {{ end }}
     <div class="form-group">
         {{ $start := 1 }}{{ with .Data.Company }}{{ if .FiscalYearStart }}{{ $start = .FiscalYearStart }}{{ end }}{{ end }}
         <label class="form-label" for="fiscal_year_start">Tahun buku mulai / Fiscal year starts in</label>

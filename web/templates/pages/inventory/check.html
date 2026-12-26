@@ -1,0 +1,39 @@
+{{ define "pages/inventory/check.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Periksa stok / Check the stock{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Periksa stok / Check the stock</h1>
+            <p class="page-subtitle">Stok, kartu stok, dan lot harus menunjukkan jumlah yang sama. Ini dibandingkan setiap malam dan saat halaman ini dibuka. / The stock, the stock card and the lots have to agree. They are compared every night and when this page is opened.</p>
+        </div>
+        <div class="page-header__actions"><a href="/inventory/valuation" class="btn btn--secondary">Nilai stok / Stock value</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="differences">
+            <h2 class="card__title" id="differences">Yang tidak sama / What does not agree</h2>
+            {{ if .Data.Differences }}
+            <p class="text-muted">Stok yang dipakai semua halaman adalah kolom "Stok". Bila itu benar, catat selisihnya sebagai mutasi: jumlah dan nilai stok tidak berubah, dan tidak ada jurnal. Bila itu salah, hitung barangnya dengan stok opname sesudahnya. / All pages use the column "Stock". If that is right, write the difference down as a movement: quantity and value stay, and nothing is posted. If it is wrong, count the goods with a stock take afterwards.</p>
+            {{ if .Data.More }}<p class="text-muted"><span>{{ .Data.More }}</span> lagi menyusul bila ini selesai / more follow when these are done</p>{{ end }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="differences">
+                <thead><tr><th>Produk / Product</th><th>Gudang / Warehouse</th><th>Apa / What</th><th class="text-right">Stok / Stock</th><th class="text-right">Seharusnya / According to that</th><th>Tindakan / Action</th></tr></thead>
+                <tbody>{{ range .Data.Differences }}<tr>
+                    <td><span>{{ .Product }}</span> <span class="text-muted">{{ .Sku }}</span></td>
+                    <td>{{ .Warehouse }}</td>
+                    <td>{{ if eq .Kind "MOVEMENTS" }}Jumlah menurut mutasi / Quantity of all movements{{ else if eq .Kind "COST" }}Biaya rata-rata menurut mutasi terakhir / Average cost of the last movement{{ else }}Isi semua lot bersama / What the lots hold together{{ end }}</td>
+                    <td class="text-right">{{ .Stock }}</td>
+                    <td class="text-right">{{ .Expected }}</td>
+                    <td>{{ if eq .Kind "LOTS" }}<a href="/inventory/lots?product_id={{ .ProductID }}&amp;warehouse_id={{ .WarehouseID }}">Hitung lotnya / Count the lots</a>{{ else }}<form method="post" action="/inventory/check" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="warehouse_id" value="{{ .WarehouseID }}"><input type="hidden" name="product_id" value="{{ .ProductID }}">
+                        <input type="hidden" name="kind" value="{{ .Kind }}"><input type="hidden" name="stock" value="{{ .Stock }}"><input type="hidden" name="expected" value="{{ .Expected }}">
+                        <input class="form-input" name="reason" maxlength="200" required aria-label="Asal selisih {{ .Product }} / Where the difference of {{ .Product }} comes from">
+                        <button type="submit" class="btn btn--secondary btn--sm">Catat / Write down</button>
+                    </form>{{ end }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+            {{ else }}<p class="table-empty">Semua sama / Everything agrees</p>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}
