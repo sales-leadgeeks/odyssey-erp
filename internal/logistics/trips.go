@@ -138,7 +138,7 @@ const carried = `aboard AS (SELECT p.id,p.trip_id,p.stop_type='PICKUP' AS fetche
 		UNION ALL SELECT id,trip_id,fetched,trip_number,'SHIPMENT',shipment_id FROM aboard WHERE shipment_id IS NOT NULL
 		UNION ALL SELECT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',s.id FROM aboard a JOIN shipments s ON s.company_id=$1 AND s.delivery_order_id=a.delivery_order_id AND s.status<>'CANCELLED'
 		UNION ALL SELECT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',s.id FROM aboard a JOIN shipments s ON s.company_id=$1 AND s.transfer_order_id=a.transfer_order_id AND s.status<>'CANCELLED'
-		UNION ALL SELECT DISTINCT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',i.shipment_id FROM aboard a JOIN load_items i ON i.load_id=a.load_id)`
+		UNION ALL SELECT DISTINCT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',i.shipment_id FROM aboard a JOIN load_items i ON i.load_id=a.load_id JOIN shipments s ON s.id=i.shipment_id AND s.status<>'CANCELLED')`
 
 // sameGoods compares a document o with what is carried: by itself, and by the shipments that it stands for.
 const sameGoods = `(k.kind=o.kind AND k.id=o.id OR k.kind='SHIPMENT' AND CASE o.kind WHEN 'DELIVERY' THEN EXISTS (SELECT 1 FROM shipments s WHERE s.id=k.id AND s.delivery_order_id=o.id)
@@ -444,9 +444,16 @@ func (s *Transport) Start(ctx context.Context, by Actor, id int64, seen string, 
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(trip_number),'') FROM trips WHERE company_id=$1 AND status='IN_PROGRESS' AND (vehicle_id=$2 OR driver_id=$3)`, by.CompanyID, t.VehicleID, t.DriverID).Scan(&otherTrip); err != nil {
 			return "", err
 		}
+		// Forms have minutes, so a trip that came back within the minute is over.
+		var before string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT trip_number FROM trips WHERE company_id=$1 AND status='COMPLETED' AND (vehicle_id=$2 OR driver_id=$3) AND DATE_TRUNC('minute',actual_end_at)>$4 ORDER BY actual_end_at DESC LIMIT 1),'')`, by.CompanyID, t.VehicleID, t.DriverID, at).Scan(&before); err != nil {
+			return "", err
+		}
 		switch {
 		case otherTrip != "":
 			return "", missing("Kendaraan atau pengemudinya masih dalam perjalanan "+otherTrip, "The vehicle or the driver is still on trip "+otherTrip)
+		case before != "":
+			return "", missing("Pada waktu itu kendaraan atau pengemudinya masih dalam perjalanan "+before, "At that time the vehicle or the driver was still on trip "+before)
 		case vehicle != "AVAILABLE":
 			return "", missing("Kendaraan ini tidak tersedia", "This vehicle is not available")
 		case driver != "ACTIVE":

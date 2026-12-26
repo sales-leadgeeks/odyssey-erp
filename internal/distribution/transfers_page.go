@@ -38,8 +38,7 @@ func NewTransferHandler(logger *slog.Logger, service *Transfers, middleware rbac
 // MountRoutes registers the routes below /distribution/transfers.
 func (h *TransferHandler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny(shared.PermDistributionTransfersView, shared.PermDistributionTransfersCreate, shared.PermDistributionTransfersApprove,
-			shared.PermDistributionTransfersDispatch, shared.PermDistributionTransfersReceive, shared.PermDistributionTransfersClose))
+		r.Use(h.rbac.RequireAny(shared.TransferReaders()...))
 		r.Get("/", h.list)
 		r.Get("/{id}", h.show)
 	})
@@ -82,6 +81,7 @@ func (h *TransferHandler) may(r *http.Request) map[string]bool {
 		"Receive": shared.PermDistributionTransfersReceive, "Close": shared.PermDistributionTransfersClose, "Name": shared.PermInventoryEdit, "Costs": shared.PermInventoryView, "Ledger": shared.PermFinanceGLView} {
 		can[name] = slices.Contains(granted, permission)
 	}
+	can["Trip"] = slices.ContainsFunc(shared.TripReaders(), func(p string) bool { return slices.Contains(granted, p) })
 	return can
 }
 

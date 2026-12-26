@@ -59,3 +59,13 @@ func OperationsScopes() []string {
 		PermSystemOperationsView,
 	}
 }
+
+// TripReaders are the permissions that open trips and shipments. Pages that link to one ask for the same.
+func TripReaders() []string {
+	return []string{PermLogisticsPlanView, PermLogisticsPlanManage, PermLogisticsDispatchManage, PermLogisticsFreightManage}
+}
+
+// TransferReaders are the permissions that open transfer orders.
+func TransferReaders() []string {
+	return []string{PermDistributionTransfersView, PermDistributionTransfersCreate, PermDistributionTransfersApprove, PermDistributionTransfersDispatch, PermDistributionTransfersReceive, PermDistributionTransfersClose}
+}
