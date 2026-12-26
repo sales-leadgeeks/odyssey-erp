@@ -61,7 +61,37 @@ type creditNoteCreateTx interface {
 	// liveCreditNoteExists reports a credit note of the return that is not
 	// VOID.
 	liveCreditNoteExists(ctx context.Context, returnID int64) (bool, error)
-	insertCreditNote(ctx context.Context, note *ARCreditNote, lines []CreateARCreditNoteLineInput) error
+	// leftToCredit locks an invoice and returns, by line, what the credit notes
+	// that are not VOID have left of it.
+	leftToCredit(ctx context.Context, invoiceID int64) (map[int64]creditedLine, error)
+	insertCreditNote(ctx context.Context, note *ARCreditNote, lines []creditedLine) error
+}
+
+// creditedLine is a line of a credit note with what it comes to, in cents.
+type creditedLine struct {
+	CreateARCreditNoteLineInput
+	quantity, subtotal, tax fx.Decimal
+}
+
+// credited values a line at its price, and at most at what is left of the
+// line of the invoice. Whoever returns the last of it gets all that is left:
+// cents of rounding do not stay on the invoice, nor go beyond it.
+func credited(line CreateARCreditNoteLineInput, left creditedLine, known bool) (creditedLine, error) {
+	quantity, err := fx.FromLegacyFloat(line.Quantity, 4)
+	if err != nil {
+		return creditedLine{}, err
+	}
+	out := creditedLine{CreateARCreditNoteLineInput: line, quantity: quantity}
+	if out.subtotal, out.tax, err = lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct); err != nil || !known {
+		return out, err
+	}
+	if quantity.Cmp(left.quantity) >= 0 || out.subtotal.Cmp(left.subtotal) > 0 {
+		out.subtotal = left.subtotal
+	}
+	if quantity.Cmp(left.quantity) >= 0 || out.tax.Cmp(left.tax) > 0 {
+		out.tax = left.tax
+	}
+	return out, nil
 }
 
 // createCreditNoteTx validates the lines, then, for a note raised from a
@@ -71,21 +101,10 @@ func createCreditNoteTx(ctx context.Context, tx creditNoteCreateTx, input Create
 	if len(input.Lines) == 0 {
 		return nil, errors.New("ar: credit note lines required")
 	}
-	var subtotal, taxAmount fx.Decimal
 	for _, line := range input.Lines {
 		if line.Quantity <= 0 {
 			return nil, errors.New("ar: credit note quantity must be positive")
 		}
-		// Each line in cents, as on the invoice, so that the lines add up to the note.
-		lineSubtotal, lineTax, err := lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct)
-		if err != nil {
-			return nil, err
-		}
-		subtotal, taxAmount = subtotal.Add(lineSubtotal), taxAmount.Add(lineTax)
-	}
-	total := subtotal.Add(taxAmount)
-	if total.Cmp(fx.Decimal{}) <= 0 {
-		return nil, errors.New("ar: credit note total must be positive")
 	}
 
 	if input.ReturnDeliveryOrderID > 0 {
@@ -105,12 +124,33 @@ func createCreditNoteTx(ctx context.Context, tx creditNoteCreateTx, input Create
 		}
 	}
 
+	left, err := tx.leftToCredit(ctx, input.ARInvoiceID)
+	if err != nil {
+		return nil, err
+	}
+	var subtotal, taxAmount fx.Decimal
+	lines := make([]creditedLine, len(input.Lines))
+	for i, line := range input.Lines {
+		of, known := left[line.ARInvoiceLineID]
+		if lines[i], err = credited(line, of, known); err != nil {
+			return nil, err
+		}
+		if known { // two lines of a return may be of one line of the invoice
+			left[line.ARInvoiceLineID] = creditedLine{quantity: of.quantity.Sub(lines[i].quantity), subtotal: of.subtotal.Sub(lines[i].subtotal), tax: of.tax.Sub(lines[i].tax)}
+		}
+		subtotal, taxAmount = subtotal.Add(lines[i].subtotal), taxAmount.Add(lines[i].tax)
+	}
+	total := subtotal.Add(taxAmount)
+	if total.Cmp(fx.Decimal{}) <= 0 {
+		return nil, errors.New("ar: credit note total must be positive")
+	}
+
 	creditNote := &ARCreditNote{
 		Number: input.Number, CustomerID: input.CustomerID, ARInvoiceID: input.ARInvoiceID,
 		ReturnDeliveryOrderID: input.ReturnDeliveryOrderID, Currency: input.Currency, Reason: input.Reason,
 		Subtotal: subtotal.Float64(), TaxAmount: taxAmount.Float64(), Total: total.Float64(), Status: ARCreditNoteStatusDraft, CreatedBy: input.CreatedBy,
 	}
-	if err := tx.insertCreditNote(ctx, creditNote, input.Lines); err != nil {
+	if err := tx.insertCreditNote(ctx, creditNote, lines); err != nil {
 		return nil, err
 	}
 	return creditNote, nil
@@ -137,7 +177,34 @@ func (t *txRepo) liveCreditNoteExists(ctx context.Context, returnID int64) (bool
 	return exists, nil
 }
 
-func (t *txRepo) insertCreditNote(ctx context.Context, creditNote *ARCreditNote, lines []CreateARCreditNoteLineInput) error {
+func (t *txRepo) leftToCredit(ctx context.Context, invoiceID int64) (map[int64]creditedLine, error) {
+	if _, err := t.tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id=$1 FOR UPDATE`, invoiceID); err != nil {
+		return nil, fmt.Errorf("ar: lock invoice %d: %w", invoiceID, err)
+	}
+	rows, err := t.tx.Query(ctx, `SELECT l.id, (l.quantity-COALESCE(SUM(c.quantity),0))::text, ROUND(l.subtotal-COALESCE(SUM(c.subtotal),0),2)::text, ROUND(l.tax_amount-COALESCE(SUM(c.tax_amount),0),2)::text
+		FROM ar_invoice_lines l LEFT JOIN (ar_credit_note_lines c JOIN ar_credit_notes n ON n.id=c.ar_credit_note_id AND n.status<>'VOID') ON c.ar_invoice_line_id=l.id
+		WHERE l.ar_invoice_id=$1 GROUP BY l.id`, invoiceID)
+	if err != nil {
+		return nil, fmt.Errorf("ar: what is left of invoice %d: %w", invoiceID, err)
+	}
+	left := map[int64]creditedLine{}
+	var id int64
+	var texts [3]string
+	_, err = pgx.ForEachRow(rows, []any{&id, &texts[0], &texts[1], &texts[2]}, func() error {
+		var line creditedLine
+		var err error
+		for i, value := range []*fx.Decimal{&line.quantity, &line.subtotal, &line.tax} {
+			if *value, err = fx.ParseDecimal(texts[i]); err != nil {
+				return err
+			}
+		}
+		left[id] = line
+		return nil
+	})
+	return left, err
+}
+
+func (t *txRepo) insertCreditNote(ctx context.Context, creditNote *ARCreditNote, lines []creditedLine) error {
 	const headerSQL = `
 		INSERT INTO ar_credit_notes (
 			number, customer_id, ar_invoice_id, return_delivery_order_id, currency, reason,
@@ -157,13 +224,9 @@ func (t *txRepo) insertCreditNote(ctx context.Context, creditNote *ARCreditNote,
 			description, quantity, unit_price, discount_pct, tax_pct, subtotal, tax_amount, total, created_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())`
 	for _, line := range lines {
-		lineSubtotal, lineTax, err := lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct)
-		if err != nil {
-			return err
-		}
 		if _, err := t.tx.Exec(ctx, lineSQL, creditNote.ID, nullInt64(line.ARInvoiceLineID),
 			nullInt64(line.ReturnDeliveryOrderLineID), line.ProductID, line.Description, line.Quantity,
-			line.UnitPrice, line.DiscountPct, line.TaxPct, lineSubtotal.String(), lineTax.String(), lineSubtotal.Add(lineTax).String()); err != nil {
+			line.UnitPrice, line.DiscountPct, line.TaxPct, line.subtotal.String(), line.tax.String(), line.subtotal.Add(line.tax).String()); err != nil {
 			return err
 		}
 	}

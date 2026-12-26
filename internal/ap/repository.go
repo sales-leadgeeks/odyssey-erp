@@ -97,8 +97,9 @@ type TxRepository interface {
 	CreateAPPayment(ctx context.Context, input CreateAPPaymentInput) (int64, error)
 	CreatePaymentAllocation(ctx context.Context, input PaymentAllocationInput, paymentID int64) error
 
-	// HoldOrder makes the bills of an order wait for each other. BilledByReceipt and FactsOfOrder then say what is
-	// left to bill.
+	// HoldOrder makes the bills of an order wait for each other, so that a receipt gets one bill (BilledByReceipt).
+	// FactsOfOrder counts what is posted: two drafts for a whole order are possible, and the comparison with the order
+	// holds the second back.
 	HoldOrder(ctx context.Context, companyID, poID int64) error
 	BilledByReceipt(ctx context.Context, grnID int64) (bool, error)
 	FactsOfOrder(ctx context.Context, poID int64) (map[int64]OrderFact, error)

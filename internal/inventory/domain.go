@@ -69,6 +69,7 @@ type StockCardEntry struct {
 	UnitCost    float64
 	BalanceCost float64
 	Note        string
+	costBefore  float64 // average cost before the movement
 }
 
 // AdjustmentInput describes request to adjust stock.

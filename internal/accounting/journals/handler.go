@@ -142,7 +142,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source := uuid.New()
-	if key := shared.Once(r.Context()); key != "" {
+	if key := shared.Once(shared.OnceOnly(r, "journal")); key != "" {
 		source = uuid.NewSHA1(uuid.NameSpaceOID, []byte("journal:"+key)) // a source has one entry
 	}
 	_, err = h.service.PostJournal(r.Context(), PostingInput{CompanyID: companyID, PeriodID: periodID, Date: date, SourceModule: "MANUAL", SourceID: source, Memo: r.PostFormValue("memo"), PostedBy: actorID, Lines: lines})

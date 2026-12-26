@@ -19,7 +19,7 @@
     {{end}}
 
     <form method="post" action="/finance/ap/payments" class="card form-section" data-ap-payment-form>
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="once" value="{{ .Once }}">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">
 
         <section>
             <h2>Allocations</h2>

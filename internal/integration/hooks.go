@@ -1266,12 +1266,8 @@ func heldByOrders(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPosted
 	if err != nil || held == 0 {
 		return 0, err
 	}
-	balance, change := fx.Exact(evt.BalanceQty), fx.Exact(evt.Qty)
-	was := fx.Decimal{} // at the average before
-	if quantity := balance.Sub(change).Round(4); quantity.Cmp(was) > 0 {
-		value := balance.Mul(fx.Exact(evt.BalanceCost)).Sub(change.Mul(fx.Exact(evt.UnitCost)))
-		was = value.Div(quantity).Mul(fx.Exact(min(held, quantity.Float64())))
-	}
+	before := max(fx.Exact(evt.BalanceQty).Sub(fx.Exact(evt.Qty)).Round(4).Float64(), 0)
+	was := fx.Exact(min(held, before)).Mul(fx.Exact(evt.CostBefore))
 	return fx.Exact(min(held, max(evt.BalanceQty, 0))).Mul(fx.Exact(evt.BalanceCost)).Sub(was).Round(2).Float64(), nil
 }
 

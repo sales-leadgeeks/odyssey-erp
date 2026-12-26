@@ -1,5 +1,6 @@
 -- Fails when two companies use the same number by now: the earlier release cannot have both. The pre-check:
 --   SELECT number, ARRAY_AGG(company_id) FROM ar_invoices GROUP BY 1 HAVING COUNT(*) > 1;  -- and the same for the other five
+--   SELECT supplier_id, supplier_document_number FROM ap_invoices WHERE supplier_document_number IS NOT NULL AND status <> 'VOID' GROUP BY 1, 2 HAVING COUNT(*) > 1;
 DELETE FROM document_sequences WHERE company_id <> 0 AND doc_type IN ('INV', 'PAY', 'CN', 'BILL', 'APPAY', 'DN');
 CREATE FUNCTION generate_ar_invoice_number() RETURNS TEXT LANGUAGE sql AS $$ SELECT next_document_number('ar_invoices', 'number', NULL, 'INV', TO_CHAR(NOW(), 'YYMM'), 5); $$;
 CREATE FUNCTION generate_ar_payment_number() RETURNS TEXT LANGUAGE sql AS $$ SELECT next_document_number('ar_payments', 'number', NULL, 'PAY', TO_CHAR(NOW(), 'YYMM'), 5); $$;

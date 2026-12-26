@@ -32,6 +32,7 @@ func TestMonthlyDepreciation(t *testing.T) {
 		{"in cents", "100", "0", 3, "0", "33.33"},
 		{"the last month takes the cent that is left", "100", "0", 3, "66.66", "33.34"},
 		{"and gives one back", "200", "0", 3, "133.34", "66.66"},
+		{"less than half a cent a month", "0.30", "0", 120, "0", "0.01"},
 		{"from an earlier system", "12000", "0", 12, "100", "1000"},
 	} {
 		got := monthlyDepreciation(fx.MustDecimal(tt.cost), fx.MustDecimal(tt.residual), tt.life, fx.MustDecimal(tt.accumulated))

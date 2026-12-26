@@ -195,6 +195,9 @@ func monthlyDepreciation(cost, residual fx.Decimal, usefulLifeMonths int64, accu
 	if off.Cmp(life.Mul(fx.MustDecimal("0.005"))) <= 0 && off.Add(off).Cmp(amount) < 0 {
 		amount = after(months.Add(one)).Sub(accumulated)
 	}
+	if cent := fx.MustDecimal("0.01"); amount.Cmp(cent) < 0 {
+		amount = cent // or the asset would never be written off
+	}
 	if amount.Cmp(left) > 0 {
 		return left
 	}

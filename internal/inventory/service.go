@@ -413,6 +413,7 @@ func adjustmentPostedEvent(input AdjustmentInput, entry StockCardEntry) Adjustme
 		ReceiptCost: entry.UnitCost,
 		BalanceQty:  entry.BalanceQty,
 		BalanceCost: entry.BalanceCost,
+		CostBefore:  entry.costBefore,
 		PostedAt:    entry.PostedAt,
 		RefModule:   input.RefModule,
 		RefID:       input.RefID,
@@ -551,7 +552,7 @@ func (s *Service) postMovement(ctx context.Context, tx TxRepository, balance Bal
 
 // moveStock is postMovement that also returns the lots.
 func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balance, params movementParams) (StockCardEntry, []lotShare, error) {
-	qtyChange := params.QtyChange
+	qtyChange, costBefore := params.QtyChange, balance.AvgCost
 	newQty := fx.Exact(balance.Qty).Add(fx.Exact(qtyChange)).Round(4).Float64()
 
 	if !s.allowNeg && newQty < -0.0001 {
@@ -568,7 +569,7 @@ func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balanc
 		}
 	} else {
 		unitCost = balance.AvgCost
-		if math.Abs(newQty) < 0.0001 {
+		if math.Abs(newQty) <= 0.0001 {
 			newQty = 0
 		}
 		if newQty <= 0 {
@@ -636,6 +637,7 @@ func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balanc
 		UnitCost:    unitCost,
 		BalanceCost: newAvg,
 		Note:        params.Note,
+		costBefore:  costBefore,
 	}
 
 	if err := tx.InsertCardEntry(ctx, card, params.WarehouseID, params.ProductID, txID); err != nil {

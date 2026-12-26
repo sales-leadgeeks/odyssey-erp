@@ -545,7 +545,7 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 	var payment APPayment
 	err := amountErr
 	if err == nil {
-		payment, err = h.service.RegisterAPPayment(r.Context(), CreateAPPaymentInput{
+		payment, err = h.service.RegisterAPPayment(shared.OnceOnly(r, "supplier payment"), CreateAPPaymentInput{
 			CompanyID:   sessionCompany(r),
 			SupplierID:  supplierID,
 			Amount:      amount,
@@ -555,6 +555,10 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 			CreatedBy:   userID,
 			Allocations: allocations,
 		})
+	}
+	if errors.Is(err, shared.ErrSentTwice) { // the form again would be a new one
+		h.redirectWithFlash(w, r, "/finance/ap/payments", "error", shared.UserSafeMessage(err))
+		return
 	}
 	if err != nil {
 		h.logger.Error("create AP payment", slog.Any("error", err))

@@ -13,7 +13,7 @@
 
     <div class="card">
         <form action="/inventory/transfers" method="POST" class="form">
-            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">
             
             <div class="responsive-grid responsive-grid--wide gap-4">
                 <div class="form-group">

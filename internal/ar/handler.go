@@ -493,7 +493,7 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err == nil {
-		_, err = h.service.RegisterARPayment(r.Context(), ident.CompanyID, CreateARPaymentInput{
+		_, err = h.service.RegisterARPayment(shared.OnceOnly(r, "customer payment"), ident.CompanyID, CreateARPaymentInput{
 			Amount:    amount,
 			PaidAt:    paidAt,
 			Method:    r.PostFormValue("method"),
@@ -503,6 +503,10 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 				{ARInvoiceID: invoiceID, Amount: forInvoice},
 			},
 		})
+	}
+	if errors.Is(err, shared.ErrSentTwice) { // the form again would be a new one
+		h.redirectWithFlash(w, r, "/finance/ar/payments", "error", shared.UserSafeMessage(err))
+		return
 	}
 	if err != nil {
 		h.paymentForm(w, r, ident.CompanyID, r.PostForm, err)

@@ -102,8 +102,10 @@ route that changes a record and is in neither list.
 
 An action on a document changes its status, and that happens once. A form without a document, such as a stock
 transfer or a part of a payment, has nothing to check against when somebody sends it again because the answer was
-lost. Such a form has `<input type="hidden" name="once" value="{{ .Once }}">`, and its transaction starts with
-`shared.FirstTime(ctx, tx)`. Programs send an `Idempotency-Key` header instead. `TestNothingHappensTwice` sends the
+lost. Such a form has `<input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">`. The handler calls the
+service with `shared.OnceOnly(r, "name of the action")`, and the transaction starts with `shared.FirstTime(ctx, tx)`.
+Programs that send these forms may give an `Idempotency-Key` header instead. An action that books several things in
+one request, such as a payment batch, must not ask for it. `TestNothingHappensTwice` sends the
 actions of a whole trade twice at the same moment.
 
 ## Records of another company

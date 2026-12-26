@@ -215,7 +215,11 @@ func (c *createNoteTx) liveCreditNoteExists(_ context.Context, returnID int64) (
 	return c.existing, nil
 }
 
-func (c *createNoteTx) insertCreditNote(_ context.Context, note *ARCreditNote, _ []CreateARCreditNoteLineInput) error {
+func (c *createNoteTx) leftToCredit(context.Context, int64) (map[int64]creditedLine, error) {
+	return map[int64]creditedLine{}, nil
+}
+
+func (c *createNoteTx) insertCreditNote(_ context.Context, note *ARCreditNote, _ []creditedLine) error {
 	c.calls = append(c.calls, "insert")
 	note.ID = 77
 	return nil

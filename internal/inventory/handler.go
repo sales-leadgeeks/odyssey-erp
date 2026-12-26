@@ -460,7 +460,7 @@ func (h *Handler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(errors) == 0 {
-		_, _, err := h.service.PostTransfer(r.Context(), TransferInput{
+		_, _, err := h.service.PostTransfer(shared.OnceOnly(r, "stock transfer"), TransferInput{
 			Code:         form.Code,
 			ProductID:    form.ProductID,
 			Qty:          form.Qty,
@@ -472,6 +472,13 @@ func (h *Handler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 			RefModule:    "INVENTORY",
 		})
 		if err != nil {
+			if sentTwice(err) {
+				if sess != nil {
+					sess.AddFlash(shared.FlashMessage{Kind: "error", Message: shared.UserSafeMessage(err)})
+				}
+				http.Redirect(w, r, "/inventory/transfers", http.StatusSeeOther)
+				return
+			}
 			h.logger.Error("post transfer failed", slog.Any("error", err))
 			message, held := QualityHoldMessage(err)
 			if !held {
@@ -488,6 +495,8 @@ func (h *Handler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	h.renderTransfer(w, r, form, errors, http.StatusBadRequest)
 }
+
+func sentTwice(err error) bool { return errors.Is(err, shared.ErrSentTwice) }
 
 func (h *Handler) renderTransfer(w http.ResponseWriter, r *http.Request, form transferForm, errors map[string]string, status int) {
 	sess := shared.SessionFromContext(r.Context())
