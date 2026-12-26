@@ -12,17 +12,23 @@ import (
 )
 
 const claimBankFeedEvent = `-- name: ClaimBankFeedEvent :execrows
-UPDATE bank_feed_events
+UPDATE bank_feed_events e
 SET status = 'PROCESSING', updated_at = NOW()
-WHERE id = $1
+FROM bank_connections b
+WHERE e.id = $1 AND b.id = e.connection_id AND b.company_id = $2
   AND (
-      status IN ('PENDING', 'FAILED')
-      OR (status = 'PROCESSING' AND updated_at < NOW() - INTERVAL '15 minutes')
+      e.status IN ('PENDING', 'FAILED')
+      OR (e.status = 'PROCESSING' AND e.updated_at < NOW() - INTERVAL '15 minutes')
   )
 `
 
-func (q *Queries) ClaimBankFeedEvent(ctx context.Context, id int64) (int64, error) {
-	result, err := q.db.Exec(ctx, claimBankFeedEvent, id)
+type ClaimBankFeedEventParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ClaimBankFeedEvent(ctx context.Context, arg ClaimBankFeedEventParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimBankFeedEvent, arg.ID, arg.CompanyID)
 	if err != nil {
 		return 0, err
 	}
@@ -41,6 +47,18 @@ func (q *Queries) CompanyOfBankConnection(ctx context.Context, connectionID int6
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const companyOfBankFeedEvent = `-- name: CompanyOfBankFeedEvent :one
+SELECT c.id FROM companies c JOIN bank_connections b ON b.company_id = c.id JOIN bank_feed_events e ON e.connection_id = b.id WHERE e.id = $1
+`
+
+// Nothing but the company, for a task that an earlier release has queued without it.
+func (q *Queries) CompanyOfBankFeedEvent(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, companyOfBankFeedEvent, id)
+	var id_2 int64
+	err := row.Scan(&id_2)
+	return id_2, err
 }
 
 const createBankConnection = `-- name: CreateBankConnection :one
@@ -241,11 +259,16 @@ func (q *Queries) GetBankConnectionAccount(ctx context.Context, arg GetBankConne
 }
 
 const getBankFeedEvent = `-- name: GetBankFeedEvent :one
-SELECT id, provider_id, event_type, payload, status, error_details, occurred_at, created_at, updated_at, connection_id, payload_hash FROM bank_feed_events WHERE id = $1
+SELECT e.id, e.provider_id, e.event_type, e.payload, e.status, e.error_details, e.occurred_at, e.created_at, e.updated_at, e.connection_id, e.payload_hash FROM bank_feed_events e JOIN bank_connections b ON b.id = e.connection_id WHERE e.id = $1 AND b.company_id = $2
 `
 
-func (q *Queries) GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error) {
-	row := q.db.QueryRow(ctx, getBankFeedEvent, id)
+type GetBankFeedEventParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetBankFeedEvent(ctx context.Context, arg GetBankFeedEventParams) (BankFeedEvent, error) {
+	row := q.db.QueryRow(ctx, getBankFeedEvent, arg.ID, arg.CompanyID)
 	var i BankFeedEvent
 	err := row.Scan(
 		&i.ID,
@@ -406,7 +429,7 @@ func (q *Queries) UpdateBankConnectionAccountCursor(ctx context.Context, arg Upd
 	return err
 }
 
-const updateBankConnectionStatus = `-- name: UpdateBankConnectionStatus :exec
+const updateBankConnectionStatus = `-- name: UpdateBankConnectionStatus :execrows
 UPDATE bank_connections SET status = $2, health_status = $3, error_details = $4, updated_at = NOW() WHERE id = $1 AND company_id = $5
 `
 
@@ -418,30 +441,43 @@ type UpdateBankConnectionStatusParams struct {
 	CompanyID    int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateBankConnectionStatus(ctx context.Context, arg UpdateBankConnectionStatusParams) error {
-	_, err := q.db.Exec(ctx, updateBankConnectionStatus,
+func (q *Queries) UpdateBankConnectionStatus(ctx context.Context, arg UpdateBankConnectionStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateBankConnectionStatus,
 		arg.ID,
 		arg.Status,
 		arg.HealthStatus,
 		arg.ErrorDetails,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateBankFeedEventStatus = `-- name: UpdateBankFeedEventStatus :exec
-UPDATE bank_feed_events SET status = $2, error_details = $3, updated_at = NOW() WHERE id = $1
+const updateBankFeedEventStatus = `-- name: UpdateBankFeedEventStatus :execrows
+UPDATE bank_feed_events e SET status = $1, error_details = $2, updated_at = NOW()
+FROM bank_connections b WHERE e.id = $3 AND b.id = e.connection_id AND b.company_id = $4
 `
 
 type UpdateBankFeedEventStatusParams struct {
-	ID           int64       `json:"id"`
 	Status       string      `json:"status"`
 	ErrorDetails pgtype.Text `json:"error_details"`
+	ID           int64       `json:"id"`
+	CompanyID    int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateBankFeedEventStatus(ctx context.Context, arg UpdateBankFeedEventStatusParams) error {
-	_, err := q.db.Exec(ctx, updateBankFeedEventStatus, arg.ID, arg.Status, arg.ErrorDetails)
-	return err
+func (q *Queries) UpdateBankFeedEventStatus(ctx context.Context, arg UpdateBankFeedEventStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateBankFeedEventStatus,
+		arg.Status,
+		arg.ErrorDetails,
+		arg.ID,
+		arg.CompanyID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateBankFeedSyncRun = `-- name: UpdateBankFeedSyncRun :exec

@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // RowQuerier is the part of a database pool that OwnRecord needs.
@@ -55,4 +56,17 @@ func FindsRow(ctx context.Context, db RowQuerier, query string, args ...any) (bo
 		return false, nil
 	}
 	return found, err
+}
+
+// Changed turns a change that has found no row into ErrNotFound: the record is gone, or it is another company's.
+func Changed(rows int64, err error) error {
+	if err == nil && rows == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// ChangedBy is Changed for a statement that is written in Go.
+func ChangedBy(done pgconn.CommandTag, err error) error {
+	return Changed(done.RowsAffected(), err)
 }

@@ -38,7 +38,7 @@ func (h *Handler) SetStaff(mailer Mailer, publicURL string, options *choices.Ser
 }
 
 // SetPayslips connects what prints a payslip of a user, or answers shared.ErrNotFound.
-func (h *Handler) SetPayslips(print func(ctx context.Context, payslipID, userID int64) ([]byte, error)) {
+func (h *Handler) SetPayslips(print func(ctx context.Context, companyID, payslipID, userID int64) ([]byte, error)) {
 	h.payslip = print
 }
 

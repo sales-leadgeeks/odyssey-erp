@@ -67,21 +67,21 @@ func (f *paymentOutboxStoreFake) Claim(context.Context, string, int, automation.
 	return messages, nil
 }
 
-func (f *paymentOutboxStoreFake) Complete(_ context.Context, id int64, _ string) error {
+func (f *paymentOutboxStoreFake) Complete(_ context.Context, _, id int64, _ string) error {
 	f.completed = append(f.completed, id)
 	return nil
 }
 
-func (f *paymentOutboxStoreFake) Fail(_ context.Context, id int64, _ string, _ error, _ time.Time) (automation.OutboxStatus, error) {
+func (f *paymentOutboxStoreFake) Fail(_ context.Context, _, id int64, _ string, _ error, _ time.Time) (automation.OutboxStatus, error) {
 	f.retried = append(f.retried, id)
 	return automation.OutboxPending, nil
 }
 
-func (f *paymentOutboxStoreFake) Postpone(context.Context, int64, string, string, time.Time) error {
+func (f *paymentOutboxStoreFake) Postpone(context.Context, int64, int64, string, string, time.Time) error {
 	return nil
 }
 
-func (f *paymentOutboxStoreFake) DeadLetter(_ context.Context, id int64, _ string, _ error) error {
+func (f *paymentOutboxStoreFake) DeadLetter(_ context.Context, _, id int64, _ string, _ error) error {
 	f.deadLetter = append(f.deadLetter, id)
 	return nil
 }

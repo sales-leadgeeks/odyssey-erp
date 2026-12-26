@@ -168,7 +168,7 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 		if period.Status == PeriodStatusHardClosed {
 			return ErrPeriodHardClosed
 		}
-		active, err := s.repo.PeriodHasActiveRun(ctx, tx, period.ID)
+		active, err := s.repo.PeriodHasActiveRun(ctx, tx, in.CompanyID, period.ID)
 		if err != nil {
 			return err
 		}
@@ -328,7 +328,7 @@ func (s *Service) Reopen(ctx context.Context, in TransitionInput) (Period, error
 		case PeriodStatusSoftClosed:
 			// Two runs of one period are left from before starts excluded each
 			// other. Withdrawing the sign-off withdraws it from all of them.
-			others, err := s.repo.CancelOtherRuns(ctx, tx, period.ID, run.ID)
+			others, err := s.repo.CancelOtherRuns(ctx, tx, in.CompanyID, period.ID, run.ID)
 			if err != nil {
 				return err
 			}

@@ -69,22 +69,22 @@ func TestDatabaseLoadLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shipmentID, err := distributionService.CreateShipmentForLoad(ctx, load.ID, ShipmentCreateInput{ShipmentNumber: "DIST-SHIP-" + suffix, ShipmentType: "DELIVERY", CreatedBy: userID}, []ShipmentLineInput{{ProductID: productID, Quantity: 2}})
+	shipmentID, err := distributionService.CreateShipmentForLoad(ctx, companyID, load.ID, ShipmentCreateInput{ShipmentNumber: "DIST-SHIP-" + suffix, ShipmentType: "DELIVERY", CreatedBy: userID}, []ShipmentLineInput{{ProductID: productID, Quantity: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := distributionService.MarkLoadReady(ctx, load.ID); err != nil {
+	if _, err := distributionService.MarkLoadReady(ctx, companyID, load.ID); err != nil {
 		t.Fatal(err)
 	}
 	carrierService := "STANDARD"
-	if err := distributionService.DispatchLoad(ctx, load.ID, nil, nil, &carrierID, &carrierService); err != nil {
+	if err := distributionService.DispatchLoad(ctx, companyID, load.ID, nil, nil, &carrierID, &carrierService); err != nil {
 		t.Fatal(err)
 	}
-	if err := distributionService.DeliverLoad(ctx, load.ID, userID, time.Now().UTC()); err != nil {
+	if err := distributionService.DeliverLoad(ctx, companyID, load.ID, userID, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 
-	finalLoad, _, err := distributionService.GetLoad(ctx, load.ID)
+	finalLoad, _, err := distributionService.GetLoad(ctx, companyID, load.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,22 +122,6 @@ func (g integrationShipmentGateway) CreateShipment(ctx context.Context, input Sh
 func (g integrationShipmentGateway) AddShipmentLine(ctx context.Context, input ShipmentLineInput) error {
 	_, err := g.service.AddItemToShipment(ctx, logistics.AddShipmentLineInput{CompanyID: input.CompanyID, ShipmentID: input.ShipmentID, ProductID: input.ProductID, Quantity: input.Quantity, WeightKg: input.WeightKg, VolumeCbm: input.VolumeCbm})
 	return err
-}
-
-func (g integrationShipmentGateway) GetShipmentLines(ctx context.Context, shipmentID int64) ([]ShipmentLine, error) {
-	lines, err := g.service.GetShipmentLines(ctx, shipmentID)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]ShipmentLine, 0, len(lines))
-	for _, line := range lines {
-		quantity, parseErr := strconv.ParseFloat(line.Quantity.String(), 64)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		result = append(result, ShipmentLine{ProductID: line.ProductID, Quantity: quantity})
-	}
-	return result, nil
 }
 
 func (g integrationShipmentGateway) DispatchShipment(ctx context.Context, companyID, shipmentID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {

@@ -97,8 +97,8 @@ func (t *transitionTx) LockSalesOrderLines(_ context.Context, salesOrderID int64
 	return nil
 }
 
-func (t *transitionTx) UnchangedSince(context.Context, int64, time.Time) error { return nil }
-func (t *transitionTx) LockDeliveryOrder(context.Context, int64) (Status, error) {
+func (t *transitionTx) UnchangedSince(context.Context, int64, int64, time.Time) error { return nil }
+func (t *transitionTx) LockDeliveryOrder(context.Context, int64, int64) (Status, error) {
 	t.r.log = append(t.r.log, "lock-do")
 	if t.r.lockedStatus != nil {
 		return *t.r.lockedStatus, nil
@@ -106,7 +106,7 @@ func (t *transitionTx) LockDeliveryOrder(context.Context, int64) (Status, error)
 	return t.r.delivery.Status, nil
 }
 
-func (t *transitionTx) UpdateStatus(_ context.Context, _ int64, from []Status, to Status, updates map[string]interface{}) error {
+func (t *transitionTx) UpdateStatus(_ context.Context, _, _ int64, from []Status, to Status, updates map[string]interface{}) error {
 	t.r.log = append(t.r.log, fmt.Sprintf("status:%v->%s", from, to))
 	t.r.from = append(t.r.from, from)
 	t.r.updates = append(t.r.updates, updates)
@@ -131,7 +131,7 @@ func (t *transitionTx) UpdateLineQuantity(_ context.Context, lineID int64, qty f
 	return nil
 }
 
-func (t *transitionTx) UpdateReturnStatus(_ context.Context, _ int64, from []ReturnStatus, to ReturnStatus, _ map[string]interface{}) error {
+func (t *transitionTx) UpdateReturnStatus(_ context.Context, _, _ int64, from []ReturnStatus, to ReturnStatus, _ map[string]interface{}) error {
 	t.r.log = append(t.r.log, fmt.Sprintf("return-status:%v->%s", from, to))
 	if t.r.statusErr != nil {
 		return t.r.statusErr
@@ -193,11 +193,6 @@ func (t *transitionTx) InsertLine(_ context.Context, line Line) (int64, error) {
 
 func (t *transitionTx) DeleteLines(context.Context, int64) error {
 	t.r.log = append(t.r.log, "delete-lines")
-	return nil
-}
-
-func (t *transitionTx) UpdateDeliveryOrder(context.Context, int64, map[string]interface{}) error {
-	t.r.log = append(t.r.log, "update-do")
 	return nil
 }
 

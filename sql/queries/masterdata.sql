@@ -38,7 +38,7 @@ INSERT INTO categories (code, name, created_at, updated_at, company_id)
 VALUES ($1, $2, $3, $4, sqlc.narg(company_id))
 RETURNING id, code, name, parent_id, company_id, created_at, updated_at;
 
--- name: UpdateCategory :exec
+-- name: UpdateCategory :execrows
 UPDATE categories SET code = @code, name = @name, updated_at = @updated_at
 WHERE id = @id AND (company_id = @company_id::bigint OR company_id IS NULL);
 
@@ -55,7 +55,7 @@ INSERT INTO suppliers (code, name, phone, email, address, is_active, company_id,
 VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(company_id), @tax_id)
 RETURNING id, code, name, phone, email, address, is_active, company_id;
 
--- name: UpdateSupplier :exec
+-- name: UpdateSupplier :execrows
 UPDATE suppliers 
 SET code = $1, name = $2, phone = $3, email = $4, address = $5, is_active = $6, tax_id = @tax_id
 WHERE id = $7 AND (company_id = @company_id::bigint OR company_id IS NULL);
@@ -93,7 +93,7 @@ INSERT INTO branches (company_id, code, name, address, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6) 
 RETURNING id, company_id, code, name, address, created_at, updated_at;
 
--- name: UpdateBranch :exec
+-- name: UpdateBranch :execrows
 UPDATE branches 
 SET code = $3, name = $4, address = $5, updated_at = $6
 WHERE company_id = $1 AND id = $2;

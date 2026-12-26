@@ -7,16 +7,16 @@ SELECT id, code, name FROM customers WHERE company_id = $1 ORDER BY name, code;
 -- from_date, then each invoice, payment and credit note with the balance after it.
 WITH events AS (
     SELECT i.currency::text AS currency, COALESCE(i.posted_at, i.created_at)::date AS day, 1 AS kind, i.id, i.number, i.id AS invoice_id, i.total AS amount
-    FROM ar_invoices i WHERE i.customer_id = @customer_id AND (i.status IN ('POSTED', 'PAID') OR (i.status = 'VOID' AND i.posted_at IS NOT NULL))
+    FROM ar_invoices i WHERE i.customer_id = @customer_id AND i.company_id = @company_id AND (i.status IN ('POSTED', 'PAID') OR (i.status = 'VOID' AND i.posted_at IS NOT NULL))
     UNION ALL
     SELECT i.currency::text, i.voided_at::date, 5, i.id, i.number, i.id, -i.total
-    FROM ar_invoices i WHERE i.customer_id = @customer_id AND i.status = 'VOID' AND i.posted_at IS NOT NULL
+    FROM ar_invoices i WHERE i.customer_id = @customer_id AND i.company_id = @company_id AND i.status = 'VOID' AND i.posted_at IS NOT NULL
     UNION ALL
     SELECT i.currency::text, n.posted_at::date, 2, n.id, n.number, i.id, -n.total
-    FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = @customer_id AND n.status = 'POSTED'
+    FROM ar_credit_notes n JOIN ar_invoices i ON i.id = n.ar_invoice_id WHERE n.customer_id = @customer_id AND i.company_id = @company_id AND n.status = 'POSTED'
     UNION ALL
     SELECT COALESCE(p.currency, i.currency)::text, p.paid_at::date, CASE WHEN p.refunds_id IS NOT NULL THEN 6 WHEN p.reverses_id IS NULL THEN 3 ELSE 4 END, p.id, p.number, i.id, -p.amount
-    FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = @customer_id
+    FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id WHERE i.customer_id = @customer_id AND i.company_id = @company_id
 ), balanced AS (
     SELECT e.*, SUM(e.amount) OVER (PARTITION BY e.currency ORDER BY e.day, e.kind, e.id) AS balance FROM events e WHERE e.day <= @to_date::date
 )

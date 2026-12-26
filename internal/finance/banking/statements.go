@@ -356,10 +356,10 @@ const unused = waiting + ` AND t.fingerprint IS NULL`
 const undoable = `r.imported_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bank_statements s WHERE s.id=r.bank_statement_id AND (s.status<>'DRAFT' OR EXISTS (SELECT 1 FROM bank_statement_lines l WHERE l.statement_id=s.id AND l.status='MATCHED')))`
 
 // Imports lists the latest imports of an account that still have rows.
-func (s *Service) Imports(ctx context.Context, account int64) ([]Import, error) {
+func (s *Service) Imports(ctx context.Context, companyID, account int64) ([]Import, error) {
 	rows, err := s.pool.Query(ctx, `SELECT r.id,r.filename,r.imported_at,COALESCE(u.email,''),m.rows,m.unused AND `+undoable+` FROM statement_import_runs r LEFT JOIN users u ON u.id=r.imported_by
 		CROSS JOIN LATERAL (SELECT COUNT(*)::int AS rows,BOOL_AND(`+unused+`) AS unused FROM bank_transactions t WHERE t.import_run_id=r.id) m
-		WHERE r.bank_account_id=$1 AND m.rows>0 ORDER BY r.id DESC LIMIT 10`, account)
+		WHERE r.company_id=$2 AND r.bank_account_id=$1 AND m.rows>0 ORDER BY r.id DESC LIMIT 10`, account, companyID)
 	if err != nil {
 		return nil, err
 	}

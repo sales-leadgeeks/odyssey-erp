@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
+	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -139,7 +140,7 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, supplier S
 	if err := shared.Find(ctx, r.pool, shared.Suppliers, id, true); err != nil {
 		return err
 	}
-	return r.queries.UpdateSupplier(ctx, sqlc.UpdateSupplierParams{
+	return appshared.Changed(r.queries.UpdateSupplier(ctx, sqlc.UpdateSupplierParams{
 		CompanyID: companyID,
 		Code:      supplier.Code,
 		Name:      supplier.Name,
@@ -149,7 +150,7 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, supplier S
 		TaxID:     supplier.TaxID,
 		IsActive:  supplier.IsActive,
 		ID:        id,
-	})
+	}))
 }
 
 func (r *repository) Delete(ctx context.Context, id int64) error {

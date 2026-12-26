@@ -62,11 +62,11 @@ func (f *reconciliationStoreFake) ResolvePaymentReconciliationIssues(_ context.C
 func (f *reconciliationStoreFake) ListConnectorDeadLetters(context.Context, int) ([]connectors.ConnectorDeadLetter, error) {
 	return f.deadLetters, nil
 }
-func (f *reconciliationStoreFake) MarkConnectorDeadLetterAlerted(_ context.Context, id int64, _ time.Time) error {
+func (f *reconciliationStoreFake) MarkConnectorDeadLetterAlerted(_ context.Context, _, id int64, _ time.Time) error {
 	f.deadAlerted = append(f.deadAlerted, id)
 	return nil
 }
-func (f *reconciliationStoreFake) ReplayConnectorDeadLetter(_ context.Context, id int64) error {
+func (f *reconciliationStoreFake) ReplayConnectorDeadLetter(_ context.Context, _, id int64) error {
 	f.replayed = append(f.replayed, id)
 	return nil
 }
@@ -203,7 +203,7 @@ func TestPaymentReconciliationAuditsAndReplaysDeadLetter(t *testing.T) {
 	if err != nil || count != 1 || len(alerts.deadLetters) != 1 || len(store.deadAlerted) != 1 {
 		t.Fatalf("count=%d err=%v alerts=%#v marked=%v", count, err, alerts.deadLetters, store.deadAlerted)
 	}
-	if err := service.ReplayDeadLetter(context.Background(), 41); err != nil {
+	if err := service.ReplayDeadLetter(context.Background(), 7, 41); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.replayed) != 1 || store.replayed[0] != 41 {

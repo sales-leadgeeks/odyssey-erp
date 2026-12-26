@@ -75,14 +75,14 @@ var Triggers = []string{FromSupersession, FromCreation, FromApproval, FromPublic
 const (
 	since = `CASE p.trigger_event WHEN 'CREATION' THEN v.created_at WHEN 'APPROVAL' THEN v.approved_at WHEN 'PUBLICATION' THEN v.effective_at
 		WHEN 'SUPERSESSION' THEN COALESCE(v.superseded_at,CASE WHEN d.status='ARCHIVED' THEN d.effective_to END) END`
-	// policyOf picks one policy for each version: of those that name most, and of categories the nearest, the one that
+	// policyOf picks one policy for each version of company $1, or for $2: of those that name most, and of categories the nearest, the one that
 	// keeps it longest. One whose time has not begun keeps it longer than any other.
-	policyOf = `paths AS MATERIALIZED (SELECT id,document_category_path(id) AS path FROM document_categories WHERE $1=0 OR company_id=$1),
+	policyOf = `paths AS MATERIALIZED (SELECT id,document_category_path(id) AS path FROM document_categories WHERE company_id=$1),
 		applies AS (SELECT v.id,v.company_id,p.id AS policy_id,` + since + ` AS since,p.retention_period_days AS days,(p.classification_ids IS NOT NULL)::int+(p.category_ids IS NOT NULL)::int AS names,
 			(SELECT MIN(ARRAY_POSITION(c.path,x)) FROM UNNEST(p.category_ids) x) AS away
 		FROM document_versions v JOIN documents d ON d.id=v.document_id LEFT JOIN paths c ON c.id=d.category_id JOIN retention_policies p ON p.company_id=v.company_id AND p.active
 			AND (p.classification_ids IS NULL OR v.classification_id=ANY(p.classification_ids)) AND (p.category_ids IS NULL OR c.path && p.category_ids)
-		WHERE v.disposed_at IS NULL AND ($1=0 OR v.company_id=$1) AND ($2=0 OR v.id=$2)),
+		WHERE v.disposed_at IS NULL AND v.company_id=$1 AND ($2=0 OR v.id=$2)),
 		policy_of AS (SELECT DISTINCT ON (id) id,company_id,policy_id,since,days FROM (SELECT *,MIN(away) OVER (PARTITION BY id,names) AS nearest FROM applies) a
 		WHERE away IS NULL OR away=nearest ORDER BY id,names DESC,since+days*INTERVAL '1 day' DESC NULLS FIRST,policy_id)`
 	// inForce says that version v of document d is used, or on its way there. An approved one that a newer version
@@ -101,12 +101,12 @@ func (s *Service) KeepRetention(system int64, automatic bool) *Service {
 	return s
 }
 
-// schedule works out until when versions are kept: of one company, or a single version, or of all with 0.
+// schedule works out until when the versions of a company are kept, or a single one.
 func (s *Service) schedule(ctx context.Context, tx pgx.Tx, companyID, versionID int64) error {
 	// In one statement, so that all of it sees the table as it was. What another policy covers now, or none, is not
 	// kept by the one before any more.
 	added, err := tx.Exec(ctx, `WITH `+policyOf+`, gone AS (DELETE FROM document_retention r USING document_versions v WHERE v.id=r.document_version_id AND v.disposed_at IS NULL AND r.automatic
-			AND ($1=0 OR r.company_id=$1) AND ($2=0 OR r.document_version_id=$2) AND NOT EXISTS (SELECT 1 FROM policy_of p WHERE p.id=r.document_version_id AND p.policy_id=r.policy_id))
+			AND r.company_id=$1 AND ($2=0 OR r.document_version_id=$2) AND NOT EXISTS (SELECT 1 FROM policy_of p WHERE p.id=r.document_version_id AND p.policy_id=r.policy_id))
 		INSERT INTO document_retention(company_id,document_version_id,policy_id,trigger_date,expiry_date,automatic)
 		SELECT company_id,id,policy_id,since,since+days*INTERVAL '1 day',TRUE FROM policy_of WHERE TRUE
 		ON CONFLICT (document_version_id,policy_id) DO UPDATE SET trigger_date=EXCLUDED.trigger_date,expiry_date=EXCLUDED.expiry_date,status='ACTIVE',calculated_at=NOW()
@@ -120,32 +120,32 @@ func (s *Service) schedule(ctx context.Context, tx pgx.Tx, companyID, versionID 
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE disposition_requests q SET status='WITHDRAWN',decided_at=NOW(),decision_note='Kebijakannya berubah / The policy has changed'
-		WHERE q.status='PENDING' AND q.policy_id IS NOT NULL AND ($1=0 OR q.company_id=$1) AND ($2=0 OR q.document_version_id=$2)
+		WHERE q.status='PENDING' AND q.policy_id IS NOT NULL AND q.company_id=$1 AND ($2=0 OR q.document_version_id=$2)
 			AND NOT EXISTS (SELECT 1 FROM document_retention r WHERE r.document_version_id=q.document_version_id AND r.policy_id=q.policy_id AND r.status='EXPIRED')`, companyID, versionID)
 	return err
 }
 
 // ApplyRetention starts the time for which a version is kept. Where the program does that by itself it says until
 // when, if a policy applies.
-func (s *Service) ApplyRetention(ctx context.Context, versionID int64) error {
-	if versionID <= 0 {
+func (s *Service) ApplyRetention(ctx context.Context, companyID, versionID int64) error {
+	if companyID <= 0 || versionID <= 0 {
 		return errors.New("documents: version id required")
 	}
 	if !s.Controlled() {
 		tag, err := s.repo.pool.Exec(ctx, `WITH `+policyOf+` INSERT INTO document_retention(company_id,document_version_id,policy_id,trigger_date,expiry_date)
 			SELECT company_id,id,policy_id,NOW(),NOW()+days*INTERVAL '1 day' FROM policy_of WHERE days>0
-			ON CONFLICT (document_version_id,policy_id) DO UPDATE SET trigger_date=EXCLUDED.trigger_date,expiry_date=EXCLUDED.expiry_date,status='ACTIVE',calculated_at=NOW()`, 0, versionID)
+			ON CONFLICT (document_version_id,policy_id) DO UPDATE SET trigger_date=EXCLUDED.trigger_date,expiry_date=EXCLUDED.expiry_date,status='ACTIVE',calculated_at=NOW()`, companyID, versionID)
 		if err == nil && tag.RowsAffected() == 0 {
 			err = ErrNoPolicy
 		}
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
-		if err := s.schedule(ctx, tx, 0, versionID); err != nil {
+		if err := s.schedule(ctx, tx, companyID, versionID); err != nil {
 			return err
 		}
 		var kept bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM document_retention WHERE document_version_id=$1 AND expiry_date IS NOT NULL)`, versionID).Scan(&kept); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM document_retention WHERE document_version_id=$1 AND company_id=$2 AND expiry_date IS NOT NULL)`, versionID, companyID).Scan(&kept); err != nil {
 			return err
 		}
 		if !kept {
@@ -182,8 +182,18 @@ func (s *Service) ProcessRetentionAndDispositions(ctx context.Context) error {
 			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('document_disposal',c.id)) FROM (SELECT id FROM companies ORDER BY id) c`); err != nil {
 				return err
 			}
-			if err := s.schedule(ctx, tx, 0, 0); err != nil {
+			rows, err := tx.Query(ctx, `SELECT id FROM companies ORDER BY id`)
+			if err != nil {
 				return err
+			}
+			companies, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+			if err != nil {
+				return err
+			}
+			for _, companyID := range companies {
+				if err := s.schedule(ctx, tx, companyID, 0); err != nil {
+					return err
+				}
 			}
 		}
 		return s.propose(ctx, tx)
@@ -193,23 +203,23 @@ func (s *Service) ProcessRetentionAndDispositions(ctx context.Context) error {
 
 // ExecuteApprovedDispositions disposes of what somebody has approved. One that fails is tried again the next time.
 func (s *Service) ExecuteApprovedDispositions(ctx context.Context) error {
-	rows, err := s.repo.pool.Query(ctx, `SELECT id FROM disposition_requests WHERE status='APPROVED' ORDER BY executed_at NULLS FIRST,id LIMIT 500`)
+	rows, err := s.repo.pool.Query(ctx, `SELECT company_id,id FROM disposition_requests WHERE status='APPROVED' ORDER BY executed_at NULLS FIRST,id LIMIT 500`)
 	if err != nil {
 		return err
 	}
-	requests, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	requests, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ CompanyID, ID int64 }])
 	if err != nil {
 		return err
 	}
 	var failures []error
-	for _, id := range requests {
-		err := s.dispose(ctx, id)
+	for _, request := range requests {
+		err := s.dispose(ctx, request.CompanyID, request.ID)
 		if err == nil {
 			continue
 		}
-		failures = append(failures, fmt.Errorf("disposition %d: %w", id, err))
+		failures = append(failures, fmt.Errorf("disposition %d: %w", request.ID, err))
 		// executed_at says when it was tried last, so that one that fails does not keep the others waiting.
-		if _, noted := s.repo.pool.Exec(context.WithoutCancel(ctx), `UPDATE disposition_requests SET error_message=$2,executed_at=NOW() WHERE id=$1 AND status='APPROVED'`, id, shared.UserSafeMessage(err)); noted != nil {
+		if _, noted := s.repo.pool.Exec(context.WithoutCancel(ctx), `UPDATE disposition_requests SET error_message=$2,executed_at=NOW() WHERE id=$1 AND company_id=$3 AND status='APPROVED'`, request.ID, shared.UserSafeMessage(err), request.CompanyID); noted != nil {
 			failures = append(failures, noted)
 		}
 	}
@@ -231,10 +241,10 @@ func backToDecision(ctx context.Context, tx pgx.Tx, companyID, only int64, why s
 
 // dispose removes the file of a version and the text that was read from it. The row of the version stays, with what
 // the file was. The file goes first: if anything fails afterwards the next run finds none, and says so.
-func (s *Service) dispose(ctx context.Context, request int64) error {
+func (s *Service) dispose(ctx context.Context, companyID, request int64) error {
 	return pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
-		var companyID, versionID int64
-		if err := tx.QueryRow(ctx, `SELECT company_id,document_version_id FROM disposition_requests WHERE id=$1`, request).Scan(&companyID, &versionID); err != nil {
+		var versionID int64
+		if err := tx.QueryRow(ctx, `SELECT document_version_id FROM disposition_requests WHERE id=$1 AND company_id=$2`, request, companyID).Scan(&versionID); err != nil {
 			return err
 		}
 		if err := oneAtATime(ctx, tx, companyID); err != nil {

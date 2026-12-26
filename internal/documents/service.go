@@ -124,7 +124,7 @@ func (s *Service) takeNumber(ctx context.Context, tx *Repository, companyID, cat
 			continue
 		}
 		if number := first + int64(free); number != rule.Number {
-			if _, err := tx.db.Exec(ctx, `UPDATE document_numbering_rules SET sequence_current=$2 WHERE id=$1`, rule.ID, number+1); err != nil {
+			if _, err := tx.db.Exec(ctx, `UPDATE document_numbering_rules SET sequence_current=$2 WHERE id=$1 AND company_id=$3`, rule.ID, number+1, companyID); err != nil {
 				return "", err
 			}
 		}
@@ -262,13 +262,13 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 	err = s.repo.InTx(ctx, func(tx *Repository) error {
 		// Two uploads at once get two numbers.
 		var status Status
-		if err := tx.db.QueryRow(ctx, `SELECT status FROM documents WHERE id=$1 FOR UPDATE`, req.DocumentID).Scan(&status); err != nil {
+		if err := tx.db.QueryRow(ctx, `SELECT status FROM documents WHERE id=$1 AND company_id=$2 FOR UPDATE`, req.DocumentID, req.CompanyID).Scan(&status); err != nil {
 			return err
 		}
 		if status == StatusArchived && s.Controlled() {
 			return ErrArchived
 		}
-		latest, err := tx.GetLatestVersion(ctx, req.DocumentID)
+		latest, err := tx.GetLatestVersion(ctx, req.CompanyID, req.DocumentID)
 		if err != nil && !errors.Is(err, ErrDocumentVersionNotFound) {
 			return err
 		}
@@ -295,7 +295,7 @@ func (s *Service) UploadAndCreateVersion(ctx context.Context, file io.Reader, si
 	if err != nil {
 		return DocumentVersion{}, err
 	}
-	if err := s.allowsFile(ctx, doc.ClassificationID, req.FileName, size); err != nil {
+	if err := s.allowsFile(ctx, doc.CompanyID, doc.ClassificationID, req.FileName, size); err != nil {
 		return DocumentVersion{}, err
 	}
 
@@ -395,7 +395,7 @@ func (s *Service) DownloadVersion(ctx context.Context, companyID, versionID, act
 		return nil, "", "", fmt.Errorf("documents: version has no associated file")
 	}
 	var disposed bool
-	if err := s.repo.pool.QueryRow(ctx, `SELECT disposed_at IS NOT NULL FROM document_versions WHERE id=$1`, versionID).Scan(&disposed); err != nil {
+	if err := s.repo.pool.QueryRow(ctx, `SELECT disposed_at IS NOT NULL FROM document_versions WHERE id=$1 AND company_id=$2`, versionID, companyID).Scan(&disposed); err != nil {
 		return nil, "", "", err
 	}
 	if disposed {
@@ -457,7 +457,7 @@ func (s *Service) AddACL(ctx context.Context, req CreateACLRequest) (DocumentACL
 	var added DocumentACL
 	err := s.repo.InTx(ctx, func(tx *Repository) error {
 		// One change of the entries of a document at a time: see ErrLastEntry.
-		if _, err := tx.db.Exec(ctx, `SELECT 1 FROM documents WHERE id=$1 FOR UPDATE`, *req.DocumentID); err != nil {
+		if _, err := tx.db.Exec(ctx, `SELECT 1 FROM documents WHERE id=$1 AND company_id=$2 FOR UPDATE`, *req.DocumentID, req.CompanyID); err != nil {
 			return err
 		}
 		var replaced []string
@@ -478,11 +478,6 @@ func (s *Service) AddLink(ctx context.Context, req CreateLinkRequest) (DocumentL
 // RemoveLink removes a cross-module reference.
 func (s *Service) RemoveLink(ctx context.Context, companyID, id int64) error {
 	return s.repo.DeleteLink(ctx, companyID, id)
-}
-
-// ListLinks returns links for a document version.
-func (s *Service) ListLinks(ctx context.Context, documentVersionID int64) ([]DocumentLink, error) {
-	return s.repo.ListLinks(ctx, documentVersionID)
 }
 
 // DefaultReviewStepName names the single review step a submission creates.
@@ -580,7 +575,7 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 			_, err = tx.SetVersionStatus(ctx, req.CompanyID, req.DocumentVersionID, StatusRejected, req.ReviewerID)
 			return err
 		}
-		allApproved, err := tx.AreAllReviewStepsApproved(ctx, req.DocumentVersionID)
+		allApproved, err := tx.AreAllReviewStepsApproved(ctx, req.CompanyID, req.DocumentVersionID)
 		if err != nil {
 			return err
 		}
@@ -590,7 +585,7 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 		if _, err = tx.SetVersionStatus(ctx, req.CompanyID, req.DocumentVersionID, StatusApproved, req.ReviewerID); err != nil {
 			return err
 		}
-		_, err = tx.db.Exec(ctx, `UPDATE document_versions SET approved_by=$2,approved_at=NOW() WHERE id=$1`, req.DocumentVersionID, req.ReviewerID)
+		_, err = tx.db.Exec(ctx, `UPDATE document_versions SET approved_by=$2,approved_at=NOW() WHERE id=$1 AND company_id=$3`, req.DocumentVersionID, req.ReviewerID, req.CompanyID)
 		return err
 	})
 	if err != nil {
@@ -639,7 +634,7 @@ func (s *Service) CreateSignatureChallenge(ctx context.Context, companyID, versi
 		return DocumentSignatureChallenge{}, err
 	}
 
-	return s.repo.GetSignatureChallenge(ctx, challengeID)
+	return s.repo.GetSignatureChallenge(ctx, companyID, challengeID)
 }
 
 // SignDocument signs a version with a challenge issued to the signer. The

@@ -54,10 +54,10 @@ func (r *fakeDistributionRepository) CreatePlanningHorizon(_ context.Context, in
 	return id, nil
 }
 
-func (r *fakeDistributionRepository) GetPlanningHorizon(_ context.Context, id int64) (*PlanningHorizon, error) {
+func (r *fakeDistributionRepository) GetPlanningHorizon(_ context.Context, companyID, id int64) (*PlanningHorizon, error) {
 	value, ok := r.horizons[id]
-	if !ok {
-		return nil, fmt.Errorf("horizon not found")
+	if !ok || value.CompanyID != companyID {
+		return nil, pgx.ErrNoRows
 	}
 	return value, nil
 }
@@ -72,42 +72,36 @@ func (r *fakeDistributionRepository) ListPlanningHorizons(_ context.Context, com
 	return result, nil
 }
 
-func (r *fakeDistributionRepository) UpdatePlanningHorizonStatus(_ context.Context, id int64, status HorizonStatus) error {
-	r.horizons[id].Status = status
-	return nil
-}
-
 func (r *fakeDistributionRepository) CreatePlanningRule(_ context.Context, input CreatePlanningRuleInput) (int64, error) {
 	id := r.id()
 	r.rules[id] = &PlanningRule{ID: id, CompanyID: input.CompanyID, WarehouseID: input.WarehouseID, RuleName: input.RuleName, RuleType: input.RuleType, MaxLoadWeightKg: input.MaxLoadWeightKg, MaxLoadVolumeCbm: input.MaxLoadVolumeCbm, MaxItemsPerLoad: input.MaxItemsPerLoad, TimeWindowStart: input.TimeWindowStart, TimeWindowEnd: input.TimeWindowEnd, Priority: input.Priority, IsActive: true, CreatedBy: input.CreatedBy}
 	return id, nil
 }
 
-func (r *fakeDistributionRepository) GetPlanningRule(_ context.Context, id int64) (*PlanningRule, error) {
+func (r *fakeDistributionRepository) GetPlanningRule(_ context.Context, companyID, id int64) (*PlanningRule, error) {
 	value, ok := r.rules[id]
-	if !ok {
-		return nil, fmt.Errorf("rule not found")
+	if !ok || value.CompanyID != companyID {
+		return nil, pgx.ErrNoRows
 	}
 	return value, nil
 }
 
-func (r *fakeDistributionRepository) CompanyRules(ctx context.Context, _, warehouseID int64) ([]*PlanningRule, error) {
-	return r.ListPlanningRules(ctx, warehouseID)
-}
-
-func (r *fakeDistributionRepository) ListPlanningRules(_ context.Context, warehouseID int64) ([]*PlanningRule, error) {
+func (r *fakeDistributionRepository) CompanyRules(_ context.Context, companyID, warehouseID int64) ([]*PlanningRule, error) {
 	result := make([]*PlanningRule, 0)
 	for _, rule := range r.rules {
-		if rule.WarehouseID == warehouseID && rule.IsActive {
+		if rule.CompanyID == companyID && (warehouseID == 0 || rule.WarehouseID == warehouseID) && rule.IsActive {
 			result = append(result, rule)
 		}
 	}
 	return result, nil
 }
 
-func (r *fakeDistributionRepository) UpdateRuleActive(_ context.Context, id int64, active bool) error {
-	r.rules[id].IsActive = active
-	return nil
+func (r *fakeDistributionRepository) UpdateRuleActive(_ context.Context, companyID, id int64, active bool) error {
+	if rule, ok := r.rules[id]; ok && rule.CompanyID == companyID {
+		rule.IsActive = active
+		return nil
+	}
+	return pgx.ErrNoRows
 }
 
 func (r *fakeDistributionRepository) CreateLoad(_ context.Context, input CreateLoadInput) (int64, error) {
@@ -116,10 +110,10 @@ func (r *fakeDistributionRepository) CreateLoad(_ context.Context, input CreateL
 	return id, nil
 }
 
-func (r *fakeDistributionRepository) GetLoad(_ context.Context, id int64) (*Load, error) {
+func (r *fakeDistributionRepository) GetLoad(_ context.Context, companyID, id int64) (*Load, error) {
 	value, ok := r.loads[id]
-	if !ok {
-		return nil, fmt.Errorf("load not found")
+	if !ok || value.CompanyID != companyID {
+		return nil, pgx.ErrNoRows
 	}
 	return value, nil
 }
@@ -134,9 +128,9 @@ func (r *fakeDistributionRepository) ListLoads(_ context.Context, companyID int6
 	return result, nil
 }
 
-func (r *fakeDistributionRepository) UpdateLoadStatus(_ context.Context, id int64, from, status LoadStatus) error {
+func (r *fakeDistributionRepository) UpdateLoadStatus(_ context.Context, companyID, id int64, from, status LoadStatus) error {
 	load := r.loads[id]
-	if load.Status != from {
+	if load.CompanyID != companyID || load.Status != from {
 		return ErrStatusChanged
 	}
 	load.Status = status
@@ -150,9 +144,9 @@ func (r *fakeDistributionRepository) UpdateLoadStatus(_ context.Context, id int6
 	return nil
 }
 
-func (r *fakeDistributionRepository) DispatchLoad(_ context.Context, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
+func (r *fakeDistributionRepository) DispatchLoad(_ context.Context, companyID, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
 	load := r.loads[id]
-	if load.Status != LoadStatusReady {
+	if load.CompanyID != companyID || load.Status != LoadStatusReady {
 		return ErrStatusChanged
 	}
 	load.VehicleID, load.DriverID, load.CarrierID, load.CarrierServiceType, load.Status = vehicleID, driverID, carrierID, carrierService, LoadStatusDispatched
@@ -165,7 +159,7 @@ func (r *fakeDistributionRepository) AddLoadItem(_ context.Context, input AddLoa
 	return id, nil
 }
 
-func (r *fakeDistributionRepository) GetLoadItems(_ context.Context, loadID int64) ([]*LoadItem, error) {
+func (r *fakeDistributionRepository) GetLoadItems(_ context.Context, _, loadID int64) ([]*LoadItem, error) {
 	return r.items[loadID], nil
 }
 
@@ -175,10 +169,10 @@ func (r *fakeDistributionRepository) CreateRoute(_ context.Context, input Create
 	return id, nil
 }
 
-func (r *fakeDistributionRepository) GetRoute(_ context.Context, id int64) (*DeliveryRoute, error) {
+func (r *fakeDistributionRepository) GetRoute(_ context.Context, companyID, id int64) (*DeliveryRoute, error) {
 	value, ok := r.routes[id]
-	if !ok {
-		return nil, fmt.Errorf("route not found")
+	if !ok || value.CompanyID != companyID {
+		return nil, pgx.ErrNoRows
 	}
 	return value, nil
 }
@@ -193,8 +187,8 @@ func (r *fakeDistributionRepository) ListRoutes(_ context.Context, companyID int
 	return result, nil
 }
 
-func (r *fakeDistributionRepository) UpdateRouteStatus(_ context.Context, id int64, from, status RouteStatus) error {
-	if r.routes[id].Status != from {
+func (r *fakeDistributionRepository) UpdateRouteStatus(_ context.Context, companyID, id int64, from, status RouteStatus) error {
+	if r.routes[id].CompanyID != companyID || r.routes[id].Status != from {
 		return ErrStatusChanged
 	}
 	r.routes[id].Status = status
@@ -277,10 +271,10 @@ func (r *fakeDistributionRepository) AddRouteStop(_ context.Context, input AddRo
 	return id, nil
 }
 
-func (r *fakeDistributionRepository) GetRouteStop(_ context.Context, id int64) (*RouteStop, error) {
+func (r *fakeDistributionRepository) GetRouteStop(_ context.Context, companyID, id int64) (*RouteStop, error) {
 	for _, stops := range r.stops {
 		for _, stop := range stops {
-			if stop.ID == id {
+			if stop.ID == id && stop.CompanyID == companyID {
 				return stop, nil
 			}
 		}
@@ -288,17 +282,8 @@ func (r *fakeDistributionRepository) GetRouteStop(_ context.Context, id int64) (
 	return nil, fmt.Errorf("stop not found")
 }
 
-func (r *fakeDistributionRepository) GetRouteStops(_ context.Context, routeID int64) ([]*RouteStop, error) {
+func (r *fakeDistributionRepository) GetRouteStops(_ context.Context, _, routeID int64) ([]*RouteStop, error) {
 	return r.stops[routeID], nil
-}
-
-func (r *fakeDistributionRepository) UpdateStopActualTimes(_ context.Context, id int64, arrivedAt, departedAt *time.Time) error {
-	stop, err := r.GetRouteStop(context.Background(), id)
-	if err != nil {
-		return err
-	}
-	stop.ActualArrivalAt, stop.ActualDepartureAt = arrivedAt, departedAt
-	return nil
 }
 
 func (r *fakeDistributionRepository) CreateTransferOrder(_ context.Context, input CreateTransferOrderInput) (int64, error) {
@@ -307,10 +292,10 @@ func (r *fakeDistributionRepository) CreateTransferOrder(_ context.Context, inpu
 	return id, nil
 }
 
-func (r *fakeDistributionRepository) GetTransferOrder(_ context.Context, id int64) (*TransferOrder, error) {
+func (r *fakeDistributionRepository) GetTransferOrder(_ context.Context, companyID, id int64) (*TransferOrder, error) {
 	value, ok := r.transfers[id]
-	if !ok {
-		return nil, fmt.Errorf("transfer not found")
+	if !ok || value.CompanyID != companyID {
+		return nil, pgx.ErrNoRows
 	}
 	return value, nil
 }
@@ -325,21 +310,21 @@ func (r *fakeDistributionRepository) ListTransferOrders(_ context.Context, compa
 	return result, nil
 }
 
-func (r *fakeDistributionRepository) UpdateTransferStatus(_ context.Context, id int64, from, status TransferStatus) error {
-	if r.transfers[id].Status != from {
+func (r *fakeDistributionRepository) UpdateTransferStatus(_ context.Context, companyID, id int64, from, status TransferStatus) error {
+	if r.transfers[id].CompanyID != companyID || r.transfers[id].Status != from {
 		return ErrStatusChanged
 	}
 	r.transfers[id].Status = status
 	return nil
 }
 
-func (r *fakeDistributionRepository) ApproveTransfer(ctx context.Context, id, _ int64) error {
-	return r.UpdateTransferStatus(ctx, id, TransferStatusDraft, TransferStatusApproved)
+func (r *fakeDistributionRepository) ApproveTransfer(ctx context.Context, companyID, id, _ int64) error {
+	return r.UpdateTransferStatus(ctx, companyID, id, TransferStatusDraft, TransferStatusApproved)
 }
 
-func (r *fakeDistributionRepository) DispatchTransfer(_ context.Context, id int64, vehicleID, driverID, carrierID *int64) error {
+func (r *fakeDistributionRepository) DispatchTransfer(_ context.Context, companyID, id int64, vehicleID, driverID, carrierID *int64) error {
 	transfer := r.transfers[id]
-	if transfer.Status != TransferStatusApproved {
+	if transfer.CompanyID != companyID || transfer.Status != TransferStatusApproved {
 		return ErrStatusChanged
 	}
 	transfer.VehicleID, transfer.DriverID, transfer.CarrierID, transfer.Status = vehicleID, driverID, carrierID, TransferStatusDispatched
@@ -352,14 +337,14 @@ func (r *fakeDistributionRepository) AddTransferLine(_ context.Context, input Ad
 	return id, nil
 }
 
-func (r *fakeDistributionRepository) GetTransferLines(_ context.Context, transferID int64) ([]*TransferOrderLine, error) {
+func (r *fakeDistributionRepository) GetTransferLines(_ context.Context, _, transferID int64) ([]*TransferOrderLine, error) {
 	return r.lines[transferID], nil
 }
 
-func (r *fakeDistributionRepository) UpdateTransferLineReceipt(_ context.Context, id int64, quantityReceived accountingmoney.Money) error {
+func (r *fakeDistributionRepository) UpdateTransferLineReceipt(_ context.Context, companyID, id int64, quantityReceived accountingmoney.Money) error {
 	for _, lines := range r.lines {
 		for _, line := range lines {
-			if line.ID == id {
+			if line.ID == id && line.CompanyID == companyID {
 				line.QuantityReceived = &quantityReceived
 				return nil
 			}
@@ -390,10 +375,6 @@ func (g *fakeShipmentGateway) CreateShipment(_ context.Context, input ShipmentCr
 func (g *fakeShipmentGateway) AddShipmentLine(_ context.Context, input ShipmentLineInput) error {
 	g.lines[input.ShipmentID] = append(g.lines[input.ShipmentID], ShipmentLine{ProductID: input.ProductID, Quantity: input.Quantity})
 	return nil
-}
-
-func (g *fakeShipmentGateway) GetShipmentLines(_ context.Context, shipmentID int64) ([]ShipmentLine, error) {
-	return g.lines[shipmentID], nil
 }
 
 func (g *fakeShipmentGateway) DispatchShipment(_ context.Context, _, shipmentID int64, _, _, _ *int64, _ *string) error {

@@ -90,7 +90,7 @@ func (q *Queries) AddTripStop(ctx context.Context, arg AddTripStopParams) (int64
 	return id, err
 }
 
-const assignShipmentTransportCarrier = `-- name: AssignShipmentTransportCarrier :exec
+const assignShipmentTransportCarrier = `-- name: AssignShipmentTransportCarrier :execrows
 UPDATE shipments
 SET carrier_id = $2, carrier_service_type = $3, vehicle_id = NULL, driver_id = NULL, updated_at = NOW()
 WHERE id = $1 AND company_id = $4
@@ -103,17 +103,20 @@ type AssignShipmentTransportCarrierParams struct {
 	CompanyID          int64       `json:"company_id"`
 }
 
-func (q *Queries) AssignShipmentTransportCarrier(ctx context.Context, arg AssignShipmentTransportCarrierParams) error {
-	_, err := q.db.Exec(ctx, assignShipmentTransportCarrier,
+func (q *Queries) AssignShipmentTransportCarrier(ctx context.Context, arg AssignShipmentTransportCarrierParams) (int64, error) {
+	result, err := q.db.Exec(ctx, assignShipmentTransportCarrier,
 		arg.ID,
 		arg.CarrierID,
 		arg.CarrierServiceType,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const assignShipmentTransportFleet = `-- name: AssignShipmentTransportFleet :exec
+const assignShipmentTransportFleet = `-- name: AssignShipmentTransportFleet :execrows
 UPDATE shipments
 SET vehicle_id = $2, driver_id = $3, carrier_id = NULL, carrier_service_type = NULL, updated_at = NOW()
 WHERE id = $1 AND company_id = $4
@@ -126,14 +129,17 @@ type AssignShipmentTransportFleetParams struct {
 	CompanyID int64       `json:"company_id"`
 }
 
-func (q *Queries) AssignShipmentTransportFleet(ctx context.Context, arg AssignShipmentTransportFleetParams) error {
-	_, err := q.db.Exec(ctx, assignShipmentTransportFleet,
+func (q *Queries) AssignShipmentTransportFleet(ctx context.Context, arg AssignShipmentTransportFleetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, assignShipmentTransportFleet,
 		arg.ID,
 		arg.VehicleID,
 		arg.DriverID,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const createCarrier = `-- name: CreateCarrier :one
@@ -554,58 +560,6 @@ func (q *Queries) GetCarrier(ctx context.Context, arg GetCarrierParams) (Carrier
 	return i, err
 }
 
-const getCarrierApplicableRateCard = `-- name: GetCarrierApplicableRateCard :one
-SELECT id, company_id, carrier_id, route_from_city, route_to_city, weight_from, weight_to, volume_from, volume_to, rate_per_unit, rate_unit, currency, effective_from, effective_to, minimum_charge, fuel_surcharge_pct, created_at FROM carrier_rate_cards
-WHERE carrier_id = $1
-  AND route_from_city = $2
-  AND route_to_city = $3
-  AND weight_from <= $4 AND weight_to >= $4
-  AND volume_from <= $5 AND volume_to >= $5
-  AND effective_from <= CURRENT_DATE
-  AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
-ORDER BY effective_from DESC
-LIMIT 1
-`
-
-type GetCarrierApplicableRateCardParams struct {
-	CarrierID     int64          `json:"carrier_id"`
-	RouteFromCity string         `json:"route_from_city"`
-	RouteToCity   string         `json:"route_to_city"`
-	WeightFrom    pgtype.Numeric `json:"weight_from"`
-	VolumeFrom    pgtype.Numeric `json:"volume_from"`
-}
-
-func (q *Queries) GetCarrierApplicableRateCard(ctx context.Context, arg GetCarrierApplicableRateCardParams) (CarrierRateCard, error) {
-	row := q.db.QueryRow(ctx, getCarrierApplicableRateCard,
-		arg.CarrierID,
-		arg.RouteFromCity,
-		arg.RouteToCity,
-		arg.WeightFrom,
-		arg.VolumeFrom,
-	)
-	var i CarrierRateCard
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.CarrierID,
-		&i.RouteFromCity,
-		&i.RouteToCity,
-		&i.WeightFrom,
-		&i.WeightTo,
-		&i.VolumeFrom,
-		&i.VolumeTo,
-		&i.RatePerUnit,
-		&i.RateUnit,
-		&i.Currency,
-		&i.EffectiveFrom,
-		&i.EffectiveTo,
-		&i.MinimumCharge,
-		&i.FuelSurchargePct,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const getDriver = `-- name: GetDriver :one
 SELECT id, company_id, driver_name, driver_code, status, email, phone, license_number, license_class, license_expires_at, emergency_contact_name, emergency_contact_phone, notes, created_at, updated_at, created_by FROM drivers WHERE id = $1 AND company_id = $2
 `
@@ -892,51 +846,6 @@ func (q *Queries) ListAvailableVehicles(ctx context.Context, companyID int64) ([
 	return items, nil
 }
 
-const listCarrierRateCards = `-- name: ListCarrierRateCards :many
-SELECT id, company_id, carrier_id, route_from_city, route_to_city, weight_from, weight_to, volume_from, volume_to, rate_per_unit, rate_unit, currency, effective_from, effective_to, minimum_charge, fuel_surcharge_pct, created_at FROM carrier_rate_cards
-WHERE carrier_id = $1
-  AND effective_from <= CURRENT_DATE
-ORDER BY effective_from DESC
-`
-
-func (q *Queries) ListCarrierRateCards(ctx context.Context, carrierID int64) ([]CarrierRateCard, error) {
-	rows, err := q.db.Query(ctx, listCarrierRateCards, carrierID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CarrierRateCard
-	for rows.Next() {
-		var i CarrierRateCard
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.CarrierID,
-			&i.RouteFromCity,
-			&i.RouteToCity,
-			&i.WeightFrom,
-			&i.WeightTo,
-			&i.VolumeFrom,
-			&i.VolumeTo,
-			&i.RatePerUnit,
-			&i.RateUnit,
-			&i.Currency,
-			&i.EffectiveFrom,
-			&i.EffectiveTo,
-			&i.MinimumCharge,
-			&i.FuelSurchargePct,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCarriers = `-- name: ListCarriers :many
 SELECT id, company_id, carrier_name, carrier_code, status, contact_name, contact_email, contact_phone, insurance_provider, insurance_policy_number, insurance_expires_at, created_at, updated_at, created_by, updated_by FROM carriers 
 WHERE company_id = $1 
@@ -1074,41 +983,6 @@ func (q *Queries) ListFleets(ctx context.Context, companyID int64) ([]Fleet, err
 	return items, nil
 }
 
-const listShipmentLines = `-- name: ListShipmentLines :many
-SELECT id, company_id, shipment_id, product_id, quantity, weight_kg, volume_cbm, lot_number, serial_numbers, created_at FROM shipment_lines WHERE shipment_id = $1
-`
-
-func (q *Queries) ListShipmentLines(ctx context.Context, shipmentID int64) ([]ShipmentLine, error) {
-	rows, err := q.db.Query(ctx, listShipmentLines, shipmentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ShipmentLine
-	for rows.Next() {
-		var i ShipmentLine
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.ShipmentID,
-			&i.ProductID,
-			&i.Quantity,
-			&i.WeightKg,
-			&i.VolumeCbm,
-			&i.LotNumber,
-			&i.SerialNumbers,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listShipments = `-- name: ListShipments :many
 SELECT id, company_id, shipment_number, status, shipment_type, origin_warehouse_id, destination_warehouse_id, destination_address, destination_city, destination_country, destination_contact_name, destination_contact_phone, vehicle_id, driver_id, carrier_id, carrier_service_type, planned_dispatch_at, planned_delivery_at, actual_dispatch_at, actual_delivery_at, total_weight_kg, total_volume_cbm, freight_charge, freight_currency, notes, created_at, updated_at, created_by FROM shipments 
 WHERE company_id = $1 
@@ -1171,11 +1045,16 @@ func (q *Queries) ListShipments(ctx context.Context, arg ListShipmentsParams) ([
 }
 
 const listTripStops = `-- name: ListTripStops :many
-SELECT id, company_id, trip_id, shipment_id, stop_sequence, stop_type, warehouse_id, location_address, location_city, location_lat, location_lon, contact_name, contact_phone, planned_arrival_at, actual_arrival_at, actual_departure_at, notes, created_at FROM trip_stops WHERE trip_id = $1 ORDER BY stop_sequence ASC
+SELECT id, company_id, trip_id, shipment_id, stop_sequence, stop_type, warehouse_id, location_address, location_city, location_lat, location_lon, contact_name, contact_phone, planned_arrival_at, actual_arrival_at, actual_departure_at, notes, created_at FROM trip_stops WHERE trip_id = $1 AND company_id = $2 ORDER BY stop_sequence ASC
 `
 
-func (q *Queries) ListTripStops(ctx context.Context, tripID int64) ([]TripStop, error) {
-	rows, err := q.db.Query(ctx, listTripStops, tripID)
+type ListTripStopsParams struct {
+	TripID    int64 `json:"trip_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ListTripStops(ctx context.Context, arg ListTripStopsParams) ([]TripStop, error) {
+	rows, err := q.db.Query(ctx, listTripStops, arg.TripID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1266,13 +1145,18 @@ func (q *Queries) ListTrips(ctx context.Context, arg ListTripsParams) ([]Trip, e
 
 const listVehiclesByFleet = `-- name: ListVehiclesByFleet :many
 SELECT id, company_id, fleet_id, vehicle_registration, vehicle_type, status, max_weight_kg, max_volume_cbm, license_plate, vin, make, model, year_manufactured, last_maintenance_at, next_maintenance_due, insurance_expires_at, gps_device_id, notes, created_at, updated_at, created_by FROM vehicles 
-WHERE fleet_id = $1 
+WHERE fleet_id = $1 AND company_id = $2
   AND status IN ('AVAILABLE', 'IN_USE', 'MAINTENANCE')
 ORDER BY vehicle_registration ASC
 `
 
-func (q *Queries) ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]Vehicle, error) {
-	rows, err := q.db.Query(ctx, listVehiclesByFleet, fleetID)
+type ListVehiclesByFleetParams struct {
+	FleetID   int64 `json:"fleet_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ListVehiclesByFleet(ctx context.Context, arg ListVehiclesByFleetParams) ([]Vehicle, error) {
+	rows, err := q.db.Query(ctx, listVehiclesByFleet, arg.FleetID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1313,7 +1197,7 @@ func (q *Queries) ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]Veh
 	return items, nil
 }
 
-const updateCarrierStatus = `-- name: UpdateCarrierStatus :exec
+const updateCarrierStatus = `-- name: UpdateCarrierStatus :execrows
 UPDATE carriers 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3
@@ -1325,12 +1209,15 @@ type UpdateCarrierStatusParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateCarrierStatus(ctx context.Context, arg UpdateCarrierStatusParams) error {
-	_, err := q.db.Exec(ctx, updateCarrierStatus, arg.ID, arg.Status, arg.CompanyID)
-	return err
+func (q *Queries) UpdateCarrierStatus(ctx context.Context, arg UpdateCarrierStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCarrierStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateDriverStatus = `-- name: UpdateDriverStatus :exec
+const updateDriverStatus = `-- name: UpdateDriverStatus :execrows
 UPDATE drivers 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3
@@ -1342,12 +1229,15 @@ type UpdateDriverStatusParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateDriverStatus(ctx context.Context, arg UpdateDriverStatusParams) error {
-	_, err := q.db.Exec(ctx, updateDriverStatus, arg.ID, arg.Status, arg.CompanyID)
-	return err
+func (q *Queries) UpdateDriverStatus(ctx context.Context, arg UpdateDriverStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateDriverStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateFleetStatus = `-- name: UpdateFleetStatus :exec
+const updateFleetStatus = `-- name: UpdateFleetStatus :execrows
 UPDATE fleets 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3
@@ -1359,12 +1249,15 @@ type UpdateFleetStatusParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateFleetStatus(ctx context.Context, arg UpdateFleetStatusParams) error {
-	_, err := q.db.Exec(ctx, updateFleetStatus, arg.ID, arg.Status, arg.CompanyID)
-	return err
+func (q *Queries) UpdateFleetStatus(ctx context.Context, arg UpdateFleetStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateFleetStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateRouteOptimizationJobStatus = `-- name: UpdateRouteOptimizationJobStatus :exec
+const updateRouteOptimizationJobStatus = `-- name: UpdateRouteOptimizationJobStatus :execrows
 UPDATE logistics_route_optimization_jobs
 SET status = $2, error_message = $3, completed_at = $4
 WHERE id = $1 AND company_id = $5
@@ -1378,18 +1271,21 @@ type UpdateRouteOptimizationJobStatusParams struct {
 	CompanyID    int64              `json:"company_id"`
 }
 
-func (q *Queries) UpdateRouteOptimizationJobStatus(ctx context.Context, arg UpdateRouteOptimizationJobStatusParams) error {
-	_, err := q.db.Exec(ctx, updateRouteOptimizationJobStatus,
+func (q *Queries) UpdateRouteOptimizationJobStatus(ctx context.Context, arg UpdateRouteOptimizationJobStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateRouteOptimizationJobStatus,
 		arg.ID,
 		arg.Status,
 		arg.ErrorMessage,
 		arg.CompletedAt,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateShipmentStatus = `-- name: UpdateShipmentStatus :exec
+const updateShipmentStatus = `-- name: UpdateShipmentStatus :execrows
 UPDATE shipments 
 SET status = $2,
     actual_dispatch_at = CASE
@@ -1410,12 +1306,15 @@ type UpdateShipmentStatusParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateShipmentStatus(ctx context.Context, arg UpdateShipmentStatusParams) error {
-	_, err := q.db.Exec(ctx, updateShipmentStatus, arg.ID, arg.Status, arg.CompanyID)
-	return err
+func (q *Queries) UpdateShipmentStatus(ctx context.Context, arg UpdateShipmentStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateShipmentStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateTripStatus = `-- name: UpdateTripStatus :exec
+const updateTripStatus = `-- name: UpdateTripStatus :execrows
 UPDATE trips 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3
@@ -1427,12 +1326,15 @@ type UpdateTripStatusParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateTripStatus(ctx context.Context, arg UpdateTripStatusParams) error {
-	_, err := q.db.Exec(ctx, updateTripStatus, arg.ID, arg.Status, arg.CompanyID)
-	return err
+func (q *Queries) UpdateTripStatus(ctx context.Context, arg UpdateTripStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateTripStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateVehicleStatus = `-- name: UpdateVehicleStatus :exec
+const updateVehicleStatus = `-- name: UpdateVehicleStatus :execrows
 UPDATE vehicles 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3
@@ -1444,7 +1346,10 @@ type UpdateVehicleStatusParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateVehicleStatus(ctx context.Context, arg UpdateVehicleStatusParams) error {
-	_, err := q.db.Exec(ctx, updateVehicleStatus, arg.ID, arg.Status, arg.CompanyID)
-	return err
+func (q *Queries) UpdateVehicleStatus(ctx context.Context, arg UpdateVehicleStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateVehicleStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

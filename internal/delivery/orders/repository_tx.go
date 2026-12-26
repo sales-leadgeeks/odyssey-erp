@@ -46,59 +46,20 @@ func (t *txRepository) InsertLine(ctx context.Context, line Line) (int64, error)
 	})
 }
 
-// UpdateDeliveryOrder updates delivery order fields.
-// NOTE: Kept as dynamic update to support partial updates via map.
-func (t *txRepository) UpdateDeliveryOrder(ctx context.Context, id int64, updates map[string]interface{}) error {
-	if len(updates) == 0 {
-		return nil
-	}
-
-	var setClauses []string
-	var args []interface{}
-	argPos := 1
-
-	for field, value := range updates {
-		setClauses = append(setClauses, fmt.Sprintf("%s = $%d", field, argPos))
-		args = append(args, value)
-		argPos++
-	}
-
-	setClauses = append(setClauses, fmt.Sprintf("updated_at = $%d", argPos))
-	args = append(args, time.Now())
-	argPos++
-
-	args = append(args, id)
-
-	query := fmt.Sprintf(`
-		UPDATE delivery_orders
-		SET %s
-		WHERE id = $%d
-	`, strings.Join(setClauses, ", "), argPos)
-
-	cmdTag, err := t.tx.Exec(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	if cmdTag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 // UpdateStatus moves the delivery order to `to` with additional fields, only
 // while its status is one of `from` (a conditional UPDATE, which also takes
 // the delivery order row lock). No row matched: ErrStatusChanged.
-func (t *txRepository) UpdateStatus(ctx context.Context, id int64, from []Status, to Status, updates map[string]interface{}) error {
+func (t *txRepository) UpdateStatus(ctx context.Context, companyID, id int64, from []Status, to Status, updates map[string]interface{}) error {
 	fromText := make([]string, len(from))
 	for i, st := range from {
 		fromText[i] = string(st)
 	}
 	setClauses := []string{"status = $3", "updated_at = NOW()"}
-	args := []interface{}{id, fromText, string(to)}
+	args := []interface{}{id, fromText, string(to), companyID}
 	setClauses, args = appendSetClauses(setClauses, args, updates)
 
 	// status::text on both sides: pgx has no codec for arrays of the enum.
-	query := fmt.Sprintf("UPDATE delivery_orders SET %s WHERE id = $1 AND status::text = ANY($2::text[])", strings.Join(setClauses, ", "))
+	query := fmt.Sprintf("UPDATE delivery_orders SET %s WHERE id = $1 AND company_id = $4 AND status::text = ANY($2::text[])", strings.Join(setClauses, ", "))
 	cmdTag, err := t.tx.Exec(ctx, query, args...)
 	if err != nil {
 		return err

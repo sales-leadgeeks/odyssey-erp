@@ -107,13 +107,13 @@ func (h *Handler) build(w http.ResponseWriter, r *http.Request) {
 }
 func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	err := h.service.Cancel(r.Context(), id, taxActorID(r), r.FormValue("reason"))
+	err := h.service.Cancel(r.Context(), taxCompanyID(r), id, taxActorID(r), r.FormValue("reason"))
 	h.redirect(w, r, err, "Tax document cancelled")
 }
 func (h *Handler) replace(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	replacement, _ := strconv.ParseInt(r.FormValue("replacement_id"), 10, 64)
-	err := h.service.Replace(r.Context(), id, replacement, taxActorID(r), r.FormValue("reason"))
+	err := h.service.Replace(r.Context(), taxCompanyID(r), id, replacement, taxActorID(r), r.FormValue("reason"))
 	h.redirect(w, r, err, "Tax document replaced")
 }
 func (h *Handler) export(w http.ResponseWriter, r *http.Request) {

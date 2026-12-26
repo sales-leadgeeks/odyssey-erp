@@ -882,14 +882,14 @@ func (r *PGRepository) ListConnectorDeadLetters(ctx context.Context, limit int) 
 	return items, rows.Err()
 }
 
-func (r *PGRepository) MarkConnectorDeadLetterAlerted(ctx context.Context, deadLetterID int64, at time.Time) error {
+func (r *PGRepository) MarkConnectorDeadLetterAlerted(ctx context.Context, companyID, deadLetterID int64, at time.Time) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE connector_dead_letter_events SET alerted_at = $2, updated_at = $2
-		WHERE id = $1 AND replayed_at IS NULL`, deadLetterID, at)
+		WHERE id = $1 AND company_id = $3 AND replayed_at IS NULL`, deadLetterID, at, companyID)
 	return err
 }
 
-func (r *PGRepository) ReplayConnectorDeadLetter(ctx context.Context, deadLetterID int64) error {
+func (r *PGRepository) ReplayConnectorDeadLetter(ctx context.Context, companyID, deadLetterID int64) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -898,8 +898,8 @@ func (r *PGRepository) ReplayConnectorDeadLetter(ctx context.Context, deadLetter
 	var commandID int64
 	if err := tx.QueryRow(ctx, `
 		SELECT command_id FROM connector_dead_letter_events
-		WHERE id = $1 AND replayed_at IS NULL
-		FOR UPDATE`, deadLetterID).Scan(&commandID); err != nil {
+		WHERE id = $1 AND company_id = $2 AND replayed_at IS NULL
+		FOR UPDATE`, deadLetterID, companyID).Scan(&commandID); err != nil {
 		return err
 	}
 	var updatedID int64

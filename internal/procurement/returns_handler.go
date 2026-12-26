@@ -149,7 +149,7 @@ func (h *Handler) showReturn(w http.ResponseWriter, r *http.Request) {
 		lines, err = h.documentsOf.queries.LinesOfReturn(r.Context(), id)
 	}
 	if err == nil {
-		credits, err = h.documentsOf.queries.CreditsOfReturn(r.Context(), id)
+		credits, err = h.documentsOf.queries.CreditsOfReturn(r.Context(), sqlc.CreditsOfReturnParams{ReturnID: id, CompanyID: companyID})
 	}
 	if err != nil {
 		h.logger.Error("show return to a supplier", slog.Any("error", err))

@@ -19,14 +19,14 @@ func (r *Repository) GenerateCreditNoteNumber(ctx context.Context, companyID int
 	return shared.NextDocumentNumber(ctx, r.pool, shared.CreditNoteNumbers, companyID, time.Now())
 }
 
-func (r *Repository) GetInvoiceCreditAvailable(ctx context.Context, invoiceID int64) (float64, error) {
+func (r *Repository) GetInvoiceCreditAvailable(ctx context.Context, companyID, invoiceID int64) (float64, error) {
 	var available float64
 	err := r.pool.QueryRow(ctx, `
 		SELECT i.total - COALESCE(SUM(a.amount), 0)
 		FROM ar_invoices i
 		LEFT JOIN ar_credit_note_allocations a ON a.ar_invoice_id = i.id
-		WHERE i.id = $1
-		GROUP BY i.id`, invoiceID).Scan(&available)
+		WHERE i.id = $1 AND i.company_id = $2
+		GROUP BY i.id`, invoiceID, companyID).Scan(&available)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrInvoiceNotFound
 	}
@@ -253,7 +253,7 @@ func (r *Repository) CreditNoteCompanyID(ctx context.Context, id int64) (int64, 
 	return companyID, nil
 }
 
-func (r *Repository) GetARCreditNote(ctx context.Context, id int64) (*ARCreditNote, error) {
+func (r *Repository) GetARCreditNote(ctx context.Context, companyID, id int64) (*ARCreditNote, error) {
 	const query = `
 		SELECT cn.id, cn.number, cn.customer_id, cn.ar_invoice_id, cn.return_delivery_order_id,
 		       cn.currency, cn.reason, cn.subtotal, cn.tax_amount, cn.total, cn.status,
@@ -262,12 +262,12 @@ func (r *Repository) GetARCreditNote(ctx context.Context, id int64) (*ARCreditNo
 		FROM ar_credit_notes cn
 		JOIN customers c ON c.id = cn.customer_id
 		JOIN ar_invoices i ON i.id = cn.ar_invoice_id
-		WHERE cn.id = $1`
+		WHERE cn.id = $1 AND cn.company_id = $2`
 	var note ARCreditNote
 	var returnID, postedBy, voidedBy pgtype.Int8
 	var postedAt, voidedAt pgtype.Timestamptz
 	var voidReason pgtype.Text
-	if err := r.pool.QueryRow(ctx, query, id).Scan(
+	if err := r.pool.QueryRow(ctx, query, id, companyID).Scan(
 		&note.ID, &note.Number, &note.CustomerID, &note.ARInvoiceID, &returnID,
 		&note.Currency, &note.Reason, &note.Subtotal, &note.TaxAmount, &note.Total, &note.Status,
 		&postedAt, &postedBy, &voidedAt, &voidedBy, &voidReason,
@@ -295,8 +295,8 @@ func (r *Repository) GetARCreditNote(ctx context.Context, id int64) (*ARCreditNo
 	return &note, nil
 }
 
-func (r *Repository) GetARCreditNoteWithDetails(ctx context.Context, id int64) (*ARCreditNoteWithDetails, error) {
-	note, err := r.GetARCreditNote(ctx, id)
+func (r *Repository) GetARCreditNoteWithDetails(ctx context.Context, companyID, id int64) (*ARCreditNoteWithDetails, error) {
+	note, err := r.GetARCreditNote(ctx, companyID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -478,8 +478,8 @@ func (t *txRepo) insertCreditNoteAllocation(ctx context.Context, id, invoiceID i
 	return err
 }
 
-func (r *Repository) VoidARCreditNote(ctx context.Context, id, voidedBy int64, reason string) error {
-	cmd, err := r.pool.Exec(ctx, `UPDATE ar_credit_notes SET status='VOID', voided_at=NOW(), voided_by=$2, void_reason=$3, updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, id, voidedBy, strings.TrimSpace(reason))
+func (r *Repository) VoidARCreditNote(ctx context.Context, companyID, id, voidedBy int64, reason string) error {
+	cmd, err := r.pool.Exec(ctx, `UPDATE ar_credit_notes SET status='VOID', voided_at=NOW(), voided_by=$2, void_reason=$3, updated_at=NOW() WHERE id=$1 AND company_id=$4 AND status='DRAFT'`, id, voidedBy, strings.TrimSpace(reason), companyID)
 	if err != nil {
 		return err
 	}

@@ -32,7 +32,7 @@ func (s *ContractService) CreateContractDraft(ctx context.Context, input CreateC
 	}
 
 	// Fetch and return the created contract
-	return s.repo.GetContract(ctx, contractID)
+	return s.repo.GetContract(ctx, input.CompanyID, contractID)
 }
 
 // ListContracts returns the company-scoped contract headers used by the
@@ -49,8 +49,8 @@ func (s *ContractService) ListPendingVariances(ctx context.Context, companyID in
 }
 
 // SubmitContractForApproval transitions contract to APPROVAL status
-func (s *ContractService) SubmitContractForApproval(ctx context.Context, contractID int64) error {
-	contract, err := s.repo.GetContract(ctx, contractID)
+func (s *ContractService) SubmitContractForApproval(ctx context.Context, companyID, contractID int64) error {
+	contract, err := s.repo.GetContract(ctx, companyID, contractID)
 	if err != nil {
 		return err
 	}
@@ -59,12 +59,12 @@ func (s *ContractService) SubmitContractForApproval(ctx context.Context, contrac
 		return fmt.Errorf("can only submit DRAFT contracts for approval, current status: %s", contract.Status)
 	}
 
-	return s.repo.UpdateContractStatus(ctx, contractID, ContractStatusApproval)
+	return s.repo.UpdateContractStatus(ctx, companyID, contractID, ContractStatusDraft, ContractStatusApproval)
 }
 
 // ApproveContract transitions contract to ACTIVE status
-func (s *ContractService) ApproveContract(ctx context.Context, contractID int64, approvedBy int64) error {
-	contract, err := s.repo.GetContract(ctx, contractID)
+func (s *ContractService) ApproveContract(ctx context.Context, companyID, contractID int64, approvedBy int64) error {
+	contract, err := s.repo.GetContract(ctx, companyID, contractID)
 	if err != nil {
 		return err
 	}
@@ -73,12 +73,12 @@ func (s *ContractService) ApproveContract(ctx context.Context, contractID int64,
 		return fmt.Errorf("can only approve contracts in APPROVAL status, current status: %s", contract.Status)
 	}
 
-	return s.repo.ApproveContract(ctx, contractID, approvedBy)
+	return s.repo.ApproveContract(ctx, companyID, contractID, approvedBy)
 }
 
 // RejectContract transitions contract back to DRAFT status
-func (s *ContractService) RejectContract(ctx context.Context, contractID int64) error {
-	contract, err := s.repo.GetContract(ctx, contractID)
+func (s *ContractService) RejectContract(ctx context.Context, companyID, contractID int64) error {
+	contract, err := s.repo.GetContract(ctx, companyID, contractID)
 	if err != nil {
 		return err
 	}
@@ -87,12 +87,12 @@ func (s *ContractService) RejectContract(ctx context.Context, contractID int64) 
 		return fmt.Errorf("can only reject contracts in APPROVAL status, current status: %s", contract.Status)
 	}
 
-	return s.repo.UpdateContractStatus(ctx, contractID, ContractStatusDraft)
+	return s.repo.UpdateContractStatus(ctx, companyID, contractID, ContractStatusApproval, ContractStatusDraft)
 }
 
 // TerminateContract transitions contract from ACTIVE to TERMINATED
-func (s *ContractService) TerminateContract(ctx context.Context, contractID int64) error {
-	contract, err := s.repo.GetContract(ctx, contractID)
+func (s *ContractService) TerminateContract(ctx context.Context, companyID, contractID int64) error {
+	contract, err := s.repo.GetContract(ctx, companyID, contractID)
 	if err != nil {
 		return err
 	}
@@ -101,7 +101,7 @@ func (s *ContractService) TerminateContract(ctx context.Context, contractID int6
 		return fmt.Errorf("can only terminate ACTIVE contracts, current status: %s", contract.Status)
 	}
 
-	return s.repo.TerminateContract(ctx, contractID)
+	return s.repo.TerminateContract(ctx, companyID, contractID)
 }
 
 // GetApplicableContractForPO finds the best-matching active contract for a purchase order line
@@ -159,12 +159,12 @@ func (s *ContractService) CheckPOVariances(ctx context.Context, input CheckPOVar
 	}
 
 	// Validate the specified contract
-	contract, err := s.repo.GetContract(ctx, *input.ContractID)
+	contract, err := s.repo.GetContract(ctx, input.CompanyID, *input.ContractID)
 	if err != nil {
 		return nil, err
 	}
-	if contract.CompanyID != input.CompanyID || contract.SupplierID != input.SupplierID {
-		return nil, fmt.Errorf("contract does not belong to the purchase order supplier/company")
+	if contract.SupplierID != input.SupplierID {
+		return nil, fmt.Errorf("contract does not belong to the purchase order supplier")
 	}
 
 	// Check if contract is expired
@@ -251,8 +251,8 @@ func percentageDifference(difference, base accountingmoney.Money) (accountingmon
 }
 
 // RecordContractPriceObservation records this contract into price history for trend tracking
-func (s *ContractService) RecordContractPriceObservation(ctx context.Context, contractID int64) error {
-	contract, err := s.repo.GetContract(ctx, contractID)
+func (s *ContractService) RecordContractPriceObservation(ctx context.Context, companyID, contractID int64) error {
+	contract, err := s.repo.GetContract(ctx, companyID, contractID)
 	if err != nil {
 		return err
 	}

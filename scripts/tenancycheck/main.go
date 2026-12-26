@@ -1,13 +1,28 @@
-// Command tenancycheck flags sqlc queries that look up a row of a
-// company-scoped table by id without comparing company_id with a parameter.
+// Command tenancycheck flags SQL that finds or changes a row of a company
+// without comparing the company with a parameter.
 //
-// It collects the tables that carry a company_id column from
-// migrations/*.up.sql, splits sql/queries/*.sql into "-- name:" blocks and,
-// for every non-INSERT block whose primary table (first FROM or UPDATE target)
-// is company-scoped, reports the block when it filters on "id = <param>" and
-// its filter does not compare a company_id with a parameter. To select the
-// company, or to join by it, says nothing about whose row it is. Known hits live in
+// It collects the tables and views that carry a company_id column from
+// migrations/*.up.sql, and reads the queries in sql/queries/*.sql and the
+// statements that are written in Go, also the known parts of those that are
+// assembled at run time. rowOf in statement.go says what names a row, and
+// saysWhose what counts as its company: that of the row, or of something that
+// it cannot be there without. Known hits would live in
 // scripts/tenancycheck/allowlist.txt as "file:QueryName # reason".
+//
+// It does not see:
+//   - lists that are not limited to a company at all;
+//   - records that have no company_id of their own: the lines of a document, or
+//     those that are of a company through their warehouse or their account;
+//   - statements in Go that are sent to a transaction: it goes on with a row
+//     that it has found before;
+//   - conditions that are collected in a slice and joined with strings.Join, or
+//     written to a strings.Builder; += in the same function it does see;
+//   - a SELECT from a table whose name is filled in at run time; an UPDATE or
+//     DELETE of one counts as that of a company;
+//   - a row that is named by several columns at once, (id, kind) = ($1, $2), or
+//     inside of a function other than CAST;
+//   - what the parts of an OR leave open, but for a company that may be NULL or
+//     is skipped when a parameter is.
 //
 // Exit status: 0 clean, 1 unallowlisted hits, 2 usage or I/O error.
 package main
@@ -22,6 +37,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/odyssey-erp/odyssey-erp/scripts/sqlcheck"
 )
 
 const defaultAllowlist = "scripts/tenancycheck/allowlist.txt"
@@ -44,6 +61,13 @@ func run(root, allowPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "tenancycheck: %v\n", err)
 		return 2
 	}
+	inGo, err := loadGoStatements(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "tenancycheck: %v\n", err)
+		return 2
+	}
+	blocks = append(blocks, inGo...)
+	tables[someTable] = true
 	allow, err := loadAllowlist(filepath.Join(root, allowPath))
 	if err != nil {
 		fmt.Fprintf(stderr, "tenancycheck: %v\n", err)
@@ -58,7 +82,7 @@ func run(root, allowPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s:%d %s %s\n", h.File, h.Line, h.Name, h.Table)
 	}
 	if len(hits) > 0 {
-		fmt.Fprintf(stderr, "tenancycheck: %d by-id quer(ies) on company-scoped tables without company_id; scope them or add \"file:QueryName # reason\" to %s\n", len(hits), allowPath)
+		fmt.Fprintf(stderr, "tenancycheck: %d quer(ies) name a row of a company without its company; compare company_id with a parameter\n", len(hits))
 		return 1
 	}
 	return 0
@@ -70,6 +94,7 @@ type queryBlock struct {
 	Line int    // line of the "-- name:" comment
 	Name string
 	SQL  string // body with comments removed
+	On   string // what a statement in Go is sent to
 }
 
 type hit struct {
@@ -88,16 +113,13 @@ var (
 	alterTableRe  = regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?([\w."]+)([^;]*)`)
 	addCompanyRe  = regexp.MustCompile(`(?i)\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"?company_id"?\s`)
 	dropCompanyRe = regexp.MustCompile(`(?i)\bDROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?"?company_id"?\b`)
+	viewRe        = regexp.MustCompile(`(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w."]+)\s*(?:\([^)]*\)\s*)?AS\b([^;]*)`)
 	renameRe      = regexp.MustCompile(`(?i)^\s*RENAME\s+TO\s+([\w."]+)`)
-	dropTableRe   = regexp.MustCompile(`(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([\w.", ]+?)\s*(?:CASCADE|RESTRICT)?\s*;`)
+	dropTableRe   = regexp.MustCompile(`(?i)\bDROP\s+(?:TABLE|(?:MATERIALIZED\s+)?VIEW)\s+(?:IF\s+EXISTS\s+)?([\w.", ]+?)\s*(?:CASCADE|RESTRICT)?\s*;`)
 	companyColRe  = regexp.MustCompile(`(?i)\bcompany_id\b`)
 	nameRe        = regexp.MustCompile(`^--\s*name:\s*(\w+)\s+:\w+`)
-	insertRe      = regexp.MustCompile(`(?is)^\s*(?:WITH\b.*?\)\s*)?INSERT\s+INTO\b`)
-	targetRe      = regexp.MustCompile(`(?i)\b(FROM|UPDATE)\s+(?:ONLY\s+)?([A-Za-z_"][\w."]*)`)
-	whereRe       = regexp.MustCompile(`(?i)\bWHERE\b`)
-	param         = `(?:\$\d+|@\w+|sqlc\.n?arg\(\s*'?\w+'?\s*\))`
-	companyIsRe   = regexp.MustCompile(`(?i)\bcompany_id\b(?:\s|\)|::\w+|,\s*[\w.$@:]+)*(?:=|IS\s+NOT\s+DISTINCT\s+FROM)\s*(?:ANY\s*\(\s*)?` + param + `|` + param + `(?:::\w+)?\s*(?:=|IS\s+NOT\s+DISTINCT\s+FROM)\s*(?:COALESCE\(\s*)?(?:\w+\.)?company_id\b`)
-	byIDRe        = regexp.MustCompile(`(?i)\bid\s*=\s*(\$\d+|sqlc\.n?arg\(\s*'?\w+'?\s*\)|@\w+)`)
+	// tx, t.tx, tx.tx; the pools are called pool or db
+	inTransactionRe = regexp.MustCompile(`(?i)(^|\.)tx$`)
 )
 
 // Words that can follow FROM/UPDATE without naming a table
@@ -146,8 +168,8 @@ type event struct {
 	apply func()
 }
 
-// applyMigration updates tables with the company_id columns one migration
-// creates, adds, drops or renames, in statement order.
+// applyMigration updates tables, and views, with the company_id columns one
+// migration creates, adds, drops or renames, in statement order.
 func applyMigration(tables map[string]bool, sql string) {
 	sql = stripComments(sql)
 	var events []event
@@ -181,6 +203,15 @@ func applyMigration(tables map[string]bool, sql string) {
 			}})
 		}
 	}
+	for _, m := range viewRe.FindAllStringSubmatchIndex(sql, -1) {
+		name := normalizeName(sql[m[2]:m[3]])
+		body := sql[m[4]:m[5]]
+		events = append(events, event{m[0], func() {
+			if delete(tables, name); returnsCompany(body, tables) {
+				tables[name] = true
+			}
+		}})
+	}
 	for _, m := range dropTableRe.FindAllStringSubmatchIndex(sql, -1) {
 		var names []string
 		for _, n := range strings.Split(sql[m[2]:m[3]], ",") {
@@ -197,6 +228,25 @@ func applyMigration(tables map[string]bool, sql string) {
 	for _, e := range events {
 		e.apply()
 	}
+}
+
+// returnsCompany reports whether the query of a view has a company_id among its columns.
+func returnsCompany(query string, tables map[string]bool) bool {
+	s := scopes(query)[0]
+	at := topLevel(filterRe, s.text)
+	if at == nil {
+		return false
+	}
+	list := s.text[:at[0]]
+	if !strings.Contains(list, "*") {
+		return companyColRe.MatchString(list)
+	}
+	for _, table := range s.tables {
+		if tables[table] {
+			return true
+		}
+	}
+	return companyColRe.MatchString(list)
 }
 
 // parenBody returns the text between the "(" at open and its matching ")".
@@ -240,6 +290,27 @@ func loadQueryBlocks(root, rel string) ([]queryBlock, error) {
 	return blocks, nil
 }
 
+// loadGoStatements returns the SQL that the programs have in Go, named after the function that it is in.
+func loadGoStatements(root string) ([]queryBlock, error) {
+	var blocks []queryBlock
+	for _, dir := range []string{"cmd", "internal", "jobs", "report"} {
+		if _, err := os.Stat(filepath.Join(root, dir)); os.IsNotExist(err) {
+			continue
+		}
+		statements, dynamic, err := sqlcheck.Collect(filepath.Join(root, dir))
+		if err != nil {
+			return nil, fmt.Errorf("reading SQL in %s: %w", dir, err)
+		}
+		for _, s := range append(statements, dynamic...) {
+			if strings.HasPrefix(s.File, "sqlc/") { // generated from sql/queries
+				continue
+			}
+			blocks = append(blocks, queryBlock{File: dir + "/" + s.File, Line: s.Line, Name: s.Func, SQL: stripComments(s.SQL + s.Later), On: s.On})
+		}
+	}
+	return blocks, nil
+}
+
 // parseBlocks splits a sqlc query file into its "-- name:" blocks.
 func parseBlocks(file, content string) []queryBlock {
 	var (
@@ -272,43 +343,17 @@ func parseBlocks(file, content string) []queryBlock {
 	return blocks
 }
 
-// primaryTable returns the first FROM or UPDATE target, or "" for INSERT blocks
-// and blocks without one.
-func primaryTable(sql string) string {
-	if insertRe.MatchString(sql) {
-		return ""
-	}
-	for _, m := range targetRe.FindAllStringSubmatch(sql, -1) {
-		name := normalizeName(m[2])
-		if notTables[name] {
-			continue
-		}
-		return name
-	}
-	return ""
-}
-
-var fromRe = regexp.MustCompile(`(?i)\bFROM\b|\bWHERE\b`)
-
-// afterTarget cuts the list of a SELECT or the SET of an UPDATE off: what is there restricts nothing.
-func afterTarget(sql string) string {
-	if at := fromRe.FindStringIndex(sql); at != nil {
-		return sql[at[0]:]
-	}
-	return ""
-}
-
 // check returns the unallowlisted hits and the allowlist keys that matched
 // no hit, both sorted.
 func check(blocks []queryBlock, tables map[string]bool, allow map[string]bool) ([]hit, []string) {
 	var hits []hit
 	used := map[string]bool{}
 	for _, b := range blocks {
-		table := primaryTable(b.SQL)
-		if table == "" || !tables[table] {
+		if inTransactionRe.MatchString(b.On) {
 			continue
 		}
-		if !whereRe.MatchString(b.SQL) || !byIDRe.MatchString(b.SQL) || companyIsRe.MatchString(afterTarget(b.SQL)) {
+		table := rowOf(b.SQL, tables, strings.HasSuffix(b.File, ".go"))
+		if table == "" {
 			continue
 		}
 		h := hit{File: b.File, Line: b.Line, Name: b.Name, Table: table}

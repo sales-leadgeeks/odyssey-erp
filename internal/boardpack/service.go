@@ -47,12 +47,9 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (BoardPack, err
 	}
 	var varianceMeta map[string]any
 	if req.VarianceSnapshotID != nil {
-		snap, err := s.repo.GetVarianceSnapshot(ctx, *req.VarianceSnapshotID)
+		snap, err := s.repo.GetVarianceSnapshot(ctx, company.ID, *req.VarianceSnapshotID)
 		if err != nil {
 			return BoardPack{}, err
-		}
-		if snap.CompanyID != company.ID {
-			return BoardPack{}, fmt.Errorf("boardpack: variance snapshot bukan milik company")
 		}
 		if strings.ToUpper(strings.TrimSpace(snap.Status)) != "READY" {
 			return BoardPack{}, fmt.Errorf("boardpack: variance snapshot belum siap")
@@ -76,7 +73,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (BoardPack, err
 	return pack, nil
 }
 
-// List returns board packs filtered by company/period/status.
+// List returns the board packs of a company, filtered by period and status.
 func (s *Service) List(ctx context.Context, filter ListFilter) ([]BoardPack, error) {
 	return s.repo.ListBoardPacks(ctx, filter)
 }

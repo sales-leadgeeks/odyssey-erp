@@ -58,7 +58,7 @@ func TestVarianceAndBoardPacksStayInTheirCompany(t *testing.T) {
 	c.do(http.MethodPost, "/variance/snapshots", snapshot, nil)
 	require.EqualValues(t, 1, snapshots())
 	id := f.id(`SELECT id FROM variance_snapshots WHERE rule_id=$1`, rule)
-	require.NoError(t, variance.NewService(variance.NewRepository(f.pool)).ProcessSnapshot(t.Context(), id))
+	require.NoError(t, variance.NewService(variance.NewRepository(f.pool)).ProcessSnapshot(t.Context(), 0, id))
 	export := fmt.Sprintf("/variance/snapshots/%d/export", id)
 	csv := c.do(http.MethodGet, export, nil, nil).Body.String()
 	require.Contains(t, csv, "150.00,100.00,50.00,50.00,true", "50 percent up, flagged from 40")

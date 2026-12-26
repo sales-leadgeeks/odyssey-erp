@@ -9,8 +9,9 @@ INSERT INTO inventory_stock_takes (
 SELECT st.*, w.name as warehouse_name, u.email as creator_email
 FROM inventory_stock_takes st
 JOIN warehouses w ON st.warehouse_id = w.id
+JOIN branches b ON b.id = w.branch_id
 JOIN users u ON st.created_by = u.id
-WHERE st.id = $1;
+WHERE st.id = @id AND b.company_id = @company_id;
 
 -- name: ListStockTakes :many
 SELECT st.*, w.name as warehouse_name
@@ -21,7 +22,7 @@ WHERE b.company_id = @company_id
 ORDER BY st.created_at DESC;
 
 -- name: LockDraftStockTake :one
-SELECT id FROM inventory_stock_takes WHERE id = $1 AND status = 'DRAFT' FOR UPDATE;
+SELECT id FROM inventory_stock_takes t WHERE t.id = @id AND t.status = 'DRAFT' AND t.warehouse_id IN (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = @company_id) FOR UPDATE OF t;
 
 -- name: DeleteStockTakeLine :exec
 DELETE FROM inventory_stock_take_lines WHERE stock_take_id = $1 AND product_id = $2;
@@ -41,9 +42,9 @@ WHERE stl.stock_take_id = $1
 ORDER BY stl.id;
 
 -- name: PostStockTakeHeader :execrows
-UPDATE inventory_stock_takes
-SET status = 'POSTED', posted_by = $2, posted_at = $3
-WHERE id = $1 AND status = 'DRAFT';
+UPDATE inventory_stock_takes t
+SET status = 'POSTED', posted_by = @posted_by, posted_at = @posted_at
+WHERE t.id = @id AND t.status = 'DRAFT' AND t.warehouse_id IN (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = @company_id);
 
 -- name: GetStockValuation :many
 SELECT b.warehouse_id, w.name as warehouse_name, b.product_id, p.name as product_name, p.sku, b.qty, b.avg_cost, (b.qty * b.avg_cost)::numeric(14,2) as total_value

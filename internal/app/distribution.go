@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,18 +68,6 @@ func (g logisticsDistributionGateway) AddShipmentLine(ctx context.Context, input
 		VolumeCbm:  input.VolumeCbm,
 	})
 	return err
-}
-
-func (g logisticsDistributionGateway) GetShipmentLines(ctx context.Context, shipmentID int64) ([]distribution.ShipmentLine, error) {
-	lines, err := g.service.GetShipmentLines(ctx, shipmentID)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]distribution.ShipmentLine, 0, len(lines))
-	for _, line := range lines {
-		result = append(result, distribution.ShipmentLine{ProductID: line.ProductID, Quantity: moneyFloat(line.Quantity.String())})
-	}
-	return result, nil
 }
 
 var carrierServices = []logistics.CarrierServiceType{logistics.CarrierServiceStandard, logistics.CarrierServiceExpress, logistics.CarrierServiceOvernight, logistics.CarrierServiceEconomy}
@@ -169,9 +156,4 @@ func distributionAdjustment(input distribution.InventoryAdjustmentInput) invento
 		RefModule:   input.RefModule,
 		RefID:       input.RefID,
 	}
-}
-
-func moneyFloat(value string) float64 {
-	result, _ := strconv.ParseFloat(value, 64)
-	return result
 }

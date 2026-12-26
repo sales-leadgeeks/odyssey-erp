@@ -455,7 +455,7 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 	adjAt := time.Date(2100+int(n%800), time.Month(1+(n/800)%12), 1, 0, 0, 0, 0, time.UTC)
 	adjID, err := h.inv.CreateAdjustment(ctx, inventory.CreateAdjustmentInput{WarehouseID: f.WarehouseID, AdjustmentAt: adjAt, Note: "QMA hold"}, f.AdminID)
 	require.NoError(t, err)
-	require.NoError(t, h.inv.AddAdjustmentLine(ctx, adjID, inventory.AddAdjustmentLineInput{ProductID: held, Qty: -1, Note: "QMA out"}))
+	require.NoError(t, h.inv.AddAdjustmentLine(ctx, f.CompanyID, adjID, inventory.AddAdjustmentLineInput{ProductID: held, Qty: -1, Note: "QMA out"}))
 	adjPath := fmt.Sprintf("/inventory/adjustments/%d/post", adjID)
 
 	// Delivery order for the held product, created through the route.
@@ -625,8 +625,8 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 		before := h.balance(f.WarehouseID, held)
 		takeID, err := h.inv.CreateStockTake(ctx, inventory.CreateStockTakeInput{WarehouseID: f.WarehouseID, Note: "QMA count", TakenAt: time.Now().UTC(), CreatedBy: f.AdminID})
 		require.NoError(t, err)
-		require.NoError(t, h.inv.AddStockTakeLine(ctx, inventory.AddStockTakeLineInput{StockTakeID: takeID, ProductID: held, PhysicalQty: before - 1, Note: "QMA short"}))
-		require.NoError(t, h.inv.PostStockTake(ctx, takeID, f.AdminID))
+		require.NoError(t, h.inv.AddStockTakeLine(ctx, inventory.AddStockTakeLineInput{CompanyID: f.CompanyID, StockTakeID: takeID, ProductID: held, PhysicalQty: before - 1, Note: "QMA short"}))
+		require.NoError(t, h.inv.PostStockTake(ctx, f.CompanyID, takeID, f.AdminID))
 		require.Equal(t, heldMoves+1, h.moves(held), "the stock take moves the held product")
 		require.InDelta(t, before-1, h.balance(f.WarehouseID, held), 1e-9)
 	})

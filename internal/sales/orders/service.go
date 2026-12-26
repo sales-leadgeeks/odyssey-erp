@@ -204,7 +204,7 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 				line.LineOrder = i + 1
 			}
 
-			_, err := repo.InsertLine(ctx, line)
+			_, err := repo.InsertLine(ctx, req.CompanyID, line)
 			if err != nil {
 				return fmt.Errorf("insert order line: %w", err)
 			}
@@ -333,7 +333,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 				return err
 			}
 			for _, line := range linesToInsert {
-				if _, err := repo.InsertLine(ctx, line); err != nil {
+				if _, err := repo.InsertLine(ctx, companyID, line); err != nil {
 					return err
 				}
 			}
@@ -372,14 +372,14 @@ func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy i
 		if err := repo.LockLines(ctx, id); err != nil {
 			return err
 		}
-		pending, err := repo.CountPendingDeliveries(ctx, id)
+		pending, err := repo.CountPendingDeliveries(ctx, companyID, id)
 		if err != nil {
 			return fmt.Errorf("count pending deliveries: %w", err)
 		}
 		if pending > 0 {
 			return ErrHasDeliveries
 		}
-		open, err := repo.CountOpenDeliveries(ctx, id)
+		open, err := repo.CountOpenDeliveries(ctx, companyID, id)
 		if err != nil {
 			return fmt.Errorf("count open deliveries: %w", err)
 		}

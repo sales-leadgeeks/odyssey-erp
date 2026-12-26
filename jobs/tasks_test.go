@@ -39,10 +39,10 @@ func TestSendEmailTaskCarriesNotificationCorrelationID(t *testing.T) {
 }
 
 func TestNewPayrollPayslipTask(t *testing.T) {
-	task, err := NewPayrollPayslipTask(77)
+	task, err := NewPayrollPayslipTask(7, 77)
 	require.NoError(t, err)
 	require.Equal(t, TaskPayrollPayslipEmail, task.Type())
-	require.JSONEq(t, `{"payslip_id":77}`, string(task.Payload()))
+	require.JSONEq(t, `{"company_id":7,"payslip_id":77}`, string(task.Payload()))
 }
 
 func TestNewDocumentOCRTask(t *testing.T) {

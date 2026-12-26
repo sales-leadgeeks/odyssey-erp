@@ -34,6 +34,7 @@ type Run struct {
 
 type RunLine struct {
 	ID, PayslipID, RunID, EmployeeID int64
+	CompanyID                        int64 // of a payslip that waits for its delivery
 	EmployeeName, Email, PeriodCode  string
 	UserID, ManagerUserID            *int64
 	DepartmentID                     *int64
@@ -78,31 +79,32 @@ type Posting struct {
 	PeriodID int64
 }
 
+// Store keeps runs. One of another company is not found: pgx.ErrNoRows.
 type Store interface {
 	CreateDraft(context.Context, int64, int64, int64) (Run, error)
-	Calculate(context.Context, int64) (Run, error)
-	GetRun(context.Context, int64) (Run, error)
+	Calculate(ctx context.Context, companyID, runID int64) (Run, error)
+	GetRun(ctx context.Context, companyID, runID int64) (Run, error)
 	ListRuns(context.Context, int64) ([]Run, error)
 	// Submit moves a draft run on together with the request that submit makes on
 	// the same transaction.
-	Submit(ctx context.Context, runID int64, seen string, submit func(pgx.Tx, Run) (requestID int64, err error)) error
-	Discard(ctx context.Context, runID, actorID int64) error
-	ResetRejected(context.Context, int64, int64, string) error
+	Submit(ctx context.Context, companyID, runID int64, seen string, submit func(pgx.Tx, Run) (requestID int64, err error)) error
+	Discard(ctx context.Context, companyID, runID, actorID int64) error
+	ResetRejected(ctx context.Context, companyID, runID, actorID int64, note string) error
 	// Post posts an approved run with the journal that is made on the same transaction. A
 	// run that is posted already is returned without its payslips.
-	Post(ctx context.Context, runID int64, journal func(pgx.Tx, Posting) (entryID int64, err error)) (Run, []RunLine, error)
+	Post(ctx context.Context, companyID, runID int64, journal func(pgx.Tx, Posting) (entryID int64, err error)) (Run, []RunLine, error)
 	Pay(ctx context.Context, companyID, actorID, runID, bankAccountID int64, day time.Time, ledger JournalPoster) error
 	UndoPayment(ctx context.Context, companyID, actorID, runID int64, reason string, ledger JournalPoster) error
 	BackToDraft(ctx context.Context, companyID, actorID, runID int64, reason string) error
 	Reverse(ctx context.Context, companyID, actorID, runID int64, reason string, ledger JournalPoster) error
 	PendingPayslips(context.Context, int64) ([]RunLine, error)
-	Payslip(context.Context, int64, int64, bool) (RunLine, error)
-	PaymentInstructions(context.Context, int64) ([]PaymentInstruction, error)
+	Payslip(ctx context.Context, companyID, payslipID, actorID int64, payrollStaff bool) (RunLine, error)
+	PaymentInstructions(ctx context.Context, companyID, runID int64) ([]PaymentInstruction, error)
 }
 
 type ApprovalEngine interface {
 	SubmitTx(context.Context, pgx.Tx, approvals.Submission) (approvals.Request, func(context.Context), error)
-	DecideDocument(ctx context.Context, module string, documentID, actorID int64, decision, note string) (approvals.DecisionResult, error)
+	DecideDocument(ctx context.Context, companyID int64, module string, documentID, actorID int64, decision, note string) (approvals.DecisionResult, error)
 }
 
 type JournalPoster interface {
@@ -126,7 +128,9 @@ type PayslipRecord struct {
 // loaded record, and marks the payslip delivered only after deliver succeeds,
 // all inside one transaction. It returns (false, nil) when the payslip is
 // already delivered or is locked by another in-flight delivery, and
-// ErrPayslipNotFound when no payslip with that ID exists.
+// ErrPayslipNotFound when the company has no payslip with that ID.
 type PayslipStore interface {
-	DeliverPayslipOnce(ctx context.Context, payslipID int64, deliver func(context.Context, PayslipRecord) error) (delivered bool, err error)
+	// CompanyOfPayslip answers for a task that an earlier release has queued without the company.
+	CompanyOfPayslip(ctx context.Context, payslipID int64) (int64, error)
+	DeliverPayslipOnce(ctx context.Context, companyID, payslipID int64, deliver func(context.Context, PayslipRecord) error) (delivered bool, err error)
 }

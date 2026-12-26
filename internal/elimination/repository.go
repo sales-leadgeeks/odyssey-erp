@@ -217,9 +217,9 @@ func (r *Repository) InTx(ctx context.Context, ruleID int64, fn func(tx pgx.Tx, 
 	})
 }
 
-// Source returns the module and id under which the journal of a run was posted.
-func (r *Repository) Source(ctx context.Context, runID int64) (string, uuid.UUID, error) {
-	row, err := r.queries.EliminationSource(ctx, runID)
+// Source returns the module and id under which the journal of a run was posted that is about the company.
+func (r *Repository) Source(ctx context.Context, companyID, runID int64) (string, uuid.UUID, error) {
+	row, err := r.queries.EliminationSource(ctx, sqlc.EliminationSourceParams{RunID: runID, CompanyID: companyID})
 	return row.SourceModule, uuid.UUID(row.SourceID.Bytes), err
 }
 
@@ -246,9 +246,9 @@ func (r *Repository) LoadAccountingPeriod(ctx context.Context, companyID, id int
 	return mapPeriod(sqlc.ElimRunPeriodRow(row), err)
 }
 
-// RunPeriod returns the month of a run for posting. Whoever asks has checked the run.
-func (r *Repository) RunPeriod(ctx context.Context, runID int64) (PeriodView, error) {
-	return mapPeriod(r.queries.ElimRunPeriod(ctx, runID))
+// RunPeriod returns the month of a run for posting. The company is on one side of its rule.
+func (r *Repository) RunPeriod(ctx context.Context, companyID, runID int64) (PeriodView, error) {
+	return mapPeriod(r.queries.ElimRunPeriod(ctx, sqlc.ElimRunPeriodParams{RunID: runID, CompanyID: companyID}))
 }
 
 func mapPeriod(row sqlc.ElimRunPeriodRow, err error) (PeriodView, error) {

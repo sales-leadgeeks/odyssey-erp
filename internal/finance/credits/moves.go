@@ -181,7 +181,7 @@ func (m Mover) Untax(ctx context.Context, tx pgx.Tx, invoiceID int64, net *fx.De
 // off takes amount of what a payment settles off an invoice, together with the tax that was withheld for net of its
 // value without VAT, or if it is all of it with all of the tax. A payment that is nothing but tax only has that.
 func (m Mover) off(ctx context.Context, tx pgx.Tx, paymentID, invoiceID int64, amount, net fx.Decimal, actorID int64) error {
-	if err := lock(ctx, tx, m.Side, paymentID); err != nil {
+	if _, err := tx.Exec(ctx, m.sql(`UPDATE {ar}_payments SET updated_at=NOW() WHERE id=$1`), paymentID); err != nil {
 		return err
 	}
 	if err := m.rated(ctx, tx, paymentID, invoiceID); err != nil {

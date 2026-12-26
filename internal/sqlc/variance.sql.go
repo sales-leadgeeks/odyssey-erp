@@ -52,6 +52,18 @@ func (q *Queries) AggregateBalances(ctx context.Context, arg AggregateBalancesPa
 	return items, nil
 }
 
+const companyOfSnapshot = `-- name: CompanyOfSnapshot :one
+SELECT c.id FROM companies c JOIN variance_rules vr ON vr.company_id = c.id JOIN variance_snapshots vs ON vs.rule_id = vr.id WHERE vs.id = $1
+`
+
+// Nothing but the company, for a task that an earlier release has queued without it.
+func (q *Queries) CompanyOfSnapshot(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, companyOfSnapshot, id)
+	var id_2 int64
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const countSnapshots = `-- name: CountSnapshots :one
 SELECT COUNT(*) FROM variance_snapshots vs JOIN variance_rules vr ON vr.id = vs.rule_id WHERE vr.company_id = $1
 `
@@ -70,8 +82,13 @@ SELECT vs.id, vs.rule_id, vs.period_id, vs.status, vs.generated_at, vs.generated
        vr.threshold_amount, vr.threshold_percent, vr.is_active, vr.created_by, vr.created_at
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
-WHERE vs.id = $1
+WHERE vs.id = $1 AND vr.company_id = $2
 `
+
+type GetSnapshotParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetSnapshotRow struct {
 	ID               int64                  `json:"id"`
@@ -98,8 +115,8 @@ type GetSnapshotRow struct {
 	CreatedAt_2      pgtype.Timestamptz     `json:"created_at_2"`
 }
 
-func (q *Queries) GetSnapshot(ctx context.Context, id int64) (GetSnapshotRow, error) {
-	row := q.db.QueryRow(ctx, getSnapshot, id)
+func (q *Queries) GetSnapshot(ctx context.Context, arg GetSnapshotParams) (GetSnapshotRow, error) {
+	row := q.db.QueryRow(ctx, getSnapshot, arg.ID, arg.CompanyID)
 	var i GetSnapshotRow
 	err := row.Scan(
 		&i.ID,

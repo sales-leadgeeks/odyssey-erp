@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -21,8 +21,6 @@ type Repository interface {
 
 	// Rate Cards
 	CreateRateCard(ctx context.Context, input CreateRateCardInput) (int64, error)
-	GetApplicableRateCard(ctx context.Context, carrierID int64, fromCity, toCity string, weightKg, volumeCbm float64) (*CarrierRateCard, error)
-	ListRateCards(ctx context.Context, carrierID int64) ([]*CarrierRateCard, error)
 
 	// Fleets
 	CreateFleet(ctx context.Context, input CreateFleetInput) (int64, error)
@@ -33,7 +31,7 @@ type Repository interface {
 	// Vehicles
 	CreateVehicle(ctx context.Context, input CreateVehicleInput) (int64, error)
 	GetVehicle(ctx context.Context, companyID, vehicleID int64) (*Vehicle, error)
-	ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]*Vehicle, error)
+	ListVehiclesByFleet(ctx context.Context, companyID, fleetID int64) ([]*Vehicle, error)
 	ListAvailableVehicles(ctx context.Context, companyID int64) ([]*Vehicle, error)
 	UpdateVehicleStatus(ctx context.Context, companyID, vehicleID int64, status VehicleStatus) error
 
@@ -53,7 +51,6 @@ type Repository interface {
 
 	// Shipment Lines
 	AddShipmentLine(ctx context.Context, input AddShipmentLineInput) (int64, error)
-	GetShipmentLines(ctx context.Context, shipmentID int64) ([]*ShipmentLine, error)
 
 	// Trips
 	CreateTrip(ctx context.Context, input CreateTripInput) (int64, error)
@@ -64,8 +61,7 @@ type Repository interface {
 
 	// Trip Stops
 	AddTripStop(ctx context.Context, input AddTripStopInput) (int64, error)
-	GetTripStops(ctx context.Context, tripID int64) ([]*TripStop, error)
-	UpdateTripStopActualTimes(ctx context.Context, stopID int64, arrivedAt, departedAt *time.Time) error
+	GetTripStops(ctx context.Context, companyID, tripID int64) ([]*TripStop, error)
 
 	// Route Optimization
 	CreateRouteOptimizationJob(ctx context.Context, job RouteOptimizationJob) (int64, error)
@@ -151,11 +147,11 @@ func (r *LogisticsRepository) ListCarriers(ctx context.Context, companyID int64,
 
 func (r *LogisticsRepository) UpdateCarrierStatus(ctx context.Context, companyID, carrierID int64, status CarrierStatus) error {
 	queries := sqlc.New(r.db)
-	return queries.UpdateCarrierStatus(ctx, sqlc.UpdateCarrierStatusParams{
+	return shared.Changed(queries.UpdateCarrierStatus(ctx, sqlc.UpdateCarrierStatusParams{
 		ID:        carrierID,
 		CompanyID: companyID,
 		Status:    string(status),
-	})
+	}))
 }
 
 func mapCarrier(c sqlc.Carrier) *Carrier {
@@ -221,54 +217,6 @@ func (r *LogisticsRepository) CreateRateCard(ctx context.Context, input CreateRa
 	})
 }
 
-func (r *LogisticsRepository) GetApplicableRateCard(ctx context.Context, carrierID int64, fromCity, toCity string, weightKg, volumeCbm float64) (*CarrierRateCard, error) {
-	queries := sqlc.New(r.db)
-	c, err := queries.GetCarrierApplicableRateCard(ctx, sqlc.GetCarrierApplicableRateCardParams{
-		CarrierID:     carrierID,
-		RouteFromCity: fromCity,
-		RouteToCity:   toCity,
-		WeightFrom:    floatToNumeric(weightKg),
-		VolumeFrom:    floatToNumeric(volumeCbm),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mapRateCard(c), nil
-}
-
-func (r *LogisticsRepository) ListRateCards(ctx context.Context, carrierID int64) ([]*CarrierRateCard, error) {
-	queries := sqlc.New(r.db)
-	rows, err := queries.ListCarrierRateCards(ctx, carrierID)
-	if err != nil {
-		return nil, err
-	}
-
-	var res []*CarrierRateCard
-	for _, row := range rows {
-		res = append(res, mapRateCard(row))
-	}
-	return res, nil
-}
-
-func mapRateCard(c sqlc.CarrierRateCard) *CarrierRateCard {
-	// Dummy conversion from pgtype.Numeric to accountingmoney.Money, since our domain expects Money.
-	// Normally we'd do a real parse. For this system, we parse as string.
-	// accountingmoney.Parse is usually something like: amount, _ := accountingmoney.Parse("...", 4)
-	return &CarrierRateCard{
-		ID:            c.ID,
-		CompanyID:     c.CompanyID,
-		CarrierID:     c.CarrierID,
-		RouteFromCity: c.RouteFromCity,
-		RouteTCity:    c.RouteToCity,
-		// Omitted mapping the money fields cleanly for brevity; would use proper numeric->Money conversion
-		RateUnit:      RateUnit(c.RateUnit),
-		Currency:      c.Currency,
-		EffectiveFrom: c.EffectiveFrom.Time,
-		EffectiveTo:   optDateToTime(c.EffectiveTo),
-		CreatedAt:     c.CreatedAt.Time,
-	}
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // FLEET OPERATIONS
 // ═══════════════════════════════════════════════════════════════════════════
@@ -327,11 +275,11 @@ func (r *LogisticsRepository) ListFleets(ctx context.Context, companyID int64) (
 
 func (r *LogisticsRepository) UpdateFleetStatus(ctx context.Context, companyID, fleetID int64, status FleetStatus) error {
 	queries := sqlc.New(r.db)
-	return queries.UpdateFleetStatus(ctx, sqlc.UpdateFleetStatusParams{
+	return shared.Changed(queries.UpdateFleetStatus(ctx, sqlc.UpdateFleetStatusParams{
 		ID:        fleetID,
 		CompanyID: companyID,
 		Status:    string(status),
-	})
+	}))
 }
 
 func mapFleet(f sqlc.Fleet) *Fleet {
@@ -411,9 +359,9 @@ func (r *LogisticsRepository) GetVehicle(ctx context.Context, companyID, vehicle
 	return mapVehicle(v), nil
 }
 
-func (r *LogisticsRepository) ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]*Vehicle, error) {
+func (r *LogisticsRepository) ListVehiclesByFleet(ctx context.Context, companyID, fleetID int64) ([]*Vehicle, error) {
 	queries := sqlc.New(r.db)
-	rows, err := queries.ListVehiclesByFleet(ctx, fleetID)
+	rows, err := queries.ListVehiclesByFleet(ctx, sqlc.ListVehiclesByFleetParams{FleetID: fleetID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -441,11 +389,11 @@ func (r *LogisticsRepository) ListAvailableVehicles(ctx context.Context, company
 
 func (r *LogisticsRepository) UpdateVehicleStatus(ctx context.Context, companyID, vehicleID int64, status VehicleStatus) error {
 	queries := sqlc.New(r.db)
-	return queries.UpdateVehicleStatus(ctx, sqlc.UpdateVehicleStatusParams{
+	return shared.Changed(queries.UpdateVehicleStatus(ctx, sqlc.UpdateVehicleStatusParams{
 		ID:        vehicleID,
 		CompanyID: companyID,
 		Status:    string(status),
-	})
+	}))
 }
 
 func mapVehicle(v sqlc.Vehicle) *Vehicle {
@@ -550,11 +498,11 @@ func (r *LogisticsRepository) ListAvailableDrivers(ctx context.Context, companyI
 
 func (r *LogisticsRepository) UpdateDriverStatus(ctx context.Context, companyID, driverID int64, status DriverStatus) error {
 	queries := sqlc.New(r.db)
-	return queries.UpdateDriverStatus(ctx, sqlc.UpdateDriverStatusParams{
+	return shared.Changed(queries.UpdateDriverStatus(ctx, sqlc.UpdateDriverStatusParams{
 		ID:        driverID,
 		CompanyID: companyID,
 		Status:    string(status),
-	})
+	}))
 }
 
 func mapDriver(d sqlc.Driver) *Driver {
@@ -649,11 +597,11 @@ func (r *LogisticsRepository) ListShipments(ctx context.Context, companyID int64
 
 func (r *LogisticsRepository) UpdateShipmentStatus(ctx context.Context, companyID, shipmentID int64, status ShipmentStatus) error {
 	queries := sqlc.New(r.db)
-	return queries.UpdateShipmentStatus(ctx, sqlc.UpdateShipmentStatusParams{
+	return shared.Changed(queries.UpdateShipmentStatus(ctx, sqlc.UpdateShipmentStatusParams{
 		ID:        shipmentID,
 		CompanyID: companyID,
 		Status:    string(status),
-	})
+	}))
 }
 
 func (r *LogisticsRepository) UpdateShipmentDispatch(ctx context.Context, companyID, shipmentID int64, vehicleID *int64, driverID *int64, carrierID *int64, carrierService *CarrierServiceType) error {
@@ -663,20 +611,20 @@ func (r *LogisticsRepository) UpdateShipmentDispatch(ctx context.Context, compan
 		if carrierService != nil {
 			cs = string(*carrierService)
 		}
-		return queries.AssignShipmentTransportCarrier(ctx, sqlc.AssignShipmentTransportCarrierParams{
+		return shared.Changed(queries.AssignShipmentTransportCarrier(ctx, sqlc.AssignShipmentTransportCarrierParams{
 			ID:                 shipmentID,
 			CompanyID:          companyID,
 			CarrierID:          pgtype.Int8{Int64: *carrierID, Valid: true},
 			CarrierServiceType: pgtype.Text{String: cs, Valid: cs != ""},
-		})
+		}))
 	}
 	if vehicleID != nil && driverID != nil {
-		return queries.AssignShipmentTransportFleet(ctx, sqlc.AssignShipmentTransportFleetParams{
+		return shared.Changed(queries.AssignShipmentTransportFleet(ctx, sqlc.AssignShipmentTransportFleetParams{
 			ID:        shipmentID,
 			CompanyID: companyID,
 			VehicleID: pgtype.Int8{Int64: *vehicleID, Valid: true},
 			DriverID:  pgtype.Int8{Int64: *driverID, Valid: true},
-		})
+		}))
 	}
 	return fmt.Errorf("must provide either carrierID or vehicleID+driverID")
 }
@@ -772,42 +720,6 @@ func (r *LogisticsRepository) AddShipmentLine(ctx context.Context, input AddShip
 	})
 }
 
-func (r *LogisticsRepository) GetShipmentLines(ctx context.Context, shipmentID int64) ([]*ShipmentLine, error) {
-	queries := sqlc.New(r.db)
-	rows, err := queries.ListShipmentLines(ctx, shipmentID)
-	if err != nil {
-		return nil, err
-	}
-
-	var res []*ShipmentLine
-	for _, row := range rows {
-		quantity, err := numericToMoney(row.Quantity, 4)
-		if err != nil {
-			return nil, err
-		}
-		weight, err := optionalNumericToMoney(row.WeightKg, 4)
-		if err != nil {
-			return nil, err
-		}
-		volume, err := optionalNumericToMoney(row.VolumeCbm, 4)
-		if err != nil {
-			return nil, err
-		}
-		res = append(res, &ShipmentLine{
-			ID:         row.ID,
-			CompanyID:  row.CompanyID,
-			ShipmentID: row.ShipmentID,
-			ProductID:  row.ProductID,
-			Quantity:   quantity,
-			WeightKg:   weight,
-			VolumeCbm:  volume,
-			LotNumber:  row.LotNumber.String,
-			CreatedAt:  row.CreatedAt.Time,
-		})
-	}
-	return res, nil
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // TRIP OPERATIONS
 // ═══════════════════════════════════════════════════════════════════════════
@@ -871,15 +783,15 @@ func (r *LogisticsRepository) ListTrips(ctx context.Context, companyID int64, st
 
 func (r *LogisticsRepository) UpdateTripStatus(ctx context.Context, companyID, tripID int64, status TripStatus) error {
 	queries := sqlc.New(r.db)
-	return queries.UpdateTripStatus(ctx, sqlc.UpdateTripStatusParams{
+	return shared.Changed(queries.UpdateTripStatus(ctx, sqlc.UpdateTripStatusParams{
 		ID:        tripID,
 		CompanyID: companyID,
 		Status:    string(status),
-	})
+	}))
 }
 
 func (r *LogisticsRepository) UpdateTripStatusAt(ctx context.Context, companyID, tripID int64, status TripStatus, at time.Time) error {
-	_, err := r.db.Exec(ctx, `
+	return shared.ChangedBy(r.db.Exec(ctx, `
 		UPDATE trips
 		SET status = $2,
 		    actual_start_at = CASE
@@ -892,8 +804,7 @@ func (r *LogisticsRepository) UpdateTripStatusAt(ctx context.Context, companyID,
 		    END,
 		    updated_at = NOW()
 		WHERE id = $1 AND company_id = $4
-	`, tripID, string(status), at.UTC(), companyID)
-	return err
+	`, tripID, string(status), at.UTC(), companyID))
 }
 
 func mapTrip(t sqlc.Trip) *Trip {
@@ -966,9 +877,9 @@ func (r *LogisticsRepository) AddTripStop(ctx context.Context, input AddTripStop
 	})
 }
 
-func (r *LogisticsRepository) GetTripStops(ctx context.Context, tripID int64) ([]*TripStop, error) {
+func (r *LogisticsRepository) GetTripStops(ctx context.Context, companyID, tripID int64) ([]*TripStop, error) {
 	queries := sqlc.New(r.db)
-	rows, err := queries.ListTripStops(ctx, tripID)
+	rows, err := queries.ListTripStops(ctx, sqlc.ListTripStopsParams{TripID: tripID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -1005,16 +916,6 @@ func (r *LogisticsRepository) GetTripStops(ctx context.Context, tripID int64) ([
 		})
 	}
 	return res, nil
-}
-
-func (r *LogisticsRepository) UpdateTripStopActualTimes(ctx context.Context, stopID int64, arrivedAt, departedAt *time.Time) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE trip_stops
-		SET actual_arrival_at = COALESCE($2, actual_arrival_at),
-		    actual_departure_at = COALESCE($3, actual_departure_at)
-		WHERE id = $1
-	`, stopID, arrivedAt, departedAt)
-	return err
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1065,13 +966,13 @@ func (r *LogisticsRepository) UpdateRouteOptimizationJobStatus(ctx context.Conte
 		errStr = pgtype.Text{String: errorMessage, Valid: true}
 	}
 
-	return queries.UpdateRouteOptimizationJobStatus(ctx, sqlc.UpdateRouteOptimizationJobStatusParams{
+	return shared.Changed(queries.UpdateRouteOptimizationJobStatus(ctx, sqlc.UpdateRouteOptimizationJobStatusParams{
 		ID:           jobID,
 		CompanyID:    companyID,
 		Status:       status,
 		ErrorMessage: errStr,
 		CompletedAt:  timeToTimestamptz(completedAt),
-	})
+	}))
 }
 
 func (r *LogisticsRepository) CreateRouteSequence(ctx context.Context, seq RouteSequence) (int64, error) {
@@ -1151,29 +1052,4 @@ func optFloatToNumeric(f *float64) pgtype.Numeric {
 	var n pgtype.Numeric
 	_ = n.Scan(fmt.Sprintf("%f", *f))
 	return n
-}
-
-func numericToMoney(n pgtype.Numeric, scale int) (accountingmoney.Money, error) {
-	if !n.Valid {
-		return accountingmoney.Money{}, nil
-	}
-	f, err := n.Float64Value()
-	if err != nil {
-		return accountingmoney.Money{}, err
-	}
-	if !f.Valid {
-		return accountingmoney.Money{}, nil
-	}
-	return accountingmoney.Parse(fmt.Sprintf("%.*f", scale, f.Float64), scale)
-}
-
-func optionalNumericToMoney(n pgtype.Numeric, scale int) (*accountingmoney.Money, error) {
-	if !n.Valid {
-		return nil, nil
-	}
-	m, err := numericToMoney(n, scale)
-	if err != nil {
-		return nil, err
-	}
-	return &m, nil
 }

@@ -50,7 +50,11 @@ SELECT vs.id, vs.rule_id, vs.period_id, vs.status, vs.generated_at, vs.generated
        vr.threshold_amount, vr.threshold_percent, vr.is_active, vr.created_by, vr.created_at
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
-WHERE vs.id = $1;
+WHERE vs.id = @id AND vr.company_id = @company_id;
+
+-- name: CompanyOfSnapshot :one
+-- Nothing but the company, for a task that an earlier release has queued without it.
+SELECT c.id FROM companies c JOIN variance_rules vr ON vr.company_id = c.id JOIN variance_snapshots vs ON vs.rule_id = vr.id WHERE vs.id = @id;
 
 -- name: VarUpdateStatus :exec
 UPDATE variance_snapshots SET status = $2, updated_at = NOW() WHERE id = $1;

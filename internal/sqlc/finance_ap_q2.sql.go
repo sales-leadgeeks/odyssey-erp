@@ -576,7 +576,7 @@ func (q *Queries) ListMatchingRunLines(ctx context.Context, apMatchingRunID int6
 const lockInvoicesOfReceipts = `-- name: LockInvoicesOfReceipts :exec
 SELECT 1 FROM ap_invoices i WHERE i.id IN (
     SELECT l.ap_invoice_id FROM ap_invoice_lines l WHERE l.grn_line_id = ANY($1::bigint[])
-    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY($2::bigint[])) AND i.company_id = $3::bigint
+    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY($2::bigint[]) AND v.company_id = $3::bigint) AND i.company_id = $3::bigint
 ORDER BY i.id FOR UPDATE
 `
 
@@ -623,8 +623,14 @@ SELECT r.id AS run_id, r.status, r.action_recommended, i.total::text AS total, i
         AND NOT EXISTS (SELECT 1 FROM ap_matching_run_lines l WHERE l.ap_matching_run_id = r.id AND l.invoice_tax_pct IS NULL))::bool AS accepted
 FROM ap_invoices i
 JOIN LATERAL (SELECT id, ap_invoice_id, policy_id, status, invoice_total, po_total, grn_total, reasons, action_recommended, run_at, run_by FROM ap_matching_runs x WHERE x.ap_invoice_id = i.id ORDER BY x.run_at DESC, x.id DESC LIMIT 1) r ON TRUE
-WHERE i.id = $1
+JOIN suppliers s ON s.id = i.supplier_id
+WHERE i.id = $1 AND COALESCE(i.company_id, s.company_id) = $2::bigint
 `
+
+type MatchingStandingParams struct {
+	InvoiceID int64 `json:"invoice_id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type MatchingStandingRow struct {
 	RunID             int64  `json:"run_id"`
@@ -643,8 +649,8 @@ type MatchingStandingRow struct {
 // not been changed since. The order has moved if something else was billed for it, or goods went
 // back; more has arrived is good news. Runs of earlier releases said less, and what was
 // accepted under their rules, by anybody and without a reason, does not count.
-func (q *Queries) MatchingStanding(ctx context.Context, id int64) (MatchingStandingRow, error) {
-	row := q.db.QueryRow(ctx, matchingStanding, id)
+func (q *Queries) MatchingStanding(ctx context.Context, arg MatchingStandingParams) (MatchingStandingRow, error) {
+	row := q.db.QueryRow(ctx, matchingStanding, arg.InvoiceID, arg.CompanyID)
 	var i MatchingStandingRow
 	err := row.Scan(
 		&i.RunID,

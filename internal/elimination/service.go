@@ -139,7 +139,7 @@ func (s *Service) PostRun(ctx context.Context, companies Reach, id int64, actorI
 		if summary.Eliminated.IsZero() {
 			return ErrNoElimination
 		}
-		period, err := repo.RunPeriod(ctx, run.ID)
+		period, err := repo.RunPeriod(ctx, companies.Active, run.ID)
 		if err != nil {
 			return err
 		}
@@ -182,11 +182,11 @@ func (s *Service) ReverseRun(ctx context.Context, companies Reach, id int64, act
 		if run.Status != RunStatusPosted || run.JournalEntry == nil {
 			return ErrInvalidStatus
 		}
-		period, err := repo.RunPeriod(ctx, run.ID)
+		period, err := repo.RunPeriod(ctx, companies.Active, run.ID)
 		if err != nil {
 			return err
 		}
-		module, source, err := repo.Source(ctx, run.ID)
+		module, source, err := repo.Source(ctx, companies.Active, run.ID)
 		if err != nil {
 			return err
 		}

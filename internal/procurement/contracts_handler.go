@@ -2,6 +2,7 @@ package procurement
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -82,7 +83,7 @@ func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getContract(w http.ResponseWriter, r *http.Request) {
 	contractID := routeInt64(r, "id")
-	contract, err := h.contracts.repo.GetContract(r.Context(), contractID)
+	contract, err := h.contracts.repo.GetContract(r.Context(), currentCompany(r), contractID)
 	if err != nil {
 		h.contractError(w, err)
 		return
@@ -115,12 +116,12 @@ func (h *Handler) approveContract(w http.ResponseWriter, r *http.Request) {
 	contractID := routeInt64(r, "id")
 	approvedBy := currentUser(r)
 
-	if err := h.contracts.ApproveContract(r.Context(), contractID, approvedBy); err != nil {
+	if err := h.contracts.ApproveContract(r.Context(), currentCompany(r), contractID, approvedBy); err != nil {
 		h.contractError(w, err)
 		return
 	}
 
-	contract, err := h.contracts.repo.GetContract(r.Context(), contractID)
+	contract, err := h.contracts.repo.GetContract(r.Context(), currentCompany(r), contractID)
 	if err != nil {
 		h.contractError(w, err)
 		return
@@ -132,7 +133,7 @@ func (h *Handler) approveContract(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) rejectContract(w http.ResponseWriter, r *http.Request) {
 	contractID := routeInt64(r, "id")
 
-	if err := h.contracts.RejectContract(r.Context(), contractID); err != nil {
+	if err := h.contracts.RejectContract(r.Context(), currentCompany(r), contractID); err != nil {
 		h.contractError(w, err)
 		return
 	}
@@ -143,7 +144,7 @@ func (h *Handler) rejectContract(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) terminateContract(w http.ResponseWriter, r *http.Request) {
 	contractID := routeInt64(r, "id")
 
-	if err := h.contracts.TerminateContract(r.Context(), contractID); err != nil {
+	if err := h.contracts.TerminateContract(r.Context(), currentCompany(r), contractID); err != nil {
 		h.contractError(w, err)
 		return
 	}
@@ -198,7 +199,7 @@ func (h *Handler) createScorecard(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getScorecard(w http.ResponseWriter, r *http.Request) {
 	scorecardID := routeInt64(r, "id")
-	scorecard, err := h.scorecards.repo.GetScorecard(r.Context(), scorecardID)
+	scorecard, err := h.scorecards.repo.GetScorecard(r.Context(), currentCompany(r), scorecardID)
 	if err != nil {
 		h.scorecardError(w, err)
 		return
@@ -210,12 +211,12 @@ func (h *Handler) publishScorecard(w http.ResponseWriter, r *http.Request) {
 	scorecardID := routeInt64(r, "id")
 	publishedBy := currentUser(r)
 
-	if err := h.scorecards.PublishScorecard(r.Context(), scorecardID, publishedBy); err != nil {
+	if err := h.scorecards.PublishScorecard(r.Context(), currentCompany(r), scorecardID, publishedBy); err != nil {
 		h.scorecardError(w, err)
 		return
 	}
 
-	scorecard, err := h.scorecards.repo.GetScorecard(r.Context(), scorecardID)
+	scorecard, err := h.scorecards.repo.GetScorecard(r.Context(), currentCompany(r), scorecardID)
 	if err != nil {
 		h.scorecardError(w, err)
 		return
@@ -260,7 +261,7 @@ func (h *Handler) createPOVariance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	variance, err := h.contracts.repo.GetPOVariance(r.Context(), varianceID)
+	variance, err := h.contracts.repo.GetPOVariance(r.Context(), currentCompany(r), varianceID)
 	if err != nil {
 		h.contractError(w, err)
 		return
@@ -273,12 +274,12 @@ func (h *Handler) approvePOVariance(w http.ResponseWriter, r *http.Request) {
 	varianceID := routeInt64(r, "id")
 	approvedBy := currentUser(r)
 
-	if err := h.contracts.repo.ApprovePOVariance(r.Context(), varianceID, approvedBy); err != nil {
+	if err := h.contracts.repo.ApprovePOVariance(r.Context(), currentCompany(r), varianceID, approvedBy); err != nil {
 		h.contractError(w, err)
 		return
 	}
 
-	variance, err := h.contracts.repo.GetPOVariance(r.Context(), varianceID)
+	variance, err := h.contracts.repo.GetPOVariance(r.Context(), currentCompany(r), varianceID)
 	if err != nil {
 		h.contractError(w, err)
 		return
@@ -313,11 +314,14 @@ func (h *Handler) contractUnavailable(w http.ResponseWriter) bool {
 }
 
 func (h *Handler) contractError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrNotFound) {
+		err = shared.ErrNotFound
+	}
 	shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 }
 
 func (h *Handler) scorecardError(w http.ResponseWriter, err error) {
-	shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+	h.contractError(w, err)
 }
 
 func writeContractJSON(w http.ResponseWriter, status int, v interface{}) {

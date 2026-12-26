@@ -18,53 +18,50 @@ import (
 
 // Repository defines data access for distribution planning. The repository
 // exposes distribution-owned types only; SQL and pgx types stay below this
-// boundary.
+// boundary. A record is found and changed in its company only.
 type Repository interface {
 	InTx(ctx context.Context, do func(Repository, pgx.Tx) error) error
 	CreatePlanningHorizon(context.Context, CreatePlanningHorizonInput) (int64, error)
-	GetPlanningHorizon(context.Context, int64) (*PlanningHorizon, error)
+	GetPlanningHorizon(ctx context.Context, companyID, id int64) (*PlanningHorizon, error)
 	ListPlanningHorizons(context.Context, int64) ([]*PlanningHorizon, error)
-	UpdatePlanningHorizonStatus(context.Context, int64, HorizonStatus) error
 
 	CreatePlanningRule(context.Context, CreatePlanningRuleInput) (int64, error)
-	GetPlanningRule(context.Context, int64) (*PlanningRule, error)
-	ListPlanningRules(context.Context, int64) ([]*PlanningRule, error)
+	GetPlanningRule(ctx context.Context, companyID, id int64) (*PlanningRule, error)
 	// CompanyRules lists the active rules of a company, of one warehouse unless it is 0.
 	CompanyRules(ctx context.Context, companyID, warehouseID int64) ([]*PlanningRule, error)
-	UpdateRuleActive(context.Context, int64, bool) error
+	UpdateRuleActive(ctx context.Context, companyID, id int64, active bool) error
 
 	CreateLoad(context.Context, CreateLoadInput) (int64, error)
-	GetLoad(context.Context, int64) (*Load, error)
+	GetLoad(ctx context.Context, companyID, id int64) (*Load, error)
 	ListLoads(context.Context, int64, *LoadStatus) ([]*Load, error)
 	// Each status changes from the one that was read: ErrStatusChanged means that
 	// somebody else was faster.
-	UpdateLoadStatus(ctx context.Context, id int64, from, to LoadStatus) error
-	DispatchLoad(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error
+	UpdateLoadStatus(ctx context.Context, companyID, id int64, from, to LoadStatus) error
+	DispatchLoad(ctx context.Context, companyID, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error
 
 	AddLoadItem(context.Context, AddLoadItemInput) (int64, error)
-	GetLoadItems(context.Context, int64) ([]*LoadItem, error)
+	GetLoadItems(ctx context.Context, companyID, loadID int64) ([]*LoadItem, error)
 
 	CreateRoute(context.Context, CreateRouteInput) (int64, error)
-	GetRoute(context.Context, int64) (*DeliveryRoute, error)
+	GetRoute(ctx context.Context, companyID, id int64) (*DeliveryRoute, error)
 	ListRoutes(context.Context, int64, *RouteStatus) ([]*DeliveryRoute, error)
-	UpdateRouteStatus(ctx context.Context, id int64, from, to RouteStatus) error
+	UpdateRouteStatus(ctx context.Context, companyID, id int64, from, to RouteStatus) error
 	UpdateRouteOptimization(context.Context, int64, RouteOptimizationUpdate) error
 
 	AddRouteStop(context.Context, AddRouteStopInput) (int64, error)
-	GetRouteStop(context.Context, int64) (*RouteStop, error)
-	GetRouteStops(context.Context, int64) ([]*RouteStop, error)
-	UpdateStopActualTimes(context.Context, int64, *time.Time, *time.Time) error
+	GetRouteStop(ctx context.Context, companyID, id int64) (*RouteStop, error)
+	GetRouteStops(ctx context.Context, companyID, routeID int64) ([]*RouteStop, error)
 
 	CreateTransferOrder(context.Context, CreateTransferOrderInput) (int64, error)
-	GetTransferOrder(context.Context, int64) (*TransferOrder, error)
+	GetTransferOrder(ctx context.Context, companyID, id int64) (*TransferOrder, error)
 	ListTransferOrders(context.Context, int64, *TransferStatus) ([]*TransferOrder, error)
-	UpdateTransferStatus(ctx context.Context, id int64, from, to TransferStatus) error
-	ApproveTransfer(ctx context.Context, id, actorID int64) error
-	DispatchTransfer(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64) error
+	UpdateTransferStatus(ctx context.Context, companyID, id int64, from, to TransferStatus) error
+	ApproveTransfer(ctx context.Context, companyID, id, actorID int64) error
+	DispatchTransfer(ctx context.Context, companyID, id int64, vehicleID, driverID, carrierID *int64) error
 
 	AddTransferLine(context.Context, AddTransferLineInput) (int64, error)
-	GetTransferLines(context.Context, int64) ([]*TransferOrderLine, error)
-	UpdateTransferLineReceipt(context.Context, int64, accountingmoney.Money) error
+	GetTransferLines(ctx context.Context, companyID, transferID int64) ([]*TransferOrderLine, error)
+	UpdateTransferLineReceipt(ctx context.Context, companyID, id int64, received accountingmoney.Money) error
 }
 
 type DistributionRepository struct {
@@ -120,12 +117,12 @@ func (r *DistributionRepository) CreatePlanningHorizon(ctx context.Context, inpu
 	return id, err
 }
 
-func (r *DistributionRepository) GetPlanningHorizon(ctx context.Context, id int64) (*PlanningHorizon, error) {
+func (r *DistributionRepository) GetPlanningHorizon(ctx context.Context, companyID, id int64) (*PlanningHorizon, error) {
 	const query = `
 		SELECT id, company_id, warehouse_id, planning_start_date, planning_end_date,
 		       frozen_until_date, status, notes, created_by, created_at, updated_at
-		FROM planning_horizons WHERE id = $1`
-	return scanPlanningHorizon(r.db.QueryRow(ctx, query, id))
+		FROM planning_horizons WHERE company_id = $1 AND id = $2`
+	return scanPlanningHorizon(r.db.QueryRow(ctx, query, companyID, id))
 }
 
 func (r *DistributionRepository) ListPlanningHorizons(ctx context.Context, companyID int64) ([]*PlanningHorizon, error) {
@@ -150,11 +147,6 @@ func (r *DistributionRepository) ListPlanningHorizons(ctx context.Context, compa
 		result = append(result, horizon)
 	}
 	return result, rows.Err()
-}
-
-func (r *DistributionRepository) UpdatePlanningHorizonStatus(ctx context.Context, id int64, status HorizonStatus) error {
-	_, err := r.db.Exec(ctx, `UPDATE planning_horizons SET status = $1, updated_at = NOW() WHERE id = $2`, string(status), id)
-	return err
 }
 
 type CreatePlanningRuleInput struct {
@@ -201,18 +193,14 @@ func (r *DistributionRepository) CreatePlanningRule(ctx context.Context, input C
 	return id, err
 }
 
-func (r *DistributionRepository) GetPlanningRule(ctx context.Context, id int64) (*PlanningRule, error) {
+func (r *DistributionRepository) GetPlanningRule(ctx context.Context, companyID, id int64) (*PlanningRule, error) {
 	const query = `
 		SELECT id, company_id, warehouse_id, rule_name, rule_type,
 		       max_load_weight_kg, max_load_volume_cbm, max_items_per_load,
 		       time_window_start, time_window_end, vehicle_type_required,
 		       custom_rule_expression, priority, is_active, created_at, created_by
-		FROM planning_rules WHERE id = $1`
-	return scanPlanningRule(r.db.QueryRow(ctx, query, id))
-}
-
-func (r *DistributionRepository) ListPlanningRules(ctx context.Context, warehouseID int64) ([]*PlanningRule, error) {
-	return r.activeRules(ctx, `warehouse_id = $1`, warehouseID)
+		FROM planning_rules WHERE company_id = $1 AND id = $2`
+	return scanPlanningRule(r.db.QueryRow(ctx, query, companyID, id))
 }
 
 func (r *DistributionRepository) CompanyRules(ctx context.Context, companyID, warehouseID int64) ([]*PlanningRule, error) {
@@ -245,8 +233,8 @@ func (r *DistributionRepository) activeRules(ctx context.Context, where string, 
 	return result, rows.Err()
 }
 
-func (r *DistributionRepository) UpdateRuleActive(ctx context.Context, id int64, active bool) error {
-	done, err := r.db.Exec(ctx, `UPDATE planning_rules SET is_active = $1 WHERE id = $2`, active, id)
+func (r *DistributionRepository) UpdateRuleActive(ctx context.Context, companyID, id int64, active bool) error {
+	done, err := r.db.Exec(ctx, `UPDATE planning_rules SET is_active = $1 WHERE company_id = $2 AND id = $3`, active, companyID, id)
 	if err == nil && done.RowsAffected() == 0 {
 		return pgx.ErrNoRows
 	}
@@ -315,8 +303,8 @@ const loadSelect = `
 	actual_delivery_at, freight_charge, freight_currency, notes, created_at,
 	updated_at, created_by`
 
-func (r *DistributionRepository) GetLoad(ctx context.Context, id int64) (*Load, error) {
-	return scanLoad(r.db.QueryRow(ctx, `SELECT `+loadSelect+` FROM loads WHERE id = $1`+r.lock, id))
+func (r *DistributionRepository) GetLoad(ctx context.Context, companyID, id int64) (*Load, error) {
+	return scanLoad(r.db.QueryRow(ctx, `SELECT `+loadSelect+` FROM loads WHERE company_id = $1 AND id = $2`+r.lock, companyID, id))
 }
 
 func (r *DistributionRepository) ListLoads(ctx context.Context, companyID int64, status *LoadStatus) ([]*Load, error) {
@@ -339,7 +327,7 @@ func (r *DistributionRepository) ListLoads(ctx context.Context, companyID int64,
 	return result, rows.Err()
 }
 
-func (r *DistributionRepository) UpdateLoadStatus(ctx context.Context, id int64, from, to LoadStatus) error {
+func (r *DistributionRepository) UpdateLoadStatus(ctx context.Context, companyID, id int64, from, to LoadStatus) error {
 	const query = `
 		UPDATE loads
 		SET status = $1,
@@ -350,18 +338,18 @@ func (r *DistributionRepository) UpdateLoadStatus(ctx context.Context, id int64,
 				WHEN $1 = 'DELIVERED' THEN COALESCE(actual_delivery_at, NOW())
 				ELSE actual_delivery_at END,
 		    updated_at = NOW()
-		WHERE id = $2 AND status = $3`
-	return changed(r.db.Exec(ctx, query, string(to), id, string(from)))
+		WHERE company_id = $2 AND id = $3 AND status = $4`
+	return changed(r.db.Exec(ctx, query, string(to), companyID, id, string(from)))
 }
 
 // DispatchLoad records the transport of a load together with its new status, so that a
 // second request changes neither.
-func (r *DistributionRepository) DispatchLoad(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
+func (r *DistributionRepository) DispatchLoad(ctx context.Context, companyID, id int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
 	return changed(r.db.Exec(ctx, `
 		UPDATE loads
 		SET vehicle_id = $1, driver_id = $2, carrier_id = $3, carrier_service_type = $4, status = 'DISPATCHED',
 		    actual_dispatch_at = COALESCE(actual_dispatch_at, NOW()), updated_at = NOW()
-		WHERE id = $5 AND status = 'READY'`, vehicleID, driverID, carrierID, carrierService, id))
+		WHERE company_id = $5 AND id = $6 AND status = 'READY'`, vehicleID, driverID, carrierID, carrierService, companyID, id))
 }
 
 type AddLoadItemInput struct {
@@ -393,12 +381,12 @@ func (r *DistributionRepository) AddLoadItem(ctx context.Context, input AddLoadI
 	return id, err
 }
 
-func (r *DistributionRepository) GetLoadItems(ctx context.Context, loadID int64) ([]*LoadItem, error) {
+func (r *DistributionRepository) GetLoadItems(ctx context.Context, companyID, loadID int64) ([]*LoadItem, error) {
 	const query = `
 		SELECT id, company_id, load_id, shipment_id, product_id,
 		       quantity, weight_kg, volume_cbm, created_at
-		FROM load_items WHERE load_id = $1 ORDER BY created_at ASC`
-	rows, err := r.db.Query(ctx, query, loadID)
+		FROM load_items WHERE company_id = $1 AND load_id = $2 ORDER BY created_at ASC`
+	rows, err := r.db.Query(ctx, query, companyID, loadID)
 	if err != nil {
 		return nil, err
 	}
@@ -475,8 +463,8 @@ const routeSelect = `
 	estimated_duration_minutes, optimization_score, created_at, updated_at,
 	created_by`
 
-func (r *DistributionRepository) GetRoute(ctx context.Context, id int64) (*DeliveryRoute, error) {
-	return scanRoute(r.db.QueryRow(ctx, `SELECT `+routeSelect+` FROM delivery_routes WHERE id = $1`, id))
+func (r *DistributionRepository) GetRoute(ctx context.Context, companyID, id int64) (*DeliveryRoute, error) {
+	return scanRoute(r.db.QueryRow(ctx, `SELECT `+routeSelect+` FROM delivery_routes WHERE company_id = $1 AND id = $2`, companyID, id))
 }
 
 func (r *DistributionRepository) ListRoutes(ctx context.Context, companyID int64, status *RouteStatus) ([]*DeliveryRoute, error) {
@@ -499,8 +487,8 @@ func (r *DistributionRepository) ListRoutes(ctx context.Context, companyID int64
 	return result, rows.Err()
 }
 
-func (r *DistributionRepository) UpdateRouteStatus(ctx context.Context, id int64, from, to RouteStatus) error {
-	return changed(r.db.Exec(ctx, `UPDATE delivery_routes SET status = $1, updated_at = NOW() WHERE id = $2 AND status = $3`, string(to), id, string(from)))
+func (r *DistributionRepository) UpdateRouteStatus(ctx context.Context, companyID, id int64, from, to RouteStatus) error {
+	return changed(r.db.Exec(ctx, `UPDATE delivery_routes SET status = $1, updated_at = NOW() WHERE company_id = $2 AND id = $3 AND status = $4`, string(to), companyID, id, string(from)))
 }
 
 // changed tells a change that found the expected status from one that did not.
@@ -545,16 +533,12 @@ func (r *DistributionRepository) UpdateRouteOptimization(ctx context.Context, ro
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var routeCompanyID int64
 	var status string
 	if err := tx.QueryRow(ctx,
-		`SELECT company_id, status FROM delivery_routes WHERE id = $1 FOR UPDATE`,
-		routeID,
-	).Scan(&routeCompanyID, &status); err != nil {
+		`SELECT status FROM delivery_routes WHERE id = $1 AND company_id = $2 FOR UPDATE`,
+		routeID, input.CompanyID,
+	).Scan(&status); err != nil {
 		return fmt.Errorf("route not found: %w", err)
-	}
-	if routeCompanyID != input.CompanyID {
-		return refusef("route company does not match optimization company")
 	}
 	if RouteStatus(status) != RouteStatusDraft {
 		return refusef("can only optimize DRAFT routes, current status: %s", status)
@@ -674,12 +658,12 @@ const routeStopSelect = `
 	contact_name, contact_phone, planned_arrival_time, planned_departure_time,
 	actual_arrival_at, actual_departure_at, items_delivered, notes, created_at`
 
-func (r *DistributionRepository) GetRouteStop(ctx context.Context, id int64) (*RouteStop, error) {
-	return scanRouteStop(r.db.QueryRow(ctx, `SELECT `+routeStopSelect+` FROM route_stops WHERE id = $1`, id))
+func (r *DistributionRepository) GetRouteStop(ctx context.Context, companyID, id int64) (*RouteStop, error) {
+	return scanRouteStop(r.db.QueryRow(ctx, `SELECT `+routeStopSelect+` FROM route_stops WHERE company_id = $1 AND id = $2`, companyID, id))
 }
 
-func (r *DistributionRepository) GetRouteStops(ctx context.Context, routeID int64) ([]*RouteStop, error) {
-	rows, err := r.db.Query(ctx, `SELECT `+routeStopSelect+` FROM route_stops WHERE route_id = $1 ORDER BY stop_sequence ASC`, routeID)
+func (r *DistributionRepository) GetRouteStops(ctx context.Context, companyID, routeID int64) ([]*RouteStop, error) {
+	rows, err := r.db.Query(ctx, `SELECT `+routeStopSelect+` FROM route_stops WHERE company_id = $1 AND route_id = $2 ORDER BY stop_sequence ASC`, companyID, routeID)
 	if err != nil {
 		return nil, err
 	}
@@ -694,13 +678,6 @@ func (r *DistributionRepository) GetRouteStops(ctx context.Context, routeID int6
 		result = append(result, stop)
 	}
 	return result, rows.Err()
-}
-
-func (r *DistributionRepository) UpdateStopActualTimes(ctx context.Context, id int64, arrivedAt, departedAt *time.Time) error {
-	_, err := r.db.Exec(ctx,
-		`UPDATE route_stops SET actual_arrival_at = $1, actual_departure_at = $2 WHERE id = $3`,
-		timeValue(arrivedAt), timeValue(departedAt), id)
-	return err
 }
 
 type CreateTransferOrderInput struct {
@@ -757,8 +734,8 @@ const transferSelect = `
 	in_transit_quantity, transfer_cost, transfer_cost_currency, notes,
 	created_at, updated_at, created_by`
 
-func (r *DistributionRepository) GetTransferOrder(ctx context.Context, id int64) (*TransferOrder, error) {
-	return scanTransfer(r.db.QueryRow(ctx, `SELECT `+transferSelect+` FROM transfer_orders WHERE id = $1`+r.lock, id))
+func (r *DistributionRepository) GetTransferOrder(ctx context.Context, companyID, id int64) (*TransferOrder, error) {
+	return scanTransfer(r.db.QueryRow(ctx, `SELECT `+transferSelect+` FROM transfer_orders WHERE company_id = $1 AND id = $2`+r.lock, companyID, id))
 }
 
 func (r *DistributionRepository) ListTransferOrders(ctx context.Context, companyID int64, status *TransferStatus) ([]*TransferOrder, error) {
@@ -781,7 +758,7 @@ func (r *DistributionRepository) ListTransferOrders(ctx context.Context, company
 	return result, rows.Err()
 }
 
-func (r *DistributionRepository) UpdateTransferStatus(ctx context.Context, id int64, from, to TransferStatus) error {
+func (r *DistributionRepository) UpdateTransferStatus(ctx context.Context, companyID, id int64, from, to TransferStatus) error {
 	const query = `
 		UPDATE transfer_orders
 		SET status = $1,
@@ -792,19 +769,14 @@ func (r *DistributionRepository) UpdateTransferStatus(ctx context.Context, id in
 				WHEN $1 = 'RECEIVED' THEN COALESCE(actual_arrival_at, NOW())
 				ELSE actual_arrival_at END,
 		    updated_at = NOW()
-		WHERE id = $2 AND status = $3`
-	return changed(r.db.Exec(ctx, query, string(to), id, string(from)))
+		WHERE company_id = $2 AND id = $3 AND status = $4`
+	return changed(r.db.Exec(ctx, query, string(to), companyID, id, string(from)))
 }
 
 // ApproveTransfer approves a draft on behalf of somebody other than its creator.
-func (r *DistributionRepository) ApproveTransfer(ctx context.Context, id, actorID int64) error {
+func (r *DistributionRepository) ApproveTransfer(ctx context.Context, companyID, id, actorID int64) error {
 	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
-		var companyID int64
-		err := tx.QueryRow(ctx, `UPDATE transfer_orders SET status='APPROVED',approved_by=$2,approved_at=NOW(),updated_at=NOW() WHERE id=$1 AND status='DRAFT' AND created_by<>$2 RETURNING company_id`, id, actorID).Scan(&companyID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrStatusChanged
-		}
-		if err != nil {
+		if err := changed(tx.Exec(ctx, `UPDATE transfer_orders SET status='APPROVED',approved_by=$2,approved_at=NOW(),updated_at=NOW() WHERE id=$1 AND company_id=$3 AND status='DRAFT' AND created_by<>$2`, id, actorID, companyID)); err != nil {
 			return err
 		}
 		return new(shared.AuditLogger).RecordTx(ctx, tx, shared.AuditLog{ActorID: actorID, Action: "distribution.transfer_approved", Entity: "transfer_order", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"company_id": companyID}})
@@ -812,12 +784,12 @@ func (r *DistributionRepository) ApproveTransfer(ctx context.Context, id, actorI
 }
 
 // DispatchTransfer does the same for a transfer.
-func (r *DistributionRepository) DispatchTransfer(ctx context.Context, id int64, vehicleID, driverID, carrierID *int64) error {
+func (r *DistributionRepository) DispatchTransfer(ctx context.Context, companyID, id int64, vehicleID, driverID, carrierID *int64) error {
 	return changed(r.db.Exec(ctx, `
 		UPDATE transfer_orders
 		SET vehicle_id = $1, driver_id = $2, carrier_id = $3, status = 'DISPATCHED',
 		    actual_dispatch_at = COALESCE(actual_dispatch_at, NOW()), updated_at = NOW()
-		WHERE id = $4 AND status = 'APPROVED'`, vehicleID, driverID, carrierID, id))
+		WHERE company_id = $4 AND id = $5 AND status = 'APPROVED'`, vehicleID, driverID, carrierID, companyID, id))
 }
 
 type AddTransferLineInput struct {
@@ -834,7 +806,7 @@ func (r *DistributionRepository) AddTransferLine(ctx context.Context, input AddT
 		INSERT INTO transfer_order_lines
 			(company_id, transfer_order_id, product_id, quantity_requested,
 			 lot_number, serial_numbers)
-		SELECT $1, t.id, $3, $4, $5, $6 FROM (SELECT id FROM transfer_orders WHERE id = $2 AND status = 'DRAFT' FOR UPDATE) t
+		SELECT $1, t.id, $3, $4, $5, $6 FROM (SELECT id FROM transfer_orders WHERE company_id = $1 AND id = $2 AND status = 'DRAFT' FOR UPDATE) t
 		RETURNING id`
 	var id int64
 	err := r.db.QueryRow(ctx, query,
@@ -855,8 +827,8 @@ const transferLineSelect = `
 	id, company_id, transfer_order_id, product_id, quantity_requested,
 	quantity_shipped, quantity_received, lot_number, serial_numbers, created_at`
 
-func (r *DistributionRepository) GetTransferLines(ctx context.Context, transferID int64) ([]*TransferOrderLine, error) {
-	rows, err := r.db.Query(ctx, `SELECT `+transferLineSelect+` FROM transfer_order_lines WHERE transfer_order_id = $1 ORDER BY created_at ASC`, transferID)
+func (r *DistributionRepository) GetTransferLines(ctx context.Context, companyID, transferID int64) ([]*TransferOrderLine, error) {
+	rows, err := r.db.Query(ctx, `SELECT `+transferLineSelect+` FROM transfer_order_lines WHERE company_id = $1 AND transfer_order_id = $2 ORDER BY created_at ASC`, companyID, transferID)
 	if err != nil {
 		return nil, err
 	}
@@ -873,11 +845,10 @@ func (r *DistributionRepository) GetTransferLines(ctx context.Context, transferI
 	return result, rows.Err()
 }
 
-func (r *DistributionRepository) UpdateTransferLineReceipt(ctx context.Context, id int64, quantityReceived accountingmoney.Money) error {
-	_, err := r.db.Exec(ctx,
-		`UPDATE transfer_order_lines SET quantity_received = $1 WHERE id = $2`,
-		moneyValue(&quantityReceived), id)
-	return err
+func (r *DistributionRepository) UpdateTransferLineReceipt(ctx context.Context, companyID, id int64, quantityReceived accountingmoney.Money) error {
+	return changed(r.db.Exec(ctx,
+		`UPDATE transfer_order_lines SET quantity_received = $1 WHERE company_id = $2 AND id = $3`,
+		moneyValue(&quantityReceived), companyID, id))
 }
 
 type rowScanner interface {

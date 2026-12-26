@@ -88,6 +88,7 @@ type PostedSource struct {
 }
 type PendingCapture struct {
 	ID, SourceID, ActorID int64
+	CompanyID             int64 // of the document, 0 when it has none
 	SourceType            string
 }
 
@@ -115,16 +116,17 @@ type ExportResult struct {
 }
 
 type Store interface {
-	CaptureARInvoice(context.Context, int64, int64) (Document, error)
-	CaptureARCreditNote(context.Context, int64, int64) (Document, error)
-	CaptureAPInvoice(context.Context, int64, int64) (Document, error)
-	CaptureAPDebitNote(context.Context, int64, int64) (Document, error)
-	CaptureTicket(ctx context.Context, id, actorID int64) (Document, error)
-	CaptureRefund(context.Context, int64, int64) (Document, error)
+	// A document of another company is ErrNotPosted.
+	CaptureARInvoice(ctx context.Context, companyID, id, actorID int64) (Document, error)
+	CaptureARCreditNote(ctx context.Context, companyID, id, actorID int64) (Document, error)
+	CaptureAPInvoice(ctx context.Context, companyID, id, actorID int64) (Document, error)
+	CaptureAPDebitNote(ctx context.Context, companyID, id, actorID int64) (Document, error)
+	CaptureTicket(ctx context.Context, companyID, id, actorID int64) (Document, error)
+	CaptureRefund(ctx context.Context, companyID, id, actorID int64) (Document, error)
 	QueueTickets(ctx context.Context, companyID, periodID, actorID int64) error
 	RetailSales(ctx context.Context, companyID, periodID int64) ([]RetailDay, error)
-	CaptureAPPayment(context.Context, int64, int64) ([]Withholding, error)
-	CancelDocument(context.Context, int64, int64, string) error
+	CaptureAPPayment(ctx context.Context, companyID, id, actorID int64) ([]Withholding, error)
+	CancelDocument(ctx context.Context, companyID, documentID, actorID int64, reason string) error
 	// CancelSource cancels what was recorded for a document, on the transaction
 	// that voids it. Nothing recorded is nothing to do.
 	CancelSource(ctx context.Context, tx pgx.Tx, sourceType string, sourceID, actorID int64, reason string) error
@@ -133,7 +135,7 @@ type Store interface {
 	// OutstandingCaptures lists the posted documents of a company that still
 	// have no tax document.
 	OutstandingCaptures(ctx context.Context, companyID int64) ([]OutstandingCapture, error)
-	ReplaceDocument(context.Context, int64, int64, int64, string) error
+	ReplaceDocument(ctx context.Context, companyID, originalID, replacementID, actorID int64, reason string) error
 	ListDocuments(context.Context, int64, int64) ([]Document, error)
 	ListPeriods(context.Context, int64) ([]Period, error)
 	ListPostedSources(context.Context, int64, int64) ([]PostedSource, error)

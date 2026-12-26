@@ -20,7 +20,7 @@ type payslipSenderFake struct {
 	calls int
 }
 
-func (s *payslipSenderFake) DeliverPayslip(context.Context, int64) error {
+func (s *payslipSenderFake) DeliverPayslip(context.Context, int64, int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -48,7 +48,7 @@ func TestHandlePayrollPayslipEmailErrorMapping(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			task, err := NewPayrollPayslipTask(77)
+			task, err := NewPayrollPayslipTask(7, 77)
 			require.NoError(t, err)
 			err = HandlePayrollPayslipEmail(&payslipSenderFake{err: tc.err})(context.Background(), task)
 			if tc.wantNoErr {
@@ -82,7 +82,7 @@ func TestWorkerArchivesNotFoundPayslipWithoutRetry(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- worker.Run(ctx) }()
 
-	task, err := NewPayrollPayslipTask(404)
+	task, err := NewPayrollPayslipTask(7, 404)
 	require.NoError(t, err)
 	_, err = client.AsynqClient().Enqueue(task, asynq.Queue(QueueDefault), asynq.MaxRetry(5), asynq.Timeout(3*time.Minute), asynq.TaskID("payroll-payslip-404"))
 	require.NoError(t, err)
@@ -117,17 +117,17 @@ func TestAPayslipThatCouldNotBeSentIsTriedAgain(t *testing.T) {
 	t.Cleanup(func() { _ = inspector.Close() })
 	day := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
 	for range 2 {
-		require.NoError(t, enqueuePayslip(t.Context(), client, 7, day))
+		require.NoError(t, enqueuePayslip(t.Context(), client, 7, 7, day))
 	}
 	pending, err := inspector.ListPendingTasks(QueueDefault)
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 	require.NoError(t, inspector.ArchiveTask(QueueDefault, pending[0].ID))
-	require.NoError(t, enqueuePayslip(t.Context(), client, 7, day))
+	require.NoError(t, enqueuePayslip(t.Context(), client, 7, 7, day))
 	pending, err = inspector.ListPendingTasks(QueueDefault)
 	require.NoError(t, err)
 	require.Empty(t, pending)
-	require.NoError(t, enqueuePayslip(t.Context(), client, 7, day.AddDate(0, 0, 1)))
+	require.NoError(t, enqueuePayslip(t.Context(), client, 7, 7, day.AddDate(0, 0, 1)))
 	pending, err = inspector.ListPendingTasks(QueueDefault)
 	require.NoError(t, err)
 	require.Len(t, pending, 1)

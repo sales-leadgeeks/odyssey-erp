@@ -282,8 +282,14 @@ func (q *Queries) CreatePR(ctx context.Context, arg CreatePRParams) (int64, erro
 
 const creditsOfReturn = `-- name: CreditsOfReturn :many
 SELECT d.id, d.number, d.status::text AS status, d.currency, d.total::numeric(18,2)::text AS total, i.number AS invoice
-FROM ap_debit_notes d JOIN ap_invoices i ON i.id = d.ap_invoice_id WHERE d.goods_return_grn_id = $1::bigint ORDER BY d.id
+FROM ap_debit_notes d JOIN goods_return_grns r ON r.id = d.goods_return_grn_id JOIN ap_invoices i ON i.id = d.ap_invoice_id
+WHERE r.id = $1 AND r.company_id = $2 ORDER BY d.id
 `
+
+type CreditsOfReturnParams struct {
+	ReturnID  int64 `json:"return_id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type CreditsOfReturnRow struct {
 	ID       int64  `json:"id"`
@@ -294,8 +300,8 @@ type CreditsOfReturnRow struct {
 	Invoice  string `json:"invoice"`
 }
 
-func (q *Queries) CreditsOfReturn(ctx context.Context, returnID int64) ([]CreditsOfReturnRow, error) {
-	rows, err := q.db.Query(ctx, creditsOfReturn, returnID)
+func (q *Queries) CreditsOfReturn(ctx context.Context, arg CreditsOfReturnParams) ([]CreditsOfReturnRow, error) {
+	rows, err := q.db.Query(ctx, creditsOfReturn, arg.ReturnID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -686,7 +692,7 @@ func (q *Queries) InsertGRNLine(ctx context.Context, arg InsertGRNLineParams) er
 const insertPOLine = `-- name: InsertPOLine :execrows
 INSERT INTO po_lines (po_id, product_id, qty, price, tax_id, note)
 SELECT o.id, p.id, $1, $2, $3, $4 FROM pos o JOIN products p ON p.company_id = o.company_id OR p.company_id IS NULL
-WHERE o.id = $5 AND p.id = $6
+WHERE o.id = $5 AND o.company_id = $6::bigint AND p.id = $7
 `
 
 type InsertPOLineParams struct {
@@ -695,6 +701,7 @@ type InsertPOLineParams struct {
 	TaxID     pgtype.Int8    `json:"tax_id"`
 	Note      string         `json:"note"`
 	PoID      int64          `json:"po_id"`
+	CompanyID int64          `json:"company_id"`
 	ProductID int64          `json:"product_id"`
 }
 
@@ -706,6 +713,7 @@ func (q *Queries) InsertPOLine(ctx context.Context, arg InsertPOLineParams) (int
 		arg.TaxID,
 		arg.Note,
 		arg.PoID,
+		arg.CompanyID,
 		arg.ProductID,
 	)
 	if err != nil {
@@ -717,13 +725,14 @@ func (q *Queries) InsertPOLine(ctx context.Context, arg InsertPOLineParams) (int
 const insertPRLine = `-- name: InsertPRLine :execrows
 INSERT INTO pr_lines (pr_id, product_id, qty, note)
 SELECT pr.id, p.id, $1, $2 FROM prs pr JOIN products p ON p.company_id = pr.company_id OR p.company_id IS NULL
-WHERE pr.id = $3 AND p.id = $4
+WHERE pr.id = $3 AND pr.company_id IS NOT DISTINCT FROM NULLIF($4::bigint, 0) AND p.id = $5
 `
 
 type InsertPRLineParams struct {
 	Qty       pgtype.Numeric `json:"qty"`
 	Note      string         `json:"note"`
 	PrID      int64          `json:"pr_id"`
+	CompanyID int64          `json:"company_id"`
 	ProductID int64          `json:"product_id"`
 }
 
@@ -733,6 +742,7 @@ func (q *Queries) InsertPRLine(ctx context.Context, arg InsertPRLineParams) (int
 		arg.Qty,
 		arg.Note,
 		arg.PrID,
+		arg.CompanyID,
 		arg.ProductID,
 	)
 	if err != nil {
@@ -1191,11 +1201,16 @@ func (q *Queries) OrderHeader(ctx context.Context, arg OrderHeaderParams) (Order
 
 const orderIsStillToCome = `-- name: OrderIsStillToCome :many
 SELECT x.product_id, p.sku, p.name, p.track_batch, p.track_serial, (x.qty - COALESCE(r.qty, 0))::text AS qty, ROUND(x.value / x.qty, 4)::text AS price
-FROM (SELECT l.product_id, SUM(l.qty) AS qty, SUM(l.qty * l.price) AS value, MIN(l.id) AS first FROM po_lines l WHERE l.po_id = $1 GROUP BY l.product_id) x
+FROM (SELECT l.product_id, SUM(l.qty) AS qty, SUM(l.qty * l.price) AS value, MIN(l.id) AS first FROM pos o JOIN po_lines l ON l.po_id = o.id WHERE o.id = $1 AND o.company_id = $2::bigint GROUP BY l.product_id) x
 JOIN products p ON p.id = x.product_id
-LEFT JOIN (SELECT gl.product_id, SUM(gl.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = gl.id AND h.status = 'CONFIRMED'), 0)) AS qty FROM grns g JOIN grn_lines gl ON gl.grn_id = g.id WHERE g.po_id = $1 AND g.status IN ('DRAFT', 'POSTED') GROUP BY gl.product_id) r ON r.product_id = x.product_id
+LEFT JOIN (SELECT gl.product_id, SUM(gl.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = gl.id AND h.status = 'CONFIRMED'), 0)) AS qty FROM pos o JOIN grns g ON g.po_id = o.id JOIN grn_lines gl ON gl.grn_id = g.id WHERE o.id = $1 AND o.company_id = $2::bigint AND g.status IN ('DRAFT', 'POSTED') GROUP BY gl.product_id) r ON r.product_id = x.product_id
 WHERE x.qty > COALESCE(r.qty, 0) ORDER BY x.first
 `
+
+type OrderIsStillToComeParams struct {
+	PoID      int64 `json:"po_id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type OrderIsStillToComeRow struct {
 	ProductID   int64  `json:"product_id"`
@@ -1209,8 +1224,8 @@ type OrderIsStillToComeRow struct {
 
 // The products of an order that have not come, drafts of receipts included, at their price. What
 // went back to the supplier can come again.
-func (q *Queries) OrderIsStillToCome(ctx context.Context, poID int64) ([]OrderIsStillToComeRow, error) {
-	rows, err := q.db.Query(ctx, orderIsStillToCome, poID)
+func (q *Queries) OrderIsStillToCome(ctx context.Context, arg OrderIsStillToComeParams) ([]OrderIsStillToComeRow, error) {
+	rows, err := q.db.Query(ctx, orderIsStillToCome, arg.PoID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1545,7 +1560,7 @@ func (q *Queries) ReturnsToSuppliers(ctx context.Context, arg ReturnsToSuppliers
 	return items, nil
 }
 
-const setPOApproval = `-- name: SetPOApproval :exec
+const setPOApproval = `-- name: SetPOApproval :execrows
 UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3 AND company_id IS NOT DISTINCT FROM $4::bigint
 `
 
@@ -1556,14 +1571,17 @@ type SetPOApprovalParams struct {
 	CompanyID  pgtype.Int8        `json:"company_id"`
 }
 
-func (q *Queries) SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error {
-	_, err := q.db.Exec(ctx, setPOApproval,
+func (q *Queries) SetPOApproval(ctx context.Context, arg SetPOApprovalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPOApproval,
 		arg.ApprovedBy,
 		arg.ApprovedAt,
 		arg.ID,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateDraftPO = `-- name: UpdateDraftPO :execrows

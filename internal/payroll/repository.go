@@ -74,14 +74,14 @@ func loadRules(ctx context.Context, tx pgx.Tx, run Run) (Rules, Policy, error) {
 	return rules, policy, err
 }
 
-func (r *Repository) GetRun(ctx context.Context, id int64) (Run, error) {
-	return getRun(ctx, r.pool, id)
+func (r *Repository) GetRun(ctx context.Context, companyID, id int64) (Run, error) {
+	return getRun(ctx, r.pool, companyID, id)
 }
 
-func getRun(ctx context.Context, q rowQuerier, id int64) (Run, error) {
-	query := `SELECT r.id,r.run_uuid,r.company_id,r.period_id,r.run_type,r.tax_rule_version_id,r.bpjs_rule_version_id,r.company_policy_id,r.status,r.approval_request_id,r.journal_entry_id,r.created_by,r.created_at,p.code,p.pay_date,COALESCE(SUM(l.gross),0)::bigint,COALESCE(SUM(l.net_pay),0)::bigint FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id LEFT JOIN payroll_run_lines l ON l.run_id=r.id WHERE r.id=$1 GROUP BY r.id,p.code,p.pay_date`
+func getRun(ctx context.Context, q rowQuerier, companyID, id int64) (Run, error) {
+	query := `SELECT r.id,r.run_uuid,r.company_id,r.period_id,r.run_type,r.tax_rule_version_id,r.bpjs_rule_version_id,r.company_policy_id,r.status,r.approval_request_id,r.journal_entry_id,r.created_by,r.created_at,p.code,p.pay_date,COALESCE(SUM(l.gross),0)::bigint,COALESCE(SUM(l.net_pay),0)::bigint FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id LEFT JOIN payroll_run_lines l ON l.run_id=r.id WHERE r.id=$1 AND r.company_id=$2 GROUP BY r.id,p.code,p.pay_date`
 	var run Run
-	err := q.QueryRow(ctx, query, id).Scan(&run.ID, &run.RunUUID, &run.CompanyID, &run.PeriodID, &run.RunType, &run.TaxRuleVersionID, &run.BPJSRuleVersionID, &run.PolicyID, &run.Status, &run.ApprovalRequestID, &run.JournalEntryID, &run.CreatedBy, &run.CreatedAt, &run.PeriodCode, &run.PayDate, &run.Gross, &run.NetPay)
+	err := q.QueryRow(ctx, query, id, companyID).Scan(&run.ID, &run.RunUUID, &run.CompanyID, &run.PeriodID, &run.RunType, &run.TaxRuleVersionID, &run.BPJSRuleVersionID, &run.PolicyID, &run.Status, &run.ApprovalRequestID, &run.JournalEntryID, &run.CreatedBy, &run.CreatedAt, &run.PeriodCode, &run.PayDate, &run.Gross, &run.NetPay)
 	return run, err
 }
 
@@ -102,13 +102,13 @@ func (r *Repository) ListRuns(ctx context.Context, companyID int64) ([]Run, erro
 	return out, rows.Err()
 }
 
-func (r *Repository) ResetRejected(ctx context.Context, runID, actorID int64, note string) error {
+func (r *Repository) ResetRejected(ctx context.Context, companyID, runID, actorID int64, note string) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `UPDATE payroll_runs SET status='DRAFT',approval_request_id=NULL,submitted_at=NULL,updated_at=NOW() WHERE id=$1 AND status='APPROVAL'`, runID)
+	tag, err := tx.Exec(ctx, `UPDATE payroll_runs SET status='DRAFT',approval_request_id=NULL,submitted_at=NULL,updated_at=NOW() WHERE id=$1 AND company_id=$2 AND status='APPROVAL'`, runID, companyID)
 	if err == nil && tag.RowsAffected() != 1 {
 		return ErrInvalidState
 	}
@@ -132,7 +132,7 @@ type querier interface {
 // payslips lists those that were not delivered yet, of a run or of all. A short list could consist of
 // addresses that do not work, and the others would never have their turn.
 func payslips(ctx context.Context, q querier, runID int64) ([]RunLine, error) {
-	rows, err := q.Query(ctx, `SELECT l.id,ps.id,l.run_id,l.employee_id,e.name,e.email,e.user_id,m.user_id,l.department_id,l.cost_center_id,p.code FROM payroll_run_lines l JOIN payroll_payslips ps ON ps.run_line_id=l.id JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN hr_employees m ON m.id=e.manager_id WHERE ps.delivered_at IS NULL AND r.status<>'REVERSED' AND ($1=0 OR l.run_id=$1) ORDER BY ps.id LIMIT 20000`, runID)
+	rows, err := q.Query(ctx, `SELECT l.id,ps.id,l.run_id,l.employee_id,e.name,e.email,e.user_id,m.user_id,l.department_id,l.cost_center_id,p.code,r.company_id FROM payroll_run_lines l JOIN payroll_payslips ps ON ps.run_line_id=l.id JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN hr_employees m ON m.id=e.manager_id WHERE ps.delivered_at IS NULL AND r.status<>'REVERSED' AND ($1=0 OR l.run_id=$1) ORDER BY ps.id LIMIT 20000`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func payslips(ctx context.Context, q querier, runID int64) ([]RunLine, error) {
 	var out []RunLine
 	for rows.Next() {
 		var x RunLine
-		if err = rows.Scan(&x.ID, &x.PayslipID, &x.RunID, &x.EmployeeID, &x.EmployeeName, &x.Email, &x.UserID, &x.ManagerUserID, &x.DepartmentID, &x.CostCenterID, &x.PeriodCode); err != nil {
+		if err = rows.Scan(&x.ID, &x.PayslipID, &x.RunID, &x.EmployeeID, &x.EmployeeName, &x.Email, &x.UserID, &x.ManagerUserID, &x.DepartmentID, &x.CostCenterID, &x.PeriodCode, &x.CompanyID); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
@@ -148,10 +148,10 @@ func payslips(ctx context.Context, q querier, runID int64) ([]RunLine, error) {
 	return out, rows.Err()
 }
 
-func (r *Repository) Payslip(ctx context.Context, payslipID, actorID int64, payrollStaff bool) (RunLine, error) {
+func (r *Repository) Payslip(ctx context.Context, companyID, payslipID, actorID int64, payrollStaff bool) (RunLine, error) {
 	var x RunLine
 	var raw []byte
-	err := r.pool.QueryRow(ctx, `SELECT l.id,ps.id,l.run_id,l.employee_id,e.name,e.email,e.user_id,m.user_id,l.department_id,l.cost_center_id,p.code,l.breakdown,r.status='REVERSED' FROM payroll_payslips ps JOIN payroll_run_lines l ON l.id=ps.run_line_id JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN hr_employees m ON m.id=e.manager_id WHERE ps.id=$1 AND ($3 OR e.user_id=$2 OR m.user_id=$2)`, payslipID, actorID, payrollStaff).Scan(&x.ID, &x.PayslipID, &x.RunID, &x.EmployeeID, &x.EmployeeName, &x.Email, &x.UserID, &x.ManagerUserID, &x.DepartmentID, &x.CostCenterID, &x.PeriodCode, &raw, &x.Reversed)
+	err := r.pool.QueryRow(ctx, `SELECT l.id,ps.id,l.run_id,l.employee_id,e.name,e.email,e.user_id,m.user_id,l.department_id,l.cost_center_id,p.code,l.breakdown,r.status='REVERSED' FROM payroll_payslips ps JOIN payroll_run_lines l ON l.id=ps.run_line_id JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN hr_employees m ON m.id=e.manager_id WHERE ps.id=$1 AND r.company_id=$4 AND ($3 OR e.user_id=$2 OR m.user_id=$2)`, payslipID, actorID, payrollStaff, companyID).Scan(&x.ID, &x.PayslipID, &x.RunID, &x.EmployeeID, &x.EmployeeName, &x.Email, &x.UserID, &x.ManagerUserID, &x.DepartmentID, &x.CostCenterID, &x.PeriodCode, &raw, &x.Reversed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RunLine{}, ErrUnauthorized
 	}
@@ -162,8 +162,8 @@ func (r *Repository) Payslip(ctx context.Context, payslipID, actorID int64, payr
 	return x, err
 }
 
-func (r *Repository) PaymentInstructions(ctx context.Context, runID int64) ([]PaymentInstruction, error) {
-	rows, err := r.pool.Query(ctx, `SELECT e.employee_number,e.name,c.bank_code,c.bank_account_number,c.bank_account_name,l.net_pay::bigint FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id JOIN LATERAL `+bankOnPayDay+` c ON TRUE WHERE l.run_id=$1 ORDER BY e.employee_number`, runID)
+func (r *Repository) PaymentInstructions(ctx context.Context, companyID, runID int64) ([]PaymentInstruction, error) {
+	rows, err := r.pool.Query(ctx, `SELECT e.employee_number,e.name,c.bank_code,c.bank_account_number,c.bank_account_name,l.net_pay::bigint FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id JOIN LATERAL `+bankOnPayDay+` c ON TRUE WHERE l.run_id=$1 AND r.company_id=$2 ORDER BY e.employee_number`, runID, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +177,15 @@ func (r *Repository) PaymentInstructions(ctx context.Context, runID int64) ([]Pa
 		out = append(out, x)
 	}
 	return out, rows.Err()
+}
+
+// CompanyOfPayslip implements PayslipStore. It returns nothing but the company.
+func (r *Repository) CompanyOfPayslip(ctx context.Context, payslipID int64) (companyID int64, err error) {
+	err = r.pool.QueryRow(ctx, `SELECT r.company_id FROM payroll_payslips ps JOIN payroll_run_lines l ON l.id=ps.run_line_id JOIN payroll_runs r ON r.id=l.run_id WHERE ps.id=$1`, payslipID).Scan(&companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrPayslipNotFound
+	}
+	return companyID, err
 }
 
 // payslipDeliveryIdleTimeout bounds how long the payslip delivery transaction
@@ -207,7 +216,7 @@ const payslipDeliveryIdleTimeout = 4 * time.Minute
 // the 3-minute task timeout the producers set, so it never depends on the
 // server-wide setting and PostgreSQL still terminates an orphaned session
 // (and releases the row lock) if the worker host is lost mid-send.
-func (r *Repository) DeliverPayslipOnce(ctx context.Context, payslipID int64, deliver func(context.Context, PayslipRecord) error) (delivered bool, err error) {
+func (r *Repository) DeliverPayslipOnce(ctx context.Context, companyID, payslipID int64, deliver func(context.Context, PayslipRecord) error) (delivered bool, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin payslip delivery: %w", err)
@@ -221,10 +230,10 @@ func (r *Repository) DeliverPayslipOnce(ctx context.Context, payslipID int64, de
 
 	var record PayslipRecord
 	var raw []byte
-	err = tx.QueryRow(ctx, `SELECT ps.id,l.id,l.run_id,l.employee_id,e.name,e.email,e.user_id,m.user_id,l.department_id,l.cost_center_id,l.breakdown,p.code FROM payroll_payslips ps JOIN payroll_run_lines l ON l.id=ps.run_line_id JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN hr_employees m ON m.id=e.manager_id WHERE ps.id=$1 AND ps.delivered_at IS NULL AND r.status<>'REVERSED' FOR UPDATE OF ps SKIP LOCKED`, payslipID).Scan(&record.ID, &record.Line.ID, &record.Line.RunID, &record.Line.EmployeeID, &record.Line.EmployeeName, &record.Line.Email, &record.Line.UserID, &record.Line.ManagerUserID, &record.Line.DepartmentID, &record.Line.CostCenterID, &raw, &record.PeriodCode)
+	err = tx.QueryRow(ctx, `SELECT ps.id,l.id,l.run_id,l.employee_id,e.name,e.email,e.user_id,m.user_id,l.department_id,l.cost_center_id,l.breakdown,p.code FROM payroll_payslips ps JOIN payroll_run_lines l ON l.id=ps.run_line_id JOIN payroll_runs r ON r.id=l.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN hr_employees e ON e.id=l.employee_id LEFT JOIN hr_employees m ON m.id=e.manager_id WHERE ps.id=$1 AND r.company_id=$2 AND ps.delivered_at IS NULL AND r.status<>'REVERSED' FOR UPDATE OF ps SKIP LOCKED`, payslipID, companyID).Scan(&record.ID, &record.Line.ID, &record.Line.RunID, &record.Line.EmployeeID, &record.Line.EmployeeName, &record.Line.Email, &record.Line.UserID, &record.Line.ManagerUserID, &record.Line.DepartmentID, &record.Line.CostCenterID, &raw, &record.PeriodCode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var deliveredAt *time.Time
-		probeErr := tx.QueryRow(ctx, `SELECT delivered_at FROM payroll_payslips WHERE id=$1`, payslipID).Scan(&deliveredAt)
+		probeErr := tx.QueryRow(ctx, `SELECT ps.delivered_at FROM payroll_payslips ps JOIN payroll_run_lines l ON l.id=ps.run_line_id JOIN payroll_runs r ON r.id=l.run_id WHERE ps.id=$1 AND r.company_id=$2`, payslipID, companyID).Scan(&deliveredAt)
 		if errors.Is(probeErr, pgx.ErrNoRows) {
 			return false, ErrPayslipNotFound
 		}

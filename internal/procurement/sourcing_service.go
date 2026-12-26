@@ -76,8 +76,8 @@ func (s *SourcingService) CreateRFQ(ctx context.Context, input CreateRFQInput) (
 	return created, nil
 }
 
-func (s *SourcingService) IssueRFQ(ctx context.Context, rfqID, actorID int64) error {
-	rfq, err := s.repo.GetRFQ(ctx, rfqID)
+func (s *SourcingService) IssueRFQ(ctx context.Context, companyID, rfqID, actorID int64) error {
+	rfq, err := s.repo.GetRFQ(ctx, companyID, rfqID)
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func (s *SourcingService) IssueRFQ(ctx context.Context, rfqID, actorID int64) er
 			return err
 		}
 	}
-	if err := s.repo.UpdateRFQStatus(ctx, rfqID, RFQStatusDraft, RFQStatusIssued); err != nil {
+	if err := s.repo.UpdateRFQStatus(ctx, companyID, rfqID, RFQStatusDraft, RFQStatusIssued); err != nil {
 		return err
 	}
 	if err := s.repo.MarkInvitationsSent(ctx, rfqID, messageRef); err != nil {
@@ -165,37 +165,37 @@ func (s *SourcingService) CreateBid(ctx context.Context, input CreateBidInput) (
 	return id, nil
 }
 
-func (s *SourcingService) SubmitBid(ctx context.Context, bidID, actorID int64) error {
+func (s *SourcingService) SubmitBid(ctx context.Context, companyID, bidID, actorID int64) error {
 	if actorID <= 0 {
 		return ErrValidation
 	}
-	if err := s.repo.UpdateBidStatus(ctx, bidID, BidStatusDraft, BidStatusSubmitted); err != nil {
+	if err := s.repo.UpdateBidStatus(ctx, companyID, bidID, BidStatusDraft, BidStatusSubmitted); err != nil {
 		return err
 	}
 	s.record(ctx, "RFQ_BID_SUBMIT", bidID, map[string]any{"actor_id": actorID})
 	return nil
 }
 
-func (s *SourcingService) CloseRFQ(ctx context.Context, rfqID, actorID int64) error {
+func (s *SourcingService) CloseRFQ(ctx context.Context, companyID, rfqID, actorID int64) error {
 	if actorID <= 0 {
 		return ErrValidation
 	}
-	if err := s.repo.UpdateRFQStatus(ctx, rfqID, RFQStatusIssued, RFQStatusClosed); err != nil {
+	if err := s.repo.UpdateRFQStatus(ctx, companyID, rfqID, RFQStatusIssued, RFQStatusClosed); err != nil {
 		return err
 	}
 	s.record(ctx, "RFQ_CLOSE", rfqID, map[string]any{"actor_id": actorID})
 	return nil
 }
 
-func (s *SourcingService) SnapshotComparison(ctx context.Context, rfqID, actorID int64) ([]ComparisonEntry, error) {
-	rfq, err := s.repo.GetRFQ(ctx, rfqID)
+func (s *SourcingService) SnapshotComparison(ctx context.Context, companyID, rfqID, actorID int64) ([]ComparisonEntry, error) {
+	rfq, err := s.repo.GetRFQ(ctx, companyID, rfqID)
 	if err != nil {
 		return nil, err
 	}
 	if rfq.Status != RFQStatusClosed || actorID <= 0 {
 		return nil, ErrInvalidState
 	}
-	candidates, err := s.repo.ComparisonCandidates(ctx, rfqID)
+	candidates, err := s.repo.ComparisonCandidates(ctx, companyID, rfqID)
 	if err != nil {
 		return nil, err
 	}
@@ -236,8 +236,8 @@ func (s *SourcingService) CreateAward(ctx context.Context, input CreateAwardInpu
 	return award, nil
 }
 
-func (s *SourcingService) SubmitAward(ctx context.Context, awardID, actorID int64) error {
-	award, err := s.repo.GetAward(ctx, awardID)
+func (s *SourcingService) SubmitAward(ctx context.Context, companyID, awardID, actorID int64) error {
+	award, err := s.repo.GetAward(ctx, companyID, awardID)
 	if err != nil {
 		return err
 	}
@@ -245,11 +245,10 @@ func (s *SourcingService) SubmitAward(ctx context.Context, awardID, actorID int6
 		return ErrInvalidState
 	}
 	notify := func(context.Context) {}
-	err = s.repo.SubmitAward(ctx, awardID, func(tx pgx.Tx) error {
+	err = s.repo.SubmitAward(ctx, companyID, awardID, func(tx pgx.Tx) error {
 		if s.approvals == nil {
 			return nil
 		}
-		companyID := award.CompanyID
 		// Exact award amounts remain in sourcing records. The shared approval
 		// engine currently accepts float64 thresholds, so a zero amount routes
 		// through a module/company policy without creating a lossy money boundary.
@@ -269,19 +268,23 @@ func (s *SourcingService) FinalizeApproval(ctx context.Context, request approval
 	if request.Module != "RFQ_AWARD" {
 		return errors.New("unsupported approval module")
 	}
-	award, err := s.repo.GetAward(ctx, request.DocumentID)
+	if request.CompanyID == nil { // every release has asked with it
+		return ErrInvalidState
+	}
+	companyID := *request.CompanyID
+	award, err := s.repo.GetAward(ctx, companyID, request.DocumentID)
 	if err != nil {
 		return err
 	}
 	if status == approvalengine.StatusApproved {
 		// The orders may still be missing when the award has been approved before.
 		if award.Status != AwardStatusApproved {
-			if err := s.repo.UpdateAwardStatus(ctx, request.DocumentID, AwardStatusApproval, AwardStatusApproved, actorID); err != nil {
+			if err := s.repo.UpdateAwardStatus(ctx, companyID, request.DocumentID, AwardStatusApproval, AwardStatusApproved, actorID); err != nil {
 				return err
 			}
 		}
 		// It orders the lines that have no order yet, under a lock on the award.
-		if err := s.repo.GenerateAwardPOs(ctx, request.DocumentID); err != nil {
+		if err := s.repo.GenerateAwardPOs(ctx, companyID, request.DocumentID); err != nil {
 			return err
 		}
 		s.record(ctx, "RFQ_AWARD_APPROVE", request.DocumentID, map[string]any{"actor_id": actorID, "note": note})
@@ -290,7 +293,7 @@ func (s *SourcingService) FinalizeApproval(ctx context.Context, request approval
 	if award.Status == AwardStatusRejected {
 		return nil
 	}
-	if err := s.repo.UpdateAwardStatus(ctx, request.DocumentID, AwardStatusApproval, AwardStatusRejected, actorID); err != nil {
+	if err := s.repo.UpdateAwardStatus(ctx, companyID, request.DocumentID, AwardStatusApproval, AwardStatusRejected, actorID); err != nil {
 		return err
 	}
 	s.record(ctx, "RFQ_AWARD_REJECT", request.DocumentID, map[string]any{"actor_id": actorID, "note": note})

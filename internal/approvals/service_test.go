@@ -127,15 +127,18 @@ func (m *memoryStore) Submit(ctx context.Context, _ pgx.Tx, in Submission) (Requ
 	}
 	return m.CreateRequest(ctx, policy, in)
 }
-func (*memoryStore) MarkApplied(context.Context, int64) error                   { return nil }
+func (*memoryStore) MarkApplied(context.Context, Request) error                 { return nil }
 func (*memoryStore) Staff(context.Context, int64) ([]Person, error)             { return nil, nil }
 func (*memoryStore) SetPolicy(context.Context, int64, bool, PolicyChange) error { return nil }
 func (*memoryStore) Refresh(context.Context) ([]Assignment, error)              { return nil, nil }
 func (*memoryStore) FindDecidedRequest(context.Context, int64, string, int64) (Request, error) {
 	return Request{}, pgx.ErrNoRows
 }
+func (*memoryStore) OwnDecision(context.Context, int64, int64) (Request, error) {
+	return Request{}, pgx.ErrNoRows
+}
 
-func (m *memoryStore) FindPendingRequest(_ context.Context, module string, doc int64) (Request, error) {
+func (m *memoryStore) FindPendingRequest(_ context.Context, _ int64, module string, doc int64) (Request, error) {
 	for _, r := range m.requests {
 		if r.Module == module && r.DocumentID == doc && r.Status == StatusPending {
 			return r, nil
@@ -309,15 +312,18 @@ func (s *phase3ApprovalStore) Submit(ctx context.Context, _ pgx.Tx, in Submissio
 	}
 	return s.CreateRequest(ctx, policy, in)
 }
-func (*phase3ApprovalStore) MarkApplied(context.Context, int64) error                   { return nil }
+func (*phase3ApprovalStore) MarkApplied(context.Context, Request) error                 { return nil }
 func (*phase3ApprovalStore) Staff(context.Context, int64) ([]Person, error)             { return nil, nil }
 func (*phase3ApprovalStore) SetPolicy(context.Context, int64, bool, PolicyChange) error { return nil }
 func (*phase3ApprovalStore) Refresh(context.Context) ([]Assignment, error)              { return nil, nil }
 func (*phase3ApprovalStore) FindDecidedRequest(context.Context, int64, string, int64) (Request, error) {
 	return Request{}, pgx.ErrNoRows
 }
+func (*phase3ApprovalStore) OwnDecision(context.Context, int64, int64) (Request, error) {
+	return Request{}, pgx.ErrNoRows
+}
 
-func (s *phase3ApprovalStore) FindPendingRequest(_ context.Context, module string, documentID int64) (Request, error) {
+func (s *phase3ApprovalStore) FindPendingRequest(_ context.Context, _ int64, module string, documentID int64) (Request, error) {
 	for _, r := range s.requests {
 		if r.Module == module && r.DocumentID == documentID && r.Status == StatusPending {
 			return r, nil

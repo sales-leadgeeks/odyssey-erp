@@ -28,8 +28,8 @@ func TestRC11StockTakePostAuditsAdjustment(t *testing.T) {
 
 	id, err := svc.CreateStockTake(ctx, inventory.CreateStockTakeInput{WarehouseID: f.WarehouseID, Note: "rc11 count", TakenAt: time.Now().UTC(), CreatedBy: f.AdminID})
 	require.NoError(t, err)
-	require.NoError(t, svc.AddStockTakeLine(ctx, inventory.AddStockTakeLineInput{StockTakeID: id, ProductID: f.ProductID, PhysicalQty: 11, Note: "rc11 line"}))
-	require.NoError(t, svc.PostStockTake(ctx, id, f.AdminID))
+	require.NoError(t, svc.AddStockTakeLine(ctx, inventory.AddStockTakeLineInput{CompanyID: f.CompanyID, StockTakeID: id, ProductID: f.ProductID, PhysicalQty: 11, Note: "rc11 line"}))
+	require.NoError(t, svc.PostStockTake(ctx, f.CompanyID, id, f.AdminID))
 
 	var number string
 	require.NoError(t, p.QueryRow(ctx, `SELECT number FROM inventory_stock_takes WHERE id=$1`, id).Scan(&number))

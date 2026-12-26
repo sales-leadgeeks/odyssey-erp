@@ -290,7 +290,7 @@ func (s *Service) Matching(ctx context.Context, companyID, invoiceID int64) (Mat
 		for i := range view.Run.Lines {
 			results[view.Run.Lines[i].APInvoiceLineID] = &view.Run.Lines[i]
 		}
-		standing, err := s.repo.Standing(ctx, invoiceID)
+		standing, err := s.repo.Standing(ctx, companyID, invoiceID)
 		if err != nil {
 			return view, err
 		}
@@ -338,7 +338,7 @@ func (s *Standing) allows(automatic bool) error {
 // refreshMatching compares an invoice again before somebody posts it, if the last comparison
 // is out of date or goods have arrived that were missing. What was accepted stays.
 func (s *Service) refreshMatching(ctx context.Context, input PostAPInvoiceInput) error {
-	standing, err := s.repo.Standing(ctx, input.InvoiceID)
+	standing, err := s.repo.Standing(ctx, input.CompanyID, input.InvoiceID)
 	if err != nil {
 		return fmt.Errorf("failed to check matching status: %w", err)
 	}

@@ -281,8 +281,8 @@ func (apWorkerAccountingFake) HandleDebitNotePosted(context.Context, pgx.Tx, pro
 
 type apWorkerTaxFake struct{}
 
-func (apWorkerTaxFake) RecordAPInvoice(context.Context, int64, int64) error { return nil }
-func (apWorkerTaxFake) RecordAPDebitNote(context.Context, int64, int64) error {
+func (apWorkerTaxFake) RecordAPInvoice(context.Context, int64, int64, int64) error { return nil }
+func (apWorkerTaxFake) RecordAPDebitNote(context.Context, int64, int64, int64) error {
 	return nil
 }
 func (apWorkerTaxFake) Deduct(context.Context, pgx.Tx, tax.SupplierPayment) (tax.Deduction, error) {

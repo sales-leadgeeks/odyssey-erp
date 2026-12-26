@@ -17,7 +17,7 @@ func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
 		{"document", func() error { _, err := svc.Create(ctx, CreateDocumentRequest{}); return err }},
 		{"update", func() error { _, err := svc.Update(ctx, 1, 1, UpdateDocumentRequest{}); return err }},
 		{"version", func() error { _, err := svc.CreateVersion(ctx, CreateVersionRequest{}); return err }},
-		{"retention", func() error { return svc.ApplyRetention(ctx, 0) }},
+		{"retention", func() error { return svc.ApplyRetention(ctx, 1, 0) }},
 		{"retention policy", func() error { return svc.AddPolicy(ctx, 1, 1, Policy{Code: "x y"}) }},
 		{"legal hold", func() error { return svc.PlaceHold(ctx, 1, 1, "", "why", "COMPANY", "") }},
 		{"disposal", func() error { return svc.Propose(ctx, 1, 1, 1, " ", false) }},

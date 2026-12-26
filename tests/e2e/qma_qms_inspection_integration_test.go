@@ -217,7 +217,7 @@ func TestQMAQMSInspectionResults(t *testing.T) {
 		adjAt := time.Date(2100+int(n%800), time.Month(1+(n/800)%12), 1, 0, 0, 0, 0, time.UTC)
 		adjID, err := hh.inv.CreateAdjustment(ctx, inventory.CreateAdjustmentInput{WarehouseID: f.WarehouseID, AdjustmentAt: adjAt, Note: "QMA inspection hold"}, f.AdminID)
 		require.NoError(t, err)
-		require.NoError(t, hh.inv.AddAdjustmentLine(ctx, adjID, inventory.AddAdjustmentLineInput{ProductID: held, Qty: -1, Note: "QMA out"}))
+		require.NoError(t, hh.inv.AddAdjustmentLine(ctx, f.CompanyID, adjID, inventory.AddAdjustmentLineInput{ProductID: held, Qty: -1, Note: "QMA out"}))
 		adjPath := fmt.Sprintf("/inventory/adjustments/%d/post", adjID)
 		waveID := hh.id(`INSERT INTO wms_pick_waves(company_id,warehouse_id,number,status,created_by) VALUES($1,$2,$3,'RELEASED',$4) RETURNING id`,
 			f.CompanyID, f.WarehouseID, hh.uniq("QMAI-WAVE"), f.AdminID)

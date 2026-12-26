@@ -85,8 +85,8 @@ func TestRC11TaxRepositoryWritesWithCompleteConfiguration(t *testing.T) {
 	// Capture (internal/tax/repository.go capture, the post-commit step of
 	// AR and AP posting).
 	ar1, ap1 := arInvoice("RC11-TAX-AR1"), apInvoice("RC11-TAX-AP1")
-	assert.NoError(t, svc.RecordARInvoice(ctx, ar1, f.AdminID), "AR capture")
-	assert.NoError(t, svc.RecordAPInvoice(ctx, ap1, f.AdminID), "AP capture")
+	assert.NoError(t, svc.RecordARInvoice(ctx, f.CompanyID, ar1, f.AdminID), "AR capture")
+	assert.NoError(t, svc.RecordAPInvoice(ctx, f.CompanyID, ap1, f.AdminID), "AP capture")
 	for _, src := range []struct {
 		typ string
 		id  int64
@@ -119,7 +119,7 @@ func TestRC11TaxRepositoryWritesWithCompleteConfiguration(t *testing.T) {
 	// CancelDocument.
 	ap2 := apInvoice("RC11-TAX-AP2")
 	cancelled := plant("AP_INVOICE", "INPUT", ap2, "RC11-TAX-DOC-AP2")
-	assert.NoError(t, repo.CancelDocument(ctx, cancelled, f.AdminID, "rc11 cancel"), "CancelDocument")
+	assert.NoError(t, repo.CancelDocument(ctx, f.CompanyID, cancelled, f.AdminID, "rc11 cancel"), "CancelDocument")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM tax_document_events WHERE tax_document_id = $1 AND event_type = 'CANCELLED' AND reason = 'rc11 cancel'`, cancelled), "CANCELLED event")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM tax_audit_events WHERE entity_type = 'TAX_DOCUMENT' AND entity_id = $1 AND action = 'CANCELLED'`, cancelled), "CANCELLED audit row")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM tax_ledger_entries WHERE tax_document_id = $1 AND source_type = 'AP_INVOICE_CANCEL' AND sign = -1`, cancelled), "reversing ledger entry")
@@ -130,7 +130,7 @@ func TestRC11TaxRepositoryWritesWithCompleteConfiguration(t *testing.T) {
 	replacement := plant("AR_INVOICE", "OUTPUT", ar3, "RC11-TAX-DOC-AR3")
 	_, err := p.Exec(ctx, `UPDATE ar_invoices SET tax_document_id = CASE id WHEN $1 THEN $3::bigint ELSE $4::bigint END, faktur_status = 'ISSUED' WHERE id IN ($1, $2)`, ar2, ar3, original, replacement)
 	require.NoError(t, err)
-	assert.NoError(t, repo.ReplaceDocument(ctx, original, replacement, f.AdminID, "rc11 replace"), "ReplaceDocument")
+	assert.NoError(t, repo.ReplaceDocument(ctx, f.CompanyID, original, replacement, f.AdminID, "rc11 replace"), "ReplaceDocument")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM tax_document_events WHERE tax_document_id = $1 AND event_type = 'REPLACED' AND replacement_document_id = $2`, original, replacement), "REPLACED event")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM tax_audit_events WHERE entity_type = 'TAX_DOCUMENT' AND entity_id = $1 AND action = 'REPLACED'`, original), "REPLACED audit row")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM tax_ledger_entries WHERE tax_document_id = $1 AND source_type = 'AR_INVOICE_REPLACE' AND sign = -1`, original), "reversing ledger entry")

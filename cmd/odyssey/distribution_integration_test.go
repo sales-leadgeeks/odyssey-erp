@@ -6,10 +6,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
+	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // TestNobodyApprovesTheirOwnTransfer, whatever rights they hold, and each step of a
@@ -239,4 +247,90 @@ func TestALoadMovesAsAWhole(t *testing.T) {
 	require.Equal(t, http.StatusOK, code, body)
 	code, _ = step(987654321, "dispatch", own)
 	require.Equal(t, http.StatusNotFound, code)
+}
+
+// TestDistributionStaysInItsCompany: nobody finds or changes a record of another company, neither in the application,
+// where recordAccess refuses first, nor in the module without it.
+func TestDistributionStaysInItsCompany(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	other, _, _ := f.company("B")
+	from, to, product := f.warehouse(company, "F"), f.warehouse(company, "T"), f.product(company, "P")
+	owner, home := f.everything("owner", company)
+	stranger, away := f.everything("stranger", other)
+	carrier := f.id(`INSERT INTO carriers(company_id,carrier_code,carrier_name,created_by,updated_by) VALUES($1,$2,'C',$3,$3) RETURNING id`, company, "C"+f.suffix, owner)
+
+	stock := inventory.NewService(inventory.NewRepository(f.pool), nil, nil, inventory.ServiceConfig{}, nil)
+	routes := chi.NewRouter()
+	app.NewDistributionHandler(f.pool, logistics.NewService(f.pool), stock).MountRoutes(routes, func(...string) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler { return next }
+	})
+	alone := func(method, path, body string) int {
+		session := &shared.Session{}
+		session.SetUser(fmt.Sprint(stranger))
+		session.Set("company_id", fmt.Sprint(other))
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, r.WithContext(shared.ContextWithSession(r.Context(), session)))
+		return w.Code
+	}
+
+	load := func(status string) int64 {
+		return f.id(`INSERT INTO loads(company_id,load_number,origin_warehouse_id,destination_city,status,created_by) VALUES($1,$2,$3,'Bandung',$4,$5) RETURNING id`, company, fmt.Sprint(status, f.id(`SELECT COALESCE(MAX(id),0) FROM loads`), f.suffix), from, status, owner)
+	}
+	route := func(status string) int64 {
+		return f.id(`INSERT INTO delivery_routes(company_id,load_id,route_number,status,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id`, company, load("PLANNED"), status+f.suffix, status, owner)
+	}
+	transfer := func(status string) int64 {
+		id := f.id(`INSERT INTO transfer_orders(company_id,transfer_number,from_warehouse_id,to_warehouse_id,status,created_by,carrier_id) VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $5='IN_TRANSIT' THEN $7::bigint END) RETURNING id`, company, status+f.suffix, from, to, status, owner, carrier)
+		f.exec(`INSERT INTO transfer_order_lines(company_id,transfer_order_id,product_id,quantity_requested) VALUES($1,$2,$3,1)`, company, id, product)
+		return id
+	}
+	draft, ready, moving := load("DRAFT"), load("READY"), load("IN_TRANSIT")
+	drawn, better := route("DRAFT"), route("OPTIMIZED")
+	f.exec(`INSERT INTO route_stops(company_id,route_id,stop_sequence,stop_type,warehouse_id) VALUES($1,$2,1,'WAREHOUSE',$3)`, company, drawn, to)
+	written, approved, sent := transfer("DRAFT"), transfer("APPROVED"), transfer("IN_TRANSIT")
+	rule := f.id(`INSERT INTO planning_rules(company_id,warehouse_id,rule_name,rule_type,max_items_per_load,is_active,created_by) VALUES($1,$2,'R','CAPACITY',5,TRUE,$3) RETURNING id`, company, from, owner)
+	state := func() string {
+		return f.text(`SELECT CONCAT_WS(' ',(SELECT STRING_AGG(l::text,' ' ORDER BY id) FROM loads l WHERE company_id=$1),(SELECT STRING_AGG(r::text,' ' ORDER BY id) FROM delivery_routes r WHERE company_id=$1),
+			(SELECT STRING_AGG(s::text,' ' ORDER BY id) FROM route_stops s WHERE company_id=$1),(SELECT STRING_AGG(o::text,' ' ORDER BY id) FROM transfer_orders o WHERE company_id=$1),
+			(SELECT STRING_AGG(l::text,' ' ORDER BY id) FROM transfer_order_lines l WHERE company_id=$1),(SELECT STRING_AGG(p::text,' ' ORDER BY id) FROM planning_rules p WHERE company_id=$1),
+			(SELECT COUNT(*) FROM shipments WHERE company_id IN ($1,$2)),(SELECT COUNT(*) FROM load_items),(SELECT COUNT(*) FROM delivery_routes))`, company, other)
+	}
+	before := state()
+	by := fmt.Sprintf(`{"carrier_id":%d,"carrier_service_type":"EXPRESS"}`, carrier)
+	for _, request := range []struct{ method, path, body string }{
+		{http.MethodPost, fmt.Sprintf("/planning/rules/%d/active", rule), `{"active":false}`},
+		{http.MethodGet, fmt.Sprintf("/loads/%d", draft), ""},
+		{http.MethodGet, fmt.Sprintf("/loads/%d/utilization", draft), ""},
+		{http.MethodPost, fmt.Sprintf("/loads/%d/shipments", draft), fmt.Sprintf(`{"shipment_type":"DELIVERY","lines":[{"product_id":%d,"quantity":1}]}`, product)},
+		{http.MethodPost, fmt.Sprintf("/loads/%d/ready", draft), ""},
+		{http.MethodPost, fmt.Sprintf("/loads/%d/dispatch", ready), by},
+		{http.MethodPost, fmt.Sprintf("/loads/%d/deliver", moving), "{}"},
+		{http.MethodPost, "/routes", fmt.Sprintf(`{"load_id":%d}`, ready)},
+		{http.MethodGet, fmt.Sprintf("/routes/%d", drawn), ""},
+		{http.MethodGet, fmt.Sprintf("/routes/%d/metrics", drawn), ""},
+		{http.MethodPost, fmt.Sprintf("/routes/%d/stops", drawn), `{"stop_sequence":2,"stop_type":"DELIVERY_POINT","customer_city":"Bogor"}`},
+		{http.MethodPost, fmt.Sprintf("/routes/%d/optimize", drawn), ""},
+		{http.MethodPost, fmt.Sprintf("/routes/%d/approve", better), ""},
+		{http.MethodGet, fmt.Sprintf("/transfers/%d", written), ""},
+		{http.MethodPost, fmt.Sprintf("/transfers/%d/lines", written), fmt.Sprintf(`{"product_id":%d,"quantity":"1"}`, product)},
+		{http.MethodPost, fmt.Sprintf("/transfers/%d/approve", written), ""},
+		{http.MethodPost, fmt.Sprintf("/transfers/%d/dispatch", approved), by},
+		{http.MethodPost, fmt.Sprintf("/transfers/%d/receive", sent), "{}"},
+	} {
+		require.Equal(t, http.StatusNotFound, alone(request.method, request.path, request.body), "the module: %s %s", request.method, request.path)
+		var code int
+		if request.method == http.MethodGet {
+			code = away.do(request.method, "/distribution"+request.path, nil, nil).Code
+			require.Equal(t, http.StatusOK, home.do(request.method, "/distribution"+request.path, nil, nil).Code, request.path)
+		} else {
+			code = away.sendJSON(request.method, "/distribution"+request.path, request.body).Code
+		}
+		require.Contains(t, []int{http.StatusNotFound, http.StatusBadRequest}, code, "the application: %s %s", request.method, request.path)
+		require.Equal(t, before, state(), "%s %s", request.method, request.path)
+	}
+	for _, list := range []string{"/loads", "/routes", "/transfers", "/planning/rules"} {
+		require.NotContains(t, away.do(http.MethodGet, "/distribution"+list, nil, nil).Body.String(), f.suffix, list)
+	}
 }

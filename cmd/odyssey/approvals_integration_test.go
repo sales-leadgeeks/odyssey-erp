@@ -318,6 +318,26 @@ func TestADecisionReachesItsOrder(t *testing.T) {
 	require.Equal(t, fmt.Sprint("APPROVED ", boss), f.text(`SELECT status::text||' '||approved_by FROM pos WHERE id=$1`, order))
 }
 
+// TestARequestWithoutACompanyIsDecidedOnThePageOfItsOrder: an earlier release asked without naming one. Somebody who works
+// in the company of the order decides about it there, and nobody else.
+func TestARequestWithoutACompanyIsDecidedOnThePageOfItsOrder(t *testing.T) {
+	f := newApprovalSuite(t, "full")
+	boss := f.user("boss", f.company, "procurement.view", "procurement.edit", "approvals.inbox")
+	f.user("stranger", f.other, "procurement.view", "procurement.edit")
+	c, away := f.signIn("boss"), f.signIn("stranger")
+	f.policy(false, 1, &boss, nil)
+	for action, status := range map[string]string{"approve": "APPROVED", "reject": "CANCELLED"} {
+		order := f.order()
+		f.submit(order)
+		f.exec(`UPDATE approval_requests SET company_id=NULL WHERE id=$1`, f.request(order))
+		path := fmt.Sprintf("/procurement/pos/%d/%s", order, action)
+		require.Equal(t, http.StatusNotFound, away.do(http.MethodPost, path, url.Values{"note": {"x"}}, nil).Code)
+		require.Equal(t, "APPROVAL", f.status(order))
+		_, said := c.tell(path, url.Values{"note": {"because"}})
+		require.Equal(t, status, f.status(order), messages(said))
+	}
+}
+
 func TestAPolicyIsWrittenOnThePage(t *testing.T) {
 	f := newApprovalSuite(t, "v0.10-core")
 	const page = "/approvals/policies"

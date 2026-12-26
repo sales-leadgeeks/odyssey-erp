@@ -39,7 +39,7 @@ type Handler struct {
 	publicURL string
 	choices   *choices.Service
 	staffed   bool // the release profile serves the pages of staff, so somebody reads what is written
-	payslip   func(ctx context.Context, payslipID, userID int64) ([]byte, error)
+	payslip   func(ctx context.Context, companyID, payslipID, userID int64) ([]byte, error)
 	payments  Payments
 
 	// Employee self-service dependencies (see employee_selfservice.go).
@@ -501,7 +501,7 @@ func (h *Handler) employeePayslips(w http.ResponseWriter, r *http.Request) {
 
 // employeePayslip prints a payslip for the person whose it is. It needs no permission of its own.
 func (h *Handler) employeePayslip(w http.ResponseWriter, r *http.Request) {
-	uid, _, _, err := h.access(r, "EMPLOYEE")
+	uid, company, _, err := h.access(r, "EMPLOYEE")
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
@@ -511,7 +511,7 @@ func (h *Handler) employeePayslip(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	pdf, err := h.payslip(r.Context(), id, uid)
+	pdf, err := h.payslip(r.Context(), company, id, uid)
 	switch {
 	case errors.Is(err, shared.ErrNotFound):
 		http.NotFound(w, r)

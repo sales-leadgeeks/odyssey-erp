@@ -182,12 +182,12 @@ func (r *OutboxRepository) Claim(ctx context.Context, workerID string, limit int
 	return items, rows.Err()
 }
 
-func (r *OutboxRepository) Complete(ctx context.Context, id int64, workerID string) error {
+func (r *OutboxRepository) Complete(ctx context.Context, companyID, id int64, workerID string) error {
 	result, err := r.pool.Exec(ctx, `
 		UPDATE finance_automation_outbox
 		SET status = 'COMPLETED', completed_at = NOW(), locked_at = NULL, locked_by = NULL,
 		    last_error = NULL, updated_at = NOW()
-		WHERE id = $1 AND status = 'PROCESSING' AND locked_by = $2`, id, strings.TrimSpace(workerID))
+		WHERE id = $1 AND company_id = $3 AND status = 'PROCESSING' AND locked_by = $2`, id, strings.TrimSpace(workerID), companyID)
 	if err != nil {
 		return err
 	}
@@ -199,7 +199,7 @@ func (r *OutboxRepository) Complete(ctx context.Context, id int64, workerID stri
 
 // Fail makes an attempt visible. It dead-letters at max attempts; otherwise
 // the caller supplies the next safe retry time.
-func (r *OutboxRepository) Fail(ctx context.Context, id int64, workerID string, cause error, retryAt time.Time) (OutboxStatus, error) {
+func (r *OutboxRepository) Fail(ctx context.Context, companyID, id int64, workerID string, cause error, retryAt time.Time) (OutboxStatus, error) {
 	if cause == nil {
 		return "", ErrInvalidOutboxMessage
 	}
@@ -210,8 +210,8 @@ func (r *OutboxRepository) Fail(ctx context.Context, id int64, workerID string, 
 		    available_at = CASE WHEN attempts >= max_attempts THEN available_at ELSE $3 END,
 		    dead_lettered_at = CASE WHEN attempts >= max_attempts THEN NOW() ELSE NULL END,
 		    locked_at = NULL, locked_by = NULL, last_error = LEFT($4, 2000), updated_at = NOW()
-		WHERE id = $1 AND status = 'PROCESSING' AND locked_by = $2
-		RETURNING status`, id, strings.TrimSpace(workerID), retryAt, cause.Error()).Scan(&status)
+		WHERE id = $1 AND company_id = $5 AND status = 'PROCESSING' AND locked_by = $2
+		RETURNING status`, id, strings.TrimSpace(workerID), retryAt, cause.Error(), companyID).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrOutboxNotClaimed
 	}
@@ -219,12 +219,12 @@ func (r *OutboxRepository) Fail(ctx context.Context, id int64, workerID string, 
 }
 
 // Postpone puts a command back until a moment, as if it had not been tried.
-func (r *OutboxRepository) Postpone(ctx context.Context, id int64, workerID, why string, until time.Time) error {
+func (r *OutboxRepository) Postpone(ctx context.Context, companyID, id int64, workerID, why string, until time.Time) error {
 	result, err := r.pool.Exec(ctx, `
 		UPDATE finance_automation_outbox
-		SET status = 'PENDING', attempts = GREATEST(attempts - 1, 0), available_at = $3,
-		    locked_at = NULL, locked_by = NULL, last_error = LEFT($4, 2000), updated_at = NOW()
-		WHERE id = $1 AND status = 'PROCESSING' AND locked_by = $2`, id, strings.TrimSpace(workerID), until, why)
+		SET status = 'PENDING', attempts = GREATEST(attempts - 1, 0), available_at = $4,
+		    locked_at = NULL, locked_by = NULL, last_error = LEFT($5, 2000), updated_at = NOW()
+		WHERE id = $1 AND company_id = $2 AND status = 'PROCESSING' AND locked_by = $3`, id, companyID, strings.TrimSpace(workerID), until, why)
 	if err == nil && result.RowsAffected() == 0 {
 		err = ErrOutboxNotClaimed
 	}
@@ -234,7 +234,7 @@ func (r *OutboxRepository) Postpone(ctx context.Context, id int64, workerID, why
 // DeadLetter records a non-retryable or ambiguous provider outcome. An
 // ambiguous outcome must never be blindly submitted again because the remote
 // side may already have accepted the command.
-func (r *OutboxRepository) DeadLetter(ctx context.Context, id int64, workerID string, cause error) error {
+func (r *OutboxRepository) DeadLetter(ctx context.Context, companyID, id int64, workerID string, cause error) error {
 	if cause == nil {
 		return ErrInvalidOutboxMessage
 	}
@@ -242,7 +242,7 @@ func (r *OutboxRepository) DeadLetter(ctx context.Context, id int64, workerID st
 		UPDATE finance_automation_outbox
 		SET status = 'DEAD_LETTERED', dead_lettered_at = NOW(), locked_at = NULL,
 		    locked_by = NULL, last_error = LEFT($3, 2000), updated_at = NOW()
-		WHERE id = $1 AND status = 'PROCESSING' AND locked_by = $2`, id, strings.TrimSpace(workerID), cause.Error())
+		WHERE id = $1 AND company_id = $4 AND status = 'PROCESSING' AND locked_by = $2`, id, strings.TrimSpace(workerID), cause.Error(), companyID)
 	if err != nil {
 		return err
 	}

@@ -22,7 +22,6 @@ type Service interface {
 
 	// Rate Surcharge operations
 	AddSurcharge(ctx context.Context, companyID, rateCardID int64, input CreateRateSurchargeInput) (*RateSurcharge, error)
-	ListSurcharges(ctx context.Context, rateCardID int64) ([]*RateSurcharge, error)
 	RemoveSurcharge(ctx context.Context, companyID, surchargeID int64) error
 
 	// Freight Charge operations
@@ -146,14 +145,6 @@ func (fs *freightService) AddSurcharge(ctx context.Context, companyID, rateCardI
 	}
 
 	return fs.repo.CreateRateSurcharge(ctx, companyID, rateCardID, input)
-}
-
-func (fs *freightService) ListSurcharges(ctx context.Context, rateCardID int64) ([]*RateSurcharge, error) {
-	if rateCardID == 0 {
-		return nil, fmt.Errorf("rate_card_id is required")
-	}
-
-	return fs.repo.ListRateSurcharges(ctx, rateCardID)
 }
 
 func (fs *freightService) RemoveSurcharge(ctx context.Context, companyID, surchargeID int64) error {

@@ -15,9 +15,15 @@ const getAdjustment = `-- name: GetAdjustment :one
 SELECT adj.id, adj.uuid, adj.number, adj.warehouse_id, adj.status, adj.note, adj.adjustment_at, adj.created_by, adj.posted_by, adj.posted_at, adj.created_at, w.name as warehouse_name, u.email as creator_email
 FROM inventory_adjustments adj
 JOIN warehouses w ON adj.warehouse_id = w.id
+JOIN branches b ON b.id = w.branch_id
 JOIN users u ON adj.created_by = u.id
-WHERE adj.id = $1
+WHERE adj.id = $1 AND b.company_id = $2
 `
+
+type GetAdjustmentParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetAdjustmentRow struct {
 	ID            int64              `json:"id"`
@@ -35,8 +41,8 @@ type GetAdjustmentRow struct {
 	CreatorEmail  string             `json:"creator_email"`
 }
 
-func (q *Queries) GetAdjustment(ctx context.Context, id int64) (GetAdjustmentRow, error) {
-	row := q.db.QueryRow(ctx, getAdjustment, id)
+func (q *Queries) GetAdjustment(ctx context.Context, arg GetAdjustmentParams) (GetAdjustmentRow, error) {
+	row := q.db.QueryRow(ctx, getAdjustment, arg.ID, arg.CompanyID)
 	var i GetAdjustmentRow
 	err := row.Scan(
 		&i.ID,
@@ -140,8 +146,8 @@ func (q *Queries) InsertAdjustment(ctx context.Context, arg InsertAdjustmentPara
 const insertAdjustmentLine = `-- name: InsertAdjustmentLine :execrows
 INSERT INTO inventory_adjustment_lines (adjustment_id, product_id, qty, note, unit_cost, lot_number, expiry_date)
 SELECT a.id, $1, $2, $3, $4, $5, $6
-FROM inventory_adjustments a WHERE a.id = $7 AND a.status = 'DRAFT'
-FOR SHARE
+FROM inventory_adjustments a WHERE a.id = $7 AND a.status = 'DRAFT' AND a.warehouse_id IN (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = $8)
+FOR SHARE OF a
 `
 
 type InsertAdjustmentLineParams struct {
@@ -152,6 +158,7 @@ type InsertAdjustmentLineParams struct {
 	LotNumber    string         `json:"lot_number"`
 	ExpiryDate   pgtype.Date    `json:"expiry_date"`
 	AdjustmentID int64          `json:"adjustment_id"`
+	CompanyID    int64          `json:"company_id"`
 }
 
 // Waits for a posting under way, and adds nothing once it has gone through.
@@ -164,6 +171,7 @@ func (q *Queries) InsertAdjustmentLine(ctx context.Context, arg InsertAdjustment
 		arg.LotNumber,
 		arg.ExpiryDate,
 		arg.AdjustmentID,
+		arg.CompanyID,
 	)
 	if err != nil {
 		return 0, err
@@ -229,19 +237,25 @@ func (q *Queries) ListAdjustments(ctx context.Context, companyID int64) ([]ListA
 }
 
 const postAdjustmentHeader = `-- name: PostAdjustmentHeader :execrows
-UPDATE inventory_adjustments
-SET status = 'POSTED', posted_by = $2, posted_at = $3
-WHERE id = $1 AND status = 'DRAFT'
+UPDATE inventory_adjustments a
+SET status = 'POSTED', posted_by = $1, posted_at = $2
+WHERE a.id = $3 AND a.status = 'DRAFT' AND a.warehouse_id IN (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = $4)
 `
 
 type PostAdjustmentHeaderParams struct {
-	ID       int64              `json:"id"`
-	PostedBy pgtype.Int8        `json:"posted_by"`
-	PostedAt pgtype.Timestamptz `json:"posted_at"`
+	PostedBy  pgtype.Int8        `json:"posted_by"`
+	PostedAt  pgtype.Timestamptz `json:"posted_at"`
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
 }
 
 func (q *Queries) PostAdjustmentHeader(ctx context.Context, arg PostAdjustmentHeaderParams) (int64, error) {
-	result, err := q.db.Exec(ctx, postAdjustmentHeader, arg.ID, arg.PostedBy, arg.PostedAt)
+	result, err := q.db.Exec(ctx, postAdjustmentHeader,
+		arg.PostedBy,
+		arg.PostedAt,
+		arg.ID,
+		arg.CompanyID,
+	)
 	if err != nil {
 		return 0, err
 	}

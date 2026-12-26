@@ -23,7 +23,7 @@ func TestBoundedObjectTaskProducers(t *testing.T) {
 		{
 			name: "variance snapshot",
 			enqueue: func(c *Client, id int64) (*asynq.TaskInfo, error) {
-				return c.EnqueueVarianceSnapshot(context.Background(), id)
+				return c.EnqueueVarianceSnapshot(context.Background(), 1, id)
 			},
 			taskID:   VarianceSnapshotTaskID,
 			wantID:   "variance-snapshot:42",

@@ -35,7 +35,7 @@ type Repository interface {
 	List(ctx context.Context, req ListSalesOrdersRequest) ([]SalesOrderWithDetails, int, error)
 	Create(ctx context.Context, order SalesOrder) (int64, error)
 	Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error
-	InsertLine(ctx context.Context, line SalesOrderLine) (int64, error)
+	InsertLine(ctx context.Context, companyID int64, line SalesOrderLine) (int64, error)
 	// UpdateStatus moves the order to `to` only while its status is one of
 	// `from`: ErrNotFound when the order is not the company's, ErrInvalidStatus
 	// when its status is not in `from`.
@@ -43,9 +43,9 @@ type Repository interface {
 	// LockLines takes the shared first lock (LockSalesOrderLines).
 	LockLines(ctx context.Context, orderID int64) error
 	// CountOpenDeliveries counts the order's delivery orders that are not CANCELLED.
-	CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error)
+	CountOpenDeliveries(ctx context.Context, companyID, orderID int64) (int64, error)
 	// CountPendingDeliveries counts those that have not arrived yet.
-	CountPendingDeliveries(ctx context.Context, orderID int64) (int64, error)
+	CountPendingDeliveries(ctx context.Context, companyID, orderID int64) (int64, error)
 	// DeliveredQuantity sums quantity_delivered over the order's lines.
 	DeliveredQuantity(ctx context.Context, orderID int64) (float64, error)
 	UpdateQuotationStatus(ctx context.Context, companyID, quotationID int64, status quotations.QuotationStatus) error
@@ -112,12 +112,12 @@ func (r *repository) LockLines(ctx context.Context, orderID int64) error {
 	return nil
 }
 
-func (r *repository) CountOpenDeliveries(ctx context.Context, orderID int64) (int64, error) {
-	return r.queries.CountOpenDeliveriesForOrder(ctx, orderID)
+func (r *repository) CountOpenDeliveries(ctx context.Context, companyID, orderID int64) (int64, error) {
+	return r.queries.CountOpenDeliveriesForOrder(ctx, sqlc.CountOpenDeliveriesForOrderParams{SalesOrderID: orderID, CompanyID: companyID})
 }
 
-func (r *repository) CountPendingDeliveries(ctx context.Context, orderID int64) (int64, error) {
-	return r.queries.CountPendingDeliveriesForOrder(ctx, orderID)
+func (r *repository) CountPendingDeliveries(ctx context.Context, companyID, orderID int64) (int64, error) {
+	return r.queries.CountPendingDeliveriesForOrder(ctx, sqlc.CountPendingDeliveriesForOrderParams{SalesOrderID: orderID, CompanyID: companyID})
 }
 
 func (r *repository) DeliveredQuantity(ctx context.Context, orderID int64) (float64, error) {
@@ -421,7 +421,7 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, updates ma
 	return nil
 }
 
-func (r *repository) InsertLine(ctx context.Context, line SalesOrderLine) (int64, error) {
+func (r *repository) InsertLine(ctx context.Context, companyID int64, line SalesOrderLine) (int64, error) {
 	if line.FulfillmentWarehouseID == nil || *line.FulfillmentWarehouseID <= 0 {
 		return 0, errors.New("fulfillment warehouse is required")
 	}
@@ -446,13 +446,13 @@ func (r *repository) InsertLine(ctx context.Context, line SalesOrderLine) (int64
 		JOIN products p ON p.id=$2 AND (p.company_id IS NULL OR p.company_id=so.company_id)
 		JOIN warehouses w ON w.id=$14
 		JOIN branches b ON b.id=w.branch_id AND b.company_id=so.company_id
-		WHERE so.id=$1
+		WHERE so.id=$1 AND so.company_id=$15
 		RETURNING id`,
 		line.SalesOrderID, line.ProductID, pgtype.Text{String: getString(line.Description), Valid: line.Description != nil}, quantity, line.UOM, unitPrice,
-		discountPercent, discountAmount, taxPercent, taxAmount, lineTotal, pgtype.Text{String: getString(line.Notes), Valid: line.Notes != nil}, line.LineOrder, *line.FulfillmentWarehouseID,
+		discountPercent, discountAmount, taxPercent, taxAmount, lineTotal, pgtype.Text{String: getString(line.Notes), Valid: line.Notes != nil}, line.LineOrder, *line.FulfillmentWarehouseID, companyID,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, r.lineReferenceError(ctx, line)
+		return 0, r.lineReferenceError(ctx, companyID, line)
 	}
 	return id, err
 }
@@ -462,13 +462,13 @@ func (r *repository) InsertLine(ctx context.Context, line SalesOrderLine) (int64
 // fulfillment warehouse (its branch belongs to another company). An unknown
 // order answers ErrNotFound. INSERT ... SELECT of no row is not an error, so
 // the probes run in the same transaction.
-func (r *repository) lineReferenceError(ctx context.Context, line SalesOrderLine) error {
+func (r *repository) lineReferenceError(ctx context.Context, companyID int64, line SalesOrderLine) error {
 	var orderExists, productOK bool
 	err := r.db.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM sales_orders WHERE id=$1),
+		SELECT EXISTS(SELECT 1 FROM sales_orders WHERE id=$1 AND company_id=$3),
 		       EXISTS(SELECT 1 FROM sales_orders so
 		              JOIN products p ON p.id=$2 AND (p.company_id IS NULL OR p.company_id=so.company_id)
-		              WHERE so.id=$1)`, line.SalesOrderID, line.ProductID).Scan(&orderExists, &productOK)
+		              WHERE so.id=$1 AND so.company_id=$3)`, line.SalesOrderID, line.ProductID, companyID).Scan(&orderExists, &productOK)
 	if err != nil {
 		return fmt.Errorf("check sales order line references: %w", err)
 	}

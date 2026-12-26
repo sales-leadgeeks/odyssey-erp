@@ -9,7 +9,7 @@ RETURNING id;
 -- name: GetRouteOptimizationJob :one
 SELECT * FROM logistics_route_optimization_jobs WHERE id = $1 AND company_id = $2;
 
--- name: UpdateRouteOptimizationJobStatus :exec
+-- name: UpdateRouteOptimizationJobStatus :execrows
 UPDATE logistics_route_optimization_jobs
 SET status = $2, error_message = $3, completed_at = $4
 WHERE id = $1 AND company_id = $5;
@@ -46,7 +46,7 @@ WHERE company_id = $1
   AND ($2::text = '' OR status = $2)
 ORDER BY carrier_name ASC;
 
--- name: UpdateCarrierStatus :exec
+-- name: UpdateCarrierStatus :execrows
 UPDATE carriers 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;
@@ -59,24 +59,6 @@ INSERT INTO carrier_rate_cards (
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
 ) RETURNING id;
-
--- name: GetCarrierApplicableRateCard :one
-SELECT * FROM carrier_rate_cards
-WHERE carrier_id = $1
-  AND route_from_city = $2
-  AND route_to_city = $3
-  AND weight_from <= $4 AND weight_to >= $4
-  AND volume_from <= $5 AND volume_to >= $5
-  AND effective_from <= CURRENT_DATE
-  AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
-ORDER BY effective_from DESC
-LIMIT 1;
-
--- name: ListCarrierRateCards :many
-SELECT * FROM carrier_rate_cards
-WHERE carrier_id = $1
-  AND effective_from <= CURRENT_DATE
-ORDER BY effective_from DESC;
 
 -- ═══════════════════════════════════════════════════════════════════════════
 -- FLEETS & VEHICLES
@@ -98,7 +80,7 @@ WHERE company_id = $1
   AND status = 'ACTIVE'
 ORDER BY fleet_name ASC;
 
--- name: UpdateFleetStatus :exec
+-- name: UpdateFleetStatus :execrows
 UPDATE fleets 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;
@@ -117,7 +99,7 @@ SELECT * FROM vehicles WHERE id = $1 AND company_id = $2;
 
 -- name: ListVehiclesByFleet :many
 SELECT * FROM vehicles 
-WHERE fleet_id = $1 
+WHERE fleet_id = @fleet_id AND company_id = @company_id
   AND status IN ('AVAILABLE', 'IN_USE', 'MAINTENANCE')
 ORDER BY vehicle_registration ASC;
 
@@ -127,7 +109,7 @@ WHERE company_id = $1
   AND status = 'AVAILABLE'
 ORDER BY vehicle_registration ASC;
 
--- name: UpdateVehicleStatus :exec
+-- name: UpdateVehicleStatus :execrows
 UPDATE vehicles 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;
@@ -154,7 +136,7 @@ WHERE company_id = $1
   AND ($2::text = '' OR status = $2)
 ORDER BY driver_name ASC;
 
--- name: UpdateDriverStatus :exec
+-- name: UpdateDriverStatus :execrows
 UPDATE drivers 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;
@@ -182,7 +164,7 @@ WHERE company_id = $1
   AND ($2::text = '' OR status = $2)
 ORDER BY created_at DESC;
 
--- name: UpdateShipmentStatus :exec
+-- name: UpdateShipmentStatus :execrows
 UPDATE shipments 
 SET status = $2,
     actual_dispatch_at = CASE
@@ -196,12 +178,12 @@ SET status = $2,
     updated_at = NOW()
 WHERE id = $1 AND company_id = $3;
 
--- name: AssignShipmentTransportCarrier :exec
+-- name: AssignShipmentTransportCarrier :execrows
 UPDATE shipments
 SET carrier_id = $2, carrier_service_type = $3, vehicle_id = NULL, driver_id = NULL, updated_at = NOW()
 WHERE id = $1 AND company_id = $4;
 
--- name: AssignShipmentTransportFleet :exec
+-- name: AssignShipmentTransportFleet :execrows
 UPDATE shipments
 SET vehicle_id = $2, driver_id = $3, carrier_id = NULL, carrier_service_type = NULL, updated_at = NOW()
 WHERE id = $1 AND company_id = $4;
@@ -212,9 +194,6 @@ INSERT INTO shipment_lines (
 ) VALUES (
     $1, $2, $3, $4, $5, $6
 ) RETURNING id;
-
--- name: ListShipmentLines :many
-SELECT * FROM shipment_lines WHERE shipment_id = $1;
 
 -- ═══════════════════════════════════════════════════════════════════════════
 -- TRIPS & STOPS
@@ -237,7 +216,7 @@ WHERE company_id = $1
   AND ($2::text = '' OR status = $2)
 ORDER BY created_at DESC;
 
--- name: UpdateTripStatus :exec
+-- name: UpdateTripStatus :execrows
 UPDATE trips 
 SET status = $2, updated_at = NOW() 
 WHERE id = $1 AND company_id = $3;
@@ -253,4 +232,4 @@ INSERT INTO trip_stops (
 ) RETURNING id;
 
 -- name: ListTripStops :many
-SELECT * FROM trip_stops WHERE trip_id = $1 ORDER BY stop_sequence ASC;
+SELECT * FROM trip_stops WHERE trip_id = @trip_id AND company_id = @company_id ORDER BY stop_sequence ASC;

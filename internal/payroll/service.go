@@ -71,20 +71,20 @@ func (s *Service) CreateDraft(ctx context.Context, companyID, periodID, actorID 
 	return s.store.CreateDraft(ctx, companyID, periodID, actorID)
 }
 
-func (s *Service) Calculate(ctx context.Context, runID int64) (Run, error) {
-	if runID <= 0 {
+func (s *Service) Calculate(ctx context.Context, companyID, runID int64) (Run, error) {
+	if companyID <= 0 || runID <= 0 {
 		return Run{}, ErrInvalidInput
 	}
-	return s.store.Calculate(ctx, runID)
+	return s.store.Calculate(ctx, companyID, runID)
 }
 
 // Submit asks for the approval of a draft with the figures that the actor has seen (Detail.Figures).
-func (s *Service) Submit(ctx context.Context, runID, actorID int64, seen string) (Run, error) {
+func (s *Service) Submit(ctx context.Context, companyID, runID, actorID int64, seen string) (Run, error) {
 	if s.approvals == nil {
 		return Run{}, ErrInvalidState
 	}
 	var notify func(context.Context)
-	err := s.store.Submit(ctx, runID, seen, func(tx pgx.Tx, run Run) (int64, error) {
+	err := s.store.Submit(ctx, companyID, runID, seen, func(tx pgx.Tx, run Run) (int64, error) {
 		request, tell, err := s.approvals.SubmitTx(ctx, tx, approvals.Submission{Module: "PAYROLL", DocumentID: run.ID, RequesterID: actorID, CompanyID: &run.CompanyID, Amount: float64(run.Gross)})
 		notify = tell
 		return request.ID, err
@@ -93,20 +93,23 @@ func (s *Service) Submit(ctx context.Context, runID, actorID int64, seen string)
 		return Run{}, err
 	}
 	notify(ctx)
-	return s.store.GetRun(ctx, runID)
+	return s.store.GetRun(ctx, companyID, runID)
 }
 
 // Discard deletes a draft that nobody has decided about.
-func (s *Service) Discard(ctx context.Context, runID, actorID int64) error {
-	return s.store.Discard(ctx, runID, actorID)
+func (s *Service) Discard(ctx context.Context, companyID, runID, actorID int64) error {
+	return s.store.Discard(ctx, companyID, runID, actorID)
 }
 
 // Finish posts a run that was approved but could not be posted then.
-func (s *Service) Finish(ctx context.Context, runID, actorID int64) error {
+func (s *Service) Finish(ctx context.Context, companyID, runID, actorID int64) error {
 	if s.approvals == nil {
 		return ErrInvalidState
 	}
-	_, err := s.approvals.DecideDocument(ctx, "PAYROLL", runID, actorID, "approve", "")
+	if _, err := s.store.GetRun(ctx, companyID, runID); err != nil {
+		return err
+	}
+	_, err := s.approvals.DecideDocument(ctx, companyID, "PAYROLL", runID, actorID, "approve", "")
 	return err
 }
 
@@ -115,7 +118,11 @@ func (s *Service) Finish(ctx context.Context, runID, actorID int64) error {
 // decision only touches the run while it waits for that very request: repeated, or
 // about figures that have been submitted again, it has nothing left to do.
 func (s *Service) FinalizeApproval(ctx context.Context, request approvals.Request, status string, actorID int64, note string) error {
-	run, err := s.store.GetRun(ctx, request.DocumentID)
+	if request.CompanyID == nil { // every release has asked with it
+		return ErrInvalidState
+	}
+	companyID := *request.CompanyID
+	run, err := s.store.GetRun(ctx, companyID, request.DocumentID)
 	if err != nil {
 		return err
 	}
@@ -126,18 +133,18 @@ func (s *Service) FinalizeApproval(ctx context.Context, request approvals.Reques
 		return ErrInvalidState
 	}
 	if status == approvals.StatusRejected {
-		return s.store.ResetRejected(ctx, request.DocumentID, actorID, note)
+		return s.store.ResetRejected(ctx, companyID, request.DocumentID, actorID, note)
 	}
 	if status != approvals.StatusApproved {
 		return ErrInvalidState
 	}
-	_, err = s.Post(ctx, request.DocumentID, actorID)
+	_, err = s.Post(ctx, companyID, request.DocumentID, actorID)
 	return err
 }
 
 // Post books an approved run.
-func (s *Service) Post(ctx context.Context, runID, actorID int64) (Run, error) {
-	run, lines, err := s.store.Post(ctx, runID, func(tx pgx.Tx, posting Posting) (int64, error) {
+func (s *Service) Post(ctx context.Context, companyID, runID, actorID int64) (Run, error) {
+	run, lines, err := s.store.Post(ctx, companyID, runID, func(tx pgx.Tx, posting Posting) (int64, error) {
 		if s.ledger == nil {
 			return 0, ErrInvalidState
 		}
@@ -210,32 +217,32 @@ func (s *Service) enqueuePayslips(ctx context.Context, runID int64, lines []RunL
 func (s *Service) Runs(ctx context.Context, companyID int64) ([]Run, error) {
 	return s.store.ListRuns(ctx, companyID)
 }
-func (s *Service) Payslip(ctx context.Context, payslipID, actorID int64, payrollStaff bool) (RunLine, error) {
-	if payslipID <= 0 || actorID <= 0 {
+func (s *Service) Payslip(ctx context.Context, companyID, payslipID, actorID int64, payrollStaff bool) (RunLine, error) {
+	if companyID <= 0 || payslipID <= 0 || actorID <= 0 {
 		return RunLine{}, ErrInvalidInput
 	}
-	return s.store.Payslip(ctx, payslipID, actorID, payrollStaff)
+	return s.store.Payslip(ctx, companyID, payslipID, actorID, payrollStaff)
 }
 
 // OwnPayslip returns a payslip to the employee whose it is, and to nobody else: Payslip answers their
 // manager as well, who needs a permission for that.
-func (s *Service) OwnPayslip(ctx context.Context, payslipID, userID int64) (RunLine, error) {
-	line, err := s.Payslip(ctx, payslipID, userID, false)
+func (s *Service) OwnPayslip(ctx context.Context, companyID, payslipID, userID int64) (RunLine, error) {
+	line, err := s.Payslip(ctx, companyID, payslipID, userID, false)
 	if err == nil && (line.UserID == nil || *line.UserID != userID) {
 		return RunLine{}, ErrUnauthorized
 	}
 	return line, err
 }
 
-func (s *Service) BankCSV(ctx context.Context, runID int64) ([]byte, error) {
-	run, err := s.store.GetRun(ctx, runID)
+func (s *Service) BankCSV(ctx context.Context, companyID, runID int64) ([]byte, error) {
+	run, err := s.store.GetRun(ctx, companyID, runID)
 	if err != nil {
 		return nil, err
 	}
 	if run.Status != StatusPosted {
 		return nil, ErrInvalidState
 	}
-	items, err := s.store.PaymentInstructions(ctx, runID)
+	items, err := s.store.PaymentInstructions(ctx, companyID, runID)
 	if err != nil {
 		return nil, err
 	}

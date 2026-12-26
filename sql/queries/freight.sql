@@ -66,12 +66,12 @@ RETURNING *;
 
 -- name: ListRateSurcharges :many
 SELECT * FROM rate_surcharges
-WHERE rate_card_id = $1
+WHERE rate_card_id = @rate_card_id AND company_id = @company_id
   AND effective_date <= CURRENT_DATE
   AND (expiration_date IS NULL OR expiration_date >= CURRENT_DATE)
 ORDER BY created_at ASC;
 
--- name: DeleteRateSurcharge :exec
+-- name: DeleteRateSurcharge :execrows
 DELETE FROM rate_surcharges WHERE company_id = $1 AND id = $2;
 
 -- name: CreateFreightCharge :one
