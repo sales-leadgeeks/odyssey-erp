@@ -1,0 +1,11 @@
+{{ define "forecast_adjustment_fields" }}
+{{ $new := .New }}
+<label class="form-group"><span class="form-label">Untuk apa / What for</span><input class="form-input" name="description" value="{{ $new.Description }}" maxlength="200" required></label>
+<label class="form-group"><span class="form-label">Arah / Direction</span><select class="form-select" name="direction"><option data-bilingual value="out"{{ if $new.Out }} selected{{ end }}>Keluar / Out</option><option data-bilingual value="in"{{ if not $new.Out }} selected{{ end }}>Masuk / In</option></select></label>
+<label class="form-group"><span class="form-label">Jumlah / Amount</span><input class="form-input" name="amount" inputmode="decimal" autocomplete="off" value="{{ $new.Amount }}" required></label>
+<label class="form-group"><span class="form-label">Mata uang / Currency</span><select class="form-select" name="currency">{{ range .Currencies }}<option value="{{ . }}"{{ if eq . $new.Currency }} selected{{ end }}>{{ . }}</option>{{ end }}</select></label>
+<label class="form-group"><span class="form-label">Hari, atau hari pertama / Day, or the first one</span><input class="form-input" type="date" name="date" value="{{ $new.Date }}" required></label>
+<label class="form-group"><span class="form-label">Berulang / Repeated</span><select class="form-select" name="every"><option data-bilingual value="">Sekali / Once</option><option data-bilingual value="WEEK"{{ if eq $new.Every "WEEK" }} selected{{ end }}>Setiap minggu / Every week</option><option data-bilingual value="MONTH"{{ if eq $new.Every "MONTH" }} selected{{ end }}>Setiap bulan / Every month</option></select></label>
+<label class="form-group"><span class="form-label">Sampai hari, bila berulang / Until day, if repeated</span><input class="form-input" type="date" name="until" value="{{ $new.Until }}"></label>
+<label class="form-group"><span class="form-label">Kepastian / Certainty</span><select class="form-select" name="certainty"><option data-bilingual value="PROBABLE">Mungkin / Probable</option><option data-bilingual value="COMMITTED"{{ if eq $new.Certainty "COMMITTED" }} selected{{ end }}>Pasti / Committed</option></select></label>
+{{ end }}

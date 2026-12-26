@@ -24,7 +24,7 @@ func TestRepositorySettingsScopesReadAndWriteByCompany(t *testing.T) {
 	updated.CashForecastEnabled = true
 	updated.UpdatedBy = 99
 	db.ExpectQuery("UPDATE finance_automation_settings").WithArgs(
-		int64(7), false, true, false, false, false, false, int16(13), 1440, true, true, int64(99),
+		int64(7), false, true, false, false, false, false, int16(13), 1440, true, true, int64(99), int16(30), int16(31), int16(15), int16(10),
 	).WillReturnRows(settingsRows(7, true))
 	saved, err := repo.SaveSettings(context.Background(), updated)
 	require.NoError(t, err)
@@ -65,7 +65,8 @@ func settingsRows(companyID int64, forecastEnabled bool) *pgxmock.Rows {
 		"payment_scheduling_enabled", "payment_execution_enabled", "p2p_auto_post_enabled",
 		"asset_operations_enabled", "forecast_horizon_weeks", "bank_feed_sync_interval_minutes",
 		"payment_maker_checker_enabled", "payment_executor_separation_enabled", "updated_by",
-	}).AddRow(companyID, false, forecastEnabled, false, false, false, false, int16(13), 1440, true, true, int64(0))
+		"forecast_overdue_days", "vat_due_day", "withheld_tax_due_day", "contributions_due_day",
+	}).AddRow(companyID, false, forecastEnabled, false, false, false, false, int16(13), 1440, true, true, int64(0), int16(30), int16(31), int16(15), int16(10))
 }
 
 func outboxRows(now time.Time) *pgxmock.Rows {

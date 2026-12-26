@@ -24,7 +24,7 @@ func (f forecastSettingsReaderFake) Settings(context.Context, int64) (automation
 }
 
 func TestForecastHandlerRejectsMissingIdentifiers(t *testing.T) {
-	h := NewHandler(NewService(&forecastRepoFake{}, nil, nil))
+	h := NewHandler(NewService(&forecastRepoFake{}, nil, nil, nil))
 	for _, request := range []string{"/runs/latest", "/runs"} {
 		r := httptest.NewRequest(http.MethodGet, request, nil)
 		if request == "/runs" {
@@ -40,7 +40,7 @@ func TestForecastHandlerRejectsMissingIdentifiers(t *testing.T) {
 			t.Fatalf("%s status = %d", request, w.Code)
 		}
 	}
-	service := NewServiceWithFXResolver(&forecastRepoFake{}, []SourceReader{forecastReaderFake{name: "test"}}, fxResolverFake{}, nil)
+	service := NewService(&forecastRepoFake{}, forecastSourceFake{}, fxResolverFake{}, nil)
 	request := httptest.NewRequest(http.MethodGet, "/runs/latest", nil)
 	request = request.WithContext(forecastTestContext())
 	response := httptest.NewRecorder()
@@ -67,7 +67,7 @@ func TestForecastHandlerReturnsLatestRunAndTriggersSnapshot(t *testing.T) {
 			Certainty:     string(CertaintyProbable),
 		}},
 	}
-	service := NewServiceWithFXResolver(repo, []SourceReader{forecastReaderFake{name: "test"}}, fxResolverFake{}, nil)
+	service := NewService(repo, forecastSourceFake{}, fxResolverFake{}, nil)
 	settings := automation.DefaultSettings(7)
 	settings.CashForecastEnabled = true
 	h := NewHandler(service, forecastSettingsReaderFake{settings: settings})
@@ -119,7 +119,7 @@ func TestForecastHandlerRejectsUnscopedLatestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := &forecastRepoFake{run: tt.run}
-			service := NewServiceWithFXResolver(repo, []SourceReader{forecastReaderFake{name: "test"}}, fxResolverFake{}, nil)
+			service := NewService(repo, forecastSourceFake{}, fxResolverFake{}, nil)
 			request := httptest.NewRequest(http.MethodGet, "/runs/latest?scenario_id=3", nil).WithContext(forecastTestContext())
 			response := httptest.NewRecorder()
 
@@ -156,7 +156,7 @@ func TestForecastHandlerMapsMissingLatestRunToNotFoundButUnexpectedErrorsToServe
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := &forecastRepoFake{latestErr: tt.latestErr}
-			service := NewServiceWithFXResolver(repo, []SourceReader{forecastReaderFake{name: "test"}}, fxResolverFake{}, nil)
+			service := NewService(repo, forecastSourceFake{}, fxResolverFake{}, nil)
 			request := httptest.NewRequest(http.MethodGet, "/runs/latest?scenario_id=3", nil).WithContext(forecastTestContext())
 			response := httptest.NewRecorder()
 
@@ -171,7 +171,7 @@ func TestForecastHandlerMapsMissingLatestRunToNotFoundButUnexpectedErrorsToServe
 
 func TestForecastHandlerRejectsNonPositiveLatestScenario(t *testing.T) {
 	repo := &forecastRepoFake{}
-	service := NewServiceWithFXResolver(repo, []SourceReader{forecastReaderFake{name: "test"}}, fxResolverFake{}, nil)
+	service := NewService(repo, forecastSourceFake{}, fxResolverFake{}, nil)
 	for _, scenarioID := range []string{"0", "-1"} {
 		request := httptest.NewRequest(http.MethodGet, "/runs/latest?scenario_id="+scenarioID, nil).WithContext(forecastTestContext())
 		response := httptest.NewRecorder()
@@ -262,7 +262,7 @@ func TestForecastHandlerTriggerRequiresEnabledCompanyFlag(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := &forecastRepoFake{}
-			service := NewServiceWithFXResolver(repo, []SourceReader{forecastReaderFake{name: "test"}}, fxResolverFake{}, nil)
+			service := NewService(repo, forecastSourceFake{}, fxResolverFake{}, nil)
 			h := NewHandler(service, tt.settings)
 			request := httptest.NewRequest(http.MethodPost, "/runs?scenario_id=3", nil).WithContext(forecastTestContext())
 			response := httptest.NewRecorder()

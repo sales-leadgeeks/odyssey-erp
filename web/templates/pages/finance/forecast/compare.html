@@ -1,0 +1,40 @@
+{{ define "pages/finance/forecast/compare.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $a := .Data.A }}{{ $b := .Data.B }}{{ $c := .Data.Currency }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Saldo pada akhir setiap minggu menurut dua skenario. / The balance at the end of each week in two scenarios.</p>
+        </div>
+        <div class="page-header__actions flex-wrap">
+            {{ if and .Data.Manage $b }}<form method="post" action="/finance/forecasting/refresh" class="inline-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="scenario_id" value="{{ $a.Scenario.ID }}"><input type="hidden" name="scenario_id" value="{{ $b.Scenario.ID }}"><button type="submit" class="btn btn--primary">Perbarui keduanya / Refresh both</button></form>{{ end }}
+            <a class="btn btn--secondary" href="/finance/forecasting?scenario={{ $a.Scenario.ID }}">Prakiraan / Forecast</a>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ if not $b }}<section class="card"><p>Perlu dua skenario untuk membandingkan. / It takes two scenarios to compare. <a href="/finance/forecasting/scenarios">Skenario / Scenarios</a></p></section>{{ else }}
+        <form method="get" action="/finance/forecasting/compare" class="card form-grid mb-6">
+            <label class="form-group"><span class="form-label">Skenario / Scenario</span><select class="form-select" name="a">{{ range .Data.Scenarios }}<option value="{{ .ID }}"{{ if eq .ID $a.Scenario.ID }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Dengan / With</span><select class="form-select" name="b">{{ range .Data.Scenarios }}<option value="{{ .ID }}"{{ if eq .ID $b.Scenario.ID }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Uang / Money</span><select class="form-select" name="money"><option data-bilingual value="all">Pasti dan mungkin / Committed and probable</option><option data-bilingual value="committed"{{ if .Data.Committed }} selected{{ end }}>Hanya yang pasti / Committed only</option></select></label>
+            <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Bandingkan / Compare</button></div>
+        </form>
+        {{ range .Data.Both }}{{ if not .Run }}<div class="alert alert-warning" role="status"><span><strong data-verbatim>{{ .Scenario.Name }}</strong>: <span>belum ada prakiraan. / there is no forecast yet.</span></span></div>
+        {{ else if .Outdated }}<div class="alert alert-warning" role="status"><span><strong data-verbatim>{{ .Scenario.Name }}</strong>: <span>penyesuaiannya berubah sesudah prakiraan dibuat; perbarui keduanya. / its adjustments have changed since the forecast was made; refresh both.</span></span></div>{{ end }}{{ end }}
+        {{ if .Data.OtherDay }}<div class="alert alert-warning" role="status">Kedua prakiraan dibuat pada hari yang berbeda; perbarui keduanya sebelum membandingkan. / The two forecasts were made on different days; refresh both before you compare them.</div>{{ end }}
+        {{ if .Data.Rows }}<section class="card"><div class="table-wrap"><table class="table">
+            <thead><tr><th scope="col"><span>Minggu / Week</span> ({{ $c }})</th><th scope="col" class="numeric-right" data-verbatim>{{ $a.Scenario.Name }}</th><th scope="col" class="numeric-right" data-verbatim>{{ $b.Scenario.Name }}</th><th scope="col" class="numeric-right">Selisih / Difference</th></tr></thead>
+            <tbody>
+                <tr><td><strong>Saldo terendah / Lowest balance</strong></td>{{ range .Data.Lows }}<td class="numeric-right"><strong>{{ formatDecimal .Lowest }}</strong><br><span class="text-muted text-sm">{{ formatDate .LowestOn }}</span></td>{{ end }}<td class="numeric-right">{{ formatDecimal .Data.LowDifference }}</td></tr>
+                {{ range .Data.Rows }}<tr><td class="whitespace-nowrap">{{ formatDate .From }} – {{ formatDate .To }}</td>
+                    <td class="numeric-right">{{ with .A }}{{ formatDecimal .Closing }}{{ if .Short }} <span class="badge badge--danger">Kurang / Short</span>{{ end }}{{ else }}-{{ end }}</td>
+                    <td class="numeric-right">{{ with .B }}{{ formatDecimal .Closing }}{{ if .Short }} <span class="badge badge--danger">Kurang / Short</span>{{ end }}{{ else }}-{{ end }}</td>
+                    <td class="numeric-right">{{ if .Both }}{{ formatDecimal .Difference }}{{ else }}-{{ end }}</td></tr>{{ end }}
+            </tbody>
+        </table></div></section>{{ end }}
+        {{ end }}
+    </div>
+</div>
+{{ end }}

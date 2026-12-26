@@ -110,6 +110,21 @@ func (s *Service) TillMoney(ctx context.Context, company int64, from, until time
 	return list, false, err
 }
 
+// TillDay is what all tills of a company took on a day by one method and the bank has not paid out yet.
+type TillDay struct {
+	Day            time.Time
+	Method, Amount string
+}
+
+// TillDays lists the money of the till that is on its way, for the cash forecast.
+func TillDays(ctx context.Context, db querier, company int64) ([]TillDay, error) {
+	rows, err := db.Query(ctx, `WITH`+waitingMoney+` SELECT day,method,SUM(amount)::numeric(20,2)::text FROM waiting GROUP BY day,method HAVING SUM(amount)<>0 ORDER BY day,method`, company)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[TillDay])
+}
+
 // Arrival is money of the till that the bank has paid out.
 type Arrival struct {
 	Request  uuid.UUID

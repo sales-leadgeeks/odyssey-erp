@@ -162,15 +162,6 @@ func (a ExactAmount) Add(other ExactAmount) ExactAmount {
 	}
 }
 
-func (a ExactAmount) Mul(other ExactAmount) ExactAmount {
-	// Dummy for mock reader
-	// a.Amount.Rat() does not exist, let's just parse
-	return ExactAmount{
-		Amount:   accountingmoney.Must("0", 4), // Dummy since Mul is not simple
-		Currency: a.Currency,
-	}
-}
-
 func (a ExactAmount) IsPositive() bool {
 	zero := accountingmoney.Must("0", a.Amount.Scale)
 	return a.Amount.Cmp(zero) > 0

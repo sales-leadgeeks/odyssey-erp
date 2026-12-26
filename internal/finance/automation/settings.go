@@ -26,6 +26,10 @@ type Settings struct {
 	PaymentMakerCheckerEnabled       bool
 	PaymentExecutorSeparationEnabled bool
 	UpdatedBy                        int64
+
+	ForecastOverdueDays int16 // a receivable that is later than this is not expected any more
+	// The days of the following month on which money for the state is due. 31 is the last one.
+	VATDueDay, WithheldTaxDueDay, ContributionsDueDay int16
 }
 
 func DefaultSettings(companyID int64) Settings {
@@ -35,11 +39,18 @@ func DefaultSettings(companyID int64) Settings {
 		BankFeedSyncIntervalMinutes:      1440,
 		PaymentMakerCheckerEnabled:       true,
 		PaymentExecutorSeparationEnabled: true,
+		ForecastOverdueDays:              30,
+		VATDueDay:                        31,
+		WithheldTaxDueDay:                15,
+		ContributionsDueDay:              10,
 	}
 }
 
 func (s Settings) Validate() error {
 	if s.CompanyID <= 0 || s.ForecastHorizonWeeks < 1 || s.ForecastHorizonWeeks > 26 || s.BankFeedSyncIntervalMinutes < 15 || s.BankFeedSyncIntervalMinutes > 10080 {
+		return ErrInvalidSettings
+	}
+	if s.ForecastOverdueDays < 0 || s.ForecastOverdueDays > 365 || min(s.VATDueDay, s.WithheldTaxDueDay, s.ContributionsDueDay) < 1 || max(s.VATDueDay, s.WithheldTaxDueDay, s.ContributionsDueDay) > 31 {
 		return ErrInvalidSettings
 	}
 	if s.PaymentExecutionEnabled && !s.PaymentSchedulingEnabled {

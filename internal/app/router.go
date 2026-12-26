@@ -1202,6 +1202,7 @@ func mountForecastingRoutes(router chi.Router, handler *forecasting.Handler, cor
 	}
 	router.With(require(shared.PermFinanceForecastView, shared.PermFinanceForecastManage)).Get("/runs/latest", handler.GetLatestRun)
 	router.With(require(shared.PermFinanceForecastManage)).Post("/runs", handler.TriggerRun)
+	handler.MountPages(router, require)
 }
 
 // staticCacheHandler wraps a file server with Cache-Control headers.

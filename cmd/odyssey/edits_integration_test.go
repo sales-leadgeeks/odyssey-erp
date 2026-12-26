@@ -173,6 +173,9 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/projects/workspace/{id}/tasks/{taskID}": {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "name"},
 		"/finance/consol/groups/{id}": {"consol_groups", `WITH g AS (INSERT INTO consol_groups(name,reporting_currency) VALUES('Edited '||$1::bigint,'IDR') RETURNING id)
 			INSERT INTO consol_members(group_id,company_id) SELECT g.id,$1 FROM g RETURNING group_id`, "name"},
+		"/finance/forecasting/scenarios/{id}": {"forecast_scenarios", `INSERT INTO forecast_scenarios(company_id,name) VALUES($1,'Edited') RETURNING id`, "name"},
+		"/finance/forecasting/adjustments/{id}": {"forecast_adjustments", `WITH s AS (INSERT INTO forecast_scenarios(company_id,name) VALUES($1,'Adjusted') RETURNING id)
+			INSERT INTO forecast_adjustments(company_id,scenario_id,adjustment_type,description,amount,currency,expected_date) SELECT $1,s.id,'MANUAL','Rent',-5,'IDR',CURRENT_DATE FROM s RETURNING id`, "description"},
 		"/access/users/{id}": {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
 	}
 	const refused = "This has been changed since you opened the page"

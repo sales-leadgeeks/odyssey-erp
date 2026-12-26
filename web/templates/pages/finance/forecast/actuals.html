@@ -1,0 +1,32 @@
+{{ define "pages/finance/forecast/actuals.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $f := .Data.F }}{{ $c := .Data.Currency }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Prakiraan terakhir sebelum setiap minggu, dan yang kemudian dicatat di pembayaran dan rekening bank. / The last forecast before each week, and what payments and bank accounts show for it now.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/finance/forecasting?scenario={{ $f.Scenario.ID }}">Prakiraan / Forecast</a></div>
+    </header>
+    <div class="page-content">
+        <form method="get" action="/finance/forecasting/actuals" class="card form-grid mb-6">
+            <label class="form-group"><span class="form-label">Skenario / Scenario</span><select class="form-select" name="scenario">{{ range $f.Scenarios }}<option value="{{ .ID }}"{{ if eq .ID $f.Scenario.ID }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Uang / Money</span><select class="form-select" name="money"><option data-bilingual value="all">Pasti dan mungkin / Committed and probable</option><option data-bilingual value="committed"{{ if .Data.Look.Committed }} selected{{ end }}>Hanya yang pasti / Committed only</option></select></label>
+            <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></div>
+        </form>
+        {{ range .Data.Weeks }}{{ if not .From.IsZero }}<section class="card mb-6">
+            <h2 class="card__title">{{ formatDate .Monday }} – {{ formatDate .Sunday }}</h2>
+            <p class="text-muted text-sm"><span>Prakiraan tanggal / Forecast of</span> {{ formatDate .From }} · <span>dihitung sejak hari itu, karena yang terlambat ada di hari pertamanya / counted from that day on, as what was late is on its first day</span></p>
+            {{ if .NoRate }}<p><span class="badge badge--warning">Tidak lengkap / Incomplete</span> <span>Tanpa kurs, jadi tidak dihitung / Without a rate, so not counted</span>: {{ range $i, $currency := .NoRate }}{{ if $i }}, {{ end }}{{ $currency }}{{ end }}</p>{{ end }}
+            <div class="table-wrap mt-4"><table class="table">
+                <thead><tr><th scope="col">{{ $c }}</th><th scope="col" class="numeric-right">Prakiraan / Forecast</th><th scope="col" class="numeric-right">Kenyataan / Actual</th><th scope="col" class="numeric-right">Selisih / Difference</th></tr></thead>
+                <tbody>{{ range .Rows }}<tr><td>{{ .Group }}</td><td class="numeric-right">{{ formatDecimal .Forecast }}</td><td class="numeric-right">{{ formatDecimal .Actual }}</td><td class="numeric-right">{{ formatDecimal .Difference }}</td></tr>{{ else }}<tr><td colspan="4" class="table-empty">Tidak ada yang diharapkan dan tidak ada yang datang / Nothing was expected and nothing came</td></tr>{{ end }}</tbody>
+                {{ if .Rows }}<tfoot><tr><th scope="row">Jumlah / Total</th><td class="numeric-right"><strong>{{ formatDecimal .Total.Forecast }}</strong></td><td class="numeric-right"><strong>{{ formatDecimal .Total.Actual }}</strong></td><td class="numeric-right"><strong>{{ formatDecimal .Total.Difference }}</strong></td></tr></tfoot>{{ end }}
+            </table></div>
+        </section>{{ end }}{{ end }}
+        {{ if .Data.Missing }}<section class="card"><p class="text-muted"><span>Tanpa prakiraan dari minggu sebelumnya, jadi tidak ada yang dibandingkan / Without a forecast of the week before, so there is nothing to compare</span>: {{ range $i, $week := .Data.Missing }}{{ if $i }}, {{ end }}{{ formatDate $week.Monday }} – {{ formatDate $week.Sunday }}{{ end }}</p></section>{{ end }}
+    </div>
+</div>
+{{ end }}

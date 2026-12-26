@@ -114,6 +114,8 @@ var pathRecords = map[string]string{
 	"/finance/ap/received/clearings/{id}":                   ownedBy("grir_clearings"),
 	"/finance/bankfeeds/accounts/{id}":                      ownedThrough("bank_connection_accounts", "connection_id", "bank_connections"),
 	"/finance/bankfeeds/connections/{id}":                   ownedBy("bank_connections"),
+	"/finance/forecasting/adjustments/{id}":                 ownedBy("forecast_adjustments"),
+	"/finance/forecasting/scenarios/{id}":                   ownedBy("forecast_scenarios"),
 	"/finance/ap/payment-reversals/{id}":                    ownedBy("ap_payments"),
 	"/finance/ar/payment-reversals/{id}":                    ownedBy("ar_payments"),
 	"/finance/ar/credit-notes/from-return/{returnID}":       ownedBy("return_delivery_orders"),
@@ -396,6 +398,10 @@ var recordForms = []recordForm{
 		"from_account_id":   ownedBy("bank_accounts"),
 		"gl_account_id":     ownedBy("accounts"),
 		"to_account_id":     ownedBy("bank_accounts"),
+	}},
+	{"/finance/forecasting", []string{"finance/forecasting"}, map[string]string{
+		"from_scenario_id": ownedBy("forecast_scenarios"),
+		"scenario_id":      ownedBy("forecast_scenarios"),
 	}},
 	{"/finance/treasury", []string{"finance/treasury"}, map[string]string{
 		"ap_invoice_id":          ownerOfAPInvoice,

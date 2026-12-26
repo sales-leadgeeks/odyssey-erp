@@ -646,14 +646,8 @@ func main() {
 		)
 	}
 
-	forecastRepo := forecasting.NewPGRepository(pool)
-	forecastReaders := forecasting.NewDatabaseReaders(pool)
-	forecastService := forecasting.NewServiceWithFXResolver(
-		forecastRepo,
-		forecastReaders,
-		fxResolver,
-		logger,
-	)
+	forecastService := forecasting.NewService(forecasting.NewPGRepository(pool), forecasting.NewBooks(pool), fxResolver, logger)
+	forecastService.WarnWith(forecasting.Notices(pool, notificationDispatcher))
 	forecastProcessor := jobs.NewCashForecastProcessor(forecastService, logger, financeAutomationSettings)
 	forecastScheduleStore := newCashForecastScheduleStore(pool)
 
@@ -770,7 +764,7 @@ func main() {
 		// is profile-gated; individual refreshes remain feature-flag and scope
 		// checked by the handler before any work is enqueued.
 		cron = append(cron, jobs.CronRegistration{
-			Spec:    "0 1 * * *",
+			Spec:    "25 0 * * *", // after the rates of the day, before work begins in Jakarta
 			Task:    jobs.NewCashForecastRefreshScanTask(),
 			Options: []asynq.Option{asynq.MaxRetry(3)},
 		})

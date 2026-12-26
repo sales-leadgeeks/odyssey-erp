@@ -55,6 +55,8 @@ var editPages = map[string]editPage{
 	"/projects/workspace/{id}":                         {"/projects/workspace/{id}", "id", "SELECT md5(t::text) FROM projects t WHERE t.id=$1 AND t.company_id=$2"},
 	"/projects/workspace/{id}/tasks/{taskID}":          {"/projects/workspace/{id}/tasks/{taskID}", "taskID", "SELECT md5(t::text) FROM project_tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND p.company_id=$2"},
 	"/finance/consol/groups/{id}":                      {"/finance/consol/groups/{id}", "id", "SELECT md5(ROW(t.name,t.reporting_currency)::text||COALESCE((SELECT string_agg(m.company_id::text,',' ORDER BY m.company_id) FROM consol_members m WHERE m.group_id=t.id AND m.enabled),'')) FROM consol_groups t WHERE t.id=$1"},
+	"/finance/forecasting/adjustments/{id}":            {"/finance/forecasting/adjustments/{id}", "id", "SELECT md5(t::text) FROM forecast_adjustments t WHERE t.id=$1 AND t.company_id=$2"},
+	"/finance/forecasting/scenarios/{id}":              {"/finance/forecasting/scenarios/{id}", "id", "SELECT md5(ROW(t.name,t.warn_below)::text) FROM forecast_scenarios t WHERE t.id=$1 AND t.company_id=$2"},
 	"/cmms/assets/{id}/edit":                           {"/cmms/assets/{id}/edit", "id", "SELECT md5(t::text) FROM assets t WHERE t.id=$1 AND t.company_id=$2"},
 	"/cmms/pm-schedules/{id}/edit":                     {"/cmms/pm-schedules/{id}/edit", "id", "SELECT md5(t::text) FROM pm_schedules t WHERE t.id=$1 AND t.company_id=$2"},
 	"/cmms/sensors/{id}":                               {"/cmms/sensors/{id}", "id", "SELECT md5(ROW(t.unit,t.alarm_low,t.warning_low,t.warning_high,t.alarm_high)::text) FROM cmms_iot_sensors t WHERE t.id=$1 AND t.company_id=$2"},
