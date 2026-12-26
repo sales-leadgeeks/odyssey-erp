@@ -15,7 +15,7 @@ LIMIT 100;
 -- name: VarGetRule :one
 SELECT id, company_id, name, comparison_type, base_period_id, compare_period_id, dimension_filters,
        threshold_amount, threshold_percent, is_active, created_by, created_at
-FROM variance_rules WHERE id = $1;
+FROM variance_rules WHERE company_id = @company_id AND id = @id;
 
 -- name: InsertSnapshot :one
 INSERT INTO variance_snapshots (rule_id, period_id, status, generated_by)
@@ -76,8 +76,11 @@ WHERE je.period_id = ap.period_id AND je.company_id = $2
 GROUP BY acc.code, acc.name;
 
 -- name: VarLoadAccountingPeriod :one
+-- One of the months that VarListPeriods offers the company: its own, or one that it does not keep.
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
-FROM accounting_periods ap WHERE ap.id = $1;
+FROM accounting_periods ap
+WHERE ap.id = @id AND (ap.company_id = @company_id OR NOT EXISTS (
+    SELECT 1 FROM accounting_periods own WHERE own.period_id = ap.period_id AND own.company_id = @company_id));
 
 -- name: VarPeriodNames :many
 -- The months that the rules of a company name, whoever keeps them.

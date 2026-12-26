@@ -1,0 +1,518 @@
+//go:build integration
+
+package main
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/ap"
+	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
+	periodclose "github.com/odyssey-erp/odyssey-erp/internal/close"
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+	"github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
+	"github.com/odyssey-erp/odyssey-erp/internal/documents"
+	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
+	"github.com/odyssey-erp/odyssey-erp/internal/freight"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/branches"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/categories"
+	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/suppliers"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/variance"
+)
+
+// ownedLookup is a method of a repository that takes the id of a record of table together
+// with the company it is wanted for.
+type ownedLookup struct {
+	name, table string
+	where       string // of the record to take, when not every one will do
+	insert      string // makes a record when the demo data has none
+	call        func(ctx context.Context, company, id int64) error
+	changes     bool // the record; without an error when it is another company's
+}
+
+// found is a lookup of which only the error counts.
+func found[T any](get func(ctx context.Context, company, id int64) (T, error)) func(context.Context, int64, int64) error {
+	return func(ctx context.Context, company, id int64) error {
+		_, err := get(ctx, company, id)
+		return err
+	}
+}
+
+// TestRealisticRecordsAreFoundInTheirCompanyOnly asks the repositories for a record of one
+// company on behalf of another. recordAccess refuses such a request before a module sees
+// it; here nothing stands before the queries.
+func TestRealisticRecordsAreFoundInTheirCompanyOnly(t *testing.T) {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+
+	for _, c := range ownedLookups(pool) {
+		t.Run(strings.ReplaceAll(c.name, " ", "_"), func(t *testing.T) {
+			var id, owner, other int64
+			record := `SELECT id, company_id FROM ` + c.table + ` WHERE company_id IS NOT NULL`
+			if c.where != "" {
+				record += ` AND ` + c.where
+			}
+			if err := pool.QueryRow(ctx, record+` ORDER BY id LIMIT 1`).Scan(&id, &owner); err != nil {
+				require.ErrorIs(t, err, pgx.ErrNoRows, record)
+				require.NotEmpty(t, c.insert, "the demo data has no record of "+c.table)
+				require.NoError(t, pool.QueryRow(ctx, c.insert+` RETURNING id, company_id`).Scan(&id, &owner))
+				t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM `+c.table+` WHERE id=$1`, id) })
+			}
+			require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM companies WHERE id <> $1 ORDER BY id LIMIT 1`, owner).Scan(&other))
+
+			state := func() (row string) {
+				t.Helper()
+				require.NoError(t, pool.QueryRow(ctx, `SELECT to_jsonb(t)::text FROM `+c.table+` t WHERE id=$1`, id).Scan(&row), "the record is gone")
+				return row
+			}
+			before := state()
+			err := c.call(ctx, other, id)
+			require.Equal(t, before, state(), "another company has changed the record")
+			if c.changes {
+				return
+			}
+			require.Error(t, err, "another company finds the record")
+			require.NoError(t, c.call(ctx, owner, id), "its own company does not find it")
+		})
+	}
+}
+
+func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
+	var all []ownedLookup
+	for _, module := range [][]ownedLookup{
+		logisticsLookups(pool),
+		freightLookups(pool),
+		forecastLookups(pool),
+		periodLookups(pool),
+		connectionLookups(pool),
+		closingLookups(pool),
+		masterDataLookups(pool),
+		documentLookups(pool),
+		treasuryLookups(pool),
+		payableLookups(pool),
+		purchaseLookups(pool),
+		deliveryLookups(pool),
+	} {
+		all = append(all, module...)
+	}
+	return all
+}
+
+func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := logistics.NewRepository(pool)
+	one := int64(1)
+	express := logistics.CarrierServiceExpress
+	now := time.Now()
+	const job = `INSERT INTO logistics_route_optimization_jobs(company_id, trip_id, status, engine) SELECT company_id, id, 'PROCESSING', 'suite' FROM trips LIMIT 1`
+	return []ownedLookup{
+		{name: "carrier", table: "carriers", call: found(r.GetCarrier)},
+		{name: "carrier status", table: "carriers", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateCarrierStatus(ctx, company, id, logistics.CarrierStatusInactive)
+		}},
+		{name: "fleet", table: "fleets", call: found(r.GetFleet)},
+		{name: "fleet status", table: "fleets", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateFleetStatus(ctx, company, id, logistics.FleetStatusInactive)
+		}},
+		{name: "vehicle", table: "vehicles", call: found(r.GetVehicle)},
+		{name: "vehicle status", table: "vehicles", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateVehicleStatus(ctx, company, id, logistics.VehicleStatusMaintenance)
+		}},
+		{name: "driver", table: "drivers", call: found(r.GetDriver)},
+		{name: "driver status", table: "drivers", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateDriverStatus(ctx, company, id, logistics.DriverStatusInactive)
+		}},
+		{name: "shipment", table: "shipments", call: found(r.GetShipment)},
+		{name: "shipment status", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateShipmentStatus(ctx, company, id, logistics.ShipmentStatusCancelled)
+		}},
+		{name: "shipment with a vehicle", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateShipmentDispatch(ctx, company, id, &one, &one, nil, nil)
+		}},
+		{name: "shipment with a carrier", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateShipmentDispatch(ctx, company, id, nil, nil, &one, &express)
+		}},
+		{name: "trip", table: "trips", call: found(r.GetTrip)},
+		{name: "trip status", table: "trips", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateTripStatus(ctx, company, id, logistics.TripStatusCancelled)
+		}},
+		{name: "trip status at a time", table: "trips", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateTripStatusAt(ctx, company, id, logistics.TripStatusCompleted, now)
+		}},
+		{name: "route optimization job", table: "logistics_route_optimization_jobs", insert: job, call: found(r.GetRouteOptimizationJob)},
+		{name: "route optimization job status", table: "logistics_route_optimization_jobs", insert: job, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateRouteOptimizationJobStatus(ctx, company, id, "FAILED", "suite", &now)
+		}},
+	}
+}
+
+func freightLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := freight.NewPostgresRepository(sqlc.New(pool))
+	return []ownedLookup{
+		{name: "surcharge deleted", table: "rate_surcharges", changes: true, insert: `WITH c AS (INSERT INTO rate_cards(company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, base_rate, effective_date, created_by)
+				SELECT company_id, id, 'Bogor', 'ID', 'Solo', 'ID', 'STANDARD', 1, CURRENT_DATE, 1 FROM carriers LIMIT 1 RETURNING id, company_id)
+			INSERT INTO rate_surcharges(company_id, rate_card_id, surcharge_type, surcharge_name, surcharge_amount, effective_date) SELECT company_id, id, 'FUEL', 'suite', 1, CURRENT_DATE FROM c`, call: r.DeleteRateSurcharge},
+	}
+}
+
+func forecastLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := forecasting.NewPGRepository(pool)
+	return []ownedLookup{
+		{name: "forecast run status", table: "forecast_runs", changes: true, insert: `WITH s AS (INSERT INTO forecast_scenarios(company_id, name, policy_version) VALUES (1, 'suite', '1') RETURNING id, company_id)
+			INSERT INTO forecast_runs(company_id, scenario_id, status) SELECT company_id, id, 'PENDING' FROM s`, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateForecastRunStatus(ctx, forecasting.ForecastRunStatusUpdate{CompanyID: company, ID: id, Status: "COMPLETED", CompletedAt: time.Now()})
+		}},
+	}
+}
+
+// keptByBoth is a month that the company which must not find the row keeps as well.
+const keptByBoth = `EXISTS (SELECT 1 FROM accounting_periods own WHERE own.period_id = accounting_periods.period_id
+	AND own.company_id = (SELECT MIN(id) FROM companies WHERE id <> accounting_periods.company_id))`
+
+func periodLookups(pool *pgxpool.Pool) []ownedLookup {
+	rules, runs := variance.NewRepository(pool), elimination.NewRepository(pool)
+	return []ownedLookup{
+		{name: "variance rule", table: "variance_rules", call: found(rules.GetRule)},
+		{name: "month of a variance", table: "accounting_periods", where: keptByBoth, call: found(rules.LoadAccountingPeriod)},
+		{name: "month of an elimination", table: "accounting_periods", where: keptByBoth, call: found(runs.LoadAccountingPeriod)},
+	}
+}
+
+func connectionLookups(pool *pgxpool.Pool) []ownedLookup {
+	commands, feeds := connectors.NewRepository(pool), bankfeeds.NewPGRepository(pool)
+	const (
+		command = `WITH c AS (INSERT INTO connector_connections(company_id, provider, type, name, secret_ref, status) VALUES (1, 'suite', 'payment', 'suite', '', 'healthy') RETURNING id, company_id)
+			INSERT INTO connector_outbox_commands(company_id, connection_id, command_type, correlation_id, payload) SELECT company_id, id, 'suite', 'suite', '{}' FROM c`
+		feed = `INSERT INTO bank_connections(company_id, provider_id, connection_ref) VALUES (1, 'suite', 'suite')`
+	)
+	return []ownedLookup{
+		{name: "command claimed", table: "connector_outbox_commands", insert: command, call: found(commands.ClaimOutboxCommand)},
+		{name: "command state", table: "connector_outbox_commands", insert: command, call: func(ctx context.Context, company, id int64) error {
+			return commands.UpdateOutboxCommandState(ctx, connectors.OutboxCommandStateUpdate{CompanyID: company, ID: id, State: "completed", NextAttempt: time.Now()})
+		}},
+		{name: "bank connection", table: "bank_connections", insert: feed, call: found(feeds.GetBankConnection)},
+		{name: "bank connection status", table: "bank_connections", insert: feed, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return feeds.UpdateBankConnectionStatus(ctx, bankfeeds.UpdateBankConnectionStatusInput{CompanyID: company, ID: id, Status: "DISABLED", HealthStatus: "UNKNOWN"})
+		}},
+		{name: "bank account of a feed", table: "bank_accounts", call: found(feeds.GetBankAccount)},
+	}
+}
+
+func closingLookups(pool *pgxpool.Pool) []ownedLookup {
+	runs, packs := periodclose.NewRepository(pool), boardpack.NewRepository(pool)
+	// inTx runs what needs a transaction in one of its own, and keeps it, so that a change shows.
+	inTx := func(call func(ctx context.Context, tx pgx.Tx, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return call(ctx, tx, company, id) })
+		}
+	}
+	return []ownedLookup{
+		{name: "month", table: "accounting_periods", call: found(runs.LoadPeriod)},
+		{name: "month locked", table: "accounting_periods", call: inTx(func(ctx context.Context, tx pgx.Tx, company, id int64) error {
+			_, err := runs.LoadPeriodForUpdate(ctx, tx, company, id)
+			return err
+		})},
+		{name: "month closed", table: "accounting_periods", where: "status = 'OPEN'", changes: true, call: inTx(func(ctx context.Context, tx pgx.Tx, company, id int64) error {
+			return runs.UpdatePeriodStatus(ctx, tx, company, id, periodclose.PeriodStatusSoftClosed, 1)
+		})},
+		{name: "close run", table: "period_close_runs", call: found(runs.LoadCloseRunWithChecklist)},
+		{name: "close run locked", table: "period_close_runs", call: inTx(func(ctx context.Context, tx pgx.Tx, company, id int64) error {
+			_, err := runs.LoadCloseRunForUpdate(ctx, tx, company, id)
+			return err
+		})},
+		{name: "close run status", table: "period_close_runs", changes: true, call: inTx(func(ctx context.Context, tx pgx.Tx, company, id int64) error {
+			return runs.UpdateRunStatus(ctx, tx, company, id, periodclose.RunStatusCompleted)
+		})},
+		{name: "board pack", table: "board_packs", call: found(packs.GetBoardPack)},
+		{name: "board pack begun", table: "board_packs", insert: boardPack, where: "status = 'PENDING'", changes: true, call: packs.MarkInProgress},
+		{name: "board pack ready", table: "board_packs", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return packs.MarkReady(ctx, company, id, "/suite.pdf", 1, nil, time.Now(), nil)
+		}},
+		{name: "board pack failed", table: "board_packs", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return packs.MarkFailed(ctx, company, id, "suite")
+		}},
+		{name: "month of a board pack", table: "accounting_periods", call: found(packs.GetPeriod)},
+	}
+}
+
+// masterDataLookups ask in the name of the owner of the record: for anybody else shared.Find,
+// which reads the scope of the request, refuses before the query runs.
+func masterDataLookups(pool *pgxpool.Pool) []ownedLookup {
+	asOwner := func(table string, call func(ctx context.Context, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			var owner int64
+			if err := pool.QueryRow(ctx, `SELECT company_id FROM `+table+` WHERE id=$1`, id).Scan(&owner); err != nil {
+				return nil // fails the test
+			}
+			return call(mdshared.WithScope(ctx, mdshared.Scope{CompanyID: owner, Companies: []int64{owner}}), company, id)
+		}
+	}
+	branch, category, supplier := branches.NewRepository(pool), categories.NewRepository(pool), suppliers.NewRepository(pool)
+	const own = `INSERT INTO categories(company_id, code, name) VALUES (1, 'SUITE', 'Suite')`
+	return []ownedLookup{
+		{name: "branch", table: "branches", call: asOwner("branches", found(branch.Get))},
+		{name: "branch changed", table: "branches", changes: true, call: asOwner("branches", func(ctx context.Context, company, id int64) error {
+			return branch.Update(ctx, id, branches.Branch{CompanyID: company, Code: "X", Name: "X"})
+		})},
+		{name: "category", table: "categories", insert: own, call: asOwner("categories", found(category.Get))},
+		{name: "category changed", table: "categories", insert: own, changes: true, call: asOwner("categories", func(ctx context.Context, company, id int64) error {
+			return category.Update(ctx, company, id, categories.Category{Code: "X", Name: "X"})
+		})},
+		{name: "supplier", table: "suppliers", call: asOwner("suppliers", found(supplier.Get))},
+		{name: "supplier changed", table: "suppliers", changes: true, call: asOwner("suppliers", func(ctx context.Context, company, id int64) error {
+			return supplier.Update(ctx, company, id, suppliers.Supplier{Code: "X", Name: "X"})
+		})},
+	}
+}
+
+func documentLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := documents.NewRepository(pool)
+	const (
+		step    = `INSERT INTO document_review_steps(company_id, document_version_id, step_order, name) SELECT company_id, id, 9, 'suite' FROM document_versions LIMIT 1`
+		job     = `INSERT INTO doc_ocr_jobs(company_id, document_version_id, blob_id, status) SELECT company_id, id, blob_id, 'PENDING' FROM document_versions LIMIT 1`
+		session = `INSERT INTO doc_collaboration_sessions(company_id, document_version_id, session_token, host_user_id, expires_at) SELECT company_id, id, 'suite', 1, NOW() FROM document_versions LIMIT 1`
+		link    = `INSERT INTO document_links(company_id, document_version_id, target_module, target_id, target_company_id, link_type, created_by) SELECT company_id, id, 'SUITE', 1, company_id, 'REFERENCE', 1 FROM document_versions LIMIT 1`
+	)
+	return []ownedLookup{
+		{name: "document classification", table: "document_classifications", call: found(r.GetClassification)},
+		{name: "document category", table: "document_categories", call: found(r.GetCategory)},
+		{name: "document", table: "documents", call: found(r.GetDocument)},
+		{name: "document changed", table: "documents", changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdateDocument(ctx, company, id, documents.UpdateDocumentRequest{Title: "X", ClassificationID: &id, OwnerID: &id, ActorID: 1})
+			return err
+		}},
+		{name: "document archived", table: "documents", where: "status <> 'ARCHIVED'", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.DeleteDocument(ctx, company, id, 1)
+		}},
+		{name: "current version of a document", table: "documents", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.SetCurrentVersion(ctx, company, id, id)
+		}},
+		{name: "document version", table: "document_versions", call: found(r.GetDocumentVersion)},
+		{name: "document version locked", table: "document_versions", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.LockVersionStatus(ctx, company, id)
+			return err
+		}},
+		{name: "document version status", table: "document_versions", changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.SetVersionStatus(ctx, company, id, documents.StatusRejected, 1)
+			return err
+		}},
+		{name: "blob", table: "storage_blobs", call: found(r.GetBlob)},
+		{name: "document link", table: "document_links", insert: link, changes: true, call: r.DeleteLink},
+		{name: "review step", table: "document_review_steps", insert: step, call: found(r.GetReviewStep)},
+		{name: "review step status", table: "document_review_steps", insert: step, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateReviewStepStatus(ctx, company, id, "APPROVED", 1)
+		}},
+		{name: "recognition job", table: "doc_ocr_jobs", insert: job, call: found(r.GetOCRJob)},
+		{name: "recognition job status", table: "doc_ocr_jobs", insert: job, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateOCRJob(ctx, company, id, "FAILED", "", "suite", nil)
+		}},
+		{name: "collaboration session", table: "doc_collaboration_sessions", insert: session, call: found(r.GetCollaborationSession)},
+	}
+}
+
+func treasuryLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := treasury.NewPGRepository(pool)
+	batch := func(status string) string {
+		return `INSERT INTO treasury_payment_batches(company_id, reference_code, currency, proposed_by, status) VALUES (1, 'suite', 'IDR', 1, '` + status + `')`
+	}
+	const (
+		account = `INSERT INTO treasury_supplier_bank_accounts(company_id, supplier_id, bank_name, account_number, currency, effective_from, created_by)
+			SELECT company_id, id, 'suite', '1', 'IDR', NOW(), 1 FROM suppliers WHERE company_id IS NOT NULL LIMIT 1`
+	)
+	return []ownedLookup{
+		{name: "account of a supplier", table: "treasury_supplier_bank_accounts", insert: account, call: found(r.GetSupplierBankAccount)},
+		{name: "account of a supplier verified", table: "treasury_supplier_bank_accounts", insert: account, changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdateSupplierBankAccountVerification(ctx, treasury.SupplierBankAccountVerificationUpdate{CompanyID: company, ID: id, VerificationStatus: "VERIFIED"})
+			return err
+		}},
+		{name: "payment batch", table: "treasury_payment_batches", insert: batch("DRAFT"), call: found(r.GetPaymentBatch)},
+		{name: "payment batch status", table: "treasury_payment_batches", insert: batch("DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: company, ID: id, Was: "DRAFT", Revision: 1, Status: "PENDING_APPROVAL"})
+			return err
+		}},
+		{name: "payment batch released", table: "treasury_payment_batches", insert: batch("PROCESSING"), changes: true, call: r.ReleasePaymentBatch},
+		{name: "payment batch total", table: "treasury_payment_batches", insert: batch("DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdatePaymentBatchTotal(ctx, treasury.PaymentBatchTotalUpdate{CompanyID: company, ID: id, TotalAmount: treasury.MustParseAmount("1")})
+			return err
+		}},
+		{name: "payment batch exported", table: "treasury_payment_batches", insert: batch("APPROVED"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdatePaymentBatchExport(ctx, treasury.PaymentBatchExportUpdate{CompanyID: company, ID: id, ExportedFileHash: "suite", ExpectedRevisionNumber: 1})
+			return err
+		}},
+		{name: "payment batch settled", table: "treasury_payment_batches", insert: batch("EXPORTED"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdatePaymentBatchSettlement(ctx, treasury.PaymentBatchSettlementUpdate{CompanyID: company, ID: id})
+			return err
+		}},
+	}
+}
+
+func payableLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := ap.NewRepository(pool)
+	inTx := func(call func(ctx context.Context, tx ap.TxRepository, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return r.WithTx(ctx, func(ctx context.Context, tx ap.TxRepository) error { return call(ctx, tx, company, id) })
+		}
+	}
+	return []ownedLookup{
+		{name: "invoice of a supplier", table: "ap_invoices", call: found(r.GetAPInvoice)},
+		{name: "invoice of a supplier with its lines", table: "ap_invoices", call: found(r.GetAPInvoiceWithDetails)},
+		{name: "invoice of a supplier posted", table: "ap_invoices", insert: supplierInvoice, where: "status = 'DRAFT'", changes: true, call: inTx(func(ctx context.Context, tx ap.TxRepository, company, id int64) error {
+			return tx.PostAPInvoice(ctx, ap.PostAPInvoiceInput{CompanyID: company, InvoiceID: id, PostedBy: 1})
+		})},
+		{name: "invoice of a supplier void", table: "ap_invoices", insert: supplierInvoice, where: "status = 'DRAFT'", changes: true, call: inTx(func(ctx context.Context, tx ap.TxRepository, company, id int64) error {
+			return tx.VoidAPInvoice(ctx, ap.VoidAPInvoiceInput{CompanyID: company, InvoiceID: id, VoidedBy: 1, VoidReason: "suite"})
+		})},
+		{name: "invoice of a supplier paid", table: "ap_invoices", insert: supplierInvoice, where: "status = 'DRAFT'", changes: true, call: inTx(func(ctx context.Context, tx ap.TxRepository, company, id int64) error {
+			return tx.UpdateAPStatus(ctx, company, id, ap.APStatusPaid)
+		})},
+	}
+}
+
+func purchaseLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := procurement.NewRepository(pool)
+	inTx := func(call func(ctx context.Context, tx procurement.TxRepository, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return r.WithTx(ctx, func(ctx context.Context, tx procurement.TxRepository) error { return call(ctx, tx, company, id) })
+		}
+	}
+	const (
+		receipt = `INSERT INTO grns(company_id, number, supplier_id, warehouse_id, status, received_at) SELECT company_id, 'SUITE', supplier_id, warehouse_id, 'DRAFT', NOW() FROM grns WHERE company_id IS NOT NULL LIMIT 1`
+		back    = `INSERT INTO goods_return_grns(company_id, number, supplier_id, grn_id, warehouse_id, return_date, status, reason, created_by) SELECT company_id, 'SUITE', supplier_id, id, warehouse_id, CURRENT_DATE, 'DRAFT', 'suite', 1 FROM grns WHERE company_id IS NOT NULL LIMIT 1`
+	)
+	return []ownedLookup{
+		{name: "purchase request", table: "prs", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GetPR(ctx, company, id)
+			return err
+		}},
+		{name: "purchase order", table: "pos", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GetPO(ctx, company, id)
+			return err
+		}},
+		{name: "purchase order approved", table: "pos", changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.SetPOApproval(ctx, company, id, 1, time.Now())
+		})},
+		{name: "receipt", table: "grns", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GetGRN(ctx, company, id)
+			return err
+		}},
+		{name: "currency of a receipt", table: "grns", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GRNCurrencies(ctx, id, company)
+			return err
+		}},
+		{name: "receipt cancelled", table: "grns", where: "status = 'DRAFT'", insert: receipt, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.CancelGRN(ctx, id, company)
+		})},
+		{name: "receipt posted", table: "grns", where: "status = 'DRAFT'", insert: receipt, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.PostGRNHeader(ctx, id, company, fx.FXQuote{})
+		})},
+		{name: "return to a supplier", table: "goods_return_grns", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.GetGoodsReturnGRN(ctx, company, id)
+			return err
+		}},
+		{name: "return to a supplier confirmed", table: "goods_return_grns", where: "status = 'DRAFT'", insert: back, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.ConfirmGoodsReturnGRN(ctx, company, id, 1)
+		})},
+		{name: "return to a supplier cancelled", table: "goods_return_grns", where: "status = 'DRAFT'", insert: back, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
+			return tx.CancelGoodsReturnGRN(ctx, company, id, 1)
+		})},
+	}
+}
+
+func deliveryLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := orders.NewRepository(pool)
+	inTx := func(call func(ctx context.Context, tx orders.TxRepository, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return r.WithTx(ctx, func(ctx context.Context, tx orders.TxRepository) error { return call(ctx, tx, company, id) })
+		}
+	}
+	const back = `INSERT INTO return_delivery_orders(company_id, number, customer_id, original_delivery_order_id, warehouse_id, return_date, status, created_by) SELECT company_id, 'SUITE', customer_id, id, warehouse_id, CURRENT_DATE, 'DRAFT', 1 FROM delivery_orders LIMIT 1`
+	return []ownedLookup{
+		{name: "delivery order", table: "delivery_orders", call: found(r.GetByID)},
+		{name: "delivery order with its names", table: "delivery_orders", call: found(r.GetWithDetails)},
+		{name: "sales order to deliver", table: "sales_orders", call: found(r.GetSalesOrderDetails)},
+		{name: "sales order to deliver in a transaction", table: "sales_orders", call: inTx(func(ctx context.Context, tx orders.TxRepository, company, id int64) error {
+			_, err := tx.GetSalesOrderDetails(ctx, company, id)
+			return err
+		})},
+		{name: "return of a delivery", table: "return_delivery_orders", insert: back, call: found(r.GetReturnByID)},
+		{name: "return of a delivery locked", table: "return_delivery_orders", insert: back, call: inTx(func(ctx context.Context, tx orders.TxRepository, company, id int64) error {
+			_, err := tx.LockReturnDeliveryOrder(ctx, company, id)
+			return err
+		})},
+	}
+}
+
+const (
+	supplierInvoice = `INSERT INTO ap_invoices(company_id, number, supplier_id, total, due_at, status) SELECT company_id, 'SUITE', id, 1, CURRENT_DATE, 'DRAFT' FROM suppliers WHERE company_id IS NOT NULL LIMIT 1`
+	boardPack       = `INSERT INTO board_packs(company_id, period_id, template_id) SELECT p.company_id, p.id, t.id FROM accounting_periods p, board_pack_templates t LIMIT 1`
+)
+
+// TestRealisticMonthsOfOthersServeACompanyWithoutThem: a company that keeps no months compares
+// and eliminates the months of the ledger that others keep, and is offered no more than it can
+// choose.
+func TestRealisticMonthsOfOthersServeACompanyWithoutThem(t *testing.T) {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	rules, runs := variance.NewRepository(pool), elimination.NewRepository(pool)
+	rows, err := pool.Query(ctx, `SELECT id FROM companies ORDER BY EXISTS (SELECT 1 FROM accounting_periods p WHERE p.company_id = companies.id), id`)
+	require.NoError(t, err)
+	companies, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	require.NoError(t, err)
+	for _, company := range companies {
+		compared, err := rules.ListPeriods(ctx, company)
+		require.NoError(t, err)
+		require.NotEmpty(t, compared)
+		for _, period := range compared {
+			_, err := rules.LoadAccountingPeriod(ctx, company, period.ID)
+			require.NoError(t, err, "company %d is offered %s", company, period.Name)
+		}
+		eliminated, err := runs.ListRecentPeriods(ctx, company, 12)
+		require.NoError(t, err)
+		require.NotEmpty(t, eliminated)
+		for _, period := range eliminated {
+			_, err := runs.LoadAccountingPeriod(ctx, company, period.ID)
+			require.NoError(t, err, "company %d is offered %s", company, period.Name)
+		}
+	}
+}
+
+// TestRealisticReportRunIsFinishedInItsCompanyOnly: the runs of reports are the ones with an
+// id that is no number.
+func TestRealisticReportRunIsFinishedInItsCompanyOnly(t *testing.T) {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	r := reporting.NewRepository(pool)
+	var dataset uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO reporting_datasets(company_id, key) VALUES (1, 'suite-' || gen_random_uuid()) RETURNING id`).Scan(&dataset))
+	run, err := r.CreateReportRun(ctx, reporting.ReportRunCreateInput{CompanyID: 1, DatasetID: dataset, ActorID: 1, Status: "RUNNING"})
+	require.NoError(t, err)
+	for i, want := range []string{"RUNNING", "COMPLETED"} { // for the other company, then for its own
+		company := int64(2 - i)
+		require.NoError(t, r.UpdateReportRunStatus(ctx, reporting.ReportRunStatusUpdate{CompanyID: company, ID: run, Status: "COMPLETED", StartedAt: time.Now(), CompletedAt: time.Now()}))
+		var status string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM report_runs WHERE id=$1`, run).Scan(&status))
+		require.Equal(t, want, status)
+	}
+}

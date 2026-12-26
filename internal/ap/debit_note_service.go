@@ -24,11 +24,11 @@ func (s *Service) CreateAPDebitNotesFromReturn(ctx context.Context, input Create
 
 // ownDebitNote loads a debit note on an invoice of the company.
 func (s *Service) ownDebitNote(ctx context.Context, companyID, id int64) (*APDebitNote, APInvoice, error) {
-	note, err := s.repo.GetAPDebitNote(ctx, id)
+	note, err := s.repo.GetAPDebitNote(ctx, companyID, id)
 	if err != nil {
 		return nil, APInvoice{}, err
 	}
-	invoice, err := s.ownInvoice(ctx, companyID, note.APInvoiceID)
+	invoice, err := s.repo.GetAPInvoice(ctx, companyID, note.APInvoiceID)
 	if errors.Is(err, ErrInvoiceNotFound) {
 		err = ErrDebitNoteNotFound
 	}
@@ -39,7 +39,7 @@ func (s *Service) GetAPDebitNoteWithDetails(ctx context.Context, companyID, id i
 	if _, _, err := s.ownDebitNote(ctx, companyID, id); err != nil {
 		return nil, err
 	}
-	return s.repo.GetAPDebitNoteWithDetails(ctx, id)
+	return s.repo.GetAPDebitNoteWithDetails(ctx, companyID, id)
 }
 
 func (s *Service) ListAPDebitNotes(ctx context.Context, req ListAPDebitNotesRequest) ([]APDebitNote, error) {
@@ -88,7 +88,7 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 	untax := func(ctx context.Context, tx pgx.Tx, net fx.Decimal) error {
 		return s.untax(ctx, tx, invoice.ID, &net, input.PostedBy)
 	}
-	if err := s.repo.PostAPDebitNote(ctx, note.ID, invoice.ID, input.PostedBy, note.Total, note.Subtotal, untax, s.free, func(ctx context.Context, tx pgx.Tx) error {
+	if err := s.repo.PostAPDebitNote(ctx, input.CompanyID, note.ID, invoice.ID, input.PostedBy, note.Total, note.Subtotal, untax, s.free, func(ctx context.Context, tx pgx.Tx) error {
 		if s.integration == nil {
 			return nil
 		}
@@ -113,5 +113,5 @@ func (s *Service) VoidAPDebitNote(ctx context.Context, input VoidAPDebitNoteInpu
 	if note.Status != APDebitNoteStatusDraft {
 		return ErrInvalidStatus
 	}
-	return s.repo.VoidAPDebitNote(ctx, note.ID, input.VoidedBy, input.VoidReason)
+	return s.repo.VoidAPDebitNote(ctx, input.CompanyID, note.ID, input.VoidedBy, input.VoidReason)
 }

@@ -208,6 +208,6 @@ func TestResolveExceptionHidesOtherCompany(t *testing.T) {
 
 func TestExceptionServiceRejectsNonTerminalResolution(t *testing.T) {
 	svc := NewExceptionService(&mockExceptionRepo{})
-	err := svc.ResolveExceptionWithComment(context.Background(), 1, 2, "IN_REVIEW", "x")
+	err := svc.ResolveExceptionForCompanyWithComment(context.Background(), 7, 1, 2, "IN_REVIEW", "x")
 	require.ErrorIs(t, err, ErrInvalidExceptionResolution)
 }

@@ -29,6 +29,20 @@ func (q *Queries) ClaimBankFeedEvent(ctx context.Context, id int64) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const companyOfBankConnection = `-- name: CompanyOfBankConnection :one
+SELECT c.id FROM companies c JOIN bank_connections b ON b.company_id = c.id WHERE b.id = $1
+`
+
+// Nothing but the company, for what knows a connection by its id alone: the webhook of a
+// provider, whose signature is checked next, the event that it leaves behind, and the tasks
+// that an earlier release has queued.
+func (q *Queries) CompanyOfBankConnection(ctx context.Context, connectionID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, companyOfBankConnection, connectionID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const createBankConnection = `-- name: CreateBankConnection :one
 INSERT INTO bank_connections (
     company_id, provider_id, connection_ref, status, consent_expires_at, health_status
@@ -175,11 +189,16 @@ func (q *Queries) CreateBankFeedSyncRun(ctx context.Context, arg CreateBankFeedS
 }
 
 const getBankConnection = `-- name: GetBankConnection :one
-SELECT id, company_id, provider_id, connection_ref, status, consent_expires_at, health_status, error_details, created_at, updated_at FROM bank_connections WHERE id = $1
+SELECT id, company_id, provider_id, connection_ref, status, consent_expires_at, health_status, error_details, created_at, updated_at FROM bank_connections WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetBankConnection(ctx context.Context, id int64) (BankConnection, error) {
-	row := q.db.QueryRow(ctx, getBankConnection, id)
+type GetBankConnectionParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetBankConnection(ctx context.Context, arg GetBankConnectionParams) (BankConnection, error) {
+	row := q.db.QueryRow(ctx, getBankConnection, arg.ID, arg.CompanyID)
 	var i BankConnection
 	err := row.Scan(
 		&i.ID,
@@ -388,7 +407,7 @@ func (q *Queries) UpdateBankConnectionAccountCursor(ctx context.Context, arg Upd
 }
 
 const updateBankConnectionStatus = `-- name: UpdateBankConnectionStatus :exec
-UPDATE bank_connections SET status = $2, health_status = $3, error_details = $4, updated_at = NOW() WHERE id = $1
+UPDATE bank_connections SET status = $2, health_status = $3, error_details = $4, updated_at = NOW() WHERE id = $1 AND company_id = $5
 `
 
 type UpdateBankConnectionStatusParams struct {
@@ -396,6 +415,7 @@ type UpdateBankConnectionStatusParams struct {
 	Status       string      `json:"status"`
 	HealthStatus string      `json:"health_status"`
 	ErrorDetails pgtype.Text `json:"error_details"`
+	CompanyID    int64       `json:"company_id"`
 }
 
 func (q *Queries) UpdateBankConnectionStatus(ctx context.Context, arg UpdateBankConnectionStatusParams) error {
@@ -404,6 +424,7 @@ func (q *Queries) UpdateBankConnectionStatus(ctx context.Context, arg UpdateBank
 		arg.Status,
 		arg.HealthStatus,
 		arg.ErrorDetails,
+		arg.CompanyID,
 	)
 	return err
 }

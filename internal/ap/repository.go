@@ -24,8 +24,11 @@ import (
 type Repository interface {
 	WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
 
-	GetAPInvoice(ctx context.Context, id int64) (APInvoice, error)
-	GetAPInvoiceWithDetails(ctx context.Context, id int64) (APInvoiceWithDetails, error)
+	// GetAPInvoice finds an invoice of the company, ErrInvoiceNotFound otherwise.
+	GetAPInvoice(ctx context.Context, companyID, id int64) (APInvoice, error)
+	GetAPInvoiceWithDetails(ctx context.Context, companyID, id int64) (APInvoiceWithDetails, error)
+	// CompanyOfAPInvoice is for tasks that name the invoice only.
+	CompanyOfAPInvoice(ctx context.Context, id int64) (int64, error)
 	ListAPInvoices(ctx context.Context, req ListAPInvoicesRequest) ([]APInvoice, error)
 	CountInvoicesByGRN(ctx context.Context, grnID int64) (int, error)
 	// Aging is what a company owes its suppliers at the end of a day.
@@ -38,15 +41,14 @@ type Repository interface {
 	GetAPPaymentWithDetails(ctx context.Context, id int64) (APPaymentWithDetails, error)
 
 	CreateAPDebitNotesFromReturn(ctx context.Context, input CreateAPDebitNoteFromReturnInput) ([]APDebitNote, error)
-	GetAPDebitNote(ctx context.Context, id int64) (*APDebitNote, error)
-	GetAPDebitNoteWithDetails(ctx context.Context, id int64) (*APDebitNoteWithDetails, error)
+	GetAPDebitNote(ctx context.Context, companyID, id int64) (*APDebitNote, error)
+	GetAPDebitNoteWithDetails(ctx context.Context, companyID, id int64) (*APDebitNoteWithDetails, error)
 	ListAPDebitNotes(ctx context.Context, req ListAPDebitNotesRequest) ([]APDebitNote, error)
-	PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount, net float64, untax func(ctx context.Context, tx pgx.Tx, net fx.Decimal) error, free Freer, journal func(context.Context, pgx.Tx) error) error
-	VoidAPDebitNote(ctx context.Context, id, voidedBy int64, reason string) error
+	PostAPDebitNote(ctx context.Context, companyID, id, invoiceID, postedBy int64, amount, net float64, untax func(ctx context.Context, tx pgx.Tx, net fx.Decimal) error, free Freer, journal func(context.Context, pgx.Tx) error) error
+	VoidAPDebitNote(ctx context.Context, companyID, id, voidedBy int64, reason string) error
 
 	// Q1 Additions
 	CheckDuplicateInvoice(ctx context.Context, supplierID int64, docNumber string) (bool, error)
-	UpdateAPInvoiceDuplicateStatus(ctx context.Context, id int64, status string) error
 
 	// Q2 Additions
 	GetActiveMatchingPolicy(ctx context.Context, companyID, supplierID, categoryID *int64) (*MatchingPolicy, error)
@@ -82,7 +84,7 @@ type Repository interface {
 type TxRepository interface {
 	CreateAPInvoice(ctx context.Context, input CreateAPInvoiceInput) (int64, error)
 	CreateAPInvoiceLine(ctx context.Context, input CreateAPInvoiceLineInput, invoiceID int64) error
-	UpdateAPStatus(ctx context.Context, id int64, status APInvoiceStatus) error
+	UpdateAPStatus(ctx context.Context, companyID, id int64, status APInvoiceStatus) error
 	PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) error
 	VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) error
 
@@ -106,7 +108,7 @@ type TxRepository interface {
 	CloseSupersededExceptions(ctx context.Context, invoiceID int64, actorID *int64) error
 	// HoldForPosting locks an invoice and its order until the transaction ends, and returns
 	// what its last comparison is worth under these locks.
-	HoldForPosting(ctx context.Context, invoiceID int64) (APInvoiceStatus, *Standing, error)
+	HoldForPosting(ctx context.Context, companyID, invoiceID int64) (APInvoiceStatus, *Standing, error)
 	SaveBill(ctx context.Context, in BilledInvoice, supplierID int64, lines map[int64]amounts, sum amounts) error
 	CreateMatchingPolicy(ctx context.Context, in PolicyInput) (int64, error)
 	EndMatchingPolicy(ctx context.Context, companyID, id int64) (bool, error)
@@ -115,7 +117,6 @@ type TxRepository interface {
 	CreateAPException(ctx context.Context, exc APException) (int64, error)
 	UpdateAPExceptionStatus(ctx context.Context, id int64, status string, resolvedBy *int64) error
 	UpdateAPExceptionStatusForCompany(ctx context.Context, companyID, id int64, status string, resolvedBy *int64) error
-	ResolveAPException(ctx context.Context, id int64, status string, resolvedBy int64, comment string) error
 	ResolveAPExceptionForCompany(ctx context.Context, companyID, id int64, status string, resolvedBy int64, comment string) error
 }
 
@@ -182,13 +183,6 @@ func (r *pgRepository) CheckDuplicateInvoice(ctx context.Context, supplierID int
 		return false, err
 	}
 	return true, nil
-}
-
-func (r *pgRepository) UpdateAPInvoiceDuplicateStatus(ctx context.Context, id int64, status string) error {
-	return r.q.UpdateAPInvoiceDuplicateStatus(ctx, sqlc.UpdateAPInvoiceDuplicateStatusParams{
-		ID:              id,
-		DuplicateStatus: status,
-	})
 }
 
 func (r *pgRepository) GetActiveMatchingPolicy(ctx context.Context, companyID, supplierID, categoryID *int64) (*MatchingPolicy, error) {
@@ -471,8 +465,16 @@ func (r *pgRepository) GetLatestMatchingRun(ctx context.Context, invoiceID int64
 	}, nil
 }
 
-func (r *pgRepository) GetAPInvoice(ctx context.Context, id int64) (APInvoice, error) {
-	dbInv, err := r.q.GetAPInvoice(ctx, id)
+func (r *pgRepository) CompanyOfAPInvoice(ctx context.Context, id int64) (int64, error) {
+	companyID, err := r.q.CompanyOfAPInvoice(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrInvoiceNotFound
+	}
+	return companyID, err
+}
+
+func (r *pgRepository) GetAPInvoice(ctx context.Context, companyID, id int64) (APInvoice, error) {
+	dbInv, err := r.q.GetAPInvoice(ctx, sqlc.GetAPInvoiceParams{ID: id, CompanyID: companyID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return APInvoice{}, ErrInvoiceNotFound
 	}
@@ -513,13 +515,13 @@ func (r *pgRepository) GetAPInvoice(ctx context.Context, id int64) (APInvoice, e
 
 func (r *pgRepository) loadInvoiceValuation(ctx context.Context, id int64, inv *APInvoice) error {
 	var original, base, rate, source, currency, baseCurrency string
-	var companyID pgtype.Int8
+	var owner pgtype.Int8
 	var rateDate, lockedAt time.Time
 	err := r.pool.QueryRow(ctx, `SELECT COALESCE(i.company_id, s.company_id), COALESCE(i.currency,''), COALESCE(i.original_currency_amount,i.total,0)::text,
 		COALESCE(i.base_currency,co.base_currency,'IDR'), COALESCE(i.base_amount,0)::text, COALESCE(i.fx_rate,0)::text,
 		COALESCE(fx_rate_date, DATE '0001-01-01'), COALESCE(fx_rate_source,''),
 		COALESCE(fx_rate_locked_at, TIMESTAMPTZ '0001-01-01') FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id LEFT JOIN companies co ON co.id=s.company_id WHERE i.id=$1`, id).
-		Scan(&companyID, &currency, &original, &baseCurrency, &base, &rate, &rateDate, &source, &lockedAt)
+		Scan(&owner, &currency, &original, &baseCurrency, &base, &rate, &rateDate, &source, &lockedAt)
 	if err != nil {
 		return err
 	}
@@ -530,7 +532,7 @@ func (r *pgRepository) loadInvoiceValuation(ctx context.Context, id int64, inv *
 	if inv.BaseAmount, parseErr = accountingmoney.Parse(base, decimalScale(base)); parseErr != nil {
 		return parseErr
 	}
-	inv.CompanyID = toInt64Ptr(companyID)
+	inv.CompanyID = toInt64Ptr(owner)
 	inv.Currency, inv.BaseCurrency, inv.FXRateDate, inv.FXRateSource, inv.FXRateLockedAt = currency, baseCurrency, rateDate, source, lockedAt
 	inv.FXRate, parseErr = fx.ParseDecimal(rate)
 	return parseErr
@@ -558,9 +560,9 @@ func (r *pgRepository) Aging(ctx context.Context, companyID int64, day time.Time
 	return aging.Payables(ctx, r.pool, companyID, nil, day)
 }
 
-func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, id int64) (APInvoiceWithDetails, error) {
+func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, companyID, id int64) (APInvoiceWithDetails, error) {
 	// 1. Get Invoice
-	inv, err := r.GetAPInvoice(ctx, id)
+	inv, err := r.GetAPInvoice(ctx, companyID, id)
 	if err != nil {
 		return APInvoiceWithDetails{}, err
 	}
@@ -619,7 +621,7 @@ func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, id int64) (A
 	}
 
 	// 4. Calculate Balance
-	balRow, err := r.q.GetAPInvoiceBalanceWithDebitNotes(ctx, id)
+	balRow, err := r.q.GetAPInvoiceBalanceWithDebitNotes(ctx, sqlc.GetAPInvoiceBalanceWithDebitNotesParams{ID: id, CompanyID: companyID})
 	var paidAmount, balance float64
 	if err == nil {
 		paidAmount = numericToFloat(balRow.PaidAmount)
@@ -966,7 +968,7 @@ func (tx *pgTxRepository) CreateMatchingRunLine(ctx context.Context, line Matchi
 	return err
 }
 
-func (tx *pgTxRepository) HoldForPosting(ctx context.Context, invoiceID int64) (APInvoiceStatus, *Standing, error) {
+func (tx *pgTxRepository) HoldForPosting(ctx context.Context, companyID, invoiceID int64) (APInvoiceStatus, *Standing, error) {
 	locked, err := tx.LockInvoices(ctx, []int64{invoiceID})
 	if err != nil {
 		return "", nil, err
@@ -975,7 +977,7 @@ func (tx *pgTxRepository) HoldForPosting(ctx context.Context, invoiceID int64) (
 	if !ok {
 		return "", nil, ErrInvoiceNotFound
 	}
-	if err := tx.q.LockOrderForPosting(ctx, invoiceID); err != nil {
+	if err := tx.q.LockOrderForPosting(ctx, sqlc.LockOrderForPostingParams{InvoiceID: invoiceID, CompanyID: companyID}); err != nil {
 		return "", nil, err
 	}
 	// Another statement: it sees what the transactions before this one have posted.
@@ -1068,16 +1070,6 @@ func (tx *pgTxRepository) UpdateAPExceptionStatusForCompany(ctx context.Context,
 	return nil
 }
 
-func (tx *pgTxRepository) ResolveAPException(ctx context.Context, id int64, status string, resolvedBy int64, comment string) error {
-	_, err := tx.q.ResolveAPException(ctx, sqlc.ResolveAPExceptionParams{
-		ToStatus:    status,
-		Comment:     comment,
-		ResolvedBy:  resolvedBy,
-		ExceptionID: id,
-	})
-	return err
-}
-
 func (tx *pgTxRepository) ResolveAPExceptionForCompany(ctx context.Context, companyID, id int64, status string, resolvedBy int64, comment string) error {
 	if companyID <= 0 {
 		return ErrExceptionCompanyScopeRequired
@@ -1092,22 +1084,25 @@ func (tx *pgTxRepository) ResolveAPExceptionForCompany(ctx context.Context, comp
 	return err
 }
 
-func (tx *pgTxRepository) UpdateAPStatus(ctx context.Context, id int64, status APInvoiceStatus) error {
+func (tx *pgTxRepository) UpdateAPStatus(ctx context.Context, companyID, id int64, status APInvoiceStatus) error {
 	return tx.q.UpdateAPStatus(ctx, sqlc.UpdateAPStatusParams{
-		ID:     id,
-		Status: string(status),
+		CompanyID: companyID,
+		ID:        id,
+		Status:    string(status),
 	})
 }
 
 func (tx *pgTxRepository) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) error {
 	return tx.q.PostAPInvoice(ctx, sqlc.PostAPInvoiceParams{
-		ID:       input.InvoiceID,
-		PostedBy: toNullInt64(&input.PostedBy),
+		CompanyID: input.CompanyID,
+		ID:        input.InvoiceID,
+		PostedBy:  toNullInt64(&input.PostedBy),
 	})
 }
 
 func (tx *pgTxRepository) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) error {
 	return tx.q.VoidAPInvoice(ctx, sqlc.VoidAPInvoiceParams{
+		CompanyID:  input.CompanyID,
 		ID:         input.InvoiceID,
 		VoidedBy:   toNullInt64(&input.VoidedBy),
 		VoidReason: toText(input.VoidReason),

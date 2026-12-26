@@ -66,11 +66,14 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input CreatePOInput) 
 	if input.ExpectedWarehouseID <= 0 {
 		return PurchaseOrder{}, ErrValidation
 	}
+	if err := enforceRequestCompany(ctx, input.CompanyID); err != nil {
+		return PurchaseOrder{}, err
+	}
 	pr := PurchaseRequest{CompanyID: input.CompanyID}
 	if input.PRID != 0 {
 		var requested []PRLine
 		var err error
-		if pr, requested, err = s.repo.GetPR(ctx, input.PRID); err != nil {
+		if pr, requested, err = s.repo.GetPR(ctx, input.CompanyID, input.PRID); err != nil {
 			return PurchaseOrder{}, err
 		}
 		if len(input.Lines) == 0 {
@@ -78,9 +81,6 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input CreatePOInput) 
 				input.Lines = append(input.Lines, POLineInput{ProductID: line.ProductID, Qty: line.Qty, Note: line.Note})
 			}
 		}
-	}
-	if err := enforceRequestCompany(ctx, pr.CompanyID); err != nil {
-		return PurchaseOrder{}, err
 	}
 	if input.PRID != 0 && pr.Status != PRStatusSubmitted {
 		return PurchaseOrder{}, ErrInvalidState
@@ -157,11 +157,11 @@ func (input CreatePOInput) lines(order int64) []POLine {
 
 // EditPurchaseOrder replaces a draft.
 func (s *Service) EditPurchaseOrder(ctx context.Context, id int64, input CreatePOInput) error {
-	was, _, err := s.repo.GetPO(ctx, id)
-	if err != nil {
+	if err := enforceRequestCompany(ctx, input.CompanyID); err != nil {
 		return err
 	}
-	if err := enforceRequestCompany(ctx, was.CompanyID); err != nil {
+	was, _, err := s.repo.GetPO(ctx, input.CompanyID, id)
+	if err != nil {
 		return err
 	}
 	if was.Status != POStatusDraft {
@@ -185,21 +185,21 @@ func (s *Service) EditPurchaseOrder(ctx context.Context, id int64, input CreateP
 }
 
 // CancelPurchaseOrder drops a draft.
-func (s *Service) CancelPurchaseOrder(ctx context.Context, id int64) error {
-	return s.finish(ctx, id, POStatusDraft, POStatusCancelled, "PO_CANCEL")
+func (s *Service) CancelPurchaseOrder(ctx context.Context, companyID, id int64) error {
+	return s.finish(ctx, companyID, id, POStatusDraft, POStatusCancelled, "PO_CANCEL")
 }
 
 // ClosePurchaseOrder ends an order for which nothing will arrive any more.
-func (s *Service) ClosePurchaseOrder(ctx context.Context, id int64) error {
-	return s.finish(ctx, id, POStatusApproved, POStatusClosed, "PO_CLOSE")
+func (s *Service) ClosePurchaseOrder(ctx context.Context, companyID, id int64) error {
+	return s.finish(ctx, companyID, id, POStatusApproved, POStatusClosed, "PO_CLOSE")
 }
 
-func (s *Service) finish(ctx context.Context, id int64, from, to POStatus, action string) error {
-	po, _, err := s.repo.GetPO(ctx, id)
-	if err != nil {
+func (s *Service) finish(ctx context.Context, companyID, id int64, from, to POStatus, action string) error {
+	if err := enforceRequestCompany(ctx, companyID); err != nil {
 		return err
 	}
-	if err := enforceRequestCompany(ctx, po.CompanyID); err != nil {
+	po, _, err := s.repo.GetPO(ctx, companyID, id)
+	if err != nil {
 		return err
 	}
 	if po.Status != from {

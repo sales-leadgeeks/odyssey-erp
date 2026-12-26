@@ -13,9 +13,9 @@ import (
 
 type Repository interface {
 	List(ctx context.Context, filters shared.ListFilters) ([]Category, int, error)
-	Get(ctx context.Context, id int64) (Category, error)
+	Get(ctx context.Context, companyID, id int64) (Category, error)
 	Create(ctx context.Context, category Category) (Category, error)
-	Update(ctx context.Context, id int64, category Category) error
+	Update(ctx context.Context, companyID, id int64, category Category) error
 	Delete(ctx context.Context, id int64) error
 }
 
@@ -92,11 +92,11 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Ca
 }
 
 // Get uses sqlc generated query
-func (r *repository) Get(ctx context.Context, id int64) (Category, error) {
+func (r *repository) Get(ctx context.Context, companyID, id int64) (Category, error) {
 	if err := shared.Find(ctx, r.pool, shared.Categories, id, false); err != nil {
 		return Category{}, err
 	}
-	row, err := r.queries.GetCategory(ctx, id)
+	row, err := r.queries.GetCategory(ctx, sqlc.GetCategoryParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		return Category{}, err
 	}
@@ -132,11 +132,12 @@ func (r *repository) Create(ctx context.Context, category Category) (Category, e
 }
 
 // Update uses sqlc generated query
-func (r *repository) Update(ctx context.Context, id int64, category Category) error {
+func (r *repository) Update(ctx context.Context, companyID, id int64, category Category) error {
 	if err := shared.Find(ctx, r.pool, shared.Categories, id, true); err != nil {
 		return err
 	}
 	return r.queries.UpdateCategory(ctx, sqlc.UpdateCategoryParams{
+		CompanyID: companyID,
 		Code:      category.Code,
 		Name:      category.Name,
 		UpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},

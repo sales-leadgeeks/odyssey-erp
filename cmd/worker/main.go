@@ -576,7 +576,7 @@ func main() {
 				if parseErr != nil || accountID <= 0 {
 					return midtransiris.Beneficiary{}, fmt.Errorf("invalid bank account reference")
 				}
-				account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, accountID)
+				account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, connection.CompanyID, accountID)
 				if accountErr != nil {
 					return midtransiris.Beneficiary{}, accountErr
 				}
@@ -721,8 +721,8 @@ func main() {
 		handlers = append(handlers, jobs.TaskHandler{
 			Type: jobs.TypeBankFeedsSyncScan,
 			Handler: jobs.HandleBankFeedsSyncScanTask(bankFeedScheduleStore,
-				func(ctx context.Context, connectionID int64) error {
-					_, err := jobs.EnqueueBankFeedsSync(ctx, asynqClient, connectionID)
+				func(ctx context.Context, companyID, connectionID int64) error {
+					_, err := jobs.EnqueueBankFeedsSync(ctx, asynqClient, companyID, connectionID)
 					return err
 				}),
 		})

@@ -72,7 +72,7 @@ WHERE rate_card_id = $1
 ORDER BY created_at ASC;
 
 -- name: DeleteRateSurcharge :exec
-DELETE FROM rate_surcharges WHERE id = $1;
+DELETE FROM rate_surcharges WHERE company_id = $1 AND id = $2;
 
 -- name: CreateFreightCharge :one
 INSERT INTO freight_charges (

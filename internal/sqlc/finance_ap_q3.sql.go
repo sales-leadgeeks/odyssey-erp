@@ -359,66 +359,6 @@ func (q *Queries) ListAPExceptionsForCompany(ctx context.Context, arg ListAPExce
 	return items, nil
 }
 
-const resolveAPException = `-- name: ResolveAPException :one
-WITH target AS MATERIALIZED (
-    SELECT e.id,
-           e.status AS from_status,
-           COALESCE(i.company_id, s.company_id)::BIGINT AS company_id
-    FROM ap_exceptions e
-    JOIN ap_invoices i ON i.id = e.ap_invoice_id
-    JOIN suppliers s ON s.id = i.supplier_id
-    WHERE e.id = $4
-    -- Lock the ownership sources with the exception so the tenant snapshot
-    -- cannot race a concurrent invoice/supplier company reassignment.
-    FOR UPDATE OF e, i, s
-), transitioned AS (
-    UPDATE ap_exceptions AS e
-    SET
-        status = $1::TEXT,
-        resolved_at = NOW(),
-        resolved_by = $3::BIGINT,
-        updated_at = NOW()
-    FROM target
-    WHERE e.id = target.id
-      AND target.from_status IN ('OPEN', 'IN_REVIEW')
-    RETURNING e.id
-)
-INSERT INTO ap_exception_resolution_events (
-    ap_exception_id, company_id, from_status, to_status, comment, actor_id
-)
-SELECT target.id,
-       target.company_id,
-       target.from_status,
-       $1::TEXT,
-       $2::TEXT,
-       $3::BIGINT
-FROM target
-JOIN transitioned ON transitioned.id = target.id
-RETURNING id
-`
-
-type ResolveAPExceptionParams struct {
-	ToStatus    string `json:"to_status"`
-	Comment     string `json:"comment"`
-	ResolvedBy  int64  `json:"resolved_by"`
-	ExceptionID int64  `json:"exception_id"`
-}
-
-// Lock the current exception, apply one terminal transition, and append its
-// resolution evidence in the same statement/transaction. A terminal row is
-// deliberately not transitioned a second time.
-func (q *Queries) ResolveAPException(ctx context.Context, arg ResolveAPExceptionParams) (int64, error) {
-	row := q.db.QueryRow(ctx, resolveAPException,
-		arg.ToStatus,
-		arg.Comment,
-		arg.ResolvedBy,
-		arg.ExceptionID,
-	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
 const resolveAPExceptionForCompany = `-- name: ResolveAPExceptionForCompany :one
 WITH target AS MATERIALIZED (
     SELECT e.id,

@@ -11,9 +11,9 @@ import (
 
 type Repository interface {
 	List(ctx context.Context, filters shared.ListFilters) ([]Supplier, int, error)
-	Get(ctx context.Context, id int64) (Supplier, error)
+	Get(ctx context.Context, companyID, id int64) (Supplier, error)
 	Create(ctx context.Context, supplier Supplier) (Supplier, error)
-	Update(ctx context.Context, id int64, supplier Supplier) error
+	Update(ctx context.Context, companyID, id int64, supplier Supplier) error
 	Delete(ctx context.Context, id int64) error
 }
 
@@ -90,11 +90,11 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Su
 }
 
 // Get uses sqlc generated query
-func (r *repository) Get(ctx context.Context, id int64) (Supplier, error) {
+func (r *repository) Get(ctx context.Context, companyID, id int64) (Supplier, error) {
 	if err := shared.Find(ctx, r.pool, shared.Suppliers, id, false); err != nil {
 		return Supplier{}, err
 	}
-	row, err := r.queries.GetSupplier(ctx, id)
+	row, err := r.queries.GetSupplier(ctx, sqlc.GetSupplierParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		return Supplier{}, err
 	}
@@ -135,19 +135,20 @@ func (r *repository) Create(ctx context.Context, supplier Supplier) (Supplier, e
 }
 
 // Update uses sqlc generated query
-func (r *repository) Update(ctx context.Context, id int64, supplier Supplier) error {
+func (r *repository) Update(ctx context.Context, companyID, id int64, supplier Supplier) error {
 	if err := shared.Find(ctx, r.pool, shared.Suppliers, id, true); err != nil {
 		return err
 	}
 	return r.queries.UpdateSupplier(ctx, sqlc.UpdateSupplierParams{
-		Code:     supplier.Code,
-		Name:     supplier.Name,
-		Phone:    supplier.Phone,
-		Email:    supplier.Email,
-		Address:  supplier.Address,
-		TaxID:    supplier.TaxID,
-		IsActive: supplier.IsActive,
-		ID:       id,
+		CompanyID: companyID,
+		Code:      supplier.Code,
+		Name:      supplier.Name,
+		Phone:     supplier.Phone,
+		Email:     supplier.Email,
+		Address:   supplier.Address,
+		TaxID:     supplier.TaxID,
+		IsActive:  supplier.IsActive,
+		ID:        id,
 	})
 }
 

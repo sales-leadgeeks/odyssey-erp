@@ -226,8 +226,8 @@ func (c *Client) EnqueueVarianceSnapshot(ctx context.Context, snapshotID int64) 
 
 // EnqueueBoardPack enqueues a board pack generation task with a stable task
 // ID; a duplicate enqueue while the task exists returns (nil, nil).
-func (c *Client) EnqueueBoardPack(ctx context.Context, boardPackID int64) (*asynq.TaskInfo, error) {
-	task, err := NewBoardPackTask(boardPackID)
+func (c *Client) EnqueueBoardPack(ctx context.Context, companyID, boardPackID int64) (*asynq.TaskInfo, error) {
+	task, err := NewBoardPackTask(companyID, boardPackID)
 	if err != nil {
 		return nil, err
 	}
@@ -244,11 +244,11 @@ func (c *Client) EnqueueBoardPack(ctx context.Context, boardPackID int64) (*asyn
 // EnqueueBankFeedsSync submits one company connection for polling. The stable
 // task ID collapses duplicate scheduler ticks or operator clicks while the
 // task is queued; a later tick can enqueue the connection after completion.
-func (c *Client) EnqueueBankFeedsSync(ctx context.Context, connectionID int64) (*asynq.TaskInfo, error) {
+func (c *Client) EnqueueBankFeedsSync(ctx context.Context, companyID, connectionID int64) (*asynq.TaskInfo, error) {
 	if c == nil {
 		return nil, fmt.Errorf("bank feed sync: queue client is not configured")
 	}
-	return EnqueueBankFeedsSync(ctx, c.client, connectionID)
+	return EnqueueBankFeedsSync(ctx, c.client, companyID, connectionID)
 }
 
 // EnqueueCashForecastRefresh submits one scoped company/scenario refresh.

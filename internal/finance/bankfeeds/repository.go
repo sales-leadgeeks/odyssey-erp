@@ -38,8 +38,12 @@ func (r *PGRepository) CreateBankConnection(ctx context.Context, input CreateBan
 	return mapBankConnection(row), nil
 }
 
-func (r *PGRepository) GetBankConnection(ctx context.Context, id int64) (BankConnection, error) {
-	row, err := r.queries.GetBankConnection(ctx, id)
+func (r *PGRepository) CompanyOfBankConnection(ctx context.Context, id int64) (int64, error) {
+	return r.queries.CompanyOfBankConnection(ctx, id)
+}
+
+func (r *PGRepository) GetBankConnection(ctx context.Context, companyID, id int64) (BankConnection, error) {
+	row, err := r.queries.GetBankConnection(ctx, sqlc.GetBankConnectionParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return BankConnection{}, err
 	}
@@ -60,6 +64,7 @@ func (r *PGRepository) ListBankConnections(ctx context.Context, companyID int64)
 
 func (r *PGRepository) UpdateBankConnectionStatus(ctx context.Context, input UpdateBankConnectionStatusInput) error {
 	return r.queries.UpdateBankConnectionStatus(ctx, sqlc.UpdateBankConnectionStatusParams{
+		CompanyID:    input.CompanyID,
 		ID:           input.ID,
 		Status:       input.Status,
 		HealthStatus: input.HealthStatus,
@@ -195,8 +200,8 @@ func (r *PGRepository) UpdateBankFeedEventStatus(ctx context.Context, input Upda
 	})
 }
 
-func (r *PGRepository) GetBankAccount(ctx context.Context, id int64) (banking.BankAccount, error) {
-	row, err := r.queries.GetBankAccount(ctx, id)
+func (r *PGRepository) GetBankAccount(ctx context.Context, companyID, id int64) (banking.BankAccount, error) {
+	row, err := r.queries.GetBankAccount(ctx, sqlc.GetBankAccountParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return banking.BankAccount{}, err
 	}

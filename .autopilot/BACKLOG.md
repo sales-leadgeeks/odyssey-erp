@@ -278,12 +278,13 @@ Opened in iteration 6. F-49, F-52, S-32, S-34, S-36 and S-38 above belong here a
 | D-05 | Indexes for `journal_lines(je_id)`, audit events and signatures of MRP | done: `idx_journal_lines_entry`, `idx_mrp_audit_events_company`, `idx_mrp_electronic_signatures_record`; the queries filter by company and time |
 | D-06 | Valid default for `approver_roles` | done, 000205: none, and a policy without roles cannot require signatures |
 | D-07 | Drop the orphaned tables of 000081 | done, 000222: no code of any release reads or writes the ten tables |
-| D-08 | `tenancy-check` asks for `company_id` in the filter, not only in the SELECT list | todo |
+| D-08 | `tenancy-check` asks for `company_id` in the filter, not only in the SELECT list | done: `scripts/tenancycheck` asks that a filter compares `company_id` with a parameter; the allowlist is empty and 117 queries name their company (`cmd/odyssey/tenant_queries_integration_test.go`). No leak was found: `recordAccess` and checks after loading had refused foreign ids |
 | D-09 | Exact money instead of `float64` arithmetic on ledger, tax, payment, FX and stock valuation; `float64` occurs most in `internal/ap`, `internal/ar`, `internal/inventory`, `internal/consol`, `internal/sales` | todo |
 | D-10 | Prove idempotency and concurrency for every posting, payment, numbering and stock path; reconciliation tests (with S-38) | todo |
 | D-11 | Split view from manage permissions wherever a view permission can write, starting with POS and accounting POST routes | done: `TestAViewerChangesNothing` sends every form of every profile as somebody who holds all permissions to look and no other. Only the comparison of a request for quotation was open; what is left has a reason in the test |
 | D-12 | Role-permission administration page | done, `154548a` (`/settings/access`, `internal/access`) |
 | D-13 | Numbers of receivables and payables are unique in the installation (`ar_invoices_number_key` and its siblings), so somebody who types a number that another company has is refused and learns that it exists | done: migration 000225 gives invoices, payments and notes their company, numbers are unique in it, and each company counts for itself (`TestEachCompanyNumbersItsOwnInvoices`) |
+| D-14 | `tenancy-check` reads `sql/queries` only. SQL written in Go is not looked at: `internal/distribution` finds and changes loads, routes and transfers by id without a company, `internal/ar` invoices, payments and notes, `internal/delivery/orders/invoicing.go` a return. `recordAccess` protects them. Let `scripts/sqlcheck`, which knows these statements, ask the same, and fix what it finds | todo |
 
 ## Phases 3 to 6
 Seeded from the prompt, section 6; split into items when the phase opens. Extra

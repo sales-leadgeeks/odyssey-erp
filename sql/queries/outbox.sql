@@ -19,13 +19,3 @@ WHERE company_id = $1
   AND publish_attempts < $2
 ORDER BY created_at ASC
 LIMIT $3;
-
--- name: MarkOutboxEventPublished :exec
-UPDATE outbox_events
-SET published_at = NOW(), publish_attempts = publish_attempts + 1
-WHERE id = $1;
-
--- name: MarkOutboxEventFailed :exec
-UPDATE outbox_events
-SET publish_attempts = publish_attempts + 1, last_error = $2
-WHERE id = $1;

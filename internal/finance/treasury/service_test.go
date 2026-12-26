@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 )
@@ -95,7 +97,7 @@ func (m *mockRepo) CreateSupplierBankAccount(_ context.Context, input treasury.S
 
 func (m *mockRepo) UpdateSupplierBankAccountVerification(_ context.Context, input treasury.SupplierBankAccountVerificationUpdate) (treasury.SupplierBankAccount, error) {
 	for i, account := range m.accounts {
-		if account.ID == input.ID {
+		if account.ID == input.ID && account.CompanyID == input.CompanyID {
 			m.accounts[i].VerificationStatus = input.VerificationStatus
 			m.accounts[i].HoldPayments = input.HoldPayments
 			m.accounts[i].ApprovedBy = input.ApprovedBy
@@ -105,13 +107,13 @@ func (m *mockRepo) UpdateSupplierBankAccountVerification(_ context.Context, inpu
 	return treasury.SupplierBankAccount{}, nil
 }
 
-func (m *mockRepo) GetSupplierBankAccount(_ context.Context, id int64) (treasury.SupplierBankAccount, error) {
+func (m *mockRepo) GetSupplierBankAccount(_ context.Context, companyID, id int64) (treasury.SupplierBankAccount, error) {
 	for _, account := range m.accounts {
-		if account.ID == id {
+		if account.ID == id && account.CompanyID == companyID {
 			return account, nil
 		}
 	}
-	return treasury.SupplierBankAccount{}, nil
+	return treasury.SupplierBankAccount{}, pgx.ErrNoRows
 }
 
 func (m *mockRepo) ListSupplierBankAccounts(_ context.Context, filter treasury.SupplierBankAccountFilter) ([]treasury.SupplierBankAccount, error) {
@@ -148,18 +150,18 @@ func (m *mockRepo) CreatePaymentBatch(_ context.Context, input treasury.PaymentB
 	return batch, nil
 }
 
-func (m *mockRepo) GetPaymentBatch(_ context.Context, id int64) (treasury.PaymentBatch, error) {
+func (m *mockRepo) GetPaymentBatch(_ context.Context, companyID, id int64) (treasury.PaymentBatch, error) {
 	for _, batch := range m.batches {
-		if batch.ID == id {
+		if batch.ID == id && batch.CompanyID == companyID {
 			return batch, nil
 		}
 	}
-	return treasury.PaymentBatch{}, nil
+	return treasury.PaymentBatch{}, pgx.ErrNoRows
 }
 
 func (m *mockRepo) UpdatePaymentBatchStatus(_ context.Context, input treasury.PaymentBatchStatusUpdate) (treasury.PaymentBatch, error) {
 	for i, batch := range m.batches {
-		if batch.ID == input.ID {
+		if batch.ID == input.ID && batch.CompanyID == input.CompanyID {
 			// Tests that put a batch into a state do not say from which.
 			if input.Was != "" && (input.Was != batch.Status || input.Revision != batch.RevisionNumber) {
 				return treasury.PaymentBatch{}, treasury.ErrPaymentBatchRevisionConflict
@@ -189,9 +191,9 @@ func (m *mockRepo) draftAgain(id int64) error {
 	return nil
 }
 
-func (m *mockRepo) ReleasePaymentBatch(_ context.Context, id int64) error {
+func (m *mockRepo) ReleasePaymentBatch(_ context.Context, companyID, id int64) error {
 	for i, batch := range m.batches {
-		if batch.ID == id && batch.Status == "PROCESSING" {
+		if batch.ID == id && batch.CompanyID == companyID && batch.Status == "PROCESSING" {
 			m.batches[i].Status = "APPROVED"
 		}
 	}
@@ -210,7 +212,7 @@ func (m *mockRepo) CancelPaymentBatch(_ context.Context, companyID, id, _ int64,
 
 func (m *mockRepo) UpdatePaymentBatchTotal(_ context.Context, input treasury.PaymentBatchTotalUpdate) (treasury.PaymentBatch, error) {
 	for i, batch := range m.batches {
-		if batch.ID == input.ID {
+		if batch.ID == input.ID && batch.CompanyID == input.CompanyID {
 			m.batches[i].TotalAmount = batchTotal(m.batchItems, input.ID)
 			return m.batches[i], nil
 		}
@@ -234,7 +236,7 @@ func batchTotal(items []treasury.PaymentBatchItem, batchID int64) treasury.Amoun
 
 func (m *mockRepo) UpdatePaymentBatchExport(_ context.Context, input treasury.PaymentBatchExportUpdate) (treasury.PaymentBatch, error) {
 	for i, batch := range m.batches {
-		if batch.ID == input.ID {
+		if batch.ID == input.ID && batch.CompanyID == input.CompanyID {
 			if m.bumpRevisionOnExport {
 				m.batches[i].RevisionNumber++
 				m.bumpRevisionOnExport = false
@@ -255,7 +257,7 @@ func (m *mockRepo) UpdatePaymentBatchExport(_ context.Context, input treasury.Pa
 
 func (m *mockRepo) UpdatePaymentBatchSettlement(_ context.Context, input treasury.PaymentBatchSettlementUpdate) (treasury.PaymentBatch, error) {
 	for i, batch := range m.batches {
-		if batch.ID == input.ID {
+		if batch.ID == input.ID && batch.CompanyID == input.CompanyID {
 			m.batches[i].Status = "SETTLED"
 			m.batches[i].SettledBy = input.SettledBy
 			return m.batches[i], nil
@@ -288,7 +290,7 @@ func (m *mockRepo) ListPaymentBatchItems(_ context.Context, batchID int64) ([]tr
 	return result, nil
 }
 
-func (m *mockRepo) RemovePaymentBatchItem(_ context.Context, batchID, itemID int64) error {
+func (m *mockRepo) RemovePaymentBatchItem(_ context.Context, _, batchID, itemID int64) error {
 	for i, item := range m.batchItems {
 		if item.ID == itemID && item.BatchID == batchID && item.Status == "ACTIVE" {
 			m.batchItems[i].Status = "REMOVED"
@@ -352,7 +354,7 @@ func TestServiceBatchApproval(t *testing.T) {
 	if _, err := svc.ApproveBatch(ctx, 1, batch.ID, 45); err == nil || err.Error() != "batch is not pending approval" {
 		t.Fatalf("expected batch not pending approval error, got %v", err)
 	}
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "PENDING_APPROVAL"})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "PENDING_APPROVAL"})
 	if _, err := svc.ApproveBatch(ctx, 1, batch.ID, 44); err == nil || err.Error() != "maker checker violation: proposer cannot approve" {
 		t.Fatalf("expected maker checker violation, got %v", err)
 	}
@@ -385,7 +387,7 @@ func TestServiceBatchApprovalEnforcesConfiguredPaymentLimits(t *testing.T) {
 	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100.01", 0); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "PENDING_APPROVAL"})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "PENDING_APPROVAL"})
 	if _, err := svc.ApproveBatch(ctx, 1, batch.ID, 45); !errors.Is(err, treasury.ErrPaymentItemLimit) {
 		t.Fatalf("ApproveBatch() error = %v, want item-limit rejection", err)
 	}
@@ -402,7 +404,7 @@ func TestServiceBatchApprovalEnforcesConfiguredPaymentLimits(t *testing.T) {
 	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "51", 0); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "PENDING_APPROVAL"})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "PENDING_APPROVAL"})
 	if _, err := svc.ApproveBatch(ctx, 1, batch.ID, 45); !errors.Is(err, treasury.ErrPaymentBatchLimit) {
 		t.Fatalf("ApproveBatch() error = %v, want batch-limit rejection", err)
 	}
@@ -444,8 +446,8 @@ func TestServiceBatchApprovalRejectsOverAllocatedInvoiceReservations(t *testing.
 		APInvoiceID:   &invoiceID,
 		Status:        "ACTIVE",
 	})
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: first.ID, Status: "PENDING_APPROVAL"})
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: second.ID, Status: "PENDING_APPROVAL"})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: first.ID, Status: "PENDING_APPROVAL"})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: second.ID, Status: "PENDING_APPROVAL"})
 	if _, err := svc.ApproveBatch(ctx, 1, first.ID, 46); !errors.Is(err, treasury.ErrPaymentInvoiceAllocationLimit) {
 		t.Fatalf("ApproveBatch() error = %v, want invoice allocation rejection", err)
 	}
@@ -491,7 +493,7 @@ func TestServiceExportRevalidatesPolicyAndDuties(t *testing.T) {
 		t.Fatal(err)
 	}
 	approvedBy := int64(45)
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "APPROVED", ApprovedBy: &approvedBy})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "APPROVED", ApprovedBy: &approvedBy})
 	if _, err := svc.ExportBatch(ctx, 1, batch.ID, 44, &treasury.CSVEncoder{}); !errors.Is(err, automation.ErrIncompatiblePaymentDuties) {
 		t.Fatalf("ExportBatch() error = %v, want executor separation rejection", err)
 	}
@@ -523,7 +525,7 @@ func TestServiceBatchTotalsUseAllActiveItems(t *testing.T) {
 	if repo.batches[0].TotalAmount.String() != "125" {
 		t.Fatalf("batch total after two items = %v, want 125", repo.batches[0].TotalAmount)
 	}
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "PENDING_APPROVAL"})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "PENDING_APPROVAL"})
 	approved, err := svc.ApproveBatch(ctx, 1, batch.ID, 45)
 	if err != nil {
 		t.Fatal(err)
@@ -552,7 +554,7 @@ func TestServiceBatchRevisionClearsPriorApprovalSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	approvedBy := int64(45)
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "APPROVED", ApprovedBy: &approvedBy})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "APPROVED", ApprovedBy: &approvedBy})
 	if repo.batches[0].ApprovedBy == nil {
 		t.Fatal("fixture approval was not recorded")
 	}
@@ -628,7 +630,7 @@ func TestServiceExportBatch(t *testing.T) {
 	batch, _ := svc.CreatePaymentBatch(ctx, 1, "BATCH-002", "USD", 44)
 	_, _ = svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "250", 11)
 	approvedBy := int64(45)
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "APPROVED", ApprovedBy: &approvedBy})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "APPROVED", ApprovedBy: &approvedBy})
 	payload, err := svc.ExportBatch(ctx, 1, batch.ID, 46, &treasury.CSVEncoder{})
 	if err != nil || len(payload) == 0 {
 		t.Fatalf("expected export payload, len=%d err=%v", len(payload), err)
@@ -654,13 +656,13 @@ func TestServiceExportBatchRejectsRevisionChangedDuringEncoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	approvedBy := int64(45)
-	if _, err := repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "APPROVED", ApprovedBy: &approvedBy}); err != nil {
+	if _, err := repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "APPROVED", ApprovedBy: &approvedBy}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ExportBatch(ctx, 1, batch.ID, 46, &treasury.CSVEncoder{}); !errors.Is(err, treasury.ErrPaymentBatchRevisionConflict) {
 		t.Fatalf("ExportBatch() error = %v, want revision conflict", err)
 	}
-	current, err := repo.GetPaymentBatch(ctx, batch.ID)
+	current, err := repo.GetPaymentBatch(ctx, 1, batch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -716,7 +718,7 @@ func TestServiceSettleBatch(t *testing.T) {
 	_, _ = svc.ApproveBankAccount(ctx, 1, account.ID, 43)
 	batch, _ := svc.CreatePaymentBatch(ctx, 1, "BATCH-003", "USD", 44)
 	_, _ = svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "300", 99)
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "EXPORTED"})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "EXPORTED"})
 
 	settled, err := svc.SettleBatch(ctx, 1, batch.ID, 47, time.Now())
 	if err != nil || settled.Status != "SETTLED" {
@@ -752,7 +754,7 @@ func TestServiceExecuteBatchEnqueuesAndMarksProcessing(t *testing.T) {
 		CompanyID: 1, ReferenceCode: "EXEC-1", Currency: "USD", ProposedBy: 4,
 		PaymentConnectionID: &connectionID, SourceBankAccountID: &bankID,
 	})
-	_, _ = repo.UpdatePaymentBatchStatus(context.Background(), treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "APPROVED"})
+	_, _ = repo.UpdatePaymentBatchStatus(context.Background(), treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "APPROVED"})
 	enqueuer := &executionEnqueuerFake{}
 	settings := automation.DefaultSettings(1)
 	settings.PaymentSchedulingEnabled = true
@@ -767,7 +769,7 @@ func TestServiceExecuteBatchEnqueuesAndMarksProcessing(t *testing.T) {
 	if !enqueuer.called || result.CommandCount != 1 {
 		t.Fatalf("unexpected execution result: %+v called=%v", result, enqueuer.called)
 	}
-	updated, _ := repo.GetPaymentBatch(context.Background(), batch.ID)
+	updated, _ := repo.GetPaymentBatch(context.Background(), 1, batch.ID)
 	if updated.Status != "PROCESSING" {
 		t.Fatalf("batch status = %q, want PROCESSING", updated.Status)
 	}
@@ -783,8 +785,8 @@ func TestServiceExecuteBatchTakesTheBatchFirst(t *testing.T) {
 	repo := &mockRepo{}
 	connectionID, bankID := int64(11), int64(12)
 	batch, _ := repo.CreatePaymentBatch(ctx, treasury.PaymentBatchCreate{CompanyID: 1, ReferenceCode: "EXEC-2", Currency: "USD", ProposedBy: 4, PaymentConnectionID: &connectionID, SourceBankAccountID: &bankID})
-	item, _ := repo.CreatePaymentBatchItem(ctx, treasury.PaymentBatchItemCreate{BatchID: batch.ID, SupplierID: 7, BankAccountID: 8, Amount: treasury.MustParseAmount("10")})
-	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "APPROVED"})
+	item, _ := repo.CreatePaymentBatchItem(ctx, treasury.PaymentBatchItemCreate{CompanyID: 1, BatchID: batch.ID, SupplierID: 7, BankAccountID: 8, Amount: treasury.MustParseAmount("10")})
+	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "APPROVED"})
 	settings := automation.DefaultSettings(1)
 	settings.PaymentSchedulingEnabled, settings.PaymentExecutionEnabled = true, true
 	svc := treasury.NewService(repo, nil, slog.Default(), &automationSettingsReaderFake{settings: settings})
@@ -810,7 +812,7 @@ func TestServiceExecuteBatchRejectsDisabledPaymentExecution(t *testing.T) {
 		CompanyID: 1, ReferenceCode: "EXEC-DISABLED", Currency: "USD", ProposedBy: 4,
 		PaymentConnectionID: &connectionID, SourceBankAccountID: &bankID,
 	})
-	_, _ = repo.UpdatePaymentBatchStatus(context.Background(), treasury.PaymentBatchStatusUpdate{ID: batch.ID, Status: "APPROVED"})
+	_, _ = repo.UpdatePaymentBatchStatus(context.Background(), treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "APPROVED"})
 	enqueuer := &executionEnqueuerFake{}
 	svc := treasury.NewService(repo, nil, slog.Default(), &automationSettingsReaderFake{settings: automation.DefaultSettings(1)})
 	svc.SetExecutionEnqueuer(enqueuer)
@@ -820,7 +822,7 @@ func TestServiceExecuteBatchRejectsDisabledPaymentExecution(t *testing.T) {
 	if enqueuer.called {
 		t.Fatal("disabled payment execution must not enqueue a provider command")
 	}
-	updated, _ := repo.GetPaymentBatch(context.Background(), batch.ID)
+	updated, _ := repo.GetPaymentBatch(context.Background(), 1, batch.ID)
 	if updated.Status != "APPROVED" {
 		t.Fatalf("batch status = %q, want APPROVED", updated.Status)
 	}

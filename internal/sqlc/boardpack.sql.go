@@ -71,6 +71,18 @@ func (q *Queries) AggregateAccountBalances(ctx context.Context, arg AggregateAcc
 	return items, nil
 }
 
+const companyOfBoardPack = `-- name: CompanyOfBoardPack :one
+SELECT c.id FROM companies c JOIN board_packs bp ON bp.company_id = c.id WHERE bp.id = $1
+`
+
+// Nothing but the company, for a task that an earlier release has queued without it.
+func (q *Queries) CompanyOfBoardPack(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, companyOfBoardPack, id)
+	var id_2 int64
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const getBoardPack = `-- name: GetBoardPack :one
 SELECT
     bp.id,
@@ -106,8 +118,13 @@ FROM board_packs bp
 JOIN companies c ON c.id = bp.company_id
 JOIN accounting_periods ap ON ap.id = bp.period_id
 JOIN board_pack_templates tpl ON tpl.id = bp.template_id
-WHERE bp.id = $1
+WHERE bp.company_id = $1 AND bp.id = $2
 `
+
+type GetBoardPackParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 type GetBoardPackRow struct {
 	ID                  int64                  `json:"id"`
@@ -141,8 +158,8 @@ type GetBoardPackRow struct {
 	UpdatedAt           pgtype.Timestamptz     `json:"updated_at"`
 }
 
-func (q *Queries) GetBoardPack(ctx context.Context, id int64) (GetBoardPackRow, error) {
-	row := q.db.QueryRow(ctx, getBoardPack, id)
+func (q *Queries) GetBoardPack(ctx context.Context, arg GetBoardPackParams) (GetBoardPackRow, error) {
+	row := q.db.QueryRow(ctx, getBoardPack, arg.CompanyID, arg.ID)
 	var i GetBoardPackRow
 	err := row.Scan(
 		&i.ID,
@@ -197,8 +214,13 @@ func (q *Queries) GetCompany(ctx context.Context, id int64) (GetCompanyRow, erro
 
 const getPeriod = `-- name: GetPeriod :one
 SELECT id, name, start_date, end_date, status, company_id
-FROM accounting_periods WHERE id = $1
+FROM accounting_periods WHERE company_id = $1 AND id = $2
 `
+
+type GetPeriodParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 type GetPeriodRow struct {
 	ID        int64                  `json:"id"`
@@ -209,8 +231,8 @@ type GetPeriodRow struct {
 	CompanyID int64                  `json:"company_id"`
 }
 
-func (q *Queries) GetPeriod(ctx context.Context, id int64) (GetPeriodRow, error) {
-	row := q.db.QueryRow(ctx, getPeriod, id)
+func (q *Queries) GetPeriod(ctx context.Context, arg GetPeriodParams) (GetPeriodRow, error) {
+	row := q.db.QueryRow(ctx, getPeriod, arg.CompanyID, arg.ID)
 	var i GetPeriodRow
 	err := row.Scan(
 		&i.ID,
@@ -630,27 +652,33 @@ func (q *Queries) ListVarianceSnapshots(ctx context.Context, arg ListVarianceSna
 }
 
 const markFailed = `-- name: MarkFailed :exec
-UPDATE board_packs SET status = 'FAILED', error_message = $2, updated_at = NOW() WHERE id = $1
+UPDATE board_packs SET status = 'FAILED', error_message = $2, updated_at = NOW() WHERE id = $1 AND company_id = $3
 `
 
 type MarkFailedParams struct {
 	ID           int64       `json:"id"`
 	ErrorMessage pgtype.Text `json:"error_message"`
+	CompanyID    int64       `json:"company_id"`
 }
 
 func (q *Queries) MarkFailed(ctx context.Context, arg MarkFailedParams) error {
-	_, err := q.db.Exec(ctx, markFailed, arg.ID, arg.ErrorMessage)
+	_, err := q.db.Exec(ctx, markFailed, arg.ID, arg.ErrorMessage, arg.CompanyID)
 	return err
 }
 
 const markInProgress = `-- name: MarkInProgress :exec
 UPDATE board_packs
 SET status = 'IN_PROGRESS', error_message = NULL, updated_at = NOW()
-WHERE id = $1 AND status = 'PENDING'
+WHERE company_id = $1 AND id = $2 AND status = 'PENDING'
 `
 
-func (q *Queries) MarkInProgress(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, markInProgress, id)
+type MarkInProgressParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
+
+func (q *Queries) MarkInProgress(ctx context.Context, arg MarkInProgressParams) error {
+	_, err := q.db.Exec(ctx, markInProgress, arg.CompanyID, arg.ID)
 	return err
 }
 
@@ -658,7 +686,7 @@ const markReady = `-- name: MarkReady :exec
 UPDATE board_packs
 SET status = 'READY', file_path = $2, file_size = $3, page_count = $4, metadata = $5,
     generated_at = $6, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $7
 `
 
 type MarkReadyParams struct {
@@ -668,6 +696,7 @@ type MarkReadyParams struct {
 	PageCount   pgtype.Int4        `json:"page_count"`
 	Metadata    []byte             `json:"metadata"`
 	GeneratedAt pgtype.Timestamptz `json:"generated_at"`
+	CompanyID   int64              `json:"company_id"`
 }
 
 func (q *Queries) MarkReady(ctx context.Context, arg MarkReadyParams) error {
@@ -678,6 +707,7 @@ func (q *Queries) MarkReady(ctx context.Context, arg MarkReadyParams) error {
 		arg.PageCount,
 		arg.Metadata,
 		arg.GeneratedAt,
+		arg.CompanyID,
 	)
 	return err
 }

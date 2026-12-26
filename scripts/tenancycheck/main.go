@@ -1,11 +1,12 @@
 // Command tenancycheck flags sqlc queries that look up a row of a
-// company-scoped table by id without mentioning company_id.
+// company-scoped table by id without comparing company_id with a parameter.
 //
 // It collects the tables that carry a company_id column from
 // migrations/*.up.sql, splits sql/queries/*.sql into "-- name:" blocks and,
 // for every non-INSERT block whose primary table (first FROM or UPDATE target)
 // is company-scoped, reports the block when it filters on "id = <param>" and
-// never references company_id. Known hits live in
+// its filter does not compare a company_id with a parameter. To select the
+// company, or to join by it, says nothing about whose row it is. Known hits live in
 // scripts/tenancycheck/allowlist.txt as "file:QueryName # reason".
 //
 // Exit status: 0 clean, 1 unallowlisted hits, 2 usage or I/O error.
@@ -94,6 +95,8 @@ var (
 	insertRe      = regexp.MustCompile(`(?is)^\s*(?:WITH\b.*?\)\s*)?INSERT\s+INTO\b`)
 	targetRe      = regexp.MustCompile(`(?i)\b(FROM|UPDATE)\s+(?:ONLY\s+)?([A-Za-z_"][\w."]*)`)
 	whereRe       = regexp.MustCompile(`(?i)\bWHERE\b`)
+	param         = `(?:\$\d+|@\w+|sqlc\.n?arg\(\s*'?\w+'?\s*\))`
+	companyIsRe   = regexp.MustCompile(`(?i)\bcompany_id\b(?:\s|\)|::\w+|,\s*[\w.$@:]+)*(?:=|IS\s+NOT\s+DISTINCT\s+FROM)\s*(?:ANY\s*\(\s*)?` + param + `|` + param + `(?:::\w+)?\s*(?:=|IS\s+NOT\s+DISTINCT\s+FROM)\s*(?:COALESCE\(\s*)?(?:\w+\.)?company_id\b`)
 	byIDRe        = regexp.MustCompile(`(?i)\bid\s*=\s*(\$\d+|sqlc\.n?arg\(\s*'?\w+'?\s*\)|@\w+)`)
 )
 
@@ -285,6 +288,16 @@ func primaryTable(sql string) string {
 	return ""
 }
 
+var fromRe = regexp.MustCompile(`(?i)\bFROM\b|\bWHERE\b`)
+
+// afterTarget cuts the list of a SELECT or the SET of an UPDATE off: what is there restricts nothing.
+func afterTarget(sql string) string {
+	if at := fromRe.FindStringIndex(sql); at != nil {
+		return sql[at[0]:]
+	}
+	return ""
+}
+
 // check returns the unallowlisted hits and the allowlist keys that matched
 // no hit, both sorted.
 func check(blocks []queryBlock, tables map[string]bool, allow map[string]bool) ([]hit, []string) {
@@ -295,7 +308,7 @@ func check(blocks []queryBlock, tables map[string]bool, allow map[string]bool) (
 		if table == "" || !tables[table] {
 			continue
 		}
-		if !whereRe.MatchString(b.SQL) || !byIDRe.MatchString(b.SQL) || companyColRe.MatchString(b.SQL) {
+		if !whereRe.MatchString(b.SQL) || !byIDRe.MatchString(b.SQL) || companyIsRe.MatchString(afterTarget(b.SQL)) {
 			continue
 		}
 		h := hit{File: b.File, Line: b.Line, Name: b.Name, Table: table}

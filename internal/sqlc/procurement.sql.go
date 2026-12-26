@@ -12,12 +12,12 @@ import (
 )
 
 const cancelGRN = `-- name: CancelGRN :execrows
-UPDATE grns SET status = 'CANCELLED' WHERE id = $1 AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)
+UPDATE grns SET status = 'CANCELLED' WHERE id = $1 AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM $2::bigint
 `
 
 type CancelGRNParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
+	ID        int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
 }
 
 func (q *Queries) CancelGRN(ctx context.Context, arg CancelGRNParams) (int64, error) {
@@ -31,16 +31,17 @@ func (q *Queries) CancelGRN(ctx context.Context, arg CancelGRNParams) (int64, er
 const cancelGoodsReturnGRN = `-- name: CancelGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CANCELLED', voided_by = $2, voided_at = NOW(), updated_at = NOW()
-WHERE id = $1 AND status = 'DRAFT'
+WHERE id = $1 AND company_id = $3 AND status = 'DRAFT'
 `
 
 type CancelGoodsReturnGRNParams struct {
-	ID       int64       `json:"id"`
-	VoidedBy pgtype.Int8 `json:"voided_by"`
+	ID        int64       `json:"id"`
+	VoidedBy  pgtype.Int8 `json:"voided_by"`
+	CompanyID int64       `json:"company_id"`
 }
 
 func (q *Queries) CancelGoodsReturnGRN(ctx context.Context, arg CancelGoodsReturnGRNParams) (int64, error) {
-	result, err := q.db.Exec(ctx, cancelGoodsReturnGRN, arg.ID, arg.VoidedBy)
+	result, err := q.db.Exec(ctx, cancelGoodsReturnGRN, arg.ID, arg.VoidedBy, arg.CompanyID)
 	if err != nil {
 		return 0, err
 	}
@@ -58,19 +59,33 @@ func (q *Queries) CompanyCurrency(ctx context.Context, id int64) (string, error)
 	return currency, err
 }
 
+const companyOfOrder = `-- name: CompanyOfOrder :one
+SELECT c.id FROM companies c JOIN pos p ON p.company_id = c.id WHERE p.id = $1
+`
+
+// Nothing but the company, for an approval that was asked for without one. An order of an
+// earlier release may have none, which is no row.
+func (q *Queries) CompanyOfOrder(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, companyOfOrder, id)
+	var id_2 int64
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const confirmGoodsReturnGRN = `-- name: ConfirmGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CONFIRMED', confirmed_by = $2, confirmed_at = NOW(), updated_at = NOW()
-WHERE id = $1 AND status = 'DRAFT'
+WHERE id = $1 AND company_id = $3 AND status = 'DRAFT'
 `
 
 type ConfirmGoodsReturnGRNParams struct {
 	ID          int64       `json:"id"`
 	ConfirmedBy pgtype.Int8 `json:"confirmed_by"`
+	CompanyID   int64       `json:"company_id"`
 }
 
 func (q *Queries) ConfirmGoodsReturnGRN(ctx context.Context, arg ConfirmGoodsReturnGRNParams) (int64, error) {
-	result, err := q.db.Exec(ctx, confirmGoodsReturnGRN, arg.ID, arg.ConfirmedBy)
+	result, err := q.db.Exec(ctx, confirmGoodsReturnGRN, arg.ID, arg.ConfirmedBy, arg.CompanyID)
 	if err != nil {
 		return 0, err
 	}
@@ -327,12 +342,12 @@ JOIN warehouses w ON w.id = g.warehouse_id
 JOIN branches b ON b.id = w.branch_id
 JOIN companies c ON c.id = COALESCE(g.company_id, b.company_id)
 LEFT JOIN pos o ON o.id = g.po_id
-WHERE g.id = $1 AND g.company_id IS NOT DISTINCT FROM NULLIF($2::bigint, 0)
+WHERE g.id = $1 AND g.company_id IS NOT DISTINCT FROM $2::bigint
 `
 
 type GRNCurrenciesParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
+	ID        int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
 }
 
 type GRNCurrenciesRow struct {
@@ -351,8 +366,13 @@ func (q *Queries) GRNCurrencies(ctx context.Context, arg GRNCurrenciesParams) (G
 
 const getGRN = `-- name: GetGRN :one
 SELECT id, number, po_id, supplier_id, warehouse_id, status, received_at, note, company_id
-FROM grns WHERE id = $1
+FROM grns WHERE id = $1 AND company_id IS NOT DISTINCT FROM $2::bigint
 `
+
+type GetGRNParams struct {
+	ID        int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+}
 
 type GetGRNRow struct {
 	ID          int64              `json:"id"`
@@ -366,8 +386,9 @@ type GetGRNRow struct {
 	CompanyID   pgtype.Int8        `json:"company_id"`
 }
 
-func (q *Queries) GetGRN(ctx context.Context, id int64) (GetGRNRow, error) {
-	row := q.db.QueryRow(ctx, getGRN, id)
+// As GetPR.
+func (q *Queries) GetGRN(ctx context.Context, arg GetGRNParams) (GetGRNRow, error) {
+	row := q.db.QueryRow(ctx, getGRN, arg.ID, arg.CompanyID)
 	var i GetGRNRow
 	err := row.Scan(
 		&i.ID,
@@ -455,11 +476,16 @@ SELECT
     r.created_by, r.confirmed_by, r.confirmed_at, r.voided_by, r.voided_at,
     r.created_at, r.updated_at
 FROM goods_return_grns r
-WHERE r.id = $1
+WHERE r.company_id = $1 AND r.id = $2
 `
 
-func (q *Queries) GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnGrn, error) {
-	row := q.db.QueryRow(ctx, getGoodsReturnGRN, id)
+type GetGoodsReturnGRNParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
+
+func (q *Queries) GetGoodsReturnGRN(ctx context.Context, arg GetGoodsReturnGRNParams) (GoodsReturnGrn, error) {
+	row := q.db.QueryRow(ctx, getGoodsReturnGRN, arg.CompanyID, arg.ID)
 	var i GoodsReturnGrn
 	err := row.Scan(
 		&i.ID,
@@ -485,8 +511,13 @@ func (q *Queries) GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnG
 
 const getPO = `-- name: GetPO :one
 SELECT id, number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id, is_service
-FROM pos WHERE id = $1
+FROM pos WHERE id = $1 AND company_id IS NOT DISTINCT FROM $2::bigint
 `
+
+type GetPOParams struct {
+	ID        int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+}
 
 type GetPORow struct {
 	ID                  int64       `json:"id"`
@@ -501,8 +532,9 @@ type GetPORow struct {
 	IsService           bool        `json:"is_service"`
 }
 
-func (q *Queries) GetPO(ctx context.Context, id int64) (GetPORow, error) {
-	row := q.db.QueryRow(ctx, getPO, id)
+// As GetPR.
+func (q *Queries) GetPO(ctx context.Context, arg GetPOParams) (GetPORow, error) {
+	row := q.db.QueryRow(ctx, getPO, arg.ID, arg.CompanyID)
 	var i GetPORow
 	err := row.Scan(
 		&i.ID,
@@ -564,8 +596,13 @@ func (q *Queries) GetPOLines(ctx context.Context, poID int64) ([]GetPOLinesRow, 
 
 const getPR = `-- name: GetPR :one
 SELECT id, number, supplier_id, request_by, status, note, company_id
-FROM prs WHERE id = $1
+FROM prs WHERE id = $1 AND company_id IS NOT DISTINCT FROM $2::bigint
 `
+
+type GetPRParams struct {
+	ID        int64       `json:"id"`
+	CompanyID pgtype.Int8 `json:"company_id"`
+}
 
 type GetPRRow struct {
 	ID         int64       `json:"id"`
@@ -577,8 +614,9 @@ type GetPRRow struct {
 	CompanyID  pgtype.Int8 `json:"company_id"`
 }
 
-func (q *Queries) GetPR(ctx context.Context, id int64) (GetPRRow, error) {
-	row := q.db.QueryRow(ctx, getPR, id)
+// Of a company, or one of an earlier release that has none.
+func (q *Queries) GetPR(ctx context.Context, arg GetPRParams) (GetPRRow, error) {
+	row := q.db.QueryRow(ctx, getPR, arg.ID, arg.CompanyID)
 	var i GetPRRow
 	err := row.Scan(
 		&i.ID,
@@ -1277,7 +1315,7 @@ func (q *Queries) POExistsByNumber(ctx context.Context, arg POExistsByNumberPara
 
 const postGRNHeader = `-- name: PostGRNHeader :execrows
 UPDATE grns SET status = 'POSTED', fx_rate = $1, fx_rate_date = $2, fx_rate_source = $3
-WHERE id = $4 AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM NULLIF($5::bigint, 0)
+WHERE id = $4 AND status = 'DRAFT' AND company_id IS NOT DISTINCT FROM $5::bigint
 `
 
 type PostGRNHeaderParams struct {
@@ -1285,7 +1323,7 @@ type PostGRNHeaderParams struct {
 	FxRateDate   pgtype.Date    `json:"fx_rate_date"`
 	FxRateSource pgtype.Text    `json:"fx_rate_source"`
 	ID           int64          `json:"id"`
-	CompanyID    int64          `json:"company_id"`
+	CompanyID    pgtype.Int8    `json:"company_id"`
 }
 
 func (q *Queries) PostGRNHeader(ctx context.Context, arg PostGRNHeaderParams) (int64, error) {
@@ -1308,14 +1346,14 @@ JOIN grn_lines gl ON gl.grn_id = g.id
 JOIN inventory_tx t ON t.code = 'GRN-' || g.number || '-' || gl.product_id AND t.warehouse_id = g.warehouse_id
     AND t.ref_id = ANY($1::uuid[]) -- a number may repeat, the reference does not
 JOIN inventory_tx_lines l ON l.tx_id = t.id AND l.product_id = gl.product_id
-WHERE g.id = $2 AND g.company_id IS NOT DISTINCT FROM NULLIF($3::bigint, 0)
+WHERE g.id = $2 AND g.company_id IS NOT DISTINCT FROM $3::bigint
 GROUP BY l.product_id
 `
 
 type ProductsBookedForGRNParams struct {
 	Refs      []pgtype.UUID `json:"refs"`
 	ID        int64         `json:"id"`
-	CompanyID int64         `json:"company_id"`
+	CompanyID pgtype.Int8   `json:"company_id"`
 }
 
 // What a release before 000161 booked for a receipt before posting it failed:
@@ -1508,17 +1546,23 @@ func (q *Queries) ReturnsToSuppliers(ctx context.Context, arg ReturnsToSuppliers
 }
 
 const setPOApproval = `-- name: SetPOApproval :exec
-UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3
+UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3 AND company_id IS NOT DISTINCT FROM $4::bigint
 `
 
 type SetPOApprovalParams struct {
 	ApprovedBy pgtype.Int8        `json:"approved_by"`
 	ApprovedAt pgtype.Timestamptz `json:"approved_at"`
 	ID         int64              `json:"id"`
+	CompanyID  pgtype.Int8        `json:"company_id"`
 }
 
 func (q *Queries) SetPOApproval(ctx context.Context, arg SetPOApprovalParams) error {
-	_, err := q.db.Exec(ctx, setPOApproval, arg.ApprovedBy, arg.ApprovedAt, arg.ID)
+	_, err := q.db.Exec(ctx, setPOApproval,
+		arg.ApprovedBy,
+		arg.ApprovedAt,
+		arg.ID,
+		arg.CompanyID,
+	)
 	return err
 }
 
@@ -1556,22 +1600,6 @@ func (q *Queries) UpdateDraftPO(ctx context.Context, arg UpdateDraftPOParams) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const updateGoodsReturnGRNStatus = `-- name: UpdateGoodsReturnGRNStatus :exec
-UPDATE goods_return_grns
-SET status = $2, updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateGoodsReturnGRNStatusParams struct {
-	ID     int64                `json:"id"`
-	Status GoodsReturnGrnStatus `json:"status"`
-}
-
-func (q *Queries) UpdateGoodsReturnGRNStatus(ctx context.Context, arg UpdateGoodsReturnGRNStatusParams) error {
-	_, err := q.db.Exec(ctx, updateGoodsReturnGRNStatus, arg.ID, arg.Status)
-	return err
 }
 
 const updatePOLine = `-- name: UpdatePOLine :exec

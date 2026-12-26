@@ -51,6 +51,7 @@ func (r *PGRepository) CreateForecastRun(ctx context.Context, input CreateForeca
 
 func (r *PGRepository) UpdateForecastRunStatus(ctx context.Context, update ForecastRunStatusUpdate) error {
 	return r.queries.UpdateForecastRunStatus(ctx, sqlc.UpdateForecastRunStatusParams{
+		CompanyID:    update.CompanyID,
 		ID:           update.ID,
 		Status:       update.Status,
 		CompletedAt:  nullableTime(update.CompletedAt),

@@ -137,7 +137,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.jobs != nil {
-		if _, err := h.jobs.EnqueueBoardPack(r.Context(), pack.ID); err != nil && h.logger != nil {
+		if _, err := h.jobs.EnqueueBoardPack(r.Context(), pack.CompanyID, pack.ID); err != nil && h.logger != nil {
 			h.logger.Warn("enqueue board pack", slog.Any("error", err))
 		}
 	}
@@ -147,7 +147,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 // detail renders a single board pack record.
 func (h *Handler) detail(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	pack, err := h.service.GetForCompany(r.Context(), sessionCompany(r), id)
+	pack, err := h.service.Get(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		if errors.Is(err, boardpack.ErrBoardPackNotFound) {
 			http.NotFound(w, r)
@@ -163,7 +163,7 @@ func (h *Handler) detail(w http.ResponseWriter, r *http.Request) {
 // download streams the generated PDF.
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
-	pack, err := h.service.GetForCompany(r.Context(), sessionCompany(r), id)
+	pack, err := h.service.Get(r.Context(), sessionCompany(r), id)
 	if err != nil {
 		if errors.Is(err, boardpack.ErrBoardPackNotFound) {
 			http.NotFound(w, r)

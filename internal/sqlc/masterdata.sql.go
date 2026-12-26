@@ -149,6 +149,7 @@ func (q *Queries) CreateCompany(ctx context.Context, arg CreateCompanyParams) (C
 }
 
 const createProduct = `-- name: CreateProduct :one
+
 INSERT INTO products (sku, name, category_id, unit_id, price, tax_id, is_active) 
 VALUES ($1, $2, $3, $4, $5, $6, $7) 
 RETURNING id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at, company_id
@@ -177,6 +178,10 @@ type CreateProductRow struct {
 	CompanyID  pgtype.Int8        `json:"company_id"`
 }
 
+// =============================================================================
+// PRODUCTS (id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at)
+// Note: uses 'sku' instead of 'code', no 'cost', no created/updated_at
+// =============================================================================
 func (q *Queries) CreateProduct(ctx context.Context, arg CreateProductParams) (CreateProductRow, error) {
 	row := q.db.QueryRow(ctx, createProduct,
 		arg.Sku,
@@ -346,26 +351,22 @@ func (q *Queries) CreateWarehouse(ctx context.Context, arg CreateWarehouseParams
 	return i, err
 }
 
-const deleteProduct = `-- name: DeleteProduct :exec
-DELETE FROM products WHERE id = $1
-`
-
-func (q *Queries) DeleteProduct(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteProduct, id)
-	return err
-}
-
 const getBranch = `-- name: GetBranch :one
 
 SELECT id, company_id, code, name, address, created_at, updated_at 
-FROM branches WHERE id = $1
+FROM branches WHERE company_id = $1 AND id = $2
 `
+
+type GetBranchParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 // =============================================================================
 // BRANCHES (id, company_id, code, name, address, created_at, updated_at)
 // =============================================================================
-func (q *Queries) GetBranch(ctx context.Context, id int64) (Branch, error) {
-	row := q.db.QueryRow(ctx, getBranch, id)
+func (q *Queries) GetBranch(ctx context.Context, arg GetBranchParams) (Branch, error) {
+	row := q.db.QueryRow(ctx, getBranch, arg.CompanyID, arg.ID)
 	var i Branch
 	err := row.Scan(
 		&i.ID,
@@ -381,8 +382,13 @@ func (q *Queries) GetBranch(ctx context.Context, id int64) (Branch, error) {
 
 const getCategory = `-- name: GetCategory :one
 
-SELECT id, code, name, parent_id, company_id, created_at, updated_at FROM categories WHERE id = $1
+SELECT id, code, name, parent_id, company_id, created_at, updated_at FROM categories WHERE id = $1 AND (company_id = $2::bigint OR company_id IS NULL)
 `
+
+type GetCategoryParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetCategoryRow struct {
 	ID        int64              `json:"id"`
@@ -397,8 +403,8 @@ type GetCategoryRow struct {
 // =============================================================================
 // CATEGORIES (id, code, name, created_at, updated_at, parent_id nullable)
 // =============================================================================
-func (q *Queries) GetCategory(ctx context.Context, id int64) (GetCategoryRow, error) {
-	row := q.db.QueryRow(ctx, getCategory, id)
+func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCategoryRow, error) {
+	row := q.db.QueryRow(ctx, getCategory, arg.ID, arg.CompanyID)
 	var i GetCategoryRow
 	err := row.Scan(
 		&i.ID,
@@ -412,58 +418,22 @@ func (q *Queries) GetCategory(ctx context.Context, id int64) (GetCategoryRow, er
 	return i, err
 }
 
-const getProduct = `-- name: GetProduct :one
-
-SELECT id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at, company_id 
-FROM products WHERE id = $1
-`
-
-type GetProductRow struct {
-	ID         int64              `json:"id"`
-	Sku        string             `json:"sku"`
-	Name       string             `json:"name"`
-	CategoryID int64              `json:"category_id"`
-	UnitID     int64              `json:"unit_id"`
-	Price      pgtype.Numeric     `json:"price"`
-	TaxID      pgtype.Int8        `json:"tax_id"`
-	IsActive   bool               `json:"is_active"`
-	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
-	CompanyID  pgtype.Int8        `json:"company_id"`
-}
-
-// =============================================================================
-// PRODUCTS (id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at)
-// Note: uses 'sku' instead of 'code', no 'cost', no created/updated_at
-// =============================================================================
-func (q *Queries) GetProduct(ctx context.Context, id int64) (GetProductRow, error) {
-	row := q.db.QueryRow(ctx, getProduct, id)
-	var i GetProductRow
-	err := row.Scan(
-		&i.ID,
-		&i.Sku,
-		&i.Name,
-		&i.CategoryID,
-		&i.UnitID,
-		&i.Price,
-		&i.TaxID,
-		&i.IsActive,
-		&i.DeletedAt,
-		&i.CompanyID,
-	)
-	return i, err
-}
-
 const getSupplier = `-- name: GetSupplier :one
 
 SELECT id, code, name, phone, email, address, is_active, company_id, tax_id
-FROM suppliers WHERE id = $1
+FROM suppliers WHERE id = $1 AND (company_id = $2::bigint OR company_id IS NULL)
 `
+
+type GetSupplierParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 // =============================================================================
 // SUPPLIERS (id, code, name, phone, email, address, is_active) - no timestamps
 // =============================================================================
-func (q *Queries) GetSupplier(ctx context.Context, id int64) (Supplier, error) {
-	row := q.db.QueryRow(ctx, getSupplier, id)
+func (q *Queries) GetSupplier(ctx context.Context, arg GetSupplierParams) (Supplier, error) {
+	row := q.db.QueryRow(ctx, getSupplier, arg.ID, arg.CompanyID)
 	var i Supplier
 	err := row.Scan(
 		&i.ID,
@@ -586,49 +556,36 @@ func (q *Queries) MdGetCompany(ctx context.Context, id int64) (MdGetCompanyRow, 
 	return i, err
 }
 
-const softDeleteProduct = `-- name: SoftDeleteProduct :exec
-UPDATE products SET deleted_at = $1 WHERE id = $2
-`
-
-type SoftDeleteProductParams struct {
-	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
-	ID        int64              `json:"id"`
-}
-
-func (q *Queries) SoftDeleteProduct(ctx context.Context, arg SoftDeleteProductParams) error {
-	_, err := q.db.Exec(ctx, softDeleteProduct, arg.DeletedAt, arg.ID)
-	return err
-}
-
 const updateBranch = `-- name: UpdateBranch :exec
 UPDATE branches 
-SET company_id = $1, code = $2, name = $3, address = $4, updated_at = $5 
-WHERE id = $6
+SET code = $3, name = $4, address = $5, updated_at = $6
+WHERE company_id = $1 AND id = $2
 `
 
 type UpdateBranchParams struct {
 	CompanyID int64              `json:"company_id"`
+	ID        int64              `json:"id"`
 	Code      string             `json:"code"`
 	Name      string             `json:"name"`
 	Address   string             `json:"address"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	ID        int64              `json:"id"`
 }
 
 func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) error {
 	_, err := q.db.Exec(ctx, updateBranch,
 		arg.CompanyID,
+		arg.ID,
 		arg.Code,
 		arg.Name,
 		arg.Address,
 		arg.UpdatedAt,
-		arg.ID,
 	)
 	return err
 }
 
 const updateCategory = `-- name: UpdateCategory :exec
-UPDATE categories SET code = $1, name = $2, updated_at = $3 WHERE id = $4
+UPDATE categories SET code = $1, name = $2, updated_at = $3
+WHERE id = $4 AND (company_id = $5::bigint OR company_id IS NULL)
 `
 
 type UpdateCategoryParams struct {
@@ -636,6 +593,7 @@ type UpdateCategoryParams struct {
 	Name      string             `json:"name"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
 }
 
 func (q *Queries) UpdateCategory(ctx context.Context, arg UpdateCategoryParams) error {
@@ -644,6 +602,7 @@ func (q *Queries) UpdateCategory(ctx context.Context, arg UpdateCategoryParams) 
 		arg.Name,
 		arg.UpdatedAt,
 		arg.ID,
+		arg.CompanyID,
 	)
 	return err
 }
@@ -685,52 +644,22 @@ func (q *Queries) UpdateCompany(ctx context.Context, arg UpdateCompanyParams) er
 	return err
 }
 
-const updateProduct = `-- name: UpdateProduct :exec
-UPDATE products 
-SET sku = $1, name = $2, category_id = $3, unit_id = $4, price = $5, tax_id = $6, is_active = $7 
-WHERE id = $8
-`
-
-type UpdateProductParams struct {
-	Sku        string         `json:"sku"`
-	Name       string         `json:"name"`
-	CategoryID int64          `json:"category_id"`
-	UnitID     int64          `json:"unit_id"`
-	Price      pgtype.Numeric `json:"price"`
-	TaxID      pgtype.Int8    `json:"tax_id"`
-	IsActive   bool           `json:"is_active"`
-	ID         int64          `json:"id"`
-}
-
-func (q *Queries) UpdateProduct(ctx context.Context, arg UpdateProductParams) error {
-	_, err := q.db.Exec(ctx, updateProduct,
-		arg.Sku,
-		arg.Name,
-		arg.CategoryID,
-		arg.UnitID,
-		arg.Price,
-		arg.TaxID,
-		arg.IsActive,
-		arg.ID,
-	)
-	return err
-}
-
 const updateSupplier = `-- name: UpdateSupplier :exec
 UPDATE suppliers 
 SET code = $1, name = $2, phone = $3, email = $4, address = $5, is_active = $6, tax_id = $8
-WHERE id = $7
+WHERE id = $7 AND (company_id = $9::bigint OR company_id IS NULL)
 `
 
 type UpdateSupplierParams struct {
-	Code     string `json:"code"`
-	Name     string `json:"name"`
-	Phone    string `json:"phone"`
-	Email    string `json:"email"`
-	Address  string `json:"address"`
-	IsActive bool   `json:"is_active"`
-	ID       int64  `json:"id"`
-	TaxID    string `json:"tax_id"`
+	Code      string `json:"code"`
+	Name      string `json:"name"`
+	Phone     string `json:"phone"`
+	Email     string `json:"email"`
+	Address   string `json:"address"`
+	IsActive  bool   `json:"is_active"`
+	ID        int64  `json:"id"`
+	TaxID     string `json:"tax_id"`
+	CompanyID int64  `json:"company_id"`
 }
 
 func (q *Queries) UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) error {
@@ -743,6 +672,7 @@ func (q *Queries) UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) 
 		arg.IsActive,
 		arg.ID,
 		arg.TaxID,
+		arg.CompanyID,
 	)
 	return err
 }

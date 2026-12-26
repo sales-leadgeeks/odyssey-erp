@@ -405,11 +405,16 @@ func (q *Queries) DeactivateRateCard(ctx context.Context, arg DeactivateRateCard
 }
 
 const deleteRateSurcharge = `-- name: DeleteRateSurcharge :exec
-DELETE FROM rate_surcharges WHERE id = $1
+DELETE FROM rate_surcharges WHERE company_id = $1 AND id = $2
 `
 
-func (q *Queries) DeleteRateSurcharge(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteRateSurcharge, id)
+type DeleteRateSurchargeParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
+
+func (q *Queries) DeleteRateSurcharge(ctx context.Context, arg DeleteRateSurchargeParams) error {
+	_, err := q.db.Exec(ctx, deleteRateSurcharge, arg.CompanyID, arg.ID)
 	return err
 }
 

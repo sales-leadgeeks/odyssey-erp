@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 )
@@ -24,7 +25,13 @@ type bankFeedRepoFake struct {
 func (r *bankFeedRepoFake) CreateBankConnection(context.Context, CreateBankConnectionInput) (BankConnection, error) {
 	return r.connection, nil
 }
-func (r *bankFeedRepoFake) GetBankConnection(context.Context, int64) (BankConnection, error) {
+func (r *bankFeedRepoFake) CompanyOfBankConnection(context.Context, int64) (int64, error) {
+	return r.connection.CompanyID, nil
+}
+func (r *bankFeedRepoFake) GetBankConnection(_ context.Context, companyID, _ int64) (BankConnection, error) {
+	if companyID != r.connection.CompanyID {
+		return BankConnection{}, pgx.ErrNoRows
+	}
 	return r.connection, nil
 }
 func (r *bankFeedRepoFake) ListBankConnections(context.Context, int64) ([]BankConnection, error) {
@@ -88,7 +95,10 @@ func (r *bankFeedRepoFake) UpdateBankFeedEventStatus(_ context.Context, input Up
 	}
 	return nil
 }
-func (r *bankFeedRepoFake) GetBankAccount(context.Context, int64) (banking.BankAccount, error) {
+func (r *bankFeedRepoFake) GetBankAccount(_ context.Context, companyID, _ int64) (banking.BankAccount, error) {
+	if companyID != 7 {
+		return banking.BankAccount{}, pgx.ErrNoRows
+	}
 	return banking.BankAccount{ID: 77, CompanyID: 7, Currency: "USD"}, nil
 }
 
@@ -181,7 +191,7 @@ func TestSyncConnectionStopsBeforeTransactionsWhenProviderValidationFails(t *tes
 	}
 	service := NewService(repo, &bankingImportFake{}, map[string]FeedPort{"bank": feed})
 
-	err := service.SyncConnection(context.Background(), repo.connection.ID)
+	err := service.SyncConnection(context.Background(), repo.connection.CompanyID, repo.connection.ID)
 	if !errors.Is(err, validationErr) {
 		t.Fatalf("SyncConnection() error = %v, want provider validation error", err)
 	}
@@ -199,7 +209,7 @@ func TestSyncConnectionFailsClosedWithoutProviderAdapter(t *testing.T) {
 	}}
 	service := NewService(repo, &bankingImportFake{}, nil)
 
-	err := service.SyncConnection(context.Background(), repo.connection.ID)
+	err := service.SyncConnection(context.Background(), repo.connection.CompanyID, repo.connection.ID)
 	if !errors.Is(err, ErrProviderUnavailable) {
 		t.Fatalf("SyncConnection() error = %v, want ErrProviderUnavailable", err)
 	}
@@ -207,10 +217,10 @@ func TestSyncConnectionFailsClosedWithoutProviderAdapter(t *testing.T) {
 
 func TestBankFeedServiceOperationsFailClosedWithoutRepository(t *testing.T) {
 	service := (*Service)(nil)
-	if err := service.SyncConnection(context.Background(), 9); err == nil || err.Error() != "bank feed repository is not configured" {
+	if err := service.SyncConnection(context.Background(), 7, 9); err == nil || err.Error() != "bank feed repository is not configured" {
 		t.Fatalf("SyncConnection() error = %v, want missing repository", err)
 	}
-	if err := service.SyncStatementTransport(context.Background(), 9, &statementTransportFake{}); err == nil || err.Error() != "bank feed repository is not configured" {
+	if err := service.SyncStatementTransport(context.Background(), 7, 9, &statementTransportFake{}); err == nil || err.Error() != "bank feed repository is not configured" {
 		t.Fatalf("SyncStatementTransport() error = %v, want missing repository", err)
 	}
 	if err := service.ProcessWebhookEvent(context.Background(), 9); err == nil || err.Error() != "bank feed repository is not configured" {
@@ -226,7 +236,7 @@ func TestSyncConnectionDoesNotPollWhenAnotherSyncOwnsLease(t *testing.T) {
 	}
 	service := NewService(repo, &bankingImportFake{}, map[string]FeedPort{"bank": feed})
 
-	err := service.SyncConnection(context.Background(), repo.connection.ID)
+	err := service.SyncConnection(context.Background(), repo.connection.CompanyID, repo.connection.ID)
 	if !errors.Is(err, ErrSyncInProgress) {
 		t.Fatalf("SyncConnection() error = %v, want ErrSyncInProgress", err)
 	}
@@ -254,7 +264,7 @@ func TestSyncConnectionRejectsTransactionOutsideMappedAccount(t *testing.T) {
 	imports := &bankingImportFake{}
 	service := NewService(repo, imports, map[string]FeedPort{"bank": feed})
 
-	err := service.SyncConnection(context.Background(), 9)
+	err := service.SyncConnection(context.Background(), 7, 9)
 	if err == nil || !strings.Contains(err.Error(), "transaction account does not match") {
 		t.Fatalf("SyncConnection() error = %v, want mapped-account rejection", err)
 	}
@@ -282,7 +292,7 @@ func TestSyncConnectionRejectsTransactionReferenceOutsideCompany(t *testing.T) {
 	imports := &bankingImportFake{}
 	service := NewService(repo, imports, map[string]FeedPort{"bank": feed})
 
-	err := service.SyncConnection(context.Background(), 9)
+	err := service.SyncConnection(context.Background(), 7, 9)
 	if err == nil || !strings.Contains(err.Error(), "transaction reference is outside connection scope") {
 		t.Fatalf("SyncConnection() error = %v, want cross-company reference rejection", err)
 	}
@@ -303,7 +313,7 @@ func TestSyncConnectionRejectsPreviouslySeenCursorBeforePollingAgain(t *testing.
 	}
 	service := NewService(repo, &bankingImportFake{}, map[string]FeedPort{"bank": feed})
 
-	err := service.SyncConnection(context.Background(), repo.connection.ID)
+	err := service.SyncConnection(context.Background(), repo.connection.CompanyID, repo.connection.ID)
 	if err == nil || !strings.Contains(err.Error(), "previously seen cursor") {
 		t.Fatalf("SyncConnection() error = %v, want previously-seen cursor rejection", err)
 	}

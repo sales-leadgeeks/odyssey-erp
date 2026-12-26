@@ -367,8 +367,13 @@ func (q *Queries) ListPeriods(ctx context.Context, arg ListPeriodsParams) ([]Lis
 
 const loadCloseRun = `-- name: LoadCloseRun :one
 SELECT id, company_id, period_id, status, created_by, created_at, completed_at, notes
-FROM period_close_runs WHERE id = $1
+FROM period_close_runs WHERE company_id = $1 AND id = $2
 `
+
+type LoadCloseRunParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 type LoadCloseRunRow struct {
 	ID          int64                `json:"id"`
@@ -381,8 +386,8 @@ type LoadCloseRunRow struct {
 	Notes       pgtype.Text          `json:"notes"`
 }
 
-func (q *Queries) LoadCloseRun(ctx context.Context, id int64) (LoadCloseRunRow, error) {
-	row := q.db.QueryRow(ctx, loadCloseRun, id)
+func (q *Queries) LoadCloseRun(ctx context.Context, arg LoadCloseRunParams) (LoadCloseRunRow, error) {
+	row := q.db.QueryRow(ctx, loadCloseRun, arg.CompanyID, arg.ID)
 	var i LoadCloseRunRow
 	err := row.Scan(
 		&i.ID,
@@ -399,8 +404,13 @@ func (q *Queries) LoadCloseRun(ctx context.Context, id int64) (LoadCloseRunRow, 
 
 const loadCloseRunForUpdate = `-- name: LoadCloseRunForUpdate :one
 SELECT id, company_id, period_id, status, created_by, created_at, completed_at, notes
-FROM period_close_runs WHERE id = $1 FOR UPDATE
+FROM period_close_runs WHERE company_id = $1 AND id = $2 FOR UPDATE
 `
+
+type LoadCloseRunForUpdateParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 type LoadCloseRunForUpdateRow struct {
 	ID          int64                `json:"id"`
@@ -413,8 +423,8 @@ type LoadCloseRunForUpdateRow struct {
 	Notes       pgtype.Text          `json:"notes"`
 }
 
-func (q *Queries) LoadCloseRunForUpdate(ctx context.Context, id int64) (LoadCloseRunForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, loadCloseRunForUpdate, id)
+func (q *Queries) LoadCloseRunForUpdate(ctx context.Context, arg LoadCloseRunForUpdateParams) (LoadCloseRunForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, loadCloseRunForUpdate, arg.CompanyID, arg.ID)
 	var i LoadCloseRunForUpdateRow
 	err := row.Scan(
 		&i.ID,
@@ -441,8 +451,13 @@ LEFT JOIN LATERAL (
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
-WHERE ap.id = $1
+WHERE ap.company_id = $1 AND ap.id = $2
 `
+
+type LoadPeriodParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 type LoadPeriodRow struct {
 	ID           int64                  `json:"id"`
@@ -462,8 +477,8 @@ type LoadPeriodRow struct {
 	LatestRunID  int64                  `json:"latest_run_id"`
 }
 
-func (q *Queries) LoadPeriod(ctx context.Context, id int64) (LoadPeriodRow, error) {
-	row := q.db.QueryRow(ctx, loadPeriod, id)
+func (q *Queries) LoadPeriod(ctx context.Context, arg LoadPeriodParams) (LoadPeriodRow, error) {
+	row := q.db.QueryRow(ctx, loadPeriod, arg.CompanyID, arg.ID)
 	var i LoadPeriodRow
 	err := row.Scan(
 		&i.ID,
@@ -497,9 +512,14 @@ LEFT JOIN LATERAL (
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
-WHERE ap.id = $1
+WHERE ap.company_id = $1 AND ap.id = $2
 FOR UPDATE OF ap
 `
+
+type LoadPeriodForUpdateParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 type LoadPeriodForUpdateRow struct {
 	ID           int64                  `json:"id"`
@@ -519,8 +539,8 @@ type LoadPeriodForUpdateRow struct {
 	LatestRunID  int64                  `json:"latest_run_id"`
 }
 
-func (q *Queries) LoadPeriodForUpdate(ctx context.Context, id int64) (LoadPeriodForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, loadPeriodForUpdate, id)
+func (q *Queries) LoadPeriodForUpdate(ctx context.Context, arg LoadPeriodForUpdateParams) (LoadPeriodForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, loadPeriodForUpdate, arg.CompanyID, arg.ID)
 	var i LoadPeriodForUpdateRow
 	err := row.Scan(
 		&i.ID,
@@ -684,17 +704,23 @@ SET status = $1::accounting_period_status,
         ELSE closed_at
     END,
     updated_at = NOW()
-WHERE id = $3
+WHERE company_id = $3 AND id = $4
 `
 
 type UpdateAccountingPeriodStatusParams struct {
 	Status       AccountingPeriodStatus `json:"status"`
 	SoftClosedBy pgtype.Int8            `json:"soft_closed_by"`
+	CompanyID    int64                  `json:"company_id"`
 	ID           int64                  `json:"id"`
 }
 
 func (q *Queries) UpdateAccountingPeriodStatus(ctx context.Context, arg UpdateAccountingPeriodStatusParams) error {
-	_, err := q.db.Exec(ctx, updateAccountingPeriodStatus, arg.Status, arg.SoftClosedBy, arg.ID)
+	_, err := q.db.Exec(ctx, updateAccountingPeriodStatus,
+		arg.Status,
+		arg.SoftClosedBy,
+		arg.CompanyID,
+		arg.ID,
+	)
 	return err
 }
 
@@ -737,15 +763,16 @@ UPDATE period_close_runs
 SET status = $1::period_close_run_status,
     completed_at = CASE WHEN $1::period_close_run_status = 'COMPLETED' THEN NOW() ELSE completed_at END,
     updated_at = NOW()
-WHERE id = $2
+WHERE company_id = $2 AND id = $3
 `
 
 type UpdateRunStatusParams struct {
-	Status PeriodCloseRunStatus `json:"status"`
-	ID     int64                `json:"id"`
+	Status    PeriodCloseRunStatus `json:"status"`
+	CompanyID int64                `json:"company_id"`
+	ID        int64                `json:"id"`
 }
 
 func (q *Queries) UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams) error {
-	_, err := q.db.Exec(ctx, updateRunStatus, arg.Status, arg.ID)
+	_, err := q.db.Exec(ctx, updateRunStatus, arg.Status, arg.CompanyID, arg.ID)
 	return err
 }

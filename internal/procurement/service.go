@@ -21,9 +21,11 @@ import (
 // RepositoryPort describes repository operations used by Service.
 type RepositoryPort interface {
 	WithTx(ctx context.Context, fn func(context.Context, TxRepository) error) error
-	GetPR(ctx context.Context, id int64) (PurchaseRequest, []PRLine, error)
-	GetPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error)
-	GetGRN(ctx context.Context, id int64) (GoodsReceipt, []GRNLine, error)
+	GetPR(ctx context.Context, companyID, id int64) (PurchaseRequest, []PRLine, error)
+	GetPO(ctx context.Context, companyID, id int64) (PurchaseOrder, []POLine, error)
+	GetGRN(ctx context.Context, companyID, id int64) (GoodsReceipt, []GRNLine, error)
+	// CompanyOfOrder is for approvals that do not say whose order they are about; 0 is nobody's.
+	CompanyOfOrder(ctx context.Context, id int64) (int64, error)
 	ListPOs(ctx context.Context, limit, offset int, filters ListFilters) ([]POListItem, int, error)
 	ListGRNs(ctx context.Context, limit, offset int, filters ListFilters) ([]GRNListItem, int, error)
 	POExistsByNumber(ctx context.Context, companyID int64, number string) (bool, error)
@@ -36,7 +38,7 @@ type RepositoryPort interface {
 }
 
 type GoodsReturnRepositoryPort interface {
-	GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error)
+	GetGoodsReturnGRN(ctx context.Context, companyID, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error)
 	ListGoodsReturnGRNs(ctx context.Context) ([]GoodsReturnGRN, error)
 }
 
@@ -133,6 +135,7 @@ type PRLineInput struct {
 
 // CreateGRNInput describes GRN creation.
 type CreateGRNInput struct {
+	CompanyID   int64
 	POID        int64
 	WarehouseID int64
 	SupplierID  int64
@@ -198,12 +201,12 @@ func (s *Service) CreatePurchaseRequest(ctx context.Context, input CreatePRInput
 }
 
 // SubmitPurchaseRequest transitions PR to SUBMITTED.
-func (s *Service) SubmitPurchaseRequest(ctx context.Context, prID int64, actorID int64) error {
-	pr, _, err := s.repo.GetPR(ctx, prID)
-	if err != nil {
+func (s *Service) SubmitPurchaseRequest(ctx context.Context, companyID, prID, actorID int64) error {
+	if err := enforceRequestCompany(ctx, companyID); err != nil {
 		return err
 	}
-	if err := enforceRequestCompany(ctx, pr.CompanyID); err != nil {
+	pr, _, err := s.repo.GetPR(ctx, companyID, prID)
+	if err != nil {
 		return err
 	}
 	if pr.Status != PRStatusDraft {
@@ -215,12 +218,12 @@ func (s *Service) SubmitPurchaseRequest(ctx context.Context, prID int64, actorID
 }
 
 // SubmitPurchaseOrder requests approval.
-func (s *Service) SubmitPurchaseOrder(ctx context.Context, poID int64, actorID int64) error {
-	po, lines, err := s.repo.GetPO(ctx, poID)
-	if err != nil {
+func (s *Service) SubmitPurchaseOrder(ctx context.Context, companyID, poID, actorID int64) error {
+	if err := enforceRequestCompany(ctx, companyID); err != nil {
 		return err
 	}
-	if err := enforceRequestCompany(ctx, po.CompanyID); err != nil {
+	po, lines, err := s.repo.GetPO(ctx, companyID, poID)
+	if err != nil {
 		return err
 	}
 	if po.Status != POStatusDraft {
@@ -238,17 +241,17 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, poID int64, actorID i
 			return err
 		}
 		// Now nobody can change it. The value was that of the order as it was read before.
-		if order, now, err := tx.ReadPO(ctx, poID); err != nil {
+		if order, now, err := tx.ReadPO(ctx, companyID, poID); err != nil {
 			return err
 		} else if order.Currency != po.Currency || !slices.Equal(now, lines) {
 			return ErrInvalidState
 		}
 		if s.approvalEngine != nil {
-			var companyID *int64
+			var owner *int64
 			if po.CompanyID > 0 {
-				companyID = &po.CompanyID
+				owner = &po.CompanyID
 			}
-			if _, notify, err = s.approvalEngine.SubmitTx(ctx, tx.PGXTx(), approvalengine.Submission{Module: "PO", DocumentID: poID, RequesterID: actorID, CompanyID: companyID, Amount: amount}); err != nil {
+			if _, notify, err = s.approvalEngine.SubmitTx(ctx, tx.PGXTx(), approvalengine.Submission{Module: "PO", DocumentID: poID, RequesterID: actorID, CompanyID: owner, Amount: amount}); err != nil {
 				return err
 			}
 		}
@@ -265,12 +268,12 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, poID int64, actorID i
 }
 
 // ApprovePurchaseOrder marks PO as approved and logs approval.
-func (s *Service) ApprovePurchaseOrder(ctx context.Context, poID int64, actorID int64) error {
-	po, _, err := s.repo.GetPO(ctx, poID)
-	if err != nil {
+func (s *Service) ApprovePurchaseOrder(ctx context.Context, companyID, poID, actorID int64) error {
+	if err := enforceRequestCompany(ctx, companyID); err != nil {
 		return err
 	}
-	if err := enforceRequestCompany(ctx, po.CompanyID); err != nil {
+	po, _, err := s.repo.GetPO(ctx, companyID, poID)
+	if err != nil {
 		return err
 	}
 	if po.Status != POStatusApproval {
@@ -286,7 +289,7 @@ func (s *Service) ApprovePurchaseOrder(ctx context.Context, poID int64, actorID 
 		if err := tx.MovePOStatus(ctx, po, POStatusApproved); err != nil {
 			return err
 		}
-		if err := tx.SetPOApproval(ctx, poID, actorID, now); err != nil {
+		if err := tx.SetPOApproval(ctx, po.CompanyID, poID, actorID, now); err != nil {
 			return err
 		}
 		if s.approvals != nil {
@@ -296,12 +299,12 @@ func (s *Service) ApprovePurchaseOrder(ctx context.Context, poID int64, actorID 
 	})
 }
 
-func (s *Service) RejectPurchaseOrder(ctx context.Context, poID, actorID int64, note string) error {
-	po, _, err := s.repo.GetPO(ctx, poID)
-	if err != nil {
+func (s *Service) RejectPurchaseOrder(ctx context.Context, companyID, poID, actorID int64, note string) error {
+	if err := enforceRequestCompany(ctx, companyID); err != nil {
 		return err
 	}
-	if err := enforceRequestCompany(ctx, po.CompanyID); err != nil {
+	po, _, err := s.repo.GetPO(ctx, companyID, poID)
+	if err != nil {
 		return err
 	}
 	if po.Status != POStatusApproval {
@@ -315,15 +318,19 @@ func (s *Service) RejectPurchaseOrder(ctx context.Context, poID, actorID int64, 
 }
 
 // FinalizeApproval applies the decision on an order. The approver may be
-// working in another company at the moment, so the order is compared with the
-// request that was decided and not with the active company.
+// working in another company at the moment, so the order is that of the company
+// of the request that was decided and not of the active one.
 func (s *Service) FinalizeApproval(ctx context.Context, request approvalengine.Request, status string, actorID int64, note string) error {
-	po, _, err := s.repo.GetPO(ctx, request.DocumentID)
-	if err != nil {
+	var companyID int64
+	var err error
+	if request.CompanyID != nil {
+		companyID = *request.CompanyID
+	} else if companyID, err = s.repo.CompanyOfOrder(ctx, request.DocumentID); err != nil {
 		return err
 	}
-	if request.CompanyID != nil && *request.CompanyID != po.CompanyID {
-		return ErrCompanyScopeMismatch
+	po, _, err := s.repo.GetPO(ctx, companyID, request.DocumentID)
+	if err != nil {
+		return err
 	}
 	if want := map[string]POStatus{approvalengine.StatusApproved: POStatusApproved, approvalengine.StatusRejected: POStatusCancelled}[status]; po.Status == want {
 		return nil // it has arrived before
@@ -337,7 +344,7 @@ func (s *Service) FinalizeApproval(ctx context.Context, request approvalengine.R
 			if err := tx.MovePOStatus(ctx, po, POStatusApproved); err != nil {
 				return err
 			}
-			if err := tx.SetPOApproval(ctx, po.ID, actorID, time.Now()); err != nil {
+			if err := tx.SetPOApproval(ctx, po.CompanyID, po.ID, actorID, time.Now()); err != nil {
 				return err
 			}
 			if s.approvals != nil {
@@ -357,11 +364,11 @@ func (s *Service) FinalizeApproval(ctx context.Context, request approvalengine.R
 
 // CreateGoodsReceipt inserts GRN and lines.
 func (s *Service) CreateGoodsReceipt(ctx context.Context, input CreateGRNInput) (GoodsReceipt, error) {
-	po, poLines, err := s.repo.GetPO(ctx, input.POID)
-	if err != nil {
+	if err := enforceRequestCompany(ctx, input.CompanyID); err != nil {
 		return GoodsReceipt{}, err
 	}
-	if err := enforceRequestCompany(ctx, po.CompanyID); err != nil {
+	po, poLines, err := s.repo.GetPO(ctx, input.CompanyID, input.POID)
+	if err != nil {
 		return GoodsReceipt{}, err
 	}
 	if po.Status != POStatusApproved {
@@ -435,12 +442,12 @@ func orderPrice(lines []POLine, product int64) float64 {
 }
 
 // CancelGoodsReceipt drops a draft: what it was about can be received again.
-func (s *Service) CancelGoodsReceipt(ctx context.Context, id int64) error {
-	grn, lines, err := s.repo.GetGRN(ctx, id)
-	if err != nil {
+func (s *Service) CancelGoodsReceipt(ctx context.Context, companyID, id int64) error {
+	if err := enforceRequestCompany(ctx, companyID); err != nil {
 		return err
 	}
-	if err := enforceRequestCompany(ctx, grn.CompanyID); err != nil {
+	grn, lines, err := s.repo.GetGRN(ctx, companyID, id)
+	if err != nil {
 		return err
 	}
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
@@ -531,12 +538,12 @@ func earlierMovements(id int64, lines []GRNLine) []uuid.UUID {
 }
 
 // PostGoodsReceipt posts GRN and updates inventory.
-func (s *Service) PostGoodsReceipt(ctx context.Context, grnID int64) error {
-	grn, lines, err := s.repo.GetGRN(ctx, grnID)
-	if err != nil {
+func (s *Service) PostGoodsReceipt(ctx context.Context, companyID, grnID int64) error {
+	if err := enforceRequestCompany(ctx, companyID); err != nil {
 		return err
 	}
-	if err := enforceRequestCompany(ctx, grn.CompanyID); err != nil {
+	grn, lines, err := s.repo.GetGRN(ctx, companyID, grnID)
+	if err != nil {
 		return err
 	}
 	if grn.Status != GRNStatusDraft {
@@ -650,15 +657,11 @@ func baseCost(cost float64, rate fx.Decimal) (float64, error) {
 }
 
 // GetGRNWithLines exposes GRN details for other modules (e.g. AP)
-func (s *Service) GetGRNWithLines(ctx context.Context, id int64) (GoodsReceipt, []GRNLine, error) {
-	grn, lines, err := s.repo.GetGRN(ctx, id)
-	if err != nil {
+func (s *Service) GetGRNWithLines(ctx context.Context, companyID, id int64) (GoodsReceipt, []GRNLine, error) {
+	if err := enforceRequestCompany(ctx, companyID); err != nil {
 		return GoodsReceipt{}, nil, err
 	}
-	if err := enforceRequestCompany(ctx, grn.CompanyID); err != nil {
-		return GoodsReceipt{}, nil, err
-	}
-	return grn, lines, nil
+	return s.repo.GetGRN(ctx, companyID, id)
 }
 
 // GRNDocument returns a goods receipt of the company with the names it is
@@ -674,15 +677,11 @@ func (s *Service) GRNDocument(ctx context.Context, companyID, id int64) (GRNDocu
 }
 
 // GetPOWithLines exposes PO details for other modules (e.g. AP)
-func (s *Service) GetPOWithLines(ctx context.Context, id int64) (PurchaseOrder, []POLine, error) {
-	po, lines, err := s.repo.GetPO(ctx, id)
-	if err != nil {
+func (s *Service) GetPOWithLines(ctx context.Context, companyID, id int64) (PurchaseOrder, []POLine, error) {
+	if err := enforceRequestCompany(ctx, companyID); err != nil {
 		return PurchaseOrder{}, nil, err
 	}
-	if err := enforceRequestCompany(ctx, po.CompanyID); err != nil {
-		return PurchaseOrder{}, nil, err
-	}
-	return po, lines, nil
+	return s.repo.GetPO(ctx, companyID, id)
 }
 
 // ListPOs returns paginated purchase orders.
@@ -712,11 +711,17 @@ func (s *Service) CreateGoodsReturnGRN(ctx context.Context, input CreateGoodsRet
 	if len(input.Lines) == 0 {
 		return GoodsReturnGRN{}, errors.New("at least one return line is required")
 	}
-	grn, grnLines, err := s.repo.GetGRN(ctx, input.GRNID)
+	if err := enforceRequestCompany(ctx, input.CompanyID); err != nil {
+		return GoodsReturnGRN{}, err
+	}
+	if input.CompanyID <= 0 {
+		return GoodsReturnGRN{}, fmt.Errorf("%w: GRN company is required", ErrValidation)
+	}
+	grn, grnLines, err := s.repo.GetGRN(ctx, input.CompanyID, input.GRNID)
 	if err != nil {
 		return GoodsReturnGRN{}, err
 	}
-	input, err = normalizeGoodsReturnInput(ctx, input, grn)
+	input, err = normalizeGoodsReturnInput(input, grn)
 	if err != nil {
 		return GoodsReturnGRN{}, err
 	}
@@ -799,29 +804,15 @@ func (s *Service) CreateGoodsReturnGRN(ctx context.Context, input CreateGoodsRet
 		return GoodsReturnGRN{}, err
 	}
 	s.recordAudit(ctx, "GOODS_RETURN_CREATE", id, map[string]any{"number": number, "grn_id": input.GRNID})
-	return s.getGoodsReturnGRN(ctx, id)
+	return s.getGoodsReturnGRN(ctx, input.CompanyID, id)
 }
 
 // normalizeGoodsReturnInput binds a return to the already persisted GRN
-// facts. A caller may omit supplier/warehouse/company values for convenience,
-// but may not choose replacements for an existing receipt. This prevents a
-// valid GRN from being used to create a return in another tenant or warehouse.
-// Legacy worker callers can still process GRNs whose old rows have no company
-// value; browser requests fail closed because their tenant cannot be proven.
-func normalizeGoodsReturnInput(ctx context.Context, input CreateGoodsReturnGRNInput, grn GoodsReceipt) (CreateGoodsReturnGRNInput, error) {
-	if grn.CompanyID > 0 {
-		if input.CompanyID > 0 && input.CompanyID != grn.CompanyID {
-			return CreateGoodsReturnGRNInput{}, ErrCompanyScopeMismatch
-		}
-		input.CompanyID = grn.CompanyID
-	} else if shared.SessionFromContext(ctx) != nil {
-		return CreateGoodsReturnGRNInput{}, ErrCompanyScopeRequired
-	} else if input.CompanyID <= 0 {
-		return CreateGoodsReturnGRNInput{}, fmt.Errorf("%w: GRN company is required", ErrValidation)
-	}
-	if err := enforceRequestCompany(ctx, input.CompanyID); err != nil {
-		return CreateGoodsReturnGRNInput{}, err
-	}
+// facts, which were found in the company of the caller. A caller may omit
+// supplier/warehouse values for convenience, but may not choose replacements for
+// an existing receipt. This prevents a valid GRN from being used to create a
+// return in another warehouse.
+func normalizeGoodsReturnInput(input CreateGoodsReturnGRNInput, grn GoodsReceipt) (CreateGoodsReturnGRNInput, error) {
 	if grn.SupplierID <= 0 {
 		return CreateGoodsReturnGRNInput{}, fmt.Errorf("%w: GRN supplier is required", ErrValidation)
 	}
@@ -846,8 +837,8 @@ func normalizeGoodsReturnInput(ctx context.Context, input CreateGoodsReturnGRNIn
 
 // ConfirmGoodsReturnGRN confirms a goods return, posts negative inventory adjustment,
 // and fires the integration event.
-func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID int64) (GoodsReturnGRN, error) {
-	ret, lines, err := s.getGoodsReturnGRNWithLines(ctx, id)
+func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, companyID, id, actorID int64) (GoodsReturnGRN, error) {
+	ret, lines, err := s.getGoodsReturnGRNWithLines(ctx, companyID, id)
 	if err != nil {
 		return GoodsReturnGRN{}, err
 	}
@@ -875,7 +866,7 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID i
 		return GoodsReturnGRN{}, errors.New("inventory integration not configured")
 	}
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		if err := tx.ConfirmGoodsReturnGRN(ctx, id, actorID); err != nil {
+		if err := tx.ConfirmGoodsReturnGRN(ctx, companyID, id, actorID); err != nil {
 			return err
 		}
 		_, err := s.inventory.PostAdjustmentsTx(ctx, tx.PGXTx(), adjustments)
@@ -888,12 +879,12 @@ func (s *Service) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID i
 		s.inventory.RecordAdjustmentAudit(ctx, adjustment)
 	}
 	s.recordAudit(ctx, "GOODS_RETURN_CONFIRM", id, map[string]any{"number": ret.Number})
-	return s.getGoodsReturnGRN(ctx, id)
+	return s.getGoodsReturnGRN(ctx, companyID, id)
 }
 
 // CancelGoodsReturnGRN cancels a draft goods return.
-func (s *Service) CancelGoodsReturnGRN(ctx context.Context, id int64, actorID int64) (GoodsReturnGRN, error) {
-	ret, _, err := s.getGoodsReturnGRNWithLines(ctx, id)
+func (s *Service) CancelGoodsReturnGRN(ctx context.Context, companyID, id, actorID int64) (GoodsReturnGRN, error) {
+	ret, _, err := s.getGoodsReturnGRNWithLines(ctx, companyID, id)
 	if err != nil {
 		return GoodsReturnGRN{}, err
 	}
@@ -901,18 +892,18 @@ func (s *Service) CancelGoodsReturnGRN(ctx context.Context, id int64, actorID in
 		return GoodsReturnGRN{}, ErrInvalidState
 	}
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		return tx.CancelGoodsReturnGRN(ctx, id, actorID)
+		return tx.CancelGoodsReturnGRN(ctx, companyID, id, actorID)
 	})
 	if err != nil {
 		return GoodsReturnGRN{}, err
 	}
 	s.recordAudit(ctx, "GOODS_RETURN_CANCEL", id, map[string]any{"number": ret.Number})
-	return s.getGoodsReturnGRN(ctx, id)
+	return s.getGoodsReturnGRN(ctx, companyID, id)
 }
 
 // GetGoodsReturnGRN returns a goods return with lines.
-func (s *Service) GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnGRN, error) {
-	return s.getGoodsReturnGRN(ctx, id)
+func (s *Service) GetGoodsReturnGRN(ctx context.Context, companyID, id int64) (GoodsReturnGRN, error) {
+	return s.getGoodsReturnGRN(ctx, companyID, id)
 }
 
 // ListGoodsReturnGRNs returns all goods returns.
@@ -940,13 +931,13 @@ func (s *Service) ListGoodsReturnGRNs(ctx context.Context) ([]GoodsReturnGRN, er
 	return nil, errors.New("goods return repository not available")
 }
 
-func (s *Service) getGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnGRN, error) {
+func (s *Service) getGoodsReturnGRN(ctx context.Context, companyID, id int64) (GoodsReturnGRN, error) {
 	if repo, ok := s.repo.(GoodsReturnRepositoryPort); ok {
-		ret, lines, err := repo.GetGoodsReturnGRN(ctx, id)
-		if err != nil {
+		if err := enforceRequestCompany(ctx, companyID); err != nil {
 			return GoodsReturnGRN{}, err
 		}
-		if err := enforceRequestCompany(ctx, ret.CompanyID); err != nil {
+		ret, lines, err := repo.GetGoodsReturnGRN(ctx, companyID, id)
+		if err != nil {
 			return GoodsReturnGRN{}, err
 		}
 		ret.Lines = lines
@@ -955,16 +946,12 @@ func (s *Service) getGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnG
 	return GoodsReturnGRN{}, errors.New("goods return repository not available")
 }
 
-func (s *Service) getGoodsReturnGRNWithLines(ctx context.Context, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error) {
+func (s *Service) getGoodsReturnGRNWithLines(ctx context.Context, companyID, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error) {
 	if repo, ok := s.repo.(GoodsReturnRepositoryPort); ok {
-		ret, lines, err := repo.GetGoodsReturnGRN(ctx, id)
-		if err != nil {
+		if err := enforceRequestCompany(ctx, companyID); err != nil {
 			return GoodsReturnGRN{}, nil, err
 		}
-		if err := enforceRequestCompany(ctx, ret.CompanyID); err != nil {
-			return GoodsReturnGRN{}, nil, err
-		}
-		return ret, lines, nil
+		return repo.GetGoodsReturnGRN(ctx, companyID, id)
 	}
 	return GoodsReturnGRN{}, nil, errors.New("goods return repository not available")
 }

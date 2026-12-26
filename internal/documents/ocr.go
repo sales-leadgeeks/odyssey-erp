@@ -52,61 +52,61 @@ func isTextContentType(contentType string) bool {
 
 // ProcessOCR creates and processes a job synchronously for callers that need
 // a direct service API. HTTP uses InitiateOCRJob plus the durable worker task.
-func (s *Service) ProcessOCR(ctx context.Context, versionID int64) error {
-	if versionID <= 0 {
-		return errors.New("documents: version id required")
+func (s *Service) ProcessOCR(ctx context.Context, companyID, versionID int64) error {
+	if companyID <= 0 || versionID <= 0 {
+		return errors.New("documents: company and version id required")
 	}
-	version, err := s.repo.GetDocumentVersion(ctx, versionID)
+	version, err := s.repo.GetDocumentVersion(ctx, companyID, versionID)
 	if err != nil {
 		return err
 	}
 	if version.BlobID == nil {
 		return errors.New("documents: document version has no blob")
 	}
-	jobID, err := s.InitiateOCRJob(ctx, version.CompanyID, versionID, *version.BlobID)
+	jobID, err := s.InitiateOCRJob(ctx, companyID, versionID, *version.BlobID)
 	if err != nil {
 		return err
 	}
-	return s.ProcessOCRJob(ctx, jobID)
+	return s.ProcessOCRJob(ctx, companyID, jobID)
 }
 
 // ProcessOCRJob executes one persisted OCR job and updates the search index
 // only after extraction succeeds. IndexDocumentSearch replaces the version's
 // previous entry, making retries safe.
-func (s *Service) ProcessOCRJob(ctx context.Context, jobID int64) error {
-	if jobID <= 0 {
-		return errors.New("documents: OCR job id required")
+func (s *Service) ProcessOCRJob(ctx context.Context, companyID, jobID int64) error {
+	if companyID <= 0 || jobID <= 0 {
+		return errors.New("documents: company and OCR job id required")
 	}
 	if s.repo == nil || s.storage == nil {
 		return errors.New("documents: OCR worker dependencies are not configured")
 	}
-	job, err := s.repo.GetOCRJob(ctx, jobID)
+	job, err := s.repo.GetOCRJob(ctx, companyID, jobID)
 	if err != nil {
 		return err
 	}
 	if job.Status == "COMPLETED" {
 		return nil
 	}
-	if err := s.repo.UpdateOCRJob(ctx, job.ID, "PROCESSING", "", "", nil); err != nil {
+	if err := s.repo.UpdateOCRJob(ctx, companyID, job.ID, "PROCESSING", "", "", nil); err != nil {
 		return fmt.Errorf("documents: mark OCR job processing: %w", err)
 	}
 
 	failed := func(cause error) error {
 		message := cause.Error()
-		if updateErr := s.repo.UpdateOCRJob(ctx, job.ID, "FAILED", "", message, nil); updateErr != nil {
+		if updateErr := s.repo.UpdateOCRJob(ctx, companyID, job.ID, "FAILED", "", message, nil); updateErr != nil {
 			return fmt.Errorf("%w; mark OCR job failed: %v", cause, updateErr)
 		}
 		return cause
 	}
 
-	version, err := s.repo.GetDocumentVersion(ctx, job.DocumentVersionID)
-	if err != nil {
+	version, err := s.repo.GetDocumentVersion(ctx, companyID, job.DocumentVersionID)
+	if err != nil && !errors.Is(err, ErrDocumentVersionNotFound) {
 		return failed(err)
 	}
-	if version.CompanyID != job.CompanyID || version.BlobID == nil || *version.BlobID != job.BlobID {
+	if err != nil || version.BlobID == nil || *version.BlobID != job.BlobID {
 		return failed(errors.New("documents: OCR job does not match document version"))
 	}
-	blob, err := s.repo.GetBlob(ctx, job.BlobID)
+	blob, err := s.repo.GetBlob(ctx, companyID, job.BlobID)
 	if err != nil {
 		return failed(err)
 	}
@@ -129,7 +129,7 @@ func (s *Service) ProcessOCRJob(ctx context.Context, jobID int64) error {
 		return failed(fmt.Errorf("documents: extract OCR text: %w", err))
 	}
 
-	doc, err := s.repo.GetDocument(ctx, version.DocumentID)
+	doc, err := s.repo.GetDocument(ctx, companyID, version.DocumentID)
 	if err != nil {
 		return failed(err)
 	}
@@ -137,16 +137,24 @@ func (s *Service) ProcessOCRJob(ctx context.Context, jobID int64) error {
 		return failed(fmt.Errorf("documents: update search index: %w", err))
 	}
 	completedAt := s.now()
-	if err := s.repo.UpdateOCRJob(ctx, job.ID, "COMPLETED", extracted, "", &completedAt); err != nil {
+	if err := s.repo.UpdateOCRJob(ctx, companyID, job.ID, "COMPLETED", extracted, "", &completedAt); err != nil {
 		return fmt.Errorf("documents: mark OCR job completed: %w", err)
 	}
 	return nil
 }
 
 // OCRJobStatus returns a persisted job for status polling endpoints.
-func (s *Service) OCRJobStatus(ctx context.Context, jobID int64) (DocumentOCRJob, error) {
+func (s *Service) OCRJobStatus(ctx context.Context, companyID, jobID int64) (DocumentOCRJob, error) {
 	if jobID <= 0 {
 		return DocumentOCRJob{}, errors.New("documents: OCR job id required")
 	}
-	return s.repo.GetOCRJob(ctx, jobID)
+	return s.repo.GetOCRJob(ctx, companyID, jobID)
+}
+
+// CompanyOfOCRJob returns whose a job is that is known by its id alone.
+func (s *Service) CompanyOfOCRJob(ctx context.Context, jobID int64) (int64, error) {
+	if s.repo == nil {
+		return 0, errors.New("documents: OCR worker dependencies are not configured")
+	}
+	return s.repo.CompanyOfOCRJob(ctx, jobID)
 }

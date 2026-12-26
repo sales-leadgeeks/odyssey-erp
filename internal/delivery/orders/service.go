@@ -65,17 +65,16 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 
 	// Validate SO exists and is in correct status (early feedback; the
 	// transaction re-checks it under the sales order line locks)
-	soDetails, err := s.repo.GetSalesOrderDetails(ctx, req.SalesOrderID)
+	soDetails, err := s.repo.GetSalesOrderDetails(ctx, req.CompanyID, req.SalesOrderID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, ErrCompanyMismatch
+	}
 	if err != nil {
 		return nil, fmt.Errorf("get sales order: %w", err)
 	}
 
 	if soDetails.Status != "CONFIRMED" && soDetails.Status != "PROCESSING" {
 		return nil, fmt.Errorf("%w, got: %s", ErrSONotDeliverable, soDetails.Status)
-	}
-
-	if soDetails.CompanyID != req.CompanyID {
-		return nil, ErrCompanyMismatch
 	}
 
 	// The warehouse must be one of the order's company; a missing and a
@@ -144,7 +143,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 		if err := tx.LockSalesOrderLines(ctx, req.SalesOrderID); err != nil {
 			return err
 		}
-		if err := requireDeliverableSalesOrder(ctx, tx, req.SalesOrderID); err != nil {
+		if err := requireDeliverableSalesOrder(ctx, tx, req.CompanyID, req.SalesOrderID); err != nil {
 			return err
 		}
 		if err := checkOpenQuantities(ctx, tx, req.SalesOrderID, 0, requested); err != nil {
@@ -197,7 +196,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, createdBy int64
 		return nil, err
 	}
 
-	return s.repo.GetByID(ctx, doID)
+	return s.repo.GetByID(ctx, req.CompanyID, doID)
 }
 
 // Update updates a DRAFT delivery order of the company.
@@ -306,7 +305,7 @@ func (s *Service) Update(ctx context.Context, id, companyID int64, req UpdateReq
 		return nil, err
 	}
 
-	return s.repo.GetByID(ctx, id)
+	return s.repo.GetByID(ctx, companyID, id)
 }
 
 // validateDeliveryLine checks one line against its sales order line. kept is a line that
@@ -336,8 +335,8 @@ func validateDeliveryLine(reqLine CreateLineReq, deliverable *DeliverableSOLine,
 // requireDeliverableSalesOrder re-reads the sales order's status through the
 // transaction, after LockSalesOrderLines: a sales order Cancel takes the
 // same first lock, so a status read here cannot change before commit.
-func requireDeliverableSalesOrder(ctx context.Context, tx TxRepository, salesOrderID int64) error {
-	so, err := tx.GetSalesOrderDetails(ctx, salesOrderID)
+func requireDeliverableSalesOrder(ctx context.Context, tx TxRepository, companyID, salesOrderID int64) error {
+	so, err := tx.GetSalesOrderDetails(ctx, companyID, salesOrderID)
 	if err != nil {
 		return fmt.Errorf("get sales order: %w", err)
 	}
@@ -462,7 +461,7 @@ func (s *Service) ConfirmSeen(ctx context.Context, id, companyID, confirmedBy in
 		if len(lines) == 0 {
 			return ErrNoLines
 		}
-		if err := requireDeliverableSalesOrder(ctx, tx, existing.SalesOrderID); err != nil {
+		if err := requireDeliverableSalesOrder(ctx, tx, companyID, existing.SalesOrderID); err != nil {
 			return err
 		}
 		requested := make(map[int64]float64, len(lines))
@@ -489,7 +488,7 @@ func (s *Service) ConfirmSeen(ctx context.Context, id, companyID, confirmedBy in
 		s.inventory.AuditReduce(ctx, items)
 	}
 
-	return s.repo.GetByID(ctx, id)
+	return s.repo.GetByID(ctx, companyID, id)
 }
 
 // deliveryItems builds one inventory item per delivery order line, each with
@@ -543,7 +542,7 @@ func (s *Service) MarkInTransit(ctx context.Context, id, companyID int64, req Ma
 		return nil, err
 	}
 
-	return s.repo.GetByID(ctx, id)
+	return s.repo.GetByID(ctx, companyID, id)
 }
 
 // MarkDelivered marks a delivery order of the company as delivered.
@@ -584,7 +583,7 @@ func (s *Service) MarkDelivered(ctx context.Context, id, companyID int64, req Ma
 		return nil, err
 	}
 
-	return s.repo.GetByID(ctx, id)
+	return s.repo.GetByID(ctx, companyID, id)
 }
 
 // Cancel cancels a DRAFT or CONFIRMED delivery order of the company and, for
@@ -653,7 +652,7 @@ func (s *Service) Cancel(ctx context.Context, id, companyID int64, req CancelReq
 		s.inventory.AuditRestock(ctx, items)
 	}
 
-	return s.repo.GetByID(ctx, id)
+	return s.repo.GetByID(ctx, companyID, id)
 }
 
 // GetByID retrieves a delivery order of the company by ID.
@@ -668,15 +667,12 @@ func (s *Service) orderForCompany(ctx context.Context, id, companyID int64) (*De
 	if companyID <= 0 {
 		return nil, ErrNotFound
 	}
-	do, err := s.repo.GetByID(ctx, id)
+	do, err := s.repo.GetByID(ctx, companyID, id)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("get delivery order: %w", err)
-	}
-	if do.CompanyID != companyID {
-		return nil, ErrNotFound
 	}
 	return do, nil
 }
@@ -687,14 +683,7 @@ func (s *Service) GetWithDetails(ctx context.Context, id, companyID int64) (*Wit
 	if companyID <= 0 {
 		return nil, ErrNotFound
 	}
-	do, err := s.repo.GetWithDetails(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if do.CompanyID != companyID {
-		return nil, ErrNotFound
-	}
-	return do, nil
+	return s.repo.GetWithDetails(ctx, companyID, id)
 }
 
 // GetLinesWithDetails retrieves lines with product details.
@@ -708,8 +697,8 @@ func (s *Service) List(ctx context.Context, req ListRequest) ([]WithDetails, int
 }
 
 // GetDeliverableSOLines retrieves SO lines that can still be delivered.
-func (s *Service) GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]DeliverableSOLine, error) {
-	soDetails, err := s.repo.GetSalesOrderDetails(ctx, salesOrderID)
+func (s *Service) GetDeliverableSOLines(ctx context.Context, companyID, salesOrderID int64) ([]DeliverableSOLine, error) {
+	soDetails, err := s.repo.GetSalesOrderDetails(ctx, companyID, salesOrderID)
 	if err != nil {
 		return nil, fmt.Errorf("get sales order: %w", err)
 	}
@@ -830,7 +819,7 @@ func (s *Service) CreateReturnDeliveryOrder(ctx context.Context, req CreateRetur
 		return nil, err
 	}
 
-	return s.repo.GetReturnByID(ctx, rdoID)
+	return s.repo.GetReturnByID(ctx, req.CompanyID, rdoID)
 }
 
 // checkReturnedQuantities refuses a return whose requested quantity per
@@ -958,7 +947,7 @@ func (s *Service) ConfirmReturnDeliveryOrder(ctx context.Context, id, companyID,
 		s.inventory.AuditRestock(ctx, items)
 	}
 
-	return s.repo.GetReturnByID(ctx, id)
+	return s.repo.GetReturnByID(ctx, companyID, id)
 }
 
 // returnItems builds one inventory item per return line, restocking into the
@@ -1013,7 +1002,7 @@ func (s *Service) CancelReturnDeliveryOrder(ctx context.Context, id, companyID, 
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
 		// Lock the return row first, so the credit-note check below and the
 		// status change act on the same committed state of the return.
-		current, err := tx.LockReturnDeliveryOrder(ctx, id)
+		current, err := tx.LockReturnDeliveryOrder(ctx, companyID, id)
 		if err != nil {
 			return err
 		}
@@ -1049,7 +1038,7 @@ func (s *Service) CancelReturnDeliveryOrder(ctx context.Context, id, companyID, 
 		s.inventory.AuditReduce(ctx, items)
 	}
 
-	return s.repo.GetReturnByID(ctx, id)
+	return s.repo.GetReturnByID(ctx, companyID, id)
 }
 
 // GetReturnByID retrieves a return delivery order of the company by ID.
@@ -1063,15 +1052,12 @@ func (s *Service) returnForCompany(ctx context.Context, id, companyID int64) (*R
 	if companyID <= 0 {
 		return nil, ErrNotFound
 	}
-	rdo, err := s.repo.GetReturnByID(ctx, id)
+	rdo, err := s.repo.GetReturnByID(ctx, companyID, id)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("get return delivery order: %w", err)
-	}
-	if rdo.CompanyID != companyID {
-		return nil, ErrNotFound
 	}
 	return rdo, nil
 }

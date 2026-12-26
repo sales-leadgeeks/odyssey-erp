@@ -47,7 +47,7 @@ func (s *Service) RegisterCarrier(ctx context.Context, input CreateCarrierInput)
 		return nil, fmt.Errorf("failed to create carrier: %w", err)
 	}
 
-	return s.repo.GetCarrier(ctx, carrierID)
+	return s.repo.GetCarrier(ctx, input.CompanyID, carrierID)
 }
 
 // SetRateCard defines pricing for a route and weight/volume range
@@ -97,7 +97,7 @@ func (s *Service) CreateFleet(ctx context.Context, input CreateFleetInput) (*Fle
 		return nil, fmt.Errorf("failed to create fleet: %w", err)
 	}
 
-	return s.repo.GetFleet(ctx, fleetID)
+	return s.repo.GetFleet(ctx, input.CompanyID, fleetID)
 }
 
 // RegisterVehicle adds a new vehicle to the fleet
@@ -119,17 +119,17 @@ func (s *Service) RegisterVehicle(ctx context.Context, input CreateVehicleInput)
 		return nil, fmt.Errorf("failed to register vehicle: %w", err)
 	}
 
-	return s.repo.GetVehicle(ctx, vehicleID)
+	return s.repo.GetVehicle(ctx, input.CompanyID, vehicleID)
 }
 
 // GetShipment returns a shipment.
-func (s *Service) GetShipment(ctx context.Context, shipmentID int64) (*Shipment, error) {
-	return s.repo.GetShipment(ctx, shipmentID)
+func (s *Service) GetShipment(ctx context.Context, companyID, shipmentID int64) (*Shipment, error) {
+	return s.repo.GetShipment(ctx, companyID, shipmentID)
 }
 
 // GetVehicle returns a vehicle.
-func (s *Service) GetVehicle(ctx context.Context, vehicleID int64) (*Vehicle, error) {
-	return s.repo.GetVehicle(ctx, vehicleID)
+func (s *Service) GetVehicle(ctx context.Context, companyID, vehicleID int64) (*Vehicle, error) {
+	return s.repo.GetVehicle(ctx, companyID, vehicleID)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -158,7 +158,7 @@ func (s *Service) RegisterDriver(ctx context.Context, input CreateDriverInput) (
 		return nil, fmt.Errorf("failed to register driver: %w", err)
 	}
 
-	return s.repo.GetDriver(ctx, driverID)
+	return s.repo.GetDriver(ctx, input.CompanyID, driverID)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -183,12 +183,12 @@ func (s *Service) CreateShipment(ctx context.Context, input CreateShipmentInput)
 		return nil, fmt.Errorf("failed to create shipment: %w", err)
 	}
 
-	return s.repo.GetShipment(ctx, shipmentID)
+	return s.repo.GetShipment(ctx, input.CompanyID, shipmentID)
 }
 
 // AddItemToShipment adds a line item (product) to a shipment
 func (s *Service) AddItemToShipment(ctx context.Context, input AddShipmentLineInput) (*ShipmentLine, error) {
-	shipment, err := s.repo.GetShipment(ctx, input.ShipmentID)
+	shipment, err := s.repo.GetShipment(ctx, input.CompanyID, input.ShipmentID)
 	if err != nil {
 		return nil, fmt.Errorf("shipment not found: %w", err)
 	}
@@ -242,8 +242,8 @@ func (s *Service) GetShipmentLines(ctx context.Context, shipmentID int64) ([]*Sh
 }
 
 // DispatchShipment assigns transport (vehicle+driver OR carrier+service) and transitions to DISPATCHED
-func (s *Service) DispatchShipment(ctx context.Context, shipmentID int64, vehicleID *int64, driverID *int64, carrierID *int64, carrierService *CarrierServiceType) error {
-	shipment, err := s.repo.GetShipment(ctx, shipmentID)
+func (s *Service) DispatchShipment(ctx context.Context, companyID, shipmentID int64, vehicleID *int64, driverID *int64, carrierID *int64, carrierService *CarrierServiceType) error {
+	shipment, err := s.repo.GetShipment(ctx, companyID, shipmentID)
 	if err != nil {
 		return fmt.Errorf("shipment not found: %w", err)
 	}
@@ -264,13 +264,13 @@ func (s *Service) DispatchShipment(ctx context.Context, shipmentID int64, vehicl
 	}
 
 	// Update shipment with transport assignment
-	err = s.repo.UpdateShipmentDispatch(ctx, shipmentID, vehicleID, driverID, carrierID, carrierService)
+	err = s.repo.UpdateShipmentDispatch(ctx, companyID, shipmentID, vehicleID, driverID, carrierID, carrierService)
 	if err != nil {
 		return fmt.Errorf("failed to dispatch shipment: %w", err)
 	}
 
 	// Transition to DISPATCHED status
-	err = s.repo.UpdateShipmentStatus(ctx, shipmentID, ShipmentStatusDispatched)
+	err = s.repo.UpdateShipmentStatus(ctx, companyID, shipmentID, ShipmentStatusDispatched)
 	if err != nil {
 		return fmt.Errorf("failed to update shipment status: %w", err)
 	}
@@ -283,23 +283,23 @@ func (s *Service) DispatchShipment(ctx context.Context, shipmentID int64, vehicl
 
 // MarkShipmentInTransit advances a dispatched shipment once the vehicle or
 // carrier has physically started the journey.
-func (s *Service) MarkShipmentInTransit(ctx context.Context, shipmentID int64) error {
-	shipment, err := s.repo.GetShipment(ctx, shipmentID)
+func (s *Service) MarkShipmentInTransit(ctx context.Context, companyID, shipmentID int64) error {
+	shipment, err := s.repo.GetShipment(ctx, companyID, shipmentID)
 	if err != nil {
 		return fmt.Errorf("shipment not found: %w", err)
 	}
 	if shipment.Status != ShipmentStatusDispatched {
 		return fmt.Errorf("can only start DISPATCHED shipments, current status: %s", shipment.Status)
 	}
-	if err := s.repo.UpdateShipmentStatus(ctx, shipmentID, ShipmentStatusInTransit); err != nil {
+	if err := s.repo.UpdateShipmentStatus(ctx, companyID, shipmentID, ShipmentStatusInTransit); err != nil {
 		return fmt.Errorf("failed to mark shipment in transit: %w", err)
 	}
 	return nil
 }
 
 // MarkShipmentDelivered transitions shipment from IN_TRANSIT to DELIVERED
-func (s *Service) MarkShipmentDelivered(ctx context.Context, shipmentID int64, deliveredAt time.Time) error {
-	shipment, err := s.repo.GetShipment(ctx, shipmentID)
+func (s *Service) MarkShipmentDelivered(ctx context.Context, companyID, shipmentID int64, deliveredAt time.Time) error {
+	shipment, err := s.repo.GetShipment(ctx, companyID, shipmentID)
 	if err != nil {
 		return fmt.Errorf("shipment not found: %w", err)
 	}
@@ -308,7 +308,7 @@ func (s *Service) MarkShipmentDelivered(ctx context.Context, shipmentID int64, d
 		return fmt.Errorf("can only mark IN_TRANSIT shipments as delivered, current status: %s", shipment.Status)
 	}
 
-	err = s.repo.UpdateShipmentStatus(ctx, shipmentID, ShipmentStatusDelivered)
+	err = s.repo.UpdateShipmentStatus(ctx, companyID, shipmentID, ShipmentStatusDelivered)
 	if err != nil {
 		return fmt.Errorf("failed to mark shipment delivered: %w", err)
 	}
@@ -337,7 +337,7 @@ func (s *Service) PlanTrip(ctx context.Context, input CreateTripInput) (*Trip, e
 	}
 
 	// Verify vehicle and driver exist and are active
-	vehicle, err := s.repo.GetVehicle(ctx, input.VehicleID)
+	vehicle, err := s.repo.GetVehicle(ctx, input.CompanyID, input.VehicleID)
 	if err != nil {
 		return nil, fmt.Errorf("vehicle not found: %w", err)
 	}
@@ -345,7 +345,7 @@ func (s *Service) PlanTrip(ctx context.Context, input CreateTripInput) (*Trip, e
 		return nil, fmt.Errorf("vehicle is not available for trips (status: %s)", vehicle.Status)
 	}
 
-	driver, err := s.repo.GetDriver(ctx, input.DriverID)
+	driver, err := s.repo.GetDriver(ctx, input.CompanyID, input.DriverID)
 	if err != nil {
 		return nil, fmt.Errorf("driver not found: %w", err)
 	}
@@ -358,12 +358,12 @@ func (s *Service) PlanTrip(ctx context.Context, input CreateTripInput) (*Trip, e
 		return nil, fmt.Errorf("failed to create trip: %w", err)
 	}
 
-	return s.repo.GetTrip(ctx, tripID)
+	return s.repo.GetTrip(ctx, input.CompanyID, tripID)
 }
 
 // AddStopToTrip adds a pickup/delivery stop to a trip
 func (s *Service) AddStopToTrip(ctx context.Context, input AddTripStopInput) (*TripStop, error) {
-	trip, err := s.repo.GetTrip(ctx, input.TripID)
+	trip, err := s.repo.GetTrip(ctx, input.CompanyID, input.TripID)
 	if err != nil {
 		return nil, fmt.Errorf("trip not found: %w", err)
 	}
@@ -404,8 +404,8 @@ func (s *Service) AddStopToTrip(ctx context.Context, input AddTripStopInput) (*T
 }
 
 // DispatchTrip transitions trip from PLANNED to DISPATCHED
-func (s *Service) DispatchTrip(ctx context.Context, tripID int64) error {
-	trip, err := s.repo.GetTrip(ctx, tripID)
+func (s *Service) DispatchTrip(ctx context.Context, companyID, tripID int64) error {
+	trip, err := s.repo.GetTrip(ctx, companyID, tripID)
 	if err != nil {
 		return fmt.Errorf("trip not found: %w", err)
 	}
@@ -423,24 +423,24 @@ func (s *Service) DispatchTrip(ctx context.Context, tripID int64) error {
 		return fmt.Errorf("trip must have at least 1 stop before dispatch")
 	}
 
-	err = s.repo.UpdateTripStatus(ctx, tripID, TripStatusDispatched)
+	err = s.repo.UpdateTripStatus(ctx, companyID, tripID, TripStatusDispatched)
 	if err != nil {
 		return fmt.Errorf("failed to dispatch trip: %w", err)
 	}
 
-	if err := s.repo.UpdateVehicleStatus(ctx, trip.VehicleID, VehicleStatusInUse); err != nil {
+	if err := s.repo.UpdateVehicleStatus(ctx, companyID, trip.VehicleID, VehicleStatusInUse); err != nil {
 		return fmt.Errorf("failed to mark vehicle in use: %w", err)
 	}
 	for _, stop := range stops {
 		if stop.ShipmentID == nil {
 			continue
 		}
-		shipment, err := s.repo.GetShipment(ctx, *stop.ShipmentID)
+		shipment, err := s.repo.GetShipment(ctx, companyID, *stop.ShipmentID)
 		if err != nil {
 			return fmt.Errorf("failed to load shipment %d: %w", *stop.ShipmentID, err)
 		}
 		if shipment.Status == ShipmentStatusDispatched || shipment.Status == ShipmentStatusConfirmed {
-			if err := s.repo.UpdateShipmentStatus(ctx, shipment.ID, ShipmentStatusInTransit); err != nil {
+			if err := s.repo.UpdateShipmentStatus(ctx, companyID, shipment.ID, ShipmentStatusInTransit); err != nil {
 				return fmt.Errorf("failed to mark shipment %d in transit: %w", shipment.ID, err)
 			}
 		}
@@ -450,8 +450,8 @@ func (s *Service) DispatchTrip(ctx context.Context, tripID int64) error {
 }
 
 // CompleteTrip marks trip as COMPLETED with actual times
-func (s *Service) CompleteTrip(ctx context.Context, tripID int64, completedAt time.Time) error {
-	trip, err := s.repo.GetTrip(ctx, tripID)
+func (s *Service) CompleteTrip(ctx context.Context, companyID, tripID int64, completedAt time.Time) error {
+	trip, err := s.repo.GetTrip(ctx, companyID, tripID)
 	if err != nil {
 		return fmt.Errorf("trip not found: %w", err)
 	}
@@ -463,12 +463,12 @@ func (s *Service) CompleteTrip(ctx context.Context, tripID int64, completedAt ti
 	if completedAt.IsZero() {
 		completedAt = time.Now()
 	}
-	err = s.repo.UpdateTripStatusAt(ctx, tripID, TripStatusCompleted, completedAt)
+	err = s.repo.UpdateTripStatusAt(ctx, companyID, tripID, TripStatusCompleted, completedAt)
 	if err != nil {
 		return fmt.Errorf("failed to complete trip: %w", err)
 	}
 
-	if err := s.repo.UpdateVehicleStatus(ctx, trip.VehicleID, VehicleStatusAvailable); err != nil {
+	if err := s.repo.UpdateVehicleStatus(ctx, companyID, trip.VehicleID, VehicleStatusAvailable); err != nil {
 		return fmt.Errorf("failed to mark vehicle available: %w", err)
 	}
 	stops, err := s.repo.GetTripStops(ctx, tripID)
@@ -485,12 +485,12 @@ func (s *Service) CompleteTrip(ctx context.Context, tripID int64, completedAt ti
 			continue
 		}
 		seenShipments[shipmentID] = struct{}{}
-		shipment, err := s.repo.GetShipment(ctx, shipmentID)
+		shipment, err := s.repo.GetShipment(ctx, companyID, shipmentID)
 		if err != nil {
 			return fmt.Errorf("failed to load shipment %d: %w", shipmentID, err)
 		}
 		if shipment.Status == ShipmentStatusInTransit {
-			if err := s.repo.UpdateShipmentStatus(ctx, shipmentID, ShipmentStatusDelivered); err != nil {
+			if err := s.repo.UpdateShipmentStatus(ctx, companyID, shipmentID, ShipmentStatusDelivered); err != nil {
 				return fmt.Errorf("failed to mark shipment %d delivered: %w", shipmentID, err)
 			}
 		}
@@ -590,8 +590,8 @@ func percentageOf(value, percentage accountingmoney.Money) accountingmoney.Money
 // ═══════════════════════════════════════════════════════════════════════════
 
 // GetShipmentTracking returns current shipment status and location
-func (s *Service) GetShipmentTracking(ctx context.Context, shipmentID int64) (*ShipmentTracking, error) {
-	shipment, err := s.repo.GetShipment(ctx, shipmentID)
+func (s *Service) GetShipmentTracking(ctx context.Context, companyID, shipmentID int64) (*ShipmentTracking, error) {
+	shipment, err := s.repo.GetShipment(ctx, companyID, shipmentID)
 	if err != nil {
 		return nil, fmt.Errorf("shipment not found: %w", err)
 	}
@@ -608,7 +608,7 @@ func (s *Service) GetShipmentTracking(ctx context.Context, shipmentID int64) (*S
 	}
 	tracking.CurrentLocation = shipment.DestinationCity
 
-	trips, err := s.repo.ListTrips(ctx, shipment.CompanyID, nil)
+	trips, err := s.repo.ListTrips(ctx, companyID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query shipment trips: %w", err)
 	}
@@ -629,11 +629,11 @@ func (s *Service) GetShipmentTracking(ctx context.Context, shipmentID int64) (*S
 		}
 
 		tracking.Trip = trip
-		tracking.Driver, err = s.repo.GetDriver(ctx, trip.DriverID)
+		tracking.Driver, err = s.repo.GetDriver(ctx, companyID, trip.DriverID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load trip driver: %w", err)
 		}
-		tracking.Vehicle, err = s.repo.GetVehicle(ctx, trip.VehicleID)
+		tracking.Vehicle, err = s.repo.GetVehicle(ctx, companyID, trip.VehicleID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load trip vehicle: %w", err)
 		}
@@ -680,12 +680,11 @@ func (s *Service) ListActiveTrips(ctx context.Context, companyID int64) ([]*Trip
 }
 
 // GetFleetUtilization returns capacity and utilization metrics for a fleet
-func (s *Service) GetFleetUtilization(ctx context.Context, fleetID int64) (*FleetUtilization, error) {
+func (s *Service) GetFleetUtilization(ctx context.Context, companyID, fleetID int64) (*FleetUtilization, error) {
 	if fleetID == 0 {
 		return nil, fmt.Errorf("fleet ID is required")
 	}
-	fleet, err := s.repo.GetFleet(ctx, fleetID)
-	if err != nil {
+	if _, err := s.repo.GetFleet(ctx, companyID, fleetID); err != nil {
 		return nil, fmt.Errorf("fleet not found: %w", err)
 	}
 	vehicles, err := s.repo.ListVehiclesByFleet(ctx, fleetID)
@@ -706,7 +705,7 @@ func (s *Service) GetFleetUtilization(ctx context.Context, fleetID int64) (*Flee
 	if metrics.TotalVehicles > 0 {
 		metrics.UtilizationPct = float64(metrics.InUseVehicles) / float64(metrics.TotalVehicles) * 100
 	}
-	trips, err := s.repo.ListTrips(ctx, fleet.CompanyID, nil)
+	trips, err := s.repo.ListTrips(ctx, companyID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list fleet trips: %w", err)
 	}
@@ -762,9 +761,9 @@ type FleetUtilization struct {
 // ═══════════════════════════════════════════════════════════════════════════
 
 // OptimizeRoute initiates a route optimization for a given trip
-func (s *Service) OptimizeRoute(ctx context.Context, tripID int64, engine string) (*RouteOptimizationJob, error) {
+func (s *Service) OptimizeRoute(ctx context.Context, companyID, tripID int64, engine string) (*RouteOptimizationJob, error) {
 	// 1. Fetch trip and stops
-	trip, err := s.repo.GetTrip(ctx, tripID)
+	trip, err := s.repo.GetTrip(ctx, companyID, tripID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch trip: %w", err)
 	}
@@ -808,20 +807,20 @@ func (s *Service) OptimizeRoute(ctx context.Context, tripID int64, engine string
 
 		_, err := s.repo.CreateRouteSequence(ctx, seq)
 		if err != nil {
-			_ = s.repo.UpdateRouteOptimizationJobStatus(ctx, jobID, "FAILED", err.Error(), nil)
+			_ = s.repo.UpdateRouteOptimizationJobStatus(ctx, companyID, jobID, "FAILED", err.Error(), nil)
 			return nil, fmt.Errorf("failed to save route sequence: %w", err)
 		}
 	}
 
 	// 4. Update job to COMPLETED
 	completedAt := time.Now()
-	err = s.repo.UpdateRouteOptimizationJobStatus(ctx, jobID, "COMPLETED", "", &completedAt)
+	err = s.repo.UpdateRouteOptimizationJobStatus(ctx, companyID, jobID, "COMPLETED", "", &completedAt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update optimization job status: %w", err)
 	}
 
 	// 5. Return updated job
-	return s.repo.GetRouteOptimizationJob(ctx, jobID)
+	return s.repo.GetRouteOptimizationJob(ctx, companyID, jobID)
 }
 
 // ListAvailableVehicles returns all available vehicles for a company

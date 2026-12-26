@@ -121,30 +121,3 @@ func (q *Queries) InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventPa
 	err := row.Scan(&id)
 	return id, err
 }
-
-const markOutboxEventFailed = `-- name: MarkOutboxEventFailed :exec
-UPDATE outbox_events
-SET publish_attempts = publish_attempts + 1, last_error = $2
-WHERE id = $1
-`
-
-type MarkOutboxEventFailedParams struct {
-	ID        int64       `json:"id"`
-	LastError pgtype.Text `json:"last_error"`
-}
-
-func (q *Queries) MarkOutboxEventFailed(ctx context.Context, arg MarkOutboxEventFailedParams) error {
-	_, err := q.db.Exec(ctx, markOutboxEventFailed, arg.ID, arg.LastError)
-	return err
-}
-
-const markOutboxEventPublished = `-- name: MarkOutboxEventPublished :exec
-UPDATE outbox_events
-SET published_at = NOW(), publish_attempts = publish_attempts + 1
-WHERE id = $1
-`
-
-func (q *Queries) MarkOutboxEventPublished(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, markOutboxEventPublished, id)
-	return err
-}

@@ -293,11 +293,16 @@ func (q *Queries) SavePayload(ctx context.Context, arg SavePayloadParams) error 
 const varGetRule = `-- name: VarGetRule :one
 SELECT id, company_id, name, comparison_type, base_period_id, compare_period_id, dimension_filters,
        threshold_amount, threshold_percent, is_active, created_by, created_at
-FROM variance_rules WHERE id = $1
+FROM variance_rules WHERE company_id = $1 AND id = $2
 `
 
-func (q *Queries) VarGetRule(ctx context.Context, id int64) (VarianceRule, error) {
-	row := q.db.QueryRow(ctx, varGetRule, id)
+type VarGetRuleParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
+
+func (q *Queries) VarGetRule(ctx context.Context, arg VarGetRuleParams) (VarianceRule, error) {
+	row := q.db.QueryRow(ctx, varGetRule, arg.CompanyID, arg.ID)
 	var i VarianceRule
 	err := row.Scan(
 		&i.ID,
@@ -450,8 +455,15 @@ func (q *Queries) VarListRules(ctx context.Context, companyID int64) ([]Variance
 
 const varLoadAccountingPeriod = `-- name: VarLoadAccountingPeriod :one
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
-FROM accounting_periods ap WHERE ap.id = $1
+FROM accounting_periods ap
+WHERE ap.id = $1 AND (ap.company_id = $2 OR NOT EXISTS (
+    SELECT 1 FROM accounting_periods own WHERE own.period_id = ap.period_id AND own.company_id = $2))
 `
+
+type VarLoadAccountingPeriodParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type VarLoadAccountingPeriodRow struct {
 	ID        int64       `json:"id"`
@@ -461,8 +473,9 @@ type VarLoadAccountingPeriodRow struct {
 	EndDate   pgtype.Date `json:"end_date"`
 }
 
-func (q *Queries) VarLoadAccountingPeriod(ctx context.Context, id int64) (VarLoadAccountingPeriodRow, error) {
-	row := q.db.QueryRow(ctx, varLoadAccountingPeriod, id)
+// One of the months that VarListPeriods offers the company: its own, or one that it does not keep.
+func (q *Queries) VarLoadAccountingPeriod(ctx context.Context, arg VarLoadAccountingPeriodParams) (VarLoadAccountingPeriodRow, error) {
+	row := q.db.QueryRow(ctx, varLoadAccountingPeriod, arg.ID, arg.CompanyID)
 	var i VarLoadAccountingPeriodRow
 	err := row.Scan(
 		&i.ID,

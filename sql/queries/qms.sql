@@ -511,13 +511,10 @@ LIMIT 1;
 -- branches.company_id). A hold without a warehouse blocks every warehouse of
 -- its company; a hold without a lot (or lot_id = 0) blocks every lot.
 SELECT h.id, h.reason
-FROM qms_holds h
-WHERE h.company_id = (
-        SELECT b.company_id
-        FROM warehouses w
-        JOIN branches b ON b.id = w.branch_id
-        WHERE w.id = sqlc.arg(warehouse_id)::bigint
-    )
+FROM warehouses w
+JOIN branches b ON b.id = w.branch_id
+JOIN qms_holds h ON h.company_id = b.company_id
+WHERE w.id = sqlc.arg(warehouse_id)::bigint
   AND h.product_id = sqlc.arg(product_id)::bigint
   AND h.status = 'ACTIVE'
   AND (h.warehouse_id IS NULL OR h.warehouse_id = sqlc.arg(warehouse_id)::bigint)

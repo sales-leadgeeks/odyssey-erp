@@ -13,7 +13,7 @@ import (
 
 type Repository interface {
 	List(ctx context.Context, filters shared.ListFilters) ([]Branch, int, error)
-	Get(ctx context.Context, id int64) (Branch, error)
+	Get(ctx context.Context, companyID, id int64) (Branch, error)
 	Create(ctx context.Context, branch Branch) (Branch, error)
 	Update(ctx context.Context, id int64, branch Branch) error
 	Delete(ctx context.Context, id int64) error
@@ -108,11 +108,11 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Br
 }
 
 // Get uses sqlc generated query
-func (r *repository) Get(ctx context.Context, id int64) (Branch, error) {
+func (r *repository) Get(ctx context.Context, companyID, id int64) (Branch, error) {
 	if err := shared.Find(ctx, r.pool, shared.Branches, id, false); err != nil {
 		return Branch{}, err
 	}
-	row, err := r.queries.GetBranch(ctx, id)
+	row, err := r.queries.GetBranch(ctx, sqlc.GetBranchParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		return Branch{}, err
 	}

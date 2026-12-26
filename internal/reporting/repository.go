@@ -87,6 +87,7 @@ type ReportRunCreateInput struct {
 }
 
 type ReportRunStatusUpdate struct {
+	CompanyID       int64
 	ID              uuid.UUID
 	Status          string
 	RowCount        int
@@ -113,6 +114,7 @@ func (r *PGRepository) CreateReportRun(ctx context.Context, input ReportRunCreat
 
 func (r *PGRepository) UpdateReportRunStatus(ctx context.Context, update ReportRunStatusUpdate) error {
 	return r.queries.UpdateReportRunStatus(ctx, sqlc.UpdateReportRunStatusParams{
+		CompanyID:       update.CompanyID,
 		ID:              pgtype.UUID{Bytes: update.ID, Valid: true},
 		Status:          update.Status,
 		RowCount:        pgtype.Int4{Int32: int32(update.RowCount), Valid: true},

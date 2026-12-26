@@ -37,22 +37,19 @@ type StatementTransport interface {
 // transport is still provider-backed: resolve and validate the registered
 // provider before creating a durable run so an arbitrary transport cannot
 // bypass the provider-router fail-closed boundary.
-func (s *Service) SyncStatementTransport(ctx context.Context, connectionID int64, transport StatementTransport) error {
-	if connectionID <= 0 || transport == nil {
-		return errors.New("connection and statement transport are required")
+func (s *Service) SyncStatementTransport(ctx context.Context, companyID, connectionID int64, transport StatementTransport) error {
+	if companyID <= 0 || connectionID <= 0 || transport == nil {
+		return errors.New("company, connection and statement transport are required")
 	}
 	if s == nil || s.repo == nil {
 		return errors.New("bank feed repository is not configured")
 	}
-	conn, err := s.repo.GetBankConnection(ctx, connectionID)
+	conn, err := s.repo.GetBankConnection(ctx, companyID, connectionID)
 	if err != nil {
 		return fmt.Errorf("failed to get connection: %w", err)
 	}
 	if conn.Status != "ACTIVE" {
 		return errors.New("connection is not active")
-	}
-	if conn.CompanyID <= 0 {
-		return errors.New("connection company is required")
 	}
 	if conn.ConsentExpiresAt != nil && !time.Now().Before(*conn.ConsentExpiresAt) {
 		return errors.New("connection consent has expired")
@@ -88,14 +85,9 @@ func (s *Service) SyncStatementTransport(ctx context.Context, connectionID int64
 			s.failRun(ctx, run.ID, err)
 			return err
 		}
-		bankAccount, err := s.repo.GetBankAccount(ctx, mapping.BankAccountID)
+		bankAccount, err := s.repo.GetBankAccount(ctx, conn.CompanyID, mapping.BankAccountID)
 		if err != nil {
 			err = fmt.Errorf("failed to get internal bank account: %w", err)
-			s.failRun(ctx, run.ID, err)
-			return err
-		}
-		if bankAccount.CompanyID != conn.CompanyID {
-			err = fmt.Errorf("mapped bank account %d does not belong to connection company", bankAccount.ID)
 			s.failRun(ctx, run.ID, err)
 			return err
 		}

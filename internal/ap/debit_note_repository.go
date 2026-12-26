@@ -44,7 +44,7 @@ func (r *pgRepository) CreateAPDebitNotesFromReturn(ctx context.Context, input C
 			break
 		}
 		var note *APDebitNote
-		if note, err = r.GetAPDebitNote(ctx, id); err == nil {
+		if note, err = r.GetAPDebitNote(ctx, input.CompanyID, id); err == nil {
 			notes[i] = *note
 		}
 	}
@@ -52,7 +52,7 @@ func (r *pgRepository) CreateAPDebitNotesFromReturn(ctx context.Context, input C
 }
 
 func createDebitNote(ctx context.Context, tx pgx.Tx, q *sqlc.Queries, input CreateAPDebitNoteFromReturnInput, invoiceID int64, lines []CreateAPDebitNoteLineInput) (int64, error) {
-	invoice, err := q.GetAPInvoice(ctx, invoiceID)
+	invoice, err := q.GetAPInvoice(ctx, sqlc.GetAPInvoiceParams{ID: invoiceID, CompanyID: input.CompanyID})
 	if err != nil {
 		return 0, err
 	}
@@ -141,8 +141,8 @@ func parseDecimals(texts map[*fx.Decimal]string) (err error) {
 	return nil
 }
 
-func (r *pgRepository) GetAPDebitNote(ctx context.Context, id int64) (*APDebitNote, error) {
-	row, err := r.q.GetAPDebitNote(ctx, id)
+func (r *pgRepository) GetAPDebitNote(ctx context.Context, companyID, id int64) (*APDebitNote, error) {
+	row, err := r.q.GetAPDebitNote(ctx, sqlc.GetAPDebitNoteParams{ID: id, CompanyID: companyID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrDebitNoteNotFound
 	}
@@ -152,8 +152,8 @@ func (r *pgRepository) GetAPDebitNote(ctx context.Context, id int64) (*APDebitNo
 	return mapAPDebitNote(row), nil
 }
 
-func (r *pgRepository) GetAPDebitNoteWithDetails(ctx context.Context, id int64) (*APDebitNoteWithDetails, error) {
-	note, err := r.GetAPDebitNote(ctx, id)
+func (r *pgRepository) GetAPDebitNoteWithDetails(ctx context.Context, companyID, id int64) (*APDebitNoteWithDetails, error) {
+	note, err := r.GetAPDebitNote(ctx, companyID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +215,7 @@ type Freer func(ctx context.Context, tx pgx.Tx, invoiceID int64, amount, net, gr
 // PostAPDebitNote posts the note against what is open on the invoice, and then runs journal on the
 // same transaction. net is the amount without VAT. Before it calls untax for the tax that was withheld with the invoice.
 // With free it may be more than is open; without it is refused then.
-func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount, net float64, untax func(ctx context.Context, tx pgx.Tx, net fx.Decimal) error, free Freer, journal func(context.Context, pgx.Tx) error) error {
+func (r *pgRepository) PostAPDebitNote(ctx context.Context, companyID, id, invoiceID, postedBy int64, amount, net float64, untax func(ctx context.Context, tx pgx.Tx, net fx.Decimal) error, free Freer, journal func(context.Context, pgx.Tx) error) error {
 	requested, err := fx.FromLegacyFloat(amount, 2)
 	if err != nil {
 		return err
@@ -253,7 +253,7 @@ func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, poste
 				return err
 			}
 		}
-		cmd, err := tx.Exec(ctx, `UPDATE ap_debit_notes SET status='POSTED', posted_at=NOW(), posted_by=$2, updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, id, postedBy)
+		cmd, err := tx.Exec(ctx, `UPDATE ap_debit_notes SET status='POSTED', posted_at=NOW(), posted_by=$2, updated_at=NOW() WHERE id=$1 AND company_id=$3 AND status='DRAFT'`, id, postedBy, companyID)
 		if err != nil {
 			return err
 		}
@@ -267,8 +267,8 @@ func (r *pgRepository) PostAPDebitNote(ctx context.Context, id, invoiceID, poste
 	})
 }
 
-func (r *pgRepository) VoidAPDebitNote(ctx context.Context, id, voidedBy int64, reason string) error {
-	cmd, err := r.pool.Exec(ctx, `UPDATE ap_debit_notes SET status='VOID', voided_at=NOW(), voided_by=$2, void_reason=$3, updated_at=NOW() WHERE id=$1 AND status='DRAFT'`, id, voidedBy, strings.TrimSpace(reason))
+func (r *pgRepository) VoidAPDebitNote(ctx context.Context, companyID, id, voidedBy int64, reason string) error {
+	cmd, err := r.pool.Exec(ctx, `UPDATE ap_debit_notes SET status='VOID', voided_at=NOW(), voided_by=$2, void_reason=$3, updated_at=NOW() WHERE id=$1 AND company_id=$4 AND status='DRAFT'`, id, voidedBy, strings.TrimSpace(reason), companyID)
 	if err != nil {
 		return err
 	}

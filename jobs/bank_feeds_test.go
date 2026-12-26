@@ -20,25 +20,28 @@ func TestBankFeedsProcessorFailsClosedWhenServiceIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestNewBankFeedsSyncTaskRequiresConnectionAndCarriesOnlyScopedID(t *testing.T) {
-	if _, err := NewBankFeedsSyncTask(0); err == nil {
+func TestNewBankFeedsSyncTaskRequiresConnectionAndNamesTheCompany(t *testing.T) {
+	if _, err := NewBankFeedsSyncTask(7, 0); err == nil {
 		t.Fatal("expected invalid connection id error")
 	}
-	task, err := NewBankFeedsSyncTask(42)
+	if _, err := NewBankFeedsSyncTask(0, 42); err == nil {
+		t.Fatal("expected invalid company id error")
+	}
+	task, err := NewBankFeedsSyncTask(7, 42)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if task.Type() != TypeBankFeedsSync {
 		t.Fatalf("task type=%q, want %q", task.Type(), TypeBankFeedsSync)
 	}
-	if got, want := string(task.Payload()), `{"connection_id":42}`; got != want {
+	if got, want := string(task.Payload()), `{"company_id":7,"connection_id":42}`; got != want {
 		t.Fatalf("task payload=%s, want %s", got, want)
 	}
 }
 
 func TestEnqueueBankFeedsSyncFailsClosedWithoutQueueClient(t *testing.T) {
 	var client *Client
-	if _, err := client.EnqueueBankFeedsSync(context.Background(), 42); err == nil {
+	if _, err := client.EnqueueBankFeedsSync(context.Background(), 7, 42); err == nil {
 		t.Fatal("expected missing queue client error")
 	}
 }

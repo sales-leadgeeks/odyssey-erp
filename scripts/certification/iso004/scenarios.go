@@ -331,7 +331,7 @@ var scenarioRegistry = []Scenario{
 				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedZero, Text: "archived, " + skipRetryNote + " (internal/boardpack/job.go:58-61)"}},
 			{N: 3, Phase: 1, Type: jobs.TaskDocumentOCR,
 				Payload: []Field{{"job_id", dyn(dynOCRJobUnknown)}},
-				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedMax, Text: "archived, " + maxRetryNote + " (unchanged in rc.9: a missing OCR job is a plain error, internal/documents/ocr.go:83-86, jobs/document_ocr.go:54)"}},
+				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedMax, Text: "archived, " + maxRetryNote + " (unchanged in rc.9: a missing OCR job is a plain error, internal/documents/ocr.go:83-86, jobs/document_ocr.go:62)"}},
 		},
 		Queries: []QuerySpec{
 			qVarianceTotal, qBoardPackTotal, qOCRJobTotal,
@@ -474,7 +474,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskProcessAPInvoice,
 			Payload: []Field{{"invoice_id", fxv(fxAPException)}, {"created_by", fxv(fxAdminUserA)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedZero, LastErrAnyOf: []string{"actor", "created_by"},
-				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:124-128, cmd/worker/main.go:716)"},
+				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:716)"},
 		}},
 		Queries: apQueries("exception", fxAPException),
 		Assertions: []AssertionSpec{
@@ -637,7 +637,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskBoardPackGenerate, reflect.TypeOf(jobs.BoardPackPayload{}), "jobs/tasks.go:239"},
 	{jobs.TaskPayrollPayslipEmail, reflect.TypeOf(jobs.PayrollPayslipPayload{}), "jobs/tasks.go:117"},
 	{jobs.TypeBankFeedsSync, reflect.TypeOf(jobs.BankFeedsSyncPayload{}), "jobs/bank_feeds.go:21"},
-	{jobs.TypeBankFeedsEvent, reflect.TypeOf(jobs.BankFeedsEventPayload{}), "jobs/bank_feeds.go:25"},
+	{jobs.TypeBankFeedsEvent, reflect.TypeOf(jobs.BankFeedsEventPayload{}), "jobs/bank_feeds.go:26"},
 	{jobs.TypeCashForecastRefresh, reflect.TypeOf(jobs.CashForecastRefreshPayload{}), "jobs/cash_forecast.go:18"},
 	{jobs.TaskDocumentOCR, reflect.TypeOf(jobs.DocumentOCRPayload{}), "jobs/document_ocr.go:15"},
 	{jobs.TaskProcessAPInvoice, reflect.TypeOf(jobs.ProcessAPInvoicePayload{}), "jobs/ap_invoice.go:14"},

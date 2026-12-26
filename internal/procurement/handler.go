@@ -94,10 +94,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Post("/prs/{id}/submit", h.submitRequest)
 		r.Post("/pos", h.createOrder)
 		r.Post("/pos/{id}/submit", h.orderAction("Pesanan diajukan / The order was submitted", func(r *http.Request, id int64) error {
-			return h.service.SubmitPurchaseOrder(r.Context(), id, currentUser(r))
+			return h.service.SubmitPurchaseOrder(r.Context(), currentCompany(r), id, currentUser(r))
 		}))
 		r.Post("/pos/{id}/approve", h.orderAction("Pesanan disetujui / The order was approved", func(r *http.Request, id int64) error {
-			return h.service.ApprovePurchaseOrder(r.Context(), id, currentUser(r))
+			return h.service.ApprovePurchaseOrder(r.Context(), currentCompany(r), id, currentUser(r))
 		}))
 		r.Post("/pos/{id}/email", h.emailPO)
 		r.Post("/grns", h.createReceipt)
@@ -106,10 +106,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Get("/pos/{id}/edit", h.editOrder)
 			r.Post("/pos/{id}/edit", h.saveOrder)
 			r.Post("/pos/{id}/reject", h.orderAction("Pesanan ditolak / The order was rejected", func(r *http.Request, id int64) error {
-				return h.service.RejectPurchaseOrder(r.Context(), id, currentUser(r), r.PostFormValue("note"))
+				return h.service.RejectPurchaseOrder(r.Context(), currentCompany(r), id, currentUser(r), r.PostFormValue("note"))
 			}))
 			r.Post("/pos/{id}/cancel", h.orderAction("Pesanan dibatalkan / The order was cancelled", func(r *http.Request, id int64) error {
-				return h.service.CancelPurchaseOrder(r.Context(), id)
+				return h.service.CancelPurchaseOrder(r.Context(), currentCompany(r), id)
 			}))
 			r.Post("/grns/{id}/cancel", h.cancelReceipt)
 			r.Get("/grns/{id}/return", h.newReturn)
@@ -117,7 +117,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Post("/returns/{id}/confirm", h.returnAction("Barang keluar dari stok / The goods have left the stock", h.service.ConfirmGoodsReturnGRN))
 			r.Post("/returns/{id}/cancel", h.returnAction("Pengembalian dibatalkan / The return was cancelled", h.service.CancelGoodsReturnGRN))
 			r.Post("/pos/{id}/close", h.orderAction("Pesanan ditutup / The order was closed", func(r *http.Request, id int64) error {
-				return h.service.ClosePurchaseOrder(r.Context(), id)
+				return h.service.ClosePurchaseOrder(r.Context(), currentCompany(r), id)
 			}))
 		}
 	})
@@ -287,15 +287,14 @@ func requireCompany(w http.ResponseWriter, r *http.Request) (int64, bool) {
 }
 
 // writeCompanyScopeError prevents a tenant mismatch from being rendered as a
-// normal validation error. A missing identity is forbidden; a loaded document
-// owned by another company is deliberately indistinguishable from a missing
-// document to the browser.
+// normal validation error. A missing identity is forbidden; a document of another
+// company is a missing document to the browser.
 func writeCompanyScopeError(w http.ResponseWriter, r *http.Request, err error) bool {
 	if errors.Is(err, ErrCompanyScopeRequired) {
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		return true
 	}
-	if errors.Is(err, ErrCompanyScopeMismatch) {
+	if errors.Is(err, ErrCompanyScopeMismatch) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrGoodsReturnNotFound) {
 		http.NotFound(w, r)
 		return true
 	}
@@ -304,7 +303,8 @@ func writeCompanyScopeError(w http.ResponseWriter, r *http.Request, err error) b
 
 // emailPO enqueues a background job to send a PO via email.
 func (h *Handler) emailPO(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
 		return
 	}
 	idStr := chi.URLParam(r, "id")
@@ -314,7 +314,7 @@ func (h *Handler) emailPO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	po, _, err := h.service.GetPOWithLines(r.Context(), id)
+	po, _, err := h.service.GetPOWithLines(r.Context(), companyID, id)
 	if err != nil {
 		if writeCompanyScopeError(w, r, err) {
 			return
@@ -372,11 +372,12 @@ func (h *Handler) grnPage(w http.ResponseWriter, r *http.Request, problem string
 }
 
 func (h *Handler) postGRN(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
 		return
 	}
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err := h.service.PostGoodsReceipt(r.Context(), id); err != nil {
+	if err := h.service.PostGoodsReceipt(r.Context(), companyID, id); err != nil {
 		if writeCompanyScopeError(w, r, err) {
 			return
 		}
@@ -388,12 +389,13 @@ func (h *Handler) postGRN(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) cancelReceipt(w http.ResponseWriter, r *http.Request) {
-	if _, ok := requireCompany(w, r); !ok {
+	companyID, ok := requireCompany(w, r)
+	if !ok {
 		return
 	}
 	id := number(chi.URLParam(r, "id"))
 	page := "/procurement/grns/" + strconv.FormatInt(id, 10)
-	if err := h.service.CancelGoodsReceipt(r.Context(), id); err != nil {
+	if err := h.service.CancelGoodsReceipt(r.Context(), companyID, id); err != nil {
 		if !writeCompanyScopeError(w, r, err) {
 			h.redirectWithFlash(w, r, page, "error", message(err))
 		}

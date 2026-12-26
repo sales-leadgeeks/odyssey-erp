@@ -30,10 +30,10 @@ type Handler struct {
 	sessions     *shared.SessionManager
 	rbac         rbac.Middleware
 	debitNotePDF DebitNotePDFRenderer
-	enqueueJob   func(int64, int64) error
+	enqueueJob   func(companyID, invoiceID, createdBy int64) error
 	// processInline runs matching (and, on a match, posting) for a new
 	// invoice inside the create request; see SetInlineProcessor.
-	processInline func(ctx context.Context, invoiceID, createdBy int64) error
+	processInline func(ctx context.Context, companyID, invoiceID, createdBy int64) error
 	reversals     bool
 	matching      bool
 	withholding   bool
@@ -296,13 +296,13 @@ func (h *Handler) created(w http.ResponseWriter, r *http.Request, invoice APInvo
 	// only the invoice creator as actor, so the queued task is a no-op once this succeeded.
 	flashKind, flashMessage := "success", "AP Invoice created"
 	if h.processInline != nil {
-		if err := h.processInline(r.Context(), invoice.ID, invoice.CreatedBy); err != nil {
+		if err := h.processInline(r.Context(), sessionCompany(r), invoice.ID, invoice.CreatedBy); err != nil {
 			h.logger.Warn("inline AP invoice matching failed; the queued task will retry", slog.Any("error", err), slog.Int64("invoice_id", invoice.ID))
 			flashKind, flashMessage = "warning", "AP Invoice created; matching did not complete and will be retried in the background"
 		}
 	}
 	if h.enqueueJob != nil {
-		if err := h.enqueueJob(invoice.ID, invoice.CreatedBy); err != nil {
+		if err := h.enqueueJob(sessionCompany(r), invoice.ID, invoice.CreatedBy); err != nil {
 			h.logger.Error("failed to enqueue AP invoice processing", slog.Any("error", err))
 		}
 	}
@@ -314,13 +314,13 @@ func (h *Handler) created(w http.ResponseWriter, r *http.Request, invoice APInvo
 }
 
 // SetEnqueueJob sets the callback for enqueuing AP jobs.
-func (h *Handler) SetEnqueueJob(fn func(int64, int64) error) {
+func (h *Handler) SetEnqueueJob(fn func(companyID, invoiceID, createdBy int64) error) {
 	h.enqueueJob = fn
 }
 
 // SetInlineProcessor sets the matching step run in the create request before
 // the job is enqueued, normally (*Orchestrator).ProcessInvoice.
-func (h *Handler) SetInlineProcessor(fn func(ctx context.Context, invoiceID, createdBy int64) error) {
+func (h *Handler) SetInlineProcessor(fn func(ctx context.Context, companyID, invoiceID, createdBy int64) error) {
 	h.processInline = fn
 }
 

@@ -65,7 +65,7 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	branch, err := h.service.Get(r.Context(), id)
+	branch, err := h.service.Get(r.Context(), shared.ScopeFrom(r.Context()).CompanyID, id)
 	if err != nil {
 		h.logger.Error("get branch failed", "error", err, "id", id)
 		http.Error(w, "Branch not found", http.StatusNotFound)
@@ -117,7 +117,7 @@ func (h *Handler) EditForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	branch, err := h.service.Get(r.Context(), id)
+	branch, err := h.service.Get(r.Context(), shared.ScopeFrom(r.Context()).CompanyID, id)
 	if err != nil {
 		h.logger.Error("get branch failed", "error", err, "id", id)
 		http.Error(w, "Branch not found", http.StatusNotFound)

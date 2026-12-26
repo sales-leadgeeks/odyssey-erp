@@ -6,13 +6,19 @@ INSERT INTO bank_connections (
 ) RETURNING *;
 
 -- name: GetBankConnection :one
-SELECT * FROM bank_connections WHERE id = $1;
+SELECT * FROM bank_connections WHERE id = $1 AND company_id = $2;
+
+-- name: CompanyOfBankConnection :one
+-- Nothing but the company, for what knows a connection by its id alone: the webhook of a
+-- provider, whose signature is checked next, the event that it leaves behind, and the tasks
+-- that an earlier release has queued.
+SELECT c.id FROM companies c JOIN bank_connections b ON b.company_id = c.id WHERE b.id = @connection_id;
 
 -- name: ListBankConnections :many
 SELECT * FROM bank_connections WHERE company_id = $1 ORDER BY created_at DESC;
 
 -- name: UpdateBankConnectionStatus :exec
-UPDATE bank_connections SET status = $2, health_status = $3, error_details = $4, updated_at = NOW() WHERE id = $1;
+UPDATE bank_connections SET status = $2, health_status = $3, error_details = $4, updated_at = NOW() WHERE id = $1 AND company_id = $5;
 
 -- name: CreateBankConnectionAccount :one
 INSERT INTO bank_connection_accounts (

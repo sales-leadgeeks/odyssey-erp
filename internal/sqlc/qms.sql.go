@@ -13,13 +13,10 @@ import (
 
 const activeQMSHoldForProduct = `-- name: ActiveQMSHoldForProduct :one
 SELECT h.id, h.reason
-FROM qms_holds h
-WHERE h.company_id = (
-        SELECT b.company_id
-        FROM warehouses w
-        JOIN branches b ON b.id = w.branch_id
-        WHERE w.id = $1::bigint
-    )
+FROM warehouses w
+JOIN branches b ON b.id = w.branch_id
+JOIN qms_holds h ON h.company_id = b.company_id
+WHERE w.id = $1::bigint
   AND h.product_id = $2::bigint
   AND h.status = 'ACTIVE'
   AND (h.warehouse_id IS NULL OR h.warehouse_id = $1::bigint)

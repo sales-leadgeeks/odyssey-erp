@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgtype"
 	pgxmock "github.com/pashagolub/pgxmock/v4"
 	"github.com/stretchr/testify/require"
@@ -115,12 +116,30 @@ func boardPackGetRow(status string, filePath string) []any {
 }
 
 func TestJobDispatchesReportDeliveredNotification(t *testing.T) {
+	task, err := jobs.NewBoardPackTask(2, 1)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"company_id":2,"board_pack_id":1}`, string(task.Payload()))
+	generatesBoardPack(t, task, false)
+}
+
+// A task that an earlier release has queued names no company.
+func TestJobFindsTheCompanyOfAnEarlierTask(t *testing.T) {
+	generatesBoardPack(t, asynq.NewTask(jobs.TaskBoardPackGenerate, []byte(`{"board_pack_id":1}`)), true)
+}
+
+func generatesBoardPack(t *testing.T, task *asynq.Task, asksForCompany bool) {
+	t.Helper()
 	db, err := pgxmock.NewPool()
 	require.NoError(t, err)
 	defer db.Close()
 
+	if asksForCompany {
+		db.ExpectQuery("SELECT c.id FROM companies").
+			WithArgs(int64(1)).
+			WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(int64(2)))
+	}
 	db.ExpectQuery("SELECT").
-		WithArgs(int64(1)).
+		WithArgs(int64(2), int64(1)).
 		WillReturnRows(pgxmock.NewRows([]string{
 			"id", "company_id", "company_name", "company_code", "period_id", "period_name", "period_start", "period_end", "period_status",
 			"template_id", "template_name", "template_description", "template_sections", "template_is_default", "template_is_active",
@@ -128,13 +147,13 @@ func TestJobDispatchesReportDeliveredNotification(t *testing.T) {
 			"file_path", "file_size", "page_count", "error_message", "metadata", "created_at", "updated_at",
 		}).AddRow(boardPackGetRow("PENDING", "")...))
 	db.ExpectExec("UPDATE board_packs SET status = 'IN_PROGRESS'").
-		WithArgs(int64(1)).
+		WithArgs(int64(2), int64(1)).
 		WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	db.ExpectExec("UPDATE board_packs SET status = 'READY'").
-		WithArgs(int64(1), pgtype.Text{String: "/tmp/board-pack.pdf", Valid: true}, pgtype.Int8{Int64: 9, Valid: true}, pgtype.Int4{Valid: false}, pgxmock.AnyArg(), pgtype.Timestamptz{Time: time.Date(2026, 7, 31, 13, 0, 0, 0, time.UTC), Valid: true}).
+		WithArgs(int64(1), pgtype.Text{String: "/tmp/board-pack.pdf", Valid: true}, pgtype.Int8{Int64: 9, Valid: true}, pgtype.Int4{Valid: false}, pgxmock.AnyArg(), pgtype.Timestamptz{Time: time.Date(2026, 7, 31, 13, 0, 0, 0, time.UTC), Valid: true}, int64(2)).
 		WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 	db.ExpectQuery("SELECT").
-		WithArgs(int64(1)).
+		WithArgs(int64(2), int64(1)).
 		WillReturnRows(pgxmock.NewRows([]string{
 			"id", "company_id", "company_name", "company_code", "period_id", "period_name", "period_start", "period_end", "period_status",
 			"template_id", "template_name", "template_description", "template_sections", "template_is_default", "template_is_active",
@@ -153,10 +172,9 @@ func TestJobDispatchesReportDeliveredNotification(t *testing.T) {
 	dispatcher := notifications.NewDispatcher(notifications.NewService(notifStore), boardPackPrefs{}, nil, nil)
 	job := NewJob(JobConfig{Service: service, Builder: builder, Renderer: renderer, Storage: store, Notifications: dispatcher})
 
-	task, err := jobs.NewBoardPackTask(1)
-	require.NoError(t, err)
 	require.NoError(t, job.Handle(context.Background(), task))
 	require.Len(t, notifStore.items, 1)
 	require.Equal(t, notifications.TypeReportDelivered, notifStore.items[0].Type)
 	require.Equal(t, int64(7), notifStore.items[0].RecipientID)
+	require.NoError(t, db.ExpectationsWereMet())
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
 // TestMoneyMovesBetweenBankAccounts with its journal, in any currency, once.
@@ -415,15 +417,19 @@ func TestAFeedBringsEveryPaymentOnce(t *testing.T) {
 	rows := func() string {
 		return f.text(`SELECT COALESCE(STRING_AGG(external_reference||' '||TRIM_SCALE(amount),',' ORDER BY external_reference),'') FROM bank_transactions WHERE bank_account_id=$1`, account)
 	}
-	require.NoError(t, service.SyncConnection(t.Context(), connection))
+	require.NoError(t, service.SyncConnection(t.Context(), company, connection))
 	require.Equal(t, "P1 -100,P2 -100", rows())
 	feed.payments = append(feed.payments, "P3 7")
 	var wg sync.WaitGroup
 	for range 3 { // whoever does not get the lease leaves it to the other
-		wg.Go(func() { _ = service.SyncConnection(t.Context(), connection) })
+		wg.Go(func() { _ = service.SyncConnection(t.Context(), company, connection) })
 	}
 	wg.Wait()
 	require.Equal(t, "P1 -100,P2 -100,P3 7", rows())
+	// A task that an earlier release has queued names the connection only.
+	feed.payments = append(feed.payments, "P4 8")
+	require.NoError(t, jobs.NewBankFeedsProcessor(service, nil).ProcessSyncTask(t.Context(), asynq.NewTask(jobs.TypeBankFeedsSync, fmt.Appendf(nil, `{"connection_id":%d}`, connection))))
+	require.Equal(t, "P1 -100,P2 -100,P3 7,P4 8", rows())
 	// A provider without numbers: its second withdrawal of the day is not the first one.
 	at := time.Now().UTC().Truncate(24 * time.Hour)
 	bare := banking.NewService(f.pool, slog.New(slog.DiscardHandler), nil, nil)

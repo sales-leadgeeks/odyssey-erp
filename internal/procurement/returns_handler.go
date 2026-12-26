@@ -163,13 +163,14 @@ func (h *Handler) showReturn(w http.ResponseWriter, r *http.Request) {
 }
 
 // returnAction serves a button of a return, and tells on its page how it ended.
-func (h *Handler) returnAction(done string, act func(ctx context.Context, id, actor int64) (GoodsReturnGRN, error)) http.HandlerFunc {
+func (h *Handler) returnAction(done string, act func(ctx context.Context, companyID, id, actor int64) (GoodsReturnGRN, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireCompany(w, r); !ok {
+		companyID, ok := requireCompany(w, r)
+		if !ok {
 			return
 		}
 		id := number(chi.URLParam(r, "id"))
-		if _, err := act(r.Context(), id, currentUser(r)); err != nil {
+		if _, err := act(r.Context(), companyID, id, currentUser(r)); err != nil {
 			if writeCompanyScopeError(w, r, err) {
 				return
 			}

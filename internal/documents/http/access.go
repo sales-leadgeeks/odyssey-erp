@@ -34,13 +34,10 @@ func (h *Handler) may(right string) func(http.Handler) http.Handler {
 				h.refuse(w, r, err)
 				return
 			}
-			doc, err := h.service.Get(r.Context(), parseInt64(chi.URLParam(r, "id")))
-			if err == nil && (viewer.CompanyID <= 0 || doc.CompanyID != viewer.CompanyID) {
-				err = documents.ErrDocumentNotFound
-			}
+			doc, err := h.service.Get(r.Context(), viewer.CompanyID, parseInt64(chi.URLParam(r, "id")))
 			if text := chi.URLParam(r, "versionID"); err == nil && text != "" {
 				var version documents.DocumentVersion
-				if version, err = h.service.GetVersion(r.Context(), parseInt64(text)); err == nil && version.DocumentID != doc.ID {
+				if version, err = h.service.GetVersion(r.Context(), viewer.CompanyID, parseInt64(text)); err == nil && version.DocumentID != doc.ID {
 					err = documents.ErrDocumentVersionNotFound
 				}
 			}

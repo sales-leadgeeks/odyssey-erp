@@ -468,7 +468,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 			if parseErr != nil || accountID <= 0 {
 				return midtransiris.Beneficiary{}, fmt.Errorf("invalid bank account reference")
 			}
-			account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, accountID)
+			account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, connection.CompanyID, accountID)
 			if accountErr != nil {
 				return midtransiris.Beneficiary{}, accountErr
 			}
@@ -621,8 +621,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	// the queued ap:invoice_process task is the retry path.
 	apOrchestrator := ap.NewOrchestrator(ap.NewMatchingService(apRepo), ap.NewExceptionService(apRepo), apService, apRepo)
 	apHandler.SetInlineProcessor(apOrchestrator.ProcessInvoice)
-	apHandler.SetEnqueueJob(func(invoiceID, createdBy int64) error {
-		return jobs.EnqueueProcessAPInvoice(jobClient.AsynqClient(), invoiceID, createdBy)
+	apHandler.SetEnqueueJob(func(companyID, invoiceID, createdBy int64) error {
+		return jobs.EnqueueProcessAPInvoice(jobClient.AsynqClient(), companyID, invoiceID, createdBy)
 	})
 
 	closeHandler := closehttp.NewHandler(logger, closeService, templates, csrfManager, rbacMiddleware)

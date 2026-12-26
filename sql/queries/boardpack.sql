@@ -49,7 +49,11 @@ FROM board_packs bp
 JOIN companies c ON c.id = bp.company_id
 JOIN accounting_periods ap ON ap.id = bp.period_id
 JOIN board_pack_templates tpl ON tpl.id = bp.template_id
-WHERE bp.id = $1;
+WHERE bp.company_id = @company_id AND bp.id = @id;
+
+-- name: CompanyOfBoardPack :one
+-- Nothing but the company, for a task that an earlier release has queued without it.
+SELECT c.id FROM companies c JOIN board_packs bp ON bp.company_id = c.id WHERE bp.id = @id;
 
 -- name: ListBoardPacks :many
 SELECT
@@ -95,16 +99,16 @@ LIMIT $4 OFFSET $5;
 -- name: MarkInProgress :exec
 UPDATE board_packs
 SET status = 'IN_PROGRESS', error_message = NULL, updated_at = NOW()
-WHERE id = $1 AND status = 'PENDING';
+WHERE company_id = @company_id AND id = @id AND status = 'PENDING';
 
 -- name: MarkReady :exec
 UPDATE board_packs
 SET status = 'READY', file_path = $2, file_size = $3, page_count = $4, metadata = $5,
     generated_at = $6, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $7;
 
 -- name: MarkFailed :exec
-UPDATE board_packs SET status = 'FAILED', error_message = $2, updated_at = NOW() WHERE id = $1;
+UPDATE board_packs SET status = 'FAILED', error_message = $2, updated_at = NOW() WHERE id = $1 AND company_id = $3;
 
 -- name: ListCompanies :many
 SELECT id, code, name FROM companies ORDER BY name;
@@ -114,7 +118,7 @@ SELECT id, code, name FROM companies WHERE id = $1;
 
 -- name: GetPeriod :one
 SELECT id, name, start_date, end_date, status, company_id
-FROM accounting_periods WHERE id = $1;
+FROM accounting_periods WHERE company_id = @company_id AND id = @id;
 
 -- name: ListRecentPeriods :many
 SELECT id, name, start_date, end_date, status, company_id

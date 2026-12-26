@@ -7,12 +7,12 @@ INSERT INTO logistics_route_optimization_jobs (
 RETURNING id;
 
 -- name: GetRouteOptimizationJob :one
-SELECT * FROM logistics_route_optimization_jobs WHERE id = $1;
+SELECT * FROM logistics_route_optimization_jobs WHERE id = $1 AND company_id = $2;
 
 -- name: UpdateRouteOptimizationJobStatus :exec
 UPDATE logistics_route_optimization_jobs
 SET status = $2, error_message = $3, completed_at = $4
-WHERE id = $1;
+WHERE id = $1 AND company_id = $5;
 
 -- name: CreateRouteSequence :one
 INSERT INTO logistics_route_sequences (
@@ -38,7 +38,7 @@ INSERT INTO carriers (
 ) RETURNING id;
 
 -- name: GetCarrier :one
-SELECT * FROM carriers WHERE id = $1;
+SELECT * FROM carriers WHERE id = $1 AND company_id = $2;
 
 -- name: ListCarriers :many
 SELECT * FROM carriers 
@@ -49,7 +49,7 @@ ORDER BY carrier_name ASC;
 -- name: UpdateCarrierStatus :exec
 UPDATE carriers 
 SET status = $2, updated_at = NOW() 
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- name: CreateCarrierRateCard :one
 INSERT INTO carrier_rate_cards (
@@ -90,7 +90,7 @@ INSERT INTO fleets (
 ) RETURNING id;
 
 -- name: GetFleet :one
-SELECT * FROM fleets WHERE id = $1;
+SELECT * FROM fleets WHERE id = $1 AND company_id = $2;
 
 -- name: ListFleets :many
 SELECT * FROM fleets 
@@ -101,7 +101,7 @@ ORDER BY fleet_name ASC;
 -- name: UpdateFleetStatus :exec
 UPDATE fleets 
 SET status = $2, updated_at = NOW() 
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- name: CreateVehicle :one
 INSERT INTO vehicles (
@@ -113,7 +113,7 @@ INSERT INTO vehicles (
 ) RETURNING id;
 
 -- name: GetVehicle :one
-SELECT * FROM vehicles WHERE id = $1;
+SELECT * FROM vehicles WHERE id = $1 AND company_id = $2;
 
 -- name: ListVehiclesByFleet :many
 SELECT * FROM vehicles 
@@ -130,7 +130,7 @@ ORDER BY vehicle_registration ASC;
 -- name: UpdateVehicleStatus :exec
 UPDATE vehicles 
 SET status = $2, updated_at = NOW() 
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- ═══════════════════════════════════════════════════════════════════════════
 -- DRIVERS
@@ -146,7 +146,7 @@ INSERT INTO drivers (
 ) RETURNING id;
 
 -- name: GetDriver :one
-SELECT * FROM drivers WHERE id = $1;
+SELECT * FROM drivers WHERE id = $1 AND company_id = $2;
 
 -- name: ListDrivers :many
 SELECT * FROM drivers 
@@ -157,7 +157,7 @@ ORDER BY driver_name ASC;
 -- name: UpdateDriverStatus :exec
 UPDATE drivers 
 SET status = $2, updated_at = NOW() 
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- ═══════════════════════════════════════════════════════════════════════════
 -- SHIPMENTS
@@ -174,7 +174,7 @@ INSERT INTO shipments (
 ) RETURNING id;
 
 -- name: GetShipment :one
-SELECT * FROM shipments WHERE id = $1;
+SELECT * FROM shipments WHERE id = $1 AND company_id = $2;
 
 -- name: ListShipments :many
 SELECT * FROM shipments 
@@ -194,17 +194,17 @@ SET status = $2,
         ELSE actual_delivery_at
     END,
     updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- name: AssignShipmentTransportCarrier :exec
 UPDATE shipments
 SET carrier_id = $2, carrier_service_type = $3, vehicle_id = NULL, driver_id = NULL, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $4;
 
 -- name: AssignShipmentTransportFleet :exec
 UPDATE shipments
 SET vehicle_id = $2, driver_id = $3, carrier_id = NULL, carrier_service_type = NULL, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $4;
 
 -- name: AddShipmentLine :one
 INSERT INTO shipment_lines (
@@ -229,7 +229,7 @@ INSERT INTO trips (
 ) RETURNING id;
 
 -- name: GetTrip :one
-SELECT * FROM trips WHERE id = $1;
+SELECT * FROM trips WHERE id = $1 AND company_id = $2;
 
 -- name: ListTrips :many
 SELECT * FROM trips 
@@ -240,7 +240,7 @@ ORDER BY created_at DESC;
 -- name: UpdateTripStatus :exec
 UPDATE trips 
 SET status = $2, updated_at = NOW() 
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- name: AddTripStop :one
 INSERT INTO trip_stops (

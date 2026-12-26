@@ -90,6 +90,7 @@ func TestCreateGoodsReceiptSerializesCrossGRNAllocation(t *testing.T) {
 
 	inputs := []CreateGRNInput{
 		{
+			CompanyID:   fixture.companyID,
 			POID:        fixture.poID,
 			WarehouseID: fixture.warehouseID,
 			SupplierID:  fixture.supplierID,
@@ -97,6 +98,7 @@ func TestCreateGoodsReceiptSerializesCrossGRNAllocation(t *testing.T) {
 			Lines:       []GRNLineInput{{ProductID: fixture.productID, Qty: 1, UnitCost: 10, SerialNumbers: []string{}}},
 		},
 		{
+			CompanyID:   fixture.companyID,
 			POID:        fixture.poID,
 			WarehouseID: fixture.warehouseID,
 			SupplierID:  fixture.supplierID,

@@ -22,11 +22,11 @@ func (s *Service) CreateRule(ctx context.Context, input CreateRuleInput) (Rule, 
 	if err := input.Validate(); err != nil {
 		return Rule{}, err
 	}
-	if _, err := s.repo.LoadAccountingPeriod(ctx, input.BasePeriodID); err != nil {
+	if _, err := s.repo.LoadAccountingPeriod(ctx, input.CompanyID, input.BasePeriodID); err != nil {
 		return Rule{}, err
 	}
 	if input.ComparePeriodID != nil {
-		if _, err := s.repo.LoadAccountingPeriod(ctx, *input.ComparePeriodID); err != nil {
+		if _, err := s.repo.LoadAccountingPeriod(ctx, input.CompanyID, *input.ComparePeriodID); err != nil {
 			return Rule{}, err
 		}
 	}
@@ -53,14 +53,10 @@ func (s *Service) TriggerSnapshot(ctx context.Context, req SnapshotRequest) (Sna
 	if err := req.Validate(); err != nil {
 		return Snapshot{}, err
 	}
-	rule, err := s.repo.GetRule(ctx, req.RuleID)
-	if err != nil {
+	if _, err := s.repo.GetRule(ctx, req.CompanyID, req.RuleID); err != nil {
 		return Snapshot{}, err
 	}
-	if rule.CompanyID != req.CompanyID {
-		return Snapshot{}, ErrRuleNotFound
-	}
-	if _, err := s.repo.LoadAccountingPeriod(ctx, req.PeriodID); err != nil {
+	if _, err := s.repo.LoadAccountingPeriod(ctx, req.CompanyID, req.PeriodID); err != nil {
 		return Snapshot{}, err
 	}
 	return s.repo.InsertSnapshot(ctx, req)
@@ -100,15 +96,7 @@ func (s *Service) ProcessSnapshot(ctx context.Context, snapshotID int64) error {
 	if err := s.repo.UpdateStatus(ctx, snap.ID, SnapshotInProgress); err != nil {
 		return err
 	}
-	rule := snap.Rule
-	if rule == nil {
-		fetched, err := s.repo.GetRule(ctx, snap.RuleID)
-		if err != nil {
-			_ = s.repo.UpdateStatus(ctx, snap.ID, SnapshotFailed)
-			return err
-		}
-		rule = &fetched
-	}
+	rule := snap.Rule // comes with every snapshot
 	// The period chosen for the snapshot is the one under review. Without a
 	// comparison period on the rule, it is held against the rule's base.
 	base, err := s.repo.AggregateBalances(ctx, snap.PeriodID, rule.CompanyID)

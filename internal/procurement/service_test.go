@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	approvalengine "github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -55,20 +56,24 @@ func (r *memoryProcRepo) WithTx(ctx context.Context, fn func(context.Context, Tx
 	return fn(ctx, tx)
 }
 
-func (r *memoryProcRepo) GetPR(ctx context.Context, id int64) (PurchaseRequest, []PRLine, error) {
+func (r *memoryProcRepo) GetPR(ctx context.Context, companyID, id int64) (PurchaseRequest, []PRLine, error) {
 	pr, ok := r.prs[id]
-	if !ok {
+	if !ok || pr.CompanyID != companyID {
 		return PurchaseRequest{}, nil, ErrNotFound
 	}
 	return pr, append([]PRLine(nil), r.prLines[id]...), nil
 }
 
-func (r *memoryProcRepo) GetPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error) {
+func (r *memoryProcRepo) GetPO(ctx context.Context, companyID, id int64) (PurchaseOrder, []POLine, error) {
 	po, ok := r.pos[id]
-	if !ok {
+	if !ok || po.CompanyID != companyID {
 		return PurchaseOrder{}, nil, ErrNotFound
 	}
 	return po, append([]POLine(nil), r.poLines[id]...), nil
+}
+
+func (r *memoryProcRepo) CompanyOfOrder(_ context.Context, id int64) (int64, error) {
+	return r.pos[id].CompanyID, nil
 }
 
 func (*memoryProcRepo) BaseCurrency(context.Context, int64) (string, error) { return "IDR", nil }
@@ -77,9 +82,9 @@ func (*memoryProcRepo) GRNCurrencies(context.Context, int64, int64) (string, str
 	return "IDR", "IDR", nil
 }
 
-func (r *memoryProcRepo) GetGRN(ctx context.Context, id int64) (GoodsReceipt, []GRNLine, error) {
+func (r *memoryProcRepo) GetGRN(ctx context.Context, companyID, id int64) (GoodsReceipt, []GRNLine, error) {
 	grn, ok := r.grns[id]
-	if !ok {
+	if !ok || grn.CompanyID != companyID {
 		return GoodsReceipt{}, nil, ErrNotFound
 	}
 	return grn, append([]GRNLine(nil), r.grnLines[id]...), nil
@@ -151,8 +156,8 @@ func (tx *memoryProcTx) MovePRStatus(_ context.Context, was PurchaseRequest, to 
 	return nil
 }
 
-func (tx *memoryProcTx) ReadPO(ctx context.Context, id int64) (PurchaseOrder, []POLine, error) {
-	return tx.repo.GetPO(ctx, id)
+func (tx *memoryProcTx) ReadPO(ctx context.Context, companyID, id int64) (PurchaseOrder, []POLine, error) {
+	return tx.repo.GetPO(ctx, companyID, id)
 }
 
 func (tx *memoryProcTx) CancelGRN(_ context.Context, id, _ int64) error {
@@ -203,7 +208,7 @@ func (tx *memoryProcTx) MovePOStatus(ctx context.Context, was PurchaseOrder, to 
 	return nil
 }
 
-func (tx *memoryProcTx) SetPOApproval(ctx context.Context, id int64, approvedBy int64, approvedAt time.Time) error {
+func (tx *memoryProcTx) SetPOApproval(ctx context.Context, _, id, approvedBy int64, approvedAt time.Time) error {
 	po := tx.repo.pos[id]
 	po.Status = POStatusApproved
 	tx.repo.pos[id] = po
@@ -311,23 +316,23 @@ func (tx *memoryProcTx) InsertGoodsReturnGRNLine(ctx context.Context, line Goods
 	return nil
 }
 
-func (tx *memoryProcTx) ConfirmGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error {
+func (tx *memoryProcTx) ConfirmGoodsReturnGRN(ctx context.Context, _, id, actorID int64) error {
 	ret := tx.repo.returns[id]
 	ret.Status = GoodsReturnStatusConfirmed
 	tx.repo.returns[id] = ret
 	return nil
 }
 
-func (tx *memoryProcTx) CancelGoodsReturnGRN(ctx context.Context, id int64, actorID int64) error {
+func (tx *memoryProcTx) CancelGoodsReturnGRN(ctx context.Context, _, id, actorID int64) error {
 	ret := tx.repo.returns[id]
 	ret.Status = GoodsReturnStatusCancelled
 	tx.repo.returns[id] = ret
 	return nil
 }
 
-func (r *memoryProcRepo) GetGoodsReturnGRN(ctx context.Context, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error) {
+func (r *memoryProcRepo) GetGoodsReturnGRN(ctx context.Context, companyID, id int64) (GoodsReturnGRN, []GoodsReturnGRNLine, error) {
 	ret, ok := r.returns[id]
-	if !ok {
+	if !ok || ret.CompanyID != companyID {
 		return GoodsReturnGRN{}, nil, ErrGoodsReturnNotFound
 	}
 	return ret, append([]GoodsReturnGRNLine(nil), r.returnLines[id]...), nil
@@ -387,6 +392,7 @@ func TestProcurementFlow(t *testing.T) {
 	ctx := context.Background()
 
 	pr, err := svc.CreatePurchaseRequest(ctx, CreatePRInput{
+		CompanyID:  3,
 		SupplierID: 1,
 		RequestBy:  99,
 		Lines:      []PRLineInput{{ProductID: 11, Qty: 5}},
@@ -394,21 +400,22 @@ func TestProcurementFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.NotZero(t, pr.ID)
 
-	require.NoError(t, svc.SubmitPurchaseRequest(ctx, pr.ID, 100))
+	require.NoError(t, svc.SubmitPurchaseRequest(ctx, 3, pr.ID, 100))
 
-	po, err := svc.CreatePurchaseOrder(ctx, CreatePOInput{PRID: pr.ID, Currency: "IDR", ExpectedDate: time.Now(), ExpectedWarehouseID: 1})
+	po, err := svc.CreatePurchaseOrder(ctx, CreatePOInput{CompanyID: 3, PRID: pr.ID, Currency: "IDR", ExpectedDate: time.Now(), ExpectedWarehouseID: 1})
 	require.NoError(t, err)
-	require.ErrorIs(t, svc.SubmitPurchaseOrder(ctx, po.ID, 100), ErrOrderWithoutPrice)
-	_, err = svc.CreatePurchaseOrder(ctx, CreatePOInput{PRID: pr.ID, ExpectedWarehouseID: 1})
+	require.ErrorIs(t, svc.SubmitPurchaseOrder(ctx, 3, po.ID, 100), ErrOrderWithoutPrice)
+	_, err = svc.CreatePurchaseOrder(ctx, CreatePOInput{CompanyID: 3, PRID: pr.ID, ExpectedWarehouseID: 1})
 	require.ErrorIs(t, err, ErrInvalidState, "a request is ordered once")
-	err = svc.EditPurchaseOrder(ctx, po.ID, CreatePOInput{SupplierID: 1, ExpectedWarehouseID: 1, Lines: []POLineInput{{ProductID: 11, Qty: 5, Price: 10000}}})
+	err = svc.EditPurchaseOrder(ctx, po.ID, CreatePOInput{CompanyID: 3, SupplierID: 1, ExpectedWarehouseID: 1, Lines: []POLineInput{{ProductID: 11, Qty: 5, Price: 10000}}})
 	require.NoError(t, err)
 	require.NotZero(t, po.ID)
 
-	require.NoError(t, svc.SubmitPurchaseOrder(ctx, po.ID, 100))
-	require.NoError(t, svc.ApprovePurchaseOrder(ctx, po.ID, 200))
+	require.NoError(t, svc.SubmitPurchaseOrder(ctx, 3, po.ID, 100))
+	require.NoError(t, svc.ApprovePurchaseOrder(ctx, 3, po.ID, 200))
 
 	grn, err := svc.CreateGoodsReceipt(ctx, CreateGRNInput{
+		CompanyID:   3,
 		POID:        po.ID,
 		WarehouseID: 2,
 		SupplierID:  1,
@@ -417,7 +424,7 @@ func TestProcurementFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.NotZero(t, grn.ID)
 
-	require.NoError(t, svc.PostGoodsReceipt(ctx, grn.ID))
+	require.NoError(t, svc.PostGoodsReceipt(ctx, 3, grn.ID))
 	require.Len(t, inv.records, 1)
 	require.Equal(t, 5.0, inv.records[0].Qty)
 }
@@ -429,12 +436,12 @@ func TestGRNPostPropagatesTraceabilityToInventory(t *testing.T) {
 	ctx := context.Background()
 
 	poID := int64(1)
-	repo.pos[poID] = PurchaseOrder{ID: poID, Number: "PO-TRACE", SupplierID: 1, Status: POStatusApproved}
+	repo.pos[poID] = PurchaseOrder{ID: poID, CompanyID: 3, Number: "PO-TRACE", SupplierID: 1, Status: POStatusApproved}
 	repo.poLines[poID] = []POLine{{ID: 8, POID: poID, ProductID: 11, Qty: 2}}
 	expiry := time.Date(2027, time.January, 31, 0, 0, 0, 0, time.UTC)
-	grn, err := svc.CreateGoodsReceipt(ctx, CreateGRNInput{POID: poID, WarehouseID: 2, SupplierID: 1, Lines: []GRNLineInput{{ProductID: 11, Qty: 2, UnitCost: 10000, LotNumber: "LOT-2026-001", ExpiryDate: &expiry, SerialNumbers: []string{"SN-001", "SN-002"}}}})
+	grn, err := svc.CreateGoodsReceipt(ctx, CreateGRNInput{CompanyID: 3, POID: poID, WarehouseID: 2, SupplierID: 1, Lines: []GRNLineInput{{ProductID: 11, Qty: 2, UnitCost: 10000, LotNumber: "LOT-2026-001", ExpiryDate: &expiry, SerialNumbers: []string{"SN-001", "SN-002"}}}})
 	require.NoError(t, err)
-	require.NoError(t, svc.PostGoodsReceipt(ctx, grn.ID))
+	require.NoError(t, svc.PostGoodsReceipt(ctx, 3, grn.ID))
 	require.Len(t, inv.records, 1)
 	require.Equal(t, "LOT-2026-001", inv.records[0].LotNumber)
 	require.Equal(t, expiry, *inv.records[0].ExpiryDate)
@@ -452,7 +459,7 @@ func TestCreateGoodsReceiptInheritsPOCompany(t *testing.T) {
 	repo.poLines[poID] = []POLine{{POID: poID, ProductID: 11, Qty: 1}}
 
 	grn, err := svc.CreateGoodsReceipt(context.Background(), CreateGRNInput{
-		POID: poID, WarehouseID: 2, SupplierID: 1,
+		CompanyID: 17, POID: poID, WarehouseID: 2, SupplierID: 1,
 		Lines: []GRNLineInput{{ProductID: 11, Qty: 1, UnitCost: 1}},
 	})
 	require.NoError(t, err)
@@ -468,34 +475,34 @@ func TestCreateGoodsReceiptBoundsLinesToApprovedPO(t *testing.T) {
 	}{
 		{
 			name:    "supplier mismatch",
-			input:   CreateGRNInput{POID: 1, WarehouseID: 2, SupplierID: 8, Lines: []GRNLineInput{{ProductID: 11, Qty: 1, UnitCost: 10}}},
+			input:   CreateGRNInput{CompanyID: 3, POID: 1, WarehouseID: 2, SupplierID: 8, Lines: []GRNLineInput{{ProductID: 11, Qty: 1, UnitCost: 10}}},
 			wantErr: "GRN supplier does not match PO supplier",
 		},
 		{
 			name:    "unknown product",
-			input:   CreateGRNInput{POID: 1, WarehouseID: 2, SupplierID: 7, Lines: []GRNLineInput{{ProductID: 99, Qty: 1, UnitCost: 10}}},
+			input:   CreateGRNInput{CompanyID: 3, POID: 1, WarehouseID: 2, SupplierID: 7, Lines: []GRNLineInput{{ProductID: 99, Qty: 1, UnitCost: 10}}},
 			wantErr: "product 99 is not on PO",
 		},
 		{
 			name:    "over ordered quantity",
-			input:   CreateGRNInput{POID: 1, WarehouseID: 2, SupplierID: 7, Lines: []GRNLineInput{{ProductID: 11, Qty: 5.001, UnitCost: 10}}},
+			input:   CreateGRNInput{CompanyID: 3, POID: 1, WarehouseID: 2, SupplierID: 7, Lines: []GRNLineInput{{ProductID: 11, Qty: 5.001, UnitCost: 10}}},
 			wantErr: "quantity for product 11 exceeds PO quantity",
 		},
 		{
 			name:    "empty lines",
-			input:   CreateGRNInput{POID: 1, WarehouseID: 2, SupplierID: 7},
+			input:   CreateGRNInput{CompanyID: 3, POID: 1, WarehouseID: 2, SupplierID: 7},
 			wantErr: "at least one GRN line is required",
 		},
 		{
 			name:    "negative unit cost",
-			input:   CreateGRNInput{POID: 1, WarehouseID: 2, SupplierID: 7, Lines: []GRNLineInput{{ProductID: 11, Qty: 1, UnitCost: -1}}},
+			input:   CreateGRNInput{CompanyID: 3, POID: 1, WarehouseID: 2, SupplierID: 7, Lines: []GRNLineInput{{ProductID: 11, Qty: 1, UnitCost: -1}}},
 			wantErr: "unit cost for product 11 must be non-negative",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := newMemoryProcRepo()
-			repo.pos[1] = PurchaseOrder{ID: 1, Number: "PO-BOUND", SupplierID: 7, Status: POStatusApproved}
+			repo.pos[1] = PurchaseOrder{ID: 1, CompanyID: 3, Number: "PO-BOUND", SupplierID: 7, Status: POStatusApproved}
 			repo.poLines[1] = []POLine{{ID: 2, POID: 1, ProductID: 11, Qty: 5}}
 			svc := NewService(nil, repo, nil, nil, nil, nil, nil)
 
@@ -508,7 +515,7 @@ func TestCreateGoodsReceiptBoundsLinesToApprovedPO(t *testing.T) {
 
 func TestCreateGoodsReceiptAllowsSplitLinesWithinPOQuantity(t *testing.T) {
 	repo := newMemoryProcRepo()
-	repo.pos[1] = PurchaseOrder{ID: 1, Number: "PO-SPLIT", SupplierID: 7, Status: POStatusApproved}
+	repo.pos[1] = PurchaseOrder{ID: 1, CompanyID: 3, Number: "PO-SPLIT", SupplierID: 7, Status: POStatusApproved}
 	repo.poLines[1] = []POLine{
 		{ID: 2, POID: 1, ProductID: 11, Qty: 2},
 		{ID: 3, POID: 1, ProductID: 11, Qty: 3},
@@ -516,6 +523,7 @@ func TestCreateGoodsReceiptAllowsSplitLinesWithinPOQuantity(t *testing.T) {
 	svc := NewService(nil, repo, nil, nil, nil, nil, nil)
 
 	grn, err := svc.CreateGoodsReceipt(context.Background(), CreateGRNInput{
+		CompanyID:   3,
 		POID:        1,
 		WarehouseID: 2,
 		SupplierID:  7,
@@ -531,13 +539,14 @@ func TestCreateGoodsReceiptAllowsSplitLinesWithinPOQuantity(t *testing.T) {
 
 func TestCreateGoodsReceiptCountsEarlierReceiptsAgainstPOQuantity(t *testing.T) {
 	repo := newMemoryProcRepo()
-	repo.pos[1] = PurchaseOrder{ID: 1, Number: "PO-CUMULATIVE", SupplierID: 7, Status: POStatusApproved}
+	repo.pos[1] = PurchaseOrder{ID: 1, CompanyID: 3, Number: "PO-CUMULATIVE", SupplierID: 7, Status: POStatusApproved}
 	repo.poLines[1] = []POLine{{ID: 2, POID: 1, ProductID: 11, Qty: 5}}
-	repo.grns[3] = GoodsReceipt{ID: 3, POID: 1, SupplierID: 7, Status: GRNStatusPosted}
+	repo.grns[3] = GoodsReceipt{ID: 3, CompanyID: 3, POID: 1, SupplierID: 7, Status: GRNStatusPosted}
 	repo.grnLines[3] = []GRNLine{{ID: 4, GRNID: 3, ProductID: 11, Qty: 4}}
 	svc := NewService(nil, repo, nil, nil, nil, nil, nil)
 
 	grn, err := svc.CreateGoodsReceipt(context.Background(), CreateGRNInput{
+		CompanyID:   3,
 		POID:        1,
 		WarehouseID: 2,
 		SupplierID:  7,
@@ -547,6 +556,7 @@ func TestCreateGoodsReceiptCountsEarlierReceiptsAgainstPOQuantity(t *testing.T) 
 	require.NotZero(t, grn.ID)
 
 	_, err = svc.CreateGoodsReceipt(context.Background(), CreateGRNInput{
+		CompanyID:   3,
 		POID:        1,
 		WarehouseID: 2,
 		SupplierID:  7,
@@ -557,13 +567,14 @@ func TestCreateGoodsReceiptCountsEarlierReceiptsAgainstPOQuantity(t *testing.T) 
 
 func TestCreateGoodsReceiptIgnoresCancelledReceipts(t *testing.T) {
 	repo := newMemoryProcRepo()
-	repo.pos[1] = PurchaseOrder{ID: 1, Number: "PO-CANCELLED", SupplierID: 7, Status: POStatusApproved}
+	repo.pos[1] = PurchaseOrder{ID: 1, CompanyID: 3, Number: "PO-CANCELLED", SupplierID: 7, Status: POStatusApproved}
 	repo.poLines[1] = []POLine{{ID: 2, POID: 1, ProductID: 11, Qty: 5}}
-	repo.grns[3] = GoodsReceipt{ID: 3, POID: 1, SupplierID: 7, Status: GRNStatusCancelled}
+	repo.grns[3] = GoodsReceipt{ID: 3, CompanyID: 3, POID: 1, SupplierID: 7, Status: GRNStatusCancelled}
 	repo.grnLines[3] = []GRNLine{{ID: 4, GRNID: 3, ProductID: 11, Qty: 5}}
 	svc := NewService(nil, repo, nil, nil, nil, nil, nil)
 
 	grn, err := svc.CreateGoodsReceipt(context.Background(), CreateGRNInput{
+		CompanyID:   3,
 		POID:        1,
 		WarehouseID: 2,
 		SupplierID:  7,
@@ -575,7 +586,7 @@ func TestCreateGoodsReceiptIgnoresCancelledReceipts(t *testing.T) {
 
 func TestCreateGoodsReturnPreventsDuplicateQuantities(t *testing.T) {
 	repo := newMemoryProcRepo()
-	repo.grns[1] = GoodsReceipt{ID: 1, SupplierID: 7, POID: 22, Status: GRNStatusPosted}
+	repo.grns[1] = GoodsReceipt{ID: 1, CompanyID: 3, SupplierID: 7, POID: 22, Status: GRNStatusPosted}
 	repo.grnLines[1] = []GRNLine{{ID: 9, ProductID: 100, Qty: 5, UnitCost: 12}}
 	svc := NewService(nil, repo, nil, nil, nil, nil, nil)
 
@@ -595,7 +606,7 @@ func TestCreateGoodsReturnPreventsDuplicateQuantities(t *testing.T) {
 
 func TestCreateGoodsReturnUsesExactCumulativeQuantities(t *testing.T) {
 	repo := newMemoryProcRepo()
-	repo.grns[1] = GoodsReceipt{ID: 1, SupplierID: 7, POID: 22, Status: GRNStatusPosted}
+	repo.grns[1] = GoodsReceipt{ID: 1, CompanyID: 3, SupplierID: 7, POID: 22, Status: GRNStatusPosted}
 	repo.grnLines[1] = []GRNLine{{ID: 9, ProductID: 100, Qty: 0.3, UnitCost: 12}}
 	svc := NewService(nil, repo, nil, nil, nil, nil, nil)
 
@@ -618,7 +629,7 @@ func TestCreateGoodsReturnUsesExactCumulativeQuantities(t *testing.T) {
 
 func TestCreateGoodsReturnRejectsNonFiniteQuantity(t *testing.T) {
 	repo := newMemoryProcRepo()
-	repo.grns[1] = GoodsReceipt{ID: 1, SupplierID: 7, POID: 22, Status: GRNStatusPosted}
+	repo.grns[1] = GoodsReceipt{ID: 1, CompanyID: 3, SupplierID: 7, POID: 22, Status: GRNStatusPosted}
 	repo.grnLines[1] = []GRNLine{{ID: 9, ProductID: 100, Qty: 1, UnitCost: 12}}
 	svc := NewService(nil, repo, nil, nil, nil, nil, nil)
 
@@ -635,7 +646,7 @@ func TestCreateGoodsReturnRejectsNonFiniteQuantity(t *testing.T) {
 
 func TestGoodsReturnLifecycleTransitions(t *testing.T) {
 	repo := newMemoryProcRepo()
-	repo.grns[1] = GoodsReceipt{ID: 1, SupplierID: 7, POID: 22, Status: GRNStatusPosted}
+	repo.grns[1] = GoodsReceipt{ID: 1, CompanyID: 3, SupplierID: 7, POID: 22, Status: GRNStatusPosted}
 	repo.grnLines[1] = []GRNLine{{ID: 9, ProductID: 100, Qty: 5, UnitCost: 12}}
 	svc := NewService(nil, repo, &stubInventory{}, nil, nil, nil, nil)
 
@@ -650,16 +661,42 @@ func TestGoodsReturnLifecycleTransitions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, GoodsReturnStatusDraft, ret.Status)
 
-	confirmed, err := svc.ConfirmGoodsReturnGRN(context.Background(), ret.ID, 11)
+	confirmed, err := svc.ConfirmGoodsReturnGRN(context.Background(), 3, ret.ID, 11)
 	require.NoError(t, err)
 	require.Equal(t, GoodsReturnStatusConfirmed, confirmed.Status)
 
-	_, err = svc.ConfirmGoodsReturnGRN(context.Background(), ret.ID, 11)
+	_, err = svc.ConfirmGoodsReturnGRN(context.Background(), 3, ret.ID, 11)
 	require.ErrorIs(t, err, ErrInvalidState)
 
 	cancelRepo := newMemoryProcRepo()
-	cancelRepo.returns[2] = GoodsReturnGRN{ID: 2, Number: "GRN-RET-2", Status: GoodsReturnStatusCancelled}
+	cancelRepo.returns[2] = GoodsReturnGRN{ID: 2, CompanyID: 3, Number: "GRN-RET-2", Status: GoodsReturnStatusCancelled}
 	cancelSvc := NewService(nil, cancelRepo, nil, nil, nil, nil, nil)
-	_, err = cancelSvc.CancelGoodsReturnGRN(context.Background(), 2, 11)
+	_, err = cancelSvc.CancelGoodsReturnGRN(context.Background(), 3, 2, 11)
 	require.ErrorIs(t, err, ErrInvalidState)
+}
+
+// The approver decides about the order of the request, whichever company they work in.
+func TestFinalizeApprovalFindsTheOrderOfTheRequest(t *testing.T) {
+	company, other := int64(3), int64(4)
+	for _, tt := range []struct {
+		name    string
+		order   int64 // the company of it
+		request *int64
+		want    error
+	}{
+		{"of the company", company, &company, nil},
+		{"of another company", company, &other, ErrNotFound},
+		{"asked for without a company", company, nil, nil},
+		{"without a company at all", 0, nil, nil},
+	} {
+		repo := newMemoryProcRepo()
+		repo.pos[1] = PurchaseOrder{ID: 1, CompanyID: tt.order, Number: "PO-1", SupplierID: 7, Status: POStatusApproval}
+		err := NewService(nil, repo, nil, nil, nil, nil, nil).FinalizeApproval(procurementTenantContext(9), approvalengine.Request{Module: "PO", DocumentID: 1, CompanyID: tt.request}, approvalengine.StatusApproved, 11, "")
+		require.ErrorIs(t, err, tt.want, tt.name)
+		if tt.want != nil {
+			require.Equal(t, POStatusApproval, repo.pos[1].Status, tt.name)
+		} else {
+			require.Equal(t, POStatusApproved, repo.pos[1].Status, tt.name)
+		}
+	}
 }

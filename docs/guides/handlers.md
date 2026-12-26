@@ -59,13 +59,15 @@ domain, or handler interfaces. Define a local input/row contract and map it in
 the repository implementation instead.
 
 Scope by-id queries in SQL, not only in the service: a query in `sql/queries/*.sql`
-that reads or writes a company-scoped table `WHERE id = ...` must also filter on
-`company_id` (child tables join their company-bearing parent). `make tenancy-check`
+that reads or writes a company-scoped table `WHERE id = ...` must also compare
+`company_id` with a parameter (child tables join their company-bearing parent). To
+select the company and compare it afterwards is not enough. `make tenancy-check`
 (part of `make release-check`) runs `scripts/tenancycheck`, which learns the
 company-scoped tables from `migrations/*.up.sql` and fails on any unscoped by-id
-query. Known pre-existing hits are listed in `scripts/tenancycheck/allowlist.txt`
-as `file:QueryName # reason`; remove the entry when you scope the query, and do
-not add new ones for new code.
+query. The list of exceptions, `scripts/tenancycheck/allowlist.txt`, is empty: pass
+the company down to the query instead of adding to it. A job that was queued without
+a company asks for it with a `CompanyOf...` query, which returns nothing else. The
+check does not see SQL that is written in Go.
 
 ## 4. Testing
 

@@ -85,8 +85,8 @@ func (g logisticsDistributionGateway) GetShipmentLines(ctx context.Context, ship
 
 var carrierServices = []logistics.CarrierServiceType{logistics.CarrierServiceStandard, logistics.CarrierServiceExpress, logistics.CarrierServiceOvernight, logistics.CarrierServiceEconomy}
 
-func (g logisticsDistributionGateway) DispatchShipment(ctx context.Context, shipmentID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
-	shipment, err := g.service.GetShipment(ctx, shipmentID)
+func (g logisticsDistributionGateway) DispatchShipment(ctx context.Context, companyID, shipmentID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
+	shipment, err := g.service.GetShipment(ctx, companyID, shipmentID)
 	if err != nil {
 		return err
 	}
@@ -101,19 +101,19 @@ func (g logisticsDistributionGateway) DispatchShipment(ctx context.Context, ship
 		}
 		serviceType = &value
 	}
-	return g.service.DispatchShipment(ctx, shipmentID, vehicleID, driverID, carrierID, serviceType)
+	return g.service.DispatchShipment(ctx, companyID, shipmentID, vehicleID, driverID, carrierID, serviceType)
 }
 
-func (g logisticsDistributionGateway) MarkShipmentInTransit(ctx context.Context, shipmentID int64) error {
-	return g.service.MarkShipmentInTransit(ctx, shipmentID)
+func (g logisticsDistributionGateway) MarkShipmentInTransit(ctx context.Context, companyID, shipmentID int64) error {
+	return g.service.MarkShipmentInTransit(ctx, companyID, shipmentID)
 }
 
-func (g logisticsDistributionGateway) MarkShipmentDelivered(ctx context.Context, shipmentID int64, deliveredAt time.Time) error {
-	return g.service.MarkShipmentDelivered(ctx, shipmentID, deliveredAt)
+func (g logisticsDistributionGateway) MarkShipmentDelivered(ctx context.Context, companyID, shipmentID int64, deliveredAt time.Time) error {
+	return g.service.MarkShipmentDelivered(ctx, companyID, shipmentID, deliveredAt)
 }
 
-func (g logisticsDistributionGateway) VehicleType(ctx context.Context, vehicleID int64) (string, error) {
-	vehicle, err := g.service.GetVehicle(ctx, vehicleID)
+func (g logisticsDistributionGateway) VehicleType(ctx context.Context, companyID, vehicleID int64) (string, error) {
+	vehicle, err := g.service.GetVehicle(ctx, companyID, vehicleID)
 	if err != nil {
 		return "", err
 	}

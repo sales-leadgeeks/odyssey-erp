@@ -59,22 +59,23 @@ func TestProcurementDocumentReadsAndTransitionsRejectForeignTenant(t *testing.T)
 
 	checks := []struct {
 		name string
-		call func() error
+		call func(company int64) error
 	}{
-		{name: "submit PR", call: func() error { return svc.SubmitPurchaseRequest(ctx, 1, 42) }},
-		{name: "create PO from PR", call: func() error {
-			_, err := svc.CreatePurchaseOrder(ctx, CreatePOInput{PRID: 2, ExpectedWarehouseID: 1})
+		{name: "submit PR", call: func(company int64) error { return svc.SubmitPurchaseRequest(ctx, company, 1, 42) }},
+		{name: "create PO from PR", call: func(company int64) error {
+			_, err := svc.CreatePurchaseOrder(ctx, CreatePOInput{CompanyID: company, PRID: 2, ExpectedWarehouseID: 1})
 			return err
 		}},
-		{name: "submit PO", call: func() error { return svc.SubmitPurchaseOrder(ctx, 3, 42) }},
-		{name: "approve PO", call: func() error { return svc.ApprovePurchaseOrder(ctx, 4, 42) }},
-		{name: "post GRN", call: func() error { return svc.PostGoodsReceipt(ctx, 5) }},
-		{name: "read PO detail", call: func() error { _, _, err := svc.GetPOWithLines(ctx, 3); return err }},
-		{name: "read GRN detail", call: func() error { _, _, err := svc.GetGRNWithLines(ctx, 5); return err }},
+		{name: "submit PO", call: func(company int64) error { return svc.SubmitPurchaseOrder(ctx, company, 3, 42) }},
+		{name: "approve PO", call: func(company int64) error { return svc.ApprovePurchaseOrder(ctx, company, 4, 42) }},
+		{name: "post GRN", call: func(company int64) error { return svc.PostGoodsReceipt(ctx, company, 5) }},
+		{name: "read PO detail", call: func(company int64) error { _, _, err := svc.GetPOWithLines(ctx, company, 3); return err }},
+		{name: "read GRN detail", call: func(company int64) error { _, _, err := svc.GetGRNWithLines(ctx, company, 5); return err }},
 	}
 	for _, check := range checks {
 		t.Run(check.name, func(t *testing.T) {
-			require.ErrorIs(t, check.call(), ErrCompanyScopeMismatch)
+			require.ErrorIs(t, check.call(7), ErrNotFound)
+			require.ErrorIs(t, check.call(8), ErrCompanyScopeMismatch, "the caller works in another company")
 		})
 	}
 
@@ -138,7 +139,7 @@ func TestGoodsReturnBindsToPostedGRNTenantAndWarehouse(t *testing.T) {
 		GRNID: 1, CompanyID: 8, SupplierID: 11, WarehouseID: 12,
 		Lines: []GoodsReturnGRNLineInput{{GRNLineID: 9, ProductID: 100, QuantityReturned: 1, UnitCost: 12}},
 	})
-	require.ErrorIs(t, err, ErrCompanyScopeMismatch)
+	require.ErrorIs(t, err, ErrNotFound)
 	require.Empty(t, repo.returns)
 
 	_, err = svc.CreateGoodsReturnGRN(context.Background(), CreateGoodsReturnGRNInput{
@@ -149,7 +150,7 @@ func TestGoodsReturnBindsToPostedGRNTenantAndWarehouse(t *testing.T) {
 	require.Empty(t, repo.returns)
 
 	ret, err := svc.CreateGoodsReturnGRN(context.Background(), CreateGoodsReturnGRNInput{
-		GRNID: 1, SupplierID: 0, WarehouseID: 0,
+		GRNID: 1, CompanyID: 7, SupplierID: 0, WarehouseID: 0,
 		Lines: []GoodsReturnGRNLineInput{{GRNLineID: 9, ProductID: 100, QuantityReturned: 1, UnitCost: 12}},
 	})
 	require.NoError(t, err)
@@ -165,7 +166,9 @@ func TestGoodsReturnReadsAreTenantScoped(t *testing.T) {
 	svc := NewService(nil, repo, nil, nil, nil, nil, nil)
 	ctx := procurementTenantContext(7)
 
-	_, err := svc.GetGoodsReturnGRN(ctx, 1)
+	_, err := svc.GetGoodsReturnGRN(ctx, 7, 1)
+	require.ErrorIs(t, err, ErrGoodsReturnNotFound)
+	_, err = svc.GetGoodsReturnGRN(ctx, 8, 1)
 	require.ErrorIs(t, err, ErrCompanyScopeMismatch)
 	items, err := svc.ListGoodsReturnGRNs(ctx)
 	require.NoError(t, err)
@@ -182,6 +185,6 @@ func TestGoodsReturnRejectsLegacyUntenantedGRNForBrowserRequests(t *testing.T) {
 		GRNID: 1, CompanyID: 7, SupplierID: 11, WarehouseID: 12,
 		Lines: []GoodsReturnGRNLineInput{{GRNLineID: 9, ProductID: 100, QuantityReturned: 1, UnitCost: 12}},
 	})
-	require.ErrorIs(t, err, ErrCompanyScopeRequired)
+	require.ErrorIs(t, err, ErrNotFound)
 	require.Empty(t, repo.returns)
 }

@@ -600,9 +600,9 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 		requireNoMove("mrp complete")
 
 		// Procurement goods return, single and multi-line: nothing moves.
-		_, err = procSvc.ConfirmGoodsReturnGRN(ctx, singleReturn.ID, f.AdminID)
+		_, err = procSvc.ConfirmGoodsReturnGRN(ctx, f.CompanyID, singleReturn.ID, f.AdminID)
 		require.ErrorIs(t, err, inventory.ErrQualityHold)
-		_, err = procSvc.ConfirmGoodsReturnGRN(ctx, multiReturn.ID, f.AdminID)
+		_, err = procSvc.ConfirmGoodsReturnGRN(ctx, f.CompanyID, multiReturn.ID, f.AdminID)
 		var qh *inventory.QualityHoldError
 		require.ErrorAs(t, err, &qh)
 		require.Equal(t, holdID, qh.HoldID)
@@ -655,10 +655,10 @@ func TestQMAHoldBlocksOutbound(t *testing.T) {
 		require.Equal(t, "COMPLETED", order.Status)
 		require.InDelta(t, 0, h.balance(wipWH, held), 1e-9)
 
-		ret, err := procSvc.ConfirmGoodsReturnGRN(ctx, singleReturn.ID, f.AdminID)
+		ret, err := procSvc.ConfirmGoodsReturnGRN(ctx, f.CompanyID, singleReturn.ID, f.AdminID)
 		require.NoError(t, err)
 		require.Equal(t, procurement.GoodsReturnStatusConfirmed, ret.Status)
-		ret, err = procSvc.ConfirmGoodsReturnGRN(ctx, multiReturn.ID, f.AdminID)
+		ret, err = procSvc.ConfirmGoodsReturnGRN(ctx, f.CompanyID, multiReturn.ID, f.AdminID)
 		require.NoError(t, err)
 		require.Equal(t, procurement.GoodsReturnStatusConfirmed, ret.Status)
 

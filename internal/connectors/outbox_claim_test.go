@@ -59,14 +59,14 @@ func (r *fakeOutboxRepo) GetPendingOutboxCommands(_ context.Context, limit int32
 	return out, nil
 }
 
-func (r *fakeOutboxRepo) ClaimOutboxCommand(_ context.Context, id int64) (connectors.OutboxCommand, error) {
+func (r *fakeOutboxRepo) ClaimOutboxCommand(_ context.Context, companyID, id int64) (connectors.OutboxCommand, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.claimErr != nil {
 		return connectors.OutboxCommand{}, r.claimErr
 	}
 	c, ok := r.commands[id]
-	if !ok || (c.State != "pending" && c.State != "processing") || c.NextAttempt.After(r.now()) || c.Attempts >= 5 {
+	if !ok || c.CompanyID != companyID || (c.State != "pending" && c.State != "processing") || c.NextAttempt.After(r.now()) || c.Attempts >= 5 {
 		return connectors.OutboxCommand{}, pgx.ErrNoRows
 	}
 	c.State = "processing"
@@ -93,7 +93,7 @@ func (r *fakeOutboxRepo) UpdateOutboxCommandState(_ context.Context, u connector
 	defer r.mu.Unlock()
 	r.updates = append(r.updates, u)
 	c, ok := r.commands[u.ID]
-	if !ok {
+	if !ok || c.CompanyID != u.CompanyID {
 		return pgx.ErrNoRows
 	}
 	// attempts is intentionally not incremented: the claim owns that counter.

@@ -97,12 +97,9 @@ func (s *Service) CreatePeriod(ctx context.Context, in CreatePeriodInput) (Perio
 func (s *Service) DeletePeriod(ctx context.Context, companyID, id, actorID int64) error {
 	// It waits for postings that are under way, and has to see them then.
 	return s.repo.withTx(ctx, pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
-		period, err := s.repo.LoadPeriodForUpdate(ctx, tx, id)
+		period, err := s.repo.LoadPeriodForUpdate(ctx, tx, companyID, id)
 		if err != nil {
 			return err
-		}
-		if period.CompanyID != companyID {
-			return ErrPeriodNotFound
 		}
 		if period.Status != PeriodStatusOpen {
 			return ErrPeriodInUse
@@ -141,12 +138,9 @@ func (s *Service) AcceptEntries(ctx context.Context, in AcceptInput) (int, error
 	}
 	var accepted []string
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		period, err := s.repo.LoadPeriodForUpdate(ctx, tx, in.PeriodID)
+		period, err := s.repo.LoadPeriodForUpdate(ctx, tx, in.CompanyID, in.PeriodID)
 		if err != nil {
 			return err
-		}
-		if period.CompanyID != in.CompanyID {
-			return ErrPeriodNotFound
 		}
 		accepted, err = integrity.Accept(ctx, tx, in.CompanyID, period.PeriodID, in.ActorID, in.Reason, in.Findings)
 		if err != nil {
@@ -167,12 +161,9 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 	}
 	var run CloseRun
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		period, err := s.repo.LoadPeriodForUpdate(ctx, tx, in.PeriodID)
+		period, err := s.repo.LoadPeriodForUpdate(ctx, tx, in.CompanyID, in.PeriodID)
 		if err != nil {
 			return err
-		}
-		if period.CompanyID != in.CompanyID {
-			return ErrPeriodNotFound
 		}
 		if period.Status == PeriodStatusHardClosed {
 			return ErrPeriodHardClosed
@@ -203,42 +194,32 @@ func (s *Service) StartCloseRun(ctx context.Context, in StartCloseRunInput) (Clo
 
 // GetCloseRun returns a run of the company with checklist details.
 func (s *Service) GetCloseRun(ctx context.Context, companyID, id int64) (CloseRun, error) {
-	run, err := s.repo.LoadCloseRunWithChecklist(ctx, id)
+	run, err := s.repo.LoadCloseRunWithChecklist(ctx, companyID, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CloseRun{}, ErrRunNotFound
 	}
 	if err != nil {
 		return CloseRun{}, err
 	}
-	if run.CompanyID != companyID {
-		return CloseRun{}, ErrRunNotFound
-	}
 	return run, nil
 }
 
-// GetPeriod returns a period of the company, or one no company owns.
+// GetPeriod returns a period of the company.
 func (s *Service) GetPeriod(ctx context.Context, companyID, id int64) (Period, error) {
-	period, err := s.repo.LoadPeriod(ctx, id)
-	if err != nil {
-		return Period{}, err
-	}
-	if period.CompanyID != 0 && period.CompanyID != companyID {
-		return Period{}, ErrPeriodNotFound
-	}
-	return period, nil
+	return s.repo.LoadPeriod(ctx, companyID, id)
 }
 
 // lockRun locks a run and then its period, the order every transition uses.
 func (s *Service) lockRun(ctx context.Context, tx pgx.Tx, companyID, runID int64) (CloseRun, Period, error) {
-	run, err := s.repo.LoadCloseRunForUpdate(ctx, tx, runID)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && run.CompanyID != companyID) {
+	run, err := s.repo.LoadCloseRunForUpdate(ctx, tx, companyID, runID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return CloseRun{}, Period{}, ErrRunNotFound
 	}
 	if err != nil {
 		return CloseRun{}, Period{}, err
 	}
-	period, err := s.repo.LoadPeriodForUpdate(ctx, tx, run.PeriodID)
-	if err == nil && period.CompanyID != 0 && period.CompanyID != companyID {
+	period, err := s.repo.LoadPeriodForUpdate(ctx, tx, companyID, run.PeriodID)
+	if errors.Is(err, ErrPeriodNotFound) {
 		err = ErrRunNotFound // the period was assigned to another company since
 	}
 	return run, period, err
@@ -280,7 +261,7 @@ func (s *Service) UpdateChecklist(ctx context.Context, in ChecklistUpdateInput) 
 			next = RunStatusCompleted
 		}
 		if next != run.Status {
-			if err := s.repo.UpdateRunStatus(ctx, tx, run.ID, next); err != nil {
+			if err := s.repo.UpdateRunStatus(ctx, tx, run.CompanyID, run.ID, next); err != nil {
 				return err
 			}
 		}
@@ -309,7 +290,7 @@ func (s *Service) transition(ctx context.Context, in TransitionInput, action str
 		if err := allowed(ctx, tx, run, period); err != nil {
 			return err
 		}
-		if err := s.repo.UpdatePeriodStatus(ctx, tx, period.ID, to, in.ActorID); err != nil {
+		if err := s.repo.UpdatePeriodStatus(ctx, tx, in.CompanyID, period.ID, to, in.ActorID); err != nil {
 			return err
 		}
 		periodID = period.ID
@@ -318,7 +299,7 @@ func (s *Service) transition(ctx context.Context, in TransitionInput, action str
 	if err != nil {
 		return Period{}, err
 	}
-	return s.repo.LoadPeriod(ctx, periodID)
+	return s.repo.LoadPeriod(ctx, in.CompanyID, periodID)
 }
 
 // SoftClose moves an OPEN period to SOFT_CLOSED. It never touches a period in
@@ -359,7 +340,7 @@ func (s *Service) Reopen(ctx context.Context, in TransitionInput) (Period, error
 			if err := s.repo.ResetChecklist(ctx, tx, run.ID); err != nil {
 				return err
 			}
-			return s.repo.UpdateRunStatus(ctx, tx, run.ID, RunStatusInProgress)
+			return s.repo.UpdateRunStatus(ctx, tx, run.CompanyID, run.ID, RunStatusInProgress)
 		case PeriodStatusHardClosed:
 			return ErrPeriodHardClosed
 		}
@@ -388,7 +369,7 @@ func (s *Service) HardClose(ctx context.Context, in TransitionInput) (Period, er
 			indonesian, english := integrity.Describe(problems)
 			return shared.NewValidationError("", "Perbaiki dahulu jurnal bulan ini, atau terima dengan alasan. "+indonesian+" / Correct the entries of this month first, or accept them with a reason. "+english)
 		}
-		return s.repo.UpdateRunStatus(ctx, tx, run.ID, RunStatusCompleted)
+		return s.repo.UpdateRunStatus(ctx, tx, run.CompanyID, run.ID, RunStatusCompleted)
 	})
 }
 

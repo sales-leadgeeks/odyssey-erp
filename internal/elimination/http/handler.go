@@ -117,7 +117,7 @@ func (h *Handler) listRuns(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	periods, err := h.service.RecentPeriods(r.Context(), 12)
+	periods, err := h.service.RecentPeriods(r.Context(), companies(r).Active, 12)
 	if err != nil {
 		h.logger.Error("list periods", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)

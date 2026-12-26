@@ -137,11 +137,16 @@ func (q *Queries) GetTreasuryPaymentPolicy(ctx context.Context, companyID int64)
 }
 
 const getTreasurySupplierBankAccount = `-- name: GetTreasurySupplierBankAccount :one
-SELECT id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at FROM treasury_supplier_bank_accounts WHERE id = $1
+SELECT id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at FROM treasury_supplier_bank_accounts WHERE company_id = $1 AND id = $2
 `
 
-func (q *Queries) GetTreasurySupplierBankAccount(ctx context.Context, id int64) (TreasurySupplierBankAccount, error) {
-	row := q.db.QueryRow(ctx, getTreasurySupplierBankAccount, id)
+type GetTreasurySupplierBankAccountParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
+
+func (q *Queries) GetTreasurySupplierBankAccount(ctx context.Context, arg GetTreasurySupplierBankAccountParams) (TreasurySupplierBankAccount, error) {
+	row := q.db.QueryRow(ctx, getTreasurySupplierBankAccount, arg.CompanyID, arg.ID)
 	var i TreasurySupplierBankAccount
 	err := row.Scan(
 		&i.ID,
@@ -236,7 +241,7 @@ SET verification_status = $2,
     hold_payments = $3,
     approved_by = $4,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $5
 RETURNING id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at
 `
 
@@ -245,6 +250,7 @@ type UpdateTreasurySupplierBankAccountVerificationParams struct {
 	VerificationStatus string      `json:"verification_status"`
 	HoldPayments       bool        `json:"hold_payments"`
 	ApprovedBy         pgtype.Int8 `json:"approved_by"`
+	CompanyID          int64       `json:"company_id"`
 }
 
 func (q *Queries) UpdateTreasurySupplierBankAccountVerification(ctx context.Context, arg UpdateTreasurySupplierBankAccountVerificationParams) (TreasurySupplierBankAccount, error) {
@@ -253,6 +259,7 @@ func (q *Queries) UpdateTreasurySupplierBankAccountVerification(ctx context.Cont
 		arg.VerificationStatus,
 		arg.HoldPayments,
 		arg.ApprovedBy,
+		arg.CompanyID,
 	)
 	var i TreasurySupplierBankAccount
 	err := row.Scan(

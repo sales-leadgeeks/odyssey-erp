@@ -51,7 +51,7 @@ func TestSyncStatementTransportUsesManualImportParserAndChecksum(t *testing.T) {
 	provider := &transactionFeedFake{}
 	service := NewService(repo, imports, map[string]FeedPort{"statement": provider})
 
-	if err := service.SyncStatementTransport(context.Background(), 9, transport); err != nil {
+	if err := service.SyncStatementTransport(context.Background(), 7, 9, transport); err != nil {
 		t.Fatal(err)
 	}
 	if transport.called != 1 || imports.calls != 1 {
@@ -73,7 +73,7 @@ func TestSyncStatementTransportDerivesMissingChecksum(t *testing.T) {
 	provider := &transactionFeedFake{}
 	service := NewService(repo, imports, map[string]FeedPort{"statement": provider})
 
-	if err := service.SyncStatementTransport(context.Background(), 9, transport); err != nil {
+	if err := service.SyncStatementTransport(context.Background(), 7, 9, transport); err != nil {
 		t.Fatal(err)
 	}
 	if imports.hash != hex.EncodeToString(hash[:]) {
@@ -92,7 +92,7 @@ func TestSyncStatementTransportFailsClosedBeforeCreatingRunWithoutProvider(t *te
 	repo := &bankFeedRepoFake{connection: BankConnection{ID: 9, CompanyID: 7, ProviderID: "statement", Status: "ACTIVE"}, accounts: []BankConnectionAccount{{ID: 12, ConnectionID: 9, BankAccountID: 77, ExternalAccountID: "external-1"}}}
 	service := NewService(repo, imports, nil)
 
-	err := service.SyncStatementTransport(context.Background(), 9, transport)
+	err := service.SyncStatementTransport(context.Background(), 7, 9, transport)
 	if !errors.Is(err, ErrProviderUnavailable) {
 		t.Fatalf("SyncStatementTransport() error = %v, want ErrProviderUnavailable", err)
 	}
@@ -114,7 +114,7 @@ func TestSyncStatementTransportValidatesProviderBeforeCreatingRun(t *testing.T) 
 	provider := &transactionFeedFake{validationErr: validationErr}
 	service := NewService(repo, imports, map[string]FeedPort{"statement": provider})
 
-	err := service.SyncStatementTransport(context.Background(), 9, transport)
+	err := service.SyncStatementTransport(context.Background(), 7, 9, transport)
 	if !errors.Is(err, validationErr) {
 		t.Fatalf("SyncStatementTransport() error = %v, want provider validation error", err)
 	}
@@ -139,7 +139,7 @@ func TestSyncStatementTransportDoesNotFetchWhenAnotherSyncOwnsLease(t *testing.T
 	provider := &transactionFeedFake{}
 	service := NewService(repo, imports, map[string]FeedPort{"statement": provider})
 
-	err := service.SyncStatementTransport(context.Background(), 9, transport)
+	err := service.SyncStatementTransport(context.Background(), 7, 9, transport)
 	if !errors.Is(err, ErrSyncInProgress) {
 		t.Fatalf("SyncStatementTransport() error = %v, want ErrSyncInProgress", err)
 	}
@@ -163,7 +163,7 @@ func TestSyncStatementTransportRejectsPreviouslySeenCursorBeforeImportingCyclePa
 	provider := &transactionFeedFake{}
 	service := NewService(repo, imports, map[string]FeedPort{"statement": provider})
 
-	err := service.SyncStatementTransport(context.Background(), 9, transport)
+	err := service.SyncStatementTransport(context.Background(), 7, 9, transport)
 	if err == nil || !strings.Contains(err.Error(), "previously seen cursor") {
 		t.Fatalf("SyncStatementTransport() error = %v, want previously-seen cursor rejection", err)
 	}

@@ -473,10 +473,10 @@ func (s *Service) dispatchLoad(ctx context.Context, loadID int64, vehicleID, dri
 		return fmt.Errorf("failed to mark load dispatched: %w", err)
 	}
 	for _, shipmentID := range shipmentIDs {
-		if err := s.shipments.DispatchShipment(ctx, shipmentID, vehicleID, driverID, carrierID, carrierService); err != nil {
+		if err := s.shipments.DispatchShipment(ctx, load.CompanyID, shipmentID, vehicleID, driverID, carrierID, carrierService); err != nil {
 			return fmt.Errorf("failed to dispatch shipment %d: %w", shipmentID, err)
 		}
-		if err := s.shipments.MarkShipmentInTransit(ctx, shipmentID); err != nil {
+		if err := s.shipments.MarkShipmentInTransit(ctx, load.CompanyID, shipmentID); err != nil {
 			return fmt.Errorf("failed to start shipment %d: %w", shipmentID, err)
 		}
 	}
@@ -497,7 +497,7 @@ func (s *Service) vehicleAllowed(ctx context.Context, load *Load, vehicleID int6
 		if rule.RuleType != RuleTypeVehicleType || rule.VehicleTypeRequired == "" {
 			continue
 		}
-		kind, err := s.shipments.VehicleType(ctx, vehicleID)
+		kind, err := s.shipments.VehicleType(ctx, load.CompanyID, vehicleID)
 		if err != nil {
 			return fmt.Errorf("failed to read vehicle: %w", err)
 		}
@@ -560,7 +560,7 @@ func (s *Service) deliverLoad(ctx context.Context, loadID, actorID int64, delive
 		return fmt.Errorf("failed to mark load delivered: %w", err)
 	}
 	for _, shipmentID := range shipmentIDs {
-		if err := s.shipments.MarkShipmentDelivered(ctx, shipmentID, deliveredAt); err != nil {
+		if err := s.shipments.MarkShipmentDelivered(ctx, load.CompanyID, shipmentID, deliveredAt); err != nil {
 			return fmt.Errorf("failed to deliver shipment %d: %w", shipmentID, err)
 		}
 	}

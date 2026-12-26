@@ -65,7 +65,7 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	category, err := h.service.Get(r.Context(), id)
+	category, err := h.service.Get(r.Context(), shared.ScopeFrom(r.Context()).CompanyID, id)
 	if err != nil {
 		h.logger.Error("get category failed", "error", err, "id", id)
 		http.Error(w, "Category not found", http.StatusNotFound)
@@ -115,7 +115,7 @@ func (h *Handler) EditForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	category, err := h.service.Get(r.Context(), id)
+	category, err := h.service.Get(r.Context(), shared.ScopeFrom(r.Context()).CompanyID, id)
 	if err != nil {
 		h.logger.Error("get category failed", "error", err, "id", id)
 		http.Error(w, "Category not found", http.StatusNotFound)
@@ -145,7 +145,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		Name: r.PostFormValue("name"),
 	}
 
-	err = h.service.Update(r.Context(), id, category)
+	err = h.service.Update(r.Context(), shared.ScopeFrom(r.Context()).CompanyID, id, category)
 	if err != nil {
 		category.ID = id
 		h.logger.Error("update category failed", "error", err, "id", id)

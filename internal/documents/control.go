@@ -267,7 +267,7 @@ func (s *Service) Publish(ctx context.Context, companyID, versionID, actorID int
 	if err != nil {
 		return Document{}, err
 	}
-	return s.repo.GetDocument(ctx, documentID)
+	return s.repo.GetDocument(ctx, companyID, documentID)
 }
 
 // SetArchived takes a document out of use, or brings it back as it was.

@@ -80,18 +80,26 @@ func (r *memoryAPRepo) WithTx(ctx context.Context, fn func(context.Context, TxRe
 	return fn(ctx, &memoryAPTx{repo: r})
 }
 
-func (r *memoryAPRepo) GetAPInvoice(ctx context.Context, id int64) (APInvoice, error) {
+func (r *memoryAPRepo) CompanyOfAPInvoice(_ context.Context, id int64) (int64, error) {
 	inv, ok := r.invoices[id]
-	if !ok {
+	if !ok || inv.CompanyID == nil {
+		return 0, ErrInvoiceNotFound
+	}
+	return *inv.CompanyID, nil
+}
+
+func (r *memoryAPRepo) GetAPInvoice(ctx context.Context, companyID, id int64) (APInvoice, error) {
+	inv, ok := r.invoices[id]
+	if !ok || inv.CompanyID == nil || *inv.CompanyID != companyID {
 		return APInvoice{}, ErrInvoiceNotFound
 	}
 	return inv, nil
 }
 
-func (r *memoryAPRepo) GetAPInvoiceWithDetails(ctx context.Context, id int64) (APInvoiceWithDetails, error) {
-	inv, ok := r.invoices[id]
-	if !ok {
-		return APInvoiceWithDetails{}, ErrInvoiceNotFound
+func (r *memoryAPRepo) GetAPInvoiceWithDetails(ctx context.Context, companyID, id int64) (APInvoiceWithDetails, error) {
+	inv, err := r.GetAPInvoice(ctx, companyID, id)
+	if err != nil {
+		return APInvoiceWithDetails{}, err
 	}
 	lines := append([]APInvoiceLine(nil), r.lines[id]...)
 	allocs := r.allocations[id]
@@ -131,18 +139,6 @@ func (m *memoryAPRepo) CheckDuplicateInvoice(ctx context.Context, supplierID int
 		}
 	}
 	return false, nil
-}
-
-func (m *memoryAPRepo) UpdateAPInvoiceDuplicateStatus(ctx context.Context, id int64, status string) error {
-	for i, inv := range m.invoices {
-		if inv.ID == id {
-			invCopy := inv
-			invCopy.DuplicateStatus = status
-			m.invoices[i] = invCopy
-			return nil
-		}
-	}
-	return errors.New("invoice not found")
 }
 
 func (m *memoryAPRepo) GetActiveMatchingPolicy(ctx context.Context, companyID, supplierID, categoryID *int64) (*MatchingPolicy, error) {
@@ -291,7 +287,7 @@ func (r *memoryAPRepo) CreateAPDebitNotesFromReturn(context.Context, CreateAPDeb
 	return nil, errors.New("not implemented")
 }
 
-func (r *memoryAPRepo) GetAPDebitNote(ctx context.Context, id int64) (*APDebitNote, error) {
+func (r *memoryAPRepo) GetAPDebitNote(ctx context.Context, companyID, id int64) (*APDebitNote, error) {
 	note, ok := r.debitNotes[id]
 	if !ok {
 		return nil, ErrDebitNoteNotFound
@@ -299,8 +295,8 @@ func (r *memoryAPRepo) GetAPDebitNote(ctx context.Context, id int64) (*APDebitNo
 	return note, nil
 }
 
-func (r *memoryAPRepo) GetAPDebitNoteWithDetails(ctx context.Context, id int64) (*APDebitNoteWithDetails, error) {
-	note, err := r.GetAPDebitNote(ctx, id)
+func (r *memoryAPRepo) GetAPDebitNoteWithDetails(ctx context.Context, companyID, id int64) (*APDebitNoteWithDetails, error) {
+	note, err := r.GetAPDebitNote(ctx, companyID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -324,12 +320,16 @@ func (r *memoryAPRepo) ListAPDebitNotes(ctx context.Context, req ListAPDebitNote
 	return notes, nil
 }
 
-func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, id, invoiceID, postedBy int64, amount, _ float64, _ func(context.Context, pgx.Tx, fx.Decimal) error, _ Freer, journal func(context.Context, pgx.Tx) error) error {
-	note, err := r.GetAPDebitNote(ctx, id)
+func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, companyID, id, invoiceID, postedBy int64, amount, _ float64, _ func(context.Context, pgx.Tx, fx.Decimal) error, _ Freer, journal func(context.Context, pgx.Tx) error) error {
+	note, err := r.GetAPDebitNote(ctx, companyID, id)
 	if err != nil {
 		return err
 	}
-	invoice, err := r.GetAPInvoice(ctx, invoiceID)
+	company, err := r.CompanyOfAPInvoice(ctx, invoiceID)
+	if err != nil {
+		return err
+	}
+	invoice, err := r.GetAPInvoice(ctx, company, invoiceID)
 	if err != nil {
 		return err
 	}
@@ -342,8 +342,8 @@ func (r *memoryAPRepo) PostAPDebitNote(ctx context.Context, id, invoiceID, poste
 	return journal(ctx, nil)
 }
 
-func (r *memoryAPRepo) VoidAPDebitNote(ctx context.Context, id, voidedBy int64, reason string) error {
-	note, err := r.GetAPDebitNote(ctx, id)
+func (r *memoryAPRepo) VoidAPDebitNote(ctx context.Context, companyID, id, voidedBy int64, reason string) error {
+	note, err := r.GetAPDebitNote(ctx, companyID, id)
 	if err != nil {
 		return err
 	}
@@ -403,7 +403,7 @@ func (tx *memoryAPTx) CreateAPInvoiceLine(ctx context.Context, input CreateAPInv
 	return nil
 }
 
-func (tx *memoryAPTx) UpdateAPStatus(ctx context.Context, id int64, status APInvoiceStatus) error {
+func (tx *memoryAPTx) UpdateAPStatus(ctx context.Context, _, id int64, status APInvoiceStatus) error {
 	inv, ok := tx.repo.invoices[id]
 	if !ok {
 		return ErrInvoiceNotFound
@@ -448,7 +448,8 @@ func (tx *memoryAPTx) PGXTx() pgx.Tx { return nil }
 func (tx *memoryAPTx) LockInvoices(ctx context.Context, ids []int64) (map[int64]LockedInvoice, error) {
 	locked := map[int64]LockedInvoice{}
 	for _, id := range ids {
-		detail, err := tx.repo.GetAPInvoiceWithDetails(ctx, id)
+		company, _ := tx.repo.CompanyOfAPInvoice(ctx, id)
+		detail, err := tx.repo.GetAPInvoiceWithDetails(ctx, company, id)
 		if err != nil {
 			continue
 		}
@@ -526,10 +527,6 @@ func (t *memoryAPTx) UpdateAPExceptionStatusForCompany(ctx context.Context, comp
 	return nil
 }
 
-func (t *memoryAPTx) ResolveAPException(ctx context.Context, id int64, status string, resolvedBy int64, comment string) error {
-	return nil
-}
-
 func (t *memoryAPTx) ResolveAPExceptionForCompany(ctx context.Context, companyID, id int64, status string, resolvedBy int64, comment string) error {
 	return nil
 }
@@ -539,7 +536,7 @@ func (t *memoryAPTx) GetActiveMatchingPolicy(ctx context.Context) (MatchingPolic
 }
 
 func (t *memoryAPTx) CloseSupersededExceptions(context.Context, int64, *int64) error { return nil }
-func (t *memoryAPTx) HoldForPosting(ctx context.Context, invoiceID int64) (APInvoiceStatus, *Standing, error) {
+func (t *memoryAPTx) HoldForPosting(ctx context.Context, _, invoiceID int64) (APInvoiceStatus, *Standing, error) {
 	standing, err := t.repo.Standing(ctx, invoiceID)
 	return t.repo.invoices[invoiceID].Status, standing, err
 }
@@ -576,25 +573,29 @@ func (s *stubProcRepo) WithTx(ctx context.Context, fn func(context.Context, proc
 	return errors.New("not implemented")
 }
 
-func (s *stubProcRepo) GetPR(ctx context.Context, id int64) (procurement.PurchaseRequest, []procurement.PRLine, error) {
+func (s *stubProcRepo) GetPR(ctx context.Context, _, id int64) (procurement.PurchaseRequest, []procurement.PRLine, error) {
 	return procurement.PurchaseRequest{}, nil, procurement.ErrNotFound
 }
 
-func (s *stubProcRepo) GetPO(ctx context.Context, id int64) (procurement.PurchaseOrder, []procurement.POLine, error) {
+func (s *stubProcRepo) GetPO(ctx context.Context, companyID, id int64) (procurement.PurchaseOrder, []procurement.POLine, error) {
 	po, ok := s.pos[id]
-	if !ok {
+	if !ok || po.CompanyID != companyID {
 		return procurement.PurchaseOrder{}, nil, procurement.ErrNotFound
 	}
 	return po, append([]procurement.POLine(nil), s.poLines[id]...), nil
+}
+
+func (s *stubProcRepo) CompanyOfOrder(_ context.Context, id int64) (int64, error) {
+	return s.pos[id].CompanyID, nil
 }
 
 func (*stubProcRepo) GRNCurrencies(context.Context, int64, int64) (string, string, error) {
 	return "IDR", "IDR", nil
 }
 
-func (s *stubProcRepo) GetGRN(ctx context.Context, id int64) (procurement.GoodsReceipt, []procurement.GRNLine, error) {
+func (s *stubProcRepo) GetGRN(ctx context.Context, companyID, id int64) (procurement.GoodsReceipt, []procurement.GRNLine, error) {
 	grn, ok := s.grns[id]
-	if !ok {
+	if !ok || grn.CompanyID != companyID {
 		return procurement.GoodsReceipt{}, nil, procurement.ErrNotFound
 	}
 	return grn, append([]procurement.GRNLine(nil), s.grnLines[id]...), nil

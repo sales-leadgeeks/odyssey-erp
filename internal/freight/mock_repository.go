@@ -128,7 +128,7 @@ func (m *MockRepository) ListRateSurcharges(ctx context.Context, rateCardID int6
 	return list, nil
 }
 
-func (m *MockRepository) DeleteRateSurcharge(ctx context.Context, surchargeID int64) error {
+func (m *MockRepository) DeleteRateSurcharge(ctx context.Context, companyID, surchargeID int64) error {
 	return nil
 }
 

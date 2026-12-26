@@ -139,11 +139,16 @@ SELECT id, doc_number, company_id, sales_order_id, warehouse_id, customer_id,
        notes, created_by, confirmed_by, confirmed_at, delivered_at,
        created_at, updated_at
 FROM delivery_orders
-WHERE id = $1
+WHERE company_id = $1 AND id = $2
 `
 
-func (q *Queries) GetByID(ctx context.Context, id int64) (DeliveryOrder, error) {
-	row := q.db.QueryRow(ctx, getByID, id)
+type GetByIDParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
+
+func (q *Queries) GetByID(ctx context.Context, arg GetByIDParams) (DeliveryOrder, error) {
+	row := q.db.QueryRow(ctx, getByID, arg.CompanyID, arg.ID)
 	var i DeliveryOrder
 	err := row.Scan(
 		&i.ID,
@@ -355,8 +360,13 @@ func (q *Queries) GetLinesWithDetails(ctx context.Context, deliveryOrderID int64
 const getSalesOrderDetails = `-- name: GetSalesOrderDetails :one
 SELECT id, doc_number, company_id, customer_id, status
 FROM sales_orders
-WHERE id = $1
+WHERE company_id = $1 AND id = $2
 `
+
+type GetSalesOrderDetailsParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 type GetSalesOrderDetailsRow struct {
 	ID         int64            `json:"id"`
@@ -366,8 +376,8 @@ type GetSalesOrderDetailsRow struct {
 	Status     SalesOrderStatus `json:"status"`
 }
 
-func (q *Queries) GetSalesOrderDetails(ctx context.Context, id int64) (GetSalesOrderDetailsRow, error) {
-	row := q.db.QueryRow(ctx, getSalesOrderDetails, id)
+func (q *Queries) GetSalesOrderDetails(ctx context.Context, arg GetSalesOrderDetailsParams) (GetSalesOrderDetailsRow, error) {
+	row := q.db.QueryRow(ctx, getSalesOrderDetails, arg.CompanyID, arg.ID)
 	var i GetSalesOrderDetailsRow
 	err := row.Scan(
 		&i.ID,
@@ -399,7 +409,7 @@ INNER JOIN customers c ON c.id = dor.customer_id
 INNER JOIN users u_created ON u_created.id = dor.created_by
 LEFT JOIN users u_confirmed ON u_confirmed.id = dor.confirmed_by
 LEFT JOIN delivery_order_lines dol ON dol.delivery_order_id = dor.id
-WHERE dor.id = $1
+WHERE dor.company_id = $1 AND dor.id = $2
 GROUP BY dor.id, dor.doc_number, dor.company_id, dor.sales_order_id, dor.warehouse_id,
             dor.customer_id, dor.delivery_date, dor.status, dor.driver_name,
             dor.vehicle_number, dor.tracking_number, dor.notes, dor.created_by,
@@ -407,6 +417,11 @@ GROUP BY dor.id, dor.doc_number, dor.company_id, dor.sales_order_id, dor.warehou
             dor.created_at, dor.updated_at, so.doc_number, w.name, c.name,
             u_created.email, u_confirmed.email
 `
+
+type GetWithDetailsParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 type GetWithDetailsRow struct {
 	ID               int64               `json:"id"`
@@ -436,8 +451,8 @@ type GetWithDetailsRow struct {
 	TotalQuantity    pgtype.Numeric      `json:"total_quantity"`
 }
 
-func (q *Queries) GetWithDetails(ctx context.Context, id int64) (GetWithDetailsRow, error) {
-	row := q.db.QueryRow(ctx, getWithDetails, id)
+func (q *Queries) GetWithDetails(ctx context.Context, arg GetWithDetailsParams) (GetWithDetailsRow, error) {
+	row := q.db.QueryRow(ctx, getWithDetails, arg.CompanyID, arg.ID)
 	var i GetWithDetailsRow
 	err := row.Scan(
 		&i.ID,
@@ -537,8 +552,13 @@ func (q *Queries) LockDeliveryOrderLines(ctx context.Context, deliveryOrderID in
 }
 
 const lockReturnDeliveryOrder = `-- name: LockReturnDeliveryOrder :one
-SELECT id, status FROM return_delivery_orders WHERE id = $1 FOR UPDATE
+SELECT id, status FROM return_delivery_orders WHERE company_id = $1 AND id = $2 FOR UPDATE
 `
+
+type LockReturnDeliveryOrderParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+}
 
 type LockReturnDeliveryOrderRow struct {
 	ID     int64                     `json:"id"`
@@ -546,8 +566,8 @@ type LockReturnDeliveryOrderRow struct {
 }
 
 // Locks the return row before its credit-note check and status change.
-func (q *Queries) LockReturnDeliveryOrder(ctx context.Context, id int64) (LockReturnDeliveryOrderRow, error) {
-	row := q.db.QueryRow(ctx, lockReturnDeliveryOrder, id)
+func (q *Queries) LockReturnDeliveryOrder(ctx context.Context, arg LockReturnDeliveryOrderParams) (LockReturnDeliveryOrderRow, error) {
+	row := q.db.QueryRow(ctx, lockReturnDeliveryOrder, arg.CompanyID, arg.ID)
 	var i LockReturnDeliveryOrderRow
 	err := row.Scan(&i.ID, &i.Status)
 	return i, err
@@ -658,38 +678,5 @@ type UpdateLineQuantityParams struct {
 
 func (q *Queries) UpdateLineQuantity(ctx context.Context, arg UpdateLineQuantityParams) error {
 	_, err := q.db.Exec(ctx, updateLineQuantity, arg.QuantityDelivered, arg.UpdatedAt, arg.ID)
-	return err
-}
-
-const updateStatus = `-- name: UpdateStatus :exec
-UPDATE delivery_orders
-SET status = $2, updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateStatusParams struct {
-	ID     int64               `json:"id"`
-	Status DeliveryOrderStatus `json:"status"`
-}
-
-func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) error {
-	_, err := q.db.Exec(ctx, updateStatus, arg.ID, arg.Status)
-	return err
-}
-
-const updateStatusConfirmed = `-- name: UpdateStatusConfirmed :exec
-UPDATE delivery_orders
-SET status = $2, confirmed_by = $3, confirmed_at = NOW(), updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateStatusConfirmedParams struct {
-	ID          int64               `json:"id"`
-	Status      DeliveryOrderStatus `json:"status"`
-	ConfirmedBy pgtype.Int8         `json:"confirmed_by"`
-}
-
-func (q *Queries) UpdateStatusConfirmed(ctx context.Context, arg UpdateStatusConfirmedParams) error {
-	_, err := q.db.Exec(ctx, updateStatusConfirmed, arg.ID, arg.Status, arg.ConfirmedBy)
 	return err
 }

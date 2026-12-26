@@ -18,11 +18,11 @@ SET verification_status = $2,
     hold_payments = $3,
     approved_by = $4,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $5
 RETURNING *;
 
 -- name: GetTreasurySupplierBankAccount :one
-SELECT * FROM treasury_supplier_bank_accounts WHERE id = $1;
+SELECT * FROM treasury_supplier_bank_accounts WHERE company_id = $1 AND id = $2;
 
 -- name: ListTreasurySupplierBankAccounts :many
 SELECT * FROM treasury_supplier_bank_accounts 

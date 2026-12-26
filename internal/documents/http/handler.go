@@ -237,7 +237,7 @@ func (h *Handler) versionsPage(w http.ResponseWriter, r *http.Request, page, tit
 		h.refuse(w, r, err)
 		return
 	}
-	classification, err := h.service.GetClassification(r.Context(), doc.ClassificationID)
+	classification, err := h.service.GetClassification(r.Context(), doc.CompanyID, doc.ClassificationID)
 	if err != nil {
 		h.refuse(w, r, err)
 		return
@@ -335,7 +335,7 @@ func (h *Handler) downloadVersion(w http.ResponseWriter, r *http.Request) {
 	documentID := parseInt64(chi.URLParam(r, "id"))
 	versionID := parseInt64(chi.URLParam(r, "versionID"))
 	companyID := currentCompany(r)
-	version, err := h.service.GetVersion(r.Context(), versionID)
+	version, err := h.service.GetVersion(r.Context(), companyID, versionID)
 	if err != nil {
 		if errors.Is(err, documents.ErrDocumentVersionNotFound) {
 			http.NotFound(w, r)
@@ -347,12 +347,12 @@ func (h *Handler) downloadVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	// Another company's version, or a version of another document, is
 	// indistinguishable from a missing one.
-	if companyID <= 0 || version.CompanyID != companyID || version.DocumentID != documentID {
+	if version.DocumentID != documentID {
 		http.NotFound(w, r)
 		return
 	}
 
-	reader, _, contentType, err := h.service.DownloadVersion(r.Context(), versionID, currentUser(r), clientIP(r), r.UserAgent())
+	reader, _, contentType, err := h.service.DownloadVersion(r.Context(), companyID, versionID, currentUser(r), clientIP(r), r.UserAgent())
 	if errors.Is(err, documents.ErrDisposed) {
 		shared.WriteHTTPError(w, http.StatusGone, shared.UserSafeMessage(err))
 		return
@@ -388,12 +388,8 @@ func (h *Handler) downloadVersion(w http.ResponseWriter, r *http.Request) {
 // it belongs to the {id} document of the current company.
 func (h *Handler) versionOfDocument(r *http.Request) (documents.DocumentVersion, bool) {
 	documentID := parseInt64(chi.URLParam(r, "id"))
-	version, err := h.service.GetVersion(r.Context(), parseInt64(chi.URLParam(r, "versionID")))
-	if err != nil {
-		return documents.DocumentVersion{}, false
-	}
-	companyID := currentCompany(r)
-	if companyID <= 0 || version.CompanyID != companyID || version.DocumentID != documentID {
+	version, err := h.service.GetVersion(r.Context(), currentCompany(r), parseInt64(chi.URLParam(r, "versionID")))
+	if err != nil || version.DocumentID != documentID {
 		return documents.DocumentVersion{}, false
 	}
 	return version, true
@@ -780,13 +776,13 @@ func (h *Handler) processOCR(w http.ResponseWriter, r *http.Request) {
 		shared.JSONErrorFrom(w, http.StatusServiceUnavailable, errors.New("documents: OCR worker is not configured"))
 		return
 	}
-	version, err := h.service.GetVersion(r.Context(), versionID)
+	companyID := currentCompany(r)
+	version, err := h.service.GetVersion(r.Context(), companyID, versionID)
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusNotFound, err)
 		return
 	}
-	companyID := currentCompany(r)
-	if companyID <= 0 || version.CompanyID != companyID || version.BlobID == nil {
+	if version.BlobID == nil {
 		shared.JSONErrorFrom(w, http.StatusBadRequest, errors.New("documents: version is not available for this company"))
 		return
 	}
@@ -795,7 +791,7 @@ func (h *Handler) processOCR(w http.ResponseWriter, r *http.Request) {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return
 	}
-	if _, err := h.jobs.EnqueueDocumentOCR(r.Context(), jobID); err != nil {
+	if _, err := h.jobs.EnqueueDocumentOCR(r.Context(), companyID, jobID); err != nil {
 		shared.JSONErrorFrom(w, http.StatusServiceUnavailable, err)
 		return
 	}
@@ -810,7 +806,7 @@ func (h *Handler) createCollaborationSession(w http.ResponseWriter, r *http.Requ
 	}
 	in.CompanyID = currentCompany(r)
 	in.HostUserID = currentUser(r)
-	if version, err := h.service.GetVersion(r.Context(), in.VersionID); err != nil || version.DocumentID != opened(r).ID {
+	if version, err := h.service.GetVersion(r.Context(), in.CompanyID, in.VersionID); err != nil || version.DocumentID != opened(r).ID {
 		shared.JSONErrorFrom(w, http.StatusNotFound, documents.ErrDocumentVersionNotFound)
 		return
 	}

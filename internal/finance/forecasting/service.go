@@ -45,6 +45,7 @@ type CreateForecastRunInput struct {
 }
 
 type ForecastRunStatusUpdate struct {
+	CompanyID    int64
 	ID           int64
 	Status       string
 	CompletedAt  time.Time
@@ -189,20 +190,20 @@ func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenari
 
 	allFlows, err := s.readFlows(ctx, companyID, scenarioID, startDate, endDate)
 	if err != nil {
-		return s.failRun(ctx, run.ID, err)
+		return s.failRun(ctx, run, err)
 	}
 	baseCurrency, err := s.companyBaseCurrency(ctx, companyID)
 	if err != nil {
-		return s.failRun(ctx, run.ID, err)
+		return s.failRun(ctx, run, err)
 	}
 	fxSnapshot, err := s.buildFXSnapshot(ctx, baseCurrency, startDate, allFlows)
 	if err != nil {
-		return s.failRun(ctx, run.ID, err)
+		return s.failRun(ctx, run, err)
 	}
 
 	currencies, openingBalances, dailyFlows, err := aggregateFlows(startDate, endDate, baseCurrency, allFlows)
 	if err != nil {
-		return s.failRun(ctx, run.ID, err)
+		return s.failRun(ctx, run, err)
 	}
 
 	for _, currency := range currencies {
@@ -223,7 +224,7 @@ func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenari
 				ClosingBalance: closing,
 			})
 			if err != nil {
-				return s.failRun(ctx, run.ID, fmt.Errorf("failed to create daily bucket: %w", err))
+				return s.failRun(ctx, run, fmt.Errorf("failed to create daily bucket: %w", err))
 			}
 			for _, line := range day.lines {
 				if _, err := s.repo.CreateForecastSourceLine(ctx, CreateForecastSourceLineInput{
@@ -236,7 +237,7 @@ func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenari
 					ExpectedDate:  line.Date,
 					Certainty:     string(line.Certainty),
 				}); err != nil {
-					return s.failRun(ctx, run.ID, fmt.Errorf("failed to create source line: %w", err))
+					return s.failRun(ctx, run, fmt.Errorf("failed to create source line: %w", err))
 				}
 			}
 			opening = closing
@@ -245,9 +246,10 @@ func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenari
 
 	snapshotBytes, err := json.Marshal(fxSnapshot)
 	if err != nil {
-		return s.failRun(ctx, run.ID, fmt.Errorf("failed to encode FX snapshot: %w", err))
+		return s.failRun(ctx, run, fmt.Errorf("failed to encode FX snapshot: %w", err))
 	}
 	return s.repo.UpdateForecastRunStatus(ctx, ForecastRunStatusUpdate{
+		CompanyID:   run.CompanyID,
 		ID:          run.ID,
 		Status:      "COMPLETED",
 		CompletedAt: s.now(),
@@ -455,9 +457,10 @@ func dateOnlyUTC(value time.Time) time.Time {
 	return shared.BusinessDate(value) // also of a date, which is midnight in UTC
 }
 
-func (s *Service) failRun(ctx context.Context, runID int64, err error) error {
+func (s *Service) failRun(ctx context.Context, run ForecastRun, err error) error {
 	_ = s.repo.UpdateForecastRunStatus(ctx, ForecastRunStatusUpdate{
-		ID:           runID,
+		CompanyID:    run.CompanyID,
+		ID:           run.ID,
 		Status:       "INCOMPLETE",
 		CompletedAt:  s.now(),
 		ErrorDetails: err.Error(),

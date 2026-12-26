@@ -10,11 +10,16 @@ import (
 )
 
 const getBankAccount = `-- name: GetBankAccount :one
-SELECT id, company_id, name, account_number, currency, gl_account_id, initial_balance, is_active, created_at, updated_at FROM bank_accounts WHERE id = $1
+SELECT id, company_id, name, account_number, currency, gl_account_id, initial_balance, is_active, created_at, updated_at FROM bank_accounts WHERE id = $1 AND company_id = $2
 `
 
-func (q *Queries) GetBankAccount(ctx context.Context, id int64) (BankAccount, error) {
-	row := q.db.QueryRow(ctx, getBankAccount, id)
+type GetBankAccountParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetBankAccount(ctx context.Context, arg GetBankAccountParams) (BankAccount, error) {
+	row := q.db.QueryRow(ctx, getBankAccount, arg.ID, arg.CompanyID)
 	var i BankAccount
 	err := row.Scan(
 		&i.ID,

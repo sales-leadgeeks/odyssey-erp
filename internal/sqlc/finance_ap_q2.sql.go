@@ -592,12 +592,19 @@ func (q *Queries) LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOf
 }
 
 const lockOrderForPosting = `-- name: LockOrderForPosting :exec
-SELECT 1 FROM pos p JOIN ap_invoices i ON i.po_id = p.id AND (i.company_id = p.company_id OR p.company_id IS NULL OR i.company_id IS NULL) WHERE i.id = $1 FOR UPDATE OF p
+SELECT 1 FROM pos p JOIN ap_invoices i ON i.po_id = p.id AND (i.company_id = p.company_id OR p.company_id IS NULL OR i.company_id IS NULL)
+JOIN suppliers s ON s.id = i.supplier_id
+WHERE i.id = $1 AND COALESCE(i.company_id, s.company_id) = $2::bigint FOR UPDATE OF p
 `
 
+type LockOrderForPostingParams struct {
+	InvoiceID int64 `json:"invoice_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
 // One invoice of an order is posted at a time.
-func (q *Queries) LockOrderForPosting(ctx context.Context, invoiceID int64) error {
-	_, err := q.db.Exec(ctx, lockOrderForPosting, invoiceID)
+func (q *Queries) LockOrderForPosting(ctx context.Context, arg LockOrderForPostingParams) error {
+	_, err := q.db.Exec(ctx, lockOrderForPosting, arg.InvoiceID, arg.CompanyID)
 	return err
 }
 

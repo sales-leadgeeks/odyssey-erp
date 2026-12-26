@@ -34,12 +34,9 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (BoardPack, err
 	if err != nil {
 		return BoardPack{}, err
 	}
-	period, err := s.repo.GetPeriod(ctx, req.PeriodID)
+	period, err := s.repo.GetPeriod(ctx, company.ID, req.PeriodID)
 	if err != nil {
 		return BoardPack{}, err
-	}
-	if period.CompanyID != 0 && period.CompanyID != company.ID {
-		return BoardPack{}, fmt.Errorf("boardpack: periode tidak dimiliki company")
 	}
 	tpl, err := s.repo.GetTemplate(ctx, req.TemplateID)
 	if err != nil {
@@ -84,21 +81,21 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]BoardPack, err
 	return s.repo.ListBoardPacks(ctx, filter)
 }
 
-// Get loads a single board pack.
-func (s *Service) Get(ctx context.Context, id int64) (BoardPack, error) {
-	return s.repo.GetBoardPack(ctx, id)
+// Get loads a board pack of the company.
+func (s *Service) Get(ctx context.Context, companyID, id int64) (BoardPack, error) {
+	return s.repo.GetBoardPack(ctx, companyID, id)
 }
 
-// GetForCompany loads a board pack of the company.
-func (s *Service) GetForCompany(ctx context.Context, companyID, id int64) (BoardPack, error) {
-	pack, err := s.repo.GetBoardPack(ctx, id)
-	if err != nil {
-		return BoardPack{}, err
+// GetQueued loads the board pack of a task. Tasks of an earlier release name no company, and
+// find it first.
+func (s *Service) GetQueued(ctx context.Context, companyID, id int64) (BoardPack, error) {
+	if companyID == 0 {
+		var err error
+		if companyID, err = s.repo.CompanyOfBoardPack(ctx, id); err != nil {
+			return BoardPack{}, err
+		}
 	}
-	if companyID <= 0 || pack.CompanyID != companyID {
-		return BoardPack{}, ErrBoardPackNotFound
-	}
-	return pack, nil
+	return s.repo.GetBoardPack(ctx, companyID, id)
 }
 
 // ListTemplates enumerates available templates for UI consumption.
@@ -117,24 +114,24 @@ func (s *Service) ListVarianceSnapshots(ctx context.Context, companyID int64, li
 }
 
 // MarkInProgress transitions a pack to in-progress.
-func (s *Service) MarkInProgress(ctx context.Context, id int64) error {
-	return s.repo.MarkInProgress(ctx, id)
+func (s *Service) MarkInProgress(ctx context.Context, companyID, id int64) error {
+	return s.repo.MarkInProgress(ctx, companyID, id)
 }
 
 // MarkReady persists the generated artefact and refreshed metadata.
 func (s *Service) MarkReady(ctx context.Context, pack BoardPack, filePath string, fileSize int64, pageCount *int, extraMeta map[string]any) (BoardPack, error) {
 	merged := mergeMetadata(pack.Metadata, extraMeta)
-	if err := s.repo.MarkReady(ctx, pack.ID, filePath, fileSize, pageCount, s.now(), merged); err != nil {
+	if err := s.repo.MarkReady(ctx, pack.CompanyID, pack.ID, filePath, fileSize, pageCount, s.now(), merged); err != nil {
 		return BoardPack{}, err
 	}
-	return s.repo.GetBoardPack(ctx, pack.ID)
+	return s.repo.GetBoardPack(ctx, pack.CompanyID, pack.ID)
 }
 
 // MarkFailed updates the record when generation fails.
-func (s *Service) MarkFailed(ctx context.Context, id int64, errMessage string) error {
+func (s *Service) MarkFailed(ctx context.Context, companyID, id int64, errMessage string) error {
 	errMessage = strings.TrimSpace(errMessage)
 	if errMessage == "" {
 		errMessage = "unknown error"
 	}
-	return s.repo.MarkFailed(ctx, id, errMessage)
+	return s.repo.MarkFailed(ctx, companyID, id, errMessage)
 }

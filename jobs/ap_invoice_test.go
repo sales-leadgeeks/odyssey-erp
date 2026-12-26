@@ -29,7 +29,7 @@ type apProcessFake struct {
 	calls int
 }
 
-func (f *apProcessFake) Process(context.Context, int64, int64) error {
+func (f *apProcessFake) Process(context.Context, int64, int64, int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -49,7 +49,7 @@ func (f *apProcessFake) Calls() int {
 
 func apInvoiceTask(t *testing.T, invoiceID, createdBy int64) *asynq.Task {
 	t.Helper()
-	payload, err := json.Marshal(ProcessAPInvoicePayload{InvoiceID: invoiceID, CreatedBy: createdBy})
+	payload, err := json.Marshal(ProcessAPInvoicePayload{CompanyID: 3, InvoiceID: invoiceID, CreatedBy: createdBy})
 	require.NoError(t, err)
 	return asynq.NewTask(TaskProcessAPInvoice, payload)
 }
@@ -98,8 +98,8 @@ func TestEnqueueProcessAPInvoiceUsesStableTaskID(t *testing.T) {
 	client := asynq.NewClient(redisOpts)
 	t.Cleanup(func() { _ = client.Close() })
 
-	require.NoError(t, EnqueueProcessAPInvoice(client, 42, 7))
-	require.NoError(t, EnqueueProcessAPInvoice(client, 42, 7), "duplicate enqueue must collapse to nil")
+	require.NoError(t, EnqueueProcessAPInvoice(client, 3, 42, 7))
+	require.NoError(t, EnqueueProcessAPInvoice(client, 3, 42, 7), "duplicate enqueue must collapse to nil")
 
 	inspector := asynq.NewInspector(redisOpts)
 	t.Cleanup(func() { _ = inspector.Close() })
@@ -138,7 +138,7 @@ func TestWorkerArchivesForgedAPActorWithoutRetry(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- worker.Run(ctx) }()
 
-	require.NoError(t, EnqueueProcessAPInvoice(client, 9, 999))
+	require.NoError(t, EnqueueProcessAPInvoice(client, 3, 9, 999))
 
 	inspector := asynq.NewInspector(redisOpts)
 	t.Cleanup(func() { _ = inspector.Close() })
@@ -181,7 +181,7 @@ func runAPWorker(t *testing.T, fake *apProcessFake, invoiceID int64) *asynq.Insp
 
 	client := asynq.NewClient(redisOpts)
 	t.Cleanup(func() { _ = client.Close() })
-	require.NoError(t, EnqueueProcessAPInvoice(client, invoiceID, 1))
+	require.NoError(t, EnqueueProcessAPInvoice(client, 3, invoiceID, 1))
 
 	inspector := asynq.NewInspector(redisOpts)
 	t.Cleanup(func() { _ = inspector.Close() })
@@ -225,18 +225,20 @@ func TestEnqueueProcessAPInvoiceFailsClosedBeforeQueueUse(t *testing.T) {
 	tests := []struct {
 		name        string
 		client      *asynq.Client
+		companyID   int64
 		invoiceID   int64
 		createdBy   int64
 		wantMessage string
 	}{
-		{name: "queue client", invoiceID: 7, createdBy: 11, wantMessage: "queue client"},
-		{name: "invoice id", client: &asynq.Client{}, createdBy: 11, wantMessage: "invoice id"},
-		{name: "creator", client: &asynq.Client{}, invoiceID: 7, wantMessage: "creator"},
+		{name: "queue client", companyID: 3, invoiceID: 7, createdBy: 11, wantMessage: "queue client"},
+		{name: "company", client: &asynq.Client{}, invoiceID: 7, createdBy: 11, wantMessage: "company"},
+		{name: "invoice id", client: &asynq.Client{}, companyID: 3, createdBy: 11, wantMessage: "invoice id"},
+		{name: "creator", client: &asynq.Client{}, companyID: 3, invoiceID: 7, wantMessage: "creator"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := EnqueueProcessAPInvoice(tt.client, tt.invoiceID, tt.createdBy)
+			err := EnqueueProcessAPInvoice(tt.client, tt.companyID, tt.invoiceID, tt.createdBy)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), tt.wantMessage)
 		})
@@ -249,8 +251,8 @@ func TestEnqueueProcessAPInvoiceDeduplicatesByInvoiceID(t *testing.T) {
 	client := asynq.NewClient(redisOpts)
 	t.Cleanup(func() { _ = client.Close() })
 
-	require.NoError(t, EnqueueProcessAPInvoice(client, 7, 11))
-	require.NoError(t, EnqueueProcessAPInvoice(client, 7, 12))
+	require.NoError(t, EnqueueProcessAPInvoice(client, 3, 7, 11))
+	require.NoError(t, EnqueueProcessAPInvoice(client, 3, 7, 12))
 
 	inspector := asynq.NewInspector(redisOpts)
 	t.Cleanup(func() { _ = inspector.Close() })
@@ -262,10 +264,10 @@ func TestEnqueueProcessAPInvoiceDeduplicatesByInvoiceID(t *testing.T) {
 }
 
 func TestHandleProcessAPInvoiceRejectsUnconfiguredOrInvalidTasks(t *testing.T) {
-	processor := func(context.Context, int64, int64) error { return nil }
+	processor := func(context.Context, int64, int64, int64) error { return nil }
 	tests := []struct {
 		name string
-		fn   func(context.Context, int64, int64) error
+		fn   func(context.Context, int64, int64, int64) error
 		task *asynq.Task
 	}{
 		{name: "processor", task: asynq.NewTask(TaskProcessAPInvoice, []byte(`{"invoice_id":7,"created_by":11}`))},
@@ -285,14 +287,16 @@ func TestHandleProcessAPInvoiceRejectsUnconfiguredOrInvalidTasks(t *testing.T) {
 }
 
 func TestHandleProcessAPInvoicePassesValidatedPayload(t *testing.T) {
-	var gotInvoiceID, gotCreatedBy int64
-	processor := func(_ context.Context, invoiceID, createdBy int64) error {
-		gotInvoiceID, gotCreatedBy = invoiceID, createdBy
+	var got [3]int64
+	processor := func(_ context.Context, companyID, invoiceID, createdBy int64) error {
+		got = [3]int64{companyID, invoiceID, createdBy}
 		return nil
 	}
-	task := asynq.NewTask(TaskProcessAPInvoice, []byte(`{"invoice_id":7,"created_by":11}`))
-
-	require.NoError(t, HandleProcessAPInvoice(processor)(context.Background(), task))
-	require.Equal(t, int64(7), gotInvoiceID)
-	require.Equal(t, int64(11), gotCreatedBy)
+	for payload, want := range map[string][3]int64{
+		`{"company_id":3,"invoice_id":7,"created_by":11}`: {3, 7, 11},
+		`{"invoice_id":7,"created_by":11}`:                {0, 7, 11}, // queued by an earlier release
+	} {
+		require.NoError(t, HandleProcessAPInvoice(processor)(context.Background(), asynq.NewTask(TaskProcessAPInvoice, []byte(payload))))
+		require.Equal(t, want, got)
+	}
 }

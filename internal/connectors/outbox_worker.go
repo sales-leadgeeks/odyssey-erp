@@ -87,7 +87,7 @@ func (w *OutboxWorker) ProcessPending(ctx context.Context, limit int32) error {
 // command then stays unclaimed for a later sweep. Execution failures are
 // recorded on the command row, not returned.
 func (w *OutboxWorker) processCommand(ctx context.Context, pending *OutboxCommand) error {
-	claimed, err := w.repo.ClaimOutboxCommand(ctx, pending.ID)
+	claimed, err := w.repo.ClaimOutboxCommand(ctx, pending.CompanyID, pending.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Another run owns the command, it is not due yet, or it is exhausted.
 		return nil
@@ -132,7 +132,7 @@ func (w *OutboxWorker) processCommand(ctx context.Context, pending *OutboxComman
 			}
 		}
 	}
-	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{ID: sqlCmd.ID, State: "completed", NextAttempt: time.Now()}); err != nil {
+	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: "completed", NextAttempt: time.Now()}); err != nil {
 		w.logger.Error("connector outbox completion update failed", slog.Int64("outbox_id", sqlCmd.ID), slog.Any("error", err))
 	}
 	return nil
@@ -156,7 +156,7 @@ func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, e
 		nextAttempt = time.Now().Add(backoffDuration)
 	}
 
-	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt}); err != nil {
+	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt}); err != nil {
 		w.logger.Error("connector outbox failure update failed", slog.Int64("outbox_id", sqlCmd.ID), slog.Any("error", err))
 		return
 	}

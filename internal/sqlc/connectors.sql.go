@@ -17,7 +17,7 @@ SET state = 'processing',
     attempts = attempts + 1,
     next_attempt = NOW() + INTERVAL '10 minutes',
     updated_at = NOW()
-WHERE o.id = $1
+WHERE o.id = $1 AND o.company_id = $2
   AND state IN ('pending', 'processing')
   AND next_attempt <= NOW()
   AND attempts < 5
@@ -25,10 +25,15 @@ WHERE o.id = $1
 RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at
 `
 
+type ClaimOutboxCommandParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
 // Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 // attempts and leases the row for 10 minutes so an overlapping sweep skips it.
-func (q *Queries) ClaimOutboxCommand(ctx context.Context, id int64) (ConnectorOutboxCommand, error) {
-	row := q.db.QueryRow(ctx, claimOutboxCommand, id)
+func (q *Queries) ClaimOutboxCommand(ctx context.Context, arg ClaimOutboxCommandParams) (ConnectorOutboxCommand, error) {
+	row := q.db.QueryRow(ctx, claimOutboxCommand, arg.ID, arg.CompanyID)
 	var i ConnectorOutboxCommand
 	err := row.Scan(
 		&i.ID,
@@ -532,17 +537,6 @@ func (q *Queries) ListConnections(ctx context.Context, companyID int64) ([]Conne
 	return items, nil
 }
 
-const markInboxEventProcessed = `-- name: MarkInboxEventProcessed :exec
-UPDATE connector_inbox_events
-SET processed = true, processed_at = NOW()
-WHERE id = $1
-`
-
-func (q *Queries) MarkInboxEventProcessed(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, markInboxEventProcessed, id)
-	return err
-}
-
 const updateConnectionStatus = `-- name: UpdateConnectionStatus :one
 UPDATE connector_connections
 SET status = $2, last_error = $3, updated_at = NOW()
@@ -587,7 +581,7 @@ UPDATE connector_outbox_commands
 SET state = $2,
     next_attempt = $3,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $4
 RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at
 `
 
@@ -595,10 +589,16 @@ type UpdateOutboxCommandStateParams struct {
 	ID          int64              `json:"id"`
 	State       string             `json:"state"`
 	NextAttempt pgtype.Timestamptz `json:"next_attempt"`
+	CompanyID   int64              `json:"company_id"`
 }
 
 func (q *Queries) UpdateOutboxCommandState(ctx context.Context, arg UpdateOutboxCommandStateParams) (ConnectorOutboxCommand, error) {
-	row := q.db.QueryRow(ctx, updateOutboxCommandState, arg.ID, arg.State, arg.NextAttempt)
+	row := q.db.QueryRow(ctx, updateOutboxCommandState,
+		arg.ID,
+		arg.State,
+		arg.NextAttempt,
+		arg.CompanyID,
+	)
 	var i ConnectorOutboxCommand
 	err := row.Scan(
 		&i.ID,
@@ -612,44 +612,6 @@ func (q *Queries) UpdateOutboxCommandState(ctx context.Context, arg UpdateOutbox
 		&i.NextAttempt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const updateSyncRun = `-- name: UpdateSyncRun :one
-UPDATE connector_sync_runs
-SET status = $2, cursor_value = $3, completed_at = $4, error_message = $5
-WHERE id = $1
-RETURNING id, company_id, connection_id, sync_type, status, cursor_value, started_at, completed_at, error_message
-`
-
-type UpdateSyncRunParams struct {
-	ID           int64              `json:"id"`
-	Status       string             `json:"status"`
-	CursorValue  pgtype.Text        `json:"cursor_value"`
-	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
-	ErrorMessage pgtype.Text        `json:"error_message"`
-}
-
-func (q *Queries) UpdateSyncRun(ctx context.Context, arg UpdateSyncRunParams) (ConnectorSyncRun, error) {
-	row := q.db.QueryRow(ctx, updateSyncRun,
-		arg.ID,
-		arg.Status,
-		arg.CursorValue,
-		arg.CompletedAt,
-		arg.ErrorMessage,
-	)
-	var i ConnectorSyncRun
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.ConnectionID,
-		&i.SyncType,
-		&i.Status,
-		&i.CursorValue,
-		&i.StartedAt,
-		&i.CompletedAt,
-		&i.ErrorMessage,
 	)
 	return i, err
 }

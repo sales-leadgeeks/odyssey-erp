@@ -17,17 +17,18 @@ SET status = 'SETTLED',
     settled_by = $2,
     settled_at = NOW(),
     updated_at = NOW()
-WHERE id = $1 AND status = 'EXPORTED'
+WHERE id = $1 AND company_id = $3 AND status = 'EXPORTED'
 RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
 `
 
 type UpdateTreasuryPaymentBatchSettlementParams struct {
 	ID        int64       `json:"id"`
 	SettledBy pgtype.Int8 `json:"settled_by"`
+	CompanyID int64       `json:"company_id"`
 }
 
 func (q *Queries) UpdateTreasuryPaymentBatchSettlement(ctx context.Context, arg UpdateTreasuryPaymentBatchSettlementParams) (TreasuryPaymentBatch, error) {
-	row := q.db.QueryRow(ctx, updateTreasuryPaymentBatchSettlement, arg.ID, arg.SettledBy)
+	row := q.db.QueryRow(ctx, updateTreasuryPaymentBatchSettlement, arg.ID, arg.SettledBy, arg.CompanyID)
 	var i TreasuryPaymentBatch
 	err := row.Scan(
 		&i.ID,

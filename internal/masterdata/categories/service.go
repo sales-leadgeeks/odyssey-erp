@@ -19,11 +19,11 @@ func (s *Service) List(ctx context.Context, filters shared.ListFilters) ([]Categ
 	return s.repo.List(ctx, filters)
 }
 
-func (s *Service) Get(ctx context.Context, id int64) (Category, error) {
+func (s *Service) Get(ctx context.Context, companyID, id int64) (Category, error) {
 	if id <= 0 {
 		return Category{}, errors.New("invalid category ID")
 	}
-	return s.repo.Get(ctx, id)
+	return s.repo.Get(ctx, companyID, id)
 }
 
 func (s *Service) Create(ctx context.Context, category Category) (Category, error) {
@@ -33,14 +33,14 @@ func (s *Service) Create(ctx context.Context, category Category) (Category, erro
 	return s.repo.Create(ctx, category)
 }
 
-func (s *Service) Update(ctx context.Context, id int64, category Category) error {
+func (s *Service) Update(ctx context.Context, companyID, id int64, category Category) error {
 	if id <= 0 {
 		return errors.New("invalid category ID")
 	}
 	if err := s.validate(category); err != nil {
 		return err
 	}
-	return s.repo.Update(ctx, id, category)
+	return s.repo.Update(ctx, companyID, id, category)
 }
 
 func (s *Service) Delete(ctx context.Context, id int64) error {

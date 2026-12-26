@@ -143,18 +143,18 @@ func TestCreateAPInvoiceRunsInlineProcessorBeforeEnqueue(t *testing.T) {
 			handler := &Handler{logger: slog.Default(), service: NewService(apRepo, procurement.NewService(nil, procRepo, nil, nil, nil, nil, nil))}
 
 			var calls []string
-			type call struct{ invoiceID, createdBy int64 }
+			type call struct{ companyID, invoiceID, createdBy int64 }
 			var inlineCall, enqueueCall call
 			if tc.inline {
-				handler.SetInlineProcessor(func(_ context.Context, invoiceID, createdBy int64) error {
+				handler.SetInlineProcessor(func(_ context.Context, companyID, invoiceID, createdBy int64) error {
 					calls = append(calls, "inline")
-					inlineCall = call{invoiceID, createdBy}
+					inlineCall = call{companyID, invoiceID, createdBy}
 					return tc.inlineErr
 				})
 			}
-			handler.SetEnqueueJob(func(invoiceID, createdBy int64) error {
+			handler.SetEnqueueJob(func(companyID, invoiceID, createdBy int64) error {
 				calls = append(calls, "enqueue")
-				enqueueCall = call{invoiceID, createdBy}
+				enqueueCall = call{companyID, invoiceID, createdBy}
 				return nil
 			})
 
@@ -176,10 +176,10 @@ func TestCreateAPInvoiceRunsInlineProcessorBeforeEnqueue(t *testing.T) {
 			if inv.CreatedBy != 9 {
 				t.Fatalf("created_by=%d want the session user 9", inv.CreatedBy)
 			}
-			if tc.inline && inlineCall != (call{inv.ID, inv.CreatedBy}) {
+			if tc.inline && inlineCall != (call{1, inv.ID, inv.CreatedBy}) {
 				t.Fatalf("inline call=%+v want invoice %d by creator %d", inlineCall, inv.ID, inv.CreatedBy)
 			}
-			if enqueueCall != (call{inv.ID, inv.CreatedBy}) {
+			if enqueueCall != (call{1, inv.ID, inv.CreatedBy}) {
 				t.Fatalf("enqueue call=%+v want invoice %d by creator %d", enqueueCall, inv.ID, inv.CreatedBy)
 			}
 			flash := shared.SessionFromContext(req.Context()).PopFlash()

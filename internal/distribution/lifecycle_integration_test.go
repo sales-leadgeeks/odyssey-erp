@@ -140,21 +140,21 @@ func (g integrationShipmentGateway) GetShipmentLines(ctx context.Context, shipme
 	return result, nil
 }
 
-func (g integrationShipmentGateway) DispatchShipment(ctx context.Context, shipmentID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
+func (g integrationShipmentGateway) DispatchShipment(ctx context.Context, companyID, shipmentID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
 	var serviceType *logistics.CarrierServiceType
 	if carrierService != nil {
 		value := logistics.CarrierServiceType(*carrierService)
 		serviceType = &value
 	}
-	return g.service.DispatchShipment(ctx, shipmentID, vehicleID, driverID, carrierID, serviceType)
+	return g.service.DispatchShipment(ctx, companyID, shipmentID, vehicleID, driverID, carrierID, serviceType)
 }
 
-func (g integrationShipmentGateway) MarkShipmentInTransit(ctx context.Context, shipmentID int64) error {
-	return g.service.MarkShipmentInTransit(ctx, shipmentID)
+func (g integrationShipmentGateway) MarkShipmentInTransit(ctx context.Context, companyID, shipmentID int64) error {
+	return g.service.MarkShipmentInTransit(ctx, companyID, shipmentID)
 }
 
-func (g integrationShipmentGateway) MarkShipmentDelivered(ctx context.Context, shipmentID int64, deliveredAt time.Time) error {
-	return g.service.MarkShipmentDelivered(ctx, shipmentID, deliveredAt)
+func (g integrationShipmentGateway) MarkShipmentDelivered(ctx context.Context, companyID, shipmentID int64, deliveredAt time.Time) error {
+	return g.service.MarkShipmentDelivered(ctx, companyID, shipmentID, deliveredAt)
 }
 
 type integrationInventoryGateway struct {
@@ -170,7 +170,7 @@ func (g integrationInventoryGateway) PostAdjustments(ctx context.Context, inputs
 	return nil
 }
 
-func (g integrationShipmentGateway) VehicleType(context.Context, int64) (string, error) {
+func (g integrationShipmentGateway) VehicleType(context.Context, int64, int64) (string, error) {
 	return "", nil
 }
 

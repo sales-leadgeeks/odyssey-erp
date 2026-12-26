@@ -309,7 +309,7 @@ func (w *withheld) batch(currency string) *batch {
 }
 
 func (b *batch) add(invoice int64, amount string) (int64, error) {
-	item, err := treasury.NewPGRepository(b.pool).CreatePaymentBatchItem(b.t.Context(), treasury.PaymentBatchItemCreate{BatchID: b.id, SupplierID: b.supplier, BankAccountID: b.theirs, Amount: treasury.MustParseAmount(amount), APInvoiceID: &invoice})
+	item, err := treasury.NewPGRepository(b.pool).CreatePaymentBatchItem(b.t.Context(), treasury.PaymentBatchItemCreate{CompanyID: b.company, BatchID: b.id, SupplierID: b.supplier, BankAccountID: b.theirs, Amount: treasury.MustParseAmount(amount), APInvoiceID: &invoice})
 	return item.ID, err
 }
 
@@ -821,14 +821,16 @@ func TestABatchOnItsWayStaysAsItIs(t *testing.T) {
 	repository := treasury.NewPGRepository(w.pool)
 	w.exec(`INSERT INTO connector_connections(company_id,type,provider,name,secret_ref,status) VALUES($1,'payment','iris','suite','x','healthy')`, w.company)
 	w.exec(`INSERT INTO payment_executions(company_id,connection_id,provider,object_type,object_id,state,payload) SELECT $1,id,'iris','treasury_payment_item',$2,'SUBMITTED','{}' FROM connector_connections WHERE company_id=$1`, w.company, fmt.Sprintf("treasury-batch-%d-item-%d", b.id, item))
-	require.NoError(t, repository.ReleasePaymentBatch(t.Context(), b.id))
+	require.NoError(t, repository.ReleasePaymentBatch(t.Context(), w.company, b.id))
 	require.Equal(t, "PROCESSING", status())
 	w.exec(`DELETE FROM payment_executions WHERE company_id=$1`, w.company)
-	require.NoError(t, repository.ReleasePaymentBatch(t.Context(), b.id))
+	require.NoError(t, repository.ReleasePaymentBatch(t.Context(), w.company, b.id))
 	require.Equal(t, "APPROVED", status())
+	require.Error(t, repository.RemovePaymentBatchItem(t.Context(), w.company+1, b.id, item), "it is not a batch of that company")
+	require.Equal(t, "APPROVED 1", w.text(`SELECT b.status||' '||(SELECT COUNT(*) FROM treasury_payment_batch_items WHERE batch_id=b.id AND status='ACTIVE') FROM treasury_payment_batches b WHERE id=$1`, b.id))
 
 	// Who approves a batch approves what they read.
-	_, err = repository.UpdatePaymentBatchStatus(t.Context(), treasury.PaymentBatchStatusUpdate{ID: b.id, Was: "APPROVED", Revision: 99, Status: "PROCESSING"})
+	_, err = repository.UpdatePaymentBatchStatus(t.Context(), treasury.PaymentBatchStatusUpdate{CompanyID: w.company, ID: b.id, Was: "APPROVED", Revision: 99, Status: "PROCESSING"})
 	require.ErrorIs(t, err, treasury.ErrPaymentBatchRevisionConflict)
 
 	// The bank refuses the file: the batch ends, with a reason, and its invoice can be paid by hand.
