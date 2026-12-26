@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 type mockRepo struct {
@@ -312,7 +314,7 @@ func TestServiceApproveBankAccount(t *testing.T) {
 	if account.VerificationStatus != "PENDING_APPROVAL" || !account.HoldPayments {
 		t.Fatalf("new account should be pending and held: %+v", account)
 	}
-	if _, err = svc.ApproveBankAccount(ctx, 1, account.ID, 42); err == nil || err.Error() != "maker checker violation: creator cannot approve" {
+	if _, err = svc.ApproveBankAccount(ctx, 1, account.ID, 42); !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "does not approve it") {
 		t.Fatalf("expected maker checker violation, got %v", err)
 	}
 	approved, err := svc.ApproveBankAccount(ctx, 1, account.ID, 43)
@@ -351,11 +353,11 @@ func TestServiceBatchApproval(t *testing.T) {
 	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100.50", 10); err != nil {
 		t.Fatalf("unexpected error adding item: %v", err)
 	}
-	if _, err := svc.ApproveBatch(ctx, 1, batch.ID, 45); err == nil || err.Error() != "batch is not pending approval" {
+	if _, err := svc.ApproveBatch(ctx, 1, batch.ID, 45); !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "not waiting for approval") {
 		t.Fatalf("expected batch not pending approval error, got %v", err)
 	}
 	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "PENDING_APPROVAL"})
-	if _, err := svc.ApproveBatch(ctx, 1, batch.ID, 44); err == nil || err.Error() != "maker checker violation: proposer cannot approve" {
+	if _, err := svc.ApproveBatch(ctx, 1, batch.ID, 44); !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "proposed a batch does not approve it") {
 		t.Fatalf("expected maker checker violation, got %v", err)
 	}
 	approved, err := svc.ApproveBatch(ctx, 1, batch.ID, 45)

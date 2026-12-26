@@ -37,13 +37,13 @@ func WriteHTTPError(w http.ResponseWriter, status int, message string) {
 // WriteError writes a safe plain-text response with a status inferred from
 // the domain error. Unknown errors never expose their internal message.
 func WriteError(w http.ResponseWriter, err error) {
-	WriteHTTPError(w, HTTPStatus(err), UserSafeMessage(err))
+	WriteHTTPError(w, HTTPStatus(err), UserMessage(err))
 }
 
 // WriteErrorStatus preserves a handler's explicit status while centralizing
 // safe error-message translation.
 func WriteErrorStatus(w http.ResponseWriter, status int, err error) {
-	WriteHTTPError(w, status, UserSafeMessage(err))
+	WriteHTTPError(w, status, UserMessage(err))
 }
 
 // DecodeJSON decodes the JSON body of the request into v.

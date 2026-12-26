@@ -29,6 +29,7 @@ Detailed guides for various business domains and technical workflows.
 * [Fixed Assets](./guides/fixed-assets.md)
 * [Bank accounts](./guides/banking.md)
 * [Consolidated statements](./guides/consolidation.md)
+* [Payments to Suppliers in Batches](./guides/supplier-payment-batches.md)
 * [Payment Recovery](./guides/payment-recovery.md)
 * [Tax Compliance](./guides/tax-compliance.md)
 * [Tax Staff CoreTax Validation](./guides/tax-staff-coretax-validation.md)

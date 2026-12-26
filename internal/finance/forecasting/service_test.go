@@ -117,7 +117,7 @@ func TestGenerateSnapshotAggregatesFlowsAndPersistsSourceLines(t *testing.T) {
 	service := NewServiceWithFXResolver(repo, []SourceReader{reader}, fxResolverFake{}, slog.Default())
 	service.SetNow(func() time.Time { return date })
 
-	if err := service.GenerateSnapshot(context.Background(), 7, 3); err != nil {
+	if err := service.GenerateSnapshot(context.Background(), 7, 3, 13); err != nil {
 		t.Fatal(err)
 	}
 	if len(repo.buckets) != 13*7 || len(repo.lines) != 3 {
@@ -142,7 +142,7 @@ func TestGenerateSnapshotMarksRunIncompleteWhenReaderFails(t *testing.T) {
 	repo := &forecastRepoFake{}
 	service := NewServiceWithFXResolver(repo, []SourceReader{forecastReaderFake{name: "ledger", err: errors.New("source unavailable")}}, fxResolverFake{}, slog.Default())
 
-	err := service.GenerateSnapshot(context.Background(), 7, 3)
+	err := service.GenerateSnapshot(context.Background(), 7, 3, 13)
 	if err == nil || repo.run.ID != 41 {
 		t.Fatalf("GenerateSnapshot() error = %v, run = %#v", err, repo.run)
 	}
@@ -155,7 +155,7 @@ func TestGenerateSnapshotMarksRunIncompleteWhenSourceReaderIsNil(t *testing.T) {
 	repo := &forecastRepoFake{}
 	service := NewServiceWithFXResolver(repo, []SourceReader{nil, forecastReaderFake{name: "ledger"}}, fxResolverFake{}, slog.Default())
 
-	err := service.GenerateSnapshot(context.Background(), 7, 3)
+	err := service.GenerateSnapshot(context.Background(), 7, 3, 13)
 	if err == nil || repo.run.ID != 41 {
 		t.Fatalf("GenerateSnapshot() error = %v, run = %#v", err, repo.run)
 	}
@@ -183,7 +183,7 @@ func TestGenerateSnapshotUsesScenarioAwareReaderForScenarioOwnedFlows(t *testing
 	service := NewServiceWithFXResolver(repo, []SourceReader{reader}, fxResolverFake{}, nil)
 	service.SetNow(func() time.Time { return date })
 
-	if err := service.GenerateSnapshot(context.Background(), 7, 3); err != nil {
+	if err := service.GenerateSnapshot(context.Background(), 7, 3, 13); err != nil {
 		t.Fatal(err)
 	}
 	if reader.normalCalled {
@@ -248,7 +248,7 @@ func TestGenerateSnapshotRejectsInvalidOrDuplicateSourceIdentity(t *testing.T) {
 			service := NewServiceWithFXResolver(repo, []SourceReader{reader}, fxResolverFake{}, nil)
 			service.SetNow(func() time.Time { return date })
 
-			err := service.GenerateSnapshot(context.Background(), 7, 3)
+			err := service.GenerateSnapshot(context.Background(), 7, 3, 13)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("GenerateSnapshot() error = %v, want %q", err, tt.want)
 			}
@@ -264,7 +264,7 @@ func TestGenerateSnapshotRejectsForeignScenarioBeforeCreatingRun(t *testing.T) {
 	service := NewServiceWithFXResolver(repo, nil, fxResolverFake{}, nil)
 	service.SetNow(func() time.Time { return time.Date(2026, 8, 9, 0, 0, 0, 0, time.UTC) })
 
-	if err := service.GenerateSnapshot(context.Background(), 8, 3); err == nil {
+	if err := service.GenerateSnapshot(context.Background(), 8, 3, 13); err == nil {
 		t.Fatal("expected foreign scenario to be rejected")
 	}
 	if repo.run.ID != 0 {

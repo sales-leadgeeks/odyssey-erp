@@ -114,8 +114,6 @@ const getTreasuryPaymentPolicy = `-- name: GetTreasuryPaymentPolicy :one
 SELECT id, company_id, calendar_id, max_batch_amount, max_item_amount, cut_off_time, bank_format, requires_maker_checker, created_at, updated_at
 FROM treasury_payment_policies
 WHERE company_id = $1
-ORDER BY updated_at DESC, id DESC
-LIMIT 1
 `
 
 func (q *Queries) GetTreasuryPaymentPolicy(ctx context.Context, companyID int64) (TreasuryPaymentPolicy, error) {
@@ -233,6 +231,33 @@ func (q *Queries) SupplierBelongsToCompany(ctx context.Context, arg SupplierBelo
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const treasuryPaymentHolidays = `-- name: TreasuryPaymentHolidays :many
+SELECT h.holiday_date
+FROM treasury_payment_policies p JOIN treasury_payment_calendar_holidays h ON h.calendar_id = p.calendar_id
+WHERE p.company_id = $1
+ORDER BY h.holiday_date
+`
+
+func (q *Queries) TreasuryPaymentHolidays(ctx context.Context, companyID int64) ([]pgtype.Date, error) {
+	rows, err := q.db.Query(ctx, treasuryPaymentHolidays, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.Date
+	for rows.Next() {
+		var holiday_date pgtype.Date
+		if err := rows.Scan(&holiday_date); err != nil {
+			return nil, err
+		}
+		items = append(items, holiday_date)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateTreasurySupplierBankAccountVerification = `-- name: UpdateTreasurySupplierBankAccountVerification :one

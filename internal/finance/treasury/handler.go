@@ -63,6 +63,7 @@ func (h *Handler) MountScopedRoutes(r chi.Router, require func(...string) func(h
 	if h.operations != nil {
 		r.Route("/operations", h.operations.MountRoutes)
 	}
+	h.operations.mountRules(r, require)
 	r.With(require(shared.PermFinancePaymentView)).Get("/suppliers/{supplier_id}/bank-accounts", h.ListBankAccounts)
 	r.With(require(shared.PermFinancePaymentPropose)).Post("/suppliers/{supplier_id}/bank-accounts", h.AddBankAccount)
 	r.With(require(shared.PermFinancePaymentApprove)).Post("/bank-accounts/{id}/approve", h.ApproveBankAccount)

@@ -23,16 +23,12 @@ type SupplierBankAccount struct {
 }
 
 type PaymentPolicy struct {
-	// CalendarID identifies the company-owned payment calendar selected by the
-	// policy. Calendar date resolution remains an explicit scheduling concern;
-	// keeping the reference here prevents a policy read from silently dropping
-	// the configured calendar.
-	CalendarID     *int64 `json:"calendar_id,omitempty"`
-	MaxBatchAmount Amount `json:"max_batch_amount,omitempty"`
-	MaxItemAmount  Amount `json:"max_item_amount,omitempty"`
-	// CutOffTime is the number of elapsed hours since midnight represented by
-	// the database TIME value. The company timezone is intentionally resolved
-	// by the caller because this schema stores no timezone alongside the TIME.
+	// CalendarID is set when the bank takes payments on working days only. Holidays are those of the calendar.
+	CalendarID     *int64      `json:"calendar_id,omitempty"`
+	Holidays       []time.Time `json:"holidays,omitempty"`
+	MaxBatchAmount Amount      `json:"max_batch_amount,omitempty"`
+	MaxItemAmount  Amount      `json:"max_item_amount,omitempty"`
+	// CutOffTime is counted from midnight where the business is.
 	CutOffTime           *time.Duration `json:"cut_off_time,omitempty"`
 	BankFormat           string         `json:"bank_format,omitempty"`
 	RequiresMakerChecker bool           `json:"requires_maker_checker"`

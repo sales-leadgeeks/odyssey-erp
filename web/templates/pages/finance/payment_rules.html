@@ -1,0 +1,45 @@
+{{ define "pages/finance/payment_rules.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Aturan pembayaran / Payment rules{{ end }}
+{{ define "content" }}
+{{ $rules := .Data.Rules }}{{ $text := .Data.Text }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Aturan pembayaran / Payment rules</h1>
+            <p class="page-subtitle">Berlaku untuk pembayaran ke pemasok lewat batch, prakiraan kas, dan mutasi bank perusahaan ini. / For payments to suppliers in batches, the cash forecast, and the bank transactions of this company.</p>
+        </div>
+    </header>
+    {{ with .Data.Problem }}<div class="alert alert-error" role="alert">{{ . }}</div>{{ end }}
+    <form method="post" action="/finance/treasury/rules" class="page-content">
+        <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+        <input type="hidden" name="version" value="{{ $text.Version }}" autocomplete="off">
+        <section class="card" aria-labelledby="payments">
+            <h2 class="card__title" id="payments">Batch pembayaran / Payment batches</h2>
+            <label class="check mt-4"><input class="check__input" type="checkbox" name="maker_checker"{{ if $rules.PaymentMakerCheckerEnabled }} checked{{ end }}> <span>Yang mengusulkan batch atau mencatat rekening pemasok tidak menyetujuinya / Whoever proposes a batch or records a bank account of a supplier does not approve it</span></label>
+            <label class="check mt-4"><input class="check__input" type="checkbox" name="separate_sender"{{ if $rules.PaymentExecutorSeparationEnabled }} checked{{ end }}> <span>Yang mengirim ke bank bukan pengusul dan bukan penyetuju / Whoever sends it to the bank has neither proposed nor approved it</span></label>
+            <div class="form-grid mt-4">
+                <label class="form-group"><span class="form-label">Paling banyak per pembayaran / At most per payment</span><input class="form-input" name="max_item" inputmode="decimal" autocomplete="off" value="{{ $text.MaxItem }}"></label>
+                <label class="form-group"><span class="form-label">Paling banyak per batch / At most per batch</span><input class="form-input" name="max_batch" inputmode="decimal" autocomplete="off" value="{{ $text.MaxBatch }}"></label>
+            </div>
+            <p class="text-muted">Dalam mata uang batch; kosong berarti tanpa batas. / In the currency of the batch; empty means no limit.</p>
+            <div class="form-grid mt-4">
+                <label class="form-group"><span class="form-label">Batas waktu bank / Cut-off time of the bank</span><input class="form-input" type="time" name="cut_off" value="{{ $text.CutOff }}"></label>
+                <label class="form-group"><span class="form-label">Hari libur bank / Bank holidays</span><textarea class="form-textarea" name="holidays" rows="4" placeholder="2026-08-17">{{ $text.Holidays }}</textarea></label>
+            </div>
+            <label class="check"><input class="check__input" type="checkbox" name="working_days"{{ if $text.WorkingDays }} checked{{ end }}> <span>Bank menerima pembayaran hanya pada hari kerja: bukan Sabtu, Minggu, atau hari libur di atas / The bank takes payments on working days only: not on Saturdays, Sundays, or the holidays above</span></label>
+            <label class="check mt-4"><input class="check__input" type="checkbox" name="through_provider"{{ if $rules.PaymentExecutionEnabled }} checked{{ end }}> <span>Kirim batch lewat penyedia pembayaran yang terhubung; tanpa ini batch diekspor sebagai berkas / Send batches through a connected payment provider; without this a batch is exported as a file</span></label>
+        </section>
+        <section class="card mt-6" aria-labelledby="forecast">
+            <h2 class="card__title" id="forecast">Prakiraan kas / Cash forecast</h2>
+            <label class="check mt-4"><input class="check__input" type="checkbox" name="forecast"{{ if $rules.CashForecastEnabled }} checked{{ end }}> <span>Buat prakiraan setiap malam / Make a forecast every night</span></label>
+            <label class="form-group mt-4"><span class="form-label">Berapa minggu ke depan / How many weeks ahead</span><input class="form-input" type="number" name="forecast_weeks" min="1" max="26" required value="{{ $rules.ForecastHorizonWeeks }}"></label>
+        </section>
+        <section class="card mt-6" aria-labelledby="feeds">
+            <h2 class="card__title" id="feeds">Mutasi bank / Bank transactions</h2>
+            <label class="check mt-4"><input class="check__input" type="checkbox" name="bank_feeds"{{ if $rules.BankFeedAutoSyncEnabled }} checked{{ end }}> <span>Ambil mutasi dari bank yang terhubung secara otomatis / Fetch transactions of connected banks automatically</span></label>
+            <label class="form-group mt-4"><span class="form-label">Setiap berapa menit / Every how many minutes</span><input class="form-input" type="number" name="bank_feed_minutes" min="15" max="10080" required value="{{ $rules.BankFeedSyncIntervalMinutes }}"></label>
+        </section>
+        <button type="submit" class="btn btn--primary mt-6">Simpan / Save</button>
+    </form>
+</div>
+{{ end }}

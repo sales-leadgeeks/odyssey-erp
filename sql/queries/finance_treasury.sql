@@ -32,9 +32,13 @@ ORDER BY effective_from DESC;
 -- name: GetTreasuryPaymentPolicy :one
 SELECT *
 FROM treasury_payment_policies
-WHERE company_id = $1
-ORDER BY updated_at DESC, id DESC
-LIMIT 1;
+WHERE company_id = $1;
+
+-- name: TreasuryPaymentHolidays :many
+SELECT h.holiday_date
+FROM treasury_payment_policies p JOIN treasury_payment_calendar_holidays h ON h.calendar_id = p.calendar_id
+WHERE p.company_id = $1
+ORDER BY h.holiday_date;
 
 -- name: APInvoiceEligibleForTreasuryPayment :one
 SELECT EXISTS(

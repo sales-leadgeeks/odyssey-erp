@@ -22,6 +22,7 @@ type OperationsHandler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
+	rules     *RulesRepository
 }
 
 func NewOperationsHandler(logger *slog.Logger, service *OperationsService, templates *view.Engine, csrf *shared.CSRFManager, middleware rbac.Middleware) *OperationsHandler {

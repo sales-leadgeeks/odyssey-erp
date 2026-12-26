@@ -125,12 +125,23 @@ var (
 	ErrSettlementDay = errors.New("treasury: batch was not paid on that day")
 )
 
+// refuse says in both languages why something is not done.
+func refuse(message string) error { return shared.NewValidationError("", message) }
+
 func init() {
 	shared.RegisterUserSafeMessage(ErrItemWithoutInvoice, "Setiap pembayaran dalam batch membutuhkan faktur / Every payment of a batch needs an invoice")
 	shared.RegisterUserSafeMessage(ErrBatchOnItsWay, "Batch ini sedang dibayar atau sudah selesai dan tidak dapat diubah / This batch is being paid or is finished, and cannot be changed")
 	shared.RegisterUserSafeMessage(ErrBatchNotExported, "Batch ini tidak sedang menunggu bank / This batch is not waiting for the bank")
 	shared.RegisterUserSafeMessage(ErrCancelReason, "Tuliskan mengapa bank tidak membayar batch ini / Say why the bank did not pay this batch")
 	shared.RegisterUserSafeMessage(ErrPaymentBatchRevisionConflict, "Batch ini baru saja diubah; buka lagi dan periksa / This batch has just been changed; open it again and check it")
+	shared.RegisterUserSafeMessage(ErrPaymentBatchLimit, "Batch ini melebihi batas per batch / This batch is above the limit for a batch")
+	shared.RegisterUserSafeMessage(ErrPaymentItemLimit, "Sebuah pembayaran melebihi batas per pembayaran / A payment is above the limit for a payment")
+	shared.RegisterUserSafeMessage(ErrPaymentInvoiceAllocationLimit, "Jumlahnya melebihi sisa tagihan yang belum diusulkan untuk dibayar / The amount is more than what is left of the invoice and not proposed for payment yet")
+	shared.RegisterUserSafeMessage(ErrPaymentApprovalRequired, "Batch ini belum disetujui oleh orang lain / Nobody else has approved this batch yet")
+	shared.RegisterUserSafeMessage(ErrPaymentEvidenceRequired, "Sebutkan bukti rekening, misalnya nomor surat pemasok / Name the evidence for the account, for example the letter of the supplier")
+	shared.RegisterUserSafeMessage(ErrInvalidAmount, "Jumlah harus angka dengan paling banyak empat desimal / The amount has to be a number with at most four decimals")
+	shared.RegisterUserSafeMessage(automation.ErrIncompatiblePaymentDuties, "Yang mengirim ke bank bukan pengusul dan bukan penyetuju; minta orang lain / Whoever sends it to the bank has neither proposed nor approved it; ask somebody else")
+	shared.RegisterUserSafeMessage(automation.ErrPaymentExecutionDisabled, "Perusahaan ini tidak mengirim batch lewat penyedia pembayaran; lihat aturan pembayaran / This company does not send batches through a payment provider; see the payment rules")
 	shared.RegisterUserSafeMessage(ErrSettlementDay, "Bank membayar batch ini antara hari ekspor dan hari ini / The bank paid this batch between the day it was exported and today")
 }
 
@@ -157,14 +168,14 @@ func (s *Service) AddBankAccount(ctx context.Context, companyID, supplierID, act
 		return SupplierBankAccount{}, errCompanyScopeRequired
 	}
 	if strings.TrimSpace(bankName) == "" || strings.TrimSpace(accountNumber) == "" {
-		return SupplierBankAccount{}, errors.New("bank name and account number are required")
+		return SupplierBankAccount{}, refuse("Isi nama bank dan nomor rekening / Enter the name of the bank and the account number")
 	}
 	if strings.TrimSpace(evidenceRef) == "" {
 		return SupplierBankAccount{}, ErrPaymentEvidenceRequired
 	}
 	currency, err := normalizeCurrency(currency)
 	if err != nil {
-		return SupplierBankAccount{}, errors.New("currency must be a three-letter code")
+		return SupplierBankAccount{}, refuse("Mata uang ditulis dengan tiga huruf, misalnya IDR / Write the currency in three letters, for example IDR")
 	}
 	belongs, err := s.repo.SupplierBelongsToCompany(ctx, supplierID, companyID)
 	if err != nil {
@@ -204,10 +215,10 @@ func (s *Service) ApproveBankAccount(ctx context.Context, companyID, accountID, 
 		return SupplierBankAccount{}, fmt.Errorf("failed to get payment policy: %w", err)
 	}
 	if policy.RequiresMakerChecker && account.CreatedBy == approverID {
-		return SupplierBankAccount{}, errors.New("maker checker violation: creator cannot approve")
+		return SupplierBankAccount{}, refuse("Yang mencatat rekening tidak menyetujuinya; minta orang lain / Whoever recorded an account does not approve it; ask somebody else")
 	}
 	if account.VerificationStatus != "PENDING_APPROVAL" {
-		return SupplierBankAccount{}, errors.New("account is not pending approval")
+		return SupplierBankAccount{}, refuse("Rekening ini tidak sedang menunggu persetujuan / This account is not waiting for approval")
 	}
 
 	return s.repo.UpdateSupplierBankAccountVerification(ctx, SupplierBankAccountVerificationUpdate{
@@ -266,7 +277,7 @@ func (s *Service) CreatePaymentBatchConfigured(ctx context.Context, companyID in
 	}
 	currency, err := normalizeCurrency(currency)
 	if err != nil {
-		return PaymentBatch{}, errors.New("currency must be a three-letter code")
+		return PaymentBatch{}, refuse("Mata uang ditulis dengan tiga huruf, misalnya IDR / Write the currency in three letters, for example IDR")
 	}
 	if validator, ok := s.repo.(BatchConfigurationValidator); ok {
 		connectionOK, err := validator.PaymentConnectionBelongsToCompany(ctx, paymentConnectionID, companyID)
@@ -292,11 +303,11 @@ func (s *Service) createPaymentBatch(ctx context.Context, companyID int64, refCo
 		return PaymentBatch{}, errCompanyScopeRequired
 	}
 	if strings.TrimSpace(refCode) == "" {
-		return PaymentBatch{}, errors.New("reference code is required")
+		return PaymentBatch{}, refuse("Isi referensi batch / Enter the reference of the batch")
 	}
 	currency, err := normalizeCurrency(currency)
 	if err != nil {
-		return PaymentBatch{}, errors.New("currency must be a three-letter code")
+		return PaymentBatch{}, refuse("Mata uang ditulis dengan tiga huruf, misalnya IDR / Write the currency in three letters, for example IDR")
 	}
 	return s.repo.CreatePaymentBatch(ctx, PaymentBatchCreate{CompanyID: companyID, ReferenceCode: refCode, Currency: currency, ProposedBy: actorID, PaymentConnectionID: paymentConnectionID, SourceBankAccountID: sourceBankAccountID})
 }
@@ -308,13 +319,13 @@ func (s *Service) ValidateLiveExecutionBoundary(batch PaymentBatch) error {
 		return errCompanyScopeRequired
 	}
 	if batch.PaymentConnectionID == nil || *batch.PaymentConnectionID <= 0 {
-		return errors.New("payment batch has no provider connection")
+		return refuse("Batch ini tidak menyebut penyedia pembayaran / This batch names no payment provider")
 	}
 	if batch.SourceBankAccountID == nil || *batch.SourceBankAccountID <= 0 {
-		return errors.New("payment batch has no source bank account")
+		return refuse("Batch ini tidak menyebut rekening asal / This batch does not say from which account it is paid")
 	}
 	if batch.Status != "APPROVED" && batch.Status != "PROCESSING" {
-		return errors.New("payment batch is not executable")
+		return refuse("Hanya batch yang disetujui dapat dikirim / Only an approved batch can be sent")
 	}
 	return nil
 }
@@ -342,6 +353,13 @@ func (s *Service) ExecuteBatch(ctx context.Context, companyID, batchID, executor
 		return ExecutionBatchResult{}, err
 	}
 	if err := validateExecutableBatch(batch); err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	policy, err := s.repo.GetPaymentPolicy(ctx, companyID)
+	if err != nil {
+		return ExecutionBatchResult{}, fmt.Errorf("failed to get payment policy: %w", err)
+	}
+	if err := policy.Closed(time.Now()); err != nil {
 		return ExecutionBatchResult{}, err
 	}
 	// The batch is taken before anything goes out, so that nobody changes or exports it meanwhile.
@@ -412,7 +430,7 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 		return PaymentBatchItem{}, fmt.Errorf("payment amount is invalid: %w", err)
 	}
 	if !amount.IsPositive() {
-		return PaymentBatchItem{}, errors.New("payment amount must be greater than zero")
+		return PaymentBatchItem{}, refuse("Jumlah pembayaran harus lebih dari nol / The amount of a payment has to be above zero")
 	}
 	batch, err := s.repo.GetPaymentBatch(ctx, companyID, batchID)
 	if err != nil {
@@ -426,7 +444,7 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 		return PaymentBatchItem{}, fmt.Errorf("failed to validate supplier payment controls: %w", err)
 	}
 	if !canPay {
-		return PaymentBatchItem{}, errors.New("supplier cannot be paid (unverified or on hold)")
+		return PaymentBatchItem{}, refuse("Pemasok ini belum punya rekening yang disetujui, atau pembayarannya ditahan / This supplier has no approved bank account, or payments to them are on hold")
 	}
 	account, err := s.repo.GetSupplierBankAccount(ctx, companyID, bankAccountID)
 	if err != nil {
@@ -441,7 +459,7 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 			return PaymentBatchItem{}, fmt.Errorf("failed to validate AP invoice: %w", err)
 		}
 		if !eligible {
-			return PaymentBatchItem{}, errors.New("AP invoice is not payable for this supplier, company, or currency")
+			return PaymentBatchItem{}, refuse("Tagihan ini tidak dapat dibayar dalam batch ini: periksa pemasok, mata uang, dan statusnya / This invoice cannot be paid in this batch: check its supplier, currency, and status")
 		}
 		if validator, ok := s.repo.(APInvoiceAllocationValidator); ok {
 			available, err := validator.APInvoiceAllocationAvailable(ctx, *invoiceID, supplierID, companyID, batch.Currency, batchID, amount)
@@ -477,17 +495,17 @@ func (s *Service) SubmitBatch(ctx context.Context, companyID, batchID, proposerI
 		return PaymentBatch{}, err
 	}
 	if batch.ProposedBy != proposerID {
-		return PaymentBatch{}, errors.New("only the proposer can submit this batch")
+		return PaymentBatch{}, refuse("Hanya yang mengusulkan batch ini dapat mengajukannya / Only whoever proposed this batch can submit it")
 	}
 	if batch.Status != "DRAFT" {
-		return PaymentBatch{}, errors.New("only draft batches can be submitted")
+		return PaymentBatch{}, refuse("Batch ini sudah diajukan / This batch has been submitted already")
 	}
 	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
 	if err != nil {
 		return PaymentBatch{}, err
 	}
 	if len(items) == 0 {
-		return PaymentBatch{}, errors.New("cannot submit an empty payment batch")
+		return PaymentBatch{}, refuse("Batch ini belum berisi pembayaran / There are no payments in this batch yet")
 	}
 	if slices.ContainsFunc(items, func(item PaymentBatchItem) bool { return item.APInvoiceID == nil && item.Status == "ACTIVE" }) {
 		return PaymentBatch{}, ErrItemWithoutInvoice
@@ -499,7 +517,7 @@ func (s *Service) SubmitBatch(ctx context.Context, companyID, batchID, proposerI
 		return PaymentBatch{}, fmt.Errorf("failed to reconcile batch total: %w", err)
 	}
 	if err := batch.TotalAmount.Validate(); err != nil || !batch.TotalAmount.IsPositive() {
-		return PaymentBatch{}, errors.New("payment batch total must be greater than zero")
+		return PaymentBatch{}, refuse("Batch ini belum berisi pembayaran / There are no payments in this batch yet")
 	}
 	return s.repo.UpdatePaymentBatchStatus(ctx, PaymentBatchStatusUpdate{CompanyID: companyID, ID: batchID, Was: "DRAFT", Revision: batch.RevisionNumber, Status: "PENDING_APPROVAL"})
 }
@@ -513,14 +531,14 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 		return PaymentBatch{}, err
 	}
 	if batch.Status != "PENDING_APPROVAL" {
-		return PaymentBatch{}, errors.New("batch is not pending approval")
+		return PaymentBatch{}, refuse("Batch ini tidak sedang menunggu persetujuan / This batch is not waiting for approval")
 	}
 	policy, err := s.repo.GetPaymentPolicy(ctx, batch.CompanyID)
 	if err != nil {
 		return PaymentBatch{}, fmt.Errorf("failed to get payment policy: %w", err)
 	}
 	if policy.RequiresMakerChecker && batch.ProposedBy == approverID {
-		return PaymentBatch{}, errors.New("maker checker violation: proposer cannot approve")
+		return PaymentBatch{}, refuse("Yang mengusulkan batch tidak menyetujuinya; minta orang lain / Whoever proposed a batch does not approve it; ask somebody else")
 	}
 
 	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
@@ -528,7 +546,7 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 		return PaymentBatch{}, err
 	}
 	if len(items) == 0 {
-		return PaymentBatch{}, errors.New("cannot approve an empty payment batch")
+		return PaymentBatch{}, refuse("Batch ini tidak berisi pembayaran / There are no payments in this batch")
 	}
 	// Reconcile the total on every approval attempt. The repository query uses
 	// SUM(amount) over ACTIVE items, making approval safe after retries or
@@ -572,14 +590,14 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 			return PaymentBatch{}, fmt.Errorf("failed to validate item %d supplier controls: %w", item.ID, err)
 		}
 		if !canPay {
-			return PaymentBatch{}, fmt.Errorf("item %d supplier %d cannot be paid", item.ID, item.SupplierID)
+			return PaymentBatch{}, refuse("Seorang pemasok dalam batch ini tidak lagi punya rekening yang disetujui, atau pembayarannya ditahan / A supplier in this batch no longer has an approved bank account, or payments to them are on hold")
 		}
 		account, err := s.repo.GetSupplierBankAccount(ctx, companyID, item.BankAccountID)
 		if err != nil {
 			return PaymentBatch{}, fmt.Errorf("failed to validate item %d beneficiary: %w", item.ID, err)
 		}
 		if !payableAccount(account, batch.CompanyID, item.SupplierID, batch.Currency, time.Now()) {
-			return PaymentBatch{}, fmt.Errorf("item %d beneficiary is no longer payable", item.ID)
+			return PaymentBatch{}, refuse("Sebuah rekening dalam batch ini tidak dapat dipakai lagi / A bank account in this batch cannot be used any more")
 		}
 		if item.APInvoiceID != nil {
 			eligible, err := s.repo.APInvoiceEligibleForPayment(ctx, *item.APInvoiceID, item.SupplierID, batch.CompanyID, batch.Currency)
@@ -587,7 +605,7 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 				return PaymentBatch{}, fmt.Errorf("failed to validate item %d AP invoice: %w", item.ID, err)
 			}
 			if !eligible {
-				return PaymentBatch{}, fmt.Errorf("item %d AP invoice is no longer payable", item.ID)
+				return PaymentBatch{}, refuse("Sebuah tagihan dalam batch ini tidak dapat dibayar lagi / An invoice in this batch cannot be paid any more")
 			}
 		}
 	}
@@ -632,7 +650,7 @@ func (s *Service) ExportBatch(ctx context.Context, companyID, batchID, actorID i
 		return nil, err
 	}
 	if batch.Status != "APPROVED" {
-		return nil, errors.New("only approved batches can be exported")
+		return nil, refuse("Hanya batch yang disetujui dapat diekspor / Only an approved batch can be exported")
 	}
 	items, err := s.repo.ListPaymentBatchItems(ctx, batchID)
 	if err != nil {
@@ -646,6 +664,9 @@ func (s *Service) ExportBatch(ctx context.Context, companyID, batchID, actorID i
 		return nil, err
 	}
 	if err := validateExportApproval(policy, batch); err != nil {
+		return nil, err
+	}
+	if err := policy.Closed(time.Now()); err != nil {
 		return nil, err
 	}
 	if err := s.validateExportDuties(ctx, batch, actorID); err != nil {

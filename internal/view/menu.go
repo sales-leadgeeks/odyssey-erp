@@ -255,6 +255,7 @@ var menu = []MenuGroup{
 		{Path: "/finance/ap/payments", Label: "Pembayaran ke pemasok / Payments to suppliers", Opens: "finance.ap.view"},
 		{Path: "/finance/ap/debit-notes", Label: "Nota debit / Debit notes", Opens: "finance.ap.view"},
 		{Path: "/finance/treasury/operations", Label: "Pembayaran bank / Bank payments", Opens: "finance.payment.view"},
+		{Path: "/finance/treasury/rules", Label: "Aturan pembayaran / Payment rules", Opens: "finance.automation.manage"},
 		{Path: "/finance/ap/aging", Label: "Umur utang / Payables ageing", Opens: "finance.ap.view"},
 		{Path: "/finance/ap/exceptions", Label: "Selisih tagihan / Invoice differences", Opens: "procurement.p2p_exception.view", Needs: "finance.ap.view"},
 	}},

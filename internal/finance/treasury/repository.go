@@ -100,6 +100,9 @@ func (r *PGRepository) ListSupplierBankAccounts(ctx context.Context, filter Supp
 
 func (r *PGRepository) GetPaymentPolicy(ctx context.Context, companyID int64) (PaymentPolicy, error) {
 	row, err := r.queries.GetTreasuryPaymentPolicy(ctx, companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PaymentPolicy{RequiresMakerChecker: true}, nil // nobody has decided anything: the strict rule, and no limits
+	}
 	if err != nil {
 		return PaymentPolicy{}, err
 	}
@@ -112,6 +115,13 @@ func (r *PGRepository) GetPaymentPolicy(ctx context.Context, companyID int64) (P
 	}
 	if row.CalendarID.Valid {
 		policy.CalendarID = int64Ptr(row.CalendarID.Int64)
+		days, err := r.queries.TreasuryPaymentHolidays(ctx, companyID)
+		if err != nil {
+			return PaymentPolicy{}, err
+		}
+		for _, day := range days {
+			policy.Holidays = append(policy.Holidays, day.Time)
+		}
 	}
 	if row.MaxBatchAmount.Valid {
 		policy.MaxBatchAmount, err = amountFromNumeric(row.MaxBatchAmount)

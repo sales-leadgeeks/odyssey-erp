@@ -498,13 +498,15 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	paymentCoordinator := payments.NewCoordinator(paymentRouter, payments.NewPostgresStore(dbpool), paymentAuthorizer)
 	financeAutomationOutbox := automation.NewOutboxRepository(dbpool)
 	operationsReader := treasury.NewOperationsRepository(dbpool)
-	treasuryHandler.SetOperationsHandler(treasury.NewOperationsHandler(
+	treasuryPages := treasury.NewOperationsHandler(
 		logger,
 		treasury.NewOperationsService(operationsReader, financeAutomationOutbox),
 		templates,
 		csrfManager,
 		rbacMiddleware,
-	))
+	)
+	treasuryPages.SetRules(treasury.NewRulesRepository(dbpool))
+	treasuryHandler.SetOperationsHandler(treasuryPages)
 	if cfg.IsFinanceSandbox() && strings.EqualFold(strings.TrimSpace(cfg.ReleaseProfile), string(app.ReleaseProfileV011Finance)) {
 		treasuryService.SetExecutionEnqueuer(treasury.NewBatchExecutionEnqueuer(
 			treasuryRepo,

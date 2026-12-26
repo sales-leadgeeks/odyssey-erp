@@ -151,10 +151,10 @@ func (s *Service) SetNow(now func() time.Time) {
 	}
 }
 
-// GenerateSnapshot runs a cash forecast for a 13-week horizon. Opening
+// GenerateSnapshot runs a cash forecast for so many weeks. Opening
 // balances are seeded once and every following day rolls forward from the
 // prior closing balance.
-func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenarioID int64) error {
+func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenarioID int64, weeks int) error {
 	if s.repo == nil {
 		return errors.New("forecast repository is not configured")
 	}
@@ -174,7 +174,7 @@ func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenari
 
 	now := s.now()
 	startDate := dateOnlyUTC(now)
-	endDate := startDate.AddDate(0, 0, 13*7)
+	endDate := startDate.AddDate(0, 0, weeks*7)
 
 	// Create the run before reading sources so a failure remains visible. The
 	// snapshot is replaced with the real rate set when the run completes.
