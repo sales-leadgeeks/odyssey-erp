@@ -51,9 +51,9 @@ func TestABatchGoesFromTheProposalToThePayment(t *testing.T) {
 			const accounts = "/finance/treasury/accounts"
 			require.NotContains(t, page(viewer, accounts), `id="record"`)
 			require.Equal(t, http.StatusForbidden, viewer.do(http.MethodPost, accounts, url.Values{}, nil).Code)
-			record := url.Values{"supplier_id": {fmt.Sprint(w.supplier)}, "holder": {"Pemasok Jaya"}, "bank_name": {"Bank Satu"}, "routing_number": {"008"}, "account_number": {"0012345"}, "currency": {"idr"}}
+			record := url.Values{"supplier_id": {fmt.Sprint(w.supplier)}, "holder": {"Pemasok Jaya"}, "bank_name": {"Bank Satu"}, "routing_number": {"008"}, "account_number": {" 001 2345 "}, "currency": {"idr"}}
 			said := press(proposer, accounts, record, "Name the evidence for the account")
-			require.Contains(t, said, `value="0012345"`, "what was typed is still there")
+			require.Contains(t, said, `value=" 001 2345 "`, "what was typed is still there")
 			record.Set("evidence_ref", "Surat 12")
 			press(proposer, accounts, record, "waits for somebody else")
 			account := w.id(`SELECT MAX(id) FROM treasury_supplier_bank_accounts WHERE company_id=$1`, w.company)
@@ -107,6 +107,16 @@ func TestABatchGoesFromTheProposalToThePayment(t *testing.T) {
 			require.NotContains(t, page(proposer, mine), "Salah nomor")
 			press(approver, mine+"/approve", nil, "The batch is approved")
 			require.Contains(t, page(sender, mine), "Make the file for the bank")
+
+			// A hold after the approval keeps the money; so does closing the account.
+			press(approver, path+"/hold", why, "are on hold")
+			press(sender, mine+"/export", nil, "on hold, closed, or not approved")
+			require.Equal(t, "APPROVED", w.text(`SELECT status FROM treasury_payment_batches WHERE id=$1`, batch))
+			require.Equal(t, http.StatusForbidden, proposer.do(http.MethodPost, path+"/release", why, nil).Code)
+			press(approver, path+"/release", why, "may go on")
+			w.exec(`UPDATE treasury_supplier_bank_accounts SET effective_to=NOW()-INTERVAL '1 minute' WHERE id=$1`, account)
+			press(sender, mine+"/export", nil, "on hold, closed, or not approved")
+			w.exec(`UPDATE treasury_supplier_bank_accounts SET effective_to=NULL WHERE id=$1`, account)
 			require.NotContains(t, page(sender, mine), "/file\"")
 
 			// The file has what the bank needs, one line for each account, and can be fetched again as it was.
@@ -134,8 +144,72 @@ func TestABatchGoesFromTheProposalToThePayment(t *testing.T) {
 
 			// Who did what is in the audit trail.
 			trail := w.text(`SELECT STRING_AGG(l.action||' '||SPLIT_PART(u.name,'-',1),', ' ORDER BY l.id) FROM audit_logs l JOIN users u ON u.id=l.actor_id WHERE l.entity='treasury_payment_batch' AND l.entity_id=$1 AND l.company_id=$2`, fmt.Sprint(batch), w.company)
-			require.Equal(t, "create proposer, submit proposer, send_back approver, submit proposer, approve approver, export sender, settle sender", strings.TrimSpace(trail))
-			require.Equal(t, "create, approve, hold, release", w.text(`SELECT STRING_AGG(action,', ' ORDER BY id) FROM audit_logs WHERE entity='treasury_supplier_bank_account' AND entity_id=$1`, fmt.Sprint(account)))
+			require.Equal(t, "create proposer, add_payment proposer, add_payment proposer, submit proposer, send_back approver, submit proposer, approve approver, export sender, settle sender", strings.TrimSpace(trail))
+			require.Equal(t, "create, approve, hold, release, hold, release", w.text(`SELECT STRING_AGG(action,', ' ORDER BY id) FROM audit_logs WHERE entity='treasury_supplier_bank_account' AND entity_id=$1`, fmt.Sprint(account)))
 		})
+	}
+}
+
+// TestNobodyApprovesWhatTheyAdded: somebody who may propose and approve adds a payment to the batch of another person,
+// and records an account.
+func TestNobodyApprovesWhatTheyAdded(t *testing.T) {
+	w := newWithheld(t)
+	all := []string{"finance.payment.view", "finance.payment.propose", "finance.payment.approve", "finance.payment.export", "finance.payment.execute"}
+	who := map[string]*sweepClient{}
+	for _, name := range []string{"first", "both", "third", "fourth"} {
+		w.httpSuite.user(name, w.company, all...)
+		who[name] = w.signIn(name)
+	}
+	press := func(name, path string, form url.Values, want string) {
+		t.Helper()
+		_, said := who[name].tell(path, form)
+		require.Contains(t, said, want)
+	}
+	account := func(by string) int64 {
+		press(by, "/finance/treasury/accounts", url.Values{"supplier_id": {fmt.Sprint(w.supplier)}, "bank_name": {"Bank"}, "account_number": {"1"}, "currency": {"IDR"}, "evidence_ref": {"x"}}, "waits for somebody else")
+		return w.id(`SELECT MAX(id) FROM treasury_supplier_bank_accounts WHERE company_id=$1`, w.company)
+	}
+	why := url.Values{"reason": {"x"}}
+	bank := account("first")
+	path := fmt.Sprintf("/finance/treasury/bank-accounts/%d", bank)
+	press("third", path+"/approve", nil, "is approved")
+	press("third", path+"/hold", why, "are on hold")
+	press("first", path+"/release", why, "Whoever recorded an account does not release it")
+	press("both", path+"/release", why, "may go on")
+
+	b := w.batch("IDR") // of the clerk
+	w.exec(`UPDATE treasury_payment_batches SET proposed_by=(SELECT id FROM users WHERE email=$2) WHERE id=$1`, b.id, w.email("first"))
+	mine := fmt.Sprintf("/finance/treasury/batches/%d", b.id)
+	add := func(name string, invoice int64) {
+		field := fmt.Sprint(invoice)
+		press(name, "/finance/treasury/batches", url.Values{"batch_id": {fmt.Sprint(b.id)}, "invoice_id": {field}, "account_" + field: {fmt.Sprint(bank)}, "amount_" + field: {"1000"}}, "1 payments added")
+	}
+	add("first", w.bill("IDR", "1000", "0", 0))
+	add("both", w.bill("IDR", "1000", "0", 0))
+	press("first", mine+"/submit", nil, "waits for approval")
+	press("both", mine+"/approve", nil, "Whoever added a payment to a batch does not approve it")
+	press("third", mine+"/approve", nil, "The batch is approved")
+	press("both", mine+"/export", nil, "neither proposed nor approved")
+	item := w.id(`SELECT MAX(id) FROM treasury_payment_batch_items WHERE batch_id=$1`, b.id)
+	press("both", fmt.Sprintf("%s/items/%d/remove", mine, item), nil, "out of the batch")
+	press("both", fmt.Sprintf("%s/items/%d/remove", mine, item), nil, "no longer in the batch")
+	press("first", mine+"/submit", nil, "waits for approval")
+	press("both", mine+"/approve", nil, "The batch is approved")
+	press("fourth", mine+"/export", nil, "is ready")
+	press("fourth", mine+"/cancel", why, "The batch is cancelled")
+	require.Equal(t, http.StatusNotFound, who["fourth"].do(http.MethodGet, mine+"/file", nil, nil).Code, "its invoices can be in another batch")
+	require.Equal(t, "add_payment first, add_payment both, submit first, approve third, remove_payment both, submit first, approve both, export fourth, cancel fourth",
+		w.text(`SELECT STRING_AGG(l.action||' '||SPLIT_PART(u.name,'-',1),', ' ORDER BY l.id) FROM audit_logs l JOIN users u ON u.id=l.actor_id WHERE l.entity='treasury_payment_batch' AND l.entity_id=$1`, fmt.Sprint(b.id)))
+
+	// Two batches want the same invoice at the same moment: one gets it.
+	for range 5 {
+		invoice, other := w.bill("IDR", "1000", "0", 0), w.batch("IDR")
+		third := w.batch("IDR")
+		results := make(chan error, 2)
+		for _, batch := range []*batch{other, third} {
+			go func() { _, err := batch.add(invoice, "1000"); results <- err }()
+		}
+		one, two := <-results, <-results
+		require.True(t, (one == nil) != (two == nil), "%v and %v", one, two)
 	}
 }

@@ -29,7 +29,7 @@
             </form>
         </section>
         {{ end }}
-        <section class="card mt-6" aria-labelledby="accounts">
+        <section class="card" aria-labelledby="accounts">
             <h2 class="card__title" id="accounts">Rekening / Accounts</h2>
             <form method="get" action="/finance/treasury/accounts" class="form-grid mt-4" role="search">
                 <label class="form-group"><span class="form-label">Cari pemasok, bank, atau nomor / Find a supplier, bank, or number</span><input class="form-input" name="search" maxlength="100" value="{{ .Data.Search }}"></label>
@@ -39,12 +39,12 @@
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="accounts">
                 <thead><tr><th>Pemasok / Supplier</th><th>Rekening / Account</th><th>Bukti / Evidence</th><th>Status</th><th>Tindakan / Actions</th></tr></thead>
                 <tbody>{{ range .Data.Accounts }}<tr>
-                    <td><div>{{ .Supplier }}</div>{{ if ne .Supplier .Holder }}<div class="text-muted">{{ .Holder }}</div>{{ end }}</td>
-                    <td><div><span>{{ .BankName }}</span>{{ with .RoutingNumber }} <span class="text-muted">{{ . }}</span>{{ end }}</div><div><code>{{ .AccountNumber }}</code> <span class="text-muted">{{ .Currency }}</span></div></td>
-                    <td><div>{{ .Evidence }}</div><div class="text-muted"><span>{{ .RecordedBy }}</span> <span>{{ .CreatedAt.Time.Format "02 Jan 2006" }}</span></div></td>
-                    <td>{{ if .EffectiveTo.Valid }}<span class="badge badge--neutral">Ditutup / Closed</span>{{ else if eq .VerificationStatus "PENDING_APPROVAL" }}<span class="badge badge--warning">Menunggu persetujuan / Waiting for approval</span>{{ else if eq .VerificationStatus "REJECTED" }}<span class="badge badge--error">Ditolak / Rejected</span>{{ else if .HoldPayments }}<span class="badge badge--error">Ditahan / On hold</span>{{ else }}<span class="badge badge--success">Disetujui / Approved</span>{{ end }}
-                        {{ with .ApprovedBy }}<div class="text-muted">{{ . }}</div>{{ end }}{{ with .Note }}<div class="text-muted">{{ . }}</div>{{ end }}</td>
-                    <td>{{ if not .EffectiveTo.Valid }}
+                    <td><div data-verbatim>{{ .Supplier }}</div>{{ if ne .Supplier .Holder }}<div class="text-muted" data-verbatim>{{ .Holder }}</div>{{ end }}</td>
+                    <td><div><span data-verbatim>{{ .BankName }}</span>{{ with .RoutingNumber }} <span class="text-muted">{{ . }}</span>{{ end }}</div><div><code>{{ .AccountNumber }}</code> <span class="text-muted">{{ .Currency }}</span></div></td>
+                    <td><div data-verbatim>{{ .Evidence }}</div><div class="text-muted"><span data-verbatim>{{ .RecordedBy }}</span> <span>{{ .CreatedAt.Time.Format "02 Jan 2006" }}</span></div></td>
+                    <td>{{ if .Closed }}<span class="badge badge--neutral">Ditutup / Closed</span>{{ else if eq .VerificationStatus "PENDING_APPROVAL" }}<span class="badge badge--warning">Menunggu persetujuan / Waiting for approval</span>{{ else if eq .VerificationStatus "REJECTED" }}<span class="badge badge--error">Ditolak / Rejected</span>{{ else if .HoldPayments }}<span class="badge badge--error">Ditahan / On hold</span>{{ else }}<span class="badge badge--success">Disetujui / Approved</span>{{ end }}
+                        {{ with .ApprovedBy }}<div class="text-muted" data-verbatim>{{ . }}</div>{{ end }}{{ with .Note }}<div class="text-muted" data-verbatim>{{ . }}</div>{{ end }}</td>
+                    <td>{{ if not .Closed }}
                         {{ $base := printf "/finance/treasury/bank-accounts/%d" .ID }}
                         {{ if and (eq .VerificationStatus "PENDING_APPROVAL") $may.Approve }}<form method="post" action="{{ $base }}/approve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Setujui / Approve</button></form>{{ end }}
                         {{ if or $may.Propose $may.Approve $may.Execute }}<details><summary class="btn btn--ghost btn--sm">Lainnya / More</summary><form method="post" class="inline-form mt-4">

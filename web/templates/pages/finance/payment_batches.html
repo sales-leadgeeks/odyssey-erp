@@ -15,7 +15,7 @@
             <label class="form-group"><span class="form-label">Status</span><select class="form-select" name="status"><option value="" data-bilingual>Semua / All</option>{{ range .Data.Statuses }}<option value="{{ . }}" data-bilingual{{ if eq . $status }} selected{{ end }}>{{ if eq . "DRAFT" }}Konsep / Draft{{ else if eq . "PENDING_APPROVAL" }}Menunggu persetujuan / Waiting for approval{{ else if eq . "APPROVED" }}Disetujui / Approved{{ else if eq . "PROCESSING" }}Sedang dikirim / Being sent{{ else if eq . "EXPORTED" }}Di bank / At the bank{{ else if eq . "SETTLED" }}Dibayar / Paid{{ else }}Dibatalkan / Cancelled{{ end }}</option>{{ end }}</select></label>
             <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></div>
         </form>
-        <section class="card mt-6">
+        <section class="card">
             {{ if .Data.More }}<p class="text-muted">Hanya 500 batch terakhir yang tampil. / Only the last 500 batches are shown.</p>{{ end }}
             <div class="table-wrap"><table class="table">
                 <caption class="sr-only">Batch pembayaran / Payment batches</caption>
@@ -25,8 +25,8 @@
                     <td>{{ template "partials/finance/batch_status.html" .Status }}</td>
                     <td class="text-right">{{ .Payments }}</td>
                     <td class="text-right">{{ formatCurrency .Currency .Total }}</td>
-                    <td><span>{{ .ProposedBy }}</span> <span class="text-muted">{{ .CreatedAt.Time.Format "02 Jan 2006" }}</span></td>
-                    <td>{{ or .ApprovedBy "—" }}</td>
+                    <td><span data-verbatim>{{ .ProposedBy }}</span> <span class="text-muted">{{ .CreatedAt.Time.Format "02 Jan 2006" }}</span></td>
+                    <td data-verbatim>{{ or .ApprovedBy "—" }}</td>
                 </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada batch / No batches yet</td></tr>{{ end }}</tbody>
             </table></div>
         </section>

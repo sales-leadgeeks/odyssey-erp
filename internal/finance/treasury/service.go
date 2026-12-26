@@ -42,7 +42,7 @@ type Repository interface {
 	// ErrBatchOnItsWay when it has gone out.
 	CreatePaymentBatchItem(ctx context.Context, input PaymentBatchItemCreate) (PaymentBatchItem, error)
 	ListPaymentBatchItems(ctx context.Context, companyID, batchID int64) ([]PaymentBatchItem, error)
-	RemovePaymentBatchItem(ctx context.Context, companyID, batchID, itemID int64) error
+	RemovePaymentBatchItem(ctx context.Context, companyID, batchID, itemID, actorID int64) error
 }
 
 // APInvoiceAllocationValidator is an optional persistence capability for
@@ -170,6 +170,7 @@ func (s *Service) SetExecutionEnqueuer(enqueuer ExecutionEnqueuer) {
 
 // AddBankAccount securely registers a new beneficiary account on hold.
 func (s *Service) AddBankAccount(ctx context.Context, companyID, supplierID, actorID int64, bankName, accountNumber, routingNumber, currency, evidenceRef, holder string) (SupplierBankAccount, error) {
+	accountNumber = strings.Join(strings.Fields(accountNumber), "") // people type it in groups
 	if companyID <= 0 || supplierID <= 0 || actorID <= 0 {
 		return SupplierBankAccount{}, errCompanyScopeRequired
 	}
@@ -248,6 +249,15 @@ func (s *Service) HoldBankAccount(ctx context.Context, companyID, accountID, act
 	return s.changeAccount(ctx, companyID, accountID, actorID, action, why, func(change *SupplierBankAccountChange) error {
 		if change.Was.VerificationStatus != "VERIFIED" {
 			return refuse("Rekening ini belum disetujui / This account has not been approved")
+		}
+		if !hold {
+			policy, err := s.repo.GetPaymentPolicy(ctx, companyID)
+			if err != nil {
+				return err
+			}
+			if policy.RequiresMakerChecker && change.Was.CreatedBy == actorID {
+				return refuse("Yang mencatat rekening tidak melepas penahanannya; minta orang lain / Whoever recorded an account does not release it from hold; ask somebody else")
+			}
 		}
 		change.HoldPayments = hold
 		return nil
@@ -420,17 +430,26 @@ func (s *Service) ExecuteBatch(ctx context.Context, companyID, batchID, executor
 	if err := validateExportApproval(policy, batch); err != nil {
 		return ExecutionBatchResult{}, err
 	}
-	if err := s.validateExportDuties(ctx, batch, executorID); err != nil {
+	items, err := s.repo.ListPaymentBatchItems(ctx, companyID, batchID)
+	if err != nil {
 		return ExecutionBatchResult{}, err
 	}
-	if batch.Status != "PROCESSING" {
-		items, err := s.repo.ListPaymentBatchItems(ctx, companyID, batchID)
-		if err != nil {
-			return ExecutionBatchResult{}, err
+	if err := s.validateExportDuties(ctx, batch, items, executorID); err != nil {
+		return ExecutionBatchResult{}, err
+	}
+	if batch.Status == "PROCESSING" {
+		// It is not marked again, so nobody else looks at the accounts.
+		for _, item := range items {
+			account, err := s.repo.GetSupplierBankAccount(ctx, companyID, item.BankAccountID)
+			if err != nil {
+				return ExecutionBatchResult{}, err
+			}
+			if !payableAccount(account, companyID, item.SupplierID, batch.Currency, time.Now()) {
+				return ExecutionBatchResult{}, errNotPayable
+			}
 		}
-		if err := policy.ValidateBatch(batch, items); err != nil {
-			return ExecutionBatchResult{}, err
-		}
+	} else if err := policy.ValidateBatch(batch, items); err != nil {
+		return ExecutionBatchResult{}, err
 	}
 	if err := policy.Closed(time.Now()); err != nil {
 		return ExecutionBatchResult{}, err
@@ -494,7 +513,7 @@ func (s *Service) validateBatchConfiguration(ctx context.Context, batch PaymentB
 }
 
 // AddBatchItem adds an item and revises the batch.
-func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplierID, bankAccountID int64, amountValue string, apInvoiceID int64) (PaymentBatchItem, error) {
+func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplierID, bankAccountID int64, amountValue string, apInvoiceID, actorID int64) (PaymentBatchItem, error) {
 	if companyID <= 0 || batchID <= 0 || supplierID <= 0 || bankAccountID <= 0 {
 		return PaymentBatchItem{}, errCompanyScopeRequired
 	}
@@ -552,6 +571,7 @@ func (s *Service) AddBatchItem(ctx context.Context, companyID, batchID, supplier
 		BankAccountID: bankAccountID,
 		Amount:        amount,
 		APInvoiceID:   optionalID(apInvoiceID),
+		ActorID:       actorID,
 	})
 }
 
@@ -639,6 +659,9 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 	if len(items) == 0 {
 		return PaymentBatch{}, refuse("Batch ini tidak berisi pembayaran / There are no payments in this batch")
 	}
+	if policy.RequiresMakerChecker && addedBy(items, approverID) {
+		return PaymentBatch{}, refuse("Yang menambahkan pembayaran ke batch tidak menyetujuinya; minta orang lain / Whoever added a payment to a batch does not approve it; ask somebody else")
+	}
 	// Reconcile the total on every approval attempt. The repository query uses
 	// SUM(amount) over ACTIVE items, making approval safe after retries or
 	// concurrent item changes.
@@ -688,7 +711,7 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 			return PaymentBatch{}, fmt.Errorf("failed to validate item %d beneficiary: %w", item.ID, err)
 		}
 		if !payableAccount(account, batch.CompanyID, item.SupplierID, batch.Currency, time.Now()) {
-			return PaymentBatch{}, refuse("Sebuah rekening dalam batch ini tidak dapat dipakai lagi / A bank account in this batch cannot be used any more")
+			return PaymentBatch{}, errNotPayable
 		}
 		if item.APInvoiceID != nil {
 			eligible, err := s.repo.APInvoiceEligibleForPayment(ctx, *item.APInvoiceID, item.SupplierID, batch.CompanyID, batch.Currency)
@@ -716,7 +739,7 @@ func (s *Service) ApproveBatch(ctx context.Context, companyID, batchID, approver
 
 // RemoveBatchItem removes an active item only when it belongs to the scoped
 // batch, then recomputes the aggregate total from the remaining active items.
-func (s *Service) RemoveBatchItem(ctx context.Context, companyID, batchID, itemID int64) error {
+func (s *Service) RemoveBatchItem(ctx context.Context, companyID, batchID, itemID, actorID int64) error {
 	if companyID <= 0 || batchID <= 0 || itemID <= 0 {
 		return errCompanyScopeRequired
 	}
@@ -727,7 +750,7 @@ func (s *Service) RemoveBatchItem(ctx context.Context, companyID, batchID, itemI
 	if !editable(batch.Status) {
 		return ErrBatchOnItsWay
 	}
-	return s.repo.RemovePaymentBatchItem(ctx, companyID, batchID, itemID)
+	return s.repo.RemovePaymentBatchItem(ctx, companyID, batchID, itemID, actorID)
 }
 
 // ExportBatch generates a bank format representation and marks the batch exported.
@@ -762,7 +785,7 @@ func (s *Service) ExportBatch(ctx context.Context, companyID, batchID, actorID i
 	if err := policy.Closed(time.Now()); err != nil {
 		return nil, err
 	}
-	if err := s.validateExportDuties(ctx, batch, actorID); err != nil {
+	if err := s.validateExportDuties(ctx, batch, items, actorID); err != nil {
 		return nil, err
 	}
 	if err := validateBankFormat(policy, encoder); err != nil {
@@ -806,7 +829,7 @@ func validateExportApproval(policy PaymentPolicy, batch PaymentBatch) error {
 // matrix when settings are available. Export-only callers that intentionally
 // do not wire automation settings still receive the policy-level approval
 // check above; live application wiring always supplies the settings reader.
-func (s *Service) validateExportDuties(ctx context.Context, batch PaymentBatch, actorID int64) error {
+func (s *Service) validateExportDuties(ctx context.Context, batch PaymentBatch, items []PaymentBatchItem, actorID int64) error {
 	if s == nil || s.automationSettings == nil {
 		return nil
 	}
@@ -817,8 +840,18 @@ func (s *Service) validateExportDuties(ctx context.Context, batch PaymentBatch, 
 	if settings.CompanyID != batch.CompanyID {
 		return fmt.Errorf("%w: finance automation settings", errCompanyScopeMismatch)
 	}
+	if settings.PaymentExecutorSeparationEnabled && addedBy(items, actorID) {
+		return automation.ErrIncompatiblePaymentDuties
+	}
 	return automation.ValidatePaymentDutySeparation(settings, batch.ProposedBy, *batch.ApprovedBy, actorID)
 }
+
+// addedBy says whether somebody has added one of the payments.
+func addedBy(items []PaymentBatchItem, userID int64) bool {
+	return slices.ContainsFunc(items, func(item PaymentBatchItem) bool { return item.AddedBy == userID })
+}
+
+var errNotPayable = refuse("Sebuah rekening dalam batch ini ditahan, ditutup, atau belum disetujui; keluarkan pembayarannya atau tunggu / A bank account in this batch is on hold, closed, or not approved; take its payment out or wait")
 
 // SettleBatch confirms that the bank paid an exported batch on a day, and records a payment for
 // each supplier. If one of them fails, the batch stays exported, and confirming it again records

@@ -276,6 +276,7 @@ func (m *mockRepo) CreatePaymentBatchItem(_ context.Context, input treasury.Paym
 		BankAccountID: input.BankAccountID,
 		Amount:        input.Amount,
 		APInvoiceID:   input.APInvoiceID,
+		AddedBy:       input.ActorID,
 		Status:        "ACTIVE",
 	}
 	m.batchItems = append(m.batchItems, item)
@@ -297,7 +298,7 @@ func (m *mockRepo) ListPaymentBatchItems(_ context.Context, _, batchID int64) ([
 	return result, nil
 }
 
-func (m *mockRepo) RemovePaymentBatchItem(_ context.Context, _, batchID, itemID int64) error {
+func (m *mockRepo) RemovePaymentBatchItem(_ context.Context, _, batchID, itemID, _ int64) error {
 	for i, item := range m.batchItems {
 		if item.ID == itemID && item.BatchID == batchID && item.Status == "ACTIVE" {
 			m.batchItems[i].Status = "REMOVED"
@@ -355,7 +356,7 @@ func TestServiceBatchApproval(t *testing.T) {
 	account, _ := svc.AddBankAccount(ctx, 1, 100, 42, "Chase", "123", "021", "USD", "doc", "")
 	_, _ = svc.ApproveBankAccount(ctx, 1, account.ID, 43)
 	batch, _ := svc.CreatePaymentBatch(ctx, 1, "BATCH-001", "USD", 44)
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100.50", 10); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100.50", 10, 44); err != nil {
 		t.Fatalf("unexpected error adding item: %v", err)
 	}
 	if _, err := svc.ApproveBatch(ctx, 1, batch.ID, 45); !errors.Is(err, shared.ErrValidation) || !strings.Contains(err.Error(), "not waiting for approval") {
@@ -391,7 +392,7 @@ func TestServiceBatchApprovalEnforcesConfiguredPaymentLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100.01", 0); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100.01", 0, 44); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "PENDING_APPROVAL"})
@@ -405,10 +406,10 @@ func TestServiceBatchApprovalEnforcesConfiguredPaymentLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100", 0); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100", 0, 44); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "51", 0); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "51", 0, 44); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "PENDING_APPROVAL"})
@@ -438,7 +439,7 @@ func TestServiceBatchApprovalRejectsOverAllocatedInvoiceReservations(t *testing.
 		t.Fatal(err)
 	}
 	invoiceID := int64(10)
-	if _, err := svc.AddBatchItem(ctx, 1, first.ID, 100, account.ID, "60", 10); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, first.ID, 100, account.ID, "60", 10, 44); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate a draft item written by a legacy producer before the
@@ -496,7 +497,7 @@ func TestServiceExportRevalidatesPolicyAndDuties(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0, 44); err != nil {
 		t.Fatal(err)
 	}
 	approvedBy := int64(45)
@@ -523,10 +524,10 @@ func TestServiceBatchTotalsUseAllActiveItems(t *testing.T) {
 	account, _ := svc.AddBankAccount(ctx, 1, 100, 42, "Chase", "123", "021", "USD", "doc", "")
 	_, _ = svc.ApproveBankAccount(ctx, 1, account.ID, 43)
 	batch, _ := svc.CreatePaymentBatch(ctx, 1, "BATCH-MULTI", "USD", 44)
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100", 0); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "100", 0, 44); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0, 44); err != nil {
 		t.Fatal(err)
 	}
 	if repo.batches[0].TotalAmount.String() != "125" {
@@ -557,7 +558,7 @@ func TestServiceBatchRevisionClearsPriorApprovalSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0, 44); err != nil {
 		t.Fatal(err)
 	}
 	approvedBy := int64(45)
@@ -565,7 +566,7 @@ func TestServiceBatchRevisionClearsPriorApprovalSnapshot(t *testing.T) {
 	if repo.batches[0].ApprovedBy == nil {
 		t.Fatal("fixture approval was not recorded")
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "10", 0); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "10", 0, 44); err != nil {
 		t.Fatal(err)
 	}
 	if repo.batches[0].Status != "DRAFT" || repo.batches[0].ApprovedBy != nil || repo.batches[0].ApprovedAt != nil {
@@ -594,17 +595,17 @@ func TestServiceSubmitBatchRequiresProposerAndItems(t *testing.T) {
 	if _, err := svc.ApproveBankAccount(ctx, 1, account.ID, 43); err != nil {
 		t.Fatal(err)
 	}
-	bare, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0)
+	bare, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0, 44)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.SubmitBatch(ctx, 1, batch.ID, 44); !errors.Is(err, treasury.ErrItemWithoutInvoice) {
 		t.Fatalf("nothing would be booked for a payment without an invoice: %v", err)
 	}
-	if err := svc.RemoveBatchItem(ctx, 1, batch.ID, bare.ID); err != nil {
+	if err := svc.RemoveBatchItem(ctx, 1, batch.ID, bare.ID, 44); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 99); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 99, 44); err != nil {
 		t.Fatal(err)
 	}
 	submitted, err := svc.SubmitBatch(ctx, 1, batch.ID, 44)
@@ -623,7 +624,7 @@ func TestServiceRejectsForeignOrPaidAPInvoice(t *testing.T) {
 	account, _ := svc.AddBankAccount(ctx, 1, 100, 42, "Chase", "123", "021", "USD", "doc", "")
 	_, _ = svc.ApproveBankAccount(ctx, 1, account.ID, 43)
 	batch, _ := svc.CreatePaymentBatch(ctx, 1, "BATCH-INVOICE", "USD", 44)
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 77); err == nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 77, 44); err == nil {
 		t.Fatal("expected ineligible AP invoice to be rejected")
 	}
 }
@@ -635,7 +636,7 @@ func TestServiceExportBatch(t *testing.T) {
 	account, _ := svc.AddBankAccount(ctx, 1, 100, 42, "Chase", "123", "021", "USD", "doc", "")
 	_, _ = svc.ApproveBankAccount(ctx, 1, account.ID, 43)
 	batch, _ := svc.CreatePaymentBatch(ctx, 1, "BATCH-002", "USD", 44)
-	_, _ = svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "250", 11)
+	_, _ = svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "250", 11, 44)
 	approvedBy := int64(45)
 	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "APPROVED", ApprovedBy: &approvedBy})
 	payload, err := svc.ExportBatch(ctx, 1, batch.ID, 46, &treasury.CSVEncoder{})
@@ -659,7 +660,7 @@ func TestServiceExportBatchRejectsRevisionChangedDuringEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0); err != nil {
+	if _, err := svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "25", 0, 44); err != nil {
 		t.Fatal(err)
 	}
 	approvedBy := int64(45)
@@ -724,7 +725,7 @@ func TestServiceSettleBatch(t *testing.T) {
 	account, _ := svc.AddBankAccount(ctx, 1, 100, 42, "Chase", "123", "021", "USD", "doc", "")
 	_, _ = svc.ApproveBankAccount(ctx, 1, account.ID, 43)
 	batch, _ := svc.CreatePaymentBatch(ctx, 1, "BATCH-003", "USD", 44)
-	_, _ = svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "300", 99)
+	_, _ = svc.AddBatchItem(ctx, 1, batch.ID, 100, account.ID, "300", 99, 44)
 	_, _ = repo.UpdatePaymentBatchStatus(ctx, treasury.PaymentBatchStatusUpdate{CompanyID: 1, ID: batch.ID, Status: "EXPORTED"})
 
 	settled, err := svc.SettleBatch(ctx, 1, batch.ID, 47, time.Now())
@@ -816,7 +817,7 @@ func TestServiceExecuteBatchTakesTheBatchFirst(t *testing.T) {
 	svc := treasury.NewService(repo, nil, slog.Default(), &automationSettingsReaderFake{settings: settings})
 	refused := errors.New("the provider is away")
 	svc.SetExecutionEnqueuer(&executionEnqueuerFake{during: func() error {
-		if err := svc.RemoveBatchItem(ctx, 1, batch.ID, item.ID); !errors.Is(err, treasury.ErrBatchOnItsWay) {
+		if err := svc.RemoveBatchItem(ctx, 1, batch.ID, item.ID, 44); !errors.Is(err, treasury.ErrBatchOnItsWay) {
 			t.Errorf("RemoveBatchItem() error = %v while the batch goes out", err)
 		}
 		return refused
@@ -824,7 +825,7 @@ func TestServiceExecuteBatchTakesTheBatchFirst(t *testing.T) {
 	if _, err := svc.ExecuteBatch(ctx, 1, batch.ID, 9); !errors.Is(err, refused) {
 		t.Fatalf("ExecuteBatch() error = %v", err)
 	}
-	if err := svc.RemoveBatchItem(ctx, 1, batch.ID, item.ID); err != nil {
+	if err := svc.RemoveBatchItem(ctx, 1, batch.ID, item.ID, 44); err != nil {
 		t.Fatalf("nothing went out, and still: %v", err)
 	}
 }

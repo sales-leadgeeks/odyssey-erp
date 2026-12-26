@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -272,6 +273,11 @@ func (r *PGRepository) UpdatePaymentBatchStatus(ctx context.Context, input Payme
 		note, meta["note"] = pgtype.Text{String: *input.Note, Valid: true}, *input.Note
 	}
 	return r.batchChange(ctx, input.CompanyID, input.ActorID, input.Action, meta, func(q *sqlc.Queries) (sqlc.TreasuryPaymentBatch, error) {
+		if input.Status == "APPROVED" || input.Status == "PROCESSING" {
+			if err := payable(ctx, q, input.CompanyID, input.ID); err != nil {
+				return sqlc.TreasuryPaymentBatch{}, err
+			}
+		}
 		row, err := q.UpdateTreasuryPaymentBatchStatus(ctx, sqlc.UpdateTreasuryPaymentBatchStatusParams{
 			CompanyID:  input.CompanyID,
 			ID:         input.ID,
@@ -336,6 +342,9 @@ func (r *PGRepository) UpdatePaymentBatchExport(ctx context.Context, input Payme
 		actor = *input.ExportedBy
 	}
 	return r.batchChange(ctx, input.CompanyID, actor, "export", map[string]any{"file_hash": input.ExportedFileHash}, func(q *sqlc.Queries) (sqlc.TreasuryPaymentBatch, error) {
+		if err := payable(ctx, q, input.CompanyID, input.ID); err != nil {
+			return sqlc.TreasuryPaymentBatch{}, err
+		}
 		row, err := q.UpdateTreasuryPaymentBatchExport(ctx, sqlc.UpdateTreasuryPaymentBatchExportParams{
 			CompanyID:              input.CompanyID,
 			ID:                     input.ID,
@@ -401,6 +410,10 @@ func (r *PGRepository) CreatePaymentBatchItem(ctx context.Context, input Payment
 	}
 
 	if input.APInvoiceID != nil {
+		// By itself: what is reserved is read after the wait for somebody who reserves it too.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = $1 AND s.company_id = $2 FOR UPDATE OF i`, *input.APInvoiceID, input.CompanyID); err != nil {
+			return PaymentBatchItem{}, fmt.Errorf("treasury: lock AP invoice %d: %w", *input.APInvoiceID, err)
+		}
 		var totalText, paidText, reservedText string
 		err := tx.QueryRow(ctx, `
 			SELECT (i.total - COALESCE((SELECT w.due FROM ap_invoice_withholding w WHERE w.ap_invoice_id = i.id), 0))::text,
@@ -426,8 +439,7 @@ func (r *PGRepository) CreatePaymentBatchItem(ctx context.Context, input Payment
 			  AND s.company_id = batch.company_id
 			  AND COALESCE(i.company_id, s.company_id) = batch.company_id
 			  AND i.currency = batch.currency
-			  AND i.status = 'POSTED'
-			FOR UPDATE OF i`, *input.APInvoiceID, input.BatchID, input.SupplierID).Scan(&totalText, &paidText, &reservedText)
+			  AND i.status = 'POSTED'`, *input.APInvoiceID, input.BatchID, input.SupplierID).Scan(&totalText, &paidText, &reservedText)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return PaymentBatchItem{}, fmt.Errorf("%w: invoice %d", ErrPaymentInvoiceAllocationLimit, *input.APInvoiceID)
@@ -471,6 +483,7 @@ func (r *PGRepository) CreatePaymentBatchItem(ctx context.Context, input Payment
 		BankAccountID: input.BankAccountID,
 		Amount:        numericOf(input.Amount),
 		ApInvoiceID:   optionalInt(input.APInvoiceID),
+		AddedBy:       pgtype.Int8{Int64: input.ActorID, Valid: input.ActorID > 0},
 	})
 	if err != nil {
 		return PaymentBatchItem{}, err
@@ -480,6 +493,9 @@ func (r *PGRepository) CreatePaymentBatchItem(ctx context.Context, input Payment
 		return PaymentBatchItem{}, err
 	}
 	if err := draftAgain(ctx, tx, input.CompanyID, input.BatchID); err != nil {
+		return PaymentBatchItem{}, err
+	}
+	if err := shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: input.CompanyID, ActorID: input.ActorID, Action: "add_payment", Entity: batchEntity, EntityID: strconv.FormatInt(input.BatchID, 10), Meta: paymentMeta(row)}); err != nil {
 		return PaymentBatchItem{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -499,6 +515,7 @@ func (r *PGRepository) ListPaymentBatchItems(ctx context.Context, companyID, bat
 		if err != nil {
 			return nil, err
 		}
+		item.AddedBy = row.AddedBy.Int64
 		item.Supplier, item.Holder, item.BankName, item.RoutingNumber, item.AccountNumber, item.Invoice = row.Supplier, row.Holder, row.BankName, row.RoutingNumber, row.AccountNumber, row.Invoice
 		if row.DueAt.Valid {
 			item.DueAt = timePtr(row.DueAt.Time)
@@ -509,17 +526,38 @@ func (r *PGRepository) ListPaymentBatchItems(ctx context.Context, companyID, bat
 }
 
 // RemovePaymentBatchItem implements RepositoryPort.
-func (r *PGRepository) RemovePaymentBatchItem(ctx context.Context, companyID, batchID, itemID int64) error {
+func (r *PGRepository) RemovePaymentBatchItem(ctx context.Context, companyID, batchID, itemID, actorID int64) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		removed, err := sqlc.New(tx).RemoveTreasuryPaymentBatchItem(ctx, sqlc.RemoveTreasuryPaymentBatchItemParams{ID: itemID, BatchID: batchID})
-		if err == nil && removed == 0 {
-			err = errors.New("batch item not found")
+		row, err := sqlc.New(tx).RemoveTreasuryPaymentBatchItem(ctx, sqlc.RemoveTreasuryPaymentBatchItemParams{ID: itemID, BatchID: batchID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = refuse("Pembayaran ini sudah tidak ada dalam batch / This payment is no longer in the batch")
 		}
 		if err != nil {
 			return err
 		}
-		return draftAgain(ctx, tx, companyID, batchID)
+		if err := draftAgain(ctx, tx, companyID, batchID); err != nil {
+			return err
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "remove_payment", Entity: batchEntity, EntityID: strconv.FormatInt(batchID, 10), Meta: paymentMeta(row)})
 	})
+}
+
+// paymentMeta is what the audit trail keeps of a payment in a batch.
+func paymentMeta(row sqlc.TreasuryPaymentBatchItem) map[string]any {
+	amount, _ := amountFromNumeric(row.Amount)
+	return map[string]any{"item_id": row.ID, "supplier_id": row.SupplierID, "ap_invoice_id": row.ApInvoiceID.Int64, "bank_account_id": row.BankAccountID, "amount": amount.String()}
+}
+
+// payable locks the bank accounts of a batch that is approved or goes out, so that a hold comes before it or waits.
+func payable(ctx context.Context, q *sqlc.Queries, companyID, batchID int64) error {
+	accounts, err := q.LockTreasuryBatchAccounts(ctx, sqlc.LockTreasuryBatchAccountsParams{CompanyID: companyID, BatchID: batchID})
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(accounts, func(account sqlc.LockTreasuryBatchAccountsRow) bool { return !account.Payable }) {
+		return errNotPayable
+	}
+	return nil
 }
 
 // PaymentConnectionBelongsToCompany validates the provider connection before

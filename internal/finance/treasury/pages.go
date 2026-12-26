@@ -294,7 +294,7 @@ func (p *Pages) propose(w http.ResponseWriter, r *http.Request) {
 		p.done(w, r, again, "", err)
 		return
 	}
-	var problems []string
+	var problems [][2]string // in both languages
 	added := 0
 	for _, id := range slices.Sorted(maps.Keys(chosen)) {
 		field := strconv.FormatInt(id, 10)
@@ -304,11 +304,11 @@ func (p *Pages) propose(w http.ResponseWriter, r *http.Request) {
 		// Whose invoice it is, so that a wrong account is refused as one of another supplier.
 		err := p.pool.QueryRow(r.Context(), `SELECT i.supplier_id,i.number FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND s.company_id=$2`, id, identity.CompanyID).Scan(&supplier, &number)
 		if err == nil {
-			_, err = p.service.AddBatchItem(r.Context(), identity.CompanyID, batch.ID, supplier, account, r.PostForm.Get("amount_"+field), id)
+			_, err = p.service.AddBatchItem(r.Context(), identity.CompanyID, batch.ID, supplier, account, r.PostForm.Get("amount_"+field), id, identity.UserID)
 		}
 		if err != nil {
 			p.logger.Warn("add a payment to a batch", "batch_id", batch.ID, "invoice_id", id, "error", err)
-			problems = append(problems, strings.TrimSpace(number+": "+shared.UserMessage(err)))
+			problems = append(problems, bilingual(number+": ", shared.UserMessage(err)))
 			continue
 		}
 		added++
@@ -319,12 +319,21 @@ func (p *Pages) propose(w http.ResponseWriter, r *http.Request) {
 		if _, err := p.service.CancelBatch(r.Context(), identity.CompanyID, batch.ID, identity.UserID, "Tidak ada pembayaran / No payments", false); err != nil {
 			p.logger.Error("drop an empty payment batch", "batch_id", batch.ID, "error", err)
 		}
-		p.done(w, r, again, "", refuse(problems[0]))
+		p.done(w, r, again, "", refuse(problems[0][0]+" / "+problems[0][1]))
 	case len(problems) > 0:
-		p.flashRedirect(w, r, path, "warning", fmt.Sprintf("%d pembayaran ditambahkan, %d tidak / %d payments added, %d not. %s", added, len(problems), added, len(problems), problems[0]))
+		p.flashRedirect(w, r, path, "warning", fmt.Sprintf("%d pembayaran ditambahkan, %d tidak. %s / %d payments added, %d not. %s", added, len(problems), problems[0][0], added, len(problems), problems[0][1]))
 	default:
 		p.done(w, r, path, fmt.Sprintf("%d pembayaran ditambahkan / %d payments added", added, added), nil)
 	}
+}
+
+// bilingual puts a text before both languages of a message.
+func bilingual(before, message string) [2]string {
+	indonesian, english, both := strings.Cut(message, " / ")
+	if !both {
+		english = indonesian
+	}
+	return [2]string{before + indonesian, before + english}
 }
 
 // batchFor is the batch that the form names, or a new one.
@@ -382,7 +391,7 @@ func (p *Pages) removeItem(w http.ResponseWriter, r *http.Request) {
 	identity, _ := shared.IdentityFromContext(r.Context())
 	id, _ := treasuryParamID(r, "id")
 	item, _ := treasuryParamID(r, "item_id")
-	p.done(w, r, fmt.Sprintf("%s/%d", batchesPath, id), "Pembayaran dikeluarkan dari batch / The payment is out of the batch", p.service.RemoveBatchItem(r.Context(), identity.CompanyID, id, item))
+	p.done(w, r, fmt.Sprintf("%s/%d", batchesPath, id), "Pembayaran dikeluarkan dari batch / The payment is out of the batch", p.service.RemoveBatchItem(r.Context(), identity.CompanyID, id, item, identity.UserID))
 }
 
 func (p *Pages) batchAction(w http.ResponseWriter, r *http.Request) {

@@ -6314,6 +6314,7 @@ type TreasuryPaymentBatchItem struct {
 	ApInvoiceID   pgtype.Int8        `json:"ap_invoice_id"`
 	Status        string             `json:"status"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	AddedBy       pgtype.Int8        `json:"added_by"`
 }
 
 type TreasuryPaymentCalendar struct {

@@ -61,14 +61,14 @@ RETURNING *;
 
 -- name: CreateTreasuryPaymentBatchItem :one
 INSERT INTO treasury_payment_batch_items (
-    batch_id, supplier_id, bank_account_id, amount, ap_invoice_id
+    batch_id, supplier_id, bank_account_id, amount, ap_invoice_id, added_by
 ) VALUES (
-    $1, $2, $3, $4, $5
+    $1, $2, $3, $4, $5, $6
 ) RETURNING *;
 
 -- name: ListTreasuryPaymentBatchItems :many
 -- With what the bank has to know about each.
-SELECT t.id, t.batch_id, t.supplier_id, t.bank_account_id, t.amount, t.ap_invoice_id, t.status, t.created_at,
+SELECT t.id, t.batch_id, t.supplier_id, t.bank_account_id, t.amount, t.ap_invoice_id, t.status, t.created_at, t.added_by,
     s.name AS supplier, COALESCE(NULLIF(a.holder, ''), s.name)::text AS holder, a.bank_name, COALESCE(a.routing_number, '')::text AS routing_number, a.account_number, COALESCE(i.number, '')::text AS invoice, i.due_at
 FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id JOIN suppliers s ON s.id = t.supplier_id
     JOIN treasury_supplier_bank_accounts a ON a.id = t.bank_account_id LEFT JOIN ap_invoices i ON i.id = t.ap_invoice_id
@@ -84,15 +84,24 @@ ORDER BY b.id DESC
 LIMIT 501;
 
 -- name: TreasuryBatchPeople :one
-SELECT COALESCE(p.name, '')::text AS proposed_by, COALESCE(a.name, '')::text AS approved_by, COALESCE(e.name, '')::text AS exported_by, COALESCE(s.name, '')::text AS settled_by, COALESCE(k.name || ' ' || k.account_number, '')::text AS source, (b.exported_file IS NOT NULL)::boolean AS has_file
+SELECT COALESCE(p.name, '')::text AS proposed_by, COALESCE(a.name, '')::text AS approved_by, COALESCE(e.name, '')::text AS exported_by, COALESCE(s.name, '')::text AS settled_by, COALESCE(k.name || ' ' || k.account_number, '')::text AS source, (b.exported_file IS NOT NULL AND b.status IN ('EXPORTED', 'SETTLED'))::boolean AS has_file
 FROM treasury_payment_batches b LEFT JOIN users p ON p.id = b.proposed_by LEFT JOIN users a ON a.id = b.approved_by LEFT JOIN users e ON e.id = b.exported_by LEFT JOIN users s ON s.id = b.settled_by
     LEFT JOIN bank_accounts k ON k.id = b.source_bank_account_id AND k.company_id = b.company_id
 WHERE b.id = @id AND b.company_id = @company_id;
 
 -- name: TreasuryBatchFile :one
-SELECT reference_code, exported_file FROM treasury_payment_batches WHERE id = @id AND company_id = @company_id AND exported_file IS NOT NULL;
+SELECT reference_code, exported_file FROM treasury_payment_batches WHERE id = @id AND company_id = @company_id AND exported_file IS NOT NULL AND status IN ('EXPORTED', 'SETTLED');
 
--- name: RemoveTreasuryPaymentBatchItem :execrows
+-- name: LockTreasuryBatchAccounts :many
+-- The bank accounts that a batch pays to, and whether they can be paid now. Whoever wants to hold or close one waits.
+SELECT a.id, (a.verification_status = 'VERIFIED' AND NOT a.hold_payments AND a.effective_from <= NOW() AND (a.effective_to IS NULL OR a.effective_to >= NOW()) AND a.currency = b.currency)::boolean AS payable
+FROM treasury_payment_batches b JOIN treasury_payment_batch_items t ON t.batch_id = b.id AND t.status = 'ACTIVE' JOIN treasury_supplier_bank_accounts a ON a.id = t.bank_account_id
+WHERE b.id = @batch_id AND b.company_id = @company_id
+ORDER BY a.id
+FOR SHARE OF a;
+
+-- name: RemoveTreasuryPaymentBatchItem :one
 UPDATE treasury_payment_batch_items
 SET status = 'REMOVED'
-WHERE id = $1 AND batch_id = @batch_id AND status = 'ACTIVE';
+WHERE id = $1 AND batch_id = @batch_id AND status = 'ACTIVE'
+RETURNING *;

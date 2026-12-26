@@ -14,12 +14,12 @@
     <div class="page-content">
         <section class="card">
             <dl class="description-list">
-                <dt>Dibayar dari / Paid from</dt><dd>{{ or $people.Source "—" }}</dd>
-                <dt>Diusulkan / Proposed</dt><dd><span>{{ $people.ProposedBy }}</span> <span>{{ $batch.CreatedAt.Format "02 Jan 2006 15:04" }}</span></dd>
-                {{ with $batch.ApprovedAt }}<dt>Disetujui / Approved</dt><dd><span>{{ $people.ApprovedBy }}</span> <span>{{ .Format "02 Jan 2006 15:04" }}</span></dd>{{ end }}
-                {{ with $batch.ExportedAt }}<dt>Dikirim ke bank / Sent to the bank</dt><dd><span>{{ $people.ExportedBy }}</span> <span>{{ .Format "02 Jan 2006 15:04" }}</span></dd>{{ end }}
-                {{ with $batch.SettledAt }}<dt>Dibayar / Paid</dt><dd><span>{{ $people.SettledBy }}</span> <span>{{ .Format "02 Jan 2006 15:04" }}</span></dd>{{ end }}
-                {{ with $batch.Note }}<dt>Catatan / Note</dt><dd>{{ . }}</dd>{{ end }}
+                <dt>Dibayar dari / Paid from</dt><dd data-verbatim>{{ or $people.Source "—" }}</dd>
+                <dt>Diusulkan / Proposed</dt><dd><span data-verbatim>{{ $people.ProposedBy }}</span> <span>{{ $batch.CreatedAt.Format "02 Jan 2006 15:04" }}</span></dd>
+                {{ with $batch.ApprovedAt }}<dt>Disetujui / Approved</dt><dd><span data-verbatim>{{ $people.ApprovedBy }}</span> <span>{{ .Format "02 Jan 2006 15:04" }}</span></dd>{{ end }}
+                {{ with $batch.ExportedAt }}<dt>Dikirim ke bank / Sent to the bank</dt><dd><span data-verbatim>{{ $people.ExportedBy }}</span> <span>{{ .Format "02 Jan 2006 15:04" }}</span></dd>{{ end }}
+                {{ with $batch.SettledAt }}<dt>Dibayar / Paid</dt><dd><span data-verbatim>{{ $people.SettledBy }}</span> <span>{{ .Format "02 Jan 2006 15:04" }}</span></dd>{{ end }}
+                {{ with $batch.Note }}<dt>Catatan / Note</dt><dd data-verbatim>{{ . }}</dd>{{ end }}
             </dl>
             <div class="form-actions">
                 {{ if and (eq $status "DRAFT") $may.Propose .Data.Mine .Data.Items }}<form method="post" action="{{ $base }}/submit" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Ajukan / Submit</button></form>{{ end }}
@@ -40,13 +40,13 @@
                 {{ if $cancels }}<button type="submit" formaction="{{ $base }}/cancel" class="btn btn--secondary">Bank tidak membayar; batalkan / The bank did not pay; cancel</button>{{ end }}
             </form>{{ end }}
         </section>
-        <section class="card mt-6" aria-labelledby="payments">
+        <section class="card" aria-labelledby="payments">
             <h2 class="card__title" id="payments">Pembayaran / Payments</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="payments">
                 <thead><tr><th>Pemasok / Supplier</th><th>Rekening / Account</th><th>Tagihan / Invoice</th><th class="text-right">Jumlah / Amount</th>{{ if $edits }}<th></th>{{ end }}</tr></thead>
                 <tbody>{{ range .Data.Items }}<tr>
-                    <td><div>{{ .Supplier }}</div>{{ if ne .Supplier .Holder }}<div class="text-muted">{{ .Holder }}</div>{{ end }}</td>
-                    <td><span>{{ .BankName }}</span> <code>{{ .AccountNumber }}</code></td>
+                    <td><div data-verbatim>{{ .Supplier }}</div>{{ if ne .Supplier .Holder }}<div class="text-muted" data-verbatim>{{ .Holder }}</div>{{ end }}</td>
+                    <td><span data-verbatim>{{ .BankName }}</span> <code>{{ .AccountNumber }}</code></td>
                     <td>{{ if .APInvoiceID }}<a href="/finance/ap/invoices/{{ .APInvoiceID }}">{{ .Invoice }}</a>{{ else }}—{{ end }}{{ with .DueAt }} <span class="text-muted">{{ .Format "02 Jan 2006" }}</span>{{ end }}</td>
                     <td class="text-right">{{ formatCurrency $batch.Currency .Amount.String }}</td>
                     {{ if $edits }}<td><form method="post" action="{{ $base }}/items/{{ .ID }}/remove" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm" aria-label="Keluarkan {{ .Invoice }} / Remove {{ .Invoice }}">Keluarkan / Remove</button></form></td>{{ end }}

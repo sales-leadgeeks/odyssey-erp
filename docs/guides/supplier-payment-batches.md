@@ -44,8 +44,14 @@ The page offers posted invoices with what is left for the supplier: less payment
 debit notes, tax that is withheld, and what is in another batch already. Suppliers
 without an approved account in the currency are shown and cannot be chosen. A
 batch is paid from one bank account of the company, which needs an account in the
-ledger. Changing what is in a batch takes its approval away. A batch that has not
-gone out can be cancelled with a reason, and its invoices can be paid again.
+ledger. Changing what is in a batch takes its approval away, and whoever added a
+payment counts as somebody who proposed it. A batch that has not gone out can be
+cancelled with a reason, and its invoices can be paid again.
+
+The accounts are looked at again when a batch is approved and when it goes out: one
+that has been put on hold or closed meanwhile keeps the whole batch back until its
+payment is taken out or the hold is released. Whoever recorded an account does not
+release it.
 
 Accounts are never edited: a new number is a new account, approved anew. Every
 step is in the audit trail with who took it (`treasury_payment_batch`,

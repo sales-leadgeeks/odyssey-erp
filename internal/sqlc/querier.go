@@ -900,6 +900,8 @@ type Querier interface {
 	// locked in id order so no two writers can take them in opposite orders.
 	LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error)
 	LockSerials(ctx context.Context, arg LockSerialsParams) ([]LockSerialsRow, error)
+	// The bank accounts that a batch pays to, and whether they can be paid now. Whoever wants to hold or close one waits.
+	LockTreasuryBatchAccounts(ctx context.Context, arg LockTreasuryBatchAccountsParams) ([]LockTreasuryBatchAccountsRow, error)
 	// The account that a company uses under a code: its own, or a shared one. There is never both.
 	LookupAccountID(ctx context.Context, arg LookupAccountIDParams) (int64, error)
 	// Where the goods of a lot came from and went, in all warehouses of the company.
@@ -1038,7 +1040,7 @@ type Querier interface {
 	// Gives back a batch of which nothing went to a provider.
 	ReleaseTreasuryPaymentBatch(ctx context.Context, arg ReleaseTreasuryPaymentBatchParams) error
 	RemoveRoleFromUser(ctx context.Context, arg RemoveRoleFromUserParams) error
-	RemoveTreasuryPaymentBatchItem(ctx context.Context, arg RemoveTreasuryPaymentBatchItemParams) (int64, error)
+	RemoveTreasuryPaymentBatchItem(ctx context.Context, arg RemoveTreasuryPaymentBatchItemParams) (TreasuryPaymentBatchItem, error)
 	// =============================================================================
 	// DOCUMENT ACLS
 	// =============================================================================

@@ -216,7 +216,7 @@ func (h *Handler) AddBatchItem(w http.ResponseWriter, r *http.Request) {
 		writeTreasuryError(w, http.StatusBadRequest, err)
 		return
 	}
-	item, err := h.service.AddBatchItem(r.Context(), identity.CompanyID, batchID, payload.SupplierID, payload.BankAccountID, payload.Amount, payload.APInvoiceID)
+	item, err := h.service.AddBatchItem(r.Context(), identity.CompanyID, batchID, payload.SupplierID, payload.BankAccountID, payload.Amount, payload.APInvoiceID, identity.UserID)
 	if err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, err)
 		return
@@ -236,7 +236,7 @@ func (h *Handler) RemoveBatchItem(w http.ResponseWriter, r *http.Request) {
 		writeTreasuryError(w, http.StatusBadRequest, shared.ErrInvalidInput)
 		return
 	}
-	if err := h.service.RemoveBatchItem(r.Context(), identity.CompanyID, batchID, itemID); err != nil {
+	if err := h.service.RemoveBatchItem(r.Context(), identity.CompanyID, batchID, itemID, identity.UserID); err != nil {
 		writeTreasuryError(w, http.StatusBadRequest, err)
 		return
 	}

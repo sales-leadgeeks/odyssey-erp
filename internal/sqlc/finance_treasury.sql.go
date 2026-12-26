@@ -282,10 +282,10 @@ func (q *Queries) SupplierBelongsToCompany(ctx context.Context, arg SupplierBelo
 
 const treasuryAccountsPage = `-- name: TreasuryAccountsPage :many
 SELECT a.id, a.supplier_id, s.name AS supplier, COALESCE(NULLIF(a.holder, ''), s.name)::text AS holder, a.bank_name, COALESCE(a.routing_number, '')::text AS routing_number, a.account_number, a.currency, COALESCE(a.evidence_ref, '')::text AS evidence,
-    a.verification_status, a.hold_payments, a.note, a.created_at, a.created_by, a.effective_to, COALESCE(c.name, '')::text AS recorded_by, COALESCE(v.name, '')::text AS approved_by
+    a.verification_status, a.hold_payments, a.note, a.created_at, a.created_by, (a.effective_to IS NOT NULL AND a.effective_to <= NOW())::boolean AS closed, COALESCE(c.name, '')::text AS recorded_by, COALESCE(v.name, '')::text AS approved_by
 FROM treasury_supplier_bank_accounts a JOIN suppliers s ON s.id = a.supplier_id AND s.company_id = a.company_id LEFT JOIN users c ON c.id = a.created_by LEFT JOIN users v ON v.id = a.approved_by
 WHERE a.company_id = $1 AND ($2::text = '' OR POSITION(LOWER($2::text) IN LOWER(s.name || ' ' || a.holder || ' ' || a.bank_name || ' ' || a.account_number)) > 0)
-ORDER BY a.verification_status = 'PENDING_APPROVAL' DESC, a.effective_to IS NOT NULL, s.name, a.id DESC
+ORDER BY a.verification_status = 'PENDING_APPROVAL' DESC, COALESCE(a.effective_to <= NOW(), FALSE), s.name, a.id DESC
 LIMIT 501
 `
 
@@ -309,7 +309,7 @@ type TreasuryAccountsPageRow struct {
 	Note               string             `json:"note"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	CreatedBy          int64              `json:"created_by"`
-	EffectiveTo        pgtype.Timestamptz `json:"effective_to"`
+	Closed             bool               `json:"closed"`
 	RecordedBy         string             `json:"recorded_by"`
 	ApprovedBy         string             `json:"approved_by"`
 }
@@ -339,7 +339,7 @@ func (q *Queries) TreasuryAccountsPage(ctx context.Context, arg TreasuryAccounts
 			&i.Note,
 			&i.CreatedAt,
 			&i.CreatedBy,
-			&i.EffectiveTo,
+			&i.Closed,
 			&i.RecordedBy,
 			&i.ApprovedBy,
 		); err != nil {
@@ -493,7 +493,7 @@ SET verification_status = $1,
     effective_to = COALESCE($4, effective_to),
     note = $5,
     updated_at = NOW()
-WHERE id = $6 AND company_id = $7 AND verification_status = $8 AND hold_payments = $9 AND effective_to IS NULL
+WHERE id = $6 AND company_id = $7 AND verification_status = $8 AND hold_payments = $9 AND (effective_to IS NULL OR effective_to > NOW())
 RETURNING id, company_id, supplier_id, bank_name, account_number, routing_number, currency, effective_from, effective_to, verification_status, evidence_ref, hold_payments, created_by, approved_by, created_at, updated_at, holder, note
 `
 

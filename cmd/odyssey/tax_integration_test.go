@@ -311,7 +311,7 @@ func (w *withheld) batch(currency string) *batch {
 }
 
 func (b *batch) add(invoice int64, amount string) (int64, error) {
-	item, err := treasury.NewPGRepository(b.pool).CreatePaymentBatchItem(b.t.Context(), treasury.PaymentBatchItemCreate{CompanyID: b.company, BatchID: b.id, SupplierID: b.supplier, BankAccountID: b.theirs, Amount: treasury.MustParseAmount(amount), APInvoiceID: &invoice})
+	item, err := treasury.NewPGRepository(b.pool).CreatePaymentBatchItem(b.t.Context(), treasury.PaymentBatchItemCreate{CompanyID: b.company, ActorID: b.user, BatchID: b.id, SupplierID: b.supplier, BankAccountID: b.theirs, Amount: treasury.MustParseAmount(amount), APInvoiceID: &invoice})
 	return item.ID, err
 }
 
@@ -828,7 +828,7 @@ func TestABatchOnItsWayStaysAsItIs(t *testing.T) {
 	w.exec(`DELETE FROM payment_executions WHERE company_id=$1`, w.company)
 	require.NoError(t, repository.ReleasePaymentBatch(t.Context(), w.company, b.id))
 	require.Equal(t, "APPROVED", status())
-	require.Error(t, repository.RemovePaymentBatchItem(t.Context(), w.company+1, b.id, item), "it is not a batch of that company")
+	require.Error(t, repository.RemovePaymentBatchItem(t.Context(), w.company+1, b.id, item, w.user), "it is not a batch of that company")
 	require.Equal(t, "APPROVED 1", w.text(`SELECT b.status||' '||(SELECT COUNT(*) FROM treasury_payment_batch_items WHERE batch_id=b.id AND status='ACTIVE') FROM treasury_payment_batches b WHERE id=$1`, b.id))
 
 	// Who approves a batch approves what they read.

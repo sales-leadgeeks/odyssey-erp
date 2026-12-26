@@ -15,11 +15,11 @@
             <label class="form-group"><span class="form-label">Jatuh tempo sampai / Due until</span><input class="form-input" type="date" name="until" required value="{{ .Data.Until }}"></label>
             <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></div>
         </form>
-        <form method="post" action="/finance/treasury/batches" class="card mt-6">
+        <form method="post" action="/finance/treasury/batches" class="card">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
             <input type="hidden" name="currency" value="{{ $currency }}">
             {{ if $batch }}<input type="hidden" name="batch_id" value="{{ $batch.ID }}">{{ else }}
-            <label class="form-group"><span class="form-label">Dibayar dari rekening / Paid from account</span><select class="form-select" name="source_bank_account_id" required><option value="">—</option>{{ $only := eq (len .Data.Sources) 1 }}{{ range .Data.Sources }}<option value="{{ .ID }}"{{ if $only }} selected{{ end }}>{{ .Name }} {{ .AccountNumber }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Dibayar dari rekening / Paid from account</span><select class="form-select" name="source_bank_account_id" required><option value="">—</option>{{ $only := eq (len .Data.Sources) 1 }}{{ range .Data.Sources }}<option value="{{ .ID }}"{{ if $only }} selected{{ end }} data-verbatim>{{ .Name }} {{ .AccountNumber }}</option>{{ end }}</select></label>
             {{ if not .Data.Sources }}<p class="text-muted">Belum ada rekening aktif dalam mata uang ini dengan akun buku besar. / There is no active account in this currency with a ledger account.</p>{{ end }}{{ end }}
             {{ if .Data.More }}<p class="text-muted">Hanya 500 tagihan yang paling dahulu jatuh tempo tampil. / Only the 500 invoices that are due first are shown.</p>{{ end }}
             <div class="table-wrap mt-4"><table class="table">
@@ -28,9 +28,9 @@
                 <tbody>{{ range .Data.Invoices }}<tr>
                     <td><input class="check__input" type="checkbox" name="invoice_id" value="{{ .ID }}" aria-label="{{ .Number }}"{{ if not .Accounts }} disabled{{ end }}></td>
                     <td><a href="/finance/ap/invoices/{{ .ID }}">{{ .Number }}</a></td>
-                    <td>{{ .Supplier }}</td>
+                    <td data-verbatim>{{ .Supplier }}</td>
                     <td><span>{{ .DueAt.Time.Format "02 Jan 2006" }}</span>{{ if .Late }} <span class="badge badge--error">Lewat / Overdue</span>{{ end }}</td>
-                    <td>{{ if .Accounts }}<select class="form-select" name="account_{{ .ID }}" aria-label="Rekening untuk {{ .Number }} / Account for {{ .Number }}">{{ range .Accounts }}<option value="{{ .ID }}">{{ .BankName }} {{ .AccountNumber }}</option>{{ end }}</select>{{ else }}<a href="/finance/treasury/accounts?search={{ .Supplier }}">Belum ada rekening yang disetujui / No approved account yet</a>{{ end }}</td>
+                    <td>{{ if .Accounts }}<select class="form-select" name="account_{{ .ID }}" aria-label="Rekening untuk {{ .Number }} / Account for {{ .Number }}">{{ range .Accounts }}<option value="{{ .ID }}" data-verbatim>{{ .BankName }} {{ .AccountNumber }}</option>{{ end }}</select>{{ else }}<a href="/finance/treasury/accounts?search={{ .Supplier }}">Belum ada rekening yang disetujui / No approved account yet</a>{{ end }}</td>
                     <td class="text-right">{{ if .Accounts }}<input class="form-input" name="amount_{{ .ID }}" inputmode="decimal" size="14" value="{{ .Open }}" aria-label="Jumlah untuk {{ .Number }} / Amount for {{ .Number }}">{{ else }}{{ formatCurrency $currency .Open }}{{ end }}</td>
                 </tr>{{ else }}<tr><td colspan="6" class="table-empty">Tidak ada tagihan yang jatuh tempo sampai hari itu / No invoices are due until that day</td></tr>{{ end }}</tbody>
             </table></div>

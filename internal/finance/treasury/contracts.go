@@ -77,6 +77,7 @@ type PaymentBatchItem struct {
 	AccountNumber string     `json:"account_number,omitempty"`
 	Invoice       string     `json:"invoice,omitempty"`
 	DueAt         *time.Time `json:"due_at,omitempty"`
+	AddedBy       int64      `json:"added_by,omitempty"` // zero where nobody wrote it down
 }
 
 type SupplierBankAccountCreate struct {
@@ -166,4 +167,5 @@ type PaymentBatchItemCreate struct {
 	BankAccountID int64
 	Amount        Amount
 	APInvoiceID   *int64
+	ActorID       int64
 }

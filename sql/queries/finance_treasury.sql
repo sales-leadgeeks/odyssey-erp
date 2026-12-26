@@ -21,7 +21,7 @@ SET verification_status = @verification_status,
     effective_to = COALESCE(sqlc.narg(effective_to), effective_to),
     note = @note,
     updated_at = NOW()
-WHERE id = @id AND company_id = @company_id AND verification_status = @was AND hold_payments = @was_held AND effective_to IS NULL
+WHERE id = @id AND company_id = @company_id AND verification_status = @was AND hold_payments = @was_held AND (effective_to IS NULL OR effective_to > NOW())
 RETURNING *;
 
 -- name: GetTreasurySupplierBankAccount :one
@@ -30,10 +30,10 @@ SELECT * FROM treasury_supplier_bank_accounts WHERE company_id = $1 AND id = $2;
 -- name: TreasuryAccountsPage :many
 -- Those that wait for a decision come first.
 SELECT a.id, a.supplier_id, s.name AS supplier, COALESCE(NULLIF(a.holder, ''), s.name)::text AS holder, a.bank_name, COALESCE(a.routing_number, '')::text AS routing_number, a.account_number, a.currency, COALESCE(a.evidence_ref, '')::text AS evidence,
-    a.verification_status, a.hold_payments, a.note, a.created_at, a.created_by, a.effective_to, COALESCE(c.name, '')::text AS recorded_by, COALESCE(v.name, '')::text AS approved_by
+    a.verification_status, a.hold_payments, a.note, a.created_at, a.created_by, (a.effective_to IS NOT NULL AND a.effective_to <= NOW())::boolean AS closed, COALESCE(c.name, '')::text AS recorded_by, COALESCE(v.name, '')::text AS approved_by
 FROM treasury_supplier_bank_accounts a JOIN suppliers s ON s.id = a.supplier_id AND s.company_id = a.company_id LEFT JOIN users c ON c.id = a.created_by LEFT JOIN users v ON v.id = a.approved_by
 WHERE a.company_id = @company_id AND (@search::text = '' OR POSITION(LOWER(@search::text) IN LOWER(s.name || ' ' || a.holder || ' ' || a.bank_name || ' ' || a.account_number)) > 0)
-ORDER BY a.verification_status = 'PENDING_APPROVAL' DESC, a.effective_to IS NOT NULL, s.name, a.id DESC
+ORDER BY a.verification_status = 'PENDING_APPROVAL' DESC, COALESCE(a.effective_to <= NOW(), FALSE), s.name, a.id DESC
 LIMIT 501;
 
 -- name: TreasuryPayableAccounts :many
