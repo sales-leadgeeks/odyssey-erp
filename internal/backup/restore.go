@@ -396,19 +396,31 @@ func (f namedFile) is(got Part) bool {
 	return (f.size < 0 || got.Size == f.size) && (f.sum == "" || strings.EqualFold(got.SHA256, f.sum))
 }
 
-// namedFiles returns the files on the disk that the database names. What the application keeps in object storage is not among
-// them (its board packs begin with board-packs/): that storage is backed up by itself. Of a document that was disposed of the
-// row stays, and the file does not.
+// namedFiles returns the files on the disk that the database names, in order. The key of a document is its path below the
+// directory, with that of the company; documents are always on the disk, whatever stands in storage_driver. Board packs may be
+// in object storage, which is backed up by itself: their keys begin with board-packs/. Of a document that was disposed of the row
+// stays, and the file does not.
 func namedFiles(ctx context.Context, db querier) ([]namedFile, error) {
-	rows, err := db.Query(ctx, `SELECT 'documents/company-'||company_id||'/'||storage_key,checksum_sha256,size_bytes FROM storage_blobs b
-		WHERE storage_driver='local' AND NOT (EXISTS (SELECT 1 FROM document_versions v WHERE v.blob_id=b.id) AND NOT EXISTS (SELECT 1 FROM document_versions v WHERE v.blob_id=b.id AND v.disposed_at IS NULL))
-		UNION SELECT 'board-packs/'||REGEXP_REPLACE(file_path,'^.*/',''),'',COALESCE(NULLIF(file_size,0),-1) FROM board_packs WHERE COALESCE(file_path,'')<>'' AND file_path NOT LIKE 'board-packs/%' ORDER BY 1`)
+	rows, err := db.Query(ctx, `SELECT 'documents/'||storage_key,checksum_sha256,size_bytes FROM storage_blobs b
+		WHERE NOT (EXISTS (SELECT 1 FROM document_versions v WHERE v.blob_id=b.id) AND NOT EXISTS (SELECT 1 FROM document_versions v WHERE v.blob_id=b.id AND v.disposed_at IS NULL))
+		UNION SELECT 'board-packs/'||REGEXP_REPLACE(file_path,'^.*/',''),'',COALESCE(NULLIF(file_size,0),-1) FROM board_packs WHERE COALESCE(file_path,'')<>'' AND file_path NOT LIKE 'board-packs/%'`)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (f namedFile, err error) {
-		return f, row.Scan(&f.at, &f.sum, &f.size)
+	named, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (f namedFile, err error) {
+		err = row.Scan(&f.at, &f.sum, &f.size)
+		if clean := path.Clean(f.at); below(clean) {
+			f.at = clean
+		}
+		return f, err
 	})
+	slices.SortFunc(named, func(x, y namedFile) int { return strings.Compare(x.at, y.at) })
+	return named, err
+}
+
+// below says whether a clean name stays in one of the two directories. The application writes no other.
+func below(name string) bool {
+	return path.Clean(name) == name && (strings.HasPrefix(name, documents+"/") || strings.HasPrefix(name, boardPacks+"/"))
 }
 
 func digest(file string) (sum string, size int64, err error) {

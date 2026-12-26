@@ -5,10 +5,9 @@ package backup
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,9 +18,13 @@ import (
 
 	"filippo.io/age"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
+	docs "github.com/odyssey-erp/odyssey-erp/internal/documents"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/storage"
 )
 
 // installation is a database with files, as an operator has it.
@@ -30,7 +33,11 @@ type installation struct {
 	conn                  *pgx.Conn
 	config                *pgx.ConnConfig
 	documents, boardPacks string
-	document, envFile     string
+	service               *docs.Service
+	request               docs.CreateVersionRequest
+	company               int64
+	contract              docs.DocumentVersion
+	boardPack, envFile    string
 	identity              string
 	bucket                *bucket
 	store                 *Store
@@ -67,34 +74,84 @@ func newInstallation(t *testing.T) *installation {
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	company := i.id(`INSERT INTO companies(code,name) VALUES($1,'Backup') RETURNING id`, "BK"+suffix)
 	user := i.id(`INSERT INTO users(email,password_hash) VALUES($1,'x') RETURNING id`, "backup-"+suffix+"@example.test")
-	content := bytes.Repeat([]byte("the contract that was signed "), 100_000)
-	sum := sha256.Sum256(content)
-	i.document = filepath.Join(i.documents, fmt.Sprintf("company-%d", company), "ab", "contract.pdf")
-	require.NoError(t, os.MkdirAll(filepath.Dir(i.document), 0o750))
-	require.NoError(t, os.WriteFile(i.document, content, 0o600))
+	pool, err := pgxpool.New(t.Context(), os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	i.service = docs.NewService(docs.NewRepository(pool), storage.NewLocalStorage(i.documents))
+	class := i.id(`INSERT INTO document_classifications(company_id,code,name,created_by) VALUES($1,'C','Contracts',$2) RETURNING id`, company, user)
+	document := i.id(`INSERT INTO documents(company_id,classification_id,document_number,title,owner_id,created_by,updated_by) VALUES($1,$2,'C-1','The contract',$3,$3,$3) RETURNING id`, company, class, user)
+	i.company, i.request = company, docs.CreateVersionRequest{DocumentID: document, CompanyID: company, ClassificationID: class, ActorID: user}
+	i.contract = i.upload(string(bytes.Repeat([]byte("the contract that was signed "), 100_000)))
 	t.Cleanup(func() { // the next test has files of its own
 		conn, err := pgx.ConnectConfig(context.Background(), config)
 		require.NoError(t, err)
-		for _, table := range []string{"document_versions", "storage_blobs", "board_packs"} {
-			_, err = conn.Exec(context.Background(), `DELETE FROM `+table+` WHERE company_id=$1`, company)
+		for _, statement := range []string{`UPDATE document_versions SET disposed_at=NOW() WHERE company_id=$1`, `DELETE FROM storage_blobs b WHERE company_id=$1 AND NOT EXISTS (SELECT 1 FROM document_versions v WHERE v.blob_id=b.id)`, `DELETE FROM board_packs WHERE company_id=$1`} {
+			_, err = conn.Exec(context.Background(), statement, company)
 			require.NoError(t, err)
 		}
 		require.NoError(t, conn.Close(context.Background()))
 	})
-	i.id(`INSERT INTO storage_blobs(company_id,storage_key,storage_driver,size_bytes,checksum_sha256,created_by) VALUES($1,'ab/contract.pdf','local',$2,$3,$4) RETURNING id`, company, len(content), hex.EncodeToString(sum[:]), user)
-	require.NoError(t, os.WriteFile(filepath.Join(i.boardPacks, "board-pack-1.pdf"), []byte("%PDF"), 0o600))
+	packs, err := boardpack.NewStorage(t.Context(), boardpack.StorageConfig{Driver: "local", LocalDir: i.boardPacks})
+	require.NoError(t, err)
+	i.boardPack, err = packs.Save(t.Context(), 1, []byte("%PDF"))
+	require.NoError(t, err)
 	sealed, err := shared.VaultWith("the right key").EncryptSecure("s3cret")
 	require.NoError(t, err)
 	ledger := i.id(`WITH made AS (INSERT INTO periods(code,start_date,end_date) VALUES('2089-05','2089-05-01','2089-05-31') ON CONFLICT DO NOTHING RETURNING id)
 		SELECT id FROM made UNION ALL SELECT id FROM periods WHERE start_date='2089-05-01' AND end_date='2089-05-31' LIMIT 1`)
 	period := i.id(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date) VALUES($1,$2,'May','2089-05-01','2089-05-31') RETURNING id`, ledger, company)
 	template := i.id(`INSERT INTO board_pack_templates(name,sections,created_by) VALUES('Backup','[]',$1) RETURNING id`, user)
-	for _, path := range []string{"/srv/somewhere/else/board-pack-1.pdf", "board-packs/in-object-storage.pdf"} {
+	for _, path := range []string{i.boardPack, "board-packs/in-object-storage.pdf"} {
 		i.id(`INSERT INTO board_packs(company_id,template_id,period_id,status,generated_by,file_path,file_size) VALUES($1,$2,$3,'READY',$4,$5,4) RETURNING id`, company, template, period, user, path)
 	}
 	i.id(`INSERT INTO connector_connections(company_id,provider,type,name,status,secret_ref) VALUES($1,'mockpay','payment','Backup','healthy',$2) RETURNING id`, company, sealed)
 	i.envFile = i.env("the right key")
 	return i
+}
+
+// upload stores a document as the application does.
+func (i *installation) upload(text string) docs.DocumentVersion {
+	i.t.Helper()
+	version, err := i.service.UploadAndCreateVersion(i.t.Context(), strings.NewReader(text), int64(len(text)), "application/pdf", i.request)
+	require.NoError(i.t, err)
+	return version
+}
+
+// file is where the content of a version is.
+func (i *installation) file(version docs.DocumentVersion) string {
+	i.t.Helper()
+	var key string
+	require.NoError(i.t, i.conn.QueryRow(i.t.Context(), `SELECT b.storage_key FROM document_versions v JOIN storage_blobs b ON b.id=v.blob_id WHERE v.id=$1`, version.ID).Scan(&key))
+	return filepath.Join(i.documents, filepath.FromSlash(key))
+}
+
+// dispose of a version leaves its rows and deletes the file, as the application does.
+func (i *installation) dispose(version docs.DocumentVersion) {
+	i.t.Helper()
+	require.NoError(i.t, os.Remove(i.file(version)))
+	i.id(`UPDATE document_versions SET status='ARCHIVED',disposed_at=NOW() WHERE id=$1 RETURNING id`, version.ID)
+}
+
+// opens reads documents and board packs out of a restored installation, with the program that people use.
+func (i *installation) opens(r Restore, version docs.DocumentVersion) string {
+	i.t.Helper()
+	config, err := pgxpool.ParseConfig(os.Getenv("PG_DSN"))
+	require.NoError(i.t, err)
+	config.ConnConfig.Database = r.Database
+	pool, err := pgxpool.NewWithConfig(i.t.Context(), config)
+	require.NoError(i.t, err)
+	defer pool.Close()
+	content, _, _, err := docs.NewService(docs.NewRepository(pool), storage.NewLocalStorage(r.Documents)).DownloadVersion(i.t.Context(), i.company, version.ID, i.request.ActorID, "", "")
+	require.NoError(i.t, err)
+	defer func() { _ = content.Close() }()
+	text, err := io.ReadAll(content)
+	require.NoError(i.t, err)
+	packs, err := boardpack.NewStorage(i.t.Context(), boardpack.StorageConfig{Driver: "local", LocalDir: r.BoardPacks})
+	require.NoError(i.t, err)
+	pack, err := packs.Open(i.t.Context(), i.boardPack)
+	require.NoError(i.t, err)
+	require.NoError(i.t, pack.Close())
+	return string(text)
 }
 
 func (i *installation) say(format string, args ...any) { fmt.Fprintf(i.said, format+"\n", args...) }
@@ -204,10 +261,10 @@ func TestABackupComesBack(t *testing.T) {
 	var got int64
 	require.NoError(t, restored.QueryRow(t.Context(), `SELECT COUNT(*) FROM rbac_user_role_assignments`).Scan(&got))
 	require.Equal(t, wanted, got)
-	require.FileExists(t, filepath.Join(restore.BoardPacks, "board-pack-1.pdf"))
+	require.True(t, strings.HasPrefix(i.opens(restore, i.contract), "the contract that was signed"))
 
 	// Afterwards the comparison finds what is wrong.
-	files, err := filepath.Glob(filepath.Join(restore.Documents, "company-*", "ab", "contract.pdf"))
+	files, err := filepath.Glob(filepath.Join(restore.Documents, "company-*", "*", "*"))
 	require.NoError(t, err)
 	require.Len(t, files, 1)
 	require.NoError(t, os.WriteFile(files[0], []byte("something else"), 0o600))
@@ -247,12 +304,12 @@ func TestABackupComesBack(t *testing.T) {
 // fault of the restored copy.
 func TestAFileThatTheServerLost(t *testing.T) {
 	i := newInstallation(t)
-	require.NoError(t, os.Remove(i.document))
+	require.NoError(t, os.Remove(i.file(i.contract)))
 	i.backup.Config.Prune = true
 	err := i.backup.Run(t.Context(), Daily)
 	require.ErrorContains(t, err, "is complete, but the database names files that this server does not have")
 	lines := strings.Split(err.Error(), "\n")
-	require.Regexp(t, `^file documents/company-\d+/ab/contract\.pdf$`, lines[1])
+	require.Regexp(t, `^file documents/company-\d+/obj/.+$`, lines[1])
 	require.Contains(t, i.last(Monthly), Monthly, "it is made nevertheless")
 
 	i.backup.Config.KnownLost = filepath.Join(t.TempDir(), "known-lost")
@@ -270,13 +327,11 @@ func TestAFileThatTheServerLost(t *testing.T) {
 // the database does not name stays out of the backup, wherever a link leads.
 func TestDirectoriesBehindLinks(t *testing.T) {
 	i := newInstallation(t)
-	disk := t.TempDir()
-	company := filepath.Base(filepath.Dir(filepath.Dir(i.document)))
+	disk, company := t.TempDir(), fmt.Sprintf("company-%d", i.company)
 	require.NoError(t, os.Rename(filepath.Join(i.documents, company), filepath.Join(disk, "moved")))
-	require.NoError(t, os.Symlink(filepath.Join(disk, "moved"), filepath.Join(i.documents, company)))
-	require.NoError(t, os.Symlink(i.documents, filepath.Join(i.documents, "round-in-circles")))
-	require.NoError(t, os.Symlink(filepath.Join(disk, "moved"), filepath.Join(i.documents, "aktif")))
-	require.NoError(t, os.Symlink("/proc", filepath.Join(i.documents, "somewhere-else")))
+	for name, leads := range map[string]string{company: filepath.Join(disk, "moved"), "round-in-circles": i.documents, "aktif": filepath.Join(disk, "moved"), "somewhere-else": "/proc"} {
+		require.NoError(t, os.Symlink(leads, filepath.Join(i.documents, name)))
+	}
 	link := filepath.Join(t.TempDir(), "documents")
 	require.NoError(t, os.Symlink(i.documents, link))
 	i.backup.Config.Documents = link
@@ -285,34 +340,21 @@ func TestDirectoriesBehindLinks(t *testing.T) {
 	r := Restore{From: i.last(Daily), Identity: i.identity, Database: i.target(), Documents: t.TempDir(), BoardPacks: t.TempDir()}
 	require.NoError(t, r.Run(t.Context(), i.store, i.say))
 	require.Contains(t, i.said.String(), "1 of 1 document files are there and unchanged")
-	require.FileExists(t, filepath.Join(r.Documents, company, "ab", "contract.pdf"))
+	require.True(t, strings.HasPrefix(i.opens(r, i.contract), "the contract that was signed"))
 }
 
 // TestPeopleWorkDuringABackup: what is uploaded after the dump belongs to the next backup, what is disposed of meanwhile is
 // not lost, and of what was disposed of before only the row is there.
 func TestPeopleWorkDuringABackup(t *testing.T) {
 	i := newInstallation(t)
-	blob := func(name string) int64 {
-		content := []byte(name)
-		sum := sha256.Sum256(content)
-		file := filepath.Join(filepath.Dir(i.document), name)
-		require.NoError(t, os.WriteFile(file, content, 0o600))
-		return i.id(`INSERT INTO storage_blobs(company_id,storage_key,storage_driver,size_bytes,checksum_sha256,created_by) SELECT company_id,'ab/'||$1,'local',$2,$3,created_by FROM storage_blobs WHERE storage_key='ab/contract.pdf' ORDER BY id DESC LIMIT 1 RETURNING id`, name, len(content), hex.EncodeToString(sum[:]))
-	}
-	dispose := func(blob int64, name string) {
-		i.id(`WITH class AS (INSERT INTO document_classifications(company_id,code,name,created_by) SELECT company_id,$2,'Old',created_by FROM storage_blobs WHERE id=$1 RETURNING id,company_id,created_by),
-			document AS (INSERT INTO documents(company_id,classification_id,document_number,title,owner_id,created_by,updated_by) SELECT company_id,id,$2,'Old',created_by,created_by,created_by FROM class RETURNING id,company_id,classification_id,created_by)
-			INSERT INTO document_versions(company_id,document_id,classification_id,version_number,blob_id,status,created_by,disposed_at) SELECT company_id,id,classification_id,1,$1,'ARCHIVED',created_by,NOW() FROM document RETURNING id`, blob, name+fmt.Sprint(blob))
-		require.NoError(t, os.Remove(filepath.Join(filepath.Dir(i.document), name)))
-	}
-	dispose(blob("long-ago.pdf"), "long-ago.pdf")
-	meanwhile := blob("meanwhile.pdf")
+	i.dispose(i.upload("disposed of long ago"))
+	meanwhile := i.upload("disposed of meanwhile")
 	var once sync.Once
 	i.bucket.refuse = func(r *http.Request) bool { // the dump is stored, and the files are not read yet
 		if r.Method == http.MethodPost && r.URL.Query().Has("uploads") && strings.HasSuffix(r.URL.Path, filesObject) {
 			once.Do(func() {
-				dispose(meanwhile, "meanwhile.pdf")
-				blob("uploaded.pdf")
+				i.dispose(meanwhile)
+				i.upload("uploaded meanwhile")
 			})
 		}
 		return false
@@ -321,6 +363,24 @@ func TestPeopleWorkDuringABackup(t *testing.T) {
 	require.Contains(t, i.said.String(), "1 disposed of meanwhile")
 	r := Restore{From: i.last(Daily), Identity: i.identity, Database: i.target(), Documents: t.TempDir(), BoardPacks: t.TempDir()}
 	require.NoError(t, r.Run(t.Context(), i.store, i.say))
+	require.True(t, strings.HasPrefix(i.opens(r, i.contract), "the contract that was signed"))
+}
+
+// TestNamesThatLeadOut are lost and not read, and keep nothing else from coming back. Only somebody's own statements write them.
+func TestNamesThatLeadOut(t *testing.T) {
+	i := newInstallation(t)
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(i.documents), "outside.txt"), []byte("x"), 0o600))
+	key := strings.TrimPrefix(i.file(i.contract), i.documents+"/")
+	for _, name := range []string{"../outside.txt", "../../outside.txt", "ab/../" + key} {
+		i.id(`INSERT INTO storage_blobs(company_id,storage_key,storage_driver,size_bytes,checksum_sha256,created_by) SELECT company_id,$2::text,storage_driver,CASE WHEN $2::text LIKE 'ab/%' THEN size_bytes ELSE 1 END,CASE WHEN $2::text LIKE 'ab/%' THEN checksum_sha256 ELSE '' END,created_by FROM storage_blobs WHERE company_id=$1 ORDER BY id LIMIT 1 RETURNING id`, i.company, name)
+	}
+	err := i.backup.make(t.Context(), Daily)
+	require.ErrorContains(t, err, "file documents/../outside.txt")
+	require.ErrorContains(t, err, "file documents/../../outside.txt")
+	require.Len(t, strings.Split(err.Error(), "\n"), 3, "%v", err)
+	r := Restore{From: i.last(Daily), Identity: i.identity, Database: i.target(), Documents: t.TempDir(), BoardPacks: t.TempDir()}
+	require.NoError(t, r.Run(t.Context(), i.store, i.say))
+	require.True(t, strings.HasPrefix(i.opens(r, i.contract), "the contract that was signed"))
 }
 
 // TestHalfABackupIsNone: storage that stops, or a dump that cannot be made, leaves nothing that looks like a backup.

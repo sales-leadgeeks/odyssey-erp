@@ -330,6 +330,10 @@ func (b *Backup) files(ctx context.Context, name string, named []namedFile, m *M
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if !below(file.at) { // of which nothing is read
+				m.Lost = append(m.Lost, file.String())
+				continue
+			}
 			if i == 0 || named[i-1].at != file.at { // two rows may name one file
 				if got, err = add(archive, b.Config.where(file), file.at); err == nil {
 					copied++

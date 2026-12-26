@@ -30,8 +30,8 @@ were waiting there are gone (events that the application must not lose are in th
   - the private key of the backup, and the address, bucket, prefix and a reading key of the storage: without them the
     backups are out of reach on the day the server is gone.
   - the roles of PostgreSQL and their passwords. The tables come back for the role that `restore` names.
-  - files that the application keeps in object storage (`DOCUMENT_STORAGE_DRIVER=s3`, `BOARD_PACK_STORAGE_DRIVER=s3`).
-    That bucket needs versions, and a copy of its own.
+  - board packs that the application keeps in object storage (`BOARD_PACK_STORAGE_DRIVER=s3`). That bucket needs versions, and
+    a copy of its own. Documents are always on the disk.
 
 ## Set it up
 
