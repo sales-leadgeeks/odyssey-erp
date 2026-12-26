@@ -30,7 +30,7 @@ to another one.
 | `AR` | `ar.invoice.tax` | Output tax | LIABILITY or ASSET |
 | `AR` | `ar.payment.cash` | Cash or bank received | ASSET |
 | `AR` | `ar.payment.ar` | Receivables settled | ASSET |
-| `AR` | `ar.return.cogs` | Cost of returned goods | EXPENSE |
+| `AR` | `ar.return.cogs` | Cost of goods that were sold through a delivery order or a till, and of those that come back; empty = `inventory.adjustment.loss` | EXPENSE |
 | `POS` | `pos.cash` | Till | ASSET |
 | `POS` | `pos.card` | Card money of the till on its way to the bank. Without it, the account of the till | ASSET |
 | `POS` | `pos.transfer` | QRIS and transfers of the till on their way to the bank. Without it, the account of the till | ASSET |

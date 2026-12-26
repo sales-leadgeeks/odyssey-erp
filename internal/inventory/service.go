@@ -417,6 +417,7 @@ func adjustmentPostedEvent(input AdjustmentInput, entry StockCardEntry) Adjustme
 		BalanceCost:  entry.BalanceCost,
 		CostBefore:   entry.costBefore,
 		LedgerAmount: input.LedgerAmount,
+		ReturnOf:     input.CostOf,
 		PostedAt:     entry.PostedAt,
 		RefModule:    input.RefModule,
 		RefID:        input.RefID,
