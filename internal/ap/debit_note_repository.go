@@ -7,10 +7,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -28,7 +30,7 @@ func (r *pgRepository) CreateAPDebitNotesFromReturn(ctx context.Context, input C
 			return err
 		}
 		for _, invoice := range slices.Sorted(maps.Keys(lines)) {
-			id, err := createDebitNote(ctx, q, input, invoice, lines[invoice])
+			id, err := createDebitNote(ctx, tx, q, input, invoice, lines[invoice])
 			if err != nil {
 				return err
 			}
@@ -49,12 +51,12 @@ func (r *pgRepository) CreateAPDebitNotesFromReturn(ctx context.Context, input C
 	return notes, err
 }
 
-func createDebitNote(ctx context.Context, q *sqlc.Queries, input CreateAPDebitNoteFromReturnInput, invoiceID int64, lines []CreateAPDebitNoteLineInput) (int64, error) {
+func createDebitNote(ctx context.Context, tx pgx.Tx, q *sqlc.Queries, input CreateAPDebitNoteFromReturnInput, invoiceID int64, lines []CreateAPDebitNoteLineInput) (int64, error) {
 	invoice, err := q.GetAPInvoice(ctx, invoiceID)
 	if err != nil {
 		return 0, err
 	}
-	number, err := q.GenerateAPDebitNoteNumber(ctx)
+	number, err := shared.NextDocumentNumber(ctx, tx, shared.DebitNoteNumbers, input.CompanyID, time.Now())
 	if err != nil {
 		return 0, err
 	}

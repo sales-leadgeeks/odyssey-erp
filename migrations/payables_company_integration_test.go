@@ -11,7 +11,7 @@ import (
 
 func TestPayablesCompanyIsDerivedNotGuessed(t *testing.T) {
 	const name = "000151_payables_company"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000225_receivables_by_company", name) // which asks for a company
 	ctx := context.Background()
 	id := func(query string, args ...any) int64 {
 		t.Helper()

@@ -247,7 +247,7 @@ func (r *memoryARRepo) CountInvoicesByDelivery(ctx context.Context, deliveryOrde
 	return count, nil
 }
 
-func (r *memoryARRepo) GenerateInvoiceNumber(ctx context.Context) (string, error) {
+func (r *memoryARRepo) GenerateInvoiceNumber(ctx context.Context, _ int64) (string, error) {
 	r.invoiceCounter++
 	return "INV-TEST-" + string(rune('0'+r.invoiceCounter)), nil
 }
@@ -309,7 +309,7 @@ func (r *memoryARRepo) ListInvoicePayments(ctx context.Context, invoiceID int64)
 	return out, nil
 }
 
-func (r *memoryARRepo) GeneratePaymentNumber(ctx context.Context) (string, error) {
+func (r *memoryARRepo) GeneratePaymentNumber(ctx context.Context, _ int64) (string, error) {
 	r.paymentCounter++
 	return "PAY-TEST-" + string(rune('0'+r.paymentCounter)), nil
 }
@@ -705,7 +705,7 @@ func TestCreateARInvoiceConflictMapping(t *testing.T) {
 	live := &pgconn.PgError{Code: "23505", ConstraintName: "uq_ar_invoices_delivery_live"}
 	require.ErrorIs(t, mapCreateInvoiceError(fmt.Errorf("insert: %w", live), "INV-1"), ErrAlreadyInvoiced)
 
-	number := &pgconn.PgError{Code: "23505", ConstraintName: "ar_invoices_number_key"}
+	number := &pgconn.PgError{Code: "23505", ConstraintName: "ar_invoices_number_company_key"}
 	require.ErrorIs(t, mapCreateInvoiceError(number, "INV-1"), ErrDuplicateInvoiceNumber)
 
 	other := &pgconn.PgError{Code: "23505", ConstraintName: "some_other_key"}

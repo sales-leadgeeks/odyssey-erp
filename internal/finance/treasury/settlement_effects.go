@@ -274,12 +274,12 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 			number, ap_invoice_id, supplier_id, amount, currency,
 			original_currency_amount, base_currency, base_amount, fx_rate,
 			fx_rate_date, fx_rate_source, fx_rate_locked_at,
-			paid_at, method, note, created_by, created_at, updated_at
+			paid_at, method, note, created_by, company_id, created_at, updated_at
 		) VALUES ($1, $2, $3, $4::numeric, $5, $4::numeric, $6, $7::numeric, $8::numeric,
-		          $9::date, $10, $11::timestamptz, $12::date, 'MIDTRANS_IRIS', $13, $14, NOW(), NOW())
+		          $9::date, $10, $11::timestamptz, $12::date, 'MIDTRANS_IRIS', $13, $14, $15, NOW(), NOW())
 		RETURNING id`, number, nullableInt8(invoiceID), supplierID, amount, settledCurrency,
 		baseCurrency, settlementBaseAmount.String(), quote.Rate.String(), quote.RateDate, quote.Source,
-		leftAt, paidAt, note, request.ActorID).Scan(&paymentID)
+		leftAt, paidAt, note, request.ActorID, result.CompanyID).Scan(&paymentID)
 	if err != nil {
 		return nil, fmt.Errorf("treasury: create AP payment: %w", err)
 	}

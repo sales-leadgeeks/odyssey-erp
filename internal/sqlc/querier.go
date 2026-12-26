@@ -306,11 +306,6 @@ type Querier interface {
 	// The currency of the costs of a receipt, that of its order, and the currency
 	// of the company.
 	GRNCurrencies(ctx context.Context, arg GRNCurrenciesParams) (GRNCurrenciesRow, error)
-	GenerateAPDebitNoteNumber(ctx context.Context) (string, error)
-	GenerateAPInvoiceNumber(ctx context.Context) (string, error)
-	GenerateAPPaymentNumber(ctx context.Context) (string, error)
-	GenerateARInvoiceNumber(ctx context.Context) (string, error)
-	GenerateARPaymentNumber(ctx context.Context) (string, error)
 	GenerateDocNumber(ctx context.Context, arg GenerateDocNumberParams) (string, error)
 	GetAPDebitNote(ctx context.Context, id int64) (GetAPDebitNoteRow, error)
 	GetAPException(ctx context.Context, id int64) (ApException, error)

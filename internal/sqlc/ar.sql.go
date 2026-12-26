@@ -299,28 +299,6 @@ func (q *Queries) CreatePaymentAllocation(ctx context.Context, arg CreatePayment
 	return id, err
 }
 
-const generateARInvoiceNumber = `-- name: GenerateARInvoiceNumber :one
-SELECT generate_ar_invoice_number()
-`
-
-func (q *Queries) GenerateARInvoiceNumber(ctx context.Context) (string, error) {
-	row := q.db.QueryRow(ctx, generateARInvoiceNumber)
-	var generate_ar_invoice_number string
-	err := row.Scan(&generate_ar_invoice_number)
-	return generate_ar_invoice_number, err
-}
-
-const generateARPaymentNumber = `-- name: GenerateARPaymentNumber :one
-SELECT generate_ar_payment_number()
-`
-
-func (q *Queries) GenerateARPaymentNumber(ctx context.Context) (string, error) {
-	row := q.db.QueryRow(ctx, generateARPaymentNumber)
-	var generate_ar_payment_number string
-	err := row.Scan(&generate_ar_payment_number)
-	return generate_ar_payment_number, err
-}
-
 const getARInvoice = `-- name: GetARInvoice :one
 SELECT 
     id, number, customer_id, so_id, delivery_order_id, currency, 

@@ -111,7 +111,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		})
 
 		bill := f.id(`INSERT INTO ap_invoices(number,supplier_id,company_id,total,status,fx_rate) VALUES($1,$2,$3,100,'POSTED',2) RETURNING id`, "B"+number, supplier, company)
-		paid := f.id(`INSERT INTO ap_payments(number,supplier_id,amount) VALUES($1,$2,100) RETURNING id`, "Q"+number, supplier)
+		paid := f.id(`INSERT INTO ap_payments(number,supplier_id,amount,company_id) VALUES($1,$2,100,$3) RETURNING id`, "Q"+number, supplier, company)
 		f.exec(`INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount) VALUES($1,$2,100)`, paid, bill)
 		debitNote := f.id(`INSERT INTO ap_debit_notes(number,supplier_id,ap_invoice_id,created_by) VALUES($1,$2,$3,$4) RETURNING id`, "D"+number, supplier, bill, user)
 		receipt := f.id(`INSERT INTO grns(number,supplier_id,warehouse_id,status) VALUES($1,$2,$3,'POSTED') RETURNING id`, "G"+number, supplier, warehouse)
@@ -234,7 +234,7 @@ func TestOldJournalsGetTheirCompany(t *testing.T) {
 	transfer := entry("FINANCE.BANKING.TRANSFER", any(), shared, nil, nil)
 	f.exec(`INSERT INTO bank_transactions(id,bank_account_id,date,amount,description,status,gl_journal_id) VALUES($1::uuid,$3,CURRENT_DATE,5,'x','CLEARED',NULL),($2::uuid,$3,CURRENT_DATE,5,'x','CLEARED',$4)`, booked, moved, bank, transfer)
 	supplier := f.id(`INSERT INTO suppliers(code,name) VALUES($1,$1) RETURNING id`, "OS"+f.suffix)
-	mixed := f.id(`INSERT INTO ap_payments(number,supplier_id,amount) VALUES($1,$2,10) RETURNING id`, "OP"+f.suffix, supplier)
+	mixed := f.id(`INSERT INTO ap_payments(number,supplier_id,amount,company_id) VALUES($1,$2,10,$3) RETURNING id`, "OP"+f.suffix, supplier, first)
 	for _, company := range []int64{first, second} {
 		invoice := f.id(`INSERT INTO ap_invoices(number,supplier_id,company_id,total,status) VALUES($1,$2,$3,5,'POSTED') RETURNING id`, fmt.Sprint("OI", company, f.suffix), supplier, company)
 		f.exec(`INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount) VALUES($1,$2,5)`, mixed, invoice)

@@ -10,9 +10,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -91,16 +93,6 @@ func (r *Repository) PaymentCompanyID(ctx context.Context, paymentID int64) (int
 
 // CreateARInvoice creates a new AR invoice.
 func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceInput) (*ARInvoice, error) {
-	// Generate number if not provided
-	number := input.Number
-	if number == "" {
-		var err error
-		number, err = r.GenerateInvoiceNumber(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	query := `
 		INSERT INTO ar_invoices (
 			number, customer_id, so_id, delivery_order_id, currency,
@@ -122,7 +114,7 @@ func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceI
 	}
 
 	err := r.pool.QueryRow(ctx, query,
-		number,
+		input.Number,
 		input.CustomerID,
 		soID,
 		doID,
@@ -135,10 +127,10 @@ func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceI
 	).Scan(&inv.ID, &inv.CreatedAt, &inv.UpdatedAt)
 
 	if err != nil {
-		return nil, mapCreateInvoiceError(err, number)
+		return nil, mapCreateInvoiceError(err, input.Number)
 	}
 
-	inv.Number = number
+	inv.Number = input.Number
 	inv.CustomerID = input.CustomerID
 	inv.SOID = input.SOID
 	inv.DeliveryOrderID = input.DeliveryOrderID
@@ -548,11 +540,9 @@ func (r *Repository) CountInvoicesByDelivery(ctx context.Context, deliveryOrderI
 	return count, err
 }
 
-// GenerateInvoiceNumber generates a unique invoice number.
-func (r *Repository) GenerateInvoiceNumber(ctx context.Context) (string, error) {
-	var number string
-	err := r.pool.QueryRow(ctx, "SELECT generate_ar_invoice_number()").Scan(&number)
-	return number, err
+// GenerateInvoiceNumber returns the next number of a company.
+func (r *Repository) GenerateInvoiceNumber(ctx context.Context, companyID int64) (string, error) {
+	return shared.NextDocumentNumber(ctx, r.pool, shared.ReceivableNumbers, companyID, time.Now())
 }
 
 // --- Payment Operations ---
@@ -640,11 +630,9 @@ func (r *Repository) ListInvoicePayments(ctx context.Context, invoiceID int64) (
 	return payments, nil
 }
 
-// GeneratePaymentNumber generates a unique payment number.
-func (r *Repository) GeneratePaymentNumber(ctx context.Context) (string, error) {
-	var number string
-	err := r.pool.QueryRow(ctx, "SELECT generate_ar_payment_number()").Scan(&number)
-	return number, err
+// GeneratePaymentNumber returns the next number of a company.
+func (r *Repository) GeneratePaymentNumber(ctx context.Context, companyID int64) (string, error) {
+	return shared.NextDocumentNumber(ctx, r.pool, shared.ReceiptNumbers, companyID, time.Now())
 }
 
 // --- Aging Operations ---
@@ -677,7 +665,7 @@ type TxRepository interface {
 	PGXTx() pgx.Tx
 	CreateARPayment(ctx context.Context, input CreateARPaymentInput) (*ARPayment, error)
 	CreatePaymentAllocation(ctx context.Context, paymentID, invoiceID int64, amount float64) error
-	GeneratePaymentNumber(ctx context.Context) (string, error)
+	GeneratePaymentNumber(ctx context.Context, companyID int64) (string, error)
 	// LockInvoicesForUpdate locks the ar_invoices rows of ids in id order
 	// and returns those that exist. It is the first statement of every
 	// payment-allocation and credit-note-application transaction.
@@ -817,10 +805,8 @@ func (t *txRepo) CreatePaymentAllocation(ctx context.Context, paymentID, invoice
 	return err
 }
 
-func (t *txRepo) GeneratePaymentNumber(ctx context.Context) (string, error) {
-	var n string
-	err := t.tx.QueryRow(ctx, `SELECT generate_ar_payment_number()`).Scan(&n)
-	return n, err
+func (t *txRepo) GeneratePaymentNumber(ctx context.Context, companyID int64) (string, error) {
+	return shared.NextDocumentNumber(ctx, t.tx, shared.ReceiptNumbers, companyID, time.Now())
 }
 
 func (t *txRepo) UpdateARPaymentValuation(ctx context.Context, id int64, v ARPaymentValuation) error {
@@ -838,7 +824,7 @@ func mapCreateInvoiceError(err error, number string) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		switch pgErr.ConstraintName {
-		case "ar_invoices_number_key":
+		case "ar_invoices_number_company_key":
 			return fmt.Errorf("%w: %s", ErrDuplicateInvoiceNumber, number)
 		case "uq_ar_invoices_delivery_live":
 			return ErrAlreadyInvoiced

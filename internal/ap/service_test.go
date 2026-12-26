@@ -497,12 +497,12 @@ func (tx *memoryAPTx) CreatePaymentAllocation(ctx context.Context, input Payment
 	return nil
 }
 
-func (tx *memoryAPTx) GenerateAPInvoiceNumber(ctx context.Context) (string, error) {
+func (tx *memoryAPTx) GenerateAPInvoiceNumber(ctx context.Context, _ int64) (string, error) {
 	tx.repo.numberCursor++
 	return "INV-TEST-" + time.Now().Format("20060102") + "-" + fmtInt(tx.repo.numberCursor), nil
 }
 
-func (t *memoryAPTx) GenerateAPPaymentNumber(ctx context.Context) (string, error) {
+func (t *memoryAPTx) GenerateAPPaymentNumber(ctx context.Context, _ int64) (string, error) {
 	return fmt.Sprintf("PAY-%d", time.Now().UnixNano()), nil
 }
 

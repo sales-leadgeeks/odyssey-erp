@@ -144,7 +144,7 @@ func (q *Queries) RbacListOpenAccessReviews(ctx context.Context, companyID int64
 }
 
 const rbacListScopedRoleAssignments = `-- name: RbacListScopedRoleAssignments :many
-SELECT id, company_id, user_id, role_id, branch_id, valid_from, valid_to, created_at, pending
+SELECT id, company_id, user_id, role_id, branch_id, valid_from, valid_to, created_at, pending, from_global
 FROM rbac_user_role_assignments
 WHERE company_id = $1
   AND user_id = $2
@@ -175,6 +175,7 @@ func (q *Queries) RbacListScopedRoleAssignments(ctx context.Context, arg RbacLis
 			&i.ValidTo,
 			&i.CreatedAt,
 			&i.Pending,
+			&i.FromGlobal,
 		); err != nil {
 			return nil, err
 		}

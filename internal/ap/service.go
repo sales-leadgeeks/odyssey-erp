@@ -194,7 +194,7 @@ func (s *Service) CreateAPInvoice(ctx context.Context, input CreateAPInvoiceInpu
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		// Generate number if not provided
 		if input.Number == "" {
-			num, err := tx.GenerateAPInvoiceNumber(ctx)
+			num, err := tx.GenerateAPInvoiceNumber(ctx, input.CompanyID)
 			if err != nil {
 				return err
 			}
@@ -776,7 +776,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			}
 		}
 		if input.Number == "" {
-			num, err := tx.GenerateAPPaymentNumber(ctx)
+			num, err := tx.GenerateAPPaymentNumber(ctx, input.CompanyID)
 			if err != nil {
 				return err
 			}

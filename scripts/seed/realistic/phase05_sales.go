@@ -1021,7 +1021,7 @@ func seedPhase05Sales(ctx context.Context, sctx *SeedContext) error {
 					$16::timestamptz, $16::timestamptz,
 					'IDR', $7, $7, 1.0, $16::date, 'BANK_INDONESIA', $10::timestamptz
 				)
-				ON CONFLICT (number) DO UPDATE SET
+				ON CONFLICT (number, company_id) DO UPDATE SET
 					customer_id = EXCLUDED.customer_id,
 					so_id = EXCLUDED.so_id,
 					delivery_order_id = EXCLUDED.delivery_order_id,
@@ -1161,7 +1161,7 @@ func seedPhase05Sales(ctx context.Context, sctx *SeedContext) error {
 					$7, $4::timestamptz, $4::timestamptz,
 					'IDR', $3, 'IDR', $3, 1.0, $4::date, 'BANK_INDONESIA', $4::timestamptz
 				)
-				ON CONFLICT (number) DO UPDATE SET
+				ON CONFLICT (number, company_id) DO UPDATE SET
 					ar_invoice_id = EXCLUDED.ar_invoice_id,
 					amount = EXCLUDED.amount,
 					paid_at = EXCLUDED.paid_at,
@@ -1268,7 +1268,7 @@ func seedPhase05Sales(ctx context.Context, sctx *SeedContext) error {
 				5700000, 627000, 6327000, 'POSTED',
 				$4::timestamptz, $5, $5, $6::timestamptz, $6::timestamptz
 			)
-			ON CONFLICT (number) DO UPDATE SET
+			ON CONFLICT (number, company_id) DO UPDATE SET
 				subtotal = EXCLUDED.subtotal,
 				tax_amount = EXCLUDED.tax_amount,
 				total = EXCLUDED.total,

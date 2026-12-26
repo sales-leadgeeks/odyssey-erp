@@ -245,9 +245,9 @@ func (q *Queries) CreateAPInvoiceLine(ctx context.Context, arg CreateAPInvoiceLi
 const createAPPayment = `-- name: CreateAPPayment :one
 INSERT INTO ap_payments (
     number, ap_invoice_id, supplier_id, amount, paid_at, method, note, 
-    created_by, created_at, updated_at
+    created_by, company_id, created_at, updated_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW()
+    $1, $2, $3, $4, $5, $6, $7, $8, $9::bigint, NOW(), NOW()
 ) RETURNING id
 `
 
@@ -260,6 +260,7 @@ type CreateAPPaymentParams struct {
 	Method      string         `json:"method"`
 	Note        string         `json:"note"`
 	CreatedBy   pgtype.Int8    `json:"created_by"`
+	CompanyID   int64          `json:"company_id"`
 }
 
 func (q *Queries) CreateAPPayment(ctx context.Context, arg CreateAPPaymentParams) (int64, error) {
@@ -272,6 +273,7 @@ func (q *Queries) CreateAPPayment(ctx context.Context, arg CreateAPPaymentParams
 		arg.Method,
 		arg.Note,
 		arg.CreatedBy,
+		arg.CompanyID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -302,39 +304,6 @@ func (q *Queries) CreateAPPaymentAllocation(ctx context.Context, arg CreateAPPay
 	var id int64
 	err := row.Scan(&id)
 	return id, err
-}
-
-const generateAPDebitNoteNumber = `-- name: GenerateAPDebitNoteNumber :one
-SELECT generate_ap_debit_note_number()
-`
-
-func (q *Queries) GenerateAPDebitNoteNumber(ctx context.Context) (string, error) {
-	row := q.db.QueryRow(ctx, generateAPDebitNoteNumber)
-	var generate_ap_debit_note_number string
-	err := row.Scan(&generate_ap_debit_note_number)
-	return generate_ap_debit_note_number, err
-}
-
-const generateAPInvoiceNumber = `-- name: GenerateAPInvoiceNumber :one
-SELECT next_document_number('ap_invoices', 'number', NULL, 'BILL', TO_CHAR(NOW(), 'YYMM'), 5)::text
-`
-
-func (q *Queries) GenerateAPInvoiceNumber(ctx context.Context) (string, error) {
-	row := q.db.QueryRow(ctx, generateAPInvoiceNumber)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const generateAPPaymentNumber = `-- name: GenerateAPPaymentNumber :one
-SELECT next_document_number('ap_payments', 'number', NULL, 'APPAY', TO_CHAR(NOW(), 'YYMM'), 5)::text
-`
-
-func (q *Queries) GenerateAPPaymentNumber(ctx context.Context) (string, error) {
-	row := q.db.QueryRow(ctx, generateAPPaymentNumber)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const getAPDebitNote = `-- name: GetAPDebitNote :one

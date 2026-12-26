@@ -1070,7 +1070,7 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 			INSERT INTO ap_invoices (number, supplier_id, grn_id, currency, subtotal, tax_amount, total, status, issued_at, due_at, created_by, company_id)
 			SELECT 'INV-AP-202412-0001', $1, g.id, 'IDR', 80000000, 8800000, 88800000, 'POSTED', CURRENT_DATE, CURRENT_DATE + 30, 1, COALESCE(g.company_id, b.company_id)
 			FROM grns g JOIN warehouses w ON w.id = g.warehouse_id JOIN branches b ON b.id = w.branch_id WHERE g.id = $2
-			ON CONFLICT (number) DO UPDATE SET company_id = COALESCE(ap_invoices.company_id, EXCLUDED.company_id)
+			ON CONFLICT (number, company_id) DO UPDATE SET company_id = COALESCE(ap_invoices.company_id, EXCLUDED.company_id)
 			RETURNING id`, supplierID, grnID).Scan(&invoiceID)
 		if err != nil {
 			return err
@@ -1091,7 +1091,7 @@ func seedProcurement(ctx context.Context, pool *pgxpool.Pool) error {
 		err = tx.QueryRow(ctx, `
 			INSERT INTO ap_payments (number, ap_invoice_id, amount, paid_at, method, note, created_by)
 			VALUES ('PAY-AP-202412-0001', $1, 40000000, CURRENT_DATE, 'TRANSFER', 'Partial Payment Seed', 1)
-			ON CONFLICT (number) DO UPDATE SET number = EXCLUDED.number
+			ON CONFLICT (number, company_id) DO UPDATE SET number = EXCLUDED.number
 			RETURNING id`, invoiceID).Scan(&paymentID)
 		if err != nil {
 			return err
@@ -1652,7 +1652,7 @@ func seedListingFixtures(ctx context.Context, pool *pgxpool.Pool) error {
 		err := pool.QueryRow(ctx, `
 			INSERT INTO ar_invoices (number, customer_id, currency, subtotal, total, status, due_at)
 			VALUES ('INV-SEED-0001', $1, 'IDR', 12500000, 12500000, 'POSTED', NOW() + INTERVAL '30 days')
-			ON CONFLICT (number) DO UPDATE SET subtotal = EXCLUDED.subtotal WHERE ar_invoices.subtotal = 0 AND ar_invoices.tax_amount = 0
+			ON CONFLICT (number, company_id) DO UPDATE SET subtotal = EXCLUDED.subtotal WHERE ar_invoices.subtotal = 0 AND ar_invoices.tax_amount = 0
 			RETURNING id`, customerID).Scan(&invoiceID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("ar invoice: %w", err)
@@ -1664,7 +1664,7 @@ func seedListingFixtures(ctx context.Context, pool *pgxpool.Pool) error {
 			if _, err := pool.Exec(ctx, `
 				INSERT INTO ar_payments (number, ar_invoice_id, amount, method, note)
 				VALUES ('ARP-SEED-0001', $1, 5000000, 'TRANSFER', 'Pembayaran sebagian (seed)')
-				ON CONFLICT (number) DO NOTHING`, invoiceID); err != nil {
+				ON CONFLICT (number, company_id) DO NOTHING`, invoiceID); err != nil {
 				return fmt.Errorf("ar payment: %w", err)
 			}
 		}

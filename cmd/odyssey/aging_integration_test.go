@@ -75,7 +75,7 @@ func TestWhatIsOwedOnADay(t *testing.T) {
 		}
 		id := f.id(`INSERT INTO ap_invoices(number,supplier_id,company_id,total,status,due_at,posted_at,issued_at,fx_rate,voided_at,grn_id) VALUES($1,$2,$3,$4::numeric,$5,$6::date,$7::date,$7::date,NULLIF($8,'')::numeric,$9::date,$10) RETURNING id`, next("B"), supplier, owner, d.total, d.status, at(d.due), at(d.posted), d.rate, voided, grn)
 		for paid, amount := range d.paid {
-			payment := f.id(`INSERT INTO ap_payments(number,supplier_id,amount,paid_at) VALUES($1,$2,$3::numeric,$4::date) RETURNING id`, next("Q"), supplier, amount, at(paid))
+			payment := f.id(`INSERT INTO ap_payments(number,supplier_id,amount,paid_at,company_id) VALUES($1,$2,$3::numeric,$4::date,(SELECT company_id FROM ap_invoices WHERE id=$5)) RETURNING id`, next("Q"), supplier, amount, at(paid), id)
 			f.exec(`INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount) VALUES($1,$2,$3::numeric)`, payment, id, amount)
 		}
 		if d.noted != 0 {

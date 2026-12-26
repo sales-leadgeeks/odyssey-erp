@@ -80,7 +80,7 @@ func (r *creditNoteMemoryRepo) VoidARCreditNote(_ context.Context, id, voidedBy 
 	return nil
 }
 
-func (r *creditNoteMemoryRepo) GenerateCreditNoteNumber(context.Context) (string, error) {
+func (r *creditNoteMemoryRepo) GenerateCreditNoteNumber(context.Context, int64) (string, error) {
 	return "CN-TEST-001", nil
 }
 

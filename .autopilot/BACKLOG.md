@@ -283,7 +283,7 @@ Opened in iteration 6. F-49, F-52, S-32, S-34, S-36 and S-38 above belong here a
 | D-10 | Prove idempotency and concurrency for every posting, payment, numbering and stock path; reconciliation tests (with S-38) | todo |
 | D-11 | Split view from manage permissions wherever a view permission can write, starting with POS and accounting POST routes | done: `TestAViewerChangesNothing` sends every form of every profile as somebody who holds all permissions to look and no other. Only the comparison of a request for quotation was open; what is left has a reason in the test |
 | D-12 | Role-permission administration page | done, `154548a` (`/settings/access`, `internal/access`) |
-| D-13 | Numbers of receivables and payables are unique in the installation (`ar_invoices_number_key` and its siblings), so somebody who types a number that another company has is refused and learns that it exists | todo |
+| D-13 | Numbers of receivables and payables are unique in the installation (`ar_invoices_number_key` and its siblings), so somebody who types a number that another company has is refused and learns that it exists | done: migration 000225 gives invoices, payments and notes their company, numbers are unique in it, and each company counts for itself (`TestEachCompanyNumbersItsOwnInvoices`) |
 
 ## Phases 3 to 6
 Seeded from the prompt, section 6; split into items when the phase opens. Extra

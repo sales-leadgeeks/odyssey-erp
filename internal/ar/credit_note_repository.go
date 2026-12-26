@@ -5,18 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-func (r *Repository) GenerateCreditNoteNumber(ctx context.Context) (string, error) {
-	var number string
-	err := r.pool.QueryRow(ctx, "SELECT generate_ar_credit_note_number()").Scan(&number)
-	return number, err
+func (r *Repository) GenerateCreditNoteNumber(ctx context.Context, companyID int64) (string, error) {
+	return shared.NextDocumentNumber(ctx, r.pool, shared.CreditNoteNumbers, companyID, time.Now())
 }
 
 func (r *Repository) GetInvoiceCreditAvailable(ctx context.Context, invoiceID int64) (float64, error) {

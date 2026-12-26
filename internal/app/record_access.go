@@ -46,9 +46,6 @@ const (
 	ownerOfWarehouse  = "SELECT w.id, b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = ANY($1)"
 	ownerOfAPInvoice  = "SELECT i.id, COALESCE(i.company_id, s.company_id) FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = ANY($1)"
 	ownerOfPayslip    = "SELECT p.id, r.company_id FROM payroll_payslips p JOIN payroll_run_lines l ON l.id = p.run_line_id JOIN payroll_runs r ON r.id = l.run_id WHERE p.id = ANY($1)"
-	ownerOfPaymentAP  = "SELECT p.id, COALESCE(i.company_id, s.company_id) FROM ap_payments p JOIN ap_invoices i ON i.id = COALESCE((SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id), p.ap_invoice_id) JOIN suppliers s ON s.id = i.supplier_id WHERE p.id = ANY($1)"
-	ownerOfPaymentAR  = "SELECT p.id, c.company_id FROM ar_payments p JOIN ar_invoices i ON i.id = p.ar_invoice_id JOIN customers c ON c.id = i.customer_id WHERE p.id = ANY($1)"
-	ownerOfDebitNote  = "SELECT n.id, COALESCE(i.company_id, s.company_id) FROM ap_debit_notes n JOIN ap_invoices i ON i.id = n.ap_invoice_id JOIN suppliers s ON s.id = n.supplier_id WHERE n.id = ANY($1)"
 	ownerOfException  = "SELECT e.id, COALESCE(i.company_id, s.company_id) FROM ap_exceptions e JOIN ap_invoices i ON i.id = e.ap_invoice_id JOIN suppliers s ON s.id = i.supplier_id WHERE e.id = ANY($1)"
 	ownerOfBidLine    = "SELECT l.id, b.company_id FROM rfq_bid_lines l JOIN rfq_bids b ON b.id = l.bid_id WHERE l.id = ANY($1)"
 	ownerOfSparePart  = "SELECT p.id, w.company_id FROM work_order_spare_parts p JOIN work_orders w ON w.id = p.work_order_id WHERE p.id = ANY($1)"
@@ -99,26 +96,26 @@ var pathRecords = map[string]string{
 	"/documents/library/{id}/sessions/{sessionID}":          ownedBy("doc_collaboration_sessions"),
 	"/documents/library/{id}/versions/{versionID}":          ownedBy("document_versions"),
 	"/finance/ap/debit-notes/from-return/{returnID}":        ownedBy("goods_return_grns"),
-	"/finance/ap/debit-notes/{id}":                          ownerOfDebitNote,
+	"/finance/ap/debit-notes/{id}":                          ownedBy("ap_debit_notes"),
 	"/finance/ap/exceptions/{id}":                           ownerOfException,
 	"/finance/ap/invoices/from-grn/{grnID}":                 ownedBy("grns"),
 	"/finance/ap/invoices/from-po/{poID}":                   ownedBy("pos"),
 	"/finance/ap/invoices/{id}":                             ownerOfAPInvoice,
 	"/finance/ap/matching/{id}":                             ownerOfAPInvoice,
 	"/finance/ap/matching-policies/{id}":                    "SELECT id, company_id FROM ap_matching_policies WHERE id = ANY($1) AND company_id IS NOT NULL",
-	"/finance/ap/payments/{id}":                             ownerOfPaymentAP,
+	"/finance/ap/payments/{id}":                             ownedBy("ap_payments"),
 	"/finance/ar/invoices/{id}/online-payments/{paymentID}": ownedBy("payment_intents"),
 	"/finance/ar/online-payments/{id}":                      ownedBy("payment_reconciliation_issues"),
-	"/finance/ap/credits/{id}":                              ownerOfPaymentAP,
-	"/finance/ap/credits/{id}/refunds/{refundID}":           ownerOfPaymentAP,
-	"/finance/ar/credits/{id}":                              ownerOfPaymentAR,
-	"/finance/ar/credits/{id}/refunds/{refundID}":           ownerOfPaymentAR,
-	"/finance/ap/payment-reversals/{id}":                    ownerOfPaymentAP,
-	"/finance/ar/payment-reversals/{id}":                    ownerOfPaymentAR,
+	"/finance/ap/credits/{id}":                              ownedBy("ap_payments"),
+	"/finance/ap/credits/{id}/refunds/{refundID}":           ownedBy("ap_payments"),
+	"/finance/ar/credits/{id}":                              ownedBy("ar_payments"),
+	"/finance/ar/credits/{id}/refunds/{refundID}":           ownedBy("ar_payments"),
+	"/finance/ap/payment-reversals/{id}":                    ownedBy("ap_payments"),
+	"/finance/ar/payment-reversals/{id}":                    ownedBy("ar_payments"),
 	"/finance/ar/credit-notes/from-return/{returnID}":       ownedBy("return_delivery_orders"),
-	"/finance/ar/credit-notes/{id}":                         ownedThrough("ar_credit_notes", "customer_id", "customers"),
+	"/finance/ar/credit-notes/{id}":                         ownedBy("ar_credit_notes"),
 	"/finance/ar/invoices/from-delivery/{doID}":             ownedBy("delivery_orders"),
-	"/finance/ar/invoices/{id}":                             ownedThrough("ar_invoices", "customer_id", "customers"),
+	"/finance/ar/invoices/{id}":                             ownedBy("ar_invoices"),
 	"/finance/banking/accounts/{id}":                        ownedBy("bank_accounts"),
 	"/finance/banking/transactions/{id}":                    ownedThrough("bank_transactions", "bank_account_id", "bank_accounts"),
 	"/finance/banking/till/{id}":                            ownedBy("pos_settlements"),
@@ -346,7 +343,7 @@ var recordForms = []recordForm{
 		"version_id":        ownedBy("document_versions"),
 	}},
 	{"/finance/ap/credits", []string{"finance/credits"}, map[string]string{"invoice_id": ownerOfAPInvoice}},
-	{"/finance/ar/credits", []string{"finance/credits"}, map[string]string{"invoice_id": ownedThrough("ar_invoices", "customer_id", "customers")}},
+	{"/finance/ar/credits", []string{"finance/credits"}, map[string]string{"invoice_id": ownedBy("ar_invoices")}},
 	{"/finance/ap", []string{"ap"}, map[string]string{
 		"ap_invoice_id": ownerOfAPInvoice,
 		"grn_id":        ownedBy("grns"),
@@ -356,7 +353,7 @@ var recordForms = []recordForm{
 		"supplier_id":   ownedBy("suppliers"),
 	}},
 	{"/finance/ar", []string{"ar"}, map[string]string{
-		"ar_invoice_id": ownedThrough("ar_invoices", "customer_id", "customers"),
+		"ar_invoice_id": ownedBy("ar_invoices"),
 		"connection_id": ownedBy("connector_connections"),
 		"customer_id":   ownedBy("customers"),
 		"so_id":         ownedBy("sales_orders"),
@@ -504,7 +501,7 @@ var recordForms = []recordForm{
 	{"/tax", []string{"tax"}, map[string]string{
 		"account_id":     ownedBy("accounts"),
 		"customer_id":    ownedBy("customers"),
-		"invoice_id":     ownedThrough("ar_invoices", "customer_id", "customers"),
+		"invoice_id":     ownedBy("ar_invoices"),
 		"period_id":      ownedBy("tax_periods"),
 		"product_id":     ownedBy("products"),
 		"replacement_id": ownedBy("tax_documents"),

@@ -880,6 +880,7 @@ type ApDebitNote struct {
 	CreatedBy        int64              `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	CompanyID        pgtype.Int8        `json:"company_id"`
 }
 
 type ApDebitNoteAllocation struct {
@@ -1082,6 +1083,7 @@ type ApPayment struct {
 	FxRateLockedAt         pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	ReversesID             pgtype.Int8        `json:"reverses_id"`
 	RefundsID              pgtype.Int8        `json:"refunds_id"`
+	CompanyID              pgtype.Int8        `json:"company_id"`
 }
 
 type ApPaymentAllocation struct {
@@ -1236,6 +1238,7 @@ type ArCreditNote struct {
 	CreatedBy             int64              `json:"created_by"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+	CompanyID             pgtype.Int8        `json:"company_id"`
 }
 
 type ArCreditNoteAllocation struct {
@@ -1301,6 +1304,7 @@ type ArInvoice struct {
 	FxRateSource               pgtype.Text        `json:"fx_rate_source"`
 	FxRateLockedAt             pgtype.Timestamptz `json:"fx_rate_locked_at"`
 	LastRemindedAt             pgtype.Timestamptz `json:"last_reminded_at"`
+	CompanyID                  pgtype.Int8        `json:"company_id"`
 }
 
 type ArInvoiceLine struct {
@@ -1342,6 +1346,7 @@ type ArPayment struct {
 	RefundsID              pgtype.Int8        `json:"refunds_id"`
 	OnAccount              bool               `json:"on_account"`
 	ProviderRefund         pgtype.Text        `json:"provider_refund"`
+	CompanyID              pgtype.Int8        `json:"company_id"`
 }
 
 type ArPaymentAllocation struct {
@@ -5333,15 +5338,16 @@ type RbacAccessReview struct {
 }
 
 type RbacUserRoleAssignment struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	UserID    int64              `json:"user_id"`
-	RoleID    int64              `json:"role_id"`
-	BranchID  pgtype.Int8        `json:"branch_id"`
-	ValidFrom pgtype.Timestamptz `json:"valid_from"`
-	ValidTo   pgtype.Timestamptz `json:"valid_to"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	Pending   bool               `json:"pending"`
+	ID         int64              `json:"id"`
+	CompanyID  int64              `json:"company_id"`
+	UserID     int64              `json:"user_id"`
+	RoleID     int64              `json:"role_id"`
+	BranchID   pgtype.Int8        `json:"branch_id"`
+	ValidFrom  pgtype.Timestamptz `json:"valid_from"`
+	ValidTo    pgtype.Timestamptz `json:"valid_to"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	Pending    bool               `json:"pending"`
+	FromGlobal bool               `json:"from_global"`
 }
 
 type ReceiptLinesKept struct {

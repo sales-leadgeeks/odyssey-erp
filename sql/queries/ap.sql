@@ -84,9 +84,9 @@ ORDER BY i.created_at DESC, i.id DESC;
 -- name: CreateAPPayment :one
 INSERT INTO ap_payments (
     number, ap_invoice_id, supplier_id, amount, paid_at, method, note, 
-    created_by, created_at, updated_at
+    created_by, company_id, created_at, updated_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW()
+    $1, $2, $3, $4, $5, $6, $7, $8, @company_id::bigint, NOW(), NOW()
 ) RETURNING id;
 
 -- name: CreateAPPaymentAllocation :one
@@ -149,12 +149,6 @@ SELECT EXISTS (
     FROM journal_entries
     WHERE source_module = $1 AND source_id = $2 AND status = 'POSTED'
 );
-
--- name: GenerateAPInvoiceNumber :one
-SELECT next_document_number('ap_invoices', 'number', NULL, 'BILL', TO_CHAR(NOW(), 'YYMM'), 5)::text;
-
--- name: GenerateAPPaymentNumber :one
-SELECT next_document_number('ap_payments', 'number', NULL, 'APPAY', TO_CHAR(NOW(), 'YYMM'), 5)::text;
 
 -- =============================================================================
 -- AP DEBIT NOTES
@@ -279,5 +273,3 @@ LEFT JOIN (
 ) dna ON dna.ap_invoice_id = i.id
 WHERE i.id = $1;
 
--- name: GenerateAPDebitNoteNumber :one
-SELECT generate_ap_debit_note_number();

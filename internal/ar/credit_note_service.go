@@ -37,7 +37,7 @@ type CreditNoteRepositoryPort interface {
 	// then runs journal on the same transaction.
 	PostARCreditNote(ctx context.Context, id, invoiceID, postedBy int64, amount float64, free Freer, journal func(context.Context, pgx.Tx) error) error
 	VoidARCreditNote(ctx context.Context, id, voidedBy int64, reason string) error
-	GenerateCreditNoteNumber(ctx context.Context) (string, error)
+	GenerateCreditNoteNumber(ctx context.Context, companyID int64) (string, error)
 	GetInvoiceCreditAvailable(ctx context.Context, invoiceID int64) (float64, error)
 }
 
@@ -144,7 +144,7 @@ func (s *Service) CreateARCreditNoteFromReturn(ctx context.Context, companyID in
 		})
 	}
 
-	number, err := s.creditNotes.GenerateCreditNoteNumber(ctx)
+	number, err := s.creditNotes.GenerateCreditNoteNumber(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}

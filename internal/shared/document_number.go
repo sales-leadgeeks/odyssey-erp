@@ -15,8 +15,8 @@ type DocumentSeries struct {
 	Suffix string
 }
 
-// The series numbered by NextDocumentNumber. Deliveries, returns, receivables
-// and payables call SQL functions that count with the same one, and QMS counts
+// The series numbered by NextDocumentNumber. Deliveries and returns call SQL
+// functions that count with the same one, and QMS counts
 // in the same document_sequences table.
 var (
 	QuotationNumbers       = DocumentSeries{Table: "quotations", Column: "doc_number", Prefix: "QT", Digits: 4}
@@ -29,6 +29,12 @@ var (
 	StockAdjustmentNumbers = DocumentSeries{Table: "inventory_adjustments", Column: "number", Prefix: "ADJ"}
 	StockTakeNumbers       = DocumentSeries{Table: "inventory_stock_takes", Column: "number", Prefix: "ST"}
 	ProductionOrderNumbers = DocumentSeries{Table: "mrp_work_orders", Column: "number", Prefix: "MO"}
+	ReceivableNumbers      = DocumentSeries{Table: "ar_invoices", Column: "number", Prefix: "INV"}
+	ReceiptNumbers         = DocumentSeries{Table: "ar_payments", Column: "number", Prefix: "PAY"}
+	CreditNoteNumbers      = DocumentSeries{Table: "ar_credit_notes", Column: "number", Prefix: "CN"}
+	PayableNumbers         = DocumentSeries{Table: "ap_invoices", Column: "number", Prefix: "BILL"}
+	PaymentNumbers         = DocumentSeries{Table: "ap_payments", Column: "number", Prefix: "APPAY"}
+	DebitNoteNumbers       = DocumentSeries{Table: "ap_debit_notes", Column: "number", Prefix: "DN"}
 	StockTransferNumbers   = DocumentSeries{Table: "inventory_tx", Column: "code", Prefix: "TRF", Suffix: "-OUT"}
 )
 

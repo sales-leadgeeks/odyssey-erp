@@ -83,12 +83,12 @@ type RepositoryPort interface {
 	ListARInvoiceLines(ctx context.Context, invoiceID int64) ([]ARInvoiceLine, error)
 	GetInvoiceBalance(ctx context.Context, id int64) (total, paid, balance float64, err error)
 	CountInvoicesByDelivery(ctx context.Context, deliveryOrderID int64) (int, error)
-	GenerateInvoiceNumber(ctx context.Context) (string, error)
+	GenerateInvoiceNumber(ctx context.Context, companyID int64) (string, error)
 
 	// Payment operations
 	// PaymentByNumber returns the id of the payment with this number, or 0.
 	PaymentByNumber(ctx context.Context, number string) (int64, error)
-	GeneratePaymentNumber(ctx context.Context) (string, error)
+	GeneratePaymentNumber(ctx context.Context, companyID int64) (string, error)
 	ListARPayments(ctx context.Context, companyID int64) ([]ARPayment, error)
 	ListInvoicePayments(ctx context.Context, invoiceID int64) ([]ARPaymentSummary, error)
 
@@ -315,7 +315,7 @@ func (s *Service) CreateARInvoice(ctx context.Context, companyID int64, input Cr
 	// Generate number if not provided
 	input.Number = strings.TrimSpace(input.Number)
 	if input.Number == "" {
-		num, err := s.repo.GenerateInvoiceNumber(ctx)
+		num, err := s.repo.GenerateInvoiceNumber(ctx, companyID)
 		if err != nil {
 			return nil, err
 		}
@@ -721,7 +721,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 
 	// Generate number if not provided
 	if input.Number == "" {
-		num, err := s.repo.GeneratePaymentNumber(ctx)
+		num, err := s.repo.GeneratePaymentNumber(ctx, companyID)
 		if err != nil {
 			return nil, err
 		}
@@ -734,7 +734,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 			return err
 		}
 		if input.Number == "" {
-			number, err := tx.GeneratePaymentNumber(txctx)
+			number, err := tx.GeneratePaymentNumber(txctx, companyID)
 			if err != nil {
 				return err
 			}

@@ -149,12 +149,6 @@ SELECT
 FROM ar_payments 
 ORDER BY paid_at DESC;
 
--- name: GenerateARInvoiceNumber :one
-SELECT generate_ar_invoice_number();
-
--- name: GenerateARPaymentNumber :one
-SELECT generate_ar_payment_number();
-
 -- name: CountARInvoicesByDelivery :one
 SELECT COUNT(*) FROM ar_invoices WHERE delivery_order_id = $1;
 

@@ -784,7 +784,7 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 					$18, $19, $19,
 					'IDR', $8, $20, $21, $10, 'BANK_INDONESIA', $13
 				)
-				ON CONFLICT (number) DO UPDATE SET
+				ON CONFLICT (number, company_id) DO UPDATE SET
 					supplier_id = EXCLUDED.supplier_id,
 					grn_id = EXCLUDED.grn_id,
 					po_id = EXCLUDED.po_id,
@@ -952,7 +952,7 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 					$8, $9, $9,
 					$10, $4, 'IDR', $11, $12, $5, 'BANK_INDONESIA', $9
 				)
-				ON CONFLICT (number) DO UPDATE SET
+				ON CONFLICT (number, company_id) DO UPDATE SET
 					ap_invoice_id = EXCLUDED.ap_invoice_id,
 					supplier_id = EXCLUDED.supplier_id,
 					amount = EXCLUDED.amount,
@@ -1062,7 +1062,7 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 				'Debit note for 25 returned defective enclosures', 1700000, 187000, 1887000, 'POSTED',
 				$4, $5, $5, $6, $6
 			)
-			ON CONFLICT (number) DO UPDATE SET
+			ON CONFLICT (number, company_id) DO UPDATE SET
 				subtotal = EXCLUDED.subtotal,
 				tax_amount = EXCLUDED.tax_amount,
 				total = EXCLUDED.total,

@@ -57,6 +57,14 @@ FROM information_schema.columns JOIN information_schema.tables USING (table_sche
 WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND data_type IN ('numeric', 'double precision', 'real');
 ```
 
+Migration 000225 gives receivables and payables their company and does not stop, but no page shows a bill of a
+shared supplier whose company nobody knows. Set `ap_invoices.company_id` for these first:
+
+```sql
+SELECT i.id, i.number, i.total FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id
+WHERE i.company_id IS NULL AND s.company_id IS NULL;
+```
+
 ## Before the tax module is used on existing data
 
 Migration 000187 corrects tax documents of foreign invoices in open tax periods. Two things stay as

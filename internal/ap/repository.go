@@ -12,9 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -95,8 +97,8 @@ type TxRepository interface {
 	CreatePaymentAllocation(ctx context.Context, input PaymentAllocationInput, paymentID int64) error
 
 	// Helper for generating numbers
-	GenerateAPInvoiceNumber(ctx context.Context) (string, error)
-	GenerateAPPaymentNumber(ctx context.Context) (string, error)
+	GenerateAPInvoiceNumber(ctx context.Context, companyID int64) (string, error)
+	GenerateAPPaymentNumber(ctx context.Context, companyID int64) (string, error)
 
 	// Q2 Additions
 	CreateMatchingRun(ctx context.Context, run MatchingRun) (int64, error)
@@ -1132,6 +1134,7 @@ func (tx *pgTxRepository) CreateAPPayment(ctx context.Context, input CreateAPPay
 		Method:      input.Method,
 		Note:        input.Note,
 		CreatedBy:   toNullInt64(&input.CreatedBy),
+		CompanyID:   input.CompanyID,
 	})
 }
 
@@ -1145,12 +1148,12 @@ func (tx *pgTxRepository) CreatePaymentAllocation(ctx context.Context, input Pay
 	return err
 }
 
-func (tx *pgTxRepository) GenerateAPInvoiceNumber(ctx context.Context) (string, error) {
-	return tx.q.GenerateAPInvoiceNumber(ctx)
+func (tx *pgTxRepository) GenerateAPInvoiceNumber(ctx context.Context, companyID int64) (string, error) {
+	return shared.NextDocumentNumber(ctx, tx.tx, shared.PayableNumbers, companyID, time.Now())
 }
 
-func (tx *pgTxRepository) GenerateAPPaymentNumber(ctx context.Context) (string, error) {
-	return tx.q.GenerateAPPaymentNumber(ctx)
+func (tx *pgTxRepository) GenerateAPPaymentNumber(ctx context.Context, companyID int64) (string, error) {
+	return shared.NextDocumentNumber(ctx, tx.tx, shared.PaymentNumbers, companyID, time.Now())
 }
 
 // Helpers
