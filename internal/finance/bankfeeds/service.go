@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -262,9 +263,9 @@ func (s *Service) SyncConnection(ctx context.Context, companyID, connectionID in
 		imported += added
 		if err != nil {
 			failed = cmp.Or(failed, err)
-			// The others may work, unless it is about the whole connection.
+			// The others may work, unless the bank knows none of us or asks to wait.
 			var said *automation.ProviderError
-			if ctx.Err() != nil || errors.As(err, &said) && said.Category != automation.ErrorInvalidRequest && said.Category != automation.ErrorPermanent {
+			if ctx.Err() != nil || errors.As(err, &said) && slices.Contains([]automation.ErrorCategory{automation.ErrorAuthentication, automation.ErrorConfiguration, automation.ErrorRateLimited}, said.Category) {
 				break
 			}
 		}

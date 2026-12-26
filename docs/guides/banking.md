@@ -67,11 +67,16 @@ bank statement service of SNAP, the national standard that Bank Indonesia prescr
    fetched, and from which day. **Fetch now** asks for them. The worker does it by itself when the
    [payment rules](supplier-payment-batches.md) say so, at the pace that is set there.
 
-Rows come once, whenever they are fetched, and wait for a journal like those of a file. A row that a
-file had brought before is recognised. Only days that are over are fetched, as a bank may still
-change those of today; the last three days are looked at again, for what was booked late. The page
-shows what each attempt brought and why one failed. After a failure the worker tries again in an
-hour. Whoever stops an account keeps its transactions.
+Rows come once, whenever they are fetched, and wait for a journal like those of a file. Only days
+that are over are fetched, as a bank may still change those of today; the last three days are looked
+at again, for what was booked late. A row whose text the bank changes after its day comes a second
+time: undo is not possible, so leave the first one or reconcile it by hand. The page shows what each
+attempt brought and why one failed; other accounts of the connection go on. After a failure the
+worker tries again in an hour. Whoever stops an account keeps its transactions.
+
+Files and fetching do not mix well, as a bank may give another reference or text in each. An account
+with rows of files is fetched from the day after them, and no file should be imported for days that
+were fetched. Rows with the same day, amount and text are recognised either way.
 
 Not certified with a bank: the interface was built from the published standard and tested with a
 stand-in that checks tokens and signatures. Try it with the sandbox of the bank first.

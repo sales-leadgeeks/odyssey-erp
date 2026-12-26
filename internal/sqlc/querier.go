@@ -701,6 +701,8 @@ type Querier interface {
 	// Those that cannot be received: they are in stock, or another company had them.
 	KnownSerials(ctx context.Context, arg KnownSerialsParams) ([]string, error)
 	KpiSummary(ctx context.Context, arg KpiSummaryParams) (KpiSummaryRow, error)
+	// The last day for which a bank account has rows of a file. The bank may name them otherwise than the file.
+	LastDayOfFiles(ctx context.Context, arg LastDayOfFilesParams) (pgtype.Date, error)
 	// What the products cost in the last order of a supplier that was approved, in a currency.
 	LastPurchasePrices(ctx context.Context, arg LastPurchasePricesParams) ([]LastPurchasePricesRow, error)
 	// Documents of a kind that a form can name by their number, the newest first, and only those that something can still

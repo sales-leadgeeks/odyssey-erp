@@ -100,6 +100,12 @@ func TestABankIsConnected(t *testing.T) {
 		code, _ := link(ids[0], ids[1], "", day(5, 0))
 		require.Equal(t, http.StatusBadRequest, code)
 	}
+	file := m.id(`INSERT INTO statement_import_runs(company_id,bank_account_id,filename,content_hash) VALUES($1,$2,'maret.csv','') RETURNING id`, m.company, account)
+	m.exec(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status,import_run_id) VALUES($1,$2::date,-1,'x','PENDING',$3)`, account, day(5, 0).Format(time.DateOnly), file)
+	refused, said := link(connection, account, "", day(5, 0))
+	require.Equal(t, http.StatusUnprocessableEntity, refused)
+	require.Contains(t, said, "This account has transactions of files until")
+	m.exec(`DELETE FROM bank_transactions WHERE import_run_id=$1`, file)
 	require.EqualValues(t, 0, m.id(`SELECT COUNT(*) FROM bank_connection_accounts`))
 	code, _ := link(connection, account, "", day(5, 0))
 	require.Equal(t, http.StatusSeeOther, code)
@@ -168,6 +174,9 @@ func TestABankIsConnected(t *testing.T) {
 	bank.Rows = append(bank.Rows, snapbanktest.Row{Account: "1234567890", Remark: "BUNGA", Type: "CREDIT", Amount: "10.00", At: day(1, 0)})
 	require.Contains(t, fetch(), "FAILED 1 Bank menolak permintaan (404 Invalid Account) / The bank refuses the request (404 Invalid Account)")
 	require.Contains(t, show(m.clerk), "The bank refuses the request (404 Invalid Account)")
+	bank.Barred = map[string]string{"404": "09"}
+	bank.Rows = append(bank.Rows, snapbanktest.Row{Account: "1234567890", Remark: "BUNGA LAGI", Type: "CREDIT", Amount: "11.00", At: day(1, 0)})
+	require.Contains(t, fetch(), "FAILED 1 Bank menolak permintaan (403 Dormant Account)")
 	press(fmt.Sprintf("%s/accounts/%d/remove", page, m.id(`SELECT id FROM bank_connection_accounts WHERE bank_account_id=$1`, second)), nil, "is not fetched any more")
 
 	// Without anybody asking: when the company wants it, at its pace, and an hour after a failure.

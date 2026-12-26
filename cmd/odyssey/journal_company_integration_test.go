@@ -104,7 +104,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 			return hooks.CreateARCreditNoteJournalTx(ctx, tx, &ar.ARCreditNote{ID: note, Total: 10, PostedAt: &now}, receivable)
 		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
-			return hooks.PostRevaluationTx(ctx, tx, revaluation.Posting{CompanyID: company, RunID: 1<<40 + company, Receivables: rate("5"), Gain: rate("5"), Day: now, ActorID: user})
+			return hooks.PostRevaluationTx(ctx, tx, revaluation.Posting{CompanyID: company, RunID: 1<<40 + company, Receivables: rate("5"), Gain: rate("5"), Banks: []revaluation.BankDifference{{Account: debit, Difference: rate("5")}}, Day: now, ActorID: user})
 		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.ReverseARInvoiceJournalTx(ctx, tx, receivable, user)
@@ -183,7 +183,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 
 	want := posted()
 	// What the migration finds companies for. Refunds, revaluations, spare parts and what the till posts besides its sales are younger, and always had one.
-	const old = `source_module NOT IN ('MAINTENANCE.SPARE_PART','AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK')`
+	const old = `source_module NOT IN ('MAINTENANCE.SPARE_PART','AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK','FX.REVALUATION.BANK')`
 	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id IN (SELECT id FROM journal_entries WHERE id>$1 AND `+old+`)`, first)
 	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1 AND `+old, first)
 	// Nobody can tell whose this one is.

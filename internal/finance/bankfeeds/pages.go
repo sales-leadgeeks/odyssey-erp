@@ -141,6 +141,14 @@ func (p *Pages) link(ctx context.Context, by shared.RequestIdentity, form linkFo
 		if err != nil {
 			return err
 		}
+		files, err := q.LastDayOfFiles(ctx, sqlc.LastDayOfFilesParams{BankAccountID: account, CompanyID: by.CompanyID})
+		if err != nil {
+			return err
+		}
+		if files.InfinityModifier == pgtype.Finite && !from.After(files.Time) {
+			last := files.Time.Format("02 Jan 2006")
+			return shared.NewValidationError("", "Rekening ini punya mutasi dari berkas sampai "+last+"; mulai sesudahnya, agar tidak ada yang masuk dua kali / This account has transactions of files until "+last+"; start after it, so that nothing comes twice")
+		}
 		number := separators.Replace(form.Number)
 		if number == "" {
 			number = separators.Replace(known)
