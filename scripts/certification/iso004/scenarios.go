@@ -331,7 +331,7 @@ var scenarioRegistry = []Scenario{
 				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedZero, Text: "archived, " + skipRetryNote + " (internal/boardpack/job.go:58-61)"}},
 			{N: 3, Phase: 1, Type: jobs.TaskDocumentOCR,
 				Payload: []Field{{"job_id", dyn(dynOCRJobUnknown)}},
-				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedMax, Text: "archived, " + maxRetryNote + " (unchanged in rc.9: a missing OCR job is a plain error, internal/documents/ocr.go:83-86, jobs/document_ocr.go:54)"}},
+				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedMax, Text: "archived, " + maxRetryNote + " (unchanged in rc.9: a missing OCR job is a plain error, internal/documents/ocr.go:83-86, jobs/document_ocr.go:62)"}},
 		},
 		Queries: []QuerySpec{
 			qVarianceTotal, qBoardPackTotal, qOCRJobTotal,

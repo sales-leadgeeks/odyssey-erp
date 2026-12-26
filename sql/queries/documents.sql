@@ -11,7 +11,7 @@ ORDER BY sort_order, code;
 -- name: GetDocumentClassification :one
 SELECT id, company_id, code, name, description, default_retention_policy_id, requires_approval, requires_signature, allowed_extensions, max_size_bytes, sort_order, active, created_at, created_by
 FROM document_classifications
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- =============================================================================
 -- DOCUMENT CATEGORIES
@@ -26,7 +26,7 @@ ORDER BY code;
 -- name: GetDocumentCategory :one
 SELECT id, company_id, parent_id, code, name, description, default_classification_id, numbering_rule_id, active, created_at, created_by
 FROM document_categories
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: InsertDocumentCategory :one
 INSERT INTO document_categories (company_id, parent_id, code, name, description, active, created_by)
@@ -76,7 +76,7 @@ LEFT JOIN document_categories c ON d.category_id = c.id
 LEFT JOIN document_classifications cl ON d.classification_id = cl.id
 LEFT JOIN users u ON d.owner_id = u.id
 LEFT JOIN companies co ON d.company_id = co.id
-WHERE d.id = $1;
+WHERE d.id = $1 AND d.company_id = $2;
 
 -- name: ListDocuments :many
 SELECT d.id, d.company_id, d.category_id, d.classification_id, d.numbering_rule_id,
@@ -107,12 +107,12 @@ LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 UPDATE documents
 SET title = $2, description = $3, category_id = $4, classification_id = $5,
     owner_id = $6, updated_by = $7, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $8;
 
 -- name: DeleteDocument :exec
 UPDATE documents
 SET status = 'ARCHIVED', updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- =============================================================================
 -- DOCUMENT VERSIONS
@@ -134,7 +134,7 @@ FROM document_versions dv
 LEFT JOIN documents d ON dv.document_id = d.id
 LEFT JOIN storage_blobs b ON dv.blob_id = b.id
 LEFT JOIN users u ON dv.created_by = u.id
-WHERE dv.id = $1;
+WHERE dv.id = $1 AND dv.company_id = $2;
 
 -- name: ListDocumentVersions :many
 SELECT dv.id, dv.company_id, dv.document_id, dv.version_number, dv.version_label,
@@ -171,19 +171,19 @@ LIMIT 1;
 -- name: SetCurrentDocumentVersion :exec
 UPDATE documents
 SET current_version_id = $2, updated_at = NOW()
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- name: LockDocumentVersionStatus :one
 -- Serialises what changes the state of one version, and keeps its document from being
 -- archived meanwhile. The document is locked first, as when publishing.
 SELECT v.status, d.status AS document_status
 FROM document_versions v JOIN documents d ON d.id = v.document_id
-WHERE v.id = $1 FOR SHARE OF d FOR UPDATE OF v;
+WHERE v.id = $1 AND v.company_id = $2 FOR SHARE OF d FOR UPDATE OF v;
 
 -- name: UpdateDocumentVersionStatus :exec
 UPDATE document_versions
 SET status = $2
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- =============================================================================
 -- STORAGE BLOBS
@@ -195,7 +195,7 @@ SELECT id, company_id, storage_key, storage_driver, bucket, size_bytes,
        encryption_metadata, malware_scan_status, malware_scan_details,
        metadata, reference_count, created_at, created_by
 FROM storage_blobs
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- =============================================================================
 -- DOCUMENT ACLS
@@ -251,7 +251,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING id;
 
 -- name: DeleteDocumentLink :exec
-DELETE FROM document_links WHERE id = $1;
+DELETE FROM document_links WHERE id = $1 AND company_id = $2;
 
 -- name: ListDocumentLinks :many
 SELECT id, company_id, document_version_id, target_module, target_id, target_company_id, link_type, description, created_at, created_by
@@ -267,7 +267,7 @@ ORDER BY created_at DESC;
 SELECT id, company_id, document_version_id, step_order, name,
        reviewer_role_id, reviewer_user_id, required_approvals, status, due_at, created_at
 FROM document_review_steps
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: InsertDocumentReviewStep :exec
 INSERT INTO document_review_steps (company_id, document_version_id, step_order, name, reviewer_role_id, reviewer_user_id, required_approvals, status, due_at)
@@ -276,7 +276,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 -- name: UpdateReviewStepStatus :exec
 UPDATE document_review_steps
 SET status = $2
-WHERE id = $1;
+WHERE id = $1 AND company_id = $3;
 
 -- name: AreAllReviewStepsApproved :one
 SELECT NOT EXISTS (
@@ -353,12 +353,16 @@ INSERT INTO doc_ocr_jobs (
 ) RETURNING id;
 
 -- name: GetDocumentOCRJob :one
-SELECT * FROM doc_ocr_jobs WHERE id = $1;
+SELECT * FROM doc_ocr_jobs WHERE id = $1 AND company_id = $2;
+
+-- name: CompanyOfOCRJob :one
+-- Nothing but the company, for a task that an earlier release has queued without it.
+SELECT c.id FROM companies c JOIN doc_ocr_jobs j ON j.company_id = c.id WHERE j.id = @id;
 
 -- name: UpdateDocumentOCRJob :exec
 UPDATE doc_ocr_jobs 
 SET status = $2, extracted_text = $3, error_message = $4, completed_at = $5
-WHERE id = $1;
+WHERE id = $1 AND company_id = $6;
 
 -- name: CreateCollaborationSession :one
 INSERT INTO doc_collaboration_sessions (
@@ -374,7 +378,7 @@ WHERE session_token = $1 AND active = true AND expires_at > NOW();
 -- name: GetCollaborationSessionByID :one
 SELECT id, company_id, document_version_id, session_token, host_user_id, active, created_at, expires_at
 FROM doc_collaboration_sessions
-WHERE id = $1;
+WHERE id = $1 AND company_id = $2;
 
 -- name: CreateCollaborationChange :one
 INSERT INTO doc_collaboration_changes (session_id, actor_id, operation, payload, occurred_at)

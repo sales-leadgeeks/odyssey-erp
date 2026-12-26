@@ -89,6 +89,8 @@ type Querier interface {
 	CompanyOfBankConnection(ctx context.Context, connectionID int64) (int64, error)
 	// Nothing but the company, for a task that an earlier release has queued without it.
 	CompanyOfBoardPack(ctx context.Context, id int64) (int64, error)
+	// Nothing but the company, for a task that an earlier release has queued without it.
+	CompanyOfOCRJob(ctx context.Context, id int64) (int64, error)
 	CompareMonthlyNetRevenue(ctx context.Context, arg CompareMonthlyNetRevenueParams) ([]CompareMonthlyNetRevenueRow, error)
 	// CompleteQMSInspection records the outcome of a results post (PASSED or
 	// HOLD) as a compare-and-set from PLANNED/IN_PROGRESS: 0 rows means the
@@ -264,8 +266,8 @@ type Querier interface {
 	DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error)
 	DeleteAccountingPeriod(ctx context.Context, arg DeleteAccountingPeriodParams) error
 	DeleteContractPriceLines(ctx context.Context, contractID int64) error
-	DeleteDocument(ctx context.Context, id int64) error
-	DeleteDocumentLink(ctx context.Context, id int64) error
+	DeleteDocument(ctx context.Context, arg DeleteDocumentParams) error
+	DeleteDocumentLink(ctx context.Context, arg DeleteDocumentLinkParams) error
 	// The month of the ledger goes with the last company that kept it, if nothing was booked in it.
 	DeleteLedgerMonth(ctx context.Context, id int64) error
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
@@ -362,7 +364,7 @@ type Querier interface {
 	// =============================================================================
 	GetCategory(ctx context.Context, arg GetCategoryParams) (GetCategoryRow, error)
 	GetCollaborationSession(ctx context.Context, sessionToken string) (DocCollaborationSession, error)
-	GetCollaborationSessionByID(ctx context.Context, id int64) (DocCollaborationSession, error)
+	GetCollaborationSessionByID(ctx context.Context, arg GetCollaborationSessionByIDParams) (DocCollaborationSession, error)
 	GetCompany(ctx context.Context, id int64) (GetCompanyRow, error)
 	GetConnection(ctx context.Context, arg GetConnectionParams) (ConnectorConnection, error)
 	GetContractPriceLineForProduct(ctx context.Context, arg GetContractPriceLineForProductParams) (ContractPriceLine, error)
@@ -374,16 +376,16 @@ type Querier interface {
 	GetCustomerByCode(ctx context.Context, arg GetCustomerByCodeParams) (Customer, error)
 	GetCustomerComplaint(ctx context.Context, arg GetCustomerComplaintParams) (GetCustomerComplaintRow, error)
 	GetDeliverableSOLines(ctx context.Context, salesOrderID int64) ([]GetDeliverableSOLinesRow, error)
-	GetDocument(ctx context.Context, id int64) (GetDocumentRow, error)
-	GetDocumentCategory(ctx context.Context, id int64) (DocumentCategory, error)
-	GetDocumentClassification(ctx context.Context, id int64) (DocumentClassification, error)
-	GetDocumentOCRJob(ctx context.Context, id int64) (DocOcrJob, error)
+	GetDocument(ctx context.Context, arg GetDocumentParams) (GetDocumentRow, error)
+	GetDocumentCategory(ctx context.Context, arg GetDocumentCategoryParams) (DocumentCategory, error)
+	GetDocumentClassification(ctx context.Context, arg GetDocumentClassificationParams) (DocumentClassification, error)
+	GetDocumentOCRJob(ctx context.Context, arg GetDocumentOCRJobParams) (DocOcrJob, error)
 	// =============================================================================
 	// DOCUMENT REVIEW STEPS
 	// =============================================================================
-	GetDocumentReviewStep(ctx context.Context, id int64) (DocumentReviewStep, error)
+	GetDocumentReviewStep(ctx context.Context, arg GetDocumentReviewStepParams) (DocumentReviewStep, error)
 	GetDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (GetDocumentSignatureChallengeRow, error)
-	GetDocumentVersion(ctx context.Context, id int64) (GetDocumentVersionRow, error)
+	GetDocumentVersion(ctx context.Context, arg GetDocumentVersionParams) (GetDocumentVersionRow, error)
 	GetDriver(ctx context.Context, arg GetDriverParams) (Driver, error)
 	GetFleet(ctx context.Context, arg GetFleetParams) (Fleet, error)
 	GetFreightCharge(ctx context.Context, arg GetFreightChargeParams) (FreightCharge, error)
@@ -478,7 +480,7 @@ type Querier interface {
 	// =============================================================================
 	// STORAGE BLOBS
 	// =============================================================================
-	GetStorageBlob(ctx context.Context, id int64) (StorageBlob, error)
+	GetStorageBlob(ctx context.Context, arg GetStorageBlobParams) (StorageBlob, error)
 	// =============================================================================
 	// SUPPLIERS (id, code, name, phone, email, address, is_active) - no timestamps
 	// =============================================================================
@@ -897,7 +899,7 @@ type Querier interface {
 	LockDeliveryOrderLines(ctx context.Context, deliveryOrderID int64) ([]int64, error)
 	// Serialises what changes the state of one version, and keeps its document from being
 	// archived meanwhile. The document is locked first, as when publishing.
-	LockDocumentVersionStatus(ctx context.Context, id int64) (LockDocumentVersionStatusRow, error)
+	LockDocumentVersionStatus(ctx context.Context, arg LockDocumentVersionStatusParams) (LockDocumentVersionStatusRow, error)
 	LockDraftStockTake(ctx context.Context, id int64) (int64, error)
 	// One posting at a time between two companies, and for either of them: several rules may
 	// take off the same account, and the balances have to include what another one took.

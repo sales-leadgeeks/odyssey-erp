@@ -46,10 +46,10 @@ func TestNewPayrollPayslipTask(t *testing.T) {
 }
 
 func TestNewDocumentOCRTask(t *testing.T) {
-	task, err := NewDocumentOCRTask(77)
+	task, err := NewDocumentOCRTask(7, 77)
 	require.NoError(t, err)
 	require.Equal(t, TaskDocumentOCR, task.Type())
-	require.JSONEq(t, `{"job_id":77}`, string(task.Payload()))
+	require.JSONEq(t, `{"company_id":7,"job_id":77}`, string(task.Payload()))
 }
 
 func TestDocumentOCRTaskRejectsMalformedPayload(t *testing.T) {

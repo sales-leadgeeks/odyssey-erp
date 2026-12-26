@@ -4,7 +4,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +15,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/documents"
+	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
 // upload posts a file with a form.
@@ -464,4 +470,48 @@ func TestPublishingTwoVersionsAtOnce(t *testing.T) {
 		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM document_versions WHERE document_id=$1 AND status='PUBLISHED'`, doc))
 	}
 	require.EqualValues(t, 0, f.id(`SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()`))
+}
+
+type wordsOfSuite struct{}
+
+func (wordsOfSuite) Extract(context.Context, string, io.Reader) (string, error) { return "words", nil }
+
+// TestATaskReadsADocumentOfItsCompany: the task names the company with the job, and one that an
+// earlier release has queued without it still finds its way.
+func TestATaskReadsADocumentOfItsCompany(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	other, _, _ := f.company("B")
+	f.user("writer", company, writer...)
+	l := library{f, company}
+	c := f.signIn("writer")
+	service := documents.NewService(documents.NewRepository(f.pool), &watchedStore{})
+	service.WithOCRExtractor(wordsOfSuite{})
+	job := func(title string) int64 {
+		version := l.version(c, l.document(c, title, 0))
+		return f.id(`INSERT INTO doc_ocr_jobs(company_id,document_version_id,blob_id,status) SELECT company_id,id,blob_id,'PENDING' FROM document_versions WHERE id=$1 RETURNING id`, version)
+	}
+	for _, tt := range []struct {
+		name string
+		task func(job int64) *asynq.Task
+		want string
+	}{
+		{"of its company", func(job int64) *asynq.Task { return ocrTask(t, company, job) }, "COMPLETED"},
+		{"without a company", func(job int64) *asynq.Task {
+			return asynq.NewTask(jobs.TaskDocumentOCR, fmt.Appendf(nil, `{"job_id":%d}`, job))
+		}, "COMPLETED"},
+		{"of another company", func(job int64) *asynq.Task { return ocrTask(t, other, job) }, "PENDING"},
+	} {
+		id := job(tt.name)
+		err := jobs.HandleDocumentOCR(service)(t.Context(), tt.task(id))
+		require.Equal(t, tt.want != "COMPLETED", err != nil, "%s: %v", tt.name, err)
+		require.Equal(t, tt.want, f.text(`SELECT status FROM doc_ocr_jobs WHERE id=$1`, id), tt.name)
+	}
+}
+
+func ocrTask(t *testing.T, company, job int64) *asynq.Task {
+	t.Helper()
+	task, err := jobs.NewDocumentOCRTask(company, job)
+	require.NoError(t, err)
+	return task
 }

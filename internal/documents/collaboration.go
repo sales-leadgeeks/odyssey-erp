@@ -21,12 +21,8 @@ func (s *Service) CreateCollaborationSession(ctx context.Context, req Collaborat
 		return CollaborationSession{}, errors.New("documents: collaboration session must start active")
 	}
 
-	version, err := s.repo.GetDocumentVersion(ctx, req.VersionID)
-	if err != nil {
+	if _, err := s.repo.GetDocumentVersion(ctx, req.CompanyID, req.VersionID); err != nil {
 		return CollaborationSession{}, err
-	}
-	if version.CompanyID != req.CompanyID {
-		return CollaborationSession{}, errors.New("documents: document version does not belong to company")
 	}
 
 	token, err := newCollaborationToken()
@@ -75,12 +71,9 @@ func (s *Service) RecordCollaborationChange(ctx context.Context, req Collaborati
 		return CollaborationChange{}, errors.New("documents: collaboration payload required")
 	}
 
-	session, err := s.repo.GetCollaborationSession(ctx, req.SessionID)
+	session, err := s.repo.GetCollaborationSession(ctx, req.CompanyID, req.SessionID)
 	if err != nil {
 		return CollaborationChange{}, err
-	}
-	if session.CompanyID != req.CompanyID {
-		return CollaborationChange{}, errors.New("documents: collaboration session does not belong to company")
 	}
 	if !session.Active || !session.ExpiresAt.After(s.now()) {
 		return CollaborationChange{}, errors.New("documents: collaboration session is inactive or expired")

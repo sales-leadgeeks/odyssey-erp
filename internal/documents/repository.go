@@ -60,8 +60,8 @@ func (r *Repository) ListClassifications(ctx context.Context, companyID int64) (
 	return items, nil
 }
 
-func (r *Repository) GetClassification(ctx context.Context, id int64) (DocumentClassification, error) {
-	row, err := r.queries.GetDocumentClassification(ctx, id)
+func (r *Repository) GetClassification(ctx context.Context, companyID, id int64) (DocumentClassification, error) {
+	row, err := r.queries.GetDocumentClassification(ctx, sqlc.GetDocumentClassificationParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DocumentClassification{}, ErrClassificationNotFound
@@ -113,8 +113,8 @@ func (r *Repository) ListCategories(ctx context.Context, companyID int64) ([]Doc
 	return items, nil
 }
 
-func (r *Repository) GetCategory(ctx context.Context, id int64) (DocumentCategory, error) {
-	row, err := r.queries.GetDocumentCategory(ctx, id)
+func (r *Repository) GetCategory(ctx context.Context, companyID, id int64) (DocumentCategory, error) {
+	row, err := r.queries.GetDocumentCategory(ctx, sqlc.GetDocumentCategoryParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DocumentCategory{}, ErrCategoryNotFound
@@ -226,11 +226,11 @@ func (r *Repository) InsertDocument(ctx context.Context, req CreateDocumentReque
 	if err != nil {
 		return Document{}, err
 	}
-	return r.GetDocument(ctx, id)
+	return r.GetDocument(ctx, req.CompanyID, id)
 }
 
-func (r *Repository) GetDocument(ctx context.Context, id int64) (Document, error) {
-	row, err := r.queries.GetDocument(ctx, id)
+func (r *Repository) GetDocument(ctx context.Context, companyID, id int64) (Document, error) {
+	row, err := r.queries.GetDocument(ctx, sqlc.GetDocumentParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Document{}, ErrDocumentNotFound
@@ -322,8 +322,9 @@ func (r *Repository) ListDocuments(ctx context.Context, filter ListFilter, every
 	return items, nil
 }
 
-func (r *Repository) UpdateDocument(ctx context.Context, id int64, req UpdateDocumentRequest) (Document, error) {
+func (r *Repository) UpdateDocument(ctx context.Context, companyID, id int64, req UpdateDocumentRequest) (Document, error) {
 	err := r.queries.UpdateDocument(ctx, sqlc.UpdateDocumentParams{
+		CompanyID:        companyID,
 		ID:               id,
 		Title:            strings.TrimSpace(req.Title),
 		Description:      pgtype.Text{String: req.Description, Valid: req.Description != ""},
@@ -335,11 +336,11 @@ func (r *Repository) UpdateDocument(ctx context.Context, id int64, req UpdateDoc
 	if err != nil {
 		return Document{}, err
 	}
-	return r.GetDocument(ctx, id)
+	return r.GetDocument(ctx, companyID, id)
 }
 
-func (r *Repository) DeleteDocument(ctx context.Context, id int64, actorID int64) error {
-	return r.queries.DeleteDocument(ctx, id)
+func (r *Repository) DeleteDocument(ctx context.Context, companyID, id int64, actorID int64) error {
+	return r.queries.DeleteDocument(ctx, sqlc.DeleteDocumentParams{ID: id, CompanyID: companyID})
 }
 
 // Document Versions
@@ -364,11 +365,11 @@ func (r *Repository) InsertDocumentVersion(ctx context.Context, req CreateVersio
 	if err != nil {
 		return DocumentVersion{}, err
 	}
-	return r.GetDocumentVersion(ctx, id)
+	return r.GetDocumentVersion(ctx, req.CompanyID, id)
 }
 
-func (r *Repository) GetDocumentVersion(ctx context.Context, id int64) (DocumentVersion, error) {
-	row, err := r.queries.GetDocumentVersion(ctx, id)
+func (r *Repository) GetDocumentVersion(ctx context.Context, companyID, id int64) (DocumentVersion, error) {
+	row, err := r.queries.GetDocumentVersion(ctx, sqlc.GetDocumentVersionParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DocumentVersion{}, ErrDocumentVersionNotFound
@@ -494,22 +495,24 @@ func (r *Repository) GetLatestVersion(ctx context.Context, documentID int64) (Do
 	}, nil
 }
 
-func (r *Repository) SetCurrentVersion(ctx context.Context, documentID, versionID int64) error {
+func (r *Repository) SetCurrentVersion(ctx context.Context, companyID, documentID, versionID int64) error {
 	return r.queries.SetCurrentDocumentVersion(ctx, sqlc.SetCurrentDocumentVersionParams{
+		CompanyID:        companyID,
 		ID:               documentID,
 		CurrentVersionID: pgtype.Int8{Int64: versionID, Valid: true},
 	})
 }
 
-func (r *Repository) SetVersionStatus(ctx context.Context, versionID int64, status Status, actorID int64) (DocumentVersion, error) {
+func (r *Repository) SetVersionStatus(ctx context.Context, companyID, versionID int64, status Status, actorID int64) (DocumentVersion, error) {
 	err := r.queries.UpdateDocumentVersionStatus(ctx, sqlc.UpdateDocumentVersionStatusParams{
-		ID:     versionID,
-		Status: string(status),
+		CompanyID: companyID,
+		ID:        versionID,
+		Status:    string(status),
 	})
 	if err != nil {
 		return DocumentVersion{}, err
 	}
-	return r.GetDocumentVersion(ctx, versionID)
+	return r.GetDocumentVersion(ctx, companyID, versionID)
 }
 
 // Blobs
@@ -535,8 +538,8 @@ func (r *Repository) DeleteBlob(ctx context.Context, id, companyID int64) error 
 	return r.queries.DeleteStorageBlob(ctx, sqlc.DeleteStorageBlobParams{ID: id, CompanyID: companyID})
 }
 
-func (r *Repository) GetBlob(ctx context.Context, id int64) (Blob, error) {
-	row, err := r.queries.GetStorageBlob(ctx, id)
+func (r *Repository) GetBlob(ctx context.Context, companyID, id int64) (Blob, error) {
+	row, err := r.queries.GetStorageBlob(ctx, sqlc.GetStorageBlobParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return Blob{}, err
 	}
@@ -707,8 +710,8 @@ func (r *Repository) InsertLink(ctx context.Context, req CreateLinkRequest) (Doc
 	}, nil
 }
 
-func (r *Repository) DeleteLink(ctx context.Context, id int64) error {
-	return r.queries.DeleteDocumentLink(ctx, id)
+func (r *Repository) DeleteLink(ctx context.Context, companyID, id int64) error {
+	return r.queries.DeleteDocumentLink(ctx, sqlc.DeleteDocumentLinkParams{ID: id, CompanyID: companyID})
 }
 
 func (r *Repository) ListLinks(ctx context.Context, documentVersionID int64) ([]DocumentLink, error) {
@@ -736,9 +739,9 @@ func (r *Repository) ListLinks(ctx context.Context, documentVersionID int64) ([]
 
 // Review Steps
 
-// GetReviewStep loads one review step.
-func (r *Repository) GetReviewStep(ctx context.Context, id int64) (DocumentReviewStep, error) {
-	row, err := r.queries.GetDocumentReviewStep(ctx, id)
+// GetReviewStep loads one review step of the company.
+func (r *Repository) GetReviewStep(ctx context.Context, companyID, id int64) (DocumentReviewStep, error) {
+	row, err := r.queries.GetDocumentReviewStep(ctx, sqlc.GetDocumentReviewStepParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DocumentReviewStep{}, ErrReviewStepNotFound
@@ -766,8 +769,8 @@ func (r *Repository) GetReviewStep(ctx context.Context, id int64) (DocumentRevie
 
 // LockVersionStatus locks a version for the rest of the transaction and returns its
 // status, and whether its document is archived.
-func (r *Repository) LockVersionStatus(ctx context.Context, versionID int64) (status Status, archived bool, err error) {
-	row, err := r.queries.LockDocumentVersionStatus(ctx, versionID)
+func (r *Repository) LockVersionStatus(ctx context.Context, companyID, versionID int64) (status Status, archived bool, err error) {
+	row, err := r.queries.LockDocumentVersionStatus(ctx, sqlc.LockDocumentVersionStatusParams{ID: versionID, CompanyID: companyID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, ErrDocumentVersionNotFound
 	}
@@ -803,10 +806,11 @@ func (r *Repository) InsertReviewStep(ctx context.Context, step DocumentReviewSt
 	return err
 }
 
-func (r *Repository) UpdateReviewStepStatus(ctx context.Context, stepID int64, decision string, decidedBy int64) error {
+func (r *Repository) UpdateReviewStepStatus(ctx context.Context, companyID, stepID int64, decision string, decidedBy int64) error {
 	return r.queries.UpdateReviewStepStatus(ctx, sqlc.UpdateReviewStepStatusParams{
-		ID:     stepID,
-		Status: decision,
+		CompanyID: companyID,
+		ID:        stepID,
+		Status:    decision,
 	})
 }
 
@@ -1056,7 +1060,7 @@ func (r *Repository) SignWithChallenge(ctx context.Context, req SignDocumentRequ
 	}
 	var sig DocumentSignature
 	err = r.InTx(ctx, func(tx *Repository) error {
-		status, archived, err := tx.LockVersionStatus(ctx, req.DocumentVersionID)
+		status, archived, err := tx.LockVersionStatus(ctx, req.CompanyID, req.DocumentVersionID)
 		if err != nil {
 			return err
 		}
@@ -1107,13 +1111,24 @@ func (r *Repository) CreateOCRJob(ctx context.Context, job DocumentOCRJob) (int6
 	})
 }
 
+// CompanyOfOCRJob returns whose a job is that is known by its id alone.
+func (r *Repository) CompanyOfOCRJob(ctx context.Context, id int64) (int64, error) {
+	companyID, err := r.queries.CompanyOfOCRJob(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errOCRJobNotFound
+	}
+	return companyID, err
+}
+
+var errOCRJobNotFound = errors.New("documents: OCR job not found")
+
 // GetOCRJob loads a background OCR job and converts nullable database values
 // into the document domain representation.
-func (r *Repository) GetOCRJob(ctx context.Context, id int64) (DocumentOCRJob, error) {
-	row, err := r.queries.GetDocumentOCRJob(ctx, id)
+func (r *Repository) GetOCRJob(ctx context.Context, companyID, id int64) (DocumentOCRJob, error) {
+	row, err := r.queries.GetDocumentOCRJob(ctx, sqlc.GetDocumentOCRJobParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return DocumentOCRJob{}, errors.New("documents: OCR job not found")
+			return DocumentOCRJob{}, errOCRJobNotFound
 		}
 		return DocumentOCRJob{}, err
 	}
@@ -1134,7 +1149,7 @@ func (r *Repository) GetOCRJob(ctx context.Context, id int64) (DocumentOCRJob, e
 	}, nil
 }
 
-func (r *Repository) UpdateOCRJob(ctx context.Context, id int64, status, text, errMsg string, completedAt *time.Time) error {
+func (r *Repository) UpdateOCRJob(ctx context.Context, companyID, id int64, status, text, errMsg string, completedAt *time.Time) error {
 	var extracted pgtype.Text
 	if text != "" {
 		extracted = pgtype.Text{String: text, Valid: true}
@@ -1149,6 +1164,7 @@ func (r *Repository) UpdateOCRJob(ctx context.Context, id int64, status, text, e
 	}
 
 	return r.queries.UpdateDocumentOCRJob(ctx, sqlc.UpdateDocumentOCRJobParams{
+		CompanyID:     companyID,
 		ID:            id,
 		Status:        status,
 		ExtractedText: extracted,
@@ -1168,9 +1184,9 @@ func (r *Repository) CreateCollaborationSession(ctx context.Context, session Doc
 	})
 }
 
-// GetCollaborationSession loads a persisted session by id.
-func (r *Repository) GetCollaborationSession(ctx context.Context, id int64) (DocumentCollaborationSession, error) {
-	row, err := r.queries.GetCollaborationSessionByID(ctx, id)
+// GetCollaborationSession loads a persisted session of the company.
+func (r *Repository) GetCollaborationSession(ctx context.Context, companyID, id int64) (DocumentCollaborationSession, error) {
+	row, err := r.queries.GetCollaborationSessionByID(ctx, sqlc.GetCollaborationSessionByIDParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DocumentCollaborationSession{}, errors.New("documents: collaboration session not found")

@@ -401,7 +401,7 @@ var citationAnchors = map[string]string{
 	"internal/boardpack/job.go:58-61":    "ErrBoardPackNotFound",
 	"internal/documents/ocr.go:83-86":    "GetOCRJob",
 	"internal/documents/ocr.go:106-107":  "does not match document version",
-	"jobs/document_ocr.go:54":            "ProcessOCRJob",
+	"jobs/document_ocr.go:62":            "ProcessOCRJob",
 	"internal/ap/orchestrator.go:94-101": "ErrActorMismatch",
 	"jobs/ap_invoice.go:124-128":         "asynq.SkipRetry",
 	"cmd/worker/main.go:716":             "ap.ErrActorMismatch",

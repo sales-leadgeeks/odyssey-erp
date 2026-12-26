@@ -17,6 +17,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
 	periodclose "github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
@@ -100,6 +101,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		connectionLookups(pool),
 		closingLookups(pool),
 		masterDataLookups(pool),
+		documentLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -269,6 +271,51 @@ func masterDataLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "supplier changed", table: "suppliers", changes: true, call: asOwner("suppliers", func(ctx context.Context, company, id int64) error {
 			return supplier.Update(ctx, company, id, suppliers.Supplier{Code: "X", Name: "X"})
 		})},
+	}
+}
+
+func documentLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := documents.NewRepository(pool)
+	const (
+		step    = `INSERT INTO document_review_steps(company_id, document_version_id, step_order, name) SELECT company_id, id, 9, 'suite' FROM document_versions LIMIT 1`
+		job     = `INSERT INTO doc_ocr_jobs(company_id, document_version_id, blob_id, status) SELECT company_id, id, blob_id, 'PENDING' FROM document_versions LIMIT 1`
+		session = `INSERT INTO doc_collaboration_sessions(company_id, document_version_id, session_token, host_user_id, expires_at) SELECT company_id, id, 'suite', 1, NOW() FROM document_versions LIMIT 1`
+		link    = `INSERT INTO document_links(company_id, document_version_id, target_module, target_id, target_company_id, link_type, created_by) SELECT company_id, id, 'SUITE', 1, company_id, 'REFERENCE', 1 FROM document_versions LIMIT 1`
+	)
+	return []ownedLookup{
+		{name: "document classification", table: "document_classifications", call: found(r.GetClassification)},
+		{name: "document category", table: "document_categories", call: found(r.GetCategory)},
+		{name: "document", table: "documents", call: found(r.GetDocument)},
+		{name: "document changed", table: "documents", changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.UpdateDocument(ctx, company, id, documents.UpdateDocumentRequest{Title: "X", ClassificationID: &id, OwnerID: &id, ActorID: 1})
+			return err
+		}},
+		{name: "document archived", table: "documents", where: "status <> 'ARCHIVED'", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.DeleteDocument(ctx, company, id, 1)
+		}},
+		{name: "current version of a document", table: "documents", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.SetCurrentVersion(ctx, company, id, id)
+		}},
+		{name: "document version", table: "document_versions", call: found(r.GetDocumentVersion)},
+		{name: "document version locked", table: "document_versions", call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.LockVersionStatus(ctx, company, id)
+			return err
+		}},
+		{name: "document version status", table: "document_versions", changes: true, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.SetVersionStatus(ctx, company, id, documents.StatusRejected, 1)
+			return err
+		}},
+		{name: "blob", table: "storage_blobs", call: found(r.GetBlob)},
+		{name: "document link", table: "document_links", insert: link, changes: true, call: r.DeleteLink},
+		{name: "review step", table: "document_review_steps", insert: step, call: found(r.GetReviewStep)},
+		{name: "review step status", table: "document_review_steps", insert: step, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateReviewStepStatus(ctx, company, id, "APPROVED", 1)
+		}},
+		{name: "recognition job", table: "doc_ocr_jobs", insert: job, call: found(r.GetOCRJob)},
+		{name: "recognition job status", table: "doc_ocr_jobs", insert: job, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateOCRJob(ctx, company, id, "FAILED", "", "suite", nil)
+		}},
+		{name: "collaboration session", table: "doc_collaboration_sessions", insert: session, call: found(r.GetCollaborationSession)},
 	}
 }
 

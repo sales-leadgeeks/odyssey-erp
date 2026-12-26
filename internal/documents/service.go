@@ -64,25 +64,17 @@ func (s *Service) Create(ctx context.Context, req CreateDocumentRequest) (Docume
 	}
 
 	// Validate category exists and belongs to company
-	category, err := s.repo.GetCategory(ctx, req.CategoryID)
-	if err != nil {
+	if _, err := s.repo.GetCategory(ctx, req.CompanyID, req.CategoryID); err != nil {
 		return Document{}, err
-	}
-	if category.CompanyID != req.CompanyID {
-		return Document{}, fmt.Errorf("documents: category not owned by company")
 	}
 
 	// Validate classification exists and is active
-	classification, err := s.repo.GetClassification(ctx, req.ClassificationID)
+	classification, err := s.repo.GetClassification(ctx, req.CompanyID, req.ClassificationID)
 	if err != nil {
 		return Document{}, err
 	}
 	if !classification.Active {
 		return Document{}, fmt.Errorf("documents: classification not active")
-	}
-
-	if classification.CompanyID != req.CompanyID {
-		return Document{}, ErrClassificationNotFound
 	}
 	if err := s.Prepare(ctx, req.CompanyID, req.ActorID); err != nil {
 		return Document{}, err
@@ -141,9 +133,9 @@ func (s *Service) takeNumber(ctx context.Context, tx *Repository, companyID, cat
 	return "", ErrNumbersTaken
 }
 
-// Get loads a single document.
-func (s *Service) Get(ctx context.Context, id int64) (Document, error) {
-	return s.repo.GetDocument(ctx, id)
+// Get loads a document of the company.
+func (s *Service) Get(ctx context.Context, companyID, id int64) (Document, error) {
+	return s.repo.GetDocument(ctx, companyID, id)
 }
 
 // List returns documents filtered by company/category/classification/owner/status.
@@ -152,16 +144,16 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]Document, erro
 }
 
 // Update updates a document's metadata.
-func (s *Service) Update(ctx context.Context, id int64, req UpdateDocumentRequest) (Document, error) {
+func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateDocumentRequest) (Document, error) {
 	if err := req.Validate(); err != nil {
 		return Document{}, err
 	}
-	return s.repo.UpdateDocument(ctx, id, req)
+	return s.repo.UpdateDocument(ctx, companyID, id, req)
 }
 
 // Delete archives a document (soft delete).
-func (s *Service) Delete(ctx context.Context, id int64, actorID int64) error {
-	return s.repo.DeleteDocument(ctx, id, actorID)
+func (s *Service) Delete(ctx context.Context, companyID, id, actorID int64) error {
+	return s.repo.DeleteDocument(ctx, companyID, id, actorID)
 }
 
 // =============================================================================
@@ -173,12 +165,9 @@ func (s *Service) InitiateOCRJob(ctx context.Context, companyID, versionID, blob
 	if companyID <= 0 || versionID <= 0 || blobID <= 0 {
 		return 0, errors.New("documents: company, version, and blob ids are required")
 	}
-	version, err := s.repo.GetDocumentVersion(ctx, versionID)
+	version, err := s.repo.GetDocumentVersion(ctx, companyID, versionID)
 	if err != nil {
 		return 0, err
-	}
-	if version.CompanyID != companyID {
-		return 0, errors.New("documents: document version does not belong to company")
 	}
 	if version.BlobID == nil || *version.BlobID != blobID {
 		return 0, errors.New("documents: OCR blob does not belong to document version")
@@ -203,12 +192,8 @@ func (s *Service) StartCollaborationSession(ctx context.Context, companyID, vers
 	if companyID <= 0 || versionID <= 0 || hostUserID <= 0 {
 		return "", errors.New("documents: company, version, and host user ids are required")
 	}
-	version, err := s.repo.GetDocumentVersion(ctx, versionID)
-	if err != nil {
+	if _, err := s.repo.GetDocumentVersion(ctx, companyID, versionID); err != nil {
 		return "", err
-	}
-	if version.CompanyID != companyID {
-		return "", errors.New("documents: document version does not belong to company")
 	}
 
 	tokenBytes := make([]byte, 32)
@@ -226,8 +211,7 @@ func (s *Service) StartCollaborationSession(ctx context.Context, companyID, vers
 		ExpiresAt:         s.now().Add(24 * time.Hour), // 24-hour max session
 	}
 
-	_, err = s.repo.CreateCollaborationSession(ctx, session)
-	if err != nil {
+	if _, err := s.repo.CreateCollaborationSession(ctx, session); err != nil {
 		return "", fmt.Errorf("documents: failed to start collaboration session: %w", err)
 	}
 
@@ -258,12 +242,9 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 	}
 
 	// Verify document exists and user has write access
-	doc, err := s.repo.GetDocument(ctx, req.DocumentID)
+	doc, err := s.repo.GetDocument(ctx, req.CompanyID, req.DocumentID)
 	if err != nil {
 		return DocumentVersion{}, err
-	}
-	if doc.CompanyID != req.CompanyID {
-		return DocumentVersion{}, ErrDocumentNotFound
 	}
 	// document_versions.classification_id is NOT NULL; a version inherits the
 	// document's classification unless the caller chose one.
@@ -272,12 +253,8 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 	}
 
 	if req.BlobID != nil {
-		blob, err := s.repo.GetBlob(ctx, *req.BlobID)
-		if err != nil {
+		if _, err := s.repo.GetBlob(ctx, req.CompanyID, *req.BlobID); err != nil {
 			return DocumentVersion{}, err
-		}
-		if blob.CompanyID != doc.CompanyID {
-			return DocumentVersion{}, fmt.Errorf("documents: blob not owned by document company")
 		}
 	}
 
@@ -307,19 +284,16 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 		if status == StatusPublished {
 			return nil // the published version stays in force
 		}
-		return tx.SetCurrentVersion(ctx, req.DocumentID, version.ID)
+		return tx.SetCurrentVersion(ctx, req.CompanyID, req.DocumentID, version.ID)
 	})
 	return version, err
 }
 
 // UploadAndCreateVersion uploads a file to object storage and creates a new document version.
 func (s *Service) UploadAndCreateVersion(ctx context.Context, file io.Reader, size int64, mimeType string, req CreateVersionRequest) (DocumentVersion, error) {
-	doc, err := s.repo.GetDocument(ctx, req.DocumentID)
+	doc, err := s.repo.GetDocument(ctx, req.CompanyID, req.DocumentID)
 	if err != nil {
 		return DocumentVersion{}, err
-	}
-	if doc.CompanyID != req.CompanyID {
-		return DocumentVersion{}, ErrDocumentNotFound
 	}
 	if err := s.allowsFile(ctx, doc.ClassificationID, req.FileName, size); err != nil {
 		return DocumentVersion{}, err
@@ -389,9 +363,9 @@ func (s *Service) discardBlob(ctx context.Context, companyID, blobID int64, key 
 	}
 }
 
-// GetVersion loads a single document version.
-func (s *Service) GetVersion(ctx context.Context, id int64) (DocumentVersion, error) {
-	return s.repo.GetDocumentVersion(ctx, id)
+// GetVersion loads a document version of the company.
+func (s *Service) GetVersion(ctx context.Context, companyID, id int64) (DocumentVersion, error) {
+	return s.repo.GetDocumentVersion(ctx, companyID, id)
 }
 
 // ListVersions returns versions for a document.
@@ -400,19 +374,19 @@ func (s *Service) ListVersions(ctx context.Context, filter ListVersionsFilter) (
 }
 
 // SetVersionStatus transitions a version's status.
-func (s *Service) SetVersionStatus(ctx context.Context, versionID int64, status Status, actorID int64) (DocumentVersion, error) {
+func (s *Service) SetVersionStatus(ctx context.Context, companyID, versionID int64, status Status, actorID int64) (DocumentVersion, error) {
 	if err := validateStatusTransition(status); err != nil {
 		return DocumentVersion{}, err
 	}
-	return s.repo.SetVersionStatus(ctx, versionID, status, actorID)
+	return s.repo.SetVersionStatus(ctx, companyID, versionID, status, actorID)
 }
 
 // DownloadVersion opens a document version's file content. The DOWNLOAD
 // access event is mandatory: if it cannot be recorded the reader is closed
 // and the error returned, so no content leaves without an audit row.
 // ipAddress may be a bare IP or host:port; userAgent is stored as given.
-func (s *Service) DownloadVersion(ctx context.Context, versionID, actorID int64, ipAddress, userAgent string) (io.ReadCloser, string, string, error) {
-	version, err := s.repo.GetDocumentVersion(ctx, versionID)
+func (s *Service) DownloadVersion(ctx context.Context, companyID, versionID, actorID int64, ipAddress, userAgent string) (io.ReadCloser, string, string, error) {
+	version, err := s.repo.GetDocumentVersion(ctx, companyID, versionID)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -428,7 +402,7 @@ func (s *Service) DownloadVersion(ctx context.Context, versionID, actorID int64,
 		return nil, "", "", ErrDisposed
 	}
 
-	blob, err := s.repo.GetBlob(ctx, *version.BlobID)
+	blob, err := s.repo.GetBlob(ctx, companyID, *version.BlobID)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -477,20 +451,17 @@ func (s *Service) AddACL(ctx context.Context, req CreateACLRequest) (DocumentACL
 	case req.Effect != "ALLOW" && req.Effect != "DENY":
 		return DocumentACL{}, ErrInvalidACL
 	}
-	doc, err := s.repo.GetDocument(ctx, *req.DocumentID)
-	if err != nil {
+	if _, err := s.repo.GetDocument(ctx, req.CompanyID, *req.DocumentID); err != nil {
 		return DocumentACL{}, err
 	}
-	if doc.CompanyID != req.CompanyID {
-		return DocumentACL{}, ErrDocumentNotFound
-	}
 	var added DocumentACL
-	err = s.repo.InTx(ctx, func(tx *Repository) error {
+	err := s.repo.InTx(ctx, func(tx *Repository) error {
 		// One change of the entries of a document at a time: see ErrLastEntry.
 		if _, err := tx.db.Exec(ctx, `SELECT 1 FROM documents WHERE id=$1 FOR UPDATE`, *req.DocumentID); err != nil {
 			return err
 		}
 		var replaced []string
+		var err error
 		if added, replaced, err = tx.InsertACL(ctx, req); err != nil {
 			return err
 		}
@@ -505,8 +476,8 @@ func (s *Service) AddLink(ctx context.Context, req CreateLinkRequest) (DocumentL
 }
 
 // RemoveLink removes a cross-module reference.
-func (s *Service) RemoveLink(ctx context.Context, id int64) error {
-	return s.repo.DeleteLink(ctx, id)
+func (s *Service) RemoveLink(ctx context.Context, companyID, id int64) error {
+	return s.repo.DeleteLink(ctx, companyID, id)
 }
 
 // ListLinks returns links for a document version.
@@ -525,25 +496,18 @@ func (s *Service) SubmitForReview(ctx context.Context, companyID, versionID, act
 		return DocumentVersion{}, errors.New("documents: company, version and actor are required")
 	}
 	err := s.repo.InTx(ctx, func(tx *Repository) error {
-		status, archived, err := tx.LockVersionStatus(ctx, versionID)
+		status, archived, err := tx.LockVersionStatus(ctx, companyID, versionID)
 		if err != nil {
 			return err
 		}
 		if archived && s.Controlled() {
 			return ErrArchived
 		}
-		version, err := tx.GetDocumentVersion(ctx, versionID)
-		if err != nil {
-			return err
-		}
-		if version.CompanyID != companyID {
-			return ErrDocumentVersionNotFound
-		}
 		if status != StatusDraft {
 			return ErrReviewNotOpen
 		}
 		if err := tx.InsertReviewStep(ctx, DocumentReviewStep{
-			CompanyID:         version.CompanyID,
+			CompanyID:         companyID,
 			DocumentVersionID: versionID,
 			StepOrder:         1,
 			Name:              DefaultReviewStepName,
@@ -552,13 +516,13 @@ func (s *Service) SubmitForReview(ctx context.Context, companyID, versionID, act
 		}); err != nil {
 			return err
 		}
-		_, err = tx.SetVersionStatus(ctx, versionID, StatusUnderReview, actorID)
+		_, err = tx.SetVersionStatus(ctx, companyID, versionID, StatusUnderReview, actorID)
 		return err
 	})
 	if err != nil {
 		return DocumentVersion{}, err
 	}
-	return s.repo.GetDocumentVersion(ctx, versionID)
+	return s.repo.GetDocumentVersion(ctx, companyID, versionID)
 }
 
 // RecordReviewDecision records one reviewer's APPROVED or REJECTED decision
@@ -575,25 +539,22 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 	}
 	var decision DocumentReviewDecision
 	err := s.repo.InTx(ctx, func(tx *Repository) error {
-		status, archived, err := tx.LockVersionStatus(ctx, req.DocumentVersionID)
+		status, archived, err := tx.LockVersionStatus(ctx, req.CompanyID, req.DocumentVersionID)
 		if err != nil {
 			return err
 		}
 		if archived && s.Controlled() {
 			return ErrArchived
 		}
-		version, err := tx.GetDocumentVersion(ctx, req.DocumentVersionID)
+		version, err := tx.GetDocumentVersion(ctx, req.CompanyID, req.DocumentVersionID)
 		if err != nil {
 			return err
 		}
-		if version.CompanyID != req.CompanyID {
-			return ErrDocumentVersionNotFound
-		}
-		step, err := tx.GetReviewStep(ctx, req.StepID)
+		step, err := tx.GetReviewStep(ctx, req.CompanyID, req.StepID)
 		if err != nil {
 			return err
 		}
-		if step.DocumentVersionID != req.DocumentVersionID || step.CompanyID != req.CompanyID {
+		if step.DocumentVersionID != req.DocumentVersionID {
 			return ErrInvalidReviewDecision
 		}
 		if step.ReviewerUserID != nil && *step.ReviewerUserID != req.ReviewerID {
@@ -612,11 +573,11 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 		if status != StatusUnderReview || step.Status != "PENDING" {
 			return ErrReviewNotOpen
 		}
-		if err := tx.UpdateReviewStepStatus(ctx, req.StepID, req.Decision, req.ReviewerID); err != nil {
+		if err := tx.UpdateReviewStepStatus(ctx, req.CompanyID, req.StepID, req.Decision, req.ReviewerID); err != nil {
 			return err
 		}
 		if req.Decision == "REJECTED" {
-			_, err = tx.SetVersionStatus(ctx, req.DocumentVersionID, StatusRejected, req.ReviewerID)
+			_, err = tx.SetVersionStatus(ctx, req.CompanyID, req.DocumentVersionID, StatusRejected, req.ReviewerID)
 			return err
 		}
 		allApproved, err := tx.AreAllReviewStepsApproved(ctx, req.DocumentVersionID)
@@ -626,7 +587,7 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 		if !allApproved {
 			return nil
 		}
-		if _, err = tx.SetVersionStatus(ctx, req.DocumentVersionID, StatusApproved, req.ReviewerID); err != nil {
+		if _, err = tx.SetVersionStatus(ctx, req.CompanyID, req.DocumentVersionID, StatusApproved, req.ReviewerID); err != nil {
 			return err
 		}
 		_, err = tx.db.Exec(ctx, `UPDATE document_versions SET approved_by=$2,approved_at=NOW() WHERE id=$1`, req.DocumentVersionID, req.ReviewerID)
@@ -658,12 +619,8 @@ func (s *Service) CreateSignatureChallenge(ctx context.Context, companyID, versi
 	if companyID <= 0 || versionID <= 0 || signerID <= 0 || expiry <= 0 {
 		return DocumentSignatureChallenge{}, errors.New("documents: company, version, signer and expiry are required")
 	}
-	version, err := s.repo.GetDocumentVersion(ctx, versionID)
-	if err != nil {
+	if _, err := s.repo.GetDocumentVersion(ctx, companyID, versionID); err != nil {
 		return DocumentSignatureChallenge{}, err
-	}
-	if version.CompanyID != companyID {
-		return DocumentSignatureChallenge{}, ErrDocumentVersionNotFound
 	}
 	meaning = strings.TrimSpace(meaning)
 	if meaning == "" {
@@ -695,17 +652,14 @@ func (s *Service) SignDocument(ctx context.Context, req SignDocumentRequest) (Do
 		return DocumentSignature{}, ErrSignatureMeaningRequired
 	}
 
-	version, err := s.repo.GetDocumentVersion(ctx, req.DocumentVersionID)
+	version, err := s.repo.GetDocumentVersion(ctx, req.CompanyID, req.DocumentVersionID)
 	if err != nil {
 		return DocumentSignature{}, err
-	}
-	if version.CompanyID != req.CompanyID {
-		return DocumentSignature{}, ErrChallengeUnavailable
 	}
 
 	var recordHash string
 	if version.BlobID != nil {
-		blob, err := s.repo.GetBlob(ctx, *version.BlobID)
+		blob, err := s.repo.GetBlob(ctx, req.CompanyID, *version.BlobID)
 		if err == nil {
 			recordHash = blob.ChecksumSha256
 		}
@@ -724,9 +678,9 @@ func (s *Service) ListClassifications(ctx context.Context, companyID int64) ([]D
 	return s.repo.ListClassifications(ctx, companyID)
 }
 
-// GetClassification returns a classification by ID.
-func (s *Service) GetClassification(ctx context.Context, id int64) (DocumentClassification, error) {
-	return s.repo.GetClassification(ctx, id)
+// GetClassification returns a classification of the company.
+func (s *Service) GetClassification(ctx context.Context, companyID, id int64) (DocumentClassification, error) {
+	return s.repo.GetClassification(ctx, companyID, id)
 }
 
 // ListCategories returns categories for a company.
@@ -734,9 +688,9 @@ func (s *Service) ListCategories(ctx context.Context, companyID int64) ([]Docume
 	return s.repo.ListCategories(ctx, companyID)
 }
 
-// GetCategory returns a category by ID.
-func (s *Service) GetCategory(ctx context.Context, id int64) (DocumentCategory, error) {
-	return s.repo.GetCategory(ctx, id)
+// GetCategory returns a category of the company.
+func (s *Service) GetCategory(ctx context.Context, companyID, id int64) (DocumentCategory, error) {
+	return s.repo.GetCategory(ctx, companyID, id)
 }
 
 // CreateCategoryRequest defines the payload for creating a category.
