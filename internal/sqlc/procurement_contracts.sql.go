@@ -36,8 +36,8 @@ func (q *Queries) AcceptOrderDifferences(ctx context.Context, arg AcceptOrderDif
 }
 
 const addContract = `-- name: AddContract :one
-INSERT INTO supplier_contracts (company_id, supplier_id, number, version, replaces_id, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, document_id, note, created_by, changed_by)
-SELECT $1::bigint, s.id, $2::text, $3::int, NULLIF($4::bigint, 0), $5::text, $6::date, $7::date, $8::text, $9::text, $10::int, NULLIF($11::bigint, 0), $12::text, $13::bigint, $13::bigint
+INSERT INTO supplier_contracts (company_id, supplier_id, number, version, replaces_id, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, document_id, note, created_by, changed_by, written_by)
+SELECT $1::bigint, s.id, $2::text, $3::int, NULLIF($4::bigint, 0), $5::text, $6::date, $7::date, $8::text, $9::text, $10::int, NULLIF($11::bigint, 0), $12::text, $13::bigint, $13::bigint, ARRAY[$13::bigint]
 FROM suppliers s WHERE s.id = $14 AND (s.company_id = $1::bigint OR s.company_id IS NULL) AND s.is_active
 RETURNING id
 `
@@ -202,7 +202,8 @@ func (q *Queries) CalledOff(ctx context.Context, arg CalledOffParams) ([]CalledO
 
 const changeContract = `-- name: ChangeContract :execrows
 UPDATE supplier_contracts c SET supplier_id = s.id, currency = $1, effective_from = $2, effective_to = $3, payment_terms = $4, incoterms = $5,
-    renewal_notice_days = $6, document_id = NULLIF($7::bigint, 0), note = $8, changed_by = $9::bigint, updated_at = NOW()
+    renewal_notice_days = $6, document_id = NULLIF($7::bigint, 0), note = $8, changed_by = $9::bigint,
+    written_by = CASE WHEN $9::bigint = ANY(c.written_by) THEN c.written_by ELSE c.written_by || $9::bigint END, updated_at = NOW()
 FROM suppliers s
 WHERE c.id = $10 AND c.company_id = $11 AND c.status = 'DRAFT' AND s.id = $12 AND (s.company_id = c.company_id OR s.company_id IS NULL) AND (s.is_active OR s.id = c.supplier_id)
 `
@@ -580,7 +581,7 @@ func (q *Queries) EndContracts(ctx context.Context, today pgtype.Date) ([]EndCon
 }
 
 const getContract = `-- name: GetContract :one
-SELECT c.id, c.company_id, c.supplier_id, c.version, c.status, c.currency, c.effective_from, c.effective_to, c.payment_terms, c.incoterms, c.renewal_notice_days, c.created_by, c.approved_by, c.approved_at, c.terminated_at, c.note, c.created_at, c.updated_at, c.number, c.replaces_id, c.document_id, c.changed_by, c.state_by, c.state_note, c.notice_for, c.rfq_award_id, s.name AS supplier, COALESCE(d.document_number, '')::text AS document, COALESCE(NULLIF(m.name, ''), m.email)::text AS maker, COALESCE(NULLIF(h.name, ''), h.email, '')::text AS changer,
+SELECT c.id, c.company_id, c.supplier_id, c.version, c.status, c.currency, c.effective_from, c.effective_to, c.payment_terms, c.incoterms, c.renewal_notice_days, c.created_by, c.approved_by, c.approved_at, c.terminated_at, c.note, c.created_at, c.updated_at, c.number, c.replaces_id, c.document_id, c.changed_by, c.written_by, c.state_by, c.state_note, c.notice_for, c.rfq_award_id, s.name AS supplier, COALESCE(d.document_number, '')::text AS document, COALESCE(NULLIF(m.name, ''), m.email)::text AS maker, COALESCE(NULLIF(h.name, ''), h.email, '')::text AS changer,
     COALESCE(NULLIF(a.name, ''), a.email, '')::text AS approver, COALESCE(NULLIF(b.name, ''), b.email, '')::text AS mover
 FROM supplier_contracts c JOIN suppliers s ON s.id = c.supplier_id JOIN users m ON m.id = c.created_by
 LEFT JOIN users h ON h.id = c.changed_by LEFT JOIN users a ON a.id = c.approved_by LEFT JOIN users b ON b.id = c.state_by LEFT JOIN documents d ON d.id = c.document_id
@@ -615,6 +616,7 @@ type GetContractRow struct {
 	ReplacesID        pgtype.Int8        `json:"replaces_id"`
 	DocumentID        pgtype.Int8        `json:"document_id"`
 	ChangedBy         pgtype.Int8        `json:"changed_by"`
+	WrittenBy         []int64            `json:"written_by"`
 	StateBy           pgtype.Int8        `json:"state_by"`
 	StateNote         string             `json:"state_note"`
 	NoticeFor         pgtype.Date        `json:"notice_for"`
@@ -653,6 +655,7 @@ func (q *Queries) GetContract(ctx context.Context, arg GetContractParams) (GetCo
 		&i.ReplacesID,
 		&i.DocumentID,
 		&i.ChangedBy,
+		&i.WrittenBy,
 		&i.StateBy,
 		&i.StateNote,
 		&i.NoticeFor,
@@ -827,7 +830,7 @@ func (q *Queries) ListOrderDifferences(ctx context.Context, arg ListOrderDiffere
 }
 
 const lockContract = `-- name: LockContract :one
-SELECT id, company_id, supplier_id, version, status, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, created_by, approved_by, approved_at, terminated_at, note, created_at, updated_at, number, replaces_id, document_id, changed_by, state_by, state_note, notice_for, rfq_award_id FROM supplier_contracts WHERE id = $1 AND company_id = $2 FOR UPDATE
+SELECT id, company_id, supplier_id, version, status, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, created_by, approved_by, approved_at, terminated_at, note, created_at, updated_at, number, replaces_id, document_id, changed_by, written_by, state_by, state_note, notice_for, rfq_award_id FROM supplier_contracts WHERE id = $1 AND company_id = $2 FOR UPDATE
 `
 
 type LockContractParams struct {
@@ -861,6 +864,7 @@ func (q *Queries) LockContract(ctx context.Context, arg LockContractParams) (Sup
 		&i.ReplacesID,
 		&i.DocumentID,
 		&i.ChangedBy,
+		&i.WrittenBy,
 		&i.StateBy,
 		&i.StateNote,
 		&i.NoticeFor,
@@ -870,7 +874,7 @@ func (q *Queries) LockContract(ctx context.Context, arg LockContractParams) (Sup
 }
 
 const lockOrderToAccept = `-- name: LockOrderToAccept :one
-SELECT number, status, COALESCE(changed_by, 0)::bigint AS changed_by FROM pos WHERE id = $1 AND company_id = $2::bigint FOR UPDATE
+SELECT number, status, written_by FROM pos WHERE id = $1 AND company_id = $2::bigint FOR UPDATE
 `
 
 type LockOrderToAcceptParams struct {
@@ -879,15 +883,15 @@ type LockOrderToAcceptParams struct {
 }
 
 type LockOrderToAcceptRow struct {
-	Number    string `json:"number"`
-	Status    string `json:"status"`
-	ChangedBy int64  `json:"changed_by"`
+	Number    string  `json:"number"`
+	Status    string  `json:"status"`
+	WrittenBy []int64 `json:"written_by"`
 }
 
 func (q *Queries) LockOrderToAccept(ctx context.Context, arg LockOrderToAcceptParams) (LockOrderToAcceptRow, error) {
 	row := q.db.QueryRow(ctx, lockOrderToAccept, arg.ID, arg.CompanyID)
 	var i LockOrderToAcceptRow
-	err := row.Scan(&i.Number, &i.Status, &i.ChangedBy)
+	err := row.Scan(&i.Number, &i.Status, &i.WrittenBy)
 	return i, err
 }
 
@@ -982,7 +986,7 @@ func (q *Queries) OrderDifferences(ctx context.Context, arg OrderDifferencesPara
 }
 
 const orderToCompare = `-- name: OrderToCompare :many
-SELECT l.id, l.product_id, p.sku, p.name, l.price::text AS price, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, COALESCE(o.changed_by, 0)::bigint AS changed_by
+SELECT l.id, l.product_id, p.sku, p.name, l.price::text AS price, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, o.written_by
 FROM pos o JOIN po_lines l ON l.po_id = o.id JOIN products p ON p.id = l.product_id WHERE o.id = $1 AND o.company_id = $2::bigint ORDER BY l.id
 `
 
@@ -992,16 +996,16 @@ type OrderToCompareParams struct {
 }
 
 type OrderToCompareRow struct {
-	ID         int64  `json:"id"`
-	ProductID  int64  `json:"product_id"`
-	Sku        string `json:"sku"`
-	Name       string `json:"name"`
-	Price      string `json:"price"`
-	Quantity   string `json:"quantity"`
-	SupplierID int64  `json:"supplier_id"`
-	Currency   string `json:"currency"`
-	Status     string `json:"status"`
-	ChangedBy  int64  `json:"changed_by"`
+	ID         int64   `json:"id"`
+	ProductID  int64   `json:"product_id"`
+	Sku        string  `json:"sku"`
+	Name       string  `json:"name"`
+	Price      string  `json:"price"`
+	Quantity   string  `json:"quantity"`
+	SupplierID int64   `json:"supplier_id"`
+	Currency   string  `json:"currency"`
+	Status     string  `json:"status"`
+	WrittenBy  []int64 `json:"written_by"`
 }
 
 // The lines of an order, with how many of each product all of them order.
@@ -1024,7 +1028,7 @@ func (q *Queries) OrderToCompare(ctx context.Context, arg OrderToCompareParams) 
 			&i.SupplierID,
 			&i.Currency,
 			&i.Status,
-			&i.ChangedBy,
+			&i.WrittenBy,
 		); err != nil {
 			return nil, err
 		}

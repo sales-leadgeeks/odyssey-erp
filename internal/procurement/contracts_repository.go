@@ -53,11 +53,11 @@ func (r *ContractRepository) CreateContract(ctx context.Context, input CreateCon
 			INSERT INTO supplier_contracts (
 				company_id, supplier_id, number, version, status, currency,
 				effective_from, effective_to, payment_terms, incoterms,
-				renewal_notice_days, created_by, changed_by, note, created_at, updated_at
+				renewal_notice_days, created_by, changed_by, written_by, note, created_at, updated_at
 			) VALUES (
 				$1, $2, $11,
 				(SELECT COALESCE(MAX(version), 0) + 1 FROM supplier_contracts WHERE company_id = $1 AND supplier_id = $2),
-				'DRAFT', $3, $4, $5, $6, $7, $8, $9, $9, $10, NOW(), NOW()
+				'DRAFT', $3, $4, $5, $6, $7, $8, $9, $9, ARRAY[$9::bigint], $10, NOW(), NOW()
 			)
 			RETURNING id
 		`, input.CompanyID, input.SupplierID, input.Currency, input.EffectiveFrom,

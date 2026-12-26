@@ -52,6 +52,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   the stock; stop the earlier release first, and count the lots that it marks as estimated.
 - Goods can be returned to a supplier from the page of their receipt
   ([guide](guides/procurement.md#mengembalikan-barang-ke-pemasok)).
+- Contracts with suppliers bind orders (`v0.11-finance` and `full`). Contracts that are `ACTIVE` before the
+  upgrade count from the first day on: an order that is dearer, or goes to another supplier although a contract
+  names its product, is approved only after somebody else has accepted the difference. Only administrators hold
+  `procurement.variance.approve` for that; give it to whoever decides, look through `/procurement/contracts` and
+  end what does not count any more, or choose another rule in `/procurement/settings`
+  ([guide](guides/procurement.md#kontrak-pemasok)). Programs that used the JSON routes for contracts,
+  scorecards and requests for quotation find them in `v0.10-core` only. Migration `000251` stops if somebody
+  has written into the table `price_history`, which no release used.
 - A credit or debit note can be posted for an invoice that was paid already. The money that is
   left over is used for another invoice or paid back ([guide](guides/accounting.md)), and the
   ageing shows it, also what earlier payments left over, so its totals can change, in every

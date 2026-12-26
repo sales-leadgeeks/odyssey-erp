@@ -4732,7 +4732,7 @@ type Po struct {
 	ExpectedWarehouseID pgtype.Int8        `json:"expected_warehouse_id"`
 	RfqAwardID          pgtype.Int8        `json:"rfq_award_id"`
 	IsService           bool               `json:"is_service"`
-	ChangedBy           pgtype.Int8        `json:"changed_by"`
+	WrittenBy           []int64            `json:"written_by"`
 }
 
 type PoContractVariance struct {
@@ -5901,6 +5901,7 @@ type SupplierContract struct {
 	ReplacesID        pgtype.Int8        `json:"replaces_id"`
 	DocumentID        pgtype.Int8        `json:"document_id"`
 	ChangedBy         pgtype.Int8        `json:"changed_by"`
+	WrittenBy         []int64            `json:"written_by"`
 	StateBy           pgtype.Int8        `json:"state_by"`
 	StateNote         string             `json:"state_note"`
 	NoticeFor         pgtype.Date        `json:"notice_for"`

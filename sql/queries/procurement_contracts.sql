@@ -32,14 +32,15 @@ SELECT * FROM supplier_contracts WHERE id = @id AND company_id = @company_id FOR
 
 -- name: AddContract :one
 -- No row when the supplier belongs to another company or is not used any more.
-INSERT INTO supplier_contracts (company_id, supplier_id, number, version, replaces_id, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, document_id, note, created_by, changed_by)
-SELECT @company_id::bigint, s.id, @number::text, @version::int, NULLIF(@replaces_id::bigint, 0), @currency::text, @effective_from::date, sqlc.narg(effective_to)::date, @payment_terms::text, @incoterms::text, @notice_days::int, NULLIF(@document_id::bigint, 0), @note::text, @actor_id::bigint, @actor_id::bigint
+INSERT INTO supplier_contracts (company_id, supplier_id, number, version, replaces_id, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, document_id, note, created_by, changed_by, written_by)
+SELECT @company_id::bigint, s.id, @number::text, @version::int, NULLIF(@replaces_id::bigint, 0), @currency::text, @effective_from::date, sqlc.narg(effective_to)::date, @payment_terms::text, @incoterms::text, @notice_days::int, NULLIF(@document_id::bigint, 0), @note::text, @actor_id::bigint, @actor_id::bigint, ARRAY[@actor_id::bigint]
 FROM suppliers s WHERE s.id = @supplier_id AND (s.company_id = @company_id::bigint OR s.company_id IS NULL) AND s.is_active
 RETURNING id;
 
 -- name: ChangeContract :execrows
 UPDATE supplier_contracts c SET supplier_id = s.id, currency = @currency, effective_from = @effective_from, effective_to = sqlc.narg(effective_to), payment_terms = @payment_terms, incoterms = @incoterms,
-    renewal_notice_days = @notice_days, document_id = NULLIF(@document_id::bigint, 0), note = @note, changed_by = @actor_id::bigint, updated_at = NOW()
+    renewal_notice_days = @notice_days, document_id = NULLIF(@document_id::bigint, 0), note = @note, changed_by = @actor_id::bigint,
+    written_by = CASE WHEN @actor_id::bigint = ANY(c.written_by) THEN c.written_by ELSE c.written_by || @actor_id::bigint END, updated_at = NOW()
 FROM suppliers s
 WHERE c.id = @id AND c.company_id = @company_id AND c.status = 'DRAFT' AND s.id = @supplier_id AND (s.company_id = c.company_id OR s.company_id IS NULL) AND (s.is_active OR s.id = c.supplier_id);
 
@@ -122,7 +123,7 @@ ON CONFLICT (company_id) DO UPDATE SET contract_rule = EXCLUDED.contract_rule, w
 
 -- name: OrderToCompare :many
 -- The lines of an order, with how many of each product all of them order.
-SELECT l.id, l.product_id, p.sku, p.name, l.price::text AS price, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, COALESCE(o.changed_by, 0)::bigint AS changed_by
+SELECT l.id, l.product_id, p.sku, p.name, l.price::text AS price, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, o.written_by
 FROM pos o JOIN po_lines l ON l.po_id = o.id JOIN products p ON p.id = l.product_id WHERE o.id = @id AND o.company_id = @company_id::bigint ORDER BY l.id;
 
 -- name: OrderUnderContract :exec
@@ -143,7 +144,7 @@ SELECT pl.id AS order_line_id, c.id AS contract_id, c.number, c.currency, l.unit
 FROM pos o JOIN po_lines pl ON pl.po_id = o.id JOIN contract_price_lines l ON l.id = pl.contract_line_id JOIN supplier_contracts c ON c.id = l.contract_id WHERE o.id = @order_id AND o.company_id = @company_id::bigint;
 
 -- name: LockOrderToAccept :one
-SELECT number, status, COALESCE(changed_by, 0)::bigint AS changed_by FROM pos WHERE id = @id AND company_id = @company_id::bigint FOR UPDATE;
+SELECT number, status, written_by FROM pos WHERE id = @id AND company_id = @company_id::bigint FOR UPDATE;
 
 -- name: AcceptOrderDifferences :execrows
 UPDATE po_contract_variances SET approval_status = 'APPROVED', approved_by = @actor_id::bigint, approved_at = NOW(), note = @reason, updated_at = NOW() WHERE po_id = @order_id AND company_id = @company_id AND approval_status = 'PENDING';

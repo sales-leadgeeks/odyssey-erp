@@ -45,11 +45,14 @@ DELETE FROM rfq_lines WHERE rfq_id = $1;
 DELETE FROM rfq_suppliers WHERE rfq_id = $1;
 
 -- name: AddRequestedLine :execrows
--- No row when the product belongs to another company. It stays tied to the line of a purchase request that asks for the
--- same product.
+-- No row when the product belongs to another company. It is tied to the line of a purchase request that asks for the same
+-- product, whatever became of that: the award refuses to order a second time.
 INSERT INTO rfq_lines (rfq_id, product_id, quantity, note, line_order, pr_line_id)
-SELECT r.id, p.id, (@quantity::text)::numeric, @note::text, @place::int, (SELECT x.id FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = @pr_line_id::bigint AND x.product_id = p.id AND h.company_id = r.company_id AND h.status = 'SUBMITTED')
+SELECT r.id, p.id, (@quantity::text)::numeric, @note::text, @place::int, (SELECT x.id FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = @pr_line_id::bigint AND x.product_id = p.id AND h.company_id = r.company_id)
 FROM rfqs r JOIN products p ON p.company_id = r.company_id OR p.company_id IS NULL WHERE r.id = @rfq_id AND r.company_id = @company_id AND p.id = @product_id;
+
+-- name: PurchaseRequestOfLine :one
+SELECT h.number, h.status FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = @id AND x.product_id = @product_id AND h.company_id = @company_id::bigint;
 
 -- name: AskSupplier :execrows
 INSERT INTO rfq_suppliers (rfq_id, supplier_id) SELECT r.id, s.id FROM rfqs r JOIN suppliers s ON (s.company_id = r.company_id OR s.company_id IS NULL) AND s.is_active WHERE r.id = @rfq_id AND r.company_id = @company_id AND s.id = @supplier_id ON CONFLICT DO NOTHING;
@@ -93,11 +96,12 @@ UPDATE rfq_bids SET fx_rate = (@rate::text)::numeric, fx_rate_date = @rate_date,
 UPDATE rfq_bid_lines l SET unit_price_base = ROUND(l.unit_price * b.fx_rate, 4) FROM rfq_bids b WHERE b.id = l.bid_id AND b.rfq_id = @rfq_id AND b.company_id = @company_id AND b.status = 'SUBMITTED';
 
 -- name: AwardOfRequest :one
-SELECT a.id, a.status, a.kind, a.note, a.created_at, COALESCE(NULLIF(u.name, ''), u.email)::text AS awarder FROM rfq_awards a JOIN users u ON u.id = a.created_by WHERE a.rfq_id = @rfq_id AND a.company_id = @company_id;
+-- One of an earlier release that was rejected, or never submitted, chose nobody.
+SELECT a.id, a.status, a.kind, a.note, a.created_at, COALESCE(NULLIF(u.name, ''), u.email)::text AS awarder FROM rfq_awards a JOIN users u ON u.id = a.created_by WHERE a.rfq_id = @rfq_id AND a.company_id = @company_id AND a.status NOT IN ('DRAFT', 'REJECTED');
 
--- name: DropRejectedAward :exec
--- One that was rejected in an earlier release makes room for another.
-DELETE FROM rfq_awards WHERE rfq_id = @rfq_id AND company_id = @company_id AND status = 'REJECTED';
+-- name: DropUselessAward :exec
+-- One that was rejected in an earlier release, or never submitted there, makes room for another.
+DELETE FROM rfq_awards WHERE rfq_id = @rfq_id AND company_id = @company_id AND status IN ('DRAFT', 'REJECTED');
 
 -- name: AddAward :one
 INSERT INTO rfq_awards (rfq_id, company_id, kind, status, expected_warehouse_id, note, created_by, approved_by, approved_at)
@@ -140,7 +144,12 @@ ORDER BY 1 DESC, 2;
 SELECT a.bid_line_id FROM rfq_award_lines a JOIN rfq_awards w ON w.id = a.award_id WHERE w.id = @award_id AND w.company_id = @company_id;
 
 -- name: RequestOfOrder :one
-SELECT r.id, r.number FROM pos o JOIN rfq_awards a ON a.id = o.rfq_award_id JOIN rfqs r ON r.id = a.rfq_id WHERE o.id = @order_id AND o.company_id = @company_id::bigint;
+-- The request that an order was awarded for. A draft can be changed after that: other_supplier says that the order goes to
+-- somebody who was not chosen, and changed names the products that were chosen at another price or not at all.
+SELECT r.id, r.number, EXISTS (SELECT 1 FROM po_lines l JOIN rfq_award_lines x ON x.id = l.rfq_award_line_id WHERE l.po_id = o.id AND x.supplier_id <> o.supplier_id) AS other_supplier,
+    COALESCE((SELECT STRING_AGG(p.sku, ', ' ORDER BY l.id) FROM po_lines l JOIN products p ON p.id = l.product_id LEFT JOIN (rfq_award_lines x JOIN rfq_bid_lines y ON y.id = x.bid_line_id JOIN rfq_bids b ON b.id = y.bid_id) ON x.id = l.rfq_award_line_id
+        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR b.currency <> o.currency)), '')::text AS changed
+FROM pos o JOIN rfq_awards a ON a.id = o.rfq_award_id JOIN rfqs r ON r.id = a.rfq_id WHERE o.id = @order_id AND o.company_id = @company_id::bigint;
 
 -- name: QuotationRequestChanged :exec
 -- So that nobody awards on answers other than those they saw.

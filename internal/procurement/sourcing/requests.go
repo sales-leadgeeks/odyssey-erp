@@ -103,6 +103,16 @@ func (s *Service) SaveRequest(ctx context.Context, by Actor, id int64, in Reques
 			}
 		}
 		for i, line := range in.Lines {
+			// Goods that somebody has ordered meanwhile are not asked for again by a form that was opened before.
+			if line.PRLineID != 0 {
+				request, err := q.PurchaseRequestOfLine(ctx, sqlc.PurchaseRequestOfLineParams{ID: line.PRLineID, ProductID: line.ProductID, CompanyID: by.CompanyID})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) { // without a row it is about something else now
+					return err
+				}
+				if err == nil && request.Status != string(procurement.PRStatusSubmitted) {
+					return choices.Problem(i, "permintaan pembelian "+request.Number+" sudah dipesan; hapus barisnya, atau batalkan permintaan penawaran ini", "purchase request "+request.Number+" has been ordered already; remove its lines, or call this request off")
+				}
+			}
 			added, err := q.AddRequestedLine(ctx, sqlc.AddRequestedLineParams{RfqID: id, CompanyID: by.CompanyID, ProductID: line.ProductID, Quantity: line.Quantity.Round(4).String(), Note: line.Note, Place: int32(i + 1), PrLineID: line.PRLineID}) // #nosec G115 -- lines of a form
 			if err != nil {
 				return err
@@ -168,9 +178,9 @@ func (s *Service) CallOff(ctx context.Context, by Actor, id int64, was, reason s
 		if err != nil {
 			return err
 		}
-		if award, err := q.AwardOfRequest(ctx, sqlc.AwardOfRequestParams{RfqID: id, CompanyID: by.CompanyID}); err == nil && award.Status != "REJECTED" {
+		if _, err := q.AwardOfRequest(ctx, sqlc.AwardOfRequestParams{RfqID: id, CompanyID: by.CompanyID}); err == nil {
 			return errAwardWaits
-		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if err := q.MoveQuotationRequest(ctx, sqlc.MoveQuotationRequestParams{ID: id, CompanyID: by.CompanyID, ToStatus: RequestCancelled, Reason: reason}); err != nil {
@@ -366,10 +376,10 @@ func (r Request) Wrote(user int64) bool {
 
 // Request returns a request of the company.
 func (s *Service) Request(ctx context.Context, companyID, id int64) (Request, error) {
-	return s.requestOn(ctx, s.q, companyID, id)
+	return requestOn(ctx, s.q, s.today, companyID, id)
 }
 
-func (s *Service) requestOn(ctx context.Context, q *sqlc.Queries, companyID, id int64) (r Request, err error) {
+func requestOn(ctx context.Context, q *sqlc.Queries, rateOf rateFinder, companyID, id int64) (r Request, err error) {
 	if r.GetQuotationRequestRow, err = q.GetQuotationRequest(ctx, sqlc.GetQuotationRequestParams{ID: id, CompanyID: companyID}); err != nil {
 		return r, noRow(err)
 	}
@@ -405,12 +415,12 @@ func (s *Service) requestOn(ctx context.Context, q *sqlc.Queries, companyID, id 
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return r, err
 	}
-	r.compare(ctx, s, asked, lines, offered, chosen)
+	r.compare(ctx, rateOf, asked, lines, offered, chosen)
 	return r, nil
 }
 
 // compare puts the offers side by side at the rate of today, or once the request is awarded at that of the award.
-func (r *Request) compare(ctx context.Context, s *Service, asked []sqlc.AskedSuppliersRow, lines []sqlc.RequestedLinesRow, offered []sqlc.OfferedLinesRow, chosen map[int64]bool) {
+func (r *Request) compare(ctx context.Context, rateOf rateFinder, asked []sqlc.AskedSuppliersRow, lines []sqlc.RequestedLinesRow, offered []sqlc.OfferedLinesRow, chosen map[int64]bool) {
 	today := shared.BusinessToday()
 	rates := make([]fx.Decimal, len(asked))
 	for i, row := range asked {
@@ -419,7 +429,7 @@ func (r *Request) compare(ctx context.Context, s *Service, asked []sqlc.AskedSup
 			var err error
 			if rates[i] = decimal(row.Rate); r.Status == RequestAwarded {
 				one.RateOn = row.RateDate.Time
-			} else if rates[i], err = s.rateOf(ctx, r.Base, row.Currency, today); err != nil {
+			} else if rates[i], err = rateOf(ctx, r.Base, row.Currency); err != nil {
 				r.Problem = fmt.Errorf("rate of %s: %w", row.Currency, err)
 			}
 			one.Rate = short(rates[i].String())
@@ -530,6 +540,10 @@ func (s *Service) AwardRequest(ctx context.Context, by Actor, id int64, was stri
 	case len(in.Reason) > 1000:
 		return refuse("Alasannya terlalu panjang / The reason is too long")
 	}
+	find, known := s.remembering()
+	if _, err := requestOn(ctx, s.q, find, by.CompanyID, id); err != nil {
+		return err
+	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := shared.FirstTime(ctx, tx); err != nil {
 			return err
@@ -538,14 +552,14 @@ func (s *Service) AwardRequest(ctx context.Context, by Actor, id int64, was stri
 		if _, err := openRequest(ctx, q, by, id, was, RequestIssued, RequestClosed); err != nil {
 			return err
 		}
-		r, err := s.requestOn(ctx, q, by.CompanyID, id)
+		r, err := requestOn(ctx, q, known, by.CompanyID, id)
 		if err != nil {
 			return err
 		}
 		switch {
 		case r.Wrote(by.UserID):
 			return ErrOwnAnswers
-		case r.Award != nil && r.Award.Status != "REJECTED":
+		case r.Award != nil:
 			return errAwardWaits
 		case r.Status == RequestIssued && r.Waiting() > 0 && !r.Over():
 			return refuse("Masih ada pemasok yang dapat menjawab; tunggu jawabannya atau hari terakhirnya / Some suppliers can still answer; wait for them or for the last day")
@@ -563,7 +577,7 @@ func (s *Service) AwardRequest(ctx context.Context, by Actor, id int64, was stri
 		if in.Contract {
 			kind, in.Warehouse = "CONTRACT", 0
 		}
-		if err := q.DropRejectedAward(ctx, sqlc.DropRejectedAwardParams{RfqID: id, CompanyID: by.CompanyID}); err != nil {
+		if err := q.DropUselessAward(ctx, sqlc.DropUselessAwardParams{RfqID: id, CompanyID: by.CompanyID}); err != nil {
 			return err
 		}
 		award, err := q.AddAward(ctx, sqlc.AddAwardParams{RfqID: id, CompanyID: by.CompanyID, ActorID: by.UserID, Kind: kind, WarehouseID: in.Warehouse, Note: strings.TrimSpace(in.Reason)})

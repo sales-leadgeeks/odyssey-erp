@@ -432,7 +432,7 @@ func (h *Handler) showOrder(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("what is still to come", slog.Any("error", err))
 	}
 	contracts, actor := h.aboutContracts(r.Context(), currentCompany(r), doc.ID), currentUser(r)
-	h.render(w, r, "pages/procurement/po_detail.html", map[string]any{"Order": doc, "Contracts": contracts, "Accepts": h.may(r, "procurement.variance.approve"), "Mine": actor == contracts.Made || actor == contracts.Submitted,
+	h.render(w, r, "pages/procurement/po_detail.html", map[string]any{"Order": doc, "Contracts": contracts, "Accepts": h.may(r, "procurement.variance.approve"), "Mine": slices.Contains(contracts.Wrote, actor),
 		"SeesContracts": h.may(r, shared.PermProcurementContractView), "SeesRequests": h.may(r, shared.PermProcurementRFQView), "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service}, http.StatusOK)
 }
 

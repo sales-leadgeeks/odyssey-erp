@@ -638,7 +638,7 @@ func (tx *txRepo) UpdateDraftPO(ctx context.Context, po PurchaseOrder, lines []P
 		return err
 	}
 	if err := changedOne(tx.queries.UpdateDraftPO(ctx, sqlc.UpdateDraftPOParams{ID: po.ID, CompanyID: po.CompanyID, SupplierID: po.SupplierID, WarehouseID: po.ExpectedWarehouseID,
-		Currency: po.Currency, ExpectedDate: pgtype.Date{Time: po.ExpectedDate, Valid: !po.ExpectedDate.IsZero()}, Note: po.Note, IsService: po.Service, ChangedBy: requestUser(ctx)})); err != nil {
+		Currency: po.Currency, ExpectedDate: pgtype.Date{Time: po.ExpectedDate, Valid: !po.ExpectedDate.IsZero()}, Note: po.Note, IsService: po.Service, ActorID: requestUser(ctx)})); err != nil {
 		return err
 	}
 	_, left, err := tx.ReadPO(ctx, po.CompanyID, po.ID)
@@ -680,7 +680,7 @@ func (tx *txRepo) CreatePO(ctx context.Context, po PurchaseOrder) (int64, error)
 		Note:         po.Note,
 		CompanyID:    pgtype.Int8{Int64: po.CompanyID, Valid: po.CompanyID > 0},
 		IsService:    po.Service,
-		ChangedBy:    requestUser(ctx),
+		ActorID:      requestUser(ctx),
 	})
 	return id, notOurs(err)
 }

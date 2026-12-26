@@ -130,13 +130,11 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input CreatePOInput) 
 	return po, nil
 }
 
-// CreateOrderTx makes a draft without a request on the transaction of the caller, such as that of an award.
+// CreateOrderTx makes a draft without a request on the transaction of the caller, such as that of an award. The caller has
+// made sure that there is a rate for its currency: looking for one here would take another connection.
 func (s *Service) CreateOrderTx(ctx context.Context, dbtx pgx.Tx, input CreatePOInput) (PurchaseOrder, error) {
 	po, err := input.order(PurchaseRequest{CompanyID: input.CompanyID})
 	if err != nil {
-		return PurchaseOrder{}, err
-	}
-	if _, err := s.rateOf(ctx, po); err != nil {
 		return PurchaseOrder{}, err
 	}
 	if po.Number, err = shared.NextDocumentNumber(ctx, dbtx, shared.PurchaseOrderNumbers, po.CompanyID, time.Now()); err != nil {

@@ -27,7 +27,7 @@
                 <form method="post" action="{{ $path }}/reject" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--danger">Kembalikan / Send back</button></form>
             </div>
         </section>
-        {{ else if $mine }}<div class="alert alert--info mb-6" role="status">Orang lain memutuskan kontrak ini, karena Anda yang membuat atau terakhir mengubahnya. / Somebody else decides about this contract, because you made it or changed it last.</div>{{ end }}
+        {{ else if $mine }}<div class="alert alert--info mb-6" role="status">Orang lain memutuskan kontrak ini, karena Anda ikut menulisnya. / Somebody else decides about this contract, because you have written into it.</div>{{ end }}
         {{ end }}
         <section class="card p-4 mb-6">
             <dl class="form-grid">
@@ -70,6 +70,7 @@
         <section class="card p-4 mb-6" aria-labelledby="end">
             <h2 class="card__title" id="end">Akhiri kontrak / End the contract</h2>
             <p class="mt-4">Kontrak langsung tidak berlaku untuk pesanan baru. Ini tidak dapat dibatalkan. / The contract stops counting for new orders at once. This cannot be undone.</p>
+            {{ with $c.Cut }}<div class="alert alert--warning mt-4" role="status"><span>Versi {{ .Version }} tetap berakhir sehari sebelum versi ini mulai; setelah itu tidak ada kontrak. Buat versi baru dari versi {{ .Version }} jika harus berlanjut. / Version {{ .Version }} still ends on the day before this one begins, and after that there is no contract. Make a new version of version {{ .Version }} if it has to go on.</span> <a href="/procurement/contracts/{{ .ID }}"><span>Berakhir / Ends</span> {{ formatDate .EffectiveTo }}</a></div>{{ end }}
             <form method="post" action="{{ $path }}/terminate" class="inline-form mt-4" data-confirm="Akhiri kontrak ini? / End this contract?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--danger">Akhiri / End it</button></form>
         </section>
         {{ end }}

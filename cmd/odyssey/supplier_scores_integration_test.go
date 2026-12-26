@@ -112,6 +112,7 @@ func TestSuppliersGetAScoreEachMonth(t *testing.T) {
 	good, late, short := ordered("GOOD", 100, 0, 4), ordered("LATE", 110, 1, 9), ordered("SHORT", 110, 2, 14)
 	ordered("NEXT", 100, 40, 45)
 	c.exec(`UPDATE pos SET status='CANCELLED' WHERE id=$1`, ordered("CANCELLED", 900, 3, 5))
+	ordered("HURRY", 100, 33, 20) // approved after the day: nobody could have kept to that
 	fine := received(good, 4, 6)
 	received(good, 3, 4)
 	received(late, 9, 9)
@@ -124,9 +125,10 @@ func TestSuppliersGetAScoreEachMonth(t *testing.T) {
 	// The short one was dearer than the last time, and as dear as its contract allows.
 	contract := c.active(url.Values{"price": {"100"}, "tolerance": {"10"}})
 	c.exec(`UPDATE po_lines SET contract_line_id=(SELECT id FROM contract_price_lines WHERE contract_id=$2) WHERE po_id=$1`, short, contract)
-	for number, status := range map[string]string{"SILENT": "INVITED", "NO": "DECLINED"} {
+	// One request was sent and not answered, one answered with a no by telephone, and one never left.
+	for number, status := range map[string][]string{"SILENT": {"SENT", "sales@supplier.test"}, "NO": {"DECLINED", ""}, "UNASKED": {"INVITED", ""}} {
 		request := c.id(`INSERT INTO rfqs(company_id,number,status,currency,response_due_at,created_by) VALUES($1,$2,'ISSUED','IDR',$3::date+10,$4) RETURNING id`, c.company, number+c.suffix, month, buyer)
-		c.exec(`INSERT INTO rfq_suppliers(rfq_id,supplier_id,status) VALUES($1,$2,$3)`, request, c.supplier, status)
+		c.exec(`INSERT INTO rfq_suppliers(rfq_id,supplier_id,status,sent_to) VALUES($1,$2,$3,$4)`, request, c.supplier, status[0], status[1])
 	}
 
 	c.watchSuppliers(0)
@@ -145,6 +147,8 @@ func TestSuppliersGetAScoreEachMonth(t *testing.T) {
 	for _, said := range []string{"52,78", "From 3 orders", "GOOD" + c.suffix, "Complete after the expected day", "Not complete", "Not conforming at inspection", "Partly sent back", "Some lines were dearer", "SILENT" + c.suffix, "Did not answer", "None yet"} {
 		require.Contains(t, page, said)
 	}
+	require.NotContains(t, page, "UNASKED"+c.suffix)
+	require.NotContains(t, page, "HURRY"+c.suffix)
 	require.NotContains(t, page, card+"/", "who may only look gets no form")
 	require.Contains(t, viewer.do(http.MethodGet, list+"?month="+month.Format("2006-01"), nil, nil).Body.String(), card+`"`)
 	require.NotContains(t, viewer.do(http.MethodGet, list+"?state=PUBLISHED", nil, nil).Body.String(), card+`"`)

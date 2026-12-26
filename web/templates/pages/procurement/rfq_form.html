@@ -21,7 +21,7 @@
             <div data-lines class="mb-6">
                 <div class="table-wrap"><table class="table">
                     <caption class="sr-only">Barang yang ditanyakan / Goods to ask for</caption>
-                    <thead><tr><th scope="col">Produk / Product</th><th scope="col">Jumlah / Quantity</th><th scope="col">Catatan / Note</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <thead><tr><th scope="col">Produk / Product</th><th scope="col">Jumlah / Quantity</th><th scope="col">Catatan untuk pemasok / Note for the suppliers</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
                     <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/procurement/rfq_line.html" . }}{{ end }}</tbody>
                 </table></div>
                 <template data-line-template>{{ template "partials/procurement/rfq_line.html" .Data.Blank }}</template>

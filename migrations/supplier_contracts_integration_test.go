@@ -3,6 +3,9 @@
 package migrations
 
 import (
+	"context"
+	"fmt"
+	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -65,6 +68,15 @@ func TestSupplierContractsBeforeAndAfter000248(t *testing.T) {
 		s.exec(`INSERT INTO supplier_contracts(company_id,supplier_id,version,status,currency,effective_from,effective_to,renewal_notice_days,expiry_notification_sent,created_by,created_at) VALUES($1,$2,$3,$4,'IDR','2026-01-01','2026-12-31',$5,$6,$7,'2026-01-31 20:00+00')`,
 			s.company, s.supplier, i+1, status, []int{30, -5, 5000}[i], status == "EXPIRED", s.user)
 	}
+	// Three people have made and changed an order that is a draft, one of them twice; another order is approved.
+	draft := s.id(`INSERT INTO pos(number,supplier_id,status,company_id) VALUES('DRAFT248',$1,'DRAFT',$2) RETURNING id`, s.supplier, s.company)
+	second := s.id(`INSERT INTO users(email,password_hash) VALUES('second248@example.test','x') RETURNING id`)
+	wrote := `INSERT INTO audit_logs(actor_id,action,entity,entity_id) VALUES($1,$2,$3,$4::bigint::text)`
+	s.exec(wrote, s.user, "PO_CREATE", "procurement", draft)
+	s.exec(wrote, second, "PO_EDIT", "procurement", draft)
+	s.exec(wrote, second, "PO_EDIT", "procurement", draft)
+	s.exec(wrote, 1, "PR_CREATE", "procurement", draft) // a request with the same number of its row
+	s.exec(wrote, s.user, "PO_CREATE", "procurement", s.order)
 	line := s.id(`INSERT INTO contract_price_lines(contract_id,product_id,unit_price) SELECT MIN(id),$2,10 FROM supplier_contracts WHERE company_id=$1 RETURNING id`, s.company, s.product)
 
 	require.NoError(t, run(name+".up.sql"))
@@ -72,7 +84,8 @@ func TestSupplierContractsBeforeAndAfter000248(t *testing.T) {
 		return s.text(`SELECT STRING_AGG(CONCAT_WS(' ',`+columns+`),'; ' ORDER BY id) FROM supplier_contracts WHERE company_id=$1`, s.company)
 	}
 	require.Equal(t, "CTR-2602-00001 1 ACTIVE 30; CTR-2602-00002 2 DRAFT -5; CTR-2602-00003 3 EXPIRED 5000 2026-12-31", contracts("number,version,status,renewal_notice_days,notice_for"), "the day of Jakarta counts")
-	require.Equal(t, "t", s.text(`SELECT BOOL_AND(changed_by=created_by)::text FROM supplier_contracts WHERE company_id=$1`, s.company)[:1])
+	require.Equal(t, "true", s.text(`SELECT BOOL_AND(changed_by=created_by AND written_by=ARRAY[created_by])::text FROM supplier_contracts WHERE company_id=$1`, s.company))
+	require.Equal(t, fmt.Sprintf("{} {%d,%d}", s.user, second), s.text(`SELECT STRING_AGG(written_by::text,' ' ORDER BY id) FROM pos WHERE company_id=$1`, s.company))
 	// The next number of the company is a free one, and a second draft of the same contract is refused.
 	require.Equal(t, "CTR-2602-00004", s.text(`SELECT next_document_number('supplier_contracts','number',$1::bigint,'CTR','2602',5)`, s.company))
 	version := `INSERT INTO supplier_contracts(company_id,supplier_id,number,version,replaces_id,status,currency,effective_from,effective_to,created_by) SELECT company_id,supplier_id,number,$2::int,id,$3::text,'IDR','2027-01-01','2027-01-01',created_by FROM supplier_contracts WHERE company_id=$1 AND version=1`
@@ -155,6 +168,16 @@ func TestPriceHistoryGoes000251(t *testing.T) {
 	s.exec(`SAVEPOINT demo`)
 	s.exec(add, s.company, s.supplier, s.product, "BID", 7)
 	require.ErrorContains(t, run(name+".up.sql"), "save them and empty it first")
+	s.exec(`ROLLBACK TO SAVEPOINT demo`)
+	// Somebody who reads products for long keeps the table, and so everybody who wants to read them, for five seconds only.
+	reader, err := pgx.Connect(t.Context(), os.Getenv("PG_DSN"))
+	require.NoError(t, err)
+	defer func() { _ = reader.Close(context.Background()) }()
+	_, err = reader.Exec(t.Context(), `BEGIN; SELECT 1 FROM products LIMIT 1`)
+	require.NoError(t, err)
+	require.ErrorContains(t, run(name+".up.sql"), "lock timeout")
+	_, err = reader.Exec(t.Context(), `ROLLBACK`)
+	require.NoError(t, err)
 	s.exec(`ROLLBACK TO SAVEPOINT demo`)
 	require.NoError(t, run(name+".up.sql"))
 	require.NoError(t, run(name+".down.sql"))

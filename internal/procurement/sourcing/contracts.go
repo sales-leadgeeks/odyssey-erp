@@ -223,7 +223,7 @@ func (s *Service) MoveContract(ctx context.Context, by Actor, id int64, name, wa
 		if !slices.Contains(todo.from, c.Status) || seen(c.UpdatedAt) != was {
 			return ErrMovedOn
 		}
-		if todo.others && (by.UserID == c.CreatedBy || by.UserID == c.ChangedBy.Int64) {
+		if todo.others && slices.Contains(c.WrittenBy, by.UserID) {
 			return ErrOwnWork
 		}
 		if name == "submit" || name == "approve" {
@@ -350,8 +350,21 @@ type Bought struct {
 // Seen goes into the form of a decision.
 func (c Contract) Seen() string { return seen(c.UpdatedAt) }
 
-// Wrote says whether somebody made the contract or changed it last, and so does not decide about it.
-func (c Contract) Wrote(user int64) bool { return c.CreatedBy == user || c.ChangedBy.Int64 == user }
+// Wrote says whether somebody has ever written into the contract, and so does not decide about it.
+func (c Contract) Wrote(user int64) bool { return slices.Contains(c.WrittenBy, user) }
+
+// Cut is the version whose end this one has moved, as long as this one has not begun and the other still counts. Ending
+// this one does not move it back.
+func (c Contract) Cut() *sqlc.ContractVersionsRow {
+	if c.Status != ContractActive || !c.EffectiveFrom.Time.After(shared.BusinessToday()) {
+		return nil
+	}
+	i := slices.IndexFunc(c.Versions, func(v sqlc.ContractVersionsRow) bool { return v.ID == c.ReplacesID.Int64 && v.Status == ContractActive })
+	if i < 0 {
+		return nil
+	}
+	return &c.Versions[i]
+}
 
 // Contract returns a contract of the company.
 func (s *Service) Contract(ctx context.Context, companyID, id int64) (c Contract, err error) {

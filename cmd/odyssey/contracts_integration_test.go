@@ -180,6 +180,8 @@ func TestAContractFromDraftToItsNextVersion(t *testing.T) {
 	c.step(c.buyer, next, "approve", nil)
 	require.Equal(t, "ACTIVE until "+c.day(9), c.text(`SELECT status||' until '||effective_to FROM supplier_contracts WHERE id=$1`, id))
 	require.Equal(t, "ACTIVE", c.text(`SELECT status FROM supplier_contracts WHERE id=$1`, next))
+	require.Contains(t, c.shows(newer), "Version 1 still ends on the day before this one begins", "should somebody end this one")
+	require.NotContains(t, c.shows(path), "still ends on the day before")
 	terms := func(quantity string) string {
 		var answer struct {
 			Price, Text string
@@ -329,6 +331,53 @@ func TestAnOrderKeepsToItsContract(t *testing.T) {
 	require.Equal(t, "0.0000", c.text(`SELECT price::text FROM po_lines WHERE po_id=$1`, id), "rupiah are no price in dollars")
 	require.Contains(t, c.shows(order), number)
 	c.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
+}
+
+// TestWhoeverWroteDoesNotDecide: neither about a contract nor about how an order differs from one, also after somebody
+// else has written into it last.
+func TestWhoeverWroteDoesNotDecide(t *testing.T) {
+	c := newContracting(t)
+	_, third := c.everything("third", c.company)
+
+	// The buyer makes a contract, the third person enters the price, and the boss corrects the note.
+	c.buyer.tell("/procurement/contracts", c.contract(nil))
+	contract := c.id(`SELECT MAX(id) FROM supplier_contracts WHERE company_id=$1`, c.company)
+	path := fmt.Sprintf("/procurement/contracts/%d", contract)
+	for _, by := range []struct {
+		who  *sweepClient
+		note string
+	}{{third, "dear"}, {c.boss, "corrected"}, {third, "and again"}, {c.boss, "corrected twice"}} {
+		code, page := by.who.tell(path+"/edit", c.contract(url.Values{"price": {"2000"}, "note": {by.note}}))
+		require.Equal(t, http.StatusSeeOther, code, page)
+	}
+	c.step(c.buyer, contract, "submit", nil)
+	require.NotContains(t, third.do(http.MethodGet, path, nil, nil).Body.String(), path+"/approve")
+	for name, by := range map[string]*sweepClient{"maker": c.buyer, "writer": third, "last": c.boss} {
+		require.Contains(t, c.step(by, contract, "approve", nil), "Somebody else has to decide", name)
+		require.Contains(t, c.step(by, contract, "reject", url.Values{"reason": {"x"}}), "Somebody else has to decide", name)
+	}
+	require.EqualValues(t, 3, c.id(`SELECT CARDINALITY(written_by) FROM supplier_contracts WHERE id=$1`, contract), "each once")
+	_, fourth := c.everything("fourth", c.company)
+	require.Contains(t, c.step(fourth, contract, "approve", nil), "The contract was approved")
+
+	// The third person writes an order that is too dear, and the buyer corrects its note and submits it.
+	form := func(note string) url.Values {
+		return url.Values{"supplier_id": {fmt.Sprint(c.supplier)}, "expected_warehouse_id": {fmt.Sprint(c.warehouse)}, "currency": {"IDR"}, "product": {c.wire}, "qty": {"1"}, "price": {"3000"}, "note": {note}}
+	}
+	third.tell("/procurement/pos", form("x"))
+	id := c.id(`SELECT MAX(id) FROM pos WHERE company_id=$1`, c.company)
+	order := fmt.Sprintf("/procurement/pos/%d", id)
+	code, page := c.buyer.tell(order+"/edit", form("y"))
+	require.Equal(t, http.StatusSeeOther, code, page)
+	c.buyer.tell(order+"/submit", nil)
+	require.NotContains(t, third.do(http.MethodGet, order, nil, nil).Body.String(), order+"/differences/accept")
+	for name, by := range map[string]*sweepClient{"writer": third, "last": c.buyer} {
+		_, page = by.tell(order+"/differences/accept", url.Values{"reason": {"mine"}})
+		require.Contains(t, page, "Somebody else has to decide", name)
+	}
+	require.Contains(t, c.boss.do(http.MethodGet, order, nil, nil).Body.String(), order+"/differences/accept")
+	c.boss.tell(order+"/differences/accept", url.Values{"reason": {"fine"}})
+	require.Equal(t, "APPROVED fine", c.text(`SELECT approval_status||' '||note FROM po_contract_variances WHERE po_id=$1`, id))
 }
 
 // TestCoreStillAnswersPrograms: v0.10-core has the answers in JSON that it was released with, no page of contracts, and

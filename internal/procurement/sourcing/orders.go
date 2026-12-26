@@ -56,7 +56,7 @@ type difference struct {
 }
 
 // compare finds the contracts of the lines of an order, and how the order differs from them.
-func (s *Service) compare(ctx context.Context, q *sqlc.Queries, companyID, orderID int64) (lines []sqlc.OrderToCompareRow, under map[int64]procurement.Term, differences []difference, err error) {
+func compare(ctx context.Context, q *sqlc.Queries, rateOf rateFinder, companyID, orderID int64) (lines []sqlc.OrderToCompareRow, under map[int64]procurement.Term, differences []difference, err error) {
 	if lines, err = q.OrderToCompare(ctx, sqlc.OrderToCompareParams{ID: orderID, CompanyID: companyID}); err != nil || len(lines) == 0 {
 		return nil, nil, nil, err
 	}
@@ -86,8 +86,8 @@ func (s *Service) compare(ctx context.Context, q *sqlc.Queries, companyID, order
 		under[line.ID] = *term
 		paid, agreed := decimal(line.Price), decimal(term.Price)
 		if term.Currency != line.Currency { // both in that of the company, at the rate of today
-			rate, err := s.rateOf(ctx, base, line.Currency, shared.BusinessToday())
-			rate2, err2 := s.rateOf(ctx, base, term.Currency, shared.BusinessToday())
+			rate, err := rateOf(ctx, base, line.Currency)
+			rate2, err2 := rateOf(ctx, base, term.Currency)
 			if err := errors.Join(err, err2); err != nil {
 				return nil, nil, nil, fmt.Errorf("compare an order in %s with a contract in %s: %w", line.Currency, term.Currency, err)
 			}
@@ -133,14 +133,24 @@ func ruleOf(ctx context.Context, q *sqlc.Queries, companyID int64) (string, erro
 	return settings.ContractRule, err
 }
 
-// Submitted implements procurement.Contracts.
-func (s *Service) Submitted(ctx context.Context, tx pgx.Tx, companyID, orderID, actorID int64) error {
+// Submitting implements procurement.Contracts.
+func (s *Service) Submitting(ctx context.Context, companyID, orderID, actorID int64) (func(ctx context.Context, tx pgx.Tx) error, error) {
+	find, known := s.remembering()
+	if _, _, _, err := compare(ctx, s.q, find, companyID, orderID); err != nil && !errors.Is(err, fx.ErrRateNotFound) {
+		return nil, err
+	}
+	return func(ctx context.Context, tx pgx.Tx) error {
+		return submitted(ctx, tx, known, companyID, orderID, actorID)
+	}, nil
+}
+
+func submitted(ctx context.Context, tx pgx.Tx, rateOf rateFinder, companyID, orderID, actorID int64) error {
 	q := sqlc.New(tx)
 	rule, err := ruleOf(ctx, q, companyID)
 	if err != nil {
 		return err
 	}
-	_, under, differences, err := s.compare(ctx, q, companyID, orderID)
+	_, under, differences, err := compare(ctx, q, rateOf, companyID, orderID)
 	if err != nil {
 		if rule == RuleOff && errors.Is(err, fx.ErrRateNotFound) {
 			return nil
@@ -174,7 +184,7 @@ func (s *Service) About(ctx context.Context, companyID, orderID int64) (procurem
 	if err != nil {
 		return about, err
 	}
-	lines, under, differences, err := s.compare(ctx, s.q, companyID, orderID)
+	lines, under, differences, err := compare(ctx, s.q, s.today, companyID, orderID)
 	if err != nil && !errors.Is(err, fx.ErrRateNotFound) {
 		return about, err
 	}
@@ -183,13 +193,13 @@ func (s *Service) About(ctx context.Context, companyID, orderID int64) (procurem
 	}
 	about.Stops = rule == RuleStop
 	if origin, err := s.q.RequestOfOrder(ctx, sqlc.RequestOfOrderParams{OrderID: orderID, CompanyID: companyID}); err == nil {
-		about.RequestID, about.Request = origin.ID, origin.Number
+		about.RequestID, about.Request, about.OtherSupplier, about.Changed = origin.ID, origin.Number, origin.OtherSupplier, origin.Changed
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return about, err
 	}
 	draft := len(lines) > 0 && lines[0].Status == string(procurement.POStatusDraft)
 	if len(lines) > 0 {
-		about.Made = lines[0].ChangedBy
+		about.Wrote = lines[0].WrittenBy
 	}
 	if draft {
 		about.Lines = under
@@ -215,7 +225,7 @@ func (s *Service) About(ctx context.Context, companyID, orderID int64) (procurem
 		accepted := row.Status == "APPROVED"
 		about.Differences = append(about.Differences, procurement.OrderDifference{Product: row.Name, Reason: row.Reason, ContractID: row.ContractID, Contract: row.Contract, Accepted: accepted, AcceptedBy: row.AcceptedBy, AcceptedAt: row.ApprovedAt.Time, Note: row.Note})
 		about.Waiting = about.Waiting || !accepted && rule != RuleOff
-		about.Submitted = max(about.Submitted, row.RaisedBy)
+		about.Wrote = append(about.Wrote, row.RaisedBy)
 	}
 	return about, nil
 }
@@ -248,8 +258,8 @@ func (s *Service) MayApprove(ctx context.Context, tx pgx.Tx, request approvals.R
 	return nil
 }
 
-// AcceptDifferences accepts how an order that waits for its approval differs from the contracts. Whoever wrote or
-// submitted the order does not.
+// AcceptDifferences accepts how an order that waits for its approval differs from the contracts. Whoever has written into
+// the order or submitted it does not.
 func (s *Service) AcceptDifferences(ctx context.Context, by Actor, orderID int64, reason string) error {
 	reason, err := reasonOf(reason)
 	if err != nil {
@@ -268,7 +278,7 @@ func (s *Service) AcceptDifferences(ctx context.Context, by Actor, orderID int64
 		if err != nil {
 			return err
 		}
-		if order.ChangedBy == by.UserID || slices.ContainsFunc(noted, func(row sqlc.OrderDifferencesRow) bool { return row.RaisedBy == by.UserID }) {
+		if slices.Contains(order.WrittenBy, by.UserID) || slices.ContainsFunc(noted, func(row sqlc.OrderDifferencesRow) bool { return row.RaisedBy == by.UserID }) {
 			return ErrOwnWork
 		}
 		accepted, err := q.AcceptOrderDifferences(ctx, sqlc.AcceptOrderDifferencesParams{OrderID: orderID, CompanyID: by.CompanyID, ActorID: by.UserID, Reason: reason})

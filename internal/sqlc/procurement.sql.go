@@ -203,8 +203,8 @@ func (q *Queries) CreateGoodsReturnGRNLine(ctx context.Context, arg CreateGoodsR
 
 const createPO = `-- name: CreatePO :one
 
-INSERT INTO pos (number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id, is_service, changed_by, created_at)
-SELECT $1, $2, $3, $4, $5, warehouse.id, $7, $8, $9, NULLIF($10::bigint, 0), NOW()
+INSERT INTO pos (number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id, is_service, written_by, created_at)
+SELECT $1, $2, $3, $4, $5, warehouse.id, $7, $8, $9, ARRAY_REMOVE(ARRAY[$10::bigint], 0), NOW()
 FROM warehouses warehouse
 JOIN branches branch ON branch.id=warehouse.branch_id AND branch.company_id=$8
 JOIN suppliers supplier ON supplier.id=$2 AND (supplier.company_id=$8 OR supplier.company_id IS NULL)
@@ -222,7 +222,7 @@ type CreatePOParams struct {
 	Note         string      `json:"note"`
 	CompanyID    pgtype.Int8 `json:"company_id"`
 	IsService    bool        `json:"is_service"`
-	ChangedBy    int64       `json:"changed_by"`
+	ActorID      int64       `json:"actor_id"`
 }
 
 // =============================================================================
@@ -239,7 +239,7 @@ func (q *Queries) CreatePO(ctx context.Context, arg CreatePOParams) (int64, erro
 		arg.Note,
 		arg.CompanyID,
 		arg.IsService,
-		arg.ChangedBy,
+		arg.ActorID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1589,7 +1589,8 @@ func (q *Queries) SetPOApproval(ctx context.Context, arg SetPOApprovalParams) (i
 }
 
 const updateDraftPO = `-- name: UpdateDraftPO :execrows
-UPDATE pos o SET supplier_id = s.id, currency = $1, expected_date = $2, expected_warehouse_id = w.id, note = $3, is_service = $4, changed_by = NULLIF($5::bigint, 0)
+UPDATE pos o SET supplier_id = s.id, currency = $1, expected_date = $2, expected_warehouse_id = w.id, note = $3, is_service = $4,
+    written_by = CASE WHEN $5::bigint = 0 OR $5::bigint = ANY(o.written_by) THEN o.written_by ELSE o.written_by || $5::bigint END
 FROM suppliers s, warehouses w JOIN branches b ON b.id = w.branch_id
 WHERE o.id = $6 AND o.company_id = $7::bigint AND o.status = 'DRAFT'
   AND s.id = $8 AND (s.company_id = o.company_id OR s.company_id IS NULL) AND w.id = $9 AND b.company_id = o.company_id
@@ -1600,7 +1601,7 @@ type UpdateDraftPOParams struct {
 	ExpectedDate pgtype.Date `json:"expected_date"`
 	Note         string      `json:"note"`
 	IsService    bool        `json:"is_service"`
-	ChangedBy    int64       `json:"changed_by"`
+	ActorID      int64       `json:"actor_id"`
 	ID           int64       `json:"id"`
 	CompanyID    int64       `json:"company_id"`
 	SupplierID   int64       `json:"supplier_id"`
@@ -1614,7 +1615,7 @@ func (q *Queries) UpdateDraftPO(ctx context.Context, arg UpdateDraftPOParams) (i
 		arg.ExpectedDate,
 		arg.Note,
 		arg.IsService,
-		arg.ChangedBy,
+		arg.ActorID,
 		arg.ID,
 		arg.CompanyID,
 		arg.SupplierID,

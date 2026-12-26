@@ -1,4 +1,5 @@
 -- The table as migrations 000078 and 000223 left it.
+SET lock_timeout = '5s';
 CREATE TABLE price_history (
     id BIGSERIAL PRIMARY KEY,
     company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -23,3 +24,4 @@ CREATE INDEX idx_price_history_supplier_product ON price_history(supplier_id, pr
 CREATE INDEX idx_price_history_source ON price_history(source_type, source_id);
 CREATE INDEX idx_price_history_company ON price_history(company_id, observation_date DESC);
 SELECT keep_numbers_finite('price_history');
+RESET lock_timeout;

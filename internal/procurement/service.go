@@ -235,6 +235,12 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, companyID, poID, acto
 	if err != nil {
 		return err
 	}
+	keepsToContracts := func(context.Context, pgx.Tx) error { return nil }
+	if s.contracts != nil {
+		if keepsToContracts, err = s.contracts.Submitting(ctx, companyID, poID, actorID); err != nil {
+			return err
+		}
+	}
 	notify := func(context.Context) {}
 	// The order moves on and its request is made together, or neither is.
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
@@ -247,10 +253,8 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, companyID, poID, acto
 		} else if order.Currency != po.Currency || !slices.Equal(now, lines) {
 			return ErrInvalidState
 		}
-		if s.contracts != nil {
-			if err := s.contracts.Submitted(ctx, tx.PGXTx(), companyID, poID, actorID); err != nil {
-				return err
-			}
+		if err := keepsToContracts(ctx, tx.PGXTx()); err != nil {
+			return err
 		}
 		if s.approvalEngine != nil {
 			var owner *int64

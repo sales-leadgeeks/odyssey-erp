@@ -24,13 +24,13 @@ var (
 	ErrNotFound = errors.New("sourcing: not found")
 	// ErrMovedOn refuses to change what somebody else has dealt with meanwhile.
 	ErrMovedOn = errors.New("sourcing: changed meanwhile")
-	// ErrOwnWork refuses somebody who decides about what they wrote themselves.
+	// ErrOwnWork refuses somebody who decides about what they have written into themselves.
 	ErrOwnWork = errors.New("sourcing: own work")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrMovedOn, "Isinya sudah diubah atau diputuskan orang lain; periksa lagi / Somebody else has changed or decided this meanwhile; look again")
-	shared.RegisterUserSafeMessage(ErrOwnWork, "Orang lain harus memutuskannya: Anda yang membuat atau terakhir mengubahnya / Somebody else has to decide: you made it or changed it last")
+	shared.RegisterUserSafeMessage(ErrOwnWork, "Orang lain harus memutuskannya: Anda ikut menulis atau mengajukannya / Somebody else has to decide: you have written or submitted it")
 }
 
 // Actor is who does something, and for which company.
@@ -104,4 +104,33 @@ func (s *Service) rateOf(ctx context.Context, base, currency string, day time.Ti
 	}
 	quote, err := s.rates.Resolve(ctx, base, currency, day)
 	return quote.Rate, err
+}
+
+// rateFinder says what a unit of a currency is worth today in that of the company.
+type rateFinder func(ctx context.Context, base, currency string) (fx.Decimal, error)
+
+func (s *Service) today(ctx context.Context, base, currency string) (fx.Decimal, error) {
+	return s.rateOf(ctx, base, currency, shared.BusinessToday())
+}
+
+// remembering returns a finder that looks rates up and one that knows only what the first has found. A transaction gets
+// the second: it has a connection already, and if all of them wait for another one nobody goes on.
+func (s *Service) remembering() (find, known rateFinder) {
+	type answer struct {
+		rate fx.Decimal
+		err  error
+	}
+	found := map[string]answer{}
+	find = func(ctx context.Context, base, currency string) (fx.Decimal, error) {
+		rate, err := s.today(ctx, base, currency)
+		found[base+currency] = answer{rate, err}
+		return rate, err
+	}
+	known = func(_ context.Context, base, currency string) (fx.Decimal, error) {
+		if one, ok := found[base+currency]; ok {
+			return one.rate, one.err
+		}
+		return fx.Decimal{}, ErrMovedOn // another currency has come in since
+	}
+	return find, known
 }

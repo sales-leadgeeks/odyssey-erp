@@ -17,9 +17,14 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement/sourcing"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
@@ -318,6 +323,126 @@ func TestAnAwardMakesContractsOrNothing(t *testing.T) {
 	q.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',CURRENT_DATE,10000,'MANUAL')`)
 	_, page = q.award(q.chooser, id, url.Values{"supplier_id": {fmt.Sprint(q.near)}})
 	require.Contains(t, page, "The request was awarded")
+}
+
+// TestGoodsAreNotOrderedTwice: a purchase request that somebody has ordered is not asked for again by a form that was
+// opened before, and a draft that asks for it stays tied to it.
+func TestGoodsAreNotOrderedTwice(t *testing.T) {
+	q := newQuoting(t)
+	_, wanted := q.purchasing.request(url.Values{"product": {q.wire}, "qty": {"10"}})
+	q.buyer.tell(fmt.Sprintf("/procurement/prs/%d/submit", wanted), nil)
+	number, line := q.text(`SELECT number FROM prs WHERE id=$1`, wanted), q.text(`SELECT id::text FROM pr_lines WHERE pr_id=$1`, wanted)
+	form := func(terms string) url.Values {
+		return q.request(url.Values{"product": {q.wire}, "qty": {"10"}, "line_note": {""}, "pr_line_id": {line}, "commercial_terms": {terms}})
+	}
+	code, page := q.asker.tell("/procurement/rfqs", form("before"))
+	require.Equal(t, http.StatusSeeOther, code, page)
+	id := q.id(`SELECT MAX(id) FROM rfqs WHERE company_id=$1`, q.company)
+	path := fmt.Sprintf("/procurement/rfqs/%d", id)
+	page = q.asker.do(http.MethodGet, path+"/edit", nil, nil).Body.String()
+	require.Contains(t, page, "Note for the suppliers")
+	require.Contains(t, q.shows("/procurement/prs"), "suppliers read it too")
+	q.buyer.tell("/procurement/pos", url.Values{"pr_id": {fmt.Sprint(wanted)}, "supplier_id": {fmt.Sprint(q.near)}, "expected_warehouse_id": {fmt.Sprint(q.warehouse)}, "currency": {"IDR"}, "product": {q.wire}, "qty": {"10"}, "price": {"1000"}})
+	require.Equal(t, "CLOSED", q.text(`SELECT status FROM prs WHERE id=$1`, wanted))
+
+	for _, address := range []string{path + "/edit", "/procurement/rfqs"} {
+		code, page = q.asker.tell(address, form("after"))
+		require.Equal(t, http.StatusBadRequest, code, address)
+		require.Contains(t, page, "Line 1: purchase request "+number+" has been ordered already", address)
+	}
+	require.Equal(t, "before "+line, q.text(`SELECT r.commercial_terms||' '||l.pr_line_id FROM rfqs r JOIN rfq_lines l ON l.rfq_id=r.id WHERE r.company_id=$1`, q.company), "one draft, as it was")
+	q.asker.tell(path+"/send", url.Values{"was": {q.was(id)}, "once": {fmt.Sprint(rand.Int63())}})
+	q.answer(q.asker, id, q.near, "IDR", nil, "1000")
+	q.answer(q.asker, id, q.far, "IDR", url.Values{"declined": {"1"}})
+	_, page = q.award(q.chooser, id, url.Values{"supplier_id": {fmt.Sprint(q.near)}})
+	require.Contains(t, page, number+" has been ordered already")
+	require.EqualValues(t, 1, q.id(`SELECT COUNT(*) FROM pos WHERE company_id=$1`, q.company))
+}
+
+// TestAnAwardedOrderSaysWhatWasChanged: the draft of an award can be changed, and then it is not what was chosen.
+func TestAnAwardedOrderSaysWhatWasChanged(t *testing.T) {
+	q := newQuoting(t)
+	id, _ := q.sent(nil)
+	q.answer(q.asker, id, q.near, "IDR", nil, "1000", "440")
+	q.answer(q.asker, id, q.far, "IDR", url.Values{"declined": {"1"}})
+	// An award that was made in an earlier release and never submitted there is in nobody's way.
+	q.exec(`INSERT INTO rfq_awards(rfq_id,company_id,status,expected_warehouse_id,created_by) SELECT id,company_id,'DRAFT',$2,created_by FROM rfqs WHERE id=$1`, id, q.warehouse)
+	path := fmt.Sprintf("/procurement/rfqs/%d", id)
+	require.NotContains(t, q.shows(path), "Awarded by")
+	_, page := q.award(q.chooser, id, url.Values{"supplier_id": {fmt.Sprint(q.near)}})
+	require.Contains(t, page, "The request was awarded")
+	require.EqualValues(t, 1, q.id(`SELECT COUNT(*) FROM rfq_awards WHERE rfq_id=$1`, id))
+
+	order := fmt.Sprintf("/procurement/pos/%d", q.id(`SELECT id FROM pos WHERE company_id=$1`, q.company))
+	saved := func(supplier int64, wire, bolt string) string {
+		t.Helper()
+		code, page := q.buyer.tell(order+"/edit", url.Values{"supplier_id": {fmt.Sprint(supplier)}, "expected_warehouse_id": {fmt.Sprint(q.warehouse)}, "currency": {"IDR"}, "product": {q.wire, q.bolt}, "qty": {"10", "4.5"}, "price": {wire, bolt}})
+		require.Equal(t, http.StatusSeeOther, code, page)
+		require.Contains(t, page, path+`"`)
+		return page
+	}
+	page = saved(q.near, "1000", "440")
+	require.NotContains(t, page, "Changed since the award")
+	page = saved(q.near, "1000", "441")
+	require.Contains(t, page, "Changed since the award")
+	require.Contains(t, page, "<span data-verbatim>"+q.bolt+"</span>", "and not the wire")
+	require.NotContains(t, page, "The supplier is not the one that was chosen")
+	page = saved(q.far, "1000", "440")
+	require.Contains(t, page, "The supplier is not the one that was chosen")
+	require.NotContains(t, page, "Price or goods are not those")
+}
+
+// TestSuppliersSeeWhatWasSentToThem: in the portal, neither a draft nor one that was called off before it was sent.
+func TestSuppliersSeeWhatWasSentToThem(t *testing.T) {
+	q := newQuoting(t)
+	member := q.user("guest", q.company)
+	q.exec(`INSERT INTO portal_users(company_id,user_id,portal_type,supplier_id) VALUES($1,$2,'SUPPLIER',$3)`, q.company, member, q.near)
+	guest := q.signIn("guest")
+	callOff := func(id int64) string {
+		_, page := q.asker.tell(fmt.Sprintf("/procurement/rfqs/%d/cancel", id), url.Values{"was": {q.was(id)}, "reason": {"no money"}})
+		require.Contains(t, page, "The request was called off")
+		return q.text(`SELECT number FROM rfqs WHERE id=$1`, id)
+	}
+	q.asker.tell("/procurement/rfqs", q.request(nil))
+	draft := q.id(`SELECT MAX(id) FROM rfqs WHERE company_id=$1`, q.company)
+	require.NotContains(t, guest.portal(t, "requests"), q.text(`SELECT number FROM rfqs WHERE id=$1`, draft))
+	never := callOff(draft)
+	sent, _ := q.sent(nil)
+	known := callOff(sent)
+	page := guest.portal(t, "requests")
+	require.Contains(t, page, known)
+	require.NotContains(t, page, never)
+}
+
+// TestRatesAreKnownBeforeATransaction: with a single connection to the database an order in dollars is awarded and
+// submitted. Looking up its rate on another connection would wait for ever.
+func TestRatesAreKnownBeforeATransaction(t *testing.T) {
+	q := newQuoting(t)
+	contract := q.active(nil)
+	id, _ := q.sent(nil)
+	q.answer(q.asker, id, q.near, "USD", nil, "0.1", "0.04")
+	q.answer(q.asker, id, q.far, "IDR", url.Values{"declined": {"1"}})
+	config := q.pool.Config().Copy()
+	config.MaxConns = 1
+	narrow, err := pgxpool.NewWithConfig(t.Context(), config)
+	require.NoError(t, err)
+	defer narrow.Close()
+	rates := fx.Resolver{Repo: fx.NewRepository(narrow)}
+	orders, suppliers := procurement.NewService(nil, procurement.NewRepository(narrow), nil, nil, nil, nil, nil), sourcing.NewService(narrow, rates)
+	orders.SetRateResolver(rates)
+	orders.SetContracts(suppliers)
+	suppliers.SetOrders(orders)
+	chooser, session := q.id(`SELECT id FROM users WHERE email=$1`, q.email("chooser")), &shared.Session{}
+	session.SetUser(fmt.Sprint(chooser))
+	session.Set("company_id", fmt.Sprint(q.company))
+	ctx, cancel := context.WithTimeout(shared.ContextWithSession(t.Context(), session), 20*time.Second)
+	defer cancel()
+	require.NoError(t, suppliers.AwardRequest(ctx, sourcing.Actor{UserID: chooser, CompanyID: q.company}, id, q.was(id), sourcing.AwardInput{All: q.near, Warehouse: q.warehouse}))
+	order := q.id(`SELECT id FROM pos WHERE company_id=$1`, q.company)
+	q.exec(`UPDATE pos SET supplier_id=$2 WHERE id=$1`, order, q.supplier) // the one with the contract
+	q.exec(`UPDATE po_lines SET price=0.12 WHERE po_id=$1`, order)
+	require.NoError(t, orders.SubmitPurchaseOrder(ctx, q.company, order, chooser))
+	require.Equal(t, fmt.Sprintf("APPROVAL %d 20.00", contract), q.text(`SELECT o.status||' '||v.contract_id||' '||v.variance_percentage FROM pos o JOIN po_contract_variances v ON v.po_id=o.id WHERE o.id=$1`, order))
 }
 
 // TestCoreAwardsThroughItsRoutes: the requests for quotation of v0.10-core go through JSON and the approvals, as before.

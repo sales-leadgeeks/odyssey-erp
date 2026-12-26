@@ -39,8 +39,8 @@ type Querier interface {
 	AddOfferedLine(ctx context.Context, arg AddOfferedLineParams) (int64, error)
 	AddOrderDifference(ctx context.Context, arg AddOrderDifferenceParams) error
 	AddQuotationRequest(ctx context.Context, arg AddQuotationRequestParams) (int64, error)
-	// No row when the product belongs to another company. It stays tied to the line of a purchase request that asks for the
-	// same product.
+	// No row when the product belongs to another company. It is tied to the line of a purchase request that asks for the same
+	// product, whatever became of that: the award refuses to order a second time.
 	AddRequestedLine(ctx context.Context, arg AddRequestedLineParams) (int64, error)
 	// No row when there is one for the month.
 	AddScorecard(ctx context.Context, arg AddScorecardParams) (int64, error)
@@ -73,6 +73,7 @@ type Querier interface {
 	// The average cost of a product in the other warehouses of the company, null
 	// when none of them has it.
 	AverageCostElsewhere(ctx context.Context, arg AverageCostElsewhereParams) (pgtype.Numeric, error)
+	// One of an earlier release that was rejected, or never submitted, chose nobody.
 	AwardOfRequest(ctx context.Context, arg AwardOfRequestParams) (AwardOfRequestRow, error)
 	AwardedOffers(ctx context.Context, arg AwardedOffersParams) ([]int64, error)
 	BankAccountToFeed(ctx context.Context, arg BankAccountToFeedParams) (string, error)
@@ -315,9 +316,9 @@ type Querier interface {
 	DropContractLines(ctx context.Context, contractID int64) error
 	DropLines(ctx context.Context, ids []int64) error
 	DropOfferedLines(ctx context.Context, bidID int64) error
-	// One that was rejected in an earlier release makes room for another.
-	DropRejectedAward(ctx context.Context, arg DropRejectedAwardParams) error
 	DropRequestedLines(ctx context.Context, rfqID int64) error
+	// One that was rejected in an earlier release, or never submitted there, makes room for another.
+	DropUselessAward(ctx context.Context, arg DropUselessAwardParams) error
 	ElimGetRule(ctx context.Context, id int64) (EliminationRule, error)
 	ElimGroupHoldsCompanies(ctx context.Context, arg ElimGroupHoldsCompaniesParams) (bool, error)
 	ElimInsertRule(ctx context.Context, arg ElimInsertRuleParams) (EliminationRule, error)
@@ -1081,6 +1082,7 @@ type Querier interface {
 	// releases never become an order.
 	ProductsToReorder(ctx context.Context, companyID int64) ([]ProductsToReorderRow, error)
 	PublishScorecard(ctx context.Context, arg PublishScorecardParams) error
+	PurchaseRequestOfLine(ctx context.Context, arg PurchaseRequestOfLineParams) (PurchaseRequestOfLineRow, error)
 	// QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
 	// 0 rows means the CAPA changed concurrently (or is not the company's).
 	QMSUpdateCAPAStatus(ctx context.Context, arg QMSUpdateCAPAStatusParams) (int64, error)
@@ -1117,6 +1119,8 @@ type Querier interface {
 	// Somebody has one entry for each permission. Another effect or time, or one that has
 	// ended, gives way to the new entry; the same one again is left for the insert to refuse.
 	ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACLParams) ([]ReplaceDocumentACLRow, error)
+	// The request that an order was awarded for. A draft can be changed after that: other_supplier says that the order goes to
+	// somebody who was not chosen, and changed names the products that were chosen at another price or not at all.
 	RequestOfOrder(ctx context.Context, arg RequestOfOrderParams) (RequestOfOrderRow, error)
 	RequestWasSent(ctx context.Context, arg RequestWasSentParams) error
 	RequestedLines(ctx context.Context, rfqID int64) ([]RequestedLinesRow, error)
@@ -1167,13 +1171,15 @@ type Querier interface {
 	SupplierDocumentTaken(ctx context.Context, arg SupplierDocumentTakenParams) (bool, error)
 	// What suppliers of a company did in a month, one row for each document, with how good that was from 0 to 100. Of all
 	// suppliers, or of one.
-	//   DELIVERY: orders of goods expected in the month; good when all of it had arrived by that day.
+	//   DELIVERY: orders of goods expected in the month; good when all of it had arrived by that day. One that was approved
+	//   after that day says nothing about the supplier, who could not have kept to it.
 	//   QUALITY: receipts of the month; the part that did not go back, on average over their lines, and nothing if an
 	//   inspection of the receipt found something wrong.
 	//   PRICE: orders approved in the month; the part of their lines that cost no more than their contract with its
 	//   tolerance, or without one than the same product cost the last time in the same currency. Lines that can be compared
 	//   with nothing do not count.
-	//   ANSWERS: requests for quotation that ended in the month; good when the supplier answered, be it with a no.
+	//   ANSWERS: requests for quotation that ended in the month and were sent to the supplier, or that it has answered; good
+	//   when it answered, be it with a no. Who had no address, or whose email never left, was not asked.
 	SupplierFacts(ctx context.Context, arg SupplierFactsParams) ([]SupplierFactsRow, error)
 	// =============================================================================
 	// SUPPLIER VISIBILITY

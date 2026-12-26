@@ -1,16 +1,19 @@
 -- name: SupplierFacts :many
 -- What suppliers of a company did in a month, one row for each document, with how good that was from 0 to 100. Of all
 -- suppliers, or of one.
---   DELIVERY: orders of goods expected in the month; good when all of it had arrived by that day.
+--   DELIVERY: orders of goods expected in the month; good when all of it had arrived by that day. One that was approved
+--   after that day says nothing about the supplier, who could not have kept to it.
 --   QUALITY: receipts of the month; the part that did not go back, on average over their lines, and nothing if an
 --   inspection of the receipt found something wrong.
 --   PRICE: orders approved in the month; the part of their lines that cost no more than their contract with its
 --   tolerance, or without one than the same product cost the last time in the same currency. Lines that can be compared
 --   with nothing do not count.
---   ANSWERS: requests for quotation that ended in the month; good when the supplier answered, be it with a no.
+--   ANSWERS: requests for quotation that ended in the month and were sent to the supplier, or that it has answered; good
+--   when it answered, be it with a no. Who had no address, or whose email never left, was not asked.
 WITH due AS (
     SELECT o.id, o.supplier_id, o.number, o.expected_date FROM pos o
     WHERE o.company_id = @company_id::bigint AND (@supplier_id::bigint = 0 OR o.supplier_id = @supplier_id::bigint) AND NOT o.is_service AND o.status IN ('APPROVED', 'CLOSED') AND o.expected_date >= @from_day::date AND o.expected_date < @until_day::date
+        AND ((o.approved_at AT TIME ZONE 'Asia/Jakarta')::date <= o.expected_date OR o.approved_at IS NULL)
 ), needed AS (
     SELECT d.id, l.product_id, SUM(l.qty) AS qty FROM due d JOIN po_lines l ON l.po_id = d.id GROUP BY d.id, l.product_id
 ), came AS (
@@ -48,7 +51,7 @@ WITH due AS (
     SELECT s.supplier_id, 'ANSWERS', 0, r.id, r.number, (r.response_due_at AT TIME ZONE 'Asia/Jakarta')::date, CASE WHEN x.answered THEN 100 ELSE 0 END, CASE WHEN x.answered THEN '' ELSE 'SILENT' END
     FROM rfqs r JOIN rfq_suppliers s ON s.rfq_id = r.id
     CROSS JOIN LATERAL (SELECT s.status = 'DECLINED' OR EXISTS (SELECT 1 FROM rfq_bids b WHERE b.rfq_id = r.id AND b.supplier_id = s.supplier_id AND b.status = 'SUBMITTED') AS answered) x
-    WHERE r.company_id = @company_id::bigint AND (@supplier_id::bigint = 0 OR s.supplier_id = @supplier_id::bigint) AND r.status NOT IN ('DRAFT', 'CANCELLED')
+    WHERE r.company_id = @company_id::bigint AND (@supplier_id::bigint = 0 OR s.supplier_id = @supplier_id::bigint) AND r.status NOT IN ('DRAFT', 'CANCELLED') AND (s.sent_to <> '' OR x.answered)
         AND (r.response_due_at AT TIME ZONE 'Asia/Jakarta')::date >= @from_day::date AND (r.response_due_at AT TIME ZONE 'Asia/Jakarta')::date < @until_day::date
 )
 SELECT f.supplier_id::bigint AS supplier_id, f.kind::text AS kind, f.order_id::bigint AS order_id, f.document_id::bigint AS document_id, f.number::text AS number, f.day::date AS day, f.good::numeric(5,2)::text AS good, f.note::text AS note

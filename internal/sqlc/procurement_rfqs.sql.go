@@ -115,7 +115,7 @@ func (q *Queries) AddQuotationRequest(ctx context.Context, arg AddQuotationReque
 
 const addRequestedLine = `-- name: AddRequestedLine :execrows
 INSERT INTO rfq_lines (rfq_id, product_id, quantity, note, line_order, pr_line_id)
-SELECT r.id, p.id, ($1::text)::numeric, $2::text, $3::int, (SELECT x.id FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = $4::bigint AND x.product_id = p.id AND h.company_id = r.company_id AND h.status = 'SUBMITTED')
+SELECT r.id, p.id, ($1::text)::numeric, $2::text, $3::int, (SELECT x.id FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = $4::bigint AND x.product_id = p.id AND h.company_id = r.company_id)
 FROM rfqs r JOIN products p ON p.company_id = r.company_id OR p.company_id IS NULL WHERE r.id = $5 AND r.company_id = $6 AND p.id = $7
 `
 
@@ -129,8 +129,8 @@ type AddRequestedLineParams struct {
 	ProductID int64  `json:"product_id"`
 }
 
-// No row when the product belongs to another company. It stays tied to the line of a purchase request that asks for the
-// same product.
+// No row when the product belongs to another company. It is tied to the line of a purchase request that asks for the same
+// product, whatever became of that: the award refuses to order a second time.
 func (q *Queries) AddRequestedLine(ctx context.Context, arg AddRequestedLineParams) (int64, error) {
 	result, err := q.db.Exec(ctx, addRequestedLine,
 		arg.Quantity,
@@ -255,7 +255,7 @@ func (q *Queries) AskedSuppliers(ctx context.Context, rfqID int64) ([]AskedSuppl
 }
 
 const awardOfRequest = `-- name: AwardOfRequest :one
-SELECT a.id, a.status, a.kind, a.note, a.created_at, COALESCE(NULLIF(u.name, ''), u.email)::text AS awarder FROM rfq_awards a JOIN users u ON u.id = a.created_by WHERE a.rfq_id = $1 AND a.company_id = $2
+SELECT a.id, a.status, a.kind, a.note, a.created_at, COALESCE(NULLIF(u.name, ''), u.email)::text AS awarder FROM rfq_awards a JOIN users u ON u.id = a.created_by WHERE a.rfq_id = $1 AND a.company_id = $2 AND a.status NOT IN ('DRAFT', 'REJECTED')
 `
 
 type AwardOfRequestParams struct {
@@ -272,6 +272,7 @@ type AwardOfRequestRow struct {
 	Awarder   string             `json:"awarder"`
 }
 
+// One of an earlier release that was rejected, or never submitted, chose nobody.
 func (q *Queries) AwardOfRequest(ctx context.Context, arg AwardOfRequestParams) (AwardOfRequestRow, error) {
 	row := q.db.QueryRow(ctx, awardOfRequest, arg.RfqID, arg.CompanyID)
 	var i AwardOfRequestRow
@@ -410,27 +411,27 @@ func (q *Queries) DropOfferedLines(ctx context.Context, bidID int64) error {
 	return err
 }
 
-const dropRejectedAward = `-- name: DropRejectedAward :exec
-DELETE FROM rfq_awards WHERE rfq_id = $1 AND company_id = $2 AND status = 'REJECTED'
-`
-
-type DropRejectedAwardParams struct {
-	RfqID     int64 `json:"rfq_id"`
-	CompanyID int64 `json:"company_id"`
-}
-
-// One that was rejected in an earlier release makes room for another.
-func (q *Queries) DropRejectedAward(ctx context.Context, arg DropRejectedAwardParams) error {
-	_, err := q.db.Exec(ctx, dropRejectedAward, arg.RfqID, arg.CompanyID)
-	return err
-}
-
 const dropRequestedLines = `-- name: DropRequestedLines :exec
 DELETE FROM rfq_lines WHERE rfq_id = $1
 `
 
 func (q *Queries) DropRequestedLines(ctx context.Context, rfqID int64) error {
 	_, err := q.db.Exec(ctx, dropRequestedLines, rfqID)
+	return err
+}
+
+const dropUselessAward = `-- name: DropUselessAward :exec
+DELETE FROM rfq_awards WHERE rfq_id = $1 AND company_id = $2 AND status IN ('DRAFT', 'REJECTED')
+`
+
+type DropUselessAwardParams struct {
+	RfqID     int64 `json:"rfq_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// One that was rejected in an earlier release, or never submitted there, makes room for another.
+func (q *Queries) DropUselessAward(ctx context.Context, arg DropUselessAwardParams) error {
+	_, err := q.db.Exec(ctx, dropUselessAward, arg.RfqID, arg.CompanyID)
 	return err
 }
 
@@ -703,6 +704,28 @@ func (q *Queries) OrderCameFromAward(ctx context.Context, arg OrderCameFromAward
 	return err
 }
 
+const purchaseRequestOfLine = `-- name: PurchaseRequestOfLine :one
+SELECT h.number, h.status FROM pr_lines x JOIN prs h ON h.id = x.pr_id WHERE x.id = $1 AND x.product_id = $2 AND h.company_id = $3::bigint
+`
+
+type PurchaseRequestOfLineParams struct {
+	ID        int64 `json:"id"`
+	ProductID int64 `json:"product_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type PurchaseRequestOfLineRow struct {
+	Number string `json:"number"`
+	Status string `json:"status"`
+}
+
+func (q *Queries) PurchaseRequestOfLine(ctx context.Context, arg PurchaseRequestOfLineParams) (PurchaseRequestOfLineRow, error) {
+	row := q.db.QueryRow(ctx, purchaseRequestOfLine, arg.ID, arg.ProductID, arg.CompanyID)
+	var i PurchaseRequestOfLineRow
+	err := row.Scan(&i.Number, &i.Status)
+	return i, err
+}
+
 const quotationRequestChanged = `-- name: QuotationRequestChanged :exec
 UPDATE rfqs SET updated_at = NOW() WHERE id = $1 AND company_id = $2
 `
@@ -719,7 +742,10 @@ func (q *Queries) QuotationRequestChanged(ctx context.Context, arg QuotationRequ
 }
 
 const requestOfOrder = `-- name: RequestOfOrder :one
-SELECT r.id, r.number FROM pos o JOIN rfq_awards a ON a.id = o.rfq_award_id JOIN rfqs r ON r.id = a.rfq_id WHERE o.id = $1 AND o.company_id = $2::bigint
+SELECT r.id, r.number, EXISTS (SELECT 1 FROM po_lines l JOIN rfq_award_lines x ON x.id = l.rfq_award_line_id WHERE l.po_id = o.id AND x.supplier_id <> o.supplier_id) AS other_supplier,
+    COALESCE((SELECT STRING_AGG(p.sku, ', ' ORDER BY l.id) FROM po_lines l JOIN products p ON p.id = l.product_id LEFT JOIN (rfq_award_lines x JOIN rfq_bid_lines y ON y.id = x.bid_line_id JOIN rfq_bids b ON b.id = y.bid_id) ON x.id = l.rfq_award_line_id
+        WHERE l.po_id = o.id AND (x.id IS NULL OR l.price <> x.unit_price OR b.currency <> o.currency)), '')::text AS changed
+FROM pos o JOIN rfq_awards a ON a.id = o.rfq_award_id JOIN rfqs r ON r.id = a.rfq_id WHERE o.id = $1 AND o.company_id = $2::bigint
 `
 
 type RequestOfOrderParams struct {
@@ -728,14 +754,23 @@ type RequestOfOrderParams struct {
 }
 
 type RequestOfOrderRow struct {
-	ID     int64  `json:"id"`
-	Number string `json:"number"`
+	ID            int64  `json:"id"`
+	Number        string `json:"number"`
+	OtherSupplier bool   `json:"other_supplier"`
+	Changed       string `json:"changed"`
 }
 
+// The request that an order was awarded for. A draft can be changed after that: other_supplier says that the order goes to
+// somebody who was not chosen, and changed names the products that were chosen at another price or not at all.
 func (q *Queries) RequestOfOrder(ctx context.Context, arg RequestOfOrderParams) (RequestOfOrderRow, error) {
 	row := q.db.QueryRow(ctx, requestOfOrder, arg.OrderID, arg.CompanyID)
 	var i RequestOfOrderRow
-	err := row.Scan(&i.ID, &i.Number)
+	err := row.Scan(
+		&i.ID,
+		&i.Number,
+		&i.OtherSupplier,
+		&i.Changed,
+	)
 	return i, err
 }
 

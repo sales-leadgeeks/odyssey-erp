@@ -16,9 +16,10 @@ import (
 // Contracts knows what was agreed with suppliers (package sourcing). Without it, as in v0.10-core, orders are compared
 // with nothing.
 type Contracts interface {
-	// Submitted notes on the transaction that submits an order under which contracts it is made and how it differs from
-	// them, or refuses it.
-	Submitted(ctx context.Context, tx pgx.Tx, companyID, orderID, actorID int64) error
+	// Submitting gets ready for the transaction that submits an order: it looks up the exchange rates, which would need
+	// another connection there. What it returns is called on that transaction, and notes under which contracts the order
+	// is made and how it differs from them, or refuses it.
+	Submitting(ctx context.Context, companyID, orderID, actorID int64) (func(ctx context.Context, tx pgx.Tx) error, error)
 	// About is what the page of an order shows.
 	About(ctx context.Context, companyID, orderID int64) (OrderContracts, error)
 	// Terms finds what counts today for products in these quantities, each at its place; nil where there is no contract.
@@ -44,12 +45,13 @@ type OrderContracts struct {
 	Stops       bool // the company lets no order be submitted that differs
 	Lines       map[int64]Term
 	Differences []OrderDifference
-	Waiting     bool // somebody has to accept a difference
-	// Made and Submitted are who may not do that.
-	Made, Submitted int64
-	// The request for quotation that the order comes from.
-	RequestID int64
-	Request   string
+	Waiting     bool    // somebody has to accept a difference
+	Wrote       []int64 // who may not do that: they have written or submitted the order
+	// The request for quotation that the order comes from, and whether it still is what was awarded.
+	RequestID     int64
+	Request       string
+	OtherSupplier bool   // than the one that was chosen
+	Changed       string // the products whose price is another, or that were not chosen
 }
 
 // OrderDifference is a line that is dearer than a contract, or not bought where the contract says.
