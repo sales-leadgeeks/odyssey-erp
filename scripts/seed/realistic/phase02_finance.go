@@ -211,6 +211,9 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			// Finished goods leave stock through the account for all of it.
 			"manufacturing.wip.inventory":            "1320",
 			"manufacturing.finished_goods.inventory": "1300",
+			"manufacturing.work.absorbed":            "5200", // Wages that are in the goods
+			"manufacturing.subcontract.cost":         "5300", // Where invoices for services go
+			"manufacturing.variance":                 "5600",
 		}
 
 		for key, accCode := range mappings {

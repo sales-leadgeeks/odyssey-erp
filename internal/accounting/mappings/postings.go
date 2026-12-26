@@ -18,6 +18,7 @@ var (
 	expense    = []string{"EXPENSE"}
 	gain       = []string{"REVENUE", "EXPENSE"}
 	taxes      = []string{"LIABILITY", "ASSET"}
+	absorbed   = []string{"EXPENSE", "LIABILITY"}
 )
 
 // Postings lists every account the posting hooks look up.
@@ -55,6 +56,9 @@ var Postings = []Posting{
 	{"INVENTORY", "inventory.adjustment.loss", "Persediaan / Stock", "Selisih kurang / Loss", expense},
 	{"INVENTORY", "manufacturing.wip.inventory", "Persediaan / Stock", "Barang dalam proses / Work in progress", stock},
 	{"INVENTORY", "manufacturing.finished_goods.inventory", "Persediaan / Stock", "Barang jadi / Finished goods", stock},
+	{"INVENTORY", "manufacturing.work.absorbed", "Persediaan / Stock", "Kerja dan mesin yang masuk biaya barang; kosong = tidak masuk / Work and machines in the cost of goods; empty = left out", absorbed},
+	{"INVENTORY", "manufacturing.subcontract.cost", "Persediaan / Stock", "Langkah produksi yang dikerjakan pemasok; kosong = tidak masuk biaya barang / Steps of production done by suppliers; empty = left out of the cost of goods", absorbed},
+	{"INVENTORY", "manufacturing.variance", "Persediaan / Stock", "Sisa saat perintah produksi ditutup: pembulatan, dan kerja yang tidak menjadi barang; kosong = tetap di barang dalam proses / Left when a production order closes: rounding, and work that became no goods; empty = stays in work in progress", gain},
 
 	{"FX", "fx.realized.gain", "Kurs / Exchange rates", "Laba kurs terealisasi / Realized gain", gain},
 	{"FX", "fx.realized.loss", "Kurs / Exchange rates", "Rugi kurs terealisasi / Realized loss", gain},

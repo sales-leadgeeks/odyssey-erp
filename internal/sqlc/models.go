@@ -3870,6 +3870,25 @@ type MrpOperationDependency struct {
 	PredecessorOperationID int64 `json:"predecessor_operation_id"`
 }
 
+type MrpOperationReport struct {
+	ID             int64              `json:"id"`
+	CompanyID      int64              `json:"company_id"`
+	WorkOrderID    int64              `json:"work_order_id"`
+	OperationID    int64              `json:"operation_id"`
+	SetupMinutes   pgtype.Numeric     `json:"setup_minutes"`
+	RunMinutes     pgtype.Numeric     `json:"run_minutes"`
+	GoodQuantity   pgtype.Numeric     `json:"good_quantity"`
+	ScrapQuantity  pgtype.Numeric     `json:"scrap_quantity"`
+	Finished       bool               `json:"finished"`
+	HourlyRate     pgtype.Numeric     `json:"hourly_rate"`
+	IdempotencyKey pgtype.Text        `json:"idempotency_key"`
+	ReportedBy     int64              `json:"reported_by"`
+	ReportedAt     pgtype.Timestamptz `json:"reported_at"`
+	ReversedBy     pgtype.Int8        `json:"reversed_by"`
+	ReversedAt     pgtype.Timestamptz `json:"reversed_at"`
+	ReversedReason pgtype.Text        `json:"reversed_reason"`
+}
+
 type MrpPlanningRecommendation struct {
 	ID                int64              `json:"id"`
 	RunID             int64              `json:"run_id"`
@@ -3923,6 +3942,7 @@ type MrpProductionEvent struct {
 	Response       []byte             `json:"response"`
 	CreatedBy      int64              `json:"created_by"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	WorkCost       pgtype.Numeric     `json:"work_cost"`
 }
 
 type MrpProductionReceiptCost struct {
@@ -4001,18 +4021,21 @@ type MrpScheduleException struct {
 }
 
 type MrpSubcontractOperation struct {
-	ID               int64              `json:"id"`
-	CompanyID        int64              `json:"company_id"`
-	OperationID      int64              `json:"operation_id"`
-	SupplierID       int64              `json:"supplier_id"`
-	Status           string             `json:"status"`
-	SentQuantity     pgtype.Numeric     `json:"sent_quantity"`
-	SentCost         pgtype.Numeric     `json:"sent_cost"`
-	SentAt           pgtype.Timestamptz `json:"sent_at"`
-	ReceivedQuantity pgtype.Numeric     `json:"received_quantity"`
-	ReceivedAt       pgtype.Timestamptz `json:"received_at"`
-	InspectionID     pgtype.Int8        `json:"inspection_id"`
-	QmsInspectionID  pgtype.Int8        `json:"qms_inspection_id"`
+	ID                 int64              `json:"id"`
+	CompanyID          int64              `json:"company_id"`
+	OperationID        int64              `json:"operation_id"`
+	SupplierID         int64              `json:"supplier_id"`
+	Status             string             `json:"status"`
+	SentQuantity       pgtype.Numeric     `json:"sent_quantity"`
+	SentCost           pgtype.Numeric     `json:"sent_cost"`
+	SentAt             pgtype.Timestamptz `json:"sent_at"`
+	ReceivedQuantity   pgtype.Numeric     `json:"received_quantity"`
+	ReceivedAt         pgtype.Timestamptz `json:"received_at"`
+	InspectionID       pgtype.Int8        `json:"inspection_id"`
+	QmsInspectionID    pgtype.Int8        `json:"qms_inspection_id"`
+	InspectingQuantity pgtype.Numeric     `json:"inspecting_quantity"`
+	RejectedQuantity   pgtype.Numeric     `json:"rejected_quantity"`
+	PoID               pgtype.Int8        `json:"po_id"`
 }
 
 type MrpWipLocation struct {
@@ -4036,6 +4059,7 @@ type MrpWorkCenter struct {
 	CreatedBy           int64              `json:"created_by"`
 	CreatedAt           pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	HourlyRate          pgtype.Numeric     `json:"hourly_rate"`
 }
 
 type MrpWorkCenterCalendarException struct {
@@ -4078,6 +4102,20 @@ type MrpWorkOrder struct {
 	RoutingID                pgtype.Int8        `json:"routing_id"`
 }
 
+type MrpWorkOrderCost struct {
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	WorkOrderID   int64              `json:"work_order_id"`
+	OperationID   int64              `json:"operation_id"`
+	ReportID      pgtype.Int8        `json:"report_id"`
+	SubcontractID pgtype.Int8        `json:"subcontract_id"`
+	Quantity      pgtype.Numeric     `json:"quantity"`
+	Amount        pgtype.Numeric     `json:"amount"`
+	Reverses      pgtype.Int8        `json:"reverses"`
+	CreatedBy     int64              `json:"created_by"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
 type MrpWorkOrderOperation struct {
 	ID                  int64              `json:"id"`
 	CompanyID           int64              `json:"company_id"`
@@ -4104,6 +4142,15 @@ type MrpWorkOrderOperation struct {
 	ScheduleManual      bool               `json:"schedule_manual"`
 	ScheduleSequence    pgtype.Int4        `json:"schedule_sequence"`
 	ScheduledBy         pgtype.Int8        `json:"scheduled_by"`
+}
+
+type MrpWorkOrderRounding struct {
+	WorkOrderID int64              `json:"work_order_id"`
+	CompanyID   int64              `json:"company_id"`
+	Rounding    pgtype.Numeric     `json:"rounding"`
+	Settled     pgtype.Numeric     `json:"settled"`
+	WorkLeft    pgtype.Numeric     `json:"work_left"`
+	ClosedAt    pgtype.Timestamptz `json:"closed_at"`
 }
 
 type Ncr struct {

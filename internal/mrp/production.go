@@ -35,6 +35,7 @@ type OperationReportInput struct {
 	SetupMinutes, RunMinutes, GoodQuantity, ScrapQuantity float64
 	Complete                                              bool
 	Seen                                                  string // what was reported before, as the page had it
+	IdempotencyKey                                        string // of a program, which has no page
 }
 
 type MaterialMovementInput struct {
@@ -55,6 +56,7 @@ type ProductionExecutor struct {
 	accounting ManufacturingAccounting
 	holds      inventory.HoldChecker
 	gates      bool // some steps wait for a decision, if the company says so
+	costs      bool // work and suppliers are part of the cost, if the company has rates and accounts for them
 }
 
 // ManufacturingAccounting posts on the transaction of the production, so that
@@ -65,6 +67,12 @@ type ManufacturingAccounting interface {
 	// PostWIPUsedUp is for material that an order used up without making anything of it.
 	PostWIPUsedUp(ctx context.Context, tx pgx.Tx, movementID, actorID int64, amount float64) error
 	PostWIPToFinishedGoods(ctx context.Context, tx pgx.Tx, eventID, actorID int64, amount float64) error
+	// ProductionCosts says for what else a company has accounts.
+	ProductionCosts(ctx context.Context, tx pgx.Tx, companyID int64) (work, suppliers, differences bool, err error)
+	// PostWorkToWIP takes a negative amount for what is taken back.
+	PostWorkToWIP(ctx context.Context, tx pgx.Tx, costID, actorID int64, amount float64, supplier bool) error
+	// PostProductionVariance is for what an order has left there when it closes.
+	PostProductionVariance(ctx context.Context, tx pgx.Tx, orderID, actorID int64, amount float64) error
 }
 
 func NewProductionExecutor(pool *pgxpool.Pool, stock *inventory.Service) *ProductionExecutor {
@@ -330,7 +338,8 @@ func componentsOf(ctx context.Context, tx pgx.Tx, bomID int64) ([]component, err
 	})
 }
 
-// Complete receives finished goods. They cost what the material did that the recipe needs for them.
+// Complete receives finished goods. They cost what the material did that the recipe needs for them, and their part of the
+// work.
 func (e *ProductionExecutor) Complete(ctx context.Context, input CompletionInput) (WorkOrder, error) {
 	if err := validateCompletionInput(input); err != nil {
 		return WorkOrder{}, err
@@ -452,7 +461,12 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 			}
 		}
 	}
-	if _, err := e.stock.PostAdjustmentTx(ctx, tx, inventory.AdjustmentInput{Code: fmt.Sprintf("MRP-RECEIPT-%d-%d", order.ID, eventID), WarehouseID: order.WarehouseID, ProductID: order.ProductID, LotNumber: lot, ExpiryDate: input.ExpiryDate, Qty: input.Quantity, UnitCost: fx.Prorate(materialCost, 1, input.Quantity, 6),
+	work, err := e.workFor(ctx, tx, order, input.Quantity, materialCost)
+	if err != nil {
+		return err
+	}
+	cost := fx.RoundFloat(materialCost+work, 6)
+	if _, err := e.stock.PostAdjustmentTx(ctx, tx, inventory.AdjustmentInput{Code: fmt.Sprintf("MRP-RECEIPT-%d-%d", order.ID, eventID), WarehouseID: order.WarehouseID, ProductID: order.ProductID, LotNumber: lot, ExpiryDate: input.ExpiryDate, Qty: input.Quantity, UnitCost: fx.Prorate(cost, 1, input.Quantity, 6),
 		Note: "MRP finished goods receipt", ActorID: input.ActorID, RefModule: "MRP", SkipIntegration: true}); err != nil {
 		return err
 	}
@@ -475,13 +489,16 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE mrp_production_events SET response=$1::jsonb WHERE id=$2`, string(response), eventID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE mrp_production_events SET response=$1::jsonb,work_cost=$3 WHERE id=$2`, string(response), eventID, work); err != nil {
 		return err
 	}
 	if e.accounting == nil {
 		return nil
 	}
-	return e.accounting.PostWIPToFinishedGoods(ctx, tx, eventID, input.ActorID, materialCost)
+	if err := e.inCents(ctx, tx, order.CompanyID, order.ID, -1, cost); err != nil {
+		return err
+	}
+	return e.accounting.PostWIPToFinishedGoods(ctx, tx, eventID, input.ActorID, cost)
 }
 
 // producedLot is the number of the lot that finished goods are of, empty for none.
@@ -524,6 +541,11 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 	}
 	var out WorkOrderOperation
 	_, err := e.inOrder(ctx, in.CompanyID, in.WorkOrderID, func(tx pgx.Tx, order *WorkOrder) error {
+		if again, err := reportedBefore(ctx, tx, in); err != nil {
+			return err
+		} else if again {
+			return missing(scanOperation(tx.QueryRow(ctx, `SELECT `+operationFields+` FROM mrp_work_order_operations op WHERE op.id=$1 AND op.work_order_id=$2`, in.OperationID, order.ID), &out))
+		}
 		if order.Status != "RELEASED" && order.Status != "IN_PROGRESS" {
 			return refuse("Perintah produksi ini tidak sedang dikerjakan / Nobody is working on this order")
 		}
@@ -541,10 +563,9 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 				return refuse("Langkah ini baru saja dilaporkan. Periksa angkanya, lalu laporkan lagi bila perlu. / Somebody has just reported on this step. Look at its figures, and report again if you have to.")
 			}
 		}
-		err := tx.QueryRow(ctx, `UPDATE mrp_work_order_operations op SET status=CASE WHEN $4 THEN 'COMPLETED' ELSE 'IN_PROGRESS' END,actual_setup_minutes=actual_setup_minutes+$5,actual_run_minutes=actual_run_minutes+$6,good_quantity=good_quantity+$7,scrap_quantity=scrap_quantity+$8,operator_id=$3,started_at=COALESCE(started_at,NOW()),completed_at=CASE WHEN $4 THEN NOW() END,updated_at=NOW()
+		err := scanOperation(tx.QueryRow(ctx, `UPDATE mrp_work_order_operations op SET status=CASE WHEN $4 THEN 'COMPLETED' ELSE 'IN_PROGRESS' END,actual_setup_minutes=actual_setup_minutes+$5,actual_run_minutes=actual_run_minutes+$6,good_quantity=good_quantity+$7,scrap_quantity=scrap_quantity+$8,operator_id=$3,started_at=COALESCE(started_at,NOW()),completed_at=CASE WHEN $4 THEN NOW() END,updated_at=NOW()
 			WHERE op.id=$1 AND op.work_order_id=$2 AND op.status IN ('READY','IN_PROGRESS')
-			RETURNING op.id,op.company_id,op.work_order_id,COALESCE(op.routing_operation_id,0),op.work_center_id,op.sequence,op.code,op.name,op.status,op.planned_setup_minutes::float8,op.planned_run_minutes::float8,op.actual_setup_minutes::float8,op.actual_run_minutes::float8,op.good_quantity::float8,op.scrap_quantity::float8,op.operator_id`,
-			in.OperationID, order.ID, in.ActorID, in.Complete, in.SetupMinutes, in.RunMinutes, in.GoodQuantity, in.ScrapQuantity).Scan(&out.ID, &out.CompanyID, &out.WorkOrderID, &out.RoutingOperationID, &out.WorkCenterID, &out.Sequence, &out.Code, &out.Name, &out.Status, &out.PlannedSetupMinutes, &out.PlannedRunMinutes, &out.ActualSetupMinutes, &out.ActualRunMinutes, &out.GoodQuantity, &out.ScrapQuantity, &out.OperatorID)
+			RETURNING `+operationFields, in.OperationID, order.ID, in.ActorID, in.Complete, in.SetupMinutes, in.RunMinutes, in.GoodQuantity, in.ScrapQuantity), &out)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return refuse("Langkah ini sudah selesai, atau menunggu langkah sebelumnya / This step is finished, or waits for the one before it")
 		}
@@ -558,10 +579,19 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 				return err
 			}
 		}
+		if err := e.report(ctx, tx, order, in, out.WorkCenterID); err != nil {
+			return err
+		}
 		// The steps are part of what is signed about an order, so it is another version of it now.
 		return setStatus(ctx, tx, order, "IN_PROGRESS")
 	})
 	return out, err
+}
+
+const operationFields = `op.id,op.company_id,op.work_order_id,COALESCE(op.routing_operation_id,0),op.work_center_id,op.sequence,op.code,op.name,op.status,op.planned_setup_minutes::float8,op.planned_run_minutes::float8,op.actual_setup_minutes::float8,op.actual_run_minutes::float8,op.good_quantity::float8,op.scrap_quantity::float8,op.operator_id`
+
+func scanOperation(row pgx.Row, out *WorkOrderOperation) error {
+	return row.Scan(&out.ID, &out.CompanyID, &out.WorkOrderID, &out.RoutingOperationID, &out.WorkCenterID, &out.Sequence, &out.Code, &out.Name, &out.Status, &out.PlannedSetupMinutes, &out.PlannedRunMinutes, &out.ActualSetupMinutes, &out.ActualRunMinutes, &out.GoodQuantity, &out.ScrapQuantity, &out.OperatorID)
 }
 
 // reportedSoFar is what the page of an order remembers of a step.
@@ -791,6 +821,13 @@ func (e *ProductionExecutor) post(ctx context.Context, tx pgx.Tx, moves []move) 
 		if err != nil {
 			return err
 		}
+		sign := -1
+		if m.kind == "ISSUE" {
+			sign = 1
+		}
+		if err := e.inCents(ctx, tx, m.CompanyID, m.WorkOrderID, sign, m.costs); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -802,7 +839,7 @@ const (
 )
 
 // Close ends an order that will make no more. One that made nothing is cancelled. Material that is left went back to the
-// store or was used up.
+// store or was used up. Cents of rounding, and work that no goods have taken, become a difference.
 func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orderID int64, leftover string) (WorkOrder, error) {
 	return e.inOrder(ctx, companyID, orderID, func(tx pgx.Tx, order *WorkOrder) error {
 		if order.Status == "CLOSED" || order.Status == "CANCELLED" {
@@ -812,6 +849,9 @@ func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orde
 			if err := e.decided(ctx, tx, order, EventOrderClose); err != nil {
 				return err
 			}
+		}
+		if err := e.lockRoundings(ctx, tx, companyID); err != nil {
+			return err
 		}
 		held, err := heldMaterial(ctx, tx, order.ID)
 		if err != nil {
@@ -854,6 +894,9 @@ func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orde
 			if err := e.post(ctx, tx, moves); err != nil {
 				return err
 			}
+		}
+		if err := e.settle(ctx, tx, order, actorID); err != nil {
+			return err
 		}
 		status := "CLOSED"
 		if units(order.CompletedQty) == 0 {

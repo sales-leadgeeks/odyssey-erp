@@ -56,8 +56,8 @@ steps that they were released with.
 
 **Material** belongs to its order: it is used, and goes back, from the warehouse and the lots where this order has it. A
 receipt uses what the recipe needs for all pieces made so far, less what was used before, so roundings do not add up, and
-is refused while material is missing. The finished goods cost what that material did. Work and machines are not part of the
-cost.
+is refused while material is missing. The finished goods cost what that material did, and their part of the work; see
+[Cost](#cost).
 A lot that somebody names is the one that moves: if it is not there, or the order does not have it, nothing does. When a
 stock count has found less at the workplace than the order was issued, the order goes on with what is there, and closing
 it leaves the rest to what the count has booked; the audit log says how much was missing.
@@ -68,8 +68,43 @@ or was used up; then its value is an expense (`inventory.adjustment.loss`).
 **Quality holds** (profile `full` only) stop receiving goods and reporting steps until quality releases the order. A hold
 takes effect when the worker has read it, usually within seconds.
 
-**Work done by a supplier** is followed by quantity only. Its invoice is booked under purchasing; its cost does not reach
-the finished goods.
+**Reports** on a step can be taken back one by one, with a reason, by whoever wrote them or somebody with `mrp.manage`, as
+long as the order is open and not on hold. A step that the report had finished is open again and those after it wait; once
+a later step has been worked on, its reports go first. The page points out steps that have reported fewer good pieces than
+goods were received. A program that reports with an `Idempotency-Key` may send the same report again.
+
+**Work done by a supplier** starts with sending the goods, for an agreed cost or with the number of the purchase order for the
+service. They come back at once or in parts, and are accepted or inspected first. What was inspected is accepted, goes back
+to be done again, or is refused, and then nobody pays for it. If the inspection is one of quality, it has to pass first, or
+quality has to release what it held.
+
+## Cost
+
+Goods cost what their material did. Two more things become part of it as soon as a company wants that:
+
+- **Work and machines**: the minutes that people report on a step, times the cost of an hour at its workplace, which is set on
+  `/mrp/wip-locations/manage`. It takes an account for `manufacturing.work.absorbed`, such as the one for wages.
+- **Suppliers**: the agreed cost of a step, for the goods that were accepted. It takes an account for
+  `manufacturing.subcontract.cost`. Use the one that invoices for services go to (`ap.invoice.expense`), so that the two settle
+  each other; the invoice of an order for a service that was named when the goods were sent goes there in any case. What an
+  invoice charges more or less than was agreed stays on that account as an expense.
+
+Both also take an account for `manufacturing.variance`. Without a rate or without these accounts nothing changes: minutes and
+suppliers are written down and cost nothing. They are chosen on the page of the
+[account mapping](../reference/account-mapping.md); `v0.10-core` has neither.
+
+What enters work in progress is posted at that moment, in cents: a report, accepted goods, and their opposite when a report is
+taken back. A receipt of goods takes their part of it: for each step what was reported so far, divided by the good pieces
+that were reported there, or by those of the whole order if nobody said how many. The last goods take what is left. Minutes
+that are taken back after goods have taken them come off the next goods, but goods never cost less than nothing.
+
+When an order closes, what is left of its work goes to `manufacturing.variance`: the work for pieces that were never made, for
+example. So do the cents that come together because every journal is rounded; without that account they stay in work in
+progress, as before, until an order closes when there is one. Costs of a supplier that come after the order has closed are an
+expense, as the invoice says.
+
+The page of an order shows these amounts to people with `mrp.manage`. Rates hold from the next report on. The program does not
+work out rates, spread overheads or compare with a standard cost: what an hour costs is for the company to decide.
 
 ## Decisions
 
@@ -154,9 +189,13 @@ Inspections, nonconformities, actions and holds that a program sends here become
 code, disposition and measurements of an inspection are kept in its description, and an outcome of `PASSED`, `FAILED` or
 `HOLD` is recorded as its result; goods that failed are put on hold.
 
+`POST /mrp/work-orders/{id}/reports/{report}/take-back` takes a `reason`. `POST /mrp/subcontract-operations` takes `cost` or
+`service_order`; `…/{id}/receive` takes `inspect` or an `inspection_id`, and `…/{id}/judge` the quantities `accepted`, `back` and
+`refused`.
+
 ## Not covered
 
-- Cost of work and machines, and what a supplier charges for a step, in the cost of the goods.
+- Standard costs, and overheads other than in the cost of an hour. Changing the cost of goods that were received already.
 - Planning on a timetable, across warehouses, or for goods that several companies share.
 - Decisions about single steps of an order, about splitting or moving them, and about releasing quality holds, which has its
   own right (`qms.hold.manage`).

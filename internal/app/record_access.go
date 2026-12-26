@@ -157,6 +157,7 @@ var pathRecords = map[string]string{
 	"/mrp/work-centers/{id}":                                ownedBy("mrp_work_centers"),
 	"/mrp/work-orders/{id}":                                 ownedBy("mrp_work_orders"),
 	"/mrp/work-orders/{id}/operations/{operationID}":        ownedBy("mrp_work_order_operations"),
+	"/mrp/work-orders/{id}/reports/{reportID}":              ownedBy("mrp_operation_reports"),
 	"/payroll/payslips/{id}":                                ownerOfPayslip,
 	"/payroll/recurring/{id}":                               ownedThrough("payroll_recurring_components", "component_id", "payroll_components"),
 	"/payroll/settings/annual-rules/{id}":                   ownedBy("payroll_annual_tax_rules"),

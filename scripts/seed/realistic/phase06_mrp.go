@@ -100,24 +100,26 @@ func seedPhase06MRP(ctx context.Context, sctx *SeedContext) error {
 			code     string
 			name     string
 			capacity float64
+			rate     float64 // of an hour, in rupiah
 		}{
-			{"WC-SMT-01", "SMT Pick-and-Place Line 1 (Cleanroom)", 16.0},
-			{"WC-ASY-01", "Sub-assembly & Hand Soldering Line", 16.0},
-			{"WC-TST-01", "Final QA & 24h Burn-in Chamber Station", 16.0},
+			{"WC-SMT-01", "SMT Pick-and-Place Line 1 (Cleanroom)", 16.0, 350000},
+			{"WC-ASY-01", "Sub-assembly & Hand Soldering Line", 16.0, 120000},
+			{"WC-TST-01", "Final QA & 24h Burn-in Chamber Station", 16.0, 90000},
 		}
 
 		wcMap := make(map[string]int64)
 		for _, wc := range workCenters {
 			var wcID int64
 			err := tx.QueryRow(ctx, `
-				INSERT INTO mrp_work_centers (company_id, code, name, capacity_hours_per_day, active, created_by, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, TRUE, $5, NOW(), NOW())
+				INSERT INTO mrp_work_centers (company_id, code, name, capacity_hours_per_day, active, created_by, created_at, updated_at, hourly_rate)
+				VALUES ($1, $2, $3, $4, TRUE, $5, NOW(), NOW(), $6)
 				ON CONFLICT (company_id, code) DO UPDATE SET
 					name = EXCLUDED.name,
+					hourly_rate = EXCLUDED.hourly_rate,
 					capacity_hours_per_day = EXCLUDED.capacity_hours_per_day,
 					active = TRUE,
 					updated_at = NOW()
-				RETURNING id`, companyID, wc.code, wc.name, wc.capacity, prodMgrID).Scan(&wcID)
+				RETURNING id`, companyID, wc.code, wc.name, wc.capacity, prodMgrID, wc.rate).Scan(&wcID)
 			if err != nil {
 				return fmt.Errorf("upsert mrp_work_center %q: %w", wc.code, err)
 			}
@@ -158,7 +160,7 @@ func seedPhase06MRP(ctx context.Context, sctx *SeedContext) error {
 			name     string
 			wcCode   string
 			setupMin float64
-			runMin   float64
+			runMin   float64 // for ten pieces
 			yieldPct float64
 		}
 
@@ -229,16 +231,17 @@ func seedPhase06MRP(ctx context.Context, sctx *SeedContext) error {
 				wcID := wcMap[op.wcCode]
 				var opID int64
 				err := tx.QueryRow(ctx, `
-					INSERT INTO mrp_routing_operations (routing_id, work_center_id, sequence, code, name, setup_minutes, run_minutes, yield_pct)
-					VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+					INSERT INTO mrp_routing_operations (routing_id, work_center_id, sequence, code, name, setup_minutes, run_minutes, yield_pct, per_piece)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
 					ON CONFLICT (routing_id, sequence) DO UPDATE SET
 						work_center_id = EXCLUDED.work_center_id,
 						code = EXCLUDED.code,
 						name = EXCLUDED.name,
 						setup_minutes = EXCLUDED.setup_minutes,
 						run_minutes = EXCLUDED.run_minutes,
-						yield_pct = EXCLUDED.yield_pct
-					RETURNING id`, rID, wcID, op.sequence, op.code, op.name, op.setupMin, op.runMin, op.yieldPct).Scan(&opID)
+						yield_pct = EXCLUDED.yield_pct,
+						per_piece = TRUE
+					RETURNING id`, rID, wcID, op.sequence, op.code, op.name, op.setupMin, op.runMin/10, op.yieldPct).Scan(&opID)
 				if err != nil {
 					return fmt.Errorf("upsert mrp_routing_operation %q (seq %d): %w", op.code, op.sequence, err)
 				}

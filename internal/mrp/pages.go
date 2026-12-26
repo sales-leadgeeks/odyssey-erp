@@ -139,6 +139,7 @@ type orderStep struct {
 	Good, Scrap                   string
 	Start, End                    *time.Time
 	Waits, Seen                   string
+	Behind                        bool // more goods were received than this step has reported
 }
 
 func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +186,8 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		steps, err := rowsOf[orderStep](ctx, h, `SELECT s.id,s.sequence,s.code,s.name,c.name,s.status,(s.planned_setup_minutes+s.planned_run_minutes)::float8,(s.actual_setup_minutes+s.actual_run_minutes)::float8,TRIM_SCALE(s.good_quantity)::text,TRIM_SCALE(s.scrap_quantity)::text,s.scheduled_start_at,s.scheduled_end_at,
-				COALESCE((SELECT STRING_AGG(b.name,', ' ORDER BY b.sequence) FROM mrp_operation_dependencies d JOIN mrp_work_order_operations b ON b.id=d.predecessor_operation_id AND b.status<>'COMPLETED' WHERE d.operation_id=s.id),''),`+reportedSoFar+`
+				COALESCE((SELECT STRING_AGG(b.name,', ' ORDER BY b.sequence) FROM mrp_operation_dependencies d JOIN mrp_work_order_operations b ON b.id=d.predecessor_operation_id AND b.status<>'COMPLETED' WHERE d.operation_id=s.id),''),`+reportedSoFar+`,
+				(SELECT SUM(x.good_quantity) FROM mrp_work_order_operations x WHERE x.work_order_id=s.work_order_id AND COALESCE(x.routing_operation_id,-x.id)=COALESCE(s.routing_operation_id,-s.id))<(SELECT o.completed_qty FROM mrp_work_orders o WHERE o.id=s.work_order_id)
 			FROM mrp_work_order_operations s JOIN mrp_work_centers c ON c.id=s.work_center_id WHERE s.work_order_id=$1 AND s.company_id=$2 ORDER BY s.sequence`, id, company)
 		if err != nil {
 			return nil, err
@@ -209,12 +211,51 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			Step, Supplier, Sent, Received, Status string
 			Left                                   string
 			SentAt                                 time.Time
+			Inspecting, Refused                    string
+			OrderID                                *int64 // for the service
+			OrderNumber                            string
+			Cost                                   float64
+			Out, Judging                           bool
 		}
-		outside, err := rowsOf[sent](ctx, h, `SELECT x.id,o.name,s.name,TRIM_SCALE(x.sent_quantity)::text,TRIM_SCALE(x.received_quantity)::text,x.status,TRIM_SCALE(GREATEST(x.sent_quantity-x.received_quantity,0))::text,x.sent_at FROM mrp_subcontract_operations x JOIN mrp_work_order_operations o ON o.id=x.operation_id JOIN suppliers s ON s.id=x.supplier_id WHERE o.work_order_id=$1 AND x.company_id=$2 ORDER BY x.id`, id, company)
+		outside, err := rowsOf[sent](ctx, h, `SELECT x.id,o.name,s.name,TRIM_SCALE(x.sent_quantity)::text,TRIM_SCALE(x.received_quantity)::text,x.status,TRIM_SCALE(GREATEST(x.sent_quantity-x.received_quantity-x.rejected_quantity,0))::text,x.sent_at,
+				TRIM_SCALE(x.inspecting_quantity)::text,TRIM_SCALE(x.rejected_quantity)::text,p.id,COALESCE(p.number,''),x.sent_cost::float8,x.sent_quantity>x.received_quantity+x.rejected_quantity,x.inspecting_quantity>0
+			FROM mrp_subcontract_operations x JOIN mrp_work_order_operations o ON o.id=x.operation_id JOIN suppliers s ON s.id=x.supplier_id LEFT JOIN pos p ON p.id=x.po_id AND p.company_id=x.company_id WHERE o.work_order_id=$1 AND x.company_id=$2 ORDER BY x.id`, id, company)
 		if err != nil {
 			return nil, err
 		}
 		suppliers, err := choices.NewService(h.pool).Suppliers(ctx, company)
+		if err != nil {
+			return nil, err
+		}
+		user, _, _ := ids(r)
+		type reported struct {
+			ID                   int64
+			At                   time.Time
+			Step                 string
+			Minutes, Good, Scrap string
+			Finished             bool
+			By                   string
+			Own                  bool
+			Cost                 float64
+			Reversed             *time.Time
+			ReversedBy, Reason   string
+		}
+		reports, err := rowsOf[reported](ctx, h, `SELECT t.id,t.reported_at,s.name,TRIM_SCALE(t.setup_minutes+t.run_minutes)::text,TRIM_SCALE(t.good_quantity)::text,TRIM_SCALE(t.scrap_quantity)::text,t.finished,COALESCE(NULLIF(u.name,''),u.email,''),t.reported_by=$3,
+				COALESCE((SELECT c.amount FROM mrp_work_order_costs c WHERE c.report_id=t.id AND c.reverses IS NULL),0)::float8,t.reversed_at,COALESCE(NULLIF(b.name,''),b.email,''),COALESCE(t.reversed_reason,'')
+			FROM mrp_operation_reports t JOIN mrp_work_order_operations s ON s.id=t.operation_id JOIN users u ON u.id=t.reported_by LEFT JOIN users b ON b.id=t.reversed_by WHERE t.work_order_id=$1 AND t.company_id=$2 ORDER BY t.id DESC LIMIT 200`, id, company, user)
+		if err != nil {
+			return nil, err
+		}
+		// What it has cost so far. Goods are those that were received; Left is work that they have not taken.
+		type sums struct{ Material, Work, Suppliers, InGoods, Left, Each, Difference float64 }
+		costs, err := rowsOf[sums](ctx, h, `WITH x AS (SELECT COALESCE((SELECT SUM(c.extended_amount) FROM mrp_production_receipt_costs c JOIN mrp_production_events e ON e.id=c.production_event_id WHERE e.work_order_id=$1),0) AS material,
+				COALESCE((SELECT SUM(amount) FILTER (WHERE report_id IS NOT NULL) FROM mrp_work_order_costs WHERE work_order_id=$1),0) AS work,COALESCE((SELECT SUM(amount) FILTER (WHERE subcontract_id IS NOT NULL) FROM mrp_work_order_costs WHERE work_order_id=$1),0) AS suppliers,
+				COALESCE((SELECT SUM(work_cost) FROM mrp_production_events WHERE work_order_id=$1),0) AS taken,COALESCE((SELECT work_left+settled FROM mrp_work_order_roundings WHERE work_order_id=$1 AND closed_at IS NOT NULL),0) AS difference,(SELECT completed_qty FROM mrp_work_orders WHERE id=$1 AND company_id=$2) AS made)
+			SELECT material::float8,work::float8,suppliers::float8,(material+taken)::float8,(work+suppliers-taken)::float8,COALESCE((material+taken)/NULLIF(made,0),0)::float8,difference::float8 FROM x`, id, company)
+		if err != nil {
+			return nil, err
+		}
+		booked, err := h.booked(ctx, company)
 		if err != nil {
 			return nil, err
 		}
@@ -225,11 +266,26 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		centers, err := rowsOf[choices.Option](ctx, h, `SELECT id,code,name FROM mrp_work_centers WHERE company_id=$1 AND active ORDER BY name,id`, company)
-		return map[string]any{"Gates": gates, "Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
+		return map[string]any{"Gates": gates, "Reports": reports, "Costs": costs[0], "Booked": booked, "Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
 			"Open":     order.Status == "RELEASED" || order.Status == "IN_PROGRESS",
 			"HasLeft":  slices.ContainsFunc(materials, func(m orderMaterial) bool { return m.HasLeft }),
 			"Holdable": h.HoldCheckerConfigured()}, err
 	})
+}
+
+// booked says what is part of the cost of goods in a company.
+type booked struct{ Work, Suppliers bool }
+
+func (h *Handler) booked(ctx context.Context, company int64) (b booked, err error) {
+	if h.executor == nil {
+		return b, nil
+	}
+	err = pgx.BeginTxFunc(ctx, h.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		c, err := h.executor.costing(ctx, tx, company)
+		b = booked{c.work, c.suppliers}
+		return err
+	})
+	return b, err
 }
 
 type recipe struct {
@@ -351,13 +407,14 @@ func (h *Handler) workplacesPage(w http.ResponseWriter, r *http.Request) {
 			ID                int64
 			Code, Name, Hours string
 			Active            bool
+			Rate              string
 		}
 		type full struct {
 			center
 			Shifts   []shift
 			Specials []special
 		}
-		centers, err := rowsOf[center](ctx, h, `SELECT id,code,name,TRIM_SCALE(capacity_hours_per_day)::text,active FROM mrp_work_centers WHERE company_id=$1 ORDER BY active DESC,name,id LIMIT 200`, company)
+		centers, err := rowsOf[center](ctx, h, `SELECT id,code,name,TRIM_SCALE(capacity_hours_per_day)::text,active,COALESCE(TRIM_SCALE(hourly_rate)::text,'') FROM mrp_work_centers WHERE company_id=$1 ORDER BY active DESC,name,id LIMIT 200`, company)
 		if err != nil {
 			return nil, err
 		}
@@ -379,8 +436,12 @@ func (h *Handler) workplacesPage(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
+		booked, err := h.booked(ctx, company)
+		if err != nil {
+			return nil, err
+		}
 		warehouses, err := choices.NewService(h.pool).Warehouses(ctx, company)
-		return map[string]any{"Centers": list, "Places": places, "Warehouses": warehouses}, err
+		return map[string]any{"Centers": list, "Places": places, "Warehouses": warehouses, "Booked": booked, "Rated": slices.ContainsFunc(centers, func(c center) bool { return c.Rate != "" })}, err
 	})
 }
 

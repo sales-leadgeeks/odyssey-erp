@@ -36,6 +36,7 @@ type Handler struct {
 	compliance GovernanceStore
 	decisions  *DecisionService
 	gates      bool
+	costs      bool
 	templates  *view.Engine
 	csrf       *shared.CSRFManager
 	qms        QMSService
@@ -75,11 +76,19 @@ func (h *Handler) SetDecisionGates(on bool) {
 	}
 }
 
+// SetProductionCosts lets the minutes at workplaces and the work of suppliers become part of the cost of goods.
+func (h *Handler) SetProductionCosts(on bool) {
+	h.costs = on
+	if h.executor != nil {
+		h.executor.costs = on
+	}
+}
+
 func (h *Handler) SetInventoryService(stock *inventory.Service) {
 	h.stock = stock
 	h.executor = NewProductionExecutor(h.pool, stock)
 	h.executor.SetHoldChecker(h.holds)
-	h.executor.gates = h.gates
+	h.executor.gates, h.executor.costs = h.gates, h.costs
 }
 func (h *Handler) SetQMSService(qms QMSService) {
 	h.qms = qms
@@ -165,6 +174,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		post(r, "/work-orders/{id}/start", http.StatusOK, "mrp.work_order.start", "Produksi dimulai / Production has started", h.start)
 		post(r, "/work-orders/{id}/complete", http.StatusOK, "mrp.work_order.complete", "Tersimpan / Saved", h.complete)
 		post(r, "/work-orders/{id}/operations/{operationID}/report", http.StatusOK, "mrp.work_order.report", "Laporan disimpan / The report was saved", h.reportOperation)
+		post(r, "/work-orders/{id}/reports/{reportID}/take-back", http.StatusOK, "mrp.work_order.unreport", "Laporan ditarik kembali / The report was taken back", h.takeBackReport)
 		post(r, "/work-orders/{id}/materials/issue", http.StatusNoContent, "mrp.work_order.issue", "Bahan dikeluarkan / The material was issued", h.moveMaterial(false))
 		post(r, "/work-orders/{id}/materials/return", http.StatusNoContent, "mrp.work_order.return", "Bahan dikembalikan / The material went back", h.moveMaterial(true))
 	})
@@ -195,6 +205,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		post(r, "/wip-locations/{id}/deactivate", http.StatusNoContent, "mrp.wip_location.deactivate", "Tidak dipakai lagi / Not in use any more", h.deactivateWIPLocation)
 		post(r, "/subcontract-operations", http.StatusCreated, "mrp.subcontract.send", "Dikirim ke pemasok / Sent to the supplier", h.createSubcontractOperation)
 		post(r, "/subcontract-operations/{id}/receive", http.StatusNoContent, "mrp.subcontract.receive", "Diterima dari pemasok / Received from the supplier", h.receiveSubcontractOperation)
+		post(r, "/subcontract-operations/{id}/judge", http.StatusNoContent, "mrp.subcontract.judge", "Hasil pemeriksaan disimpan / The outcome of the inspection was saved", h.judgeSubcontractOperation)
 		post(r, "/inspections", http.StatusAccepted, "mrp.quality.inspection", "Pemeriksaan diminta / The inspection was asked for", h.createInspection)
 		post(r, "/inspection-plans", http.StatusAccepted, "mrp.quality.plan", "Rencana pemeriksaan diminta / The inspection plan was asked for", h.createInspectionPlan)
 		post(r, "/quality-holds", http.StatusAccepted, "mrp.quality.hold", "Penahanan diminta; berlaku sebentar lagi / The hold was asked for and takes effect shortly", h.createQualityHold)
@@ -255,11 +266,11 @@ func (h *Handler) orPage(program, page http.HandlerFunc) http.HandlerFunc {
 var body = shared.FormBody{
 	Names: []string{"product_id", "warehouse_id", "wip_warehouse_id", "work_center_id", "bom_id", "operation_id", "lot_id", "serial_id", "produced_lot_id", "produced_serial_id", "supplier_id", "work_order_id", "routing_operation_id", "inspection_id", "plan_id", "ncr_id", "owner_id",
 		"product", "number", "code", "name", "version", "effective_from", "change_reason", "scrap_pct", "capacity_hours_per_day", "weekday", "start", "end", "capacity_hours", "date", "type", "note", "active", "change", "remove", "order_type", "lead_days", "safety_stock", "lot_sizing", "lot_quantity", "inactive",
-		"as_of_date", "as_of", "run_minutes", "setup_minutes", "good_quantity", "scrap_quantity", "complete", "action", "comment", "quantity", "cost", "lot_number", "expiry_date", "idempotency_key", "close", "leftover", "planned_qty", "planned_start", "planned_due",
+		"as_of_date", "as_of", "run_minutes", "setup_minutes", "good_quantity", "scrap_quantity", "complete", "action", "comment", "quantity", "cost", "service_order", "inspect", "accepted", "back", "refused", "hourly_rate", "lot_number", "expiry_date", "idempotency_key", "close", "leftover", "planned_qty", "planned_start", "planned_due",
 		"record_type", "requires_signature", "retention_days", "approver_role", "description", "reason", "result", "status", "defect_code", "disposition", "due_date", "required",
 		"line_product_id", "line_product", "line_quantity", "line_scrap_pct", "line_lot_id", "line_lot", "line_operation_id",
 		"step_work_center_id", "step_sequence", "step_code", "step_name", "step_setup_minutes", "step_run_minutes", "step_yield_pct", "step_per_piece"},
-	Amounts: []string{"scrap_pct", "capacity_hours_per_day", "capacity_hours", "safety_stock", "lot_quantity", "run_minutes", "setup_minutes", "good_quantity", "scrap_quantity", "quantity", "cost", "planned_qty", "line_quantity", "line_scrap_pct", "step_setup_minutes", "step_run_minutes", "step_yield_pct"},
+	Amounts: []string{"scrap_pct", "capacity_hours_per_day", "capacity_hours", "safety_stock", "lot_quantity", "run_minutes", "setup_minutes", "good_quantity", "scrap_quantity", "quantity", "cost", "accepted", "back", "refused", "hourly_rate", "planned_qty", "line_quantity", "line_scrap_pct", "step_setup_minutes", "step_run_minutes", "step_yield_pct"},
 	Lists:   map[string]string{"lines": "line_", "operations": "step_"},
 }
 

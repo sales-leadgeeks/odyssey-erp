@@ -58,6 +58,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		{"AP", "ap.invoice.expense"}, {"AP", "ap.invoice.ap"}, {"AP", "ap.payment.ap"}, {"AP", "ap.payment.cash"}, {"AP", "ap.debit_note.ap"}, {"AP", "ap.debit_note.expense"},
 		{"GRN", "grn.inventory"}, {"GRN", "grn.grir"}, {"POS", "pos.cash"}, {"POS", "pos.sales"}, {"POS", "pos.difference"},
 		{"INVENTORY", "inventory.adjustment.inventory"}, {"INVENTORY", "inventory.adjustment.gain"}, {"INVENTORY", "inventory.adjustment.loss"}, {"INVENTORY", "manufacturing.wip.inventory"}, {"INVENTORY", "manufacturing.finished_goods.inventory"},
+		{"INVENTORY", "manufacturing.work.absorbed"}, {"INVENTORY", "manufacturing.variance"},
 		{"FX", "fx.realized.gain"}, {"FX", "fx.realized.loss"}, {"FX", "fx.revaluation.gain"}, {"FX", "fx.revaluation.loss"},
 	} {
 		target := debit
@@ -161,6 +162,16 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.PostWIPToFinishedGoods(ctx, tx, event, user, 7)
 		})
+		center := f.id(`INSERT INTO mrp_work_centers(company_id,code,name,capacity_hours_per_day,created_by) VALUES($1,'c','c',8,$2) RETURNING id`, company, user)
+		step := f.id(`INSERT INTO mrp_work_order_operations(company_id,work_order_id,work_center_id,sequence,code,name) VALUES($1,$2,$3,1,'s','s') RETURNING id`, company, order, center)
+		report := f.id(`INSERT INTO mrp_operation_reports(company_id,work_order_id,operation_id,setup_minutes,run_minutes,good_quantity,scrap_quantity,finished,reported_by) VALUES($1,$2,$3,0,1,0,0,FALSE,$4) RETURNING id`, company, order, step, user)
+		work := f.id(`INSERT INTO mrp_work_order_costs(company_id,work_order_id,operation_id,report_id,amount,created_by) VALUES($1,$2,$3,$4,7,$5) RETURNING id`, company, order, step, report, user)
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.PostWorkToWIP(ctx, tx, work, user, 7, false)
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.PostProductionVariance(ctx, tx, order, user, 7)
+		})
 
 		// Movements of stock: a count, goods sent back to a supplier, and goods that came
 		// back from a customer.
@@ -182,8 +193,8 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	}
 
 	want := posted()
-	// What the migration finds companies for. Refunds, revaluations and what the till posts besides its sales are younger, and always had one.
-	const old = `source_module NOT IN ('AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK')`
+	// What the migration finds companies for. Refunds, revaluations, what the till posts besides its sales, and the work in production are younger, and always had one.
+	const old = `source_module NOT IN ('AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK','MRP.WORK','MRP.VARIANCE')`
 	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id IN (SELECT id FROM journal_entries WHERE id>$1 AND `+old+`)`, first)
 	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1 AND `+old, first)
 	// Nobody can tell whose this one is.

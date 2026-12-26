@@ -697,7 +697,8 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 // posted by a release or an installation without that journal, or without
 // converting a foreign currency. With receipts of both kinds it is divided by what
 // of them the other invoices of the order have left. A service, and an invoice that
-// names neither a receipt nor an order, is an expense. rate converts the currency of
+// names neither a receipt nor an order, is an expense; one for a step of production settles what that step was credited
+// to. rate converts the currency of
 // the invoice.
 func (h *Hooks) goods(ctx context.Context, tx pgx.Tx, invoiceID, grnID, poID int64, document string, amount, rate float64) ([]share, error) {
 	all := func(module, key string) ([]share, error) {
@@ -716,6 +717,11 @@ func (h *Hooks) goods(ctx context.Context, tx pgx.Tx, invoiceID, grnID, poID int
 		return nil, err
 	}
 	if service {
+		if made, err := h.forProduction(ctx, tx, poID); err != nil {
+			return nil, err
+		} else if made {
+			return all("INVENTORY", subcontractCost)
+		}
 		return all("AP", document+".expense")
 	}
 	var booked, unbooked float64
