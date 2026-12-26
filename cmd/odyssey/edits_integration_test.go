@@ -165,6 +165,7 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/logistics/fleets/{id}/edit":   {"fleets", of("fleets", "company_id=$1"), "notes"},
 		"/logistics/vehicles/{id}/edit": {"vehicles", of("vehicles", "company_id=$1"), "notes"},
 		"/logistics/drivers/{id}/edit":  {"drivers", of("drivers", "company_id=$1"), "notes"},
+		"/logistics/freight/{id}/edit":  {"freight_charges", `INSERT INTO freight_charges(company_id,number,source,origin_city,destination_city,base_charge,freight_total,currency,carrier_id,created_by) SELECT $1,'EDITED','BILL','','',5,5,'IDR',(SELECT MAX(id) FROM carriers WHERE company_id=$1),(SELECT MAX(id) FROM users WHERE name='editor') RETURNING id`, "notes"},
 		"/logistics/trips/{id}/edit":    {"trips", `INSERT INTO trips(company_id,trip_number,vehicle_id,driver_id,created_by) SELECT $1,'EDITED',(SELECT MAX(id) FROM vehicles WHERE company_id=$1),(SELECT MAX(id) FROM drivers WHERE company_id=$1 AND status='ACTIVE'),(SELECT MAX(id) FROM users WHERE name='editor') RETURNING id`, "notes"},
 		"/hr/performance/reviews/{pid}/goals/{gid}/update": {"hr_performance_goals", `WITH c AS (INSERT INTO hr_performance_cycles(company_id,name,period_start,period_end,self_review_due,manager_review_due,status) VALUES($1,'Edited',CURRENT_DATE,CURRENT_DATE+30,CURRENT_DATE+40,CURRENT_DATE+50,'ACTIVE') RETURNING id),
 			p AS (INSERT INTO hr_performance_participants(company_id,cycle_id,employee_id) SELECT $1,c.id,(SELECT MAX(id) FROM hr_employees WHERE company_id=$1 AND status='ACTIVE') FROM c RETURNING id)

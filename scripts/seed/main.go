@@ -166,6 +166,7 @@ var devMappings = map[string]string{
 	"ar.invoice.ar": "1210", "ar.payment.ar": "1210", "ar.invoice.revenue": "4100", "ar.invoice.tax": "2120", "ar.payment.cash": "1120", "ar.return.cogs": "5100",
 	"pos.cash": "1110", "pos.card": "1140", "pos.transfer": "1140", "pos.fee": "5300", "pos.difference": "5300", "pos.sales": "4100",
 	"grn.inventory": "1300", "grn.grir": "2140", "grn.variance": "5300",
+	"freight.accrued": "2150", "freight.difference": "5100", "freight.expense": "5200", "freight.own": "5200",
 	"ap.invoice.ap": "2110", "ap.payment.ap": "2110", "ap.debit_note.ap": "2110", "ap.invoice.expense": "5200", "ap.debit_note.expense": "5200", "ap.invoice.inventory": "1300", "ap.debit_note.inventory": "1300",
 	"ap.invoice.tax_input": "1230", "ap.payment.cash": "1120", "ap.payment.fee": "5300", "ap.payment.fx_loss": "5300",
 	"inventory.adjustment.inventory": "1300", "inventory.adjustment.gain": "4200", "inventory.adjustment.loss": "5300", "inventory.maintenance.expense": "5200", "inventory.transfer.in_transit": "1350", "manufacturing.wip.inventory": "1300", "manufacturing.finished_goods.inventory": "1300",
@@ -852,6 +853,7 @@ func seedAccounting(ctx context.Context, pool *pgxpool.Pool) error {
 		{"2120", "Hutang Pajak", "LIABILITY", nil},
 		{"2130", "Hutang Gaji", "LIABILITY", nil},
 		{"2140", "Barang Diterima Belum Ditagih", "LIABILITY", nil},
+		{"2150", "Biaya Pengiriman Belum Ditagih", "LIABILITY", nil},
 		// Equity
 		{"3000", "EKUITAS", "EQUITY", nil},
 		{"3100", "Modal Disetor", "EQUITY", nil},

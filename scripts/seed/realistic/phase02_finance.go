@@ -65,6 +65,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			{"2310", "Hutang Gaji & Upah (Payroll Payable)", "LIABILITY", "2300"},
 			{"2320", "Hutang BPJS Kesehatan & Ketenagakerjaan", "LIABILITY", "2300"},
 			{"2400", "Hutang Penerimaan Barang Belum Ditagih (GR/IR)", "LIABILITY", "2000"},
+			{"2410", "Hutang Biaya Pengiriman Belum Ditagih", "LIABILITY", "2000"},
 
 			// EQUITY (3000 Series)
 			{"3000", "EKUITAS", "EQUITY", ""},
@@ -175,6 +176,10 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"grn.inventory":                  "1300", // Raw & finished inventory asset
 			"grn.grir":                       "2400", // GR/IR Clearing liability
 			"grn.variance":                   "5300", // Differences between receipts and invoices
+			"freight.accrued":                "2410", // Waits for the bills of carriers
+			"freight.difference":             "5100", // Freight of goods that are sold already
+			"freight.expense":                "5300", // Freight to customers
+			"freight.own":                    "5300", // Where fuel, tolls and drivers are booked
 			"ap.invoice.ap":                  "2100", // Accounts Payable IDR
 			"ap.invoice.inventory":           "1300", // Inventory stock
 			"ap.invoice.expense":             "5300", // Operating expense

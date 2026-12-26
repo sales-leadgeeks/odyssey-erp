@@ -45,6 +45,7 @@ var editPages = map[string]editPage{
 	"/logistics/vehicles/{id}/edit":                    {"/logistics/vehicles/{id}/edit", "id", "SELECT md5(t::text) FROM vehicles t WHERE t.id=$1 AND t.company_id=$2"},
 	"/logistics/fleets/{id}/edit":                      {"/logistics/fleets/{id}/edit", "id", "SELECT md5(t::text) FROM fleets t WHERE t.id=$1 AND t.company_id=$2"},
 	"/logistics/drivers/{id}/edit":                     {"/logistics/drivers/{id}/edit", "id", "SELECT md5(t::text) FROM drivers t WHERE t.id=$1 AND t.company_id=$2"},
+	"/logistics/freight/{id}/edit":                     {"/logistics/freight/{id}/edit", "id", "SELECT md5(t::text) FROM freight_charges t WHERE t.id=$1 AND t.company_id=$2"},
 	"/logistics/trips/{id}/edit":                       {"/logistics/trips/{id}/edit", "id", "SELECT md5(t::text) FROM trips t WHERE t.id=$1 AND t.company_id=$2"},
 	"/accounting/coa/{id}/edit":                        {"/accounting/coa/{id}/edit", "id", "SELECT md5(t::text) FROM accounts t WHERE t.id=$1 AND (t.company_id=$2 OR t.company_id IS NULL)"},
 	"/crm/leads/{id}/edit":                             {"/crm/leads/{id}", "id", "SELECT md5(t::text) FROM crm_leads t WHERE t.id=$1 AND t.company_id=$2"},

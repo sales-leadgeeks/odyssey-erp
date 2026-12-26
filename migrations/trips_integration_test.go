@@ -41,7 +41,10 @@ func TestTripsKeepTheirState(t *testing.T) {
 		exec(`UPDATE carriers SET supplier_id=NULL`)
 	}
 	empty()
-	require.NoError(t, run(name+".down.sql"))
+	withoutFreight(exec)
+	for _, later := range []string{"000238_freight_without_readers", "000237_freight_costs", name} {
+		require.NoError(t, run(later+".down.sql"), later)
+	}
 
 	exec(`WITH u AS (SELECT MIN(id) AS id FROM users), c AS (INSERT INTO companies(code,name) VALUES('TRIPS','Trips') RETURNING id),
 		f AS (INSERT INTO fleets(company_id,fleet_name,fleet_code,fleet_type,created_by) SELECT c.id,'F','F','OWN',u.id FROM c,u RETURNING id,company_id),

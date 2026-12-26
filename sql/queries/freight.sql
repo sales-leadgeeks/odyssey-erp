@@ -4,9 +4,9 @@ INSERT INTO rate_cards (
   company_id, carrier_id, origin_city, origin_country,
   destination_city, destination_country, service_level,
   min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate,
-  currency, effective_date, expiration_date, is_active, created_by
+  currency, effective_date, expiration_date, is_active, created_by, minimum_charge
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
 )
 RETURNING *;
 
@@ -15,31 +15,18 @@ SELECT * FROM rate_cards
 WHERE id = $1 AND company_id = $2;
 
 -- name: ListRateCards :many
+-- One for a carrier comes with those for all of them, and before them on the same day.
 SELECT * FROM rate_cards
 WHERE company_id = $1
-  AND ($2::BIGINT = 0 OR carrier_id = $2)
+  AND ($2::BIGINT = 0 OR carrier_id = $2 OR carrier_id IS NULL)
   AND ($3::VARCHAR = '' OR origin_city = $3)
   AND ($4::VARCHAR = '' OR destination_city = $4)
   AND ($5::VARCHAR = '' OR service_level = $5)
   AND ($6::BOOLEAN IS FALSE OR is_active = TRUE)
   AND ($7::DATE IS NULL OR effective_date >= $7)
   AND ($8::DATE IS NULL OR effective_date <= $8)
-ORDER BY effective_date DESC, id DESC
+ORDER BY ($2 <> 0 AND carrier_id IS NULL), effective_date DESC, id DESC
 LIMIT $9 OFFSET $10;
-
--- name: GetApplicableRateCard :one
-SELECT * FROM rate_cards
-WHERE company_id = $1
-  AND origin_city = $2
-  AND destination_city = $3
-  AND service_level = $4
-  AND is_active = TRUE
-  AND effective_date <= CURRENT_DATE
-  AND (expiration_date IS NULL OR expiration_date >= CURRENT_DATE)
-  AND ($5::NUMERIC IS NULL OR min_weight IS NULL OR min_weight <= $5)
-  AND ($5::NUMERIC IS NULL OR max_weight IS NULL OR max_weight >= $5)
-ORDER BY effective_date DESC
-LIMIT 1;
 
 -- name: UpdateRateCard :one
 UPDATE rate_cards
@@ -52,10 +39,8 @@ SET base_rate = COALESCE($3, base_rate),
 WHERE id = $1 AND company_id = $2
 RETURNING *;
 
--- name: DeactivateRateCard :exec
-UPDATE rate_cards
-SET is_active = FALSE, updated_at = NOW()
-WHERE id = $1 AND company_id = $2;
+-- name: UseRateCard :execrows
+UPDATE rate_cards SET is_active = @active, updated_at = NOW() WHERE id = @id AND company_id = @company_id;
 
 -- name: CreateRateSurcharge :one
 INSERT INTO rate_surcharges (
@@ -80,9 +65,12 @@ INSERT INTO freight_charges (
   origin_city, destination_city, service_level,
   weight_kg, volume_cbm, base_charge, weight_charge, volume_charge,
   surcharge_total, freight_total, currency, status, cost_center_id,
-  notes, created_by
+  notes, created_by, number, purpose
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+  next_document_number('freight_charges'::regclass, 'number', $1, 'FRC', sqlc.arg(month)::text, 5, ''),
+  -- What brings goods to customers is an expense.
+  CASE WHEN $2::bigint IS NULL AND $3::bigint IS NULL OR EXISTS (SELECT 1 FROM shipments s WHERE s.id = $2 AND s.company_id = $1 AND (s.po_id IS NOT NULL OR s.transfer_order_id IS NOT NULL)) THEN 'GOODS' ELSE 'EXPENSE' END
 )
 RETURNING *;
 
@@ -103,51 +91,6 @@ WHERE company_id = $1
   AND ($9::timestamptz IS NULL OR created_at <= $9)
 ORDER BY created_at DESC, id DESC
 LIMIT $10 OFFSET $11;
-
--- name: UpdateFreightCharge :one
-UPDATE freight_charges
-SET status = COALESCE($3, status),
-    invoice_number = COALESCE($4, invoice_number),
-    invoice_date = COALESCE($5, invoice_date),
-    gl_posting_id = COALESCE($6, gl_posting_id),
-    notes = COALESCE($7, notes),
-    updated_at = NOW()
-WHERE id = $1 AND company_id = $2
-RETURNING *;
-
--- name: UpdateFreightChargeStatus :exec
-UPDATE freight_charges
-SET status = $3, updated_at = NOW()
-WHERE id = $1 AND company_id = $2;
-
--- name: CreateLandedCost :one
-INSERT INTO landed_costs (
-  company_id, shipment_id, load_id, freight_charge_id, po_id,
-  product_cost, freight_cost, duty_cost, tax_cost, insurance_cost, other_cost,
-  total_landed_cost, cost_per_unit, currency, allocation_method
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-RETURNING *;
-
--- name: GetLandedCost :one
-SELECT * FROM landed_costs
-WHERE id = $1 AND company_id = $2;
-
--- name: GetLandedCostByShipment :one
-SELECT * FROM landed_costs
-WHERE shipment_id = $1 AND company_id = $2
-ORDER BY created_at DESC
-LIMIT 1;
-
--- name: ListLandedCosts :many
-SELECT * FROM landed_costs
-WHERE company_id = $1
-  AND ($2::BIGINT = 0 OR shipment_id = $2)
-  AND ($3::BIGINT = 0 OR load_id = $3)
-  AND ($4::BIGINT = 0 OR po_id = $4)
-  AND ($5::timestamptz IS NULL OR created_at >= $5)
-  AND ($6::timestamptz IS NULL OR created_at <= $6)
-ORDER BY created_at DESC, id DESC
-LIMIT $7 OFFSET $8;
 
 -- name: CreateFreightAuditLog :exec
 INSERT INTO freight_audit_log (

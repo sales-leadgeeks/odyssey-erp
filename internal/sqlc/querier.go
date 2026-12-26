@@ -236,7 +236,6 @@ type Querier interface {
 	CreateIoTSensor(ctx context.Context, arg CreateIoTSensorParams) (int64, error)
 	CreateLabSample(ctx context.Context, arg CreateLabSampleParams) (int64, error)
 	CreateLabTest(ctx context.Context, arg CreateLabTestParams) (int64, error)
-	CreateLandedCost(ctx context.Context, arg CreateLandedCostParams) (LandedCost, error)
 	CreateMatchingPolicy(ctx context.Context, arg CreateMatchingPolicyParams) (int64, error)
 	CreateMatchingRun(ctx context.Context, arg CreateMatchingRunParams) (int64, error)
 	CreateMatchingRunLine(ctx context.Context, arg CreateMatchingRunLineParams) (int64, error)
@@ -285,7 +284,6 @@ type Querier interface {
 	CreditsOfReturn(ctx context.Context, arg CreditsOfReturnParams) ([]CreditsOfReturnRow, error)
 	// What a customer may owe their company, and whether they still buy.
 	CustomerCreditTerms(ctx context.Context, arg CustomerCreditTermsParams) (CustomerCreditTermsRow, error)
-	DeactivateRateCard(ctx context.Context, arg DeactivateRateCardParams) error
 	DeleteAccountingPeriod(ctx context.Context, arg DeleteAccountingPeriodParams) error
 	DeleteDocument(ctx context.Context, arg DeleteDocumentParams) (int64, error)
 	DeleteDocumentLink(ctx context.Context, arg DeleteDocumentLinkParams) (int64, error)
@@ -379,7 +377,6 @@ type Querier interface {
 	GetActiveMatchingPolicy(ctx context.Context, arg GetActiveMatchingPolicyParams) (GetActiveMatchingPolicyRow, error)
 	GetAdjustment(ctx context.Context, arg GetAdjustmentParams) (GetAdjustmentRow, error)
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]GetAdjustmentLinesRow, error)
-	GetApplicableRateCard(ctx context.Context, arg GetApplicableRateCardParams) (RateCard, error)
 	GetAsset(ctx context.Context, arg GetAssetParams) (GetAssetRow, error)
 	GetAudit(ctx context.Context, arg GetAuditParams) (Audit, error)
 	GetAuditFinding(ctx context.Context, arg GetAuditFindingParams) (AuditFinding, error)
@@ -438,8 +435,6 @@ type Querier interface {
 	GetInboundHistory(ctx context.Context, arg GetInboundHistoryParams) ([]GetInboundHistoryRow, error)
 	GetIoTSensor(ctx context.Context, arg GetIoTSensorParams) (GetIoTSensorRow, error)
 	GetLabSample(ctx context.Context, arg GetLabSampleParams) (QmsLabSample, error)
-	GetLandedCost(ctx context.Context, arg GetLandedCostParams) (LandedCost, error)
-	GetLandedCostByShipment(ctx context.Context, arg GetLandedCostByShipmentParams) (LandedCost, error)
 	GetLatestDocumentVersion(ctx context.Context, arg GetLatestDocumentVersionParams) (GetLatestDocumentVersionRow, error)
 	GetLatestForecastRun(ctx context.Context, arg GetLatestForecastRunParams) (ForecastRun, error)
 	GetLatestMatchingRun(ctx context.Context, apInvoiceID int64) (ApMatchingRun, error)
@@ -828,7 +823,6 @@ type Querier interface {
 	ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID int64) ([]ListGoodsReturnGRNLinesRow, error)
 	ListGoodsReturnGRNs(ctx context.Context) ([]GoodsReturnGrn, error)
 	ListGroupIDs(ctx context.Context) ([]int64, error)
-	ListLandedCosts(ctx context.Context, arg ListLandedCostsParams) ([]LandedCost, error)
 	ListLocations(ctx context.Context, companyID int64) ([]Location, error)
 	// With a product also its empty lots.
 	ListLots(ctx context.Context, arg ListLotsParams) ([]ListLotsRow, error)
@@ -855,6 +849,7 @@ type Querier interface {
 	ListQualityObjectiveMeasurements(ctx context.Context, arg ListQualityObjectiveMeasurementsParams) ([]QualityObjectiveMeasurement, error)
 	ListQualityObjectives(ctx context.Context, arg ListQualityObjectivesParams) ([]QualityObjective, error)
 	ListQuotationRequests(ctx context.Context, arg ListQuotationRequestsParams) ([]ListQuotationRequestsRow, error)
+	// One for a carrier comes with those for all of them, and before them on the same day.
 	ListRateCards(ctx context.Context, arg ListRateCardsParams) ([]RateCard, error)
 	ListRateSurcharges(ctx context.Context, arg ListRateSurchargesParams) ([]RateSurcharge, error)
 	ListRecentPeriods(ctx context.Context, arg ListRecentPeriodsParams) ([]ListRecentPeriodsRow, error)
@@ -1268,8 +1263,6 @@ type Querier interface {
 	UpdateDraftInvoiceLine(ctx context.Context, arg UpdateDraftInvoiceLineParams) (int64, error)
 	// No row when it is no draft any more, or the supplier or warehouse belongs to another company.
 	UpdateDraftPO(ctx context.Context, arg UpdateDraftPOParams) (int64, error)
-	UpdateFreightCharge(ctx context.Context, arg UpdateFreightChargeParams) (FreightCharge, error)
-	UpdateFreightChargeStatus(ctx context.Context, arg UpdateFreightChargeStatusParams) error
 	UpdateFreightCostCenter(ctx context.Context, arg UpdateFreightCostCenterParams) (UpdateFreightCostCenterRow, error)
 	UpdateLabSampleStatus(ctx context.Context, arg UpdateLabSampleStatusParams) (int64, error)
 	UpdateLineQuantity(ctx context.Context, arg UpdateLineQuantityParams) error
@@ -1312,6 +1305,7 @@ type Querier interface {
 	UpsertBalance(ctx context.Context, arg UpsertBalanceParams) error
 	UpsertFxRate(ctx context.Context, arg UpsertFxRateParams) error
 	UpsertRole(ctx context.Context, arg UpsertRoleParams) (Role, error)
+	UseRateCard(ctx context.Context, arg UseRateCardParams) (int64, error)
 	UserEffectivePermissions(ctx context.Context, userID int64) ([]string, error)
 	UserGlobalRoleNames(ctx context.Context, userID int64) ([]string, error)
 	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)

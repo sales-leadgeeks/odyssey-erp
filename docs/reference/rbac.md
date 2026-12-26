@@ -65,7 +65,8 @@ pick up new ones; it does not change the password unless told to.
 | `/logistics/carriers` | `logistics.carrier.view` | `logistics.carrier.manage` |
 | `/logistics/fleet`, `/logistics/vehicles`, `/logistics/fleets`, `/logistics/drivers` | `logistics.fleet.view` | `logistics.fleet.manage` |
 | `/logistics/trips`, `/logistics/shipments` | `logistics.plan.view`, or `logistics.freight.manage` | `logistics.plan.manage`; that a trip left, arrived or is back `logistics.dispatch.manage`; its costs `logistics.freight.manage` or `logistics.dispatch.manage` |
-| `/logistics/freight`, `/logistics/rate-cards`, `/api/freight` | `logistics.freight.view` | `logistics.freight.manage` |
+| `/logistics/freight`, `/logistics/rate-cards`, `/api/freight` | `logistics.freight.view` | `logistics.freight.manage`; posting a charge and undoing that `finance.gl.edit`; entering the bill `finance.ap.create` |
+| `/procurement/pos/{id}/trace` | `procurement.view` | none |
 | `/distribution` | `distribution.*.view` | one permission per duty; approving a transfer is `distribution.transfers.approve`, writing off what never arrived `distribution.transfers.close` |
 | `/report` | `report.view` | `report.view` |
 | `/jobs`, `/metrics` | `system.operations.view` | none |

@@ -186,8 +186,15 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   ([guide](guides/distribution.md#transfer-orders)).
 - Carriers, fleets, vehicles, drivers and trips have pages: what a trip carries, when it left,
   arrived and came back, and what it cost. A carrier has a supplier, and a shipment an order.
-  Trips that were dispatched are on the road since migration `000236`. Nothing of it is posted
-  yet ([guide](guides/logistics.md)).
+  Trips that were dispatched are on the road since migration `000236`
+  ([guide](guides/logistics.md)).
+- Freight becomes part of the cost of goods, or an expense, and is posted. The bill of the carrier
+  is a supplier invoice, and a page of each purchase order traces both. Choose the four accounts for
+  freight in the [account mapping](reference/account-mapping.md#freight), or nothing is posted.
+  Charges that an earlier release called invoiced or paid were never in the ledger; migration
+  `000237` sets them aside. `000238` turns rates of carriers that nothing used into rate cards out of
+  use. `POST /api/freight/charges/{id}/invoice` and `/pay`, which only changed a status, are gone
+  ([guide](guides/freight.md)).
 - Releasing a quality hold through `/mrp/quality-holds/{id}/release` also takes
   `qms.hold.manage`, and signing through `/mrp/compliance/signatures` takes
   `mrp.quality.approve` instead of `mrp.manage`, like the pages for both.

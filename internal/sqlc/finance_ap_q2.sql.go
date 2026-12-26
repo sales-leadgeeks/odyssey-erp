@@ -12,7 +12,7 @@ import (
 )
 
 const billedGoods = `-- name: BilledGoods :many
-SELECT l.id, l.ap_invoice_id, COALESCE(l.grn_line_id, 0)::bigint AS grn_line_id, COALESCE(i.po_id, 0)::bigint AS po_id, l.product_id, l.description, l.quantity::text AS quantity, l.unit_price::text AS unit_price, l.discount_pct::text AS discount_pct, l.tax_pct::text AS tax_pct,
+SELECT l.id, l.ap_invoice_id, COALESCE(l.grn_line_id, 0)::bigint AS grn_line_id, COALESCE(i.po_id, 0)::bigint AS po_id, COALESCE(l.product_id, 0)::bigint AS product_id, l.description, l.quantity::text AS quantity, l.unit_price::text AS unit_price, l.discount_pct::text AS discount_pct, l.tax_pct::text AS tax_pct,
        (l.quantity - COALESCE(n.quantity, 0))::text AS quantity_left, (l.subtotal - COALESCE(n.subtotal, 0))::text AS net_left, (l.tax_amount - COALESCE(n.tax_amount, 0))::text AS tax_left
 FROM ap_invoice_lines l JOIN ap_invoices i ON i.id = l.ap_invoice_id
 LEFT JOIN LATERAL (SELECT SUM(x.quantity) AS quantity, SUM(x.subtotal) AS subtotal, SUM(x.tax_amount) AS tax_amount

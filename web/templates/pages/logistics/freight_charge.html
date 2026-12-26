@@ -1,0 +1,99 @@
+{{ define "pages/logistics/freight_charge.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $c := .Data.C }}{{ $csrf := .CSRFToken }}{{ $path := printf "/logistics/freight/%d" $c.ID }}{{ $stage := $c.Stage }}{{ $base := $d.BaseCurrency }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $c.Number }}</h1><p class="page-subtitle"><span data-verbatim>{{ or $c.Carrier $c.Trip "—" }}</span> {{ template "partials/logistics/badge.html" $stage }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/freight">Semua biaya / All charges</a>{{ if and $c.OrderID $d.Can.Orders (pathAllowed "GET /procurement/pos/{id}/trace") }}<a class="btn btn--secondary" href="/procurement/pos/{{ $c.OrderID }}/trace">Jejak pesanan / Trace of the order</a>{{ end }}{{ if and $d.Can.Manage (eq $stage "CALCULATED") }}<a class="btn btn--secondary" href="{{ $path }}/edit">Ubah / Edit</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        {{ with $d.Waits }}<div class="alert alert--warning mb-6" role="status"><span>{{ . }}</span>{{ if $d.Can.Mapping }} <a href="/accounting/account-mappings">Pemetaan akun / Account mapping</a>{{ end }}</div>{{ end }}
+        {{ if or $d.SameBill $d.SameNumber }}<div class="alert alert--warning mb-6" role="status">
+            <p>Nomor tagihan ini juga dipakai di tempat lain. Periksa agar satu tagihan tidak dibukukan dua kali. / This bill number is in use elsewhere, too. See that one bill is not posted twice.</p>
+            <ul>{{ range $d.SameBill }}<li><a href="/logistics/freight/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ if .Goods }} <span data-verbatim>({{ .Goods }})</span>{{ end }}: <span>{{ formatCurrency .Currency .Amount }}</span> {{ template "partials/logistics/badge.html" .Stage }}</li>{{ end }}{{ range $d.SameNumber }}<li><span>Faktur pemasok / Supplier invoice</span> <span data-verbatim>{{ . }}</span></li>{{ end }}</ul>
+        </div>{{ end }}
+        <section class="card p-4 mb-6"><dl class="form-grid">
+            <div><dt class="form-label">Nilai tanpa pajak / Amount without tax</dt><dd><strong>{{ formatCurrency $c.Currency $c.Amount }}</strong>{{ if ne $c.TaxPct "0" }} <span class="text-muted">+ {{ formatQuantity $c.TaxPct }}%</span>{{ end }}</dd></div>
+            <div><dt class="form-label">Asal nilai / Amount from</dt><dd><span>{{ template "partials/logistics/word.html" $c.Source }}</span>{{ if $c.TripID }} {{ if $d.Can.Trips }}<a href="/logistics/trips/{{ $c.TripID }}" data-verbatim>{{ $c.Trip }}</a>{{ else }}<span data-verbatim>{{ $c.Trip }}</span>{{ end }}{{ end }}{{ if $c.Document }} <span data-verbatim>{{ $c.Document }}</span>{{ end }}{{ if $c.DocumentDate }}, <span>{{ formatDatePtr $c.DocumentDate }}</span>{{ end }}</dd></div>
+            <div><dt class="form-label">Untuk / For</dt><dd><span>{{ template "partials/logistics/word.html" $c.Purpose }}</span>{{ if $c.Goods }}: <span data-verbatim>{{ $c.Goods }}</span>{{ end }}</dd></div>
+            {{ if eq $c.Purpose "GOODS" }}<div><dt class="form-label">Dibagi / Divided</dt><dd>{{ template "partials/logistics/word.html" $c.Basis }}</dd></div>{{ end }}
+            {{ if $c.CarrierID }}<div><dt class="form-label">Ditagih oleh / Billed by</dt><dd>{{ if $c.Supplier }}<span data-verbatim>{{ $c.Supplier }}</span>{{ else }}<span class="badge badge--warning">Ekspedisi ini belum memiliki pemasok / This carrier has no supplier</span>{{ end }}</dd></div>{{ end }}
+            {{ if $c.Weight }}<div><dt class="form-label">Berat / Weight</dt><dd>{{ formatQuantity $c.Weight }} kg</dd></div>{{ end }}
+            {{ if $c.PostedOn }}<div><dt class="form-label">Dibukukan / Posted</dt><dd><span>{{ formatDatePtr $c.PostedOn }}</span>, <span data-verbatim>{{ $c.Poster }}</span></dd></div>
+            <div><dt class="form-label">Nilai dibukukan / Posted amount</dt><dd><strong>{{ formatCurrency $base $c.Base }}</strong>{{ if ne $c.Currency $base }} <span class="text-muted">× {{ formatQuantity $c.Rate }}</span>{{ end }}</dd></div>{{ end }}
+            {{ if $c.InvoiceID }}<div><dt class="form-label">Faktur / Invoice</dt><dd>{{ if $d.Can.Payables }}<a href="/finance/ap/invoices/{{ $c.InvoiceID }}" data-verbatim>{{ $c.Invoice }}</a>{{ else }}<span data-verbatim>{{ $c.Invoice }}</span>{{ end }}: <span>{{ formatCurrency $base $c.Billed }}</span></dd></div>
+            <div><dt class="form-label">Selisih tagihan / Difference of the bill</dt><dd>{{ formatCurrency $base $c.Difference }}</dd></div>{{ end }}
+            <div><dt class="form-label">Dibuat oleh / Made by</dt><dd><span data-verbatim>{{ $c.Creator }}</span>, <span>{{ formatDate $c.CreatedAt }}</span></dd></div>
+            {{ if $c.Notes }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $c.Notes }}</dd></div>{{ end }}
+            {{ if $c.Reason }}<div><dt class="form-label">Alasan / Reason</dt><dd>{{ $c.Reason }}</dd></div>{{ end }}
+        </dl>
+        {{ if and $d.Can.Post (eq $stage "CALCULATED") (not $d.Waits) }}<form method="post" action="{{ $path }}/post" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $c.Version }}"><button type="submit" class="btn btn--primary">Bukukan / Post</button></form>{{ end }}
+        {{ if and $d.Can.Manage (eq $stage "CANCELLED") }}<form method="post" action="{{ $path }}/reopen" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $c.Version }}"><button type="submit" class="btn btn--secondary">Buka lagi / Take it up again</button></form>{{ end }}
+        </section>
+
+        {{ if $d.Shares }}
+        <section class="card p-4 mb-6" aria-labelledby="shares">
+            <h2 class="card__title" id="shares">Dibagi ke barang / Divided over the goods</h2>
+            <p class="mt-4">Bagian barang yang masih di gudang tempatnya tiba menaikkan harga pokoknya. Bagian barang yang sudah keluar menjadi biaya. / The share of goods that are still in the warehouse where they arrived raises their cost. That of goods that are gone is a cost at once.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="shares">
+                <thead><tr><th scope="col">Dokumen / Document</th><th scope="col">Barang / Goods</th><th scope="col" class="numeric-right">Tiba / Arrived</th><th scope="col" class="numeric-right">Berat (kg) / Weight (kg)</th><th scope="col" class="numeric-right">Nilai / Value</th><th scope="col" class="numeric-right">Bagian / Share</th><th scope="col" class="numeric-right">Masih ada / Still there</th><th scope="col" class="numeric-right">Ke persediaan / To the stock</th><th scope="col" class="numeric-right">Ke biaya / To costs</th></tr></thead>
+                <tbody>{{ range $d.Shares }}<tr>
+                    <td>{{ if and (eq .Kind "RECEIPT") $d.Can.Orders (pathAllowed "GET /procurement/grns/{id}") }}<a href="/procurement/grns/{{ .DocumentID }}" data-verbatim>{{ .Document }}</a>{{ else if and (eq .Kind "TRANSFER") $d.Can.Transfers }}<a href="/distribution/transfers/{{ .DocumentID }}" data-verbatim>{{ .Document }}</a>{{ else }}<span data-verbatim>{{ .Document }}</span>{{ end }}</td>
+                    <td data-verbatim>{{ .Product }}<br><small class="text-muted">{{ .Warehouse }}</small></td>
+                    <td class="numeric-right">{{ formatQuantity .Quantity }}</td><td class="numeric-right">{{ if .Weight }}{{ formatQuantity .Weight }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ formatDecimal .Value }}</td><td class="numeric-right"><strong>{{ formatDecimal .Amount }}</strong></td>
+                    <td class="numeric-right">{{ formatQuantity .StillThere }}</td><td class="numeric-right">{{ formatDecimal .InStock }}</td><td class="numeric-right">{{ formatDecimal .NotInStock }}</td>
+                </tr>{{ end }}</tbody>
+                {{ if $c.PostedOn }}<tfoot><tr><td colspan="5"><strong>Total</strong></td><td class="numeric-right"><strong>{{ formatDecimal $c.Base }}</strong></td><td></td><td class="numeric-right"><strong>{{ formatDecimal $c.InStock }}</strong></td><td class="numeric-right"><strong>{{ formatDecimal $c.NotInStock }}</strong></td></tr></tfoot>{{ end }}
+            </table></div>
+        </section>
+        {{ end }}
+
+        {{ if and $d.Can.Bill (eq $stage "ACCRUED") $c.SupplierID }}
+        <section class="card p-4 mb-6" aria-labelledby="bill">
+            <h2 class="card__title" id="bill">Tagihan ekspedisi / Bill of the carrier</h2>
+            <form method="post" action="{{ $path }}/invoice" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="document_number">Nomor tagihan / Bill number</label><input class="form-input" id="document_number" name="document_number" maxlength="100" value="{{ $c.Document }}"></div>
+                    <div class="form-group"><label class="form-label" for="due_date">Jatuh tempo / Due</label><input class="form-input" type="date" id="due_date" name="due_date" required value="{{ formatDateInput $d.Due }}"></div>
+                </div>
+                {{ if $d.Others }}<fieldset class="mt-4"><legend class="form-label">Biaya lain pada tagihan yang sama / Other charges on the same bill</legend>{{ range $d.Others }}<label class="check"><input class="check__input" type="checkbox" name="charge_id" value="{{ .ID }}"><span data-verbatim>{{ .Number }} · {{ .Goods }} · {{ formatCurrency .Currency .Amount }}</span></label>{{ end }}</fieldset>{{ end }}
+                <button type="submit" class="btn btn--primary mt-4">Buat faktur pemasok / Make the supplier invoice</button>
+            </form>
+        </section>
+        {{ end }}
+
+        {{ if $d.Journals }}
+        <section class="card p-4 mb-6" aria-labelledby="journals">
+            <h2 class="card__title" id="journals">Jurnal / Journals</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="journals">
+                <thead><tr><th scope="col">Tanggal / Date</th><th scope="col">Jurnal / Journal</th><th scope="col">Akun / Account</th><th scope="col" class="numeric-right">Debit</th><th scope="col" class="numeric-right">Kredit / Credit</th></tr></thead>
+                <tbody>{{ range $d.Journals }}<tr><td>{{ formatDate .Date }}</td><td data-verbatim>{{ .Number }}<br><small class="text-muted">{{ .Memo }}</small></td><td data-verbatim>{{ .Account }} {{ .Name }}</td><td class="numeric-right">{{ if ne .Debit "0.00" }}{{ formatDecimal .Debit }}{{ end }}</td><td class="numeric-right">{{ if ne .Credit "0.00" }}{{ formatDecimal .Credit }}{{ end }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+
+        {{ if and $d.Can.Post (or (eq $stage "ACCRUED") (eq $stage "SETTLED")) }}
+        <section class="card p-4 mb-6" aria-labelledby="undo">
+            <h2 class="card__title" id="undo">Tarik kembali / Undo</h2>
+            <form method="post" action="{{ $path }}/undo" class="inline-form mt-4" data-confirm="Tarik pembukuan ini kembali? / Undo this posting?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $c.Version }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary">Tarik pembukuan / Undo the posting</button></form>
+        </section>
+        {{ end }}
+        {{ if and $d.Can.Manage (eq $stage "CALCULATED") }}
+        <section class="card p-4 mb-6" aria-labelledby="cancel">
+            <h2 class="card__title" id="cancel">Kesampingkan / Set aside</h2>
+            <form method="post" action="{{ $path }}/cancel" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $c.Version }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary">Kesampingkan biaya / Set the charge aside</button></form>
+        </section>
+        {{ end }}
+        {{ if $d.History }}
+        <section class="card p-4" aria-labelledby="history">
+            <h2 class="card__title" id="history">Riwayat / History</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="history">
+                <thead><tr><th scope="col">Waktu / Time</th><th scope="col">Apa / What</th><th scope="col">Rincian / Detail</th><th scope="col">Oleh / By</th></tr></thead>
+                <tbody>{{ range $d.History }}<tr><td>{{ formatDateTime .At }}</td><td>{{ if eq .What "created" }}Dibuat / Made{{ else if eq .What "changed" }}Diubah / Changed{{ else if eq .What "posted" }}Dibukukan / Posted{{ else if eq .What "undone" }}Ditarik kembali / Undone{{ else if eq .What "set_aside" }}Dikesampingkan / Set aside{{ else if eq .What "taken_up" }}Dibuka lagi / Taken up again{{ else }}{{ .What }}{{ end }}</td><td data-verbatim>{{ or .Detail "—" }}</td><td data-verbatim>{{ .Actor }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

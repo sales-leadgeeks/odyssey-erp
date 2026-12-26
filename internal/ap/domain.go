@@ -60,6 +60,7 @@ type APInvoiceLine struct {
 	APInvoiceID int64
 	GRNLineID   *int64
 	POLineID    *int64
+	FreightID   *int64 // the freight charge that it is for, instead of a product
 	ProductID   int64
 	Description string
 	Quantity    float64
@@ -185,6 +186,7 @@ type CreateAPInvoiceInput struct {
 type CreateAPInvoiceLineInput struct {
 	GRNLineID   *int64
 	POLineID    *int64
+	FreightID   *int64
 	ProductID   int64
 	Description string
 	Quantity    float64

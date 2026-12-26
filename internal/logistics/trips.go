@@ -138,7 +138,7 @@ const carried = `aboard AS (SELECT p.id,p.trip_id,p.stop_type='PICKUP' AS fetche
 		UNION ALL SELECT id,trip_id,fetched,trip_number,'SHIPMENT',shipment_id FROM aboard WHERE shipment_id IS NOT NULL
 		UNION ALL SELECT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',s.id FROM aboard a JOIN shipments s ON s.company_id=$1 AND s.delivery_order_id=a.delivery_order_id AND s.status<>'CANCELLED'
 		UNION ALL SELECT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',s.id FROM aboard a JOIN shipments s ON s.company_id=$1 AND s.transfer_order_id=a.transfer_order_id AND s.status<>'CANCELLED'
-		UNION ALL SELECT DISTINCT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',i.shipment_id FROM aboard a JOIN load_items i ON i.load_id=a.load_id)`
+		UNION ALL SELECT DISTINCT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',i.shipment_id FROM aboard a JOIN load_items i ON i.load_id=a.load_id JOIN shipments s ON s.id=i.shipment_id AND s.status<>'CANCELLED')`
 
 // sameGoods compares a document o with what is carried: by itself, and by the shipments that it stands for.
 const sameGoods = `(k.kind=o.kind AND k.id=o.id OR k.kind='SHIPMENT' AND CASE o.kind WHEN 'DELIVERY' THEN EXISTS (SELECT 1 FROM shipments s WHERE s.id=k.id AND s.delivery_order_id=o.id)
@@ -162,11 +162,13 @@ type TripCost struct {
 	Amount     string
 	Day        time.Time
 	Note, Name string
+	ChargeID   int64 // the freight charge that it is part of
+	Charge     string
 }
 
 // Costs lists what was spent on a trip.
 func (s *Transport) Costs(ctx context.Context, company, trip int64) ([]TripCost, error) {
-	return many[TripCost](ctx, s.pool, `SELECT c.id,c.kind,c.amount::text,c.spent_on,c.note,COALESCE(NULLIF(u.name,''),u.email) FROM trip_costs c JOIN users u ON u.id=c.created_by WHERE c.company_id=$1 AND c.trip_id=$2 ORDER BY c.spent_on,c.id`, company, trip)
+	return many[TripCost](ctx, s.pool, `SELECT c.id,c.kind,c.amount::text,c.spent_on,c.note,COALESCE(NULLIF(u.name,''),u.email),COALESCE(f.id,0),COALESCE(f.number,'') FROM trip_costs c JOIN users u ON u.id=c.created_by LEFT JOIN freight_charges f ON f.id=c.freight_charge_id WHERE c.company_id=$1 AND c.trip_id=$2 ORDER BY c.spent_on,c.id`, company, trip)
 }
 
 // Event is somebody's step in the life of a trip.
@@ -444,9 +446,16 @@ func (s *Transport) Start(ctx context.Context, by Actor, id int64, seen string, 
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(trip_number),'') FROM trips WHERE company_id=$1 AND status='IN_PROGRESS' AND (vehicle_id=$2 OR driver_id=$3)`, by.CompanyID, t.VehicleID, t.DriverID).Scan(&otherTrip); err != nil {
 			return "", err
 		}
+		// Forms have minutes, so a trip that came back within the minute is over.
+		var before string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT trip_number FROM trips WHERE company_id=$1 AND status='COMPLETED' AND (vehicle_id=$2 OR driver_id=$3) AND DATE_TRUNC('minute',actual_end_at)>$4 ORDER BY actual_end_at DESC LIMIT 1),'')`, by.CompanyID, t.VehicleID, t.DriverID, at).Scan(&before); err != nil {
+			return "", err
+		}
 		switch {
 		case otherTrip != "":
 			return "", missing("Kendaraan atau pengemudinya masih dalam perjalanan "+otherTrip, "The vehicle or the driver is still on trip "+otherTrip)
+		case before != "":
+			return "", missing("Pada waktu itu kendaraan atau pengemudinya masih dalam perjalanan "+before, "At that time the vehicle or the driver was still on trip "+before)
 		case vehicle != "AVAILABLE":
 			return "", missing("Kendaraan ini tidak tersedia", "This vehicle is not available")
 		case driver != "ACTIVE":
@@ -532,6 +541,14 @@ func (s *Transport) AddCost(ctx context.Context, by Actor, id int64, c TripCost)
 // RemoveCost takes back a cost that was a mistake. The history keeps it.
 func (s *Transport) RemoveCost(ctx context.Context, by Actor, id, cost int64) error {
 	return s.change(ctx, by, id, "", "cost_removed", []string{TripOnTheRoad, TripCompleted}, func(tx pgx.Tx, _ Trip) (about string, err error) {
+		var charge string
+		err = tx.QueryRow(ctx, `SELECT f.number FROM trip_costs c JOIN freight_charges f ON f.id=c.freight_charge_id WHERE c.id=$1 AND c.trip_id=$2 AND c.company_id=$3`, cost, id, by.CompanyID).Scan(&charge)
+		if err == nil {
+			return "", missing("Biaya ini termasuk dalam "+charge, "This cost is part of "+charge)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
 		err = tx.QueryRow(ctx, `DELETE FROM trip_costs WHERE id=$1 AND trip_id=$2 AND company_id=$3 RETURNING kind||' '||amount`, cost, id, by.CompanyID).Scan(&about)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = ErrNotFound

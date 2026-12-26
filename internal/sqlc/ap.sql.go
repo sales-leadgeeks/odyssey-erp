@@ -171,25 +171,26 @@ const createAPInvoiceLine = `-- name: CreateAPInvoiceLine :one
 INSERT INTO ap_invoice_lines (
     ap_invoice_id, grn_line_id, po_line_id, product_id, description,
     quantity, unit_price, discount_pct, tax_pct,
-    subtotal, tax_amount, total, created_at
+    subtotal, tax_amount, total, created_at, freight_charge_id
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW()
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), $13
 ) RETURNING id
 `
 
 type CreateAPInvoiceLineParams struct {
-	ApInvoiceID int64          `json:"ap_invoice_id"`
-	GrnLineID   pgtype.Int8    `json:"grn_line_id"`
-	PoLineID    pgtype.Int8    `json:"po_line_id"`
-	ProductID   int64          `json:"product_id"`
-	Description string         `json:"description"`
-	Quantity    pgtype.Numeric `json:"quantity"`
-	UnitPrice   pgtype.Numeric `json:"unit_price"`
-	DiscountPct pgtype.Numeric `json:"discount_pct"`
-	TaxPct      pgtype.Numeric `json:"tax_pct"`
-	Subtotal    pgtype.Numeric `json:"subtotal"`
-	TaxAmount   pgtype.Numeric `json:"tax_amount"`
-	Total       pgtype.Numeric `json:"total"`
+	ApInvoiceID     int64          `json:"ap_invoice_id"`
+	GrnLineID       pgtype.Int8    `json:"grn_line_id"`
+	PoLineID        pgtype.Int8    `json:"po_line_id"`
+	ProductID       pgtype.Int8    `json:"product_id"`
+	Description     string         `json:"description"`
+	Quantity        pgtype.Numeric `json:"quantity"`
+	UnitPrice       pgtype.Numeric `json:"unit_price"`
+	DiscountPct     pgtype.Numeric `json:"discount_pct"`
+	TaxPct          pgtype.Numeric `json:"tax_pct"`
+	Subtotal        pgtype.Numeric `json:"subtotal"`
+	TaxAmount       pgtype.Numeric `json:"tax_amount"`
+	Total           pgtype.Numeric `json:"total"`
+	FreightChargeID pgtype.Int8    `json:"freight_charge_id"`
 }
 
 func (q *Queries) CreateAPInvoiceLine(ctx context.Context, arg CreateAPInvoiceLineParams) (int64, error) {
@@ -206,6 +207,7 @@ func (q *Queries) CreateAPInvoiceLine(ctx context.Context, arg CreateAPInvoiceLi
 		arg.Subtotal,
 		arg.TaxAmount,
 		arg.Total,
+		arg.FreightChargeID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -509,29 +511,30 @@ func (q *Queries) ListAPDebitNoteLines(ctx context.Context, apDebitNoteID int64)
 
 const listAPInvoiceLines = `-- name: ListAPInvoiceLines :many
 SELECT 
-    id, ap_invoice_id, grn_line_id, po_line_id, product_id, description,
+    id, ap_invoice_id, grn_line_id, po_line_id, COALESCE(product_id, 0)::bigint AS product_id, description,
     quantity, unit_price, discount_pct, tax_pct,
-    subtotal, tax_amount, total, created_at
+    subtotal, tax_amount, total, created_at, freight_charge_id
 FROM ap_invoice_lines
 WHERE ap_invoice_id = $1
 ORDER BY id
 `
 
 type ListAPInvoiceLinesRow struct {
-	ID          int64              `json:"id"`
-	ApInvoiceID int64              `json:"ap_invoice_id"`
-	GrnLineID   pgtype.Int8        `json:"grn_line_id"`
-	PoLineID    pgtype.Int8        `json:"po_line_id"`
-	ProductID   int64              `json:"product_id"`
-	Description string             `json:"description"`
-	Quantity    pgtype.Numeric     `json:"quantity"`
-	UnitPrice   pgtype.Numeric     `json:"unit_price"`
-	DiscountPct pgtype.Numeric     `json:"discount_pct"`
-	TaxPct      pgtype.Numeric     `json:"tax_pct"`
-	Subtotal    pgtype.Numeric     `json:"subtotal"`
-	TaxAmount   pgtype.Numeric     `json:"tax_amount"`
-	Total       pgtype.Numeric     `json:"total"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	ID              int64              `json:"id"`
+	ApInvoiceID     int64              `json:"ap_invoice_id"`
+	GrnLineID       pgtype.Int8        `json:"grn_line_id"`
+	PoLineID        pgtype.Int8        `json:"po_line_id"`
+	ProductID       int64              `json:"product_id"`
+	Description     string             `json:"description"`
+	Quantity        pgtype.Numeric     `json:"quantity"`
+	UnitPrice       pgtype.Numeric     `json:"unit_price"`
+	DiscountPct     pgtype.Numeric     `json:"discount_pct"`
+	TaxPct          pgtype.Numeric     `json:"tax_pct"`
+	Subtotal        pgtype.Numeric     `json:"subtotal"`
+	TaxAmount       pgtype.Numeric     `json:"tax_amount"`
+	Total           pgtype.Numeric     `json:"total"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	FreightChargeID pgtype.Int8        `json:"freight_charge_id"`
 }
 
 func (q *Queries) ListAPInvoiceLines(ctx context.Context, apInvoiceID int64) ([]ListAPInvoiceLinesRow, error) {
@@ -558,6 +561,7 @@ func (q *Queries) ListAPInvoiceLines(ctx context.Context, apInvoiceID int64) ([]
 			&i.TaxAmount,
 			&i.Total,
 			&i.CreatedAt,
+			&i.FreightChargeID,
 		); err != nil {
 			return nil, err
 		}

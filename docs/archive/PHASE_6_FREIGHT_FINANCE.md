@@ -1,5 +1,8 @@
 # Phase 6: Freight Finance - Implementation Guide
 
+> **Historical.** This describes the first slice, whose landed costs and invoices were never in the ledger. Freight works as in
+> the [current guide](../guides/freight.md); the tables and statuses below are gone or have changed.
+
 ## Overview
 
 Phase 6 extends Odyssey ERP with freight finance capabilities. It integrates with

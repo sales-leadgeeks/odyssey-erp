@@ -1,5 +1,7 @@
 # Phase 6: Freight Finance - Optimization Complete
 
+> **Historical.** Notes of one session about the first slice of freight. See the [current guide](../guides/freight.md).
+
 ## Session Summary
 
 **Duration**: 3 hours (Phase 6 optimization)
