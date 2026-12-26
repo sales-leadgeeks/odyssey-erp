@@ -19,7 +19,14 @@
                 <tr><th scope="row">Saldo akun / Balance of the account</th><td class="numeric-right"><strong>{{ formatDecimal $o.Account }}</strong></td></tr>
             </tbody></table></div>
         </section>
+        <section class="filters-card">
+            <form method="get" action="/finance/ap/received" class="filters-form" role="search">
+                <label class="form-group"><span class="form-label">Cari pesanan atau pemasok / Search for an order or a supplier</span><input class="form-input" type="search" name="q" maxlength="100" value="{{ .Data.Search }}"></label>
+                <div class="filters-actions"><button type="submit" class="btn btn--secondary">Cari / Search</button></div>
+            </form>
+        </section>
         <form method="post" action="/finance/ap/received/clear">
+            <input type="hidden" name="q" value="{{ .Data.Search }}">
             <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ .Once }}">
             <section class="card" aria-labelledby="orders">
                 <h2 class="card__title" id="orders">Pesanan dengan sisa / Orders with something left</h2>
@@ -35,9 +42,9 @@
                         <td class="numeric-right">{{ formatDecimal .Cleared }}</td>
                         <td class="numeric-right"><strong>{{ formatDecimal .Left }}</strong></td>
                         <td>{{ if eq .WaitsFor "INVOICE" }}<span class="badge badge--neutral">Menunggu tagihan / Waits for an invoice</span>{{ else if eq .WaitsFor "GOODS" }}<span class="badge badge--neutral">Menunggu barang atau nota / Waits for goods or a note</span>{{ else if eq .WaitsFor "MOVED" }}<span class="badge badge--danger">Diterima pada akun lain / Received on another account</span>{{ else }}<span class="badge badge--warning">Selisih / Difference</span>{{ end }}</td>
-                    </tr>{{ else }}<tr><td colspan="9" class="table-empty">Tidak ada sisa / Nothing is left</td></tr>{{ end }}</tbody>
+                    </tr>{{ else }}<tr><td colspan="9" class="table-empty">{{ if .Data.Search }}Tidak ditemukan / Not found{{ else }}Tidak ada sisa / Nothing is left{{ end }}</td></tr>{{ end }}</tbody>
                 </table></div>
-                {{ if $o.More }}<p class="mt-4 text-muted">{{ $o.More }} pesanan yang lebih baru tidak tampil. / {{ $o.More }} newer orders are not shown.</p>{{ end }}
+                {{ if $o.More }}<p class="mt-4 text-muted">{{ $o.More }} pesanan lain tidak tampil; cari nomornya. / {{ $o.More }} other orders are not shown; search for their number.</p>{{ end }}
             </section>
             {{ if and $may $o.Orders }}<section class="card" aria-labelledby="clear">
                 <h2 class="card__title" id="clear">Bersihkan yang dipilih / Clear what is chosen</h2>

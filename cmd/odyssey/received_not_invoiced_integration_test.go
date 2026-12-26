@@ -22,7 +22,7 @@ import (
 // received returns the row of an order on the page: received, returned, invoiced, cleared, left, and whether it waits.
 func (m *matchingSuite) received(order, receipt int64) (row string, key string) {
 	m.t.Helper()
-	overview, err := received.NewService(m.pool, nil).Overview(m.t.Context(), m.company)
+	overview, err := received.NewService(m.pool, nil).Overview(m.t.Context(), m.company, "")
 	require.NoError(m.t, err)
 	for _, o := range overview.Orders {
 		if o.OrderID == order && o.ReceiptID == receipt {
@@ -252,7 +252,7 @@ func TestWhatIsLeftIsWhatTheDocumentsSay(t *testing.T) {
 	for _, what := range []string{"receive", "return", "invoice", "void", "clear"} {
 		require.GreaterOrEqual(t, done[what], 3, "%s: %v", what, done)
 	}
-	overview, err := received.NewService(m.pool, nil).Overview(t.Context(), m.company)
+	overview, err := received.NewService(m.pool, nil).Overview(t.Context(), m.company, "")
 	require.NoError(t, err)
 	require.False(t, overview.Different, "all of it belongs to orders")
 }
@@ -304,6 +304,7 @@ func TestAnOrderWaitsForGoodsAsWell(t *testing.T) {
 	m.exec(`UPDATE pos SET company_id=NULL WHERE id=$1`, old)
 	_, key = m.received(old, 0)
 	require.Contains(t, m.clerk.do(http.MethodGet, received.Path, nil, nil).Body.String(), m.text(`SELECT number FROM pos WHERE id=$1`, old))
+	require.Contains(t, m.clerk.do(http.MethodGet, received.Path+"?q=nobody", nil, nil).Body.String(), "Not found")
 	require.Contains(t, clearing(true, key), "1 orders cleared")
 
 	// The company names another account between the receipt and the invoice.
@@ -312,7 +313,7 @@ func TestAnOrderWaitsForGoodsAsWell(t *testing.T) {
 	defer m.exec(`UPDATE account_mappings SET account_id=$1 WHERE key='grn.grir'`, before)
 	m.exec(`UPDATE account_mappings SET account_id=$1 WHERE key='grn.grir'`, m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Baru','LIABILITY') RETURNING id`, "N"+m.suffix[6:]))
 	bill(moved, 1)
-	overview, err := received.NewService(m.pool, nil).Overview(t.Context(), m.company)
+	overview, err := received.NewService(m.pool, nil).Overview(t.Context(), m.company, "")
 	require.NoError(t, err)
 	require.Len(t, overview.Orders, 1)
 	require.Equal(t, "MOVED", overview.Orders[0].WaitsFor)

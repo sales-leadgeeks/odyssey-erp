@@ -136,8 +136,8 @@ const shownOrders = 500
 
 // Overview is what the account consists of.
 type Overview struct {
-	Orders    []Order // the oldest
-	More      int     // that are not in Orders, but in Left
+	Orders    []Order // that were searched for, see arrange
+	More      int     // that do not fit
 	Left      string  // of all orders
 	Account   string  // in the ledger
 	Other     string  // of entries that belong to no order
@@ -145,8 +145,23 @@ type Overview struct {
 	Clearings []sqlc.ClearingsRow
 }
 
-// Overview returns what a company has left.
-func (s *Service) Overview(ctx context.Context, companyID int64) (o Overview, err error) {
+// arrange returns the orders for the page, and how many do not fit: those that somebody can clear now, those that wait, and
+// those on another account, each with the oldest first.
+func arrange(all []Order, search string) ([]Order, int) {
+	search = strings.ToLower(strings.TrimSpace(search))
+	found := slices.DeleteFunc(slices.Clone(all), func(o Order) bool {
+		return !strings.Contains(strings.ToLower(o.Number+"\n"+o.Supplier), search)
+	})
+	place := map[string]int{"": 0, "INVOICE": 1, "GOODS": 1, "MOVED": 2}
+	slices.SortStableFunc(found, func(a, b Order) int { return place[a.WaitsFor] - place[b.WaitsFor] })
+	if len(found) <= shownOrders {
+		return found, 0
+	}
+	return found[:shownOrders], len(found) - shownOrders
+}
+
+// Overview returns what a company has left. The sums are of all orders, whatever is searched for: a number or a supplier.
+func (s *Service) Overview(ctx context.Context, companyID int64, search string) (o Overview, err error) {
 	if o.Orders, err = orders(ctx, s.pool, companyID, nil, nil); err != nil {
 		return o, err
 	}
@@ -160,9 +175,7 @@ func (s *Service) Overview(ctx context.Context, companyID int64) (o Overview, er
 	}
 	other := fx.MustDecimal(o.Account).Sub(left)
 	o.Left, o.Other, o.Different = left.Round(2).String(), other.Round(2).String(), !other.IsZero()
-	if len(o.Orders) > shownOrders {
-		o.More, o.Orders = len(o.Orders)-shownOrders, o.Orders[:shownOrders]
-	}
+	o.Orders, o.More = arrange(o.Orders, search)
 	o.Clearings, err = q.Clearings(ctx, companyID)
 	return o, err
 }
