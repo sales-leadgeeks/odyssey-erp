@@ -11,6 +11,13 @@ FROM payment_settlement_effect_links l
     JOIN bank_transactions t ON t.id::text = m.entity_id
     JOIN bank_accounts b ON b.id = t.bank_account_id
 WHERE l.entity_type = 'ap_payment' AND l.entity_id = p.id::text AND l.company_id = p.company_id AND b.company_id = p.company_id;
+-- After a step back, those that named one know it from the movement that they made.
+UPDATE ap_payments p SET bank_account_id = t.bank_account_id
+FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id
+WHERE p.bank_account_id IS NULL AND b.company_id = p.company_id AND t.id = uuid_generate_v5(uuid_nil(), 'bank movement:ap:' || p.id);
+UPDATE ar_payments p SET bank_account_id = t.bank_account_id
+FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id
+WHERE p.bank_account_id IS NULL AND b.company_id = p.company_id AND t.id = uuid_generate_v5(uuid_nil(), 'bank movement:ar:' || p.id);
 
 -- What is on bank accounts in foreign currencies is revalued as well. Their account may be empty and carry a rest.
 ALTER TABLE fx_revaluation_lines DROP CONSTRAINT fx_revaluation_lines_kind_check, DROP CONSTRAINT fx_revaluation_lines_amount_check;

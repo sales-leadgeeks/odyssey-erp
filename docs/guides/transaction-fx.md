@@ -88,9 +88,15 @@ control accounts differ from the ageing by the revaluation, as the ageing is at 
 Bank accounts are valued by their account in the ledger: what is on them, without rows of statements that nobody
 has booked yet, against the balance of that account. Their difference has a journal of its own on the last day
 (`FX.REVALUATION.BANK`) which is not taken back, as money in the bank has no original rate; it holds what was gained
-or lost on money that has left as well. An account of the ledger that takes money in several currencies, or that
-`ar.payment.cash` or `ap.payment.cash` names, cannot be valued and is listed: give each bank account in a foreign
-currency an account of its own, and name the bank account when a payment is recorded.
+or lost on money that has left as well. Listed and not valued, as nobody could say what the difference is, are:
+
+- an account of the ledger that takes money in several currencies, or that `ar.payment.cash` or `ap.payment.cash`
+  names: give each bank account in a foreign currency an account of its own, and name the bank account when a payment
+  is recorded;
+- an account with rows of a statement that were reconciled by hand, without a journal. Take the reconciliation back, and
+  match the row with its entry, or post it. If the payment went to the cash account of all payments, post it against
+  that one: this moves the money to where it is;
+- an account whose opening balance was added after the month, if it was used in the month.
 
 ## Local acceptance result
 

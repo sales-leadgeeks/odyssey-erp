@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -56,13 +57,23 @@ func TestPaymentsNameTheirBankAccount(t *testing.T) {
 			require.EqualValues(t, 300000*sign, m.balance(ledger))
 			require.EqualValues(t, 0, m.balance(m.ledger["CASH"]))
 
+			// The schema can take a step back and come forward again.
+			for _, step := range []string{"down", "up"} {
+				migration, err := os.ReadFile("../../migrations/000233_payment_bank_accounts." + step + ".sql")
+				require.NoError(t, err)
+				m.exec(string(migration))
+			}
+			require.EqualValues(t, 1, payments())
+
 			// The statement has it two days later: the page offers what was recorded, and both are the same money.
 			m.exec(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status) VALUES($1,CURRENT_DATE,$2,'TRSF E-BANKING','PENDING')`, rupiah, 300000*sign)
 			account := fmt.Sprintf("/finance/banking/accounts/%d", rupiah)
 			number := m.text(`SELECT number FROM `+side+`_payments WHERE id=$1`, payment)
 			require.Contains(t, m.clerk.do(http.MethodGet, account, nil, nil).Body.String(), number)
 			row, recorded := m.text(`SELECT id::text FROM bank_transactions WHERE bank_account_id=$1 AND status='PENDING'`, rupiah), m.text(`SELECT id::text FROM bank_transactions WHERE bank_account_id=$1 AND status='CLEARED'`, rupiah)
-			_, said := m.clerk.tell("/finance/banking/transactions/"+row+"/reconcile", url.Values{"same_as": {recorded}})
+			_, said := m.clerk.tell("/finance/banking/transactions/"+row+"/reconcile", nil)
+			require.Contains(t, said, "A transaction of the same amount is recorded in this account", "it would count twice")
+			_, said = m.clerk.tell("/finance/banking/transactions/"+row+"/reconcile", url.Values{"same_as": {recorded}})
 			require.Equal(t, "MATCHED RECONCILED", m.text(`SELECT (SELECT status FROM bank_transactions WHERE id=$1::uuid)||' '||(SELECT status FROM bank_transactions WHERE id=$2::uuid)`, row, recorded), said)
 
 			// What was too much goes back through the same account, unless somebody chooses another.
@@ -136,6 +147,10 @@ func TestMoneyInTheBankIsRevalued(t *testing.T) {
 	require.EqualValues(t, 1000000, m.balance(m.ledgered))
 	run(before)
 	require.EqualValues(t, 1200000, m.balance(m.ledgered))
+	// An earlier release that takes it back leaves the journal of the bank accounts: the next run counts it.
+	m.exec(`UPDATE fx_revaluation_runs SET undone_at=NOW(),undone_by=posted_by,undone_reason='x' WHERE company_id=$1 AND undone_at IS NULL`, m.company)
+	run(before)
+	require.EqualValues(t, 1200000, m.balance(m.ledgered))
 
 	// All of it leaves at 13,000: another 100,000 were gained, which only the empty account knows.
 	move(first.AddDate(0, 0, 10), "-100")
@@ -144,7 +159,26 @@ func TestMoneyInTheBankIsRevalued(t *testing.T) {
 	require.EqualValues(t, 0, m.balance(m.ledgered))
 	require.EqualValues(t, -300000, m.balance(gains)-earlier)
 
+	// It is listed, and not valued, when nobody can tell what the difference is.
+	show := func(month int64) string {
+		return m.clerk.do(http.MethodGet, fmt.Sprintf("%s?month=%d", page, month), nil, nil).Body.String()
+	}
+	own := m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "O"+m.suffix[6:])
+	late := m.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id,initial_balance) VALUES($1,'Late','LATE','USD',$2,1000) RETURNING id`, m.company, own)
+	require.NotContains(t, show(before), "LATE", "it was added after the month")
+	m.bank = late
+	move(first.AddDate(0, 0, -10), "7")
+	require.Contains(t, show(before), "its opening balance was added after this month")
+	m.exec(`UPDATE bank_accounts SET created_at=$2::date WHERE id=$1`, late, first.Format(time.DateOnly))
+	require.NotContains(t, show(before), "Not valued")
+	require.Contains(t, show(before), "LATE")
+	statement := m.text(`WITH r AS (INSERT INTO statement_import_runs(company_id,bank_account_id,filename,content_hash) SELECT company_id,id,'x.csv','' FROM bank_accounts WHERE id=$1 RETURNING id) INSERT INTO bank_transactions(bank_account_id,date,amount,description,status,import_run_id) SELECT $1,$2::date,-3,'x','PENDING',id FROM r RETURNING id::text`, late, first.Format(time.DateOnly))
+	require.True(t, m.does("/finance/banking/transactions/"+statement+"/reconcile", url.Values{}))
+	require.Contains(t, show(before), "were reconciled without a journal", "the ledger has it, or not, and nobody knows where")
+	require.True(t, m.does("/finance/banking/transactions/"+statement+"/unreconcile", url.Values{}))
+	require.NotContains(t, show(before), "Not valued")
+
 	// Money in several currencies on one account of the ledger cannot be told apart.
 	m.exec(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id,initial_balance) VALUES($1,'Rupiah','MIXED','IDR',$2,5)`, m.company, m.ledgered)
-	require.Contains(t, m.clerk.do(http.MethodGet, fmt.Sprintf("%s?month=%d", page, last), nil, nil).Body.String(), "whose ledger account is also used for other currencies")
+	require.Contains(t, m.clerk.do(http.MethodGet, fmt.Sprintf("%s?month=%d", page, last), nil, nil).Body.String(), "its ledger account is also used for other currencies")
 }

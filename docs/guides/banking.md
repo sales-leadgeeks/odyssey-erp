@@ -26,7 +26,9 @@ Payments of customers and to suppliers, refunds of unused money and payment batc
 a bank account in their currency. Their journal then goes to the ledger account of that bank
 account in place of `ar.payment.cash` or `ap.payment.cash`, and the entry is here, to be matched
 with the row of the statement. A reversal takes both back. A payment that names none is as
-before: reconcile its row of the statement by hand. Payments that were recorded before the
+before: post its row of the statement against that cash account, which moves the money to where it is, or
+reconcile the row by hand. By hand is not possible while an entry of the same amount waits to be matched, and an
+account in a foreign currency with such rows cannot be [revalued](transaction-fx.md#revaluation-at-the-end-of-a-month). Payments that were recorded before the
 upgrade name none, other than those that a provider made.
 
 At the end of a month, what is on accounts in foreign currencies is

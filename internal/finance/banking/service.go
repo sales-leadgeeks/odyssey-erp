@@ -36,6 +36,7 @@ var (
 	ErrReconciled    = errors.New("banking: transaction is reconciled")
 	ErrNotReconciled = errors.New("banking: transaction is not reconciled")
 	ErrNotTheSame    = errors.New("banking: transactions are not the same money")
+	ErrRecorded      = errors.New("banking: an entry of the same amount is recorded")
 	ErrInactive      = errors.New("banking: account is not active")
 	ErrWorthless     = errors.New("banking: amount is worth nothing in the ledger")
 	ErrOneCurrency   = errors.New("banking: received amount differs in one currency")
@@ -57,6 +58,7 @@ func init() {
 		ErrBooked:        "Transaksi ini tidak menunggu pembukuan; muat ulang halaman / This transaction is not waiting to be booked; reload the page",
 		ErrReconciled:    "Transaksi ini sudah dicocokkan / This transaction has been reconciled already",
 		ErrNotReconciled: "Transaksi ini tidak sedang dicocokkan / This transaction is not reconciled",
+		ErrRecorded:      "Di rekening ini sudah dicatat transaksi dengan jumlah yang sama: cocokkan mutasi ini dengannya, atau posting bila uangnya lain / A transaction of the same amount is recorded in this account: match this row with it, or post it if it is other money",
 		ErrNotTheSame:    "Pilih transaksi yang sudah dicatat di rekening ini dengan jumlah yang sama; muat ulang halaman / Choose a transaction that was recorded in this account with the same amount; reload the page",
 		ErrInactive:      "Rekening ini atau akun buku besarnya tidak aktif / This bank account or its ledger account is not active",
 		ErrWorthless:     "Jumlah ini bernilai nol dalam mata uang perusahaan, jadi tidak dapat dijurnal / This amount is worth nothing in the currency of the company, so it cannot be posted",
@@ -685,6 +687,15 @@ func (s *Service) Reconcile(ctx context.Context, actor Actor, id, sameAs uuid.UU
 		}
 		if t.Matched() {
 			return ErrReconciled
+		}
+		if t.Waiting() { // by itself it would count next to the entry
+			var recorded bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bank_transactions t JOIN bank_transactions r ON `+sameMoney+` WHERE t.id=$1)`, id).Scan(&recorded); err != nil {
+				return err
+			}
+			if recorded {
+				return ErrRecorded
+			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE bank_transactions SET reconciled_from=status,status='RECONCILED',updated_at=NOW() WHERE id=$1`, id); err != nil {
 			return err
