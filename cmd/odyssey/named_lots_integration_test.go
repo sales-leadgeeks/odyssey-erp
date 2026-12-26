@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -102,6 +103,58 @@ func TestADeliverySaysWhichLotsLeft(t *testing.T) {
 	l.stockBack(code, 1)
 	require.Contains(t, c.do(http.MethodPost, named, form("1", "2", "3"), nil).Body.String(), "have come back to their lots")
 	require.Equal(t, "OLD 2, SOON 1, LATE 3", taken())
+}
+
+// TestGoodsComeBackWhileSomebodyNamesTheirLots, into another warehouse, whose stock nobody else holds: whoever is first
+// decides, and the other one knows it.
+func TestGoodsComeBackWhileSomebodyNamesTheirLots(t *testing.T) {
+	for _, first := range []string{"the return", "the naming"} {
+		t.Run(first, func(t *testing.T) {
+			l := newLots(t)
+			shop := l.httpSuite.warehouse(l.company, "S")
+			l.receive(l.warehouse, "A", 10, 10, 100)
+			l.receive(l.warehouse, "B", 20, 10, 100)
+			l.move(inventory.AdjustmentInput{Code: "SALE", Qty: -5, RefModule: "DELIVERY"})
+			movement := l.id(`SELECT id FROM inventory_tx WHERE code=$1`, "SALE"+l.suffix)
+			back := []inventory.AdjustmentInput{{Code: "BACK" + l.suffix, CostOf: "SALE" + l.suffix, WarehouseID: shop, ProductID: l.product, Qty: 5, ActorID: l.keeper, RefModule: "RETURN_DELIVERY"}}
+			lots := inventory.NewRepository(l.pool)
+			name := func() error {
+				return lots.NameLots(context.Background(), l.company, l.keeper, movement, map[int64]float64{l.id(`SELECT id FROM inventory_lots WHERE lot_number='B' AND warehouse_id=$1`, l.warehouse): 5})
+			}
+			waits := func() {
+				require.Eventually(t, func() bool {
+					return l.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) > 0
+				}, 5*time.Second, 5*time.Millisecond)
+			}
+			tx, err := l.pool.Begin(t.Context())
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			done := make(chan error, 1)
+			if first == "the return" {
+				_, err = l.stock.PostAdjustmentsTx(t.Context(), tx, back)
+				require.NoError(t, err)
+				go func() { done <- name() }()
+				waits()
+				require.NoError(t, tx.Commit(t.Context()))
+				require.ErrorIs(t, <-done, inventory.ErrCameBack)
+				require.Equal(t, "A -5? and back A 5?", l.lines("SALE")+" and back "+l.lines("BACK"))
+				return
+			}
+			// Somebody else holds the movement, as naming does, and lets go once the lots are written.
+			_, err = tx.Exec(t.Context(), `SELECT 1 FROM inventory_tx WHERE id=$1 FOR UPDATE`, movement)
+			require.NoError(t, err)
+			go func() {
+				_, err := l.stock.PostAdjustments(context.Background(), back)
+				done <- err
+			}()
+			waits()
+			_, err = tx.Exec(t.Context(), `UPDATE inventory_tx_lines SET lot_id=(SELECT id FROM inventory_lots WHERE lot_number='B' AND warehouse_id=$2),lot_assumed=FALSE WHERE tx_id=$1`, movement, l.warehouse)
+			require.NoError(t, err)
+			require.NoError(t, tx.Commit(t.Context()))
+			require.NoError(t, <-done)
+			require.Equal(t, "B -5 and back B 5", l.lines("SALE")+" and back "+l.lines("BACK"))
+		})
+	}
 }
 
 // stockBack brings goods of a movement back.

@@ -268,7 +268,10 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 		if err != nil {
 			return err
 		}
-		returned, err := queries.LockMovement(ctx, sqlc.LockMovementParams{ID: id, CompanyID: companyID})
+		if _, err := queries.LockMovement(ctx, sqlc.LockMovementParams{ID: id, CompanyID: companyID}); err != nil {
+			return err
+		}
+		returned, err := queries.MovementCameBack(ctx, sqlc.MovementCameBackParams{ID: id, CompanyID: companyID})
 		if err != nil {
 			return err
 		}
@@ -280,11 +283,11 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 			return err
 		}
 		var total int64
-		old := make([]int64, len(lines))
+		old, taken := make([]int64, len(lines)), map[int64]float64{}
 		for i, line := range lines {
 			qty := numericToFloat(line.Qty) // below zero
 			total -= toUnits(qty)
-			old[i] = line.ID
+			old[i], taken[line.LotID] = line.ID, taken[line.LotID]-qty
 			if line.LotID != 0 {
 				if err := repo.TakeFromLot(ctx, line.LotID, qty); err != nil {
 					return err
@@ -296,7 +299,10 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 			return err
 		}
 		var inLots int64
-		says := map[string]float64{}
+		says, was := map[string]float64{}, map[string]float64{} // for the audit
+		if loose := taken[0]; loose > 0 {
+			was[""] = loose
+		}
 		move := func(lot, units int64) error {
 			return queries.MoveLineToLot(ctx, sqlc.MoveLineToLotParams{Qty: floatToNumeric(-fromUnits(units)), LotID: lot, TxID: id, ProductID: before.ProductID})
 		}
@@ -304,6 +310,9 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 		for _, lot := range there {
 			has := toUnits(numericToFloat(lot.QtyOnHand))
 			inLots += has
+			if qty := taken[lot.ID]; qty > 0 {
+				was[lot.LotNumber] = qty
+			}
 			units := toUnits(named[lot.ID])
 			delete(named, lot.ID)
 			if units == 0 {
@@ -338,12 +347,6 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 		}
 		if err := queries.DropLines(ctx, old); err != nil {
 			return err
-		}
-		was := map[string]float64{}
-		for _, lot := range before.Lots {
-			if lot.Qty > 0 {
-				was[lot.Number] = lot.Qty
-			}
 		}
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "name_lots", Entity: "inventory_tx", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"code": before.Code, "before": was, "lots": says}})
 	})

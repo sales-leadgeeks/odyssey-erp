@@ -232,6 +232,9 @@ func (r *txRepo) EstimateLots(ctx context.Context, warehouseID, productID int64)
 }
 
 func (r *txRepo) LotsThatLeft(ctx context.Context, code string, productID int64) ([]lotShare, int64, error) {
+	if err := r.queries.HoldMovement(ctx, code); err != nil {
+		return nil, 0, err
+	}
 	rows, err := r.queries.LotsThatLeft(ctx, sqlc.LotsThatLeftParams{Code: code, ProductID: productID})
 	if err != nil {
 		return nil, 0, err

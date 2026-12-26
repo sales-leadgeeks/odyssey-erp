@@ -168,10 +168,18 @@ WHERE b.company_id = @company_id AND l.warehouse_id = @warehouse_id AND l.produc
 ORDER BY l.expiry_date NULLS LAST, l.received_at, l.id;
 
 -- name: LockMovement :one
-SELECT EXISTS (SELECT 1 FROM inventory_tx b WHERE b.returns_tx_id = t.id)::boolean AS returned
-FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+SELECT t.id FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
 WHERE t.id = @id AND b.company_id = @company_id
 FOR UPDATE OF t;
+
+-- name: MovementCameBack :one
+-- Asked after the lock: what waited for it sees what was committed meanwhile.
+SELECT EXISTS (SELECT 1 FROM inventory_tx b JOIN inventory_tx t ON t.id = b.returns_tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches h ON h.id = w.branch_id
+    WHERE t.id = @id AND h.company_id = @company_id)::boolean;
+
+-- name: HoldMovement :exec
+-- Goods come back to the lots that they left from: nobody names others until they are there.
+SELECT 1 FROM inventory_tx WHERE code = @code FOR KEY SHARE;
 
 -- name: MoveLineToLot :exec
 -- One more line of a movement, from a lot or from none, like the others that it has.

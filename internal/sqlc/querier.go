@@ -523,6 +523,8 @@ type Querier interface {
 	// company, starting at the fixed epoch marker, idempotent on the company
 	// scope key.
 	GrantCompanyWideAssignment(ctx context.Context, arg GrantCompanyWideAssignmentParams) (int64, error)
+	// Goods come back to the lots that they left from: nobody names others until they are there.
+	HoldMovement(ctx context.Context, code string) error
 	IndexDocumentSearch(ctx context.Context, arg IndexDocumentSearchParams) (int64, error)
 	InsertAccountingPeriod(ctx context.Context, arg InsertAccountingPeriodParams) (int64, error)
 	InsertAdjustment(ctx context.Context, arg InsertAdjustmentParams) (int64, error)
@@ -900,7 +902,7 @@ type Querier interface {
 	// take off the same account, and the balances have to include what another one took.
 	LockEliminationRule(ctx context.Context, id int64) error
 	LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error
-	LockMovement(ctx context.Context, arg LockMovementParams) (bool, error)
+	LockMovement(ctx context.Context, arg LockMovementParams) (int64, error)
 	// A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
 	LockMovementOfSerials(ctx context.Context, arg LockMovementOfSerialsParams) (LockMovementOfSerialsRow, error)
 	// One invoice of an order is posted at a time.
@@ -965,6 +967,8 @@ type Querier interface {
 	MoveLineToLot(ctx context.Context, arg MoveLineToLotParams) error
 	MovePOStatus(ctx context.Context, arg MovePOStatusParams) (int64, error)
 	MovePRStatus(ctx context.Context, arg MovePRStatusParams) (int64, error)
+	// Asked after the lock: what waited for it sees what was committed meanwhile.
+	MovementCameBack(ctx context.Context, arg MovementCameBackParams) (bool, error)
 	// The unit cost at which a movement booked a product.
 	MovementCost(ctx context.Context, arg MovementCostParams) (pgtype.Numeric, error)
 	// Movements that took goods of a product with lots or serial numbers away, by their codes or an id. Transfers take their

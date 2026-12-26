@@ -92,6 +92,16 @@ func (q *Queries) EstimateLots(ctx context.Context, arg EstimateLotsParams) erro
 	return err
 }
 
+const holdMovement = `-- name: HoldMovement :exec
+SELECT 1 FROM inventory_tx WHERE code = $1 FOR KEY SHARE
+`
+
+// Goods come back to the lots that they left from: nobody names others until they are there.
+func (q *Queries) HoldMovement(ctx context.Context, code string) error {
+	_, err := q.db.Exec(ctx, holdMovement, code)
+	return err
+}
+
 const linesThatLeft = `-- name: LinesThatLeft :many
 SELECT l.id, COALESCE(l.lot_id, 0)::bigint AS lot_id, l.qty FROM inventory_tx_lines l WHERE l.tx_id = $1 AND l.product_id = $2 AND l.qty < 0 ORDER BY l.id
 `
@@ -262,8 +272,7 @@ func (q *Queries) ListSerials(ctx context.Context, arg ListSerialsParams) ([]Lis
 }
 
 const lockMovement = `-- name: LockMovement :one
-SELECT EXISTS (SELECT 1 FROM inventory_tx b WHERE b.returns_tx_id = t.id)::boolean AS returned
-FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+SELECT t.id FROM inventory_tx t JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
 WHERE t.id = $1 AND b.company_id = $2
 FOR UPDATE OF t
 `
@@ -273,11 +282,11 @@ type LockMovementParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) LockMovement(ctx context.Context, arg LockMovementParams) (bool, error) {
+func (q *Queries) LockMovement(ctx context.Context, arg LockMovementParams) (int64, error) {
 	row := q.db.QueryRow(ctx, lockMovement, arg.ID, arg.CompanyID)
-	var returned bool
-	err := row.Scan(&returned)
-	return returned, err
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockMovementOfSerials = `-- name: LockMovementOfSerials :one
@@ -673,6 +682,24 @@ func (q *Queries) MoveLineToLot(ctx context.Context, arg MoveLineToLotParams) er
 		arg.ProductID,
 	)
 	return err
+}
+
+const movementCameBack = `-- name: MovementCameBack :one
+SELECT EXISTS (SELECT 1 FROM inventory_tx b JOIN inventory_tx t ON t.id = b.returns_tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches h ON h.id = w.branch_id
+    WHERE t.id = $1 AND h.company_id = $2)::boolean
+`
+
+type MovementCameBackParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Asked after the lock: what waited for it sees what was committed meanwhile.
+func (q *Queries) MovementCameBack(ctx context.Context, arg MovementCameBackParams) (bool, error) {
+	row := q.db.QueryRow(ctx, movementCameBack, arg.ID, arg.CompanyID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const movementsToTrace = `-- name: MovementsToTrace :many
