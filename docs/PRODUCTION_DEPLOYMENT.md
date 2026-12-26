@@ -237,13 +237,7 @@ make test-migrate ENV=staging
 
 ### Backups
 
-```bash
-# Daily automated backups
-pg_dump odyssey_erp_prod | gzip > /backups/odyssey-$(date +%Y%m%d).sql.gz
-
-# Test restore monthly
-pg_restore -d odyssey_erp_test < /backups/odyssey-latest.sql.gz
-```
+See [Backup and restore](guides/backup-and-restore.md).
 
 ### Rollback Procedures
 
@@ -309,31 +303,8 @@ grep "permission_denied" logs/odyssey.log
 
 ## Disaster Recovery
 
-### RTO/RPO Targets
-- RTO (Recovery Time Objective): 4 hours
-- RPO (Recovery Point Objective): 1 hour
-
-### Failover Procedure
-
-1. **Detect failure**: Monitoring alerts on health checks
-2. **Activate standby**: Switch DNS/load balancer to standby instance
-3. **Restore database**: Restore from latest backup
-4. **Verify**: Run E2E tests on restored instance
-5. **Cutover**: Update primary DNS record
-
-### Backup Verification
-
-```bash
-# Weekly: Restore backup to test database
-pg_restore -d odyssey_erp_test < /backups/odyssey-weekly.sql.gz
-
-# Verify data integrity
-SELECT COUNT(*) FROM contracts;
-SELECT COUNT(*) FROM shipments;
-
-# Run consistency checks
-./bin/odyssey integrity-check
-```
+One server, and backups in another place: [Backup and restore](guides/backup-and-restore.md). There is no standby
+instance, and a recovery time is only what somebody has measured.
 
 ---
 

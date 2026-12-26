@@ -354,6 +354,11 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 Asset transfers, warranty and capitalisation (A1 to A3 of the finance plan) have no row in the matrix: Phase 4.
 
 ## Phases 4 to 6
+
+| Id | Title | Status |
+|---|---|---|
+| BR-1 | Backup and restore for one server: hourly, daily and monthly, encrypted, compared after a restore; timers, failure email, staleness check | done (this commit; `TestABackupComesBack`, and by hand against SeaweedFS with the standard `age` and `pg_restore` as a cross-check) |
+| BR-2 | The demonstration data names five documents and two board packs whose files nothing writes, so they do not open (found by the first backup of it) | todo |
 Seeded from the prompt, section 6; split into items when the phase opens. Extra
 input from the inventory:
 - Privacy service is a mock (`internal/users/privacy.go`); `internal/reporting` has no callers.

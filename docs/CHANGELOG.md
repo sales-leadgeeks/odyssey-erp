@@ -23,6 +23,7 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Before migrating, run the read-only queries at the top of migrations `000150`
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
+- Set up the backups ([guide](guides/backup-and-restore.md)): nothing makes any until an operator has installed the timers.
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
 - A load is dispatched and delivered as a whole. Loads that an earlier release left in
   `DISPATCHED` with shipments that never started are found with
@@ -214,6 +215,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- Backups: `odyssey-backup` stores the database every hour, and with the documents and board packs every night, encrypted for a
+  key that is not on the server, and brings one back with a comparison of rows, files and the master key. The scripts for
+  recovery that assumed containers are gone. See [Backup and restore](guides/backup-and-restore.md).
 - A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
   provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
   [Sign-in](guides/sign-in.md#with-the-provider-only).

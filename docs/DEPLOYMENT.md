@@ -737,11 +737,8 @@ psql $PG_DSN -c "\d"
 ### Full Rollback to Previous Release
 
 ```bash
-# Check backup availability
-ls -la /opt/odyssey/backups/
-
-# Restore database from backup (if needed)
-pg_restore -d odyssey /opt/odyssey/backups/odyssey.sql.gz
+# A database that a newer release has migrated comes back from a backup:
+# docs/guides/backup-and-restore.md
 
 # Restore the application symlink and restart both processes
 sudo ln -sfn /opt/odyssey/releases/<previous-short-sha> /opt/odyssey/current
@@ -838,8 +835,8 @@ git log --all --source --remotes | grep -i password
 # View live metrics
 curl -s -H "Authorization: Bearer $METRICS_TOKEN" http://127.0.0.1:8080/metrics/prometheus
 
-# Create database backup
-pg_dump odyssey | gzip > /backups/odyssey_$(date +%Y%m%d).sql.gz
+# Make a backup now, and look whether there are recent ones
+sudo systemctl start odyssey-backup-hourly.service odyssey-backup-check.service
 
 # Check system resources
 free -h
