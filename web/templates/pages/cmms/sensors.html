@@ -9,22 +9,39 @@
             <h2 class="card__title" id="alerts">Peringatan / Alerts</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="alerts">
                 <thead><tr><th>Aset / Asset</th><th>Sensor</th><th>Masalah / Problem</th><th>Sejak / Since</th><th></th></tr></thead>
-                <tbody>{{ range .Data.Alerts }}<tr><td data-verbatim>{{ .Asset }}</td><td data-verbatim>{{ or .Sensor "—" }}</td><td data-verbatim>{{ .Severity }} · {{ .Description }}</td><td>{{ formatDateTime .At }}</td>
+                <tbody>{{ range .Data.Alerts }}<tr><td data-verbatim>{{ .Asset }}</td><td data-verbatim>{{ if .SensorID }}<a href="/cmms/sensors/{{ .SensorID }}">{{ .Sensor }}</a>{{ else }}—{{ end }}</td><td>{{ template "partials/cmms/severity.html" .Severity }} <span>{{ .Description }}</span></td><td>{{ formatDateTime .At }}</td>
                     <td>{{ if $works }}<form method="post" action="/cmms/sensors/alerts/{{ .ID }}/resolve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ if $.Data.Orders }}<button type="submit" name="work_order" value="true" class="btn btn--primary btn--sm">Buat perintah kerja / Make a work order</button>{{ end }}<button type="submit" name="work_order" value="false" class="btn btn--secondary btn--sm">Selesai / Dealt with</button></form>{{ end }}</td></tr>
                 {{ else }}<tr><td colspan="5" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
             </table></div>
         </section>
         <section class="card" aria-labelledby="sensors">
             <h2 class="card__title" id="sensors">Sensor / Sensors</h2>
-            <p class="mt-4">Sensor mengirim pembacaannya sebagai JSON ke <code>/cmms/iot/readings</code> dengan nomor ini. / Sensors send their readings as JSON to <code>/cmms/iot/readings</code> with this number.</p>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="sensors">
-                <thead><tr><th>No.</th><th>Kode / Code</th><th>Jenis / Kind</th><th>Aset / Asset</th><th class="text-right">Terakhir / Latest</th><th>Pada / At</th><th></th></tr></thead>
-                <tbody>{{ range .Data.Sensors }}<tr><td>{{ .ID }}</td><td data-verbatim>{{ .Code }}</td><td data-verbatim>{{ .Kind }}</td><td data-verbatim><a href="/cmms/assets/{{ .AssetID }}">{{ .Asset }}</a></td><td class="text-right">{{ if .LastValue }}{{ formatQuantity .LastValue }}{{ else }}—{{ end }}</td><td>{{ if .LastAt }}{{ formatDateTime .LastAt }}{{ else }}—{{ end }}</td>
+                <thead><tr><th>Kode / Code</th><th>Jenis / Kind</th><th>Aset / Asset</th><th class="text-right">Terakhir / Latest</th><th>Pada / At</th><th></th></tr></thead>
+                <tbody>{{ range .Data.Sensors }}<tr><td data-verbatim><a href="/cmms/sensors/{{ .ID }}">{{ .Code }}</a></td><td data-verbatim>{{ .Kind }}</td><td data-verbatim><a href="/cmms/assets/{{ .AssetID }}">{{ .Asset }}</a></td><td class="text-right">{{ if .LastValue }}{{ formatQuantity .LastValue }} <span data-verbatim>{{ .Unit }}</span>{{ else }}—{{ end }}{{ if .OpenAlerts }} <span class="badge badge--danger">Peringatan / Alert</span>{{ else if not .Limited }} <span class="badge">Tanpa batas / No limits</span>{{ end }}</td><td>{{ if .LastAt }}{{ formatDateTime .LastAt }}{{ else }}—{{ end }}</td>
                     <td>{{ if $manages }}<form method="post" action="/cmms/sensors/{{ .ID }}/status" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" name="active" value="{{ if eq .Status "ACTIVE" }}false{{ else }}true{{ end }}" class="btn btn--secondary btn--sm">{{ if eq .Status "ACTIVE" }}Hentikan / Take out of use{{ else }}Pakai lagi / Use again{{ end }}</button></form>{{ else }}{{ template "partials/ui/status_badge.html" .Status }}{{ end }}</td></tr>
-                {{ else }}<tr><td colspan="7" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+                {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
             {{ if and $manages .Data.Assets }}<form method="post" action="/cmms/sensors" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="code" maxlength="50" required placeholder="Kode / Code" aria-label="Kode / Code"><input class="form-input" name="kind" maxlength="50" required placeholder="Jenis, mis. suhu / Kind, e.g. temperature" aria-label="Jenis / Kind"><select class="form-select" name="asset_id" required aria-label="Aset / Asset"><option value="">Aset / Asset</option>{{ range .Data.Assets }}<option value="{{ .ID }}">{{ .Code }} · {{ .Name }}</option>{{ end }}</select><button type="submit" class="btn btn--secondary btn--sm">Daftarkan / Register</button></form>{{ end }}
         </section>
+        <section class="card" aria-labelledby="keep">
+            <h2 class="card__title" id="keep">Menyimpan pembacaan / Keeping readings</h2>
+            {{ if .Data.Keep }}<p class="mt-4"><span>Pembacaan yang lebih lama dihapus setiap malam. Hari disimpan: / Older readings are removed every night. Days kept:</span> {{ .Data.Keep }}</p>{{ else }}<p class="mt-4">Semua pembacaan disimpan selamanya. / All readings are kept for ever.</p>{{ end }}
+            {{ if .Data.Decides }}<form method="post" action="/cmms/sensors/keep" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" type="number" name="days" min="1" max="36500" value="{{ with .Data.Keep }}{{ . }}{{ end }}" placeholder="Hari, kosong = selamanya / Days, none = for ever" aria-label="Hari, kosong = selamanya / Days, none = for ever"><button type="submit" class="btn btn--secondary btn--sm">Simpan / Save</button></form>{{ end }}
+        </section>
+        {{ if $manages }}{{ $code := "SUHU-01" }}{{ if .Data.Sensors }}{{ $code = (index .Data.Sensors 0).Code }}{{ end }}
+        <section class="card" aria-labelledby="devices">
+            <h2 class="card__title" id="devices">Yang dikirim perangkat / What a device sends</h2>
+            <p class="mt-4">Pembacaan dengan kode sensornya, dan kunci API yang memiliki lingkup cmms.readings.write: / Readings with the code of the sensor, and an API key that has the scope cmms.readings.write:</p>
+            <pre class="mt-4" data-verbatim>POST /api/v1/cmms/readings
+X-API-Key: odk_...
+Content-Type: application/json
+
+{"readings": [
+  {"sensor": "{{ $code }}", "key": "000123", "at": "{{ now.Format "2006-01-02T15:04:05Z07:00" }}", "value": 71.5}
+]}</pre>
+            {{ template "partials/ui/device_rules.html" . }}
+        </section>{{ end }}
     </div>
 </div>
 {{ end }}

@@ -2,11 +2,9 @@
 
 ## Current status
 
-**Core implementation with advanced telemetry foundations.** The Horizon foundation
-supports maintenance operations in `internal/cmms/`. IoT readings, predictive-model
-metadata, and idempotent anomaly alerts are now persisted and exposed through the
-service boundary; these are deterministic foundations, not a replacement for a
-calibrated ML platform.
+Maintenance is `internal/cmms/`. Work orders, assets, schedules, meters and spare parts are served in every release
+profile; sensors, their limits and alerts in `full` only. Limits are compared with what a sensor measures. Nothing
+predicts a failure: models are stored as names and versions, and no program evaluates them.
 
 ## Supported scope
 
@@ -15,17 +13,68 @@ calibrated ML platform.
 - **Locations:** Hierarchical physical locations with GPS coordinates.
 - **Preventive Maintenance (PM):** Scheduling based on calendar frequency (daily, weekly, monthly, etc.) or meter readings (hours, cycles, distance). A meter-based schedule is due once the latest reading of its meter type reaches `next_due_meter`. Generating a PM work order is a compare-and-set on the schedule's `next_due_date`/`next_due_meter`, so two concurrent runs (the hourly worker scan and "Run due") create one work order per due point.
 - **Task Templates:** Reusable task templates with step-by-step instructions and safety notes for standardized maintenance procedures.
-- **Spare Parts:** A spare-part catalogue (unit cost, min/max quantity, reorder point, lead time) with optional product/warehouse links, and usage tracking on work orders: parts are added to an open work order and later marked issued. The create form offers the company's products (and shared ones) and the warehouses of the company's branches; a product or warehouse of another company is refused (migration `000146`, `spare_parts.product_id` / `warehouse_id`). The list shows the linked product SKU and warehouse code. Stock movement is not posted: the links are catalogue information only, and adding or issuing a part writes no inventory movement and no journal entry. A completed, closed or cancelled work order refuses new or issued parts.
+- **Spare Parts:** A catalogue (unit cost, minimum and maximum quantity, reorder point, delivery time) and what
+  each work order uses of it, see below.
+- **Changing records:** Assets, spare parts and schedules are changed on their pages. A schedule can be paused and
+  goes on later; what fell due in between is made up for once. A step keeps its description, hours and instructions, which
+  no page shows, as long as it is called the same. When an asset is retired or scrapped, its schedules
+  are paused, and it takes no new one.
 - **Meter Readings:** Tracking of usage or environmental metrics (e.g., hours, temperature, pressure) against assets.
-- **IoT Readings:** Company-checked sensor readings are persisted with their event
-  timestamp and update the sensor's latest state.
-- **Predictive Models and Alerts:** Active model metadata is stored per company. The
-  batch evaluator (`POST /cmms/predictive/evaluate`) selects the latest reading and
-  creates at most one open critical alert per sensor/model anomaly. The unique partial
-  index `uq_cmms_predictive_alert_open` (migration `000140`) enforces that one open
-  alert, and the insert uses `ON CONFLICT DO NOTHING`, so retries and concurrent
-  evaluations are safe. The default anomaly threshold is `1000`; callers can inject a
-  finite anomaly-specific threshold rule.
+- **Sensors:** Devices send readings with an API key, each of them once, see [Devices](integrations.md#devices). A
+  sensor that is out of use takes none, and nobody enters a reading of the future or of more than a year ago.
+- **Limits and alerts:** see below.
+
+## Sensors: limits, alerts and old readings
+
+The page of a sensor (`/cmms/sensors/{id}`) shows its latest readings as a line and a table, its alerts, and its limits:
+
+- **Limits.** Four of them, each of which can be missing: lower alarm, lower warning, upper warning, upper alarm, in this
+  order. Whoever has `cmms.asset.manage` sets them; the page says who changed them last, and the audit trail has every
+  change. A new sensor has no limits and raises no alerts, and says so in the list. Migration `000232` sets none either:
+  the limit of 1000 that all sensors had before is gone.
+- **Alerts.** A reading below a lower or above an upper limit raises the alert when it is stored, and new limits do so for
+  the latest reading, also if somebody has dealt with an alert since it was measured: that was about other limits. It says
+  the value and the limit. A sensor has one open alert; a warning becomes an alarm when it gets worse.
+- **Dealing with an alert** closes it, or makes a work order for the asset. While that work order is open, further
+  warnings are not raised again, and alarms neither if it was one. Readings that arrive late, from before somebody dealt
+  with the last alert, raise nothing; those after it in the same delivery do.
+- **Notices** to people are not sent yet. `Service.alertsRaised` in `internal/cmms/limits.go` is called once for each
+  alert that was opened or got worse, after it was stored; that is where they belong.
+- **Old readings.** All readings are kept for ever, unless somebody with `cmms.admin` enters a number of days on
+  `/cmms/sensors`. The worker then removes older ones every night at 02:10 in Jakarta (`cmms:old_readings`). The latest
+  value stays with the sensor, and alerts stay.
+- What a device sends, and the alert that it raises, is not in the audit trail: a sensor would flood it. A reading that a
+  signed-in person enters is, with who it was, and so is an alert that it, or a change of the limits, raises.
+
+`POST /cmms/predictive/evaluate` (JSON, `cmms.plan.manage`) compares the latest reading of all sensors in use with their
+limits and returns the alerts that it raised, for example after a sensor came back into use.
+
+## Spare parts and the stock
+
+A spare part can be linked to a product and a warehouse, both of the company (or a product that all companies share).
+
+- **With both**, the part comes from the stock. Issuing it to a work order takes the quantity out of that warehouse, in
+  the unit of the product, at the average cost of the stock; the cost that somebody types does not count. The journal
+  debits the account that is chosen for spare parts of maintenance and credits the stock (`inventory.maintenance.expense`
+  and `inventory.adjustment.inventory` in the [account mapping](../reference/account-mapping.md)). Without the first
+  account, with too little stock, in a closed period or under a quality hold nothing is issued, and the page says why.
+- **What comes back** is entered on the page of the work order, as a whole or in parts, until the order is closed, so
+  also after the work is done or was cancelled. It goes back to the warehouse that it left, at the cost at which it
+  left, also if the part is linked to something else by then. Parts that come back one by one add up to the amount that
+  left, to the cent.
+- **Without a link**, or with one half of it, the typed cost stays and no stock moves.
+- What was issued before migration `000230` moved no stock. When some of that comes back, none moves either.
+- `v0.10-core` was certified with links that move nothing, and keeps it so: there, issuing sets the date only, nothing
+  comes back, and records are not changed on pages (`cmms.Service.MoveStock` is not called).
+
+Issuing and taking back need `cmms.work_order.execute`. The movements are called `CMMS-PART-<n>`, and
+`CMMS-PART-<n>-BACK-<q>` for what comes back. Undoing migration `000230` forgets from which stock an issued part came; its
+down file says what to do before.
+
+## Hourly scan of schedules
+
+The worker makes the work orders that are due every hour, in the name of `CMMS_SYSTEM_USER_ID`, or of
+`WORKER_SYSTEM_USER_ID` when that is `0`. Under `v0.10-core` the scan does nothing without the first.
 
 ## Data rules
 
@@ -35,9 +84,9 @@ calibrated ML platform.
 - Numeric inputs must be finite: NaN or Inf estimated hours, spare-part costs and
   quantities, meter readings and IoT readings are refused, as are negative hours,
   costs and quantities and a maximum quantity below the minimum.
-- Work-order, asset, PM-schedule, meter-reading and spare-part writes, IoT sensors,
-  IoT readings, predictive models and new predictive alerts are recorded in
-  `audit_logs` with the acting user.
+- Work-order, asset, PM-schedule, meter-reading and spare-part writes, sensors and
+  their limits, readings that people enter, predictive models and what people do
+  about alerts are recorded in `audit_logs` with the acting user.
 
 ## Integrations
 
@@ -45,14 +94,11 @@ calibrated ML platform.
   calibration work order for the asset, when the asset belongs to the event's company.
 - **Fixed assets:** none. CMMS does not handle `fixed_assets.asset.disposed`; the
   outbox dispatcher acknowledges those events as unhandled.
-- **Inventory, procurement and accounting:** a spare part may link to an inventory
-  product and warehouse (catalogue links only). Spare-part usage posts no stock
-  movement, purchase request or cost entry.
+- **Inventory and accounting:** a spare part that is linked to a product and a
+  warehouse leaves the stock when it is issued, with its journal. No purchase
+  request is made.
 
 ## Gaps
 
-Advanced predictive inference, model training, persisted/configurable per-sensor
-threshold policy, real-time streaming dashboards, detailed project-based cost
-accounting, and a dedicated mobile offline-first execution app for field technicians
-are not currently supported out-of-the-box. The current evaluator is a deliberately
-explicit heuristic (`reading > 1000`) unless an application injects a threshold rule.
+Notices of alerts and of work that is due or late, prediction of failures, live updates of the pages, a page for API
+keys, the cost of work and of outside services, and an app for technicians that works offline do not exist.

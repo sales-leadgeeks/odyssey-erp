@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // Step is something to do for a work order.
@@ -25,6 +27,8 @@ type SensorRow struct {
 	Code, Kind  string
 	Asset       string
 	Status      string
+	Unit        string
+	Limited     bool // somebody has set a limit
 	LastValue   *string
 	LastAt      *time.Time
 	OpenAlerts  int64
@@ -37,6 +41,7 @@ type AlertRow struct {
 	ID          int64
 	Asset       string
 	Sensor      string
+	SensorID    int64 // 0 without one
 	Severity    string
 	Description string
 	At          time.Time
@@ -98,17 +103,24 @@ func (s *Service) FinishStep(ctx context.Context, companyID, workOrderID, id, ac
 	return nil
 }
 
-// stepsTemplate keeps the steps of a maintenance schedule, which every work order of it starts with.
-func (s *Service) stepsTemplate(ctx context.Context, companyID int64, name string, steps []string) (*int64, error) {
+// stepsTemplate keeps the steps of a maintenance schedule, which every work order of it starts with. The page of a
+// schedule only shows their titles: what else is known about a step of the template before, nil for none, stays with it
+// as long as it is called the same.
+func (s *Service) stepsTemplate(ctx context.Context, companyID int64, name string, steps []string, before *int64) (*int64, error) {
 	if len(steps) == 0 {
 		return nil, nil
 	}
 	var id int64
 	err := pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO task_templates(company_id,name,category) VALUES($1,$2,'PREVENTIVE') RETURNING id`, companyID, name).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO task_templates(company_id,name,category,description,estimated_hours,instructions,safety_notes)
+			SELECT $1::bigint,$2::text,COALESCE(t.category,'PREVENTIVE'),t.description,COALESCE(t.estimated_hours,0),t.instructions,t.safety_notes FROM (SELECT 1) one LEFT JOIN task_templates t ON t.id=$3 AND t.company_id=$1 RETURNING id`, companyID, name, before).Scan(&id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO task_template_steps(task_template_id,sequence,title) SELECT $1,n,step FROM UNNEST($2::text[]) WITH ORDINALITY steps(step,n)`, id, steps)
+		_, err := tx.Exec(ctx, `INSERT INTO task_template_steps(task_template_id,sequence,title,description,estimated_hours,instructions)
+			SELECT $1,s.n,s.step,b.description,COALESCE(b.estimated_hours,0),b.instructions
+			FROM (SELECT n,step,ROW_NUMBER() OVER (PARTITION BY step ORDER BY n) AS nth FROM UNNEST($2::text[]) WITH ORDINALITY x(step,n)) s
+			LEFT JOIN (SELECT o.*,BTRIM(o.title) AS step,ROW_NUMBER() OVER (PARTITION BY BTRIM(o.title) ORDER BY o.sequence,o.id) AS nth FROM task_template_steps o JOIN task_templates t ON t.id=o.task_template_id WHERE t.id=$3 AND t.company_id=$4) b
+				ON b.step=s.step AND b.nth=s.nth`, id, steps, before, companyID)
 		return err
 	})
 	return &id, err
@@ -116,13 +128,13 @@ func (s *Service) stepsTemplate(ctx context.Context, companyID int64, name strin
 
 // Sensors lists the sensors of a company, and the alerts that nobody has dealt with.
 func (s *Service) Sensors(ctx context.Context, companyID int64) ([]SensorRow, []AlertRow, error) {
-	sensors, err := rowsOf[SensorRow](ctx, s.pool(), `SELECT s.id,s.sensor_code,s.sensor_type,a.code||' · '||a.name,s.status,TRIM_SCALE(s.last_reading_value)::text,s.last_reading_at,
+	sensors, err := rowsOf[SensorRow](ctx, s.pool(), `SELECT s.id,s.sensor_code,s.sensor_type,a.code||' · '||a.name,s.status,s.unit,COALESCE(s.alarm_low,s.warning_low,s.warning_high,s.alarm_high) IS NOT NULL,TRIM_SCALE(s.last_reading_value)::text,s.last_reading_at,
 			(SELECT COUNT(*) FROM cmms_predictive_alerts p WHERE p.sensor_id=s.id AND p.company_id=s.company_id AND p.resolved_at IS NULL),a.id,a.status
 		FROM cmms_iot_sensors s JOIN assets a ON a.id=s.asset_id WHERE s.company_id=$1 ORDER BY s.sensor_code LIMIT 500`, companyID)
 	if err != nil {
 		return nil, nil, err
 	}
-	alerts, err := rowsOf[AlertRow](ctx, s.pool(), `SELECT p.id,a.code||' · '||a.name,COALESCE(s.sensor_code,''),p.severity,COALESCE(p.description,''),p.generated_at
+	alerts, err := rowsOf[AlertRow](ctx, s.pool(), `SELECT p.id,a.code||' · '||a.name,COALESCE(s.sensor_code,''),COALESCE(s.id,0),p.severity,COALESCE(p.description,''),p.generated_at
 		FROM cmms_predictive_alerts p JOIN assets a ON a.id=p.asset_id LEFT JOIN cmms_iot_sensors s ON s.id=p.sensor_id WHERE p.company_id=$1 AND p.resolved_at IS NULL ORDER BY p.generated_at DESC LIMIT 200`, companyID)
 	return sensors, alerts, err
 }
@@ -144,26 +156,37 @@ func (s *Service) SetSensor(ctx context.Context, companyID, id, actorID int64, a
 // ResolveAlert deals with an alert, with a work order for the asset if asked for. It returns the id of that,
 // 0 without one.
 func (s *Service) ResolveAlert(ctx context.Context, companyID, id, actorID int64, workOrder bool) (int64, error) {
-	var asset int64
-	var name, description string
-	// Whoever is first deals with it.
-	err := s.pool().QueryRow(ctx, `UPDATE cmms_predictive_alerts p SET resolved_at=NOW() FROM assets a WHERE p.id=$1 AND p.company_id=$2 AND p.resolved_at IS NULL AND a.id=p.asset_id RETURNING a.id,a.name,COALESCE(p.description,'')`, id, companyID).Scan(&asset, &name, &description)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, errAlertGone
-	}
+	var order WorkOrder
+	err := pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
+		// Before the alert, as for a reading, so that none raises another one before this one has its work order.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM cmms_iot_sensors s JOIN cmms_predictive_alerts p ON p.sensor_id=s.id WHERE p.id=$1 AND p.company_id=$2 FOR UPDATE OF s`, id, companyID); err != nil {
+			return err
+		}
+		var asset int64
+		var name, description string
+		// Whoever is first deals with it.
+		err := tx.QueryRow(ctx, `UPDATE cmms_predictive_alerts p SET resolved_at=NOW() FROM assets a WHERE p.id=$1 AND p.company_id=$2 AND p.resolved_at IS NULL AND a.id=p.asset_id RETURNING a.id,a.name,COALESCE(p.description,'')`, id, companyID).Scan(&asset, &name, &description)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errAlertGone
+		}
+		if err != nil || !workOrder {
+			return err
+		}
+		inside := Service{repo: &Repository{queries: sqlc.New(tx)}, now: s.now}
+		order, err = inside.CreateWorkOrder(ctx, CreateWorkOrderRequest{CompanyID: companyID, Title: "Periksa " + name, Description: description, AssetID: &asset, Priority: PriorityHigh, Category: "CORRECTIVE", RequesterID: actorID, ActorID: actorID})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE cmms_predictive_alerts SET work_order_id=$3 WHERE id=$1 AND company_id=$2`, id, companyID, order.ID)
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
 	meta := map[string]any{"company_id": companyID}
-	var order WorkOrder
 	if workOrder {
-		order, err = s.CreateWorkOrder(ctx, CreateWorkOrderRequest{CompanyID: companyID, Title: "Periksa " + name, Description: description, AssetID: &asset, Priority: PriorityHigh, Category: "CORRECTIVE", RequesterID: actorID, ActorID: actorID})
-		if err != nil {
-			// The alert is open again, as nothing was done about it.
-			_, back := s.pool().Exec(context.WithoutCancel(ctx), `UPDATE cmms_predictive_alerts SET resolved_at=NULL WHERE id=$1 AND company_id=$2`, id, companyID)
-			return 0, errors.Join(err, back)
-		}
 		meta["work_order_id"] = order.ID
+		s.record(ctx, actorID, AuditEntityWorkOrder, "create", order.ID, map[string]any{"number": order.Number, "company_id": companyID, "category": order.Category})
 	}
 	s.record(ctx, actorID, AuditEntityPredictiveAlert, "resolve", id, meta)
 	return order.ID, nil

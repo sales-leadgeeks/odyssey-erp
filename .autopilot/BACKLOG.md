@@ -322,9 +322,9 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | QM-1 (M) | Holds that hold: a failed inspection planned on the page raises a hold that no gate reads, a hold on a receipt or a lot is not looked at as such, no page places a hold | | done (this commit, migration 000226, `TestHoldsKeepWhatTheyName`) |
 | QM-2 (M) | Notices of quality, maintenance, documents, production (assigned, due, late, alert) | | todo |
 | QM-3 (L) | Inspections of goods in stock name a product and a lot; inspection plans with criteria on pages, asked for at receipt and at a step; decisions on goods (scrap, return, use as is) that move stock and release the hold; supplier status read by purchasing; S-41 | QM-1 | todo |
-| CM-1 (M) | Devices send readings and results with an API key (`/cmms/iot/readings` and `/qms/ate/results` need a session today) | | todo |
-| CM-2 (M) | Limits for each sensor, upper and lower, on a page; a reading raises its alert; history; old readings are pruned | CM-1, QM-2 | todo |
-| CM-3 (M) | Spare parts issued and returned move stock and post; the page shows their names; parts, assets and schedules can be changed; the scan of schedules does nothing without `CMMS_SYSTEM_USER_ID` | | todo |
+| CM-1 (M) | Devices send readings and results with an API key (`/cmms/iot/readings` and `/qms/ate/results` need a session today) | | done (migrations 000231, 000232; `TestDevicesSendReadings`, `TestADeviceThatStartsAgain`) |
+| CM-2 (M) | Limits for each sensor, upper and lower, on a page; a reading raises its alert; history; old readings are pruned | CM-1, QM-2 | done (migration 000232; notices with QM-2) |
+| CM-3 (M) | Spare parts issued and returned move stock and post; the page shows their names; parts, assets and schedules can be changed; the scan of schedules does nothing without `CMMS_SYSTEM_USER_ID` | | done (migration 000230) |
 | DO-1 (M) | Text recognition behind `OCRExtractor` with a local engine, started by the upload, shown on the page, search in the text on the page | | todo |
 | DO-2 (L) | Live updates of a document: who is there, status, comments; several reviewers | QM-2 | todo |
 | MP-1 (L) | Decision gates that decide: several steps, separation of duties, evidence, retention, page of all policies; off by default | QM-1 | todo |

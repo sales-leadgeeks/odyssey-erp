@@ -20,6 +20,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
+	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -31,6 +33,9 @@ var (
 type Handler struct {
 	pool          *pgxpool.Pool
 	encryptionKey []byte
+	sensors       *cmms.Service
+	equipment     *qms.Service
+	devices       *rateLimiter
 }
 type apiKey struct {
 	ID, CompanyID, CreatedBy int64
@@ -42,7 +47,7 @@ func NewHandler(pool *pgxpool.Pool, key ...[]byte) *Handler {
 	if len(key) > 0 {
 		encryptionKey = key[0]
 	}
-	return &Handler{pool: pool, encryptionKey: encryptionKey}
+	return &Handler{pool: pool, encryptionKey: encryptionKey, devices: newRateLimiter(deviceCallsPerSec, deviceCallsBurst)}
 }
 
 func (h *Handler) encryptSecret(secret string) (string, error) {
@@ -91,6 +96,8 @@ func VerifyWebhookSignature(secret string, payload []byte, timestamp, signature 
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/openapi.json", h.openapiV1)
+		r.Post("/cmms/readings", h.takeReadings)
+		r.Post("/qms/results", h.takeResults)
 		r.Get("/me", h.me)
 		r.Get("/projects", h.listProjects)
 		r.Post("/projects", h.createProject)
@@ -130,6 +137,17 @@ func (h *Handler) openapiV1(w http.ResponseWriter, r *http.Request) {
 			"/api/v1/projects": map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Company projects"}}}, "post": map[string]any{"parameters": []map[string]any{{"name": "Idempotency-Key", "in": "header", "required": true}}, "responses": map[string]any{"201": map[string]string{"description": "Created project"}}}},
 			"/api/v1/keys":     map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created API key; plaintext returned once"}}}},
 			"/api/v1/webhooks": map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
+			"/api/v1/cmms/readings": deviceOperation(ScopeReadings, "readings", "Readings of sensors", []string{"sensor", "key", "at", "value"}, map[string]any{
+				"sensor": map[string]any{"type": "string", "description": "Code of the sensor"},
+				"value":  map[string]any{"type": "number", "description": "Finite, with four decimals"},
+			}),
+			"/api/v1/qms/results": deviceOperation(ScopeResults, "results", "Results of test equipment", []string{"equipment", "key", "at", "serial", "test", "pass"}, map[string]any{
+				"equipment": map[string]any{"type": "integer", "description": "Number of the equipment"},
+				"serial":    map[string]any{"type": "string", "maxLength": 255, "description": "Serial number of the piece"},
+				"test":      map[string]any{"type": "string", "maxLength": 255},
+				"pass":      map[string]any{"type": "boolean"},
+				"data":      map[string]any{"description": "Anything else, kept as it is"},
+			}),
 		},
 	})
 }

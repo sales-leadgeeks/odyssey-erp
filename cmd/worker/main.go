@@ -501,7 +501,8 @@ func main() {
 	taxService := tax.NewService(tax.NewRepository(pool), nil)
 	crmService := crm.NewService(crm.NewRepository(pool), nil, nil, crm.NewNotificationAdapter(notificationDispatcher))
 	cmmsService := cmms.NewService(cmms.NewRepository(pool))
-	if cfg.CMMSSystemUserID <= 0 {
+	pmScanUser := pmScanUserID(profile, cfg)
+	if pmScanUser <= 0 {
 		logger.Warn("CMMS_SYSTEM_USER_ID is not set: the hourly CMMS PM schedule scan is disabled")
 	}
 	// Reminders need no employee lookups, so the employees dependency is nil.
@@ -644,11 +645,11 @@ func main() {
 		{Type: jobs.TypeBankFeedsEvent, Handler: bankFeedsProcessor.ProcessEventTask},
 		{Type: jobs.TypeCashForecastRefresh, Handler: forecastProcessor.ProcessRefreshTask},
 		{Type: jobs.TypeCMMSPMGeneratorScan, Handler: jobs.HandleCMMSPMGeneratorScanTask(logger, func(ctx context.Context) error {
-			if cfg.CMMSSystemUserID <= 0 {
+			if pmScanUser <= 0 {
 				logger.Warn("cmms pm schedule scan disabled: CMMS_SYSTEM_USER_ID is not set")
 				return nil
 			}
-			_, err := cmmsService.GenerateAllPMWorkOrders(ctx, cfg.CMMSSystemUserID)
+			_, err := cmmsService.GenerateAllPMWorkOrders(ctx, pmScanUser)
 			return err
 		})},
 		{Type: jobs.TaskDocumentOCR, Handler: jobs.HandleDocumentOCR(documentsService)},
@@ -729,7 +730,9 @@ func main() {
 			Options: []asynq.Option{asynq.MaxRetry(3)},
 		})
 	}
-	if profile != app.ReleaseProfileV010Core { // where neither lots nor the comparison have a page
+	if profile != app.ReleaseProfileV010Core { // where neither lots, the comparison nor sensors have a page
+		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskCMMSOldReadings, Handler: jobs.HandleCMMSOldReadings(logger, cmmsService.RemoveOldReadings)})
+		cron = append(cron, jobs.CronRegistration{Spec: "10 19 * * *", Task: asynq.NewTask(jobs.TaskCMMSOldReadings, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // in the night of Jakarta
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskStockWatch, Handler: jobs.HandleStockWatch(logger, pool, notificationDispatcher)})
 		cron = append(cron, jobs.CronRegistration{Spec: "40 23 * * *", Task: asynq.NewTask(jobs.TaskStockWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // before work begins in Jakarta
 	}

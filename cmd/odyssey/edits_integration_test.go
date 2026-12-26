@@ -149,6 +149,10 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/crm/leads/{id}/edit":         {"crm_leads", `INSERT INTO crm_leads(company_id,name,owner_id,created_by) SELECT $1,'Lead',MAX(id),MAX(id) FROM users RETURNING id`, "notes"},
 		"/crm/opportunities/{id}/edit": {"crm_opportunities", `INSERT INTO crm_opportunities(company_id,name,stage_id,owner_id,created_by) SELECT $1,'Deal',(SELECT MIN(id) FROM crm_pipeline_stages WHERE company_id=$1),MAX(id),MAX(id) FROM users RETURNING id`, "name"},
 		"/crm/contacts/{id}":           {"crm_contacts", `INSERT INTO crm_contacts(company_id,name,created_by) SELECT $1,'Contact',MAX(id) FROM users RETURNING id`, "name"},
+		"/cmms/assets/{id}/edit":       {"assets", of("assets", "company_id=$1 AND status='ACTIVE'"), "name"},
+		"/cmms/pm-schedules/{id}/edit": {"pm_schedules", of("pm_schedules", "company_id=$1 AND active"), "name"},
+		"/cmms/sensors/{id}":           {"cmms_iot_sensors", `INSERT INTO cmms_iot_sensors(company_id,asset_id,sensor_code,sensor_type) SELECT $1,MAX(id),'EDITED','x' FROM assets WHERE company_id=$1 RETURNING id`, "unit"},
+		"/cmms/spare-parts/{id}/edit":  {"spare_parts", of("spare_parts", "company_id=$1"), "name"},
 		"/hr/employees/{id}/profile":   {"hr_employees", of("hr_employees", "company_id=$1 AND status='ACTIVE'"), "name"},
 		"/hr/performance/reviews/{pid}/goals/{gid}/update": {"hr_performance_goals", `WITH c AS (INSERT INTO hr_performance_cycles(company_id,name,period_start,period_end,self_review_due,manager_review_due,status) VALUES($1,'Edited',CURRENT_DATE,CURRENT_DATE+30,CURRENT_DATE+40,CURRENT_DATE+50,'ACTIVE') RETURNING id),
 			p AS (INSERT INTO hr_performance_participants(company_id,cycle_id,employee_id) SELECT $1,c.id,(SELECT MAX(id) FROM hr_employees WHERE company_id=$1 AND status='ACTIVE') FROM c RETURNING id)

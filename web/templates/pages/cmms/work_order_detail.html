@@ -47,6 +47,7 @@
       {{ end }}
 
       <div class="card shadow-sm mb-4">
+        {{ $returns := pathAllowed "POST /cmms/work-order-spare-parts/{id}/return" }}
         <div class="card-header bg-light fw-bold">Spare Parts</div>
         <div class="table-responsive">
           <table class="table table-sm mb-0 align-middle">
@@ -57,28 +58,32 @@
                 <th>Unit cost</th>
                 <th>Total</th>
                 <th>Issued</th>
+                {{ if $returns }}<th>Kembali / Returned</th>{{ end }}
               </tr>
             </thead>
             <tbody>
               {{ if .Data.SparePartUsages }}
                 {{ range .Data.SparePartUsages }}
                 <tr>
-                  <td>#{{ .SparePartID }}</td>
-                  <td>{{ .Quantity }}</td>
-                  <td>{{ .UnitCost }}</td>
-                  <td>{{ .TotalCost }}</td>
+                  <td data-verbatim>{{ .Code }} · {{ .Name }}</td>
+                  <td>{{ formatQuantity .Quantity }} {{ .Unit }}</td>
+                  {{ if and $returns .Stocked (not .IssuedAt) }}<td colspan="2" class="text-muted">Harga stok saat dikeluarkan / Cost of the stock when issued</td>{{ else }}
+                  <td>{{ formatDecimal .UnitCost }}</td>
+                  <td>{{ formatDecimal .TotalCost }}</td>{{ end }}
                   <td>
-                    {{ if .IssuedAt }}{{ .IssuedAt.Format "2006-01-02 15:04" }}{{ else }}
+                    {{ if .IssuedAt }}{{ formatDateTime .IssuedAt }}{{ else if $.Data.Issues }}
                     <form action="/cmms/work-order-spare-parts/{{ .ID }}/issue" method="POST">
                       <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                       <button class="btn btn--sm btn-outline-primary" type="submit">Issue</button>
                     </form>
-                    {{ end }}
+                    {{ else }}—{{ end }}
                   </td>
+                  {{ if $returns }}<td>{{ if .Returned }}{{ formatQuantity .Returned }} {{ .Unit }}{{ end }}
+                    {{ if and .IssuedAt (gt .Left 0.0) $.Data.Issues (ne (print $.Data.WorkOrder.Status) "CLOSED") }}<form method="post" action="/cmms/work-order-spare-parts/{{ .ID }}/return"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="once" value="{{ $.Once }}" autocomplete="off"><input class="form-input form-input--sm" name="quantity" inputmode="decimal" value="{{ plainNumber .Left }}" required aria-label="Yang kembali / What comes back: {{ .Name }}"><button type="submit" class="btn btn--secondary btn--sm mt-2">Kembalikan / Return</button></form>{{ else if not .Returned }}—{{ end }}</td>{{ end }}
                 </tr>
                 {{ end }}
               {{ else }}
-                <tr><td colspan="5" class="text-center text-muted py-3">No spare parts recorded.</td></tr>
+                <tr><td colspan="6" class="text-center text-muted py-3">No spare parts recorded.</td></tr>
               {{ end }}
             </tbody>
           </table>
@@ -101,6 +106,7 @@
               <div class="col-md-3">
                 <label class="form-label" for="unit_cost">Unit cost</label>
                 <input type="number" step="0.01" min="0" id="unit_cost" name="unit_cost" class="form-input" value="0">
+                {{ if $returns }}<small class="text-muted">Tidak dipakai untuk suku cadang dari stok. / Not used for parts from the stock.</small>{{ end }}
               </div>
               <div class="col-md-2">
                 <button class="btn btn-primary" type="submit">Add</button>

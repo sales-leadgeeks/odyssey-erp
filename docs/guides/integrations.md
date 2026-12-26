@@ -9,6 +9,7 @@ sequencing, and acceptance gates are defined in the [External Integrations Plan]
 | Integration | Status | Boundary |
 |---|---|---|
 | Public REST API | Implemented | `/api/v1`; API keys, scopes, authenticated `/me`, and idempotent project creation |
+| Devices | Implemented | Sensors of machines and test equipment send what they measure to `/api/v1`, see [Devices](#devices). No protocol of a machine (MQTT, OPC UA, Modbus) is spoken: a gateway has to translate |
 | Webhooks | Partial | Signed secrets, retries, and company-scoped subscriptions; delivery only to public addresses. No module publishes an event to them yet |
 | SMTP/email | Implemented | Worker-owned SMTP delivery for transactional email; credentials remain environment configuration |
 | PDF/Gotenberg | Implemented | Server-side document rendering, through one client (`report/gotenberg.go`); the pages answer 502 while Gotenberg is down. |
@@ -34,6 +35,39 @@ Integrations must preserve company scope, avoid logging secrets, use idempotency
 Provider adapters resolve `Connection.SecretRef` through the application vault. Production requires `APP_MASTER_KEY`; a missing vault is a startup/configuration failure and never falls back to simulated credentials. Set `CONNECTORS_DEVELOPMENT_MODE=true` only in an isolated development or test process when explicit local fakes are required. The default is `false`.
 
 Webhook inbox keys use provider event IDs where available and a SHA-256 payload key otherwise. This prevents identical callbacks from being accepted repeatedly even when a provider omits an event ID. Outbound commands retain their durable outbox correlation and command IDs as provider idempotency keys where the provider supports request headers; S3 exports use deterministic object keys.
+
+## Devices
+
+Sensors and test equipment have no session. They send JSON to `/api/v1`, which only `full` serves, with an API key in the
+header `X-API-Key`:
+
+| Address | Scope of the key | Items |
+|---|---|---|
+| `POST /api/v1/cmms/readings` | `cmms.readings.write` | `readings`: `sensor` (code), `key`, `at`, `value` |
+| `POST /api/v1/qms/results` | `qms.results.write` | `results`: `equipment` (number on the page of the measurements), `key`, `at`, `serial`, `test`, `pass`, and `data` with anything else |
+
+- **The company** is that of the key. Sensors and equipment of another one are not known.
+- **`key`** is a text of up to 100 characters, or a number, that the device chooses, such as a counter. The same key and `at`
+  of the same sensor or equipment are stored once, so a device repeats a delivery, unchanged, until it has an answer. A
+  counter may begin again, for example after a loss of power: with another time it is another item. The same key and time
+  with other content are refused, and the first one stays; the log of the server has a line for each sensor or equipment
+  that does so.
+- **`at`** is the time of the measurement with its zone (RFC 3339), not that of sending: it stays the same when the item is
+  sent again. Clocks may be five minutes ahead; anything later is refused. So is what is more than a year old, as many
+  clocks begin at 1970 after a loss of power: the device has to set its clock first.
+- **The answer** has `stored`, `repeated` and `refused`, with position, key and reason of each item that was refused. A
+  field of another kind than it should be is refused in its item only.
+  Those will be refused again; the others were stored. The status is 200, or 422 when every item was refused.
+- **Limits**: 500 items and 256 KB for a call, 5 calls a second for a key (20 at once). Beyond that the answers are
+  400, 413 and 429.
+
+`/api/v1/openapi.json` describes both. The pages `/cmms/sensors` and `/qms/measurements` show an example. The JSON routes
+`/cmms/iot/readings` and `/qms/ate/results` stay for people who are signed in; what they enter is in the audit trail.
+
+There is no page for keys yet. Somebody with `api.manage` makes the first one with `POST /api/v1/keys/bootstrap`, from the
+browser in which they are signed in (with the CSRF token), and others with `POST /api/v1/keys` and a key that has the
+scope `api.manage`: `{"name": "Press 4", "scopes": ["cmms.readings.write"]}`. The key is shown once. Give each device its
+own, so that `POST /api/v1/keys/{id}/revoke` stops one of them only.
 
 ## Provider credential payloads
 

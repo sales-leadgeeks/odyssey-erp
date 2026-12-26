@@ -138,7 +138,7 @@ checked for an open alert and then inserted, so two concurrent evaluations
 could open two alerts for the same sensor and model. Migration 000140
 resolves the duplicates (keeping the oldest open alert of each group, and
 logging the count with `RAISE NOTICE`) and adds the partial unique index
-`uq_cmms_predictive_alert_open` on
+`uq_cmms_predictive_alert_open` (replaced by `uq_cmms_sensor_alert_open` in `000232`: one for each sensor) on
 `(company_id, asset_id, sensor_id, model_id) WHERE resolved_at IS NULL`.
 The insert now uses `ON CONFLICT DO NOTHING`, so no operator step is needed.
 

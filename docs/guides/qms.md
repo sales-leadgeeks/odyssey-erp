@@ -49,8 +49,10 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
   `POST /qms/spc/data` (a sample on a chart of the session company, flagged
   when outside the limits; `qms.inspection.execute` or `qms.admin`). Both
   also require `qms.inspection.view` or `qms.admin`.
-- **Automated test equipment (ATE):** `POST /qms/ate/results` records a
-  result for equipment of the session company (`qms.inspection.execute` or
+- **Automated test equipment (ATE):** equipment sends its results with an API
+  key to `POST /api/v1/qms/results`, each of them once, see
+  [Devices](integrations.md#devices). `POST /qms/ate/results` records a result
+  for equipment of the session company (`qms.inspection.execute` or
   `qms.admin`).
 - **Laboratory information (LIMS):** `POST /qms/lims/samples` logs a sample
   and `POST /qms/lims/results` records a test against a sample of the

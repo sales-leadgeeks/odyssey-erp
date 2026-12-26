@@ -14,25 +14,24 @@ import (
 )
 
 // TestQMACMMSAlertDedupeConcurrent runs eight batch evaluations at once for
-// one sensor over the threshold: the open-alert unique index (000140) and the
-// ON CONFLICT insert leave exactly one open alert and no evaluation fails.
+// one sensor beyond its limit: the unique index of open alerts (000140, by
+// sensor since 000232) and the ON CONFLICT insert leave exactly one open alert
+// and no evaluation fails.
 func TestQMACMMSAlertDedupeConcurrent(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newRC11CMMSHarness(t, p, f)
 	ctx := context.Background()
 
-	assetType := h.str(`SELECT asset_type FROM assets WHERE id=$1 AND company_id=$2`, f.AssetID, f.CompanyID)
-	model, err := h.svc.CreatePredictiveModel(ctx, cmms.PredictiveModel{
-		CompanyID: f.CompanyID, AssetType: assetType, ModelName: "QMA dedupe " + f.Suffix, Version: "1", Accuracy: 0.9, IsActive: true,
-	}, f.AdminID)
-	require.NoError(t, err)
 	sensor, err := h.svc.RegisterIoTSensor(ctx, cmms.IoTSensor{
 		CompanyID: f.CompanyID, AssetID: f.AssetID, SensorCode: "QMA-DEDUPE-" + f.Suffix, SensorType: "TEMPERATURE",
 	}, f.AdminID)
 	require.NoError(t, err)
 	_, err = h.svc.RecordIoTReading(ctx, cmms.IoTReading{
-		CompanyID: f.CompanyID, SensorID: sensor.ID, Value: cmms.DefaultPredictiveThreshold + 1,
+		CompanyID: f.CompanyID, SensorID: sensor.ID, Value: 1001,
 	}, f.AdminID)
+	require.NoError(t, err)
+	// Behind the back of the service, which would raise the alert with the limit.
+	_, err = p.Exec(ctx, `UPDATE cmms_iot_sensors SET alarm_high=1000 WHERE id=$1`, sensor.ID)
 	require.NoError(t, err)
 
 	const workers = 8
@@ -81,16 +80,12 @@ func TestQMACMMSAlertDedupeConcurrent(t *testing.T) {
 	}
 	require.Equal(t, 1, total, "exactly one evaluation reports the new alert")
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM cmms_predictive_alerts
-		WHERE company_id=$1 AND asset_id=$2 AND sensor_id=$3 AND model_id=$4 AND resolved_at IS NULL`,
-		f.CompanyID, f.AssetID, sensor.ID, model.ID), "one open alert")
+		WHERE company_id=$1 AND asset_id=$2 AND sensor_id=$3 AND resolved_at IS NULL`,
+		f.CompanyID, f.AssetID, sensor.ID), "one open alert")
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM cmms_predictive_alerts WHERE sensor_id=$1`, sensor.ID), "no extra rows")
 
-	// A direct second insert for the same sensor and model is refused.
-	id, err := cmms.NewRepository(p).CreatePredictiveAlert(ctx, cmms.PredictiveAlert{
-		CompanyID: f.CompanyID, AssetID: f.AssetID, SensorID: &sensor.ID, ModelID: &model.ID,
-		Severity: "CRITICAL", Description: "QMA duplicate",
-	})
-	require.ErrorIs(t, err, cmms.ErrPredictiveAlertExists)
-	require.Zero(t, id)
+	// A direct second insert for the same sensor is refused.
+	_, err = p.Exec(ctx, `INSERT INTO cmms_predictive_alerts(company_id,asset_id,sensor_id,severity,description) VALUES($1,$2,$3,'CRITICAL','QMA duplicate')`, f.CompanyID, f.AssetID, sensor.ID)
+	require.ErrorContains(t, err, "uq_cmms_sensor_alert_open")
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM cmms_predictive_alerts WHERE sensor_id=$1`, sensor.ID))
 }

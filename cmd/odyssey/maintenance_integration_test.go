@@ -80,6 +80,7 @@ func TestMaintenanceFromThePages(t *testing.T) {
 		return c.sendJSON(http.MethodPost, "/cmms/iot/readings", fmt.Sprintf(`{"SensorID":%d,"Value":71.5}`, sensor)).Code
 	}
 	require.Equal(t, http.StatusCreated, read())
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='cmms_iot_reading' AND company_id=$1 AND actor_id=$2`, company, user), "somebody entered it")
 	require.Contains(t, page(viewer, "/cmms/sensors"), "71,5")
 	require.NotContains(t, page(stranger, "/cmms/sensors"), "T-1")
 	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, at("/cmms/sensors/%d/status", sensor), url.Values{"active": {"false"}}, nil).Code)

@@ -746,12 +746,17 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	cmmsRepo := cmms.NewRepository(dbpool)
 	cmmsService := cmms.NewService(cmmsRepo)
+	if releaseProfile != app.ReleaseProfileV010Core {
+		cmmsService.MoveStock(inventoryService)
+	}
 	cmmsHandler := cmmshttp.NewHandler(logger, cmmsService, templates, csrfManager, rbacMiddleware, dbpool)
 
 	qmsRepo := qms.NewRepository(dbpool)
 	qmsService := qms.NewService(qmsRepo)
 	wireAuditLoggers(auditLogger, arService, apService, cmmsService, qmsService)
 	qmsHandler := qmshttp.NewHandler(logger, qmsService, templates, csrfManager, rbacMiddleware, dbpool, outboxRepo)
+
+	apiHandler.TakeFromDevices(cmmsService, qmsService)
 
 	mrpHandler.SetQMSService(qmsService)
 	if wireQualityHolds(releaseProfile, inventoryService, mrpHandler, qmsService) {

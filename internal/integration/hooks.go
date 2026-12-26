@@ -1256,6 +1256,25 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		return &journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.GOODS_RETURN",
 			SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID))), Memo: "Goods Return " + evt.Code, Lines: lines}, nil
 	}
+	if evt.RefModule == "MAINTENANCE" {
+		used, err := h.resolveAccount(ctx, "INVENTORY", "inventory.maintenance.expense")
+		if err != nil {
+			return nil, err
+		}
+		amount := monetary(abs(evt.Qty), evt.UnitCost)
+		if evt.LedgerAmount != nil {
+			amount = round2(*evt.LedgerAmount)
+		}
+		if amount == 0 {
+			return nil, nil
+		}
+		lines := []journals.PostingLineInput{{AccountID: used, Debit: amount}, {AccountID: inventoryAccount, Credit: amount}}
+		if evt.Qty > 0 { // it was not needed after all
+			lines = []journals.PostingLineInput{{AccountID: inventoryAccount, Debit: amount}, {AccountID: used, Credit: amount}}
+		}
+		return &journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "MAINTENANCE.SPARE_PART",
+			SourceID: adjustmentSource(evt.Code, evt.ProductID), Memo: "Maintenance spare part " + evt.Code, Lines: lines}, nil
+	}
 	gainAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.gain")
 	if err != nil {
 		return nil, err

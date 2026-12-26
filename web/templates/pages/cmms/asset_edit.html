@@ -1,0 +1,35 @@
+{{ define "pages/cmms/asset_edit.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Ubah aset / Change asset{{ end }}
+{{ define "content" }}
+{{ $form := .Data.Form }}{{ $id := .Data.ID }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Ubah aset / Change asset</h1><p class="page-subtitle" data-verbatim>{{ .Data.Asset.Code }} · {{ .Data.Asset.Name }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/cmms/assets/{{ $id }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card">
+            <form method="post" action="/cmms/assets/{{ $id }}/edit"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="code">Kode / Code</label><input class="form-input" id="code" name="code" value="{{ $form.Get "code" }}" maxlength="50" required></div>
+                    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" value="{{ $form.Get "name" }}" maxlength="200" required></div>
+                    <div class="form-group"><label class="form-label" for="status">Status</label><select class="form-select" id="status" name="status" aria-describedby="status-hint">
+                        {{ range .Data.Statuses }}<option data-bilingual value="{{ . }}"{{ if eq . ($form.Get "status") }} selected{{ end }}>{{ if eq . "ACTIVE" }}Dipakai / In use{{ else if eq . "INACTIVE" }}Tidak dipakai sementara / Out of use for now{{ else if eq . "DECOMMISSIONED" }}Dihentikan / Retired{{ else }}Dibuang / Scrapped{{ end }}</option>{{ end }}</select>
+                        <small class="text-muted" id="status-hint">Aset yang dihentikan atau dibuang: jadwal perawatannya ikut berhenti. / When an asset is retired or scrapped, its maintenance schedules are paused.</small></div>
+                    <div class="form-group"><label class="form-label" for="asset_type">Jenis / Type</label><select class="form-select" id="asset_type" name="asset_type">{{ range .Data.AssetTypes }}<option value="{{ . }}"{{ if eq . ($form.Get "asset_type") }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="criticality">Kepentingan, A paling penting / Criticality, A is highest</label><select class="form-select" id="criticality" name="criticality">{{ range .Data.Criticalities }}<option value="{{ . }}"{{ if eq . ($form.Get "criticality") }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="location_id">Lokasi / Location</label><select class="form-select" id="location_id" name="location_id"><option value="">—</option>{{ range .Data.Locations }}<option value="{{ .ID }}"{{ if eq (print .ID) ($form.Get "location_id") }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="parent_id">Bagian dari / Part of</label><select class="form-select" id="parent_id" name="parent_id"><option value="">—</option>{{ range .Data.Assets }}{{ if ne .ID $id }}<option value="{{ .ID }}"{{ if eq (print .ID) ($form.Get "parent_id") }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="manufacturer">Pembuat / Manufacturer</label><input class="form-input" id="manufacturer" name="manufacturer" value="{{ $form.Get "manufacturer" }}" maxlength="200"></div>
+                    <div class="form-group"><label class="form-label" for="model">Model</label><input class="form-input" id="model" name="model" value="{{ $form.Get "model" }}" maxlength="200"></div>
+                    <div class="form-group"><label class="form-label" for="serial_number">Nomor seri / Serial number</label><input class="form-input" id="serial_number" name="serial_number" value="{{ $form.Get "serial_number" }}" maxlength="100"></div>
+                    <div class="form-group"><label class="form-label" for="install_date">Dipasang pada / Installed on</label><input class="form-input" type="date" id="install_date" name="install_date" value="{{ $form.Get "install_date" }}"></div>
+                    <div class="form-group"><label class="form-label" for="warranty_expiry">Garansi sampai / Warranty until</label><input class="form-input" type="date" id="warranty_expiry" name="warranty_expiry" value="{{ $form.Get "warranty_expiry" }}"></div>
+                </div>
+                <div class="form-group mt-4"><label class="form-label" for="description">Keterangan / Description</label><textarea class="form-textarea" id="description" name="description" rows="3">{{ $form.Get "description" }}</textarea></div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+    </div>
+</div>
+{{ end }}
