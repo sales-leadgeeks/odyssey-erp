@@ -64,6 +64,7 @@ func (e Entry) SourceID() uuid.UUID {
 // Books posts what freight does to the ledger. *integration.Hooks does it.
 type Books interface {
 	FreightAccounts(ctx context.Context, tx pgx.Tx, companyID int64) (Accounts, error)
+	MaterialInProgress(ctx context.Context, tx pgx.Tx, companyID, warehouseID, productID int64) (quantity fx.Decimal, account int64, err error)
 	PostFreight(ctx context.Context, tx pgx.Tx, entry Entry) error
 }
 
@@ -435,6 +436,15 @@ func (s *Charges) capitalize(ctx context.Context, tx pgx.Tx, by Actor, c Charge,
 			books.add(accounts.Difference, at.warehouse, decimal(share.NotInStock()))
 			books.add(credit, at.warehouse, fx.Decimal{}.Sub(decimal(share.Amount)))
 		}
+		if last >= 0 {
+			account := accounts.Received
+			if at.kind == "TRANSFER" {
+				account = accounts.Stock
+			}
+			if err := s.inProgress(ctx, tx, books, by.CompanyID, at, account, done); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return books.lines(), nil
 }
@@ -556,8 +566,27 @@ func (s *Charges) release(ctx context.Context, tx pgx.Tx, by Actor, c Charge) ([
 		}
 		books.add(account, at.warehouse, done.Changed)
 		books.add(c.CostAccount, at.warehouse, fx.Decimal{}.Sub(done.Changed))
+		if err := s.inProgress(ctx, tx, books, by.CompanyID, at, account, done); err != nil {
+			return nil, err
+		}
 	}
 	return books.lines(), nil
+}
+
+// inProgress moves the part of a change that belongs to material which production orders hold there. They took it at the
+// average cost of that warehouse, and its value is in the account of work in progress.
+func (s *Charges) inProgress(ctx context.Context, tx pgx.Tx, books *sums, company int64, at spot, account int64, done inventory.Revaluation) error {
+	held, progress, err := s.books.MaterialInProgress(ctx, tx, company, at.warehouse, at.product)
+	if err != nil || progress == 0 || done.Changed.IsZero() {
+		return err
+	}
+	part := done.Changed
+	if held.Cmp(done.Quantity) < 0 {
+		part = part.Mul(held).Div(done.Quantity).Round(2)
+	}
+	books.add(progress, at.warehouse, part)
+	books.add(account, at.warehouse, fx.Decimal{}.Sub(part))
+	return nil
 }
 
 // leftInStock is what is left of a posted charge, by the stock in which it is.

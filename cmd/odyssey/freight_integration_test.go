@@ -445,11 +445,12 @@ func TestUndoneFreightLeavesTheOldCost(t *testing.T) {
 }
 
 // TestUndoneFreightWasNeverThere does the same with two products in any order, but one of them has freight. Once that is
-// undone, whenever that is, both cost the same.
+// undone, both cost the same. Goods that were sold with freight and come back after it was undone are not among them: they
+// return at the cost at which they left, so nothing that was sold before an undo comes back here.
 func TestUndoneFreightWasNeverThere(t *testing.T) {
 	f := newFreightSuite(t)
 	shop := f.httpSuite.warehouse(f.company, "S")
-	for _, seed := range []int64{1, 2, 5, 8} {
+	for _, seed := range []int64{1, 2, 5, 6, 8, 23, 24, 26} {
 		random := rand.New(rand.NewSource(seed))
 		products := []int64{f.product(f.company, fmt.Sprint("WITH", seed)), f.product(f.company, fmt.Sprint("WITHOUT", seed))}
 		both := func(do func(product int64, name string)) {
@@ -464,7 +465,7 @@ func TestUndoneFreightWasNeverThere(t *testing.T) {
 		var open []int64
 		undo := func(i int) {
 			require.Contains(t, f.step(f.clerk, open[i], "undo", "reason", "x"), "The posting was undone")
-			open = append(open[:i], open[i+1:]...)
+			open, sales = append(open[:i], open[i+1:]...), nil
 		}
 		done := map[string]int{}
 		for i := range 45 {
@@ -545,6 +546,57 @@ func TestUndoneFreightWasNeverThere(t *testing.T) {
 		f.agrees()
 		require.Equal(t, "0", f.balances("accrued"))
 	}
+}
+
+// TestFreightOnMaterialInProduction: what production orders hold is worth more and less with its freight, too, and that is
+// in the account of work in progress. What is in an article already stays there.
+func TestFreightOnMaterialInProduction(t *testing.T) {
+	b := newBooks(t, "")
+	accrued := b.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'accrued','LIABILITY',$2) RETURNING id`, "ACC"+b.suffix[8:], b.company)
+	for key, account := range map[string]int64{"GRN grn.inventory": b.stock, "GRN grn.grir": accrued, "FREIGHT freight.accrued": accrued, "FREIGHT freight.difference": b.loss} {
+		module, key, _ := strings.Cut(key, " ")
+		b.exec(`INSERT INTO account_mappings(module,key,account_id,company_id) VALUES($1,$2,$3,$4)`, module, key, account, b.company)
+	}
+	supplier := b.id(`SELECT MIN(id) FROM suppliers WHERE company_id=$1`, b.company)
+	_, clerk := b.everything("clerk", b.company)
+	f := &freightSuite{matchingSuite: &matchingSuite{httpSuite: b.httpSuite, company: b.company, supplier: supplier, warehouse: b.store, clerk: clerk}}
+	f.carrier = f.haul("JNE", supplier)
+	worth := func(when, stock, progress string) {
+		t.Helper()
+		require.Equal(t, stock+" "+progress, b.account(b.stock)+" "+b.account(b.progress), when)
+		found, err := inventory.Differences(t.Context(), f.pool, f.company)
+		require.NoError(t, err)
+		require.Empty(t, found)
+	}
+	b.receives(b.paint, "P", 90, 10, 0)
+	order := f.order(b.leg, "10", "10x1000")
+	charge := f.charge("1000", []string{"ORDER " + f.orderNumber(order)})
+	f.step(f.clerk, charge, "post")
+	_, path := b.order("3")
+	b.tells(b.operator, path+"/materials/issue", b.issues(path, "6", "0.3", "P"), "The material was issued")
+	b.takes(path, "1")
+	require.Equal(t, "4@1100 4@1100 1@2200", b.stocked(b.store, b.leg)+" "+b.stocked(b.wip, b.leg)+" "+b.stocked(b.store, b.table))
+	worth("with freight", "4400", "4400")
+	require.Contains(t, f.step(f.clerk, charge, "undo", "reason", "x"), "The posting was undone")
+	require.Equal(t, "4@1000 4@1000 1@2200", b.stocked(b.store, b.leg)+" "+b.stocked(b.wip, b.leg)+" "+b.stocked(b.store, b.table), "an article is not made again")
+	worth("undone", "4000", "4000")
+	b.agrees("undone", 0)
+
+	// Two are used and one goes back.
+	b.takes(path, "1")
+	b.tells(b.operator, path+"/materials/return", b.issues(path, "1", "", ""), "The material went back")
+	worth("later", "5000", "1000")
+
+	// Goods can arrive where an order holds some of the same: the freight raises the cost of both.
+	f.warehouse = b.wip
+	here := f.order(b.leg, "3", "3x1000")
+	worth("four at the workplace, one of them held", "8000", "1000")
+	charge = f.charge("400", []string{"ORDER " + f.orderNumber(here)})
+	f.step(f.clerk, charge, "post")
+	require.Equal(t, "4@1100", b.stocked(b.wip, b.leg))
+	worth("freight at the workplace", "8300", "1100")
+	f.step(f.clerk, charge, "undo", "reason", "x")
+	worth("and undone", "8000", "1000")
 }
 
 // TestFreightOfReceiptsOfAnEarlierRelease: it named their movements after the number of the receipt and the product.
