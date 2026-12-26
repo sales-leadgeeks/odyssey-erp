@@ -1,0 +1,19 @@
+{{ define "pages/logistics/shipments.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Kiriman dalam muatan, dengan pesanan yang dipenuhinya. / Shipments in loads, with the order that they belong to.</p></div></header>
+    <div class="page-content"><section class="card card-table">
+        {{ template "partials/logistics/filter.html" (dict "Data" $d "Path" "/logistics/shipments" "Hint" "Nomor, kota, ekspedisi, atau pesanan / Number, city, carrier or order") }}
+        <div class="table-wrap"><table class="table">
+            <caption class="sr-only">Pengiriman barang / Shipments</caption>
+            <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Pesanan / Order</th><th scope="col">Dari / From</th><th scope="col">Ke / To</th><th scope="col">Dibawa oleh / Carried by</th><th scope="col">Dikirim / Sent</th><th scope="col">Status</th></tr></thead>
+            <tbody>{{ range $d.Shipments }}<tr><td><a href="/logistics/shipments/{{ .ID }}" data-verbatim>{{ .Number }}</a></td><td>{{ if .Order }}<span data-verbatim>{{ .Order }}</span>{{ else }}<span class="badge badge--warning">Belum dipilih / Not chosen</span>{{ end }}</td><td data-verbatim>{{ or .From "—" }}</td><td data-verbatim>{{ or .To "—" }}</td><td data-verbatim>{{ or .By "—" }}</td>
+                <td>{{ if .Left }}{{ formatDateTime .Left }}{{ else if .Leaves }}<span>{{ formatDateTime .Leaves }}</span> <span class="text-muted">rencana / planned</span>{{ else }}—{{ end }}</td><td>{{ template "partials/logistics/badge.html" .Status }}</td></tr>
+            {{ else }}<tr><td colspan="7" class="table-empty">Tidak ada kiriman. / No shipments.</td></tr>{{ end }}</tbody>
+        </table></div>
+        {{ template "partials/logistics/pages.html" $d }}
+    </section></div>
+</div>
+{{ end }}

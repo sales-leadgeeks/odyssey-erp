@@ -11,7 +11,7 @@ The worker registers two scheduled tasks:
 | Task | Schedule | Scope |
 |---|---:|---|
 | `payments:reconcile` | every 5 minutes | Checks up to 100 stale payment intents through a provider status API |
-| `connectors:dead_letter_audit` | every 5 minutes | Audits up to 100 unreplayed connector dead letters |
+| `connectors:dead_letter_audit` | every 5 minutes | Tells about commands and news that have stopped, and asks the providers of connections that are due |
 
 Reconciliation takes the payments whose last lookup (`payment_intents.looked_up_at`) is the
 longest ago, so that none of them holds up the others:
@@ -101,6 +101,7 @@ SELECT d.id, d.company_id, d.connection_id, c.provider, d.command_type,
 FROM connector_dead_letter_events d
 JOIN connector_connections c
   ON c.id = d.connection_id AND c.company_id = d.company_id
+JOIN connector_outbox_commands o ON o.id = d.command_id AND o.state = 'dead_letter'
 WHERE d.replayed_at IS NULL
 ORDER BY d.dead_lettered_at ASC;
 
@@ -129,6 +130,7 @@ hours before they show up here.
 | Kind | Opened by | Closed by |
 |---|---|---|
 | `NOTHING_OWED`, `UNEXPECTED_NEWS`, `REFUND_FAILED`, `MISSING_LOCAL_INTENT` | news of the provider | a person |
+| `REFUND_UNKNOWN` | a refund whose request got no clear answer | news of the refund, closing its command, or a person |
 | `NOT_BOOKED` | the scheduled pass, for news that failed ten times | a person, or "try again" |
 | `DISPUTED` | news of a dispute | its end, or a person |
 | `PROVIDER_UNAVAILABLE`, `LOOKUP_FAILED`, `UNKNOWN_PROVIDER_STATUS`, `STATE_MISMATCH` | a lookup | the next lookup that works |
@@ -153,7 +155,7 @@ Refunds follow this state contract:
 ```text
 PENDING -> PROCESSING -> PARTIALLY_REFUNDED -> REFUNDED
                      \-> REFUNDED
-PENDING/PROCESSING -> FAILED   (after connector retry exhaustion; a late confirmation still counts)
+PENDING -> FAILED              (the provider refused it five times, or somebody closed it; a late confirmation still counts)
 any -> RETURNED                (the provider says that the money did not reach the customer)
 ```
 
@@ -176,21 +178,27 @@ For a `PENDING` or `PROCESSING` refund:
 
 ## Dead-letter recovery
 
-After five failed connector attempts, the outbox command enters `dead_letter`, a
-row is written to `connector_dead_letter_events`, and the associated refund is
-marked `FAILED` when applicable. The audit task alerts administrators once per hour.
+After five failed attempts a command stops (`dead_letter`), and a row is written to
+`connector_dead_letter_events`. So does a command during whose last attempt the worker
+stopped; it says that nobody knows whether the provider did it. People with `org.edit`
+are told once, and together about those of one connection.
 
-Replay is deliberately explicit. Before replaying, confirm that the provider did
-not already accept the command and that its idempotency/correlation key is safe to
-reuse. The application service boundary is
-`PaymentReconciliationService.ReplayDeadLetter(ctx, deadLetterID)`; expose that
-method only through an authenticated, audited operator surface. Do not replay by
-editing the outbox row directly and do not automatically replay ambiguous financial
-commands.
+`/settings/integrations/{id}` shows them first, with the reason. **Send again** gives a
+command five more attempts; before that, check that the provider has not done it
+already, for example in its console. **Close** ends it without sending. Both are in the
+audit trail. Do not edit the rows in SQL.
 
-After an approved replay, verify that the outbox command returns to `pending`, the
-dead-letter row receives `replayed_at`, and the next sweep produces the expected
-provider callback or a new, actionable failure.
+Refunds depend on how the attempts ended:
+
+- **The provider refused it every time** (answers in the 400s): the refund is `FAILED` and its amount
+  can be refunded again. Ask for it on the page of the invoice; the command cannot be sent
+  again, as another refund may have been made since.
+- **Nobody knows** (once no answer, an answer in the 500s, or the worker stopped): the refund
+  stays `PENDING` or `PROCESSING`, its amount stays reserved, and `/finance/ar/online-payments`
+  shows `REFUND_UNKNOWN`. Look at the pages of the provider. Sending the command again uses
+  the same key, and first asks the provider which refunds it has made, so that the money goes
+  back once. Closing it says that the provider has not made the refund, and frees the amount.
+  News of the provider that it was made settle it, too.
 
 ## Metrics and health checks
 

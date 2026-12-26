@@ -176,6 +176,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   an account for goods in transit in the
   [account mapping](reference/account-mapping.md), or they stay in that of the stock
   ([guide](guides/distribution.md#transfer-orders)).
+- Carriers, fleets, vehicles, drivers and trips have pages: what a trip carries, when it left,
+  arrived and came back, and what it cost. A carrier has a supplier, and a shipment an order.
+  Trips that were dispatched are on the road since migration `000236`. Nothing of it is posted
+  yet ([guide](guides/logistics.md)).
 - Releasing a quality hold through `/mrp/quality-holds/{id}/release` also takes
   `qms.hold.manage`, and signing through `/mrp/compliance/signatures` takes
   `mrp.quality.approve` instead of `mrp.manage`, like the pages for both.
@@ -207,6 +211,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
+  provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
+  [Sign-in](guides/sign-in.md#with-the-provider-only).
+- Each connection to a provider has a page: its state, which the worker checks every hour, a new secret that is tried
+  before it is stored, what was sent and received, what has stopped, and mappings of a marketplace. See
+  [Integrations](guides/integrations.md#looking-after-a-connection).
+- Webhooks tell other programs of orders, deliveries, invoices, payments, receipts and master data. Keys and addresses have a
+  page. See [Webhooks](guides/integrations.md#webhooks).
 - Single sign-on: a company can connect its OpenID Connect provider, and its people link their account once with their
   password. Nobody who also works in another company can use it. Migration `000213`; not part of `v0.10-core`; see
   [Sign-in](guides/sign-in.md#single-sign-on).

@@ -33,9 +33,9 @@
                         {{ end }}
                     </div>
                     <div class="form-group">
-                        <label class="form-label" for="record_id">Record ID</label>
-                        <input class="form-input" type="number" name="record_id" id="record_id" min="1" required value="{{ .Data.Form.RecordID }}" aria-describedby="record_id_help">
-                        <span class="form-text text-muted small" id="record_id_help">For QUALITY_HOLD, the QMS hold id of a work-order hold.</span>
+                        <label class="form-label" for="record">Record number</label>
+                        <input class="form-input" type="text" name="record" id="record" maxlength="200" required value="{{ .Data.Form.Record }}" aria-describedby="record_help">
+                        <span class="form-text text-muted small" id="record_help">The number of the production order, NCR or CAPA. A recipe or routing: product code and version. A step: order number and code of the step. An inspection or a quality hold: the number of its production order.</span>
                     </div>
                     <div class="form-group">
                         <label class="form-label" for="meaning">Meaning</label>

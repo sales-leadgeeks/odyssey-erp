@@ -139,6 +139,7 @@ type orderStep struct {
 	Good, Scrap                   string
 	Start, End                    *time.Time
 	Waits, Seen                   string
+	Behind                        bool // more goods were received than this step has reported
 }
 
 func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +186,8 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		steps, err := rowsOf[orderStep](ctx, h, `SELECT s.id,s.sequence,s.code,s.name,c.name,s.status,(s.planned_setup_minutes+s.planned_run_minutes)::float8,(s.actual_setup_minutes+s.actual_run_minutes)::float8,TRIM_SCALE(s.good_quantity)::text,TRIM_SCALE(s.scrap_quantity)::text,s.scheduled_start_at,s.scheduled_end_at,
-				COALESCE((SELECT STRING_AGG(b.name,', ' ORDER BY b.sequence) FROM mrp_operation_dependencies d JOIN mrp_work_order_operations b ON b.id=d.predecessor_operation_id AND b.status<>'COMPLETED' WHERE d.operation_id=s.id),''),`+reportedSoFar+`
+				COALESCE((SELECT STRING_AGG(b.name,', ' ORDER BY b.sequence) FROM mrp_operation_dependencies d JOIN mrp_work_order_operations b ON b.id=d.predecessor_operation_id AND b.status<>'COMPLETED' WHERE d.operation_id=s.id),''),`+reportedSoFar+`,
+				(SELECT SUM(x.good_quantity) FROM mrp_work_order_operations x WHERE x.work_order_id=s.work_order_id AND COALESCE(x.routing_operation_id,-x.id)=COALESCE(s.routing_operation_id,-s.id))<(SELECT o.completed_qty FROM mrp_work_orders o WHERE o.id=s.work_order_id)
 			FROM mrp_work_order_operations s JOIN mrp_work_centers c ON c.id=s.work_center_id WHERE s.work_order_id=$1 AND s.company_id=$2 ORDER BY s.sequence`, id, company)
 		if err != nil {
 			return nil, err
@@ -204,26 +206,108 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
+		type back struct { // a delivery
+			ID, Outside          int64
+			At                   time.Time
+			Quantity, Good, Open string // Open is still being inspected
+			Accepted, Judging    bool
+			InspectionID         *int64
+			Inspection           string
+		}
+		deliveries, err := rowsOf[back](ctx, h, `SELECT d.id,d.subcontract_id,d.received_at,TRIM_SCALE(d.quantity)::text,TRIM_SCALE(d.accepted_quantity)::text,TRIM_SCALE(left_over.quantity)::text,d.accepted_quantity>0,left_over.quantity>0,i.id,COALESCE(i.name,'')
+			FROM mrp_subcontract_deliveries d JOIN mrp_subcontract_operations x ON x.id=d.subcontract_id JOIN mrp_work_order_operations o ON o.id=x.operation_id LEFT JOIN qms_inspections i ON i.id=d.qms_inspection_id,LATERAL (SELECT d.quantity-d.accepted_quantity-d.returned_quantity-d.rejected_quantity AS quantity) left_over
+			WHERE o.work_order_id=$1 AND d.company_id=$2 AND (d.accepted_quantity>0 OR left_over.quantity>0) ORDER BY d.id`, id, company)
+		if err != nil {
+			return nil, err
+		}
 		type sent struct {
 			ID                                     int64
 			Step, Supplier, Sent, Received, Status string
 			Left                                   string
 			SentAt                                 time.Time
+			Inspecting, Refused                    string
+			OrderID                                *int64 // for the service
+			OrderNumber                            string
+			Cost                                   float64
+			Out                                    bool
+			Deliveries                             []back `db:"-"`
 		}
-		outside, err := rowsOf[sent](ctx, h, `SELECT x.id,o.name,s.name,TRIM_SCALE(x.sent_quantity)::text,TRIM_SCALE(x.received_quantity)::text,x.status,TRIM_SCALE(GREATEST(x.sent_quantity-x.received_quantity,0))::text,x.sent_at FROM mrp_subcontract_operations x JOIN mrp_work_order_operations o ON o.id=x.operation_id JOIN suppliers s ON s.id=x.supplier_id WHERE o.work_order_id=$1 AND x.company_id=$2 ORDER BY x.id`, id, company)
+		outside, err := rowsOf[sent](ctx, h, `SELECT x.id,o.name,s.name,TRIM_SCALE(x.sent_quantity)::text,TRIM_SCALE(x.received_quantity)::text,x.status,TRIM_SCALE(GREATEST(x.sent_quantity-x.received_quantity-x.rejected_quantity,0))::text,x.sent_at,
+				TRIM_SCALE(x.inspecting_quantity)::text,TRIM_SCALE(x.rejected_quantity)::text,p.id,COALESCE(p.number,''),x.sent_cost::float8,x.sent_quantity>x.received_quantity+x.rejected_quantity
+			FROM mrp_subcontract_operations x JOIN mrp_work_order_operations o ON o.id=x.operation_id JOIN suppliers s ON s.id=x.supplier_id LEFT JOIN pos p ON p.id=x.po_id AND p.company_id=x.company_id WHERE o.work_order_id=$1 AND x.company_id=$2 ORDER BY x.id`, id, company)
 		if err != nil {
 			return nil, err
+		}
+		for i := range outside {
+			for _, d := range deliveries {
+				if d.Outside == outside[i].ID {
+					outside[i].Deliveries = append(outside[i].Deliveries, d)
+				}
+			}
 		}
 		suppliers, err := choices.NewService(h.pool).Suppliers(ctx, company)
 		if err != nil {
 			return nil, err
 		}
+		user, _, _ := ids(r)
+		type reported struct {
+			ID                   int64
+			At                   time.Time
+			Step                 string
+			Minutes, Good, Scrap string
+			Finished             bool
+			By                   string
+			Own                  bool
+			Cost                 float64
+			Reversed             *time.Time
+			ReversedBy, Reason   string
+		}
+		reports, err := rowsOf[reported](ctx, h, `SELECT t.id,t.reported_at,s.name,TRIM_SCALE(t.setup_minutes+t.run_minutes)::text,TRIM_SCALE(t.good_quantity)::text,TRIM_SCALE(t.scrap_quantity)::text,t.finished,COALESCE(NULLIF(u.name,''),u.email,''),t.reported_by=$3,
+				COALESCE((SELECT c.amount FROM mrp_work_order_costs c WHERE c.report_id=t.id AND c.reverses IS NULL),0)::float8,t.reversed_at,COALESCE(NULLIF(b.name,''),b.email,''),COALESCE(t.reversed_reason,'')
+			FROM mrp_operation_reports t JOIN mrp_work_order_operations s ON s.id=t.operation_id JOIN users u ON u.id=t.reported_by LEFT JOIN users b ON b.id=t.reversed_by WHERE t.work_order_id=$1 AND t.company_id=$2 ORDER BY t.id DESC LIMIT 200`, id, company, user)
+		if err != nil {
+			return nil, err
+		}
+		// What it has cost so far. Goods are those that were received; Left is work that they have not taken.
+		type sums struct{ Material, Work, Suppliers, InGoods, Left, Each, Difference float64 }
+		costs, err := rowsOf[sums](ctx, h, `WITH x AS (SELECT COALESCE((SELECT SUM(c.extended_amount) FROM mrp_production_receipt_costs c JOIN mrp_production_events e ON e.id=c.production_event_id WHERE e.work_order_id=$1 AND e.company_id=$2),0) AS material,
+				COALESCE((SELECT SUM(amount) FILTER (WHERE report_id IS NOT NULL) FROM mrp_work_order_costs WHERE work_order_id=$1 AND company_id=$2),0) AS work,COALESCE((SELECT SUM(amount) FILTER (WHERE subcontract_id IS NOT NULL) FROM mrp_work_order_costs WHERE work_order_id=$1 AND company_id=$2),0) AS suppliers,
+				COALESCE((SELECT SUM(work_cost) FROM mrp_production_events WHERE work_order_id=$1 AND company_id=$2),0) AS taken,COALESCE((SELECT work_left+settled FROM mrp_work_order_roundings WHERE work_order_id=$1 AND company_id=$2 AND closed_at IS NOT NULL),0) AS difference,(SELECT completed_qty FROM mrp_work_orders WHERE id=$1 AND company_id=$2) AS made)
+			SELECT material::float8,work::float8,suppliers::float8,(material+taken)::float8,(work+suppliers-taken)::float8,COALESCE((material+taken)/NULLIF(made,0),0)::float8,difference::float8 FROM x`, id, company)
+		if err != nil {
+			return nil, err
+		}
+		booked, err := h.booked(ctx, company)
+		if err != nil {
+			return nil, err
+		}
+		var gates []Gate
+		if h.gates {
+			if gates, err = h.decisions.Gates(ctx, company, "WORK_ORDER", id); err != nil {
+				return nil, err
+			}
+		}
 		centers, err := rowsOf[choices.Option](ctx, h, `SELECT id,code,name FROM mrp_work_centers WHERE company_id=$1 AND active ORDER BY name,id`, company)
-		return map[string]any{"Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
+		return map[string]any{"Gates": gates, "Reports": reports, "Costs": costs[0], "Booked": booked, "Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
 			"Open":     order.Status == "RELEASED" || order.Status == "IN_PROGRESS",
 			"HasLeft":  slices.ContainsFunc(materials, func(m orderMaterial) bool { return m.HasLeft }),
 			"Holdable": h.HoldCheckerConfigured()}, err
 	})
+}
+
+// booked says what is part of the cost of goods in a company.
+type booked struct{ Work, Suppliers bool }
+
+func (h *Handler) booked(ctx context.Context, company int64) (b booked, err error) {
+	if h.executor == nil {
+		return b, nil
+	}
+	err = pgx.BeginTxFunc(ctx, h.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		c, err := h.executor.costing(ctx, tx, company)
+		b = booked{c.work, c.suppliers}
+		return err
+	})
+	return b, err
 }
 
 type recipe struct {
@@ -319,6 +403,13 @@ func (h *Handler) recipesPage(w http.ResponseWriter, r *http.Request) {
 		if len(revisions) > 0 {
 			data["Latest"] = revisions[0]
 		}
+		gates := map[int64][]Gate{}
+		for _, r := range revisions {
+			if h.gates && r.Status == BOMRevisionDraft && err == nil {
+				gates[r.ID], err = h.decisions.Gates(ctx, company, "BOM", r.ID)
+			}
+		}
+		data["Gates"] = gates
 		return data, err
 	})
 }
@@ -338,13 +429,14 @@ func (h *Handler) workplacesPage(w http.ResponseWriter, r *http.Request) {
 			ID                int64
 			Code, Name, Hours string
 			Active            bool
+			Rate              string
 		}
 		type full struct {
 			center
 			Shifts   []shift
 			Specials []special
 		}
-		centers, err := rowsOf[center](ctx, h, `SELECT id,code,name,TRIM_SCALE(capacity_hours_per_day)::text,active FROM mrp_work_centers WHERE company_id=$1 ORDER BY active DESC,name,id LIMIT 200`, company)
+		centers, err := rowsOf[center](ctx, h, `SELECT id,code,name,TRIM_SCALE(capacity_hours_per_day)::text,active,COALESCE(TRIM_SCALE(hourly_rate)::text,'') FROM mrp_work_centers WHERE company_id=$1 ORDER BY active DESC,name,id LIMIT 200`, company)
 		if err != nil {
 			return nil, err
 		}
@@ -366,8 +458,12 @@ func (h *Handler) workplacesPage(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
+		booked, err := h.booked(ctx, company)
+		if err != nil {
+			return nil, err
+		}
 		warehouses, err := choices.NewService(h.pool).Warehouses(ctx, company)
-		return map[string]any{"Centers": list, "Places": places, "Warehouses": warehouses}, err
+		return map[string]any{"Centers": list, "Places": places, "Warehouses": warehouses, "Booked": booked, "Rated": slices.ContainsFunc(centers, func(c center) bool { return c.Rate != "" })}, err
 	})
 }
 
@@ -383,6 +479,7 @@ type finding struct {
 	Owner, Comment                            string
 	Reason, For, Supply, Quantity             string
 	Comes                                     *time.Time
+	New                                       bool // not found by the run before the last
 }
 
 func (h *Handler) findings(ctx context.Context, company int64, where string) ([]finding, error) {
@@ -394,8 +491,10 @@ func (h *Handler) findings(ctx context.Context, company int64, where string) ([]
 		Due                                       *time.Time
 		Explanation                               json.RawMessage
 		Owner, Comment                            string
+		New                                       bool
 	}
-	rows, err := rowsOf[row](ctx, h, `SELECT e.id,e.severity,e.status,COALESCE(p.sku,''),COALESCE(p.name,''),COALESCE(w.name,''),COALESCE(o.number,''),o.id,CASE WHEN r.status='PLANNED' THEN r.id END,e.due_date,e.explanation,COALESCE(NULLIF(u.name,''),u.email,''),e.comment
+	rows, err := rowsOf[row](ctx, h, `SELECT e.id,e.severity,e.status,COALESCE(p.sku,''),COALESCE(p.name,''),COALESCE(w.name,''),COALESCE(o.number,''),o.id,CASE WHEN r.status='PLANNED' THEN r.id END,e.due_date,e.explanation,COALESCE(NULLIF(u.name,''),u.email,''),e.comment,
+			COALESCE(e.created_at>=(SELECT x.created_at FROM mrp_planning_runs x WHERE x.company_id=$1 ORDER BY x.id DESC LIMIT 1),FALSE) AND starts_with(e.fingerprint,'planning:') AND (SELECT COUNT(*) FROM (SELECT 1 FROM mrp_planning_runs x WHERE x.company_id=$1 LIMIT 2) two)=2
 		FROM mrp_exceptions e LEFT JOIN products p ON p.id=e.product_id LEFT JOIN warehouses w ON w.id=e.warehouse_id LEFT JOIN mrp_work_orders o ON o.id=e.work_order_id LEFT JOIN mrp_planning_recommendations r ON r.id=e.recommendation_id LEFT JOIN users u ON u.id=e.owner_id
 		WHERE e.company_id=$1 AND `+where+` ORDER BY CASE e.severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END,e.due_date NULLS LAST,e.id LIMIT 200`, company)
 	if err != nil {
@@ -403,7 +502,7 @@ func (h *Handler) findings(ctx context.Context, company int64, where string) ([]
 	}
 	list := make([]finding, len(rows))
 	for i, r := range rows {
-		f := finding{ID: r.ID, Severity: r.Severity, Status: r.Status, SKU: r.SKU, Product: r.Product, Warehouse: r.Warehouse, Order: r.Order, OrderID: r.OrderID, RecommendationID: r.RecommendationID, Due: r.Due, Owner: r.Owner, Comment: r.Comment}
+		f := finding{ID: r.ID, Severity: r.Severity, Status: r.Status, SKU: r.SKU, Product: r.Product, Warehouse: r.Warehouse, Order: r.Order, OrderID: r.OrderID, RecommendationID: r.RecommendationID, Due: r.Due, Owner: r.Owner, Comment: r.Comment, New: r.New}
 		var said struct {
 			Reason        string    `json:"reason"`
 			Quantity      float64   `json:"quantity"`
@@ -427,14 +526,40 @@ func (h *Handler) findings(ctx context.Context, company int64, where string) ([]
 func (h *Handler) planningPage(w http.ResponseWriter, r *http.Request) {
 	h.page(w, r, "pages/mrp/planning.html", "Perencanaan / Planning", func(ctx context.Context, company int64) (map[string]any, error) {
 		type run struct {
-			ID   int64
-			AsOf time.Time
-			At   time.Time
-			By   string
+			ID                    int64
+			AsOf                  time.Time
+			At                    time.Time
+			By                    string
+			Timetable             bool
+			NewOrders, NewFinding *int
+			Before                *time.Time
 		}
-		runs, err := rowsOf[run](ctx, h, `SELECT x.id,x.as_of_date,x.created_at,COALESCE(NULLIF(u.name,''),u.email,'') FROM mrp_planning_runs x LEFT JOIN users u ON u.id=x.created_by WHERE x.company_id=$1 ORDER BY x.id DESC LIMIT 1`, company)
+		runs, err := rowsOf[run](ctx, h, `SELECT x.id,x.as_of_date,x.created_at,COALESCE(NULLIF(u.name,''),u.email,''),x.scheduled_for IS NOT NULL,x.new_orders,x.new_findings,(SELECT b.created_at FROM mrp_planning_runs b WHERE b.company_id=x.company_id AND b.id<x.id ORDER BY b.id DESC LIMIT 1)
+			FROM mrp_planning_runs x LEFT JOIN users u ON u.id=x.created_by WHERE x.company_id=$1 ORDER BY x.id DESC LIMIT 10`, company)
 		if err != nil {
 			return nil, err
+		}
+		type timetable struct {
+			Active   bool
+			Weekdays []int32
+			At       string
+			Failed   *time.Time
+			By       string
+		}
+		tables, err := rowsOf[timetable](ctx, h, `SELECT t.active,t.weekdays,TO_CHAR(t.runs_at,'HH24:MI'),t.failed_at,COALESCE(NULLIF(u.name,''),u.email,'') FROM mrp_planning_timetables t JOIN users u ON u.id=t.updated_by WHERE t.company_id=$1`, company)
+		if err != nil {
+			return nil, err
+		}
+		if len(tables) == 0 {
+			tables = []timetable{{Weekdays: []int32{1, 2, 3, 4, 5}, At: "05:30"}}
+		}
+		type weekday struct {
+			Day    int
+			Chosen bool
+		}
+		var week []weekday
+		for _, day := range []int{1, 2, 3, 4, 5, 6, 0} {
+			week = append(week, weekday{day, slices.Contains(tables[0].Weekdays, int32(day))})
 		}
 		type order struct {
 			ID                                  int64
@@ -447,14 +572,15 @@ func (h *Handler) planningPage(w http.ResponseWriter, r *http.Request) {
 			WorkOrderID                         *int64
 			WorkOrder, Request                  string
 			Elsewhere                           string
+			New                                 bool
 			Total                               int64
 		}
-		data := map[string]any{}
+		data := map[string]any{"Runs": runs, "Timetable": tables[0], "Week": week}
 		var orders []order
 		if len(runs) > 0 {
 			data["Run"] = runs[0]
 			orders, err = rowsOf[order](ctx, h, `SELECT r.id,p.sku,p.name,COALESCE(u.code,''),w.name,r.order_type,TRIM_SCALE(r.quantity)::text,r.release_date,r.due_date,r.demand_source_ref,r.late,r.status,o.id,COALESCE(o.number,''),COALESCE(q.number,''),
-					COALESCE((SELECT STRING_AGG(TRIM_SCALE(b.qty)||' · '||x.name,', ' ORDER BY b.qty DESC) FROM inventory_balances b JOIN warehouses x ON x.id=b.warehouse_id JOIN branches y ON y.id=x.branch_id AND y.company_id=$1 WHERE b.product_id=r.product_id AND b.warehouse_id<>r.warehouse_id AND b.qty>0 AND NOT EXISTS (SELECT 1 FROM mrp_wip_locations l WHERE l.wip_warehouse_id=b.warehouse_id)),''),COUNT(*) OVER ()
+					COALESCE((SELECT STRING_AGG(TRIM_SCALE(b.qty)||' · '||x.name,', ' ORDER BY b.qty DESC) FROM inventory_balances b JOIN warehouses x ON x.id=b.warehouse_id JOIN branches y ON y.id=x.branch_id AND y.company_id=$1 WHERE b.product_id=r.product_id AND b.warehouse_id<>r.warehouse_id AND b.qty>0 AND NOT EXISTS (SELECT 1 FROM mrp_wip_locations l WHERE l.wip_warehouse_id=b.warehouse_id)),''),NOT `+inRunBefore+` AND EXISTS (SELECT 1 FROM mrp_planning_runs x WHERE x.company_id=$1 AND x.id<r.run_id),COUNT(*) OVER ()
 				FROM mrp_planning_recommendations r JOIN products p ON p.id=r.product_id LEFT JOIN units u ON u.id=p.unit_id JOIN warehouses w ON w.id=r.warehouse_id LEFT JOIN mrp_work_orders o ON o.id=r.firmed_work_order_id LEFT JOIN prs q ON q.id=r.firmed_pr_id
 				WHERE r.run_id=$2 ORDER BY r.status='PLANNED' DESC,r.release_date,p.sku,r.id LIMIT 300`, company, runs[0].ID)
 			if err != nil {

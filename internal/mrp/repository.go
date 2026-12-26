@@ -12,9 +12,18 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-type SQLRepository struct{ pool *pgxpool.Pool }
+type SQLRepository struct {
+	pool  *pgxpool.Pool
+	gates bool
+}
 
 func NewRepository(pool *pgxpool.Pool) *SQLRepository { return &SQLRepository{pool: pool} }
+
+// WithDecisionGates lets recipes wait for a decision before they are approved, where the company says so.
+func (r *SQLRepository) WithDecisionGates(on bool) *SQLRepository {
+	r.gates = on
+	return r
+}
 
 func (r *SQLRepository) CreateBOM(ctx context.Context, b BOM) (BOM, error) {
 	tx, err := r.pool.Begin(ctx)
@@ -131,6 +140,11 @@ func (r *SQLRepository) ApproveBOM(ctx context.Context, companyID, bomID, actorI
 	if status != BOMRevisionDraft {
 		return BOM{}, refuse("Hanya draf yang dapat disetujui / Only a draft can be approved")
 	}
+	if r.gates {
+		if err := passGate(ctx, tx, companyID, EventBOMApprove, bomID, nil); err != nil {
+			return BOM{}, err
+		}
+	}
 	today := shared.BusinessToday()
 	if _, err = tx.Exec(ctx, `UPDATE mrp_boms SET effective_to=LEAST(effective_to,GREATEST(effective_from,$3::date-1)),revision_status=CASE WHEN effective_from>=$3 OR $3<=$4 THEN 'SUPERSEDED' ELSE revision_status END,active=active AND NOT (effective_from>=$3 OR $3<=$4)
 			WHERE company_id=$1 AND product_id=$2 AND revision_status='APPROVED' AND (effective_from<=$3 OR effective_from<=$4)`, companyID, productID, from, today); err != nil {
@@ -144,6 +158,11 @@ func (r *SQLRepository) ApproveBOM(ctx context.Context, companyID, bomID, actorI
 	}
 	if out.EffectiveTo.Year() == 1 {
 		out.EffectiveTo = out.EffectiveTo.UTC()
+	}
+	if r.gates { // one that was asked for before the company stopped wanting it
+		if err := endDecisions(ctx, tx, companyID, actorID, "BOM", bomID, BOMRevisionApproved); err != nil {
+			return BOM{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return BOM{}, err

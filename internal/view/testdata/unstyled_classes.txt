@@ -13,7 +13,6 @@ col-12
 compliance-info
 context-menu__item
 dashboard-main
-dropdown-toggle
 export-links
 feedback__icon
 form-check-label

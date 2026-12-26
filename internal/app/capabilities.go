@@ -153,6 +153,7 @@ var coreOnlyBlockedPrefixes = []string{
 	"/finance/ap/matching",
 	"/finance/ap/matching-policies",
 	"/finance/ap/payment-reversals",
+	"/finance/ap/received",
 	"/finance/ar/payment-reversals",
 	"/finance/banking/imports",
 	"/finance/banking/pending",
@@ -163,6 +164,8 @@ var coreOnlyBlockedPrefixes = []string{
 	"/tax/settings",
 	"/tax/coretax",
 	"/auth/provider",
+	"/auth/forgotten",
+	"/auth/new-password",
 	"/permissions/scoped-assignments",
 	"/permissions/access-reviews",
 }

@@ -1,0 +1,24 @@
+{{ define "pages/logistics/drivers.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Siapa yang mengemudikan, dan sampai kapan SIM-nya berlaku. / Who drives, and until when their licence holds.</p></div>
+        <div class="page-header__actions">{{ if $d.Can.Fleet }}<a class="btn btn--primary" href="/logistics/drivers/new">Pengemudi baru / New driver</a>{{ end }}</div>
+    </header>
+    <div class="page-content"><section class="card card-table">
+        {{ template "partials/logistics/filter.html" (dict "Data" $d "Path" "/logistics/drivers" "Hint" "Kode, nama, atau nomor SIM / Code, name or licence number") }}
+        <div class="table-wrap"><table class="table">
+            <caption class="sr-only">Pengemudi / Drivers</caption>
+            <thead><tr><th scope="col">Nama / Name</th><th scope="col">Telepon / Phone</th><th scope="col">SIM / Driving licence</th><th scope="col">Berlaku sampai / Valid until</th><th scope="col">Status</th></tr></thead>
+            <tbody>{{ range $d.Drivers }}<tr>
+                <td><a href="/logistics/drivers/{{ .ID }}" data-verbatim>{{ .Name }}</a><br><small class="text-muted" data-verbatim>{{ .Code }}</small></td><td data-verbatim>{{ or .Phone "—" }}</td><td data-verbatim>{{ .Licence }}{{ with .Class }} ({{ . }}){{ end }}</td>
+                <td>{{ if .LicenceTill }}{{ formatDatePtr .LicenceTill }}{{ else }}—{{ end }}{{ if .Expired }} <span class="badge badge--error">Lewat / Expired</span>{{ end }}</td>
+                <td>{{ template "partials/logistics/badge.html" .Status }}{{ if .Trip }} {{ if $d.Can.Trips }}<a href="/logistics/trips/{{ .TripID }}" data-verbatim>{{ .Trip }}</a>{{ else }}<span data-verbatim>{{ .Trip }}</span>{{ end }}{{ end }}</td>
+            </tr>{{ else }}<tr><td colspan="5" class="table-empty">Tidak ada pengemudi. / No drivers.</td></tr>{{ end }}</tbody>
+        </table></div>
+        {{ template "partials/logistics/pages.html" $d }}
+    </section></div>
+</div>
+{{ end }}

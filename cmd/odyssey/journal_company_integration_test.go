@@ -56,8 +56,9 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	for _, m := range [][2]string{
 		{"AR", "ar.invoice.ar"}, {"AR", "ar.invoice.revenue"}, {"AR", "ar.payment.cash"}, {"AR", "ar.payment.ar"}, {"AR", "ar.return.cogs"},
 		{"AP", "ap.invoice.expense"}, {"AP", "ap.invoice.ap"}, {"AP", "ap.payment.ap"}, {"AP", "ap.payment.cash"}, {"AP", "ap.debit_note.ap"}, {"AP", "ap.debit_note.expense"},
-		{"GRN", "grn.inventory"}, {"GRN", "grn.grir"}, {"POS", "pos.cash"}, {"POS", "pos.sales"}, {"POS", "pos.difference"},
+		{"GRN", "grn.inventory"}, {"GRN", "grn.grir"}, {"GRN", "grn.variance"}, {"POS", "pos.cash"}, {"POS", "pos.sales"}, {"POS", "pos.difference"},
 		{"INVENTORY", "inventory.adjustment.inventory"}, {"INVENTORY", "inventory.adjustment.gain"}, {"INVENTORY", "inventory.adjustment.loss"}, {"INVENTORY", "inventory.maintenance.expense"}, {"INVENTORY", "manufacturing.wip.inventory"}, {"INVENTORY", "manufacturing.finished_goods.inventory"},
+		{"INVENTORY", "manufacturing.work.absorbed"}, {"INVENTORY", "manufacturing.variance"},
 		{"FX", "fx.realized.gain"}, {"FX", "fx.realized.loss"}, {"FX", "fx.revaluation.gain"}, {"FX", "fx.revaluation.loss"},
 	} {
 		target := debit
@@ -104,7 +105,7 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 			return hooks.CreateARCreditNoteJournalTx(ctx, tx, &ar.ARCreditNote{ID: note, Total: 10, PostedAt: &now}, receivable)
 		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
-			return hooks.PostRevaluationTx(ctx, tx, revaluation.Posting{CompanyID: company, RunID: 1<<40 + company, Receivables: rate("5"), Gain: rate("5"), Day: now, ActorID: user})
+			return hooks.PostRevaluationTx(ctx, tx, revaluation.Posting{CompanyID: company, RunID: 1<<40 + company, Receivables: rate("5"), Gain: rate("5"), Banks: []revaluation.BankDifference{{Account: debit, Difference: rate("5")}}, Day: now, ActorID: user})
 		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.ReverseARInvoiceJournalTx(ctx, tx, receivable, user)
@@ -115,6 +116,9 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		f.exec(`INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount) VALUES($1,$2,100)`, paid, bill)
 		debitNote := f.id(`INSERT INTO ap_debit_notes(number,supplier_id,ap_invoice_id,created_by) VALUES($1,$2,$3,$4) RETURNING id`, "D"+number, supplier, bill, user)
 		receipt := f.id(`INSERT INTO grns(number,supplier_id,warehouse_id,status) VALUES($1,$2,$3,'POSTED') RETURNING id`, "G"+number, supplier, warehouse)
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.PostClearingTx(ctx, tx, 1<<40+company, receipt, "G"+number, "5", now, user)
+		})
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.HandleAPInvoicePosted(ctx, tx, procurement.APInvoicePostedEvent{ID: bill, Total: 100, PostedAt: now})
 		})
@@ -161,6 +165,16 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 		tx(func(ctx context.Context, tx pgx.Tx) error {
 			return hooks.PostWIPToFinishedGoods(ctx, tx, event, user, 7)
 		})
+		center := f.id(`INSERT INTO mrp_work_centers(company_id,code,name,capacity_hours_per_day,created_by) VALUES($1,'c','c',8,$2) RETURNING id`, company, user)
+		step := f.id(`INSERT INTO mrp_work_order_operations(company_id,work_order_id,work_center_id,sequence,code,name) VALUES($1,$2,$3,1,'s','s') RETURNING id`, company, order, center)
+		report := f.id(`INSERT INTO mrp_operation_reports(company_id,work_order_id,operation_id,setup_minutes,run_minutes,good_quantity,scrap_quantity,finished,reported_by) VALUES($1,$2,$3,0,1,0,0,FALSE,$4) RETURNING id`, company, order, step, user)
+		work := f.id(`INSERT INTO mrp_work_order_costs(company_id,work_order_id,operation_id,report_id,amount,created_by) VALUES($1,$2,$3,$4,7,$5) RETURNING id`, company, order, step, report, user)
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.PostWorkToWIP(ctx, tx, work, user, 7, false)
+		})
+		tx(func(ctx context.Context, tx pgx.Tx) error {
+			return hooks.PostProductionVariance(ctx, tx, order, user, 7)
+		})
 
 		// Movements of stock: a count, goods sent back to a supplier, and goods that came
 		// back from a customer.
@@ -182,8 +196,8 @@ func TestEveryDocumentLeadsToItsCompany(t *testing.T) {
 	}
 
 	want := posted()
-	// What the migration finds companies for. Refunds, revaluations, spare parts and what the till posts besides its sales are younger, and always had one.
-	const old = `source_module NOT IN ('MAINTENANCE.SPARE_PART','AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK')`
+	// What the migration finds companies for. Refunds, revaluations, spare parts, what the till posts besides its sales, and the work in production are younger, and always had one.
+	const old = `source_module NOT IN ('MAINTENANCE.SPARE_PART','AR.REFUND','PROCUREMENT.AP_REFUND','POS.REFUND','POS.DRAWER','FX.REVALUATION','FX.REVALUATION.BACK','FX.REVALUATION.BANK','PROCUREMENT.GRIR_CLEARING','MRP.WORK','MRP.VARIANCE')`
 	f.exec(`UPDATE journal_lines SET dim_company_id=NULL WHERE je_id IN (SELECT id FROM journal_entries WHERE id>$1 AND `+old+`)`, first)
 	f.exec(`UPDATE journal_entries SET company_id=NULL WHERE id>$1 AND `+old, first)
 	// Nobody can tell whose this one is.

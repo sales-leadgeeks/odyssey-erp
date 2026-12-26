@@ -162,6 +162,11 @@ RETURNING id;
 -- name: BankAccountToFeed :one
 SELECT account_number FROM bank_accounts WHERE id = $1 AND company_id = $2 AND is_active FOR SHARE;
 
+-- name: LastDayOfFiles :one
+-- The last day for which a bank account has rows of a file. The bank may name them otherwise than the file.
+SELECT COALESCE(MAX(t.date), '-infinity')::date FROM bank_transactions t JOIN statement_import_runs r ON r.id = t.import_run_id
+WHERE t.bank_account_id = $1 AND r.company_id = $2 AND r.filename NOT LIKE 'feed\_sync\_run\_%';
+
 -- name: AddBankFeedAccount :one
 INSERT INTO bank_connection_accounts (connection_id, bank_account_id, external_account_id, starts_on)
 VALUES (@connection_id, @bank_account_id, @external_account_id, @starts_on::date) RETURNING id;

@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,7 +55,11 @@ const (
 	// Days that were read before are read again, as a bank may book something late.
 	daysAgain = 2
 	maxPages  = 100
+	mostRows  = 9000 // in an answer of BCA
 )
+
+// errTooMany says that the bank has more rows than it gives.
+var errTooMany = errors.New("snap bank: the bank has more rows than it gives")
 
 // ErrInvalidCredentials says that the secret of a connection cannot work. Its text names the field.
 var ErrInvalidCredentials = errors.New("snap bank: invalid credentials")
@@ -118,13 +123,13 @@ func (a *Adapter) credentials(conn *connectors.Connection) (Credentials, error) 
 		return wrong("base_url has to be an https address without a query")
 	}
 	c.BaseURL = base.String()
-	block, _ := pem.Decode([]byte(c.PrivateKey))
-	if block == nil {
+	content := decodeKey(c.PrivateKey)
+	if content == nil {
 		return wrong("private_key is not in PEM format")
 	}
-	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	key, err := x509.ParsePKCS8PrivateKey(content)
 	if err != nil {
-		key, err = x509.ParsePKCS1PrivateKey(block.Bytes)
+		key, err = x509.ParsePKCS1PrivateKey(content)
 	}
 	private, ok := key.(*rsa.PrivateKey)
 	if err != nil || !ok {
@@ -134,14 +139,42 @@ func (a *Adapter) credentials(conn *connectors.Connection) (Credentials, error) 
 	return c, nil
 }
 
+// decodeKey reads PEM, also when a field for passwords has taken the ends of its lines.
+func decodeKey(text string) []byte {
+	if block, _ := pem.Decode([]byte(text)); block != nil {
+		return block.Bytes
+	}
+	_, text, _ = strings.Cut(strings.TrimSpace(text), "-----BEGIN ")
+	_, text, _ = strings.Cut(text, "-----")
+	text, _, whole := strings.Cut(text, "-----END ")
+	content, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(text), ""))
+	if err != nil || !whole {
+		return nil
+	}
+	return content
+}
+
 // answer holds the fields of all answers that are read.
 type answer struct {
-	Code    string `json:"responseCode"`
-	Message string `json:"responseMessage"`
-	Token   string `json:"accessToken"`
-	More    string `json:"hasMore"`
-	Last    string `json:"lastRecordDateTime"`
-	Rows    []row  `json:"detailData"`
+	Code    string  `json:"responseCode"`
+	Message string  `json:"responseMessage"`
+	Token   string  `json:"accessToken"`
+	More    string  `json:"hasMore"`
+	Last    string  `json:"lastRecordDateTime"`
+	Rows    []row   `json:"detailData"`
+	Credits entries `json:"totalCreditEntries"`
+	Debits  entries `json:"totalDebitEntries"`
+}
+
+// entries is what the bank has, and not only gives. ASPI calls the number an int and shows a text.
+type entries struct {
+	Count json.RawMessage `json:"numberOfEntries"`
+}
+
+// count is zero when the bank does not say, or not in a way that can be read.
+func (e entries) count() int {
+	n, _ := strconv.Atoi(strings.Trim(string(e.Count), `" `))
+	return n
 }
 
 type row struct {
@@ -202,7 +235,8 @@ func (a *Adapter) send(ctx context.Context, c Credentials, path string, payload 
 	}
 	var said answer
 	unreadable := json.Unmarshal(content, &said)
-	if response.StatusCode == http.StatusOK && unreadable == nil && strings.HasPrefix(said.Code, "200") {
+	// The code of an answer with a token is optional.
+	if response.StatusCode == http.StatusOK && unreadable == nil && (strings.HasPrefix(said.Code, "200") || said.Code == "" && said.Token != "") {
 		return said, nil
 	}
 	if unreadable != nil || said.Code == "" {
@@ -210,7 +244,7 @@ func (a *Adapter) send(ctx context.Context, c Credentials, path string, payload 
 	}
 	category := automation.ErrorInvalidRequest
 	switch status := response.StatusCode; {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+	case status == http.StatusUnauthorized || status == http.StatusForbidden && path == tokenPath: // later, 403 is about the account
 		category = automation.ErrorAuthentication
 	case status == http.StatusTooManyRequests:
 		category = automation.ErrorRateLimited
@@ -298,10 +332,29 @@ func (r *row) read() error {
 	return nil
 }
 
-// days returns all rows from the beginning of a day to the end of another.
+// days returns all rows from the beginning of a day to the end of another. A bank that has more than it gives is asked
+// for fewer days.
 func (a *Adapter) days(ctx context.Context, c Credentials, token, account string, first, last time.Time) ([]row, error) {
+	rows, err := a.pages(ctx, c, token, account, first, last)
+	if !errors.Is(err, errTooMany) || !first.Before(last) {
+		return rows, err
+	}
+	half := first.AddDate(0, 0, int(last.Sub(first).Hours()/48))
+	early, err := a.days(ctx, c, token, account, first, half)
+	if err != nil {
+		return nil, err
+	}
+	late, err := a.days(ctx, c, token, account, half.AddDate(0, 0, 1), last)
+	return append(late, early...), err
+}
+
+func (a *Adapter) pages(ctx context.Context, c Credentials, token, account string, first, last time.Time) ([]row, error) {
+	tooMany := func() error {
+		return problem(automation.ErrorPermanent, "", "the bank has more rows for "+first.Format(time.DateOnly)+" than it gives", errTooMany)
+	}
 	var rows []row
-	to := last.AddDate(0, 0, 1).Add(-time.Second)
+	given := 0 // with those that are not wanted here
+	to, reached := last.AddDate(0, 0, 1).Add(-time.Second), last.AddDate(0, 0, 1)
 	if c.WholeDays {
 		to = last
 	}
@@ -315,22 +368,31 @@ func (a *Adapter) days(ctx context.Context, c Credentials, token, account string
 				return nil, problem(automation.ErrorPermanent, page.Code, "a row of the bank has no known "+err.Error(), nil)
 			}
 		}
-		// The next page begins where this one ends. The rows of that second are on both, unless the bank leaves them out.
-		if slices.ContainsFunc(page.Rows, func(r row) bool { return r.at.Equal(to) }) {
-			rows = slices.DeleteFunc(rows, func(r row) bool { return r.at.Equal(to) })
+		given += len(page.Rows)
+		// The page before ended within the second that it had reached: that second is on this one, and whole.
+		rows = slices.DeleteFunc(rows, func(r row) bool { return r.at.Equal(reached) })
+		for _, r := range page.Rows {
+			if !r.at.After(reached) {
+				rows = append(rows, r)
+			}
 		}
-		rows = append(rows, page.Rows...)
 		if !strings.EqualFold(strings.TrimSpace(page.More), "Y") {
+			// BCA gives 9000 rows and does not say that there are more, other than by these numbers.
+			total := page.Credits.count() + page.Debits.count()
+			if total > given || total != given && len(page.Rows) >= mostRows {
+				return nil, tooMany()
+			}
 			return rows, nil
 		}
 		until := row{Date: page.Last}
 		until.Amount.Value, until.Type = "0", "CREDIT"
-		if err := until.read(); err != nil || c.WholeDays || !until.at.Before(to) || until.at.Before(first) {
-			break
+		if err := until.read(); err != nil || c.WholeDays || !until.at.Before(reached) || until.at.Before(first) {
+			return nil, tooMany()
 		}
-		to = until.at
+		// A second more, as a bank may leave out the rows of the last one.
+		reached, to = until.at, until.at.Add(time.Second)
 	}
-	return nil, problem(automation.ErrorPermanent, "", "the bank has more rows than it gives, and does not say from when", nil)
+	return nil, tooMany()
 }
 
 // ValidateConnection asks the bank for a token.
@@ -358,10 +420,10 @@ func (a *Adapter) open(ctx context.Context, ref automation.ConnectionRef) (Crede
 // Transactions returns the rows of up to a week of finished days. The cursor is the last day that was read. Today is left
 // out: until a day is over, a bank may still change its rows, and they are told apart by what they say.
 func (a *Adapter) Transactions(ctx context.Context, request bankfeeds.SyncRequest) (bankfeeds.TransactionPage, error) {
-	first := day(request.From)
 	if request.From.IsZero() {
 		return bankfeeds.TransactionPage{}, problem(automation.ErrorConfiguration, "", "the first day is missing", nil)
 	}
+	first := day(request.From)
 	if request.Cursor != "" {
 		read, err := time.ParseInLocation(time.DateOnly, request.Cursor, shared.BusinessLocation)
 		if err != nil {

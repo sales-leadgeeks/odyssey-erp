@@ -24,6 +24,7 @@
                 <div><dt class="form-label">Dikirim / Left</dt><dd>{{ if $t.Left }}{{ formatDateTime $t.Left }}{{ else if $t.Leaves }}<span>{{ formatDatePtr $t.Leaves }}</span> <span class="text-muted">rencana / planned</span>{{ else }}—{{ end }}</dd></div>
                 <div><dt class="form-label">Tiba / Arrived</dt><dd>{{ if $t.Arrived }}{{ formatDateTime $t.Arrived }}{{ else if $t.Arrives }}<span>{{ formatDatePtr $t.Arrives }}</span> <span class="text-muted">diharapkan / expected</span>{{ else }}—{{ end }}</dd></div>
                 {{ if $t.Transport }}<div><dt class="form-label">Dibawa oleh / Carried by</dt><dd data-verbatim>{{ $t.Transport }}</dd></div>{{ end }}
+                {{ if $t.Trip }}<div><dt class="form-label">Perjalanan / Trip</dt><dd>{{ if pathAllowed "GET /logistics/trips/{id}" }}<a href="/logistics/trips/{{ $t.TripID }}" data-verbatim>{{ $t.Trip }}</a>{{ else }}<span data-verbatim>{{ $t.Trip }}</span>{{ end }}</dd></div>{{ end }}
                 {{ if and (eq $t.Status "IN_TRANSIT") $d.Can.Costs }}<div><dt class="form-label">Nilai dalam perjalanan / Value on the way</dt><dd>{{ formatDecimal $d.Value }}</dd></div>{{ end }}
                 {{ if $t.Notes }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $t.Notes }}</dd></div>{{ end }}
                 {{ if $t.Reason }}<div><dt class="form-label">Alasan / Reason</dt><dd data-verbatim>{{ $t.Reason }}</dd></div>{{ end }}
@@ -49,8 +50,8 @@
             {{ if $sends }}
             <div class="form-grid mt-4">
                 <div class="form-group"><label class="form-label" for="planned_arrival_date">Diharapkan tiba / Expected on</label><input class="form-input" type="date" id="planned_arrival_date" name="planned_arrival_date" value="{{ if $t.Arrives }}{{ formatDateInput $t.Arrives }}{{ end }}"></div>
-                {{ if $d.Vehicles }}<div class="form-group"><label class="form-label" for="vehicle_id">Kendaraan / Vehicle</label><select class="form-select" id="vehicle_id" name="vehicle_id"><option value="">—</option>{{ range $d.Vehicles }}<option value="{{ .ID }}">{{ .Code }}</option>{{ end }}</select></div>{{ end }}
-                {{ if $d.Drivers }}<div class="form-group"><label class="form-label" for="driver_id">Pengemudi / Driver</label><select class="form-select" id="driver_id" name="driver_id"><option value="">—</option>{{ range $d.Drivers }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>{{ end }}
+                {{ if $d.Vehicles }}<div class="form-group"><label class="form-label" for="vehicle_id">Kendaraan / Vehicle</label><select class="form-select" id="vehicle_id" name="vehicle_id"><option value="">—</option>{{ range $d.Vehicles }}<option value="{{ .ID }}"{{ if eq .ID $t.TripVehicle }} selected{{ end }}>{{ .Code }}</option>{{ end }}</select></div>{{ end }}
+                {{ if $d.Drivers }}<div class="form-group"><label class="form-label" for="driver_id">Pengemudi / Driver</label><select class="form-select" id="driver_id" name="driver_id"><option value="">—</option>{{ range $d.Drivers }}<option value="{{ .ID }}"{{ if eq .ID $t.TripDriver }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>{{ end }}
                 {{ if $d.Carriers }}<div class="form-group"><label class="form-label" for="carrier_id">Atau ekspedisi / Or a carrier</label><select class="form-select" id="carrier_id" name="carrier_id"><option value="">—</option>{{ range $d.Carriers }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>{{ end }}
             </div>
             <button type="submit" class="btn btn--primary mt-4">Kirim barang / Send the goods</button></form>

@@ -46,18 +46,19 @@
             <div class="card__body">
                 <form method="get" action="/mrp/gates/{{ .Data.RecordType }}/status" class="form-grid">
                     <div class="form-group">
-                        <label class="form-label" for="record_id">{{ if eq .Data.RecordType "QUALITY_HOLD" }}QMS hold id (work-order holds){{ else }}Record ID{{ end }}</label>
-                        <input class="form-input" type="number" name="record_id" id="record_id" min="1" required value="{{ if gt .Data.RecordID 0 }}{{ .Data.RecordID }}{{ end }}">
+                        <label class="form-label" for="record">{{ template "partials/mrp/record_words.html" .Data.RecordType }}</label>
+                        <input class="form-input" type="text" name="record" id="record" maxlength="200" required value="{{ .Data.RecordName }}">
                     </div>
                     <div class="form-group"><button type="submit" class="btn btn--secondary">Look up</button></div>
                 </form>
             </div>
         </section>
 
+        {{ if and .Data.RecordNotFound (not .Data.RecordID) }}<section class="card"><div class="card__body"><p>Record not found.</p></div></section>{{ end }}
         {{ if gt .Data.RecordID 0 }}
         <section class="card card-table">
             <div class="card__header">
-                <h2 class="card__title">{{ .Data.RecordType }} #{{ .Data.RecordID }}</h2>
+                <h2 class="card__title">{{ .Data.RecordType }} <span data-verbatim>{{ .Data.RecordName }}</span></h2>
                 <div>Status: {{ template "partials/ui/status_badge.html" .Data.Status }}</div>
             </div>
             <div class="card__body">

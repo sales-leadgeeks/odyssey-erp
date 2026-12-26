@@ -41,6 +41,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/received"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
@@ -125,6 +126,7 @@ type RouterParams struct {
 	BankingHandler         *banking.Handler
 	ReversalsHandler       *reversals.Handler
 	CreditsHandler         *credits.Handler
+	ReceivedHandler        *received.Handler
 	BankFeedsHandler       *bankfeeds.Handler
 	ForecastingHandler     *forecasting.Handler
 	TreasuryHandler        *treasury.Handler
@@ -148,6 +150,7 @@ type RouterParams struct {
 	CRMHandler             *crm.Handler
 	WMSHandler             *wms.Handler
 	APIHandler             *apihttp.Handler
+	APIPages               *apihttp.Pages
 	PortalHandler          *portal.Handler
 	POSHandler             *pos.Handler
 	ProjectsHandler        *projects.Handler
@@ -157,7 +160,7 @@ type RouterParams struct {
 	QMSHandler             *qmshttp.Handler
 	ConnectorsHandler      *connectors.WebhookHandler
 	ConnectorsAdminHandler *connectors.AdminHandler
-	LogisticsService       *logistics.Service
+	LogisticsPages         *logistics.Pages
 	DistributionHandler    *distribution.Handler
 	TransferHandler        *distribution.TransferHandler
 	FreightService         freight.Service
@@ -722,129 +725,9 @@ func NewRouter(params RouterParams) http.Handler {
 		return r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(permissions...))
 	}
 
-	logisticsRoute(shared.PermLogisticsFleetView, shared.PermLogisticsFleetManage).Get("/logistics/fleet", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		companyID := identity(r).CompanyID
-
-		vehicles, _ := params.LogisticsService.ListVehicles(ctx, companyID)
-		available, inUse, inMaintenance := 0, 0, 0
-		for _, v := range vehicles {
-			switch v.Status {
-			case logistics.VehicleStatusAvailable:
-				available++
-			case logistics.VehicleStatusInUse:
-				inUse++
-			case logistics.VehicleStatusMaintenance:
-				inMaintenance++
-			}
-		}
-		_ = params.Templates.Render(w, "pages/logistics/fleet_management.html", view.TemplateData{
-			Title:       "Fleet Management",
-			CurrentPath: "/logistics/fleet",
-			CSRFToken:   csrfForReq(r),
-			Data: map[string]interface{}{
-				"Vehicles":  vehicles,
-				"Total":     len(vehicles),
-				"Available": available,
-				"InTransit": inUse,
-				"InMaint":   inMaintenance,
-			},
-		})
-	})
-	logisticsRoute(shared.PermLogisticsFleetManage, shared.PermLogisticsFleetManage).Get("/logistics/fleet/new", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		companyID := identity(r).CompanyID
-		fleets, _ := params.LogisticsService.ListFleets(ctx, companyID)
-		_ = params.Templates.Render(w, "pages/logistics/new_vehicle.html", view.TemplateData{
-			Title:       "Register Vehicle",
-			CurrentPath: "/logistics/fleet",
-			CSRFToken:   csrfForReq(r),
-			Data:        map[string]interface{}{"Fleets": fleets},
-		})
-	})
-	logisticsRoute(shared.PermLogisticsFleetManage, shared.PermLogisticsFleetManage).Post("/logistics/fleet/new", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		companyID := identity(r).CompanyID
-		userID := identity(r).UserID
-		_ = r.ParseForm()
-		fleetID, _ := strconv.ParseInt(r.FormValue("fleet_id"), 10, 64)
-		input := logistics.CreateVehicleInput{
-			CompanyID:           companyID,
-			FleetID:             fleetID,
-			VehicleRegistration: r.FormValue("registration"),
-			VehicleType:         logistics.VehicleType(r.FormValue("type")),
-			LicensePlate:        r.FormValue("license_plate"),
-			Make:                r.FormValue("make"),
-			Model:               r.FormValue("model"),
-			VIN:                 r.FormValue("vin"),
-			CreatedBy:           userID,
-		}
-		if maxW := r.FormValue("max_weight"); maxW != "" {
-			kg, err := shared.ParseAmount(maxW)
-			if err != nil {
-				http.Redirect(w, r, "/logistics/fleet/new?error=1", http.StatusSeeOther)
-				return
-			}
-			input.MaxWeightKg = &kg
-		}
-		_, err := params.LogisticsService.RegisterVehicle(ctx, input)
-		if err != nil {
-			http.Redirect(w, r, "/logistics/fleet/new?error=1", http.StatusSeeOther)
-			return
-		}
-		http.Redirect(w, r, "/logistics/fleet", http.StatusSeeOther)
-	})
-
-	logisticsRoute(shared.PermLogisticsPlanView, shared.PermLogisticsPlanManage).Get("/logistics/trips", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		companyID := identity(r).CompanyID
-
-		trips, _ := params.LogisticsService.ListActiveTrips(ctx, companyID)
-		_ = params.Templates.Render(w, "pages/logistics/trip_management.html", view.TemplateData{
-			Title:       "Trip Management",
-			CurrentPath: "/logistics/trips",
-			CSRFToken:   csrfForReq(r),
-			Data:        map[string]interface{}{"Trips": trips},
-		})
-	})
-	logisticsRoute(shared.PermLogisticsPlanManage, shared.PermLogisticsPlanManage).Get("/logistics/trips/new", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		companyID := identity(r).CompanyID
-		vehicles, _ := params.LogisticsService.ListAvailableVehicles(ctx, companyID)
-		drivers, _ := params.LogisticsService.ListAvailableDrivers(ctx, companyID)
-		_ = params.Templates.Render(w, "pages/logistics/new_trip.html", view.TemplateData{
-			Title:       "Plan New Trip",
-			CurrentPath: "/logistics/trips",
-			CSRFToken:   csrfForReq(r),
-			Data:        map[string]interface{}{"Vehicles": vehicles, "Drivers": drivers},
-		})
-	})
-	logisticsRoute(shared.PermLogisticsPlanManage, shared.PermLogisticsPlanManage).Post("/logistics/trips/new", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		companyID := identity(r).CompanyID
-		userID := identity(r).UserID
-		_ = r.ParseForm()
-		vehicleID, _ := strconv.ParseInt(r.FormValue("vehicle_id"), 10, 64)
-		driverID, _ := strconv.ParseInt(r.FormValue("driver_id"), 10, 64)
-		input := logistics.CreateTripInput{
-			CompanyID:  companyID,
-			TripNumber: r.FormValue("trip_number"),
-			VehicleID:  vehicleID,
-			DriverID:   driverID,
-			CreatedBy:  userID,
-		}
-		if startStr := r.FormValue("planned_start"); startStr != "" {
-			if t, err := time.Parse("2006-01-02T15:04", startStr); err == nil {
-				input.PlannedStartAt = &t
-			}
-		}
-		_, err := params.LogisticsService.PlanTrip(ctx, input)
-		if err != nil {
-			http.Redirect(w, r, "/logistics/trips/new?error=1", http.StatusSeeOther)
-			return
-		}
-		http.Redirect(w, r, "/logistics/trips", http.StatusSeeOther)
-	})
+	if params.LogisticsPages != nil {
+		r.With(requireActiveCompany, params.scoped).Group(params.LogisticsPages.MountRoutes)
+	}
 
 	logisticsRoute(shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage).Get("/logistics/rate-cards", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -853,10 +736,10 @@ func NewRouter(params RouterParams) http.Handler {
 		filter := freight.RateCardFilter{} // fetch all
 		rateCards, _ := params.FreightService.ListRateCards(ctx, companyID, filter)
 		_ = params.Templates.Render(w, "pages/logistics/rate_cards.html", view.TemplateData{
-			Title:       "Rate Cards",
+			Title:       "Tarif pengiriman / Rate cards",
 			CurrentPath: "/logistics/rate-cards",
 			CSRFToken:   csrfForReq(r),
-			Data:        map[string]interface{}{"RateCards": rateCards},
+			Data:        map[string]interface{}{"RateCards": params.rateCardRows(ctx, companyID, rateCards)},
 		})
 	})
 
@@ -875,10 +758,10 @@ func NewRouter(params RouterParams) http.Handler {
 		filter := freight.FreightChargeFilter{}
 		charges, _ := params.FreightService.ListFreightCharges(ctx, companyID, filter)
 		_ = params.Templates.Render(w, "pages/logistics/freight_charges.html", view.TemplateData{
-			Title:       "Freight Charges",
+			Title:       "Biaya pengiriman / Freight charges",
 			CurrentPath: "/logistics/freight",
 			CSRFToken:   csrfForReq(r),
-			Data:        map[string]interface{}{"FreightCharges": charges},
+			Data:        map[string]interface{}{"FreightCharges": params.chargeRows(ctx, companyID, charges), "Failed": r.URL.Query().Has("error")},
 		})
 	})
 
@@ -1081,6 +964,9 @@ func NewRouter(params RouterParams) http.Handler {
 	if params.WMSHandler != nil {
 		r.Route("/wms", companyScoped(params.WMSHandler.MountRoutes))
 	}
+	if params.APIPages != nil {
+		r.Route(apihttp.PagePath, guarded([]string{shared.PermAPIManage}, []string{shared.PermAPIManage}, params.APIPages.MountRoutes))
+	}
 	if params.APIHandler != nil {
 		params.APIHandler.MountRoutes(r)
 	}
@@ -1165,6 +1051,9 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.BankingHandler != nil {
 		r.Route("/finance/banking", guarded([]string{shared.PermFinanceGLView}, []string{shared.PermFinanceGLEdit}, params.BankingHandler.MountRoutes))
+	}
+	if params.ReceivedHandler != nil {
+		r.Route(received.Path, companyScoped(params.ReceivedHandler.MountRoutes))
 	}
 	if params.CreditsHandler != nil {
 		r.Group(companyScoped(params.CreditsHandler.MountRoutes))

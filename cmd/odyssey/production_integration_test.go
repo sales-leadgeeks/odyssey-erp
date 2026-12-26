@@ -603,7 +603,7 @@ func TestPeopleWorkOnOneOrderAtOnce(t *testing.T) {
 		}
 		return worked
 	}
-	require.Equal(t, 1, atOnce(5, func(int) error { _, err := executor.Release(t.Context(), f.company, order); return err }))
+	require.Equal(t, 1, atOnce(5, func(int) error { _, err := executor.Release(t.Context(), f.company, f.boss, order); return err }))
 	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM mrp_work_order_operations WHERE work_order_id=$1`, order))
 	move := func(product int64, quantity float64, key string, back bool) error {
 		return executor.MoveMaterial(t.Context(), mrp.MaterialMovementInput{CompanyID: f.company, ActorID: f.boss, WorkOrderID: order, ProductID: product, Quantity: quantity, IdempotencyKey: key, Return: back})

@@ -174,6 +174,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 		mappings := map[string]string{
 			"grn.inventory":                  "1300", // Raw & finished inventory asset
 			"grn.grir":                       "2400", // GR/IR Clearing liability
+			"grn.variance":                   "5300", // Differences between receipts and invoices
 			"ap.invoice.ap":                  "2100", // Accounts Payable IDR
 			"ap.invoice.inventory":           "1300", // Inventory stock
 			"ap.invoice.expense":             "5300", // Operating expense
@@ -215,6 +216,9 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			// Finished goods leave stock through the account for all of it.
 			"manufacturing.wip.inventory":            "1320",
 			"manufacturing.finished_goods.inventory": "1300",
+			"manufacturing.work.absorbed":            "5200", // Wages that are in the goods
+			"manufacturing.subcontract.cost":         "5300", // Where invoices for services go
+			"manufacturing.variance":                 "5600",
 		}
 
 		for key, accCode := range mappings {

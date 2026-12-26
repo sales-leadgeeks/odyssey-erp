@@ -18,6 +18,7 @@ var (
 	expense    = []string{"EXPENSE"}
 	gain       = []string{"REVENUE", "EXPENSE"}
 	taxes      = []string{"LIABILITY", "ASSET"}
+	absorbed   = []string{"EXPENSE", "LIABILITY"}
 )
 
 // Postings lists every account the posting hooks look up.
@@ -38,6 +39,7 @@ var Postings = []Posting{
 
 	{"GRN", "grn.inventory", "Pembelian / Purchasing", "Persediaan barang diterima / Stock received", stock},
 	{"GRN", "grn.grir", "Pembelian / Purchasing", "Barang diterima belum ditagih / Goods received not invoiced", payable},
+	{"GRN", "grn.variance", "Pembelian / Purchasing", "Selisih antara penerimaan dan tagihan; kosong = tidak dapat dibersihkan / Difference between receipt and invoice; empty = cannot be cleared", gain},
 	{"AP", "ap.invoice.ap", "Pembelian / Purchasing", "Utang usaha / Payables", payable},
 	{"AP", "ap.invoice.expense", "Pembelian / Purchasing", "Beban tanpa penerimaan barang / Expense without a receipt", expense},
 	{"AP", "ap.invoice.tax_input", "Pembelian / Purchasing", "PPN masukan / Input tax", taxes},
@@ -57,6 +59,9 @@ var Postings = []Posting{
 	{"INVENTORY", "inventory.transfer.in_transit", "Persediaan / Stock", "Barang dalam perjalanan antar gudang; kosong = persediaan / Goods on their way between warehouses; empty = stock", stock},
 	{"INVENTORY", "manufacturing.wip.inventory", "Persediaan / Stock", "Barang dalam proses / Work in progress", stock},
 	{"INVENTORY", "manufacturing.finished_goods.inventory", "Persediaan / Stock", "Barang jadi / Finished goods", stock},
+	{"INVENTORY", "manufacturing.work.absorbed", "Persediaan / Stock", "Kerja dan mesin yang masuk biaya barang; kosong = tidak masuk / Work and machines in the cost of goods; empty = left out", absorbed},
+	{"INVENTORY", "manufacturing.subcontract.cost", "Persediaan / Stock", "Langkah produksi yang dikerjakan pemasok; kosong = tidak masuk biaya barang / Steps of production done by suppliers; empty = left out of the cost of goods", expense}, // the invoice of goods that come after their order has closed stays here
+	{"INVENTORY", "manufacturing.variance", "Persediaan / Stock", "Sisa saat perintah produksi ditutup: pembulatan, dan kerja yang tidak menjadi barang; kosong = tetap di barang dalam proses / Left when a production order closes: rounding, and work that became no goods; empty = stays in work in progress", gain},
 
 	{"FX", "fx.realized.gain", "Kurs / Exchange rates", "Laba kurs terealisasi / Realized gain", gain},
 	{"FX", "fx.realized.loss", "Kurs / Exchange rates", "Rugi kurs terealisasi / Realized loss", gain},

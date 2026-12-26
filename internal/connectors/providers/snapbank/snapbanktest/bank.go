@@ -39,11 +39,16 @@ type Bank struct {
 	mu       sync.Mutex
 	key      *rsa.PrivateKey
 	Rows     []Row
-	PageSize int            // more rows than that come in pages
-	Whole    bool           // takes days, and gives rows no number, as BCA does
-	Exclude  bool           // leaves the rows of the last second out of the next page
-	Refuse   map[string]any // code and message in place of a statement
-	Status   int            // of the refusal
+	PageSize int  // more rows than that come in pages
+	Whole    bool // takes days, and gives rows no number, as BCA does
+	Exclude  bool // leaves the rows of the last second out of the next page
+	Most     int  // rows in an answer; what is left out shows only in the totals, unless Silent
+	Silent   bool
+	NoCode   bool              // of the answer with a token, where it is optional
+	Holiday  string            // a day; whoever asks until then gets the rows of the day after as well, as at BCA
+	Barred   map[string]string // accounts with the case of a 403
+	Refuse   map[string]any    // code and message in place of a statement
+	Status   int               // of the refusal
 	Down     bool
 	Asked    []string // from and to of every statement
 	tokens   map[string]time.Time
@@ -124,7 +129,11 @@ func (b *Bank) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		token := fmt.Sprintf("token-%d", len(b.tokens)+1)
 		b.tokens[token] = time.Now().Add(15 * time.Minute)
-		return answer(r, 200, map[string]string{"responseCode": "2007300", "responseMessage": "Successful", "accessToken": token, "tokenType": "Bearer", "expiresIn": "900"}), nil
+		said := map[string]string{"responseCode": "2007300", "responseMessage": "Successful", "accessToken": token, "tokenType": "Bearer", "expiresIn": "900"}
+		if b.NoCode {
+			delete(said, "responseCode")
+		}
+		return answer(r, 200, said), nil
 	case "/openapi/v1.0/bank-statement":
 		return b.statement(r, body), nil
 	}
@@ -160,10 +169,16 @@ func (b *Bank) statement(r *http.Request, body []byte) *http.Response {
 	if err1 != nil || err2 != nil || to.Before(from) || to.Sub(from) > 31*24*time.Hour {
 		return refuse(r, 400, service, "01", "Invalid Field Format toDateTime")
 	}
+	if reason, barred := b.Barred[asked.AccountNo]; barred {
+		return refuse(r, 403, service, reason, "Dormant Account")
+	}
 	b.Asked = append(b.Asked, from.Format(time.DateOnly)+" "+to.Format(time.DateOnly))
 	if b.Whole {
 		if from.Hour() != 0 || to.Hour() != 0 || to.Second() != 0 {
 			return refuse(r, 400, service, "01", "Invalid Field Format toDateTime")
+		}
+		if to.Format(time.DateOnly) == b.Holiday {
+			to = to.AddDate(0, 0, 1)
 		}
 		to = to.AddDate(0, 0, 1).Add(-time.Second)
 	}
@@ -182,12 +197,26 @@ func (b *Bank) statement(r *http.Request, body []byte) *http.Response {
 		return refuse(r, 404, service, "01", "Transaction Not Found")
 	}
 	slices.SortStableFunc(rows, func(a, b Row) int { return b.At.Compare(a.At) }) // the newest first
+	count := map[string]int{}
+	for _, row := range rows {
+		count[row.Type]++
+	}
 	result := map[string]any{"responseCode": "2001400", "responseMessage": "Successful", "referenceNo": "1", "partnerReferenceNo": asked.PartnerReferenceNo}
 	if b.PageSize > 0 && len(rows) > b.PageSize {
 		rows = rows[:b.PageSize]
 		result["hasMore"], result["lastRecordDateTime"] = "Y", rows[len(rows)-1].At.Format(format)
 	} else if !b.Whole {
 		result["hasMore"] = "N"
+	}
+	if b.Most > 0 && len(rows) > b.Most {
+		rows = rows[:b.Most]
+	}
+	if !b.Silent {
+		result["totalCreditEntries"] = map[string]any{"numberOfEntries": fmt.Sprintf("%05d", count["CREDIT"])}
+		result["totalDebitEntries"] = map[string]any{"numberOfEntries": count["DEBIT"]} // some send a number
+		if count["DEBIT"] == 0 {
+			result["totalDebitEntries"] = map[string]any{"numberOfEntries": ""}
+		}
 	}
 	var list []map[string]any
 	for _, row := range rows {

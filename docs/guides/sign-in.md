@@ -135,12 +135,51 @@ Who runs the identity provider can sign in as everybody who has linked their acc
 - The subject of the token decides, never the email: that may change hands.
 - Whoever is signed in stays who they are; for another account they sign out first.
 - Whoever uses a second step takes it here as well.
-- Such a session ends after 12 hours, because the provider does not tell us when somebody
+- Such a session ends after 12 hours, because not every provider tells us when somebody
   leaves. Deactivate the account too; that counts at once. API keys go on until they are revoked.
 - Disabling the connection ends its sessions at once. A new connection of the same provider,
   for a new secret, goes on with the same people.
 - A new password takes the links away. People see theirs, and can remove them, under
   **Setup MFA**.
 
-A company cannot demand single sign-on: the password goes on working. Notices with which a
-provider signs people out, and accounts that a provider adds or closes, are not used.
+Accounts that a provider adds or closes (SCIM) are not used.
+
+### When somebody signs out at the provider
+
+The page of the connection shows a third address, for notices (back-channel logout). Enter it with
+the provider, if it offers that. Within a minute the sessions of that person end that began
+at the provider, on all devices; whoever has signed in again since stays in, and so do
+sessions that began with a password (`TestTheProviderSignsPeopleOut`).
+
+### With the provider only
+
+On the page of the connection somebody with `org.edit` can require it. Then people who work in this
+company alone cannot use their password any more: the sessions that began with one end at once,
+and the form leads to the provider. Somebody new enters the password that the administrator
+gave them once, to link the account, and need not choose another one.
+
+- **Before**, somebody has to have signed in with this provider in the last 30 days, and at least
+  one account has to be named that may still use its password, for the day on which the
+  provider does not answer. It needs `org.edit` and the second step. The last one of them
+  cannot be removed while the rule holds.
+- **On that day** such a person signs in with their password and allows passwords again, or
+  disables the connection, which has the same effect. Each time one of these accounts uses
+  its password, people with `org.edit` are told, and the audit trail has `sign_in.exception`.
+- It does not hold for people who also work in another company, or in all: they cannot use
+  this provider. The page says how many there are. Nor for guests of the portal.
+- If nobody is left who can sign in, the operator removes the rule:
+  `DELETE FROM company_sign_in WHERE company_id = …`.
+
+## Forgotten passwords
+
+Not under `v0.10-core`, and only where `APP_BASE_URL` is set. The form offers a link by email
+(`internal/auth/forgotten.go`). The answer is the same for every address, after the same time. The link
+works for 30 minutes, once; its token stands behind the `#`, so that it reaches no log, and
+only a digest of it is stored. Three links an hour for an address, 30 requests an hour for a
+network.
+
+A new password ends all sessions and removes the links to identity providers. The second step
+stays: whoever has lost that one, too, needs an administrator. Nobody is signed in by the link.
+Accounts of the portal need at least 12 characters. Where the company requires its provider,
+the email leads there instead. Whoever gets a new password from an administrator is told by
+email, in case they did not ask.

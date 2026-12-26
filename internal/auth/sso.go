@@ -146,6 +146,7 @@ func (n newcomer) mark() string {
 // begun is how a session began at a provider. Identity is the link of the account.
 type begun struct {
 	Identity, Connection, Company, Since int64
+	Session                              string // as the provider calls it, if it does
 }
 
 func (b begun) mark() string { return shared.Digest("identity:" + strconv.FormatInt(b.Identity, 10)) }
@@ -204,13 +205,28 @@ func (s *SingleSignOn) allowed(ctx context.Context, db querier, userID, companyI
 	return nil
 }
 
+// PasswordIdle says whether the password of somebody opens nothing, as their company has them sign in with its provider.
+func (s *SingleSignOn) PasswordIdle(ctx context.Context, userID int64) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	connection, _, err := s.demands(ctx, s.pool, userID)
+	return connection != 0, err
+}
+
 // Holds says whether a session is still good that the user began at a provider: not too old, its connection on, the
-// link there, and the user at work in that company only. If not, again is where to start over. A session that began with
-// a password is always good. Without single sign-on, on a nil s, none that began at a provider is.
-func (s *SingleSignOn) Holds(ctx context.Context, userID int64, sess *shared.Session) (holds bool, again string, err error) {
+// link there, not signed out at the provider since, and the user at work in that company only. If not, again is where to
+// start over. A session that began with a password is good unless the company of the user has them sign in with its
+// provider. Then it opens only the pages below /auth/, on which they link their account. Without single sign-on, on a nil
+// s, none that began at a provider is good.
+func (s *SingleSignOn) Holds(ctx context.Context, userID int64, sess *shared.Session, path string) (holds bool, again string, err error) {
 	text := sess.Get(ssoSession)
 	if text == "" {
-		return true, "", nil
+		if s == nil || strings.HasPrefix(path, "/auth/") {
+			return true, "", nil
+		}
+		connection, _, err := s.demands(ctx, s.pool, userID)
+		return connection == 0, providerPath + strconv.FormatInt(connection, 10), err
 	}
 	var b begun
 	if err := json.Unmarshal([]byte(text), &b); err != nil || s == nil {
@@ -221,8 +237,8 @@ func (s *SingleSignOn) Holds(ctx context.Context, userID int64, sess *shared.Ses
 		return false, again, nil
 	}
 	var linked bool
-	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities WHERE id=$4 AND user_id=$1),EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id AND i.company_id=$2 JOIN connector_connections n ON n.company_id=i.company_id WHERE `+worksOnlyIn+` AND i.id=$4 AND n.id=$5 AND n.provider='oidc' AND n.status<>'disabled')`,
-		userID, b.Company, s.global, b.Identity, b.Connection).Scan(&linked, &holds)
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities WHERE id=$4 AND user_id=$1),EXISTS (SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id AND i.company_id=$2 JOIN connector_connections n ON n.company_id=i.company_id WHERE `+worksOnlyIn+` AND i.id=$4 AND n.id=$5 AND n.provider='oidc' AND n.status<>'disabled' AND (i.signed_out_at IS NULL OR i.signed_out_at<TO_TIMESTAMP($6)))`,
+		userID, b.Company, s.global, b.Identity, b.Connection, b.Since).Scan(&linked, &holds)
 	if !linked { // it was removed, and the provider would only offer to link again
 		again = "/auth/login"
 	}
@@ -332,7 +348,7 @@ func (h *Handler) whoComes(r *http.Request, sess *shared.Session) (start begun, 
 		return start, 0, fmt.Errorf("%w: %w", errSSOFailed, err)
 	}
 	identity.Email = shared.CleanText(identity.Email, 200)
-	start = begun{Connection: conn.ID, Company: conn.CompanyID, Since: time.Now().Unix()}
+	start = begun{Connection: conn.ID, Company: conn.CompanyID, Since: time.Now().Unix(), Session: shared.CleanText(identity.Session, 255)}
 	err = h.sso.pool.QueryRow(ctx, `UPDATE user_identities SET email=$4 WHERE company_id=$1 AND issuer=$2 AND subject=$3 RETURNING id,user_id`, conn.CompanyID, identity.Issuer, identity.Subject, identity.Email).Scan(&start.Identity, &userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		keep(sess, ssoNewcomer, newcomer{conn.ID, conn.CompanyID, time.Now().Unix(), identity})

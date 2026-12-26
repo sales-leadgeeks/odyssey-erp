@@ -17,6 +17,9 @@ type CatalogEntry struct {
 	SignIn      bool   // people sign in with it, for which it needs our address
 }
 
+// MarketplaceType is the type of connections whose records have numbers of their own.
+const MarketplaceType = "marketplace"
+
 // Catalog is the fixed list of integrations the settings page offers.
 // Adapters registered without a catalog entry (awss3) are intentionally
 // not offered here.
@@ -30,13 +33,13 @@ var Catalog = []CatalogEntry{
 	{Key: "snap_bank", Provider: "Bank (SNAP BI)", Type: "bank", Icon: "landmark", Description: "Fetch the transactions of bank accounts from any bank that offers the bank statement of the national standard.",
 		Secret: `{"base_url": "https://…", "client_key": "…", "client_secret": "…", "private_key": "-----BEGIN PRIVATE KEY-----\n…", "partner_id": "…", "channel_id": "…"}`},
 	{Key: "mockpay", Provider: "MockPay", Type: "payment", Icon: "banknote", Description: "Test payment gateway for sandbox environments.", Callbacks: true},
-	{Key: "shopify", Provider: "Shopify", Type: "marketplace", Icon: "shopping-bag", Description: "Sync products, orders, and customers.", Callbacks: true,
+	{Key: "shopify", Provider: "Shopify", Type: MarketplaceType, Icon: "shopping-bag", Description: "Sync products, orders, and customers.", Callbacks: true,
 		Secret: `{"shop_url": "https://….myshopify.com", "access_token": "…", "webhook_secret": "…"}`},
 	{Key: "whatsapp", Provider: "WhatsApp", Type: "messaging", Icon: "message-circle", Description: "Send notifications and chat with customers.", Callbacks: true,
 		Secret: `{"access_token": "…", "phone_number_id": "…", "app_secret": "…"}`},
 	{Key: "dhl", Provider: "DHL", Type: "shipping", Icon: "truck", Description: "Book shipments and track deliveries.", Callbacks: true,
 		Secret: `{"api_key": "…", "api_secret": "…", "account_number": "…", "webhook_secret": "…"}`},
-	{Key: "oidc", Provider: "OIDC/SSO", Type: "identity", Icon: "shield-check", Description: "People sign in with the identity provider of the company.", SignIn: true,
+	{Key: "oidc", Provider: "OIDC/SSO", Type: "identity", Icon: "shield-check", Description: "People sign in with the identity provider of the company.", SignIn: true, Callbacks: true,
 		Secret: `{"issuer": "https://…", "client_id": "…", "client_secret": "…"}`},
 }
 

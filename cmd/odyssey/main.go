@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/cache"
@@ -72,6 +73,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payout"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/received"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
@@ -468,11 +470,29 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsService.SetReturnURL(paymentDonePage(cfg.AppBaseURL))
 	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
 	connectorsAdminHandler.SetPublicURL(cfg.AppBaseURL)
+	connectorsAdminHandler.SetOperations(connectors.NewOperations(dbpool, connectorsService, logger))
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
 	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: jobClient}, connectorsService).LinkTo(cfg.AppBaseURL)
 	forecastService.WarnWith(forecasting.Notices(dbpool, notificationDispatcher))
+	if singleSignOn != nil {
+		rules := singleSignOn.Rules()
+		connectorsAdminHandler.SetSignInRules(rules)
+		authHandler.SetExceptionNotice(func(ctx context.Context, userID int64) {
+			if err := rules.TellAboutException(ctx, notificationDispatcher, userID); err != nil {
+				logger.Warn("tell about an emergency password", slog.Any("error", err))
+			}
+		})
+	}
+	if releaseProfile != app.ReleaseProfileV010Core {
+		authHandler.SetPasswordLinks(auth.NewPasswordLinks(dbpool, sessionManager.Attempts(), notificationEmailQueue{client: jobClient}, notificationDispatcher, cfg.AppBaseURL, logger))
+	}
+	accessHandler.OnNewPassword(func(ctx context.Context, userID int64) {
+		if err := notificationDispatcher.Dispatch(ctx, notifications.PasswordGiven(userID, rand.Text())); err != nil {
+			logger.Warn("tell about a new password", slog.Any("error", err))
+		}
+	})
 	notificationHandler := notifications.NewHandler(notificationService)
 	approvalRepo := approvalengine.NewRepository(dbpool)
 	approvalRepo.SetAccess(cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
@@ -547,6 +567,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apHandler := ap.NewHandler(logger, apService, templates, csrfManager, sessionManager, rbacMiddleware)
 	apHandler.SetChoices(formChoices)
 	var creditsHandler *credits.Handler
+	receivedHandler := received.NewHandler(logger, received.NewService(dbpool, integrationHooks), templates, rbacMiddleware)
 	reversalsHandler := reversals.NewHandler(logger, reversals.NewService(dbpool, integrationHooks, taxService), templates, rbacMiddleware)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		arHandler.OfferReversals()
@@ -694,7 +715,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	dashboardService := dashboard.NewService(dbpool)
 	dashboardHandler := dashboard.NewHandler(logger, dashboardService, rbacMiddleware)
 	wmsHandler := wms.NewHandler(rbacMiddleware, dbpool, inventoryService, templates, csrfManager, logger)
-	apiHandler := apihttp.NewHandler(dbpool, []byte(cfg.SessionSecret))
+	apiHandler := apihttp.NewHandler(dbpool, vault, []byte(cfg.SessionSecret))
+	apiHandler.SetRights(rbacService)
 	portalHandler := portal.NewHandler(dbpool, templates, csrfManager, rbacMiddleware)
 	portalHandler.SetSignIn(signInChecker)
 	if releaseProfile.Offers("POST /portal/customer/invoices/{id}/pay") {
@@ -709,7 +731,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		posHandler.ShowLots(inventoryRepo)
 	}
 	projectsHandler := projects.NewHandler(logger, projects.NewService(dbpool, rates), rbacMiddleware, templates, csrfManager)
-	mrpHandler := mrp.NewHandler(mrp.NewService(mrp.NewRepository(dbpool)), rbacMiddleware, dbpool)
+	afterCore := releaseProfile != app.ReleaseProfileV010Core // which has no pages to decide on, and none for accounts
+	mrpHandler := mrp.NewHandler(mrp.NewService(mrp.NewRepository(dbpool).WithDecisionGates(afterCore)), rbacMiddleware, dbpool)
+	mrpHandler.SetDecisionGates(afterCore)
+	mrpHandler.SetProductionCosts(afterCore)
 	mrpHandler.SetSignIn(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
 	mrpHandler.SetInventoryService(inventoryService)
 	mrpHandler.SetManufacturingAccounting(integrationHooks)
@@ -805,11 +830,12 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		BankingHandler:         bankingHandler,
 		ReversalsHandler:       reversalsHandler,
 		CreditsHandler:         creditsHandler,
+		ReceivedHandler:        receivedHandler,
 		BankFeedsHandler:       bankFeedsHandler,
 		ForecastingHandler:     forecastHandler,
 		TreasuryHandler:        treasuryHandler,
 		InventoryService:       inventoryService,
-		LogisticsService:       logisticsService,
+		LogisticsPages:         logistics.NewPages(logger, logistics.NewTransport(dbpool), rbacMiddleware, templates, csrfManager, releaseProfile.Offers),
 		DistributionHandler:    distributionHandler,
 		TransferHandler:        transferHandler,
 		FreightService:         freightService,
@@ -835,6 +861,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		CRMHandler:             crmHandler,
 		WMSHandler:             wmsHandler,
 		APIHandler:             apiHandler,
+		APIPages:               apihttp.NewPages(apiHandler, logger, templates, rbacMiddleware),
 		PortalHandler:          portalHandler,
 		POSHandler:             posHandler,
 		ProjectsHandler:        projectsHandler,

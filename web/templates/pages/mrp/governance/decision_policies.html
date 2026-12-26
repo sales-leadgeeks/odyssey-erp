@@ -1,0 +1,61 @@
+{{ define "pages/mrp/governance/decision_policies.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Kebijakan keputusan / Decision policies{{ end }}
+{{ define "evidence-word" }}{{ if eq . "FILE" }}berkas / file{{ else if eq . "REFERENCE" }}rujukan / reference{{ else if eq . "ANY" }}berkas atau rujukan / file or reference{{ else }}tanpa bukti / no evidence{{ end }}{{ end }}
+{{ define "content" }}
+{{ $p := .Data }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Kebijakan keputusan / Decision policies</h1><p class="page-subtitle">Apa di produksi yang menunggu keputusan, dan siapa yang mengambilnya. / What in production waits for a decision, and who takes it.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/mrp/decisions">Keputusan / Decisions</a></div>
+    </header>
+    <div class="page-content">
+        {{ with $p.Error }}<div class="alert alert-danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <section class="card" aria-labelledby="gates">
+            <h2 class="card__title" id="gates">Yang menunggu keputusan / What waits for a decision</h2>
+            <p class="mt-4">Tanpa kebijakan yang berlaku tidak ada yang menunggu. / Without a policy in force nothing waits.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="gates">
+                <thead><tr><th>Peristiwa / Event</th><th>Keputusan / Decision</th><th>Langkah / Steps</th><th>Setelah batas waktu / After the time limit</th><th>Disimpan / Kept</th><th></th></tr></thead>
+                <tbody>{{ range $p.Policies }}<tr><td>{{ .Label }}</td>
+                    <td>{{ if .Name }}<span data-verbatim>{{ .Name }}</span> {{ end }}<span class="badge badge--{{ if .Active }}success{{ else }}neutral{{ end }}">{{ if .Active }}Berlaku / In force{{ else }}Tidak berlaku / Not in force{{ end }}</span></td>
+                    <td>{{ range $i, $step := .Steps }}<div><span>{{ add $i 1 }}.</span> <span data-verbatim>{{ .Name }}: {{ range $j, $role := .Roles }}{{ if $j }}, {{ end }}{{ $role }}{{ end }}</span> · <span>{{ template "evidence-word" .Evidence }}</span> · <span{{ if eq .People 0 }} class="badge badge--danger"{{ end }}>{{ .People }} orang / {{ .People }} people</span></div>{{ else }}—{{ end }}</td>
+                    <td>{{ if .TimeoutHours }}{{ if eq .OnTimeout "LAPSE" }}{{ .TimeoutHours }} jam, lalu gugur / {{ .TimeoutHours }} hours, then it lapses{{ else if eq .OnTimeout "OTHERS" }}{{ .TimeoutHours }} jam, lalu juga peran lain / {{ .TimeoutHours }} hours, then other roles too{{ else }}{{ .TimeoutHours }} jam, lalu ditandai / {{ .TimeoutHours }} hours, then it is marked{{ end }}{{ else }}—{{ end }}</td>
+                    <td>{{ if .RetentionDays }}{{ .RetentionDays }} hari / {{ .RetentionDays }} days{{ else }}Selamanya / For ever{{ end }}</td>
+                    <td><a class="btn btn--secondary btn--sm" href="/mrp/decision-policies?event={{ .Code }}#policy">Ubah / Change</a></td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ with $p.Form }}{{ $f := . }}
+        <section class="card" aria-labelledby="policy">
+            <h2 class="card__title" id="policy">{{ .Label }}</h2>
+            <form method="post" action="/mrp/decision-policies" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="event" value="{{ .Code }}"><input type="hidden" name="seen" value="{{ .Seen }}">
+                <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="active" value="true"{{ if .Active }} checked{{ end }}><span>Berlaku / In force</span></label></div>
+                <div class="form-group"><label class="form-label" for="name">Nama keputusan / Name of the decision</label><input class="form-input" id="name" name="name" required maxlength="100" value="{{ .Name }}"></div>
+                {{ range .Slots }}<fieldset class="hr-form-fieldset mt-4"><legend class="form-label">Langkah {{ .Number }} / Step {{ .Number }}</legend>
+                    <div class="form-grid">
+                        <div class="form-group"><label class="form-label" for="step-{{ .Number }}">Nama; kosong berarti tidak ada langkah ini / Name; empty for no such step</label><input class="form-input" id="step-{{ .Number }}" name="step_name" maxlength="100" value="{{ .Name }}"></div>
+                        <div class="form-group"><label class="form-label" for="evidence-{{ .Number }}">Bukti yang diperlukan / Evidence that is needed</label><select class="form-select" id="evidence-{{ .Number }}" name="step_evidence"><option data-bilingual value="NONE">Tidak ada / None</option><option data-bilingual value="REFERENCE"{{ if eq .Evidence "REFERENCE" }} selected{{ end }}>Rujukan / A reference</option><option data-bilingual value="FILE"{{ if eq .Evidence "FILE" }} selected{{ end }}>Berkas / A file</option><option data-bilingual value="ANY"{{ if eq .Evidence "ANY" }} selected{{ end }}>Berkas atau rujukan / A file or a reference</option></select></div>
+                    </div>
+                    {{ $n := .Number }}{{ range .Offers }}<label class="check"><input class="check__input" type="checkbox" name="step_role_{{ $n }}" value="{{ .Name }}"{{ if .Chosen }} checked{{ end }}><span data-verbatim>{{ .Name }}</span></label>{{ end }}
+                </fieldset>{{ end }}
+                <div class="form-grid mt-4">
+                    <div class="form-group"><label class="form-label" for="hours">Batas waktu setiap langkah, jam; 0 tanpa batas / Time limit of each step, hours; 0 for none</label><input class="form-input" type="number" id="hours" name="timeout_hours" min="0" max="8760" required value="{{ .TimeoutHours }}"></div>
+                    <div class="form-group"><label class="form-label" for="after">Setelah batas waktu / After the time limit</label><select class="form-select" id="after" name="on_timeout"><option data-bilingual value="WAIT">Tetap menunggu, dan ditandai / It goes on waiting, and is marked</option><option data-bilingual value="LAPSE"{{ if eq .OnTimeout "LAPSE" }} selected{{ end }}>Gugur; harus diminta lagi / It lapses, and has to be asked for again</option><option data-bilingual value="OTHERS"{{ if eq .OnTimeout "OTHERS" }} selected{{ end }}>Peran lain di bawah ini boleh memutuskan juga / The other roles below may decide as well</option></select></div>
+                    <div class="form-group"><label class="form-label" for="days">Keputusan dan buktinya disimpan, hari; 0 selamanya / Decisions and their evidence are kept for, days; 0 for ever</label><input class="form-input" type="number" id="days" name="retention_days" min="0" max="36500" required value="{{ .RetentionDays }}"></div>
+                </div>
+                <fieldset class="hr-form-fieldset mt-4"><legend class="form-label">Peran lain, setelah batas waktu / Other roles, after the time limit</legend>{{ range .Others }}<label class="check"><input class="check__input" type="checkbox" name="other_role" value="{{ .Name }}"{{ if .Chosen }} checked{{ end }}><span data-verbatim>{{ .Name }}</span></label>{{ end }}</fieldset>
+                <p class="mt-4">Setiap langkah menunggu yang sebelumnya. Satu orang memutuskan satu langkah saja, dan yang meminta tidak ikut memutuskan. Mereka juga memerlukan hak mrp.quality.approve. / Each step waits for the one before. One person decides one step only, and whoever asks takes no part. They also need the permission mrp.quality.approve.</p>
+                <p class="mt-4">Keputusan yang sudah diminta mengikuti kebijakan pada saat itu. / Decisions that were asked for already go by the policy of that time.</p>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button></form>
+        </section>
+        {{ end }}
+        <section class="card" aria-labelledby="signatures">
+            <h2 class="card__title" id="signatures">Tanda tangan pada catatan / Signatures on records</h2>
+            <p class="mt-4">Tanda tangan ini mencatat siapa yang menyetujui suatu catatan; produksi tidak menunggunya. / These signatures write down who agrees with a record; production does not wait for them.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="signatures">
+                <thead><tr><th>Catatan / Record</th><th>Keadaan / State</th><th>Peran yang menandatangani / Roles that sign</th><th>Disimpan / Kept</th><th></th></tr></thead>
+                <tbody>{{ range $p.Signatures }}<tr><td data-verbatim>{{ .RecordType }}</td><td>{{ if not .Active }}Tidak berlaku / Not in force{{ else if .RequiresSignature }}Perlu tanda tangan / Takes a signature{{ else }}Tanpa tanda tangan / No signature{{ end }}</td><td data-verbatim>{{ range $i, $role := .ApproverRoles }}{{ if $i }}, {{ end }}{{ $role }}{{ else }}—{{ end }}</td><td>{{ .RetentionDays }} hari / {{ .RetentionDays }} days</td><td><a class="btn btn--secondary btn--sm" href="/mrp/gates/{{ .RecordType }}/status">Buka / Open</a></td></tr>
+                {{ else }}<tr><td colspan="5" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

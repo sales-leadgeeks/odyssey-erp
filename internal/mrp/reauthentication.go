@@ -3,6 +3,7 @@ package mrp
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,5 +20,10 @@ func (s *ComplianceService) reauthenticate(ctx context.Context, tx pgx.Tx, actor
 	if errors.Is(err, signin.ErrWrongPassword) || errors.Is(err, signin.ErrWrongCode) {
 		return "", ErrReauthFailed
 	}
-	return method, err // too many attempts and a used code explain themselves
+	for _, known := range []error{signin.ErrTooManyAttempts, signin.ErrNetworkBusy, signin.ErrCodeUsed, signin.ErrUnavailable} {
+		if errors.Is(err, known) { // which explain themselves
+			return "", fmt.Errorf("%w: %w", ErrInvalidState, err)
+		}
+	}
+	return method, err
 }

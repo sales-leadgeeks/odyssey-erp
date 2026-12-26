@@ -186,10 +186,10 @@ func (s *postgresEventStore) MarkPublished(ctx context.Context, companyID, id in
 }
 
 func (s *postgresEventStore) MarkFailed(ctx context.Context, companyID, id int64, errStr string) error {
-	// It was claimed for the nth time: 2, 4, 8 minutes and so on, an hour at most.
-	return shared.ChangedBy(s.pool.Exec(ctx, "UPDATE outbox_events SET last_error = $2, next_attempt_at = NOW() + LEAST(INTERVAL '1 minute' * (2 ^ publish_attempts), INTERVAL '1 hour') WHERE id = $1 AND company_id = $3", id, errStr, companyID))
+	// It was claimed for the nth time: 2, 4, 8 minutes and so on, an hour at most. After the last time people deal with it.
+	return shared.ChangedBy(s.pool.Exec(ctx, "UPDATE outbox_events SET last_error = $2, next_attempt_at = NOW() + CASE WHEN publish_attempts < $4 THEN LEAST(INTERVAL '1 minute' * (2 ^ publish_attempts), INTERVAL '1 hour') ELSE INTERVAL '0' END WHERE id = $1 AND company_id = $3", id, errStr, companyID, maxPublishAttempts))
 }
 
 func (s *postgresEventStore) MarkPermanentlyFailed(ctx context.Context, companyID, id int64, errStr string) error {
-	return shared.ChangedBy(s.pool.Exec(ctx, "UPDATE outbox_events SET last_error = $2, publish_attempts = $3 WHERE id = $1 AND company_id = $4", id, errStr, maxPublishAttempts, companyID))
+	return shared.ChangedBy(s.pool.Exec(ctx, "UPDATE outbox_events SET last_error = $2, publish_attempts = $3, next_attempt_at = NOW() WHERE id = $1 AND company_id = $4", id, errStr, maxPublishAttempts, companyID))
 }

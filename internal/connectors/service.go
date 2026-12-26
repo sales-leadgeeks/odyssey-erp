@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -129,6 +130,9 @@ type OutboxCommandStateUpdate struct {
 	ID          int64
 	State       string
 	NextAttempt time.Time
+	Problem     string // why the last attempt failed
+	Unclear     bool   // whether the provider has done it nevertheless
+	Answer      []byte // of the provider, in JSON
 }
 
 type InboxRepository interface {
@@ -145,9 +149,9 @@ type OutboxRepository interface {
 	// bumps attempts and leases the row. It returns pgx.ErrNoRows when the
 	// command is owned by another run, not yet due, or exhausted.
 	ClaimOutboxCommand(ctx context.Context, companyID, id int64) (OutboxCommand, error)
-	// DeadLetterExhaustedOutboxCommands moves due commands whose attempts are
-	// exhausted to dead_letter and returns how many rows changed.
-	DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error)
+	// DeadLetterExhaustedOutboxCommands closes commands during whose last attempt the program stopped, records them as
+	// dead letters, and returns them.
+	DeadLetterExhaustedOutboxCommands(ctx context.Context) ([]OutboxCommand, error)
 	UpdateOutboxCommandState(ctx context.Context, update OutboxCommandStateUpdate) error
 }
 
@@ -162,7 +166,9 @@ type ConnectorDeadLetterWriter interface {
 // refund request as it is dispatched or dead-lettered.
 type PaymentRefundStateRepository interface {
 	MarkPaymentRefundProcessing(context.Context, int64, int64, string) error
-	MarkPaymentRefundFailed(context.Context, int64, int64, string, error) error
+	// MarkPaymentRefundFailed is for a refund that was not made for certain, or of which nobody knows. Only the amount of
+	// the first can be refunded again.
+	MarkPaymentRefundFailed(ctx context.Context, companyID, connectionID int64, refundKey string, cause error) error
 }
 
 // Repository is the persistence boundary for connector administration and
@@ -209,6 +215,26 @@ var ErrUnknownProvider = errors.New("connectors: unknown provider")
 // ErrProviderFailed is returned when a provider refuses what it was asked for, or does not
 // answer.
 var ErrProviderFailed = errors.New("connectors: the provider did not do it")
+
+// ErrRefused marks an answer with which a provider has definitely not done what it was asked for.
+var ErrRefused = errors.New("connectors: the provider refused")
+
+type refusal struct{ error }
+
+func (r refusal) Unwrap() []error { return []error{r.error, ErrRefused} }
+
+// Refused marks the error of an answer in the 400s, except those that say to try later, or that it was asked for before
+// (Midtrans answers 406 to a refund that it has made under the same key). After any other failure, such as no answer,
+// nobody knows whether the provider has done it. The answer is about this attempt only: an earlier one may have worked.
+func Refused(status int, err error) error {
+	switch {
+	case status < 400 || status > 499:
+		return err
+	case status == http.StatusNotAcceptable || status == http.StatusRequestTimeout || status == http.StatusConflict || status == http.StatusTooEarly || status == http.StatusTooManyRequests:
+		return err
+	}
+	return refusal{err}
+}
 
 func init() {
 	for err, message := range map[error]string{
@@ -268,23 +294,45 @@ func (s *Service) UpdateConnectionStatus(ctx context.Context, companyID int64, c
 	if err != nil {
 		return Connection{}, err
 	}
+	for {
+		health, problem, err := s.probe(ctx, conn)
+		if err != nil {
+			return Connection{}, err
+		}
+		stored, err := s.repo.UpdateConnectionStatus(ctx, companyID, connectionID, health, problem)
+		if err != nil || stored.SecretRef == "" || stored.SecretRef == conn.SecretRef || ctx.Err() != nil {
+			return stored, err
+		}
+		conn = stored // somebody has replaced the secret meanwhile; that one is meant
+	}
+}
+
+// probe asks the provider of a connection whether it works with the secret that it is given with, and says what is wrong.
+func (s *Service) probe(ctx context.Context, conn Connection) (health ConnectionStatus, problem string, err error) {
 	adapter, err := s.registry.GetAdapter(conn.Provider)
 	if err != nil {
-		return Connection{}, fmt.Errorf("%w: %w", ErrUnknownProvider, err)
+		return "", "", fmt.Errorf("%w: %w", ErrUnknownProvider, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
-	health, problem := StatusActionRequired, ""
-	err = adapter.ValidateConnection(ctx, &conn)
-	if err == nil {
-		health, err = adapter.CheckHealth(ctx, &conn)
+	health = StatusActionRequired
+	refusal := adapter.ValidateConnection(ctx, &conn)
+	if refusal == nil {
+		health, refusal = adapter.CheckHealth(ctx, &conn)
 	}
-	if err != nil {
-		if problem = err.Error(); health == "" || health == StatusHealthy {
-			health = StatusActionRequired
-		}
+	if refusal == nil {
+		return health, "", nil
 	}
-	return s.repo.UpdateConnectionStatus(context.WithoutCancel(ctx), companyID, connectionID, health, problem)
+	if health == "" || health == StatusHealthy {
+		health = StatusActionRequired
+	}
+	return health, s.unnamed(&conn, refusal.Error()), nil
+}
+
+// unnamed takes the secrets of a connection out of a text of its provider, some of which repeat what they were sent. Such
+// texts are shown to people, stored and sent as notices.
+func (s *Service) unnamed(conn *Connection, text string) string {
+	return withoutSecrets(s.vault, conn, text)
 }
 
 // connection returns a connection that may be used, and its adapter.
@@ -560,7 +608,7 @@ func idrMinorUnits(amount float64) (int64, error) {
 }
 
 // ErrNoMessaging is returned when no company of a user can send messages in a channel.
-var ErrNoMessaging = errors.New("connectors: no company of the recipient sends messages this way")
+var ErrNoMessaging = fmt.Errorf("connectors: no company of the recipient sends messages this way: %w", notifications.ErrNoWay)
 
 // EnqueueMessage implements notifications.MessagingEnqueuer: it sends an SMS or a WhatsApp
 // message to somebody who works here, through the connection of a company they work in.

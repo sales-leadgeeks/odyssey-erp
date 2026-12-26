@@ -1,0 +1,27 @@
+{{ define "pages/logistics/vehicle.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+{{ $v := .Data.V }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $v.Plate }}</h1><p class="page-subtitle"><span data-verbatim>{{ $v.Code }}</span> {{ template "partials/logistics/badge.html" $v.Status }}{{ if $v.Trip }} {{ if $d.Can.Trips }}<a href="/logistics/trips/{{ $v.TripID }}" data-verbatim>{{ $v.Trip }}</a>{{ else }}<span data-verbatim>{{ $v.Trip }}</span>{{ end }}{{ end }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/fleet">Semua kendaraan / All vehicles</a>{{ if $d.Can.Fleet }}<a class="btn btn--primary" href="/logistics/vehicles/{{ $v.ID }}/edit">Ubah / Edit</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        <section class="card p-4 mb-6"><dl class="form-grid">
+            <div><dt class="form-label">Jenis / Type</dt><dd>{{ template "partials/logistics/word.html" $v.Type }}</dd></div>
+            <div><dt class="form-label">Merek / Make</dt><dd data-verbatim>{{ or $v.Make "—" }} {{ $v.Model }}{{ if $v.Year }} ({{ $v.Year }}){{ end }}</dd></div>
+            <div><dt class="form-label">Armada / Fleet</dt><dd data-verbatim>{{ $v.Fleet }}</dd></div>
+            <div><dt class="form-label">Muatan paling banyak / Largest load</dt><dd>{{ if $v.MaxWeight }}<span>{{ formatQuantity $v.MaxWeight }} kg</span>{{ else }}—{{ end }}{{ if $v.MaxVolume }}, <span>{{ formatQuantity $v.MaxVolume }} m³</span>{{ end }}</dd></div>
+            <div><dt class="form-label">Nomor rangka / Chassis number</dt><dd data-verbatim>{{ or $v.VIN "—" }}</dd></div>
+            <div><dt class="form-label">Asuransi sampai / Insured until</dt><dd>{{ if $v.InsuredTill }}{{ formatDatePtr $v.InsuredTill }}{{ else }}—{{ end }}{{ if $v.Uninsured }} <span class="badge badge--error">Lewat / Expired</span>{{ end }}</dd></div>
+            <div><dt class="form-label">Perawatan terakhir / Last maintenance</dt><dd>{{ if $v.Serviced }}{{ formatDatePtr $v.Serviced }}{{ else }}—{{ end }}</dd></div>
+            <div><dt class="form-label">Perawatan berikutnya / Next maintenance</dt><dd>{{ if $v.ServiceDue }}{{ formatDatePtr $v.ServiceDue }}{{ else }}—{{ end }}{{ if $v.Overdue }} <span class="badge badge--warning">Sudah waktunya / Due</span>{{ end }}</dd></div>
+            {{ if $v.Tracker }}<div><dt class="form-label">Alat pelacak / Tracker</dt><dd data-verbatim>{{ $v.Tracker }}</dd></div>{{ end }}
+            {{ if $v.Notes }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $v.Notes }}</dd></div>{{ end }}
+        </dl></section>
+        <section class="card p-4" aria-labelledby="trips"><h2 class="card__title mb-4" id="trips">Perjalanan terakhir / Latest trips</h2>{{ template "partials/logistics/trips_table.html" (dict "Trips" $d.Trips "Costs" $d.Can.Costs "Opens" $d.Can.Trips) }}</section>
+    </div>
+</div>
+{{ end }}

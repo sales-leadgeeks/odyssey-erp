@@ -360,7 +360,10 @@ var _ connectors.ProviderAdapter = Connector{}
 
 // ValidateConnection asks the provider whether it takes the key.
 func (c Connector) ValidateConnection(ctx context.Context, conn *connectors.Connection) error {
-	return c.Adapter.ValidateConnection(ctx, automation.ConnectionRef{CompanyID: conn.CompanyID, ConnectionID: conn.ID, Provider: conn.Provider})
+	// The secret of this one, which may not be stored yet.
+	options := c.options
+	options.Connection = func(context.Context, automation.ConnectionRef) (*connectors.Connection, error) { return conn, nil }
+	return NewAdapter(c.logger, options).ValidateConnection(ctx, automation.ConnectionRef{CompanyID: conn.CompanyID, ConnectionID: conn.ID, Provider: conn.Provider})
 }
 
 // CheckHealth is asked right after ValidateConnection, which has looked at everything.

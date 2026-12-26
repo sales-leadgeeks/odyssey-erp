@@ -74,18 +74,24 @@ func newIdentityProvider(t *testing.T) *identityProvider {
 		if p.claims != nil {
 			p.claims(claims)
 		}
-		body, _ := json.Marshal(claims)
-		token := encode([]byte(`{"alg":"RS256","kid":"1"}`)) + "." + encode(body)
-		digest := sha256.Sum256([]byte(token))
-		signature, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
-		if p.unsigned {
-			signature[0] ^= 1
-		}
-		answer(w, map[string]any{"access_token": "x", "token_type": "Bearer", "id_token": token + "." + encode(signature)})
+		answer(w, map[string]any{"access_token": "x", "token_type": "Bearer", "id_token": p.signed(claims)})
 	})
 	p.Server = httptest.NewServer(mux)
 	t.Cleanup(p.Close)
 	return p
+}
+
+// signed is a token of the provider.
+func (p *identityProvider) signed(claims map[string]any) string {
+	encode := base64.RawURLEncoding.EncodeToString
+	body, _ := json.Marshal(claims)
+	token := encode([]byte(`{"alg":"RS256","kid":"1"}`)) + "." + encode(body)
+	digest := sha256.Sum256([]byte(token))
+	signature, _ := rsa.SignPKCS1v15(rand.Reader, p.key, crypto.SHA256, digest[:])
+	if p.unsigned {
+		signature[0] ^= 1
+	}
+	return token + "." + encode(signature)
 }
 
 // meet lets the visitor in who was sent to an address of the provider, and returns where they go from there.
@@ -575,7 +581,9 @@ func show(t *testing.T, c *sweepClient, path string) string {
 }
 
 // ageProvider lets a session that began at a provider be a day old.
-func (f *httpSuite) ageProvider(c *sweepClient) {
+func (f *httpSuite) ageProvider(c *sweepClient) { f.ageProviderBy(c, 24*time.Hour) }
+
+func (f *httpSuite) ageProviderBy(c *sweepClient, age time.Duration) {
 	f.t.Helper()
 	client := redis.NewClient(&redis.Options{Addr: f.redis})
 	defer func() { _ = client.Close() }()
@@ -584,7 +592,7 @@ func (f *httpSuite) ageProvider(c *sweepClient) {
 	require.NoError(f.t, err)
 	since := regexp.MustCompile(`(\\"Since\\":)\d+`)
 	require.Regexp(f.t, since, session)
-	require.NoError(f.t, client.Set(f.t.Context(), key, since.ReplaceAllString(session, fmt.Sprintf(`${1}%d`, time.Now().Add(-24*time.Hour).Unix())), time.Hour).Err())
+	require.NoError(f.t, client.Set(f.t.Context(), key, since.ReplaceAllString(session, fmt.Sprintf(`${1}%d`, time.Now().Add(-age).Unix())), time.Hour).Err())
 }
 
 // agePending lets the password of a visitor be entered an hour ago.

@@ -9,7 +9,7 @@ import (
 var literalPermissions = []string{
 	"api.manage", "webhooks.manage", "portal.manage",
 	"finance.ap.edit",
-	"mrp.view", "mrp.manage", "mrp.quality.approve",
+	"mrp.view", "mrp.manage", "mrp.quality.approve", "mrp.policy.manage",
 	"procurement.contract.create", "procurement.contract.submit", "procurement.contract.approve", "procurement.contract.terminate",
 	"procurement.supplier_rating.create", "procurement.supplier_rating.publish",
 	"procurement.price_history.view", "procurement.variance.view", "procurement.variance.approve",

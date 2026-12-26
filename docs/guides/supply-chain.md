@@ -15,8 +15,9 @@ load lifecycle, but not a complete transportation-management suite.
 - Distribution planning horizons, company-scoped loads, linked logistics shipments,
   carrier/fleet dispatch, delivery completion, and outbound inventory posting;
   see [Distribution planning](distribution.md).
+- Carriers, vehicles, drivers and trips; see [Carriers, vehicles and trips](logistics.md).
 
 ## Gaps
 
-Transfer inventory/GL posting, distance-based route optimization, freight costing,
-proof of delivery, and external carrier execution remain incomplete.
+Distance-based route optimization, freight costing, proof of delivery, and external
+carrier execution remain incomplete.

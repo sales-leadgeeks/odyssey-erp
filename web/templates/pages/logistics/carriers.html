@@ -1,0 +1,26 @@
+{{ define "pages/logistics/carriers.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Perusahaan angkutan yang membawa barang, dan pemasok yang menagihnya. / Companies that carry goods, and the supplier that sends their invoices.</p></div>
+        <div class="page-header__actions">{{ if $d.Can.Carriers }}<a class="btn btn--primary" href="/logistics/carriers/new">Ekspedisi baru / New carrier</a>{{ end }}</div>
+    </header>
+    <div class="page-content"><section class="card card-table">
+        {{ template "partials/logistics/filter.html" (dict "Data" $d "Path" "/logistics/carriers" "Hint" "Kode, nama, atau pemasok / Code, name or supplier") }}
+        <div class="table-wrap"><table class="table">
+            <caption class="sr-only">Ekspedisi / Carriers</caption>
+            <thead><tr><th scope="col">Nama / Name</th><th scope="col">Pemasok / Supplier</th><th scope="col">Kontak / Contact</th><th scope="col">Asuransi sampai / Insured until</th><th scope="col" class="numeric-right">Sedang dibawa / Under way</th><th scope="col">Status</th></tr></thead>
+            <tbody>{{ range $d.Carriers }}<tr>
+                <td><a href="/logistics/carriers/{{ .ID }}" data-verbatim>{{ .Name }}</a><br><small class="text-muted" data-verbatim>{{ .Code }}</small></td>
+                <td>{{ if .Supplier }}<span data-verbatim>{{ .Supplier }}</span>{{ else }}<span class="badge badge--warning">Belum dipilih / Not chosen</span>{{ end }}</td>
+                <td data-verbatim>{{ or .Contact "—" }}{{ with .Phone }}<br><small class="text-muted">{{ . }}</small>{{ end }}</td>
+                <td>{{ if .InsuredUntil }}{{ formatDatePtr .InsuredUntil }}{{ else }}—{{ end }}{{ if .Uninsured }} <span class="badge badge--error">Lewat / Expired</span>{{ end }}</td>
+                <td class="numeric-right">{{ .UnderWay }}</td><td>{{ template "partials/logistics/badge.html" .Status }}</td>
+            </tr>{{ else }}<tr><td colspan="6" class="table-empty">Tidak ada ekspedisi. / No carriers.</td></tr>{{ end }}</tbody>
+        </table></div>
+        {{ template "partials/logistics/pages.html" $d }}
+    </section></div>
+</div>
+{{ end }}

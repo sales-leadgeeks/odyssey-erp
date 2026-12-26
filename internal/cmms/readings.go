@@ -37,9 +37,9 @@ type storedReading struct {
 func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []DeviceReading) (shared.Delivery, error) {
 	var delivery shared.Delivery
 	var raised []PredictiveAlert
-	var taken []shared.Sent
+	var unheard []shared.Sent
 	err := pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
-		delivery, taken = shared.Delivery{Refused: []shared.Refusal{}}, nil
+		delivery, unheard = shared.Delivery{Refused: []shared.Refusal{}}, nil
 		codes := make([]string, 0, len(sent))
 		for _, reading := range sent {
 			if shared.DeviceText(reading.Sensor, 100) {
@@ -67,6 +67,9 @@ func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []Devi
 			}
 			if reason != "" {
 				delivery.Refuse(i, reading.Key, reason)
+				if shared.Unheard(reason) {
+					unheard = append(unheard, shared.Sent{By: reading.Sensor, Key: reading.Key, Reason: reason, At: reading.At})
+				}
 				continue
 			}
 			good = append(good, IoTReading{SensorID: sensors[at].ID, Value: reading.Value, Timestamp: reading.At})
@@ -79,7 +82,7 @@ func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []Devi
 		for _, i := range others {
 			reading := sent[positions[i]]
 			delivery.Refuse(positions[i], reading.Key, shared.KeyTaken)
-			taken = append(taken, shared.Sent{By: reading.Sensor, Key: reading.Key, At: reading.At})
+			unheard = append(unheard, shared.Sent{By: reading.Sensor, Key: reading.Key, Reason: shared.KeyTaken, At: reading.At})
 		}
 		delivery.Stored, delivery.Repeated = len(stored), len(good)-len(stored)-len(others)
 		dealtWith, err := lastDealtWith(ctx, tx, sensors)
@@ -92,7 +95,7 @@ func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []Devi
 	if err != nil {
 		return delivery, err
 	}
-	shared.LogTaken("cmms", companyID, taken)
+	shared.LogRefused("cmms", companyID, unheard)
 	s.alertsRaised(ctx, 0, raised)
 	return delivery, nil
 }

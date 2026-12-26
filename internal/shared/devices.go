@@ -32,29 +32,40 @@ const KeyTaken = "key and at belong to another item that was sent before, and th
 // begin at 1970, and nothing that is measured by them would be the latest, or raise an alert.
 const ClockBehind = "at is more than a year old: check the clock of the device"
 
+// ClockAhead is why something is refused that is not measured yet.
+const ClockAhead = "at lies in the future"
+
 // Refuse adds an item that was not stored, in the order in which they were sent.
 func (d *Delivery) Refuse(position int, key, reason string) {
 	at, _ := slices.BinarySearchFunc(d.Refused, position, func(r Refusal, position int) int { return cmp.Compare(r.Position, position) })
 	d.Refused = slices.Insert(d.Refused, at, Refusal{position, strings.ToValidUTF8(key, "?"), reason})
 }
 
-// Sent is an item of a device, for the log.
+// Sent is an item of a device that was refused, for the log.
 type Sent struct {
-	By, Key string // the sensor or equipment, and the key of the item
-	At      time.Time
+	By, Key, Reason string // the sensor or equipment, the key of the item, and why
+	At              time.Time
 }
 
-// LogTaken writes a line for each sensor or equipment whose items were refused because of KeyTaken. The device is told so,
-// too, but it may not be able to tell anybody.
-func LogTaken(module string, companyID int64, taken []Sent) {
-	count := map[string]int{}
-	for _, item := range taken {
-		count[item.By]++
+// Unheard says whether a refusal belongs into the log: it is not what was measured that is wrong, but the counter or the
+// clock of the device, so that nothing it sends arrives. The device is told so, too, but it may not be able to tell
+// anybody.
+func Unheard(reason string) bool {
+	return reason == KeyTaken || reason == ClockBehind || reason == ClockAhead
+}
+
+// LogRefused writes a line for each sensor or equipment and reason.
+func LogRefused(module string, companyID int64, refused []Sent) {
+	type group struct{ by, reason string }
+	count := map[group]int{}
+	for _, item := range refused {
+		count[group{item.By, item.Reason}]++
 	}
-	for _, item := range taken {
-		if n := count[item.By]; n > 0 { // the first of them
-			slog.Default().Warn(module+": items of a device refused, as their key and time belong to others", slog.Int64("company_id", companyID), slog.String("device", item.By), slog.Int("items", n), slog.String("key", item.Key), slog.Time("measured_at", item.At))
-			delete(count, item.By)
+	for _, item := range refused {
+		of := group{item.By, item.Reason}
+		if n := count[of]; n > 0 { // the first of them
+			slog.Default().Warn(module+": items of a device refused", slog.Int64("company_id", companyID), slog.String("device", item.By), slog.Int("items", n), slog.String("key", item.Key), slog.Time("measured_at", item.At), slog.String("reason", item.Reason))
+			delete(count, of)
 		}
 	}
 }
@@ -70,7 +81,7 @@ func CheckMeasured(key string, at, now time.Time) string {
 	case at.IsZero():
 		return "at is required: the time of the measurement, such as 2026-01-31T08:00:00+07:00"
 	case at.After(now.Add(maxClockAhead)):
-		return "at lies in the future"
+		return ClockAhead
 	case at.Before(now.AddDate(-1, 0, 0)):
 		return ClockBehind
 	}

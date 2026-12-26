@@ -127,12 +127,60 @@ func TestEqualRowsAreTold(t *testing.T) {
 // TestABankThatLeavesOutTheLastSecond gives the next page without the rows that ended the one before.
 func TestABankThatLeavesOutTheLastSecond(t *testing.T) {
 	bank := snapbanktest.New()
-	bank.Exclude, bank.PageSize = true, 2
-	for hour := range 5 {
-		bank.Rows = append(bank.Rows, snapbanktest.Row{Account: "1", Remark: "x", Type: "CREDIT", Amount: "1.00", At: daysAgo(1, hour)})
+	bank.Exclude, bank.Silent = true, true
+	for i := range 12 {
+		bank.Rows = append(bank.Rows, snapbanktest.Row{Account: "1", Remark: "x", Type: "CREDIT", Amount: "1.00", At: daysAgo(1, 0).Add(time.Duration(i/2) * time.Second)})
 	}
-	if rows, _ := fetch(t, adapterFor(bank, bank.Secret(nil)), "1", daysAgo(1, 0), ""); len(rows) != 5 {
-		t.Fatalf("%d rows", len(rows))
+	for bank.PageSize = 3; bank.PageSize < 14; bank.PageSize++ {
+		if rows, _ := fetch(t, adapterFor(bank, bank.Secret(nil)), "1", daysAgo(1, 0), ""); len(marks(rows)) != 12 {
+			t.Fatalf("%d rows with pages of %d", len(marks(rows)), bank.PageSize)
+		}
+	}
+}
+
+// TestABankThatGivesLessThanItHas is asked for fewer days, and an error says when a day alone is too much.
+func TestABankThatGivesLessThanItHas(t *testing.T) {
+	bank := snapbanktest.New()
+	bank.Whole, bank.Most = true, 10
+	for i := range 60 {
+		bank.Rows = append(bank.Rows, snapbanktest.Row{Account: "1", Remark: fmt.Sprint(i), Type: []string{"CREDIT", "DEBIT"}[i%2], Amount: "1.00", At: daysAgo(1+i%6, 0)})
+	}
+	adapter := adapterFor(bank, bank.Secret(nil))
+	if rows, _ := fetch(t, adapter, "1", daysAgo(6, 0), ""); len(marks(rows)) != 60 {
+		t.Fatalf("%d of 60 rows", len(marks(rows)))
+	}
+	bank.Rows = append(bank.Rows, snapbanktest.Row{Account: "1", Remark: "one more", Type: "CREDIT", Amount: "1.00", At: daysAgo(3, 0)})
+	_, err := adapter.Transactions(t.Context(), bankfeeds.SyncRequest{Connection: connection, Account: automation.ExternalReference{Connection: connection, ObjectType: "account", ObjectID: "1"}, From: daysAgo(6, 0)})
+	if err == nil || !strings.Contains(err.Error(), "more rows for "+daysAgo(3, 0).Format(time.DateOnly)) {
+		t.Fatalf("rows are missing and nobody says so: %v", err)
+	}
+}
+
+// TestAPeriodThatEndsOnAHoliday comes with the rows of the next working day, which are counted in the totals.
+func TestAPeriodThatEndsOnAHoliday(t *testing.T) {
+	for ago := 1; ago < 9; ago++ {
+		bank := snapbanktest.New()
+		bank.Whole, bank.Holiday = true, daysAgo(ago, 0).Format(time.DateOnly)
+		for i := range 10 {
+			if i != ago {
+				bank.Rows = append(bank.Rows, snapbanktest.Row{Account: "1", Remark: fmt.Sprint(i), Type: "CREDIT", Amount: "1.00", At: daysAgo(i, 16)})
+			}
+		}
+		if rows, _ := fetch(t, adapterFor(bank, bank.Secret(nil)), "1", daysAgo(9, 0), ""); len(marks(rows)) != 8 {
+			t.Fatalf("holiday %d days ago: %d of 8 rows", ago, len(marks(rows)))
+		}
+	}
+}
+
+// TestAFullAnswerWithoutTotals may be all that the bank gives.
+func TestAFullAnswerWithoutTotals(t *testing.T) {
+	bank := snapbanktest.New()
+	bank.Whole, bank.Most, bank.Silent = true, mostRows, true
+	for i := range 2 * 6000 {
+		bank.Rows = append(bank.Rows, snapbanktest.Row{Account: "1", Remark: fmt.Sprint(i), Type: "CREDIT", Amount: "1.00", At: daysAgo(1+i%2, 0)})
+	}
+	if rows, _ := fetch(t, adapterFor(bank, bank.Secret(nil)), "1", daysAgo(2, 0), ""); len(marks(rows)) != 12000 {
+		t.Fatalf("%d of 12000 rows", len(marks(rows)))
 	}
 }
 
@@ -174,6 +222,7 @@ func TestWhatTheBankRefuses(t *testing.T) {
 		"without https":    {secret: with(map[string]any{"base_url": "http://bank.example/openapi"}), want: automation.ErrorConfiguration},
 		"address in query": {secret: with(map[string]any{"base_url": "https://bank.example/?a=b"}), want: automation.ErrorConfiguration},
 		"unknown account":  {secret: good, account: "404", want: automation.ErrorInvalidRequest},
+		"dormant account":  {secret: good, change: func(b *snapbanktest.Bank) { b.Barred = map[string]string{"1": "09"} }, want: automation.ErrorInvalidRequest},
 		"no answer":        {secret: good, change: func(b *snapbanktest.Bank) { b.Down = true }, want: automation.ErrorTransient},
 		"too often":        {secret: good, change: said(429, map[string]any{"responseCode": "4291400", "responseMessage": "Too Many Requests"}), want: automation.ErrorRateLimited},
 		"trouble":          {secret: good, change: said(504, map[string]any{"responseCode": "5041400", "responseMessage": "Timeout"}), want: automation.ErrorTransient},
@@ -212,6 +261,11 @@ func TestThePageOfTheConnection(t *testing.T) {
 	bank := snapbanktest.New()
 	connector := Connector{adapterFor(bank, "")}
 	conn := &connectors.Connection{ID: 1, CompanyID: 7, Provider: Provider, SecretRef: bank.Secret(nil)}
+	if err := connector.ValidateConnection(t.Context(), conn); err != nil {
+		t.Fatal(err)
+	}
+	bank.NoCode = true
+	conn.SecretRef = strings.ReplaceAll(bank.Secret(nil), `\n`, "") // as a password field leaves a key with line breaks
 	if err := connector.ValidateConnection(t.Context(), conn); err != nil {
 		t.Fatal(err)
 	}

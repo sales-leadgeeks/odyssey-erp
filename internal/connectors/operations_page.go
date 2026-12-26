@@ -1,0 +1,165 @@
+package connectors
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
+)
+
+// SignInRules says who has to sign in with an identity provider, on the page of its connection.
+type SignInRules interface {
+	Show(ctx context.Context, companyID, connectionID int64) (any, error)
+	Mount(r chi.Router)
+}
+
+// SetSignInRules adds them. It has to be called before the routes are registered.
+func (h *AdminHandler) SetSignInRules(rules SignInRules) { h.rules = rules }
+
+// SetOperations adds the page of each connection, and the news that have stopped.
+func (h *AdminHandler) SetOperations(operations *Operations) { h.operations = operations }
+
+func (h *AdminHandler) mountOperations(r chi.Router) {
+	r.With(h.rbac.RequireAny(shared.PermOrgView, shared.PermOrgEdit)).Get("/{id}", func(w http.ResponseWriter, r *http.Request) {
+		h.detail(w, r, http.StatusOK, nil)
+	})
+	edit := r.With(h.rbac.RequireAny(shared.PermOrgEdit))
+	if h.rules != nil {
+		h.rules.Mount(edit)
+	}
+	edit.Post("/{id}/test", h.test)
+	edit.Post("/{id}/secret", h.replaceSecret)
+	edit.Post("/{id}/mappings", h.addMapping)
+	edit.Post("/{id}/mappings/{mapping}/remove", h.press("Pemetaan dihapus / The mapping was removed", "mapping", h.operations.Unmap))
+	edit.Post("/{id}/commands/{command}/repeat", h.press("Dikirim lagi dalam semenit / It is sent again within a minute", "command", h.operations.SendAgain))
+	edit.Post("/{id}/commands/{command}/close", h.press("Ditutup / Closed", "command", h.operations.GiveUp))
+	news := func(do func(ctx context.Context, companyID, actorID, eventID int64) error) func(ctx context.Context, companyID, actorID, _, eventID int64) error {
+		return func(ctx context.Context, companyID, actorID, _, eventID int64) error {
+			return do(ctx, companyID, actorID, eventID)
+		}
+	}
+	edit.Post("/events/{event}/repeat", h.press("Dicoba lagi dalam semenit / It is tried again within a minute", "event", news(h.operations.HandleAgain)))
+	edit.Post("/events/{event}/close", h.press("Ditutup / Closed", "event", news(h.operations.Leave)))
+}
+
+func number(r *http.Request, name string) int64 {
+	id, _ := strconv.ParseInt(chi.URLParam(r, name), 10, 64)
+	return id
+}
+
+// detail shows a connection. shown has what somebody typed and what was wrong with it.
+func (h *AdminHandler) detail(w http.ResponseWriter, r *http.Request, status int, shown map[string]any) {
+	who, _ := shared.IdentityFromContext(r.Context())
+	search := r.URL.Query().Get("q")
+	found, err := h.operations.Detail(r.Context(), who.CompanyID, number(r, "id"), search)
+	if errors.Is(err, pgx.ErrNoRows) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "show a connection", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	entry, _ := LookupCatalog(found.Connection.Provider)
+	data := map[string]any{
+		"Connection": h.connectionViews([]Connection{found.Connection})[0], "Provider": entry, "Detail": found, "CanManage": h.canManage(r),
+		"Maps": entry.Type == MarketplaceType, "Kinds": MappedKinds, "Search": search, "Form": r.PostForm,
+	}
+	if entry.SignIn && h.rules != nil {
+		if data["Rule"], err = h.rules.Show(r.Context(), who.CompanyID, found.Connection.ID); err != nil {
+			h.logger.ErrorContext(r.Context(), "show who signs in how", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+	}
+	for name, value := range shown {
+		data[name] = value
+	}
+	var flash *shared.FlashMessage
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		flash = sess.PopFlash()
+	}
+	if err := h.templates.RenderStatus(w, "pages/integration.html", view.TemplateData{Title: found.Connection.Name, CSRFToken: shared.CSRFTokenFromContext(r.Context()), Flash: flash, CurrentPath: "/settings/integrations", Data: data}, status); err != nil {
+		h.logger.ErrorContext(r.Context(), "render a connection", slog.Any("error", err))
+	}
+}
+
+func (h *AdminHandler) refused(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	}
+	h.logger.WarnContext(r.Context(), "change a connection", slog.String("path", r.URL.Path), slog.Any("error", err))
+	h.detail(w, r, http.StatusUnprocessableEntity, map[string]any{"Problem": shared.UserMessage(err)})
+}
+
+func (h *AdminHandler) done(w http.ResponseWriter, r *http.Request, kind, message string) {
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})
+	}
+	page := "/settings/integrations"
+	if id := number(r, "id"); id > 0 {
+		page = fmt.Sprintf("%s/%d", page, id)
+	}
+	http.Redirect(w, r, page, http.StatusSeeOther)
+}
+
+func (h *AdminHandler) test(w http.ResponseWriter, r *http.Request) {
+	who, _ := shared.IdentityFromContext(r.Context())
+	problem, err := h.operations.Test(r.Context(), who.CompanyID, number(r, "id"))
+	switch {
+	case err != nil:
+		h.refused(w, r, err)
+	case problem != "":
+		h.detail(w, r, http.StatusOK, map[string]any{"Problem": "Koneksi ini tidak bekerja. Kata penyedia: / This connection does not work. The provider says:", "Said": problem})
+	default:
+		h.done(w, r, "success", "Koneksi ini bekerja / This connection works")
+	}
+}
+
+func (h *AdminHandler) replaceSecret(w http.ResponseWriter, r *http.Request) {
+	who, _ := shared.IdentityFromContext(r.Context())
+	anyway := r.PostFormValue("anyway") != ""
+	refusal, err := h.operations.ReplaceSecret(r.Context(), who.CompanyID, number(r, "id"), r.PostFormValue("secret"), anyway)
+	switch {
+	case err != nil:
+		h.refused(w, r, err)
+	case refusal != "" && !anyway:
+		h.detail(w, r, http.StatusUnprocessableEntity, map[string]any{"Problem": "Rahasia ini tidak disimpan. Kata penyedia: / This secret was not stored. The provider says:", "Said": refusal})
+	case refusal != "":
+		h.done(w, r, "warning", "Disimpan, tetapi penyedia belum menerimanya / Stored, but the provider does not take it yet")
+	default:
+		h.done(w, r, "success", "Rahasia diganti, dan penyedia menerimanya / The secret was replaced, and the provider takes it")
+	}
+}
+
+func (h *AdminHandler) addMapping(w http.ResponseWriter, r *http.Request) {
+	who, _ := shared.IdentityFromContext(r.Context())
+	if err := h.operations.Map(r.Context(), who.CompanyID, who.UserID, number(r, "id"), r.PostFormValue("kind"), r.PostFormValue("code"), r.PostFormValue("remote")); err != nil {
+		h.refused(w, r, err)
+		return
+	}
+	h.done(w, r, "success", "Dipetakan / Mapped")
+}
+
+// press does something to a record of a connection that needs nothing else to be said.
+func (h *AdminHandler) press(message, record string, do func(ctx context.Context, companyID, actorID, connectionID, id int64) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		who, _ := shared.IdentityFromContext(r.Context())
+		if err := do(r.Context(), who.CompanyID, who.UserID, number(r, "id"), number(r, record)); err != nil {
+			h.logger.WarnContext(r.Context(), "press a button of a connection", slog.String("path", r.URL.Path), slog.Any("error", err))
+			h.done(w, r, "danger", shared.UserMessage(err))
+			return
+		}
+		h.done(w, r, "success", message)
+	}
+}

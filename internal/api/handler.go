@@ -1,8 +1,7 @@
 package api
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
+	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -31,43 +30,32 @@ var (
 )
 
 type Handler struct {
-	pool          *pgxpool.Pool
-	encryptionKey []byte
-	sensors       *cmms.Service
-	equipment     *qms.Service
-	devices       *rateLimiter
+	pool      *pgxpool.Pool
+	vault     *shared.Vault
+	before    []byte // the key of secrets of an earlier release
+	rights    RightsReader
+	sensors   *cmms.Service
+	equipment *qms.Service
+	devices   *rateLimiter
 }
 type apiKey struct {
 	ID, CompanyID, CreatedBy int64
 	Hash                     string
+	ExpiresAt                *time.Time
 }
 
-func NewHandler(pool *pgxpool.Pool, key ...[]byte) *Handler {
-	var encryptionKey []byte
-	if len(key) > 0 {
-		encryptionKey = key[0]
-	}
-	return &Handler{pool: pool, encryptionKey: encryptionKey, devices: newRateLimiter(deviceCallsPerSec, deviceCallsBurst)}
+// RightsReader says what somebody may do in a company.
+type RightsReader interface {
+	EffectivePermissionsInScope(ctx context.Context, userID int64, scope rbac.AccessScope, at time.Time) ([]string, error)
 }
 
-func (h *Handler) encryptSecret(secret string) (string, error) {
-	if len(h.encryptionKey) == 0 {
-		return "", errors.New("api: webhook encryption key is not configured")
-	}
-	key := sha256.Sum256(h.encryptionKey)
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(gcm.Seal(nonce, nonce, []byte(secret), nil)), nil
+// SetRights is needed for subscriptions: a key may send elsewhere what the person who made it may see here.
+func (h *Handler) SetRights(rights RightsReader) { h.rights = rights }
+
+// NewHandler returns the API. Secrets are sealed with the vault; before is what an earlier release sealed them with, the
+// secret of sessions.
+func NewHandler(pool *pgxpool.Pool, vault *shared.Vault, before []byte) *Handler {
+	return &Handler{pool: pool, vault: vault, before: before, devices: newRateLimiter(deviceCallsPerSec, deviceCallsBurst)}
 }
 
 func HashKey(key string) string { sum := sha256.Sum256([]byte(key)); return hex.EncodeToString(sum[:]) }
@@ -136,7 +124,7 @@ func (h *Handler) openapiV1(w http.ResponseWriter, r *http.Request) {
 			"/api/v1/me":       map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Authenticated integration"}}}},
 			"/api/v1/projects": map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Company projects"}}}, "post": map[string]any{"parameters": []map[string]any{{"name": "Idempotency-Key", "in": "header", "required": true}}, "responses": map[string]any{"201": map[string]string{"description": "Created project"}}}},
 			"/api/v1/keys":     map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created API key; plaintext returned once"}}}},
-			"/api/v1/webhooks": map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
+			"/api/v1/webhooks": map[string]any{"post": map[string]any{"description": webhookHelp(), "responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
 			"/api/v1/cmms/readings": deviceOperation(ScopeReadings, "readings", "Readings of sensors", []string{"sensor", "key", "at", "value"}, map[string]any{
 				"sensor": map[string]any{"type": "string", "description": "Code of the sensor"},
 				"value":  map[string]any{"type": "number", "description": "Finite, with four decimals"},
@@ -165,8 +153,8 @@ func (h *Handler) openapiV2(w http.ResponseWriter, r *http.Request) {
 		"paths": map[string]any{
 			"/api/v2/me":       map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Authenticated integration"}}}},
 			"/api/v2/projects": map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Company projects"}}}, "post": map[string]any{"parameters": []map[string]any{{"name": "Idempotency-Key", "in": "header", "required": true}}, "responses": map[string]any{"201": map[string]string{"description": "Created project"}}}},
-			"/api/v2/keys":     map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created API key; plaintext returned once"}}}},
-			"/api/v2/webhooks": map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
+			"/api/v2/keys":     map[string]any{"post": map[string]any{"description": "A name, scopes that this key has itself, and expires_at, at the latest when this key ends. Revoking a key revokes those that it has made.", "responses": map[string]any{"201": map[string]string{"description": "Created API key; plaintext returned once"}}}},
+			"/api/v2/webhooks": map[string]any{"post": map[string]any{"description": webhookHelp(), "responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
 		},
 	})
 }
@@ -180,7 +168,7 @@ func (h *Handler) authenticate(r *http.Request, scope string) (apiKey, error) {
 		return apiKey{}, ErrUnauthorized
 	}
 	var key apiKey
-	err := h.pool.QueryRow(r.Context(), `SELECT id, company_id, created_by, key_hash FROM api_keys WHERE key_hash=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())`, HashKey(plain)).Scan(&key.ID, &key.CompanyID, &key.CreatedBy, &key.Hash)
+	err := h.pool.QueryRow(r.Context(), `SELECT id, company_id, created_by, key_hash, expires_at FROM api_keys WHERE key_hash=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())`, HashKey(plain)).Scan(&key.ID, &key.CompanyID, &key.CreatedBy, &key.Hash, &key.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return apiKey{}, ErrUnauthorized
 	}
@@ -195,7 +183,8 @@ func (h *Handler) authenticate(r *http.Request, scope string) (apiKey, error) {
 	if !allowed {
 		return apiKey{}, ErrForbidden
 	}
-	return key, nil
+	_, err = h.pool.Exec(r.Context(), `UPDATE api_keys SET last_used_at=NOW() WHERE id=$1 AND company_id=$2 AND (last_used_at IS NULL OR last_used_at<NOW()-INTERVAL '1 hour')`, key.ID, key.CompanyID)
+	return key, err
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -205,6 +194,11 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 func apiError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
+	var invalid *shared.ValidationError
+	if errors.As(err, &invalid) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": http.StatusText(http.StatusBadRequest), "message": invalid.Error()}})
+		return
+	}
 	switch {
 	case errors.Is(err, ErrUnauthorized):
 		status = http.StatusUnauthorized
@@ -231,7 +225,7 @@ func (h *Handler) createKey(w http.ResponseWriter, r *http.Request) {
 		apiError(w, err)
 		return
 	}
-	h.provisionKey(w, r, key.CompanyID, key.CreatedBy)
+	h.provisionKey(w, r, key)
 }
 
 func (h *Handler) bootstrapKey(w http.ResponseWriter, r *http.Request) {
@@ -261,10 +255,11 @@ func (h *Handler) bootstrapKey(w http.ResponseWriter, r *http.Request) {
 		apiError(w, ErrForbidden)
 		return
 	}
-	h.provisionKey(w, r, companyID, userID)
+	h.provisionKey(w, r, apiKey{CompanyID: companyID, CreatedBy: userID})
 }
 
-func (h *Handler) provisionKey(w http.ResponseWriter, r *http.Request, companyID, createdBy int64) {
+// provisionKey makes a key, for somebody who is signed in or for another key.
+func (h *Handler) provisionKey(w http.ResponseWriter, r *http.Request, by apiKey) {
 	var in struct {
 		Name      string     `json:"name"`
 		Scopes    []string   `json:"scopes"`
@@ -274,37 +269,12 @@ func (h *Handler) provisionKey(w http.ResponseWriter, r *http.Request, companyID
 		apiError(w, errors.New("api: name is required"))
 		return
 	}
-	plain, hash, err := GenerateKey()
+	id, plain, expires, err := h.newKey(r.Context(), by, in.Name, in.Scopes, in.ExpiresAt)
 	if err != nil {
 		apiError(w, err)
 		return
 	}
-	tx, err := h.pool.Begin(r.Context())
-	if err != nil {
-		apiError(w, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	var id int64
-	if err = tx.QueryRow(r.Context(), `INSERT INTO api_keys(company_id,name,key_hash,expires_at,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id`, companyID, in.Name, hash, in.ExpiresAt, createdBy).Scan(&id); err != nil {
-		apiError(w, err)
-		return
-	}
-	for _, scope := range in.Scopes {
-		scope = strings.TrimSpace(scope)
-		if scope == "" {
-			continue
-		}
-		if _, err = tx.Exec(r.Context(), `INSERT INTO api_key_scopes(api_key_id,scope) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, scope); err != nil {
-			apiError(w, err)
-			return
-		}
-	}
-	if err = tx.Commit(r.Context()); err != nil {
-		apiError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": in.Name, "key": plain, "scopes": in.Scopes, "warning": "The plaintext key is shown only once."})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": in.Name, "key": plain, "scopes": in.Scopes, "expires_at": expires, "warning": "The plaintext key is shown only once."})
 }
 
 func (h *Handler) revokeKey(w http.ResponseWriter, r *http.Request) {
@@ -318,13 +288,8 @@ func (h *Handler) revokeKey(w http.ResponseWriter, r *http.Request) {
 		apiError(w, errors.New("api: invalid key id"))
 		return
 	}
-	result, err := h.pool.Exec(r.Context(), `UPDATE api_keys SET revoked_at=NOW() WHERE id=$1 AND company_id=$2 AND revoked_at IS NULL`, id, key.CompanyID)
-	if err != nil {
+	if _, err := h.act(r.Context(), key.CompanyID, key.CreatedBy, revokeKeys, "revoke", "api_key", id, map[string]any{"by_key": key.ID}); err != nil {
 		apiError(w, err)
-		return
-	}
-	if result.RowsAffected() == 0 {
-		apiError(w, pgx.ErrNoRows)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "revoked": true})
@@ -454,8 +419,6 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_, _ = w.Write(body)
-	// The source write has completed before the delivery row is created.
-	_ = h.Publish(r.Context(), key.CompanyID, "project.created", project)
 }
 
 func (h *Handler) createWebhook(w http.ResponseWriter, r *http.Request) {
@@ -473,23 +436,14 @@ func (h *Handler) createWebhook(w http.ResponseWriter, r *http.Request) {
 		apiError(w, err)
 		return
 	}
-	if input.EventType == "" || input.Endpoint == "" || input.Secret == "" {
-		apiError(w, errors.New("api: event_type, endpoint, and secret are required"))
-		return
+	var rights []string
+	if h.rights != nil {
+		if rights, err = h.rights.EffectivePermissionsInScope(r.Context(), key.CreatedBy, rbac.AccessScope{CompanyID: key.CompanyID}, time.Now().UTC()); err != nil {
+			apiError(w, err)
+			return
+		}
 	}
-	endpoint, err := url.Parse(input.Endpoint)
-	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" {
-		apiError(w, errors.New("api: webhook endpoint must be an HTTPS URL"))
-		return
-	}
-	secretHash := HashKey(input.Secret)
-	secretCiphertext, err := h.encryptSecret(input.Secret)
-	if err != nil {
-		apiError(w, err)
-		return
-	}
-	var id int64
-	err = h.pool.QueryRow(r.Context(), `INSERT INTO webhook_subscriptions(company_id,event_type,endpoint,secret_hash,secret_ciphertext,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, key.CompanyID, input.EventType, input.Endpoint, secretHash, secretCiphertext, key.CreatedBy).Scan(&id)
+	id, err := h.subscribe(r.Context(), key.CompanyID, key.CreatedBy, rights, []string{input.EventType}, input.Endpoint, input.Secret)
 	if err != nil {
 		apiError(w, err)
 		return
@@ -538,12 +492,13 @@ func (h *Handler) replayWebhook(w http.ResponseWriter, r *http.Request) {
 		apiError(w, errors.New("api: invalid webhook id"))
 		return
 	}
-	result, err := h.pool.Exec(r.Context(), `UPDATE webhook_deliveries d SET next_attempt_at=NOW(),dead_lettered_at=NULL WHERE d.subscription_id=$1 AND EXISTS(SELECT 1 FROM webhook_subscriptions s WHERE s.id=d.subscription_id AND s.company_id=$2) AND d.delivered_at IS NULL`, id, key.CompanyID)
-	if err != nil {
+	replayed, err := h.act(r.Context(), key.CompanyID, key.CreatedBy, `WITH s AS (UPDATE webhook_subscriptions SET failures=0,quiet_until=NULL,failing_since=NULL WHERE id=$1 AND company_id=$2 RETURNING id)
+		UPDATE webhook_deliveries d SET next_attempt_at=NOW(),dead_lettered_at=NULL,attempt_count=0 FROM s WHERE d.subscription_id=s.id AND d.delivered_at IS NULL`, "repeat", "webhook", id, map[string]any{"by_key": key.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		apiError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"subscription_id": id, "replayed": result.RowsAffected()})
+	writeJSON(w, http.StatusOK, map[string]any{"subscription_id": id, "replayed": replayed})
 }
 
 func (h *Handler) String() string { return fmt.Sprintf("api handler %p", h) }

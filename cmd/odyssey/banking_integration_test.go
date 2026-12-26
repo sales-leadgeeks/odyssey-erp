@@ -411,7 +411,7 @@ func TestAFeedBringsEveryPaymentOnce(t *testing.T) {
 	ledger := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Bank','ASSET') RETURNING id`, "B"+f.suffix[6:])
 	account := f.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Main','1','IDR',$2) RETURNING id`, company, ledger)
 	connection := f.id(`INSERT INTO bank_connections(company_id,provider_id,connection_ref) VALUES($1,'suite',$2) RETURNING id`, company, f.suffix)
-	f.exec(`INSERT INTO bank_connection_accounts(connection_id,bank_account_id,external_account_id,cursor) VALUES($1,$2,'X','')`, connection, account)
+	f.exec(`INSERT INTO bank_connection_accounts(connection_id,bank_account_id,external_account_id,cursor,starts_on) VALUES($1,$2,'X','',CURRENT_DATE)`, connection, account)
 	feed := &feedOfSuite{payments: []string{"P1 -100", "P2 -100", "P2 -100"}, description: "ATM"}
 	service := bankfeeds.NewServiceWithProviderRouter(bankfeeds.NewPGRepository(f.pool), banking.NewService(f.pool, slog.New(slog.DiscardHandler), nil, nil), bankfeeds.NewProviderRouter(map[string]bankfeeds.FeedPort{"suite": feed}))
 	rows := func() string {
@@ -592,7 +592,12 @@ func TestMoneyThatWasRecordedBeforeCountsOnce(t *testing.T) {
 		f.exec(`UPDATE bank_transactions SET reconciled_from=NULL WHERE id=$1::uuid`, own) // by an earlier release
 		_, _ = undo(own)
 		require.Equal(t, "PENDING CLEARED CLEARED", state())
+		_, page = c.tell("/finance/banking/transactions/"+row+"/reconcile", nil)
+		require.Contains(t, page, "A transaction of the same amount is recorded in this account")
+		require.Equal(t, "PENDING CLEARED CLEARED", state(), "both would count")
+		f.exec(`UPDATE bank_transactions SET amount=-251 WHERE id=$1::uuid`, own)
 		_, _ = c.tell("/finance/banking/transactions/"+row+"/reconcile", nil)
+		f.exec(`UPDATE bank_transactions SET amount=-250 WHERE id=$1::uuid`, own)
 		require.Equal(t, "RECONCILED CLEARED CLEARED", state(), "in the ledger through another document")
 		_, _ = undo(row)
 		require.Equal(t, "PENDING CLEARED CLEARED", state(), "it waits again")

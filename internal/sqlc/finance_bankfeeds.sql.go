@@ -540,6 +540,24 @@ func (q *Queries) GetBankFeedEvent(ctx context.Context, arg GetBankFeedEventPara
 	return i, err
 }
 
+const lastDayOfFiles = `-- name: LastDayOfFiles :one
+SELECT COALESCE(MAX(t.date), '-infinity')::date FROM bank_transactions t JOIN statement_import_runs r ON r.id = t.import_run_id
+WHERE t.bank_account_id = $1 AND r.company_id = $2 AND r.filename NOT LIKE 'feed\_sync\_run\_%'
+`
+
+type LastDayOfFilesParams struct {
+	BankAccountID int64 `json:"bank_account_id"`
+	CompanyID     int64 `json:"company_id"`
+}
+
+// The last day for which a bank account has rows of a file. The bank may name them otherwise than the file.
+func (q *Queries) LastDayOfFiles(ctx context.Context, arg LastDayOfFilesParams) (pgtype.Date, error) {
+	row := q.db.QueryRow(ctx, lastDayOfFiles, arg.BankAccountID, arg.CompanyID)
+	var column_1 pgtype.Date
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listBankConnectionAccounts = `-- name: ListBankConnectionAccounts :many
 SELECT id, connection_id, bank_account_id, external_account_id, cursor, last_synced_at, created_at, updated_at, starts_on FROM bank_connection_accounts WHERE connection_id = $1 ORDER BY id
 `
