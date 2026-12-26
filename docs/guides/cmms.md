@@ -21,8 +21,8 @@ calibrated ML platform.
   goes on later; what fell due in between is made up for once. When an asset is retired or scrapped, its schedules
   are paused, and it takes no new one.
 - **Meter Readings:** Tracking of usage or environmental metrics (e.g., hours, temperature, pressure) against assets.
-- **IoT Readings:** Company-checked sensor readings are persisted with their event
-  timestamp and update the sensor's latest state.
+- **Sensors:** Devices send readings with an API key, each of them once, see [Devices](integrations.md#devices). A
+  sensor that is out of use takes none.
 - **Predictive Models and Alerts:** Active model metadata is stored per company. The
   batch evaluator (`POST /cmms/predictive/evaluate`) selects the latest reading and
   creates at most one open critical alert per sensor/model anomaly. The unique partial

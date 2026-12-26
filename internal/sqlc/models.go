@@ -1673,6 +1673,7 @@ type CmmsIotReading struct {
 	SensorID  int64              `json:"sensor_id"`
 	Value     pgtype.Numeric     `json:"value"`
 	Timestamp pgtype.Timestamptz `json:"timestamp"`
+	DeviceKey pgtype.Text        `json:"device_key"`
 }
 
 type CmmsIotSensor struct {
@@ -5093,6 +5094,7 @@ type QmsAteTestResult struct {
 	RawData       string             `json:"raw_data"`
 	TestedAt      pgtype.Timestamptz `json:"tested_at"`
 	CompanyID     int64              `json:"company_id"`
+	DeviceKey     pgtype.Text        `json:"device_key"`
 }
 
 type QmsHold struct {

@@ -630,54 +630,6 @@ func (q *Queries) InsertAsset(ctx context.Context, arg InsertAssetParams) (int64
 	return id, err
 }
 
-const insertIoTReading = `-- name: InsertIoTReading :one
-INSERT INTO cmms_iot_readings (
-    sensor_id, value, timestamp
-) VALUES (
-    $1, $2, NOW()
-) RETURNING id
-`
-
-type InsertIoTReadingParams struct {
-	SensorID int64          `json:"sensor_id"`
-	Value    pgtype.Numeric `json:"value"`
-}
-
-func (q *Queries) InsertIoTReading(ctx context.Context, arg InsertIoTReadingParams) (int64, error) {
-	row := q.db.QueryRow(ctx, insertIoTReading, arg.SensorID, arg.Value)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
-const insertIoTReadingAt = `-- name: InsertIoTReadingAt :one
-INSERT INTO cmms_iot_readings (sensor_id, value, timestamp)
-SELECT s.id, $1, $2
-FROM cmms_iot_sensors s
-WHERE s.id = $3 AND s.company_id = $4
-RETURNING id
-`
-
-type InsertIoTReadingAtParams struct {
-	Value     pgtype.Numeric     `json:"value"`
-	ReadingAt pgtype.Timestamptz `json:"reading_at"`
-	SensorID  int64              `json:"sensor_id"`
-	CompanyID int64              `json:"company_id"`
-}
-
-// Inserts only for a sensor of the company; no row otherwise.
-func (q *Queries) InsertIoTReadingAt(ctx context.Context, arg InsertIoTReadingAtParams) (int64, error) {
-	row := q.db.QueryRow(ctx, insertIoTReadingAt,
-		arg.Value,
-		arg.ReadingAt,
-		arg.SensorID,
-		arg.CompanyID,
-	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
 const insertLocation = `-- name: InsertLocation :one
 
 INSERT INTO locations (company_id, code, name, description, parent_id, address, gps_lat, gps_lng, active)
@@ -2045,30 +1997,6 @@ func (q *Queries) SparePartWarehouseVisible(ctx context.Context, arg SparePartWa
 	var visible bool
 	err := row.Scan(&visible)
 	return visible, err
-}
-
-const updateIoTSensorReading = `-- name: UpdateIoTSensorReading :exec
-UPDATE cmms_iot_sensors
-SET last_reading_at = $1, last_reading_value = $2
-WHERE id = $3 AND company_id = $4
-  AND (last_reading_at IS NULL OR last_reading_at <= $1)
-`
-
-type UpdateIoTSensorReadingParams struct {
-	LastReadingAt    pgtype.Timestamptz `json:"last_reading_at"`
-	LastReadingValue pgtype.Numeric     `json:"last_reading_value"`
-	ID               int64              `json:"id"`
-	CompanyID        int64              `json:"company_id"`
-}
-
-func (q *Queries) UpdateIoTSensorReading(ctx context.Context, arg UpdateIoTSensorReadingParams) error {
-	_, err := q.db.Exec(ctx, updateIoTSensorReading,
-		arg.LastReadingAt,
-		arg.LastReadingValue,
-		arg.ID,
-		arg.CompanyID,
-	)
-	return err
 }
 
 const updatePMScheduleNextDue = `-- name: UpdatePMScheduleNextDue :execrows

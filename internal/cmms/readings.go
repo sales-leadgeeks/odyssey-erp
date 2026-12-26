@@ -1,0 +1,124 @@
+package cmms
+
+import (
+	"context"
+	"math"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
+
+// DeviceReading is what a sensor has measured, as its device sends it.
+type DeviceReading struct {
+	Sensor string // its code
+	Key    string // of the device, the same whenever it sends this reading
+	Value  float64
+	At     time.Time
+}
+
+// maxReading is less than what a reading can hold in the database.
+const maxReading = 1e11
+
+// storedReading is a reading that was not there before.
+type storedReading struct {
+	ID       int64
+	SensorID int64
+	Value    float64
+	At       time.Time
+}
+
+// TakeReadings stores what devices of a company have measured. A reading that was stored before counts as repeated, and
+// one that cannot be stored is refused with its reason; the others are not held up by it.
+func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []DeviceReading) (shared.Delivery, error) {
+	var delivery shared.Delivery
+	err := pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
+		delivery = shared.Delivery{Refused: []shared.Refusal{}}
+		codes := make([]string, 0, len(sent))
+		for _, reading := range sent {
+			if shared.DeviceText(reading.Sensor, 100) {
+				codes = append(codes, reading.Sensor)
+			}
+		}
+		// In the order of their ids, so that two deliveries do not wait for each other.
+		rows, err := tx.Query(ctx, `SELECT id,sensor_code,status FROM cmms_iot_sensors WHERE company_id=$1 AND sensor_code=ANY($2) ORDER BY id FOR UPDATE`, companyID, codes)
+		if err != nil {
+			return err
+		}
+		type sensor struct {
+			ID           int64
+			Code, Status string
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[sensor])
+		if err != nil {
+			return err
+		}
+		sensors := make(map[string]sensor, len(found))
+		for _, one := range found {
+			sensors[one.Code] = one
+		}
+		now := s.now()
+		var good []IoTReading
+		var keys []*string
+		for i, reading := range sent {
+			sensor, known := sensors[reading.Sensor]
+			reason := shared.CheckMeasured(reading.Key, reading.At, now)
+			switch {
+			case !known:
+				reason = "sensor is not known: it is the code on the page of the sensors"
+			case sensor.Status != "ACTIVE":
+				reason = "sensor is out of use"
+			case reason == "":
+				reason = checkValue(reading.Value)
+			}
+			if reason != "" {
+				delivery.Refuse(i, reading.Key, reason)
+				continue
+			}
+			good = append(good, IoTReading{SensorID: sensor.ID, Value: reading.Value, Timestamp: reading.At})
+			keys = append(keys, &sent[i].Key)
+		}
+		stored, err := storeReadings(ctx, tx, companyID, good, keys)
+		delivery.Stored, delivery.Repeated = len(stored), len(good)-len(stored)
+		return err
+	})
+	return delivery, err
+}
+
+// checkValue says what is wrong with a value, empty if nothing is.
+func checkValue(value float64) string {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return "value must be a finite number"
+	}
+	if math.Abs(value) >= maxReading {
+		return "value is too large"
+	}
+	return ""
+}
+
+// storeReadings stores readings of sensors that the caller has locked, and returns those that are new. The latest of
+// each sensor is kept with it.
+func storeReadings(ctx context.Context, tx pgx.Tx, companyID int64, readings []IoTReading, keys []*string) ([]storedReading, error) {
+	if len(readings) == 0 {
+		return nil, nil
+	}
+	sensors, values, times := make([]int64, len(readings)), make([]float64, len(readings)), make([]time.Time, len(readings))
+	for i, reading := range readings {
+		sensors[i], values[i], times[i] = reading.SensorID, reading.Value, reading.Timestamp
+	}
+	rows, err := tx.Query(ctx, `INSERT INTO cmms_iot_readings(sensor_id,value,timestamp,device_key)
+		SELECT s.id,r.value,r.at,r.key FROM UNNEST($2::bigint[],$3::float8[],$4::timestamptz[],$5::text[]) WITH ORDINALITY r(sensor,value,at,key,n) JOIN cmms_iot_sensors s ON s.id=r.sensor AND s.company_id=$1 ORDER BY r.n
+		ON CONFLICT (sensor_id,device_key) WHERE device_key IS NOT NULL DO NOTHING RETURNING id,sensor_id,value::float8,timestamp`, companyID, sensors, values, times, keys)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedReading])
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE cmms_iot_sensors s SET last_reading_at=latest.timestamp,last_reading_value=latest.value
+		FROM cmms_iot_sensors x CROSS JOIN LATERAL (SELECT r.value,r.timestamp FROM cmms_iot_readings r WHERE r.sensor_id=x.id ORDER BY r.timestamp DESC,r.id DESC LIMIT 1) latest
+		WHERE x.id=s.id AND s.id=ANY($2) AND s.company_id=$1`, companyID, sensors)
+	return stored, err
+}

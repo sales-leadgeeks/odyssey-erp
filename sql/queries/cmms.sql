@@ -377,27 +377,6 @@ SELECT id, company_id, asset_id, sensor_code, sensor_type, status,
 FROM cmms_iot_sensors
 WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
--- name: UpdateIoTSensorReading :exec
-UPDATE cmms_iot_sensors
-SET last_reading_at = sqlc.arg(last_reading_at), last_reading_value = sqlc.arg(last_reading_value)
-WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id)
-  AND (last_reading_at IS NULL OR last_reading_at <= sqlc.arg(last_reading_at));
-
--- name: InsertIoTReading :one
-INSERT INTO cmms_iot_readings (
-    sensor_id, value, timestamp
-) VALUES (
-    $1, $2, NOW()
-) RETURNING id;
-
--- name: InsertIoTReadingAt :one
--- Inserts only for a sensor of the company; no row otherwise.
-INSERT INTO cmms_iot_readings (sensor_id, value, timestamp)
-SELECT s.id, sqlc.arg(value), sqlc.arg(reading_at)
-FROM cmms_iot_sensors s
-WHERE s.id = sqlc.arg(sensor_id) AND s.company_id = sqlc.arg(company_id)
-RETURNING id;
-
 -- name: CreatePredictiveModel :one
 INSERT INTO cmms_predictive_models (
     company_id, asset_type, model_name, version, accuracy, is_active

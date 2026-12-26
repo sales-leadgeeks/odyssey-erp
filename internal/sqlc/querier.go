@@ -585,9 +585,6 @@ type Querier interface {
 	InsertDocumentVersion(ctx context.Context, arg InsertDocumentVersionParams) (int64, error)
 	InsertGRNLine(ctx context.Context, arg InsertGRNLineParams) error
 	InsertInboxEvent(ctx context.Context, arg InsertInboxEventParams) (ConnectorInboxEvent, error)
-	InsertIoTReading(ctx context.Context, arg InsertIoTReadingParams) (int64, error)
-	// Inserts only for a sensor of the company; no row otherwise.
-	InsertIoTReadingAt(ctx context.Context, arg InsertIoTReadingAtParams) (int64, error)
 	// The month of the ledger is one for all companies; whoever keeps it first makes it.
 	InsertLedgerMonth(ctx context.Context, arg InsertLedgerMonthParams) (InsertLedgerMonthRow, error)
 	InsertLine(ctx context.Context, arg InsertLineParams) (int64, error)
@@ -1132,7 +1129,6 @@ type Querier interface {
 	UpdateFreightCharge(ctx context.Context, arg UpdateFreightChargeParams) (FreightCharge, error)
 	UpdateFreightChargeStatus(ctx context.Context, arg UpdateFreightChargeStatusParams) error
 	UpdateFreightCostCenter(ctx context.Context, arg UpdateFreightCostCenterParams) (UpdateFreightCostCenterRow, error)
-	UpdateIoTSensorReading(ctx context.Context, arg UpdateIoTSensorReadingParams) error
 	UpdateLabSampleStatus(ctx context.Context, arg UpdateLabSampleStatusParams) (int64, error)
 	UpdateLineQuantity(ctx context.Context, arg UpdateLineQuantityParams) error
 	UpdateNCR(ctx context.Context, arg UpdateNCRParams) (int64, error)

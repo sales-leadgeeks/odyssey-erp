@@ -1300,54 +1300,6 @@ func (r *Repository) GetIoTSensor(ctx context.Context, id, companyID int64) (IoT
 	}, nil
 }
 
-func (r *Repository) InsertIoTReading(ctx context.Context, sensorID int64, value float64) (int64, error) {
-	val := pgtype.Numeric{}
-	if err := val.Scan(fmt.Sprintf("%f", value)); err != nil {
-		return 0, err
-	}
-	return r.queries.InsertIoTReading(ctx, sqlc.InsertIoTReadingParams{
-		SensorID: sensorID,
-		Value:    val,
-	})
-}
-
-// InsertIoTReadingAt stores a reading of a sensor of the company. A sensor
-// of another company inserts nothing and returns ErrIoTSensorNotFound.
-func (r *Repository) InsertIoTReadingAt(ctx context.Context, companyID, sensorID int64, value float64, timestamp time.Time) (int64, error) {
-	val := pgtype.Numeric{}
-	if err := val.Scan(fmt.Sprintf("%f", value)); err != nil {
-		return 0, err
-	}
-	id, err := r.queries.InsertIoTReadingAt(ctx, sqlc.InsertIoTReadingAtParams{
-		SensorID:  sensorID,
-		CompanyID: companyID,
-		Value:     val,
-		ReadingAt: pgtype.Timestamptz{Time: timestamp, Valid: true},
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrIoTSensorNotFound
-	}
-	return id, err
-}
-
-// UpdateIoTSensorReading records the latest reading on a sensor of the
-// company.
-func (r *Repository) UpdateIoTSensorReading(ctx context.Context, companyID, sensorID int64, val float64, ts time.Time) error {
-	numericVal := pgtype.Numeric{}
-	if err := numericVal.Scan(fmt.Sprintf("%f", val)); err != nil {
-		return err
-	}
-	var lastReading pgtype.Timestamptz
-	lastReading.Time = ts
-	lastReading.Valid = true
-	return r.queries.UpdateIoTSensorReading(ctx, sqlc.UpdateIoTSensorReadingParams{
-		ID:               sensorID,
-		CompanyID:        companyID,
-		LastReadingAt:    lastReading,
-		LastReadingValue: numericVal,
-	})
-}
-
 func (r *Repository) CreatePredictiveModel(ctx context.Context, model PredictiveModel) (int64, error) {
 	acc := pgtype.Numeric{}
 	if err := acc.Scan(fmt.Sprintf("%f", model.Accuracy)); err != nil {

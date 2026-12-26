@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -68,8 +70,6 @@ type ServiceRepository interface {
 	InsertWorkOrderSparePart(ctx context.Context, req AddSparePartRequest) (WorkOrderSparePart, error)
 	GetIoTSensor(ctx context.Context, id, companyID int64) (IoTSensor, error)
 	CreateIoTSensor(ctx context.Context, sensor IoTSensor) (int64, error)
-	InsertIoTReadingAt(ctx context.Context, companyID, sensorID int64, value float64, timestamp time.Time) (int64, error)
-	UpdateIoTSensorReading(ctx context.Context, companyID, sensorID int64, val float64, ts time.Time) error
 	CreatePredictiveModel(ctx context.Context, model PredictiveModel) (int64, error)
 	CreatePredictiveAlert(ctx context.Context, alert PredictiveAlert) (int64, error)
 	ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]PredictiveAnomaly, error)
@@ -1187,8 +1187,8 @@ func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, acto
 	if actorID <= 0 {
 		return IoTReading{}, errActorRequired
 	}
-	if math.IsNaN(reading.Value) || math.IsInf(reading.Value, 0) {
-		return IoTReading{}, errors.New("cmms: IoT reading must be finite")
+	if wrong := checkValue(reading.Value); wrong != "" {
+		return IoTReading{}, errors.New("cmms: " + wrong)
 	}
 	sensor, err := s.repo.GetIoTSensor(ctx, reading.SensorID, reading.CompanyID)
 	if err != nil {
@@ -1199,13 +1199,21 @@ func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, acto
 	}
 	if reading.Timestamp.IsZero() {
 		reading.Timestamp = s.now()
+	} else if wrong := shared.CheckMeasured("-", reading.Timestamp, s.now()); wrong != "" {
+		return IoTReading{}, errReadingAhead
 	}
-	reading.ID, err = s.repo.InsertIoTReadingAt(ctx, reading.CompanyID, reading.SensorID, reading.Value, reading.Timestamp)
+	err = pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM cmms_iot_sensors WHERE id=$1 AND company_id=$2 FOR UPDATE`, reading.SensorID, reading.CompanyID); err != nil {
+			return err
+		}
+		stored, err := storeReadings(ctx, tx, reading.CompanyID, []IoTReading{reading}, []*string{nil})
+		if err == nil && len(stored) == 1 {
+			reading.ID = stored[0].ID
+		}
+		return err
+	})
 	if err != nil {
 		return IoTReading{}, fmt.Errorf("cmms: insert IoT reading: %w", err)
-	}
-	if err := s.repo.UpdateIoTSensorReading(ctx, reading.CompanyID, reading.SensorID, reading.Value, reading.Timestamp); err != nil {
-		return IoTReading{}, fmt.Errorf("cmms: update IoT sensor state: %w", err)
 	}
 	reading.CompanyID = sensor.CompanyID
 	s.record(ctx, actorID, AuditEntityIoTReading, "create", reading.ID, map[string]any{"company_id": reading.CompanyID, "sensor_id": reading.SensorID, "value": reading.Value})
