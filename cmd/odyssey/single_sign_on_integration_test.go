@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -455,7 +456,7 @@ func TestSigningInLeadsToThePageThatWasOpened(t *testing.T) {
 	wrong := visitor.do(http.MethodPost, "/auth/login", url.Values{"email": {f.email("ann")}, "password": {"wrong"}, "open": {"/finance/ar/invoices/7"}}, nil)
 	require.Contains(t, wrong.Body.String(), `name="open" value="/finance/ar/invoices/7"`, "also after a mistake")
 	require.Equal(t, "/finance/ar/invoices/7?x=1", enter("/finance/ar/invoices/7?x=1"))
-	for _, elsewhere := range []string{"", "//evil.test", `/\evil.test`, "https://evil.test/", "/\t/evil.test", "javascript:alert(1)", "/auth/logout", " /x", "/x/../auth/login#invitation=T", "/./auth/logout", "/?x=1"} {
+	for _, elsewhere := range []string{"", "//evil.test", `/\evil.test`, "https://evil.test/", "/\t/evil.test", "javascript:alert(1)", "/auth/logout", " /x", "/x/../auth/login#invitation=T", "/./auth/logout", "/?x=1", "/mrp/analytics/export.csv?a=1", "/finance/ar/invoices/7/pdf"} {
 		require.Equal(t, "/", enter(elsewhere), elsewhere)
 	}
 	require.NotContains(t, visitor.do(http.MethodGet, "/auth/login?open="+url.QueryEscape("//evil.test"), nil, html).Body.String(), "evil.test")
@@ -476,6 +477,13 @@ func TestSigningInLeadsToThePageThatWasOpened(t *testing.T) {
 	visitor.open(t)
 	require.Equal(t, "/auth/mfa/verify", visitor.do(http.MethodPost, "/auth/login", url.Values{"email": {f.email("ann")}, "password": {suitePassword}, "open": {"/profile?x=1"}}, nil).Header().Get("Location"))
 	visitor.csrf = csrfInput.FindStringSubmatch(show(t, visitor, "/auth/mfa/verify"))[1]
+	// Too late, and again.
+	f.agePending(visitor)
+	require.Equal(t, "/auth/login?open="+url.QueryEscape("/profile?x=1"), visitor.do(http.MethodPost, "/auth/mfa/verify", url.Values{"code": {code(30 * time.Second)}}, nil).Header().Get("Location"))
+	visitor = &sweepClient{handler: f.router, peer: &f.peer}
+	visitor.open(t)
+	visitor.do(http.MethodPost, "/auth/login", url.Values{"email": {f.email("ann")}, "password": {suitePassword}, "open": {"/profile?x=1"}}, nil)
+	visitor.csrf = csrfInput.FindStringSubmatch(show(t, visitor, "/auth/mfa/verify"))[1]
 	require.Equal(t, "/profile?x=1", visitor.do(http.MethodPost, "/auth/mfa/verify", url.Values{"code": {code(30 * time.Second)}}, nil).Header().Get("Location"))
 }
 
@@ -484,4 +492,17 @@ func show(t *testing.T, c *sweepClient, path string) string {
 	w := c.do(http.MethodGet, path, nil, http.Header{"Accept": {"text/html"}})
 	require.Equal(t, http.StatusOK, w.Code, path)
 	return w.Body.String()
+}
+
+// agePending lets the password of a visitor be entered an hour ago.
+func (f *httpSuite) agePending(c *sweepClient) {
+	f.t.Helper()
+	client := redis.NewClient(&redis.Options{Addr: f.redis})
+	defer func() { _ = client.Close() }()
+	key := "session:" + c.cookie.Value
+	session, err := client.Get(f.t.Context(), key).Result()
+	require.NoError(f.t, err)
+	since := regexp.MustCompile(`"mfa_pending_since":"\d+"`)
+	require.Regexp(f.t, since, session)
+	require.NoError(f.t, client.Set(f.t.Context(), key, since.ReplaceAllString(session, fmt.Sprintf(`"mfa_pending_since":"%d"`, time.Now().Add(-time.Hour).Unix())), time.Hour).Err())
 }

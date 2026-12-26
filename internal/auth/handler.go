@@ -232,9 +232,22 @@ func pending(sess *shared.Session) (userID int64, epoch int32, ok bool) {
 	return userID, int32(at), true
 }
 
+func stillPending(sess *shared.Session) bool {
+	_, _, ok := pending(sess)
+	return ok
+}
+
+// againFor is where somebody begins again whose second step took too long, with the page that they wanted.
+func againFor(sess *shared.Session) string {
+	if sess == nil {
+		return "/auth/login"
+	}
+	return shared.SignInFor(sess.Get(mfaPendingOpen))
+}
+
 func (h *Handler) showMFAVerify(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := pending(shared.SessionFromContext(r.Context())); !ok {
-		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
+	if sess := shared.SessionFromContext(r.Context()); !stillPending(sess) {
+		http.Redirect(w, r, againFor(sess), http.StatusSeeOther)
 		return
 	}
 	h.render(w, r, http.StatusOK, "pages/mfa_verify.html", "Verifikasi dua langkah", nil)
@@ -247,7 +260,7 @@ func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(ctx)
 	userID, epoch, ok := pending(sess)
 	if !ok {
-		h.back(w, r, "/auth/login", "error", "Masukkan password sekali lagi / Enter your password again")
+		h.back(w, r, againFor(sess), "error", "Masukkan password sekali lagi / Enter your password again")
 		return
 	}
 	method, open := "", sess.Get(mfaPendingOpen)

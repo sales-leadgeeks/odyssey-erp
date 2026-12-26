@@ -177,7 +177,8 @@ to know one redirect address only, the one that the page shows.
   tax adviser has to agree that it may (decision 89).
 - Decide with the accountant who revalues foreign currencies at the end of a month (`finance.fx.revalue`, only
   administrators at first), and check the accounts `fx.revaluation.gain` and `fx.revaluation.loss` in the account
-  mapping. Bank accounts in foreign currencies are not included (backlog F-83).
+  mapping. Bank accounts in foreign currencies are not included (backlog F-83). Whoever has `finance.fx.view` sees
+  on that page what customers and suppliers owe in foreign currencies.
 - Going back to the release before migration 000214: first choose "None" on drafts whose type is withheld
   with the invoice, and wait until the tax page lists no document as outstanding. The earlier release
   would record their tax without a journal, or twice.

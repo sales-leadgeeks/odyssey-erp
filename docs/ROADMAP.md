@@ -209,8 +209,8 @@ depreciation, disposal accounting, and worker scheduling are implemented.
 |---------|-------------|----------|
 | Auto FX Rate | Fetch daily rates from configurable provider | ✅ Implemented |
 | Realized Gain/Loss | Calculate on AR/AP payment allocations | ✅ Implemented |
-| Unrealized Gain/Loss | Revalue outstanding invoices | ✅ Implemented |
-| Currency Revaluation | Month-end job with reversal model | ✅ Implemented |
+| Unrealized Gain/Loss | Revalue outstanding invoices and unused money | ✅ Implemented |
+| Currency Revaluation | Page at month end, with reversal on the next day | ✅ Implemented |
 
 ### Technical Notes
 - Consolidation continues using monthly `fx_rates`; transaction FX uses `fx_daily_rates`.

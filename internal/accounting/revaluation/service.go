@@ -160,7 +160,8 @@ type DBTX interface {
 }
 
 // Open returns what a company had open in foreign currencies at the end of a day, whatever has happened since, without a
-// rate. As in the ageing (sql/queries/aging.sql), PAID counts as settled: invoices of earlier releases may be paid
+// rate. An amount is below zero where a later day has put in order what was recorded before it; the ledger has it as well.
+// As in the ageing (sql/queries/aging.sql), PAID counts as settled: invoices of earlier releases may be paid
 // without a row that says with what.
 func Open(ctx context.Context, db DBTX, companyID int64, day time.Time) ([]Line, error) {
 	rows, err := db.Query(ctx, `
@@ -169,21 +170,21 @@ FROM ar_invoices i JOIN customers c ON c.id=i.customer_id JOIN companies co ON c
 CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$2::date),0) AS open FROM (
 	SELECT a.amount,COALESCE(a.applied_on,p.paid_at::date) AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE a.ar_invoice_id=i.id
 	UNION ALL SELECT a.amount,COALESCE(n.posted_at,a.created_at)::date FROM ar_credit_note_allocations a JOIN ar_credit_notes n ON n.id=a.ar_credit_note_id WHERE a.ar_invoice_id=i.id) x) o
-WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND o.open>0
+WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND o.open<>0
 UNION ALL
 SELECT 'AP_INVOICE',i.id,i.number,s.name,i.currency,o.open::text,ROUND(o.open*COALESCE(NULLIF(i.fx_rate,0),1),2)::text,COALESCE(i.fx_rate,0)=0 OR i.fx_rate=1 AND i.fx_rate_source='INTERNAL'
 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN companies co ON co.id=COALESCE(i.company_id,s.company_id)
 CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$2::date),0) AS open FROM (
 	SELECT a.amount,COALESCE(a.applied_on,p.paid_at) AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.ap_invoice_id=i.id
 	UNION ALL SELECT a.amount,COALESCE(n.posted_at,a.created_at)::date FROM ap_debit_note_allocations a JOIN ap_debit_notes n ON n.id=a.ap_debit_note_id WHERE a.ap_invoice_id=i.id) x) o
-WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND o.open>0
+WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND o.open<>0
 UNION ALL
 SELECT CASE u.side WHEN 'ar' THEN 'AR_CREDIT' ELSE 'AP_CREDIT' END,u.payment_id,
 	COALESCE(CASE u.side WHEN 'ar' THEN (SELECT p.number FROM ar_payments p WHERE p.id=u.payment_id) ELSE (SELECT p.number FROM ap_payments p WHERE p.id=u.payment_id) END,''),
 	COALESCE(CASE u.side WHEN 'ar' THEN (SELECT c.name FROM customers c WHERE c.id=u.party_id) ELSE (SELECT s.name FROM suppliers s WHERE s.id=u.party_id) END,''),
 	u.currency,u.amount::text,ROUND(u.amount*u.rate,2)::text,
 	CASE u.side WHEN 'ar' THEN (SELECT COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL' FROM ar_payments p WHERE p.id=u.payment_id) ELSE (SELECT COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL' FROM ap_payments p WHERE p.id=u.payment_id) END
-FROM unused_money($2::date) u JOIN companies co ON co.id=u.company_id WHERE co.id=$1 AND u.currency<>COALESCE(co.base_currency,'IDR') AND u.amount>0
+FROM unused_money($2::date) u JOIN companies co ON co.id=u.company_id WHERE co.id=$1 AND u.currency<>COALESCE(co.base_currency,'IDR') AND u.amount<>0
 ORDER BY kind,currency,party,number`, companyID, day)
 	if err != nil {
 		return nil, err
@@ -269,7 +270,7 @@ type Month struct {
 
 const months = `SELECT p.id,p.code,p.start_date,p.end_date,ledger_period_status(p.id,ARRAY[$1::bigint])='OPEN',COALESCE(r.id,0),COALESCE(r.gain,0)::text,COALESCE(r.loss,0)::text,COALESCE(c.base_currency,'IDR')
 	FROM periods p JOIN companies c ON c.id=$1 LEFT JOIN fx_revaluation_runs r ON r.company_id=c.id AND r.period_id=p.id AND r.undone_at IS NULL
-	WHERE p.end_date<=CURRENT_DATE AND p.id=ledger_period_of($1,p.end_date)`
+	WHERE p.end_date<CURRENT_DATE AND p.id=ledger_period_of($1,p.end_date)`
 
 // Months returns the last two years of a company, the latest month first.
 func (s *Service) Months(ctx context.Context, companyID int64) ([]Month, error) {
@@ -313,6 +314,11 @@ func (s *Service) Post(ctx context.Context, companyID, actorID, periodID int64) 
 		return 0, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Both months first, the earlier one before the later, as every journal does. All companies share them, and the run
+		// would only take a weaker lock that two of them could hold. Nothing is recorded in them meanwhile.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM periods WHERE id IN (ledger_period_of($1,$2::date),ledger_period_of($1,$2::date+1)) ORDER BY start_date,id FOR UPDATE`, companyID, over.End); err != nil {
+			return err
+		}
 		m, err := month(ctx, tx, companyID, periodID)
 		if err != nil {
 			return err

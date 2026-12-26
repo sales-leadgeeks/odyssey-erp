@@ -44,7 +44,7 @@ func TestOverdueRemindersFollowTheCompanyInterval(t *testing.T) {
 	invoice := func(name string, interval any, email string, dueDays int, total, credited float64) int64 {
 		company := id(`INSERT INTO companies(code,name,ar_reminder_interval_days) VALUES($1,'Co <b>',$2) RETURNING id`, name+suffix, interval)
 		customer := id(`INSERT INTO customers(code,name,company_id,created_by,email) VALUES($1,'Cust <i>',$2,$3,$4) RETURNING id`, name+suffix, company, user, email)
-		inv := id(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at) VALUES($1,$2,$3,'POSTED',NOW()+make_interval(days=>$4)) RETURNING id`, name+"-"+suffix, customer, total, dueDays)
+		inv := id(`INSERT INTO ar_invoices(number,customer_id,total,status,due_at) VALUES($1,$2,$3,'POSTED',(NOW() AT TIME ZONE 'Asia/Jakarta')::date+$4::int) RETURNING id`, name+"-"+suffix, customer, total, dueDays)
 		if credited > 0 {
 			payment := id(`INSERT INTO ar_payments(number,ar_invoice_id,amount,paid_at,method) VALUES($1,$2,$3,NOW(),'BANK') RETURNING id`, "PAY-"+name+suffix, inv, credited)
 			_, err := pool.Exec(ctx, `INSERT INTO ar_payment_allocations(ar_payment_id,ar_invoice_id,amount) VALUES($1,$2,$3)`, payment, inv, credited)

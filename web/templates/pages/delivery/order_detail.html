@@ -119,8 +119,8 @@
                                 <tr>
                                     <th width="50">#</th>
                                     <th>Produk / Product</th>
-                                    <th class="text-right">Dipesan / Ordered</th>
-                                    <th class="text-right">Dikirim / Delivered</th>
+                                    <th class="numeric-right">Dipesan / Ordered</th>
+                                    <th class="numeric-right">Dikirim / Delivered</th>
                                     <th>Satuan / Unit</th>
                                     <th>Catatan / Notes</th>
                                 </tr>
@@ -133,8 +133,8 @@
                                         <div class="font-medium" data-verbatim>{{ .ProductName }}</div>
                                         <div class="text-xs text-muted" data-verbatim>{{ .ProductCode }}</div>
                                     </td>
-                                    <td class="text-right numeric text-muted">{{ formatQuantity .SOLineQuantity }}</td>
-                                    <td class="text-right numeric font-bold text-primary">{{ formatQuantity .QuantityToDeliver }}</td>
+                                    <td class="numeric-right text-muted">{{ formatQuantity .SOLineQuantity }}</td>
+                                    <td class="numeric-right font-bold text-primary">{{ formatQuantity .QuantityToDeliver }}</td>
                                     <td>{{ or .UOM "-" }}</td>
                                     <td class="text-sm text-secondary" data-verbatim>{{ if .Notes }}{{ .Notes }}{{ else }}-{{ end }}</td>
                                 </tr>

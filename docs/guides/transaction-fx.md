@@ -80,7 +80,7 @@ what the ledger carries, once for each month:
   `ap.payment.ap`, with gains on `fx.revaluation.gain` and losses on `fx.revaluation.loss`;
 - its opposite on the next day, so that payments of the next month are booked against the original rates.
 
-The month and the next one have to be open. What was valued stays with the run
+The month has to be over, and it and the next one have to be open. What was valued stays with the run
 (`fx_revaluation_runs`, `fx_revaluation_lines`). If documents or rates of the month change afterwards, the
 page of the run says so; undo it with a reason and post it again. On the last day of the month the
 control accounts differ from the ageing by the revaluation, as the ageing is at the rates of the documents.

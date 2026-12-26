@@ -1281,7 +1281,7 @@ const (
 )
 
 // processingLockKey namespaces the advisory lock key so it cannot collide with
-// raw-ID advisory keys used elsewhere (internal/fx/revaluation_repository.go).
+// raw-ID advisory keys used elsewhere.
 func processingLockKey(invoiceID int64) int64 {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(processingLockNamespace + strconv.FormatInt(invoiceID, 10)))

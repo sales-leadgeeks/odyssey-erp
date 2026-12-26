@@ -2,8 +2,10 @@
 -- what it valued.
 --
 -- The tables of 000053 for this were never written by the program, only by a test. They are dropped, and the migration
--- stops if they hold something after all:
---   SELECT COUNT(*) FROM fx_revaluations;
+-- stops if they hold something after all, such as rows of that test:
+--   SELECT * FROM fx_revaluations; SELECT * FROM fx_revaluation_reversals; SELECT * FROM fx_revaluation_idempotency;
+-- Look at the rows, delete them if nobody needs them, tell the tool that it stands at 215 (migrate force 215), and
+-- migrate again.
 --
 -- Locks: ACCESS EXCLUSIVE on the three tables that are dropped, which nothing reads.
 DO $$
@@ -41,7 +43,7 @@ CREATE TABLE fx_revaluation_lines (
     number TEXT NOT NULL,
     party TEXT NOT NULL,
     currency TEXT NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
-    amount NUMERIC(20, 2) NOT NULL CHECK (amount > 0 AND amount <> 'NaN'),
+    amount NUMERIC(20, 2) NOT NULL CHECK (amount <> 0 AND amount <> 'NaN'),
     carried NUMERIC(20, 2) NOT NULL CHECK (carried <> 'NaN'),
     rate NUMERIC(20, 10) NOT NULL CHECK (rate > 0 AND rate <> 'NaN'),
     rate_date DATE NOT NULL,
