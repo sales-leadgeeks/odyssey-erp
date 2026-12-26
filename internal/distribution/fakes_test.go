@@ -396,17 +396,17 @@ func (g *fakeShipmentGateway) GetShipmentLines(_ context.Context, shipmentID int
 	return g.lines[shipmentID], nil
 }
 
-func (g *fakeShipmentGateway) DispatchShipment(_ context.Context, shipmentID int64, _, _, _ *int64, _ *string) error {
+func (g *fakeShipmentGateway) DispatchShipment(_ context.Context, _, shipmentID int64, _, _, _ *int64, _ *string) error {
 	g.statuses[shipmentID] = "DISPATCHED"
 	return nil
 }
 
-func (g *fakeShipmentGateway) MarkShipmentInTransit(_ context.Context, shipmentID int64) error {
+func (g *fakeShipmentGateway) MarkShipmentInTransit(_ context.Context, _, shipmentID int64) error {
 	g.statuses[shipmentID] = "IN_TRANSIT"
 	return nil
 }
 
-func (g *fakeShipmentGateway) MarkShipmentDelivered(_ context.Context, shipmentID int64, _ time.Time) error {
+func (g *fakeShipmentGateway) MarkShipmentDelivered(_ context.Context, _, shipmentID int64, _ time.Time) error {
 	g.statuses[shipmentID] = "DELIVERED"
 	return nil
 }
@@ -420,6 +420,6 @@ func (g *fakeInventoryGateway) PostAdjustments(_ context.Context, inputs []Inven
 	return nil
 }
 
-func (g *fakeShipmentGateway) VehicleType(context.Context, int64) (string, error) {
+func (g *fakeShipmentGateway) VehicleType(context.Context, int64, int64) (string, error) {
 	return "TRUCK", nil
 }

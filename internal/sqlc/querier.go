@@ -345,7 +345,7 @@ type Querier interface {
 	GetByDocNumber(ctx context.Context, arg GetByDocNumberParams) (DeliveryOrder, error)
 	GetByID(ctx context.Context, id int64) (DeliveryOrder, error)
 	GetCAPA(ctx context.Context, arg GetCAPAParams) (Capa, error)
-	GetCarrier(ctx context.Context, id int64) (Carrier, error)
+	GetCarrier(ctx context.Context, arg GetCarrierParams) (Carrier, error)
 	GetCarrierApplicableRateCard(ctx context.Context, arg GetCarrierApplicableRateCardParams) (CarrierRateCard, error)
 	// =============================================================================
 	// CATEGORIES (id, code, name, created_at, updated_at, parent_id nullable)
@@ -374,8 +374,8 @@ type Querier interface {
 	GetDocumentReviewStep(ctx context.Context, id int64) (DocumentReviewStep, error)
 	GetDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (GetDocumentSignatureChallengeRow, error)
 	GetDocumentVersion(ctx context.Context, id int64) (GetDocumentVersionRow, error)
-	GetDriver(ctx context.Context, id int64) (Driver, error)
-	GetFleet(ctx context.Context, id int64) (Fleet, error)
+	GetDriver(ctx context.Context, arg GetDriverParams) (Driver, error)
+	GetFleet(ctx context.Context, arg GetFleetParams) (Fleet, error)
 	GetFreightCharge(ctx context.Context, arg GetFreightChargeParams) (FreightCharge, error)
 	GetFreightCostCenter(ctx context.Context, arg GetFreightCostCenterParams) (GetFreightCostCenterRow, error)
 	GetFreightCostCenterByCode(ctx context.Context, arg GetFreightCostCenterByCodeParams) (GetFreightCostCenterByCodeRow, error)
@@ -444,7 +444,7 @@ type Querier interface {
 	GetRateCard(ctx context.Context, arg GetRateCardParams) (RateCard, error)
 	GetReportingDataset(ctx context.Context, arg GetReportingDatasetParams) (ReportingDataset, error)
 	GetRole(ctx context.Context, id int64) (Role, error)
-	GetRouteOptimizationJob(ctx context.Context, id int64) (LogisticsRouteOptimizationJob, error)
+	GetRouteOptimizationJob(ctx context.Context, arg GetRouteOptimizationJobParams) (LogisticsRouteOptimizationJob, error)
 	GetRouteSequences(ctx context.Context, optimizationJobID int64) ([]LogisticsRouteSequence, error)
 	GetRun(ctx context.Context, id int64) (GetRunRow, error)
 	GetSPCChart(ctx context.Context, arg GetSPCChartParams) (QmsSpcChart, error)
@@ -456,7 +456,7 @@ type Querier interface {
 	GetSalesOrderByDocNumber(ctx context.Context, arg GetSalesOrderByDocNumberParams) (SalesOrder, error)
 	GetSalesOrderDetails(ctx context.Context, id int64) (GetSalesOrderDetailsRow, error)
 	GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error)
-	GetShipment(ctx context.Context, id int64) (Shipment, error)
+	GetShipment(ctx context.Context, arg GetShipmentParams) (Shipment, error)
 	GetSnapshot(ctx context.Context, id int64) (GetSnapshotRow, error)
 	GetSparePart(ctx context.Context, arg GetSparePartParams) (SparePart, error)
 	GetStockBalance(ctx context.Context, arg GetStockBalanceParams) (InventoryBalance, error)
@@ -486,7 +486,7 @@ type Querier interface {
 	GetTreasuryPaymentBatch(ctx context.Context, id int64) (TreasuryPaymentBatch, error)
 	GetTreasuryPaymentPolicy(ctx context.Context, companyID int64) (TreasuryPaymentPolicy, error)
 	GetTreasurySupplierBankAccount(ctx context.Context, id int64) (TreasurySupplierBankAccount, error)
-	GetTrip(ctx context.Context, id int64) (Trip, error)
+	GetTrip(ctx context.Context, arg GetTripParams) (Trip, error)
 	// =============================================================================
 	// UNITS (id, code, name, created_at, updated_at)
 	// =============================================================================
@@ -494,7 +494,7 @@ type Querier interface {
 	GetUnprocessedInboxEvents(ctx context.Context, arg GetUnprocessedInboxEventsParams) ([]ConnectorInboxEvent, error)
 	GetUnpublishedOutboxEvents(ctx context.Context, arg GetUnpublishedOutboxEventsParams) ([]GetUnpublishedOutboxEventsRow, error)
 	GetVarianceSnapshot(ctx context.Context, id int64) (GetVarianceSnapshotRow, error)
-	GetVehicle(ctx context.Context, id int64) (Vehicle, error)
+	GetVehicle(ctx context.Context, arg GetVehicleParams) (Vehicle, error)
 	// =============================================================================
 	// WAREHOUSES (id, branch_id, code, name, address, created_at, updated_at)
 	// =============================================================================

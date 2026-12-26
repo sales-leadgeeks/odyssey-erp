@@ -39,7 +39,7 @@ type CreateCarrierRequest struct {
 
 // CreateCarrierHandler creates a new carrier
 func (h *Handler) CreateCarrierHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1) // Default CompanyID
+	companyID := currentCompany(r)
 	userID := int64(1)
 
 	var req CreateCarrierRequest
@@ -80,7 +80,7 @@ func (h *Handler) CreateCarrierHandler(w http.ResponseWriter, r *http.Request) {
 
 // ListCarriersHandler lists all carriers for a company
 func (h *Handler) ListCarriersHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 
 	var statusFilter *CarrierStatus
 	if s := r.URL.Query().Get("status"); s != "" {
@@ -106,16 +106,9 @@ func (h *Handler) GetCarrierHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	carrier, err := h.service.repo.GetCarrier(r.Context(), carrierID)
+	carrier, err := h.service.repo.GetCarrier(r.Context(), currentCompany(r), carrierID)
 	if err != nil {
 		JSONError(w, "carrier not found", http.StatusNotFound)
-		return
-	}
-
-	// Verify company matches
-	companyID := int64(1)
-	if carrier.CompanyID != companyID {
-		JSONError(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
@@ -137,7 +130,7 @@ type CreateFleetRequest struct {
 
 // CreateFleetHandler creates a new fleet
 func (h *Handler) CreateFleetHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 	userID := int64(1)
 
 	var req CreateFleetRequest
@@ -167,7 +160,7 @@ func (h *Handler) CreateFleetHandler(w http.ResponseWriter, r *http.Request) {
 
 // ListFleetsHandler lists all fleets for a company
 func (h *Handler) ListFleetsHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 
 	fleets, err := h.service.repo.ListFleets(r.Context(), companyID)
 	if err != nil {
@@ -195,7 +188,7 @@ type RegisterVehicleRequest struct {
 
 // RegisterVehicleHandler registers a new vehicle
 func (h *Handler) RegisterVehicleHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 	userID := int64(1)
 
 	var req RegisterVehicleRequest
@@ -266,7 +259,7 @@ type RegisterDriverRequest struct {
 
 // RegisterDriverHandler registers a new driver
 func (h *Handler) RegisterDriverHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 	userID := int64(1)
 
 	var req RegisterDriverRequest
@@ -308,7 +301,7 @@ func (h *Handler) RegisterDriverHandler(w http.ResponseWriter, r *http.Request) 
 
 // ListDriversHandler lists all drivers for a company
 func (h *Handler) ListDriversHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 
 	var statusFilter *DriverStatus
 	if s := r.URL.Query().Get("status"); s != "" {
@@ -345,7 +338,7 @@ type CreateShipmentRequest struct {
 
 // CreateShipmentHandler creates a new shipment
 func (h *Handler) CreateShipmentHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 	userID := int64(1)
 
 	var req CreateShipmentRequest
@@ -398,7 +391,7 @@ func (h *Handler) CreateShipmentHandler(w http.ResponseWriter, r *http.Request) 
 
 // ListShipmentsHandler lists all shipments for a company
 func (h *Handler) ListShipmentsHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 
 	var statusFilter *ShipmentStatus
 	if s := r.URL.Query().Get("status"); s != "" {
@@ -424,15 +417,9 @@ func (h *Handler) GetShipmentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	shipment, err := h.service.repo.GetShipment(r.Context(), shipmentID)
+	shipment, err := h.service.repo.GetShipment(r.Context(), currentCompany(r), shipmentID)
 	if err != nil {
 		JSONErrorFrom(w, err, http.StatusNotFound)
-		return
-	}
-
-	companyID := int64(1)
-	if shipment.CompanyID != companyID {
-		JSONError(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
@@ -468,7 +455,7 @@ func (h *Handler) DispatchShipmentHandler(w http.ResponseWriter, r *http.Request
 		cst = &t
 	}
 
-	err = h.service.DispatchShipment(r.Context(), shipmentID, req.VehicleID, req.DriverID, req.CarrierID, cst)
+	err = h.service.DispatchShipment(r.Context(), currentCompany(r), shipmentID, req.VehicleID, req.DriverID, req.CarrierID, cst)
 	if err != nil {
 		JSONErrorFrom(w, err, http.StatusInternalServerError)
 		return
@@ -486,7 +473,7 @@ func (h *Handler) TrackShipmentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tracking, err := h.service.GetShipmentTracking(r.Context(), shipmentID)
+	tracking, err := h.service.GetShipmentTracking(r.Context(), currentCompany(r), shipmentID)
 	if err != nil {
 		JSONErrorFrom(w, err, http.StatusInternalServerError)
 		return
@@ -510,7 +497,7 @@ type PlanTripRequest struct {
 
 // PlanTripHandler creates a new trip
 func (h *Handler) PlanTripHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 	userID := int64(1)
 
 	var req PlanTripRequest
@@ -559,7 +546,7 @@ func (h *Handler) PlanTripHandler(w http.ResponseWriter, r *http.Request) {
 
 // ListTripsHandler lists all active trips for a company
 func (h *Handler) ListTripsHandler(w http.ResponseWriter, r *http.Request) {
-	companyID := int64(1)
+	companyID := currentCompany(r)
 
 	var statusFilter *TripStatus
 	if s := r.URL.Query().Get("status"); s != "" {
@@ -585,15 +572,9 @@ func (h *Handler) GetTripHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	trip, err := h.service.repo.GetTrip(r.Context(), tripID)
+	trip, err := h.service.repo.GetTrip(r.Context(), currentCompany(r), tripID)
 	if err != nil {
 		JSONErrorFrom(w, err, http.StatusNotFound)
-		return
-	}
-
-	companyID := int64(1)
-	if trip.CompanyID != companyID {
-		JSONError(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
@@ -634,7 +615,7 @@ func (h *Handler) AddTripStopHandler(w http.ResponseWriter, r *http.Request) {
 		JSONError(w, "invalid trip id", http.StatusBadRequest)
 		return
 	}
-	companyID := int64(1)
+	companyID := currentCompany(r)
 
 	var req AddTripStopRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -684,7 +665,7 @@ func (h *Handler) DispatchTripHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.service.DispatchTrip(r.Context(), tripID)
+	err = h.service.DispatchTrip(r.Context(), currentCompany(r), tripID)
 	if err != nil {
 		JSONErrorFrom(w, err, http.StatusInternalServerError)
 		return
@@ -696,6 +677,12 @@ func (h *Handler) DispatchTripHandler(w http.ResponseWriter, r *http.Request) {
 // ═══════════════════════════════════════════════════════════════════════════
 // HELPER RESPONSE TYPES
 // ═══════════════════════════════════════════════════════════════════════════
+
+// currentCompany is the active company of the session, 0 without one.
+func currentCompany(r *http.Request) int64 {
+	companyID, _ := shared.CompanyIDFromContext(r.Context())
+	return companyID
+}
 
 type ErrorResponse struct {
 	Error   string `json:"error"`

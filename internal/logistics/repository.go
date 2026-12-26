@@ -15,9 +15,9 @@ import (
 type Repository interface {
 	// Carriers
 	CreateCarrier(ctx context.Context, input CreateCarrierInput) (int64, error)
-	GetCarrier(ctx context.Context, carrierID int64) (*Carrier, error)
+	GetCarrier(ctx context.Context, companyID, carrierID int64) (*Carrier, error)
 	ListCarriers(ctx context.Context, companyID int64, status *CarrierStatus) ([]*Carrier, error)
-	UpdateCarrierStatus(ctx context.Context, carrierID int64, status CarrierStatus) error
+	UpdateCarrierStatus(ctx context.Context, companyID, carrierID int64, status CarrierStatus) error
 
 	// Rate Cards
 	CreateRateCard(ctx context.Context, input CreateRateCardInput) (int64, error)
@@ -26,30 +26,30 @@ type Repository interface {
 
 	// Fleets
 	CreateFleet(ctx context.Context, input CreateFleetInput) (int64, error)
-	GetFleet(ctx context.Context, fleetID int64) (*Fleet, error)
+	GetFleet(ctx context.Context, companyID, fleetID int64) (*Fleet, error)
 	ListFleets(ctx context.Context, companyID int64) ([]*Fleet, error)
-	UpdateFleetStatus(ctx context.Context, fleetID int64, status FleetStatus) error
+	UpdateFleetStatus(ctx context.Context, companyID, fleetID int64, status FleetStatus) error
 
 	// Vehicles
 	CreateVehicle(ctx context.Context, input CreateVehicleInput) (int64, error)
-	GetVehicle(ctx context.Context, vehicleID int64) (*Vehicle, error)
+	GetVehicle(ctx context.Context, companyID, vehicleID int64) (*Vehicle, error)
 	ListVehiclesByFleet(ctx context.Context, fleetID int64) ([]*Vehicle, error)
 	ListAvailableVehicles(ctx context.Context, companyID int64) ([]*Vehicle, error)
-	UpdateVehicleStatus(ctx context.Context, vehicleID int64, status VehicleStatus) error
+	UpdateVehicleStatus(ctx context.Context, companyID, vehicleID int64, status VehicleStatus) error
 
 	// Drivers
 	CreateDriver(ctx context.Context, input CreateDriverInput) (int64, error)
-	GetDriver(ctx context.Context, driverID int64) (*Driver, error)
+	GetDriver(ctx context.Context, companyID, driverID int64) (*Driver, error)
 	ListDrivers(ctx context.Context, companyID int64, status *DriverStatus) ([]*Driver, error)
 	ListAvailableDrivers(ctx context.Context, companyID int64) ([]*Driver, error)
-	UpdateDriverStatus(ctx context.Context, driverID int64, status DriverStatus) error
+	UpdateDriverStatus(ctx context.Context, companyID, driverID int64, status DriverStatus) error
 
 	// Shipments
 	CreateShipment(ctx context.Context, input CreateShipmentInput) (int64, error)
-	GetShipment(ctx context.Context, shipmentID int64) (*Shipment, error)
+	GetShipment(ctx context.Context, companyID, shipmentID int64) (*Shipment, error)
 	ListShipments(ctx context.Context, companyID int64, status *ShipmentStatus) ([]*Shipment, error)
-	UpdateShipmentStatus(ctx context.Context, shipmentID int64, status ShipmentStatus) error
-	UpdateShipmentDispatch(ctx context.Context, shipmentID int64, vehicleID *int64, driverID *int64, carrierID *int64, carrierService *CarrierServiceType) error
+	UpdateShipmentStatus(ctx context.Context, companyID, shipmentID int64, status ShipmentStatus) error
+	UpdateShipmentDispatch(ctx context.Context, companyID, shipmentID int64, vehicleID *int64, driverID *int64, carrierID *int64, carrierService *CarrierServiceType) error
 
 	// Shipment Lines
 	AddShipmentLine(ctx context.Context, input AddShipmentLineInput) (int64, error)
@@ -57,10 +57,10 @@ type Repository interface {
 
 	// Trips
 	CreateTrip(ctx context.Context, input CreateTripInput) (int64, error)
-	GetTrip(ctx context.Context, tripID int64) (*Trip, error)
+	GetTrip(ctx context.Context, companyID, tripID int64) (*Trip, error)
 	ListTrips(ctx context.Context, companyID int64, status *TripStatus) ([]*Trip, error)
-	UpdateTripStatus(ctx context.Context, tripID int64, status TripStatus) error
-	UpdateTripStatusAt(ctx context.Context, tripID int64, status TripStatus, at time.Time) error
+	UpdateTripStatus(ctx context.Context, companyID, tripID int64, status TripStatus) error
+	UpdateTripStatusAt(ctx context.Context, companyID, tripID int64, status TripStatus, at time.Time) error
 
 	// Trip Stops
 	AddTripStop(ctx context.Context, input AddTripStopInput) (int64, error)
@@ -69,8 +69,8 @@ type Repository interface {
 
 	// Route Optimization
 	CreateRouteOptimizationJob(ctx context.Context, job RouteOptimizationJob) (int64, error)
-	GetRouteOptimizationJob(ctx context.Context, jobID int64) (*RouteOptimizationJob, error)
-	UpdateRouteOptimizationJobStatus(ctx context.Context, jobID int64, status, errorMessage string, completedAt *time.Time) error
+	GetRouteOptimizationJob(ctx context.Context, companyID, jobID int64) (*RouteOptimizationJob, error)
+	UpdateRouteOptimizationJobStatus(ctx context.Context, companyID, jobID int64, status, errorMessage string, completedAt *time.Time) error
 	CreateRouteSequence(ctx context.Context, seq RouteSequence) (int64, error)
 	GetRouteSequences(ctx context.Context, jobID int64) ([]*RouteSequence, error)
 }
@@ -119,9 +119,9 @@ func (r *LogisticsRepository) CreateCarrier(ctx context.Context, input CreateCar
 	})
 }
 
-func (r *LogisticsRepository) GetCarrier(ctx context.Context, carrierID int64) (*Carrier, error) {
+func (r *LogisticsRepository) GetCarrier(ctx context.Context, companyID, carrierID int64) (*Carrier, error) {
 	queries := sqlc.New(r.db)
-	c, err := queries.GetCarrier(ctx, carrierID)
+	c, err := queries.GetCarrier(ctx, sqlc.GetCarrierParams{ID: carrierID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -149,11 +149,12 @@ func (r *LogisticsRepository) ListCarriers(ctx context.Context, companyID int64,
 	return res, nil
 }
 
-func (r *LogisticsRepository) UpdateCarrierStatus(ctx context.Context, carrierID int64, status CarrierStatus) error {
+func (r *LogisticsRepository) UpdateCarrierStatus(ctx context.Context, companyID, carrierID int64, status CarrierStatus) error {
 	queries := sqlc.New(r.db)
 	return queries.UpdateCarrierStatus(ctx, sqlc.UpdateCarrierStatusParams{
-		ID:     carrierID,
-		Status: string(status),
+		ID:        carrierID,
+		CompanyID: companyID,
+		Status:    string(status),
 	})
 }
 
@@ -301,9 +302,9 @@ func (r *LogisticsRepository) CreateFleet(ctx context.Context, input CreateFleet
 	})
 }
 
-func (r *LogisticsRepository) GetFleet(ctx context.Context, fleetID int64) (*Fleet, error) {
+func (r *LogisticsRepository) GetFleet(ctx context.Context, companyID, fleetID int64) (*Fleet, error) {
 	queries := sqlc.New(r.db)
-	f, err := queries.GetFleet(ctx, fleetID)
+	f, err := queries.GetFleet(ctx, sqlc.GetFleetParams{ID: fleetID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -324,11 +325,12 @@ func (r *LogisticsRepository) ListFleets(ctx context.Context, companyID int64) (
 	return res, nil
 }
 
-func (r *LogisticsRepository) UpdateFleetStatus(ctx context.Context, fleetID int64, status FleetStatus) error {
+func (r *LogisticsRepository) UpdateFleetStatus(ctx context.Context, companyID, fleetID int64, status FleetStatus) error {
 	queries := sqlc.New(r.db)
 	return queries.UpdateFleetStatus(ctx, sqlc.UpdateFleetStatusParams{
-		ID:     fleetID,
-		Status: string(status),
+		ID:        fleetID,
+		CompanyID: companyID,
+		Status:    string(status),
 	})
 }
 
@@ -400,9 +402,9 @@ func (r *LogisticsRepository) CreateVehicle(ctx context.Context, input CreateVeh
 	})
 }
 
-func (r *LogisticsRepository) GetVehicle(ctx context.Context, vehicleID int64) (*Vehicle, error) {
+func (r *LogisticsRepository) GetVehicle(ctx context.Context, companyID, vehicleID int64) (*Vehicle, error) {
 	queries := sqlc.New(r.db)
-	v, err := queries.GetVehicle(ctx, vehicleID)
+	v, err := queries.GetVehicle(ctx, sqlc.GetVehicleParams{ID: vehicleID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -437,11 +439,12 @@ func (r *LogisticsRepository) ListAvailableVehicles(ctx context.Context, company
 	return res, nil
 }
 
-func (r *LogisticsRepository) UpdateVehicleStatus(ctx context.Context, vehicleID int64, status VehicleStatus) error {
+func (r *LogisticsRepository) UpdateVehicleStatus(ctx context.Context, companyID, vehicleID int64, status VehicleStatus) error {
 	queries := sqlc.New(r.db)
 	return queries.UpdateVehicleStatus(ctx, sqlc.UpdateVehicleStatusParams{
-		ID:     vehicleID,
-		Status: string(status),
+		ID:        vehicleID,
+		CompanyID: companyID,
+		Status:    string(status),
 	})
 }
 
@@ -510,9 +513,9 @@ func (r *LogisticsRepository) CreateDriver(ctx context.Context, input CreateDriv
 	})
 }
 
-func (r *LogisticsRepository) GetDriver(ctx context.Context, driverID int64) (*Driver, error) {
+func (r *LogisticsRepository) GetDriver(ctx context.Context, companyID, driverID int64) (*Driver, error) {
 	queries := sqlc.New(r.db)
-	d, err := queries.GetDriver(ctx, driverID)
+	d, err := queries.GetDriver(ctx, sqlc.GetDriverParams{ID: driverID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -545,11 +548,12 @@ func (r *LogisticsRepository) ListAvailableDrivers(ctx context.Context, companyI
 	return r.ListDrivers(ctx, companyID, &st)
 }
 
-func (r *LogisticsRepository) UpdateDriverStatus(ctx context.Context, driverID int64, status DriverStatus) error {
+func (r *LogisticsRepository) UpdateDriverStatus(ctx context.Context, companyID, driverID int64, status DriverStatus) error {
 	queries := sqlc.New(r.db)
 	return queries.UpdateDriverStatus(ctx, sqlc.UpdateDriverStatusParams{
-		ID:     driverID,
-		Status: string(status),
+		ID:        driverID,
+		CompanyID: companyID,
+		Status:    string(status),
 	})
 }
 
@@ -613,9 +617,9 @@ func (r *LogisticsRepository) CreateShipment(ctx context.Context, input CreateSh
 	})
 }
 
-func (r *LogisticsRepository) GetShipment(ctx context.Context, shipmentID int64) (*Shipment, error) {
+func (r *LogisticsRepository) GetShipment(ctx context.Context, companyID, shipmentID int64) (*Shipment, error) {
 	queries := sqlc.New(r.db)
-	s, err := queries.GetShipment(ctx, shipmentID)
+	s, err := queries.GetShipment(ctx, sqlc.GetShipmentParams{ID: shipmentID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -643,15 +647,16 @@ func (r *LogisticsRepository) ListShipments(ctx context.Context, companyID int64
 	return res, nil
 }
 
-func (r *LogisticsRepository) UpdateShipmentStatus(ctx context.Context, shipmentID int64, status ShipmentStatus) error {
+func (r *LogisticsRepository) UpdateShipmentStatus(ctx context.Context, companyID, shipmentID int64, status ShipmentStatus) error {
 	queries := sqlc.New(r.db)
 	return queries.UpdateShipmentStatus(ctx, sqlc.UpdateShipmentStatusParams{
-		ID:     shipmentID,
-		Status: string(status),
+		ID:        shipmentID,
+		CompanyID: companyID,
+		Status:    string(status),
 	})
 }
 
-func (r *LogisticsRepository) UpdateShipmentDispatch(ctx context.Context, shipmentID int64, vehicleID *int64, driverID *int64, carrierID *int64, carrierService *CarrierServiceType) error {
+func (r *LogisticsRepository) UpdateShipmentDispatch(ctx context.Context, companyID, shipmentID int64, vehicleID *int64, driverID *int64, carrierID *int64, carrierService *CarrierServiceType) error {
 	queries := sqlc.New(r.db)
 	if carrierID != nil {
 		var cs string
@@ -660,6 +665,7 @@ func (r *LogisticsRepository) UpdateShipmentDispatch(ctx context.Context, shipme
 		}
 		return queries.AssignShipmentTransportCarrier(ctx, sqlc.AssignShipmentTransportCarrierParams{
 			ID:                 shipmentID,
+			CompanyID:          companyID,
 			CarrierID:          pgtype.Int8{Int64: *carrierID, Valid: true},
 			CarrierServiceType: pgtype.Text{String: cs, Valid: cs != ""},
 		})
@@ -667,6 +673,7 @@ func (r *LogisticsRepository) UpdateShipmentDispatch(ctx context.Context, shipme
 	if vehicleID != nil && driverID != nil {
 		return queries.AssignShipmentTransportFleet(ctx, sqlc.AssignShipmentTransportFleetParams{
 			ID:        shipmentID,
+			CompanyID: companyID,
 			VehicleID: pgtype.Int8{Int64: *vehicleID, Valid: true},
 			DriverID:  pgtype.Int8{Int64: *driverID, Valid: true},
 		})
@@ -832,9 +839,9 @@ func (r *LogisticsRepository) CreateTrip(ctx context.Context, input CreateTripIn
 	})
 }
 
-func (r *LogisticsRepository) GetTrip(ctx context.Context, tripID int64) (*Trip, error) {
+func (r *LogisticsRepository) GetTrip(ctx context.Context, companyID, tripID int64) (*Trip, error) {
 	queries := sqlc.New(r.db)
-	t, err := queries.GetTrip(ctx, tripID)
+	t, err := queries.GetTrip(ctx, sqlc.GetTripParams{ID: tripID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -862,15 +869,16 @@ func (r *LogisticsRepository) ListTrips(ctx context.Context, companyID int64, st
 	return res, nil
 }
 
-func (r *LogisticsRepository) UpdateTripStatus(ctx context.Context, tripID int64, status TripStatus) error {
+func (r *LogisticsRepository) UpdateTripStatus(ctx context.Context, companyID, tripID int64, status TripStatus) error {
 	queries := sqlc.New(r.db)
 	return queries.UpdateTripStatus(ctx, sqlc.UpdateTripStatusParams{
-		ID:     tripID,
-		Status: string(status),
+		ID:        tripID,
+		CompanyID: companyID,
+		Status:    string(status),
 	})
 }
 
-func (r *LogisticsRepository) UpdateTripStatusAt(ctx context.Context, tripID int64, status TripStatus, at time.Time) error {
+func (r *LogisticsRepository) UpdateTripStatusAt(ctx context.Context, companyID, tripID int64, status TripStatus, at time.Time) error {
 	_, err := r.db.Exec(ctx, `
 		UPDATE trips
 		SET status = $2,
@@ -883,8 +891,8 @@ func (r *LogisticsRepository) UpdateTripStatusAt(ctx context.Context, tripID int
 		        ELSE actual_end_at
 		    END,
 		    updated_at = NOW()
-		WHERE id = $1
-	`, tripID, string(status), at.UTC())
+		WHERE id = $1 AND company_id = $4
+	`, tripID, string(status), at.UTC(), companyID)
 	return err
 }
 
@@ -1024,9 +1032,9 @@ func (r *LogisticsRepository) CreateRouteOptimizationJob(ctx context.Context, jo
 	})
 }
 
-func (r *LogisticsRepository) GetRouteOptimizationJob(ctx context.Context, jobID int64) (*RouteOptimizationJob, error) {
+func (r *LogisticsRepository) GetRouteOptimizationJob(ctx context.Context, companyID, jobID int64) (*RouteOptimizationJob, error) {
 	queries := sqlc.New(r.db)
-	res, err := queries.GetRouteOptimizationJob(ctx, jobID)
+	res, err := queries.GetRouteOptimizationJob(ctx, sqlc.GetRouteOptimizationJobParams{ID: jobID, CompanyID: companyID})
 	if err != nil {
 		return nil, err
 	}
@@ -1049,7 +1057,7 @@ func (r *LogisticsRepository) GetRouteOptimizationJob(ctx context.Context, jobID
 	}, nil
 }
 
-func (r *LogisticsRepository) UpdateRouteOptimizationJobStatus(ctx context.Context, jobID int64, status, errorMessage string, completedAt *time.Time) error {
+func (r *LogisticsRepository) UpdateRouteOptimizationJobStatus(ctx context.Context, companyID, jobID int64, status, errorMessage string, completedAt *time.Time) error {
 	queries := sqlc.New(r.db)
 
 	errStr := pgtype.Text{Valid: false}
@@ -1059,6 +1067,7 @@ func (r *LogisticsRepository) UpdateRouteOptimizationJobStatus(ctx context.Conte
 
 	return queries.UpdateRouteOptimizationJobStatus(ctx, sqlc.UpdateRouteOptimizationJobStatusParams{
 		ID:           jobID,
+		CompanyID:    companyID,
 		Status:       status,
 		ErrorMessage: errStr,
 		CompletedAt:  timeToTimestamptz(completedAt),
