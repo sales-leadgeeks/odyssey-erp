@@ -637,7 +637,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskBoardPackGenerate, reflect.TypeOf(jobs.BoardPackPayload{}), "jobs/tasks.go:239"},
 	{jobs.TaskPayrollPayslipEmail, reflect.TypeOf(jobs.PayrollPayslipPayload{}), "jobs/tasks.go:117"},
 	{jobs.TypeBankFeedsSync, reflect.TypeOf(jobs.BankFeedsSyncPayload{}), "jobs/bank_feeds.go:21"},
-	{jobs.TypeBankFeedsEvent, reflect.TypeOf(jobs.BankFeedsEventPayload{}), "jobs/bank_feeds.go:25"},
+	{jobs.TypeBankFeedsEvent, reflect.TypeOf(jobs.BankFeedsEventPayload{}), "jobs/bank_feeds.go:26"},
 	{jobs.TypeCashForecastRefresh, reflect.TypeOf(jobs.CashForecastRefreshPayload{}), "jobs/cash_forecast.go:18"},
 	{jobs.TaskDocumentOCR, reflect.TypeOf(jobs.DocumentOCRPayload{}), "jobs/document_ocr.go:15"},
 	{jobs.TaskProcessAPInvoice, reflect.TypeOf(jobs.ProcessAPInvoicePayload{}), "jobs/ap_invoice.go:14"},

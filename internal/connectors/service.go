@@ -125,6 +125,7 @@ type InboxEventInput struct {
 }
 
 type OutboxCommandStateUpdate struct {
+	CompanyID   int64
 	ID          int64
 	State       string
 	NextAttempt time.Time
@@ -143,7 +144,7 @@ type OutboxRepository interface {
 	// ClaimOutboxCommand atomically claims a due, non-exhausted command: it
 	// bumps attempts and leases the row. It returns pgx.ErrNoRows when the
 	// command is owned by another run, not yet due, or exhausted.
-	ClaimOutboxCommand(ctx context.Context, id int64) (OutboxCommand, error)
+	ClaimOutboxCommand(ctx context.Context, companyID, id int64) (OutboxCommand, error)
 	// DeadLetterExhaustedOutboxCommands moves due commands whose attempts are
 	// exhausted to dead_letter and returns how many rows changed.
 	DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error)

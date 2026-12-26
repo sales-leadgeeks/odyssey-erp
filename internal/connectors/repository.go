@@ -952,8 +952,8 @@ func (r *PGRepository) GetPendingOutboxCommands(ctx context.Context, limit int32
 	return commands, nil
 }
 
-func (r *PGRepository) ClaimOutboxCommand(ctx context.Context, id int64) (OutboxCommand, error) {
-	row, err := r.queries.ClaimOutboxCommand(ctx, id)
+func (r *PGRepository) ClaimOutboxCommand(ctx context.Context, companyID, id int64) (OutboxCommand, error) {
+	row, err := r.queries.ClaimOutboxCommand(ctx, sqlc.ClaimOutboxCommandParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return OutboxCommand{}, err
 	}
@@ -966,6 +966,7 @@ func (r *PGRepository) DeadLetterExhaustedOutboxCommands(ctx context.Context) (i
 
 func (r *PGRepository) UpdateOutboxCommandState(ctx context.Context, update OutboxCommandStateUpdate) error {
 	_, err := r.queries.UpdateOutboxCommandState(ctx, sqlc.UpdateOutboxCommandStateParams{
+		CompanyID:   update.CompanyID,
 		ID:          update.ID,
 		State:       update.State,
 		NextAttempt: pgtype.Timestamptz{Time: update.NextAttempt, Valid: true},

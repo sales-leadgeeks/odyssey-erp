@@ -80,6 +80,7 @@ type CreateBankConnectionInput struct {
 }
 
 type UpdateBankConnectionStatusInput struct {
+	CompanyID    int64
 	ID           int64
 	Status       string
 	HealthStatus string
@@ -116,7 +117,8 @@ type UpdateBankFeedEventStatusInput struct {
 
 type Repository interface {
 	CreateBankConnection(ctx context.Context, input CreateBankConnectionInput) (BankConnection, error)
-	GetBankConnection(ctx context.Context, id int64) (BankConnection, error)
+	CompanyOfBankConnection(ctx context.Context, id int64) (int64, error)
+	GetBankConnection(ctx context.Context, companyID, id int64) (BankConnection, error)
 	ListBankConnections(ctx context.Context, companyID int64) ([]BankConnection, error)
 	UpdateBankConnectionStatus(ctx context.Context, input UpdateBankConnectionStatusInput) error
 
@@ -133,7 +135,7 @@ type Repository interface {
 	ClaimBankFeedEvent(ctx context.Context, id int64) (bool, error)
 	UpdateBankFeedEventStatus(ctx context.Context, input UpdateBankFeedEventStatusInput) error
 
-	GetBankAccount(ctx context.Context, id int64) (banking.BankAccount, error)
+	GetBankAccount(ctx context.Context, companyID, id int64) (banking.BankAccount, error)
 }
 
 type BankingService interface {
@@ -162,24 +164,38 @@ func NewServiceWithProviderRouter(repo Repository, bankingSvc BankingService, ro
 	}
 }
 
+// CompanyOfConnection returns whose a connection is that is known by its id alone.
+func (s *Service) CompanyOfConnection(ctx context.Context, connectionID int64) (int64, error) {
+	if s == nil || s.repo == nil {
+		return 0, errors.New("bank feed repository is not configured")
+	}
+	return s.repo.CompanyOfBankConnection(ctx, connectionID)
+}
+
+// connectionByID loads a connection for a webhook, which names no company.
+func (s *Service) connectionByID(ctx context.Context, connectionID int64) (BankConnection, error) {
+	companyID, err := s.repo.CompanyOfBankConnection(ctx, connectionID)
+	if err != nil {
+		return BankConnection{}, err
+	}
+	return s.repo.GetBankConnection(ctx, companyID, connectionID)
+}
+
 // SyncConnection orchestrates incremental syncing for all mapped accounts of a connection.
-func (s *Service) SyncConnection(ctx context.Context, connectionID int64) error {
-	if connectionID <= 0 {
-		return errors.New("connection id is required")
+func (s *Service) SyncConnection(ctx context.Context, companyID, connectionID int64) error {
+	if companyID <= 0 || connectionID <= 0 {
+		return errors.New("company and connection id are required")
 	}
 	if s == nil || s.repo == nil {
 		return errors.New("bank feed repository is not configured")
 	}
-	conn, err := s.repo.GetBankConnection(ctx, connectionID)
+	conn, err := s.repo.GetBankConnection(ctx, companyID, connectionID)
 	if err != nil {
 		return fmt.Errorf("failed to get connection: %w", err)
 	}
 
 	if conn.Status != "ACTIVE" {
 		return fmt.Errorf("connection is not active")
-	}
-	if conn.CompanyID <= 0 {
-		return errors.New("connection company is required")
 	}
 	if conn.ConsentExpiresAt != nil && !time.Now().Before(*conn.ConsentExpiresAt) {
 		return errors.New("connection consent has expired")
@@ -270,12 +286,9 @@ func (s *Service) syncAccount(ctx context.Context, port FeedPort, runID int64, c
 		}
 
 		if len(result.Transactions) > 0 {
-			bankAcc, err := s.repo.GetBankAccount(ctx, acc.BankAccountID)
+			bankAcc, err := s.repo.GetBankAccount(ctx, conn.CompanyID, acc.BankAccountID)
 			if err != nil {
 				return fmt.Errorf("failed to get internal bank account: %w", err)
-			}
-			if bankAcc.CompanyID != conn.CompanyID {
-				return fmt.Errorf("mapped bank account %d does not belong to connection company", bankAcc.ID)
 			}
 
 			// Map bankfeeds.Transaction to banking.NormalizedStatementEntry
@@ -388,7 +401,7 @@ func (s *Service) SaveWebhookEvent(ctx context.Context, connectionID int64, prov
 	if s == nil || s.repo == nil {
 		return BankFeedEvent{}, errors.New("bank feed repository is not configured")
 	}
-	conn, err := s.repo.GetBankConnection(ctx, connectionID)
+	conn, err := s.connectionByID(ctx, connectionID)
 	if err != nil {
 		return BankFeedEvent{}, fmt.Errorf("failed to get webhook connection: %w", err)
 	}
@@ -504,14 +517,14 @@ func (s *Service) ProcessWebhookEvent(ctx context.Context, eventID int64) error 
 	if err != nil {
 		return fmt.Errorf("failed to reload claimed bank feed event: %w", err)
 	}
-	conn, err := s.repo.GetBankConnection(ctx, event.ConnectionID)
+	conn, err := s.connectionByID(ctx, event.ConnectionID)
 	if err != nil {
 		return s.failEvent(ctx, eventID, fmt.Errorf("failed to get event connection: %w", err))
 	}
 	if conn.ProviderID != event.ProviderID {
 		return s.failEvent(ctx, eventID, errors.New("event provider does not match connection"))
 	}
-	if err := s.SyncConnection(ctx, conn.ID); err != nil {
+	if err := s.SyncConnection(ctx, conn.CompanyID, conn.ID); err != nil {
 		return s.failEvent(ctx, eventID, fmt.Errorf("failed to converge webhook with bank sync: %w", err))
 	}
 	if err := s.repo.UpdateBankFeedEventStatus(ctx, UpdateBankFeedEventStatusInput{ID: eventID, Status: "PROCESSED"}); err != nil {

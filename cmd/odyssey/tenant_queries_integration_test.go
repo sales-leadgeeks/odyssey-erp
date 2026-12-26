@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
@@ -31,6 +33,14 @@ type ownedLookup struct {
 	insert      string // makes a record when the demo data has none
 	call        func(ctx context.Context, company, id int64) error
 	changes     bool // the record; without an error when it is another company's
+}
+
+// found is a lookup of which only the error counts.
+func found[T any](get func(ctx context.Context, company, id int64) (T, error)) func(context.Context, int64, int64) error {
+	return func(ctx context.Context, company, id int64) error {
+		_, err := get(ctx, company, id)
+		return err
+	}
 }
 
 // TestRealisticRecordsAreFoundInTheirCompanyOnly asks the repositories for a record of one
@@ -81,6 +91,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		freightLookups(pool),
 		forecastLookups(pool),
 		periodLookups(pool),
+		connectionLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -94,38 +105,23 @@ func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
 	now := time.Now()
 	const job = `INSERT INTO logistics_route_optimization_jobs(company_id, trip_id, status, engine) SELECT company_id, id, 'PROCESSING', 'suite' FROM trips LIMIT 1`
 	return []ownedLookup{
-		{name: "carrier", table: "carriers", call: func(ctx context.Context, company, id int64) error {
-			_, err := r.GetCarrier(ctx, company, id)
-			return err
-		}},
+		{name: "carrier", table: "carriers", call: found(r.GetCarrier)},
 		{name: "carrier status", table: "carriers", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateCarrierStatus(ctx, company, id, logistics.CarrierStatusInactive)
 		}},
-		{name: "fleet", table: "fleets", call: func(ctx context.Context, company, id int64) error {
-			_, err := r.GetFleet(ctx, company, id)
-			return err
-		}},
+		{name: "fleet", table: "fleets", call: found(r.GetFleet)},
 		{name: "fleet status", table: "fleets", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateFleetStatus(ctx, company, id, logistics.FleetStatusInactive)
 		}},
-		{name: "vehicle", table: "vehicles", call: func(ctx context.Context, company, id int64) error {
-			_, err := r.GetVehicle(ctx, company, id)
-			return err
-		}},
+		{name: "vehicle", table: "vehicles", call: found(r.GetVehicle)},
 		{name: "vehicle status", table: "vehicles", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateVehicleStatus(ctx, company, id, logistics.VehicleStatusMaintenance)
 		}},
-		{name: "driver", table: "drivers", call: func(ctx context.Context, company, id int64) error {
-			_, err := r.GetDriver(ctx, company, id)
-			return err
-		}},
+		{name: "driver", table: "drivers", call: found(r.GetDriver)},
 		{name: "driver status", table: "drivers", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateDriverStatus(ctx, company, id, logistics.DriverStatusInactive)
 		}},
-		{name: "shipment", table: "shipments", call: func(ctx context.Context, company, id int64) error {
-			_, err := r.GetShipment(ctx, company, id)
-			return err
-		}},
+		{name: "shipment", table: "shipments", call: found(r.GetShipment)},
 		{name: "shipment status", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateShipmentStatus(ctx, company, id, logistics.ShipmentStatusCancelled)
 		}},
@@ -135,20 +131,14 @@ func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "shipment with a carrier", table: "shipments", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateShipmentDispatch(ctx, company, id, nil, nil, &one, &express)
 		}},
-		{name: "trip", table: "trips", call: func(ctx context.Context, company, id int64) error {
-			_, err := r.GetTrip(ctx, company, id)
-			return err
-		}},
+		{name: "trip", table: "trips", call: found(r.GetTrip)},
 		{name: "trip status", table: "trips", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateTripStatus(ctx, company, id, logistics.TripStatusCancelled)
 		}},
 		{name: "trip status at a time", table: "trips", changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateTripStatusAt(ctx, company, id, logistics.TripStatusCompleted, now)
 		}},
-		{name: "route optimization job", table: "logistics_route_optimization_jobs", insert: job, call: func(ctx context.Context, company, id int64) error {
-			_, err := r.GetRouteOptimizationJob(ctx, company, id)
-			return err
-		}},
+		{name: "route optimization job", table: "logistics_route_optimization_jobs", insert: job, call: found(r.GetRouteOptimizationJob)},
 		{name: "route optimization job status", table: "logistics_route_optimization_jobs", insert: job, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateRouteOptimizationJobStatus(ctx, company, id, "FAILED", "suite", &now)
 		}},
@@ -181,18 +171,29 @@ const keptByBoth = `EXISTS (SELECT 1 FROM accounting_periods own WHERE own.perio
 func periodLookups(pool *pgxpool.Pool) []ownedLookup {
 	rules, runs := variance.NewRepository(pool), elimination.NewRepository(pool)
 	return []ownedLookup{
-		{name: "variance rule", table: "variance_rules", call: func(ctx context.Context, company, id int64) error {
-			_, err := rules.GetRule(ctx, company, id)
-			return err
+		{name: "variance rule", table: "variance_rules", call: found(rules.GetRule)},
+		{name: "month of a variance", table: "accounting_periods", where: keptByBoth, call: found(rules.LoadAccountingPeriod)},
+		{name: "month of an elimination", table: "accounting_periods", where: keptByBoth, call: found(runs.LoadAccountingPeriod)},
+	}
+}
+
+func connectionLookups(pool *pgxpool.Pool) []ownedLookup {
+	commands, feeds := connectors.NewRepository(pool), bankfeeds.NewPGRepository(pool)
+	const (
+		command = `WITH c AS (INSERT INTO connector_connections(company_id, provider, type, name, secret_ref, status) VALUES (1, 'suite', 'payment', 'suite', '', 'healthy') RETURNING id, company_id)
+			INSERT INTO connector_outbox_commands(company_id, connection_id, command_type, correlation_id, payload) SELECT company_id, id, 'suite', 'suite', '{}' FROM c`
+		feed = `INSERT INTO bank_connections(company_id, provider_id, connection_ref) VALUES (1, 'suite', 'suite')`
+	)
+	return []ownedLookup{
+		{name: "command claimed", table: "connector_outbox_commands", insert: command, call: found(commands.ClaimOutboxCommand)},
+		{name: "command state", table: "connector_outbox_commands", insert: command, call: func(ctx context.Context, company, id int64) error {
+			return commands.UpdateOutboxCommandState(ctx, connectors.OutboxCommandStateUpdate{CompanyID: company, ID: id, State: "completed", NextAttempt: time.Now()})
 		}},
-		{name: "month of a variance", table: "accounting_periods", where: keptByBoth, call: func(ctx context.Context, company, id int64) error {
-			_, err := rules.LoadAccountingPeriod(ctx, company, id)
-			return err
+		{name: "bank connection", table: "bank_connections", insert: feed, call: found(feeds.GetBankConnection)},
+		{name: "bank connection status", table: "bank_connections", insert: feed, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return feeds.UpdateBankConnectionStatus(ctx, bankfeeds.UpdateBankConnectionStatusInput{CompanyID: company, ID: id, Status: "DISABLED", HealthStatus: "UNKNOWN"})
 		}},
-		{name: "month of an elimination", table: "accounting_periods", where: keptByBoth, call: func(ctx context.Context, company, id int64) error {
-			_, err := runs.LoadAccountingPeriod(ctx, company, id)
-			return err
-		}},
+		{name: "bank account of a feed", table: "bank_accounts", call: found(feeds.GetBankAccount)},
 	}
 }
 

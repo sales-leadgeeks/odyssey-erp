@@ -17,7 +17,7 @@ SET state = 'processing',
     attempts = attempts + 1,
     next_attempt = NOW() + INTERVAL '10 minutes',
     updated_at = NOW()
-WHERE o.id = $1
+WHERE o.id = $1 AND o.company_id = $2
   AND state IN ('pending', 'processing')
   AND next_attempt <= NOW()
   AND attempts < 5
@@ -25,10 +25,15 @@ WHERE o.id = $1
 RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at
 `
 
+type ClaimOutboxCommandParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
 // Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 // attempts and leases the row for 10 minutes so an overlapping sweep skips it.
-func (q *Queries) ClaimOutboxCommand(ctx context.Context, id int64) (ConnectorOutboxCommand, error) {
-	row := q.db.QueryRow(ctx, claimOutboxCommand, id)
+func (q *Queries) ClaimOutboxCommand(ctx context.Context, arg ClaimOutboxCommandParams) (ConnectorOutboxCommand, error) {
+	row := q.db.QueryRow(ctx, claimOutboxCommand, arg.ID, arg.CompanyID)
 	var i ConnectorOutboxCommand
 	err := row.Scan(
 		&i.ID,
@@ -576,7 +581,7 @@ UPDATE connector_outbox_commands
 SET state = $2,
     next_attempt = $3,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $4
 RETURNING id, company_id, connection_id, command_type, correlation_id, payload, state, attempts, next_attempt, created_at, updated_at
 `
 
@@ -584,10 +589,16 @@ type UpdateOutboxCommandStateParams struct {
 	ID          int64              `json:"id"`
 	State       string             `json:"state"`
 	NextAttempt pgtype.Timestamptz `json:"next_attempt"`
+	CompanyID   int64              `json:"company_id"`
 }
 
 func (q *Queries) UpdateOutboxCommandState(ctx context.Context, arg UpdateOutboxCommandStateParams) (ConnectorOutboxCommand, error) {
-	row := q.db.QueryRow(ctx, updateOutboxCommandState, arg.ID, arg.State, arg.NextAttempt)
+	row := q.db.QueryRow(ctx, updateOutboxCommandState,
+		arg.ID,
+		arg.State,
+		arg.NextAttempt,
+		arg.CompanyID,
+	)
 	var i ConnectorOutboxCommand
 	err := row.Scan(
 		&i.ID,

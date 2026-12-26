@@ -77,12 +77,16 @@ type Querier interface {
 	ClaimBankFeedEvent(ctx context.Context, id int64) (int64, error)
 	// Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 	// attempts and leases the row for 10 minutes so an overlapping sweep skips it.
-	ClaimOutboxCommand(ctx context.Context, id int64) (ConnectorOutboxCommand, error)
+	ClaimOutboxCommand(ctx context.Context, arg ClaimOutboxCommandParams) (ConnectorOutboxCommand, error)
 	// A new comparison replaces what the earlier ones asked somebody to decide. It comes before the
 	// comparison is stored: whoever decides locks the exception first and then the invoice, too.
 	CloseSupersededExceptions(ctx context.Context, arg CloseSupersededExceptionsParams) error
 	CloseWorkOrder(ctx context.Context, arg CloseWorkOrderParams) (int64, error)
 	CompanyCurrency(ctx context.Context, id int64) (string, error)
+	// Nothing but the company, for what knows a connection by its id alone: the webhook of a
+	// provider, whose signature is checked next, the event that it leaves behind, and the tasks
+	// that an earlier release has queued.
+	CompanyOfBankConnection(ctx context.Context, connectionID int64) (int64, error)
 	CompareMonthlyNetRevenue(ctx context.Context, arg CompareMonthlyNetRevenueParams) ([]CompareMonthlyNetRevenueRow, error)
 	// CompleteQMSInspection records the outcome of a results post (PASSED or
 	// HOLD) as a compare-and-set from PLANNED/IN_PROGRESS: 0 rows means the
@@ -337,8 +341,8 @@ type Querier interface {
 	GetAudit(ctx context.Context, arg GetAuditParams) (Audit, error)
 	GetAuditFinding(ctx context.Context, arg GetAuditFindingParams) (AuditFinding, error)
 	GetBalanceForUpdate(ctx context.Context, arg GetBalanceForUpdateParams) (InventoryBalance, error)
-	GetBankAccount(ctx context.Context, id int64) (BankAccount, error)
-	GetBankConnection(ctx context.Context, id int64) (BankConnection, error)
+	GetBankAccount(ctx context.Context, arg GetBankAccountParams) (BankAccount, error)
+	GetBankConnection(ctx context.Context, arg GetBankConnectionParams) (BankConnection, error)
 	GetBankConnectionAccount(ctx context.Context, arg GetBankConnectionAccountParams) (BankConnectionAccount, error)
 	GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error)
 	GetBoardPack(ctx context.Context, id int64) (GetBoardPackRow, error)

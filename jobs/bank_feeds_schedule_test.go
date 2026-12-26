@@ -24,19 +24,19 @@ func TestBankFeedsSyncScanEnqueuesUniqueScopedConnections(t *testing.T) {
 		{ID: 10, CompanyID: 1},
 		{ID: 20, CompanyID: 2},
 	}}
-	var enqueued []int64
-	handler := HandleBankFeedsSyncScanTask(store, func(_ context.Context, connectionID int64) error {
-		enqueued = append(enqueued, connectionID)
+	var enqueued [][2]int64
+	handler := HandleBankFeedsSyncScanTask(store, func(_ context.Context, companyID, connectionID int64) error {
+		enqueued = append(enqueued, [2]int64{companyID, connectionID})
 		return nil
 	})
 
 	require.NoError(t, handler(context.Background(), NewBankFeedsSyncScanTask()))
-	require.Equal(t, []int64{20, 10}, enqueued)
+	require.Equal(t, [][2]int64{{2, 20}, {1, 10}}, enqueued)
 }
 
 func TestBankFeedsSyncScanTreatsDuplicateQueueAsSuccess(t *testing.T) {
 	store := bankFeedScheduleStoreFake{connections: []BankFeedScheduleConnection{{ID: 10, CompanyID: 1}}}
-	handler := HandleBankFeedsSyncScanTask(store, func(context.Context, int64) error {
+	handler := HandleBankFeedsSyncScanTask(store, func(context.Context, int64, int64) error {
 		return asynq.ErrTaskIDConflict
 	})
 
@@ -55,7 +55,7 @@ func TestBankFeedsSyncScanRejectsInvalidOrConflictingScope(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := HandleBankFeedsSyncScanTask(bankFeedScheduleStoreFake{connections: tt.connections}, func(context.Context, int64) error {
+			handler := HandleBankFeedsSyncScanTask(bankFeedScheduleStoreFake{connections: tt.connections}, func(context.Context, int64, int64) error {
 				t.Fatal("invalid scope must not enqueue a task")
 				return nil
 			})
@@ -69,7 +69,7 @@ func TestBankFeedsSyncScanRejectsInvalidOrConflictingScope(t *testing.T) {
 
 func TestBankFeedsSyncScanFailsClosedOnMissingDependenciesAndStoreErrors(t *testing.T) {
 	validStore := bankFeedScheduleStoreFake{connections: []BankFeedScheduleConnection{{ID: 1, CompanyID: 1}}}
-	validEnqueue := func(context.Context, int64) error { return nil }
+	validEnqueue := func(context.Context, int64, int64) error { return nil }
 	tests := []struct {
 		name    string
 		store   BankFeedScheduleStore

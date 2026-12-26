@@ -25,8 +25,8 @@ type BankFeedScheduleStore interface {
 	ListDueBankFeedConnections(context.Context) ([]BankFeedScheduleConnection, error)
 }
 
-// BankFeedsSyncEnqueuer submits one already-scoped connection sync.
-type BankFeedsSyncEnqueuer func(context.Context, int64) error
+// BankFeedsSyncEnqueuer submits the sync of one connection of a company.
+type BankFeedsSyncEnqueuer func(ctx context.Context, companyID, connectionID int64) error
 
 // HandleBankFeedsSyncScanTask expands a scheduled scan into stable,
 // connection-scoped sync tasks. Duplicate rows are harmless, while conflicting
@@ -65,7 +65,7 @@ func HandleBankFeedsSyncScanTask(store BankFeedScheduleStore, enqueue BankFeedsS
 		}
 
 		for _, connection := range due {
-			if err := enqueue(ctx, connection.ID); err != nil {
+			if err := enqueue(ctx, connection.CompanyID, connection.ID); err != nil {
 				if errors.Is(err, asynq.ErrTaskIDConflict) {
 					continue
 				}

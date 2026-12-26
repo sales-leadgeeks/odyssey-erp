@@ -19,6 +19,7 @@ const (
 )
 
 type BankFeedsSyncPayload struct {
+	CompanyID    int64 `json:"company_id,omitempty"` // 0 in tasks of a release that did not name it
 	ConnectionID int64 `json:"connection_id"`
 }
 
@@ -34,13 +35,13 @@ func NewBankFeedsSyncScanTask() *asynq.Task {
 }
 
 // NewBankFeedsSyncTask creates the durable polling task used by an approved
-// scheduler or an operator-triggered retry. The connection ID is the tenant
-// boundary; no provider credentials or company-wide wildcard is accepted.
-func NewBankFeedsSyncTask(connectionID int64) (*asynq.Task, error) {
-	if connectionID <= 0 {
-		return nil, fmt.Errorf("bank feed connection id is required")
+// scheduler or an operator-triggered retry. It names one connection of one company;
+// no provider credentials or company-wide wildcard is accepted.
+func NewBankFeedsSyncTask(companyID, connectionID int64) (*asynq.Task, error) {
+	if companyID <= 0 || connectionID <= 0 {
+		return nil, fmt.Errorf("bank feed company and connection id are required")
 	}
-	body, err := json.Marshal(BankFeedsSyncPayload{ConnectionID: connectionID})
+	body, err := json.Marshal(BankFeedsSyncPayload{CompanyID: companyID, ConnectionID: connectionID})
 	if err != nil {
 		return nil, err
 	}
@@ -63,8 +64,8 @@ func NewBankFeedsEventTask(eventID int64) (*asynq.Task, error) {
 // EnqueueBankFeedsSync submits one already-scoped connection for polling. The
 // stable task ID collapses duplicate scheduler ticks or operator requests
 // while the task is queued; a later tick can enqueue it after completion.
-func EnqueueBankFeedsSync(ctx context.Context, client *asynq.Client, connectionID int64) (*asynq.TaskInfo, error) {
-	task, err := NewBankFeedsSyncTask(connectionID)
+func EnqueueBankFeedsSync(ctx context.Context, client *asynq.Client, companyID, connectionID int64) (*asynq.TaskInfo, error) {
+	task, err := NewBankFeedsSyncTask(companyID, connectionID)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +113,13 @@ func (p *BankFeedsProcessor) ProcessSyncTask(ctx context.Context, t *asynq.Task)
 	if p.logger != nil {
 		p.logger.Info("Starting bank feed sync", "connection_id", payload.ConnectionID)
 	}
-	err := p.service.SyncConnection(ctx, payload.ConnectionID)
+	var err error
+	if payload.CompanyID <= 0 {
+		payload.CompanyID, err = p.service.CompanyOfConnection(ctx, payload.ConnectionID)
+	}
+	if err == nil {
+		err = p.service.SyncConnection(ctx, payload.CompanyID, payload.ConnectionID)
+	}
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Error("Bank feed sync failed", "connection_id", payload.ConnectionID, "error", err)

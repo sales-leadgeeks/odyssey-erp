@@ -44,7 +44,7 @@ SET state = 'processing',
     attempts = attempts + 1,
     next_attempt = NOW() + INTERVAL '10 minutes',
     updated_at = NOW()
-WHERE o.id = $1
+WHERE o.id = $1 AND o.company_id = $2
   AND state IN ('pending', 'processing')
   AND next_attempt <= NOW()
   AND attempts < 5
@@ -64,7 +64,7 @@ UPDATE connector_outbox_commands
 SET state = $2,
     next_attempt = $3,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND company_id = $4
 RETURNING *;
 
 -- name: InsertInboxEvent :one
