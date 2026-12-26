@@ -35,8 +35,13 @@ func (s *SettingsHandler) mountCoretax(r chi.Router) {
 			return "Berkas dibatalkan; fakturnya masuk ke berkas berikutnya / The file was withdrawn; its invoices go into the next one", s.repo.WithdrawInvoiceFile(r.Context(), company, actor, pathID(r), r.PostFormValue("reason"))
 		}))
 		r.Post("/coretax/numbers", s.coretaxChange(func(r *http.Request, company, actor int64) (string, error) {
-			stored, err := s.repo.EnterNumbers(r.Context(), company, coretaxPeriod(r), actor, r.PostFormValue("numbers"), r.PostFormValue("replace") == "1")
-			return fmt.Sprintf("%d nomor disimpan / %d numbers were stored", stored, stored), err
+			stored, voided, err := s.repo.EnterNumbers(r.Context(), company, coretaxPeriod(r), actor, r.PostFormValue("numbers"), r.PostFormValue("replace") == "1")
+			indonesian, english := fmt.Sprintf("%d nomor disimpan", stored), fmt.Sprintf("%d numbers were stored", stored)
+			if len(voided) > 0 {
+				list := shared.CleanText(strings.Join(voided, ", "), 200)
+				indonesian, english = indonesian+". Sudah dibatalkan di sini, jadi batalkan juga di Coretax: "+list, english+". Voided here, so cancel them in Coretax as well: "+list
+			}
+			return indonesian + " / " + english, err
 		}))
 	})
 	r.Group(func(r chi.Router) {

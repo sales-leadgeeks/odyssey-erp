@@ -83,6 +83,14 @@ func TestNobodyHasToKnowTheNumberOfARow(t *testing.T) {
 	require.Equal(t, bought, f.id(`SELECT po_id FROM ap_invoices WHERE number=$1`, "E"+f.suffix))
 	require.NotContains(t, show("/finance/ap/invoices/new"), "PO-1-"+f.suffix, "it has its invoice")
 
+	// Billed in part, and that is posted: the rest can follow.
+	f.exec(`UPDATE ap_invoice_lines SET quantity=quantity/2 WHERE ap_invoice_id=(SELECT id FROM ap_invoices WHERE number=$1)`, "E"+f.suffix)
+	require.NotContains(t, show("/finance/ap/invoices/new"), "PO-1-"+f.suffix, "somebody works on it")
+	f.exec(`UPDATE ap_invoices SET status='POSTED',posted_at=NOW() WHERE number=$1`, "E"+f.suffix)
+	require.Contains(t, show("/finance/ap/invoices/new"), "PO-1-"+f.suffix)
+	f.exec(`UPDATE ap_invoice_lines SET quantity=quantity*2 WHERE ap_invoice_id=(SELECT id FROM ap_invoices WHERE number=$1)`, "E"+f.suffix)
+	require.NotContains(t, show("/finance/ap/invoices/new"), "PO-1-"+f.suffix, "all of it")
+
 	// A receipt with the number of its order: the list says which is which. Two numbers that differ in case are two.
 	same := purchase("DOC-", company, supplier)
 	f.exec(`INSERT INTO grns(number,po_id,supplier_id,warehouse_id,status,received_at,note,company_id) VALUES($1,$2,$3,$4,'POSTED',NOW(),'',$5)`, "DOC-"+f.suffix, same, supplier, warehouse, company)
@@ -97,7 +105,7 @@ func TestNobodyHasToKnowTheNumberOfARow(t *testing.T) {
 	require.Equal(t, same, f.id(`SELECT COALESCE(po_id,0) FROM ap_invoices WHERE number=$1 AND grn_id IS NULL`, "E2"+f.suffix))
 	small := order("so-1-", company, customer)
 	_, body = invoice(customer, "So-1-"+f.suffix, "F-3"+f.suffix)
-	require.Contains(t, body, "Some documents differ only in capital letters")
+	require.Regexp(t, `write one of them exactly: (SO-1-\d+, so-1-\d+|so-1-\d+, SO-1-\d+)`, body)
 	code, body = invoice(customer, "so-1-"+f.suffix, "F-3"+f.suffix)
 	require.Equal(t, http.StatusSeeOther, code, body)
 	require.Equal(t, small, f.id(`SELECT so_id FROM ar_invoices WHERE number=$1`, "F-3"+f.suffix))

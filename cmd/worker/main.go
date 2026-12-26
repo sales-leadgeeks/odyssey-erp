@@ -200,7 +200,7 @@ func (s *paymentAlertSink) AlertUnmatchedPayment(ctx context.Context, issue conn
 			Type:        notifications.TypePaymentReconciliationUnmatched,
 			Title:       "Pembayaran online perlu ditindaklanjuti / An online payment needs attention",
 			Body:        fmt.Sprintf("Provider %s reported %q for payment %s; local status is %q. %s", issue.Provider, issue.ObservedStatus, issue.ProviderReference, issue.ExpectedStatus, issue.Details),
-			URL:         "/finance/ar/online-payments",
+			URL:         shared.InCompany("/finance/ar/online-payments", issue.CompanyID),
 		})
 		if err != nil {
 			failures = append(failures, err)

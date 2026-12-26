@@ -189,7 +189,7 @@ func TestInvoicesGoToCoretaxAndComeBackWithNumbers(t *testing.T) {
 		c.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/void", f.id(`SELECT id FROM ar_invoices WHERE number=$1`, "V"+f.suffix)), url.Values{"reason": {"mistake"}}, nil)
 		require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "Voided after the file was written</span> V"+f.suffix+"<br>")
 		three := "04002600" + f.suffix[len(f.suffix)-8:] + "3"
-		did(c, "/numbers", numbers("", "V"+f.suffix+";"+three, "B"+f.suffix+";"+one), "2 numbers were stored")
+		did(c, "/numbers", numbers("", "V"+f.suffix+";"+three, "B"+f.suffix+";"+one), "2 numbers were stored. Voided here, so cancel them in Coretax as well: V"+f.suffix)
 		require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), "V"+f.suffix+" ("+three+")")
 		did(c, "/numbers", numbers("1", "L"+f.suffix+";"+one, "B"+f.suffix+";"+two), "2 numbers were stored")
 		require.Equal(t, one+" "+two, f.text(`SELECT (SELECT faktur_number FROM ar_invoices WHERE id=$1)||' '||(SELECT faktur_number FROM ar_invoices WHERE id=$2)`, lined, bare))

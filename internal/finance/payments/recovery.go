@@ -12,6 +12,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // PaymentRecoveryIssue identifies an operational condition that requires a
@@ -502,7 +503,7 @@ func financeRecoveryMessage(recipientID int64, item PaymentRecoveryCase) notific
 		Type:        notifications.TypeFinancePaymentRecovery,
 		Title:       title,
 		Body:        body,
-		URL:         "/finance/treasury/operations",
+		URL:         shared.InCompany("/finance/treasury/operations", item.CompanyID),
 	}
 }
 

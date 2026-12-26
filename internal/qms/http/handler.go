@@ -922,6 +922,10 @@ func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
 
 	if reference := strings.TrimSpace(r.FormValue("reference")); reference != "" {
 		kinds := map[string][]string{"PROCUREMENT": {choices.GoodsReceipt}, "MANUFACTURING": {choices.WorkOrder}}[req.ReferenceModule]
+		if kinds == nil {
+			h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", "Hanya inspeksi pengadaan dan produksi yang menyebut dokumen; kosongkan nomornya / Only inspections of procurement and manufacturing name a document; leave the number empty")
+			return
+		}
 		id, _, _, err := choices.NewService(h.pool).Document(r.Context(), companyID, reference, kinds...)
 		if err != nil {
 			h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", qms.UserMessage(err))

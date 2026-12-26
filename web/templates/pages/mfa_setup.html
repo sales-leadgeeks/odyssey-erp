@@ -71,10 +71,11 @@
                         <p><strong>Simpan kode pemulihan ini sekarang.</strong> Kode ini tidak ditampilkan lagi. Masing-masing berlaku sekali, bila ponsel Anda hilang.</p>
                         <pre class="second-step__codes">{{ range .Data.Codes }}{{ . }}
 {{ end }}</pre>
-                        <p><a class="btn btn--primary btn-login" href="/">Sudah saya simpan</a></p>
+                        <p><a class="btn btn--primary btn-login" href="{{ .Data.Next }}">Sudah saya simpan</a></p>
                     </section>
                     {{ else if .Data.Enabled }}
                     <p>Verifikasi dua langkah <strong>aktif</strong>. Kode pemulihan yang tersisa: <strong>{{ .Data.Left }}</strong>.</p>
+                    {{ if ne .Data.Next "/" }}<p><a class="btn btn--primary btn-login" href="{{ .Data.Next }}">Lanjut ke halaman yang Anda buka</a></p>{{ end }}
                     <form method="post" action="/auth/mfa/setup" class="login-form">
                         <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                         <div class="form-group">

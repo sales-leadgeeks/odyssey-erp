@@ -254,6 +254,6 @@ func (s *Service) Choices(ctx context.Context, reach Reach) (c Choices, err erro
 	if err := list(&c.Groups, rows, err); err != nil {
 		return c, err
 	}
-	rows, err = s.repo.pool.Query(ctx, `SELECT id,code,name FROM accounts WHERE (company_id IS NULL OR company_id=ANY($1)) AND is_active ORDER BY code,id LIMIT 3000`, reach.list())
+	rows, err = s.repo.pool.Query(ctx, `SELECT id,code,name FROM accounts WHERE (company_id IS NULL OR company_id=ANY($1)) AND is_active ORDER BY code,id`, reach.list())
 	return c, list(&c.Accounts, rows, err)
 }

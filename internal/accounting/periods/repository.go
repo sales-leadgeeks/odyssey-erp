@@ -43,3 +43,10 @@ FROM periods WHERE id=ledger_period_of($2,$1::date) AND ledger_period_status(id,
 	}
 	return period, nil
 }
+
+// Hold locks the months of some days, the earliest first. Whoever posts in several of them, and not in their order, does
+// it before the first journal: a journal locks its month until the end of the transaction, for all companies.
+func Hold(ctx context.Context, tx pgx.Tx, companyID int64, days ...time.Time) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM periods WHERE id IN (SELECT ledger_period_of($1,d) FROM unnest($2::date[]) d) ORDER BY start_date,id FOR UPDATE`, companyID, days)
+	return err
+}

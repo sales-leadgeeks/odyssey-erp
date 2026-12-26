@@ -341,7 +341,7 @@ func (s *Service) Document(ctx context.Context, companyID int64, text string, ki
 			case err != nil:
 				return 0, 0, "", err
 			case !row.Exact && row.Alike > 1:
-				return 0, 0, "", shared.NewValidationError("", "Beberapa dokumen hanya berbeda huruf besarnya; tulis "+shown+" persis / Some documents differ only in capital letters; write "+shown+" exactly")
+				return 0, 0, "", shared.NewValidationError("", "Beberapa dokumen hanya berbeda huruf besarnya; tulis persis salah satunya: "+shared.CleanText(row.Numbers, 200)+" / Some documents differ only in capital letters; write one of them exactly: "+shared.CleanText(row.Numbers, 200))
 			default:
 				return row.ID, row.PartyID, kind, nil
 			}

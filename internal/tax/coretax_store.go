@@ -418,7 +418,7 @@ func (r *Repository) WithdrawInvoiceFile(ctx context.Context, companyID, actorID
 // EnterNumbers stores the numbers that Coretax gave: a line for each invoice, with our number and that of Coretax. It
 // takes all lines or none, and says what is wrong with which. An invoice that was voided after its file was written gets
 // its number too: somebody has to cancel it in Coretax.
-func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, actorID int64, text string, replace bool) (int, error) {
+func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, actorID int64, text string, replace bool) (stored int, voided []string, err error) {
 	type entry struct {
 		line         int
 		ours, theirs string
@@ -451,13 +451,12 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 		entries = append(entries, e)
 	}
 	if len(entries) > 2000 {
-		return 0, invalid("Paling banyak 2.000 baris sekaligus", "At most 2,000 lines at once")
+		return 0, nil, invalid("Paling banyak 2.000 baris sekaligus", "At most 2,000 lines at once")
 	}
 	if len(entries) == 0 && len(wrong) == 0 {
-		return 0, invalid("Tulis paling sedikit satu baris", "Enter at least one line")
+		return 0, nil, invalid("Tulis paling sedikit satu baris", "Enter at least one line")
 	}
-	stored := 0
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		ours := make([]string, len(entries))
 		for i, e := range entries {
 			ours[i] = strings.ToUpper(e.ours)
@@ -469,7 +468,7 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 		if err := openPeriod(ctx, tx, companyID, periodID); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT d.source_number,d.id,COALESCE(d.tax_number,''),EXISTS (SELECT 1 FROM tax_documents x WHERE x.id=d.id AND x.tax_number IS NOT NULL) FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND d.status<>'REPLACED' AND UPPER(d.source_number)=ANY($3) ORDER BY d.status='ISSUED',d.id`, companyID, periodID, ours)
+		rows, err := tx.Query(ctx, `SELECT d.source_number,d.id,COALESCE(d.tax_number,''),EXISTS (SELECT 1 FROM tax_documents x WHERE x.id=d.id AND x.tax_number IS NOT NULL),d.status FROM v_tax_document_status d WHERE d.company_id=$1 AND d.tax_period_id=$2 AND d.source_type='AR_INVOICE' AND UPPER(d.source_number)=ANY($3) ORDER BY d.status<>'REPLACED',d.status='ISSUED',d.id`, companyID, periodID, ours)
 		if err != nil {
 			return err
 		}
@@ -478,6 +477,7 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 			ID     int64
 			Has    string
 			Fixed  bool // from a range of ours
+			Status string
 		}
 		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[known])
 		if err != nil {
@@ -519,6 +519,9 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 			case !ok:
 				bad(e.line, "faktur "+e.ours+" tidak ada di masa pajak ini", "there is no invoice "+e.ours+" in this tax period")
 				continue
+			case k.Status == "REPLACED":
+				bad(e.line, "faktur "+e.ours+" sudah diganti di catatan pajak; hapus baris ini", "invoice "+e.ours+" has been replaced in the tax records; remove this line")
+				continue
 			case seen[k.ID] != 0:
 				bad(e.line, "faktur "+e.ours+" ditulis dua kali", "invoice "+e.ours+" is there twice")
 				continue
@@ -543,7 +546,9 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 			if _, err := tx.Exec(ctx, `UPDATE ar_invoices i SET faktur_number=$2 FROM tax_documents d WHERE d.id=$1 AND i.id=d.source_id`, k.ID, e.theirs); err != nil {
 				return err
 			}
-			stored++
+			if stored++; k.Status == "CANCELLED" {
+				voided = append(voided, k.Number)
+			}
 			if k.Has != "" {
 				if err := coretaxAudit(ctx, tx, companyID, actorID, "number_replaced", "tax_document", k.ID, map[string]any{"from": k.Has, "to": e.theirs}); err != nil {
 					return err
@@ -557,9 +562,9 @@ func (r *Repository) EnterNumbers(ctx context.Context, companyID, periodID, acto
 	})
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" {
-		return 0, invalid("Satu nomor ditulis untuk dua faktur", "A number is there for two invoices")
+		return 0, nil, invalid("Satu nomor ditulis untuk dua faktur", "A number is there for two invoices")
 	}
-	return stored, err
+	return stored, voided, err
 }
 
 // NumbersError says which lines were wrong.

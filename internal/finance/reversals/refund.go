@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -84,6 +85,13 @@ func (s *Service) refund(ctx context.Context, tx pgx.Tx, in Refund) error {
 		in.Day = paid // the clocks differ
 	}
 	if missing := amount.Sub(free); missing.Cmp(fx.Decimal{}) > 0 {
+		var last time.Time // it may have been moved on a later day than that of the refund
+		if err := tx.QueryRow(ctx, `SELECT GREATEST($2::date,MAX(applied_on)) FROM ar_payment_allocations WHERE ar_payment_id=$1`, in.PaymentID, in.Day.Format(time.DateOnly)).Scan(&last); err != nil {
+			return err
+		}
+		if err := periods.Hold(ctx, tx, in.CompanyID, in.Day, last); err != nil {
+			return err
+		}
 		if err := (credits.Mover{Side: credits.Receivable, Ledger: s.ledger, Day: in.Day}).TakeOff(ctx, tx, in.PaymentID, missing, in.UserID); err != nil {
 			return err
 		}

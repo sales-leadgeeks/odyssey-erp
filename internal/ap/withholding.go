@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
@@ -118,8 +119,18 @@ func (s *Service) SetWithholding(ctx context.Context, companyID, invoiceID, type
 		if status != APStatusDraft && status != APStatusPosted {
 			return ErrWithholdingChoice
 		}
-		if with && status == APStatusPosted && !mayPost {
-			return ErrWithholdingPosts
+		if with && status == APStatusPosted {
+			if !mayPost {
+				return ErrWithholdingPosts
+			}
+			// What was withheld goes back today, and the new tax is of the day of the invoice.
+			var posted time.Time
+			if err := db.QueryRow(ctx, `SELECT COALESCE(posted_at,NOW())::date FROM ap_invoices WHERE id=$1`, invoiceID).Scan(&posted); err != nil {
+				return err
+			}
+			if err := periods.Hold(ctx, db, companyID, posted, shared.BusinessToday()); err != nil {
+				return err
+			}
 		}
 		if err := s.untax(ctx, db, invoiceID, nil, actorID); err != nil {
 			return err

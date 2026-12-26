@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -42,7 +43,12 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, payment.PaidAt)
+	// Money that came before the invoice is worth its own rate until then, see unused_money.
+	var day time.Time
+	if err := tx.QueryRow(ctx, `SELECT GREATEST($2::date,posted_at::date) FROM ar_invoices WHERE id=$1`, allocation.InvoiceID, payment.PaidAt).Scan(&day); err != nil {
+		return err
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, day)
 	if err != nil {
 		return err
 	}
@@ -70,7 +76,7 @@ func (h *Hooks) CreateARRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 		return err
 	}
 	key := fx.PaymentFXSourceKey("AR", payment.ID, allocation.InvoiceID)
-	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AR.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AR realized FX %s", payment.Number), PostedBy: payment.CreatedBy, Lines: lines})
+	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: day, SourceModule: "AR.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AR realized FX %s", payment.Number), PostedBy: payment.CreatedBy, Lines: lines})
 }
 
 // receivableDifference returns the lines of what an invoice brought in above the rate that it was booked at, or below.
@@ -104,7 +110,12 @@ func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, payment.PaidAt)
+	// Money that came before the invoice is worth its own rate until then, see unused_money.
+	var day time.Time
+	if err := tx.QueryRow(ctx, `SELECT GREATEST($2::date,posted_at::date) FROM ap_invoices WHERE id=$1`, allocation.InvoiceID, payment.PaidAt).Scan(&day); err != nil {
+		return err
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, day)
 	if err != nil {
 		return err
 	}
@@ -149,5 +160,5 @@ func (h *Hooks) CreateAPRealizedFXJournalTx(ctx context.Context, tx pgx.Tx, paym
 		lines = append(lines, journals.PostingLineInput{AccountID: apAccount, DebitDecimal: amount}, journals.PostingLineInput{AccountID: gain, CreditDecimal: amount})
 	}
 	key := fx.PaymentFXSourceKey("AP", payment.ID, allocation.InvoiceID)
-	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: payment.PaidAt, SourceModule: "AP.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AP Payment FX %s", payment.Number), PostedBy: payment.CreatedBy, Lines: lines})
+	return h.postFXTx(ctx, tx, key, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: day, SourceModule: "AP.PAYMENT.FX", SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), Memo: fmt.Sprintf("AP Payment FX %s", payment.Number), PostedBy: payment.CreatedBy, Lines: lines})
 }

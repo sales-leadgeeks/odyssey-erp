@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Problem is a kind of mistake in the books of a company.
@@ -179,7 +180,7 @@ func Watch(ctx context.Context, db querier, dispatcher Dispatcher, now time.Time
 		in := strings.Join(slices.Compact(months), ", ")
 		for _, person := range people {
 			failures = append(failures, dispatcher.Dispatch(ctx, notifications.Message{RecipientID: person, Type: notifications.TypeLedgerIntegrity,
-				DedupeKey: fmt.Sprintf("ledger-integrity:%d:%s", company, now.Format(time.DateOnly)), URL: "/accounting/periods",
+				DedupeKey: fmt.Sprintf("ledger-integrity:%d:%s", company, now.Format(time.DateOnly)), URL: shared.InCompany("/accounting/periods", company),
 				Title: "Jurnal perlu diperiksa / Journal entries need attention", Body: "Bulan " + in + ". " + indonesian + " / Months " + in + ". " + english}))
 		}
 	}

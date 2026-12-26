@@ -690,6 +690,10 @@ func recordAccess(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger, 
 				}
 				shared.WriteHTTPError(w, status, message)
 			}
+			// A link to a list names the company, see shared.InCompany.
+			if id, err := strconv.ParseInt(r.URL.Query().Get("company"), 10, 64); err == nil && id > 0 && id != company && elsewhere != nil && elsewhere(w, r, id) {
+				return
+			}
 			// chi routes the path as it was sent, when it was escaped unusually.
 			path := r.URL.RawPath
 			if path == "" {

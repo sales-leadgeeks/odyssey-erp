@@ -194,10 +194,6 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 	if err != nil {
 		return err
 	}
-	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, day)
-	if err != nil {
-		return err
-	}
 	reverse := func(module, key string, period int64, day time.Time) error {
 		_, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: whose.Company, SourceModule: module, SourceID: uuid.NewSHA1(uuid.Nil, []byte(key)), PeriodID: period, Date: day, Memo: fmt.Sprintf("Reversed %s payment %d", fxSide, paymentID), PostedBy: actorID})
 		if errors.Is(err, shared.ErrJournalNotFound) {
@@ -205,34 +201,27 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 		}
 		return err
 	}
-	if err := reverse(module, fmt.Sprintf(key, paymentID), period.ID, day); err != nil {
-		return err
+	type part struct {
+		module, key string
+		Day         time.Time
 	}
+	parts := []part{{module, fmt.Sprintf(key, paymentID), day}}
 	// Its money may have been moved since then.
 	rows, err := tx.Query(ctx, `SELECT id,GREATEST(applied_on,$3::date) FROM ar_payment_allocations WHERE $2='ar' AND ar_payment_id=$1 AND applied_on IS NOT NULL
 		UNION ALL SELECT id,GREATEST(applied_on,$3::date) FROM ap_payment_allocations WHERE $2='ap' AND ap_payment_id=$1 AND applied_on IS NOT NULL ORDER BY id`, paymentID, side, day)
 	if err != nil {
 		return err
 	}
-	type move struct {
-		ID  int64
-		Day time.Time // not before it was made
-	}
-	moves, err := pgx.CollectRows(rows, pgx.RowToStructByPos[move])
-	if err != nil {
+	var moveID int64
+	var notBefore time.Time // when it was made
+	if _, err := pgx.ForEachRow(rows, []any{&moveID, &notBefore}, func() error {
+		parts = append(parts, part{module, moveKey(side, paymentID, moveID), notBefore})
+		return nil
+	}); err != nil {
 		return err
 	}
-	for _, m := range moves {
-		month, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, m.Day)
-		if err != nil {
-			return err
-		}
-		if err := reverse(module, moveKey(side, paymentID, m.ID), month.ID, m.Day); err != nil {
-			return err
-		}
-	}
 	// In an earlier release refunds that were taken back again had moved a part of those differences.
-	parts := []int64{paymentID}
+	payments := []int64{paymentID}
 	if side == "ar" {
 		rows, err := tx.Query(ctx, `SELECT id FROM ar_payments WHERE refunds_id=$1 AND reverses_id IS NULL ORDER BY id`, paymentID)
 		if err != nil {
@@ -242,13 +231,30 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 		if err != nil {
 			return err
 		}
-		parts = append(parts, refunds...)
+		payments = append(payments, refunds...)
 	}
-	for _, part := range parts {
+	for _, payment := range payments {
 		for _, invoice := range invoices {
-			if err := reverse(fxSide+".PAYMENT.FX", fx.PaymentFXSourceKey(fxSide, part, invoice), period.ID, day); err != nil {
+			difference := part{fxSide + ".PAYMENT.FX", fx.PaymentFXSourceKey(fxSide, payment, invoice), day}
+			// It was realised on the day of the invoice if that is the later one.
+			err := tx.QueryRow(ctx, `SELECT GREATEST(j.date,$3::date) FROM source_links l JOIN journal_entries j ON j.id=l.je_id WHERE l.module=$1 AND l.ref_id=$2`, difference.module, uuid.NewSHA1(uuid.Nil, []byte(difference.key)), day).Scan(&difference.Day)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
 				return err
 			}
+			parts = append(parts, difference)
+		}
+	}
+	slices.SortStableFunc(parts, func(a, b part) int { return a.Day.Compare(b.Day) }) // as every journal locks its month
+	for _, p := range parts {
+		month, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, p.Day)
+		if err != nil {
+			return err
+		}
+		if err := reverse(p.module, p.key, month.ID, p.Day); err != nil {
+			return err
 		}
 	}
 	return nil

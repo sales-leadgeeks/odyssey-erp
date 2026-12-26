@@ -491,7 +491,7 @@ func (s *Service) notifyPayrollLocked(ctx context.Context, a approvals.Request, 
 		Type:        notifications.TypeApprovalRejected,
 		Title:       "Overtime rejected: payroll locked",
 		Body:        fmt.Sprintf("Overtime #%d for %s was approved but rejected: payroll locked (payroll for that date is already posted).", a.DocumentID, day),
-		URL:         "/hr/overtime",
+		URL:         shared.InCompany("/hr/overtime", row.companyID),
 	})
 }
 

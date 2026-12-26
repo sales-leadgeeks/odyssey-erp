@@ -41,9 +41,16 @@ func pageOfRequester(r Request) string {
 	case "PAYROLL":
 		return fmt.Sprintf("/payroll/%d", r.DocumentID)
 	case "OVERTIME":
-		return "/hr/overtime"
+		return shared.InCompany("/hr/overtime", companyOf(r))
 	case "LEAVE":
-		return "/hr/leave"
+		return shared.InCompany("/hr/leave", companyOf(r))
 	}
 	return ""
+}
+
+func companyOf(r Request) int64 {
+	if r.CompanyID == nil {
+		return 0
+	}
+	return *r.CompanyID
 }

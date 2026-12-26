@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -316,7 +317,7 @@ func (s *Service) Post(ctx context.Context, companyID, actorID, periodID int64) 
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Both months first, the earlier one before the later, as every journal does. All companies share them, and the run
 		// would only take a weaker lock that two of them could hold. Nothing is recorded in them meanwhile.
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM periods WHERE id IN (ledger_period_of($1,$2::date),ledger_period_of($1,$2::date+1)) ORDER BY start_date,id FOR UPDATE`, companyID, over.End); err != nil {
+		if err := periods.Hold(ctx, tx, companyID, over.End, over.End.AddDate(0, 0, 1)); err != nil {
 			return err
 		}
 		m, err := month(ctx, tx, companyID, periodID)

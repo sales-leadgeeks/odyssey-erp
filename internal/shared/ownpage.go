@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // OwnPage reports an address of ours without a host, which a browser cannot take for another site.
@@ -40,4 +42,43 @@ func SignInFor(page string) string {
 		return "/auth/login"
 	}
 	return "/auth/login?open=" + url.QueryEscape(page)
+}
+
+const (
+	keptPage     = "wanted_page"
+	keptPageTime = 30 * time.Minute
+)
+
+// KeepPage remembers the page that somebody wanted while something else comes first, such as a password of their own.
+// What is no page to return to leaves the one before.
+func KeepPage(sess *Session, page string) {
+	if ReturnPage(page) {
+		sess.Set(keptPage, strconv.FormatInt(time.Now().Unix(), 10)+" "+page)
+	}
+}
+
+// KeptPage returns the page that KeepPage remembers, or nothing after half an hour.
+func KeptPage(sess *Session) string {
+	since, page, _ := strings.Cut(sess.Get(keptPage), " ")
+	at, err := strconv.ParseInt(since, 10, 64)
+	if err != nil || time.Since(time.Unix(at, 0)) > keptPageTime || !ReturnPage(page) {
+		return ""
+	}
+	return page
+}
+
+// ForgetPage is for whoever has arrived there.
+func ForgetPage(sess *Session) { sess.Delete(keptPage) }
+
+// InCompany adds the company to the address of a list, for a link that somebody follows who may work in another one at
+// that moment. A record needs none, as it says itself whose it is.
+func InCompany(page string, companyID int64) string {
+	if companyID <= 0 {
+		return page
+	}
+	sign := "?"
+	if strings.Contains(page, "?") {
+		sign = "&"
+	}
+	return page + sign + "company=" + strconv.FormatInt(companyID, 10)
 }

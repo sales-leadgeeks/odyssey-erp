@@ -25,9 +25,10 @@ func (p RouterParams) changePassword(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 		return
 	}
+	next := "/settings"
 	done := func(kind, message string) {
 		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})
-		http.Redirect(w, r, "/settings", http.StatusSeeOther)
+		http.Redirect(w, r, next, http.StatusSeeOther)
 	}
 	password := r.PostFormValue("new_password")
 	if len(password) < 8 || len(password) > 72 || password != r.PostFormValue("confirm_password") {
@@ -78,6 +79,10 @@ func (p RouterParams) changePassword(w http.ResponseWriter, r *http.Request) {
 		if err := p.NotificationDispatcher.Dispatch(ctx, notifications.PasswordReset(id, chimw.GetReqID(ctx))); err != nil {
 			p.Logger.Warn("dispatch password notification", slog.Any("error", err))
 		}
+	}
+	if page := shared.KeptPage(sess); page != "" && ctx.Value(choosePasswordKey{}) != nil {
+		next = page // what they wanted before they had to choose one
+		shared.ForgetPage(sess)
 	}
 	done("success", "Password berhasil diperbarui; sesi Anda di perangkat lain berakhir / The password is changed; your sessions on other devices have ended")
 }

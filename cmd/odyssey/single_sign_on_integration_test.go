@@ -22,6 +22,8 @@ import (
 	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // identityProvider is a small OpenID provider: whoever arrives is subject, and claims changes what it says about them.
@@ -307,7 +309,7 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		require.Contains(t, stored, since)
 		require.NoError(t, store.Set(t.Context(), "session:"+c.cookie.Value, strings.Replace(stored, since, fmt.Sprintf(`\"Since\":%d`, time.Now().Add(-13*time.Hour).Unix()/100), 1), time.Hour).Err())
 		w = c.do(http.MethodGet, "/profile", nil, http.Header{"Accept": {"text/html"}})
-		require.Equal(t, start, w.Header().Get("Location"), "back to where they came from")
+		require.Equal(t, start+"?open=%2Fprofile", w.Header().Get("Location"), "back to where they came from")
 
 		// In another company as well, or in all: not with the provider of one.
 		const elsewhere = "does not work in this company alone"
@@ -379,6 +381,18 @@ func TestPeopleSignInWithTheProviderOfTheirCompany(t *testing.T) {
 		start = fmt.Sprintf("/auth/provider/%d", connection)
 		status("healthy")
 		require.NotEqual(t, old, connection)
+		c = enter()
+
+		// The page that they wanted, also when they have to come again.
+		start += "?open=" + url.QueryEscape("/profile?x=1")
+		c = visitor()
+		require.Equal(t, "/profile?x=1", c.do(http.MethodGet, begin(c), nil, known).Header().Get("Location"))
+		start = strings.Replace(start, url.QueryEscape("/profile?x=1"), url.QueryEscape("//evil.test"), 1)
+		c = visitor()
+		require.Equal(t, "/", c.do(http.MethodGet, begin(c), nil, known).Header().Get("Location"))
+		start, _, _ = strings.Cut(start, "?")
+		f.ageProvider(c)
+		require.Equal(t, start+"?open=%2Fprofile%3Fx%3D2", c.do(http.MethodGet, "/profile?x=2", nil, http.Header{"Accept": {"text/html"}}).Header().Get("Location"))
 		c = enter()
 
 		// Without the link the form is next, not the provider that would offer it again.
@@ -487,11 +501,90 @@ func TestSigningInLeadsToThePageThatWasOpened(t *testing.T) {
 	require.Equal(t, "/profile?x=1", visitor.do(http.MethodPost, "/auth/mfa/verify", url.Values{"code": {code(30 * time.Second)}}, nil).Header().Get("Location"))
 }
 
+// TestSomethingElseComesFirst: a password of their own, or a look at the recovery codes, and then the page they wanted.
+func TestSomethingElseComesFirst(t *testing.T) {
+	f := newHTTPSuite(t)
+	company, _, _ := f.company("A")
+	html := http.Header{"Accept": {"text/html"}}
+	arrive := func(who string) (*sweepClient, string) {
+		c := &sweepClient{handler: f.router, peer: &f.peer}
+		c.open(t)
+		return c, c.do(http.MethodPost, "/auth/login", url.Values{"email": {f.email(who)}, "password": {suitePassword}, "open": {"/profile?x=1"}}, nil).Header().Get("Location")
+	}
+
+	bob := f.user("bob", company)
+	f.exec(`UPDATE users SET password_change_required=TRUE WHERE id=$1`, bob)
+	c, next := arrive("bob")
+	require.Equal(t, "/profile?x=1", next)
+	require.Equal(t, "/settings", c.do(http.MethodGet, next, nil, html).Header().Get("Location"))
+	require.Equal(t, "/settings", c.do(http.MethodGet, "/", nil, html).Header().Get("Location"), "it stays the one before")
+	c.csrf = csrfInput.FindStringSubmatch(show(t, c, "/settings"))[1]
+	change := func(old, to string) string {
+		return c.do(http.MethodPost, "/settings/security/password", url.Values{"current_password": {old}, "new_password": {to}, "confirm_password": {to}}, nil).Header().Get("Location")
+	}
+	require.Equal(t, "/settings", change("wrong", "another-one-1"))
+	require.Equal(t, "/profile?x=1", change(suitePassword, "another-one-1"))
+	pages := show(t, c, "/settings") + show(t, c, "/settings") + show(t, c, "/settings") + show(t, c, "/settings") // a message each
+	require.Contains(t, pages, "The password is changed")
+	c.csrf = csrfInput.FindStringSubmatch(pages)[1]
+	require.Equal(t, "/settings", change("another-one-1", "another-one-2"), "once")
+
+	f.user("eve", company)
+	_, codes := f.enable(f.signIn("eve"))
+	c, next = arrive("eve")
+	require.Equal(t, "/auth/mfa/verify", next)
+	c.csrf = csrfInput.FindStringSubmatch(show(t, c, next))[1]
+	require.Equal(t, "/auth/mfa/setup", c.do(http.MethodPost, "/auth/mfa/verify", url.Values{"code": {codes[0]}}, nil).Header().Get("Location"))
+	page := show(t, c, "/auth/mfa/setup")
+	require.Contains(t, page, `href="/profile?x=1">Lanjut`)
+	c.csrf = csrfInput.FindStringSubmatch(page)[1]
+	w := c.do(http.MethodPost, "/auth/mfa/setup", url.Values{"action": {"codes"}, "password": {suitePassword}, "code": {codes[1]}}, nil)
+	require.Contains(t, w.Body.String(), `href="/profile?x=1">Sudah`)
+}
+
+// TestALinkToAListNamesItsCompany: whoever works in two is asked whether to go there, and nobody else learns of it.
+func TestALinkToAListNamesItsCompany(t *testing.T) {
+	f := newHTTPSuite(t)
+	first, _, _ := f.company("A")
+	second, _, _ := f.company("B")
+	third, _, _ := f.company("C")
+	f.user("ann", first, "finance.ar.view")
+	user, c := f.everything("two", first)
+	f.exec(`INSERT INTO rbac_user_role_assignments(user_id,role_id,company_id) SELECT user_id,role_id,$2 FROM rbac_user_role_assignments WHERE user_id=$1`, user, second)
+	c = f.signIn("two")
+	c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(first)}}, nil)
+	ask := func(c *sweepClient, company int64) string {
+		return c.do(http.MethodGet, shared.InCompany("/finance/ar/online-payments", company), nil, http.Header{"Accept": {"text/html"}}).Body.String()
+	}
+	require.NotContains(t, ask(c, first), "This page belongs to the company")
+	page := ask(c, second)
+	require.Contains(t, page, "This page belongs to the company")
+	require.Contains(t, page, fmt.Sprintf(`name="open" value="/finance/ar/online-payments?company=%d"`, second))
+	require.NotContains(t, ask(c, third), "This page belongs to the company")
+	require.NotContains(t, ask(f.signIn("ann"), second), "This page belongs to the company")
+	next := c.do(http.MethodPost, "/company/select", url.Values{"company_id": {fmt.Sprint(second)}, "open": {fmt.Sprintf("/finance/ar/online-payments?company=%d", second)}}, nil).Header().Get("Location")
+	require.Equal(t, http.StatusOK, c.do(http.MethodGet, next, nil, http.Header{"Accept": {"text/html"}}).Code)
+	require.NotContains(t, ask(c, second), "This page belongs to the company")
+}
+
 func show(t *testing.T, c *sweepClient, path string) string {
 	t.Helper()
 	w := c.do(http.MethodGet, path, nil, http.Header{"Accept": {"text/html"}})
 	require.Equal(t, http.StatusOK, w.Code, path)
 	return w.Body.String()
+}
+
+// ageProvider lets a session that began at a provider be a day old.
+func (f *httpSuite) ageProvider(c *sweepClient) {
+	f.t.Helper()
+	client := redis.NewClient(&redis.Options{Addr: f.redis})
+	defer func() { _ = client.Close() }()
+	key := "session:" + c.cookie.Value
+	session, err := client.Get(f.t.Context(), key).Result()
+	require.NoError(f.t, err)
+	since := regexp.MustCompile(`(\\"Since\\":)\d+`)
+	require.Regexp(f.t, since, session)
+	require.NoError(f.t, client.Set(f.t.Context(), key, since.ReplaceAllString(session, fmt.Sprintf(`${1}%d`, time.Now().Add(-24*time.Hour).Unix())), time.Hour).Err())
 }
 
 // agePending lets the password of a visitor be entered an hour ago.

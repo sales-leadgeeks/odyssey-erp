@@ -148,6 +148,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) land(w http.ResponseWriter, r *http.Request, sess *shared.Session, open string) {
 	var n newcomer
 	if kept(sess, ssoNewcomer, &n, &n.Since) {
+		shared.KeepPage(sess, open)
 		http.Redirect(w, r, linkPath, http.StatusSeeOther)
 		return
 	}
@@ -169,8 +170,9 @@ func askSecondStep(sess *shared.Session, user *User) {
 // enter gives the user a session of their own, under a new id. start is how it began, if at a provider. Whoever gets an
 // error has to end the session.
 func (h *Handler) enter(r *http.Request, tx pgx.Tx, sess *shared.Session, user *User, method string, start *begun) error {
-	waiting := sess.Get(ssoNewcomer)
+	waiting, page := sess.Get(ssoNewcomer), shared.KeptPage(sess)
 	sess.SignIn(user.ID, user.SessionEpoch)
+	shared.KeepPage(sess, page)
 	if waiting != "" {
 		sess.Set(ssoNewcomer, waiting)
 	}
@@ -297,6 +299,7 @@ func (h *Handler) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		h.sessionManager.Destroy(sess)
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 	case method == signin.MethodRecovery:
+		shared.KeepPage(sess, open)
 		h.back(w, r, "/auth/mfa/setup", "success", "Anda masuk dengan kode pemulihan. Buat kode baru bila tinggal sedikit / You signed in with a recovery code. Create new ones when few are left")
 	default:
 		h.land(w, r, sess, open)
@@ -310,6 +313,7 @@ type secondStepPage struct {
 	QR      template.URL // the same as a picture
 	Codes   []string     // new recovery codes, shown once
 	Links   []Link       // identities of providers that may sign in
+	Next    string       // the page that they wanted when they signed in, or the first one
 	Error   string
 }
 
@@ -338,6 +342,9 @@ func (h *Handler) showMFASetup(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) setupPage(w http.ResponseWriter, r *http.Request, sess *shared.Session, user *User, status int, page secondStepPage) {
 	page.Enabled = user.MFAEnabled
+	if page.Next = shared.KeptPage(sess); page.Next == "" {
+		page.Next = "/"
+	}
 	var err error
 	if page.Links, err = h.links(r.Context(), user.ID); err != nil {
 		h.logger.Error("list linked identities", slog.Any("error", err))

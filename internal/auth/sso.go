@@ -255,6 +255,8 @@ func (h *Handler) startSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keep(sess, ssoAttempt, a)
+	shared.ForgetPage(sess)
+	shared.KeepPage(sess, r.URL.Query().Get("open"))
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, address, http.StatusSeeOther)
 }
@@ -279,7 +281,11 @@ func (h *Handler) finishSSO(w http.ResponseWriter, r *http.Request) {
 	case start.Identity == 0:
 		http.Redirect(w, r, linkPath, http.StatusSeeOther)
 	case sess.User() == strconv.FormatInt(userID, 10) && sess.Get(ssoSession) == "":
-		http.Redirect(w, r, "/", http.StatusSeeOther) // they are in already, and with their password
+		next := "/" // they are in already, and with their password
+		if page := shared.KeptPage(sess); page != "" {
+			next = page
+		}
+		http.Redirect(w, r, next, http.StatusSeeOther)
 	case sess.User() == strconv.FormatInt(userID, 10) || h.sso.knows(r, start):
 		h.complete(w, r, sess, start, userID)
 	default:
@@ -373,6 +379,7 @@ func (h *Handler) enterConfirmed(w http.ResponseWriter, r *http.Request) {
 // complete lets somebody in whom a provider has confirmed, or asks for their second step.
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request, sess *shared.Session, start begun, userID int64) {
 	ctx, next, entered := r.Context(), "/", false
+	page := shared.KeptPage(sess)
 	start.Since = time.Now().Unix()
 	err := h.service.repo.InTx(ctx, func(tx pgx.Tx) error {
 		if err := h.sso.allowed(ctx, tx, userID, start.Company); err != nil {
@@ -388,11 +395,14 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request, sess *shared.
 		sess.Delete(ssoEntering)
 		if user.MFAEnabled {
 			askSecondStep(sess, user)
+			sess.Set(mfaPendingOpen, page)
 			keep(sess, mfaPendingSSO, start)
 			next = "/auth/mfa/verify"
 			return nil
 		}
-		entered = true
+		if entered = true; page != "" {
+			next = page
+		}
 		return h.enter(r, tx, sess, user, "sso", &start)
 	})
 	if err != nil {
@@ -406,6 +416,7 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request, sess *shared.
 		return
 	}
 	h.remember(w, start)
+	shared.ForgetPage(sess)
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
@@ -491,9 +502,14 @@ func (h *Handler) link(w http.ResponseWriter, r *http.Request) {
 		h.linkPage(w, r, n, user, err)
 		return
 	}
-	shared.SessionFromContext(ctx).Delete(ssoNewcomer)
+	sess, next := shared.SessionFromContext(ctx), "/"
+	sess.Delete(ssoNewcomer)
+	if page := shared.KeptPage(sess); page != "" {
+		next = page
+		shared.ForgetPage(sess)
+	}
 	h.remember(w, start)
-	h.back(w, r, "/", "success", "Akun terhubung; lain kali masuk lewat tautan perusahaan Anda / The account is linked; next time, sign in with the link of your company")
+	h.back(w, r, next, "success", "Akun terhubung; lain kali masuk lewat tautan perusahaan Anda / The account is linked; next time, sign in with the link of your company")
 }
 
 // Link is an identity that may sign in to an account.

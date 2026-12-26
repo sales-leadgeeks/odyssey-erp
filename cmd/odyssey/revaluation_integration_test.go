@@ -202,9 +202,6 @@ func TestTheLedgerIsWhatTheRatesSay(t *testing.T) {
 			if random.Intn(2) == 0 {
 				open = float64(int(open*random.Float64()*100)+1) / 100
 			}
-			if on := m.text(`SELECT posted_at::date::text FROM `+m.side+`_invoices WHERE id=$1`, invoice); day.Format(time.DateOnly) < on {
-				day, _ = time.Parse(time.DateOnly, on)
-			}
 			part := fmt.Sprintf("%.2f", open)
 			total := fmt.Sprintf("%.2f", open+float64(random.Intn(3)*random.Intn(3000))/100)
 			before := m.id(`SELECT COALESCE(MAX(id),0) FROM ` + m.side + `_payments`)

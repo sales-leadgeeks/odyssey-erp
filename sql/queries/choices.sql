@@ -50,7 +50,9 @@ ORDER BY l.product_id, o.approved_at DESC NULLS LAST, l.id DESC;
 -- follow.
 SELECT x.id, x.number::text AS number, x.party::text AS party FROM (
     SELECT 'SALES_ORDER' AS kind, o.id, o.company_id, o.doc_number AS number, c.name AS party FROM sales_orders o JOIN customers c ON c.id = o.customer_id WHERE o.status NOT IN ('DRAFT', 'CANCELLED')
-    UNION ALL SELECT 'PURCHASE_ORDER', p.id, p.company_id, p.number, s.name FROM pos p JOIN suppliers s ON s.id = p.supplier_id WHERE p.status IN ('APPROVED', 'CLOSED') AND NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.po_id = p.id AND i.status <> 'VOID')
+    UNION ALL SELECT 'PURCHASE_ORDER', p.id, p.company_id, p.number, s.name FROM pos p JOIN suppliers s ON s.id = p.supplier_id WHERE p.status IN ('APPROVED', 'CLOSED') AND (NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.po_id = p.id AND i.status <> 'VOID')
+        OR NOT EXISTS (SELECT 1 FROM ap_invoices i LEFT JOIN grns g ON g.id = i.grn_id WHERE COALESCE(i.po_id, g.po_id) = p.id AND i.status = 'DRAFT')
+            AND EXISTS (SELECT 1 FROM po_matching_facts f WHERE f.po_id = p.id AND f.billed_qty < CASE WHEN f.is_service OR f.received_qty = 0 THEN f.ordered_qty ELSE f.received_qty END))
     UNION ALL SELECT 'GOODS_RECEIPT', g.id, g.company_id, g.number, s.name FROM grns g JOIN suppliers s ON s.id = g.supplier_id WHERE g.status = 'POSTED' AND g.po_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ap_invoices i WHERE i.grn_id = g.id AND i.status <> 'VOID')
     UNION ALL SELECT 'RECEIVED_GOODS', g.id, g.company_id, g.number, s.name FROM grns g JOIN suppliers s ON s.id = g.supplier_id WHERE g.status <> 'CANCELLED'
     UNION ALL SELECT 'WORK_ORDER', w.id, w.company_id, w.number, p.name FROM mrp_work_orders w JOIN products p ON p.id = w.product_id WHERE w.status IN ('RELEASED', 'IN_PROGRESS', 'COMPLETED')
@@ -60,7 +62,7 @@ SELECT x.id, x.number::text AS number, x.party::text AS party FROM (
 -- name: FindDocument :one
 -- A document of a kind by its number, and whose it is: a customer or a supplier, or zero. As it is written comes first;
 -- alike says how many there are if case does not matter.
-SELECT x.id, x.party_id::bigint AS party_id, (x.number = @number::text)::boolean AS exact, COUNT(*) OVER () AS alike FROM (
+SELECT x.id, x.party_id::bigint AS party_id, (x.number = @number::text)::boolean AS exact, COUNT(*) OVER () AS alike, (STRING_AGG(x.number, ', ') OVER ())::text AS numbers FROM (
     SELECT 'SALES_ORDER' AS kind, id, company_id, doc_number AS number, customer_id AS party_id FROM sales_orders WHERE status <> 'CANCELLED'
     UNION ALL SELECT 'PURCHASE_ORDER', id, company_id, number, supplier_id FROM pos
     UNION ALL SELECT 'GOODS_RECEIPT', id, company_id, number, supplier_id FROM grns

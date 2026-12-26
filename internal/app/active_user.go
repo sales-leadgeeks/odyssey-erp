@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -96,6 +97,8 @@ func activeUserMiddleware(lookup userActiveLookup, singleSignOn SingleSignOn, se
 				if isPageView(r) {
 					if again == "/auth/login" {
 						again = shared.SignInPage(r)
+					} else if page := r.URL.RequestURI(); r.Method == http.MethodGet && shared.ReturnPage(page) {
+						again += "?open=" + url.QueryEscape(page)
 					}
 					http.Redirect(w, r, again, http.StatusSeeOther)
 					return
@@ -108,6 +111,7 @@ func activeUserMiddleware(lookup userActiveLookup, singleSignOn SingleSignOn, se
 			}
 			if user.ChoosePassword && !passwordPaths[r.URL.Path] {
 				if isPageView(r) {
+					shared.KeepPage(sess, r.URL.RequestURI())
 					http.Redirect(w, r, "/settings", http.StatusSeeOther)
 					return
 				}
