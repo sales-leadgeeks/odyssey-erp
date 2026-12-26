@@ -242,7 +242,7 @@ func forecastLookups(pool *pgxpool.Pool) []ownedLookup {
 	return []ownedLookup{
 		{name: "forecast run status", table: "forecast_runs", changes: true, insert: `WITH s AS (INSERT INTO forecast_scenarios(company_id, name, policy_version) VALUES (1, 'suite', '1') RETURNING id, company_id)
 			INSERT INTO forecast_runs(company_id, scenario_id, status) SELECT company_id, id, 'PENDING' FROM s`, call: func(ctx context.Context, company, id int64) error {
-			return r.UpdateForecastRunStatus(ctx, forecasting.ForecastRunStatusUpdate{CompanyID: company, ID: id, Status: "COMPLETED", CompletedAt: time.Now()})
+			return r.Fail(ctx, forecasting.ForecastRun{CompanyID: company, ID: id}, "x", time.Now())
 		}},
 	}
 }

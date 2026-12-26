@@ -74,6 +74,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
   reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
   runs that were paid. Migration `000196`.
+- The [cash forecast](guides/cash-forecast.md) has pages, scenarios, a warning and exports, and reads the
+  books anew. Forecasts of before were wrong where a supplier belongs to all companies, where VAT on
+  purchases was added to that on sales, and where payroll was paid and not on the statement yet. Late
+  receivables are probable and not committed, and do not count after 30 days. Migration `000245`.
 - CRM: contacts have pages, leads and opportunities can be corrected, a lead can be given up and taken
   up again, and customers, products and owners are chosen by name ([guide](guides/crm.md)). Times are those
   of the business and not of the server, also in other lists with a time. One reminder that cannot be

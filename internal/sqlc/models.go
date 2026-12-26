@@ -2547,6 +2547,10 @@ type FinanceAutomationSetting struct {
 	UpdatedBy                        pgtype.Int8        `json:"updated_by"`
 	CreatedAt                        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt                        pgtype.Timestamptz `json:"updated_at"`
+	ForecastOverdueDays              int16              `json:"forecast_overdue_days"`
+	VatDueDay                        int16              `json:"vat_due_day"`
+	WithheldTaxDueDay                int16              `json:"withheld_tax_due_day"`
+	ContributionsDueDay              int16              `json:"contributions_due_day"`
 }
 
 type FiscalCalendar struct {
@@ -2640,19 +2644,24 @@ type ForecastAdjustment struct {
 	ExpectedDate   pgtype.Date        `json:"expected_date"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Certainty      string             `json:"certainty"`
+	Every          pgtype.Text        `json:"every"`
+	Until          pgtype.Date        `json:"until"`
 }
 
 type ForecastDailyBucket struct {
-	ID             int64              `json:"id"`
-	RunID          int64              `json:"run_id"`
-	BankAccountID  pgtype.Int8        `json:"bank_account_id"`
-	Currency       string             `json:"currency"`
-	BucketDate     pgtype.Date        `json:"bucket_date"`
-	OpeningBalance pgtype.Numeric     `json:"opening_balance"`
-	TotalInflow    pgtype.Numeric     `json:"total_inflow"`
-	TotalOutflow   pgtype.Numeric     `json:"total_outflow"`
-	ClosingBalance pgtype.Numeric     `json:"closing_balance"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	ID              int64              `json:"id"`
+	RunID           int64              `json:"run_id"`
+	BankAccountID   pgtype.Int8        `json:"bank_account_id"`
+	Currency        string             `json:"currency"`
+	BucketDate      pgtype.Date        `json:"bucket_date"`
+	OpeningBalance  pgtype.Numeric     `json:"opening_balance"`
+	TotalInflow     pgtype.Numeric     `json:"total_inflow"`
+	TotalOutflow    pgtype.Numeric     `json:"total_outflow"`
+	ClosingBalance  pgtype.Numeric     `json:"closing_balance"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ProbableInflow  pgtype.Numeric     `json:"probable_inflow"`
+	ProbableOutflow pgtype.Numeric     `json:"probable_outflow"`
 }
 
 type ForecastRun struct {
@@ -2664,6 +2673,11 @@ type ForecastRun struct {
 	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
 	ErrorDetails pgtype.Text        `json:"error_details"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	AsOf         pgtype.Date        `json:"as_of"`
+	StartedBy    pgtype.Int8        `json:"started_by"`
+	Lowest       pgtype.Numeric     `json:"lowest"`
+	LowestOn     pgtype.Date        `json:"lowest_on"`
+	Remarks      []byte             `json:"remarks"`
 }
 
 type ForecastScenario struct {
@@ -2673,6 +2687,9 @@ type ForecastScenario struct {
 	PolicyVersion string             `json:"policy_version"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	WarnBelow     pgtype.Numeric     `json:"warn_below"`
+	BelowSinceRun pgtype.Int8        `json:"below_since_run"`
+	WarnedAt      pgtype.Timestamptz `json:"warned_at"`
 }
 
 type ForecastSourceLine struct {
@@ -2686,6 +2703,9 @@ type ForecastSourceLine struct {
 	ExpectedDate  pgtype.Date        `json:"expected_date"`
 	Certainty     string             `json:"certainty"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	Label         string             `json:"label"`
+	DueOn         pgtype.Date        `json:"due_on"`
+	Note          string             `json:"note"`
 }
 
 type FreightAuditLog struct {

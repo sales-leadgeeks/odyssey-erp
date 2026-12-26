@@ -19,6 +19,7 @@ const (
 	TypeLedgerIntegrity                = "ledger_integrity"
 	TypeLotsExpire                     = "lots_expire"
 	TypeStockDiffers                   = "stock_differs"
+	TypeCashForecastLow                = "cash_forecast_low"
 	// TypeFinancePaymentRecovery is emitted by the v0.11 finance payment
 	// recovery scan. It is intentionally separate from the legacy connector
 	// reconciliation alert so operators can route the two workflows

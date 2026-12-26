@@ -30,6 +30,7 @@ Detailed guides for various business domains and technical workflows.
 * [Bank accounts](./guides/banking.md)
 * [Consolidated statements](./guides/consolidation.md)
 * [Payments to Suppliers in Batches](./guides/supplier-payment-batches.md)
+* [Cash Forecast](./guides/cash-forecast.md)
 * [Payment Recovery](./guides/payment-recovery.md)
 * [Tax Compliance](./guides/tax-compliance.md)
 * [Tax Staff CoreTax Validation](./guides/tax-staff-coretax-validation.md)

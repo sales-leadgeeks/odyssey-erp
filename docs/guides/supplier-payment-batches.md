@@ -20,7 +20,9 @@ changed meanwhile is told so.
 | Cut-off time of the bank | none |
 | Working days only: not on Saturdays, Sundays and the holidays listed | off |
 | Send batches through a connected payment provider ([below](#through-a-payment-provider)) | off: a file |
-| Forecast every night, and for how many weeks | off, 13 weeks |
+| [Forecast](cash-forecast.md) every morning, and for how many weeks | off, 13 weeks |
+| Receivables that are later than so many days are not expected any more | 30 days |
+| Day of the following month on which VAT, withheld income tax and BPJS are due: an assumption, not advice | the last, 15, 10 |
 | Fetch transactions of connected banks, and how often | off, once a day |
 
 The limits hold when a batch is approved and again when it is exported. The

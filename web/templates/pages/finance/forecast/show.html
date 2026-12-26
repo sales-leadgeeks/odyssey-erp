@@ -1,0 +1,79 @@
+{{ define "pages/finance/forecast/show.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $f := .Data.F }}{{ $look := .Data.Look }}{{ $c := .Data.Currency }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Uang di rekening bank pada minggu-minggu mendatang: yang ada sekarang, yang diharapkan masuk, dan yang harus keluar. / Money on the bank accounts in the coming weeks: what is there now, what is expected to come in, and what has to go out.</p>
+        </div>
+        <div class="page-header__actions flex-wrap">
+            {{ if and .Data.Manage .Data.Enabled $f.Scenario.ID }}<form method="post" action="/finance/forecasting/refresh" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="scenario_id" value="{{ $f.Scenario.ID }}"><button type="submit" class="btn btn--primary">Perbarui sekarang / Refresh now</button></form>{{ end }}
+            <a class="btn btn--secondary" href="/finance/forecasting/scenarios">Skenario / Scenarios</a>
+            <a class="btn btn--secondary" href="/finance/forecasting/compare?a={{ $f.Scenario.ID }}">Bandingkan / Compare</a>
+            <a class="btn btn--secondary" href="/finance/forecasting/actuals?scenario={{ $f.Scenario.ID }}">Kenyataan / Actual</a>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ if not .Data.Enabled }}<div class="alert alert-info" role="status"><span><span>Prakiraan kas belum dinyalakan untuk perusahaan ini. / The cash forecast is not switched on for this company.</span> {{ if .Data.Rules }}<a href="/finance/treasury/rules">Buka aturan / Open the rules</a>{{ else }}<span>Mintalah orang yang mengatur otomatisasi keuangan. / Ask somebody who manages finance automation.</span>{{ end }}</span></div>{{ end }}
+        {{ with $f.Failed }}<div class="alert alert-error" role="alert"><span><strong>Pembaruan terakhir gagal / The last refresh failed</strong> <span>({{ formatDateTime $f.Last.CompletedAt }})</span>: <span>{{ . }}</span>{{ if $f.Run }} <span>Di bawah ini prakiraan yang terakhir berhasil. / Below is the last forecast that went well.</span>{{ end }}</span></div>{{ end }}
+        {{ if $f.Busy }}<div class="alert alert-info" role="status">Prakiraan ini sedang diperbarui; muat ulang halaman sebentar lagi. / This forecast is being refreshed; reload the page in a moment.</div>{{ end }}
+        {{ if not $f.Run }}
+        {{ if .Data.Enabled }}<section class="card"><p>Belum ada prakiraan. Prakiraan dibuat setiap pagi, atau sekarang juga dengan tombol di atas. / There is no forecast yet. One is made every morning, or at once with the button above.</p></section>{{ end }}
+        {{ else }}
+        {{ if not $f.Fresh }}<div class="alert alert-warning" role="status"><span>Angka ini dari {{ formatDateTime $f.Run.CompletedAt }}, lebih dari sehari yang lalu. / These figures are of {{ formatDateTime $f.Run.CompletedAt }}, more than a day ago.</span></div>{{ end }}
+        {{ if $f.Outdated }}<div class="alert alert-warning" role="status">Penyesuaian skenario ini berubah sesudah prakiraan dibuat; perbarui untuk melihatnya. / The adjustments of this scenario have changed since the forecast was made; refresh it to see them.</div>{{ end }}
+        {{ if $f.Scenario.BelowSinceRun.Valid }}<div class="alert alert-warning" role="status"><span><span>Prakiraan ini turun di bawah batas skenarionya / This forecast falls below the limit of its scenario</span>: {{ formatCurrency $f.Rates.BaseCurrency $f.Scenario.WarnBelow }}</span></div>{{ end }}
+        <form method="get" action="/finance/forecasting" class="card form-grid mb-6">
+            <label class="form-group"><span class="form-label">Skenario / Scenario</span><select class="form-select" name="scenario">{{ range $f.Scenarios }}<option value="{{ .ID }}"{{ if eq .ID $f.Scenario.ID }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Mata uang / Currency</span><select class="form-select" name="currency"><option data-bilingual value="">Semua, dalam {{ $f.Rates.BaseCurrency }} / All, in {{ $f.Rates.BaseCurrency }}</option>{{ range .Data.Currencies }}<option value="{{ .Currency }}"{{ if eq .Currency $look.Currency }} selected{{ end }}>{{ .Currency }}</option>{{ end }}</select></label>
+            <label class="form-group"><span class="form-label">Per / By</span><select class="form-select" name="by"><option data-bilingual value="week">Minggu / Week</option><option data-bilingual value="day"{{ if $look.ByDay }} selected{{ end }}>Hari / Day</option></select></label>
+            <label class="form-group"><span class="form-label">Uang / Money</span><select class="form-select" name="money"><option data-bilingual value="all">Pasti dan mungkin / Committed and probable</option><option data-bilingual value="committed"{{ if $look.Committed }} selected{{ end }}>Hanya yang pasti / Committed only</option></select></label>
+            <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></div>
+        </form>
+        {{ with .Data.Total }}<section class="charts-grid charts-grid--2 mb-6" aria-label="Ringkasan / Summary">
+            <div class="kpi-card"><p class="kpi-label"><span>Saldo awal / Opening balance</span> ({{ $c }})</p><p class="kpi-value">{{ formatDecimal .Opening }}</p><p class="kpi-subtitle">{{ formatDate .From }}</p></div>
+            <div class="kpi-card{{ if .Short }} kpi-card--accent-error{{ end }}"><p class="kpi-label"><span>Saldo terendah / Lowest balance</span> ({{ $c }})</p><p class="kpi-value">{{ formatDecimal .Lowest }}</p><p class="kpi-subtitle{{ if .Short }} error{{ end }}"><a href="/finance/forecasting/detail?{{ $look.Query }}&amp;from={{ formatDateInput .LowestOn }}">{{ formatDate .LowestOn }}</a></p></div>
+            <div class="kpi-card"><p class="kpi-label"><span>Masuk / In</span> ({{ $c }})</p><p class="kpi-value">{{ formatDecimal (.In.Add .MaybeIn) }}</p><p class="kpi-subtitle"><span>di antaranya mungkin / of which probable</span> {{ formatDecimal .MaybeIn }}</p></div>
+            <div class="kpi-card"><p class="kpi-label"><span>Keluar / Out</span> ({{ $c }})</p><p class="kpi-value">{{ formatDecimal (.Out.Add .MaybeOut) }}</p><p class="kpi-subtitle"><span>di antaranya mungkin / of which probable</span> {{ formatDecimal .MaybeOut }}</p></div>
+        </section>{{ end }}
+        <section class="card mb-6">
+            <p class="text-muted text-sm"><span>Dibuat / Made</span> {{ formatDateTime $f.Run.CompletedAt }} · <span>Hanya rekening bank; uang tunai tidak termasuk. / Bank accounts only; cash is not part of it.</span></p>
+            <figure class="chart-frame">{{ .Data.Chart }}<figcaption class="chart-description"><span>Saldo setiap akhir hari / Balance at the end of each day</span> ({{ $c }})</figcaption></figure>
+        </section>
+        {{ with .Data.Remarks }}<section class="card mb-6" aria-labelledby="remarks">
+            <h2 class="card__title" id="remarks">Yang perlu diketahui / What to know about these figures</h2>
+            <ul class="mt-4">{{ range . }}<li class="mb-4"><span>{{ .Text }}</span> {{ range $i, $sum := .Sums }}{{ if $i }}, {{ end }}<strong>{{ $sum }}</strong>{{ end }} <span class="text-muted">({{ .Count }}{{ if .Names }}: <span data-verbatim>{{ range $i, $name := .Names }}{{ if $i }}, {{ end }}{{ $name }}{{ end }}{{ if gt .Count (len .Names) }}, …{{ end }}</span>{{ end }})</span>{{ with .Link }}{{ if pathAllowed .Route }} <a href="{{ .Href }}">Buka / Open</a>{{ end }}{{ end }}</li>{{ end }}</ul>
+        </section>{{ end }}
+        <section class="card mb-6" aria-labelledby="periods">
+            <div class="card__header"><h2 class="card__title" id="periods"><span>{{ if $look.ByDay }}Per hari / By day{{ else }}Per minggu / By week{{ end }}</span> ({{ $c }})</h2>
+                <div class="flex-wrap"><a class="btn btn--secondary btn--sm" href="/finance/forecasting/export.csv?{{ $look.Query }}">CSV</a> <a class="btn btn--secondary btn--sm" href="/finance/forecasting/export.csv?{{ $look.Query }}&amp;what=lines">CSV, semua baris / CSV, all lines</a> <a class="btn btn--secondary btn--sm" href="/finance/forecasting/export.xlsx?{{ $look.Query }}">XLSX</a></div></div>
+            {{ if not $look.Committed }}<p class="text-muted text-sm mb-4">Angka utama adalah uang yang pasti; yang hanya mungkin ada di bawahnya, dan ikut dihitung di saldo. / The first figure is committed money; what is only probable stands below it, and is part of the balances.</p>{{ end }}
+            <div class="table-wrap"><table class="table" aria-labelledby="periods">
+                <thead><tr><th scope="col">{{ if $look.ByDay }}Hari / Day{{ else }}Minggu / Week{{ end }}</th><th scope="col" class="numeric-right">Awal / Opening</th><th scope="col" class="numeric-right">Masuk / In</th><th scope="col" class="numeric-right">Keluar / Out</th><th scope="col" class="numeric-right">Akhir / Closing</th>{{ if not $look.ByDay }}<th scope="col" class="numeric-right">Terendah / Lowest</th>{{ end }}</tr></thead>
+                <tbody>{{ range .Data.Rows }}<tr>
+                    <td class="whitespace-nowrap"><a href="/finance/forecasting/detail?{{ $look.Query }}&amp;from={{ formatDateInput .From }}&amp;to={{ formatDateInput .To }}">{{ formatDate .From }}{{ if not $look.ByDay }} – {{ formatDate .To }}{{ end }}</a></td>
+                    <td class="numeric-right">{{ formatDecimal .Opening }}</td>
+                    <td class="numeric-right">{{ formatDecimal .In }}{{ if not .MaybeIn.IsZero }}<br><span class="text-muted text-sm"><span class="sr-only">mungkin / probable</span> {{ formatDecimal .MaybeIn }}</span>{{ end }}</td>
+                    <td class="numeric-right">{{ formatDecimal .Out }}{{ if not .MaybeOut.IsZero }}<br><span class="text-muted text-sm"><span class="sr-only">mungkin / probable</span> {{ formatDecimal .MaybeOut }}</span>{{ end }}</td>
+                    <td class="numeric-right">{{ formatDecimal .Closing }}{{ if .Short }}<br><span class="badge badge--danger">Kurang / Short</span>{{ end }}</td>
+                    {{ if not $look.ByDay }}<td class="numeric-right">{{ formatDecimal .Lowest }}<br><span class="text-muted text-sm">{{ formatDate .LowestOn }}</span></td>{{ end }}
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card" aria-labelledby="currencies">
+            <h2 class="card__title" id="currencies">Per mata uang / By currency</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="currencies">
+                <thead><tr><th scope="col">Mata uang / Currency</th><th scope="col" class="numeric-right">Kurs / Rate</th><th scope="col" class="numeric-right">Awal / Opening</th><th scope="col" class="numeric-right">Masuk / In</th><th scope="col" class="numeric-right">Keluar / Out</th><th scope="col" class="numeric-right">Akhir / Closing</th><th scope="col" class="numeric-right">Terendah / Lowest</th></tr></thead>
+                <tbody>{{ range .Data.Currencies }}<tr>
+                    <td>{{ .Currency }}</td><td class="numeric-right">{{ if eq .Currency $f.Rates.BaseCurrency }}-{{ else }}{{ formatDecimal .Rate.Rate }}<br><span class="text-muted text-sm whitespace-nowrap">{{ formatDate .Rate.Date }}</span>{{ end }}</td>
+                    <td class="numeric-right">{{ formatDecimal .Opening }}</td><td class="numeric-right">{{ formatDecimal (.In.Add .MaybeIn) }}</td><td class="numeric-right">{{ formatDecimal (.Out.Add .MaybeOut) }}</td><td class="numeric-right">{{ formatDecimal .Closing }}</td>
+                    <td class="numeric-right">{{ formatDecimal .Lowest }}{{ if .Short }} <span class="badge badge--danger">Kurang / Short</span>{{ end }}<br><span class="text-muted text-sm">{{ formatDate .LowestOn }}</span></td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

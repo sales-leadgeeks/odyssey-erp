@@ -33,6 +33,14 @@
             <h2 class="card__title" id="forecast">Prakiraan kas / Cash forecast</h2>
             <div class="mt-4"><label class="check"><input class="check__input" type="checkbox" name="forecast"{{ if $rules.CashForecastEnabled }} checked{{ end }}> <span>Buat prakiraan setiap malam / Make a forecast every night</span></label></div>
             <label class="form-group mt-4"><span class="form-label">Berapa minggu ke depan / How many weeks ahead</span><input class="form-input" type="number" name="forecast_weeks" min="1" max="26" required value="{{ $text.Weeks }}"></label>
+            <label class="form-group mt-4"><span class="form-label">Piutang yang lebih terlambat dari sekian hari tidak lagi diharapkan / Receivables that are later than so many days are not expected any more</span><input class="form-input" type="number" name="forecast_overdue_days" min="0" max="365" required value="{{ $text.Overdue }}"></label>
+            <h3 class="form-section__title mt-6">Tanggal jatuh tempo di bulan berikutnya / Day of the following month on which it is due</h3>
+            <div class="form-grid mt-4">
+                <label class="form-group"><span class="form-label">PPN / VAT</span><input class="form-input" type="number" name="vat_due_day" min="1" max="31" required value="{{ $text.VAT }}"></label>
+                <label class="form-group"><span class="form-label">PPh yang dipotong / Withheld income tax</span><input class="form-input" type="number" name="withheld_tax_due_day" min="1" max="31" required value="{{ $text.Withheld }}"></label>
+                <label class="form-group"><span class="form-label">Iuran BPJS / BPJS contributions</span><input class="form-input" type="number" name="contributions_due_day" min="1" max="31" required value="{{ $text.Contributions }}"></label>
+            </div>
+            <p class="text-muted">31 berarti hari terakhir bulan itu. Tanggal ini hanya anggapan untuk prakiraan; bandingkan dengan aturan yang berlaku bagi perusahaan. / 31 is the last day of that month. These days are only an assumption for the forecast; compare them with the rules that hold for the company.</p>
         </section>
         <section class="card" aria-labelledby="feeds">
             <h2 class="card__title" id="feeds">Mutasi bank / Bank transactions</h2>

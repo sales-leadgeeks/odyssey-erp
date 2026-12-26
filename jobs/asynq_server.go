@@ -251,9 +251,9 @@ func (c *Client) EnqueueBankFeedsSync(ctx context.Context, companyID, connection
 	return EnqueueBankFeedsSync(ctx, c.client, companyID, connectionID)
 }
 
-// EnqueueCashForecastRefresh submits one scoped company/scenario refresh.
-// The stable task ID collapses duplicate nightly scans while the task is
-// pending or being retried.
+// EnqueueCashForecastRefresh submits one scoped company/scenario refresh. The same request
+// counts once while it waits, for an hour at most: with an ID of its own, a task that had
+// failed for good would keep the scenario from ever being refreshed again.
 func EnqueueCashForecastRefresh(ctx context.Context, client *asynq.Client, companyID, scenarioID int64) (*asynq.TaskInfo, error) {
 	task, err := NewCashForecastRefreshTask(companyID, scenarioID)
 	if err != nil {
@@ -265,9 +265,9 @@ func EnqueueCashForecastRefresh(ctx context.Context, client *asynq.Client, compa
 	info, err := client.EnqueueContext(ctx, task,
 		asynq.Queue(QueueDefault),
 		asynq.MaxRetry(3),
-		asynq.TaskID("cash-forecast:"+strconv.FormatInt(companyID, 10)+":"+strconv.FormatInt(scenarioID, 10)),
+		asynq.Unique(time.Hour),
 	)
-	if errors.Is(err, asynq.ErrTaskIDConflict) {
+	if errors.Is(err, asynq.ErrDuplicateTask) {
 		return nil, nil
 	}
 	return info, err

@@ -404,7 +404,7 @@ var citationAnchors = map[string]string{
 	"jobs/document_ocr.go:62":            "ProcessOCRJob",
 	"internal/ap/orchestrator.go:94-101": "ErrActorMismatch",
 	"jobs/ap_invoice.go:129-133":         "asynq.SkipRetry",
-	"cmd/worker/main.go:663":             "ap.ErrActorMismatch",
+	"cmd/worker/main.go:657":             "ap.ErrActorMismatch",
 	"cmd/worker/main.go:300-310":         "TypeCashForecastRefresh",
 	"cmd/worker/main.go:346-348":         "ReleaseProfileV010Core",
 	"jobs/asynq_server.go:99-101":        "TaskBIExport",

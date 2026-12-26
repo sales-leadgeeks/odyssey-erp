@@ -100,6 +100,11 @@ func (r *RulesRepository) Save(ctx context.Context, rules Rules, workingDays boo
 		if _, err := automation.NewRepositoryOn(tx).SaveSettings(ctx, rules.Settings); err != nil {
 			return err
 		}
+		if rules.CashForecastEnabled {
+			if err := sqlc.New(tx).EnsureForecastScenario(ctx, rules.CompanyID); err != nil {
+				return err
+			}
+		}
 		days := before.Policy.CalendarID
 		if days == nil && (workingDays || len(rules.Policy.Holidays) > 0) {
 			var id int64
@@ -152,6 +157,7 @@ func (r Rules) summary(workingDays bool) map[string]any {
 		"proposer_cannot_approve": r.PaymentMakerCheckerEnabled && r.Policy.RequiresMakerChecker, "sender_is_somebody_else": r.PaymentExecutorSeparationEnabled,
 		"max_item": string(r.Policy.MaxItemAmount), "max_batch": string(r.Policy.MaxBatchAmount), "cut_off": r.Policy.cutOff(), "working_days_only": workingDays, "holidays": strings.Join(days, " "),
 		"through_provider": r.PaymentExecutionEnabled, "forecast": r.CashForecastEnabled, "forecast_weeks": r.ForecastHorizonWeeks,
+		"forecast_overdue_days": r.ForecastOverdueDays, "vat_due_day": r.VATDueDay, "withheld_tax_due_day": r.WithheldTaxDueDay, "contributions_due_day": r.ContributionsDueDay,
 		"bank_feeds": r.BankFeedAutoSyncEnabled, "bank_feed_minutes": r.BankFeedSyncIntervalMinutes,
 	}
 }

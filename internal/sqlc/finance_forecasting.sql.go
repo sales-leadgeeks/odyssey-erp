@@ -11,111 +11,188 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createForecastAdjustment = `-- name: CreateForecastAdjustment :one
-INSERT INTO forecast_adjustments (company_id, scenario_id, adjustment_type, description, amount, currency, expected_date)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, company_id, scenario_id, adjustment_type, description, amount, currency, expected_date, created_at, updated_at
+const addForecastAdjustment = `-- name: AddForecastAdjustment :one
+INSERT INTO forecast_adjustments (company_id, scenario_id, adjustment_type, description, amount, currency, expected_date, certainty, every, until)
+VALUES ($1, $2, CASE WHEN $3::text = '' THEN 'MANUAL' ELSE 'RECURRING' END, $4, CAST($5::text AS NUMERIC), $6, $7, $8, NULLIF($3::text, ''), $9)
+RETURNING id
 `
 
-type CreateForecastAdjustmentParams struct {
-	CompanyID      int64          `json:"company_id"`
-	ScenarioID     int64          `json:"scenario_id"`
-	AdjustmentType string         `json:"adjustment_type"`
-	Description    string         `json:"description"`
-	Amount         pgtype.Numeric `json:"amount"`
-	Currency       string         `json:"currency"`
-	ExpectedDate   pgtype.Date    `json:"expected_date"`
+type AddForecastAdjustmentParams struct {
+	CompanyID    int64       `json:"company_id"`
+	ScenarioID   int64       `json:"scenario_id"`
+	Every        string      `json:"every"`
+	Description  string      `json:"description"`
+	Amount       string      `json:"amount"`
+	Currency     string      `json:"currency"`
+	ExpectedDate pgtype.Date `json:"expected_date"`
+	Certainty    string      `json:"certainty"`
+	Until        pgtype.Date `json:"until"`
 }
 
-func (q *Queries) CreateForecastAdjustment(ctx context.Context, arg CreateForecastAdjustmentParams) (ForecastAdjustment, error) {
-	row := q.db.QueryRow(ctx, createForecastAdjustment,
+func (q *Queries) AddForecastAdjustment(ctx context.Context, arg AddForecastAdjustmentParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addForecastAdjustment,
 		arg.CompanyID,
 		arg.ScenarioID,
-		arg.AdjustmentType,
+		arg.Every,
 		arg.Description,
 		arg.Amount,
 		arg.Currency,
 		arg.ExpectedDate,
+		arg.Certainty,
+		arg.Until,
 	)
-	var i ForecastAdjustment
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.ScenarioID,
-		&i.AdjustmentType,
-		&i.Description,
-		&i.Amount,
-		&i.Currency,
-		&i.ExpectedDate,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
-const createForecastDailyBucket = `-- name: CreateForecastDailyBucket :one
-INSERT INTO forecast_daily_buckets (run_id, bank_account_id, currency, bucket_date, opening_balance, total_inflow, total_outflow, closing_balance)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, run_id, bank_account_id, currency, bucket_date, opening_balance, total_inflow, total_outflow, closing_balance, created_at
+const addForecastScenario = `-- name: AddForecastScenario :one
+INSERT INTO forecast_scenarios (company_id, name) VALUES ($1, $2) RETURNING id
 `
 
-type CreateForecastDailyBucketParams struct {
-	RunID          int64          `json:"run_id"`
-	BankAccountID  pgtype.Int8    `json:"bank_account_id"`
-	Currency       string         `json:"currency"`
-	BucketDate     pgtype.Date    `json:"bucket_date"`
-	OpeningBalance pgtype.Numeric `json:"opening_balance"`
-	TotalInflow    pgtype.Numeric `json:"total_inflow"`
-	TotalOutflow   pgtype.Numeric `json:"total_outflow"`
-	ClosingBalance pgtype.Numeric `json:"closing_balance"`
+type AddForecastScenarioParams struct {
+	CompanyID int64  `json:"company_id"`
+	Name      string `json:"name"`
 }
 
-func (q *Queries) CreateForecastDailyBucket(ctx context.Context, arg CreateForecastDailyBucketParams) (ForecastDailyBucket, error) {
-	row := q.db.QueryRow(ctx, createForecastDailyBucket,
-		arg.RunID,
-		arg.BankAccountID,
+func (q *Queries) AddForecastScenario(ctx context.Context, arg AddForecastScenarioParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addForecastScenario, arg.CompanyID, arg.Name)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const changeForecastAdjustment = `-- name: ChangeForecastAdjustment :execrows
+UPDATE forecast_adjustments SET adjustment_type = CASE WHEN $1::text = '' THEN 'MANUAL' ELSE 'RECURRING' END, description = $2, amount = CAST($3::text AS NUMERIC), currency = $4,
+    expected_date = $5, certainty = $6, every = NULLIF($1::text, ''), until = $7, updated_at = NOW()
+WHERE id = $8 AND company_id = $9
+`
+
+type ChangeForecastAdjustmentParams struct {
+	Every        string      `json:"every"`
+	Description  string      `json:"description"`
+	Amount       string      `json:"amount"`
+	Currency     string      `json:"currency"`
+	ExpectedDate pgtype.Date `json:"expected_date"`
+	Certainty    string      `json:"certainty"`
+	Until        pgtype.Date `json:"until"`
+	ID           int64       `json:"id"`
+	CompanyID    int64       `json:"company_id"`
+}
+
+func (q *Queries) ChangeForecastAdjustment(ctx context.Context, arg ChangeForecastAdjustmentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, changeForecastAdjustment,
+		arg.Every,
+		arg.Description,
+		arg.Amount,
 		arg.Currency,
-		arg.BucketDate,
-		arg.OpeningBalance,
-		arg.TotalInflow,
-		arg.TotalOutflow,
-		arg.ClosingBalance,
+		arg.ExpectedDate,
+		arg.Certainty,
+		arg.Until,
+		arg.ID,
+		arg.CompanyID,
 	)
-	var i ForecastDailyBucket
-	err := row.Scan(
-		&i.ID,
-		&i.RunID,
-		&i.BankAccountID,
-		&i.Currency,
-		&i.BucketDate,
-		&i.OpeningBalance,
-		&i.TotalInflow,
-		&i.TotalOutflow,
-		&i.ClosingBalance,
-		&i.CreatedAt,
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const changeForecastScenario = `-- name: ChangeForecastScenario :execrows
+UPDATE forecast_scenarios SET name = $1, warn_below = CAST(NULLIF($2::text, '') AS NUMERIC),
+    below_since_run = CASE WHEN warn_below IS NOT DISTINCT FROM CAST(NULLIF($2::text, '') AS NUMERIC) THEN below_since_run END,
+    warned_at = CASE WHEN warn_below IS NOT DISTINCT FROM CAST(NULLIF($2::text, '') AS NUMERIC) THEN warned_at END
+WHERE id = $3 AND company_id = $4
+`
+
+type ChangeForecastScenarioParams struct {
+	Name      string `json:"name"`
+	WarnBelow string `json:"warn_below"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+// Another limit is another state: the next forecast tells people again.
+func (q *Queries) ChangeForecastScenario(ctx context.Context, arg ChangeForecastScenarioParams) (int64, error) {
+	result, err := q.db.Exec(ctx, changeForecastScenario,
+		arg.Name,
+		arg.WarnBelow,
+		arg.ID,
+		arg.CompanyID,
 	)
-	return i, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const completeForecastRun = `-- name: CompleteForecastRun :execrows
+UPDATE forecast_runs SET status = 'COMPLETED', completed_at = $1, fx_snapshot = $2, remarks = $3, lowest = CAST($4::text AS NUMERIC), lowest_on = $5
+WHERE id = $6 AND company_id = $7
+`
+
+type CompleteForecastRunParams struct {
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	FxSnapshot  []byte             `json:"fx_snapshot"`
+	Remarks     []byte             `json:"remarks"`
+	Lowest      string             `json:"lowest"`
+	LowestOn    pgtype.Date        `json:"lowest_on"`
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+}
+
+func (q *Queries) CompleteForecastRun(ctx context.Context, arg CompleteForecastRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, completeForecastRun,
+		arg.CompletedAt,
+		arg.FxSnapshot,
+		arg.Remarks,
+		arg.Lowest,
+		arg.LowestOn,
+		arg.ID,
+		arg.CompanyID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const copyForecastAdjustments = `-- name: CopyForecastAdjustments :exec
+INSERT INTO forecast_adjustments (company_id, scenario_id, adjustment_type, description, amount, currency, expected_date, certainty, every, until)
+SELECT a.company_id, $1::bigint, a.adjustment_type, a.description, a.amount, a.currency, a.expected_date, a.certainty, a.every, a.until
+FROM forecast_adjustments a WHERE a.scenario_id = $2 AND a.company_id = $3 ORDER BY a.id
+`
+
+type CopyForecastAdjustmentsParams struct {
+	ToScenario   int64 `json:"to_scenario"`
+	FromScenario int64 `json:"from_scenario"`
+	CompanyID    int64 `json:"company_id"`
+}
+
+func (q *Queries) CopyForecastAdjustments(ctx context.Context, arg CopyForecastAdjustmentsParams) error {
+	_, err := q.db.Exec(ctx, copyForecastAdjustments, arg.ToScenario, arg.FromScenario, arg.CompanyID)
+	return err
 }
 
 const createForecastRun = `-- name: CreateForecastRun :one
-INSERT INTO forecast_runs (company_id, scenario_id, status, fx_snapshot)
-VALUES ($1, $2, $3, $4)
-RETURNING id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at
+INSERT INTO forecast_runs (company_id, scenario_id, status, as_of, started_by, fx_snapshot)
+VALUES ($1, $2, 'PENDING', $3, $4, '{}')
+RETURNING id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at, as_of, started_by, lowest, lowest_on, remarks
 `
 
 type CreateForecastRunParams struct {
-	CompanyID  int64  `json:"company_id"`
-	ScenarioID int64  `json:"scenario_id"`
-	Status     string `json:"status"`
-	FxSnapshot []byte `json:"fx_snapshot"`
+	CompanyID  int64       `json:"company_id"`
+	ScenarioID int64       `json:"scenario_id"`
+	AsOf       pgtype.Date `json:"as_of"`
+	StartedBy  pgtype.Int8 `json:"started_by"`
 }
 
 func (q *Queries) CreateForecastRun(ctx context.Context, arg CreateForecastRunParams) (ForecastRun, error) {
 	row := q.db.QueryRow(ctx, createForecastRun,
 		arg.CompanyID,
 		arg.ScenarioID,
-		arg.Status,
-		arg.FxSnapshot,
+		arg.AsOf,
+		arg.StartedBy,
 	)
 	var i ForecastRun
 	err := row.Scan(
@@ -127,123 +204,130 @@ func (q *Queries) CreateForecastRun(ctx context.Context, arg CreateForecastRunPa
 		&i.CompletedAt,
 		&i.ErrorDetails,
 		&i.CreatedAt,
+		&i.AsOf,
+		&i.StartedBy,
+		&i.Lowest,
+		&i.LowestOn,
+		&i.Remarks,
 	)
 	return i, err
 }
 
-const createForecastScenario = `-- name: CreateForecastScenario :one
-INSERT INTO forecast_scenarios (company_id, name, policy_version)
-VALUES ($1, $2, $3)
-RETURNING id, company_id, name, policy_version, created_at, updated_at
+const ensureForecastScenario = `-- name: EnsureForecastScenario :exec
+INSERT INTO forecast_scenarios (company_id, name)
+SELECT c.id, 'Utama (Main)' FROM companies c WHERE c.id = $1 AND NOT EXISTS (SELECT 1 FROM forecast_scenarios s WHERE s.company_id = c.id)
+ON CONFLICT DO NOTHING
 `
 
-type CreateForecastScenarioParams struct {
-	CompanyID     int64  `json:"company_id"`
-	Name          string `json:"name"`
-	PolicyVersion string `json:"policy_version"`
+// A company that has a forecast has a scenario to make it for.
+func (q *Queries) EnsureForecastScenario(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, ensureForecastScenario, id)
+	return err
 }
 
-func (q *Queries) CreateForecastScenario(ctx context.Context, arg CreateForecastScenarioParams) (ForecastScenario, error) {
-	row := q.db.QueryRow(ctx, createForecastScenario, arg.CompanyID, arg.Name, arg.PolicyVersion)
-	var i ForecastScenario
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.Name,
-		&i.PolicyVersion,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const createForecastSourceLine = `-- name: CreateForecastSourceLine :one
-INSERT INTO forecast_source_lines (run_id, daily_bucket_id, source_type, source_ref, amount, currency, expected_date, certainty)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, run_id, daily_bucket_id, source_type, source_ref, amount, currency, expected_date, certainty, created_at
+const failForecastRun = `-- name: FailForecastRun :execrows
+UPDATE forecast_runs SET status = 'INCOMPLETE', completed_at = $1, error_details = $2
+WHERE id = $3 AND company_id = $4
 `
 
-type CreateForecastSourceLineParams struct {
-	RunID         int64          `json:"run_id"`
-	DailyBucketID int64          `json:"daily_bucket_id"`
-	SourceType    string         `json:"source_type"`
-	SourceRef     string         `json:"source_ref"`
-	Amount        pgtype.Numeric `json:"amount"`
-	Currency      string         `json:"currency"`
-	ExpectedDate  pgtype.Date    `json:"expected_date"`
-	Certainty     string         `json:"certainty"`
+type FailForecastRunParams struct {
+	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
+	ErrorDetails pgtype.Text        `json:"error_details"`
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
 }
 
-func (q *Queries) CreateForecastSourceLine(ctx context.Context, arg CreateForecastSourceLineParams) (ForecastSourceLine, error) {
-	row := q.db.QueryRow(ctx, createForecastSourceLine,
-		arg.RunID,
-		arg.DailyBucketID,
-		arg.SourceType,
-		arg.SourceRef,
-		arg.Amount,
-		arg.Currency,
-		arg.ExpectedDate,
-		arg.Certainty,
+func (q *Queries) FailForecastRun(ctx context.Context, arg FailForecastRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, failForecastRun,
+		arg.CompletedAt,
+		arg.ErrorDetails,
+		arg.ID,
+		arg.CompanyID,
 	)
-	var i ForecastSourceLine
-	err := row.Scan(
-		&i.ID,
-		&i.RunID,
-		&i.DailyBucketID,
-		&i.SourceType,
-		&i.SourceRef,
-		&i.Amount,
-		&i.Currency,
-		&i.ExpectedDate,
-		&i.Certainty,
-		&i.CreatedAt,
-	)
-	return i, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const forecastScenarioBelongsToCompany = `-- name: ForecastScenarioBelongsToCompany :one
-SELECT EXISTS(
-    SELECT 1 FROM forecast_scenarios
-    WHERE id = $1 AND company_id = $2
-)
+const forecastAdjustmentByID = `-- name: ForecastAdjustmentByID :one
+SELECT id, scenario_id, description, amount::text AS amount, currency, expected_date, certainty, COALESCE(every, '')::text AS every, until
+FROM forecast_adjustments WHERE id = $1 AND company_id = $2
 `
 
-type ForecastScenarioBelongsToCompanyParams struct {
+type ForecastAdjustmentByIDParams struct {
 	ID        int64 `json:"id"`
 	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) ForecastScenarioBelongsToCompany(ctx context.Context, arg ForecastScenarioBelongsToCompanyParams) (bool, error) {
-	row := q.db.QueryRow(ctx, forecastScenarioBelongsToCompany, arg.ID, arg.CompanyID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+type ForecastAdjustmentByIDRow struct {
+	ID           int64       `json:"id"`
+	ScenarioID   int64       `json:"scenario_id"`
+	Description  string      `json:"description"`
+	Amount       string      `json:"amount"`
+	Currency     string      `json:"currency"`
+	ExpectedDate pgtype.Date `json:"expected_date"`
+	Certainty    string      `json:"certainty"`
+	Every        string      `json:"every"`
+	Until        pgtype.Date `json:"until"`
 }
 
-const listForecastDailyBuckets = `-- name: ListForecastDailyBuckets :many
-SELECT id, run_id, bank_account_id, currency, bucket_date, opening_balance, total_inflow, total_outflow, closing_balance, created_at FROM forecast_daily_buckets WHERE run_id = $1 ORDER BY bucket_date
+func (q *Queries) ForecastAdjustmentByID(ctx context.Context, arg ForecastAdjustmentByIDParams) (ForecastAdjustmentByIDRow, error) {
+	row := q.db.QueryRow(ctx, forecastAdjustmentByID, arg.ID, arg.CompanyID)
+	var i ForecastAdjustmentByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.ScenarioID,
+		&i.Description,
+		&i.Amount,
+		&i.Currency,
+		&i.ExpectedDate,
+		&i.Certainty,
+		&i.Every,
+		&i.Until,
+	)
+	return i, err
+}
+
+const forecastAdjustmentList = `-- name: ForecastAdjustmentList :many
+SELECT id, description, amount::text AS amount, currency, expected_date, certainty, COALESCE(every, '')::text AS every, until
+FROM forecast_adjustments WHERE scenario_id = $1 AND company_id = $2 ORDER BY expected_date, id
 `
 
-func (q *Queries) ListForecastDailyBuckets(ctx context.Context, runID int64) ([]ForecastDailyBucket, error) {
-	rows, err := q.db.Query(ctx, listForecastDailyBuckets, runID)
+type ForecastAdjustmentListParams struct {
+	ScenarioID int64 `json:"scenario_id"`
+	CompanyID  int64 `json:"company_id"`
+}
+
+type ForecastAdjustmentListRow struct {
+	ID           int64       `json:"id"`
+	Description  string      `json:"description"`
+	Amount       string      `json:"amount"`
+	Currency     string      `json:"currency"`
+	ExpectedDate pgtype.Date `json:"expected_date"`
+	Certainty    string      `json:"certainty"`
+	Every        string      `json:"every"`
+	Until        pgtype.Date `json:"until"`
+}
+
+func (q *Queries) ForecastAdjustmentList(ctx context.Context, arg ForecastAdjustmentListParams) ([]ForecastAdjustmentListRow, error) {
+	rows, err := q.db.Query(ctx, forecastAdjustmentList, arg.ScenarioID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ForecastDailyBucket
+	var items []ForecastAdjustmentListRow
 	for rows.Next() {
-		var i ForecastDailyBucket
+		var i ForecastAdjustmentListRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.RunID,
-			&i.BankAccountID,
+			&i.Description,
+			&i.Amount,
 			&i.Currency,
-			&i.BucketDate,
-			&i.OpeningBalance,
-			&i.TotalInflow,
-			&i.TotalOutflow,
-			&i.ClosingBalance,
-			&i.CreatedAt,
+			&i.ExpectedDate,
+			&i.Certainty,
+			&i.Every,
+			&i.Until,
 		); err != nil {
 			return nil, err
 		}
@@ -255,8 +339,209 @@ func (q *Queries) ListForecastDailyBuckets(ctx context.Context, runID int64) ([]
 	return items, nil
 }
 
+const forecastCurrencies = `-- name: ForecastCurrencies :many
+SELECT x.currency::text AS currency FROM (
+    SELECT c.base_currency AS currency, 0 AS place FROM companies c WHERE c.id = $1
+    UNION ALL SELECT b.currency, 1 FROM bank_accounts b WHERE b.company_id = $1 AND b.is_active
+) x GROUP BY x.currency ORDER BY MIN(x.place), x.currency
+`
+
+// That of the company first, then those of its bank accounts.
+func (q *Queries) ForecastCurrencies(ctx context.Context, id int64) ([]string, error) {
+	rows, err := q.db.Query(ctx, forecastCurrencies, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var currency string
+		if err := rows.Scan(&currency); err != nil {
+			return nil, err
+		}
+		items = append(items, currency)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const forecastManagers = `-- name: ForecastManagers :many
+SELECT DISTINCT u.id FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id = a.role_id JOIN permissions p ON p.id = rp.permission_id AND p.name = 'finance.forecast.manage'
+    JOIN users u ON u.id = a.user_id AND u.is_active
+WHERE a.company_id = $1 AND a.branch_id IS NULL AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())
+ORDER BY u.id
+`
+
+// Those who look after the forecast of a company.
+func (q *Queries) ForecastManagers(ctx context.Context, companyID int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, forecastManagers, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const forecastScenarioList = `-- name: ForecastScenarioList :many
+SELECT s.id, s.name, COALESCE(s.warn_below::text, '')::text AS warn_below, s.updated_at, (SELECT COUNT(*) FROM forecast_adjustments a WHERE a.scenario_id = s.id)::int AS adjustments,
+    r.completed_at, COALESCE(r.lowest::text, '')::text AS lowest, r.lowest_on
+FROM forecast_scenarios s
+    LEFT JOIN LATERAL (SELECT x.completed_at, x.lowest, x.lowest_on FROM forecast_runs x WHERE x.company_id = s.company_id AND x.scenario_id = s.id AND x.status = 'COMPLETED' ORDER BY x.id DESC LIMIT 1) r ON TRUE
+WHERE s.company_id = $1 ORDER BY s.id
+`
+
+type ForecastScenarioListRow struct {
+	ID          int64              `json:"id"`
+	Name        string             `json:"name"`
+	WarnBelow   string             `json:"warn_below"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	Adjustments int32              `json:"adjustments"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	Lowest      string             `json:"lowest"`
+	LowestOn    pgtype.Date        `json:"lowest_on"`
+}
+
+func (q *Queries) ForecastScenarioList(ctx context.Context, companyID int64) ([]ForecastScenarioListRow, error) {
+	rows, err := q.db.Query(ctx, forecastScenarioList, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ForecastScenarioListRow
+	for rows.Next() {
+		var i ForecastScenarioListRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.WarnBelow,
+			&i.UpdatedAt,
+			&i.Adjustments,
+			&i.CompletedAt,
+			&i.Lowest,
+			&i.LowestOn,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const forecastToWarnOf = `-- name: ForecastToWarnOf :one
+SELECT s.name, s.below_since_run::bigint AS run_id, c.base_currency, s.warn_below::text AS warn_below, r.lowest::text AS lowest, r.lowest_on
+FROM forecast_scenarios s JOIN companies c ON c.id = s.company_id
+    JOIN LATERAL (SELECT x.lowest, x.lowest_on FROM forecast_runs x WHERE x.company_id = s.company_id AND x.scenario_id = s.id AND x.status = 'COMPLETED' ORDER BY x.id DESC LIMIT 1) r ON TRUE
+WHERE s.id = $1 AND s.company_id = $2 AND s.below_since_run IS NOT NULL AND s.warned_at IS NULL
+`
+
+type ForecastToWarnOfParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type ForecastToWarnOfRow struct {
+	Name         string      `json:"name"`
+	RunID        int64       `json:"run_id"`
+	BaseCurrency string      `json:"base_currency"`
+	WarnBelow    string      `json:"warn_below"`
+	Lowest       string      `json:"lowest"`
+	LowestOn     pgtype.Date `json:"lowest_on"`
+}
+
+// The state of a scenario that nobody has been told about yet.
+func (q *Queries) ForecastToWarnOf(ctx context.Context, arg ForecastToWarnOfParams) (ForecastToWarnOfRow, error) {
+	row := q.db.QueryRow(ctx, forecastToWarnOf, arg.ID, arg.CompanyID)
+	var i ForecastToWarnOfRow
+	err := row.Scan(
+		&i.Name,
+		&i.RunID,
+		&i.BaseCurrency,
+		&i.WarnBelow,
+		&i.Lowest,
+		&i.LowestOn,
+	)
+	return i, err
+}
+
+const forecastWarned = `-- name: ForecastWarned :exec
+UPDATE forecast_scenarios SET warned_at = NOW() WHERE id = $1 AND company_id = $2 AND below_since_run = $3::bigint
+`
+
+type ForecastWarnedParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+	RunID     int64 `json:"run_id"`
+}
+
+func (q *Queries) ForecastWarned(ctx context.Context, arg ForecastWarnedParams) error {
+	_, err := q.db.Exec(ctx, forecastWarned, arg.ID, arg.CompanyID, arg.RunID)
+	return err
+}
+
+const forgetForecastRuns = `-- name: ForgetForecastRuns :exec
+DELETE FROM forecast_runs r WHERE r.company_id = $1 AND r.scenario_id = $2 AND r.as_of < CURRENT_DATE - 35
+    AND (r.status <> 'COMPLETED' OR EXISTS (SELECT 1 FROM forecast_runs l WHERE l.company_id = r.company_id AND l.scenario_id = r.scenario_id AND l.status = 'COMPLETED' AND l.id > r.id AND DATE_TRUNC('week', l.as_of) = DATE_TRUNC('week', r.as_of)))
+`
+
+type ForgetForecastRunsParams struct {
+	CompanyID  int64 `json:"company_id"`
+	ScenarioID int64 `json:"scenario_id"`
+}
+
+// Of runs that are older than five weeks the last one of each week stays, to compare it with what came.
+func (q *Queries) ForgetForecastRuns(ctx context.Context, arg ForgetForecastRunsParams) error {
+	_, err := q.db.Exec(ctx, forgetForecastRuns, arg.CompanyID, arg.ScenarioID)
+	return err
+}
+
+const latestCompleteForecastRun = `-- name: LatestCompleteForecastRun :one
+SELECT id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at, as_of, started_by, lowest, lowest_on, remarks FROM forecast_runs WHERE company_id = $1 AND scenario_id = $2 AND status = 'COMPLETED' ORDER BY id DESC LIMIT 1
+`
+
+type LatestCompleteForecastRunParams struct {
+	CompanyID  int64 `json:"company_id"`
+	ScenarioID int64 `json:"scenario_id"`
+}
+
+func (q *Queries) LatestCompleteForecastRun(ctx context.Context, arg LatestCompleteForecastRunParams) (ForecastRun, error) {
+	row := q.db.QueryRow(ctx, latestCompleteForecastRun, arg.CompanyID, arg.ScenarioID)
+	var i ForecastRun
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.ScenarioID,
+		&i.Status,
+		&i.FxSnapshot,
+		&i.CompletedAt,
+		&i.ErrorDetails,
+		&i.CreatedAt,
+		&i.AsOf,
+		&i.StartedBy,
+		&i.Lowest,
+		&i.LowestOn,
+		&i.Remarks,
+	)
+	return i, err
+}
+
 const listForecastScenarios = `-- name: ListForecastScenarios :many
-SELECT id, company_id, name, policy_version, created_at, updated_at FROM forecast_scenarios WHERE company_id = $1 ORDER BY id
+SELECT id, company_id, name, policy_version, created_at, updated_at, warn_below, below_since_run, warned_at FROM forecast_scenarios WHERE company_id = $1 ORDER BY id
 `
 
 func (q *Queries) ListForecastScenarios(ctx context.Context, companyID int64) ([]ForecastScenario, error) {
@@ -275,6 +560,9 @@ func (q *Queries) ListForecastScenarios(ctx context.Context, companyID int64) ([
 			&i.PolicyVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.WarnBelow,
+			&i.BelowSinceRun,
+			&i.WarnedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -286,73 +574,95 @@ func (q *Queries) ListForecastScenarios(ctx context.Context, companyID int64) ([
 	return items, nil
 }
 
-const listForecastSourceLines = `-- name: ListForecastSourceLines :many
-SELECT id, run_id, daily_bucket_id, source_type, source_ref, amount, currency, expected_date, certainty, created_at FROM forecast_source_lines WHERE run_id = $1 AND daily_bucket_id = $2
+const lockForecastScenario = `-- name: LockForecastScenario :one
+SELECT EXISTS (SELECT 1 FROM forecast_runs r WHERE r.company_id = s.company_id AND r.scenario_id = s.id AND r.status = 'PENDING' AND r.created_at > NOW() - INTERVAL '5 minutes') AS busy
+FROM forecast_scenarios s WHERE s.id = $1 AND s.company_id = $2 FOR NO KEY UPDATE OF s
 `
 
-type ListForecastSourceLinesParams struct {
-	RunID         int64 `json:"run_id"`
-	DailyBucketID int64 `json:"daily_bucket_id"`
+type LockForecastScenarioParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) ListForecastSourceLines(ctx context.Context, arg ListForecastSourceLinesParams) ([]ForecastSourceLine, error) {
-	rows, err := q.db.Query(ctx, listForecastSourceLines, arg.RunID, arg.DailyBucketID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ForecastSourceLine
-	for rows.Next() {
-		var i ForecastSourceLine
-		if err := rows.Scan(
-			&i.ID,
-			&i.RunID,
-			&i.DailyBucketID,
-			&i.SourceType,
-			&i.SourceRef,
-			&i.Amount,
-			&i.Currency,
-			&i.ExpectedDate,
-			&i.Certainty,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+// Whether somebody is refreshing it already. A run that has said nothing for five minutes was broken off.
+func (q *Queries) LockForecastScenario(ctx context.Context, arg LockForecastScenarioParams) (bool, error) {
+	row := q.db.QueryRow(ctx, lockForecastScenario, arg.ID, arg.CompanyID)
+	var busy bool
+	err := row.Scan(&busy)
+	return busy, err
 }
 
-const updateForecastRunStatus = `-- name: UpdateForecastRunStatus :execrows
-UPDATE forecast_runs
-SET status = $2,
-    completed_at = $3,
-    error_details = $4,
-    fx_snapshot = COALESCE($5, fx_snapshot)
-WHERE id = $1 AND company_id = $6
+const noteForecastLow = `-- name: NoteForecastLow :exec
+UPDATE forecast_scenarios SET
+    warned_at = CASE WHEN CAST($1::text AS NUMERIC) < warn_below AND below_since_run IS NOT NULL THEN warned_at END,
+    below_since_run = CASE WHEN CAST($1::text AS NUMERIC) < warn_below THEN COALESCE(below_since_run, $2::bigint) END
+WHERE id = $3 AND company_id = $4
 `
 
-type UpdateForecastRunStatusParams struct {
-	ID           int64              `json:"id"`
-	Status       string             `json:"status"`
-	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
-	ErrorDetails pgtype.Text        `json:"error_details"`
-	FxSnapshot   []byte             `json:"fx_snapshot"`
-	CompanyID    int64              `json:"company_id"`
+type NoteForecastLowParams struct {
+	Lowest    string `json:"lowest"`
+	RunID     int64  `json:"run_id"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateForecastRunStatus(ctx context.Context, arg UpdateForecastRunStatusParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateForecastRunStatus,
+// A forecast that falls below what the scenario allows stays in that state until one is above it again.
+func (q *Queries) NoteForecastLow(ctx context.Context, arg NoteForecastLowParams) error {
+	_, err := q.db.Exec(ctx, noteForecastLow,
+		arg.Lowest,
+		arg.RunID,
 		arg.ID,
-		arg.Status,
-		arg.CompletedAt,
-		arg.ErrorDetails,
-		arg.FxSnapshot,
 		arg.CompanyID,
 	)
+	return err
+}
+
+const removeForecastAdjustment = `-- name: RemoveForecastAdjustment :execrows
+DELETE FROM forecast_adjustments WHERE id = $1 AND company_id = $2
+`
+
+type RemoveForecastAdjustmentParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) RemoveForecastAdjustment(ctx context.Context, arg RemoveForecastAdjustmentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeForecastAdjustment, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const removeForecastScenario = `-- name: RemoveForecastScenario :execrows
+DELETE FROM forecast_scenarios WHERE id = $1 AND company_id = $2
+`
+
+type RemoveForecastScenarioParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) RemoveForecastScenario(ctx context.Context, arg RemoveForecastScenarioParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeForecastScenario, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const touchForecastScenario = `-- name: TouchForecastScenario :execrows
+UPDATE forecast_scenarios SET updated_at = NOW() WHERE id = $1 AND company_id = $2
+`
+
+type TouchForecastScenarioParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// The last forecast does not know of a change to the adjustments.
+func (q *Queries) TouchForecastScenario(ctx context.Context, arg TouchForecastScenarioParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchForecastScenario, arg.ID, arg.CompanyID)
 	if err != nil {
 		return 0, err
 	}

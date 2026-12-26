@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/hibiken/asynq"
@@ -93,5 +94,12 @@ func TestFinanceEnqueueMethodsDeduplicateResourceTasks(t *testing.T) {
 	}
 	require.True(t, ids["variance-snapshot:7"])
 	require.True(t, ids["board-pack:9"])
-	require.True(t, ids["cash-forecast:4:6"])
+	require.True(t, ids[forecast.ID])
+
+	// A forecast that failed for good is asked for again the next night.
+	require.NoError(t, inspector.ArchiveTask(QueueDefault, forecast.ID))
+	redis.FastForward(2 * time.Hour)
+	again, err := EnqueueCashForecastRefresh(context.Background(), client.AsynqClient(), 4, 6)
+	require.NoError(t, err)
+	require.NotNil(t, again)
 }

@@ -351,14 +351,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	bankingService := banking.NewService(dbpool, logger, journalService, rates)
 	bankingHandler := banking.NewHandler(logger, bankingService, templates, csrfManager)
 
-	forecastRepo := forecasting.NewPGRepository(dbpool)
-	forecastReaders := forecasting.NewDatabaseReaders(dbpool)
-	forecastService := forecasting.NewServiceWithFXResolver(
-		forecastRepo,
-		forecastReaders,
-		rates,
-		logger,
-	)
+	forecastService := forecasting.NewService(forecasting.NewPGRepository(dbpool), forecasting.NewBooks(dbpool), rates, logger)
 	financeAutomationSettings := automation.NewRepository(dbpool)
 	forecastHandler := forecasting.NewHandler(forecastService, financeAutomationSettings)
 
@@ -441,6 +434,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		_, err := jobClient.EnqueueBankFeedsEvent(ctx, companyID, eventID)
 		return err
 	})
+	forecastHandler.SetPages(forecasting.NewPages(dbpool, forecastService, financeAutomationSettings, logger, templates, csrfManager, rbacMiddleware))
 	bankFeedsHandler.SetPages(bankfeeds.NewPages(dbpool, logger, templates, csrfManager, bankFeedPorts, func(ctx context.Context, companyID, connectionID int64) error {
 		_, err := jobClient.EnqueueBankFeedsSync(ctx, companyID, connectionID)
 		return err
@@ -478,6 +472,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
 	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: jobClient}, connectorsService).LinkTo(cfg.AppBaseURL)
+	forecastService.WarnWith(forecasting.Notices(dbpool, notificationDispatcher))
 	notificationHandler := notifications.NewHandler(notificationService)
 	approvalRepo := approvalengine.NewRepository(dbpool)
 	approvalRepo.SetAccess(cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
