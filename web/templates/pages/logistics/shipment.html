@@ -6,7 +6,7 @@
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $s.Number }}</h1><p class="page-subtitle"><span data-verbatim>{{ or $s.From "—" }} → {{ or $s.To "—" }}</span> {{ template "partials/logistics/badge.html" $s.Status }}</p></div>
-        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/shipments">Semua kiriman / All shipments</a></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/shipments">Semua kiriman / All shipments</a>{{ if and (eq $s.OrderKind "PURCHASE") $d.Can.Orders (pathAllowed "GET /procurement/pos/{id}/trace") }}<a class="btn btn--secondary" href="/procurement/pos/{{ $s.OrderID }}/trace">Jejak pesanan / Trace of the order</a>{{ end }}{{ if and $d.Can.Costs (pathAllowed "GET /logistics/freight") }}<a class="btn btn--secondary" href="/logistics/freight?q={{ $s.Number }}">Biaya pengiriman / Freight</a>{{ end }}</div>
     </header>
     <div class="page-content">
         <section class="card p-4 mb-6"><dl class="form-grid">

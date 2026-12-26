@@ -43,8 +43,9 @@ are on the road but not recorded as sent. The page of a transfer names its trip,
 the vehicle and the driver of it.
 
 Costs of a trip (fuel, tolls, the driver's allowance and others) are written down in the base
-currency, from when it has left. **They are not posted**: neither to the ledger nor to the
-cost of the goods. The weight of each stop is kept, so that they can be divided later.
+currency, from when it has left. Writing them down posts nothing. For a trip that has brought
+goods to the company, a [freight charge](freight.md) takes them into the cost of those goods;
+a cost that is in a charge stays as it is.
 
 ## Shipments
 
@@ -53,9 +54,7 @@ or purchase order that it is for.
 
 ## Freight charges and rate cards
 
-A rate card is for one carrier or for all of them. `/logistics/freight` lists what was
-calculated for loads and shipments. Marking a charge as invoiced changes its status only;
-nothing is posted.
+They have [a guide of their own](freight.md).
 
 ## Upgrading
 

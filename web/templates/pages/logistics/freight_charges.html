@@ -1,23 +1,26 @@
 {{ define "pages/logistics/freight_charges.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-{{ $csrf := .CSRFToken }}{{ $shipments := pathAllowed "GET /logistics/shipments/{id}" }}
+{{ $d := .Data }}{{ $opens := pathAllowed "GET /logistics/freight/{id}" }}
 <div class="page-container">
-    <header class="page-header"><div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Yang dihitung untuk muatan dan kiriman. Belum dibukukan ke buku besar. / What was calculated for loads and shipments. Not posted to the ledger yet.</p></div></header>
-    <div class="page-content">
-        {{ if .Data.Failed }}<div class="alert alert--danger mb-6" role="alert">Biaya itu tidak dapat ditandai. / That charge could not be marked.</div>{{ end }}
-        <section class="card card-table"><div class="table-wrap"><table class="table">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Berapa biaya membawa barang, dan apakah sudah dibukukan, ditagih, dan dibayar. / What it costs to bring goods, and whether it was posted, billed and paid.</p></div>
+        <div class="page-header__actions">{{ if and $d.Can.Manage (pathAllowed "GET /logistics/freight/new") }}<a class="btn btn--primary" href="/logistics/freight/new">Biaya baru / New charge</a>{{ end }}</div>
+    </header>
+    <div class="page-content"><section class="card card-table">
+        {{ template "partials/logistics/filter.html" (dict "Data" $d "Path" "/logistics/freight" "Hint" "Nomor, ekspedisi, pesanan, penerimaan, atau faktur / Number, carrier, order, receipt or invoice") }}
+        <div class="table-wrap"><table class="table">
             <caption class="sr-only">Biaya pengiriman / Freight charges</caption>
-            <thead><tr><th scope="col">Untuk / For</th><th scope="col">Ekspedisi / Carrier</th><th scope="col">Rute / Route</th><th scope="col">Berat, isi / Weight, volume</th><th scope="col" class="numeric-right">Dasar / Base</th><th scope="col" class="numeric-right">Tambahan / Surcharges</th><th scope="col" class="numeric-right">Total</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
-            <tbody>{{ range .Data.FreightCharges }}<tr>
-                <td data-verbatim>{{ if .Shipment }}{{ if $shipments }}<a href="/logistics/shipments/{{ .ShipmentID }}">{{ .Shipment }}</a>{{ else }}{{ .Shipment }}{{ end }}{{ end }}{{ if .Load }} {{ .Load }}{{ end }}{{ if not (or .Shipment .Load) }}—{{ end }}</td>
-                <td data-verbatim>{{ or .Carrier "—" }}</td><td data-verbatim>{{ .OriginCity }} → {{ .DestinationCity }}{{ if .ServiceLevel }}<br><small class="text-muted">{{ .ServiceLevel }}</small>{{ end }}</td>
-                <td>{{ if .WeightKg }}{{ formatQuantity (printf "%s" .WeightKg) }} kg{{ else }}—{{ end }}{{ if .VolumeCbm }}, {{ formatQuantity (printf "%s" .VolumeCbm) }} m³{{ end }}</td>
-                <td class="numeric-right">{{ formatCurrency .Currency (printf "%s" .BaseCharge) }}</td><td class="numeric-right">{{ if .SurchargeTotal }}{{ formatCurrency .Currency (printf "%s" .SurchargeTotal) }}{{ else }}—{{ end }}</td><td class="numeric-right"><strong>{{ formatCurrency .Currency (printf "%s" .FreightTotal) }}</strong></td>
-                <td>{{ if eq .Status "CALCULATED" }}<span class="badge badge--warning">Dihitung / Calculated</span>{{ else if eq .Status "INVOICED" }}<span class="badge badge--info">Ditagih / Invoiced</span>{{ else if eq .Status "PAID" }}<span class="badge badge--success">Dibayar / Paid</span>{{ else }}<span class="badge badge--neutral">{{ .Status }}</span>{{ end }}</td>
-                <td>{{ if eq .Status "CALCULATED" }}<form action="/logistics/freight/{{ .ID }}/invoice" method="post" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Tandai sudah ditagih / Mark as invoiced</button></form>{{ end }}</td>
-            </tr>{{ else }}<tr><td colspan="9" class="table-empty">Belum ada biaya pengiriman. / No freight charges.</td></tr>{{ end }}</tbody>
-        </table></div></section>
-    </div>
+            <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Untuk / For</th><th scope="col">Ekspedisi / Carrier</th><th scope="col">Asal nilai / Amount from</th><th scope="col" class="numeric-right">Tanpa pajak / Without tax</th><th scope="col">Faktur / Invoice</th><th scope="col">Status</th></tr></thead>
+            <tbody>{{ range $d.Charges }}<tr>
+                <td>{{ if $opens }}<a href="/logistics/freight/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}<br><small class="text-muted">{{ formatDate .CreatedAt }}</small></td>
+                <td>{{ if .Goods }}<span data-verbatim>{{ .Goods }}</span>{{ else if eq .Purpose "EXPENSE" }}{{ template "partials/logistics/word.html" .Purpose }}{{ else }}<span class="badge badge--warning">Belum dipilih / Not chosen</span>{{ end }}{{ if .To }}<br><small class="text-muted" data-verbatim>{{ .From }} → {{ .To }}</small>{{ end }}</td>
+                <td data-verbatim>{{ or .Carrier .Trip "—" }}</td><td>{{ template "partials/logistics/word.html" .Source }}</td>
+                <td class="numeric-right">{{ formatCurrency .Currency .Amount }}</td><td>{{ if .InvoiceID }}{{ if $d.Can.Payables }}<a href="/finance/ap/invoices/{{ .InvoiceID }}" data-verbatim>{{ .Invoice }}</a>{{ else }}<span data-verbatim>{{ .Invoice }}</span>{{ end }}{{ else }}—{{ end }}</td>
+                <td>{{ template "partials/logistics/badge.html" .Stage }}</td>
+            </tr>{{ else }}<tr><td colspan="7" class="table-empty">Tidak ada biaya pengiriman. / No freight charges.</td></tr>{{ end }}</tbody>
+        </table></div>
+        {{ template "partials/logistics/pages.html" $d }}
+    </section></div>
 </div>
 {{ end }}

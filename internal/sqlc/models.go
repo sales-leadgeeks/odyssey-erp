@@ -975,20 +975,21 @@ type ApInvoice struct {
 }
 
 type ApInvoiceLine struct {
-	ID          int64              `json:"id"`
-	ApInvoiceID int64              `json:"ap_invoice_id"`
-	GrnLineID   pgtype.Int8        `json:"grn_line_id"`
-	ProductID   int64              `json:"product_id"`
-	Description string             `json:"description"`
-	Quantity    pgtype.Numeric     `json:"quantity"`
-	UnitPrice   pgtype.Numeric     `json:"unit_price"`
-	DiscountPct pgtype.Numeric     `json:"discount_pct"`
-	TaxPct      pgtype.Numeric     `json:"tax_pct"`
-	Subtotal    pgtype.Numeric     `json:"subtotal"`
-	TaxAmount   pgtype.Numeric     `json:"tax_amount"`
-	Total       pgtype.Numeric     `json:"total"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	PoLineID    pgtype.Int8        `json:"po_line_id"`
+	ID              int64              `json:"id"`
+	ApInvoiceID     int64              `json:"ap_invoice_id"`
+	GrnLineID       pgtype.Int8        `json:"grn_line_id"`
+	ProductID       pgtype.Int8        `json:"product_id"`
+	Description     string             `json:"description"`
+	Quantity        pgtype.Numeric     `json:"quantity"`
+	UnitPrice       pgtype.Numeric     `json:"unit_price"`
+	DiscountPct     pgtype.Numeric     `json:"discount_pct"`
+	TaxPct          pgtype.Numeric     `json:"tax_pct"`
+	Subtotal        pgtype.Numeric     `json:"subtotal"`
+	TaxAmount       pgtype.Numeric     `json:"tax_amount"`
+	Total           pgtype.Numeric     `json:"total"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	PoLineID        pgtype.Int8        `json:"po_line_id"`
+	FreightChargeID pgtype.Int8        `json:"freight_charge_id"`
 }
 
 type ApInvoiceWithholding struct {
@@ -1637,26 +1638,6 @@ type Carrier struct {
 	CreatedBy             int64              `json:"created_by"`
 	UpdatedBy             int64              `json:"updated_by"`
 	SupplierID            pgtype.Int8        `json:"supplier_id"`
-}
-
-type CarrierRateCard struct {
-	ID               int64              `json:"id"`
-	CompanyID        int64              `json:"company_id"`
-	CarrierID        int64              `json:"carrier_id"`
-	RouteFromCity    string             `json:"route_from_city"`
-	RouteToCity      string             `json:"route_to_city"`
-	WeightFrom       pgtype.Numeric     `json:"weight_from"`
-	WeightTo         pgtype.Numeric     `json:"weight_to"`
-	VolumeFrom       pgtype.Numeric     `json:"volume_from"`
-	VolumeTo         pgtype.Numeric     `json:"volume_to"`
-	RatePerUnit      pgtype.Numeric     `json:"rate_per_unit"`
-	RateUnit         string             `json:"rate_unit"`
-	Currency         string             `json:"currency"`
-	EffectiveFrom    pgtype.Date        `json:"effective_from"`
-	EffectiveTo      pgtype.Date        `json:"effective_to"`
-	MinimumCharge    pgtype.Numeric     `json:"minimum_charge"`
-	FuelSurchargePct pgtype.Numeric     `json:"fuel_surcharge_pct"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 }
 
 type Category struct {
@@ -2669,6 +2650,23 @@ type ForecastSourceLine struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
+type FreightAllocation struct {
+	ID             int64          `json:"id"`
+	CompanyID      int64          `json:"company_id"`
+	ChargeID       int64          `json:"charge_id"`
+	GrnLineID      pgtype.Int8    `json:"grn_line_id"`
+	TransferLineID pgtype.Int8    `json:"transfer_line_id"`
+	WarehouseID    int64          `json:"warehouse_id"`
+	ProductID      int64          `json:"product_id"`
+	Quantity       pgtype.Numeric `json:"quantity"`
+	Amount         pgtype.Numeric `json:"amount"`
+	StillThere     pgtype.Numeric `json:"still_there"`
+	InStock        pgtype.Numeric `json:"in_stock"`
+	StockQty       pgtype.Numeric `json:"stock_qty"`
+	CostAdded      pgtype.Numeric `json:"cost_added"`
+	StockAccountID int64          `json:"stock_account_id"`
+}
+
 type FreightAuditLog struct {
 	ID              int64              `json:"id"`
 	CompanyID       int64              `json:"company_id"`
@@ -2702,12 +2700,35 @@ type FreightCharge struct {
 	Status          string             `json:"status"`
 	InvoiceNumber   pgtype.Text        `json:"invoice_number"`
 	InvoiceDate     pgtype.Date        `json:"invoice_date"`
-	GlPostingID     pgtype.Int8        `json:"gl_posting_id"`
 	CostCenterID    pgtype.Int8        `json:"cost_center_id"`
 	Notes           pgtype.Text        `json:"notes"`
 	CreatedBy       int64              `json:"created_by"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	Number          pgtype.Text        `json:"number"`
+	Source          string             `json:"source"`
+	Purpose         string             `json:"purpose"`
+	Basis           string             `json:"basis"`
+	PoID            pgtype.Int8        `json:"po_id"`
+	TripID          pgtype.Int8        `json:"trip_id"`
+	TaxPct          pgtype.Numeric     `json:"tax_pct"`
+	Reason          string             `json:"reason"`
+	Postings        int32              `json:"postings"`
+	PostedOn        pgtype.Date        `json:"posted_on"`
+	PostedBy        pgtype.Int8        `json:"posted_by"`
+	BaseAmount      pgtype.Numeric     `json:"base_amount"`
+	FxRate          pgtype.Numeric     `json:"fx_rate"`
+	CreditAccountID pgtype.Int8        `json:"credit_account_id"`
+	CostAccountID   pgtype.Int8        `json:"cost_account_id"`
+	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
+}
+
+type FreightChargeGood struct {
+	ID              int64       `json:"id"`
+	CompanyID       int64       `json:"company_id"`
+	ChargeID        int64       `json:"charge_id"`
+	GrnID           pgtype.Int8 `json:"grn_id"`
+	TransferOrderID pgtype.Int8 `json:"transfer_order_id"`
 }
 
 type FxDailyRate struct {
@@ -3440,27 +3461,6 @@ type JournalLine struct {
 	CostCenterID   pgtype.Int8        `json:"cost_center_id"`
 }
 
-type LandedCost struct {
-	ID               int64              `json:"id"`
-	CompanyID        int64              `json:"company_id"`
-	ShipmentID       int64              `json:"shipment_id"`
-	LoadID           pgtype.Int8        `json:"load_id"`
-	FreightChargeID  int64              `json:"freight_charge_id"`
-	PoID             pgtype.Int8        `json:"po_id"`
-	ProductCost      pgtype.Numeric     `json:"product_cost"`
-	FreightCost      pgtype.Numeric     `json:"freight_cost"`
-	DutyCost         pgtype.Numeric     `json:"duty_cost"`
-	TaxCost          pgtype.Numeric     `json:"tax_cost"`
-	InsuranceCost    pgtype.Numeric     `json:"insurance_cost"`
-	OtherCost        pgtype.Numeric     `json:"other_cost"`
-	TotalLandedCost  pgtype.Numeric     `json:"total_landed_cost"`
-	CostPerUnit      pgtype.Numeric     `json:"cost_per_unit"`
-	Currency         string             `json:"currency"`
-	AllocationMethod string             `json:"allocation_method"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-}
-
 type LedgerException struct {
 	JeID       int64              `json:"je_id"`
 	CompanyID  int64              `json:"company_id"`
@@ -3548,27 +3548,6 @@ type Location struct {
 	Active      bool               `json:"active"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-}
-
-type LogisticsRouteOptimizationJob struct {
-	ID           int64              `json:"id"`
-	CompanyID    int64              `json:"company_id"`
-	TripID       int64              `json:"trip_id"`
-	Status       string             `json:"status"`
-	Engine       string             `json:"engine"`
-	StartedAt    pgtype.Timestamptz `json:"started_at"`
-	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
-	ErrorMessage pgtype.Text        `json:"error_message"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-}
-
-type LogisticsRouteSequence struct {
-	ID                  int64              `json:"id"`
-	OptimizationJobID   int64              `json:"optimization_job_id"`
-	TripStopID          int64              `json:"trip_stop_id"`
-	OptimizedSequence   int32              `json:"optimized_sequence"`
-	EstimatedArrivalAt  pgtype.Timestamptz `json:"estimated_arrival_at"`
-	EstimatedDistanceKm pgtype.Numeric     `json:"estimated_distance_km"`
 }
 
 type MeterReading struct {
@@ -5010,6 +4989,7 @@ type Product struct {
 	PreferredSupplierID pgtype.Int8    `json:"preferred_supplier_id"`
 	TrackBatch          bool           `json:"track_batch"`
 	TrackSerial         bool           `json:"track_serial"`
+	WeightKg            pgtype.Numeric `json:"weight_kg"`
 }
 
 type Project struct {
@@ -5309,6 +5289,7 @@ type RateCard struct {
 	CreatedBy          int64              `json:"created_by"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	MinimumCharge      pgtype.Numeric     `json:"minimum_charge"`
 }
 
 type RateSurcharge struct {
@@ -6401,15 +6382,16 @@ type Trip struct {
 }
 
 type TripCost struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	TripID    int64              `json:"trip_id"`
-	Kind      string             `json:"kind"`
-	Amount    pgtype.Numeric     `json:"amount"`
-	SpentOn   pgtype.Date        `json:"spent_on"`
-	Note      string             `json:"note"`
-	CreatedBy int64              `json:"created_by"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID              int64              `json:"id"`
+	CompanyID       int64              `json:"company_id"`
+	TripID          int64              `json:"trip_id"`
+	Kind            string             `json:"kind"`
+	Amount          pgtype.Numeric     `json:"amount"`
+	SpentOn         pgtype.Date        `json:"spent_on"`
+	Note            string             `json:"note"`
+	CreatedBy       int64              `json:"created_by"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	FreightChargeID pgtype.Int8        `json:"freight_charge_id"`
 }
 
 type TripStop struct {

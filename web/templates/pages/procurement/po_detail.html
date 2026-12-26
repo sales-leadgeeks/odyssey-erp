@@ -14,6 +14,7 @@
         </div>
         <div class="page-header__actions">
             <a href="/procurement/pos" class="btn btn--secondary">Semua pesanan / All orders</a>
+            {{ if and (or (eq $o.Status "APPROVED") (eq $o.Status "CLOSED")) (pathAllowed "GET /procurement/pos/{id}/trace") }}<a href="/procurement/pos/{{ $o.ID }}/trace" class="btn btn--secondary">Sampai pembayaran / To the payment</a>{{ end }}
             {{ if .Data.Edits }}
             {{ if eq $o.Status "DRAFT" }}
             <a href="/procurement/pos/{{ $o.ID }}/edit" class="btn btn--secondary">Ubah / Edit</a>

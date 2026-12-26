@@ -17,18 +17,15 @@ some operational integrations remain.
 - [x] Transport and freight core: company-scoped rate-card/charge/landed-cost/audit
   persistence, guarded charge status transitions, and
   [pages for carriers, vehicles, drivers and trips](logistics.md).
-- [ ] End-to-end orchestration: receipt-to-landed-cost allocation, real AP/GL posting,
-  monthly scorecard scheduling, expiry notifications, and operational SSR workbenches.
+- [x] [Freight](freight.md) in one flow: charges divided over receipts and transfers, in stock and
+  ledger, billed through AP and traced per purchase order.
+- [ ] Monthly scorecard scheduling, expiry notifications, and the other operational SSR workbenches.
 
 ## Current implementation slice
 
 The current implementation closes the persistence and calculation gaps that blocked the
 business-critical path:
 
-- Freight repository methods now use the existing SQL bindings for rate cards,
-  surcharges, charges, landed costs, cost centers, and audit records. Optional filters
-  use the empty/zero sentinels passed by the repository, and charge transitions are
-  guarded against moving backward from `INVOICED` or `PAID`.
 - A trip is an own vehicle with its driver; it is planned, on the road (`IN_PROGRESS`),
   completed or cancelled, and says what it carries and what it cost. The page of vehicles
   counts those that are available, on the road and in maintenance.
@@ -39,14 +36,6 @@ business-critical path:
 - Contract and variance workbench reads are company-scoped. PO price variance is
   calculated as `(PO price - contract price) / contract price × 100`, rather than using
   a comparison result as a percentage.
-
-The remaining integration work is deliberately explicit: a transaction or outbox flow
-must connect approved POs to freight charges, receipts, landed-cost allocation, AP
-invoices, payment, and real journal entries. Freight GL posting now exposes an injectable
-accounting boundary with exact balanced lines, deterministic source identity, and
-idempotency checks. Application wiring and the end-to-end orchestration remain open, and
-the boundary must call the accounting service and verify journal identity and amount
-before it is treated as production posting.
 
 ## Summary
 
@@ -216,11 +205,9 @@ and provider-backed routing remain open integration work.
 - Add freight quote, bill, allocation, variance, and lane-cost views under
   `/logistics/freight`.
 
-Rate-card selection, exact freight calculation, charge/landed-cost persistence, audit
-records, invoice/payment status transitions, and cost-center attributes are implemented.
-Carrier-bill-to-AP creation, receipt-line landed-cost allocation, clearing/COGS journals,
-application-level GL wiring, and real reconciliation still need to be connected to the
-accounting and inventory services.
+What of this exists is in the [guide for freight](freight.md). It never falls back to another way of
+dividing: when a weight is missing it asks for it. Quoted, approved and actual freight, a tolerance
+of its own, and components by distance and stop are not there.
 
 ## Delivery sequence
 

@@ -51,6 +51,8 @@ type Repository interface {
 	// Q2 Additions
 	GetActiveMatchingPolicy(ctx context.Context, companyID, supplierID, categoryID *int64) (*MatchingPolicy, error)
 	// OrderFacts returns the lines of an order by id, with what has come and was billed.
+	// FreightFacts are the freight charges that an invoice is for, as orders of one piece each.
+	FreightFacts(ctx context.Context, companyID, invoiceID int64) (map[int64]OrderFact, error)
 	OrderFacts(ctx context.Context, poID int64) (map[int64]OrderFact, error)
 	ListMatchingPolicies(ctx context.Context, companyID int64) ([]MatchingPolicy, error)
 	// SuppliersOf lists the suppliers that a company may choose, by name.
@@ -100,6 +102,8 @@ type TxRepository interface {
 	// FactsOfOrder counts what is posted: two drafts for a whole order are possible, and the comparison with the order
 	// holds the second back.
 	HoldOrder(ctx context.Context, companyID, poID int64) error
+	// HoldFreight locks posted freight charges and returns them, those included that an invoice is for already.
+	HoldFreight(ctx context.Context, companyID int64, ids []int64) ([]FreightCharge, error)
 	BilledByReceipt(ctx context.Context, grnID int64) (bool, error)
 	FactsOfOrder(ctx context.Context, poID int64) (map[int64]OrderFact, error)
 
@@ -604,6 +608,7 @@ func (r *pgRepository) GetAPInvoiceWithDetails(ctx context.Context, companyID, i
 			APInvoiceID: line.ApInvoiceID,
 			GRNLineID:   toInt64Ptr(line.GrnLineID),
 			POLineID:    toInt64Ptr(line.PoLineID),
+			FreightID:   toInt64Ptr(line.FreightChargeID),
 			ProductID:   line.ProductID,
 			Description: line.Description,
 			Quantity:    numericToFloat(line.Quantity),
@@ -934,15 +939,17 @@ func (tx *pgTxRepository) CreateAPInvoiceLine(ctx context.Context, input CreateA
 		ApInvoiceID: invoiceID,
 		GrnLineID:   toNullInt64(input.GRNLineID),
 		PoLineID:    toNullInt64(input.POLineID),
-		ProductID:   input.ProductID,
-		Description: input.Description,
-		Quantity:    floatToNumeric(input.Quantity),
-		UnitPrice:   floatToNumeric(input.UnitPrice),
-		DiscountPct: floatToNumeric(input.DiscountPct),
-		TaxPct:      floatToNumeric(input.TaxPct),
-		Subtotal:    decimalToNumeric(a.net),
-		TaxAmount:   decimalToNumeric(a.tax),
-		Total:       decimalToNumeric(a.total),
+		ProductID:   pgtype.Int8{Int64: input.ProductID, Valid: input.ProductID != 0},
+
+		FreightChargeID: toNullInt64(input.FreightID),
+		Description:     input.Description,
+		Quantity:        floatToNumeric(input.Quantity),
+		UnitPrice:       floatToNumeric(input.UnitPrice),
+		DiscountPct:     floatToNumeric(input.DiscountPct),
+		TaxPct:          floatToNumeric(input.TaxPct),
+		Subtotal:        decimalToNumeric(a.net),
+		TaxAmount:       decimalToNumeric(a.tax),
+		Total:           decimalToNumeric(a.total),
 	})
 	return err
 }

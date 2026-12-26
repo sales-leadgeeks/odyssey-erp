@@ -199,6 +199,13 @@
     box-shadow: var(--focus-ring);
 }
 
+/* A list to choose several from is as high as its size says. */
+.form-select[multiple] {
+    height: auto;
+    padding: var(--space-2) var(--input-pad-x);
+    background-image: none;
+}
+
 /* Textarea */
 .form-textarea {
     width: 100%;

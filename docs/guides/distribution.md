@@ -143,5 +143,5 @@ DISTRIBUTION_TEST_DSN="$PG_DSN" \
 Transfer orders are tested over HTTP with stock, lots and journals in
 `cmd/odyssey/transfers_integration_test.go`.
 
-Remaining work includes loads that carry transfer orders, proof of delivery, carrier API execution, freight costing, and pages for planners.
-Carriers, vehicles and trips have [a guide of their own](logistics.md).
+Remaining work includes loads that carry transfer orders, proof of delivery, carrier API execution, and pages for planners.
+Carriers, vehicles and trips have [a guide of their own](logistics.md), and so has [freight](freight.md), also that of a transfer.

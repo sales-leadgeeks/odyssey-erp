@@ -53,7 +53,7 @@ func newFactory(t *testing.T, profile string) *factory {
 	}
 	mapped := func(key, kind string) int64 { // another test may have mapped it before
 		f.mapping("INVENTORY", key, account(fmt.Sprint(len(key), "-"), kind))
-		return f.id(`SELECT account_id FROM account_mappings WHERE module='INVENTORY' AND key=$1`, key)
+		return f.id(`SELECT account_id FROM account_mappings WHERE module='INVENTORY' AND key=$1 AND company_id IS NULL`, key)
 	}
 	mapped("manufacturing.finished_goods.inventory", "ASSET")
 	f.wipAccount, f.lossAccount = mapped("manufacturing.wip.inventory", "ASSET"), mapped("inventory.adjustment.loss", "EXPENSE")

@@ -822,8 +822,14 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	// Init Freight Module
 	freightQueries := sqlc.New(dbpool)
 	freightRepo := freight.NewPostgresRepository(freightQueries)
-	// freightGL is internally initialized in NewFreightService or separated. Actually let's just use NewFreightService
 	freightService := freight.NewFreightService(freightRepo)
+	freightCharges := freight.NewCharges(logger, dbpool, inventoryService, integrationHooks, rates, freightRepo)
+	procurementService.OnReceipt(func(ctx context.Context, companyID, receiptID, userID int64) {
+		freightCharges.Arrived(ctx, freight.Actor{UserID: userID, CompanyID: companyID}, receiptID)
+	})
+	if releaseProfile.Offers("GET /logistics/freight/{id}") {
+		apHandler.ShowsFreight()
+	}
 
 	router := app.NewRouter(app.RouterParams{
 		Logger:                 logger,
@@ -869,6 +875,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		DistributionHandler:    distributionHandler,
 		TransferHandler:        transferHandler,
 		FreightService:         freightService,
+		FreightPages:           freight.NewPages(logger, freightCharges, rbacMiddleware, templates, csrfManager, releaseProfile.Offers, apHandler.BillFreight),
 		Metrics:                metrics,
 		DashboardHandler:       dashboardHandler,
 		SearchHandler:          search.NewHandler(logger, search.NewService(dbpool), rbacMiddleware),

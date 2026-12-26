@@ -56,6 +56,15 @@ to another one.
 | `AP` | `ap.debit_note.expense` | Expense on a debit note | EXPENSE |
 | `AP` | `ap.debit_note.inventory` | Stock on a debit note | ASSET |
 
+### Freight
+
+| Module | Key | Account | Type |
+| --- | --- | --- | --- |
+| `FREIGHT` | `freight.accrued` | Freight that waits for the bill of the carrier; empty = freight is not posted | LIABILITY |
+| `FREIGHT` | `freight.difference` | Shares of freight for goods that are gone, and what a bill is more or less | EXPENSE |
+| `FREIGHT` | `freight.expense` | Freight to customers | EXPENSE |
+| `FREIGHT` | `freight.own` | Costs of own trips, less what becomes part of the cost of goods | EXPENSE |
+
 ### Stock
 
 | Module | Key | Account | Type |

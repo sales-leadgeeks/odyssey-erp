@@ -151,6 +151,7 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/logistics/fleets/{id}/edit":   {"fleets", of("fleets", "company_id=$1"), "notes"},
 		"/logistics/vehicles/{id}/edit": {"vehicles", of("vehicles", "company_id=$1"), "notes"},
 		"/logistics/drivers/{id}/edit":  {"drivers", of("drivers", "company_id=$1"), "notes"},
+		"/logistics/freight/{id}/edit":  {"freight_charges", `INSERT INTO freight_charges(company_id,number,source,origin_city,destination_city,base_charge,freight_total,currency,carrier_id,created_by) SELECT $1,'EDITED','BILL','','',5,5,'IDR',(SELECT MAX(id) FROM carriers WHERE company_id=$1),(SELECT MAX(id) FROM users WHERE name='editor') RETURNING id`, "notes"},
 		"/logistics/trips/{id}/edit":    {"trips", `INSERT INTO trips(company_id,trip_number,vehicle_id,driver_id,created_by) SELECT $1,'EDITED',(SELECT MAX(id) FROM vehicles WHERE company_id=$1),(SELECT MAX(id) FROM drivers WHERE company_id=$1 AND status='ACTIVE'),(SELECT MAX(id) FROM users WHERE name='editor') RETURNING id`, "notes"},
 		"/accounting/coa/{id}/edit":     {"accounts", `INSERT INTO accounts(code,name,type,company_id) VALUES('EDITED','Edited','EXPENSE',$1) RETURNING id`, "name"},
 		"/crm/leads/{id}/edit":          {"crm_leads", `INSERT INTO crm_leads(company_id,name,owner_id,created_by) SELECT $1,'Lead',MAX(id),MAX(id) FROM users RETURNING id`, "notes"},

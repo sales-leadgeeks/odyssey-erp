@@ -189,6 +189,7 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 			"2200": "GRP-2300", // Accrued Payroll & BPJS
 			"2300": "GRP-2300", // VAT Out (Pajak Keluaran)
 			"2400": "GRP-2300", // GR/IR Clearing
+			"2410": "GRP-2300", // Freight not billed yet
 			// Equity
 			"3100": "GRP-3100", // Modal Saham (Share Capital)
 			"3200": "GRP-3200", // Laba Ditahan (Retained Earnings)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -17,7 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
@@ -282,12 +286,41 @@ func logisticsLookups(pool *pgxpool.Pool) []ownedLookup {
 }
 
 func freightLookups(pool *pgxpool.Pool) []ownedLookup {
-	r := freight.NewPostgresRepository(sqlc.New(pool))
+	r, charges := freight.NewPostgresRepository(sqlc.New(pool)), freightCharges(pool)
+	by := func(company int64) freight.Actor { return freight.Actor{UserID: 1, CompanyID: company} }
+	step := func(do func(ctx context.Context, by freight.Actor, id int64, seen, reason string) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error { return do(ctx, by(company), id, "", "suite") }
+	}
+	const waits = "status = 'CALCULATED' AND po_id IS NOT NULL"
 	return []ownedLookup{
+		{name: "freight charge", table: "freight_charges", missing: freight.ErrChargeNotFound, call: found(charges.Get)},
+		{name: "goods of a freight charge", table: "freight_charges", where: waits, call: func(ctx context.Context, company, id int64) error {
+			_, err := charges.Shares(ctx, freight.Charge{ID: id, Status: "CALCULATED", Purpose: freight.ForGoods, Basis: freight.ByValue, Amount: "5", Currency: "IDR"}, company)
+			return err
+		}},
+		{name: "freight charge posted", table: "freight_charges", where: waits, changes: true, missing: freight.ErrChargeNotFound, call: func(ctx context.Context, company, id int64) error {
+			return charges.Post(ctx, by(company), id, "")
+		}},
+		{name: "freight charge undone", table: "freight_charges", where: "status = 'POSTED'", changes: true, missing: freight.ErrChargeNotFound, call: step(charges.Undo)},
+		{name: "freight charge set aside", table: "freight_charges", where: waits, changes: true, missing: freight.ErrChargeNotFound, call: step(charges.SetAside)},
+		{name: "freight charge taken up", table: "freight_charges", where: "status = 'CANCELLED'", changes: true, missing: freight.ErrChargeNotFound, call: func(ctx context.Context, company, id int64) error {
+			return charges.TakeUp(ctx, by(company), id, "")
+		}},
+		{name: "freight charge changed", table: "freight_charges", where: waits, changes: true, missing: freight.ErrChargeNotFound, call: func(ctx context.Context, company, id int64) error {
+			_, err := charges.Save(ctx, by(company), id, freight.Draft{Source: freight.SourceBill, Purpose: freight.AsExpense, Basis: freight.ByValue, Amount: "7", Currency: "IDR"})
+			return err
+		}},
+		{name: "what an order has led to", table: "pos", missing: freight.ErrChargeNotFound, call: found(charges.Trace)},
 		{name: "surcharge deleted", table: "rate_surcharges", changes: true, insert: `WITH c AS (INSERT INTO rate_cards(company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, base_rate, effective_date, created_by)
 				SELECT company_id, id, 'Bogor', 'ID', 'Solo', 'ID', 'STANDARD', 1, CURRENT_DATE, 1 FROM carriers LIMIT 1 RETURNING id, company_id)
 			INSERT INTO rate_surcharges(company_id, rate_card_id, surcharge_type, surcharge_name, surcharge_amount, effective_date) SELECT company_id, id, 'FUEL', 'suite', 1, CURRENT_DATE FROM c`, call: r.DeleteRateSurcharge},
 	}
+}
+
+// freightCharges is the service with the stock and the ledger of the program.
+func freightCharges(pool *pgxpool.Pool) *freight.Charges {
+	hooks := integration.NewHooks(journals.NewService(journals.NewRepository(pool), nil, nil), periods.NewRepository(pool), mappings.NewRepository(pool))
+	return freight.NewCharges(slog.Default(), pool, inventory.NewService(inventory.NewRepository(pool), nil, nil, inventory.ServiceConfig{}, hooks), hooks, nil, freight.NewPostgresRepository(sqlc.New(pool)))
 }
 
 func forecastLookups(pool *pgxpool.Pool) []ownedLookup {
@@ -941,6 +974,7 @@ func sellingLookups(pool *pgxpool.Pool) []ownedLookup {
 // belongingLookups ask for what belongs to a record, by the id or the number of that record.
 func belongingLookups(pool *pgxpool.Pool) []ownedLookup {
 	transport, rates, statements := logistics.NewTransport(pool), freight.NewPostgresRepository(sqlc.New(pool)), ar.NewRepository(pool)
+	charges, payables := freightCharges(pool), ap.NewRepository(pool)
 	packs, snapshots, runs, closing := boardpack.NewRepository(pool), variance.NewRepository(pool), elimination.NewRepository(pool), periodclose.NewRepository(pool)
 	buying, sales, quality, stock := procurement.NewRepository(pool), salesorders.NewRepository(pool), qms.NewRepository(pool), inventory.NewRepository(pool)
 	// of asks for what a record leads to, such as the snapshot of a rule.
@@ -1002,6 +1036,25 @@ func belongingLookups(pool *pgxpool.Pool) []ownedLookup {
 			stops, err := transport.Stops(ctx, company, id)
 			return any(len(stops) > 0, err)
 		}},
+		{name: "goods that a freight charge names", table: "freight_charges", prepare: `UPDATE freight_charges SET po_id = (SELECT MIN(o.id) FROM pos o WHERE o.company_id = freight_charges.company_id) WHERE po_id IS NULL AND shipment_id IS NULL AND load_id IS NULL`, where: "po_id IS NOT NULL", call: func(ctx context.Context, company, id int64) error {
+			labels, err := charges.Labels(ctx, company, id)
+			return any(len(labels) > 0, err)
+		}},
+		{name: "freight of an order", table: "pos", where: "EXISTS (SELECT 1 FROM freight_charges c WHERE c.po_id = pos.id)", call: func(ctx context.Context, company, id int64) error {
+			of, err := charges.OfOrder(ctx, company, id)
+			return any(len(of) > 0, err)
+		}},
+		{name: "freight for an invoice", table: "freight_charges", call: func(ctx context.Context, company, id int64) error {
+			return payables.WithTx(ctx, func(ctx context.Context, tx ap.TxRepository) error {
+				held, err := tx.HoldFreight(ctx, company, []int64{id})
+				return any(len(held) > 0, err)
+			})
+		}},
+		{name: "freight of an invoice", table: "ap_invoices", prepare: `UPDATE ap_invoice_lines SET freight_charge_id = c.id FROM (SELECT f.id, MAX(l.id) AS line FROM freight_charges f JOIN ap_invoices i ON i.company_id = f.company_id JOIN ap_invoice_lines l ON l.ap_invoice_id = i.id GROUP BY f.id ORDER BY f.id LIMIT 1) c WHERE ap_invoice_lines.id = c.line`,
+			where: "EXISTS (SELECT 1 FROM ap_invoice_lines l WHERE l.ap_invoice_id = ap_invoices.id AND l.freight_charge_id IS NOT NULL)", call: func(ctx context.Context, company, id int64) error {
+				facts, err := payables.FreightFacts(ctx, company, id)
+				return any(len(facts) > 0, err)
+			}},
 		{name: "costs of a trip", table: "trips", where: "EXISTS (SELECT 1 FROM trip_costs c WHERE c.trip_id = trips.id)", call: func(ctx context.Context, company, id int64) error {
 			costs, err := transport.Costs(ctx, company, id)
 			return any(len(costs) > 0, err)

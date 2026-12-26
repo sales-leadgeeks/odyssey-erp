@@ -1,6 +1,7 @@
 {{ define "pages/logistics/rate_cards.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $use := and .Data.Uses (pathAllowed "POST /logistics/rate-cards/{id}/use") }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Harga angkutan menurut rute, ekspedisi, dan tingkat layanan. / The price of transport by route, carrier and service level.</p></div>
@@ -8,14 +9,16 @@
     </header>
     <div class="page-content"><section class="card card-table"><div class="table-wrap"><table class="table">
         <caption class="sr-only">Tarif pengiriman / Rate cards</caption>
-        <thead><tr><th scope="col">Rute / Route</th><th scope="col">Ekspedisi / Carrier</th><th scope="col">Layanan / Service</th><th scope="col" class="numeric-right">Tarif dasar / Base rate</th><th scope="col" class="numeric-right">Per kg</th><th scope="col" class="numeric-right">Per m³</th><th scope="col">Berat / Weight</th><th scope="col">Status</th></tr></thead>
+        <thead><tr><th scope="col">Rute / Route</th><th scope="col">Ekspedisi / Carrier</th><th scope="col">Layanan / Service</th><th scope="col" class="numeric-right">Tarif dasar / Base rate</th><th scope="col" class="numeric-right">Per kg</th><th scope="col" class="numeric-right">Per m³</th><th scope="col" class="numeric-right">Paling sedikit / At least</th><th scope="col">Berat / Weight</th><th scope="col">Status</th>{{ if $use }}<th scope="col"><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
         <tbody>{{ range .Data.RateCards }}<tr>
             <td data-verbatim>{{ .OriginCity }} → {{ .DestinationCity }}<br><small class="text-muted">{{ .OriginCountry }} – {{ .DestinationCountry }}</small></td>
             <td>{{ if .Carrier }}<span data-verbatim>{{ .Carrier }}</span>{{ else }}Semua / All of them{{ end }}</td><td data-verbatim>{{ .ServiceLevel }}</td>
             <td class="numeric-right">{{ formatCurrency .Currency (printf "%s" .BaseRate) }}</td><td class="numeric-right">{{ if .PerKgRate }}{{ formatCurrency .Currency (printf "%s" .PerKgRate) }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ if .PerCbmRate }}{{ formatCurrency .Currency (printf "%s" .PerCbmRate) }}{{ else }}—{{ end }}</td>
+            <td class="numeric-right">{{ if .MinimumCharge }}{{ formatCurrency .Currency (printf "%s" .MinimumCharge) }}{{ else }}—{{ end }}</td>
             <td>{{ if .MinWeightKg }}{{ formatQuantity (printf "%s" .MinWeightKg) }}{{ else }}0{{ end }} – {{ if .MaxWeightKg }}{{ formatQuantity (printf "%s" .MaxWeightKg) }}{{ else }}∞{{ end }} kg</td>
             <td>{{ if .IsActive }}<span class="badge badge--success">Aktif / Active</span>{{ else }}<span class="badge badge--neutral">Tidak aktif / Inactive</span>{{ end }}</td>
-        </tr>{{ else }}<tr><td colspan="8" class="table-empty">Belum ada tarif. / No rate cards.</td></tr>{{ end }}</tbody>
+            {{ if $use }}<td><form method="post" action="/logistics/rate-cards/{{ .ID }}/use" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="active" value="{{ if .IsActive }}0{{ else }}1{{ end }}"><button type="submit" class="btn btn--ghost btn--sm">{{ if .IsActive }}Hentikan / Stop using{{ else }}Pakai / Use{{ end }}</button></form></td>{{ end }}
+        </tr>{{ else }}<tr><td colspan="{{ if $use }}10{{ else }}9{{ end }}" class="table-empty">Belum ada tarif. / No rate cards.</td></tr>{{ end }}</tbody>
     </table></div></section></div>
 </div>
 {{ end }}

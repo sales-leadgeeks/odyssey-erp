@@ -162,11 +162,13 @@ type TripCost struct {
 	Amount     string
 	Day        time.Time
 	Note, Name string
+	ChargeID   int64 // the freight charge that it is part of
+	Charge     string
 }
 
 // Costs lists what was spent on a trip.
 func (s *Transport) Costs(ctx context.Context, company, trip int64) ([]TripCost, error) {
-	return many[TripCost](ctx, s.pool, `SELECT c.id,c.kind,c.amount::text,c.spent_on,c.note,COALESCE(NULLIF(u.name,''),u.email) FROM trip_costs c JOIN users u ON u.id=c.created_by WHERE c.company_id=$1 AND c.trip_id=$2 ORDER BY c.spent_on,c.id`, company, trip)
+	return many[TripCost](ctx, s.pool, `SELECT c.id,c.kind,c.amount::text,c.spent_on,c.note,COALESCE(NULLIF(u.name,''),u.email),COALESCE(f.id,0),COALESCE(f.number,'') FROM trip_costs c JOIN users u ON u.id=c.created_by LEFT JOIN freight_charges f ON f.id=c.freight_charge_id WHERE c.company_id=$1 AND c.trip_id=$2 ORDER BY c.spent_on,c.id`, company, trip)
 }
 
 // Event is somebody's step in the life of a trip.
@@ -539,6 +541,14 @@ func (s *Transport) AddCost(ctx context.Context, by Actor, id int64, c TripCost)
 // RemoveCost takes back a cost that was a mistake. The history keeps it.
 func (s *Transport) RemoveCost(ctx context.Context, by Actor, id, cost int64) error {
 	return s.change(ctx, by, id, "", "cost_removed", []string{TripOnTheRoad, TripCompleted}, func(tx pgx.Tx, _ Trip) (about string, err error) {
+		var charge string
+		err = tx.QueryRow(ctx, `SELECT f.number FROM trip_costs c JOIN freight_charges f ON f.id=c.freight_charge_id WHERE c.id=$1 AND c.trip_id=$2 AND c.company_id=$3`, cost, id, by.CompanyID).Scan(&charge)
+		if err == nil {
+			return "", missing("Biaya ini termasuk dalam "+charge, "This cost is part of "+charge)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
 		err = tx.QueryRow(ctx, `DELETE FROM trip_costs WHERE id=$1 AND trip_id=$2 AND company_id=$3 RETURNING kind||' '||amount`, cost, id, by.CompanyID).Scan(&about)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = ErrNotFound

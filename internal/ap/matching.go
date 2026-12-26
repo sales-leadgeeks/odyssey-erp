@@ -99,7 +99,13 @@ func (s *MatchingService) RunMatch(ctx context.Context, companyID, invoiceID, ru
 			return MatchingRun{}, err
 		}
 	}
-	run, err := match(invoice, *policy, facts)
+	freight := map[int64]OrderFact{}
+	if slices.ContainsFunc(invoice.Lines, func(l APInvoiceLine) bool { return l.FreightID != nil }) {
+		if freight, err = s.repo.FreightFacts(ctx, companyID, invoiceID); err != nil {
+			return MatchingRun{}, err
+		}
+	}
+	run, err := match(invoice, *policy, facts, freight)
 	if err != nil {
 		return MatchingRun{}, fmt.Errorf("match invoice %d: %w", invoiceID, err)
 	}
@@ -127,8 +133,9 @@ func (s *MatchingService) RunMatch(ctx context.Context, companyID, invoiceID, ru
 // match compares what an invoice bills with what was ordered and received. Quantities are
 // added up over the product, with what was billed before, because a receipt does not say for
 // which line of an order it is; and over the line, because prices and tax rates are those of
-// the line. A line with a quantity of zero is not billed this time.
-func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]OrderFact) (MatchingRun, error) {
+// the line. A line with a quantity of zero is not billed this time. freight is what lines for freight charges are compared
+// with: such a charge is billed once and as a whole, so its amount counts, however the line is written.
+func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts, freight map[int64]OrderFact) (MatchingRun, error) {
 	run := MatchingRun{APInvoiceID: invoice.ID, PolicyID: &policy.ID, InvoiceTotal: invoice.Total, Status: MatchExact, ActionRecommended: "MANUAL_POST"}
 	if policy.AutoPost {
 		run.ActionRecommended = "AUTO_POST"
@@ -173,6 +180,9 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 			return run, err
 		}
 		lines[i] = values{quantity, price.Mul(hundred.Sub(discount)).Div(hundred), rate}
+		if line.FreightID != nil && !quantity.IsZero() {
+			lines[i] = values{fx.MustDecimal("1"), lines[i].price.Mul(quantity).Round(2), rate}
+		}
 		billed[line.ProductID] = billed[line.ProductID].Add(quantity)
 		if line.POLineID != nil {
 			onLine[*line.POLineID] = onLine[*line.POLineID].Add(quantity)
@@ -194,8 +204,13 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 		now := lines[i]
 		var fact OrderFact
 		known := false
+		all, onThis := billed[line.ProductID], fx.Decimal{}
 		if line.POLineID != nil {
 			fact, known = facts[*line.POLineID]
+			onThis = onLine[fact.POLineID]
+		} else if line.FreightID != nil {
+			fact, known = freight[*line.FreightID]
+			all, onThis = now.quantity, now.quantity
 		}
 		switch {
 		case !known:
@@ -222,9 +237,9 @@ func match(invoice APInvoiceWithDetails, policy MatchingPolicy, facts map[int64]
 				}
 				differ(MatchException, reason)
 			}
-			all := fact.Billed.Add(billed[line.ProductID])
+			all = fact.Billed.Add(all)
 			over(all, fact.Ordered, reasonOverOrdered)
-			over(fact.LineBilled.Add(onLine[fact.POLineID]), fact.LineOrdered, reasonOverOrdered)
+			over(fact.LineBilled.Add(onThis), fact.LineOrdered, reasonOverOrdered)
 			if policy.RequireReceipt && !fact.Service {
 				over(all, fact.Received, reasonNotReceived)
 			}

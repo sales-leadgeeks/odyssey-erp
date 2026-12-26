@@ -672,13 +672,21 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 	if evt.BaseAmount > 0 {
 		rate = evt.BaseAmount / evt.Total
 	}
-	goods, err := h.goods(ctx, tx, evt.ID, evt.GRNID, evt.POID, "ap.invoice", round2(amount-tax), rate)
-	if err != nil {
-		return err
-	}
 	var lines []journals.PostingLineInput
-	for _, part := range goods {
-		lines = append(lines, journals.PostingLineInput{AccountID: part.Account, Debit: part.Amount})
+	if freight, err := isFreight(ctx, tx, evt.ID); err != nil {
+		return err
+	} else if freight {
+		if lines, err = h.billedFreight(ctx, tx, evt.ID, round2(amount-tax)); err != nil {
+			return err
+		}
+	} else {
+		goods, err := h.goods(ctx, tx, evt.ID, evt.GRNID, evt.POID, "ap.invoice", round2(amount-tax), rate)
+		if err != nil {
+			return err
+		}
+		for _, part := range goods {
+			lines = append(lines, journals.PostingLineInput{AccountID: part.Account, Debit: part.Amount})
+		}
 	}
 	lines = append(lines, journals.PostingLineInput{AccountID: payable, Credit: amount})
 	if tax > 0 {
@@ -1015,6 +1023,13 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 		var received int64
 		received, err = h.resolveAccount(ctx, "GRN", "grn.grir")
 		goods = []share{{received, round2(amount - tax)}}
+	} else if freight, readErr := isFreight(ctx, tx, evt.APInvoiceID); readErr != nil || freight {
+		// The charges are settled by the invoice. What it was too much is a difference of freight.
+		if err = readErr; err == nil {
+			var account int64
+			account, err = h.resolveAccount(ctx, "FREIGHT", "freight.difference")
+			goods = []share{{account, round2(amount - tax)}}
+		}
 	} else {
 		goods, err = h.asInvoiced(ctx, tx, evt.APInvoiceID, round2(amount-tax))
 		if err == nil && len(goods) == 0 {

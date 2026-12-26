@@ -50,6 +50,11 @@ var Postings = []Posting{
 	{"AP", "ap.debit_note.expense", "Pembelian / Purchasing", "Beban pada nota debit / Expense on a debit note", expense},
 	{"AP", "ap.debit_note.inventory", "Pembelian / Purchasing", "Persediaan pada nota debit / Stock on a debit note", stock},
 
+	{"FREIGHT", "freight.accrued", "Biaya pengiriman / Freight", "Biaya pengiriman belum ditagih; kosong = tidak dibukukan / Freight not billed yet; empty = nothing is posted", payable},
+	{"FREIGHT", "freight.difference", "Biaya pengiriman / Freight", "Bagian barang yang sudah keluar, dan selisih tagihan / Share of goods that are gone, and differences of bills", expense},
+	{"FREIGHT", "freight.expense", "Biaya pengiriman / Freight", "Biaya pengiriman ke pelanggan / Freight to customers", expense},
+	{"FREIGHT", "freight.own", "Biaya pengiriman / Freight", "Biaya perjalanan sendiri, dikurangi saat menjadi harga pokok / Costs of own trips, less what becomes part of the cost of goods", expense},
+
 	{"INVENTORY", "inventory.adjustment.inventory", "Persediaan / Stock", "Persediaan / Stock", stock},
 	{"INVENTORY", "inventory.adjustment.gain", "Persediaan / Stock", "Selisih lebih / Gain", gain},
 	{"INVENTORY", "inventory.adjustment.loss", "Persediaan / Stock", "Selisih kurang / Loss", expense},
