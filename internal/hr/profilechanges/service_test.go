@@ -327,8 +327,8 @@ func TestFinalizeEmergencyContact(t *testing.T) {
 		db.ExpectQuery(q("UPDATE hr_employee_emergency_contacts c SET name=$1")).
 			WithArgs("Sari", "", "", "", false, companyA, employeeID, contactB).WillReturnError(pgx.ErrNoRows)
 		db.ExpectRollback()
-		db.ExpectExec(q("UPDATE hr_profile_change_requests SET apply_error=$2, updated_at=NOW() WHERE id=$1 AND status='PENDING'")).
-			WithArgs(requestID, "hr: not found: emergency contact").WillReturnResult(pgxmock.NewResult("UPDATE", 1))
+		db.ExpectExec(q("UPDATE hr_profile_change_requests SET apply_error=$2, updated_at=NOW() WHERE id=$1 AND company_id=$3 AND status='PENDING'")).
+			WithArgs(requestID, "hr: not found: emergency contact", ptr(companyA)).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 
 		err := svc.FinalizeApproval(context.Background(), approvalReq(companyA), approvals.StatusApproved, actorID, "")
 		require.ErrorIs(t, err, ErrContactNotFound)
@@ -349,7 +349,7 @@ func compRow(rows *pgxmock.Rows, id int64, salary string, bank [3]string, from t
 }
 
 func expectDecisionDate(db pgxmock.PgxPoolIface, d time.Time) {
-	db.ExpectQuery(q(decisionDateSQL)).WithArgs(approvalID).WillReturnRows(pgxmock.NewRows([]string{"date"}).AddRow(d))
+	db.ExpectQuery(q(decisionDateSQL)).WithArgs(approvalID, companyA).WillReturnRows(pgxmock.NewRows([]string{"date"}).AddRow(d))
 }
 
 func TestFinalizeBankSplitsAndPropagatesToFutureRaise(t *testing.T) {
@@ -472,7 +472,7 @@ func TestFinalizeBankWithoutAssignmentStoresApplyError(t *testing.T) {
 	expectCompLock(db, pgxmock.NewRows(assignmentCols))
 	db.ExpectRollback()
 	db.ExpectExec(q("UPDATE hr_profile_change_requests SET apply_error=$2")).
-		WithArgs(requestID, "apply bank change: "+compensation.ErrNoAssignment.Error()).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
+		WithArgs(requestID, "apply bank change: "+compensation.ErrNoAssignment.Error(), ptr(companyA)).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 
 	err := svc.FinalizeApproval(context.Background(), approvalReq(companyA), approvals.StatusApproved, actorID, "")
 	require.ErrorIs(t, err, compensation.ErrNoAssignment)
@@ -531,8 +531,8 @@ func TestRetryApply(t *testing.T) {
 		db.ExpectQuery(q("SELECT p.status, p.approval_request_id FROM hr_profile_change_requests p WHERE p.id=$1 AND p.company_id=$2")).
 			WithArgs(requestID, companyA).
 			WillReturnRows(pgxmock.NewRows([]string{"status", "approval_request_id"}).AddRow(StatusPending, ptr(approvalID)))
-		db.ExpectQuery(q("FROM approval_requests WHERE id=$1 AND module=$2 AND document_id=$3")).
-			WithArgs(approvalID, Module, requestID).
+		db.ExpectQuery(q("FROM approval_requests WHERE id=$1 AND module=$2 AND document_id=$3 AND company_id=$4")).
+			WithArgs(approvalID, Module, requestID, companyA).
 			WillReturnRows(pgxmock.NewRows(approvalCols).AddRow(approvalID, int64(1), Module, requestID, ptr(companyA), 0.0, userID, 1, approvals.StatusApproved, createdAt))
 		expectLocked(t, db, companyA, TypeAddress, payload, StatusPending)
 		db.ExpectExec(q("UPDATE hr_employees SET city=$3, updated_at=NOW() WHERE id=$1 AND company_id=$2")).
@@ -547,7 +547,7 @@ func TestRetryApply(t *testing.T) {
 		db, svc, _ := newService(t, nil)
 		db.ExpectQuery("SELECT p.status, p.approval_request_id").WithArgs(requestID, companyA).
 			WillReturnRows(pgxmock.NewRows([]string{"status", "approval_request_id"}).AddRow(StatusPending, ptr(approvalID)))
-		db.ExpectQuery("FROM approval_requests").WithArgs(approvalID, Module, requestID).
+		db.ExpectQuery("FROM approval_requests").WithArgs(approvalID, Module, requestID, companyA).
 			WillReturnRows(pgxmock.NewRows(approvalCols).AddRow(approvalID, int64(1), Module, requestID, ptr(companyA), 0.0, userID, 1, approvals.StatusPending, createdAt))
 		require.ErrorIs(t, svc.RetryApply(context.Background(), companyA, requestID, actorID), ErrApprovalNotDecided)
 		require.NoError(t, db.ExpectationsWereMet())

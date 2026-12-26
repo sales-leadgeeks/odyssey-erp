@@ -98,7 +98,7 @@ func (approvalFake) SubmitTx(context.Context, pgx.Tx, approvals.Submission) (app
 	return approvals.Request{ID: 44}, func(context.Context) {}, nil
 }
 
-func (approvalFake) DecideDocument(context.Context, string, int64, int64, string, string) (approvals.DecisionResult, error) {
+func (approvalFake) DecideDocument(context.Context, int64, string, int64, int64, string, string) (approvals.DecisionResult, error) {
 	return approvals.DecisionResult{}, nil
 }
 

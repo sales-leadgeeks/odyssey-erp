@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
+	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
 	periodclose "github.com/odyssey-erp/odyssey-erp/internal/close"
@@ -146,6 +147,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		taxLookups(pool),
 		moneyLookups(pool),
 		payrollLookups(pool),
+		approvalLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -645,6 +647,25 @@ func payrollLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "payroll posted", table: "payroll_runs", where: "status = 'APPROVAL'", insert: fmt.Sprintf(draft, "APPROVAL"), changes: true, missing: pgx.ErrNoRows, call: func(ctx context.Context, company, id int64) error {
 			_, _, err := r.Post(ctx, company, id, func(pgx.Tx, payroll.Posting) (int64, error) { return 0, errors.New("suite") })
 			return err
+		}},
+	}
+}
+
+func approvalLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := approvals.NewRepository(pool)
+	const asked = `WITH policy AS (INSERT INTO approval_policies(name, module, created_by) VALUES ('Suite', 'SUITE', 1) RETURNING id)
+		INSERT INTO approval_requests(policy_id, module, document_id, company_id, amount, requester_id, current_step, status) SELECT p.id, 'SUITE', 1, (SELECT MIN(id) FROM companies), 1, 1, 1, '%s' FROM policy p`
+	of := func(find func(ctx context.Context, company int64, module string, document int64) (approvals.Request, error)) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, _ int64) error {
+			_, err := find(ctx, company, "SUITE", 1)
+			return err
+		}
+	}
+	return []ownedLookup{
+		{name: "approval asked for", table: "approval_requests", where: "module = 'SUITE'", insert: fmt.Sprintf(asked, "PENDING"), call: of(r.FindPendingRequest)},
+		{name: "approval given", table: "approval_requests", where: "module = 'SUITE'", insert: fmt.Sprintf(asked, "APPROVED"), call: of(r.FindDecidedRequest)},
+		{name: "approval applied", table: "approval_requests", where: "module = 'SUITE'", insert: fmt.Sprintf(asked, "APPROVED"), changes: true, silent: "it may have been applied before", call: func(ctx context.Context, company, id int64) error {
+			return r.MarkApplied(ctx, approvals.Request{ID: id, CompanyID: &company})
 		}},
 	}
 }

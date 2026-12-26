@@ -71,10 +71,13 @@ type Store interface {
 	// Delegations lists what somebody has delegated and has not ended.
 	Delegations(ctx context.Context, delegatorID int64) ([]Delegation, error)
 	EndDelegation(ctx context.Context, delegatorID, companyID, id int64) error
-	FindPendingRequest(context.Context, string, int64) (Request, error)
-	// FindDecidedRequest finds by id, or by document when id is zero.
-	FindDecidedRequest(ctx context.Context, id int64, module string, documentID int64) (Request, error)
-	MarkApplied(ctx context.Context, requestID int64) error
+	// FindPendingRequest finds what a company has asked about a document; a request without a company is that of 0.
+	FindPendingRequest(ctx context.Context, companyID int64, module string, documentID int64) (Request, error)
+	// FindDecidedRequest returns the last request of a document when it has been decided, with its last decision.
+	FindDecidedRequest(ctx context.Context, companyID int64, module string, documentID int64) (Request, error)
+	// OwnDecision does the same for a request that actorID has decided, in whichever company.
+	OwnDecision(ctx context.Context, actorID, requestID int64) (Request, error)
+	MarkApplied(ctx context.Context, request Request) error
 }
 
 type Notifier interface {
@@ -157,7 +160,7 @@ func (s *Service) Decide(ctx context.Context, requestID, actorID int64, decision
 	result, err := s.store.Decide(ctx, requestID, actorID, decision, strings.TrimSpace(note))
 	if errors.Is(err, ErrAlreadyDecided) {
 		// The person who decided repeats a decision that did not arrive.
-		if req, findErr := s.store.FindDecidedRequest(ctx, requestID, "", 0); findErr == nil && !req.Applied && req.DecidedBy == actorID && req.Status == decided(decision) {
+		if req, findErr := s.store.OwnDecision(ctx, actorID, requestID); findErr == nil && !req.Applied && req.Status == decided(decision) {
 			return s.apply(ctx, req)
 		}
 	}
@@ -194,7 +197,7 @@ func (s *Service) apply(ctx context.Context, req Request) (DecisionResult, error
 			return DecisionResult{}, &FinalizeError{Err: err}
 		}
 	}
-	if err := s.store.MarkApplied(ctx, req.ID); err != nil {
+	if err := s.store.MarkApplied(ctx, req); err != nil {
 		// It has arrived; repeating it finds nothing left to do.
 		slog.ErrorContext(ctx, "mark approval as applied", slog.Int64("request_id", req.ID), slog.Any("error", err))
 	}
@@ -204,11 +207,12 @@ func (s *Service) apply(ctx context.Context, req Request) (DecisionResult, error
 	return DecisionResult{Request: req, Finalized: true}, nil
 }
 
-func (s *Service) DecideDocument(ctx context.Context, module string, documentID, actorID int64, decision, note string) (DecisionResult, error) {
+// DecideDocument decides the request that a company has made about a document, or the one without a company with 0.
+func (s *Service) DecideDocument(ctx context.Context, companyID int64, module string, documentID, actorID int64, decision, note string) (DecisionResult, error) {
 	module = strings.ToUpper(strings.TrimSpace(module))
-	req, err := s.store.FindPendingRequest(ctx, module, documentID)
+	req, err := s.store.FindPendingRequest(ctx, companyID, module, documentID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return s.applyAgain(ctx, module, documentID, decision)
+		return s.applyAgain(ctx, companyID, module, documentID, decision)
 	}
 	if err != nil {
 		return DecisionResult{}, err
@@ -219,8 +223,8 @@ func (s *Service) DecideDocument(ctx context.Context, module string, documentID,
 // applyAgain finishes a decision that was taken but not applied to its document
 // (see FinalizeError): repeating the same decision applies it. The finalizer
 // refuses a document that has moved on.
-func (s *Service) applyAgain(ctx context.Context, module string, documentID int64, decision string) (DecisionResult, error) {
-	req, err := s.store.FindDecidedRequest(ctx, 0, module, documentID)
+func (s *Service) applyAgain(ctx context.Context, companyID int64, module string, documentID int64, decision string) (DecisionResult, error) {
+	req, err := s.store.FindDecidedRequest(ctx, companyID, module, documentID)
 	if err != nil {
 		return DecisionResult{}, err
 	}

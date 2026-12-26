@@ -106,7 +106,7 @@ func (s *Service) Finish(ctx context.Context, companyID, runID, actorID int64) e
 	if s.approvals == nil {
 		return ErrInvalidState
 	}
-	_, err := s.approvals.DecideDocument(ctx, "PAYROLL", runID, actorID, "approve", "")
+	_, err := s.approvals.DecideDocument(ctx, companyID, "PAYROLL", runID, actorID, "approve", "")
 	return err
 }
 

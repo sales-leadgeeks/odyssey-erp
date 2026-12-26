@@ -103,7 +103,7 @@ type Store interface {
 
 type ApprovalEngine interface {
 	SubmitTx(context.Context, pgx.Tx, approvals.Submission) (approvals.Request, func(context.Context), error)
-	DecideDocument(ctx context.Context, module string, documentID, actorID int64, decision, note string) (approvals.DecisionResult, error)
+	DecideDocument(ctx context.Context, companyID int64, module string, documentID, actorID int64, decision, note string) (approvals.DecisionResult, error)
 }
 
 type JournalPoster interface {

@@ -282,7 +282,7 @@ func (s *Service) ApprovePurchaseOrder(ctx context.Context, companyID, poID, act
 	now := time.Now()
 	refID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("PO:%d", poID)))
 	if s.approvalEngine != nil {
-		_, err := s.approvalEngine.DecideDocument(ctx, "PO", poID, actorID, approvalengine.DecisionApprove, "")
+		_, err := s.approvalEngine.DecideDocument(ctx, po.CompanyID, "PO", poID, actorID, approvalengine.DecisionApprove, "")
 		return err
 	}
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
@@ -313,7 +313,7 @@ func (s *Service) RejectPurchaseOrder(ctx context.Context, companyID, poID, acto
 	if s.approvalEngine == nil {
 		return errors.New("approval engine not configured")
 	}
-	_, err = s.approvalEngine.DecideDocument(ctx, "PO", poID, actorID, approvalengine.DecisionReject, note)
+	_, err = s.approvalEngine.DecideDocument(ctx, po.CompanyID, "PO", poID, actorID, approvalengine.DecisionReject, note)
 	return err
 }
 
