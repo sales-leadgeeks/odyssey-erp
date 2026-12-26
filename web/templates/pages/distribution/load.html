@@ -43,6 +43,7 @@
         {{ if or $d.Stops $planned }}
         <section class="card p-4 mb-6" aria-labelledby="stops">
             <h2 class="card__title" id="stops">Tujuan, menurut urutan / Stops, in order</h2>
+            {{ if gt (len $d.Stops) 1 }}<p class="mt-4 text-muted">{{ if eq $l.Route "COORDINATES" }}Disarankan program: selalu ke tujuan terdekat berikutnya, diukur lurus dari koordinat. Ini belum tentu jalan terpendek; jalan dan lalu lintas tidak dilihat. / Suggested by the program: always to the nearest next stop, measured in a straight line between coordinates. It need not be the shortest way; roads and traffic are not looked at.{{ else if eq $l.Route "AREA" }}Disarankan program menurut kode pos dan kota, karena tidak semua koordinat diketahui. Periksa urutannya. / Suggested by the program from postcodes and cities, because not all coordinates are known. Check the order.{{ else if eq $l.Route "HAND" }}Diatur oleh orang. / Arranged by somebody.{{ else }}Belum diatur; tujuan baru ada di akhir. / Not arranged yet; new stops are at the end.{{ end }}</p>{{ end }}
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="stops">
                 <thead><tr><th scope="col">Tujuan / Stop</th><th scope="col">Dokumen / Document</th><th scope="col" class="numeric-right">Berat (kg) / Weight (kg)</th>{{ if $planned }}<th scope="col"><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
                 <tbody>{{ range $stop := $d.Stops }}{{ range $i, $x := $stop.Documents }}<tr>
@@ -54,6 +55,11 @@
                     {{ if $planned }}<td>{{ if and $d.Can.Route (eq $i 0) (gt $stop.Rank 1) }}<form method="post" action="{{ $path }}/documents/{{ $x.ID }}/earlier" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Lebih dahulu / Earlier</button></form>{{ end }}{{ if $d.Can.Create }}<form method="post" action="{{ $path }}/documents/{{ $x.ID }}/remove" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Hapus / Remove</button></form>{{ end }}</td>{{ end }}
                 </tr>{{ end }}{{ else }}<tr><td colspan="4" class="table-empty">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody>
             </table></div>
+            {{ if and $planned (gt (len $d.Stops) 1) $d.Can.Suggest }}<form method="post" action="{{ $path }}/suggest" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Sarankan urutan / Suggest an order</button></form>{{ end }}
+            {{ if and $planned $d.Stops $d.Can.Route }}<details class="mt-4"><summary>Koordinat tempat / Coordinates of the places</summary>
+                <form method="post" action="{{ $path }}/places" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><p class="text-muted">Salin dari peta, misalnya -6.595038, 106.816635. Dipakai untuk setiap muatan ke tempat itu. / Copy them from a map, such as -6.595038, 106.816635. They count for every load to that place.</p>
+                    <div class="form-grid mt-4">{{ range $d.Where }}<label class="form-group"><span class="form-label" data-verbatim>{{ .Name }}</span><input type="hidden" name="place" value="{{ .Key }}"><input class="form-input" name="coordinates" maxlength="60" value="{{ .Coordinates }}"></label>{{ end }}</div>
+                    <button type="submit" class="btn btn--secondary">Simpan koordinat / Save the coordinates</button></form></details>{{ end }}
         </section>
         {{ end }}
         {{ if and (or $planned (and $road (not $l.Carried))) (or $moves $d.Can.PlanTrip) }}
@@ -96,13 +102,23 @@
         </section>
         {{ end }}
         {{ end }}
+        {{ $charges := and $l.CarrierID $d.Can.Charge (or $road (eq $l.Status "DELIVERED")) (pathAllowed "GET /logistics/freight/new") }}{{ if or $d.Freight $charges }}
+        <section class="card p-4 mb-6" aria-labelledby="freight">
+            <h2 class="card__title" id="freight">Biaya pengiriman / Freight</h2>
+            {{ if $d.Freight }}<div class="table-wrap mt-4"><table class="table" aria-labelledby="freight">
+                <thead><tr><th scope="col">Nomor / Number</th><th scope="col" class="numeric-right">Nilai / Amount</th><th scope="col">Status</th></tr></thead>
+                <tbody>{{ range $d.Freight }}<tr><td>{{ if pathAllowed "GET /logistics/freight/{id}" }}<a href="/logistics/freight/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}</td><td class="numeric-right">{{ formatCurrency .Currency .Amount }}</td><td>{{ template "partials/logistics/badge.html" .Status }}</td></tr>{{ end }}</tbody>
+            </table></div>{{ end }}
+            {{ if $charges }}<p class="mt-4"><a href="/logistics/freight/new?source=BILL&amp;carrier_id={{ $l.CarrierID }}&amp;goods=LOAD+{{ $l.Number }}&amp;purpose={{ if $l.Sold }}EXPENSE{{ else }}GOODS{{ end }}">Catat tagihan ekspedisi / Enter the bill of the carrier</a></p>{{ end }}
+        </section>
+        {{ end }}
         {{ if $d.History }}
         <section class="card p-4" aria-labelledby="history">
             <h2 class="card__title" id="history">Riwayat / History</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="history">
                 <thead><tr><th scope="col">Waktu / Time</th><th scope="col">Apa / What</th><th scope="col">Tentang / About</th><th scope="col">Oleh / By</th></tr></thead>
                 <tbody>{{ range $d.History }}<tr><td>{{ formatDateTime .At }}</td>
-                    <td>{{ if eq .What "created" }}Dibuat / Made{{ else if eq .What "loaded" }}Ditambah / Added{{ else if eq .What "unloaded" }}Dihapus dari muatan / Taken off{{ else if eq .What "reordered" }}Urutan diubah / Order changed{{ else if eq .What "handed_over" }}Ekspedisi diubah / Carrier changed{{ else if eq .What "dispatched" }}Berangkat / Left{{ else if eq .What "arrived" }}Sampai / Got there{{ else if eq .What "failed" }}Tidak sampai / Did not get there{{ else if eq .What "came_back" }}Kembali / Came back{{ else if eq .What "finished" }}Diselesaikan / Finished{{ else if eq .What "cancelled" }}Dibatalkan / Cancelled{{ else }}{{ .What }}{{ end }}{{ if .Reason }}<br><small data-verbatim>{{ .Reason }}</small>{{ end }}</td>
+                    <td>{{ if eq .What "created" }}Dibuat / Made{{ else if eq .What "loaded" }}Ditambah / Added{{ else if eq .What "unloaded" }}Dihapus dari muatan / Taken off{{ else if eq .What "reordered" }}Urutan diubah / Order changed{{ else if eq .What "suggested" }}Urutan disarankan / Order suggested{{ else if eq .What "located" }}Koordinat diubah / Coordinates changed{{ else if eq .What "handed_over" }}Ekspedisi diubah / Carrier changed{{ else if eq .What "dispatched" }}Berangkat / Left{{ else if eq .What "arrived" }}Sampai / Got there{{ else if eq .What "failed" }}Tidak sampai / Did not get there{{ else if eq .What "came_back" }}Kembali / Came back{{ else if eq .What "finished" }}Diselesaikan / Finished{{ else if eq .What "cancelled" }}Dibatalkan / Cancelled{{ else }}{{ .What }}{{ end }}{{ if .Reason }}<br><small data-verbatim>{{ .Reason }}</small>{{ end }}</td>
                     <td data-verbatim>{{ range $i, $about := .Goods }}{{ if $i }}, {{ end }}{{ $about }}{{ end }}</td><td data-verbatim>{{ .Actor }}</td></tr>{{ end }}</tbody>
             </table></div>
         </section>

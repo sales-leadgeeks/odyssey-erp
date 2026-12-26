@@ -142,8 +142,8 @@ type WaitingPlace struct {
 	Count int
 }
 
-// Places lists the warehouses of a company.
-func (s *Loads) Places(ctx context.Context, company int64) ([]WaitingPlace, error) {
+// Warehouses lists those of a company.
+func (s *Loads) Warehouses(ctx context.Context, company int64) ([]WaitingPlace, error) {
 	rows, err := s.pool.Query(ctx, `SELECT w.id,w.name,((SELECT COUNT(*) FROM delivery_orders o WHERE o.company_id=$1 AND o.warehouse_id=w.id AND o.status='CONFIRMED' AND NOT EXISTS (SELECT 1 FROM load_documents d WHERE d.delivery_order_id=o.id AND d.active))
 			+(SELECT COUNT(*) FROM transfer_orders o WHERE o.company_id=$1 AND o.from_warehouse_id=w.id AND o.status='APPROVED' AND NOT EXISTS (SELECT 1 FROM load_documents d WHERE d.transfer_order_id=o.id AND d.active)))::int
 		FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1 ORDER BY w.name,w.id`, company)
@@ -170,6 +170,7 @@ type Load struct {
 	Leaves                     *time.Time
 	Left, Arrived              *time.Time
 	Notes, Reason              string
+	Route                      string // how the order of the stops came about
 	Creator                    string
 	CreatedAt                  time.Time
 	Version                    string         // changes with the load; a page sends the one that it showed
@@ -227,6 +228,11 @@ type LoadStop struct {
 	Documents      []LoadDocument
 }
 
+// Sold reports whether the load has deliveries to customers.
+func (l Load) Sold() bool {
+	return slices.ContainsFunc(l.Documents, func(d LoadDocument) bool { return d.Kind == KindDelivery && d.State != DocumentBack })
+}
+
 // Stops lists the places in their order.
 func (l Load) Stops() (stops []LoadStop) {
 	for _, d := range l.Documents {
@@ -241,7 +247,7 @@ func (l Load) Stops() (stops []LoadStop) {
 
 const loadColumns = `SELECT l.id,l.load_number,v.state,l.origin_warehouse_id,w.name,COALESCE(l.carrier_id,0),COALESCE(c.carrier_name,''),COALESCE(l.carrier_service_type,''),l.tracking_number,
 		COALESCE(t.id,0),COALESCE(t.trip_number,''),COALESCE(t.status,''),COALESCE(t.vehicle_id,l.vehicle_id),COALESCE(t.driver_id,l.driver_id),COALESCE(e.license_plate,''),COALESCE(e.vehicle_type,''),COALESCE(d.driver_name,''),COALESCE(TRIM_SCALE(e.max_weight_kg)::text,''),COALESCE(TRIM_SCALE(e.max_volume_cbm)::text,''),
-		TRIM_SCALE(COALESCE(o.weight,0))::text,TRIM_SCALE(COALESCE(o.volume,0))::text,l.planned_pickup_date,l.actual_dispatch_at,v.arrived_at,COALESCE(l.notes,''),l.reason,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=l.created_by),''),l.created_at,EXTRACT(EPOCH FROM l.updated_at)::text
+		TRIM_SCALE(COALESCE(o.weight,0))::text,TRIM_SCALE(COALESCE(o.volume,0))::text,l.planned_pickup_date,l.actual_dispatch_at,v.arrived_at,COALESCE(l.notes,''),l.reason,l.route_basis,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=l.created_by),''),l.created_at,EXTRACT(EPOCH FROM l.updated_at)::text
 	FROM loads l JOIN v_loads v ON v.id=l.id JOIN warehouses w ON w.id=l.origin_warehouse_id LEFT JOIN carriers c ON c.id=l.carrier_id
 	LEFT JOIN LATERAL (SELECT t.id,t.trip_number,t.status,t.vehicle_id,t.driver_id FROM trip_stops p JOIN trips t ON t.id=p.trip_id WHERE p.load_id=l.id AND t.status<>'CANCELLED' ORDER BY t.status='COMPLETED',t.id DESC LIMIT 1) t ON TRUE
 	LEFT JOIN vehicles e ON e.id=COALESCE(t.vehicle_id,l.vehicle_id) LEFT JOIN drivers d ON d.id=COALESCE(t.driver_id,l.driver_id)
@@ -501,7 +507,9 @@ func (s *Loads) add(ctx context.Context, tx pgx.Tx, by Actor, l Load, documents 
 			return err
 		}
 	}
-	return nil
+	// New stops are at the end, wherever they are.
+	_, err = tx.Exec(ctx, `UPDATE loads SET route_basis='' WHERE id=$1 AND company_id=$2`, l.ID, by.CompanyID)
+	return err
 }
 
 // Remove takes a document off a load that has not left.
@@ -528,12 +536,12 @@ func (s *Loads) Earlier(ctx context.Context, by Actor, id, document int64) error
 		if i > 0 {
 			stops[i-1], stops[i] = stops[i], stops[i-1]
 		}
-		return map[string]any{"goods": []string{d.Party}}, renumber(ctx, tx, by.CompanyID, stops)
+		return map[string]any{"goods": []string{d.Party}}, renumber(ctx, tx, by.CompanyID, stops, RouteByHand)
 	})
 }
 
-// renumber gives the places their order from now on.
-func renumber(ctx context.Context, tx pgx.Tx, company int64, stops []LoadStop) error {
+// renumber gives the places their order from now on. basis says how it came about.
+func renumber(ctx context.Context, tx pgx.Tx, company int64, stops []LoadStop, basis string) error {
 	for i, stop := range stops {
 		for _, d := range stop.Documents {
 			if _, err := tx.Exec(ctx, `UPDATE load_documents SET stop=$3 WHERE id=$1 AND company_id=$2`, d.ID, company, i+1); err != nil {
@@ -541,7 +549,8 @@ func renumber(ctx context.Context, tx pgx.Tx, company int64, stops []LoadStop) e
 			}
 		}
 	}
-	return nil
+	_, err := tx.Exec(ctx, `UPDATE loads SET route_basis=$3 WHERE company_id=$1 AND id=(SELECT d.load_id FROM load_documents d WHERE d.id=$2)`, company, stops[0].Documents[0].ID, basis)
+	return err
 }
 
 // Handed says which carrier takes a load along, with what service and under what number. Carrier 0 is none.
@@ -864,6 +873,22 @@ func (s *Loads) moveOld(ctx context.Context, tx pgx.Tx, by Actor, l *Load) (move
 	}
 	_, err = s.transfers.stock.PostAdjustmentsTx(ctx, tx, moved)
 	return moved, goods, err
+}
+
+// LoadFreight is a freight charge for a load, or for a transfer that it carries.
+type LoadFreight struct {
+	ID                               int64
+	Number, Status, Amount, Currency string
+}
+
+// Freight lists them.
+func (s *Loads) Freight(ctx context.Context, company, id int64) ([]LoadFreight, error) {
+	rows, err := s.pool.Query(ctx, `SELECT c.id,c.number,CASE c.status WHEN 'POSTED' THEN 'SETTLED' ELSE c.status END,ROUND(c.freight_total,2)::text,c.currency FROM freight_charges c
+		WHERE c.company_id=$1 AND (c.load_id=$2 OR EXISTS (SELECT 1 FROM freight_charge_goods y JOIN load_documents d ON d.transfer_order_id=y.transfer_order_id AND d.active WHERE y.charge_id=c.id AND d.load_id=$2)) ORDER BY c.id`, company, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[LoadFreight])
 }
 
 // History lists who did what.

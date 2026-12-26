@@ -120,3 +120,20 @@ func warehousesOf(lines []LineToDeliver) []Warehouse {
 	}
 	return found
 }
+
+// Transport is what carries a delivery: a load, a trip, or a load on a trip. Numbers are empty when there is none.
+type Transport struct {
+	LoadID int64
+	Load   string
+	TripID int64
+	Trip   string
+}
+
+// Transport finds it.
+func (f *Forms) Transport(ctx context.Context, companyID, orderID int64) (on Transport, err error) {
+	err = f.pool.QueryRow(ctx, `SELECT COALESCE(l.id,0),COALESCE(l.load_number,''),COALESCE(t.id,0),COALESCE(t.trip_number,'') FROM delivery_orders o
+		LEFT JOIN LATERAL (SELECT l.id,l.load_number FROM load_documents d JOIN loads l ON l.id=d.load_id WHERE d.delivery_order_id=o.id AND d.active) l ON TRUE
+		LEFT JOIN LATERAL (SELECT t.id,t.trip_number FROM trip_stops p JOIN trips t ON t.id=p.trip_id WHERE (p.delivery_order_id=o.id OR p.load_id=l.id) AND t.status<>'CANCELLED' ORDER BY t.id DESC LIMIT 1) t ON TRUE
+		WHERE o.company_id=$1 AND o.id=$2`, companyID, orderID).Scan(&on.LoadID, &on.Load, &on.TripID, &on.Trip)
+	return on, err
+}

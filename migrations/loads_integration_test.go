@@ -10,10 +10,11 @@ import (
 )
 
 // TestLoadsBeforeAndAfter000261: loads of the release before keep what they are, and those that it sent and never finished
-// are told apart. Going back stops while documents are on open loads.
+// are told apart. Going back stops while documents are on open loads. Since 000262 there are coordinates, which the release
+// before has no place for.
 func TestLoadsBeforeAndAfter000261(t *testing.T) {
-	const name = "000261_loads_and_their_documents"
-	tx, run := rewind(t, name)
+	const name, order = "000261_loads_and_their_documents", "000262_order_of_stops"
+	tx, run := rewind(t, order, name)
 	id := func(query string, args ...any) (out int64) {
 		t.Helper()
 		require.NoError(t, tx.QueryRow(t.Context(), query, args...).Scan(&out), query)
@@ -46,10 +47,10 @@ func TestLoadsBeforeAndAfter000261(t *testing.T) {
 	require.Equal(t, "true BLOCK", text(`SELECT is_active||' '||effect FROM planning_rules WHERE company_id=$1`, company))
 
 	// A load follows what is on it.
-	order := id(`INSERT INTO transfer_orders(company_id,transfer_number,status,from_warehouse_id,to_warehouse_id,created_by) VALUES($1,'T','APPROVED',$2,$3,$4) RETURNING id`, company, from, to, user)
-	exec(`INSERT INTO load_documents(company_id,load_id,transfer_order_id,stop) SELECT company_id,id,$2,1 FROM loads WHERE company_id=$1 AND load_number='IN_TRANSIT'`, company, order)
+	transfer := id(`INSERT INTO transfer_orders(company_id,transfer_number,status,from_warehouse_id,to_warehouse_id,created_by) VALUES($1,'T','APPROVED',$2,$3,$4) RETURNING id`, company, from, to, user)
+	exec(`INSERT INTO load_documents(company_id,load_id,transfer_order_id,stop) SELECT company_id,id,$2,1 FROM loads WHERE company_id=$1 AND load_number='IN_TRANSIT'`, company, transfer)
 	state := func(status string) string {
-		exec(`UPDATE transfer_orders SET status=$2,actual_dispatch_at=NOW() WHERE id=$1`, order, status)
+		exec(`UPDATE transfer_orders SET status=$2,actual_dispatch_at=NOW() WHERE id=$1`, transfer, status)
 		return text(`SELECT v.state||' '||d.state FROM v_load_documents d JOIN v_loads v ON v.id=d.load_id WHERE d.company_id=$1`, company)
 	}
 	require.Equal(t, "IN_TRANSIT IN_TRANSIT", state("IN_TRANSIT"))
@@ -58,6 +59,14 @@ func TestLoadsBeforeAndAfter000261(t *testing.T) {
 	exec(`ROLLBACK TO SAVEPOINT try`)
 	require.Equal(t, "CANCELLED BACK", state("CANCELLED"))
 	require.Equal(t, "DELIVERED ARRIVED", state("RECEIVED"))
+
+	require.NoError(t, run(order+".up.sql"))
+	exec(`INSERT INTO delivery_places(company_id,warehouse_id,latitude,longitude,updated_by) VALUES($1,$2,-6.6,106.8,$3)`, company, to, user)
+	exec(`SAVEPOINT try`)
+	require.ErrorContains(t, run(order+".down.sql"), "would lose the coordinates")
+	exec(`ROLLBACK TO SAVEPOINT try`)
+	exec(`DELETE FROM delivery_places WHERE company_id=$1`, company)
+	require.NoError(t, run(order+".down.sql"))
 
 	require.NoError(t, run(name+".down.sql"))
 	require.Equal(t, "DELIVERED", text(`SELECT status FROM loads WHERE company_id=$1 AND load_number='IN_TRANSIT'`, company))

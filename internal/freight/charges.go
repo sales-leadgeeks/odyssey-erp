@@ -100,7 +100,9 @@ type Charge struct {
 	OrderID                        int64 // whose goods it brings, also through its shipment
 	Order                          string
 	ShipmentID                     int64
-	Shipment, Load                 string
+	Shipment                       string
+	LoadID                         int64
+	Load                           string
 	Goods                          string // the numbers of what it is for
 	From, To                       string
 	Amount, Currency, TaxPct       string
@@ -177,7 +179,7 @@ const billedBy = `i.id,i.number,i.status,ROUND(l.subtotal*COALESCE(i.fx_rate,1),
 	WHERE l.freight_charge_id=c.id AND i.status<>'VOID' AND (i.status='DRAFT' OR l.quantity>0) ORDER BY i.id DESC LIMIT 1`
 
 const charges = `SELECT c.id,COALESCE(c.number,'#'||c.id) AS number,c.status,c.source,c.purpose,c.basis,COALESCE(c.carrier_id,0),COALESCE(k.carrier_name,'') AS carrier,COALESCE(k.supplier_id,0),COALESCE(s.name,''),
-		COALESCE(c.rate_card_id,0),COALESCE(c.trip_id,0),COALESCE(t.trip_number,''),COALESCE(o.id,0) AS order_id,COALESCE(o.number,''),COALESCE(x.id,0),COALESCE(x.shipment_number,''),COALESCE(l.load_number,''),
+		COALESCE(c.rate_card_id,0),COALESCE(c.trip_id,0),COALESCE(t.trip_number,''),COALESCE(o.id,0) AS order_id,COALESCE(o.number,''),COALESCE(x.id,0),COALESCE(x.shipment_number,''),COALESCE(l.id,0),COALESCE(l.load_number,''),
 		CONCAT_WS(', ',o.number,CASE WHEN o.id IS NULL THEN x.shipment_number END,l.load_number,(SELECT STRING_AGG(COALESCE(g.number,f.transfer_number),', ' ORDER BY y.id) FROM freight_charge_goods y LEFT JOIN grns g ON g.id=y.grn_id LEFT JOIN transfer_orders f ON f.id=y.transfer_order_id WHERE y.charge_id=c.id)) AS goods,
 		c.origin_city,c.destination_city,ROUND(c.freight_total,2)::text,c.currency,TRIM_SCALE(c.tax_pct)::text,COALESCE(c.invoice_number,''),c.invoice_date,COALESCE(TRIM_SCALE(c.weight_kg)::text,''),COALESCE(TRIM_SCALE(c.volume_cbm)::text,''),
 		COALESCE(c.notes,''),c.reason,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=c.created_by),''),c.created_at,c.postings,c.posted_on,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=c.posted_by),''),
@@ -266,7 +268,7 @@ func (s *Charges) SameBill(ctx context.Context, company int64, c Charge) (others
 
 // Good is a document that a charge can be for.
 type Good struct {
-	Kind          string // ORDER, RECEIPT, TRANSFER or SHIPMENT
+	Kind          string // ORDER, RECEIPT, TRANSFER, SHIPMENT or LOAD
 	ID            int64
 	Number, Party string
 }
@@ -277,7 +279,8 @@ func (g Good) Label() string { return g.Kind + " " + g.Number }
 const goodsOfCompany = `(SELECT 1 AS n,'ORDER' AS kind,o.id,o.number,COALESCE(s.name,'') AS party FROM pos o LEFT JOIN suppliers s ON s.id=o.supplier_id WHERE o.company_id=$1 AND o.status IN ('APPROVED','CLOSED') AND NOT o.is_service
 		UNION ALL SELECT 2,'RECEIPT',g.id,g.number,COALESCE(s.name,'') FROM grns g JOIN warehouses w ON w.id=g.warehouse_id JOIN branches b ON b.id=w.branch_id LEFT JOIN suppliers s ON s.id=g.supplier_id WHERE b.company_id=$1 AND g.status='POSTED'
 		UNION ALL SELECT 3,'TRANSFER',t.id,t.transfer_number,f.name||' → '||w.name FROM transfer_orders t JOIN warehouses f ON f.id=t.from_warehouse_id JOIN warehouses w ON w.id=t.to_warehouse_id WHERE t.company_id=$1 AND t.status IN ('APPROVED','IN_TRANSIT','RECEIVED')
-		UNION ALL SELECT 4,'SHIPMENT',x.id,x.shipment_number,COALESCE(x.destination_city,'') FROM shipments x WHERE x.company_id=$1 AND x.status<>'CANCELLED') g`
+		UNION ALL SELECT 4,'SHIPMENT',x.id,x.shipment_number,COALESCE(x.destination_city,'') FROM shipments x WHERE x.company_id=$1 AND x.status<>'CANCELLED'
+		UNION ALL SELECT 5,'LOAD',l.id,l.load_number,COALESCE((SELECT STRING_AGG(d.number,', ' ORDER BY d.stop,d.id) FROM v_load_documents d WHERE d.load_id=l.id),'') FROM loads l JOIN v_loads v ON v.id=l.id WHERE l.company_id=$1 AND v.state IN ('IN_TRANSIT','DELIVERED')) g`
 
 // GoodsListed is how many documents of each kind a form lists. Older ones are named by their number.
 const GoodsListed = 200
@@ -291,6 +294,7 @@ func (s *Charges) Goods(ctx context.Context, company int64, chosen []string) ([]
 func (s *Charges) Labels(ctx context.Context, company, id int64) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT 'ORDER '||o.number FROM freight_charges c JOIN pos o ON o.id=c.po_id WHERE c.company_id=$1 AND c.id=$2
 		UNION ALL SELECT 'SHIPMENT '||x.shipment_number FROM freight_charges c JOIN shipments x ON x.id=c.shipment_id WHERE c.company_id=$1 AND c.id=$2
+		UNION ALL SELECT 'LOAD '||l.load_number FROM freight_charges c JOIN loads l ON l.id=c.load_id WHERE c.company_id=$1 AND c.id=$2
 		UNION ALL SELECT COALESCE('RECEIPT '||g.number,'TRANSFER '||t.transfer_number) FROM freight_charge_goods y LEFT JOIN grns g ON g.id=y.grn_id LEFT JOIN transfer_orders t ON t.id=y.transfer_order_id WHERE y.company_id=$1 AND y.charge_id=$2`, company, id)
 	if err != nil {
 		return nil, err
@@ -400,15 +404,24 @@ func (s *Charges) Save(ctx context.Context, by Actor, id int64, in Draft) (int64
 		if err := tx.QueryRow(ctx, `SELECT $2=0 OR EXISTS (SELECT 1 FROM carriers WHERE company_id=$1 AND id=$2)`, by.CompanyID, in.CarrierID).Scan(&carrier); err != nil || !carrier {
 			return errors.Join(err, wrong("Ekspedisi ini tidak ditemukan", "There is no such carrier"))
 		}
-		order, shipment, err := chosen(ctx, tx, by.CompanyID, id, in.Goods)
+		goods, err := chosen(ctx, tx, by.CompanyID, id, in.Goods)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE freight_charges SET source=$3,purpose=$4,basis=$5,carrier_id=NULLIF($6::bigint,0),rate_card_id=NULLIF($7::bigint,0),trip_id=NULLIF($8::bigint,0),po_id=NULLIF($9::bigint,0),shipment_id=NULLIF($10::bigint,0),
+		if goods["LOAD"] > 0 && in.Purpose == ForGoods {
+			var sold bool // customers do not get goods that cost more
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM load_documents WHERE company_id=$1 AND load_id=$2 AND delivery_order_id IS NOT NULL AND active)`, by.CompanyID, goods["LOAD"]).Scan(&sold); err != nil {
+				return err
+			}
+			if sold {
+				return wrong("Muatan ini juga membawa pengiriman ke pelanggan. Jadikan biayanya beban, atau bagi: satu biaya untuk transfernya dan satu sebagai beban", "This load took deliveries to customers, too. Make the charge an expense, or divide it: one charge for the transfers and one as an expense")
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE freight_charges SET source=$3,purpose=$4,basis=$5,carrier_id=NULLIF($6::bigint,0),rate_card_id=NULLIF($7::bigint,0),trip_id=NULLIF($8::bigint,0),po_id=NULLIF($9::bigint,0),shipment_id=NULLIF($10::bigint,0),load_id=NULLIF($26::bigint,0),
 				base_charge=$11::text::numeric,weight_charge=$12::text::numeric,volume_charge=$13::text::numeric,surcharge_total=$14::text::numeric,freight_total=$15::text::numeric,currency=$16,tax_pct=$17::text::numeric,
 				invoice_number=NULLIF($18,''),invoice_date=$19,weight_kg=NULLIF($20::text,'')::numeric,volume_cbm=NULLIF($21::text,'')::numeric,notes=NULLIF($22,''),origin_city=$23,destination_city=$24,service_level=NULLIF($25,''),updated_at=clock_timestamp() WHERE company_id=$1 AND id=$2`,
-			by.CompanyID, id, in.Source, in.Purpose, in.Basis, in.CarrierID, in.RateCardID, in.TripID, order, shipment, priced.base.String(), priced.weight.String(), priced.volume.String(), priced.surcharges.String(), priced.total.String(), in.Currency, in.TaxPct,
-			in.Document, in.DocumentDate, in.Weight, in.Volume, in.Notes, priced.from, priced.to, priced.level); err != nil {
+			by.CompanyID, id, in.Source, in.Purpose, in.Basis, in.CarrierID, in.RateCardID, in.TripID, goods["ORDER"], goods["SHIPMENT"], priced.base.String(), priced.weight.String(), priced.volume.String(), priced.surcharges.String(), priced.total.String(), in.Currency, in.TaxPct,
+			in.Document, in.DocumentDate, in.Weight, in.Volume, in.Notes, priced.from, priced.to, priced.level, goods["LOAD"]); err != nil {
 			return err
 		}
 		return s.record(ctx, tx, by, action, id, map[string]any{"about": in.Currency + " " + money(priced.total)})
@@ -516,15 +529,17 @@ func tripCosts(ctx context.Context, tx pgx.Tx, company, charge, trip int64) (tot
 	return total, err
 }
 
-// chosen stores what a charge is for, and returns the order and the shipment of it.
-func chosen(ctx context.Context, tx pgx.Tx, company, charge int64, labels []string) (order, shipment int64, err error) {
+var errMixture = wrong("Pilih satu pesanan, satu kiriman, satu muatan, atau beberapa penerimaan dan transfer; bukan campuran", "Choose one order, one shipment, one load, or several receipts and transfers, and no mixture of them")
+
+// chosen stores what a charge is for. It returns the order, the shipment or the load of it, which its own row has.
+func chosen(ctx context.Context, tx pgx.Tx, company, charge int64, labels []string) (map[string]int64, error) {
 	if _, err := tx.Exec(ctx, `DELETE FROM freight_charge_goods WHERE company_id=$1 AND charge_id=$2`, company, charge); err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	if len(labels) > 200 {
-		return 0, 0, shared.ErrInvalidInput
+		return nil, shared.ErrInvalidInput
 	}
-	single, others := 0, 0
+	single, others := map[string]int64{}, 0
 	seen := map[Good]bool{} // one may be named twice, by its number and from the list
 	for _, label := range labels {
 		if label = strings.TrimSpace(label); label == "" {
@@ -532,12 +547,12 @@ func chosen(ctx context.Context, tx pgx.Tx, company, charge int64, labels []stri
 		}
 		found, err := many[Good](ctx, tx, `SELECT kind,id,number,party FROM `+goodsOfCompany+` WHERE $2 IN (number,kind||' '||number) ORDER BY n`, company, label)
 		if err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 		if name := shared.CleanText(label, 60); len(found) == 0 {
-			return 0, 0, wrong(name+" tidak ditemukan", name+" was not found")
+			return nil, wrong(name+" tidak ditemukan", name+" was not found")
 		} else if len(found) > 1 {
-			return 0, 0, wrong(name+" adalah nomor dari beberapa dokumen; pilih dari daftar", name+" is the number of several documents; choose it from the list")
+			return nil, wrong(name+" adalah nomor dari beberapa dokumen; pilih dari daftar", name+" is the number of several documents; choose it from the list")
 		}
 		good := found[0]
 		if seen[good] {
@@ -546,24 +561,24 @@ func chosen(ctx context.Context, tx pgx.Tx, company, charge int64, labels []stri
 		seen[good] = true
 		statement := `INSERT INTO freight_charge_goods(company_id,charge_id,grn_id) VALUES($1,$2,$3)`
 		switch good.Kind {
-		case "ORDER":
-			order, single = good.ID, single+1
-			continue
-		case "SHIPMENT":
-			shipment, single = good.ID, single+1
+		case "ORDER", "SHIPMENT", "LOAD":
+			if len(single) > 0 {
+				return nil, errMixture
+			}
+			single[good.Kind] = good.ID
 			continue
 		case "TRANSFER":
 			statement = `INSERT INTO freight_charge_goods(company_id,charge_id,transfer_order_id) VALUES($1,$2,$3)`
 		}
 		if _, err := tx.Exec(ctx, statement, company, charge, good.ID); err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 		others++
 	}
-	if single > 1 || single == 1 && others > 0 {
-		return 0, 0, wrong("Pilih satu pesanan, satu kiriman, atau beberapa penerimaan dan transfer; bukan campuran", "Choose one order, one shipment, or several receipts and transfers, and no mixture of them")
+	if len(single) > 0 && others > 0 {
+		return nil, errMixture
 	}
-	return order, shipment, nil
+	return single, nil
 }
 
 func (s *Charges) baseCurrency(ctx context.Context, db interface {

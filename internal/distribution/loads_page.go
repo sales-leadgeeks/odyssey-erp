@@ -70,6 +70,19 @@ func (h *LoadHandler) MountRoutes(r chi.Router) {
 	step("documents/{documentID}/earlier", "Urutan diubah / The order was changed", func(r *http.Request, by Actor, id int64, _ string) error {
 		return h.service.Earlier(r.Context(), by, id, document(r))
 	}, shared.PermDistributionRoutesCreate)
+	step("suggest", "Urutan disarankan / An order was suggested", func(r *http.Request, by Actor, id int64, _ string) error {
+		return h.service.Suggest(r.Context(), by, id)
+	}, shared.PermDistributionRoutesOptimize)
+	step("places", "Koordinat disimpan / The coordinates were saved", func(r *http.Request, by Actor, id int64, _ string) error {
+		_ = r.PostFormValue("") // parses the form
+		where := map[string]string{}
+		for i, place := range r.PostForm["place"] {
+			if given := r.PostForm["coordinates"]; i < len(given) {
+				where[place] = given[i]
+			}
+		}
+		return h.service.SayWhere(r.Context(), by, id, where)
+	}, shared.PermDistributionRoutesCreate)
 	step("carrier", "Ekspedisi disimpan / The carrier was saved", func(r *http.Request, by Actor, id int64, seen string) error {
 		return h.service.HandOver(r.Context(), by, id, seen, Handed{CarrierID: shared.FormID(r.PostFormValue("carrier_id")), Service: r.PostFormValue("service"), Tracking: strings.TrimSpace(r.PostFormValue("tracking_number"))})
 	}, shared.PermDistributionLoadsCreate, shared.PermDistributionLoadsDispatch)
@@ -104,10 +117,11 @@ func (h *LoadHandler) MountRoutes(r chi.Router) {
 }
 
 func (h *LoadHandler) may(r *http.Request) map[string]bool {
-	return h.granted(r, map[string][]string{"Create": {shared.PermDistributionLoadsCreate}, "Dispatch": {shared.PermDistributionLoadsDispatch}, "Route": {shared.PermDistributionRoutesCreate},
+	return h.granted(r, map[string][]string{"Create": {shared.PermDistributionLoadsCreate}, "Dispatch": {shared.PermDistributionLoadsDispatch}, "Route": {shared.PermDistributionRoutesCreate}, "Suggest": {shared.PermDistributionRoutesOptimize},
 		"Rules": {shared.PermDistributionPlanningView, shared.PermDistributionPlanningManage}, "Manage": {shared.PermDistributionPlanningManage},
 		"Ship": {shared.PermDeliveryOrderShip}, "Complete": {shared.PermDeliveryOrderComplete}, "Send": {shared.PermDistributionTransfersDispatch}, "Receive": {shared.PermDistributionTransfersReceive},
-		"PlanTrip": {shared.PermLogisticsPlanManage}, "Trip": shared.TripReaders(), "Deliveries": {shared.PermDeliveryOrderView}, "Transfers": shared.TransferReaders(), "Carrier": {shared.PermLogisticsCarrierView, shared.PermLogisticsCarrierManage}})
+		"PlanTrip": {shared.PermLogisticsPlanManage}, "Trip": shared.TripReaders(), "Deliveries": {shared.PermDeliveryOrderView}, "Transfers": shared.TransferReaders(), "Carrier": {shared.PermLogisticsCarrierView, shared.PermLogisticsCarrierManage},
+		"Freight": {shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage}, "Charge": {shared.PermLogisticsFreightManage}})
 }
 
 // kinds lists the kinds of documents for which the person has a right: one for deliveries and one for transfers.
@@ -188,7 +202,7 @@ func offer(waiting []Waiting, chosen []string) []offered {
 // page says what the chosen documents come to, or what is wrong with them.
 func (h *LoadHandler) draft(w http.ResponseWriter, r *http.Request, values url.Values, problem error) {
 	ctx, company := r.Context(), actorOf(r).CompanyID
-	places, err := h.service.Places(ctx, company)
+	places, err := h.service.Warehouses(ctx, company)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -285,7 +299,17 @@ func (h *LoadHandler) show(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	if can["Freight"] {
+		if data["Freight"], err = h.service.Freight(ctx, company, l.ID); err != nil {
+			h.fail(w, r, err)
+			return
+		}
+	}
 	if l.Is(LoadPlanned) {
+		if data["Where"], err = h.service.Places(ctx, company, l); err != nil {
+			h.fail(w, r, err)
+			return
+		}
 		if data["Findings"], err = h.service.Findings(ctx, company, l); err != nil {
 			h.fail(w, r, err)
 			return

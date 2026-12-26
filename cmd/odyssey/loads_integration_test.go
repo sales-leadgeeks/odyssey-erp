@@ -36,7 +36,7 @@ func newLoadSuite(t *testing.T) *loadSuite {
 	f.shop = f.id(`INSERT INTO customers(code,name,company_id,address_line1,city,postal_code,created_by) VALUES($1,'Toko Satu',$2,'Jl. Melati 1','Bogor','16111',$3) RETURNING id`, "K1"+f.suffix, f.company, f.staff())
 	f.stall = f.id(`INSERT INTO customers(code,name,company_id,city,created_by) VALUES($1,'Warung Dua',$2,'Bekasi',$3) RETURNING id`, "K2"+f.suffix, f.company, f.staff())
 	for name, may := range map[string][]string{
-		"loader": {shared.PermDistributionLoadsCreate, shared.PermDistributionRoutesCreate}, "watcher": {shared.PermDistributionLoadsView}, "ruler": {shared.PermDistributionPlanningManage},
+		"loader": {shared.PermDistributionLoadsCreate, shared.PermDistributionRoutesCreate}, "watcher": {shared.PermDistributionLoadsView}, "ruler": {shared.PermDistributionPlanningManage}, "router": {shared.PermDistributionLoadsView, shared.PermDistributionRoutesOptimize}, "payer": {shared.PermDistributionLoadsView, shared.PermLogisticsFreightManage},
 		"dispatcher": {shared.PermDistributionLoadsDispatch, shared.PermDeliveryOrderShip, shared.PermDistributionTransfersDispatch}, "half": {shared.PermDistributionLoadsDispatch, shared.PermDeliveryOrderShip},
 		"planner": {shared.PermDistributionLoadsView, shared.PermLogisticsPlanManage, shared.PermLogisticsDispatchManage}, "fleet": {shared.PermLogisticsFleetManage},
 		"deliverer": {shared.PermDistributionLoadsView, shared.PermDeliveryOrderComplete}, "storekeeper": {shared.PermDistributionLoadsView, shared.PermDistributionTransfersReceive},
@@ -118,7 +118,7 @@ func (f *loadSuite) how(load int64) string {
 func (f *loadSuite) everythingNow() string {
 	return f.text(`SELECT CONCAT_WS(' | ',(SELECT STRING_AGG(l::text,' ' ORDER BY id) FROM loads l WHERE company_id=$1),(SELECT STRING_AGG(d::text,' ' ORDER BY id) FROM load_documents d WHERE company_id=$1),(SELECT STRING_AGG(o.id||o.status::text||o.updated_at,' ' ORDER BY id) FROM delivery_orders o WHERE company_id=$1),
 		(SELECT STRING_AGG(o::text,' ' ORDER BY id) FROM transfer_orders o WHERE company_id=$1),(SELECT STRING_AGG(b.warehouse_id||' '||b.product_id||' '||b.qty,' ' ORDER BY b.warehouse_id,b.product_id) FROM inventory_balances b JOIN warehouses w ON w.id=b.warehouse_id JOIN branches c ON c.id=w.branch_id WHERE c.company_id=$1),
-		(SELECT COUNT(*)::text FROM journal_entries WHERE company_id=$1),(SELECT STRING_AGG(r::text,' ' ORDER BY id) FROM planning_rules r WHERE company_id=$1))`, f.company)
+		(SELECT COUNT(*)::text FROM journal_entries WHERE company_id=$1),(SELECT STRING_AGG(r::text,' ' ORDER BY id) FROM planning_rules r WHERE company_id=$1),(SELECT STRING_AGG(p::text,' ' ORDER BY id) FROM delivery_places p WHERE company_id=$1))`, f.company)
 }
 
 // TestALoadFromWhatWaitsToItsLastStop: deliveries and a transfer of one warehouse go with one vehicle, their goods leave
@@ -198,6 +198,137 @@ func (f *loadSuite) agreesWith(ledger string) {
 	f.t.Helper()
 	require.Equal(f.t, ledger, f.ledger())
 	f.agrees()
+}
+
+// TestTheOrderOfStopsIsSuggested: from coordinates when all are known, otherwise from postcodes and cities, and people
+// change it. The page says what it is based on.
+func TestTheOrderOfStopsIsSuggested(t *testing.T) {
+	f := newLoadSuite(t)
+	f.exec(`UPDATE warehouses SET address='Jl. Pabrik 5, Bogor 16110' WHERE id=$1`, f.from)
+	far := f.id(`INSERT INTO customers(code,name,company_id,city,postal_code,created_by) VALUES($1,'Jauh',$2,'Surabaya','60111',$3) RETURNING id`, "K3"+f.suffix, f.company, f.staff())
+	load := f.load(f.sold(far, 1, f.bolts), f.sold(f.stall, 1, f.bolts), f.sold(f.shop, 1, f.milk))
+	stops := func() string {
+		return f.text(`SELECT l.route_basis||': '||STRING_AGG(c.name,', ' ORDER BY d.stop) FROM loads l JOIN load_documents d ON d.load_id=l.id JOIN delivery_orders o ON o.id=d.delivery_order_id JOIN customers c ON c.id=o.customer_id WHERE l.id=$1 GROUP BY l.id`, load)
+	}
+	require.Equal(t, ": Jauh, Warung Dua, Toko Satu", stops())
+	require.Contains(t, f.fetch("router", loadAt(load)), "Not arranged yet")
+	require.NotContains(t, f.fetch("loader", loadAt(load)), loadAt(load)+"/suggest")
+	require.Contains(t, f.does("router", load, "suggest"), "An order was suggested")
+	require.Equal(t, "AREA: Toko Satu, Jauh, Warung Dua", stops(), "16111 is next to 16110; of the others nothing says more")
+	require.Contains(t, f.fetch("router", loadAt(load)), "from postcodes and cities")
+
+	// Coordinates of all of them change the order. A wrong one is refused with the name of the place.
+	where := url.Values{"place": {fmt.Sprint("W", f.from), fmt.Sprint("C", f.shop), fmt.Sprint("C", f.stall), fmt.Sprint("C", far)}, "coordinates": {"-6.60, 106.80", "-7.30, 108.20", "-6.24, 107.00", "-7.26, 112.75"}}
+	say := func(change ...string) string {
+		form := url.Values{"place": where["place"], "coordinates": slices.Clone(where["coordinates"])}
+		for i, value := range change {
+			form["coordinates"][i] = value
+		}
+		_, said := f.people["loader"].tell(loadAt(load)+"/places", form)
+		return messages(said)
+	}
+	require.Contains(t, say("-6.60, 106.80", "Bogor"), "Toko Satu: Write coordinates as a map gives them")
+	require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM delivery_places WHERE company_id=$1`, f.company), "nor the others")
+	require.Contains(t, say(), "The coordinates were saved")
+	require.Contains(t, f.fetch("loader", loadAt(load)), `value="-6.6, 106.8"`)
+	f.does("router", load, "suggest")
+	require.Equal(t, "COORDINATES: Warung Dua, Toko Satu, Jauh", stops())
+	require.Contains(t, f.fetch("router", loadAt(load)), "It need not be the shortest way")
+	f.does("loader", load, fmt.Sprintf("documents/%d/earlier", f.id(`SELECT MAX(id) FROM load_documents WHERE load_id=$1 AND stop=3`, load)))
+	require.Equal(t, "HAND: Warung Dua, Jauh, Toko Satu", stops())
+	say("", "", "", "")
+	require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM delivery_places WHERE company_id=$1`, f.company))
+	// A place that is not of this load is not touched, whoever sends its key.
+	stranger := f.id(`INSERT INTO customers(code,name,company_id,created_by) VALUES($1,'Other',$2,$3) RETURNING id`, "K4"+f.suffix, f.company, f.staff())
+	f.people["loader"].tell(loadAt(load)+"/places", url.Values{"place": {fmt.Sprint("C", stranger)}, "coordinates": {"1, 1"}})
+	require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM delivery_places`))
+
+	// Without anything to go by the program says so and changes nothing.
+	f.exec(`UPDATE customers SET city=NULL,postal_code=NULL WHERE company_id=$1`, f.company)
+	require.Contains(t, f.does("router", load, "suggest"), "Nothing is known about where these stops are")
+	require.Equal(t, "HAND: Warung Dua, Jauh, Toko Satu", stops())
+}
+
+// TestTheBillOfALoad: what a carrier asks for a load of transfers becomes part of the cost of their goods, and what it asks
+// for deliveries is an expense. Every page that belongs together leads to the others.
+func TestTheBillOfALoad(t *testing.T) {
+	f := newLoadSuite(t)
+	accrued := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,$1,'LIABILITY') RETURNING id`, "OWED"+f.suffix[8:])
+	for key, account := range map[string]int64{"accrued": accrued, "difference": f.loss, "expense": f.loss} {
+		f.exec(`INSERT INTO account_mappings(module,key,account_id,company_id) VALUES('FREIGHT',$1,$2,$3)`, "freight."+key, account, f.company)
+	}
+	f.exec(`UPDATE carriers SET supplier_id=(SELECT MIN(id) FROM suppliers WHERE company_id=$1) WHERE id=$2`, f.company, f.carrier)
+	_, all := f.everything("boss", f.company)
+	sent := func(documents ...string) int64 {
+		load := f.load(documents...)
+		f.does("loader", load, "carrier", "carrier_id", fmt.Sprint(f.carrier))
+		require.NotContains(t, f.fetch("payer", loadAt(load)), "Enter the bill of the carrier", "it has not left")
+		require.Contains(t, f.does("dispatcher", load, "dispatch"), "The load has left")
+		return load
+	}
+	bill := func(load int64, change ...string) (string, int64) {
+		page := f.fetch("payer", loadAt(load))
+		_, link, found := strings.Cut(page, `<a href="/logistics/freight/new?`)
+		require.True(t, found)
+		link, _, _ = strings.Cut(link, `"`)
+		shown := f.people["payer"].do(http.MethodGet, "/logistics/freight/new?"+strings.ReplaceAll(link, "&amp;", "&"), nil, nil).Body.String()
+		form, _ := formTo(t, shown, "/logistics/freight/new")
+		require.Equal(t, []string{"LOAD " + f.text(`SELECT load_number FROM loads WHERE id=$1`, load)}, form["goods"])
+		form.Set("amount", "120")
+		for i := 0; i < len(change); i += 2 {
+			form.Set(change[i], change[i+1])
+		}
+		_, said := f.people["payer"].tell("/logistics/freight/new", form)
+		return messages(said), f.id(`SELECT COALESCE(MAX(id),0) FROM freight_charges WHERE company_id=$1`, f.company)
+	}
+	moved := f.moved("MILK", "4")
+	load := sent(moved)
+	_, charge := bill(load, "basis", "QUANTITY")
+	require.Equal(t, "GOODS", f.text(`SELECT purpose FROM freight_charges WHERE id=$1 AND load_id=$2`, charge, load))
+	post := func(charge int64) string {
+		_, said := all.tell(fmt.Sprintf("/logistics/freight/%d/post", charge), nil)
+		return messages(said)
+	}
+	require.Contains(t, post(charge), "have not arrived yet")
+	f.does("storekeeper", load, f.part(load, moved, "arrive"))
+	require.NotContains(t, post(charge), "have not arrived yet")
+	require.Equal(t, "4@130 SOON 4 5", f.here(f.to, f.milk), "four at 100, and 30 of the freight each")
+
+	// Deliveries are sold: nothing in stock takes a part of the bill.
+	sold := f.sold(f.shop, 2, f.milk)
+	mixed := sent(sold, f.moved("BOLT", "1"))
+	said, last := bill(mixed, "purpose", "GOODS")
+	require.Contains(t, said, "This load took deliveries to customers, too")
+	require.Equal(t, charge, last)
+	_, expense := bill(mixed)
+	require.Greater(t, expense, charge)
+	require.Equal(t, "EXPENSE", f.text(`SELECT purpose FROM freight_charges WHERE id=$1`, expense))
+	post(expense)
+	require.Equal(t, "POSTED", f.text(`SELECT status FROM freight_charges WHERE id=$1`, expense))
+	require.Equal(t, "4@130 SOON 4 5", f.here(f.to, f.milk))
+
+	delivery := f.id(`SELECT delivery_order_id FROM load_documents WHERE load_id=$1 AND delivery_order_id IS NOT NULL`, mixed)
+	transfer := f.id(`SELECT transfer_order_id FROM load_documents WHERE load_id=$1`, load)
+	onRoad := f.load(f.sold(f.stall, 1, f.bolts))
+	f.onTrip(onRoad)
+	riding := f.id(`SELECT delivery_order_id FROM load_documents WHERE load_id=$1`, onRoad)
+	link := func(from, to string) {
+		t.Helper()
+		require.Contains(t, all.do(http.MethodGet, from, nil, nil).Body.String(), `href="`+to+`"`, "from %s", from)
+	}
+	for from, to := range map[string]string{
+		loadAt(load): fmt.Sprintf("/logistics/freight/%d", charge), fmt.Sprintf("/logistics/freight/%d", charge): loadAt(load), loadAt(mixed): fmt.Sprintf("/delivery/orders/%d", delivery),
+		fmt.Sprintf("/delivery/orders/%d", delivery): loadAt(mixed), transferPath(transfer): loadAt(load), tripAt(f.trip): loadAt(onRoad), loadAt(onRoad): tripAt(f.trip),
+		fmt.Sprintf("/delivery/orders/%d", riding): tripAt(f.trip), fmt.Sprintf("/logistics/carriers/%d", f.carrier): loadAt(load),
+	} {
+		link(from, to)
+	}
+	link(loadAt(load), transferPath(transfer))
+	// Who may not open a load reads its number.
+	f.user("driver", f.company, shared.PermDeliveryOrderView)
+	page := f.signIn("driver").do(http.MethodGet, fmt.Sprintf("/delivery/orders/%d", delivery), nil, nil).Body.String()
+	require.NotContains(t, page, loadAt(mixed))
+	require.Contains(t, page, f.text(`SELECT load_number FROM loads WHERE id=$1`, mixed))
 }
 
 // TestALoadThatCannotLeaveStaysAsItIs: whatever hinders one document is said, and nothing of the others has happened.
@@ -455,15 +586,16 @@ func TestEveryStepOfALoadHasItsOwnRight(t *testing.T) {
 	f.user("nobody", f.company, shared.PermInventoryView)
 	f.people["nobody"], f.people["stranger"] = f.signIn("nobody"), stranger
 
-	form := url.Values{"reason": {"x"}, "document": {sold}, "carrier_id": {fmt.Sprint(f.carrier)}, "trip_id": {fmt.Sprint(f.trip)}, "active": {"false"}, "warehouse_id": {fmt.Sprint(f.from)}, "name": {"N"}, "kind": {"ITEMS"}, "limit": {"1"}, "effect": {"WARN"}, "back": {"true"}}
+	form := url.Values{"reason": {"x"}, "document": {sold}, "carrier_id": {fmt.Sprint(f.carrier)}, "trip_id": {fmt.Sprint(f.trip)}, "active": {"false"}, "warehouse_id": {fmt.Sprint(f.from)}, "name": {"N"}, "kind": {"ITEMS"}, "limit": {"1"}, "effect": {"WARN"}, "back": {"true"},
+		"place": {fmt.Sprint("C", f.shop)}, "coordinates": {"1, 1"}}
 	before := f.everythingNow()
 	for path, may := range map[string]string{
-		"/distribution/loads": "loader", loadAt(planned) + "/documents": "loader", loadAt(planned) + "/" + f.part(planned, sold, "remove"): "loader", loadAt(planned) + "/" + f.part(planned, sold, "earlier"): "loader",
+		"/distribution/loads": "loader", loadAt(planned) + "/documents": "loader", loadAt(planned) + "/" + f.part(planned, sold, "remove"): "loader", loadAt(planned) + "/" + f.part(planned, sold, "earlier"): "loader", loadAt(planned) + "/suggest": "router", loadAt(planned) + "/places": "loader",
 		loadAt(planned) + "/carrier": "loader dispatcher half", loadAt(planned) + "/trip": "planner", loadAt(planned) + "/dispatch": "dispatcher half", loadAt(planned) + "/cancel": "loader dispatcher half", loadAt(planned) + "/finish": "dispatcher half",
 		loadAt(sent) + "/" + f.part(sent, moved, "arrive"): "storekeeper deliverer", loadAt(sent) + "/" + f.part(sent, moved, "fail"): "storekeeper dispatcher half",
 		"/distribution/planning/rules": "ruler", fmt.Sprintf("/distribution/planning/rules/%d/active", rule): "ruler",
 	} {
-		for _, who := range []string{"nobody", "watcher", "loader", "ruler", "dispatcher", "half", "planner", "deliverer", "storekeeper", "stranger"} {
+		for _, who := range []string{"nobody", "watcher", "loader", "ruler", "dispatcher", "half", "planner", "deliverer", "storekeeper", "router", "payer", "stranger"} {
 			if slices.Contains(strings.Fields(may), who) {
 				continue
 			}

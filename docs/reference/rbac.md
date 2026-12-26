@@ -67,7 +67,7 @@ pick up new ones; it does not change the password unless told to.
 | `/logistics/trips`, `/logistics/shipments` | `logistics.plan.view`, or `logistics.freight.manage` | `logistics.plan.manage`; that a trip left, arrived or is back `logistics.dispatch.manage`; its costs `logistics.freight.manage` or `logistics.dispatch.manage` |
 | `/logistics/freight`, `/logistics/rate-cards`, `/api/freight` | `logistics.freight.view` | `logistics.freight.manage`; posting a charge and undoing that `finance.gl.edit`; entering the bill `finance.ap.create` |
 | `/procurement/pos/{id}/trace` | `procurement.view` | none |
-| `/distribution/loads` | `distribution.loads.view` | `distribution.loads.create`, `.dispatch`, and for the order of the stops `distribution.routes.create`; what is on a load also needs the permission of its own page: `delivery.order.ship` and `.complete`, `distribution.transfers.dispatch` and `.receive` |
+| `/distribution/loads` | `distribution.loads.view` or `distribution.routes.view` | `distribution.loads.create`, `.dispatch`, and for the order of the stops `distribution.routes.create` or, to have one suggested, `distribution.routes.optimize`; what is on a load also needs the permission of its own page: `delivery.order.ship` and `.complete`, `distribution.transfers.dispatch` and `.receive` |
 | `/distribution/planning/rules` | `distribution.planning.view` | `distribution.planning.manage` |
 | `/distribution/transfers` | `distribution.transfers.view` | one permission per duty; approving a transfer is `distribution.transfers.approve`, writing off what never arrived `distribution.transfers.close` |
 | `/report` | `report.view` | `report.view` |

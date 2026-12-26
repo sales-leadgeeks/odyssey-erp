@@ -28,7 +28,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   requests for loads, routes, horizons and rules are gone. Loads that an earlier release sent and
   never finished are listed at `/distribution/loads?status=DISPATCHED`, where somebody says whether
   the goods got there; until then their stock is not taken out
-  ([guide](guides/distribution.md#loads-of-earlier-releases)).
+  ([guide](guides/distribution.md#loads-of-earlier-releases)). Who sends a load needs the right to
+  send what is on it, `delivery.order.ship` or `distribution.transfers.dispatch`. Migrations
+  `000261` and `000262`.
 - The balance sheet includes the earnings of this and earlier years, shows liabilities and
   equity as positive amounts, and warns when the two sides differ. The trial balance and the
   cash flow statement start with the fiscal year and have an opening balance; both can be

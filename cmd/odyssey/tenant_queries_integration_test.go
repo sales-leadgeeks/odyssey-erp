@@ -1244,6 +1244,7 @@ func loadLookups(pool *pgxpool.Pool) []ownedLookup {
 		parts = `SELECT COALESCE(STRING_AGG(d::text, ' ' ORDER BY id), 'empty') FROM load_documents d WHERE load_id = $1`
 		laden = `WITH place AS (SELECT MIN(w.id) AS from_id, MAX(w.id) AS to_id, b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id GROUP BY b.company_id HAVING COUNT(*) > 2 ORDER BY 3 LIMIT 1),
 			stock AS (INSERT INTO inventory_balances(warehouse_id, product_id, qty, avg_cost) SELECT from_id, 1, 1000, 1 FROM place ON CONFLICT (warehouse_id, product_id) DO UPDATE SET qty = 1000),
+			map AS (INSERT INTO delivery_places(company_id, warehouse_id, latitude, longitude, updated_by) SELECT p.company_id, w.id, w.id, w.id, 1 FROM place p JOIN branches b ON b.company_id = p.company_id JOIN warehouses w ON w.branch_id = b.id ON CONFLICT DO NOTHING),
 			t AS (INSERT INTO transfer_orders(company_id, transfer_number, from_warehouse_id, to_warehouse_id, status, created_by) SELECT p.company_id, 'SUITE' || gen_random_uuid(), p.from_id, w.id, '%s', 1 FROM place p JOIN branches b ON b.company_id = p.company_id JOIN warehouses w ON w.branch_id = b.id AND w.id <> p.from_id ORDER BY w.id LIMIT 2 RETURNING id, company_id),
 			lines AS (INSERT INTO transfer_order_lines(company_id, transfer_order_id, product_id, quantity_requested, quantity_shipped, unit_cost) SELECT company_id, id, 1, 1, %s, 1 FROM t),
 			c AS (INSERT INTO carriers(company_id, carrier_code, carrier_name, created_by, updated_by) SELECT company_id, 'SUITE' || gen_random_uuid(), 'Suite', 1, 1 FROM place RETURNING id),
@@ -1268,6 +1269,16 @@ func loadLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "load", table: "loads", where: last, prepare: fmt.Sprintf(laden, distribution.TransferApproved, "NULL", distribution.LoadPlanned), missing: distribution.ErrLoadNotFound, call: found(service.Get)},
 		of("load with less on it", distribution.LoadPlanned, parts, service.Remove),
 		of("load in another order", distribution.LoadPlanned, parts, service.Earlier),
+		of("load in a suggested order", distribution.LoadPlanned, "", func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			return service.Suggest(ctx, by, id)
+		}),
+		of("where a load goes", distribution.LoadPlanned, `SELECT COALESCE(STRING_AGG(p::text, ' '), 'nowhere') FROM delivery_places p WHERE $1 > 0`, func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			l, err := service.Get(ctx, by.CompanyID, id)
+			if err != nil {
+				return err
+			}
+			return service.SayWhere(ctx, by, id, map[string]string{l.Documents[0].Place: "-6.6, 106.8"})
+		}),
 		of("load without its carrier", distribution.LoadPlanned, "", func(ctx context.Context, by distribution.Actor, id, _ int64) error {
 			return service.HandOver(ctx, by, id, "", distribution.Handed{})
 		}),

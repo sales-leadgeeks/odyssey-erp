@@ -2108,6 +2108,18 @@ type DeliveryOrderLine struct {
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
+// coordinates of customers and warehouses, for the order of the stops of a load
+type DeliveryPlace struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	CustomerID  pgtype.Int8        `json:"customer_id"`
+	WarehouseID pgtype.Int8        `json:"warehouse_id"`
+	Latitude    pgtype.Numeric     `json:"latitude"`
+	Longitude   pgtype.Numeric     `json:"longitude"`
+	UpdatedBy   int64              `json:"updated_by"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
 type DeliveryRoute struct {
 	ID                       int64              `json:"id"`
 	CompanyID                int64              `json:"company_id"`
@@ -3566,6 +3578,7 @@ type Load struct {
 	CreatedBy              int64              `json:"created_by"`
 	TrackingNumber         string             `json:"tracking_number"`
 	Reason                 string             `json:"reason"`
+	RouteBasis             string             `json:"route_basis"`
 }
 
 type LoadDocument struct {

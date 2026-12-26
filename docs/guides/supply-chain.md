@@ -20,5 +20,5 @@ their stops, but not a complete transportation-management suite.
 
 ## Gaps
 
-Distance-based route optimization, proof of delivery, and external
-carrier execution remain incomplete.
+Routes over real roads, proof of delivery, and external carrier execution remain
+incomplete.
