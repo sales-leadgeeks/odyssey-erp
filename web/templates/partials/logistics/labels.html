@@ -31,9 +31,9 @@
     {{ with .After }}<a class="btn btn--secondary btn--sm" href="?page={{ . }}&amp;status={{ $.Status }}&amp;q={{ $.Search }}">Berikutnya / Next</a>{{ end }}
 </nav>{{ end }}{{ end }}
 
-{{/* Trips. The argument has Trips and Costs, whether somebody sees what they cost. */}}
+{{/* Trips. The argument has Trips, and whether somebody sees what they cost (Costs) and may open them (Opens). */}}
 {{ define "partials/logistics/trips_table.html" }}
-{{ $costs := .Costs }}{{ $opens := pathAllowed "GET /logistics/trips/{id}" }}
+{{ $costs := .Costs }}{{ $opens := and .Opens (pathAllowed "GET /logistics/trips/{id}") }}
 <div class="table-wrap"><table class="table">
     <caption class="sr-only">Perjalanan / Trips</caption>
     <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Kendaraan / Vehicle</th><th scope="col">Pengemudi / Driver</th><th scope="col">Dibawa / Carries</th><th scope="col">Berangkat / Left</th><th scope="col">Kembali / Back</th>{{ if $costs }}<th scope="col" class="numeric-right">Biaya / Cost</th>{{ end }}<th scope="col">Status</th></tr></thead>

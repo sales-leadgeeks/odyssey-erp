@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -90,6 +91,49 @@ func (f *tripSuite) delivery(number string) int64 {
 	staff := f.id(`SELECT id FROM users WHERE LOWER(email)=LOWER($1)`, f.email("staffA"))
 	order := f.id(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,created_by) VALUES($1,$2,$3,CURRENT_DATE,$4) RETURNING id`, "SO"+number, f.company, f.customer, staff)
 	return f.id(`INSERT INTO delivery_orders(doc_number,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,status,created_by) VALUES($1,$2,$3,$4,$5,CURRENT_DATE,'CONFIRMED',$6) RETURNING id`, number, f.company, order, f.from, f.customer, staff)
+}
+
+// shipment is one that waits for transport, for a delivery or for none (0).
+func (f *tripSuite) shipment(number string, delivery int64) int64 {
+	f.t.Helper()
+	return f.id(`INSERT INTO shipments(company_id,shipment_number,status,shipment_type,delivery_order_id,created_by) SELECT $1,$2,'CONFIRMED','DELIVERY',NULLIF($3::bigint,0),MAX(id) FROM users RETURNING id`, f.company, number, delivery)
+}
+
+// load is one that waits for transport with shipments in it.
+func (f *tripSuite) load(number string, shipments ...int64) int64 {
+	f.t.Helper()
+	id := f.id(`INSERT INTO loads(company_id,load_number,origin_warehouse_id,status,created_by) SELECT $1,$2,$3,'READY',MAX(id) FROM users RETURNING id`, f.company, number, f.from)
+	for _, shipment := range shipments {
+		f.exec(`INSERT INTO load_items(company_id,load_id,shipment_id,product_id,quantity) SELECT $1,$2,$3,MIN(id),1 FROM products`, f.company, id, shipment)
+	}
+	return id
+}
+
+// add sends a document for a trip as if the page had offered it.
+func (f *tripSuite) add(trip int64, document string) string {
+	f.t.Helper()
+	_, said := f.people["planner"].tell(tripAt(trip)+"/stops", url.Values{"document": {document}, "once": {fmt.Sprint(time.Now().UnixNano())}})
+	return messages(said)
+}
+
+// together sends forms to paths at the same moment, when all of them wait for a lock that this takes.
+func (f *tripSuite) together(who, lock string, id int64, forms map[string]url.Values) {
+	f.t.Helper()
+	busy, err := f.pool.Begin(f.t.Context())
+	require.NoError(f.t, err)
+	f.t.Cleanup(func() { _ = busy.Rollback(context.Background()) }) // if it fails before the end, the pool can still close
+	_, err = busy.Exec(f.t.Context(), lock, id)
+	require.NoError(f.t, err)
+	var wg sync.WaitGroup
+	for path, form := range forms {
+		client := f.signIn(who)
+		wg.Go(func() { client.do(http.MethodPost, path, form, nil) })
+	}
+	require.Eventually(f.t, func() bool {
+		return f.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) == int64(len(forms))
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(f.t, busy.Commit(f.t.Context()))
+	wg.Wait()
 }
 
 func (f *tripSuite) transfer(number string) int64 {
@@ -239,20 +283,11 @@ func TestTwoTripsDoNotLeaveWithOneVehicle(t *testing.T) {
 	}
 	both := func(who, lock, step string, id int64, forms map[int64]url.Values) {
 		t.Helper()
-		busy, err := f.pool.Begin(t.Context())
-		require.NoError(t, err)
-		_, err = busy.Exec(t.Context(), lock, id)
-		require.NoError(t, err)
-		var wg sync.WaitGroup
+		at := map[string]url.Values{}
 		for trip, form := range forms {
-			client := f.signIn(who)
-			wg.Go(func() { client.do(http.MethodPost, tripAt(trip)+step, form, nil) })
+			at[tripAt(trip)+step] = form
 		}
-		require.Eventually(t, func() bool {
-			return f.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) == 2
-		}, 5*time.Second, 10*time.Millisecond)
-		require.NoError(t, busy.Rollback(t.Context()))
-		wg.Wait()
+		f.together(who, lock, id, at)
 	}
 	both("planner", `SELECT 1 FROM delivery_orders WHERE company_id=$1 FOR UPDATE`, "/stops", f.company, adds)
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM trip_stops WHERE company_id=$1`, f.company), "one of them carries it")
@@ -442,4 +477,176 @@ func TestFreightNamesItsCarrier(t *testing.T) {
 	card := fmt.Sprintf("/api/freight/rate-cards/%d", id)
 	require.Equal(t, http.StatusOK, f.people["payer"].do(http.MethodGet, card, nil, nil).Code)
 	require.Equal(t, http.StatusNotFound, outsider.do(http.MethodGet, card, nil, nil).Code)
+}
+
+// TestTheSameGoodsGoOnce, whichever of their documents a trip names: the delivery, a shipment of it, or the load.
+func TestTheSameGoodsGoOnce(t *testing.T) {
+	f := newTripSuite(t)
+	first, second := f.plan(f.vehicle("B 1 TRP", ""), f.driver("BUDI")), f.plan(f.vehicle("B 2 TRP", ""), f.driver("SARI"))
+	delivery := f.delivery("DO-1")
+	shipment := f.shipment("SHP-1", delivery)
+	f.load("LOAD-1", shipment)
+	// Another part of the same delivery is other goods.
+	other := f.shipment("SHP-2", delivery)
+	f.load("LOAD-2", other)
+	for _, test := range []struct {
+		takes         string
+		refused, goes []string
+	}{
+		{"DELIVERY DO-1", []string{"SHIPMENT SHP-1", "LOAD LOAD-1", "SHIPMENT SHP-2", "LOAD LOAD-2", "DELIVERY DO-1"}, nil},
+		{"SHIPMENT SHP-1", []string{"DELIVERY DO-1", "LOAD LOAD-1", "SHIPMENT SHP-1"}, []string{"LOAD LOAD-2"}},
+		{"LOAD LOAD-1", []string{"DELIVERY DO-1", "SHIPMENT SHP-1", "LOAD LOAD-1"}, []string{"SHIPMENT SHP-2"}},
+	} {
+		require.Contains(t, f.add(first, test.takes), "The stop was added", test.takes)
+		page := f.people["planner"].do(http.MethodGet, tripAt(second), nil, nil).Body.String()
+		for _, document := range test.refused {
+			require.NotContains(t, page, `<option value="`+document+`">`, "%s is with %s", document, test.takes)
+			for _, trip := range []int64{second, first} { // nor twice on the same one
+				require.Contains(t, f.add(trip, document), "is on trip "+f.text(`SELECT trip_number FROM trips WHERE id=$1`, first), "%s with %s", document, test.takes)
+			}
+		}
+		for _, document := range test.goes {
+			require.Contains(t, f.add(second, document), "The stop was added", "%s with %s", document, test.takes)
+		}
+		f.exec(`DELETE FROM trip_stops WHERE company_id=$1`, f.company)
+	}
+
+	// Two people at the same moment, with two of the documents.
+	forms := map[string]url.Values{}
+	for trip, document := range map[int64]string{first: "DELIVERY DO-1", second: "LOAD LOAD-1"} {
+		forms[tripAt(trip)+"/stops"] = url.Values{"document": {document}, "once": {document}}
+	}
+	f.together("planner", `SELECT 1 FROM shipments WHERE id=$1 FOR UPDATE`, shipment, forms)
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM trip_stops WHERE company_id=$1`, f.company))
+	f.exec(`DELETE FROM trip_stops WHERE company_id=$1`, f.company)
+
+	// Saying later that a shipment belongs to a delivery does not put it on two trips.
+	single := f.shipment("SHP-3", 0)
+	f.delivery("DO-3")
+	f.add(first, "SHIPMENT SHP-3")
+	f.add(second, "DELIVERY DO-3")
+	link := fmt.Sprintf("/logistics/shipments/%d/order", single)
+	_, said := f.people["planner"].tell(link, url.Values{"order": {"DELIVERY DO-3"}})
+	require.Contains(t, messages(said), "are on trips already, each by itself")
+	require.EqualValues(t, 0, f.id(`SELECT COUNT(delivery_order_id) FROM shipments WHERE id=$1`, single))
+	f.exec(`DELETE FROM trip_stops WHERE trip_id=$1`, second)
+	_, said = f.people["planner"].tell(link, url.Values{"order": {"DELIVERY DO-3"}})
+	require.Contains(t, messages(said), "The shipment was saved")
+	require.Contains(t, f.add(second, "DELIVERY DO-3"), "is on trip")
+}
+
+// TestFormsOfferEverything that can be chosen, however much there is, and what a trip has already.
+func TestFormsOfferEverything(t *testing.T) {
+	f := newTripSuite(t)
+	truck, budi := f.vehicle("B 0 TRP", ""), f.driver("AAN")
+	trip := f.plan(truck, budi)
+	f.exec(`INSERT INTO vehicles(company_id,fleet_id,vehicle_registration,license_plate,vehicle_type,created_by) SELECT company_id,fleet_id,'V'||n,'Z '||LPAD(n::text,3,'0')||' TRP','VAN',created_by FROM vehicles,generate_series(1,60) n WHERE id=$1`, truck)
+	f.exec(`INSERT INTO drivers(company_id,driver_code,driver_name,license_number,license_class,created_by) SELECT company_id,'D'||n,'Zaki '||LPAD(n::text,3,'0'),'S'||n,'B',created_by FROM drivers,generate_series(1,60) n WHERE id=$1`, budi)
+	f.delivery("DO-0")
+	f.exec(`INSERT INTO delivery_orders(doc_number,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,status,created_by) SELECT 'DO-X'||n,company_id,sales_order_id,warehouse_id,customer_id,delivery_date,status,created_by FROM delivery_orders,generate_series(1,520) n WHERE company_id=$1 AND doc_number='DO-0'`, f.company)
+	f.transfer("TO-1")
+	f.load("LOAD-1", f.shipment("SHP-1", 0))
+	page := f.people["planner"].do(http.MethodGet, "/logistics/trips/new", nil, nil).Body.String()
+	require.Contains(t, page, "Z 060 TRP")
+	require.Contains(t, page, "Zaki 060")
+	page = f.people["planner"].do(http.MethodGet, tripAt(trip), nil, nil).Body.String()
+	for _, document := range []string{"DELIVERY DO-0", "DELIVERY DO-X1", "TRANSFER TO-1", "LOAD LOAD-1"} {
+		require.Contains(t, page, `<option value="`+document+`">`)
+	}
+	page = f.people["planner"].do(http.MethodGet, fmt.Sprintf("/logistics/shipments/%d", f.id(`SELECT id FROM shipments WHERE company_id=$1`, f.company)), nil, nil).Body.String()
+	require.Contains(t, page, `<option value="DELIVERY DO-0">`, "the oldest one")
+
+	// A vehicle and a driver that no new trip can have stay on the form of one that has them.
+	f.exec(`UPDATE vehicles SET status='RETIRED' WHERE id=$1`, truck)
+	f.exec(`UPDATE drivers SET status='TERMINATED' WHERE id=$1`, budi)
+	form, _ := formTo(t, f.people["planner"].do(http.MethodGet, tripAt(trip)+"/edit", nil, nil).Body.String(), tripAt(trip)+"/edit")
+	require.Equal(t, fmt.Sprint(truck, " ", budi), form.Get("vehicle_id")+" "+form.Get("driver_id"))
+	require.NotContains(t, f.people["planner"].do(http.MethodGet, "/logistics/trips/new", nil, nil).Body.String(), "B 0 TRP")
+}
+
+// TestOnlyATripPutsAVehicleOnTheRoad: no form does, neither that of a new vehicle nor one that was opened before the trip
+// came back.
+func TestOnlyATripPutsAVehicleOnTheRoad(t *testing.T) {
+	f := newTripSuite(t)
+	truck := f.vehicle("B 1 TRP", "")
+	form, _ := formTo(t, f.people["fleet"].do(http.MethodGet, "/logistics/fleet/new", nil, nil).Body.String(), "/logistics/fleet/new")
+	for field, value := range map[string]string{"license_plate": "B 2 TRP", "registration": "TWO", "fleet_id": f.text(`SELECT fleet_id::text FROM vehicles WHERE id=$1`, truck), "status": "IN_USE"} {
+		form.Set(field, value)
+	}
+	require.Equal(t, http.StatusBadRequest, f.people["fleet"].do(http.MethodPost, "/logistics/fleet/new", form, nil).Code)
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM vehicles WHERE company_id=$1`, f.company))
+
+	trip := f.plan(truck, f.driver("BUDI"))
+	f.step("planner", trip, "stops", "city", "Bogor")
+	f.step("dispatcher", trip, "start")
+	path := fmt.Sprintf("/logistics/vehicles/%d/edit", truck)
+	form, _ = formTo(t, f.people["fleet"].do(http.MethodGet, path, nil, nil).Body.String(), path)
+	require.Equal(t, "IN_USE", form.Get("status"))
+	form.Set("notes", "new tyres")
+	// The trip comes back while the form is on its way: the update of the vehicle is what it waits for.
+	f.together("fleet", `UPDATE vehicles SET status='AVAILABLE' WHERE id=$1`, truck, map[string]url.Values{path: form})
+	require.Equal(t, "AVAILABLE new tyres", f.text(`SELECT status||' '||notes FROM vehicles WHERE id=$1`, truck))
+}
+
+// TestPlansThatCannotComeTrue are refused with the reason.
+func TestPlansThatCannotComeTrue(t *testing.T) {
+	f := newTripSuite(t)
+	truck, budi, sari := f.vehicle("B 1 TRP", ""), f.driver("BUDI"), f.driver("SARI")
+	at := func(hours int) string {
+		return time.Now().Add(time.Duration(hours) * time.Hour).In(shared.BusinessLocation).Format("2006-01-02T15:04")
+	}
+	form := func(vehicle, driver int64, from, to int) []string {
+		return []string{"vehicle_id", fmt.Sprint(vehicle), "driver_id", fmt.Sprint(driver), "planned_start", at(from), "planned_end", at(to)}
+	}
+	const page = "/logistics/trips/new"
+	require.Contains(t, f.fill("planner", page, page, form(truck, budi, 1, 5)...), "The trip was saved")
+	first := f.id(`SELECT id FROM trips WHERE company_id=$1`, f.company)
+	require.Contains(t, f.fill("planner", page, page, form(truck, sari, 4, 8)...), "is planned for "+f.text(`SELECT trip_number FROM trips WHERE id=$1`, first))
+	require.Contains(t, f.fill("planner", page, page, form(f.vehicle("B 2 TRP", ""), budi, 0, 2)...), "is planned for")
+	require.Contains(t, f.fill("planner", page, page, form(truck, sari, 5, 8)...), "The trip was saved", "one after the other")
+	require.Contains(t, f.fill("planner", tripAt(first)+"/edit", tripAt(first)+"/edit", form(truck, budi, 2, 5)...), "The trip was saved", "it does not stand in its own way")
+
+	// What was cancelled does not go along.
+	f.delivery("DO-1")
+	f.step("planner", first, "stops", "document", "DELIVERY DO-1")
+	f.exec(`UPDATE delivery_orders SET status='CANCELLED' WHERE company_id=$1`, f.company)
+	require.Contains(t, f.people["planner"].do(http.MethodGet, tripAt(first), nil, nil).Body.String(), "Take it off before it leaves")
+	require.Contains(t, f.step("dispatcher", first, "start"), "Cancelled by now, take it off this trip: DO-1")
+
+	// Numbers that no column holds are refused with words, and so is a cost of a trillion.
+	for _, field := range []string{"max_weight", "max_volume"} {
+		require.Contains(t, f.fill("fleet", fmt.Sprintf("/logistics/vehicles/%d/edit", truck), fmt.Sprintf("/logistics/vehicles/%d/edit", truck), field, "9999999"), "too small or too large")
+	}
+	f.step("planner", first, fmt.Sprintf("stops/%d/remove", f.stop(first, 1)))
+	f.step("planner", first, "stops", "city", "Bogor")
+	require.Contains(t, f.step("dispatcher", first, "start"), "The vehicle has left")
+	require.Contains(t, f.step("dispatcher", first, "costs", "amount", "9999999999999"), "too large")
+	require.Contains(t, f.step("dispatcher", first, "finish", "fuel", "1000000"), "too small or too large")
+	require.NotContains(t, f.people["dispatcher"].do(http.MethodGet, tripAt(first), nil, nil).Body.String(), `max="`, "the page may have been open for hours")
+
+	// A carrier that is suspended takes no transfer, whatever the form sends.
+	carrier := f.id(`INSERT INTO carriers(company_id,carrier_name,carrier_code,status,created_by,updated_by) SELECT $1,'JNE','JNE','SUSPENDED',MAX(id),MAX(id) FROM users RETURNING id`, f.company)
+	transfer := f.transfer("TO-1")
+	f.user("mover", f.company, shared.PermDistributionTransfersDispatch)
+	_, said := f.signIn("mover").tell(transferPath(transfer)+"/dispatch", url.Values{"version": {f.text(`SELECT EXTRACT(EPOCH FROM updated_at)::text FROM transfer_orders WHERE id=$1`, transfer)}, "carrier_id": {fmt.Sprint(carrier)}})
+	require.Contains(t, messages(said), "cannot be used now")
+}
+
+// TestLinksOpenForWhoSeesThem: no page leads to one that is refused.
+func TestLinksOpenForWhoSeesThem(t *testing.T) {
+	f := newTripSuite(t)
+	truck, budi := f.vehicle("B 1 TRP", ""), f.driver("BUDI")
+	trip := f.plan(truck, budi)
+	f.step("planner", trip, "stops", "city", "Bogor")
+	f.step("dispatcher", trip, "start")
+	f.user("mechanic", f.company, shared.PermLogisticsFleetView)
+	f.user("clerk", f.company, shared.PermLogisticsFreightManage)
+	link := `href="` + tripAt(trip) + `"`
+	for _, page := range []string{"/logistics/fleet", fmt.Sprintf("/logistics/vehicles/%d", truck), "/logistics/drivers", fmt.Sprintf("/logistics/drivers/%d", budi)} {
+		body := f.signIn("mechanic").do(http.MethodGet, page, nil, nil).Body.String()
+		require.Contains(t, body, f.text(`SELECT trip_number FROM trips WHERE id=$1`, trip), page)
+		require.NotContains(t, body, link, page)
+	}
+	f.people["clerk"] = f.signIn("clerk")
+	require.Contains(t, f.step("clerk", trip, "costs", "amount", "5"), "The cost was recorded", "they find the trip that the cost is for")
 }

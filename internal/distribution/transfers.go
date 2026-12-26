@@ -389,11 +389,12 @@ func (t Transport) check(ctx context.Context, tx pgx.Tx, company int64) error {
 		return shared.NewValidationError("", "Pilih kendaraan sendiri atau ekspedisi, tidak keduanya / Choose your own vehicle or a carrier, not both")
 	}
 	var known bool
-	if err := tx.QueryRow(ctx, `SELECT ($2::bigint IS NULL OR EXISTS (SELECT 1 FROM vehicles WHERE id=$2 AND company_id=$1)) AND ($3::bigint IS NULL OR EXISTS (SELECT 1 FROM drivers WHERE id=$3 AND company_id=$1)) AND ($4::bigint IS NULL OR EXISTS (SELECT 1 FROM carriers WHERE id=$4 AND company_id=$1))`,
+	// The same ones that transports offers.
+	if err := tx.QueryRow(ctx, `SELECT ($2::bigint IS NULL OR EXISTS (SELECT 1 FROM vehicles WHERE id=$2 AND company_id=$1 AND status IN ('AVAILABLE','IN_USE'))) AND ($3::bigint IS NULL OR EXISTS (SELECT 1 FROM drivers WHERE id=$3 AND company_id=$1 AND status='ACTIVE')) AND ($4::bigint IS NULL OR EXISTS (SELECT 1 FROM carriers WHERE id=$4 AND company_id=$1 AND status='ACTIVE'))`,
 		company, t.VehicleID, t.DriverID, t.CarrierID).Scan(&known); err != nil || known {
 		return err
 	}
-	return shared.ErrInvalidInput
+	return shared.NewValidationError("", "Kendaraan, pengemudi, atau ekspedisi ini tidak dapat dipakai sekarang / This vehicle, driver or carrier cannot be used now")
 }
 
 // Part is how much of a line leaves or arrives. Lot is the one that somebody named when it leaves.

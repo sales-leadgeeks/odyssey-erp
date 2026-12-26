@@ -1,8 +1,16 @@
--- The earlier release does not know what trips cost.
+-- The earlier release has no place for what trips carry and cost, for the orders of shipments and for the suppliers of
+-- carriers. It would lose them without a word, so somebody has to take them away first, and keep a copy.
 DO $$
+DECLARE
+    lost TEXT;
 BEGIN
-    IF EXISTS (SELECT 1 FROM trip_costs) THEN
-        RAISE EXCEPTION 'trips have costs, which the earlier release would lose; keep a copy of trip_costs and empty it first';
+    SELECT CONCAT_WS(', ',
+        CASE WHEN EXISTS (SELECT 1 FROM trip_costs) THEN 'costs of trips (trip_costs)' END,
+        CASE WHEN EXISTS (SELECT 1 FROM trip_stops WHERE num_nonnulls(delivery_order_id, transfer_order_id, load_id, weight_kg) > 0) THEN 'what trips carry (delivery_order_id, transfer_order_id, load_id and weight_kg of trip_stops)' END,
+        CASE WHEN EXISTS (SELECT 1 FROM shipments WHERE num_nonnulls(delivery_order_id, transfer_order_id, po_id) > 0) THEN 'orders of shipments (delivery_order_id, transfer_order_id and po_id of shipments)' END,
+        CASE WHEN EXISTS (SELECT 1 FROM carriers WHERE supplier_id IS NOT NULL) THEN 'suppliers of carriers (supplier_id of carriers)' END) INTO lost;
+    IF lost <> '' THEN
+        RAISE EXCEPTION 'the earlier release would lose: %; keep a copy and empty it first', lost;
     END IF;
 END $$;
 

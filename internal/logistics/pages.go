@@ -64,7 +64,8 @@ func (h *Pages) MountRoutes(r chi.Router) {
 	manage.Get("/logistics/drivers/{id}/edit", h.driverForm)
 	manage.Post("/logistics/drivers/{id}/edit", h.saveDriver)
 
-	view, manage = with(shared.PermLogisticsPlanView, shared.PermLogisticsPlanManage, shared.PermLogisticsDispatchManage), with(shared.PermLogisticsPlanManage)
+	// Who manages freight writes costs of trips down, and has to see them.
+	view, manage = with(tripReaders...), with(shared.PermLogisticsPlanManage)
 	view.Get("/logistics/trips", h.trips)
 	manage.Get("/logistics/trips/new", h.tripForm)
 	manage.Post("/logistics/trips/new", h.saveTrip)
@@ -116,6 +117,8 @@ func (h *Pages) MountRoutes(r chi.Router) {
 	})
 }
 
+var tripReaders = []string{shared.PermLogisticsPlanView, shared.PermLogisticsPlanManage, shared.PermLogisticsDispatchManage, shared.PermLogisticsFreightManage}
+
 func actorOf(r *http.Request) Actor {
 	identity, _ := shared.IdentityFromContext(r.Context())
 	return Actor{UserID: identity.UserID, CompanyID: identity.CompanyID}
@@ -135,7 +138,7 @@ func (h *Pages) can(r *http.Request) map[string]bool {
 	can := map[string]bool{}
 	for name, permissions := range map[string][]string{
 		"Carriers": {shared.PermLogisticsCarrierManage}, "Fleet": {shared.PermLogisticsFleetManage}, "Plan": {shared.PermLogisticsPlanManage}, "Dispatch": {shared.PermLogisticsDispatchManage},
-		"Costs": {shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage, shared.PermLogisticsDispatchManage}, "Spend": {shared.PermLogisticsFreightManage, shared.PermLogisticsDispatchManage},
+		"Trips": tripReaders, "Costs": {shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage, shared.PermLogisticsDispatchManage}, "Spend": {shared.PermLogisticsFreightManage, shared.PermLogisticsDispatchManage},
 	} {
 		can[name] = slices.ContainsFunc(permissions, func(p string) bool { return slices.Contains(granted, p) })
 	}
@@ -267,8 +270,8 @@ func numberField(r *http.Request, name string) (string, error) {
 	if _, err := shared.ParseAmountText(value); err != nil {
 		return "", err
 	}
-	if number := decimal(value); number.Cmp(decimal("0")) <= 0 || number.Cmp(decimal("9999999")) > 0 {
-		return "", shared.ErrInvalidAmount
+	if number := decimal(value); number.Cmp(decimal("0")) <= 0 || number.Cmp(decimal("0.0001")) < 0 || number.Cmp(decimal("999999")) > 0 {
+		return "", missing("Angka ini terlalu kecil atau terlalu besar: "+shared.CleanText(value, 40), "This number is too small or too large: "+shared.CleanText(value, 40))
 	}
 	return value, nil
 }
@@ -587,14 +590,12 @@ func (h *Pages) tripForm(w http.ResponseWriter, r *http.Request) {
 
 func (h *Pages) showTripForm(w http.ResponseWriter, r *http.Request, values url.Values, problem error) {
 	ctx, company := r.Context(), actorOf(r).CompanyID
-	vehicles, _, err := h.transport.Vehicles(ctx, company, Filter{})
-	drivers, _, err2 := h.transport.Drivers(ctx, company, Filter{})
-	warehouses, err3 := h.transport.offers().Warehouses(ctx, company)
-	if err := errors.Join(err, err2, err3); err != nil {
+	vehicles, drivers, err := h.transport.ForTrips(ctx, company, shared.FormID(values.Get("vehicle_id")), shared.FormID(values.Get("driver_id")))
+	warehouses, err2 := h.transport.offers().Warehouses(ctx, company)
+	if err := errors.Join(err, err2); err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	drivers = slices.DeleteFunc(drivers, func(d Driver) bool { return d.Status != "ACTIVE" && d.Status != "ON_LEAVE" })
 	h.form(w, r, "trip_form.html", "Perjalanan / Trip", values, problem, map[string]any{"Vehicles": vehicles, "Drivers": drivers, "Warehouses": warehouses})
 }
 

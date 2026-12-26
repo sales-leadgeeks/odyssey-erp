@@ -31,8 +31,8 @@ A trip is a vehicle of the company with its driver.
 
 | Step | What happens |
 | --- | --- |
-| Plan | A vehicle, a driver, when it should leave and be back. Then what it carries and where it goes, in order: delivery orders, transfer orders, loads and shipments, or an address alone. A document is on one open trip at a time. |
-| It has left | With the time. Refused when the vehicle is not available, may not carry that much, or is still on another trip, and when the driver is not at work, on another trip, or has an expired licence. |
+| Plan | A vehicle, a driver, when it should leave and be back. Then what it carries and where it goes, in order: delivery orders, transfer orders, loads and shipments, or an address alone. The same goods are on one open trip at a time, whether it names their delivery, a shipment of it or the load. Two trips with one vehicle or driver do not overlap, as far as both times are planned. |
+| It has left | With the time. Refused when the vehicle is not available, may not carry that much, or is still on another trip, and when the driver is not at work, on another trip, or has an expired licence, and while something that it carries was cancelled. |
 | It arrived | For each stop, with the time. |
 | It is back | With the time and, if known, the distance and the fuel. The vehicle is available again. |
 | Cancel | Before it has left, with a reason. What it was to carry waits for another trip. |
@@ -61,8 +61,8 @@ nothing is posted.
 
 Migration `000236` gives trips that an earlier release calls dispatched the status of those on
 the road; the query at its top lists them. A vehicle that was in use without such a trip is
-available again. Going back is refused while costs of trips are recorded, because the earlier release has no
-place for them.
+available again. Going back is refused while trips have costs or documents, shipments have orders or carriers
+have suppliers, because the earlier release has no place for them; the message names what.
 
 ## Tests
 

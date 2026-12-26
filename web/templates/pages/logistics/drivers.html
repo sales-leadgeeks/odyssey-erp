@@ -15,7 +15,7 @@
             <tbody>{{ range $d.Drivers }}<tr>
                 <td><a href="/logistics/drivers/{{ .ID }}" data-verbatim>{{ .Name }}</a><br><small class="text-muted" data-verbatim>{{ .Code }}</small></td><td data-verbatim>{{ or .Phone "—" }}</td><td data-verbatim>{{ .Licence }}{{ with .Class }} ({{ . }}){{ end }}</td>
                 <td>{{ if .LicenceTill }}{{ formatDatePtr .LicenceTill }}{{ else }}—{{ end }}{{ if .Expired }} <span class="badge badge--error">Lewat / Expired</span>{{ end }}</td>
-                <td>{{ template "partials/logistics/badge.html" .Status }}{{ if .Trip }} <a href="/logistics/trips/{{ .TripID }}" data-verbatim>{{ .Trip }}</a>{{ end }}</td>
+                <td>{{ template "partials/logistics/badge.html" .Status }}{{ if .Trip }} {{ if $d.Can.Trips }}<a href="/logistics/trips/{{ .TripID }}" data-verbatim>{{ .Trip }}</a>{{ else }}<span data-verbatim>{{ .Trip }}</span>{{ end }}{{ end }}</td>
             </tr>{{ else }}<tr><td colspan="5" class="table-empty">Tidak ada pengemudi. / No drivers.</td></tr>{{ end }}</tbody>
         </table></div>
         {{ template "partials/logistics/pages.html" $d }}

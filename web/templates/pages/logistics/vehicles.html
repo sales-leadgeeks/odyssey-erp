@@ -26,7 +26,7 @@
                     <td class="numeric-right">{{ if .MaxWeight }}{{ formatQuantity .MaxWeight }}{{ else }}—{{ end }}</td>
                     <td>{{ if .InsuredTill }}{{ formatDatePtr .InsuredTill }}{{ else }}—{{ end }}{{ if .Uninsured }} <span class="badge badge--error">Lewat / Expired</span>{{ end }}</td>
                     <td>{{ if .ServiceDue }}{{ formatDatePtr .ServiceDue }}{{ else }}—{{ end }}{{ if .Overdue }} <span class="badge badge--warning">Sudah waktunya / Due</span>{{ end }}</td>
-                    <td>{{ template "partials/logistics/badge.html" .Status }}{{ if .Trip }} {{ if pathAllowed "GET /logistics/trips/{id}" }}<a href="/logistics/trips/{{ .TripID }}" data-verbatim>{{ .Trip }}</a>{{ else }}<span data-verbatim>{{ .Trip }}</span>{{ end }}{{ end }}</td>
+                    <td>{{ template "partials/logistics/badge.html" .Status }}{{ if .Trip }} {{ if and $d.Can.Trips (pathAllowed "GET /logistics/trips/{id}") }}<a href="/logistics/trips/{{ .TripID }}" data-verbatim>{{ .Trip }}</a>{{ else }}<span data-verbatim>{{ .Trip }}</span>{{ end }}{{ end }}</td>
                 </tr>{{ else }}<tr><td colspan="7" class="table-empty">Tidak ada kendaraan. / No vehicles.</td></tr>{{ end }}</tbody>
             </table></div>
             {{ template "partials/logistics/pages.html" $d }}

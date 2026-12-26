@@ -9,7 +9,7 @@
     </header>
     <div class="page-content"><section class="card card-table">
         {{ template "partials/logistics/filter.html" (dict "Data" $d "Path" "/logistics/trips" "Hint" "Nomor, pelat, pengemudi, atau dokumen / Number, plate, driver or document") }}
-        {{ template "partials/logistics/trips_table.html" (dict "Trips" $d.Trips "Costs" $d.Can.Costs) }}
+        {{ template "partials/logistics/trips_table.html" (dict "Trips" $d.Trips "Costs" $d.Can.Costs "Opens" $d.Can.Trips) }}
         {{ template "partials/logistics/pages.html" $d }}
     </section></div>
 </div>

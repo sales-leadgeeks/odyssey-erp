@@ -302,6 +302,21 @@ func (s *Transport) Vehicles(ctx context.Context, company int64, f Filter) ([]Ve
 	return cut(many[Vehicle](ctx, s.pool, vehicles+` AND ($2='' AND v.status<>'RETIRED' OR v.status=$2) AND ($3='' OR POSITION(LOWER($3) IN LOWER(v.vehicle_registration||' '||v.license_plate||' '||f.fleet_name||' '||COALESCE(v.make,'')||' '||COALESCE(v.model,'')))>0) ORDER BY v.license_plate,v.id LIMIT $4 OFFSET $5`, f.args(company)...))
 }
 
+// Choice is a vehicle or a driver to choose from.
+type Choice struct {
+	ID   int64
+	Name string
+}
+
+// ForTrips lists all vehicles and drivers that a trip can have, and those of a trip that has others.
+func (s *Transport) ForTrips(ctx context.Context, company, vehicle, driver int64) (vehicles, drivers []Choice, err error) {
+	if vehicles, err = many[Choice](ctx, s.pool, `SELECT id,license_plate||' · '||vehicle_registration FROM vehicles WHERE company_id=$1 AND (status<>'RETIRED' OR id=$2) ORDER BY license_plate,id`, company, vehicle); err != nil {
+		return nil, nil, err
+	}
+	drivers, err = many[Choice](ctx, s.pool, `SELECT id,driver_name||' · '||driver_code FROM drivers WHERE company_id=$1 AND (status IN ('ACTIVE','ON_LEAVE') OR id=$2) ORDER BY driver_name,id`, company, driver)
+	return vehicles, drivers, err
+}
+
 // VehicleCounts says how many of the vehicles of a company are free, on the road and in maintenance.
 type VehicleCounts struct{ All, Available, InUse, Maintenance int }
 
@@ -328,19 +343,18 @@ func (s *Transport) SaveVehicle(ctx context.Context, by Actor, v Vehicle, newFle
 		return v.ID, err
 	}
 	return s.save(ctx, by, "vehicle", "saved", map[string]any{"code": v.Code, "plate": v.Plate, "status": v.Status}, func(tx pgx.Tx) (int64, error) {
-		if v.ID != 0 { // on the road it stays so until it is back
-			before, err := one[struct{ Status string }](ctx, tx, `SELECT status FROM vehicles WHERE id=$1 AND company_id=$2 FOR UPDATE`, v.ID, by.CompanyID)
-			if err != nil {
+		// Only a trip says that a vehicle is on the road, and that it is back. The form may be from before that.
+		before := struct{ Status string }{}
+		if v.ID != 0 {
+			var err error
+			if before, err = one[struct{ Status string }](ctx, tx, `SELECT status FROM vehicles WHERE id=$1 AND company_id=$2 FOR UPDATE`, v.ID, by.CompanyID); err != nil {
 				return v.ID, err
-			}
-			if before.Status == "IN_USE" {
-				v.Status = before.Status
 			}
 		}
-		if v.Status != "IN_USE" {
-			if err := known(v.Status, VehicleStatuses); err != nil {
-				return v.ID, err
-			}
+		if before.Status == "IN_USE" || before.Status != "" && v.Status == "IN_USE" {
+			v.Status = before.Status
+		} else if err := known(v.Status, VehicleStatuses); err != nil {
+			return v.ID, err
 		}
 		if v.FleetID == 0 {
 			var err error
@@ -455,9 +469,9 @@ const (
 
 // Orders lists those that a shipment can belong to: what is delivered, moved, or bought and not here yet.
 func (s *Transport) Orders(ctx context.Context, company int64) ([]Document, error) {
-	return many[Document](ctx, s.pool, `(SELECT 'DELIVERY',d.id,d.doc_number,d.status::text,c.name,COALESCE(c.city,''),'' FROM delivery_orders d JOIN customers c ON c.id=d.customer_id WHERE d.company_id=$1 AND d.status IN ('CONFIRMED','IN_TRANSIT') ORDER BY d.id DESC LIMIT 200)
-		UNION ALL (SELECT 'TRANSFER',t.id,t.transfer_number,t.status,w.name,'','' FROM transfer_orders t JOIN warehouses w ON w.id=t.to_warehouse_id WHERE t.company_id=$1 AND t.status IN ('APPROVED','IN_TRANSIT') ORDER BY t.id DESC LIMIT 200)
-		UNION ALL (SELECT 'PURCHASE',p.id,p.number,p.status::text,s.name,'','' FROM pos p JOIN suppliers s ON s.id=p.supplier_id WHERE p.company_id=$1 AND p.status='APPROVED' AND NOT p.is_service ORDER BY p.id DESC LIMIT 200)`, company)
+	return many[Document](ctx, s.pool, `(SELECT 'DELIVERY',d.id,d.doc_number,d.status::text,c.name,COALESCE(c.city,''),'' FROM delivery_orders d JOIN customers c ON c.id=d.customer_id WHERE d.company_id=$1 AND d.status IN ('CONFIRMED','IN_TRANSIT') ORDER BY d.id DESC)
+		UNION ALL (SELECT 'TRANSFER',t.id,t.transfer_number,t.status,w.name,'','' FROM transfer_orders t JOIN warehouses w ON w.id=t.to_warehouse_id WHERE t.company_id=$1 AND t.status IN ('APPROVED','IN_TRANSIT') ORDER BY t.id DESC)
+		UNION ALL (SELECT 'PURCHASE',p.id,p.number,p.status::text,s.name,'','' FROM pos p JOIN suppliers s ON s.id=p.supplier_id WHERE p.company_id=$1 AND p.status='APPROVED' AND NOT p.is_service ORDER BY p.id DESC)`, company)
 }
 
 // LinkShipment says which order a shipment belongs to: its kind and number, or nothing for none.
@@ -469,8 +483,12 @@ func (s *Transport) LinkShipment(ctx context.Context, by Actor, id int64, order 
 	_, err := s.save(ctx, by, "shipment", "linked", map[string]any{"order": order}, func(tx pgx.Tx) (int64, error) {
 		found := int64(0)
 		if order != "" {
-			err := tx.QueryRow(ctx, `SELECT id FROM (SELECT 'DELIVERY' AS kind,id,doc_number AS number,company_id FROM delivery_orders UNION ALL SELECT 'TRANSFER',id,transfer_number,company_id FROM transfer_orders UNION ALL SELECT 'PURCHASE',id,number,company_id FROM pos) o
-				WHERE o.kind=$1 AND o.number=$2 AND o.company_id=$3`, kind, number, by.CompanyID).Scan(&found)
+			// Locked before the shipment, as by whoever puts the order on a trip.
+			err := tx.QueryRow(ctx, map[string]string{
+				DeliveryOrder: `SELECT id FROM delivery_orders WHERE doc_number=$1 AND company_id=$2 FOR UPDATE`,
+				TransferOrder: `SELECT id FROM transfer_orders WHERE transfer_number=$1 AND company_id=$2 FOR UPDATE`,
+				PurchaseOrder: `SELECT id FROM pos WHERE number=$1 AND company_id=$2`,
+			}[kind], number, by.CompanyID).Scan(&found)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return id, missing("Dokumen itu tidak ada", "There is no such document")
 			}
@@ -478,8 +496,20 @@ func (s *Transport) LinkShipment(ctx context.Context, by Actor, id int64, order 
 				return id, err
 			}
 		}
-		return written(ctx, tx, id, `UPDATE shipments SET delivery_order_id=CASE WHEN $3='DELIVERY' THEN $4::bigint END,transfer_order_id=CASE WHEN $3='TRANSFER' THEN $4::bigint END,po_id=CASE WHEN $3='PURCHASE' THEN $4::bigint END,updated_at=NOW()
-			WHERE id=$1 AND company_id=$2 RETURNING id`, id, by.CompanyID, kind, found)
+		if _, err := written(ctx, tx, id, `UPDATE shipments SET delivery_order_id=CASE WHEN $3='DELIVERY' THEN $4::bigint END,transfer_order_id=CASE WHEN $3='TRANSFER' THEN $4::bigint END,po_id=CASE WHEN $3='PURCHASE' THEN $4::bigint END,updated_at=NOW()
+			WHERE id=$1 AND company_id=$2 RETURNING id`, id, by.CompanyID, kind, found); err != nil {
+			return id, err
+		}
+		// Now that they are the same goods, one trip carries them, and once.
+		var trips string
+		var twice bool
+		if err := tx.QueryRow(ctx, `WITH `+carried+` SELECT COALESCE(STRING_AGG(DISTINCT trip_number,', '),''),COUNT(DISTINCT trip)>1 OR COUNT(DISTINCT stop) FILTER (WHERE NOT fetched)>1 FROM carried WHERE kind='SHIPMENT' AND id=$2`, by.CompanyID, id).Scan(&trips, &twice); err != nil {
+			return id, err
+		}
+		if twice {
+			return id, missing("Kiriman ini dan pesanannya sudah ikut perjalanan masing-masing: "+trips, "This shipment and its order are on trips already, each by itself: "+trips)
+		}
+		return id, nil
 	})
 	return err
 }

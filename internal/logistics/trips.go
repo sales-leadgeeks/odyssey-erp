@@ -128,15 +128,31 @@ type Document struct {
 // Label is how a form names it.
 func (d Document) Label() string { return d.Kind + " " + d.Number }
 
+// carried are the goods on trips of company $1 that are planned or on the road, however a stop names them: a shipment is on
+// a trip when its order is, or a load that it is part of.
+const carried = `aboard AS (SELECT p.id,p.trip_id,p.stop_type='PICKUP' AS fetched,p.delivery_order_id,p.transfer_order_id,p.load_id,p.shipment_id,t.trip_number FROM trips t JOIN trip_stops p ON p.trip_id=t.id WHERE t.company_id=$1 AND t.status IN ('PLANNED','IN_PROGRESS')),
+	carried(stop,trip,fetched,trip_number,kind,id) AS (
+		SELECT id,trip_id,fetched,trip_number,'DELIVERY',delivery_order_id FROM aboard WHERE delivery_order_id IS NOT NULL
+		UNION ALL SELECT id,trip_id,fetched,trip_number,'TRANSFER',transfer_order_id FROM aboard WHERE transfer_order_id IS NOT NULL
+		UNION ALL SELECT id,trip_id,fetched,trip_number,'LOAD',load_id FROM aboard WHERE load_id IS NOT NULL
+		UNION ALL SELECT id,trip_id,fetched,trip_number,'SHIPMENT',shipment_id FROM aboard WHERE shipment_id IS NOT NULL
+		UNION ALL SELECT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',s.id FROM aboard a JOIN shipments s ON s.company_id=$1 AND s.delivery_order_id=a.delivery_order_id AND s.status<>'CANCELLED'
+		UNION ALL SELECT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',s.id FROM aboard a JOIN shipments s ON s.company_id=$1 AND s.transfer_order_id=a.transfer_order_id AND s.status<>'CANCELLED'
+		UNION ALL SELECT DISTINCT a.id,a.trip_id,a.fetched,a.trip_number,'SHIPMENT',i.shipment_id FROM aboard a JOIN load_items i ON i.load_id=a.load_id)`
+
+// sameGoods compares a document o with what is carried: by itself, and by the shipments that it stands for.
+const sameGoods = `(k.kind=o.kind AND k.id=o.id OR k.kind='SHIPMENT' AND CASE o.kind WHEN 'DELIVERY' THEN EXISTS (SELECT 1 FROM shipments s WHERE s.id=k.id AND s.delivery_order_id=o.id)
+	WHEN 'TRANSFER' THEN EXISTS (SELECT 1 FROM shipments s WHERE s.id=k.id AND s.transfer_order_id=o.id) WHEN 'LOAD' THEN EXISTS (SELECT 1 FROM load_items i WHERE i.shipment_id=k.id AND i.load_id=o.id) ELSE FALSE END)`
+
 // Cargo lists what waits for a trip: goods that are to be delivered or moved, and are on no other trip.
 func (s *Transport) Cargo(ctx context.Context, company int64) ([]Document, error) {
-	return many[Document](ctx, s.pool, `SELECT o.kind,o.id,o.number,o.status,o.party,o.city,COALESCE(TRIM_SCALE(o.weight)::text,'') FROM (
+	return many[Document](ctx, s.pool, `WITH `+carried+` SELECT o.kind,o.id,o.number,o.status,o.party,o.city,COALESCE(TRIM_SCALE(o.weight)::text,'') FROM (
 			SELECT 'DELIVERY' AS kind,d.id,d.doc_number AS number,d.status::text AS status,c.name AS party,COALESCE(c.city,'') AS city,NULL::numeric AS weight FROM delivery_orders d JOIN customers c ON c.id=d.customer_id WHERE d.company_id=$1 AND d.status IN ('CONFIRMED','IN_TRANSIT')
 			UNION ALL SELECT 'TRANSFER',t.id,t.transfer_number,t.status,w.name,'',NULL FROM transfer_orders t JOIN warehouses w ON w.id=t.to_warehouse_id WHERE t.company_id=$1 AND t.status IN ('APPROVED','IN_TRANSIT') AND t.carrier_id IS NULL
 			UNION ALL SELECT 'LOAD',l.id,l.load_number,l.status,COALESCE(w.name,''),COALESCE(l.destination_city,''),l.total_weight_kg FROM loads l LEFT JOIN warehouses w ON w.id=l.destination_warehouse_id WHERE l.company_id=$1 AND l.status IN ('PLANNED','READY','DISPATCHED','IN_TRANSIT') AND l.carrier_id IS NULL
 			UNION ALL SELECT 'SHIPMENT',x.id,x.shipment_number,x.status,COALESCE(w.name,''),COALESCE(x.destination_city,''),x.total_weight_kg FROM shipments x LEFT JOIN warehouses w ON w.id=x.destination_warehouse_id WHERE x.company_id=$1 AND x.status IN ('CONFIRMED','DISPATCHED','IN_TRANSIT') AND x.carrier_id IS NULL AND NOT EXISTS (SELECT 1 FROM load_items i WHERE i.shipment_id=x.id)) o
-		WHERE NOT EXISTS (SELECT 1 FROM trip_stops p JOIN trips t ON t.id=p.trip_id WHERE t.company_id=$1 AND t.status IN ('PLANNED','IN_PROGRESS') AND CASE o.kind WHEN 'DELIVERY' THEN p.delivery_order_id WHEN 'TRANSFER' THEN p.transfer_order_id WHEN 'LOAD' THEN p.load_id ELSE p.shipment_id END=o.id)
-		ORDER BY o.kind,o.number DESC LIMIT 500`, company)
+		WHERE NOT EXISTS (SELECT 1 FROM carried k WHERE `+sameGoods+`)
+		ORDER BY o.kind,o.number DESC`, company)
 }
 
 // TripCost is money that was spent on a trip, in the base currency of the company.
@@ -172,7 +188,8 @@ type TripPlan struct {
 	Notes                       string
 }
 
-func (p TripPlan) check(ctx context.Context, tx pgx.Tx, company int64) error {
+// check refuses a plan that cannot come true. trip is the one that it changes, 0 for a new one.
+func (p TripPlan) check(ctx context.Context, tx pgx.Tx, company, trip int64) error {
 	switch {
 	case p.VehicleID <= 0 || p.DriverID <= 0:
 		return missing("Pilih kendaraan dan pengemudi", "Choose a vehicle and a driver")
@@ -186,13 +203,29 @@ func (p TripPlan) check(ctx context.Context, tx pgx.Tx, company int64) error {
 	if !vehicle || !driver {
 		return missing("Kendaraan atau pengemudi ini tidak dapat dipakai lagi", "This vehicle or driver is not in use any more")
 	}
+	if p.Leaves != nil && p.Returns != nil {
+		// Whoever plans with the same vehicle or driver at this moment comes after this plan, or before it.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM vehicles WHERE id=$1 AND company_id=$2 FOR UPDATE`, p.VehicleID, company); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM drivers WHERE id=$1 AND company_id=$2 FOR UPDATE`, p.DriverID, company); err != nil {
+			return err
+		}
+		var other string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MIN(trip_number),'') FROM trips WHERE company_id=$1 AND id<>$2 AND status IN ('PLANNED','IN_PROGRESS') AND (vehicle_id=$3 OR driver_id=$4) AND COALESCE(actual_start_at,planned_start_at)<$6 AND planned_end_at>$5`, company, trip, p.VehicleID, p.DriverID, p.Leaves, p.Returns).Scan(&other); err != nil {
+			return err
+		}
+		if other != "" {
+			return missing("Pada waktu itu kendaraan atau pengemudinya direncanakan untuk "+other, "At that time the vehicle or the driver is planned for "+other)
+		}
+	}
 	return ownWarehouse(ctx, tx, company, p.FromID)
 }
 
 // PlanTrip writes a trip down.
 func (s *Transport) PlanTrip(ctx context.Context, by Actor, p TripPlan) (int64, error) {
 	return s.save(ctx, by, "trip", "planned", nil, func(tx pgx.Tx) (int64, error) {
-		if err := p.check(ctx, tx, by.CompanyID); err != nil {
+		if err := p.check(ctx, tx, by.CompanyID, 0); err != nil {
 			return 0, err
 		}
 		if p.Number == "" {
@@ -212,7 +245,7 @@ func (s *Transport) ReplanTrip(ctx context.Context, by Actor, id int64, p TripPl
 		if _, err := s.locked(ctx, tx, by, id, "", TripPlanned); err != nil {
 			return id, err
 		}
-		if err := p.check(ctx, tx, by.CompanyID); err != nil {
+		if err := p.check(ctx, tx, by.CompanyID, id); err != nil {
 			return id, err
 		}
 		return written(ctx, tx, id, `UPDATE trips t SET vehicle_id=v.id,fleet_id=v.fleet_id,driver_id=$4,origin_warehouse_id=$5,planned_start_at=$6,planned_end_at=$7,notes=NULLIF($8,''),updated_at=NOW() FROM vehicles v WHERE t.id=$1 AND t.company_id=$2 AND v.id=$3 AND v.company_id=$2 RETURNING t.id`,
@@ -310,8 +343,12 @@ func (s *Transport) free(ctx context.Context, tx pgx.Tx, company int64, kind, nu
 	if err != nil {
 		return 0, err
 	}
+	// Two documents for the same goods have a shipment in common, so whoever takes either of them waits here.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM shipments s WHERE s.company_id=$1 AND ($2::text='DELIVERY' AND s.delivery_order_id=$3 OR $2='TRANSFER' AND s.transfer_order_id=$3 OR $2='LOAD' AND s.id IN (SELECT i.shipment_id FROM load_items i WHERE i.load_id=$3)) ORDER BY s.id FOR UPDATE`, company, kind, id); err != nil {
+		return 0, err
+	}
 	var other string
-	err = tx.QueryRow(ctx, `SELECT t.trip_number FROM trip_stops p JOIN trips t ON t.id=p.trip_id WHERE t.company_id=$1 AND t.status IN ('PLANNED','IN_PROGRESS') AND CASE $2::text WHEN 'DELIVERY' THEN p.delivery_order_id WHEN 'TRANSFER' THEN p.transfer_order_id WHEN 'LOAD' THEN p.load_id ELSE p.shipment_id END=$3 LIMIT 1`, company, kind, id).Scan(&other)
+	err = tx.QueryRow(ctx, `WITH `+carried+` SELECT k.trip_number FROM carried k,(SELECT $2::text AS kind,$3::bigint AS id) o WHERE `+sameGoods+` LIMIT 1`, company, kind, id).Scan(&other)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return id, nil
@@ -387,6 +424,13 @@ func (s *Transport) Start(ctx context.Context, by Actor, id int64, seen string, 
 		}
 		if t.Heavy {
 			return "", missing(fmt.Sprintf("Muatannya %s kg, kendaraan ini hanya boleh %s kg", t.Weight, t.MaxWeight), fmt.Sprintf("It carries %s kg, and this vehicle may carry %s kg", t.Weight, t.MaxWeight))
+		}
+		var cancelled string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(STRING_AGG(x.number,', ' ORDER BY x.number),'') FROM (`+stops+` WHERE p.company_id=$1 AND p.trip_id=$2) x WHERE x.status='CANCELLED'`, by.CompanyID, id).Scan(&cancelled); err != nil {
+			return "", err
+		}
+		if cancelled != "" {
+			return "", missing("Sudah dibatalkan, hapus dari perjalanan ini: "+cancelled, "Cancelled by now, take it off this trip: "+cancelled)
 		}
 		var vehicle, driver, otherTrip string
 		var expired bool
@@ -471,6 +515,9 @@ func (s *Transport) AddCost(ctx context.Context, by Actor, id int64, c TripCost)
 	amount, err := fx.ParseDecimal(c.Amount)
 	if err != nil || amount.Round(2).Cmp(fx.Decimal{}) <= 0 {
 		return missing("Isi nilai di atas nol", "Enter an amount above zero")
+	}
+	if amount.Cmp(fx.MustDecimal("1000000000000")) >= 0 {
+		return missing("Nilai ini terlalu besar", "This amount is too large")
 	}
 	return s.change(ctx, by, id, "", "cost_added", []string{TripOnTheRoad, TripCompleted}, func(tx pgx.Tx, t Trip) (string, error) {
 		if c.Day.After(shared.BusinessToday()) {

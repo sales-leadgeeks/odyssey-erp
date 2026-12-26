@@ -5,7 +5,7 @@
 {{ $v := .Data.V }}
 <div class="page-container">
     <header class="page-header">
-        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $v.Plate }}</h1><p class="page-subtitle"><span data-verbatim>{{ $v.Code }}</span> {{ template "partials/logistics/badge.html" $v.Status }}{{ if $v.Trip }} <a href="/logistics/trips/{{ $v.TripID }}" data-verbatim>{{ $v.Trip }}</a>{{ end }}</p></div>
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $v.Plate }}</h1><p class="page-subtitle"><span data-verbatim>{{ $v.Code }}</span> {{ template "partials/logistics/badge.html" $v.Status }}{{ if $v.Trip }} {{ if $d.Can.Trips }}<a href="/logistics/trips/{{ $v.TripID }}" data-verbatim>{{ $v.Trip }}</a>{{ else }}<span data-verbatim>{{ $v.Trip }}</span>{{ end }}{{ end }}</p></div>
         <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/fleet">Semua kendaraan / All vehicles</a>{{ if $d.Can.Fleet }}<a class="btn btn--primary" href="/logistics/vehicles/{{ $v.ID }}/edit">Ubah / Edit</a>{{ end }}</div>
     </header>
     <div class="page-content">
@@ -21,7 +21,7 @@
             {{ if $v.Tracker }}<div><dt class="form-label">Alat pelacak / Tracker</dt><dd data-verbatim>{{ $v.Tracker }}</dd></div>{{ end }}
             {{ if $v.Notes }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $v.Notes }}</dd></div>{{ end }}
         </dl></section>
-        <section class="card p-4" aria-labelledby="trips"><h2 class="card__title mb-4" id="trips">Perjalanan terakhir / Latest trips</h2>{{ template "partials/logistics/trips_table.html" (dict "Trips" $d.Trips "Costs" $d.Can.Costs) }}</section>
+        <section class="card p-4" aria-labelledby="trips"><h2 class="card__title mb-4" id="trips">Perjalanan terakhir / Latest trips</h2>{{ template "partials/logistics/trips_table.html" (dict "Trips" $d.Trips "Costs" $d.Can.Costs "Opens" $d.Can.Trips) }}</section>
     </div>
 </div>
 {{ end }}
