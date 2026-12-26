@@ -52,9 +52,10 @@ var (
 // voided papers are shown only if they had been sent.
 var lists = []list{
 	{Kind: "CUSTOMER", Name: "invoices", Title: "Faktur / Invoices", Columns: []column{columnNumber, columnDate, columnDue, columnState, columnAmount, {"Belum dibayar / Unpaid", "money"}, {"Bayar / Pay", kindPay}},
-		query: `SELECT x.number,x.sent,x.due,x.status,x.total,x.open,CASE WHEN x.open>0 THEN x.id ELSE 0 END,x.currency FROM (
+		query: `SELECT x.number,x.sent,x.due,CASE WHEN x.open>0 AND x.received THEN 'RECEIVED' ELSE x.status END,x.total,x.open,CASE WHEN x.open>0 AND NOT x.received THEN x.id ELSE 0 END,x.currency FROM (
 				SELECT i.id,i.number,(COALESCE(i.posted_at,i.created_at) AT TIME ZONE 'Asia/Jakarta')::date AS sent,(i.due_at AT TIME ZONE 'Asia/Jakarta')::date AS due,CASE i.status WHEN 'POSTED' THEN 'UNPAID' ELSE i.status END AS status,i.total::float8 AS total,
-					CASE WHEN i.status='POSTED' THEN GREATEST(i.total-COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id),0)-COALESCE((SELECT SUM(n.amount) FROM ar_credit_note_allocations n WHERE n.ar_invoice_id=i.id),0),0) ELSE 0 END::float8 AS open,i.currency::text AS currency
+					CASE WHEN i.status='POSTED' THEN GREATEST(i.total-COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id),0)-COALESCE((SELECT SUM(n.amount) FROM ar_credit_note_allocations n WHERE n.ar_invoice_id=i.id),0),0) ELSE 0 END::float8 AS open,i.currency::text AS currency,
+					EXISTS (SELECT 1 FROM payment_intents o WHERE o.company_id=$1 AND o.source_type='ar_invoice' AND o.source_id=i.id AND o.status IN ('AUTHORIZED','CAPTURED','SETTLED') AND NOT EXISTS (SELECT 1 FROM ar_payments p WHERE p.company_id=$1 AND starts_with(p.number,'PAY-ONL-'||o.provider_reference))) AS received
 				FROM ar_invoices i JOIN customers c ON c.id=i.customer_id AND c.company_id=$1 WHERE i.customer_id=$2 AND (i.status::text IN ('POSTED','PAID') OR i.status::text='VOID' AND i.posted_at IS NOT NULL) ORDER BY i.id DESC LIMIT 200) x ORDER BY x.id DESC`},
 	{Kind: "CUSTOMER", Name: "orders", Title: "Pesanan / Orders", Columns: []column{columnNumber, columnDate, columnState, {"Pengiriman / Delivery", "state"}, columnAmount},
 		query: `SELECT o.doc_number,o.order_date,o.status::text,COALESCE((SELECT d.status::text FROM delivery_orders d WHERE d.sales_order_id=o.id AND d.status<>'CANCELLED' ORDER BY d.id DESC LIMIT 1),''),o.total_amount::float8,o.currency::text
@@ -89,7 +90,7 @@ var lists = []list{
 
 // states are the states of documents in the words of people outside.
 var states = map[string]string{
-	"UNPAID": "Belum lunas / Unpaid", "POSTED": "Tercatat / Recorded", "PAID": "Lunas / Paid", "VOID": "Dibatalkan / Void", "CANCELLED": "Dibatalkan / Cancelled",
+	"UNPAID": "Belum lunas / Unpaid", "RECEIVED": "Pembayaran diterima, sedang dicatat / Payment received, being recorded", "POSTED": "Tercatat / Recorded", "PAID": "Lunas / Paid", "VOID": "Dibatalkan / Void", "CANCELLED": "Dibatalkan / Cancelled",
 	"CONFIRMED": "Dikonfirmasi / Confirmed", "PROCESSING": "Diproses / In progress", "COMPLETED": "Selesai / Completed", "OPEN": "Terbuka / Open", "CLOSED": "Selesai / Closed",
 	"DRAFT": "Disiapkan / Being prepared", "IN_TRANSIT": "Dalam perjalanan / On its way", "DELIVERED": "Terkirim / Delivered",
 	"PRESENT": "Hadir / Present", "ABSENT": "Tidak hadir / Absent", "LEAVE": "Cuti / Leave",

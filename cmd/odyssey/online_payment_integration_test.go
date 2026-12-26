@@ -965,6 +965,18 @@ func TestCustomersPayOnline(t *testing.T) {
 		require.Equal(t, first.Header().Get("Location"), buyer.do(http.MethodPost, pay, way, nil).Header().Get("Location"), "asking twice leads to one payment")
 		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM payment_intents WHERE source_id=$1`, bill))
 		require.Equal(t, http.StatusAccepted, transfer(order, "150000.00", map[string]any{"transaction_status": "settlement", "payment_type": "bank_transfer"}))
+		// The provider has the money, and the worker has not booked it yet.
+		require.Equal(t, "POSTED 0.00", state(bill))
+		require.Contains(t, list(buyer), "Payment received, being recorded")
+		require.NotContains(t, list(buyer), pay)
+		_, page = buyer.tell(pay, way)
+		require.Contains(t, page, "has been received and is being recorded")
+		for range 5 { // messages of before
+			c.do(http.MethodGet, fmt.Sprintf("/finance/ar/invoices/%d", bill), nil, nil)
+		}
+		_, page = c.tell(fmt.Sprintf("/finance/ar/invoices/%d/pay-online", bill), url.Values{"connection_id": {fmt.Sprint(rupiah)}})
+		require.Contains(t, page, "has been received and is being recorded")
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM payment_intents WHERE source_id=$1`, bill))
 		work()
 		require.Equal(t, "PAID 150000.00", state(bill))
 		require.NotContains(t, list(buyer), pay)

@@ -592,7 +592,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	documentSender := docmail.NewSender(dbpool, jobClient.AsynqClient())
 	arHandler := ar.NewHandler(logger, arService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile == app.ReleaseProfileFull {
-		arHandler.TakeOnlinePayments(onlinePayments{svc: connectorsService, issues: connectorsRepo})
+		arHandler.TakeOnlinePayments(onlinePayments{svc: connectorsService, issues: connectorsRepo, pool: dbpool})
 	}
 	arHandler.SetNotificationDispatcher(notificationDispatcher)
 	formChoices := choices.NewService(dbpool)
@@ -757,7 +757,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	portalHandler := portal.NewHandler(dbpool, templates, csrfManager, rbacMiddleware)
 	portalHandler.SetSignIn(signInChecker)
 	if releaseProfile.Offers("POST /portal/customer/invoices/{id}/pay") {
-		portalHandler.SetPayments(portalPayments{online: onlinePayments{svc: connectorsService, issues: connectorsRepo}, invoices: arService})
+		portalHandler.SetPayments(portalPayments{online: onlinePayments{svc: connectorsService, issues: connectorsRepo, pool: dbpool}, invoices: arService})
 	}
 	portalHandler.SetHRServices(hrLeaveService, hrOvertimeService, hrExpenseService, hrProfileChangeService, hrScheduleService)
 	portalHandler.SetEmployeeProfileService(hrEmployeeService)

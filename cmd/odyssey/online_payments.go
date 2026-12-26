@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -23,6 +24,7 @@ var providerClient = connectors.HTTPClient
 type onlinePayments struct {
 	svc    *connectors.Service
 	issues *connectors.PGRepository
+	pool   *pgxpool.Pool
 }
 
 func (o onlinePayments) Ways(ctx context.Context, companyID int64) ([]ar.PaymentWay, error) {
@@ -53,6 +55,15 @@ func (o onlinePayments) Of(ctx context.Context, companyID, invoiceID int64) ([]a
 }
 
 func (o onlinePayments) Start(ctx context.Context, companyID, wayID int64, invoice *ar.ARInvoiceWithDetails) (string, error) {
+	// Between the notice of the provider and the booking the invoice still looks unpaid.
+	var paid bool
+	if err := o.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_intents i WHERE i.company_id=$1 AND i.source_type=$2 AND i.source_id=$3 AND i.status IN ('AUTHORIZED','CAPTURED','SETTLED')
+		AND NOT EXISTS (SELECT 1 FROM ar_payments p WHERE p.company_id=$1 AND starts_with(p.number,'PAY-ONL-'||i.provider_reference)))`, companyID, ar.OnlineSource, invoice.ID).Scan(&paid); err != nil {
+		return "", err
+	}
+	if paid {
+		return "", shared.NewValidationError("", "Pembayaran untuk faktur ini sudah diterima dan sedang dicatat / A payment for this invoice has been received and is being recorded")
+	}
 	result, err := o.svc.CreateCheckoutIntent(ctx, connectors.CreateCheckoutIntentRequest{
 		CompanyID: companyID, ConnectionID: wayID, SourceType: ar.OnlineSource, SourceID: invoice.ID,
 		Amount: invoice.Balance, Currency: invoice.Currency, CustomerName: invoice.CustomerName, Description: invoice.Number,
