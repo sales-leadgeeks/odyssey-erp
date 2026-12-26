@@ -1,0 +1,22 @@
+{{ define "pages/procurement/settings.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $rule := index .Data.Form "contract_rule" }}
+<div class="page-container">
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Berlaku untuk perusahaan ini. / These hold for this company.</p></div></header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/procurement/settings">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <section class="card p-4 mb-6" aria-labelledby="rule">
+                <h2 class="card__title" id="rule">Pesanan yang berbeda dari kontrak / Orders that differ from a contract</h2>
+                <p class="mt-4">Yaitu lebih mahal dari harga kontrak ditambah toleransinya, atau dibeli dari pemasok lain padahal ada kontrak untuk produk itu. / That is dearer than the price of the contract with its tolerance, or bought from somebody else although there is a contract for the product.</p>
+                <div class="mt-4"><label class="check"><input class="check__input" type="radio" name="contract_rule" value="OFF"{{ if eq $rule "OFF" }} checked{{ end }}><span>Jangan dibandingkan / Do not compare them</span></label></div>
+                <div class="mt-4"><label class="check"><input class="check__input" type="radio" name="contract_rule" value="WARN"{{ if eq $rule "WARN" }} checked{{ end }}><span>Peringatkan: disetujui hanya setelah orang lain yang berhak menerima selisihnya dengan alasan / Warn: they are approved only after somebody else with the right has accepted the difference with a reason</span></label></div>
+                <div class="mt-4"><label class="check"><input class="check__input" type="radio" name="contract_rule" value="STOP"{{ if eq $rule "STOP" }} checked{{ end }}><span>Hentikan: tidak dapat diajukan / Stop: they cannot be submitted</span></label></div>
+            </section>
+            <button type="submit" class="btn btn--primary">Simpan / Save</button>
+        </form>
+    </div>
+</div>
+{{ end }}

@@ -44,8 +44,8 @@ ORDER BY r.created_at DESC, r.id DESC LIMIT @row_limit OFFSET @row_offset;
 -- =============================================================================
 
 -- name: CreatePO :one
-INSERT INTO pos (number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id, is_service, created_at)
-SELECT $1, $2, $3, $4, $5, warehouse.id, $7, $8, $9, NOW()
+INSERT INTO pos (number, supplier_id, status, currency, expected_date, expected_warehouse_id, note, company_id, is_service, changed_by, created_at)
+SELECT $1, $2, $3, $4, $5, warehouse.id, $7, $8, $9, NULLIF(sqlc.arg(changed_by)::bigint, 0), NOW()
 FROM warehouses warehouse
 JOIN branches branch ON branch.id=warehouse.branch_id AND branch.company_id=$8
 JOIN suppliers supplier ON supplier.id=$2 AND (supplier.company_id=$8 OR supplier.company_id IS NULL)
@@ -60,7 +60,7 @@ WHERE o.id = @po_id AND o.company_id = @company_id::bigint AND p.id = @product_i
 
 -- name: UpdateDraftPO :execrows
 -- No row when it is no draft any more, or the supplier or warehouse belongs to another company.
-UPDATE pos o SET supplier_id = s.id, currency = @currency, expected_date = @expected_date, expected_warehouse_id = w.id, note = @note, is_service = @is_service
+UPDATE pos o SET supplier_id = s.id, currency = @currency, expected_date = @expected_date, expected_warehouse_id = w.id, note = @note, is_service = @is_service, changed_by = NULLIF(@changed_by::bigint, 0)
 FROM suppliers s, warehouses w JOIN branches b ON b.id = w.branch_id
 WHERE o.id = @id AND o.company_id = @company_id::bigint AND o.status = 'DRAFT'
   AND s.id = @supplier_id AND (s.company_id = o.company_id OR s.company_id IS NULL) AND w.id = @warehouse_id AND b.company_id = o.company_id;

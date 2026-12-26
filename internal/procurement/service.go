@@ -69,6 +69,7 @@ type Service struct {
 	idempotency    *shared.IdempotencyStore
 	integration    IntegrationHandler
 	rates          RateResolver
+	contracts      Contracts
 }
 
 // RateResolver returns what one unit of a currency is worth in the base
@@ -245,6 +246,11 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, companyID, poID, acto
 			return err
 		} else if order.Currency != po.Currency || !slices.Equal(now, lines) {
 			return ErrInvalidState
+		}
+		if s.contracts != nil {
+			if err := s.contracts.Submitted(ctx, tx.PGXTx(), companyID, poID, actorID); err != nil {
+				return err
+			}
 		}
 		if s.approvalEngine != nil {
 			var owner *int64

@@ -126,16 +126,16 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 		var contractID int64
 		err := tx.QueryRow(ctx, `
 			INSERT INTO supplier_contracts (
-				company_id, supplier_id, version, status, currency,
+				company_id, supplier_id, number, version, status, currency,
 				effective_from, effective_to, payment_terms, incoterms, renewal_notice_days,
-				created_by, approved_by, approved_at, note, created_at, updated_at
+				created_by, changed_by, approved_by, approved_at, note, created_at, updated_at
 			) VALUES (
-				$1, $2, 1, 'ACTIVE', 'IDR',
+				$1, $2, 'CTR-2601-00001', 1, 'ACTIVE', 'IDR',
 				$3, $4, 'Net 30 Days', 'DDP Jakarta Factory', 30,
-				$5, $6, '2026-01-02 10:00:00+07', 'Master Volume Agreement 2026 for PCB Mainboards',
+				$5, $5, $6, '2026-01-02 10:00:00+07', 'Master Volume Agreement 2026 for PCB Mainboards',
 				'2026-01-02 08:00:00+07', '2026-01-02 10:00:00+07'
 			)
-			ON CONFLICT (company_id, supplier_id, version) DO UPDATE SET
+			ON CONFLICT (company_id, number, version) DO UPDATE SET
 				status = EXCLUDED.status,
 				effective_from = EXCLUDED.effective_from,
 				effective_to = EXCLUDED.effective_to,

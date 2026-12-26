@@ -135,6 +135,39 @@ sebelum dokumen terakhir pesanan, dan periodenya harus terbuka.
 Barang yang datang tanpa pesanan belum dapat ditagih di dalam program; catat tagihan pemasoknya tanpa
 penerimaan, dan bersihkan penerimaannya.
 
+## Kontrak pemasok
+
+`/procurement/contracts` (tidak ada di profil `v0.10-core`, yang tetap hanya menjawab program dengan
+JSON). Kontrak menyebut pemasok, mata uang, masa berlaku, hari pemberitahuan, dan untuk setiap produk:
+harga, mulai jumlah berapa harga itu berlaku, lama pengiriman, jumlah atau nilai yang disepakati, dan
+toleransi harga. Dokumen yang ditandatangani disebut dengan nomornya di pustaka dokumen.
+
+| Langkah | Izin (`procurement.contract.*`) |
+| --- | --- |
+| Melihat | `view` |
+| Membuat, mengubah draf, membatalkan draf, membuat versi baru | `create` atau `manage` |
+| Mengajukan | `submit` atau `manage` |
+| Menyetujui atau mengembalikan dengan alasan | `approve`; bukan yang membuat atau terakhir mengubahnya, administrator pun tidak |
+| Mengakhiri dengan alasan | `terminate` atau `manage` |
+
+- **Versi baru** menyalin kontrak yang berlaku menjadi draf dengan nomor yang sama. Setelah disetujui,
+  versi lama berakhir sehari sebelum versi baru mulai.
+- **Pesanan** mengambil harga dan hari pengiriman dari kontrak pemasoknya saat produk dipilih, juga jika
+  harganya dikosongkan. Jika beberapa kontrak berlaku, yang bermata uang sama dan paling baru mulai
+  yang dipakai; harga bertingkat dipilih menurut jumlah produk itu dalam seluruh pesanan.
+- **Selisih**: pesanan yang lebih mahal dari harga kontrak ditambah toleransinya, atau dibeli dari
+  pemasok lain padahal ada kontrak untuk produk dan jumlah itu, mengatakannya di halamannya. Mata uang
+  yang berbeda dibandingkan dalam mata uang perusahaan menurut kurs hari itu.
+- **Aturan perusahaan** ada di `/procurement/settings` (izin `approvals.policy.admin`): *jangan
+  dibandingkan*, *peringatkan* (bawaan: pesanan disetujui hanya setelah seseorang menerima selisihnya
+  dengan alasan), atau *hentikan* (pesanan seperti itu tidak dapat diajukan). Yang menerima selisih
+  memerlukan `procurement.variance.approve` dan bukan yang menulis atau mengajukan pesanan itu. Aturan
+  ini berlaku saat pesanan diajukan; persetujuan ditolak juga dari `/approvals`.
+- `/procurement/differences` memuat pesanan yang menunggu selisihnya diterima, dan yang sudah.
+- Halaman kontrak menunjukkan berapa dari jumlah atau nilai yang disepakati sudah dipesan, dari semua
+  versi. Pesanan dihitung sejak diajukan; yang ditutup dihitung sebanyak yang diterima. Memesan lebih
+  dari yang disepakati ditandai dan tidak dicegah.
+
 ## Pencocokan faktur
 
 Halaman `/finance/ap/matching/{id}` (tidak ada di profil `v0.10-core`) membandingkan faktur

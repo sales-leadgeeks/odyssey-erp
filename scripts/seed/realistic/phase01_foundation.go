@@ -173,6 +173,8 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"tax.view", "tax.config.manage", "tax.period.lock", "tax.document.correct", "tax.report.export",
 					"payroll.view", "payroll.post", "payroll.policy.admin", "payroll.payslip.manager",
 					"report.view", "master.view", "procurement.view", "sales.customer.view",
+					// Decides about contracts, and accepts orders that differ from them.
+					"procurement.contract.view", "procurement.contract.approve", "procurement.variance.view", "procurement.variance.approve",
 				},
 			},
 			{
@@ -194,7 +196,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 				permissions: []string{
 					"procurement.view", "procurement.edit",
 					"procurement.rfq.view", "procurement.rfq.manage", "procurement.rfq.award",
-					"procurement.contract.view", "procurement.contract.manage",
+					"procurement.contract.view", "procurement.contract.manage", "procurement.variance.view",
 					"procurement.supplier_rating.view", "procurement.supplier_rating.manage",
 					"procurement.return.view", "procurement.return.create", "procurement.return.post", "procurement.return.void",
 					"finance.ap.view", "finance.ap.debit_note.view",

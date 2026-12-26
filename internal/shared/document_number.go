@@ -25,6 +25,7 @@ var (
 	PurchaseOrderNumbers   = DocumentSeries{Table: "pos", Column: "number", Prefix: "PO"}
 	GoodsReceiptNumbers    = DocumentSeries{Table: "grns", Column: "number", Prefix: "GRN"}
 	RFQNumbers             = DocumentSeries{Table: "rfqs", Column: "number", Prefix: "RFQ"}
+	ContractNumbers        = DocumentSeries{Table: "supplier_contracts", Column: "number", Prefix: "CTR"}
 	GoodsReturnNumbers     = DocumentSeries{Table: "goods_return_grns", Column: "number", Prefix: "GRN-RET"}
 	StockAdjustmentNumbers = DocumentSeries{Table: "inventory_adjustments", Column: "number", Prefix: "ADJ"}
 	StockTakeNumbers       = DocumentSeries{Table: "inventory_stock_takes", Column: "number", Prefix: "ST"}

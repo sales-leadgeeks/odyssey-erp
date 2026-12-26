@@ -477,7 +477,7 @@ var recordForms = []recordForm{
 		"ticket_id":      ownedBy("pos_tickets"),
 		"warehouse_id":   ownerOfWarehouse,
 	}},
-	{"/procurement", []string{"procurement"}, map[string]string{
+	{"/procurement", []string{"procurement", "procurement/sourcing"}, map[string]string{
 		"bid_line_id":           ownerOfBidLine,
 		"contract_id":           ownedBy("supplier_contracts"),
 		"expected_warehouse_id": ownerOfWarehouse,
@@ -541,18 +541,19 @@ var recordForms = []recordForm{
 // otherFields holds the ids that recordAccess leaves alone, by module and
 // name, or by name for all modules, each with the reason.
 var otherFields = map[string]string{
-	"qms/http product":    "a code or a name, looked up among the products of the company",
-	"company_id":          "the workspace; whoever reads it checks the user's assignment",
-	"id":                  "the record that the body describes, new ones have none",
-	"actor_id":            "a user",
-	"owner_id":            "a user",
-	"user_id":             "a user",
-	"role_id":             "a role",
-	"tax_id":              "a tax rate, which companies share, or a taxpayer number",
-	"withholding_type_id": "a kind of tax, which companies share",
-	"gl_account":          "an account number; the freight posting that would read it is not wired up",
-	"base_period_id":      "the calendar, which companies share: a period exists once by its dates",
-	"compare_period_id":   "see base_period_id",
+	"qms/http product":             "a code or a name, looked up among the products of the company",
+	"procurement/sourcing product": "as that of qms",
+	"company_id":                   "the workspace; whoever reads it checks the user's assignment",
+	"id":                           "the record that the body describes, new ones have none",
+	"actor_id":                     "a user",
+	"owner_id":                     "a user",
+	"user_id":                      "a user",
+	"role_id":                      "a role",
+	"tax_id":                       "a tax rate, which companies share, or a taxpayer number",
+	"withholding_type_id":          "a kind of tax, which companies share",
+	"gl_account":                   "an account number; the freight posting that would read it is not wired up",
+	"base_period_id":               "the calendar, which companies share: a period exists once by its dates",
+	"compare_period_id":            "see base_period_id",
 
 	"tax unit_id":                               "units, which companies share; tax asks for the right to change what they share",
 	"accounting/journals period_id":             "see base_period_id",

@@ -105,6 +105,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/portal"
 	"github.com/odyssey-erp/odyssey-erp/internal/pos"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement/sourcing"
 	"github.com/odyssey-erp/odyssey-erp/internal/projects"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	qmshttp "github.com/odyssey-erp/odyssey-erp/internal/qms/http"
@@ -616,10 +617,12 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		procurementHandler.OfferOrderPages()
 		inventoryHandler.OfferLots(inventoryRepo)
+		suppliers := sourcing.NewService(dbpool, rates)
+		procurementService.SetContracts(suppliers)
+		approvalRepo.SetCheck("PO", suppliers.MayApprove)
+		procurementHandler.OfferSuppliers(sourcing.NewHandler(logger, suppliers, formChoices, templates, rbacMiddleware).MountRoutes)
 	}
-	procurementHandler.SetSourcingService(sourcingService)
-	procurementHandler.SetContractService(procurement.NewContractService(dbpool))
-	procurementHandler.SetScorecardService(procurement.NewScorecardService(dbpool))
+	procurementHandler.ServePrograms(sourcingService, procurement.NewContractService(dbpool), procurement.NewScorecardService(dbpool))
 
 	salesService := sales.NewService(dbpool)
 	salesService.Orders.SetRates(rates)

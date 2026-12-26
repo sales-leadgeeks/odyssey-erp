@@ -1,0 +1,78 @@
+{{ define "pages/procurement/contract.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $c := .Data.C }}{{ $can := .Data.Can }}{{ $mine := .Data.Mine }}{{ $csrf := .CSRFToken }}{{ $path := printf "/procurement/contracts/%d" $c.ID }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title" data-verbatim>{{ $c.Number }}</h1>
+            <p class="page-subtitle"><span data-verbatim>{{ $c.Supplier }}</span> · <span>versi / version</span> {{ $c.Version }} {{ template "partials/procurement/contract_status.html" $c.Status }}</p>
+        </div>
+        <div class="page-header__actions">
+            <a class="btn btn--secondary" href="/procurement/contracts">Semua kontrak / All contracts</a>
+            {{ if and (eq $c.Status "DRAFT") $can.Create }}<a class="btn btn--secondary" href="{{ $path }}/edit">Ubah / Edit</a>
+            <form method="post" action="{{ $path }}/cancel" class="inline-form" data-confirm="Batalkan draf ini? / Cancel this draft?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><button type="submit" class="btn btn--danger">Batalkan / Cancel</button></form>{{ end }}
+            {{ if and (eq $c.Status "DRAFT") $can.Submit }}<form method="post" action="{{ $path }}/submit" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><button type="submit" class="btn btn--primary">Ajukan / Submit</button></form>{{ end }}
+            {{ if and (eq $c.Status "ACTIVE") $can.Create }}<form method="post" action="{{ $path }}/versions" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Versi baru / New version</button></form>{{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        {{ if and (eq $c.Status "DRAFT") $c.StateNote }}<div class="alert alert--warning mb-6" role="status"><span>Dikembalikan oleh / Sent back by</span> <span data-verbatim>{{ $c.Mover }}: {{ $c.StateNote }}</span></div>{{ end }}
+        {{ if eq $c.Status "APPROVAL" }}
+        {{ if and $can.Approve (not $mine) }}
+        <section class="card p-4 mb-6" aria-labelledby="decision">
+            <h2 class="card__title" id="decision">Keputusan / Decision</h2>
+            <div class="button-group mt-4">
+                <form method="post" action="{{ $path }}/approve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><button type="submit" class="btn btn--primary">Setujui / Approve</button></form>
+                <form method="post" action="{{ $path }}/reject" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--danger">Kembalikan / Send back</button></form>
+            </div>
+        </section>
+        {{ else if $mine }}<div class="alert alert--info mb-6" role="status">Orang lain memutuskan kontrak ini, karena Anda yang membuat atau terakhir mengubahnya. / Somebody else decides about this contract, because you made it or changed it last.</div>{{ end }}
+        {{ end }}
+        <section class="card p-4 mb-6">
+            <dl class="form-grid">
+                <div><dt class="form-label">Berlaku / Counts</dt><dd>{{ formatDate $c.EffectiveFrom }} – {{ if $c.EffectiveTo.Valid }}{{ formatDate $c.EffectiveTo }}{{ else }}<span>tanpa akhir / no end</span>{{ end }}</dd></div>
+                <div><dt class="form-label">Pemberitahuan / Notice</dt><dd><span>{{ $c.RenewalNoticeDays }} hari sebelum berakhir / {{ $c.RenewalNoticeDays }} days before the end</span></dd></div>
+                <div><dt class="form-label">Mata uang / Currency</dt><dd data-verbatim>{{ $c.Currency }}</dd></div>
+                {{ if $c.PaymentTerms }}<div><dt class="form-label">Syarat pembayaran / Terms of payment</dt><dd data-verbatim>{{ $c.PaymentTerms }}</dd></div>{{ end }}
+                {{ if $c.Incoterms }}<div><dt class="form-label">Syarat penyerahan / Terms of delivery</dt><dd data-verbatim>{{ $c.Incoterms }}</dd></div>{{ end }}
+                {{ if $c.Document }}<div><dt class="form-label">Dokumen / Document</dt><dd>{{ if pathAllowed "GET /documents/library/{id}" }}<a href="/documents/library/{{ $c.DocumentID.Int64 }}" data-verbatim>{{ $c.Document }}</a>{{ else }}<span data-verbatim>{{ $c.Document }}</span>{{ end }}</dd></div>{{ end }}
+                {{ if $c.Note }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $c.Note }}</dd></div>{{ end }}
+                <div><dt class="form-label">Dibuat / Made</dt><dd><span data-verbatim>{{ $c.Maker }}</span>, <span>{{ formatDate $c.CreatedAt }}</span></dd></div>
+                {{ if and $c.ChangedBy.Valid (ne $c.ChangedBy.Int64 $c.CreatedBy) }}<div><dt class="form-label">Terakhir diubah / Last changed</dt><dd data-verbatim>{{ $c.Changer }}</dd></div>{{ end }}
+                {{ if $c.ApprovedAt.Valid }}<div><dt class="form-label">Disetujui / Approved</dt><dd><span data-verbatim>{{ $c.Approver }}</span>, <span>{{ formatDate $c.ApprovedAt }}</span></dd></div>{{ end }}
+                {{ if eq $c.Status "TERMINATED" }}<div><dt class="form-label">Diakhiri / Terminated</dt><dd><span data-verbatim>{{ $c.Mover }}</span>, <span>{{ formatDate $c.TerminatedAt }}</span>{{ if $c.StateNote }}: <span data-verbatim>{{ $c.StateNote }}</span>{{ end }}</dd></div>{{ end }}
+                {{ if gt (len $c.Versions) 1 }}<div><dt class="form-label">Versi / Versions</dt><dd>{{ range $c.Versions }}<div>{{ if eq .ID $c.ID }}<strong>{{ .Version }}</strong>{{ else }}<a href="/procurement/contracts/{{ .ID }}">{{ .Version }}</a>{{ end }} · {{ formatDate .EffectiveFrom }} {{ template "partials/procurement/contract_status.html" .Status }}</div>{{ end }}</dd></div>{{ end }}
+            </dl>
+        </section>
+        <section class="card p-4 mb-6" aria-labelledby="lines">
+            <h2 class="card__title" id="lines">Produk dan harga / Products and prices</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="lines">
+                <thead><tr><th scope="col">Produk / Product</th><th scope="col" class="numeric-right">Harga satuan / Unit price</th><th scope="col" class="numeric-right">Mulai jumlah / From quantity</th><th scope="col" class="numeric-right">Hari kirim / Days of delivery</th><th scope="col" class="numeric-right">Toleransi / Tolerance</th></tr></thead>
+                <tbody>{{ range $c.Lines }}<tr><td data-verbatim>{{ .Name }}<br><small class="text-muted">{{ .Sku }}</small></td><td class="numeric-right">{{ $c.Currency }} {{ formatQuantity .Price }}</td><td class="numeric-right">{{ formatQuantity .FromQuantity }} <span data-verbatim>{{ .Unit }}</span></td><td class="numeric-right">{{ .Days }}</td><td class="numeric-right">{{ formatQuantity .Tolerance }}%</td></tr>
+                {{ else }}<tr><td colspan="5" class="table-empty">Belum ada baris / No lines yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card p-4 mb-6" aria-labelledby="bought">
+            <h2 class="card__title" id="bought">Yang sudah dipesan / What has been ordered</h2>
+            <p class="mt-4 text-muted">Dari pesanan yang diajukan di bawah semua versi kontrak ini. Pesanan yang ditutup dihitung sebanyak yang diterima. / From orders submitted under all versions of this contract. An order that was closed counts for what arrived.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="bought">
+                <thead><tr><th scope="col">Produk / Product</th><th scope="col" class="numeric-right">Disepakati / Agreed</th><th scope="col" class="numeric-right">Dipesan / Ordered</th><th scope="col" class="numeric-right">Bagian / Share</th><th scope="col" class="numeric-right">Pesanan / Orders</th></tr></thead>
+                <tbody>{{ range $c.Bought }}<tr><td data-verbatim>{{ .Name }}<br><small class="text-muted">{{ .Sku }}</small></td>
+                    <td class="numeric-right">{{ if not .Agreed }}—{{ else if .Amount }}{{ formatCurrency $c.Currency .Agreed }}{{ else }}{{ formatQuantity .Agreed }} <span data-verbatim>{{ .Unit }}</span>{{ end }}</td>
+                    <td class="numeric-right">{{ if .Amount }}{{ formatCurrency $c.Currency .Quantity }}{{ else }}{{ formatQuantity .Quantity }} <span data-verbatim>{{ .Unit }}</span>{{ end }}{{ if .Others }}<br><small class="text-muted">tanpa yang bermata uang lain / without those in another currency</small>{{ end }}</td>
+                    <td class="numeric-right">{{ if .Percent }}{{ formatQuantity .Percent }}%{{ if .Over }} <span class="badge badge--warning">Melebihi / Over</span>{{ end }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ .Orders }}</td></tr>
+                {{ else }}<tr><td colspan="5" class="table-empty">Belum ada baris / No lines yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if $c.Orders }}<p class="mt-4"><span>Pesanan / Orders:</span> {{ range $i, $o := $c.Orders }}{{ if $i }}, {{ end }}{{ if $can.Orders }}<a href="/procurement/pos/{{ $o.ID }}" data-verbatim>{{ $o.Number }}</a>{{ else }}<span data-verbatim>{{ $o.Number }}</span>{{ end }}{{ end }}</p>{{ end }}
+        </section>
+        {{ if and (eq $c.Status "ACTIVE") $can.Terminate }}
+        <section class="card p-4 mb-6" aria-labelledby="end">
+            <h2 class="card__title" id="end">Akhiri kontrak / End the contract</h2>
+            <p class="mt-4">Kontrak langsung tidak berlaku untuk pesanan baru. Ini tidak dapat dibatalkan. / The contract stops counting for new orders at once. This cannot be undone.</p>
+            <form method="post" action="{{ $path }}/terminate" class="inline-form mt-4" data-confirm="Akhiri kontrak ini? / End this contract?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $c.Seen }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--danger">Akhiri / End it</button></form>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

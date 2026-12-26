@@ -7,14 +7,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
-	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-// ContractRepository handles database operations for supplier contracts
+// ContractRepository holds what v0.10-core does with contracts, scorecards and differences, for programs. Every other
+// release has the pages of package sourcing instead.
 type ContractRepository struct {
 	db *pgxpool.Pool
 }
@@ -46,20 +45,24 @@ func (r *ContractRepository) CreateContract(ctx context.Context, input CreateCon
 		if err != nil {
 			return err
 		}
+		number, err := shared.NextDocumentNumber(ctx, tx, shared.ContractNumbers, input.CompanyID, time.Now())
+		if err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO supplier_contracts (
-				company_id, supplier_id, version, status, currency,
+				company_id, supplier_id, number, version, status, currency,
 				effective_from, effective_to, payment_terms, incoterms,
-				renewal_notice_days, created_by, note, created_at, updated_at
+				renewal_notice_days, created_by, changed_by, note, created_at, updated_at
 			) VALUES (
-				$1, $2,
+				$1, $2, $11,
 				(SELECT COALESCE(MAX(version), 0) + 1 FROM supplier_contracts WHERE company_id = $1 AND supplier_id = $2),
-				'DRAFT', $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW()
+				'DRAFT', $3, $4, $5, $6, $7, $8, $9, $9, $10, NOW(), NOW()
 			)
 			RETURNING id
 		`, input.CompanyID, input.SupplierID, input.Currency, input.EffectiveFrom,
 			input.EffectiveTo, input.PaymentTerms, input.Incoterms,
-			input.RenewalNoticeDays, input.CreatedBy, input.Note).Scan(&id); err != nil {
+			input.RenewalNoticeDays, input.CreatedBy, input.Note, number).Scan(&id); err != nil {
 			return err
 		}
 		for _, line := range input.PriceLines {
@@ -82,7 +85,7 @@ func (r *ContractRepository) GetContract(ctx context.Context, companyID, contrac
 	err := r.db.QueryRow(ctx, `
 		SELECT id, company_id, supplier_id, version, status, currency,
 		       effective_from, effective_to, payment_terms, incoterms,
-		       renewal_notice_days, expiry_notification_sent,
+		       renewal_notice_days, COALESCE(notice_for = effective_to, FALSE),
 		       created_by, approved_by, approved_at, terminated_at, note,
 		       created_at, updated_at
 		FROM supplier_contracts
@@ -130,50 +133,6 @@ func (r *ContractRepository) UpdateContractStatus(ctx context.Context, companyID
 	return nil
 }
 
-// ListActiveContracts retrieves all active contracts for a supplier
-func (r *ContractRepository) ListActiveContracts(ctx context.Context, companyID, supplierID int64) ([]SupplierContract, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT id, company_id, supplier_id, version, status, currency,
-		       effective_from, effective_to, payment_terms, incoterms,
-		       renewal_notice_days, expiry_notification_sent,
-		       created_by, approved_by, approved_at, terminated_at, note,
-		       created_at, updated_at
-		FROM supplier_contracts
-		WHERE company_id = $1 AND supplier_id = $2 AND status = 'ACTIVE'
-		  AND effective_from <= CURRENT_DATE
-		  AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
-		ORDER BY version DESC
-	`, companyID, supplierID)
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to list active contracts: %w", err)
-	}
-	defer rows.Close()
-
-	var contracts []SupplierContract
-	for rows.Next() {
-		var c SupplierContract
-		err := rows.Scan(
-			&c.ID, &c.CompanyID, &c.SupplierID, &c.Version,
-			&c.Status, &c.Currency, &c.EffectiveFrom, &c.EffectiveTo,
-			&c.PaymentTerms, &c.Incoterms, &c.RenewalNoticeDays,
-			&c.ExpiryNotificationSent, &c.CreatedBy, &c.ApprovedBy,
-			&c.ApprovedAt, &c.TerminatedAt, &c.Note,
-			&c.CreatedAt, &c.UpdatedAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan contract: %w", err)
-		}
-		contracts = append(contracts, c)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating contracts: %w", err)
-	}
-
-	return contracts, nil
-}
-
 // ListContracts returns company-scoped contract headers for the procurement
 // workbench. Optional filters use zero/empty sentinels so callers do not have
 // to build SQL and tenant isolation remains part of the repository contract.
@@ -191,7 +150,7 @@ func (r *ContractRepository) ListContracts(ctx context.Context, companyID, suppl
 	rows, err := r.db.Query(ctx, `
 		SELECT id, company_id, supplier_id, version, status, currency,
 		       effective_from, effective_to, payment_terms, incoterms,
-		       renewal_notice_days, expiry_notification_sent,
+		       renewal_notice_days, COALESCE(notice_for = effective_to, FALSE),
 		       created_by, approved_by, approved_at, terminated_at, note,
 		       created_at, updated_at
 		FROM supplier_contracts
@@ -299,19 +258,10 @@ func (r *ContractRepository) GetContractPriceLines(ctx context.Context, contract
 	return lines, nil
 }
 
-// InsertContractPriceLine adds a price tier to a contract
-func (r *ContractRepository) InsertContractPriceLine(ctx context.Context, companyID int64, line ContractPriceLineInput) error {
-	return insertContractPriceLine(ctx, r.db, companyID, line)
-}
-
-type contractExecer interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
 // insertContractPriceLine only accepts products the contract's company can
 // use: its own or the shared ones.
-func insertContractPriceLine(ctx context.Context, db contractExecer, companyID int64, line ContractPriceLineInput) error {
-	tag, err := db.Exec(ctx, `
+func insertContractPriceLine(ctx context.Context, tx pgx.Tx, companyID int64, line ContractPriceLineInput) error {
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO contract_price_lines (
 			contract_id, product_id, min_quantity, unit_price, tax_rate,
 			lead_time_days, moq
@@ -329,119 +279,6 @@ func insertContractPriceLine(ctx context.Context, db contractExecer, companyID i
 		return ErrContractReference
 	}
 	return nil
-}
-
-// GetApplicablePriceLine retrieves the matching price tier for a product and quantity
-func (r *ContractRepository) GetApplicablePriceLine(ctx context.Context, contractID, productID int64, qty accountingmoney.Money) (*ContractPriceLine, error) {
-	var line ContractPriceLine
-	var minQtyStr, moqStr, unitPriceStr, taxRateStr string
-
-	err := r.db.QueryRow(ctx, `
-		SELECT id, contract_id, product_id, min_quantity, unit_price, tax_rate,
-		       lead_time_days, moq
-		FROM contract_price_lines
-		WHERE contract_id = $1 AND product_id = $2 AND min_quantity <= $3
-		ORDER BY min_quantity DESC
-		LIMIT 1
-	`, contractID, productID, qty.String()).Scan(
-		&line.ID, &line.ContractID, &line.ProductID, &minQtyStr, &unitPriceStr, &taxRateStr,
-		&line.LeadTimeDays, &moqStr,
-	)
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to get applicable price line: %w", err)
-	}
-
-	line.MinQuantity, _ = accountingmoney.Parse(minQtyStr, 4)
-	line.UnitPrice, _ = accountingmoney.Parse(unitPriceStr, 4)
-	line.TaxRate, _ = accountingmoney.Parse(taxRateStr, 2)
-	line.MOQ, _ = accountingmoney.Parse(moqStr, 4)
-
-	return &line, nil
-}
-
-// RecordPriceHistory records an immutable price observation
-func (r *ContractRepository) RecordPriceHistory(ctx context.Context, input RecordPriceHistoryInput) (int64, error) {
-	var id int64
-	var fxRateStr *string
-	if input.FXRate != nil {
-		s := input.FXRate.String()
-		fxRateStr = &s
-	}
-
-	err := r.db.QueryRow(ctx, `
-		INSERT INTO price_history (
-			company_id, supplier_id, product_id, source_type, source_id,
-			currency, unit_price, quantity, tax_rate, moq, lead_time_days,
-			fx_rate, base_currency_price, observation_date, note, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW())
-		RETURNING id
-	`, input.CompanyID, input.SupplierID, input.ProductID, string(input.SourceType), input.SourceID,
-		input.Currency, input.UnitPrice.String(), input.Quantity.String(), input.TaxRate.String(),
-		input.MOQ.String(), input.LeadTimeDays, fxRateStr, nil, time.Now(), input.Note).Scan(&id)
-
-	if err != nil {
-		return 0, fmt.Errorf("failed to record price history: %w", err)
-	}
-	return id, nil
-}
-
-// ListPriceHistory retrieves price observations for a supplier/product combination
-func (r *ContractRepository) ListPriceHistory(ctx context.Context, companyID, supplierID, productID int64, limit int) ([]PriceHistory, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT id, company_id, supplier_id, product_id, source_type, source_id,
-		       currency, unit_price, quantity, tax_rate, moq, lead_time_days,
-		       fx_rate, base_currency_price, observation_date, note, created_at
-		FROM price_history
-		WHERE company_id = $1 AND supplier_id = $2 AND product_id = $3
-		ORDER BY observation_date DESC
-		LIMIT $4
-	`, companyID, supplierID, productID, limit)
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to list price history: %w", err)
-	}
-	defer rows.Close()
-
-	var records []PriceHistory
-	for rows.Next() {
-		var ph PriceHistory
-		var sourceTypeStr string
-		var unitPriceStr, qtyStr, taxRateStr, moqStr string
-		var fxRateStr, baseCurrencyPriceStr *string
-
-		err := rows.Scan(
-			&ph.ID, &ph.CompanyID, &ph.SupplierID, &ph.ProductID, &sourceTypeStr, &ph.SourceID,
-			&ph.Currency, &unitPriceStr, &qtyStr, &taxRateStr, &moqStr, &ph.LeadTimeDays,
-			&fxRateStr, &baseCurrencyPriceStr, &ph.ObservationDate, &ph.Note, &ph.CreatedAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan price history: %w", err)
-		}
-
-		ph.SourceType = PriceHistorySource(sourceTypeStr)
-		ph.UnitPrice, _ = accountingmoney.Parse(unitPriceStr, 4)
-		ph.Quantity, _ = accountingmoney.Parse(qtyStr, 4)
-		ph.TaxRate, _ = accountingmoney.Parse(taxRateStr, 2)
-		ph.MOQ, _ = accountingmoney.Parse(moqStr, 4)
-
-		if fxRateStr != nil {
-			fx, _ := accountingmoney.Parse(*fxRateStr, 6)
-			ph.FXRate = &fx
-		}
-		if baseCurrencyPriceStr != nil {
-			bcp, _ := accountingmoney.Parse(*baseCurrencyPriceStr, 4)
-			ph.BaseCurrencyPrice = &bcp
-		}
-
-		records = append(records, ph)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating price history: %w", err)
-	}
-
-	return records, nil
 }
 
 // CreateScorecard creates a new supplier scorecard
@@ -528,67 +365,6 @@ func (r *ContractRepository) PublishScorecard(ctx context.Context, companyID, sc
 	return nil
 }
 
-// GetLatestPublishedScorecard returns the latest immutable scorecard for a
-// supplier within a company. Drafts are intentionally excluded from supplier
-// performance consumers.
-func (r *ContractRepository) GetLatestPublishedScorecard(ctx context.Context, companyID, supplierID int64) (*SupplierScorecard, error) {
-	var id int64
-	err := r.db.QueryRow(ctx, `
-		SELECT id
-		FROM supplier_scorecards
-		WHERE company_id = $1 AND supplier_id = $2 AND status = 'PUBLISHED'
-		ORDER BY period_end DESC, version DESC
-		LIMIT 1
-	`, companyID, supplierID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to find latest published scorecard: %w", err)
-	}
-	return r.GetScorecard(ctx, companyID, id)
-}
-
-// UpdateScorecardScores fills a draft scorecard while preserving its status.
-// The status predicate makes publication and calculation race-safe: published
-// scorecards cannot be changed after the reviewer has released them.
-func (r *ContractRepository) UpdateScorecardScores(
-	ctx context.Context,
-	companyID, scorecardID int64,
-	deliveryScore accountingmoney.Money, deliverySampleSize int,
-	qualityScore accountingmoney.Money, qualitySampleSize int,
-	priceScore accountingmoney.Money, priceSampleSize int,
-	rfqScore accountingmoney.Money, rfqSampleSize int,
-	reviewerScore, overallScore accountingmoney.Money,
-) error {
-	tag, err := r.db.Exec(ctx, `
-		UPDATE supplier_scorecards
-		SET delivery_otif_score = $2,
-		    delivery_otif_sample_size = $3,
-		    quality_score = $4,
-		    quality_sample_size = $5,
-		    price_adherence_score = $6,
-		    price_adherence_sample_size = $7,
-		    rfq_responsiveness_score = $8,
-		    rfq_responsiveness_sample_size = $9,
-		    reviewer_assessment_score = $10,
-		    overall_score = $11
-		WHERE id = $1 AND company_id = $12 AND status = 'DRAFT'
-	`, scorecardID,
-		deliveryScore.String(), deliverySampleSize,
-		qualityScore.String(), qualitySampleSize,
-		priceScore.String(), priceSampleSize,
-		rfqScore.String(), rfqSampleSize,
-		reviewerScore.String(), overallScore.String(), companyID)
-	if err != nil {
-		return fmt.Errorf("failed to update scorecard scores: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("scorecard %d was not found or is no longer a draft", scorecardID)
-	}
-	return nil
-}
-
 // CreatePOVariance records a purchase order variance exception
 func (r *ContractRepository) CreatePOVariance(ctx context.Context, input CreatePOVarianceInput) (int64, error) {
 	var id int64
@@ -660,52 +436,6 @@ func (r *ContractRepository) ApprovePOVariance(ctx context.Context, companyID, v
 		return ErrNotFound
 	}
 	return nil
-}
-
-func (r *ContractRepository) ListPOVariancesByPO(ctx context.Context, companyID, poID int64) ([]POContractVariance, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT id, company_id, po_id, po_line_id, contract_id,
-		       variance_type, variance_percentage, variance_reason,
-		       approval_status, approved_by, approved_at, note,
-		       created_at, updated_at
-		FROM po_contract_variances
-		WHERE po_id = $1 AND company_id = $2
-		ORDER BY po_line_id
-	`, poID, companyID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query variances: %w", err)
-	}
-	defer rows.Close()
-
-	var variances []POContractVariance
-	for rows.Next() {
-		var variance POContractVariance
-		var varianceTypeStr string
-		var variancePctStr *string
-
-		err := rows.Scan(
-			&variance.ID, &variance.CompanyID, &variance.POID, &variance.POLineID, &variance.ContractID,
-			&varianceTypeStr, &variancePctStr, &variance.VarianceReason,
-			&variance.ApprovalStatus, &variance.ApprovedBy, &variance.ApprovedAt, &variance.Note,
-			&variance.CreatedAt, &variance.UpdatedAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan variance: %w", err)
-		}
-
-		variance.VarianceType = VarianceType(varianceTypeStr)
-		if variancePctStr != nil {
-			pct, _ := accountingmoney.Parse(*variancePctStr, 2)
-			variance.VariancePercentage = &pct
-		}
-		variances = append(variances, variance)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("rows iteration error: %w", err)
-	}
-
-	return variances, nil
 }
 
 // ListPendingPOVariances returns only unresolved, company-scoped variance
@@ -789,48 +519,4 @@ func scanPOContractVariance(row rowScanner) (POContractVariance, error) {
 		variance.VariancePercentage = &pct
 	}
 	return variance, nil
-}
-
-func (r *ContractRepository) CalculateOTIFScore(ctx context.Context, companyID, supplierID int64, start, end time.Time) (int64, int64, error) {
-	queries := sqlc.New(r.db)
-	row, err := queries.CalculateOTIFScore(ctx, sqlc.CalculateOTIFScoreParams{
-		CompanyID:    pgtype.Int8{Int64: companyID, Valid: true},
-		SupplierID:   supplierID,
-		ReceivedAt:   pgtype.Timestamptz{Time: start, Valid: true},
-		ReceivedAt_2: pgtype.Timestamptz{Time: end, Valid: true},
-	})
-	return row.OntimeReceipts, row.TotalReceipts, err
-}
-
-func (r *ContractRepository) CalculateQualityScore(ctx context.Context, companyID, supplierID int64, start, end time.Time) (int64, int64, error) {
-	queries := sqlc.New(r.db)
-	row, err := queries.CalculateQualityScore(ctx, sqlc.CalculateQualityScoreParams{
-		CompanyID:    pgtype.Int8{Int64: companyID, Valid: true},
-		SupplierID:   supplierID,
-		ReceivedAt:   pgtype.Timestamptz{Time: start, Valid: true},
-		ReceivedAt_2: pgtype.Timestamptz{Time: end, Valid: true},
-	})
-	return row.AcceptedQty, row.AcceptedQty + row.RejectedQty, err
-}
-
-func (r *ContractRepository) CalculatePriceAdherenceScore(ctx context.Context, companyID, supplierID int64, start, end time.Time) (int64, int64, error) {
-	queries := sqlc.New(r.db)
-	row, err := queries.CalculatePriceAdherenceScore(ctx, sqlc.CalculatePriceAdherenceScoreParams{
-		CompanyID:   pgtype.Int8{Int64: companyID, Valid: true},
-		SupplierID:  supplierID,
-		CreatedAt:   pgtype.Timestamptz{Time: start, Valid: true},
-		CreatedAt_2: pgtype.Timestamptz{Time: end, Valid: true},
-	})
-	return row.CompliantPos, row.TotalPos, err
-}
-
-func (r *ContractRepository) CalculateRFQResponsivenessScore(ctx context.Context, companyID, supplierID int64, start, end time.Time) (int64, int64, error) {
-	queries := sqlc.New(r.db)
-	row, err := queries.CalculateRFQResponsivenessScore(ctx, sqlc.CalculateRFQResponsivenessScoreParams{
-		CompanyID:   companyID,
-		SupplierID:  supplierID,
-		CreatedAt:   pgtype.Timestamptz{Time: start, Valid: true},
-		CreatedAt_2: pgtype.Timestamptz{Time: end, Valid: true},
-	})
-	return row.RespondedRfqs, row.TotalRfqs, err
 }
