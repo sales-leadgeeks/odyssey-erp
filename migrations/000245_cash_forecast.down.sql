@@ -1,4 +1,5 @@
 ALTER TABLE finance_automation_settings DROP COLUMN contributions_due_day, DROP COLUMN withheld_tax_due_day, DROP COLUMN vat_due_day, DROP COLUMN forecast_overdue_days;
+DROP TABLE forecast_payment_answers;
 
 DROP INDEX idx_forecast_adjustments_scenario;
 ALTER TABLE forecast_adjustments
@@ -13,7 +14,7 @@ ALTER TABLE forecast_daily_buckets DROP COLUMN probable_outflow, DROP COLUMN pro
 DROP INDEX idx_forecast_runs_scenario;
 ALTER TABLE forecast_runs
     DROP CONSTRAINT forecast_runs_status_check, DROP CONSTRAINT forecast_runs_scenario_fkey,
-    DROP COLUMN remarks, DROP COLUMN lowest_on, DROP COLUMN lowest, DROP COLUMN started_by, DROP COLUMN as_of,
+    DROP COLUMN summed, DROP COLUMN remarks, DROP COLUMN lowest_on, DROP COLUMN lowest, DROP COLUMN started_by, DROP COLUMN as_of,
     ADD CONSTRAINT forecast_runs_scenario_id_fkey FOREIGN KEY (scenario_id) REFERENCES forecast_scenarios (id);
 DROP INDEX idx_forecast_source_lines_run;
 DROP INDEX idx_forecast_source_lines_bucket;

@@ -1,0 +1,41 @@
+{{ define "pages/finance/forecast/payments.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $manage := .Data.Manage }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Gaji, klaim, dan pembayaran ke pemasok tanpa rekening bank dari sebulan terakhir. Saldo rekening baru tahu tentangnya saat mutasi bank menunjukkannya; sampai saat itu prakiraan mengurangkannya dari saldo awal. / Payroll, claims and payments to suppliers without a bank account, of the last month. The balance of the account knows of them once the statement shows them; until then the forecast takes them off the opening balance.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/finance/forecasting">Prakiraan / Forecast</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-label="Pembayaran / Payments">
+            <p class="text-muted text-sm mb-4">Program mencari baris dengan jumlah yang sama, dari lima hari sebelum sampai 31 hari sesudah hari pembayarannya: satu baris, satu baris untuk setiap karyawan, klaim atau tagihan, atau semua yang keluar pada satu hari. Bila ia keliru, katakan di sini. / The program looks for rows of the same amount, from five days before the day of the payment to 31 days after it: one row, one for each employee, claim or invoice, or everything that left on one day. Where it is wrong, say so here.</p>
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th scope="col">Dibayar / Paid</th><th scope="col">Pembayaran / Payment</th><th scope="col">Di mutasi bank? / On the statement?</th><th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col" class="numeric-right">Dikurangkan / Taken off</th>{{ if $manage }}<th scope="col"><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
+                <tbody>{{ range .Data.Payments }}<tr>
+                    <td class="whitespace-nowrap">{{ formatDate .Day }}</td>
+                    <td>{{ if and .Link (pathAllowed .Link.Route) }}<a href="{{ .Link.Href }}" data-verbatim>{{ .Label }}</a>{{ else }}<span data-verbatim>{{ .Label }}</span>{{ end }}</td>
+                    <td>{{ if eq .State "SEEN" }}<span class="badge badge--success">Ada / Yes</span>
+                        {{- else if eq .State "ASSUMED" }}<span class="badge badge--warning">Dianggap ada / Assumed</span><br><span class="text-muted text-sm">Baris dengan jumlah ini dibukukan ke akun lain, atau ada di rekening lain / The row of this amount was booked to another account, or is on another bank account</span>
+                        {{- else if eq .State "PARTLY" }}<span class="badge badge--warning">Sebagian / In part</span>
+                        {{- else if eq .State "UNSEEN" }}<span class="badge badge--warning">Tidak ditemukan / Not found</span>
+                        {{- else }}<span class="badge badge--neutral">{{ if eq .State "YES" }}Ada / Yes{{ else }}Tidak ada / No{{ end }}</span><br><span class="text-muted text-sm"><span>kata / says</span> <span data-verbatim>{{ .SaidBy }}</span>, {{ formatDateTime .SaidAt }}</span>{{ end }}
+                        {{- if .Rows }}<br><span class="text-muted text-sm"><span>{{ .Rows }} baris, dari / {{ .Rows }} rows, from</span> {{ formatDate .FirstRow }}</span>{{ end }}</td>
+                    <td class="numeric-right whitespace-nowrap">{{ formatCurrency .Currency .Amount }}</td>
+                    <td class="numeric-right whitespace-nowrap">{{ if or (eq .State "SEEN") (eq .State "ASSUMED") (eq .State "YES") }}-{{ else }}{{ formatCurrency .Currency .Missing }}{{ end }}</td>
+                    {{ if $manage }}<td><form method="post" action="/finance/forecasting/payments" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="payment" value="{{ .Key }}">
+                        {{- if or (eq .State "YES") (eq .State "NO") }}<button type="submit" class="btn btn--secondary btn--sm" name="answer" value="undo">Batalkan jawaban / Undo the answer</button>
+                        {{- else if or (eq .State "SEEN") (eq .State "ASSUMED") }}<button type="submit" class="btn btn--secondary btn--sm" name="answer" value="no">Tidak ada di mutasi / It is not on the statement</button>
+                        {{- else }}<button type="submit" class="btn btn--secondary btn--sm" name="answer" value="yes">Ada di mutasi / It is on the statement</button>{{ end }}</form></td>{{ end }}
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Tidak ada pembayaran seperti itu / There are no such payments</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if or .Data.Earlier .Data.Later }}<p class="text-muted text-sm mt-4">{{ .Data.First }}–{{ .Data.Until }} <span>dari / of</span> {{ .Data.Count }}
+                {{ if .Data.Earlier }}<a class="btn btn--secondary btn--sm" href="/finance/forecasting/payments?page={{ sub .Data.Page 1 }}">Sebelumnya / Previous</a>{{ end }}
+                {{ if .Data.Later }}<a class="btn btn--secondary btn--sm" href="/finance/forecasting/payments?page={{ add .Data.Page 1 }}">Berikutnya / Next</a>{{ end }}</p>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

@@ -11,6 +11,7 @@
         <div class="page-header__actions flex-wrap">
             {{ if and .Data.Manage .Data.Enabled $f.Scenario.ID }}<form method="post" action="/finance/forecasting/refresh" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="scenario_id" value="{{ $f.Scenario.ID }}"><button type="submit" class="btn btn--primary">Perbarui sekarang / Refresh now</button></form>{{ end }}
             <a class="btn btn--secondary" href="/finance/forecasting/scenarios">Skenario / Scenarios</a>
+            <a class="btn btn--secondary" href="/finance/forecasting/payments">Pembayaran / Payments</a>
             <a class="btn btn--secondary" href="/finance/forecasting/compare?a={{ $f.Scenario.ID }}">Bandingkan / Compare</a>
             <a class="btn btn--secondary" href="/finance/forecasting/actuals?scenario={{ $f.Scenario.ID }}">Kenyataan / Actual</a>
         </div>
@@ -23,7 +24,7 @@
         {{ if .Data.Enabled }}<section class="card"><p>Belum ada prakiraan. Prakiraan dibuat setiap pagi, atau sekarang juga dengan tombol di atas. / There is no forecast yet. One is made every morning, or at once with the button above.</p></section>{{ end }}
         {{ else }}
         {{ if not $f.Fresh }}<div class="alert alert-warning" role="status"><span>Angka ini dari {{ formatDateTime $f.Run.CompletedAt }}, lebih dari sehari yang lalu. / These figures are of {{ formatDateTime $f.Run.CompletedAt }}, more than a day ago.</span></div>{{ end }}
-        {{ if $f.Outdated }}<div class="alert alert-warning" role="status">Penyesuaian skenario ini berubah sesudah prakiraan dibuat; perbarui untuk melihatnya. / The adjustments of this scenario have changed since the forecast was made; refresh it to see them.</div>{{ end }}
+        {{ if $f.Outdated }}<div class="alert alert-warning" role="status">Penyesuaian skenario ini berubah sesudah prakiraan dibuat, atau seseorang mengatakan sesuatu tentang pembayaran; perbarui untuk melihatnya. / The adjustments of this scenario have changed since the forecast was made, or somebody said something about a payment; refresh it to see that.</div>{{ end }}
         {{ if $f.Scenario.BelowSinceRun.Valid }}<div class="alert alert-warning" role="status"><span><span>Prakiraan ini turun di bawah batas skenarionya / This forecast falls below the limit of its scenario</span>: {{ formatCurrency $f.Rates.BaseCurrency $f.Scenario.WarnBelow }}</span></div>{{ end }}
         <form method="get" action="/finance/forecasting" class="card form-grid mb-6">
             <label class="form-group"><span class="form-label">Skenario / Scenario</span><select class="form-select" name="scenario">{{ range $f.Scenarios }}<option value="{{ .ID }}"{{ if eq .ID $f.Scenario.ID }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}</select></label>

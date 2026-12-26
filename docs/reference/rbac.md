@@ -160,7 +160,7 @@ the [v0.9.0 corrections](../releases/v0.9.0.md).
 |------------|-------------|
 | `finance.automation.manage` | Manage company automation settings and feature flags |
 | `finance.bank_feed.manage` | Manage bank-feed connections and synchronization |
-| `finance.forecast.view` / `finance.forecast.manage` | View or manage cash forecasts and adjustments |
+| `finance.forecast.view` / `finance.forecast.manage` | View or manage cash forecasts and adjustments; both show the total of each payroll run |
 | `finance.payment.propose` | Create or revise payment proposals |
 | `finance.payment.approve` | Approve or reject payment proposals |
 | `finance.payment.export` / `finance.payment.execute` | Export instructions or submit/confirm execution |

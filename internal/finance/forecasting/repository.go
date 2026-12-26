@@ -76,7 +76,10 @@ func (r *PGRepository) Complete(ctx context.Context, run ForecastRun, result Res
 		if err := q.NoteForecastLow(ctx, sqlc.NoteForecastLowParams{ID: run.ScenarioID, CompanyID: run.CompanyID, RunID: run.ID, Lowest: plain(result.Lowest)}); err != nil {
 			return err
 		}
-		return q.ForgetForecastRuns(ctx, sqlc.ForgetForecastRunsParams{CompanyID: run.CompanyID, ScenarioID: run.ScenarioID})
+		if err := q.ForgetForecastRuns(ctx, sqlc.ForgetForecastRunsParams{CompanyID: run.CompanyID, ScenarioID: run.ScenarioID}); err != nil {
+			return err
+		}
+		return q.SumUpForecastRuns(ctx, sqlc.SumUpForecastRunsParams{CompanyID: run.CompanyID, ScenarioID: run.ScenarioID, ID: run.ID})
 	})
 }
 

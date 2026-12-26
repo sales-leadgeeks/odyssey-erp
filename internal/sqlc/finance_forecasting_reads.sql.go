@@ -10,7 +10,7 @@ import (
 )
 
 const getLatestForecastRun = `-- name: GetLatestForecastRun :one
-SELECT id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at, as_of, started_by, lowest, lowest_on, remarks FROM forecast_runs 
+SELECT id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at, as_of, started_by, lowest, lowest_on, remarks, summed FROM forecast_runs 
 WHERE company_id = $1 AND scenario_id = $2
 ORDER BY created_at DESC, id DESC LIMIT 1
 `
@@ -37,6 +37,7 @@ func (q *Queries) GetLatestForecastRun(ctx context.Context, arg GetLatestForecas
 		&i.Lowest,
 		&i.LowestOn,
 		&i.Remarks,
+		&i.Summed,
 	)
 	return i, err
 }

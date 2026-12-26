@@ -19,9 +19,9 @@ func TestGetLatestForecastRunReturnsNewestRunRegardlessOfStatus(t *testing.T) {
 		WithArgs(int64(7), int64(3)).
 		WillReturnRows(pgxmock.NewRows([]string{
 			"id", "company_id", "scenario_id", "status", "fx_snapshot", "completed_at", "error_details", "created_at",
-			"as_of", "started_by", "lowest", "lowest_on", "remarks",
+			"as_of", "started_by", "lowest", "lowest_on", "remarks", "summed",
 		}).AddRow(int64(41), int64(7), int64(3), "INCOMPLETE", []byte(`{}`), nil, "source unavailable", createdAt,
-			createdAt, nil, nil, nil, []byte(`[]`)))
+			createdAt, nil, nil, nil, []byte(`[]`), false))
 
 	run, err := New(db).GetLatestForecastRun(context.Background(), GetLatestForecastRunParams{
 		CompanyID:  7,

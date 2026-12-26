@@ -62,6 +62,7 @@ func (h *Handler) MountPages(r chi.Router, require func(...string) func(http.Han
 		r.Get("/detail", p.detail)
 		r.Get("/compare", p.compare)
 		r.Get("/actuals", p.actuals)
+		r.Get("/payments", p.payments)
 		r.Get("/export.csv", p.exportCSV)
 		r.Get("/export.xlsx", p.exportXLSX)
 		r.Get("/scenarios", func(w http.ResponseWriter, r *http.Request) { p.scenarios(w, r, ScenarioForm{}, nil) })
@@ -70,6 +71,7 @@ func (h *Handler) MountPages(r chi.Router, require func(...string) func(http.Han
 	r.Group(func(r chi.Router) {
 		r.Use(require(shared.PermFinanceForecastManage))
 		r.Post("/refresh", p.refresh)
+		r.Post("/payments", p.answer)
 		r.Post("/scenarios", p.addScenario)
 		r.Post("/scenarios/{id}", p.changeScenario)
 		r.Post("/scenarios/{id}/remove", p.removeScenario)

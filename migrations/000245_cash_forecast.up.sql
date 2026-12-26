@@ -27,6 +27,8 @@ ALTER TABLE forecast_runs
     ADD COLUMN lowest_on DATE,
     -- What the figures leave out or cannot know: [{"code":"..","count":1,"amounts":{"IDR":"1.00"},"names":[".."]}]
     ADD COLUMN remarks JSONB NOT NULL DEFAULT '[]',
+    -- Its lines are only the sums of each day and kind: a later run of the scenario has gone well.
+    ADD COLUMN summed BOOLEAN NOT NULL DEFAULT FALSE,
     DROP CONSTRAINT forecast_runs_scenario_id_fkey,
     ADD CONSTRAINT forecast_runs_scenario_fkey FOREIGN KEY (company_id, scenario_id) REFERENCES forecast_scenarios (company_id, id) ON DELETE CASCADE,
     ADD CONSTRAINT forecast_runs_status_check CHECK (status IN ('PENDING', 'COMPLETED', 'INCOMPLETE', 'FAILED'));
@@ -49,6 +51,8 @@ ALTER TABLE forecast_source_lines
     ADD COLUMN due_on DATE,
     ADD COLUMN note TEXT NOT NULL DEFAULT '';
 
+-- An adjustment of nothing changes no forecast.
+DELETE FROM forecast_adjustments WHERE amount = 0;
 ALTER TABLE forecast_adjustments
     ADD COLUMN certainty TEXT NOT NULL DEFAULT 'PROBABLE' CHECK (certainty IN ('COMMITTED', 'PROBABLE')),
     ADD COLUMN every TEXT CHECK (every IN ('WEEK', 'MONTH')),
@@ -60,6 +64,16 @@ ALTER TABLE forecast_adjustments
 CREATE INDEX idx_forecast_adjustments_scenario ON forecast_adjustments (scenario_id, expected_date);
 
 SELECT keep_numbers_finite('forecast_scenarios'), keep_numbers_finite('forecast_runs'), keep_numbers_finite('forecast_daily_buckets');
+
+-- What people say about a payment when the program cannot tell whether the statement of the bank shows it.
+CREATE TABLE forecast_payment_answers (
+    company_id BIGINT NOT NULL REFERENCES companies (id) ON DELETE CASCADE,
+    payment TEXT NOT NULL, -- 'payroll:', 'claims:' or 'supplier:' and the number of the payment
+    on_statement BOOLEAN NOT NULL,
+    said_by BIGINT REFERENCES users (id) ON DELETE SET NULL,
+    said_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (company_id, payment)
+);
 
 -- What a company assumes. The days on which taxes are due are rules of the state: these are an assumption until the
 -- company has compared them with what holds for it. 31 is the last day of any month.

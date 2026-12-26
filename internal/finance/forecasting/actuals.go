@@ -37,10 +37,9 @@ type pastWeek struct {
 
 // came is what the books say about some days, $3 to $2, by kind and currency. Payments of customers, to suppliers, of
 // payroll and claims are counted where they are recorded, and money of the till when it arrives; what the bank accounts
-// show besides is tax when its journal touches an account of taxes. Rows that nobody has booked are a kind of their
-// own, and transfers between accounts of the company are none.
-const came = `WITH` + waitingRows + `,
-	base AS (SELECT base_currency AS currency FROM companies WHERE id=$1),
+// show besides is tax when its journal touches an account of taxes. Transfers between accounts of the company are none.
+// Rows that nobody has booked are a kind of their own, see weeksBefore.
+const came = `WITH base AS (SELECT base_currency AS currency FROM companies WHERE id=$1),
 	tax AS (SELECT account_id FROM tax_account_mappings WHERE company_id=$1 UNION SELECT account_id FROM tax_ledger_entries WHERE company_id=$1 UNION SELECT account_id FROM payroll_account_mappings WHERE company_id=$1 AND mapping_type IN ('PPH21_PAYABLE','BPJS_PAYABLE')),
 	cash AS (SELECT account_id FROM account_mappings WHERE (module,key) IN (('AR','ar.payment.cash'),('AP','ap.payment.cash')) AND (company_id=$1 OR company_id IS NULL)),
 	moved AS (
@@ -49,14 +48,13 @@ const came = `WITH` + waitingRows + `,
 		UNION ALL SELECT 'payroll',b.currency,-x.amount FROM payroll_payments x JOIN payroll_runs r ON r.id=x.run_id JOIN bank_accounts b ON b.id=x.bank_account_id WHERE r.company_id=$1 AND x.undone_at IS NULL AND x.paid_on BETWEEN $3::date AND $2::date
 		UNION ALL SELECT 'claims',b.currency,-x.amount FROM expense_payments x JOIN bank_accounts b ON b.id=x.bank_account_id WHERE x.company_id=$1 AND x.undone_at IS NULL AND x.paid_on BETWEEN $3::date AND $2::date
 		UNION ALL SELECT 'till',b.currency,x.received FROM pos_settlements x JOIN bank_accounts b ON b.id=x.bank_account_id WHERE x.company_id=$1 AND x.undone_at IS NULL AND x.day BETWEEN $3::date AND $2::date
-		UNION ALL SELECT 'unbooked',u.currency,u.amount FROM unbooked u JOIN bank_transactions t ON t.id=u.id WHERE t.date>=$3::date
 		UNION ALL SELECT CASE WHEN EXISTS (SELECT 1 FROM journal_lines l JOIN tax ON tax.account_id=l.account_id WHERE l.je_id=j.id) THEN 'taxes' ELSE 'other' END,b.currency,t.amount
 			FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id JOIN journal_entries j ON j.id=t.gl_journal_id
 			WHERE b.company_id=$1 AND t.status<>'MATCHED' AND t.date BETWEEN $3::date AND $2::date AND j.source_module IN ('FINANCE.BANKING','FINANCE.BANKING:REVERSAL')
 				AND NOT EXISTS (SELECT 1 FROM journal_lines l JOIN cash ON cash.account_id=l.account_id WHERE l.je_id=j.id AND l.account_id<>b.gl_account_id))
 	SELECT kind,currency,SUM(amount)::text FROM moved GROUP BY kind,currency HAVING SUM(amount)<>0`
 
-var groupOfCame = map[string]string{"customers": groupCustomers, "till": groupTill, "suppliers": groupSuppliers, "payroll": groupPayroll, "claims": groupClaims, "taxes": groupTaxes, "other": groupOther, "unbooked": groupUnbooked}
+var groupOfCame = map[string]string{"customers": groupCustomers, "till": groupTill, "suppliers": groupSuppliers, "payroll": groupPayroll, "claims": groupClaims, "taxes": groupTaxes, "other": groupOther}
 
 // pastWeeks compares the last weeks with the forecasts of a scenario, the latest week first.
 func (p *Pages) pastWeeks(ctx context.Context, companyID, scenarioID int64, today time.Time, committed bool) (weeks []pastWeek, err error) {
@@ -146,6 +144,17 @@ func (p *Pages) weeksBefore(ctx context.Context, tx pgx.Tx, companyID, scenarioI
 			return add(groupOfCame[kind], strings.TrimSpace(currency), amount, true)
 		}); err != nil {
 			return nil, err
+		}
+		bank, err := readStatement(ctx, tx, companyID, week.Sunday, week.Sunday.AddDate(0, 0, 1))
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range bank.unbooked { // but not those that show a payment, which counts as such
+			if !row.used && !row.Day.Before(week.From) {
+				if err := add(groupUnbooked, row.Currency, amountOf(row.Cents), true); err != nil {
+					return nil, err
+				}
+			}
 		}
 		for _, group := range groups {
 			if s := sums[group]; s != nil {

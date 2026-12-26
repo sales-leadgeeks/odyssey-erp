@@ -36,6 +36,7 @@ type Querier interface {
 	AddTripStop(ctx context.Context, arg AddTripStopParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
+	AnswerForecastPayment(ctx context.Context, arg AnswerForecastPaymentParams) (int64, error)
 	AreAllReviewStepsApproved(ctx context.Context, arg AreAllReviewStepsApprovedParams) (bool, error)
 	// A role given together with an assignment in a company: it goes when that ends.
 	AssignRoleOfCompany(ctx context.Context, arg AssignRoleOfCompanyParams) error
@@ -334,7 +335,8 @@ type Querier interface {
 	// The state of a scenario that nobody has been told about yet.
 	ForecastToWarnOf(ctx context.Context, arg ForecastToWarnOfParams) (ForecastToWarnOfRow, error)
 	ForecastWarned(ctx context.Context, arg ForecastWarnedParams) error
-	// Of runs that are older than five weeks the last one of each week stays, to compare it with what came.
+	ForgetForecastPaymentAnswer(ctx context.Context, arg ForgetForecastPaymentAnswerParams) (int64, error)
+	// Of runs that are older than five weeks the last one of each week stays for two years, to compare it with what came.
 	ForgetForecastRuns(ctx context.Context, arg ForgetForecastRunsParams) error
 	FxRateForPeriod(ctx context.Context, arg FxRateForPeriodParams) (FxRateForPeriodRow, error)
 	// The currency of the costs of a receipt, that of its order, and the currency
@@ -1116,6 +1118,8 @@ type Querier interface {
 	// fewer serial numbers than pieces.
 	StockAndTraces(ctx context.Context, arg StockAndTracesParams) ([]StockAndTracesRow, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
+	// Only the last run shows its lines. Those before it are compared with what came, by day and kind.
+	SumUpForecastRuns(ctx context.Context, arg SumUpForecastRunsParams) error
 	SupplierBelongsToCompany(ctx context.Context, arg SupplierBelongsToCompanyParams) (bool, error)
 	// Whether another invoice of the supplier in the company, not voided, has this number.
 	SupplierDocumentTaken(ctx context.Context, arg SupplierDocumentTakenParams) (bool, error)
@@ -1132,6 +1136,8 @@ type Querier interface {
 	ToldAboutLots(ctx context.Context, ids []int64) error
 	// The last forecast does not know of a change to the adjustments.
 	TouchForecastScenario(ctx context.Context, arg TouchForecastScenarioParams) (int64, error)
+	// The same of what was said about a payment, which all of them read.
+	TouchForecastScenarios(ctx context.Context, companyID int64) error
 	// Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
 	// began before the close look again.
 	TouchLedgerMonth(ctx context.Context, arg TouchLedgerMonthParams) (int64, error)

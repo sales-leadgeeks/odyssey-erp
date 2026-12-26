@@ -146,6 +146,7 @@ func TestATreasurerUsesTheForecast(t *testing.T) {
 		require.Contains(t, get(w.c, forecastPath+"?by=day&currency=IDR&money=committed&scenario="+main), "Per hari / By day")
 
 		// Others see it, or do not, and change nothing.
+		require.Contains(t, get(viewer, forecastPath+"/payments"), "There are no such payments")
 		require.NotContains(t, get(viewer, forecastPath), `action="/finance/forecasting/refresh"`)
 		require.Equal(t, http.StatusForbidden, viewer.do(http.MethodPost, forecastPath+"/refresh", url.Values{"scenario_id": {main}}, nil).Code)
 		require.Equal(t, http.StatusForbidden, viewer.do(http.MethodPost, forecastPath+"/scenarios", url.Values{"name": {"x"}}, nil).Code)
@@ -519,6 +520,11 @@ func TestTheForecastReadsTheBooks(t *testing.T) {
 			require.Contains(t, w.lines("TAX_OBLIGATION"), fmt.Sprintf("%d %s", max(day, 0), line), "40 of the 100 for BPJS were paid")
 		}
 
+		w.stated("-50", 0)
+		w.refresh(main)
+		require.Contains(t, w.lines("TAX_OBLIGATION"), "-50 probable MAYBE_PAID", "and the tax may be paid")
+		w.exec(`DELETE FROM bank_transactions WHERE bank_account_id=$1`, w.bank)
+
 		// Paid, the money is gone although the bank account does not know it yet.
 		payment := w.id(`INSERT INTO payroll_payments(run_id,bank_account_id,paid_on,amount,created_by) VALUES($1,$2,CURRENT_DATE,920,$3) RETURNING id`, run, w.bank, w.user)
 		w.refresh(main)
@@ -631,11 +637,14 @@ func TestForecastsAreComparedWithWhatCame(t *testing.T) {
 	w.exec(`INSERT INTO ap_payments(number,supplier_id,amount,paid_at,currency,company_id) VALUES('FB'||$1,$2,4000,$3::date,'IDR',$4)`, w.suffix, w.supplier, came, w.company)
 	w.exec(`INSERT INTO ap_payments(number,supplier_id,amount,paid_at,currency,company_id) VALUES('FC'||$1,$2,111,$3::date,'IDR',$4)`, w.suffix, w.supplier, today, w.company)
 	w.stated("-250", int(came.Sub(today)/(24*time.Hour)))
+	w.stated("-4000", int(came.Sub(today)/(24*time.Hour))) // which is the payment above
+	w.refresh(main)                                        // the older forecast keeps its sums
 	page := w.c.do(http.MethodGet, forecastPath+"/actuals", nil, nil)
 	require.Equal(t, http.StatusOK, page.Code)
 	text := strings.Join(strings.Fields(strings.NewReplacer("<td>", " ", "</td>", " ", `<td class="numeric-right">`, " ").Replace(page.Body.String())), " ")
 	require.Contains(t, text, "Pelanggan / Customers 9.000,00 7.500,00 -1.500,00")
 	require.Contains(t, text, "Pemasok / Suppliers -4.000,00 -4.000,00 0,00", "what was paid today is of another week")
+	require.Equal(t, "sum", w.text(`SELECT STRING_AGG(DISTINCT l.source_ref,',') FROM forecast_source_lines l JOIN forecast_runs r ON r.id=l.run_id WHERE r.company_id=$1 AND r.as_of=$2`, w.company, sunday))
 	require.Contains(t, text, "Bank rows that nobody has booked 0,00 -250,00 -250,00")
 	require.Contains(t, text, "Without a forecast of the week before")
 	require.Equal(t, http.StatusOK, w.c.do(http.MethodGet, forecastPath+"/actuals?money=committed&scenario="+main, nil, nil).Code)

@@ -33,9 +33,20 @@ UPDATE forecast_scenarios SET
 WHERE id = @id AND company_id = @company_id;
 
 -- name: ForgetForecastRuns :exec
--- Of runs that are older than five weeks the last one of each week stays, to compare it with what came.
+-- Of runs that are older than five weeks the last one of each week stays for two years, to compare it with what came.
 DELETE FROM forecast_runs r WHERE r.company_id = $1 AND r.scenario_id = $2 AND r.as_of < CURRENT_DATE - 35
-    AND (r.status <> 'COMPLETED' OR EXISTS (SELECT 1 FROM forecast_runs l WHERE l.company_id = r.company_id AND l.scenario_id = r.scenario_id AND l.status = 'COMPLETED' AND l.id > r.id AND DATE_TRUNC('week', l.as_of) = DATE_TRUNC('week', r.as_of)));
+    AND (r.as_of < CURRENT_DATE - INTERVAL '2 years' OR r.status <> 'COMPLETED' OR EXISTS (SELECT 1 FROM forecast_runs l WHERE l.company_id = r.company_id AND l.scenario_id = r.scenario_id AND l.status = 'COMPLETED' AND l.id > r.id AND DATE_TRUNC('week', l.as_of) = DATE_TRUNC('week', r.as_of)));
+
+-- name: SumUpForecastRuns :exec
+-- Only the last run shows its lines. Those before it are compared with what came, by day and kind.
+WITH old AS (
+    UPDATE forecast_runs r SET summed = TRUE WHERE r.company_id = $1 AND r.scenario_id = $2 AND r.id < $3 AND NOT r.summed RETURNING r.id
+), gone AS (
+    DELETE FROM forecast_source_lines l USING old WHERE l.run_id = old.id
+    RETURNING l.run_id, l.daily_bucket_id, l.source_type, l.amount, l.currency, l.expected_date, l.certainty
+)
+INSERT INTO forecast_source_lines (run_id, daily_bucket_id, source_type, source_ref, amount, currency, expected_date, certainty)
+SELECT g.run_id, g.daily_bucket_id, g.source_type, 'sum', SUM(g.amount), g.currency, g.expected_date, g.certainty FROM gone g GROUP BY g.run_id, g.daily_bucket_id, g.source_type, g.currency, g.expected_date, g.certainty;
 
 -- name: ForecastToWarnOf :one
 -- The state of a scenario that nobody has been told about yet.
@@ -85,6 +96,16 @@ DELETE FROM forecast_scenarios WHERE id = $1 AND company_id = $2;
 -- name: TouchForecastScenario :execrows
 -- The last forecast does not know of a change to the adjustments.
 UPDATE forecast_scenarios SET updated_at = NOW() WHERE id = $1 AND company_id = $2;
+
+-- name: TouchForecastScenarios :exec
+-- The same of what was said about a payment, which all of them read.
+UPDATE forecast_scenarios SET updated_at = NOW() WHERE company_id = $1;
+
+-- name: AnswerForecastPayment :execrows
+INSERT INTO forecast_payment_answers (company_id, payment, on_statement, said_by) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING;
+
+-- name: ForgetForecastPaymentAnswer :execrows
+DELETE FROM forecast_payment_answers WHERE company_id = $1 AND payment = $2;
 
 -- name: ForecastAdjustmentList :many
 SELECT id, description, amount::text AS amount, currency, expected_date, certainty, COALESCE(every, '')::text AS every, until

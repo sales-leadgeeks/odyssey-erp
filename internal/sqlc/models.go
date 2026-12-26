@@ -2664,6 +2664,14 @@ type ForecastDailyBucket struct {
 	ProbableOutflow pgtype.Numeric     `json:"probable_outflow"`
 }
 
+type ForecastPaymentAnswer struct {
+	CompanyID   int64              `json:"company_id"`
+	Payment     string             `json:"payment"`
+	OnStatement bool               `json:"on_statement"`
+	SaidBy      pgtype.Int8        `json:"said_by"`
+	SaidAt      pgtype.Timestamptz `json:"said_at"`
+}
+
 type ForecastRun struct {
 	ID           int64              `json:"id"`
 	CompanyID    int64              `json:"company_id"`
@@ -2678,6 +2686,7 @@ type ForecastRun struct {
 	Lowest       pgtype.Numeric     `json:"lowest"`
 	LowestOn     pgtype.Date        `json:"lowest_on"`
 	Remarks      []byte             `json:"remarks"`
+	Summed       bool               `json:"summed"`
 }
 
 type ForecastScenario struct {

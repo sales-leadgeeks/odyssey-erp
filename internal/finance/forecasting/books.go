@@ -21,7 +21,9 @@ const (
 	noteWithheld  = "WITHHELD"   // tax that is withheld from a supplier, for the tax office
 	noteCredit    = "CREDIT"     // less unused money
 	noteTwice     = "TWICE"      // rows of a statement that are entries recorded before
-	noteMaybePaid = "MAYBE_PAID" // a row of the same amount waits on a statement
+	noteMaybePaid = "MAYBE_PAID" // a row of the same amount waits on a statement, or one for each of its transfers
+	// notePartlyPaid is one of whose transfers some wait on a statement.
+	notePartlyPaid = "PARTLY_PAID"
 
 	remarkOldBalance   = "OLD_BALANCE"   // of an account on which nothing has moved for a week
 	remarkAccountOff   = "ACCOUNT_OFF"   // money on an account that is switched off
@@ -29,6 +31,8 @@ const (
 	remarkWaitingOut   = "WAITING_OUT"   //
 	remarkNoAccount    = "NO_ACCOUNT"    // receipts that name no bank account and are on no statement
 	remarkUnseen       = "UNSEEN"        // payments that are on no statement, taken off the balance
+	remarkAssumed      = "ASSUMED"       // payments that are taken for rows that were booked as something else
+	remarkSaid         = "SAID"          // payments of which somebody said that they are on the statement
 	remarkArrived      = "ARRIVED"       // invoices whose amount waits on a statement
 	remarkTooLate      = "TOO_LATE"      // receivables that are late for longer than the company allows
 	remarkOrderLate    = "ORDER_LATE"    // sales orders whose money should have come by now
@@ -37,12 +41,13 @@ const (
 	remarkPurchaseLate = "PURCHASE_LATE" // purchase orders whose delivery is late for longer than that
 	remarkPayrollOld   = "PAYROLL_OLD"   // payroll of more than a month ago that nobody has recorded as paid
 	remarkTaxOld       = "TAX_OLD"       // the same of taxes
+	remarkDraftOld     = "DRAFT_OLD"     // the same of invoices of suppliers that nobody has posted
 	remarkTillOld      = "TILL_OLD"      // the same of money of the till
 )
 
 // remarkOrder lists them in the order in which people see them.
-var remarkOrder = []string{remarkOldBalance, remarkWaitingIn, remarkWaitingOut, noteTwice, remarkUnseen, remarkNoAccount, remarkAccountOff, remarkArrived, noteMaybePaid, remarkTooLate, remarkOrderLate,
-	remarkCreditIn, remarkCreditOut, remarkPurchaseLate, remarkPayrollOld, remarkTaxOld, remarkTillOld}
+var remarkOrder = []string{remarkOldBalance, remarkWaitingIn, remarkWaitingOut, noteTwice, remarkUnseen, remarkAssumed, remarkSaid, remarkNoAccount, remarkAccountOff, remarkArrived, noteMaybePaid, notePartlyPaid,
+	remarkTooLate, remarkOrderLate, remarkCreditIn, remarkCreditOut, remarkPurchaseLate, remarkDraftOld, remarkPayrollOld, remarkTaxOld, remarkTillOld}
 
 // Books reads the books of companies.
 type Books struct{ pool *pgxpool.Pool }
@@ -103,7 +108,18 @@ func (b *Books) Read(ctx context.Context, companyID, scenarioID int64, from, unt
 		if err != nil {
 			return fmt.Errorf("money of the till: %w", err)
 		}
-		reading.Flows, reading.Remarks, err = part(append(entries, till...))
+		bank, err := readStatement(ctx, tx, companyID, from, until)
+		if err != nil {
+			return err
+		}
+		if len(bank.free) > 0 {
+			consists, err := readParts(ctx, tx, openParts, companyID, from)
+			if err != nil {
+				return fmt.Errorf("parts of what is to be paid: %w", err)
+			}
+			bank.mark(entries, consists)
+		}
+		reading.Flows, reading.Remarks, err = part(slices.Concat(entries, till, bank.entries(from)))
 		return err
 	})
 	return reading, err
@@ -124,7 +140,8 @@ func part(entries []entry) ([]ExpectedCashFlow, []Remark, error) {
 			return err
 		}
 		sums[code][e.Currency] = sums[code][e.Currency].Add(value)
-		if r.Count += e.Count; e.Label != "" && len(r.Names) < 5 {
+		// The label of claims is how many they are.
+		if r.Count += e.Count; e.Label != "" && e.Kind != string(SourceTypeExpenseClaim) && len(r.Names) < 5 {
 			r.Names = append(r.Names, e.Label)
 		}
 		return nil
@@ -200,54 +217,23 @@ const accounts = `SELECT 'BANK_BALANCE','bank-account:'||b.id,b.name||' · '||b.
 	FROM bank_accounts b CROSS JOIN LATERAL (SELECT SUM(t.amount) AS total,MAX(t.date) AS last FROM bank_transactions t WHERE t.bank_account_id=b.id AND t.status<>'MATCHED' AND t.date<=$2::date) m
 	WHERE b.company_id=$1 AND $2::date<$3::date AND (b.is_active OR b.initial_balance+COALESCE(m.total,0)<>0) ORDER BY b.name,b.id`
 
-// waitingRows finds rows of statements that nobody has booked or matched (waiting), and those among them that are the
-// same money as an entry that was recorded here before (twice): the balance counts both. As on the page of the account,
-// the same money is the same amount within a month; the first is taken for the first.
-const waitingRows = ` waiting AS (SELECT t.id,t.bank_account_id,b.name AS account,b.currency,t.amount,t.date,ROW_NUMBER() OVER (PARTITION BY t.bank_account_id,t.amount ORDER BY t.date,t.created_at,t.id) AS place
-		FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id WHERE b.company_id=$1 AND b.is_active AND t.status='PENDING' AND t.gl_journal_id IS NULL AND t.date<=$2::date),
-	recorded AS (SELECT r.bank_account_id,r.amount,ROW_NUMBER() OVER (PARTITION BY r.bank_account_id,r.amount ORDER BY r.date,r.created_at,r.id) AS place
-		FROM bank_transactions r WHERE r.import_run_id IS NULL AND r.status IN ('PENDING','CLEARED','RECONCILED') AND (r.status<>'PENDING' OR r.gl_journal_id IS NOT NULL) AND r.date<=$2::date
-			AND EXISTS (SELECT 1 FROM waiting w WHERE w.bank_account_id=r.bank_account_id AND w.amount=r.amount AND r.date BETWEEN w.date-31 AND w.date+31) AND NOT EXISTS (SELECT 1 FROM bank_transactions other WHERE other.same_as=r.id)),
-	twice AS (SELECT w.* FROM waiting w JOIN recorded r USING (bank_account_id,amount,place)),
-	unbooked AS (SELECT w.id,w.currency,w.amount,ROW_NUMBER() OVER (PARTITION BY w.currency,w.amount ORDER BY w.date,w.id) AS place FROM waiting w WHERE NOT EXISTS (SELECT 1 FROM twice x WHERE x.id=w.id))`
-
-// movements corrects the balances. Payroll and claims leave the books of the bank account alone when they are paid, and
-// so does a payment that names no account: until the statement shows them, the money is still on the balance although
-// nobody expects to pay it any more. Money of customers without an account is only remarked.
-const movements = `WITH` + waitingRows + `,
-	paid AS (SELECT 'payroll-run:'||x.run_id AS ref,p.code AS label,b.currency,-x.amount AS amount,x.paid_on AS day FROM payroll_payments x JOIN payroll_runs r ON r.id=x.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN bank_accounts b ON b.id=x.bank_account_id WHERE r.company_id=$1 AND x.undone_at IS NULL
-		UNION ALL SELECT 'expense-payment:'||x.id,TO_CHAR(x.paid_on,'YYYY-MM-DD'),b.currency,-x.amount,x.paid_on FROM expense_payments x JOIN bank_accounts b ON b.id=x.bank_account_id WHERE x.company_id=$1 AND x.undone_at IS NULL
-		UNION ALL SELECT 'ap-payment:'||p.id,p.number||COALESCE(' · '||s.name,''),COALESCE(p.currency,c.base_currency),-p.amount,p.paid_at FROM ap_payments p JOIN companies c ON c.id=p.company_id LEFT JOIN suppliers s ON s.id=p.supplier_id
-			WHERE p.company_id=$1 AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
-		UNION ALL SELECT 'ar-payment:'||p.id,p.number,COALESCE(p.currency,c.base_currency),p.amount,p.paid_at::date FROM ar_payments p JOIN companies c ON c.id=p.company_id
-			WHERE p.company_id=$1 AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND p.paid_at::date<=$2::date AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id=p.id)),
-	late AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY currency,amount ORDER BY day,ref) AS place FROM paid WHERE day>$2::date-31 AND day<$3::date),
-	stated AS (SELECT b.currency,t.amount,t.date,ROW_NUMBER() OVER (PARTITION BY b.currency,t.amount ORDER BY t.date,t.created_at,t.id) AS place FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id
-		WHERE b.company_id=$1 AND t.import_run_id IS NOT NULL AND t.status<>'MATCHED' AND t.date BETWEEN $2::date-36 AND $2::date AND NOT EXISTS (SELECT 1 FROM twice x WHERE x.id=t.id)),
-	unseen AS (SELECT l.* FROM late l LEFT JOIN stated s ON s.currency=l.currency AND s.amount=l.amount AND s.place=l.place AND s.date BETWEEN l.day-5 AND l.day+31 WHERE s.place IS NULL)
-	SELECT 'BANK_TWICE','bank-twice:'||bank_account_id,account,currency,(-SUM(amount))::text,$2::date,NULL::date,'COMMITTED','TWICE',COUNT(*)::int,TRUE FROM twice GROUP BY bank_account_id,account,currency
-	UNION ALL SELECT '','','',currency,SUM(amount)::text,$2::date,NULL,'',CASE WHEN amount>0 THEN 'WAITING_IN' ELSE 'WAITING_OUT' END,COUNT(*)::int,FALSE FROM unbooked GROUP BY currency,amount>0
-	UNION ALL SELECT CASE WHEN day>$2::date THEN 'BANK_MOVEMENT' ELSE 'UNSEEN_PAYMENT' END,ref,label,currency,amount::text,GREATEST(day,$2::date),CASE WHEN day<$2::date THEN day END,'COMMITTED','',1,TRUE FROM unseen WHERE amount<0
-	UNION ALL SELECT '','',label,currency,amount::text,$2::date,NULL,'','NO_ACCOUNT',1,FALSE FROM unseen WHERE amount>0
-	UNION ALL SELECT 'BANK_MOVEMENT','bank-movement:'||b.id||':'||t.id,t.description,b.currency,t.amount::text,t.date,NULL,'COMMITTED','',1,TRUE FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id
+// movements are entries of bank accounts for a day to come.
+const movements = `SELECT 'BANK_MOVEMENT','bank-movement:'||b.id||':'||t.id,t.description,b.currency,t.amount::text,t.date,NULL::date,'COMMITTED','',1,TRUE FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id
 		WHERE b.company_id=$1 AND b.is_active AND t.status<>'MATCHED' AND t.date>$2::date AND t.date<$3::date`
 
-// receivables are open invoices, and orders that have no invoice yet, less the unused money of the customer. An invoice
-// of the same amount as money that waits on a statement has been paid, as far as anybody can tell.
-const receivables = `WITH` + waitingRows + `,
-	credit AS (SELECT party_id,currency,SUM(open) AS open FROM payment_credits WHERE side='ar' AND company_id=$1 AND open>0 GROUP BY 1,2),
+// receivables are open invoices, and orders that have no invoice yet, less the unused money of the customer. Orders whose
+// money should have come do not count, so they are the last to get any of that.
+const receivables = `WITH credit AS (SELECT party_id,currency,SUM(open) AS open FROM payment_credits WHERE side='ar' AND company_id=$1 AND open>0 GROUP BY 1,2),
 	asked AS (SELECT 'OPEN_AR' AS kind,'ar-invoice:'||i.id AS ref,i.number||' · '||c.name AS label,i.currency,i.customer_id,i.due_at::date AS due,i.id,
 			i.total-COALESCE((SELECT SUM(a.amount) FROM ar_payment_allocations a WHERE a.ar_invoice_id=i.id),0)-COALESCE((SELECT SUM(a.amount) FROM ar_credit_note_allocations a WHERE a.ar_invoice_id=i.id),0) AS open
 			FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.company_id=$1 AND i.status='POSTED'
 		UNION ALL SELECT 'SALES_ORDER','sales-order:'||o.id,o.doc_number||' · '||c.name,o.currency,o.customer_id,COALESCE(o.expected_delivery_date,o.order_date)+c.payment_terms_days,o.id,
 			o.total_amount-COALESCE((SELECT SUM(i.total) FROM ar_invoices i WHERE i.so_id=o.id AND i.status IN ('POSTED','PAID')),0)
-			FROM sales_orders o JOIN customers c ON c.id=o.customer_id WHERE o.company_id=$1 AND o.status IN ('CONFIRMED','PROCESSING','COMPLETED') AND COALESCE(o.expected_delivery_date,o.order_date)+c.payment_terms_days>$2::date-90),
-	owed AS (SELECT a.*,GREATEST(0,LEAST(a.open,SUM(a.open) OVER (PARTITION BY a.customer_id,a.currency ORDER BY a.kind,a.due,a.id)-COALESCE(k.open,0))) AS left FROM asked a LEFT JOIN credit k ON k.party_id=a.customer_id AND k.currency=a.currency WHERE a.open>0),
-	placed AS (SELECT o.*,ROW_NUMBER() OVER (PARTITION BY o.kind,o.currency,o.left ORDER BY o.due,o.id) AS place FROM owed o),
-	known AS (SELECT p.*,EXISTS (SELECT 1 FROM unbooked u WHERE p.kind='OPEN_AR' AND p.left>0 AND u.currency=p.currency AND u.amount=p.left AND u.place=p.place) AS arrived,
-		p.due<$2::date AND p.due<$2::date-(SELECT s.forecast_overdue_days FROM finance_automation_settings s WHERE s.company_id=$1) AS too_late FROM placed p)
+			FROM sales_orders o JOIN customers c ON c.id=o.customer_id WHERE o.company_id=$1 AND o.status IN ('CONFIRMED','PROCESSING','COMPLETED')),
+	owed AS (SELECT a.*,GREATEST(0,LEAST(a.open,SUM(a.open) OVER (PARTITION BY a.customer_id,a.currency ORDER BY a.kind,a.kind='SALES_ORDER' AND a.due<$2::date,a.due,a.id)-COALESCE(k.open,0))) AS left FROM asked a LEFT JOIN credit k ON k.party_id=a.customer_id AND k.currency=a.currency WHERE a.open>0),
+	known AS (SELECT o.*,o.due<$2::date AND o.due<$2::date-(SELECT s.forecast_overdue_days FROM finance_automation_settings s WHERE s.company_id=$1) AS too_late FROM owed o)
 	SELECT kind,ref,label,currency,"left"::text,GREATEST(due,$2::date),CASE WHEN due<$2::date THEN due END,CASE WHEN kind='SALES_ORDER' OR due<$2::date THEN 'PROBABLE' ELSE 'COMMITTED' END,
-		CASE WHEN arrived THEN 'ARRIVED' WHEN kind='SALES_ORDER' AND due<$2::date THEN 'ORDER_LATE' WHEN too_late THEN 'TOO_LATE' WHEN "left"<open THEN 'CREDIT' ELSE '' END,1,NOT arrived AND NOT too_late AND NOT (kind='SALES_ORDER' AND due<$2::date)
+		CASE WHEN kind='SALES_ORDER' AND due<$2::date THEN 'ORDER_LATE' WHEN too_late THEN 'TOO_LATE' WHEN "left"<open THEN 'CREDIT' ELSE '' END,1,NOT too_late AND NOT (kind='SALES_ORDER' AND due<$2::date)
 	FROM known WHERE "left">0 AND due<$3::date
 	UNION ALL SELECT '','',label,currency,(open-"left")::text,$2::date,NULL,'','CREDIT_IN',1,FALSE FROM known WHERE "left"<open`
 
@@ -262,31 +248,36 @@ const ordered = `(SELECT ROUND(GREATEST(l.net-GREATEST(
 			(SELECT x.id FROM ap_invoice_lines x JOIN po_lines o ON o.id=x.po_line_id WHERE o.po_id=p.id UNION SELECT x.id FROM ap_invoice_lines x JOIN grn_lines r ON r.id=x.grn_line_id JOIN grns g ON g.id=r.grn_id WHERE g.po_id=p.id)),0)),0)*l.gross/NULLIF(l.net,0),2)
 	FROM (SELECT SUM(o.qty*o.price) AS net,SUM(o.qty*o.price*(1+COALESCE(o.tax_rate,0)/100)) AS gross FROM po_lines o WHERE o.po_id=p.id) l)`
 
+// toPay are the items of batches that go out, less what the provider has paid of them already.
+const toPay = `SELECT r.id,r.batch_id,r.ap_invoice_id,r.amount-COALESCE(d.amount,0) AS amount FROM treasury_reserved_items r
+		LEFT JOIN (SELECT l.metadata->>'item_id' AS item,SUM(l.amount) AS amount FROM payment_settlement_effect_links l WHERE l.company_id=$1 AND l.link_type='settlement.ap_payment' GROUP BY 1) d ON d.item=r.id::text
+		WHERE r.company_id=$1 AND r.batch_status IN ('APPROVED','EXPORTED','PROCESSING') AND r.amount>COALESCE(d.amount,0)`
+
 // payables are open invoices of suppliers and approved orders that are not invoiced, less the unused money at the
-// supplier. What is withheld goes to the tax office a month later; what is in a batch that goes out is with the batch.
-const payables = `WITH` + waitingRows + `,
-	credit AS (SELECT party_id,currency,SUM(open) AS open FROM payment_credits WHERE side='ap' AND company_id=$1 AND open>0 GROUP BY 1,2),
-	reserved AS (SELECT ap_invoice_id AS id,SUM(amount) AS amount FROM treasury_reserved_items WHERE company_id=$1 AND batch_status IN ('APPROVED','EXPORTED','PROCESSING') GROUP BY 1),
+// supplier. An invoice in draft counts unless something is left of its order, which counts in its place. What is withheld
+// goes to the tax office a month later; what is in a batch that goes out is with the batch.
+const payables = `WITH credit AS (SELECT party_id,currency,SUM(open) AS open FROM payment_credits WHERE side='ap' AND company_id=$1 AND open>0 GROUP BY 1,2),
+	reserved AS (SELECT t.ap_invoice_id AS id,SUM(t.amount) AS amount FROM (` + toPay + `) t GROUP BY 1),
 	held AS (SELECT ap_invoice_id AS id,due AS amount FROM ap_invoice_withholding WHERE company_id=$1 AND due>0),
-	bill AS (SELECT i.*,COALESCE(i.due_at,i.issued_at) AS due,COALESCE(h.amount,0) AS withheld,r.amount IS NOT NULL AS batched,
+	bill AS (SELECT i.*,COALESCE(i.due_at,i.issued_at) AS due,COALESCE(h.amount,0) AS withheld,r.amount IS NOT NULL AS batched,i.status='DRAFT' AND COALESCE(i.due_at,i.issued_at)<$2::date-31 AS old,
 			i.total-COALESCE((SELECT SUM(a.amount) FROM ap_payment_allocations a WHERE a.ap_invoice_id=i.id),0)-COALESCE((SELECT SUM(a.amount) FROM ap_debit_note_allocations a WHERE a.ap_invoice_id=i.id),0)-COALESCE(h.amount,0)-COALESCE(r.amount,0) AS open
 		FROM ap_invoices i LEFT JOIN held h ON h.id=i.id LEFT JOIN reserved r ON r.id=i.id
-		WHERE i.company_id=$1 AND (i.status='POSTED' OR i.status='DRAFT' AND i.po_id IS NULL AND i.grn_id IS NULL AND i.duplicate_status<>'DUPLICATE_REJECTED' AND COALESCE(i.due_at,i.issued_at)>=$2::date-31)),
-	asked AS (SELECT 'POSTED_AP' AS kind,'ap-invoice:'||i.id AS ref,i.number||' · '||s.name AS label,i.currency,i.supplier_id,i.due,i.id,i.open,i.status='DRAFT' AS draft,CASE i.status WHEN 'POSTED' THEN 1 ELSE 2 END AS turn FROM bill i JOIN suppliers s ON s.id=i.supplier_id
+		WHERE i.company_id=$1 AND (i.status='POSTED' OR i.status='DRAFT' AND i.duplicate_status<>'DUPLICATE_REJECTED'
+			AND NOT EXISTS (SELECT 1 FROM pos p WHERE p.status='APPROVED' AND (p.id=i.po_id OR p.id=(SELECT g.po_id FROM grns g WHERE g.id=i.grn_id)) AND ` + ordered + `>0))),
+	asked AS (SELECT 'POSTED_AP' AS kind,'ap-invoice:'||i.id AS ref,i.number||' · '||s.name AS label,i.currency,i.supplier_id,i.due,i.id,i.open,i.status='DRAFT' AS draft,CASE i.status WHEN 'POSTED' THEN 1 ELSE 2 END AS turn FROM bill i JOIN suppliers s ON s.id=i.supplier_id WHERE NOT i.old
 		UNION ALL SELECT 'APPROVED_PO','purchase-order:'||p.id,p.number||' · '||s.name,p.currency,p.supplier_id,COALESCE(p.expected_date,p.approved_at::date,p.created_at::date),p.id,` + ordered + `,FALSE,3 FROM pos p JOIN suppliers s ON s.id=p.supplier_id WHERE p.company_id=$1 AND p.status='APPROVED'),
-	owed AS (SELECT a.*,GREATEST(0,LEAST(a.open,SUM(a.open) OVER (PARTITION BY a.supplier_id,a.currency ORDER BY a.turn,a.due,a.id)-COALESCE(k.open,0))) AS left FROM asked a LEFT JOIN credit k ON k.party_id=a.supplier_id AND k.currency=a.currency WHERE a.open>0),
-	placed AS (SELECT o.*,ROW_NUMBER() OVER (PARTITION BY o.turn,o.currency,o.left ORDER BY o.due,o.id) AS place FROM owed o),
-	known AS (SELECT p.*,EXISTS (SELECT 1 FROM unbooked u WHERE p.turn=1 AND p.left>0 AND u.currency=p.currency AND u.amount=-p.left AND u.place=p.place) AS maybe_paid FROM placed p)
-	SELECT kind,ref,label,currency,(-"left")::text,GREATEST(due,$2::date),CASE WHEN due<$2::date THEN due END,CASE WHEN turn=1 AND NOT maybe_paid THEN 'COMMITTED' ELSE 'PROBABLE' END,
-		CASE WHEN maybe_paid THEN 'MAYBE_PAID' WHEN draft THEN 'DRAFT' WHEN turn=3 AND due<$2::date-(SELECT s.forecast_overdue_days FROM finance_automation_settings s WHERE s.company_id=$1) THEN 'PURCHASE_LATE' WHEN "left"<open THEN 'CREDIT' ELSE '' END,1,TRUE
+	known AS (SELECT a.*,GREATEST(0,LEAST(a.open,SUM(a.open) OVER (PARTITION BY a.supplier_id,a.currency ORDER BY a.turn,a.due,a.id)-COALESCE(k.open,0))) AS left FROM asked a LEFT JOIN credit k ON k.party_id=a.supplier_id AND k.currency=a.currency WHERE a.open>0)
+	SELECT kind,ref,label,currency,(-"left")::text,GREATEST(due,$2::date),CASE WHEN due<$2::date THEN due END,CASE turn WHEN 1 THEN 'COMMITTED' ELSE 'PROBABLE' END,
+		CASE WHEN draft THEN 'DRAFT' WHEN turn=3 AND due<$2::date-(SELECT s.forecast_overdue_days FROM finance_automation_settings s WHERE s.company_id=$1) THEN 'PURCHASE_LATE' WHEN "left"<open THEN 'CREDIT' ELSE '' END,1,TRUE
 	FROM known WHERE "left">0 AND due<$3::date
 	UNION ALL SELECT '','',label,currency,(open-"left")::text,$2::date,NULL,'','CREDIT_OUT',1,FALSE FROM known WHERE "left"<open
+	UNION ALL SELECT '','',i.number||' · '||s.name,i.currency,(-i.open)::text,$2::date,NULL,'','DRAFT_OLD',1,FALSE FROM bill i JOIN suppliers s ON s.id=i.supplier_id WHERE i.old AND i.open>0
 	UNION ALL SELECT 'TAX_OBLIGATION','withheld:'||t.id,t.number||' · '||s.name,t.currency,(-t.withheld)::text,t.day,NULL,CASE t.status WHEN 'POSTED' THEN 'COMMITTED' ELSE 'PROBABLE' END,'WITHHELD',1,TRUE
-		FROM (SELECT i.*,` + dueDay + ` AS day FROM bill i CROSS JOIN LATERAL (SELECT CASE WHEN i.batched THEN $2::date ELSE GREATEST(i.due,$2::date) END AS since,(SELECT r.withheld_tax_due_day FROM finance_automation_settings r WHERE r.company_id=$1) AS day) d WHERE i.withheld>0) t JOIN suppliers s ON s.id=t.supplier_id WHERE t.day<$3::date`
+		FROM (SELECT i.*,` + dueDay + ` AS day FROM bill i CROSS JOIN LATERAL (SELECT CASE WHEN i.batched THEN $2::date ELSE GREATEST(i.due,$2::date) END AS since,(SELECT r.withheld_tax_due_day FROM finance_automation_settings r WHERE r.company_id=$1) AS day) d WHERE i.withheld>0 AND NOT i.old) t JOIN suppliers s ON s.id=t.supplier_id WHERE t.day<$3::date`
 
 // batches are approved payments that have not come back from the bank as made or refused.
-const batches = `SELECT 'APPROVED_PAYMENT','payment-batch:'||b.id,b.reference_code,b.currency,(-SUM(r.amount))::text,$2::date,NULL::date,'COMMITTED','',COUNT(*)::int,TRUE
-	FROM treasury_reserved_items r JOIN treasury_payment_batches b ON b.id=r.batch_id WHERE b.company_id=$1 AND $2::date<$3::date AND r.batch_status IN ('APPROVED','EXPORTED','PROCESSING') GROUP BY b.id`
+const batches = `SELECT 'APPROVED_PAYMENT','payment-batch:'||b.id,b.reference_code,b.currency,(-SUM(t.amount))::text,$2::date,NULL::date,'COMMITTED','',COUNT(*)::int,TRUE
+	FROM (` + toPay + `) t JOIN treasury_payment_batches b ON b.id=t.batch_id WHERE b.company_id=$1 AND $2::date<$3::date GROUP BY b.id`
 
 // payroll is what employees get. A run that waits for its approval is probable.
 const payroll = `SELECT 'APPROVED_PAYROLL','payroll-run:'||r.id,p.code,c.currency,(-SUM(l.net_pay))::text,GREATEST(p.pay_date,$2::date),CASE WHEN p.pay_date<$2::date THEN p.pay_date END,CASE r.status WHEN 'POSTED' THEN 'COMMITTED' ELSE 'PROBABLE' END,
@@ -302,7 +293,7 @@ const claims = `SELECT 'EXPENSE_CLAIM','expense-claims:'||e.currency,COUNT(*)::t
 // taxes are what the documents of a month owe to the state: VAT on sales less VAT on purchases, what was withheld from
 // suppliers, and the tax and the contributions of the payroll. Nobody records that they were paid, but the ledger knows:
 // what its accounts still owe belongs to the latest months. A company with other books than in rupiah has them for the
-// days to come only.
+// days to come only. Those of a payroll that waits for its approval are not in the ledger yet.
 const taxes = `WITH owed AS (
 		SELECT CASE WHEN e.category LIKE 'VAT%' THEN 'PPN' ELSE 'PPh 23/4(2)' END AS tax,DATE_TRUNC('month',a.end_date)::date AS month,SUM(e.tax_amount*e.sign*CASE e.category WHEN 'VAT_INPUT' THEN -1 ELSE 1 END) AS amount
 			FROM tax_ledger_entries e JOIN tax_periods t ON t.id=e.tax_period_id JOIN accounting_periods a ON a.id=t.accounting_period_id WHERE e.company_id=$1 GROUP BY 1,2
@@ -311,13 +302,17 @@ const taxes = `WITH owed AS (
 	places AS (SELECT CASE WHEN category LIKE 'VAT%' THEN 'PPN' ELSE 'PPh 23/4(2)' END AS tax,account_id FROM tax_ledger_entries WHERE company_id=$1
 		UNION SELECT CASE mapping_type WHEN 'PPH21_PAYABLE' THEN 'PPh 21' ELSE 'BPJS' END,account_id FROM payroll_account_mappings WHERE company_id=$1 AND mapping_type IN ('PPH21_PAYABLE','BPJS_PAYABLE')),
 	books AS (SELECT p.tax,SUM(l.credit-l.debit) AS balance FROM places p JOIN journal_lines l ON l.account_id=p.account_id JOIN journal_entries j ON j.id=l.je_id WHERE j.company_id=$1 AND j.status='POSTED' GROUP BY 1),
+	waits AS (SELECT r.id,p.code,x.tax,DATE_TRUNC('month',p.pay_date)::date AS month,SUM(x.amount) AS amount FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id JOIN payroll_run_lines l ON l.run_id=r.id
+		CROSS JOIN LATERAL (VALUES ('PPh 21',l.pph21),('BPJS',l.employee_bpjs+l.employer_bpjs)) x(tax,amount) WHERE r.company_id=$1 AND r.status='APPROVAL' AND r.run_type<>'REVERSAL' AND p.pay_date>=$2::date-31 GROUP BY 1,2,3,4),
 	still AS (SELECT o.tax,o.month,c.base_currency='IDR' AS known,CASE WHEN c.base_currency='IDR'
 			THEN LEAST(o.amount,GREATEST(0,COALESCE(b.balance,0)-COALESCE(SUM(o.amount) OVER (PARTITION BY o.tax ORDER BY o.month DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0))) ELSE o.amount END AS amount,
 			` + dueDay + ` AS due
 		FROM owed o JOIN companies c ON c.id=$1 JOIN finance_automation_settings s ON s.company_id=c.id LEFT JOIN books b ON b.tax=o.tax
 			CROSS JOIN LATERAL (SELECT o.month AS since,CASE o.tax WHEN 'PPN' THEN s.vat_due_day WHEN 'BPJS' THEN s.contributions_due_day ELSE s.withheld_tax_due_day END AS day) d)
 	SELECT 'TAX_OBLIGATION','tax:'||tax||':'||TO_CHAR(month,'YYYY-MM'),tax||' '||TO_CHAR(month,'YYYY-MM'),'IDR',(-amount)::text,GREATEST(due,$2::date),CASE WHEN due<$2::date THEN due END,'COMMITTED',CASE WHEN due<$2::date-31 THEN 'TAX_OLD' ELSE '' END,1,due>=$2::date-31
-	FROM still WHERE amount>0 AND due<$3::date AND (known OR due>=$2::date) ORDER BY month DESC,tax`
+	FROM still WHERE amount>0 AND due<$3::date AND (known OR due>=$2::date)
+	UNION ALL SELECT 'TAX_OBLIGATION','tax:'||w.tax||':'||w.id,w.tax||' '||w.code,'IDR',(-w.amount)::text,GREATEST(w.due,$2::date),CASE WHEN w.due<$2::date THEN w.due END,'PROBABLE','DRAFT',1,TRUE
+		FROM (SELECT o.*,` + dueDay + ` AS due FROM waits o JOIN finance_automation_settings s ON s.company_id=$1 CROSS JOIN LATERAL (SELECT o.month AS since,CASE o.tax WHEN 'BPJS' THEN s.contributions_due_day ELSE s.withheld_tax_due_day END AS day) d) w WHERE w.amount>0 AND w.due<$3::date`
 
 // adjustments are what people add to a scenario, once or again and again.
 const adjustments = `SELECT 'MANUAL_ADJUSTMENT','forecast-adjustment:'||a.id||':'||d.day,a.description,a.currency,a.amount::text,d.day,NULL::date,a.certainty,'',1,TRUE

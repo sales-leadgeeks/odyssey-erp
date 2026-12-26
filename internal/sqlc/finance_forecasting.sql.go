@@ -62,6 +62,30 @@ func (q *Queries) AddForecastScenario(ctx context.Context, arg AddForecastScenar
 	return id, err
 }
 
+const answerForecastPayment = `-- name: AnswerForecastPayment :execrows
+INSERT INTO forecast_payment_answers (company_id, payment, on_statement, said_by) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING
+`
+
+type AnswerForecastPaymentParams struct {
+	CompanyID   int64       `json:"company_id"`
+	Payment     string      `json:"payment"`
+	OnStatement bool        `json:"on_statement"`
+	SaidBy      pgtype.Int8 `json:"said_by"`
+}
+
+func (q *Queries) AnswerForecastPayment(ctx context.Context, arg AnswerForecastPaymentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, answerForecastPayment,
+		arg.CompanyID,
+		arg.Payment,
+		arg.OnStatement,
+		arg.SaidBy,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const changeForecastAdjustment = `-- name: ChangeForecastAdjustment :execrows
 UPDATE forecast_adjustments SET adjustment_type = CASE WHEN $1::text = '' THEN 'MANUAL' ELSE 'RECURRING' END, description = $2, amount = CAST($3::text AS NUMERIC), currency = $4,
     expected_date = $5, certainty = $6, every = NULLIF($1::text, ''), until = $7, updated_at = NOW()
@@ -177,7 +201,7 @@ func (q *Queries) CopyForecastAdjustments(ctx context.Context, arg CopyForecastA
 const createForecastRun = `-- name: CreateForecastRun :one
 INSERT INTO forecast_runs (company_id, scenario_id, status, as_of, started_by, fx_snapshot)
 VALUES ($1, $2, 'PENDING', $3, $4, '{}')
-RETURNING id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at, as_of, started_by, lowest, lowest_on, remarks
+RETURNING id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at, as_of, started_by, lowest, lowest_on, remarks, summed
 `
 
 type CreateForecastRunParams struct {
@@ -209,6 +233,7 @@ func (q *Queries) CreateForecastRun(ctx context.Context, arg CreateForecastRunPa
 		&i.Lowest,
 		&i.LowestOn,
 		&i.Remarks,
+		&i.Summed,
 	)
 	return i, err
 }
@@ -494,9 +519,26 @@ func (q *Queries) ForecastWarned(ctx context.Context, arg ForecastWarnedParams) 
 	return err
 }
 
+const forgetForecastPaymentAnswer = `-- name: ForgetForecastPaymentAnswer :execrows
+DELETE FROM forecast_payment_answers WHERE company_id = $1 AND payment = $2
+`
+
+type ForgetForecastPaymentAnswerParams struct {
+	CompanyID int64  `json:"company_id"`
+	Payment   string `json:"payment"`
+}
+
+func (q *Queries) ForgetForecastPaymentAnswer(ctx context.Context, arg ForgetForecastPaymentAnswerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, forgetForecastPaymentAnswer, arg.CompanyID, arg.Payment)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const forgetForecastRuns = `-- name: ForgetForecastRuns :exec
 DELETE FROM forecast_runs r WHERE r.company_id = $1 AND r.scenario_id = $2 AND r.as_of < CURRENT_DATE - 35
-    AND (r.status <> 'COMPLETED' OR EXISTS (SELECT 1 FROM forecast_runs l WHERE l.company_id = r.company_id AND l.scenario_id = r.scenario_id AND l.status = 'COMPLETED' AND l.id > r.id AND DATE_TRUNC('week', l.as_of) = DATE_TRUNC('week', r.as_of)))
+    AND (r.as_of < CURRENT_DATE - INTERVAL '2 years' OR r.status <> 'COMPLETED' OR EXISTS (SELECT 1 FROM forecast_runs l WHERE l.company_id = r.company_id AND l.scenario_id = r.scenario_id AND l.status = 'COMPLETED' AND l.id > r.id AND DATE_TRUNC('week', l.as_of) = DATE_TRUNC('week', r.as_of)))
 `
 
 type ForgetForecastRunsParams struct {
@@ -504,14 +546,14 @@ type ForgetForecastRunsParams struct {
 	ScenarioID int64 `json:"scenario_id"`
 }
 
-// Of runs that are older than five weeks the last one of each week stays, to compare it with what came.
+// Of runs that are older than five weeks the last one of each week stays for two years, to compare it with what came.
 func (q *Queries) ForgetForecastRuns(ctx context.Context, arg ForgetForecastRunsParams) error {
 	_, err := q.db.Exec(ctx, forgetForecastRuns, arg.CompanyID, arg.ScenarioID)
 	return err
 }
 
 const latestCompleteForecastRun = `-- name: LatestCompleteForecastRun :one
-SELECT id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at, as_of, started_by, lowest, lowest_on, remarks FROM forecast_runs WHERE company_id = $1 AND scenario_id = $2 AND status = 'COMPLETED' ORDER BY id DESC LIMIT 1
+SELECT id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at, as_of, started_by, lowest, lowest_on, remarks, summed FROM forecast_runs WHERE company_id = $1 AND scenario_id = $2 AND status = 'COMPLETED' ORDER BY id DESC LIMIT 1
 `
 
 type LatestCompleteForecastRunParams struct {
@@ -536,6 +578,7 @@ func (q *Queries) LatestCompleteForecastRun(ctx context.Context, arg LatestCompl
 		&i.Lowest,
 		&i.LowestOn,
 		&i.Remarks,
+		&i.Summed,
 	)
 	return i, err
 }
@@ -651,6 +694,29 @@ func (q *Queries) RemoveForecastScenario(ctx context.Context, arg RemoveForecast
 	return result.RowsAffected(), nil
 }
 
+const sumUpForecastRuns = `-- name: SumUpForecastRuns :exec
+WITH old AS (
+    UPDATE forecast_runs r SET summed = TRUE WHERE r.company_id = $1 AND r.scenario_id = $2 AND r.id < $3 AND NOT r.summed RETURNING r.id
+), gone AS (
+    DELETE FROM forecast_source_lines l USING old WHERE l.run_id = old.id
+    RETURNING l.run_id, l.daily_bucket_id, l.source_type, l.amount, l.currency, l.expected_date, l.certainty
+)
+INSERT INTO forecast_source_lines (run_id, daily_bucket_id, source_type, source_ref, amount, currency, expected_date, certainty)
+SELECT g.run_id, g.daily_bucket_id, g.source_type, 'sum', SUM(g.amount), g.currency, g.expected_date, g.certainty FROM gone g GROUP BY g.run_id, g.daily_bucket_id, g.source_type, g.currency, g.expected_date, g.certainty
+`
+
+type SumUpForecastRunsParams struct {
+	CompanyID  int64 `json:"company_id"`
+	ScenarioID int64 `json:"scenario_id"`
+	ID         int64 `json:"id"`
+}
+
+// Only the last run shows its lines. Those before it are compared with what came, by day and kind.
+func (q *Queries) SumUpForecastRuns(ctx context.Context, arg SumUpForecastRunsParams) error {
+	_, err := q.db.Exec(ctx, sumUpForecastRuns, arg.CompanyID, arg.ScenarioID, arg.ID)
+	return err
+}
+
 const touchForecastScenario = `-- name: TouchForecastScenario :execrows
 UPDATE forecast_scenarios SET updated_at = NOW() WHERE id = $1 AND company_id = $2
 `
@@ -667,4 +733,14 @@ func (q *Queries) TouchForecastScenario(ctx context.Context, arg TouchForecastSc
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const touchForecastScenarios = `-- name: TouchForecastScenarios :exec
+UPDATE forecast_scenarios SET updated_at = NOW() WHERE company_id = $1
+`
+
+// The same of what was said about a payment, which all of them read.
+func (q *Queries) TouchForecastScenarios(ctx context.Context, companyID int64) error {
+	_, err := q.db.Exec(ctx, touchForecastScenarios, companyID)
+	return err
 }
