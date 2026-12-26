@@ -222,11 +222,6 @@ INSERT INTO goods_return_grn_lines (
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
 RETURNING id;
 
--- name: UpdateGoodsReturnGRNStatus :exec
-UPDATE goods_return_grns
-SET status = $2, updated_at = NOW()
-WHERE id = $1;
-
 -- name: ConfirmGoodsReturnGRN :execrows
 UPDATE goods_return_grns
 SET status = 'CONFIRMED', confirmed_by = $2, confirmed_at = NOW(), updated_at = NOW()

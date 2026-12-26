@@ -85,16 +85,6 @@ INSERT INTO delivery_order_lines (
 )
 RETURNING id;
 
--- name: UpdateStatus :exec
-UPDATE delivery_orders
-SET status = $2, updated_at = NOW()
-WHERE id = $1;
-
--- name: UpdateStatusConfirmed :exec
-UPDATE delivery_orders
-SET status = $2, confirmed_by = $3, confirmed_at = NOW(), updated_at = NOW()
-WHERE id = $1;
-
 -- name: DeleteLines :exec
 DELETE FROM delivery_order_lines WHERE delivery_order_id = $1;
 

@@ -376,9 +376,6 @@ SELECT id, company_id, document_version_id, session_token, host_user_id, active,
 FROM doc_collaboration_sessions
 WHERE id = $1;
 
--- name: DisableCollaborationSession :exec
-UPDATE doc_collaboration_sessions SET active = false WHERE id = $1;
-
 -- name: CreateCollaborationChange :one
 INSERT INTO doc_collaboration_changes (session_id, actor_id, operation, payload, occurred_at)
 VALUES ($1, $2, $3, $4, $5)

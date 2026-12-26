@@ -149,6 +149,7 @@ func (q *Queries) CreateCompany(ctx context.Context, arg CreateCompanyParams) (C
 }
 
 const createProduct = `-- name: CreateProduct :one
+
 INSERT INTO products (sku, name, category_id, unit_id, price, tax_id, is_active) 
 VALUES ($1, $2, $3, $4, $5, $6, $7) 
 RETURNING id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at, company_id
@@ -177,6 +178,10 @@ type CreateProductRow struct {
 	CompanyID  pgtype.Int8        `json:"company_id"`
 }
 
+// =============================================================================
+// PRODUCTS (id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at)
+// Note: uses 'sku' instead of 'code', no 'cost', no created/updated_at
+// =============================================================================
 func (q *Queries) CreateProduct(ctx context.Context, arg CreateProductParams) (CreateProductRow, error) {
 	row := q.db.QueryRow(ctx, createProduct,
 		arg.Sku,
@@ -346,15 +351,6 @@ func (q *Queries) CreateWarehouse(ctx context.Context, arg CreateWarehouseParams
 	return i, err
 }
 
-const deleteProduct = `-- name: DeleteProduct :exec
-DELETE FROM products WHERE id = $1
-`
-
-func (q *Queries) DeleteProduct(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteProduct, id)
-	return err
-}
-
 const getBranch = `-- name: GetBranch :one
 
 SELECT id, company_id, code, name, address, created_at, updated_at 
@@ -408,47 +404,6 @@ func (q *Queries) GetCategory(ctx context.Context, id int64) (GetCategoryRow, er
 		&i.CompanyID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const getProduct = `-- name: GetProduct :one
-
-SELECT id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at, company_id 
-FROM products WHERE id = $1
-`
-
-type GetProductRow struct {
-	ID         int64              `json:"id"`
-	Sku        string             `json:"sku"`
-	Name       string             `json:"name"`
-	CategoryID int64              `json:"category_id"`
-	UnitID     int64              `json:"unit_id"`
-	Price      pgtype.Numeric     `json:"price"`
-	TaxID      pgtype.Int8        `json:"tax_id"`
-	IsActive   bool               `json:"is_active"`
-	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
-	CompanyID  pgtype.Int8        `json:"company_id"`
-}
-
-// =============================================================================
-// PRODUCTS (id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at)
-// Note: uses 'sku' instead of 'code', no 'cost', no created/updated_at
-// =============================================================================
-func (q *Queries) GetProduct(ctx context.Context, id int64) (GetProductRow, error) {
-	row := q.db.QueryRow(ctx, getProduct, id)
-	var i GetProductRow
-	err := row.Scan(
-		&i.ID,
-		&i.Sku,
-		&i.Name,
-		&i.CategoryID,
-		&i.UnitID,
-		&i.Price,
-		&i.TaxID,
-		&i.IsActive,
-		&i.DeletedAt,
-		&i.CompanyID,
 	)
 	return i, err
 }
@@ -586,20 +541,6 @@ func (q *Queries) MdGetCompany(ctx context.Context, id int64) (MdGetCompanyRow, 
 	return i, err
 }
 
-const softDeleteProduct = `-- name: SoftDeleteProduct :exec
-UPDATE products SET deleted_at = $1 WHERE id = $2
-`
-
-type SoftDeleteProductParams struct {
-	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
-	ID        int64              `json:"id"`
-}
-
-func (q *Queries) SoftDeleteProduct(ctx context.Context, arg SoftDeleteProductParams) error {
-	_, err := q.db.Exec(ctx, softDeleteProduct, arg.DeletedAt, arg.ID)
-	return err
-}
-
 const updateBranch = `-- name: UpdateBranch :exec
 UPDATE branches 
 SET company_id = $1, code = $2, name = $3, address = $4, updated_at = $5 
@@ -681,37 +622,6 @@ func (q *Queries) UpdateCompany(ctx context.Context, arg UpdateCompanyParams) er
 		arg.FiscalYearStartMonth,
 		arg.RefuseExpiredLots,
 		arg.ExpiryNoticeDays,
-	)
-	return err
-}
-
-const updateProduct = `-- name: UpdateProduct :exec
-UPDATE products 
-SET sku = $1, name = $2, category_id = $3, unit_id = $4, price = $5, tax_id = $6, is_active = $7 
-WHERE id = $8
-`
-
-type UpdateProductParams struct {
-	Sku        string         `json:"sku"`
-	Name       string         `json:"name"`
-	CategoryID int64          `json:"category_id"`
-	UnitID     int64          `json:"unit_id"`
-	Price      pgtype.Numeric `json:"price"`
-	TaxID      pgtype.Int8    `json:"tax_id"`
-	IsActive   bool           `json:"is_active"`
-	ID         int64          `json:"id"`
-}
-
-func (q *Queries) UpdateProduct(ctx context.Context, arg UpdateProductParams) error {
-	_, err := q.db.Exec(ctx, updateProduct,
-		arg.Sku,
-		arg.Name,
-		arg.CategoryID,
-		arg.UnitID,
-		arg.Price,
-		arg.TaxID,
-		arg.IsActive,
-		arg.ID,
 	)
 	return err
 }

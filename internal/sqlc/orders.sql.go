@@ -660,36 +660,3 @@ func (q *Queries) UpdateLineQuantity(ctx context.Context, arg UpdateLineQuantity
 	_, err := q.db.Exec(ctx, updateLineQuantity, arg.QuantityDelivered, arg.UpdatedAt, arg.ID)
 	return err
 }
-
-const updateStatus = `-- name: UpdateStatus :exec
-UPDATE delivery_orders
-SET status = $2, updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateStatusParams struct {
-	ID     int64               `json:"id"`
-	Status DeliveryOrderStatus `json:"status"`
-}
-
-func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) error {
-	_, err := q.db.Exec(ctx, updateStatus, arg.ID, arg.Status)
-	return err
-}
-
-const updateStatusConfirmed = `-- name: UpdateStatusConfirmed :exec
-UPDATE delivery_orders
-SET status = $2, confirmed_by = $3, confirmed_at = NOW(), updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateStatusConfirmedParams struct {
-	ID          int64               `json:"id"`
-	Status      DeliveryOrderStatus `json:"status"`
-	ConfirmedBy pgtype.Int8         `json:"confirmed_by"`
-}
-
-func (q *Queries) UpdateStatusConfirmed(ctx context.Context, arg UpdateStatusConfirmedParams) error {
-	_, err := q.db.Exec(ctx, updateStatusConfirmed, arg.ID, arg.Status, arg.ConfirmedBy)
-	return err
-}

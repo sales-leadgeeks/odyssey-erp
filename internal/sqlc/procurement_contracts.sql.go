@@ -11,39 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const approvePOVariance = `-- name: ApprovePOVariance :exec
-UPDATE po_contract_variances
-SET approval_status = 'APPROVED', approved_by = $2, approved_at = NOW(),
-    updated_at = NOW()
-WHERE id = $1
-`
-
-type ApprovePOVarianceParams struct {
-	ID         int64       `json:"id"`
-	ApprovedBy pgtype.Int8 `json:"approved_by"`
-}
-
-func (q *Queries) ApprovePOVariance(ctx context.Context, arg ApprovePOVarianceParams) error {
-	_, err := q.db.Exec(ctx, approvePOVariance, arg.ID, arg.ApprovedBy)
-	return err
-}
-
-const approveSupplierContract = `-- name: ApproveSupplierContract :exec
-UPDATE supplier_contracts
-SET status = 'ACTIVE', approved_by = $2, approved_at = NOW(), updated_at = NOW()
-WHERE id = $1 AND status = 'APPROVAL'
-`
-
-type ApproveSupplierContractParams struct {
-	ID         int64       `json:"id"`
-	ApprovedBy pgtype.Int8 `json:"approved_by"`
-}
-
-func (q *Queries) ApproveSupplierContract(ctx context.Context, arg ApproveSupplierContractParams) error {
-	_, err := q.db.Exec(ctx, approveSupplierContract, arg.ID, arg.ApprovedBy)
-	return err
-}
-
 const createPOVariance = `-- name: CreatePOVariance :one
 
 INSERT INTO po_contract_variances (
@@ -296,37 +263,6 @@ func (q *Queries) GetLatestSupplierScorecard(ctx context.Context, arg GetLatestS
 	return i, err
 }
 
-const getPOVariance = `-- name: GetPOVariance :one
-SELECT id, company_id, po_id, po_line_id, contract_id,
-       variance_type, variance_percentage, variance_reason,
-       approval_status, approved_by, approved_at, note,
-       created_at, updated_at
-FROM po_contract_variances
-WHERE id = $1
-`
-
-func (q *Queries) GetPOVariance(ctx context.Context, id int64) (PoContractVariance, error) {
-	row := q.db.QueryRow(ctx, getPOVariance, id)
-	var i PoContractVariance
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.PoID,
-		&i.PoLineID,
-		&i.ContractID,
-		&i.VarianceType,
-		&i.VariancePercentage,
-		&i.VarianceReason,
-		&i.ApprovalStatus,
-		&i.ApprovedBy,
-		&i.ApprovedAt,
-		&i.Note,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getPriceHistoryBySource = `-- name: GetPriceHistoryBySource :many
 SELECT id, company_id, supplier_id, product_id, source_type, source_id,
        currency, unit_price, quantity, tax_rate, moq, lead_time_days,
@@ -379,43 +315,6 @@ func (q *Queries) GetPriceHistoryBySource(ctx context.Context, arg GetPriceHisto
 	return items, nil
 }
 
-const getSupplierContract = `-- name: GetSupplierContract :one
-SELECT id, company_id, supplier_id, version, status, currency,
-       effective_from, effective_to, payment_terms, incoterms,
-       renewal_notice_days, expiry_notification_sent,
-       created_by, approved_by, approved_at, terminated_at, note,
-       created_at, updated_at
-FROM supplier_contracts
-WHERE id = $1
-`
-
-func (q *Queries) GetSupplierContract(ctx context.Context, id int64) (SupplierContract, error) {
-	row := q.db.QueryRow(ctx, getSupplierContract, id)
-	var i SupplierContract
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.SupplierID,
-		&i.Version,
-		&i.Status,
-		&i.Currency,
-		&i.EffectiveFrom,
-		&i.EffectiveTo,
-		&i.PaymentTerms,
-		&i.Incoterms,
-		&i.RenewalNoticeDays,
-		&i.ExpiryNotificationSent,
-		&i.CreatedBy,
-		&i.ApprovedBy,
-		&i.ApprovedAt,
-		&i.TerminatedAt,
-		&i.Note,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getSupplierContractByVersion = `-- name: GetSupplierContractByVersion :one
 SELECT id, company_id, supplier_id, version, status, currency,
        effective_from, effective_to, payment_terms, incoterms,
@@ -455,53 +354,6 @@ func (q *Queries) GetSupplierContractByVersion(ctx context.Context, arg GetSuppl
 		&i.Note,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const getSupplierScorecard = `-- name: GetSupplierScorecard :one
-SELECT id, company_id, supplier_id, version, period_start, period_end, status,
-       delivery_otif_score, delivery_otif_weight, delivery_otif_sample_size,
-       quality_score, quality_weight, quality_sample_size,
-       price_adherence_score, price_adherence_weight, price_adherence_sample_size,
-       rfq_responsiveness_score, rfq_responsiveness_weight, rfq_responsiveness_sample_size,
-       reviewer_assessment_score, reviewer_assessment_weight,
-       overall_score, published_by, published_at, note, created_by, created_at
-FROM supplier_scorecards
-WHERE id = $1
-`
-
-func (q *Queries) GetSupplierScorecard(ctx context.Context, id int64) (SupplierScorecard, error) {
-	row := q.db.QueryRow(ctx, getSupplierScorecard, id)
-	var i SupplierScorecard
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.SupplierID,
-		&i.Version,
-		&i.PeriodStart,
-		&i.PeriodEnd,
-		&i.Status,
-		&i.DeliveryOtifScore,
-		&i.DeliveryOtifWeight,
-		&i.DeliveryOtifSampleSize,
-		&i.QualityScore,
-		&i.QualityWeight,
-		&i.QualitySampleSize,
-		&i.PriceAdherenceScore,
-		&i.PriceAdherenceWeight,
-		&i.PriceAdherenceSampleSize,
-		&i.RfqResponsivenessScore,
-		&i.RfqResponsivenessWeight,
-		&i.RfqResponsivenessSampleSize,
-		&i.ReviewerAssessmentScore,
-		&i.ReviewerAssessmentWeight,
-		&i.OverallScore,
-		&i.PublishedBy,
-		&i.PublishedAt,
-		&i.Note,
-		&i.CreatedBy,
-		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -915,22 +767,6 @@ func (q *Queries) ListSupplierScorecards(ctx context.Context, arg ListSupplierSc
 	return items, nil
 }
 
-const publishSupplierScorecard = `-- name: PublishSupplierScorecard :exec
-UPDATE supplier_scorecards
-SET status = 'PUBLISHED', published_by = $2, published_at = NOW()
-WHERE id = $1 AND status = 'DRAFT'
-`
-
-type PublishSupplierScorecardParams struct {
-	ID          int64       `json:"id"`
-	PublishedBy pgtype.Int8 `json:"published_by"`
-}
-
-func (q *Queries) PublishSupplierScorecard(ctx context.Context, arg PublishSupplierScorecardParams) error {
-	_, err := q.db.Exec(ctx, publishSupplierScorecard, arg.ID, arg.PublishedBy)
-	return err
-}
-
 const recordPriceHistory = `-- name: RecordPriceHistory :one
 
 INSERT INTO price_history (
@@ -983,105 +819,4 @@ func (q *Queries) RecordPriceHistory(ctx context.Context, arg RecordPriceHistory
 	var id int64
 	err := row.Scan(&id)
 	return id, err
-}
-
-const rejectPOVariance = `-- name: RejectPOVariance :exec
-UPDATE po_contract_variances
-SET approval_status = 'REJECTED', approved_by = $2, approved_at = NOW(),
-    updated_at = NOW()
-WHERE id = $1
-`
-
-type RejectPOVarianceParams struct {
-	ID         int64       `json:"id"`
-	ApprovedBy pgtype.Int8 `json:"approved_by"`
-}
-
-func (q *Queries) RejectPOVariance(ctx context.Context, arg RejectPOVarianceParams) error {
-	_, err := q.db.Exec(ctx, rejectPOVariance, arg.ID, arg.ApprovedBy)
-	return err
-}
-
-const setContractExpiryNotificationSent = `-- name: SetContractExpiryNotificationSent :exec
-UPDATE supplier_contracts
-SET expiry_notification_sent = TRUE, updated_at = NOW()
-WHERE id = $1
-`
-
-func (q *Queries) SetContractExpiryNotificationSent(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, setContractExpiryNotificationSent, id)
-	return err
-}
-
-const terminateSupplierContract = `-- name: TerminateSupplierContract :exec
-UPDATE supplier_contracts
-SET status = 'TERMINATED', terminated_at = NOW(), updated_at = NOW()
-WHERE id = $1 AND status = 'ACTIVE'
-`
-
-func (q *Queries) TerminateSupplierContract(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, terminateSupplierContract, id)
-	return err
-}
-
-const updateScorecardScores = `-- name: UpdateScorecardScores :exec
-UPDATE supplier_scorecards
-SET delivery_otif_score = $2,
-    delivery_otif_sample_size = $3,
-    quality_score = $4,
-    quality_sample_size = $5,
-    price_adherence_score = $6,
-    price_adherence_sample_size = $7,
-    rfq_responsiveness_score = $8,
-    rfq_responsiveness_sample_size = $9,
-    reviewer_assessment_score = $10,
-    overall_score = $11
-WHERE id = $1
-`
-
-type UpdateScorecardScoresParams struct {
-	ID                          int64          `json:"id"`
-	DeliveryOtifScore           pgtype.Numeric `json:"delivery_otif_score"`
-	DeliveryOtifSampleSize      int32          `json:"delivery_otif_sample_size"`
-	QualityScore                pgtype.Numeric `json:"quality_score"`
-	QualitySampleSize           int32          `json:"quality_sample_size"`
-	PriceAdherenceScore         pgtype.Numeric `json:"price_adherence_score"`
-	PriceAdherenceSampleSize    int32          `json:"price_adherence_sample_size"`
-	RfqResponsivenessScore      pgtype.Numeric `json:"rfq_responsiveness_score"`
-	RfqResponsivenessSampleSize int32          `json:"rfq_responsiveness_sample_size"`
-	ReviewerAssessmentScore     pgtype.Numeric `json:"reviewer_assessment_score"`
-	OverallScore                pgtype.Numeric `json:"overall_score"`
-}
-
-func (q *Queries) UpdateScorecardScores(ctx context.Context, arg UpdateScorecardScoresParams) error {
-	_, err := q.db.Exec(ctx, updateScorecardScores,
-		arg.ID,
-		arg.DeliveryOtifScore,
-		arg.DeliveryOtifSampleSize,
-		arg.QualityScore,
-		arg.QualitySampleSize,
-		arg.PriceAdherenceScore,
-		arg.PriceAdherenceSampleSize,
-		arg.RfqResponsivenessScore,
-		arg.RfqResponsivenessSampleSize,
-		arg.ReviewerAssessmentScore,
-		arg.OverallScore,
-	)
-	return err
-}
-
-const updateSupplierContractStatus = `-- name: UpdateSupplierContractStatus :exec
-UPDATE supplier_contracts
-SET status = $2, updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateSupplierContractStatusParams struct {
-	ID     int64  `json:"id"`
-	Status string `json:"status"`
-}
-
-func (q *Queries) UpdateSupplierContractStatus(ctx context.Context, arg UpdateSupplierContractStatusParams) error {
-	_, err := q.db.Exec(ctx, updateSupplierContractStatus, arg.ID, arg.Status)
-	return err
 }

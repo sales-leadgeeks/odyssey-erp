@@ -220,44 +220,6 @@ func (q *Queries) ForecastScenarioBelongsToCompany(ctx context.Context, arg Fore
 	return exists, err
 }
 
-const getForecastRun = `-- name: GetForecastRun :one
-SELECT id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at FROM forecast_runs WHERE id = $1
-`
-
-func (q *Queries) GetForecastRun(ctx context.Context, id int64) (ForecastRun, error) {
-	row := q.db.QueryRow(ctx, getForecastRun, id)
-	var i ForecastRun
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.ScenarioID,
-		&i.Status,
-		&i.FxSnapshot,
-		&i.CompletedAt,
-		&i.ErrorDetails,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const getForecastScenario = `-- name: GetForecastScenario :one
-SELECT id, company_id, name, policy_version, created_at, updated_at FROM forecast_scenarios WHERE id = $1
-`
-
-func (q *Queries) GetForecastScenario(ctx context.Context, id int64) (ForecastScenario, error) {
-	row := q.db.QueryRow(ctx, getForecastScenario, id)
-	var i ForecastScenario
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.Name,
-		&i.PolicyVersion,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const listForecastAdjustments = `-- name: ListForecastAdjustments :many
 SELECT id, company_id, scenario_id, adjustment_type, description, amount, currency, expected_date, created_at, updated_at FROM forecast_adjustments WHERE scenario_id = $1
 `

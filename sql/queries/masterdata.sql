@@ -120,22 +120,7 @@ WHERE id = $6;
 -- Note: uses 'sku' instead of 'code', no 'cost', no created/updated_at
 -- =============================================================================
 
--- name: GetProduct :one
-SELECT id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at, company_id 
-FROM products WHERE id = $1;
-
 -- name: CreateProduct :one
 INSERT INTO products (sku, name, category_id, unit_id, price, tax_id, is_active) 
 VALUES ($1, $2, $3, $4, $5, $6, $7) 
 RETURNING id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at, company_id;
-
--- name: UpdateProduct :exec
-UPDATE products 
-SET sku = $1, name = $2, category_id = $3, unit_id = $4, price = $5, tax_id = $6, is_active = $7 
-WHERE id = $8;
-
--- name: DeleteProduct :exec
-DELETE FROM products WHERE id = $1;
-
--- name: SoftDeleteProduct :exec
-UPDATE products SET deleted_at = $1 WHERE id = $2;

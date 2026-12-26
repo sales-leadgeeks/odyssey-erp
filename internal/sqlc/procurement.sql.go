@@ -1558,22 +1558,6 @@ func (q *Queries) UpdateDraftPO(ctx context.Context, arg UpdateDraftPOParams) (i
 	return result.RowsAffected(), nil
 }
 
-const updateGoodsReturnGRNStatus = `-- name: UpdateGoodsReturnGRNStatus :exec
-UPDATE goods_return_grns
-SET status = $2, updated_at = NOW()
-WHERE id = $1
-`
-
-type UpdateGoodsReturnGRNStatusParams struct {
-	ID     int64                `json:"id"`
-	Status GoodsReturnGrnStatus `json:"status"`
-}
-
-func (q *Queries) UpdateGoodsReturnGRNStatus(ctx context.Context, arg UpdateGoodsReturnGRNStatusParams) error {
-	_, err := q.db.Exec(ctx, updateGoodsReturnGRNStatus, arg.ID, arg.Status)
-	return err
-}
-
 const updatePOLine = `-- name: UpdatePOLine :exec
 WITH asked AS (
     UPDATE po_contract_variances v SET approval_status = 'PENDING', approved_by = NULL, approved_at = NULL, updated_at = NOW()

@@ -201,15 +201,6 @@ func (q *Queries) DeleteStorageBlob(ctx context.Context, arg DeleteStorageBlobPa
 	return err
 }
 
-const disableCollaborationSession = `-- name: DisableCollaborationSession :exec
-UPDATE doc_collaboration_sessions SET active = false WHERE id = $1
-`
-
-func (q *Queries) DisableCollaborationSession(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, disableCollaborationSession, id)
-	return err
-}
-
 const getCollaborationSession = `-- name: GetCollaborationSession :one
 SELECT id, company_id, document_version_id, session_token, host_user_id, active, created_at, expires_at FROM doc_collaboration_sessions
 WHERE session_token = $1 AND active = true AND expires_at > NOW()

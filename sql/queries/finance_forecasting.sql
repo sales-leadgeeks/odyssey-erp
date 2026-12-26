@@ -3,9 +3,6 @@ INSERT INTO forecast_scenarios (company_id, name, policy_version)
 VALUES ($1, $2, $3)
 RETURNING *;
 
--- name: GetForecastScenario :one
-SELECT * FROM forecast_scenarios WHERE id = $1;
-
 -- name: ForecastScenarioBelongsToCompany :one
 SELECT EXISTS(
     SELECT 1 FROM forecast_scenarios
@@ -27,9 +24,6 @@ SET status = $2,
     error_details = $4,
     fx_snapshot = COALESCE($5, fx_snapshot)
 WHERE id = $1;
-
--- name: GetForecastRun :one
-SELECT * FROM forecast_runs WHERE id = $1;
 
 -- name: CreateForecastDailyBucket :one
 INSERT INTO forecast_daily_buckets (run_id, bank_account_id, currency, bucket_date, opening_balance, total_inflow, total_outflow, closing_balance)

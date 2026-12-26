@@ -82,11 +82,6 @@ WHERE company_id = $1 AND connection_id = $2 AND processed = false
 ORDER BY created_at ASC
 LIMIT $3;
 
--- name: MarkInboxEventProcessed :exec
-UPDATE connector_inbox_events
-SET processed = true, processed_at = NOW()
-WHERE id = $1;
-
 -- name: InsertCanonicalEvent :one
 INSERT INTO connector_canonical_events (
     company_id, connection_id, event_type, event_time, correlation_id, causation_id, payload
@@ -115,9 +110,3 @@ INSERT INTO connector_sync_runs (
 ) VALUES (
     $1, $2, $3, $4, $5
 ) RETURNING *;
-
--- name: UpdateSyncRun :one
-UPDATE connector_sync_runs
-SET status = $2, cursor_value = $3, completed_at = $4, error_message = $5
-WHERE id = $1
-RETURNING *;
