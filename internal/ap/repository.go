@@ -30,7 +30,6 @@ type Repository interface {
 	// CompanyOfAPInvoice is for tasks that name the invoice only.
 	CompanyOfAPInvoice(ctx context.Context, id int64) (int64, error)
 	ListAPInvoices(ctx context.Context, req ListAPInvoicesRequest) ([]APInvoice, error)
-	CountInvoicesByGRN(ctx context.Context, grnID int64) (int, error)
 	// Aging is what a company owes its suppliers at the end of a day.
 	Aging(ctx context.Context, companyID int64, day time.Time) (aging.Buckets, error)
 
@@ -97,6 +96,12 @@ type TxRepository interface {
 
 	CreateAPPayment(ctx context.Context, input CreateAPPaymentInput) (int64, error)
 	CreatePaymentAllocation(ctx context.Context, input PaymentAllocationInput, paymentID int64) error
+
+	// HoldOrder makes the bills of an order wait for each other. BilledByReceipt and FactsOfOrder then say what is
+	// left to bill.
+	HoldOrder(ctx context.Context, companyID, poID int64) error
+	BilledByReceipt(ctx context.Context, grnID int64) (bool, error)
+	FactsOfOrder(ctx context.Context, poID int64) (map[int64]OrderFact, error)
 
 	// Helper for generating numbers
 	GenerateAPInvoiceNumber(ctx context.Context, companyID int64) (string, error)
@@ -213,7 +218,15 @@ func (r *pgRepository) GetActiveMatchingPolicy(ctx context.Context, companyID, s
 }
 
 func (r *pgRepository) OrderFacts(ctx context.Context, poID int64) (map[int64]OrderFact, error) {
-	rows, err := r.q.GetOrderFacts(ctx, poID)
+	return orderFacts(ctx, r.q, poID)
+}
+
+func (tx *pgTxRepository) FactsOfOrder(ctx context.Context, poID int64) (map[int64]OrderFact, error) {
+	return orderFacts(ctx, tx.q, poID)
+}
+
+func orderFacts(ctx context.Context, q *sqlc.Queries, poID int64) (map[int64]OrderFact, error) {
+	rows, err := q.GetOrderFacts(ctx, poID)
 	if err != nil {
 		return nil, err
 	}
@@ -547,13 +560,14 @@ func decimalScale(v string) int {
 	return 0
 }
 
-func (r *pgRepository) CountInvoicesByGRN(ctx context.Context, grnID int64) (int, error) {
-	var count int
-	err := r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM ap_invoices WHERE grn_id = $1 AND status <> 'VOID'", grnID).Scan(&count)
-	if err != nil {
-		return 0, err
-	}
-	return count, nil
+func (tx *pgTxRepository) HoldOrder(ctx context.Context, companyID, poID int64) error {
+	_, err := tx.tx.Exec(ctx, `SELECT 1 FROM pos WHERE id=$1 AND company_id=$2 FOR UPDATE`, poID, companyID)
+	return err
+}
+
+func (tx *pgTxRepository) BilledByReceipt(ctx context.Context, grnID int64) (billed bool, err error) {
+	err = tx.tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ap_invoices WHERE grn_id=$1 AND status<>'VOID')`, grnID).Scan(&billed)
+	return billed, err
 }
 
 func (r *pgRepository) Aging(ctx context.Context, companyID int64, day time.Time) (aging.Buckets, error) {

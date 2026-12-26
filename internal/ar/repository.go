@@ -113,19 +113,28 @@ func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceI
 		createdBy = pgtype.Int8{Int64: input.CreatedBy, Valid: true}
 	}
 
-	err := r.pool.QueryRow(ctx, query,
-		input.Number,
-		input.CustomerID,
-		soID,
-		doID,
-		input.Currency,
-		input.Subtotal,
-		input.TaxAmount,
-		input.Total,
-		input.DueDate,
-		createdBy,
-	).Scan(&inv.ID, &inv.CreatedAt, &inv.UpdatedAt)
-
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, query,
+			input.Number,
+			input.CustomerID,
+			soID,
+			doID,
+			input.Currency,
+			input.Subtotal,
+			input.TaxAmount,
+			input.Total,
+			input.DueDate,
+			createdBy,
+		).Scan(&inv.ID, &inv.CreatedAt, &inv.UpdatedAt); err != nil {
+			return err
+		}
+		for _, line := range input.Lines {
+			if err := insertInvoiceLine(ctx, tx, inv.ID, line); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, mapCreateInvoiceError(err, input.Number)
 	}
@@ -145,24 +154,23 @@ func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceI
 	return &inv, nil
 }
 
-// CreateARInvoiceLine creates a line item for an invoice.
-func (r *Repository) CreateARInvoiceLine(ctx context.Context, invoiceID int64, line CreateARInvoiceLineInput) (*ARInvoiceLine, error) {
+func insertInvoiceLine(ctx context.Context, tx pgx.Tx, invoiceID int64, line CreateARInvoiceLineInput) error {
 	// Convert legacy inputs once, then keep line arithmetic exact.
 	quantity, err := fx.FromLegacyFloat(line.Quantity, 6)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	unitPrice, err := fx.FromLegacyFloat(line.UnitPrice, 6)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	discount, err := fx.FromLegacyFloat(line.DiscountPct, 6)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	taxRate, err := fx.FromLegacyFloat(line.TaxPct, 6)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	hundred := fx.MustDecimal("100")
 	subtotal := quantity.Mul(unitPrice).Mul(fx.MustDecimal("1").Sub(discount.Div(hundred))).Round(2)
@@ -174,16 +182,14 @@ func (r *Repository) CreateARInvoiceLine(ctx context.Context, invoiceID int64, l
 			ar_invoice_id, delivery_order_line_id, product_id, description,
 			quantity, unit_price, discount_pct, tax_pct,
 			subtotal, tax_amount, total, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
-		RETURNING id, created_at`
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())`
 
 	var doLineID pgtype.Int8
 	if line.DeliveryOrderLineID > 0 {
 		doLineID = pgtype.Int8{Int64: line.DeliveryOrderLineID, Valid: true}
 	}
 
-	var result ARInvoiceLine
-	err = r.pool.QueryRow(ctx, query,
+	_, err = tx.Exec(ctx, query,
 		invoiceID,
 		doLineID,
 		line.ProductID,
@@ -195,25 +201,8 @@ func (r *Repository) CreateARInvoiceLine(ctx context.Context, invoiceID int64, l
 		subtotal.String(),
 		taxAmount.String(),
 		total.String(),
-	).Scan(&result.ID, &result.CreatedAt)
-
-	if err != nil {
-		return nil, err
-	}
-
-	result.ARInvoiceID = invoiceID
-	result.DeliveryOrderLineID = line.DeliveryOrderLineID
-	result.ProductID = line.ProductID
-	result.Description = line.Description
-	result.Quantity = line.Quantity
-	result.UnitPrice = line.UnitPrice
-	result.DiscountPct = line.DiscountPct
-	result.TaxPct = line.TaxPct
-	result.Subtotal = legacyFloat(subtotal)
-	result.TaxAmount = legacyFloat(taxAmount)
-	result.Total = legacyFloat(total)
-
-	return &result, nil
+	)
+	return err
 }
 
 // GetARInvoice retrieves an invoice by ID.
@@ -548,8 +537,8 @@ func (r *Repository) GenerateInvoiceNumber(ctx context.Context, companyID int64)
 // --- Payment Operations ---
 
 // PaymentByNumber implements RepositoryPort.
-func (r *Repository) PaymentByNumber(ctx context.Context, number string) (id int64, err error) {
-	err = r.pool.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) FROM ar_payments WHERE number=$1`, number).Scan(&id)
+func (r *Repository) PaymentByNumber(ctx context.Context, companyID int64, number string) (id int64, err error) {
+	err = r.pool.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) FROM ar_payments WHERE number=$1 AND company_id=$2`, number, companyID).Scan(&id)
 	return id, err
 }
 

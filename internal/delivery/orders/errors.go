@@ -22,6 +22,10 @@ var (
 	ErrCannotConfirm = errors.New("cannot confirm delivery order in current status")
 	ErrCannotShip    = errors.New("cannot ship delivery order in current status")
 	ErrCannotDeliver = errors.New("cannot deliver order in current status")
+
+	// ErrArrivedBefore and ErrArrivesLater refuse a day of arrival that cannot be.
+	ErrArrivedBefore = errors.New("goods arrived before the delivery was confirmed")
+	ErrArrivesLater  = errors.New("goods arrive on a day that has not come")
 	ErrCannotCancel  = errors.New("cannot cancel delivery order in current status")
 	// ErrStatusChanged: the document's status changed between the check and
 	// the conditional status update (a concurrent action won); reload it.
@@ -112,6 +116,8 @@ func init() {
 		ErrCannotConfirm:          stale,
 		ErrCannotShip:             stale,
 		ErrCannotDeliver:          stale,
+		ErrArrivedBefore:          "Tanggal tiba lebih awal daripada konfirmasi pengiriman ini / The goods cannot have arrived before this delivery was confirmed",
+		ErrArrivesLater:           "Tanggal tiba belum terjadi; catat setelah barang tiba / That day has not come yet; record it when the goods have arrived",
 		ErrCannotCancel:           stale,
 		ErrStatusChanged:          stale,
 		ErrEdited:                 "Surat jalan ini sudah diubah sejak halaman ini dibuka; buka lagi dan ulangi perubahan Anda / This delivery order was changed after you opened this page; open it again and repeat your change",

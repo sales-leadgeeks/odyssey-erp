@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -105,8 +106,16 @@ func TestADeliveryFromTheFormToTheReturn(t *testing.T) {
 		_, page = c.tell(path+"/complete", nil)
 		require.Contains(t, page, `data-flash-kind="error"`)
 		require.Contains(t, page, "Its status has changed")
+		today := time.Now()
 		for _, step := range []string{"confirm", "ship", "complete"} {
-			_, page = c.tell(path+"/"+step, nil)
+			if step == "complete" {
+				for day, why := range map[int]string{-1: "cannot have arrived before", 1: "has not come yet"} {
+					_, page = c.tell(path+"/complete", url.Values{"delivered_at": {today.AddDate(0, 0, day).Format(time.DateOnly)}})
+					require.Contains(t, page, why)
+				}
+			}
+			// The page proposes today, also for goods that left today.
+			_, page = c.tell(path+"/"+step, url.Values{"delivered_at": {today.Format(time.DateOnly)}})
 			require.Contains(t, page, `data-flash-kind="success"`, step)
 		}
 		_, page = c.tell(path+"/edit", form("1"))

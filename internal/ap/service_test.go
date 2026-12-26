@@ -218,14 +218,19 @@ func (r *memoryAPRepo) ListAPInvoices(ctx context.Context, req ListAPInvoicesReq
 	return out, nil
 }
 
-func (r *memoryAPRepo) CountInvoicesByGRN(ctx context.Context, grnID int64) (int, error) {
-	count := 0
-	for _, inv := range r.invoices {
+func (tx *memoryAPTx) HoldOrder(context.Context, int64, int64) error { return nil }
+
+func (tx *memoryAPTx) FactsOfOrder(ctx context.Context, poID int64) (map[int64]OrderFact, error) {
+	return tx.repo.OrderFacts(ctx, poID)
+}
+
+func (tx *memoryAPTx) BilledByReceipt(_ context.Context, grnID int64) (bool, error) {
+	for _, inv := range tx.repo.invoices {
 		if inv.GRNID != nil && *inv.GRNID == grnID {
-			count++
+			return true, nil
 		}
 	}
-	return count, nil
+	return false, nil
 }
 
 func (r *memoryAPRepo) ListAPPayments(ctx context.Context, companyID int64) ([]APPayment, error) {

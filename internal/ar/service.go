@@ -67,15 +67,14 @@ const invoiceTotalsTolerance = 0.005
 
 // RepositoryPort defines data access methods for AR.
 type RepositoryPort interface {
-	// Company scoping: ar_invoices has no company_id, an invoice belongs to
-	// its customer's company. Both return ErrInvoiceNotFound /
+	// Company scoping. Both return ErrInvoiceNotFound /
 	// ErrCustomerNotFound for a missing row and a plain error otherwise.
 	InvoiceCompanyID(ctx context.Context, invoiceID int64) (int64, error)
 	CustomerCompanyID(ctx context.Context, customerID int64) (int64, error)
 
 	// Invoice operations
+	// CreateARInvoice stores an invoice with its lines, or nothing.
 	CreateARInvoice(ctx context.Context, input CreateARInvoiceInput) (*ARInvoice, error)
-	CreateARInvoiceLine(ctx context.Context, invoiceID int64, line CreateARInvoiceLineInput) (*ARInvoiceLine, error)
 	GetARInvoice(ctx context.Context, id int64) (*ARInvoice, error)
 	GetARInvoiceByDelivery(ctx context.Context, deliveryOrderID int64) (*ARInvoice, error)
 	GetARInvoiceWithDetails(ctx context.Context, id int64) (*ARInvoiceWithDetails, error)
@@ -86,8 +85,8 @@ type RepositoryPort interface {
 	GenerateInvoiceNumber(ctx context.Context, companyID int64) (string, error)
 
 	// Payment operations
-	// PaymentByNumber returns the id of the payment with this number, or 0.
-	PaymentByNumber(ctx context.Context, number string) (int64, error)
+	// PaymentByNumber returns the id of the payment of the company with this number, or 0.
+	PaymentByNumber(ctx context.Context, companyID int64, number string) (int64, error)
 	GeneratePaymentNumber(ctx context.Context, companyID int64) (string, error)
 	ListARPayments(ctx context.Context, companyID int64) ([]ARPayment, error)
 	ListInvoicePayments(ctx context.Context, invoiceID int64) ([]ARPaymentSummary, error)
@@ -322,20 +321,7 @@ func (s *Service) CreateARInvoice(ctx context.Context, companyID int64, input Cr
 		input.Number = num
 	}
 
-	invoice, err := s.repo.CreateARInvoice(ctx, input)
-	if err != nil {
-		return nil, err
-	}
-
-	// Create invoice lines
-	for _, line := range input.Lines {
-		_, err := s.repo.CreateARInvoiceLine(ctx, invoice.ID, line)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return invoice, nil
+	return s.repo.CreateARInvoice(ctx, input)
 }
 
 // CreateARInvoiceFromDelivery creates an invoice from a delivered order of
@@ -730,6 +716,9 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 
 	payment := &ARPayment{Number: input.Number, Amount: input.Amount, Currency: paymentVal.Currency, OriginalAmount: paymentVal.OriginalAmount, BaseCurrency: paymentVal.BaseCurrency, BaseAmount: paymentVal.BaseAmount, FXRate: paymentVal.Rate, FXRateDate: paymentVal.RateDate, FXRateSource: paymentVal.Source, FXRateLockedAt: paymentVal.LockedAt, PaidAt: input.PaidAt, Method: input.Method, Note: input.Note, CreatedBy: input.CreatedBy}
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(txctx context.Context, tx TxRepository) error {
+		if err := shared.FirstTime(txctx, tx.PGXTx()); err != nil {
+			return err
+		}
 		if err := checkPaymentAllocations(txctx, tx, invoiceIDs, allocatedPerInvoice); err != nil {
 			return err
 		}

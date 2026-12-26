@@ -98,6 +98,14 @@ back what the record was like when it was read:
 After an error the page shows what was typed, for the same record. `TestRealisticEditPagesNoticeOthers` finds a
 route that changes a record and is in neither list.
 
+## Forms that post at once
+
+An action on a document changes its status, and that happens once. A form without a document, such as a stock
+transfer or a part of a payment, has nothing to check against when somebody sends it again because the answer was
+lost. Such a form has `<input type="hidden" name="once" value="{{ .Once }}">`, and its transaction starts with
+`shared.FirstTime(ctx, tx)`. Programs send an `Idempotency-Key` header instead. `TestNothingHappensTwice` sends the
+actions of a whole trade twice at the same moment.
+
 ## Records of another company
 
 `internal/app/record_access.go` refuses a request that names a record of another

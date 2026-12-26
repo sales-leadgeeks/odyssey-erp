@@ -90,12 +90,15 @@ func (r *memoryARRepo) CreateARInvoice(ctx context.Context, input CreateARInvoic
 		UpdatedAt:       time.Now(),
 	}
 	r.invoices[inv.ID] = inv
+	for _, line := range input.Lines {
+		r.addLine(inv.ID, line)
+	}
 	return inv, nil
 }
 
-func (r *memoryARRepo) CreateARInvoiceLine(ctx context.Context, invoiceID int64, line CreateARInvoiceLineInput) (*ARInvoiceLine, error) {
+func (r *memoryARRepo) addLine(invoiceID int64, line CreateARInvoiceLineInput) {
 	r.nextLineID++
-	l := ARInvoiceLine{
+	r.invoiceLines[invoiceID] = append(r.invoiceLines[invoiceID], ARInvoiceLine{
 		ID:          r.nextLineID,
 		ARInvoiceID: invoiceID,
 		ProductID:   line.ProductID,
@@ -104,9 +107,7 @@ func (r *memoryARRepo) CreateARInvoiceLine(ctx context.Context, invoiceID int64,
 		UnitPrice:   line.UnitPrice,
 		DiscountPct: line.DiscountPct,
 		TaxPct:      line.TaxPct,
-	}
-	r.invoiceLines[invoiceID] = append(r.invoiceLines[invoiceID], l)
-	return &l, nil
+	})
 }
 
 func (r *memoryARRepo) GetARInvoice(ctx context.Context, id int64) (*ARInvoice, error) {
@@ -188,7 +189,7 @@ func (r *memoryARRepo) UpdateARAllocationValuation(context.Context, int64, int64
 	return nil
 }
 
-func (r *memoryARRepo) PaymentByNumber(_ context.Context, number string) (int64, error) {
+func (r *memoryARRepo) PaymentByNumber(_ context.Context, _ int64, number string) (int64, error) {
 	for _, p := range r.payments {
 		if p.Number == number {
 			return p.ID, nil

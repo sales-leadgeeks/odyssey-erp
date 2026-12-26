@@ -13,7 +13,7 @@
 </header>
 
 <div class="page-content"><form method="post" action="/finance/ar/payments" class="card form-section" data-component="form" data-validate="true">
-    <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+    <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}">
     {{ with index .Data.Errors "general" }}<div class="alert alert--danger" role="alert">{{ . }}</div>{{ end }}
 
     <div class="form-group">

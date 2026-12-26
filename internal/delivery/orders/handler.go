@@ -536,23 +536,33 @@ func (h *Handler) ship(w http.ResponseWriter, r *http.Request) {
 	h.redirect(w, r, "/delivery/orders/"+strconv.FormatInt(id, 10), "Order shipped")
 }
 
+// arrival is the moment that a day of arrival stands for: now for today, and the end of a day that is over, because the
+// goods may have left on the same day.
+func arrival(text string, now time.Time) (time.Time, error) {
+	today := shared.BusinessDate(now)
+	day, err := shared.DayOr(text, today)
+	switch {
+	case err != nil:
+		return time.Time{}, err
+	case day.Equal(today):
+		return now, nil
+	case day.After(today):
+		return time.Time{}, ErrArrivesLater
+	}
+	return time.Date(day.Year(), day.Month(), day.Day(), 23, 59, 59, 0, shared.BusinessLocation), nil
+}
+
 // complete handles POST /delivery/orders/{id}/complete
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	userID := getUserID(r)
 
-	deliveredAt := time.Now()
-	if d := r.FormValue("delivered_at"); d != "" {
-		deliveredAt, _ = time.Parse("2006-01-02", d)
+	deliveredAt, err := arrival(r.FormValue("delivered_at"), time.Now())
+	if err == nil {
+		_, err = h.service.MarkDelivered(ctx, id, getCompanyID(r), MarkDeliveredRequest{DeliveredAt: deliveredAt, UpdatedBy: userID})
 	}
-
-	req := MarkDeliveredRequest{
-		DeliveredAt: deliveredAt,
-		UpdatedBy:   userID,
-	}
-
-	if _, err := h.service.MarkDelivered(ctx, id, getCompanyID(r), req); err != nil {
+	if err != nil {
 		h.logger.Error("complete failed", "error", err, "id", id)
 		h.actionFailed(w, r, err, "/delivery/orders/"+strconv.FormatInt(id, 10))
 		return

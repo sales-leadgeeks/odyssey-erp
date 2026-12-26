@@ -2,6 +2,7 @@ package view
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"html/template"
@@ -56,6 +57,10 @@ type TemplateData struct {
 	served func(string) bool
 	viewer Viewer
 }
+
+// Once is different on every page that is shown. A form that posts at once sends it in the field "once", so that the
+// same page is not carried out twice (shared.FirstTime).
+func (TemplateData) Once() string { return rand.Text() }
 
 // Menu is what the viewer of the page may open.
 func (d TemplateData) Menu() []MenuGroup { return menuFor(d.CurrentPath, d.served, d.viewer) }

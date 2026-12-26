@@ -125,12 +125,12 @@ func processPaymentRefunded(ctx context.Context, service *Service, books OnlineB
 	} else if err != nil {
 		return err
 	}
-	id, err := service.repo.PaymentByNumber(ctx, news.number())
+	id, err := service.repo.PaymentByNumber(ctx, event.CompanyID, news.number())
 	if err != nil {
 		return fmt.Errorf("ar: look for payment %s: %w", news.number(), err)
 	}
 	if id == 0 { // an earlier release numbered it after the invoice
-		if id, err = service.repo.PaymentByNumber(ctx, fmt.Sprintf("PAY-ONL-%d", news.invoiceID)); err != nil {
+		if id, err = service.repo.PaymentByNumber(ctx, event.CompanyID, fmt.Sprintf("PAY-ONL-%d", news.invoiceID)); err != nil {
 			return fmt.Errorf("ar: look for an earlier payment of invoice %d: %w", news.invoiceID, err)
 		}
 	}
@@ -185,7 +185,7 @@ func processPaymentCaptured(ctx context.Context, service *Service, systemUserID 
 		return fmt.Errorf("ar: payment %s: %w: %w", orderID, err, outbox.ErrPermanent)
 	}
 	number := news.number()
-	recorded, err := service.repo.PaymentByNumber(ctx, number)
+	recorded, err := service.repo.PaymentByNumber(ctx, event.CompanyID, number)
 	if err != nil {
 		return fmt.Errorf("ar: look for payment %s: %w", number, err)
 	}
@@ -197,7 +197,7 @@ func processPaymentCaptured(ctx context.Context, service *Service, systemUserID 
 	if !owed {
 		// An earlier release booked the capture under the number of the invoice,
 		// and for its whole balance. This is the settlement of the same money.
-		earlier, err := service.repo.PaymentByNumber(ctx, fmt.Sprintf("PAY-ONL-%d", invoiceID))
+		earlier, err := service.repo.PaymentByNumber(ctx, event.CompanyID, fmt.Sprintf("PAY-ONL-%d", invoiceID))
 		if err != nil {
 			return fmt.Errorf("ar: look for an earlier payment of invoice %d: %w", invoiceID, err)
 		}

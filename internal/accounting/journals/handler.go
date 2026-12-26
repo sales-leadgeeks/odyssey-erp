@@ -141,7 +141,14 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "An account, department or cost center is not available in this company")
 		return
 	}
-	_, err = h.service.PostJournal(r.Context(), PostingInput{CompanyID: companyID, PeriodID: periodID, Date: date, SourceModule: "MANUAL", SourceID: uuid.New(), Memo: r.PostFormValue("memo"), PostedBy: actorID, Lines: lines})
+	source := uuid.New()
+	if key := shared.Once(r.Context()); key != "" {
+		source = uuid.NewSHA1(uuid.NameSpaceOID, []byte("journal:"+key)) // a source has one entry
+	}
+	_, err = h.service.PostJournal(r.Context(), PostingInput{CompanyID: companyID, PeriodID: periodID, Date: date, SourceModule: "MANUAL", SourceID: source, Memo: r.PostFormValue("memo"), PostedBy: actorID, Lines: lines})
+	if errors.Is(err, accountingshared.ErrSourceAlreadyLinked) {
+		err = shared.ErrSentTwice
+	}
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
 		return

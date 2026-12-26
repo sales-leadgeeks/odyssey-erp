@@ -556,6 +556,10 @@ func (s *Service) MarkDelivered(ctx context.Context, id, companyID int64, req Ma
 		return nil, fmt.Errorf("%w: must be IN_TRANSIT to mark delivered, got: %s", ErrCannotDeliver, existing.Status)
 	}
 
+	if existing.ConfirmedAt != nil && req.DeliveredAt.Before(*existing.ConfirmedAt) {
+		return nil, ErrArrivedBefore
+	}
+
 	updates := map[string]interface{}{
 		"delivered_at": req.DeliveredAt,
 	}

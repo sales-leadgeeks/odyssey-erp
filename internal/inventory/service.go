@@ -430,8 +430,10 @@ func (s *Service) PostTransfer(ctx context.Context, input TransferInput) (StockC
 	}
 	var out, in StockCardEntry
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
-		var err error
-		out, in, err = s.postTransfer(ctx, tx, input)
+		err := shared.FirstTime(ctx, tx.PGXTx())
+		if err == nil {
+			out, in, err = s.postTransfer(ctx, tx, input)
+		}
 		return err
 	})
 	if err != nil {

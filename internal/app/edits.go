@@ -1,9 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"hash/fnv"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -73,6 +75,10 @@ func keepEdits(db shared.RowQuerier, routes chi.Routes, logger *slog.Logger) fun
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			seen := ""
 			if r.Method == http.MethodPost {
+				if once := cmp.Or(r.PostForm.Get("once"), r.Header.Get("Idempotency-Key")); once != "" && len(once) <= 100 {
+					who, _ := shared.IdentityFromContext(r.Context())
+					r = r.WithContext(shared.WithOnce(r.Context(), strconv.FormatInt(who.UserID, 10)+":"+once))
+				}
 				if seen = r.PostForm.Get("seen"); seen == "" {
 					next.ServeHTTP(w, r)
 					return

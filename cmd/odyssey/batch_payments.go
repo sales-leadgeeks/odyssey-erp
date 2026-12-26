@@ -19,7 +19,7 @@ type batchPayments struct {
 // RecordBatchPayment implements treasury.APService. The money leaves the ledger account of the
 // bank account that the batch was paid from.
 func (b batchPayments) RecordBatchPayment(ctx context.Context, p treasury.SupplierPayment) error {
-	recorded, err := b.recorded(ctx, p.Number)
+	recorded, err := b.recorded(ctx, p.CompanyID, p.Number)
 	if err != nil || recorded {
 		return err
 	}
@@ -38,15 +38,15 @@ func (b batchPayments) RecordBatchPayment(ctx context.Context, p treasury.Suppli
 	}
 	if _, err = b.payables.RegisterAPPayment(ctx, input); err != nil {
 		// Somebody else may have confirmed the batch at the same time.
-		if recorded, readErr := b.recorded(ctx, p.Number); readErr == nil && recorded {
+		if recorded, readErr := b.recorded(ctx, p.CompanyID, p.Number); readErr == nil && recorded {
 			return nil
 		}
 	}
 	return err
 }
 
-func (b batchPayments) recorded(ctx context.Context, number string) (bool, error) {
+func (b batchPayments) recorded(ctx context.Context, companyID int64, number string) (bool, error) {
 	var found bool
-	err := b.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ap_payments WHERE number=$1)`, number).Scan(&found)
+	err := b.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ap_payments WHERE number=$1 AND company_id=$2)`, number, companyID).Scan(&found)
 	return found, err
 }

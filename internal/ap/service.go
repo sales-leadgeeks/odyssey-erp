@@ -177,8 +177,23 @@ func (s *Service) CreateAPInvoice(ctx context.Context, input CreateAPInvoiceInpu
 	if len(input.Lines) == 0 {
 		return APInvoice{}, errors.New("at least one line is required")
 	}
+	return s.createInvoice(ctx, input, nil)
+}
+
+// createInvoice stores an invoice. lines, if any, says in the transaction what is left to bill of an order: two people
+// may bill the same at the same moment.
+func (s *Service) createInvoice(ctx context.Context, input CreateAPInvoiceInput, lines func(ctx context.Context, tx TxRepository) ([]CreateAPInvoiceLineInput, error)) (APInvoice, error) {
 	var invoiceID int64
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		if lines != nil {
+			err := tx.HoldOrder(ctx, input.CompanyID, *input.POID)
+			if err == nil {
+				input.Lines, err = lines(ctx, tx)
+			}
+			if err != nil {
+				return err
+			}
+		}
 		// Generate number if not provided
 		if input.Number == "" {
 			num, err := tx.GenerateAPInvoiceNumber(ctx, input.CompanyID)
@@ -246,13 +261,6 @@ func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvo
 	if err != nil {
 		return APInvoice{}, fmt.Errorf("failed to get GRN: %w", err)
 	}
-	count, err := s.repo.CountInvoicesByGRN(ctx, input.GRNID)
-	if err != nil {
-		return APInvoice{}, err
-	}
-	if count > 0 {
-		return APInvoice{}, ErrAlreadyInvoiced
-	}
 	if input.DueDate.IsZero() {
 		input.DueDate = time.Now().AddDate(0, 0, 30)
 	}
@@ -293,16 +301,22 @@ func (s *Service) CreateAPInvoiceFromGRN(ctx context.Context, input CreateAPInvo
 	invInput.POID = &poID
 
 	// 3. Map lines, at the price and tax of the order, not at what the stock was valued with.
-	facts, err := s.repo.OrderFacts(ctx, grn.POID)
-	if err != nil {
-		return APInvoice{}, fmt.Errorf("failed to load what the order has seen: %w", err)
-	}
-	if invInput.Lines, err = billReceipt(lines, poLines, facts); err != nil {
-		return APInvoice{}, fmt.Errorf("GRN %d, PO %d: %w", grn.ID, grn.POID, err)
-	}
-
-	// 4. Create Invoice
-	return s.CreateAPInvoice(ctx, invInput)
+	return s.createInvoice(ctx, invInput, func(ctx context.Context, tx TxRepository) ([]CreateAPInvoiceLineInput, error) {
+		if billed, err := tx.BilledByReceipt(ctx, grn.ID); err != nil {
+			return nil, err
+		} else if billed {
+			return nil, ErrAlreadyInvoiced
+		}
+		facts, err := tx.FactsOfOrder(ctx, grn.POID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load what the order has seen: %w", err)
+		}
+		bill, err := billReceipt(lines, poLines, facts)
+		if err != nil {
+			return nil, fmt.Errorf("GRN %d, PO %d: %w", grn.ID, grn.POID, err)
+		}
+		return bill, nil
+	})
 }
 
 // CreateAPInvoiceFromPO creates an invoice from an approved PO.
@@ -343,15 +357,17 @@ func (s *Service) CreateAPInvoiceFromPO(ctx context.Context, input CreateAPInvoi
 		POID:       &input.POID,
 	}
 
-	facts, err := s.repo.OrderFacts(ctx, input.POID)
-	if err != nil {
-		return APInvoice{}, fmt.Errorf("failed to load what the order has seen: %w", err)
-	}
-	if invInput.Lines = leftToBill(lines, facts); len(invInput.Lines) == 0 {
-		return APInvoice{}, ErrNothingToInvoice
-	}
-
-	return s.CreateAPInvoice(ctx, invInput)
+	return s.createInvoice(ctx, invInput, func(ctx context.Context, tx TxRepository) ([]CreateAPInvoiceLineInput, error) {
+		facts, err := tx.FactsOfOrder(ctx, input.POID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load what the order has seen: %w", err)
+		}
+		left := leftToBill(lines, facts)
+		if len(left) == 0 {
+			return nil, ErrNothingToInvoice
+		}
+		return left, nil
+	})
 }
 
 // PostAPInvoice posts a draft invoice.
@@ -715,6 +731,9 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 	var allocationInvoiceID int64
 	paymentValuation := paymentVal
 	err = s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
+		if err := shared.FirstTime(ctx, tx.PGXTx()); err != nil {
+			return err
+		}
 		if input.BatchID != 0 {
 			// Nobody cancels the batch while its payments are booked.
 			var exported bool
