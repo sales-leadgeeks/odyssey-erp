@@ -51,7 +51,7 @@ func (h *Handler) issueRFQ(w http.ResponseWriter, r *http.Request) {
 	if h.sourcingUnavailable(w) {
 		return
 	}
-	if err := h.sourcing.IssueRFQ(r.Context(), routeInt64(r, "id"), currentUser(r)); err != nil {
+	if err := h.sourcing.IssueRFQ(r.Context(), currentCompany(r), routeInt64(r, "id"), currentUser(r)); err != nil {
 		h.sourcingError(w, err)
 		return
 	}
@@ -61,7 +61,7 @@ func (h *Handler) closeRFQ(w http.ResponseWriter, r *http.Request) {
 	if h.sourcingUnavailable(w) {
 		return
 	}
-	if err := h.sourcing.CloseRFQ(r.Context(), routeInt64(r, "id"), currentUser(r)); err != nil {
+	if err := h.sourcing.CloseRFQ(r.Context(), currentCompany(r), routeInt64(r, "id"), currentUser(r)); err != nil {
 		h.sourcingError(w, err)
 		return
 	}
@@ -71,7 +71,7 @@ func (h *Handler) compareRFQ(w http.ResponseWriter, r *http.Request) {
 	if h.sourcingUnavailable(w) {
 		return
 	}
-	entries, err := h.sourcing.SnapshotComparison(r.Context(), routeInt64(r, "id"), currentUser(r))
+	entries, err := h.sourcing.SnapshotComparison(r.Context(), currentCompany(r), routeInt64(r, "id"), currentUser(r))
 	if err != nil {
 		h.sourcingError(w, err)
 		return
@@ -123,7 +123,7 @@ func (h *Handler) submitBid(w http.ResponseWriter, r *http.Request) {
 	if h.sourcingUnavailable(w) {
 		return
 	}
-	if err := h.sourcing.SubmitBid(r.Context(), routeInt64(r, "id"), currentUser(r)); err != nil {
+	if err := h.sourcing.SubmitBid(r.Context(), currentCompany(r), routeInt64(r, "id"), currentUser(r)); err != nil {
 		h.sourcingError(w, err)
 		return
 	}
@@ -154,7 +154,7 @@ func (h *Handler) submitAward(w http.ResponseWriter, r *http.Request) {
 	if h.sourcingUnavailable(w) {
 		return
 	}
-	if err := h.sourcing.SubmitAward(r.Context(), routeInt64(r, "id"), currentUser(r)); err != nil {
+	if err := h.sourcing.SubmitAward(r.Context(), currentCompany(r), routeInt64(r, "id"), currentUser(r)); err != nil {
 		h.sourcingError(w, err)
 		return
 	}

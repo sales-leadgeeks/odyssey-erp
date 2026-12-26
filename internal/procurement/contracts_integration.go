@@ -80,8 +80,8 @@ type ScorecardCalculationInput struct {
 
 // POApprovalHook checks if PO can be approved based on variance status
 // Called before PO approval is allowed
-func (s *ContractService) CanApprovePO(ctx context.Context, poID int64, companyID int64) (bool, error) {
-	variances, err := s.repo.ListPOVariancesByPO(ctx, poID)
+func (s *ContractService) CanApprovePO(ctx context.Context, companyID, poID int64) (bool, error) {
+	variances, err := s.repo.ListPOVariancesByPO(ctx, companyID, poID)
 	if err != nil {
 		return false, fmt.Errorf("failed to get po variances: %w", err)
 	}

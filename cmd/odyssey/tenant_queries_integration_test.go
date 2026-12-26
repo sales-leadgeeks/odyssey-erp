@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/ap"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
@@ -142,6 +143,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		treasuryLookups(pool),
 		payableLookups(pool),
 		purchaseLookups(pool),
+		sourcingLookups(pool),
 		deliveryLookups(pool),
 		receivableLookups(pool),
 		taxLookups(pool),
@@ -472,6 +474,74 @@ func purchaseLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "return to a supplier cancelled", table: "goods_return_grns", where: "status = 'DRAFT'", insert: back, changes: true, call: inTx(func(ctx context.Context, tx procurement.TxRepository, company, id int64) error {
 			return tx.CancelGoodsReturnGRN(ctx, company, id, 1)
 		})},
+	}
+}
+
+func sourcingLookups(pool *pgxpool.Pool) []ownedLookup {
+	r, s := procurement.NewContractRepository(pool), procurement.NewSourcingRepository(pool)
+	const (
+		contract  = `INSERT INTO supplier_contracts(company_id, supplier_id, version, status, currency, effective_from, created_by) SELECT company_id, id, 99, '%s', 'IDR', CURRENT_DATE, 1 FROM suppliers WHERE company_id IS NOT NULL ORDER BY id LIMIT 1`
+		scorecard = `INSERT INTO supplier_scorecards(company_id, supplier_id, version, period_start, period_end, status, created_by) SELECT company_id, id, 99, CURRENT_DATE - 30, CURRENT_DATE, 'DRAFT', 1 FROM suppliers WHERE company_id IS NOT NULL ORDER BY id LIMIT 1`
+		variance  = `INSERT INTO po_contract_variances(company_id, po_id, po_line_id, variance_type, variance_reason) SELECT o.company_id, o.id, l.id, 'NO_CONTRACT', 'suite' FROM pos o JOIN po_lines l ON l.po_id = o.id WHERE o.company_id IS NOT NULL ORDER BY l.id LIMIT 1`
+		rfq       = `INSERT INTO rfqs(company_id, number, status, currency, response_due_at, created_by) SELECT id, 'SUITE' || gen_random_uuid(), '%s', 'IDR', NOW(), 1 FROM companies ORDER BY id LIMIT 1`
+		asked     = `WITH rfq AS (` + rfq + ` RETURNING id, company_id) `
+		bid       = asked + `INSERT INTO rfq_bids(rfq_id, supplier_id, company_id, currency, fx_rate, fx_rate_date, status, created_by) SELECT r.id, s.id, r.company_id, 'IDR', 1, CURRENT_DATE, 'DRAFT', 1 FROM rfq r JOIN LATERAL (SELECT id FROM suppliers WHERE company_id = r.company_id OR company_id IS NULL ORDER BY id LIMIT 1) s ON TRUE`
+		award     = asked + `INSERT INTO rfq_awards(rfq_id, company_id, expected_warehouse_id, status, note, created_by) SELECT r.id, r.company_id, w.id, '%s', '', 1 FROM rfq r JOIN LATERAL (SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE b.company_id = r.company_id ORDER BY w.id LIMIT 1) w ON TRUE`
+	)
+	score := accountingmoney.Must("1", 2)
+	return []ownedLookup{
+		{name: "contract", table: "supplier_contracts", insert: fmt.Sprintf(contract, "DRAFT"), call: found(r.GetContract)},
+		{name: "contract status", table: "supplier_contracts", where: "status = 'DRAFT'", insert: fmt.Sprintf(contract, "DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateContractStatus(ctx, company, id, procurement.ContractStatusDraft, procurement.ContractStatusApproval)
+		}},
+		{name: "contract approved", table: "supplier_contracts", where: "status = 'APPROVAL'", insert: fmt.Sprintf(contract, "APPROVAL"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.ApproveContract(ctx, company, id, 1)
+		}},
+		{name: "contract ended", table: "supplier_contracts", where: "status = 'ACTIVE' AND version = 99", insert: fmt.Sprintf(contract, "ACTIVE"), changes: true, call: r.TerminateContract},
+		{name: "price of a contract", table: "supplier_contracts", where: "status = 'DRAFT'", insert: fmt.Sprintf(contract, "DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			var product int64
+			if err := pool.QueryRow(ctx, `SELECT p.id FROM products p JOIN supplier_contracts c ON c.id = $1 AND (p.company_id = c.company_id OR p.company_id IS NULL) ORDER BY p.id LIMIT 1`, id).Scan(&product); err != nil {
+				return nil // not what is asked here
+			}
+			return r.InsertContractPriceLine(ctx, company, procurement.ContractPriceLineInput{ContractID: id, ProductID: product, MinQuantity: accountingmoney.Must("1", 4), UnitPrice: accountingmoney.Must("1", 4), TaxRate: accountingmoney.Must("0", 2), MOQ: accountingmoney.Must("1", 4)})
+		}},
+		{name: "scorecard", table: "supplier_scorecards", insert: scorecard, call: found(r.GetScorecard)},
+		{name: "scorecard published", table: "supplier_scorecards", insert: scorecard, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.PublishScorecard(ctx, company, id, 1)
+		}},
+		{name: "scorecard filled in", table: "supplier_scorecards", insert: scorecard, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.UpdateScorecardScores(ctx, company, id, score, 1, score, 1, score, 1, score, 1, score, score)
+		}},
+		{name: "difference from a contract", table: "po_contract_variances", insert: variance, call: found(r.GetPOVariance)},
+		{name: "difference from a contract approved", table: "po_contract_variances", insert: variance, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.ApprovePOVariance(ctx, company, id, 1)
+		}},
+		{name: "differences of an order", table: "po_contract_variances", insert: variance, call: func(ctx context.Context, company, id int64) error {
+			var order int64
+			if err := pool.QueryRow(ctx, `SELECT po_id FROM po_contract_variances WHERE id = $1`, id).Scan(&order); err != nil {
+				return err
+			}
+			variances, err := r.ListPOVariancesByPO(ctx, company, order)
+			if err == nil && len(variances) == 0 {
+				return pgx.ErrNoRows
+			}
+			return err
+		}},
+		{name: "request for prices", table: "rfqs", insert: fmt.Sprintf(rfq, "DRAFT"), call: found(s.GetRFQ)},
+		{name: "request for prices issued", table: "rfqs", insert: fmt.Sprintf(rfq, "DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			return s.UpdateRFQStatus(ctx, company, id, procurement.RFQStatusDraft, procurement.RFQStatusIssued)
+		}},
+		{name: "bid submitted", table: "rfq_bids", insert: fmt.Sprintf(bid, "ISSUED"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			return s.UpdateBidStatus(ctx, company, id, procurement.BidStatusDraft, procurement.BidStatusSubmitted)
+		}},
+		{name: "award", table: "rfq_awards", insert: fmt.Sprintf(award, "CLOSED", "DRAFT"), call: found(s.GetAward)},
+		{name: "award submitted", table: "rfq_awards", insert: fmt.Sprintf(award, "CLOSED", "DRAFT"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			return s.SubmitAward(ctx, company, id, func(pgx.Tx) error { return nil })
+		}},
+		{name: "award rejected", table: "rfq_awards", where: "status = 'APPROVAL'", insert: fmt.Sprintf(award, "CLOSED", "APPROVAL"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			return s.UpdateAwardStatus(ctx, company, id, procurement.AwardStatusApproval, procurement.AwardStatusRejected, 1)
+		}},
+		{name: "award ordered", table: "rfq_awards", where: "status = 'APPROVED'", insert: fmt.Sprintf(award, "CLOSED", "APPROVED"), changes: true, call: s.GenerateAwardPOs},
 	}
 }
 
