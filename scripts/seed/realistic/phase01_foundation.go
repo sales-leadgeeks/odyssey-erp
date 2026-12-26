@@ -115,6 +115,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 			{"mrp.view", "View manufacturing MRP plans and BOMs"},
 			{"mrp.manage", "Manage manufacturing work orders and routings"},
 			{"mrp.quality.approve", "Release quality holds and dispositions"},
+			{"mrp.policy.manage", "Say which steps of production need a decision, and whose"},
 			{"pos.view", "View point of sale terminal operations"},
 			{"pos.sell", "Open a till, sell and take payments"},
 			{"pos.manage", "Manage POS terminals and cash sessions"},

@@ -3701,6 +3701,63 @@ type MrpControlledRecordPolicy struct {
 	ReauthenticationRequired bool     `json:"reauthentication_required"`
 }
 
+type MrpDecision struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	Event       string             `json:"event"`
+	BomID       pgtype.Int8        `json:"bom_id"`
+	WorkOrderID pgtype.Int8        `json:"work_order_id"`
+	RecordHash  string             `json:"record_hash"`
+	Rule        []byte             `json:"rule"`
+	Step        int32              `json:"step"`
+	StepSince   pgtype.Timestamptz `json:"step_since"`
+	Status      string             `json:"status"`
+	Note        string             `json:"note"`
+	AskedBy     int64              `json:"asked_by"`
+	AskedAt     pgtype.Timestamptz `json:"asked_at"`
+	ClosedAt    pgtype.Timestamptz `json:"closed_at"`
+}
+
+type MrpDecisionEvidence struct {
+	ID          int64              `json:"id"`
+	DecisionID  int64              `json:"decision_id"`
+	CompanyID   int64              `json:"company_id"`
+	Step        int32              `json:"step"`
+	Reference   string             `json:"reference"`
+	FileName    string             `json:"file_name"`
+	ContentType string             `json:"content_type"`
+	Content     []byte             `json:"content"`
+	Sha256      string             `json:"sha256"`
+	AddedBy     int64              `json:"added_by"`
+	AddedAt     pgtype.Timestamptz `json:"added_at"`
+}
+
+type MrpDecisionPolicy struct {
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	Event         string             `json:"event"`
+	Name          string             `json:"name"`
+	Active        bool               `json:"active"`
+	Steps         []byte             `json:"steps"`
+	TimeoutHours  int32              `json:"timeout_hours"`
+	OnTimeout     string             `json:"on_timeout"`
+	OtherRoles    []string           `json:"other_roles"`
+	RetentionDays int32              `json:"retention_days"`
+	UpdatedBy     int64              `json:"updated_by"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
+type MrpDecisionVote struct {
+	DecisionID  int64              `json:"decision_id"`
+	CompanyID   int64              `json:"company_id"`
+	Step        int32              `json:"step"`
+	Approved    bool               `json:"approved"`
+	Reason      string             `json:"reason"`
+	DecidedBy   int64              `json:"decided_by"`
+	DecidedAt   pgtype.Timestamptz `json:"decided_at"`
+	SignatureID int64              `json:"signature_id"`
+}
+
 type MrpElectronicSignature struct {
 	ID                       int64              `json:"id"`
 	CompanyID                int64              `json:"company_id"`

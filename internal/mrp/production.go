@@ -54,6 +54,7 @@ type ProductionExecutor struct {
 	stock      *inventory.Service
 	accounting ManufacturingAccounting
 	holds      inventory.HoldChecker
+	gates      bool // some steps wait for a decision, if the company says so
 }
 
 // ManufacturingAccounting posts on the transaction of the production, so that
@@ -78,6 +79,14 @@ func (e *ProductionExecutor) SetAccounting(accounting ManufacturingAccounting) {
 // (reference_module WORK_ORDER). nil detaches it: no gate.
 func (e *ProductionExecutor) SetHoldChecker(checker inventory.HoldChecker) {
 	e.holds = checker
+}
+
+// decided refuses what the company wants to have decided first.
+func (e *ProductionExecutor) decided(ctx context.Context, tx pgx.Tx, order *WorkOrder, event string) error {
+	if !e.gates {
+		return nil
+	}
+	return passGate(ctx, tx, order.CompanyID, event, order.ID)
 }
 
 // refuse is ErrInvalidState with words for the person who asked.
@@ -123,6 +132,9 @@ func (e *ProductionExecutor) Release(ctx context.Context, companyID, orderID int
 	return e.inOrder(ctx, companyID, orderID, func(tx pgx.Tx, order *WorkOrder) error {
 		if order.Status != "DRAFT" {
 			return refuse("Hanya draf yang dapat dirilis / Only a draft can be released")
+		}
+		if err := e.decided(ctx, tx, order, EventOrderRelease); err != nil {
+			return err
 		}
 		starts := shared.BusinessToday()
 		if order.PlannedStart != nil && order.PlannedStart.After(starts) {
@@ -371,6 +383,9 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 		return refuse("Jumlah ini lebih dari yang masih harus dibuat / That is more than what is still to be made")
 	}
 	if err := e.checkWorkOrderHold(ctx, tx, input.CompanyID, order.ID); err != nil {
+		return err
+	}
+	if err := e.decided(ctx, tx, order, EventOrderReceive); err != nil {
 		return err
 	}
 	lot, err := e.producedLot(ctx, tx, order, input)
@@ -792,6 +807,11 @@ func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orde
 	return e.inOrder(ctx, companyID, orderID, func(tx pgx.Tx, order *WorkOrder) error {
 		if order.Status == "CLOSED" || order.Status == "CANCELLED" {
 			return refuse("Perintah produksi ini sudah ditutup / This order is closed")
+		}
+		if order.Status != "DRAFT" { // a draft that nobody wants, or that was refused, is simply cancelled
+			if err := e.decided(ctx, tx, order, EventOrderClose); err != nil {
+				return err
+			}
 		}
 		held, err := heldMaterial(ctx, tx, order.ID)
 		if err != nil {

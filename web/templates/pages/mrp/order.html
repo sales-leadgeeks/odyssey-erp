@@ -26,6 +26,12 @@
                 {{ if and (eq $o.Status "RELEASED") $d.Can.Produce }}<form method="post" action="/mrp/work-orders/{{ $o.ID }}/start" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Mulai / Start</button></form>{{ end }}
             </div>
         </section>
+        {{ if $d.Gates }}
+        <section class="card" aria-labelledby="decisions">
+            <h2 class="card__title" id="decisions">Keputusan yang ditunggu / Decisions it waits for</h2>
+            {{ template "partials/mrp/gates.html" (dict "Gates" $d.Gates "Record" $o.Number "CSRF" $csrf "Ask" $d.Can.Ask) }}
+        </section>
+        {{ end }}
         {{ if and (eq $o.Status "IN_PROGRESS") $d.Can.Produce (not $o.Holds) }}
         <section class="card" aria-labelledby="receive">
             <h2 class="card__title" id="receive">Terima barang jadi / Receive finished goods</h2>

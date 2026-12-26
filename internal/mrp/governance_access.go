@@ -19,7 +19,10 @@ const (
 	// permissionQualityApprove guards the governance decision form and POST.
 	permissionQualityApprove = "mrp.quality.approve"
 
-	decisionRateLimit  = 5
+	decisionRateLimit = 5
+	// voteRateLimit is for steps of decisions, of which several may wait for one person. Wrong passwords are counted
+	// where they are checked, too.
+	voteRateLimit      = 30
 	decisionRateWindow = time.Minute
 
 	// decisionReasonMax caps the optional reason (characters, after trim).
@@ -28,12 +31,12 @@ const (
 	decisionRecordVersionMax = 200
 )
 
-// decisionRateLimiter limits signing to five attempts per minute
+// decisionRateLimiter limits signing to so many attempts per minute
 // per user (falling back to the client IP), because each attempt verifies a
 // password or TOTP code. It is applied after the RBAC middleware, so a
 // forbidden request is rejected before it counts.
-func decisionRateLimiter() func(http.Handler) http.Handler {
-	return httprate.Limit(decisionRateLimit, decisionRateWindow,
+func decisionRateLimiter(attempts int) func(http.Handler) http.Handler {
+	return httprate.Limit(attempts, decisionRateWindow,
 		httprate.WithKeyFuncs(decisionRateLimitKey),
 		httprate.WithLimitHandler(func(w http.ResponseWriter, _ *http.Request) {
 			shared.WriteHTTPError(w, http.StatusTooManyRequests, "Too many signature attempts. Try again in a minute.")
@@ -89,6 +92,7 @@ func (h *Handler) hasPermission(r *http.Request, perm string) bool {
 type submitDecisionRequest struct {
 	RecordType    string
 	RecordID      int64
+	Record        string // what people call it, on the page instead of the id
 	Meaning       string
 	Reason        string
 	RecordVersion string
@@ -106,7 +110,7 @@ func (req submitDecisionRequest) validate() (string, string) {
 		return "", "Record type is not a supported controlled record type"
 	}
 	if req.RecordID <= 0 {
-		return "", "Record ID must be a positive number"
+		return "", "Record number is required"
 	}
 	if !containsString(governanceMeanings, req.Meaning) {
 		return "", "Choose a valid meaning"
@@ -159,6 +163,7 @@ func (h *Handler) submitDecision(w http.ResponseWriter, r *http.Request) {
 	rawID := strings.TrimSpace(r.PostFormValue("record_id"))
 	req := submitDecisionRequest{
 		RecordType:    strings.TrimSpace(r.PostFormValue("record_type")),
+		Record:        strings.TrimSpace(r.PostFormValue("record")),
 		Meaning:       strings.TrimSpace(r.PostFormValue("meaning")),
 		Reason:        strings.TrimSpace(r.PostFormValue("reason")),
 		RecordVersion: strings.TrimSpace(r.PostFormValue("record_version")),
@@ -167,8 +172,22 @@ func (h *Handler) submitDecision(w http.ResponseWriter, r *http.Request) {
 	if id, err := strconv.ParseInt(rawID, 10, 64); err == nil {
 		req.RecordID = id
 	}
-	form := decisionFormValues{RecordType: req.RecordType, RecordID: rawID, Meaning: req.Meaning, Reason: req.Reason, RecordVersion: req.RecordVersion}
+	unknown := false
+	if kind, err := normalizeRecordType(req.RecordType); err == nil && req.Record != "" {
+		id, err := h.compliance.FindRecord(r.Context(), c, kind, req.Record)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+			return
+		}
+		req.RecordID, unknown = id, err != nil
+	} else if err == nil && req.RecordID > 0 { // a program that knows the id
+		req.Record = h.recordName(r.Context(), c, kind, req.RecordID)
+	}
+	form := decisionFormValues{RecordType: req.RecordType, Record: req.Record, Meaning: req.Meaning, Reason: req.Reason, RecordVersion: req.RecordVersion}
 	canonical, msg := req.validate()
+	if unknown {
+		msg = "Nomor ini tidak ditemukan / That number was not found"
+	}
 	if msg != "" {
 		if utf8.RuneCountInString(form.RecordVersion) > decisionRecordVersionMax {
 			form.RecordVersion = ""
@@ -188,7 +207,7 @@ func (h *Handler) submitDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sess := shared.SessionFromContext(r.Context()); sess != nil {
-		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: fmt.Sprintf("Signature recorded for %s #%d", canonical, req.RecordID)})
+		sess.AddFlash(shared.FlashMessage{Kind: "success", Message: fmt.Sprintf("Signature recorded for %s %s", canonical, req.Record)})
 	}
 	http.Redirect(w, r, "/mrp/gates/"+url.PathEscape(canonical)+"/status?record_id="+strconv.FormatInt(req.RecordID, 10), http.StatusSeeOther)
 }

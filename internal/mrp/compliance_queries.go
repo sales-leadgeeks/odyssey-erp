@@ -30,6 +30,8 @@ type GovernanceStore interface {
 	CurrentRecordVersion(ctx context.Context, companyID int64, recordType string, recordID int64) (string, string, error)
 	SavePolicy(ctx context.Context, companyID, actorID int64, policy ControlledRecordPolicy) error
 	RoleNames(ctx context.Context, companyID int64) ([]string, error)
+	FindRecord(ctx context.Context, companyID int64, recordType, name string) (int64, error)
+	RecordNames(ctx context.Context, companyID int64, recordType string, ids ...int64) (map[int64]string, error)
 }
 
 var _ GovernanceStore = (*ComplianceService)(nil)
@@ -61,6 +63,7 @@ type AuditEventRow struct {
 	ID         int64
 	RecordType string
 	RecordID   int64
+	RecordName string // what people call it, empty when it is not known
 	EventType  string
 	ActorID    int64
 	ActorEmail string

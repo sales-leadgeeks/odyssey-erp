@@ -41,3 +41,16 @@
     <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
 </tr>
 {{ end }}
+
+{{/* How a decision stands. The argument has a Status. */}}
+{{ define "partials/mrp/decision_status.html" }}<span class="badge badge--{{ if eq .Status "APPROVED" }}success{{ else if eq .Status "REFUSED" }}danger{{ else if eq .Status "OPEN" }}info{{ else }}neutral{{ end }}">{{ if eq .Status "OPEN" }}Ditunggu / Waiting{{ else if eq .Status "APPROVED" }}Disetujui / Approved{{ else if eq .Status "REFUSED" }}Ditolak / Refused{{ else if eq .Status "LAPSED" }}Gugur, lewat batas waktu / Lapsed, out of time{{ else if eq .Status "WITHDRAWN" }}Ditarik kembali / Taken back{{ else }}Belum diminta / Not asked for yet{{ end }}</span>{{ end }}
+
+{{/* What a record waits for. The argument has Gates, Record (its number), CSRF and Ask, which says for which events the reader may ask. */}}
+{{ define "partials/mrp/gates.html" }}
+{{ $x := . }}{{ range .Gates }}<div class="mt-4"><span>{{ .Label }}</span>: <span data-verbatim>{{ .Name }}</span> {{ if and (eq .Status "APPROVED") (not .Passed) }}<span class="badge badge--warning">Berubah sejak disetujui / Changed since it was approved</span>{{ else }}{{ template "partials/mrp/decision_status.html" . }}{{ end }}{{ if eq .Status "OPEN" }} <span data-verbatim>{{ .Step }}</span>{{ end }}{{ if .Reason }} <span data-verbatim>{{ .Reason }}</span>{{ end }}
+    {{ if .DecisionID }}<a href="/mrp/decisions/{{ .DecisionID }}">Buka keputusan / Open the decision</a>{{ end }}
+    {{ if and (not .Passed) (ne .Status "OPEN") (index $x.Ask .Event) }}<form method="post" action="/mrp/decisions/ask" enctype="multipart/form-data" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $x.CSRF }}"><input type="hidden" name="event" value="{{ .Event }}"><input type="hidden" name="record" value="{{ $x.Record }}"><input class="form-input" name="note" maxlength="500" placeholder="Catatan / Note" aria-label="Catatan / Note"><button type="submit" class="btn btn--primary btn--sm">Minta keputusan / Ask for the decision</button></form>{{ end }}</div>{{ end }}
+{{ end }}
+
+{{/* What people type to name a record of a type. */}}
+{{ define "partials/mrp/record_words.html" }}{{ if eq . "BOM" }}Product code and version of the recipe{{ else if eq . "ROUTING" }}Product code and version of the steps{{ else if eq . "OPERATION" }}Order number and code of the step{{ else if eq . "WORK_ORDER" }}Order number{{ else if or (eq . "INSPECTION") (eq . "QUALITY_HOLD") }}Number of its production order{{ else }}Number{{ end }}{{ end }}

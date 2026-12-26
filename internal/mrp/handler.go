@@ -34,6 +34,8 @@ type Handler struct {
 	exceptions *ExceptionService
 	analytics  *ManufacturingAnalytics
 	compliance GovernanceStore
+	decisions  *DecisionService
+	gates      bool
 	templates  *view.Engine
 	csrf       *shared.CSRFManager
 	qms        QMSService
@@ -52,19 +54,32 @@ func NewHandler(s *Service, m rbac.Middleware, pools ...*pgxpool.Pool) *Handler 
 	if len(pools) > 0 {
 		p = pools[0]
 	}
-	return &Handler{service: s, rbac: m, pool: p, planner: NewPlanningRunService(p), scheduler: NewSchedulingService(p), exceptions: NewExceptionService(p), analytics: NewManufacturingAnalytics(p), compliance: NewComplianceService(p, nil, false)}
+	h := &Handler{service: s, rbac: m, pool: p, planner: NewPlanningRunService(p), scheduler: NewSchedulingService(p), exceptions: NewExceptionService(p), analytics: NewManufacturingAnalytics(p)}
+	h.SetSignIn(nil, false)
+	return h
 }
 
 // SetSignIn connects the check of the password or code with which users sign, and says
 // whether they need the role to sign in the company of the record.
 func (h *Handler) SetSignIn(checker *signin.Checker, rolesInCompany bool) {
-	h.compliance = NewComplianceService(h.pool, checker, rolesInCompany)
+	signer := NewComplianceService(h.pool, checker, rolesInCompany)
+	h.compliance, h.decisions = signer, NewDecisionService(h.pool, signer)
+}
+
+// SetDecisionGates lets production wait for the decisions that a company wants. A profile without the pages on which
+// people decide leaves it off.
+func (h *Handler) SetDecisionGates(on bool) {
+	h.gates = on
+	if h.executor != nil {
+		h.executor.gates = on
+	}
 }
 
 func (h *Handler) SetInventoryService(stock *inventory.Service) {
 	h.stock = stock
 	h.executor = NewProductionExecutor(h.pool, stock)
 	h.executor.SetHoldChecker(h.holds)
+	h.executor.gates = h.gates
 }
 func (h *Handler) SetQMSService(qms QMSService) {
 	h.qms = qms
@@ -111,6 +126,7 @@ const (
 	permManage   = "mrp.manage"
 	permPlanner  = "mrp.planner"
 	permOperator = "mrp.operator"
+	permPolicy   = "mrp.policy.manage"
 )
 
 // MountRoutes registers the routes below /mrp. Pages and other programs use the same addresses: a program that
@@ -195,6 +211,19 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/decisions/audit", h.auditLogViewer)
 		r.Get("/gates/{gateType}/status", h.gateStatusDisplay)
 	})
+	// Decisions that production waits for. Whoever may do something asks for its decision; who takes a step is in the
+	// policy.
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny(permView, permManage, permPlanner, permOperator, permissionQualityApprove, permPolicy))
+		r.Get("/decisions", h.decisionsPage)
+		r.Get("/decisions/{id}", h.decisionPage)
+		r.Get("/decisions/{id}/evidence/{evidenceID}", h.evidenceFile)
+		r.With(h.rbac.RequireAny(permManage, permPlanner, permOperator)).Post("/decisions/ask", h.askDecision)
+		r.With(h.rbac.RequireAny(permManage, permPlanner, permOperator)).Post("/decisions/{id}/withdraw", h.withdrawDecision)
+		r.With(h.rbac.RequireAny(permManage, permPlanner, permOperator, permissionQualityApprove)).Post("/decisions/{id}/evidence", h.addEvidence)
+	})
+	r.With(h.rbac.RequireAny(permPolicy)).Get("/decision-policies", h.decisionPoliciesPage)
+	r.With(h.rbac.RequireAny(permPolicy)).Post("/decision-policies", h.saveDecisionPolicy)
 	// Governance signing: the decision form and its POST need
 	// mrp.quality.approve; which record types a signer may sign is still
 	// decided per policy (approver_roles) inside ComplianceService.Sign. Both
@@ -203,9 +232,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny("mrp.quality.approve"))
 		r.Get("/decisions/form", h.decisionSubmissionForm)
-		limited := r.With(decisionRateLimiter())
+		limited := r.With(decisionRateLimiter(decisionRateLimit))
 		limited.Post("/decisions", h.submitDecision)
 		limited.Post("/compliance/signatures", h.signControlledRecord)
+		r.With(decisionRateLimiter(voteRateLimit)).Post("/decisions/{id}/vote", h.vote)
 	})
 }
 

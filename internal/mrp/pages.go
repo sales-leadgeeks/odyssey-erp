@@ -218,8 +218,14 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
+		var gates []Gate
+		if h.gates {
+			if gates, err = h.decisions.Gates(ctx, company, "WORK_ORDER", id); err != nil {
+				return nil, err
+			}
+		}
 		centers, err := rowsOf[choices.Option](ctx, h, `SELECT id,code,name FROM mrp_work_centers WHERE company_id=$1 AND active ORDER BY name,id`, company)
-		return map[string]any{"Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
+		return map[string]any{"Gates": gates, "Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
 			"Open":     order.Status == "RELEASED" || order.Status == "IN_PROGRESS",
 			"HasLeft":  slices.ContainsFunc(materials, func(m orderMaterial) bool { return m.HasLeft }),
 			"Holdable": h.HoldCheckerConfigured()}, err
@@ -319,6 +325,13 @@ func (h *Handler) recipesPage(w http.ResponseWriter, r *http.Request) {
 		if len(revisions) > 0 {
 			data["Latest"] = revisions[0]
 		}
+		gates := map[int64][]Gate{}
+		for _, r := range revisions {
+			if h.gates && r.Status == BOMRevisionDraft && err == nil {
+				gates[r.ID], err = h.decisions.Gates(ctx, company, "BOM", r.ID)
+			}
+		}
+		data["Gates"] = gates
 		return data, err
 	})
 }

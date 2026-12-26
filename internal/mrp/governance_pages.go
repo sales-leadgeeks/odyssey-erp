@@ -1,6 +1,8 @@
 package mrp
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,7 +97,7 @@ type governanceNav struct {
 // reauthentication token.
 type decisionFormValues struct {
 	RecordType    string
-	RecordID      string
+	Record        string // what people call it
 	Meaning       string
 	Reason        string
 	RecordVersion string
@@ -113,6 +115,7 @@ type auditLogFilters struct {
 	RecordType string
 	EventType  string
 	RecordID   string
+	RecordName string // of that id
 }
 
 type auditLogPage struct {
@@ -137,6 +140,7 @@ type gateStatusPage struct {
 	HasPolicy          bool
 	Policy             ControlledRecordPolicy
 	RecordID           int64
+	RecordName         string // what people call it, or what somebody has typed
 	Status             string
 	Signatures         []SignatureRow
 	CurrentVersion     string
@@ -217,8 +221,8 @@ func (h *Handler) decisionSubmissionForm(w http.ResponseWriter, r *http.Request)
 			form.RecordType = canonical
 		}
 	}
-	if id, err := strconv.ParseInt(strings.TrimSpace(q.Get("record_id")), 10, 64); err == nil && id > 0 {
-		form.RecordID = strconv.FormatInt(id, 10)
+	if id := number(q.Get("record_id")); id > 0 && form.RecordType != "" {
+		form.Record = h.recordName(r.Context(), c, form.RecordType, id)
 	}
 	if v, ok := cappedVersion(q.Get("record_version")); ok {
 		form.RecordVersion = v
@@ -257,6 +261,37 @@ func (h *Handler) renderDecisionForm(w http.ResponseWriter, r *http.Request, com
 	}
 }
 
+// recordName is what people call a record, or its id when that is not known.
+func (h *Handler) recordName(ctx context.Context, companyID int64, recordType string, id int64) string {
+	names, err := h.compliance.RecordNames(ctx, companyID, recordType, id)
+	if err != nil {
+		slog.ErrorContext(ctx, "mrp governance: names of records", slog.Any("error", err))
+	}
+	return cmp.Or(names[id], "#"+strconv.FormatInt(id, 10))
+}
+
+// nameRecords fills in what people call the records of events. A change of a policy names the policy.
+func (h *Handler) nameRecords(ctx context.Context, companyID int64, rows []AuditEventRow) error {
+	kinds := map[string][]int64{}
+	for _, row := range rows {
+		if row.EventType != "POLICY_CHANGED" {
+			kinds[row.RecordType] = append(kinds[row.RecordType], row.RecordID)
+		}
+	}
+	for kind, ids := range kinds {
+		names, err := h.compliance.RecordNames(ctx, companyID, kind, ids...)
+		if err != nil {
+			return err
+		}
+		for i := range rows {
+			if rows[i].RecordType == kind && rows[i].EventType != "POLICY_CHANGED" {
+				rows[i].RecordName = names[rows[i].RecordID]
+			}
+		}
+	}
+	return nil
+}
+
 // auditLogViewer renders one page of mrp_audit_events (GET
 // /mrp/decisions/audit) with record type, event type and record id filters.
 func (h *Handler) auditLogViewer(w http.ResponseWriter, r *http.Request) {
@@ -281,10 +316,42 @@ func (h *Handler) auditLogViewer(w http.ResponseWriter, r *http.Request) {
 	var recordID int64
 	if id, err := strconv.ParseInt(strings.TrimSpace(q.Get("record_id")), 10, 64); err == nil && id > 0 {
 		recordID = id
-		filters.RecordID = strconv.FormatInt(id, 10)
+	}
+	unknown := false
+	if name := strings.TrimSpace(q.Get("record")); name != "" {
+		kinds := governanceRecordTypes
+		if filters.RecordType != "" {
+			kinds = []string{filters.RecordType}
+		}
+		filters.RecordName, unknown = name, true
+		for _, kind := range kinds {
+			id, err := h.compliance.FindRecord(r.Context(), c, kind, name)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+				return
+			}
+			recordID, filters.RecordType, unknown = id, kind, false
+			break
+		}
+	}
+	if recordID > 0 {
+		filters.RecordID = strconv.FormatInt(recordID, 10)
+		if filters.RecordType != "" && filters.RecordName == "" {
+			filters.RecordName = h.recordName(r.Context(), c, filters.RecordType, recordID)
+		}
 	}
 	offset := (page - 1) * governanceAuditPageSize
-	rows, total, err := h.compliance.ListAuditEvents(r.Context(), c, AuditEventFilter{RecordType: filters.RecordType, EventType: filters.EventType, RecordID: recordID, Limit: governanceAuditPageSize, Offset: offset})
+	var rows []AuditEventRow
+	var total int
+	var err error
+	if !unknown {
+		if rows, total, err = h.compliance.ListAuditEvents(r.Context(), c, AuditEventFilter{RecordType: filters.RecordType, EventType: filters.EventType, RecordID: recordID, Limit: governanceAuditPageSize, Offset: offset}); err == nil {
+			err = h.nameRecords(r.Context(), c, rows)
+		}
+	}
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
@@ -385,8 +452,17 @@ func (h *Handler) gateStatusDisplay(w http.ResponseWriter, r *http.Request) {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
 	}
-	if id, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("record_id")), 10, 64); err == nil && id > 0 {
-		data.RecordID = id
+	id := number(r.URL.Query().Get("record_id"))
+	if data.RecordName = strings.TrimSpace(r.URL.Query().Get("record")); data.RecordName != "" {
+		if id, err = h.compliance.FindRecord(r.Context(), c, canonicalType, data.RecordName); errors.Is(err, ErrNotFound) {
+			data.RecordNotFound = true
+		} else if err != nil {
+			shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	if id > 0 {
+		data.RecordID, data.RecordName = id, h.recordName(r.Context(), c, canonicalType, id)
 		signatures, err := h.compliance.ListSignatures(r.Context(), c, canonicalType, id)
 		if err != nil {
 			shared.WriteErrorStatus(w, http.StatusInternalServerError, err)

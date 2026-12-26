@@ -18,6 +18,8 @@ acceptance evidence is linked from [`horizon-mvp.md`](horizon-mvp.md).
 | `/mrp/genealogy` | Which materials are in a lot, and which goods were made of one |
 | `/mrp/analytics` | What was made, scrapped and finished on time |
 | `/mrp/quality` | Orders on hold, inspections and nonconformities from production |
+| `/mrp/decisions` | Decisions that production waits for: ask for one, take a step, see what was decided |
+| `/mrp/decision-policies` | What has to be decided, by whom, and who signs records |
 
 | Permission | May |
 | --- | --- |
@@ -25,6 +27,9 @@ acceptance evidence is linked from [`horizon-mvp.md`](horizon-mvp.md).
 | `mrp.operator` | also start orders, issue and return material, report steps, receive finished goods |
 | `mrp.planner` | also plan, create and release orders, set rules, schedule |
 | `mrp.manage` | all of it, and recipes, workplaces, closing orders, work done by suppliers, inspections and holds |
+
+| `mrp.quality.approve` | take the steps of decisions that belong to one's role, and sign records |
+| `mrp.policy.manage` | say what has to be decided, and by whom; administrators have it |
 
 Give them on the page of a role ([People, roles and access reviews](access-administration.md)); no role has
 `mrp.operator` or `mrp.planner` from the start.
@@ -65,6 +70,44 @@ takes effect when the worker has read it, usually within seconds.
 
 **Work done by a supplier** is followed by quantity only. Its invoice is booked under purchasing; its cost does not reach
 the finished goods.
+
+## Decisions
+
+A company can let production wait for a decision. Nothing waits until somebody with `mrp.policy.manage` puts a policy in
+force on `/mrp/decision-policies`, one for each event:
+
+| Event | Who asks | What waits |
+| --- | --- | --- |
+| A recipe is approved | `mrp.manage` | the draft stays a draft |
+| A production order is released | `mrp.manage`, `mrp.planner` | the order stays a draft |
+| Finished goods are received | `mrp.manage`, `mrp.operator` | every receipt of the order; one decision holds for all of them |
+| A production order is closed | `mrp.manage` | closing; a draft is cancelled without a decision |
+
+A policy has a name, one to five steps with the roles that decide each of them, and says whether a step takes a file or a
+reference as evidence. Whoever may bring the event about asks for the decision on the page of the order or recipe, or on
+`/mrp/decisions`, by the number of the order or by product and version of the recipe.
+
+- A step waits for the one before it. One person decides one step, and whoever asked decides none, whatever roles or
+  rights they have. The page of the policies shows how many people have the roles of a step.
+- Each step is signed with the password or an authenticator code. The signature covers the record as it is at that moment
+  and stays in the log of signatures.
+- Evidence belongs to a step. Files have at most 10 MB. Nobody can change or remove evidence, nor add to a step that was
+  decided; the database refuses it as well.
+- A decision about a recipe or about releasing an order counts for the record as it was when somebody asked. If that has
+  changed, it has to be asked for again.
+- A decision that was refused, taken back or has lapsed can be asked for again. The earlier one stays in the list.
+- A step can have a time limit. After it the step goes on waiting and is marked, or the decision lapses, or people with
+  other roles may decide as well. Nothing is approved because nobody answered.
+- A decision goes by the policy as it was when somebody asked for it. Switching a policy off lets production go on.
+
+**How long they are kept.** With 0 days, or without a policy in force, for ever. Otherwise the worker removes decisions with
+their evidence every night once they are older than the policy says, counted from the decision or, if that was later, from
+the end of the order or the approval of the recipe. Decisions that were asked for while the policy promised more are kept
+for that long. Signatures, the versions of records that were signed, and the audit log always stay, and the log says what
+was removed.
+
+The program follows these rules; whether they are enough for a standard or an authority is for the company to judge.
+`v0.10-core` has no decisions: nothing waits there, also with a policy in the database.
 
 ## Planning
 
@@ -115,19 +158,23 @@ code, disposition and measurements of an inspection are kept in its description,
 
 - Cost of work and machines, and what a supplier charges for a step, in the cost of the goods.
 - Planning on a timetable, across warehouses, or for goods that several companies share.
-- Automatic enforcement of controlled-record policies when goods are released or orders closed; multi-step decisions,
-  separation of duties, evidence rules and one-time challenges for signatures.
+- Decisions about single steps of an order, about splitting or moving them, and about releasing quality holds, which has its
+  own right (`qms.hold.manage`).
+- One-time challenges for signatures.
 - Regulator-specific validation of electronic signatures and reauthentication with an external identity provider.
 - Sales-order lines without a warehouse are not planned, as nobody knows where the goods are needed.
 
 ## Governance pages
+
+These signatures write down who agrees with a record. Production does not wait for them; for that see
+[Decisions](#decisions).
 
 Server-rendered pages over the controlled-record tables (`mrp_controlled_record_policies`, `mrp_electronic_signatures`, `mrp_audit_events`). Handlers live in `internal/mrp/handler.go`; reads go through `internal/mrp/compliance_queries.go` and signing through `ComplianceService.Sign` in `internal/mrp/compliance.go`.
 
 | URL | Purpose | Permission |
 | --- | --- | --- |
 | `GET /mrp/decisions/audit` | Audit log with record type, event type and record id filters | `mrp.view` or `mrp.manage` |
-| `GET /mrp/gates/{type}/status?record_id=<id>` | Policy, current record version and signatures for one record | `mrp.view` or `mrp.manage` |
+| `GET /mrp/gates/{type}/status?record=<number>` | Policy, current record version and signatures for one record | `mrp.view` or `mrp.manage` |
 | `GET /mrp/decisions/form` | Decision (signature) form | `mrp.quality.approve` |
 | `POST /mrp/decisions` | Submits the signature, then redirects to the gate page | `mrp.quality.approve` |
 | `GET /mrp/compliance/audit-export.csv` | CSV export of the audit log | `mrp.manage` |
@@ -135,11 +182,14 @@ Server-rendered pages over the controlled-record tables (`mrp_controlled_record_
 - The sidebar "Governance" entry opens the audit log. The "Decision" tab and the "Submit decision" links appear only for users who hold `mrp.quality.approve`.
 - `POST /mrp/decisions` is limited to 5 attempts per user per minute (429 after that). It asks for the signer's password or TOTP code again and never echoes it back on an error.
 - The route permission only opens the form. Which user may sign a record type comes from `mrp_controlled_record_policies.approver_roles`, which holds **role names** (for example `admin`). Without any, nobody can sign. Policies written before migration `000205` without roles name `mrp.manager`, which is no role; choose real ones.
+- The pages take what people call a record: the number of an order, nonconformity or action; product code and version for a
+  recipe or a routing; order number and code for a step; and the number of the order for its inspection or hold. Programs
+  may still send `record_id`.
 - Policy rows must use the canonical record type names `BOM`, `WORK_ORDER`, `OPERATION`, `ROUTING`, `INSPECTION`, `QUALITY_HOLD`, `NCR` and `CAPA`. The gate page normalizes the URL type to these names before looking up the policy.
 - `INSPECTION`, `NCR` and `CAPA` are the records of quality with that number, inspections those of production orders. Their versions begin with `qms:`. A signature without it belongs to a record that this module kept before quality did, and is shown as such.
 - The version of a recipe contains its state and its last day: a signature on a draft is stale once it is approved, and one on an approved recipe when a later recipe ends it.
 - The version of a production order changes with what is reported on its steps and when one is split, but not with their schedule.
-- For `QUALITY_HOLD` the record id is the `qms_holds` id of a work-order hold. Releasing the hold changes its version, so a signature taken while the hold was active shows as stale afterwards.
+- `QUALITY_HOLD` is a hold of a work order: the active one, or else the last. Releasing the hold changes its version, so a signature taken while the hold was active shows as stale afterwards.
 - The dev, realistic and staging seeders install default policies for every canonical record type (`make seed` grants `mrp.quality.approve` to `admin` and `manager`; the realistic seeder grants it to `admin` and `qa_manager`; the staging seeder grants no MRP permission).
 - Policies are set on the gate page of their record type by whoever has `mrp.manage` and `permissions.assign`, as they decide who signs. Each change is in the audit log of the signatures. `v0.10-core` does not have that form; there, create policies with SQL, for example:
 

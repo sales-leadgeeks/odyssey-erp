@@ -616,6 +616,14 @@ func seedPhase06MRP(ctx context.Context, sctx *SeedContext) error {
 			}
 		}
 
+		// An example of a decision that production could wait for. It is off: the company switches it on.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO mrp_decision_policies (company_id, event, name, active, steps, timeout_hours, on_timeout, retention_days, updated_by)
+			VALUES ($1, 'ORDER_RECEIVE', 'Pelepasan mutu', FALSE, '[{"name": "Pemeriksaan akhir", "roles": ["qa_manager"], "evidence": "ANY"}]', 24, 'WAIT', 1825, $2)
+			ON CONFLICT (company_id, event) DO NOTHING`, companyID, adminID); err != nil {
+			return fmt.Errorf("insert mrp_decision_policy: %w", err)
+		}
+
 		return nil
 	})
 }

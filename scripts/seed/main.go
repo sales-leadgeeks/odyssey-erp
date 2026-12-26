@@ -356,6 +356,7 @@ func seedPermissions(ctx context.Context, pool *pgxpool.Pool) error {
 		{"mrp.view", "View manufacturing planning"},
 		{"mrp.manage", "Manage BOMs and work orders"},
 		{"mrp.quality.approve", "Release quality holds and dispositions"},
+		{"mrp.policy.manage", "Say which steps of production need a decision, and whose"},
 		{"pos.view", "View point of sale"},
 		{"pos.sell", "Open a till, sell and take payments"},
 		{"pos.manage", "Manage terminals and POS sessions"},

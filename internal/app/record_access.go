@@ -146,6 +146,8 @@ var pathRecords = map[string]string{
 	"/inventory/stock-takes/{id}":                           fmt.Sprintf(ownerThroughStore, "inventory_stock_takes"),
 	"/logistics/freight/{id}":                               ownedBy("freight_charges"),
 	"/mrp/boms/{id}":                                        ownedBy("mrp_boms"),
+	"/mrp/decisions/{id}":                                   ownedBy("mrp_decisions"),
+	"/mrp/decisions/{id}/evidence/{evidenceID}":             ownedBy("mrp_decision_evidence"),
 	"/mrp/exceptions/{id}":                                  ownedBy("mrp_exceptions"),
 	"/mrp/operations/{id}":                                  ownedBy("mrp_work_order_operations"),
 	"/mrp/planning-recommendations/{id}":                    ownedThrough("mrp_planning_recommendations", "run_id", "mrp_planning_runs"),
