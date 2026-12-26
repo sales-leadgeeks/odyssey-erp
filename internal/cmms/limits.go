@@ -132,7 +132,7 @@ func raiseAlerts(ctx context.Context, tx pgx.Tx, companyID int64, sensors []lock
 
 // alertsRaised is called once for every alert that was opened or became critical, after it was stored and whoever caused
 // it: a device, or a person who entered a reading or changed limits, who is in the audit trail then (actorID, 0 for a
-// device). This is the place to send notices to people from. It must not hold up the device that waits for its answer.
+// device). People hear of it a few minutes later, see package duties, so that nothing holds up the device that waits for its answer.
 func (s *Service) alertsRaised(ctx context.Context, actorID int64, alerts []PredictiveAlert) {
 	for _, alert := range alerts {
 		if actorID > 0 {

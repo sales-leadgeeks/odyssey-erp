@@ -119,6 +119,8 @@ var financeAutomationRoutePrefixes = []string{
 	"/finance/bankfeeds",
 	"/finance/forecasting",
 	"/finance/treasury",
+	"/notices",
+	"/settings/notices",
 }
 
 var coreRouteExact = []string{

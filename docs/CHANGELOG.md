@@ -226,6 +226,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- The bell opened a list that nobody could see. It opens now, also with the keyboard and on a phone, in the
+  language of the page, and leads to `/notices` with everything that somebody has got. A new password, a linked
+  identity and a password for emergencies are always told, whatever choice is stored. What is due comes as one
+  email a morning. See [Notifications](guides/notifications.md).
 - A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
   provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
   [Sign-in](guides/sign-in.md#with-the-provider-only).

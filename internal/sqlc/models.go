@@ -4321,6 +4321,13 @@ type NcrDisposition struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 
+type NoticeSetting struct {
+	CompanyID int64              `json:"company_id"`
+	DaysAhead int32              `json:"days_ahead"`
+	ChangedBy int64              `json:"changed_by"`
+	ChangedAt pgtype.Timestamptz `json:"changed_at"`
+}
+
 type NoticesTold struct {
 	RecipientID int64              `json:"recipient_id"`
 	Type        string             `json:"type"`

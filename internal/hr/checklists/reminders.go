@@ -9,10 +9,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 )
 
-// NotificationTypeTaskOverdue is the notification type sent to the assignee
-// of an overdue checklist task.
-const NotificationTypeTaskOverdue = "hr_checklist_task_overdue"
-
 // DefaultReminderLimit is the per-run cap used by the reminder job.
 const DefaultReminderLimit = 200
 
@@ -74,7 +70,7 @@ func (s *Service) DispatchOverdueReminders(ctx context.Context, limit int) error
 		if err := s.notifier.Dispatch(ctx, notifications.Message{
 			RecipientID: o.assignee,
 			DedupeKey:   overdueDedupeKey(o.taskID, today),
-			Type:        NotificationTypeTaskOverdue,
+			Type:        notifications.TypeChecklistTaskOverdue,
 			Title:       "Checklist task overdue",
 			Body:        fmt.Sprintf("%q for %s was due on %s.", o.title, o.employee, o.due.Format("2006-01-02")),
 			URL:         fmt.Sprintf("/hr/checklists/%d", o.checklistID),

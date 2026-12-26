@@ -387,9 +387,27 @@
 
 .notification-menu { position: relative; }
 .notification-dropdown { right: 0; left: auto; width: min(24rem, calc(100vw - 2rem)); padding: .5rem; }
-.notification-dropdown__header { display: flex; align-items: center; justify-content: space-between; padding: .5rem; border-bottom: 1px solid var(--color-border, #d7dce2); }
-.notification-item { display: flex; flex-direction: column; gap: .2rem; padding: .75rem; color: inherit; text-decoration: none; border-radius: .4rem; }
-.notification-item:hover { background: var(--color-surface-hover, #f3f5f7); }
-.notification-item--unread { background: var(--color-primary-subtle, #eef4ff); }
-.notification-item span, .notification-empty { color: var(--color-text-muted, #68707a); font-size: .875rem; }
+.notification-dropdown [data-notification-list] { max-height: min(60vh, 28rem); overflow-y: auto; }
+.notification-dropdown__footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem; padding-top: .5rem; margin-top: .5rem; border-top: 1px solid var(--border-subtle); }
+.notification-item { display: flex; flex-direction: column; gap: .2rem; padding: .75rem; color: inherit; text-decoration: none; border-radius: .4rem; overflow-wrap: anywhere; }
+.notification-item:hover, .notification-item:focus-visible { background: var(--bg-surface-muted); }
+.notification-item--unread { background: var(--info-bg); }
+.notification-item span, .notification-empty { color: var(--text-muted); font-size: .875rem; }
 .notification-empty { padding: 1rem; margin: 0; text-align: center; }
+
+/* The panel of the bell is as wide as a phone: it starts from its edge, not from the bell. */
+@media (max-width: 640px) {
+    .notification-menu { position: static; }
+    .notification-dropdown { right: 1rem; }
+}
+
+/* The page with all notices, and the one on which people choose them */
+.notice-list, .notice-choices { display: flex; flex-direction: column; gap: var(--space-3); margin-bottom: 0; padding: 0; list-style: none; }
+.notice-list { margin-top: 0; }
+.notice { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding: var(--space-4); }
+li.notice--unread { border-left: 3px solid var(--brand); }
+.notice__text { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+.notice__text p { margin: var(--space-1) 0; }
+.notice-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-6); padding-bottom: var(--space-3); border-bottom: 1px solid var(--border-subtle); }
+.notice-choice:last-child { padding-bottom: 0; border-bottom: 0; }
+.notice-choice__name { flex: 1 1 18rem; min-width: 0; }

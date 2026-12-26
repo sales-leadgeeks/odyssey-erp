@@ -453,7 +453,7 @@ func (s *Service) notifyAssignees(ctx context.Context, c Checklist, tasks []pend
 		_ = s.notifier.Dispatch(ctx, notifications.Message{
 			RecipientID: recipient,
 			DedupeKey:   fmt.Sprintf("hr-checklist-task-%d", g.first.id),
-			Type:        NotificationTypeTaskAssigned,
+			Type:        notifications.TypeChecklistTaskAssigned,
 			Title:       "Checklist tasks assigned",
 			Body:        fmt.Sprintf("You have %d %s assigned on the %s checklist for %s.", g.count, noun, kind, c.EmployeeName),
 			URL:         fmt.Sprintf("/hr/checklists/%d", c.ID),

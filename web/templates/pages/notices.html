@@ -1,0 +1,37 @@
+{{ define "pages/notices.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">{{ if $d.Unread }}{{ $d.Unread }} belum dibaca / {{ $d.Unread }} not read yet{{ else }}Semua sudah dibaca / Everything has been read{{ end }}</p></div>
+        <div class="page-header__actions">
+            {{ if $d.Chooses }}<a class="btn btn--secondary" href="/settings/notices">Pilih yang Anda terima / Choose what you get</a>{{ end }}
+            {{ if $d.Unread }}<form method="post" action="/notices/read" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="show" value="{{ $d.Show }}"><button type="submit" class="btn btn--secondary">Tandai semua sudah dibaca / Mark all as read</button></form>{{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        <nav class="button-group mb-6" aria-label="Tampilkan / Show">
+            <a class="btn btn--sm {{ if eq $d.Show "" }}btn--primary{{ else }}btn--secondary{{ end }}"{{ if eq $d.Show "" }} aria-current="page"{{ end }} href="/notices">Semua / All</a>
+            <a class="btn btn--sm {{ if eq $d.Show "UNREAD" }}btn--primary{{ else }}btn--secondary{{ end }}"{{ if eq $d.Show "UNREAD" }} aria-current="page"{{ end }} href="/notices?show=UNREAD">Belum dibaca / Not read</a>
+            <a class="btn btn--sm {{ if eq $d.Show "READ" }}btn--primary{{ else }}btn--secondary{{ end }}"{{ if eq $d.Show "READ" }} aria-current="page"{{ end }} href="/notices?show=READ">Sudah dibaca / Read</a>
+        </nav>
+        {{ if $d.Notices }}
+        <ul class="notice-list">{{ range $d.Notices }}
+            <li class="card notice{{ if not .ReadAt }} notice--unread{{ end }}">
+                <div class="notice__text">
+                    <strong>{{ if .URL }}<a href="{{ .URL }}" data-notification-id="{{ .ID }}">{{ .Title }}</a>{{ else }}{{ .Title }}{{ end }}</strong>{{ if not .ReadAt }} <span class="badge badge--info">Baru / New</span>{{ end }}
+                    {{ range .Lines }}<p>{{ . }}</p>{{ end }}
+                    <time class="text-muted" datetime="{{ .CreatedAt.Format "2006-01-02T15:04:05Z07:00" }}">{{ formatDateTime .CreatedAt }}</time>
+                </div>
+                {{ if not .ReadAt }}<form method="post" action="/notices/read"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="show" value="{{ $d.Show }}"><input type="hidden" name="id" value="{{ .ID }}"><button type="submit" class="btn btn--ghost btn--sm">Sudah dibaca / Mark as read</button></form>{{ end }}
+            </li>{{ end }}
+        </ul>
+        {{ else }}<p class="card table-empty">Tidak ada notifikasi / No notices</p>{{ end }}
+        {{ if or $d.From $d.Older }}<nav class="button-group mt-6" aria-label="Halaman / Pages">
+            {{ if $d.From }}<a class="btn btn--secondary btn--sm" href="/notices?show={{ $d.Show }}">Terbaru / Newest</a>{{ end }}
+            {{ with $d.Older }}<a class="btn btn--secondary btn--sm" href="/notices?show={{ $d.Show }}&amp;before={{ . }}">Lebih lama / Older</a>{{ end }}
+        </nav>{{ end }}
+    </div>
+</div>
+{{ end }}
