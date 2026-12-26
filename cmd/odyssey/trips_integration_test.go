@@ -119,19 +119,29 @@ func (f *tripSuite) add(trip int64, document string) string {
 // together sends forms to paths at the same moment, when all of them wait for a lock that this takes.
 func (f *tripSuite) together(who, lock string, id int64, forms map[string]url.Values) {
 	f.t.Helper()
+	var sends []func()
+	for path, form := range forms {
+		client := f.signIn(who)
+		sends = append(sends, func() { client.do(http.MethodPost, path, form, nil) })
+	}
+	f.queue(lock, id, sends...)
+}
+
+// queue does several things that wait for a lock that this takes. They get it in this order.
+func (f *tripSuite) queue(lock string, id int64, sends ...func()) {
+	f.t.Helper()
 	busy, err := f.pool.Begin(f.t.Context())
 	require.NoError(f.t, err)
 	f.t.Cleanup(func() { _ = busy.Rollback(context.Background()) }) // if it fails before the end, the pool can still close
 	_, err = busy.Exec(f.t.Context(), lock, id)
 	require.NoError(f.t, err)
 	var wg sync.WaitGroup
-	for path, form := range forms {
-		client := f.signIn(who)
-		wg.Go(func() { client.do(http.MethodPost, path, form, nil) })
+	for i, send := range sends {
+		wg.Go(send)
+		require.Eventually(f.t, func() bool {
+			return f.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) == int64(i+1)
+		}, 10*time.Second, 10*time.Millisecond)
 	}
-	require.Eventually(f.t, func() bool {
-		return f.id(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) == int64(len(forms))
-	}, 10*time.Second, 10*time.Millisecond)
 	require.NoError(f.t, busy.Commit(f.t.Context()))
 	wg.Wait()
 }
@@ -533,6 +543,38 @@ func TestTheSameGoodsGoOnce(t *testing.T) {
 	_, said = f.people["planner"].tell(link, url.Values{"order": {"DELIVERY DO-3"}})
 	require.Contains(t, messages(said), "The shipment was saved")
 	require.Contains(t, f.add(second, "DELIVERY DO-3"), "is on trip")
+}
+
+// TestALoadLeavesWhileItsOrderGoesOnATrip: sending a load changes its shipments more than once, and each time after the
+// first the database looks at their orders again. Whoever holds such an order and waits for the shipment must not stop that.
+func TestALoadLeavesWhileItsOrderGoesOnATrip(t *testing.T) {
+	f := newTripSuite(t)
+	trip := f.plan(f.vehicle("B 1 TRP", ""), f.driver("BUDI"))
+	carrier := f.id(`INSERT INTO carriers(company_id,carrier_name,carrier_code,created_by,updated_by) SELECT $1,'JNE','JNE',MAX(id),MAX(id) FROM users RETURNING id`, f.company)
+	_, sender := f.everything("sender", f.company)
+	planner := f.people["planner"]
+	for i, kind := range []string{"DELIVERY", "TRANSFER", "DELIVERY", "TRANSFER"} {
+		number := fmt.Sprint("DOC-", i)
+		shipment := f.shipment(fmt.Sprint("SHP-", i), 0)
+		column, order := "delivery_order_id", int64(0)
+		if kind == "TRANSFER" {
+			column, order = "transfer_order_id", f.transfer(number)
+		} else {
+			order = f.delivery(number)
+		}
+		f.exec(`UPDATE shipments SET `+column+`=$2 WHERE id=$1`, shipment, order)
+		load := f.load(fmt.Sprint("LOAD-", i), shipment)
+		path, form, done := tripAt(trip)+"/stops", url.Values{"document": {kind + " " + number}, "once": {number}}, "The stop was added"
+		if i >= 2 {
+			path, form, done = fmt.Sprintf("/logistics/shipments/%d/order", shipment), url.Values{"order": {kind + " " + number}}, "The shipment was saved"
+		}
+		var sent, said string
+		f.queue(`SELECT 1 FROM shipments WHERE id=$1 FOR UPDATE`, shipment, func() {
+			sent = sender.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/loads/%d/dispatch", load), fmt.Sprintf(`{"carrier_id":%d,"carrier_service_type":"EXPRESS"}`, carrier)).Body.String()
+		}, func() { _, said = planner.tell(path, form) })
+		require.Equal(t, "IN_TRANSIT IN_TRANSIT", f.text(`SELECT l.status||' '||s.status FROM loads l,shipments s WHERE l.id=$1 AND s.id=$2`, load, shipment), "%s: %s", path, sent)
+		require.Contains(t, messages(said), done, "%s %s", path, kind)
+	}
 }
 
 // TestFormsOfferEverything that can be chosen, however much there is, and what a trip has already.

@@ -483,10 +483,10 @@ func (s *Transport) LinkShipment(ctx context.Context, by Actor, id int64, order 
 	_, err := s.save(ctx, by, "shipment", "linked", map[string]any{"order": order}, func(tx pgx.Tx) (int64, error) {
 		found := int64(0)
 		if order != "" {
-			// Locked before the shipment, as by whoever puts the order on a trip.
+			// Locked before the shipment, and in the same way, as by whoever puts the order on a trip.
 			err := tx.QueryRow(ctx, map[string]string{
-				DeliveryOrder: `SELECT id FROM delivery_orders WHERE doc_number=$1 AND company_id=$2 FOR UPDATE`,
-				TransferOrder: `SELECT id FROM transfer_orders WHERE transfer_number=$1 AND company_id=$2 FOR UPDATE`,
+				DeliveryOrder: `SELECT id FROM delivery_orders WHERE doc_number=$1 AND company_id=$2 FOR NO KEY UPDATE`,
+				TransferOrder: `SELECT id FROM transfer_orders WHERE transfer_number=$1 AND company_id=$2 FOR NO KEY UPDATE`,
 				PurchaseOrder: `SELECT id FROM pos WHERE number=$1 AND company_id=$2`,
 			}[kind], number, by.CompanyID).Scan(&found)
 			if errors.Is(err, pgx.ErrNoRows) {

@@ -325,13 +325,14 @@ func (s *Transport) AddStop(ctx context.Context, by Actor, id int64, stop NewSto
 	})
 }
 
-// free finds a document that a trip can carry, and keeps others from taking it at the same moment.
+// free finds a document that a trip can carry, and keeps others from taking it at the same moment. Its lock leaves the key
+// alone: sending a load looks at the orders of its shipments while it holds those, for which this may wait.
 func (s *Transport) free(ctx context.Context, tx pgx.Tx, company int64, kind, number string) (id int64, err error) {
 	statement, ok := map[string]string{
-		DeliveryOrder: `SELECT id FROM delivery_orders WHERE company_id=$1 AND doc_number=$2 AND status IN ('CONFIRMED','IN_TRANSIT') FOR UPDATE`,
-		TransferOrder: `SELECT id FROM transfer_orders WHERE company_id=$1 AND transfer_number=$2 AND status IN ('APPROVED','IN_TRANSIT') AND carrier_id IS NULL FOR UPDATE`,
-		"LOAD":        `SELECT id FROM loads WHERE company_id=$1 AND load_number=$2 AND status IN ('PLANNED','READY','DISPATCHED','IN_TRANSIT') AND carrier_id IS NULL FOR UPDATE`,
-		"SHIPMENT":    `SELECT id FROM shipments WHERE company_id=$1 AND shipment_number=$2 AND status IN ('CONFIRMED','DISPATCHED','IN_TRANSIT') AND carrier_id IS NULL FOR UPDATE`,
+		DeliveryOrder: `SELECT id FROM delivery_orders WHERE company_id=$1 AND doc_number=$2 AND status IN ('CONFIRMED','IN_TRANSIT') FOR NO KEY UPDATE`,
+		TransferOrder: `SELECT id FROM transfer_orders WHERE company_id=$1 AND transfer_number=$2 AND status IN ('APPROVED','IN_TRANSIT') AND carrier_id IS NULL FOR NO KEY UPDATE`,
+		"LOAD":        `SELECT id FROM loads WHERE company_id=$1 AND load_number=$2 AND status IN ('PLANNED','READY','DISPATCHED','IN_TRANSIT') AND carrier_id IS NULL FOR NO KEY UPDATE`,
+		"SHIPMENT":    `SELECT id FROM shipments WHERE company_id=$1 AND shipment_number=$2 AND status IN ('CONFIRMED','DISPATCHED','IN_TRANSIT') AND carrier_id IS NULL FOR NO KEY UPDATE`,
 	}[kind]
 	if !ok {
 		return 0, shared.ErrInvalidInput
