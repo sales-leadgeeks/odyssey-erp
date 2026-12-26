@@ -421,11 +421,11 @@ var scenarioRegistry = []Scenario{
 			{N: 1, Phase: 1, Type: jobs.TypeCashForecastRefresh,
 				Payload: []Field{{"company_id", fxv(fxCompanyA)}, {"scenario_id", fxv(fxScenarioB)}},
 				Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:302-312); no forecast_runs for (A, scen_B)`}},
+					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:301-311); no forecast_runs for (A, scen_B)`}},
 			{N: 2, Phase: 1, Type: jobs.TypeBankFeedsEvent,
 				Payload: []Field{{"event_id", dyn(dynBankEventUnknown)}},
 				Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:302-312)`}},
+					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:301-311)`}},
 		},
 		Queries: []QuerySpec{
 			{Name: "forecast_runs_forged_pair", Args: []Value{fxv(fxCompanyA), fxv(fxScenarioB)}, SQL: `SELECT COUNT(*) AS n FROM forecast_runs WHERE company_id = $1 AND scenario_id = $2`},
@@ -474,7 +474,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskProcessAPInvoice,
 			Payload: []Field{{"invoice_id", fxv(fxAPException)}, {"created_by", fxv(fxAdminUserA)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedZero, LastErrAnyOf: []string{"actor", "created_by"},
-				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:716)"},
+				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:714)"},
 		}},
 		Queries: apQueries("exception", fxAPException),
 		Assertions: []AssertionSpec{

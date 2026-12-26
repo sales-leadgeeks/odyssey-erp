@@ -53,7 +53,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/midtransiris"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/mockpay"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/oidc"
-	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/openai"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/stripe"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/whatsapp"
@@ -445,7 +444,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	}
 	connectorsRegistry.Register("shopify", shopify.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, providerOptions))
-	connectorsRegistry.Register("openai", openai.NewAdapter(logger))
 	connectorsRegistry.Register("dhl", dhl.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
 	irisAdapter := midtransiris.NewAdapter(logger, vault, midtransiris.Options{

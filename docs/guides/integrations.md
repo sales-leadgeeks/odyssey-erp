@@ -20,7 +20,6 @@ sequencing, and acceptance gates are defined in the [External Integrations Plan]
 | **Payment gateways — MockPay** | **Development-only** | Test-only adapter for local and CI environments |
 | **E-commerce — Shopify** | **Code-complete; integration partial** | Vault-resolved shop credentials, signed webhook verification, live order/inventory API calls, stable command keys, and `ecommerce.order.*` canonical events. Provider object mappings and reconciliation remain. |
 | **Shipping — DHL** | **Code-complete; certification pending** | Vault-resolved API credentials, HTTPS production endpoint enforcement, authenticated shipment booking, HMAC callback verification, retry policy, and tracking-status translation. |
-| **AI gateway — OpenAI** | **Planned / stub** | Adapter scaffolded; governed AI use-cases are not implemented |
 | **Object storage — AWS S3** | **Code-complete; integration partial** | Board-pack/document storage plus live connector exports through S3-compatible `PutObject`; provider rollout and operational evidence remain. |
 | **OIDC / identity providers** | **Code-complete; certification pending** | Vault-resolved issuer/client configuration, live discovery/JWKS verification for back-channel logout, and SCIM provisioning/deprovisioning calls. |
 | **WhatsApp** | **Code-complete; certification pending** | Vault-resolved Cloud API credentials, HMAC callback verification, live message delivery, retry policy, and stable command keys. |

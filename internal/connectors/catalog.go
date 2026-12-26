@@ -30,7 +30,6 @@ var Catalog = []CatalogEntry{
 		Secret: `{"shop_url": "https://….myshopify.com", "access_token": "…", "webhook_secret": "…"}`},
 	{Key: "whatsapp", Provider: "WhatsApp", Type: "messaging", Icon: "message-circle", Description: "Send notifications and chat with customers.", Callbacks: true,
 		Secret: `{"access_token": "…", "phone_number_id": "…", "app_secret": "…"}`},
-	{Key: "openai", Provider: "OpenAI", Type: "ai", Icon: "cpu", Description: "AI generation and automation features."},
 	{Key: "dhl", Provider: "DHL", Type: "shipping", Icon: "truck", Description: "Book shipments and track deliveries.", Callbacks: true,
 		Secret: `{"api_key": "…", "api_secret": "…", "account_number": "…", "webhook_secret": "…"}`},
 	{Key: "oidc", Provider: "OIDC/SSO", Type: "identity", Icon: "shield-check", Description: "People sign in with the identity provider of the company.", SignIn: true,
