@@ -278,7 +278,7 @@ func (h *Handler) paymentForm(w http.ResponseWriter, r *http.Request, rows []pay
 	data := map[string]any{"Errors": formErrors{}, "Rows": rows, "Form": map[string]string{"method": "TRANSFER"}, "Today": time.Now().Format(time.DateOnly)}
 	if problem != nil {
 		data["Errors"] = formErrors{"general": shared.UserSafeMessage(problem)}
-		data["Form"] = map[string]string{"amount": r.PostFormValue("amount"), "paid_at": r.PostFormValue("paid_at"), "method": r.PostFormValue("method"), "note": r.PostFormValue("note")}
+		data["Form"] = map[string]string{"amount": r.PostFormValue("amount"), "paid_at": r.PostFormValue("paid_at"), "method": r.PostFormValue("method"), "note": r.PostFormValue("note"), "bank_account_id": r.PostFormValue("bank_account_id")}
 	}
 	repo, err := h.service.withholdings()
 	var open []OpenPayable
@@ -304,6 +304,11 @@ func (h *Handler) paymentForm(w http.ResponseWriter, r *http.Request, rows []pay
 		data["Rows"] = []paymentRow{{}}
 	}
 	data["Invoices"] = open
+	if h.choices != nil {
+		if data["Banks"], err = h.choices.BankAccounts(r.Context(), sessionCompany(r), ""); err != nil {
+			h.logger.Error("bank accounts for a payment", slog.Any("error", err))
+		}
+	}
 	h.render(w, r, "pages/ap/ap_payment_form.html", data, status)
 }
 

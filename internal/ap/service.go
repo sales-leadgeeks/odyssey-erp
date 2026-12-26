@@ -846,7 +846,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			return nil
 		}
 		return s.integration.HandleAPPaymentPosted(ctx, tx.PGXTx(), procurement.APPaymentPostedEvent{
-			ID: paymentID, Number: input.Number, APInvoiceID: allocationInvoiceID, BaseAmount: moneyFloat(paymentVal.BaseAmount), Withheld: withheld, CashAccountID: input.CashAccountID, PaidAt: input.PaidAt, PostedBy: input.CreatedBy,
+			ID: paymentID, Number: input.Number, APInvoiceID: allocationInvoiceID, BaseAmount: moneyFloat(paymentVal.BaseAmount), Withheld: withheld, PaidAt: input.PaidAt, PostedBy: input.CreatedBy,
 		})
 	})
 	if err != nil {

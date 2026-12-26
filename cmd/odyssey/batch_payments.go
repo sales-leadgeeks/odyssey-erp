@@ -23,11 +23,10 @@ func (b batchPayments) RecordBatchPayment(ctx context.Context, p treasury.Suppli
 	if err != nil || recorded {
 		return err
 	}
-	var cash int64
-	if err := b.pool.QueryRow(ctx, `SELECT COALESCE((SELECT gl_account_id FROM bank_accounts WHERE id=$1 AND company_id=$2),0)`, p.SourceBankAccountID, p.CompanyID).Scan(&cash); err != nil {
-		return err
+	input := ap.CreateAPPaymentInput{CompanyID: p.CompanyID, SupplierID: p.SupplierID, CreatedBy: p.ActorID, Number: p.Number, Currency: p.Currency, PaidAt: p.PaidAt, Method: "TRANSFER", Note: "Batch " + p.Reference, BatchID: p.BatchID}
+	if p.SourceBankAccountID != nil {
+		input.BankAccountID = *p.SourceBankAccountID
 	}
-	input := ap.CreateAPPaymentInput{CompanyID: p.CompanyID, SupplierID: p.SupplierID, CreatedBy: p.ActorID, Number: p.Number, Currency: p.Currency, PaidAt: p.PaidAt, Method: "TRANSFER", Note: "Batch " + p.Reference, BatchID: p.BatchID, CashAccountID: cash}
 	for _, item := range p.Items {
 		amount, err := strconv.ParseFloat(item.Amount.String(), 64)
 		if err != nil {

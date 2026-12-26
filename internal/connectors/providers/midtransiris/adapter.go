@@ -218,7 +218,7 @@ func (a *Adapter) CancelWithInstruction(ctx context.Context, ref automation.Conn
 		return payments.Settlement{}, err
 	}
 	if !strings.EqualFold(said.Status, "ok") || len(said.Errors) > 0 && string(said.Errors) != "null" && string(said.Errors) != "[]" {
-		return payments.Settlement{}, problem("cancel", automation.ErrorAmbiguous, "NOT_REJECTED", fmt.Errorf("not rejected: %s %s %s", said.Status, said.ErrorMessage, said.Errors))
+		return payments.Settlement{}, problem("cancel", automation.ErrorAmbiguous, "NOT_REJECTED", fmt.Errorf("not rejected: %s", strings.Join(strings.Fields(said.Status+" "+said.ErrorMessage+" "+strings.TrimPrefix(string(said.Errors), "null")), " ")))
 	}
 	return payments.Settlement{Reference: numbered(ref, number.ObjectID), Instruction: instruction, Status: payments.SettlementStatusCancelled, SettledAt: time.Now()}, nil
 }

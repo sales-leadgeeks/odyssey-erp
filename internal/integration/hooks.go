@@ -19,6 +19,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
@@ -384,14 +385,20 @@ func (h *Hooks) PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refund
 	if side == "ap" {
 		module, control, cash, sign = "AP", "ap.payment.ap", "ap.payment.cash", fx.MustDecimal("-1")
 	}
-	return h.postWithDifference(ctx, tx, refundDocument(side, refundID, number), day, actorID, func(h *Hooks) ([]journals.PostingLineInput, error) {
+	money, err := h.bankOf(ctx, tx, side, refundID)
+	if err != nil {
+		return err
+	}
+	if err := h.postWithDifference(ctx, tx, refundDocument(side, refundID, number), day, actorID, func(h *Hooks) ([]journals.PostingLineInput, error) {
 		party, err := h.resolveAccount(ctx, module, control)
-		if err != nil {
-			return nil, err
+		if err == nil && money == 0 {
+			money, err = h.resolveAccount(ctx, module, cash)
 		}
-		money, err := h.resolveAccount(ctx, module, cash)
 		return []journals.PostingLineInput{debitOf(party, carried.Mul(sign)), debitOf(money, fx.Decimal{}.Sub(paid.Mul(sign)))}, err
-	})
+	}); err != nil {
+		return err
+	}
+	return banking.Moved(ctx, tx, side, refundID)
 }
 
 // ReverseRefundTx takes back the journal of a refund that did not happen.
@@ -961,7 +968,17 @@ func (h *Hooks) HandleAPPaymentPosted(ctx context.Context, tx pgx.Tx, evt procur
 	if evt.PaidAt.IsZero() {
 		return errors.New("integration: AP payment date required")
 	}
-	return h.postPair(ctx, tx, document{"PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", evt.ID), "AP Payment " + evt.Number, ownerOfAPPayment, evt.ID}, evt.PaidAt, evt.PostedBy, evt.BaseAmount, "AP", "ap.payment.ap", "ap.payment.cash", evt.CashAccountID, evt.Withheld...)
+	cash := evt.CashAccountID
+	if cash == 0 {
+		var err error
+		if cash, err = h.bankOf(ctx, tx, "ap", evt.ID); err != nil {
+			return err
+		}
+	}
+	if err := h.postPair(ctx, tx, document{"PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", evt.ID), "AP Payment " + evt.Number, ownerOfAPPayment, evt.ID}, evt.PaidAt, evt.PostedBy, evt.BaseAmount, "AP", "ap.payment.ap", "ap.payment.cash", 0, cash, evt.Withheld...); err != nil {
+		return err
+	}
+	return banking.Moved(ctx, tx, "ap", evt.ID)
 }
 
 // CreateARPaymentJournalTx posts the money a customer paid. The difference to
@@ -971,13 +988,27 @@ func (h *Hooks) CreateARPaymentJournalTx(ctx context.Context, tx pgx.Tx, payment
 	if err != nil {
 		return err
 	}
-	return h.postPair(ctx, tx, document{"AR.PAYMENT", fmt.Sprintf("ARPAY:%d", payment.ID), "AR Payment " + payment.Number, ownerOfARPayment, payment.ID}, payment.PaidAt, payment.CreatedBy, amount, "AR", "ar.payment.cash", "ar.payment.ar", 0)
+	cash, err := h.bankOf(ctx, tx, "ar", payment.ID)
+	if err != nil {
+		return err
+	}
+	if err := h.postPair(ctx, tx, document{"AR.PAYMENT", fmt.Sprintf("ARPAY:%d", payment.ID), "AR Payment " + payment.Number, ownerOfARPayment, payment.ID}, payment.PaidAt, payment.CreatedBy, amount, "AR", "ar.payment.cash", "ar.payment.ar", cash, 0); err != nil {
+		return err
+	}
+	return banking.Moved(ctx, tx, "ar", payment.ID)
 }
 
-// postPair posts one amount from one mapped account to another; credit names the second instead,
-// unless it is 0. More credits are debited to
-// the first account as well.
-func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.Time, actorID int64, amount float64, module, debitKey, creditKey string, credit int64, more ...procurement.AccountAmount) error {
+// bankOf returns the ledger account of the bank account that a payment names, or zero.
+func (h *Hooks) bankOf(ctx context.Context, tx pgx.Tx, side string, payment int64) (int64, error) {
+	if err := h.on(tx).ledgerReady(); err != nil {
+		return 0, err
+	}
+	return banking.OfPayment(ctx, tx, side, payment)
+}
+
+// postPair posts one amount from one mapped account to another; debit and credit name them instead,
+// unless they are 0. More credits are debited to the first account as well.
+func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.Time, actorID int64, amount float64, module, debitKey, creditKey string, debit, credit int64, more ...procurement.AccountAmount) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
@@ -993,9 +1024,10 @@ func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.T
 	if err != nil {
 		return err
 	}
-	debit, err := h.resolveAccount(ctx, module, debitKey)
-	if err != nil {
-		return err
+	if debit == 0 {
+		if debit, err = h.resolveAccount(ctx, module, debitKey); err != nil {
+			return err
+		}
 	}
 	if credit == 0 {
 		if credit, err = h.resolveAccount(ctx, module, creditKey); err != nil {

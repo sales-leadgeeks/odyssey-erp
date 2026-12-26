@@ -20,7 +20,7 @@ type Querier interface {
 	ARStatement(ctx context.Context, arg ARStatementParams) ([]ARStatementRow, error)
 	// Whom a statement can be about, with or without anything on it.
 	ARStatementCustomers(ctx context.Context, companyID int64) ([]ARStatementCustomersRow, error)
-	// From which a company can pay in a currency: they need an account in its ledger.
+	// Through which money of a company can go, in a currency or, without one, in all: they need an account in its ledger.
 	ActiveBankAccounts(ctx context.Context, arg ActiveBankAccountsParams) ([]ActiveBankAccountsRow, error)
 	// The period marked for consolidation, or the latest one that has begun:
 	// nothing in the application sets the mark.

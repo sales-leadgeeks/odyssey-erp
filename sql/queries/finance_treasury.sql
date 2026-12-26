@@ -44,10 +44,10 @@ WHERE a.company_id = @company_id AND a.currency = @currency AND a.verification_s
 ORDER BY a.supplier_id, a.id DESC;
 
 -- name: ActiveBankAccounts :many
--- From which a company can pay in a currency: they need an account in its ledger.
-SELECT k.id, k.name, k.account_number
+-- Through which money of a company can go, in a currency or, without one, in all: they need an account in its ledger.
+SELECT k.id, k.name, k.account_number, k.currency
 FROM bank_accounts k JOIN accounts a ON a.id = k.gl_account_id AND a.is_active AND (a.company_id = k.company_id OR a.company_id IS NULL)
-WHERE k.company_id = @company_id::bigint AND k.currency = @currency AND k.is_active
+WHERE k.company_id = @company_id::bigint AND (@currency::text = '' OR k.currency = @currency::text) AND k.is_active
 ORDER BY k.name, k.id;
 
 -- name: TreasuryInvoicesToPay :many

@@ -5,7 +5,7 @@
     <caption class="sr-only">Dokumen terbuka dalam valuta asing / Open documents in foreign currencies</caption>
     <thead><tr><th scope="col">Dokumen / Document</th><th scope="col">Pihak / Party</th><th scope="col" class="numeric-right">Terbuka / Open</th><th scope="col" class="numeric-right">Di buku / In the books</th><th scope="col" class="numeric-right">Kurs / Rate</th><th scope="col" class="numeric-right">Nilai / Value</th><th scope="col" class="numeric-right">Laba atau rugi / Gain or loss</th></tr></thead>
     <tbody>{{ range .Lines }}<tr>
-        <td><div>{{ .Number }}</div><div class="text-muted">{{ if eq .Kind "AR_INVOICE" }}Faktur pelanggan / Customer invoice{{ else if eq .Kind "AP_INVOICE" }}Tagihan pemasok / Supplier invoice{{ else if eq .Kind "AR_CREDIT" }}Dana pelanggan yang belum dipakai / Unused money of a customer{{ else }}Dana di pemasok yang belum dipakai / Unused money with a supplier{{ end }}</div></td>
+        <td><div>{{ .Number }}</div><div class="text-muted">{{ if eq .Kind "AR_INVOICE" }}Faktur pelanggan / Customer invoice{{ else if eq .Kind "AP_INVOICE" }}Tagihan pemasok / Supplier invoice{{ else if eq .Kind "BANK" }}Rekening bank / Bank account{{ else if eq .Kind "AR_CREDIT" }}Dana pelanggan yang belum dipakai / Unused money of a customer{{ else }}Dana di pemasok yang belum dipakai / Unused money with a supplier{{ end }}</div></td>
         <td data-verbatim>{{ .Party }}</td>
         <td class="numeric-right">{{ formatCurrency .Currency .Amount.String }}</td>
         <td class="numeric-right">{{ formatCurrency $base .Carried.String }}</td>

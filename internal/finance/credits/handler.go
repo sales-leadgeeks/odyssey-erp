@@ -53,7 +53,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 					if err != nil {
 						return err
 					}
-					return h.service.Refund(r.Context(), side, company, user, id, r.PostFormValue("amount"), day, r.PostFormValue("note"))
+					bank, _ := strconv.ParseInt(r.PostFormValue("bank_account_id"), 10, 64)
+					return h.service.Refund(r.Context(), side, company, user, id, r.PostFormValue("amount"), day, r.PostFormValue("note"), bank)
 				}))
 				r.Post("/{id}/refunds/{refundID}/reverse", h.act(side, "Pengembalian dana dibatalkan / The refund was taken back", func(r *http.Request, company, user, id int64) error {
 					refund, _ := strconv.ParseInt(chi.URLParam(r, "refundID"), 10, 64)

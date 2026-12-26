@@ -6,7 +6,7 @@
     <header class="page-header">
         <div class="page-header__content">
             <h1 class="page-title">{{ .Title }}</h1>
-            <p class="page-subtitle">Yang terbuka dalam valuta asing pada akhir bulan dinilai dengan kurs hari itu. Selisihnya dijurnal pada hari terakhir dan dibalik pada hari berikutnya. / What is open in foreign currencies at the end of a month is valued at the rate of that day. The difference is posted on the last day and taken back on the next.</p>
+            <p class="page-subtitle">Yang terbuka dalam valuta asing pada akhir bulan dinilai dengan kurs hari itu. Selisihnya dijurnal pada hari terakhir. Untuk dokumen ia dibalik pada hari berikutnya; untuk rekening bank ia tetap. / What is open in foreign currencies at the end of a month is valued at the rate of that day. The difference is posted on the last day. For documents it is taken back on the next; for bank accounts it stays.</p>
         </div>
     </header>
     <div class="page-content">
@@ -23,8 +23,7 @@
                 <button type="submit" class="btn btn--primary">Posting / Post</button>
             </form>{{ end }}
             {{ else }}<p class="mt-4 text-muted">Tidak ada yang terbuka dalam valuta asing pada akhir bulan ini. / Nothing was open in a foreign currency at the end of this month.</p>{{ end }}
-            {{ with $.Data.Valuation.Unrated }}<div class="alert alert--warning mt-4"><p>Tidak dinilai, karena versi terdahulu tidak mencatat kursnya: / Not valued, as an earlier release did not record their rate:</p><p data-verbatim>{{ range $i, $l := . }}{{ if $i }}, {{ end }}{{ $l.Number }}{{ end }}</p></div>{{ end }}
-            <p class="mt-4 text-muted">Saldo rekening bank dalam valuta asing tidak termasuk; nilailah dengan jurnal manual. / Balances of bank accounts in foreign currencies are not included; value them with a manual journal.</p>
+            {{ with $.Data.Valuation.Unrated }}<div class="alert alert--warning mt-4"><p>Tidak dinilai: dokumen yang kursnya tidak dicatat versi terdahulu, dan rekening bank yang akun buku besarnya juga dipakai mata uang lain atau semua pembayaran. / Not valued: documents of which an earlier release did not record the rate, and bank accounts whose ledger account is also used for other currencies or for all payments.</p><p data-verbatim>{{ range $i, $l := . }}{{ if $i }}, {{ end }}{{ $l.Number }}{{ end }}</p></div>{{ end }}
         </section>
         {{ end }}{{ end }}
         <section class="card" aria-labelledby="months">

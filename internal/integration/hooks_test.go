@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,8 +56,17 @@ func (l *txLedgerCapture) HasSourceInTx(_ context.Context, _ pgx.Tx, module stri
 
 type hooksFakeTx struct{ pgx.Tx }
 
-// QueryRow answers fx.TakeLeftover: rounding leaves nothing. And no order holds any material.
-func (hooksFakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nothingLeft{} }
+// QueryRow answers fx.TakeLeftover: rounding leaves nothing. No order holds any material, and no payment names a bank account.
+func (hooksFakeTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	if strings.Contains(query, "JOIN bank_accounts") {
+		return noRow{}
+	}
+	return nothingLeft{}
+}
+
+type noRow struct{}
+
+func (noRow) Scan(...any) error { return pgx.ErrNoRows }
 
 type nothingLeft struct{}
 

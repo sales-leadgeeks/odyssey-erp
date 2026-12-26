@@ -22,6 +22,16 @@ share a ledger account need no journal between them. The date has to be in an op
 accounting period. A form counts once, however often it is sent. Nothing can be recorded in
 an account that is not active, or whose ledger account is not.
 
+Payments of customers and to suppliers, refunds of unused money and payment batches can name
+a bank account in their currency. Their journal then goes to the ledger account of that bank
+account in place of `ar.payment.cash` or `ap.payment.cash`, and the entry is here, to be matched
+with the row of the statement. A reversal takes both back. A payment that names none is as
+before: reconcile its row of the statement by hand. Payments that were recorded before the
+upgrade name none, other than those that a provider made.
+
+At the end of a month, what is on accounts in foreign currencies is
+[valued at the rate of that day](transaction-fx.md#revaluation-at-the-end-of-a-month).
+
 ## Statements of the bank
 
 1. Choose a CSV, OFX or QFX file of at most 5 MB. The next page shows the totals, the
@@ -30,7 +40,7 @@ an account that is not active, or whose ledger account is not.
 3. For the waiting rows, do one of these:
    - **Post** them: tick the rows and choose the account of the other side.
    - **Match** a row with an entry that was recorded here before, such as a transfer or a
-     settled payment. The entry becomes reconciled, and the row no longer counts. The page
+     payment that names this account. The entry becomes reconciled, and the row no longer counts. The page
      offers entries of the same amount within 31 days, each for one row only.
    - **Reconcile** it when another document has recorded it in the ledger, such as a
      customer receipt.

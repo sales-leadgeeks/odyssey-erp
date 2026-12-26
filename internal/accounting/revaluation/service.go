@@ -1,6 +1,7 @@
 // Package revaluation values what is open in foreign currencies at the end of a month: invoices of customers and
-// suppliers, and money of payments that settles none. The difference to what the ledger carries is posted on the last
-// day of the month and taken back on the next, so that payments go on from the original rates.
+// suppliers, money of payments that settles none, and what is on bank accounts. The difference to what the ledger
+// carries is posted on the last day of the month. For documents it is taken back on the next, so that payments go on from
+// the original rates. Money in the bank has no original rate: it goes on from its value of that day.
 package revaluation
 
 import (
@@ -47,12 +48,13 @@ func init() {
 // Kind is what is valued.
 type Kind string
 
-// Invoices, and unused money of payments.
+// Invoices, unused money of payments, and bank accounts that share an account of the ledger.
 const (
 	ARInvoice Kind = "AR_INVOICE"
 	APInvoice Kind = "AP_INVOICE"
 	ARCredit  Kind = "AR_CREDIT"
 	APCredit  Kind = "AP_CREDIT"
+	Bank      Kind = "BANK"
 )
 
 // Owed reports what the company owes, and loses on when its currency goes up.
@@ -71,7 +73,8 @@ type Line struct {
 	RateDate   time.Time
 	RateSource string
 	Value      fx.Decimal // at that rate
-	Unrated    bool       // an earlier release did not record its rate, so nobody knows what it was worth
+	Unrated    bool       // an earlier release did not record its rate, so nobody knows what it was worth; or, for a bank account, its account in the ledger has money in other currencies too
+	Account    int64      // of the ledger, for a bank account
 }
 
 // Difference is what the company gains, or loses below zero.
@@ -125,18 +128,34 @@ type Posting struct {
 	Day                                                 time.Time // the last of the month
 	Receivables, CustomerMoney, Payables, SupplierMoney fx.Decimal
 	Gain, Loss                                          fx.Decimal
+	Banks                                               []BankDifference // which stay, and have their own gain and loss
+}
+
+// BankDifference is what an account of the ledger with money in the bank gains, or loses below zero.
+type BankDifference struct {
+	Account    int64
+	Difference fx.Decimal
 }
 
 func (v Valuation) posting() Posting {
-	p := Posting{Gain: v.Gain, Loss: v.Loss}
+	var p Posting
 	for _, l := range v.Lines {
+		if l.Kind == Bank {
+			p.Banks = append(p.Banks, BankDifference{l.Account, l.Difference()})
+			continue
+		}
+		if l.Difference().Cmp(fx.Decimal{}) > 0 {
+			p.Gain = p.Gain.Add(l.Difference())
+		} else {
+			p.Loss = p.Loss.Sub(l.Difference())
+		}
 		account := map[Kind]*fx.Decimal{ARInvoice: &p.Receivables, ARCredit: &p.CustomerMoney, APInvoice: &p.Payables, APCredit: &p.SupplierMoney}[l.Kind]
 		*account = account.Add(l.Difference())
 	}
 	return p
 }
 
-// Ledger posts a run on the last day of its month with its reversal on the next, and takes both back.
+// Ledger posts a run on the last day of its month, for documents with its reversal on the next, and takes all of it back.
 type Ledger interface {
 	PostRevaluationTx(ctx context.Context, tx pgx.Tx, p Posting) error
 	UndoRevaluationTx(ctx context.Context, tx pgx.Tx, p Posting) error
@@ -166,14 +185,14 @@ type DBTX interface {
 // without a row that says with what.
 func Open(ctx context.Context, db DBTX, companyID int64, day time.Time) ([]Line, error) {
 	rows, err := db.Query(ctx, `
-SELECT 'AR_INVOICE' AS kind,i.id,i.number,c.name AS party,i.currency,o.open::text,ROUND(o.open*COALESCE(NULLIF(i.fx_rate,0),1),2)::text,COALESCE(i.fx_rate,0)=0 OR i.fx_rate=1 AND i.fx_rate_source='INTERNAL'
+SELECT 'AR_INVOICE' AS kind,i.id,i.number,c.name AS party,i.currency,o.open::text,ROUND(o.open*COALESCE(NULLIF(i.fx_rate,0),1),2)::text,COALESCE(i.fx_rate,0)=0 OR i.fx_rate=1 AND i.fx_rate_source='INTERNAL',0::bigint
 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id JOIN companies co ON co.id=c.company_id
 CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$2::date),0) AS open FROM (
 	SELECT a.amount,COALESCE(a.applied_on,p.paid_at::date) AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE a.ar_invoice_id=i.id
 	UNION ALL SELECT a.amount,COALESCE(n.posted_at,a.created_at)::date FROM ar_credit_note_allocations a JOIN ar_credit_notes n ON n.id=a.ar_credit_note_id WHERE a.ar_invoice_id=i.id) x) o
 WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND o.open<>0
 UNION ALL
-SELECT 'AP_INVOICE',i.id,i.number,s.name,i.currency,o.open::text,ROUND(o.open*COALESCE(NULLIF(i.fx_rate,0),1),2)::text,COALESCE(i.fx_rate,0)=0 OR i.fx_rate=1 AND i.fx_rate_source='INTERNAL'
+SELECT 'AP_INVOICE',i.id,i.number,s.name,i.currency,o.open::text,ROUND(o.open*COALESCE(NULLIF(i.fx_rate,0),1),2)::text,COALESCE(i.fx_rate,0)=0 OR i.fx_rate=1 AND i.fx_rate_source='INTERNAL',0
 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN companies co ON co.id=COALESCE(i.company_id,s.company_id)
 CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$2::date),0) AS open FROM (
 	SELECT a.amount,COALESCE(a.applied_on,p.paid_at) AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.ap_invoice_id=i.id
@@ -184,15 +203,26 @@ SELECT CASE u.side WHEN 'ar' THEN 'AR_CREDIT' ELSE 'AP_CREDIT' END,u.payment_id,
 	COALESCE(CASE u.side WHEN 'ar' THEN (SELECT p.number FROM ar_payments p WHERE p.id=u.payment_id) ELSE (SELECT p.number FROM ap_payments p WHERE p.id=u.payment_id) END,''),
 	COALESCE(CASE u.side WHEN 'ar' THEN (SELECT c.name FROM customers c WHERE c.id=u.party_id) ELSE (SELECT s.name FROM suppliers s WHERE s.id=u.party_id) END,''),
 	u.currency,u.amount::text,ROUND(u.amount*u.rate,2)::text,
-	CASE u.side WHEN 'ar' THEN (SELECT COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL' FROM ar_payments p WHERE p.id=u.payment_id) ELSE (SELECT COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL' FROM ap_payments p WHERE p.id=u.payment_id) END
+	CASE u.side WHEN 'ar' THEN (SELECT COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL' FROM ar_payments p WHERE p.id=u.payment_id) ELSE (SELECT COALESCE(p.fx_rate,0)=0 OR p.fx_rate=1 AND p.fx_rate_source='INTERNAL' FROM ap_payments p WHERE p.id=u.payment_id) END,0
 FROM unused_money($2::date) u JOIN companies co ON co.id=u.company_id WHERE co.id=$1 AND u.currency<>COALESCE(co.base_currency,'IDR') AND u.amount<>0
+UNION ALL
+-- Bank accounts by their account in the ledger: what is on them, without rows of statements that nobody has booked yet,
+-- against what the ledger has. If money in another currency goes through that account as well, nobody can tell it apart.
+SELECT 'BANK',b.id,b.number,b.name,b.currency,m.amount::text,g.carried::text,
+	b.currencies>1 OR EXISTS (SELECT 1 FROM account_mappings x WHERE x.account_id=b.ledger AND x.key IN ('ar.payment.cash','ap.payment.cash') AND (x.company_id=$1 OR x.company_id IS NULL)),b.ledger
+FROM (SELECT k.gl_account_id AS ledger,MIN(k.id) AS id,STRING_AGG(k.account_number,', ' ORDER BY k.id) AS number,STRING_AGG(k.name,', ' ORDER BY k.id) AS name,MIN(k.currency) FILTER (WHERE k.currency<>COALESCE(co.base_currency,'IDR')) AS currency,COUNT(DISTINCT k.currency) AS currencies,SUM(k.initial_balance) AS initial,ARRAY_AGG(k.id) AS accounts
+	FROM bank_accounts k JOIN companies co ON co.id=k.company_id WHERE k.company_id=$1 GROUP BY k.gl_account_id) b
+CROSS JOIN LATERAL (SELECT b.initial+COALESCE(SUM(t.amount),0) AS amount FROM bank_transactions t WHERE t.bank_account_id=ANY(b.accounts) AND t.date<=$2::date AND t.status<>'MATCHED' AND (t.status<>'PENDING' OR t.gl_journal_id IS NOT NULL)) m
+CROSS JOIN LATERAL (SELECT COALESCE(SUM(l.debit-l.credit),0) AS carried FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE l.account_id=b.ledger AND l.dim_company_id=$1 AND e.status='POSTED' AND e.date<=$2::date
+	AND NOT (e.date=$2::date AND e.source_module IN ('FX.REVALUATION.BANK','FX.REVALUATION.BANK:REVERSAL'))) g -- what a run for this month has posted is its result
+WHERE b.currency IS NOT NULL AND (m.amount<>0 OR g.carried<>0)
 ORDER BY kind,currency,party,number`, companyID, day)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (l Line, err error) {
 		var amount, carried string
-		if err = row.Scan(&l.Kind, &l.DocumentID, &l.Number, &l.Party, &l.Currency, &amount, &carried, &l.Unrated); err != nil {
+		if err = row.Scan(&l.Kind, &l.DocumentID, &l.Number, &l.Party, &l.Currency, &amount, &carried, &l.Unrated, &l.Account); err != nil {
 			return l, err
 		}
 		if l.Amount, err = fx.ParseDecimal(amount); err != nil {

@@ -1084,6 +1084,7 @@ type ApPayment struct {
 	ReversesID             pgtype.Int8        `json:"reverses_id"`
 	RefundsID              pgtype.Int8        `json:"refunds_id"`
 	CompanyID              pgtype.Int8        `json:"company_id"`
+	BankAccountID          pgtype.Int8        `json:"bank_account_id"`
 }
 
 type ApPaymentAllocation struct {
@@ -1347,6 +1348,7 @@ type ArPayment struct {
 	OnAccount              bool               `json:"on_account"`
 	ProviderRefund         pgtype.Text        `json:"provider_refund"`
 	CompanyID              pgtype.Int8        `json:"company_id"`
+	BankAccountID          pgtype.Int8        `json:"bank_account_id"`
 }
 
 type ArPaymentAllocation struct {

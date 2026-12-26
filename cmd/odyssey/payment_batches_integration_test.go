@@ -137,6 +137,7 @@ func TestABatchGoesFromTheProposalToThePayment(t *testing.T) {
 			press(sender, mine+"/settle", url.Values{"paid_at": {"2020-01-01"}}, "between the day it was exported and today")
 			press(sender, mine+"/settle", nil, "The payments are recorded in payables")
 			require.EqualValues(t, -1390000, w.balance(bank))
+			require.Equal(t, "-1390000.00 CLEARED", w.text(`SELECT SUM(t.amount)||' '||MIN(t.status) FROM bank_transactions t JOIN journal_lines l ON l.je_id=t.gl_journal_id AND l.account_id=$2 WHERE t.bank_account_id=$1`, source, bank), "to be matched with the statement")
 			require.Equal(t, "PAID", w.text(`SELECT status FROM ap_invoices WHERE id=$1`, first))
 			require.Contains(t, page(proposer, "/finance/treasury/batches/new"), `value="200000"`, "the rest of the second invoice")
 			require.Contains(t, page(viewer, "/finance/treasury/batches?status=SETTLED"), reference)

@@ -39,6 +39,7 @@
                     <div class="form-group"><label class="form-label" for="refund_amount">Jumlah / Amount</label><input class="form-input" id="refund_amount" name="amount" inputmode="decimal" required value="{{ if not ($form.Get "invoice_id") }}{{ $form.Get "amount" }}{{ end }}"></div>
                     <div class="form-group"><label class="form-label" for="day">Tanggal / Day</label><input class="form-input" type="date" id="day" name="day" required value="{{ or ($form.Get "day") .Data.Today }}"></div>
                     <div class="form-group"><label class="form-label" for="note">Alasan / Reason</label><input class="form-input" id="note" name="note" maxlength="500" required value="{{ $form.Get "note" }}"></div>
+                    {{ $bank := printf "%d" $c.Bank }}{{ with $form.Get "bank_account_id" }}{{ $bank = . }}{{ end }}{{ template "partials/finance/bank_choice.html" (dict "Banks" $c.Banks "Chosen" $bank) }}
                 </div>
                 <button type="submit" class="btn btn--primary mt-4">Catat / Record</button>
             </form>

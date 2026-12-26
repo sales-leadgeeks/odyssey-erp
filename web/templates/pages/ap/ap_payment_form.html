@@ -73,6 +73,8 @@
             </select>
         </label>
 
+        {{ template "partials/finance/bank_choice.html" (dict "Banks" .Data.Banks "Chosen" .Data.Form.bank_account_id) }}
+
         <label class="form-label">
             Note
             <textarea class="form-textarea" name="note" placeholder="Optional payment notes...">{{.Data.Form.note}}</textarea>

@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -234,7 +234,7 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 			return ErrRefunded
 		}
 		columns := `{ar}_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at`
-		header, party := columns+`,method`, ""
+		header, party := columns+`,method,bank_account_id`, ""
 		if party = `,on_account`; side == Payable {
 			party = `,supplier_id`
 		}
@@ -262,20 +262,9 @@ func (s *Service) reverse(ctx context.Context, side Side, in Input) (reversal in
 			if err := s.tax.CancelAPPayment(ctx, tx, in.PaymentID, in.UserID, in.Day, in.Reason); err != nil {
 				return err
 			}
-			if provider {
-				// What the statement of the bank will show, as for the money that left.
-				var original int64
-				if err := tx.QueryRow(ctx, `SELECT entity_id::bigint FROM payment_settlement_effect_links WHERE company_id=$1 AND link_type='settlement.gl_journal' AND effect_key IN (SELECT effect_key FROM payment_settlement_effect_links WHERE company_id=$1 AND entity_type='ap_payment' AND entity_id=$2::bigint::text)`, in.CompanyID, in.PaymentID).Scan(&original); err != nil {
-					return err
-				}
-				if _, err := tx.Exec(ctx, `INSERT INTO bank_transactions(bank_account_id,date,amount,description,reference,status,gl_journal_id,external_reference,fingerprint,created_at,updated_at)
-					SELECT t.bank_account_id,$2::date,p.amount,'Returned payment '||p.number,'returned:'||l.result_id,'PENDING',(SELECT r.je_id FROM source_links r WHERE r.module='FINANCE.MIDTRANS_IRIS:REVERSAL' AND r.ref_id=$4),'returned:'||l.result_id,'returned:'||l.result_id,NOW(),NOW()
-					FROM ap_payments p JOIN payment_settlement_effect_links l ON l.company_id=$3 AND l.entity_type='ap_payment' AND l.entity_id=p.id::text
-						JOIN payment_settlement_effect_links b ON b.company_id=l.company_id AND b.effect_key=l.effect_key AND b.entity_type='bank_transaction' JOIN bank_transactions t ON t.id::text=b.entity_id WHERE p.id=$1`,
-					in.PaymentID, in.Day.Format(time.DateOnly), in.CompanyID, journals.ReversalSourceID(original)); err != nil {
-					return err
-				}
-			}
+		}
+		if err := banking.Moved(ctx, tx, string(side), reversal); err != nil {
+			return err
 		}
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: in.CompanyID, ActorID: in.UserID, Action: "reverse", Entity: string(side) + "_payment", EntityID: strconv.FormatInt(in.PaymentID, 10),
 			Meta: map[string]any{"number": number, "reversal_id": reversal, "day": in.Day.Format(time.DateOnly), "reason": in.Reason}})
