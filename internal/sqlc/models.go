@@ -6482,6 +6482,7 @@ type TransferOrderLine struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	QuantityLost      pgtype.Numeric     `json:"quantity_lost"`
 	UnitCost          pgtype.Numeric     `json:"unit_cost"`
+	QuantityBack      pgtype.Numeric     `json:"quantity_back"`
 }
 
 type TreasuryPaymentBatch struct {

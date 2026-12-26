@@ -59,6 +59,7 @@ func (h *TransferHandler) MountRoutes(r chi.Router) {
 	step("cancel", "Transfer dibatalkan / The transfer is cancelled", h.cancel, shared.PermDistributionTransfersCreate, shared.PermDistributionTransfersApprove)
 	step("dispatch", "Barang dalam perjalanan / The goods are on their way", h.dispatch, shared.PermDistributionTransfersDispatch)
 	step("receive", "Barang diterima / The goods have arrived", h.receive, shared.PermDistributionTransfersReceive)
+	step("back", "Barang ada lagi di gudang asal / The goods are in the warehouse again that they left", h.back, shared.PermDistributionTransfersReceive)
 	step("close", "Transfer ditutup; yang tidak tiba menjadi kerugian / The transfer is closed; what did not arrive is a loss", h.close, shared.PermDistributionTransfersClose)
 }
 
@@ -206,9 +207,10 @@ func (h *TransferHandler) show(w http.ResponseWriter, r *http.Request) {
 		}
 		taken.Back, taken.Names = transferPath(t.ID), can["Name"]
 		data["Taken"] = taken
-		// Of the pieces that were named some have arrived and some are lost, and only people know which.
+		// Of the pieces that were named some have arrived, and some are lost or came back, and only people know which.
 		for i, line := range t.Lines {
-			if !t.Is(TransferReceived) || decimal(line.Lost).IsZero() || decimal(line.Received).IsZero() {
+			places := slices.DeleteFunc([]string{line.Received, line.Lost, line.Back}, func(quantity string) bool { return decimal(quantity).IsZero() })
+			if !t.Is(TransferReceived) || len(places) < 2 {
 				continue
 			}
 			for _, row := range taken.Rows {
@@ -381,15 +383,29 @@ func (h *TransferHandler) dispatch(r *http.Request, by Actor, id int64, seen str
 }
 
 func (h *TransferHandler) receive(r *http.Request, by Actor, id int64, seen string) error {
-	parts, err := partsOf(r)
+	arrived, err := quantitiesOf(r)
 	if err != nil {
 		return err
 	}
-	arrived := make(map[int64]fx.Decimal, len(parts))
-	for line, part := range parts {
-		arrived[line] = part.Quantity
-	}
 	return h.service.Receive(shared.OnceOnly(r, "transfer receipt"), by, id, seen, arrived)
+}
+
+func (h *TransferHandler) back(r *http.Request, by Actor, id int64, seen string) error {
+	back, err := quantitiesOf(r)
+	if err != nil {
+		return err
+	}
+	return h.service.ComeBack(shared.OnceOnly(r, "transfer receipt"), by, id, seen, r.PostFormValue("reason"), back)
+}
+
+// quantitiesOf is partsOf without the lots.
+func quantitiesOf(r *http.Request) (map[int64]fx.Decimal, error) {
+	parts, err := partsOf(r)
+	quantities := make(map[int64]fx.Decimal, len(parts))
+	for line, part := range parts {
+		quantities[line] = part.Quantity
+	}
+	return quantities, err
 }
 
 func (h *TransferHandler) close(r *http.Request, by Actor, id int64, seen string) error {

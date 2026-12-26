@@ -992,7 +992,7 @@ type Querier interface {
 	// Pieces that somebody named for a movement are where all its goods have arrived.
 	PiecesArrive(ctx context.Context, arg PiecesArriveParams) error
 	// How many pieces of a product a movement took away, asked under the lock on it. Those of a transfer order are away
-	// until all of them have arrived in the other warehouse; then only what was lost still is. The company is that of the
+	// until all of them have arrived in the other warehouse or come back; then only what was lost still is. The company is that of the
 	// warehouse, because movements of an earlier release may not have one.
 	PiecesAway(ctx context.Context, arg PiecesAwayParams) (pgtype.Numeric, error)
 	PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error)

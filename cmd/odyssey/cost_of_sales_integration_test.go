@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
 )
 
 // ordered makes a delivery order through its form, for one line of a sales order each, and confirms it.
@@ -81,4 +84,46 @@ func TestGoodsOfASaleAreCostOfSales(t *testing.T) {
 	f.exec(`UPDATE account_mappings SET key='ar.return.cogs' WHERE key='aside.ar.return.cogs'`)
 	c.tell(fmt.Sprintf("/delivery/orders/%d/cancel", delivery), url.Values{"cancellation_reason": {"The customer has changed their mind"}})
 	require.Equal(t, "-80 80 0", books())
+}
+
+// TestDeliveriesLeaveTogether: several of them ship in one transaction, or none does. One that never got to its customer is
+// where it was before it left, and goods that were put on hold after they were packed do not leave.
+func TestDeliveriesLeaveTogether(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, customer, _ := f.company("A")
+	user, c := f.everything("clerk", company)
+	warehouse, bolts, nuts := f.warehouse(company, "W"), f.product(company, "BOLT"), f.product(company, "NUT")
+	f.exec(`INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) VALUES($1,$2,10,5),($1,$3,10,5)`, warehouse, bolts, nuts)
+	first, second := f.ordered(c, company, customer, warehouse, 2, bolts), f.ordered(c, company, customer, warehouse, 1, nuts)
+	status := func() string {
+		return f.text(`SELECT STRING_AGG(status::text,' ' ORDER BY id) FROM delivery_orders WHERE company_id=$1`, company)
+	}
+	service := orders.NewService(orders.NewRepository(f.pool))
+	together := func(ids ...int64) error {
+		return pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			for _, id := range ids {
+				if _, err := service.In(tx).MarkInTransit(t.Context(), id, company, orders.MarkInTransitRequest{UpdatedBy: user}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	require.ErrorIs(t, together(first, second, second+1), orders.ErrNotFound)
+	require.Equal(t, "CONFIRMED CONFIRMED", status())
+	require.NoError(t, together(first, second))
+	require.Equal(t, "IN_TRANSIT IN_TRANSIT", status())
+	require.ErrorIs(t, service.ComeBack(t.Context(), first, company+1, "x"), orders.ErrNotFound)
+	require.NoError(t, service.ComeBack(t.Context(), first, company, "nobody was there"))
+	require.ErrorIs(t, service.ComeBack(t.Context(), first, company, "again"), orders.ErrStatusChanged)
+	require.Equal(t, "CONFIRMED IN_TRANSIT", status())
+
+	path := fmt.Sprintf("/delivery/orders/%d", first)
+	hold := f.id(`INSERT INTO qms_holds(company_id,reference_module,reference_id,product_id,warehouse_id,reason,status,created_by) VALUES($1,'MANUAL',1,$2,$3,'rust','ACTIVE',$4) RETURNING id`, company, bolts, warehouse, user)
+	_, said := c.tell(path+"/ship", nil)
+	require.Contains(t, messages(said), "rust")
+	require.Equal(t, "CONFIRMED IN_TRANSIT", status())
+	f.exec(`UPDATE qms_holds SET status='RELEASED' WHERE id=$1`, hold)
+	c.tell(path+"/ship", nil)
+	require.Equal(t, "IN_TRANSIT IN_TRANSIT", status())
 }

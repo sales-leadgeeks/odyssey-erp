@@ -171,6 +171,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   an account for goods in transit in the
   [account mapping](reference/account-mapping.md), or they stay in that of the stock
   ([guide](guides/distribution.md#transfer-orders)).
+- Goods of a transfer order that never got there can come back to the warehouse that they left
+  (migration `000260`), and a delivery order does not ship goods that were put on hold after it was
+  confirmed.
 - Carriers, fleets, vehicles, drivers and trips have pages: what a trip carries, when it left,
   arrived and came back, and what it cost. A carrier has a supplier, and a shipment an order.
   Trips that were dispatched are on the road since migration `000236`

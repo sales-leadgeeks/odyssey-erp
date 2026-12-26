@@ -69,13 +69,32 @@ type TransitBooks interface {
 // Transfers moves goods from one warehouse of a company to another.
 type Transfers struct {
 	pool  *pgxpool.Pool
+	db    begins // the pool, or a transaction of somebody else, see In
 	stock StockMover
 	books TransitBooks
+	then  *[]func(context.Context) // what waits until a transaction of somebody else is committed
+}
+
+type begins interface {
+	querier
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// In returns the service for steps that belong to a transaction, and what to do once that is committed. A step that is
+// refused leaves nothing behind in it.
+func (s *Transfers) In(tx pgx.Tx) (*Transfers, func(context.Context)) {
+	then := new([]func(context.Context))
+	return &Transfers{pool: s.pool, db: tx, stock: s.stock, books: s.books, then: then}, func(ctx context.Context) {
+		for _, do := range *then {
+			do(ctx)
+		}
+	}
 }
 
 // NewTransfers returns the service.
 func NewTransfers(pool *pgxpool.Pool, stock StockMover, books TransitBooks) *Transfers {
-	return &Transfers{pool: pool, stock: stock, books: books}
+	return &Transfers{pool: pool, db: pool, stock: stock, books: books}
 }
 
 // Actor is who does something, and in which company.
@@ -126,6 +145,7 @@ type TransferLine struct {
 	Batch, Serial                 bool
 	Lot                           string // that somebody named
 	Asked, Sent, Received, Lost   string
+	Back                          string // came back to where it left
 	OnTheWay, Cost, ValueOnTheWay string
 	InWarehouse                   string // where it leaves from, now
 }
@@ -155,7 +175,7 @@ func readTransfer(ctx context.Context, db querier, company, id int64) (Transfer,
 	if err != nil {
 		return t, err
 	}
-	rows, err = db.Query(ctx, `SELECT l.id,l.product_id,p.sku,p.name,COALESCE(u.code,''),p.track_batch,p.track_serial,COALESCE(l.lot_number,''),TRIM_SCALE(l.quantity_requested)::text,TRIM_SCALE(COALESCE(l.quantity_shipped,0))::text,TRIM_SCALE(COALESCE(l.quantity_received,0))::text,TRIM_SCALE(COALESCE(l.quantity_lost,0))::text,
+	rows, err = db.Query(ctx, `SELECT l.id,l.product_id,p.sku,p.name,COALESCE(u.code,''),p.track_batch,p.track_serial,COALESCE(l.lot_number,''),TRIM_SCALE(l.quantity_requested)::text,TRIM_SCALE(COALESCE(l.quantity_shipped,0))::text,TRIM_SCALE(COALESCE(l.quantity_received,0))::text,TRIM_SCALE(COALESCE(l.quantity_lost,0))::text,TRIM_SCALE(COALESCE(l.quantity_back,0))::text,
 			TRIM_SCALE(COALESCE(v.qty,0))::text,COALESCE(TRIM_SCALE(l.unit_cost)::text,''),COALESCE(v.value,0)::text,TRIM_SCALE(COALESCE((SELECT b.qty FROM inventory_balances b WHERE b.warehouse_id=t.from_warehouse_id AND b.product_id=l.product_id),0))::text
 		FROM transfer_orders t JOIN transfer_order_lines l ON l.transfer_order_id=t.id JOIN products p ON p.id=l.product_id LEFT JOIN units u ON u.id=p.unit_id LEFT JOIN v_goods_in_transit v ON v.line_id=l.id
 		WHERE t.company_id=$1 AND t.id=$2 ORDER BY l.id`, company, id)
@@ -168,7 +188,7 @@ func readTransfer(ctx context.Context, db querier, company, id int64) (Transfer,
 
 // Get returns a transfer with its lines.
 func (s *Transfers) Get(ctx context.Context, company, id int64) (Transfer, error) {
-	return readTransfer(ctx, s.pool, company, id)
+	return readTransfer(ctx, s.db, company, id)
 }
 
 // TransferRow is a transfer in the list.
@@ -188,7 +208,7 @@ const LateTransfers = "LATE"
 
 // List returns one page of the transfers of a company, those that wait for something first, and whether there are more.
 func (s *Transfers) List(ctx context.Context, company int64, status, search string, page int) ([]TransferRow, bool, error) {
-	rows, err := s.pool.Query(ctx, `SELECT * FROM (
+	rows, err := s.db.Query(ctx, `SELECT * FROM (
 			SELECT t.id,t.transfer_number,t.status,f.name AS place,w.name AS destination,(SELECT COALESCE(STRING_AGG(x.name,', '),'') FROM (SELECT p.name FROM transfer_order_lines l JOIN products p ON p.id=l.product_id WHERE l.transfer_order_id=t.id ORDER BY l.id LIMIT 3) x),(SELECT COUNT(*) FROM transfer_order_lines l WHERE l.transfer_order_id=t.id)::int,
 				COALESCE((t.actual_dispatch_at AT TIME ZONE 'Asia/Jakarta')::date,t.planned_dispatch_date),t.planned_arrival_date,COALESCE(CASE WHEN t.status='IN_TRANSIT' THEN t.planned_arrival_date<$2 WHEN t.status IN ('DRAFT','APPROVED') THEN t.planned_dispatch_date<$2 END,FALSE) AS late,t.status='IN_TRANSIT' AND t.receipts>0
 			FROM transfer_orders t JOIN warehouses f ON f.id=t.from_warehouse_id JOIN warehouses w ON w.id=t.to_warehouse_id WHERE t.company_id=$1) o
@@ -254,7 +274,7 @@ func (s *Transfers) Create(ctx context.Context, by Actor, in TransferDraftInput)
 	if err := in.check(); err != nil {
 		return 0, err
 	}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if err := shared.FirstTime(ctx, tx); err != nil {
 			return err
 		}
@@ -316,7 +336,7 @@ func (s *Transfers) Edit(ctx context.Context, by Actor, id int64, in TransferDra
 // change locks a transfer and does something to it, one at a time. seen is the version that the page showed, empty for
 // whoever does not say.
 func (s *Transfers) change(ctx context.Context, by Actor, id int64, seen string, do func(tx pgx.Tx, t *Transfer) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if err := shared.FirstTime(ctx, tx); err != nil {
 			return err
 		}
@@ -527,14 +547,36 @@ func (s *Transfers) Dispatch(ctx context.Context, by Actor, id int64, seen strin
 
 // audit records the movements like those of every other module, once they are there to stay.
 func (s *Transfers) audit(ctx context.Context, moved []inventory.AdjustmentInput) {
-	for _, movement := range moved {
-		s.stock.RecordAdjustmentAudit(ctx, movement)
+	record := func(ctx context.Context) {
+		for _, movement := range moved {
+			s.stock.RecordAdjustmentAudit(ctx, movement)
+		}
 	}
+	if s.then != nil {
+		*s.then = append(*s.then, record)
+		return
+	}
+	record(ctx)
 }
 
 // Receive brings what has arrived into the destination, at the cost at which it left and with its lots. The transfer is
 // complete with the last part.
 func (s *Transfers) Receive(ctx context.Context, by Actor, id int64, seen string, arrived map[int64]fx.Decimal) error {
+	return s.bring(ctx, by, id, seen, arrived, "")
+}
+
+// ComeBack brings goods that never got there into the warehouse again that they left. When nothing at all has arrived,
+// the transfer is cancelled with the last part; to send the goods again somebody makes another one.
+func (s *Transfers) ComeBack(ctx context.Context, by Actor, id int64, seen, reason string, back map[int64]fx.Decimal) error {
+	reason, err := because(reason)
+	if err != nil {
+		return err
+	}
+	return s.bring(ctx, by, id, seen, back, reason)
+}
+
+// bring ends the way of goods. With a reason they come back.
+func (s *Transfers) bring(ctx context.Context, by Actor, id int64, seen string, arrived map[int64]fx.Decimal, reason string) error {
 	var moved []inventory.AdjustmentInput
 	err := s.change(ctx, by, id, seen, func(tx pgx.Tx, t *Transfer) error {
 		if !t.Is(TransferInTransit) {
@@ -543,8 +585,12 @@ func (s *Transfers) Receive(ctx context.Context, by Actor, id int64, seen string
 		if err := t.has(slices.Collect(maps.Keys(arrived))); err != nil {
 			return err
 		}
+		what, to, note := "received", t.ToID, t.Number+" dari / from "+t.From
+		if reason != "" {
+			what, to, note = "came_back", t.FromID, t.Number+" kembali / came back"
+		}
 		receipt := t.Receipts + 1
-		value, waiting := fx.Decimal{}, false
+		value, waiting, received := fx.Decimal{}, false, reason == ""
 		var goods []string
 		var complete []TransferLine
 		for _, line := range t.Lines {
@@ -553,19 +599,23 @@ func (s *Transfers) Receive(ctx context.Context, by Actor, id int64, seen string
 			if left.Cmp(fx.Decimal{}) < 0 {
 				return lineProblem(line, "paling banyak "+line.OnTheWay+" yang masih dalam perjalanan", "at most "+line.OnTheWay+" are still on the way")
 			}
-			waiting = waiting || !left.IsZero()
+			waiting, received = waiting || !left.IsZero(), received || !decimal(line.Received).IsZero()
 			if quantity.IsZero() {
 				continue
 			}
 			move := t.movement(line, arrivedCode(line.ID, receipt), by)
-			move.WarehouseID, move.Qty, move.CostOf = t.ToID, quantity.Float64(), leftCode(line.ID)
-			move.Note = fmt.Sprintf("%s dari / from %s", t.Number, t.From)
+			move.WarehouseID, move.Qty, move.CostOf, move.Note = to, quantity.Float64(), leftCode(line.ID), note
 			moved, goods = append(moved, move), append(goods, line.SKU+" × "+quantity.String())
 			value = value.Add(valueOf(rest, decimal(line.Cost)).Sub(valueOf(left, decimal(line.Cost))))
-			if left.IsZero() && line.Serial && decimal(line.Lost).IsZero() {
+			// Of pieces that were named only people know which went where, unless all of them are in one place.
+			elsewhere := decimal(line.Lost).Add(decimal(line.Back))
+			if reason != "" {
+				elsewhere = decimal(line.Lost).Add(decimal(line.Received))
+			}
+			if left.IsZero() && line.Serial && elsewhere.IsZero() {
 				complete = append(complete, line)
 			}
-			if _, err := tx.Exec(ctx, `UPDATE transfer_order_lines SET quantity_received=COALESCE(quantity_received,0)+$2::text::numeric WHERE id=$1 AND company_id=$3`, line.ID, quantity.String(), by.CompanyID); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE transfer_order_lines SET quantity_received=CASE WHEN $4 THEN quantity_received ELSE COALESCE(quantity_received,0)+$2::text::numeric END,quantity_back=CASE WHEN $4 THEN COALESCE(quantity_back,0)+$2::text::numeric ELSE quantity_back END WHERE id=$1 AND company_id=$3`, line.ID, quantity.String(), by.CompanyID, reason != ""); err != nil {
 				return err
 			}
 		}
@@ -576,17 +626,27 @@ func (s *Transfers) Receive(ctx context.Context, by Actor, id int64, seen string
 			return err
 		}
 		for _, line := range complete {
-			if err := s.stock.PiecesArriveTx(ctx, tx, by.CompanyID, line.ProductID, leftCode(line.ID), t.ToID); err != nil {
+			if err := s.stock.PiecesArriveTx(ctx, tx, by.CompanyID, line.ProductID, leftCode(line.ID), to); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE transfer_orders SET receipts=$2,status=CASE WHEN $3 THEN status ELSE 'RECEIVED' END,actual_arrival_at=CASE WHEN $3 THEN actual_arrival_at ELSE NOW() END,updated_at=NOW() WHERE id=$1 AND company_id=$4`, id, receipt, waiting, by.CompanyID); err != nil {
+		status := TransferReceived
+		if waiting {
+			status = TransferInTransit
+		} else if !received {
+			status = TransferCancelled
+		}
+		if _, err := tx.Exec(ctx, `UPDATE transfer_orders SET receipts=$2,status=$3,actual_arrival_at=CASE WHEN $3='RECEIVED' THEN NOW() ELSE actual_arrival_at END,reason=CASE WHEN $5='' THEN reason ELSE $5 END,updated_at=NOW() WHERE id=$1 AND company_id=$4`, id, receipt, status, by.CompanyID, reason); err != nil {
 			return err
 		}
-		if err := s.books.PostGoodsInTransit(ctx, tx, inventory.TransitStep{Kind: inventory.GoodsArrived, TransferID: id, Number: t.Number, Receipt: receipt, From: t.FromID, To: t.ToID, Value: value, ActorID: by.UserID}); err != nil {
+		if err := s.books.PostGoodsInTransit(ctx, tx, inventory.TransitStep{Kind: inventory.GoodsArrived, TransferID: id, Number: t.Number, Receipt: receipt, From: t.FromID, To: to, Value: value, ActorID: by.UserID}); err != nil {
 			return err
 		}
-		return s.record(ctx, tx, by, "received", id, map[string]any{"goods": goods, "value": value.String(), "receipt": receipt, "complete": !waiting})
+		meta := map[string]any{"goods": goods, "value": value.String(), "receipt": receipt, "complete": !waiting}
+		if reason != "" {
+			meta["reason"] = reason
+		}
+		return s.record(ctx, tx, by, what, id, meta)
 	})
 	if err == nil {
 		s.audit(ctx, moved)
@@ -664,7 +724,7 @@ func (s *Transfers) Movements(ctx context.Context, company int64, t Transfer) ([
 			codes = append(codes, arrivedCode(line.ID, receipt+1))
 		}
 	}
-	rows, err := s.pool.Query(ctx, `SELECT x.posted_at,SUM(l.qty)>0,p.sku,p.name,w.name,TRIM_SCALE(ABS(SUM(l.qty)))::text,COALESCE(STRING_AGG(DISTINCT o.lot_number,', '),''),TRIM_SCALE(MAX(l.unit_cost))::text,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=x.created_by),'')
+	rows, err := s.db.Query(ctx, `SELECT x.posted_at,SUM(l.qty)>0,p.sku,p.name,w.name,TRIM_SCALE(ABS(SUM(l.qty)))::text,COALESCE(STRING_AGG(DISTINCT o.lot_number,', '),''),TRIM_SCALE(MAX(l.unit_cost))::text,COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=x.created_by),'')
 		FROM inventory_tx x JOIN inventory_tx_lines l ON l.tx_id=x.id JOIN products p ON p.id=l.product_id JOIN warehouses w ON w.id=x.warehouse_id LEFT JOIN inventory_lots o ON o.id=l.lot_id
 		WHERE x.company_id=$1 AND x.code=ANY($2) GROUP BY x.id,p.id,w.id ORDER BY x.id`, company, codes)
 	if err != nil {
@@ -679,7 +739,7 @@ func (s *Transfers) Entries(ctx context.Context, company int64, t Transfer) ([]T
 	for receipt := range t.Receipts {
 		sources = append(sources, inventory.TransitStep{Kind: inventory.GoodsArrived, TransferID: t.ID, Receipt: receipt + 1}.SourceID())
 	}
-	rows, err := s.pool.Query(ctx, `SELECT e.id,e.number::text,e.date,e.memo,(SELECT COALESCE(SUM(l.debit),0) FROM journal_lines l WHERE l.je_id=e.id)::text
+	rows, err := s.db.Query(ctx, `SELECT e.id,e.number::text,e.date,e.memo,(SELECT COALESCE(SUM(l.debit),0) FROM journal_lines l WHERE l.je_id=e.id)::text
 		FROM source_links s JOIN journal_entries e ON e.id=s.je_id WHERE s.module=$1 AND s.ref_id=ANY($2) AND e.company_id=$3 ORDER BY e.id`, inventory.TransitModule, sources, company)
 	if err != nil {
 		return nil, err
@@ -689,7 +749,7 @@ func (s *Transfers) Entries(ctx context.Context, company int64, t Transfer) ([]T
 
 // History lists who did what.
 func (s *Transfers) History(ctx context.Context, company, id int64) ([]TransferEvent, error) {
-	rows, err := s.pool.Query(ctx, `SELECT a.occurred_at,COALESCE(NULLIF(u.name,''),u.email,''),REPLACE(a.action,'distribution.transfer_',''),ARRAY(SELECT jsonb_array_elements_text(COALESCE(a.meta->'goods',a.meta->'missing','[]'))),COALESCE(a.meta->>'reason','')
+	rows, err := s.db.Query(ctx, `SELECT a.occurred_at,COALESCE(NULLIF(u.name,''),u.email,''),REPLACE(a.action,'distribution.transfer_',''),ARRAY(SELECT jsonb_array_elements_text(COALESCE(a.meta->'goods',a.meta->'missing','[]'))),COALESCE(a.meta->>'reason','')
 		FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id WHERE a.company_id=$1 AND a.entity='transfer_order' AND a.entity_id=$2::bigint::text ORDER BY a.id`, company, id)
 	if err != nil {
 		return nil, err
@@ -707,7 +767,7 @@ func (s *Transfers) transports(ctx context.Context, company int64) (carriers, ve
 		{&vehicles, `SELECT id,license_plate,vehicle_type FROM vehicles WHERE company_id=$1 AND status IN ('AVAILABLE','IN_USE') ORDER BY license_plate,id`},
 		{&drivers, `SELECT id,driver_code,driver_name FROM drivers WHERE company_id=$1 AND status='ACTIVE' ORDER BY driver_name,id`},
 	} {
-		rows, err := s.pool.Query(ctx, list.query, company)
+		rows, err := s.db.Query(ctx, list.query, company)
 		if err != nil {
 			return nil, nil, nil, err
 		}

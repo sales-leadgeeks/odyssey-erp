@@ -65,6 +65,7 @@ under `/inventory/transfers` moves them at once.
 | Cancel | `.create` or `.approve` | With a reason, until something has left. |
 | Send | `distribution.transfers.dispatch` | What really leaves, not more than was approved. It is taken from the stock at its average cost and with its lots. A quality hold keeps it there, unless the destination is on hold as well. A vehicle with its driver, or a carrier, can be named; those of the [trip](logistics.md#trips) that carries it are proposed. |
 | Receive | `distribution.transfers.receive` | In one or several parts, together not more than was sent. The goods are in stock at the destination at the cost at which they left, with their lots and expiry dates. The order is complete with the last part. |
+| Come back | `distribution.transfers.receive` | What never got there is in stock again at the warehouse that it left, at its cost and with its lots, with a reason. When nothing at all has arrived, the order is cancelled with it; to send the goods again, write a new order. |
 | Close | `distribution.transfers.close` | What is still on its way is written off, with a reason. This cannot be undone. |
 
 Between sending and receiving the goods are in no warehouse, so nobody can sell or count
@@ -84,6 +85,7 @@ asks which ones came.
 | --- | --- | --- |
 | Send | `inventory.transfer.in_transit` | `inventory.adjustment.inventory` |
 | Receive | `inventory.adjustment.inventory`, in the branch of the destination | `inventory.transfer.in_transit` |
+| Come back | `inventory.adjustment.inventory`, in the branch that they left | `inventory.transfer.in_transit` |
 | Close with goods missing | `inventory.adjustment.loss` | `inventory.transfer.in_transit` |
 
 Goods on their way stay in the branch that they left. Without an account for them they stay
