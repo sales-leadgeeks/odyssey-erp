@@ -354,7 +354,10 @@ func Verify(ctx context.Context, want Expected, say func(string, ...any)) error 
 				continue
 			}
 			all++
-			sum, size, err := digest(filepath.Join(look.dir, filepath.FromSlash(relative)))
+			sum, size, err := "", int64(0), errors.New("its name leads out of the directory")
+			if below(file.at) {
+				sum, size, err = digest(filepath.Join(look.dir, filepath.FromSlash(relative)))
+			}
 			if err == nil && !file.is(Part{Size: size, SHA256: sum}) {
 				err = errors.New("it is not what the database describes")
 			}
