@@ -145,6 +145,10 @@ func (r *deliveryRun) done(ctx context.Context, d delivery, status int, problem 
 	stopped := ctx.Err() != nil
 	ctx = context.WithoutCancel(ctx)
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		// The address comes before its deliveries, as on the page: another failure of it may give up this one.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM webhook_subscriptions WHERE company_id=$1 AND endpoint=$2 ORDER BY id FOR NO KEY UPDATE`, d.companyID, d.endpoint); err != nil {
+			return err
+		}
 		switch {
 		case problem == nil:
 			_, err := tx.Exec(ctx, `UPDATE webhook_deliveries SET attempt_count=attempt_count+1,response_status=$1,delivered_at=NOW(),last_error=NULL WHERE id=$2`, status, d.id)

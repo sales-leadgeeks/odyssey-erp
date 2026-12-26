@@ -271,13 +271,19 @@ func TestNobodyWaitsForAWebhook(t *testing.T) {
 	require.NoError(t, err)
 	sealed, err := vault.EncryptSecure("s")
 	require.NoError(t, err)
-	arrived, held := make(chan string, 1000), make(chan struct{})
+	arrived, held, meet := make(chan string, 1000), make(chan struct{}), make(chan struct{})
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		arrived <- r.URL.Path
 		body, _ := io.ReadAll(r.Body)
 		switch {
 		case r.URL.Path == "/hangs":
 			<-held
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.URL.Path == "/both":
+			select { // one of two waits for the other
+			case meet <- struct{}{}:
+			case <-meet:
+			}
 			w.WriteHeader(http.StatusInternalServerError)
 		case r.URL.Path == "/slow":
 			<-r.Context().Done()
@@ -401,6 +407,16 @@ func TestNobodyWaitsForAWebhook(t *testing.T) {
 	run()
 	project("LATER")
 	require.Zero(t, run())
+
+	// Two requests to an address that is given up fail at the same moment.
+	both := subscribe("/both", "suite.both")
+	for round := range 12 {
+		f.exec(`INSERT INTO webhook_deliveries(subscription_id,event_id,payload,next_attempt_at,created_at) SELECT $1,gen_random_uuid(),'{}',NOW()-INTERVAL '1 hour',NOW()-INTERVAL '4 days' FROM generate_series(1,40)`, both)
+		f.exec(`UPDATE webhook_subscriptions SET failures=9,failing_since=NOW()-INTERVAL '73 hours',quiet_until=NULL WHERE id=$1`, both)
+		require.Equal(t, 2, run(), round)
+		require.EqualValues(t, 11, f.id(`SELECT failures FROM webhook_subscriptions WHERE id=$1`, both))
+		require.Zero(t, waiting(both))
+	}
 
 	// Stopping the worker is not the fault of an address.
 	slow := subscribe("/slow", "project.created")
