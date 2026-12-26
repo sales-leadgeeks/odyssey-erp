@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 )
@@ -334,10 +335,20 @@ func (c *Coordinator) Propose(ctx context.Context, instruction Instruction, prop
 	defer c.mu.Unlock()
 	existing, err := c.store.Get(ctx, instruction.Reference)
 	if err == nil {
-		if !sameInstruction(existing.Instruction, instruction) {
-			return PaymentExecution{}, ErrInstructionConflict
+		renamed := existing.Instruction
+		renamed.BeneficiaryName = instruction.BeneficiaryName
+		switch {
+		case sameInstruction(existing.Instruction, instruction):
+			return existing, nil
+		case sameInstruction(renamed, instruction) && (existing.State == StateProposed || existing.State == StateApproved):
+			existing.Instruction, existing.UpdatedAt = renamed, time.Now() // the name on the account, before anything went out
+			if err := c.store.Save(ctx, existing); err != nil {
+				return PaymentExecution{}, err
+			}
+			existing.Version++
+			return existing, nil
 		}
-		return existing, nil
+		return PaymentExecution{}, ErrInstructionConflict
 	}
 	if !errors.Is(err, ErrExecutionNotFound) {
 		return PaymentExecution{}, err
@@ -466,7 +477,11 @@ func (c *Coordinator) Submit(ctx context.Context, reference automation.ExternalR
 	case err == nil:
 		submission = normalizeSubmission(submission, reference)
 		execution.Submission = &submission
-		return c.finish(ctx, execution, StateSubmitted, "provider accepted submission")
+		accepted, err := c.finish(ctx, execution, StateSubmitted, "provider accepted submission")
+		if err != nil { // somebody has to enter the number, and finds it here
+			return handed, fmt.Errorf("%w: accepted as %s, but not kept: %w", automation.ErrAmbiguousOutcome, submission.Reference.ObjectID, err)
+		}
+		return accepted, nil
 	case sent == refused:
 		why := err.Error()
 		if problem := (*automation.ProviderError)(nil); errors.As(err, &problem) && problem.Message != "" {
@@ -532,7 +547,7 @@ func (c *Coordinator) Found(ctx context.Context, reference automation.ExternalRe
 	if err != nil {
 		return PaymentExecution{}, err
 	}
-	if execution.State != StateAmbiguous {
+	if !execution.unclear() {
 		return PaymentExecution{}, invalidTransition(execution.State, StateSubmitted)
 	}
 	provider := automation.ExternalReference{Connection: reference.Connection, ObjectType: "provider_payment", ObjectID: number}
@@ -540,7 +555,7 @@ func (c *Coordinator) Found(ctx context.Context, reference automation.ExternalRe
 	if err != nil {
 		return PaymentExecution{}, fmt.Errorf("%w: %w", ErrLookupRequired, err)
 	}
-	if settlement.EndToEndReference == "" || settlement.EndToEndReference != execution.Instruction.EndToEndReference || !hasExactAmount(settlement.SettledAmount) ||
+	if settlement.EndToEndReference == "" || !SameReference(settlement.EndToEndReference, execution.Instruction.EndToEndReference) || !hasExactAmount(settlement.SettledAmount) ||
 		settlement.SettledAmount.Currency != execution.Instruction.Amount.Currency || settlement.SettledAmount.Amount.Cmp(execution.Instruction.Amount.Amount) != 0 {
 		return PaymentExecution{}, ErrOtherPayment
 	}
@@ -548,15 +563,27 @@ func (c *Coordinator) Found(ctx context.Context, reference automation.ExternalRe
 	return c.finish(ctx, execution, StateSubmitted, "found at the provider as "+number)
 }
 
-// Absent ends a payment that the provider does not have, or of which it will not pay the rest.
-func (c *Coordinator) Absent(ctx context.Context, reference automation.ExternalReference, actorID int64) (PaymentExecution, error) {
+// unclear reports that nobody knows whether the provider has the payment.
+func (e PaymentExecution) unclear() bool {
+	return e.State == StateAmbiguous || e.State == StateSubmitted && (e.Submission == nil || isZeroReference(e.Submission.Reference))
+}
+
+// Known reports whether the provider can be asked about a payment, and what it says. It changes nothing.
+func (c *Coordinator) Known(ctx context.Context, execution PaymentExecution) (settlement Settlement, known bool, err error) {
+	port, ok := c.port.(InstructionReferenceLookup)
+	if !ok || execution.Submission == nil || isZeroReference(execution.Submission.Reference) {
+		return settlement, false, nil
+	}
+	settlement, err = port.LookupWithInstruction(ctx, execution.Instruction.Reference.Connection, execution.Instruction.Reference, execution.Submission.Reference)
+	return settlement, true, err
+}
+
+// Absent ends a payment that the provider does not have, or of which it will not pay the rest. It fails when the
+// payment has changed since the caller read it.
+func (c *Coordinator) Absent(ctx context.Context, execution PaymentExecution, actorID int64) (PaymentExecution, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	execution, err := c.store.Get(ctx, reference)
-	if err != nil {
-		return PaymentExecution{}, err
-	}
-	if execution.State != StateAmbiguous && execution.State != StatePartiallySettled {
+	if !execution.unclear() && execution.State != StatePartiallySettled {
 		return PaymentExecution{}, invalidTransition(execution.State, StateCancelled)
 	}
 	execution.CancelledBy = actorID
@@ -847,6 +874,9 @@ func (c *Coordinator) lookupLocked(ctx context.Context, execution PaymentExecuti
 		return c.books.Book(ctx, execution, settlement)
 	}
 	execution.Settlement = &settlement
+	if execution.Submission == nil && !isZeroReference(settlement.Reference) && settlement.Reference.ObjectID != execution.Instruction.Reference.ObjectID {
+		execution.Submission = &Submission{Reference: settlement.Reference, Status: settlement.Status, OccurredAt: time.Now()} // to ask by it from now on
+	}
 	if next != execution.State {
 		if err := transition(&execution, next, time.Now(), "provider lookup resolved execution state"); err != nil {
 			return execution, err
@@ -902,7 +932,7 @@ func normalizeSettlement(instruction Instruction, settlement Settlement) (Settle
 			return Settlement{}, "", fmt.Errorf("%w: settlement reference: %v", ErrInvalidProviderResult, err)
 		}
 	}
-	if settlement.EndToEndReference != "" && instruction.EndToEndReference != "" && settlement.EndToEndReference != instruction.EndToEndReference {
+	if settlement.EndToEndReference != "" && instruction.EndToEndReference != "" && !SameReference(settlement.EndToEndReference, instruction.EndToEndReference) {
 		return Settlement{}, "", fmt.Errorf("%w: end-to-end reference mismatch", ErrInvalidProviderResult)
 	}
 	status := normalizeStatus(settlement.Status)
@@ -971,6 +1001,17 @@ func validateSettlementAmount(instruction Instruction, settlement *Settlement, f
 		settlement.SettledAt = time.Now()
 	}
 	return nil
+}
+
+// SameReference compares letters and digits: banks and providers drop or replace the rest.
+func SameReference(a, b string) bool {
+	plain := func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToUpper(r)
+		}
+		return -1
+	}
+	return strings.Map(plain, a) == strings.Map(plain, b)
 }
 
 func transition(execution *PaymentExecution, next ExecutionState, at time.Time, reason string) error {

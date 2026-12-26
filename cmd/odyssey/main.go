@@ -444,7 +444,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsRegistry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, providerOptions))
 	connectorsRegistry.Register("dhl", dhl.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
-	payoutDesk := payout.New(dbpool, connectorsRepo, treasuryRepo, payout.Options{Providers: providerOptions, Vault: vault, TestOnly: !cfg.IsProduction()}, logger)
+	payoutDesk := payout.New(dbpool, connectorsRepo, treasuryRepo, payout.Options{Providers: providerOptions, RealMoney: cfg.IsProduction()}, logger)
 	if cfg.PaysThroughProviders() {
 		connectorsRegistry.Register(midtransiris.Provider, midtransiris.Connector{Adapter: payoutDesk.Provider})
 	}

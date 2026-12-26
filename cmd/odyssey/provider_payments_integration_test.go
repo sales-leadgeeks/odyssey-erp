@@ -102,9 +102,6 @@ func (g *iris) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			g.payouts[number]["status"], answer = "rejected", map[string]any{"status": "ok"}
 		}
-		if status == http.StatusOK {
-			answer = map[string]any{"status": "rejected"}
-		}
 	case strings.HasPrefix(path, "GET /payouts/"):
 		payout, known := g.payouts[strings.TrimPrefix(path, "GET /payouts/")]
 		if status, answer = http.StatusOK, payout; !known {
@@ -162,7 +159,7 @@ func TestSuppliersArePaidThroughAProvider(t *testing.T) {
 	outbox := automation.NewOutboxRepository(w.pool)
 	desk := func(name string) (*automation.Dispatcher, *payments.Watcher) {
 		dispatcher := automation.NewDispatcher(outbox, name, quiet)
-		watcher, err := payout.New(w.pool, connectors.NewRepository(w.pool), treasury.NewPGRepository(w.pool), payout.Options{Providers: connectors.ProviderOptions{Vault: vault, HTTPClient: providerClient(false)}, Vault: vault, TestOnly: true}, quiet).Work(dispatcher)
+		watcher, err := payout.New(w.pool, connectors.NewRepository(w.pool), treasury.NewPGRepository(w.pool), payout.Options{Providers: connectors.ProviderOptions{Vault: vault, HTTPClient: providerClient(false)}}, quiet).Work(dispatcher)
 		require.NoError(t, err)
 		return dispatcher, watcher
 	}
@@ -336,6 +333,32 @@ func TestSuppliersArePaidThroughAProvider(t *testing.T) {
 	require.Contains(t, page(viewer, path), "is on hold, closed, or not approved")
 	press(approver, hold+"/release", why, "may go on")
 
+	// So does switching off the connection.
+	path = batch(third, 300000)
+	released(path)
+	sender.tell(fmt.Sprintf("/settings/integrations/%d/status", connection), url.Values{"status": {"disabled"}})
+	send()
+	look()
+	require.Equal(t, before, sent())
+	require.Equal(t, "FAILED FAILED CANCELLED POSTED", state(third))
+	require.Contains(t, page(viewer, path), "the connection to the provider is switched off")
+	sender.tell(fmt.Sprintf("/settings/integrations/%d/status", connection), url.Values{"status": {"healthy"}})
+
+	// The provider takes it, and the program cannot keep that. Nobody knows of it but the provider, and it is not lost.
+	path = batch(third, 300000)
+	released(path)
+	w.exec(`CREATE FUNCTION suite_refuses() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$; CREATE TRIGGER suite_refuses BEFORE UPDATE ON payment_executions FOR EACH ROW WHEN (NEW.state='SUBMITTED') EXECUTE FUNCTION suite_refuses()`)
+	send()
+	w.exec(`DROP TRIGGER suite_refuses ON payment_executions; DROP FUNCTION suite_refuses`)
+	require.Equal(t, before+1, sent())
+	look()
+	require.Equal(t, "AMBIGUOUS ACTIVE PROCESSING POSTED", state(third))
+	lost := fmt.Sprintf("PO%d", sent())
+	require.Contains(t, w.text(`SELECT last_error FROM finance_automation_outbox WHERE company_id=$1 ORDER BY id DESC LIMIT 1`, w.company), "accepted as "+lost)
+	press(sender, path+item(third)+"/found", url.Values{"number": {lost}}, "The number is recorded")
+	press(sender, path+item(third)+"/stop", nil, "The payment is stopped")
+	before = sent()
+
 	// The bank closes before the worker comes to it: it waits, and that uses up no attempt.
 	path = batch(third, 300000)
 	released(path)
@@ -359,9 +382,11 @@ func TestSuppliersArePaidThroughAProvider(t *testing.T) {
 	}
 	gate.hidden = false
 	require.Contains(t, page(sender, path), "Send again what has not gone out")
-	press(sender, path+"/execute", nil, "The payments are being sent")
+	helper := person("helper", w.company, all...)
+	press(helper, path+"/execute", nil, "The payments are being sent")
 	send()
 	require.Equal(t, before+1, sent())
+	require.Equal(t, "helper", w.text(`SELECT u.name FROM payment_executions e JOIN users u ON u.id=(e.payload->>'ExecutorID')::bigint WHERE e.company_id=$1 ORDER BY e.id DESC LIMIT 1`, w.company), "whoever sent it again")
 	require.Equal(t, "SUBMITTED ACTIVE PROCESSING POSTED", state(third))
 
 	// While the provider has not made it, it can be stopped. What it refuses at once is not paid either.
@@ -414,7 +439,7 @@ func TestSuppliersArePaidThroughAProvider(t *testing.T) {
 	look()
 	require.Equal(t, "SUBMITTED ACTIVE PROCESSING POSTED", state(third))
 	require.EqualValues(t, 1, w.id(`SELECT COUNT(*) FROM payment_settlement_results WHERE company_id=$1 AND state='PARTIALLY_SETTLED' AND NOT effect_applied`, w.company))
-	press(sender, path+item(third)+"/stop", nil, "The provider has paid, but the payment could not be booked yet")
+	press(sender, path+item(third)+"/stop", nil, "The provider has paid, and the payment is not booked yet")
 	w.exec(`UPDATE bank_accounts SET is_active=TRUE WHERE id=$1`, source)
 	look()
 	look()
@@ -424,6 +449,9 @@ func TestSuppliersArePaidThroughAProvider(t *testing.T) {
 	gate.payouts[part]["amount"] = "150000.00" // the provider gives totals
 	look()
 	require.Equal(t, "POSTED 150000.00 0.00", w.state(third))
+	gate.payouts[part]["amount"] = "160000.00"
+	press(approver, path+item(third)+"/absent", nil, "The provider has paid, and the payment is not booked yet")
+	gate.payouts[part]["amount"] = "150000.00"
 	press(approver, path+item(third)+"/absent", nil, "what is left of the invoice can be paid again")
 	require.Equal(t, "CANCELLED SETTLED SETTLED POSTED", state(third))
 	require.Contains(t, page(proposer, "/finance/treasury/batches/new"), `value="150000"`)

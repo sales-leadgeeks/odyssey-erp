@@ -587,7 +587,7 @@ func main() {
 	financePaymentEnabled := cfg.PaysThroughProviders()
 	var paymentResults *payments.Watcher
 	if financePaymentEnabled {
-		desk := payout.New(pool, connectorsRepo, treasury.NewPGRepository(pool), payout.Options{Providers: providerOptions, Vault: vault, TestOnly: !cfg.IsProduction()}, logger)
+		desk := payout.New(pool, connectorsRepo, treasury.NewPGRepository(pool), payout.Options{Providers: providerOptions, RealMoney: cfg.IsProduction()}, logger)
 		if paymentResults, err = desk.Work(financeAutomationDispatcher); err != nil {
 			logger.Error("register payment execution handlers", slog.Any("error", err))
 			os.Exit(1)

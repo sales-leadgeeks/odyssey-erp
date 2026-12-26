@@ -16,15 +16,14 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
-	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // Options says where payments may go.
 type Options struct {
 	Providers connectors.ProviderOptions
-	Vault     *shared.Vault
-	// TestOnly keeps money of a company where it is: a copy of the database of a company has its connections too.
-	TestOnly bool
+	// RealMoney is for production. A copy of the database of a company has its connections too, and must not pay; and
+	// what a sandbox pays must not be booked.
+	RealMoney bool
 }
 
 // Desk sends payments and knows what has become of them.
@@ -40,30 +39,24 @@ type Desk struct {
 // New returns the desk of an installation.
 func New(pool *pgxpool.Pool, connections *connectors.PGRepository, accounts *treasury.PGRepository, options Options, logger *slog.Logger) *Desk {
 	desk := &Desk{connections: connections, accounts: accounts, pool: pool, logger: logger}
-	desk.Provider = midtransiris.NewAdapter(logger, options.Vault, midtransiris.Options{
+	desk.Provider = midtransiris.NewAdapter(logger, midtransiris.Options{
 		ProviderOptions: options.Providers,
-		SandboxOnly:     options.TestOnly,
-		ConnectionResolver: func(ctx context.Context, ref automation.ConnectionRef) (*connectors.Connection, error) {
+		Live:            options.RealMoney,
+		Connection: func(ctx context.Context, ref automation.ConnectionRef) (*connectors.Connection, error) {
 			conn, err := connections.GetConnection(ctx, ref.CompanyID, ref.ConnectionID)
-			if err != nil {
-				return nil, err
-			}
-			return &conn, nil
+			return &conn, err
 		},
-		ScopedBeneficiaryResolver: func(ctx context.Context, connection automation.ConnectionRef, ref string) (midtransiris.Beneficiary, error) {
+		Beneficiary: func(ctx context.Context, connection automation.ConnectionRef, ref string) (midtransiris.Beneficiary, error) {
 			id, err := strconv.ParseInt(strings.TrimPrefix(ref, "bank-account:"), 10, 64)
 			if err != nil {
 				return midtransiris.Beneficiary{}, fmt.Errorf("%w: %q", midtransiris.ErrInvalidBeneficiary, ref)
 			}
 			account, err := accounts.GetSupplierBankAccount(ctx, connection.CompanyID, id)
-			if err != nil {
-				return midtransiris.Beneficiary{}, err
-			}
 			bank := account.RoutingNumber // the code of the bank
 			if strings.TrimSpace(bank) == "" {
 				bank = account.BankName
 			}
-			return midtransiris.Beneficiary{Name: account.Holder, Account: account.AccountNumber, Bank: bank}, nil
+			return midtransiris.Beneficiary{Name: account.Holder, Account: account.AccountNumber, Bank: bank}, err
 		},
 	})
 	router := payments.NewProviderRouter(map[string]payments.ExecutionPort{midtransiris.Provider: desk.Provider, "midtransiris": desk.Provider, "iris": desk.Provider})

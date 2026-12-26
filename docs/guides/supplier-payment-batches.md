@@ -71,11 +71,13 @@ Served by `full`, and by `v0.11-finance` in the finance sandbox only. A person w
 connects **Midtrans Payouts (Iris)** at `/settings/integrations` with the API key of a creator,
 and enables it; the program then asks the provider whether it takes the key. Outside
 `APP_ENV=production` keys for real money are refused, so that a copy of a database pays
-nobody. When the rules of the company allow it, an approved batch in rupiah can be sent
+nobody; in production every other key is refused, as nothing may be booked that nobody was
+paid. When the rules of the company allow it, an approved batch in rupiah can be sent
 through the connection instead of being exported (`finance.payment.execute`).
 
 The worker sends each payment once a minute, and looks at its account and at the hours of the
-bank in the last moment: a payment to an account that is on hold by then is not made, and one
+bank in the last moment: a payment to an account that is on hold by then, or through a
+connection that is switched off, is not made, and one
 after the cut-off time waits for the next day on which the bank is open. It asks for results
 every five minutes. A payout may need the approval of a person in the portal of the provider.
 
@@ -83,8 +85,8 @@ every five minutes. A payout may need the approval of a person in the portal of 
 |---|---|---|
 | Not sent yet | The worker has not sent it, or the provider could not be reached (the reason is shown) | Send again, or stop it |
 | Accepted, not paid yet | The provider has it | Stop it; the provider refuses that when it is too late |
-| Unclear whether it arrived | The connection broke while it was sent. It is never sent a second time by itself | Look in the portal for the reference shown. **Found**: enter its number; the provider is asked and has to name the same reference and amount. **The provider does not have this payment**: somebody other than the sender says so (`finance.payment.approve`) |
-| Paid in part | The provider has paid less | Say that the rest will not be paid |
+| Unclear whether it arrived | The connection broke while it was sent, or the provider gave an answer that is neither a yes nor a no. It is never sent a second time by itself | Look in the portal for the reference shown. **Found**: enter its number; the provider is asked and has to name the same reference and amount. **The provider does not have this payment**: somebody other than the sender says so (`finance.payment.approve`) |
+| Paid in part | The provider has paid less | Say that the rest will not be paid; the provider is asked first |
 | Paid | It is booked: payable, withheld tax, exchange difference, fee, bank account | |
 | Not paid | Refused, stopped or not sent, with the reason | Put the invoice into another batch |
 

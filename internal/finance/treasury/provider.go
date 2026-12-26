@@ -35,15 +35,17 @@ func (r *PGRepository) MaySend(ctx context.Context, execution payments.PaymentEx
 	if err != nil {
 		return err
 	}
-	var onItsWay, payable bool
-	err = r.pool.QueryRow(ctx, `SELECT b.status='PROCESSING' AND t.status='ACTIVE',a.verification_status='VERIFIED' AND NOT a.hold_payments AND a.effective_from<=NOW() AND (a.effective_to IS NULL OR a.effective_to>=NOW()) AND a.currency=b.currency
+	var onItsWay, connected, payable bool
+	err = r.pool.QueryRow(ctx, `SELECT b.status='PROCESSING' AND t.status='ACTIVE',EXISTS (SELECT 1 FROM connector_connections c WHERE c.id=$4 AND c.company_id=b.company_id AND c.status<>'disabled'),a.verification_status='VERIFIED' AND NOT a.hold_payments AND a.effective_from<=NOW() AND (a.effective_to IS NULL OR a.effective_to>=NOW()) AND a.currency=b.currency
 		FROM treasury_payment_batches b JOIN treasury_payment_batch_items t ON t.batch_id=b.id JOIN treasury_supplier_bank_accounts a ON a.id=t.bank_account_id AND a.company_id=b.company_id
-		WHERE b.id=$1 AND b.company_id=$2 AND t.id=$3`, batchID, reference.Connection.CompanyID, itemID).Scan(&onItsWay, &payable)
+		WHERE b.id=$1 AND b.company_id=$2 AND t.id=$3`, batchID, reference.Connection.CompanyID, itemID, reference.Connection.ConnectionID).Scan(&onItsWay, &connected, &payable)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows) || err == nil && !onItsWay:
 		return &payments.NotSent{Why: "Tidak dikirim: pembayaran ini sudah tidak ada dalam batch / Not sent: this payment is no longer in the batch"}
 	case err != nil:
 		return fmt.Errorf("treasury: look at a payment before it is sent: %w", err)
+	case !connected:
+		return &payments.NotSent{Why: "Tidak dikirim: koneksi ke penyedia dimatikan / Not sent: the connection to the provider is switched off"}
 	case !payable:
 		return &payments.NotSent{Why: "Tidak dikirim: rekening pemasok ditahan, ditutup, atau belum disetujui / Not sent: the account of the supplier is on hold, closed, or not approved"}
 	}
@@ -149,13 +151,30 @@ func (p *Payouts) Decide(ctx context.Context, companyID, batchID, itemID, actorI
 	if err != nil {
 		return err
 	}
-	// Once the provider has paid, nobody can say that it has not, also while the books do not take it.
+	// Once the provider has paid, nobody can say that it has not, also while the books do not have it. The provider is asked
+	// first: what is booked between this and the end changes the payment, and the end then fails.
+	paidUnbooked := refuse("Penyedia sudah membayar, dan pembayarannya belum dibukukan; tunggu beberapa menit, lalu lihat Operasi pembayaran / The provider has paid, and the payment is not booked yet; wait some minutes, then see Payment operations")
+	if what == AbsentPayment {
+		says, known, err := p.coordinator.Known(ctx, execution)
+		if err != nil {
+			return inWords(err)
+		}
+		if known && (says.Status == payments.SettlementStatusSettled || says.Status == payments.SettlementStatusPartial) {
+			var news bool
+			if err := p.pool.QueryRow(ctx, `SELECT $3::numeric>COALESCE((SELECT SUM(amount) FROM payment_settlement_effect_links WHERE company_id=$1 AND entity_type='ap_payment' AND result_id IN (SELECT result_id FROM payment_settlement_results WHERE company_id=$1 AND instruction_id=$2)),0)`, companyID, reference.ObjectID, says.SettledAmount.Amount.String()).Scan(&news); err != nil {
+				return err
+			}
+			if news {
+				return paidUnbooked
+			}
+		}
+	}
 	var paid bool
 	if err := p.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_settlement_results WHERE company_id=$1 AND instruction_id=$2 AND state IN ('SETTLED','PARTIALLY_SETTLED') AND NOT effect_applied)`, companyID, reference.ObjectID).Scan(&paid); err != nil {
 		return err
 	}
 	if paid {
-		return refuse("Penyedia sudah membayar, tetapi pembayarannya belum dapat dibukukan; lihat Operasi pembayaran / The provider has paid, but the payment could not be booked yet; see Payment operations")
+		return paidUnbooked
 	}
 	switch what {
 	case StopPayment:
@@ -174,15 +193,24 @@ func (p *Payouts) Decide(ctx context.Context, companyID, batchID, itemID, actorI
 		if settings.PaymentExecutorSeparationEnabled && execution.ExecutorID == actorID {
 			return refuse("Minta orang lain memeriksanya di penyedia: Anda yang mengirim pembayaran ini / Ask somebody else to look at the provider: you sent this payment")
 		}
-		execution, err = p.coordinator.Absent(ctx, reference, actorID)
+		execution, err = p.coordinator.Absent(ctx, execution, actorID)
 	}
 	if err != nil {
-		return err
+		return inWords(err)
 	}
 	if err := shared.RecordAudit(ctx, p.pool, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "payment_" + what, Entity: batchEntity, EntityID: strconv.FormatInt(batchID, 10), Meta: map[string]any{"item_id": itemID, "state": string(execution.State), "number": number}}); err != nil {
 		return err
 	}
 	return p.repo.(*PGRepository).FinishPayments(ctx)
+}
+
+// inWords shows people what a provider answers.
+func inWords(err error) error {
+	var said *automation.ProviderError
+	if errors.As(err, &said) && !errors.Is(err, payments.ErrLookupRequired) {
+		return refuse("Penyedia menjawab: " + said.Message + " / The provider answers: " + said.Message)
+	}
+	return err
 }
 
 func init() {

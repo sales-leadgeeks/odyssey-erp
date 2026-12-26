@@ -787,7 +787,7 @@ func validateResultAgainstInstruction(input SettlementResultInput, instruction I
 	if !isZeroReference(input.ProviderReference) && input.ProviderReference.Connection != instruction.Reference.Connection {
 		return ErrSettlementResultReferenceMismatch
 	}
-	if input.EndToEndReference != "" && instruction.EndToEndReference != "" && input.EndToEndReference != instruction.EndToEndReference {
+	if input.EndToEndReference != "" && instruction.EndToEndReference != "" && !SameReference(input.EndToEndReference, instruction.EndToEndReference) {
 		return ErrSettlementResultReferenceMismatch
 	}
 	if hasExactAmount(input.SettledAmount) && input.SettledAmount.Currency != instruction.Amount.Currency {

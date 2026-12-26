@@ -107,7 +107,8 @@ func (e *BatchExecutionEnqueuer) EnqueueBatchExecution(ctx context.Context, comp
 		}
 		message, err := e.outbox.Enqueue(ctx, input)
 		if err == nil && message.Status == automation.OutboxDeadLettered { // the provider could not be reached for long, for example
-			message, err = e.outbox.Replay(ctx, companyID, message.ID, strconv.FormatInt(e.now().UnixNano(), 36), executorID)
+			input.IdempotencyKey += ":again:" + strconv.FormatInt(e.now().UnixNano(), 36) // with whoever sends it now
+			message, err = e.outbox.Enqueue(ctx, input)
 		}
 		if err != nil {
 			return ExecutionBatchResult{}, fmt.Errorf("treasury: enqueue payment item %d: %w", item.ID, err)
@@ -151,7 +152,7 @@ func (e *BatchExecutionEnqueuer) instruction(batch PaymentBatch, connection auto
 		},
 		BeneficiaryRef:    prefix + strconv.FormatInt(item.BankAccountID, 10),
 		Correlation:       automation.Correlation{ID: correlationID},
-		EndToEndReference: objectID,
+		EndToEndReference: fmt.Sprintf("ODY B%d P%d", batch.ID, item.ID), // letters, digits and spaces, which every provider takes
 		BeneficiaryName:   item.Holder,
 	}, nil
 }

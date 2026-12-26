@@ -2,19 +2,14 @@ package midtransiris
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -22,282 +17,165 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
 )
 
-func TestLegacySubmitLookupCancelUsesStableReferencesAndExactAmount(t *testing.T) {
+// The provider's own client sends X-Idempotency-Key to this API (midtrans-go v1.3.8, httpclient.go).
+func TestSubmitLookupCancelUsesStableReferencesAndExactAmount(t *testing.T) {
 	var calls atomic.Int32
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	adapter := testAdapter(false, testSecret, func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		if got := r.Header.Get("Authorization"); !strings.HasPrefix(got, "Basic ") {
-			t.Fatalf("authorization = %q", got)
+		if user, _, _ := r.BasicAuth(); user != "iris-test-key" {
+			t.Fatalf("authorization = %q", r.Header.Get("Authorization"))
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/iris/api/v1/payouts":
-			var payload legacyPayoutRequest
-			if err := json.Unmarshal(body, &payload); err != nil {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /iris/api/v1/payouts":
+			var body struct{ Payouts []payout }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
-			if len(payload.Payouts) != 1 || payload.Payouts[0].Amount != "10000.25" || payload.Payouts[0].BeneficiaryBank != "bca" || payload.Payouts[0].BeneficiaryAccount != "1234" {
-				t.Fatalf("payout payload = %+v", payload)
+			if want := (payout{"Budi", "1234", "bca", "10000.25", "e2e-42"}); len(body.Payouts) != 1 || body.Payouts[0] != want {
+				t.Fatalf("payout payload = %+v", body)
 			}
 			if got := r.Header.Get("X-Idempotency-Key"); got != "item-42" {
 				t.Fatalf("idempotency key = %q", got)
 			}
-			return fixtureResponse(r, http.StatusOK, `{"payouts":[{"reference_no":"iris-99","status":"requested"}]}`), nil
-		case r.Method == http.MethodGet && r.URL.Path == "/iris/api/v1/payouts/iris-99":
-			return fixtureResponse(r, http.StatusOK, `{"reference_no":"iris-99","status":"completed","amount":"10000.25","updated_at":"2026-08-15T09:00:00Z"}`), nil
-		case r.Method == http.MethodPost && r.URL.Path == "/iris/api/v1/payouts/reject":
-			return fixtureResponse(r, http.StatusOK, `{"status":"rejected"}`), nil
+			return fixtureResponse(r, http.StatusCreated, `{"payouts":[{"reference_no":"iris-99","status":"queued"}]}`), nil
+		case "GET /iris/api/v1/payouts/iris-99":
+			return fixtureResponse(r, http.StatusOK, `{"reference_no":"iris-99","status":"completed","amount":"10000.25","notes":"e2e 42","created_at":"2026-08-14T09:00:00Z","updated_at":"2026-08-15T09:00:00Z"}`), nil
+		case "POST /iris/api/v1/payouts/reject":
+			return fixtureResponse(r, http.StatusOK, `{"status":"ok"}`), nil
 		default:
 			return fixtureResponse(r, http.StatusNotFound, `{}`), nil
 		}
-	})}
-
-	ref := testConnection()
-	adapter := NewAdapter(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, Options{
-		ProviderOptions:   connectors.ProviderOptions{DevelopmentMode: true, HTTPClient: client},
-		StaticCredentials: Credentials{APIKey: "iris-test-key", BaseURL: "https://iris.test/iris/api/v1"},
 	})
-	instruction := testInstruction(ref, automation.ExactAmount{Amount: accountingmoney.Must("10000.25", 2), Currency: "IDR"})
-
+	ref, instruction := testConnection(), testInstruction("10000.25", "IDR")
 	submission, err := adapter.Submit(context.Background(), ref, instruction)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if submission.Reference.ObjectType != "midtrans_iris_payout" || submission.Reference.ObjectID != "iris-99" || submission.Status != "REQUESTED" {
+	if submission.Reference.ObjectType != "midtrans_iris_payout" || submission.Reference.ObjectID != "iris-99" || submission.Status != "QUEUED" {
 		t.Fatalf("submission = %+v", submission)
 	}
-
-	settlement, err := adapter.Lookup(context.Background(), ref, submission.Reference)
+	settlement, err := adapter.LookupWithInstruction(context.Background(), ref, instruction.Reference, submission.Reference)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settlement.Status != payments.SettlementStatusSettled || settlement.SettledAmount.Amount.String() != "10000.25" || settlement.SettledAmount.Currency != "IDR" {
+	if settlement.Status != payments.SettlementStatusSettled || settlement.SettledAmount.Amount.String() != "10000.25" || settlement.SettledAmount.Currency != "IDR" || settlement.SettledAt.Day() != 15 {
 		t.Fatalf("settlement = %+v", settlement)
 	}
-
-	cancel, err := adapter.Cancel(context.Background(), ref, submission.Reference)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cancel.Status != payments.SettlementStatusCancelled {
-		t.Fatalf("cancel = %+v", cancel)
+	cancel, err := adapter.CancelWithInstruction(context.Background(), ref, instruction.Reference, submission.Reference)
+	if err != nil || cancel.Status != payments.SettlementStatusCancelled {
+		t.Fatalf("cancel = %+v, %v", cancel, err)
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("request count = %d", calls.Load())
 	}
 }
 
-func TestLegacySubmitTransportFailureIsAmbiguousAndDoesNotRetry(t *testing.T) {
-	var calls atomic.Int32
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		calls.Add(1)
-		if r.URL.Path != "/iris/api/v1/payouts" {
-			t.Fatalf("path = %q", r.URL.Path)
-		}
-		// A lost response models the provider accepting a payout and the
-		// response being unavailable. The adapter must not create a second.
-		return nil, errors.New("connection reset after request")
-	})}
-
-	ref := testConnection()
-	adapter := NewAdapter(nil, nil, Options{
-		ProviderOptions:   connectors.ProviderOptions{DevelopmentMode: true, HTTPClient: client},
-		StaticCredentials: Credentials{APIKey: "iris-test-key", BaseURL: "https://iris.test/iris/api/v1"},
-	})
-	_, err := adapter.Submit(context.Background(), ref, testInstruction(ref, automation.ExactAmount{Amount: accountingmoney.Must("1", 0), Currency: "IDR"}))
-	if err == nil {
-		t.Fatal("expected ambiguous error")
+// TestWhatAnAnswerMeansForThePayment: only answers that say so count as a refusal. After any other one the money may be
+// on its way.
+func TestWhatAnAnswerMeansForThePayment(t *testing.T) {
+	answers := map[string]automation.ErrorCategory{
+		"400": automation.ErrorInvalidRequest, "422": automation.ErrorInvalidRequest,
+		"401": automation.ErrorAuthentication, "403": automation.ErrorAuthentication, "429": automation.ErrorRateLimited,
+		"302": automation.ErrorAmbiguous, "303": automation.ErrorAmbiguous, "307": automation.ErrorAmbiguous, "404": automation.ErrorAmbiguous, "408": automation.ErrorAmbiguous,
+		"409": automation.ErrorAmbiguous, "499": automation.ErrorAmbiguous, "500": automation.ErrorAmbiguous, "503": automation.ErrorAmbiguous,
+		"200 <html>": automation.ErrorAmbiguous, "200 {}": automation.ErrorAmbiguous, `201 {"payouts":[]}`: automation.ErrorAmbiguous, `201 {"payouts":[{"status":"queued"}]}`: automation.ErrorAmbiguous,
+		"lost": automation.ErrorAmbiguous,
 	}
-	var providerErr *automation.ProviderError
-	if !errors.As(err, &providerErr) || providerErr.Category != automation.ErrorAmbiguous || providerErr.Retryable() {
-		t.Fatalf("error = %#v", err)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("request count = %d", calls.Load())
-	}
-}
-
-func TestBISNAPAccessTokenAndTransactionalSignature(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	privatePEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-	const timestamp = "2026-08-15T09:00:00Z"
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		switch r.URL.Path {
-		case "/v1.0/access-token/b2b":
-			if r.Method != http.MethodPost || r.Header.Get("X-CLIENT-KEY") != "client-1" || r.Header.Get("X-TIMESTAMP") != timestamp || r.Header.Get("X-SIGNATURE") == "" {
-				t.Fatalf("token headers = %#v", r.Header)
+	for given, want := range answers {
+		var calls atomic.Int32
+		adapter := testAdapter(false, testSecret, func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			if given == "lost" {
+				return nil, errors.New("connection reset after request")
 			}
-			return fixtureResponse(r, http.StatusOK, `{"responseCode":"2007300","accessToken":"token-1","expiresIn":"900"}`), nil
-		case "/v1.0/debit/payment-host-to-host":
-			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer token-1" || r.Header.Get("X-PARTNER-ID") != "partner-1" || r.Header.Get("CHANNEL-ID") != "12345" || r.Header.Get("X-SIGNATURE") == "" {
-				t.Fatalf("transaction headers = %#v", r.Header)
-			}
-			return fixtureResponse(r, http.StatusOK, `{"responseCode":"2005400","referenceNo":"provider-1","status":"PROCESSING"}`), nil
-		default:
-			return fixtureResponse(r, http.StatusNotFound, `{}`), nil
+			var status int
+			_, _ = fmt.Sscanf(given, "%d", &status)
+			_, body, _ := strings.Cut(given, " ")
+			return fixtureResponse(r, status, body), nil
+		})
+		_, err := adapter.Submit(context.Background(), testConnection(), testInstruction("1", "IDR"))
+		var said *automation.ProviderError
+		if !errors.As(err, &said) || said.Category != want {
+			t.Errorf("%s: %v, want %s", given, err, want)
 		}
-	})}
-
-	ref := testConnection()
-	adapter := NewAdapter(nil, nil, Options{
-		ProviderOptions: connectors.ProviderOptions{DevelopmentMode: true, HTTPClient: client},
-		Now:             func() time.Time { parsed, _ := time.Parse(time.RFC3339, timestamp); return parsed },
-		StaticCredentials: Credentials{
-			ClientID: "client-1", ClientSecret: "client-secret", PartnerID: "partner-1",
-			PrivateKeyPEM: string(privatePEM), BaseURL: "https://iris.test",
-			ChannelID: "12345", SubmitPath: "/v1.0/debit/payment-host-to-host",
-		},
-	})
-	submission, err := adapter.Submit(context.Background(), ref, testInstruction(ref, automation.ExactAmount{Amount: accountingmoney.Must("10", 0), Currency: "IDR"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if submission.Reference.ObjectID != "provider-1" || submission.Status != "PROCESSING" {
-		t.Fatalf("submission = %+v", submission)
+		if calls.Load() != 1 {
+			t.Errorf("%s: %d requests", given, calls.Load())
+		}
 	}
 }
 
-func TestBISNAPLookupAndCancelUseDurableProviderAndInstructionReferences(t *testing.T) {
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := len(r.Header.Get("X-EXTERNAL-ID")); got > 36 {
-			t.Fatalf("X-EXTERNAL-ID length = %d, want <= 36", got)
-		}
-		var payload map[string]string
-		if err := json.Unmarshal(body, &payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload["originalReferenceNo"] != "provider-1" || payload["originalPartnerReferenceNo"] != "item-42" || payload["originalExternalId"] != "item-42" {
-			t.Fatalf("durable reference payload = %#v", payload)
-		}
-		switch r.URL.Path {
-		case "/v1.0/debit/status":
-			return fixtureResponse(r, http.StatusOK, `{"responseCode":"2005500","originalReferenceNo":"provider-1","latestTransactionStatus":"00","transAmount":{"value":"10.00","currency":"IDR"}}`), nil
-		case "/v1.0/debit/cancel":
-			return fixtureResponse(r, http.StatusOK, `{"responseCode":"2005700","originalReferenceNo":"provider-1","cancelTime":"2026-08-15T09:00:00Z"}`), nil
-		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
-			return nil, nil
-		}
-	})}
-	ref := testConnection()
-	adapter := NewAdapter(nil, nil, Options{
-		ProviderOptions: connectors.ProviderOptions{DevelopmentMode: true, HTTPClient: client},
-		StaticCredentials: Credentials{
-			ClientID: "client-1", PartnerID: "partner-1", AccessToken: "token-1", BaseURL: "https://iris.test",
-		},
+// TestWhatIsNeverSent: these are refused before anything leaves, and say so.
+func TestWhatIsNeverSent(t *testing.T) {
+	adapter := testAdapter(false, testSecret, func(*http.Request) (*http.Response, error) {
+		t.Fatal("unexpected provider request")
+		return nil, nil
 	})
-	instruction := testInstruction(ref, automation.ExactAmount{Amount: accountingmoney.Must("10", 0), Currency: "IDR"})
-	payout := providerReference(ref, "provider-1")
-
-	settlement, err := adapter.LookupWithInstruction(context.Background(), ref, instruction.Reference, payout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if settlement.Status != payments.SettlementStatusSettled || settlement.Instruction.ObjectID != instruction.Reference.ObjectID {
-		t.Fatalf("lookup settlement = %+v", settlement)
-	}
-
-	cancelled, err := adapter.CancelWithInstruction(context.Background(), ref, instruction.Reference, payout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cancelled.Status != payments.SettlementStatusCancelled {
-		t.Fatalf("cancel settlement = %+v", cancelled)
+	unnamed := testInstruction("1", "IDR")
+	unnamed.BeneficiaryRef = "nobody"
+	for want, instruction := range map[error]payments.Instruction{ErrUnsupportedCurrency: testInstruction("1", "USD"), ErrInvalidBeneficiary: unnamed} {
+		_, err := adapter.Submit(context.Background(), testConnection(), instruction)
+		var said *automation.ProviderError
+		if !errors.Is(err, want) || !errors.As(err, &said) || said.Category != automation.ErrorInvalidRequest {
+			t.Errorf("%v, want %v", err, want)
+		}
 	}
 }
 
-func TestTrimExternalIDUsesBISNAPLimit(t *testing.T) {
-	if got := trimExternalID(strings.Repeat("x", 64)); len(got) != 36 {
-		t.Fatalf("trimExternalID length = %d, want 36", len(got))
+// TestKeysStayWhereTheyBelong: a key for real money works in production only, and there no other one does. Another server
+// can be named in development only.
+func TestKeysStayWhereTheyBelong(t *testing.T) {
+	for _, c := range []struct {
+		live, development bool
+		secret            string
+		want              error
+		host              string
+	}{
+		{secret: `{"api_key":"k","is_prod":true}`, want: ErrProductionEndpointDisabled},
+		{development: true, secret: `{"api_key":"k","is_prod":true,"base_url":"https://iris.test"}`, want: ErrProductionEndpointDisabled},
+		{live: true, secret: `{"api_key":"k"}`, want: ErrInvalidCredentials},
+		{secret: `{"api_key":"k","base_url":"https://app.midtrans.com/iris/api/v1"}`, want: ErrInvalidCredentials},
+		{live: true, secret: `{"api_key":"k","is_prod":true,"base_url":"https://provider.example.test"}`, want: ErrInvalidCredentials},
+		{secret: `{"client_id":"x","private_key_pem":"y"}`, want: ErrInvalidCredentials},
+		{secret: `IRIS-key`, want: ErrInvalidCredentials},
+		{secret: `{"api_key":"k"}`, host: "app.sandbox.midtrans.com"},
+		{live: true, secret: `{"api_key":"k","is_prod":true}`, host: "app.midtrans.com"},
+	} {
+		host := ""
+		adapter := testAdapter(c.live, c.secret, func(r *http.Request) (*http.Response, error) {
+			host = r.URL.Host
+			return fixtureResponse(r, http.StatusOK, "pong"), nil
+		})
+		adapter.options.ProviderOptions.DevelopmentMode = c.development
+		adapter.options.ProviderOptions.AllowPlaintextCredentials = true
+		err := adapter.ValidateConnection(context.Background(), testConnection())
+		if !errors.Is(err, c.want) || host != c.host {
+			t.Errorf("%s live=%v: %v at %q", c.secret, c.live, err, host)
+		}
 	}
 }
 
 func TestCredentialsAreNotAcceptedWithoutVaultOrExplicitTestMode(t *testing.T) {
-	adapter := NewAdapter(nil, nil, Options{StaticCredentials: Credentials{APIKey: "secret"}})
-	err := adapter.ValidateConnection(context.Background(), testConnection())
-	if !errors.Is(err, ErrInvalidCredentials) {
+	adapter := testAdapter(false, testSecret, nil)
+	adapter.options.ProviderOptions.DevelopmentMode = false
+	if err := adapter.ValidateConnection(context.Background(), testConnection()); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("error = %v", err)
 	}
 }
 
-func TestSandboxOnlyRejectsProductionCredentialBeforeNetwork(t *testing.T) {
-	var calls atomic.Int32
-	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		calls.Add(1)
-		return nil, errors.New("unexpected provider request")
-	})}
-	adapter := NewAdapter(nil, nil, Options{
-		ProviderOptions: connectors.ProviderOptions{DevelopmentMode: true, HTTPClient: client},
-		SandboxOnly:     true,
-		StaticCredentials: Credentials{
-			APIKey:  "live-key",
-			IsProd:  true,
-			BaseURL: "https://iris.test/iris/api/v1",
+const testSecret = `{"api_key":"iris-test-key","base_url":"https://iris.test/iris/api/v1"}`
+
+func testAdapter(live bool, secret string, provider roundTripFunc) *Adapter {
+	return NewAdapter(nil, Options{
+		ProviderOptions: connectors.ProviderOptions{DevelopmentMode: true, HTTPClient: &http.Client{Transport: provider, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}},
+		Live:            live,
+		Connection: func(_ context.Context, ref automation.ConnectionRef) (*connectors.Connection, error) {
+			return &connectors.Connection{ID: ref.ConnectionID, CompanyID: ref.CompanyID, Provider: ref.Provider, SecretRef: secret}, nil
+		},
+		Beneficiary: func(_ context.Context, _ automation.ConnectionRef, ref string) (Beneficiary, error) {
+			bank, account, _ := strings.Cut(ref, ":")
+			return Beneficiary{Bank: bank, Account: account}, nil
 		},
 	})
-
-	err := adapter.ValidateConnection(context.Background(), testConnection())
-	if !errors.Is(err, ErrProductionEndpointDisabled) {
-		t.Fatalf("error = %v, want production endpoint guard", err)
-	}
-	if !errors.Is(err, ErrInvalidCredentials) {
-		t.Fatalf("error = %v, want invalid credential compatibility sentinel", err)
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("provider requests = %d, want 0", calls.Load())
-	}
-}
-
-func TestSandboxOnlyRejectsProductionEndpointOverride(t *testing.T) {
-	adapter := NewAdapter(nil, nil, Options{
-		ProviderOptions: connectors.ProviderOptions{DevelopmentMode: true},
-		SandboxOnly:     true,
-		Credentials: func(context.Context, automation.ConnectionRef) (Credentials, error) {
-			return Credentials{APIKey: "sandbox-key", BaseURL: productionLegacyBaseURL}, nil
-		},
-	})
-
-	err := adapter.ValidateConnection(context.Background(), testConnection())
-	if !errors.Is(err, ErrProductionEndpointDisabled) {
-		t.Fatalf("error = %v, want production endpoint guard", err)
-	}
-}
-
-func TestSandboxOnlyRejectsUnapprovedEndpointOutsideDevelopmentMode(t *testing.T) {
-	adapter := NewAdapter(nil, nil, Options{
-		SandboxOnly: true,
-		Credentials: func(context.Context, automation.ConnectionRef) (Credentials, error) {
-			return Credentials{APIKey: "sandbox-key", BaseURL: "https://provider.example.test"}, nil
-		},
-	})
-
-	err := adapter.ValidateConnection(context.Background(), testConnection())
-	if !errors.Is(err, ErrProductionEndpointDisabled) {
-		t.Fatalf("error = %v, want sandbox host guard", err)
-	}
-}
-
-func TestSandboxOnlyAllowsKnownSandboxEndpoint(t *testing.T) {
-	adapter := NewAdapter(nil, nil, Options{SandboxOnly: true})
-	for _, baseURL := range []string{sandboxLegacyBaseURL, sandboxBISNAPBaseURL} {
-		if err := adapter.validateEnvironment(Credentials{APIKey: "sandbox-key", BaseURL: baseURL}); err != nil {
-			t.Fatalf("validateEnvironment(%q) = %v", baseURL, err)
-		}
-	}
 }
 
 func testConnection() automation.ConnectionRef {
@@ -312,13 +190,13 @@ func fixtureResponse(req *http.Request, status int, body string) *http.Response 
 	return &http.Response{StatusCode: status, Status: http.StatusText(status), Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: req, ContentLength: int64(len(body))}
 }
 
-func testInstruction(ref automation.ConnectionRef, amount automation.ExactAmount) payments.Instruction {
+func testInstruction(amount, currency string) payments.Instruction {
 	return payments.Instruction{
-		Reference:         automation.ExternalReference{Connection: ref, ObjectType: "treasury_payment_batch_item", ObjectID: "item-42"},
+		Reference:         automation.ExternalReference{Connection: testConnection(), ObjectType: "treasury_payment_item", ObjectID: "item-42"},
 		Correlation:       automation.Correlation{ID: "corr-42"},
 		BeneficiaryRef:    "bca:1234",
 		BeneficiaryName:   "Budi",
-		Amount:            amount,
+		Amount:            automation.ExactAmount{Amount: accountingmoney.Must(amount, 2), Currency: currency},
 		EndToEndReference: "e2e-42",
 	}
 }

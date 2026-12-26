@@ -370,7 +370,7 @@ func (q *Queries) TreasuryBatchFile(ctx context.Context, arg TreasuryBatchFilePa
 
 const treasuryBatchPayments = `-- name: TreasuryBatchPayments :many
 SELECT t.id, t.batch_id, t.supplier_id, s.name AS supplier, COALESCE(NULLIF(a.holder, ''), s.name)::text AS holder, a.bank_name, a.account_number, t.amount::text AS amount, COALESCE(t.ap_invoice_id, 0)::bigint AS invoice_id, COALESCE(i.number, '')::text AS invoice, i.due_at, t.status,
-    COALESCE(e.state, '')::text AS state, COALESCE(e.payload -> 'Submission' -> 'Reference' ->> 'ObjectID', '')::text AS provider_number, COALESCE(e.payload -> 'Transitions' -> -1 ->> 'Reason', '')::text AS why, COALESCE(e.payload ->> 'ExecutorID', '0')::bigint AS sent_by,
+    CASE WHEN e.state = 'SUBMITTED' AND COALESCE(e.payload -> 'Submission' -> 'Reference' ->> 'ObjectID', '') = '' THEN 'AMBIGUOUS' ELSE COALESCE(e.state, '') END::text AS state, COALESCE(e.payload -> 'Instruction' ->> 'EndToEndReference', '')::text AS reference, COALESCE(e.payload -> 'Submission' -> 'Reference' ->> 'ObjectID', '')::text AS provider_number, COALESCE(e.payload -> 'Transitions' -> -1 ->> 'Reason', '')::text AS why, COALESCE(e.payload ->> 'ExecutorID', '0')::bigint AS sent_by,
     COALESCE((SELECT o.status || ' ' || COALESCE(o.last_error, '') FROM finance_automation_outbox o WHERE o.company_id = e.company_id AND o.aggregate_id = e.object_id AND o.operation = 'payment.execute' AND e.state = 'APPROVED' ORDER BY o.id DESC LIMIT 1), '')::text AS command,
     COALESCE((SELECT MIN(p.id) FROM payment_settlement_results r JOIN payment_settlement_effect_links l ON l.company_id = r.company_id AND l.result_id = r.result_id AND l.entity_type = 'ap_payment' JOIN ap_payments p ON p.id::text = l.entity_id AND p.company_id = r.company_id WHERE r.company_id = e.company_id AND r.instruction_id = e.object_id), 0)::bigint AS payment_id
 FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id JOIN suppliers s ON s.id = t.supplier_id
@@ -399,6 +399,7 @@ type TreasuryBatchPaymentsRow struct {
 	DueAt          pgtype.Date `json:"due_at"`
 	Status         string      `json:"status"`
 	State          string      `json:"state"`
+	Reference      string      `json:"reference"`
 	ProviderNumber string      `json:"provider_number"`
 	Why            string      `json:"why"`
 	SentBy         int64       `json:"sent_by"`
@@ -430,6 +431,7 @@ func (q *Queries) TreasuryBatchPayments(ctx context.Context, arg TreasuryBatchPa
 			&i.DueAt,
 			&i.Status,
 			&i.State,
+			&i.Reference,
 			&i.ProviderNumber,
 			&i.Why,
 			&i.SentBy,
