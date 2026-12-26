@@ -65,7 +65,7 @@
         {{ if and (or $planned (and $road (not $l.Carried))) (or $moves $d.Can.PlanTrip) }}
         <section class="card p-4 mb-6" aria-labelledby="transport">
             <h2 class="card__title" id="transport">Siapa yang membawa / Who carries it</h2>
-            {{ if and $l.TripID $l.Carried (not $l.CarrierID) }}<p class="mt-4">Muatan ini ikut perjalanan; untuk mengubahnya, hapus dari perjalanan itu. / This load goes with a trip; to change that, take it off the trip.</p>
+            {{ if $l.Riding }}<p class="mt-4">Muatan ini ikut perjalanan; untuk mengubahnya, hapus dari perjalanan itu. / This load goes with a trip; to change that, take it off the trip.</p>
             {{ else }}
             {{ if and $d.Can.PlanTrip (not $l.CarrierID) }}
             {{ if $d.Trips }}<form method="post" action="{{ $path }}/trip" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><label class="form-group"><span class="form-label">Perjalanan kendaraan sendiri / Trip of an own vehicle</span><select class="form-select" name="trip_id" required><option value="">—</option>{{ range $d.Trips }}<option value="{{ .ID }}">{{ .Number }} · {{ .Vehicle }} · {{ .Driver }}{{ if .MaxWeight }} · {{ formatQuantity .Weight }}/{{ formatQuantity .MaxWeight }} kg{{ end }}</option>{{ end }}</select></label><button type="submit" class="btn btn--secondary">Ikutkan / Put it on</button></form>

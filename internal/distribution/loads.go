@@ -180,9 +180,15 @@ type Load struct {
 // Is reports whether the load has one of the statuses.
 func (l Load) Is(statuses ...string) bool { return slices.Contains(statuses, l.Status) }
 
-// Carried reports whether somebody takes it along: a trip that is not over, or a carrier.
+// Riding reports whether the load is on a trip that is not over.
+func (l Load) Riding() bool {
+	return l.TripID > 0 && l.TripStatus != "COMPLETED"
+}
+
+// Carried reports whether somebody takes it along: a carrier, or a trip. One that is over has taken a load that nobody has
+// recorded as sent until now, and what did not get there with it needs another.
 func (l Load) Carried() bool {
-	return l.CarrierID > 0 || l.TripID > 0 && (l.TripStatus == "PLANNED" || l.TripStatus == "IN_PROGRESS")
+	return l.CarrierID > 0 || l.Riding() || l.TripID > 0 && l.Is(LoadPlanned)
 }
 
 // Total is what the load comes to.
@@ -388,7 +394,7 @@ func (s *Loads) change(ctx context.Context, by Actor, id int64, seen, action str
 		if err != nil {
 			return err
 		}
-		if moved := l.TripStatus != "" && l.TripStatus != "COMPLETED" && l.TripID != trip; moved || !l.Is(statuses...) || seen != "" && seen != l.Version {
+		if moved := l.Riding() && l.TripID != trip; moved || !l.Is(statuses...) || seen != "" && seen != l.Version {
 			return ErrLoadMovedOn
 		}
 		meta, err := do(ctx, tx, &l)
@@ -575,7 +581,7 @@ func (s *Loads) HandOver(ctx context.Context, by Actor, id int64, seen string, t
 			_, err := tx.Exec(ctx, `UPDATE loads SET carrier_id=NULL,carrier_service_type=NULL,tracking_number='' WHERE id=$1 AND company_id=$2`, id, by.CompanyID)
 			return nil, err
 		}
-		if l.Carried() && l.CarrierID == 0 {
+		if l.Riding() {
 			return nil, shared.NewValidationError("", fmt.Sprintf("Muatan ini ikut perjalanan %s; hapus dulu dari sana / This load goes with trip %s; take it off there first", l.Trip, l.Trip))
 		}
 		var name string
@@ -720,6 +726,9 @@ func (s *Loads) Arrive(ctx context.Context, by Actor, id, document int64, at tim
 		d, err := l.onWay(document, kinds)
 		if err != nil {
 			return nil, err
+		}
+		if l.Left != nil && at.Before(*l.Left) {
+			return nil, shared.NewValidationError("", "Waktu itu sebelum muatan berangkat / That is before the load left")
 		}
 		transfers, after := s.transfers.In(tx)
 		committed = after

@@ -531,6 +531,28 @@ func TestWhatDidNotGetThere(t *testing.T) {
 	require.Equal(t, "CONFIRMED", f.text(`SELECT status::text FROM delivery_orders WHERE 'DELIVERY '||doc_number=$1 AND company_id=$2`, second, f.company))
 }
 
+// TestALoadIsRecordedAfterItsTrip: the vehicle is back before somebody says that its load has left.
+func TestALoadIsRecordedAfterItsTrip(t *testing.T) {
+	f := newLoadSuite(t)
+	sold, second := f.sold(f.shop, 2, f.milk), f.sold(f.stall, 1, f.bolts)
+	load := f.load(sold, second)
+	f.onTrip(load)
+	f.trips.step("planner", f.trip, "start")
+	f.trips.step("planner", f.trip, "finish")
+	// It can still go with a carrier, if the vehicle has left it behind.
+	_, found := formTo(t, f.fetch("dispatcher", loadAt(load)), loadAt(load)+"/carrier")
+	require.True(t, found)
+	require.Contains(t, f.does("dispatcher", load, "dispatch"), "The load has left")
+	require.Equal(t, "B 1 LD BUDI", f.text(`SELECT DISTINCT vehicle_number||' '||driver_name FROM delivery_orders WHERE company_id=$1`, f.company))
+	before := time.Now().Add(-time.Hour).In(shared.BusinessLocation).Format("2006-01-02T15:04")
+	f.exec(`UPDATE delivery_orders SET created_at=created_at-INTERVAL '1 day',confirmed_at=confirmed_at-INTERVAL '1 day' WHERE company_id=$1`, f.company)
+	require.Contains(t, f.does("deliverer", load, f.part(load, sold, "arrive"), "at", before), "That is before the load left")
+	require.Contains(t, f.does("deliverer", load, f.part(load, sold, "arrive")), "The arrival was recorded")
+	require.Contains(t, f.fetch("watcher", loadAt(load)), "Its trip is over", "the other one needs another way")
+	f.does("deliverer", load, f.part(load, second, "arrive"))
+	require.Equal(t, "DELIVERED: DELIVERY ARRIVED, DELIVERY ARRIVED", f.how(load))
+}
+
 // TestACancelledLoadFreesWhatWasOnIt: its documents wait again, and its trip does not carry it any more.
 func TestACancelledLoadFreesWhatWasOnIt(t *testing.T) {
 	f := newLoadSuite(t)

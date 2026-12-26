@@ -325,7 +325,7 @@ func (h *LoadHandler) show(w http.ResponseWriter, r *http.Request) {
 		data["Waiting"], data["More"], data["Search"] = offer(waiting, nil), more, search
 	}
 	if l.Is(LoadPlanned, LoadInTransit) {
-		if can["PlanTrip"] && !l.Carried() {
+		if can["PlanTrip"] && !l.Riding() {
 			if data["Trips"], err = h.service.PlannedTrips(ctx, company); err != nil {
 				h.fail(w, r, err)
 				return
