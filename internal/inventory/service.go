@@ -349,7 +349,7 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 	}
 	var keep int64
 	if input.Qty < 0 {
-		if keep, err = s.checkHold(ctx, tx, balance, -input.Qty, input.LotNumber, 0); err != nil && !(input.SkipHoldCheck && errors.Is(err, ErrQualityHold)) {
+		if keep, err = s.checkHold(ctx, tx, balance, -input.Qty, input.LotNumber, 0); err != nil && (!input.SkipHoldCheck || !errors.Is(err, ErrQualityHold)) {
 			return StockCardEntry{}, err
 		}
 	}
