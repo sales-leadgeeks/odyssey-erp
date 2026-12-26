@@ -379,7 +379,7 @@ func (a *Adapter) pages(ctx context.Context, c Credentials, token, account strin
 		if !strings.EqualFold(strings.TrimSpace(page.More), "Y") {
 			// BCA gives 9000 rows and does not say that there are more, other than by these numbers.
 			total := page.Credits.count() + page.Debits.count()
-			if total > given || total == 0 && len(page.Rows) >= mostRows {
+			if total > given || total != given && len(page.Rows) >= mostRows {
 				return nil, tooMany()
 			}
 			return rows, nil
