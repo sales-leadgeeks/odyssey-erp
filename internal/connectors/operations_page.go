@@ -15,6 +15,15 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
 
+// SignInRules says who has to sign in with an identity provider, on the page of its connection.
+type SignInRules interface {
+	Show(ctx context.Context, companyID, connectionID int64) (any, error)
+	Mount(r chi.Router)
+}
+
+// SetSignInRules adds them. It has to be called before the routes are registered.
+func (h *AdminHandler) SetSignInRules(rules SignInRules) { h.rules = rules }
+
 // SetOperations adds the page of each connection, and the news that have stopped.
 func (h *AdminHandler) SetOperations(operations *Operations) { h.operations = operations }
 
@@ -23,6 +32,9 @@ func (h *AdminHandler) mountOperations(r chi.Router) {
 		h.detail(w, r, http.StatusOK, nil)
 	})
 	edit := r.With(h.rbac.RequireAny(shared.PermOrgEdit))
+	if h.rules != nil {
+		h.rules.Mount(edit)
+	}
 	edit.Post("/{id}/test", h.test)
 	edit.Post("/{id}/secret", h.replaceSecret)
 	edit.Post("/{id}/mappings", h.addMapping)
@@ -61,6 +73,13 @@ func (h *AdminHandler) detail(w http.ResponseWriter, r *http.Request, status int
 	data := map[string]any{
 		"Connection": h.connectionViews([]Connection{found.Connection})[0], "Provider": entry, "Detail": found, "CanManage": h.canManage(r),
 		"Maps": entry.Type == MarketplaceType, "Kinds": MappedKinds, "Search": search, "Form": r.PostForm,
+	}
+	if entry.SignIn && h.rules != nil {
+		if data["Rule"], err = h.rules.Show(r.Context(), who.CompanyID, found.Connection.ID); err != nil {
+			h.logger.ErrorContext(r.Context(), "show who signs in how", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
 	}
 	for name, value := range shown {
 		data[name] = value

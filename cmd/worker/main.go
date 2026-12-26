@@ -24,6 +24,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/auth"
 	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -598,6 +599,7 @@ func main() {
 	arService := newWorkerARService(pool, taxService, fxResolver)
 	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, newOnlineBooks(pool, taxService, connectorsRepo, cfg.WorkerSystemUserID), logger)
 
+	outboxDispatcher.Register(auth.LoggedOutEvent, auth.EndAtProvider(pool))
 	// Marketplace order import is parked: created events stay in the outbox.
 	wireMarketplace(outboxDispatcher, logger)
 

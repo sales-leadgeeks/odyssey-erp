@@ -41,6 +41,7 @@ type AdminHandler struct {
 	publicURL string
 	// operations are nil in tests of the list.
 	operations *Operations
+	rules      SignInRules
 }
 
 func NewAdminHandler(service *Service, logger *slog.Logger, templates *view.Engine, csrf *shared.CSRFManager, rbacMiddleware rbac.Middleware) *AdminHandler {

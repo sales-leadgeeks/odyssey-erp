@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -24,7 +25,11 @@ type Handler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
+	given     func(ctx context.Context, userID int64)
 }
+
+// OnNewPassword is called after somebody got a new password from whoever manages accounts.
+func (h *Handler) OnNewPassword(tell func(ctx context.Context, userID int64)) { h.given = tell }
 
 // NewHandler returns a handler.
 func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, middleware rbac.Middleware) *Handler {
@@ -233,6 +238,9 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			h.done(w, r, personPath(id), "", err)
 			return
+		}
+		if h.given != nil {
+			h.given(ctx, id)
 		}
 		h.personPage(w, r, password) // shown once, and in no session or log
 	default:

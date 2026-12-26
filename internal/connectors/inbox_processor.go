@@ -55,8 +55,12 @@ func (p *InboxProcessor) ProcessWebhook(ctx context.Context, connectionID int64,
 		return ErrConnectionDisabled
 	}
 
+	raw := payload
+	if !json.Valid(raw) { // a sign-out at an identity provider is a form
+		raw, _ = json.Marshal(strings.ToValidUTF8(string(payload), "\uFFFD"))
+	}
 	inbox, err := p.repo.InsertInboxEvent(ctx, InboxEventInput{
-		CompanyID: companyID, ConnectionID: connectionID, ProviderEventID: webhookEventID(conn.Provider, headers, payload), RawPayload: payload,
+		CompanyID: companyID, ConnectionID: connectionID, ProviderEventID: webhookEventID(conn.Provider, headers, payload), RawPayload: raw,
 	})
 	if err != nil {
 		return fmt.Errorf("connectors: store webhook: %w", err)

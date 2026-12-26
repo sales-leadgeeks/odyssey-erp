@@ -46,6 +46,8 @@ type Handler struct {
 	sessionManager *shared.SessionManager
 	csrfManager    *shared.CSRFManager
 	sso            *SingleSignOn
+	forgotten      *PasswordLinks
+	excepted       func(ctx context.Context, userID int64) // somebody has used the password that only they still may
 }
 
 // NewHandler constructs a Handler instance.
@@ -67,6 +69,10 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Get("/mfa/setup", h.showMFASetup)
 	r.Post("/mfa/setup", h.handleMFASetup)
 	r.Post("/logout", h.handleLogout)
+	r.Get("/forgotten", h.showForgotten)
+	r.Post("/forgotten", h.askForLink)
+	r.Get("/new-password", h.showNewPassword)
+	r.Post("/new-password", h.choosePassword)
 }
 
 type loginPageData struct {
@@ -184,8 +190,28 @@ func (h *Handler) enter(r *http.Request, tx pgx.Tx, sess *shared.Session, user *
 	if _, err := h.csrfManager.EnsureToken(r.Context(), sess); err != nil {
 		return err
 	}
-	return h.service.repo.RecordSignIn(r.Context(), tx, SignIn{SessionID: sess.ID, UserID: user.ID, Method: method, ExpiresAt: time.Now().Add(lifetime), IP: r.RemoteAddr, Agent: shared.CleanText(r.UserAgent(), 500)})
+	if err := h.service.repo.RecordSignIn(r.Context(), tx, SignIn{SessionID: sess.ID, UserID: user.ID, Method: method, ExpiresAt: time.Now().Add(lifetime), IP: r.RemoteAddr, Agent: shared.CleanText(r.UserAgent(), 500)}); err != nil {
+		return err
+	}
+	switch {
+	case start != nil && start.Session != "":
+		_, err := tx.Exec(r.Context(), `UPDATE sessions SET provider_session=$2 WHERE id=$1`, shared.Digest(sess.ID), start.Session)
+		return err
+	case start == nil && h.sso != nil:
+		_, exception, err := h.sso.demands(r.Context(), tx, user.ID)
+		if err != nil || !exception {
+			return err
+		}
+		if h.excepted != nil {
+			h.excepted(context.WithoutCancel(r.Context()), user.ID)
+		}
+		return h.service.repo.Audit(r.Context(), tx, user.ID, "sign_in.exception")
+	}
+	return nil
 }
+
+// SetExceptionNotice is called when somebody signs in with a password in a company whose other people may not.
+func (h *Handler) SetExceptionNotice(tell func(ctx context.Context, userID int64)) { h.excepted = tell }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(r.Context())

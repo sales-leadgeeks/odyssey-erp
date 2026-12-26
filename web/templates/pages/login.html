@@ -122,7 +122,7 @@
                             </div>
                         </div>
 
-                        <p class="checkbox-text">Lupa password? Hubungi administrator perusahaan Anda.</p>
+                        {{ if pathAllowed "/auth/forgotten" }}<p class="checkbox-text"><a href="/auth/forgotten">Lupa password? / Forgotten your password?</a></p>{{ else }}<p class="checkbox-text">Lupa password? Hubungi administrator perusahaan Anda.</p>{{ end }}
 
                         <button type="submit" class="btn btn--primary btn-login">
                             Masuk
