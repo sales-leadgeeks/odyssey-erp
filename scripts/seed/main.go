@@ -314,6 +314,8 @@ func seedPermissions(ctx context.Context, pool *pgxpool.Pool) error {
 		{"rbac.view", "View RBAC setup"},
 		{"rbac.edit", "Manage RBAC configuration"},
 		{"report.view", "Access reports"},
+		{"report.run", "Put reports together, look at them and take them as files, of the data that one may see"},
+		{"report.settings.manage", "Decide what the reports of the company show of people"},
 		// Inventory
 		{"inventory.view", "View inventory transactions"},
 		{"inventory.edit", "Post inventory transactions"},
@@ -506,7 +508,7 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		}, shared.DeliveryScopes()...)},
 		// Payment recovery notices go to the holders of these two role names.
 		{"finance manager", "Approve payments, post and close the books", []string{
-			"org.view", "master.view", "report.view", "procurement.view",
+			"org.view", "master.view", "report.view", "report.run", "procurement.view",
 			"finance.gl.view", "finance.gl.edit", "finance.period.close", "finance.boardpack",
 			"finance.ar.view", "finance.ar.edit",
 			"finance.ap.view", "finance.ap.edit", "finance.ap.create", "finance.ap.post", "finance.ap.void", "finance.ap.payment",
@@ -519,7 +521,7 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			"approvals.inbox",
 		}},
 		{"finance user", "Prepare invoices, payments and journals", []string{
-			"org.view", "master.view", "report.view", "procurement.view",
+			"org.view", "master.view", "report.view", "report.run", "procurement.view",
 			"finance.gl.view", "finance.gl.edit",
 			"finance.ar.view", "finance.ar.edit",
 			"finance.ap.view", "finance.ap.edit", "finance.ap.create", "finance.ap.post", "finance.ap.payment",

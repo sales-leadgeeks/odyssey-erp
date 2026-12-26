@@ -1,0 +1,22 @@
+{{ define "pages/reports/list.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Pilih data, kolom, saringan, dan periode, lalu lihat hasilnya atau unduh sebagai CSV atau XLSX. / Choose data, columns, filters and a period, then look at the result or take it as CSV or XLSX.</p>
+        </div>
+        {{ if .Data.Settings }}<div class="page-header__actions"><a class="btn btn--secondary" href="/reports/settings">Pengaturan / Settings</a></div>{{ end }}
+    </header>
+    <div class="page-content">
+        <h2 class="mb-4">Laporan baru / New report</h2>
+        {{ range .Data.Groups }}
+        <section class="card mb-6">
+            <h3 class="card__title">{{ .Name }}</h3>
+            <ul class="mt-4">{{ range .Datasets }}<li class="mb-4"><a class="link" href="/reports/build?dataset={{ .Key }}">{{ .Name }}</a><br><span class="text-muted text-sm">{{ .About }}</span></li>{{ end }}</ul>
+        </section>
+        {{ else }}<section class="card"><p>Tidak ada data yang boleh Anda lihat di laporan. Izin untuk data itu diberikan oleh administrator. / There is no data that you may see in reports. An administrator gives the permission for it.</p></section>{{ end }}
+    </div>
+</div>
+{{ end }}

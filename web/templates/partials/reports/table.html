@@ -1,0 +1,10 @@
+{{ define "partials/reports/table" }}
+{{/* A report as a table: reporting.table */}}
+<div class="table-wrap"><table class="table">
+    <caption class="sr-only"><span>{{ .Name }}</span></caption>
+    <thead><tr>{{ range .Columns }}<th scope="col"{{ if not (or (eq .Kind "text") (eq .Kind "date")) }} class="numeric-right"{{ end }}>{{ .Name }}</th>{{ end }}</tr></thead>
+    <tbody>{{ range .Body }}<tr>{{ range . }}<td{{ if .Number }} class="numeric-right whitespace-nowrap"{{ end }}>{{ if .Missing }}<span class="text-muted">–</span>{{ else if .Ours }}<span>{{ .Text }}</span>{{ else }}<span data-verbatim>{{ .Text }}</span>{{ end }}</td>{{ end }}</tr>
+    {{ else }}<tr><td colspan="{{ len .Columns }}">Tidak ada data untuk periode dan saringan ini. / There is no data for this period and these filters.</td></tr>{{ end }}</tbody>
+    {{ if .Foot }}<tfoot><tr><th scope="rowgroup" colspan="{{ len .Columns }}">Jumlah semua baris, per mata uang dan satuan / Totals of all rows, by currency and unit</th></tr>{{ range .Foot }}<tr>{{ range . }}<td{{ if .Number }} class="numeric-right whitespace-nowrap"{{ end }}>{{ if not .Missing }}<strong data-verbatim>{{ .Text }}</strong>{{ end }}</td>{{ end }}</tr>{{ end }}</tfoot>{{ end }}
+</table></div>
+{{ end }}

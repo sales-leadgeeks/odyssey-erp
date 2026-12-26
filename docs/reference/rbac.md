@@ -68,6 +68,7 @@ pick up new ones; it does not change the password unless told to.
 | `/logistics/freight`, `/logistics/rate-cards`, `/api/freight` | `logistics.freight.view` | `logistics.freight.manage` |
 | `/distribution` | `distribution.*.view` | one permission per duty; approving a transfer is `distribution.transfers.approve`, writing off what never arrived `distribution.transfers.close` |
 | `/report` | `report.view` | `report.view` |
+| `/reports` | `report.run`, and the permission of the data ([guide](../guides/reports.md)) | the settings `report.settings.manage` |
 | `/jobs`, `/metrics` | `system.operations.view` | none |
 | `/settings/integrations` | `org.view` | `org.edit` |
 

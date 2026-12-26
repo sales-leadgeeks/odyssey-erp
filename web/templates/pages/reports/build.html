@@ -1,0 +1,28 @@
+{{ define "pages/reports/build.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/reports">Laporan / Reports</a></p>
+            <h1 class="page-title">{{ .Data.Set.Name }}</h1>
+            <p class="page-subtitle">{{ .Data.Set.About }}</p>
+        </div>
+        {{ with .Data.Set.Link }}{{ if pathAllowed (printf "GET %s" .) }}<div class="page-header__actions"><a class="btn btn--secondary" href="{{ . }}">Halaman aslinya / Its own page</a></div>{{ end }}{{ end }}
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert-error" role="alert"><span>{{ . }}</span></div>{{ end }}
+        <form method="get" action="/reports/build" class="card mb-6">
+            <input type="hidden" name="dataset" value="{{ .Data.Set.Key }}">
+            {{ template "partials/reports/choices" .Data }}
+            <div class="flex-wrap flex gap-2 mt-4">
+                <button type="submit" class="btn btn--primary">Tampilkan / Show</button>
+                <button type="submit" class="btn btn--secondary" formaction="/reports/export.csv">Unduh CSV / Download CSV</button>
+                <button type="submit" class="btn btn--secondary" formaction="/reports/export.xlsx">Unduh XLSX / Download XLSX</button>
+                <a class="btn btn--ghost" href="/reports/build?dataset={{ .Data.Set.Key }}">Mulai lagi / Start again</a>
+            </div>
+        </form>
+        {{ with .Data.Table }}{{ template "partials/reports/result" . }}{{ end }}
+    </div>
+</div>
+{{ end }}

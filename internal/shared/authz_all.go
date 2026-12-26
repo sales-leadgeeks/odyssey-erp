@@ -22,7 +22,7 @@ var literalPermissions = []string{
 func AllPermissionNames() []string {
 	names := slices.Concat(
 		CoreScopes(), FinanceScopes(), FinanceAnalyticsScopes(), FinanceAuditScopes(), FinanceConsolidationScopes(), FinanceInsightsScopes(),
-		FinanceAutomationScopes(), AllSalesDeliveryScopes(), HRScopes(), Phase1To6PermissionNames(), SourcingAndLogisticsScopes(), OperationsScopes(),
+		FinanceAutomationScopes(), AllSalesDeliveryScopes(), HRScopes(), Phase1To6PermissionNames(), SourcingAndLogisticsScopes(), OperationsScopes(), ReportScopes(),
 		literalPermissions,
 	)
 	sort.Strings(names)

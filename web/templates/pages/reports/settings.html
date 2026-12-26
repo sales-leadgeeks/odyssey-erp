@@ -1,0 +1,26 @@
+{{ define "pages/reports/settings.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/reports">Laporan / Reports</a></p>
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Berlaku untuk semua laporan perusahaan ini. / For all reports of this company.</p>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert-error" role="alert"><span>{{ . }}</span></div>{{ end }}
+        <form method="post" action="/reports/settings" class="card">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <input type="hidden" name="smallest_group_was" value="{{ .Data.Settings }}">
+            <div class="form-group">
+                <label class="form-label" for="smallest_group">Kelompok orang terkecil yang ditampilkan sendiri / Smallest group of people that is shown by itself</label>
+                <input class="form-input form-input--auto" id="smallest_group" name="smallest_group" type="number" min="1" max="100" required value="{{ .Data.Smallest }}">
+                <p class="text-muted text-sm">Laporan yang menghitung karyawan menggabungkan kelompok yang lebih kecil, supaya tidak ada yang dapat dikenali. Dengan 1 semua kelompok ditampilkan. / Reports that count employees put smaller groups together, so that nobody can be recognised. With 1 every group is shown.</p>
+            </div>
+            <button type="submit" class="btn btn--primary">Simpan / Save</button>
+        </form>
+    </div>
+</div>
+{{ end }}

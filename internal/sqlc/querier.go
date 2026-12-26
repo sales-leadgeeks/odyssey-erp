@@ -261,9 +261,6 @@ type Querier interface {
 	// Phase 6: Freight Finance SQL Queries
 	CreateRateCard(ctx context.Context, arg CreateRateCardParams) (RateCard, error)
 	CreateRateSurcharge(ctx context.Context, arg CreateRateSurchargeParams) (RateSurcharge, error)
-	CreateReportRun(ctx context.Context, arg CreateReportRunParams) (ReportRun, error)
-	CreateReportingDataset(ctx context.Context, arg CreateReportingDatasetParams) (ReportingDataset, error)
-	CreateReportingDatasetField(ctx context.Context, arg CreateReportingDatasetFieldParams) (ReportingDatasetField, error)
 	CreateSPCChart(ctx context.Context, arg CreateSPCChartParams) (int64, error)
 	CreateSPCSample(ctx context.Context, arg CreateSPCSampleParams) (int64, error)
 	CreateSalesOrder(ctx context.Context, arg CreateSalesOrderParams) (int64, error)
@@ -473,7 +470,8 @@ type Querier interface {
 	GetQuotationLines(ctx context.Context, quotationID int64) ([]GetQuotationLinesRow, error)
 	GetQuotationRequest(ctx context.Context, arg GetQuotationRequestParams) (GetQuotationRequestRow, error)
 	GetRateCard(ctx context.Context, arg GetRateCardParams) (RateCard, error)
-	GetReportingDataset(ctx context.Context, arg GetReportingDatasetParams) (ReportingDataset, error)
+	// What a company has decided about its reports, or the defaults.
+	GetReportSettings(ctx context.Context, companyID int64) (int32, error)
 	GetRole(ctx context.Context, id int64) (Role, error)
 	GetRun(ctx context.Context, id int64) (GetRunRow, error)
 	GetSPCChart(ctx context.Context, arg GetSPCChartParams) (QmsSpcChart, error)
@@ -842,8 +840,6 @@ type Querier interface {
 	ListRateCards(ctx context.Context, arg ListRateCardsParams) ([]RateCard, error)
 	ListRateSurcharges(ctx context.Context, arg ListRateSurchargesParams) ([]RateSurcharge, error)
 	ListRecentPeriods(ctx context.Context, arg ListRecentPeriodsParams) ([]ListRecentPeriodsRow, error)
-	ListReportingDatasetFields(ctx context.Context, datasetID pgtype.UUID) ([]ReportingDatasetField, error)
-	ListReportingDatasets(ctx context.Context, companyID int64) ([]ReportingDataset, error)
 	ListRolePermissions(ctx context.Context, roleID int64) ([]Permission, error)
 	ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsRow, error)
 	ListScorecards(ctx context.Context, arg ListScorecardsParams) ([]ListScorecardsRow, error)
@@ -1135,6 +1131,8 @@ type Querier interface {
 	SaveOffer(ctx context.Context, arg SaveOfferParams) (int64, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveProcurementSettings(ctx context.Context, arg SaveProcurementSettingsParams) error
+	// No row when somebody else has changed them since they were read.
+	SaveReportSettings(ctx context.Context, arg SaveReportSettingsParams) (int64, error)
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
 	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)
 	// A refund that the provider refused is no longer kept free, and another one may have been made since. One of which nobody
@@ -1257,7 +1255,6 @@ type Querier interface {
 	UpdateQualityObjective(ctx context.Context, arg UpdateQualityObjectiveParams) (int64, error)
 	UpdateQuotationStatus(ctx context.Context, arg UpdateQuotationStatusParams) (int64, error)
 	UpdateRateCard(ctx context.Context, arg UpdateRateCardParams) (RateCard, error)
-	UpdateReportRunStatus(ctx context.Context, arg UpdateReportRunStatusParams) error
 	UpdateReviewStepStatus(ctx context.Context, arg UpdateReviewStepStatusParams) (int64, error)
 	UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error)
 	UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams) (int64, error)

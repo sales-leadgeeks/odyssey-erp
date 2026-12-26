@@ -294,6 +294,7 @@ var menu = []MenuGroup{
 		{Path: "/variance/snapshots", Label: "Selisih / Variance", Opens: "finance.period.close"},
 	}},
 	{Label: "Analisis / Insights", Icon: `<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>`, Items: []MenuItem{
+		{Path: "/reports", Label: "Laporan / Reports", Opens: "report.run"},
 		{Path: "/analytics", Label: "Indikator / Key figures", Opens: "finance.gl.view finance.view_analytics"},
 		{Path: "/insights", Label: "Tren / Trends", Opens: "finance.view_insights"},
 		{Path: "/board-packs", Label: "Laporan direksi / Board packs", Opens: "finance.boardpack"},

@@ -1,0 +1,389 @@
+package reporting
+
+import (
+	"context"
+	"errors"
+	"html/template"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/view"
+)
+
+// Path is where the reports are.
+const Path = "/reports"
+
+// previewRows is how many rows a page shows. Files have all of them.
+const previewRows = 100
+
+// Rights are what somebody may do in a whole company, now.
+type Rights func(ctx context.Context, companyID, userID int64) ([]string, error)
+
+// Pages are where people put reports together.
+type Pages struct {
+	pool      *pgxpool.Pool
+	queries   *sqlc.Queries
+	reader    *Reader
+	rights    Rights
+	logger    *slog.Logger
+	templates *view.Engine
+	csrf      *shared.CSRFManager
+}
+
+// NewPages returns the pages.
+func NewPages(pool *pgxpool.Pool, reader *Reader, rights Rights, logger *slog.Logger, templates *view.Engine, csrf *shared.CSRFManager) *Pages {
+	return &Pages{pool: pool, queries: sqlc.New(pool), reader: reader, rights: rights, logger: logger, templates: templates, csrf: csrf}
+}
+
+// MountRoutes adds the pages. Require asks for one of the permissions it is given.
+func (p *Pages) MountRoutes(r chi.Router, require func(...string) func(http.Handler) http.Handler) {
+	r.Group(func(r chi.Router) {
+		r.Use(require(shared.PermReportRun))
+		r.Get("/", p.list)
+		r.Get("/build", func(w http.ResponseWriter, r *http.Request) { p.build(w, r, http.StatusOK, nil) })
+		r.Get("/export.csv", p.export(CSV))
+		r.Get("/export.xlsx", p.export(XLSX))
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(require(shared.PermReportSettings))
+		r.Get("/settings", func(w http.ResponseWriter, r *http.Request) { p.settings(w, r, http.StatusOK, "", nil) })
+		r.Post("/settings", p.saveSettings)
+	})
+}
+
+// caller is who asks, with what they may do in the company.
+type caller struct {
+	shared.RequestIdentity
+	granted []string
+}
+
+func (c caller) may(permission string) bool { return slices.Contains(c.granted, permission) }
+
+func (p *Pages) caller(r *http.Request) (caller, error) {
+	identity, _ := shared.IdentityFromContext(r.Context())
+	granted, err := p.rights(r.Context(), identity.CompanyID, identity.UserID)
+	return caller{identity, granted}, err
+}
+
+func (p *Pages) render(w http.ResponseWriter, r *http.Request, status int, page, title string, data map[string]any) {
+	sess := shared.SessionFromContext(r.Context())
+	token, _ := p.csrf.EnsureToken(r.Context(), sess)
+	var flash *shared.FlashMessage
+	if sess != nil {
+		flash = sess.PopFlash()
+	}
+	if err := p.templates.RenderStatus(w, "pages/reports/"+page+".html", view.TemplateData{Title: title, CSRFToken: token, Flash: flash, CurrentPath: r.URL.Path, Data: data}, status); err != nil {
+		p.logger.ErrorContext(r.Context(), "report page", slog.String("page", page), slog.Any("error", err))
+	}
+}
+
+// failed answers what cannot be shown.
+func (p *Pages) failed(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, shared.ErrNotFound) || errors.Is(err, pgx.ErrNoRows):
+		shared.WriteHTTPError(w, http.StatusNotFound, "")
+		return
+	case errors.Is(err, ErrNotAllowed):
+		shared.WriteHTTPError(w, http.StatusForbidden, shared.UserMessage(err))
+		return
+	}
+	p.logger.ErrorContext(r.Context(), "report", slog.String("path", r.URL.Path), slog.Any("error", err))
+	shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+}
+
+// said tells people on the next page what was done, or why it was not.
+func said(r *http.Request, kind, message string) {
+	if sess := shared.SessionFromContext(r.Context()); sess != nil {
+		sess.AddFlash(shared.FlashMessage{Kind: kind, Message: message})
+	}
+}
+
+// inWords says whether an error is meant for people: it is about what they asked for and not about the program.
+func inWords(err error) bool {
+	var invalid *shared.ValidationError
+	return errors.As(err, &invalid) || errors.Is(err, ErrNotAllowed) || errors.Is(err, shared.ErrChangedMeanwhile) || errors.Is(err, shared.ErrSentTwice)
+}
+
+// datasetGroup is the data of one part of the company.
+type datasetGroup struct {
+	Name     string
+	Datasets []Dataset
+}
+
+func groupsFor(granted []string) (groups []datasetGroup) {
+	for _, d := range Datasets {
+		if !d.OpenTo(granted) {
+			continue
+		}
+		if len(groups) == 0 || groups[len(groups)-1].Name != d.Group {
+			groups = append(groups, datasetGroup{Name: d.Group})
+		}
+		last := &groups[len(groups)-1]
+		last.Datasets = append(last.Datasets, d)
+	}
+	return groups
+}
+
+func (p *Pages) list(w http.ResponseWriter, r *http.Request) {
+	who, err := p.caller(r)
+	if err != nil {
+		p.failed(w, r, err)
+		return
+	}
+	p.render(w, r, http.StatusOK, "list", "Laporan / Reports", map[string]any{"Groups": groupsFor(who.granted), "Settings": who.may(shared.PermReportSettings)})
+}
+
+// choice is a column as the page offers it.
+type choice struct {
+	Column
+	Shown    bool
+	Filter   *Filter
+	Filtered bool
+	Choices  []Choice // of a text that is a code
+}
+
+// Choice is one value.
+type Choice struct{ Value, Name string }
+
+// CanFilter says whether rows can be chosen by the column.
+func (c choice) CanFilter() bool { return c.from == nil && c.Key != rowsKey }
+
+// IsNumber is for the page.
+func (c choice) IsNumber() bool { return c.isNumber() }
+
+func choicesOf(set Dataset, def Definition) []choice {
+	var out []choice
+	for _, c := range set.Offers() {
+		one := choice{Column: c, Shown: slices.Contains(def.Columns, c.Key), Filter: &Filter{How: Has}}
+		if at := slices.IndexFunc(def.Filters, func(f Filter) bool { return f.Column == c.Key }); at >= 0 {
+			one.Filter, one.Filtered = &def.Filters[at], true
+		}
+		for value, name := range c.Words {
+			one.Choices = append(one.Choices, Choice{value, name})
+		}
+		slices.SortFunc(one.Choices, func(a, b Choice) int { return strings.Compare(a.Value, b.Value) })
+		out = append(out, one)
+	}
+	return out
+}
+
+// value is a cell on a page.
+type value struct {
+	Text    string
+	Number  bool
+	Ours    bool // a word of the program, which has two languages
+	Missing bool
+}
+
+// table is a result on a page.
+type table struct {
+	*Result
+	Body, Foot [][]value
+	Name       string
+}
+
+// More is how many rows are not on the page.
+func (t table) More() int { return len(t.Rows) - len(t.Body) }
+
+func tableOf(result *Result, name string, most int) table {
+	t := table{Result: result, Name: name}
+	lines := func(rows [][]Cell) (out [][]value) {
+		for _, row := range rows {
+			line := make([]value, len(row))
+			for i, c := range result.Columns {
+				line[i] = shownCell(c.Column, row[i])
+			}
+			out = append(out, line)
+		}
+		return out
+	}
+	t.Body, t.Foot = lines(result.Rows[:min(most, len(result.Rows))]), lines(result.Totals)
+	return t
+}
+
+func shownCell(c Column, cell Cell) value {
+	switch {
+	case cell.Some:
+		return value{Text: local(cell.Number, c.decimals()), Number: true}
+	case c.isNumber() || cell.Text == "":
+		return value{Number: c.isNumber(), Missing: true}
+	case c.Kind == Date:
+		if day, err := time.Parse(time.DateOnly, cell.Text); err == nil {
+			return value{Text: day.Format("02 Jan 2006")}
+		}
+	}
+	return value{Text: c.words(cell.Text), Ours: c.Words != nil || cell.Text == fewPeople}
+}
+
+// local writes every digit of a number as people here do: 1.234.567,89.
+func local(n fx.Decimal, decimals int) string {
+	text := plain(n, decimals)
+	sign := ""
+	if strings.HasPrefix(text, "-") {
+		sign, text = "-", text[1:]
+	}
+	digits, part, _ := strings.Cut(text, ".")
+	var out strings.Builder
+	for i, d := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			out.WriteByte('.')
+		}
+		out.WriteRune(d)
+	}
+	if part != "" {
+		out.WriteString("," + part)
+	}
+	return sign + out.String()
+}
+
+// address is a definition in a link.
+func address(def Definition) template.URL {
+	return template.URL(def.Query().Encode()) //nolint:gosec // encoded here
+}
+
+// build shows a report while somebody puts it together. Problem is why something else than looking did not work.
+func (p *Pages) build(w http.ResponseWriter, r *http.Request, status int, problem error) {
+	who, err := p.caller(r)
+	if err != nil {
+		p.failed(w, r, err)
+		return
+	}
+	set, ok := Find(r.FormValue("dataset"))
+	if !ok {
+		p.failed(w, r, shared.ErrNotFound)
+		return
+	}
+	if !set.OpenTo(who.granted) {
+		p.failed(w, r, ErrNotAllowed)
+		return
+	}
+	def := set.NewDefinition()
+	if r.Form.Has("period") {
+		def = FromQuery(r.Form)
+	}
+	data := map[string]any{"Set": set, "Def": def, "Columns": choicesOf(set, def), "Words": Words, "Problem": "", "Address": address(def)}
+	if problem == nil {
+		var result *Result
+		if result, problem = p.reader.Read(r.Context(), who.CompanyID, who.granted, def); problem == nil {
+			data["Table"] = tableOf(result, set.Name, previewRows)
+		} else if !inWords(problem) {
+			p.failed(w, r, problem)
+			return
+		}
+	}
+	if problem != nil {
+		data["Problem"] = shared.UserMessage(problem)
+		if status == http.StatusOK {
+			status = http.StatusUnprocessableEntity
+		}
+	}
+	p.render(w, r, status, "build", set.Name, data)
+}
+
+// export gives a report as a file.
+func (p *Pages) export(format Format) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		who, err := p.caller(r)
+		if err != nil {
+			p.failed(w, r, err)
+			return
+		}
+		def := FromQuery(r.URL.Query())
+		if _, known := Find(def.Dataset); !known {
+			p.failed(w, r, shared.ErrNotFound)
+			return
+		}
+		result, err := p.reader.Read(r.Context(), who.CompanyID, who.granted, def)
+		if err != nil {
+			if inWords(err) && !errors.Is(err, ErrNotAllowed) {
+				p.build(w, r, http.StatusUnprocessableEntity, err)
+				return
+			}
+			p.failed(w, r, err)
+			return
+		}
+		p.send(w, r, who, result, result.Dataset.Name, format, "dataset", result.Dataset.Key)
+	}
+}
+
+// send answers with a file and writes down who took it.
+func (p *Pages) send(w http.ResponseWriter, r *http.Request, who caller, result *Result, name string, format Format, entity, id string) {
+	content, err := result.File(name, format)
+	if err == nil {
+		err = shared.RecordAudit(r.Context(), p.pool, shared.AuditLog{ActorID: who.UserID, CompanyID: who.CompanyID, Action: "report.export", Entity: "report_" + entity, EntityID: id,
+			Meta: map[string]any{"format": string(format), "rows": len(result.Rows), "from": result.From.Format(time.DateOnly), "until": result.Until.Format(time.DateOnly), "definition": result.Definition}})
+	}
+	if err != nil {
+		p.failed(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", format.ContentType())
+	w.Header().Set("Content-Disposition", `attachment; filename="`+result.FileName(name, format)+`"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(content)
+}
+
+func (p *Pages) settings(w http.ResponseWriter, r *http.Request, status int, entered string, problem error) {
+	identity, _ := shared.IdentityFromContext(r.Context())
+	now, err := p.queries.GetReportSettings(r.Context(), identity.CompanyID)
+	if err != nil {
+		p.failed(w, r, err)
+		return
+	}
+	data := map[string]any{"Settings": now, "Smallest": entered}
+	if entered == "" {
+		data["Smallest"] = strconv.Itoa(int(now))
+	}
+	if problem != nil {
+		data["Problem"] = shared.UserMessage(problem)
+	}
+	p.render(w, r, status, "settings", "Pengaturan laporan / Report settings", data)
+}
+
+func (p *Pages) saveSettings(w http.ResponseWriter, r *http.Request) {
+	identity, _ := shared.IdentityFromContext(r.Context())
+	if err := r.ParseForm(); err != nil {
+		shared.WriteHTTPError(w, http.StatusBadRequest, "")
+		return
+	}
+	entered := r.PostForm.Get("smallest_group")
+	smallest, err := strconv.ParseInt(strings.TrimSpace(entered), 10, 32)
+	was, wasErr := strconv.ParseInt(r.PostForm.Get("smallest_group_was"), 10, 32)
+	if err != nil || smallest < 1 || smallest > 100 {
+		p.settings(w, r, http.StatusUnprocessableEntity, entered, shared.NewValidationError("", "Tulis jumlah orang dari 1 sampai 100 / Enter a number of people from 1 to 100"))
+		return
+	}
+	err = pgx.BeginFunc(r.Context(), p.pool, func(tx pgx.Tx) error {
+		rows, err := p.queries.WithTx(tx).SaveReportSettings(r.Context(), sqlc.SaveReportSettingsParams{CompanyID: identity.CompanyID, SmallestGroup: int32(smallest), SmallestGroupWas: int32(was), UpdatedBy: identity.UserID})
+		if err != nil {
+			return err
+		}
+		if rows == 0 || wasErr != nil {
+			return shared.ErrChangedMeanwhile
+		}
+		return shared.RecordAudit(r.Context(), tx, shared.AuditLog{ActorID: identity.UserID, CompanyID: identity.CompanyID, Action: "report.settings", Entity: "report_settings", EntityID: strconv.FormatInt(identity.CompanyID, 10),
+			Meta: map[string]any{"smallest_group": smallest, "smallest_group_was": was}})
+	})
+	if err != nil {
+		if inWords(err) {
+			p.settings(w, r, http.StatusConflict, "", err)
+			return
+		}
+		p.failed(w, r, err)
+		return
+	}
+	said(r, "success", "Pengaturan disimpan / The settings were saved")
+	http.Redirect(w, r, Path+"/settings", http.StatusSeeOther)
+}

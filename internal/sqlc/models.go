@@ -5594,22 +5594,6 @@ type ReceiptLinesKept struct {
 	Billed    interface{} `json:"billed"`
 }
 
-type ReportRun struct {
-	ID                pgtype.UUID        `json:"id"`
-	CompanyID         int64              `json:"company_id"`
-	DatasetID         pgtype.UUID        `json:"dataset_id"`
-	ActorID           int64              `json:"actor_id"`
-	Status            string             `json:"status"`
-	RowCount          pgtype.Int4        `json:"row_count"`
-	ErrorMessage      pgtype.Text        `json:"error_message"`
-	ExecutedSql       pgtype.Text        `json:"executed_sql"`
-	ExecutionTimeMs   pgtype.Int4        `json:"execution_time_ms"`
-	QueryCostEstimate pgtype.Int4        `json:"query_cost_estimate"`
-	StartedAt         pgtype.Timestamptz `json:"started_at"`
-	CompletedAt       pgtype.Timestamptz `json:"completed_at"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-}
-
 type ReportSchedule struct {
 	ID                 int64              `json:"id"`
 	CompanyID          pgtype.Int8        `json:"company_id"`
@@ -5633,29 +5617,11 @@ type ReportScheduleDelivery struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
-type ReportingDataset struct {
-	ID             pgtype.UUID        `json:"id"`
-	CompanyID      int64              `json:"company_id"`
-	Version        int32              `json:"version"`
-	Key            string             `json:"key"`
-	BusinessOwner  pgtype.Int8        `json:"business_owner"`
-	TechnicalOwner pgtype.Int8        `json:"technical_owner"`
-	Status         string             `json:"status"`
-	Description    pgtype.Text        `json:"description"`
-	Grain          pgtype.Text        `json:"grain"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-}
-
-type ReportingDatasetField struct {
-	ID             pgtype.UUID        `json:"id"`
-	DatasetID      pgtype.UUID        `json:"dataset_id"`
-	FieldName      string             `json:"field_name"`
-	FieldType      string             `json:"field_type"`
-	Classification string             `json:"classification"`
-	IsDimension    bool               `json:"is_dimension"`
-	IsMeasure      bool               `json:"is_measure"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+type ReportSetting struct {
+	CompanyID     int64              `json:"company_id"`
+	SmallestGroup int32              `json:"smallest_group"`
+	UpdatedBy     pgtype.Int8        `json:"updated_by"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
 type RetentionPolicy struct {

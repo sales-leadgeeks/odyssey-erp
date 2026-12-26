@@ -1,0 +1,28 @@
+{{ define "partials/reports/choices" }}
+{{/* What a report shows: Def, Columns, Words and Problem of reporting.Pages.build */}}
+<div class="form-grid">
+    <label class="form-group"><span class="form-label">Periode / Period</span><select class="form-select" name="period">{{ range .Words }}<option data-bilingual value="{{ .Key }}"{{ if eq .Key $.Def.Period.Word }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+    <label class="form-group"><span class="form-label">Dari tanggal / From</span><input class="form-input" type="date" name="from" value="{{ .Def.Period.From }}"></label>
+    <label class="form-group"><span class="form-label">Sampai tanggal / Until</span><input class="form-input" type="date" name="until" value="{{ .Def.Period.Until }}"></label>
+</div>
+<p class="text-muted text-sm mb-4">Kedua tanggal hanya dipakai bersama pilihan "Dari tanggal sampai tanggal". / The two dates are only used with the choice "From one day to another".</p>
+<details{{ if .Problem }} open{{ end }}><summary class="form-label">Kolom, saringan, dan urutan / Columns, filters and order</summary>
+<fieldset class="mb-4 mt-2">
+    <legend class="form-label">Kolom dan saringan / Columns and filters</legend>
+    <div class="responsive-grid">{{ range .Columns }}<div>
+        <label class="check"><input class="check__input" type="checkbox" name="c" value="{{ .Key }}"{{ if .Shown }} checked{{ end }}><span>{{ .Name }}</span></label>
+        {{ if .CanFilter }}<details{{ if .Filtered }} open{{ end }}><summary class="text-sm"><span>Saring / Filter</span><span class="sr-only">: {{ .Name }}</span></summary>
+            {{ if .IsNumber }}<div class="flex gap-2 mt-2"><label class="form-group"><span class="form-label">Paling sedikit / At least</span><input class="form-input" name="a.{{ .Key }}" inputmode="decimal" value="{{ .Filter.From }}"></label><label class="form-group"><span class="form-label">Paling banyak / At most</span><input class="form-input" name="b.{{ .Key }}" inputmode="decimal" value="{{ .Filter.Until }}"></label></div>
+            {{ else if eq .Kind "date" }}<div class="flex gap-2 mt-2"><label class="form-group"><span class="form-label">Dari / From</span><input class="form-input" type="date" name="a.{{ .Key }}" value="{{ .Filter.From }}"></label><label class="form-group"><span class="form-label">Sampai / Until</span><input class="form-input" type="date" name="b.{{ .Key }}" value="{{ .Filter.Until }}"></label></div>
+            {{ else }}{{ $f := .Filter }}<div class="flex gap-2 mt-2"><label class="form-group"><span class="form-label">Cara / How</span><select class="form-select" name="h.{{ .Key }}">{{ if not .Choices }}<option data-bilingual value="has"{{ if eq $f.How "has" }} selected{{ end }}>berisi / contains</option>{{ end }}<option data-bilingual value="is"{{ if eq $f.How "is" }} selected{{ end }}>sama dengan / is</option><option data-bilingual value="not"{{ if eq $f.How "not" }} selected{{ end }}>bukan / is not</option></select></label>
+            <label class="form-group"><span class="form-label">Isi / Value</span>{{ if .Choices }}<select class="form-select" name="v.{{ .Key }}"><option value="">–</option>{{ range .Choices }}<option data-bilingual value="{{ .Value }}"{{ if eq .Value $f.Value }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>{{ else }}<input class="form-input" name="v.{{ .Key }}" value="{{ $f.Value }}" maxlength="200">{{ end }}</label></div>{{ end }}
+        </details>{{ end }}
+    </div>{{ end }}</div>
+</fieldset>
+<div class="form-grid">
+    <label class="form-group"><span class="form-label">Urutkan menurut / Sort by</span><select class="form-select" name="sort"><option data-bilingual value="">Seperti biasa / As usual</option>{{ range .Columns }}<option data-bilingual value="{{ .Key }}"{{ if eq .Key $.Def.Sort }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+    <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="down" value="1"{{ if .Def.Down }} checked{{ end }}><span>Yang terbesar dulu / Largest first</span></label></div>
+    <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="alone" value="1"{{ if .Def.Alone }} checked{{ end }}><span>Tampilkan setiap baris; tanpa ini, baris yang sama digabung dan angkanya dijumlahkan / Show every row; without this, equal rows are put together and their numbers added up</span></label></div>
+</div>
+</details>
+{{ end }}
