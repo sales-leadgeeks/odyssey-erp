@@ -26,7 +26,7 @@ LEFT JOIN LATERAL (
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
-WHERE ap.id = $1;
+WHERE ap.company_id = @company_id AND ap.id = @id;
 
 -- name: LedgerPeriodStatus :one
 -- OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
@@ -46,7 +46,7 @@ LEFT JOIN LATERAL (
     ORDER BY r.created_at DESC
     LIMIT 1
 ) lr ON TRUE
-WHERE ap.id = $1
+WHERE ap.company_id = @company_id AND ap.id = @id
 FOR UPDATE OF ap;
 
 -- name: InsertLedgerMonth :one
@@ -118,7 +118,7 @@ SET status = sqlc.arg(status)::accounting_period_status,
         ELSE closed_at
     END,
     updated_at = NOW()
-WHERE id = sqlc.arg(id);
+WHERE company_id = sqlc.arg(company_id) AND id = sqlc.arg(id);
 
 -- name: TouchLedgerMonth :exec
 -- Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that
@@ -152,11 +152,11 @@ RETURNING id, period_close_run_id, code, label, status, assigned_to, completed_a
 
 -- name: LoadCloseRun :one
 SELECT id, company_id, period_id, status, created_by, created_at, completed_at, notes
-FROM period_close_runs WHERE id = $1;
+FROM period_close_runs WHERE company_id = @company_id AND id = @id;
 
 -- name: LoadCloseRunForUpdate :one
 SELECT id, company_id, period_id, status, created_by, created_at, completed_at, notes
-FROM period_close_runs WHERE id = $1 FOR UPDATE;
+FROM period_close_runs WHERE company_id = @company_id AND id = @id FOR UPDATE;
 
 -- name: ListChecklistItems :many
 SELECT id, period_close_run_id, code, label, status, assigned_to, completed_at, comment, created_at, updated_at
@@ -202,4 +202,4 @@ UPDATE period_close_runs
 SET status = sqlc.arg(status)::period_close_run_status,
     completed_at = CASE WHEN sqlc.arg(status)::period_close_run_status = 'COMPLETED' THEN NOW() ELSE completed_at END,
     updated_at = NOW()
-WHERE id = sqlc.arg(id);
+WHERE company_id = sqlc.arg(company_id) AND id = sqlc.arg(id);

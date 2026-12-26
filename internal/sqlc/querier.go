@@ -87,6 +87,8 @@ type Querier interface {
 	// provider, whose signature is checked next, the event that it leaves behind, and the tasks
 	// that an earlier release has queued.
 	CompanyOfBankConnection(ctx context.Context, connectionID int64) (int64, error)
+	// Nothing but the company, for a task that an earlier release has queued without it.
+	CompanyOfBoardPack(ctx context.Context, id int64) (int64, error)
 	CompareMonthlyNetRevenue(ctx context.Context, arg CompareMonthlyNetRevenueParams) ([]CompareMonthlyNetRevenueRow, error)
 	// CompleteQMSInspection records the outcome of a results post (PASSED or
 	// HOLD) as a compare-and-set from PLANNED/IN_PROGRESS: 0 rows means the
@@ -345,7 +347,7 @@ type Querier interface {
 	GetBankConnection(ctx context.Context, arg GetBankConnectionParams) (BankConnection, error)
 	GetBankConnectionAccount(ctx context.Context, arg GetBankConnectionAccountParams) (BankConnectionAccount, error)
 	GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error)
-	GetBoardPack(ctx context.Context, id int64) (GetBoardPackRow, error)
+	GetBoardPack(ctx context.Context, arg GetBoardPackParams) (GetBoardPackRow, error)
 	// =============================================================================
 	// BRANCHES (id, company_id, code, name, address, created_at, updated_at)
 	// =============================================================================
@@ -433,7 +435,7 @@ type Querier interface {
 	GetPaymentIntentByProviderRef(ctx context.Context, arg GetPaymentIntentByProviderRefParams) (PaymentIntent, error)
 	// Those of a disabled connection wait until it is enabled.
 	GetPendingOutboxCommands(ctx context.Context, limit int32) ([]ConnectorOutboxCommand, error)
-	GetPeriod(ctx context.Context, id int64) (GetPeriodRow, error)
+	GetPeriod(ctx context.Context, arg GetPeriodParams) (GetPeriodRow, error)
 	GetPriceHistoryBySource(ctx context.Context, arg GetPriceHistoryBySourceParams) ([]PriceHistory, error)
 	GetQMSInspection(ctx context.Context, arg GetQMSInspectionParams) (GetQMSInspectionRow, error)
 	// GetQMSInspectionForUpdate loads an inspection of the company and locks it
@@ -880,11 +882,11 @@ type Querier interface {
 	// Scoped through the work order's company.
 	ListWorkOrderTasks(ctx context.Context, arg ListWorkOrderTasksParams) ([]WorkOrderTask, error)
 	ListWorkOrders(ctx context.Context, arg ListWorkOrdersParams) ([]ListWorkOrdersRow, error)
-	LoadCloseRun(ctx context.Context, id int64) (LoadCloseRunRow, error)
-	LoadCloseRunForUpdate(ctx context.Context, id int64) (LoadCloseRunForUpdateRow, error)
+	LoadCloseRun(ctx context.Context, arg LoadCloseRunParams) (LoadCloseRunRow, error)
+	LoadCloseRunForUpdate(ctx context.Context, arg LoadCloseRunForUpdateParams) (LoadCloseRunForUpdateRow, error)
 	LoadPayload(ctx context.Context, id int64) ([]byte, error)
-	LoadPeriod(ctx context.Context, id int64) (LoadPeriodRow, error)
-	LoadPeriodForUpdate(ctx context.Context, id int64) (LoadPeriodForUpdateRow, error)
+	LoadPeriod(ctx context.Context, arg LoadPeriodParams) (LoadPeriodRow, error)
+	LoadPeriodForUpdate(ctx context.Context, arg LoadPeriodForUpdateParams) (LoadPeriodForUpdateRow, error)
 	LockChecklistItemRun(ctx context.Context, id int64) (int64, error)
 	LockCompanyForReorder(ctx context.Context, id int64) error
 	// Orders of a customer are confirmed one after the other, so that each counts those before.
@@ -933,7 +935,7 @@ type Querier interface {
 	// then the one that expires first. Lots on hold come last.
 	LotsToTakeFrom(ctx context.Context, arg LotsToTakeFromParams) ([]LotsToTakeFromRow, error)
 	MarkFailed(ctx context.Context, arg MarkFailedParams) error
-	MarkInProgress(ctx context.Context, id int64) error
+	MarkInProgress(ctx context.Context, arg MarkInProgressParams) error
 	MarkReady(ctx context.Context, arg MarkReadyParams) error
 	MarkRunPosted(ctx context.Context, arg MarkRunPostedParams) error
 	// What the last comparison of an invoice is worth by now. It describes the invoice if that has

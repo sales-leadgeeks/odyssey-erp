@@ -76,12 +76,21 @@ func (r *Repository) InsertBoardPack(ctx context.Context, req CreateRequest) (Bo
 	if err != nil {
 		return BoardPack{}, err
 	}
-	return r.GetBoardPack(ctx, id)
+	return r.GetBoardPack(ctx, req.CompanyID, id)
 }
 
-// GetBoardPack fetches a record with template, company, and period metadata.
-func (r *Repository) GetBoardPack(ctx context.Context, id int64) (BoardPack, error) {
-	row, err := r.queries.GetBoardPack(ctx, id)
+// CompanyOfBoardPack returns whose a pack is that is known by its id alone.
+func (r *Repository) CompanyOfBoardPack(ctx context.Context, id int64) (int64, error) {
+	companyID, err := r.queries.CompanyOfBoardPack(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrBoardPackNotFound
+	}
+	return companyID, err
+}
+
+// GetBoardPack fetches a record of the company with template and period metadata.
+func (r *Repository) GetBoardPack(ctx context.Context, companyID, id int64) (BoardPack, error) {
+	row, err := r.queries.GetBoardPack(ctx, sqlc.GetBoardPackParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return BoardPack{}, ErrBoardPackNotFound
@@ -121,12 +130,12 @@ func (r *Repository) ListBoardPacks(ctx context.Context, filter ListFilter) ([]B
 }
 
 // MarkInProgress transitions a pending pack to in-progress.
-func (r *Repository) MarkInProgress(ctx context.Context, id int64) error {
-	return r.queries.MarkInProgress(ctx, id)
+func (r *Repository) MarkInProgress(ctx context.Context, companyID, id int64) error {
+	return r.queries.MarkInProgress(ctx, sqlc.MarkInProgressParams{CompanyID: companyID, ID: id})
 }
 
 // MarkReady stores the file artefact metadata and marks the pack as ready.
-func (r *Repository) MarkReady(ctx context.Context, id int64, filePath string, fileSize int64, pageCount *int, generatedAt time.Time, metadata map[string]any) error {
+func (r *Repository) MarkReady(ctx context.Context, companyID, id int64, filePath string, fileSize int64, pageCount *int, generatedAt time.Time, metadata map[string]any) error {
 	meta := mergeMetadata(metadata)
 	payload, err := json.Marshal(meta)
 	if err != nil {
@@ -134,6 +143,7 @@ func (r *Repository) MarkReady(ctx context.Context, id int64, filePath string, f
 	}
 
 	return r.queries.MarkReady(ctx, sqlc.MarkReadyParams{
+		CompanyID:   companyID,
 		ID:          id,
 		FilePath:    pgtype.Text{String: filePath, Valid: true},
 		FileSize:    int8FromInt64(fileSize),
@@ -144,8 +154,9 @@ func (r *Repository) MarkReady(ctx context.Context, id int64, filePath string, f
 }
 
 // MarkFailed captures the error message and switches the status to failed.
-func (r *Repository) MarkFailed(ctx context.Context, id int64, msg string) error {
+func (r *Repository) MarkFailed(ctx context.Context, companyID, id int64, msg string) error {
 	return r.queries.MarkFailed(ctx, sqlc.MarkFailedParams{
+		CompanyID:    companyID,
 		ID:           id,
 		ErrorMessage: pgtype.Text{String: truncateError(msg), Valid: true},
 	})
@@ -167,9 +178,9 @@ func (r *Repository) GetCompany(ctx context.Context, id int64) (Company, error) 
 	}, nil
 }
 
-// GetPeriod returns accounting period metadata by id.
-func (r *Repository) GetPeriod(ctx context.Context, id int64) (Period, error) {
-	row, err := r.queries.GetPeriod(ctx, id)
+// GetPeriod returns the metadata of an accounting period of the company.
+func (r *Repository) GetPeriod(ctx context.Context, companyID, id int64) (Period, error) {
+	row, err := r.queries.GetPeriod(ctx, sqlc.GetPeriodParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Period{}, ErrPeriodNotFound

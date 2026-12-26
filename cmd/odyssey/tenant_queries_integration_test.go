@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/boardpack"
+	periodclose "github.com/odyssey-erp/odyssey-erp/internal/close"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
@@ -92,6 +94,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		forecastLookups(pool),
 		periodLookups(pool),
 		connectionLookups(pool),
+		closingLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -196,6 +199,45 @@ func connectionLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "bank account of a feed", table: "bank_accounts", call: found(feeds.GetBankAccount)},
 	}
 }
+
+func closingLookups(pool *pgxpool.Pool) []ownedLookup {
+	runs, packs := periodclose.NewRepository(pool), boardpack.NewRepository(pool)
+	// inTx runs what needs a transaction in one of its own, and keeps it, so that a change shows.
+	inTx := func(call func(ctx context.Context, tx pgx.Tx, company, id int64) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return call(ctx, tx, company, id) })
+		}
+	}
+	return []ownedLookup{
+		{name: "month", table: "accounting_periods", call: found(runs.LoadPeriod)},
+		{name: "month locked", table: "accounting_periods", call: inTx(func(ctx context.Context, tx pgx.Tx, company, id int64) error {
+			_, err := runs.LoadPeriodForUpdate(ctx, tx, company, id)
+			return err
+		})},
+		{name: "month closed", table: "accounting_periods", where: "status = 'OPEN'", changes: true, call: inTx(func(ctx context.Context, tx pgx.Tx, company, id int64) error {
+			return runs.UpdatePeriodStatus(ctx, tx, company, id, periodclose.PeriodStatusSoftClosed, 1)
+		})},
+		{name: "close run", table: "period_close_runs", call: found(runs.LoadCloseRunWithChecklist)},
+		{name: "close run locked", table: "period_close_runs", call: inTx(func(ctx context.Context, tx pgx.Tx, company, id int64) error {
+			_, err := runs.LoadCloseRunForUpdate(ctx, tx, company, id)
+			return err
+		})},
+		{name: "close run status", table: "period_close_runs", changes: true, call: inTx(func(ctx context.Context, tx pgx.Tx, company, id int64) error {
+			return runs.UpdateRunStatus(ctx, tx, company, id, periodclose.RunStatusCompleted)
+		})},
+		{name: "board pack", table: "board_packs", call: found(packs.GetBoardPack)},
+		{name: "board pack begun", table: "board_packs", insert: boardPack, where: "status = 'PENDING'", changes: true, call: packs.MarkInProgress},
+		{name: "board pack ready", table: "board_packs", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return packs.MarkReady(ctx, company, id, "/suite.pdf", 1, nil, time.Now(), nil)
+		}},
+		{name: "board pack failed", table: "board_packs", changes: true, call: func(ctx context.Context, company, id int64) error {
+			return packs.MarkFailed(ctx, company, id, "suite")
+		}},
+		{name: "month of a board pack", table: "accounting_periods", call: found(packs.GetPeriod)},
+	}
+}
+
+const boardPack = `INSERT INTO board_packs(company_id, period_id, template_id) SELECT p.company_id, p.id, t.id FROM accounting_periods p, board_pack_templates t LIMIT 1`
 
 // TestRealisticMonthsOfOthersServeACompanyWithoutThem: a company that keeps no months compares
 // and eliminates the months of the ledger that others keep, and is offered no more than it can

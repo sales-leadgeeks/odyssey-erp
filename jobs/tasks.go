@@ -237,6 +237,7 @@ type VarianceSnapshotPayload struct {
 
 // BoardPackPayload points to the board pack record that should be generated.
 type BoardPackPayload struct {
+	CompanyID   int64 `json:"company_id,omitempty"` // 0 in tasks of a release that did not name it
 	BoardPackID int64 `json:"board_pack_id"`
 }
 
@@ -253,11 +254,11 @@ func NewVarianceSnapshotTask(snapshotID int64) (*asynq.Task, error) {
 }
 
 // NewBoardPackTask enqueues a board pack generation job.
-func NewBoardPackTask(boardPackID int64) (*asynq.Task, error) {
-	if boardPackID == 0 {
-		return nil, fmt.Errorf("jobs: board pack id required")
+func NewBoardPackTask(companyID, boardPackID int64) (*asynq.Task, error) {
+	if companyID == 0 || boardPackID == 0 {
+		return nil, fmt.Errorf("jobs: company and board pack id required")
 	}
-	body, err := json.Marshal(BoardPackPayload{BoardPackID: boardPackID})
+	body, err := json.Marshal(BoardPackPayload{CompanyID: companyID, BoardPackID: boardPackID})
 	if err != nil {
 		return nil, err
 	}

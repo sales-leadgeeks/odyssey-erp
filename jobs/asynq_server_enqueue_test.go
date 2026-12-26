@@ -32,7 +32,7 @@ func TestFinanceEnqueueMethodsFailClosedWithoutQueueClient(t *testing.T) {
 		{
 			name: "board pack",
 			call: func(client *Client) error {
-				_, err := client.EnqueueBoardPack(ctx, 7)
+				_, err := client.EnqueueBoardPack(ctx, 1, 7)
 				return err
 			},
 		},
@@ -68,10 +68,10 @@ func TestFinanceEnqueueMethodsDeduplicateResourceTasks(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, duplicateVariance)
 
-	boardPack, err := client.EnqueueBoardPack(context.Background(), 9)
+	boardPack, err := client.EnqueueBoardPack(context.Background(), 1, 9)
 	require.NoError(t, err)
 	require.NotNil(t, boardPack)
-	duplicateBoardPack, err := client.EnqueueBoardPack(context.Background(), 9)
+	duplicateBoardPack, err := client.EnqueueBoardPack(context.Background(), 1, 9)
 	require.NoError(t, err)
 	require.Nil(t, duplicateBoardPack)
 

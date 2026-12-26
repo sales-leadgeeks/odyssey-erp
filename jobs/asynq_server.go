@@ -226,8 +226,8 @@ func (c *Client) EnqueueVarianceSnapshot(ctx context.Context, snapshotID int64) 
 
 // EnqueueBoardPack enqueues a board pack generation task with a stable task
 // ID; a duplicate enqueue while the task exists returns (nil, nil).
-func (c *Client) EnqueueBoardPack(ctx context.Context, boardPackID int64) (*asynq.TaskInfo, error) {
-	task, err := NewBoardPackTask(boardPackID)
+func (c *Client) EnqueueBoardPack(ctx context.Context, companyID, boardPackID int64) (*asynq.TaskInfo, error) {
+	task, err := NewBoardPackTask(companyID, boardPackID)
 	if err != nil {
 		return nil, err
 	}

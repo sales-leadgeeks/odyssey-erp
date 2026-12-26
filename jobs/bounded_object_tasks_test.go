@@ -32,7 +32,7 @@ func TestBoundedObjectTaskProducers(t *testing.T) {
 		{
 			name: "board pack",
 			enqueue: func(c *Client, id int64) (*asynq.TaskInfo, error) {
-				return c.EnqueueBoardPack(context.Background(), id)
+				return c.EnqueueBoardPack(context.Background(), 1, id)
 			},
 			taskID:   BoardPackTaskID,
 			wantID:   "board-pack:42",
@@ -102,7 +102,7 @@ func TestWorkerArchivesMissingBoardPackWithoutRetry(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- worker.Run(ctx) }()
 
-	_, err = client.EnqueueBoardPack(ctx, 77)
+	_, err = client.EnqueueBoardPack(ctx, 1, 77)
 	require.NoError(t, err)
 
 	inspector := asynq.NewInspector(redisOpts)

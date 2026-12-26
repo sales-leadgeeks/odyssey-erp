@@ -115,9 +115,9 @@ func (r *Repository) ListPeriods(ctx context.Context, companyID int64, limit, of
 	return periods, nil
 }
 
-// LoadPeriod fetches a single period by its accounting_periods.id.
-func (r *Repository) LoadPeriod(ctx context.Context, id int64) (Period, error) {
-	row, err := r.queries.LoadPeriod(ctx, id)
+// LoadPeriod fetches a period of the company by its accounting_periods.id.
+func (r *Repository) LoadPeriod(ctx context.Context, companyID, id int64) (Period, error) {
+	row, err := r.queries.LoadPeriod(ctx, sqlc.LoadPeriodParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Period{}, ErrPeriodNotFound
@@ -129,9 +129,9 @@ func (r *Repository) LoadPeriod(ctx context.Context, id int64) (Period, error) {
 
 // LoadPeriodForUpdate locks a period row.
 // Explicit tx usage requires we use q.WithTx(tx) or create new queries from tx.
-func (r *Repository) LoadPeriodForUpdate(ctx context.Context, tx pgx.Tx, id int64) (Period, error) {
+func (r *Repository) LoadPeriodForUpdate(ctx context.Context, tx pgx.Tx, companyID, id int64) (Period, error) {
 	q := sqlc.New(tx)
-	row, err := q.LoadPeriodForUpdate(ctx, id)
+	row, err := q.LoadPeriodForUpdate(ctx, sqlc.LoadPeriodForUpdateParams{CompanyID: companyID, ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Period{}, ErrPeriodNotFound
 	}
@@ -206,12 +206,13 @@ func (r *Repository) DeletePeriod(ctx context.Context, tx pgx.Tx, period Period)
 
 // UpdatePeriodStatus changes the state of a month for its company. Postings that are under way hold the
 // month of the ledger; it is written first, so that this waits for them.
-func (r *Repository) UpdatePeriodStatus(ctx context.Context, tx pgx.Tx, periodID int64, status PeriodStatus, actorID int64) error {
+func (r *Repository) UpdatePeriodStatus(ctx context.Context, tx pgx.Tx, companyID, periodID int64, status PeriodStatus, actorID int64) error {
 	q := sqlc.New(tx)
 	if err := q.TouchLedgerMonth(ctx, periodID); err != nil {
 		return err
 	}
 	return q.UpdateAccountingPeriodStatus(ctx, sqlc.UpdateAccountingPeriodStatusParams{
+		CompanyID:    companyID,
 		ID:           periodID,
 		Status:       sqlc.AccountingPeriodStatus(status),
 		SoftClosedBy: int8FromInt64(actorID),
@@ -291,8 +292,8 @@ func (r *Repository) InsertChecklistItems(ctx context.Context, tx pgx.Tx, runID 
 }
 
 // LoadCloseRun fetches a run without checklist details.
-func (r *Repository) LoadCloseRun(ctx context.Context, id int64) (CloseRun, error) {
-	row, err := r.queries.LoadCloseRun(ctx, id)
+func (r *Repository) LoadCloseRun(ctx context.Context, companyID, id int64) (CloseRun, error) {
+	row, err := r.queries.LoadCloseRun(ctx, sqlc.LoadCloseRunParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		return CloseRun{}, err
 	}
@@ -300,9 +301,9 @@ func (r *Repository) LoadCloseRun(ctx context.Context, id int64) (CloseRun, erro
 }
 
 // LoadCloseRunForUpdate locks the run row for state transitions.
-func (r *Repository) LoadCloseRunForUpdate(ctx context.Context, tx pgx.Tx, id int64) (CloseRun, error) {
+func (r *Repository) LoadCloseRunForUpdate(ctx context.Context, tx pgx.Tx, companyID, id int64) (CloseRun, error) {
 	q := sqlc.New(tx)
-	row, err := q.LoadCloseRunForUpdate(ctx, id)
+	row, err := q.LoadCloseRunForUpdate(ctx, sqlc.LoadCloseRunForUpdateParams{CompanyID: companyID, ID: id})
 	if err != nil {
 		return CloseRun{}, err
 	}
@@ -310,8 +311,8 @@ func (r *Repository) LoadCloseRunForUpdate(ctx context.Context, tx pgx.Tx, id in
 }
 
 // LoadCloseRunWithChecklist returns a run with checklist items.
-func (r *Repository) LoadCloseRunWithChecklist(ctx context.Context, id int64) (CloseRun, error) {
-	run, err := r.LoadCloseRun(ctx, id)
+func (r *Repository) LoadCloseRunWithChecklist(ctx context.Context, companyID, id int64) (CloseRun, error) {
+	run, err := r.LoadCloseRun(ctx, companyID, id)
 	if err != nil {
 		return CloseRun{}, err
 	}
@@ -375,11 +376,12 @@ func (r *Repository) CancelRun(ctx context.Context, tx pgx.Tx, companyID, runID 
 }
 
 // UpdateRunStatus sets the run status and completion timestamp.
-func (r *Repository) UpdateRunStatus(ctx context.Context, tx pgx.Tx, runID int64, status RunStatus) error {
+func (r *Repository) UpdateRunStatus(ctx context.Context, tx pgx.Tx, companyID, runID int64, status RunStatus) error {
 	q := sqlc.New(tx)
 	return openRunError(q.UpdateRunStatus(ctx, sqlc.UpdateRunStatusParams{
-		ID:     runID,
-		Status: sqlc.PeriodCloseRunStatus(status),
+		CompanyID: companyID,
+		ID:        runID,
+		Status:    sqlc.PeriodCloseRunStatus(status),
 	}))
 }
 

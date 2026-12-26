@@ -54,7 +54,7 @@ func (j *Job) Handle(ctx context.Context, task *asynq.Task) error {
 	if payload.BoardPackID == 0 {
 		return asynq.SkipRetry
 	}
-	pack, err := j.service.Get(ctx, payload.BoardPackID)
+	pack, err := j.service.GetQueued(ctx, payload.CompanyID, payload.BoardPackID)
 	if err != nil {
 		if errors.Is(err, ErrBoardPackNotFound) {
 			return asynq.SkipRetry
@@ -64,9 +64,9 @@ func (j *Job) Handle(ctx context.Context, task *asynq.Task) error {
 	if pack.Status == StatusReady {
 		return nil
 	}
-	if err := j.service.MarkInProgress(ctx, pack.ID); err != nil {
+	if err := j.service.MarkInProgress(ctx, pack.CompanyID, pack.ID); err != nil {
 		if errors.Is(err, ErrInvalidStatus) {
-			current, loadErr := j.service.Get(ctx, pack.ID)
+			current, loadErr := j.service.Get(ctx, pack.CompanyID, pack.ID)
 			if loadErr == nil && (current.Status == StatusInProgress || current.Status == StatusReady) {
 				return nil
 			}
@@ -75,17 +75,17 @@ func (j *Job) Handle(ctx context.Context, task *asynq.Task) error {
 	}
 	data, err := j.builder.Build(ctx, pack)
 	if err != nil {
-		_ = j.service.MarkFailed(ctx, pack.ID, err.Error())
+		_ = j.service.MarkFailed(ctx, pack.CompanyID, pack.ID, err.Error())
 		return err
 	}
 	rendered, err := j.renderer.Render(ctx, data)
 	if err != nil {
-		_ = j.service.MarkFailed(ctx, pack.ID, err.Error())
+		_ = j.service.MarkFailed(ctx, pack.CompanyID, pack.ID, err.Error())
 		return err
 	}
 	path, err := j.storage.Save(ctx, pack.ID, rendered.PDF)
 	if err != nil {
-		_ = j.service.MarkFailed(ctx, pack.ID, err.Error())
+		_ = j.service.MarkFailed(ctx, pack.CompanyID, pack.ID, err.Error())
 		return err
 	}
 	meta := map[string]any{}
