@@ -4,12 +4,18 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 )
 
 func main() {
+	if err := signin.DemonstrationData(os.Getenv("APP_ENV")); err != nil {
+		log.Fatal(err)
+	}
 	startTime := time.Now()
 	dsn := Getenv("PG_DSN", "postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable")
 	ctx := context.Background()

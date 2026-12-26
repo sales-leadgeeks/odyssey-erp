@@ -14,11 +14,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"golang.org/x/crypto/bcrypt"
 )
 
 func main() {
+	if err := signin.DemonstrationData(os.Getenv("APP_ENV")); err != nil {
+		log.Fatal(err)
+	}
 	dsn := getenv("PG_DSN", "postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable")
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)

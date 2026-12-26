@@ -3,11 +3,18 @@ package companies
 import (
 	"strings"
 
+	"golang.org/x/text/currency"
+
 	internalShared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 func (s *Service) validate(c Company) error {
 	bad := internalShared.NewValidationError
+	if c.Currency != "" {
+		if _, err := currency.ParseISO(c.Currency); err != nil {
+			return bad("currency", "Mata uang ditulis dengan kode tiga huruf, seperti IDR / A currency is written with its code of three letters, such as IDR")
+		}
+	}
 	switch {
 	case strings.TrimSpace(c.Code) == "":
 		return bad("code", "Isi kode perusahaan / Enter the code of the company")

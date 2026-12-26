@@ -101,6 +101,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 		RefuseExpiredLots: r.PostFormValue("expired_lots") == "refuse",
 		ExpiryNoticeDays:  daysField(r, "expiry_notice_days"),
+
+		Currency: strings.ToUpper(strings.TrimSpace(r.PostFormValue("currency"))),
 	}
 
 	created, err := h.service.Create(r.Context(), company)

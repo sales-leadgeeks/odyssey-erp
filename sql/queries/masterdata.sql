@@ -65,13 +65,16 @@ WHERE id = $7 AND (company_id = @company_id::bigint OR company_id IS NULL);
 -- =============================================================================
 
 -- name: MdGetCompany :one
-SELECT id, code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days
+SELECT id, code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days, base_currency::text AS base_currency
 FROM companies WHERE id = $1;
 
 -- name: CreateCompany :one
-INSERT INTO companies (code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days)
-VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(ar_reminder_interval_days), COALESCE(sqlc.narg(fiscal_year_start_month)::smallint, 1), sqlc.arg(refuse_expired_lots), sqlc.narg(expiry_notice_days))
+INSERT INTO companies (code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days, base_currency)
+VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg(ar_reminder_interval_days), COALESCE(sqlc.narg(fiscal_year_start_month)::smallint, 1), sqlc.arg(refuse_expired_lots), sqlc.narg(expiry_notice_days), COALESCE(NULLIF(@base_currency::text, ''), 'IDR'))
 RETURNING id, code, name, address, tax_id, created_at, updated_at;
+
+-- name: AnyCompany :one
+SELECT EXISTS (SELECT 1 FROM companies);
 
 -- name: UpdateCompany :exec
 UPDATE companies 

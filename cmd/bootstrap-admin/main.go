@@ -8,9 +8,12 @@ import (
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/text/currency"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -51,6 +54,9 @@ func main() {
 
 	if err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
+		if err := firstCompany(ctx, q, os.Getenv); err != nil {
+			return err
+		}
 		return bootstrapAdmin(ctx, q, email, string(hash), *force)
 	}); err != nil {
 		log.Fatalf("bootstrap admin: %v", err)
@@ -102,6 +108,42 @@ func validateBootstrapInput(dsn, email, password string) error {
 	if len(password) < 12 {
 		return errors.New("BOOTSTRAP_ADMIN_PASSWORD must contain at least 12 characters")
 	}
+	if signin.Published(password) {
+		return errors.New("BOOTSTRAP_ADMIN_PASSWORD stands in the documentation, so everybody knows it")
+	}
+	return nil
+}
+
+// firstCompany makes the first company of an installation. Nobody can make it in the application, as nobody has a role
+// without a company; the others are made there.
+func firstCompany(ctx context.Context, q *sqlc.Queries, setting func(string) string) error {
+	there, err := q.AnyCompany(ctx)
+	if err != nil {
+		return fmt.Errorf("look for companies: %w", err)
+	}
+	code, name := strings.TrimSpace(setting("BOOTSTRAP_COMPANY_CODE")), strings.TrimSpace(setting("BOOTSTRAP_COMPANY_NAME"))
+	switch {
+	case there && code != "":
+		log.Println("there are companies already; BOOTSTRAP_COMPANY_CODE is not used")
+		return nil
+	case there:
+		return nil
+	case code == "" || name == "":
+		log.Println("there is no company yet, so that the administrator can open nothing: run this again with BOOTSTRAP_COMPANY_CODE and BOOTSTRAP_COMPANY_NAME")
+		return nil
+	}
+	money := strings.ToUpper(strings.TrimSpace(setting("BOOTSTRAP_COMPANY_CURRENCY")))
+	if money != "" {
+		if _, err := currency.ParseISO(money); err != nil {
+			return fmt.Errorf("BOOTSTRAP_COMPANY_CURRENCY: %w", err)
+		}
+	}
+	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
+	company, err := q.CreateCompany(ctx, sqlc.CreateCompanyParams{Code: code, Name: name, CreatedAt: now, UpdatedAt: now, BaseCurrency: money})
+	if err != nil {
+		return fmt.Errorf("make the first company: %w", err)
+	}
+	log.Printf("the first company, %s, is made", company.Name)
 	return nil
 }
 

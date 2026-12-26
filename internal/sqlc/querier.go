@@ -51,6 +51,7 @@ type Querier interface {
 	AddToLot(ctx context.Context, arg AddToLotParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
+	AnyCompany(ctx context.Context) (bool, error)
 	AreAllReviewStepsApproved(ctx context.Context, arg AreAllReviewStepsApprovedParams) (bool, error)
 	AskSupplier(ctx context.Context, arg AskSupplierParams) (int64, error)
 	AskedOnce(ctx context.Context, arg AskedOnceParams) (bool, error)

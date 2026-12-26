@@ -124,6 +124,7 @@ func (r *repository) Get(ctx context.Context, id int64) (Company, error) {
 		Address: row.Address,
 		TaxID:   row.TaxID,
 
+		Currency:        row.BaseCurrency,
 		ARReminderDays:  int(row.ArReminderIntervalDays.Int32),
 		FiscalYearStart: int(row.FiscalYearStartMonth),
 
@@ -151,12 +152,13 @@ func (r *repository) Create(ctx context.Context, company Company) (Company, erro
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	row, err := r.queries.WithTx(tx).CreateCompany(ctx, sqlc.CreateCompanyParams{
-		Code:      company.Code,
-		Name:      company.Name,
-		Address:   company.Address,
-		TaxID:     company.TaxID,
-		CreatedAt: pgtype.Timestamptz{Time: now, Valid: true},
-		UpdatedAt: pgtype.Timestamptz{Time: now, Valid: true},
+		Code:         company.Code,
+		Name:         company.Name,
+		Address:      company.Address,
+		TaxID:        company.TaxID,
+		BaseCurrency: company.Currency,
+		CreatedAt:    pgtype.Timestamptz{Time: now, Valid: true},
+		UpdatedAt:    pgtype.Timestamptz{Time: now, Valid: true},
 
 		ArReminderIntervalDays: days(company.ARReminderDays),
 		RefuseExpiredLots:      company.RefuseExpiredLots,

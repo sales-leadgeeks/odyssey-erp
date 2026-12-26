@@ -3,6 +3,7 @@
 ## Default Test Account
 
 Odyssey ERP sudah menyediakan akun test default yang dibuat melalui script seed.
+Hanya untuk pengembangan: `make seed` menolak `APP_ENV` lain, dan password ini tidak membuka apa pun di produksi.
 
 ### Admin Account
 

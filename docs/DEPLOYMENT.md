@@ -382,16 +382,32 @@ psql $PG_DSN -c "SELECT * FROM pg_indexes WHERE schemaname = 'public';"
 # etc.
 ```
 
-### 4. Load Initial Data
+### 4. The first administrator and the first company
+
+Nobody can do anything without a role in a company, so the first of both come from the server. Run this once after the
+migrations, with the program of the release:
 
 ```bash
-# Create default master data
-make seed-production
-
-# Verify data loaded
-psql $PG_DSN -c "SELECT COUNT(*) as company_count FROM companies;"
-psql $PG_DSN -c "SELECT COUNT(*) as warehouse_count FROM warehouses;"
+PG_DSN=... BOOTSTRAP_ADMIN_EMAIL=person@example.com BOOTSTRAP_ADMIN_PASSWORD=... \
+  BOOTSTRAP_COMPANY_CODE=MAJU BOOTSTRAP_COMPANY_NAME='PT Maju Bersama' \
+  /opt/odyssey/current/bootstrap-admin
 ```
+
+The password has at least 12 characters; put it into the environment from a file or a prompt, not into the history of the shell.
+`BOOTSTRAP_COMPANY_CURRENCY` is the currency of the books, `IDR` if it is left out; it cannot be changed later. Then sign in and,
+in this order:
+
+1. `/accounting/coa`: the chart of accounts, with the names and numbers that your accountant uses.
+2. `/accounting/account-mappings`: which of them automatic journals use. What has no account yet is refused with a sentence.
+3. `/accounting/periods`: the months in which you book. `/tax/settings` and `/masterdata/taxes`: the rates that apply to you. None
+   is assumed.
+4. `/masterdata/branches`, `/masterdata/warehouses`, `/masterdata/units`, then products, customers and suppliers.
+5. `/users/new` for the people, with roles of `/access/templates`. Set `WORKER_SYSTEM_USER_ID` to an account that nobody uses.
+
+More companies are made at `/masterdata/companies/new`; whoever makes one has the same roles in it.
+
+The demonstration data (`make seed`) is for development only: it brings accounts whose passwords stand in this documentation. It
+refuses any `APP_ENV` but `development` and `test`, and in production those passwords open nothing.
 
 ---
 
