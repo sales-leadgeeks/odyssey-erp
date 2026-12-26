@@ -58,11 +58,38 @@ func (f *httpSuite) balance(account int64) int64 {
 // waitForLock returns once somebody waits for a row that another holds.
 func (f *httpSuite) waitForLock() {
 	f.t.Helper()
+	f.waitForLocks(1)
+}
+
+// waitForLocks returns once so many wait for rows that others hold.
+func (f *httpSuite) waitForLocks(n int) {
+	f.t.Helper()
 	require.Eventually(f.t, func() bool {
-		var waiting bool
-		err := f.pool.QueryRow(f.t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')`).Scan(&waiting)
-		return err == nil && waiting
+		var waiting int
+		err := f.pool.QueryRow(f.t.Context(), `SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&waiting)
+		return err == nil && waiting >= n
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// hold runs a statement in a transaction that stays open, with its locks, until the function that it returns is called.
+func (f *httpSuite) hold(query string, args ...any) (commit func()) {
+	f.t.Helper()
+	tx, err := f.pool.Begin(f.t.Context())
+	require.NoError(f.t, err)
+	f.t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	_, err = tx.Exec(f.t.Context(), query, args...)
+	require.NoError(f.t, err)
+	return func() { require.NoError(f.t, tx.Commit(f.t.Context())) }
+}
+
+// ask sends a form while the test goes on, and gives the page with the answer when it is there.
+func ask(c *sweepClient, path string, form url.Values) <-chan string {
+	answer := make(chan string, 1)
+	go func() {
+		_, said := c.tell(path, form)
+		answer <- said
+	}()
+	return answer
 }
 
 // atOnce sends the same request from two sessions at the same time and returns

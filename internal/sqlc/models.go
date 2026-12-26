@@ -6801,6 +6801,7 @@ type WorkOrderSparePart struct {
 	ReturnedQuantity pgtype.Numeric     `json:"returned_quantity"`
 	ProductID        pgtype.Int8        `json:"product_id"`
 	WarehouseID      pgtype.Int8        `json:"warehouse_id"`
+	Movement         pgtype.Text        `json:"movement"`
 }
 
 type WorkOrderTask struct {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
@@ -33,22 +34,41 @@ func (h *Handler) TakeFromDevices(sensors *cmms.Service, equipment *qms.Service)
 	h.sensors, h.equipment = sensors, equipment
 }
 
+// Each item is read by itself, and each of its fields: what is of another kind than it should be is missing, so that one
+// item is refused, with its position and key, and not all of them.
+type (
+	readingItem struct {
+		Sensor json.RawMessage `json:"sensor"`
+		Key    json.RawMessage `json:"key"`
+		At     json.RawMessage `json:"at"`
+		Value  json.RawMessage `json:"value"`
+	}
+	resultItem struct {
+		Equipment json.RawMessage `json:"equipment"`
+		Key       json.RawMessage `json:"key"`
+		At        json.RawMessage `json:"at"`
+		Serial    json.RawMessage `json:"serial"`
+		Test      json.RawMessage `json:"test"`
+		Pass      json.RawMessage `json:"pass"`
+		Data      json.RawMessage `json:"data"`
+	}
+)
+
 func (h *Handler) takeReadings(w http.ResponseWriter, r *http.Request) {
 	var sent struct {
-		Readings []struct {
-			Sensor string          `json:"sensor"`
-			Key    string          `json:"key"`
-			At     string          `json:"at"`
-			Value  json.RawMessage `json:"value"`
-		} `json:"readings"`
+		Readings []json.RawMessage `json:"readings"`
 	}
 	company, ok := h.fromDevice(w, r, ScopeReadings, &sent, func() int { return len(sent.Readings) })
 	if !ok {
 		return
 	}
 	readings := make([]cmms.DeviceReading, len(sent.Readings))
-	for i, one := range sent.Readings {
-		readings[i] = cmms.DeviceReading{Sensor: one.Sensor, Key: one.Key, At: deviceTime(one.At), Value: deviceNumber(one.Value)}
+	for i, raw := range sent.Readings {
+		one := field[readingItem](raw)
+		readings[i] = cmms.DeviceReading{Sensor: field[string](one.Sensor), Key: deviceKey(one.Key), At: deviceTime(one.At), Value: math.NaN()}
+		if value := field[*float64](one.Value); value != nil {
+			readings[i].Value = *value
+		}
 	}
 	delivery, err := h.sensors.TakeReadings(r.Context(), company, readings)
 	answerDevice(w, delivery, err)
@@ -56,23 +76,18 @@ func (h *Handler) takeReadings(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) takeResults(w http.ResponseWriter, r *http.Request) {
 	var sent struct {
-		Results []struct {
-			Equipment int64           `json:"equipment"`
-			Key       string          `json:"key"`
-			At        string          `json:"at"`
-			Serial    string          `json:"serial"`
-			Test      string          `json:"test"`
-			Pass      *bool           `json:"pass"`
-			Data      json.RawMessage `json:"data"`
-		} `json:"results"`
+		Results []json.RawMessage `json:"results"`
 	}
 	company, ok := h.fromDevice(w, r, ScopeResults, &sent, func() int { return len(sent.Results) })
 	if !ok {
 		return
 	}
 	results := make([]qms.DeviceResult, len(sent.Results))
-	for i, one := range sent.Results {
-		results[i] = qms.DeviceResult{Equipment: one.Equipment, Key: one.Key, At: deviceTime(one.At), Serial: one.Serial, Test: one.Test, Pass: one.Pass, Data: strings.ToValidUTF8(string(one.Data), "?")}
+	for i, raw := range sent.Results {
+		one := field[resultItem](raw)
+		var data bytes.Buffer // without blanks, which make no other result of it
+		_ = json.Compact(&data, one.Data)
+		results[i] = qms.DeviceResult{Equipment: field[int64](one.Equipment), Key: deviceKey(one.Key), At: deviceTime(one.At), Serial: field[string](one.Serial), Test: field[string](one.Test), Pass: field[*bool](one.Pass), Data: strings.ToValidUTF8(data.String(), "?")}
 	}
 	delivery, err := h.equipment.TakeResults(r.Context(), company, results)
 	answerDevice(w, delivery, err)
@@ -124,24 +139,32 @@ func answerDevice(w http.ResponseWriter, delivery shared.Delivery, err error) {
 	writeJSON(w, status, delivery)
 }
 
-// deviceTime is zero for what is no time, and deviceNumber none for what is no number, so that one item of a delivery is
-// refused and not all of them.
-func deviceTime(text string) time.Time {
-	at, _ := time.Parse(time.RFC3339, text)
-	return at
+// field reads a value of JSON, and is empty for one of another kind.
+func field[T any](raw json.RawMessage) T {
+	var value T
+	if err := json.Unmarshal(raw, &value); err != nil {
+		var none T
+		return none
+	}
+	return value
 }
 
-func deviceNumber(raw json.RawMessage) float64 {
-	var value *float64
-	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
-		return math.NaN()
+// deviceKey is a text. A counter may come as a number, and is the text of it then.
+func deviceKey(raw json.RawMessage) string {
+	if number := field[json.Number](raw); number != "" && raw[0] != '"' {
+		return number.String()
 	}
-	return *value
+	return field[string](raw)
+}
+
+func deviceTime(raw json.RawMessage) time.Time {
+	at, _ := time.Parse(time.RFC3339, field[string](raw)) // zero for what is no time
+	return at
 }
 
 // deviceOperation describes a route of the devices in the API description.
 func deviceOperation(scope, list, title string, required []string, fields map[string]any) map[string]any {
-	fields["key"] = map[string]any{"type": "string", "maxLength": 100, "description": "Of the device, the same whenever it sends this item: stored once"}
+	fields["key"] = map[string]any{"oneOf": []map[string]any{{"type": "string", "maxLength": 100}, {"type": "number"}}, "description": "Of the device, the same whenever it sends this item: stored once. A number is the text of it. With other content, the item is refused"}
 	fields["at"] = map[string]any{"type": "string", "format": "date-time", "description": "Time of the measurement, not in the future"}
 	answer := func(text string) map[string]string { return map[string]string{"description": text} }
 	return map[string]any{"post": map[string]any{

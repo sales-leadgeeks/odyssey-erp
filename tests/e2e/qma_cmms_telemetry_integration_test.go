@@ -6,16 +6,17 @@ import (
 	"context"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 )
 
-// TestQMACMMSTelemetryAudited checks that registering an IoT sensor, setting
-// its limits, creating a predictive model and dealing with an alert each write
-// one audit_logs row carrying the actor. Readings, and the alerts that they
-// raise, are measurements and write none: a sensor would flood the trail.
+// TestQMACMMSTelemetryAudited checks that registering an IoT sensor,
+// recording an IoT reading, creating a predictive model and opening a
+// predictive alert each write one audit_logs row carrying the actor, when a
+// person does it. What a device sends writes none: it would flood the trail.
 func TestQMACMMSTelemetryAudited(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newRC11CMMSHarness(t, p, f)
@@ -39,24 +40,48 @@ func TestQMACMMSTelemetryAudited(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, audited(cmms.AuditEntityIoTSensor, "create", sensor.ID), "IoT sensor audited")
 
-	limit := 1000.0
-	require.NoError(t, h.svc.SetLimits(ctx, f.CompanyID, sensor.ID, f.AdminID, "", cmms.Limits{AlarmHigh: &limit}))
-	require.Equal(t, 1, audited(cmms.AuditEntityIoTSensor, "limits", sensor.ID), "limits audited")
-
-	before := h.count(`SELECT COUNT(*) FROM audit_logs`)
-	reading, err := h.svc.RecordIoTReading(ctx, cmms.IoTReading{CompanyID: f.CompanyID, SensorID: sensor.ID, Value: limit + 1}, f.AdminID)
+	reading, err := h.svc.RecordIoTReading(ctx, cmms.IoTReading{
+		CompanyID: f.CompanyID, SensorID: sensor.ID, Value: 1001,
+	}, f.AdminID)
 	require.NoError(t, err)
-	require.NotZero(t, reading.ID)
-	var alertID int64
-	require.NoError(t, p.QueryRow(ctx, `SELECT id FROM cmms_predictive_alerts WHERE sensor_id=$1 AND resolved_at IS NULL`, sensor.ID).Scan(&alertID), "alert opened for the sensor")
+	require.Equal(t, 1, audited(cmms.AuditEntityIoTReading, "create", reading.ID), "IoT reading audited")
 
-	// An evaluation finds the alert already open.
+	// Behind the back of the service, which would raise the alert with the limit.
+	_, err = p.Exec(ctx, `UPDATE cmms_iot_sensors SET warning_high=1000 WHERE id=$1`, sensor.ID)
+	require.NoError(t, err)
+	before := h.count(`SELECT COUNT(*) FROM audit_logs WHERE entity=$1`, cmms.AuditEntityPredictiveAlert)
 	alerts, err := h.svc.EvaluatePredictiveAlertsBatch(ctx, f.CompanyID, f.AdminID)
 	require.NoError(t, err)
-	require.Empty(t, alerts)
-	require.Equal(t, before, h.count(`SELECT COUNT(*) FROM audit_logs`), "measurements are no changes that somebody makes")
+	var alertID int64
+	for _, a := range alerts {
+		if a.SensorID != nil && *a.SensorID == sensor.ID {
+			alertID = a.ID
+		}
+	}
+	require.NotZero(t, alertID, "alert opened for the sensor")
+	require.Equal(t, 1, audited(cmms.AuditEntityPredictiveAlert, "create", alertID), "predictive alert audited")
 
+	// A second evaluation finds the alert already open and writes no audit row.
+	_, err = h.svc.EvaluatePredictiveAlertsBatch(ctx, f.CompanyID, f.AdminID)
+	require.NoError(t, err)
+	require.Equal(t, before+len(alerts), h.count(`SELECT COUNT(*) FROM audit_logs WHERE entity=$1`, cmms.AuditEntityPredictiveAlert))
+
+	// Limits, what a person's reading makes of the alert, and dealing with it.
+	warning, alarm := 1000.0, 2000.0
+	require.NoError(t, h.svc.SetLimits(ctx, f.CompanyID, sensor.ID, f.AdminID, "", cmms.Limits{WarningHigh: &warning, AlarmHigh: &alarm}))
+	require.Equal(t, 1, audited(cmms.AuditEntityIoTSensor, "limits", sensor.ID), "limits audited")
+	_, err = h.svc.RecordIoTReading(ctx, cmms.IoTReading{CompanyID: f.CompanyID, SensorID: sensor.ID, Value: 2001}, f.AdminID)
+	require.NoError(t, err)
+	require.Equal(t, 1, audited(cmms.AuditEntityPredictiveAlert, "worse", alertID), "an alert that got worse audited")
 	_, err = h.svc.ResolveAlert(ctx, f.CompanyID, alertID, f.AdminID, false)
 	require.NoError(t, err)
 	require.Equal(t, 1, audited(cmms.AuditEntityPredictiveAlert, "resolve", alertID), "dealing with the alert audited")
+
+	// A device leaves nothing, whatever comes of it.
+	all := h.count(`SELECT COUNT(*) FROM audit_logs`)
+	delivery, err := h.svc.TakeReadings(ctx, f.CompanyID, []cmms.DeviceReading{{Sensor: sensor.SensorCode, Key: "1", Value: 3000, At: time.Now().Add(time.Second)}})
+	require.NoError(t, err)
+	require.Equal(t, 1, delivery.Stored)
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM cmms_predictive_alerts WHERE sensor_id=$1 AND resolved_at IS NULL`, sensor.ID))
+	require.Equal(t, all, h.count(`SELECT COUNT(*) FROM audit_logs`))
 }

@@ -104,7 +104,7 @@ func (s *Service) UpdateSparePart(ctx context.Context, id int64, in CreateSpareP
 
 // ScheduleSteps lists what every work order of a schedule starts with.
 func (s *Service) ScheduleSteps(ctx context.Context, companyID, scheduleID int64) ([]string, error) {
-	rows, err := s.pool().Query(ctx, `SELECT t.title FROM pm_schedules p JOIN task_template_steps t ON t.task_template_id=p.task_template_id WHERE p.id=$1 AND p.company_id=$2 ORDER BY t.sequence`, scheduleID, companyID)
+	rows, err := s.pool().Query(ctx, `SELECT BTRIM(t.title) FROM pm_schedules p JOIN task_template_steps t ON t.task_template_id=p.task_template_id WHERE p.id=$1 AND p.company_id=$2 ORDER BY t.sequence,t.id`, scheduleID, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +143,7 @@ func (s *Service) UpdatePMSchedule(ctx context.Context, id int64, in CreatePMSch
 	}
 	if in.Steps = cleanSteps(in.Steps); !slices.Equal(steps, in.Steps) {
 		// Another schedule may have the same template, so this one gets its own.
-		if in.TaskTemplateID, err = s.stepsTemplate(ctx, in.CompanyID, in.Name, in.Steps); err != nil {
+		if in.TaskTemplateID, err = s.stepsTemplate(ctx, in.CompanyID, in.Name, in.Steps, before.TaskTemplateID); err != nil {
 			return fmt.Errorf("cmms: steps of the schedule: %w", err)
 		}
 	}

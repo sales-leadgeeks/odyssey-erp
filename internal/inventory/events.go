@@ -16,9 +16,11 @@ type AdjustmentPostedEvent struct {
 	BalanceQty, BalanceCost float64
 	// CostBefore is the average cost before the movement.
 	CostBefore float64
-	PostedAt   time.Time
-	RefModule  string
-	RefID      string
+	// LedgerAmount is that of AdjustmentInput.
+	LedgerAmount *float64
+	PostedAt     time.Time
+	RefModule    string
+	RefID        string
 	// ActorID is the user who posted the movement (AdjustmentInput.ActorID).
 	// A journal posted on the caller's transaction records it as posted_by
 	// and as the actor of its in-transaction audit row.

@@ -220,9 +220,11 @@ type WorkOrderSparePart struct {
 	IssuedAt    *time.Time
 	IssuedBy    *int64
 	CreatedAt   time.Time
-	// ProductID and WarehouseID are the stock that it left when it was issued, nil when no stock moved.
+	// ProductID and WarehouseID are the stock that it left when it was issued, nil when no stock moved, and Movement
+	// is the code of the movement.
 	ProductID   *int64
 	WarehouseID *int64
+	Movement    string
 	Stocked     bool // the part is linked to a product and a warehouse now
 }
 
@@ -440,4 +442,5 @@ type PredictiveAlert struct {
 	Severity    string // WARNING, CRITICAL
 	Description string
 	GeneratedAt time.Time // when it was measured
+	Worse       bool      `json:"-"` // it was open as a warning before
 }

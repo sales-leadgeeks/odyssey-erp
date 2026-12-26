@@ -1,6 +1,8 @@
 package shared
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -21,9 +23,14 @@ type Refusal struct {
 	Reason   string `json:"reason"`
 }
 
-// Refuse adds an item that was not stored.
+// KeyTaken is why something with a key that was used for something else is refused: it would be lost if it counted as
+// repeated.
+const KeyTaken = "key belongs to another item that was sent before, and that one stays: use a new key"
+
+// Refuse adds an item that was not stored, in the order in which they were sent.
 func (d *Delivery) Refuse(position int, key, reason string) {
-	d.Refused = append(d.Refused, Refusal{position, strings.ToValidUTF8(key, "?"), reason})
+	at, _ := slices.BinarySearchFunc(d.Refused, position, func(r Refusal, position int) int { return cmp.Compare(r.Position, position) })
+	d.Refused = slices.Insert(d.Refused, at, Refusal{position, strings.ToValidUTF8(key, "?"), reason})
 }
 
 // maxClockAhead is how far the clock of a device may be ahead.

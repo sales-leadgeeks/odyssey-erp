@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,8 +120,141 @@ func TestReadingsBeyondALimitRaiseTheAlert(t *testing.T) {
 	require.Contains(t, html, "5.000 <span data-verbatim>°C</span>")
 	require.Contains(t, html, fmt.Sprintf(`<a href="/cmms/work-orders/%d">`, order))
 	require.Contains(t, viewer.do(http.MethodGet, "/cmms/sensors", nil, nil).Body.String(), `<a href="`+page+`">T-1</a>`)
-	require.Zero(t, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='cmms_iot_reading'`))
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='cmms_iot_reading' AND company_id=$1`, company), "a device sent them")
 	require.Equal(t, "create,limits,resolve", f.text(`SELECT STRING_AGG(DISTINCT action,',' ORDER BY action) FROM audit_logs WHERE entity IN ('cmms_iot_sensor','cmms_predictive_alert') AND company_id=$1`, company))
+}
+
+// watched is a sensor that raises alerts above 80 and 90, with somebody who looks after it and its device.
+type watched struct {
+	*httpSuite
+	sensor  int64
+	page    string
+	keeper  *sweepClient
+	machine device
+	sent    int
+}
+
+func newWatched(t *testing.T) *watched {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	f.user("keeper", company, "cmms.asset.view", "cmms.asset.manage", "cmms.work_order.execute")
+	asset := f.id(`INSERT INTO assets(company_id,code,name) VALUES($1,'KMP','Kompresor') RETURNING id`, company)
+	sensor := f.id(`INSERT INTO cmms_iot_sensors(company_id,asset_id,sensor_code,sensor_type,warning_high,alarm_high) VALUES($1,$2,'T-1','suhu',80,90) RETURNING id`, company, asset)
+	return &watched{httpSuite: f, sensor: sensor, page: fmt.Sprintf("/cmms/sensors/%d", sensor), keeper: f.signIn("keeper"), machine: f.device(company, "machine", "cmms.readings.write")}
+}
+
+// at is a reading so long from now.
+func (w *watched) at(from time.Duration, value string) string {
+	w.sent++
+	return measured("T-1", fmt.Sprint(w.sent), time.Now().Add(from).Format(time.RFC3339Nano), value)
+}
+
+func (w *watched) delivers(items ...string) {
+	w.t.Helper()
+	status, delivery, body := w.machine.send(readings, list("readings", items...))
+	require.Equal(w.t, http.StatusOK, status, body)
+	require.Equal(w.t, len(items), delivery.Stored, body)
+}
+
+// open is the open alert of the sensor in short, empty without one.
+func (w *watched) open() string {
+	return w.text(`SELECT COALESCE((SELECT severity||' '||SPLIT_PART(description,' ',2) FROM cmms_predictive_alerts WHERE sensor_id=$1 AND resolved_at IS NULL),'')`, w.sensor)
+}
+
+func (w *watched) resolves() {
+	w.t.Helper()
+	alert := w.id(`SELECT id FROM cmms_predictive_alerts WHERE sensor_id=$1 AND resolved_at IS NULL`, w.sensor)
+	_, said := w.keeper.tell(fmt.Sprintf("/cmms/sensors/alerts/%d/resolve", alert), url.Values{"work_order": {"false"}})
+	require.Contains(w.t, said, "The alert was dealt with")
+}
+
+// TestWhatIsMeasuredAfterAnAlertWasDealtWithIsNews, whatever else comes with it from before.
+func TestWhatIsMeasuredAfterAnAlertWasDealtWithIsNews(t *testing.T) {
+	const before, after = -time.Hour, 2 * time.Second // the clock of the device may be ahead
+	w := newWatched(t)
+	for _, tt := range []struct {
+		name  string
+		items []string
+		want  string
+	}{
+		{"an alarm before, a warning after", []string{w.at(before, "95"), w.at(after, "81")}, "WARNING 81"},
+		{"a warning before, another after", []string{w.at(before, "82"), w.at(after, "83")}, "WARNING 83"},
+		{"a backlog across the moment", []string{w.at(before, "96"), w.at(before+time.Minute, "85"), w.at(after, "70"), w.at(after, "84"), w.at(after, "97")}, "CRITICAL 97"},
+		{"only from before", []string{w.at(before, "95"), w.at(before, "81")}, ""},
+	} {
+		w.delivers(w.at(-time.Second, "99"))
+		require.Equal(t, "CRITICAL 99", w.open(), tt.name)
+		w.resolves()
+		w.delivers(tt.items...)
+		require.Equal(t, tt.want, w.open(), tt.name)
+		w.exec(`DELETE FROM cmms_predictive_alerts WHERE sensor_id=$1`, w.sensor)
+	}
+
+	// Limits that somebody changes afterwards are looked at anew, but the same limits are not, nor another unit.
+	w.delivers(w.at(10*time.Second, "75"), w.at(-time.Second, "99"))
+	w.resolves()
+	same := url.Values{"warning_high": {"80"}, "alarm_high": {"90"}, "unit": {"°C"}}
+	w.exec(`UPDATE cmms_iot_sensors SET last_reading_at=NOW()-INTERVAL '1 hour',last_reading_value=88 WHERE id=$1`, w.sensor)
+	_, said := w.keeper.tell(w.page, same)
+	require.Contains(t, said, "Saved")
+	require.Empty(t, w.open())
+	same.Set("alarm_high", "87")
+	_, said = w.keeper.tell(w.page, same)
+	require.Contains(t, said, "Saved")
+	require.Equal(t, "CRITICAL 88", w.open())
+}
+
+// TestALateReadingIsNotTheLatest, also when those after it have been removed.
+func TestALateReadingIsNotTheLatest(t *testing.T) {
+	w := newWatched(t)
+	latest := func() string {
+		return w.text(`SELECT TRIM_SCALE(last_reading_value)::text FROM cmms_iot_sensors WHERE id=$1`, w.sensor)
+	}
+	w.delivers(w.at(-48*time.Hour, "70"))
+	w.exec(`DELETE FROM cmms_iot_readings WHERE sensor_id=$1`, w.sensor)
+	w.delivers(w.at(-72*time.Hour, "60"))
+	require.Equal(t, "70", latest())
+	w.delivers(w.at(-24*time.Hour, "50"))
+	require.Equal(t, "50", latest())
+}
+
+// TestASensorIsReadAndChangedAtTheSameMoment: whoever is second waits for the first, and goes by what they did.
+func TestASensorIsReadAndChangedAtTheSameMoment(t *testing.T) {
+	w := newWatched(t)
+	deliver := func(items ...string) <-chan int {
+		answer := make(chan int, 1)
+		req := httptest.NewRequest(http.MethodPost, readings, strings.NewReader(list("readings", items...)))
+		req.Header.Set("X-API-Key", w.machine.key)
+		go func() {
+			recorder := httptest.NewRecorder()
+			w.router.ServeHTTP(recorder, req)
+			answer <- recorder.Code
+		}()
+		return answer
+	}
+
+	// Somebody saves stricter limits. The reading is beyond them, and those who save them do not see it yet.
+	commit := w.hold(`UPDATE cmms_iot_sensors SET warning_high=60,alarm_high=70 WHERE id=$1`, w.sensor)
+	answer := deliver(w.at(-time.Minute, "75"))
+	w.waitForLock()
+	commit()
+	require.Equal(t, http.StatusOK, <-answer)
+	require.Equal(t, "CRITICAL 75", w.open())
+
+	// Two deliveries, the newer one first: one alert, the worse one, and the latest reading is the newer one.
+	w.exec(`DELETE FROM cmms_predictive_alerts WHERE sensor_id=$1`, w.sensor)
+	commit = w.hold(`SELECT 1 FROM cmms_iot_sensors WHERE id=$1 FOR UPDATE`, w.sensor)
+	newer, older := w.at(time.Second, "65"), w.at(-time.Second, "77")
+	first := deliver(newer)
+	w.waitForLock()
+	second := deliver(older)
+	w.waitForLocks(2)
+	commit()
+	require.Equal(t, http.StatusOK, <-first)
+	require.Equal(t, http.StatusOK, <-second)
+	require.Equal(t, "CRITICAL 77", w.open())
+	require.Equal(t, "65", w.text(`SELECT TRIM_SCALE(last_reading_value)::text FROM cmms_iot_sensors WHERE id=$1`, w.sensor))
+	require.EqualValues(t, 1, w.id(`SELECT COUNT(*) FROM cmms_predictive_alerts WHERE sensor_id=$1`, w.sensor))
 }
 
 // TestOldReadingsAreRemoved: when a company says so, and only its own.

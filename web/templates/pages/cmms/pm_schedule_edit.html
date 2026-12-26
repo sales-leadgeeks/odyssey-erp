@@ -20,7 +20,8 @@
                     <div class="form-group"><label class="form-label" for="next_due_meter">Jatuh tempo pada angka meter / Due at the meter reading</label><input class="form-input" id="next_due_meter" name="next_due_meter" inputmode="decimal" value="{{ $form.Get "next_due_meter" }}"></div>
                     <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="active" value="true"{{ if eq ($form.Get "active") "true" }} checked{{ end }}><span>Berjalan / Running</span></label></div>
                 </div>
-                <div class="form-group mt-4"><label class="form-label" for="steps">Langkah, satu per baris / Steps, one per line</label><textarea class="form-textarea" id="steps" name="steps" rows="4">{{ $form.Get "steps" }}</textarea></div>
+                <div class="form-group mt-4"><label class="form-label" for="steps">Langkah, satu per baris / Steps, one per line</label><textarea class="form-textarea" id="steps" name="steps" rows="4" aria-describedby="steps-hint">{{ $form.Get "steps" }}</textarea>
+                    <small class="text-muted" id="steps-hint">Keterangan dan jam sebuah langkah tetap ada selama namanya sama. / A step keeps its description and hours as long as it is called the same.</small></div>
                 <div class="form-group mt-4"><label class="form-label" for="description">Keterangan / Description</label><textarea class="form-textarea" id="description" name="description" rows="3">{{ $form.Get "description" }}</textarea></div>
                 <p class="text-muted mt-4">Perintah kerja yang sudah dibuat tidak berubah. / Work orders that have been made do not change.</p>
                 <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>

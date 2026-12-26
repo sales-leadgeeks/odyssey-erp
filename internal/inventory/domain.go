@@ -87,6 +87,9 @@ type AdjustmentInput struct {
 	// a physical sub-ledger and post their own accounting entry in the caller's
 	// transaction (for example, manufacturing WIP).
 	SkipIntegration bool
+	// LedgerAmount is what the journal is about where Qty at its cost, rounded, is not: goods that come back one by one
+	// add up to what they left with. Only the journals of maintenance ask for it.
+	LedgerAmount *float64
 	// CostFromStock values a positive quantity without a UnitCost at the
 	// average cost of the stock it joins, and refuses it when there is none.
 	// Without it such a quantity is booked at zero.

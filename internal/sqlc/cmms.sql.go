@@ -464,7 +464,7 @@ func (q *Queries) GetWorkOrder(ctx context.Context, arg GetWorkOrderParams) (Get
 const getWorkOrderSparePart = `-- name: GetWorkOrderSparePart :one
 SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
        u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
-       u.product_id, u.warehouse_id, p.code, p.name, p.unit_of_measure,
+       u.product_id, u.warehouse_id, u.movement, p.code, p.name, p.unit_of_measure,
        (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id
@@ -490,6 +490,7 @@ type GetWorkOrderSparePartRow struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	ProductID        pgtype.Int8        `json:"product_id"`
 	WarehouseID      pgtype.Int8        `json:"warehouse_id"`
+	Movement         pgtype.Text        `json:"movement"`
 	Code             string             `json:"code"`
 	Name             string             `json:"name"`
 	UnitOfMeasure    string             `json:"unit_of_measure"`
@@ -513,6 +514,7 @@ func (q *Queries) GetWorkOrderSparePart(ctx context.Context, arg GetWorkOrderSpa
 		&i.CreatedAt,
 		&i.ProductID,
 		&i.WarehouseID,
+		&i.Movement,
 		&i.Code,
 		&i.Name,
 		&i.UnitOfMeasure,
@@ -1596,7 +1598,7 @@ func (q *Queries) ListTaskTemplates(ctx context.Context, companyID int64) ([]Tas
 const listWorkOrderSpareParts = `-- name: ListWorkOrderSpareParts :many
 SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
        u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
-       u.product_id, u.warehouse_id, p.code, p.name, p.unit_of_measure,
+       u.product_id, u.warehouse_id, u.movement, p.code, p.name, p.unit_of_measure,
        (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id
@@ -1623,6 +1625,7 @@ type ListWorkOrderSparePartsRow struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	ProductID        pgtype.Int8        `json:"product_id"`
 	WarehouseID      pgtype.Int8        `json:"warehouse_id"`
+	Movement         pgtype.Text        `json:"movement"`
 	Code             string             `json:"code"`
 	Name             string             `json:"name"`
 	UnitOfMeasure    string             `json:"unit_of_measure"`
@@ -1652,6 +1655,7 @@ func (q *Queries) ListWorkOrderSpareParts(ctx context.Context, arg ListWorkOrder
 			&i.CreatedAt,
 			&i.ProductID,
 			&i.WarehouseID,
+			&i.Movement,
 			&i.Code,
 			&i.Name,
 			&i.UnitOfMeasure,

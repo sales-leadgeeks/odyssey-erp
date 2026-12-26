@@ -38,8 +38,20 @@ func checkStockQuantity(quantity float64) error {
 	return nil
 }
 
-// partMovement is the code of the movement with which a part left the stock.
-func partMovement(usageID int64) string { return fmt.Sprintf("CMMS-PART-%d", usageID) }
+// newPartMovement is a code for the movement with which a part leaves the stock. The first one is taken when the part has
+// left and come back before: migration 000230, undone and applied again, lets it be issued again.
+func newPartMovement(ctx context.Context, tx pgx.Tx, usageID int64) (string, error) {
+	for n := 1; ; n++ {
+		code := fmt.Sprintf("CMMS-PART-%d", usageID)
+		if n > 1 {
+			code = fmt.Sprintf("%s-%d", code, n)
+		}
+		var taken bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM inventory_tx WHERE code=$1)`, code).Scan(&taken); err != nil || !taken {
+			return code, err
+		}
+	}
+}
 
 // changePart changes a part of a work order while nobody else changes either of them, and returns it as it is then.
 func (s *Service) changePart(ctx context.Context, id, companyID, actorID int64, change func(tx pgx.Tx, order WorkOrder, usage WorkOrderSparePart) error) (WorkOrderSparePart, error) {
@@ -90,9 +102,13 @@ func (s *Service) IssueSparePart(ctx context.Context, id, companyID, actorID int
 		if err := checkStockQuantity(usage.Quantity); err != nil {
 			return err
 		}
-		moved = inventory.AdjustmentInput{Code: partMovement(id), Qty: -usage.Quantity, Note: "Work order " + order.Number, ActorID: actorID, RefModule: "MAINTENANCE"}
-		if err := tx.QueryRow(ctx, `UPDATE work_order_spare_parts u SET issued_at=NOW(),issued_by=$2,product_id=p.product_id,warehouse_id=p.warehouse_id
-			FROM spare_parts p WHERE u.id=$1 AND p.id=u.spare_part_id RETURNING u.product_id,u.warehouse_id`, id, actorID).Scan(&moved.ProductID, &moved.WarehouseID); err != nil {
+		code, err := newPartMovement(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		moved = inventory.AdjustmentInput{Code: code, Qty: -usage.Quantity, Note: "Work order " + order.Number, ActorID: actorID, RefModule: "MAINTENANCE"}
+		if err := tx.QueryRow(ctx, `UPDATE work_order_spare_parts u SET issued_at=NOW(),issued_by=$2,movement=$3,product_id=p.product_id,warehouse_id=p.warehouse_id
+			FROM spare_parts p WHERE u.id=$1 AND p.id=u.spare_part_id RETURNING u.product_id,u.warehouse_id`, id, actorID, code).Scan(&moved.ProductID, &moved.WarehouseID); err != nil {
 			return err
 		}
 		left, err := s.stock.PostAdjustmentTx(ctx, tx, moved)
@@ -127,6 +143,7 @@ func (s *Service) ReturnSparePart(ctx context.Context, id, companyID, actorID in
 		}
 		returned := fx.Exact(usage.Returned).Add(fx.Exact(quantity))
 		allBack := strconv.FormatFloat(returned.Float64(), 'f', -1, 64)
+		// By what is still out and not return by return, so that all of them add up to what left.
 		total := fx.Product(fx.Exact(usage.Quantity).Sub(returned).Float64(), usage.UnitCost, 2)
 		if usage.ProductID != nil {
 			if err := checkStockQuantity(quantity); err != nil {
@@ -135,15 +152,13 @@ func (s *Service) ReturnSparePart(ctx context.Context, id, companyID, actorID in
 			if s.stock == nil {
 				return errors.New("cmms: the part came from the stock, which this release profile does not move")
 			}
+			amount := fx.Exact(usage.TotalCost).Sub(fx.Exact(total)).Float64()
 			// More comes back each time, so the code is another one.
-			moved = inventory.AdjustmentInput{Code: partMovement(id) + "-BACK-" + allBack, CostOf: partMovement(id), WarehouseID: *usage.WarehouseID, ProductID: *usage.ProductID, Qty: quantity,
+			moved = inventory.AdjustmentInput{Code: usage.Movement + "-BACK-" + allBack, CostOf: usage.Movement, WarehouseID: *usage.WarehouseID, ProductID: *usage.ProductID, Qty: quantity, LedgerAmount: &amount,
 				Note: "Work order " + order.Number, ActorID: actorID, RefModule: "MAINTENANCE"}
-			back, err := s.stock.PostAdjustmentTx(ctx, tx, moved)
-			if err != nil {
+			if _, err := s.stock.PostAdjustmentTx(ctx, tx, moved); err != nil {
 				return err
 			}
-			// As the ledger has it: each journal is rounded to cents.
-			total = fx.Exact(usage.TotalCost).Sub(fx.Exact(fx.Product(quantity, back.UnitCost, 2))).Float64()
 		}
 		_, err := tx.Exec(ctx, `UPDATE work_order_spare_parts SET returned_quantity=$2::numeric,total_cost=$3::float8 WHERE id=$1`, id, allBack, total)
 		return err

@@ -32,7 +32,8 @@ type storedReading struct {
 
 // TakeReadings stores what devices of a company have measured. A reading that was stored before counts as repeated, and
 // one that cannot be stored is refused with its reason; the others are not held up by it. A new one that is beyond a
-// limit of its sensor raises the alert in the same transaction.
+// limit of its sensor raises the alert in the same transaction. Nothing of this is a change that somebody makes, so it
+// does not go into the audit trail.
 func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []DeviceReading) (shared.Delivery, error) {
 	var delivery shared.Delivery
 	var raised []PredictiveAlert
@@ -51,6 +52,7 @@ func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []Devi
 		now := s.now()
 		var good []IoTReading
 		var keys []*string
+		var positions []int
 		for i, reading := range sent {
 			at := slices.IndexFunc(sensors, func(sensor lockedSensor) bool { return sensor.Code == reading.Sensor })
 			reason := shared.CheckMeasured(reading.Key, reading.At, now)
@@ -67,20 +69,27 @@ func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []Devi
 				continue
 			}
 			good = append(good, IoTReading{SensorID: sensors[at].ID, Value: reading.Value, Timestamp: reading.At})
-			keys = append(keys, &sent[i].Key)
+			keys, positions = append(keys, &sent[i].Key), append(positions, i)
 		}
-		stored, err := storeReadings(ctx, tx, companyID, good, keys)
+		stored, others, err := storeReadings(ctx, tx, companyID, good, keys)
 		if err != nil {
 			return err
 		}
-		delivery.Stored, delivery.Repeated = len(stored), len(good)-len(stored)
-		raised, err = raiseAlerts(ctx, tx, companyID, sensors, stored)
+		for _, i := range others {
+			delivery.Refuse(positions[i], *keys[i], shared.KeyTaken)
+		}
+		delivery.Stored, delivery.Repeated = len(stored), len(good)-len(stored)-len(others)
+		dealtWith, err := lastDealtWith(ctx, tx, sensors)
+		if err != nil {
+			return err
+		}
+		raised, err = raiseAlerts(ctx, tx, companyID, sensors, stored, dealtWith)
 		return err
 	})
 	if err != nil {
 		return delivery, err
 	}
-	s.alertsRaised(ctx, raised)
+	s.alertsRaised(ctx, 0, raised)
 	return delivery, nil
 }
 
@@ -106,17 +115,17 @@ func checkValue(value float64) string {
 	if math.IsNaN(value) || math.IsInf(value, 0) {
 		return "value must be a finite number"
 	}
-	if math.Abs(value) >= maxReading {
+	if math.Abs(math.Round(value*1e4)/1e4) >= maxReading { // as it is stored
 		return "value is too large"
 	}
 	return ""
 }
 
-// storeReadings stores readings of sensors that the caller has locked, and returns those that are new. The latest of
-// each sensor is kept with it.
-func storeReadings(ctx context.Context, tx pgx.Tx, companyID int64, readings []IoTReading, keys []*string) ([]storedReading, error) {
+// storeReadings stores readings of sensors that the caller has locked. It returns those that are new, and the indexes of
+// those whose key belongs to another reading; the rest was stored before. The latest of each sensor is kept with it.
+func storeReadings(ctx context.Context, tx pgx.Tx, companyID int64, readings []IoTReading, keys []*string) ([]storedReading, []int, error) {
 	if len(readings) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	sensors, values, times := make([]int64, len(readings)), make([]float64, len(readings)), make([]time.Time, len(readings))
 	for i, reading := range readings {
@@ -126,14 +135,23 @@ func storeReadings(ctx context.Context, tx pgx.Tx, companyID int64, readings []I
 		SELECT s.id,r.value,r.at,r.key FROM UNNEST($2::bigint[],$3::float8[],$4::timestamptz[],$5::text[]) WITH ORDINALITY r(sensor,value,at,key,n) JOIN cmms_iot_sensors s ON s.id=r.sensor AND s.company_id=$1 ORDER BY r.n
 		ON CONFLICT (sensor_id,device_key) WHERE device_key IS NOT NULL DO NOTHING RETURNING id,sensor_id,value::float8,timestamp`, companyID, sensors, values, times, keys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedReading])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	if rows, err = tx.Query(ctx, `SELECT r.n::int-1 FROM UNNEST($2::bigint[],$3::float8[],$4::timestamptz[],$5::text[]) WITH ORDINALITY r(sensor,value,at,key,n) JOIN cmms_iot_sensors s ON s.id=r.sensor AND s.company_id=$1
+		JOIN cmms_iot_readings x ON x.sensor_id=s.id AND x.device_key=r.key WHERE x.value<>r.value::numeric(15,4) OR x.timestamp<>r.at ORDER BY r.n`, companyID, sensors, values, times, keys); err != nil {
+		return nil, nil, err
+	}
+	others, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, nil, err
+	}
+	// Never back in time: later ones may have been removed because they are old.
 	_, err = tx.Exec(ctx, `UPDATE cmms_iot_sensors s SET last_reading_at=latest.timestamp,last_reading_value=latest.value
 		FROM cmms_iot_sensors x CROSS JOIN LATERAL (SELECT r.value,r.timestamp FROM cmms_iot_readings r WHERE r.sensor_id=x.id ORDER BY r.timestamp DESC,r.id DESC LIMIT 1) latest
-		WHERE x.id=s.id AND s.id=ANY($2) AND s.company_id=$1`, companyID, sensors)
-	return stored, err
+		WHERE x.id=s.id AND s.id=ANY($2) AND s.company_id=$1 AND (s.last_reading_at IS NULL OR s.last_reading_at<=latest.timestamp)`, companyID, sensors)
+	return stored, others, err
 }

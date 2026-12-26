@@ -405,19 +405,20 @@ func (s *Service) stockCost(ctx context.Context, tx TxRepository, balance Balanc
 
 func adjustmentPostedEvent(input AdjustmentInput, entry StockCardEntry) AdjustmentPostedEvent {
 	return AdjustmentPostedEvent{
-		Code:        entry.TxCode,
-		WarehouseID: input.WarehouseID,
-		ProductID:   input.ProductID,
-		Qty:         input.Qty,
-		UnitCost:    entry.UnitCost,
-		ReceiptCost: entry.UnitCost,
-		BalanceQty:  entry.BalanceQty,
-		BalanceCost: entry.BalanceCost,
-		CostBefore:  entry.costBefore,
-		PostedAt:    entry.PostedAt,
-		RefModule:   input.RefModule,
-		RefID:       input.RefID,
-		ActorID:     input.ActorID,
+		Code:         entry.TxCode,
+		WarehouseID:  input.WarehouseID,
+		ProductID:    input.ProductID,
+		Qty:          input.Qty,
+		UnitCost:     entry.UnitCost,
+		ReceiptCost:  entry.UnitCost,
+		BalanceQty:   entry.BalanceQty,
+		BalanceCost:  entry.BalanceCost,
+		CostBefore:   entry.costBefore,
+		LedgerAmount: input.LedgerAmount,
+		PostedAt:     entry.PostedAt,
+		RefModule:    input.RefModule,
+		RefID:        input.RefID,
+		ActorID:      input.ActorID,
 	}
 }
 

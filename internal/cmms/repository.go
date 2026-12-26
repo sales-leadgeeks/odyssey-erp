@@ -1021,6 +1021,7 @@ func toWorkOrderSparePart(row sqlc.ListWorkOrderSparePartsRow) WorkOrderSparePar
 		CreatedAt:   row.CreatedAt.Time,
 		ProductID:   int8Ptr(row.ProductID),
 		WarehouseID: int8Ptr(row.WarehouseID),
+		Movement:    row.Movement.String,
 		Stocked:     row.Stocked,
 	}
 }

@@ -162,6 +162,129 @@ func TestSparePartsMoveStock(t *testing.T) {
 	})
 }
 
+// moves opens a page that moves a part, and fails if it does not say what it should.
+func (m *maintenance) moves(usage int64, action, quantity, want string) {
+	m.t.Helper()
+	form := url.Values{}
+	if quantity != "" {
+		form.Set("quantity", quantity)
+	}
+	m.tells(m.mechanic, fmt.Sprintf("/cmms/work-order-spare-parts/%d/%s", usage, action), form, want)
+}
+
+const issued, returned = "Spare part issued", "The return was recorded"
+
+// TestPartsThatComeBackOneByOneAddUp: each return is less than a cent, and all of them are what left.
+func TestPartsThatComeBackOneByOneAddUp(t *testing.T) {
+	m := newMaintenance(newHTTPSuite(t))
+	spent := m.mapped("INVENTORY", "inventory.maintenance.expense", "EXPENSE")
+	balance := func() string {
+		return m.text(`SELECT TRIM_SCALE(COALESCE(SUM(l.debit-l.credit),0))::text FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE l.account_id=$1`, spent)
+	}
+	m.stock(10, 0.005)
+	_, order := m.order("Ganti baut")
+	usage := m.uses(order, m.part("BT", true), "10", "0")
+	m.moves(usage, "issue", "", issued)
+	require.Equal(t, "0.05", balance())
+	for n := range 10 {
+		m.moves(usage, "return", "1", returned)
+		require.Equal(t, balance(), m.text(`SELECT TRIM_SCALE(total_cost)::text FROM work_order_spare_parts WHERE id=$1`, usage), "after %d", n+1)
+	}
+	require.Equal(t, "issued 10 - 10 at 0.005 = 0", m.usage(usage))
+	require.Equal(t, "0", balance())
+	require.Equal(t, "10@0.005", m.have())
+
+	// Migration 000230, undone and applied again, leaves such a part as not issued: it can be, and come back again.
+	m.exec(`UPDATE work_order_spare_parts SET issued_at=NULL,issued_by=NULL,returned_quantity=0,product_id=NULL,warehouse_id=NULL,movement=NULL WHERE id=$1`, usage)
+	m.moves(usage, "issue", "", issued)
+	require.Equal(t, "0.05", balance())
+	m.moves(usage, "return", "4", returned)
+	m.moves(usage, "return", "6", returned)
+	require.Equal(t, "0", balance())
+	require.Equal(t, "10@0.005", m.have())
+}
+
+// TestPartsLeaveTheStockByItsRules: quality holds, closed periods and lots count for maintenance as for everybody.
+func TestPartsLeaveTheStockByItsRules(t *testing.T) {
+	m := newMaintenance(newHTTPSuite(t))
+	_, order := m.order("Ganti seal")
+	usage := m.uses(order, m.part("SL", true), "3", "0")
+	untouched := func(why string) {
+		t.Helper()
+		require.Equal(t, "10@12.5", m.have(), why)
+		require.Equal(t, "planned 3 - 0 at 0 = 0", m.usage(usage), why)
+		require.Zero(t, m.id(`SELECT COUNT(*) FROM inventory_tx WHERE warehouse_id=$1`, m.warehouse), why)
+	}
+	hold := m.id(`INSERT INTO qms_holds(company_id,reference_module,reference_id,product_id,warehouse_id,reason,status,created_by) SELECT $1,'MANUAL',1,$2,$3,'Retak','ACTIVE',MIN(id) FROM users RETURNING id`, m.company, m.product, m.warehouse)
+	m.moves(usage, "issue", "", fmt.Sprintf("Quality hold #%d: Retak", hold))
+	untouched("held")
+	m.exec(`UPDATE qms_holds SET status='RELEASED',released_at=NOW() WHERE id=$1`, hold)
+
+	closed := m.id(`INSERT INTO accounting_periods(period_id,company_id,name,start_date,end_date,status) SELECT id,$1,code,start_date,end_date,'HARD_CLOSED' FROM periods WHERE (NOW() AT TIME ZONE 'Asia/Jakarta')::date BETWEEN start_date AND end_date ORDER BY id LIMIT 1 RETURNING id`, m.company)
+	m.moves(usage, "issue", "", "accounting period")
+	untouched("closed")
+	m.exec(`UPDATE accounting_periods SET status='OPEN' WHERE id=$1`, closed)
+
+	m.exec(`INSERT INTO inventory_lots(product_id,warehouse_id,lot_number,qty_on_hand,expiry_date) VALUES($1,$2,'LATE',8,CURRENT_DATE+90),($1,$2,'SOON',2,CURRENT_DATE+9)`, m.product, m.warehouse)
+	lots := func() string {
+		return m.text(`SELECT STRING_AGG(lot_number||' '||TRIM_SCALE(qty_on_hand),', ' ORDER BY expiry_date) FROM inventory_lots WHERE product_id=$1`, m.product)
+	}
+	m.moves(usage, "issue", "", issued)
+	require.Equal(t, "SOON 0, LATE 7", lots(), "what expires first leaves first")
+	m.moves(usage, "return", "2.5", returned)
+	require.Equal(t, "SOON 2, LATE 7.5", lots(), "back to the lots that it left")
+	require.Equal(t, "9.5@12.5", m.have())
+}
+
+// TestAPartIsIssuedBeforeTheOrderIsCompletedOrNotAtAll: whoever is second waits for the first, and sees what they did.
+func TestAPartIsIssuedBeforeTheOrderIsCompletedOrNotAtAll(t *testing.T) {
+	m := newMaintenance(newHTTPSuite(t))
+	seal := m.part("SL", true)
+	begin := func(title string) (order, usage int64, path string) {
+		order, path = m.order(title)
+		m.exec(`UPDATE work_orders SET status='IN_PROGRESS' WHERE id=$1`, order)
+		return order, m.uses(path, seal, "3", "0"), path
+	}
+	press := func(usage int64, action string) string {
+		return fmt.Sprintf("/cmms/work-order-spare-parts/%d/%s", usage, action)
+	}
+
+	// It is being completed.
+	order, usage, _ := begin("Pertama")
+	commit := m.hold(`UPDATE work_orders SET status='COMPLETED' WHERE id=$1`, order)
+	answer := ask(m.mechanic, press(usage, "issue"), nil)
+	m.waitForLock()
+	commit()
+	require.Contains(t, <-answer, "completed, closed or cancelled")
+	require.Equal(t, "planned 3 - 0 at 0 = 0", m.usage(usage))
+	require.Equal(t, "10@12.5", m.have())
+
+	// The part is being issued: the goods are held, and the order is not completed before they have left.
+	order, usage, path := begin("Kedua")
+	commit = m.hold(`SELECT 1 FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE`, m.warehouse, m.product)
+	answer = ask(m.mechanic, press(usage, "issue"), nil)
+	m.waitForLock()
+	completed := ask(m.signIn("mechanic"), path+"/complete", nil)
+	m.waitForLocks(2)
+	commit()
+	require.Contains(t, <-answer, issued)
+	require.Contains(t, <-completed, "Work order completed")
+	require.Equal(t, "issued 3 - 0 at 12.5 = 37.5", m.usage(usage))
+	require.Equal(t, "COMPLETED", m.text(`SELECT status FROM work_orders WHERE id=$1`, order))
+
+	// Two take back more than there is, together.
+	commit = m.hold(`SELECT 1 FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE`, m.warehouse, m.product)
+	first := ask(m.mechanic, press(usage, "return"), url.Values{"quantity": {"2"}})
+	m.waitForLock()
+	second := ask(m.signIn("mechanic"), press(usage, "return"), url.Values{"quantity": {"1.5"}})
+	m.waitForLocks(2)
+	commit()
+	require.Contains(t, <-first, returned)
+	require.Contains(t, <-second, "not more than what has not come back")
+	require.Equal(t, "issued 3 - 2 at 12.5 = 12.5", m.usage(usage))
+	require.Equal(t, "9@12.5", m.have())
+}
+
 // TestCoreKeepsItsCatalogueOfSpareParts: v0.10-core was certified with links that move nothing.
 func TestCoreKeepsItsCatalogueOfSpareParts(t *testing.T) {
 	m := newMaintenance(newHTTPSuiteFor(t, "v0.10-core"))
@@ -238,6 +361,15 @@ func TestRecordsOfMaintenanceCanBeChanged(t *testing.T) {
 	status, _ = c.tell(pages["parts"], form)
 	require.Equal(t, http.StatusBadRequest, status, "the warehouse of another company")
 
+	// What it is part of stays, also when there are more assets than the page offers.
+	m.exec(`INSERT INTO assets(company_id,code,name) SELECT $1,'A'||LPAD(n::text,4,'0'),'x' FROM GENERATE_SERIES(1,501) n`, m.company)
+	form = filled(pages["assets"])
+	require.Equal(t, fmt.Sprint(line), form.Get("parent_id"))
+	form.Set("name", "Kompresor 2")
+	m.tells(c, pages["assets"], form, "Saved")
+	require.Equal(t, fmt.Sprintf("Kompresor 2 %d", line), m.text(`SELECT name||' '||COALESCE(parent_id,0) FROM assets WHERE id=$1`, pump))
+	m.exec(`DELETE FROM assets WHERE company_id=$1 AND code LIKE 'A0%'`, m.company)
+
 	// An asset is not part of what is part of it.
 	form = filled(at("/cmms/assets/%d/edit", line))
 	form.Set("parent_id", fmt.Sprint(pump))
@@ -251,7 +383,9 @@ func TestRecordsOfMaintenanceCanBeChanged(t *testing.T) {
 	form.Set("meter_reading_type", "HOURS")
 	form.Set("frequency_value", "250")
 	form.Set("steps", "Matikan\r\n \r\nGanti filter")
+	m.exec(`UPDATE task_template_steps SET description='Saklar '||sequence,estimated_hours=sequence*0.5,instructions='Pelan' WHERE task_template_id=(SELECT task_template_id FROM pm_schedules WHERE id=$1)`, schedule)
 	m.tells(c, pages["schedules"], form, "Saved")
+	require.Equal(t, "Matikan Saklar 1 0.5 Pelan, Ganti filter - 0 -", m.text(`SELECT STRING_AGG(k.title||' '||COALESCE(k.description,'-')||' '||k.estimated_hours||' '||COALESCE(k.instructions,'-'),', ' ORDER BY k.sequence) FROM task_template_steps k JOIN pm_schedules p ON p.task_template_id=k.task_template_id WHERE p.id=$1`, schedule), "a step that is called the same is the same")
 	require.Equal(t, "METER_BASED 250 HOURS - 250", m.text(`SELECT frequency_type||' '||frequency_value||' '||meter_reading_type||' '||COALESCE(next_due_date::text,'-')||' '||next_due_meter FROM pm_schedules WHERE id=$1`, schedule))
 	require.Equal(t, "Matikan\nGanti filter", filled(pages["schedules"]).Get("steps"))
 	pause := at("/cmms/pm-schedules/%d/status", schedule)

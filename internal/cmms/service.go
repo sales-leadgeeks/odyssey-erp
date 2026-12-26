@@ -29,6 +29,7 @@ const (
 	AuditEntitySparePart          = "cmms_spare_part"
 	AuditEntityWorkOrderSparePart = "cmms_work_order_spare_part"
 	AuditEntityIoTSensor          = "cmms_iot_sensor"
+	AuditEntityIoTReading         = "cmms_iot_reading"
 	AuditEntityPredictiveModel    = "cmms_predictive_model"
 	AuditEntityPredictiveAlert    = "cmms_predictive_alert"
 	AuditEntitySettings           = "cmms_settings"
@@ -373,7 +374,7 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 		return PreventiveMaintenanceSchedule{}, err
 	}
 	if req.TaskTemplateID == nil {
-		template, err := s.stepsTemplate(ctx, req.CompanyID, req.Name, req.Steps)
+		template, err := s.stepsTemplate(ctx, req.CompanyID, req.Name, req.Steps, nil)
 		if err != nil {
 			return PreventiveMaintenanceSchedule{}, fmt.Errorf("cmms: steps of the schedule: %w", err)
 		}
@@ -1054,15 +1055,15 @@ func (s *Service) RegisterIoTSensor(ctx context.Context, sensor IoTSensor, actor
 }
 
 // ProcessIoTReading ingests a time-series reading from an IoT sensor of the
-// company and updates its latest state.
+// company and updates its latest state, auditing it as actorID.
 func (s *Service) ProcessIoTReading(ctx context.Context, companyID, sensorID int64, value float64, actorID int64) error {
 	_, err := s.RecordIoTReading(ctx, IoTReading{CompanyID: companyID, SensorID: sensorID, Value: value, Timestamp: s.now()}, actorID)
 	return err
 }
 
-// RecordIoTReading stores a reading that somebody sends for an active sensor of
-// the company. It is a measurement and changes nothing, so it does not go into
-// the audit trail.
+// RecordIoTReading stores a reading that somebody enters for an active sensor of
+// the company, and audits it as actorID, with the alert that it raises. What a
+// device sends goes through TakeReadings and leaves no audit row.
 func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, actorID int64) (IoTReading, error) {
 	if reading.SensorID <= 0 {
 		return IoTReading{}, errors.New("cmms: sensor id required")
@@ -1094,20 +1095,25 @@ func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, acto
 		if err != nil {
 			return err
 		}
-		stored, err := storeReadings(ctx, tx, reading.CompanyID, []IoTReading{reading}, []*string{nil})
+		stored, _, err := storeReadings(ctx, tx, reading.CompanyID, []IoTReading{reading}, []*string{nil})
 		if err != nil {
 			return err
 		}
 		if len(stored) == 1 {
 			reading.ID = stored[0].ID
 		}
-		raised, err = raiseAlerts(ctx, tx, reading.CompanyID, sensors, stored)
+		dealtWith, err := lastDealtWith(ctx, tx, sensors)
+		if err != nil {
+			return err
+		}
+		raised, err = raiseAlerts(ctx, tx, reading.CompanyID, sensors, stored, dealtWith)
 		return err
 	})
 	if err != nil {
 		return IoTReading{}, fmt.Errorf("cmms: insert IoT reading: %w", err)
 	}
-	s.alertsRaised(ctx, raised)
+	s.record(ctx, actorID, AuditEntityIoTReading, "create", reading.ID, map[string]any{"company_id": reading.CompanyID, "sensor_id": reading.SensorID, "value": reading.Value, "measured_at": reading.Timestamp})
+	s.alertsRaised(ctx, actorID, raised)
 	return reading, nil
 }
 

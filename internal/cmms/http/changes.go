@@ -105,6 +105,16 @@ func (h *Handler) editAsset(w http.ResponseWriter, r *http.Request) {
 		h.failed(w, r, err)
 		return
 	}
+	// The list is not complete, and saving would take the asset out of one that is missing.
+	if parent := parseInt64(form.Get("parent_id")); parent > 0 && !slices.ContainsFunc(assets, func(a cmms.Asset) bool { return a.ID == parent }) {
+		chosen, err := h.service.AssetForCompany(r.Context(), parent, company)
+		if err == nil {
+			assets = append(assets, chosen)
+		} else if !errors.Is(err, cmms.ErrAssetNotFound) {
+			h.failed(w, r, err)
+			return
+		}
+	}
 	h.edit(w, r, "asset_edit.html", "Ubah aset / Change asset", form, map[string]any{"Asset": asset, "Locations": locations, "Assets": assets, "AssetTypes": among(assetTypes, asset.AssetType), "Criticalities": []string{"A", "B", "C", "D"}, "Statuses": cmms.AssetStatuses})
 }
 

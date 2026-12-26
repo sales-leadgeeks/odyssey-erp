@@ -42,6 +42,7 @@ func (s *Service) TakeResults(ctx context.Context, companyID int64, sent []Devic
 		ours[id] = true
 	}
 	now := s.now()
+	var positions []int
 	var equipment []int64
 	var keys, serials, tests, data []string
 	var passed []bool
@@ -64,7 +65,7 @@ func (s *Service) TakeResults(ctx context.Context, companyID int64, sent []Devic
 			continue
 		}
 		equipment, keys, serials, tests = append(equipment, result.Equipment), append(keys, result.Key), append(serials, result.Serial), append(tests, result.Test)
-		passed, data, times = append(passed, *result.Pass), append(data, result.Data), append(times, result.At)
+		passed, data, times, positions = append(passed, *result.Pass), append(data, result.Data), append(times, result.At), append(positions, i)
 	}
 	if len(equipment) == 0 {
 		return delivery, nil
@@ -73,7 +74,23 @@ func (s *Service) TakeResults(ctx context.Context, companyID int64, sent []Devic
 		SELECT e.company_id,e.id,r.key,r.serial,r.test,r.pass,r.data,r.at FROM UNNEST($2::bigint[],$3::text[],$4::text[],$5::text[],$6::boolean[],$7::text[],$8::timestamptz[]) WITH ORDINALITY r(equipment,key,serial,test,pass,data,at,n)
 		JOIN qms_ate_integrations e ON e.id=r.equipment AND e.company_id=$1 ORDER BY e.id,r.key,r.n
 		ON CONFLICT (equipment_id,device_key) WHERE device_key IS NOT NULL DO NOTHING`, companyID, equipment, keys, serials, tests, passed, data, times)
+	if err != nil {
+		return delivery, err
+	}
+	// What was not stored was there before, or its key belongs to something else.
+	if rows, err = s.repo.pool.Query(ctx, `SELECT r.n::int-1 FROM UNNEST($2::bigint[],$3::text[],$4::text[],$5::text[],$6::boolean[],$7::text[],$8::timestamptz[]) WITH ORDINALITY r(equipment,key,serial,test,pass,data,at,n)
+		JOIN qms_ate_test_results x ON x.equipment_id=r.equipment AND x.device_key=r.key AND x.company_id=$1
+		WHERE (x.product_serial,x.test_sequence,x.pass,x.raw_data,x.tested_at) IS DISTINCT FROM (r.serial,r.test,r.pass,r.data,r.at) ORDER BY r.n`, companyID, equipment, keys, serials, tests, passed, data, times); err != nil {
+		return delivery, err
+	}
+	others, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return delivery, err
+	}
+	for _, i := range others {
+		delivery.Refuse(positions[i], keys[i], shared.KeyTaken)
+	}
 	delivery.Stored = int(tag.RowsAffected())
-	delivery.Repeated = len(equipment) - delivery.Stored
-	return delivery, err
+	delivery.Repeated = len(equipment) - delivery.Stored - len(others)
+	return delivery, nil
 }

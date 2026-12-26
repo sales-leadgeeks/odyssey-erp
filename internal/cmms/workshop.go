@@ -103,17 +103,24 @@ func (s *Service) FinishStep(ctx context.Context, companyID, workOrderID, id, ac
 	return nil
 }
 
-// stepsTemplate keeps the steps of a maintenance schedule, which every work order of it starts with.
-func (s *Service) stepsTemplate(ctx context.Context, companyID int64, name string, steps []string) (*int64, error) {
+// stepsTemplate keeps the steps of a maintenance schedule, which every work order of it starts with. The page of a
+// schedule only shows their titles: what else is known about a step of the template before, nil for none, stays with it
+// as long as it is called the same.
+func (s *Service) stepsTemplate(ctx context.Context, companyID int64, name string, steps []string, before *int64) (*int64, error) {
 	if len(steps) == 0 {
 		return nil, nil
 	}
 	var id int64
 	err := pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO task_templates(company_id,name,category) VALUES($1,$2,'PREVENTIVE') RETURNING id`, companyID, name).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO task_templates(company_id,name,category,description,estimated_hours,instructions,safety_notes)
+			SELECT $1::bigint,$2::text,COALESCE(t.category,'PREVENTIVE'),t.description,COALESCE(t.estimated_hours,0),t.instructions,t.safety_notes FROM (SELECT 1) one LEFT JOIN task_templates t ON t.id=$3 AND t.company_id=$1 RETURNING id`, companyID, name, before).Scan(&id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO task_template_steps(task_template_id,sequence,title) SELECT $1,n,step FROM UNNEST($2::text[]) WITH ORDINALITY steps(step,n)`, id, steps)
+		_, err := tx.Exec(ctx, `INSERT INTO task_template_steps(task_template_id,sequence,title,description,estimated_hours,instructions)
+			SELECT $1,s.n,s.step,b.description,COALESCE(b.estimated_hours,0),b.instructions
+			FROM (SELECT n,step,ROW_NUMBER() OVER (PARTITION BY step ORDER BY n) AS nth FROM UNNEST($2::text[]) WITH ORDINALITY x(step,n)) s
+			LEFT JOIN (SELECT o.*,BTRIM(o.title) AS step,ROW_NUMBER() OVER (PARTITION BY BTRIM(o.title) ORDER BY o.sequence,o.id) AS nth FROM task_template_steps o JOIN task_templates t ON t.id=o.task_template_id WHERE t.id=$3 AND t.company_id=$4) b
+				ON b.step=s.step AND b.nth=s.nth`, id, steps, before, companyID)
 		return err
 	})
 	return &id, err

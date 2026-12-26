@@ -40,4 +40,11 @@ func TestSparePartsOfWorkOrdersKeepTheirNumbers(t *testing.T) {
 	require.NoError(t, run(name+".down.sql"))
 	require.Equal(t, "0.1*12.345=5 2*2.5=5! 1e+15*0=0 0*1=0!", usages())
 	require.NotEqual(t, before, usages())
+
+	// Up again, what had come back as a whole can be issued, and what is issued has no stock to go back to.
+	require.NoError(t, run(name+".up.sql"))
+	require.Equal(t, "0.1*12.345=5 2*2.5=5! 1000000000000000*0=0 0*1=0!", usages())
+	var linked int
+	require.NoError(t, tx.QueryRow(ctx, `SELECT COUNT(*) FROM work_order_spare_parts u JOIN spare_parts p ON p.id=u.spare_part_id WHERE p.code='M230' AND (u.returned_quantity>0 OR u.movement IS NOT NULL OR u.product_id IS NOT NULL)`).Scan(&linked))
+	require.Zero(t, linked)
 }

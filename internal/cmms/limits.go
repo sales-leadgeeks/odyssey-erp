@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -68,16 +69,35 @@ func (l Limits) Beyond(value float64) (severity, indonesian, english string, lim
 	return "", "", "", 0
 }
 
+// lastDealtWith is when somebody dealt with the last alert of each sensor. The caller has locked them, so that nobody
+// deals with one meanwhile.
+func lastDealtWith(ctx context.Context, tx pgx.Tx, sensors []lockedSensor) (map[int64]time.Time, error) {
+	ids := make([]int64, len(sensors))
+	for i, sensor := range sensors {
+		ids[i] = sensor.ID
+	}
+	rows, err := tx.Query(ctx, `SELECT sensor_id,MAX(resolved_at) FROM cmms_predictive_alerts WHERE sensor_id=ANY($1) AND resolved_at IS NOT NULL GROUP BY sensor_id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	last := make(map[int64]time.Time, len(sensors))
+	var sensor int64
+	var at time.Time
+	_, err = pgx.ForEachRow(rows, []any{&sensor, &at}, func() error { last[sensor] = at; return nil })
+	return last, err
+}
+
 // raiseAlerts raises the alert of each sensor that has a reading beyond a limit, the worst one if there are several. A
 // sensor has one open alert, which becomes critical when a warning turns into an alarm. Nothing is raised while a work
-// order that was made of an alert is open, unless it got worse, nor for what was measured before somebody dealt with the
-// last alert. The caller has locked the sensors.
-func raiseAlerts(ctx context.Context, tx pgx.Tx, companyID int64, sensors []lockedSensor, readings []storedReading) ([]PredictiveAlert, error) {
+// order that was made of an alert is open, unless it got worse, nor for what was measured until somebody dealt with the
+// last alert, if the caller asks for that. The caller has locked the sensors.
+func raiseAlerts(ctx context.Context, tx pgx.Tx, companyID int64, sensors []lockedSensor, readings []storedReading, dealtWith map[int64]time.Time) ([]PredictiveAlert, error) {
 	var raised []PredictiveAlert
 	for _, sensor := range sensors {
+		until, dealt := dealtWith[sensor.ID]
 		var worst PredictiveAlert
 		for _, reading := range readings {
-			if reading.SensorID != sensor.ID || worst.Severity == "CRITICAL" {
+			if reading.SensorID != sensor.ID || worst.Severity == "CRITICAL" || dealt && !reading.At.After(until) {
 				continue
 			}
 			severity, indonesian, english, limit := sensor.Beyond(reading.Value)
@@ -95,11 +115,10 @@ func raiseAlerts(ctx context.Context, tx pgx.Tx, companyID int64, sensors []lock
 		}
 		err := tx.QueryRow(ctx, `INSERT INTO cmms_predictive_alerts(company_id,asset_id,sensor_id,severity,description,generated_at)
 			SELECT s.company_id,s.asset_id,s.id,$3::text,$4,$5::timestamptz FROM cmms_iot_sensors s WHERE s.id=$2 AND s.company_id=$1
-				AND NOT EXISTS (SELECT 1 FROM cmms_predictive_alerts p WHERE p.sensor_id=s.id AND p.resolved_at>=$5::timestamptz)
 				AND NOT EXISTS (SELECT 1 FROM cmms_predictive_alerts p JOIN work_orders o ON o.id=p.work_order_id AND `+openOrder+` WHERE p.sensor_id=s.id AND (p.severity='CRITICAL' OR $3::text='WARNING'))
 			ON CONFLICT (sensor_id) WHERE resolved_at IS NULL AND sensor_id IS NOT NULL
 				DO UPDATE SET severity=EXCLUDED.severity,description=EXCLUDED.description WHERE cmms_predictive_alerts.severity='WARNING' AND EXCLUDED.severity='CRITICAL'
-			RETURNING id,asset_id`, companyID, sensor.ID, worst.Severity, worst.Description, worst.GeneratedAt).Scan(&worst.ID, &worst.AssetID)
+			RETURNING id,asset_id,xmax<>0`, companyID, sensor.ID, worst.Severity, worst.Description, worst.GeneratedAt).Scan(&worst.ID, &worst.AssetID, &worst.Worse)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -112,10 +131,13 @@ func raiseAlerts(ctx context.Context, tx pgx.Tx, companyID int64, sensors []lock
 }
 
 // alertsRaised is called once for every alert that was opened or became critical, after it was stored and whoever caused
-// it: a device, a person who sent a reading, or new limits. This is the place to send notices to people from. It must
-// not hold up the device that waits for its answer.
-func (s *Service) alertsRaised(_ context.Context, alerts []PredictiveAlert) {
+// it: a device, or a person who entered a reading or changed limits, who is in the audit trail then (actorID, 0 for a
+// device). This is the place to send notices to people from. It must not hold up the device that waits for its answer.
+func (s *Service) alertsRaised(ctx context.Context, actorID int64, alerts []PredictiveAlert) {
 	for _, alert := range alerts {
+		if actorID > 0 {
+			s.record(ctx, actorID, AuditEntityPredictiveAlert, map[bool]string{false: "create", true: "worse"}[alert.Worse], alert.ID, map[string]any{"company_id": alert.CompanyID, "asset_id": alert.AssetID, "sensor_id": alert.SensorID, "severity": alert.Severity})
+		}
 		slog.Default().Info("cmms: alert of a sensor", slog.Int64("alert_id", alert.ID), slog.Int64("company_id", alert.CompanyID), slog.String("severity", alert.Severity))
 	}
 }
@@ -129,11 +151,13 @@ func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID, 
 	if actorID <= 0 {
 		return nil, errActorRequired
 	}
-	return s.lookAgain(ctx, companyID, 0)
+	return s.lookAgain(ctx, companyID, 0, actorID)
 }
 
-// lookAgain raises the alerts for the latest reading of a sensor in use, or of all of them for 0.
-func (s *Service) lookAgain(ctx context.Context, companyID, id int64) ([]PredictiveAlert, error) {
+// lookAgain raises the alerts for the latest reading of a sensor whose limits somebody has changed, also if they had
+// dealt with an alert since: that was about other limits. For 0 it does so for all sensors in use, and leaves out what
+// somebody has dealt with.
+func (s *Service) lookAgain(ctx context.Context, companyID, id, actorID int64) ([]PredictiveAlert, error) {
 	raised := []PredictiveAlert{}
 	err := pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT sensor_code FROM cmms_iot_sensors WHERE company_id=$1 AND status='ACTIVE' AND ($2=0 OR id=$2)`, companyID, id)
@@ -155,18 +179,25 @@ func (s *Service) lookAgain(ctx context.Context, companyID, id int64) ([]Predict
 		if err != nil {
 			return err
 		}
-		found, err := raiseAlerts(ctx, tx, companyID, sensors, latest)
+		var dealtWith map[int64]time.Time
+		if id == 0 {
+			if dealtWith, err = lastDealtWith(ctx, tx, sensors); err != nil {
+				return err
+			}
+		}
+		found, err := raiseAlerts(ctx, tx, companyID, sensors, latest, dealtWith)
 		raised = append(raised, found...)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.alertsRaised(ctx, raised)
+	s.alertsRaised(ctx, actorID, raised)
 	return raised, nil
 }
 
-// SetLimits sets the unit and the limits of a sensor. If its latest reading is beyond them, the alert is raised at once.
+// SetLimits sets the unit and the limits of a sensor. If its latest reading is beyond new limits, the alert is raised at
+// once.
 func (s *Service) SetLimits(ctx context.Context, companyID, id, actorID int64, unit string, limits Limits) error {
 	if actorID <= 0 {
 		return errActorRequired
@@ -182,11 +213,12 @@ func (s *Service) SetLimits(ctx context.Context, companyID, id, actorID int64, u
 	if err := limits.check(); err != nil {
 		return err
 	}
-	var before string
+	changed := false
 	err := pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
 		if err := shared.StillAsSeen(ctx); err != nil {
 			return err
 		}
+		var before, after string
 		const text = `CONCAT_WS(' ',COALESCE(TRIM_SCALE(alarm_low)::text,'-'),COALESCE(TRIM_SCALE(warning_low)::text,'-'),COALESCE(TRIM_SCALE(warning_high)::text,'-'),COALESCE(TRIM_SCALE(alarm_high)::text,'-'),unit)`
 		err := tx.QueryRow(ctx, `SELECT `+text+` FROM cmms_iot_sensors WHERE id=$1 AND company_id=$2 FOR UPDATE`, id, companyID).Scan(&before)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -195,17 +227,18 @@ func (s *Service) SetLimits(ctx context.Context, companyID, id, actorID int64, u
 		if err != nil {
 			return err
 		}
-		var after string
 		if err := tx.QueryRow(ctx, `UPDATE cmms_iot_sensors SET unit=$3,alarm_low=$4::float8,warning_low=$5::float8,warning_high=$6::float8,alarm_high=$7::float8,limits_changed_by=$8,limits_changed_at=NOW() WHERE id=$1 AND company_id=$2 RETURNING `+text,
 			id, companyID, unit, limits.AlarmLow, limits.WarningLow, limits.WarningHigh, limits.AlarmHigh, actorID).Scan(&after); err != nil {
 			return err
 		}
+		numbers := func(text string) []string { return strings.SplitN(text, " ", 5)[:4] } // without the unit
+		changed = !slices.Equal(numbers(before), numbers(after))
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "limits", Entity: AuditEntityIoTSensor, EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"from": before, "to": after}})
 	})
-	if err != nil {
+	if err != nil || !changed {
 		return err
 	}
-	_, err = s.lookAgain(ctx, companyID, id)
+	_, err = s.lookAgain(ctx, companyID, id, actorID)
 	return err
 }
 

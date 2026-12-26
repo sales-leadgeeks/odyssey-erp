@@ -16,7 +16,8 @@ predicts a failure: models are stored as names and versions, and no program eval
 - **Spare Parts:** A catalogue (unit cost, minimum and maximum quantity, reorder point, delivery time) and what
   each work order uses of it, see below.
 - **Changing records:** Assets, spare parts and schedules are changed on their pages. A schedule can be paused and
-  goes on later; what fell due in between is made up for once. When an asset is retired or scrapped, its schedules
+  goes on later; what fell due in between is made up for once. A step keeps its description, hours and instructions, which
+  no page shows, as long as it is called the same. When an asset is retired or scrapped, its schedules
   are paused, and it takes no new one.
 - **Meter Readings:** Tracking of usage or environmental metrics (e.g., hours, temperature, pressure) against assets.
 - **Sensors:** Devices send readings with an API key, each of them once, see [Devices](integrations.md#devices). A
@@ -32,17 +33,18 @@ The page of a sensor (`/cmms/sensors/{id}`) shows its latest readings as a line 
   change. A new sensor has no limits and raises no alerts, and says so in the list. Migration `000232` sets none either:
   the limit of 1000 that all sensors had before is gone.
 - **Alerts.** A reading below a lower or above an upper limit raises the alert when it is stored, and new limits do so for
-  the latest reading. It says the value and the limit. A sensor has one open alert; a warning becomes an alarm when it
-  gets worse.
+  the latest reading, also if somebody has dealt with an alert since it was measured: that was about other limits. It says
+  the value and the limit. A sensor has one open alert; a warning becomes an alarm when it gets worse.
 - **Dealing with an alert** closes it, or makes a work order for the asset. While that work order is open, further
   warnings are not raised again, and alarms neither if it was one. Readings that arrive late, from before somebody dealt
-  with the last alert, raise nothing.
+  with the last alert, raise nothing; those after it in the same delivery do.
 - **Notices** to people are not sent yet. `Service.alertsRaised` in `internal/cmms/limits.go` is called once for each
   alert that was opened or got worse, after it was stored; that is where they belong.
 - **Old readings.** All readings are kept for ever, unless somebody with `cmms.admin` enters a number of days on
   `/cmms/sensors`. The worker then removes older ones every night at 02:10 in Jakarta (`cmms:old_readings`). The latest
   value stays with the sensor, and alerts stay.
-- Readings, and the alerts that they raise, are measurements: they are not in the audit trail. What people do is.
+- What a device sends, and the alert that it raises, is not in the audit trail: a sensor would flood it. A reading that a
+  signed-in person enters is, with who it was, and so is an alert that it, or a change of the limits, raises.
 
 `POST /cmms/predictive/evaluate` (JSON, `cmms.plan.manage`) compares the latest reading of all sensors in use with their
 limits and returns the alerts that it raised, for example after a sensor came back into use.
@@ -58,14 +60,16 @@ A spare part can be linked to a product and a warehouse, both of the company (or
   account, with too little stock, in a closed period or under a quality hold nothing is issued, and the page says why.
 - **What comes back** is entered on the page of the work order, as a whole or in parts, until the order is closed, so
   also after the work is done or was cancelled. It goes back to the warehouse that it left, at the cost at which it
-  left, also if the part is linked to something else by then.
+  left, also if the part is linked to something else by then. Parts that come back one by one add up to the amount that
+  left, to the cent.
 - **Without a link**, or with one half of it, the typed cost stays and no stock moves.
 - What was issued before migration `000230` moved no stock. When some of that comes back, none moves either.
 - `v0.10-core` was certified with links that move nothing, and keeps it so: there, issuing sets the date only, nothing
   comes back, and records are not changed on pages (`cmms.Service.MoveStock` is not called).
 
 Issuing and taking back need `cmms.work_order.execute`. The movements are called `CMMS-PART-<n>`, and
-`CMMS-PART-<n>-BACK-<q>` for what comes back.
+`CMMS-PART-<n>-BACK-<q>` for what comes back. Undoing migration `000230` forgets from which stock an issued part came; its
+down file says what to do before.
 
 ## Hourly scan of schedules
 
@@ -81,8 +85,8 @@ The worker makes the work orders that are due every hour, in the name of `CMMS_S
   quantities, meter readings and IoT readings are refused, as are negative hours,
   costs and quantities and a maximum quantity below the minimum.
 - Work-order, asset, PM-schedule, meter-reading and spare-part writes, sensors and
-  their limits, predictive models and what people do about alerts are recorded in
-  `audit_logs` with the acting user.
+  their limits, readings that people enter, predictive models and what people do
+  about alerts are recorded in `audit_logs` with the acting user.
 
 ## Integrations
 

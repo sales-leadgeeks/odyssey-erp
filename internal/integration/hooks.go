@@ -1197,6 +1197,9 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 			return nil, err
 		}
 		amount := monetary(abs(evt.Qty), evt.UnitCost)
+		if evt.LedgerAmount != nil {
+			amount = round2(*evt.LedgerAmount)
+		}
 		if amount == 0 {
 			return nil, nil
 		}

@@ -318,7 +318,7 @@ RETURNING id;
 -- Scoped through the work order's company.
 SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
        u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
-       u.product_id, u.warehouse_id, p.code, p.name, p.unit_of_measure,
+       u.product_id, u.warehouse_id, u.movement, p.code, p.name, p.unit_of_measure,
        (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id
@@ -329,7 +329,7 @@ WHERE u.id = sqlc.arg(id) AND wo.company_id = sqlc.arg(company_id);
 -- Scoped through the work order's company.
 SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
        u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
-       u.product_id, u.warehouse_id, p.code, p.name, p.unit_of_measure,
+       u.product_id, u.warehouse_id, u.movement, p.code, p.name, p.unit_of_measure,
        (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id

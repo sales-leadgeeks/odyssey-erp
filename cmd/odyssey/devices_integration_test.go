@@ -128,6 +128,21 @@ func TestDevicesSendReadings(t *testing.T) {
 	require.EqualValues(t, 3, stored())
 	require.Contains(t, latest(), "72.25")
 
+	// So is what rounds to more than can be stored, what is of another kind, and a key that something else has.
+	status, delivery, body = press.send(readings, list("readings",
+		measured("T-1", "ok", soon, "72.25"), measured("T-1", "ok", soon, "72.26"), measured("T-1", "ok", past, "72.25"),
+		measured("T-1", "big", past, "99999999999.99999"), `{"sensor":5,"key":"g","at":"`+past+`","value":1}`, `{"sensor":"T-1","key":{},"at":"`+past+`","value":1}`, `{"sensor":"T-1","key":"h","at":1769850000,"value":1}`, `"T-1"`,
+		`{"sensor":"T-1","key":17,"at":"`+past+`","value":1.00001}`, measured("T-1", "17", past, "1"), measured("T-1", "17", past, "2"), measured("T-1", "most", past, "99999999999.9999")))
+	require.Equal(t, http.StatusOK, status, body)
+	require.Equal(t, "2 stored, 2 repeated", fmt.Sprintf("%d stored, %d repeated", delivery.Stored, delivery.Repeated), body)
+	reasons = nil
+	for _, refused := range delivery.Refused {
+		reasons = append(reasons, fmt.Sprintf("%d %s %s", refused.Position, refused.Key, strings.Join(strings.Fields(refused.Reason)[:2], " ")))
+	}
+	require.Equal(t, []string{"1 ok key belongs", "2 ok key belongs", "3 big value is", "4 g sensor is", "5  key is", "6 h at is", "7  sensor is", "10 17 key belongs"}, reasons)
+	require.Equal(t, "1", f.text(`SELECT TRIM_SCALE(value)::text FROM cmms_iot_readings WHERE sensor_id=$1 AND device_key='17'`, ours), "the first one stays")
+	require.EqualValues(t, 5, stored())
+
 	// Sizes.
 	many := make([]string, 501)
 	for i := range many {
@@ -140,7 +155,7 @@ func TestDevicesSendReadings(t *testing.T) {
 		status, _, answer := press.send(readings, body)
 		require.Equal(t, want, status, answer)
 	}
-	require.EqualValues(t, 3, stored())
+	require.EqualValues(t, 5, stored())
 	status, delivery, _ = f.device(company, "whole", "cmms.readings.write").send(readings, list("readings", many[:500]...))
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, 500, delivery.Stored)
@@ -192,6 +207,12 @@ func TestDevicesSendResults(t *testing.T) {
 		result(bench, "4", past, `,"serial":"SN-1","pass":true`), result(bench, "5", time.Now().Add(time.Hour).Format(time.RFC3339), all)))
 	require.Equal(t, http.StatusUnprocessableEntity, status, body)
 	require.Len(t, delivery.Refused, 5)
+	// The key of another result, and fields of another kind.
+	status, delivery, body = tester.send(results, list("results", result(bench, "1", past, `,"serial":"SN-1","test":"FINAL","pass":true,"data":{"volts":3.3}`), result(bench, "1", past, `,"serial":"SN-1","test":"FINAL","pass":false,"data":{ "volts": 3.3 }`),
+		result(bench, "6", past, `,"serial":"SN-1","test":"FINAL","pass":"yes"`), `{"equipment":"one","key":7,"at":"`+past+`"}`))
+	require.Equal(t, http.StatusOK, status, body)
+	require.Equal(t, 1, delivery.Repeated, "blanks make no other result")
+	require.Equal(t, []shared.Refusal{{Position: 0, Key: "1", Reason: shared.KeyTaken}, {Position: 2, Key: "6", Reason: "pass is required: true or false"}, {Position: 3, Key: "7", Reason: "equipment is not known: it is the number on the page of the measurements"}}, delivery.Refused)
 	require.Equal(t, `SN-1 FINAL false {"volts":3.3}`, f.text(`SELECT STRING_AGG(product_serial||' '||test_sequence||' '||pass||' '||raw_data,',') FROM qms_ate_test_results WHERE company_id=$1`, company))
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM qms_ate_test_results WHERE company_id=$1`, other))
 	require.Contains(t, c.do(http.MethodGet, "/qms/measurements", nil, nil).Body.String(), "SN-1 · FAIL")
