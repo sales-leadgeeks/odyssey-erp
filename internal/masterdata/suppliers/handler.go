@@ -21,7 +21,14 @@ type Handler struct {
 	csrf      *internalShared.CSRFManager
 	sessions  *internalShared.SessionManager
 	rbac      rbac.Middleware
+	course    Course
 }
+
+// Course returns what the page of a supplier shows of its scores over the months to whoever asks, nil for nothing.
+type Course func(r *http.Request, companyID, supplierID int64) any
+
+// ShowCourse adds that to the page.
+func (h *Handler) ShowCourse(course Course) { h.course = course }
 
 func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *internalShared.CSRFManager, sessions *internalShared.SessionManager, rbac rbac.Middleware) *Handler {
 	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac}
@@ -73,9 +80,13 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.render(w, r, "pages/masterdata/supplier_detail.html", map[string]any{
-		"Supplier": supplier,
-	}, http.StatusOK)
+	data := map[string]any{"Supplier": supplier}
+	if company := shared.ScopeFrom(r.Context()).CompanyID; h.course != nil {
+		if course := h.course(r, company, id); course != nil {
+			data["Course"] = course
+		}
+	}
+	h.render(w, r, "pages/masterdata/supplier_detail.html", data, http.StatusOK)
 }
 
 func (h *Handler) Form(w http.ResponseWriter, r *http.Request) {

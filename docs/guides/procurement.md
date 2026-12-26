@@ -168,6 +168,34 @@ toleransi harga. Dokumen yang ditandatangani disebut dengan nomornya di pustaka 
   versi. Pesanan dihitung sejak diajukan; yang ditutup dihitung sebanyak yang diterima. Memesan lebih
   dari yang disepakati ditandai dan tidak dicegah.
 
+**Sebelum berakhir**: worker (`procurement:watch`, setiap malam lewat tengah malam Jakarta) memberi tahu
+pemegang `procurement.contract.manage` di perusahaan itu tentang kontrak yang berakhir dalam hari
+pemberitahuannya, satu kali untuk setiap kontrak dan hari terakhir; kontrak yang sudah ada versi
+penggantinya tidak. Kontrak yang hari terakhirnya lewat menjadi *berakhir*.
+
+## Nilai pemasok
+
+`/procurement/scorecards` (tidak ada di profil `v0.10-core`). Pada awal bulan worker membuat satu penilaian
+untuk setiap pemasok yang memiliki dokumen pada bulan sebelumnya. Pemasok tanpa dokumen tidak mendapat
+penilaian, dan bagian tanpa dokumen tidak mendapat nilai, juga bukan nol.
+
+| Bagian | Dihitung dari | Baik jika |
+| --- | --- | --- |
+| Tepat waktu dan lengkap | Pesanan barang yang diharapkan pada bulan itu | Semuanya diterima paling lambat hari itu |
+| Tidak ditolak atau dikembalikan | Penerimaan bulan itu | Bagian yang tidak dikembalikan, rata-rata per baris; nol jika pemeriksaan mutu menemukan yang tidak sesuai |
+| Harga | Pesanan yang disetujui bulan itu, per baris | Tidak lebih mahal dari kontrak dengan toleransinya, atau tanpa kontrak dari harga terakhir pemasok itu dalam mata uang yang sama. Baris tanpa pembanding tidak dihitung |
+| Menjawab permintaan penawaran | Permintaan yang berakhir bulan itu | Ada jawaban, juga jika jawabannya tidak |
+| Penilaian orang | Nilai 0–100 dengan alasan | — |
+
+Nilai keseluruhan adalah rata-rata bagian yang memiliki nilai menurut bobot perusahaan
+(`/procurement/settings`, jumlahnya 100; bawaan 35, 25, 20, 10, 10). Halamannya menyebut setiap dokumen
+dan alasannya. Selama masih draf, **Hitung lagi** membaca dokumen sekali lagi, misalnya setelah barang
+dikembalikan; penilaian orang tetap. Menilai dan menghitung lagi memerlukan
+`procurement.supplier_rating.create`, menerbitkan `procurement.supplier_rating.publish`; `…manage` boleh
+keduanya. Yang diterbitkan tidak berubah lagi dan tampil per bulan di halaman pemasok bagi yang boleh
+melihat penilaian (`…view`). Penilaian yang dibuat program lewat rilis lama tetap di tabel tetapi tidak
+ditampilkan: isinya nol yang tidak pernah diukur.
+
 ## Pencocokan faktur
 
 Halaman `/finance/ap/matching/{id}` (tidak ada di profil `v0.10-core`) membandingkan faktur

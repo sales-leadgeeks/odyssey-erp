@@ -614,13 +614,15 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	inventoryHandler.SetReorder(procurementService.Reorder)
 	procurementHandler := procurement.NewHandler(logger, procurementService, templates, csrfManager, sessionManager, rbacMiddleware, documentSender)
 	procurementHandler.SetForms(choices.NewService(dbpool), procurementRepo)
+	var supplierPages *sourcing.Handler
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		procurementHandler.OfferOrderPages()
 		inventoryHandler.OfferLots(inventoryRepo)
 		suppliers := sourcing.NewService(dbpool, rates)
 		procurementService.SetContracts(suppliers)
 		approvalRepo.SetCheck("PO", suppliers.MayApprove)
-		procurementHandler.OfferSuppliers(sourcing.NewHandler(logger, suppliers, formChoices, templates, rbacMiddleware).MountRoutes)
+		supplierPages = sourcing.NewHandler(logger, suppliers, formChoices, templates, rbacMiddleware)
+		procurementHandler.OfferSuppliers(supplierPages.MountRoutes)
 	}
 	procurementHandler.ServePrograms(sourcingService, procurement.NewContractService(dbpool), procurement.NewScorecardService(dbpool))
 
@@ -632,6 +634,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	crmHandler.SetForms(salesshared.Forms{Choices: choices.NewService(dbpool)})
 
 	masterdataHandler := masterdata.NewHandler(logger, dbpool, templates, csrfManager, sessionManager, rbacMiddleware, cfg.GlobalRoleNames()...)
+	if supplierPages != nil {
+		masterdataHandler.ShowCourse(supplierPages.SupplierCourse)
+	}
 
 	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil)
 	payrollHandler := payroll.NewHandler(logger, payrollService, payrollRepo, payrollProcessor, templates, csrfManager, rbacMiddleware)

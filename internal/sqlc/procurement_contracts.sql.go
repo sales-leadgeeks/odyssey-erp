@@ -666,7 +666,7 @@ func (q *Queries) GetContract(ctx context.Context, arg GetContractParams) (GetCo
 }
 
 const getProcurementSettings = `-- name: GetProcurementSettings :one
-SELECT company_id, contract_rule, updated_by, updated_at FROM procurement_settings WHERE company_id = $1
+SELECT company_id, contract_rule, updated_by, updated_at, weight_delivery, weight_quality, weight_price, weight_answers, weight_judgement FROM procurement_settings WHERE company_id = $1
 `
 
 func (q *Queries) GetProcurementSettings(ctx context.Context, companyID int64) (ProcurementSetting, error) {
@@ -677,6 +677,11 @@ func (q *Queries) GetProcurementSettings(ctx context.Context, companyID int64) (
 		&i.ContractRule,
 		&i.UpdatedBy,
 		&i.UpdatedAt,
+		&i.WeightDelivery,
+		&i.WeightQuality,
+		&i.WeightPrice,
+		&i.WeightAnswers,
+		&i.WeightJudgement,
 	)
 	return i, err
 }
@@ -1090,19 +1095,34 @@ func (q *Queries) OrdersOfContract(ctx context.Context, arg OrdersOfContractPara
 	return items, nil
 }
 
-const saveContractRule = `-- name: SaveContractRule :exec
-INSERT INTO procurement_settings (company_id, contract_rule, updated_by) VALUES ($1, $2, $3)
-ON CONFLICT (company_id) DO UPDATE SET contract_rule = EXCLUDED.contract_rule, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+const saveProcurementSettings = `-- name: SaveProcurementSettings :exec
+INSERT INTO procurement_settings (company_id, contract_rule, weight_delivery, weight_quality, weight_price, weight_answers, weight_judgement, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (company_id) DO UPDATE SET contract_rule = EXCLUDED.contract_rule, weight_delivery = EXCLUDED.weight_delivery, weight_quality = EXCLUDED.weight_quality, weight_price = EXCLUDED.weight_price, weight_answers = EXCLUDED.weight_answers, weight_judgement = EXCLUDED.weight_judgement,
+    updated_by = EXCLUDED.updated_by, updated_at = NOW()
 `
 
-type SaveContractRuleParams struct {
-	CompanyID    int64  `json:"company_id"`
-	ContractRule string `json:"contract_rule"`
-	ActorID      int64  `json:"actor_id"`
+type SaveProcurementSettingsParams struct {
+	CompanyID       int64  `json:"company_id"`
+	ContractRule    string `json:"contract_rule"`
+	WeightDelivery  int32  `json:"weight_delivery"`
+	WeightQuality   int32  `json:"weight_quality"`
+	WeightPrice     int32  `json:"weight_price"`
+	WeightAnswers   int32  `json:"weight_answers"`
+	WeightJudgement int32  `json:"weight_judgement"`
+	ActorID         int64  `json:"actor_id"`
 }
 
-func (q *Queries) SaveContractRule(ctx context.Context, arg SaveContractRuleParams) error {
-	_, err := q.db.Exec(ctx, saveContractRule, arg.CompanyID, arg.ContractRule, arg.ActorID)
+func (q *Queries) SaveProcurementSettings(ctx context.Context, arg SaveProcurementSettingsParams) error {
+	_, err := q.db.Exec(ctx, saveProcurementSettings,
+		arg.CompanyID,
+		arg.ContractRule,
+		arg.WeightDelivery,
+		arg.WeightQuality,
+		arg.WeightPrice,
+		arg.WeightAnswers,
+		arg.WeightJudgement,
+		arg.ActorID,
+	)
 	return err
 }
 

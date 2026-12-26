@@ -221,7 +221,7 @@ func TestAContractFromDraftToItsNextVersion(t *testing.T) {
 func TestAnOrderKeepsToItsContract(t *testing.T) {
 	c := newContracting(t)
 	rule := func(rule string) {
-		_, page := c.boss.tell("/procurement/settings", url.Values{"contract_rule": {rule}})
+		_, page := c.boss.tell("/procurement/settings", url.Values{"contract_rule": {rule}, "delivery": {"35"}, "quality": {"25"}, "price": {"20"}, "answers": {"10"}, "judgement": {"10"}})
 		require.Contains(t, page, "The rules were saved")
 	}
 	status := func(id int64) string { return c.text(`SELECT status FROM pos WHERE id=$1`, id) }

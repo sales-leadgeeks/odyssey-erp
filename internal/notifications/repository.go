@@ -118,3 +118,13 @@ func (r *Repository) UserPhone(ctx context.Context, recipientID int64) (string, 
 	}
 	return *phone, nil
 }
+
+// PeopleWith lists the active users who hold a permission in a company now.
+func PeopleWith(ctx context.Context, db DB, companyID int64, permission string) ([]int64, error) {
+	rows, err := db.Query(ctx, `SELECT DISTINCT u.id FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id JOIN permissions p ON p.id=rp.permission_id AND p.name=$2
+		JOIN users u ON u.id=a.user_id AND u.is_active WHERE a.company_id=$1 AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW()) ORDER BY u.id`, companyID, permission)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}

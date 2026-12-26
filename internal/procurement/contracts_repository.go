@@ -313,12 +313,12 @@ func (r *ContractRepository) GetScorecard(ctx context.Context, companyID, scorec
 
 	err := r.db.QueryRow(ctx, `
 		SELECT id, company_id, supplier_id, version, period_start, period_end, status,
-		       delivery_otif_score, delivery_otif_weight, delivery_otif_sample_size,
-		       quality_score, quality_weight, quality_sample_size,
-		       price_adherence_score, price_adherence_weight, price_adherence_sample_size,
-		       rfq_responsiveness_score, rfq_responsiveness_weight, rfq_responsiveness_sample_size,
-		       reviewer_assessment_score, reviewer_assessment_weight,
-		       overall_score, published_by, published_at, note, created_by, created_at
+		       COALESCE(delivery_otif_score, 0), delivery_otif_weight, delivery_otif_sample_size,
+		       COALESCE(quality_score, 0), quality_weight, quality_sample_size,
+		       COALESCE(price_adherence_score, 0), price_adherence_weight, price_adherence_sample_size,
+		       COALESCE(rfq_responsiveness_score, 0), rfq_responsiveness_weight, rfq_responsiveness_sample_size,
+		       COALESCE(reviewer_assessment_score, 0), reviewer_assessment_weight,
+		       COALESCE(overall_score, 0), published_by, published_at, note, COALESCE(created_by, 0), created_at
 		FROM supplier_scorecards
 		WHERE id = $1 AND company_id = $2
 	`, scorecardID, companyID).Scan(

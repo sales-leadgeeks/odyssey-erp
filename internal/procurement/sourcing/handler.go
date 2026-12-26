@@ -28,6 +28,8 @@ const (
 	permContractTerminate = "procurement.contract.terminate"
 	permDifferenceView    = "procurement.variance.view"
 	permDifferenceAccept  = "procurement.variance.approve"
+	permScoreJudge        = "procurement.supplier_rating.create"
+	permScorePublish      = "procurement.supplier_rating.publish"
 )
 
 // Handler serves the pages below /procurement that are about suppliers.
@@ -64,6 +66,19 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.With(h.rbac.RequireAll("procurement.edit")).Get("/pos/terms", h.terms)
 	r.With(h.rbac.RequireAny(permDifferenceView, permDifferenceAccept)).Get("/differences", h.listDifferences)
 	r.With(h.rbac.RequireAll(permDifferenceAccept)).Post("/pos/{id}/differences/accept", h.acceptDifferences)
+
+	scores, rates := []string{shared.PermSupplierRatingView, shared.PermSupplierRatingManage}, shared.PermSupplierRatingManage
+	r.With(h.rbac.RequireAny(scores...)).Get("/scorecards", h.listScorecards)
+	r.With(h.rbac.RequireAny(scores...)).Get("/scorecards/{id}", h.showScorecard)
+	r.With(h.rbac.RequireAny(permScoreJudge, rates)).Post("/scorecards/{id}/judge", h.scoreStep("Penilaian disimpan / The judgement was saved", func(r *http.Request, by Actor, id int64, was string) error {
+		return h.service.Judge(r.Context(), by, id, was, r.PostFormValue("score"), r.PostFormValue("note"))
+	}))
+	r.With(h.rbac.RequireAny(permScoreJudge, rates)).Post("/scorecards/{id}/measure", h.scoreStep("Dihitung lagi / It was measured again", func(r *http.Request, by Actor, id int64, was string) error {
+		return h.service.MeasureAgain(r.Context(), by, id, was)
+	}))
+	r.With(h.rbac.RequireAny(permScorePublish, rates)).Post("/scorecards/{id}/publish", h.scoreStep("Diterbitkan; tidak dapat diubah lagi / It was published; nothing changes any more", func(r *http.Request, by Actor, id int64, was string) error {
+		return h.service.PublishScore(r.Context(), by, id, was)
+	}))
 
 	r.With(h.rbac.RequireAll(shared.PermApprovalsPolicyAdmin)).Get("/settings", h.showSettings)
 	r.With(h.rbac.RequireAll(shared.PermApprovalsPolicyAdmin)).Post("/settings", h.saveSettings)

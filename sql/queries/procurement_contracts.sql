@@ -115,9 +115,10 @@ UPDATE supplier_contracts SET notice_for = effective_to WHERE id = @id AND compa
 -- name: GetProcurementSettings :one
 SELECT * FROM procurement_settings WHERE company_id = $1;
 
--- name: SaveContractRule :exec
-INSERT INTO procurement_settings (company_id, contract_rule, updated_by) VALUES (@company_id, @contract_rule, @actor_id)
-ON CONFLICT (company_id) DO UPDATE SET contract_rule = EXCLUDED.contract_rule, updated_by = EXCLUDED.updated_by, updated_at = NOW();
+-- name: SaveProcurementSettings :exec
+INSERT INTO procurement_settings (company_id, contract_rule, weight_delivery, weight_quality, weight_price, weight_answers, weight_judgement, updated_by) VALUES (@company_id, @contract_rule, @weight_delivery, @weight_quality, @weight_price, @weight_answers, @weight_judgement, @actor_id)
+ON CONFLICT (company_id) DO UPDATE SET contract_rule = EXCLUDED.contract_rule, weight_delivery = EXCLUDED.weight_delivery, weight_quality = EXCLUDED.weight_quality, weight_price = EXCLUDED.weight_price, weight_answers = EXCLUDED.weight_answers, weight_judgement = EXCLUDED.weight_judgement,
+    updated_by = EXCLUDED.updated_by, updated_at = NOW();
 
 -- name: OrderToCompare :many
 -- The lines of an order, with how many of each product all of them order.

@@ -467,6 +467,7 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			"procurement.view", "procurement.edit",
 			// Decides about the contracts of the buyers, and accepts orders that differ from them.
 			"procurement.contract.view", "procurement.contract.approve", "procurement.variance.view", "procurement.variance.approve",
+			"procurement.supplier_rating.view", "procurement.supplier_rating.create", "procurement.supplier_rating.publish",
 			"finance.ap.view", "finance.boardpack", "finance.ar.view", "finance.ar.edit",
 			"sales.customer.view", "sales.customer.create", "sales.customer.edit",
 			"sales.quotation.view", "sales.quotation.create", "sales.quotation.edit", "sales.quotation.approve", "sales.quotation.reject", "sales.quotation.convert",

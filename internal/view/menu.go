@@ -168,6 +168,7 @@ var menu = []MenuGroup{
 		{Path: "/procurement/grns", Label: "Penerimaan barang / Goods receipts", Opens: "procurement.view"},
 		{Path: "/procurement/contracts", Label: "Kontrak pemasok / Supplier contracts", Opens: "procurement.contract.manage procurement.contract.view", With: "/procurement/contracts/new"},
 		{Path: "/procurement/differences", Label: "Selisih dari kontrak / Differences from contracts", Opens: "procurement.variance.approve procurement.variance.view"},
+		{Path: "/procurement/scorecards", Label: "Nilai pemasok / Scores of suppliers", Opens: "procurement.supplier_rating.manage procurement.supplier_rating.view"},
 		{Path: "/procurement/settings", Label: "Aturan pengadaan / Purchasing rules", Opens: "approvals.policy.admin"},
 	}},
 	{Label: "Persediaan / Stock", Icon: `<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>`, Items: []MenuItem{

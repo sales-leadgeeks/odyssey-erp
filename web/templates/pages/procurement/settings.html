@@ -15,6 +15,17 @@
                 <div class="mt-4"><label class="check"><input class="check__input" type="radio" name="contract_rule" value="WARN"{{ if eq $rule "WARN" }} checked{{ end }}><span>Peringatkan: disetujui hanya setelah orang lain yang berhak menerima selisihnya dengan alasan / Warn: they are approved only after somebody else with the right has accepted the difference with a reason</span></label></div>
                 <div class="mt-4"><label class="check"><input class="check__input" type="radio" name="contract_rule" value="STOP"{{ if eq $rule "STOP" }} checked{{ end }}><span>Hentikan: tidak dapat diajukan / Stop: they cannot be submitted</span></label></div>
             </section>
+            <section class="card p-4 mb-6" aria-labelledby="weights">
+                <h2 class="card__title" id="weights">Bobot nilai pemasok / Weights of the scores of suppliers</h2>
+                <p class="mt-4">Jumlahnya 100. Bobot baru dipakai untuk penilaian yang dibuat atau dihitung lagi setelah ini. / They add up to 100. New weights count for scorecards that are made or measured again after this.</p>
+                <div class="form-grid mt-4">
+                    <div class="form-group"><label class="form-label" for="delivery">Tepat waktu dan lengkap / On time and complete</label><input class="form-input" type="number" id="delivery" name="delivery" min="0" max="100" required value="{{ index .Data.Form "delivery" }}"></div>
+                    <div class="form-group"><label class="form-label" for="quality">Tidak ditolak atau dikembalikan / Not rejected or sent back</label><input class="form-input" type="number" id="quality" name="quality" min="0" max="100" required value="{{ index .Data.Form "quality" }}"></div>
+                    <div class="form-group"><label class="form-label" for="price">Harga / Price</label><input class="form-input" type="number" id="price" name="price" min="0" max="100" required value="{{ index .Data.Form "price" }}"></div>
+                    <div class="form-group"><label class="form-label" for="answers">Menjawab permintaan / Answers to requests</label><input class="form-input" type="number" id="answers" name="answers" min="0" max="100" required value="{{ index .Data.Form "answers" }}"></div>
+                    <div class="form-group"><label class="form-label" for="judgement">Penilaian orang / Judgement of a person</label><input class="form-input" type="number" id="judgement" name="judgement" min="0" max="100" required value="{{ index .Data.Form "judgement" }}"></div>
+                </div>
+            </section>
             <button type="submit" class="btn btn--primary">Simpan / Save</button>
         </form>
     </div>

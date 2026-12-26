@@ -5034,10 +5034,15 @@ type PriceHistory struct {
 }
 
 type ProcurementSetting struct {
-	CompanyID    int64              `json:"company_id"`
-	ContractRule string             `json:"contract_rule"`
-	UpdatedBy    int64              `json:"updated_by"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	CompanyID       int64              `json:"company_id"`
+	ContractRule    string             `json:"contract_rule"`
+	UpdatedBy       int64              `json:"updated_by"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	WeightDelivery  int32              `json:"weight_delivery"`
+	WeightQuality   int32              `json:"weight_quality"`
+	WeightPrice     int32              `json:"weight_price"`
+	WeightAnswers   int32              `json:"weight_answers"`
+	WeightJudgement int32              `json:"weight_judgement"`
 }
 
 type Product struct {
@@ -5958,8 +5963,14 @@ type SupplierScorecard struct {
 	PublishedBy                 pgtype.Int8        `json:"published_by"`
 	PublishedAt                 pgtype.Timestamptz `json:"published_at"`
 	Note                        string             `json:"note"`
-	CreatedBy                   int64              `json:"created_by"`
+	CreatedBy                   pgtype.Int8        `json:"created_by"`
 	CreatedAt                   pgtype.Timestamptz `json:"created_at"`
+	Month                       pgtype.Date        `json:"month"`
+	Facts                       []byte             `json:"facts"`
+	Orders                      int32              `json:"orders"`
+	JudgedBy                    pgtype.Int8        `json:"judged_by"`
+	JudgedAt                    pgtype.Timestamptz `json:"judged_at"`
+	UpdatedAt                   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type TaskTemplate struct {

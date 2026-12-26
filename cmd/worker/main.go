@@ -57,6 +57,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/cache"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement/sourcing"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -302,6 +303,7 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskConnectorDeadLetterAudit:  {},
 	jobs.TaskFinancePaymentRecovery:    {},
 	jobs.TaskPaymentResults:            {},
+	jobs.TaskSupplierWatch:             {},
 }
 
 // taskTypeEnabledForProfile reports whether a task type is registered and
@@ -662,6 +664,9 @@ func main() {
 		{Type: jobs.TaskApprovalReminders, Handler: jobs.HandleApprovalReminders(logger, approvals.NewService(approvalRepo, approvals.NewNotificationAdapter(notificationDispatcher)))},
 		{Type: jobs.TaskProcessAPInvoice, Handler: jobs.HandleProcessAPInvoice(apOrchestrator.ProcessInvoice, ap.ErrInvoiceNotFound, ap.ErrActorMismatch)},
 		{Type: jobs.TaskLedgerIntegrity, Handler: jobs.HandleLedgerIntegrity(logger, pool, notificationDispatcher)},
+		{Type: jobs.TaskSupplierWatch, Handler: jobs.HandleSupplierWatch(func(ctx context.Context, today time.Time) error {
+			return sourcing.NewService(pool, fxResolver).Watch(ctx, logger, notificationDispatcher, cfg.WorkerSystemUserID, today)
+		})},
 		{Type: jobs.TaskHRApplyJobChanges, Handler: jobs.HandleHRApplyJobChanges(newHRJobChangeApplier(pool), mustLocation("Asia/Jakarta"))},
 	}
 	if cashForecastScheduleEnabled(cfg.ReleaseProfile) {
@@ -709,6 +714,8 @@ func main() {
 		{Spec: "*/15 * * * *", Task: asynq.NewTask(jobs.TaskRoleSync, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "20 * * * *", Task: asynq.NewTask(jobs.TaskApprovalReminders, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "0 8 * * *", Task: asynq.NewTask(jobs.TaskHRChecklistReminders, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		// After midnight in Jakarta, when contracts have ended.
+		{Spec: "20 17 * * *", Task: asynq.NewTask(jobs.TaskSupplierWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		// Mirror job changes that have become effective since the last run
 		{Spec: "10 17 * * *", Task: asynq.NewTask(jobs.TaskHRApplyJobChanges, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 	}

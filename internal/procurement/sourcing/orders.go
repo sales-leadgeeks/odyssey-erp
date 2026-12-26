@@ -129,10 +129,7 @@ func (s *Service) Rule(ctx context.Context, companyID int64) (string, error) {
 }
 
 func ruleOf(ctx context.Context, q *sqlc.Queries, companyID int64) (string, error) {
-	settings, err := q.GetProcurementSettings(ctx, companyID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return RuleWarn, nil
-	}
+	settings, err := settingsOf(ctx, q, companyID)
 	return settings.ContractRule, err
 }
 
