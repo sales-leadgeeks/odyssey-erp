@@ -1,0 +1,84 @@
+{{ define "pages/api_access.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $once := .Once }}{{ $form := .Data.Form }}{{ $chosen := .Data.Chosen }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Kunci untuk program lain, dan alamat yang diberi tahu bila sesuatu terjadi. / Keys for other programs, and addresses that are told when something happens.</p>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger" role="alert">{{ . }}</div>{{ end }}
+        {{ with .Data.NewKey }}<div class="alert alert--info" role="status"><p>Kunci baru. Salin sekarang; ia tidak dapat ditampilkan lagi. / The new key. Copy it now; it cannot be shown again.</p><p><code data-verbatim>{{ . }}</code></p></div>{{ end }}
+        {{ with .Data.NewSecret }}<div class="alert alert--info" role="status"><p>Rahasia untuk memeriksa tanda tangan. Salin sekarang; ia tidak dapat ditampilkan lagi. / The secret with which signatures are checked. Copy it now; it cannot be shown again.</p><p><code data-verbatim>{{ . }}</code></p></div>{{ end }}
+        <section class="card" aria-labelledby="keys">
+            <h2 class="card__title" id="keys">Kunci API / API keys</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="keys">
+                <thead><tr><th scope="col">Nama / Name</th><th scope="col">Boleh / May</th><th scope="col">Dibuat / Made</th><th scope="col">Terakhir dipakai / Last used</th><th scope="col">Berakhir / Ends</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Data.Keys }}<tr>
+                    <td data-verbatim>{{ .Name }}</td>
+                    <td>{{ range .Labels }}<div>{{ . }}</div>{{ end }}</td>
+                    <td>{{ formatDate .CreatedAt }} <span class="text-muted" data-verbatim>{{ .By }}</span></td>
+                    <td>{{ with .Used }}{{ formatDateTime . }}{{ else }}<span class="text-muted">Belum pernah / Never</span>{{ end }}</td>
+                    <td>{{ if .Gone }}<span class="badge badge--neutral">Dicabut / Revoked</span>{{ else if .Over }}<span class="badge badge--neutral">Berakhir / Over</span>{{ else }}{{ with .Expires }}{{ formatDateTime . }}{{ else }}—{{ end }}{{ end }}</td>
+                    <td>{{ if not .Gone }}<form method="post" action="/settings/api/keys/{{ .ID }}/revoke" class="inline-form" data-confirm="Cabut kunci ini? Program yang memakainya langsung berhenti. / Revoke this key? The program that uses it stops at once."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Cabut / Revoke</button></form>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada kunci / No keys yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            <form method="post" action="/settings/api/keys" class="mt-6">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ $once }}">
+                <div class="form-grid">
+                    <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="200" value="{{ $form.Get "name" }}" required></label>
+                    <label class="form-group"><span class="form-label">Berlaku sampai hari / Valid until day</span><input class="form-input" type="date" name="expires" value="{{ $form.Get "expires" }}"></label>
+                </div>
+                <fieldset class="mt-4"><legend>Kunci ini boleh / This key may</legend>
+                    <div class="form-grid">{{ range .Data.Scopes }}<label class="check"><input class="check__input" type="checkbox" name="scope" value="{{ .Name }}"{{ if index $chosen .Name }} checked{{ end }}> <span>{{ .Label }}</span></label>{{ end }}</div>
+                </fieldset>
+                <button type="submit" class="btn btn--primary mt-4">Buat kunci / Make a key</button>
+            </form>
+        </section>
+        <section class="card" aria-labelledby="webhooks">
+            <h2 class="card__title" id="webhooks">Webhook / Webhooks</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="webhooks">
+                <thead><tr><th scope="col">Alamat / Address</th><th scope="col">Peristiwa / Event</th><th scope="col">Keadaan / State</th><th scope="col" class="numeric-right">Menunggu / Waiting</th><th scope="col" class="numeric-right">Gagal / Failed</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Data.Webhooks }}<tr>
+                    <td data-verbatim>{{ .Endpoint }}</td>
+                    <td>{{ .Label }}</td>
+                    <td>{{ if .Active }}<span class="badge badge--success">Aktif / Active</span>{{ else }}<span class="badge badge--neutral">Berhenti / Paused</span>{{ end }}</td>
+                    <td class="numeric-right">{{ .Waiting }}</td>
+                    <td class="numeric-right">{{ .Failed }}</td>
+                    <td><div class="inline-form">
+                        {{ if .Active }}<form method="post" action="/settings/api/webhooks/{{ .ID }}/test"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Coba / Test</button></form>
+                        <form method="post" action="/settings/api/webhooks/{{ .ID }}/pause"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Jeda / Pause</button></form>
+                        {{ else }}<form method="post" action="/settings/api/webhooks/{{ .ID }}/resume"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Lanjutkan / Resume</button></form>{{ end }}
+                        <form method="post" action="/settings/api/webhooks/{{ .ID }}/remove" data-confirm="Hapus webhook ini beserta riwayatnya? / Remove this webhook with its history?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Remove</button></form>
+                    </div></td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada webhook / No webhooks yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if .Data.Sealed }}<form method="post" action="/settings/api/webhooks" class="mt-6">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ $once }}">
+                <label class="form-group"><span class="form-label">Alamat / Address</span><input class="form-input" type="url" name="endpoint" placeholder="https://" pattern="https://.+" maxlength="1000" value="{{ $form.Get "endpoint" }}" required></label>
+                <fieldset class="mt-4"><legend>Diberi tahu tentang / Is told about</legend>
+                    <div class="form-grid">{{ range .Data.Events }}<label class="check"><input class="check__input" type="checkbox" name="event" value="{{ .Type }}"{{ if index $chosen .Type }} checked{{ end }}> <span>{{ .Label }}</span></label>{{ end }}</div>
+                </fieldset>
+                <button type="submit" class="btn btn--primary mt-4">Tambah webhook / Add webhook</button>
+            </form>{{ else }}<p class="mt-4">Webhook memerlukan APP_MASTER_KEY pada server. / Webhooks need APP_MASTER_KEY on the server.</p>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="deliveries">
+            <h2 class="card__title" id="deliveries">Pengiriman terakhir / Latest deliveries</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="deliveries">
+                <thead><tr><th scope="col">Waktu / Time</th><th scope="col">Peristiwa / Event</th><th scope="col">Alamat / Address</th><th scope="col">Hasil / Result</th><th scope="col" class="numeric-right">Percobaan / Attempts</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Data.Deliveries }}<tr>
+                    <td>{{ formatDateTime .CreatedAt }}</td>
+                    <td data-verbatim>{{ .Event }}</td>
+                    <td data-verbatim>{{ .Endpoint }}</td>
+                    <td>{{ if .Delivered }}<span class="badge badge--success">Terkirim / Delivered</span>{{ else if .GivenUp }}<span class="badge badge--danger">Gagal / Failed</span>{{ else }}<span class="badge badge--neutral">Menunggu / Waiting</span>{{ end }}{{ if not .Delivered }}{{ with .Problem }} <span class="text-muted" data-verbatim>{{ . }}</span>{{ end }}{{ end }}</td>
+                    <td class="numeric-right">{{ .Attempts }}</td>
+                    <td>{{ if not .Delivered }}<form method="post" action="/settings/api/deliveries/{{ .ID }}/repeat" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Kirim lagi / Send again</button></form>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

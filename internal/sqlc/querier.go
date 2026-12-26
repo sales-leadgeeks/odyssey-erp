@@ -895,6 +895,7 @@ type Querier interface {
 	// A movement that pieces left with. Locked, so that two people cannot name more pieces than left.
 	LockMovementOfSerials(ctx context.Context, arg LockMovementOfSerialsParams) (LockMovementOfSerialsRow, error)
 	// An invoice that is being posted for the order holds the same lock.
+	// Orders of the first releases may have no company; their documents have. first_receipt is zero when nothing has arrived.
 	LockOrderForClearing(ctx context.Context, arg LockOrderForClearingParams) (int64, error)
 	// One invoice of an order is posted at a time.
 	LockOrderForPosting(ctx context.Context, arg LockOrderForPostingParams) error

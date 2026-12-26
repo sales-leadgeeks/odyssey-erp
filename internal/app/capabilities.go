@@ -107,6 +107,7 @@ var coreRoutePrefixes = []string{
 	"/metrics",
 	"/portal",
 	"/report",
+	"/settings/api",
 	"/settings/integrations",
 }
 

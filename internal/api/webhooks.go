@@ -7,12 +7,13 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,15 +22,81 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-func (h *Handler) decryptSecret(encoded string) (string, error) {
-	if len(h.encryptionKey) == 0 {
-		return "", fmt.Errorf("api: webhook encryption key is not configured")
+// webhookHelp describes subscriptions in the description of the API.
+func webhookHelp() string {
+	names := make([]string, len(Events))
+	for i, event := range Events {
+		names[i] = event.Type
 	}
+	return "Subscribe an HTTPS address to one event_type, with a secret for signatures. Events: " + strings.Join(names, ", ")
+}
+
+// subscribe adds an address for events, which share a secret. It returns the number of the last one.
+func (h *Handler) subscribe(ctx context.Context, companyID, userID int64, events []string, address, secret string) (id int64, err error) {
+	for _, event := range events {
+		if !known(event) {
+			return 0, shared.NewValidationError("", "Pilih peristiwa yang ada / Choose an event that exists")
+		}
+	}
+	endpoint, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil {
+		return 0, shared.NewValidationError("", "Isi alamat yang diawali https:// / Enter an address that begins with https://")
+	}
+	if len(events) == 0 || strings.TrimSpace(secret) == "" {
+		return 0, shared.NewValidationError("", "Pilih peristiwanya / Choose the events")
+	}
+	if h.vault == nil {
+		return 0, errors.New("api: APP_MASTER_KEY is not configured")
+	}
+	sealed, err := h.vault.EncryptSecure(secret)
+	if err != nil {
+		return 0, err
+	}
+	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
+		if err := shared.FirstTime(ctx, tx); err != nil {
+			return err
+		}
+		for _, event := range events {
+			if err := tx.QueryRow(ctx, `INSERT INTO webhook_subscriptions(company_id,event_type,endpoint,secret_ciphertext,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id`, companyID, event, endpoint.String(), sealedBy+sealed, userID).Scan(&id); err != nil {
+				return err
+			}
+			if err := audit(ctx, tx, companyID, userID, "create", "webhook", id, map[string]any{"event": event, "host": endpoint.Host}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return id, err
+}
+
+// sealedBy stands before a secret that the vault has sealed.
+const sealedBy = "vault:"
+
+// open returns the secret of a subscription. One of an earlier release is sealed again with the vault, so that the
+// secret of sessions can be changed.
+func (h *Handler) open(ctx context.Context, companyID, subscription int64, sealed string) (string, error) {
+	if text, ok := strings.CutPrefix(sealed, sealedBy); ok {
+		if h.vault == nil {
+			return "", errors.New("api: APP_MASTER_KEY is not configured")
+		}
+		return h.vault.DecryptSecure(text)
+	}
+	secret, err := openEarlier(h.before, sealed)
+	if err != nil || h.vault == nil {
+		return secret, err
+	}
+	if text, err := h.vault.EncryptSecure(secret); err == nil {
+		_, _ = h.pool.Exec(ctx, `UPDATE webhook_subscriptions SET secret_ciphertext=$2 WHERE id=$1 AND secret_ciphertext=$3 AND company_id=$4`, subscription, sealedBy+text, sealed, companyID)
+	}
+	return secret, nil
+}
+
+func openEarlier(with []byte, encoded string) (string, error) {
 	raw, err := hex.DecodeString(encoded)
 	if err != nil {
 		return "", err
 	}
-	key := sha256Key(h.encryptionKey)
+	key := sha256.Sum256(with)
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return "", err
@@ -39,24 +106,11 @@ func (h *Handler) decryptSecret(encoded string) (string, error) {
 		return "", err
 	}
 	size := gcm.NonceSize()
-	if len(raw) < size {
-		return "", fmt.Errorf("api: invalid webhook secret")
+	if len(with) == 0 || len(raw) < size {
+		return "", errors.New("api: invalid webhook secret")
 	}
 	plain, err := gcm.Open(nil, raw[:size], raw[size:], nil)
 	return string(plain), err
-}
-
-func sha256Key(value []byte) [32]byte { return sha256.Sum256(value) }
-
-// Publish enqueues deliveries only after the caller's source transaction has committed.
-func (h *Handler) Publish(ctx context.Context, companyID int64, eventType string, payload any) error {
-	eventID := uuid.New()
-	body, err := json.Marshal(map[string]any{"event_id": eventID.String(), "event_type": eventType, "occurred_at": time.Now(), "company_id": companyID, "schema_version": "1.0", "aggregate": payload})
-	if err != nil {
-		return err
-	}
-	_, err = h.pool.Exec(ctx, `INSERT INTO webhook_deliveries(subscription_id,event_id,payload,next_attempt_at) SELECT id,$1,$2,NOW() FROM webhook_subscriptions WHERE company_id=$3 AND event_type=$4 AND active ON CONFLICT(subscription_id,event_id) DO NOTHING`, eventID, body, companyID, eventType)
-	return err
 }
 
 // webhookTimeout is how long an address may take to answer.
@@ -66,7 +120,8 @@ const webhookTimeout = 10 * time.Second
 func WebhookClient() *http.Client { return shared.PublicHTTPClient(webhookTimeout) }
 
 type delivery struct {
-	id               int64
+	id, subscription int64
+	companyID        int64
 	eventID          uuid.UUID
 	payload          []byte
 	endpoint, secret string
@@ -79,16 +134,20 @@ func (h *Handler) DeliverDue(ctx context.Context, client *http.Client, limit int
 	if limit <= 0 {
 		limit = 50
 	}
+	// What was sent is of no use any more, and names people.
+	if _, err := h.pool.Exec(ctx, `DELETE FROM webhook_deliveries WHERE delivered_at<NOW()-INTERVAL '30 days'`); err != nil {
+		return 0, err
+	}
 	for count := range limit {
 		var d delivery
 		// Leased while it is sent: longer than an address may take to answer.
 		err := h.pool.QueryRow(ctx, `UPDATE webhook_deliveries d SET next_attempt_at=NOW()+INTERVAL '5 minutes'
 			FROM webhook_subscriptions s
 			WHERE s.id=d.subscription_id AND d.id=(
-				SELECT id FROM webhook_deliveries
-				WHERE delivered_at IS NULL AND dead_lettered_at IS NULL AND COALESCE(next_attempt_at,NOW())<=NOW()
-				ORDER BY next_attempt_at NULLS FIRST, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-			RETURNING d.id,d.event_id,d.payload,s.endpoint,s.secret_ciphertext,d.attempt_count`).Scan(&d.id, &d.eventID, &d.payload, &d.endpoint, &d.secret, &d.attempts)
+				SELECT w.id FROM webhook_deliveries w JOIN webhook_subscriptions a ON a.id=w.subscription_id AND a.active
+				WHERE w.delivered_at IS NULL AND w.dead_lettered_at IS NULL AND COALESCE(w.next_attempt_at,NOW())<=NOW()
+				ORDER BY w.next_attempt_at NULLS FIRST, w.id LIMIT 1 FOR UPDATE OF w SKIP LOCKED)
+			RETURNING d.id,d.subscription_id,s.company_id,d.event_id,d.payload,s.endpoint,s.secret_ciphertext,d.attempt_count`).Scan(&d.id, &d.subscription, &d.companyID, &d.eventID, &d.payload, &d.endpoint, &d.secret, &d.attempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return count, nil
 		}
@@ -113,7 +172,7 @@ func (h *Handler) DeliverDue(ctx context.Context, client *http.Client, limit int
 
 // send makes one request. Anything but an answer of the 200s is an error.
 func (h *Handler) send(ctx context.Context, client *http.Client, d delivery) (int, error) {
-	secret, err := h.decryptSecret(d.secret)
+	secret, err := h.open(ctx, d.companyID, d.subscription, d.secret)
 	if err != nil {
 		return 0, fmt.Errorf("api: webhook secret: %w", err)
 	}

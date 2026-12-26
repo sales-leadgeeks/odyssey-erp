@@ -1107,14 +1107,15 @@ type ApPaymentAllocation struct {
 }
 
 type ApiKey struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	Name      string             `json:"name"`
-	KeyHash   string             `json:"key_hash"`
-	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
-	RevokedAt pgtype.Timestamptz `json:"revoked_at"`
-	CreatedBy int64              `json:"created_by"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID         int64              `json:"id"`
+	CompanyID  int64              `json:"company_id"`
+	Name       string             `json:"name"`
+	KeyHash    string             `json:"key_hash"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+	CreatedBy  int64              `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
 }
 
 type ApiKeyScope struct {

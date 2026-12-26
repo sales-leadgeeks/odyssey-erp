@@ -1,8 +1,6 @@
 package api
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -31,43 +28,22 @@ var (
 )
 
 type Handler struct {
-	pool          *pgxpool.Pool
-	encryptionKey []byte
-	sensors       *cmms.Service
-	equipment     *qms.Service
-	devices       *rateLimiter
+	pool      *pgxpool.Pool
+	vault     *shared.Vault
+	before    []byte // the key of secrets of an earlier release
+	sensors   *cmms.Service
+	equipment *qms.Service
+	devices   *rateLimiter
 }
 type apiKey struct {
 	ID, CompanyID, CreatedBy int64
 	Hash                     string
 }
 
-func NewHandler(pool *pgxpool.Pool, key ...[]byte) *Handler {
-	var encryptionKey []byte
-	if len(key) > 0 {
-		encryptionKey = key[0]
-	}
-	return &Handler{pool: pool, encryptionKey: encryptionKey, devices: newRateLimiter(deviceCallsPerSec, deviceCallsBurst)}
-}
-
-func (h *Handler) encryptSecret(secret string) (string, error) {
-	if len(h.encryptionKey) == 0 {
-		return "", errors.New("api: webhook encryption key is not configured")
-	}
-	key := sha256.Sum256(h.encryptionKey)
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(gcm.Seal(nonce, nonce, []byte(secret), nil)), nil
+// NewHandler returns the API. Secrets are sealed with the vault; before is what an earlier release sealed them with, the
+// secret of sessions.
+func NewHandler(pool *pgxpool.Pool, vault *shared.Vault, before []byte) *Handler {
+	return &Handler{pool: pool, vault: vault, before: before, devices: newRateLimiter(deviceCallsPerSec, deviceCallsBurst)}
 }
 
 func HashKey(key string) string { sum := sha256.Sum256([]byte(key)); return hex.EncodeToString(sum[:]) }
@@ -136,7 +112,7 @@ func (h *Handler) openapiV1(w http.ResponseWriter, r *http.Request) {
 			"/api/v1/me":       map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Authenticated integration"}}}},
 			"/api/v1/projects": map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Company projects"}}}, "post": map[string]any{"parameters": []map[string]any{{"name": "Idempotency-Key", "in": "header", "required": true}}, "responses": map[string]any{"201": map[string]string{"description": "Created project"}}}},
 			"/api/v1/keys":     map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created API key; plaintext returned once"}}}},
-			"/api/v1/webhooks": map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
+			"/api/v1/webhooks": map[string]any{"post": map[string]any{"description": webhookHelp(), "responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
 			"/api/v1/cmms/readings": deviceOperation(ScopeReadings, "readings", "Readings of sensors", []string{"sensor", "key", "at", "value"}, map[string]any{
 				"sensor": map[string]any{"type": "string", "description": "Code of the sensor"},
 				"value":  map[string]any{"type": "number", "description": "Finite, with four decimals"},
@@ -166,7 +142,7 @@ func (h *Handler) openapiV2(w http.ResponseWriter, r *http.Request) {
 			"/api/v2/me":       map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Authenticated integration"}}}},
 			"/api/v2/projects": map[string]any{"get": map[string]any{"responses": map[string]any{"200": map[string]string{"description": "Company projects"}}}, "post": map[string]any{"parameters": []map[string]any{{"name": "Idempotency-Key", "in": "header", "required": true}}, "responses": map[string]any{"201": map[string]string{"description": "Created project"}}}},
 			"/api/v2/keys":     map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created API key; plaintext returned once"}}}},
-			"/api/v2/webhooks": map[string]any{"post": map[string]any{"responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
+			"/api/v2/webhooks": map[string]any{"post": map[string]any{"description": webhookHelp(), "responses": map[string]any{"201": map[string]string{"description": "Created webhook subscription"}}}},
 		},
 	})
 }
@@ -195,7 +171,8 @@ func (h *Handler) authenticate(r *http.Request, scope string) (apiKey, error) {
 	if !allowed {
 		return apiKey{}, ErrForbidden
 	}
-	return key, nil
+	_, err = h.pool.Exec(r.Context(), `UPDATE api_keys SET last_used_at=NOW() WHERE id=$1 AND company_id=$2 AND (last_used_at IS NULL OR last_used_at<NOW()-INTERVAL '1 hour')`, key.ID, key.CompanyID)
+	return key, err
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -205,6 +182,11 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 func apiError(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
+	var invalid *shared.ValidationError
+	if errors.As(err, &invalid) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"code": http.StatusText(http.StatusBadRequest), "message": invalid.Error()}})
+		return
+	}
 	switch {
 	case errors.Is(err, ErrUnauthorized):
 		status = http.StatusUnauthorized
@@ -274,33 +256,8 @@ func (h *Handler) provisionKey(w http.ResponseWriter, r *http.Request, companyID
 		apiError(w, errors.New("api: name is required"))
 		return
 	}
-	plain, hash, err := GenerateKey()
+	id, plain, err := h.newKey(r.Context(), companyID, createdBy, in.Name, in.Scopes, in.ExpiresAt)
 	if err != nil {
-		apiError(w, err)
-		return
-	}
-	tx, err := h.pool.Begin(r.Context())
-	if err != nil {
-		apiError(w, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	var id int64
-	if err = tx.QueryRow(r.Context(), `INSERT INTO api_keys(company_id,name,key_hash,expires_at,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id`, companyID, in.Name, hash, in.ExpiresAt, createdBy).Scan(&id); err != nil {
-		apiError(w, err)
-		return
-	}
-	for _, scope := range in.Scopes {
-		scope = strings.TrimSpace(scope)
-		if scope == "" {
-			continue
-		}
-		if _, err = tx.Exec(r.Context(), `INSERT INTO api_key_scopes(api_key_id,scope) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, scope); err != nil {
-			apiError(w, err)
-			return
-		}
-	}
-	if err = tx.Commit(r.Context()); err != nil {
 		apiError(w, err)
 		return
 	}
@@ -454,8 +411,6 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_, _ = w.Write(body)
-	// The source write has completed before the delivery row is created.
-	_ = h.Publish(r.Context(), key.CompanyID, "project.created", project)
 }
 
 func (h *Handler) createWebhook(w http.ResponseWriter, r *http.Request) {
@@ -473,23 +428,7 @@ func (h *Handler) createWebhook(w http.ResponseWriter, r *http.Request) {
 		apiError(w, err)
 		return
 	}
-	if input.EventType == "" || input.Endpoint == "" || input.Secret == "" {
-		apiError(w, errors.New("api: event_type, endpoint, and secret are required"))
-		return
-	}
-	endpoint, err := url.Parse(input.Endpoint)
-	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" {
-		apiError(w, errors.New("api: webhook endpoint must be an HTTPS URL"))
-		return
-	}
-	secretHash := HashKey(input.Secret)
-	secretCiphertext, err := h.encryptSecret(input.Secret)
-	if err != nil {
-		apiError(w, err)
-		return
-	}
-	var id int64
-	err = h.pool.QueryRow(r.Context(), `INSERT INTO webhook_subscriptions(company_id,event_type,endpoint,secret_hash,secret_ciphertext,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, key.CompanyID, input.EventType, input.Endpoint, secretHash, secretCiphertext, key.CreatedBy).Scan(&id)
+	id, err := h.subscribe(r.Context(), key.CompanyID, key.CreatedBy, []string{input.EventType}, input.Endpoint, input.Secret)
 	if err != nil {
 		apiError(w, err)
 		return
@@ -538,7 +477,7 @@ func (h *Handler) replayWebhook(w http.ResponseWriter, r *http.Request) {
 		apiError(w, errors.New("api: invalid webhook id"))
 		return
 	}
-	result, err := h.pool.Exec(r.Context(), `UPDATE webhook_deliveries d SET next_attempt_at=NOW(),dead_lettered_at=NULL WHERE d.subscription_id=$1 AND EXISTS(SELECT 1 FROM webhook_subscriptions s WHERE s.id=d.subscription_id AND s.company_id=$2) AND d.delivered_at IS NULL`, id, key.CompanyID)
+	result, err := h.pool.Exec(r.Context(), `UPDATE webhook_deliveries d SET next_attempt_at=NOW(),dead_lettered_at=NULL,attempt_count=0 WHERE d.subscription_id=$1 AND EXISTS(SELECT 1 FROM webhook_subscriptions s WHERE s.id=d.subscription_id AND s.company_id=$2) AND d.delivered_at IS NULL`, id, key.CompanyID)
 	if err != nil {
 		apiError(w, err)
 		return

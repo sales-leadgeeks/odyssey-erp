@@ -8,9 +8,9 @@ sequencing, and acceptance gates are defined in the [External Integrations Plan]
 
 | Integration | Status | Boundary |
 |---|---|---|
-| Public REST API | Implemented | `/api/v1`; API keys, scopes, authenticated `/me`, and idempotent project creation |
+| Public REST API | Partial | `/api/v1` and `/api/v2`; API keys with a page, scopes, authenticated `/me`, projects, readings of devices. Documents cannot be read through it yet |
 | Devices | Implemented | Sensors of machines and test equipment send what they measure to `/api/v1`, see [Devices](#devices). No protocol of a machine (MQTT, OPC UA, Modbus) is spoken: a gateway has to translate |
-| Webhooks | Partial | Signed secrets, retries, and company-scoped subscriptions; delivery only to public addresses. No module publishes an event to them yet |
+| Webhooks | Implemented | [Others are told](#webhooks) of orders, deliveries, invoices, payments and master data; signed, repeated, delivered to public addresses only |
 | SMTP/email | Implemented | Worker-owned SMTP delivery for transactional email; credentials remain environment configuration |
 | PDF/Gotenberg | Implemented | Server-side document rendering, through one client (`report/gotenberg.go`); the pages answer 502 while Gotenberg is down. |
 | Indonesian tax/Coretax export | Code-complete; release validation pending | Versioned XML export and hashes; official portal/XSD acceptance remains an external gate |
@@ -64,10 +64,35 @@ header `X-API-Key`:
 `/api/v1/openapi.json` describes both. The pages `/cmms/sensors` and `/qms/measurements` show an example. The JSON routes
 `/cmms/iot/readings` and `/qms/ate/results` stay for people who are signed in; what they enter is in the audit trail.
 
-There is no page for keys yet. Somebody with `api.manage` makes the first one with `POST /api/v1/keys/bootstrap`, from the
-browser in which they are signed in (with the CSRF token), and others with `POST /api/v1/keys` and a key that has the
-scope `api.manage`: `{"name": "Press 4", "scopes": ["cmms.readings.write"]}`. The key is shown once. Give each device its
-own, so that `POST /api/v1/keys/{id}/revoke` stops one of them only.
+Somebody with `api.manage` makes keys under `/settings/api`: a name, what the key may do, and the day on which it ends, if
+there is one. The key is shown once. Give each device its own, so that revoking it stops one of them only. The page shows
+when a key was last used. A program that has a key with the scope `api.manage` can do the same with `POST /api/v1/keys`
+and `POST /api/v1/keys/{id}/revoke`.
+
+## Webhooks
+
+Under `/settings/api` (`api.manage`, `full` only) an address is subscribed to events: orders, deliveries, invoices, notes,
+payments, purchase orders, receipts, products, customers, suppliers and projects. The list is on the page and in
+`/api/v1/openapi.json`. Whatever makes it happen, a page, the worker or an import, the event is written down in the same
+transaction (migration 000252), so what is rolled back is not announced and nothing is forgotten.
+
+The worker sends each event within a minute, as JSON with `POST`:
+
+```json
+{"event_id": "…", "event_type": "invoice.posted", "occurred_at": "…", "company_id": 1, "schema_version": "1.0",
+ "aggregate": {"id": 7, "number": "INV-7", "status": "POSTED", "currency": "IDR", "total": 250000.00, "customer": {"id": 3, "code": "C3", "name": "…"}}}
+```
+
+- **Signature:** `X-Odyssey-Signature` is the HMAC-SHA256 of `X-Odyssey-Timestamp`, a dot and the body, in hexadecimal, with
+  the secret that the page shows once. Refuse others, and timestamps that are more than some minutes old.
+- **Repeated:** anything but an answer of the 200s within ten seconds is tried again after 2, 4, 8 minutes and so on, eight
+  times in all. Then somebody sends it again on the page. An event can arrive more than once and out of order: keep
+  `event_id`, and compare `occurred_at`.
+- **Paused**, an address is not told of what happens meanwhile; what was waiting is sent when it goes on.
+- Deliveries are kept for 30 days, as they name people.
+
+Secrets are sealed with `APP_MASTER_KEY`. Those of earlier releases, which were sealed with `SESSION_SECRET`, are sealed
+anew when they are used; change `SESSION_SECRET` only after every address has been sent something.
 
 ## Provider credential payloads
 

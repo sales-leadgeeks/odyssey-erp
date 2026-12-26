@@ -150,6 +150,7 @@ type RouterParams struct {
 	CRMHandler             *crm.Handler
 	WMSHandler             *wms.Handler
 	APIHandler             *apihttp.Handler
+	APIPages               *apihttp.Pages
 	PortalHandler          *portal.Handler
 	POSHandler             *pos.Handler
 	ProjectsHandler        *projects.Handler
@@ -1082,6 +1083,9 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.WMSHandler != nil {
 		r.Route("/wms", companyScoped(params.WMSHandler.MountRoutes))
+	}
+	if params.APIPages != nil {
+		r.Route(apihttp.PagePath, guarded([]string{shared.PermAPIManage}, []string{shared.PermAPIManage}, params.APIPages.MountRoutes))
 	}
 	if params.APIHandler != nil {
 		params.APIHandler.MountRoutes(r)

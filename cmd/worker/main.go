@@ -511,7 +511,6 @@ func main() {
 	fxResolver := fxservice.Resolver{Repo: fxRepo, MaxAge: cfg.FXMaxRateAge}
 	fxProvider := fxservice.NewExchangeRateAPI(fxservice.ProviderConfig{BaseURL: cfg.FXAPIBaseURL, APIKey: cfg.FXAPIKey, Timeout: cfg.FXFetchTimeout})
 	fxDailyService := &fxservice.Service{Provider: fxProvider, Repo: fxRepo, MaxRateAge: cfg.FXMaxRateAge}
-	apiHandler := apihttp.NewHandler(pool, []byte(cfg.SessionSecret))
 	boardpackJob.SetNotificationDispatcher(notificationDispatcher)
 
 	qmsService := qms.NewService(qms.NewRepository(pool))
@@ -532,6 +531,7 @@ func main() {
 		logger.Error("init vault", slog.Any("error", err))
 		os.Exit(1)
 	}
+	apiHandler := apihttp.NewHandler(pool, vault, []byte(cfg.SessionSecret))
 
 	connectorsRegistry := connectors.NewRegistry()
 	if cfg.ConnectorDevelopmentMode {

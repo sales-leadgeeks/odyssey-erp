@@ -295,6 +295,7 @@ var menu = []MenuGroup{
 		{Path: "/permissions", Label: "Izin / Permissions", Opens: "permissions.view"},
 		{Path: "/jobs", Label: "Pekerjaan latar / Background jobs", Opens: "system.operations.view"},
 		{Path: "/metrics", Label: "Metrik / Metrics", Opens: "system.operations.view"},
+		{Path: "/settings/api", Label: "API dan webhook / API and webhooks", Opens: "api.manage"},
 		{Path: "/settings/integrations", Label: "Integrasi / Integrations", Opens: "org.edit org.view"},
 		{Path: "/report/ping", Label: "Layanan PDF / PDF service", Opens: "report.view"},
 	}},
