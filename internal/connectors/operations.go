@@ -264,7 +264,11 @@ type Caretaker struct {
 	operations *Operations
 	letters    DeadLetterAuditor
 	alerts     OperatorAlerts
+	also       func(ctx context.Context) error
 }
+
+// Also has it look at something of another module.
+func (c *Caretaker) Also(look func(ctx context.Context) error) { c.also = look }
 
 // NewCaretaker returns a caretaker.
 func NewCaretaker(operations *Operations, letters DeadLetterAuditor, alerts OperatorAlerts) *Caretaker {
@@ -276,6 +280,9 @@ func (c *Caretaker) AuditDeadLetters(ctx context.Context, limit int) (int, error
 	count, err := c.letters.AuditDeadLetters(ctx, limit)
 	if _, tidy := c.operations.pool.Exec(ctx, `DELETE FROM notices_told WHERE told_at < NOW() - INTERVAL '400 days'`); tidy != nil {
 		err = errors.Join(err, tidy)
+	}
+	if c.also != nil {
+		err = errors.Join(err, c.also(ctx))
 	}
 	return count, errors.Join(err, c.parked(ctx), c.CheckConnections(ctx))
 }

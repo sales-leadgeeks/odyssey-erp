@@ -86,7 +86,8 @@ several, now or from a day on, is on the page `/access/duties`.
 - A role whose rights change later can bring such a pair about without anybody being asked. The page
   shows it without a reason, and somebody with `permissions.review` gives one, or takes a
   role away. The same is true for people who had a pair before this was there.
-- When the pair ends and comes back, it needs a new reason.
+- A reason is about the roles that brought the pair then. When another role brings it, or brings it for longer, or
+  the pair ends and comes back, it needs a new one.
 - A reason does not open anything else. Whoever proposed a payment still cannot approve that
   one, and the same goes for transfers, contracts, NCRs and the other documents.
 - The list is the same for every company and is changed in the program. It is a suggestion, not legal advice:
@@ -96,8 +97,9 @@ several, now or from a day on, is on the page `/access/duties`.
 
 Name a review after its quarter and open it for everybody with a role here. Each line shows the
 roles, the last sign-in, and duties that check each other. The decision keeps the roles and pairs
-as they were at that moment. The CSV file has a line for each person of a review, open or decided:
-that is what an auditor asks for.
+as the page showed them; if they changed since it was opened, it asks to look again. The CSV file has a line for each
+person of a review, open or decided: that is what an auditor asks for. What was decided keeps the name, email and last
+sign-in of that day, as people may work elsewhere since. Reviews from before this was kept say no more than the decision.
 
 ## Where a role counts
 

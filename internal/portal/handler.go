@@ -41,6 +41,8 @@ type Handler struct {
 	staffed   bool // the release profile serves the pages of staff, so somebody reads what is written
 	payslip   func(ctx context.Context, companyID, payslipID, userID int64) ([]byte, error)
 	payments  Payments
+	bound     func(ctx context.Context, tx pgx.Tx, userID, companyID int64) (bool, error)
+	given     func(ctx context.Context, userID int64) // somebody has a new password from staff
 
 	// Employee self-service dependencies (see employee_selfservice.go).
 	leave           LeaveService
@@ -58,6 +60,27 @@ type Handler struct {
 // SetSignIn connects the check of passwords, without which an invitation cannot be
 // accepted by somebody who has an account.
 func (h *Handler) SetSignIn(checker *signin.Checker) { h.signIn = checker }
+
+// SetBound says who works in a company that has its people sign in with its identity provider only. A portal elsewhere would
+// lift that, so they do not get one with the same account.
+func (h *Handler) SetBound(bound func(ctx context.Context, tx pgx.Tx, userID, companyID int64) (bool, error)) {
+	h.bound = bound
+}
+
+// OnNewPassword is called when staff have given somebody a new password.
+func (h *Handler) OnNewPassword(tell func(ctx context.Context, userID int64)) { h.given = tell }
+
+var errBound = shared.NewValidationError("", "Perusahaan tempat orang ini bekerja memakai penyedia identitasnya untuk masuk. Pakai email lain untuk portal ini / The company where this person works signs in with its identity provider. Use another email for this portal")
+
+func (h *Handler) mayJoin(ctx context.Context, tx pgx.Tx, userID, companyID int64) error {
+	if h.bound == nil {
+		return nil
+	}
+	if bound, err := h.bound(ctx, tx, userID, companyID); err != nil || !bound {
+		return err
+	}
+	return errBound
+}
 
 // NewHandler builds the portal handler. csrf issues the token rendered into
 // /portal/app so its JSON writes can send X-CSRF-Token.
@@ -227,6 +250,13 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		shared.WriteErrorStatus(w, 500, err)
+		return
+	}
+	if err := h.mayJoin(r.Context(), tx, uid, inv.CompanyID); errors.Is(err, errBound) {
+		http.Error(w, errBound.Error(), http.StatusConflict)
+		return
+	} else if err != nil {
 		shared.WriteErrorStatus(w, 500, err)
 		return
 	}

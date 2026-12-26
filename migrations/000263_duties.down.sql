@@ -1,3 +1,4 @@
 SET lock_timeout='5s';
-ALTER TABLE rbac_access_reviews DROP COLUMN combined, DROP COLUMN held;
+-- The reasons that people gave, and what reviews were about, are lost by this. Export the reviews first.
+ALTER TABLE rbac_access_reviews DROP COLUMN record;
 DROP TABLE duty_exceptions;

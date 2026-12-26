@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -65,7 +66,16 @@ func TestDutiesThatCheckEachOther(t *testing.T) {
 		require.NotContains(t, page, f.email("stranger"))
 		decide := func(client *sweepClient, user int64, decision, why string) (int, string) {
 			client.quiet()
-			return client.tell("/access/duties", url.Values{"person": {fmt.Sprint(user)}, "conflict": {"pay-propose-approve"}, "decision": {decision}, "reason": {why}})
+			conflicts := []string{"pay-propose-approve"}
+			if decision == "accept" { // as the page names them
+				conflicts = conflicts[:0]
+				_, form, _ := strings.Cut(client.do(http.MethodGet, "/access/duties", nil, nil).Body.String(), fmt.Sprintf(`name="person" value="%d">`, user))
+				form, _, _ = strings.Cut(form, "</form>")
+				for _, seen := range regexp.MustCompile(`name="conflict" value="([^"]*)"`).FindAllStringSubmatch(form, -1) {
+					conflicts = append(conflicts, seen[1])
+				}
+			}
+			return client.tell("/access/duties", url.Values{"person": {fmt.Sprint(user)}, "conflict": conflicts, "decision": {decision}, "reason": {why}})
 		}
 		second := f.signIn("second")
 		_, said := decide(second, bob, "accept", "  ")
@@ -76,26 +86,64 @@ func TestDutiesThatCheckEachOther(t *testing.T) {
 		_, said = decide(c, boss, "accept", "mine")
 		require.Contains(t, said, "changed by another administrator")
 		require.Empty(t, reason(boss))
-		code, _ := decide(second, stranger, "accept", "not here")
-		require.Equal(t, http.StatusNotFound, code)
-		code, _ = decide(second, bob, "accept", "it has one")
-		require.Equal(t, http.StatusNotFound, code)
-		code, _ = decide(f.signIn("assigner"), bob, "reopen", "")
+		_, said = decide(second, stranger, "accept", "not here")
+		require.NotContains(t, said, "Reason saved")
+		_, said = decide(second, bob, "accept", "it has one")
+		require.NotContains(t, said, "Reason saved")
+		require.Contains(t, reason(bob), "Sampai Maret")
+		code, _ := decide(f.signIn("assigner"), bob, "reopen", "")
 		require.Equal(t, http.StatusForbidden, code)
 		require.Equal(t, http.StatusForbidden, f.signIn("nobody").do(http.MethodGet, "/access/duties", nil, nil).Code)
 		_, said = decide(second, bob, "reopen", "")
 		require.Contains(t, said, "Reason taken back")
 		require.Empty(t, reason(bob))
 
-		// A reason is for this time only.
+		// A reason is about the roles that brought the pair then, not about any that bring it again, or for longer.
 		f.exec(`UPDATE rbac_user_role_assignments SET valid_to=NOW() WHERE user_id=$1 AND role_id=$2`, ann, both)
 		require.Contains(t, give(ann, both, ""), "give a reason")
-		require.Contains(t, give(ann, both, "Lagi"), "Role given")
-		require.Contains(t, reason(ann), "Lagi")
+		require.Contains(t, give(ann, both, "Hari ini saja"), "Role given")
+		require.Contains(t, reason(ann), "Hari ini saja")
+		forGood := f.role("for-good", money...)
+		require.Contains(t, give(ann, forGood, ""), "give a reason")
+		f.exec(`UPDATE rbac_user_role_assignments SET valid_to=NOW() WHERE user_id=$1 AND role_id=$2`, ann, both)
+		require.Contains(t, give(ann, approver, ""), "Role given")
+		open := func(user int64) bool {
+			_, form, _ := strings.Cut(second.do(http.MethodGet, "/access/duties", nil, nil).Body.String(), fmt.Sprintf(`name="person" value="%d">`, user))
+			form, _, _ = strings.Cut(form, "</form>")
+			return strings.Contains(form, `value="accept"`)
+		}
+		require.False(t, open(ann))
+		f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE name='finance.payment.propose'`, approver)
+		require.True(t, open(ann), "the old reason was about another role")
+		_, said = decide(second, ann, "accept", "Untuk peran ini")
+		require.Contains(t, said, "Reason saved")
+		require.False(t, open(ann))
+		// Taken from the role and given back: another reason.
+		propose := f.id(`SELECT id FROM permissions WHERE name='finance.payment.propose'`)
+		right := func(opened, granted string) {
+			t.Helper()
+			_, said := f.signIn("owner").tell(fmt.Sprintf("/access/roles/%d", approver), url.Values{"opened": {opened}, "granted": {granted}})
+			require.Contains(t, said, "Permissions of the role saved")
+		}
+		f.user("owner", company, append(slices.Clone(administrator), append(slices.Clone(money), "org.edit")...)...)
+		right(fmt.Sprint(propose), "")
+		right("", fmt.Sprint(propose))
+		require.True(t, open(ann))
+
+		// Entering an invoice and paying it, also without a batch.
+		payer, clerk := f.role("payer", "finance.ap.payment"), f.role("clerk", "finance.ap.create", "finance.ap.post")
+		f.user("all", company, append(slices.Clone(administrator), "finance.ap.payment", "finance.ap.create", "finance.ap.post")...)
+		c = f.signIn("all")
+		carl := f.user("carl", company)
+		require.Contains(t, give(carl, payer, ""), "Role given")
+		require.Contains(t, give(carl, clerk, ""), "releases their payment")
+		c = f.signIn("boss")
 
 		// The older address, and a new account.
 		w := c.do(http.MethodPost, "/permissions/scoped-assignments", url.Values{"user_id": {fmt.Sprint(bob)}, "role_id": {fmt.Sprint(both)}}, nil)
-		require.Equal(t, http.StatusCreated, w.Code, "%s", "the conflict is there already")
+		require.Equal(t, http.StatusConflict, w.Code, "%s", "the pair is there already, and gets another source")
+		w = c.do(http.MethodPost, "/permissions/scoped-assignments", url.Values{"user_id": {fmt.Sprint(bob)}, "role_id": {fmt.Sprint(both)}, "reason": {"Lewat program"}}, nil)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 		created := url.Values{"name": {"New"}, "email": {f.email("new")}, "password": {suitePassword}, "password_confirm": {suitePassword}, "role_id": {fmt.Sprint(both)}}
 		w = c.do(http.MethodPost, "/users", created, nil)
 		require.Equal(t, http.StatusUnprocessableEntity, w.Code)
@@ -109,7 +157,7 @@ func TestDutiesThatCheckEachOther(t *testing.T) {
 		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), "give a reason")
 
-		require.EqualValues(t, 4, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='duties.accepted' AND company_id=$1`, company))
+		require.EqualValues(t, 6, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='duties.accepted' AND company_id=$1`, company))
 		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='duties.reopened' AND company_id=$1`, company))
 		require.Contains(t, c.do(http.MethodGet, fmt.Sprintf("/access/roles/%d", both), nil, nil).Body.String(), "combines duties")
 	})
@@ -199,26 +247,46 @@ func TestReviewsOfEverybody(t *testing.T) {
 		}
 		page := c.do(http.MethodGet, "/access/reviews", nil, nil).Body.String()
 		require.Contains(t, page, "Proposes and approves payments")
-		f.exec(`INSERT INTO duty_exceptions(company_id,user_id,conflict,reason,accepted_by) SELECT $1,$2,'pay-propose-approve','Kantor kecil',id FROM users WHERE email=$3`, company, bob, f.email("boss"))
-		_, said := c.tell(fmt.Sprintf("/access/reviews/%d", review(bob)), url.Values{"decision": {"keep"}})
-		require.Contains(t, said, "Decision saved")
-		_, said = c.tell(fmt.Sprintf("/access/reviews/%d", review(ann)), url.Values{"decision": {"end"}})
-		require.Contains(t, said, "Decision saved")
+		f.exec(`INSERT INTO duty_exceptions(company_id,user_id,conflict,reason,accepted_by,assignments) SELECT $1,$2,'pay-propose-approve','Kantor kecil',id,ARRAY(SELECT a.id FROM rbac_user_role_assignments a WHERE a.user_id=$2 AND a.company_id=$1) FROM users WHERE email=$3`, company, bob, f.email("boss"))
+		decide := func(user int64, decision, seen string) string {
+			_, said := c.tell(fmt.Sprintf("/access/reviews/%d", review(user)), url.Values{"decision": {decision}, "seen": {seen}})
+			return said
+		}
+		// Nobody confirms a role that came after they opened the page.
+		opened := c.seenReview(review(bob))
+		more := f.role("more", "sales.order.view")
+		f.works(bob, company, more)
+		require.Contains(t, decide(bob, "keep", opened), "look again")
+		require.Contains(t, decide(bob, "keep", ""), "look again")
+		require.Contains(t, decide(bob, "keep", c.seenReview(review(bob))), "Decision saved")
+		require.Contains(t, decide(ann, "end", c.seenReview(review(ann))), "Decision saved")
 
 		// Later changes do not change what was decided about.
 		f.exec(`UPDATE rbac_user_role_assignments SET valid_to=clock_timestamp() WHERE user_id=$1`, bob)
+		// Bob works for somebody else now, with another name, and an older review kept nothing but the decision.
+		f.works(bob, other, clerk)
+		f.exec(`UPDATE users SET email='elsewhere-'||email,name='Robert',mfa_enabled=TRUE WHERE id=$1`, bob)
+		f.exec(`INSERT INTO sessions(id,user_id,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 day')`, "later-"+f.suffix, bob)
+		f.exec(`INSERT INTO rbac_access_reviews(company_id,subject_user_id,review_key,status,decision,opened_by_user_id,decided_by_user_id,decided_at) SELECT $1,$2,'2026-Q1','COMPLETED','APPROVE',id,id,NOW() FROM users WHERE email=$3`, company, bob, f.email("boss"))
 		w := c.do(http.MethodGet, "/access/reviews/export?name=2026-Q4", nil, nil)
 		require.Equal(t, "text/csv; charset=utf-8", w.Header().Get("Content-Type"))
 		lines := strings.Split(strings.TrimSpace(w.Body.String()), "\n")
 		require.Len(t, lines, 4)
 		line := func(name string) string {
-			return lines[slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, f.email(name)+",") && strings.HasPrefix(l, "2026-Q4,"+f.email(name)) })]
+			return lines[slices.IndexFunc(lines, func(l string) bool {
+				return strings.Contains(l, f.email(name)+",") && strings.HasPrefix(l, "2026-Q4,"+f.email(name))
+			})]
 		}
 		require.Contains(t, line("ann"), `,"'=clerk-`, "no formula of a spreadsheet")
 		require.Contains(t, line("ann"), ",decided,ended,"+f.email("boss"))
 		require.Contains(t, line("bob"), "payer-")
 		require.Contains(t, line("bob"), "Proposes and approves payments ("+f.email("boss")+": Kantor kecil)")
-		require.Contains(t, line("bob"), ",decided,kept,")
+		require.Contains(t, line("bob"), ",decided,kept,"+f.email("boss")+",")
+		require.Contains(t, line("bob"), ","+f.email("boss")+",20")
+		require.Contains(t, line("bob"), ",yes,no,,", "no second step, and no sign-in, at that time")
+		everything := c.do(http.MethodGet, "/access/reviews/export", nil, nil).Body.String()
+		require.Contains(t, everything, fmt.Sprintf("2026-Q1,user %d,,no,no,,", bob))
+		require.NotContains(t, everything+c.do(http.MethodGet, "/access/reviews", nil, nil).Body.String(), "elsewhere-")
 		require.Contains(t, line("boss"), ",open,,")
 		require.NotContains(t, w.Body.String(), f.email("stranger"))
 		require.Len(t, strings.Split(strings.TrimSpace(c.do(http.MethodGet, "/access/reviews/export?name=none", nil, nil).Body.String()), "\n"), 1)

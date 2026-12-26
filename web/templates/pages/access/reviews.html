@@ -26,7 +26,7 @@
                             <td><span data-verbatim>{{ .Key }}</span><br><small class="text-muted"><span data-verbatim>{{ .OpenedBy }}</span>, {{ formatDate .OpenedAt }}</small></td>
                             <td>{{ if eq .UserID $.Data.Me }}Diputuskan orang lain / Decided by somebody else{{ else }}
                                 <form class="button-group" method="post" action="/access/reviews/{{ .ID }}">
-                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
                                     <button class="btn btn--primary btn--sm" name="decision" value="keep" type="submit">Pertahankan / Keep</button>
                                     <button class="btn btn--danger btn--sm" name="decision" value="end" type="submit">Akhiri semua peran / End all roles</button>
                                 </form>{{ end }}</td>

@@ -130,6 +130,28 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input CreatePOInput) 
 	return po, nil
 }
 
+// CreateOrderTx makes a draft without a request on the transaction of the caller, such as that of an award. The caller has
+// made sure that there is a rate for its currency: looking for one here would take another connection.
+func (s *Service) CreateOrderTx(ctx context.Context, dbtx pgx.Tx, input CreatePOInput) (PurchaseOrder, error) {
+	po, err := input.order(PurchaseRequest{CompanyID: input.CompanyID})
+	if err != nil {
+		return PurchaseOrder{}, err
+	}
+	if po.Number, err = shared.NextDocumentNumber(ctx, dbtx, shared.PurchaseOrderNumbers, po.CompanyID, time.Now()); err != nil {
+		return PurchaseOrder{}, err
+	}
+	tx := &txRepo{queries: sqlc.New(dbtx), tx: dbtx}
+	if po.ID, err = tx.CreatePO(ctx, po); err != nil {
+		return PurchaseOrder{}, err
+	}
+	for _, line := range input.lines(po.ID) {
+		if err := tx.InsertPOLine(ctx, po.CompanyID, line); err != nil {
+			return PurchaseOrder{}, err
+		}
+	}
+	return po, shared.RecordAudit(ctx, dbtx, shared.AuditLog{CompanyID: po.CompanyID, ActorID: requestUser(ctx), Action: "PO_CREATE", Entity: "procurement", EntityID: strconv.FormatInt(po.ID, 10), Meta: map[string]any{"number": po.Number}})
+}
+
 func (input CreatePOInput) order(pr PurchaseRequest) (PurchaseOrder, error) {
 	supplier := input.SupplierID
 	if supplier == 0 {

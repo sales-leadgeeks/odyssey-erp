@@ -57,11 +57,41 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
    - Langsung: `GET /report/stock-card/pdf?warehouse_id=...&product_id=...&from=...&to=...` dan
      `GET /report/grn/pdf?number=...`.
 
-## RFQ sourcing foundation
+## Requests for quotation
 
-RFQ sourcing is available as a secured, form-encoded backend workflow. A dedicated
-SSR workbench is still planned; use the endpoints below from an internal form or
-integration with a valid CSRF token.
+`/procurement/rfqs` (not in `v0.10-core`, see below).
+
+1. **Ask.** Start from a submitted purchase request (**Minta penawaran** in the list of requests) or by
+   hand: goods, the last day for an answer, terms, and the suppliers. The note of a line goes to the
+   suppliers, also one that comes from the purchase request. It is a draft until you send it. Goods whose
+   purchase request has been ordered meanwhile can be neither saved in it nor sent; the page names the request.
+2. **Send.** Every supplier with an email address gets the request as a PDF without prices, the same way
+   as purchase orders. The page names those without an address; the request can be sent again to one
+   supplier. Nothing of it changes after that. Suppliers with portal access see it there as well, once it
+   was sent; a price that they propose there is shown where the answer is entered.
+3. **Enter the answers.** For each supplier: the day, currency, validity, terms, and for each line the
+   price and the days of delivery. Leave out what is not offered, or note that the supplier declined.
+   An answer can be corrected until the award. Everybody who has written into one is remembered.
+4. **Compare.** The offers stand side by side in the currency of the company at the rate of the day, with
+   the cheapest marked. An offer whose validity is over does not count. Without a rate for one of the
+   currencies nothing is awarded.
+5. **Award** once all have answered or the last day is over: everything to one supplier, or line by line.
+   Lines without a choice get no supplier; goods that are still needed are requested again. If any choice
+   is not the cheapest, a reason is needed. The rates of that day are kept. The award makes, for each supplier, a draft order (and closes the
+   purchase request; one that somebody has ordered meanwhile stops the award) or a draft contract with the
+   quantity as what was agreed (the purchase request stays open). Both are approved as usual. An order
+   whose supplier, currency, price, quantity or goods are changed after that says so next to the request it came from.
+
+| Step | Permission |
+| --- | --- |
+| See requests | `procurement.rfq.view` |
+| Ask, send, enter answers, call off with a reason | `procurement.rfq.manage` |
+| Award | `procurement.rfq.award`, and never somebody who has entered an answer to that request |
+
+### Routes for programs in `v0.10-core`
+
+That release has no pages for this. It serves form-encoded routes that answer in JSON and need a valid CSRF
+token; other profiles do not serve them.
 
 1. Create an RFQ with `POST /procurement/rfqs`. Provide the company-scoped supplier
    IDs, product lines, RFC3339 response deadline, and optional comparison weights.
@@ -81,15 +111,16 @@ integration with a valid CSRF token.
    decides the `RFQ_AWARD` request. Approval creates one draft PO per supplier and
    links PO lines back to the award; rejection leaves no POs.
 
-Required permissions are `procurement.rfq.view`, `procurement.rfq.manage`, and
-`procurement.rfq.award`. The migration seeds these only for administrator roles.
+An award that was submitted there and still waits for its approval after an upgrade is decided in
+`/approvals` as before. One that was made there and never submitted counts for nothing: the request is
+awarded on its page, or called off.
 
 ## Kontrol & Audit
 * Semua mutasi inventory menulis log ke `audit_logs` dengan entity `inventory_tx`.
 * Approval PO tersimpan di tabel `approvals` dan dapat ditelusur berdasarkan UUID referensi.
 * Idempotency key diterapkan pada GRN posting dan transaksi inventory untuk mencegah duplikasi saat retry.
-* RFQ issue, bid submission, comparison, award, approval, and generated POs record
-  audit entries. Award approval and PO generation are idempotent.
+* Permintaan penawaran, jawaban, pemenang, kontrak, penerimaan selisih, penilaian pemasok, dan aturan
+  pengadaan mencatat siapa dan kapan di `audit_logs`, dalam transaksi yang sama.
 
 ## Troubleshooting
 * **Error 403** – pastikan role memiliki permission yang sesuai.
@@ -138,6 +169,73 @@ sebelum dokumen terakhir pesanan, dan periodenya harus terbuka.
 
 Barang yang datang tanpa pesanan belum dapat ditagih di dalam program; catat tagihan pemasoknya tanpa
 penerimaan, dan bersihkan penerimaannya.
+
+## Kontrak pemasok
+
+`/procurement/contracts` (tidak ada di profil `v0.10-core`, yang tetap hanya menjawab program dengan
+JSON). Kontrak menyebut pemasok, mata uang, masa berlaku, hari pemberitahuan, dan untuk setiap produk:
+harga, mulai jumlah berapa harga itu berlaku, lama pengiriman, jumlah atau nilai yang disepakati, dan
+toleransi harga. Dokumen yang ditandatangani disebut dengan nomornya di pustaka dokumen.
+
+| Langkah | Izin (`procurement.contract.*`) |
+| --- | --- |
+| Melihat | `view` |
+| Membuat, mengubah draf, membatalkan draf, membuat versi baru | `create` atau `manage` |
+| Mengajukan | `submit` atau `manage` |
+| Menyetujui atau mengembalikan dengan alasan | `approve`; bukan siapa pun yang pernah menulis di dalamnya, administrator pun tidak |
+| Menarik kembali yang sudah diajukan menjadi draf | `create`, `submit` atau `manage`, juga siapa yang menulisnya |
+| Mengakhiri dengan alasan | `terminate` atau `manage` |
+
+Siapa pun yang menyimpan formulir kontrak ikut menulisnya, dan begitu pula yang mencatat jawaban pemasok
+yang menjadi kontrak. Bila di perusahaan kecil tidak ada lagi yang boleh memutuskan, kontrak ditarik
+kembali dan dibatalkan, lalu satu orang menulis yang baru.
+
+- **Versi baru** menyalin kontrak yang berlaku menjadi draf dengan nomor yang sama. Setelah disetujui,
+  versi lama berakhir sehari sebelum versi baru mulai. Jika versi baru diakhiri sebelum mulai, versi lama
+  tetap berakhir pada hari itu; halamannya mengatakannya, dan versi lama dapat diberi versi baru lagi.
+- **Pesanan** mengambil harga dan hari pengiriman dari kontrak pemasoknya saat produk dipilih, juga jika
+  harganya dikosongkan. Jika beberapa kontrak berlaku, yang bermata uang sama dan paling baru mulai
+  yang dipakai; harga bertingkat dipilih menurut jumlah produk itu dalam seluruh pesanan.
+- **Selisih**: pesanan yang lebih mahal dari harga kontrak ditambah toleransinya, atau dibeli dari
+  pemasok lain padahal ada kontrak untuk produk dan jumlah itu, mengatakannya di halamannya. Mata uang
+  yang berbeda dibandingkan dalam mata uang perusahaan menurut kurs hari itu.
+- **Aturan perusahaan** ada di `/procurement/settings` (izin `approvals.policy.admin`): *jangan
+  dibandingkan*, *peringatkan* (bawaan: pesanan disetujui hanya setelah seseorang menerima selisihnya
+  dengan alasan), atau *hentikan* (pesanan seperti itu tidak dapat diajukan). Yang menerima selisih
+  memerlukan `procurement.variance.approve` dan bukan siapa pun yang pernah menulis atau mengajukan pesanan itu. Aturan
+  ini berlaku saat pesanan diajukan; persetujuan ditolak juga dari `/approvals`.
+- `/procurement/differences` memuat pesanan yang menunggu selisihnya diterima, dan yang sudah.
+- Halaman kontrak menunjukkan berapa dari jumlah atau nilai yang disepakati sudah dipesan, dari semua
+  versi. Pesanan dihitung sejak diajukan; yang ditutup dihitung sebanyak yang diterima. Memesan lebih
+  dari yang disepakati ditandai dan tidak dicegah.
+
+**Sebelum berakhir**: worker (`procurement:watch`, setiap malam lewat tengah malam Jakarta) memberi tahu
+pemegang `procurement.contract.manage` di perusahaan itu tentang kontrak yang berakhir dalam hari
+pemberitahuannya, satu kali untuk setiap kontrak dan hari terakhir; kontrak yang sudah ada versi
+penggantinya tidak. Kontrak yang hari terakhirnya lewat menjadi *berakhir*.
+
+## Nilai pemasok
+
+`/procurement/scorecards` (tidak ada di profil `v0.10-core`). Pada awal bulan worker membuat satu penilaian
+untuk setiap pemasok yang memiliki dokumen pada bulan sebelumnya. Pemasok tanpa dokumen tidak mendapat
+penilaian, dan bagian tanpa dokumen tidak mendapat nilai, juga bukan nol.
+
+| Bagian | Dihitung dari | Baik jika |
+| --- | --- | --- |
+| Tepat waktu dan lengkap | Pesanan barang yang diharapkan pada bulan itu | Semuanya diterima paling lambat hari itu. Pesanan yang baru disetujui setelah hari itu tidak dihitung |
+| Tidak ditolak atau dikembalikan | Penerimaan bulan itu | Bagian yang tidak dikembalikan, rata-rata per baris; nol jika pemeriksaan mutu menemukan yang tidak sesuai |
+| Harga | Pesanan yang disetujui bulan itu, per baris | Tidak lebih mahal dari kontrak dengan toleransinya, atau tanpa kontrak dari harga terakhir pemasok itu dalam mata uang yang sama. Baris tanpa pembanding tidak dihitung |
+| Menjawab permintaan penawaran | Permintaan yang berakhir bulan itu dan dikirim ke pemasok itu | Ada jawaban, juga jika jawabannya tidak, atau harga yang diusulkan di portal. Tanpa email dari program sebelum hari terakhir dan tanpa jawaban tidak dihitung. Email yang diantre dianggap terkirim, juga bila server email kemudian menolaknya |
+| Penilaian orang | Nilai 0–100 dengan alasan | — |
+
+Nilai keseluruhan adalah rata-rata bagian yang memiliki nilai menurut bobot perusahaan
+(`/procurement/settings`, jumlahnya 100; bawaan 35, 25, 20, 10, 10). Halamannya menyebut setiap dokumen
+dan alasannya. Selama masih draf, **Hitung lagi** membaca dokumen sekali lagi, misalnya setelah barang
+dikembalikan; penilaian orang tetap. Menilai dan menghitung lagi memerlukan
+`procurement.supplier_rating.create`, menerbitkan `procurement.supplier_rating.publish`; `…manage` boleh
+keduanya. Yang diterbitkan tidak berubah lagi dan tampil per bulan di halaman pemasok bagi yang boleh
+melihat penilaian (`…view`). Penilaian yang dibuat program lewat rilis lama tetap di tabel tetapi tidak
+ditampilkan: isinya nol yang tidak pernah diukur.
 
 ## Pencocokan faktur
 

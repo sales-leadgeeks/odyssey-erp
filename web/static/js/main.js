@@ -29,6 +29,7 @@ import { StockTake } from './features/inventory/stock-take.js';
 import { Confirm } from './features/confirm/index.js';
 import { APPaymentAllocation } from './features/ap-payment-allocation/index.js';
 import { Lines } from './features/lines/index.js';
+import { OrderTerms } from './features/order-terms/index.js';
 import { Pick } from './features/pick/index.js';
 import './pages/finance-payment-operations.js';
 
@@ -322,6 +323,7 @@ document.addEventListener('DOMContentLoaded', () => {
     Confirm.init();
     APPaymentAllocation.init();
     Lines.init();
+    OrderTerms.init();
     Pick.init();
 
     // Core

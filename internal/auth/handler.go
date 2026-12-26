@@ -47,7 +47,8 @@ type Handler struct {
 	csrfManager    *shared.CSRFManager
 	sso            *SingleSignOn
 	forgotten      *PasswordLinks
-	excepted       func(ctx context.Context, userID int64) // somebody has used the password that only they still may
+	excepted       func(ctx context.Context, userID int64)               // somebody has used the password that only they still may
+	linked         func(ctx context.Context, userID int64, email string) // an identity may sign in to an account from now on
 }
 
 // NewHandler constructs a Handler instance.
@@ -202,16 +203,24 @@ func (h *Handler) enter(r *http.Request, tx pgx.Tx, sess *shared.Session, user *
 		if err != nil || !exception {
 			return err
 		}
+		if err := h.service.repo.Audit(r.Context(), tx, user.ID, "sign_in.exception"); err != nil {
+			return err
+		}
 		if h.excepted != nil {
 			h.excepted(context.WithoutCancel(r.Context()), user.ID)
 		}
-		return h.service.repo.Audit(r.Context(), tx, user.ID, "sign_in.exception")
+		return nil
 	}
 	return nil
 }
 
 // SetExceptionNotice is called when somebody signs in with a password in a company whose other people may not.
 func (h *Handler) SetExceptionNotice(tell func(ctx context.Context, userID int64)) { h.excepted = tell }
+
+// SetLinkNotice is called when an identity of a provider may sign in to an account from now on.
+func (h *Handler) SetLinkNotice(tell func(ctx context.Context, userID int64, email string)) {
+	h.linked = tell
+}
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(r.Context())
@@ -461,6 +470,9 @@ func (h *Handler) handleMFASetup(w http.ResponseWriter, r *http.Request) {
 		},
 		"disable": func(tx pgx.Tx) error {
 			if _, err := h.service.checker.Code(ctx, tx, user.ID, code, true); err != nil {
+				return err
+			}
+			if err := h.sso.needed(ctx, tx, user.ID); err != nil {
 				return err
 			}
 			var err error

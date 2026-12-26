@@ -23,6 +23,8 @@ type DocumentKind string
 const (
 	DocumentARInvoice     DocumentKind = "ar_invoice"
 	DocumentPurchaseOrder DocumentKind = "purchase_order"
+	// DocumentQuotationRequest is a request for quotation as one of its suppliers gets it: a row of rfq_suppliers.
+	DocumentQuotationRequest DocumentKind = "quotation_request"
 )
 
 // DocumentEmailPayload identifies the document to mail.

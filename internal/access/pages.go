@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -162,26 +163,45 @@ type Review struct {
 	DecidedAt  *time.Time
 }
 
-// records reads the reviews of a company: one, those of a name, or with neither the open ones and the last thousand.
-func records(ctx context.Context, db querier, companyID, reviewID int64, key string) ([]Review, error) {
-	rows, err := db.Query(ctx, `SELECT v.id,v.subject_user_id,v.review_key,u.email,u.name,u.is_active,u.mfa_enabled,(SELECT MAX(created_at) FROM sessions s WHERE s.user_id=u.id),
-			CASE WHEN v.status='OPEN' THEN COALESCE((SELECT STRING_AGG(DISTINCT r.name,', ' ORDER BY r.name) FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),'') ELSE COALESCE(v.held,'') END,
-			COALESCE(v.combined,''),v.status='OPEN',COALESCE(v.decision='APPROVE',FALSE),o.email,v.created_at,COALESCE(d.email,''),v.decided_at
+// Seen changes when the roles or the pairs do.
+func (r Review) Seen() string { return shared.Digest(r.Roles + "\x00" + r.Combined)[:32] }
+
+// records reads the reviews of a company: one, those of a name, or with neither all, up to most if that is not 0. What has
+// been decided is as it was then: people change their names, and work elsewhere. Reviews of earlier releases kept no more
+// than the decision, and name those only who still have a role here.
+func records(ctx context.Context, db querier, companyID, reviewID int64, key string, most int) ([]Review, error) {
+	rows, err := db.Query(ctx, `SELECT v.id,v.subject_user_id,v.review_key,CASE WHEN v.status='OPEN' OR `+hereStill("v.subject_user_id")+` THEN u.email ELSE 'user '||u.id END,CASE WHEN v.status='OPEN' OR `+hereStill("v.subject_user_id")+` THEN u.name ELSE '' END,
+			u.is_active AND v.status='OPEN',u.mfa_enabled AND v.status='OPEN',CASE WHEN v.status='OPEN' THEN (SELECT MAX(created_at) FROM sessions s WHERE s.user_id=u.id) END,
+			CASE WHEN v.status='OPEN' THEN COALESCE((SELECT STRING_AGG(DISTINCT r.name,', ' ORDER BY r.name) FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),'') ELSE '' END,
+			'',v.status='OPEN',COALESCE(v.decision='APPROVE',FALSE),CASE WHEN `+hereStill("v.opened_by_user_id")+` THEN o.email ELSE 'user '||o.id END,v.created_at,COALESCE(CASE WHEN `+hereStill("v.decided_by_user_id")+` THEN d.email ELSE 'user '||d.id END,''),v.decided_at,v.record
 		FROM rbac_access_reviews v JOIN users u ON u.id=v.subject_user_id JOIN users o ON o.id=v.opened_by_user_id LEFT JOIN users d ON d.id=v.decided_by_user_id
 		WHERE v.company_id=$1 AND ($2::bigint=0 OR v.id=$2) AND ($3::text='' OR v.review_key=$3)
-		ORDER BY v.status DESC,v.decided_at DESC,v.created_at,LOWER(u.name),u.email,v.id LIMIT CASE WHEN $3::text='' THEN 1000 END`, companyID, reviewID, key)
+		ORDER BY v.status DESC,v.decided_at DESC,v.created_at,LOWER(u.name),u.email,v.id LIMIT NULLIF($4::int,0)`, companyID, reviewID, key, most)
 	if err != nil {
 		return nil, err
 	}
-	all, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Review])
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		Review
+		Record []byte
+	}])
 	if err != nil {
 		return nil, err
+	}
+	all := make([]Review, len(found))
+	for i, f := range found {
+		all[i] = f.Review
+		if f.Record != nil {
+			if err := json.Unmarshal(f.Record, &all[i]); err != nil {
+				return nil, err
+			}
+			all[i].Open, all[i].Kept, all[i].DecidedAt = false, f.Kept, f.DecidedAt
+		}
 	}
 	var only int64
 	if reviewID > 0 && len(all) == 1 {
 		only = all[0].UserID
 	}
-	found, err := combinations(ctx, db, companyID, only)
+	pairs, err := combinations(ctx, db, companyID, only)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +210,7 @@ func records(ctx context.Context, db querier, companyID, reviewID int64, key str
 			continue
 		}
 		var lines []string
-		for _, c := range found {
+		for _, c := range pairs {
 			if c.UserID == all[i].UserID {
 				_, text, _ := strings.Cut(c.Conflict.Text, " / ")
 				if c.AcceptedAt != nil {
@@ -204,7 +224,12 @@ func records(ctx context.Context, db querier, companyID, reviewID int64, key str
 	return all, nil
 }
 
-// Reviews lists the reviews of the company, the open ones first, or all of one name.
-func (s *Service) Reviews(ctx context.Context, actor Actor, key string) ([]Review, error) {
-	return records(ctx, s.pool, actor.CompanyID, 0, strings.TrimSpace(key))
+// hereStill is the condition that somebody has a role in the company of review v.
+func hereStill(user string) string {
+	return `EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=` + user + ` AND a.company_id=v.company_id AND ` + lasting + `)`
+}
+
+// Reviews lists the reviews of the company, the open ones first: all of one name, or without one up to most of all.
+func (s *Service) Reviews(ctx context.Context, actor Actor, key string, most int) ([]Review, error) {
+	return records(ctx, s.pool, actor.CompanyID, 0, strings.TrimSpace(key), most)
 }

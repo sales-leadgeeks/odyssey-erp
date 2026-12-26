@@ -33,14 +33,14 @@ ORDER BY p.name;
 
 -- name: RbacGetAccessReview :one
 SELECT id, company_id, subject_user_id, review_key, status, decision,
-       opened_by_user_id, decided_by_user_id, decided_at, created_at, updated_at, held, combined
+       opened_by_user_id, decided_by_user_id, decided_at, created_at, updated_at, record
 FROM rbac_access_reviews
 WHERE company_id = @company_id
   AND id = @id;
 
 -- name: RbacListOpenAccessReviews :many
 SELECT id, company_id, subject_user_id, review_key, status, decision,
-       opened_by_user_id, decided_by_user_id, decided_at, created_at, updated_at, held, combined
+       opened_by_user_id, decided_by_user_id, decided_at, created_at, updated_at, record
 FROM rbac_access_reviews
 WHERE company_id = @company_id
   AND status = 'OPEN'

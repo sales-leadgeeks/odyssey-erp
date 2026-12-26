@@ -80,6 +80,9 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 	}
 }
 
+// ShowCourse adds the scores of a supplier over the months to its page.
+func (h *Handler) ShowCourse(course suppliers.Course) { h.suppliersHandler.ShowCourse(course) }
+
 // MountRoutes registers master data routes.
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/companies", func(r chi.Router) {

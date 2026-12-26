@@ -7,11 +7,12 @@ CREATE TABLE duty_exceptions (
     user_id     BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     conflict    TEXT NOT NULL,                     -- the key in internal/access/duties.go
     reason      TEXT NOT NULL CHECK (BTRIM(reason)<>'' AND LENGTH(reason)<=500),
+    assignments BIGINT[] NOT NULL,                 -- the roles that brought the pair then: another one needs another reason
     accepted_by BIGINT NOT NULL REFERENCES users(id) CHECK (accepted_by<>user_id),
     accepted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (company_id, user_id, conflict)
 );
 CREATE INDEX duty_exceptions_user ON duty_exceptions(user_id);
 
--- What the decision was about: roles change afterwards.
-ALTER TABLE rbac_access_reviews ADD COLUMN held TEXT, ADD COLUMN combined TEXT;
+-- What the decision was about, as it was shown: roles, names and sign-ins change afterwards, also in other companies.
+ALTER TABLE rbac_access_reviews ADD COLUMN record JSONB;

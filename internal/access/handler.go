@@ -78,7 +78,7 @@ func Status(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, ErrOwn), errors.Is(err, ErrGlobalRole), errors.Is(err, ErrNoLonger), errors.Is(err, ErrMoreRights), errors.Is(err, ErrOtherCompany), errors.Is(err, ErrEveryCompany):
 		return http.StatusForbidden
-	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrBusy), errors.Is(err, ErrChanged), errors.Is(err, shared.ErrChangedMeanwhile), errors.Is(err, ErrLastOfItsKind), errors.Is(err, ErrRoleName), errors.Is(err, ErrDuties):
+	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrBusy), errors.Is(err, ErrChanged), errors.Is(err, shared.ErrChangedMeanwhile), errors.Is(err, ErrLastOfItsKind), errors.Is(err, ErrWayIn), errors.Is(err, ErrRoleName), errors.Is(err, ErrReviewMoved), errors.Is(err, ErrDuties):
 		return http.StatusConflict
 	case errors.Is(err, ErrInvalid), errors.Is(err, ErrRole), errors.Is(err, ErrBranch):
 		return http.StatusBadRequest
@@ -135,7 +135,7 @@ func (j JSON) DecideReview(r *http.Request, reviewID int64, decision rbac.Access
 		return rbac.AccessReview{}, ErrInvalid
 	}
 	actor := ActorOf(r)
-	if err := j.Service.DecideReview(r.Context(), actor, reviewID, decision == rbac.AccessReviewApprove); err != nil {
+	if err := j.Service.DecideReview(r.Context(), actor, reviewID, decision == rbac.AccessReviewApprove, ""); err != nil {
 		return rbac.AccessReview{}, err
 	}
 	return j.Read.GetAccessReview(r.Context(), actor.CompanyID, reviewID)
@@ -295,7 +295,7 @@ func (h *Handler) endRole(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) reviews(w http.ResponseWriter, r *http.Request) {
 	actor := ActorOf(r)
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
-	all, err := h.service.Reviews(r.Context(), actor, name)
+	all, err := h.service.Reviews(r.Context(), actor, name, 1000)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -318,7 +318,7 @@ func (h *Handler) reviews(w http.ResponseWriter, r *http.Request) {
 
 // exportReviews gives an auditor what was asked, held and decided.
 func (h *Handler) exportReviews(w http.ResponseWriter, r *http.Request) {
-	all, err := h.service.Reviews(r.Context(), ActorOf(r), r.URL.Query().Get("name"))
+	all, err := h.service.Reviews(r.Context(), ActorOf(r), r.URL.Query().Get("name"), 0)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -370,7 +370,12 @@ func (h *Handler) decideReview(w http.ResponseWriter, r *http.Request) {
 		h.done(w, r, "/access/reviews", "", ErrInvalid)
 		return
 	}
-	h.done(w, r, "/access/reviews", "Keputusan disimpan / Decision saved", h.service.DecideReview(r.Context(), ActorOf(r), pathID(r), decision == "keep"))
+	seen := r.PostFormValue("seen")
+	if seen == "" {
+		h.done(w, r, "/access/reviews", "", ErrReviewMoved)
+		return
+	}
+	h.done(w, r, "/access/reviews", "Keputusan disimpan / Decision saved", h.service.DecideReview(r.Context(), ActorOf(r), pathID(r), decision == "keep", seen))
 }
 
 type permissionGroup struct {

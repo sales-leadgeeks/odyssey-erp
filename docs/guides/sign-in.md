@@ -148,25 +148,32 @@ Accounts that a provider adds or closes (SCIM) are not used.
 
 The page of the connection shows a third address, for notices (back-channel logout). Enter it with
 the provider, if it offers that. Within a minute the sessions of that person end that began
-at the provider, on all devices; whoever has signed in again since stays in, and so do
-sessions that began with a password (`TestTheProviderSignsPeopleOut`).
+at the provider before the notice was made out, on all devices; whoever has signed in again since
+stays in, and so do sessions that began with a password (`TestTheProviderSignsPeopleOut`).
 
 ### With the provider only
 
 On the page of the connection somebody with `org.edit` can require it. Then people who work in this
 company alone cannot use their password any more: the sessions that began with one end at once,
 and the form leads to the provider. Somebody new enters the password that the administrator
-gave them once, to link the account, and need not choose another one.
+gave them once, to link the account, and need not choose another one. A password alone links an
+account that has no identity yet, and does nothing else: it removes no link and changes no second
+step (`TestAPasswordOnlyLinks`). The owner of the account is told when an identity is linked.
 
 - **Before**, somebody has to have signed in with this provider in the last 30 days, and at least
   one account has to be named that may still use its password, for the day on which the
-  provider does not answer. It needs `org.edit` and the second step. The last one of them
-  cannot be removed while the rule holds.
+  provider does not answer. It needs `org.edit` and the second step, and is no exception
+  without them. The last one of them cannot be removed, closed or lose its role while the rule
+  holds, and nobody with an exception switches their second step off. A role that ends on its
+  day, an offboarding and the operator are not held up: then the page says that no way in is
+  left, and people with `org.edit` are told every day (`TestSomebodyCanAlwaysTakeTheRuleBack`).
 - **On that day** such a person signs in with their password and allows passwords again, or
   disables the connection, which has the same effect. Each time one of these accounts uses
   its password, people with `org.edit` are told, and the audit trail has `sign_in.exception`.
 - It does not hold for people who also work in another company, or in all: they cannot use
-  this provider. The page says how many there are. Nor for guests of the portal.
+  this provider. The page says how many there are. Nor for guests of the portal. The portal of
+  another company does not let somebody in with the same account while the rule holds for them,
+  as that would lift it.
 - If nobody is left who can sign in, the operator removes the rule:
   `DELETE FROM company_sign_in WHERE company_id = …`.
 
@@ -180,6 +187,7 @@ network.
 
 A new password ends all sessions and removes the links to identity providers. The second step
 stays: whoever has lost that one, too, needs an administrator. Nobody is signed in by the link.
-Accounts of the portal need at least 12 characters. Where the company requires its provider,
-the email leads there instead. Whoever gets a new password from an administrator is told by
+Accounts of the portal need at least 12 characters. A password chosen since the link was asked for
+makes it worthless. Where the company requires its provider, the email leads there instead,
+except for whoever has to link their account first. Whoever gets a new password from an administrator is told by
 email, in case they did not ask.

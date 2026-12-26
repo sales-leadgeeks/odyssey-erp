@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,18 +26,43 @@ import (
 // the day on which the provider does not answer; whoever may change connections can then switch the rule off.
 
 // demanded selects the connection with which user $1 has to sign in, if there is one. $2 are the roles that work everywhere.
-const demanded = `SELECT s.connection_id FROM company_sign_in s JOIN connector_connections n ON n.id=s.connection_id AND n.company_id=s.company_id AND n.provider='oidc' AND n.status<>'disabled'
-	WHERE EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=$1 AND a.company_id=s.company_id AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW()))
+const demanded = `SELECT s.connection_id,s.company_id FROM company_sign_in s WHERE ` + signin.RuleHolds + `
+	AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=$1 AND a.company_id=s.company_id AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW()))
 	AND NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=$1 AND a.company_id<>s.company_id AND (a.valid_to IS NULL OR a.valid_to>NOW()))
 	AND NOT EXISTS (SELECT 1 FROM portal_users p WHERE p.user_id=$1 AND p.company_id<>s.company_id AND p.active)
 	AND NOT EXISTS (SELECT 1 FROM user_roles o JOIN roles r ON r.id=o.role_id WHERE o.user_id=$1 AND LOWER(TRIM(r.name))=ANY($2::text[]))`
 
-const excepted = ` AND NOT EXISTS (SELECT 1 FROM company_sign_in_exceptions e WHERE e.company_id=s.company_id AND e.user_id=$1)`
+// An exception that lost its second step or the right to change connections is none.
+const excepted = ` AND NOT EXISTS (SELECT 1 FROM company_sign_in_exceptions e JOIN users u ON u.id=e.user_id WHERE e.company_id=s.company_id AND e.user_id=$1 AND ` + signin.WayInOfRule + `)`
 
 // demands returns the connection with which somebody has to sign in, or 0. For an exception it is 0, and exception is true.
 func (s *SingleSignOn) demands(ctx context.Context, db querier, userID int64) (connection int64, exception bool, err error) {
 	err = db.QueryRow(ctx, `SELECT COALESCE(MAX(connection_id),0),EXISTS (`+demanded+`) FROM (`+demanded+excepted+`) d`, userID, s.global).Scan(&connection, &exception)
 	return connection, exception && connection == 0, err
+}
+
+// Bound says whether somebody works under the rule of another company than this one. To let them into this one as well, with
+// a portal, would lift the rule there.
+func (s *SingleSignOn) Bound(ctx context.Context, tx pgx.Tx, userID, companyID int64) (bound bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM (`+demanded+`) d WHERE d.company_id<>$3)`, userID, s.global, companyID).Scan(&bound)
+	return bound, err
+}
+
+// needed refuses to switch the second step off for somebody whose password is kept for emergencies.
+func (s *SingleSignOn) needed(ctx context.Context, tx pgx.Tx, userID int64) error {
+	if s == nil {
+		return nil
+	}
+	if _, exception, err := s.demands(ctx, tx, userID); err != nil || !exception {
+		return err
+	}
+	return errStillNeeded
+}
+
+var errStillNeeded = errors.New("auth: the second step belongs to an emergency password")
+
+func init() {
+	shared.RegisterUserSafeMessage(errStillNeeded, "Password Anda disimpan untuk keadaan darurat perusahaan, jadi verifikasi dua langkah tetap ada. Minta pengecualian Anda dihapus dulu di halaman integrasi / Your password is kept for emergencies of the company, so its second step stays. Have your exception removed first, on the page of the integration")
 }
 
 // Errors of the rule.
@@ -71,11 +97,11 @@ type Rule struct {
 	By         string
 	Exceptions []Exception
 	Elsewhere  int64 // people who also work in another company, for whom it does not hold
+	Shut       bool  // nobody is left who could take it back if the provider did not answer
 }
 
 // usable says whether user u can switch the rule of company $1 off when the provider does not answer.
-const usable = `(u.is_active AND u.mfa_enabled AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id JOIN permissions p ON p.id=rp.permission_id AND p.name='org.edit'
-	WHERE a.user_id=u.id AND a.company_id=$1 AND a.branch_id IS NULL AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW())))`
+const usable = signin.WayIn
 
 // Of returns the rule of a company with regard to one of its connections.
 func (r *Rules) Of(ctx context.Context, companyID, connectionID int64) (rule Rule, err error) {
@@ -93,6 +119,7 @@ func (r *Rules) Of(ctx context.Context, companyID, connectionID int64) (rule Rul
 		return rule, err
 	}
 	rule.Exceptions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Exception])
+	rule.Shut = rule.Required && !slices.ContainsFunc(rule.Exceptions, func(e Exception) bool { return e.Usable })
 	return rule, err
 }
 
@@ -121,12 +148,12 @@ func (r *Rules) kept(ctx context.Context, tx pgx.Tx, companyID int64) error {
 	return nil
 }
 
-// Require lets the people of a company sign in with a connection only. Whoever asks for it has done so themselves, or keeps
-// a password, so that nobody shuts everybody out with a provider that does not work.
+// Require lets the people of a company sign in with a connection only. Somebody has done so lately, and somebody keeps a
+// password, so that nobody shuts everybody out with a provider that does not work.
 func (r *Rules) Require(ctx context.Context, companyID, actorID, connectionID int64) error {
 	return r.change(ctx, companyID, actorID, "require", map[string]any{"connection": connectionID}, func(tx pgx.Tx) error {
 		var used bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities i JOIN connector_connections n ON n.company_id=i.company_id AND n.id=$2 AND n.provider='oidc' AND n.status<>'disabled' WHERE i.company_id=$1 AND i.used_at>NOW()-INTERVAL '30 days')`, companyID, connectionID).Scan(&used); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities i JOIN connector_connections n ON n.company_id=i.company_id AND n.id=$2 AND n.provider='oidc' AND n.status<>'disabled' WHERE i.company_id=$1 AND i.connection_id=n.id AND i.used_at>NOW()-INTERVAL '30 days')`, companyID, connectionID).Scan(&used); err != nil {
 			return err
 		}
 		if !used {
@@ -194,14 +221,20 @@ func EndAtProvider(pool *pgxpool.Pool) outbox.Handler {
 			Issuer  string `json:"issuer"`
 			Subject string `json:"subject"`
 			Session string `json:"session_id"`
+			Issued  string `json:"issued_at"`
 		}
 		if err := json.Unmarshal(event.Payload, &who); err != nil || who.Issuer == "" || who.Subject == "" && who.Session == "" {
 			return fmt.Errorf("auth: the notice names nobody: %w", outbox.ErrPermanent)
 		}
+		// Whoever has signed in again since is not signed out by an old notice, also when it is sent once more. The clock of
+		// the provider may be a little behind ours.
+		at := event.CreatedAt
+		if issued, err := time.Parse(time.RFC3339, who.Issued); err == nil && issued.Add(time.Minute).Before(at) {
+			at = issued.Add(time.Minute)
+		}
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			// Whoever has signed in again since is not signed out by an old notice.
 			rows, err := tx.Query(ctx, `UPDATE user_identities i SET signed_out_at=GREATEST(i.signed_out_at,$5) WHERE i.company_id=$1 AND i.issuer=$2
-				AND (i.subject=$3 OR $3='' AND EXISTS (SELECT 1 FROM sessions s WHERE s.user_id=i.user_id AND s.provider_session=$4)) RETURNING i.user_id`, event.CompanyID, who.Issuer, who.Subject, who.Session, event.CreatedAt)
+				AND (i.subject=$3 OR $3='' AND (i.provider_session=$4 OR EXISTS (SELECT 1 FROM sessions s WHERE s.user_id=i.user_id AND s.provider_session=$4))) RETURNING i.user_id`, event.CompanyID, who.Issuer, who.Subject, who.Session, at)
 			if err != nil {
 				return err
 			}
@@ -234,8 +267,28 @@ func (r *Rules) TellAboutException(ctx context.Context, notifier Notifier, userI
 	}
 	people, err := pgx.CollectRows(rows, pgx.RowToStructByPos[person])
 	for _, p := range people {
-		err = errors.Join(err, notifier.Dispatch(ctx, notifications.Message{RecipientID: p.ID, Type: notifications.TypeSignInException, DedupeKey: fmt.Sprintf("sign-in-exception:%d:%d", userID, time.Now().Unix()/3600),
+		err = errors.Join(err, notifier.Dispatch(ctx, notifications.Message{RecipientID: p.ID, Type: notifications.TypeSignInException, DedupeKey: fmt.Sprintf("sign-in-exception:%d:%d", userID, time.Now().UnixNano()),
 			Title: "Masuk dengan password darurat / Signed in with an emergency password", Body: p.Email, URL: shared.InCompany("/settings/integrations", p.Company)}))
+	}
+	return err
+}
+
+// Watch tells those who may change connections, once a day, that nobody is left who could take the rule back if the provider
+// did not answer: accounts are closed, and roles end by themselves.
+func (r *Rules) Watch(ctx context.Context, notifier Notifier) error {
+	companies, err := signin.WithoutWayIn(ctx, r.pool)
+	if err != nil || len(companies) == 0 {
+		return err
+	}
+	rows, err := r.pool.Query(ctx, `SELECT DISTINCT a.user_id,a.company_id FROM rbac_user_role_assignments a JOIN users u ON u.id=a.user_id AND u.is_active JOIN role_permissions rp ON rp.role_id=a.role_id JOIN permissions p ON p.id=rp.permission_id AND p.name='org.edit'
+		WHERE a.company_id=ANY($1) AND a.branch_id IS NULL AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW()) ORDER BY 2,1`, companies)
+	if err != nil {
+		return err
+	}
+	people, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ User, Company int64 }])
+	for _, p := range people {
+		err = errors.Join(err, notifier.Dispatch(ctx, notifications.Message{RecipientID: p.User, Type: notifications.TypeSignInException, DedupeKey: fmt.Sprintf("sign-in-shut:%d:%s", p.Company, time.Now().UTC().Format(time.DateOnly)),
+			Title: "Tidak ada jalan masuk darurat / No way in for emergencies", Body: "Bila penyedia identitas tidak menjawab, tidak ada yang dapat masuk. Pilih akun yang tetap boleh memakai password. / If the identity provider does not answer, nobody can sign in. Choose an account that may still use its password.", URL: shared.InCompany("/settings/integrations", p.Company)}))
 	}
 	return err
 }

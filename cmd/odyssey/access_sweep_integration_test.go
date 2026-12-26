@@ -229,6 +229,7 @@ var publicRoutes = map[string]string{
 	"GET /auth/forgotten":                          "for whoever cannot sign in; TestAForgottenPassword covers that it tells nothing about accounts",
 	"POST /auth/forgotten":                         "the same answer for every address, and at most three mails an hour for one",
 	"GET /auth/new-password":                       "a form without data; the token of the mail, which is sent with it, is the credential",
+	"POST /auth/new-password":                      "the token of the mail is the credential; without it nothing happens",
 	"POST /auth/logout":                            "ends a session that may already be gone",
 	"POST /portal/invitations/accept":              "the invitation token is the credential",
 	"GET /metrics/prometheus":                      "refuses with 403; TestMetricsToken covers its credential",
@@ -290,6 +291,7 @@ func machineRefused(c *sweepClient, e app.RouteEntry) (*httptest.ResponseRecorde
 }
 
 func TestAccessSweepAnonymous(t *testing.T) {
+	t.Setenv("APP_BASE_URL", "https://erp.example.test") // without it some pages only say that they are off
 	for _, profile := range releaseProfiles {
 		t.Run(profile, func(t *testing.T) {
 			router := newSweepApp(t, profile)
@@ -328,6 +330,7 @@ func TestAccessSweepAnonymous(t *testing.T) {
 }
 
 func TestAccessSweepWithoutPermission(t *testing.T) {
+	t.Setenv("APP_BASE_URL", "https://erp.example.test")
 	const password = "sweep-password-1"
 	for _, profile := range releaseProfiles {
 		t.Run(profile, func(t *testing.T) {

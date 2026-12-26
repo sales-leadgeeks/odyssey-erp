@@ -15,6 +15,7 @@ package access
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/mail"
@@ -49,8 +50,10 @@ var (
 	ErrNoLonger      = errors.New("access: the actor does not hold the permission any more")
 	ErrBusy          = errors.New("access: another change takes too long")
 	ErrBranch        = errors.New("access: roles for one branch are not supported")
+	ErrWayIn         = errors.New("access: the last account that can sign in without the identity provider")
 	ErrReviewName    = errors.New("access: a review with this name has been decided")
 	ErrDuties        = errors.New("access: conflicts of duties without a reason")
+	ErrReviewMoved   = errors.New("access: the roles have changed since the page was opened")
 	ErrRoleName      = errors.New("access: a role with this name exists")
 )
 
@@ -73,7 +76,9 @@ func init() {
 		ErrBranch:        "Peran untuk satu cabang belum didukung / Roles for one branch are not supported yet",
 		ErrReviewName:    "Tinjauan dengan nama ini sudah diputuskan; pilih nama lain / A review with this name has been decided; choose another name",
 		ErrDuties:        "Dengan peran ini orang itu memegang tugas yang saling mengawasi; berikan alasan / With this role the person holds duties that check each other; give a reason",
+		ErrReviewMoved:   "Peran orang ini berubah sejak halaman dibuka; periksa lagi / The roles of this person have changed since the page was opened; look again",
 		ErrRoleName:      "Peran dengan nama ini sudah ada / A role with this name exists already",
+		ErrWayIn:         "Ini akun terakhir yang dapat masuk bila penyedia identitas tidak menjawab; pilih dulu yang lain di halaman integrasi / This is the last account that can sign in when the identity provider does not answer; choose another first, on the page of the integration",
 		ErrLastOfItsKind: "Anda akan kehilangan akses ke halaman ini / You would lose access to this page",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -135,7 +140,18 @@ func (s *Service) begin(ctx context.Context, actor Actor, permission string, do 
 		if err := s.enter(ctx, tx, actor, permission); err != nil {
 			return err
 		}
-		return do(tx)
+		before, err := signin.WithoutWayIn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := do(tx); err != nil {
+			return err
+		}
+		after, err := signin.WithoutWayIn(ctx, tx)
+		if err == nil && slices.ContainsFunc(after, func(company int64) bool { return !slices.Contains(before, company) }) {
+			return ErrWayIn
+		}
+		return err
 	}))
 }
 
@@ -636,7 +652,9 @@ func (s *Service) OpenReviews(ctx context.Context, actor Actor, key string) (ope
 
 // DecideReview lets the person keep the roles, or ends all of them in the company,
 // which takes the rights to end each of them. Nobody decides about their own.
-func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64, keep bool) error {
+// seen is Review.Seen as the page showed it, so that nobody confirms roles that they have not looked at; a program that
+// shows nothing leaves it empty.
+func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64, keep bool, seen string) error {
 	return s.begin(ctx, actor, shared.PermPermissionsReview, func(tx pgx.Tx) error {
 		var userID int64
 		var status string
@@ -653,7 +671,17 @@ func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64,
 		if status != "OPEN" {
 			return ErrReviewClosed
 		}
-		about, err := records(ctx, tx, actor.CompanyID, reviewID, "")
+		about, err := records(ctx, tx, actor.CompanyID, reviewID, "", 1)
+		if err != nil {
+			return err
+		}
+		if seen != "" && seen != about[0].Seen() {
+			return ErrReviewMoved
+		}
+		if err := tx.QueryRow(ctx, `SELECT email FROM users WHERE id=$1`, actor.UserID).Scan(&about[0].DecidedBy); err != nil {
+			return err
+		}
+		record, err := json.Marshal(about[0])
 		if err != nil {
 			return err
 		}
@@ -679,7 +707,7 @@ func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64,
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE rbac_access_reviews SET status='COMPLETED',decision=$2,decided_by_user_id=$3,decided_at=NOW(),updated_at=NOW(),held=$4,combined=$5 WHERE id=$1`, reviewID, decision, actor.UserID, about[0].Roles, about[0].Combined); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE rbac_access_reviews SET status='COMPLETED',decision=$2,decided_by_user_id=$3,decided_at=NOW(),updated_at=NOW(),record=$4 WHERE id=$1`, reviewID, decision, actor.UserID, record); err != nil {
 			return err
 		}
 		return s.record(ctx, tx, actor, "access_review."+strings.ToLower(decision), "access_review", reviewID, map[string]any{"user_id": userID})
@@ -784,6 +812,7 @@ type RolePage struct {
 	Name        string
 	Permissions []RolePermission
 	Refusal     error
+	held        []int64 // the companies in which somebody has it
 }
 
 // Role returns a role and every permission there is.
@@ -806,6 +835,7 @@ func (s *Service) readRole(ctx context.Context, db querier, actor Actor, roleID 
 	if err != nil {
 		return page, err
 	}
+	page.held = held
 	all, err := s.administers(ctx, db, actor, shared.PermPermissionsAssign, held)
 	if err != nil {
 		return page, err
@@ -873,6 +903,11 @@ func (s *Service) SetRole(ctx context.Context, actor Actor, roleID int64, opened
 			}
 			if !still {
 				return ErrLastOfItsKind
+			}
+		}
+		if len(taken) > 0 {
+			if err := forgetReasons(ctx, tx, page.held); err != nil {
+				return err
 			}
 		}
 		return s.audit.RecordTx(ctx, tx, shared.AuditLog{CompanyID: shared.NoCompany, ActorID: actor.UserID, Action: "roles.permissions_changed", Entity: "role", EntityID: strconv.FormatInt(roleID, 10),

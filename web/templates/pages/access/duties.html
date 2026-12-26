@@ -33,7 +33,7 @@
                             <td>{{ if .Own }}Diberikan orang lain / Given by somebody else{{ else if $review }}
                                 <form method="post" action="/access/duties">
                                     <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="person" value="{{ .UserID }}">
-                                    {{ range .Held }}{{ if not .AcceptedAt }}<input type="hidden" name="conflict" value="{{ .Conflict.Key }}">{{ end }}{{ end }}
+                                    {{ range .Held }}{{ if not .AcceptedAt }}<input type="hidden" name="conflict" value="{{ .Seen }}">{{ end }}{{ end }}
                                     <input class="form-input mb-2" name="reason" maxlength="500" required aria-label="Alasan / Reason">
                                     <button class="btn btn--primary btn--sm" name="decision" value="accept" type="submit">Terima / Accept</button>
                                 </form>{{ else }}-{{ end }}</td>

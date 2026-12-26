@@ -1,0 +1,17 @@
+{{ define "pages/procurement/differences.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Lebih mahal dari kontraknya, atau dibeli di tempat lain. Selisihnya diterima di halaman pesanan. / Dearer than their contract, or bought elsewhere. A difference is accepted on the page of its order.</p></div>
+        <div class="page-header__actions">{{ if .Data.Accepted }}<a class="btn btn--secondary" href="/procurement/differences">Yang menunggu / Those that wait</a>{{ else }}<a class="btn btn--secondary" href="/procurement/differences?state=accepted">Yang sudah diterima / Those that were accepted</a>{{ end }}</div>
+    </header>
+    <div class="page-content"><section class="card card-table"><div class="table-wrap"><table class="table">
+        <caption class="sr-only">Pesanan / Orders</caption>
+        <thead><tr><th scope="col">Pesanan / Order</th><th scope="col">Pemasok / Supplier</th><th scope="col">Dibuat / Made</th><th scope="col">Selisih / Difference</th>{{ if .Data.Accepted }}<th scope="col">Diterima oleh / Accepted by</th>{{ end }}<th scope="col">Status</th></tr></thead>
+        <tbody>{{ range .Data.Orders }}<tr><td><a href="/procurement/pos/{{ .ID }}" data-verbatim>{{ .Number }}</a></td><td data-verbatim>{{ .Supplier }}</td><td>{{ formatDate .CreatedAt }}</td>
+            <td>{{ range .Reasons }}<div>{{ . }}</div>{{ end }}</td>{{ if $.Data.Accepted }}<td data-verbatim>{{ .AcceptedBy }}: {{ .Note }}</td>{{ end }}<td>{{ template "partials/ui/status_badge.html" .Status }}</td></tr>
+        {{ else }}<tr><td colspan="6" class="table-empty">Tidak ada pesanan yang berbeda dari kontrak. / No order differs from a contract.</td></tr>{{ end }}</tbody>
+    </table></div></section></div>
+</div>
+{{ end }}
