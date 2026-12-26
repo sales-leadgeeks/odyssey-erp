@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -386,6 +388,11 @@ func (r *Repository) NamePieces(ctx context.Context, companyID, actorID, id int6
 		return &shared.ValidationError{Message: "Tidak ada dalam stok: " + list + " / Not in stock: " + list}
 	}
 	return r.ChangeSerials(ctx, companyID, actorID, SerialChange{ProductID: trace.ProductID, Serials: ids, MovementID: id})
+}
+
+// PiecesArriveTx puts the pieces that were named for a movement where all its goods have arrived.
+func (s *Service) PiecesArriveTx(ctx context.Context, tx pgx.Tx, companyID, productID int64, code string, warehouseID int64) error {
+	return sqlc.New(tx).PiecesArrive(ctx, sqlc.PiecesArriveParams{WarehouseID: pgtype.Int8{Int64: warehouseID, Valid: true}, Code: code, CompanyID: companyID, ProductID: productID})
 }
 
 // fromPage is the page of ours that a movement was opened from, or nothing.

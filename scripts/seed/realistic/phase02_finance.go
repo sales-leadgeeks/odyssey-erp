@@ -43,6 +43,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			{"1320", "Persediaan Barang Dalam Proses (WIP)", "ASSET", "1300"},
 			{"1330", "Persediaan Barang Jadi", "ASSET", "1300"},
 			{"1340", "Persediaan Barang Dagang", "ASSET", "1300"},
+			{"1350", "Barang dalam Perjalanan", "ASSET", "1300"},
 			{"1400", "Uang Muka & Pajak Dibayar Dimuka", "ASSET", "1000"},
 			{"1410", "Pajak Masukan (PPN Masukan 11%)", "ASSET", "1400"},
 			{"1420", "Uang Muka Pajak PPh 23", "ASSET", "1400"},
@@ -187,6 +188,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"inventory.adjustment.gain":      "5600", // Stock gain
 			"inventory.adjustment.loss":      "5600", // Stock loss
 			"inventory.adjustment.inventory": "1300", // Inventory asset
+			"inventory.transfer.in_transit":  "1350", // Between two warehouses
 			"ar.invoice.ar":                  "1200", // Accounts Receivable IDR
 			"ar.invoice.revenue":             "4100", // Manufacturing IoT Revenue
 			"ar.invoice.tax":                 "2210", // PPN Keluaran 11%

@@ -1,0 +1,40 @@
+{{ define "pages/distribution/transfer_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ if .Data.T }}Ubah transfer / Edit transfer{{ else }}Transfer baru / New transfer{{ end }}{{ end }}
+{{ define "content" }}
+{{ $form := .Data.Form }}{{ $from := index $form "from_warehouse_id" }}{{ $to := index $form "to_warehouse_id" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ if .Data.T }}Ubah transfer / Edit transfer{{ else }}Transfer baru / New transfer{{ end }}</h1>
+            <p class="page-subtitle">{{ with .Data.T }}<span data-verbatim>{{ .Number }}</span>{{ else }}Stok baru bergerak saat barang dikirim, setelah orang lain menyetujuinya. / The stock moves when the goods leave, after somebody else has approved it.{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/distribution/transfers{{ with .Data.T }}/{{ .ID }}{{ end }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/distribution/transfers{{ with .Data.T }}/{{ .ID }}/edit{{ end }}" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">{{ if .Data.T }}<input type="hidden" name="seen" value="{{ .Seen }}">{{ else }}<input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">{{ end }}
+            <div class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="from_warehouse_id">Dari gudang / From warehouse</label>
+                    <select class="form-select" id="from_warehouse_id" name="from_warehouse_id" required><option value="">—</option>{{ range .Data.Warehouses }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $from }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="to_warehouse_id">Ke gudang / To warehouse</label>
+                    <select class="form-select" id="to_warehouse_id" name="to_warehouse_id" required><option value="">—</option>{{ range .Data.Warehouses }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $to }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="planned_dispatch_date">Dikirim pada / Leaves on</label><input class="form-input" type="date" id="planned_dispatch_date" name="planned_dispatch_date" value="{{ index $form "planned_dispatch_date" }}"></div>
+                <div class="form-group"><label class="form-label" for="planned_arrival_date">Diharapkan tiba / Expected on</label><input class="form-input" type="date" id="planned_arrival_date" name="planned_arrival_date" value="{{ index $form "planned_arrival_date" }}"></div>
+                <div class="form-group"><label class="form-label" for="notes">Catatan / Note</label><input class="form-input" id="notes" name="notes" maxlength="1000" value="{{ index $form "notes" }}"></div>
+            </div>
+            <div data-lines>
+                <div class="table-wrap"><table class="table">
+                    <caption class="sr-only">Barang / Goods</caption>
+                    <thead><tr><th scope="col">Produk / Product</th><th scope="col">Jumlah / Quantity</th><th scope="col">Lot (jika diketahui) / Lot (if known)</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <tbody data-lines-body>{{ range .Data.Lines }}{{ template "partials/distribution/transfer_line.html" . }}{{ end }}</tbody>
+                </table></div>
+                <template data-line-template>{{ template "partials/distribution/transfer_line.html" .Data.Blank }}</template>
+                <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
+            </div>
+            {{ template "partials/forms/product_choices.html" .Data.Products }}
+            <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+        </form>
+    </div>
+</div>
+{{ end }}

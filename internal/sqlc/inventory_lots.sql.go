@@ -882,6 +882,30 @@ func (q *Queries) MovementsWithoutSerials(ctx context.Context, arg MovementsWith
 	return items, nil
 }
 
+const piecesArrive = `-- name: PiecesArrive :exec
+UPDATE inventory_serials s SET status = 'IN_STOCK', left_tx_id = NULL, warehouse_id = $1, note = '', updated_at = NOW(),
+    lot_id = (SELECT n.id FROM inventory_lots n JOIN inventory_lots o ON o.id = s.lot_id AND n.product_id = o.product_id AND n.lot_number = o.lot_number WHERE n.warehouse_id = $1)
+FROM inventory_tx t WHERE t.id = s.left_tx_id AND t.code = $2 AND t.company_id = $3::bigint AND s.product_id = $4
+`
+
+type PiecesArriveParams struct {
+	WarehouseID pgtype.Int8 `json:"warehouse_id"`
+	Code        string      `json:"code"`
+	CompanyID   int64       `json:"company_id"`
+	ProductID   int64       `json:"product_id"`
+}
+
+// Pieces that somebody named for a movement are where all its goods have arrived.
+func (q *Queries) PiecesArrive(ctx context.Context, arg PiecesArriveParams) error {
+	_, err := q.db.Exec(ctx, piecesArrive,
+		arg.WarehouseID,
+		arg.Code,
+		arg.CompanyID,
+		arg.ProductID,
+	)
+	return err
+}
+
 const piecesOfMovements = `-- name: PiecesOfMovements :many
 SELECT s.left_tx_id::bigint AS tx_id, s.serial_number
 FROM inventory_serials s JOIN warehouses w ON w.id = s.warehouse_id JOIN branches b ON b.id = w.branch_id

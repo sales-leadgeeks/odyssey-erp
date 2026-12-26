@@ -256,7 +256,6 @@ var nonPageExactPaths = map[string]struct{}{
 	"/distribution/planning/horizons":  {},
 	"/distribution/planning/rules":     {},
 	"/distribution/routes":             {},
-	"/distribution/transfers":          {},
 	"/finance/forecasting/runs/latest": {},
 	"/mrp/boms/revisions":              {},
 	"/mrp/dispatch":                    {},

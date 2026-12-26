@@ -207,6 +207,8 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 				permissions: []string{
 					"inventory.view", "inventory.edit",
 					"wms.view", "wms.manage",
+					// Somebody else approves their transfers.
+					"distribution.transfers.view", "distribution.transfers.create", "distribution.transfers.dispatch", "distribution.transfers.receive", "distribution.transfers.close",
 					"delivery.order.view", "delivery.order.create", "delivery.order.edit", "delivery.order.confirm", "delivery.order.ship", "delivery.order.complete",
 					"delivery.return.view", "delivery.return.create", "delivery.return.post",
 					"logistics.carrier.view", "logistics.carrier.manage", "logistics.fleet.view", "logistics.fleet.manage",

@@ -345,7 +345,7 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 		return StockCardEntry{}, ErrInvalidUnitCost
 	}
 	if input.Qty < 0 && s.holds != nil && !input.SkipHoldCheck {
-		if err := s.checkHold(ctx, tx.PGXTx(), input.ProductID, input.WarehouseID); err != nil {
+		if err := s.checkHoldTo(ctx, tx.PGXTx(), input.ProductID, input.WarehouseID, input.Destination); err != nil {
 			return StockCardEntry{}, err
 		}
 	}
@@ -474,7 +474,7 @@ func (s *Service) postTransfer(ctx context.Context, tx TxRepository, input Trans
 	if input.Code == "" {
 		return fail(errors.New("inventory: transfer code required"))
 	}
-	if err := s.checkTransferHold(ctx, tx.PGXTx(), input); err != nil {
+	if err := s.checkHoldTo(ctx, tx.PGXTx(), input.ProductID, input.SrcWarehouse, input.DstWarehouse); err != nil {
 		return fail(err)
 	}
 	// Both rows in the order every other posting takes them.

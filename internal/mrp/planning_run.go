@@ -378,6 +378,8 @@ func loadPlanningInput(ctx context.Context, tx pgx.Tx, companyID int64, asOf tim
 			UNION ALL
 			SELECT x.product_id,m.warehouse_id,m.due_date,x.qty,x.number,TRUE FROM requested x LEFT JOIN mrp_planning_recommendations m ON m.firmed_pr_id=x.id
 			UNION ALL
+			SELECT g.product_id,g.to_warehouse_id,COALESCE(g.planned_arrival_date,$2::date),SUM(g.qty),g.transfer_number,TRUE FROM v_goods_in_transit g WHERE g.company_id=$1 AND g.product_id=ANY($3) GROUP BY g.transfer_order_id,g.product_id,g.to_warehouse_id,g.planned_arrival_date,g.transfer_number
+			UNION ALL
 			SELECT o.product_id,o.warehouse_id,COALESCE(o.planned_due_date,GREATEST(o.planned_start_date,$2::date)),o.planned_qty-o.completed_qty,o.number,TRUE FROM mrp_work_orders o WHERE o.company_id=$1 AND o.status IN ('DRAFT','RELEASED','IN_PROGRESS') AND o.product_id=ANY($3))
 		SELECT s.product_id,COALESCE(s.warehouse_id,0),s.due,ROUND(s.qty,4)::float8,s.ref,s.coming,EXISTS (SELECT 1 FROM mrp_exceptions e WHERE e.company_id=$1 AND e.resolved_action='leave_out' AND e.fingerprint='planning:'||$4||':'||s.product_id||':'||COALESCE(s.warehouse_id,0)||':'||s.ref)
 		FROM supplies s WHERE ROUND(s.qty,4)>0 ORDER BY s.due NULLS FIRST,s.ref,s.product_id`, companyID, asOf, products, ReasonOverdue)

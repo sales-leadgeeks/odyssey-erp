@@ -1308,6 +1308,73 @@ func (h *Hooks) PostMaterialToWIP(ctx context.Context, tx pgx.Tx, movementID, ac
 		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}}})
 }
 
+// PostGoodsInTransit books goods of a transfer order that leave a warehouse, arrive in the other, or are given up on
+// the way. Between both they are in an account of their own, in the branch that they left, so that it is empty there
+// once everything has arrived; a loss belongs to that branch as well. A company that has not chosen an account keeps
+// them with its stock. Unlike postTx it reports a step that was booked before: the movement must not happen again.
+func (h *Hooks) PostGoodsInTransit(ctx context.Context, tx pgx.Tx, step inventory.TransitStep) error {
+	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
+		return nil
+	}
+	amount := step.Value.Round(2).Float64()
+	if amount == 0 {
+		return nil
+	}
+	ledger, ok := h.ledger.(TransactionalLedger)
+	if !ok {
+		return errors.New("integration: ledger does not support caller transaction")
+	}
+	h = h.on(tx)
+	now := time.Now()
+	from, err := h.booksOf(ctx, tx, ownerOfWarehouse, step.From)
+	if err != nil {
+		return err
+	}
+	to, err := h.booksOf(ctx, tx, ownerOfWarehouse, step.To)
+	if err != nil {
+		return err
+	}
+	if from.Company != to.Company {
+		return fmt.Errorf("integration: transfer %s goes to another company: %w", step.Number, shared.ErrCompanyRequired)
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, from.Company, now)
+	if err != nil {
+		return err
+	}
+	stock, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.inventory")
+	if err != nil {
+		return err
+	}
+	transit, err := h.resolveAccount(ctx, "INVENTORY", "inventory.transfer.in_transit")
+	if errors.Is(err, shared.ErrMappingNotFound) {
+		transit, err = stock, nil
+	}
+	if err != nil {
+		return err
+	}
+	at := func(account int64, place books) journals.PostingLineInput {
+		return journals.PostingLineInput{AccountID: account, BranchID: place.Branch, Warehouse: place.Warehouse}
+	}
+	debit, credit, what := at(transit, from), at(stock, from), "Goods sent with"
+	switch step.Kind {
+	case inventory.GoodsArrived:
+		debit, credit, what = at(stock, to), at(transit, from), "Goods received of"
+	case inventory.GoodsLost:
+		loss, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.loss")
+		if err != nil {
+			return err
+		}
+		debit, credit, what = at(loss, from), at(transit, from), "Goods missing of"
+	}
+	debit.Debit, credit.Credit = amount, amount
+	_, err = ledger.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: from.Company, PeriodID: period.ID, Date: now, PostedBy: step.ActorID, SourceModule: inventory.TransitModule,
+		SourceID: step.SourceID(), Memo: what + " transfer " + step.Number, Lines: []journals.PostingLineInput{debit, credit}})
+	if err != nil {
+		return fmt.Errorf("integration: post transfer %s: %w", step.Number, err)
+	}
+	return nil
+}
+
 // PostWIPUsedUp writes off material that a production order used up without making anything of it.
 func (h *Hooks) PostWIPUsedUp(ctx context.Context, tx pgx.Tx, movementID, actorID int64, amount float64) error {
 	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {

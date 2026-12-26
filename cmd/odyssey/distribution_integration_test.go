@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,73 +18,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
-
-// TestNobodyApprovesTheirOwnTransfer, whatever rights they hold, and each step of a
-// transfer happens once.
-func TestNobodyApprovesTheirOwnTransfer(t *testing.T) {
-	f := newHTTPSuiteFor(t, "full")
-	company, _, _ := f.company("A")
-	other, _, _ := f.company("B")
-	from, to, product := f.warehouse(company, "F"), f.warehouse(company, "T"), f.product(company, "P")
-	creator, c := f.everything("creator", company)
-	approver, second := f.everything("approver", company)
-	_, away := f.everything("away", other)
-	w := c.sendJSON(http.MethodPost, "/distribution/transfers", fmt.Sprintf(`{"from_warehouse_id":%d,"to_warehouse_id":%d}`, from, to))
-	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	transfer := f.id(`SELECT MAX(id) FROM transfer_orders WHERE company_id=$1`, company)
-	lineBy := func(c *sweepClient) int {
-		return c.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/transfers/%d/lines", transfer), fmt.Sprintf(`{"product_id":%d,"quantity":"3"}`, product)).Code
-	}
-	line := func() int { return lineBy(c) }
-	require.Equal(t, http.StatusForbidden, lineBy(second), "whoever approves does not add")
-	require.Less(t, line(), 300)
-	step := func(c *sweepClient, name, body string) int {
-		return c.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/transfers/%d/%s", transfer, name), body).Code
-	}
-	status := func() string { return f.text(`SELECT status FROM transfer_orders WHERE id=$1`, transfer) }
-	require.Equal(t, http.StatusForbidden, step(c, "approve", ""))
-	require.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, step(away, "approve", ""))
-	require.Equal(t, "DRAFT", status())
-	require.Equal(t, http.StatusOK, step(second, "approve", ""))
-	require.Equal(t, fmt.Sprintf("APPROVED %d %d", creator, approver), f.text(`SELECT status||' '||created_by||' '||approved_by FROM transfer_orders WHERE id=$1 AND approved_at IS NOT NULL`, transfer))
-	require.GreaterOrEqual(t, step(second, "approve", ""), 400, "once")
-	require.GreaterOrEqual(t, line(), 400, "what was approved does not change")
-	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='distribution.transfer_approved' AND entity_id=$1::text AND actor_id=$2`, fmt.Sprint(transfer), approver))
-	var refusal map[string]any
-	require.NoError(t, json.Unmarshal(c.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/transfers/%d/approve", transfer), "").Body.Bytes(), &refusal))
-}
-
-// TestARefusedDispatchChangesNothing: of two dispatches at once, the transport and the
-// status are those of the same one.
-func TestARefusedDispatchChangesNothing(t *testing.T) {
-	f := newHTTPSuiteFor(t, "full")
-	company, _, _ := f.company("A")
-	from, to := f.warehouse(company, "F"), f.warehouse(company, "T")
-	creator, _ := f.everything("creator", company)
-	approver, c := f.everything("approver", company)
-	carriers := [2]int64{}
-	for i := range carriers {
-		carriers[i] = f.id(`INSERT INTO carriers(company_id,carrier_code,carrier_name,created_by,updated_by) VALUES($1,$2,'C',$3,$3) RETURNING id`, company, fmt.Sprint("C", i, f.suffix), creator)
-	}
-	for i := range 20 {
-		transfer := f.id(`INSERT INTO transfer_orders(company_id,transfer_number,from_warehouse_id,to_warehouse_id,status,created_by,approved_by,approved_at) VALUES($1,$2,$3,$4,'APPROVED',$5,$6,NOW()) RETURNING id`, company, fmt.Sprint("T", i, f.suffix), from, to, creator, approver)
-		var codes [2]int
-		var wg sync.WaitGroup
-		for k := range carriers {
-			wg.Go(func() {
-				codes[k] = c.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/transfers/%d/dispatch", transfer), fmt.Sprintf(`{"carrier_id":%d}`, carriers[k])).Code
-			})
-		}
-		wg.Wait()
-		winner := 0
-		if codes[1] == http.StatusOK {
-			winner = 1
-		}
-		require.Equal(t, http.StatusOK, codes[winner])
-		require.GreaterOrEqual(t, codes[1-winner], 400)
-		require.Equal(t, fmt.Sprint("IN_TRANSIT ", carriers[winner]), f.text(`SELECT status||' '||carrier_id FROM transfer_orders WHERE id=$1`, transfer))
-	}
-}
 
 // TestALoadMovesAsAWhole: dispatching and delivering change the load, its shipments,
 // the stock and the ledger together, or nothing.
@@ -281,20 +213,14 @@ func TestDistributionStaysInItsCompany(t *testing.T) {
 	route := func(status string) int64 {
 		return f.id(`INSERT INTO delivery_routes(company_id,load_id,route_number,status,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id`, company, load("PLANNED"), status+f.suffix, status, owner)
 	}
-	transfer := func(status string) int64 {
-		id := f.id(`INSERT INTO transfer_orders(company_id,transfer_number,from_warehouse_id,to_warehouse_id,status,created_by,carrier_id) VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $5='IN_TRANSIT' THEN $7::bigint END) RETURNING id`, company, status+f.suffix, from, to, status, owner, carrier)
-		f.exec(`INSERT INTO transfer_order_lines(company_id,transfer_order_id,product_id,quantity_requested) VALUES($1,$2,$3,1)`, company, id, product)
-		return id
-	}
 	draft, ready, moving := load("DRAFT"), load("READY"), load("IN_TRANSIT")
 	drawn, better := route("DRAFT"), route("OPTIMIZED")
 	f.exec(`INSERT INTO route_stops(company_id,route_id,stop_sequence,stop_type,warehouse_id) VALUES($1,$2,1,'WAREHOUSE',$3)`, company, drawn, to)
-	written, approved, sent := transfer("DRAFT"), transfer("APPROVED"), transfer("IN_TRANSIT")
 	rule := f.id(`INSERT INTO planning_rules(company_id,warehouse_id,rule_name,rule_type,max_items_per_load,is_active,created_by) VALUES($1,$2,'R','CAPACITY',5,TRUE,$3) RETURNING id`, company, from, owner)
 	state := func() string {
 		return f.text(`SELECT CONCAT_WS(' ',(SELECT STRING_AGG(l::text,' ' ORDER BY id) FROM loads l WHERE company_id=$1),(SELECT STRING_AGG(r::text,' ' ORDER BY id) FROM delivery_routes r WHERE company_id=$1),
-			(SELECT STRING_AGG(s::text,' ' ORDER BY id) FROM route_stops s WHERE company_id=$1),(SELECT STRING_AGG(o::text,' ' ORDER BY id) FROM transfer_orders o WHERE company_id=$1),
-			(SELECT STRING_AGG(l::text,' ' ORDER BY id) FROM transfer_order_lines l WHERE company_id=$1),(SELECT STRING_AGG(p::text,' ' ORDER BY id) FROM planning_rules p WHERE company_id=$1),
+			(SELECT STRING_AGG(s::text,' ' ORDER BY id) FROM route_stops s WHERE company_id=$1),
+			(SELECT STRING_AGG(p::text,' ' ORDER BY id) FROM planning_rules p WHERE company_id=$1),
 			(SELECT COUNT(*) FROM shipments WHERE company_id IN ($1,$2)),(SELECT COUNT(*) FROM load_items),(SELECT COUNT(*) FROM delivery_routes))`, company, other)
 	}
 	before := state()
@@ -313,11 +239,6 @@ func TestDistributionStaysInItsCompany(t *testing.T) {
 		{http.MethodPost, fmt.Sprintf("/routes/%d/stops", drawn), `{"stop_sequence":2,"stop_type":"DELIVERY_POINT","customer_city":"Bogor"}`},
 		{http.MethodPost, fmt.Sprintf("/routes/%d/optimize", drawn), ""},
 		{http.MethodPost, fmt.Sprintf("/routes/%d/approve", better), ""},
-		{http.MethodGet, fmt.Sprintf("/transfers/%d", written), ""},
-		{http.MethodPost, fmt.Sprintf("/transfers/%d/lines", written), fmt.Sprintf(`{"product_id":%d,"quantity":"1"}`, product)},
-		{http.MethodPost, fmt.Sprintf("/transfers/%d/approve", written), ""},
-		{http.MethodPost, fmt.Sprintf("/transfers/%d/dispatch", approved), by},
-		{http.MethodPost, fmt.Sprintf("/transfers/%d/receive", sent), "{}"},
 	} {
 		require.Equal(t, http.StatusNotFound, alone(request.method, request.path, request.body), "the module: %s %s", request.method, request.path)
 		var code int
@@ -330,7 +251,7 @@ func TestDistributionStaysInItsCompany(t *testing.T) {
 		require.Contains(t, []int{http.StatusNotFound, http.StatusBadRequest}, code, "the application: %s %s", request.method, request.path)
 		require.Equal(t, before, state(), "%s %s", request.method, request.path)
 	}
-	for _, list := range []string{"/loads", "/routes", "/transfers", "/planning/rules"} {
+	for _, list := range []string{"/loads", "/routes", "/planning/rules"} {
 		require.NotContains(t, away.do(http.MethodGet, "/distribution"+list, nil, nil).Body.String(), f.suffix, list)
 	}
 }

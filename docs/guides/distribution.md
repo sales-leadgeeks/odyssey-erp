@@ -44,31 +44,67 @@ All endpoints require an authenticated session with a `company_id` scope.
 | `POST` | `/distribution/routes/{id}/optimize` | Calculate deterministic v1 stop order/metrics and mark a route optimized |
 | `POST` | `/distribution/routes/{id}/approve` | Approve an optimized route |
 | `GET` | `/distribution/routes/{id}/metrics` | Return stop completion metrics |
-| `GET` | `/distribution/transfers` | List transfer orders; accepts `status` |
-| `POST` | `/distribution/transfers` | Create a draft transfer order |
-| `POST` | `/distribution/transfers/{id}/lines` | Add a transfer line, by its creator |
-| `POST` | `/distribution/transfers/{id}/approve` | Validate and approve a transfer, by somebody other than its creator |
-| `POST` | `/distribution/transfers/{id}/dispatch` | Assign transport and start transit |
-| `POST` | `/distribution/transfers/{id}/receive` | Receive all requested quantities |
 
 The planning rules are asked when a load is made ready, when a shipment joins a ready load,
 and again when it is dispatched. A rule that became stricter meanwhile stops the load until
 the rule is switched off; a load without a pickup date does not pass a time window.
 
-JSON error responses use the shared HTTP error boundary and never expose raw
+Transfer orders have pages instead, see below. JSON error responses use the shared HTTP error boundary and never expose raw
 database errors.
+
+## Transfer orders
+
+`/distribution/transfers` (menu: Stock → Transfer orders) moves goods from one warehouse of
+a company to another, when that takes time or somebody else has to agree. A stock transfer
+under `/inventory/transfers` moves them at once.
+
+| Step | Who | What happens |
+| --- | --- | --- |
+| New, change | `distribution.transfers.create` | A draft with products, quantities, and lots if they are known. Only its creator changes it. Nothing moves. |
+| Approve | `distribution.transfers.approve` | Somebody other than the creator, administrators included. |
+| Cancel | `.create` or `.approve` | With a reason, until something has left. |
+| Send | `distribution.transfers.dispatch` | What really leaves, not more than was approved. It is taken from the stock at its average cost and with its lots. A quality hold keeps it there, unless the destination is on hold as well. A vehicle with its driver, or a carrier, can be named. |
+| Receive | `distribution.transfers.receive` | In one or several parts, together not more than was sent. The goods are in stock at the destination at the cost at which they left, with their lots and expiry dates. The order is complete with the last part. |
+| Close | `distribution.transfers.close` | What is still on its way is written off, with a reason. This cannot be undone. |
+
+Between sending and receiving the goods are in no warehouse, so nobody can sell or count
+them. The company still owns them: the stock value on the dashboard and on the valuation
+page includes them, reorder requests do not order them again, and production planning
+expects them on the day of arrival. An order that should have left or arrived before today
+is marked as late, and can be filtered.
+
+Each step is one transaction with its movements, its journal and its line in the audit
+trail. The same page sent twice is carried out once, and a page that is out of date is
+refused. The page of an order shows its movements, its journals (with `finance.gl.view`)
+and who did what. Serial numbers that somebody names for the goods that left are in the
+destination once all goods of the line have arrived.
+
+| Step | Debit | Credit |
+| --- | --- | --- |
+| Send | `inventory.transfer.in_transit` | `inventory.adjustment.inventory` |
+| Receive | `inventory.adjustment.inventory`, in the branch of the destination | `inventory.transfer.in_transit` |
+| Close with goods missing | `inventory.adjustment.loss` | `inventory.transfer.in_transit` |
+
+Goods on their way stay in the branch that they left. Without an account for them they stay
+in the account of the stock. The ledger then agrees with the stock at any time: the account
+of the stock with what the warehouses hold, that of goods on their way with
+`v_goods_in_transit`.
+
+Migration `000235` sends orders that an earlier release calls dispatched or in transit back
+to approved, with a note, because their goods were never taken out of the stock. Send them
+again, or cancel them if somebody has corrected the stock by hand.
 
 ## Persistence notes
 
 Migration `000080_distribution_planning_phase5` creates the planning, load,
 route, and transfer tables. Migration
 `000114_distribution_lifecycle_repair` permits draft and approved transfer
-orders to exist without transport assignment; dispatched and later states still
-require either a vehicle plus driver or a carrier.
+orders to exist without transport assignment. Since `000235` a transfer needs none at all,
+but still never both a vehicle and a carrier.
 
-The repository uses typed dates, times, and exact `NUMERIC` values. Load, route,
-and transfer numbers are assigned from the inserted row ID rather than relying
-on undeclared database sequences. Queries also match the actual migration
+The repository uses typed dates, times, and exact `NUMERIC` values. Load and route
+numbers are assigned from the inserted row ID rather than relying on undeclared database
+sequences; transfers are numbered by month like other documents (`TO-2612-00001`). Queries also match the actual migration
 columns: the child tables do not have `updated_at`, and routes do not have an
 `actual_duration_minutes` column.
 
@@ -80,7 +116,7 @@ or carrier routing providers.
 
 ## Inventory and GL behavior
 
-Distribution does not write journals directly. The application adapter calls
+Loads do not write journals directly. The application adapter calls
 `inventory.Service.PostAdjustmentsTx` with `RefModule: "DISTRIBUTION"` and a
 deterministic reference code. The inventory service invokes its configured
 integration hooks, which resolve the open accounting period and inventory
@@ -101,6 +137,8 @@ DISTRIBUTION_TEST_DSN="$PG_DSN" \
   -run TestDatabaseLoadLifecycle -v
 ```
 
-Remaining work includes transfer-order inventory movements and GL treatment, proof of
-delivery, carrier API execution, freight costing, and planner/dispatcher SSR
+Transfer orders are tested over HTTP with stock, lots and journals in
+`cmd/odyssey/transfers_integration_test.go`.
+
+Remaining work includes loads that carry transfer orders, proof of delivery, carrier API execution, freight costing, and planner/dispatcher SSR
 workbenches.

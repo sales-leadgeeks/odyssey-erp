@@ -136,6 +136,12 @@ UPDATE inventory_serials s SET status = 'IN_STOCK', left_tx_id = NULL, warehouse
     lot_id = (SELECT n.id FROM inventory_lots n JOIN inventory_lots o ON o.id = s.lot_id AND n.product_id = o.product_id AND n.lot_number = o.lot_number WHERE n.warehouse_id = @warehouse_id)
 WHERE s.id = ANY(@ids::bigint[]);
 
+-- name: PiecesArrive :exec
+-- Pieces that somebody named for a movement are where all its goods have arrived.
+UPDATE inventory_serials s SET status = 'IN_STOCK', left_tx_id = NULL, warehouse_id = @warehouse_id, note = '', updated_at = NOW(),
+    lot_id = (SELECT n.id FROM inventory_lots n JOIN inventory_lots o ON o.id = s.lot_id AND n.product_id = o.product_id AND n.lot_number = o.lot_number WHERE n.warehouse_id = @warehouse_id)
+FROM inventory_tx t WHERE t.id = s.left_tx_id AND t.code = @code AND t.company_id = @company_id::bigint AND s.product_id = @product_id;
+
 -- name: MovementsToTrace :many
 -- Movements that took goods of a product with lots or serial numbers away, by their codes or an id. Transfers take their
 -- lots along, and material of production belongs to its order.

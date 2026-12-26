@@ -63,6 +63,7 @@ to another one.
 | `INVENTORY` | `inventory.adjustment.inventory` | Stock | ASSET |
 | `INVENTORY` | `inventory.adjustment.gain` | Gain | REVENUE or EXPENSE |
 | `INVENTORY` | `inventory.adjustment.loss` | Loss | EXPENSE |
+| `INVENTORY` | `inventory.transfer.in_transit` | Goods on their way between warehouses; empty = `inventory.adjustment.inventory` | ASSET |
 | `INVENTORY` | `manufacturing.wip.inventory` | Work in progress | ASSET |
 | `INVENTORY` | `manufacturing.finished_goods.inventory` | Finished goods | ASSET |
 

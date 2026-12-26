@@ -992,6 +992,8 @@ type Querier interface {
 	PeriodInUse(ctx context.Context, arg PeriodInUseParams) (bool, error)
 	// A month that the company only has from migration 000200 may have other dates than its calendar.
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
+	// Pieces that somebody named for a movement are where all its goods have arrived.
+	PiecesArrive(ctx context.Context, arg PiecesArriveParams) error
 	PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error)
 	PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) (int64, error)
 	PostAdjustmentHeader(ctx context.Context, arg PostAdjustmentHeaderParams) (int64, error)
@@ -1002,8 +1004,9 @@ type Querier interface {
 	// What a release before 000161 booked for a receipt before posting it failed:
 	// it named its movements after number and product, and committed each of them.
 	ProductsBookedForGRN(ctx context.Context, arg ProductsBookedForGRNParams) ([]int64, error)
-	// What warehouses of a company miss, less what is requested or ordered and has not come. Drafts
-	// of orders without any price do not count: those of earlier releases never become an order.
+	// What warehouses of a company miss, less what is on its way from another one, and what is requested
+	// or ordered and has not come. Drafts of orders without any price do not count: those of earlier
+	// releases never become an order.
 	ProductsToReorder(ctx context.Context, companyID int64) ([]ProductsToReorderRow, error)
 	// QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
 	// 0 rows means the CAPA changed concurrently (or is not the company's).

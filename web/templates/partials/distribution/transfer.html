@@ -1,0 +1,11 @@
+{{ define "partials/distribution/transfer_status.html" }}<span class="badge{{ if eq . "IN_TRANSIT" }} badge--info{{ else if eq . "RECEIVED" }} badge--success{{ else if or (eq . "CANCELLED") (eq . "DRAFT") }} badge--neutral{{ end }}">{{ if eq . "DRAFT" }}Menunggu persetujuan / Waits for approval{{ else if eq . "APPROVED" }}Disetujui / Approved{{ else if eq . "IN_TRANSIT" }}Dalam perjalanan / On the way{{ else if eq . "RECEIVED" }}Selesai / Complete{{ else if eq . "CANCELLED" }}Dibatalkan / Cancelled{{ else }}{{ . }}{{ end }}</span>{{ end }}
+
+{{/* A line of a draft. The argument is a line of a form. */}}
+{{ define "partials/distribution/transfer_line.html" }}
+<tr data-line>
+    <td class="table__wide"><input class="form-input" name="product" list="product-choices" required aria-label="Produk / Product" placeholder="Kode atau nama / Code or name" value="{{ .Product }}"></td>
+    <td><input class="form-input" name="qty" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ .Quantity }}"></td>
+    <td><input class="form-input" name="lot_number" maxlength="100" aria-label="Lot" value="{{ .Lot }}"></td>
+    <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>
+{{ end }}

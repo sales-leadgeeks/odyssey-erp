@@ -26,6 +26,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/crm"
 	"github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
+	"github.com/odyssey-erp/odyssey-erp/internal/distribution"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	"github.com/odyssey-erp/odyssey-erp/internal/elimination"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
@@ -35,6 +36,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/integration"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/branches"
@@ -171,6 +173,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		belongingLookups(pool),
 		stockDocumentLookups(pool),
 		queuedLookups(pool),
+		transferLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -1068,6 +1071,59 @@ func stockDocumentLookups(pool *pgxpool.Pool) []ownedLookup {
 		}),
 		named(counts, "stock count posted", "", true, inventory.ErrNotDraft, func(ctx context.Context, company, id int64) error {
 			return service.PostStockTake(ctx, company, id, 1)
+		}),
+	}
+}
+
+// transferLookups go through the life of a transfer order. The one who asks is not the one who made it.
+func transferLookups(pool *pgxpool.Pool) []ownedLookup {
+	service := distribution.NewTransfers(pool, inventory.NewService(inventory.NewRepository(pool), nil, nil, inventory.ServiceConfig{AllowNegativeStock: true}, nil), (*integration.Hooks)(nil))
+	const (
+		last  = `id = (SELECT MAX(id) FROM transfer_orders)`
+		lines = `SELECT STRING_AGG(l::text, ' ') FROM transfer_order_lines l WHERE transfer_order_id = $1`
+		asked = `WITH place AS (SELECT MIN(w.id) AS from_id, MAX(w.id) AS to_id, b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id GROUP BY b.company_id HAVING COUNT(*) > 1 ORDER BY 3 LIMIT 1),
+			stock AS (INSERT INTO inventory_balances(warehouse_id, product_id, qty, avg_cost) SELECT from_id, 1, 1000, 1 FROM place ON CONFLICT (warehouse_id, product_id) DO UPDATE SET qty = 1000),
+			t AS (INSERT INTO transfer_orders(company_id, transfer_number, from_warehouse_id, to_warehouse_id, status, created_by) SELECT company_id, 'SUITE' || gen_random_uuid(), from_id, to_id, '%s', 1 FROM place RETURNING id, company_id)
+			INSERT INTO transfer_order_lines(company_id, transfer_order_id, product_id, quantity_requested, quantity_shipped, unit_cost) SELECT company_id, id, 1, 1, %s, 1 FROM t`
+	)
+	of := func(name, status, shows string, do func(ctx context.Context, by distribution.Actor, id int64, line int64) error) ownedLookup {
+		sent := "NULL"
+		if status == distribution.TransferInTransit {
+			sent = "1"
+		}
+		return ownedLookup{name: name, table: "transfer_orders", where: last, prepare: fmt.Sprintf(asked, status, sent), shows: shows, changes: do != nil, missing: distribution.ErrTransferNotFound, call: func(ctx context.Context, company, id int64) error {
+			if do == nil {
+				_, err := service.Get(ctx, company, id)
+				return err
+			}
+			var line int64
+			if err := pool.QueryRow(ctx, `SELECT id FROM transfer_order_lines WHERE transfer_order_id = $1`, id).Scan(&line); err != nil {
+				return err
+			}
+			return do(ctx, distribution.Actor{UserID: 2, CompanyID: company}, id, line)
+		}}
+	}
+	one := fx.MustDecimal("1")
+	return []ownedLookup{
+		of("transfer", distribution.TransferDraft, "", nil),
+		of("transfer approved", distribution.TransferDraft, "", func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			return service.Approve(ctx, by, id, "")
+		}),
+		of("transfer cancelled", distribution.TransferApproved, "", func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			return service.Cancel(ctx, by, id, "", "suite")
+		}),
+		of("transfer dispatched", distribution.TransferApproved, lines, func(ctx context.Context, by distribution.Actor, id, line int64) error {
+			return service.Dispatch(ctx, by, id, "", distribution.Departure{Parts: map[int64]distribution.Part{line: {Quantity: one}}})
+		}),
+		of("transfer closed", distribution.TransferInTransit, lines, func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			return service.Close(ctx, by, id, "", "suite")
+		}),
+		of("transfer edited", distribution.TransferDraft, lines, func(ctx context.Context, by distribution.Actor, id, _ int64) error {
+			var in distribution.TransferDraftInput
+			if err := pool.QueryRow(ctx, `SELECT from_warehouse_id, to_warehouse_id, created_by FROM transfer_orders WHERE id = $1`, id).Scan(&in.FromID, &in.ToID, &by.UserID); err != nil {
+				return err
+			}
+			return service.Edit(ctx, by, id, distribution.TransferDraftInput{FromID: in.FromID, ToID: in.ToID, Lines: []distribution.TransferDraftLine{{ProductID: 1, Quantity: fx.MustDecimal("2")}}})
 		}),
 	}
 }

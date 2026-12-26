@@ -3,7 +3,6 @@ package distribution
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,14 +14,8 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-var (
-	// ErrOwnTransfer refuses to approve a transfer that the approver created.
-	ErrOwnTransfer = fmt.Errorf("distribution: the creator of a transfer does not approve it: %w", shared.ErrForbidden)
-	// ErrNotYourTransfer refuses to add to a transfer that somebody else created.
-	ErrNotYourTransfer = fmt.Errorf("distribution: only the creator of a transfer adds to it: %w", shared.ErrForbidden)
-	// ErrStatusChanged reports that somebody else changed the record meanwhile.
-	ErrStatusChanged = fmt.Errorf("distribution: status has been changed by somebody else: %w", shared.ErrConflict)
-)
+// ErrStatusChanged reports that somebody else changed the record meanwhile.
+var ErrStatusChanged = fmt.Errorf("distribution: status has been changed by somebody else: %w", shared.ErrConflict)
 
 // Service handles planning and distribution lifecycle transitions.
 type Service struct {
@@ -639,168 +632,6 @@ func (s *Service) ApproveRoute(ctx context.Context, companyID, routeID int64) er
 	return nil
 }
 
-func (s *Service) CreateTransferOrder(ctx context.Context, input CreateTransferOrderInput) (*TransferOrder, error) {
-	if input.FromWarehouseID == 0 || input.ToWarehouseID == 0 {
-		return nil, refusef("from and to warehouses are required")
-	}
-	if input.FromWarehouseID == input.ToWarehouseID {
-		return nil, refusef("from and to warehouses cannot be the same")
-	}
-	if input.CompanyID == 0 {
-		return nil, refusef("company ID is required")
-	}
-	if input.PlannedDispatchDate != nil && input.PlannedArrivalDate != nil && input.PlannedArrivalDate.Before(*input.PlannedDispatchDate) {
-		return nil, refusef("planned arrival date cannot be before dispatch date")
-	}
-	transferID, err := s.repo.CreateTransferOrder(ctx, input)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create transfer order: %w", err)
-	}
-	return s.repo.GetTransferOrder(ctx, input.CompanyID, transferID)
-}
-
-func (s *Service) ListTransfers(ctx context.Context, companyID int64, status *TransferStatus) ([]*TransferOrder, error) {
-	if companyID == 0 {
-		return nil, refusef("company ID is required")
-	}
-	return s.repo.ListTransferOrders(ctx, companyID, status)
-}
-
-func (s *Service) GetTransfer(ctx context.Context, companyID, transferID int64) (*TransferOrder, []*TransferOrderLine, error) {
-	if transferID == 0 {
-		return nil, nil, refusef("transfer ID is required")
-	}
-	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("transfer order not found: %w", err)
-	}
-	lines, err := s.repo.GetTransferLines(ctx, companyID, transferID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to load transfer lines: %w", err)
-	}
-	return transfer, lines, nil
-}
-
-// AddTransferItem adds a line to a draft of the actor. Others only approve it: whoever
-// could do both would decide about their own lines.
-func (s *Service) AddTransferItem(ctx context.Context, companyID, transferID, actorID, productID int64, quantity accountingmoney.Money, lotNumber string, serialNumbers []string) error {
-	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
-	if err != nil {
-		return fmt.Errorf("transfer order not found: %w", err)
-	}
-	if transfer.Status != TransferStatusDraft {
-		return refusef("can only add items to DRAFT transfers, current status: %s", transfer.Status)
-	}
-	if actorID <= 0 || transfer.CreatedBy != actorID {
-		return ErrNotYourTransfer
-	}
-	if productID == 0 || moneyIsNonPositive(quantity) {
-		return refusef("product and positive quantity are required")
-	}
-	_, err = s.repo.AddTransferLine(ctx, AddTransferLineInput{
-		CompanyID:         transfer.CompanyID,
-		TransferOrderID:   transferID,
-		ProductID:         productID,
-		QuantityRequested: quantity,
-		LotNumber:         lotNumber,
-		SerialNumbers:     serialNumbers,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to add transfer item: %w", err)
-	}
-	return nil
-}
-
-// ApproveTransfer releases a transfer for dispatch. Nobody approves their own,
-// whatever rights they hold.
-func (s *Service) ApproveTransfer(ctx context.Context, companyID, transferID, actorID int64) error {
-	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
-	if err != nil {
-		return fmt.Errorf("transfer order not found: %w", err)
-	}
-	if transfer.Status != TransferStatusDraft {
-		return refusef("can only approve DRAFT transfers, current status: %s", transfer.Status)
-	}
-	if actorID <= 0 || transfer.CreatedBy == actorID {
-		return ErrOwnTransfer
-	}
-	lines, err := s.repo.GetTransferLines(ctx, companyID, transferID)
-	if err != nil {
-		return fmt.Errorf("failed to load transfer lines: %w", err)
-	}
-	if len(lines) == 0 {
-		return refusef("a transfer must contain at least one line")
-	}
-	for _, line := range lines {
-		if moneyIsNonPositive(line.QuantityRequested) {
-			return refusef("transfer line %d must have a positive quantity", line.ID)
-		}
-	}
-	if err := s.repo.ApproveTransfer(ctx, companyID, transferID, actorID); err != nil {
-		return fmt.Errorf("failed to approve transfer: %w", err)
-	}
-	return nil
-}
-
-func (s *Service) DispatchTransfer(ctx context.Context, companyID, transferID int64, vehicleID, driverID, carrierID *int64) error {
-	return s.atomically(ctx, func(s *Service) error {
-		return s.dispatchTransfer(ctx, companyID, transferID, vehicleID, driverID, carrierID)
-	})
-}
-
-func (s *Service) dispatchTransfer(ctx context.Context, companyID, transferID int64, vehicleID, driverID, carrierID *int64) error {
-	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
-	if err != nil {
-		return fmt.Errorf("transfer order not found: %w", err)
-	}
-	if transfer.Status != TransferStatusApproved {
-		return refusef("can only dispatch APPROVED transfers, current status: %s", transfer.Status)
-	}
-	hasOwnTransport := vehicleID != nil && driverID != nil
-	hasCarrier := carrierID != nil
-	if !hasOwnTransport && !hasCarrier {
-		return refusef("must assign either vehicle+driver or carrier")
-	}
-	if hasOwnTransport && hasCarrier {
-		return refusef("cannot assign both vehicle+driver and carrier")
-	}
-	if err := s.repo.DispatchTransfer(ctx, companyID, transferID, vehicleID, driverID, carrierID); err != nil {
-		return fmt.Errorf("failed to mark transfer dispatched: %w", err)
-	}
-	if err := s.repo.UpdateTransferStatus(ctx, companyID, transferID, TransferStatusDispatched, TransferStatusInTransit); err != nil {
-		return fmt.Errorf("failed to mark transfer in transit: %w", err)
-	}
-	return nil
-}
-
-func (s *Service) ReceiveTransfer(ctx context.Context, companyID, transferID int64, receivedAt time.Time) error {
-	return s.atomically(ctx, func(s *Service) error { return s.receiveTransfer(ctx, companyID, transferID, receivedAt) })
-}
-
-func (s *Service) receiveTransfer(ctx context.Context, companyID, transferID int64, receivedAt time.Time) error {
-	transfer, err := s.repo.GetTransferOrder(ctx, companyID, transferID)
-	if err != nil {
-		return fmt.Errorf("transfer order not found: %w", err)
-	}
-	if transfer.Status != TransferStatusInTransit {
-		return refusef("can only receive IN_TRANSIT transfers, current status: %s", transfer.Status)
-	}
-	lines, err := s.repo.GetTransferLines(ctx, companyID, transferID)
-	if err != nil {
-		return fmt.Errorf("failed to load transfer lines: %w", err)
-	}
-	if err := s.repo.UpdateTransferStatus(ctx, companyID, transferID, TransferStatusInTransit, TransferStatusReceived); err != nil {
-		return fmt.Errorf("failed to mark transfer received: %w", err)
-	}
-	for _, line := range lines {
-		if err := s.repo.UpdateTransferLineReceipt(ctx, companyID, line.ID, line.QuantityRequested); err != nil {
-			return fmt.Errorf("failed to receive transfer line %d: %w", line.ID, err)
-		}
-	}
-	_ = receivedAt // the repository records the receipt transition timestamp.
-	return nil
-}
-
 func (s *Service) GetLoadUtilization(ctx context.Context, companyID, loadID int64) (*LoadUtilization, error) {
 	load, err := s.repo.GetLoad(ctx, companyID, loadID)
 	if err != nil {
@@ -860,25 +691,6 @@ type LoadUtilization struct {
 	CapacityUtilization float64
 	WeightUtilization   float64
 	VolumeUtilization   float64
-}
-
-func (s *Service) ListPendingTransfers(ctx context.Context, companyID int64) ([]*TransferOrder, error) {
-	if companyID == 0 {
-		return nil, refusef("company ID is required")
-	}
-	draft := TransferStatusDraft
-	approved := TransferStatusApproved
-	drafts, err := s.repo.ListTransferOrders(ctx, companyID, &draft)
-	if err != nil {
-		return nil, err
-	}
-	approvedTransfers, err := s.repo.ListTransferOrders(ctx, companyID, &approved)
-	if err != nil {
-		return nil, err
-	}
-	result := append(drafts, approvedTransfers...)
-	sort.SliceStable(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
-	return result, nil
 }
 
 func (s *Service) GetRouteMetrics(ctx context.Context, companyID, routeID int64) (*RouteMetrics, error) {
@@ -958,10 +770,6 @@ func uniqueShipmentIDs(items []*LoadItem) []int64 {
 		result = append(result, *item.ShipmentID)
 	}
 	return result
-}
-
-func moneyIsNonPositive(value accountingmoney.Money) bool {
-	return moneyFloat(value) <= 0
 }
 
 func moneyFloat(value accountingmoney.Money) float64 {

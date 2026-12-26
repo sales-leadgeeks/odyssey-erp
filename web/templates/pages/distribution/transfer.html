@@ -1,0 +1,106 @@
+{{ define "pages/distribution/transfer.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $t := .Data.T }}{{ $csrf := .CSRFToken }}{{ $path := printf "/distribution/transfers/%d" $t.ID }}
+{{ $sends := and (eq $t.Status "APPROVED") $d.Can.Dispatch }}{{ $receives := and (eq $t.Status "IN_TRANSIT") $d.Can.Receive }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title" data-verbatim>{{ $t.Number }}</h1>
+            <p class="page-subtitle"><span data-verbatim>{{ $t.From }} → {{ $t.To }}</span> {{ template "partials/distribution/transfer_status.html" $t.Status }}{{ if $t.Late }} <span class="badge badge--warning">Terlambat / Late</span>{{ end }}</p>
+        </div>
+        <div class="page-header__actions">
+            <a class="btn btn--secondary" href="/distribution/transfers">Semua transfer / All transfers</a>
+            {{ if and (eq $t.Status "DRAFT") $d.Mine $d.Can.Create }}<a class="btn btn--secondary" href="{{ $path }}/edit">Ubah / Edit</a>{{ end }}
+            {{ if and (eq $t.Status "DRAFT") (not $d.Mine) $d.Can.Approve }}<form method="post" action="{{ $path }}/approve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $t.Version }}"><button type="submit" class="btn btn--primary">Setujui / Approve</button></form>{{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        {{ if and (eq $t.Status "DRAFT") $d.Mine }}<div class="alert alert--info mb-6" role="status">Orang lain menyetujui transfer ini sebelum barangnya dikirim. / Somebody else approves this transfer before the goods leave.</div>{{ end }}
+        <section class="card p-4 mb-6">
+            <dl class="form-grid">
+                <div><dt class="form-label">Dibuat / Made</dt><dd><span data-verbatim>{{ $t.Creator }}</span>, <span>{{ formatDateTime $t.CreatedAt }}</span></dd></div>
+                {{ if $t.ApprovedAt }}<div><dt class="form-label">Disetujui / Approved</dt><dd><span data-verbatim>{{ $t.Approver }}</span>, <span>{{ formatDateTime $t.ApprovedAt }}</span></dd></div>{{ end }}
+                <div><dt class="form-label">Dikirim / Left</dt><dd>{{ if $t.Left }}{{ formatDateTime $t.Left }}{{ else if $t.Leaves }}<span>{{ formatDatePtr $t.Leaves }}</span> <span class="text-muted">rencana / planned</span>{{ else }}—{{ end }}</dd></div>
+                <div><dt class="form-label">Tiba / Arrived</dt><dd>{{ if $t.Arrived }}{{ formatDateTime $t.Arrived }}{{ else if $t.Arrives }}<span>{{ formatDatePtr $t.Arrives }}</span> <span class="text-muted">diharapkan / expected</span>{{ else }}—{{ end }}</dd></div>
+                {{ if $t.Transport }}<div><dt class="form-label">Dibawa oleh / Carried by</dt><dd data-verbatim>{{ $t.Transport }}</dd></div>{{ end }}
+                {{ if and (eq $t.Status "IN_TRANSIT") $d.Can.Costs }}<div><dt class="form-label">Nilai dalam perjalanan / Value on the way</dt><dd>{{ formatDecimal $d.Value }}</dd></div>{{ end }}
+                {{ if $t.Notes }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $t.Notes }}</dd></div>{{ end }}
+                {{ if $t.Reason }}<div><dt class="form-label">Alasan / Reason</dt><dd data-verbatim>{{ $t.Reason }}</dd></div>{{ end }}
+            </dl>
+        </section>
+        <section class="card p-4 mb-6" aria-labelledby="goods">
+            <h2 class="card__title" id="goods">Barang / Goods</h2>
+            {{ if $sends }}<p class="mt-4">Isi yang benar-benar dikirim. Stoknya keluar dari gudang asal sekarang, dan baru ada di gudang tujuan saat diterima di sana. / Enter what really leaves. It leaves the stock here now, and is in stock at the destination once it is received there.</p>
+            <form method="post" action="{{ $path }}/dispatch">{{ else if $receives }}<p class="mt-4">Isi yang tiba sekarang; sisanya dapat diterima nanti. / Enter what has arrived now; the rest can be received later.</p>
+            <form method="post" action="{{ $path }}/receive">{{ end }}
+            {{ if or $sends $receives }}<input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $t.Version }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">{{ end }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="goods">
+                <thead><tr><th scope="col">Produk / Product</th><th scope="col" class="numeric-right">Diminta / Asked for</th>
+                    {{ if or (eq $t.Status "DRAFT") (eq $t.Status "APPROVED") }}<th scope="col" class="numeric-right">Ada di gudang asal / There now</th>{{ else if ne $t.Status "CANCELLED" }}<th scope="col" class="numeric-right">Dikirim / Sent</th><th scope="col" class="numeric-right">Diterima / Received</th><th scope="col" class="numeric-right">Dalam perjalanan / On the way</th><th scope="col" class="numeric-right">Hilang / Lost</th>{{ end }}
+                    {{ if $sends }}<th scope="col">Kirim sekarang / Send now</th><th scope="col">Lot (jika diketahui) / Lot (if known)</th>{{ end }}{{ if $receives }}<th scope="col">Terima sekarang / Receive now</th>{{ end }}</tr></thead>
+                <tbody>{{ range $t.Lines }}<tr>
+                    <td data-verbatim>{{ .Product }}<br><small class="text-muted">{{ .SKU }}{{ if .Lot }} · {{ .Lot }}{{ end }}</small></td><td class="numeric-right">{{ formatQuantity .Asked }} <span data-verbatim>{{ .Unit }}</span></td>
+                    {{ if or (eq $t.Status "DRAFT") (eq $t.Status "APPROVED") }}<td class="numeric-right">{{ formatQuantity .InWarehouse }}</td>{{ else if ne $t.Status "CANCELLED" }}<td class="numeric-right">{{ formatQuantity .Sent }}</td><td class="numeric-right">{{ formatQuantity .Received }}</td><td class="numeric-right">{{ formatQuantity .OnTheWay }}</td><td class="numeric-right">{{ formatQuantity .Lost }}</td>{{ end }}
+                    {{ if $sends }}<td><input type="hidden" name="transfer_line_id" value="{{ .ID }}"><input class="form-input" name="quantity" inputmode="decimal" value="{{ .Asked }}" aria-label="Kirim sekarang / Send now"></td><td><input class="form-input" name="lot_number" maxlength="100"{{ if not .Batch }} type="hidden"{{ end }} value="{{ if .Batch }}{{ .Lot }}{{ end }}" aria-label="Lot"></td>{{ end }}
+                    {{ if $receives }}<td><input type="hidden" name="transfer_line_id" value="{{ .ID }}"><input class="form-input" name="quantity" inputmode="decimal" value="{{ if ne .OnTheWay "0" }}{{ .OnTheWay }}{{ end }}"{{ if eq .OnTheWay "0" }} type="hidden"{{ end }} aria-label="Terima sekarang / Receive now"></td>{{ end }}
+                </tr>{{ end }}</tbody>
+            </table></div>
+            {{ if $sends }}
+            <div class="form-grid mt-4">
+                <div class="form-group"><label class="form-label" for="planned_arrival_date">Diharapkan tiba / Expected on</label><input class="form-input" type="date" id="planned_arrival_date" name="planned_arrival_date" value="{{ if $t.Arrives }}{{ formatDateInput $t.Arrives }}{{ end }}"></div>
+                {{ if $d.Vehicles }}<div class="form-group"><label class="form-label" for="vehicle_id">Kendaraan / Vehicle</label><select class="form-select" id="vehicle_id" name="vehicle_id"><option value="">—</option>{{ range $d.Vehicles }}<option value="{{ .ID }}">{{ .Code }}</option>{{ end }}</select></div>{{ end }}
+                {{ if $d.Drivers }}<div class="form-group"><label class="form-label" for="driver_id">Pengemudi / Driver</label><select class="form-select" id="driver_id" name="driver_id"><option value="">—</option>{{ range $d.Drivers }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>{{ end }}
+                {{ if $d.Carriers }}<div class="form-group"><label class="form-label" for="carrier_id">Atau ekspedisi / Or a carrier</label><select class="form-select" id="carrier_id" name="carrier_id"><option value="">—</option>{{ range $d.Carriers }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>{{ end }}
+            </div>
+            <button type="submit" class="btn btn--primary mt-4">Kirim barang / Send the goods</button></form>
+            {{ else if $receives }}<button type="submit" class="btn btn--primary mt-4">Terima barang / Receive the goods</button></form>{{ end }}
+        </section>
+        {{ with $d.Taken }}<div class="mb-6">{{ template "partials/inventory/taken.html" . }}</div>{{ end }}
+        {{ if and (eq $t.Status "IN_TRANSIT") $d.Can.Close }}
+        <section class="card p-4 mb-6" aria-labelledby="close">
+            <h2 class="card__title" id="close">Sisanya tidak akan tiba / The rest will not arrive</h2>
+            <p class="mt-4">Yang masih dalam perjalanan dihapus sebagai kerugian. Ini tidak dapat dibatalkan. / What is still on the way is written off as a loss. This cannot be undone.</p>
+            <form method="post" action="{{ $path }}/close" class="inline-form mt-4" data-confirm="Hapus sisanya sebagai kerugian? / Write the rest off as a loss?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $t.Version }}">
+                <input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--danger">Tutup transfer / Close the transfer</button></form>
+        </section>
+        {{ end }}
+        {{ if and (or (eq $t.Status "DRAFT") (eq $t.Status "APPROVED")) (or $d.Can.Create $d.Can.Approve) }}
+        <section class="card p-4 mb-6" aria-labelledby="cancel">
+            <h2 class="card__title" id="cancel">Batalkan / Cancel</h2>
+            <form method="post" action="{{ $path }}/cancel" class="inline-form mt-4" data-confirm="Batalkan transfer ini? / Cancel this transfer?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $t.Version }}">
+                <input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary">Batalkan transfer / Cancel the transfer</button></form>
+        </section>
+        {{ end }}
+        {{ if $d.Movements }}
+        <section class="card p-4 mb-6" aria-labelledby="movements">
+            <h2 class="card__title" id="movements">Pergerakan stok / Stock movements</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="movements">
+                <thead><tr><th scope="col">Waktu / Time</th><th scope="col">Produk / Product</th><th scope="col">Gudang / Warehouse</th><th scope="col" class="numeric-right">Jumlah / Quantity</th><th scope="col">Lot</th>{{ if $d.Can.Costs }}<th scope="col" class="numeric-right">Harga pokok / Unit cost</th>{{ end }}<th scope="col">Oleh / By</th></tr></thead>
+                <tbody>{{ range $d.Movements }}<tr><td>{{ formatDateTime .At }}</td><td data-verbatim>{{ .SKU }} · {{ .Product }}</td><td><span data-verbatim>{{ .Warehouse }}</span></td><td class="numeric-right">{{ if .In }}+{{ else }}−{{ end }}{{ formatQuantity .Quantity }}</td><td data-verbatim>{{ or .Lots "—" }}</td>{{ if $d.Can.Costs }}<td class="numeric-right">{{ formatDecimal .Cost }}</td>{{ end }}<td data-verbatim>{{ .Actor }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+        {{ if $d.Entries }}
+        <section class="card p-4 mb-6" aria-labelledby="entries">
+            <h2 class="card__title" id="entries">Jurnal / Journals</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="entries">
+                <thead><tr><th scope="col">Tanggal / Date</th><th scope="col">Nomor / Number</th><th scope="col">Keterangan / Memo</th><th scope="col" class="numeric-right">Jumlah / Amount</th></tr></thead>
+                <tbody>{{ range $d.Entries }}<tr><td>{{ formatDate .Date }}</td><td><a href="/accounting/journals/{{ .ID }}">{{ .Number }}</a></td><td data-verbatim>{{ .Memo }}</td><td class="numeric-right">{{ formatDecimal .Amount }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+        {{ if $d.History }}
+        <section class="card p-4" aria-labelledby="history">
+            <h2 class="card__title" id="history">Riwayat / History</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="history">
+                <thead><tr><th scope="col">Waktu / Time</th><th scope="col">Apa / What</th><th scope="col">Barang / Goods</th><th scope="col">Oleh / By</th></tr></thead>
+                <tbody>{{ range $d.History }}<tr><td>{{ formatDateTime .At }}</td>
+                    <td>{{ if eq .What "created" }}Dibuat / Made{{ else if eq .What "changed" }}Diubah / Changed{{ else if eq .What "approved" }}Disetujui / Approved{{ else if eq .What "dispatched" }}Dikirim / Sent{{ else if eq .What "received" }}Diterima / Received{{ else if eq .What "closed" }}Ditutup; sisanya hilang / Closed; the rest is lost{{ else if eq .What "cancelled" }}Dibatalkan / Cancelled{{ else }}{{ .What }}{{ end }}{{ if .Reason }}<br><small data-verbatim>{{ .Reason }}</small>{{ end }}</td>
+                    <td data-verbatim>{{ range $i, $goods := .Goods }}{{ if $i }}, {{ end }}{{ $goods }}{{ end }}</td><td data-verbatim>{{ .Actor }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

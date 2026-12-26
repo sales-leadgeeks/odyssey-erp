@@ -53,6 +53,7 @@ var Postings = []Posting{
 	{"INVENTORY", "inventory.adjustment.inventory", "Persediaan / Stock", "Persediaan / Stock", stock},
 	{"INVENTORY", "inventory.adjustment.gain", "Persediaan / Stock", "Selisih lebih / Gain", gain},
 	{"INVENTORY", "inventory.adjustment.loss", "Persediaan / Stock", "Selisih kurang / Loss", expense},
+	{"INVENTORY", "inventory.transfer.in_transit", "Persediaan / Stock", "Barang dalam perjalanan antar gudang; kosong = persediaan / Goods on their way between warehouses; empty = stock", stock},
 	{"INVENTORY", "manufacturing.wip.inventory", "Persediaan / Stock", "Barang dalam proses / Work in progress", stock},
 	{"INVENTORY", "manufacturing.finished_goods.inventory", "Persediaan / Stock", "Barang jadi / Finished goods", stock},
 

@@ -168,7 +168,7 @@ var devMappings = map[string]string{
 	"grn.inventory": "1300", "grn.grir": "2140",
 	"ap.invoice.ap": "2110", "ap.payment.ap": "2110", "ap.debit_note.ap": "2110", "ap.invoice.expense": "5200", "ap.debit_note.expense": "5200", "ap.invoice.inventory": "1300", "ap.debit_note.inventory": "1300",
 	"ap.invoice.tax_input": "1230", "ap.payment.cash": "1120", "ap.payment.fee": "5300", "ap.payment.fx_loss": "5300",
-	"inventory.adjustment.inventory": "1300", "inventory.adjustment.gain": "4200", "inventory.adjustment.loss": "5300", "manufacturing.wip.inventory": "1300", "manufacturing.finished_goods.inventory": "1300",
+	"inventory.adjustment.inventory": "1300", "inventory.adjustment.gain": "4200", "inventory.adjustment.loss": "5300", "inventory.transfer.in_transit": "1350", "manufacturing.wip.inventory": "1300", "manufacturing.finished_goods.inventory": "1300",
 	"fx.realized.gain": "4200", "fx.realized.loss": "5300", "fx.revaluation.gain": "4200", "fx.revaluation.loss": "5300",
 }
 
@@ -462,6 +462,8 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		{"manager", "Manage operations", []string{
 			"org.view", "org.edit", "master.view", "master.edit", "master.import", "report.view",
 			"inventory.view", "inventory.edit",
+			// Approves the transfers of the logistics manager, and writes off what never arrived.
+			"distribution.transfers.view", "distribution.transfers.approve", "distribution.transfers.close",
 			"procurement.view", "procurement.edit",
 			"finance.ap.view", "finance.boardpack", "finance.ar.view", "finance.ar.edit",
 			"sales.customer.view", "sales.customer.create", "sales.customer.edit",
@@ -832,6 +834,7 @@ func seedAccounting(ctx context.Context, pool *pgxpool.Pool) error {
 		{"1230", "PPN Masukan", "ASSET", nil},
 		{"1300", "Persediaan", "ASSET", nil},
 		{"1310", "Persediaan Barang Dagang", "ASSET", nil},
+		{"1350", "Barang dalam Perjalanan", "ASSET", nil},
 		{"1400", "Aset Tetap", "ASSET", nil},
 		{"1410", "Peralatan Kantor", "ASSET", nil},
 		{"1420", "Kendaraan", "ASSET", nil},

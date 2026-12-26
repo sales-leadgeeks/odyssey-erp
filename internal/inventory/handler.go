@@ -718,6 +718,11 @@ func (h *Handler) handleValuation(w http.ResponseWriter, r *http.Request) {
 	} else {
 		entries, err = h.service.GetValuation(r.Context(), sessionCompany(r), warehouseID)
 	}
+	if err == nil && warehouseID == 0 {
+		var onTheWay []ValuationEntry
+		onTheWay, err = goodsInTransit(r.Context(), h.pool, sessionCompany(r))
+		entries = append(entries, onTheWay...)
+	}
 
 	if err != nil {
 		h.logger.Error("valuation failed", slog.Any("error", err), slog.String("method", method))

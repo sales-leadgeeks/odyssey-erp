@@ -16,6 +16,7 @@ const (
 	PermDistributionTransfersApprove  = "distribution.transfers.approve"
 	PermDistributionTransfersDispatch = "distribution.transfers.dispatch"
 	PermDistributionTransfersReceive  = "distribution.transfers.receive"
+	PermDistributionTransfersClose    = "distribution.transfers.close"
 
 	PermWMSView        = "wms.view"
 	PermWMSManage      = "wms.manage"
@@ -46,6 +47,7 @@ func OperationsScopes() []string {
 		PermDistributionTransfersApprove,
 		PermDistributionTransfersDispatch,
 		PermDistributionTransfersReceive,
+		PermDistributionTransfersClose,
 		PermWMSView,
 		PermWMSManage,
 		PermPOSView,

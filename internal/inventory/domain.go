@@ -101,6 +101,8 @@ type AdjustmentInput struct {
 	// that are added to a lot new to the warehouse open it with ExpiryDate.
 	LotNumber  string
 	ExpiryDate *time.Time
+	// Destination is the warehouse that goods leave for. A quality hold that keeps them there as well lets them go.
+	Destination int64
 	// SkipHoldCheck is set only by PostStockTake; a stock take records what is
 	// physically there and must not be blocked by a hold.
 	SkipHoldCheck bool

@@ -159,6 +159,7 @@ type RouterParams struct {
 	ConnectorsAdminHandler *connectors.AdminHandler
 	LogisticsService       *logistics.Service
 	DistributionHandler    *distribution.Handler
+	TransferHandler        *distribution.TransferHandler
 	FreightService         freight.Service
 }
 
@@ -1073,6 +1074,9 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/distribution", companyScoped(func(r chi.Router) {
 			r.Use(params.scoped)
 			params.DistributionHandler.MountRoutes(r, params.RBACMiddleware.RequireAny)
+			if params.TransferHandler != nil {
+				r.Route("/transfers", params.TransferHandler.MountRoutes)
+			}
 		}))
 	}
 	if params.ProcurementHandler != nil {

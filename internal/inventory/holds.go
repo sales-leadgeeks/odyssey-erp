@@ -102,12 +102,13 @@ func (s *Service) CheckOutboundHolds(ctx context.Context, inputs []AdjustmentInp
 	return nil
 }
 
-func (s *Service) checkTransferHold(ctx context.Context, tx pgx.Tx, input TransferInput) error {
+// checkHoldTo lets goods on hold go to a warehouse that is itself on hold; destination 0 is out of the company.
+func (s *Service) checkHoldTo(ctx context.Context, tx pgx.Tx, productID, from, destination int64) error {
 	if s.holds == nil {
 		return nil
 	}
-	err := s.checkHold(ctx, tx, input.ProductID, input.SrcWarehouse)
-	if errors.Is(err, ErrQualityHold) && errors.Is(s.checkHold(ctx, tx, input.ProductID, input.DstWarehouse), ErrQualityHold) {
+	err := s.checkHold(ctx, tx, productID, from)
+	if destination != 0 && errors.Is(err, ErrQualityHold) && errors.Is(s.checkHold(ctx, tx, productID, destination), ErrQualityHold) {
 		return nil
 	}
 	return err

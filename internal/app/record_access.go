@@ -330,6 +330,7 @@ var recordForms = []recordForm{
 		"origin_warehouse_id":      ownerOfWarehouse,
 		"product_id":               ownedBy("products"),
 		"to_warehouse_id":          ownerOfWarehouse,
+		"transfer_line_id":         ownedBy("transfer_order_lines"),
 		"vehicle_id":               ownedBy("vehicles"),
 		"warehouse_id":             ownerOfWarehouse,
 	}},
