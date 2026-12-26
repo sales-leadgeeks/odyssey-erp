@@ -38,7 +38,7 @@ X-API-Key: odk_...
 Content-Type: application/json
 
 {"readings": [
-  {"sensor": "{{ $code }}", "key": "000123", "at": "2026-01-31T08:00:00+07:00", "value": 71.5}
+  {"sensor": "{{ $code }}", "key": "000123", "at": "{{ now.Format "2006-01-02T15:04:05Z07:00" }}", "value": 71.5}
 ]}</pre>
             {{ template "partials/ui/device_rules.html" . }}
         </section>{{ end }}

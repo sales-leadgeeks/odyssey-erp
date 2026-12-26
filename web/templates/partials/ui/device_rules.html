@@ -1,8 +1,8 @@
 {{ define "partials/ui/device_rules.html" }}
 <ul class="mt-4">
     <li>Kunci API dibuat oleh orang dengan izin api.manage dan hanya berlaku untuk perusahaan ini; jangan beri lingkup lain. / Somebody with the permission api.manage makes the API key. It is good for this company only; give it no other scope.</li>
-    <li>Perangkat memilih “key” sendiri, sama setiap kali kiriman itu diulang: yang sama disimpan sekali. Ulangi sampai ada jawaban. Untuk isi lain, pakai key lain. / The device chooses “key” itself, the same whenever it sends this again: it is stored once. Repeat until there is an answer. Other content needs another key.</li>
+    <li>Perangkat memilih “key” sendiri, misalnya nomor urut. “key” dan “at” yang sama disimpan sekali; ulangi tanpa perubahan sampai ada jawaban. Isi lain dengan “key” dan “at” yang sama ditolak. / The device chooses “key” itself, such as a counter. The same “key” and “at” are stored once; repeat them unchanged until there is an answer. Other content with the same “key” and “at” is refused.</li>
     <li>Paling banyak 500 sekali kirim, 256 KB, dan 5 kiriman per detik. / At most 500 at once, 256 KB, and 5 calls a second.</li>
-    <li>Yang salah, tidak dikenal, atau berwaktu di masa depan ditolak; jawabannya menyebut yang mana dan mengapa. / What is wrong, not known or dated in the future is refused; the answer says which one and why.</li>
+    <li>Yang salah, tidak dikenal, berwaktu di masa depan, atau lebih dari setahun yang lalu ditolak; jawabannya menyebut yang mana dan mengapa. / What is wrong, not known, dated in the future or more than a year old is refused; the answer says which one and why.</li>
 </ul>
 {{ end }}

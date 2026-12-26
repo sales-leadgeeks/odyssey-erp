@@ -1086,7 +1086,9 @@ func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, acto
 	}
 	if reading.Timestamp.IsZero() {
 		reading.Timestamp = s.now()
-	} else if wrong := shared.CheckMeasured("-", reading.Timestamp, s.now()); wrong != "" {
+	} else if wrong := shared.CheckMeasured("-", reading.Timestamp, s.now()); wrong == shared.ClockBehind {
+		return IoTReading{}, errClockBehind
+	} else if wrong != "" {
 		return IoTReading{}, errReadingAhead
 	}
 	var raised []PredictiveAlert

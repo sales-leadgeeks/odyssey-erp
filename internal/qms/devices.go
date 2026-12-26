@@ -2,6 +2,7 @@ package qms
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,7 +13,7 @@ import (
 // DeviceResult is the result of a test, as test equipment sends it.
 type DeviceResult struct {
 	Equipment int64  // its number on the page of the measurements
-	Key       string // of the equipment, the same whenever it sends this result
+	Key       string // of the equipment; it and the time are the same whenever it sends this result
 	Serial    string // of the piece that was tested
 	Test      string
 	Pass      *bool
@@ -72,24 +73,27 @@ func (s *Service) TakeResults(ctx context.Context, companyID int64, sent []Devic
 	}
 	tag, err := s.repo.pool.Exec(ctx, `INSERT INTO qms_ate_test_results(company_id,equipment_id,device_key,product_serial,test_sequence,pass,raw_data,tested_at)
 		SELECT e.company_id,e.id,r.key,r.serial,r.test,r.pass,r.data,r.at FROM UNNEST($2::bigint[],$3::text[],$4::text[],$5::text[],$6::boolean[],$7::text[],$8::timestamptz[]) WITH ORDINALITY r(equipment,key,serial,test,pass,data,at,n)
-		JOIN qms_ate_integrations e ON e.id=r.equipment AND e.company_id=$1 ORDER BY e.id,r.key,r.n
-		ON CONFLICT (equipment_id,device_key) WHERE device_key IS NOT NULL DO NOTHING`, companyID, equipment, keys, serials, tests, passed, data, times)
+		JOIN qms_ate_integrations e ON e.id=r.equipment AND e.company_id=$1 ORDER BY e.id,r.key,r.at,r.n
+		ON CONFLICT (equipment_id,device_key,tested_at) WHERE device_key IS NOT NULL DO NOTHING`, companyID, equipment, keys, serials, tests, passed, data, times)
 	if err != nil {
 		return delivery, err
 	}
-	// What was not stored was there before, or its key belongs to something else.
+	// What was not stored was there before, or its key and time belong to something else.
 	if rows, err = s.repo.pool.Query(ctx, `SELECT r.n::int-1 FROM UNNEST($2::bigint[],$3::text[],$4::text[],$5::text[],$6::boolean[],$7::text[],$8::timestamptz[]) WITH ORDINALITY r(equipment,key,serial,test,pass,data,at,n)
-		JOIN qms_ate_test_results x ON x.equipment_id=r.equipment AND x.device_key=r.key AND x.company_id=$1
-		WHERE (x.product_serial,x.test_sequence,x.pass,x.raw_data,x.tested_at) IS DISTINCT FROM (r.serial,r.test,r.pass,r.data,r.at) ORDER BY r.n`, companyID, equipment, keys, serials, tests, passed, data, times); err != nil {
+		JOIN qms_ate_test_results x ON x.equipment_id=r.equipment AND x.device_key=r.key AND x.tested_at=r.at AND x.company_id=$1
+		WHERE (x.product_serial,x.test_sequence,x.pass,x.raw_data) IS DISTINCT FROM (r.serial,r.test,r.pass,r.data) ORDER BY r.n`, companyID, equipment, keys, serials, tests, passed, data, times); err != nil {
 		return delivery, err
 	}
 	others, err := pgx.CollectRows(rows, pgx.RowTo[int])
 	if err != nil {
 		return delivery, err
 	}
+	var taken []shared.Sent
 	for _, i := range others {
 		delivery.Refuse(positions[i], keys[i], shared.KeyTaken)
+		taken = append(taken, shared.Sent{By: strconv.FormatInt(equipment[i], 10), Key: keys[i], At: times[i]})
 	}
+	shared.LogTaken("qms", companyID, taken)
 	delivery.Stored = int(tag.RowsAffected())
 	delivery.Repeated = len(equipment) - delivery.Stored - len(others)
 	return delivery, nil

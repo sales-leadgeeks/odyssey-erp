@@ -21,7 +21,7 @@ predicts a failure: models are stored as names and versions, and no program eval
   are paused, and it takes no new one.
 - **Meter Readings:** Tracking of usage or environmental metrics (e.g., hours, temperature, pressure) against assets.
 - **Sensors:** Devices send readings with an API key, each of them once, see [Devices](integrations.md#devices). A
-  sensor that is out of use takes none.
+  sensor that is out of use takes none, and nobody enters a reading of the future or of more than a year ago.
 - **Limits and alerts:** see below.
 
 ## Sensors: limits, alerts and old readings

@@ -2,6 +2,7 @@ package shared
 
 import (
 	"cmp"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -23,14 +24,39 @@ type Refusal struct {
 	Reason   string `json:"reason"`
 }
 
-// KeyTaken is why something with a key that was used for something else is refused: it would be lost if it counted as
-// repeated.
-const KeyTaken = "key belongs to another item that was sent before, and that one stays: use a new key"
+// KeyTaken is why something is refused whose key was used for something else at the same time: it would be lost if it
+// counted as repeated.
+const KeyTaken = "key and at belong to another item that was sent before, and that one stays: use a new key"
+
+// ClockBehind is why something is refused that a device seems to have measured long ago. After a loss of power many clocks
+// begin at 1970, and nothing that is measured by them would be the latest, or raise an alert.
+const ClockBehind = "at is more than a year old: check the clock of the device"
 
 // Refuse adds an item that was not stored, in the order in which they were sent.
 func (d *Delivery) Refuse(position int, key, reason string) {
 	at, _ := slices.BinarySearchFunc(d.Refused, position, func(r Refusal, position int) int { return cmp.Compare(r.Position, position) })
 	d.Refused = slices.Insert(d.Refused, at, Refusal{position, strings.ToValidUTF8(key, "?"), reason})
+}
+
+// Sent is an item of a device, for the log.
+type Sent struct {
+	By, Key string // the sensor or equipment, and the key of the item
+	At      time.Time
+}
+
+// LogTaken writes a line for each sensor or equipment whose items were refused because of KeyTaken. The device is told so,
+// too, but it may not be able to tell anybody.
+func LogTaken(module string, companyID int64, taken []Sent) {
+	count := map[string]int{}
+	for _, item := range taken {
+		count[item.By]++
+	}
+	for _, item := range taken {
+		if n := count[item.By]; n > 0 { // the first of them
+			slog.Default().Warn(module+": items of a device refused, as their key and time belong to others", slog.Int64("company_id", companyID), slog.String("device", item.By), slog.Int("items", n), slog.String("key", item.Key), slog.Time("measured_at", item.At))
+			delete(count, item.By)
+		}
+	}
 }
 
 // maxClockAhead is how far the clock of a device may be ahead.
@@ -45,6 +71,8 @@ func CheckMeasured(key string, at, now time.Time) string {
 		return "at is required: the time of the measurement, such as 2026-01-31T08:00:00+07:00"
 	case at.After(now.Add(maxClockAhead)):
 		return "at lies in the future"
+	case at.Before(now.AddDate(-1, 0, 0)):
+		return ClockBehind
 	}
 	return ""
 }

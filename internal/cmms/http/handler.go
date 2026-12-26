@@ -963,7 +963,7 @@ func (h *Handler) recordIoTReading(w http.ResponseWriter, r *http.Request) {
 	in.CompanyID = currentCompany(r)
 	created, err := h.service.RecordIoTReading(r.Context(), in, currentUser(r))
 	if err != nil {
-		shared.RespondJSONError(w, err)
+		shared.JSONError(w, shared.HTTPStatus(err), shared.UserMessage(err)) // says what is wrong with its time
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)

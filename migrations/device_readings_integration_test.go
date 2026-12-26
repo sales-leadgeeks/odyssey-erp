@@ -32,9 +32,11 @@ func TestReadingsWithoutAKeyStayAsTheyAre(t *testing.T) {
 	require.Equal(t, "1.5 1.5 2 / 2", stored())
 	insert := `INSERT INTO cmms_iot_readings(sensor_id,value,device_key) SELECT id,3,'k' FROM cmms_iot_sensors WHERE sensor_code='M231'`
 	require.NoError(t, exec(insert))
+	// The counter of a device begins again: the same key, at another time.
+	require.NoError(t, exec(`INSERT INTO cmms_iot_readings(sensor_id,value,device_key,timestamp) SELECT id,4,'k',NOW()-INTERVAL '1 day' FROM cmms_iot_sensors WHERE sensor_code='M231'`))
 	require.NoError(t, exec(`SAVEPOINT s`))
 	require.ErrorContains(t, exec(insert), "uq_cmms_iot_readings_device_key")
 	require.NoError(t, exec(`ROLLBACK TO SAVEPOINT s`))
 	require.NoError(t, run(name+".down.sql"))
-	require.Equal(t, "1.5 1.5 2 3 / 2", stored())
+	require.Equal(t, "1.5 1.5 2 3 4 / 2", stored())
 }

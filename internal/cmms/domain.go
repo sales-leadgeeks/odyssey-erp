@@ -359,6 +359,7 @@ var (
 	errNoTitle                = shared.NewValidationError("", "Tulis langkahnya / Write what is to be done")
 	errNoSensor               = shared.NewValidationError("", "Sensor tidak ditemukan / The sensor was not found")
 	errReadingAhead           = shared.NewValidationError("", "Pembacaan ini ada di masa depan / This reading lies in the future")
+	errClockBehind            = shared.NewValidationError("", "Pembacaan ini lebih dari setahun yang lalu; periksa jam perangkatnya / This reading is more than a year old; check the clock of the device")
 	errAlertGone              = shared.NewValidationError("", "Peringatan ini sudah ditangani / This alert has been dealt with")
 	ErrWorkOrderNotOpen       = errors.New("cmms: work order is completed, closed or cancelled")
 	// ErrProductNotFound and ErrWarehouseNotFound report a spare-part link to

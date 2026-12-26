@@ -14,7 +14,7 @@ import (
 // DeviceReading is what a sensor has measured, as its device sends it.
 type DeviceReading struct {
 	Sensor string // its code
-	Key    string // of the device, the same whenever it sends this reading
+	Key    string // of the device; it and the time are the same whenever it sends this reading
 	Value  float64
 	At     time.Time
 }
@@ -37,8 +37,9 @@ type storedReading struct {
 func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []DeviceReading) (shared.Delivery, error) {
 	var delivery shared.Delivery
 	var raised []PredictiveAlert
+	var taken []shared.Sent
 	err := pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
-		delivery = shared.Delivery{Refused: []shared.Refusal{}}
+		delivery, taken = shared.Delivery{Refused: []shared.Refusal{}}, nil
 		codes := make([]string, 0, len(sent))
 		for _, reading := range sent {
 			if shared.DeviceText(reading.Sensor, 100) {
@@ -76,7 +77,9 @@ func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []Devi
 			return err
 		}
 		for _, i := range others {
-			delivery.Refuse(positions[i], *keys[i], shared.KeyTaken)
+			reading := sent[positions[i]]
+			delivery.Refuse(positions[i], reading.Key, shared.KeyTaken)
+			taken = append(taken, shared.Sent{By: reading.Sensor, Key: reading.Key, At: reading.At})
 		}
 		delivery.Stored, delivery.Repeated = len(stored), len(good)-len(stored)-len(others)
 		dealtWith, err := lastDealtWith(ctx, tx, sensors)
@@ -89,6 +92,7 @@ func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []Devi
 	if err != nil {
 		return delivery, err
 	}
+	shared.LogTaken("cmms", companyID, taken)
 	s.alertsRaised(ctx, 0, raised)
 	return delivery, nil
 }
@@ -122,7 +126,7 @@ func checkValue(value float64) string {
 }
 
 // storeReadings stores readings of sensors that the caller has locked. It returns those that are new, and the indexes of
-// those whose key belongs to another reading; the rest was stored before. The latest of each sensor is kept with it.
+// those whose key and time belong to another reading; the rest was stored before. The latest of each sensor is kept with it.
 func storeReadings(ctx context.Context, tx pgx.Tx, companyID int64, readings []IoTReading, keys []*string) ([]storedReading, []int, error) {
 	if len(readings) == 0 {
 		return nil, nil, nil
@@ -133,7 +137,7 @@ func storeReadings(ctx context.Context, tx pgx.Tx, companyID int64, readings []I
 	}
 	rows, err := tx.Query(ctx, `INSERT INTO cmms_iot_readings(sensor_id,value,timestamp,device_key)
 		SELECT s.id,r.value,r.at,r.key FROM UNNEST($2::bigint[],$3::float8[],$4::timestamptz[],$5::text[]) WITH ORDINALITY r(sensor,value,at,key,n) JOIN cmms_iot_sensors s ON s.id=r.sensor AND s.company_id=$1 ORDER BY r.n
-		ON CONFLICT (sensor_id,device_key) WHERE device_key IS NOT NULL DO NOTHING RETURNING id,sensor_id,value::float8,timestamp`, companyID, sensors, values, times, keys)
+		ON CONFLICT (sensor_id,device_key,timestamp) WHERE device_key IS NOT NULL DO NOTHING RETURNING id,sensor_id,value::float8,timestamp`, companyID, sensors, values, times, keys)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -142,7 +146,7 @@ func storeReadings(ctx context.Context, tx pgx.Tx, companyID int64, readings []I
 		return nil, nil, err
 	}
 	if rows, err = tx.Query(ctx, `SELECT r.n::int-1 FROM UNNEST($2::bigint[],$3::float8[],$4::timestamptz[],$5::text[]) WITH ORDINALITY r(sensor,value,at,key,n) JOIN cmms_iot_sensors s ON s.id=r.sensor AND s.company_id=$1
-		JOIN cmms_iot_readings x ON x.sensor_id=s.id AND x.device_key=r.key WHERE x.value<>r.value::numeric(15,4) OR x.timestamp<>r.at ORDER BY r.n`, companyID, sensors, values, times, keys); err != nil {
+		JOIN cmms_iot_readings x ON x.sensor_id=s.id AND x.device_key=r.key AND x.timestamp=r.at WHERE x.value<>r.value::numeric(15,4) ORDER BY r.n`, companyID, sensors, values, times, keys); err != nil {
 		return nil, nil, err
 	}
 	others, err := pgx.CollectRows(rows, pgx.RowTo[int])

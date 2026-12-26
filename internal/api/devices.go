@@ -164,8 +164,8 @@ func deviceTime(raw json.RawMessage) time.Time {
 
 // deviceOperation describes a route of the devices in the API description.
 func deviceOperation(scope, list, title string, required []string, fields map[string]any) map[string]any {
-	fields["key"] = map[string]any{"oneOf": []map[string]any{{"type": "string", "maxLength": 100}, {"type": "number"}}, "description": "Of the device, the same whenever it sends this item: stored once. A number is the text of it. With other content, the item is refused"}
-	fields["at"] = map[string]any{"type": "string", "format": "date-time", "description": "Time of the measurement, not in the future"}
+	fields["key"] = map[string]any{"oneOf": []map[string]any{{"type": "string", "maxLength": 100}, {"type": "number"}}, "description": "Of the device. The same key and at are stored once, however often they are sent. A number is the text of it. With other content, the item is refused"}
+	fields["at"] = map[string]any{"type": "string", "format": "date-time", "description": "Time of the measurement, also when the item is sent again; not in the future, and not more than a year old"}
 	answer := func(text string) map[string]string { return map[string]string{"description": text} }
 	return map[string]any{"post": map[string]any{
 		"summary": title + ", with a key that has the scope " + scope,

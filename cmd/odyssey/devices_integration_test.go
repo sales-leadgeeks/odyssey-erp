@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -82,7 +84,8 @@ func TestDevicesSendReadings(t *testing.T) {
 	}
 
 	// Who may not.
-	good := list("readings", measured("T-1", "1", "2026-01-31T08:00:00+07:00", "71.5"))
+	day := time.Now().AddDate(0, 0, -30).Format(time.DateOnly) // what is more than a year old is refused
+	good := list("readings", measured("T-1", "1", day+"T08:00:00+07:00", "71.5"))
 	status, _, _ := device{f, ""}.send(readings, good)
 	require.Equal(t, http.StatusForbidden, status, "without a key it is a page that lacks its token")
 	status, _, _ = device{f, "odk_x"}.send(readings, good)
@@ -105,14 +108,14 @@ func TestDevicesSendReadings(t *testing.T) {
 	}
 	wg.Wait()
 	require.EqualValues(t, 1, stored())
-	status, delivery, _ = press.send(readings, list("readings", measured("T-1", "1", "2026-01-31T08:00:00+07:00", "71.5"), measured("T-1", "0", "2026-01-31T07:00:00+07:00", "70"), measured("T-1", "0", "2026-01-31T07:00:00+07:00", "70")))
+	status, delivery, _ = press.send(readings, list("readings", measured("T-1", "1", day+"T08:00:00+07:00", "71.5"), measured("T-1", "0", day+"T07:00:00+07:00", "70"), measured("T-1", "0", day+"T07:00:00+07:00", "70")))
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, shared.Delivery{Stored: 1, Repeated: 2, Refused: []shared.Refusal{}}, delivery)
-	require.Equal(t, "71.5 2026-01-31 01:00:00", latest(), "the latest one is not the last to come")
+	require.Equal(t, "71.5 "+day+" 01:00:00", latest(), "the latest one is not the last to come")
 
 	// What is wrong is refused by itself.
 	soon, later := time.Now().Add(2*time.Minute).Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339)
-	past := "2026-01-31T09:00:00Z"
+	past := day + "T09:00:00Z"
 	status, delivery, body := press.send(readings, list("readings",
 		measured("T-1", "a", past, "1e999"), measured("T-1", "b", past, `"NaN"`), measured("T-1", "c", past, "null"), measured("T-1", "d", past, "1e12"),
 		measured("T-1", "e", later, "1"), measured("T-1", "f", "yesterday", "1"), measured("T-1", " ", past, "1"), `{"sensor":"T-1","key":"\u0000","at":"`+past+`","value":1}`,
@@ -128,20 +131,21 @@ func TestDevicesSendReadings(t *testing.T) {
 	require.EqualValues(t, 3, stored())
 	require.Contains(t, latest(), "72.25")
 
-	// So is what rounds to more than can be stored, what is of another kind, and a key that something else has.
+	// So is what rounds to more than can be stored, what is of another kind, and a key that something else has at the same
+	// time. At another time it is another reading.
 	status, delivery, body = press.send(readings, list("readings",
 		measured("T-1", "ok", soon, "72.25"), measured("T-1", "ok", soon, "72.26"), measured("T-1", "ok", past, "72.25"),
 		measured("T-1", "big", past, "99999999999.99999"), `{"sensor":5,"key":"g","at":"`+past+`","value":1}`, `{"sensor":"T-1","key":{},"at":"`+past+`","value":1}`, `{"sensor":"T-1","key":"h","at":1769850000,"value":1}`, `"T-1"`,
 		`{"sensor":"T-1","key":17,"at":"`+past+`","value":1.00001}`, measured("T-1", "17", past, "1"), measured("T-1", "17", past, "2"), measured("T-1", "most", past, "99999999999.9999")))
 	require.Equal(t, http.StatusOK, status, body)
-	require.Equal(t, "2 stored, 2 repeated", fmt.Sprintf("%d stored, %d repeated", delivery.Stored, delivery.Repeated), body)
+	require.Equal(t, "3 stored, 2 repeated", fmt.Sprintf("%d stored, %d repeated", delivery.Stored, delivery.Repeated), body)
 	reasons = nil
 	for _, refused := range delivery.Refused {
 		reasons = append(reasons, fmt.Sprintf("%d %s %s", refused.Position, refused.Key, strings.Join(strings.Fields(refused.Reason)[:2], " ")))
 	}
-	require.Equal(t, []string{"1 ok key belongs", "2 ok key belongs", "3 big value is", "4 g sensor is", "5  key is", "6 h at is", "7  sensor is", "10 17 key belongs"}, reasons)
+	require.Equal(t, []string{"1 ok key and", "3 big value is", "4 g sensor is", "5  key is", "6 h at is", "7  sensor is", "10 17 key and"}, reasons)
 	require.Equal(t, "1", f.text(`SELECT TRIM_SCALE(value)::text FROM cmms_iot_readings WHERE sensor_id=$1 AND device_key='17'`, ours), "the first one stays")
-	require.EqualValues(t, 5, stored())
+	require.EqualValues(t, 6, stored())
 
 	// Sizes.
 	many := make([]string, 501)
@@ -155,7 +159,7 @@ func TestDevicesSendReadings(t *testing.T) {
 		status, _, answer := press.send(readings, body)
 		require.Equal(t, want, status, answer)
 	}
-	require.EqualValues(t, 5, stored())
+	require.EqualValues(t, 6, stored())
 	status, delivery, _ = f.device(company, "whole", "cmms.readings.write").send(readings, list("readings", many[:500]...))
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, 500, delivery.Stored)
@@ -175,7 +179,91 @@ func TestDevicesSendReadings(t *testing.T) {
 	// The page says how, to those who look after the sensors.
 	require.Contains(t, c.do(http.MethodGet, "/cmms/sensors", nil, nil).Body.String(), "POST /api/v1/cmms/readings")
 	require.NotContains(t, f.signIn("viewer").do(http.MethodGet, "/cmms/sensors", nil, nil).Body.String(), "POST /api/v1/cmms/readings")
-	require.NotEqual(t, http.StatusCreated, c.sendJSON(http.MethodPost, "/cmms/iot/readings", fmt.Sprintf(`{"SensorID":%d,"Value":1,"Timestamp":%q}`, ours, later)).Code, "nor does a person send from the future")
+	for at, want := range map[string]string{later: "This reading lies in the future", time.Now().AddDate(-1, 0, -1).Format(time.RFC3339): "check the clock of the device"} { // nor does a person
+		answer := c.sendJSON(http.MethodPost, "/cmms/iot/readings", fmt.Sprintf(`{"SensorID":%d,"Value":1,"Timestamp":%q}`, ours, at))
+		require.NotEqual(t, http.StatusCreated, answer.Code)
+		require.Contains(t, answer.Body.String(), want)
+	}
+}
+
+// logged returns what do writes to the log.
+func logged(t *testing.T, do func()) string {
+	t.Helper()
+	var lines bytes.Buffer
+	before := slog.Default()
+	defer slog.SetDefault(before)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&lines, nil)))
+	do()
+	return lines.String()
+}
+
+// TestADeviceThatStartsAgain: after a loss of power its counter begins at 1 and its clock at 1970. What it measures then
+// is not taken for what it measured before.
+func TestADeviceThatStartsAgain(t *testing.T) {
+	f := newHTTPSuiteFor(t, "full")
+	company, _, _ := f.company("A")
+	asset := f.id(`INSERT INTO assets(company_id,code,name) VALUES($1,'P','Press') RETURNING id`, company)
+	sensor := f.id(`INSERT INTO cmms_iot_sensors(company_id,asset_id,sensor_code,sensor_type,alarm_high) VALUES($1,$2,'T-1','suhu',90) RETURNING id`, company, asset)
+	bench := f.id(`INSERT INTO qms_ate_integrations(company_id,equipment_name,ip_address,protocol,status) VALUES($1,'x','x','x','ONLINE') RETURNING id`, company)
+	press := f.device(company, "press", "cmms.readings.write", "qms.results.write")
+	at := func(ago time.Duration) string { return time.Now().Add(-ago).UTC().Format(time.RFC3339) }
+	old := []string{at(72 * time.Hour), at(71 * time.Hour)}
+	status, _, body := press.send(readings, list("readings", measured("T-1", "1", old[0], "60"), measured("T-1", "2", old[1], "61")))
+	require.Equal(t, http.StatusOK, status, body)
+
+	// The same keys with new times are new readings, once, and the alarm goes off.
+	again := list("readings", measured("T-1", "1", at(2*time.Minute), "99"), measured("T-1", "2", at(time.Minute), "98"))
+	for i, want := range []shared.Delivery{{Stored: 2, Refused: []shared.Refusal{}}, {Repeated: 2, Refused: []shared.Refusal{}}} {
+		status, delivery, body := press.send(readings, again)
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, want, delivery, "delivery %d", i)
+	}
+	require.Equal(t, "98 CRITICAL", f.text(`SELECT TRIM_SCALE(s.last_reading_value)||' '||(SELECT STRING_AGG(severity,',') FROM cmms_predictive_alerts a WHERE a.sensor_id=s.id AND a.resolved_at IS NULL) FROM cmms_iot_sensors s WHERE id=$1`, sensor))
+
+	// Only another value for the same key and time is refused, and the log says so, once for the sensor.
+	refused := func(send func() (int, shared.Delivery, string), items int, device string) {
+		t.Helper()
+		lines := logged(t, func() {
+			status, delivery, body := send()
+			require.Equal(t, http.StatusUnprocessableEntity, status, body)
+			require.Len(t, delivery.Refused, items)
+			require.Equal(t, shared.KeyTaken, delivery.Refused[0].Reason)
+		})
+		require.Equal(t, 1, strings.Count(lines, "their key and time belong to others"), lines)
+		require.Contains(t, lines, fmt.Sprintf("company_id=%d device=%s items=%d key=1 ", company, device, items))
+	}
+	refused(func() (int, shared.Delivery, string) {
+		return press.send(readings, list("readings", measured("T-1", "1", old[0], "99"), measured("T-1", "2", old[1], "98")))
+	}, 2, "T-1")
+	require.EqualValues(t, 4, f.id(`SELECT COUNT(*) FROM cmms_iot_readings WHERE sensor_id=$1`, sensor))
+
+	// Test equipment, the same.
+	const results = "/api/v1/qms/results"
+	result := func(key, at, pass string) string {
+		return fmt.Sprintf(`{"equipment":%d,"key":%q,"at":%q,"serial":"SN","test":"FINAL","pass":%s}`, bench, key, at, pass)
+	}
+	now := at(time.Minute)
+	for _, want := range []shared.Delivery{{Stored: 2, Refused: []shared.Refusal{}}, {Repeated: 2, Refused: []shared.Refusal{}}} {
+		status, delivery, body := press.send(results, list("results", result("1", old[0], "true"), result("1", now, "false")))
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, want, delivery)
+	}
+	refused(func() (int, shared.Delivery, string) {
+		return press.send(results, list("results", result("1", now, "true")))
+	}, 1, fmt.Sprint(bench))
+	require.Equal(t, "true,false", f.text(`SELECT STRING_AGG(pass::text,',' ORDER BY id) FROM qms_ate_test_results WHERE equipment_id=$1`, bench))
+
+	// A clock that has not been set.
+	for _, late := range []string{"1970-01-01T00:07:00Z", time.Now().AddDate(-1, 0, -1).Format(time.RFC3339)} {
+		_, delivery, _ := press.send(readings, list("readings", measured("T-1", "3", late, "99")))
+		require.Equal(t, []shared.Refusal{{Key: "3", Reason: shared.ClockBehind}}, delivery.Refused, late)
+		_, delivery, _ = press.send(results, list("results", result("3", late, "true")))
+		require.Equal(t, []shared.Refusal{{Key: "3", Reason: shared.ClockBehind}}, delivery.Refused, late)
+	}
+	require.Contains(t, shared.ClockBehind, "clock of the device")
+	status, delivery, body := press.send(readings, list("readings", measured("T-1", "3", time.Now().AddDate(-1, 0, 1).Format(time.RFC3339), "1")))
+	require.Equal(t, http.StatusOK, status, body)
+	require.Equal(t, 1, delivery.Stored)
 }
 
 // TestDevicesSendResults: test equipment, the same way.
