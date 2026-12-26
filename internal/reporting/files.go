@@ -126,7 +126,12 @@ func (r *Result) csv() ([]byte, error) {
 // longestText is what a cell of a spreadsheet can hold.
 const longestText = 32767
 
+// books are the spreadsheets that are made at the same time: one of the longest reports takes a few hundred megabytes.
+var books = make(chan struct{}, 2)
+
 func (r *Result) xlsx(name string) (_ []byte, err error) {
+	books <- struct{}{}
+	defer func() { <-books }()
 	book := excelize.NewFile()
 	defer func() { _ = book.Close() }()
 	const sheet, about = "Laporan - Report", "Tentang - About"

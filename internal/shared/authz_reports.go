@@ -4,8 +4,11 @@ package shared
 const (
 	PermReportRun      = "report.run"
 	PermReportShare    = "report.share"
+	PermReportSchedule = "report.schedule.manage"
 	PermReportSettings = "report.settings.manage"
 )
 
 // ReportScopes lists them.
-func ReportScopes() []string { return []string{PermReportRun, PermReportShare, PermReportSettings} }
+func ReportScopes() []string {
+	return []string{PermReportRun, PermReportShare, PermReportSchedule, PermReportSettings}
+}

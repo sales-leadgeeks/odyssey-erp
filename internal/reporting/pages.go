@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
@@ -40,6 +42,12 @@ type Pages struct {
 	logger    *slog.Logger
 	templates *view.Engine
 	csrf      *shared.CSRFManager
+	enqueue   func(ctx context.Context, companyID, runID int64) error
+}
+
+// SetQueue lets the worker make a report as soon as somebody presses the button.
+func (p *Pages) SetQueue(enqueue func(ctx context.Context, companyID, runID int64) error) {
+	p.enqueue = enqueue
 }
 
 // NewPages returns the pages.
@@ -68,12 +76,26 @@ func (p *Pages) MountRoutes(r chi.Router, require func(...string) func(http.Hand
 		r.Post("/widgets", p.addWidget)
 		r.Post("/widgets/{id}/move", p.moveWidget)
 		r.Post("/widgets/{id}/remove", p.removeWidget)
+		r.Get("/runs/{id}", p.showRun)
+		r.Get("/runs/{id}/file", p.runFile)
 		r.Get("/export.csv", p.export(CSV))
 		r.Get("/export.xlsx", p.export(XLSX))
 	})
 	r.Group(func(r chi.Router) {
+		r.Use(require(shared.PermReportRun), require(shared.PermReportSchedule))
+		r.Get("/schedules", p.listSchedules)
+		r.Get("/schedules/new", p.newSchedule)
+		r.Post("/schedules", p.addSchedule)
+		r.Get("/schedules/{id}", p.editSchedule)
+		r.Post("/schedules/{id}", p.saveSchedule)
+		r.Post("/schedules/{id}/run", p.onSchedule("report.schedule.run", "Laporan segera dibuat dan dikirim / The report will be made and sent shortly", runNow))
+		r.Post("/schedules/{id}/pause", p.onSchedule("report.schedule.pause", "Jadwal dijeda / The timetable is paused", setActive(false)))
+		r.Post("/schedules/{id}/resume", p.onSchedule("report.schedule.resume", "Jadwal berjalan lagi / The timetable goes on", setActive(true)))
+		r.Post("/schedules/{id}/remove", p.onSchedule("report.schedule.remove", "Jadwal dihapus / The timetable was removed", removeSchedule))
+	})
+	r.Group(func(r chi.Router) {
 		r.Use(require(shared.PermReportSettings))
-		r.Get("/settings", func(w http.ResponseWriter, r *http.Request) { p.settings(w, r, http.StatusOK, "", nil) })
+		r.Get("/settings", func(w http.ResponseWriter, r *http.Request) { p.settings(w, r, http.StatusOK, nil, nil) })
 		r.Post("/settings", p.saveSettings)
 	})
 }
@@ -162,7 +184,7 @@ func (p *Pages) list(w http.ResponseWriter, r *http.Request) {
 		p.failed(w, r, err)
 		return
 	}
-	p.render(w, r, http.StatusOK, "list", "Laporan / Reports", map[string]any{"Groups": groupsFor(who.granted), "Own": own, "Others": others, "Settings": who.may(shared.PermReportSettings)})
+	p.render(w, r, http.StatusOK, "list", "Laporan / Reports", map[string]any{"Groups": groupsFor(who.granted), "Own": own, "Others": others, "Send": who.may(shared.PermReportSchedule), "Settings": who.may(shared.PermReportSettings)})
 }
 
 // choice is a column as the page offers it.
@@ -369,23 +391,42 @@ func (p *Pages) send(w http.ResponseWriter, r *http.Request, who caller, result 
 		p.failed(w, r, err)
 		return
 	}
+	download(w, format, result.FileName(name, format), content)
+}
+
+func download(w http.ResponseWriter, format Format, name string, content []byte) {
 	w.Header().Set("Content-Type", format.ContentType())
-	w.Header().Set("Content-Disposition", `attachment; filename="`+result.FileName(name, format)+`"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Content-Length", strconv.Itoa(len(content)))
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(content)
 }
 
-func (p *Pages) settings(w http.ResponseWriter, r *http.Request, status int, entered string, problem error) {
+// settingsForm is what somebody enters about the reports of the company.
+type settingsForm struct {
+	Smallest, Keep string
+	NamesLeave     bool
+}
+
+func formOfSettings(s sqlc.GetReportSettingsRow) settingsForm {
+	return settingsForm{Smallest: strconv.Itoa(int(s.SmallestGroup)), Keep: strconv.Itoa(int(s.KeepFilesDays)), NamesLeave: s.NamesLeave}
+}
+
+func (f settingsForm) String() string {
+	return fmt.Sprintf("%s %s %t", f.Smallest, f.Keep, f.NamesLeave)
+}
+
+func (p *Pages) settings(w http.ResponseWriter, r *http.Request, status int, entered *settingsForm, problem error) {
 	identity, _ := shared.IdentityFromContext(r.Context())
 	now, err := p.queries.GetReportSettings(r.Context(), identity.CompanyID)
 	if err != nil {
 		p.failed(w, r, err)
 		return
 	}
-	data := map[string]any{"Settings": now, "Smallest": entered}
-	if entered == "" {
-		data["Smallest"] = strconv.Itoa(int(now))
+	form := formOfSettings(now)
+	data := map[string]any{"Was": form.String(), "Form": form}
+	if entered != nil {
+		data["Form"] = *entered
 	}
 	if problem != nil {
 		data["Problem"] = shared.UserMessage(problem)
@@ -399,27 +440,39 @@ func (p *Pages) saveSettings(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "")
 		return
 	}
-	entered := r.PostForm.Get("smallest_group")
-	smallest, err := strconv.ParseInt(strings.TrimSpace(entered), 10, 32)
-	was, wasErr := strconv.ParseInt(r.PostForm.Get("smallest_group_was"), 10, 32)
+	form := settingsForm{Smallest: strings.TrimSpace(r.PostForm.Get("smallest_group")), Keep: strings.TrimSpace(r.PostForm.Get("keep_files_days")), NamesLeave: r.PostForm.Get("names_leave") != ""}
+	smallest, err := strconv.ParseInt(form.Smallest, 10, 32)
 	if err != nil || smallest < 1 || smallest > 100 {
-		p.settings(w, r, http.StatusUnprocessableEntity, entered, shared.NewValidationError("", "Tulis jumlah orang dari 1 sampai 100 / Enter a number of people from 1 to 100"))
+		p.settings(w, r, http.StatusUnprocessableEntity, &form, shared.NewValidationError("", "Tulis jumlah orang dari 1 sampai 100 / Enter a number of people from 1 to 100"))
+		return
+	}
+	keep, err := strconv.ParseInt(form.Keep, 10, 32)
+	if err != nil || keep < 1 || keep > 366 {
+		p.settings(w, r, http.StatusUnprocessableEntity, &form, shared.NewValidationError("", "Simpan file 1 sampai 366 hari / Keep files for 1 to 366 days"))
 		return
 	}
 	err = pgx.BeginFunc(r.Context(), p.pool, func(tx pgx.Tx) error {
-		rows, err := p.queries.WithTx(tx).SaveReportSettings(r.Context(), sqlc.SaveReportSettingsParams{CompanyID: identity.CompanyID, SmallestGroup: int32(smallest), SmallestGroupWas: int32(was), UpdatedBy: identity.UserID})
+		q := p.queries.WithTx(tx)
+		if err := q.LockCompanyReports(r.Context(), identity.CompanyID); err != nil {
+			return err
+		}
+		now, err := q.GetReportSettings(r.Context(), identity.CompanyID)
 		if err != nil {
 			return err
 		}
-		if rows == 0 || wasErr != nil {
+		was := formOfSettings(now).String()
+		if r.PostForm.Get("was") != was {
 			return shared.ErrChangedMeanwhile
 		}
+		if err := q.SaveReportSettings(r.Context(), sqlc.SaveReportSettingsParams{CompanyID: identity.CompanyID, SmallestGroup: int32(smallest), NamesLeave: form.NamesLeave, KeepFilesDays: int32(keep), UpdatedBy: pgtype.Int8{Int64: identity.UserID, Valid: true}}); err != nil {
+			return err
+		}
 		return shared.RecordAudit(r.Context(), tx, shared.AuditLog{ActorID: identity.UserID, CompanyID: identity.CompanyID, Action: "report.settings", Entity: "report_settings", EntityID: strconv.FormatInt(identity.CompanyID, 10),
-			Meta: map[string]any{"smallest_group": smallest, "smallest_group_was": was}})
+			Meta: map[string]any{"smallest_group": smallest, "names_leave": form.NamesLeave, "keep_files_days": keep, "smallest_group_was": now.SmallestGroup, "names_leave_was": now.NamesLeave, "keep_files_days_was": now.KeepFilesDays}})
 	})
 	if err != nil {
 		if inWords(err) {
-			p.settings(w, r, http.StatusConflict, "", err)
+			p.settings(w, r, http.StatusConflict, nil, err)
 			return
 		}
 		p.failed(w, r, err)

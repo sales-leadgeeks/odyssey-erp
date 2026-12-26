@@ -316,6 +316,7 @@ func seedPermissions(ctx context.Context, pool *pgxpool.Pool) error {
 		{"report.view", "Access reports"},
 		{"report.run", "Put reports together, look at them and take them as files, of the data that one may see"},
 		{"report.share", "Share reports with the company, and look after those that are shared"},
+		{"report.schedule.manage", "Send reports to people and to connected storage by a timetable"},
 		{"report.settings.manage", "Decide what the reports of the company show of people"},
 		// Inventory
 		{"inventory.view", "View inventory transactions"},
@@ -509,7 +510,7 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		}, shared.DeliveryScopes()...)},
 		// Payment recovery notices go to the holders of these two role names.
 		{"finance manager", "Approve payments, post and close the books", []string{
-			"org.view", "master.view", "report.view", "report.run", "report.share", "procurement.view",
+			"org.view", "master.view", "report.view", "report.run", "report.share", "report.schedule.manage", "procurement.view",
 			"finance.gl.view", "finance.gl.edit", "finance.period.close", "finance.boardpack",
 			"finance.ar.view", "finance.ar.edit",
 			"finance.ap.view", "finance.ap.edit", "finance.ap.create", "finance.ap.post", "finance.ap.void", "finance.ap.payment",

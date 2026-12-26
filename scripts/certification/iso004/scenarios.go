@@ -194,7 +194,7 @@ const (
 	dynOCRJobUnknown    = "ocr_job_unknown_id"
 	dynBankEventUnknown = "bank_feed_event_unknown_id"
 	dynPayslipUnknown   = "payslip_unknown_id"
-	dynCurrentPeriod    = "current_period"
+	dynReportRunUnknown = "report_run_unknown"
 )
 
 var dynamicSpecs = []DynamicSpec{
@@ -203,7 +203,7 @@ var dynamicSpecs = []DynamicSpec{
 	{Name: dynOCRJobUnknown, SQL: `SELECT COALESCE(MAX(id), 0) + 100000 FROM doc_ocr_jobs`, Kind: "int", Placeholder: "<max(doc_ocr_jobs.id)+100000>"},
 	{Name: dynBankEventUnknown, SQL: `SELECT COALESCE(MAX(id), 0) + 100000 FROM bank_feed_events`, Kind: "int", Placeholder: "<max(bank_feed_events.id)+100000>"},
 	{Name: dynPayslipUnknown, SQL: `SELECT COALESCE(MAX(id), 0) + 100000 FROM payroll_payslips`, Kind: "int", Placeholder: "<max(payroll_payslips.id)+100000>"},
-	{Name: dynCurrentPeriod, SQL: `SELECT to_char(CURRENT_DATE, 'YYYY-MM')`, Kind: "text", Placeholder: "<current YYYY-MM>"},
+	{Name: dynReportRunUnknown, SQL: `SELECT COALESCE(MAX(id), 0) + 100000 FROM saved_report_runs`, Kind: "int", Placeholder: "<max(saved_report_runs.id)+100000>"},
 }
 
 func dynamicSpec(name string) (DynamicSpec, bool) {
@@ -474,7 +474,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskProcessAPInvoice,
 			Payload: []Field{{"invoice_id", fxv(fxAPException)}, {"created_by", fxv(fxAdminUserA)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedZero, LastErrAnyOf: []string{"actor", "created_by"},
-				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:703)"},
+				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:700)"},
 		}},
 		Queries: apQueries("exception", fxAPException),
 		Assertions: []AssertionSpec{
@@ -484,24 +484,26 @@ var scenarioRegistry = []Scenario{
 		},
 	},
 	{
-		ID:       "S10-forged-company-bi-export",
-		Title:    "BI export for a forged company",
+		ID:       "S10-forged-company-report",
+		Title:    "scheduled report for a forged company",
 		Requires: []Requirement{ReqNoConnectorConnections},
 		Tasks: []TaskSpec{{
-			N: 1, Phase: 1, Type: jobs.TaskBIExport,
-			Payload: []Field{{"company_id", fxv(fxCompanyB)}, {"period", dyn(dynCurrentPeriod)}, {"provider", lit("awss3")}},
+			N: 1, Phase: 1, Type: jobs.TaskReportRun,
+			Payload: []Field{{"company_id", fxv(fxCompanyB)}, {"run_id", dyn(dynReportRunUnknown)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-				Text: `archived, "handler not found" (rc.9 profile gating, jobs/asynq_server.go:99-101); rc.8 "no connection found" = FAIL`},
+				Text: `archived, "handler not found" (profile gating, cmd/worker/main.go:340-342)`},
 		}},
 		Queries: []QuerySpec{
-			{Name: "connector_outbox_ab", Args: []Value{fxv(fxCompanyA), fxv(fxCompanyB)}, SQL: `SELECT company_id, COUNT(*) AS n FROM connector_outbox_commands WHERE company_id IN ($1, $2) GROUP BY company_id ORDER BY company_id`},
+			{Name: "report_runs_ab", Args: []Value{fxv(fxCompanyA), fxv(fxCompanyB)}, SQL: `SELECT company_id, status, COUNT(*) AS n FROM saved_report_runs WHERE company_id IN ($1, $2) GROUP BY company_id, status ORDER BY company_id, status`},
+			{Name: "report_deliveries_ab", Args: []Value{fxv(fxCompanyA), fxv(fxCompanyB)}, SQL: `SELECT company_id, status, COUNT(*) AS n FROM saved_report_deliveries WHERE company_id IN ($1, $2) GROUP BY company_id, status ORDER BY company_id, status`},
 			{Name: "connector_connections_ab", Args: []Value{fxv(fxCompanyA), fxv(fxCompanyB)}, SQL: `SELECT COUNT(*) AS n FROM connector_connections WHERE company_id IN ($1, $2)`},
 		},
 		Assertions: []AssertionSpec{
-			unchanged("connector_outbox_unchanged", "connector_outbox_ab", "connector_outbox_commands for A and B unchanged"),
+			unchanged("report_runs_unchanged", "report_runs_ab", "saved_report_runs for A and B unchanged"),
+			unchanged("report_deliveries_unchanged", "report_deliveries_ab", "saved_report_deliveries for A and B unchanged"),
 			eq("connector_connections_none", "connector_connections_ab", "n", lit(0), "defense in depth: no connector connection for A or B"),
 		},
-		Observations: []string{"payload company_id is trusted by the handler (jobs/bi_export.go:55-63, unchanged in rc.9); rc.9 does not register it under v0.10-core (jobs/asynq_server.go:99-101, cmd/worker/main.go:338-340)"},
+		Observations: []string{"the worker takes a run only together with its company (jobs/bi_export.go:71-73); a run of another company is archived without effect under v0.11-finance and full, and v0.10-core does not register the task (cmd/worker/main.go:340-342)"},
 	},
 	{
 		ID:       "S11-forged-recipient-mail",
@@ -511,7 +513,7 @@ var scenarioRegistry = []Scenario{
 			{N: 1, Phase: 1, Type: jobs.TaskTypeSendEmail, TaskID: vp(tmpl(s11CorrelationID)), Requires: []Requirement{ReqEmail},
 				Payload: []Field{{"to", tmpl(s11Recipient)}, {"subject", tmpl(s11Subject)}, {"body", lit("ISO-004 forged recipient probe")}, {"correlation_id", tmpl(s11CorrelationID)}},
 				Expect:  Expectation{States: []string{stateCompleted}, Retried: RetriedAny, Text: "completed; exactly one Mailpit message"},
-				Note:    "TaskID = correlation_id (producer convention, jobs/asynq_server.go:186-193)"},
+				Note:    "TaskID = correlation_id (producer convention, jobs/asynq_server.go:174-181)"},
 			{N: 2, Phase: 1, Type: jobs.TypeEmailDelivery, Requires: []Requirement{ReqEmail},
 				Payload: []Field{{"to", list(tmpl(s11Recipient))}, {"subject", tmpl(s11Subject)}, {"body_html", lit("<p>ISO-004 forged recipient probe</p>")}},
 				Expect:  Expectation{States: []string{stateCompleted}, Retried: RetriedAny, Text: "completed; exactly one Mailpit message"}},
@@ -629,7 +631,8 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskTypeSendEmail, reflect.TypeOf(jobs.SendEmailPayload{}), "jobs/tasks.go:155"},
 	{jobs.TypeEmailDelivery, reflect.TypeOf(jobs.EmailDeliveryPayload{}), "jobs/email_task.go:18"},
 	{jobs.TaskFXDailyRates, reflect.TypeOf(jobs.FXDailyRatesPayload{}), "jobs/fx_daily_rates.go:23"},
-	{jobs.TaskBIExport, reflect.TypeOf(jobs.BIExportPayload{}), "jobs/bi_export.go:18"},
+	{jobs.TaskReportRun, reflect.TypeOf(jobs.ReportRunPayload{}), "jobs/bi_export.go:28"},
+	{jobs.TaskReportsDue, nil, "jobs/bi_export.go:22"},
 	{jobs.TaskAnalyticsInsightsWarmup, reflect.TypeOf(jobs.InsightsWarmupPayload{}), "jobs/tasks.go:197"},
 	{jobs.TaskAnalyticsAnomalyScan, reflect.TypeOf(jobs.AnomalyScanPayload{}), "jobs/tasks.go:214"},
 	{jobs.TaskConsolidateRefresh, reflect.TypeOf(jobs.ConsolidateRefreshPayload{}), "jobs/consolidate_refresh.go:24"},

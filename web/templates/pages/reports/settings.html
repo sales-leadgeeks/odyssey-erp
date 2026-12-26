@@ -13,11 +13,19 @@
         {{ with .Data.Problem }}<div class="alert alert-error" role="alert"><span>{{ . }}</span></div>{{ end }}
         <form method="post" action="/reports/settings" class="card">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-            <input type="hidden" name="smallest_group_was" value="{{ .Data.Settings }}">
+            <input type="hidden" name="was" value="{{ .Data.Was }}">
             <div class="form-group">
                 <label class="form-label" for="smallest_group">Kelompok orang terkecil yang ditampilkan sendiri / Smallest group of people that is shown by itself</label>
-                <input class="form-input form-input--auto" id="smallest_group" name="smallest_group" type="number" min="1" max="100" required value="{{ .Data.Smallest }}">
+                <input class="form-input form-input--auto" id="smallest_group" name="smallest_group" type="number" min="1" max="100" required value="{{ .Data.Form.Smallest }}">
                 <p class="text-muted text-sm">Laporan yang menghitung karyawan menggabungkan kelompok yang lebih kecil, supaya tidak ada yang dapat dikenali. Dengan 1 semua kelompok ditampilkan. / Reports that count employees put smaller groups together, so that nobody can be recognised. With 1 every group is shown.</p>
+            </div>
+            <div class="form-group">
+                <label class="check"><input class="check__input" type="checkbox" name="names_leave" value="1"{{ if .Data.Form.NamesLeave }} checked{{ end }}><span>Laporan yang menyebut nama orang boleh dilampirkan ke email dan ditaruh di penyimpanan yang terhubung / Reports that name people may be attached to emails and put in connected storage</span></label>
+                <p class="text-muted text-sm">Tanpa ini email hanya memuat tautan, dan filenya dibuka di Odyssey. / Without this an email only has a link, and the file is opened in Odyssey.</p>
+            </div>
+            <div class="form-group">
+                <label class="form-label" for="keep_files_days">Simpan file laporan terjadwal, hari / Keep the files of scheduled reports, days</label>
+                <input class="form-input form-input--auto" id="keep_files_days" name="keep_files_days" type="number" min="1" max="366" required value="{{ .Data.Form.Keep }}">
             </div>
             <button type="submit" class="btn btn--primary">Simpan / Save</button>
         </form>

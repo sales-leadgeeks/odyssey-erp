@@ -172,7 +172,7 @@ func TestReportsOfPeopleHideFew(t *testing.T) {
 	require.Contains(t, said, "The settings were saved")
 	answer = chief.do(http.MethodPost, page, form, nil)
 	require.Equal(t, http.StatusConflict, answer.Code, "the page is from before")
-	require.EqualValues(t, 1, w.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND action='report.settings' AND meta->>'smallest_group'='3'`, w.company))
+	require.EqualValues(t, 1, w.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND action='report.settings' AND meta->>'smallest_group'='3' AND meta->>'smallest_group_was'='5'`, w.company))
 	require.Equal(t, []string{"Kelompok kecil digabung / Small groups together 5", "Workshop 7", " 12"}, people(), "two people are still few, and three would give them away")
 	w.exec(`UPDATE hr_employees SET status='INACTIVE' WHERE company_id=$1 AND employee_number LIKE 'Law%'`, w.company)
 	require.Equal(t, []string{"Kitchen 3", "Workshop 7", " 10"}, people())
@@ -185,4 +185,6 @@ func TestReportsAreNotInTheCore(t *testing.T) {
 	c := w.signIn("seller")
 	w.get(c, "/reports", http.StatusNotFound)
 	require.NotContains(t, w.get(c, "/", http.StatusOK), `href="/reports"`)
+	w.httpSuite.user("administrator", w.company, "org.view", "org.edit")
+	require.NotContains(t, w.get(w.signIn("administrator"), "/settings/integrations", http.StatusOK), "Amazon S3")
 }

@@ -349,7 +349,7 @@ func TestBuildPlanRequirements(t *testing.T) {
 	for _, sp := range plan {
 		byID[sp.ID] = sp
 	}
-	assert.False(t, byID["S10-forged-company-bi-export"].Enabled)
+	assert.False(t, byID["S10-forged-company-report"].Enabled)
 	assert.False(t, byID["S11-forged-recipient-mail"].Enabled)
 	assert.False(t, byID["S12-duplicate-delivery-payslip"].Enabled)
 	s09 := byID["S09-duplicate-delivery-ap"]
@@ -379,7 +379,7 @@ func TestScenarioRegistryIDsAreUnique(t *testing.T) {
 	assert.Equal(t, fmt.Sprint(scenarioIDs()), fmt.Sprint([]string{
 		"S01-unregistered-type", "S02-malformed-payload", "S03-object-not-found", "S05-forged-object-variance",
 		"S06-forged-crossscope-ocr", "S07-duplicate-delivery-variance", "S08-unregistered-under-profile",
-		"S09-duplicate-delivery-ap", "S09b-forged-actor-ap", "S10-forged-company-bi-export",
+		"S09-duplicate-delivery-ap", "S09b-forged-actor-ap", "S10-forged-company-report",
 		"S11-forged-recipient-mail", "S12-duplicate-delivery-payslip",
 	}))
 }

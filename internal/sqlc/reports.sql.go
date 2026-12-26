@@ -37,6 +37,98 @@ func (q *Queries) AddDashboardWidget(ctx context.Context, arg AddDashboardWidget
 	return id, err
 }
 
+const addReportDeliveries = `-- name: AddReportDeliveries :exec
+INSERT INTO saved_report_deliveries (company_id, run_id, user_id, connection_id)
+SELECT x.company_id, x.id, p.user_id, NULL FROM saved_report_runs x JOIN saved_report_recipients p ON p.schedule_id = x.schedule_id WHERE x.id = $1 AND x.company_id = $2
+UNION ALL SELECT x.company_id, x.id, NULL, s.connection_id FROM saved_report_runs x JOIN saved_report_schedules s ON s.id = x.schedule_id WHERE x.id = $1 AND x.company_id = $2 AND s.connection_id IS NOT NULL
+ON CONFLICT DO NOTHING
+`
+
+type AddReportDeliveriesParams struct {
+	RunID     int64 `json:"run_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) AddReportDeliveries(ctx context.Context, arg AddReportDeliveriesParams) error {
+	_, err := q.db.Exec(ctx, addReportDeliveries, arg.RunID, arg.CompanyID)
+	return err
+}
+
+const addReportRecipient = `-- name: AddReportRecipient :exec
+INSERT INTO saved_report_recipients (schedule_id, company_id, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING
+`
+
+type AddReportRecipientParams struct {
+	ScheduleID int64 `json:"schedule_id"`
+	CompanyID  int64 `json:"company_id"`
+	UserID     int64 `json:"user_id"`
+}
+
+func (q *Queries) AddReportRecipient(ctx context.Context, arg AddReportRecipientParams) error {
+	_, err := q.db.Exec(ctx, addReportRecipient, arg.ScheduleID, arg.CompanyID, arg.UserID)
+	return err
+}
+
+const addReportRun = `-- name: AddReportRun :one
+INSERT INTO saved_report_runs (company_id, schedule_id, report_id, version, slot, asked_by)
+SELECT s.company_id, s.id, r.id, r.version, $1::timestamptz, $2::bigint FROM saved_report_schedules s JOIN saved_reports r ON r.id = s.report_id WHERE s.id = $3::bigint AND s.company_id = $4::bigint RETURNING id
+`
+
+type AddReportRunParams struct {
+	Slot       pgtype.Timestamptz `json:"slot"`
+	AskedBy    pgtype.Int8        `json:"asked_by"`
+	ScheduleID int64              `json:"schedule_id"`
+	CompanyID  int64              `json:"company_id"`
+}
+
+func (q *Queries) AddReportRun(ctx context.Context, arg AddReportRunParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addReportRun,
+		arg.Slot,
+		arg.AskedBy,
+		arg.ScheduleID,
+		arg.CompanyID,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const addReportSchedule = `-- name: AddReportSchedule :one
+INSERT INTO saved_report_schedules (company_id, report_id, owner_id, every, weekday, month_day, runs_at, format, by_email, connection_id)
+VALUES ($1, $2, $3, $4, $5, $6, CAST($7::text AS time), $8, $9, $10) RETURNING id
+`
+
+type AddReportScheduleParams struct {
+	CompanyID    int64       `json:"company_id"`
+	ReportID     int64       `json:"report_id"`
+	OwnerID      int64       `json:"owner_id"`
+	Every        string      `json:"every"`
+	Weekday      pgtype.Int4 `json:"weekday"`
+	MonthDay     pgtype.Int4 `json:"month_day"`
+	RunsAt       string      `json:"runs_at"`
+	Format       string      `json:"format"`
+	ByEmail      bool        `json:"by_email"`
+	ConnectionID pgtype.Int8 `json:"connection_id"`
+}
+
+func (q *Queries) AddReportSchedule(ctx context.Context, arg AddReportScheduleParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addReportSchedule,
+		arg.CompanyID,
+		arg.ReportID,
+		arg.OwnerID,
+		arg.Every,
+		arg.Weekday,
+		arg.MonthDay,
+		arg.RunsAt,
+		arg.Format,
+		arg.ByEmail,
+		arg.ConnectionID,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const addSavedReport = `-- name: AddSavedReport :one
 INSERT INTO saved_reports (company_id, owner_id, name, shared) VALUES ($1, $2, $3, $4) RETURNING id
 `
@@ -83,16 +175,297 @@ func (q *Queries) AddSavedReportVersion(ctx context.Context, arg AddSavedReportV
 	return err
 }
 
-const getReportSettings = `-- name: GetReportSettings :one
-SELECT COALESCE(s.smallest_group, 5)::int AS smallest_group FROM companies c LEFT JOIN report_settings s ON s.company_id = c.id WHERE c.id = $1
+const changeReportSchedule = `-- name: ChangeReportSchedule :execrows
+UPDATE saved_report_schedules SET every = $1, weekday = $2, month_day = $3, runs_at = CAST($4::text AS time), format = $5, by_email = $6, connection_id = $7,
+    last_slot = NOW(), version = version + 1, updated_at = NOW() WHERE id = $8 AND company_id = $9 AND version = $10
 `
 
+type ChangeReportScheduleParams struct {
+	Every        string      `json:"every"`
+	Weekday      pgtype.Int4 `json:"weekday"`
+	MonthDay     pgtype.Int4 `json:"month_day"`
+	RunsAt       string      `json:"runs_at"`
+	Format       string      `json:"format"`
+	ByEmail      bool        `json:"by_email"`
+	ConnectionID pgtype.Int8 `json:"connection_id"`
+	ID           int64       `json:"id"`
+	CompanyID    int64       `json:"company_id"`
+	Version      int32       `json:"version"`
+}
+
+// No row when somebody else has changed it since it was read. A time that has passed waits for the next one.
+func (q *Queries) ChangeReportSchedule(ctx context.Context, arg ChangeReportScheduleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, changeReportSchedule,
+		arg.Every,
+		arg.Weekday,
+		arg.MonthDay,
+		arg.RunsAt,
+		arg.Format,
+		arg.ByEmail,
+		arg.ConnectionID,
+		arg.ID,
+		arg.CompanyID,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const claimReportRun = `-- name: ClaimReportRun :one
+UPDATE saved_report_runs x SET status = 'RUNNING', tries = x.tries + 1, started_at = NOW() FROM saved_report_schedules s, saved_reports r, saved_report_versions v
+WHERE x.id = $1 AND x.company_id = $2 AND (x.status = 'WAITING' OR (x.status = 'RUNNING' AND x.started_at < NOW() - INTERVAL '15 minutes'))
+    AND s.id = x.schedule_id AND r.id = x.report_id AND v.report_id = x.report_id AND v.version = x.version
+RETURNING x.id, x.schedule_id, x.report_id, x.slot, x.tries, x.file_name, x.row_count, s.owner_id, s.format, s.by_email, s.connection_id, r.name AS report_name, (r.removed_at IS NOT NULL)::boolean AS removed, v.definition
+`
+
+type ClaimReportRunParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type ClaimReportRunRow struct {
+	ID           int64              `json:"id"`
+	ScheduleID   int64              `json:"schedule_id"`
+	ReportID     int64              `json:"report_id"`
+	Slot         pgtype.Timestamptz `json:"slot"`
+	Tries        int32              `json:"tries"`
+	FileName     string             `json:"file_name"`
+	RowCount     pgtype.Int4        `json:"row_count"`
+	OwnerID      int64              `json:"owner_id"`
+	Format       string             `json:"format"`
+	ByEmail      bool               `json:"by_email"`
+	ConnectionID pgtype.Int8        `json:"connection_id"`
+	ReportName   string             `json:"report_name"`
+	Removed      bool               `json:"removed"`
+	Definition   []byte             `json:"definition"`
+}
+
+func (q *Queries) ClaimReportRun(ctx context.Context, arg ClaimReportRunParams) (ClaimReportRunRow, error) {
+	row := q.db.QueryRow(ctx, claimReportRun, arg.ID, arg.CompanyID)
+	var i ClaimReportRunRow
+	err := row.Scan(
+		&i.ID,
+		&i.ScheduleID,
+		&i.ReportID,
+		&i.Slot,
+		&i.Tries,
+		&i.FileName,
+		&i.RowCount,
+		&i.OwnerID,
+		&i.Format,
+		&i.ByEmail,
+		&i.ConnectionID,
+		&i.ReportName,
+		&i.Removed,
+		&i.Definition,
+	)
+	return i, err
+}
+
+const clearReportRecipients = `-- name: ClearReportRecipients :exec
+DELETE FROM saved_report_recipients WHERE schedule_id = $1 AND company_id = $2
+`
+
+type ClearReportRecipientsParams struct {
+	ScheduleID int64 `json:"schedule_id"`
+	CompanyID  int64 `json:"company_id"`
+}
+
+func (q *Queries) ClearReportRecipients(ctx context.Context, arg ClearReportRecipientsParams) error {
+	_, err := q.db.Exec(ctx, clearReportRecipients, arg.ScheduleID, arg.CompanyID)
+	return err
+}
+
+const describeReportRun = `-- name: DescribeReportRun :exec
+UPDATE saved_report_runs SET row_count = $1, period_from = $2, period_until = $3, file_name = $4, file_size = $5 WHERE id = $6 AND company_id = $7
+`
+
+type DescribeReportRunParams struct {
+	RowCount    pgtype.Int4 `json:"row_count"`
+	PeriodFrom  pgtype.Date `json:"period_from"`
+	PeriodUntil pgtype.Date `json:"period_until"`
+	FileName    string      `json:"file_name"`
+	FileSize    pgtype.Int8 `json:"file_size"`
+	ID          int64       `json:"id"`
+	CompanyID   int64       `json:"company_id"`
+}
+
+func (q *Queries) DescribeReportRun(ctx context.Context, arg DescribeReportRunParams) error {
+	_, err := q.db.Exec(ctx, describeReportRun,
+		arg.RowCount,
+		arg.PeriodFrom,
+		arg.PeriodUntil,
+		arg.FileName,
+		arg.FileSize,
+		arg.ID,
+		arg.CompanyID,
+	)
+	return err
+}
+
+const endReportDelivery = `-- name: EndReportDelivery :exec
+UPDATE saved_report_deliveries SET status = $1, emailed = $2, detail = $3, updated_at = NOW() WHERE id = $4 AND company_id = $5
+`
+
+type EndReportDeliveryParams struct {
+	Status    string `json:"status"`
+	Emailed   string `json:"emailed"`
+	Detail    string `json:"detail"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) EndReportDelivery(ctx context.Context, arg EndReportDeliveryParams) error {
+	_, err := q.db.Exec(ctx, endReportDelivery,
+		arg.Status,
+		arg.Emailed,
+		arg.Detail,
+		arg.ID,
+		arg.CompanyID,
+	)
+	return err
+}
+
+const endReportRun = `-- name: EndReportRun :exec
+UPDATE saved_report_runs SET status = $1, problem = $2, ended_at = CASE WHEN $1 = 'WAITING' THEN NULL ELSE NOW() END WHERE id = $3 AND company_id = $4
+`
+
+type EndReportRunParams struct {
+	Status    string `json:"status"`
+	Problem   string `json:"problem"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) EndReportRun(ctx context.Context, arg EndReportRunParams) error {
+	_, err := q.db.Exec(ctx, endReportRun,
+		arg.Status,
+		arg.Problem,
+		arg.ID,
+		arg.CompanyID,
+	)
+	return err
+}
+
+const getReportFile = `-- name: GetReportFile :one
+SELECT content FROM saved_report_files WHERE run_id = $1 AND company_id = $2
+`
+
+type GetReportFileParams struct {
+	RunID     int64 `json:"run_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetReportFile(ctx context.Context, arg GetReportFileParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getReportFile, arg.RunID, arg.CompanyID)
+	var content []byte
+	err := row.Scan(&content)
+	return content, err
+}
+
+const getReportReader = `-- name: GetReportReader :one
+SELECT is_active, email::text AS email, COALESCE(NULLIF(name, ''), email)::text AS name FROM users WHERE id = $1
+`
+
+type GetReportReaderRow struct {
+	IsActive bool   `json:"is_active"`
+	Email    string `json:"email"`
+	Name     string `json:"name"`
+}
+
+func (q *Queries) GetReportReader(ctx context.Context, id int64) (GetReportReaderRow, error) {
+	row := q.db.QueryRow(ctx, getReportReader, id)
+	var i GetReportReaderRow
+	err := row.Scan(&i.IsActive, &i.Email, &i.Name)
+	return i, err
+}
+
+const getReportRun = `-- name: GetReportRun :one
+SELECT x.id, x.schedule_id, x.report_id, x.version, x.slot, x.status, x.problem, x.row_count, x.period_from, x.period_until, x.file_name, x.file_size, x.ended_at, r.name AS report_name, v.definition, s.owner_id,
+    EXISTS (SELECT 1 FROM saved_report_files f WHERE f.run_id = x.id) AS kept, (s.owner_id = $1::bigint OR (r.shared AND $2::boolean))::boolean AS looks_after
+FROM saved_report_runs x JOIN saved_report_schedules s ON s.id = x.schedule_id JOIN saved_reports r ON r.id = x.report_id JOIN saved_report_versions v ON v.report_id = x.report_id AND v.version = x.version
+WHERE x.id = $3 AND x.company_id = $4 AND (s.owner_id = $1::bigint OR (r.shared AND $2::boolean) OR EXISTS (SELECT 1 FROM saved_report_deliveries d WHERE d.run_id = x.id AND d.user_id = $1::bigint AND d.status <> 'REFUSED'))
+`
+
+type GetReportRunParams struct {
+	UserID    int64 `json:"user_id"`
+	Everybody bool  `json:"everybody"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type GetReportRunRow struct {
+	ID          int64              `json:"id"`
+	ScheduleID  int64              `json:"schedule_id"`
+	ReportID    int64              `json:"report_id"`
+	Version     int32              `json:"version"`
+	Slot        pgtype.Timestamptz `json:"slot"`
+	Status      string             `json:"status"`
+	Problem     string             `json:"problem"`
+	RowCount    pgtype.Int4        `json:"row_count"`
+	PeriodFrom  pgtype.Date        `json:"period_from"`
+	PeriodUntil pgtype.Date        `json:"period_until"`
+	FileName    string             `json:"file_name"`
+	FileSize    pgtype.Int8        `json:"file_size"`
+	EndedAt     pgtype.Timestamptz `json:"ended_at"`
+	ReportName  string             `json:"report_name"`
+	Definition  []byte             `json:"definition"`
+	OwnerID     int64              `json:"owner_id"`
+	Kept        bool               `json:"kept"`
+	LooksAfter  bool               `json:"looks_after"`
+}
+
+// A run for its owner, somebody who gets it, or with everybody whoever looks after shared reports.
+func (q *Queries) GetReportRun(ctx context.Context, arg GetReportRunParams) (GetReportRunRow, error) {
+	row := q.db.QueryRow(ctx, getReportRun,
+		arg.UserID,
+		arg.Everybody,
+		arg.ID,
+		arg.CompanyID,
+	)
+	var i GetReportRunRow
+	err := row.Scan(
+		&i.ID,
+		&i.ScheduleID,
+		&i.ReportID,
+		&i.Version,
+		&i.Slot,
+		&i.Status,
+		&i.Problem,
+		&i.RowCount,
+		&i.PeriodFrom,
+		&i.PeriodUntil,
+		&i.FileName,
+		&i.FileSize,
+		&i.EndedAt,
+		&i.ReportName,
+		&i.Definition,
+		&i.OwnerID,
+		&i.Kept,
+		&i.LooksAfter,
+	)
+	return i, err
+}
+
+const getReportSettings = `-- name: GetReportSettings :one
+SELECT COALESCE(s.smallest_group, 5)::int AS smallest_group, COALESCE(s.names_leave, FALSE)::boolean AS names_leave, COALESCE(s.keep_files_days, 30)::int AS keep_files_days
+FROM companies c LEFT JOIN report_settings s ON s.company_id = c.id WHERE c.id = $1
+`
+
+type GetReportSettingsRow struct {
+	SmallestGroup int32 `json:"smallest_group"`
+	NamesLeave    bool  `json:"names_leave"`
+	KeepFilesDays int32 `json:"keep_files_days"`
+}
+
 // What a company has decided about its reports, or the defaults.
-func (q *Queries) GetReportSettings(ctx context.Context, companyID int64) (int32, error) {
+func (q *Queries) GetReportSettings(ctx context.Context, companyID int64) (GetReportSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getReportSettings, companyID)
-	var smallest_group int32
-	err := row.Scan(&smallest_group)
-	return smallest_group, err
+	var i GetReportSettingsRow
+	err := row.Scan(&i.SmallestGroup, &i.NamesLeave, &i.KeepFilesDays)
+	return i, err
 }
 
 const getSavedReport = `-- name: GetSavedReport :one
@@ -143,6 +516,39 @@ func (q *Queries) GetSavedReport(ctx context.Context, arg GetSavedReportParams) 
 	return i, err
 }
 
+const keepReportFile = `-- name: KeepReportFile :exec
+INSERT INTO saved_report_files (run_id, company_id, content) VALUES ($1, $2, $3) ON CONFLICT (run_id) DO NOTHING
+`
+
+type KeepReportFileParams struct {
+	RunID     int64  `json:"run_id"`
+	CompanyID int64  `json:"company_id"`
+	Content   []byte `json:"content"`
+}
+
+func (q *Queries) KeepReportFile(ctx context.Context, arg KeepReportFileParams) error {
+	_, err := q.db.Exec(ctx, keepReportFile, arg.RunID, arg.CompanyID, arg.Content)
+	return err
+}
+
+const lastReportFor = `-- name: LastReportFor :one
+SELECT COALESCE(MAX(d.run_id), 0)::bigint FROM saved_report_deliveries d JOIN saved_report_runs x ON x.id = d.run_id WHERE x.schedule_id = $1 AND x.company_id = $2 AND d.user_id = $3::bigint AND d.status = 'SENT'
+`
+
+type LastReportForParams struct {
+	ScheduleID int64 `json:"schedule_id"`
+	CompanyID  int64 `json:"company_id"`
+	UserID     int64 `json:"user_id"`
+}
+
+// The last run of a timetable that somebody got, 0 for none.
+func (q *Queries) LastReportFor(ctx context.Context, arg LastReportForParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lastReportFor, arg.ScheduleID, arg.CompanyID, arg.UserID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listDashboardWidgets = `-- name: ListDashboardWidgets :many
 SELECT w.id, w.report_id, w.definition, w.total_of, w.place, COALESCE(r.name, '')::text AS report_name
 FROM dashboard_widgets w LEFT JOIN saved_reports r ON r.id = w.report_id AND r.company_id = w.company_id AND r.removed_at IS NULL AND (r.owner_id = w.user_id OR r.shared)
@@ -181,6 +587,343 @@ func (q *Queries) ListDashboardWidgets(ctx context.Context, arg ListDashboardWid
 			&i.Place,
 			&i.ReportName,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueReportSchedules = `-- name: ListDueReportSchedules :many
+SELECT s.id, s.company_id, s.every, s.weekday, s.month_day, TO_CHAR(s.runs_at, 'HH24:MI')::text AS runs_at, s.last_slot FROM saved_report_schedules s JOIN saved_reports r ON r.id = s.report_id WHERE s.active AND r.removed_at IS NULL ORDER BY s.id
+`
+
+type ListDueReportSchedulesRow struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	Every     string             `json:"every"`
+	Weekday   pgtype.Int4        `json:"weekday"`
+	MonthDay  pgtype.Int4        `json:"month_day"`
+	RunsAt    string             `json:"runs_at"`
+	LastSlot  pgtype.Timestamptz `json:"last_slot"`
+}
+
+// Every active timetable; which of them are due is worked out from their times.
+func (q *Queries) ListDueReportSchedules(ctx context.Context) ([]ListDueReportSchedulesRow, error) {
+	rows, err := q.db.Query(ctx, listDueReportSchedules)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueReportSchedulesRow
+	for rows.Next() {
+		var i ListDueReportSchedulesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.Every,
+			&i.Weekday,
+			&i.MonthDay,
+			&i.RunsAt,
+			&i.LastSlot,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReportDeliveries = `-- name: ListReportDeliveries :many
+SELECT d.id, d.user_id, d.connection_id, d.status, d.emailed, d.detail, d.updated_at, COALESCE(NULLIF(u.name, ''), u.email, k.name, '')::text AS name
+FROM saved_report_deliveries d LEFT JOIN users u ON u.id = d.user_id LEFT JOIN connector_connections k ON k.id = d.connection_id AND k.company_id = d.company_id WHERE d.run_id = $1 AND d.company_id = $2 ORDER BY (d.user_id IS NULL), 8, d.id
+`
+
+type ListReportDeliveriesParams struct {
+	RunID     int64 `json:"run_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type ListReportDeliveriesRow struct {
+	ID           int64              `json:"id"`
+	UserID       pgtype.Int8        `json:"user_id"`
+	ConnectionID pgtype.Int8        `json:"connection_id"`
+	Status       string             `json:"status"`
+	Emailed      string             `json:"emailed"`
+	Detail       string             `json:"detail"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	Name         string             `json:"name"`
+}
+
+func (q *Queries) ListReportDeliveries(ctx context.Context, arg ListReportDeliveriesParams) ([]ListReportDeliveriesRow, error) {
+	rows, err := q.db.Query(ctx, listReportDeliveries, arg.RunID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReportDeliveriesRow
+	for rows.Next() {
+		var i ListReportDeliveriesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.ConnectionID,
+			&i.Status,
+			&i.Emailed,
+			&i.Detail,
+			&i.UpdatedAt,
+			&i.Name,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReportRecipients = `-- name: ListReportRecipients :many
+SELECT p.user_id, COALESCE(NULLIF(u.name, ''), u.email)::text AS name FROM saved_report_recipients p JOIN users u ON u.id = p.user_id WHERE p.schedule_id = $1 AND p.company_id = $2 ORDER BY 2, 1
+`
+
+type ListReportRecipientsParams struct {
+	ScheduleID int64 `json:"schedule_id"`
+	CompanyID  int64 `json:"company_id"`
+}
+
+type ListReportRecipientsRow struct {
+	UserID int64  `json:"user_id"`
+	Name   string `json:"name"`
+}
+
+func (q *Queries) ListReportRecipients(ctx context.Context, arg ListReportRecipientsParams) ([]ListReportRecipientsRow, error) {
+	rows, err := q.db.Query(ctx, listReportRecipients, arg.ScheduleID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReportRecipientsRow
+	for rows.Next() {
+		var i ListReportRecipientsRow
+		if err := rows.Scan(&i.UserID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReportRuns = `-- name: ListReportRuns :many
+SELECT x.id, x.slot, x.asked_by, x.status, x.problem, x.row_count, x.ended_at, x.file_name, EXISTS (SELECT 1 FROM saved_report_files f WHERE f.run_id = x.id) AS kept,
+    (SELECT COUNT(*) FROM saved_report_deliveries d WHERE d.run_id = x.id AND d.status = 'SENT') AS sent, (SELECT COUNT(*) FROM saved_report_deliveries d WHERE d.run_id = x.id AND d.status IN ('REFUSED', 'FAILED')) AS unsent
+FROM saved_report_runs x WHERE x.schedule_id = $1 AND x.company_id = $2 ORDER BY x.id DESC LIMIT 50
+`
+
+type ListReportRunsParams struct {
+	ScheduleID int64 `json:"schedule_id"`
+	CompanyID  int64 `json:"company_id"`
+}
+
+type ListReportRunsRow struct {
+	ID       int64              `json:"id"`
+	Slot     pgtype.Timestamptz `json:"slot"`
+	AskedBy  pgtype.Int8        `json:"asked_by"`
+	Status   string             `json:"status"`
+	Problem  string             `json:"problem"`
+	RowCount pgtype.Int4        `json:"row_count"`
+	EndedAt  pgtype.Timestamptz `json:"ended_at"`
+	FileName string             `json:"file_name"`
+	Kept     bool               `json:"kept"`
+	Sent     int64              `json:"sent"`
+	Unsent   int64              `json:"unsent"`
+}
+
+func (q *Queries) ListReportRuns(ctx context.Context, arg ListReportRunsParams) ([]ListReportRunsRow, error) {
+	rows, err := q.db.Query(ctx, listReportRuns, arg.ScheduleID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReportRunsRow
+	for rows.Next() {
+		var i ListReportRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slot,
+			&i.AskedBy,
+			&i.Status,
+			&i.Problem,
+			&i.RowCount,
+			&i.EndedAt,
+			&i.FileName,
+			&i.Kept,
+			&i.Sent,
+			&i.Unsent,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReportSchedules = `-- name: ListReportSchedules :many
+SELECT s.id, s.report_id, s.owner_id, COALESCE(NULLIF(u.name, ''), u.email)::text AS owner, s.every, s.weekday, s.month_day, TO_CHAR(s.runs_at, 'HH24:MI')::text AS runs_at, s.format, s.by_email, s.connection_id, COALESCE(k.name, '')::text AS connection_name, s.active, s.stopped, s.last_slot, s.version,
+    r.name AS report_name, r.shared, (r.removed_at IS NOT NULL)::boolean AS removed, v.definition, r.version AS report_version,
+    (SELECT COUNT(*) FROM saved_report_recipients p WHERE p.schedule_id = s.id) AS recipients, COALESCE((SELECT x.status FROM saved_report_runs x WHERE x.schedule_id = s.id ORDER BY x.id DESC LIMIT 1), '')::text AS last_status
+FROM saved_report_schedules s JOIN saved_reports r ON r.id = s.report_id JOIN saved_report_versions v ON v.report_id = r.id AND v.version = r.version JOIN users u ON u.id = s.owner_id LEFT JOIN connector_connections k ON k.id = s.connection_id AND k.company_id = s.company_id
+WHERE s.company_id = $1 AND r.removed_at IS NULL AND ($2::bigint = 0 OR s.id = $2::bigint) AND (s.owner_id = $3 OR (r.shared AND $4::boolean)) ORDER BY LOWER(r.name), s.id
+`
+
+type ListReportSchedulesParams struct {
+	CompanyID int64 `json:"company_id"`
+	ID        int64 `json:"id"`
+	UserID    int64 `json:"user_id"`
+	Everybody bool  `json:"everybody"`
+}
+
+type ListReportSchedulesRow struct {
+	ID             int64              `json:"id"`
+	ReportID       int64              `json:"report_id"`
+	OwnerID        int64              `json:"owner_id"`
+	Owner          string             `json:"owner"`
+	Every          string             `json:"every"`
+	Weekday        pgtype.Int4        `json:"weekday"`
+	MonthDay       pgtype.Int4        `json:"month_day"`
+	RunsAt         string             `json:"runs_at"`
+	Format         string             `json:"format"`
+	ByEmail        bool               `json:"by_email"`
+	ConnectionID   pgtype.Int8        `json:"connection_id"`
+	ConnectionName string             `json:"connection_name"`
+	Active         bool               `json:"active"`
+	Stopped        string             `json:"stopped"`
+	LastSlot       pgtype.Timestamptz `json:"last_slot"`
+	Version        int32              `json:"version"`
+	ReportName     string             `json:"report_name"`
+	Shared         bool               `json:"shared"`
+	Removed        bool               `json:"removed"`
+	Definition     []byte             `json:"definition"`
+	ReportVersion  int32              `json:"report_version"`
+	Recipients     int64              `json:"recipients"`
+	LastStatus     string             `json:"last_status"`
+}
+
+// With id 0, those that a user may look after: their own, and with everybody those of shared reports.
+func (q *Queries) ListReportSchedules(ctx context.Context, arg ListReportSchedulesParams) ([]ListReportSchedulesRow, error) {
+	rows, err := q.db.Query(ctx, listReportSchedules,
+		arg.CompanyID,
+		arg.ID,
+		arg.UserID,
+		arg.Everybody,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReportSchedulesRow
+	for rows.Next() {
+		var i ListReportSchedulesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ReportID,
+			&i.OwnerID,
+			&i.Owner,
+			&i.Every,
+			&i.Weekday,
+			&i.MonthDay,
+			&i.RunsAt,
+			&i.Format,
+			&i.ByEmail,
+			&i.ConnectionID,
+			&i.ConnectionName,
+			&i.Active,
+			&i.Stopped,
+			&i.LastSlot,
+			&i.Version,
+			&i.ReportName,
+			&i.Shared,
+			&i.Removed,
+			&i.Definition,
+			&i.ReportVersion,
+			&i.Recipients,
+			&i.LastStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReportStaff = `-- name: ListReportStaff :many
+SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email)::text AS name, u.email::text AS email FROM users u
+WHERE u.is_active AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = $1 AND a.branch_id IS NULL AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())) ORDER BY LOWER(COALESCE(NULLIF(u.name, ''), u.email)), u.id
+`
+
+type ListReportStaffRow struct {
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+// Who works in the company now, in all of it.
+func (q *Queries) ListReportStaff(ctx context.Context, companyID int64) ([]ListReportStaffRow, error) {
+	rows, err := q.db.Query(ctx, listReportStaff, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReportStaffRow
+	for rows.Next() {
+		var i ListReportStaffRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Email); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReportStores = `-- name: ListReportStores :many
+SELECT id, name FROM connector_connections WHERE company_id = $1 AND provider = 'awss3' AND status <> 'disabled' ORDER BY name, id
+`
+
+type ListReportStoresRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// The connections of a company that keep files.
+func (q *Queries) ListReportStores(ctx context.Context, companyID int64) ([]ListReportStoresRow, error) {
+	rows, err := q.db.Query(ctx, listReportStores, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReportStoresRow
+	for rows.Next() {
+		var i ListReportStoresRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -277,6 +1020,46 @@ func (q *Queries) ListSavedReports(ctx context.Context, arg ListSavedReportsPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const listWaitingReportRuns = `-- name: ListWaitingReportRuns :many
+SELECT id, company_id FROM saved_report_runs WHERE status = 'WAITING' OR (status = 'RUNNING' AND started_at < NOW() - INTERVAL '15 minutes') ORDER BY id LIMIT 200
+`
+
+type ListWaitingReportRunsRow struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Runs that nobody is busy with: new ones, those to be tried again, and those whose worker was gone in the middle.
+func (q *Queries) ListWaitingReportRuns(ctx context.Context) ([]ListWaitingReportRunsRow, error) {
+	rows, err := q.db.Query(ctx, listWaitingReportRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWaitingReportRunsRow
+	for rows.Next() {
+		var i ListWaitingReportRunsRow
+		if err := rows.Scan(&i.ID, &i.CompanyID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockCompanyReports = `-- name: LockCompanyReports :exec
+SELECT 1 FROM companies WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Changes of the settings wait for each other.
+func (q *Queries) LockCompanyReports(ctx context.Context, companyID int64) error {
+	_, err := q.db.Exec(ctx, lockCompanyReports, companyID)
+	return err
 }
 
 const lockDashboard = `-- name: LockDashboard :exec
@@ -381,6 +1164,32 @@ func (q *Queries) RemoveDashboardWidget(ctx context.Context, arg RemoveDashboard
 	return result.RowsAffected(), nil
 }
 
+const removeOldReportFiles = `-- name: RemoveOldReportFiles :execrows
+DELETE FROM saved_report_files f USING companies c LEFT JOIN report_settings s ON s.company_id = c.id WHERE c.id = f.company_id AND f.created_at < NOW() - MAKE_INTERVAL(days => COALESCE(s.keep_files_days, 30))
+`
+
+func (q *Queries) RemoveOldReportFiles(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, removeOldReportFiles)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const removeReportSchedule = `-- name: RemoveReportSchedule :exec
+DELETE FROM saved_report_schedules WHERE id = $1 AND company_id = $2
+`
+
+type RemoveReportScheduleParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) RemoveReportSchedule(ctx context.Context, arg RemoveReportScheduleParams) error {
+	_, err := q.db.Exec(ctx, removeReportSchedule, arg.ID, arg.CompanyID)
+	return err
+}
+
 const removeSavedReport = `-- name: RemoveSavedReport :exec
 UPDATE saved_reports SET removed_at = NOW() WHERE id = $1 AND company_id = $2
 `
@@ -395,27 +1204,110 @@ func (q *Queries) RemoveSavedReport(ctx context.Context, arg RemoveSavedReportPa
 	return err
 }
 
-const saveReportSettings = `-- name: SaveReportSettings :execrows
-INSERT INTO report_settings (company_id, smallest_group, updated_by) SELECT $1::bigint, $2::int, $3::bigint
-WHERE $4::int = COALESCE((SELECT x.smallest_group FROM report_settings x WHERE x.company_id = $1::bigint), 5)
-ON CONFLICT (company_id) DO UPDATE SET smallest_group = EXCLUDED.smallest_group, updated_by = EXCLUDED.updated_by, updated_at = NOW() WHERE report_settings.smallest_group = $4::int
+const reportRunExists = `-- name: ReportRunExists :one
+SELECT EXISTS (SELECT 1 FROM saved_report_runs WHERE id = $1 AND company_id = $2)
+`
+
+type ReportRunExistsParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ReportRunExists(ctx context.Context, arg ReportRunExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, reportRunExists, arg.ID, arg.CompanyID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const saveReportSettings = `-- name: SaveReportSettings :exec
+INSERT INTO report_settings (company_id, smallest_group, names_leave, keep_files_days, updated_by) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (company_id) DO UPDATE SET smallest_group = EXCLUDED.smallest_group, names_leave = EXCLUDED.names_leave, keep_files_days = EXCLUDED.keep_files_days, updated_by = EXCLUDED.updated_by, updated_at = NOW()
 `
 
 type SaveReportSettingsParams struct {
-	CompanyID        int64 `json:"company_id"`
-	SmallestGroup    int32 `json:"smallest_group"`
-	UpdatedBy        int64 `json:"updated_by"`
-	SmallestGroupWas int32 `json:"smallest_group_was"`
+	CompanyID     int64       `json:"company_id"`
+	SmallestGroup int32       `json:"smallest_group"`
+	NamesLeave    bool        `json:"names_leave"`
+	KeepFilesDays int32       `json:"keep_files_days"`
+	UpdatedBy     pgtype.Int8 `json:"updated_by"`
 }
 
-// No row when somebody else has changed them since they were read.
-func (q *Queries) SaveReportSettings(ctx context.Context, arg SaveReportSettingsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, saveReportSettings,
+func (q *Queries) SaveReportSettings(ctx context.Context, arg SaveReportSettingsParams) error {
+	_, err := q.db.Exec(ctx, saveReportSettings,
 		arg.CompanyID,
 		arg.SmallestGroup,
+		arg.NamesLeave,
+		arg.KeepFilesDays,
 		arg.UpdatedBy,
-		arg.SmallestGroupWas,
 	)
+	return err
+}
+
+const setReportScheduleActive = `-- name: SetReportScheduleActive :exec
+UPDATE saved_report_schedules SET active = $1, stopped = '', last_slot = NOW(), version = version + 1, updated_at = NOW() WHERE id = $2 AND company_id = $3
+`
+
+type SetReportScheduleActiveParams struct {
+	Active    bool  `json:"active"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) SetReportScheduleActive(ctx context.Context, arg SetReportScheduleActiveParams) error {
+	_, err := q.db.Exec(ctx, setReportScheduleActive, arg.Active, arg.ID, arg.CompanyID)
+	return err
+}
+
+const stopReportSchedule = `-- name: StopReportSchedule :execrows
+UPDATE saved_report_schedules SET active = FALSE, stopped = $1, version = version + 1, updated_at = NOW() WHERE id = $2 AND company_id = $3 AND active
+`
+
+type StopReportScheduleParams struct {
+	Reason    string `json:"reason"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) StopReportSchedule(ctx context.Context, arg StopReportScheduleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, stopReportSchedule, arg.Reason, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const takeReportDelivery = `-- name: TakeReportDelivery :execrows
+UPDATE saved_report_deliveries SET status = 'SENDING', updated_at = NOW() WHERE id = $1 AND company_id = $2 AND (status = 'WAITING' OR (status = 'SENDING' AND connection_id IS NOT NULL))
+`
+
+type TakeReportDeliveryParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// A file can be put in its place twice. An email cannot be taken back: one that was on its way when a worker stopped is not sent again.
+func (q *Queries) TakeReportDelivery(ctx context.Context, arg TakeReportDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, takeReportDelivery, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const takeReportSlot = `-- name: TakeReportSlot :execrows
+UPDATE saved_report_schedules SET last_slot = $1 WHERE id = $2 AND company_id = $3 AND active AND last_slot < $1
+`
+
+type TakeReportSlotParams struct {
+	Slot      pgtype.Timestamptz `json:"slot"`
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+}
+
+// Of all workers, one takes a time.
+func (q *Queries) TakeReportSlot(ctx context.Context, arg TakeReportSlotParams) (int64, error) {
+	result, err := q.db.Exec(ctx, takeReportSlot, arg.Slot, arg.ID, arg.CompanyID)
 	if err != nil {
 		return 0, err
 	}

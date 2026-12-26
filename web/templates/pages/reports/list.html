@@ -7,7 +7,7 @@
             <h1 class="page-title">{{ .Title }}</h1>
             <p class="page-subtitle">Pilih data, kolom, saringan, dan periode, lalu lihat hasilnya atau unduh sebagai CSV atau XLSX. / Choose data, columns, filters and a period, then look at the result or take it as CSV or XLSX.</p>
         </div>
-        <div class="page-header__actions flex-wrap"><a class="btn btn--secondary" href="/reports/widgets">Di dasbor / On the dashboard</a>{{ if .Data.Settings }} <a class="btn btn--secondary" href="/reports/settings">Pengaturan / Settings</a>{{ end }}</div>
+        <div class="page-header__actions flex-wrap">{{ if .Data.Send }}<a class="btn btn--secondary" href="/reports/schedules">Terjadwal / Scheduled</a> {{ end }}<a class="btn btn--secondary" href="/reports/widgets">Di dasbor / On the dashboard</a>{{ if .Data.Settings }} <a class="btn btn--secondary" href="/reports/settings">Pengaturan / Settings</a>{{ end }}</div>
     </header>
     <div class="page-content">
         {{ if .Data.Own }}<section class="card mb-6" aria-labelledby="own"><h2 class="card__title" id="own">Laporan saya / My reports</h2>

@@ -112,7 +112,7 @@ func (p *Pages) showSaved(w http.ResponseWriter, r *http.Request, status int, re
 		p.failed(w, r, err)
 		return
 	}
-	data := map[string]any{"Report": report, "Set": report.Set(), "Versions": versions, "Change": report.changedBy(who), "Share": who.may(shared.PermReportShare)}
+	data := map[string]any{"Report": report, "Set": report.Set(), "Versions": versions, "Change": report.changedBy(who), "Share": who.may(shared.PermReportShare), "Send": who.may(shared.PermReportSchedule)}
 	if refused != nil {
 		data["Refused"] = shared.UserMessage(refused)
 	}

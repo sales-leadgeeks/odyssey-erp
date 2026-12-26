@@ -1,0 +1,44 @@
+{{ define "pages/reports/schedule.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $f := .Data.Form }}{{ $s := .Data.Schedule }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/reports/schedules">Laporan terjadwal / Scheduled reports</a></p>
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle"><a class="link" href="/reports/saved/{{ .Data.Report.ID }}" data-verbatim>{{ .Data.Report.Name }}</a>{{ with $s }} · <span>{{ .When }}</span> · <span>Pengirim / Sender</span> <span data-verbatim>{{ .Owner }}</span>{{ end }}</p>
+        </div>
+        {{ with $s }}<div class="page-header__actions flex-wrap">
+            <form method="post" action="/reports/schedules/{{ .ID }}/run" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ $.Once }}"><button type="submit" class="btn btn--primary">Kirim sekarang / Send now</button></form>
+            {{ if .Active }}<form method="post" action="/reports/schedules/{{ .ID }}/pause" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Jeda / Pause</button></form>
+            {{ else }}<form method="post" action="/reports/schedules/{{ .ID }}/resume" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Lanjutkan / Resume</button></form>{{ end }}
+            <form method="post" action="/reports/schedules/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus jadwal ini beserta riwayat dan filenya? / Remove this timetable with its history and files?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--danger">Hapus / Remove</button></form>
+        </div>{{ end }}
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert-error" role="alert"><span>{{ . }}</span></div>{{ end }}
+        {{ with $s }}{{ if .Stopped }}<div class="alert alert-error" role="alert"><span><strong>Dihentikan / Stopped</strong>: <span>{{ .Stopped }}</span></span></div>{{ else if not .Active }}<div class="alert alert-warning" role="status">Jadwal ini dijeda; tidak ada yang dikirim sampai dilanjutkan. / This timetable is paused; nothing is sent until somebody resumes it.</div>{{ end }}{{ end }}
+        <form method="post" action="{{ with $s }}/reports/schedules/{{ .ID }}{{ else }}/reports/schedules{{ end }}" class="card mb-6">
+            <input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ with $s }}<input type="hidden" name="version" value="{{ .Version }}">{{ else }}<input type="hidden" name="once" value="{{ $.Once }}"><input type="hidden" name="report_id" value="{{ .Data.Report.ID }}">{{ end }}
+            <div class="form-grid">
+                <label class="form-group"><span class="form-label">Setiap / Every</span><select class="form-select" name="every"><option data-bilingual value="DAY"{{ if eq $f.Every "DAY" }} selected{{ end }}>Hari / Day</option><option data-bilingual value="WEEK"{{ if eq $f.Every "WEEK" }} selected{{ end }}>Minggu / Week</option><option data-bilingual value="MONTH"{{ if eq $f.Every "MONTH" }} selected{{ end }}>Bulan / Month</option></select></label>
+                <label class="form-group"><span class="form-label">Hari, untuk mingguan / Day, for every week</span><select class="form-select" name="weekday"><option data-bilingual value="1"{{ if eq $f.Weekday "1" }} selected{{ end }}>Senin / Monday</option><option data-bilingual value="2"{{ if eq $f.Weekday "2" }} selected{{ end }}>Selasa / Tuesday</option><option data-bilingual value="3"{{ if eq $f.Weekday "3" }} selected{{ end }}>Rabu / Wednesday</option><option data-bilingual value="4"{{ if eq $f.Weekday "4" }} selected{{ end }}>Kamis / Thursday</option><option data-bilingual value="5"{{ if eq $f.Weekday "5" }} selected{{ end }}>Jumat / Friday</option><option data-bilingual value="6"{{ if eq $f.Weekday "6" }} selected{{ end }}>Sabtu / Saturday</option><option data-bilingual value="0"{{ if eq $f.Weekday "0" }} selected{{ end }}>Minggu / Sunday</option></select></label>
+                <label class="form-group"><span class="form-label">Tanggal, untuk bulanan / Day, for every month</span><input class="form-input" type="number" name="month_day" min="1" max="31" value="{{ $f.MonthDay }}"></label>
+                <label class="form-group"><span class="form-label">Jam (WIB) / Time (Jakarta)</span><input class="form-input" type="time" name="at" required value="{{ $f.At }}"></label>
+                <label class="form-group"><span class="form-label">File</span><select class="form-select" name="format"><option value="XLSX"{{ if eq $f.Format "XLSX" }} selected{{ end }}>XLSX</option><option value="CSV"{{ if eq $f.Format "CSV" }} selected{{ end }}>CSV</option></select></label>
+                {{ if .Data.Stores }}<label class="form-group"><span class="form-label">Taruh juga di penyimpanan / Also put it in storage</span><select class="form-select" name="connection_id"><option data-bilingual value="">Tidak / No</option>{{ range .Data.Stores }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $f.Connection }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}</select></label>{{ end }}
+            </div>
+            <p class="text-muted text-sm mb-4">Bila bulan lebih pendek, tanggal terakhirnya yang dipakai. Periode laporan dihitung dari hari pengiriman. / In a shorter month its last day is used. The period of the report is counted from the day on which it is sent.</p>
+            <div class="form-group mb-4"><label class="check"><input class="check__input" type="checkbox" name="by_email" value="1"{{ if $f.ByEmail }} checked{{ end }}><span>{{ if .Data.LinkOnly }}Kirim juga email dengan tautan; laporan ini menyebut nama orang, jadi filenya tidak dilampirkan / Also send an email with a link; this report names people, so its file is not attached{{ else }}Kirim juga email dengan filenya, atau dengan tautan bila terlalu besar / Also send an email with the file, or with a link if it is too large{{ end }}</span></label></div>
+            <fieldset class="mb-4"><legend class="form-label">Penerima / Recipients</legend><div class="responsive-grid">{{ range .Data.Staff }}<label class="check"><input class="check__input" type="checkbox" name="user" value="{{ .ID }}"{{ if $f.Has .ID }} checked{{ end }}><span data-verbatim>{{ .Name }}</span></label>{{ end }}</div></fieldset>
+            <p class="text-muted text-sm mb-4">Setiap orang hanya menerima laporan selama ia boleh melihat datanya. File disimpan {{ .Data.Keep }} hari. / Everybody only gets the report while they may see its data. Files are kept for {{ .Data.Keep }} days.</p>
+            <button type="submit" class="btn btn--primary">Simpan / Save</button>
+        </form>
+        {{ if $s }}<section class="card" aria-labelledby="runs"><h2 class="card__title" id="runs">Yang sudah dikirim / What was sent</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="runs"><thead><tr><th scope="col">Waktu / Time</th><th scope="col">Hasil / Result</th><th scope="col" class="numeric-right">Baris / Rows</th><th scope="col" class="numeric-right">Terkirim / Sent</th><th scope="col" class="numeric-right">Tidak / Not</th></tr></thead>
+            <tbody>{{ range .Data.Runs }}<tr><td class="whitespace-nowrap"><a class="link" href="/reports/runs/{{ .ID }}">{{ formatDateTime .Slot }}</a></td><td>{{ template "partials/reports/run_status" .Status }}{{ with .Problem }}<br><span class="text-sm">{{ . }}</span>{{ end }}</td><td class="numeric-right">{{ if .RowCount.Valid }}{{ .RowCount.Int32 }}{{ else }}–{{ end }}</td><td class="numeric-right">{{ .Sent }}</td><td class="numeric-right">{{ .Unsent }}</td></tr>{{ else }}<tr><td colspan="5">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody></table></div>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

@@ -212,8 +212,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   planning run after the upgrade replaces the open recommendations and exceptions of earlier ones. Signatures on recipes are
   shown as stale, as their versions now contain the state of the recipe: sign again what has to be signed.
 
-- Give `report.run` to the roles that should put reports together, and `report.share` to those that share them; the
-  administrator role gets both with migrations `000268` and `000269`.
+- Give `report.run` to the roles that should put reports together, `report.share` to those that share them, and
+  `report.schedule.manage` to those that send them by a timetable. The administrator role gets them with migrations `000268`
+  to `000270`.
 
 ### Fixed
 
@@ -222,6 +223,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   their choice, on the page and as CSV or XLSX. Reports are saved with their versions, shared with the company, and put
   on the dashboard; each is read with the rights of whoever looks at it. Not part of `v0.10-core`. See
   [Reports](guides/reports.md).
+- Reports are sent by a timetable with the file, by email and in the program, to people who may see their data at that
+  moment, and to a connected S3 bucket. See [By a timetable](guides/reports.md#by-a-timetable).
 - A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
   provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
   [Sign-in](guides/sign-in.md#with-the-provider-only).

@@ -1,0 +1,30 @@
+{{ define "pages/reports/run.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $r := .Data.Run }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm">{{ if $r.LooksAfter }}<a class="link" href="/reports/schedules/{{ $r.ScheduleID }}">Jadwalnya / Its timetable</a>{{ else }}<a class="link" href="/reports">Laporan / Reports</a>{{ end }}</p>
+            <h1 class="page-title" data-verbatim>{{ $r.ReportName }}</h1>
+            <p class="page-subtitle"><span>{{ .Data.Set.Name }}</span> · {{ formatDateTime $r.Slot }} · {{ template "partials/reports/run_status" $r.Status }}</p>
+        </div>
+        {{ if $r.Kept }}<div class="page-header__actions"><a class="btn btn--primary" href="/reports/runs/{{ $r.ID }}/file">Unduh file / Download the file</a></div>{{ end }}
+    </header>
+    <div class="page-content">
+        {{ with $r.Problem }}<div class="alert alert-{{ if eq $r.Status "FAILED" }}error{{ else }}warning{{ end }}" role="status"><span>{{ . }}</span></div>{{ end }}
+        {{ if and $r.FileName (not $r.Kept) }}<div class="alert alert-info" role="status">Filenya sudah tidak disimpan. / Its file is no longer kept.</div>{{ end }}
+        {{ if $r.FileName }}<section class="card mb-6"><dl class="data-list">
+            <div class="data-list__item"><dt>Periode / Period</dt><dd>{{ formatDate $r.PeriodFrom }} – {{ formatDate $r.PeriodUntil }}</dd></div>
+            <div class="data-list__item"><dt>Baris / Rows</dt><dd>{{ $r.RowCount.Int32 }}</dd></div>
+            <div class="data-list__item"><dt>File</dt><dd data-verbatim>{{ $r.FileName }}</dd></div>
+        </dl></section>{{ else if not $r.Problem }}<section class="card"><p>Laporan ini segera dibuat; muat ulang halaman sebentar lagi. / This report will be made shortly; reload the page in a moment.</p></section>{{ end }}
+        {{ if .Data.Deliveries }}<section class="card" aria-labelledby="to"><h2 class="card__title" id="to">Kepada siapa / To whom</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="to"><thead><tr><th scope="col">Nama / Name</th><th scope="col">Hasil / Result</th><th scope="col">Email</th></tr></thead>
+            <tbody>{{ range .Data.Deliveries }}<tr><td><span data-verbatim>{{ .Name }}</span>{{ if .ConnectionID.Valid }} <span class="text-muted">(<span>penyimpanan / storage</span>)</span>{{ end }}</td>
+                <td>{{ if eq .Status "SENT" }}<span class="badge badge--success">Terkirim / Sent</span>{{ else if eq .Status "REFUSED" }}<span class="badge badge--warning">Tidak diberikan / Not given</span>{{ else if eq .Status "FAILED" }}<span class="badge badge--error">Gagal / Failed</span>{{ else }}<span class="badge badge--neutral">Menunggu / Waiting</span>{{ end }}{{ with .Detail }}<br><span class="text-sm">{{ . }}</span>{{ end }}</td>
+                <td>{{ if eq .Emailed "FILE" }}<span>dengan file / with the file</span>{{ else if eq .Emailed "LINK" }}<span>dengan tautan / with a link</span>{{ else }}<span class="text-muted">–</span>{{ end }}</td></tr>{{ end }}</tbody></table></div>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

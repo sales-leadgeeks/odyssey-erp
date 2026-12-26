@@ -261,8 +261,8 @@ func TestADisabledConnectionDoesNothing(t *testing.T) {
 	if ways, err := service.PaymentConnections(t.Context(), 42); err != nil || len(ways) != 0 {
 		t.Fatalf("offered %v, %v", ways, err)
 	}
-	if err := service.EnqueueBIExport(t.Context(), 42, "cert", "k", "c", "m", "x"); !errors.Is(err, connectors.ErrConnectionDisabled) {
-		t.Fatalf("export: %v", err)
+	if err := service.PutFile(t.Context(), 42, 7, "k", "m", []byte("c")); !errors.Is(err, connectors.ErrConnectionDisabled) {
+		t.Fatalf("file: %v", err)
 	}
 
 	// Enabling asks the provider, and says what is wrong.

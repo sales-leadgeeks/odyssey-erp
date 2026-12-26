@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +130,7 @@ func TestHandleCreate(t *testing.T) {
 		{name: "invalid company", user: "1", company: "abc", form: valid, wantStatus: http.StatusForbidden},
 		{name: "zero company", user: "1", company: "0", form: valid, wantStatus: http.StatusForbidden},
 		{name: "provider not in catalog", user: "1", company: "42", form: with("provider", "paypal"), wantStatus: http.StatusSeeOther, wantFlash: "error"},
-		{name: "awss3 registered but not in catalog", user: "1", company: "42", form: with("provider", "awss3"), wantStatus: http.StatusSeeOther, wantFlash: "error"},
+		{name: "awss3 in the catalog, but not registered in this profile", user: "1", company: "42", form: with("provider", "awss3"), wantStatus: http.StatusSeeOther, wantFlash: "error"},
 		{name: "catalog provider not registered (mockpay, dev mode off)", user: "1", company: "42", form: with("provider", "mockpay"), wantStatus: http.StatusSeeOther, wantFlash: "error"},
 		{name: "type does not match catalog", user: "1", company: "42", form: with("type", "shipping"), wantStatus: http.StatusSeeOther, wantFlash: "error"},
 		{name: "missing secret", user: "1", company: "42", form: with("secret", "   "), wantStatus: http.StatusSeeOther, wantFlash: "error"},
@@ -259,6 +260,18 @@ func TestSettingsRoutesRedirectAnonymousToLogin(t *testing.T) {
 	}
 }
 
+// mentioned are the integrations that the page has also where they are not available.
+func mentioned() []CatalogEntry {
+	return slices.DeleteFunc(slices.Clone(Catalog), func(e CatalogEntry) bool { return e.Quiet })
+}
+
+func TestStorageIsOfferedWhereReportsAre(t *testing.T) {
+	h := &AdminHandler{service: &fakeAdminService{registered: map[string]bool{"awss3": true}}}
+	if views := h.catalogViews(nil); !slices.ContainsFunc(views, func(v CatalogView) bool { return v.Key == "awss3" && v.Available && v.Type == StorageType }) {
+		t.Fatalf("%+v", views)
+	}
+}
+
 func TestCatalogViewsMarkOnlyRegisteredProvidersAvailable(t *testing.T) {
 	h := &AdminHandler{service: &fakeAdminService{registered: map[string]bool{"stripe": true, "oidc": true}}}
 	views := h.catalogViews([]Connection{
@@ -266,8 +279,8 @@ func TestCatalogViewsMarkOnlyRegisteredProvidersAvailable(t *testing.T) {
 		{Provider: "Stripe", Status: StatusHealthy},
 		{Provider: "oidc", Status: StatusDisabled},
 	})
-	if len(views) != len(Catalog) {
-		t.Fatalf("views=%d, catalog=%d", len(views), len(Catalog))
+	if len(views) != len(mentioned()) {
+		t.Fatalf("views=%d, want %d", len(views), len(mentioned()))
 	}
 	for _, v := range views {
 		want := v.Key == "stripe" // oidc is registered, but the address of the application is not known
@@ -450,8 +463,8 @@ func TestHandleListMarksUnregisteredProviderNotAvailable(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	body := rec.Body.String()
-	if got := strings.Count(body, "Not available"); got != len(Catalog) {
-		t.Fatalf("Not available rendered %d times, want %d (one per card)", got, len(Catalog))
+	if got := strings.Count(body, "Not available"); got != len(mentioned()) || strings.Contains(body, "Amazon S3") {
+		t.Fatalf("Not available rendered %d times, want %d (one per card), and storage only where it is of use", got, len(mentioned()))
 	}
 	for _, entry := range Catalog {
 		if strings.Contains(body, `<option value="`+entry.Key+`"`) {

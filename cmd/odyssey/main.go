@@ -438,7 +438,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsRegistry.Register("shopify", shopify.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, providerOptions))
 	connectorsRegistry.Register("dhl", dhl.NewAdapter(logger, providerOptions))
-	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
+	if releaseProfile != app.ReleaseProfileV010Core { // whose reports go nowhere
+		connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
+	}
 	connectorsRegistry.Register(snapbank.Provider, snapbank.Connector{Adapter: snapbank.NewAdapter(snapbank.Options{ProviderOptions: providerOptions})})
 	bankFeedPorts := snapbank.Ports(dbpool, connectorsRepo, providerOptions)
 	bankFeedsHandler := bankfeeds.NewHandler(bankfeeds.NewServiceWithProviderRouter(bankfeeds.NewPGRepository(dbpool), bankingService, bankFeedPorts), logger)
@@ -548,6 +550,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	hrReportsService := hrreports.NewService(dbpool, hrScheduleService)
 	hrReportsHandler := hrreports.NewHandler(logger, hrReportsService, auditLogger, templates, csrfManager, rbacMiddleware)
 	payrollRepo := payroll.NewRepository(dbpool)
+	reportPages.SetQueue(func(ctx context.Context, companyID, runID int64) error {
+		return jobs.EnqueueReportRun(ctx, jobClient.AsynqClient(), companyID, runID)
+	})
 	payrollService := payroll.NewService(payrollRepo, approvalService, journalService, payrollDeliveryQueue{client: jobClient})
 	approvalService.RegisterFinalizer("PAYROLL", payrollService)
 	taxRepo := tax.NewRepository(dbpool)

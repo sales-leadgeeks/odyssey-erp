@@ -203,7 +203,9 @@ var pathRecords = map[string]string{
 	"/projects/workspace/{id}/tasks/{taskID}":               ownedThrough("project_tasks", "project_id", "projects"),
 	"/projects/workspace/{id}/milestones/{milestoneID}":     ownedThrough("project_milestones", "project_id", "projects"),
 	"/qms/audits/{id}":                                      ownedBy("audits"),
+	"/reports/runs/{id}":                                    ownedBy("saved_report_runs"),
 	"/reports/saved/{id}":                                   ownedBy("saved_reports"),
+	"/reports/schedules/{id}":                               ownedBy("saved_report_schedules"),
 	"/reports/widgets/{id}":                                 ownedBy("dashboard_widgets"),
 	"/qms/audits/{id}/findings/{findingID}":                 ownedThrough("audit_findings", "audit_id", "audits"),
 	"/qms/capas/{id}":                                       ownedBy("capas"),
@@ -513,7 +515,8 @@ var recordForms = []recordForm{
 	}},
 	// Hours are booked by a user, for whom the module puts its own id in.
 	{"/reports", []string{"reporting"}, map[string]string{
-		"report_id": ownedBy("saved_reports"),
+		"connection_id": ownedBy("connector_connections"),
+		"report_id":     ownedBy("saved_reports"),
 	}},
 	{"/projects/timesheets", []string{"projects"}, map[string]string{
 		"project_id": ownedBy("projects"),

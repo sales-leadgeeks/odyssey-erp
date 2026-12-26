@@ -12,7 +12,8 @@
         <div class="page-header__actions flex-wrap">
             {{ if and .Data.Change (not $old) }}<a class="btn btn--primary" href="/reports/saved/{{ $r.ID }}/edit">Ubah / Change</a>{{ end }}
             {{ if $old }}<a class="btn btn--secondary" href="/reports/saved/{{ $r.ID }}">Versi terakhir / Last version</a>{{ else if .Data.Table }}<a class="btn btn--secondary" href="/reports/saved/{{ $r.ID }}/export.csv">CSV</a>
-            <a class="btn btn--secondary" href="/reports/saved/{{ $r.ID }}/export.xlsx">XLSX</a>{{ end }}
+            <a class="btn btn--secondary" href="/reports/saved/{{ $r.ID }}/export.xlsx">XLSX</a>
+            {{ if .Data.Send }}<a class="btn btn--secondary" href="/reports/schedules/new?report_id={{ $r.ID }}">Kirim terjadwal / Send by a timetable</a>{{ end }}{{ end }}
         </div>
     </header>
     <div class="page-content">

@@ -183,6 +183,11 @@ func (p *plan) value(g *group, c Column, days int) Cell {
 
 // Read makes a report for somebody with these permissions in the company.
 func (r *Reader) Read(ctx context.Context, companyID int64, granted []string, def Definition) (*Result, error) {
+	return r.ReadOn(ctx, companyID, granted, def, shared.BusinessDate(r.now()))
+}
+
+// ReadOn makes one as on a day: "last month" is the month before that.
+func (r *Reader) ReadOn(ctx context.Context, companyID int64, granted []string, def Definition, today time.Time) (*Result, error) {
 	set, err := def.Check()
 	if err != nil {
 		return nil, err
@@ -203,7 +208,7 @@ func (r *Reader) Read(ctx context.Context, companyID int64, granted []string, de
 		return nil, tooSlow(ctx.Err())
 	}
 	out := &Result{Dataset: set, Definition: def, MadeAt: r.now()}
-	if err := r.read(ctx, companyID, plan, out); err != nil {
+	if err := r.read(ctx, companyID, plan, out, today); err != nil {
 		return nil, tooSlow(err)
 	}
 	return out, nil
@@ -218,7 +223,7 @@ func tooSlow(err error) error {
 	return err
 }
 
-func (r *Reader) read(ctx context.Context, companyID int64, p *plan, out *Result) error {
+func (r *Reader) read(ctx context.Context, companyID int64, p *plan, out *Result, today time.Time) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
@@ -229,7 +234,7 @@ func (r *Reader) read(ctx context.Context, companyID int64, p *plan, out *Result
 	if err := tx.QueryRow(ctx, `SELECT c.base_currency::text, c.fiscal_year_start_month, COALESCE(s.smallest_group, 5) FROM companies c LEFT JOIN report_settings s ON s.company_id = c.id WHERE c.id = $1`, companyID).Scan(&base, &starts, &few); err != nil {
 		return err
 	}
-	if out.From, out.Until, err = out.Definition.Period.covered(p.set.Covers, shared.BusinessDate(r.now()), time.Month(starts)); err != nil {
+	if out.From, out.Until, err = out.Definition.Period.covered(p.set.Covers, today, time.Month(starts)); err != nil {
 		return err
 	}
 	args := []any{pgx.QueryResultFormats{pgx.TextFormatCode}, companyID}

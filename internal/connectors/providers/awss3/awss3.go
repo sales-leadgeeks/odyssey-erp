@@ -1,13 +1,13 @@
 package awss3
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strings"
 
@@ -19,7 +19,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-// Adapter implements the connector for S3-backed exports.
+// Adapter keeps files in a bucket of S3, or of storage that speaks the same language.
 type Adapter struct {
 	logger  *slog.Logger
 	vault   *shared.Vault
@@ -69,6 +69,9 @@ func (a *Adapter) credentials(conn *connectors.Connection) (Credentials, error) 
 	if strings.TrimSpace(creds.Bucket) == "" {
 		return Credentials{}, errors.New("awss3: bucket is required")
 	}
+	if creds.Endpoint != "" && !strings.HasPrefix(creds.Endpoint, "https://") && !options.DevelopmentMode {
+		return Credentials{}, errors.New("awss3: endpoint has to be an https address")
+	}
 	return creds, nil
 }
 
@@ -84,7 +87,7 @@ func (a *Adapter) CheckHealth(ctx context.Context, conn *connectors.Connection) 
 	if err != nil {
 		return connectors.StatusActionRequired, err
 	}
-	if a.options.DevelopmentMode {
+	if a.options.DevelopmentMode && creds.Endpoint == "" { // nobody has a bucket of Amazon to develop with
 		return connectors.StatusHealthy, nil
 	}
 	client, err := a.client(ctx, creds)
@@ -105,67 +108,34 @@ func (a *Adapter) VerifyCallbackSignature(ctx context.Context, conn *connectors.
 	return errors.New("awss3: callbacks are not supported")
 }
 
-type ExportPayload struct {
-	ObjectKey string `json:"object_key"`
-	Content   string `json:"content"`
-	MimeType  string `json:"mime_type"`
+// ExecuteCommand refuses everything: files do not go through the outbox, which keeps what it sends.
+func (a *Adapter) ExecuteCommand(context.Context, *connectors.Connection, *connectors.OutboxCommand) error {
+	return connectors.ErrUnsupportedOperation
 }
 
-func (a *Adapter) ExecuteCommand(ctx context.Context, conn *connectors.Connection, cmd *connectors.OutboxCommand) error {
-	if cmd == nil {
-		return errors.New("awss3: command is required")
+// PutFile puts a file into the bucket, in the place of one of the same name. The bucket checks that it has arrived whole.
+func (a *Adapter) PutFile(ctx context.Context, conn *connectors.Connection, name, contentType string, content []byte) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("awss3: a file needs a name")
 	}
-	if cmd.CommandType != "bi.export" {
-		return errors.New("unsupported command type for awss3")
-	}
-	if a.options.DevelopmentMode && strings.TrimSpace(conn.SecretRef) == "" {
-		a.logger.Info("S3 export simulated in explicit development mode", slog.Int64("company_id", conn.CompanyID))
-		return nil
-	}
-	return a.handleBIExport(ctx, conn, cmd)
-}
-
-func (a *Adapter) handleBIExport(ctx context.Context, conn *connectors.Connection, cmd *connectors.OutboxCommand) error {
 	creds, err := a.credentials(conn)
 	if err != nil {
 		return err
-	}
-	var reqPayload ExportPayload
-	if err := json.Unmarshal(cmd.Payload, &reqPayload); err != nil {
-		return fmt.Errorf("awss3: failed to parse export payload: %w", err)
-	}
-	if strings.TrimSpace(reqPayload.ObjectKey) == "" {
-		if cmd.ID > 0 {
-			reqPayload.ObjectKey = fmt.Sprintf("exports/commands/%d", cmd.ID)
-		} else if strings.TrimSpace(cmd.CorrelationID) != "" {
-			reqPayload.ObjectKey = "exports/correlation/" + cmd.CorrelationID
-		} else {
-			return errors.New("awss3: object_key or correlation_id is required")
-		}
 	}
 	client, err := a.client(ctx, creds)
 	if err != nil {
 		return err
 	}
-	content := []byte(reqPayload.Content)
 	digest := sha256.Sum256(content)
-	contentType := reqPayload.MimeType
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-	_, err = client.PutObject(ctx, &s3.PutObjectInput{
+	if _, err = client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:            aws.String(creds.Bucket),
-		Key:               aws.String(reqPayload.ObjectKey),
-		Body:              io.NopCloser(strings.NewReader(string(content))),
+		Key:               aws.String(name),
+		Body:              bytes.NewReader(content),
+		ContentLength:     aws.Int64(int64(len(content))),
 		ContentType:       aws.String(contentType),
 		ChecksumAlgorithm: "SHA256",
 		ChecksumSHA256:    aws.String(base64.StdEncoding.EncodeToString(digest[:])),
-		Metadata: map[string]string{
-			"odyssey-company-id":     fmt.Sprintf("%d", conn.CompanyID),
-			"odyssey-correlation-id": cmd.CorrelationID,
-		},
-	})
-	if err != nil {
+	}); err != nil {
 		return fmt.Errorf("awss3: put object failed: %w", err)
 	}
 	return nil

@@ -5633,6 +5633,8 @@ type ReportSetting struct {
 	SmallestGroup int32              `json:"smallest_group"`
 	UpdatedBy     pgtype.Int8        `json:"updated_by"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	NamesLeave    bool               `json:"names_leave"`
+	KeepFilesDays int32              `json:"keep_files_days"`
 }
 
 type RetentionPolicy struct {
@@ -5912,6 +5914,72 @@ type SavedReport struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 	RemovedAt pgtype.Timestamptz `json:"removed_at"`
+}
+
+type SavedReportDelivery struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	RunID        int64              `json:"run_id"`
+	UserID       pgtype.Int8        `json:"user_id"`
+	ConnectionID pgtype.Int8        `json:"connection_id"`
+	Status       string             `json:"status"`
+	Emailed      string             `json:"emailed"`
+	Detail       string             `json:"detail"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type SavedReportFile struct {
+	RunID     int64              `json:"run_id"`
+	CompanyID int64              `json:"company_id"`
+	Content   []byte             `json:"content"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type SavedReportRecipient struct {
+	ScheduleID int64 `json:"schedule_id"`
+	CompanyID  int64 `json:"company_id"`
+	UserID     int64 `json:"user_id"`
+}
+
+type SavedReportRun struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	ScheduleID  int64              `json:"schedule_id"`
+	ReportID    int64              `json:"report_id"`
+	Version     int32              `json:"version"`
+	Slot        pgtype.Timestamptz `json:"slot"`
+	AskedBy     pgtype.Int8        `json:"asked_by"`
+	Status      string             `json:"status"`
+	Problem     string             `json:"problem"`
+	Tries       int32              `json:"tries"`
+	RowCount    pgtype.Int4        `json:"row_count"`
+	PeriodFrom  pgtype.Date        `json:"period_from"`
+	PeriodUntil pgtype.Date        `json:"period_until"`
+	FileName    string             `json:"file_name"`
+	FileSize    pgtype.Int8        `json:"file_size"`
+	StartedAt   pgtype.Timestamptz `json:"started_at"`
+	EndedAt     pgtype.Timestamptz `json:"ended_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type SavedReportSchedule struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	ReportID     int64              `json:"report_id"`
+	OwnerID      int64              `json:"owner_id"`
+	Every        string             `json:"every"`
+	Weekday      pgtype.Int4        `json:"weekday"`
+	MonthDay     pgtype.Int4        `json:"month_day"`
+	RunsAt       pgtype.Time        `json:"runs_at"`
+	Format       string             `json:"format"`
+	ByEmail      bool               `json:"by_email"`
+	ConnectionID pgtype.Int8        `json:"connection_id"`
+	Active       bool               `json:"active"`
+	Stopped      string             `json:"stopped"`
+	LastSlot     pgtype.Timestamptz `json:"last_slot"`
+	Version      int32              `json:"version"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
 type SavedReportVersion struct {
