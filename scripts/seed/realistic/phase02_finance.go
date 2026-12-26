@@ -96,7 +96,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 					parentID = &pid
 				} else {
 					var fetchedID int64
-					err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE code = $1`, a.parentCode).Scan(&fetchedID)
+					err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE code = $1 AND (company_id IS NULL OR company_id IN `+ours+`)`, a.parentCode).Scan(&fetchedID)
 					if err != nil {
 						return fmt.Errorf("lookup parent account %q: %w", a.parentCode, err)
 					}

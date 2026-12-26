@@ -242,17 +242,32 @@ func (r *Repository) approversNow(ctx context.Context, tx pgx.Tx, req Request) (
 	// Nobody is left whom the policy means. Somebody may have been named instead, see NameStandIn. Whoever named them
 	// does not decide, also not for them while they are away, and neither does the requester, whatever the policy says:
 	// it allows that only to those whom it names itself.
-	var instead, namedBy int64
-	err = tx.QueryRow(ctx, `SELECT user_id,named_by FROM approval_stand_ins WHERE request_id=$1 AND step_order=$2`, req.ID, req.CurrentStep).Scan(&instead, &namedBy)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, !policy.AllowRequester, nil
-	}
+	rows, err = tx.Query(ctx, `SELECT user_id,named_by FROM approval_stand_ins WHERE request_id=$1 AND step_order=$2 ORDER BY user_id`, req.ID, req.CurrentStep)
 	if err != nil {
 		return nil, false, err
 	}
-	step.ApproverUserID, step.ApproverRoleID, step.ApproverManager, policy.AllowRequester = &instead, nil, false, false
-	people, err = r.approvers(ctx, tx, policy, step, in, append(spoken, namedBy))
-	return people, true, err
+	var named, namers []int64
+	var instead, namedBy int64
+	if _, err := pgx.ForEachRow(rows, []any{&instead, &namedBy}, func() error {
+		named, namers = append(named, instead), append(namers, namedBy)
+		return nil
+	}); err != nil {
+		return nil, false, err
+	}
+	// Two cannot let each other in either: whoever has named somebody for this step decides nothing in it.
+	policy.AllowRequester = false
+	for i := range named {
+		found, err := r.approvers(ctx, tx, policy, PolicyStep{ApproverUserID: &named[i]}, in, slices.Concat(spoken, namers))
+		if err != nil {
+			return nil, false, err
+		}
+		for _, p := range found {
+			if !slices.ContainsFunc(people, func(known resolvedUser) bool { return known.userID == p.userID }) {
+				people = append(people, p)
+			}
+		}
+	}
+	return people, true, nil
 }
 
 func (r *Repository) assigneesForStep(ctx context.Context, requestID int64, step int) []int64 {
@@ -587,7 +602,7 @@ func (r *Repository) NameStandIn(ctx context.Context, companyID, requestID, user
 			return ErrOwnStandIn
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO approval_stand_ins(request_id,step_order,user_id,named_by,reason) VALUES($1,$2,$3,$4,$5)
-			ON CONFLICT(request_id,step_order) DO UPDATE SET user_id=EXCLUDED.user_id,named_by=EXCLUDED.named_by,reason=EXCLUDED.reason,created_at=NOW()`, requestID, req.CurrentStep, userID, actorID, reason); err != nil {
+			ON CONFLICT(request_id,step_order,user_id) DO UPDATE SET named_by=EXCLUDED.named_by,reason=EXCLUDED.reason,created_at=NOW()`, requestID, req.CurrentStep, userID, actorID, reason); err != nil {
 			return err
 		}
 		if people, _, err = r.approversNow(ctx, tx, req); err != nil {

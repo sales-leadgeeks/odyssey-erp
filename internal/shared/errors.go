@@ -3,8 +3,11 @@ package shared
 import (
 	"errors"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ============================================================================
@@ -96,6 +99,9 @@ func RegisterUserSafeMessage(sentinel error, message string) {
 	userSafeMessages[sentinel] = message
 }
 
+// typedKey finds the constraints on what people type: codes, numbers and the like.
+var typedKey = regexp.MustCompile(`_(code|sku|number|doc_number|name|email|license_plate|vin|license_number)(_company)?_(key|idx|uniq)$|_code_company$`)
+
 // UserSafeMessage returns a user-friendly error message.
 // It maps known sentinel errors to safe messages and returns a generic
 // message for unknown errors to prevent leaking internal details.
@@ -117,9 +123,10 @@ func UserSafeMessage(err error) string {
 		}
 	}
 
-	// The database refuses a second row with the same code or number. That is no secret, and somebody can do something about it.
-	var refused interface{ SQLState() string }
-	if errors.As(err, &refused) && refused.SQLState() == "23505" {
+	// The database refuses a second row with the same code or number. That is no secret, and somebody can do something
+	// about it. Constraints on anything else are not about what they typed.
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) && refused.Code == "23505" && typedKey.MatchString(refused.ConstraintName) {
 		return "Kode atau nomor ini sudah dipakai / This code or number is already used"
 	}
 

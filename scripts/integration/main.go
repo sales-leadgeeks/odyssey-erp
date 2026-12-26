@@ -42,6 +42,9 @@ var liveServerTests = regexp.MustCompile(`^(TestRegressionFlow|TestVisual\w*)$`)
 // several companies with records of every module.
 var realisticTests = regexp.MustCompile(`^TestRealistic`)
 
+// unseededPackages fill a database themselves: they start on one that is migrated and empty.
+var unseededPackages = map[string]bool{"./scripts/seed/staging": true}
+
 // dbPrefix names this run's databases, so two runs can share a server.
 var dbPrefix = fmt.Sprintf("odyssey_itest_%d_", os.Getpid())
 
@@ -115,7 +118,11 @@ func execute(ctx context.Context, run string, shardCount int, logDir string) err
 				plain = append(plain, name)
 			}
 		}
-		work = append(work, split(pkg, "template", plain, shardCount)...)
+		data := "template"
+		if unseededPackages[pkg] {
+			data = "empty"
+		}
+		work = append(work, split(pkg, data, plain, shardCount)...)
 		work = append(work, split(pkg, "realistic", realistic, shardCount)...)
 	}
 	if total == 0 {
@@ -133,7 +140,16 @@ func execute(ctx context.Context, run string, shardCount int, logDir string) err
 		return err
 	}
 	defer drop(ctx, admin, template)
-	if err := prepare(ctx, withDatabase(target, template), "migrate-up", "seed", "seed-phase4"); err != nil {
+	if err := prepare(ctx, withDatabase(target, template), "migrate-up"); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(work, func(s *shard) bool { return s.data == "empty" }) {
+		if err := recreate(ctx, admin, dbPrefix+"empty", template); err != nil {
+			return err
+		}
+		defer drop(ctx, admin, dbPrefix+"empty")
+	}
+	if err := prepare(ctx, withDatabase(target, template), "seed", "seed-phase4"); err != nil {
 		return err
 	}
 	if slices.ContainsFunc(work, func(s *shard) bool { return s.data == "realistic" }) {
@@ -272,7 +288,7 @@ func (s *shard) run(ctx context.Context, bin, dsn string) error {
 // testEnv points the suites at their clone and away from any real service.
 func testEnv(dsn string) []string {
 	// PGTZ gives the pools that suites open themselves the calendar that those of the program have (internal/platform/db).
-	return append(os.Environ(), "PG_DSN="+dsn, "PGTZ=Asia/Jakarta", "ODYSSEY_PG_DSN=", "ODYSSEY_TEST_MODE=1", "GOTENBERG_URL=http://127.0.0.1:0", "ODYSSEY_E2E_URL=")
+	return append(os.Environ(), "PG_DSN="+dsn, "STAGING_SEED_PG_DSN="+dsn, "PGTZ=Asia/Jakarta", "ODYSSEY_PG_DSN=", "ODYSSEY_TEST_MODE=1", "GOTENBERG_URL=http://127.0.0.1:0", "ODYSSEY_E2E_URL=")
 }
 
 func prepare(ctx context.Context, dsn string, targets ...string) error {

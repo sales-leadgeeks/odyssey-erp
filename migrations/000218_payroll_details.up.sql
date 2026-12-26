@@ -30,7 +30,7 @@ CREATE TABLE payroll_former_employers (
 );
 
 -- Who decides a step of a request that nobody else can decide any more, such as after the only person that the policy
--- names has left. Whoever names them is somebody else.
+-- names has left. Whoever names them is somebody else, and names nobody whom they then stand in for.
 CREATE TABLE approval_stand_ins (
     request_id BIGINT NOT NULL REFERENCES approval_requests (id) ON DELETE CASCADE,
     step_order INTEGER NOT NULL,
@@ -38,7 +38,7 @@ CREATE TABLE approval_stand_ins (
     named_by BIGINT NOT NULL REFERENCES users (id) ON DELETE RESTRICT,
     reason TEXT NOT NULL CHECK (reason <> ''),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (request_id, step_order),
+    PRIMARY KEY (request_id, step_order, user_id),
     CHECK (user_id <> named_by)
 );
 

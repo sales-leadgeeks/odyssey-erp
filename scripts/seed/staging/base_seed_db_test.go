@@ -1,3 +1,5 @@
+//go:build integration
+
 package main
 
 import (
@@ -21,7 +23,8 @@ import (
 // is a postgres:// URL for a loopback Postgres that holds a database which is
 // fully migrated (migration 000124) but NOT seeded. Every test gets its own
 // throwaway copy of that database (CREATE DATABASE ... TEMPLATE), so the
-// template is never written and tests cannot affect each other. They are
+// template is never written and tests cannot affect each other. "make
+// integration-test" runs them on such a database. They are
 // never meant for staging. A template migrated through 000142 (main/v0.11
 // line) is also accepted; see roleOneRevokeMigration.
 
@@ -469,45 +472,33 @@ func TestBaseSeedDBRefusesRowsOutsideExpectedScope(t *testing.T) {
 		unchangedSQL, unchangedWant string
 	}{
 		{
-			name: "branch code owned by another company",
+			name: "warehouse code in another branch of the company",
 			plant: func(t *testing.T, d *baseTestDB) {
-				d.exec(t, plantCompanyX)
-				d.exec(t, `INSERT INTO branches (company_id, code, name) SELECT id, 'HQ-JKT', 'Not ours' FROM companies WHERE code = 'X-OTHER'`)
-			},
-			wantErr:      "branch_primary (branches) already exists",
-			unchangedSQL: `SELECT c.code FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.code = 'HQ-JKT'`, unchangedWant: "X-OTHER",
-		},
-		{
-			name: "warehouse code owned by another branch",
-			plant: func(t *testing.T, d *baseTestDB) {
-				d.exec(t, plantCompanyX)
-				d.exec(t, `INSERT INTO branches (company_id, code, name) SELECT id, 'X-BR', 'X branch' FROM companies WHERE code = 'X-OTHER'`)
+				d.exec(t, plantODY01)
+				d.exec(t, `INSERT INTO branches (company_id, code, name) SELECT id, 'X-BR', 'X branch' FROM companies WHERE code = 'ODY-01'`)
 				d.exec(t, `INSERT INTO warehouses (branch_id, code, name) SELECT id, 'WH-JKT-01', 'Not ours' FROM branches WHERE code = 'X-BR'`)
 			},
-			wantErr:      "warehouse_primary (warehouses) already exists",
+			wantErr:      "the company has a warehouse WH-JKT-01 already",
 			unchangedSQL: `SELECT b.code FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.code = 'WH-JKT-01'`, unchangedWant: "X-BR",
 		},
 		{
-			name: "supplier code owned by another company",
+			name: "supplier code that all companies share",
 			plant: func(t *testing.T, d *baseTestDB) {
-				d.exec(t, plantCompanyX)
-				d.exec(t, `INSERT INTO suppliers (code, name, company_id) SELECT 'SUPP-STG-01', 'Not ours', id FROM companies WHERE code = 'X-OTHER'`)
+				d.exec(t, `INSERT INTO suppliers (code, name) VALUES ('SUPP-STG-01', 'Not ours')`)
 			},
-			wantErr:      "supplier_primary (suppliers) already exists",
-			unchangedSQL: `SELECT c.code FROM suppliers s JOIN companies c ON c.id = s.company_id WHERE s.code = 'SUPP-STG-01'`, unchangedWant: "X-OTHER",
+			wantErr:      "code SUPP-STG-01 is shared by all companies",
+			unchangedSQL: `SELECT COALESCE(company_id::text, 'NULL') FROM suppliers WHERE code = 'SUPP-STG-01'`, unchangedWant: "NULL",
 		},
 		{
-			name: "product sku owned by another company",
+			name: "product sku that all companies share",
 			plant: func(t *testing.T, d *baseTestDB) {
-				d.exec(t, plantCompanyX)
-				d.exec(t, `INSERT INTO categories (code, name, company_id) SELECT 'X-CAT', 'X cat', id FROM companies WHERE code = 'X-OTHER'`)
+				d.exec(t, `INSERT INTO categories (code, name) VALUES ('X-CAT', 'X cat')`)
 				d.exec(t, `INSERT INTO units (code, name) VALUES ('XU', 'X unit')`)
-				d.exec(t, `INSERT INTO products (sku, name, category_id, unit_id, price, company_id)
-					SELECT 'PROD-STG-01', 'Not ours', (SELECT id FROM categories WHERE code = 'X-CAT'), (SELECT id FROM units WHERE code = 'XU'), 1, id
-					FROM companies WHERE code = 'X-OTHER'`)
+				d.exec(t, `INSERT INTO products (sku, name, category_id, unit_id, price)
+					SELECT 'PROD-STG-01', 'Not ours', (SELECT id FROM categories WHERE code = 'X-CAT'), (SELECT id FROM units WHERE code = 'XU'), 1`)
 			},
-			wantErr:      "product (products) already exists",
-			unchangedSQL: `SELECT c.code FROM products p JOIN companies c ON c.id = p.company_id WHERE p.sku = 'PROD-STG-01'`, unchangedWant: "X-OTHER",
+			wantErr:      "code PROD-STG-01 is shared by all companies",
+			unchangedSQL: `SELECT COALESCE(company_id::text, 'NULL') FROM products WHERE sku = 'PROD-STG-01'`, unchangedWant: "NULL",
 		},
 		{
 			name: "company code with a different identity",
@@ -582,6 +573,33 @@ func TestBaseSeedDBRefusesRowsOutsideExpectedScope(t *testing.T) {
 				t.Fatalf("planted row changed: got %q, want %q", got, tc.unchangedWant)
 			}
 		})
+	}
+}
+
+// Another company may use the same codes: the seeder makes its own rows, finds
+// them again, and leaves the others alone.
+func TestBaseSeedDBLeavesTheSameCodesOfAnotherCompanyAlone(t *testing.T) {
+	d := newBaseTestDB(t)
+	d.exec(t, `INSERT INTO companies (code, name) VALUES ('X-OTHER', 'Another Tenant')`)
+	d.exec(t, `INSERT INTO branches (company_id, code, name) SELECT id, 'HQ-JKT', 'Not ours' FROM companies WHERE code = 'X-OTHER'`)
+	d.exec(t, `INSERT INTO warehouses (branch_id, code, name) SELECT id, 'WH-JKT-01', 'Not ours' FROM branches`)
+	d.exec(t, `INSERT INTO suppliers (code, name, company_id) SELECT 'SUPP-STG-01', 'Not ours', id FROM companies`)
+	d.exec(t, `INSERT INTO categories (code, name, company_id) SELECT 'X-CAT', 'X cat', id FROM companies`)
+	d.exec(t, `INSERT INTO units (code, name) VALUES ('XU', 'X unit')`)
+	d.exec(t, `INSERT INTO products (sku, name, category_id, unit_id, price, company_id)
+		SELECT 'PROD-STG-01', 'Not ours', (SELECT id FROM categories WHERE code = 'X-CAT'), (SELECT id FROM units WHERE code = 'XU'), 1, id FROM companies`)
+	const theirs = `SELECT (SELECT COUNT(*) FROM branches WHERE name = 'Not ours') || ' ' || (SELECT COUNT(*) FROM warehouses WHERE name = 'Not ours') || ' ' ||
+		(SELECT COUNT(*) FROM suppliers WHERE name = 'Not ours') || ' ' || (SELECT COUNT(*) FROM products WHERE name = 'Not ours')`
+	for range 2 {
+		if _, err := runBaseSeed(context.Background(), d.opts()); err != nil {
+			t.Fatal(err)
+		}
+		if got := d.scalar(t, theirs); got != "1 1 1 1" {
+			t.Fatalf("rows of the other company = %s", got)
+		}
+		if got := d.scalar(t, `SELECT COUNT(*)::text FROM branches WHERE code = 'HQ-JKT'`); got != "2" {
+			t.Fatalf("branches HQ-JKT = %s, want one of each company", got)
+		}
 	}
 }
 

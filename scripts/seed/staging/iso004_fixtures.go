@@ -87,8 +87,8 @@ var iso004BaseQueries = []struct {
 }{
 	{Name: "company_a", What: "company " + iso004CompanyACode, SQL: `SELECT id FROM companies WHERE code = $1`, Args: func(string) []any { return []any{iso004CompanyACode} }},
 	{Name: "company_b", What: "company " + iso004CompanyBCode, SQL: `SELECT id FROM companies WHERE code = $1`, Args: func(string) []any { return []any{iso004CompanyBCode} }},
-	{Name: "branch_a", What: "branch " + iso004BranchACode, SQL: `SELECT id FROM branches WHERE code = $1`, Args: func(string) []any { return []any{iso004BranchACode} }},
-	{Name: "branch_b", What: "branch " + iso004BranchBCode, SQL: `SELECT id FROM branches WHERE code = $1`, Args: func(string) []any { return []any{iso004BranchBCode} }},
+	{Name: "branch_a", What: "branch " + iso004BranchACode, SQL: `SELECT b.id FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.code = $1 AND c.code = $2`, Args: func(string) []any { return []any{iso004BranchACode, iso004CompanyACode} }},
+	{Name: "branch_b", What: "branch " + iso004BranchBCode, SQL: `SELECT b.id FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.code = $1 AND c.code = $2`, Args: func(string) []any { return []any{iso004BranchBCode, iso004CompanyBCode} }},
 	{Name: "admin_a", What: "admin user (STAGING_CERT_ADMIN_EMAIL)", SQL: `SELECT id FROM users WHERE email = $1`, Args: func(e string) []any { return []any{e} }},
 	{Name: "unit", What: "unit " + iso004UnitCode, SQL: `SELECT id FROM units WHERE code = $1`, Args: func(string) []any { return []any{iso004UnitCode} }},
 }

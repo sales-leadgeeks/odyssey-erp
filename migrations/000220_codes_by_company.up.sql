@@ -18,8 +18,9 @@ ALTER TABLE vehicles DROP CONSTRAINT vehicles_license_plate_key, ADD CONSTRAINT 
 ALTER TABLE vehicles DROP CONSTRAINT vehicles_vin_key, ADD CONSTRAINT vehicles_vin_key UNIQUE (vin, company_id);
 ALTER TABLE drivers DROP CONSTRAINT drivers_license_number_key, ADD CONSTRAINT drivers_license_number_key UNIQUE (license_number, company_id);
 
--- keep_code_apart(column, constraint) refuses a code that is shared and a company's at once. Whoever stores one waits for
--- whoever stores the same at that moment, as at a unique index.
+-- keep_code_apart(column, constraint) refuses a code that is shared and a company's at once. Companies do not wait for
+-- each other: only whoever stores something shared waits for all others, and they for them. That is one lock for each
+-- table, however many rows somebody stores at once.
 CREATE FUNCTION keep_code_apart() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
     code TEXT := to_jsonb(NEW) ->> TG_ARGV[0];
@@ -28,7 +29,11 @@ BEGIN
     IF code IS NULL THEN
         RETURN NEW;
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended(TG_TABLE_NAME || ':' || code, 0));
+    IF NEW.company_id IS NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('code:' || TG_TABLE_NAME, 0));
+    ELSE
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended('code:' || TG_TABLE_NAME, 0));
+    END IF;
     EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I WHERE %I = $1 AND id <> $2 AND (company_id IS NULL) <> ($3 IS NULL))', TG_TABLE_NAME, TG_ARGV[0]) INTO taken USING code, NEW.id, NEW.company_id;
     IF taken THEN
         RAISE EXCEPTION 'code % is shared by all companies, or one of them has it', code USING ERRCODE = 'unique_violation', CONSTRAINT = TG_ARGV[1], TABLE = TG_TABLE_NAME;
@@ -41,14 +46,15 @@ CREATE TRIGGER categories_code_apart BEFORE INSERT OR UPDATE OF code, company_id
 CREATE TRIGGER suppliers_code_apart BEFORE INSERT OR UPDATE OF code, company_id ON suppliers FOR EACH ROW EXECUTE FUNCTION keep_code_apart('code', 'suppliers_code_key');
 CREATE TRIGGER products_sku_apart BEFORE INSERT OR UPDATE OF sku, company_id ON products FOR EACH ROW EXECUTE FUNCTION keep_code_apart('sku', 'products_sku_key');
 
--- A warehouse belongs to a branch, and its code is unique in the company of that.
+-- A warehouse belongs to a branch, and its code is unique in the company of that. The constraint sees to the same branch,
+-- so that ON CONFLICT works there; this trigger, which runs before it, to the others.
 CREATE FUNCTION keep_warehouse_code_apart() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
     company BIGINT;
 BEGIN
     SELECT b.company_id INTO company FROM branches b WHERE b.id = NEW.branch_id;
-    PERFORM pg_advisory_xact_lock(hashtextextended('warehouses:' || NEW.code, COALESCE(company, 0)));
-    IF EXISTS (SELECT 1 FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.code = NEW.code AND w.id <> NEW.id AND b.company_id = company) THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('code:warehouses', COALESCE(company, 0)));
+    IF EXISTS (SELECT 1 FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.code = NEW.code AND w.id <> NEW.id AND w.branch_id <> NEW.branch_id AND b.company_id = company) THEN
         RAISE EXCEPTION 'the company has a warehouse % already', NEW.code USING ERRCODE = 'unique_violation', CONSTRAINT = 'warehouses_code_key', TABLE = 'warehouses';
     END IF;
     RETURN NEW;

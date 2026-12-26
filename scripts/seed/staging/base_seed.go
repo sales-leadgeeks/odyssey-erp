@@ -496,14 +496,13 @@ func seedStagingFixtures(ctx context.Context, pool *pgxpool.Pool, creds baseCred
 		return nil, err
 	}
 
-	// 3. Branches. branches.code is globally unique, so an existing code must
-	// already belong to the expected company.
+	// 3. Branches. A code is unique in its company; another company may use it too.
 	primaryBranchID, err := s.mustEnsure(ctx, baseFixture{
 		Name: "branch_primary", Table: "branches",
 		Insert:     `INSERT INTO branches (company_id, code, name, address) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id`,
 		InsertArgs: []any{primaryCompanyID, baseBranchCode, "Kantor Pusat Jakarta", "Jl. Sudirman No. 100, Jakarta"},
-		Lookup:     `SELECT id, 'company:' || company_id FROM branches WHERE code = $1`,
-		LookupArgs: []any{baseBranchCode},
+		Lookup:     `SELECT id, 'company:' || company_id FROM branches WHERE code = $1 AND company_id = $2`,
+		LookupArgs: []any{baseBranchCode, primaryCompanyID},
 		Want:       companyState(primaryCompanyID),
 	})
 	if err != nil {
@@ -513,22 +512,22 @@ func seedStagingFixtures(ctx context.Context, pool *pgxpool.Pool, creds baseCred
 		Name: "branch_other", Table: "branches",
 		Insert:     `INSERT INTO branches (company_id, code, name, address) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id`,
 		InsertArgs: []any{otherCompanyID, baseOtherBranchCode, "Kantor Bandung", "Jl. Asia Afrika No. 50, Bandung"},
-		Lookup:     `SELECT id, 'company:' || company_id FROM branches WHERE code = $1`,
-		LookupArgs: []any{baseOtherBranchCode},
+		Lookup:     `SELECT id, 'company:' || company_id FROM branches WHERE code = $1 AND company_id = $2`,
+		LookupArgs: []any{baseOtherBranchCode, otherCompanyID},
 		Want:       companyState(otherCompanyID),
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	// 4. Warehouse. warehouses.code is globally unique; its company is the
-	// company of its branch.
+	// 4. Warehouse. Its company is the company of its branch, and its code is
+	// unique there.
 	warehouseID, err := s.mustEnsure(ctx, baseFixture{
 		Name: "warehouse_primary", Table: "warehouses",
 		Insert:     `INSERT INTO warehouses (branch_id, code, name, address) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id`,
 		InsertArgs: []any{primaryBranchID, baseWarehouseCode, "Gudang Jakarta Pusat", "Jl. Industri No. 1, Jakarta"},
-		Lookup:     `SELECT id, 'branch:' || branch_id FROM warehouses WHERE code = $1`,
-		LookupArgs: []any{baseWarehouseCode},
+		Lookup:     `SELECT w.id, 'branch:' || w.branch_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.code = $1 AND b.company_id = $2`,
+		LookupArgs: []any{baseWarehouseCode, primaryCompanyID},
 		Want:       fmt.Sprintf("branch:%d", primaryBranchID),
 	})
 	if err != nil {
@@ -536,7 +535,7 @@ func seedStagingFixtures(ctx context.Context, pool *pgxpool.Pool, creds baseCred
 	}
 
 	// 5. Master data. Units are global reference data; categories and
-	// products are company scoped but keyed by a globally unique code/sku.
+	// products belong to the company; a shared one with the same code is refused.
 	unitID, err := s.mustEnsure(ctx, baseFixture{
 		Name: "unit", Table: "units",
 		Insert:     `INSERT INTO units (code, name) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id`,
@@ -552,8 +551,8 @@ func seedStagingFixtures(ctx context.Context, pool *pgxpool.Pool, creds baseCred
 		Name: "category", Table: "categories",
 		Insert:     `INSERT INTO categories (code, name, company_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id`,
 		InsertArgs: []any{baseCategoryCode, "General Category", primaryCompanyID},
-		Lookup:     `SELECT id, 'company:' || COALESCE(company_id::text, 'NULL') FROM categories WHERE code = $1`,
-		LookupArgs: []any{baseCategoryCode},
+		Lookup:     `SELECT id, 'company:' || COALESCE(company_id::text, 'NULL') FROM categories WHERE code = $1 AND (company_id = $2 OR company_id IS NULL)`,
+		LookupArgs: []any{baseCategoryCode, primaryCompanyID},
 		Want:       companyState(primaryCompanyID),
 	})
 	if err != nil {
@@ -565,8 +564,8 @@ func seedStagingFixtures(ctx context.Context, pool *pgxpool.Pool, creds baseCred
 		InsertArgs: []any{baseProductSKU, "v0.10 Certification Product", categoryID, unitID, primaryCompanyID},
 		Lookup: `SELECT id, 'company:' || COALESCE(company_id::text, 'NULL') ||
 			CASE WHEN is_active AND deleted_at IS NULL THEN '' ELSE ' inactive' END
-			FROM products WHERE sku = $1`,
-		LookupArgs: []any{baseProductSKU},
+			FROM products WHERE sku = $1 AND (company_id = $2 OR company_id IS NULL)`,
+		LookupArgs: []any{baseProductSKU, primaryCompanyID},
 		Want:       companyState(primaryCompanyID),
 	})
 	if err != nil {
@@ -614,8 +613,8 @@ func seedStagingFixtures(ctx context.Context, pool *pgxpool.Pool, creds baseCred
 		InsertArgs: []any{baseSupplierCode, "PT Pemasok Sertifikasi Staging", "081234567891", "supplier.staging@odyssey.local", "Jl. Pemasok No. 1", primaryCompanyID, baseSupplierTaxID},
 		Lookup: `SELECT id, 'company:' || COALESCE(company_id::text, 'NULL') || CASE WHEN is_active THEN '' ELSE ' inactive' END
 				|| CASE WHEN tax_id = '' THEN ' without tax_id' ELSE '' END
-			FROM suppliers WHERE code = $1`,
-		LookupArgs: []any{baseSupplierCode},
+			FROM suppliers WHERE code = $1 AND (company_id = $2 OR company_id IS NULL)`,
+		LookupArgs: []any{baseSupplierCode, primaryCompanyID},
 		Want:       companyState(primaryCompanyID),
 	})
 	if err != nil {

@@ -33,11 +33,13 @@ func TestRegisterUserSafeMessage(t *testing.T) {
 }
 
 func TestACodeThatIsTakenSaysSo(t *testing.T) {
-	taken := fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23505", Message: "duplicate key value violates unique constraint \"suppliers_code_key\""})
+	taken := fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23505", ConstraintName: "suppliers_code_key", Message: "duplicate key value violates unique constraint \"suppliers_code_key\""})
 	if got := UserSafeMessage(taken); !strings.Contains(got, "already used") || strings.Contains(got, "suppliers") {
 		t.Fatalf("UserSafeMessage() = %q", got)
 	}
-	if got := UserSafeMessage(&pgconn.PgError{Code: "23503"}); strings.Contains(got, "already used") {
-		t.Fatalf("UserSafeMessage() = %q", got)
+	for _, other := range []*pgconn.PgError{{Code: "23503", ConstraintName: "x_code_key"}, {Code: "23505", ConstraintName: "payroll_payments_one"}} {
+		if got := UserSafeMessage(other); strings.Contains(got, "already used") {
+			t.Fatalf("UserSafeMessage(%v) = %q", other, got)
+		}
 	}
 }

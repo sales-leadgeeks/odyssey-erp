@@ -113,10 +113,13 @@ func LookupCompanyID(ctx context.Context, tx pgx.Tx, code string) (int64, error)
 	return id, nil
 }
 
+// ours are the companies of this seed: another one may use the same codes.
+const ours = `(SELECT id FROM companies WHERE code IN ('NTP-HQ', 'NDM-SUB'))`
+
 // LookupBranchID finds a branch ID by its code.
 func LookupBranchID(ctx context.Context, tx pgx.Tx, code string) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM branches WHERE code = $1`, code).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM branches WHERE code = $1 AND company_id IN `+ours, code).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("lookup branch %q: %w", code, err)
 	}
@@ -126,7 +129,7 @@ func LookupBranchID(ctx context.Context, tx pgx.Tx, code string) (int64, error) 
 // LookupWarehouseID finds a warehouse ID by its code.
 func LookupWarehouseID(ctx context.Context, tx pgx.Tx, code string) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM warehouses WHERE code = $1`, code).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT w.id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.code = $1 AND b.company_id IN `+ours, code).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("lookup warehouse %q: %w", code, err)
 	}
@@ -146,7 +149,7 @@ func LookupUserID(ctx context.Context, tx pgx.Tx, email string) (int64, error) {
 // LookupAccountID finds an account ID by account code.
 func LookupAccountID(ctx context.Context, tx pgx.Tx, code string) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE code = $1`, code).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE code = $1 AND (company_id IS NULL OR company_id IN `+ours+`)`, code).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("lookup account %q: %w", code, err)
 	}
@@ -156,7 +159,7 @@ func LookupAccountID(ctx context.Context, tx pgx.Tx, code string) (int64, error)
 // LookupProductID finds a product ID by SKU.
 func LookupProductID(ctx context.Context, tx pgx.Tx, sku string) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM products WHERE sku = $1`, sku).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM products WHERE sku = $1 AND (company_id IS NULL OR company_id IN `+ours+`)`, sku).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("lookup product %q: %w", sku, err)
 	}
@@ -166,7 +169,7 @@ func LookupProductID(ctx context.Context, tx pgx.Tx, sku string) (int64, error) 
 // LookupSupplierID finds a supplier ID by code.
 func LookupSupplierID(ctx context.Context, tx pgx.Tx, code string) (int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM suppliers WHERE code = $1`, code).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM suppliers WHERE code = $1 AND (company_id IS NULL OR company_id IN `+ours+`)`, code).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("lookup supplier %q: %w", code, err)
 	}

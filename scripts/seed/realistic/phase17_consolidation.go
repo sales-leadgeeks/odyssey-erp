@@ -209,7 +209,7 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 
 		for localCode, grpCode := range localToGroupMap {
 			var localAccID int64
-			err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE code = $1 LIMIT 1`, localCode).Scan(&localAccID)
+			err := tx.QueryRow(ctx, `SELECT id FROM accounts WHERE code = $1 AND (company_id IS NULL OR company_id IN `+ours+`)`, localCode).Scan(&localAccID)
 			if err != nil {
 				continue // skip if account not in local COA
 			}

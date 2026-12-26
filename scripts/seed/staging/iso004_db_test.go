@@ -1,3 +1,5 @@
+//go:build integration
+
 package main
 
 import (
@@ -13,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// DB-backed tests for the --iso004 extension. They run only when
-// ISO004_PG_DSN points at a disposable, migrated, loopback Postgres that
+// DB-backed tests for the --iso004 extension. They run on a database of their
+// own like those of the base seeder, or when ISO004_PG_DSN points at one, on a disposable, migrated, loopback Postgres that
 // already holds the base staging prerequisites (companies ODY-01/ODY-02,
 // branches HQ-JKT/BR-BDG, the admin user, unit EA, classification
 // CONFIDENTIAL). They write fixture rows and are never meant for staging.
@@ -22,8 +24,12 @@ import (
 func iso004TestDB(t *testing.T) (string, iso004GuardInput) {
 	t.Helper()
 	dsn := os.Getenv("ISO004_PG_DSN")
-	if dsn == "" {
-		t.Skip("ISO004_PG_DSN not set; skipping DB-backed iso004 tests")
+	if dsn == "" { // a database of its own, with the base prerequisites
+		d := newBaseTestDB(t)
+		if _, err := runBaseSeed(context.Background(), d.opts()); err != nil {
+			t.Fatalf("base prerequisites: %v", err)
+		}
+		dsn = d.DSN
 	}
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
