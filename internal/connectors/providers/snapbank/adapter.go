@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -165,13 +166,14 @@ type answer struct {
 	Debits  entries `json:"totalDebitEntries"`
 }
 
-// entries is what the bank has, and not only gives. ASPI calls the number an int and shows a text; json.Number takes both.
+// entries is what the bank has, and not only gives. ASPI calls the number an int and shows a text.
 type entries struct {
-	Count json.Number `json:"numberOfEntries"`
+	Count json.RawMessage `json:"numberOfEntries"`
 }
 
-func (e entries) count() int64 {
-	n, _ := e.Count.Int64()
+// count is zero when the bank does not say, or not in a way that can be read.
+func (e entries) count() int {
+	n, _ := strconv.Atoi(strings.Trim(string(e.Count), `" `))
 	return n
 }
 
@@ -351,6 +353,7 @@ func (a *Adapter) pages(ctx context.Context, c Credentials, token, account strin
 		return problem(automation.ErrorPermanent, "", "the bank has more rows for "+first.Format(time.DateOnly)+" than it gives", errTooMany)
 	}
 	var rows []row
+	given := 0 // with those that are not wanted here
 	to, reached := last.AddDate(0, 0, 1).Add(-time.Second), last.AddDate(0, 0, 1)
 	if c.WholeDays {
 		to = last
@@ -365,6 +368,7 @@ func (a *Adapter) pages(ctx context.Context, c Credentials, token, account strin
 				return nil, problem(automation.ErrorPermanent, page.Code, "a row of the bank has no known "+err.Error(), nil)
 			}
 		}
+		given += len(page.Rows)
 		// The page before ended within the second that it had reached: that second is on this one, and whole.
 		rows = slices.DeleteFunc(rows, func(r row) bool { return r.at.Equal(reached) })
 		for _, r := range page.Rows {
@@ -375,7 +379,7 @@ func (a *Adapter) pages(ctx context.Context, c Credentials, token, account strin
 		if !strings.EqualFold(strings.TrimSpace(page.More), "Y") {
 			// BCA gives 9000 rows and does not say that there are more, other than by these numbers.
 			total := page.Credits.count() + page.Debits.count()
-			if total > int64(len(rows)) || total == 0 && len(page.Rows) >= mostRows {
+			if total > given || total == 0 && len(page.Rows) >= mostRows {
 				return nil, tooMany()
 			}
 			return rows, nil
