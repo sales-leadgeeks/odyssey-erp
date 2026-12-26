@@ -8,7 +8,11 @@
         <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/freight">Semua biaya / All charges</a>{{ if and $c.OrderID $d.Can.Orders (pathAllowed "GET /procurement/pos/{id}/trace") }}<a class="btn btn--secondary" href="/procurement/pos/{{ $c.OrderID }}/trace">Jejak pesanan / Trace of the order</a>{{ end }}{{ if and $d.Can.Manage (eq $stage "CALCULATED") }}<a class="btn btn--secondary" href="{{ $path }}/edit">Ubah / Edit</a>{{ end }}</div>
     </header>
     <div class="page-content">
-        {{ with $d.Waits }}<div class="alert alert--warning mb-6" role="status"><span>{{ . }}</span>{{ if $d.Can.Mapping }} <a href="/accounting/mappings">Pemetaan akun / Account mapping</a>{{ end }}</div>{{ end }}
+        {{ with $d.Waits }}<div class="alert alert--warning mb-6" role="status"><span>{{ . }}</span>{{ if $d.Can.Mapping }} <a href="/accounting/account-mappings">Pemetaan akun / Account mapping</a>{{ end }}</div>{{ end }}
+        {{ if or $d.SameBill $d.SameNumber }}<div class="alert alert--warning mb-6" role="status">
+            <p>Nomor tagihan ini juga dipakai di tempat lain. Periksa agar satu tagihan tidak dibukukan dua kali. / This bill number is in use elsewhere, too. See that one bill is not posted twice.</p>
+            <ul>{{ range $d.SameBill }}<li><a href="/logistics/freight/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ if .Goods }} <span data-verbatim>({{ .Goods }})</span>{{ end }}: <span>{{ formatCurrency .Currency .Amount }}</span> {{ template "partials/logistics/badge.html" .Stage }}</li>{{ end }}{{ range $d.SameNumber }}<li><span>Faktur pemasok / Supplier invoice</span> <span data-verbatim>{{ . }}</span></li>{{ end }}</ul>
+        </div>{{ end }}
         <section class="card p-4 mb-6"><dl class="form-grid">
             <div><dt class="form-label">Nilai tanpa pajak / Amount without tax</dt><dd><strong>{{ formatCurrency $c.Currency $c.Amount }}</strong>{{ if ne $c.TaxPct "0" }} <span class="text-muted">+ {{ formatQuantity $c.TaxPct }}%</span>{{ end }}</dd></div>
             <div><dt class="form-label">Asal nilai / Amount from</dt><dd><span>{{ template "partials/logistics/word.html" $c.Source }}</span>{{ if $c.TripID }} {{ if $d.Can.Trips }}<a href="/logistics/trips/{{ $c.TripID }}" data-verbatim>{{ $c.Trip }}</a>{{ else }}<span data-verbatim>{{ $c.Trip }}</span>{{ end }}{{ end }}{{ if $c.Document }} <span data-verbatim>{{ $c.Document }}</span>{{ end }}{{ if $c.DocumentDate }}, <span>{{ formatDatePtr $c.DocumentDate }}</span>{{ end }}</dd></div>

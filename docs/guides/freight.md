@@ -49,7 +49,8 @@ the last line takes the rest. Of each share
 - the rest, for goods that were sold or moved on, goes to `freight.difference`.
 
 The first goods in count as the first out, so what arrived later is what is still there. Goods
-that a customer has sent back do not count as later. The average cost has four decimals. What
+that a customer has sent back do not count as later. Goods without a movement on a stock card never
+came to the stock, so nothing of them is there. The average cost has four decimals. What
 that rounds off goes to `freight.difference` as well, so stock and ledger change by the same
 amount.
 
@@ -59,9 +60,15 @@ rate of the day.
 
 ### Undoing
 
-With a reason, as long as no invoice names the charge. The whole amount is taken back, in the
-accounts in which it was posted: from the stock for the goods that are still there, and from
-`freight.difference` for the others. Afterwards it can be changed, posted again or set aside.
+With a reason, as long as no invoice names the charge. The whole amount is taken back in the
+accounts in which it was posted, and the goods cost what they would have cost without the charge.
+
+Posting raised the average cost of all stock of the product in that warehouse. From then on goods
+that leave take their part of the freight with them, goods that come back bring it, and a transfer
+takes it to another warehouse. Undoing follows this along the stock cards and takes out what is
+left, wherever it is. What has left with a sale comes out of `freight.difference`, and so does what
+is on its way between two warehouses at that moment or was used in production. Afterwards the charge
+can be changed, posted again or set aside.
 
 ## The bill of the carrier
 
@@ -71,6 +78,13 @@ with its tax. It can be for several charges of that supplier in one currency. It
 differ, somebody has to accept the difference. Posting the invoice clears `freight.accrued` by what
 waits there, and what the bill is more or less goes to `freight.difference`; the value of the stock
 stays as it is. Voiding the invoice opens the charges again.
+
+A number of a bill that the same supplier has on another charge or invoice is named when a charge is
+saved, and on the pages of all its charges. This is a warning: one bill can be for several charges.
+Nothing is refused, so look at it before posting.
+
+The page that traces an order shows of each charge what the goods of that order took of it, in the
+amounts that were posted and billed and in the difference.
 
 ## Rate cards
 

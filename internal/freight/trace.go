@@ -85,23 +85,40 @@ type TracePayment struct {
 	Currency, Amount        string
 }
 
+// TraceCharge is a charge with what the goods of the order have taken of it. It can be for goods of other orders as well.
+type TraceCharge struct {
+	Charge
+	here, before string // of the posted amount: the shares of this order, and those of orders with a lower id
+}
+
+// Part is what an amount of the whole charge is for this order. The parts of all orders add up to that amount.
+func (c TraceCharge) Part(whole string) string {
+	base := decimal(c.Base)
+	if base.IsZero() {
+		return whole
+	}
+	upTo := func(share fx.Decimal) fx.Decimal { return decimal(whole).Mul(share).Div(base).Round(2) }
+	before := decimal(c.before)
+	return money(upTo(before.Add(decimal(c.here))).Sub(upTo(before)))
+}
+
 // Trace is an order with all that.
 type Trace struct {
 	Order    TraceOrder
 	Receipts []TraceReceipt
 	Goods    []TraceGood
-	Charges  []Charge
+	Charges  []TraceCharge
 	Invoices []TraceInvoice
 	Payments []TracePayment
 	Missing  []string // in Indonesian and English
 }
 
-// FreightDifference is what carriers have billed more than was expected of the charges, or less.
+// FreightDifference is what carriers have billed more for this order than was expected, or less.
 func (t Trace) FreightDifference() string {
 	var sum fx.Decimal
 	for _, c := range t.Charges {
 		if stage := c.Stage(); stage == "INVOICED" || stage == "PAID" {
-			sum = sum.Add(decimal(c.Difference()))
+			sum = sum.Add(decimal(c.Part(c.Difference())))
 		}
 	}
 	return money(sum)
@@ -133,20 +150,45 @@ func (s *Charges) Trace(ctx context.Context, company, order int64) (t Trace, err
 			LEFT JOIN LATERAL (SELECT SUM(a.amount) AS amount,SUM(a.in_stock) AS in_stock FROM freight_allocations a WHERE a.grn_line_id=l.id) a ON TRUE WHERE g.po_id=$2 AND g.status='POSTED') v ON TRUE ORDER BY f.line`, company, order); err != nil {
 		return t, err
 	}
-	if t.Charges, err = s.OfOrder(ctx, company, order); err != nil {
+	list, err := s.OfOrder(ctx, company, order)
+	if err != nil {
 		return t, err
 	}
-	charges, invoices := make([]int64, len(t.Charges)), []int64{}
-	for i, c := range t.Charges {
+	charges, invoices := make([]int64, len(list)), []int64{}
+	for i, c := range list {
 		charges[i] = c.ID
+	}
+	parts, err := many[struct {
+		ID           int64
+		Here, Before string
+	}](ctx, s.pool, `SELECT a.charge_id,COALESCE(SUM(a.amount) FILTER (WHERE g.po_id=$2),0)::text,COALESCE(SUM(a.amount) FILTER (WHERE g.po_id<$2),0)::text
+		FROM freight_allocations a JOIN grn_lines l ON l.id=a.grn_line_id JOIN grns g ON g.id=l.grn_id WHERE a.company_id=$1 AND a.charge_id=ANY($3) GROUP BY 1`, company, order, charges)
+	if err != nil {
+		return t, err
+	}
+	billed := map[int64]fx.Decimal{} // by an invoice for this order
+	for _, c := range list {
+		charge := TraceCharge{Charge: c}
+		for _, part := range parts {
+			if part.ID == c.ID {
+				charge.here, charge.before = part.Here, part.Before
+			}
+		}
+		if c.InvoiceID != 0 {
+			billed[c.InvoiceID] = billed[c.InvoiceID].Add(decimal(charge.Part(c.Billed)))
+		}
+		t.Charges = append(t.Charges, charge)
 	}
 	if t.Invoices, err = many[TraceInvoice](ctx, s.pool, `SELECT i.id,f.net IS NOT NULL,i.number,COALESCE(i.supplier_document_number,''),COALESCE(s.name,''),i.status,i.currency,COALESCE(i.posted_at,i.created_at),i.total::text,CASE WHEN i.status='DRAFT' THEN i.total ELSE b.balance END::text,COALESCE(f.net,ROUND(i.subtotal*COALESCE(i.fx_rate,1),2))::text
 		FROM ap_invoices i JOIN v_ap_invoice_balance b ON b.id=i.id LEFT JOIN suppliers s ON s.id=i.supplier_id LEFT JOIN LATERAL (SELECT SUM(ROUND(l.subtotal*COALESCE(i.fx_rate,1),2)) AS net FROM ap_invoice_lines l WHERE l.ap_invoice_id=i.id AND l.freight_charge_id=ANY($3)) f ON TRUE
 		WHERE i.company_id=$1 AND i.status<>'VOID' AND (f.net IS NOT NULL OR i.id IN (`+goodsInvoices+`)) ORDER BY f.net IS NOT NULL,i.id`, company, order, charges); err != nil {
 		return t, err
 	}
-	for _, invoice := range t.Invoices {
+	for i, invoice := range t.Invoices {
 		invoices = append(invoices, invoice.ID)
+		if invoice.Freight {
+			t.Invoices[i].Net = money(billed[invoice.ID])
+		}
 	}
 	if t.Payments, err = many[TracePayment](ctx, s.pool, `SELECT p.id,p.number,i.number,COALESCE(p.method,''),COALESCE(a.applied_on,p.paid_at),i.currency,a.amount::text
 		FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id JOIN ap_invoices i ON i.id=a.ap_invoice_id WHERE i.company_id=$1 AND i.id=ANY($2) ORDER BY p.paid_at,p.id,a.id`, company, invoices); err != nil {

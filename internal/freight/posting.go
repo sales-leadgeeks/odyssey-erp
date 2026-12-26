@@ -1,9 +1,12 @@
 package freight
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -81,28 +84,34 @@ type Share struct {
 // NotInStock is the rest of the amount.
 func (s Share) NotInStock() string { return money(decimal(s.Amount).Sub(decimal(s.InStock))) }
 
+// Goods without a line on a stock card never came to this stock, so nothing of them is there.
+//
 // Later goods are those that arrived after the ones of a line. What had left this warehouse and came back does not count.
 const later = `COALESCE((SELECT SUM(k.qty_in) FROM inventory_cards k JOIN inventory_tx m ON m.id=k.tx_id LEFT JOIN inventory_tx r ON r.id=m.returns_tx_id WHERE k.warehouse_id=g.warehouse_id AND k.product_id=g.product_id AND k.id>g.arrived AND r.warehouse_id IS DISTINCT FROM g.warehouse_id),0)::text`
 
+// receiptCard is the line of the stock card with which goods of a receipt arrived. Releases before 000161 named the movement
+// after the number of the receipt, which may repeat, and the product; its reference does not repeat.
+const receiptCard = `(SELECT MAX(k.id) FROM inventory_cards k JOIN inventory_tx m ON m.id=k.tx_id WHERE k.warehouse_id=g.warehouse_id AND k.product_id=l.product_id
+	AND (k.tx_code='GRN-'||g.id||'-'||l.id OR k.tx_code='GRN-'||g.number||'-'||l.product_id AND m.ref_id=uuid_generate_v5(uuid_nil(),'GRN:'||g.id||':'||l.product_id)))`
+
 const arrivedLines = `goods AS (
 	SELECT 'RECEIPT' AS kind,g.id AS document_id,g.number,l.id AS line_id,g.warehouse_id,l.product_id,l.qty,l.qty*l.unit_cost*COALESCE(g.fx_rate,1) AS value,
-		(SELECT MAX(k.id) FROM inventory_cards k WHERE k.warehouse_id=g.warehouse_id AND k.product_id=l.product_id AND k.tx_code='GRN-'||g.id||'-'||l.id) AS arrived
+		` + receiptCard + ` AS arrived
 	FROM c JOIN grns g ON g.status='POSTED' AND (g.po_id=c.po_id OR EXISTS (SELECT 1 FROM freight_charge_goods y WHERE y.charge_id=c.id AND y.grn_id=g.id)) JOIN grn_lines l ON l.grn_id=g.id
 	UNION ALL SELECT 'TRANSFER',t.id,t.transfer_number,l.id,t.to_warehouse_id,l.product_id,l.quantity_received,l.quantity_received*COALESCE(l.unit_cost,0),
 		(SELECT MAX(k.id) FROM inventory_cards k WHERE k.warehouse_id=t.to_warehouse_id AND k.product_id=l.product_id AND k.tx_code LIKE 'TO-'||l.id||'-IN-%')
 	FROM c JOIN transfer_orders t ON t.company_id=c.company_id AND t.status='RECEIVED' AND (t.id=c.transfer_order_id OR EXISTS (SELECT 1 FROM freight_charge_goods y WHERE y.charge_id=c.id AND y.transfer_order_id=t.id)) JOIN transfer_order_lines l ON l.transfer_order_id=t.id AND l.quantity_received>0)`
 
 const sharesOf = ` SELECT g.kind,g.number,g.document_id,g.line_id,g.product_id,p.sku,p.name,g.warehouse_id,w.name,TRIM_SCALE(g.qty)::text,COALESCE(TRIM_SCALE(g.qty*p.weight_kg)::text,''),ROUND(g.value,2)::text,%s,
-		COALESCE((SELECT s.qty FROM inventory_balances s WHERE s.warehouse_id=g.warehouse_id AND s.product_id=g.product_id),0)::text,` + later + `
+		CASE WHEN g.arrived IS NULL THEN '0' ELSE COALESCE((SELECT s.qty FROM inventory_balances s WHERE s.warehouse_id=g.warehouse_id AND s.product_id=g.product_id),0)::text END,` + later + `
 	FROM goods g JOIN warehouses w ON w.id=g.warehouse_id JOIN branches b ON b.id=w.branch_id AND b.company_id=$1 JOIN products p ON p.id=g.product_id ORDER BY g.kind,g.document_id,g.line_id`
 
 var (
 	arrivedShares = `WITH c AS (SELECT c.id,c.company_id,COALESCE(c.po_id,x.po_id) AS po_id,x.transfer_order_id FROM freight_charges c LEFT JOIN shipments x ON x.id=c.shipment_id AND x.company_id=c.company_id WHERE c.company_id=$1 AND c.id=$2), ` +
 		arrivedLines + fmt.Sprintf(sharesOf, `'0','0','0'`)
-	postedShares = `WITH goods AS (SELECT CASE WHEN a.grn_line_id IS NULL THEN 'TRANSFER' ELSE 'RECEIPT' END AS kind,COALESCE(r.id,t.id) AS document_id,COALESCE(r.number,t.transfer_number) AS number,COALESCE(a.grn_line_id,a.transfer_line_id) AS line_id,a.warehouse_id,a.product_id,a.quantity AS qty,
-			COALESCE(gl.qty*gl.unit_cost*COALESCE(r.fx_rate,1),tl.quantity_received*tl.unit_cost,0) AS value,a.amount,a.still_there,a.in_stock,
-			(SELECT MAX(k.id) FROM inventory_cards k WHERE k.warehouse_id=a.warehouse_id AND k.product_id=a.product_id AND (k.tx_code='GRN-'||r.id||'-'||gl.id OR k.tx_code LIKE 'TO-'||tl.id||'-IN-%')) AS arrived
-		FROM freight_allocations a LEFT JOIN grn_lines gl ON gl.id=a.grn_line_id LEFT JOIN grns r ON r.id=gl.grn_id LEFT JOIN transfer_order_lines tl ON tl.id=a.transfer_line_id LEFT JOIN transfer_orders t ON t.id=tl.transfer_order_id WHERE a.company_id=$1 AND a.charge_id=$2)` +
+	postedShares = `WITH goods AS (SELECT CASE WHEN a.grn_line_id IS NULL THEN 'TRANSFER' ELSE 'RECEIPT' END AS kind,COALESCE(g.id,t.id) AS document_id,COALESCE(g.number,t.transfer_number) AS number,COALESCE(a.grn_line_id,a.transfer_line_id) AS line_id,a.warehouse_id,a.product_id,a.quantity AS qty,
+			COALESCE(l.qty*l.unit_cost*COALESCE(g.fx_rate,1),tl.quantity_received*tl.unit_cost,0) AS value,a.amount,a.still_there,a.in_stock,NULL::bigint AS arrived
+		FROM freight_allocations a LEFT JOIN grn_lines l ON l.id=a.grn_line_id LEFT JOIN grns g ON g.id=l.grn_id LEFT JOIN transfer_order_lines tl ON tl.id=a.transfer_line_id LEFT JOIN transfer_orders t ON t.id=tl.transfer_order_id WHERE a.company_id=$1 AND a.charge_id=$2)` +
 		fmt.Sprintf(sharesOf, `g.amount::text,TRIM_SCALE(g.still_there)::text,g.in_stock::text`)
 )
 
@@ -460,8 +469,8 @@ func (s *sums) lines() (lines []Line) {
 	return lines
 }
 
-// Undo takes a posted charge back in full, as long as no supplier invoice names it. The stock gives up what it took, as far
-// as those goods are still there; the rest comes out of the account of costs, in which it is by now.
+// Undo takes a posted charge back in full, as long as no supplier invoice names it. The stock costs what it would have cost
+// without the charge; the rest comes out of the account of costs.
 func (s *Charges) Undo(ctx context.Context, by Actor, id int64, seen, reason string) error {
 	if reason = strings.TrimSpace(reason); reason == "" || len(reason) > 1000 {
 		return wrong("Tuliskan alasannya", "Give a reason")
@@ -494,61 +503,99 @@ func (s *Charges) Undo(ctx context.Context, by Actor, id int64, seen, reason str
 	})
 }
 
-// release takes the shares of a charge out of the stock and returns the lines for the ledger, in the accounts of the
-// posting.
+// release takes a charge out of the stock again and returns the lines for the ledger. Posting it raised the average cost, so
+// what is left of it is found by following that, wherever the goods are now; what has left with goods that were sold is in
+// the costs by now, and comes out of those.
 func (s *Charges) release(ctx context.Context, tx pgx.Tx, by Actor, c Charge) ([]Line, error) {
 	shares, err := readShares(ctx, tx, postedShares, by.CompanyID, c.ID)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.lock(ctx, tx, shares); err != nil {
-		return nil, err
-	}
-	if shares, err = readShares(ctx, tx, postedShares, by.CompanyID, c.ID); err != nil {
-		return nil, err
-	}
-	type raised struct {
-		account         int64
-		quantity, added string
-	}
-	accounts := map[string]raised{}
-	rows, err := tx.Query(ctx, `SELECT CASE WHEN grn_line_id IS NULL THEN 'TRANSFER ' ELSE 'RECEIPT ' END||COALESCE(grn_line_id,transfer_line_id),stock_account_id,stock_qty::text,cost_added::text FROM freight_allocations WHERE company_id=$1 AND charge_id=$2`, by.CompanyID, c.ID)
+	left, err := s.leftInStock(ctx, tx, by.CompanyID, c)
 	if err != nil {
 		return nil, err
 	}
-	var key string
-	var r raised
-	if _, err := pgx.ForEachRow(rows, []any{&key, &r.account, &r.quantity, &r.added}, func() error { accounts[key] = r; return nil }); err != nil {
+	locked, held := slices.Clone(shares), map[spot]bool{}
+	for at := range left {
+		locked, held[at] = append(locked, Share{WarehouseID: at.warehouse, ProductID: at.product}), true
+	}
+	if err := s.lock(ctx, tx, locked); err != nil {
+		return nil, err
+	}
+	// Once more, because the stock stays as it is from here on.
+	if left, err = s.leftInStock(ctx, tx, by.CompanyID, c); err != nil {
+		return nil, err
+	}
+	accounts, err := s.books.FreightAccounts(ctx, tx, by.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	raised, err := stockAccounts(ctx, tx, by.CompanyID, c.ID)
+	if err != nil {
 		return nil, err
 	}
 	books := newSums()
-	order, groups := bySpot(shares)
-	for _, at := range order {
-		var then, now, amount fx.Decimal
-		var of raised
-		for _, i := range groups[at] {
-			share := shares[i]
-			of = accounts[fmt.Sprintf("%s %d", share.Kind, share.LineID)]
-			was, left := decimal(share.StillThere), share.left()
-			if left.Cmp(was) > 0 { // it has come back, and what it took with it is a cost already
-				left = was
-			}
-			then, now, amount = then.Add(was), now.Add(left), amount.Add(decimal(share.Amount))
+	for _, share := range shares {
+		books.add(c.CreditAccount, share.WarehouseID, decimal(share.Amount))
+		books.add(c.CostAccount, share.WarehouseID, fx.Decimal{}.Sub(decimal(share.Amount)))
+	}
+	for _, at := range slices.SortedFunc(maps.Keys(left), func(a, b spot) int {
+		return cmp.Or(cmp.Compare(a.warehouse, b.warehouse), cmp.Compare(a.product, b.product), strings.Compare(a.kind, b.kind))
+	}) {
+		if !held[at] {
+			return nil, errMovedOn
 		}
-		var taken fx.Decimal
-		if then.Cmp(fx.Decimal{}) > 0 {
-			value := decimal(of.added).Mul(decimal(of.quantity)).Mul(now).Div(then)
-			done, err := s.stock.RevalueTx(ctx, tx, inventory.RevaluationInput{Code: stockCode(c.ID, c.Postings, at, true), WarehouseID: at.warehouse, ProductID: at.product, Value: fx.Decimal{}.Sub(value), Note: "Freight undone " + c.Number, RefModule: "FREIGHT", RefID: reference(c.ID), ActorID: by.UserID})
-			if err != nil {
-				return nil, err
-			}
-			taken = done.Changed
+		done, err := s.stock.RevalueTx(ctx, tx, inventory.RevaluationInput{Code: stockCode(c.ID, c.Postings, at, true), WarehouseID: at.warehouse, ProductID: at.product, Value: fx.Decimal{}.Sub(left[at]), Note: "Freight undone " + c.Number, RefModule: "FREIGHT", RefID: reference(c.ID), ActorID: by.UserID})
+		if err != nil {
+			return nil, err
 		}
-		books.add(c.CreditAccount, at.warehouse, amount)
-		books.add(of.account, at.warehouse, taken)
-		books.add(c.CostAccount, at.warehouse, fx.Decimal{}.Sub(amount).Sub(taken))
+		// Goods that were moved to another warehouse arrived there in the account of transfers.
+		account := cmp.Or(raised[at], accounts.Stock, accounts.Received)
+		if account == 0 {
+			return nil, wrong("Pilih akun persediaan pada pemetaan akun", "Choose the account of the stock in the account mapping")
+		}
+		books.add(account, at.warehouse, done.Changed)
+		books.add(c.CostAccount, at.warehouse, fx.Decimal{}.Sub(done.Changed))
 	}
 	return books.lines(), nil
+}
+
+// leftInStock is what is left of a posted charge, by the stock in which it is.
+func (s *Charges) leftInStock(ctx context.Context, tx pgx.Tx, company int64, c Charge) (map[spot]fx.Decimal, error) {
+	raises, err := many[struct {
+		Kind                   string
+		WarehouseID, ProductID int64
+		Value                  string
+	}](ctx, tx, `SELECT DISTINCT CASE WHEN grn_line_id IS NULL THEN 'TRANSFER' ELSE 'RECEIPT' END,warehouse_id,product_id,(stock_qty*cost_added)::text FROM freight_allocations WHERE company_id=$1 AND charge_id=$2 AND cost_added<>0`, company, c.ID)
+	if err != nil {
+		return nil, err
+	}
+	left := map[spot]fx.Decimal{}
+	for _, r := range raises {
+		at := spot{r.Kind, r.WarehouseID, r.ProductID}
+		found, err := s.stock.LeftOfTx(ctx, tx, company, inventory.RevaluationInput{Code: stockCode(c.ID, c.Postings, at, false), WarehouseID: r.WarehouseID, ProductID: r.ProductID, Value: decimal(r.Value)})
+		if err != nil {
+			return nil, err
+		}
+		for warehouse, value := range found {
+			at.warehouse = warehouse
+			left[at] = left[at].Add(value)
+		}
+	}
+	return left, nil
+}
+
+// stockAccounts are those that took the shares of a posted charge.
+func stockAccounts(ctx context.Context, tx pgx.Tx, company, charge int64) (map[spot]int64, error) {
+	taken, err := many[struct {
+		Kind                              string
+		WarehouseID, ProductID, AccountID int64
+	}](ctx, tx, `SELECT DISTINCT CASE WHEN grn_line_id IS NULL THEN 'TRANSFER' ELSE 'RECEIPT' END,warehouse_id,product_id,stock_account_id FROM freight_allocations WHERE company_id=$1 AND charge_id=$2`, company, charge)
+	accounts := map[spot]int64{}
+	for _, t := range taken {
+		accounts[spot{t.Kind, t.WarehouseID, t.ProductID}] = t.AccountID
+	}
+	return accounts, err
 }
 
 // Arrived posts the charges of an order that waited for its goods, once all of them are there. What cannot be posted waits

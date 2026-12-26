@@ -60,6 +60,7 @@ func wrong(indonesian, english string) error {
 type Stock interface {
 	LockStockTx(ctx context.Context, tx pgx.Tx, keys []inventory.StockKey) error
 	RevalueTx(ctx context.Context, tx pgx.Tx, in inventory.RevaluationInput) (inventory.Revaluation, error)
+	LeftOfTx(ctx context.Context, tx pgx.Tx, companyID int64, in inventory.RevaluationInput) (map[int64]fx.Decimal, error)
 }
 
 // Rates knows what a currency is worth. *fx.Resolver does it.
@@ -239,6 +240,28 @@ func (s *Charges) OfOrder(ctx context.Context, company, order int64) ([]Charge, 
 // ToBillWith lists what the same carrier can bill with a charge: open ones in the same currency.
 func (s *Charges) ToBillWith(ctx context.Context, company int64, c Charge) ([]Charge, error) {
 	return many[Charge](ctx, s.pool, charges+` AND c.id<>$2 AND c.status='POSTED' AND c.source<>'TRIP' AND i.id IS NULL AND k.supplier_id=$3 AND c.currency=$4 ORDER BY c.id`, company, c.ID, c.SupplierID, c.Currency)
+}
+
+// SameBill names what else has the number of the bill of a charge, from the same supplier: other charges, and invoices that
+// are not for them. A bill can be for several charges, so this is no mistake by itself, but it can be one entered twice.
+func (s *Charges) SameBill(ctx context.Context, company int64, c Charge) (others []Charge, invoices []string, err error) {
+	if strings.TrimSpace(c.Document) == "" || c.CarrierID == 0 || c.Is(FreightChargeStatusCancelled) {
+		return nil, nil, nil
+	}
+	if others, err = many[Charge](ctx, s.pool, charges+` AND c.id<>$2 AND c.status<>'CANCELLED' AND LOWER(BTRIM(c.invoice_number))=LOWER(BTRIM($3)) AND (c.carrier_id=$4 OR k.supplier_id=NULLIF($5::bigint,0)) AND ($6::bigint=0 OR i.id IS DISTINCT FROM $6) ORDER BY c.id`,
+		company, c.ID, c.Document, c.CarrierID, c.SupplierID, c.InvoiceID); err != nil {
+		return nil, nil, err
+	}
+	known := []int64{c.InvoiceID}
+	for _, other := range others {
+		known = append(known, other.InvoiceID)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT number FROM ap_invoices WHERE company_id=$1 AND supplier_id=$2 AND status<>'VOID' AND LOWER(BTRIM(supplier_document_number))=LOWER(BTRIM($3)) AND NOT id=ANY($4) ORDER BY id`, company, c.SupplierID, c.Document, known)
+	if err != nil {
+		return nil, nil, err
+	}
+	invoices, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	return others, invoices, err
 }
 
 // Good is a document that a charge can be for.

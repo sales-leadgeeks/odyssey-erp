@@ -62,3 +62,68 @@ func (s *Service) RevalueTx(ctx context.Context, dbtx pgx.Tx, in RevaluationInpu
 	}
 	return done, tx.InsertCardEntry(ctx, card, in.WarehouseID, in.ProductID, id)
 }
+
+// What has happened to a product in the warehouses of a company since a line of a stock card, that line included. The last
+// column is the movement whose goods come back or arrive: a return names it, and the two halves of a transfer have one name.
+const movedSince = `WITH start AS (SELECT MIN(k.id) AS id FROM inventory_cards k WHERE k.warehouse_id=$2 AND k.product_id=$3 AND k.tx_code=$4)
+	SELECT k.tx_id,k.warehouse_id,k.tx_type,k.qty_in::text,k.qty_out::text,k.balance_qty::text,k.unit_cost::text,k.balance_cost::text,
+		COALESCE(m.returns_tx_id,(SELECT o.id FROM inventory_tx o WHERE k.tx_type='TRANSFER' AND k.qty_in>0 AND k.tx_code LIKE '%-IN' AND o.code=LEFT(k.tx_code,-3)||'-OUT' AND o.company_id=$1),0)
+	FROM branches b JOIN warehouses w ON w.branch_id=b.id JOIN inventory_cards k ON k.warehouse_id=w.id AND k.product_id=$3 AND k.id>=(SELECT id FROM start) JOIN inventory_tx m ON m.id=k.tx_id
+	WHERE b.company_id=$1 ORDER BY k.id`
+
+// LeftOfTx follows the value that a revaluation has added, as the average cost did: goods that leave take their part of it
+// with them, goods that come back bring it, and a transfer takes it to another warehouse. It returns what is left in each
+// warehouse of the company. What was sold or used up is not there, and what is between two warehouses is not either.
+func (s *Service) LeftOfTx(ctx context.Context, dbtx pgx.Tx, companyID int64, in RevaluationInput) (map[int64]fx.Decimal, error) {
+	rows, err := dbtx.Query(ctx, movedSince, companyID, in.WarehouseID, in.ProductID, in.Code)
+	if err != nil {
+		return nil, err
+	}
+	type movement struct {
+		ID, WarehouseID                 int64
+		Type                            string
+		In, Out, Balance, Cost, Average string
+		From                            int64
+	}
+	movements, err := pgx.CollectRows(rows, pgx.RowToStructByPos[movement])
+	if err != nil {
+		return nil, err
+	}
+	var none fx.Decimal
+	left, average := map[int64]fx.Decimal{in.WarehouseID: in.Value}, map[int64]string{}
+	each := map[int64]fx.Decimal{} // of the value, in one unit of what a movement took away
+	for _, m := range movements {
+		came, went, balance := none, none, none
+		for text, number := range map[*string]*fx.Decimal{&m.In: &came, &m.Out: &went, &m.Balance: &balance} {
+			if *number, err = fx.ParseDecimal(*text); err != nil {
+				return nil, err
+			}
+		}
+		before, value, one := balance.Add(went).Sub(came), left[m.WarehouseID], none
+		if before.Cmp(none) > 0 {
+			one = value.Div(before).Round(12)
+		} else {
+			value = none
+		}
+		if went.Cmp(none) > 0 {
+			each[m.ID], value = one, value.Sub(one.Mul(went))
+		}
+		switch {
+		case came.IsZero():
+		case m.From != 0:
+			value = value.Add(each[m.From].Mul(came))
+		case m.Type == string(TransactionTypeAdjust) && m.Cost == average[m.WarehouseID]: // found, at the average cost
+			value = value.Add(one.Mul(came))
+		}
+		if balance.Cmp(none) <= 0 {
+			value = none
+		}
+		left[m.WarehouseID], average[m.WarehouseID] = value.Round(12), m.Average
+	}
+	for warehouse, value := range left {
+		if value.Round(4).IsZero() {
+			delete(left, warehouse)
+		}
+	}
+	return left, nil
+}

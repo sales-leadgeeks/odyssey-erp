@@ -190,6 +190,10 @@ func (h *Pages) show(w http.ResponseWriter, r *http.Request) {
 		h.logger.InfoContext(ctx, "freight waits", slog.Int64("charge", c.ID), slog.Any("error", waits))
 		data["Waits"] = shared.UserMessage(waits)
 	}
+	if data["SameBill"], data["SameNumber"], err = h.charges.SameBill(ctx, company, c); err != nil {
+		h.fail(w, r, err)
+		return
+	}
 	for name, get := range map[string]func() (any, error){
 		"History": func() (any, error) { return h.charges.History(ctx, company, c.ID) },
 		"Journals": func() (any, error) {
@@ -309,6 +313,30 @@ func (h *Pages) save(w http.ResponseWriter, r *http.Request) {
 		h.logger.WarnContext(r.Context(), "freight: form refused", slog.Any("error", err))
 		h.showForm(w, r, r.PostForm, err)
 	default:
-		h.outcome(w, r, pathOf(id), "Biaya disimpan / The charge was saved", nil)
+		h.saved(w, r, id)
 	}
+}
+
+// saved leads to the page of a charge, and says when the number of its bill is somewhere else already.
+func (h *Pages) saved(w http.ResponseWriter, r *http.Request, id int64) {
+	ctx, company := r.Context(), actorOf(r).CompanyID
+	c, err := h.charges.Get(ctx, company, id)
+	var others []Charge
+	var numbers []string
+	if err == nil {
+		others, numbers, err = h.charges.SameBill(ctx, company, c)
+	}
+	if err != nil {
+		h.logger.WarnContext(ctx, "freight: same bill", slog.Int64("charge", id), slog.Any("error", err))
+	}
+	for _, other := range others {
+		numbers = append(numbers, other.Number)
+	}
+	if sess := shared.SessionFromContext(ctx); sess != nil && len(numbers) > 0 {
+		found := c.Document + ": " + strings.Join(numbers, ", ")
+		sess.AddFlash(shared.FlashMessage{Kind: "warning", Message: "Biaya disimpan, tetapi nomor tagihan ini sudah dipakai. " + found + " / The charge was saved, but this bill number is in use already. " + found})
+		http.Redirect(w, r, pathOf(id), http.StatusSeeOther)
+		return
+	}
+	h.outcome(w, r, pathOf(id), "Biaya disimpan / The charge was saved", nil)
 }

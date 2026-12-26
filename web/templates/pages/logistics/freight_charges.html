@@ -17,7 +17,7 @@
                 <td>{{ if .Goods }}<span data-verbatim>{{ .Goods }}</span>{{ else if eq .Purpose "EXPENSE" }}{{ template "partials/logistics/word.html" .Purpose }}{{ else }}<span class="badge badge--warning">Belum dipilih / Not chosen</span>{{ end }}{{ if .To }}<br><small class="text-muted" data-verbatim>{{ .From }} → {{ .To }}</small>{{ end }}</td>
                 <td data-verbatim>{{ or .Carrier .Trip "—" }}</td><td>{{ template "partials/logistics/word.html" .Source }}</td>
                 <td class="numeric-right">{{ formatCurrency .Currency .Amount }}</td><td>{{ if .InvoiceID }}{{ if $d.Can.Payables }}<a href="/finance/ap/invoices/{{ .InvoiceID }}" data-verbatim>{{ .Invoice }}</a>{{ else }}<span data-verbatim>{{ .Invoice }}</span>{{ end }}{{ else }}—{{ end }}</td>
-                <td>{{ template "partials/logistics/badge.html" .Stage }}</td>
+                <td>{{ template "partials/logistics/badge.html" .Stage }}{{ if and .Reason (eq .Stage "CANCELLED") }}<br><small class="text-muted">{{ .Reason }}</small>{{ end }}</td>
             </tr>{{ else }}<tr><td colspan="7" class="table-empty">Tidak ada biaya pengiriman. / No freight charges.</td></tr>{{ end }}</tbody>
         </table></div>
         {{ template "partials/logistics/pages.html" $d }}

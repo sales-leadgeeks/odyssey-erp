@@ -383,6 +383,192 @@ func TestFreightIsUndoneInFull(t *testing.T) {
 	require.Equal(t, "POSTED", f.text(`SELECT status FROM freight_charges WHERE id=$1`, charge))
 }
 
+// adjust moves goods by themselves: in at a cost, or without one at that of the stock, or out.
+func (f *freightSuite) adjust(warehouse, product int64, quantity, cost float64, code, of string) {
+	f.t.Helper()
+	_, err := f.goods.PostAdjustment(f.t.Context(), inventory.AdjustmentInput{Code: code + f.suffix, WarehouseID: warehouse, ProductID: product, Qty: quantity, UnitCost: cost, CostFromStock: cost == 0, CostOf: of, ActorID: f.id(`SELECT id FROM users WHERE LOWER(email)=LOWER($1)`, f.email("staffA")), RefModule: "SUITE"})
+	require.NoError(f.t, err)
+}
+
+// moveOver takes goods to another warehouse.
+func (f *freightSuite) moveOver(from, to, product int64, quantity float64, code string) {
+	f.t.Helper()
+	_, _, err := f.goods.PostTransfer(f.t.Context(), inventory.TransferInput{Code: code + f.suffix, ProductID: product, Qty: quantity, SrcWarehouse: from, DstWarehouse: to, ActorID: f.id(`SELECT id FROM users WHERE LOWER(email)=LOWER($1)`, f.email("staffA"))})
+	require.NoError(f.t, err)
+}
+
+// TestUndoneFreightLeavesTheOldCost: posting raises the cost of everything in the warehouse, so what is left of it is in all
+// that is left there, whichever goods the charge was for.
+func TestUndoneFreightLeavesTheOldCost(t *testing.T) {
+	f := newFreightSuite(t)
+	shop := f.httpSuite.warehouse(f.company, "S")
+	for i, test := range []struct {
+		name          string
+		old, new      int
+		cost          float64
+		posted, after string
+		then          func(product int64, code string)
+	}{
+		{"some are sold", 10, 10, 1000, "20@1050", "10@1000", func(product int64, code string) { require.NoError(t, f.moves(product, -10, code, "DELIVERY", "")) }},
+		{"many old ones", 100, 10, 1000, "110@1009.0909", "10@1000", func(product int64, code string) { require.NoError(t, f.moves(product, -100, code, "DELIVERY", "")) }},
+		{"cheap ones", 100, 10, 1, "110@10.0909", "10@1", func(product int64, code string) { require.NoError(t, f.moves(product, -100, code, "DELIVERY", "")) }},
+		{"what was sold comes back", 10, 10, 1000, "20@1050", "15@1000", func(product int64, code string) {
+			require.NoError(t, f.moves(product, -10, code, "DELIVERY", ""))
+			require.NoError(t, f.moves(product, 5, code+"BACK", "RETURN_DELIVERY", code+f.suffix))
+		}},
+		{"some are found", 10, 10, 1000, "20@1050", "25@1000", func(product int64, code string) { f.adjust(f.warehouse, product, 5, 0, code, "") }},
+		{"others arrive", 10, 10, 1000, "20@1050", "30@1000", func(product int64, code string) { f.adjust(f.warehouse, product, 10, 1000, code, "") }},
+		{"all are sold", 10, 10, 1000, "20@1050", "0@0", func(product int64, code string) { require.NoError(t, f.moves(product, -20, code, "DELIVERY", "")) }},
+		{"some are in a shop", 10, 10, 1000, "20@1050", "12@1000", func(product int64, code string) {
+			f.moveOver(f.warehouse, shop, product, 10, code+"A")
+			f.moveOver(shop, f.warehouse, product, 2, code+"B")
+		}},
+	} {
+		product, code := f.product(f.company, fmt.Sprint("P", i)), fmt.Sprint("M", i)
+		f.adjust(f.warehouse, product, float64(test.old), test.cost, code+"OLD", "")
+		order := f.id(`INSERT INTO pos(number,supplier_id,status,company_id) VALUES('PO-'||nextval('pos_id_seq')||$1,$2,'APPROVED',$3) RETURNING id`, f.suffix, f.supplier, f.company)
+		f.exec(`INSERT INTO po_lines(po_id,product_id,qty,price) VALUES($1,$2,$3,$4)`, order, product, test.new, test.cost)
+		receipt := f.id(`INSERT INTO grns(number,po_id,supplier_id,warehouse_id,status,received_at,note,company_id) VALUES('GRN-'||nextval('grns_id_seq')||$1,$2,$3,$4,'DRAFT',NOW(),'',$5) RETURNING id`, f.suffix, order, f.supplier, f.warehouse, f.company)
+		f.exec(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,$3,$4)`, receipt, product, test.new, test.cost)
+		f.clerk.tell(fmt.Sprintf("/procurement/grns/%d/post", receipt), nil)
+		charge := f.charge("1000", []string{"ORDER " + f.orderNumber(order)})
+		require.Contains(t, f.step(f.clerk, charge, "post"), "The charge was posted")
+		require.Equal(t, test.posted, f.here(product), test.name)
+		test.then(product, code)
+		require.Contains(t, f.step(f.clerk, charge, "undo", "reason", "x"), "The posting was undone")
+		require.Equal(t, test.after, f.here(product), test.name)
+		f.agrees()
+	}
+	require.Equal(t, "8@1000", f.text(`SELECT TRIM_SCALE(qty)||'@'||TRIM_SCALE(avg_cost) FROM inventory_balances WHERE warehouse_id=$1 AND qty>0`, shop), "also where they are now")
+	require.Equal(t, "0", f.balances("accrued"))
+	require.Equal(t, f.text(`SELECT TRIM_SCALE(SUM(ROUND(b.qty*b.avg_cost,2)))::text FROM inventory_balances b JOIN warehouses w ON w.id=b.warehouse_id JOIN branches h ON h.id=w.branch_id WHERE h.company_id=$1`, f.company), f.balances("stock"))
+}
+
+// TestUndoneFreightWasNeverThere does the same with two products in any order, but one of them has freight. Once that is
+// undone, whenever that is, both cost the same.
+func TestUndoneFreightWasNeverThere(t *testing.T) {
+	f := newFreightSuite(t)
+	shop := f.httpSuite.warehouse(f.company, "S")
+	for _, seed := range []int64{1, 2, 5, 8} {
+		random := rand.New(rand.NewSource(seed))
+		products := []int64{f.product(f.company, fmt.Sprint("WITH", seed)), f.product(f.company, fmt.Sprint("WITHOUT", seed))}
+		both := func(do func(product int64, name string)) {
+			for i, product := range products {
+				do(product, fmt.Sprint(seed, "-", i, "-"))
+			}
+		}
+		there := func(warehouse int64) int {
+			return int(f.id(`SELECT COALESCE((SELECT qty FROM inventory_balances WHERE warehouse_id=$1 AND product_id=$2),0)::bigint`, warehouse, products[0]))
+		}
+		var receipts, sales []string
+		var open []int64
+		undo := func(i int) {
+			require.Contains(t, f.step(f.clerk, open[i], "undo", "reason", "x"), "The posting was undone")
+			open = append(open[:i], open[i+1:]...)
+		}
+		done := map[string]int{}
+		for i := range 45 {
+			what, place := "", []int64{f.warehouse, shop}[random.Intn(2)]
+			switch action := random.Intn(12); {
+			case action < 3 || i < 2:
+				what = "receipt"
+				quantity, cost := 1+random.Intn(60), fmt.Sprintf("%.4f", 1+random.Float64()*[]float64{5, 5000}[random.Intn(2)])
+				both(func(product int64, name string) {
+					order := f.id(`INSERT INTO pos(number,supplier_id,status,company_id) VALUES('PO-'||nextval('pos_id_seq')||$1,$2,'APPROVED',$3) RETURNING id`, f.suffix, f.supplier, f.company)
+					f.exec(`INSERT INTO po_lines(po_id,product_id,qty,price) VALUES($1,$2,$3,$4::text::numeric)`, order, product, quantity, cost)
+					receipt := f.id(`INSERT INTO grns(number,po_id,supplier_id,warehouse_id,status,received_at,note,company_id) VALUES('GRN-'||nextval('grns_id_seq')||$1,$2,$3,$4,'DRAFT',NOW(),'',$5) RETURNING id`, f.suffix, order, f.supplier, place, f.company)
+					f.exec(`INSERT INTO grn_lines(grn_id,product_id,qty,unit_cost) VALUES($1,$2,$3,$4::text::numeric)`, receipt, product, quantity, cost)
+					f.clerk.tell(fmt.Sprintf("/procurement/grns/%d/post", receipt), nil)
+					if product == products[0] {
+						receipts = append(receipts, f.text(`SELECT number FROM grns WHERE id=$1`, receipt))
+					}
+				})
+			case action < 5:
+				what = "sale"
+				if there(place) == 0 {
+					continue
+				}
+				quantity, code := 1+random.Intn(there(place)), fmt.Sprint("SALE", i)
+				both(func(product int64, name string) { f.adjust(place, product, -float64(quantity), 0, name+code, "") })
+				sales = append(sales, fmt.Sprint(code, " ", quantity, " ", place))
+			case action == 5:
+				what = "customer returns"
+				if len(sales) == 0 {
+					continue
+				}
+				var code string
+				var quantity, from int64
+				_, err := fmt.Sscan(sales[len(sales)-1], &code, &quantity, &from)
+				require.NoError(t, err)
+				sales = sales[:len(sales)-1]
+				both(func(product int64, name string) {
+					f.adjust(from, product, float64(quantity), 0, name+code+"BACK", name+code+f.suffix)
+				})
+			case action < 8:
+				what = "transfer"
+				if there(place) == 0 {
+					continue
+				}
+				quantity, other := 1+random.Intn(there(place)), f.warehouse+shop-place
+				both(func(product int64, name string) {
+					f.moveOver(place, other, product, float64(quantity), fmt.Sprint(name, "MOVE", i))
+				})
+			case action == 8:
+				what = "found"
+				if there(place) == 0 {
+					continue
+				}
+				both(func(product int64, name string) { f.adjust(place, product, 3, 0, fmt.Sprint(name, "FOUND", i), "") })
+			case action < 11:
+				what = "freight"
+				charge := f.charge(fmt.Sprintf("%.2f", 1+random.Float64()*9000), []string{"RECEIPT " + receipts[random.Intn(len(receipts))]})
+				require.Contains(t, f.step(f.clerk, charge, "post"), "The charge was posted")
+				open = append(open, charge)
+			default:
+				what = "undo"
+				if len(open) == 0 {
+					continue
+				}
+				undo(random.Intn(len(open)))
+			}
+			done[what]++
+		}
+		for len(open) > 0 {
+			undo(random.Intn(len(open)))
+		}
+		for _, place := range []int64{f.warehouse, shop} {
+			var with, without, much float64
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT a.avg_cost::float8,b.avg_cost::float8,(a.qty-b.qty)::float8 FROM inventory_balances a JOIN inventory_balances b ON b.warehouse_id=a.warehouse_id WHERE a.warehouse_id=$1 AND a.product_id=$2 AND b.product_id=$3`, place, products[0], products[1]).Scan(&with, &without, &much))
+			require.Zero(t, much)
+			require.InDelta(t, without, with, 0.005, "each average is rounded to four decimals: %d %v", seed, done)
+		}
+		f.agrees()
+		require.Equal(t, "0", f.balances("accrued"))
+	}
+}
+
+// TestFreightOfReceiptsOfAnEarlierRelease: it named their movements after the number of the receipt and the product.
+func TestFreightOfReceiptsOfAnEarlierRelease(t *testing.T) {
+	f := newFreightSuite(t)
+	bolts, nuts := f.product(f.company, "BOLT"), f.product(f.company, "NUT")
+	for _, product := range []int64{bolts, nuts} {
+		order := f.order(product, "10", "10x1000", "10x1000")
+		receipt := f.id(`SELECT id FROM grns WHERE po_id=$1`, order)
+		number, reference := f.text(`SELECT number FROM grns WHERE id=$1`, receipt), receipt
+		if product == nuts {
+			reference++ // the movement of another receipt with this number
+		}
+		f.exec(`WITH m AS (UPDATE inventory_tx SET code='GRN-'||$2||'-'||$3::bigint,ref_id=uuid_generate_v5(uuid_nil(),'GRN:'||$4::bigint||':'||$3::bigint) WHERE code LIKE 'GRN-'||$1::bigint||'-%' RETURNING id,code) UPDATE inventory_cards k SET tx_code=m.code FROM m WHERE k.tx_id=m.id`, receipt, number, product, reference)
+		require.NoError(t, f.moves(product, -8, fmt.Sprint("S", product), "DELIVERY", ""))
+		f.receive(order, product, "10")
+		charge := f.charge("100", []string{"RECEIPT " + number})
+		f.step(f.clerk, charge, "post")
+		want := map[int64]string{bolts: "20.00 2.0000", nuts: "0.00 0.0000"}[product]
+		require.Equal(t, want, f.text(`SELECT in_stock||' '||still_there FROM freight_allocations WHERE charge_id=$1`, charge))
+		f.agrees()
+	}
+}
+
 // TestAChargeIsBilledOnce: several charges of a carrier can be on one invoice, and each is on one at a time.
 func TestAChargeIsBilledOnce(t *testing.T) {
 	f := newFreightSuite(t)
@@ -451,6 +637,90 @@ func TestAChargeIsBilledOnce(t *testing.T) {
 	require.Contains(t, f.clerk.do(http.MethodGet, chargePath(stray), nil, nil).Body.String(), "This carrier has no supplier")
 	_, said = f.clerk.tell(chargePath(stray)+"/invoice", url.Values{"due_date": {"2027-01-31"}})
 	require.Contains(t, messages(said), "Choose the supplier on the page of this carrier first")
+}
+
+// TestOneBillEnteredTwice: a number of a bill that is used again is named, on saving and on every page of its charges.
+func TestOneBillEnteredTwice(t *testing.T) {
+	f := newFreightSuite(t)
+	bolts := f.product(f.company, "BOLT")
+	order := f.order(bolts, "10", "10x1000")
+	f.exec(`INSERT INTO shipments(company_id,shipment_number,status,shipment_type,po_id,created_by) SELECT $1,'SHP-1','CONFIRMED','DELIVERY',$2,MAX(id) FROM users`, f.company, order)
+	number := func(charge int64) string {
+		return f.text(`SELECT number FROM freight_charges WHERE id=$1`, charge)
+	}
+	const warning, saved = "but this bill number is in use already", "The charge was saved"
+	enter := func(bill, label string, change ...string) (int64, string) {
+		id, said := f.enter("clerk", "100", []string{label}, append(change, "document_number", bill)...)
+		require.NotZero(t, id, messages(said))
+		return id, messages(said)
+	}
+	first, said := enter("JNE-7", "ORDER "+f.orderNumber(order))
+	require.NotContains(t, said, warning)
+	second, said := enter(" jne-7", "RECEIPT "+f.receipt(order))
+	require.Contains(t, said, warning)
+	require.Contains(t, said, number(first))
+	third, _ := enter("JNE-7", "SHIPMENT SHP-1")
+	names := func(charge int64) string {
+		page := f.clerk.do(http.MethodGet, chargePath(charge), nil, nil).Body.String()
+		var found []string
+		for _, other := range []int64{first, second, third} {
+			if strings.Contains(page, `<a href="`+chargePath(other)+`" data-verbatim>`) {
+				found = append(found, number(other))
+			}
+		}
+		return strings.Join(found, " ")
+	}
+	require.Equal(t, number(second)+" "+number(third), names(first))
+	require.Equal(t, number(first)+" "+number(second), names(third))
+	// Another supplier has numbers of its own, and so has another company.
+	_, said = enter("JNE-7", "ORDER "+f.orderNumber(order), "carrier_id", fmt.Sprint(f.haul("TIKI", f.supplier)))
+	require.NotContains(t, said, warning)
+	require.Contains(t, said, saved)
+	// What is set aside is no second one, and says in the list why it is there.
+	f.step(f.clerk, third, "cancel", "reason", "entered twice")
+	require.Equal(t, number(second), names(first))
+	require.Contains(t, f.clerk.do(http.MethodGet, "/logistics/freight?status=CANCELLED", nil, nil).Body.String(), "entered twice")
+	// One invoice for both is what the number stands for. A third charge with it is not on that invoice.
+	for _, charge := range []int64{first, second} {
+		f.step(f.clerk, charge, "post")
+	}
+	f.clerk.tell(chargePath(first)+"/invoice", url.Values{"charge_id": {fmt.Sprint(second)}, "due_date": {"2027-01-31"}})
+	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM ap_invoice_lines l JOIN ap_invoices i ON i.id=l.ap_invoice_id WHERE i.company_id=$1`, f.company))
+	require.Empty(t, names(first))
+	require.Contains(t, f.step(f.clerk, third, "reopen"), "open again")
+	require.Equal(t, number(first)+" "+number(second), names(third))
+	f.exec(`UPDATE freight_charges SET status='CANCELLED' WHERE id=ANY($1)`, []int64{third})
+	f.exec(`UPDATE freight_charges SET invoice_number='OTHER' WHERE id=ANY($1)`, []int64{first, second})
+	fourth, said := enter("JNE-7", "ORDER "+f.orderNumber(order))
+	require.Contains(t, said, f.text(`SELECT number FROM ap_invoices WHERE company_id=$1`, f.company), "the invoice alone has the number")
+	require.Contains(t, f.clerk.do(http.MethodGet, chargePath(fourth), nil, nil).Body.String(), "This bill number is in use elsewhere")
+}
+
+// TestAChargeForTwoOrders is on both of their pages, on each with its part. The parts add up to the whole.
+func TestAChargeForTwoOrders(t *testing.T) {
+	f := newFreightSuite(t)
+	bolts := f.product(f.company, "BOLT")
+	orders := []int64{f.order(bolts, "10", "10x1000"), f.order(bolts, "20", "20x1000"), f.order(bolts, "30", "30x1000")}
+	var goods []string
+	for _, order := range orders {
+		goods = append(goods, "RECEIPT "+f.receipt(order))
+	}
+	charge := f.charge("100", goods, "basis", "QUANTITY")
+	f.step(f.clerk, charge, "post")
+	f.step(f.clerk, charge, "invoice")
+	bill := f.id(`SELECT MAX(id) FROM ap_invoices WHERE company_id=$1`, f.company)
+	line := f.text(`SELECT id::text FROM ap_invoice_lines WHERE ap_invoice_id=$1`, bill)
+	f.clerk.tell(fmt.Sprintf("/finance/ap/matching/%d", bill), url.Values{"document_number": {"X"}, "due_date": {"2027-01-31"}, "line_id": {line}, "quantity:" + line: {"1"}, "unit_price:" + line: {"110"}, "tax_pct:" + line: {"0"}})
+	f.accept(f.boss, bill)
+	f.matchingSuite.post(f.clerk, bill)
+	// 16.66, 33.33 and 50.01 of 100; and of 110 and of 10 as much, to the cent.
+	for i, want := range [][3]string{{"16,66", "18,33", "IDR 1,67"}, {"33,33", "36,66", "IDR 3,33"}, {"50,01", "55,01", "IDR 5,00"}} {
+		page := f.clerk.do(http.MethodGet, fmt.Sprintf("/procurement/pos/%d/trace", orders[i]), nil, nil).Body.String()
+		for _, amount := range want {
+			require.Contains(t, page, ">"+amount+"<", "order %d", i)
+		}
+		require.NotContains(t, page, "IDR 10,00")
+	}
 }
 
 // TestFreightInAnotherCurrency waits at the rate of the day on which it was posted. What the invoice makes of it, at its
@@ -554,6 +824,11 @@ func TestFreightNeedsItsAccounts(t *testing.T) {
 	page := f.clerk.do(http.MethodGet, chargePath(charge), nil, nil).Body.String()
 	require.Contains(t, page, "Freight is not posted before its accounts are chosen in the account mapping: freight not billed yet, difference of freight")
 	require.NotContains(t, page, chargePath(charge)+"/post")
+	_, waits, _ := strings.Cut(page, "Freight is not posted before")
+	_, link, _ := strings.Cut(waits, `href="`)
+	link, _, _ = strings.Cut(link, `"`)
+	require.Equal(t, http.StatusOK, f.clerk.do(http.MethodGet, link, nil, nil).Code, "%s: where they are chosen", link)
+	require.Contains(t, link, "/accounting/")
 	f.receive(order, bolts, "6")
 	require.Equal(t, "CALCULATED", f.text(`SELECT status FROM freight_charges WHERE id=$1`, charge), "the receipt does not fail")
 	require.Equal(t, "10@1000", f.here(bolts))
