@@ -8,19 +8,20 @@ sequencing, and acceptance gates are defined in the [External Integrations Plan]
 
 | Integration | Status | Boundary |
 |---|---|---|
-| Public REST API | Implemented | `/api/v1`; API keys, scopes, authenticated `/me`, and idempotent project creation |
-| Webhooks | Partial | Signed secrets, retries, and company-scoped subscriptions; delivery only to public addresses. No module publishes an event to them yet |
+| Public REST API | Partial | `/api/v1` and `/api/v2`; API keys with a page, scopes, authenticated `/me`, projects, readings of devices. Documents cannot be read through it yet |
+| Devices | Implemented | Sensors of machines and test equipment send what they measure to `/api/v1`, see [Devices](#devices). No protocol of a machine (MQTT, OPC UA, Modbus) is spoken: a gateway has to translate |
+| Webhooks | Implemented | [Others are told](#webhooks) of orders, deliveries, invoices, payments and master data; signed, repeated, delivered to public addresses only |
 | SMTP/email | Implemented | Worker-owned SMTP delivery for transactional email; credentials remain environment configuration |
-| PDF/Gotenberg | Partial; release tag required | Server-side document rendering; the default non-production build disables the exporter and may return 503. CI verifies `production pdf` tags. |
+| PDF/Gotenberg | Implemented | Server-side document rendering, through one client (`report/gotenberg.go`); the pages answer 502 while Gotenberg is down. |
 | Indonesian tax/Coretax export | Code-complete; release validation pending | Versioned XML export and hashes; official portal/XSD acceptance remains an external gate |
 | Banking statement import | Code-complete | CSV/OFX statement import; no live bank API connection |
 | **Connector foundation** | **Code-complete; integration partial** | Provider-neutral `ProviderAdapter` interface, vault-encrypted `SecretRef`, transactional outbox/inbox, deduplication, canonical event routing to domain modules, and `/settings/integrations` administration UI |
 | **Payment gateways — Midtrans** | **Code-complete; certification pending** | Snap checkout intent, SHA-512 webhook signature verification, monotonic payment lifecycle transitions, expiry/refund commands, status recovery, payout equation checks, and automatic AR invoice allocation via worker outbox. Sandbox mode default; production requires structured credentials with `is_prod=true`. |
 | **Payment gateways — Stripe** | **Code-complete; certification pending** | Checkout pages for invoices, signed notices of payments, refunds and disputes, refunds, and status lookup. Amounts are exact in every currency. |
+| **Payouts to suppliers — Midtrans Payouts (Iris)** | **Code-complete; certification pending** | Payment batches go out through the provider, results are asked for and booked, unclear payments are resolved by people, money that comes back is reversed ([guide](supplier-payment-batches.md#through-a-payment-provider)); tested against a stand-in with the paths and fields of the provider's own client. The key has to be one of the Payouts API; the BI-SNAP interface of the provider collects money and is refused. Real money only with `APP_ENV=production` and `is_prod=true`, and there no other key is taken. |
 | **Payment gateways — MockPay** | **Development-only** | Test-only adapter for local and CI environments |
 | **E-commerce — Shopify** | **Code-complete; integration partial** | Vault-resolved shop credentials, signed webhook verification, live order/inventory API calls, stable command keys, and `ecommerce.order.*` canonical events. Provider object mappings and reconciliation remain. |
 | **Shipping — DHL** | **Code-complete; certification pending** | Vault-resolved API credentials, HTTPS production endpoint enforcement, authenticated shipment booking, HMAC callback verification, retry policy, and tracking-status translation. |
-| **AI gateway — OpenAI** | **Planned / stub** | Adapter scaffolded; governed AI use-cases are not implemented |
 | **Object storage — AWS S3** | **Code-complete; integration partial** | Board-pack/document storage plus live connector exports through S3-compatible `PutObject`; provider rollout and operational evidence remain. |
 | **OIDC / identity providers** | **Code-complete; certification pending** | Vault-resolved issuer/client configuration, live discovery/JWKS verification for back-channel logout, and SCIM provisioning/deprovisioning calls. |
 | **WhatsApp** | **Code-complete; certification pending** | Vault-resolved Cloud API credentials, HMAC callback verification, live message delivery, retry policy, and stable command keys. |
@@ -34,6 +35,96 @@ Integrations must preserve company scope, avoid logging secrets, use idempotency
 Provider adapters resolve `Connection.SecretRef` through the application vault. Production requires `APP_MASTER_KEY`; a missing vault is a startup/configuration failure and never falls back to simulated credentials. Set `CONNECTORS_DEVELOPMENT_MODE=true` only in an isolated development or test process when explicit local fakes are required. The default is `false`.
 
 Webhook inbox keys use provider event IDs where available and a SHA-256 payload key otherwise. This prevents identical callbacks from being accepted repeatedly even when a provider omits an event ID. Outbound commands retain their durable outbox correlation and command IDs as provider idempotency keys where the provider supports request headers; S3 exports use deterministic object keys.
+
+## Looking after a connection
+
+The list under `/settings/integrations` leads to a page for each connection (`org.view`; changes need `org.edit`):
+
+- **State:** the worker asks each provider every hour whether the connection works. After one failure it asks again five
+  minutes later; after the second the connection does not work, no new payment batch can be sent through it, and people
+  with `org.edit` are told. Batches that were sent before go on. It is asked every ten minutes until the provider takes it
+  again; then it works again by itself. "Check now" asks at once.
+- **Secret:** a new one is tried first and stored only if the provider takes it, unless somebody says otherwise, for a
+  provider that is down. It has to belong to the same account: payments that are on their way are looked up with it. Notices
+  that were signed with the old secret are refused; providers send them again. Values of the secret that a provider repeats
+  in its answers are taken out before anything is shown, stored or sent.
+- **What was sent:** commands with their attempts, the answer of the provider, and why it refused. Those that have stopped
+  come first and can be sent again or closed, see the [runbook](payment-recovery.md#dead-letter-recovery).
+- **What was received:** notices, and whether they were handled.
+- **Mappings** (marketplaces): the numbers of the provider for products (by SKU), customers and warehouses. Orders are
+  mapped when they come, and keep that, so that none comes twice.
+
+News between modules that could not be handled ten times, such as a finding from production for a product that does not exist,
+are listed below the connections with the reason. Put it right and try again, or close it. News about payments are under
+`/finance/ar/online-payments`.
+
+## Devices
+
+Sensors and test equipment have no session. They send JSON to `/api/v1`, which only `full` serves, with an API key in the
+header `X-API-Key`:
+
+| Address | Scope of the key | Items |
+|---|---|---|
+| `POST /api/v1/cmms/readings` | `cmms.readings.write` | `readings`: `sensor` (code), `key`, `at`, `value` |
+| `POST /api/v1/qms/results` | `qms.results.write` | `results`: `equipment` (number on the page of the measurements), `key`, `at`, `serial`, `test`, `pass`, and `data` with anything else |
+
+- **The company** is that of the key. Sensors and equipment of another one are not known.
+- **`key`** is a text of up to 100 characters, or a number, that the device chooses, such as a counter. The same key and `at`
+  of the same sensor or equipment are stored once, so a device repeats a delivery, unchanged, until it has an answer. A
+  counter may begin again, for example after a loss of power: with another time it is another item. The same key and time
+  with other content are refused, and the first one stays.
+- **`at`** is the time of the measurement with its zone (RFC 3339), not that of sending: it stays the same when the item is
+  sent again. Clocks may be five minutes ahead; anything later is refused. So is what is more than a year old, as many
+  clocks begin at 1970 after a loss of power: the device has to set its clock first.
+- **The log** of the server has a warning for each known sensor or equipment whose items were refused because of the key or
+  the clock ("items of a device refused"), as nobody else may notice that nothing arrives any more.
+- **The answer** has `stored`, `repeated` and `refused`, with position, key and reason of each item that was refused. A
+  field of another kind than it should be is refused in its item only.
+  Those will be refused again; the others were stored. The status is 200, or 422 when every item was refused.
+- **Limits**: 500 items and 256 KB for a call, 5 calls a second for a key (20 at once). Beyond that the answers are
+  400, 413 and 429.
+
+`/api/v1/openapi.json` describes both. The pages `/cmms/sensors` and `/qms/measurements` show an example. The JSON routes
+`/cmms/iot/readings` and `/qms/ate/results` stay for people who are signed in; what they enter is in the audit trail.
+
+Somebody with `api.manage` makes keys under `/settings/api`: a name, what the key may do, and the day on which it ends, if
+there is one. The key is shown once. Give each device its own, so that revoking it stops one of them only. The page shows
+when a key was last used. A program that has a key with the scope `api.manage` can do the same with `POST /api/v1/keys`
+and `POST /api/v1/keys/{id}/revoke`. A key that it makes has at most its own scopes, ends when it ends, and is revoked with
+it. Closing the account of a person does not revoke the keys that they have made: the page shows whose they are.
+
+## Webhooks
+
+Under `/settings/api` (`api.manage`, `full` only) an address is subscribed to events: orders, deliveries, invoices, notes,
+payments, purchase orders, receipts, products, customers, suppliers and projects. The list is on the page and in
+`/api/v1/openapi.json`. Whatever makes it happen, a page, the worker or an import, the event is written down in the same
+transaction (migration 000252), so what is rolled back is not announced and nothing is forgotten.
+
+People can only send elsewhere what they may see here: invoices need `finance.ar.view`, customers `sales.customer.view`, and
+so on. For a subscription that a program makes, the rights of the person who made its key count.
+
+The worker sends each event within a minute, as JSON with `POST`:
+
+```json
+{"event_id": "…", "event_type": "invoice.posted", "occurred_at": "…", "company_id": 1, "schema_version": "1.0",
+ "aggregate": {"id": 7, "number": "INV-7", "status": "POSTED", "currency": "IDR", "total": 250000.00, "customer": {"id": 3, "code": "C3", "name": "…"}}}
+```
+
+- **Signature:** `X-Odyssey-Signature` is the HMAC-SHA256 of `X-Odyssey-Timestamp`, a dot and the body, in hexadecimal, with
+  the secret that the page shows once. Refuse others, and timestamps that are more than some minutes old.
+- **Repeated:** anything but an answer of the 200s within ten seconds is tried again after 2, 4, 8 minutes and so on, eight
+  times in all. Then somebody sends it again on the page. An event can arrive more than once and out of order: keep
+  `event_id`, and compare `occurred_at`.
+- **Left alone:** an address that does not answer, or answers 429 or in the 500s, gets nothing for one minute, then two, four
+  and so on up to half an hour, and the others do not wait for it. When it has taken nothing for three days, what has
+  waited that long is given up. Another answer in the 400s, such as 422, refuses that delivery only.
+- **Once:** `invoice.posted` is sent when an invoice is posted, not when a reversed payment opens it again; that is
+  `invoice.reopened`.
+- **Paused**, an address is not told of what happens meanwhile; what was waiting is sent when it goes on, within 30 days.
+- Deliveries are forgotten 30 days after they were sent or given up, as they name people.
+
+Secrets are sealed with `APP_MASTER_KEY`. Those of earlier releases, which were sealed with `SESSION_SECRET`, are sealed
+anew when they are used; change `SESSION_SECRET` only after every address has been sent something.
 
 ## Provider credential payloads
 
@@ -59,7 +150,9 @@ Provider adapters decrypt these values only while handling a request. They must 
 
 ## Payments of invoices
 
-On a posted invoice, under **Pembayaran online / Online payments**, users with
+Customers with access to the portal find a button for each connected provider in
+the list of their invoices. Staff can start the same payment and send the link:
+on a posted invoice, under **Pembayaran online / Online payments**, users with
 `finance.ar.edit` create a payment link for what is open and send it to the customer. While a
 link for the same amount is open, the same one is shown again.
 
@@ -138,8 +231,8 @@ issue when a later provider lookup succeeds.
 Refund requests are persisted before their `payment.refund` command is queued. They
 move through `PENDING` → `PROCESSING` → provider-confirmed `PARTIALLY_REFUNDED` or
 `REFUNDED`; a command that exhausts retries becomes `FAILED`. Connector dead letters
-are retained in `connector_dead_letter_events`, alerted once per hour, and require an
-explicit replay decision rather than automatic resubmission.
+are retained in `connector_dead_letter_events`, told once, and [sent again](#looking-after-a-connection)
+by people only.
 
 Recovery counters are exposed on the worker's `WORKER_METRICS_ADDR` endpoint
 (default `:9091`) as Prometheus metrics, including

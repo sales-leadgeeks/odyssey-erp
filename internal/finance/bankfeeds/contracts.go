@@ -8,25 +8,12 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 )
 
-// Account is a provider account mapped to an Odyssey bank account in a later
-// phase. It intentionally contains no credentials or raw provider payload.
-type Account struct {
-	Reference automation.ExternalReference
-	Name      string
-	Currency  string
-}
-
-type Balance struct {
-	Account   automation.ExternalReference
-	Amount    automation.ExactAmount
-	AsOf      time.Time
-	Available bool
-}
-
-// Transaction is normalized before it reaches the banking statement service.
-// ProviderTransactionID must be stable when the provider supplies one.
+// Transaction is normalized before it reaches the banking statement service. Reference is a number that the provider
+// gives to one transaction only. A provider without such numbers sets Mark, which has to be the same whenever it sends the
+// transaction again and of no other one, and Number, if there is anything for people to read.
 type Transaction struct {
 	Reference             automation.ExternalReference
+	Mark, Number          string
 	Account               automation.ExternalReference
 	Amount                automation.ExactAmount
 	BookedAt              time.Time
@@ -36,6 +23,7 @@ type Transaction struct {
 	ProviderStatus        string
 }
 
+// SyncRequest asks for the transactions after a cursor, which is empty at first. None is older than From.
 type SyncRequest struct {
 	Connection automation.ConnectionRef
 	Account    automation.ExternalReference
@@ -63,8 +51,6 @@ type InboundEvent struct {
 // must converge on the same normalized transaction ingestion service.
 type FeedPort interface {
 	ValidateConnection(context.Context, automation.ConnectionRef) error
-	ListAccounts(context.Context, automation.ConnectionRef) ([]Account, error)
-	Balances(context.Context, automation.ConnectionRef, []automation.ExternalReference) ([]Balance, error)
 	Transactions(context.Context, SyncRequest) (TransactionPage, error)
 }
 

@@ -8,17 +8,20 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v79/webhook"
 
@@ -45,6 +48,8 @@ type gateways struct {
 	orders   map[string]map[string]any // Midtrans transactions by order
 	intents  map[string]map[string]any // Stripe payments by id
 	refunds  []url.Values              // that Stripe was asked for
+	keys     []string                  // and the keys that make each of them once
+	silent   bool                      // it takes the request for a refund, and the answer is lost
 	made     []map[string]any          // refunds of the payment that Stripe is asked about
 }
 
@@ -74,7 +79,10 @@ func (g *gateways) RoundTrip(req *http.Request) (*http.Response, error) {
 	case path == "GET api.stripe.com/v1/refunds":
 		answer = map[string]any{"object": "list", "data": g.made, "has_more": false}
 	case path == "POST api.stripe.com/v1/refunds":
-		g.refunds = append(g.refunds, form)
+		g.refunds, g.keys = append(g.refunds, form), append(g.keys, req.Header.Get("Idempotency-Key"))
+		if g.silent {
+			return nil, errors.New("connection reset by peer")
+		}
 		answer = map[string]any{"id": "re_1", "object": "refund", "status": "pending"}
 	case strings.HasPrefix(path, "POST app.sandbox.midtrans.com/snap/v1/transactions"):
 		var order struct {
@@ -107,7 +115,7 @@ func (a *alertList) AlertUnmatchedPayment(_ context.Context, issue connectors.Pa
 	return nil
 }
 
-func (a *alertList) AlertConnectorDeadLetter(context.Context, connectors.ConnectorDeadLetter) error {
+func (a *alertList) AlertConnectorDeadLetter(context.Context, connectors.ConnectorDeadLetter, int) error {
 	return nil
 }
 
@@ -707,6 +715,111 @@ func TestCustomersPayOnline(t *testing.T) {
 		require.Regexp(t, `REFUND_FAILED 3\.00 USD refund-\d+-[0-9a-f-]+: `, issues())
 		require.Equal(t, "PAID 10.00", state(bill))
 
+		// The answer of the provider is lost, five times. Nobody knows whether it made the refund, so the amount stays
+		// reserved, and the same refund is asked for again.
+		f.exec(`UPDATE payment_reconciliation_issues SET status='RESOLVED' WHERE status='OPEN'`)
+		doubtful := invoice("USD", "10.00")
+		_, order = start(doubtful, cards)
+		pays(order, "pi_u", 1000)
+		uncertain := f.id(`SELECT id FROM payment_intents WHERE provider_reference=$1`, order)
+		asks := func(key, amount string) string {
+			c.quiet()
+			_, said := c.tell(fmt.Sprintf("/finance/ar/invoices/%d/online-payments/%d/refund", doubtful, uncertain), url.Values{"refund_key": {key}, "amount": {amount}, "reason": {"broken"}})
+			return said
+		}
+		tries := func(times int) {
+			for range times {
+				f.exec(`UPDATE connector_outbox_commands SET next_attempt=NOW() WHERE state IN ('pending','processing')`)
+				work()
+			}
+		}
+		of := func(key string) string {
+			return f.text(`SELECT COALESCE((SELECT r.status||' '||o.state||' '||o.attempts||' '||CASE WHEN d.replayed_at IS NULL THEN CASE WHEN d.alerted_at IS NULL THEN 'untold' ELSE 'told' END ELSE 'closed' END
+				FROM payment_refunds r JOIN connector_outbox_commands o ON o.payload->>'refund_key'=r.provider_reference LEFT JOIN connector_dead_letter_events d ON d.command_id=o.id WHERE r.provider_reference LIKE '%'||LEFT($1,13) AND r.payment_intent_id=$2),'')`, key, uncertain)
+		}
+		at := func(key, do string) string {
+			c.quiet()
+			_, said := c.tell(fmt.Sprintf("/settings/integrations/%d/commands/%d/%s", cards, f.id(`SELECT id FROM connector_outbox_commands WHERE payload->>'refund_key' LIKE '%'||LEFT($1,13)`, key), do), nil)
+			return said
+		}
+		k1, k2 := uuid.NewString(), uuid.NewString()
+		gate.silent, gate.keys = true, nil
+		asks(k1, "10.00")
+		tries(5)
+		require.Equal(t, "PENDING dead_letter 5 untold", of(k1))
+		require.Contains(t, issues(), "REFUND_UNKNOWN 10.00 USD ")
+		require.Contains(t, see(c), "Nobody knows whether the provider has made this refund")
+		sent := len(gate.refunds)
+		require.Contains(t, asks(k2, "10.00"), "more than what is left")
+		tries(1)
+		require.Len(t, gate.refunds, sent, "it would be paid twice")
+		gate.silent = false
+		require.Contains(t, at(k1, "repeat"), "It is sent again within a minute")
+		tries(1)
+		require.Equal(t, "PROCESSING completed 1 closed", of(k1))
+		require.Len(t, slices.Compact(slices.Clone(gate.keys)), 1, "always the same refund")
+		require.NotEmpty(t, gate.keys[0])
+
+		// The provider had taken it, and the worker stopped before it wrote that down. A refusal later says nothing.
+		f.exec(`UPDATE connector_outbox_commands SET state='processing',attempts=5 WHERE payload->>'refund_key' LIKE '%'||LEFT($1,13)`, k1)
+		tries(1)
+		require.Equal(t, "PROCESSING dead_letter 5 untold", of(k1))
+		gate.down = true
+		at(k1, "repeat")
+		tries(5)
+		gate.down = false
+		require.Equal(t, "PROCESSING dead_letter 5 untold", of(k1))
+		require.Contains(t, asks(k2, "10.00"), "more than what is left")
+
+		// Somebody has looked: it was not made. The amount is free, for this refund or for another one.
+		require.Contains(t, at(k1, "close"), "Closed")
+		require.Equal(t, "FAILED failed 5 closed", of(k1))
+		require.NotContains(t, issues(), "REFUND_UNKNOWN")
+		require.Contains(t, at(k1, "repeat"), "nothing was done")
+		asks(k1, "4.00")
+		asks(k1, "10.00")
+		require.Equal(t, "PENDING pending 0 closed", of(k1), "the same form again")
+
+		// Five refusals, once more with the same key, and then the worker stops: people are told again.
+		gate.down = true
+		tries(5)
+		require.Equal(t, "FAILED dead_letter 5 untold", of(k1))
+		require.Contains(t, at(k1, "repeat"), "nothing was done", "its amount may be with another refund")
+		f.exec(`UPDATE connector_dead_letter_events SET alerted_at=NOW()`)
+		asks(k1, "10.00")
+		f.exec(`UPDATE connector_outbox_commands SET state='processing',attempts=5 WHERE payload->>'refund_key' LIKE '%'||LEFT($1,13)`, k1)
+		tries(1)
+		gate.down = false
+		require.Equal(t, "PENDING dead_letter 5 untold", of(k1))
+
+		// One answer is lost, and then the provider refuses: it may have made it all the same.
+		require.Contains(t, at(k1, "close"), "Closed")
+		asks(k1, "10.00")
+		gate.silent = true
+		tries(1)
+		gate.silent, gate.down = false, true
+		tries(4)
+		gate.down = false
+		require.Equal(t, "PENDING dead_letter 5 untold", of(k1))
+		require.Contains(t, issues(), "REFUND_UNKNOWN")
+		settle(seen(), "looked", "This amount is still reserved")
+
+		// It is asked what it has made before it is asked again.
+		gate.made = []map[string]any{{"id": "re_u", "object": "refund", "status": "pending", "amount": 1000, "currency": "usd", "payment_intent": "pi_u", "metadata": map[string]any{"odyssey_refund_key": f.text(`SELECT provider_reference FROM payment_refunds WHERE provider_reference LIKE '%'||LEFT($1,13)`, k1)}}}
+		sent = len(gate.refunds)
+		at(k1, "repeat")
+		tries(1)
+		require.Equal(t, "PROCESSING completed 1 closed", of(k1))
+		require.Len(t, gate.refunds, sent)
+		gate.made = nil
+
+		// The provider says itself that it made it.
+		key := f.text(`SELECT provider_reference FROM payment_refunds WHERE provider_reference LIKE '%'||LEFT($1,13)`, k1)
+		require.Equal(t, http.StatusAccepted, card("refund.updated", map[string]any{"id": "re_u", "object": "refund", "status": "succeeded", "amount": 1000, "currency": "usd", "payment_intent": "pi_u", "created": made().Unix(), "metadata": map[string]any{"odyssey_refund_key": key}}))
+		work()
+		require.Equal(t, "REFUNDED POSTED 0.00", intent(order)+" "+state(doubtful))
+		require.NotContains(t, issues(), "REFUND_UNKNOWN")
+
 		// The month is closed, so the news cannot be booked. Whoever opens it again tries again.
 		f.exec(`UPDATE payment_reconciliation_issues SET status='RESOLVED' WHERE status='OPEN'`)
 		f.exec(`ALTER TABLE ar_payments ADD CONSTRAINT suite_closed CHECK (refunds_id IS NULL) NOT VALID`)
@@ -932,4 +1045,58 @@ func TestCustomersPayOnline(t *testing.T) {
 	anonymous := httptest.NewRecorder()
 	f.router.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, "/pay/done", nil))
 	require.Equal(t, http.StatusOK, anonymous.Code)
+
+	t.Run("a customer pays from the portal", func(t *testing.T) {
+		bill, done := invoice("IDR", "150000"), invoice("IDR", "10")
+		f.exec(`UPDATE ar_invoices SET status='PAID' WHERE id=$1`, done)
+		guest := func(name string, of int64) *sweepClient {
+			user := f.user(name, company)
+			f.exec(`DELETE FROM rbac_user_role_assignments WHERE user_id=$1`, user)
+			f.exec(`INSERT INTO portal_users(company_id,user_id,portal_type,customer_id) VALUES($1,$2,'CUSTOMER',$3)`, company, user, of)
+			return f.signIn(name)
+		}
+		buyer := guest("buyer", customer)
+		neighbour := guest("neighbour", f.id(`INSERT INTO customers(code,name,company_id,created_by) VALUES($1,'x',$2,$3) RETURNING id`, "N"+f.suffix, company, system))
+		pay := fmt.Sprintf("/portal/customer/invoices/%d/pay", bill)
+		list := func(c *sweepClient) string {
+			return c.do(http.MethodGet, "/portal/app?view=invoices", nil, nil).Body.String()
+		}
+		require.Contains(t, list(buyer), `action="`+pay+`"`)
+		require.NotContains(t, list(buyer), fmt.Sprintf("/invoices/%d/pay", done))
+		require.NotContains(t, list(neighbour), pay)
+		way := url.Values{"way": {fmt.Sprint(rupiah)}}
+		require.Equal(t, http.StatusNotFound, neighbour.do(http.MethodPost, pay, way, nil).Code)
+		require.Equal(t, http.StatusNotFound, buyer.do(http.MethodPost, fmt.Sprintf("/portal/customer/invoices/%d/pay", done), way, nil).Code)
+		require.GreaterOrEqual(t, c.do(http.MethodPost, pay, way, nil).Code, 400, "staff send the link")
+		_, page := buyer.tell(pay, url.Values{"way": {fmt.Sprint(foreign)}})
+		require.Contains(t, page, "no longer available", "the shop of another company")
+
+		first := buyer.do(http.MethodPost, pay, way, nil)
+		require.Equal(t, http.StatusSeeOther, first.Code)
+		order := f.text(`SELECT provider_reference FROM payment_intents WHERE source_id=$1`, bill)
+		require.Equal(t, f.text(`SELECT checkout_url FROM payment_intents WHERE source_id=$1`, bill), first.Header().Get("Location"))
+		require.Equal(t, first.Header().Get("Location"), buyer.do(http.MethodPost, pay, way, nil).Header().Get("Location"), "asking twice leads to one payment")
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM payment_intents WHERE source_id=$1`, bill))
+		require.Equal(t, http.StatusAccepted, transfer(order, "150000.00", map[string]any{"transaction_status": "settlement", "payment_type": "bank_transfer"}))
+		// The provider has the money, and the worker has not booked it yet.
+		require.Equal(t, "POSTED 0.00", state(bill))
+		require.Contains(t, list(buyer), "Payment received, being recorded")
+		require.NotContains(t, list(buyer), pay)
+		_, page = buyer.tell(pay, way)
+		require.Contains(t, page, "has been received and is being recorded")
+		for range 5 { // messages of before
+			c.do(http.MethodGet, fmt.Sprintf("/finance/ar/invoices/%d", bill), nil, nil)
+		}
+		_, page = c.tell(fmt.Sprintf("/finance/ar/invoices/%d/pay-online", bill), url.Values{"connection_id": {fmt.Sprint(rupiah)}})
+		require.Contains(t, page, "has been received and is being recorded")
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM payment_intents WHERE source_id=$1`, bill))
+		work()
+		require.Equal(t, "PAID 150000.00", state(bill))
+		require.NotContains(t, list(buyer), pay)
+
+		f.exec(`UPDATE connector_connections SET status='disabled' WHERE company_id=$1`, company)
+		defer f.exec(`UPDATE connector_connections SET status='healthy' WHERE company_id=$1`, company)
+		invoice("IDR", "20")
+		require.NotContains(t, list(buyer), "Bayar / Pay", "there is no way to pay")
+	})
 }

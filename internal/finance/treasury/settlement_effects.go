@@ -35,33 +35,20 @@ const settlementSourceBankAccountSQL = `
 	  AND a.is_active
 	  AND (a.company_id = $2 OR a.company_id IS NULL)`
 
-// settlementBeneficiarySQL revalidates the beneficiary while the settlement
-// transaction is open. Approval-time checks are not sufficient: verification,
-// payment holds, effective dates, or ownership may change before a provider
-// result is imported. FOR UPDATE makes the check observe the post-update row
-// under PostgreSQL's READ COMMITTED semantics and serializes a concurrent
-// verification change with the accounting effect.
+// settlementBeneficiarySQL finds the account to which the money went. Whether it may be paid is asked before a payment
+// goes out (PGRepository.MaySend); what has left is booked, whatever has become of the account since.
 const settlementBeneficiarySQL = `
-	SELECT id
+	SELECT verification_status = 'VERIFIED' AND NOT hold_payments
 	FROM treasury_supplier_bank_accounts
-	WHERE id = $1
-	  AND company_id = $2
-	  AND supplier_id = $3
-	  AND UPPER(TRIM(currency)) = $4
-	  AND verification_status = 'VERIFIED'
-	  AND hold_payments = FALSE
-	  AND effective_from <= $5
-	  AND (effective_to IS NULL OR effective_to >= $5)
-	FOR UPDATE`
+	WHERE id = $1 AND company_id = $2 AND supplier_id = $3 AND UPPER(TRIM(currency)) = $4`
 
 var (
 	// A settlement must stop before creating any financial row when its base
 	// currency valuation cannot be proven from a recent daily rate.
 	ErrSettlementFXRateRequired = errors.New("treasury: settlement-date FX rate is required")
 	ErrSettlementFXRateStale    = errors.New("treasury: settlement-date FX rate is stale")
-	// ErrSettlementBeneficiaryNotPayable indicates that the beneficiary linked
-	// to a settled item is no longer valid for this company at effect time.
-	ErrSettlementBeneficiaryNotPayable = errors.New("treasury: settlement beneficiary is not payable")
+	// ErrSettlementBeneficiary says that the account of a payment is not one of this company, supplier and currency.
+	ErrSettlementBeneficiary = errors.New("treasury: settlement beneficiary does not belong to the payment")
 	// A concrete accounting effect must retain an authenticated actor so the
 	// AP payment and asynchronous tax-capture outbox can be processed. The
 	// provider-neutral port keeps ActorID optional for compatibility, but this
@@ -140,8 +127,6 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 	if now == nil {
 		now = time.Now
 	}
-	// Effective-date validation is evaluated at effect time, while accounting
-	// entries retain the provider's settled timestamp as their posting date.
 	validationAt := now()
 	paidAt := result.SettledAt.In(time.Local) // on the day that it is here
 	if result.SettledAt.IsZero() {
@@ -200,21 +185,15 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		return nil, fmt.Errorf("treasury: settlement amount exceeds batch item amount")
 	}
 
-	var validatedBeneficiaryID int64
-	if err := tx.QueryRow(ctx, settlementBeneficiarySQL,
-		beneficiaryID, result.CompanyID, supplierID, batchCurrency, validationAt,
-	).Scan(&validatedBeneficiaryID); err != nil {
+	var stillPayable bool
+	if err := tx.QueryRow(ctx, settlementBeneficiarySQL, beneficiaryID, result.CompanyID, supplierID, batchCurrency).Scan(&stillPayable); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("%w: account %d is outside company scope, unverified, held, or outside its effective window", ErrSettlementBeneficiaryNotPayable, beneficiaryID)
+			return nil, fmt.Errorf("%w: account %d", ErrSettlementBeneficiary, beneficiaryID)
 		}
 		return nil, fmt.Errorf("treasury: load settlement beneficiary %d: %w", beneficiaryID, err)
 	}
-	if validatedBeneficiaryID != beneficiaryID {
-		return nil, fmt.Errorf("%w: account identity mismatch", ErrSettlementBeneficiaryNotPayable)
-	}
-	// Keep all current-state scope/payability checks ahead of the actor gate so
-	// callers receive the specific reason a settlement cannot be posted. The
-	// actor is still required before any accounting row is written below.
+	// The checks of whose payment it is come first, so that callers get the specific reason.
+	// The actor is still required before any accounting row is written below.
 	if request.ActorID <= 0 {
 		return nil, ErrSettlementActorRequired
 	}
@@ -274,12 +253,12 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 			number, ap_invoice_id, supplier_id, amount, currency,
 			original_currency_amount, base_currency, base_amount, fx_rate,
 			fx_rate_date, fx_rate_source, fx_rate_locked_at,
-			paid_at, method, note, created_by, company_id, created_at, updated_at
+			paid_at, method, note, created_by, company_id, bank_account_id, created_at, updated_at
 		) VALUES ($1, $2, $3, $4::numeric, $5, $4::numeric, $6, $7::numeric, $8::numeric,
-		          $9::date, $10, $11::timestamptz, $12::date, 'MIDTRANS_IRIS', $13, $14, $15, NOW(), NOW())
+		          $9::date, $10, $11::timestamptz, $12::date, 'MIDTRANS_IRIS', $13, $14, $15, $16, NOW(), NOW())
 		RETURNING id`, number, nullableInt8(invoiceID), supplierID, amount, settledCurrency,
 		baseCurrency, settlementBaseAmount.String(), quote.Rate.String(), quote.RateDate, quote.Source,
-		leftAt, paidAt, note, request.ActorID, result.CompanyID).Scan(&paymentID)
+		leftAt, paidAt, note, request.ActorID, result.CompanyID, sourceBankID).Scan(&paymentID)
 	if err != nil {
 		return nil, fmt.Errorf("treasury: create AP payment: %w", err)
 	}
@@ -499,6 +478,7 @@ func (effects TreasurySettlementEffects) ApplySettlementEffectsTx(ctx context.Co
 		"settlement_rate":      quote.Rate.String(),
 		"settlement_rate_date": quote.RateDate.Format("2006-01-02"),
 		"provider_result":      result.ResultID,
+		"account_on_hold_now":  !stillPayable,
 	}
 	metaPayload, err := json.Marshal(meta)
 	if err != nil {

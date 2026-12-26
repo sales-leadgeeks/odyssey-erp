@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -1273,21 +1274,30 @@ func (r *Repository) holdQueries(tx pgx.Tx) *sqlc.Queries {
 	return r.queries
 }
 
-// ActiveHoldForProduct returns the oldest ACTIVE hold blocking an outbound
-// move of productID from warehouseID (lotID 0 = any lot), or (0, "", nil).
-func (r *Repository) ActiveHoldForProduct(ctx context.Context, tx pgx.Tx, productID, warehouseID, lotID int64) (int64, string, error) {
-	row, err := r.holdQueries(tx).ActiveQMSHoldForProduct(ctx, sqlc.ActiveQMSHoldForProductParams{
-		WarehouseID: warehouseID,
-		ProductID:   productID,
-		LotID:       lotID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, "", nil
-	}
+// HeldGoods lists what ACTIVE holds keep of a product in a warehouse and not at the destination, the oldest first.
+func (r *Repository) HeldGoods(ctx context.Context, tx pgx.Tx, productID, warehouseID, destination int64) ([]inventory.HeldGoods, error) {
+	rows, err := r.holdQueries(tx).HeldGoods(ctx, sqlc.HeldGoodsParams{WarehouseID: warehouseID, ProductID: productID, Destination: destination})
 	if err != nil {
-		return 0, "", fmt.Errorf("qms: active hold for product: %w", err)
+		return nil, fmt.Errorf("qms: goods on hold: %w", err)
 	}
-	return row.ID, row.Reason, nil
+	held := make([]inventory.HeldGoods, len(rows))
+	for i, row := range rows {
+		qty, err := row.Qty.Float64Value()
+		if err != nil {
+			return nil, fmt.Errorf("qms: goods on hold: %w", err)
+		}
+		held[i] = inventory.HeldGoods{HoldID: row.ID, Reason: row.Reason, Document: row.Document, Everything: row.Everything, Lot: row.Lot, Qty: qty.Float64}
+	}
+	return held, nil
+}
+
+// LotToHold returns a row of a lot of the company by its number, in warehouseID unless it is 0.
+func (r *Repository) LotToHold(ctx context.Context, companyID, productID, warehouseID int64, number string) (int64, error) {
+	id, err := r.queries.LotToHold(ctx, sqlc.LotToHoldParams{CompanyID: companyID, ProductID: productID, LotNumber: number, WarehouseID: warehouseID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrLotNotFound
+	}
+	return id, err
 }
 
 // ActiveHoldForReference returns the oldest ACTIVE hold on (module,
@@ -1332,6 +1342,12 @@ func (r *Repository) ListQualityHolds(ctx context.Context, companyID int64, modu
 			Status:          row.Status,
 			CreatedBy:       row.CreatedBy,
 			CreatedAt:       row.CreatedAt.Time,
+			Document:        row.Document,
+			Product:         row.Product,
+			Warehouse:       row.Warehouse,
+			Lot:             row.Lot,
+			RaisedBy:        row.RaisedBy,
+			ReleasedByName:  row.ReleasedByName,
 		}
 		if row.ReleasedBy.Valid {
 			v := row.ReleasedBy.Int64

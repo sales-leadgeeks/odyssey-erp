@@ -12,6 +12,7 @@
       <p class="text-muted">{{ .Data.Asset.Name }}</p>
     </div>
     <div class="d-flex gap-2">
+      {{ if and .Data.Manages (pathAllowed "GET /cmms/assets/{id}/edit") }}<a href="/cmms/assets/{{ .Data.Asset.ID }}/edit" class="btn btn--secondary">Ubah / Change</a>{{ end }}
       <a href="/cmms/assets/{{ .Data.Asset.ID }}/meter-readings" class="btn btn-outline-success">Meter readings</a>
       <a href="/cmms/assets" class="btn btn-outline-secondary">Back to Assets</a>
     </div>
@@ -24,6 +25,7 @@
         <div class="col-sm-6">
           <p><strong>Description:</strong><br> {{ .Data.Asset.Description }}</p>
           <p><strong>Type:</strong> {{ .Data.Asset.AssetType }}</p>
+          <p><strong>Status:</strong> {{ template "partials/ui/status_badge.html" .Data.Asset.Status }}</p>
         </div>
         <div class="col-sm-6">
           <p><strong>Manufacturer:</strong> {{ .Data.Asset.Manufacturer }}</p>

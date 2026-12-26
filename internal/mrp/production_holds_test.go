@@ -31,8 +31,8 @@ type fakeHoldChecker struct {
 	calls  []string
 }
 
-func (f *fakeHoldChecker) ActiveHold(context.Context, pgx.Tx, int64, int64, int64) (int64, string, error) {
-	return 0, "", errors.New("unexpected ActiveHold call")
+func (f *fakeHoldChecker) HeldGoods(context.Context, pgx.Tx, int64, int64, int64) ([]inventory.HeldGoods, error) {
+	return nil, errors.New("not expected by these tests")
 }
 
 func (f *fakeHoldChecker) ActiveHoldForReference(_ context.Context, _ pgx.Tx, companyID int64, module string, referenceID int64) (int64, string, error) {

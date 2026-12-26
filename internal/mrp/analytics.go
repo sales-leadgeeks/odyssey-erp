@@ -33,7 +33,8 @@ func (s *ManufacturingAnalytics) Metrics(ctx context.Context, companyID, workCen
 	if err != nil {
 		return m, err
 	}
-	if err = s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(value),0)::float8 FROM mrp_analytics_wip_value WHERE company_id=$1 AND ($2=0 OR product_id=$2)`, companyID, productID).Scan(&m.WIPValue); err != nil {
+	if err = s.pool.QueryRow(ctx, `SELECT (COALESCE((SELECT SUM(value) FROM mrp_analytics_wip_value WHERE company_id=$1 AND ($2=0 OR product_id=$2)),0)
+			+COALESCE((SELECT SUM(COALESCE((SELECT SUM(c.amount) FROM mrp_work_order_costs c WHERE c.work_order_id=o.id),0)-COALESCE((SELECT SUM(e.work_cost) FROM mrp_production_events e WHERE e.work_order_id=o.id),0)) FROM mrp_work_orders o WHERE o.company_id=$1 AND ($2=0 OR o.product_id=$2) AND o.status IN ('RELEASED','IN_PROGRESS','COMPLETED')),0))::float8`, companyID, productID).Scan(&m.WIPValue); err != nil {
 		return m, err
 	}
 	err = s.pool.QueryRow(ctx, `SELECT COUNT(*) FILTER(WHERE on_time),COUNT(*) FROM mrp_analytics_schedule_adherence WHERE company_id=$1 AND completed_at IS NOT NULL AND ($2=0 OR work_center_id=$2) AND ($3=0 OR product_id=$3) AND ($4::date IS NULL OR completed_at::date>=$4::date) AND ($5::date IS NULL OR completed_at::date<=$5::date)`, companyID, workCenterID, productID, nullableTime(from), nullableTime(to)).Scan(&m.OnTimeOperations, &m.CompletedOperations)

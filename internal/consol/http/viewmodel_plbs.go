@@ -4,6 +4,7 @@ import "github.com/odyssey-erp/odyssey-erp/internal/consol"
 
 // ConsolPLViewModel represents the data required to render the consolidated profit and loss page.
 type ConsolPLViewModel struct {
+	GroupName     string
 	Groups        []consol.Group
 	Filters       ConsolPLFilters
 	Lines         []ConsolPLLine
@@ -50,6 +51,7 @@ type ConsolPLEntityContribution struct {
 
 // ConsolBSViewModel encapsulates the balance sheet data for rendering purposes.
 type ConsolBSViewModel struct {
+	GroupName     string
 	Groups        []consol.Group
 	Filters       ConsolBSFilters
 	Assets        []ConsolBSLine
@@ -96,6 +98,7 @@ type ConsolBSEntityContribution struct {
 // NewConsolPLViewModel transforms the domain report into a template friendly structure.
 func NewConsolPLViewModel(report consol.ProfitLossReport, warnings []string) ConsolPLViewModel {
 	vm := ConsolPLViewModel{
+		GroupName: report.GroupName,
 		Filters: ConsolPLFilters{
 			GroupID:  report.Filters.GroupID,
 			Period:   report.Filters.Period,
@@ -138,6 +141,7 @@ func NewConsolPLViewModel(report consol.ProfitLossReport, warnings []string) Con
 // NewConsolBSViewModel maps the balance sheet report to a view model.
 func NewConsolBSViewModel(report consol.BalanceSheetReport, warnings []string) ConsolBSViewModel {
 	vm := ConsolBSViewModel{
+		GroupName: report.GroupName,
 		Filters: ConsolBSFilters{
 			GroupID:  report.Filters.GroupID,
 			Period:   report.Filters.Period,

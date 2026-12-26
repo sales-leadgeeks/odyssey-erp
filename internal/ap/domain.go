@@ -105,7 +105,8 @@ type APPayment struct {
 	CreatedBy      int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	Reversible     bool // neither reversed nor a reversal, and it settles something
+	Reversible     bool   // neither reversed nor a reversal, and it settles something
+	BankAccount    string // through which it went, if it names one; only with its details
 }
 
 // APPaymentSummary for display in invoice detail.
@@ -242,7 +243,7 @@ type CreateAPPaymentInput struct {
 	Allocations []PaymentAllocationInput
 
 	BatchID       int64 // the payment batch that paid it: the money has left
-	CashAccountID int64 // it left, if that is not the account for all payments
+	BankAccountID int64 // through which it went; zero for the ledger account of all payments
 }
 
 // PaymentAllocationInput for allocating payment to invoices.

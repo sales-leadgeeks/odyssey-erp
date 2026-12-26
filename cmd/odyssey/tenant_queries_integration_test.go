@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -364,7 +365,6 @@ func connectionLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "letter that somebody was told about", table: "connector_dead_letter_events", insert: letter, changes: true, silent: "somebody may have sent it again meanwhile", call: func(ctx context.Context, company, id int64) error {
 			return commands.MarkConnectorDeadLetterAlerted(ctx, company, id, time.Now())
 		}},
-		{name: "letter sent again", table: "connector_dead_letter_events", insert: letter, changes: true, call: commands.ReplayConnectorDeadLetter},
 		{name: "bank connection", table: "bank_connections", insert: feed, call: found(feeds.GetBankConnection)},
 		{name: "bank connection status", table: "bank_connections", insert: feed, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return feeds.UpdateBankConnectionStatus(ctx, bankfeeds.UpdateBankConnectionStatusInput{CompanyID: company, ID: id, Status: "DISABLED", HealthStatus: "UNKNOWN"})
@@ -504,6 +504,7 @@ func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 }
 
 func treasuryLookups(pool *pgxpool.Pool) []ownedLookup {
+	somebody := int64(1) // the trail names who did it
 	r := treasury.NewPGRepository(pool)
 	batch := func(status string) string {
 		return `INSERT INTO treasury_payment_batches(company_id, reference_code, currency, proposed_by, status) VALUES (1, 'suite', 'IDR', 1, '` + status + `')`
@@ -515,7 +516,7 @@ func treasuryLookups(pool *pgxpool.Pool) []ownedLookup {
 	return []ownedLookup{
 		{name: "account of a supplier", table: "treasury_supplier_bank_accounts", insert: account, call: found(r.GetSupplierBankAccount)},
 		{name: "account of a supplier verified", table: "treasury_supplier_bank_accounts", insert: account, changes: true, call: func(ctx context.Context, company, id int64) error {
-			_, err := r.UpdateSupplierBankAccountVerification(ctx, treasury.SupplierBankAccountVerificationUpdate{CompanyID: company, ID: id, VerificationStatus: "VERIFIED"})
+			_, err := r.ChangeSupplierBankAccount(ctx, treasury.SupplierBankAccountChange{Was: treasury.SupplierBankAccount{ID: id, CompanyID: company, VerificationStatus: "UNVERIFIED", HoldPayments: true}, VerificationStatus: "VERIFIED"})
 			return err
 		}},
 		{name: "payment batch", table: "treasury_payment_batches", insert: batch("DRAFT"), call: found(r.GetPaymentBatch)},
@@ -529,11 +530,11 @@ func treasuryLookups(pool *pgxpool.Pool) []ownedLookup {
 			return err
 		}},
 		{name: "payment batch exported", table: "treasury_payment_batches", insert: batch("APPROVED"), changes: true, call: func(ctx context.Context, company, id int64) error {
-			_, err := r.UpdatePaymentBatchExport(ctx, treasury.PaymentBatchExportUpdate{CompanyID: company, ID: id, ExportedFileHash: "suite", ExpectedRevisionNumber: 1})
+			_, err := r.UpdatePaymentBatchExport(ctx, treasury.PaymentBatchExportUpdate{CompanyID: company, ID: id, ExportedFileHash: "suite", ExportedBy: &somebody, ExpectedRevisionNumber: 1})
 			return err
 		}},
 		{name: "payment batch settled", table: "treasury_payment_batches", insert: batch("EXPORTED"), changes: true, call: func(ctx context.Context, company, id int64) error {
-			_, err := r.UpdatePaymentBatchSettlement(ctx, treasury.PaymentBatchSettlementUpdate{CompanyID: company, ID: id})
+			_, err := r.UpdatePaymentBatchSettlement(ctx, treasury.PaymentBatchSettlementUpdate{CompanyID: company, ID: id, SettledBy: &somebody})
 			return err
 		}},
 	}
@@ -1123,8 +1124,8 @@ func belongingLookups(pool *pgxpool.Pool) []ownedLookup {
 			if err := pool.QueryRow(ctx, `SELECT w.id, h.product_id FROM qms_holds h, warehouses w JOIN branches b ON b.id = w.branch_id WHERE h.id = $1 AND b.company_id = $2 ORDER BY w.id LIMIT 1`, id, company).Scan(&warehouse, &product); err != nil {
 				return nil // fails the test
 			}
-			hold, _, err := quality.ActiveHoldForProduct(ctx, nil, product, warehouse, 0)
-			return any(hold == id, err)
+			held, err := quality.HeldGoods(ctx, nil, product, warehouse, 0)
+			return any(slices.ContainsFunc(held, func(goods inventory.HeldGoods) bool { return goods.HoldID == id }), err)
 		}},
 		{name: "cost of a movement", table: "inventory_tx", where: moves, prepare: moving, call: moved(func(ctx context.Context, tx inventory.TxRepository, warehouse int64, code string, product int64) (bool, error) {
 			_, known, err := tx.MovementCost(ctx, warehouse, code, product)

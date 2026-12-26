@@ -214,6 +214,18 @@ func (a *Adapter) refundPayment(ctx context.Context, conn *connectors.Connection
 	if strings.TrimSpace(reqPayload.OrderID) == "" || strings.TrimSpace(reqPayload.RefundKey) == "" {
 		return errors.New("midtrans: order_id and refund_key are required")
 	}
+	if cmd.Uncertain { // it may have been made; asking again under the same key is refused then
+		status, err := a.client(creds).GetTransactionStatus(ctx, reqPayload.OrderID)
+		if err != nil {
+			return fmt.Errorf("midtrans: look for the refund: %w", errors.New(err.Error()))
+		}
+		for _, made := range status.refunds() {
+			if made.RefundID == reqPayload.RefundKey {
+				cmd.Payload, err = json.Marshal(RefundResult{OrderID: status.OrderID, TransactionID: status.TransactionID, TransactionStatus: status.TransactionStatus, RefundKey: reqPayload.RefundKey, RefundAmount: made.Amount})
+				return err
+			}
+		}
+	}
 	response, err := a.client(creds).RefundTransaction(ctx, RefundRequest(reqPayload))
 	if err != nil {
 		return err

@@ -113,12 +113,6 @@ func (r *Repository) GetGroup(ctx context.Context, groupID int64) (string, strin
 	return row.Name, row.ReportingCurrency, nil
 }
 
-// GroupReportingCurrency fetches the configured reporting currency for the group.
-func (r *Repository) GroupReportingCurrency(ctx context.Context, groupID int64) (string, error) {
-	_, ccy, err := r.GetGroup(ctx, groupID)
-	return ccy, err
-}
-
 // Members returns enabled members for the group.
 func (r *Repository) Members(ctx context.Context, groupID int64) ([]MemberRow, error) {
 	rows, err := r.queries.Members(ctx, groupID)

@@ -75,17 +75,16 @@ func (r *fakeOutboxRepo) ClaimOutboxCommand(_ context.Context, companyID, id int
 	return *c, nil
 }
 
-func (r *fakeOutboxRepo) DeadLetterExhaustedOutboxCommands(context.Context) (int64, error) {
+func (r *fakeOutboxRepo) DeadLetterExhaustedOutboxCommands(context.Context) (lost []connectors.OutboxCommand, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var n int64
 	for _, c := range r.commands {
 		if (c.State == "pending" || c.State == "processing") && c.Attempts >= 5 && !c.NextAttempt.After(r.now()) {
 			c.State = "dead_letter"
-			n++
+			lost = append(lost, *c)
 		}
 	}
-	return n, nil
+	return lost, nil
 }
 
 func (r *fakeOutboxRepo) UpdateOutboxCommandState(_ context.Context, u connectors.OutboxCommandStateUpdate) error {

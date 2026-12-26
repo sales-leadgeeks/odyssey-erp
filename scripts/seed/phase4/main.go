@@ -103,6 +103,7 @@ func seedMappings(ctx context.Context, pool *pgxpool.Pool) error {
 		"ap.payment.fx_loss":             "5200",
 		"inventory.adjustment.gain":      "5300",
 		"inventory.adjustment.loss":      "5300",
+		"inventory.maintenance.expense":  "5200",
 		"inventory.adjustment.inventory": "1300",
 		"inventory.transfer.in_transit":  "1350",
 		"ar.invoice.ar":                  "1200",
@@ -125,6 +126,9 @@ func seedMappings(ctx context.Context, pool *pgxpool.Pool) error {
 		// Finished goods leave stock through the account for all of it.
 		"manufacturing.wip.inventory":            "1320",
 		"manufacturing.finished_goods.inventory": "1300",
+		"manufacturing.work.absorbed":            "5200",
+		"manufacturing.subcontract.cost":         "5200",
+		"manufacturing.variance":                 "5300",
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {

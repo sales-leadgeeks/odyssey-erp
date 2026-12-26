@@ -217,22 +217,23 @@ func (q *Queries) CreateAPInvoiceLine(ctx context.Context, arg CreateAPInvoiceLi
 const createAPPayment = `-- name: CreateAPPayment :one
 INSERT INTO ap_payments (
     number, ap_invoice_id, supplier_id, amount, paid_at, method, note, 
-    created_by, company_id, created_at, updated_at
+    created_by, company_id, bank_account_id, created_at, updated_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9::bigint, NOW(), NOW()
+    $1, $2, $3, $4, $5, $6, $7, $8, $9::bigint, NULLIF($10::bigint, 0), NOW(), NOW()
 ) RETURNING id
 `
 
 type CreateAPPaymentParams struct {
-	Number      string         `json:"number"`
-	ApInvoiceID pgtype.Int8    `json:"ap_invoice_id"`
-	SupplierID  pgtype.Int8    `json:"supplier_id"`
-	Amount      pgtype.Numeric `json:"amount"`
-	PaidAt      pgtype.Date    `json:"paid_at"`
-	Method      string         `json:"method"`
-	Note        string         `json:"note"`
-	CreatedBy   pgtype.Int8    `json:"created_by"`
-	CompanyID   int64          `json:"company_id"`
+	Number        string         `json:"number"`
+	ApInvoiceID   pgtype.Int8    `json:"ap_invoice_id"`
+	SupplierID    pgtype.Int8    `json:"supplier_id"`
+	Amount        pgtype.Numeric `json:"amount"`
+	PaidAt        pgtype.Date    `json:"paid_at"`
+	Method        string         `json:"method"`
+	Note          string         `json:"note"`
+	CreatedBy     pgtype.Int8    `json:"created_by"`
+	CompanyID     int64          `json:"company_id"`
+	BankAccountID int64          `json:"bank_account_id"`
 }
 
 func (q *Queries) CreateAPPayment(ctx context.Context, arg CreateAPPaymentParams) (int64, error) {
@@ -246,6 +247,7 @@ func (q *Queries) CreateAPPayment(ctx context.Context, arg CreateAPPaymentParams
 		arg.Note,
 		arg.CreatedBy,
 		arg.CompanyID,
+		arg.BankAccountID,
 	)
 	var id int64
 	err := row.Scan(&id)

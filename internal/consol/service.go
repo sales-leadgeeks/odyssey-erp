@@ -12,7 +12,6 @@ import (
 // DBRepository defines the required persistence behaviour for the service.
 type DBRepository interface {
 	fxRepository
-	GetGroup(ctx context.Context, groupID int64) (string, string, error)
 	Members(ctx context.Context, groupID int64) ([]MemberRow, error)
 	WithoutCompany(ctx context.Context, periodCode string) (int64, error)
 	ClosingBalances(ctx context.Context, groupID int64, companies []int64, periodCode string) ([]ConsolBalanceByTypeQueryRow, error)
@@ -67,10 +66,6 @@ func (s *Service) GetConsolidatedTB(ctx context.Context, filter Filters) (TrialB
 	if err := checkFilters(filter.GroupID, filter.Period); err != nil {
 		return TrialBalance{}, err
 	}
-	name, _, err := s.repo.GetGroup(ctx, filter.GroupID)
-	if err != nil {
-		return TrialBalance{}, err
-	}
 	m, err := chosen(ctx, s.repo, filter.GroupID, filter.Period, filter.Entities, func(q fx.Quote) float64 { return q.Closing })
 	if err != nil {
 		return TrialBalance{}, err
@@ -83,7 +78,7 @@ func (s *Service) GetConsolidatedTB(ctx context.Context, filter Filters) (TrialB
 	if err != nil {
 		return TrialBalance{}, err
 	}
-	tb := TrialBalance{Filters: filter, GroupName: name, ReportingCCY: m.currency, PeriodDisplay: filter.Period}
+	tb := TrialBalance{Filters: filter, GroupName: m.group, ReportingCCY: m.currency, PeriodDisplay: filter.Period}
 	if tb.Warnings, err = s.repo.Unmapped(ctx, filter.GroupID, m.companies, filter.Period, false); err != nil {
 		return TrialBalance{}, err
 	}

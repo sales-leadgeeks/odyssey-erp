@@ -129,6 +129,7 @@ func (r *PGRepository) UpdateBankFeedSyncRun(ctx context.Context, input UpdateBa
 		Status:       input.Status,
 		CompletedAt:  optionalTimestamp(input.CompletedAt),
 		ErrorDetails: optionalText(input.ErrorDetails),
+		NewRows:      int32(input.NewRows),
 	})
 }
 
@@ -243,6 +244,7 @@ func mapBankConnectionAccount(row sqlc.BankConnectionAccount) BankConnectionAcco
 		ConnectionID:      row.ConnectionID,
 		BankAccountID:     row.BankAccountID,
 		ExternalAccountID: row.ExternalAccountID,
+		StartsOn:          row.StartsOn.Time,
 		Cursor:            row.Cursor.String,
 		LastSyncedAt:      timestampPtr(row.LastSyncedAt),
 		CreatedAt:         row.CreatedAt.Time,

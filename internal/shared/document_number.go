@@ -35,6 +35,7 @@ var (
 	PayableNumbers         = DocumentSeries{Table: "ap_invoices", Column: "number", Prefix: "BILL"}
 	PaymentNumbers         = DocumentSeries{Table: "ap_payments", Column: "number", Prefix: "APPAY"}
 	DebitNoteNumbers       = DocumentSeries{Table: "ap_debit_notes", Column: "number", Prefix: "DN"}
+	PaymentBatchNumbers    = DocumentSeries{Table: "treasury_payment_batches", Column: "reference_code", Prefix: "PB"}
 	TransferOrderNumbers   = DocumentSeries{Table: "transfer_orders", Column: "transfer_number", Prefix: "TO"}
 	TripNumbers            = DocumentSeries{Table: "trips", Column: "trip_number", Prefix: "TRP"}
 	FreightChargeNumbers   = DocumentSeries{Table: "freight_charges", Column: "number", Prefix: "FRC"}

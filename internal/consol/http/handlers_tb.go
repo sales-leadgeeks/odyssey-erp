@@ -17,6 +17,7 @@ import (
 // Handler wires consolidation TB endpoints.
 type Handler struct {
 	groups      GroupLister
+	setup       *consol.Setup
 	logger      *slog.Logger
 	service     *consol.Service
 	bs          *BalanceSheetHandler
@@ -64,6 +65,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/finance/consol", h.handleDashboard)
 		r.Get("/finance/consol/tb", h.handleGetTB)
 	})
+	if h.setup != nil {
+		r.Group(h.mountSetup)
+	}
 	r.Get("/consol", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/finance/consol", http.StatusSeeOther)
 	})

@@ -227,16 +227,31 @@ func (h *Handler) createWorkCenter(ctx context.Context, q *request) (int64, any,
 	if err != nil {
 		return 0, nil, err
 	}
+	rate, err := amount(q.PostFormValue("hourly_rate"))
+	if err != nil {
+		return 0, nil, err
+	}
+	if rate < 0 {
+		return 0, nil, refuse("Biaya per jam tidak boleh kurang dari nol / The cost of an hour cannot be below zero")
+	}
 	center := WorkCenter{CompanyID: q.company, CreatedBy: q.user, Code: strings.TrimSpace(q.PostFormValue("code")), Name: strings.TrimSpace(q.PostFormValue("name")), CapacityHoursPerDay: hours}
 	if !yes(q.PostFormValue("change")) {
-		center, err = h.service.CreateWorkCenter(ctx, center)
-		return center.ID, center, err
+		if center, err = h.service.CreateWorkCenter(ctx, center); err != nil {
+			return 0, nil, err
+		}
+	} else {
+		if center.Name == "" || hours <= 0 {
+			return 0, nil, refuse("Isi nama dan jam kerja per hari / Enter a name and the hours of a day")
+		}
+		err = h.pool.QueryRow(ctx, `UPDATE mrp_work_centers SET name=$3,capacity_hours_per_day=$4,active=$5,updated_at=NOW() WHERE company_id=$1 AND code=$2 RETURNING id,active`, q.company, center.Code, center.Name, hours, yes(q.PostFormValue("active"))).Scan(&center.ID, &center.Active)
+		if err != nil {
+			return center.ID, center, missing(err)
+		}
 	}
-	if center.Name == "" || hours <= 0 {
-		return 0, nil, refuse("Isi nama dan jam kerja per hari / Enter a name and the hours of a day")
+	if q.PostForm.Has("hourly_rate") { // a program that does not know of it leaves it as it is
+		_, err = h.pool.Exec(ctx, `UPDATE mrp_work_centers SET hourly_rate=CASE WHEN $3 THEN $4::numeric END WHERE id=$1 AND company_id=$2`, center.ID, q.company, strings.TrimSpace(q.PostFormValue("hourly_rate")) != "", rate)
 	}
-	err = h.pool.QueryRow(ctx, `UPDATE mrp_work_centers SET name=$3,capacity_hours_per_day=$4,active=$5,updated_at=NOW() WHERE company_id=$1 AND code=$2 RETURNING id,active`, q.company, center.Code, center.Name, hours, yes(q.PostFormValue("active"))).Scan(&center.ID, &center.Active)
-	return center.ID, center, missing(err)
+	return center.ID, center, err
 }
 
 func missing(err error) error {
@@ -359,7 +374,7 @@ func (h *Handler) createWorkOrder(ctx context.Context, q *request) (int64, any, 
 }
 
 func (h *Handler) release(ctx context.Context, q *request) (int64, any, error) {
-	order, err := h.executor.Release(ctx, q.company, q.id)
+	order, err := h.executor.Release(ctx, q.company, q.user, q.id)
 	return order.ID, order, err
 }
 
@@ -403,7 +418,7 @@ func (h *Handler) reportOperation(ctx context.Context, q *request) (int64, any, 
 	if err != nil {
 		return 0, nil, err
 	}
-	step, err := h.executor.ReportOperation(ctx, OperationReportInput{CompanyID: q.company, ActorID: q.user, WorkOrderID: q.id, OperationID: operation, SetupMinutes: numbers[0], RunMinutes: numbers[1], GoodQuantity: numbers[2], ScrapQuantity: numbers[3], Complete: yes(q.PostFormValue("complete")), Seen: strings.TrimSpace(q.PostFormValue("seen"))})
+	step, err := h.executor.ReportOperation(ctx, OperationReportInput{CompanyID: q.company, ActorID: q.user, WorkOrderID: q.id, OperationID: operation, SetupMinutes: numbers[0], RunMinutes: numbers[1], GoodQuantity: numbers[2], ScrapQuantity: numbers[3], Complete: yes(q.PostFormValue("complete")), Seen: strings.TrimSpace(q.PostFormValue("seen")), IdempotencyKey: q.PostFormValue("idempotency_key")})
 	return q.id, step, err
 }
 
@@ -470,6 +485,22 @@ func (h *Handler) runPlanning(ctx context.Context, q *request) (int64, any, erro
 	return run.ID, run, err
 }
 
+func (h *Handler) savePlanningTimetable(ctx context.Context, q *request) (int64, any, error) {
+	at, err := timeOfDay(strings.TrimSpace(q.PostFormValue("start")))
+	if err != nil {
+		return 0, nil, refuse("Tulis jam seperti 08:00 / Write a time like 08:00")
+	}
+	table := PlanningTimetable{Active: yes(q.PostFormValue("active")), At: at}
+	for _, raw := range q.PostForm["weekday"] {
+		day, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return 0, nil, refuse("Pilih harinya / Choose the day of the week")
+		}
+		table.Weekdays = append(table.Weekdays, day)
+	}
+	return q.company, nil, h.planner.SaveTimetable(ctx, q.company, q.user, table)
+}
+
 func (h *Handler) firmPlanningRecommendation(ctx context.Context, q *request) (int64, any, error) {
 	firmed, err := h.planner.FirmRecommendation(ctx, q.company, q.user, q.id)
 	return q.id, firmed, err
@@ -524,16 +555,11 @@ func (h *Handler) createSubcontractOperation(ctx context.Context, q *request) (i
 	if err != nil {
 		return 0, nil, err
 	}
-	if numbers[0] <= 0 || numbers[1] < 0 {
-		return 0, nil, refuse("Isi jumlah lebih dari nol / Enter a quantity above zero")
+	in := SendInput{CompanyID: q.company, ActorID: q.user, OperationID: number(q.PostFormValue("operation_id")), SupplierID: number(q.PostFormValue("supplier_id")), Quantity: numbers[0], ServiceOrder: q.PostFormValue("service_order"), IdempotencyKey: q.PostFormValue("idempotency_key")}
+	if strings.TrimSpace(q.PostFormValue("cost")) != "" || strings.TrimSpace(in.ServiceOrder) == "" {
+		in.Cost = &numbers[1]
 	}
-	var id int64
-	err = h.pool.QueryRow(ctx, `INSERT INTO mrp_subcontract_operations(company_id,operation_id,supplier_id,sent_quantity,sent_cost)
-		SELECT $1,op.id,s.id,$4,$5 FROM mrp_work_order_operations op JOIN mrp_work_orders o ON o.id=op.work_order_id AND o.status IN ('RELEASED','IN_PROGRESS') JOIN suppliers s ON s.id=$3 AND COALESCE(s.company_id,$1)=$1
-		WHERE op.id=$2 AND op.company_id=$1 AND op.status<>'COMPLETED' RETURNING id`, q.company, number(q.PostFormValue("operation_id")), number(q.PostFormValue("supplier_id")), numbers[0], numbers[1]).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = refuse("Pilih langkah yang belum selesai dan pemasoknya / Choose a step that is not finished and its supplier")
-	}
+	id, err := h.executor.Send(ctx, in)
 	return id, map[string]int64{"id": id}, err
 }
 
@@ -546,14 +572,40 @@ func (h *Handler) receiveSubcontractOperation(ctx context.Context, q *request) (
 	if quantity <= 0 {
 		return 0, nil, refuse("Isi jumlah lebih dari nol / Enter a quantity above zero")
 	}
-	inspection := number(q.PostFormValue("inspection_id"))
-	tag, err := h.pool.Exec(ctx, `UPDATE mrp_subcontract_operations SET received_quantity=received_quantity+$1,received_at=NOW(),qms_inspection_id=COALESCE(NULLIF($2::bigint,0),qms_inspection_id),
-			status=CASE WHEN received_quantity+$1<sent_quantity THEN 'SENT' WHEN $2<>0 THEN 'INSPECTING' ELSE 'RECEIVED' END
-		WHERE id=$3 AND company_id=$4 AND status='SENT' AND received_quantity+$1<=sent_quantity AND ($2=0 OR EXISTS (SELECT 1 FROM qms_inspections i WHERE i.id=$2 AND i.company_id=$4))`, quantity, inspection, q.id, q.company)
-	if err == nil && tag.RowsAffected() == 0 {
-		err = refuse("Tidak ada kiriman terbuka sebanyak itu, atau pemeriksaannya tidak ditemukan / No open delivery of that size, or its inspection was not found")
+	return q.id, nil, h.executor.ReceiveFromSupplier(ctx, ReceiveInput{CompanyID: q.company, ActorID: q.user, ID: q.id, Quantity: quantity, Inspect: yes(q.PostFormValue("inspect")), InspectionID: number(q.PostFormValue("inspection_id")), IdempotencyKey: q.PostFormValue("idempotency_key")})
+}
+
+func outcomeOf(q *request) (OutcomeInput, error) {
+	numbers, err := amounts(q.PostFormValue("accepted"), q.PostFormValue("back"), q.PostFormValue("refused"))
+	if err != nil {
+		return OutcomeInput{}, err
 	}
-	return q.id, nil, err
+	return OutcomeInput{CompanyID: q.company, ActorID: q.user, ID: q.id, DeliveryID: number(q.PostFormValue("delivery_id")), Accepted: numbers[0], Back: numbers[1], Refused: numbers[2], Reason: q.PostFormValue("reason"), IdempotencyKey: q.PostFormValue("idempotency_key")}, nil
+}
+
+func (h *Handler) judgeSubcontractOperation(ctx context.Context, q *request) (int64, any, error) {
+	in, err := outcomeOf(q)
+	if err != nil {
+		return 0, nil, err
+	}
+	return q.id, nil, h.executor.JudgeSupplierGoods(ctx, in)
+}
+
+func (h *Handler) takeBackSubcontractGoods(ctx context.Context, q *request) (int64, any, error) {
+	in, err := outcomeOf(q)
+	if err != nil {
+		return 0, nil, err
+	}
+	return q.id, nil, h.executor.TakeBackSupplierGoods(ctx, in)
+}
+
+func (h *Handler) takeBackReport(ctx context.Context, q *request) (int64, any, error) {
+	report := number(chi.URLParam(q.Request, "reportID"))
+	if report <= 0 {
+		return 0, nil, ErrNotFound
+	}
+	order, err := h.executor.TakeBackReport(ctx, q.company, q.user, q.id, report, q.PostFormValue("reason"), h.hasPermission(q.Request, permManage))
+	return order.ID, order, err
 }
 
 // tell hands something to quality. It takes effect when the worker has read it.

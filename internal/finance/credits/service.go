@@ -13,8 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // Errors of the service.
@@ -148,6 +151,8 @@ type Detail struct {
 	Credit
 	Invoices []Invoice
 	Uses     []Use
+	Banks    []sqlc.ActiveBankAccountsRow // through which a refund can go
+	Bank     int64                        // through which the payment went
 }
 
 // Detail returns a payment that has or had free money.
@@ -161,6 +166,12 @@ func (s *Service) Detail(ctx context.Context, side Side, companyID, id int64) (d
 		return d, err
 	}
 	if d.Invoices, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Invoice]); err != nil {
+		return d, err
+	}
+	if d.Banks, err = choices.NewService(s.pool).BankAccounts(ctx, companyID, d.Currency); err != nil {
+		return d, err
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE((SELECT bank_account_id FROM ar_payments WHERE $2='ar' AND id=$1 AND company_id=$3),(SELECT bank_account_id FROM ap_payments WHERE $2='ap' AND id=$1 AND company_id=$3),0)`, id, side, companyID).Scan(&d.Bank); err != nil {
 		return d, err
 	}
 	if side == Receivable {
@@ -276,8 +287,8 @@ func (s *Service) Settle(ctx context.Context, side Side, companyID, actorID, id,
 	})
 }
 
-// Refund records that free money was paid back on a day.
-func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id int64, text string, day time.Time, note string) error {
+// Refund records that free money was paid back on a day, through a bank account or, without one, that of all payments.
+func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id int64, text string, day time.Time, note string, bankAccount int64) error {
 	amount, err := money(text)
 	if err != nil {
 		return err
@@ -311,17 +322,17 @@ func (s *Service) Refund(ctx context.Context, side Side, companyID, actorID, id 
 		if err != nil {
 			return err
 		}
-		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
-			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ar_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)),p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at
+		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id)
+			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ar_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ar_invoice_id,(SELECT MIN(a.ar_invoice_id) FROM ar_payment_allocations a WHERE a.ar_payment_id=p.id)),p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,NULLIF($8::bigint,0)
 			FROM ar_payments p WHERE p.id=$1 AND p.company_id=$7 RETURNING id,number`
 		if side == Payable {
-			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
-			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ap_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)),p.supplier_id,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at
+			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id)
+			SELECT p.number||'-K'||(SELECT COUNT(*)+1 FROM ap_payments r WHERE r.refunds_id=p.id),-$2::numeric,-$2::numeric,-$6::numeric,$3::date,'TRANSFER',$4,$5,p.id,COALESCE(p.ap_invoice_id,(SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)),p.supplier_id,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at,NULLIF($8::bigint,0)
 			FROM ap_payments p WHERE p.id=$1 AND p.company_id=$7 RETURNING id,number`
 		}
 		var refund int64
 		var number string
-		if err := tx.QueryRow(ctx, query, id, amount.String(), day.Format(time.DateOnly), note, actorID, carried.String(), companyID).Scan(&refund, &number); err != nil {
+		if err := tx.QueryRow(ctx, query, id, amount.String(), day.Format(time.DateOnly), note, actorID, carried.String(), companyID, bankAccount).Scan(&refund, &number); err != nil {
 			return err
 		}
 		if err := s.ledger.PostRefundTx(ctx, tx, string(side), refund, number, paid, carried, day, actorID); err != nil {
@@ -400,22 +411,26 @@ func (s *Service) takeBack(ctx context.Context, side Side, companyID, actorID, i
 			return err
 		}
 		today := shared.BusinessToday()
-		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
-			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ar_invoice_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at
+		query := `INSERT INTO ar_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ar_invoice_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id)
+			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ar_invoice_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id
 			FROM ar_payments r WHERE r.id=$1 AND r.company_id=$7 AND r.refunds_id=$2 AND r.amount<0 AND (r.provider_refund IS NOT NULL)=$6 AND NOT EXISTS (SELECT 1 FROM ar_payments b WHERE b.reverses_id=r.id)`
 		if side == Payable {
-			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
-			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ap_invoice_id,r.supplier_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at
+			query = `INSERT INTO ap_payments(number,amount,original_currency_amount,base_amount,paid_at,method,note,created_by,refunds_id,reverses_id,ap_invoice_id,supplier_id,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at,bank_account_id)
+			SELECT r.number||'-R',-r.amount,-r.original_currency_amount,-r.base_amount,$5::date,r.method,$3,$4,r.refunds_id,r.id,r.ap_invoice_id,r.supplier_id,r.currency,r.base_currency,r.fx_rate,r.fx_rate_date,r.fx_rate_source,r.fx_rate_locked_at,r.bank_account_id
 			FROM ap_payments r WHERE r.id=$1 AND r.company_id=$7 AND r.refunds_id=$2 AND r.amount<0 AND NOT $6 AND NOT EXISTS (SELECT 1 FROM ap_payments b WHERE b.reverses_id=r.id)`
 		}
-		tag, err := tx.Exec(ctx, query, refundID, id, note, actorID, today.Format(time.DateOnly), provider, companyID)
+		var back int64
+		err = tx.QueryRow(ctx, query+` RETURNING id`, refundID, id, note, actorID, today.Format(time.DateOnly), provider, companyID).Scan(&back)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return ErrNotFound
-		}
 		if err := s.ledger.ReverseRefundTx(ctx, tx, string(side), refundID, today, actorID); err != nil {
+			return err
+		}
+		if err := banking.Moved(ctx, tx, string(side), back); err != nil {
 			return err
 		}
 		return audit(ctx, tx, side, companyID, actorID, "refund-reversed", id, map[string]any{"payment": credit.Number, "refund_id": refundID, "note": note})

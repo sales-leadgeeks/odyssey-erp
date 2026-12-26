@@ -421,11 +421,11 @@ var scenarioRegistry = []Scenario{
 			{N: 1, Phase: 1, Type: jobs.TypeCashForecastRefresh,
 				Payload: []Field{{"company_id", fxv(fxCompanyA)}, {"scenario_id", fxv(fxScenarioB)}},
 				Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:302-312); no forecast_runs for (A, scen_B)`}},
+					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:313-323); no forecast_runs for (A, scen_B)`}},
 			{N: 2, Phase: 1, Type: jobs.TypeBankFeedsEvent,
 				Payload: []Field{{"event_id", dyn(dynBankEventUnknown)}},
 				Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:302-312)`}},
+					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:313-323)`}},
 		},
 		Queries: []QuerySpec{
 			{Name: "forecast_runs_forged_pair", Args: []Value{fxv(fxCompanyA), fxv(fxScenarioB)}, SQL: `SELECT COUNT(*) AS n FROM forecast_runs WHERE company_id = $1 AND scenario_id = $2`},
@@ -474,7 +474,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskProcessAPInvoice,
 			Payload: []Field{{"invoice_id", fxv(fxAPException)}, {"created_by", fxv(fxAdminUserA)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedZero, LastErrAnyOf: []string{"actor", "created_by"},
-				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:716)"},
+				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:697)"},
 		}},
 		Queries: apQueries("exception", fxAPException),
 		Assertions: []AssertionSpec{
@@ -501,7 +501,7 @@ var scenarioRegistry = []Scenario{
 			unchanged("connector_outbox_unchanged", "connector_outbox_ab", "connector_outbox_commands for A and B unchanged"),
 			eq("connector_connections_none", "connector_connections_ab", "n", lit(0), "defense in depth: no connector connection for A or B"),
 		},
-		Observations: []string{"payload company_id is trusted by the handler (jobs/bi_export.go:55-63, unchanged in rc.9); rc.9 does not register it under v0.10-core (jobs/asynq_server.go:99-101, cmd/worker/main.go:346-348)"},
+		Observations: []string{"payload company_id is trusted by the handler (jobs/bi_export.go:55-63, unchanged in rc.9); rc.9 does not register it under v0.10-core (jobs/asynq_server.go:99-101, cmd/worker/main.go:336-338)"},
 	},
 	{
 		ID:       "S11-forged-recipient-mail",
@@ -646,6 +646,8 @@ var workerPayloads = []workerPayload{
 	{jobs.TypeOverdueInvoicesScan, nil, "jobs/scheduler.go:18"},
 	{jobs.TaskLedgerIntegrity, nil, "jobs/gl_integrity.go:15"},
 	{jobs.TaskStockWatch, nil, "jobs/stock_watch.go:16"},
+	{jobs.TaskProductionDecisions, nil, "jobs/mrp_decisions.go:15"},
+	{jobs.TaskProductionPlanning, nil, "jobs/mrp_planning.go:14"},
 	{jobs.TypeReportScheduleScan, nil, "jobs/report_schedule.go:18"},
 	{jobs.TaskFixedAssetDepreciation, nil, "jobs/fixed_assets.go:10"},
 	{jobs.TaskPayrollPayslipDispatch, nil, "jobs/tasks.go:30"},
@@ -655,6 +657,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskOutboxSweep, nil, "jobs/tasks.go:35"},
 	{jobs.TaskFinanceAutomationDispatch, nil, "jobs/tasks.go:49"},
 	{jobs.TypeCMMSPMGeneratorScan, nil, "jobs/cmms_pm_generator.go:11"},
+	{jobs.TaskCMMSOldReadings, nil, "jobs/cmms_readings.go:11"},
 	{jobs.TaskDocumentDisposition, nil, "jobs/document_disposition.go:11"},
 	{jobs.TaskConnectorOutboxSweep, nil, "jobs/tasks.go:37"},
 	{jobs.TaskHRChecklistReminders, nil, "jobs/hr_checklist.go:11"},
@@ -666,6 +669,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskPaymentReconciliation, nil, "jobs/tasks.go:40"},
 	{jobs.TaskConnectorDeadLetterAudit, nil, "jobs/tasks.go:43"},
 	{jobs.TaskFinancePaymentRecovery, nil, "jobs/finance_payment_recovery.go:15"},
+	{jobs.TaskPaymentResults, nil, "jobs/payment_results.go:10"},
 }
 
 func payloadStructFor(taskType string) (reflect.Type, bool) {

@@ -53,8 +53,9 @@ func toUnits(qty float64) int64     { return int64(math.Round(qty * 1e4)) }
 func fromUnits(units int64) float64 { return float64(units) / 1e4 }
 
 // takeFromLots says which lots goods are taken from. First the lot that somebody named;
-// then stock without a lot, which is mostly older; then lots in their order.
-func takeFromLots(lots []InventoryLot, stock, need int64, number string) []lotShare {
+// then stock without a lot, which is mostly older; then lots in their order. keep is how much of the
+// stock without a lot is on hold, and taken only when nothing else is left.
+func takeFromLots(lots []InventoryLot, stock, need int64, number string, keep int64) []lotShare {
 	loose := stock
 	for _, lot := range lots {
 		loose -= toUnits(lot.QtyOnHand)
@@ -82,10 +83,11 @@ func takeFromLots(lots []InventoryLot, stock, need int64, number string) []lotSh
 		sources++
 	}
 	assumed := number != "" || sources > 1 && need < left
-	take(InventoryLot{}, loose, assumed)
+	take(InventoryLot{}, loose-min(keep, loose), assumed)
 	for _, lot := range others {
 		take(lot, toUnits(lot.QtyOnHand), assumed)
 	}
+	take(InventoryLot{}, min(keep, loose), assumed)
 	return withoutLot(shares, need) // more than there is, where negative stock is allowed
 }
 
@@ -135,7 +137,7 @@ func (s *Service) moveLots(ctx context.Context, tx TxRepository, balance Balance
 		if err != nil {
 			return nil, nil, err
 		}
-		shares = takeFromLots(lots, toUnits(balance.Qty), -units, params.LotNumber)
+		shares = takeFromLots(lots, toUnits(balance.Qty), -units, params.LotNumber, params.keep)
 		if sale := params.RefModule == "DELIVERY" || params.RefModule == "POS"; sale && slices.ContainsFunc(shares, func(share lotShare) bool { return share.lot.expired(shared.BusinessToday()) }) {
 			refuses, err := tx.RefusesExpiredLots(ctx, params.WarehouseID)
 			if err != nil {

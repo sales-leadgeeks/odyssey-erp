@@ -52,6 +52,8 @@
         </div>
     </div>
 
+    {{ template "partials/finance/bank_choice.html" (dict "Banks" .Data.Banks "Chosen" ($form.Get "bank_account_id")) }}
+
     <div class="form-group">
         <label class="form-label" for="note">Catatan / Note</label>
         <textarea class="form-textarea" id="note" name="note" rows="3" maxlength="500">{{ $form.Get "note" }}</textarea>

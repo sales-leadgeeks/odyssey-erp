@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,7 +23,6 @@ type reconciliationStoreFake struct {
 	resolved    []string
 	deadLetters []connectors.ConnectorDeadLetter
 	deadAlerted []int64
-	replayed    []int64
 	fresh       []connectors.PaymentReconciliationIssue // that nobody was told about
 }
 
@@ -66,10 +66,6 @@ func (f *reconciliationStoreFake) MarkConnectorDeadLetterAlerted(_ context.Conte
 	f.deadAlerted = append(f.deadAlerted, id)
 	return nil
 }
-func (f *reconciliationStoreFake) ReplayConnectorDeadLetter(_ context.Context, _, id int64) error {
-	f.replayed = append(f.replayed, id)
-	return nil
-}
 
 type reconciliationAdapterFake struct {
 	snapshot connectors.PaymentStatusSnapshot
@@ -99,6 +95,7 @@ func (f *reconciliationAdapterFake) LookupPaymentStatus(context.Context, *connec
 }
 
 type reconciliationAlertFake struct {
+	others      []int
 	issues      []connectors.PaymentReconciliationIssue
 	deadLetters []connectors.ConnectorDeadLetter
 }
@@ -107,7 +104,8 @@ func (f *reconciliationAlertFake) AlertUnmatchedPayment(_ context.Context, issue
 	f.issues = append(f.issues, issue)
 	return nil
 }
-func (f *reconciliationAlertFake) AlertConnectorDeadLetter(_ context.Context, deadLetter connectors.ConnectorDeadLetter) error {
+func (f *reconciliationAlertFake) AlertConnectorDeadLetter(_ context.Context, deadLetter connectors.ConnectorDeadLetter, others int) error {
+	f.others = append(f.others, others)
 	f.deadLetters = append(f.deadLetters, deadLetter)
 	return nil
 }
@@ -190,23 +188,19 @@ func TestPaymentReconciliationWaitsForLinksThatNobodyOpened(t *testing.T) {
 	}
 }
 
-func TestPaymentReconciliationAuditsAndReplaysDeadLetter(t *testing.T) {
-	store := &reconciliationStoreFake{deadLetters: []connectors.ConnectorDeadLetter{{
-		ID: 41, CommandID: 9, CompanyID: 7, ConnectionID: 3, Provider: "midtrans",
-		CommandType: "payment.refund", CorrelationID: "refund-9", Attempts: 5,
-		ErrorMessage: "provider outcome is unknown", DeadLetteredAt: time.Now().UTC(),
-	}}}
+// TestDeadLettersAreToldOnce, and those of one connection together.
+func TestDeadLettersAreToldOnce(t *testing.T) {
+	told := time.Now().Add(-48 * time.Hour)
+	store := &reconciliationStoreFake{deadLetters: []connectors.ConnectorDeadLetter{
+		{ID: 41, ConnectionID: 3, CommandType: "messaging.send"}, {ID: 42, ConnectionID: 3, CommandType: "messaging.send"}, {ID: 43, ConnectionID: 4, CommandType: "shipment.book"},
+		{ID: 40, ConnectionID: 3, CommandType: "messaging.send", AlertedAt: &told},
+	}}
 	alerts := &reconciliationAlertFake{}
 	service := connectors.NewPaymentReconciliationService(store, connectors.NewRegistry(), slog.Default(), nil, alerts)
-
 	count, err := service.AuditDeadLetters(context.Background(), 10)
-	if err != nil || count != 1 || len(alerts.deadLetters) != 1 || len(store.deadAlerted) != 1 {
-		t.Fatalf("count=%d err=%v alerts=%#v marked=%v", count, err, alerts.deadLetters, store.deadAlerted)
-	}
-	if err := service.ReplayDeadLetter(context.Background(), 7, 41); err != nil {
-		t.Fatal(err)
-	}
-	if len(store.replayed) != 1 || store.replayed[0] != 41 {
-		t.Fatalf("replayed = %v", store.replayed)
+	slices.Sort(store.deadAlerted)
+	slices.Sort(alerts.others)
+	if err != nil || count != 4 || len(alerts.deadLetters) != 2 || !slices.Equal(alerts.others, []int{0, 1}) || !slices.Equal(store.deadAlerted, []int64{41, 42, 43}) {
+		t.Fatalf("count=%d err=%v alerts=%+v others=%v marked=%v", count, err, alerts.deadLetters, alerts.others, store.deadAlerted)
 	}
 }

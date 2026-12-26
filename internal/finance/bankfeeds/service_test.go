@@ -120,12 +120,6 @@ func (f *transactionFeedFake) ValidateConnection(context.Context, automation.Con
 	f.validationCalls++
 	return f.validationErr
 }
-func (f *transactionFeedFake) ListAccounts(context.Context, automation.ConnectionRef) ([]Account, error) {
-	return nil, nil
-}
-func (f *transactionFeedFake) Balances(context.Context, automation.ConnectionRef, []automation.ExternalReference) ([]Balance, error) {
-	return nil, nil
-}
 func (f *transactionFeedFake) Transactions(_ context.Context, request SyncRequest) (TransactionPage, error) {
 	f.calls++
 	if len(f.pages) > 0 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -223,6 +224,27 @@ func (m Middleware) requireInScope(required []string, requireAll bool) func(http
 			shared.WriteHTTPError(w, http.StatusForbidden, "")
 		})
 	}
+}
+
+// CompaniesWith returns those of the companies in which the user of the request holds one of the permissions for the
+// whole company, not only in a branch.
+func (m Middleware) CompaniesWith(r *http.Request, companies []int64, permissions ...string) ([]int64, error) {
+	reader, ok := m.scopedReader()
+	identity, signedIn := shared.IdentityFromContext(r.Context())
+	if !ok || !signedIn {
+		return nil, ErrNoRequestUser
+	}
+	held := make([]int64, 0, len(companies))
+	for _, company := range companies {
+		granted, err := reader.EffectivePermissionsInScope(r.Context(), identity.UserID, AccessScope{CompanyID: company}, time.Now().UTC())
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(permissions, func(p string) bool { return slices.Contains(granted, p) }) {
+			held = append(held, company)
+		}
+	}
+	return held, nil
 }
 
 func (m Middleware) scopedReader() (ScopedPermissionReader, bool) {

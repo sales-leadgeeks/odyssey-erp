@@ -78,9 +78,9 @@ ORDER BY i.created_at DESC, i.id DESC;
 -- name: CreateAPPayment :one
 INSERT INTO ap_payments (
     number, ap_invoice_id, supplier_id, amount, paid_at, method, note, 
-    created_by, company_id, created_at, updated_at
+    created_by, company_id, bank_account_id, created_at, updated_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, @company_id::bigint, NOW(), NOW()
+    $1, $2, $3, $4, $5, $6, $7, $8, @company_id::bigint, NULLIF(@bank_account_id::bigint, 0), NOW(), NOW()
 ) RETURNING id;
 
 -- name: CreateAPPaymentAllocation :one

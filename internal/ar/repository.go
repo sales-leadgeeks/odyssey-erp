@@ -776,7 +776,7 @@ func (t *txRepo) CreateARPayment(ctx context.Context, input CreateARPaymentInput
 	if len(input.Allocations) > 0 {
 		invoiceID = input.Allocations[0].ARInvoiceID
 	}
-	err := t.tx.QueryRow(ctx, `INSERT INTO ar_payments (number, ar_invoice_id, amount, currency, paid_at, method, note, created_by, on_account, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW(),NOW()) RETURNING id, created_at, updated_at`, input.Number, invoiceID, input.Amount, input.Currency, input.PaidAt, input.Method, input.Note, input.CreatedBy, len(input.Allocations) == 0).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
+	err := t.tx.QueryRow(ctx, `INSERT INTO ar_payments (number, ar_invoice_id, amount, currency, paid_at, method, note, created_by, on_account, bank_account_id, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10::bigint,0),NOW(),NOW()) RETURNING id, created_at, updated_at`, input.Number, invoiceID, input.Amount, input.Currency, input.PaidAt, input.Method, input.Note, input.CreatedBy, len(input.Allocations) == 0, input.BankAccountID).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}

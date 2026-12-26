@@ -213,7 +213,7 @@ func (h *Handler) withInvoice(w http.ResponseWriter, r *http.Request, done strin
 	page := fmt.Sprintf("/finance/ar/invoices/%d", id)
 	if err := act(invoice, ident.CompanyID, ident.UserID); err != nil {
 		h.logger.Warn("online payment", slog.Int64("invoice_id", id), slog.Any("error", err))
-		h.redirectWithFlash(w, r, page, "error", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, page, "error", shared.UserMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, page, "success", done)

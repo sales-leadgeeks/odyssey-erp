@@ -66,10 +66,6 @@ func NewHandler(logger *slog.Logger, service TimelineService, templates *view.En
 }
 
 func (h *Handler) handleTimeline(w http.ResponseWriter, r *http.Request) {
-	if h.templates == nil || h.service == nil {
-		http.Error(w, http.StatusText(http.StatusNotImplemented), http.StatusNotImplemented)
-		return
-	}
 
 	sess := shared.SessionFromContext(r.Context())
 	if err := h.authorize(r.Context(), sess, shared.PermFinanceAuditView); err != nil {
@@ -117,10 +113,6 @@ func (h *Handler) handleTimeline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
-	if h.exporter == nil || h.service == nil {
-		http.Error(w, http.StatusText(http.StatusNotImplemented), http.StatusNotImplemented)
-		return
-	}
 	sess := shared.SessionFromContext(r.Context())
 	if err := h.authorize(r.Context(), sess, shared.PermFinanceInsightsExport); err != nil {
 		h.respondAuthError(w, err)
@@ -163,10 +155,6 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handlePDF(w http.ResponseWriter, r *http.Request) {
-	if h.exporter == nil || h.service == nil {
-		http.Error(w, http.StatusText(http.StatusNotImplemented), http.StatusNotImplemented)
-		return
-	}
 	sess := shared.SessionFromContext(r.Context())
 	if err := h.authorize(r.Context(), sess, shared.PermFinanceInsightsExport); err != nil {
 		h.respondAuthError(w, err)

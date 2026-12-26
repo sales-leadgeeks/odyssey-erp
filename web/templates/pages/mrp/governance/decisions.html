@@ -1,0 +1,38 @@
+{{ define "pages/mrp/governance/decisions.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Keputusan / Decisions{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Keputusan / Decisions</h1><p class="page-subtitle">Apa yang ditunggu produksi, dan siapa yang memutuskannya. / What production waits for, and who decides it.</p></div>
+        {{ if and $d.CanSetPolicy (pathAllowed "GET /mrp/decision-policies") }}<div class="page-header__actions"><a class="btn btn--secondary" href="/mrp/decision-policies">Kebijakan / Policies</a></div>{{ end }}
+    </header>
+    <div class="page-content">
+        {{ with $d.Error }}<div class="alert alert-danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        {{ if and (not $d.Gated) (not $d.Decisions) }}<section class="card"><p>Perusahaan ini tidak meminta keputusan sebelum produksi berjalan. / This company asks for no decisions before production goes on.</p></section>{{ end }}
+        {{ if $d.Askable }}
+        <section class="card" aria-labelledby="ask">
+            <h2 class="card__title" id="ask">Minta keputusan / Ask for a decision</h2>
+            <form method="post" action="/mrp/decisions/ask" enctype="multipart/form-data" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-group"><label class="form-label" for="ask-event">Untuk apa / For what</label><select class="form-select" id="ask-event" name="event" required><option value="">—</option>{{ range $d.Askable }}<option data-bilingual value="{{ .Code }}"{{ if eq .Code $d.Typed.Event }} selected{{ end }}>{{ .Label }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="ask-record">Nomor perintah produksi, atau produk dan versi resep / Number of the production order, or product and version of the recipe</label><input class="form-input" id="ask-record" name="record" required maxlength="200" value="{{ $d.Typed.Record }}" placeholder="MO-…"></div>
+                <div class="form-group"><label class="form-label" for="ask-note">Catatan / Note</label><textarea class="form-textarea" id="ask-note" name="note" rows="2" maxlength="500">{{ $d.Typed.Note }}</textarea></div>
+                <div class="form-group"><label class="form-label" for="ask-reference">Rujukan bukti / Reference of the evidence</label><input class="form-input" id="ask-reference" name="reference" maxlength="500" value="{{ $d.Typed.Evidence.Reference }}"></div>
+                <div class="form-group"><label class="form-label" for="ask-file">Berkas bukti, paling besar 10 MB / File as evidence, at most 10 MB</label><input class="form-input" type="file" id="ask-file" name="file"></div>
+                <div class="form-group"><button type="submit" class="btn btn--primary">Minta / Ask</button></div></form>
+        </section>
+        {{ end }}
+        <section class="card" aria-labelledby="list">
+            <h2 class="card__title" id="list">{{ if $d.All }}Semua / All{{ else }}Yang ditunggu / Waiting{{ end }}</h2>
+            <p class="mt-4">{{ if $d.All }}<a href="/mrp/decisions">Hanya yang ditunggu / Only what waits</a>{{ else }}<a href="/mrp/decisions?all=1">Juga yang sudah selesai / Also what is closed</a>{{ end }}</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="list">
+                <thead><tr><th>Untuk apa / For what</th><th>Keputusan / Decision</th><th>Diminta oleh / Asked by</th><th>Keadaan / State</th></tr></thead>
+                <tbody>{{ range $d.Decisions }}<tr><td><a href="/mrp/decisions/{{ .ID }}"><span data-verbatim>{{ .Record }}</span></a><br><span data-verbatim class="text-muted">{{ .Product }}</span></td><td><span>{{ .Label }}</span><br><span data-verbatim class="text-muted">{{ .Rule.Name }}</span></td><td><span data-verbatim>{{ .Asker }}</span><br><span class="text-muted">{{ formatDateTime .AskedAt }}</span></td>
+                    <td>{{ template "partials/mrp/decision_status.html" . }}{{ if eq .Status "OPEN" }} <span data-verbatim>{{ .WaitsFor }}</span>{{ if .Mine }} <span class="badge badge--info">Menunggu Anda / Waits for you</span>{{ end }}{{ if .Overdue }} <span class="badge badge--warning">Lewat batas waktu / Overdue</span>{{ end }}{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="4" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if or $d.More (gt $d.Page 1) }}<nav class="pagination mt-4" aria-label="Halaman / Pages">{{ if gt $d.Page 1 }}<a class="btn btn--secondary btn--sm" href="/mrp/decisions?page={{ sub $d.Page 1 }}{{ if $d.All }}&amp;all=1{{ end }}">Sebelumnya / Previous</a>{{ end }}{{ if $d.More }}<a class="btn btn--secondary btn--sm" href="/mrp/decisions?page={{ add $d.Page 1 }}{{ if $d.All }}&amp;all=1{{ end }}">Berikutnya / Next</a>{{ end }}</nav>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

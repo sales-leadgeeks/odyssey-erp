@@ -449,7 +449,7 @@ func TestAPIKeyHeaderSkipsCSRFOnlyForCallsItAuthenticates(t *testing.T) {
 func TestAnonymousWebhookStoresNothing(t *testing.T) {
 	f := newHTTPSuite(t)
 	company, _, _ := f.company("A")
-	connection := f.id(`INSERT INTO connector_connections(company_id,type,provider,name,secret_ref,status) VALUES($1,'ai','openai','suite','x','healthy') RETURNING id`, company)
+	connection := f.id(`INSERT INTO connector_connections(company_id,type,provider,name,secret_ref,status) VALUES($1,'identity','oidc','suite','x','healthy') RETURNING id`, company)
 	path := fmt.Sprintf("/webhooks/connectors/%d/%d", company, connection)
 	c := &sweepClient{handler: f.router, peer: &f.peer}
 	require.GreaterOrEqual(t, c.sendJSON(http.MethodPost, path, `{"event":"x"}`).Code, 400)

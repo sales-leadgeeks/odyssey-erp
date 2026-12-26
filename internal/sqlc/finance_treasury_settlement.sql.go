@@ -18,7 +18,7 @@ SET status = 'SETTLED',
     settled_at = NOW(),
     updated_at = NOW()
 WHERE id = $1 AND company_id = $3 AND status = 'EXPORTED'
-RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id
+RETURNING id, company_id, reference_code, status, currency, total_amount, revision_number, proposed_by, approved_by, approved_at, created_at, updated_at, exported_file_hash, exported_at, exported_by, settled_at, settled_by, payment_connection_id, source_bank_account_id, note, exported_file
 `
 
 type UpdateTreasuryPaymentBatchSettlementParams struct {
@@ -50,6 +50,8 @@ func (q *Queries) UpdateTreasuryPaymentBatchSettlement(ctx context.Context, arg 
 		&i.SettledBy,
 		&i.PaymentConnectionID,
 		&i.SourceBankAccountID,
+		&i.Note,
+		&i.ExportedFile,
 	)
 	return i, err
 }

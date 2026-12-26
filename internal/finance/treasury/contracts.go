@@ -15,6 +15,8 @@ type SupplierBankAccount struct {
 	EffectiveTo        *time.Time `json:"effective_to,omitempty"`
 	VerificationStatus string     `json:"verification_status"`
 	EvidenceRef        string     `json:"evidence_ref"`
+	Holder             string     `json:"holder"` // the supplier, if it is empty
+	Note               string     `json:"note,omitempty"`
 	HoldPayments       bool       `json:"hold_payments"`
 	CreatedBy          int64      `json:"created_by"`
 	ApprovedBy         *int64     `json:"approved_by,omitempty"`
@@ -23,16 +25,12 @@ type SupplierBankAccount struct {
 }
 
 type PaymentPolicy struct {
-	// CalendarID identifies the company-owned payment calendar selected by the
-	// policy. Calendar date resolution remains an explicit scheduling concern;
-	// keeping the reference here prevents a policy read from silently dropping
-	// the configured calendar.
-	CalendarID     *int64 `json:"calendar_id,omitempty"`
-	MaxBatchAmount Amount `json:"max_batch_amount,omitempty"`
-	MaxItemAmount  Amount `json:"max_item_amount,omitempty"`
-	// CutOffTime is the number of elapsed hours since midnight represented by
-	// the database TIME value. The company timezone is intentionally resolved
-	// by the caller because this schema stores no timezone alongside the TIME.
+	// CalendarID is set when the bank takes payments on working days only. Holidays are those of the calendar.
+	CalendarID     *int64      `json:"calendar_id,omitempty"`
+	Holidays       []time.Time `json:"holidays,omitempty"`
+	MaxBatchAmount Amount      `json:"max_batch_amount,omitempty"`
+	MaxItemAmount  Amount      `json:"max_item_amount,omitempty"`
+	// CutOffTime is counted from midnight where the business is.
 	CutOffTime           *time.Duration `json:"cut_off_time,omitempty"`
 	BankFormat           string         `json:"bank_format,omitempty"`
 	RequiresMakerChecker bool           `json:"requires_maker_checker"`
@@ -58,6 +56,7 @@ type PaymentBatch struct {
 	SettledBy           *int64     `json:"settled_by,omitempty"`
 	PaymentConnectionID *int64     `json:"payment_connection_id,omitempty"`
 	SourceBankAccountID *int64     `json:"source_bank_account_id,omitempty"`
+	Note                string     `json:"note,omitempty"` // why it was sent back or cancelled
 }
 
 type PaymentBatchItem struct {
@@ -69,6 +68,16 @@ type PaymentBatchItem struct {
 	APInvoiceID   *int64    `json:"ap_invoice_id,omitempty"`
 	Status        string    `json:"status"`
 	CreatedAt     time.Time `json:"created_at"`
+
+	// What the bank has to know, in the items of a batch.
+	Supplier      string     `json:"supplier,omitempty"`
+	Holder        string     `json:"holder,omitempty"`
+	BankName      string     `json:"bank_name,omitempty"`
+	RoutingNumber string     `json:"routing_number,omitempty"`
+	AccountNumber string     `json:"account_number,omitempty"`
+	Invoice       string     `json:"invoice,omitempty"`
+	DueAt         *time.Time `json:"due_at,omitempty"`
+	AddedBy       int64      `json:"added_by,omitempty"` // zero where nobody wrote it down
 }
 
 type SupplierBankAccountCreate struct {
@@ -81,15 +90,21 @@ type SupplierBankAccountCreate struct {
 	EffectiveFrom time.Time
 	EffectiveTo   *time.Time
 	EvidenceRef   string
+	Holder        string
 	CreatedBy     int64
 }
 
-type SupplierBankAccountVerificationUpdate struct {
-	CompanyID          int64
-	ID                 int64
+// SupplierBankAccountChange moves an account on from the state that was read. One that somebody has changed since, or
+// that is closed, is not changed, ErrAccountChanged.
+type SupplierBankAccountChange struct {
+	Was                SupplierBankAccount
 	VerificationStatus string
 	HoldPayments       bool
 	ApprovedBy         *int64
+	EffectiveTo        *time.Time
+	Note               string
+	ActorID            int64
+	Action             string // for the audit trail
 }
 
 type SupplierBankAccountFilter struct {
@@ -116,6 +131,9 @@ type PaymentBatchStatusUpdate struct {
 	Status     string
 	ApprovedBy *int64
 	ApprovedAt *time.Time
+	Note       *string // instead of the one it has
+	ActorID    int64
+	Action     string // for the audit trail, empty for steps that nobody takes
 }
 
 type PaymentBatchTotalUpdate struct {
@@ -128,6 +146,7 @@ type PaymentBatchExportUpdate struct {
 	CompanyID        int64
 	ID               int64
 	ExportedFileHash string
+	ExportedFile     []byte
 	ExportedBy       *int64
 	// ExpectedRevisionNumber is the revision observed during the export
 	// validation read. The persistence adapter must compare-and-set this value
@@ -148,4 +167,5 @@ type PaymentBatchItemCreate struct {
 	BankAccountID int64
 	Amount        Amount
 	APInvoiceID   *int64
+	ActorID       int64
 }

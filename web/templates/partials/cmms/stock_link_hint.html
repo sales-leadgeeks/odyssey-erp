@@ -1,0 +1,4 @@
+{{ define "partials/cmms/stock_link_hint.html" }}
+{{ if pathAllowed "POST /cmms/work-order-spare-parts/{id}/return" }}<p class="text-muted mt-4" id="link-hint">Dengan produk dan gudang, suku cadang ini keluar dari stok saat dikeluarkan untuk perintah kerja: dalam satuan produknya, dengan harga stok. Harga satuan di sini hanya berlaku tanpa stok. / With a product and a warehouse, this part leaves the stock when it is issued to a work order: in the unit of the product, at the cost of the stock. The unit cost here only counts without stock.</p>
+{{ else }}<small class="text-muted">Catalogue links only: using a spare part on a work order does not post a stock movement.</small>{{ end }}
+{{ end }}

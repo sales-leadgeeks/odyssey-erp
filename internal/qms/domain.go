@@ -773,6 +773,14 @@ type QualityHold struct {
 	CreatedAt       time.Time  `json:"created_at"`
 	ReleasedBy      *int64     `json:"released_by"`
 	ReleasedAt      *time.Time `json:"released_at"`
+
+	// What it is on, and who did what, by name; lists have them.
+	Document       string `json:"document,omitempty"`
+	Product        string `json:"product,omitempty"`
+	Warehouse      string `json:"warehouse,omitempty"`
+	Lot            string `json:"lot,omitempty"`
+	RaisedBy       string `json:"raised_by,omitempty"`
+	ReleasedByName string `json:"released_by_name,omitempty"`
 }
 
 // Hold reference modules: the values qms_holds.reference_module holds after
@@ -786,14 +794,17 @@ const (
 )
 
 // NormaliseHoldModule maps a producer's reference module onto the hold
-// module vocabulary: MRP, MRP_WORK_ORDER and WORK_ORDER become WORK_ORDER;
+// module vocabulary: MRP, MRP_WORK_ORDER and WORK_ORDER become WORK_ORDER, and
+// so does what an earlier page called MANUFACTURING, as PROCUREMENT was a GRN;
 // every other value is trimmed and uppercased (so known values in any case
 // match, and unknown ones are kept for the finder doc to report).
 func NormaliseHoldModule(s string) string {
 	v := strings.ToUpper(strings.TrimSpace(s))
 	switch v {
-	case "MRP", "MRP_WORK_ORDER", HoldModuleWorkOrder:
+	case "MRP", "MRP_WORK_ORDER", "MANUFACTURING", HoldModuleWorkOrder:
 		return HoldModuleWorkOrder
+	case "PROCUREMENT":
+		return HoldModuleGRN
 	default:
 		return v
 	}

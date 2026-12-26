@@ -42,20 +42,38 @@ func (r *PGRepository) ListConnections(ctx context.Context, companyID int64) ([]
 	return connections, nil
 }
 
-func (r *PGRepository) CreateConnection(ctx context.Context, input ConnectionCreateInput) (Connection, error) {
-	row, err := r.queries.CreateConnection(ctx, sqlc.CreateConnectionParams{
-		CompanyID:   input.CompanyID,
-		Provider:    input.Provider,
-		Type:        input.Type,
-		Name:        input.Name,
-		SecretRef:   input.SecretRef,
-		Status:      string(StatusDisabled),
-		TokenExpiry: optionalTimestamp(input.TokenExpiry),
+// CreateConnection stores a connection.
+func (r *PGRepository) CreateConnection(ctx context.Context, input ConnectionCreateInput) (conn Connection, err error) {
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		row, err := sqlc.New(tx).CreateConnection(ctx, sqlc.CreateConnectionParams{
+			CompanyID:   input.CompanyID,
+			Provider:    input.Provider,
+			Type:        input.Type,
+			Name:        input.Name,
+			SecretRef:   input.SecretRef,
+			Status:      string(StatusDisabled),
+			TokenExpiry: optionalTimestamp(input.TokenExpiry),
+		})
+		if err != nil {
+			return err
+		}
+		conn = mapConnection(row)
+		return auditConnection(ctx, tx, conn, "create", nil)
 	})
-	if err != nil {
-		return Connection{}, err
+	return conn, err
+}
+
+// auditConnection notes what the person whose request this is did with a connection. The worker has no session.
+func auditConnection(ctx context.Context, tx pgx.Tx, conn Connection, action string, meta map[string]any) error {
+	who, ok := shared.IdentityFromContext(ctx)
+	if !ok {
+		return nil
 	}
-	return mapConnection(row), nil
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["provider"], meta["name"] = conn.Provider, conn.Name
+	return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: conn.CompanyID, ActorID: who.UserID, Action: action, Entity: "connection", EntityID: strconv.FormatInt(conn.ID, 10), Meta: meta})
 }
 
 func (r *PGRepository) GetConnection(ctx context.Context, companyID, connectionID int64) (Connection, error) {
@@ -66,17 +84,24 @@ func (r *PGRepository) GetConnection(ctx context.Context, companyID, connectionI
 	return mapConnection(row), nil
 }
 
-func (r *PGRepository) UpdateConnectionStatus(ctx context.Context, companyID, connectionID int64, status ConnectionStatus, problem string) (Connection, error) {
-	row, err := r.queries.UpdateConnectionStatus(ctx, sqlc.UpdateConnectionStatusParams{
-		ID:        connectionID,
-		CompanyID: companyID,
-		Status:    string(status),
-		LastError: optionalText(shared.CleanText(problem, 1000)),
+// UpdateConnectionStatus stores how a connection is, after somebody has changed or tested it.
+func (r *PGRepository) UpdateConnectionStatus(ctx context.Context, companyID, connectionID int64, status ConnectionStatus, problem string) (conn Connection, err error) {
+	// The provider may have taken long enough for somebody to go away.
+	ctx = context.WithoutCancel(ctx)
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		row, err := sqlc.New(tx).UpdateConnectionStatus(ctx, sqlc.UpdateConnectionStatusParams{
+			ID:        connectionID,
+			CompanyID: companyID,
+			Status:    string(status),
+			LastError: optionalText(shared.CleanText(problem, 1000)),
+		})
+		if err != nil {
+			return err
+		}
+		conn = mapConnection(row)
+		return auditConnection(ctx, tx, conn, "status", map[string]any{"status": status, "problem": shared.CleanText(problem, 300)})
 	})
-	if err != nil {
-		return Connection{}, err
-	}
-	return mapConnection(row), nil
+	return conn, err
 }
 
 func (r *PGRepository) CreatePaymentIntent(ctx context.Context, input PaymentIntentInput) (int64, error) {
@@ -243,11 +268,16 @@ func (r *PGRepository) RequestPaymentRefund(ctx context.Context, input PaymentRe
 			INSERT INTO connector_outbox_commands (company_id, connection_id, command_type, correlation_id, payload)
 			VALUES ($1, $2, 'payment.refund', $3, $4)
 			ON CONFLICT (connection_id, correlation_id) DO UPDATE
-			SET state = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN 'pending' ELSE connector_outbox_commands.state END,
-			    attempts = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN 0 ELSE connector_outbox_commands.attempts END,
-			    next_attempt = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN NOW() ELSE connector_outbox_commands.next_attempt END,
+			SET state = CASE WHEN connector_outbox_commands.state IN ('dead_letter', 'failed') THEN 'pending' ELSE connector_outbox_commands.state END,
+			    attempts = CASE WHEN connector_outbox_commands.state IN ('dead_letter', 'failed') THEN 0 ELSE connector_outbox_commands.attempts END,
+			    next_attempt = CASE WHEN connector_outbox_commands.state IN ('dead_letter', 'failed') THEN NOW() ELSE connector_outbox_commands.next_attempt END,
+			    -- Whoever closed it has looked: the provider had not made it.
+			    uncertain = connector_outbox_commands.uncertain AND connector_outbox_commands.state <> 'failed',
 			    updated_at = NOW()
 			RETURNING id`, input.CompanyID, connectionID, input.RefundKey, payload).Scan(&result.OutboxCommandID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE connector_dead_letter_events SET replayed_at = NOW(), updated_at = NOW() WHERE command_id = $1 AND company_id = $2 AND replayed_at IS NULL`, result.OutboxCommandID, input.CompanyID); err != nil {
 			return err
 		}
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: input.CompanyID, ActorID: input.ActorID, Action: "refund", Entity: "payment_intent", EntityID: strconv.FormatInt(input.PaymentIntentID, 10),
@@ -268,7 +298,9 @@ func (r *PGRepository) MarkPaymentRefundProcessing(ctx context.Context, companyI
 	return err
 }
 
-// MarkPaymentRefundFailed notes that the provider did not take the request for a refund, and tells people.
+// MarkPaymentRefundFailed notes that a request for a refund has stopped, and tells people. If the provider refused it, its
+// amount can be refunded again. If nobody knows whether it was made, or the provider had taken it before, its amount stays
+// reserved: another refund with a key of its own would give the money back twice.
 func (r *PGRepository) MarkPaymentRefundFailed(ctx context.Context, companyID, connectionID int64, refundKey string, cause error) error {
 	if cause == nil {
 		return errors.New("connectors: refund failure cause is required")
@@ -276,24 +308,50 @@ func (r *PGRepository) MarkPaymentRefundFailed(ctx context.Context, companyID, c
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		input := PaymentIntentEventInput{CompanyID: companyID, ConnectionID: connectionID, EventType: refundFailedEvent}
 		var intentID int64
-		var refund string
+		var refund, status string
 		err := tx.QueryRow(ctx, `
 			UPDATE payment_refunds r
-			SET status = 'FAILED', reason = COALESCE(NULLIF(reason, ''), LEFT($4, 2000)), updated_at = NOW()
+			SET status = CASE WHEN r.status = 'PENDING' AND $5 THEN 'FAILED' ELSE r.status END, updated_at = NOW(),
+			    reason = CASE WHEN r.status = 'PENDING' AND $5 THEN COALESCE(NULLIF(reason, ''), LEFT($4, 2000)) ELSE reason END
 			FROM payment_intents i
 			WHERE r.payment_intent_id = i.id
 			  AND i.company_id = $1 AND i.connection_id = $2
 			  AND r.provider_reference = $3
-			  AND r.status NOT IN ('REFUNDED', 'SUCCEEDED', 'PARTIALLY_REFUNDED', 'RETURNED')
-			RETURNING i.id, i.provider_reference, r.amount::numeric(18,2)::text || ' ' || r.currency || ' ' || r.provider_reference`, companyID, connectionID, refundKey, shared.CleanText(cause.Error(), 2000)).Scan(&intentID, &input.ProviderReference, &refund)
+			  AND r.status IN ('PENDING', 'PROCESSING')
+			RETURNING i.id, i.provider_reference, r.amount::numeric(18,2)::text || ' ' || r.currency || ' ' || r.provider_reference, r.status`, companyID, connectionID, refundKey, shared.CleanText(cause.Error(), 2000), errors.Is(cause, ErrRefused)).Scan(&intentID, &input.ProviderReference, &refund, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		return openPaymentIssue(ctx, tx, input, intentID, PaymentIssueRefundFailed, refund+": "+cause.Error())
+		kind := PaymentIssueRefundFailed
+		if status != "FAILED" {
+			kind = PaymentIssueRefundUnknown
+		}
+		return openPaymentIssue(ctx, tx, input, intentID, kind, refund+": "+cause.Error())
 	})
+}
+
+// refundNotMade frees the amount of a refund about which somebody has asked the provider.
+func refundNotMade(ctx context.Context, tx pgx.Tx, companyID, connectionID int64, refundKey string) error {
+	var intentID int64
+	err := tx.QueryRow(ctx, `UPDATE payment_refunds r SET status = 'FAILED', updated_at = NOW() FROM payment_intents i
+		WHERE r.payment_intent_id = i.id AND i.company_id = $1 AND i.connection_id = $2 AND r.provider_reference = $3 AND r.status IN ('PENDING', 'PROCESSING') RETURNING i.id`, companyID, connectionID, refundKey).Scan(&intentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return refundsKnown(ctx, tx, companyID, intentID)
+}
+
+// refundsKnown closes the question what became of the refunds of a payment once none is open.
+func refundsKnown(ctx context.Context, tx pgx.Tx, companyID, intentID int64) error {
+	_, err := tx.Exec(ctx, `UPDATE payment_reconciliation_issues SET status = 'RESOLVED', resolved_at = NOW(), updated_at = NOW() WHERE company_id = $1 AND payment_intent_id = $2 AND issue_type = $3 AND status = 'OPEN'
+		AND NOT EXISTS (SELECT 1 FROM payment_refunds r WHERE r.payment_intent_id = $2 AND r.status IN ('PENDING', 'PROCESSING'))`, companyID, intentID, PaymentIssueRefundUnknown)
+	return err
 }
 
 // ApplyPaymentIntentEvent advances a payment on a transaction of its own; see
@@ -390,6 +448,9 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 		}
 		known, whole, err := persistRefund(ctx, tx, intent.ID, amount, intent.Currency, target == PaymentStatusRefunded, input)
 		if err != nil {
+			return PaymentTransitionResult{}, err
+		}
+		if err := refundsKnown(ctx, tx, input.CompanyID, intent.ID); err != nil {
 			return PaymentTransitionResult{}, err
 		}
 		if known {
@@ -524,6 +585,9 @@ func (r *PGRepository) applyCorrection(ctx context.Context, tx pgx.Tx, input Pay
 		}
 		if before == "RETURNED" {
 			return ignored, nil
+		}
+		if err := refundsKnown(ctx, tx, input.CompanyID, intent.ID); err != nil {
+			return PaymentTransitionResult{}, err
 		}
 		made := before == "REFUNDED" || before == "PARTIALLY_REFUNDED" || before == "SUCCEEDED"
 		if err := openPaymentIssue(ctx, tx, input, intent.ID, PaymentIssueRefundFailed, strings.TrimSuffix(fmt.Sprintf("%s %s %s: %s", input.Payment.Amount, input.Payment.Currency, input.Payment.RefundID, input.Payment.Reason), ": ")); err != nil {
@@ -848,7 +912,7 @@ func (r *PGRepository) RecordConnectorDeadLetter(ctx context.Context, command Ou
 		SET attempts = EXCLUDED.attempts, error_message = EXCLUDED.error_message,
 		    dead_lettered_at = NOW(), alerted_at = NULL, replayed_at = NULL, updated_at = NOW()`,
 		command.ID, command.CompanyID, command.ConnectionID, command.CommandType,
-		command.CorrelationID, command.Attempts+1, shared.CleanText(cause.Error(), 2000))
+		command.CorrelationID, command.Attempts, shared.CleanText(cause.Error(), 2000))
 	return err
 }
 
@@ -862,8 +926,9 @@ func (r *PGRepository) ListConnectorDeadLetters(ctx context.Context, limit int) 
 		       d.dead_lettered_at, d.alerted_at, d.replayed_at
 		FROM connector_dead_letter_events d
 		JOIN connector_connections c ON c.id = d.connection_id AND c.company_id = d.company_id
+		JOIN connector_outbox_commands o ON o.id = d.command_id AND o.state = 'dead_letter' -- and not sent again since
 		WHERE d.replayed_at IS NULL
-		ORDER BY d.dead_lettered_at ASC, d.id ASC
+		ORDER BY d.alerted_at IS NOT NULL, d.dead_lettered_at ASC, d.id ASC
 		LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -887,33 +952,6 @@ func (r *PGRepository) MarkConnectorDeadLetterAlerted(ctx context.Context, compa
 		UPDATE connector_dead_letter_events SET alerted_at = $2, updated_at = $2
 		WHERE id = $1 AND company_id = $3 AND replayed_at IS NULL`, deadLetterID, at, companyID)
 	return err
-}
-
-func (r *PGRepository) ReplayConnectorDeadLetter(ctx context.Context, companyID, deadLetterID int64) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var commandID int64
-	if err := tx.QueryRow(ctx, `
-		SELECT command_id FROM connector_dead_letter_events
-		WHERE id = $1 AND company_id = $2 AND replayed_at IS NULL
-		FOR UPDATE`, deadLetterID, companyID).Scan(&commandID); err != nil {
-		return err
-	}
-	var updatedID int64
-	if err := tx.QueryRow(ctx, `
-		UPDATE connector_outbox_commands
-		SET state = 'pending', attempts = 0, next_attempt = NOW(), updated_at = NOW()
-		WHERE id = $1 AND state = 'dead_letter'
-		RETURNING id`, commandID).Scan(&updatedID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `UPDATE connector_dead_letter_events SET replayed_at = NOW(), updated_at = NOW() WHERE id = $1`, deadLetterID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 func (r *PGRepository) EnqueueOutboxCommand(ctx context.Context, input OutboxEnqueueInput) (int64, error) {
@@ -960,8 +998,16 @@ func (r *PGRepository) ClaimOutboxCommand(ctx context.Context, companyID, id int
 	return mapOutboxCommand(row), nil
 }
 
-func (r *PGRepository) DeadLetterExhaustedOutboxCommands(ctx context.Context) (int64, error) {
-	return r.queries.DeadLetterExhaustedOutboxCommands(ctx)
+func (r *PGRepository) DeadLetterExhaustedOutboxCommands(ctx context.Context) ([]OutboxCommand, error) {
+	rows, err := r.queries.BuryLostCommands(ctx, LostCommand)
+	if err != nil {
+		return nil, err
+	}
+	commands := make([]OutboxCommand, len(rows))
+	for i, row := range rows {
+		commands[i] = mapOutboxCommand(row)
+	}
+	return commands, nil
 }
 
 func (r *PGRepository) UpdateOutboxCommandState(ctx context.Context, update OutboxCommandStateUpdate) error {
@@ -970,6 +1016,9 @@ func (r *PGRepository) UpdateOutboxCommandState(ctx context.Context, update Outb
 		ID:          update.ID,
 		State:       update.State,
 		NextAttempt: pgtype.Timestamptz{Time: update.NextAttempt, Valid: true},
+		Problem:     optionalText(update.Problem),
+		Answer:      update.Answer,
+		Unclear:     update.Unclear,
 	})
 	return err
 }
@@ -988,6 +1037,9 @@ func mapConnection(row sqlc.ConnectorConnection) Connection {
 		TokenExpiry: timestampPtr(row.TokenExpiry),
 		CreatedAt:   row.CreatedAt.Time,
 		UpdatedAt:   row.UpdatedAt.Time,
+
+		CheckedAt:    timestampPtr(row.CheckedAt),
+		FailingSince: timestampPtr(row.FailingSince),
 	}
 }
 
@@ -1014,6 +1066,7 @@ func mapOutboxCommand(row sqlc.ConnectorOutboxCommand) OutboxCommand {
 		Payload:       row.Payload,
 		State:         row.State,
 		Attempts:      int(row.Attempts),
+		Uncertain:     row.Uncertain,
 		NextAttempt:   row.NextAttempt.Time,
 		CreatedAt:     row.CreatedAt.Time,
 		UpdatedAt:     row.UpdatedAt.Time,

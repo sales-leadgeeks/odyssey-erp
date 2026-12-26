@@ -77,6 +77,10 @@ func (f *paymentOutboxStoreFake) Fail(_ context.Context, _, id int64, _ string, 
 	return automation.OutboxPending, nil
 }
 
+func (f *paymentOutboxStoreFake) Postpone(context.Context, int64, int64, string, string, time.Time) error {
+	return nil
+}
+
 func (f *paymentOutboxStoreFake) DeadLetter(_ context.Context, _, id int64, _ string, _ error) error {
 	f.deadLetter = append(f.deadLetter, id)
 	return nil

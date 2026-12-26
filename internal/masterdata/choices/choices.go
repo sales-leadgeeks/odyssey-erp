@@ -359,3 +359,8 @@ func (s *Service) Branches(ctx context.Context, companyID int64) ([]Option, erro
 	}
 	return options, err
 }
+
+// BankAccounts lists the bank accounts through which money of a company can go, in one currency or, without one, in all.
+func (s *Service) BankAccounts(ctx context.Context, companyID int64, currency string) ([]sqlc.ActiveBankAccountsRow, error) {
+	return s.queries.ActiveBankAccounts(ctx, sqlc.ActiveBankAccountsParams{CompanyID: companyID, Currency: currency})
+}

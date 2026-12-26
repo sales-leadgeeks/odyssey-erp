@@ -4,7 +4,7 @@
 SELECT l.id, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.unit_cost
 FROM inventory_lots l
 WHERE l.product_id = @product_id AND l.warehouse_id = @warehouse_id AND l.qty_on_hand > 0
-ORDER BY lot_on_hold(l.id), COALESCE(l.expiry_date < @today::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id;
+ORDER BY l.lot_number IN (SELECT COALESCE(g.lot, '') FROM held_goods(@warehouse_id, @product_id) g), COALESCE(l.expiry_date < @today::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id;
 
 -- name: TakeFromLot :exec
 UPDATE inventory_lots SET qty_on_hand = qty_on_hand - @qty, updated_at = NOW() WHERE id = @id;

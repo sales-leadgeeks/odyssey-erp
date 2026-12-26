@@ -22,6 +22,11 @@ func revaluationDocuments(runID int64) [2]document {
 	return [2]document{run, back}
 }
 
+// bankRevaluation is the journal for money in the bank, which stays.
+func bankRevaluation(runID int64) document {
+	return document{"FX.REVALUATION.BANK", fmt.Sprintf("FX_REVALUATION:%d", runID), "Revaluation of bank accounts in foreign currency", "", 0}
+}
+
 // monthsOf returns the open periods of the last day of a month and of the day after it.
 func (h *Hooks) monthsOf(ctx context.Context, companyID int64, last time.Time) (periods [2]int64, days [2]time.Time, err error) {
 	days = [2]time.Time{last, last.AddDate(0, 0, 1)}
@@ -38,7 +43,7 @@ func (h *Hooks) monthsOf(ctx context.Context, companyID int64, last time.Time) (
 	return periods, days, nil
 }
 
-// PostRevaluationTx posts what a run changes at the end of its month, and the opposite on the next day.
+// PostRevaluationTx posts what a run changes at the end of its month, and for documents the opposite on the next day.
 func (h *Hooks) PostRevaluationTx(ctx context.Context, tx pgx.Tx, p revaluation.Posting) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
@@ -47,6 +52,9 @@ func (h *Hooks) PostRevaluationTx(ctx context.Context, tx pgx.Tx, p revaluation.
 	h.company = p.CompanyID
 	periods, days, err := h.monthsOf(ctx, p.CompanyID, p.Day)
 	if err != nil {
+		return err
+	}
+	if err := h.revalueBanks(ctx, tx, p, periods[0]); err != nil {
 		return err
 	}
 	var lines, back []journals.PostingLineInput
@@ -91,7 +99,38 @@ func (h *Hooks) PostRevaluationTx(ctx context.Context, tx pgx.Tx, p revaluation.
 	return nil
 }
 
-// UndoRevaluationTx reverses both journals of a run on their days.
+// revalueBanks posts what money in the bank has gained or lost, on the accounts of the ledger that have it.
+func (h *Hooks) revalueBanks(ctx context.Context, tx pgx.Tx, p revaluation.Posting, period int64) error {
+	var lines []journals.PostingLineInput
+	total := map[string]fx.Decimal{}
+	for _, bank := range p.Banks {
+		if bank.Difference.IsZero() {
+			continue
+		}
+		key := "gain"
+		if bank.Difference.Cmp(fx.Decimal{}) < 0 {
+			key = "loss"
+		}
+		lines, total[key] = append(lines, debitOf(bank.Account, bank.Difference)), total[key].Sub(bank.Difference)
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	for _, key := range []string{"gain", "loss"} {
+		if total[key].IsZero() {
+			continue
+		}
+		account, err := h.resolveAccount(ctx, "FX", "fx.revaluation."+key)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, debitOf(account, total[key]))
+	}
+	d := bankRevaluation(p.RunID)
+	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: p.CompanyID, PeriodID: period, Date: p.Day, SourceModule: d.module, SourceID: d.sourceID(), Memo: d.memo, PostedBy: p.ActorID, Lines: lines})
+}
+
+// UndoRevaluationTx reverses the journals of a run on their days.
 func (h *Hooks) UndoRevaluationTx(ctx context.Context, tx pgx.Tx, p revaluation.Posting) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
@@ -105,7 +144,9 @@ func (h *Hooks) UndoRevaluationTx(ctx context.Context, tx pgx.Tx, p revaluation.
 	if err != nil {
 		return err
 	}
-	for i, d := range revaluationDocuments(p.RunID) {
+	documents := revaluationDocuments(p.RunID)
+	for i, d := range append([]document{bankRevaluation(p.RunID)}, documents[:]...) {
+		i = max(i-1, 0) // that of the bank accounts has the day of the first
 		if _, err := ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: p.CompanyID, SourceModule: d.module, SourceID: d.sourceID(), PeriodID: periods[i], Date: days[i], Memo: "Revaluation undone", PostedBy: p.ActorID}); err != nil && !errors.Is(err, shared.ErrJournalNotFound) {
 			return err
 		}

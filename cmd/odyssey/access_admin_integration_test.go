@@ -28,7 +28,7 @@ import (
 // message on it.
 func (c *sweepClient) tell(path string, form url.Values) (int, string) {
 	w := c.do(http.MethodPost, path, form, nil)
-	if to := w.Header().Get("Location"); w.Code == http.StatusSeeOther {
+	if to, _, _ := strings.Cut(w.Header().Get("Location"), "#"); w.Code == http.StatusSeeOther { // as a browser does
 		return w.Code, c.do(http.MethodGet, to, nil, http.Header{"Accept": {"text/html"}}).Body.String()
 	}
 	return w.Code, w.Body.String()

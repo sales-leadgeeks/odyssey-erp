@@ -16,7 +16,7 @@
             <div><dt class="form-label">Dipesan / Ordered</dt><dd>{{ formatCurrency $o.Currency $o.Net }}</dd></div>
             <div><dt class="form-label">Diterima / Received</dt><dd>{{ formatCurrency $base $o.Received }}</dd></div>
             <div><dt class="form-label">Ditagih untuk barang / Billed for the goods</dt><dd>{{ formatCurrency $base $o.Billed }}</dd></div>
-            <div><dt class="form-label">Ditagih dikurangi diterima / Billed less received</dt><dd>{{ formatCurrency $base $o.Difference }}</dd></div>
+            <div><dt class="form-label">Ditagih dikurangi diterima / Billed less received</dt><dd>{{ formatCurrency $base $o.Difference }}{{ if and $d.Can.Payables (not $o.Service) (pathAllowed "GET /finance/ap/received") }} <a href="/finance/ap/received?q={{ $o.Number }}">Barang belum ditagih / Goods not invoiced</a>{{ end }}</dd></div>
             <div><dt class="form-label">Biaya pengiriman: ditagih dikurangi dibukukan / Freight: billed less posted</dt><dd>{{ formatCurrency $base $t.FreightDifference }}</dd></div>
         </dl></section>
         <section class="card p-4 mb-6" aria-labelledby="receipts">

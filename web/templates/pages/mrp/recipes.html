@@ -28,6 +28,7 @@
                 <tbody>{{ range .Materials }}<tr><td data-verbatim>{{ .Product }}</td><td class="text-right"><span>{{ .Quantity }}</span> <span data-verbatim>{{ .Unit }}</span></td><td class="text-right">{{ .Scrap }}%</td></tr>{{ end }}</tbody>
             </table></div>
             {{ if ne .Scrap "0" }}<p class="mt-4">Ditambah {{ .Scrap }}% susut untuk semua bahan / Plus {{ .Scrap }}% scrap on every material</p>{{ end }}
+            {{ with index $d.Gates .ID }}{{ template "partials/mrp/gates.html" (dict "Gates" . "Record" (print $d.Product.SKU " " $r.Version) "CSRF" $csrf "Ask" $d.Can.Ask) }}{{ end }}
             {{ if and (eq .Status "DRAFT") $d.Can.Manage }}<form method="post" action="/mrp/boms/{{ .ID }}/approve" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="change_reason" required maxlength="500" value="{{ .Reason }}" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--primary btn--sm">Setujui / Approve</button></form>{{ end }}
         </section>
         {{ else }}<section class="card"><p class="table-empty">Produk ini belum punya resep. / This product has no recipe yet.</p></section>{{ end }}

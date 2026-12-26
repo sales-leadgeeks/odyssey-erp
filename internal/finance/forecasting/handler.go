@@ -181,7 +181,7 @@ func (h *Handler) TriggerRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.service.GenerateSnapshot(r.Context(), identity.CompanyID, scenarioID)
+	err = h.service.GenerateSnapshot(r.Context(), identity.CompanyID, scenarioID, int(settings.ForecastHorizonWeeks))
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return

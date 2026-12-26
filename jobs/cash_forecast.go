@@ -97,7 +97,7 @@ func (p *CashForecastProcessor) ProcessRefreshTask(ctx context.Context, t *asynq
 	if p.logger != nil {
 		p.logger.Info("Starting cash forecast refresh", "company_id", payload.CompanyID, "scenario_id", payload.ScenarioID)
 	}
-	err = p.service.GenerateSnapshot(ctx, payload.CompanyID, payload.ScenarioID)
+	err = p.service.GenerateSnapshot(ctx, payload.CompanyID, payload.ScenarioID, int(settings.ForecastHorizonWeeks))
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Error("Cash forecast refresh failed", "company_id", payload.CompanyID, "error", err)

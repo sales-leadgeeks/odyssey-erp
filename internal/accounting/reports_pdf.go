@@ -27,12 +27,13 @@ type PDFClient interface {
 // CompanyNameFunc returns the display name of a company.
 type CompanyNameFunc func(ctx context.Context, companyID int64) (string, error)
 
-// loadReportPDFTemplates parses the three statement print templates once.
+// loadReportPDFTemplates parses the print templates of the statements once.
 var loadReportPDFTemplates = sync.OnceValues(func() (*template.Template, error) {
 	return template.ParseFS(web.Templates,
 		"templates/reports/tb_pdf.html",
 		"templates/reports/pl_pdf.html",
 		"templates/reports/bs_pdf.html",
+		"templates/reports/cf_pdf.html",
 	)
 })
 
@@ -149,6 +150,25 @@ func (h *Handler) handleBalanceSheetPDF(w http.ResponseWriter, r *http.Request) 
 		Report:      reports.BuildBalanceSheet(balances),
 	}
 	h.writeReportPDF(w, r, "reports/bs_pdf.html", "balance-sheet.pdf", vm)
+}
+
+func (h *Handler) handleCashFlowPDF(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePDFClient(w) {
+		return
+	}
+	cf, scope, books, ok := h.cashFlow(w, r)
+	if !ok {
+		return
+	}
+	vm := reports.CashFlowViewModel{
+		CompanyName: h.reportCompanyName(r.Context(), scope.CompanyID),
+		PeriodLabel: h.asOfPeriodLabel(scope),
+		From:        scope.From.Format("02 Jan 2006"),
+		BranchName:  "All",
+		Currency:    books.Currency,
+		Report:      cf,
+	}
+	h.writeReportPDF(w, r, "reports/cf_pdf.html", "cash-flow.pdf", vm)
 }
 
 func (h *Handler) handleProfitLossPDF(w http.ResponseWriter, r *http.Request) {

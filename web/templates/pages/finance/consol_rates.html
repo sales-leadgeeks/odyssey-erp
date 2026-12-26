@@ -1,0 +1,34 @@
+{{ define "pages/finance/consol_rates.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Kurs bulanan / Monthly rates{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Kurs bulanan / Monthly rates</h1>
+            <p class="page-subtitle">Untuk laporan konsolidasi: neraca memakai kurs penutup, laba rugi memakai kurs rata-rata. Semua grup memakai kurs yang sama. / For consolidated statements: the balance sheet uses the closing rate, profit and loss the average rate. All groups use the same rates.</p>
+        </div>
+        <div class="page-header__actions"><a href="/finance/consol/groups" class="btn btn--secondary">Grup / Groups</a></div>
+    </header>
+    <div class="page-content">
+        <form method="get" action="/finance/consol/rates" class="card form-grid">
+            <label class="form-group"><span class="form-label">Bulan / Month</span><input class="form-input" type="month" name="month" required value="{{ .Data.Month }}"></label>
+            <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Tampilkan / Show</button></div>
+        </form>
+        <form method="post" action="/finance/consol/rates" class="card">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="month" value="{{ .Data.Month }}">
+            <p class="text-muted">Berapa nilai satu mata uang pertama dalam mata uang kedua, misalnya USDIDR 16250.5. Angka yang diusulkan berasal dari kurs harian bulan itu; simpan untuk memakainya. / What one of the first currency is worth in the second, for example USDIDR 16250.5. Proposed numbers come from the daily rates of the month; save to use them.</p>
+            <div class="table-wrap mt-4"><table class="table">
+                <caption class="sr-only">Kurs / Rates</caption>
+                <thead><tr><th>Pasangan / Pair</th><th>Rata-rata / Average</th><th>Penutup / Closing</th><th>Kurs harian / Daily rates</th></tr></thead>
+                <tbody>{{ range .Data.Rates }}<tr>
+                    <td><input type="hidden" name="pair" value="{{ .Pair }}"><input type="hidden" name="was_{{ .Pair }}" value="{{ .Average }} {{ .Closing }}"><code>{{ .Pair }}</code>{{ if not .Average }} <span class="badge badge--warning">Belum disimpan / Not saved yet</span>{{ end }}</td>
+                    <td><input class="form-input" name="average"{{ if not $.Data.MayEnter }} disabled{{ end }} inputmode="decimal" value="{{ or .Average .DailyAverage }}" aria-label="Kurs rata-rata {{ .Pair }} / Average rate {{ .Pair }}"></td>
+                    <td><input class="form-input" name="closing"{{ if not $.Data.MayEnter }} disabled{{ end }} inputmode="decimal" value="{{ or .Closing .DailyClosing }}" aria-label="Kurs penutup {{ .Pair }} / Closing rate {{ .Pair }}"></td>
+                    <td>{{ if .Days }}<span>{{ .Days }}</span> <span>hari; rata-rata / days; average</span> <span>{{ .DailyAverage }}</span>, <span>terakhir / last</span> <span>{{ .DailyClosing }}</span>{{ else }}—{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="4" class="table-empty">Grup Anda tidak memerlukan kurs / Your groups need no rates</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if not .Data.MayEnter }}<p class="text-muted mt-4">Kurs dipakai semua perusahaan; hanya mereka yang boleh mengubah data bersama dapat menyimpannya. / All companies use the rates; only those who may change shared records can save them.</p>{{ else if .Data.Rates }}<button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>{{ end }}
+        </form>
+    </div>
+</div>
+{{ end }}

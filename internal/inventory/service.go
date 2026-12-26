@@ -333,7 +333,7 @@ func (s *Service) postAdjustments(ctx context.Context, tx TxRepository, inputs [
 
 // postAdjustmentMovement validates and posts the stock movement of one
 // adjustment, without the ledger. A negative input consults the hold checker
-// (see holds.go) unless SkipHoldCheck is set; the check runs inside tx.
+// (see holds.go) unless SkipHoldCheck is set.
 func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, input AdjustmentInput) (StockCardEntry, error) {
 	if input.WarehouseID == 0 || input.ProductID == 0 {
 		return StockCardEntry{}, errors.New("inventory: warehouse and product required")
@@ -344,19 +344,20 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 	if input.Qty > 0 && input.UnitCost < 0 {
 		return StockCardEntry{}, ErrInvalidUnitCost
 	}
-	if input.Qty < 0 && s.holds != nil && !input.SkipHoldCheck {
-		if err := s.checkHoldTo(ctx, tx.PGXTx(), input.ProductID, input.WarehouseID, input.Destination); err != nil {
-			return StockCardEntry{}, err
-		}
-	}
 	balance, err := tx.GetBalanceForUpdate(ctx, input.WarehouseID, input.ProductID)
 	if err != nil {
 		return StockCardEntry{}, err
 	}
+	var keep int64
+	if input.Qty < 0 {
+		if keep, err = s.checkHold(ctx, tx, balance, -input.Qty, input.LotNumber, input.Destination); err != nil && (!input.SkipHoldCheck || !errors.Is(err, ErrQualityHold)) {
+			return StockCardEntry{}, err
+		}
+	}
 	params := movementParams{
 		Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID,
 		QtyChange: input.Qty, TxType: TransactionTypeAdjust, Note: input.Note,
-		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, LotNumber: input.LotNumber,
+		ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, LotNumber: input.LotNumber, keep: keep,
 	}
 	if input.Qty > 0 && input.CostOf != "" {
 		cost, found, err := tx.MovementCost(ctx, input.WarehouseID, input.CostOf, input.ProductID)
@@ -406,19 +407,20 @@ func (s *Service) stockCost(ctx context.Context, tx TxRepository, balance Balanc
 
 func adjustmentPostedEvent(input AdjustmentInput, entry StockCardEntry) AdjustmentPostedEvent {
 	return AdjustmentPostedEvent{
-		Code:        entry.TxCode,
-		WarehouseID: input.WarehouseID,
-		ProductID:   input.ProductID,
-		Qty:         input.Qty,
-		UnitCost:    entry.UnitCost,
-		ReceiptCost: entry.UnitCost,
-		BalanceQty:  entry.BalanceQty,
-		BalanceCost: entry.BalanceCost,
-		CostBefore:  entry.costBefore,
-		PostedAt:    entry.PostedAt,
-		RefModule:   input.RefModule,
-		RefID:       input.RefID,
-		ActorID:     input.ActorID,
+		Code:         entry.TxCode,
+		WarehouseID:  input.WarehouseID,
+		ProductID:    input.ProductID,
+		Qty:          input.Qty,
+		UnitCost:     entry.UnitCost,
+		ReceiptCost:  entry.UnitCost,
+		BalanceQty:   entry.BalanceQty,
+		BalanceCost:  entry.BalanceCost,
+		CostBefore:   entry.costBefore,
+		LedgerAmount: input.LedgerAmount,
+		PostedAt:     entry.PostedAt,
+		RefModule:    input.RefModule,
+		RefID:        input.RefID,
+		ActorID:      input.ActorID,
 	}
 }
 
@@ -474,9 +476,6 @@ func (s *Service) postTransfer(ctx context.Context, tx TxRepository, input Trans
 	if input.Code == "" {
 		return fail(errors.New("inventory: transfer code required"))
 	}
-	if err := s.checkHoldTo(ctx, tx.PGXTx(), input.ProductID, input.SrcWarehouse, input.DstWarehouse); err != nil {
-		return fail(err)
-	}
 	// Both rows in the order every other posting takes them.
 	balances := map[int64]Balance{}
 	for _, warehouse := range []int64{min(input.SrcWarehouse, input.DstWarehouse), max(input.SrcWarehouse, input.DstWarehouse)} {
@@ -486,7 +485,11 @@ func (s *Service) postTransfer(ctx context.Context, tx TxRepository, input Trans
 		}
 		balances[warehouse] = balance
 	}
-	leg := movementParams{ProductID: input.ProductID, TxType: TransactionTypeTransfer, ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, LotNumber: input.LotNumber}
+	keep, err := s.checkHold(ctx, tx, balances[input.SrcWarehouse], input.Qty, input.LotNumber, input.DstWarehouse)
+	if err != nil {
+		return fail(err)
+	}
+	leg := movementParams{ProductID: input.ProductID, TxType: TransactionTypeTransfer, ActorID: input.ActorID, RefModule: input.RefModule, RefID: input.RefID, LotNumber: input.LotNumber, keep: keep}
 	leg.Code, leg.WarehouseID, leg.QtyChange = input.Code+"-OUT", input.SrcWarehouse, -input.Qty
 	leg.Note = fmt.Sprintf("Transfer to %d: %s", input.DstWarehouse, input.Note)
 	out, moved, err := s.moveStock(ctx, tx, balances[input.SrcWarehouse], leg)
@@ -542,6 +545,7 @@ type movementParams struct {
 	RefID       string
 	LotNumber   string     // of the lot that goods leave from, where somebody named it
 	lots        []lotShare // that goods arrive in
+	keep        int64      // of the stock without a lot, on hold: taken last
 	returns     int64      // the movement whose goods come back
 }
 

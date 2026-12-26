@@ -116,8 +116,9 @@ CONNECTORS_DEVELOPMENT_MODE=false
 GOTENBERG_URL=http://gotenberg:3000
 
 # CMMS: users.id of the system user that the worker's hourly PM scan records
-# as requester/actor of generated work orders. Required for the worker;
-# 0 (the default) disables the scan with a logged warning.
+# as requester/actor of generated work orders. 0 (the default) means
+# WORKER_SYSTEM_USER_ID; under v0.10-core it disables the scan with a logged
+# warning.
 CMMS_SYSTEM_USER_ID=replace-with-the-system-user-id
 
 # Worker system user: users.id of an active user that worker-originated writes

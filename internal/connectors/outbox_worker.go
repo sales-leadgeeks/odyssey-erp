@@ -1,19 +1,26 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // maxOutboxAttempts mirrors the `attempts < 5` guard in ClaimOutboxCommand and
-// the `attempts >= 5` guard in DeadLetterExhaustedOutboxCommands.
+// the `attempts >= 5` guard in BuryLostCommands.
 const maxOutboxAttempts = 5
+
+// LostCommand is what is said of a command during whose last attempt the program stopped.
+const LostCommand = "the worker stopped while the command was carried out; it is not known whether the provider did it"
 
 // ProviderRegistry resolves adapters by provider name.
 type ProviderRegistry interface {
@@ -25,9 +32,15 @@ type OutboxWorker struct {
 	repo     OutboxRepository
 	registry ProviderRegistry
 	logger   *slog.Logger
+	vault    *shared.Vault
 }
 
 type OutboxWorkerOption func(*OutboxWorker)
+
+// WithOutboxWorkerVault lets the worker take secrets out of what providers say.
+func WithOutboxWorkerVault(vault *shared.Vault) OutboxWorkerOption {
+	return func(worker *OutboxWorker) { worker.vault = vault }
+}
 
 func WithOutboxWorkerLogger(logger *slog.Logger) OutboxWorkerOption {
 	return func(worker *OutboxWorker) {
@@ -63,8 +76,13 @@ func NewOutboxWorker(repo OutboxRepository, registry ProviderRegistry, options .
 // the command's correlation_id. A worker that crashes repeatedly consumes an
 // attempt per claim, and exhausted commands are dead-lettered here.
 func (w *OutboxWorker) ProcessPending(ctx context.Context, limit int32) error {
-	if _, err := w.repo.DeadLetterExhaustedOutboxCommands(ctx); err != nil {
+	lost, err := w.repo.DeadLetterExhaustedOutboxCommands(ctx)
+	if err != nil {
 		return fmt.Errorf("failed to dead-letter exhausted connector outbox commands: %w", err)
+	}
+	for _, cmd := range lost {
+		w.logger.Error("connector outbox command was lost", slog.Int64("outbox_id", cmd.ID), slog.String("command_type", cmd.CommandType))
+		w.refundFailed(ctx, &cmd, errors.New(LostCommand))
 	}
 
 	commands, err := w.repo.GetPendingOutboxCommands(ctx, limit)
@@ -119,10 +137,20 @@ func (w *OutboxWorker) processCommand(ctx context.Context, pending *OutboxComman
 		Status:    ConnectionStatus(connRec.Status),
 	}
 
+	asked := sqlCmd.Payload
 	err = adapter.ExecuteCommand(ctx, conn, sqlCmd)
+	answer := sqlCmd.Payload
+	sqlCmd.Payload = asked
 	if err != nil {
+		if text := withoutSecrets(w.vault, conn, err.Error()); text != err.Error() {
+			err = Refused(refusedWith(err), errors.New(text))
+		}
 		w.markFailure(ctx, sqlCmd, err)
 		return nil
+	}
+	answer = []byte(withoutSecrets(w.vault, conn, string(answer)))
+	if bytes.Equal(asked, answer) || !json.Valid(answer) || bytes.Contains(answer, []byte(`\u0000`)) {
+		answer = nil // it said nothing, or nothing that can be stored
 	}
 
 	if refundRepo, ok := w.repo.(PaymentRefundStateRepository); ok && sqlCmd.CommandType == "payment.refund" {
@@ -132,14 +160,13 @@ func (w *OutboxWorker) processCommand(ctx context.Context, pending *OutboxComman
 			}
 		}
 	}
-	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: "completed", NextAttempt: time.Now()}); err != nil {
+	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: "completed", NextAttempt: time.Now(), Answer: answer}); err != nil {
 		w.logger.Error("connector outbox completion update failed", slog.Int64("outbox_id", sqlCmd.ID), slog.Any("error", err))
 	}
 	return nil
 }
 
 func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, execErr error) {
-	// Log the execErr in a real system
 	// The claim already incremented attempts; UpdateOutboxCommandState no
 	// longer does, so the claimed value is the attempt count.
 	attempts := sqlCmd.Attempts
@@ -156,7 +183,7 @@ func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, e
 		nextAttempt = time.Now().Add(backoffDuration)
 	}
 
-	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt}); err != nil {
+	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt, Problem: shared.CleanText(execErr.Error(), 2000), Unclear: !errors.Is(execErr, ErrRefused)}); err != nil {
 		w.logger.Error("connector outbox failure update failed", slog.Int64("outbox_id", sqlCmd.ID), slog.Any("error", err))
 		return
 	}
@@ -167,6 +194,22 @@ func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, e
 		if err := deadLetterWriter.RecordConnectorDeadLetter(ctx, *sqlCmd, execErr); err != nil {
 			w.logger.Error("connector dead-letter record failed", slog.Int64("outbox_id", sqlCmd.ID), slog.Any("error", err))
 		}
+	}
+	w.refundFailed(ctx, sqlCmd, execErr)
+}
+
+// refusedWith is a status for Refused that keeps whether an error was a refusal.
+func refusedWith(err error) int {
+	if errors.Is(err, ErrRefused) {
+		return http.StatusBadRequest
+	}
+	return 0
+}
+
+// refundFailed tells the payment, if the command was a refund. A refusal counts only if no earlier attempt may have worked.
+func (w *OutboxWorker) refundFailed(ctx context.Context, sqlCmd *OutboxCommand, execErr error) {
+	if sqlCmd.Uncertain && errors.Is(execErr, ErrRefused) {
+		execErr = errors.New(execErr.Error())
 	}
 	if refundRepo, ok := w.repo.(PaymentRefundStateRepository); ok && sqlCmd.CommandType == "payment.refund" {
 		if refundKey := refundKeyFromPayload(sqlCmd.Payload); refundKey != "" {

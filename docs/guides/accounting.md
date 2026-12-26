@@ -33,7 +33,8 @@ part of `v0.10-core`.
   note for an invoice that was paid already: the note takes money of the latest payment off the
   invoice. Use it for another open invoice of the same customer or supplier, which needs no
   journal, or record that it was paid back, which posts one (`ar.payment.ar` against
-  `ar.payment.cash`, or `ap.payment.cash` against `ap.payment.ap`). A refund that was recorded
+  `ar.payment.cash`, or `ap.payment.cash` against `ap.payment.ap`; the ledger account of a
+  [bank account](banking.md) takes the place of the cash account when the refund names one). A refund that was recorded
   by mistake can be taken back. The ageing shows unused money with a minus, so that its total
   is that of the control account. Tax that was withheld with the money is given back with
   it ([guide](tax-compliance.md#tax-withheld-from-suppliers)). In a foreign currency the ledger keeps unused money at the rate of its payment: a

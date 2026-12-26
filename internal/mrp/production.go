@@ -35,6 +35,7 @@ type OperationReportInput struct {
 	SetupMinutes, RunMinutes, GoodQuantity, ScrapQuantity float64
 	Complete                                              bool
 	Seen                                                  string // what was reported before, as the page had it
+	IdempotencyKey                                        string // of a program, which has no page
 }
 
 type MaterialMovementInput struct {
@@ -54,6 +55,8 @@ type ProductionExecutor struct {
 	stock      *inventory.Service
 	accounting ManufacturingAccounting
 	holds      inventory.HoldChecker
+	gates      bool // some steps wait for a decision, if the company says so
+	costs      bool // work and suppliers are part of the cost, if the company has rates and accounts for them
 }
 
 // ManufacturingAccounting posts on the transaction of the production, so that
@@ -64,6 +67,12 @@ type ManufacturingAccounting interface {
 	// PostWIPUsedUp is for material that an order used up without making anything of it.
 	PostWIPUsedUp(ctx context.Context, tx pgx.Tx, movementID, actorID int64, amount float64) error
 	PostWIPToFinishedGoods(ctx context.Context, tx pgx.Tx, eventID, actorID int64, amount float64) error
+	// ProductionCosts says for what else a company has accounts.
+	ProductionCosts(ctx context.Context, tx pgx.Tx, companyID int64) (work, suppliers, differences bool, err error)
+	// PostWorkToWIP takes a negative amount for what is taken back.
+	PostWorkToWIP(ctx context.Context, tx pgx.Tx, costID, actorID int64, amount float64, supplier bool) error
+	// PostProductionVariance is for what an order has left there when it closes.
+	PostProductionVariance(ctx context.Context, tx pgx.Tx, orderID, actorID int64, amount float64) error
 }
 
 func NewProductionExecutor(pool *pgxpool.Pool, stock *inventory.Service) *ProductionExecutor {
@@ -78,6 +87,22 @@ func (e *ProductionExecutor) SetAccounting(accounting ManufacturingAccounting) {
 // (reference_module WORK_ORDER). nil detaches it: no gate.
 func (e *ProductionExecutor) SetHoldChecker(checker inventory.HoldChecker) {
 	e.holds = checker
+}
+
+// decided refuses what the company wants to have decided first. plan is what a draft is about to get.
+func (e *ProductionExecutor) decided(ctx context.Context, tx pgx.Tx, order *WorkOrder, event string, plan *releasePlan) error {
+	if !e.gates {
+		return nil
+	}
+	return passGate(ctx, tx, order.CompanyID, event, order.ID, plan)
+}
+
+// noMoreDecisions ends what somebody still waits for although it cannot happen to the order any more.
+func (e *ProductionExecutor) noMoreDecisions(ctx context.Context, tx pgx.Tx, order *WorkOrder, actorID int64) error {
+	if !e.gates {
+		return nil
+	}
+	return endDecisions(ctx, tx, order.CompanyID, actorID, "WORK_ORDER", order.ID, order.Status)
 }
 
 // refuse is ErrInvalidState with words for the person who asked.
@@ -119,27 +144,27 @@ func setStatus(ctx context.Context, tx pgx.Tx, order *WorkOrder, status string) 
 }
 
 // Release gives an order the recipe that is in force on the day on which it starts, and the steps of the routing.
-func (e *ProductionExecutor) Release(ctx context.Context, companyID, orderID int64) (WorkOrder, error) {
+func (e *ProductionExecutor) Release(ctx context.Context, companyID, actorID, orderID int64) (WorkOrder, error) {
 	return e.inOrder(ctx, companyID, orderID, func(tx pgx.Tx, order *WorkOrder) error {
 		if order.Status != "DRAFT" {
 			return refuse("Hanya draf yang dapat dirilis / Only a draft can be released")
 		}
-		starts := shared.BusinessToday()
-		if order.PlannedStart != nil && order.PlannedStart.After(starts) {
-			starts = *order.PlannedStart
-		}
-		var routing int64
-		err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT id FROM mrp_boms WHERE company_id=$1 AND product_id=$2 AND active AND revision_status='APPROVED' AND effective_from<=$3 AND (effective_to IS NULL OR effective_to>=$3) ORDER BY effective_from DESC,id DESC LIMIT 1),0),
-			COALESCE((SELECT id FROM mrp_routings WHERE company_id=$1 AND product_id=$2 AND active ORDER BY id DESC LIMIT 1),0)`, companyID, order.ProductID, starts).Scan(&order.BOMID, &routing)
+		// Chosen once: what was decided about has to be what the order gets.
+		plan, err := planRelease(ctx, tx, companyID, order.ID)
 		if err != nil {
 			return err
 		}
-		if order.BOMID == 0 {
+		if err := e.decided(ctx, tx, order, EventOrderRelease, plan); err != nil {
+			return err
+		}
+		if plan.BOM == 0 {
 			return errNoRecipe
 		}
-		if routing == 0 {
+		if plan.Routing == 0 {
 			return refuse("Produk ini belum punya langkah kerja (routing) / This product has no steps (routing) yet")
 		}
+		order.BOMID = plan.BOM
+		routing := plan.Routing
 		// An operation that loses some pieces has to do more of them.
 		steps, err := tx.Exec(ctx, `INSERT INTO mrp_work_order_operations(company_id,work_order_id,routing_operation_id,work_center_id,sequence,code,name,status,planned_setup_minutes,planned_run_minutes)
 			SELECT $1,$2,id,work_center_id,sequence,code,name,CASE WHEN sequence=MIN(sequence) OVER () THEN 'READY' ELSE 'PENDING' END,setup_minutes,LEAST(CASE WHEN per_piece THEN run_minutes*$4*100/yield_pct ELSE run_minutes END,99999999)
@@ -156,7 +181,10 @@ func (e *ProductionExecutor) Release(ctx context.Context, companyID, orderID int
 		if _, err := tx.Exec(ctx, `UPDATE mrp_work_orders SET bom_id=$1,routing_id=$2 WHERE id=$3`, order.BOMID, routing, order.ID); err != nil {
 			return err
 		}
-		return setStatus(ctx, tx, order, "RELEASED")
+		if err := setStatus(ctx, tx, order, "RELEASED"); err != nil {
+			return err
+		}
+		return e.noMoreDecisions(ctx, tx, order, actorID)
 	})
 }
 
@@ -318,7 +346,8 @@ func componentsOf(ctx context.Context, tx pgx.Tx, bomID int64) ([]component, err
 	})
 }
 
-// Complete receives finished goods. They cost what the material did that the recipe needs for them.
+// Complete receives finished goods. They cost what the material did that the recipe needs for them, and their part of the
+// work.
 func (e *ProductionExecutor) Complete(ctx context.Context, input CompletionInput) (WorkOrder, error) {
 	if err := validateCompletionInput(input); err != nil {
 		return WorkOrder{}, err
@@ -371,6 +400,9 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 		return refuse("Jumlah ini lebih dari yang masih harus dibuat / That is more than what is still to be made")
 	}
 	if err := e.checkWorkOrderHold(ctx, tx, input.CompanyID, order.ID); err != nil {
+		return err
+	}
+	if err := e.decided(ctx, tx, order, EventOrderReceive, nil); err != nil {
 		return err
 	}
 	lot, err := e.producedLot(ctx, tx, order, input)
@@ -437,7 +469,12 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 			}
 		}
 	}
-	if _, err := e.stock.PostAdjustmentTx(ctx, tx, inventory.AdjustmentInput{Code: fmt.Sprintf("MRP-RECEIPT-%d-%d", order.ID, eventID), WarehouseID: order.WarehouseID, ProductID: order.ProductID, LotNumber: lot, ExpiryDate: input.ExpiryDate, Qty: input.Quantity, UnitCost: fx.Prorate(materialCost, 1, input.Quantity, 6),
+	work, err := e.workFor(ctx, tx, order, input.Quantity, materialCost)
+	if err != nil {
+		return err
+	}
+	cost := fx.RoundFloat(materialCost+work, 6)
+	if _, err := e.stock.PostAdjustmentTx(ctx, tx, inventory.AdjustmentInput{Code: fmt.Sprintf("MRP-RECEIPT-%d-%d", order.ID, eventID), WarehouseID: order.WarehouseID, ProductID: order.ProductID, LotNumber: lot, ExpiryDate: input.ExpiryDate, Qty: input.Quantity, UnitCost: fx.Prorate(cost, 1, input.Quantity, 6),
 		Note: "MRP finished goods receipt", ActorID: input.ActorID, RefModule: "MRP", SkipIntegration: true}); err != nil {
 		return err
 	}
@@ -456,17 +493,23 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 	if _, err := tx.Exec(ctx, `UPDATE mrp_work_orders SET completed_qty=$1,status=$2,updated_at=NOW() WHERE id=$3`, order.CompletedQty, order.Status, order.ID); err != nil {
 		return err
 	}
+	if err := e.noMoreDecisions(ctx, tx, order, input.ActorID); err != nil {
+		return err
+	}
 	response, err := json.Marshal(order)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE mrp_production_events SET response=$1::jsonb WHERE id=$2`, string(response), eventID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE mrp_production_events SET response=$1::jsonb,work_cost=$3 WHERE id=$2`, string(response), eventID, work); err != nil {
 		return err
 	}
 	if e.accounting == nil {
 		return nil
 	}
-	return e.accounting.PostWIPToFinishedGoods(ctx, tx, eventID, input.ActorID, materialCost)
+	if err := e.inCents(ctx, tx, order.CompanyID, order.ID, -1, cost); err != nil {
+		return err
+	}
+	return e.accounting.PostWIPToFinishedGoods(ctx, tx, eventID, input.ActorID, cost)
 }
 
 // producedLot is the number of the lot that finished goods are of, empty for none.
@@ -509,6 +552,11 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 	}
 	var out WorkOrderOperation
 	_, err := e.inOrder(ctx, in.CompanyID, in.WorkOrderID, func(tx pgx.Tx, order *WorkOrder) error {
+		if again, err := reportedBefore(ctx, tx, in); err != nil {
+			return err
+		} else if again {
+			return missing(scanOperation(tx.QueryRow(ctx, `SELECT `+operationFields+` FROM mrp_work_order_operations op WHERE op.id=$1 AND op.work_order_id=$2`, in.OperationID, order.ID), &out))
+		}
 		if order.Status != "RELEASED" && order.Status != "IN_PROGRESS" {
 			return refuse("Perintah produksi ini tidak sedang dikerjakan / Nobody is working on this order")
 		}
@@ -526,10 +574,9 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 				return refuse("Langkah ini baru saja dilaporkan. Periksa angkanya, lalu laporkan lagi bila perlu. / Somebody has just reported on this step. Look at its figures, and report again if you have to.")
 			}
 		}
-		err := tx.QueryRow(ctx, `UPDATE mrp_work_order_operations op SET status=CASE WHEN $4 THEN 'COMPLETED' ELSE 'IN_PROGRESS' END,actual_setup_minutes=actual_setup_minutes+$5,actual_run_minutes=actual_run_minutes+$6,good_quantity=good_quantity+$7,scrap_quantity=scrap_quantity+$8,operator_id=$3,started_at=COALESCE(started_at,NOW()),completed_at=CASE WHEN $4 THEN NOW() END,updated_at=NOW()
+		err := scanOperation(tx.QueryRow(ctx, `UPDATE mrp_work_order_operations op SET status=CASE WHEN $4 THEN 'COMPLETED' ELSE 'IN_PROGRESS' END,actual_setup_minutes=actual_setup_minutes+$5,actual_run_minutes=actual_run_minutes+$6,good_quantity=good_quantity+$7,scrap_quantity=scrap_quantity+$8,operator_id=$3,started_at=COALESCE(started_at,NOW()),completed_at=CASE WHEN $4 THEN NOW() END,updated_at=NOW()
 			WHERE op.id=$1 AND op.work_order_id=$2 AND op.status IN ('READY','IN_PROGRESS')
-			RETURNING op.id,op.company_id,op.work_order_id,COALESCE(op.routing_operation_id,0),op.work_center_id,op.sequence,op.code,op.name,op.status,op.planned_setup_minutes::float8,op.planned_run_minutes::float8,op.actual_setup_minutes::float8,op.actual_run_minutes::float8,op.good_quantity::float8,op.scrap_quantity::float8,op.operator_id`,
-			in.OperationID, order.ID, in.ActorID, in.Complete, in.SetupMinutes, in.RunMinutes, in.GoodQuantity, in.ScrapQuantity).Scan(&out.ID, &out.CompanyID, &out.WorkOrderID, &out.RoutingOperationID, &out.WorkCenterID, &out.Sequence, &out.Code, &out.Name, &out.Status, &out.PlannedSetupMinutes, &out.PlannedRunMinutes, &out.ActualSetupMinutes, &out.ActualRunMinutes, &out.GoodQuantity, &out.ScrapQuantity, &out.OperatorID)
+			RETURNING `+operationFields, in.OperationID, order.ID, in.ActorID, in.Complete, in.SetupMinutes, in.RunMinutes, in.GoodQuantity, in.ScrapQuantity), &out)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return refuse("Langkah ini sudah selesai, atau menunggu langkah sebelumnya / This step is finished, or waits for the one before it")
 		}
@@ -543,10 +590,19 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 				return err
 			}
 		}
+		if err := e.report(ctx, tx, order, in, out.WorkCenterID); err != nil {
+			return err
+		}
 		// The steps are part of what is signed about an order, so it is another version of it now.
 		return setStatus(ctx, tx, order, "IN_PROGRESS")
 	})
 	return out, err
+}
+
+const operationFields = `op.id,op.company_id,op.work_order_id,COALESCE(op.routing_operation_id,0),op.work_center_id,op.sequence,op.code,op.name,op.status,op.planned_setup_minutes::float8,op.planned_run_minutes::float8,op.actual_setup_minutes::float8,op.actual_run_minutes::float8,op.good_quantity::float8,op.scrap_quantity::float8,op.operator_id`
+
+func scanOperation(row pgx.Row, out *WorkOrderOperation) error {
+	return row.Scan(&out.ID, &out.CompanyID, &out.WorkOrderID, &out.RoutingOperationID, &out.WorkCenterID, &out.Sequence, &out.Code, &out.Name, &out.Status, &out.PlannedSetupMinutes, &out.PlannedRunMinutes, &out.ActualSetupMinutes, &out.ActualRunMinutes, &out.GoodQuantity, &out.ScrapQuantity, &out.OperatorID)
 }
 
 // reportedSoFar is what the page of an order remembers of a step.
@@ -776,6 +832,13 @@ func (e *ProductionExecutor) post(ctx context.Context, tx pgx.Tx, moves []move) 
 		if err != nil {
 			return err
 		}
+		sign := -1
+		if m.kind == "ISSUE" {
+			sign = 1
+		}
+		if err := e.inCents(ctx, tx, m.CompanyID, m.WorkOrderID, sign, m.costs); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -787,11 +850,19 @@ const (
 )
 
 // Close ends an order that will make no more. One that made nothing is cancelled. Material that is left went back to the
-// store or was used up.
+// store or was used up. Cents of rounding, and work that no goods have taken, become a difference.
 func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orderID int64, leftover string) (WorkOrder, error) {
 	return e.inOrder(ctx, companyID, orderID, func(tx pgx.Tx, order *WorkOrder) error {
 		if order.Status == "CLOSED" || order.Status == "CANCELLED" {
 			return refuse("Perintah produksi ini sudah ditutup / This order is closed")
+		}
+		if order.Status != "DRAFT" { // a draft that nobody wants, or that was refused, is simply cancelled
+			if err := e.decided(ctx, tx, order, EventOrderClose, nil); err != nil {
+				return err
+			}
+		}
+		if err := e.lockRoundings(ctx, tx, companyID); err != nil {
+			return err
 		}
 		held, err := heldMaterial(ctx, tx, order.ID)
 		if err != nil {
@@ -835,10 +906,16 @@ func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orde
 				return err
 			}
 		}
+		if err := e.settle(ctx, tx, order, actorID); err != nil {
+			return err
+		}
 		status := "CLOSED"
 		if units(order.CompletedQty) == 0 {
 			status = "CANCELLED"
 		}
-		return setStatus(ctx, tx, order, status)
+		if err := setStatus(ctx, tx, order, status); err != nil {
+			return err
+		}
+		return e.noMoreDecisions(ctx, tx, order, actorID)
 	})
 }

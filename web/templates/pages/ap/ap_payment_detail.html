@@ -33,6 +33,7 @@
                 <p><strong>Supplier:</strong> {{if $pay.SupplierName}}{{$pay.SupplierName}}{{else if $pay.SupplierID}}Supplier #{{$pay.SupplierID}}{{else}}-{{end}}</p>
                 <p><strong>Paid At:</strong> {{$pay.PaidAt.Format "2006-01-02"}}</p>
                 <p><strong>Method:</strong> <span>{{if eq $pay.Method "WITHHOLDING"}}Pajak bersama faktur / Tax with the invoice{{else}}{{$pay.Method}}{{end}}</span></p>
+                {{ with $pay.BankAccount }}<p><strong>Rekening bank / Bank account:</strong> <span data-verbatim>{{ . }}</span></p>{{ end }}
             </div>
             <div>
                 <p><strong>Note:</strong> {{$pay.Note}}</p>

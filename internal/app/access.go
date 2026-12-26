@@ -188,8 +188,36 @@ func (p RouterParams) loadMasterDataScope(r *http.Request, globalRoles []string)
 	return scope, err
 }
 
-// consolidationGroup refuses the figures of a group unless the user may work
-// in all of its companies and works in one of them now. Every consolidation
+// inCompaniesWith leaves only the companies in which the user holds one of the permissions, for pages that show or
+// change figures of several companies at once. It follows masterDataScope. Where a role counts in every company, as in
+// v0.10-core, there is nothing to leave out.
+func (p RouterParams) inCompaniesWith(permissions ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if p.Config == nil || !ScopesPermissions(p.Config.ReleaseProfile) {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			scope := mdshared.ScopeFrom(r.Context())
+			if scope.UserID == 0 {
+				next.ServeHTTP(w, r) // the route's own guard refuses it
+				return
+			}
+			companies, err := p.RBACMiddleware.CompaniesWith(r, scope.Companies, permissions...)
+			if err != nil {
+				if p.Logger != nil {
+					p.Logger.Error("companies of a permission", slog.Any("error", err))
+				}
+				shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+				return
+			}
+			scope.Companies = companies
+			next.ServeHTTP(w, r.WithContext(mdshared.WithScope(r.Context(), scope)))
+		})
+	}
+}
+
+// consolidationGroup refuses the figures of a group unless the user may see
+// them in all of its companies and works in one of them now. Every consolidation
 // page and export names the group in the query.
 func (p RouterParams) consolidationGroup(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

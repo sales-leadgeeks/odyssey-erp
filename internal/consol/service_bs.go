@@ -41,6 +41,7 @@ type BalanceSheetContribution struct {
 }
 
 type BalanceSheetReport struct {
+	GroupName     string
 	Filters       BalanceSheetFilters
 	Assets        []BalanceSheetLine
 	LiabilitiesEq []BalanceSheetLine
@@ -83,7 +84,7 @@ func (s *BalanceSheetService) Build(ctx context.Context, filters BalanceSheetFil
 	if err != nil {
 		return BalanceSheetReport{}, nil, err
 	}
-	report := BalanceSheetReport{Filters: filters}
+	report := BalanceSheetReport{GroupName: m.group, Filters: filters}
 	report.Filters.FxOn = m.foreign
 	report.Totals.Currency, report.Totals.Mixed = m.currency, m.mixed
 	earned := BalanceSheetLine{AccountName: Undistributed, Section: "EQUITY"}

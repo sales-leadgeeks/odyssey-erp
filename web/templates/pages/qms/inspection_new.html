@@ -38,8 +38,8 @@
               <label for="reference_module" class="form-label">Reference Module <span class="text-danger">*</span></label>
               <select class="form-select" id="reference_module" name="reference_module" required>
                 <option value="" disabled selected>Select module...</option>
-                <option value="PROCUREMENT">Procurement (GRN)</option>
-                <option value="MANUFACTURING">Manufacturing (WIP)</option>
+                <option value="GRN" data-bilingual>Penerimaan barang / Goods receipt</option>
+                <option value="WORK_ORDER" data-bilingual>Perintah produksi / Work order</option>
                 <option value="INVENTORY">Inventory</option>
                 <option value="OTHER">Other</option>
               </select>
@@ -48,7 +48,7 @@
               <label for="reference" class="form-label">Nomor dokumen / Number of the document</label>
               <input class="form-input" id="reference" name="reference" list="document-choices" autocomplete="off">
               {{ template "partials/forms/document_choices.html" .Data.Documents }}
-              <div class="form-text text-muted small mt-1">Penerimaan barang untuk pengadaan, perintah produksi untuk produksi; kosongkan untuk yang lain. / A goods receipt for procurement, a work order for manufacturing; leave it empty for others.</div>
+              <div class="form-text text-muted small mt-1">Nomor penerimaan atau perintah produksi; kosongkan untuk yang lain. Bila inspeksi gagal, barangnya ditahan. / The number of the receipt or the work order; leave it empty for others. If the inspection fails, its goods are put on hold.</div>
             </div>
           </div>
 

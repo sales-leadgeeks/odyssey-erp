@@ -86,6 +86,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			{"5200", "Beban Gaji & Tunjangan Karyawan", "EXPENSE", "5000"},
 			{"5210", "Beban BPJS Porsi Pemberi Kerja", "EXPENSE", "5000"},
 			{"5300", "Beban Operasional, Pemasaran & Administrasi", "EXPENSE", "5000"},
+			{"5310", "Beban Pemeliharaan Mesin & Peralatan", "EXPENSE", "5000"},
 			{"5400", "Beban Penyusutan Aset Tetap", "EXPENSE", "5000"},
 			{"5500", "Kerugian Selisih Kurs (FX Loss)", "EXPENSE", "5000"},
 			{"5600", "Selisih & Penyesuaian Persediaan (Stock Gain/Loss)", "EXPENSE", "5000"},
@@ -174,6 +175,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 		mappings := map[string]string{
 			"grn.inventory":                  "1300", // Raw & finished inventory asset
 			"grn.grir":                       "2400", // GR/IR Clearing liability
+			"grn.variance":                   "5300", // Differences between receipts and invoices
 			"freight.accrued":                "2410", // Waits for the bills of carriers
 			"freight.difference":             "5100", // Freight of goods that are sold already
 			"freight.expense":                "5300", // Freight to customers
@@ -192,6 +194,7 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			"ap.payment.fx_loss":             "5500", // FX Loss
 			"inventory.adjustment.gain":      "5600", // Stock gain
 			"inventory.adjustment.loss":      "5600", // Stock loss
+			"inventory.maintenance.expense":  "5310", // Spare parts of maintenance
 			"inventory.adjustment.inventory": "1300", // Inventory asset
 			"inventory.transfer.in_transit":  "1350", // Between two warehouses
 			"ar.invoice.ar":                  "1200", // Accounts Receivable IDR
@@ -218,6 +221,9 @@ func seedPhase02Finance(ctx context.Context, sctx *SeedContext) error {
 			// Finished goods leave stock through the account for all of it.
 			"manufacturing.wip.inventory":            "1320",
 			"manufacturing.finished_goods.inventory": "1300",
+			"manufacturing.work.absorbed":            "5200", // Wages that are in the goods
+			"manufacturing.subcontract.cost":         "5300", // Where invoices for services go
+			"manufacturing.variance":                 "5600",
 		}
 
 		for key, accCode := range mappings {

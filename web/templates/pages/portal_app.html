@@ -24,6 +24,7 @@
     <nav class="portal-nav" aria-label="Portal">{{ range $page.Sections }}<a href="/portal/app?view={{ .Name }}" class="portal-nav__link{{ if eq .Name $page.Current }} portal-nav__link--current{{ end }}"{{ if eq .Name $page.Current }} aria-current="page"{{ end }}><span>{{ .Title }}</span>{{ with .Company }} <span data-verbatim>({{ . }})</span>{{ end }}</a>{{ end }}</nav>
     {{ end }}
     <main class="portal-main">
+    {{ with .Flash }}<div class="alert alert-{{ .Kind }}" role="alert">{{ .Message }}</div>{{ end }}
     {{ with $page.List }}
         <section class="card" aria-labelledby="list-title">
             <h1 class="card__title" id="list-title">{{ .Title }}</h1>
@@ -35,6 +36,7 @@
                     {{- else if eq .Kind "day" }}<td>{{ if .Value }}{{ formatDatePtr .Value }}{{ else }}—{{ end }}</td>
                     {{- else if eq .Kind "moment" }}<td>{{ if .Value }}{{ formatDateTime .Value }}{{ else }}—{{ end }}</td>
                     {{- else if eq .Kind "file" }}<td><a href="{{ if pathAllowed "GET /portal/employee/payslips/{id}.pdf" }}/portal/employee{{ else }}/payroll{{ end }}/payslips/{{ .Value }}.pdf">PDF</a></td>
+                    {{- else if eq .Kind "pay" }}<td>{{ if .Value }}{{ $invoice := .Value }}{{ range $page.Ways }}<form method="post" action="/portal/customer/invoices/{{ $invoice }}/pay" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="way" value="{{ .ID }}"><button type="submit" class="btn btn--primary btn--sm">{{ if gt (len $page.Ways) 1 }}<span>Bayar dengan / Pay with</span> <span data-verbatim>{{ .Name }}</span>{{ else }}Bayar / Pay{{ end }}</button></form>{{ end }}{{ else }}—{{ end }}</td>
                     {{- else if eq .Kind "state" }}<td>{{ or .Value "—" }}</td>
                     {{- else }}<td data-verbatim>{{ or .Value "—" }}</td>{{ end }}{{ end }}</tr>
                 {{ else }}<tr><td colspan="{{ len .Columns }}" class="table-empty">Belum ada / Nothing yet</td></tr>{{ end }}

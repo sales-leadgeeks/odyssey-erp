@@ -218,6 +218,19 @@ func (r *OutboxRepository) Fail(ctx context.Context, companyID, id int64, worker
 	return status, err
 }
 
+// Postpone puts a command back until a moment, as if it had not been tried.
+func (r *OutboxRepository) Postpone(ctx context.Context, companyID, id int64, workerID, why string, until time.Time) error {
+	result, err := r.pool.Exec(ctx, `
+		UPDATE finance_automation_outbox
+		SET status = 'PENDING', attempts = GREATEST(attempts - 1, 0), available_at = $4,
+		    locked_at = NULL, locked_by = NULL, last_error = LEFT($5, 2000), updated_at = NOW()
+		WHERE id = $1 AND company_id = $2 AND status = 'PROCESSING' AND locked_by = $3`, id, companyID, strings.TrimSpace(workerID), until, why)
+	if err == nil && result.RowsAffected() == 0 {
+		err = ErrOutboxNotClaimed
+	}
+	return err
+}
+
 // DeadLetter records a non-retryable or ambiguous provider outcome. An
 // ambiguous outcome must never be blindly submitted again because the remote
 // side may already have accepted the command.

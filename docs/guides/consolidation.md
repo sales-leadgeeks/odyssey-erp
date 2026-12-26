@@ -5,7 +5,8 @@ group of companies, as a page, CSV and PDF. They read the posted journals of the
 each time. "Entities" limits a statement to some of the members.
 
 Reading needs `finance.view_consolidation`, exporting `finance.export_consolidation`. A group is open to a
-user who works in all of its enabled members, while working in one of them.
+user who may see or set up consolidated figures in all of its enabled members (for the whole
+company, not in a branch only), while working in one of them.
 
 | Statement | Amounts | Rate |
 |---|---|---|
@@ -22,12 +23,29 @@ user who works in all of its enabled members, while working in one of them.
   unit of the currency of the member is worth in that of the group. A rate has six decimals,
   too few for what a rupiah is worth in dollars: below 1, the pair the other way round is
   used when it is there, so enter `USDIDR` also for a group in dollars. Without a rate there
-  is no statement; the page names the pairs. `odyssey fx` fills them (see
-  [transaction rates](transaction-fx.md)).
+  is no statement; the page names the pairs. `/finance/consol/rates` keeps them for each month
+  and proposes the average and the last of the [daily rates](transaction-fx.md) of that month,
+  where there are any. All groups use the same rates, so only those who may change shared
+  records (`org.edit`) save them.
 - Local amounts are left out when the members use several currencies.
 - A member account that is not mapped to a group account is missing in the statement. The
   page and the exports name such accounts, and `consol:refresh` logs them every night,
   together with missing rates and the number of journals that name no company.
+
+## Setting up a group
+
+`/finance/consol/groups` is for those who hold `finance.manage_consolidation` in every company
+of a group, also in those that are switched off, while they work in one of them: a group opens
+the books of its companies.
+
+1. Name the group, its currency and its companies.
+2. Take the accounts of one company as accounts of the group. Others can be added, renamed,
+   and removed while nothing uses them.
+3. Map the accounts of each company. "Map equal codes" does those with the same code and
+   type; an account goes only into one of the same type. The page lists what is left.
+
+A company that is taken out of a group keeps its mapping for when it comes back. Changes are
+in the audit trail (`consol_group`, `consol_rate`).
 
 Intercompany balances are not eliminated by these pages: post them with an elimination run
 (`/eliminations/runs`). Its journal belongs to neither company; it is part of a statement
@@ -40,7 +58,6 @@ company, against a clearing account that is mapped to the same group account in 
 
 ## Known limits
 
-- Groups, members, group accounts and the mapping of accounts have no page yet.
 - Equity is not kept at historical rates, and there is no share for minority owners.
 - Journals without a company are in no statement of a group. Only entries from before
   migration 000176 can lack one; its first lines say how to find and complete them.

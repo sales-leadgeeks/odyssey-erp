@@ -21,6 +21,9 @@ type Repository struct{ pool database }
 
 func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
 
+// NewRepositoryOn returns a repository in the transaction of somebody else.
+func NewRepositoryOn(tx pgx.Tx) *Repository { return &Repository{pool: tx} }
+
 func (r *Repository) Settings(ctx context.Context, companyID int64) (Settings, error) {
 	if companyID <= 0 {
 		return Settings{}, ErrInvalidSettings

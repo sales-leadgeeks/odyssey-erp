@@ -3,6 +3,8 @@ package crm
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 )
@@ -24,6 +26,9 @@ func (n *NotificationAdapter) Reminder(ctx context.Context, a Activity, escalate
 		title = "Aktivitas CRM terlambat / Overdue CRM activity"
 		key = fmt.Sprintf("activity:%d:escalated", a.ID)
 	}
+	if a.DueAt != nil { // one that was moved to another day has its own
+		key += ":" + strconv.FormatInt(a.DueAt.Unix(), 10)
+	}
 	recipientID := a.OwnerID
 	if escalated && a.EscalationRecipientID > 0 {
 		recipientID = a.EscalationRecipientID
@@ -34,7 +39,7 @@ func (n *NotificationAdapter) Reassigned(ctx context.Context, userID int64, enti
 	if n == nil || n.dispatcher == nil {
 		return nil
 	}
-	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: userID, DedupeKey: fmt.Sprintf("%s:%d:owner:%d", entity, id, userID), Type: notifications.TypeCRMOwnerReassigned, Title: "Tugas CRM untuk Anda / A CRM record is yours now", Body: owned[entity], URL: pageOf(entity, id)})
+	return n.dispatcher.Dispatch(ctx, notifications.Message{RecipientID: userID, DedupeKey: fmt.Sprintf("%s:%d:owner:%d:%d", entity, id, userID, time.Now().Unix()), Type: notifications.TypeCRMOwnerReassigned, Title: "Tugas CRM untuk Anda / A CRM record is yours now", Body: owned[entity], URL: pageOf(entity, id)})
 }
 
 // owned says what somebody became the owner of.

@@ -41,6 +41,7 @@ type ProfitLossContribution struct {
 }
 
 type ProfitLossReport struct {
+	GroupName     string
 	Filters       ProfitLossFilters
 	Lines         []ProfitLossLine
 	Totals        ProfitLossTotals
@@ -80,7 +81,7 @@ func (s *ProfitLossService) Build(ctx context.Context, filters ProfitLossFilters
 	if err != nil {
 		return ProfitLossReport{}, nil, err
 	}
-	report := ProfitLossReport{Filters: filters}
+	report := ProfitLossReport{GroupName: m.group, Filters: filters}
 	report.Filters.FxOn = m.foreign
 	totals := &report.Totals
 	totals.Currency, totals.Mixed = m.currency, m.mixed
