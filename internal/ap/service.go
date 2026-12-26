@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
@@ -797,6 +798,11 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			}
 		}
 
+		if s.integration != nil {
+			if err := periods.HoldLater(ctx, tx.PGXTx(), input.CompanyID, input.PaidAt, invoiceDays(invoices)...); err != nil {
+				return err
+			}
+		}
 		for i, alloc := range allocations {
 			if err := tx.CreatePaymentAllocation(ctx, alloc, id); err != nil {
 				return err
@@ -889,4 +895,12 @@ func (s *Service) GetAPPaymentWithDetails(ctx context.Context, companyID, id int
 		return APPaymentWithDetails{}, ErrPaymentNotFound
 	}
 	return s.repo.GetAPPaymentWithDetails(ctx, id)
+}
+
+// invoiceDays are the days on which invoices were posted.
+func invoiceDays(invoices map[int64]APInvoice) (days []*time.Time) {
+	for _, invoice := range invoices {
+		days = append(days, invoice.PostedAt)
+	}
+	return days
 }

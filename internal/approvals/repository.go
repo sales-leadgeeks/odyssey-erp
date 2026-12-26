@@ -239,18 +239,20 @@ func (r *Repository) approversNow(ctx context.Context, tx pgx.Tx, req Request) (
 	if people, err = r.approvers(ctx, tx, policy, step, in, spoken); err != nil || len(people) > 0 {
 		return people, !policy.AllowRequester, err
 	}
-	// Nobody is left whom the policy means. Somebody may have been named instead, see NameStandIn.
-	var instead int64
-	err = tx.QueryRow(ctx, `SELECT user_id FROM approval_stand_ins WHERE request_id=$1 AND step_order=$2`, req.ID, req.CurrentStep).Scan(&instead)
+	// Nobody is left whom the policy means. Somebody may have been named instead, see NameStandIn. Whoever named them
+	// does not decide, also not for them while they are away, and neither does the requester, whatever the policy says:
+	// it allows that only to those whom it names itself.
+	var instead, namedBy int64
+	err = tx.QueryRow(ctx, `SELECT user_id,named_by FROM approval_stand_ins WHERE request_id=$1 AND step_order=$2`, req.ID, req.CurrentStep).Scan(&instead, &namedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, !policy.AllowRequester, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	step.ApproverUserID, step.ApproverRoleID, step.ApproverManager = &instead, nil, false
-	people, err = r.approvers(ctx, tx, policy, step, in, spoken)
-	return people, !policy.AllowRequester, err
+	step.ApproverUserID, step.ApproverRoleID, step.ApproverManager, policy.AllowRequester = &instead, nil, false, false
+	people, err = r.approvers(ctx, tx, policy, step, in, append(spoken, namedBy))
+	return people, true, err
 }
 
 func (r *Repository) assigneesForStep(ctx context.Context, requestID int64, step int) []int64 {
@@ -535,10 +537,10 @@ func scanWaiting(row pgx.CollectableRow) (req Request, err error) {
 	return req, err
 }
 
-// Stuck lists the requests of a company that nobody can decide, the oldest first. It looks at the oldest 500.
+// Stuck lists the requests of a company that nobody can decide, the oldest first. It looks at the oldest 200.
 func (r *Repository) Stuck(ctx context.Context, companyID int64) (stuck []Request, err error) {
 	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, waitingRequest+` ORDER BY r.id LIMIT 500`, companyID)
+		rows, err := tx.Query(ctx, waitingRequest+` ORDER BY r.id LIMIT 200`, companyID)
 		if err != nil {
 			return err
 		}
@@ -581,15 +583,21 @@ func (r *Repository) NameStandIn(ctx context.Context, companyID, requestID, user
 		if len(people) > 0 {
 			return ErrNotStuck
 		}
+		if actorID == req.RequesterID { // nobody chooses who decides for them
+			return ErrOwnStandIn
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO approval_stand_ins(request_id,step_order,user_id,named_by,reason) VALUES($1,$2,$3,$4,$5)
 			ON CONFLICT(request_id,step_order) DO UPDATE SET user_id=EXCLUDED.user_id,named_by=EXCLUDED.named_by,reason=EXCLUDED.reason,created_at=NOW()`, requestID, req.CurrentStep, userID, actorID, reason); err != nil {
 			return err
 		}
-		if asked, err = r.refresh(ctx, tx, requestID); err != nil {
+		if people, _, err = r.approversNow(ctx, tx, req); err != nil {
 			return err
 		}
-		if len(asked) == 0 { // they may not decide here, or it is their own request
+		if len(people) == 0 { // they may not decide here, or it is their own request
 			return ErrStandIn
+		}
+		if asked, err = r.refresh(ctx, tx, requestID); err != nil {
+			return err
 		}
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "name_stand_in", Entity: "approval_request", EntityID: strconv.FormatInt(requestID, 10), Meta: map[string]any{"step": req.CurrentStep, "user_id": userID, "reason": reason}})
 	})

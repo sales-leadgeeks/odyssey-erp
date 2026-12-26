@@ -346,7 +346,29 @@ func (h *Handler) settings(w http.ResponseWriter, r *http.Request, problem error
 		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
 		return
 	}
-	h.render(w, r, "settings", "Pengaturan penggajian / Payroll settings", map[string]any{"Settings": settings, "Accounts": accounts, "Annual": annual, "User": payrollUserID(r), "Lines": annualLines(r)}, problem)
+	h.render(w, r, "settings", "Pengaturan penggajian / Payroll settings", map[string]any{"Settings": settings, "Accounts": accounts, "Annual": annual, "User": payrollUserID(r), "Lines": annualLines(r), "Form": settings.form()}, problem)
+}
+
+// form starts the form for new rules with those that hold last, so that what somebody does not mean to change stays.
+func (s Settings) form() url.Values {
+	form := url.Values{}
+	if len(s.Policies) == 0 {
+		return form
+	}
+	p := s.Policies[0]
+	form.Set("divisor", strconv.FormatInt(p.OvertimeDivisor, 10))
+	form.Set("overtime_base", map[bool]string{true: "allowances", false: "base"}[p.Allowances])
+	form.Set("first_hour", p.First())
+	form.Set("later_hours", p.Later())
+	form.Set("risk_class", p.RiskClass)
+	form.Set("rounding", strconv.FormatInt(p.RoundingUnit, 10))
+	if p.RestHours > 0 {
+		form.Set("rest_hours", strconv.FormatInt(p.RestHours, 10))
+		form.Set("rest_first", p.RestFirst())
+		form.Set("rest_next", p.RestNext())
+		form.Set("rest_later", p.RestLater())
+	}
+	return form
 }
 
 // annualLines are the rows for the brackets of the tax of a year, with what was typed.
@@ -370,7 +392,9 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, page, title str
 		h.logger.Error("payroll permissions", slog.Any("error", err))
 	}
 	data["Processes"], data["Posts"], data["Admin"] = slices.Contains(granted, shared.PermPayrollProcess), slices.Contains(granted, shared.PermPayrollPost), slices.Contains(granted, shared.PermPayrollPolicyAdmin)
-	data["Today"], data["Form"] = shared.BusinessToday().Format(time.DateOnly), url.Values{}
+	if data["Today"] = shared.BusinessToday().Format(time.DateOnly); data["Form"] == nil {
+		data["Form"] = url.Values{}
+	}
 	status := http.StatusOK
 	if problem != nil {
 		h.logger.Warn("payroll action refused", slog.String("path", r.URL.Path), slog.Any("error", problem))

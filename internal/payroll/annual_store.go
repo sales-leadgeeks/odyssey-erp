@@ -280,8 +280,8 @@ func loadAnnual(ctx context.Context, tx pgx.Tx, run Run, ids []int64, works bool
 		return nil, err
 	}
 	if rows, err = tx.Query(ctx, `SELECT l.employee_id,SUM((i->>'Amount')::bigint)::bigint FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.company_id=$1 AND r.status='POSTED' JOIN payroll_periods p ON p.id=r.period_id AND EXTRACT(YEAR FROM p.pay_date)=$2
-		CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(l.breakdown->'Items') WHEN 'array' THEN l.breakdown->'Items' ELSE '[]' END) i JOIN payroll_components c ON c.id=(i->>'ComponentID')::bigint AND c.religious
-		WHERE l.employee_id=ANY($3) AND r.id<>$4 GROUP BY 1`, run.CompanyID, year, ids, run.ID); err != nil {
+		CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(l.breakdown->'Items') WHEN 'array' THEN l.breakdown->'Items' ELSE '[]' END) i
+		WHERE i->>'Religious'='true' AND l.employee_id=ANY($3) AND r.id<>$4 GROUP BY 1`, run.CompanyID, year, ids, run.ID); err != nil {
 		return nil, err
 	}
 	var given Money
@@ -515,8 +515,8 @@ func (r *Repository) ImportOpenings(ctx context.Context, companyID, actorID int6
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			if at >= 5000 {
-				return invalid("Paling banyak 5.000 baris sekaligus", "At most 5,000 lines at once")
+			if at >= 2000 {
+				return invalid("Paling banyak 2.000 baris sekaligus", "At most 2,000 lines at once")
 			}
 			employee, in, err := openingLine(line)
 			if err == nil {

@@ -276,7 +276,7 @@ func payOf(d draftRow, items []draftItem, month MonthSoFar, annual *AnnualBasis,
 	in := Input{EmployeeID: d.EmployeeID, PTKPCode: d.PTKP, BaseSalary: d.Base, THR: d.THR, BPJSWage: d.Base, OvertimeDays: d.OvertimeDays, RestDays: d.RestDays,
 		BPJSHealth: d.Health, BPJSEmployment: d.Employment, AttendanceDays: d.AttendanceDays, LeaveDays: leaveDays, LeaveDaysExact: leaveDaysExact, Month: month, Annual: annual}
 	for _, item := range items {
-		in.Items = append(in.Items, Item{ComponentID: item.ComponentID, Code: item.Code, Name: item.Name, Kind: item.Kind, OneOff: item.OneOff, Amount: item.Amount})
+		in.Items = append(in.Items, Item{ComponentID: item.ComponentID, Code: item.Code, Name: item.Name, Kind: item.Kind, OneOff: item.OneOff, Religious: item.Religious, Amount: item.Amount})
 		if item.Kind == KindDeduction {
 			in.OtherDeductions += item.Amount
 			if item.Religious {

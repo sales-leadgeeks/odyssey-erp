@@ -41,6 +41,9 @@ func TestOvertimeOnARestDayHasItsOwnRates(t *testing.T) {
 	// 10,000 an hour: 35,000 for two hours, 175,000 for nine, 15,000 for one.
 	require.Equal(t, "225000 225000", paid(), "like working days until the company says otherwise")
 	require.Contains(t, f.press("/payroll/settings/policies", policy("8", "2", "3", "4")), "× 2 (8")
+	page := f.see("/payroll/settings")
+	require.Contains(t, page, `name="rest_later" inputmode="decimal" value="4"`, "new rules begin with those that hold")
+	require.Contains(t, page, `name="divisor" inputmode="numeric" required value="173"`)
 	f.press(path+"/calculate", nil)
 	// Ann: 35,000 + 190,000 + 20,000. Bob: 40,000 on his day off, 190,000, and 15,000 on a Saturday that he works.
 	require.Equal(t, "245000 245000", paid())
@@ -115,6 +118,12 @@ func TestAYearWithAFormerEmployerAndZakat(t *testing.T) {
 	require.Zero(t, taxable-max(net-54_000_000, 0)/1000*1000)
 	read("E1")
 	require.EqualValues(t, 1_500_000, religious, "of both months")
+	// What was deducted as zakat stays so, although the component is used for something else since.
+	f.exec(`UPDATE payroll_components SET religious=FALSE WHERE id=$1`, zakat)
+	f.press(fmt.Sprintf("/payroll/%d/calculate", run), nil)
+	require.Equal(t, "750000", f.text(`SELECT l.breakdown->'Annual'->>'MandatoryReligiousContribution' FROM payroll_run_lines l JOIN hr_employees e ON e.id=l.employee_id WHERE l.run_id=$1 AND e.employee_number='E1'`, run))
+	f.exec(`UPDATE payroll_components SET religious=TRUE WHERE id=$1`, zakat)
+	f.press(fmt.Sprintf("/payroll/%d/calculate", run), nil)
 	require.Equal(t, bob-1_500_000+100_000_000, net)
 	require.Equal(t, (net-54_000_000)/1000*1000, taxable)
 	require.Equal(t, without+3_000_000, withheld)
@@ -182,6 +191,9 @@ func TestSomebodyStandsInForAnApproverWhoHasLeft(t *testing.T) {
 	f.submit(order)
 	request := f.request(order)
 	name := func(who int64, reason string) string {
+		for range 4 { // what was said before
+			f.see(admin, "/approvals")
+		}
 		_, page := admin.tell("/approvals/policies", url.Values{"request_id": {fmt.Sprint(request)}, "stand_in": {fmt.Sprint(who)}, "reason": {reason}})
 		return page
 	}
@@ -201,17 +213,63 @@ func TestSomebodyStandsInForAnApproverWhoHasLeft(t *testing.T) {
 	f.decide(f.signIn("carl"), request, "approve")
 	require.Equal(t, "APPROVED", f.status(order))
 
+	// Whoever named them does not decide for them while they are away, whenever that was arranged, and neither does the
+	// requester, also where the policy lets requesters approve.
+	f.exec(`UPDATE users SET is_active=TRUE WHERE id=$1`, only)
+	f.policy(true, 1, &only, nil)
+	away := f.order()
+	f.submit(away)
+	request = f.request(away)
+	f.exec(`UPDATE users SET is_active=FALSE WHERE id=$1`, only)
+	require.Contains(t, name(f.buyer, "x"), "Choose somebody else")
+	delegate := func(to int64) {
+		f.exec(`UPDATE approval_delegations SET is_active=FALSE WHERE delegator_id=$1`, carl)
+		f.exec(`INSERT INTO approval_delegations(delegator_id,delegate_id,starts_at,ends_at) VALUES($1,$2,NOW()-INTERVAL '1 minute',NOW()+INTERVAL '1 day')`, carl, to)
+	}
+	delegate(boss)
+	require.Contains(t, name(carl, "x"), "waits for their decision now")
+	require.NotContains(t, f.decide(admin, request, "approve"), "APPROVED")
+	require.NotEqual(t, "APPROVED", f.status(away), "not by whoever named them")
+	delegate(f.buyer)
+	f.refresh("full")
+	f.decide(f.buyerClient, request, "approve")
+	require.NotEqual(t, "APPROVED", f.status(away), "not by whoever asked")
+	deputy := f.user("deputy", f.company, "approvals.inbox")
+	delegate(deputy)
+	f.refresh("full")
+	f.decide(f.signIn("deputy"), request, "approve")
+	require.Equal(t, "APPROVED", f.status(away), "but by somebody else")
+	f.exec(`UPDATE approval_delegations SET is_active=FALSE WHERE delegator_id=$1`, carl)
+
+	// The requester does not choose who decides, though they manage the policies.
+	f.exec(`UPDATE users SET is_active=TRUE WHERE id=$1`, only) // nobody can ask when nobody can answer
+	own := f.order()
+	f.submit(own)
+	request = f.request(own)
+	require.NotZero(t, request)
+	f.exec(`UPDATE users SET is_active=FALSE WHERE id=$1`, only)
+	_, page := f.buyerClient.tell("/approvals/policies", url.Values{"request_id": {fmt.Sprint(request)}, "stand_in": {fmt.Sprint(carl)}, "reason": {"x"}})
+	for range 6 {
+		page += f.see(f.buyerClient, "/approvals/policies")
+	}
+	require.Contains(t, page, "somebody else has to name who decides it")
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM approval_stand_ins WHERE request_id=$1`, request))
+	// Somebody who was asked before, and whose question is still open, can be named.
+	f.exec(`INSERT INTO approval_assignments(request_id,policy_step_id,step_order,approver_id,status) SELECT request_id,policy_step_id,step_order,$2,'PENDING' FROM approval_assignments WHERE request_id=$1 LIMIT 1`, request, carl)
+	require.Contains(t, name(carl, "x"), "waits for their decision now")
+
 	// In another company nobody learns of it.
+	f.exec(`UPDATE users SET is_active=TRUE WHERE id=$1`, only)
 	second := f.order()
 	f.submit(second)
+	f.exec(`UPDATE users SET is_active=FALSE WHERE id=$1`, only)
 	f.user("foreign", f.other, "approvals.inbox", "approvals.policy.admin")
 	foreign := f.signIn("foreign")
 	require.NotContains(t, f.see(foreign, "/approvals/policies"), fmt.Sprintf("PO #%d", second))
 	request = f.request(second)
-	if request != 0 {
-		foreign.tell("/approvals/policies", url.Values{"request_id": {fmt.Sprint(request)}, "stand_in": {fmt.Sprint(carl)}, "reason": {"x"}})
-		require.Zero(t, f.id(`SELECT COUNT(*) FROM approval_stand_ins WHERE request_id=$1`, request))
-	}
+	require.NotZero(t, request)
+	foreign.tell("/approvals/policies", url.Values{"request_id": {fmt.Sprint(request)}, "stand_in": {fmt.Sprint(carl)}, "reason": {"x"}})
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM approval_stand_ins WHERE request_id=$1`, request))
 }
 
 func (f *approvalSuite) see(c *sweepClient, path string) string {

@@ -50,3 +50,18 @@ func Hold(ctx context.Context, tx pgx.Tx, companyID int64, days ...time.Time) er
 	_, err := tx.Exec(ctx, `SELECT 1 FROM periods WHERE id IN (SELECT ledger_period_of($1,d) FROM unnest($2::date[]) d) ORDER BY start_date,id FOR UPDATE`, companyID, days)
 	return err
 }
+
+// HoldLater is Hold for a payment on a day, and for the later days of invoices that it settles: the exchange difference
+// is realised there. Mostly there are none, and nothing has to be held.
+func HoldLater(ctx context.Context, tx pgx.Tx, companyID int64, paid time.Time, invoiced ...*time.Time) error {
+	days := []time.Time{paid}
+	for _, day := range invoiced {
+		if day != nil && day.After(paid) {
+			days = append(days, *day)
+		}
+	}
+	if len(days) == 1 {
+		return nil
+	}
+	return Hold(ctx, tx, companyID, days...)
+}

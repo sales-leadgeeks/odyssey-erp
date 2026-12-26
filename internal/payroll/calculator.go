@@ -92,6 +92,7 @@ type Item struct {
 	ComponentID      int64
 	Code, Name, Kind string
 	OneOff           bool
+	Religious        bool `json:",omitempty"` // it reduces the income of the year
 	Amount           Money
 }
 

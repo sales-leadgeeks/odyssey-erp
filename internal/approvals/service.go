@@ -26,6 +26,8 @@ var (
 	ErrNotStuck = errors.New("approvals: somebody can decide the request")
 	// ErrStandIn means that whoever was named cannot decide the request.
 	ErrStandIn = errors.New("approvals: this person cannot stand in")
+	// ErrOwnStandIn means that a requester tried to name who decides their request.
+	ErrOwnStandIn = errors.New("approvals: requester cannot name a stand-in")
 	// ErrAlreadyDecided means the request is no longer PENDING (approved,
 	// rejected or cancelled), e.g. a double click or a second approver acting
 	// late.
@@ -39,6 +41,7 @@ func init() {
 		ErrNoApprovers:    "Tidak cukup penyetuju untuk kebijakan ini: mereka harus aktif dan bekerja di perusahaan ini dan dapat membuka persetujuan, dan pemohon tidak dihitung kecuali kebijakan mengizinkannya / This policy has not enough approvers: they have to be active, work in this company and be able to open approvals, and the requester does not count unless the policy allows it",
 		ErrNotStuck:       "Masih ada yang dapat memutuskan permintaan ini / Somebody can still decide this request",
 		ErrStandIn:        "Pilih orang lain: bukan Anda sendiri atau pemohon, dan ia boleh menyetujui di perusahaan ini / Choose somebody else: not yourself or the requester, and somebody who may approve in this company",
+		ErrOwnStandIn:     "Ini permintaan Anda sendiri; orang lain harus menunjuk siapa yang memutuskannya / This is your own request; somebody else has to name who decides it",
 		ErrOwnRequest:     "Permintaan sendiri tidak dapat disetujui sendiri / You cannot approve your own request",
 		ErrNotAssigned:    "Permintaan ini tidak ditugaskan kepada Anda / This request is not assigned to you",
 		ErrAlreadyDecided: "Permintaan ini sudah diputuskan / This request has already been decided",

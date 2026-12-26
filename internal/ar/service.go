@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	shared "github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -749,6 +750,9 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 			return err
 		}
 		if s.accounting != nil {
+			if err := periods.HoldLater(txctx, tx.PGXTx(), companyID, payment.PaidAt, invoiceDays(invoices)...); err != nil {
+				return err
+			}
 			if err := s.accounting.CreateARPaymentJournalTx(txctx, tx.PGXTx(), payment); err != nil {
 				return err
 			}
@@ -858,4 +862,12 @@ func (s *Service) Aging(ctx context.Context, companyID int64, day time.Time) (ag
 		return aging.Buckets{}, nil
 	}
 	return s.repo.Aging(ctx, companyID, day)
+}
+
+// invoiceDays are the days on which invoices were posted.
+func invoiceDays(invoices map[int64]*ARInvoice) (days []*time.Time) {
+	for _, invoice := range invoices {
+		days = append(days, invoice.PostedAt)
+	}
+	return days
 }
