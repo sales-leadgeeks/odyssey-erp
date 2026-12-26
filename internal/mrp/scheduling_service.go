@@ -176,10 +176,10 @@ func (s *SchedulingService) Split(ctx context.Context, companyID, operationID, w
 		// (work_order_id, sequence) is unique and checked row by row, so make room by moving the later operations far away
 		// first and then into place.
 		for _, move := range []string{
-			`UPDATE mrp_work_order_operations SET sequence=sequence+1000001 WHERE work_order_id=$1 AND sequence>$2`,
-			`UPDATE mrp_work_order_operations SET sequence=sequence-1000000 WHERE work_order_id=$1 AND sequence>$2+1000000`,
+			`UPDATE mrp_work_order_operations SET sequence=sequence+1000001 WHERE work_order_id=$1 AND company_id=$3 AND sequence>$2`,
+			`UPDATE mrp_work_order_operations SET sequence=sequence-1000000 WHERE work_order_id=$1 AND company_id=$3 AND sequence>$2+1000000`,
 		} {
-			if _, err := tx.Exec(ctx, move, order, sequence); err != nil {
+			if _, err := tx.Exec(ctx, move, order, sequence, companyID); err != nil {
 				return err
 			}
 		}
