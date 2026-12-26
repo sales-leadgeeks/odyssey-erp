@@ -173,7 +173,7 @@ func money(amount fx.Decimal) string {
 
 // A line of a draft invoice counts, because the draft may be posted. One with a quantity of zero is not billed by its
 // invoice once that is posted. charges.go, posting.go and internal/ap/freight.go have to agree about this.
-const billedBy = `SELECT i.id,i.number,i.status,ROUND(l.subtotal*COALESCE(i.fx_rate,1),2) AS net FROM ap_invoice_lines l JOIN ap_invoices i ON i.id=l.ap_invoice_id
+const billedBy = `i.id,i.number,i.status,ROUND(l.subtotal*COALESCE(i.fx_rate,1),2) AS net FROM ap_invoice_lines l JOIN ap_invoices i ON i.id=l.ap_invoice_id
 	WHERE l.freight_charge_id=c.id AND i.status<>'VOID' AND (i.status='DRAFT' OR l.quantity>0) ORDER BY i.id DESC LIMIT 1`
 
 const charges = `SELECT c.id,COALESCE(c.number,'#'||c.id) AS number,c.status,c.source,c.purpose,c.basis,COALESCE(c.carrier_id,0),COALESCE(k.carrier_name,'') AS carrier,COALESCE(k.supplier_id,0),COALESCE(s.name,''),
@@ -184,7 +184,7 @@ const charges = `SELECT c.id,COALESCE(c.number,'#'||c.id) AS number,c.status,c.s
 		COALESCE(c.base_amount,0)::text,COALESCE(TRIM_SCALE(c.fx_rate)::text,''),COALESCE((SELECT SUM(a.in_stock) FROM freight_allocations a WHERE a.charge_id=c.id),0)::text,COALESCE(c.credit_account_id,0),COALESCE(c.cost_account_id,0),COALESCE(c.warehouse_id,0),
 		COALESCE(i.id,0),COALESCE(i.number,''),COALESCE(i.status,''),COALESCE(i.net,0)::text,EXTRACT(EPOCH FROM c.updated_at)::text
 	FROM freight_charges c LEFT JOIN carriers k ON k.id=c.carrier_id LEFT JOIN suppliers s ON s.id=k.supplier_id LEFT JOIN trips t ON t.id=c.trip_id LEFT JOIN shipments x ON x.id=c.shipment_id LEFT JOIN loads l ON l.id=c.load_id
-		LEFT JOIN pos o ON o.id=COALESCE(c.po_id,x.po_id) LEFT JOIN LATERAL (` + billedBy + `) i ON TRUE
+		LEFT JOIN pos o ON o.id=COALESCE(c.po_id,x.po_id) LEFT JOIN LATERAL (SELECT ` + billedBy + `) i ON TRUE
 	WHERE c.company_id=$1`
 
 type querier interface {
@@ -305,11 +305,9 @@ type OpenTrip struct {
 	Cost            string
 }
 
-const openTrips = `SELECT t.id,t.trip_number,v.license_plate,SUM(c.amount)::text FROM trips t JOIN vehicles v ON v.id=t.vehicle_id JOIN trip_costs c ON c.trip_id=t.id AND (c.freight_charge_id IS NULL OR c.freight_charge_id=$2) WHERE t.company_id=$1 AND t.status IN ('IN_PROGRESS','COMPLETED')`
-
 // OpenTrips lists them, the one of a charge included.
 func (s *Charges) OpenTrips(ctx context.Context, company, charge int64) ([]OpenTrip, error) {
-	return many[OpenTrip](ctx, s.pool, openTrips+` GROUP BY t.id,v.id ORDER BY t.id DESC`, company, charge)
+	return many[OpenTrip](ctx, s.pool, `SELECT t.id,t.trip_number,v.license_plate,SUM(c.amount)::text FROM trips t JOIN vehicles v ON v.id=t.vehicle_id JOIN trip_costs c ON c.trip_id=t.id AND (c.freight_charge_id IS NULL OR c.freight_charge_id=$2) WHERE t.company_id=$1 AND t.status IN ('IN_PROGRESS','COMPLETED') GROUP BY t.id,v.id ORDER BY t.id DESC`, company, charge)
 }
 
 // Choice is a carrier or a rate card to choose from.
