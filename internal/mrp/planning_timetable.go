@@ -90,7 +90,8 @@ func (s *PlanningRunService) RunDue(ctx context.Context, now time.Time, systemUs
 			continue
 		}
 		failed = errors.Join(failed, err)
-		if _, err := s.pool.Exec(ctx, `UPDATE mrp_planning_timetables SET failed_at=NOW(),failures=CASE WHEN failures+1<$3 THEN failures+1 ELSE 0 END,last_slot=CASE WHEN failures+1<$3 THEN last_slot ELSE $2 END WHERE company_id=$1 AND last_slot<$2`, d.company, d.slot, planningTries); err != nil {
+		const failures = `(CASE WHEN failed_for=$2 THEN failures ELSE 0 END+1)` // those for an earlier time do not count
+		if _, err := s.pool.Exec(ctx, `UPDATE mrp_planning_timetables SET failed_at=NOW(),failed_for=$2,failures=CASE WHEN `+failures+`<$3 THEN `+failures+` ELSE 0 END,last_slot=CASE WHEN `+failures+`<$3 THEN last_slot ELSE $2 END WHERE company_id=$1 AND last_slot<$2`, d.company, d.slot, planningTries); err != nil {
 			failed = errors.Join(failed, err)
 		}
 	}

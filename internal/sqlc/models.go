@@ -3936,6 +3936,7 @@ type MrpPlanningTimetable struct {
 	RunsAt    pgtype.Time        `json:"runs_at"`
 	LastSlot  pgtype.Timestamptz `json:"last_slot"`
 	Failures  int32              `json:"failures"`
+	FailedFor pgtype.Timestamptz `json:"failed_for"`
 	FailedAt  pgtype.Timestamptz `json:"failed_at"`
 	UpdatedBy int64              `json:"updated_by"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
@@ -4053,6 +4054,7 @@ type MrpSubcontractDelivery struct {
 	AcceptedQuantity pgtype.Numeric     `json:"accepted_quantity"`
 	ReturnedQuantity pgtype.Numeric     `json:"returned_quantity"`
 	RejectedQuantity pgtype.Numeric     `json:"rejected_quantity"`
+	ChargedQuantity  pgtype.Numeric     `json:"charged_quantity"`
 	Inspected        bool               `json:"inspected"`
 	QmsInspectionID  pgtype.Int8        `json:"qms_inspection_id"`
 	IdempotencyKey   pgtype.Text        `json:"idempotency_key"`

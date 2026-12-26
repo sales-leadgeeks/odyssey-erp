@@ -19,6 +19,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/integration"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 )
 
@@ -580,6 +581,42 @@ func TestAcceptedGoodsOfASupplierAreTakenBack(t *testing.T) {
 	back("1", "", "rust", "Ask for a debit note")
 }
 
+// TestGoodsFromBeforeThereWasAnAccount cost nothing, as minutes from before do, whether they stay, go back or come again.
+// Those that were accepted later cost their part.
+func TestGoodsFromBeforeThereWasAnAccount(t *testing.T) {
+	f := newBooks(t, "")
+	order, path := f.order("10")
+	at := f.sends(order)
+	receive := func(quantity string) string {
+		t.Helper()
+		f.tells(f.c, at+"/receive", url.Values{"quantity": {quantity}}, "Received from the supplier")
+		return f.text(`SELECT MAX(id)::text FROM mrp_subcontract_deliveries WHERE company_id=$1`, f.company)
+	}
+	back := func(delivery, quantity string) {
+		t.Helper()
+		f.tells(f.c, at+"/take-back", url.Values{"delivery_id": {delivery}, "back": {quantity}, "reason": {"rust"}}, "The accepted goods were taken back")
+	}
+	booked := func() string { return f.account(f.progress) + " " + f.account(f.suppliers) }
+	f.exec(`UPDATE accounts SET is_active=FALSE WHERE id=$1`, f.suppliers)
+	before := receive("10")
+	f.exec(`UPDATE accounts SET is_active=TRUE WHERE id=$1`, f.suppliers)
+	back(before, "1")
+	require.Equal(t, "0 0", booked(), "nothing was paid for it")
+	back(before, "3")
+	after := receive("4")
+	require.Equal(t, "40 -40", booked(), "four of ten for 100")
+	back(before, "1")
+	require.Equal(t, "40 -40", booked())
+	back(after, "1")
+	require.Equal(t, "30 -30", booked())
+	receive("2")
+	require.Equal(t, "RECEIVED 10 0 0 50 -50", f.outside(at)+" "+booked())
+	back(after, "3")
+	require.Equal(t, "20 -20", booked())
+	f.closes(path, "")
+	require.Equal(t, "0 20", f.account(f.progress)+" "+f.account(f.variance))
+}
+
 // TestCostsOfSuppliersAreAnExpense: goods that come after an order has closed are not credited anywhere, so what their
 // invoice says has to stay where an expense belongs.
 func TestCostsOfSuppliersAreAnExpense(t *testing.T) {
@@ -621,6 +658,38 @@ func TestCentsOfStockCounts(t *testing.T) {
 	f.agrees("closed", 0)
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM mrp_count_roundings WHERE company_id=$1 AND taken_by IS NULL`, f.company))
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM mrp_work_order_roundings WHERE company_id=$1 AND taken_by IS NULL`, f.company), "the last has what is left of all")
+}
+
+// TestTheAverageOfCheapGoodsLeavesAFewRupiah, as the guide says: it has four decimals, so for many pieces their value is not
+// what was posted. That is no more than half of the last decimal for each piece, and closing orders does not take it out.
+func TestTheAverageOfCheapGoodsLeavesAFewRupiah(t *testing.T) {
+	f := newBooks(t, "")
+	arrives := func(quantity, cost float64) {
+		t.Helper()
+		stock := inventory.NewService(inventory.NewRepository(f.pool), nil, nil, inventory.ServiceConfig{}, nil)
+		require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			_, err := stock.PostAdjustmentTx(t.Context(), tx, inventory.AdjustmentInput{Code: "SCREWS" + key(), WarehouseID: f.store, ProductID: f.leg, Qty: quantity, UnitCost: cost, ActorID: f.boss, RefModule: "SUITE", SkipIntegration: true})
+			return err
+		}))
+	}
+	issues := func(tables, legs string) string {
+		t.Helper()
+		_, path := f.order(tables)
+		f.tells(f.operator, path+"/materials/issue", f.issues(path, legs, "", ""), "The material was issued")
+		return path
+	}
+	arrives(100000, 0.3333)
+	one := issues("10000", "20000") // 6,666.00
+	arrives(70000, 0.7777)
+	two := issues("33333", "66666") // at 0.5407 they are 36,046.31
+	require.Equal(t, "42712.31 86666@0.4928", f.account(f.progress)+" "+f.stocked(f.wip, f.leg), "which is worth 42,709.00")
+	f.closes(one, "used")
+	f.closes(two, "used")
+	require.Equal(t, "0@0", f.stocked(f.wip, f.leg))
+	left, err := strconv.ParseFloat(f.account(f.progress), 64)
+	require.NoError(t, err)
+	require.InDelta(t, 0, left, 86666*0.00005+0.01)
+	require.Equal(t, 3.3, left, "if nothing is left, the guide has to say so")
 }
 
 // TestPeopleCostAnOrderAtOnce: reports, goods, a report that is taken back and the end of the order come at the same time.

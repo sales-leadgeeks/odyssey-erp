@@ -73,6 +73,9 @@ CREATE TABLE mrp_subcontract_deliveries (
     accepted_quantity NUMERIC(18,4) NOT NULL DEFAULT 0 CHECK (accepted_quantity >= 0),
     returned_quantity NUMERIC(18,4) NOT NULL DEFAULT 0 CHECK (returned_quantity >= 0),
     rejected_quantity NUMERIC(18,4) NOT NULL DEFAULT 0 CHECK (rejected_quantity >= 0),
+    -- Of those that were accepted, the ones whose part of the agreed cost is in the order. What was accepted while the
+    -- company had no account for it, or before this table was there, costs nothing.
+    charged_quantity  NUMERIC(18,4) NOT NULL DEFAULT 0 CHECK (charged_quantity BETWEEN 0 AND accepted_quantity),
     inspected         BOOLEAN NOT NULL, -- before anything of it is accepted
     qms_inspection_id BIGINT REFERENCES qms_inspections(id),
     idempotency_key   TEXT CHECK (idempotency_key <> ''),

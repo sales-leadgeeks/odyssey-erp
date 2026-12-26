@@ -41,7 +41,7 @@ func TestDecisionGatesComeAndGo(t *testing.T) {
 	require.NoError(t, run(name+".down.sql"))
 	require.NoError(t, run(name+".up.sql"))
 
-	decision := `INSERT INTO mrp_decisions(company_id,event,work_order_id,record_hash,rule,asked_by) VALUES($1,$2,$3,'x','{}',$4) RETURNING id`
+	decision := `INSERT INTO mrp_decisions(company_id,event,work_order_id,record_hash,rule,asked_by) VALUES($1,$2,$3,'x','{"steps":[{}]}',$4) RETURNING id`
 	refused := func(query string, args ...any) {
 		t.Helper()
 		exec(`SAVEPOINT before`)
@@ -51,6 +51,13 @@ func TestDecisionGatesComeAndGo(t *testing.T) {
 	}
 	refused(decision, id(`SELECT MIN(id) FROM companies`), "ORDER_RELEASE", order, user) // an order of another company
 	refused(decision, company, "BOM_APPROVE", order, user)
+	// Without a step nobody would have to approve.
+	for _, rule := range []string{`{}`, `{"steps":[]}`, `{"steps":null}`, `{"steps":{}}`, `{"steps":"one"}`, `{"steps":[1,2,3,4,5,6]}`, `[]`, `null`} {
+		exec(`SAVEPOINT before`)
+		_, err := tx.Exec(ctx, `INSERT INTO mrp_decisions(company_id,event,work_order_id,record_hash,rule,asked_by) VALUES($1,'ORDER_RELEASE',$2,'x',$3::jsonb,$4)`, company, order, rule, user)
+		require.ErrorContains(t, err, "mrp_decisions_rule_check", rule)
+		exec(`ROLLBACK TO before`)
+	}
 	id(decision, company, "ORDER_RELEASE", order, user)
 	refused(decision, company, "ORDER_RELEASE", order, user)
 	exec(`SAVEPOINT before`)

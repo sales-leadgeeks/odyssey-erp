@@ -134,6 +134,7 @@ func TestPlanningShortlyBeforeMidnight(t *testing.T) {
 	f.tells(f.c, "/mrp/planning-timetable", url.Values{"active": {"true"}, "start": {"23:58"}, "weekday": {strconv.Itoa(int(at(0, 12, 0).Weekday()))}}, "The timetable of planning was saved")
 	before := func() {
 		f.exec(`UPDATE mrp_planning_timetables SET last_slot=$2,failures=0 WHERE company_id=$1`, f.company, at(-1, 0, 0))
+		f.exec(`DELETE FROM mrp_exceptions WHERE company_id=$1`, f.company)
 		f.exec(`DELETE FROM mrp_planning_runs WHERE company_id=$1`, f.company)
 	}
 	before()
@@ -155,6 +156,18 @@ func TestPlanningShortlyBeforeMidnight(t *testing.T) {
 	require.NoError(t, comes(at(1, 0, 10)))
 	require.NoError(t, comes(at(1, 0, 15)))
 	require.Equal(t, "1 "+planned(1), f.text(done, f.company))
+
+	// The tries of a time that nobody could plan for are not those of the next.
+	f.exec(`UPDATE mrp_planning_timetables SET weekdays='{0,1,2,3,4,5,6}' WHERE company_id=$1`, f.company)
+	before()
+	f.exec(`ALTER TABLE mrp_planning_runs ADD CONSTRAINT broken_` + f.suffix + ` CHECK (company_id<>` + strconv.FormatInt(f.company, 10) + `)`)
+	for _, now := range []time.Time{at(1, 0, 0), at(1, 0, 5), at(2, 0, 0), at(2, 0, 5)} { // away in between
+		require.ErrorContains(t, comes(now), "broken")
+	}
+	mend()
+	require.NoError(t, comes(at(2, 0, 10)))
+	require.Equal(t, "1 "+at(1, 23, 58).Format("02 15:04")+" "+at(2, 0, 0).Format(time.DateOnly), f.text(done, f.company))
+	f.exec(`UPDATE mrp_planning_timetables SET weekdays=ARRAY[$2::int] WHERE company_id=$1`, f.company, int(at(0, 12, 0).Weekday()))
 
 	// A worker that was away for days catches up once.
 	before()

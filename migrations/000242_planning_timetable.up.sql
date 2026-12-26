@@ -9,7 +9,8 @@ CREATE TABLE mrp_planning_timetables (
     weekdays   INT[] NOT NULL CHECK (CARDINALITY(weekdays) > 0 AND weekdays <@ ARRAY[0, 1, 2, 3, 4, 5, 6]), -- 0 is Sunday
     runs_at    TIME NOT NULL, -- on the clock of the business
     last_slot  TIMESTAMPTZ, -- for which time it ran last, or was given up
-    failures   INT NOT NULL DEFAULT 0, -- for the time after that
+    failures   INT NOT NULL DEFAULT 0, -- so many tries have failed
+    failed_for TIMESTAMPTZ, -- for this time
     failed_at  TIMESTAMPTZ, -- the last run that failed, until one works
     updated_by BIGINT NOT NULL REFERENCES users(id),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

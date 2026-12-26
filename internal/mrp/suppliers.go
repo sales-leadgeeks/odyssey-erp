@@ -126,8 +126,9 @@ func (e *ProductionExecutor) atSupplier(ctx context.Context, companyID, id int64
 	return err
 }
 
-// keep saves the quantities, and charges the order for what is accepted by now.
-func (e *ProductionExecutor) keep(ctx context.Context, tx pgx.Tx, order *WorkOrder, actorID int64, o *outside) error {
+// keep saves the quantities, and charges the order for what was accepted of a delivery. What was accepted while there was
+// no account for it costs nothing, as minutes from before cost nothing, and gives nothing back.
+func (e *ProductionExecutor) keep(ctx context.Context, tx pgx.Tx, order *WorkOrder, actorID int64, o *outside, delivery, accepted int64) error {
 	if _, err := tx.Exec(ctx, `UPDATE mrp_subcontract_operations SET received_quantity=$3,inspecting_quantity=$4,rejected_quantity=$5,
 			status=CASE WHEN $4::numeric>0 THEN 'INSPECTING' WHEN $3::numeric+$5::numeric<sent_quantity THEN 'SENT' WHEN $3::numeric=0 THEN 'CLOSED' ELSE 'RECEIVED' END
 		WHERE id=$1 AND company_id=$2`, o.id, order.CompanyID, fromUnits(o.received), fromUnits(o.inspecting), fromUnits(o.refusedFor)); err != nil {
@@ -137,14 +138,18 @@ func (e *ProductionExecutor) keep(ctx context.Context, tx pgx.Tx, order *WorkOrd
 	if err != nil || !c.suppliers || order.Status == "CLOSED" || order.Status == "CANCELLED" { // what comes after an order has closed is an expense, as its invoice says
 		return err
 	}
+	if accepted > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE mrp_subcontract_deliveries SET charged_quantity=charged_quantity+$3 WHERE id=$1 AND company_id=$2`, delivery, order.CompanyID, fromUnits(accepted)); err != nil {
+			return err
+		}
+	}
 	var charged float64
-	var pieces int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(amount),0)::float8,COALESCE((SUM(quantity)*10000)::bigint,0) FROM mrp_work_order_costs WHERE subcontract_id=$1 AND company_id=$2`, o.id, order.CompanyID).Scan(&charged, &pieces); err != nil {
+	var pieces, before int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(amount),0)::float8,COALESCE((SUM(quantity)*10000)::bigint,0),(SELECT COALESCE((SUM(charged_quantity)*10000)::bigint,0) FROM mrp_subcontract_deliveries WHERE subcontract_id=$1) FROM mrp_work_order_costs WHERE subcontract_id=$1 AND company_id=$2`, o.id, order.CompanyID).Scan(&charged, &before, &pieces); err != nil {
 		return err
 	}
-	accepted := o.received - o.inspecting
-	due := fx.Prorate(o.cost, fromUnits(accepted), fromUnits(o.sent), 2)
-	return e.charge(ctx, tx, order, actorID, charge{operation: o.operation, subcontract: o.id, quantity: fromUnits(accepted - pieces), amount: fx.RoundFloat(due-charged, 2)})
+	due := fx.Prorate(o.cost, fromUnits(pieces), fromUnits(o.sent), 2)
+	return e.charge(ctx, tx, order, actorID, charge{operation: o.operation, subcontract: o.id, quantity: fromUnits(pieces - before), amount: fx.RoundFloat(due-charged, 2)})
 }
 
 // ReceiveInput are goods that a supplier has sent back. With Inspect, or an inspection of quality, they are accepted later.
@@ -180,14 +185,15 @@ func (e *ProductionExecutor) ReceiveFromSupplier(ctx context.Context, in Receive
 		if inspect {
 			o.inspecting, accepted = o.inspecting+n, 0
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO mrp_subcontract_deliveries(company_id,subcontract_id,quantity,accepted_quantity,inspected,qms_inspection_id,idempotency_key,received_by) VALUES($1,$2,$3,$4,$5,NULLIF($6::bigint,0),NULLIF($7,''),$8)`,
-			in.CompanyID, o.id, fromUnits(n), fromUnits(accepted), inspect, in.InspectionID, key, in.ActorID); err != nil {
+		var delivery int64
+		if err := tx.QueryRow(ctx, `INSERT INTO mrp_subcontract_deliveries(company_id,subcontract_id,quantity,accepted_quantity,inspected,qms_inspection_id,idempotency_key,received_by) VALUES($1,$2,$3,$4,$5,NULLIF($6::bigint,0),NULLIF($7,''),$8) RETURNING id`,
+			in.CompanyID, o.id, fromUnits(n), fromUnits(accepted), inspect, in.InspectionID, key, in.ActorID).Scan(&delivery); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE mrp_subcontract_operations SET received_at=NOW() WHERE id=$1 AND company_id=$2`, o.id, in.CompanyID); err != nil {
 			return err
 		}
-		return e.keep(ctx, tx, order, in.ActorID, o)
+		return e.keep(ctx, tx, order, in.ActorID, o, delivery, accepted)
 	})
 }
 
@@ -291,7 +297,7 @@ func deliveryOf(ctx context.Context, tx pgx.Tx, outside, id int64, quantity stri
 	return delivery{}, refuse("Ada beberapa kiriman; pilih yang mana / There are several deliveries; choose which one")
 }
 
-// write saves what was said about goods of a delivery.
+// write saves what was said about goods of a delivery. Of those that go, the ones that have cost nothing go first.
 func (e *ProductionExecutor) write(ctx context.Context, tx pgx.Tx, order *WorkOrder, in OutcomeInput, o *outside, delivery, accepted, back, refused int64) error {
 	o.received -= back + refused
 	o.refusedFor += refused
@@ -299,9 +305,9 @@ func (e *ProductionExecutor) write(ctx context.Context, tx pgx.Tx, order *WorkOr
 		in.CompanyID, delivery, fromUnits(accepted), fromUnits(back), fromUnits(refused), in.Reason, strings.TrimSpace(in.IdempotencyKey), in.ActorID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE mrp_subcontract_deliveries SET accepted_quantity=accepted_quantity+$3,returned_quantity=returned_quantity+$4,rejected_quantity=rejected_quantity+$5 WHERE id=$1 AND company_id=$2`,
+	if _, err := tx.Exec(ctx, `UPDATE mrp_subcontract_deliveries SET accepted_quantity=accepted_quantity+$3,charged_quantity=LEAST(charged_quantity,accepted_quantity+$3),returned_quantity=returned_quantity+$4,rejected_quantity=rejected_quantity+$5 WHERE id=$1 AND company_id=$2`,
 		delivery, in.CompanyID, fromUnits(accepted), fromUnits(back), fromUnits(refused)); err != nil {
 		return err
 	}
-	return e.keep(ctx, tx, order, in.ActorID, o)
+	return e.keep(ctx, tx, order, in.ActorID, o, delivery, accepted)
 }

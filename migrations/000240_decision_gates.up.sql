@@ -35,7 +35,8 @@ CREATE TABLE mrp_decisions (
     record_hash   TEXT NOT NULL, -- of the record as it was when somebody asked, for a draft with what its release would give it
     recipe        TEXT NOT NULL DEFAULT '', -- the versions of the recipe and the steps that this would be
     steps         TEXT NOT NULL DEFAULT '',
-    rule          JSONB NOT NULL, -- the policy as it was then, by which the decision is taken
+    -- The policy as it was then, by which the decision is taken. It has steps: without one nobody would have to approve.
+    rule          JSONB NOT NULL CHECK (CASE WHEN JSONB_TYPEOF(rule -> 'steps') = 'array' THEN JSONB_ARRAY_LENGTH(rule -> 'steps') BETWEEN 1 AND 5 ELSE FALSE END),
     step          INT NOT NULL DEFAULT 1 CHECK (step BETWEEN 1 AND 5), -- that is waiting, or was the last
     step_since    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     status        TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'APPROVED', 'REFUSED', 'LAPSED', 'WITHDRAWN')),

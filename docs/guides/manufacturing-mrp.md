@@ -97,8 +97,8 @@ Goods cost what their material did. Two more things become part of it as soon as
   has closed. That is why it cannot be an account of what the company owes.
 
 Both also take an account for `manufacturing.variance`. Without a rate or without these accounts nothing changes: minutes and
-suppliers are written down and cost nothing. They are chosen on the page of the
-[account mapping](../reference/account-mapping.md); `v0.10-core` has neither.
+suppliers are written down and cost nothing. For what was reported or accepted before an account was chosen it stays that
+way. The accounts are chosen on the page of the [account mapping](../reference/account-mapping.md); `v0.10-core` has neither.
 
 What enters work in progress is posted at that moment, in cents: a report, accepted goods, and their opposite when either is
 taken back. A receipt of goods takes their part of it: for each step what was reported so far, divided by the good pieces
@@ -107,8 +107,13 @@ that are taken back after goods have taken them come off the next goods, but goo
 
 When an order closes, what is left of its work goes to `manufacturing.variance`: the work for pieces that were never made, for
 example. So do the cents that come together because every journal is rounded, also those of stock counts of material that
-orders hold; without that account they stay in work in progress, as before, until an order closes when there is one. Costs of a supplier that come after the order has closed are an
-expense, as the invoice says.
+orders hold; without that account they stay in work in progress, as before, until an order closes when there is one. Costs of
+a supplier that come after the order has closed are an expense, as the invoice says.
+
+Work in progress does not always end at zero. The average cost of goods in stock has four decimals, and what is lost by that
+is not taken out: up to 0.00005 for each piece at the workplace, every time that its average changes. Usually nobody sees it,
+but with cheap goods in large numbers a few rupiah stay in the account, or are missing there, after all orders have closed.
+For 100,000 pieces that is up to 5 each time.
 
 The page of an order shows these amounts to people with `mrp.manage`. Rates hold from the next report on. The program does not
 work out rates, spread overheads or compare with a standard cost: what an hour costs is for the company to decide.
