@@ -16,29 +16,36 @@ import (
 
 // Payroll and claims leave the books of the bank account alone when they are paid, and so does a payment that names no
 // account. Until the statement shows them, the money is still on the balance although nobody expects to pay it any more.
-// This file finds out which of them the statement shows. A row is one payment, and no other one, when it is of the same
-// amount and of about the same day: only rows of those days are looked at, the oldest first, for the oldest payment
-// first. As the days are as many for each payment, no other order finds more pairs.
+// This file finds out which of them the statement shows. What people have linked comes first. After that only what can
+// be told is matched: a row of the same amount, or one for every transfer of a payroll or of claims. The others are
+// taken off the balance and named, and somebody links them to their rows.
 
 const (
-	twiceDays  = 31 // how far an entry and its row on the statement can be apart, as on the page of the account
-	earlyDays  = 5  // how long before the recorded day of a payment the bank can have made it
-	lateDays   = 31 // and after it
-	unseenDays = 31 // for how long a payment that is on no statement is taken off
+	twiceDays    = 31 // how far an entry and its row on the statement can be apart, as on the page of the account
+	earlyDays    = 5  // how long before the recorded day of a payment the bank can have made it
+	lateDays     = 31 // and after it
+	togetherDays = 5  // the same, before and after, of the transfers of one payment
+	unseenDays   = 31 // for how long a payment that is on no statement is taken off
 )
 
 // bankRow is a row of a bank account. Amounts are in hundredths, as those tables have them.
 type bankRow struct {
-	ID        string
-	Account   int64
-	Name      string // of the account
-	Currency  string
-	Cents     int64
-	Day       time.Time
-	State     string // WAITING for somebody to book it, STATED: on a statement and dealt with, or RECORDED here before
-	Elsewhere bool   // booked, but not to an account to which payments go
-	used      bool
+	ID          string
+	Account     int64
+	Name        string // of the account
+	Description string
+	Currency    string
+	Cents       int64
+	Day         time.Time
+	State       string // WAITING for somebody to book it, STATED: on a statement and dealt with, or RECORDED here before
+	Elsewhere   bool   // booked, but not to an account to which payments go
+
+	entry    bool       // it is the same money as an entry that was recorded before
+	payments []*payment // it is these: several only when somebody has linked it to them
+	left     int64      // of its amount, what is linked to no payment
 }
+
+func (r *bankRow) explained() bool { return r.entry || len(r.payments) > 0 }
 
 // The rows of an account that is switched on and that wait, whatever their age, the entries that can be the same money,
 // and the other rows of statements of about three months: as many days as payments below, and more.
@@ -51,7 +58,7 @@ const bankRows = `WITH waiting AS MATERIALIZED (SELECT t.id,t.bank_account_id,t.
 			AND EXISTS (SELECT 1 FROM waiting w WHERE w.bank_account_id=r.bank_account_id AND w.amount=r.amount) AND NOT EXISTS (SELECT 1 FROM bank_transactions other WHERE other.same_as=r.id)
 		UNION ALL SELECT t.id,'STATED',t.gl_journal_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM journal_lines l JOIN pays p ON p.account_id=l.account_id WHERE l.je_id=t.gl_journal_id AND l.account_id<>b.gl_account_id)
 			FROM bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id WHERE b.company_id=$1 AND t.import_run_id IS NOT NULL AND t.status<>'MATCHED' AND (t.status<>'PENDING' OR t.gl_journal_id IS NOT NULL OR NOT b.is_active) AND t.date BETWEEN $2::date-105 AND $2::date)
-	SELECT t.id::text,b.id,b.name,b.currency,(t.amount*100)::bigint,t.date,x.state,x.elsewhere FROM taken x JOIN bank_transactions t ON t.id=x.id JOIN bank_accounts b ON b.id=t.bank_account_id ORDER BY t.date,t.created_at,t.id`
+	SELECT t.id::text,b.id,b.name,t.description,b.currency,(t.amount*100)::bigint,t.date,x.state,x.elsewhere FROM taken x JOIN bank_transactions t ON t.id=x.id JOIN bank_accounts b ON b.id=t.bank_account_id ORDER BY t.date,t.created_at,t.id`
 
 // payment is money that somebody recorded as paid, and that its bank account knows nothing of. Receipts of customers
 // are among them: the rows that show them are not to be taken for something else.
@@ -63,31 +70,48 @@ type payment struct {
 	Cents    int64 // below zero, except for receipts
 	Day      time.Time
 	Account  int64 // 0 when it names none
-	Said     *bool // what somebody said: that it is on the statement, or that it is not
-	SaidBy   string
-	SaidAt   *time.Time
 
+	missing int64 // of its amount, what is on no statement
 	rows    []*bankRow
-	Missing int64 // of its amount, what is on no statement
-	Assumed bool  // its rows were booked to another account, or are on another bank account
+	linked  bool            // by somebody, to these rows
+	refused map[string]bool // rows of which somebody said that they are not this payment
+	said    []link          // all that was said about it, also of rows that are gone
 }
 
-const payments = `SELECT x.key,x.ref,x.label,x.currency,x.cents,x.day,COALESCE(x.account,0),a.on_statement,COALESCE(NULLIF(u.name,''),u.email,''),a.said_at FROM (
+const payments = `SELECT x.key,x.ref,x.label,x.currency,x.cents,x.day,COALESCE(x.account,0) FROM (
 		SELECT 'payroll:'||x.id AS key,'payroll-run:'||x.run_id AS ref,p.code AS label,b.currency::text,(-x.amount*100)::bigint AS cents,x.paid_on AS day,b.id AS account FROM payroll_payments x JOIN payroll_runs r ON r.id=x.run_id JOIN payroll_periods p ON p.id=r.period_id JOIN bank_accounts b ON b.id=x.bank_account_id WHERE r.company_id=$1 AND x.undone_at IS NULL
 		UNION ALL SELECT 'claims:'||x.id,'expense-payment:'||x.id,TO_CHAR(x.paid_on,'YYYY-MM-DD'),b.currency,(-x.amount*100)::bigint,x.paid_on,b.id FROM expense_payments x JOIN bank_accounts b ON b.id=x.bank_account_id WHERE x.company_id=$1 AND x.undone_at IS NULL
 		UNION ALL SELECT 'supplier:'||p.id,'ap-payment:'||p.id,p.number||COALESCE(' · '||s.name,''),COALESCE(p.currency::text,c.base_currency),(-p.amount*100)::bigint,p.paid_at,NULL FROM ap_payments p JOIN companies c ON c.id=p.company_id LEFT JOIN suppliers s ON s.id=p.supplier_id
 			WHERE p.company_id=$1 AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id)
 		UNION ALL SELECT 'customer:'||p.id,'ar-payment:'||p.id,p.number,COALESCE(p.currency::text,c.base_currency),(p.amount*100)::bigint,p.paid_at::date,NULL FROM ar_payments p JOIN companies c ON c.id=p.company_id
 			WHERE p.company_id=$1 AND p.bank_account_id IS NULL AND p.method<>'CASH' AND p.amount>0 AND p.paid_at::date<=$2::date AND NOT EXISTS (SELECT 1 FROM ar_payments r WHERE r.reverses_id=p.id)) x
-	LEFT JOIN forecast_payment_answers a ON a.company_id=$1 AND a.payment=x.key LEFT JOIN users u ON u.id=a.said_by
 	WHERE x.day>$2::date-100 AND x.day<$3::date ORDER BY x.day,x.key`
 
-// paidParts are the transfers of which a payment can consist: one for each employee, claim or invoice. Way tells two
-// answers for the same payment apart.
+// link is what somebody said about a payment and a row of a statement: that they are the same money, or that they are not.
+type link struct {
+	Payment, Row string
+	Is           bool
+	Ended        string // GONE, ENTRY or WAITING when the row is not what it was; UNDONE when the payment is not there
+	Label        string // of the payment
+	Currency     string
+	Cents        int64 // of the row, as its day
+	Day          time.Time
+	SaidBy       string
+	SaidAt       time.Time
+}
+
+// An import can be undone, a row can turn out to be an entry that was recorded before, and one that was booked or
+// reconciled can wait again. What was said about it does not hold any more then.
+const links = `SELECT l.payment,l.bank_transaction_id::text,l.is_payment,CASE WHEN t.id IS NULL THEN 'GONE' WHEN t.status='MATCHED' THEN 'ENTRY' WHEN l.dealt_with AND t.status='PENDING' AND t.gl_journal_id IS NULL THEN 'WAITING' ELSE '' END,
+		l.label,l.currency,(l.amount*100)::bigint,l.day,COALESCE(NULLIF(u.name,''),u.email,''),l.said_at
+	FROM forecast_payment_rows l LEFT JOIN (bank_transactions t JOIN bank_accounts b ON b.id=t.bank_account_id AND b.company_id=$1) ON t.id=l.bank_transaction_id LEFT JOIN users u ON u.id=l.said_by
+	WHERE l.company_id=$1 ORDER BY l.day,l.bank_transaction_id`
+
+// paidParts are the transfers of a payroll, one for each employee, and of claims that were paid together: one for each
+// employee or for each claim. Way tells these two apart.
 const paidParts = `SELECT 'payroll:'||x.id,1,(l.net_pay*100)::bigint FROM payroll_payments x JOIN payroll_runs r ON r.id=x.run_id JOIN payroll_run_lines l ON l.run_id=r.id WHERE r.company_id=$1 AND x.undone_at IS NULL AND x.paid_on>$2::date-100 AND l.net_pay<>0
 	UNION ALL SELECT 'claims:'||e.payment_id,1,(SUM(e.amount)*100)::bigint FROM hr_expense_claims e JOIN expense_payments x ON x.id=e.payment_id WHERE x.company_id=$1 AND x.paid_on>$2::date-100 GROUP BY e.payment_id,e.employee_id
-	UNION ALL SELECT 'claims:'||e.payment_id,2,(e.amount*100)::bigint FROM hr_expense_claims e JOIN expense_payments x ON x.id=e.payment_id WHERE x.company_id=$1 AND x.paid_on>$2::date-100
-	UNION ALL SELECT 'supplier:'||p.id,1,((a.amount-a.withheld)*100)::bigint FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE p.company_id=$1 AND p.bank_account_id IS NULL AND p.paid_at>$2::date-100`
+	UNION ALL SELECT 'claims:'||e.payment_id,2,(e.amount*100)::bigint FROM hr_expense_claims e JOIN expense_payments x ON x.id=e.payment_id WHERE x.company_id=$1 AND x.paid_on>$2::date-100`
 
 // openParts are those of what is still to be paid, by the reference of its line.
 const openParts = `SELECT 'payroll-run:'||r.id,1,(l.net_pay*100)::bigint FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id JOIN payroll_run_lines l ON l.run_id=r.id
@@ -97,124 +121,8 @@ const openParts = `SELECT 'payroll-run:'||r.id,1,(l.net_pay*100)::bigint FROM pa
 	UNION ALL SELECT 'payment-batch:'||t.batch_id,1,(t.amount*100)::bigint FROM (` + toPay + `) t
 	UNION ALL SELECT 'payment-batch:'||t.batch_id,2,(SUM(t.amount)*100)::bigint FROM (` + toPay + `) t JOIN treasury_payment_batch_items i ON i.id=t.id GROUP BY t.batch_id,i.supplier_id,i.bank_account_id`
 
-type (
-	// price is what rows and payments have in common.
-	price struct {
-		currency string
-		cents    int64
-	}
-	// shelf has the rows that nothing explains yet, by amount, the oldest first.
-	shelf map[price][]*bankRow
-	// parts are the transfers of a payment, in one or two ways.
-	parts map[string]map[int][]int64
-)
-
-func (s shelf) put(row *bankRow) {
-	at := price{row.Currency, row.Cents}
-	s[at] = append(s[at], row)
-}
-
-// take finds the first free row of an amount that fits.
-func (s shelf) take(currency string, cents int64, fits func(*bankRow) bool) *bankRow {
-	for _, row := range s[price{currency, cents}] {
-		if !row.used && fits(row) {
-			row.used = true
-			return row
-		}
-	}
-	return nil
-}
-
-// takeAll finds a row for each part, and gives them back when there are not enough.
-func (s shelf) takeAll(currency string, amounts []int64, fits func(*bankRow) bool, enough func(found int) bool) []*bankRow {
-	var rows []*bankRow
-	for _, cents := range amounts {
-		if row := s.take(currency, -cents, fits); row != nil {
-			rows = append(rows, row)
-		}
-	}
-	if !enough(len(rows)) {
-		for _, row := range rows {
-			row.used = false
-		}
-		return nil
-	}
-	return rows
-}
-
-// ways are the parts of a payment of so much, if they are all of it.
-func (p parts) ways(key string, cents int64) [][]int64 {
-	var list [][]int64
-	for way := 1; way <= 2; way++ {
-		amounts, sum, usable := p[key][way], int64(0), true
-		for _, one := range amounts {
-			sum, usable = sum+one, usable && one > 0
-		}
-		if usable && len(amounts) > 1 && sum == -cents {
-			list = append(list, amounts)
-		}
-	}
-	return list
-}
-
-// statement is what the rows of the bank accounts explain.
-type statement struct {
-	twice    []*bankRow // the same money as an entry that was recorded before: the balance counts both
-	unbooked []*bankRow // other rows that nobody has booked
-	payments []*payment
-	free     shelf // unbooked rows that are no payment that was recorded
-}
-
-// readStatement looks at the bank accounts of a company as they are on a day, and at payments before another one.
-func readStatement(ctx context.Context, tx pgx.Tx, company int64, today, until time.Time) (*statement, error) {
-	rows, err := tx.Query(ctx, bankRows, company, today)
-	if err != nil {
-		return nil, fmt.Errorf("rows of bank accounts: %w", err)
-	}
-	all, err := pgx.CollectRows(rows, pgx.RowToAddrOfStructByPos[bankRow])
-	if err != nil {
-		return nil, fmt.Errorf("rows of bank accounts: %w", err)
-	}
-	if rows, err = tx.Query(ctx, payments, company, today, until); err != nil {
-		return nil, fmt.Errorf("payments: %w", err)
-	}
-	s := &statement{}
-	s.payments, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*payment, error) {
-		p := &payment{}
-		err := row.Scan(&p.Key, &p.Ref, &p.Label, &p.Currency, &p.Cents, &p.Day, &p.Account, &p.Said, &p.SaidBy, &p.SaidAt)
-		p.Missing = p.Cents
-		return p, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("payments: %w", err)
-	}
-	return s, s.match(all, func() (parts, error) { return readParts(ctx, tx, paidParts, company, today) })
-}
-
-// match finds the rows that each payment is. What a payment consists of is only read when a row alone does not tell.
-func (s *statement) match(all []*bankRow, consists func() (parts, error)) error {
-	shown := s.sort(all)
-	s.findWhole(shown, true)
-	if slices.ContainsFunc(s.payments, (*payment).open) {
-		transfers, err := consists()
-		if err != nil {
-			return fmt.Errorf("parts of payments: %w", err)
-		}
-		s.findParts(shown, transfers, true, false)
-		s.findDays(all, true)
-		s.findParts(shown, transfers, true, true)
-		s.findWhole(shown, false)
-		s.findParts(shown, transfers, false, false)
-		s.findDays(all, false)
-	}
-	s.free = shelf{}
-	for _, row := range s.unbooked {
-		if !row.used {
-			s.free.put(row)
-		}
-	}
-	return nil
-}
+// parts are the transfers of payments, in one or two ways.
+type parts map[string]map[int][]int64
 
 func readParts(ctx context.Context, tx pgx.Tx, query string, company int64, today time.Time) (parts, error) {
 	rows, err := tx.Query(ctx, query, company, today)
@@ -235,144 +143,231 @@ func readParts(ctx context.Context, tx pgx.Tx, query string, company int64, toda
 	return found, err
 }
 
-func daysApart(a, b time.Time) int { return int(b.Sub(a) / (24 * time.Hour)) }
+// ways are the parts of a payment of so much, if they are all of it.
+func (p parts) ways(key string, cents int64) [][]int64 {
+	var list [][]int64
+	for way := 1; way <= 2; way++ {
+		amounts, sum, usable := p[key][way], int64(0), true
+		for _, one := range amounts {
+			sum, usable = sum+one, usable && one > 0
+		}
+		if usable && len(amounts) > 1 && sum == -cents {
+			list = append(list, amounts)
+		}
+	}
+	return list
+}
 
-// sort takes the rows that are entries recorded before apart from the others, and returns those that can be payments.
-func (s *statement) sort(all []*bankRow) shelf {
-	recorded := map[int64]shelf{}
+// slot is where a row is looked for. The account is 0 for a payment that names none.
+type slot struct {
+	account  int64
+	currency string
+	cents    int64
+	day      int
+}
+
+func dayOf(day time.Time) int { return int(day.Unix() / (24 * 60 * 60)) }
+
+func daysApart(a, b time.Time) int { return dayOf(b) - dayOf(a) }
+
+// calendar has the rows that can be matched.
+type calendar map[slot][]*bankRow
+
+func (c calendar) put(row *bankRow) {
+	for _, account := range []int64{0, row.Account} {
+		at := slot{account, row.Currency, row.Cents, dayOf(row.Day)}
+		c[at] = append(c[at], row)
+	}
+}
+
+// at finds a row of an amount that is so many days after a payment, or else before it.
+func (c calendar) at(p *payment, cents int64, apart, early int) *bankRow {
+	days := []int{apart, -apart}
+	if apart == 0 || apart > early {
+		days = days[:1]
+	}
+	for _, day := range days {
+		for _, row := range c[slot{p.Account, p.Currency, cents, dayOf(p.Day) + day}] {
+			if !row.explained() && !p.refused[row.ID] {
+				return row
+			}
+		}
+	}
+	return nil
+}
+
+// statement is what the rows of the bank accounts explain.
+type statement struct {
+	rows     []*bankRow // of statements, and others that wait
+	payments []*payment
+	ended    []link // that somebody made and that do not hold any more
+}
+
+// readStatement looks at the bank accounts of a company as they are on a day, and at payments before another one.
+func readStatement(ctx context.Context, tx pgx.Tx, company int64, today, until time.Time) (*statement, error) {
+	rows, err := tx.Query(ctx, bankRows, company, today)
+	if err != nil {
+		return nil, fmt.Errorf("rows of bank accounts: %w", err)
+	}
+	all, err := pgx.CollectRows(rows, pgx.RowToAddrOfStructByPos[bankRow])
+	if err != nil {
+		return nil, fmt.Errorf("rows of bank accounts: %w", err)
+	}
+	if rows, err = tx.Query(ctx, payments, company, today, until); err != nil {
+		return nil, fmt.Errorf("payments: %w", err)
+	}
+	paid, err := pgx.CollectRows(rows, pgx.RowToAddrOfStructByPos[payment])
+	if err != nil {
+		return nil, fmt.Errorf("payments: %w", err)
+	}
+	if rows, err = tx.Query(ctx, links, company); err != nil {
+		return nil, fmt.Errorf("links of payments: %w", err)
+	}
+	said, err := pgx.CollectRows(rows, pgx.RowToStructByPos[link])
+	if err != nil {
+		return nil, fmt.Errorf("links of payments: %w", err)
+	}
+	return newStatement(all, paid, said, func() (parts, error) { return readParts(ctx, tx, paidParts, company, today) })
+}
+
+// newStatement finds the rows that each payment is. Of what it consists is only read when a row alone does not tell.
+func newStatement(all []*bankRow, paid []*payment, said []link, consists func() (parts, error)) (*statement, error) {
+	s := &statement{payments: paid}
+	var entries []*payment
 	for _, row := range all {
-		if row.State != "RECORDED" {
+		if row.State == "RECORDED" {
+			entries = append(entries, &payment{Account: row.Account, Currency: row.Currency, Cents: row.Cents, Day: row.Day})
 			continue
 		}
-		if recorded[row.Account] == nil {
-			recorded[row.Account] = shelf{}
-		}
-		recorded[row.Account].put(row)
+		row.left = row.Cents
+		s.rows = append(s.rows, row)
 	}
-	shown := shelf{}
-	for _, row := range all {
+	for _, p := range paid {
+		p.missing, p.refused = p.Cents, map[string]bool{}
+	}
+	s.follow(said)
+
+	waiting, shown := calendar{}, calendar{}
+	for _, row := range s.rows {
+		if row.State == "WAITING" {
+			waiting.put(row)
+		}
+		if !row.Elsewhere {
+			shown.put(row)
+		}
+	}
+	nearest(entries, twiceDays, twiceDays, waiting, func(_ *payment, row *bankRow) { row.entry = true })
+	left := nearest(slices.DeleteFunc(slices.Clone(paid), func(p *payment) bool { return p.linked }), earlyDays, lateDays, shown, func(p *payment, row *bankRow) { p.is(row) })
+	if len(left) == 0 {
+		return s, nil
+	}
+	transfers, err := consists()
+	if err != nil {
+		return nil, fmt.Errorf("parts of payments: %w", err)
+	}
+	for _, p := range left {
+		for _, amounts := range transfers.ways(p.Key, p.Cents) {
+			if p.missing != 0 {
+				p.together(amounts, shown)
+			}
+		}
+	}
+	return s, nil
+}
+
+// nearest gives a row of its amount to each of the payments, those that are the fewest days apart first, and returns the
+// payments that got none. A row is one payment.
+func nearest(list []*payment, early, late int, rows calendar, found func(*payment, *bankRow)) []*payment {
+	for apart := 0; apart <= late; apart++ {
+		list = slices.DeleteFunc(list, func(p *payment) bool {
+			row := rows.at(p, p.Cents, apart, early)
+			if row != nil {
+				found(p, row)
+			}
+			return row != nil
+		})
+	}
+	return list
+}
+
+func (p *payment) is(row *bankRow) {
+	p.rows, row.payments = append(p.rows, row), append(row.payments, p)
+	p.missing -= row.Cents
+}
+
+// together finds a row for every transfer of a payment, or leaves it as it is.
+func (p *payment) together(amounts []int64, rows calendar) {
+	for _, cents := range amounts {
+		var row *bankRow
+		for apart := 0; apart <= togetherDays && row == nil; apart++ {
+			row = rows.at(p, -cents, apart, togetherDays)
+		}
+		if row == nil {
+			for _, row := range p.rows {
+				row.payments = nil
+			}
+			p.rows, p.missing = nil, p.Cents
+			return
+		}
+		p.is(row)
+	}
+}
+
+// follow does what people have said. A row can be several payments, up to its amount: banks take many out as one.
+func (s *statement) follow(said []link) {
+	rows, paid := map[string]*bankRow{}, map[string]*payment{}
+	for _, row := range s.rows {
+		rows[row.ID] = row
+	}
+	for _, p := range s.payments {
+		paid[p.Key] = p
+	}
+	for _, l := range said {
+		p, row := paid[l.Payment], rows[l.Row]
+		if p != nil {
+			p.said = append(p.said, l)
+		} else {
+			l.Ended = "UNDONE"
+		}
 		switch {
-		case row.State == "RECORDED":
-			continue
-		case row.State != "WAITING":
-		case recorded[row.Account].take(row.Currency, row.Cents, func(entry *bankRow) bool {
-			apart := daysApart(entry.Day, row.Day)
-			return apart >= -twiceDays && apart <= twiceDays
-		}) != nil:
-			s.twice = append(s.twice, row)
-			row.used = true
-			continue
+		case l.Ended != "":
+			if l.Is {
+				s.ended = append(s.ended, l)
+			}
+		case row == nil: // of another time
+		case !l.Is:
+			p.refused[l.Row] = true
 		default:
-			s.unbooked = append(s.unbooked, row)
-		}
-		shown.put(row)
-	}
-	return shown
-}
-
-// open says whether rows are still looked for.
-func (p *payment) open() bool { return p.Said == nil && p.Missing == p.Cents }
-
-// fits says which rows can be a payment. A row of another account than the payment names, or that somebody has booked to
-// an account to which no payments go, is only taken when nothing better is there; the page says so.
-func (p *payment) fits(sure bool) func(*bankRow) bool {
-	return func(row *bankRow) bool {
-		return p.about(row.Day) && (!sure || !row.Elsewhere && (p.Account == 0 || p.Account == row.Account))
-	}
-}
-
-func (p *payment) about(day time.Time) bool {
-	apart := daysApart(p.Day, day)
-	return apart >= -earlyDays && apart <= lateDays
-}
-
-func (p *payment) found(rows []*bankRow, sure bool) {
-	p.rows, p.Assumed, p.Missing = rows, !sure, p.Cents
-	for _, row := range rows {
-		p.Missing -= row.Cents
-	}
-}
-
-func (s *statement) findWhole(shown shelf, sure bool) {
-	for _, p := range s.payments {
-		if !p.open() {
-			continue
-		}
-		if row := shown.take(p.Currency, p.Cents, p.fits(sure)); row != nil {
-			p.found([]*bankRow{row}, sure)
+			most := max(p.missing, row.left) // both are below zero
+			p.linked, p.missing, row.left = true, p.missing-most, row.left-most
+			p.rows, row.payments = append(p.rows, row), append(row.payments, p)
 		}
 	}
 }
 
-// findParts looks for payments that left as several transfers. Most is for one of which the statement shows most of
-// them: the others are taken off.
-func (s *statement) findParts(shown shelf, consists parts, sure, most bool) {
-	for _, p := range s.payments {
-		if !p.open() || p.Cents > 0 {
-			continue
-		}
-		for _, amounts := range consists.ways(p.Key, p.Cents) {
-			rows := shown.takeAll(p.Currency, amounts, p.fits(sure), func(found int) bool { return found == len(amounts) || most && 2*found > len(amounts) })
-			if rows != nil {
-				p.found(rows, sure)
-				break
-			}
-		}
-	}
+// unbooked are the rows that nobody has booked and that are no entry that was recorded before.
+func (s *statement) unbooked() []*bankRow {
+	return slices.DeleteFunc(slices.Clone(s.rows), func(row *bankRow) bool { return row.State != "WAITING" || row.entry })
 }
 
-// findDays looks for payments that left as transfers of which nobody knows the amounts: everything that left one account
-// on one day and that nothing else explains, or all rows of one amount among it, is exactly the payment.
-func (s *statement) findDays(all []*bankRow, sure bool) {
-	type place struct {
-		account int64
-		day     time.Time
-	}
-	var places []place
-	days := map[place][]*bankRow{}
-	for _, row := range all {
-		if row.State == "RECORDED" || row.used || row.Cents >= 0 {
-			continue
-		}
-		at := place{row.Account, row.Day}
-		if days[at] == nil {
-			places = append(places, at)
-		}
-		days[at] = append(days[at], row)
-	}
-	for _, p := range s.payments {
-		if !p.open() || p.Cents > 0 {
-			continue
-		}
-		fits := p.fits(sure)
-		for _, at := range places {
-			if !p.about(at.day) {
-				continue
-			}
-			var rows []*bankRow
-			var sum int64
-			same := map[int64]int64{}
-			for _, row := range days[at] {
-				if !row.used && fits(row) && row.Currency == p.Currency {
-					rows, sum = append(rows, row), sum+row.Cents
-					same[row.Cents] += row.Cents
-				}
-			}
-			if sum != p.Cents {
-				one := slices.IndexFunc(rows, func(row *bankRow) bool { return same[row.Cents] == p.Cents })
-				if one < 0 {
-					continue
-				}
-				cents := rows[one].Cents
-				rows = slices.DeleteFunc(rows, func(row *bankRow) bool { return row.Cents != cents })
-			}
-			for _, row := range rows {
-				row.used = true
-			}
-			p.found(rows, sure)
-			break
+// candidates are the rows that somebody can link to a payment: those of the same amount first, then those of the nearest
+// days. What is linked to other payments altogether is not among them.
+func (s *statement) candidates(p *payment) []*bankRow {
+	var list []*bankRow
+	for _, row := range s.rows {
+		if apart := daysApart(p.Day, row.Day); row.Cents < 0 && row.Currency == p.Currency && apart >= -lateDays && apart <= lateDays && (row.left != 0 || slices.Contains(row.payments, p)) {
+			list = append(list, row)
 		}
 	}
+	rank := func(row *bankRow) int {
+		apart := daysApart(p.Day, row.Day)
+		if row.Cents != p.Cents {
+			apart += 1000
+		}
+		return max(apart, -apart)
+	}
+	slices.SortStableFunc(list, func(a, b *bankRow) int { return rank(a) - rank(b) })
+	return list
 }
 
 // amountOf writes hundredths as an amount.
@@ -409,11 +404,14 @@ func (s *statement) entries(today time.Time) []entry {
 		list[at].Amount = amountOf(sums[at])
 		list[at].Count++
 	}
-	for _, row := range s.twice {
+	for _, row := range s.rows {
+		if !row.entry {
+			continue
+		}
 		ref := fmt.Sprintf("bank-twice:%d", row.Account)
 		add(ref, -row.Cents, entry{Kind: string(SourceTypeBankTwice), Ref: ref, Label: row.Name, Currency: row.Currency, Day: today, Certainty: string(CertaintyCommitted), Note: noteTwice, Counts: true})
 	}
-	for _, row := range s.unbooked {
+	for _, row := range s.unbooked() {
 		code := remarkWaitingIn
 		if row.Cents < 0 {
 			code = remarkWaitingOut
@@ -424,25 +422,17 @@ func (s *statement) entries(today time.Time) []entry {
 		if !p.reported(today) {
 			continue
 		}
-		e := entry{Ref: p.Ref, Label: p.Label, Currency: p.Currency, Amount: amountOf(p.Cents), Day: today, Certainty: string(CertaintyCommitted), Count: 1}
+		if p.missing == 0 {
+			continue
+		}
+		e := entry{Kind: string(SourceTypeUnseenPayment), Ref: p.Ref, Label: p.Label, Currency: p.Currency, Amount: amountOf(p.missing), Day: today, Certainty: string(CertaintyCommitted), Count: 1, Counts: true}
 		switch {
 		case p.Cents > 0:
-			if e.Note = remarkNoAccount; p.Missing == 0 {
-				continue
-			}
-		case p.Said != nil && *p.Said:
-			e.Note = remarkSaid
-		case p.Missing == 0 && !p.Assumed:
-			continue
-		case p.Missing == 0:
-			e.Note = remarkAssumed
-		default:
-			e.Kind, e.Amount, e.Counts = string(SourceTypeUnseenPayment), amountOf(p.Missing), true
-			if p.Day.After(today) {
-				e.Kind, e.Day = string(SourceTypeBankMovement), p.Day
-			} else if p.Day.Before(today) {
-				e.DueOn = &p.Day
-			}
+			e = entry{Label: p.Label, Currency: p.Currency, Amount: e.Amount, Note: remarkNoAccount, Count: 1}
+		case p.Day.After(today):
+			e.Kind, e.Day = string(SourceTypeBankMovement), p.Day
+		case p.Day.Before(today):
+			e.DueOn = &p.Day
 		}
 		list = append(list, e)
 	}
@@ -454,9 +444,28 @@ func (p *payment) reported(today time.Time) bool { return daysApart(p.Day, today
 // marked are kinds of money of which a row that nobody has booked may be the payment, in the order in which they get it.
 var marked = []SourceType{SourceTypeOpenAR, SourceTypeApprovedPayment, SourceTypeApprovedPayroll, SourceTypePostedAP, SourceTypeExpenseClaim, SourceTypeTaxObligation}
 
+// price is what rows and money that is still to come or to go have in common.
+type price struct {
+	currency string
+	cents    int64
+}
+
 // mark compares what is still to come and to go with the rows that nothing explains. What was to come has come; what is
-// to go counts all the same, but is only probable. The oldest gets the first row.
-func (s *statement) mark(entries []entry, consists parts) {
+// to go counts all the same, but is only probable. The oldest comes first.
+func (s *statement) mark(entries []entry, consists func() (parts, error)) error {
+	free := map[price]int{}
+	for _, row := range s.unbooked() {
+		if !row.explained() {
+			free[price{row.Currency, row.Cents}]++
+		}
+	}
+	if len(free) == 0 {
+		return nil
+	}
+	transfers, err := consists()
+	if err != nil {
+		return err
+	}
 	var places []int
 	for i, e := range entries {
 		if slices.Contains(marked, SourceType(e.Kind)) && (e.Note == "" || e.Note == noteCredit || e.Note == remarkTooLate) {
@@ -473,34 +482,32 @@ func (s *statement) mark(entries []entry, consists parts) {
 		a, b := entries[i], entries[j]
 		return cmp.Or(cmp.Compare(slices.Index(marked, SourceType(a.Kind)), slices.Index(marked, SourceType(b.Kind))), due(a).Compare(due(b)), cmp.Compare(len(a.Ref), len(b.Ref)), cmp.Compare(a.Ref, b.Ref))
 	})
-	anyDay := func(*bankRow) bool { return true }
 	for _, i := range places {
 		e := &entries[i]
 		cents, exact := centsOf(e.Amount)
-		switch {
-		case !exact || s.free.take(e.Currency, cents, anyDay) == nil:
-		case cents > 0:
-			e.Note, e.Counts = remarkArrived, false
-		default:
-			e.Note, e.Certainty = noteMaybePaid, string(CertaintyProbable)
+		if !exact {
+			continue
 		}
-	}
-	for _, all := range []bool{true, false} {
-		for _, i := range places {
-			e := &entries[i]
-			cents, exact := centsOf(e.Amount)
-			if !exact || e.Note != "" {
+		for _, amounts := range append([][]int64{{-cents}}, transfers.ways(e.Ref, cents)...) {
+			wanted := map[price]int{}
+			for _, one := range amounts {
+				wanted[price{e.Currency, -one}]++
+			}
+			enough := true
+			for at, n := range wanted {
+				enough = enough && free[at] >= n
+			}
+			if !enough {
 				continue
 			}
-			for _, amounts := range consists.ways(e.Ref, cents) {
-				if s.free.takeAll(e.Currency, amounts, anyDay, func(found int) bool { return found > 0 && (found == len(amounts) || !all) }) == nil {
-					continue
-				}
-				if e.Note = notePartlyPaid; all {
-					e.Note, e.Certainty = noteMaybePaid, string(CertaintyProbable)
-				}
-				break
+			for at, n := range wanted {
+				free[at] -= n
 			}
+			if e.Note, e.Certainty = noteMaybePaid, string(CertaintyProbable); cents > 0 {
+				e.Note, e.Counts = remarkArrived, false
+			}
+			break
 		}
 	}
+	return nil
 }

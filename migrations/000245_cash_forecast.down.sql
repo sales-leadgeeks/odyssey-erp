@@ -1,5 +1,5 @@
 ALTER TABLE finance_automation_settings DROP COLUMN contributions_due_day, DROP COLUMN withheld_tax_due_day, DROP COLUMN vat_due_day, DROP COLUMN forecast_overdue_days;
-DROP TABLE forecast_payment_answers;
+DROP TABLE forecast_payment_rows;
 
 DROP INDEX idx_forecast_adjustments_scenario;
 ALTER TABLE forecast_adjustments

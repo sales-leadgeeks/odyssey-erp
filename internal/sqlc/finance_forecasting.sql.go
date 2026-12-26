@@ -62,30 +62,6 @@ func (q *Queries) AddForecastScenario(ctx context.Context, arg AddForecastScenar
 	return id, err
 }
 
-const answerForecastPayment = `-- name: AnswerForecastPayment :execrows
-INSERT INTO forecast_payment_answers (company_id, payment, on_statement, said_by) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING
-`
-
-type AnswerForecastPaymentParams struct {
-	CompanyID   int64       `json:"company_id"`
-	Payment     string      `json:"payment"`
-	OnStatement bool        `json:"on_statement"`
-	SaidBy      pgtype.Int8 `json:"said_by"`
-}
-
-func (q *Queries) AnswerForecastPayment(ctx context.Context, arg AnswerForecastPaymentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, answerForecastPayment,
-		arg.CompanyID,
-		arg.Payment,
-		arg.OnStatement,
-		arg.SaidBy,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const changeForecastAdjustment = `-- name: ChangeForecastAdjustment :execrows
 UPDATE forecast_adjustments SET adjustment_type = CASE WHEN $1::text = '' THEN 'MANUAL' ELSE 'RECURRING' END, description = $2, amount = CAST($3::text AS NUMERIC), currency = $4,
     expected_date = $5, certainty = $6, every = NULLIF($1::text, ''), until = $7, updated_at = NOW()
@@ -519,21 +495,19 @@ func (q *Queries) ForecastWarned(ctx context.Context, arg ForecastWarnedParams) 
 	return err
 }
 
-const forgetForecastPaymentAnswer = `-- name: ForgetForecastPaymentAnswer :execrows
-DELETE FROM forecast_payment_answers WHERE company_id = $1 AND payment = $2
+const forgetForecastPaymentRows = `-- name: ForgetForecastPaymentRows :exec
+DELETE FROM forecast_payment_rows WHERE company_id = $1 AND payment = $2 AND bank_transaction_id = ANY($3::uuid[])
 `
 
-type ForgetForecastPaymentAnswerParams struct {
-	CompanyID int64  `json:"company_id"`
-	Payment   string `json:"payment"`
+type ForgetForecastPaymentRowsParams struct {
+	CompanyID        int64         `json:"company_id"`
+	Payment          string        `json:"payment"`
+	BankTransactions []pgtype.UUID `json:"bank_transactions"`
 }
 
-func (q *Queries) ForgetForecastPaymentAnswer(ctx context.Context, arg ForgetForecastPaymentAnswerParams) (int64, error) {
-	result, err := q.db.Exec(ctx, forgetForecastPaymentAnswer, arg.CompanyID, arg.Payment)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) ForgetForecastPaymentRows(ctx context.Context, arg ForgetForecastPaymentRowsParams) error {
+	_, err := q.db.Exec(ctx, forgetForecastPaymentRows, arg.CompanyID, arg.Payment, arg.BankTransactions)
+	return err
 }
 
 const forgetForecastRuns = `-- name: ForgetForecastRuns :exec
@@ -692,6 +666,35 @@ func (q *Queries) RemoveForecastScenario(ctx context.Context, arg RemoveForecast
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const sayForecastPaymentRows = `-- name: SayForecastPaymentRows :exec
+INSERT INTO forecast_payment_rows (company_id, payment, bank_transaction_id, is_payment, dealt_with, label, currency, amount, day, said_by)
+SELECT b.company_id, $1, t.id, $2, NOT (t.status = 'PENDING' AND t.gl_journal_id IS NULL), $3, b.currency, t.amount, t.date, $4::bigint
+FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id WHERE b.company_id = $5 AND t.id = ANY($6::uuid[])
+ON CONFLICT (company_id, payment, bank_transaction_id) DO UPDATE SET is_payment = EXCLUDED.is_payment, dealt_with = EXCLUDED.dealt_with, said_by = EXCLUDED.said_by, said_at = NOW()
+`
+
+type SayForecastPaymentRowsParams struct {
+	Payment          string        `json:"payment"`
+	IsPayment        bool          `json:"is_payment"`
+	Label            string        `json:"label"`
+	SaidBy           int64         `json:"said_by"`
+	CompanyID        int64         `json:"company_id"`
+	BankTransactions []pgtype.UUID `json:"bank_transactions"`
+}
+
+// That rows of statements are a payment, or that they are not.
+func (q *Queries) SayForecastPaymentRows(ctx context.Context, arg SayForecastPaymentRowsParams) error {
+	_, err := q.db.Exec(ctx, sayForecastPaymentRows,
+		arg.Payment,
+		arg.IsPayment,
+		arg.Label,
+		arg.SaidBy,
+		arg.CompanyID,
+		arg.BankTransactions,
+	)
+	return err
 }
 
 const sumUpForecastRuns = `-- name: SumUpForecastRuns :exec

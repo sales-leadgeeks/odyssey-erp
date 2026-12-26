@@ -65,15 +65,24 @@ CREATE INDEX idx_forecast_adjustments_scenario ON forecast_adjustments (scenario
 
 SELECT keep_numbers_finite('forecast_scenarios'), keep_numbers_finite('forecast_runs'), keep_numbers_finite('forecast_daily_buckets');
 
--- What people say about a payment when the program cannot tell whether the statement of the bank shows it.
-CREATE TABLE forecast_payment_answers (
+-- What people say about a payment and a row of a statement when the program cannot tell: that they are the same money, or
+-- that they are not. The row has no foreign key: an import can be undone, and people see that their link has ended.
+CREATE TABLE forecast_payment_rows (
     company_id BIGINT NOT NULL REFERENCES companies (id) ON DELETE CASCADE,
     payment TEXT NOT NULL, -- 'payroll:', 'claims:' or 'supplier:' and the number of the payment
-    on_statement BOOLEAN NOT NULL,
+    bank_transaction_id UUID NOT NULL,
+    is_payment BOOLEAN NOT NULL,
+    dealt_with BOOLEAN NOT NULL, -- the row was booked or reconciled at that time
+    label TEXT NOT NULL, -- of the payment
+    -- What the row was.
+    currency TEXT NOT NULL,
+    amount NUMERIC(15, 2) NOT NULL,
+    day DATE NOT NULL,
     said_by BIGINT REFERENCES users (id) ON DELETE SET NULL,
     said_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (company_id, payment)
+    PRIMARY KEY (company_id, payment, bank_transaction_id)
 );
+SELECT keep_numbers_finite('forecast_payment_rows');
 
 -- What a company assumes. The days on which taxes are due are rules of the state: these are an assumption until the
 -- company has compared them with what holds for it. 31 is the last day of any month.

@@ -2664,12 +2664,18 @@ type ForecastDailyBucket struct {
 	ProbableOutflow pgtype.Numeric     `json:"probable_outflow"`
 }
 
-type ForecastPaymentAnswer struct {
-	CompanyID   int64              `json:"company_id"`
-	Payment     string             `json:"payment"`
-	OnStatement bool               `json:"on_statement"`
-	SaidBy      pgtype.Int8        `json:"said_by"`
-	SaidAt      pgtype.Timestamptz `json:"said_at"`
+type ForecastPaymentRow struct {
+	CompanyID         int64              `json:"company_id"`
+	Payment           string             `json:"payment"`
+	BankTransactionID pgtype.UUID        `json:"bank_transaction_id"`
+	IsPayment         bool               `json:"is_payment"`
+	DealtWith         bool               `json:"dealt_with"`
+	Label             string             `json:"label"`
+	Currency          string             `json:"currency"`
+	Amount            pgtype.Numeric     `json:"amount"`
+	Day               pgtype.Date        `json:"day"`
+	SaidBy            pgtype.Int8        `json:"said_by"`
+	SaidAt            pgtype.Timestamptz `json:"said_at"`
 }
 
 type ForecastRun struct {

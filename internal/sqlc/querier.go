@@ -36,7 +36,6 @@ type Querier interface {
 	AddTripStop(ctx context.Context, arg AddTripStopParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
-	AnswerForecastPayment(ctx context.Context, arg AnswerForecastPaymentParams) (int64, error)
 	AreAllReviewStepsApproved(ctx context.Context, arg AreAllReviewStepsApprovedParams) (bool, error)
 	// A role given together with an assignment in a company: it goes when that ends.
 	AssignRoleOfCompany(ctx context.Context, arg AssignRoleOfCompanyParams) error
@@ -335,7 +334,7 @@ type Querier interface {
 	// The state of a scenario that nobody has been told about yet.
 	ForecastToWarnOf(ctx context.Context, arg ForecastToWarnOfParams) (ForecastToWarnOfRow, error)
 	ForecastWarned(ctx context.Context, arg ForecastWarnedParams) error
-	ForgetForecastPaymentAnswer(ctx context.Context, arg ForgetForecastPaymentAnswerParams) (int64, error)
+	ForgetForecastPaymentRows(ctx context.Context, arg ForgetForecastPaymentRowsParams) error
 	// Of runs that are older than five weeks the last one of each week stays for two years, to compare it with what came.
 	ForgetForecastRuns(ctx context.Context, arg ForgetForecastRunsParams) error
 	FxRateForPeriod(ctx context.Context, arg FxRateForPeriodParams) (FxRateForPeriodRow, error)
@@ -1097,6 +1096,8 @@ type Querier interface {
 	RolesListRoles(ctx context.Context, arg RolesListRolesParams) ([]Role, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
+	// That rows of statements are a payment, or that they are not.
+	SayForecastPaymentRows(ctx context.Context, arg SayForecastPaymentRowsParams) error
 	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)
 	SerialsByNumber(ctx context.Context, arg SerialsByNumberParams) ([]SerialsByNumberRow, error)
 	SerialsFound(ctx context.Context, arg SerialsFoundParams) error

@@ -149,8 +149,8 @@ func (p *Pages) weeksBefore(ctx context.Context, tx pgx.Tx, companyID, scenarioI
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range bank.unbooked { // but not those that show a payment, which counts as such
-			if !row.used && !row.Day.Before(week.From) {
+		for _, row := range bank.unbooked() { // but not those that show a payment, which counts as such
+			if !row.explained() && !row.Day.Before(week.From) {
 				if err := add(groupUnbooked, row.Currency, amountOf(row.Cents), true); err != nil {
 					return nil, err
 				}

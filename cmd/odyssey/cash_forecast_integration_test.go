@@ -91,9 +91,9 @@ func (w *forecastSuite) bill(total string, due int) int64 {
 }
 
 // stated is a row of a statement that waits for somebody; recorded an entry of the program itself.
-func (w *forecastSuite) stated(amount string, day int) {
+func (w *forecastSuite) stated(amount string, day int) string {
 	run := w.id(`INSERT INTO statement_import_runs(company_id,bank_account_id,filename,content_hash) VALUES($1,$2,'x.csv',$3) RETURNING id`, w.company, w.bank, uuid.NewString())
-	w.exec(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status,import_run_id) VALUES($1,CURRENT_DATE+$2::int,$3::numeric,'row','PENDING',$4)`, w.bank, day, amount, run)
+	return w.text(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status,import_run_id) VALUES($1,CURRENT_DATE+$2::int,$3::numeric,'row','PENDING',$4) RETURNING id::text`, w.bank, day, amount, run)
 }
 
 func (w *forecastSuite) recorded(amount string, day int) {

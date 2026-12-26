@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -43,15 +46,45 @@ func (w *forecastSuite) supplied(amount string, day int) string {
 }
 
 // booked is a row of a statement that somebody has booked to an account.
-func (w *forecastSuite) booked(amount string, day int, account int64) {
-	w.stated(amount, day)
+func (w *forecastSuite) booked(amount string, day int, account int64) string {
+	row := w.stated(amount, day)
 	entry := w.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,company_id) SELECT MAX(id),CURRENT_DATE,'FINANCE.BANKING','x',$1 FROM periods RETURNING id`, w.company)
 	w.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,-$4::numeric,0),($1,$3,0,-$4::numeric)`, entry, account, w.ledger, amount)
-	w.exec(`UPDATE bank_transactions SET status='CLEARED',gl_journal_id=$2 WHERE id=(SELECT id FROM bank_transactions WHERE bank_account_id=$1 AND import_run_id IS NOT NULL ORDER BY created_at DESC,import_run_id DESC LIMIT 1)`, w.bank, entry)
+	w.exec(`UPDATE bank_transactions SET status='CLEARED',gl_journal_id=$2 WHERE id=$1`, row, entry)
+	return row
 }
 
 func (w *forecastSuite) account(name, kind string) int64 {
 	return w.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,$2,$3,$4) RETURNING id`, name+w.suffix[8:], name, kind, w.company)
+}
+
+const paymentsPath = forecastPath + "/payments"
+
+var (
+	asSeen   = regexp.MustCompile(`name="as_seen" value="([^"]*)"`)
+	shownRow = regexp.MustCompile(`name="shown" value="([^"]*)"`)
+)
+
+// form is the page of a payment as somebody fills it in: with an answer, and boxes at some rows.
+func (w *forecastSuite) form(c *sweepClient, payment, answer string, rows ...string) url.Values {
+	w.t.Helper()
+	page := c.do(http.MethodGet, paymentsPath+"?payment="+payment, nil, nil)
+	require.Equal(w.t, http.StatusOK, page.Code)
+	seen := asSeen.FindStringSubmatch(page.Body.String())
+	require.Len(w.t, seen, 2)
+	form := url.Values{"payment": {payment}, "answer": {answer}, "row": rows, "as_seen": {seen[1]}}
+	for _, row := range shownRow.FindAllStringSubmatch(page.Body.String(), -1) {
+		form.Add("shown", row[1])
+	}
+	return form
+}
+
+// says sends it, and returns the page after it.
+func (w *forecastSuite) says(payment, answer string, rows ...string) string {
+	w.t.Helper()
+	_, said := w.c.tell(paymentsPath, w.form(w.c, payment, answer, rows...))
+	require.Contains(w.t, said, "Recorded")
+	return said
 }
 
 // each makes a company for a case, with 100,000 on its bank account.
@@ -86,27 +119,17 @@ func TestAPaymentLeavesTheBalanceOnce(t *testing.T) {
 		w.stated("-5000", -1)
 		opening("90000", "the bill was paid once")
 	})
-	eachForecast(t, "a row that came late", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
-		// The row belongs to the older payment, although only the younger one can still be taken off.
-		w.supplied("700", -35)
-		w.supplied("700", -20)
-		w.stated("-700", -19)
-		opening("98600", "one row is one payment")
-	})
 	eachForecast(t, "one row for each employee", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
 		payable := w.account("PAYABLE", "LIABILITY")
 		w.exec(`INSERT INTO payroll_account_mappings(company_id,mapping_type,account_id) VALUES($1,'PAYROLL_PAYABLE',$2)`, w.company, payable)
 		w.paid(w.payroll(-3, 300, 300, 300), -3)
 		opening("99100", "not on the statement yet")
 		w.booked("-300", -3, payable)
-		opening("98800", "one of three can be anything")
 		w.booked("-300", -2, payable)
-		opening("99100", "two of three are there, and the third is on its way")
-		require.Equal(t, "0 -300 committed", w.lines("UNSEEN_PAYMENT"))
+		opening("98500", "two of three can be anything")
 		w.booked("-300", -2, payable)
 		opening("99100", "all are there")
 		require.Empty(t, w.lines("UNSEEN_PAYMENT"))
-		require.Empty(t, w.remark("ASSUMED"))
 	})
 	eachForecast(t, "claims that were paid together", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
 		payable, one, two := w.account("CLAIMS", "LIABILITY"), w.employee(w.company, "One"), w.employee(w.company, "Two")
@@ -123,74 +146,149 @@ func TestAPaymentLeavesTheBalanceOnce(t *testing.T) {
 		opening("99900", "a transfer for each employee")
 		require.Empty(t, w.lines("UNSEEN_PAYMENT"))
 	})
-	eachForecast(t, "transfers of unknown amounts", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
-		w.supplied("1000", -4)
-		w.stated("-250", -3)
-		w.stated("-750", -3)
-		opening("99000", "all that left on a day is the payment")
-		w.supplied("600", -4)
-		w.stated("-200", -2)
-		w.stated("-10", -2)
-		w.stated("-200", -2)
-		w.stated("-200", -2)
-		opening("98390", "three equal rows, and a fee")
+	eachForecast(t, "rows of a day that come to the same", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		w.supplied("1000", 0)
+		w.stated("-400", -3)
+		w.stated("-600", -3)
+		opening("98000", "they are other money")
 	})
-	eachForecast(t, "somebody knows better", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+	eachForecast(t, "rows before a payroll", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		w.paid(w.payroll(0, 5000, 5000, 5000), 0)
+		w.stated("-5000", -3)
+		w.stated("-5000", -2)
+		opening("75000", "10,000 have left, and the 15,000 of today are not on the statement")
+		require.Equal(t, "0 -15000 committed", w.lines("UNSEEN_PAYMENT"))
+	})
+	eachForecast(t, "the same every four days", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		for n := range 31 {
+			if w.supplied("1000", -4*n); n > 0 {
+				w.stated("-1000", -4*n)
+			}
+		}
+		opening("69000", "30 have left, and that of today is not on the statement")
+		require.Equal(t, "0 -1000 committed", w.lines("UNSEEN_PAYMENT"))
+	})
+}
+
+// TestSomebodyLinksAPaymentToItsRows: what the program cannot tell is taken off and named, until somebody chooses the
+// rows of the statement that are the payment.
+func TestSomebodyLinksAPaymentToItsRows(t *testing.T) {
+	eachForecast(t, "rows of other amounts", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
 		other, _, _ := w.httpSuite.company("B")
 		w.httpSuite.user("viewer", w.company, "finance.forecast.view")
 		w.httpSuite.user("elsewhere", other, "finance.forecast.manage")
-		viewer, elsewhere := w.signIn("viewer"), w.signIn("elsewhere")
-		const page = forecastPath + "/payments"
-		say := func(c *sweepClient, payment, answer string) (int, string) {
-			return c.tell(page, url.Values{"payment": {payment}, "answer": {answer}})
-		}
+		viewer, elsewhere, clerk := w.signIn("viewer"), w.signIn("elsewhere"), (*sweepClient)(nil)
+		look := func(c *sweepClient, path string) string { return c.do(http.MethodGet, path, nil, nil).Body.String() }
 
-		// It left on two days in amounts that nobody has recorded.
 		key := w.paid(w.payroll(-3, 900), -3)
-		w.stated("-450", -3)
-		w.stated("-450", -1)
-		opening("98200", "the program cannot tell, and says so")
+		one, two, fee := w.stated("-450", -3), w.stated("-450", -1), w.stated("-7", -1)
+		opening("98193", "the program cannot tell, and says so")
 		require.Equal(t, "1 -900.00", w.remark("UNSEEN"))
-		require.Contains(t, w.c.do(http.MethodGet, forecastPath, nil, nil).Body.String(), `href="`+page+`"`)
-		require.Contains(t, w.c.do(http.MethodGet, page, nil, nil).Body.String(), "It is on the statement")
-		require.NotContains(t, viewer.do(http.MethodGet, page, nil, nil).Body.String(), `action="`+page+`"`)
-		require.Equal(t, http.StatusForbidden, viewer.do(http.MethodPost, page, url.Values{"payment": {key}, "answer": {"yes"}}, nil).Code)
-		require.Equal(t, http.StatusNotFound, elsewhere.do(http.MethodPost, page, url.Values{"payment": {key}, "answer": {"yes"}}, nil).Code)
-		require.NotContains(t, elsewhere.do(http.MethodGet, page, nil, nil).Body.String(), key)
-		code, said := say(w.c, key, "yes")
-		require.Equal(t, http.StatusSeeOther, code)
-		require.Contains(t, said, "Recorded")
-		require.Contains(t, said, "treasurer")
-		require.Contains(t, w.c.do(http.MethodGet, forecastPath, nil, nil).Body.String(), "or somebody said something about a payment")
-		opening("99100", "it is there")
-		require.Equal(t, "1 -900.00", w.remark("SAID"))
-		_, said = say(w.c, key, "no")
-		require.Contains(t, said, "changed since you opened")
-		_, said = say(w.c, key, "undo")
-		require.Contains(t, said, "Recorded")
-		opening("98200", "taken back")
-		_, said = say(w.c, key, "undo")
-		require.Contains(t, said, "changed since you opened")
-		require.Equal(t, "create yes, delete undo", w.text(`SELECT STRING_AGG(action||' '||(meta->>'answer'),', ' ORDER BY id) FROM audit_logs WHERE entity='forecast_payment_answer' AND company_id=$1`, w.company))
+		require.Contains(t, look(w.c, forecastPath), `href="`+paymentsPath+`"`)
+		require.Contains(t, look(w.c, paymentsPath), "3 other rows of other amounts")
 
-		// A payroll that is recorded again is another payment.
-		say(w.c, key, "yes")
+		// Who only looks at the forecast does not see the rows, and others see nothing at all.
+		require.NotContains(t, look(viewer, paymentsPath)+look(viewer, paymentsPath+"?payment="+key), one)
+		form := w.form(w.c, key, "link", one, two)
+		require.Equal(t, http.StatusForbidden, viewer.do(http.MethodPost, paymentsPath, form, nil).Code)
+		require.Equal(t, http.StatusNotFound, elsewhere.do(http.MethodPost, paymentsPath, form, nil).Code)
+		require.Equal(t, http.StatusNotFound, elsewhere.do(http.MethodGet, paymentsPath+"?payment="+key, nil, nil).Code)
+		require.NotContains(t, look(elsewhere, paymentsPath), key)
+		foreign := w.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Theirs','T'||$2,'IDR',$3) RETURNING id`, other, w.suffix, w.ledger)
+		theirs := w.text(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status) VALUES($1,CURRENT_DATE,-900,'row','PENDING') RETURNING id::text`, foreign)
+		_, said := w.c.tell(paymentsPath, w.form(w.c, key, "link", theirs))
+		require.Contains(t, said, "changed since you opened")
+		_, said = w.c.tell(paymentsPath, w.form(w.c, key, "link"))
+		require.Contains(t, said, "Choose the rows that are this payment")
+
+		// One of them, and then both.
+		said = w.says(key, "link", one)
+		require.Contains(t, said, "Linked in part")
+		require.Contains(t, said, "treasurer")
+		require.Contains(t, look(w.c, forecastPath), "or somebody said something about a payment")
+		opening("98643", "the rest is still taken off")
+		_, said = w.c.tell(paymentsPath, form)
+		require.Contains(t, said, "changed since you opened", "that page was of before")
+		w.says(key, "link", one, two)
+		opening("99093", "it has left once, and the fee is another payment")
+		require.NotContains(t, look(w.c, paymentsPath), "Not found")
+		w.says(key, "link", two)
+		opening("98643", "a box that is empty is no link any more")
+		w.says(key, "undo")
+		opening("98193", "taken back")
+		require.Equal(t, "update link 1, update link 2, update link 1, delete undo 0", w.text(`SELECT STRING_AGG(action||' '||(meta->>'answer')||' '||COALESCE(JSONB_ARRAY_LENGTH(NULLIF(meta->'rows','null')),0),', ' ORDER BY id) FROM audit_logs WHERE entity='forecast_payment_rows' AND company_id=$1`, w.company))
+		require.NotEmpty(t, fee)
+
+		// The import of the rows is undone.
+		w.says(key, "link", one, two)
+		w.stated("-1", 0)
+		_, clerk = w.everything("clerk", w.company)
+		for _, row := range []string{one, two, fee} {
+			w.exec(`UPDATE statement_import_runs SET imported_by=$2 WHERE id=(SELECT import_run_id FROM bank_transactions WHERE id=$1)`, row, w.user)
+			_, said = clerk.tell(w.text(`SELECT '/finance/banking/imports/'||import_run_id||'/undo' FROM bank_transactions WHERE id=$1`, row), nil)
+			require.Contains(t, said, "Import undone")
+		}
+		opening("99099", "the payment is not on the statement any more")
+		require.Contains(t, look(w.c, paymentsPath), "The row is gone")
+
+		// Its link ends when a row is not reconciled any more, and when the payment is undone.
+		again := w.stated("-900", -20)
+		_, said = clerk.tell("/finance/banking/transactions/"+again+"/reconcile", nil)
+		require.NotContains(t, said, `role="alert"`)
+		opening("98199", "too far from the payment")
+		w.says(key, "link", again)
+		require.NotContains(t, look(w.c, paymentsPath), "The row is gone", "what was said now takes its place")
+		opening("99099", "linked")
+		clerk.tell("/finance/banking/transactions/"+again+"/unreconcile", nil)
+		opening("98199", "nobody knows again")
+		require.Contains(t, look(w.c, paymentsPath), "not booked or reconciled any more")
+		w.says(key, "link", again)
 		w.exec(`UPDATE payroll_payments SET undone_at=NOW(),undone_by=$2,undone_reason='x' WHERE id=SPLIT_PART($1,':',2)::bigint`, key, w.user)
+		require.Contains(t, look(w.c, paymentsPath), "The payment was undone")
 		w.paid(w.id(`SELECT run_id FROM payroll_payments WHERE id=SPLIT_PART($1,':',2)::bigint`, key), -3)
-		opening("98200", "nobody has said anything about this one")
+		opening("98199", "a payroll that is recorded again is another payment")
+		_, said = w.c.tell(paymentsPath, url.Values{"payment": {key}, "answer": {"undo"}})
+		require.NotContains(t, said, "The payment was undone")
+	})
+	eachForecast(t, "none of these", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		key := w.supplied("5000", -2)
+		w.stated("-5000", -1)
+		opening("95000", "taken for the payment")
+		require.Contains(t, w.says(key, "none"), "Tidak ada / No")
+		opening("90000", "it was the rent")
+		w.stated("-5000", 0)
+		opening("90000", "its own row has come, of which nobody has said anything")
+		require.Empty(t, w.lines("UNSEEN_PAYMENT"))
+	})
+	eachForecast(t, "the row of the second", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		first, second := w.supplied("5000", -3), w.supplied("5000", -2)
+		row := w.stated("-5000", -3)
+		opening("90000", "one row is one payment")
+		left := func() string {
+			return w.text(`SELECT STRING_AGG(l.source_ref,',') FROM forecast_source_lines l WHERE l.run_id=(SELECT MAX(id) FROM forecast_runs WHERE company_id=$1) AND l.source_type='UNSEEN_PAYMENT'`, w.company)
+		}
+		require.Equal(t, strings.Replace(second, "supplier", "ap-payment", 1), left())
+		w.says(second, "link", row)
+		opening("90000", "and is not that of the first any more")
+		require.Equal(t, strings.Replace(first, "supplier", "ap-payment", 1), left())
 	})
 	eachForecast(t, "a row that was booked as something else", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
 		key := w.supplied("5000", -2)
-		w.booked("-5000", -1, w.account("RENT", "EXPENSE"))
-		opening("95000", "taken for the payment")
-		require.Equal(t, "1 -5000.00", w.remark("ASSUMED"))
-		w.stated("-5000", 0)
-		opening("90000", "a row that nobody has explained is the better one")
-		require.Empty(t, w.remark("ASSUMED"))
-		w.exec(`DELETE FROM bank_transactions WHERE bank_account_id=$1 AND status='PENDING'`, w.bank)
-		_, said := w.c.tell(forecastPath+"/payments", url.Values{"payment": {key}, "answer": {"no"}})
-		require.Contains(t, said, "Recorded")
-		opening("90000", "it was the rent")
+		row := w.booked("-5000", -1, w.account("RENT", "EXPENSE"))
+		opening("90000", "the books say that it is the rent")
+		require.Contains(t, w.c.do(http.MethodGet, paymentsPath, nil, nil).Body.String(), "booked as something else")
+		w.says(key, "link", row)
+		opening("95000", "somebody knows better")
+	})
+	eachForecast(t, "one row for two payments", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		one, two, three := w.supplied("900", -2), w.supplied("600", -2), w.supplied("100", -2)
+		row := w.stated("-1500", -1)
+		opening("96900", "the bank took two of them out together")
+		w.says(one, "link", row)
+		w.says(two, "link", row)
+		opening("98400", "the third is not in it")
+		_, said := w.c.tell(paymentsPath, w.form(w.c, three, "link", row))
+		require.Contains(t, said, "changed since you opened", "nothing is left of the row")
 	})
 }
 
@@ -220,17 +318,56 @@ func TestMoneyThatMayBePaid(t *testing.T) {
 		w.stated(amount, 0)
 	}
 	w.refresh(main)
-	require.Equal(t, "2 -1200 probable MAYBE_PAID, 4 -960 committed PARTLY_PAID", w.lines("APPROVED_PAYROLL"))
+	require.Equal(t, "2 -1200 probable MAYBE_PAID, 4 -960 committed", w.lines("APPROVED_PAYROLL"), "one of three transfers tells nothing")
 	require.Equal(t, "0 -650 probable MAYBE_PAID", w.lines("APPROVED_PAYMENT"), "a row for each payment")
 	require.Equal(t, "0 -100 probable MAYBE_PAID", w.lines("EXPENSE_CLAIM"))
 	require.Equal(t, "5 -1950.00", w.remark("MAYBE_PAID"), "a payroll, two payments of the batch and two claims")
-	require.Contains(t, w.c.do(http.MethodGet, forecastPath+"/detail?to="+shared.BusinessToday().AddDate(0, 0, 9).Format("2006-01-02"), nil, nil).Body.String(), "May be paid in part")
 
 	// Recorded as paid, its row explains nothing else.
 	w.paid(w.id(`SELECT MIN(id) FROM payroll_runs WHERE company_id=$1`, w.company), 0)
 	w.bill("1200", 5)
 	w.refresh(main)
 	require.Equal(t, "5 -1200 committed", w.lines("POSTED_AP"))
+}
+
+// TestABatchThatIsBookedInPart: a batch that somebody confirms is booked for one supplier after the other. When one of
+// them fails, what the others got has left the bank account and is not expected again.
+func TestABatchThatIsBookedInPart(t *testing.T) {
+	w := newWithheld(t)
+	b := w.batch("IDR")
+	goods := w.bill("IDR", "500000", "0", 0)
+	_, err := b.add(goods, "300000")
+	require.NoError(t, err)
+	w.supplier = w.id(`INSERT INTO suppliers(code,name,company_id,tax_id) VALUES('S2'||$1,'Second',$2,'0123456789012345') RETURNING id`, w.suffix, w.company)
+	b.theirs = w.id(`INSERT INTO treasury_supplier_bank_accounts(company_id,supplier_id,bank_name,account_number,currency,effective_from,verification_status,hold_payments,created_by,approved_by) VALUES($1,$2,'x','3','IDR','2020-01-01','VERIFIED',FALSE,$3,$3) RETURNING id`, w.company, w.supplier, w.user)
+	services := w.bill("IDR", "1000000", "0", w.kind)
+	_, err = b.add(services, "980000")
+	require.NoError(t, err)
+	w.exec(`UPDATE treasury_payment_batches SET status='EXPORTED',exported_at=NOW() WHERE id=$1`, b.id)
+	toGo := func() (batch, invoices float64) {
+		today := shared.BusinessToday()
+		reading, err := forecasting.NewBooks(w.pool).Read(t.Context(), w.company, 0, today, today.AddDate(0, 3, 0))
+		require.NoError(t, err)
+		for _, flow := range reading.Flows {
+			amount := fx.MustDecimal(flow.Amount.Amount.String()).Float64()
+			switch flow.SourceType {
+			case forecasting.SourceTypeApprovedPayment:
+				batch += amount
+			case forecasting.SourceTypePostedAP:
+				invoices += amount
+			}
+		}
+		return batch, invoices
+	}
+	batch, invoices := toGo()
+	require.EqualValues(t, []float64{-1280000, -200000}, []float64{batch, invoices})
+
+	w.exec(`UPDATE suppliers SET tax_id='' WHERE id=$1`, w.supplier)
+	answer := w.clerk.sendAs("application/json", http.MethodPost, fmt.Sprintf("/finance/treasury/batches/%d/settle", b.id), `{}`)
+	require.Equal(t, http.StatusBadRequest, answer.Code)
+	require.Equal(t, "EXPORTED POSTED 300000.00 0.00 POSTED -", w.text(`SELECT status FROM treasury_payment_batches WHERE id=$1`, b.id)+" "+w.state(goods)+" "+w.state(services))
+	batch, invoices = toGo()
+	require.EqualValues(t, []float64{-980000, -200000}, []float64{batch, invoices})
 }
 
 // TestNothingIsLeftOutInSilence: what does not count is mentioned.

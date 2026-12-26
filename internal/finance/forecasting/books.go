@@ -22,8 +22,6 @@ const (
 	noteCredit    = "CREDIT"     // less unused money
 	noteTwice     = "TWICE"      // rows of a statement that are entries recorded before
 	noteMaybePaid = "MAYBE_PAID" // a row of the same amount waits on a statement, or one for each of its transfers
-	// notePartlyPaid is one of whose transfers some wait on a statement.
-	notePartlyPaid = "PARTLY_PAID"
 
 	remarkOldBalance   = "OLD_BALANCE"   // of an account on which nothing has moved for a week
 	remarkAccountOff   = "ACCOUNT_OFF"   // money on an account that is switched off
@@ -31,8 +29,6 @@ const (
 	remarkWaitingOut   = "WAITING_OUT"   //
 	remarkNoAccount    = "NO_ACCOUNT"    // receipts that name no bank account and are on no statement
 	remarkUnseen       = "UNSEEN"        // payments that are on no statement, taken off the balance
-	remarkAssumed      = "ASSUMED"       // payments that are taken for rows that were booked as something else
-	remarkSaid         = "SAID"          // payments of which somebody said that they are on the statement
 	remarkArrived      = "ARRIVED"       // invoices whose amount waits on a statement
 	remarkTooLate      = "TOO_LATE"      // receivables that are late for longer than the company allows
 	remarkOrderLate    = "ORDER_LATE"    // sales orders whose money should have come by now
@@ -46,7 +42,7 @@ const (
 )
 
 // remarkOrder lists them in the order in which people see them.
-var remarkOrder = []string{remarkOldBalance, remarkWaitingIn, remarkWaitingOut, noteTwice, remarkUnseen, remarkAssumed, remarkSaid, remarkNoAccount, remarkAccountOff, remarkArrived, noteMaybePaid, notePartlyPaid,
+var remarkOrder = []string{remarkOldBalance, remarkWaitingIn, remarkWaitingOut, noteTwice, remarkUnseen, remarkNoAccount, remarkAccountOff, remarkArrived, noteMaybePaid,
 	remarkTooLate, remarkOrderLate, remarkCreditIn, remarkCreditOut, remarkPurchaseLate, remarkDraftOld, remarkPayrollOld, remarkTaxOld, remarkTillOld}
 
 // Books reads the books of companies.
@@ -112,12 +108,8 @@ func (b *Books) Read(ctx context.Context, companyID, scenarioID int64, from, unt
 		if err != nil {
 			return err
 		}
-		if len(bank.free) > 0 {
-			consists, err := readParts(ctx, tx, openParts, companyID, from)
-			if err != nil {
-				return fmt.Errorf("parts of what is to be paid: %w", err)
-			}
-			bank.mark(entries, consists)
+		if err := bank.mark(entries, func() (parts, error) { return readParts(ctx, tx, openParts, companyID, from) }); err != nil {
+			return fmt.Errorf("parts of what is to be paid: %w", err)
 		}
 		reading.Flows, reading.Remarks, err = part(slices.Concat(entries, till, bank.entries(from)))
 		return err
@@ -248,10 +240,13 @@ const ordered = `(SELECT ROUND(GREATEST(l.net-GREATEST(
 			(SELECT x.id FROM ap_invoice_lines x JOIN po_lines o ON o.id=x.po_line_id WHERE o.po_id=p.id UNION SELECT x.id FROM ap_invoice_lines x JOIN grn_lines r ON r.id=x.grn_line_id JOIN grns g ON g.id=r.grn_id WHERE g.po_id=p.id)),0)),0)*l.gross/NULLIF(l.net,0),2)
 	FROM (SELECT SUM(o.qty*o.price) AS net,SUM(o.qty*o.price*(1+COALESCE(o.tax_rate,0)/100)) AS gross FROM po_lines o WHERE o.po_id=p.id) l)`
 
-// toPay are the items of batches that go out, less what the provider has paid of them already.
+// toPay are the items of batches that go out, less what a provider has paid of them already. A batch that is confirmed by
+// hand is booked for one supplier after the other, and stays as it was when one of them fails: what has the number that
+// SettleBatch of the treasury gives is booked, and nobody pays it again, also when that payment was reversed.
 const toPay = `SELECT r.id,r.batch_id,r.ap_invoice_id,r.amount-COALESCE(d.amount,0) AS amount FROM treasury_reserved_items r
 		LEFT JOIN (SELECT l.metadata->>'item_id' AS item,SUM(l.amount) AS amount FROM payment_settlement_effect_links l WHERE l.company_id=$1 AND l.link_type='settlement.ap_payment' GROUP BY 1) d ON d.item=r.id::text
-		WHERE r.company_id=$1 AND r.batch_status IN ('APPROVED','EXPORTED','PROCESSING') AND r.amount>COALESCE(d.amount,0)`
+		WHERE r.company_id=$1 AND r.batch_status IN ('APPROVED','EXPORTED','PROCESSING') AND r.amount>COALESCE(d.amount,0)
+			AND NOT EXISTS (SELECT 1 FROM treasury_payment_batch_items i JOIN ap_payments p ON p.company_id=$1 AND p.number='PAY-BATCH-'||i.batch_id||'-'||i.supplier_id WHERE i.id=r.id)`
 
 // payables are open invoices of suppliers and approved orders that are not invoiced, less the unused money at the
 // supplier. An invoice in draft counts unless something is left of its order, which counts in its place. What is withheld

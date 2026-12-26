@@ -2,6 +2,7 @@ package forecasting
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,62 +10,88 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRowsArePaymentsOnce pairs rows of statements with payments. Days count from the first of the month.
+// TestRowsArePaymentsOnce pairs rows of statements with payments: what people have said comes first, and then only what
+// can be told. Days count from the first of the month; rows and payments have their place as a name.
 func TestRowsArePaymentsOnce(t *testing.T) {
 	day := func(n int) time.Time { return time.Date(2026, 3, 1+n, 0, 0, 0, 0, time.UTC) }
 	row := func(n int, cents int64) *bankRow {
 		return &bankRow{Account: 1, Currency: "IDR", Cents: cents, Day: day(n), State: "WAITING"}
 	}
 	elsewhere := func(r *bankRow) *bankRow { r.State, r.Elsewhere = "STATED", true; return r }
+	recorded := func(r *bankRow) *bankRow { r.State = "RECORDED"; return r }
 	on := func(account int64, r *bankRow) *bankRow { r.Account = account; return r }
 	pay := func(n int, cents int64) *payment {
-		return &payment{Currency: "IDR", Cents: cents, Missing: cents, Day: day(n), Account: 1}
+		return &payment{Currency: "IDR", Cents: cents, Day: day(n), Account: 1}
 	}
-	yes, no := true, false
+	anywhere := func(p *payment) *payment { p.Account = 0; return p }
+	is := func(payment, row string) link { return link{Payment: payment, Row: row, Is: true} }
+	not := func(payment, row string) link { return link{Payment: payment, Row: row} }
+	ended := func(l link) link { l.Ended = "GONE"; return l }
 	for _, c := range []struct {
 		name     string
 		rows     []*bankRow
 		payments []*payment
-		parts    parts // by the place of the payment
-		want     string
+		parts    parts
+		said     []link
+		want     string // for each payment, what is missing and the rows
 	}{
-		{"five days before, and 31 after", []*bankRow{row(0, -1), row(36, -1)}, []*payment{pay(5, -1), pay(5, -1)}, nil, "SEEN SEEN"},
-		{"six days before, and 32 after", []*bankRow{row(0, -1), row(38, -1)}, []*payment{pay(6, -1), pay(6, -1)}, nil, "UNSEEN UNSEEN"},
-		{"a row that only the first can have", []*bankRow{row(3, -1), row(20, -1)}, []*payment{pay(4, -1), pay(19, -1)}, nil, "SEEN SEEN"},
-		{"an entry that was recorded before has its own row", []*bankRow{{Account: 1, Currency: "IDR", Cents: -1, Day: day(2), State: "RECORDED"}, row(3, -1)}, []*payment{pay(3, -1)}, nil, "UNSEEN"},
-		{"another currency", []*bankRow{{Account: 1, Currency: "USD", Cents: -1, Day: day(1), State: "WAITING"}}, []*payment{pay(1, -1)}, nil, "UNSEEN"},
-		{"money in is no payment", []*bankRow{row(1, 1)}, []*payment{pay(1, -1)}, nil, "UNSEEN"},
-		{"another account", []*bankRow{on(2, row(1, -1))}, []*payment{pay(1, -1)}, nil, "ASSUMED"},
-		{"the better row first", []*bankRow{elsewhere(row(1, -1)), row(2, -1)}, []*payment{pay(1, -1)}, nil, "SEEN"},
-		{"the same transfers for two payments", []*bankRow{row(1, -3), row(1, -4), row(2, -3)}, []*payment{pay(1, -7), pay(2, -7)}, parts{"0": {1: {3, 4}}, "1": {1: {3, 4}}}, "SEEN UNSEEN"},
-		{"most transfers", []*bankRow{row(1, -3), row(2, -4)}, []*payment{pay(1, -12)}, parts{"0": {1: {3, 4, 5}}}, "PARTLY -5"},
-		{"most transfers, and a row that is something else", []*bankRow{row(1, -3), row(2, -4), elsewhere(row(2, -5))}, []*payment{pay(1, -12)}, parts{"0": {1: {3, 4, 5}}}, "PARTLY -5"},
-		{"all transfers, booked as something else", []*bankRow{elsewhere(row(1, -3)), elsewhere(row(2, -4))}, []*payment{pay(1, -7)}, parts{"0": {1: {3, 4}}}, "ASSUMED"},
-		{"half of them", []*bankRow{row(1, -3)}, []*payment{pay(1, -7)}, parts{"0": {1: {3, 4}}}, "UNSEEN"},
-		{"the second way", []*bankRow{row(1, -3), row(2, -4)}, []*payment{pay(1, -7)}, parts{"0": {1: {7}, 2: {3, 4}}}, "SEEN"},
-		{"parts that are not all of it", []*bankRow{row(1, -3), row(2, -4)}, []*payment{pay(1, -9)}, parts{"0": {1: {3, 4}}}, "UNSEEN"},
-		{"all of a day", []*bankRow{row(1, -3), row(1, -4), row(1, 5)}, []*payment{pay(1, -7)}, nil, "SEEN"},
-		{"what somebody booked is not of the day", []*bankRow{row(1, -3), row(1, -4), elsewhere(row(1, -9))}, []*payment{pay(1, -7)}, nil, "SEEN"},
-		{"two days", []*bankRow{row(1, -3), row(2, -4)}, []*payment{pay(1, -7)}, nil, "UNSEEN"},
-		{"equal rows among others", []*bankRow{row(1, -3), row(1, -8), row(1, -3)}, []*payment{pay(1, -6)}, nil, "SEEN"},
-		{"what somebody said", []*bankRow{row(1, -1)}, []*payment{{Currency: "IDR", Cents: -1, Missing: -1, Day: day(1), Said: &no}, {Currency: "IDR", Cents: -2, Missing: -2, Day: day(1), Said: &yes}, pay(1, -1)}, nil, "NO YES SEEN"},
+		{"five days before, and 31 after", []*bankRow{row(0, -1), row(36, -1)}, []*payment{pay(5, -1), pay(5, -1)}, nil, nil, "0:0 0:1"},
+		{"six days before, and 32 after", []*bankRow{row(0, -1), row(38, -1)}, []*payment{pay(6, -1), pay(6, -1)}, nil, nil, "-1 -1"},
+		{"the nearest day", []*bankRow{row(1, -1), row(12, -1)}, []*payment{pay(1, -1), pay(11, -1)}, nil, nil, "0:0 0:1"},
+		{"of two, the one after it", []*bankRow{row(3, -1), row(7, -1)}, []*payment{pay(5, -1)}, nil, nil, "0:1"},
+		{"a row goes to the payment that is nearest", []*bankRow{row(10, -1)}, []*payment{pay(1, -1), pay(9, -1)}, nil, nil, "-1 0:0"},
+		{"an entry that was recorded before has its own row", []*bankRow{recorded(row(2, -1)), row(3, -1)}, []*payment{pay(3, -1)}, nil, nil, "-1"},
+		{"another currency", []*bankRow{{Account: 1, Currency: "USD", Cents: -1, Day: day(1), State: "WAITING"}}, []*payment{pay(1, -1)}, nil, nil, "-1"},
+		{"money in is no payment", []*bankRow{row(1, 1)}, []*payment{pay(1, -1)}, nil, nil, "-1"},
+		{"another account", []*bankRow{on(2, row(1, -1)), on(2, row(1, -2))}, []*payment{pay(1, -1), anywhere(pay(1, -2))}, nil, nil, "-1 0:1"},
+		{"booked as something else", []*bankRow{elsewhere(row(1, -1))}, []*payment{pay(1, -1)}, nil, nil, "-1"},
+		{"every transfer", []*bankRow{row(1, -3), row(6, -4), row(2, -3)}, []*payment{pay(1, -7), pay(2, -7)}, parts{"0": {1: {3, 4}}, "1": {1: {3, 4}}}, nil, "0:0,1 -7"},
+		{"every transfer, but one too late", []*bankRow{row(1, -3), row(7, -4)}, []*payment{pay(1, -7)}, parts{"0": {1: {3, 4}}}, nil, "-7"},
+		{"every transfer, but one booked as something else", []*bankRow{row(1, -3), elsewhere(row(1, -4))}, []*payment{pay(1, -7)}, parts{"0": {1: {3, 4}}}, nil, "-7"},
+		{"most transfers", []*bankRow{row(1, -3), row(2, -4)}, []*payment{pay(1, -12)}, parts{"0": {1: {3, 4, 5}}}, nil, "-12"},
+		{"the second way", []*bankRow{row(1, -3), row(2, -4)}, []*payment{pay(1, -7)}, parts{"0": {1: {7}, 2: {3, 4}}}, nil, "0:0,1"},
+		{"parts that are not all of it", []*bankRow{row(1, -3), row(2, -4)}, []*payment{pay(1, -9)}, parts{"0": {1: {3, 4}}}, nil, "-9"},
+		{"all of a day", []*bankRow{row(1, -3), row(1, -4)}, []*payment{pay(1, -7)}, nil, nil, "-7"},
+
+		{"linked before it is matched", []*bankRow{row(1, -5)}, []*payment{pay(1, -5), pay(3, -5)}, nil, []link{is("1", "0")}, "-5 0:0"},
+		{"linked to what the program does not take", []*bankRow{on(2, elsewhere(row(30, -5)))}, []*payment{pay(1, -5)}, nil, []link{is("0", "0")}, "0:0"},
+		{"linked before it is an entry", []*bankRow{recorded(row(1, -5)), row(1, -5)}, []*payment{pay(1, -5)}, nil, []link{is("0", "1")}, "0:1"},
+		{"a part of it", []*bankRow{row(1, -3), row(1, -9)}, []*payment{pay(1, -9)}, nil, []link{is("0", "0")}, "-6:0"},
+		{"one row for two payments, with a fee", []*bankRow{row(1, -10)}, []*payment{pay(1, -5), pay(1, -4)}, nil, []link{is("0", "0"), is("1", "0")}, "0:0 0:0"},
+		{"a row is never more than its amount", []*bankRow{row(1, -7)}, []*payment{pay(1, -5), pay(1, -5)}, nil, []link{is("0", "0"), is("1", "0")}, "0:0 -3:0"},
+		{"not this one", []*bankRow{row(1, -5), row(9, -5)}, []*payment{pay(1, -5)}, nil, []link{not("0", "0")}, "0:1"},
+		{"not this one, also as a transfer", []*bankRow{row(1, -3), row(1, -4)}, []*payment{pay(1, -7)}, parts{"0": {1: {3, 4}}}, []link{not("0", "1")}, "-7"},
+		{"a link that has ended", []*bankRow{row(1, -3)}, []*payment{pay(1, -5)}, nil, []link{ended(is("0", "0"))}, "-5"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			for i, r := range c.rows {
+				r.ID = fmt.Sprint(i)
+			}
 			for i, p := range c.payments {
 				p.Key = fmt.Sprint(i)
 			}
-			s := &statement{payments: c.payments}
-			require.NoError(t, s.match(c.rows, func() (parts, error) { return c.parts, nil }))
+			s, err := newStatement(c.rows, c.payments, c.said, func() (parts, error) { return c.parts, nil })
+			require.NoError(t, err)
 			var got []string
 			for _, p := range c.payments {
-				got = append(got, p.state())
-				if p.state() == "PARTLY" {
-					got = append(got, fmt.Sprint(p.Missing))
+				var ids []string
+				for _, r := range p.rows {
+					ids = append(ids, r.ID)
 				}
+				got = append(got, strings.TrimSuffix(fmt.Sprint(p.missing, ":", strings.Join(ids, ",")), ":"))
 			}
 			require.Equal(t, c.want, strings.Join(got, " "))
+			require.Equal(t, slices.ContainsFunc(c.said, func(l link) bool { return l.Ended != "" }), len(s.ended) > 0)
 		})
 	}
+}
+
+// TestALinkEndsWithItsPayment: a payment that was undone is not there any more.
+func TestALinkEndsWithItsPayment(t *testing.T) {
+	s, err := newStatement(nil, nil, []link{{Payment: "payroll:1", Row: "0", Is: true}, {Payment: "payroll:1", Row: "1"}}, nil)
+	require.NoError(t, err)
+	require.Len(t, s.ended, 1)
+	require.Equal(t, "UNDONE", s.ended[0].Ended)
 }
 
 // TestAmountsInHundredths: what has more digits is compared with nothing.

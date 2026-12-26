@@ -7,14 +7,15 @@ people add to that. Served by `v0.11-finance` and `full`.
 | What | Permission |
 |---|---|
 | See the forecast, what it is made of, scenarios, comparisons and exports | `finance.forecast.view` or `finance.forecast.manage` |
-| Refresh it, keep scenarios and adjustments, say what is on the statement, be told when cash runs short | `finance.forecast.manage` |
+| Refresh it, keep scenarios and adjustments, link payments to rows of the statement, be told when cash runs short | `finance.forecast.manage` |
 | Switch it on, for how many weeks, and what it assumes | `finance.automation.manage`, on `/finance/treasury/rules` |
 
 A line leads to its invoice, order, payroll, batch or bank account only for those who may open
 that page. Everybody who sees the forecast sees numbers, names and amounts of the lines. **The
 total of a payroll run is one of them: where a company has one employee, that is the salary of that
-person**, and while the statement shows all transfers of a payroll but one, so is the rest. Give
-`finance.forecast.view` only to people who may know that. Expense claims are one line, without names.
+person.** Give `finance.forecast.view` only to people who may know that. Expense claims are one line,
+without names. Who has `finance.forecast.manage` also sees money out on the statements, with its
+description, when they choose the rows of a payment; for a payroll these can be single salaries.
 
 ## Every morning
 
@@ -50,7 +51,7 @@ leave the probable part out; every balance is another one then.
 | Card money of the till | the day after it was taken | committed |
 | Supplier invoices, less payments, notes and tax that is withheld | due day, or first when late | committed |
 | Supplier invoices in draft, unless something is left of their purchase order, which counts in their place | the same | probable |
-| Approved, exported and processing [payment batches](supplier-payment-batches.md); their invoices do not count again, and what the provider has paid of them does not count | first | committed |
+| Approved, exported and processing [payment batches](supplier-payment-batches.md); their invoices do not count again, and what is paid of them does not count, also when the rest of a batch could not be booked | first | committed |
 | Approved purchase orders with their VAT, less what is invoiced | expected delivery | probable |
 | Posted payroll that is not recorded as paid | pay day | committed |
 | Payroll that waits for approval, with its PPh 21 and BPJS | pay day; see below | probable |
@@ -66,8 +67,8 @@ Where the books cannot tell, **money that goes out counts and money that comes i
   without a bank account are only mentioned.
 - A customer invoice of exactly the amount of a row that nobody has booked is taken as paid. A
   supplier invoice, payment batch, payroll, tax or the claims in that position still count, but as
-  probable, with the words that they may be paid. For a batch, a payroll and the claims, rows for each of
-  their transfers do as well; when only some of those are there, the line says so and stays as it is.
+  probable, with the words that they may be paid. For a batch, a payroll and the claims, a row for every
+  one of their transfers does as well.
 - Unused money of a customer is taken off their oldest invoices, then their orders. The same holds for our
   unused money at a supplier.
 - Payrolls, taxes, invoices in draft and card money that are more than a month late do not count, and
@@ -80,24 +81,31 @@ then look at the forecast.
 ### Payments and the statement
 
 Payroll, claims and payments that name no bank account leave the balance of the bank account alone
-until the statement comes. The forecast looks for them among the rows of statements, from five days
-before the day of the payment to 31 days after it. A row is taken for one payment only; the oldest
-payment gets the oldest row. In this order it looks for
+until the statement comes. The program matches only what can be told:
 
-1. one row of the amount,
-2. a row for each transfer: each employee of a payroll, each employee or claim of a payment of claims, each
-   invoice of a payment to a supplier,
-3. rows of one day on one account that nothing else explains and that are the amount together, or those
-   among them that have one amount,
-4. more than half of the transfers of 2: the others are taken off. With fewer, the whole payment is.
+1. a row of the same amount and currency on the bank account that the payment names, or on any if it
+   names none, from five days before the day of the payment to 31 days after it. The nearest day
+   comes first, and a row is one payment;
+2. for a payroll, or claims that were paid together, a row for every single transfer within five days of
+   that day: one for each employee, or for each claim.
 
-Rows of another bank account than the payment names, or that somebody has booked to an account that
-is not for payments (an expense, say), come last. The page then says that it **assumes** that they are the payment.
+A row that somebody has booked to an account that is not for payments (an expense, say) is never
+matched, nor are sums. **Everything else is taken off the balance and named**, and a person links it.
 
-`/finance/forecasting/payments` lists the payments of the last month with what the forecast makes of them. Where it
-is wrong, somebody with `finance.forecast.manage` says **It is on the statement** or **It is not
-on the statement**, and can undo that. What was said goes to the audit trail
-(`forecast_payment_answer`) and counts for all scenarios from the next refresh on.
+`/finance/forecasting/payments` lists the payments of the last month, with rows of the same amount that may
+be the one. Somebody with `finance.forecast.manage` opens a payment and chooses
+
+- **These rows are the payment**: one or several, of any amount, from 31 days before the payment to 31 days
+  after it. If they come to less, the rest is still taken off. A row can be chosen for several
+  payments, up to its amount, as banks take a list of transfers out as one;
+- **None of these**: the program does not match the rows on that page with this payment. Rows that
+  come later are not meant.
+
+What people have linked comes before what the program matches. A link ends when its row is gone (the
+import was undone), turns out to be an entry that was recorded before, or is not booked or
+reconciled any more, and when the payment is undone. The page says so for a month, and the payment
+is taken off again. All of this counts for all scenarios from the next refresh on, and is in the audit
+trail (`forecast_payment_rows`).
 
 ### Taxes
 
@@ -160,8 +168,8 @@ formula is text there.
   as suppliers have no days of payment here.
 - Deductions of the payroll that go to others, such as a cooperative, are not expected.
 - Refunds that a customer is promised, and unpaid claims that wait for a decision, are not expected.
-- One amount can be another payment: what is said about rows of the same amount is a guess, and
-  is therefore named. A transfer that came back is not recognised.
+- One amount can be another payment. Of equal payments that follow each other within days, a row can
+  be taken for the wrong one; choose the rows where that matters. A transfer that came back is not recognised.
 
 ## Programs
 

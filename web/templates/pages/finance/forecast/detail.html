@@ -56,5 +56,4 @@
 {{- else if eq . "WITHHELD" }}<br><span class="text-muted text-sm">Pajak yang dipotong dari pemasok / Tax withheld from the supplier</span>
 {{- else if eq . "CREDIT" }}<br><span class="text-muted text-sm">Sesudah dikurangi dana yang belum dipakai / Less unused money</span>
 {{- else if eq . "MAYBE_PAID" }}<br><span class="text-muted text-sm">Mungkin sudah dibayar: jumlah yang sama ada di mutasi bank / May be paid: the bank shows the same amount</span>
-{{- else if eq . "PARTLY_PAID" }}<br><span class="text-muted text-sm">Mungkin sebagian sudah dibayar: beberapa jumlah transfernya ada di mutasi bank / May be paid in part: the bank shows the amounts of some of its transfers</span>
 {{- else if eq . "PURCHASE_LATE" }}<br><span class="text-muted text-sm">Lama terlambat; tutup bila tidak akan datang / Long overdue; close it if it will not come</span>{{ end }}{{ end }}

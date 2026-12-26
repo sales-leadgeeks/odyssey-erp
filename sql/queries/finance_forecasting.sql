@@ -101,11 +101,15 @@ UPDATE forecast_scenarios SET updated_at = NOW() WHERE id = $1 AND company_id = 
 -- The same of what was said about a payment, which all of them read.
 UPDATE forecast_scenarios SET updated_at = NOW() WHERE company_id = $1;
 
--- name: AnswerForecastPayment :execrows
-INSERT INTO forecast_payment_answers (company_id, payment, on_statement, said_by) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING;
+-- name: SayForecastPaymentRows :exec
+-- That rows of statements are a payment, or that they are not.
+INSERT INTO forecast_payment_rows (company_id, payment, bank_transaction_id, is_payment, dealt_with, label, currency, amount, day, said_by)
+SELECT b.company_id, @payment, t.id, @is_payment, NOT (t.status = 'PENDING' AND t.gl_journal_id IS NULL), @label, b.currency, t.amount, t.date, @said_by::bigint
+FROM bank_transactions t JOIN bank_accounts b ON b.id = t.bank_account_id WHERE b.company_id = @company_id AND t.id = ANY(@bank_transactions::uuid[])
+ON CONFLICT (company_id, payment, bank_transaction_id) DO UPDATE SET is_payment = EXCLUDED.is_payment, dealt_with = EXCLUDED.dealt_with, said_by = EXCLUDED.said_by, said_at = NOW();
 
--- name: ForgetForecastPaymentAnswer :execrows
-DELETE FROM forecast_payment_answers WHERE company_id = $1 AND payment = $2;
+-- name: ForgetForecastPaymentRows :exec
+DELETE FROM forecast_payment_rows WHERE company_id = @company_id AND payment = @payment AND bank_transaction_id = ANY(@bank_transactions::uuid[]);
 
 -- name: ForecastAdjustmentList :many
 SELECT id, description, amount::text AS amount, currency, expected_date, certainty, COALESCE(every, '')::text AS every, until
