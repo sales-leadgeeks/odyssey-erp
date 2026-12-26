@@ -28,6 +28,7 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   made there after this migration needs the new right as well before the company moves to another profile.
 - After upgrading, look at `/access/duties`: it lists people who already hold duties that check each other, without a
   reason yet. Nothing is taken from them.
+- Set up the backups ([guide](guides/backup-and-restore.md)): nothing makes any until an operator has installed the timers.
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
 - A load is dispatched and delivered as a whole. Loads that an earlier release left in
   `DISPATCHED` with shipments that never started are found with
@@ -239,6 +240,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   needs a reason; a page lists who does. Access reviews can be opened for everybody, keep what was decided about, and are exported as
   CSV. Roles can be made from templates and compared. See
   [People, roles and access reviews](guides/access-administration.md#separation-of-duties).
+- Backups: `odyssey-backup` stores the database every hour, and with the documents and board packs every night, encrypted for a
+  key that is not on the server, and brings one back with a comparison of rows, files and the master key. The scripts for
+  recovery that assumed containers are gone. See [Backup and restore](guides/backup-and-restore.md).
 - A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
   provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
   [Sign-in](guides/sign-in.md#with-the-provider-only).

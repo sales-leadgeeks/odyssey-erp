@@ -399,6 +399,12 @@ From an inventory of both depth plans and the other plans against the code of `8
 Shelved, and for the owner: SMS and push (no provider chosen), an AI gateway (needs a policy for data), files for one BI tool.
 
 ## Phases 5 and 6
+
+| Id | Title | Status |
+|---|---|---|
+| BR-1 | Backup and restore for one server: hourly, daily and monthly, encrypted, compared after a restore; timers, failure email, staleness check | done (merge of `local/backup`, five reviews; `TestABackupComesBack`, `TestPeopleWorkDuringABackup`, and by hand against SeaweedFS with the standard `age` and `pg_restore` as a cross-check) |
+| BR-2 | The demonstration data names five documents and two board packs whose files nothing writes, so they do not open (found by the first backup of it) | doing (`local/demo`) |
+
 Seeded from the prompt, section 6; split into items when the phase opens. Extra
 input from the inventory:
 - Privacy service is a mock (`internal/users/privacy.go`); `internal/reporting` has no callers.

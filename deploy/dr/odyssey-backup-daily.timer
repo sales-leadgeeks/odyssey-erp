@@ -1,0 +1,10 @@
+[Unit]
+Description=Odyssey ERP: a backup of everything every night
+
+[Timer]
+OnCalendar=*-*-* 01:30:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

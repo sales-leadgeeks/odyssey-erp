@@ -1,0 +1,8 @@
+{
+  "Rules": [
+    {"ID": "hourly-7-days", "Status": "Enabled", "Filter": {"Prefix": "production/hourly/"}, "Expiration": {"Days": 7}, "NoncurrentVersionExpiration": {"NoncurrentDays": 7}},
+    {"ID": "daily-90-days", "Status": "Enabled", "Filter": {"Prefix": "production/daily/"}, "Expiration": {"Days": 90}, "NoncurrentVersionExpiration": {"NoncurrentDays": 30}},
+    {"ID": "monthly-365-days", "Status": "Enabled", "Filter": {"Prefix": "production/monthly/"}, "Expiration": {"Days": 365}, "NoncurrentVersionExpiration": {"NoncurrentDays": 30}},
+    {"ID": "unfinished-uploads", "Status": "Enabled", "Filter": {"Prefix": "production/"}, "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 2}}
+  ]
+}
