@@ -433,7 +433,7 @@ func (h *Handler) showOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	contracts, actor := h.aboutContracts(r.Context(), currentCompany(r), doc.ID), currentUser(r)
 	h.render(w, r, "pages/procurement/po_detail.html", map[string]any{"Order": doc, "Contracts": contracts, "Accepts": h.may(r, "procurement.variance.approve"), "Mine": slices.Contains(contracts.Wrote, actor),
-		"SeesContracts": h.may(r, shared.PermProcurementContractView), "SeesRequests": h.may(r, shared.PermProcurementRFQView), "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service}, http.StatusOK)
+		"SeesContracts": h.may(r, shared.PermProcurementContractView), "SeesRequests": h.may(r, shared.PermProcurementRFQView), "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service && h.may(r, h.receives())}, http.StatusOK)
 }
 
 func (h *Handler) editOrder(w http.ResponseWriter, r *http.Request) {
@@ -537,17 +537,11 @@ func (h *Handler) newReceipt(w http.ResponseWriter, r *http.Request) {
 }
 
 // setsCosts says whether somebody may say what received goods cost. Whoever only receives them does not see it either.
-func (h *Handler) setsCosts(r *http.Request) bool {
-	granted, err := h.rbac.Granted(r)
-	if err != nil {
-		h.logger.Error("permissions for a receipt", slog.Any("error", err))
-	}
-	return slices.Contains(granted, "procurement.edit")
-}
+func (h *Handler) setsCosts(r *http.Request) bool { return h.may(r, shared.PermProcurementEdit) }
 
 func (h *Handler) receiptForm(w http.ResponseWriter, r *http.Request, companyID, order int64, f form, problem error) {
 	f.template = "pages/procurement/grn_form.html"
-	f.extra = map[string]any{"Costs": h.setsCosts(r)}
+	f.extra = map[string]any{"Costs": h.setsCosts(r), "Receives": h.may(r, h.receives())}
 	if h.documentsOf != nil {
 		open, err := h.documentsOf.OpenOrders(r.Context(), companyID)
 		if err != nil {

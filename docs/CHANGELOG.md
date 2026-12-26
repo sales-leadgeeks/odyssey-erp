@@ -24,7 +24,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
 - Goods receipts have a right of their own, `procurement.receive`. Every role with `procurement.edit` gets it as well; take it
-  from those who order if somebody else receives. Under `v0.10-core` receipts go with `procurement.edit` as before.
+  from those who order if somebody else receives. Under `v0.10-core` receipts go with `procurement.edit` as before: a role that is
+  made there after this migration needs the new right as well before the company moves to another profile.
 - After upgrading, look at `/access/duties`: it lists people who already hold duties that check each other, without a
   reason yet. Nothing is taken from them.
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.

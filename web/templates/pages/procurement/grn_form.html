@@ -44,7 +44,7 @@
                 <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
             </div>
             {{ template "partials/forms/product_choices.html" .Data.Products }}
-            <button type="submit" class="btn btn--primary mt-6">Simpan / Save</button>
+            {{ if .Data.Receives }}<button type="submit" class="btn btn--primary mt-6">Simpan / Save</button>{{ else }}<p class="alert alert--info mt-6">Mencatat penerimaan memerlukan hak <code>procurement.receive</code>. / Recording a receipt takes the right <code>procurement.receive</code>.</p>{{ end }}
         </form>
         {{ else if not .Data.Orders }}<p class="card p-4">Tidak ada pesanan yang disetujui dan belum selesai / There is no approved order that is still open</p>{{ end }}
     </div>

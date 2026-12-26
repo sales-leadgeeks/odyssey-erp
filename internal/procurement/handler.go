@@ -207,7 +207,7 @@ func (h *Handler) handleListGRNs(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, r, "pages/procurement/grns_list.html", map[string]any{
 		"GRNs":    items,
-		"Returns": h.details,
+		"Returns": h.details && h.may(r, shared.PermProcurementView), "Receives": h.may(r, h.receives()),
 		"Total":   total,
 		"Limit":   limit,
 		"Offset":  offset,
@@ -323,7 +323,7 @@ func (h *Handler) grnPage(w http.ResponseWriter, r *http.Request, problem string
 		"GRN": doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
 		"Currency": doc.Currency, "Rate": doc.Rate, "Problem": problem,
 		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, h.receives()), "Costs": slices.Contains(granted, "procurement.view"), "CanCancel": h.details,
-		"PDF":       map[bool]string{true: "/report/grn/pdf?" + url.Values{"number": {doc.GRN.Number}}.Encode()}[slices.Contains(granted, shared.PermReportView)],
+		"PDF":       map[bool]string{true: "/report/grn/pdf?" + url.Values{"number": {doc.GRN.Number}}.Encode()}[slices.Contains(granted, shared.PermReportView) && slices.Contains(granted, shared.PermProcurementView)],
 		"CanReturn": h.details && doc.GRN.Status == GRNStatusPosted && doc.GRN.CompanyID != 0 && len(doc.Lines) > 0 && slices.Contains(granted, "procurement.edit"), "Returns": h.returnsOf(r, companyID, id),
 	}, status)
 }
