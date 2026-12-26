@@ -240,12 +240,12 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 				go func() { reversed <- c.do(http.MethodPost, reversal(late), form, nil).Code }()
 				f.waitForLock() // it has changed the payment, and now waits for the outbox
 				taxes := tax.NewService(tax.NewRepository(f.pool), nil)
-				go func() { recorded <- taxes.RecordAPPayment(context.Background(), late, user) }()
+				go func() { recorded <- taxes.RecordAPPayment(context.Background(), company, late, user) }()
 				time.Sleep(200 * time.Millisecond)
 				require.NoError(t, busy.Rollback(t.Context()))
 				require.Equal(t, http.StatusSeeOther, <-reversed)
 				if err := <-recorded; err != nil {
-					require.NoError(t, taxes.RecordAPPayment(t.Context(), late, user), "after %v", err)
+					require.NoError(t, taxes.RecordAPPayment(t.Context(), company, late, user), "after %v", err)
 				}
 				require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM tax_withholding_records WHERE ap_payment_id=$1`, late), "nothing is withheld with a payment that was taken back")
 				pay(bill, "500")

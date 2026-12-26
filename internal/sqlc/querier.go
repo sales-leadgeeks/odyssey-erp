@@ -15,9 +15,6 @@ type Querier interface {
 	// invoice and matching run (NULL run matches NULL), regardless of status.
 	APExceptionExists(ctx context.Context, arg APExceptionExistsParams) (bool, error)
 	APInvoiceEligibleForTreasuryPayment(ctx context.Context, arg APInvoiceEligibleForTreasuryPaymentParams) (bool, error)
-	// A payment belongs to the company of the invoice it settles; one on account
-	// belongs to the company of its supplier.
-	APPaymentInCompany(ctx context.Context, arg APPaymentInCompanyParams) (bool, error)
 	// What happened between a company and a customer, by currency: first what was open before
 	// from_date, then each invoice, payment and credit note with the balance after it.
 	ARStatement(ctx context.Context, arg ARStatementParams) ([]ARStatementRow, error)
@@ -721,6 +718,8 @@ type Querier interface {
 	// records from another company.
 	ListAPExceptionsForCompany(ctx context.Context, arg ListAPExceptionsForCompanyParams) ([]ApException, error)
 	ListAPInvoiceLines(ctx context.Context, apInvoiceID int64) ([]ListAPInvoiceLinesRow, error)
+	// A payment belongs to the company of the invoice it settles; one on account
+	// belongs to the company of its supplier.
 	ListAPInvoicePayments(ctx context.Context, apInvoiceID int64) ([]ListAPInvoicePaymentsRow, error)
 	// The release before 000151 leaves the company out, also while the new one is
 	// being rolled out; its supplier then says whose invoice it is.
@@ -925,7 +924,7 @@ type Querier interface {
 	// not been changed since. The order has moved if something else was billed for it, or goods went
 	// back; more has arrived is good news. Runs of earlier releases said less, and what was
 	// accepted under their rules, by anybody and without a reason, does not count.
-	MatchingStanding(ctx context.Context, id int64) (MatchingStandingRow, error)
+	MatchingStanding(ctx context.Context, arg MatchingStandingParams) (MatchingStandingRow, error)
 	MaxAuditNumberSuffix(ctx context.Context, arg MaxAuditNumberSuffixParams) (int64, error)
 	MaxCAPANumberSuffix(ctx context.Context, arg MaxCAPANumberSuffixParams) (int64, error)
 	// =============================================================================

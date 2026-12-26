@@ -97,7 +97,7 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 		return err
 	}
 	if s.tax != nil {
-		taxLater(ctx, "debit note", note.ID, s.tax.RecordAPDebitNote(ctx, note.ID, input.PostedBy))
+		taxLater(ctx, "debit note", note.ID, s.tax.RecordAPDebitNote(ctx, input.CompanyID, note.ID, input.PostedBy))
 	}
 	return nil
 }

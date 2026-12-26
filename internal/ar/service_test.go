@@ -672,9 +672,9 @@ func (h *arHookCounter) CancelARInvoice(context.Context, pgx.Tx, int64, int64, s
 	return nil
 }
 
-func (h *arHookCounter) RecordARCreditNote(context.Context, int64, int64) error { return nil }
+func (h *arHookCounter) RecordARCreditNote(context.Context, int64, int64, int64) error { return nil }
 
-func (h *arHookCounter) RecordARInvoice(context.Context, int64, int64) error {
+func (h *arHookCounter) RecordARInvoice(context.Context, int64, int64, int64) error {
 	h.taxes++
 	return nil
 }

@@ -11,29 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const aPPaymentInCompany = `-- name: APPaymentInCompany :one
-SELECT EXISTS (
-    SELECT 1 FROM ap_payments p
-    LEFT JOIN suppliers s ON s.id = p.supplier_id
-    LEFT JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))
-    WHERE p.id = $1 AND (i.company_id = $2::bigint OR (i.company_id IS NULL AND s.company_id = $2::bigint))
-)::boolean
-`
-
-type APPaymentInCompanyParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
-}
-
-// A payment belongs to the company of the invoice it settles; one on account
-// belongs to the company of its supplier.
-func (q *Queries) APPaymentInCompany(ctx context.Context, arg APPaymentInCompanyParams) (bool, error) {
-	row := q.db.QueryRow(ctx, aPPaymentInCompany, arg.ID, arg.CompanyID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const companyOfAPInvoice = `-- name: CompanyOfAPInvoice :one
 SELECT c.id FROM companies c WHERE c.id = (
     SELECT COALESCE(i.company_id, s.company_id) FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = $1)
@@ -611,6 +588,8 @@ type ListAPInvoicePaymentsRow struct {
 	Withheld        pgtype.Numeric `json:"withheld"`
 }
 
+// A payment belongs to the company of the invoice it settles; one on account
+// belongs to the company of its supplier.
 func (q *Queries) ListAPInvoicePayments(ctx context.Context, apInvoiceID int64) ([]ListAPInvoicePaymentsRow, error) {
 	rows, err := q.db.Query(ctx, listAPInvoicePayments, apInvoiceID)
 	if err != nil {

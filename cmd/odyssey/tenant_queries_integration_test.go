@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
 )
 
@@ -44,6 +46,7 @@ type ownedLookup struct {
 	name, table string
 	where       string // of the record to take, when not every one will do
 	insert      string // makes a record when the demo data has none
+	prepare     string // what else the record needs, and keeps
 	call        func(ctx context.Context, company, id int64) error
 	changes     bool   // the record
 	silent      string // why it is no error that nothing has changed
@@ -80,6 +83,10 @@ func TestRealisticRecordsAreFoundInTheirCompanyOnly(t *testing.T) {
 	for _, c := range ownedLookups(pool) {
 		t.Run(strings.ReplaceAll(c.name, " ", "_"), func(t *testing.T) {
 			var id, owner, other int64
+			if c.prepare != "" {
+				_, err := pool.Exec(ctx, c.prepare)
+				require.NoError(t, err)
+			}
 			record := `SELECT id, company_id FROM ` + c.table + ` WHERE company_id IS NOT NULL`
 			if c.where != "" {
 				record += ` AND ` + c.where
@@ -128,6 +135,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		purchaseLookups(pool),
 		deliveryLookups(pool),
 		receivableLookups(pool),
+		taxLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -391,6 +399,8 @@ func payableLookups(pool *pgxpool.Pool) []ownedLookup {
 	return []ownedLookup{
 		{name: "invoice of a supplier", table: "ap_invoices", call: found(r.GetAPInvoice)},
 		{name: "invoice of a supplier with its lines", table: "ap_invoices", call: found(r.GetAPInvoiceWithDetails)},
+		{name: "payment to a supplier", table: "ap_payments", call: found(r.GetAPPaymentWithDetails)},
+		{name: "standing of an invoice", table: "ap_invoices", where: "EXISTS (SELECT 1 FROM ap_matching_runs m WHERE m.ap_invoice_id = ap_invoices.id)", prepare: `INSERT INTO ap_matching_runs(ap_invoice_id, status, invoice_total, action_recommended) SELECT id, 'MATCHED', total, 'POST' FROM ap_invoices ORDER BY id LIMIT 1`, call: some(r.Standing)},
 		{name: "invoice of a supplier posted", table: "ap_invoices", insert: supplierInvoice, where: "status = 'DRAFT'", changes: true, call: inTx(func(ctx context.Context, tx ap.TxRepository, company, id int64) error {
 			return tx.PostAPInvoice(ctx, ap.PostAPInvoiceInput{CompanyID: company, InvoiceID: id, PostedBy: 1})
 		})},
@@ -514,6 +524,43 @@ func receivableLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "credit note void", table: "ar_credit_notes", where: "status = 'DRAFT'", insert: draft, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.VoidARCreditNote(ctx, company, id, 1, "suite")
 		}},
+	}
+}
+
+func taxLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := tax.NewRepository(pool)
+	// A document that is found may still lack a setting.
+	recorded := func(capture func(ctx context.Context, company, id, actor int64) (tax.Document, error)) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			if _, err := capture(ctx, company, id, 1); err != nil && !errors.Is(err, tax.ErrConfiguration) {
+				return err
+			}
+			return nil
+		}
+	}
+	const (
+		note   = `INSERT INTO ap_debit_notes(number, supplier_id, ap_invoice_id, currency, reason, subtotal, tax_amount, total, status, created_by) SELECT 'SUITE', supplier_id, id, currency, 'suite', 1, 0, 1, 'POSTED', 1 FROM ap_invoices LIMIT 1`
+		credit = `INSERT INTO ar_credit_notes(number, customer_id, ar_invoice_id, currency, reason, subtotal, tax_amount, total, status, created_by) SELECT 'SUITE', customer_id, id, currency, 'suite', 1, 0, 1, 'POSTED', 1 FROM ar_invoices LIMIT 1`
+	)
+	sale := `WITH terminal AS (INSERT INTO pos_terminals(company_id, code, name) SELECT id, 'SUITE' || gen_random_uuid(), 'suite' FROM companies ORDER BY id LIMIT 1 RETURNING id, company_id),
+		session AS (INSERT INTO pos_sessions(company_id, terminal_id, cashier_id) SELECT company_id, id, 1 FROM terminal RETURNING id, company_id),
+		ticket AS (INSERT INTO pos_tickets(company_id, session_id, number, status, completed_at, created_by) SELECT company_id, id, 'SUITE' || gen_random_uuid(), 'REFUNDED', NOW(), 1 FROM session RETURNING id, session_id),
+		line AS (INSERT INTO pos_ticket_lines(ticket_id, product_id, quantity, unit_price) SELECT t.id, (SELECT MIN(id) FROM products), 1, 100 FROM ticket t RETURNING id),
+		refund AS (INSERT INTO pos_refunds(ticket_id, session_id, cash_amount, reason, created_by) SELECT id, session_id, 100, 'suite', 1 FROM ticket RETURNING id)
+		INSERT INTO pos_refund_lines(refund_id, ticket_line_id, quantity, amount, tax_amount) SELECT refund.id, line.id, 1, 100, 0 FROM refund, line`
+	return []ownedLookup{
+		{name: "tax of an invoice", table: "ar_invoices", where: "status = 'POSTED'", call: recorded(r.CaptureARInvoice)},
+		{name: "tax of a credit note", table: "ar_credit_notes", where: "status = 'POSTED'", insert: credit, call: recorded(r.CaptureARCreditNote)},
+		{name: "tax of an invoice of a supplier", table: "ap_invoices", where: "status = 'POSTED'", call: recorded(r.CaptureAPInvoice)},
+		{name: "tax of a debit note", table: "ap_debit_notes", where: "status = 'POSTED'", insert: note, call: recorded(r.CaptureAPDebitNote)},
+		{name: "tax of a refund at the till", table: "pos_tickets", where: "EXISTS (SELECT 1 FROM pos_refunds f WHERE f.ticket_id = pos_tickets.id)", prepare: sale, call: recorded(func(ctx context.Context, company, id, actor int64) (tax.Document, error) {
+			var refund int64
+			if err := pool.QueryRow(ctx, `SELECT id FROM pos_refunds WHERE ticket_id = $1`, id).Scan(&refund); err != nil {
+				return tax.Document{}, err
+			}
+			return r.CaptureRefund(ctx, company, refund, actor)
+		})},
+		{name: "tax of a sale at the till", table: "pos_tickets", where: "completed_at IS NOT NULL AND status IN ('COMPLETED', 'REFUNDED')", prepare: sale, call: recorded(r.CaptureTicket)},
 	}
 }
 

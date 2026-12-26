@@ -33,31 +33,31 @@ type fakeStore struct {
 	built     bool
 }
 
-func (f *fakeStore) CaptureARInvoice(context.Context, int64, int64) (Document, error) {
+func (f *fakeStore) CaptureARInvoice(context.Context, int64, int64, int64) (Document, error) {
 	f.captured = append(f.captured, "AR_INVOICE")
 	return Document{}, nil
 }
-func (f *fakeStore) CaptureARCreditNote(context.Context, int64, int64) (Document, error) {
+func (f *fakeStore) CaptureARCreditNote(context.Context, int64, int64, int64) (Document, error) {
 	f.captured = append(f.captured, "AR_CREDIT_NOTE")
 	return Document{}, nil
 }
-func (f *fakeStore) CaptureAPInvoice(context.Context, int64, int64) (Document, error) {
+func (f *fakeStore) CaptureAPInvoice(context.Context, int64, int64, int64) (Document, error) {
 	f.captured = append(f.captured, "AP_INVOICE")
 	return Document{}, nil
 }
-func (f *fakeStore) CaptureTicket(context.Context, int64, int64) (Document, error) {
+func (f *fakeStore) CaptureTicket(context.Context, int64, int64, int64) (Document, error) {
 	return Document{}, nil
 }
-func (f *fakeStore) CaptureRefund(context.Context, int64, int64) (Document, error) {
+func (f *fakeStore) CaptureRefund(context.Context, int64, int64, int64) (Document, error) {
 	return Document{}, nil
 }
 func (f *fakeStore) QueueTickets(context.Context, int64, int64, int64) error        { return nil }
 func (f *fakeStore) RetailSales(context.Context, int64, int64) ([]RetailDay, error) { return nil, nil }
-func (f *fakeStore) CaptureAPDebitNote(context.Context, int64, int64) (Document, error) {
+func (f *fakeStore) CaptureAPDebitNote(context.Context, int64, int64, int64) (Document, error) {
 	f.captured = append(f.captured, "AP_DEBIT_NOTE")
 	return Document{}, nil
 }
-func (f *fakeStore) CaptureAPPayment(context.Context, int64, int64) ([]Withholding, error) {
+func (f *fakeStore) CaptureAPPayment(context.Context, int64, int64, int64) ([]Withholding, error) {
 	f.captured = append(f.captured, "AP_PAYMENT")
 	return nil, nil
 }
@@ -223,7 +223,7 @@ func TestBuildPeriodCapturesEveryPostedSourceType(t *testing.T) {
 }
 
 func TestProcessPendingCompletesDurableCapture(t *testing.T) {
-	f := &fakeStore{pending: []PendingCapture{{ID: 8, SourceType: "AR_CREDIT_NOTE", SourceID: 4, ActorID: 3}}}
+	f := &fakeStore{pending: []PendingCapture{{ID: 8, CompanyID: 1, SourceType: "AR_CREDIT_NOTE", SourceID: 4, ActorID: 3}}}
 	if err := NewService(f, nil).ProcessPending(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestProcessPendingCompletesDurableCapture(t *testing.T) {
 func TestProcessPendingEmptiesALongQueue(t *testing.T) {
 	f := &fakeStore{}
 	for id := range int64(25) {
-		f.pending = append(f.pending, PendingCapture{ID: id, SourceType: "POS_TICKET", SourceID: id, ActorID: 3})
+		f.pending = append(f.pending, PendingCapture{ID: id, CompanyID: 1, SourceType: "POS_TICKET", SourceID: id, ActorID: 3})
 	}
 	if err := NewService(f, nil).ProcessPending(context.Background(), 10); err != nil || len(f.completed) != 25 {
 		t.Fatalf("completed %d: %v", len(f.completed), err)
@@ -243,7 +243,7 @@ func TestProcessPendingEmptiesALongQueue(t *testing.T) {
 }
 
 func TestProcessPendingFailureIsRecordedForRetry(t *testing.T) {
-	f := &fakeStore{pending: []PendingCapture{{ID: 10, SourceType: "UNKNOWN", SourceID: 99, ActorID: 3}}}
+	f := &fakeStore{pending: []PendingCapture{{ID: 10, CompanyID: 1, SourceType: "UNKNOWN", SourceID: 99, ActorID: 3}}}
 	if err := NewService(f, nil).ProcessPending(context.Background(), 1); err == nil {
 		t.Fatal("expected capture failure")
 	}

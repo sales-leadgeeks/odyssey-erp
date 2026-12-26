@@ -186,8 +186,8 @@ type ARAllocationValuation struct {
 	LockedAt                   time.Time
 }
 type TaxServicePort interface {
-	RecordARInvoice(context.Context, int64, int64) error
-	RecordARCreditNote(context.Context, int64, int64) error
+	RecordARInvoice(ctx context.Context, companyID, id, actorID int64) error
+	RecordARCreditNote(ctx context.Context, companyID, id, actorID int64) error
 	// CancelARInvoice runs on the transaction that voids the invoice.
 	CancelARInvoice(ctx context.Context, tx pgx.Tx, invoiceID, actorID int64, reason string) error
 }
@@ -485,7 +485,7 @@ func (s *Service) PostARInvoice(ctx context.Context, companyID int64, input Post
 	}
 
 	if s.tax != nil {
-		taxLater(ctx, "invoice", invoice.ID, s.tax.RecordARInvoice(ctx, invoice.ID, input.PostedBy))
+		taxLater(ctx, "invoice", invoice.ID, s.tax.RecordARInvoice(ctx, companyID, invoice.ID, input.PostedBy))
 	}
 	return nil
 }

@@ -85,8 +85,8 @@ func TestRC11TaxRepositoryWritesWithCompleteConfiguration(t *testing.T) {
 	// Capture (internal/tax/repository.go capture, the post-commit step of
 	// AR and AP posting).
 	ar1, ap1 := arInvoice("RC11-TAX-AR1"), apInvoice("RC11-TAX-AP1")
-	assert.NoError(t, svc.RecordARInvoice(ctx, ar1, f.AdminID), "AR capture")
-	assert.NoError(t, svc.RecordAPInvoice(ctx, ap1, f.AdminID), "AP capture")
+	assert.NoError(t, svc.RecordARInvoice(ctx, f.CompanyID, ar1, f.AdminID), "AR capture")
+	assert.NoError(t, svc.RecordAPInvoice(ctx, f.CompanyID, ap1, f.AdminID), "AP capture")
 	for _, src := range []struct {
 		typ string
 		id  int64

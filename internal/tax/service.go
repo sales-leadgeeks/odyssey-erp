@@ -21,42 +21,42 @@ func NewService(store Store, validator SchemaValidator) *Service {
 	return &Service{store: store, validator: validator}
 }
 
-func (s *Service) RecordARInvoice(ctx context.Context, id, actorID int64) error {
-	if id <= 0 || actorID <= 0 {
+func (s *Service) RecordARInvoice(ctx context.Context, companyID, id, actorID int64) error {
+	if companyID <= 0 || id <= 0 || actorID <= 0 {
 		return ErrInvalidInput
 	}
-	_, err := s.store.CaptureARInvoice(ctx, id, actorID)
+	_, err := s.store.CaptureARInvoice(ctx, companyID, id, actorID)
 	return err
 }
-func (s *Service) RecordARCreditNote(ctx context.Context, id, actorID int64) error {
-	if id <= 0 || actorID <= 0 {
+func (s *Service) RecordARCreditNote(ctx context.Context, companyID, id, actorID int64) error {
+	if companyID <= 0 || id <= 0 || actorID <= 0 {
 		return ErrInvalidInput
 	}
-	_, err := s.store.CaptureARCreditNote(ctx, id, actorID)
+	_, err := s.store.CaptureARCreditNote(ctx, companyID, id, actorID)
 	return err
 }
-func (s *Service) RecordAPInvoice(ctx context.Context, id, actorID int64) error {
-	if id <= 0 || actorID <= 0 {
+func (s *Service) RecordAPInvoice(ctx context.Context, companyID, id, actorID int64) error {
+	if companyID <= 0 || id <= 0 || actorID <= 0 {
 		return ErrInvalidInput
 	}
-	_, err := s.store.CaptureAPInvoice(ctx, id, actorID)
+	_, err := s.store.CaptureAPInvoice(ctx, companyID, id, actorID)
 	return err
 }
-func (s *Service) RecordAPDebitNote(ctx context.Context, id, actorID int64) error {
-	if id <= 0 || actorID <= 0 {
+func (s *Service) RecordAPDebitNote(ctx context.Context, companyID, id, actorID int64) error {
+	if companyID <= 0 || id <= 0 || actorID <= 0 {
 		return ErrInvalidInput
 	}
-	_, err := s.store.CaptureAPDebitNote(ctx, id, actorID)
+	_, err := s.store.CaptureAPDebitNote(ctx, companyID, id, actorID)
 	return err
 }
 
 // RecordAPPayment records what should have been withheld with a payment of an earlier release,
 // which was made in full. Newer ones are recorded with their deduction.
-func (s *Service) RecordAPPayment(ctx context.Context, id, actorID int64) error {
-	if id <= 0 || actorID <= 0 {
+func (s *Service) RecordAPPayment(ctx context.Context, companyID, id, actorID int64) error {
+	if companyID <= 0 || id <= 0 || actorID <= 0 {
 		return ErrInvalidInput
 	}
-	_, err := s.store.CaptureAPPayment(ctx, id, actorID)
+	_, err := s.store.CaptureAPPayment(ctx, companyID, id, actorID)
 	return err
 }
 func (s *Service) Cancel(ctx context.Context, documentID, actorID int64, reason string) error {
@@ -145,17 +145,17 @@ func (s *Service) BuildPeriod(ctx context.Context, companyID, periodID, actorID 
 		}
 		switch source.Type {
 		case "AR_INVOICE":
-			err = s.RecordARInvoice(ctx, source.ID, actorID)
+			err = s.RecordARInvoice(ctx, companyID, source.ID, actorID)
 		case "AR_CREDIT_NOTE":
-			err = s.RecordARCreditNote(ctx, source.ID, actorID)
+			err = s.RecordARCreditNote(ctx, companyID, source.ID, actorID)
 		case "AP_INVOICE":
-			err = s.RecordAPInvoice(ctx, source.ID, actorID)
+			err = s.RecordAPInvoice(ctx, companyID, source.ID, actorID)
 		case "AP_DEBIT_NOTE":
-			err = s.RecordAPDebitNote(ctx, source.ID, actorID)
+			err = s.RecordAPDebitNote(ctx, companyID, source.ID, actorID)
 		case "POS_TICKET":
-			_, err = s.store.CaptureTicket(ctx, source.ID, actorID)
+			_, err = s.store.CaptureTicket(ctx, companyID, source.ID, actorID)
 		case "POS_REFUND":
-			_, err = s.store.CaptureRefund(ctx, source.ID, actorID)
+			_, err = s.store.CaptureRefund(ctx, companyID, source.ID, actorID)
 		default:
 			err = ErrInvalidInput
 		}
@@ -212,21 +212,24 @@ func (s *Service) processBatch(ctx context.Context, limit int) (done int, failur
 	for _, item := range items {
 		switch item.SourceType {
 		case "AR_INVOICE":
-			err = s.RecordARInvoice(ctx, item.SourceID, item.ActorID)
+			err = s.RecordARInvoice(ctx, item.CompanyID, item.SourceID, item.ActorID)
 		case "AR_CREDIT_NOTE":
-			err = s.RecordARCreditNote(ctx, item.SourceID, item.ActorID)
+			err = s.RecordARCreditNote(ctx, item.CompanyID, item.SourceID, item.ActorID)
 		case "AP_INVOICE":
-			err = s.RecordAPInvoice(ctx, item.SourceID, item.ActorID)
+			err = s.RecordAPInvoice(ctx, item.CompanyID, item.SourceID, item.ActorID)
 		case "AP_DEBIT_NOTE":
-			err = s.RecordAPDebitNote(ctx, item.SourceID, item.ActorID)
+			err = s.RecordAPDebitNote(ctx, item.CompanyID, item.SourceID, item.ActorID)
 		case "POS_TICKET":
-			_, err = s.store.CaptureTicket(ctx, item.SourceID, item.ActorID)
+			_, err = s.store.CaptureTicket(ctx, item.CompanyID, item.SourceID, item.ActorID)
 		case "POS_REFUND":
-			_, err = s.store.CaptureRefund(ctx, item.SourceID, item.ActorID)
+			_, err = s.store.CaptureRefund(ctx, item.CompanyID, item.SourceID, item.ActorID)
 		case "AP_PAYMENT":
-			err = s.RecordAPPayment(ctx, item.SourceID, item.ActorID)
+			err = s.RecordAPPayment(ctx, item.CompanyID, item.SourceID, item.ActorID)
 		default:
 			err = ErrInvalidInput
+		}
+		if item.CompanyID <= 0 {
+			err = ErrConfiguration
 		}
 		if err == nil || errors.Is(err, ErrNotPosted) {
 			err = s.store.CompleteCapture(ctx, item.ID)

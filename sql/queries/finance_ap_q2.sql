@@ -103,7 +103,8 @@ SELECT r.id AS run_id, r.status, r.action_recommended, i.total::text AS total, i
         AND NOT EXISTS (SELECT 1 FROM ap_matching_run_lines l WHERE l.ap_matching_run_id = r.id AND l.invoice_tax_pct IS NULL))::bool AS accepted
 FROM ap_invoices i
 JOIN LATERAL (SELECT * FROM ap_matching_runs x WHERE x.ap_invoice_id = i.id ORDER BY x.run_at DESC, x.id DESC LIMIT 1) r ON TRUE
-WHERE i.id = $1;
+JOIN suppliers s ON s.id = i.supplier_id
+WHERE i.id = @invoice_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint;
 
 -- name: CloseSupersededExceptions :exec
 -- A new comparison replaces what the earlier ones asked somebody to decide. It comes before the
