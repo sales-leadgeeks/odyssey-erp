@@ -399,7 +399,7 @@ func TestProgramsCannotLookAtTheWorker(t *testing.T) {
 	}
 	sees := "PG_DSN=postgres://secret"
 	if hides == "true" {
-		require.NoError(t, HideWorker())
+		require.NoError(t, HideProcess())
 		sees = "nothing"
 	}
 	seen := filepath.Join(t.TempDir(), "seen")

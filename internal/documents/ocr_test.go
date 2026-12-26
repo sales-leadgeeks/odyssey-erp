@@ -79,6 +79,11 @@ func TestExcerptShowsWhereTheWordsStandTogether(t *testing.T) {
 	if got := excerpt(mark("sewa gudang", "\x02gudang\x03")); !slices.Equal(got, []Piece{{Text: "sewa "}, {Text: "gudang", Found: true}}) {
 		t.Fatalf("excerpt=%+v", got)
 	}
+	// Chinese has no blanks between words.
+	got = excerpt([]Piece{{Text: strings.Repeat("文件", 100)}, {Text: "合同", Found: true}, {Text: strings.Repeat("条款", 100)}})
+	if len(got) != 5 || !strings.HasPrefix(got[1].Text, "文件") && !strings.HasPrefix(got[1].Text, "件") || !strings.HasPrefix(got[3].Text, "条款条款") || len(got[3].Text) < 150 {
+		t.Fatalf("excerpt=%+v", got)
+	}
 	if got := excerpt([]Piece{{Text: "nothing"}}); got != nil {
 		t.Fatalf("excerpt=%+v", got)
 	}

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -49,8 +50,12 @@ const (
 	ErrTextFailed   TextProblem = "FAILED"
 )
 
-// ErrSearchTooLong refuses a search that somebody has pasted.
-var ErrSearchTooLong = errors.New("documents: search has too many words")
+var (
+	// ErrSearchTooLong refuses a search that somebody has pasted, and ErrSearchTooHeavy one that the database has not
+	// finished in time.
+	ErrSearchTooLong  = errors.New("documents: search has too many words")
+	ErrSearchTooHeavy = errors.New("documents: search takes too long")
+)
 
 var textProblems = map[TextProblem]struct{ log, page string }{
 	ErrNoEngine:     {"no configured OCR extractor for this file", "Pengenalan teks tidak terpasang di server ini / Text recognition is not installed on this server"},
@@ -70,6 +75,7 @@ func init() {
 		shared.RegisterUserSafeMessage(problem, says.page)
 	}
 	shared.RegisterUserSafeMessage(ErrSearchTooLong, "Cari paling banyak 20 kata dan 200 huruf sekaligus / Search for at most 20 words and 200 letters at once")
+	shared.RegisterUserSafeMessage(ErrSearchTooHeavy, "Pencarian ini terlalu lama; pakai kata yang lebih sedikit atau kata lain / This search takes too long; use fewer or other words")
 }
 
 func (p TextProblem) Error() string { return "documents: " + textProblems[p].log }
@@ -494,11 +500,14 @@ func excerpt(text []Piece) (cut []Piece) {
 			continue
 		}
 		if !piece.Found { // whole words only
+			const near = 40 // not every writing has blanks
 			if start > 0 {
-				start += max(strings.IndexAny(piece.Text[start:end], " \n\t"), 0)
+				start += max(strings.IndexAny(piece.Text[start:min(start+near, end)], " \n\t"), 0)
 			}
 			if end < len(piece.Text) {
-				end = max(start+strings.LastIndexAny(piece.Text[start:end], " \n\t"), start)
+				if last := max(end-near, start); strings.ContainsAny(piece.Text[last:end], " \n\t") {
+					end = last + strings.LastIndexAny(piece.Text[last:end], " \n\t")
+				}
 			}
 			piece.Text = strings.ToValidUTF8(piece.Text[start:end], "")
 		}
@@ -522,6 +531,28 @@ func (s *Service) CheckSearch(search string) error {
 	return nil
 }
 
+// searching reads something for a search, for a few seconds at most: whatever words somebody finds that the database is slow
+// with, the others go on with their work.
+func (s *Service) searching(ctx context.Context, search string, read func(repo *Repository) error) error {
+	if !s.texts || search == "" {
+		return read(s.repo)
+	}
+	if err := s.CheckSearch(search); err != nil {
+		return err
+	}
+	err := s.repo.InTx(ctx, func(repo *Repository) error {
+		if _, err := repo.db.Exec(ctx, `SET LOCAL statement_timeout='5s'`); err != nil {
+			return err
+		}
+		return read(repo)
+	})
+	var stopped *pgconn.PgError
+	if errors.As(err, &stopped) && stopped.Code == "57014" && ctx.Err() == nil {
+		return ErrSearchTooHeavy
+	}
+	return err
+}
+
 // PageOfText is a page of a file, or a part of one without pages.
 type PageOfText struct {
 	Number int32
@@ -534,10 +565,12 @@ const TextPages = 20
 // TextOf returns the text of a version from a page on, with the words of a search marked. That somebody has read it is
 // recorded as it is for a download: without that nothing is returned.
 func (s *Service) TextOf(ctx context.Context, companyID, versionID, actorID int64, from int32, search, ipAddress, userAgent string) ([]PageOfText, error) {
-	if err := s.CheckSearch(search); err != nil {
-		return nil, err
-	}
-	rows, err := s.repo.queries.TextOfVersion(ctx, sqlc.TextOfVersionParams{CompanyID: companyID, VersionID: versionID, FirstPage: from, RowLimit: TextPages, Search: strings.TrimSpace(search), Marks: wholeText})
+	search = strings.TrimSpace(search)
+	var rows []sqlc.TextOfVersionRow
+	err := s.searching(ctx, search, func(repo *Repository) (err error) {
+		rows, err = repo.queries.TextOfVersion(ctx, sqlc.TextOfVersionParams{CompanyID: companyID, VersionID: versionID, FirstPage: from, RowLimit: TextPages, Search: search, Marks: wholeText})
+		return err
+	})
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -565,14 +598,15 @@ func (s *Service) WhereFound(ctx context.Context, companyID int64, listed []Docu
 	if search = strings.TrimSpace(search); !s.texts || search == "" || len(listed) == 0 {
 		return nil, nil
 	}
-	if err := s.CheckSearch(search); err != nil {
-		return nil, err
-	}
 	ids := make([]int64, len(listed))
 	for i, document := range listed {
 		ids[i] = document.ID
 	}
-	rows, err := s.repo.queries.FindInDocuments(ctx, sqlc.FindInDocumentsParams{CompanyID: companyID, Documents: ids, Search: search, Marks: wholeText})
+	var rows []sqlc.FindInDocumentsRow
+	err := s.searching(ctx, search, func(repo *Repository) (err error) {
+		rows, err = repo.queries.FindInDocuments(ctx, sqlc.FindInDocumentsParams{CompanyID: companyID, Documents: ids, Search: search, Marks: wholeText})
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

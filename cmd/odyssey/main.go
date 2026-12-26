@@ -65,6 +65,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	documentshttp "github.com/odyssey-erp/odyssey-erp/internal/documents/http"
+	"github.com/odyssey-erp/odyssey-erp/internal/documents/recognition"
 	eliminationpkg "github.com/odyssey-erp/odyssey-erp/internal/elimination"
 	eliminationhttp "github.com/odyssey-erp/odyssey-erp/internal/elimination/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
@@ -244,6 +245,13 @@ func main() {
 	// Workspace tenancy: holders of these roles see every company; everyone
 	// else sees the companies of their active role assignments.
 	logger.Info("rbac global roles", slog.Any("roles", cfg.GlobalRoleNames()))
+
+	// The programs with which the worker reads files run as the same user where both are installed on one machine.
+	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && cfg.DocumentText && profile.Offers("GET /documents/library/{id}/versions/{versionID}/ocr") {
+		if err := recognition.HideProcess(); err != nil {
+			logger.Error("hide the application from the programs that read files", slog.Any("error", err))
+		}
+	}
 
 	server := &http.Server{
 		Addr:         cfg.AppAddr,

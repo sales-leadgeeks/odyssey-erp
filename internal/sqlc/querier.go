@@ -313,6 +313,8 @@ type Querier interface {
 	// has them, otherwise in the newest, and there on the page that fits best. As in TextOfVersion all words are marked, which
 	// takes as long as the text is. To let the database choose an excerpt takes longer with every word of the search, and
 	// seconds for a single page that repeats them. No page of a book has more than those 50,000 letters.
+	// The word that nobody searches for keeps an OR at the top for TS_RANK, which then takes one word after the other. Under
+	// an AND, which is left when one language has nothing but stop words, it compares every place of every word with all others.
 	FindInDocuments(ctx context.Context, arg FindInDocumentsParams) ([]FindInDocumentsRow, error)
 	FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error)
 	FinishDocumentOCRJob(ctx context.Context, arg FinishDocumentOCRJobParams) (int64, error)

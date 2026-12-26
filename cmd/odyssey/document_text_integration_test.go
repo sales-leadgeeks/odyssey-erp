@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -385,6 +386,35 @@ func TestALongSearchCostsNobodyTheirTime(t *testing.T) {
 	body = within(4*time.Second, "/documents/library?q=bapak+gudang+sewa+bulan+kapal")
 	require.Contains(t, body, "<mark>gudang</mark>")
 	within(4*time.Second, text+"?q=bapak+gudang+sewa+bulan+kapal")
+
+	// Twenty words that say nothing in English, on a hundred pages that are made of them. What is left of the search is that
+	// all of them stand on the page.
+	const empty = "the of and to in is it that for on with as at by this be are from an was" // "or" would be an operator
+	x.exec(`INSERT INTO doc_search_indices(document_id,document_version_id,title,content,page) SELECT $1,$2,'x',REPEAT($3::text||' ',260),g FROM generate_series(2,101) g`, first, version, empty)
+	body = within(4*time.Second, "/documents/library?q="+url.QueryEscape(empty))
+	require.Contains(t, body, "document-found")
+	require.NotContains(t, body, "takes too long")
+
+	// Whatever else the database is slow with, it stops after five seconds.
+	release := x.hold(`LOCK TABLE doc_search_indices IN ACCESS EXCLUSIVE MODE`)
+	var wg sync.WaitGroup
+	answers := map[string]*httptest.ResponseRecorder{"/documents/library?q=gudang": nil, "/documents/search?q=gudang": nil}
+	var mu sync.Mutex
+	for path := range answers {
+		wg.Go(func() {
+			w := x.signIn("reader").do(http.MethodGet, path, nil, http.Header{"Accept": {map[bool]string{true: "text/html", false: "application/json"}[strings.Contains(path, "library")]}})
+			mu.Lock()
+			defer mu.Unlock()
+			answers[path] = w
+		})
+	}
+	wg.Wait()
+	release()
+	require.Equal(t, http.StatusOK, answers["/documents/library?q=gudang"].Code)
+	require.Equal(t, http.StatusBadRequest, answers["/documents/search?q=gudang"].Code)
+	for _, w := range answers {
+		require.Contains(t, w.Body.String(), "use fewer or other words")
+	}
 }
 
 // TestAFileIsReadOnce, however many ask for it at the same time.

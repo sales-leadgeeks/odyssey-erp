@@ -294,7 +294,7 @@ FROM (
     SELECT DISTINCT ON (d.id) d.id AS document_id, v.id AS version_id, v.version_number, i.page, LEFT(i.content, 50000) AS content
     FROM documents d JOIN document_versions v ON v.document_id = d.id AND v.disposed_at IS NULL JOIN doc_search_indices i ON i.document_version_id = v.id
     WHERE d.company_id = $3 AND d.id = ANY($4::bigint[]) AND i.words @@ (WEBSEARCH_TO_TSQUERY('indonesian', $1::text) || WEBSEARCH_TO_TSQUERY('english', $1::text))
-    ORDER BY d.id, (v.id = d.current_version_id) DESC NULLS LAST, v.version_number DESC, TS_RANK(i.words, (WEBSEARCH_TO_TSQUERY('indonesian', $1::text) || WEBSEARCH_TO_TSQUERY('english', $1::text))) DESC, i.page
+    ORDER BY d.id, (v.id = d.current_version_id) DESC NULLS LAST, v.version_number DESC, TS_RANK(i.words, WEBSEARCH_TO_TSQUERY('indonesian', $1::text) || WEBSEARCH_TO_TSQUERY('english', $1::text) || 'zzzz'::tsquery) DESC, i.page
 ) w
 `
 
@@ -318,6 +318,8 @@ type FindInDocumentsRow struct {
 // has them, otherwise in the newest, and there on the page that fits best. As in TextOfVersion all words are marked, which
 // takes as long as the text is. To let the database choose an excerpt takes longer with every word of the search, and
 // seconds for a single page that repeats them. No page of a book has more than those 50,000 letters.
+// The word that nobody searches for keeps an OR at the top for TS_RANK, which then takes one word after the other. Under
+// an AND, which is left when one language has nothing but stop words, it compares every place of every word with all others.
 func (q *Queries) FindInDocuments(ctx context.Context, arg FindInDocumentsParams) ([]FindInDocumentsRow, error) {
 	rows, err := q.db.Query(ctx, findInDocuments,
 		arg.Search,

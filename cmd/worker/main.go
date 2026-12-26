@@ -565,7 +565,7 @@ func main() {
 		documentsService.ReadTexts(jobs.DocumentTextQueue(asynqClient))
 		if cfg.DocumentText {
 			documentsService.WithOCRExtractor(reader)
-			if err := recognition.HideWorker(); err != nil {
+			if err := recognition.HideProcess(); err != nil {
 				logger.Error("hide the worker from the programs that read files", slog.Any("error", err))
 				os.Exit(1)
 			}

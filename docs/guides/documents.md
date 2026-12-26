@@ -95,7 +95,8 @@ worker reads the text of its file. Nobody has to ask for it.
   at number, title and description, and shows version, page and the words around what it found. Other
   forms of a word are found in both languages (*setuju* finds *menyetujui*). All words have to be on the
   same page; `"words in quotes"` have to follow each other, and `-word` leaves out. A search has at most
-  20 words and 200 letters; a longer one is not carried out, and the page says so. It shows documents
+  20 words and 200 letters; a longer one is not carried out, and one that takes the database more than five
+  seconds is given up. The page says so. It shows documents
   that the user may read, and no others, by the same rule as the pages; portal accounts do not reach it.
   The words around a find are not recorded as an access.
 - The text goes when the version is disposed of, and stays under a legal hold, as the file does. It is in
@@ -121,9 +122,9 @@ not installed. Only Linux is supported.
 for a scan. The programs run without a shell and without the settings of the worker in their environment,
 with a limit to time, memory and what they write, in a directory for that one file which goes away with it
 (under `TMPDIR`; have as much space there as the largest file). They run as the user of the worker, so keep
-them up to date like the worker itself. The worker hides its environment, memory and open files from them
-(it is not dumpable: it leaves no core file, and only root can attach a debugger to it). That does not help a
-worker that runs as root with all its rights, and it does not hide files that its user may read, such as the
+them up to date like the worker itself. The worker and the web application hide their environment, memory and open files from them
+(they are not dumpable: they leave no core file, and only root can attach a debugger). That does not help a
+process that runs as root with all its rights, and it does not hide files that its user may read, such as the
 settings of a [native installation](../DEPLOYMENT.md). There, add `InaccessiblePaths=/opt/odyssey/.env` to the
 unit of the worker: systemd reads that file before the worker starts. `ProtectHome=yes`, and
 `ProtectSystem=strict` with `ReadWritePaths=` for the documents and board packs, close the rest. A worker that is stopped in the middle leaves the file to the

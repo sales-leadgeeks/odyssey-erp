@@ -141,12 +141,13 @@ func (s *Service) Get(ctx context.Context, companyID, id int64) (Document, error
 }
 
 // List returns documents filtered by company/category/classification/owner/status.
-func (s *Service) List(ctx context.Context, filter ListFilter) ([]Document, error) {
-	if err := s.CheckSearch(filter.Search); err != nil {
-		return nil, err
-	}
+func (s *Service) List(ctx context.Context, filter ListFilter) (found []Document, err error) {
 	filter.InText = s.texts
-	return s.repo.ListDocuments(ctx, filter, s.everything(filter.Viewer), s.rolesInCompany)
+	err = s.searching(ctx, strings.TrimSpace(filter.Search), func(repo *Repository) (err error) {
+		found, err = repo.ListDocuments(ctx, filter, s.everything(filter.Viewer), s.rolesInCompany)
+		return err
+	})
+	return found, err
 }
 
 // Update updates a document's metadata.
