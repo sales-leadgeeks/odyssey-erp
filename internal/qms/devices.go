@@ -43,6 +43,8 @@ func (s *Service) TakeResults(ctx context.Context, companyID int64, sent []Devic
 		ours[id] = true
 	}
 	now := s.now()
+	var unheard []shared.Sent
+	defer func() { shared.LogRefused("qms", companyID, unheard) }()
 	var positions []int
 	var equipment []int64
 	var keys, serials, tests, data []string
@@ -63,6 +65,9 @@ func (s *Service) TakeResults(ctx context.Context, companyID int64, sent []Devic
 		}
 		if reason != "" {
 			delivery.Refuse(i, result.Key, reason)
+			if shared.Unheard(reason) {
+				unheard = append(unheard, shared.Sent{By: strconv.FormatInt(result.Equipment, 10), Key: result.Key, Reason: reason, At: result.At})
+			}
 			continue
 		}
 		equipment, keys, serials, tests = append(equipment, result.Equipment), append(keys, result.Key), append(serials, result.Serial), append(tests, result.Test)
@@ -88,12 +93,10 @@ func (s *Service) TakeResults(ctx context.Context, companyID int64, sent []Devic
 	if err != nil {
 		return delivery, err
 	}
-	var taken []shared.Sent
 	for _, i := range others {
 		delivery.Refuse(positions[i], keys[i], shared.KeyTaken)
-		taken = append(taken, shared.Sent{By: strconv.FormatInt(equipment[i], 10), Key: keys[i], At: times[i]})
+		unheard = append(unheard, shared.Sent{By: strconv.FormatInt(equipment[i], 10), Key: keys[i], Reason: shared.KeyTaken, At: times[i]})
 	}
-	shared.LogTaken("qms", companyID, taken)
 	delivery.Stored = int(tag.RowsAffected())
 	delivery.Repeated = len(equipment) - delivery.Stored - len(others)
 	return delivery, nil

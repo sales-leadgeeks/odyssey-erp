@@ -72,11 +72,12 @@ header `X-API-Key`:
 - **`key`** is a text of up to 100 characters, or a number, that the device chooses, such as a counter. The same key and `at`
   of the same sensor or equipment are stored once, so a device repeats a delivery, unchanged, until it has an answer. A
   counter may begin again, for example after a loss of power: with another time it is another item. The same key and time
-  with other content are refused, and the first one stays; the log of the server has a line for each sensor or equipment
-  that does so.
+  with other content are refused, and the first one stays.
 - **`at`** is the time of the measurement with its zone (RFC 3339), not that of sending: it stays the same when the item is
   sent again. Clocks may be five minutes ahead; anything later is refused. So is what is more than a year old, as many
   clocks begin at 1970 after a loss of power: the device has to set its clock first.
+- **The log** of the server has a warning for each known sensor or equipment whose items were refused because of the key or
+  the clock ("items of a device refused"), as nobody else may notice that nothing arrives any more.
 - **The answer** has `stored`, `repeated` and `refused`, with position, key and reason of each item that was refused. A
   field of another kind than it should be is refused in its item only.
   Those will be refused again; the others were stored. The status is 200, or 422 when every item was refused.

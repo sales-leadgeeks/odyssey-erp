@@ -221,16 +221,21 @@ func TestADeviceThatStartsAgain(t *testing.T) {
 	require.Equal(t, "98 CRITICAL", f.text(`SELECT TRIM_SCALE(s.last_reading_value)||' '||(SELECT STRING_AGG(severity,',') FROM cmms_predictive_alerts a WHERE a.sensor_id=s.id AND a.resolved_at IS NULL) FROM cmms_iot_sensors s WHERE id=$1`, sensor))
 
 	// Only another value for the same key and time is refused, and the log says so, once for the sensor.
-	refused := func(send func() (int, shared.Delivery, string), items int, device string) {
+	refusedAs := func(reason, key string, send func() (int, shared.Delivery, string), items int, device string) {
 		t.Helper()
 		lines := logged(t, func() {
 			status, delivery, body := send()
 			require.Equal(t, http.StatusUnprocessableEntity, status, body)
 			require.Len(t, delivery.Refused, items)
-			require.Equal(t, shared.KeyTaken, delivery.Refused[0].Reason)
+			require.Equal(t, shared.Refusal{Key: key, Reason: reason}, delivery.Refused[0])
 		})
-		require.Equal(t, 1, strings.Count(lines, "their key and time belong to others"), lines)
-		require.Contains(t, lines, fmt.Sprintf("company_id=%d device=%s items=%d key=1 ", company, device, items))
+		require.Equal(t, 1, strings.Count(lines, "items of a device refused"), lines)
+		require.Contains(t, lines, fmt.Sprintf("company_id=%d device=%s items=%d key=%s ", company, device, items, key))
+		require.Contains(t, lines, fmt.Sprintf("reason=%q", reason))
+	}
+	refused := func(send func() (int, shared.Delivery, string), items int, device string) {
+		t.Helper()
+		refusedAs(shared.KeyTaken, "1", send, items, device)
 	}
 	refused(func() (int, shared.Delivery, string) {
 		return press.send(readings, list("readings", measured("T-1", "1", old[0], "99"), measured("T-1", "2", old[1], "98")))
@@ -253,13 +258,19 @@ func TestADeviceThatStartsAgain(t *testing.T) {
 	}, 1, fmt.Sprint(bench))
 	require.Equal(t, "true,false", f.text(`SELECT STRING_AGG(pass::text,',' ORDER BY id) FROM qms_ate_test_results WHERE equipment_id=$1`, bench))
 
-	// A clock that has not been set.
-	for _, late := range []string{"1970-01-01T00:07:00Z", time.Now().AddDate(-1, 0, -1).Format(time.RFC3339)} {
-		_, delivery, _ := press.send(readings, list("readings", measured("T-1", "3", late, "99")))
-		require.Equal(t, []shared.Refusal{{Key: "3", Reason: shared.ClockBehind}}, delivery.Refused, late)
-		_, delivery, _ = press.send(results, list("results", result("3", late, "true")))
-		require.Equal(t, []shared.Refusal{{Key: "3", Reason: shared.ClockBehind}}, delivery.Refused, late)
+	// A clock that has not been set, or runs ahead. Nothing that the device sends arrives, so the log says that as well.
+	for late, reason := range map[string]string{"1970-01-01T00:07:00Z": shared.ClockBehind, time.Now().AddDate(-1, 0, -1).Format(time.RFC3339): shared.ClockBehind, at(-time.Hour): shared.ClockAhead} {
+		refusedAs(reason, "3", func() (int, shared.Delivery, string) {
+			return press.send(readings, list("readings", measured("T-1", "3", late, "99"), measured("T-1", "4", late, "99")))
+		}, 2, "T-1")
+		refusedAs(reason, "3", func() (int, shared.Delivery, string) {
+			return press.send(results, list("results", result("3", late, "true")))
+		}, 1, fmt.Sprint(bench))
 	}
+	quiet := logged(t, func() {
+		press.send(readings, list("readings", measured("T-9", "3", "1970-01-01T00:07:00Z", "99"), measured("T-1", "3", at(0), "1e999")))
+	})
+	require.NotContains(t, quiet, "refused", "a sensor that nobody knows can be anybody's text")
 	require.Contains(t, shared.ClockBehind, "clock of the device")
 	status, delivery, body := press.send(readings, list("readings", measured("T-1", "3", time.Now().AddDate(-1, 0, 1).Format(time.RFC3339), "1")))
 	require.Equal(t, http.StatusOK, status, body)
