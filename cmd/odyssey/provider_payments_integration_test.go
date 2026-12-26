@@ -318,6 +318,8 @@ func TestSuppliersArePaidThroughAProvider(t *testing.T) {
 	gate.mode = ""
 	require.Equal(t, "AMBIGUOUS ACTIVE PROCESSING POSTED", state(third))
 	require.Contains(t, page(approver, path), "/absent")
+	press(approver, path+item(third)+"/absent", nil, "This payment may still be on its way to the provider")
+	look() // an hour later
 	press(approver, path+item(third)+"/absent", nil, "can be paid again")
 	require.Equal(t, "CANCELLED FAILED CANCELLED POSTED", state(third))
 

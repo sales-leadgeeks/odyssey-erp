@@ -153,6 +153,9 @@ func (p *Payouts) Decide(ctx context.Context, companyID, batchID, itemID, actorI
 	}
 	// Once the provider has paid, nobody can say that it has not, also while the books do not have it. The provider is asked
 	// first: what is booked between this and the end changes the payment, and the end then fails.
+	if what != StopPayment && execution.State == payments.StateAmbiguous && time.Since(execution.UpdatedAt) < 2*time.Minute {
+		return refuse("Pembayaran ini mungkin masih dalam perjalanan ke penyedia; coba lagi setelah dua menit / This payment may still be on its way to the provider; try again after two minutes")
+	}
 	paidUnbooked := refuse("Penyedia sudah membayar, dan pembayarannya belum dibukukan; tunggu beberapa menit, lalu lihat Operasi pembayaran / The provider has paid, and the payment is not booked yet; wait some minutes, then see Payment operations")
 	if what == AbsentPayment {
 		says, known, err := p.coordinator.Known(ctx, execution)

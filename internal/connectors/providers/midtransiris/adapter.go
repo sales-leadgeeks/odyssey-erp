@@ -213,8 +213,12 @@ func (a *Adapter) CancelWithInstruction(ctx context.Context, ref automation.Conn
 	if number.Connection != ref || instruction.Connection != ref {
 		return payments.Settlement{}, fmt.Errorf("%w: cancel connection mismatch", automation.ErrInvalidReference)
 	}
-	if _, err := a.call(ctx, ref, "cancel", http.MethodPost, "/payouts/reject", map[string]any{"reference_nos": []string{number.ObjectID}, "reject_reason": "Cancelled in Odyssey"}, number.ObjectID+"-cancel"); err != nil {
+	said, err := a.call(ctx, ref, "cancel", http.MethodPost, "/payouts/reject", map[string]any{"reference_nos": []string{number.ObjectID}, "reject_reason": "Cancelled in Odyssey"}, number.ObjectID+"-cancel")
+	if err != nil {
 		return payments.Settlement{}, err
+	}
+	if !strings.EqualFold(said.Status, "ok") || len(said.Errors) > 0 && string(said.Errors) != "null" && string(said.Errors) != "[]" {
+		return payments.Settlement{}, problem("cancel", automation.ErrorAmbiguous, "NOT_REJECTED", fmt.Errorf("not rejected: %s %s %s", said.Status, said.ErrorMessage, said.Errors))
 	}
 	return payments.Settlement{Reference: numbered(ref, number.ObjectID), Instruction: instruction, Status: payments.SettlementStatusCancelled, SettledAt: time.Now()}, nil
 }

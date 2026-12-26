@@ -104,6 +104,26 @@ func TestWhatAnAnswerMeansForThePayment(t *testing.T) {
 	}
 }
 
+// TestOnlyAPlainYesStopsAPayment: after anything else the provider may still pay.
+func TestOnlyAPlainYesStopsAPayment(t *testing.T) {
+	for answer, stopped := range map[string]bool{
+		`200 {"status":"ok"}`: true, `200 {"status":"ok","errors":[]}`: true, `200 {}`: false, `200 {"error_message":"no","errors":["Payout is processed"]}`: false,
+		`202 {"status":"processing"}`: false, `400 {"error_message":"no"}`: false, `200 {"status":"ok","errors":["Payout is processed"]}`: false,
+	} {
+		adapter := testAdapter(false, testSecret, func(r *http.Request) (*http.Response, error) {
+			var status int
+			_, _ = fmt.Sscanf(answer, "%d", &status)
+			_, body, _ := strings.Cut(answer, " ")
+			return fixtureResponse(r, status, body), nil
+		})
+		instruction := testInstruction("1", "IDR").Reference
+		said, err := adapter.CancelWithInstruction(context.Background(), testConnection(), instruction, numbered(testConnection(), "PO1"))
+		if (err == nil && said.Status == payments.SettlementStatusCancelled) != stopped {
+			t.Errorf("%s: %+v, %v", answer, said, err)
+		}
+	}
+}
+
 // TestWhatIsNeverSent: these are refused before anything leaves, and say so.
 func TestWhatIsNeverSent(t *testing.T) {
 	adapter := testAdapter(false, testSecret, func(*http.Request) (*http.Response, error) {
