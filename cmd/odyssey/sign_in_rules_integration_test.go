@@ -25,6 +25,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
@@ -217,11 +218,33 @@ func TestSomebodyCanAlwaysTakeTheRuleBack(t *testing.T) {
 	require.Contains(t, w.Body.String(), "kept for emergencies")
 	_, said := manager.tell(fmt.Sprintf("/access/users/%d", boss), url.Values{"action": {"close"}})
 	require.Contains(t, said, "last account that can sign in")
+	// While the connection is off nobody needs it, and it may come on again.
+	c.exec(`UPDATE connector_connections SET status='disabled' WHERE id=$1`, c.connection)
+	require.Equal(t, http.StatusBadRequest, c.boss.do(http.MethodPost, "/auth/mfa/setup", url.Values{"action": {"disable"}, "password": {suitePassword}, "code": {code}}, nil).Code)
+	c.exec(`UPDATE connector_connections SET status='healthy' WHERE id=$1`, c.connection)
 	assignment := c.id(`SELECT id FROM rbac_user_role_assignments WHERE user_id=$1 AND company_id=$2 AND role_id IN (SELECT role_id FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id AND p.name='org.edit')`, boss, c.company)
 	_, said = manager.tell(fmt.Sprintf("/access/assignments/%d/end", assignment), url.Values{"person": {fmt.Sprint(boss)}})
 	require.Contains(t, said, "last account that can sign in")
 	require.Empty(t, c.out(c.boss))
 	require.NotContains(t, reads(manager), "nobody can sign in")
+
+	// Exceptions wait for changes of access: together they could take the last way in away.
+	second := c.user("second", c.company, "org.view", "org.edit")
+	c.exec(`UPDATE users SET mfa_enabled=TRUE,totp_secret='x' WHERE id=$1`, second)
+	c.exec(`INSERT INTO company_sign_in_exceptions(company_id,user_id,added_by) VALUES($1,$2,$2)`, c.company, second)
+	closing, err := c.pool.Begin(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, signin.LockAccess(t.Context(), closing))
+	_, err = closing.Exec(t.Context(), `UPDATE users SET is_active=FALSE WHERE id=$1`, second)
+	require.NoError(t, err)
+	removed := make(chan error, 1)
+	go func() {
+		removed <- auth.NewSingleSignOn(c.pool, nil, nil, "", false).Rules().Remove(t.Context(), c.company, boss, boss)
+	}()
+	c.waitForLock()
+	require.NoError(t, closing.Commit(t.Context()))
+	require.Error(t, <-removed)
+	require.EqualValues(t, 1, c.id(`SELECT COUNT(*) FROM company_sign_in_exceptions WHERE user_id=$1`, boss))
 
 	// What nobody refuses: roles that end by themselves, and the operator. A password without a second step opens nothing.
 	rules := auth.NewSingleSignOn(c.pool, nil, nil, "", false).Rules()
@@ -369,7 +392,9 @@ func TestTheProviderSignsPeopleOut(t *testing.T) {
 		t.Helper()
 		all := map[string]any{"iss": c.provider.URL, "aud": "odyssey", "iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix(), "jti": uuid.NewString(), "events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}}
 		for k, v := range claims {
-			all[k] = v
+			if all[k] = v; v == nil {
+				delete(all, k)
+			}
 		}
 		r := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/webhooks/connectors/%d/%d", c.company, c.connection), strings.NewReader(url.Values{"logout_token": {c.provider.signed(all)}}.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -414,6 +439,13 @@ func TestTheProviderSignsPeopleOut(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, notice(map[string]any{"sub": "ann-1", "iat": time.Now().Add(-4 * time.Minute).Unix()}))
 	work()
 	require.NotEmpty(t, c.out(five))
+
+	c.exec(`UPDATE user_identities SET signed_out_at=NULL WHERE user_id=$1`, ann)
+	six := c.comes("ann-1")
+	c.ageProviderBy(six, 5*time.Minute)
+	require.Equal(t, http.StatusAccepted, notice(map[string]any{"sub": "ann-1", "iat": nil}))
+	work()
+	require.NotEmpty(t, c.out(six), "without a time it counts from when it came")
 
 	// Whoever is still on the way in, at the page that shows the account, when the provider signs them out.
 	c.exec(`UPDATE user_identities SET signed_out_at=NULL`)

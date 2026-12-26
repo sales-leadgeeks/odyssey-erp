@@ -133,14 +133,14 @@ func (s *Service) begin(ctx context.Context, actor Actor, permission string, do 
 		if err := s.enter(ctx, tx, actor, permission); err != nil {
 			return err
 		}
-		before, err := signin.WithoutWayIn(ctx, tx)
+		before, err := signin.WithoutWayIn(ctx, tx, true)
 		if err != nil {
 			return err
 		}
 		if err := do(tx); err != nil {
 			return err
 		}
-		after, err := signin.WithoutWayIn(ctx, tx)
+		after, err := signin.WithoutWayIn(ctx, tx, true)
 		if err == nil && slices.ContainsFunc(after, func(company int64) bool { return !slices.Contains(before, company) }) {
 			return ErrWayIn
 		}
@@ -182,8 +182,7 @@ func lock(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout='10s'`); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('access'))`)
-	return err
+	return signin.LockAccess(ctx, tx)
 }
 
 // busy tells a lock that did not come from other failures.
