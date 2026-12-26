@@ -112,11 +112,12 @@ The worker sends each event within a minute, as JSON with `POST`:
 - **Repeated:** anything but an answer of the 200s within ten seconds is tried again after 2, 4, 8 minutes and so on, eight
   times in all. Then somebody sends it again on the page. An event can arrive more than once and out of order: keep
   `event_id`, and compare `occurred_at`.
-- **Left alone:** an address that fails gets nothing for one minute, then two, four and so on up to half an hour, and the
-  others do not wait for it. When it has taken nothing for three days, what waits for it is given up.
+- **Left alone:** an address that does not answer, or answers 429 or in the 500s, gets nothing for one minute, then two, four
+  and so on up to half an hour, and the others do not wait for it. When it has taken nothing for three days, what has
+  waited that long is given up. Another answer in the 400s, such as 422, refuses that delivery only.
 - **Once:** `invoice.posted` is sent when an invoice is posted, not when a reversed payment opens it again; that is
   `invoice.reopened`.
-- **Paused**, an address is not told of what happens meanwhile; what was waiting is sent when it goes on.
+- **Paused**, an address is not told of what happens meanwhile; what was waiting is sent when it goes on, within 30 days.
 - Deliveries are forgotten 30 days after they were sent or given up, as they name people.
 
 Secrets are sealed with `APP_MASTER_KEY`. Those of earlier releases, which were sealed with `SESSION_SECRET`, are sealed

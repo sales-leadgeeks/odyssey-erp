@@ -215,6 +215,10 @@ func TestOthersAreTold(t *testing.T) {
 	require.Equal(t, "8 500 t", m.text(`SELECT attempt_count||' '||response_status||' '||left((dead_lettered_at IS NOT NULL)::text,1) FROM webhook_deliveries WHERE delivered_at IS NULL AND subscription_id=$1::bigint`, hook))
 	require.Contains(t, show(), "webhook answered 500")
 	require.Contains(t, show(), "Has not taken anything since")
+	angry = false
+	require.Empty(t, deliver(), "it is left alone")
+	_, _ = post(m.clerk, "/webhooks/"+hook+"/test", nil)
+	require.Len(t, deliver(), 1, "somebody wants to know")
 	failed := m.text(`SELECT id::text FROM webhook_deliveries WHERE dead_lettered_at IS NOT NULL AND subscription_id=$1::bigint`, hook)
 	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, page+"/deliveries/"+failed+"/repeat", nil, nil).Code)
 	angry = false
@@ -267,12 +271,20 @@ func TestNobodyWaitsForAWebhook(t *testing.T) {
 	require.NoError(t, err)
 	sealed, err := vault.EncryptSecure("s")
 	require.NoError(t, err)
-	arrived, held := make(chan string, 200), make(chan struct{})
+	arrived, held := make(chan string, 1000), make(chan struct{})
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		arrived <- r.URL.Path
-		if r.URL.Path == "/hangs" {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case r.URL.Path == "/hangs":
 			<-held
 			w.WriteHeader(http.StatusInternalServerError)
+		case r.URL.Path == "/slow":
+			<-r.Context().Done()
+		case strings.Contains(string(body), "BAD"):
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		case strings.Contains(string(body), "BUSY"):
+			w.WriteHeader(http.StatusTooManyRequests)
 		}
 	}))
 	defer receiver.Close()
@@ -338,17 +350,77 @@ func TestNobodyWaitsForAWebhook(t *testing.T) {
 	tried, err = worker.DeliverDue(t.Context(), receiver.Client(), 1000)
 	require.NoError(t, err)
 	require.Zero(t, tried, "not yet again")
-	// After three days nobody expects it any more. After a month it is forgotten.
-	f.exec(`UPDATE webhook_subscriptions SET failing_since=NOW()-INTERVAL '73 hours' WHERE id=$1`, hangs)
-	f.exec(`UPDATE webhook_deliveries SET created_at=NOW()-INTERVAL '2 hours' WHERE subscription_id=$1`, hangs)
-	_, err = worker.DeliverDue(t.Context(), receiver.Client(), 1000)
+	// After three days nobody expects it any more, if it still does not answer. After a month it is forgotten.
+	run := func() int {
+		t.Helper()
+		tried, err := worker.DeliverDue(t.Context(), receiver.Client(), 1000)
+		require.NoError(t, err)
+		for len(arrived) > 0 {
+			<-arrived
+		}
+		return tried
+	}
+	f.exec(`UPDATE webhook_deliveries SET created_at=NOW()-INTERVAL '4 days' WHERE subscription_id=$1 AND id%2=0 AND delivered_at IS NULL`, hangs)
+	old := f.id(`SELECT COUNT(*) FROM webhook_deliveries WHERE subscription_id=$1 AND created_at<NOW()-INTERVAL '3 days'`, hangs)
+	f.exec(`UPDATE webhook_subscriptions SET failing_since=NOW()-INTERVAL '73 hours',quiet_until=NOW()-INTERVAL '25 hours' WHERE id=$1`, hangs)
+	require.LessOrEqual(t, run(), 2)
+	require.EqualValues(t, 41, waiting(hangs), "nobody has asked for a day")
+	f.exec(`UPDATE webhook_subscriptions SET failing_since=NOW()-INTERVAL '73 hours',quiet_until=NULL WHERE id=$1`, hangs)
+	require.LessOrEqual(t, run(), 2)
+	require.EqualValues(t, 41-old, waiting(hangs))
+	f.exec(`UPDATE webhook_deliveries SET dead_lettered_at=NOW()-INTERVAL '31 days' WHERE dead_lettered_at IS NOT NULL AND subscription_id=$1`, hangs)
+	run()
+	require.EqualValues(t, 41-old, f.id(`SELECT COUNT(*) FROM webhook_deliveries WHERE subscription_id=$1`, hangs))
+	f.exec(`DELETE FROM webhook_subscriptions WHERE company_id=$1`, company)
+
+	// Many events of several addresses do not come before the first one of another.
+	for _, busy := range []string{"/busy1", "/busy2", "/busy3", "/busy4"} {
+		f.exec(`INSERT INTO webhook_deliveries(subscription_id,event_id,payload,next_attempt_at) SELECT $1,gen_random_uuid(),'{}',NOW()-INTERVAL '1 hour' FROM generate_series(1,40)`, subscribe(busy, "suite.busy"))
+	}
+	good = subscribe("/good", "project.created")
+	project("AFTER")
+	tried, err = worker.DeliverDue(t.Context(), receiver.Client(), 20)
 	require.NoError(t, err)
-	require.Zero(t, waiting(hangs))
-	require.EqualValues(t, 41, f.id(`SELECT COUNT(*) FROM webhook_deliveries WHERE subscription_id=$1`, hangs))
-	f.exec(`UPDATE webhook_deliveries SET dead_lettered_at=NOW()-INTERVAL '31 days' WHERE subscription_id=$1`, hangs)
-	_, err = worker.DeliverDue(t.Context(), receiver.Client(), 1000)
-	require.NoError(t, err)
-	require.Zero(t, f.id(`SELECT COUNT(*) FROM webhook_deliveries WHERE subscription_id=$1`, hangs))
+	require.Equal(t, 20, tried)
+	require.Zero(t, waiting(good))
+	f.exec(`DELETE FROM webhook_subscriptions WHERE company_id=$1`, company)
+	for len(arrived) > 0 {
+		<-arrived
+	}
+
+	// An address that refuses one of them still gets the others. One that is too busy is left alone.
+	picky := subscribe("/picky", "project.created")
+	for i := range 10 {
+		project(fmt.Sprint("BAD", i))
+	}
+	project("FINE")
+	require.Equal(t, 11, run())
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM webhook_deliveries WHERE subscription_id=$1 AND delivered_at IS NOT NULL AND payload->'aggregate'->>'code'='FINE'`, picky))
+	project("BUSY")
+	project("BUSY2")
+	run()
+	project("LATER")
+	require.Zero(t, run())
+
+	// Stopping the worker is not the fault of an address.
+	slow := subscribe("/slow", "project.created")
+	project("STOPPED")
+	stop, stopped := context.WithCancel(t.Context())
+	go func() {
+		for path := range arrived {
+			if path == "/slow" {
+				stopped()
+				return
+			}
+		}
+	}()
+	_, _ = worker.DeliverDue(stop, receiver.Client(), 1000)
+	require.Error(t, stop.Err())
+	require.Equal(t, "0 0", f.text(`SELECT d.attempt_count||' '||s.failures FROM webhook_deliveries d JOIN webhook_subscriptions s ON s.id=d.subscription_id WHERE s.id=$1`, slow))
+	f.exec(`UPDATE webhook_subscriptions SET active=FALSE WHERE id=$1`, slow)
+	f.exec(`UPDATE webhook_deliveries SET created_at=NOW()-INTERVAL '31 days' WHERE subscription_id=$1`, slow)
+	run()
+	require.Zero(t, waiting(slow), "paused for longer than we keep names")
 
 	// What belongs to nobody is told to nobody, and what belongs to all to everybody.
 	orders, products := subscribe("/orders", "purchase_order.approved"), subscribe("/products", "product.created")
@@ -413,6 +485,23 @@ func TestAKeyGivesNoMoreThanItHas(t *testing.T) {
 	code, _ = ask(last, http.MethodGet, "/api/v1/projects", "")
 	require.Equal(t, http.StatusUnauthorized, code, "it was made by the one that was revoked")
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND entity='api_key' AND action='revoke'`, company))
+
+	// One that is being made while its parent is revoked goes with it.
+	mother := f.id(`SELECT MAX(id) FROM api_keys WHERE company_id=$1 AND parent_id IS NULL`, company)
+	tx, err := f.pool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = tx.Exec(t.Context(), `SELECT 1 FROM api_keys WHERE id=$1 FOR SHARE`, mother)
+	require.NoError(t, err)
+	_, err = tx.Exec(t.Context(), `INSERT INTO api_keys(company_id,name,key_hash,created_by,parent_id) SELECT company_id,'late','late'||$2::text,created_by,id FROM api_keys WHERE id=$1`, mother, f.suffix)
+	require.NoError(t, err)
+	answered := make(chan int, 1)
+	go func() {
+		answered <- who.do(http.MethodPost, fmt.Sprintf("%s/keys/%d/revoke", apihttp.PagePath, mother), nil, nil).Code
+	}()
+	f.waitForLock()
+	require.NoError(t, tx.Commit(t.Context()))
+	require.Equal(t, http.StatusSeeOther, <-answered)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM api_keys WHERE company_id=$1 AND name='late' AND revoked_at IS NULL`, company))
 
 	// The page offers what this person may see, and refuses the rest, also to their keys.
 	page := who.do(http.MethodGet, apihttp.PagePath, nil, nil).Body.String()

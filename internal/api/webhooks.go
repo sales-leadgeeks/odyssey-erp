@@ -124,11 +124,14 @@ const webhookTimeout = 10 * time.Second
 // WebhookClient sends webhooks. Their addresses are entered by users of the API.
 func WebhookClient() *http.Client { return shared.PublicHTTPClient(webhookTimeout) }
 
+// errOurs is a failure that no address is to blame for.
+var errOurs = errors.New("api: webhook secret")
+
 // send makes one request. Anything but an answer of the 200s is an error.
 func (h *Handler) send(ctx context.Context, client *http.Client, d delivery) (int, error) {
 	secret, err := h.open(ctx, d.companyID, d.subscription, d.secret)
 	if err != nil {
-		return 0, fmt.Errorf("api: webhook secret: %w", err)
+		return 0, fmt.Errorf("%w: %w", errOurs, err)
 	}
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(d.payload))

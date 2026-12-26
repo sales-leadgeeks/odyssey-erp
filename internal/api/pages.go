@@ -43,11 +43,12 @@ func (p *Pages) MountRoutes(r chi.Router) {
 	r.Post("/keys/{id}/revoke", p.act("Kunci dicabut / The key was revoked", revokeKeys, "revoke", "api_key"))
 	r.Post("/webhooks", p.createWebhooks)
 	r.Post("/webhooks/{id}/pause", p.act("Webhook dihentikan sementara / The webhook is paused", `UPDATE webhook_subscriptions SET active=FALSE WHERE id=$1 AND company_id=$2 AND active`, "pause", "webhook"))
-	r.Post("/webhooks/{id}/resume", p.act("Webhook berjalan lagi / The webhook goes on", `UPDATE webhook_subscriptions SET active=TRUE WHERE id=$1 AND company_id=$2 AND NOT active`, "resume", "webhook"))
+	r.Post("/webhooks/{id}/resume", p.act("Webhook berjalan lagi / The webhook goes on", `UPDATE webhook_subscriptions SET active=TRUE,failures=0,quiet_until=NULL,failing_since=NULL WHERE id=$1 AND company_id=$2 AND NOT active`, "resume", "webhook"))
 	r.Post("/webhooks/{id}/remove", p.act("Webhook dihapus / The webhook was removed", `DELETE FROM webhook_subscriptions WHERE id=$1 AND company_id=$2`, "remove", "webhook"))
-	r.Post("/webhooks/{id}/test", p.act("Percobaan dikirim dalam semenit / A test is sent within a minute", `INSERT INTO webhook_deliveries(subscription_id,event_id,payload,next_attempt_at)
-		SELECT s.id,x.event,jsonb_build_object('event_id',x.event,'event_type','`+testEvent+`','occurred_at',NOW(),'company_id',s.company_id,'schema_version','1.0','aggregate','{}'::jsonb),NOW()
-		FROM webhook_subscriptions s CROSS JOIN (SELECT gen_random_uuid() AS event) x WHERE s.id=$1 AND s.company_id=$2 AND s.active`, "test", "webhook"))
+	r.Post("/webhooks/{id}/test", p.act("Percobaan dikirim dalam semenit / A test is sent within a minute", `WITH s AS (UPDATE webhook_subscriptions SET quiet_until=NULL WHERE id=$1 AND company_id=$2 AND active RETURNING id,company_id)
+		INSERT INTO webhook_deliveries(subscription_id,event_id,payload,next_attempt_at)
+		SELECT s.id,x.event,jsonb_build_object('event_id',x.event,'event_type','`+testEvent+`','occurred_at',NOW(),'company_id',s.company_id,'schema_version','1.0','aggregate','{}'::jsonb),NOW()-INTERVAL '1 year' -- before all that waits
+		FROM s CROSS JOIN (SELECT gen_random_uuid() AS event) x`, "test", "webhook"))
 	r.Post("/deliveries/{id}/repeat", p.act("Dikirim lagi dalam semenit / It is sent again within a minute", `WITH s AS (UPDATE webhook_subscriptions w SET failures=0,quiet_until=NULL,failing_since=NULL FROM webhook_deliveries x WHERE x.id=$1 AND w.id=x.subscription_id AND w.company_id=$2 RETURNING w.id)
 		UPDATE webhook_deliveries d SET next_attempt_at=NOW(),dead_lettered_at=NULL,attempt_count=0 FROM s WHERE d.id=$1 AND d.subscription_id=s.id AND d.delivered_at IS NULL`, "repeat", "webhook_delivery"))
 }
@@ -56,8 +57,9 @@ func audit(ctx context.Context, tx pgx.Tx, companyID, userID int64, action, enti
 	return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: userID, Action: action, Entity: entity, EntityID: strconv.FormatInt(id, 10), Meta: meta})
 }
 
-// revokeKeys revokes a key and those that it has made. A second time it finds nothing.
-const revokeKeys = `WITH RECURSIVE family AS (SELECT id FROM api_keys WHERE id=$1 AND company_id=$2 AND revoked_at IS NULL UNION SELECT k.id FROM api_keys k JOIN family f ON k.parent_id=f.id)
+// revokeKeys revokes a key and those that it has made. It is repeated until it finds nothing: while it waits for a key that
+// is making another one, it does not see the new one.
+const revokeKeys = `WITH RECURSIVE family AS (SELECT id FROM api_keys WHERE id=$1 AND company_id=$2 UNION SELECT k.id FROM api_keys k JOIN family f ON k.parent_id=f.id)
 	UPDATE api_keys SET revoked_at=NOW() WHERE id IN (SELECT id FROM family) AND company_id=$2 AND revoked_at IS NULL`
 
 // act changes records of a company, which are named by an id, and notes who did it. The query takes that and the company.
@@ -69,6 +71,12 @@ func (h *Handler) act(ctx context.Context, companyID, userID int64, query, actio
 		}
 		if changed = result.RowsAffected(); changed == 0 {
 			return pgx.ErrNoRows
+		}
+		for query == revokeKeys && result.RowsAffected() > 0 {
+			if result, err = tx.Exec(ctx, query, id, companyID); err != nil {
+				return err
+			}
+			changed += result.RowsAffected()
 		}
 		return audit(ctx, tx, companyID, userID, action, entity, id, meta)
 	})
