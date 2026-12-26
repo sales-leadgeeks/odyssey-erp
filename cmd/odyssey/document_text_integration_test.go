@@ -283,6 +283,110 @@ func TestReadingsThatFail(t *testing.T) {
 	require.Equal(t, "FAILED NO_FILE 1", x.job(job))
 }
 
+// TestWhatReadingsKeepAndSay: a text that nobody could store is refused at once, what was read in part can be read again,
+// and an error that comes back is not taken for a file that stops the worker.
+func TestWhatReadingsKeepAndSay(t *testing.T) {
+	x := newTexts(t)
+	doc := x.document(x.writer, "Scan", 0)
+	versions := fmt.Sprintf("/documents/library/%d/versions", doc)
+	answer, failure := documents.Text{}, error(nil)
+	x.worker.WithOCRExtractor(extractor(func(context.Context) (documents.Text, error) { return answer, failure }))
+	version, job := x.upload(doc, "dense.pdf", "x")
+	answer = documents.Text{Pages: []string{strings.Repeat("kata ", documents.MostText/10), strings.Repeat("kata ", documents.MostText/10), "one more"}}
+	require.NoError(t, x.work(job))
+	require.Equal(t, "FAILED TOO_LARGE 1", x.job(job))
+	require.Zero(t, x.id(`SELECT COUNT(*) FROM doc_search_indices WHERE document_version_id=$1`, version))
+
+	// Two pages were left out, as a program was missing. It is there now, and what was read is shown until the rest is.
+	version, job = x.upload(doc, "scan.pdf", "x")
+	path := fmt.Sprintf("%s/%d/ocr", versions, version)
+	answer = documents.Text{Pages: []string{"the first page", "", ""}, LeftOut: 2}
+	require.NoError(t, x.work(job))
+	require.Contains(t, page(x.writer, versions), "2 pages not read")
+	require.Contains(t, page(x.writer, versions), `action="`+path+`"`)
+	require.Contains(t, again(x.writer, path), "The file will be read")
+	require.Contains(t, page(x.writer, versions), `href="`+path+`"`)
+	answer = documents.Text{Pages: []string{"the first page", "the second", "the third"}, Recognized: true}
+	require.NoError(t, x.work(x.id(`SELECT MAX(id) FROM doc_ocr_jobs WHERE document_version_id=$1`, version)))
+	require.EqualValues(t, 3, x.id(`SELECT COUNT(*) FROM doc_search_indices WHERE document_version_id=$1`, version))
+	require.NotContains(t, page(x.writer, versions), `action="`+path+`"`, "nothing is left")
+
+	_, job = x.upload(doc, "scan.png", x.picture)
+	failure = errors.New("no space left on device")
+	for try := range 6 { // as often as the queue does it
+		require.ErrorIs(t, x.worker.ProcessOCRJob(t.Context(), x.company, job, try == 5), failure)
+	}
+	require.Equal(t, "FAILED FAILED 6 no space left on device", x.job(job)+" "+x.text(`SELECT error_message FROM doc_ocr_jobs WHERE id=$1`, job))
+
+	// Somebody asks again in the moment in which a reading ends: it has ended, and nothing was disposed of.
+	version, _ = x.upload(doc, "scan.png", x.picture)
+	service := documents.NewService(documents.NewRepository(x.pool), nil)
+	service.ReadTexts(func(context.Context, int64, int64, int) error { return nil })
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	wg.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				_, _ = x.pool.Exec(context.Background(), `UPDATE doc_ocr_jobs SET status='COMPLETED' WHERE document_version_id=$1 AND status='PENDING'`, version)
+			}
+		}
+	})
+	for range 500 {
+		if _, err := service.InitiateOCRJob(t.Context(), x.company, version, x.id(`SELECT id FROM users WHERE email=$1`, x.email("writer"))); err != nil {
+			t.Errorf("asked in that moment: %v", err)
+			break
+		}
+	}
+	close(done)
+	wg.Wait()
+}
+
+// TestALongSearchCostsNobodyTheirTime: a pasted text is not searched for, and the page says so. What may be searched for is
+// found quickly, also on pages that are made of its words.
+func TestALongSearchCostsNobodyTheirTime(t *testing.T) {
+	x := newTexts(t)
+	x.user("reader", x.company, "documents.view")
+	reader := x.signIn("reader")
+	first := x.document(x.writer, "Text 1", 0)
+	version := x.version(x.writer, first)
+	x.exec(`INSERT INTO documents(company_id,classification_id,category_id,document_number,title,owner_id,created_by,updated_by) SELECT company_id,classification_id,category_id,document_number||'-'||g,'Text '||g,owner_id,created_by,updated_by FROM documents,generate_series(2,50) g WHERE id=$1`, first)
+	x.exec(`INSERT INTO document_versions(company_id,document_id,version_number,classification_id,blob_id,created_by) SELECT d.company_id,d.id,1,d.classification_id,v.blob_id,d.created_by FROM documents d,document_versions v WHERE v.id=$1 AND d.company_id=$2 AND d.id<>v.document_id`, version, x.company)
+	// Three hundred and fifty different words on the page of each, and one page that is made of a few.
+	words := x.text(`SELECT STRING_AGG(TRANSLATE(MD5(g::text),'0123456789','ghijklmnop'),' ' ORDER BY g) FROM generate_series(1,350) g`)
+	x.exec(`INSERT INTO doc_search_indices(document_id,document_version_id,title,content) SELECT document_id,id,'x',$2::text||' '||id FROM document_versions WHERE company_id=$1`, x.company, words)
+	x.exec(`UPDATE doc_search_indices SET content=REPEAT('bapak gudang sewa bulan ',8300)||' kapal '||content WHERE document_version_id=$1`, version)
+	within := func(limit time.Duration, path string) string {
+		t.Helper()
+		begun := time.Now()
+		w := reader.do(http.MethodGet, path, nil, http.Header{"Accept": {"text/html"}})
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Less(t, time.Since(begun), limit, path[:min(len(path), 80)])
+		return w.Body.String()
+	}
+	pasted := url.QueryEscape(strings.Join(strings.Fields(words)[:300], " "))
+	const says = "Search for at most 20 words and 200 letters at once"
+	body := within(2*time.Second, "/documents/library?q="+pasted)
+	require.Contains(t, body, says)
+	require.NotContains(t, body, "Text 7<")
+	require.Equal(t, http.StatusBadRequest, reader.do(http.MethodGet, "/documents/search?q="+pasted, nil, nil).Code)
+	text := fmt.Sprintf("/documents/library/%d/versions/%d/ocr", first, version)
+	body = within(4*time.Second, text+"?q="+pasted)
+	require.Contains(t, body, says)
+	require.Contains(t, body, "bapak gudang sewa bulan")
+	require.NotContains(t, body, "<mark>")
+
+	body = within(4*time.Second, "/documents/library?q="+url.QueryEscape(strings.Join(strings.Fields(words)[:6], " ")))
+	require.Equal(t, 50, strings.Count(body, "document-found"))
+	require.Contains(t, body, "<mark>")
+	require.NotContains(t, body, says)
+	body = within(4*time.Second, "/documents/library?q=bapak+gudang+sewa+bulan+kapal")
+	require.Contains(t, body, "<mark>gudang</mark>")
+	within(4*time.Second, text+"?q=bapak+gudang+sewa+bulan+kapal")
+}
+
 // TestAFileIsReadOnce, however many ask for it at the same time.
 func TestAFileIsReadOnce(t *testing.T) {
 	x := newTexts(t)

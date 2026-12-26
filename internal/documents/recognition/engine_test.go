@@ -8,6 +8,7 @@ import (
 	"compress/zlib"
 	"context"
 	_ "embed"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 )
@@ -87,6 +89,41 @@ func pdf(t *testing.T, trailer string, pages ...any) []byte {
 	return out.Bytes()
 }
 
+// tiff makes a file of pages out of PNGs.
+func tiff(t *testing.T, pages ...[]byte) []byte {
+	t.Helper()
+	out := []byte("II*\x00\x00\x00\x00\x00")
+	number := binary.LittleEndian
+	link := 4 // where the place of the next page belongs
+	for _, page := range pages {
+		picture, err := png.Decode(bytes.NewReader(page))
+		require.NoError(t, err)
+		width, height := picture.Bounds().Dx(), picture.Bounds().Dy()
+		pixels := len(out)
+		for y := range height {
+			for x := range width {
+				out = append(out, color.GrayModel.Convert(picture.At(x, y)).(color.Gray).Y)
+			}
+		}
+		if len(out)%2 == 1 {
+			out = append(out, 0)
+		}
+		number.PutUint32(out[link:], uint32(len(out)))
+		// width, height, bits, no compression, black is zero, where the pixels are, one colour, rows, and how many bytes
+		entries := [][2]uint32{{256, uint32(width)}, {257, uint32(height)}, {258, 8}, {259, 1}, {262, 1}, {273, uint32(pixels)}, {277, 1}, {278, uint32(height)}, {279, uint32(width * height)}}
+		out = number.AppendUint16(out, uint16(len(entries)))
+		for _, entry := range entries {
+			out = number.AppendUint16(out, uint16(entry[0]))
+			out = number.AppendUint16(out, 4)
+			out = number.AppendUint32(out, 1)
+			out = number.AppendUint32(out, entry[1])
+		}
+		link = len(out)
+		out = append(out, 0, 0, 0, 0)
+	}
+	return out
+}
+
 const typed = "Invoice 77 for the delivery of forty steel plates to the warehouse in Bekasi, payable in thirty days"
 
 // TestTheProgramsReadFiles runs what is installed: Tesseract with Indonesian and English, and Poppler.
@@ -139,6 +176,25 @@ func TestTheProgramsReadFiles(t *testing.T) {
 	saysContract(text.Pages[1])
 	require.Equal(t, 1, text.LeftOut, "one more than is allowed")
 	engine.MaxPages = 10
+
+	// A TIFF of three pages, two of which may be read.
+	engine.MaxPages = 2
+	text, err = read(tiff(t, contract, contract, contract))
+	require.NoError(t, err)
+	require.Len(t, text.Pages, 2)
+	saysContract(text.Pages[1])
+	require.True(t, text.Recognized)
+	require.Equal(t, 1, text.LeftOut)
+	engine.MaxPages = 10
+
+	many := make([]any, embeddedPages+3)
+	for i := range many {
+		many[i] = typed
+	}
+	text, err = read(pdf(t, "", many...))
+	require.NoError(t, err)
+	require.Len(t, text.Pages, embeddedPages)
+	require.Equal(t, 3, text.LeftOut, "the pages after those are counted")
 
 	locked := pdf(t, "/ID [<00> <00>] /Encrypt << /Filter /Standard /V 1 /R 2 /P -44 /O <"+strings.Repeat("ab", 32)+"> /U <"+strings.Repeat("cd", 32)+"> >>", typed)
 	var archive bytes.Buffer
@@ -237,6 +293,125 @@ func TestTimeRunsOutForSomePages(t *testing.T) {
 	require.Equal(t, documents.Text{Pages: []string{"the first page\n", "", ""}, Recognized: true, LeftOut: 2}, text)
 }
 
+// TestPicturesWithManyPages: the pages of a TIFF are read one by one, and one that takes too long does not cost the others.
+func TestPicturesWithManyPages(t *testing.T) {
+	standIns(t, map[string]string{"tesseract": `[ "$6" = tessedit_page_number=2 ] && sleep 1000; echo "page $6" > read.txt`})
+	setting := options(t)
+	setting.Timeout, setting.MaxBytes = 2*time.Second, 50<<20
+	file := tiff(t, contract, contract, contract, contract, contract)
+	text, err := New(t.Context(), setting).Extract(t.Context(), "", bytes.NewReader(file))
+	require.NoError(t, err)
+	require.Equal(t, documents.Text{Pages: []string{"page tessedit_page_number=0\n", "page tessedit_page_number=1\n", "", "", ""}, Recognized: true, LeftOut: 3}, text)
+
+	// A page that says that it is the next one, and a place outside of the file.
+	broken := tiff(t, contract)
+	binary.LittleEndian.PutUint32(broken[len(broken)-4:], binary.LittleEndian.Uint32(broken[4:]))
+	setting.MaxPages = 2
+	text, err = New(t.Context(), setting).Extract(t.Context(), "", bytes.NewReader(broken))
+	require.NoError(t, err)
+	require.Len(t, text.Pages, 2)
+	binary.LittleEndian.PutUint32(broken[4:], 1<<31)
+	text, err = New(t.Context(), setting).Extract(t.Context(), "", bytes.NewReader(broken))
+	require.NoError(t, err)
+	require.Len(t, text.Pages, 1)
+}
+
+// TestFilesOfTooMuch: what nobody could store is refused before it is read, and what was not looked at is counted.
+func TestFilesOfTooMuch(t *testing.T) {
+	pages := fmt.Sprintf(`i=0; while [ $i -lt %d ]; do printf 'The words of this page are its own, and there are more than fifty letters of them.\f'; i=$((i+1)); done > own.txt`, embeddedPages)
+	standIns(t, map[string]string{"pdftotext": pages, "pdfinfo": "echo Title: 7; echo 'Pages:          2345'"})
+	text, err := New(t.Context(), options(t)).Extract(t.Context(), "", strings.NewReader("%PDF-1.4"))
+	require.NoError(t, err)
+	require.Len(t, text.Pages, embeddedPages)
+	require.Equal(t, 345, text.LeftOut)
+	standIns(t, map[string]string{"pdftotext": pages, "pdfinfo": "exit 1"})
+	text, err = New(t.Context(), options(t)).Extract(t.Context(), "", strings.NewReader("%PDF-1.4"))
+	require.NoError(t, err)
+	require.Equal(t, 1, text.LeftOut, "at least one, or nobody would know")
+
+	standIns(t, map[string]string{"pdftotext": fmt.Sprintf("head -c %d /dev/zero | tr '\\0' a > own.txt", documents.MostText+1)})
+	_, err = New(t.Context(), options(t)).Extract(t.Context(), "", strings.NewReader("%PDF-1.4"))
+	require.ErrorIs(t, err, documents.ErrTextTooLarge)
+}
+
+// slowly is a storage that sends nothing, or a byte now and then.
+type slowly struct {
+	closed chan struct{}
+	once   sync.Once
+	sends  bool
+}
+
+func (s *slowly) Read(p []byte) (int, error) {
+	if s.sends {
+		time.Sleep(20 * time.Millisecond)
+		p[0] = 'a'
+		return 1, nil
+	}
+	<-s.closed
+	return 0, os.ErrClosed
+}
+
+func (s *slowly) Close() error {
+	s.once.Do(func() { close(s.closed) })
+	return nil
+}
+
+// TestAStorageThatIsSlow: to fetch the file is part of its time. Otherwise its directory would seem to be that of a dead
+// worker while it is still being filled.
+func TestAStorageThatIsSlow(t *testing.T) {
+	for _, sends := range []bool{false, true} {
+		setting := options(t)
+		setting.Timeout = 300 * time.Millisecond
+		begun := time.Now()
+		_, err := New(t.Context(), setting).Extract(t.Context(), "", &slowly{closed: make(chan struct{}), sends: sends})
+		require.ErrorIs(t, err, documents.ErrTextTooSlow)
+		require.Less(t, time.Since(begun), 10*time.Second)
+		left, err := os.ReadDir(setting.Dir)
+		require.NoError(t, err)
+		require.Empty(t, left)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		setting.Timeout = time.Minute
+		_, err = New(t.Context(), setting).Extract(ctx, "", &slowly{closed: make(chan struct{}), sends: sends})
+		cancel()
+		require.ErrorIs(t, err, context.DeadlineExceeded, "the worker is stopping")
+	}
+}
+
+// TestProgramsCannotLookAtTheWorker: its secrets are not in the environment of the programs, but they run as the same user,
+// and /proc has the environment of the worker.
+func TestProgramsCannotLookAtTheWorker(t *testing.T) {
+	hides := os.Getenv("WORKER_HIDES")
+	if hides == "" {
+		for _, hides := range []string{"true", "false"} {
+			worker := exec.Command(os.Args[0], "-test.run=^TestProgramsCannotLookAtTheWorker$") // #nosec G204 -- this test
+			worker.Env = append(os.Environ(), "WORKER_HIDES="+hides, "PG_DSN=postgres://secret")
+			out, err := worker.CombinedOutput()
+			require.NoError(t, err, string(out))
+		}
+		return
+	}
+	// This is the worker, as a user like any other.
+	if os.Geteuid() == 0 {
+		require.NoError(t, syscall.Setgid(65534))
+		require.NoError(t, syscall.Setuid(65534))
+		require.NoError(t, unix.Prctl(unix.PR_SET_DUMPABLE, 1, 0, 0, 0)) // as it is after a start
+	}
+	sees := "PG_DSN=postgres://secret"
+	if hides == "true" {
+		require.NoError(t, HideWorker())
+		sees = "nothing"
+	}
+	seen := filepath.Join(t.TempDir(), "seen")
+	standIns(t, map[string]string{"tesseract": "{ tr '\\0' '\\n' < /proc/$PPID/environ | grep PG_DSN || echo nothing; } > " + seen + " 2>/dev/null\necho read > read.txt"})
+	text, err := New(t.Context(), options(t)).Extract(t.Context(), "", bytes.NewReader(contract))
+	require.NoError(t, err)
+	require.Equal(t, []string{"read\n"}, text.Pages, "its programs run as before")
+	content, err := os.ReadFile(seen)
+	require.NoError(t, err)
+	require.Equal(t, sees, strings.TrimSpace(string(content)))
+}
+
 func TestProgramsLearnNothingAndSayNothing(t *testing.T) {
 	t.Setenv("PG_DSN", "postgres://secret")
 	seen := filepath.Join(t.TempDir(), "seen")
@@ -271,7 +446,7 @@ func TestWithoutPrograms(t *testing.T) {
 	alone, _, _ := strings.Cut(os.Getenv("PATH"), ":")
 	t.Setenv("PATH", alone)
 	engine := New(t.Context(), options(t))
-	require.Equal(t, []string{"pdftoppm", "tesseract (ind+eng)"}, engine.Missing())
+	require.Equal(t, []string{"pdfinfo", "pdftoppm", "tesseract (ind+eng)"}, engine.Missing())
 	_, err := engine.Extract(t.Context(), "", bytes.NewReader(contract))
 	require.ErrorIs(t, err, documents.ErrNoEngine)
 	text, err := engine.Extract(t.Context(), "", strings.NewReader("%PDF-1.4"))

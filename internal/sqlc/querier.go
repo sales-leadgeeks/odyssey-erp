@@ -310,7 +310,9 @@ type Querier interface {
 	// alike says how many there are if case does not matter.
 	FindDocument(ctx context.Context, arg FindDocumentParams) (FindDocumentRow, error)
 	// Where the words of a search stand in some documents of a company: for each document in the version that is current if it
-	// has them, otherwise in the newest, and there on the page that fits best.
+	// has them, otherwise in the newest, and there on the page that fits best. As in TextOfVersion all words are marked, which
+	// takes as long as the text is. To let the database choose an excerpt takes longer with every word of the search, and
+	// seconds for a single page that repeats them. No page of a book has more than those 50,000 letters.
 	FindInDocuments(ctx context.Context, arg FindInDocumentsParams) ([]FindInDocumentsRow, error)
 	FindProductChoices(ctx context.Context, arg FindProductChoicesParams) ([]FindProductChoicesRow, error)
 	FinishDocumentOCRJob(ctx context.Context, arg FinishDocumentOCRJobParams) (int64, error)
@@ -1102,7 +1104,7 @@ type Querier interface {
 	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)
 	// A warehouse links to a spare part when its branch belongs to the company.
 	SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error)
-	// No row when it is finished.
+	// No row when it is finished. The message is that of the attempt before, if it has said why it ended, and otherwise empty.
 	StartDocumentOCRJob(ctx context.Context, arg StartDocumentOCRJobParams) (DocOcrJob, error)
 	// Where the stock of a product with lots or serial numbers is not all in lots, or has more or
 	// fewer serial numbers than pieces.

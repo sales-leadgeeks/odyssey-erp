@@ -142,6 +142,9 @@ func (s *Service) Get(ctx context.Context, companyID, id int64) (Document, error
 
 // List returns documents filtered by company/category/classification/owner/status.
 func (s *Service) List(ctx context.Context, filter ListFilter) ([]Document, error) {
+	if err := s.CheckSearch(filter.Search); err != nil {
+		return nil, err
+	}
 	filter.InText = s.texts
 	return s.repo.ListDocuments(ctx, filter, s.everything(filter.Viewer), s.rolesInCompany)
 }

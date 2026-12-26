@@ -16,4 +16,7 @@ type limits struct {
 	cpu    time.Duration
 }
 
+// HideWorker has nothing to do where no program runs.
+func HideWorker() error { return nil }
+
 func runWithin(*exec.Cmd, limits) error { return errors.ErrUnsupported }

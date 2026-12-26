@@ -331,7 +331,7 @@ var scenarioRegistry = []Scenario{
 				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedZero, Text: "archived, " + skipRetryNote + " (internal/boardpack/job.go:58-61)"}},
 			{N: 3, Phase: 1, Type: jobs.TaskDocumentOCR,
 				Payload: []Field{{"job_id", dyn(dynOCRJobUnknown)}},
-				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedMax, Text: "archived, " + maxRetryNote + " (unchanged in rc.9: a missing OCR job is a plain error, internal/documents/ocr.go:219-221, jobs/document_ocr.go:72)"}},
+				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedMax, Text: "archived, " + maxRetryNote + " (unchanged in rc.9: a missing OCR job is a plain error, internal/documents/ocr.go:232-234, jobs/document_ocr.go:72)"}},
 		},
 		Queries: []QuerySpec{
 			qVarianceTotal, qBoardPackTotal, qOCRJobTotal,
@@ -373,7 +373,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskDocumentOCR,
 			Payload: []Field{{"job_id", fxv(fxOCRJobForged)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedAny, LastErrAnyOf: []string{ocrMismatchErr},
-				Text: `archived; job FAILED with "does not match document version" (internal/documents/ocr.go:207-208)`},
+				Text: `archived; job FAILED with "does not match document version" (internal/documents/ocr.go:220-221)`},
 		}},
 		Queries: []QuerySpec{
 			{Name: "ocr_job_forged", Args: []Value{fxv(fxOCRJobForged)},
@@ -474,7 +474,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskProcessAPInvoice,
 			Payload: []Field{{"invoice_id", fxv(fxAPException)}, {"created_by", fxv(fxAdminUserA)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedZero, LastErrAnyOf: []string{"actor", "created_by"},
-				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:718)"},
+				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:722)"},
 		}},
 		Queries: apQueries("exception", fxAPException),
 		Assertions: []AssertionSpec{

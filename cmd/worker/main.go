@@ -565,6 +565,10 @@ func main() {
 		documentsService.ReadTexts(jobs.DocumentTextQueue(asynqClient))
 		if cfg.DocumentText {
 			documentsService.WithOCRExtractor(reader)
+			if err := recognition.HideWorker(); err != nil {
+				logger.Error("hide the worker from the programs that read files", slog.Any("error", err))
+				os.Exit(1)
+			}
 			if missing := reader.Missing(); len(missing) > 0 {
 				logger.Warn("not every document can be read: programs are not installed", slog.Any("missing", missing))
 			}

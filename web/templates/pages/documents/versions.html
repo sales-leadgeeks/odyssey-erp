@@ -33,7 +33,7 @@
             <div class="button-group mt-4">
                 {{ if not $fate.Disposed }}<a class="btn btn--secondary btn--sm" href="{{ $version }}/download">Unduh / Download</a>{{ end }}
                 {{ if and $.Data.Texts (not $fate.Disposed) }}{{ $reading := index $.Data.Readings .ID }}
-                {{ if and (eq $reading.State "DONE") $reading.Pages }}<a class="btn btn--secondary btn--sm" href="{{ $version }}/ocr">Lihat teks / Show the text</a>{{ end }}
+                {{ if $reading.Pages }}<a class="btn btn--secondary btn--sm" href="{{ $version }}/ocr">Lihat teks / Show the text</a>{{ end }}
                 {{ if and $.Data.ReadsTexts $may.Write (not $archived) (or (not $reading.State) $reading.Again) }}<form action="{{ $version }}/ocr" method="post"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button class="btn btn--secondary btn--sm" type="submit">{{ if $reading.State }}Coba baca lagi / Try to read it again{{ else }}Baca teks / Read the text{{ end }}</button></form>{{ end }}
                 {{ end }}
                 {{ if and (eq .Status "DRAFT") $may.Submit (not $archived) }}

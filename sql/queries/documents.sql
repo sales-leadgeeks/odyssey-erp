@@ -359,15 +359,15 @@ SELECT * FROM doc_ocr_jobs WHERE id = $1 AND company_id = $2;
 SELECT c.id FROM companies c JOIN doc_ocr_jobs j ON j.company_id = c.id WHERE j.id = @id;
 
 -- name: StartDocumentOCRJob :one
--- No row when it is finished.
-UPDATE doc_ocr_jobs SET status = 'PROCESSING', attempts = attempts + 1, started_at = NOW() WHERE id = @id AND company_id = @company_id AND status IN ('PENDING', 'PROCESSING') RETURNING *;
+-- No row when it is finished. The message is that of the attempt before, if it has said why it ended, and otherwise empty.
+UPDATE doc_ocr_jobs SET status = 'PROCESSING', attempts = attempts + 1, started_at = NOW(), error_message = CASE WHEN status = 'PENDING' THEN error_message END WHERE id = @id AND company_id = @company_id AND status IN ('PENDING', 'PROCESSING') RETURNING *;
 
 -- name: FinishDocumentOCRJob :execrows
 UPDATE doc_ocr_jobs SET status = @status, problem = @problem, error_message = NULLIF(@error_message::text, ''), recognized = @recognized, left_out = @left_out, completed_at = NOW()
 WHERE id = @id AND company_id = @company_id AND status = 'PROCESSING' AND attempts = @attempts;
 
 -- name: DocumentOCRJobWaits :exec
-UPDATE doc_ocr_jobs SET status = 'PENDING' WHERE id = @id AND company_id = @company_id AND status = 'PROCESSING';
+UPDATE doc_ocr_jobs SET status = 'PENDING', error_message = @error_message::text WHERE id = @id AND company_id = @company_id AND status = 'PROCESSING';
 
 -- name: LostDocumentOCRJobs :many
 -- Of all companies, for the worker: readings that nobody has touched for some time.
@@ -417,12 +417,14 @@ FROM doc_search_indices i JOIN document_versions v ON v.id = i.document_version_
 
 -- name: FindInDocuments :many
 -- Where the words of a search stand in some documents of a company: for each document in the version that is current if it
--- has them, otherwise in the newest, and there on the page that fits best.
-SELECT w.document_id, w.version_id, w.version_number, w.page, CASE
+-- has them, otherwise in the newest, and there on the page that fits best. As in TextOfVersion all words are marked, which
+-- takes as long as the text is. To let the database choose an excerpt takes longer with every word of the search, and
+-- seconds for a single page that repeats them. No page of a book has more than those 50,000 letters.
+SELECT w.document_id, w.version_id, w.version_number, w.page, w.content, CASE
         WHEN TO_TSVECTOR('indonesian', w.content) @@ WEBSEARCH_TO_TSQUERY('indonesian', @search::text) THEN TS_HEADLINE('indonesian', w.content, WEBSEARCH_TO_TSQUERY('indonesian', @search::text), @marks::text)
-        ELSE TS_HEADLINE('english', w.content, WEBSEARCH_TO_TSQUERY('english', @search::text), @marks::text) END::text AS excerpt
+        ELSE TS_HEADLINE('english', w.content, WEBSEARCH_TO_TSQUERY('english', @search::text), @marks::text) END::text AS marked
 FROM (
-    SELECT DISTINCT ON (d.id) d.id AS document_id, v.id AS version_id, v.version_number, i.page, i.content
+    SELECT DISTINCT ON (d.id) d.id AS document_id, v.id AS version_id, v.version_number, i.page, LEFT(i.content, 50000) AS content
     FROM documents d JOIN document_versions v ON v.document_id = d.id AND v.disposed_at IS NULL JOIN doc_search_indices i ON i.document_version_id = v.id
     WHERE d.company_id = @company_id AND d.id = ANY(@documents::bigint[]) AND i.words @@ (WEBSEARCH_TO_TSQUERY('indonesian', @search::text) || WEBSEARCH_TO_TSQUERY('english', @search::text))
     ORDER BY d.id, (v.id = d.current_version_id) DESC NULLS LAST, v.version_number DESC, TS_RANK(i.words, (WEBSEARCH_TO_TSQUERY('indonesian', @search::text) || WEBSEARCH_TO_TSQUERY('english', @search::text))) DESC, i.page

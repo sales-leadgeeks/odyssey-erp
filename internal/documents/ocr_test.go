@@ -61,6 +61,43 @@ func TestPiecesOfASearch(t *testing.T) {
 	}
 }
 
+func TestExcerptShowsWhereTheWordsStandTogether(t *testing.T) {
+	filler := strings.Repeat("lorem ipsum dolor ", 40)
+	text := filler + "sewa " + filler + "akhir kata: sewa gudang é di Bekasi " + filler + "gudang " + filler
+	got := excerpt(mark(text, "\x02sewa\x03 \x02gudang\x03"))
+	var all strings.Builder
+	found := ""
+	for _, piece := range got {
+		all.WriteString(piece.Text)
+		if piece.Found {
+			found += piece.Text + " "
+		}
+	}
+	if found != "sewa gudang " || !strings.Contains(all.String(), "akhir kata: sewa gudang é di Bekasi") || !strings.HasPrefix(all.String(), "… ") || !strings.HasSuffix(all.String(), " …") || len(all.String()) > 300 {
+		t.Fatalf("excerpt=%q", all.String())
+	}
+	if got := excerpt(mark("sewa gudang", "\x02gudang\x03")); !slices.Equal(got, []Piece{{Text: "sewa "}, {Text: "gudang", Found: true}}) {
+		t.Fatalf("excerpt=%+v", got)
+	}
+	if got := excerpt([]Piece{{Text: "nothing"}}); got != nil {
+		t.Fatalf("excerpt=%+v", got)
+	}
+}
+
+func TestASearchHasALimit(t *testing.T) {
+	service := NewService(nil, nil)
+	pasted := strings.Repeat("kata ", 21)
+	if err := service.CheckSearch(pasted); err != nil {
+		t.Fatalf("where no text is searched there is no limit: %v", err)
+	}
+	service.ReadTexts(nil)
+	for search, allowed := range map[string]bool{"": true, strings.Repeat("kata ", 20): true, pasted: false, strings.Repeat("a-", 21): false, strings.Repeat("é", 200): true, strings.Repeat("é", 201): false, `"in quotes" -not`: true} {
+		if err := service.CheckSearch(search); (err == nil) != allowed {
+			t.Errorf("%q: %v", search, err)
+		}
+	}
+}
+
 func TestPlainTextOCRExtractorRejectsBinaryDocuments(t *testing.T) {
 	_, err := (PlainTextOCRExtractor{}).Extract(context.Background(), "application/pdf", strings.NewReader("%PDF-1.7\x00binary"))
 	if err == nil || !strings.Contains(err.Error(), "configured OCR extractor") {

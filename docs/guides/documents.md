@@ -85,15 +85,17 @@ worker reads the text of its file. Nobody has to ask for it.
   **pictures** (PNG, JPEG, TIFF, GIF, BMP, WebP). Files that are text already are taken over. Other
   types, such as Word and Excel, are not read. What a file is, is seen from its content.
 - The page of the versions says how far it is: waiting, being read, read, or why not: no program
-  installed, a password, a damaged file, too large, too slow. Where it can help there is a button to try
-  again. Versions from before this release have a button **Read the text** (`documents.version` and the
+  installed, a password, a damaged file, too large, too slow. Pages that were not read are counted: those
+  beyond the limits below, those that broke, and those after the 2,000th. Where it can help there is a button
+  to try again, also when only some pages are left out; until then the page shows what was read before. Versions from before this release have a button **Read the text** (`documents.version` and the
   right to write in the document); they are not read by themselves. The page does not reload by itself.
 - **Show the text** needs the right to read the document, and is recorded as an access (`PREVIEW`), like a
   download. A text that was recognised can have mistakes, and the page says so: what counts is the file.
 - The **search of the library** (`/documents/library`, `/documents/search`) looks at the texts as well as
   at number, title and description, and shows version, page and the words around what it found. Other
   forms of a word are found in both languages (*setuju* finds *menyetujui*). All words have to be on the
-  same page; `"words in quotes"` have to follow each other, and `-word` leaves out. It shows documents
+  same page; `"words in quotes"` have to follow each other, and `-word` leaves out. A search has at most
+  20 words and 200 letters; a longer one is not carried out, and the page says so. It shows documents
   that the user may read, and no others, by the same rule as the pages; portal accounts do not reach it.
   The words around a find are not recorded as an access.
 - The text goes when the version is disposed of, and stays under a legal hold, as the file does. It is in
@@ -109,19 +111,25 @@ not installed. Only Linux is supported.
 | --- | --- | --- |
 | `DOCUMENT_TEXT` | `true` | `false` reads nothing. Set it for the web process and the worker alike |
 | `DOCUMENT_TEXT_LANGUAGES` | `ind+eng` | Codes of Tesseract. Each needs its data |
-| `DOCUMENT_TEXT_TIMEOUT` | `5m` | For a whole file, 25 minutes at most. Pages that were read until then are kept |
-| `DOCUMENT_TEXT_MAX_PAGES` | `50` | Pages that are recognised. The page says how many were left out |
-| `DOCUMENT_TEXT_MAX_MB` | `50` | Larger files are not read |
+| `DOCUMENT_TEXT_TIMEOUT` | `5m` | For a whole file with fetching it, 25 minutes at most. Pages that were read until then are kept |
+| `DOCUMENT_TEXT_MAX_PAGES` | `50` | Pages that are recognised, of a PDF or a TIFF. The page says how many were left out |
+| `DOCUMENT_TEXT_MAX_MB` | `50` | Larger files are not read, and neither is a file with more than 10 MB of text |
 | `DOCUMENT_TEXT_MEMORY_MB` | `1024` | For each program |
 | `DOCUMENT_TEXT_AT_ONCE` | `1` | Files at the same time, in each worker process |
 
 **How it runs.** Files wait in a queue of their own (`document-text`), so emails and postings do not wait
 for a scan. The programs run without a shell and without the settings of the worker in their environment,
 with a limit to time, memory and what they write, in a directory for that one file which goes away with it
-(under `TMPDIR`; have as much space there as the largest file). They run as the user of the worker: keep
-them up to date like the worker itself. A worker that is stopped in the middle leaves the file to the
+(under `TMPDIR`; have as much space there as the largest file). They run as the user of the worker, so keep
+them up to date like the worker itself. The worker hides its environment, memory and open files from them
+(it is not dumpable: it leaves no core file, and only root can attach a debugger to it). That does not help a
+worker that runs as root with all its rights, and it does not hide files that its user may read, such as the
+settings of a [native installation](../DEPLOYMENT.md). There, add `InaccessiblePaths=/opt/odyssey/.env` to the
+unit of the worker: systemd reads that file before the worker starts. `ProtectHome=yes`, and
+`ProtectSystem=strict` with `ReadWritePaths=` for the documents and board packs, close the rest. A worker that is stopped in the middle leaves the file to the
 next. Every ten minutes `documents:text_sweep` takes up files that were lost, and removes the directories
-of workers that were killed. A file that stops the worker five times is given up.
+of workers that were killed. A file that stops the worker five times is given up. An error that has nothing to
+do with the file, such as a full disk, is tried six times and then kept in `doc_ocr_jobs.error_message`.
 
 ## Who may open and change a document
 

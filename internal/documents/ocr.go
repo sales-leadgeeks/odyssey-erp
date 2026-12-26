@@ -49,6 +49,9 @@ const (
 	ErrTextFailed   TextProblem = "FAILED"
 )
 
+// ErrSearchTooLong refuses a search that somebody has pasted.
+var ErrSearchTooLong = errors.New("documents: search has too many words")
+
 var textProblems = map[TextProblem]struct{ log, page string }{
 	ErrNoEngine:     {"no configured OCR extractor for this file", "Pengenalan teks tidak terpasang di server ini / Text recognition is not installed on this server"},
 	ErrNoText:       {"no text can be read from this type of file", "Teks tidak dapat dibaca dari jenis berkas ini / No text can be read from this type of file"},
@@ -66,6 +69,7 @@ func init() {
 	for problem, says := range textProblems {
 		shared.RegisterUserSafeMessage(problem, says.page)
 	}
+	shared.RegisterUserSafeMessage(ErrSearchTooLong, "Cari paling banyak 20 kata dan 200 huruf sekaligus / Search for at most 20 words and 200 letters at once")
 }
 
 func (p TextProblem) Error() string { return "documents: " + textProblems[p].log }
@@ -77,7 +81,9 @@ func IsTextProblem(err error) bool {
 }
 
 const (
-	maxPlainText = 25 << 20
+	// MostText is what is kept of one file: more than the thickest book has. All words of it are worked out anew when it is
+	// stored, in one go.
+	MostText = 10 << 20
 	// partOfText and maxPage keep the words of a page within what one row of the search index holds.
 	partOfText = 50_000
 	maxPage    = 200_000
@@ -94,12 +100,12 @@ func (PlainTextOCRExtractor) Extract(ctx context.Context, contentType string, re
 	if err := ctx.Err(); err != nil {
 		return Text{}, err
 	}
-	data, err := io.ReadAll(io.LimitReader(reader, maxPlainText+1))
+	data, err := io.ReadAll(io.LimitReader(reader, MostText+1))
 	if err != nil {
 		return Text{}, fmt.Errorf("read OCR input: %w", err)
 	}
 	switch {
-	case len(data) > maxPlainText:
+	case len(data) > MostText:
 		return Text{}, ErrTextTooLarge
 	case !isTextContentType(contentType):
 		return Text{}, ErrNoEngine
@@ -170,14 +176,21 @@ func (s *Service) InitiateOCRJob(ctx context.Context, companyID, versionID, acto
 	if version.BlobID == nil {
 		return 0, ErrTextNoFile
 	}
-	attempts := int32(0)
-	job, err := s.repo.queries.CreateDocumentOCRJob(ctx, sqlc.CreateDocumentOCRJobParams{CompanyID: companyID, VersionID: versionID, ActorID: actorID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		open, waiting := s.repo.queries.OpenDocumentOCRJob(ctx, sqlc.OpenDocumentOCRJobParams{CompanyID: companyID, VersionID: versionID})
-		if errors.Is(waiting, pgx.ErrNoRows) {
-			return 0, ErrTextGone // or it was finished in this moment
+	var job int64
+	var attempts int32
+	for range 3 { // one that is open can end before it is found, and then there is place for a new one
+		job, err = s.repo.queries.CreateDocumentOCRJob(ctx, sqlc.CreateDocumentOCRJobParams{CompanyID: companyID, VersionID: versionID, ActorID: actorID})
+		if !errors.Is(err, pgx.ErrNoRows) {
+			break
 		}
-		job, attempts, err = open.ID, open.Attempts, waiting
+		var open sqlc.OpenDocumentOCRJobRow
+		if open, err = s.repo.queries.OpenDocumentOCRJob(ctx, sqlc.OpenDocumentOCRJobParams{CompanyID: companyID, VersionID: versionID}); !errors.Is(err, pgx.ErrNoRows) {
+			job, attempts = open.ID, open.Attempts
+			break
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrTextGone
 	}
 	if err != nil {
 		return 0, fmt.Errorf("documents: create OCR job: %w", err)
@@ -244,10 +257,11 @@ func (s *Service) ProcessOCRJob(ctx context.Context, companyID, jobID int64, las
 		return fmt.Errorf("documents: mark OCR job processing: %w", err)
 	}
 	var text Text
-	if err = ErrTextStopped; job.Attempts <= maxAttempts {
+	// An attempt that could say why it ended has not stopped the worker.
+	if err = ErrTextStopped; job.Attempts <= maxAttempts || job.ErrorMessage.Valid {
 		text, err = s.readFile(ctx, job)
 	}
-	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second) // the worker may be stopping
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute) // the worker may be stopping
 	defer cancel()
 	switch {
 	case err == nil:
@@ -256,7 +270,7 @@ func (s *Service) ProcessOCRJob(ctx context.Context, companyID, jobID int64, las
 		}
 		return nil
 	case !IsTextProblem(err) && !errors.Is(err, ErrForeignOCRJob) && (!last || ctx.Err() != nil):
-		return errors.Join(err, s.repo.queries.DocumentOCRJobWaits(after, sqlc.DocumentOCRJobWaitsParams{ID: jobID, CompanyID: companyID}))
+		return errors.Join(err, s.repo.queries.DocumentOCRJobWaits(after, sqlc.DocumentOCRJobWaitsParams{ID: jobID, CompanyID: companyID, ErrorMessage: err.Error()}))
 	}
 	problem := ErrTextFailed
 	_ = errors.As(err, &problem)
@@ -296,7 +310,15 @@ func (s *Service) readFile(ctx context.Context, job sqlc.DocOcrJob) (Text, error
 	if contentType == "" {
 		contentType = blob.DeclaredContentType
 	}
-	return s.ocrExtractor.Extract(ctx, contentType, file)
+	text, err := s.ocrExtractor.Extract(ctx, contentType, file)
+	size := 0
+	for _, page := range text.Pages {
+		size += len(page)
+	}
+	if err == nil && size > MostText {
+		return Text{}, ErrTextTooLarge
+	}
+	return text, err
 }
 
 // keepText stores the text of a version in place of what was read before, unless the version was disposed of meanwhile.
@@ -373,6 +395,7 @@ func (s *Service) Readings(ctx context.Context, companyID, documentID int64) (ma
 	readings := make(map[int64]Reading, len(rows))
 	for _, row := range rows {
 		one := Reading{State: map[string]string{"PENDING": "WAITING", "PROCESSING": "RUNNING", "COMPLETED": "DONE"}[row.Status], Since: row.Since.Time, Pages: row.Pages, Recognized: row.Recognized, LeftOut: row.LeftOut}
+		one.Again = row.LeftOut > 0 // the programs for it may be there now, or the time
 		if one.State == "" {
 			problem, known := textProblems[TextProblem(row.Problem)]
 			if !known { // of an earlier release
@@ -396,7 +419,6 @@ type Piece struct {
 const (
 	markStart, markStop = "\x02", "\x03"
 	wholeText           = "HighlightAll=true, StartSel=" + markStart + ", StopSel=" + markStop
-	excerpt             = "MaxWords=30, MinWords=12, MaxFragments=2, FragmentDelimiter=\" … \", StartSel=" + markStart + ", StopSel=" + markStop
 )
 
 func pieces(marked string) (parts []Piece) {
@@ -435,6 +457,71 @@ func mark(text, marked string) []Piece {
 	return append(parts, Piece{Text: text[end:]})
 }
 
+// excerpt cuts out the place where most of the words that a search has found stand together. Nothing if there are none.
+func excerpt(text []Piece) (cut []Piece) {
+	const before, after = 60, 200 // letters
+	type place struct{ at, piece int }
+	var places []place
+	size := 0
+	for i, piece := range text {
+		if piece.Found {
+			places = append(places, place{size, i})
+		}
+		size += len(piece.Text)
+	}
+	if len(places) == 0 {
+		return nil
+	}
+	near, next, most, best := map[string]int{}, 0, 0, 0
+	word := func(i int) string { return strings.ToLower(text[places[i].piece].Text) }
+	for i := range places {
+		for ; next < len(places) && places[next].at < places[i].at+after; next++ {
+			near[word(next)]++
+		}
+		if len(near) > most {
+			most, best = len(near), i
+		}
+		if near[word(i)]--; near[word(i)] == 0 {
+			delete(near, word(i))
+		}
+	}
+	from, to := places[best].at-before, places[best].at+after
+	at := 0
+	for _, piece := range text {
+		start, end := max(from-at, 0), min(to-at, len(piece.Text))
+		at += len(piece.Text)
+		if start >= end {
+			continue
+		}
+		if !piece.Found { // whole words only
+			if start > 0 {
+				start += max(strings.IndexAny(piece.Text[start:end], " \n\t"), 0)
+			}
+			if end < len(piece.Text) {
+				end = max(start+strings.LastIndexAny(piece.Text[start:end], " \n\t"), start)
+			}
+			piece.Text = strings.ToValidUTF8(piece.Text[start:end], "")
+		}
+		cut = append(cut, piece)
+	}
+	if from > 0 {
+		cut = append([]Piece{{Text: "… "}}, cut...)
+	}
+	if to < size {
+		cut = append(cut, Piece{Text: " …"})
+	}
+	return cut
+}
+
+// CheckSearch refuses more than anybody types. Every word costs the database time on every page that has it.
+func (s *Service) CheckSearch(search string) error {
+	words := strings.FieldsFunc(search, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	if s.texts && (len(words) > 20 || utf8.RuneCountInString(strings.TrimSpace(search)) > 200) {
+		return ErrSearchTooLong
+	}
+	return nil
+}
+
 // PageOfText is a page of a file, or a part of one without pages.
 type PageOfText struct {
 	Number int32
@@ -447,6 +534,9 @@ const TextPages = 20
 // TextOf returns the text of a version from a page on, with the words of a search marked. That somebody has read it is
 // recorded as it is for a download: without that nothing is returned.
 func (s *Service) TextOf(ctx context.Context, companyID, versionID, actorID int64, from int32, search, ipAddress, userAgent string) ([]PageOfText, error) {
+	if err := s.CheckSearch(search); err != nil {
+		return nil, err
+	}
 	rows, err := s.repo.queries.TextOfVersion(ctx, sqlc.TextOfVersionParams{CompanyID: companyID, VersionID: versionID, FirstPage: from, RowLimit: TextPages, Search: strings.TrimSpace(search), Marks: wholeText})
 	if err != nil || len(rows) == 0 {
 		return nil, err
@@ -475,17 +565,20 @@ func (s *Service) WhereFound(ctx context.Context, companyID int64, listed []Docu
 	if search = strings.TrimSpace(search); !s.texts || search == "" || len(listed) == 0 {
 		return nil, nil
 	}
+	if err := s.CheckSearch(search); err != nil {
+		return nil, err
+	}
 	ids := make([]int64, len(listed))
 	for i, document := range listed {
 		ids[i] = document.ID
 	}
-	rows, err := s.repo.queries.FindInDocuments(ctx, sqlc.FindInDocumentsParams{CompanyID: companyID, Documents: ids, Search: search, Marks: excerpt})
+	rows, err := s.repo.queries.FindInDocuments(ctx, sqlc.FindInDocumentsParams{CompanyID: companyID, Documents: ids, Search: search, Marks: wholeText})
 	if err != nil {
 		return nil, err
 	}
 	found := make(map[int64]FoundIn, len(rows))
 	for _, row := range rows {
-		found[row.DocumentID] = FoundIn{VersionID: row.VersionID, VersionNumber: row.VersionNumber, Page: row.Page, Pieces: pieces(row.Excerpt)}
+		found[row.DocumentID] = FoundIn{VersionID: row.VersionID, VersionNumber: row.VersionNumber, Page: row.Page, Pieces: excerpt(mark(row.Content, row.Marked))}
 	}
 	return found, nil
 }

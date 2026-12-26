@@ -138,10 +138,16 @@ func (h *Handler) listDocuments(w http.ResponseWriter, r *http.Request) {
 	if id := parseInt64(query.Get("classification_id")); id > 0 {
 		filter.ClassificationID = &id
 	}
-	docs, err := h.service.List(r.Context(), filter)
-	if err != nil {
-		h.refuse(w, r, err)
-		return
+	refused := ""
+	if err := h.service.CheckSearch(filter.Search); err != nil { // nothing is found, and the page says why
+		refused = shared.UserSafeMessage(err)
+	}
+	var docs []documents.Document
+	if refused == "" {
+		if docs, err = h.service.List(r.Context(), filter); err != nil {
+			h.refuse(w, r, err)
+			return
+		}
 	}
 	link := func(to int) string {
 		query.Set("page", strconv.Itoa(to))
@@ -165,13 +171,15 @@ func (h *Handler) listDocuments(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, r, err)
 		return
 	}
-	found, err := h.service.WhereFound(r.Context(), viewer.CompanyID, docs, filter.Search)
-	if err != nil {
-		h.refuse(w, r, err)
-		return
+	var found map[int64]documents.FoundIn
+	if refused == "" {
+		if found, err = h.service.WhereFound(r.Context(), viewer.CompanyID, docs, filter.Search); err != nil {
+			h.refuse(w, r, err)
+			return
+		}
 	}
 	h.render(w, r, "pages/documents/library.html", "Dokumen / Documents", map[string]any{
-		"Found": found, "Texts": h.service.ShowsTexts(),
+		"Refused": refused, "Found": found, "Texts": h.service.ShowsTexts(),
 		"MayAdd": slices.Contains(granted, shared.PermDocumentsUpload), "Admin": viewer.Admin,
 		"Documents": docs, "Next": next, "Previous": previous, "Categories": categories, "Classifications": classifications,
 		"Search": filter.Search, "Status": query.Get("status"), "Category": parseInt64(query.Get("category_id")), "Classification": parseInt64(query.Get("classification_id")),
@@ -813,14 +821,18 @@ func (h *Handler) readText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	from, search := int32(min(max(parseInt64(query.Get("page")), 1), 1_000_000)), strings.TrimSpace(query.Get("q")) // #nosec G115 -- bounded
+	typed, refused := search, ""
+	if err := h.service.CheckSearch(search); err != nil { // the text all the same, with nothing marked
+		search, refused = "", shared.UserSafeMessage(err)
+	}
 	pages, err := h.service.TextOf(r.Context(), doc.CompanyID, version.ID, currentUser(r), from, search, clientIP(r), r.UserAgent())
 	if err != nil {
 		h.refuse(w, r, err)
 		return
 	}
-	data := map[string]any{"Document": doc, "Version": version, "Reading": readings[version.ID], "Pages": pages, "Search": search}
+	data := map[string]any{"Document": doc, "Version": version, "Reading": readings[version.ID], "Pages": pages, "Search": typed, "Refused": refused}
 	link := func(page int32) string {
-		return "?" + url.Values{"q": {search}, "page": {strconv.Itoa(int(page))}}.Encode()
+		return "?" + url.Values{"q": {typed}, "page": {strconv.Itoa(int(page))}}.Encode()
 	}
 	if from > 1 {
 		data["First"] = link(1)
@@ -889,6 +901,10 @@ func (h *Handler) searchContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results, err := h.service.List(r.Context(), documents.ListFilter{Viewer: viewer, CompanyID: viewer.CompanyID, Search: query, Limit: 20})
+	if errors.Is(err, documents.ErrSearchTooLong) {
+		shared.JSONError(w, http.StatusBadRequest, shared.UserSafeMessage(err))
+		return
+	}
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return

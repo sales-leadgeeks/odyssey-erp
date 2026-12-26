@@ -263,16 +263,17 @@ func (q *Queries) DeleteStorageBlob(ctx context.Context, arg DeleteStorageBlobPa
 }
 
 const documentOCRJobWaits = `-- name: DocumentOCRJobWaits :exec
-UPDATE doc_ocr_jobs SET status = 'PENDING' WHERE id = $1 AND company_id = $2 AND status = 'PROCESSING'
+UPDATE doc_ocr_jobs SET status = 'PENDING', error_message = $1::text WHERE id = $2 AND company_id = $3 AND status = 'PROCESSING'
 `
 
 type DocumentOCRJobWaitsParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
+	ErrorMessage string `json:"error_message"`
+	ID           int64  `json:"id"`
+	CompanyID    int64  `json:"company_id"`
 }
 
 func (q *Queries) DocumentOCRJobWaits(ctx context.Context, arg DocumentOCRJobWaitsParams) error {
-	_, err := q.db.Exec(ctx, documentOCRJobWaits, arg.ID, arg.CompanyID)
+	_, err := q.db.Exec(ctx, documentOCRJobWaits, arg.ErrorMessage, arg.ID, arg.CompanyID)
 	return err
 }
 
@@ -286,11 +287,11 @@ func (q *Queries) DropTextOfVersion(ctx context.Context, documentVersionID int64
 }
 
 const findInDocuments = `-- name: FindInDocuments :many
-SELECT w.document_id, w.version_id, w.version_number, w.page, CASE
+SELECT w.document_id, w.version_id, w.version_number, w.page, w.content, CASE
         WHEN TO_TSVECTOR('indonesian', w.content) @@ WEBSEARCH_TO_TSQUERY('indonesian', $1::text) THEN TS_HEADLINE('indonesian', w.content, WEBSEARCH_TO_TSQUERY('indonesian', $1::text), $2::text)
-        ELSE TS_HEADLINE('english', w.content, WEBSEARCH_TO_TSQUERY('english', $1::text), $2::text) END::text AS excerpt
+        ELSE TS_HEADLINE('english', w.content, WEBSEARCH_TO_TSQUERY('english', $1::text), $2::text) END::text AS marked
 FROM (
-    SELECT DISTINCT ON (d.id) d.id AS document_id, v.id AS version_id, v.version_number, i.page, i.content
+    SELECT DISTINCT ON (d.id) d.id AS document_id, v.id AS version_id, v.version_number, i.page, LEFT(i.content, 50000) AS content
     FROM documents d JOIN document_versions v ON v.document_id = d.id AND v.disposed_at IS NULL JOIN doc_search_indices i ON i.document_version_id = v.id
     WHERE d.company_id = $3 AND d.id = ANY($4::bigint[]) AND i.words @@ (WEBSEARCH_TO_TSQUERY('indonesian', $1::text) || WEBSEARCH_TO_TSQUERY('english', $1::text))
     ORDER BY d.id, (v.id = d.current_version_id) DESC NULLS LAST, v.version_number DESC, TS_RANK(i.words, (WEBSEARCH_TO_TSQUERY('indonesian', $1::text) || WEBSEARCH_TO_TSQUERY('english', $1::text))) DESC, i.page
@@ -309,11 +310,14 @@ type FindInDocumentsRow struct {
 	VersionID     int64  `json:"version_id"`
 	VersionNumber int32  `json:"version_number"`
 	Page          int32  `json:"page"`
-	Excerpt       string `json:"excerpt"`
+	Content       string `json:"content"`
+	Marked        string `json:"marked"`
 }
 
 // Where the words of a search stand in some documents of a company: for each document in the version that is current if it
-// has them, otherwise in the newest, and there on the page that fits best.
+// has them, otherwise in the newest, and there on the page that fits best. As in TextOfVersion all words are marked, which
+// takes as long as the text is. To let the database choose an excerpt takes longer with every word of the search, and
+// seconds for a single page that repeats them. No page of a book has more than those 50,000 letters.
 func (q *Queries) FindInDocuments(ctx context.Context, arg FindInDocumentsParams) ([]FindInDocumentsRow, error) {
 	rows, err := q.db.Query(ctx, findInDocuments,
 		arg.Search,
@@ -333,7 +337,8 @@ func (q *Queries) FindInDocuments(ctx context.Context, arg FindInDocumentsParams
 			&i.VersionID,
 			&i.VersionNumber,
 			&i.Page,
-			&i.Excerpt,
+			&i.Content,
+			&i.Marked,
 		); err != nil {
 			return nil, err
 		}
@@ -1908,7 +1913,7 @@ func (q *Queries) SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentD
 }
 
 const startDocumentOCRJob = `-- name: StartDocumentOCRJob :one
-UPDATE doc_ocr_jobs SET status = 'PROCESSING', attempts = attempts + 1, started_at = NOW() WHERE id = $1 AND company_id = $2 AND status IN ('PENDING', 'PROCESSING') RETURNING id, company_id, document_version_id, blob_id, status, extracted_text, error_message, created_at, completed_at, requested_by, attempts, started_at, problem, recognized, left_out
+UPDATE doc_ocr_jobs SET status = 'PROCESSING', attempts = attempts + 1, started_at = NOW(), error_message = CASE WHEN status = 'PENDING' THEN error_message END WHERE id = $1 AND company_id = $2 AND status IN ('PENDING', 'PROCESSING') RETURNING id, company_id, document_version_id, blob_id, status, extracted_text, error_message, created_at, completed_at, requested_by, attempts, started_at, problem, recognized, left_out
 `
 
 type StartDocumentOCRJobParams struct {
@@ -1916,7 +1921,7 @@ type StartDocumentOCRJobParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-// No row when it is finished.
+// No row when it is finished. The message is that of the attempt before, if it has said why it ended, and otherwise empty.
 func (q *Queries) StartDocumentOCRJob(ctx context.Context, arg StartDocumentOCRJobParams) (DocOcrJob, error) {
 	row := q.db.QueryRow(ctx, startDocumentOCRJob, arg.ID, arg.CompanyID)
 	var i DocOcrJob
