@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -551,7 +552,7 @@ func (s *Service) postMovement(ctx context.Context, tx TxRepository, balance Bal
 // moveStock is postMovement that also returns the lots.
 func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balance, params movementParams) (StockCardEntry, []lotShare, error) {
 	qtyChange := params.QtyChange
-	newQty := balance.Qty + qtyChange
+	newQty := fx.Exact(balance.Qty).Add(fx.Exact(qtyChange)).Round(4).Float64()
 
 	if !s.allowNeg && newQty < -0.0001 {
 		return StockCardEntry{}, nil, ErrNegativeStock
@@ -561,9 +562,9 @@ func (s *Service) moveStock(ctx context.Context, tx TxRepository, balance Balanc
 	var newAvg float64
 	if qtyChange > 0 {
 		unitCost = params.UnitCost
-		totalCost := balance.Qty*balance.AvgCost + qtyChange*unitCost
 		if newQty != 0 {
-			newAvg = totalCost / newQty
+			value := fx.Exact(balance.Qty).Mul(fx.Exact(balance.AvgCost)).Add(fx.Exact(qtyChange).Mul(fx.Exact(unitCost)))
+			newAvg = value.Div(fx.Exact(newQty)).Round(4).Float64() // what is stored
 		}
 	} else {
 		unitCost = balance.AvgCost
@@ -998,32 +999,22 @@ func (s *Service) GetFIFOValuation(ctx context.Context, companyID, warehouseID i
 		}
 
 		// 3. Calculate FIFO value
-		remainingQty := entry.Qty
-		totalValue := 0.0
-
+		left, value := fx.Exact(entry.Qty), fx.Decimal{}
 		for _, h := range history {
-			qty := h.Qty
-			cost := h.UnitCost
-
-			if remainingQty <= qty {
-				totalValue += remainingQty * cost
-				remainingQty = 0
+			taken := fx.Exact(h.Qty)
+			if left.Cmp(taken) < 0 {
+				taken = left
+			}
+			value, left = value.Add(taken.Mul(fx.Exact(h.UnitCost))), left.Sub(taken)
+			if left.IsZero() {
 				break
-			} else {
-				totalValue += qty * cost
-				remainingQty -= qty
 			}
 		}
-
 		// If there's still remaining qty (e.g. history missing or qty was adjusted without cost), use Avg for the rest
-		if remainingQty > 0 {
-			totalValue += remainingQty * entry.AvgCost
-		}
+		value = value.Add(left.Mul(fx.Exact(entry.AvgCost)))
 
-		entry.TotalValue = totalValue
-		if entry.Qty != 0 {
-			entry.AvgCost = totalValue / entry.Qty // This is now effective FIFO unit cost for the report
-		}
+		entry.TotalValue = value.Round(2).Float64()
+		entry.AvgCost = value.Div(fx.Exact(entry.Qty)).Round(4).Float64() // This is now effective FIFO unit cost for the report
 		results = append(results, entry)
 	}
 

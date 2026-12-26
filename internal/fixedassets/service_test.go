@@ -13,26 +13,43 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	closepkg "github.com/odyssey-erp/odyssey-erp/internal/close"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
 func TestMonthlyDepreciation(t *testing.T) {
-	tests := []struct {
-		name                                    string
-		cost, residual, life, accumulated, want float64
+	for _, tt := range []struct {
+		name              string
+		cost, residual    string
+		life              int64
+		accumulated, want string
 	}{
-		{"straight line", 12000, 0, 12, 0, 1000},
-		{"residual value", 12000, 1200, 12, 0, 900},
-		{"final month capped", 12000, 0, 12, 11500, 500},
-		{"fully depreciated", 12000, 0, 12, 12000, 0},
-		{"invalid life", 12000, 0, 0, 0, 0},
-		{"residual equals cost", 12000, 12000, 12, 0, 0},
+		{"straight line", "12000", "0", 12, "0", "1000.00"},
+		{"residual value", "12000", "1200", 12, "0", "900.00"},
+		{"final month capped", "12000", "0", 12, "11500", "500.00"},
+		{"fully depreciated", "12000", "0", 12, "12000", "0"},
+		{"invalid life", "12000", "0", 0, "0", "0"},
+		{"residual equals cost", "12000", "12000", 12, "0", "0"},
+		{"in cents", "100", "0", 3, "0", "33.33"},
+		{"the last month takes the cent that is left", "100", "0", 3, "66.66", "33.34"},
+		{"and gives one back", "200", "0", 3, "133.34", "66.66"},
+		{"from an earlier system", "12000", "0", 12, "100", "1000"},
+	} {
+		got := monthlyDepreciation(fx.MustDecimal(tt.cost), fx.MustDecimal(tt.residual), tt.life, fx.MustDecimal(tt.accumulated))
+		if got.Cmp(fx.MustDecimal(tt.want)) != 0 {
+			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := monthlyDepreciation(tt.cost, tt.residual, tt.life, tt.accumulated); got != tt.want {
-				t.Fatalf("got %v, want %v", got, tt.want)
+	// Every life ends after as many months as it has, with nothing left.
+	for _, cost := range []string{"100", "999.99", "123456789.01", "77.77", "33333.33"} {
+		for _, life := range []int64{3, 7, 48, 60, 96, 240} {
+			total, months := fx.Decimal{}, int64(0)
+			for amount := monthlyDepreciation(fx.MustDecimal(cost), fx.Decimal{}, life, total); !amount.IsZero(); amount = monthlyDepreciation(fx.MustDecimal(cost), fx.Decimal{}, life, total) {
+				total, months = total.Add(amount), months+1
 			}
-		})
+			if total.Cmp(fx.MustDecimal(cost)) != 0 || months != life {
+				t.Errorf("%s over %d months: %s in %d months", cost, life, total, months)
+			}
+		}
 	}
 }
 

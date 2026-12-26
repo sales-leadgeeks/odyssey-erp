@@ -758,7 +758,7 @@ func (h *Hooks) goods(ctx context.Context, tx pgx.Tx, invoiceID, grnID, poID int
 	if left, leftOut := max(booked-settled, 0), max(unbooked-taken, 0); left+leftOut >= 0.01 {
 		booked, unbooked = left, leftOut
 	}
-	part := round2(amount * booked / (booked + unbooked))
+	part := fx.Prorate(amount, booked, booked+unbooked, 2)
 	return divided(share{received, part}, share{stock, round2(amount - part)}), nil
 }
 
@@ -871,7 +871,7 @@ func (h *Hooks) asInvoiced(ctx context.Context, tx pgx.Tx, invoiceID int64, amou
 	}
 	rest := amount
 	for i := range parts[1:] {
-		parts[i+1].Amount = round2(amount * parts[i+1].Amount / total)
+		parts[i+1].Amount = fx.Prorate(amount, parts[i+1].Amount, total, 2)
 		rest -= parts[i+1].Amount
 	}
 	parts[0].Amount = round2(rest)
@@ -1134,7 +1134,7 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		if err != nil {
 			return nil, err
 		}
-		amount := round2(abs(evt.Qty) * evt.UnitCost)
+		amount := monetary(abs(evt.Qty), evt.UnitCost)
 		if amount == 0 {
 			return nil, nil
 		}
@@ -1169,7 +1169,7 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		// The receipt credited its own cost to goods received and not invoiced, and
 		// that is what the supplier takes back. Stock gives up the average cost; the
 		// difference is a gain or a loss.
-		amount, received := round2(abs(evt.Qty)*evt.UnitCost), round2(abs(evt.Qty)*evt.ReceiptCost)
+		amount, received := monetary(abs(evt.Qty), evt.UnitCost), monetary(abs(evt.Qty), evt.ReceiptCost)
 		if amount == 0 && received == 0 {
 			return nil, nil
 		}
@@ -1199,7 +1199,7 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 	if err != nil {
 		return nil, err
 	}
-	amount := round2(abs(evt.Qty) * evt.UnitCost)
+	amount := monetary(abs(evt.Qty), evt.UnitCost)
 	sourceID := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID)))
 	memo := fmt.Sprintf("Inventory Adjustment %s", evt.Code)
 	result := gainAccount
@@ -1266,12 +1266,13 @@ func heldByOrders(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPosted
 	if err != nil || held == 0 {
 		return 0, err
 	}
-	value := evt.BalanceQty*evt.BalanceCost - evt.Qty*evt.UnitCost
-	was := 0.0 // the average before
-	if quantity := evt.BalanceQty - evt.Qty; quantity > 1e-9 {
-		was = value / quantity * min(held, quantity)
+	balance, change := fx.Exact(evt.BalanceQty), fx.Exact(evt.Qty)
+	was := fx.Decimal{} // at the average before
+	if quantity := balance.Sub(change).Round(4); quantity.Cmp(was) > 0 {
+		value := balance.Mul(fx.Exact(evt.BalanceCost)).Sub(change.Mul(fx.Exact(evt.UnitCost)))
+		was = value.Div(quantity).Mul(fx.Exact(min(held, quantity.Float64())))
 	}
-	return round2(min(held, max(evt.BalanceQty, 0))*evt.BalanceCost - was), nil
+	return fx.Exact(min(held, max(evt.BalanceQty, 0))).Mul(fx.Exact(evt.BalanceCost)).Sub(was).Round(2).Float64(), nil
 }
 
 // PostMaterialToWIP moves the value of issued material from stock to work in

@@ -71,17 +71,20 @@ func createCreditNoteTx(ctx context.Context, tx creditNoteCreateTx, input Create
 	if len(input.Lines) == 0 {
 		return nil, errors.New("ar: credit note lines required")
 	}
-	var subtotal, taxAmount, total float64
+	var subtotal, taxAmount fx.Decimal
 	for _, line := range input.Lines {
 		if line.Quantity <= 0 {
 			return nil, errors.New("ar: credit note quantity must be positive")
 		}
-		lineSubtotal, lineTax := creditNoteLineAmounts(line)
-		subtotal += lineSubtotal
-		taxAmount += lineTax
-		total += lineSubtotal + lineTax
+		// Each line in cents, as on the invoice, so that the lines add up to the note.
+		lineSubtotal, lineTax, err := lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct)
+		if err != nil {
+			return nil, err
+		}
+		subtotal, taxAmount = subtotal.Add(lineSubtotal), taxAmount.Add(lineTax)
 	}
-	if total <= 0 {
+	total := subtotal.Add(taxAmount)
+	if total.Cmp(fx.Decimal{}) <= 0 {
 		return nil, errors.New("ar: credit note total must be positive")
 	}
 
@@ -105,17 +108,12 @@ func createCreditNoteTx(ctx context.Context, tx creditNoteCreateTx, input Create
 	creditNote := &ARCreditNote{
 		Number: input.Number, CustomerID: input.CustomerID, ARInvoiceID: input.ARInvoiceID,
 		ReturnDeliveryOrderID: input.ReturnDeliveryOrderID, Currency: input.Currency, Reason: input.Reason,
-		Subtotal: subtotal, TaxAmount: taxAmount, Total: total, Status: ARCreditNoteStatusDraft, CreatedBy: input.CreatedBy,
+		Subtotal: subtotal.Float64(), TaxAmount: taxAmount.Float64(), Total: total.Float64(), Status: ARCreditNoteStatusDraft, CreatedBy: input.CreatedBy,
 	}
 	if err := tx.insertCreditNote(ctx, creditNote, input.Lines); err != nil {
 		return nil, err
 	}
 	return creditNote, nil
-}
-
-func creditNoteLineAmounts(line CreateARCreditNoteLineInput) (subtotal, tax float64) {
-	subtotal = line.Quantity * line.UnitPrice * (1 - line.DiscountPct/100)
-	return subtotal, subtotal * line.TaxPct / 100
 }
 
 func (t *txRepo) lockReturnStatus(ctx context.Context, returnID int64) (string, error) {
@@ -159,10 +157,13 @@ func (t *txRepo) insertCreditNote(ctx context.Context, creditNote *ARCreditNote,
 			description, quantity, unit_price, discount_pct, tax_pct, subtotal, tax_amount, total, created_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())`
 	for _, line := range lines {
-		lineSubtotal, lineTax := creditNoteLineAmounts(line)
+		lineSubtotal, lineTax, err := lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct)
+		if err != nil {
+			return err
+		}
 		if _, err := t.tx.Exec(ctx, lineSQL, creditNote.ID, nullInt64(line.ARInvoiceLineID),
 			nullInt64(line.ReturnDeliveryOrderLineID), line.ProductID, line.Description, line.Quantity,
-			line.UnitPrice, line.DiscountPct, line.TaxPct, lineSubtotal, lineTax, lineSubtotal+lineTax); err != nil {
+			line.UnitPrice, line.DiscountPct, line.TaxPct, lineSubtotal.String(), lineTax.String(), lineSubtotal.Add(lineTax).String()); err != nil {
 			return err
 		}
 	}

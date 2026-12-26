@@ -33,10 +33,8 @@ var ErrNotFound = errors.New("ar: not found")
 
 // --- Company scoping ---
 
-// ar_invoices and ar_payments carry no company_id: an invoice belongs to the
-// company of its customer, and a payment to the company of its own invoice
-// link (ar_payments.ar_invoice_id is NOT NULL and always set to the first
-// allocated invoice).
+// An invoice belongs to the company of its customer, and a payment to that of its invoice. The database fills it in
+// (migration 000225).
 
 // InvoiceCompanyID returns customers.company_id of the invoice's customer,
 // or ErrInvoiceNotFound when the invoice does not exist.
@@ -154,28 +152,25 @@ func (r *Repository) CreateARInvoice(ctx context.Context, input CreateARInvoiceI
 	return &inv, nil
 }
 
-func insertInvoiceLine(ctx context.Context, tx pgx.Tx, invoiceID int64, line CreateARInvoiceLineInput) error {
-	// Convert legacy inputs once, then keep line arithmetic exact.
-	quantity, err := fx.FromLegacyFloat(line.Quantity, 6)
-	if err != nil {
-		return err
-	}
-	unitPrice, err := fx.FromLegacyFloat(line.UnitPrice, 6)
-	if err != nil {
-		return err
-	}
-	discount, err := fx.FromLegacyFloat(line.DiscountPct, 6)
-	if err != nil {
-		return err
-	}
-	taxRate, err := fx.FromLegacyFloat(line.TaxPct, 6)
-	if err != nil {
-		return err
+// lineAmounts is what a line of an invoice or a credit note comes to, before tax and the tax, each in cents.
+func lineAmounts(quantity, unitPrice, discountPct, taxPct float64) (subtotal, tax fx.Decimal, err error) {
+	var figures [4]fx.Decimal
+	for i, value := range []float64{quantity, unitPrice, discountPct, taxPct} {
+		if figures[i], err = fx.FromLegacyFloat(value, 6); err != nil {
+			return subtotal, tax, err
+		}
 	}
 	hundred := fx.MustDecimal("100")
-	subtotal := quantity.Mul(unitPrice).Mul(fx.MustDecimal("1").Sub(discount.Div(hundred))).Round(2)
-	taxAmount := subtotal.Mul(taxRate.Div(hundred)).Round(2)
-	total := subtotal.Add(taxAmount).Round(2)
+	subtotal = figures[0].Mul(figures[1]).Mul(hundred.Sub(figures[2])).Div(hundred).Round(2)
+	return subtotal, subtotal.Mul(figures[3]).Div(hundred).Round(2), nil
+}
+
+func insertInvoiceLine(ctx context.Context, tx pgx.Tx, invoiceID int64, line CreateARInvoiceLineInput) error {
+	subtotal, taxAmount, err := lineAmounts(line.Quantity, line.UnitPrice, line.DiscountPct, line.TaxPct)
+	if err != nil {
+		return err
+	}
+	total := subtotal.Add(taxAmount)
 
 	query := `
 		INSERT INTO ar_invoice_lines (

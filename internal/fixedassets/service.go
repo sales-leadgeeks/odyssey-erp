@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	closepkg "github.com/odyssey-erp/odyssey-erp/internal/close"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 )
 
 const (
@@ -135,11 +137,12 @@ func (s *Service) depreciateAsset(ctx context.Context, c depreciationCandidate, 
 
 	var expense, accum int64
 	var name string
-	var cost, residual, life, accumulated float64
-	err = tx.QueryRow(ctx, `SELECT a.name,a.acquisition_cost,a.residual_value,a.useful_life_months,a.accumulated_depreciation,c.depreciation_expense_account_id,c.accumulated_depreciation_account_id
+	var life int64
+	var costText, residualText, accumulatedText string
+	err = tx.QueryRow(ctx, `SELECT a.name,a.acquisition_cost::text,a.residual_value::text,a.useful_life_months::bigint,a.accumulated_depreciation::text,c.depreciation_expense_account_id,c.accumulated_depreciation_account_id
  FROM fixed_assets a JOIN fixed_asset_categories c ON c.id=a.category_id
  WHERE a.id=$1 AND a.status='ACTIVE' AND (a.last_depreciated_on IS NULL OR a.last_depreciated_on < $2)
- FOR UPDATE OF a`, c.assetID, month).Scan(&name, &cost, &residual, &life, &accumulated, &expense, &accum)
+ FOR UPDATE OF a`, c.assetID, month).Scan(&name, &costText, &residualText, &life, &accumulatedText, &expense, &accum)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Disposed or already depreciated for this month meanwhile.
 		return false, nil
@@ -147,15 +150,21 @@ func (s *Service) depreciateAsset(ctx context.Context, c depreciationCandidate, 
 	if err != nil {
 		return false, err
 	}
-	amount := monthlyDepreciation(cost, residual, life, accumulated)
-	if amount <= 0 {
+	var figures [3]fx.Decimal
+	for i, text := range []string{costText, residualText, accumulatedText} {
+		if figures[i], err = fx.ParseDecimal(text); err != nil {
+			return false, err
+		}
+	}
+	amount := monthlyDepreciation(figures[0], figures[1], life, figures[2])
+	if amount.IsZero() {
 		return false, nil
 	}
 	source := uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("asset-depreciation:%d:%s", c.assetID, month.Format("2006-01"))))
-	if _, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: c.companyID, PeriodID: c.periodID, Date: month, SourceModule: sourceModuleDepreciation, SourceID: source, Memo: "Depreciation: " + name, OpenPeriodOnly: true, Lines: []journals.PostingLineInput{{AccountID: expense, Debit: amount}, {AccountID: accum, Credit: amount}}}); err != nil {
+	if _, err := s.journals.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: c.companyID, PeriodID: c.periodID, Date: month, SourceModule: sourceModuleDepreciation, SourceID: source, Memo: "Depreciation: " + name, OpenPeriodOnly: true, Lines: []journals.PostingLineInput{{AccountID: expense, DebitDecimal: amount}, {AccountID: accum, CreditDecimal: amount}}}); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE fixed_assets SET accumulated_depreciation=accumulated_depreciation+$1,last_depreciated_on=$2,status=CASE WHEN accumulated_depreciation+$1>=acquisition_cost-residual_value THEN 'FULLY_DEPRECIATED' ELSE status END,updated_at=NOW() WHERE id=$3`, amount, month, c.assetID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE fixed_assets SET accumulated_depreciation=accumulated_depreciation+$1::numeric,last_depreciated_on=$2,status=CASE WHEN accumulated_depreciation+$1::numeric>=acquisition_cost-residual_value THEN 'FULLY_DEPRECIATED' ELSE status END,updated_at=NOW() WHERE id=$3`, amount.String(), month, c.assetID); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -164,14 +173,30 @@ func (s *Service) depreciateAsset(ctx context.Context, c depreciationCandidate, 
 	return true, nil
 }
 
-func monthlyDepreciation(cost, residual, usefulLifeMonths, accumulated float64) float64 {
-	if cost <= 0 || usefulLifeMonths <= 0 || residual < 0 || residual >= cost || accumulated >= cost-residual {
-		return 0
+// monthlyDepreciation is one month of a straight line, in cents, and at most what is left. An asset that has been
+// depreciated for some months stands at its share of the whole; the next month brings it to the next share, so that
+// cents do not add up and the last month ends the life. One that stands elsewhere, from an earlier system, goes on by
+// a month's amount.
+func monthlyDepreciation(cost, residual fx.Decimal, usefulLifeMonths int64, accumulated fx.Decimal) fx.Decimal {
+	zero, whole := fx.Decimal{}, cost.Sub(residual)
+	left := whole.Sub(accumulated)
+	if usefulLifeMonths <= 0 || residual.Cmp(zero) < 0 || left.Cmp(zero) <= 0 {
+		return zero
 	}
-	amount := (cost - residual) / usefulLifeMonths
-	remaining := cost - residual - accumulated
-	if amount > remaining {
-		return remaining
+	life := fx.MustDecimal(strconv.FormatInt(usefulLifeMonths, 10))
+	after := func(months fx.Decimal) fx.Decimal { return whole.Mul(months).Div(life).Round(2) }
+	one := fx.MustDecimal("1")
+	amount := after(one)
+	months := accumulated.Mul(life).Div(whole).Round(0)
+	off := after(months).Sub(accumulated) // by the cents that an earlier release has rounded away
+	if off.Cmp(zero) < 0 {
+		off = zero.Sub(off)
+	}
+	if off.Cmp(life.Mul(fx.MustDecimal("0.005"))) <= 0 && off.Add(off).Cmp(amount) < 0 {
+		amount = after(months.Add(one)).Sub(accumulated)
+	}
+	if amount.Cmp(left) > 0 {
+		return left
 	}
 	return amount
 }

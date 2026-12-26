@@ -775,7 +775,7 @@ func (s *Service) RegisterARPayment(ctx context.Context, companyID int64, input 
 
 // cents rounds an amount to what is stored and booked, so that an invoice is not
 // left open by a fraction nobody can pay.
-func cents(amount float64) float64 { return math.Round(amount*100) / 100 }
+func cents(amount float64) float64 { return fx.RoundFloat(amount, 2) }
 
 // perInvoice adds up what one payment allocates to the same invoice: it is
 // valued, and its exchange difference booked, once for each invoice.
