@@ -71,9 +71,19 @@ empty: pass the company down to the query instead of adding to it. A job that wa
 queued without a company asks for it with a `CompanyOf...` query, which returns
 nothing else.
 
-The check does not see lists that are not limited to a company at all, the lines of a
-document that have no `company_id` of their own, and what is sent to a transaction
-(`tx`): lock the row that it is about in its company first.
+The company has to be that of the row, or of something that the row cannot be there
+without: an `EXISTS` about another table, a `LEFT JOIN`, or a query in `WITH` that finds
+its own row by id says nothing about whose it is.
+
+The check does not see lists that are not limited to a company at all, records that have
+no `company_id` of their own (the lines of a document, stock adjustments and counts,
+events of a bank: join what they belong to), and what is sent to a transaction (`tx`):
+lock the row that it is about in its company first. Nor does it see conditions
+that are put together with `strings.Join` or a `strings.Builder` (it follows `+=`), a
+`SELECT` from a table whose name is filled in at run time, a row that is named by
+several columns at once or inside of a function, and what an `OR` leaves open. Write the
+company into the text of the statement there, and add a lookup to
+`cmd/odyssey/tenant_queries_integration_test.go`.
 
 ## 4. Testing
 

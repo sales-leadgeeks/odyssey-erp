@@ -30,12 +30,15 @@ func NewRepository(pool *pgxpool.Pool) Repository {
 	}
 }
 
+// visible is shared.Products.Visible, written out for those who read the statements: make tenancy-check is one of them.
+const visible = `products t WHERE (t.company_id = $1::bigint OR t.company_id IS NULL) AND $2::bigint[] IS NOT NULL`
+
 // List uses dynamic query (not sqlc) due to filter complexity
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Product, int, error) {
 	// Note: DB uses 'sku' column, but we map to 'code' for backward compatibility
 	query := `SELECT id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at,
 		cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial
-		FROM products t WHERE ` + shared.Products.Visible
+		FROM ` + visible
 	args := shared.ScopeFrom(ctx).Args()
 	argCount := len(args)
 
@@ -58,7 +61,7 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Pr
 	}
 
 	// Count
-	countQuery := `SELECT COUNT(*) FROM products t WHERE ` + shared.Products.Visible
+	countQuery := `SELECT COUNT(*) FROM ` + visible
 	countArgs := shared.ScopeFrom(ctx).Args()
 	countArgCount := len(countArgs)
 

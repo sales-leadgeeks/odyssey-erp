@@ -155,7 +155,7 @@ WHERE h.id = @return_id AND h.company_id = @company_id::bigint AND h.status = 'C
 -- name: LockInvoicesOfReceipts :exec
 SELECT 1 FROM ap_invoices i WHERE i.id IN (
     SELECT l.ap_invoice_id FROM ap_invoice_lines l WHERE l.grn_line_id = ANY(@receipt_lines::bigint[])
-    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY(@orders::bigint[])) AND i.company_id = @company_id::bigint
+    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY(@orders::bigint[]) AND v.company_id = @company_id::bigint) AND i.company_id = @company_id::bigint
 ORDER BY i.id FOR UPDATE;
 
 -- name: BilledGoods :many

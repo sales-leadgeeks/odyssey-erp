@@ -576,7 +576,7 @@ func (q *Queries) ListMatchingRunLines(ctx context.Context, apMatchingRunID int6
 const lockInvoicesOfReceipts = `-- name: LockInvoicesOfReceipts :exec
 SELECT 1 FROM ap_invoices i WHERE i.id IN (
     SELECT l.ap_invoice_id FROM ap_invoice_lines l WHERE l.grn_line_id = ANY($1::bigint[])
-    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY($2::bigint[])) AND i.company_id = $3::bigint
+    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY($2::bigint[]) AND v.company_id = $3::bigint) AND i.company_id = $3::bigint
 ORDER BY i.id FOR UPDATE
 `
 

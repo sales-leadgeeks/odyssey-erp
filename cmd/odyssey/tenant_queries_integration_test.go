@@ -99,12 +99,15 @@ func TestRealisticRecordsAreFoundInTheirCompanyOnly(t *testing.T) {
 	for _, c := range ownedLookups(pool) {
 		t.Run(strings.ReplaceAll(c.name, " ", "_"), func(t *testing.T) {
 			var id, owner, other int64
+			// The id of a record is not that of its company, or parameters in the wrong order would find it as well.
+			_, err := pool.Exec(ctx, `SELECT setval(s, GREATEST(nextval(s), 1000)) FROM (SELECT pg_get_serial_sequence($1, 'id')::regclass AS s) x WHERE s IS NOT NULL`, c.table)
+			require.NoError(t, err)
 			if c.prepare != "" {
 				_, err := pool.Exec(ctx, c.prepare)
 				require.NoError(t, err)
 			}
 			whose := cmp.Or(c.owner, "company_id")
-			record := `SELECT id, ` + whose + ` FROM ` + c.table + ` WHERE ` + whose + ` IS NOT NULL`
+			record := `SELECT id, ` + whose + ` FROM ` + c.table + ` WHERE ` + whose + ` <> id`
 			if c.where != "" {
 				record += ` AND ` + c.where
 			}
@@ -114,7 +117,7 @@ func TestRealisticRecordsAreFoundInTheirCompanyOnly(t *testing.T) {
 				require.NoError(t, pool.QueryRow(ctx, c.insert+` RETURNING id, `+whose).Scan(&id, &owner))
 				t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM `+c.table+` WHERE id=$1`, id) })
 			}
-			require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM companies WHERE id <> $1 ORDER BY id LIMIT 1`, owner).Scan(&other))
+			require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM companies WHERE id NOT IN ($1, $2) ORDER BY id LIMIT 1`, owner, id).Scan(&other))
 
 			state := func() (row string) {
 				t.Helper()
@@ -127,7 +130,7 @@ func TestRealisticRecordsAreFoundInTheirCompanyOnly(t *testing.T) {
 			}
 			before := state()
 			require.NotEqual(t, "gone", before)
-			err := c.call(ctx, other, id)
+			err = c.call(ctx, other, id)
 			require.Equal(t, before, state(), "another company has changed the record")
 			if c.silent == "" {
 				require.Error(t, err, "another company finds the record")
@@ -314,6 +317,13 @@ func closingLookups(pool *pgxpool.Pool) []ownedLookup {
 			return packs.MarkFailed(ctx, company, id, "suite")
 		}},
 		{name: "month of a board pack", table: "accounting_periods", call: found(packs.GetPeriod)},
+		{name: "balances of the month of a board pack", table: "accounting_periods", where: "end_date = (SELECT MAX(end_date) FROM accounting_periods)", call: func(ctx context.Context, company, id int64) error {
+			balances, err := packs.AggregateAccountBalances(ctx, company, id)
+			if err == nil && len(balances) == 0 {
+				return pgx.ErrNoRows
+			}
+			return err
+		}},
 	}
 }
 
@@ -450,7 +460,7 @@ func payableLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "invoice of a supplier", table: "ap_invoices", call: found(r.GetAPInvoice)},
 		{name: "invoice of a supplier with its lines", table: "ap_invoices", call: found(r.GetAPInvoiceWithDetails)},
 		{name: "payment to a supplier", table: "ap_payments", call: found(r.GetAPPaymentWithDetails)},
-		{name: "standing of an invoice", table: "ap_invoices", where: "EXISTS (SELECT 1 FROM ap_matching_runs m WHERE m.ap_invoice_id = ap_invoices.id)", prepare: `INSERT INTO ap_matching_runs(ap_invoice_id, status, invoice_total, action_recommended) SELECT id, 'MATCHED', total, 'POST' FROM ap_invoices ORDER BY id LIMIT 1`, call: some(r.Standing)},
+		{name: "standing of an invoice", table: "ap_invoices", where: "EXISTS (SELECT 1 FROM ap_matching_runs m WHERE m.ap_invoice_id = ap_invoices.id)", prepare: `INSERT INTO ap_matching_runs(ap_invoice_id, status, invoice_total, action_recommended) SELECT id, 'MATCHED', total, 'POST' FROM ap_invoices WHERE id <> company_id ORDER BY id LIMIT 1`, call: some(r.Standing)},
 		{name: "invoice of a supplier posted", table: "ap_invoices", insert: supplierInvoice, where: "status = 'DRAFT'", changes: true, call: inTx(func(ctx context.Context, tx ap.TxRepository, company, id int64) error {
 			return tx.PostAPInvoice(ctx, ap.PostAPInvoiceInput{CompanyID: company, InvoiceID: id, PostedBy: 1})
 		})},

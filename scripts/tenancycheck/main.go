@@ -1,16 +1,28 @@
 // Command tenancycheck flags SQL that finds or changes a row of a company
 // without comparing the company with a parameter.
 //
-// It collects the tables that carry a company_id column from
+// It collects the tables and views that carry a company_id column from
 // migrations/*.up.sql, and reads the queries in sql/queries/*.sql and the
 // statements that are written in Go, also the known parts of those that are
-// assembled at run time. rowOf in statement.go says what names a row. Known
-// hits would live in scripts/tenancycheck/allowlist.txt as
-// "file:QueryName # reason".
+// assembled at run time. rowOf in statement.go says what names a row, and
+// saysWhose what counts as its company: that of the row, or of something that
+// it cannot be there without. Known hits would live in
+// scripts/tenancycheck/allowlist.txt as "file:QueryName # reason".
 //
-// Not looked at are lists that are not limited to a company at all, the lines
-// of a document that have no company_id of their own, and statements in Go that
-// are sent to a transaction: it goes on with a row that it has found before.
+// It does not see:
+//   - lists that are not limited to a company at all;
+//   - records that have no company_id of their own: the lines of a document, or
+//     those that are of a company through their warehouse or their account;
+//   - statements in Go that are sent to a transaction: it goes on with a row
+//     that it has found before;
+//   - conditions that are collected in a slice and joined with strings.Join, or
+//     written to a strings.Builder; += in the same function it does see;
+//   - a SELECT from a table whose name is filled in at run time; an UPDATE or
+//     DELETE of one counts as that of a company;
+//   - a row that is named by several columns at once, (id, kind) = ($1, $2), or
+//     inside of a function other than CAST;
+//   - what the parts of an OR leave open, but for a company that may be NULL or
+//     is skipped when a parameter is.
 //
 // Exit status: 0 clean, 1 unallowlisted hits, 2 usage or I/O error.
 package main
@@ -55,6 +67,7 @@ func run(root, allowPath string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	blocks = append(blocks, inGo...)
+	tables[someTable] = true
 	allow, err := loadAllowlist(filepath.Join(root, allowPath))
 	if err != nil {
 		fmt.Fprintf(stderr, "tenancycheck: %v\n", err)
@@ -100,8 +113,9 @@ var (
 	alterTableRe  = regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?([\w."]+)([^;]*)`)
 	addCompanyRe  = regexp.MustCompile(`(?i)\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"?company_id"?\s`)
 	dropCompanyRe = regexp.MustCompile(`(?i)\bDROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?"?company_id"?\b`)
+	viewRe        = regexp.MustCompile(`(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w."]+)\s*(?:\([^)]*\)\s*)?AS\b([^;]*)`)
 	renameRe      = regexp.MustCompile(`(?i)^\s*RENAME\s+TO\s+([\w."]+)`)
-	dropTableRe   = regexp.MustCompile(`(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([\w.", ]+?)\s*(?:CASCADE|RESTRICT)?\s*;`)
+	dropTableRe   = regexp.MustCompile(`(?i)\bDROP\s+(?:TABLE|(?:MATERIALIZED\s+)?VIEW)\s+(?:IF\s+EXISTS\s+)?([\w.", ]+?)\s*(?:CASCADE|RESTRICT)?\s*;`)
 	companyColRe  = regexp.MustCompile(`(?i)\bcompany_id\b`)
 	nameRe        = regexp.MustCompile(`^--\s*name:\s*(\w+)\s+:\w+`)
 	// tx, t.tx, tx.tx; the pools are called pool or db
@@ -154,8 +168,8 @@ type event struct {
 	apply func()
 }
 
-// applyMigration updates tables with the company_id columns one migration
-// creates, adds, drops or renames, in statement order.
+// applyMigration updates tables, and views, with the company_id columns one
+// migration creates, adds, drops or renames, in statement order.
 func applyMigration(tables map[string]bool, sql string) {
 	sql = stripComments(sql)
 	var events []event
@@ -189,6 +203,15 @@ func applyMigration(tables map[string]bool, sql string) {
 			}})
 		}
 	}
+	for _, m := range viewRe.FindAllStringSubmatchIndex(sql, -1) {
+		name := normalizeName(sql[m[2]:m[3]])
+		body := sql[m[4]:m[5]]
+		events = append(events, event{m[0], func() {
+			if delete(tables, name); returnsCompany(body, tables) {
+				tables[name] = true
+			}
+		}})
+	}
 	for _, m := range dropTableRe.FindAllStringSubmatchIndex(sql, -1) {
 		var names []string
 		for _, n := range strings.Split(sql[m[2]:m[3]], ",") {
@@ -205,6 +228,25 @@ func applyMigration(tables map[string]bool, sql string) {
 	for _, e := range events {
 		e.apply()
 	}
+}
+
+// returnsCompany reports whether the query of a view has a company_id among its columns.
+func returnsCompany(query string, tables map[string]bool) bool {
+	s := scopes(query)[0]
+	at := topLevel(filterRe, s.text)
+	if at == nil {
+		return false
+	}
+	list := s.text[:at[0]]
+	if !strings.Contains(list, "*") {
+		return companyColRe.MatchString(list)
+	}
+	for _, table := range s.tables {
+		if tables[table] {
+			return true
+		}
+	}
+	return companyColRe.MatchString(list)
 }
 
 // parenBody returns the text between the "(" at open and its matching ")".
@@ -263,7 +305,7 @@ func loadGoStatements(root string) ([]queryBlock, error) {
 			if strings.HasPrefix(s.File, "sqlc/") { // generated from sql/queries
 				continue
 			}
-			blocks = append(blocks, queryBlock{File: dir + "/" + s.File, Line: s.Line, Name: s.Func, SQL: stripComments(s.SQL), On: s.On})
+			blocks = append(blocks, queryBlock{File: dir + "/" + s.File, Line: s.Line, Name: s.Func, SQL: stripComments(s.SQL + s.Later), On: s.On})
 		}
 	}
 	return blocks, nil

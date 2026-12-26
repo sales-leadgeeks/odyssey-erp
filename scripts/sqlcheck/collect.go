@@ -51,9 +51,10 @@ func (c constants) text(e ast.Expr) (string, bool) {
 
 // Statement is SQL written in Go: where, in which function or declaration, and what. On is what it is sent to, such as
 // r.pool or tx, empty when it is stored first.
+// Later is what the function may add to it with +=.
 type Statement struct {
-	File, Func, On, SQL string
-	Line                int
+	File, Func, On, SQL, Later string
+	Line                       int
 }
 
 // Hole stands for a part of a statement that is only known at run time.
@@ -71,6 +72,16 @@ func (c constants) outline(e ast.Expr) string {
 		return c.outline(e.X) + c.outline(e.Y)
 	}
 	return Hole
+}
+
+// fragment is the outline of what is added to a statement, also of the format of a Sprintf.
+func (c constants) fragment(e ast.Expr) string {
+	if call, ok := e.(*ast.CallExpr); ok && len(call.Args) > 0 {
+		if s, ok := c.text(call.Args[0]); ok {
+			return s
+		}
+	}
+	return c.outline(e)
 }
 
 // Where is the place of a statement, as compilers write it.
@@ -136,6 +147,8 @@ func Collect(root string) (out, dynamic []Statement, err error) {
 			}
 			for _, file := range files {
 				in, on := "", map[token.Pos]string{}
+				// The statements that wait in a variable of the function, by the place where they are put into it.
+				kept, waiting := map[token.Pos]string{}, map[string][]func(string){}
 				ast.Inspect(file, func(n ast.Node) bool {
 					switch d := n.(type) {
 					case *ast.CallExpr:
@@ -146,9 +159,20 @@ func Collect(root string) (out, dynamic []Statement, err error) {
 						}
 						for _, arg := range d.Args {
 							on[arg.Pos()] = to
+							kept[arg.Pos()] = kept[d.Pos()]
+						}
+					case *ast.AssignStmt:
+						for i, value := range d.Rhs {
+							if name, ok := d.Lhs[min(i, len(d.Lhs)-1)].(*ast.Ident); ok && d.Tok == token.ADD_ASSIGN {
+								for _, add := range waiting[name.Name] {
+									add(known.fragment(value))
+								}
+							} else if ok {
+								kept[value.Pos()], waiting[name.Name] = name.Name, nil
+							}
 						}
 					case *ast.FuncDecl:
-						in = d.Name.Name
+						in, waiting = d.Name.Name, map[string][]func(string){}
 					case *ast.GenDecl:
 						if d.Tok == token.CONST || d.Tok == token.VAR {
 							if v, ok := d.Specs[0].(*ast.ValueSpec); ok && fset.Position(d.Pos()).Column == 1 {
@@ -174,17 +198,25 @@ func Collect(root string) (out, dynamic []Statement, err error) {
 						here := func(sql string) Statement {
 							return Statement{File: filepath.ToSlash(name), Func: in, On: on[e.Pos()], SQL: sql, Line: at.Line}
 						}
+						keep := func(list *[]Statement) {
+							if name, at := kept[e.Pos()], len(*list)-1; name != "" {
+								waiting[name] = append(waiting[name], func(more string) { (*list)[at].Later += more })
+							}
+						}
 						switch {
 						case !statement.MatchString(s):
 						case ok && strings.Contains(s, "{ar}") && !strings.ContainsAny(strings.ReplaceAll(s, "{ar}", ""), "{}%"):
 							// Receivables and payables have tables of the same form: both have to work.
 							for _, side := range []string{"ar", "ap"} {
 								out = append(out, here(strings.ReplaceAll(s, "{ar}", side)))
+								keep(&out)
 							}
 						case !ok, strings.Contains(s, "%s"), strings.Contains(s, "%d"), strings.Contains(s, "%v"), placeholder.MatchString(s):
 							dynamic = append(dynamic, here(s))
+							keep(&dynamic)
 						default:
 							out = append(out, here(s))
+							keep(&out)
 						}
 						// A concatenation that cannot be evaluated is dynamic
 						// SQL; its fragments are not statements.

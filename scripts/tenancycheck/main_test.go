@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/odyssey-erp/odyssey-erp/scripts/sqlcheck"
 )
 
 const testMigrations = `
@@ -64,10 +67,15 @@ CREATE TABLE b (id BIGINT, company_id BIGINT);
 CREATE TABLE c (id BIGINT, company_id BIGINT);
 ALTER TABLE a DROP COLUMN company_id;
 ALTER TABLE b RENAME TO b2;
+CREATE VIEW v_all AS SELECT * FROM c;
+CREATE OR REPLACE VIEW v_list AS SELECT x.id, x.company_id FROM c x WHERE x.id > 0;
+CREATE VIEW v_none AS SELECT id FROM c WHERE company_id = 1;
+CREATE MATERIALIZED VIEW v_gone AS SELECT company_id FROM c;
+DROP MATERIALIZED VIEW IF EXISTS v_gone;
 DROP TABLE IF EXISTS c CASCADE;
 `)
-	if tables["a"] || tables["b"] || tables["c"] || !tables["b2"] {
-		t.Fatalf("tables = %v, want only b2", tables)
+	if want := map[string]bool{"b2": true, "v_all": true, "v_list": true}; !maps.Equal(tables, want) {
+		t.Fatalf("tables = %v, want %v", tables, want)
 	}
 }
 
@@ -183,6 +191,17 @@ func close(ctx context.Context, tx pgx.Tx, id int64) {
 func (r *Repo) List(ctx context.Context, order string, id int64) {
 	r.db.Query(ctx, "SELECT id FROM work_orders WHERE id=$1 ORDER BY "+order, id)
 }
+
+func (r *Repo) Change(ctx context.Context, id int64, title string) {
+	query, args := "UPDATE work_orders SET updated_at=NOW()", []any{}
+	if title != "" {
+		query += fmt.Sprintf(", title = $%d", len(args)+1)
+	}
+	query += fmt.Sprintf(" WHERE id = $%d", len(args)+2)
+	r.db.Exec(ctx, query, args...)
+	query = "SELECT id FROM work_orders"
+	query += " WHERE id = $1 AND company_id = $2"
+}
 `)
 	write("internal/cmms/repository_test.go", `package cmms
 
@@ -195,7 +214,7 @@ func (q *Queries) GetWO(ctx context.Context, id int64) {
 }
 `)
 
-	const inGo = "internal/cmms/repository.go:4 Title work_orders\ninternal/cmms/repository.go:16 List work_orders\n"
+	const inGo = "internal/cmms/repository.go:4 Title work_orders\ninternal/cmms/repository.go:20 Change work_orders\ninternal/cmms/repository.go:16 List work_orders\n" // that of List is assembled
 	var out, errOut bytes.Buffer
 	if code := run(root, "allow.txt", &out, &errOut); code != 1 {
 		t.Fatalf("exit = %d, want 1 (stderr %q)", code, errOut.String())
@@ -204,7 +223,7 @@ func (q *Queries) GetWO(ctx context.Context, id int64) {
 		t.Fatalf("stdout = %q, want %q", got, want)
 	}
 
-	write("allow.txt", "internal/cmms/repository.go:Title # pre-existing\ninternal/cmms/repository.go:List # pre-existing\nsql/queries/cmms.sql:GetWO # pre-existing\nsql/queries/cmms.sql:Old # stale\n")
+	write("allow.txt", "internal/cmms/repository.go:Title # pre-existing\ninternal/cmms/repository.go:List # pre-existing\ninternal/cmms/repository.go:Change # pre-existing\nsql/queries/cmms.sql:GetWO # pre-existing\nsql/queries/cmms.sql:Old # stale\n")
 	out.Reset()
 	errOut.Reset()
 	if code := run(root, "allow.txt", &out, &errOut); code != 0 {
@@ -240,7 +259,7 @@ func TestTheFilterHasToNameTheCompany(t *testing.T) {
 
 // TestWhatNamesARow: other ways than its id to name a row, or the rows of one that has a company.
 func TestWhatNamesARow(t *testing.T) {
-	tables := map[string]bool{"work_orders": true, "suppliers": true, "branches": true}
+	tables := map[string]bool{"work_orders": true, "suppliers": true, "branches": true, someTable: true}
 	for sql, table := range map[string]string{
 		`SELECT id FROM work_orders WHERE $1 = id`:                                                                                               "work_orders",
 		`SELECT id FROM work_orders WHERE id = ANY($1)`:                                                                                          "work_orders",
@@ -251,6 +270,18 @@ func TestWhatNamesARow(t *testing.T) {
 		`UPDATE work_orders SET status = 'DONE' WHERE plan_id = $1`:                                                                              "work_orders",
 		`SELECT u.id FROM units u JOIN work_orders w ON w.unit_id = u.id WHERE u.id = $1`:                                                        "work_orders", // the id of something else than the table of a company
 		`SELECT w.title FROM units u JOIN work_orders w ON w.unit_id = u.id WHERE w.id = $1`:                                                     "work_orders",
+		`SELECT id FROM work_orders WHERE id = ($1)`:                                                                                             "work_orders",
+		`SELECT id FROM work_orders WHERE id = ($1::bigint)`:                                                                                     "work_orders",
+		`SELECT id FROM work_orders WHERE id = CAST($1 AS bigint)`:                                                                               "work_orders",
+		`SELECT id FROM work_orders WHERE id::text = $1`:                                                                                         "work_orders",
+		`SELECT id FROM work_orders WHERE CAST(id AS text) = $1`:                                                                                 "work_orders",
+		`SELECT id FROM work_orders WHERE id IN (SELECT unnest($1::bigint[]))`:                                                                   "work_orders",
+		`SELECT w.id FROM unnest($1::bigint[]) x JOIN work_orders w ON w.id = x`:                                                                 "work_orders",
+		`SELECT w.id FROM work_orders w JOIN unnest($1::bigint[], $2::text[]) AS x(id, note) ON x.id = w.id`:                                     "work_orders",
+		`UPDATE work_orders w SET note = x.note FROM unnest($1::bigint[], $2::text[]) x(id, note) WHERE w.id = x.id`:                             "work_orders",
+		`UPDATE %s SET status = $1 WHERE id = $2`:                                                                                                "some_table",
+		`DELETE FROM ` + sqlcheck.Hole + ` WHERE id = $1`:                                                                                        "some_table",
+		`UPDATE {ar}_invoices SET status = $1 WHERE id = $2 AND company_id = $3`:                                                                 "",
 		`SELECT u.code, (SELECT w.title FROM work_orders w WHERE w.id = $1) FROM units u`:                                                        "work_orders", // in the list
 		`SELECT EXISTS (SELECT 1 FROM work_orders WHERE id = $1)`:                                                                                "work_orders",
 		`WITH w AS (SELECT * FROM work_orders WHERE id = $1) SELECT title FROM w`:                                                                "work_orders",
@@ -295,6 +326,60 @@ func TestWhatSaysWhose(t *testing.T) {
 		`SELECT w.id FROM work_orders w JOIN companies c ON c.id = w.company_id WHERE w.id = $1 AND c.id = $2`: false,
 		`SELECT id FROM elimination_rules WHERE id = $1 AND $2 IN (source_company_id, target_company_id)`:      false,
 		`SELECT je_id FROM journal_lines WHERE account_id = $1 AND dim_company_id = $2`:                        false,
+	} {
+		if got := rowOf(sql, tables, true) != ""; got != flagged {
+			t.Errorf("flagged = %v, want %v: %s", got, flagged, sql)
+		}
+	}
+}
+
+// TestTheCompanyIsThatOfTheRow: it counts only if the named row cannot be there without what it was compared for.
+func TestTheCompanyIsThatOfTheRow(t *testing.T) {
+	tables := map[string]bool{"work_orders": true, "suppliers": true, "branches": true, "periods": true, "entries": true}
+	for sql, flagged := range map[string]bool{
+		// Another table that has nothing to do with it.
+		`SELECT w.id FROM work_orders w WHERE w.id = $1 AND EXISTS (SELECT 1 FROM suppliers s WHERE s.company_id = $2)`:                              true,
+		`SELECT w.id FROM work_orders w WHERE w.id = $1 AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = w.supplier_id AND s.company_id = $2)`:     false,
+		`SELECT w.id FROM work_orders w WHERE w.id = $1 AND NOT EXISTS (SELECT 1 FROM suppliers s WHERE s.id = w.supplier_id AND s.company_id = $2)`: true,
+		`SELECT w.id FROM work_orders w, suppliers s WHERE w.id = $1 AND s.company_id = $2`:                                                          true,
+		`SELECT w.id FROM work_orders w, suppliers s WHERE w.id = $1 AND s.id = w.supplier_id AND s.company_id = $2`:                                 false,
+		`SELECT w.id FROM work_orders w JOIN suppliers s ON s.id <> w.supplier_id WHERE w.id = $1 AND s.company_id = $2`:                             true,
+		`SELECT w.id FROM work_orders w JOIN suppliers s ON s.company_id = $2 WHERE w.id = $1`:                                                       true,
+		`SELECT w.id FROM work_orders w JOIN suppliers s USING (supplier_id) WHERE w.id = $1 AND s.company_id = $2`:                                  false,
+		`UPDATE work_orders w SET note = s.name FROM suppliers s WHERE w.id = $1 AND s.company_id = $2`:                                              true,
+		`UPDATE work_orders w SET note = s.name FROM suppliers s WHERE w.id = $1 AND w.supplier_id = s.id AND s.company_id = $2`:                     false,
+		`DELETE FROM work_orders w USING suppliers s WHERE w.id = $1 AND s.company_id = $2`:                                                          true,
+		`SELECT w.id FROM work_orders w WHERE w.id = $1 AND w.branch_id IN (SELECT b.id FROM branches b WHERE b.company_id = $2)`:                    false,
+		`SELECT w.id FROM work_orders w WHERE w.id = $1 AND w.branch_id NOT IN (SELECT b.id FROM branches b WHERE b.company_id = $2)`:                true,
+		`SELECT w.id FROM work_orders w WHERE w.id = $1 AND w.branch_id IN (SELECT b.id FROM branches b WHERE b.company_id = $2 UNION SELECT $3)`:    true,
+		`SELECT w.id FROM work_orders w WHERE w.id = $1 AND w.branch_id IN (SELECT w.id FROM branches w, suppliers s WHERE s.company_id = $2)`:       true,
+		`SELECT w.id FROM work_orders w WHERE w.id = $1 AND $2 IN (SELECT s.id FROM suppliers s WHERE s.company_id = $3)`:                            true,
+		`SELECT w.id, (SELECT COUNT(*) FROM suppliers s WHERE s.company_id = $2) FROM work_orders w WHERE w.id = $1`:                                 true,
+
+		// LEFT JOIN limits what it joins and nothing else.
+		`SELECT w.id FROM work_orders w LEFT JOIN suppliers s ON s.company_id = $2 WHERE w.id = $1`:                                                                  true,
+		`SELECT w.id FROM work_orders w LEFT JOIN suppliers s ON s.id = w.supplier_id AND s.company_id = $2 WHERE w.id = $1`:                                         true,
+		`SELECT w.id FROM work_orders w LEFT JOIN suppliers s ON s.id = w.supplier_id WHERE w.id = $1 AND s.company_id = $2`:                                         false,
+		`SELECT w.id FROM work_orders w LEFT JOIN suppliers s ON s.id = $1 WHERE w.company_id = $2`:                                                                  true,
+		`SELECT w.id FROM work_orders w LEFT JOIN suppliers s ON s.id = $1 AND s.company_id = $2 WHERE w.company_id = $2`:                                            false,
+		`SELECT w.id FROM work_orders w LEFT JOIN suppliers s ON s.id = $1 AND s.id = w.supplier_id WHERE w.company_id = $2`:                                         false,
+		`SELECT w.id FROM work_orders w JOIN branches b ON b.company_id = $2 LEFT JOIN suppliers s ON s.id = w.supplier_id AND s.id = b.supplier_id WHERE w.id = $1`: true,
+		`SELECT w.id FROM work_orders w LEFT JOIN (suppliers s JOIN branches b ON b.id = s.branch_id AND b.company_id = $2) ON s.id = w.supplier_id WHERE w.id = $1`: true,
+		`SELECT s.id FROM branches b JOIN work_orders w ON w.branch_id = b.id AND b.company_id = $2 RIGHT JOIN suppliers s ON s.id = w.supplier_id WHERE s.id = $1`:  true,
+
+		// Queries in WITH and in FROM.
+		`WITH p AS (SELECT id, day FROM periods WHERE id = $2) SELECT e.id FROM entries e JOIN p ON TRUE WHERE e.company_id = $1 AND e.day < p.day`:                                                                          true,
+		`WITH p AS (SELECT id, day FROM periods WHERE id = $2 AND company_id = $1) SELECT e.id FROM entries e JOIN p ON TRUE WHERE e.company_id = $1`:                                                                        false,
+		`WITH s AS (SELECT id FROM suppliers WHERE company_id = $2) SELECT w.id FROM work_orders w JOIN s ON s.id = w.supplier_id WHERE w.id = $1`:                                                                           false,
+		`WITH s AS (SELECT id FROM suppliers WHERE company_id = $2) SELECT w.id FROM work_orders w LEFT JOIN s ON s.id = w.supplier_id WHERE w.id = $1`:                                                                      true,
+		`WITH s AS (SELECT id FROM suppliers WHERE company_id = $2) SELECT w.id FROM work_orders w WHERE w.id = $1`:                                                                                                          true,
+		`WITH RECURSIVE s AS (SELECT id FROM suppliers WHERE company_id = $2 UNION SELECT x.id FROM suppliers x JOIN s ON s.id = x.parent_id) SELECT w.id FROM work_orders w JOIN s ON s.id = w.supplier_id WHERE w.id = $1`: false,
+		`WITH RECURSIVE s AS (SELECT id FROM suppliers WHERE id = $2 UNION SELECT x.id FROM suppliers x JOIN s ON s.id = x.parent_id) SELECT id FROM s`:                                                                      true,
+		`SELECT w.id FROM (SELECT id, supplier_id FROM work_orders WHERE id = $1) w JOIN suppliers s ON s.company_id = $2`:                                                                                                   true,
+		`SELECT w.id FROM work_orders w JOIN (SELECT id FROM suppliers WHERE company_id = $2) s ON s.id = w.supplier_id WHERE w.id = $1`:                                                                                     false,
+		`SELECT w.id FROM work_orders w JOIN LATERAL (SELECT s.id FROM suppliers s WHERE s.id = w.supplier_id LIMIT 1) s ON TRUE WHERE s.id = $1 AND w.company_id = $2`:                                                      false,
+		`SELECT n.x FROM work_orders w LEFT JOIN LATERAL (SELECT e.x FROM entries e WHERE e.id = $1) n ON TRUE WHERE w.company_id = $2`:                                                                                      true,
+		`SELECT n.x FROM work_orders w LEFT JOIN LATERAL (SELECT e.x FROM entries e WHERE e.id = $1 AND e.order_id = w.id) n ON TRUE WHERE w.company_id = $2`:                                                                false,
 	} {
 		if got := rowOf(sql, tables, true) != ""; got != flagged {
 			t.Errorf("flagged = %v, want %v: %s", got, flagged, sql)

@@ -13,7 +13,7 @@ import (
 
 const aggregateAccountBalances = `-- name: AggregateAccountBalances :many
 WITH target_period AS (
-    SELECT ap.id, ap.start_date, ap.end_date FROM accounting_periods ap WHERE ap.id = $2
+    SELECT ap.id, ap.start_date, ap.end_date FROM accounting_periods ap WHERE ap.id = $2 AND ap.company_id = $1
 )
 SELECT acc.code, acc.name, acc.type,
        COALESCE(SUM(CASE WHEN je.date < tp.start_date THEN (jl.debit - jl.credit) ELSE 0 END),0)::float8 AS opening,

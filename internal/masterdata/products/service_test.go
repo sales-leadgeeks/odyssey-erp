@@ -8,6 +8,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestTheListShowsWhatFindFinds: visible is written out, and must not say anything else.
+func TestTheListShowsWhatFindFinds(t *testing.T) {
+	require.Equal(t, "products t WHERE "+shared.Products.Visible, visible)
+}
+
 type memoryRepo struct {
 	products map[int64]*Product
 	nextID   int64
