@@ -46,6 +46,7 @@ var editPages = map[string]editPage{
 	"/hr/performance/reviews/{pid}/goals/{gid}/update": {"/hr/performance/reviews/{pid}", "pid", "SELECT md5(COALESCE(string_agg(ROW(g.id,g.title,g.description,g.kpi_target,g.weight)::text,'' ORDER BY g.id),'')) FROM hr_performance_goals g WHERE g.participant_id=$1"},
 	"/projects/workspace/{id}":                         {"/projects/workspace/{id}", "id", "SELECT md5(t::text) FROM projects t WHERE t.id=$1"},
 	"/projects/workspace/{id}/tasks/{taskID}":          {"/projects/workspace/{id}/tasks/{taskID}", "taskID", "SELECT md5(t::text) FROM project_tasks t WHERE t.id=$1"},
+	"/finance/consol/groups/{id}":                      {"/finance/consol/groups/{id}", "id", "SELECT md5(ROW(t.name,t.reporting_currency)::text||COALESCE((SELECT string_agg(m.company_id::text,',' ORDER BY m.company_id) FROM consol_members m WHERE m.group_id=t.id AND m.enabled),'')) FROM consol_groups t WHERE t.id=$1"},
 	"/access/users/{id}":                               {"/access/users/{id}", "id", "SELECT md5(ROW(u.name,u.email)::text) FROM users u WHERE u.id=$1"},
 }
 

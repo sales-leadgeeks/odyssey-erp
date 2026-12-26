@@ -1,7 +1,7 @@
 {{ define "pages/finance/consol_group.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}{{ .Data.Group.Name }}{{ end }}
 {{ define "content" }}
-{{ $csrf := .CSRFToken }}{{ $group := .Data.Group }}{{ $base := printf "/finance/consol/groups/%d" $group.ID }}{{ $company := .Data.Company }}{{ $data := .Data }}
+{{ $csrf := .CSRFToken }}{{ $group := .Data.Group }}{{ $base := printf "/finance/consol/groups/%d" $group.ID }}{{ $company := .Data.Company }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
@@ -14,12 +14,12 @@
         <section class="card" aria-labelledby="companies">
             <h2 class="card__title" id="companies">Grup / Group</h2>
             <form method="post" action="{{ $base }}" class="mt-4">
-                <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ with .Seen }}<input type="hidden" name="seen" value="{{ . }}">{{ end }}
                 <div class="form-grid">
                     <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="120" required value="{{ $group.Name }}"></label>
                     <label class="form-group"><span class="form-label">Mata uang laporan / Currency of the statements</span><input class="form-input" name="currency" maxlength="3" required value="{{ $group.Currency }}"></label>
                 </div>
-                <fieldset class="mt-4"><legend class="form-label">Perusahaan / Companies</legend>{{ range $group.Members }}<label class="check"><input class="check__input" type="checkbox" name="company_id" value="{{ .CompanyID }}"{{ if .Enabled }} checked{{ end }}> <span data-verbatim>{{ .Name }}</span> <span class="text-muted">{{ .Currency }}</span>{{ if .Unmapped }} <span class="badge badge--warning"><span>{{ .Unmapped }}</span> <span>akun belum dipetakan / accounts not mapped</span></span>{{ end }}</label>{{ end }}</fieldset>
+                <fieldset class="mt-4"><legend class="form-label">Perusahaan / Companies</legend>{{ range $group.Members }}<div><label class="check"><input class="check__input" type="checkbox" name="company_id" value="{{ .CompanyID }}"{{ if .Enabled }} checked{{ end }}> <span data-verbatim>{{ .Name }}</span> <span class="text-muted">{{ .Currency }}</span>{{ if .Unmapped }} <span class="badge badge--warning"><span>{{ .Unmapped }}</span> <span>akun belum dipetakan / accounts not mapped</span></span>{{ end }}</label></div>{{ end }}</fieldset>
                 <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
             </form>
         </section>
@@ -48,7 +48,7 @@
         </section>
         <section class="card" aria-labelledby="mapping">
             <h2 class="card__title" id="mapping">Pemetaan / Mapping</h2>
-            <p class="text-muted">Akun perusahaan masuk ke akun grup dengan jenis yang sama. Yang belum dipetakan tidak ada dalam laporan. / Accounts of a company go into group accounts of the same type. Those that are not mapped are missing in the statements.</p>
+            <p class="text-muted">Akun perusahaan masuk ke akun grup dengan jenis yang sama. Yang belum dipetakan tidak ada dalam laporan. Kosongkan kode untuk melepaskan pemetaan. / Accounts of a company go into group accounts of the same type. Those that are not mapped are missing in the statements. Clear a code to take the mapping away.</p>
             <form method="get" action="{{ $base }}#mapping" class="form-grid mt-4">
                 <label class="form-group"><span class="form-label">Perusahaan / Company</span><select class="form-select" name="member">{{ range $group.Members }}{{ if .Enabled }}<option value="{{ .CompanyID }}"{{ if eq .CompanyID $company }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Cari kode atau nama / Find a code or name</span><input class="form-input" name="search" maxlength="100" value="{{ .Data.Search }}"></label>
@@ -60,13 +60,14 @@
                 <button type="submit" class="btn btn--secondary">Petakan kode yang sama / Map equal codes</button>
             </form>
             {{ if .Data.More }}<p class="text-muted">Hanya 500 akun pertama yang tampil; persempit pencarian. / Only the first 500 accounts are shown; narrow the search.</p>{{ end }}
+            {{ range $kind := .Data.Types }}<datalist id="accounts-{{ $kind }}">{{ range $group.Accounts }}{{ if eq .Type $kind }}<option value="{{ .Code }}">{{ .Name }}</option>{{ end }}{{ end }}</datalist>{{ end }}
             <form method="post" action="{{ $base }}/map" class="mt-4">
                 <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="company_id" value="{{ $company }}"><input type="hidden" name="search" value="{{ .Data.Search }}">{{ if .Data.All }}<input type="hidden" name="all" value="1">{{ end }}
                 <div class="table-wrap"><table class="table" aria-labelledby="mapping">
-                    <thead><tr><th>Akun perusahaan / Account of the company</th><th>Jenis / Type</th><th>Akun grup / Group account</th></tr></thead>
+                    <thead><tr><th>Akun perusahaan / Account of the company</th><th>Jenis / Type</th><th>Kode akun grup / Code of the group account</th></tr></thead>
                     <tbody>{{ range $local := .Data.Locals }}<tr>
                         <td><code>{{ .Code }}</code> <span data-verbatim>{{ .Name }}</span></td><td>{{ template "consol/account_type" .Type }}</td>
-                        <td><select class="form-select" name="local_{{ .ID }}" aria-label="Akun grup untuk {{ .Code }} / Group account for {{ .Code }}"><option value="0">—</option>{{ range $data.Group.Accounts }}{{ if eq .Type $local.Type }}<option value="{{ .ID }}"{{ if eq .ID $local.GroupAccountID }} selected{{ end }} data-verbatim>{{ .Code }} {{ .Name }}</option>{{ end }}{{ end }}</select></td>
+                        <td><input type="hidden" name="was_{{ .ID }}" value="{{ .GroupCode }}"><input class="form-input" name="local_{{ .ID }}" maxlength="20" list="accounts-{{ .Type }}" value="{{ .GroupCode }}" autocomplete="off" aria-label="Kode akun grup untuk {{ .Code }} / Code of the group account for {{ .Code }}"></td>
                     </tr>{{ else }}<tr><td colspan="3" class="table-empty">Semua akun sudah dipetakan / All accounts are mapped</td></tr>{{ end }}</tbody>
                 </table></div>
                 {{ if .Data.Locals }}<button type="submit" class="btn btn--primary mt-4">Simpan pemetaan / Save the mapping</button>{{ end }}

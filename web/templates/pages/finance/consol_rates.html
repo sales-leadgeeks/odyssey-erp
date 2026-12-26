@@ -21,13 +21,13 @@
                 <caption class="sr-only">Kurs / Rates</caption>
                 <thead><tr><th>Pasangan / Pair</th><th>Rata-rata / Average</th><th>Penutup / Closing</th><th>Kurs harian / Daily rates</th></tr></thead>
                 <tbody>{{ range .Data.Rates }}<tr>
-                    <td><input type="hidden" name="pair" value="{{ .Pair }}"><code>{{ .Pair }}</code>{{ if not .Average }} <span class="badge badge--warning">Belum disimpan / Not saved yet</span>{{ end }}</td>
-                    <td><input class="form-input" name="average" inputmode="decimal" value="{{ or .Average .DailyAverage }}" aria-label="Kurs rata-rata {{ .Pair }} / Average rate {{ .Pair }}"></td>
-                    <td><input class="form-input" name="closing" inputmode="decimal" value="{{ or .Closing .DailyClosing }}" aria-label="Kurs penutup {{ .Pair }} / Closing rate {{ .Pair }}"></td>
+                    <td><input type="hidden" name="pair" value="{{ .Pair }}">{{ if .Average }}<input type="hidden" name="was_{{ .Pair }}" value="{{ .Average }} {{ .Closing }}">{{ end }}<code>{{ .Pair }}</code>{{ if not .Average }} <span class="badge badge--warning">Belum disimpan / Not saved yet</span>{{ end }}</td>
+                    <td><input class="form-input" name="average"{{ if not $.Data.MayEnter }} disabled{{ end }} inputmode="decimal" value="{{ or .Average .DailyAverage }}" aria-label="Kurs rata-rata {{ .Pair }} / Average rate {{ .Pair }}"></td>
+                    <td><input class="form-input" name="closing"{{ if not $.Data.MayEnter }} disabled{{ end }} inputmode="decimal" value="{{ or .Closing .DailyClosing }}" aria-label="Kurs penutup {{ .Pair }} / Closing rate {{ .Pair }}"></td>
                     <td>{{ if .Days }}<span>{{ .Days }}</span> <span>hari; rata-rata / days; average</span> <span>{{ .DailyAverage }}</span>, <span>terakhir / last</span> <span>{{ .DailyClosing }}</span>{{ else }}—{{ end }}</td>
                 </tr>{{ else }}<tr><td colspan="4" class="table-empty">Grup Anda tidak memerlukan kurs / Your groups need no rates</td></tr>{{ end }}</tbody>
             </table></div>
-            {{ if .Data.Rates }}<button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>{{ end }}
+            {{ if not .Data.MayEnter }}<p class="text-muted mt-4">Kurs dipakai semua perusahaan; hanya mereka yang boleh mengubah data bersama dapat menyimpannya. / All companies use the rates; only those who may change shared records can save them.</p>{{ else if .Data.Rates }}<button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>{{ end }}
         </form>
     </div>
 </div>

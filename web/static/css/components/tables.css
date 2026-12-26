@@ -202,3 +202,8 @@
 .table [data-line] .form-input {
     min-width: 6rem;
 }
+
+.table th.text-right,
+.table td.text-right {
+    text-align: right;
+}

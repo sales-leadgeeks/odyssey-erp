@@ -24,7 +24,8 @@ user who works in all of its enabled members, while working in one of them.
   used when it is there, so enter `USDIDR` also for a group in dollars. Without a rate there
   is no statement; the page names the pairs. `/finance/consol/rates` keeps them for each month
   and proposes the average and the last of the [daily rates](transaction-fx.md) of that month,
-  where there are any. All groups use the same rates.
+  where there are any. All groups use the same rates, so only those who may change shared
+  records (`org.edit`) save them.
 - Local amounts are left out when the members use several currencies.
 - A member account that is not mapped to a group account is missing in the statement. The
   page and the exports name such accounts, and `consol:refresh` logs them every night,
@@ -32,8 +33,9 @@ user who works in all of its enabled members, while working in one of them.
 
 ## Setting up a group
 
-`/finance/consol/groups` is for `finance.manage_consolidation`, and for those who work in all
-companies of a group, also in those that are switched off.
+`/finance/consol/groups` is for those who hold `finance.manage_consolidation` in every company
+of a group, also in those that are switched off, while they work in one of them: a group opens
+the books of its companies.
 
 1. Name the group, its currency and its companies.
 2. Take the accounts of one company as accounts of the group. Others can be added, renamed,

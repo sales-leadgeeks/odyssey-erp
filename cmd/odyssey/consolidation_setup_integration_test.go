@@ -25,7 +25,7 @@ func TestAGroupIsSetUpOnItsPages(t *testing.T) {
 			f.exec(`UPDATE companies SET name='PT Rumah '||$2 WHERE id=$1`, home, f.suffix)
 			f.exec(`UPDATE companies SET name='Abroad Ltd '||$2,base_currency='USD' WHERE id=$1`, abroad, f.suffix)
 			works := func(name string, companies ...int64) *sweepClient {
-				user := f.user(name, companies[0], shared.PermFinanceConsolManage, shared.PermFinanceConsolView, shared.PermFinanceConsolExport)
+				user := f.user(name, companies[0], shared.PermFinanceConsolManage, shared.PermFinanceConsolView, shared.PermFinanceConsolExport, shared.PermOrgEdit)
 				for _, company := range companies[1:] {
 					f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,user_id,role_id FROM rbac_user_role_assignments WHERE user_id=$2 AND company_id=$3`, company, user, companies[0])
 				}
@@ -35,6 +35,10 @@ func TestAGroupIsSetUpOnItsPages(t *testing.T) {
 				return c
 			}
 			c, partly := works("controller", home, abroad), works("partly", home)
+			// This one may set up groups at home, and only looks at the stock abroad.
+			half := f.user("half", home, shared.PermFinanceConsolManage, shared.PermFinanceConsolView, shared.PermFinanceConsolExport)
+			f.user("clerk", abroad, "inventory.view")
+			f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,$2,id FROM roles WHERE name=$3`, abroad, half, "clerk"+f.suffix)
 			f.user("viewer", home, shared.PermFinanceConsolView)
 			require.Equal(t, http.StatusForbidden, f.signIn("viewer").do(http.MethodGet, "/finance/consol/groups", nil, nil).Code)
 			ids := func(companies ...int64) (out []string) {
@@ -75,7 +79,7 @@ func TestAGroupIsSetUpOnItsPages(t *testing.T) {
 			group := f.id(`SELECT id FROM consol_groups WHERE name=$1`, name)
 			page := fmt.Sprintf("%s/%d", groups, group)
 			require.Contains(t, said, "accounts not mapped")
-			press(groups, url.Values{"name": {name}, "currency": {"IDR"}, "company_id": ids(home)}, "Another group has this name")
+			press(groups, url.Values{"name": {name}, "currency": {"IDR"}, "company_id": ids(home)}, "This name cannot be used")
 
 			// It is for those who work in all of its companies.
 			require.NotContains(t, partly.do(http.MethodGet, groups, nil, nil).Body.String(), name)
@@ -83,25 +87,42 @@ func TestAGroupIsSetUpOnItsPages(t *testing.T) {
 				require.Equal(t, http.StatusNotFound, partly.do(http.MethodPost, page+path, url.Values{"name": {"x"}, "currency": {"IDR"}, "company_id": ids(home), "code": {"x"}, "type": {"ASSET"}}, nil).Code, path)
 			}
 			require.Equal(t, http.StatusNotFound, partly.do(http.MethodGet, page, nil, nil).Code)
+			other := f.signIn("half")
+			other.tell("/company/select", url.Values{"company_id": {fmt.Sprint(home)}})
+			require.NotContains(t, other.do(http.MethodGet, groups, nil, nil).Body.String(), "Abroad Ltd")
+			_, said = other.tell(groups, url.Values{"name": {"Other " + f.suffix}, "currency": {"IDR"}, "company_id": ids(home, abroad)})
+			require.Contains(t, said, "not a member", "a group opens the books of its companies")
+			require.Equal(t, http.StatusNotFound, other.do(http.MethodGet, page, nil, nil).Code)
+			require.Equal(t, http.StatusForbidden, other.do(http.MethodPost, "/finance/consol/rates", url.Values{"month": {month}, "pair": {"USDIDR"}, "average": {"1"}, "closing": {"1"}}, nil).Code, "all companies use the rates")
+			// While somebody works in another company, the group is not there.
+			f.exec(`INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT $1,user_id,role_id FROM rbac_user_role_assignments WHERE company_id=$2 AND user_id=(SELECT id FROM users WHERE email=$3)`, third, home, f.email("controller"))
+			c.tell("/company/select", url.Values{"company_id": {fmt.Sprint(third)}})
+			require.Equal(t, http.StatusNotFound, c.do(http.MethodPost, page+"/copy", url.Values{"company_id": ids(home)}, nil).Code)
+			c.tell("/company/select", url.Values{"company_id": {fmt.Sprint(home)}})
+			c.do(http.MethodGet, groups, nil, nil)
 
 			// The accounts of home are the accounts of the group; those abroad that have the same code follow by themselves.
 			press(page+"/copy", url.Values{"company_id": ids(home)}, "accounts added")
 			press(page+"/copy", url.Values{"company_id": ids(third)}, "not a member")
 			press(page+"/match", url.Values{"company_id": ids(abroad)}, "accounts mapped")
-			of := func(code string) string {
-				return f.text(`SELECT id::text FROM consol_group_accounts WHERE group_id=$1 AND code=$2`, group, code+f.suffix[12:])
+			of := func(code string) string { return code + f.suffix[12:] }
+			account = func(_ int64, code, _, _ string) int64 {
+				return f.id(`SELECT id FROM consol_group_accounts WHERE group_id=$1 AND code=$2`, group, code+f.suffix[12:])
 			}
 			abroads := fmt.Sprintf("%s?member=%d&search=%s", page, abroad, "X")
 			require.Contains(t, c.do(http.MethodGet, abroads, nil, nil).Body.String(), fmt.Sprintf(`name="local_%d"`, stake))
 			local := func(id int64) string { return fmt.Sprintf("local_%d", id) }
-			press(page+"/map", url.Values{"company_id": ids(abroad), local(stake): {of("G1")}}, "group account of the same type")
-			press(page+"/map", url.Values{"company_id": ids(abroad), local(capital): {of("G3")}}, "group account of the same type")
+			press(page+"/map", url.Values{"company_id": ids(abroad), local(stake): {of("G1")}, local(money): {of("G1")}}, "1 saved, 1 not")
+			press(page+"/map", url.Values{"company_id": ids(abroad), local(capital): {of("G3")}}, "0 saved, 1 not")
 			press(page+"/accounts", url.Values{"code": {"G4" + f.suffix[12:]}, "name": {"Penjualan"}, "type": {"REVENUE"}}, "The account is added")
 			press(page+"/accounts", url.Values{"code": {"G4" + f.suffix[12:]}, "name": {"Penjualan"}, "type": {"REVENUE"}}, "with this code already")
 			press(page+"/map", url.Values{"company_id": ids(abroad), local(stake): {of("G3")}, local(sales): {of("G4")}}, "The mapping is saved")
 			require.NotContains(t, c.do(http.MethodGet, abroads, nil, nil).Body.String(), fmt.Sprintf(`name="local_%d"`, stake))
-			press(page+"/accounts/"+of("G4"), url.Values{"remove": {"1"}}, "still in use")
-			press(page+"/accounts/"+of("G4"), url.Values{"name": {"Penjualan bersih"}}, "Penjualan bersih")
+			// A colleague had the list open since before that, and leaves alone what others have mapped.
+			press(page+"/map", url.Values{"company_id": ids(abroad), local(stake): {""}, fmt.Sprintf("was_%d", stake): {""}}, "The mapping is saved")
+			require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM account_map WHERE group_id=$1 AND local_account_id=$2`, group, stake))
+			press(fmt.Sprintf("%s/accounts/%d", page, account(0, "G4", "", "")), url.Values{"remove": {"1"}}, "still in use")
+			press(fmt.Sprintf("%s/accounts/%d", page, account(0, "G4", "", "")), url.Values{"name": {"Penjualan bersih"}}, "Penjualan bersih")
 
 			// The daily rates of the month propose what is missing; the proposal counts when somebody saves it.
 			sheet := func() string {
@@ -111,6 +132,7 @@ func TestAGroupIsSetUpOnItsPages(t *testing.T) {
 			f.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD' AND TO_CHAR(rate_date,'YYYY-MM')=$1`, month)
 			f.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source) VALUES('IDR','USD',($1||'-01')::date,100,'BANK'),('IDR','USD',($1||'-02')::date,999,'BANK'),('IDR','USD',($1||'-02')::date,300,'MANUAL')`, month)
 			f.exec(`DELETE FROM fx_rates WHERE TO_CHAR(as_of_date,'YYYY-MM')=$1`, month)
+			f.exec(`INSERT INTO fx_rates(as_of_date,pair,average_rate,closing_rate) VALUES(($1||'-01')::date,'IDRUSD',0.005,0.004)`, month) // too coarse
 			rates := "/finance/consol/rates?month=" + month
 			proposed := c.do(http.MethodGet, rates, nil, nil).Body.String()
 			for _, text := range []string{`value="USDIDR"`, `value="200"`, `value="300"`, "Not saved yet"} {
@@ -137,7 +159,7 @@ func TestAGroupIsSetUpOnItsPages(t *testing.T) {
 			press(page, url.Values{"name": {name}, "currency": {"IDR"}, "company_id": ids(home, abroad)}, "Saved")
 			require.Contains(t, sheet(), ",Kas,,4600.00")
 			require.Equal(t, "controller", f.text(`SELECT SPLIT_PART(u.name,'-',1) FROM audit_logs l JOIN users u ON u.id=l.actor_id WHERE l.entity='consol_rate' AND l.entity_id=$1 ORDER BY l.id DESC LIMIT 1`, month+" USDIDR"))
-			require.EqualValues(t, 8, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='consol_group' AND entity_id=$1`, fmt.Sprint(group)))
+			require.EqualValues(t, 11, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='consol_group' AND entity_id=$1`, fmt.Sprint(group)))
 		})
 	}
 }

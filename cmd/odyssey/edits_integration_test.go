@@ -155,7 +155,9 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 			INSERT INTO hr_performance_goals(company_id,participant_id,seq,title,weight) SELECT $1,p.id,1,'Goal',100 FROM p RETURNING id`, "title"},
 		"/projects/workspace/{id}":                {"projects", of("projects", "company_id=$1"), "name"},
 		"/projects/workspace/{id}/tasks/{taskID}": {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "name"},
-		"/access/users/{id}":                      {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
+		"/finance/consol/groups/{id}": {"consol_groups", `WITH g AS (INSERT INTO consol_groups(name,reporting_currency) VALUES('Edited '||$1::bigint,'IDR') RETURNING id)
+			INSERT INTO consol_members(group_id,company_id) SELECT g.id,$1 FROM g RETURNING group_id`, "name"},
+		"/access/users/{id}": {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
 	}
 	const refused = "This has been changed since you opened the page"
 	watched := app.EditPages()
