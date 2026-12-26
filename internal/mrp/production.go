@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -429,14 +430,14 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 			if err != nil {
 				return err
 			}
-			cost := entry.UnitCost * fromUnits(p.units)
-			materialCost += cost
+			cost := fx.Product(entry.UnitCost, fromUnits(p.units), 6)
+			materialCost = fx.RoundFloat(materialCost+cost, 6)
 			if _, err = tx.Exec(ctx, `INSERT INTO mrp_production_receipt_costs(company_id,production_event_id,component_product_id,quantity,unit_cost,extended_amount,wip_warehouse_id,part) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, input.CompanyID, eventID, line.product, fromUnits(p.units), entry.UnitCost, cost, p.warehouse, i+1); err != nil {
 				return err
 			}
 		}
 	}
-	if _, err := e.stock.PostAdjustmentTx(ctx, tx, inventory.AdjustmentInput{Code: fmt.Sprintf("MRP-RECEIPT-%d-%d", order.ID, eventID), WarehouseID: order.WarehouseID, ProductID: order.ProductID, LotNumber: lot, ExpiryDate: input.ExpiryDate, Qty: input.Quantity, UnitCost: materialCost / input.Quantity,
+	if _, err := e.stock.PostAdjustmentTx(ctx, tx, inventory.AdjustmentInput{Code: fmt.Sprintf("MRP-RECEIPT-%d-%d", order.ID, eventID), WarehouseID: order.WarehouseID, ProductID: order.ProductID, LotNumber: lot, ExpiryDate: input.ExpiryDate, Qty: input.Quantity, UnitCost: fx.Prorate(materialCost, 1, input.Quantity, 6),
 		Note: "MRP finished goods receipt", ActorID: input.ActorID, RefModule: "MRP", SkipIntegration: true}); err != nil {
 		return err
 	}
@@ -748,7 +749,7 @@ func (e *ProductionExecutor) post(ctx context.Context, tx pgx.Tx, moves []move) 
 		if err != nil {
 			return err
 		}
-		m.costs = entry.UnitCost * m.Quantity
+		m.costs = fx.Product(entry.UnitCost, m.Quantity, 6)
 		if m.genealogy && (m.LotID > 0 || m.SerialID > 0) {
 			quantity := m.Quantity
 			if m.kind == "RETURN" { // what came back was not used
