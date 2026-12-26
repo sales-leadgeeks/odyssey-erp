@@ -43,9 +43,9 @@ func TestPlanningByATimetable(t *testing.T) {
 		return mine
 	}
 	runs := func() int64 { return f.id(`SELECT COUNT(*) FROM mrp_planning_runs WHERE company_id=$1`, f.company) }
-	// As if somebody had saved it long ago: the time of today is still to come.
+	// As if somebody had saved it yesterday: the time of today is still to come.
 	saved := func() {
-		f.exec(`UPDATE mrp_planning_timetables SET last_slot=NOW()-INTERVAL '30 days' WHERE company_id=$1`, f.company)
+		f.exec(`UPDATE mrp_planning_timetables SET last_slot=$2 WHERE company_id=$1`, f.company, at(-1, 12, 0))
 	}
 	const page, address = "/mrp/exceptions", "/mrp/planning-timetable"
 	require.Empty(t, due(at(0, 23, 59)))
@@ -111,6 +111,97 @@ func TestPlanningByATimetable(t *testing.T) {
 	before := runs()
 	require.Empty(t, due(time.Now()))
 	require.Equal(t, before, runs())
+}
+
+// TestPlanningShortlyBeforeMidnight: the worker comes round every five minutes, for the last ones of a day on the next. A
+// time that failed keeps its tries, too.
+func TestPlanningShortlyBeforeMidnight(t *testing.T) {
+	f := newPlanner(t, "full")
+	f.sells(3, 9)
+	at := func(days, hour, minute int) time.Time {
+		today := shared.BusinessToday()
+		return time.Date(today.Year(), today.Month(), today.Day()+days, hour, minute, 0, 0, shared.BusinessLocation)
+	}
+	comes := func(now time.Time) error {
+		_, err := mrp.NewPlanningRunService(f.pool).RunDue(t.Context(), now, f.boss)
+		return err
+	}
+	const done = `SELECT COUNT(*)||' '||COALESCE(STRING_AGG(TO_CHAR(scheduled_for AT TIME ZONE 'Asia/Jakarta','DD HH24:MI')||' '||as_of_date,', ' ORDER BY id),'') FROM mrp_planning_runs WHERE company_id=$1`
+	planned := func(days int) string {
+		return at(0, 23, 58).Format("02 15:04") + " " + at(days, 0, 0).Format(time.DateOnly)
+	}
+	// On one day of the week only: nothing is due on the day after.
+	f.tells(f.c, "/mrp/planning-timetable", url.Values{"active": {"true"}, "start": {"23:58"}, "weekday": {strconv.Itoa(int(at(0, 12, 0).Weekday()))}}, "The timetable of planning was saved")
+	before := func() {
+		f.exec(`UPDATE mrp_planning_timetables SET last_slot=$2,failures=0 WHERE company_id=$1`, f.company, at(-1, 0, 0))
+		f.exec(`DELETE FROM mrp_planning_runs WHERE company_id=$1`, f.company)
+	}
+	before()
+	for now := at(0, 23, 45); now.Before(at(1, 0, 30)); now = now.Add(5 * time.Minute) {
+		require.NoError(t, comes(now))
+	}
+	require.Equal(t, "1 "+planned(1), f.text(done, f.company), "for the day on which people read it")
+
+	// It fails twice, and works at the third try.
+	before()
+	f.exec(`ALTER TABLE mrp_planning_runs ADD CONSTRAINT broken_` + f.suffix + ` CHECK (company_id<>` + strconv.FormatInt(f.company, 10) + `)`)
+	mend := func() {
+		f.exec(`ALTER TABLE mrp_planning_runs DROP CONSTRAINT IF EXISTS broken_` + f.suffix)
+	}
+	t.Cleanup(mend)
+	require.ErrorContains(t, comes(at(1, 0, 0)), "broken")
+	require.ErrorContains(t, comes(at(1, 0, 5)), "broken")
+	mend()
+	require.NoError(t, comes(at(1, 0, 10)))
+	require.NoError(t, comes(at(1, 0, 15)))
+	require.Equal(t, "1 "+planned(1), f.text(done, f.company))
+
+	// A worker that was away for days catches up once.
+	before()
+	require.NoError(t, comes(at(3, 9, 0)))
+	require.NoError(t, comes(at(3, 9, 5)))
+	require.Equal(t, "1 "+planned(3), f.text(done, f.company))
+}
+
+// TestOldPlansAreRemoved at night, but not what somebody has ordered from, nor what the page shows.
+func TestOldPlansAreRemoved(t *testing.T) {
+	f, g := newPlanner(t, "full"), newPlanner(t, "full")
+	night := func() {
+		t.Helper()
+		handle := jobs.HandleProductionDecisions(slog.New(slog.DiscardHandler), mrp.NewDecisionService(f.pool, nil), mrp.NewPlanningRunService(f.pool), f.boss)
+		require.NoError(t, handle(t.Context(), asynq.NewTask(jobs.TaskProductionDecisions, nil)))
+	}
+	plans := func(f *factory, days int) string { // so many days ago
+		t.Helper()
+		f.plans()
+		return f.text(`UPDATE mrp_planning_runs SET created_at=NOW()-MAKE_INTERVAL(days=>$2) WHERE id=(SELECT MAX(id) FROM mrp_planning_runs WHERE company_id=$1) RETURNING id::text`, f.company, days)
+	}
+	left := func(f *factory) string {
+		return f.text(`SELECT COALESCE(STRING_AGG(id::text,' ' ORDER BY id),'') FROM mrp_planning_runs WHERE company_id=$1`, f.company)
+	}
+	f.sells(3, 9)
+	firmed := plans(f, 200)
+	f.tells(f.c, "/mrp/planning-recommendations/"+f.text(`SELECT MIN(r.id)::text FROM mrp_planning_recommendations r WHERE r.run_id=$1::bigint AND r.product_id=$2`, firmed, f.table)+"/firm", nil, "The order was made as a draft")
+	hurry, _ := f.sells(5, 0) // cannot be on time
+	plans(f, 150)
+	f.exec(`UPDATE sales_orders SET status='CANCELLED' WHERE id=$1`, hurry)
+	plans(f, 91)
+	recent, one, two := plans(f, 89), plans(f, 1), plans(f, 0)
+	noted := `SELECT COUNT(*)||' '||COUNT(recommendation_id) FROM mrp_exceptions WHERE company_id=$1 AND status='RESOLVED'`
+	require.Regexp(t, `^[1-9]\d* [1-9]`, f.text(noted, f.company))
+	findings := f.text(`SELECT COUNT(*)::text FROM mrp_exceptions WHERE company_id=$1`, f.company)
+
+	g.sells(3, 9)
+	plans(g, 300)
+	shown, compared := plans(g, 299), plans(g, 298)
+	night()
+	require.Equal(t, strings.Join([]string{firmed, recent, one, two}, " "), left(f))
+	require.Equal(t, shown+" "+compared, left(g), "nobody has planned since")
+	require.Equal(t, findings, f.text(`SELECT COUNT(*)::text FROM mrp_exceptions WHERE company_id=$1`, f.company))
+	require.Regexp(t, `^[1-9]\d* 0$`, f.text(noted, f.company), "what was found stays")
+	night()
+	require.Equal(t, shown+" "+compared, left(g))
+	require.Contains(t, g.page(g.c, "/mrp/exceptions"), "TABLE"+g.suffix)
 }
 
 // TestAPlanThatFailsDoesNotStopOthers: it is tried a few times, and the page says so.

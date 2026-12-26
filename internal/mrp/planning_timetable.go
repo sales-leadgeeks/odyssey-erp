@@ -41,15 +41,17 @@ func (s *PlanningRunService) SaveTimetable(ctx context.Context, companyID, actor
 	return err
 }
 
-// slot is the time of today at which a timetable runs, or the zero time if that is not today or not yet. A worker that was
-// away catches up on the same day; what was missed yesterday the next run does better.
+// slot is the last time that a timetable had by now, on whichever day: the worker comes round every few minutes, so it may
+// come for a time shortly before midnight, or for the next try, on the day after. One that was away catches up once.
 func (t PlanningTimetable) slot(now time.Time) time.Time {
 	now = now.In(shared.BusinessLocation)
-	at := time.Date(now.Year(), now.Month(), now.Day(), t.At.Hour(), t.At.Minute(), 0, 0, shared.BusinessLocation)
-	if !slices.Contains(t.Weekdays, int(now.Weekday())) || at.After(now) {
-		return time.Time{}
+	for days := range 8 { // the time of today may be to come, on the only day of the week
+		at := time.Date(now.Year(), now.Month(), now.Day()-days, t.At.Hour(), t.At.Minute(), 0, 0, shared.BusinessLocation)
+		if slices.Contains(t.Weekdays, int(at.Weekday())) && !at.After(now) {
+			return at
+		}
 	}
-	return at
+	return time.Time{}
 }
 
 // RunDue plans the companies whose time has come, each time once, however many workers there are. One company that
@@ -79,7 +81,7 @@ func (s *PlanningRunService) RunDue(ctx context.Context, now time.Time, systemUs
 	var news []PlanningNews
 	var failed error
 	for _, d := range waiting {
-		run, err := s.run(ctx, d.company, systemUser, planningDay(d.slot), d.slot)
+		run, err := s.run(ctx, d.company, systemUser, now.In(shared.BusinessLocation), d.slot)
 		if errors.Is(err, errSlotTaken) {
 			continue
 		}
@@ -116,4 +118,51 @@ func countNews(ctx context.Context, tx pgx.Tx, run *PlanningRun) error {
 	return tx.QueryRow(ctx, `UPDATE mrp_planning_runs u SET new_orders=(SELECT COUNT(*) FROM mrp_planning_recommendations r WHERE r.run_id=u.id AND NOT `+inRunBefore+`),
 			new_findings=(SELECT COUNT(*) FROM mrp_exceptions e WHERE e.company_id=$1 AND starts_with(e.fingerprint,'planning:') AND e.status='OPEN' AND e.created_at=NOW())
 		WHERE u.id=$2 AND u.company_id=$1 RETURNING new_orders,new_findings`, run.CompanyID, run.ID).Scan(&run.newOrders, &run.newFindings)
+}
+
+// planningKept is for how many days runs are kept that nobody has ordered anything from.
+const planningKept = 90
+
+// RemoveOldRuns removes the runs of planning that are older, with what they have proposed and the figures that they were
+// worked out from. Those stay from which something was ordered, and the last two of each company: the page shows the one
+// and compares it with the other. What people have noted about a finding stays, without the way to its proposal.
+func (s *PlanningRunService) RemoveOldRuns(ctx context.Context) (removed int64, err error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT company_id FROM mrp_planning_runs WHERE created_at<NOW()-MAKE_INTERVAL(days=>$1) ORDER BY 1`, planningKept)
+	if err != nil {
+		return 0, err
+	}
+	companies, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return 0, err
+	}
+	for _, company := range companies {
+		for gone := int64(1); gone > 0; removed += gone {
+			if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+				if err := lockPlanning(ctx, tx, company); err != nil {
+					return err
+				}
+				rows, err := tx.Query(ctx, `SELECT x.id FROM mrp_planning_runs x WHERE x.company_id=$1 AND x.created_at<NOW()-MAKE_INTERVAL(days=>$2)
+						AND x.id<(SELECT MIN(last.id) FROM (SELECT id FROM mrp_planning_runs WHERE company_id=$1 ORDER BY id DESC LIMIT 2) last)
+						AND NOT EXISTS (SELECT 1 FROM mrp_planning_recommendations r WHERE r.run_id=x.id AND (r.status='FIRMED' OR r.firmed_work_order_id IS NOT NULL OR r.firmed_pr_id IS NOT NULL
+							OR EXISTS (SELECT 1 FROM mrp_work_orders o WHERE o.planning_recommendation_id=r.id) OR EXISTS (SELECT 1 FROM mrp_exceptions e WHERE e.recommendation_id=r.id AND e.status IN ('OPEN','ASSIGNED'))))
+					ORDER BY x.id LIMIT 100`, company, planningKept)
+				if err != nil {
+					return err
+				}
+				runs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+				if err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE mrp_exceptions e SET recommendation_id=NULL FROM mrp_planning_recommendations r WHERE r.id=e.recommendation_id AND r.run_id=ANY($1) AND e.company_id=$2`, runs, company); err != nil {
+					return err
+				}
+				tag, err := tx.Exec(ctx, `DELETE FROM mrp_planning_runs WHERE id=ANY($1) AND company_id=$2`, runs, company)
+				gone = tag.RowsAffected()
+				return err
+			}); err != nil {
+				return removed, err
+			}
+		}
+	}
+	return removed, nil
 }

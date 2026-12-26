@@ -177,15 +177,20 @@ in the warehouse of the order itself; the page shows what other warehouses have,
 - What is in stock counts for every need, also for one of yesterday. A draft is planned with the recipe that it will get.
 
 **Timetable.** Somebody with `mrp.planner` or `mrp.manage` switches it on at the end of the page: the days of the week and a
-time, in Jakarta. It is off until then. The worker looks every five minutes and plans each company once for each time. After a
-time away it catches up on the same day; what was missed on an earlier day is left to the next run. When a run fails, the page
-says so and shows the result before it; it is tried three times, and then again at the next time. `v0.10-core` has no timetable.
+time, in Jakarta. It is off until then. The worker looks every five minutes and plans each company once for each time, also
+if midnight has passed by then. After a time away it catches up on the last time that it missed. A run always plans as of the
+day on which it runs. When one fails, the page says so and shows the result before it; it is tried three times, and then
+again at the next time. `v0.10-core` has no timetable.
 
 The page says when and by whom planning ran last, and how much is new since the run before: orders that were not
 recommended then for the same need, or for less, and findings that nobody had seen. Both are marked in the lists, and the
 last ten runs are listed. Nobody gets a message yet; what a run has found is handed to
 `jobs/mrp_planning.go`, which is where notices belong. A run replaces the recommendations of the one before, also when
 nobody has looked at them, and makes no orders by itself.
+
+**How long runs are kept.** The worker removes runs after 90 days, at night, with what they recommended and the figures that
+they were worked out from. Those from which something was ordered stay, and so do the last two of each company. Findings stay
+as well, with what people have noted about them. `v0.10-core` keeps all runs.
 
 ## Schedule
 

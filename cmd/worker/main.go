@@ -787,7 +787,7 @@ func main() {
 		cron = append(cron, jobs.CronRegistration{Spec: "40 23 * * *", Task: asynq.NewTask(jobs.TaskStockWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // before work begins in Jakarta
 	}
 	if profile != app.ReleaseProfileV010Core { // where nobody decides about production, and planning has no timetable
-		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskProductionDecisions, Handler: jobs.HandleProductionDecisions(logger, mrp.NewDecisionService(pool, nil), cfg.WorkerSystemUserID)})
+		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskProductionDecisions, Handler: jobs.HandleProductionDecisions(logger, mrp.NewDecisionService(pool, nil), mrp.NewPlanningRunService(pool), cfg.WorkerSystemUserID)})
 		cron = append(cron, jobs.CronRegistration{Spec: "50 18 * * *", Task: asynq.NewTask(jobs.TaskProductionDecisions, nil), Options: []asynq.Option{asynq.MaxRetry(3)}})
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskProductionPlanning, Handler: jobs.HandleProductionPlanning(logger, mrp.NewPlanningRunService(pool), cfg.WorkerSystemUserID)})
 		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskProductionPlanning, nil), Options: []asynq.Option{asynq.MaxRetry(0)}}) // it comes round again soon enough

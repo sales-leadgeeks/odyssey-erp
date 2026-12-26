@@ -360,7 +360,7 @@ func TestDecisionsAreKeptAsLongAsTheirPolicySays(t *testing.T) {
 	f.approve("v1")
 	tidy := func() {
 		t.Helper()
-		handle := jobs.HandleProductionDecisions(slog.New(slog.DiscardHandler), mrp.NewDecisionService(f.pool, nil), f.boss)
+		handle := jobs.HandleProductionDecisions(slog.New(slog.DiscardHandler), mrp.NewDecisionService(f.pool, nil), mrp.NewPlanningRunService(f.pool), f.boss)
 		require.NoError(t, handle(t.Context(), asynq.NewTask(jobs.TaskProductionDecisions, nil)))
 	}
 	// ended has a decision that was asked for under a policy, and was taken so many days ago.

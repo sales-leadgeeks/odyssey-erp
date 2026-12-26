@@ -646,7 +646,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TypeOverdueInvoicesScan, nil, "jobs/scheduler.go:18"},
 	{jobs.TaskLedgerIntegrity, nil, "jobs/gl_integrity.go:15"},
 	{jobs.TaskStockWatch, nil, "jobs/stock_watch.go:16"},
-	{jobs.TaskProductionDecisions, nil, "jobs/mrp_decisions.go:14"},
+	{jobs.TaskProductionDecisions, nil, "jobs/mrp_decisions.go:15"},
 	{jobs.TaskProductionPlanning, nil, "jobs/mrp_planning.go:14"},
 	{jobs.TypeReportScheduleScan, nil, "jobs/report_schedule.go:18"},
 	{jobs.TaskFixedAssetDepreciation, nil, "jobs/fixed_assets.go:10"},
