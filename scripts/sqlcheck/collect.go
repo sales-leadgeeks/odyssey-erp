@@ -20,8 +20,9 @@ var statement = regexp.MustCompile(`(?s)^\s*(--[^\n]*\n\s*)*(SELECT\s|(?i:select
 // placeholder is a table name that is filled in at run time, as in {ar}_payments.
 var placeholder = regexp.MustCompile(`\{[a-z]+\}`)
 
-// constants collects the string constants of a package, so a statement built
-// from them can be put together.
+// constants collects the string constants that a package can name, its own and
+// those of other packages of the module (signin.RuleHolds), so a statement
+// built from them can be put together.
 type constants map[string]string
 
 // text evaluates a string built only from literals and constants.
@@ -35,6 +36,9 @@ func (c constants) text(e ast.Expr) (string, bool) {
 		return s, err == nil
 	case *ast.Ident:
 		s, ok := c[e.Name]
+		return s, ok
+	case *ast.SelectorExpr:
+		s, ok := c[types.ExprString(e)]
 		return s, ok
 	case *ast.ParenExpr:
 		return c.text(e.X)
@@ -107,9 +111,84 @@ func parse(fset *token.FileSet, dir string) (map[string][]*ast.File, error) {
 	return packages, nil
 }
 
+// module is the import path of the packages below root.
+const module = "github.com/odyssey-erp/odyssey-erp/"
+
+// reader reads the constants of packages once each.
+type reader struct {
+	root string
+	read map[string]constants
+}
+
+// imported returns the constants of the package in a directory of the module.
+func (r *reader) imported(dir string) (constants, error) {
+	if known, ok := r.read[dir]; ok {
+		return known, nil
+	}
+	packages, err := parse(token.NewFileSet(), filepath.Join(r.root, dir))
+	if err != nil {
+		return nil, err
+	}
+	for _, files := range packages { // one, as it is imported
+		if r.read[dir], err = r.of(files); err != nil {
+			return nil, err
+		}
+	}
+	return r.read[dir], nil
+}
+
+// of returns the constants that the files of a package can name.
+func (r *reader) of(files []*ast.File) (constants, error) {
+	known := constants{}
+	for _, file := range files {
+		for _, spec := range file.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil || !strings.HasPrefix(path, module) {
+				continue
+			}
+			theirs, err := r.imported(strings.TrimPrefix(path, module))
+			if err != nil {
+				return nil, err
+			}
+			name := path[strings.LastIndex(path, "/")+1:]
+			if spec.Name != nil {
+				name = spec.Name.Name
+			}
+			for constant, text := range theirs {
+				if ast.IsExported(constant) {
+					known[name+"."+constant] = text
+				}
+			}
+		}
+	}
+	for range 3 { // constants may be built from others declared later
+		for _, file := range files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				decl, ok := n.(*ast.GenDecl)
+				if !ok || decl.Tok != token.CONST {
+					return true
+				}
+				for _, spec := range decl.Specs {
+					v := spec.(*ast.ValueSpec)
+					for i, name := range v.Names {
+						if i < len(v.Values) {
+							if s, ok := known.text(v.Values[i]); ok {
+								known[name.Name] = s
+							}
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	return known, nil
+}
+
 // Collect returns the statements of the module in root: those that it can evaluate, and the outlines of those that are
 // assembled at run time.
 func Collect(root string) (out, dynamic []Statement, err error) {
+	constantsOf := reader{root: root, read: map[string]constants{}}
 	err = filepath.WalkDir(root, func(dir string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {
 			return err
@@ -123,27 +202,9 @@ func Collect(root string) (out, dynamic []Statement, err error) {
 			return err
 		}
 		for _, files := range packages {
-			known := constants{}
-			for range 3 { // constants may be built from others declared later
-				for _, file := range files {
-					ast.Inspect(file, func(n ast.Node) bool {
-						decl, ok := n.(*ast.GenDecl)
-						if !ok || decl.Tok != token.CONST {
-							return true
-						}
-						for _, spec := range decl.Specs {
-							v := spec.(*ast.ValueSpec)
-							for i, name := range v.Names {
-								if i < len(v.Values) {
-									if s, ok := known.text(v.Values[i]); ok {
-										known[name.Name] = s
-									}
-								}
-							}
-						}
-						return true
-					})
-				}
+			known, err := constantsOf.of(files)
+			if err != nil {
+				return err
 			}
 			for _, file := range files {
 				in, on := "", map[token.Pos]string{}

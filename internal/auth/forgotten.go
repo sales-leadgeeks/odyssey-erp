@@ -119,7 +119,8 @@ func (l *PasswordLinks) send(ctx context.Context, email string, sso *SingleSignO
 	}
 	var userID int64
 	var name string
-	err := l.pool.QueryRow(ctx, `SELECT id,name FROM users WHERE email=$1 AND is_active`, email).Scan(&userID, &name)
+	var epoch int32
+	err := l.pool.QueryRow(ctx, `SELECT id,name,session_epoch FROM users WHERE email=$1 AND is_active`, email).Scan(&userID, &name, &epoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -134,7 +135,12 @@ func (l *PasswordLinks) send(ctx context.Context, email string, sso *SingleSignO
 		if err != nil {
 			return err
 		}
-		if connection != 0 {
+		// Whoever has not linked their account yet needs a password for that, once.
+		var linked bool
+		if err := l.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_identities i JOIN connector_connections n ON n.company_id=i.company_id WHERE i.user_id=$1 AND n.id=$2)`, userID, connection).Scan(&linked); err != nil {
+			return err
+		}
+		if linked {
 			token = ""
 			text = "Perusahaan Anda masuk lewat penyedia identitasnya, bukan dengan password. / Your company signs in with its identity provider, and not with a password."
 			address, label = SignInAddress(l.baseURL, connection), "Masuk / Sign in"
@@ -145,7 +151,7 @@ func (l *PasswordLinks) send(ctx context.Context, email string, sso *SingleSignO
 			if _, err := tx.Exec(ctx, `DELETE FROM password_links WHERE expires_at<NOW()`); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `INSERT INTO password_links(token_digest,user_id,expires_at) VALUES($1,$2,NOW()+$3::interval)`, shared.Digest(token), userID, linkTime)
+			_, err := tx.Exec(ctx, `INSERT INTO password_links(token_digest,user_id,session_epoch,expires_at) VALUES($1,$2,$4,NOW()+$3::interval)`, shared.Digest(token), userID, linkTime, epoch)
 			return err
 		})
 		if err != nil {
@@ -157,7 +163,7 @@ func (l *PasswordLinks) send(ctx context.Context, email string, sso *SingleSignO
 		greeting = "<p>" + html.EscapeString(name) + ",</p>"
 	}
 	return l.mailer.EnqueueEmail(ctx, notifications.Email{To: email, Subject: "Password Odyssey ERP / Your password for Odyssey ERP",
-		Body: greeting + "<p>" + text + `</p><p><a href="` + html.EscapeString(address) + `">` + label + "</a></p>", CorrelationID: "password-link-" + shared.Digest(address)[:32]})
+		Body: greeting + "<p>" + text + `</p><p><a href="` + html.EscapeString(address) + `">` + label + "</a></p>", CorrelationID: "password-link-" + rand.Text()})
 }
 
 type newPasswordPage struct{ Token, Error string }
@@ -211,8 +217,11 @@ func (l *PasswordLinks) use(ctx context.Context, token, password string) error {
 	var userID int64
 	err = pgx.BeginFunc(ctx, l.pool, func(tx pgx.Tx) error {
 		var portal bool
-		// The account first: a password that is being changed elsewhere at this moment is not undone.
-		err := tx.QueryRow(ctx, `SELECT u.id,EXISTS (SELECT 1 FROM portal_users p WHERE p.user_id=u.id AND p.active) FROM users u WHERE u.is_active AND u.id=(SELECT user_id FROM password_links WHERE token_digest=$1 AND expires_at>NOW()) FOR NO KEY UPDATE OF u`, shared.Digest(token)).Scan(&userID, &portal)
+		// The account first, and then what the link was given for: a password chosen since then, or at this moment, is not undone.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id=(SELECT user_id FROM password_links WHERE token_digest=$1) FOR NO KEY UPDATE`, shared.Digest(token)); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `SELECT u.id,EXISTS (SELECT 1 FROM portal_users p WHERE p.user_id=u.id AND p.active) FROM users u JOIN password_links l ON l.user_id=u.id AND l.session_epoch=u.session_epoch WHERE u.is_active AND l.token_digest=$1 AND l.expires_at>NOW()`, shared.Digest(token)).Scan(&userID, &portal)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errLinkOver
 		}

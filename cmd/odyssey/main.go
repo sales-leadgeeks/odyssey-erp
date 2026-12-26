@@ -493,9 +493,15 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if releaseProfile != app.ReleaseProfileV010Core {
 		authHandler.SetPasswordLinks(auth.NewPasswordLinks(dbpool, sessionManager.Attempts(), notificationEmailQueue{client: jobClient}, notificationDispatcher, cfg.AppBaseURL, logger))
 	}
-	accessHandler.OnNewPassword(func(ctx context.Context, userID int64) {
+	tellAboutPassword := func(ctx context.Context, userID int64) {
 		if err := notificationDispatcher.Dispatch(ctx, notifications.PasswordGiven(userID, rand.Text())); err != nil {
 			logger.Warn("tell about a new password", slog.Any("error", err))
+		}
+	}
+	accessHandler.OnNewPassword(tellAboutPassword)
+	authHandler.SetLinkNotice(func(ctx context.Context, userID int64, email string) {
+		if err := notificationDispatcher.Dispatch(ctx, notifications.IdentityLinked(userID, email, rand.Text())); err != nil {
+			logger.Warn("tell about a linked identity", slog.Any("error", err))
 		}
 	})
 	notificationHandler := notifications.NewHandler(notificationService)
@@ -724,6 +730,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apiHandler.SetRights(rbacService)
 	portalHandler := portal.NewHandler(dbpool, templates, csrfManager, rbacMiddleware)
 	portalHandler.SetSignIn(signInChecker)
+	portalHandler.OnNewPassword(tellAboutPassword)
+	if singleSignOn != nil {
+		portalHandler.SetBound(singleSignOn.Bound)
+	}
 	if releaseProfile.Offers("POST /portal/customer/invoices/{id}/pay") {
 		portalHandler.SetPayments(portalPayments{online: onlinePayments{svc: connectorsService, issues: connectorsRepo, pool: dbpool}, invoices: arService})
 	}

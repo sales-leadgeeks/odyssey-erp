@@ -592,6 +592,8 @@ func main() {
 		operatorAlerts,
 	)
 	connectionCaretaker := connectors.NewCaretaker(connectors.NewOperations(pool, connectorsService, logger), paymentReconciliation, operatorAlerts)
+	signInRules := auth.NewSingleSignOn(pool, nil, nil, "", false).Rules()
+	connectionCaretaker.Also(func(ctx context.Context) error { return signInRules.Watch(ctx, notificationDispatcher) })
 	outboxRepo := outbox.NewRepository(pool)
 	outboxDispatcher := outbox.NewDispatcher(pool, outboxRepo, logger)
 	cmms.RegisterOutboxHandlers(outboxDispatcher, cmmsService, logger)

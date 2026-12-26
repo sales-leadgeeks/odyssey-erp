@@ -49,6 +49,7 @@ var (
 	ErrNoLonger      = errors.New("access: the actor does not hold the permission any more")
 	ErrBusy          = errors.New("access: another change takes too long")
 	ErrBranch        = errors.New("access: roles for one branch are not supported")
+	ErrWayIn         = errors.New("access: the last account that can sign in without the identity provider")
 	ErrReviewName    = errors.New("access: a review with this name has been decided")
 )
 
@@ -70,6 +71,7 @@ func init() {
 		ErrBusy:          "Perubahan lain sedang berjalan; coba lagi sebentar / Another change is under way; try again shortly",
 		ErrBranch:        "Peran untuk satu cabang belum didukung / Roles for one branch are not supported yet",
 		ErrReviewName:    "Tinjauan dengan nama ini sudah diputuskan; pilih nama lain / A review with this name has been decided; choose another name",
+		ErrWayIn:         "Ini akun terakhir yang dapat masuk bila penyedia identitas tidak menjawab; pilih dulu yang lain di halaman integrasi / This is the last account that can sign in when the identity provider does not answer; choose another first, on the page of the integration",
 		ErrLastOfItsKind: "Anda akan kehilangan akses ke halaman ini / You would lose access to this page",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -131,7 +133,18 @@ func (s *Service) begin(ctx context.Context, actor Actor, permission string, do 
 		if err := s.enter(ctx, tx, actor, permission); err != nil {
 			return err
 		}
-		return do(tx)
+		before, err := signin.WithoutWayIn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := do(tx); err != nil {
+			return err
+		}
+		after, err := signin.WithoutWayIn(ctx, tx)
+		if err == nil && slices.ContainsFunc(after, func(company int64) bool { return !slices.Contains(before, company) }) {
+			return ErrWayIn
+		}
+		return err
 	}))
 }
 

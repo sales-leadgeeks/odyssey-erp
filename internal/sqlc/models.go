@@ -4355,10 +4355,11 @@ type OutboxEvent struct {
 }
 
 type PasswordLink struct {
-	TokenDigest string             `json:"token_digest"`
-	UserID      int64              `json:"user_id"`
-	ExpiresAt   pgtype.Timestamptz `json:"expires_at"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	TokenDigest  string             `json:"token_digest"`
+	UserID       int64              `json:"user_id"`
+	SessionEpoch int32              `json:"session_epoch"`
+	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 type PaymentCredit struct {
@@ -6706,15 +6707,17 @@ type User struct {
 }
 
 type UserIdentity struct {
-	ID          int64              `json:"id"`
-	CompanyID   int64              `json:"company_id"`
-	UserID      int64              `json:"user_id"`
-	Issuer      string             `json:"issuer"`
-	Subject     string             `json:"subject"`
-	Email       string             `json:"email"`
-	LinkedAt    pgtype.Timestamptz `json:"linked_at"`
-	UsedAt      pgtype.Timestamptz `json:"used_at"`
-	SignedOutAt pgtype.Timestamptz `json:"signed_out_at"`
+	ID              int64              `json:"id"`
+	CompanyID       int64              `json:"company_id"`
+	UserID          int64              `json:"user_id"`
+	Issuer          string             `json:"issuer"`
+	Subject         string             `json:"subject"`
+	Email           string             `json:"email"`
+	LinkedAt        pgtype.Timestamptz `json:"linked_at"`
+	UsedAt          pgtype.Timestamptz `json:"used_at"`
+	SignedOutAt     pgtype.Timestamptz `json:"signed_out_at"`
+	ProviderSession pgtype.Text        `json:"provider_session"`
+	ConnectionID    pgtype.Int8        `json:"connection_id"`
 }
 
 type UserRecoveryCode struct {

@@ -17,7 +17,9 @@ CREATE TABLE company_sign_in_exceptions (
 );
 
 -- Sessions that began at the provider before this moment are over.
-ALTER TABLE user_identities ADD COLUMN signed_out_at TIMESTAMPTZ;
+ALTER TABLE user_identities ADD COLUMN signed_out_at TIMESTAMPTZ,
+    ADD COLUMN provider_session TEXT, -- the last one, also while its second step is still to come
+    ADD COLUMN connection_id BIGINT REFERENCES connector_connections(id) ON DELETE SET NULL; -- through which it was used last
 -- What the provider calls the session, by which some of them say which one has ended.
 ALTER TABLE sessions ADD COLUMN provider_session TEXT;
 CREATE INDEX idx_sessions_provider ON sessions (provider_session) WHERE provider_session IS NOT NULL;
@@ -26,6 +28,7 @@ CREATE INDEX idx_sessions_provider ON sessions (provider_session) WHERE provider
 CREATE TABLE password_links (
     token_digest TEXT PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_epoch INTEGER NOT NULL, -- of the account when it was asked for: a password chosen since is newer
     expires_at TIMESTAMPTZ NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

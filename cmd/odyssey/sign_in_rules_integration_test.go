@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/auth"
+	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
@@ -83,7 +84,9 @@ func (c *corporate) comes(subject string) *sweepClient {
 	page := client.do(http.MethodGet, "/auth/provider/enter", nil, nil).Body.String()
 	client.csrf = csrfInput.FindStringSubmatch(page)[1]
 	require.Equal(c.t, http.StatusSeeOther, client.do(http.MethodPost, "/auth/provider/enter", url.Values{"identity": {between(c.t, page, `name="identity" value="`, `"`)}}, nil).Code)
-	require.Empty(c.t, c.out(client))
+	inside := client.do(http.MethodGet, "/profile", nil, http.Header{"Accept": {"text/html"}})
+	require.Empty(c.t, inside.Header().Get("Location"))
+	client.csrf = csrfInput.FindStringSubmatch(inside.Body.String())[1]
 	return client
 }
 
@@ -98,6 +101,143 @@ func (c *corporate) tries(name string) *sweepClient {
 // out is where somebody is sent who asks for a page, or nothing if they are in.
 func (c *corporate) out(client *sweepClient) string {
 	return client.do(http.MethodGet, "/profile", nil, http.Header{"Accept": {"text/html"}}).Header().Get("Location")
+}
+
+// underRule has the company sign in with its provider only, with boss as the one who keeps a password. It returns the
+// secret of their second step.
+func (c *corporate) underRule() string {
+	c.t.Helper()
+	key, err := totp.Generate(totp.GenerateOpts{Issuer: "x", AccountName: "boss"})
+	require.NoError(c.t, err)
+	c.exec(`UPDATE users SET mfa_enabled=TRUE,totp_secret=$2 WHERE email=$1`, c.email("boss"), key.Secret())
+	c.exec(`INSERT INTO company_sign_in_exceptions(company_id,user_id,added_by) SELECT $1,id,id FROM users WHERE email=$2`, c.company, c.email("boss"))
+	c.exec(`INSERT INTO company_sign_in(company_id,connection_id,required_by) SELECT $1,$2,id FROM users WHERE email=$3`, c.company, c.connection, c.email("boss"))
+	return key.Secret()
+}
+
+func (c *corporate) userID(name string) int64 {
+	return c.id(`SELECT id FROM users WHERE email=$1`, c.email(name))
+}
+
+// TestAPasswordOnlyLinks: under the rule it links an account that has no identity yet, and nothing else.
+func TestAPasswordOnlyLinks(t *testing.T) {
+	c := newCorporate(t)
+	ann, bob := c.user("ann", c.company), c.user("bob", c.company)
+	c.links(ann, "ann-1")
+	c.underRule()
+	link := c.id(`SELECT id FROM user_identities WHERE user_id=$1`, ann)
+	come := func(subject, password string) *sweepClient {
+		t.Helper()
+		visitor := c.visitor()
+		require.Equal(t, "/auth/provider/link", c.atProvider(visitor, subject))
+		visitor.open(t)
+		require.Equal(t, "/auth/provider/link", visitor.do(http.MethodPost, "/auth/login", url.Values{"email": {c.email(password)}, "password": {suitePassword}}, nil).Header().Get("Location"))
+		return visitor
+	}
+	confirm := func(visitor *sweepClient) int {
+		page := visitor.do(http.MethodGet, "/auth/provider/link", nil, nil).Body.String()
+		visitor.csrf = csrfInput.FindStringSubmatch(page)[1]
+		return visitor.do(http.MethodPost, "/auth/provider/link", url.Values{"password": {suitePassword}, "identity": {between(t, page, `name="identity" value="`, `"`)}}, nil).Code
+	}
+
+	// Somebody who knows the password of a colleague.
+	thief := come("thief-1", "ann")
+	require.Equal(t, http.StatusBadRequest, confirm(thief), "the account has another identity")
+	thief.do(http.MethodPost, fmt.Sprintf("/auth/provider/link/%d/remove", link), nil, nil)
+	require.Equal(t, "ann-1", c.text(`SELECT STRING_AGG(subject,',') FROM user_identities WHERE user_id=$1`, ann))
+	require.Equal(t, http.StatusBadRequest, confirm(thief))
+	require.Contains(t, thief.do(http.MethodGet, "/auth/mfa/setup", nil, http.Header{"Accept": {"text/html"}}).Header().Get("Location"), "/auth/provider/", "nor do they switch a second step on")
+
+	// The owner may, once the provider has said who they are. And whoever is linked is told.
+	atWork := c.comes("ann-1")
+	atWork.do(http.MethodPost, fmt.Sprintf("/auth/provider/link/%d/remove", link), nil, nil)
+	require.Zero(t, c.id(`SELECT COUNT(*) FROM user_identities WHERE user_id=$1`, ann))
+	require.Equal(t, http.StatusSeeOther, confirm(come("bob-1", "bob")))
+	require.EqualValues(t, 1, c.id(`SELECT COUNT(*) FROM notifications WHERE recipient_id=$1 AND title LIKE '%linked with an identity provider'`, bob))
+
+	// With another provider of the same company it is not theirs to choose.
+	other := c.id(`INSERT INTO connector_connections(company_id,type,provider,name,status,secret_ref) SELECT company_id,type,provider,'Second','healthy',secret_ref FROM connector_connections WHERE id=$1 RETURNING id`, c.connection)
+	c.boss.quiet()
+	_, said := c.boss.tell(fmt.Sprintf("/settings/integrations/%d/sign-in", other), url.Values{"action": {"require"}})
+	require.Contains(t, said, "Sign in with this provider first", "nobody ever has")
+	colleague := c.comes("bob-1")
+	c.exec(`UPDATE company_sign_in SET connection_id=$2 WHERE company_id=$1`, c.company, other)
+	require.Equal(t, fmt.Sprintf("/auth/provider/%d?open=%%2Fprofile", other), c.out(colleague))
+}
+
+// TestAPortalElsewhereDoesNotLiftTheRule: another company cannot let somebody in with a password.
+func TestAPortalElsewhereDoesNotLiftTheRule(t *testing.T) {
+	c := newCorporate(t)
+	other, customer, _ := c.httpSuite.company("B")
+	_, own, _ := c.httpSuite.company("C")
+	carl := c.user("carl", c.company)
+	c.user("seller", other, "portal.manage", "sales.customer.view")
+	c.links(carl, "carl-1")
+	accept := func(company, customer int64) *httptest.ResponseRecorder {
+		guest := c.visitor()
+		guest.open(t)
+		return guest.sendJSON(http.MethodPost, "/portal/invitations/accept", fmt.Sprintf(`{"token":%q,"password":%q}`, c.invite(company, customer, c.email("carl")), suitePassword))
+	}
+	c.underRule()
+	w := accept(other, customer)
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.Contains(t, w.Body.String(), "Use another email")
+	require.Zero(t, c.id(`SELECT COUNT(*) FROM portal_users WHERE user_id=$1`, carl))
+	require.NotEmpty(t, c.out(c.tries("carl")))
+
+	// Nor by opening one again that was closed before.
+	member := c.id(`INSERT INTO portal_users(company_id,user_id,portal_type,customer_id,active) VALUES($1,$2,'CUSTOMER',$3,FALSE) RETURNING id`, other, carl, customer)
+	_, said := c.signIn("seller").tell(fmt.Sprintf("/portal/admin/members/%d/access", member), url.Values{"active": {"true"}})
+	require.Contains(t, said, "Use another email")
+	require.EqualValues(t, 0, c.id(`SELECT COUNT(*) FROM portal_users WHERE user_id=$1 AND active`, carl))
+
+	// That of their own company is no matter of this.
+	c.exec(`UPDATE customers SET company_id=$2 WHERE id=$1`, own, c.company)
+	c.exec(`DELETE FROM portal_invitations`)
+	require.Equal(t, http.StatusOK, accept(c.company, own).Code)
+	require.NotEmpty(t, c.out(c.tries("carl")))
+}
+
+// TestSomebodyCanAlwaysTakeTheRuleBack: whoever keeps a password keeps what it takes, or somebody is told.
+func TestSomebodyCanAlwaysTakeTheRuleBack(t *testing.T) {
+	c := newCorporate(t)
+	secret := c.underRule()
+	boss := c.userID("boss")
+	admin := c.user("admin", c.company, append(append([]string{}, administrator...), "org.view", "org.edit")...)
+	c.links(admin, "admin-1")
+	manager := c.comes("admin-1")
+	reads := func(client *sweepClient) string {
+		return client.do(http.MethodGet, fmt.Sprintf("/settings/integrations/%d", c.connection), nil, nil).Body.String()
+	}
+
+	code, err := totp.GenerateCode(secret, time.Now())
+	require.NoError(t, err)
+	w := c.boss.do(http.MethodPost, "/auth/mfa/setup", url.Values{"action": {"disable"}, "password": {suitePassword}, "code": {code}}, nil)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "kept for emergencies")
+	_, said := manager.tell(fmt.Sprintf("/access/users/%d", boss), url.Values{"action": {"close"}})
+	require.Contains(t, said, "last account that can sign in")
+	assignment := c.id(`SELECT id FROM rbac_user_role_assignments WHERE user_id=$1 AND company_id=$2 AND role_id IN (SELECT role_id FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id AND p.name='org.edit')`, boss, c.company)
+	_, said = manager.tell(fmt.Sprintf("/access/assignments/%d/end", assignment), url.Values{"person": {fmt.Sprint(boss)}})
+	require.Contains(t, said, "last account that can sign in")
+	require.Empty(t, c.out(c.boss))
+	require.NotContains(t, reads(manager), "nobody can sign in")
+
+	// What nobody refuses: roles that end by themselves, and the operator. A password without a second step opens nothing.
+	rules := auth.NewSingleSignOn(c.pool, nil, nil, "", false).Rules()
+	repo := notifications.NewRepository(c.pool)
+	notifier := notifications.NewDispatcher(notifications.NewService(repo), repo, nil, nil)
+	require.NoError(t, rules.Watch(t.Context(), notifier))
+	told := func() int64 {
+		return c.id(`SELECT COUNT(*) FROM notifications WHERE recipient_id=$1 AND title LIKE '%No way in for emergencies'`, admin)
+	}
+	require.Zero(t, told())
+	c.exec(`UPDATE users SET mfa_enabled=FALSE,totp_secret=NULL WHERE id=$1`, boss)
+	require.NotEmpty(t, c.out(c.tries("boss")))
+	require.NoError(t, rules.Watch(t.Context(), notifier))
+	require.NoError(t, rules.Watch(t.Context(), notifier))
+	require.EqualValues(t, 1, told())
+	require.Contains(t, reads(manager), "nobody can sign in")
 }
 
 // TestACompanySignsInWithItsProviderOnly: nobody with a password, except who keeps one for the day on which it is down.
@@ -173,6 +313,13 @@ func TestACompanySignsInWithItsProviderOnly(t *testing.T) {
 	require.Equal(t, "", c.out(emergency))
 	require.Equal(t, int64(1), c.id(`SELECT COUNT(*) FROM audit_logs l JOIN users u ON u.id=l.actor_id WHERE u.email=$1 AND l.action='sign_in.exception'`, c.email("boss")))
 	require.Equal(t, int64(1), c.id(`SELECT COUNT(*) FROM notifications n JOIN users u ON u.id=n.recipient_id WHERE u.email=$1 AND n.type='sign_in_exception'`, c.email("boss")))
+	emergency = c.visitor()
+	emergency.open(t)
+	emergency.do(http.MethodPost, "/auth/login", url.Values{"email": {c.email("boss")}, "password": {suitePassword}}, nil)
+	c.exec(`UPDATE users SET totp_last_step=0 WHERE email=$1`, c.email("boss"))
+	emergency.csrf = csrfInput.FindStringSubmatch(emergency.do(http.MethodGet, "/auth/mfa/verify", nil, nil).Body.String())[1]
+	emergency.do(http.MethodPost, "/auth/mfa/verify", url.Values{"code": {code}}, nil)
+	require.Equal(t, int64(2), c.id(`SELECT COUNT(*) FROM notifications n JOIN users u ON u.id=n.recipient_id WHERE u.email=$1 AND n.type='sign_in_exception'`, c.email("boss")), "each time")
 
 	// Nobody takes the last way in away, also not two people at once.
 	second := c.user("second", c.company, "org.view", "org.edit")
@@ -256,6 +403,29 @@ func TestTheProviderSignsPeopleOut(t *testing.T) {
 	require.NotEmpty(t, c.out(colleague))
 	require.Empty(t, c.out(late))
 	require.Zero(t, c.id(`SELECT COUNT(*) FROM outbox_events WHERE event_type=$1 AND published_at IS NULL`, auth.LoggedOutEvent))
+
+	// The same notice once more, a little changed: it is about what was before it.
+	c.exec(`UPDATE user_identities SET signed_out_at=NULL WHERE user_id=$1`, ann)
+	five := c.comes("ann-1")
+	c.ageProviderBy(five, 5*time.Minute)
+	require.Equal(t, http.StatusAccepted, notice(map[string]any{"sub": "ann-1", "iat": time.Now().Add(-10 * time.Minute).Unix()}))
+	work()
+	require.Empty(t, c.out(five), "they came after it")
+	require.Equal(t, http.StatusAccepted, notice(map[string]any{"sub": "ann-1", "iat": time.Now().Add(-4 * time.Minute).Unix()}))
+	work()
+	require.NotEmpty(t, c.out(five))
+
+	// Whoever is still on the way in, at the page that shows the account, when the provider signs them out.
+	c.exec(`UPDATE user_identities SET signed_out_at=NULL`)
+	half := c.visitor()
+	require.Equal(t, "/auth/provider/enter", c.atProvider(half, "bob-1"))
+	page := half.do(http.MethodGet, "/auth/provider/enter", nil, nil).Body.String()
+	half.csrf = csrfInput.FindStringSubmatch(page)[1]
+	require.Equal(t, http.StatusAccepted, notice(map[string]any{"sid": "s-bob-1"}))
+	c.exec(`UPDATE outbox_events SET created_at=NOW()+INTERVAL '1 second' WHERE event_type=$1 AND published_at IS NULL`, auth.LoggedOutEvent)
+	work()
+	half.do(http.MethodPost, "/auth/provider/enter", url.Values{"identity": {between(t, page, `name="identity" value="`, `"`)}}, nil)
+	require.NotEmpty(t, c.out(half))
 
 	// Not with somebody else's word.
 	c.provider.unsigned = true
@@ -369,13 +539,34 @@ func TestAForgottenPassword(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	require.Len(t, mails(), 3)
 
-	// Where the provider lets people in, that is what they get.
-	bob := c.user("bob", c.company)
+	// A password that was chosen since is newer than the link.
+	dora := c.user("dora", c.company)
+	ask(c.email("dora"))
+	older := link(arrives(4)[3])
+	c.exec(`UPDATE users SET session_epoch=session_epoch+1 WHERE id=$1`, dora) // as every new password does
+	require.Equal(t, "/auth/forgotten", choose(older, "another password", "another password").Header().Get("Location"))
+
+	// Where the provider lets people in, that is what they get, each of them. Whoever has not linked their account yet
+	// needs a password for it.
+	bob, carl := c.user("bob", c.company), c.user("carl", c.company)
+	c.links(bob, "bob-1")
+	c.links(carl, "carl-1")
+	c.user("new", c.company)
 	c.exec(`INSERT INTO company_sign_in(company_id,connection_id,required_by) VALUES($1,$2,$3)`, c.company, c.connection, bob)
 	ask(c.email("bob"))
-	mail = arrives(4)[3]
-	require.Contains(t, mail.Body, fmt.Sprintf(`href="https://erp.example.test/auth/provider/%d"`, c.connection))
-	require.NotContains(t, mail.Body, "token")
+	arrives(5)
+	ask(c.email("carl"))
+	arrives(6)
+	ask(c.email("new"))
+	for i, mail := range arrives(7)[4:] {
+		require.Equal(t, c.email([]string{"bob", "carl", "new"}[i]), mail.To)
+		if i == 2 {
+			require.NotEmpty(t, link(mail))
+			continue
+		}
+		require.Contains(t, mail.Body, fmt.Sprintf(`href="https://erp.example.test/auth/provider/%d"`, c.connection))
+		require.NotContains(t, mail.Body, "token")
+	}
 
 	// Down and up again.
 	for _, step := range []string{"down", "up"} {
