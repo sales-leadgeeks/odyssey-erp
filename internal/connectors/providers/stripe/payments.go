@@ -142,7 +142,11 @@ func (a *Adapter) refundPayment(ctx context.Context, cmd *connectors.OutboxComma
 	params.IdempotencyKey = stripego.String("odyssey-refund-" + order.RefundKey)
 	made, err := (refund.Client{B: a.backend(), Key: creds.APIKey}).New(params)
 	if err != nil {
-		return fmt.Errorf("stripe: refund failed: %w", err)
+		status := 0
+		if answer := (*stripego.Error)(nil); errors.As(err, &answer) {
+			status = answer.HTTPStatusCode
+		}
+		return connectors.Refused(status, fmt.Errorf("stripe: refund failed: %w", err))
 	}
 	cmd.Payload, err = json.Marshal(map[string]string{"id": made.ID, "status": string(made.Status)})
 	return err

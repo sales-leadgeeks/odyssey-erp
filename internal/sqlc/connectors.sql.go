@@ -58,7 +58,7 @@ INSERT INTO connector_connections (
     company_id, provider, type, name, secret_ref, status, token_expiry
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7
-) RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since
+) RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since, told_at
 `
 
 type CreateConnectionParams struct {
@@ -97,6 +97,7 @@ func (q *Queries) CreateConnection(ctx context.Context, arg CreateConnectionPara
 		&i.UpdatedAt,
 		&i.CheckedAt,
 		&i.FailingSince,
+		&i.ToldAt,
 	)
 	return i, err
 }
@@ -225,7 +226,7 @@ func (q *Queries) EnqueueOutboxCommand(ctx context.Context, arg EnqueueOutboxCom
 }
 
 const getConnection = `-- name: GetConnection :one
-SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since FROM connector_connections
+SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since, told_at FROM connector_connections
 WHERE id = $1 AND company_id = $2
 `
 
@@ -252,6 +253,7 @@ func (q *Queries) GetConnection(ctx context.Context, arg GetConnectionParams) (C
 		&i.UpdatedAt,
 		&i.CheckedAt,
 		&i.FailingSince,
+		&i.ToldAt,
 	)
 	return i, err
 }
@@ -492,7 +494,7 @@ func (q *Queries) InsertInboxEvent(ctx context.Context, arg InsertInboxEventPara
 }
 
 const listConnections = `-- name: ListConnections :many
-SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since FROM connector_connections
+SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since, told_at FROM connector_connections
 WHERE company_id = $1
 ORDER BY created_at DESC
 `
@@ -521,6 +523,7 @@ func (q *Queries) ListConnections(ctx context.Context, companyID int64) ([]Conne
 			&i.UpdatedAt,
 			&i.CheckedAt,
 			&i.FailingSince,
+			&i.ToldAt,
 		); err != nil {
 			return nil, err
 		}
@@ -538,7 +541,7 @@ SET status = $1::text, last_error = $2::text, updated_at = NOW(),
 	checked_at = CASE WHEN $1::text = 'disabled' THEN checked_at ELSE NOW() END,
 	failing_since = CASE WHEN $1::text <> 'disabled' AND $2::text IS NOT NULL THEN COALESCE(failing_since, NOW()) END
 WHERE id = $3 AND company_id = $4
-RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since
+RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since, told_at
 `
 
 type UpdateConnectionStatusParams struct {
@@ -571,6 +574,7 @@ func (q *Queries) UpdateConnectionStatus(ctx context.Context, arg UpdateConnecti
 		&i.UpdatedAt,
 		&i.CheckedAt,
 		&i.FailingSince,
+		&i.ToldAt,
 	)
 	return i, err
 }

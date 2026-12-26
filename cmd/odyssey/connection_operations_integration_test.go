@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/whatsapp"
+	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -29,6 +31,8 @@ type messenger struct {
 	takes string // the token
 	asked int    // whether it works
 	sent  int
+	while func() // what somebody else does until it answers
+	says  string // instead of an id
 }
 
 func (m *messenger) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -37,13 +41,19 @@ func (m *messenger) RoundTrip(req *http.Request) (*http.Response, error) {
 	case m.down:
 		status, answer = http.StatusBadRequest, map[string]any{"error": "we are closed"}
 	case req.Header.Get("Authorization") != "Bearer "+m.takes && req.Header.Get("X-Shopify-Access-Token") != m.takes:
-		status, answer = http.StatusUnauthorized, map[string]any{"error": "who are you"}
+		status, answer = http.StatusUnauthorized, map[string]any{"error": "who are you, " + req.Header.Get("Authorization")}
 	case req.Method == http.MethodPost:
 		m.sent++
 		answer = map[string]any{"messages": []any{map[string]any{"id": fmt.Sprint("wamid.", m.sent)}}}
 	}
 	if req.Method == http.MethodGet {
 		m.asked++
+		if m.while != nil {
+			m.while()
+		}
+	}
+	if req.Method == http.MethodPost && m.says != "" {
+		answer = map[string]any{"messages": []any{map[string]any{"id": m.says}}}
 	}
 	body, err := json.Marshal(answer)
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(body)), Request: req}, err
@@ -51,6 +61,13 @@ func (m *messenger) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // told is what the worker would tell people.
 type told []string
+
+// mute cannot tell anybody.
+type mute struct{ *told }
+
+func (mute) ConnectionFails(context.Context, connectors.Connection, time.Time, string) error {
+	return errors.New("no mail today")
+}
 
 func (a *told) AlertUnmatchedPayment(context.Context, connectors.PaymentReconciliationIssue) error {
 	return nil
@@ -66,8 +83,15 @@ func (a *told) ConnectionFails(_ context.Context, conn connectors.Connection, _ 
 	return nil
 }
 
-func (a *told) EventsParked(_ context.Context, _, events, _ int64, eventType string) error {
-	*a = append(*a, fmt.Sprint("parked ", eventType, " ", events))
+func (a *told) EventsParked(_ context.Context, _ int64, events []int64, eventType string) error {
+	*a = append(*a, fmt.Sprint("parked ", eventType, " ", len(events)))
+	return nil
+}
+
+type noticeMail []notifications.Email
+
+func (m *noticeMail) EnqueueEmail(_ context.Context, email notifications.Email) error {
+	*m = append(*m, email)
 	return nil
 }
 
@@ -127,6 +151,18 @@ func TestAConnectionCanBeLookedAfter(t *testing.T) {
 	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='connection' AND action='secret' AND entity_id=$1::text AND company_id=$2`, fmt.Sprint(connection), company))
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND (meta::text LIKE '%wrong-token%' OR meta::text LIKE '%better%')`, company))
 
+	// Somebody switches it off, or replaces the secret, while the provider is asked. That stands.
+	provider.while = func() { f.exec(`UPDATE connector_connections SET status='disabled' WHERE id=$1`, connection) }
+	say(page+"/test", nil)
+	require.Equal(t, "disabled fine", state())
+	f.exec(`UPDATE connector_connections SET status='action_required' WHERE id=$1`, connection)
+	kept := f.text(`SELECT secret_ref FROM connector_connections WHERE id=$1`, connection)
+	provider.while = func() { f.exec(`UPDATE connector_connections SET secret_ref=secret_ref||'x' WHERE id=$1`, connection) }
+	say(page+"/test", nil)
+	require.Equal(t, "action_required fine", state())
+	provider.while = nil
+	f.exec(`UPDATE connector_connections SET secret_ref=$2,status='healthy' WHERE id=$1`, connection, kept)
+
 	// The worker.
 	vault, err := shared.NewVault()
 	require.NoError(t, err)
@@ -134,7 +170,7 @@ func TestAConnectionCanBeLookedAfter(t *testing.T) {
 	registry := connectors.NewRegistry()
 	registry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, connectors.ProviderOptions{Vault: vault, HTTPClient: providerClient(false)}))
 	repo := connectors.NewRepository(f.pool)
-	sender := connectors.NewOutboxWorker(repo, registry, connectors.WithOutboxWorkerLogger(logger))
+	sender := connectors.NewOutboxWorker(repo, registry, connectors.WithOutboxWorkerLogger(logger), connectors.WithOutboxWorkerVault(vault))
 	alerts := &told{}
 	operations := connectors.NewOperations(f.pool, connectors.NewService(repo, vault, registry), logger)
 	caretaker := connectors.NewCaretaker(operations, connectors.NewPaymentReconciliationService(repo, registry, logger, nil, alerts), alerts)
@@ -196,6 +232,24 @@ func TestAConnectionCanBeLookedAfter(t *testing.T) {
 	require.Equal(t, "completed 1 closed", how(second))
 	require.Equal(t, "failed 5 closed", how(third))
 
+	// What the provider repeats of a secret is not kept, nor an answer that cannot be stored.
+	provider.takes = "another"
+	fourth := command("messaging.send", "fourth")
+	work(1)
+	require.Equal(t, "pending 1 no letter", how(fourth))
+	require.Contains(t, f.text(`SELECT last_error FROM connector_outbox_commands WHERE id=$1`, fourth), "who are you, Bearer […]")
+	provider.takes, provider.says = "better", "a\x00b"
+	work(1)
+	require.Equal(t, "completed 2 no letter", how(fourth))
+	provider.says = ""
+
+	// Nothing is sent through a connection that is off, also not again.
+	f.exec(`UPDATE connector_outbox_commands SET state='dead_letter' WHERE id=$1`, fourth)
+	f.exec(`UPDATE connector_connections SET status='disabled' WHERE id=$1`, connection)
+	require.Contains(t, say(fmt.Sprintf("%s/commands/%d/repeat", page, fourth), nil), "This connection is disabled")
+	f.exec(`UPDATE connector_connections SET status='healthy' WHERE id=$1`, connection)
+	f.exec(`UPDATE connector_outbox_commands SET state='completed' WHERE id=$1`, fourth)
+
 	// The program stopped while it sent the last time, or before it said that it could not.
 	stopped, silent := command("messaging.send", "stopped"), command("messaging.send", "silent")
 	f.exec(`UPDATE connector_outbox_commands SET state='processing',attempts=5 WHERE id=$1`, stopped)
@@ -229,8 +283,10 @@ func TestAConnectionCanBeLookedAfter(t *testing.T) {
 	require.Empty(t, look())
 	require.Equal(t, 1, provider.asked)
 	later("5 minutes")
+	f.exec(`UPDATE connector_connections SET failing_since=failing_since-INTERVAL '5 minutes' WHERE id=$1`, connection)
+	require.Error(t, connectors.NewCaretaker(operations, nil, mute{alerts}).CheckConnections(t.Context()))
+	require.Equal(t, "action_required failing", state(), "whether or not anybody can be told")
 	require.Equal(t, told{"fails Kabar"}, look())
-	require.Equal(t, "action_required failing", state())
 	require.Contains(t, show(reader, page), "Does not work")
 	later("5 minutes")
 	require.Empty(t, look())
@@ -279,6 +335,46 @@ func TestAConnectionCanBeLookedAfter(t *testing.T) {
 	require.NoError(t, modules.ProcessPending(t.Context(), 10))
 	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM outbox_events WHERE id=ANY(ARRAY[$1::bigint,$2::bigint]) AND published_at IS NOT NULL`, one, two))
 	require.EqualValues(t, 2, f.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='outbox_event' AND company_id=$1`, company))
+
+	// A provider that this program does not know is not asked for ever.
+	f.exec(`INSERT INTO connector_connections(company_id,provider,type,name,secret_ref,status) VALUES($1,'nobody','x','x','','healthy')`, company)
+	look()
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM connector_connections WHERE provider='nobody' AND checked_at IS NULL`))
+
+	// Somebody who wants messages only is told on the page when nothing sends them, once, and others are not told twice.
+	mails := &noticeMail{}
+	dispatcher := notifications.NewDispatcher(notifications.NewService(notifications.NewRepository(f.pool)), notifications.NewRepository(f.pool), mails, connectors.NewService(repo, vault, registry))
+	notice := func(who string, kind string) {
+		t.Helper()
+		id := f.id(`SELECT id FROM users WHERE email=$1`, f.email(who))
+		for range 2 {
+			require.NoError(t, dispatcher.Dispatch(t.Context(), notifications.Message{RecipientID: id, DedupeKey: "suite", Type: kind, Title: "x"}))
+		}
+	}
+	wants := func(who, kind string, email, sms bool) {
+		f.exec(`UPDATE users SET phone='62' WHERE email=$1`, f.email(who))
+		f.exec(`INSERT INTO notification_preferences(user_id,notification_type,in_app_enabled,email_enabled,sms_enabled,whatsapp_enabled) SELECT id,$2,FALSE,$3,$4,TRUE FROM users WHERE email=$1`, f.email(who), kind, email, sms)
+	}
+	inApp := func(who, kind string) int64 {
+		return f.id(`SELECT COUNT(*) FROM notifications n JOIN users u ON u.id=n.recipient_id WHERE u.email=$1 AND n.type=$2`, f.email(who), kind)
+	}
+	f.exec(`UPDATE connector_connections SET status='disabled' WHERE id=$1`, connection)
+	wants("boss", "suite_a", false, false)
+	notice("boss", "suite_a")
+	require.EqualValues(t, 1, inApp("boss", "suite_a"))
+	f.exec(`UPDATE connector_connections SET status='healthy' WHERE id=$1`, connection)
+	waiting := func() int64 {
+		return f.id(`SELECT COUNT(*) FROM connector_outbox_commands WHERE connection_id=$1 AND state='pending'`, connection)
+	}
+	queued := waiting()
+	wants("boss", notifications.TypeConnectorDeadLetter, false, false)
+	notice("boss", notifications.TypeConnectorDeadLetter)
+	require.Equal(t, queued, waiting(), "messages do not say that messages do not get through")
+	require.EqualValues(t, 1, inApp("boss", notifications.TypeConnectorDeadLetter))
+	wants("boss", "suite_b", true, false)
+	notice("boss", "suite_b")
+	require.Equal(t, queued+1, waiting())
+	require.Len(t, *mails, 1)
 
 	// Down and up again.
 	for _, step := range []string{"down", "up"} {

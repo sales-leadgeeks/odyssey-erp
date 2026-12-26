@@ -268,11 +268,14 @@ func (r *PGRepository) RequestPaymentRefund(ctx context.Context, input PaymentRe
 			INSERT INTO connector_outbox_commands (company_id, connection_id, command_type, correlation_id, payload)
 			VALUES ($1, $2, 'payment.refund', $3, $4)
 			ON CONFLICT (connection_id, correlation_id) DO UPDATE
-			SET state = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN 'pending' ELSE connector_outbox_commands.state END,
-			    attempts = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN 0 ELSE connector_outbox_commands.attempts END,
-			    next_attempt = CASE WHEN connector_outbox_commands.state = 'dead_letter' THEN NOW() ELSE connector_outbox_commands.next_attempt END,
+			SET state = CASE WHEN connector_outbox_commands.state IN ('dead_letter', 'failed') THEN 'pending' ELSE connector_outbox_commands.state END,
+			    attempts = CASE WHEN connector_outbox_commands.state IN ('dead_letter', 'failed') THEN 0 ELSE connector_outbox_commands.attempts END,
+			    next_attempt = CASE WHEN connector_outbox_commands.state IN ('dead_letter', 'failed') THEN NOW() ELSE connector_outbox_commands.next_attempt END,
 			    updated_at = NOW()
 			RETURNING id`, input.CompanyID, connectionID, input.RefundKey, payload).Scan(&result.OutboxCommandID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE connector_dead_letter_events SET replayed_at = NOW(), updated_at = NOW() WHERE command_id = $1 AND company_id = $2 AND replayed_at IS NULL`, result.OutboxCommandID, input.CompanyID); err != nil {
 			return err
 		}
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: input.CompanyID, ActorID: input.ActorID, Action: "refund", Entity: "payment_intent", EntityID: strconv.FormatInt(input.PaymentIntentID, 10),
@@ -293,7 +296,9 @@ func (r *PGRepository) MarkPaymentRefundProcessing(ctx context.Context, companyI
 	return err
 }
 
-// MarkPaymentRefundFailed notes that the provider did not take the request for a refund, and tells people.
+// MarkPaymentRefundFailed notes that a request for a refund has stopped, and tells people. If the provider refused it, its
+// amount can be refunded again. If nobody knows whether it was made, or the provider had taken it before, its amount stays
+// reserved: another refund with a key of its own would give the money back twice.
 func (r *PGRepository) MarkPaymentRefundFailed(ctx context.Context, companyID, connectionID int64, refundKey string, cause error) error {
 	if cause == nil {
 		return errors.New("connectors: refund failure cause is required")
@@ -301,24 +306,50 @@ func (r *PGRepository) MarkPaymentRefundFailed(ctx context.Context, companyID, c
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		input := PaymentIntentEventInput{CompanyID: companyID, ConnectionID: connectionID, EventType: refundFailedEvent}
 		var intentID int64
-		var refund string
+		var refund, status string
 		err := tx.QueryRow(ctx, `
 			UPDATE payment_refunds r
-			SET status = 'FAILED', reason = COALESCE(NULLIF(reason, ''), LEFT($4, 2000)), updated_at = NOW()
+			SET status = CASE WHEN r.status = 'PENDING' AND $5 THEN 'FAILED' ELSE r.status END, updated_at = NOW(),
+			    reason = CASE WHEN r.status = 'PENDING' AND $5 THEN COALESCE(NULLIF(reason, ''), LEFT($4, 2000)) ELSE reason END
 			FROM payment_intents i
 			WHERE r.payment_intent_id = i.id
 			  AND i.company_id = $1 AND i.connection_id = $2
 			  AND r.provider_reference = $3
-			  AND r.status NOT IN ('REFUNDED', 'SUCCEEDED', 'PARTIALLY_REFUNDED', 'RETURNED')
-			RETURNING i.id, i.provider_reference, r.amount::numeric(18,2)::text || ' ' || r.currency || ' ' || r.provider_reference`, companyID, connectionID, refundKey, shared.CleanText(cause.Error(), 2000)).Scan(&intentID, &input.ProviderReference, &refund)
+			  AND r.status IN ('PENDING', 'PROCESSING')
+			RETURNING i.id, i.provider_reference, r.amount::numeric(18,2)::text || ' ' || r.currency || ' ' || r.provider_reference, r.status`, companyID, connectionID, refundKey, shared.CleanText(cause.Error(), 2000), errors.Is(cause, ErrRefused)).Scan(&intentID, &input.ProviderReference, &refund, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		return openPaymentIssue(ctx, tx, input, intentID, PaymentIssueRefundFailed, refund+": "+cause.Error())
+		kind := PaymentIssueRefundFailed
+		if status != "FAILED" {
+			kind = PaymentIssueRefundUnknown
+		}
+		return openPaymentIssue(ctx, tx, input, intentID, kind, refund+": "+cause.Error())
 	})
+}
+
+// refundNotMade frees the amount of a refund about which somebody has asked the provider.
+func refundNotMade(ctx context.Context, tx pgx.Tx, companyID, connectionID int64, refundKey string) error {
+	var intentID int64
+	err := tx.QueryRow(ctx, `UPDATE payment_refunds r SET status = 'FAILED', updated_at = NOW() FROM payment_intents i
+		WHERE r.payment_intent_id = i.id AND i.company_id = $1 AND i.connection_id = $2 AND r.provider_reference = $3 AND r.status IN ('PENDING', 'PROCESSING') RETURNING i.id`, companyID, connectionID, refundKey).Scan(&intentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return refundsKnown(ctx, tx, companyID, intentID)
+}
+
+// refundsKnown closes the question what became of the refunds of a payment once none is open.
+func refundsKnown(ctx context.Context, tx pgx.Tx, companyID, intentID int64) error {
+	_, err := tx.Exec(ctx, `UPDATE payment_reconciliation_issues SET status = 'RESOLVED', resolved_at = NOW(), updated_at = NOW() WHERE company_id = $1 AND payment_intent_id = $2 AND issue_type = $3 AND status = 'OPEN'
+		AND NOT EXISTS (SELECT 1 FROM payment_refunds r WHERE r.payment_intent_id = $2 AND r.status IN ('PENDING', 'PROCESSING'))`, companyID, intentID, PaymentIssueRefundUnknown)
+	return err
 }
 
 // ApplyPaymentIntentEvent advances a payment on a transaction of its own; see
@@ -415,6 +446,9 @@ func (r *PGRepository) applyPaymentIntentEvent(ctx context.Context, tx pgx.Tx, i
 		}
 		known, whole, err := persistRefund(ctx, tx, intent.ID, amount, intent.Currency, target == PaymentStatusRefunded, input)
 		if err != nil {
+			return PaymentTransitionResult{}, err
+		}
+		if err := refundsKnown(ctx, tx, input.CompanyID, intent.ID); err != nil {
 			return PaymentTransitionResult{}, err
 		}
 		if known {
@@ -549,6 +583,9 @@ func (r *PGRepository) applyCorrection(ctx context.Context, tx pgx.Tx, input Pay
 		}
 		if before == "RETURNED" {
 			return ignored, nil
+		}
+		if err := refundsKnown(ctx, tx, input.CompanyID, intent.ID); err != nil {
+			return PaymentTransitionResult{}, err
 		}
 		made := before == "REFUNDED" || before == "PARTIALLY_REFUNDED" || before == "SUCCEEDED"
 		if err := openPaymentIssue(ctx, tx, input, intent.ID, PaymentIssueRefundFailed, strings.TrimSuffix(fmt.Sprintf("%s %s %s: %s", input.Payment.Amount, input.Payment.Currency, input.Payment.RefundID, input.Payment.Reason), ": ")); err != nil {

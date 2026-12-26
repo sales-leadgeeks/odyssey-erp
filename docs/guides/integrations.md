@@ -41,11 +41,13 @@ Webhook inbox keys use provider event IDs where available and a SHA-256 payload 
 The list under `/settings/integrations` leads to a page for each connection (`org.view`; changes need `org.edit`):
 
 - **State:** the worker asks each provider every hour whether the connection works. After one failure it asks again five
-  minutes later; after the second the connection does not work, payments no longer leave through it, and people with
-  `org.edit` are told. When the provider takes it again, it works again by itself. "Check now" asks at once.
+  minutes later; after the second the connection does not work, no new payment batch can be sent through it, and people
+  with `org.edit` are told. Batches that were sent before go on. It is asked every ten minutes until the provider takes it
+  again; then it works again by itself. "Check now" asks at once.
 - **Secret:** a new one is tried first and stored only if the provider takes it, unless somebody says otherwise, for a
   provider that is down. It has to belong to the same account: payments that are on their way are looked up with it. Notices
-  that were signed with the old secret are refused; providers send them again.
+  that were signed with the old secret are refused; providers send them again. Values of the secret that a provider repeats
+  in its answers are taken out before anything is shown, stored or sent.
 - **What was sent:** commands with their attempts, the answer of the provider, and why it refused. Those that have stopped
   come first and can be sent again or closed, see the [runbook](payment-recovery.md#dead-letter-recovery).
 - **What was received:** notices, and whether they were handled.

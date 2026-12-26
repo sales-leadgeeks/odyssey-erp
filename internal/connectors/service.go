@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -164,7 +165,9 @@ type ConnectorDeadLetterWriter interface {
 // refund request as it is dispatched or dead-lettered.
 type PaymentRefundStateRepository interface {
 	MarkPaymentRefundProcessing(context.Context, int64, int64, string) error
-	MarkPaymentRefundFailed(context.Context, int64, int64, string, error) error
+	// MarkPaymentRefundFailed is for a refund that was not made for certain, or of which nobody knows. Only the amount of
+	// the first can be refunded again.
+	MarkPaymentRefundFailed(ctx context.Context, companyID, connectionID int64, refundKey string, cause error) error
 }
 
 // Repository is the persistence boundary for connector administration and
@@ -211,6 +214,22 @@ var ErrUnknownProvider = errors.New("connectors: unknown provider")
 // ErrProviderFailed is returned when a provider refuses what it was asked for, or does not
 // answer.
 var ErrProviderFailed = errors.New("connectors: the provider did not do it")
+
+// ErrRefused marks an answer with which a provider has definitely not done what it was asked for.
+var ErrRefused = errors.New("connectors: the provider refused")
+
+type refusal struct{ error }
+
+func (r refusal) Unwrap() []error { return []error{r.error, ErrRefused} }
+
+// Refused marks the error of an answer in the 400s, except those that say to try later. After any other failure, such as
+// no answer, nobody knows whether the provider has done it.
+func Refused(status int, err error) error {
+	if status < 400 || status > 499 || status == http.StatusRequestTimeout || status == http.StatusConflict || status == http.StatusTooEarly || status == http.StatusTooManyRequests {
+		return err
+	}
+	return refusal{err}
+}
 
 func init() {
 	for err, message := range map[error]string{
@@ -296,7 +315,13 @@ func (s *Service) probe(ctx context.Context, conn Connection) (health Connection
 	if health == "" || health == StatusHealthy {
 		health = StatusActionRequired
 	}
-	return health, refusal.Error(), nil
+	return health, s.unnamed(&conn, refusal.Error()), nil
+}
+
+// unnamed takes the secrets of a connection out of a text of its provider, some of which repeat what they were sent. Such
+// texts are shown to people, stored and sent as notices.
+func (s *Service) unnamed(conn *Connection, text string) string {
+	return withoutSecrets(s.vault, conn, text)
 }
 
 // connection returns a connection that may be used, and its adapter.
@@ -572,7 +597,7 @@ func idrMinorUnits(amount float64) (int64, error) {
 }
 
 // ErrNoMessaging is returned when no company of a user can send messages in a channel.
-var ErrNoMessaging = errors.New("connectors: no company of the recipient sends messages this way")
+var ErrNoMessaging = fmt.Errorf("connectors: no company of the recipient sends messages this way: %w", notifications.ErrNoWay)
 
 // EnqueueMessage implements notifications.MessagingEnqueuer: it sends an SMS or a WhatsApp
 // message to somebody who works here, through the connection of a company they work in.

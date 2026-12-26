@@ -1823,6 +1823,7 @@ type ConnectorConnection struct {
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 	CheckedAt    pgtype.Timestamptz `json:"checked_at"`
 	FailingSince pgtype.Timestamptz `json:"failing_since"`
+	ToldAt       pgtype.Timestamptz `json:"told_at"`
 }
 
 type ConnectorDeadLetterEvent struct {
@@ -4125,6 +4126,13 @@ type NcrDisposition struct {
 	ApprovedBy      int64              `json:"approved_by"`
 	ApprovedAt      pgtype.Timestamptz `json:"approved_at"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
+type NoticesTold struct {
+	RecipientID int64              `json:"recipient_id"`
+	Type        string             `json:"type"`
+	DedupeKey   string             `json:"dedupe_key"`
+	ToldAt      pgtype.Timestamptz `json:"told_at"`
 }
 
 type Notification struct {

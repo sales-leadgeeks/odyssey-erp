@@ -71,8 +71,25 @@ func (o *Operations) Test(ctx context.Context, companyID, connectionID int64) (p
 	if err != nil || conn.Status == StatusDisabled {
 		return problem, err
 	}
-	_, err = o.service.repo.UpdateConnectionStatus(ctx, companyID, connectionID, health, problem)
+	_, err = o.note(ctx, conn, health, problem, true)
 	return problem, err
+}
+
+// note stores what a provider has said about a connection with the secret that it has here. If somebody has switched it off
+// or replaced the secret meanwhile, that stands, and found is false.
+func (o *Operations) note(ctx context.Context, conn Connection, health ConnectionStatus, problem string, atOnce bool) (found bool, err error) {
+	ctx = context.WithoutCancel(ctx)
+	err = pgx.BeginFunc(ctx, o.pool, func(tx pgx.Tx) error {
+		row, err := o.queries.WithTx(tx).NoteConnectionCheck(ctx, sqlc.NoteConnectionCheckParams{Problem: shared.CleanText(problem, 1000), Status: string(health), AtOnce: atOnce, ID: conn.ID, CompanyID: conn.CompanyID, SecretRef: conn.SecretRef})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if found = err == nil; !found || row.Status == string(conn.Status) {
+			return err
+		}
+		return auditConnection(ctx, tx, mapConnection(row), "status", map[string]any{"status": row.Status, "problem": shared.CleanText(problem, 300)})
+	})
+	return found, err
 }
 
 // ReplaceSecret gives a connection another secret, if the provider takes it. refusal is what the provider says otherwise;
@@ -106,14 +123,14 @@ func (o *Operations) ReplaceSecret(ctx context.Context, companyID, connectionID 
 	if err != nil || conn.Status == StatusDisabled {
 		return problem, err
 	}
-	_, err = o.service.repo.UpdateConnectionStatus(ctx, companyID, connectionID, health, problem)
+	_, err = o.note(ctx, conn, health, problem, true)
 	return problem, err
 }
 
 // act does something to one record and notes who did it. do returns what it was done to.
-func (o *Operations) act(ctx context.Context, companyID, actorID int64, action, entity string, id int64, do func(q *sqlc.Queries) (map[string]any, error)) error {
+func (o *Operations) act(ctx context.Context, companyID, actorID int64, action, entity string, id int64, do func(tx pgx.Tx, q *sqlc.Queries) (map[string]any, error)) error {
 	return pgx.BeginFunc(ctx, o.pool, func(tx pgx.Tx) error {
-		meta, err := do(o.queries.WithTx(tx))
+		meta, err := do(tx, o.queries.WithTx(tx))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNothingToDo
 		}
@@ -124,19 +141,29 @@ func (o *Operations) act(ctx context.Context, companyID, actorID int64, action, 
 	})
 }
 
-// SendAgain gives a command that was not carried out another five attempts. Refunds are asked for again where the payment
-// is: another one may have been made since.
+// SendAgain gives a command that was not carried out another five attempts, under the same key. A refund that the provider
+// has refused is asked for again where the payment is: another one may have been made since.
 func (o *Operations) SendAgain(ctx context.Context, companyID, actorID, connectionID, commandID int64) error {
-	return o.act(ctx, companyID, actorID, "repeat", "connector_command", commandID, func(q *sqlc.Queries) (map[string]any, error) {
+	conn, err := o.service.repo.GetConnection(ctx, companyID, connectionID)
+	if err != nil {
+		return err
+	}
+	if conn.Status == StatusDisabled {
+		return ErrConnectionDisabled
+	}
+	return o.act(ctx, companyID, actorID, "repeat", "connector_command", commandID, func(_ pgx.Tx, q *sqlc.Queries) (map[string]any, error) {
 		row, err := q.SendCommandAgain(ctx, sqlc.SendCommandAgainParams{ID: commandID, ConnectionID: connectionID, CompanyID: companyID})
 		return map[string]any{"command": row.CommandType, "reference": row.CorrelationID}, err
 	})
 }
 
-// GiveUp closes a command that was not carried out and need not be any more.
+// GiveUp closes a command that was not carried out and need not be any more. The amount of a refund can be refunded again.
 func (o *Operations) GiveUp(ctx context.Context, companyID, actorID, connectionID, commandID int64) error {
-	return o.act(ctx, companyID, actorID, "close", "connector_command", commandID, func(q *sqlc.Queries) (map[string]any, error) {
+	return o.act(ctx, companyID, actorID, "close", "connector_command", commandID, func(tx pgx.Tx, q *sqlc.Queries) (map[string]any, error) {
 		row, err := q.GiveUpCommand(ctx, sqlc.GiveUpCommandParams{ID: commandID, ConnectionID: connectionID, CompanyID: companyID})
+		if err == nil && row.RefundKey != "" {
+			err = refundNotMade(ctx, tx, companyID, connectionID, row.RefundKey)
+		}
 		return map[string]any{"command": row.CommandType, "reference": row.CorrelationID}, err
 	})
 }
@@ -187,7 +214,7 @@ func (o *Operations) Map(ctx context.Context, companyID, actorID, connectionID i
 
 // Unmap removes a mapping. That of an order stays, so that it does not come twice.
 func (o *Operations) Unmap(ctx context.Context, companyID, actorID, connectionID, mappingID int64) error {
-	return o.act(ctx, companyID, actorID, "remove", "connector_mapping", mappingID, func(q *sqlc.Queries) (map[string]any, error) {
+	return o.act(ctx, companyID, actorID, "remove", "connector_mapping", mappingID, func(_ pgx.Tx, q *sqlc.Queries) (map[string]any, error) {
 		row, err := q.UnmapRecord(ctx, sqlc.UnmapRecordParams{ID: mappingID, ConnectionID: connectionID, CompanyID: companyID})
 		return map[string]any{"connection": connectionID, "kind": row.LocalEntityType, "record": row.LocalEntityID, "remote": row.RemoteEntityID}, err
 	})
@@ -200,7 +227,7 @@ func (o *Operations) Parked(ctx context.Context, companyID int64) ([]sqlc.Parked
 
 // HandleAgain gives news another ten attempts.
 func (o *Operations) HandleAgain(ctx context.Context, companyID, actorID, eventID int64) error {
-	return o.act(ctx, companyID, actorID, "repeat", "outbox_event", eventID, func(q *sqlc.Queries) (map[string]any, error) {
+	return o.act(ctx, companyID, actorID, "repeat", "outbox_event", eventID, func(_ pgx.Tx, q *sqlc.Queries) (map[string]any, error) {
 		row, err := q.HandleEventAgain(ctx, sqlc.HandleEventAgainParams{ID: eventID, CompanyID: companyID})
 		return map[string]any{"event": row.EventType, "of": row.AggregateType, "id": row.AggregateID}, err
 	})
@@ -208,7 +235,7 @@ func (o *Operations) HandleAgain(ctx context.Context, companyID, actorID, eventI
 
 // Leave closes news that need not be handled any more.
 func (o *Operations) Leave(ctx context.Context, companyID, actorID, eventID int64) error {
-	return o.act(ctx, companyID, actorID, "close", "outbox_event", eventID, func(q *sqlc.Queries) (map[string]any, error) {
+	return o.act(ctx, companyID, actorID, "close", "outbox_event", eventID, func(_ pgx.Tx, q *sqlc.Queries) (map[string]any, error) {
 		row, err := q.LeaveEvent(ctx, sqlc.LeaveEventParams{ID: eventID, CompanyID: companyID})
 		return map[string]any{"event": row.EventType, "of": row.AggregateType, "id": row.AggregateID}, err
 	})
@@ -218,8 +245,8 @@ func (o *Operations) Leave(ctx context.Context, companyID, actorID, eventID int6
 type OperatorAlerts interface {
 	// ConnectionFails is called when a provider has failed or refused a connection twice in a row.
 	ConnectionFails(ctx context.Context, conn Connection, since time.Time, problem string) error
-	// EventsParked is called when there are more news that nobody could handle. latest is the last of them.
-	EventsParked(ctx context.Context, companyID, events, latest int64, eventType string) error
+	// EventsParked is called when there are more news that nobody could handle.
+	EventsParked(ctx context.Context, companyID int64, events []int64, eventType string) error
 }
 
 // DeadLetterAuditor is the part of the reconciliation that Caretaker does with the rest.
@@ -242,6 +269,9 @@ func NewCaretaker(operations *Operations, letters DeadLetterAuditor, alerts Oper
 // AuditDeadLetters tells about commands and news that have stopped, and asks the providers of connections that are due.
 func (c *Caretaker) AuditDeadLetters(ctx context.Context, limit int) (int, error) {
 	count, err := c.letters.AuditDeadLetters(ctx, limit)
+	if _, tidy := c.operations.pool.Exec(ctx, `DELETE FROM notices_told WHERE told_at < NOW() - INTERVAL '400 days'`); tidy != nil {
+		err = errors.Join(err, tidy)
+	}
 	return count, errors.Join(err, c.parked(ctx), c.CheckConnections(ctx))
 }
 
@@ -252,19 +282,21 @@ func (c *Caretaker) parked(ctx context.Context) error {
 	}
 	var failures []error
 	for _, of := range companies {
-		err := c.alerts.EventsParked(ctx, of.CompanyID, of.Events, of.Latest, of.EventType)
+		err := c.alerts.EventsParked(ctx, of.CompanyID, of.Ids, of.EventType)
 		if err == nil {
-			err = c.operations.queries.ParkedEventsTold(ctx, sqlc.ParkedEventsToldParams{CompanyID: of.CompanyID, Latest: of.Latest})
+			err = c.operations.queries.ParkedEventsTold(ctx, sqlc.ParkedEventsToldParams{CompanyID: of.CompanyID, Ids: of.Ids})
 		}
 		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
 }
 
-// CheckConnections asks the providers whether the connections still work. After the second failure in a row a connection is
-// not healthy any more and people are told; when it works again it is healthy by itself.
+// CheckConnections asks the providers whether the connections still work, and tells people about those that do not. After the
+// second failure in a row a connection is not healthy any more, whether or not anybody could be told; when it works again
+// it is healthy by itself.
 func (c *Caretaker) CheckConnections(ctx context.Context) error {
-	rows, err := c.operations.queries.ConnectionsToCheck(ctx)
+	q := c.operations.queries
+	rows, err := q.ConnectionsToCheck(ctx)
 	if err != nil {
 		return fmt.Errorf("connectors: look for connections to check: %w", err)
 	}
@@ -272,23 +304,26 @@ func (c *Caretaker) CheckConnections(ctx context.Context) error {
 	for _, row := range rows {
 		conn := mapConnection(row)
 		health, problem, err := c.operations.service.probe(ctx, conn)
-		if err != nil { // no adapter in this program
-			c.operations.logger.WarnContext(ctx, "connection cannot be checked", slog.Int64("connection_id", conn.ID), slog.Any("error", err))
-			continue
-		}
 		if ctx.Err() != nil {
 			return errors.Join(append(failures, ctx.Err())...)
 		}
-		if problem = shared.CleanText(problem, 1000); problem != "" && conn.FailingSince != nil && conn.Status == StatusHealthy {
-			if err := c.alerts.ConnectionFails(ctx, conn, *conn.FailingSince, problem); err != nil {
-				failures = append(failures, err)
-				continue // and tell them next time
-			}
+		if err != nil { // no adapter in this program
+			c.operations.logger.WarnContext(ctx, "connection cannot be checked", slog.Int64("connection_id", conn.ID), slog.Any("error", err))
+			err = q.PostponeConnectionCheck(ctx, sqlc.PostponeConnectionCheckParams{ID: conn.ID, CompanyID: conn.CompanyID})
+		} else {
+			_, err = c.operations.note(ctx, conn, health, problem, false)
 		}
-		_, err = c.operations.queries.NoteConnectionCheck(ctx, sqlc.NoteConnectionCheckParams{Problem: problem, Status: string(health), ID: conn.ID, CompanyID: conn.CompanyID, SecretRef: conn.SecretRef})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) { // somebody has changed it meanwhile
-			failures = append(failures, err)
+		failures = append(failures, err)
+	}
+	if rows, err = q.ConnectionsToTellAbout(ctx); err != nil {
+		return errors.Join(append(failures, err)...)
+	}
+	for _, row := range rows {
+		err := c.alerts.ConnectionFails(ctx, mapConnection(row), row.FailingSince.Time, row.LastError.String)
+		if err == nil {
+			err = q.ConnectionTold(ctx, sqlc.ConnectionToldParams{ID: row.ID, CompanyID: row.CompanyID})
 		}
+		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
 }

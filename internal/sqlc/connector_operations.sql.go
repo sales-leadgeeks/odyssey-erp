@@ -20,8 +20,11 @@ WITH lost AS (
 INSERT INTO connector_dead_letter_events (command_id, company_id, connection_id, command_type, correlation_id, attempts, error_message)
 SELECT o.id, o.company_id, o.connection_id, o.command_type, o.correlation_id, o.attempts, COALESCE(o.last_error, $1::text)
 FROM connector_outbox_commands o
-WHERE (o.state = 'dead_letter' OR o.id IN (SELECT id FROM lost))
-	AND NOT EXISTS (SELECT 1 FROM connector_dead_letter_events d WHERE d.command_id = o.id AND d.replayed_at IS NULL)
+WHERE o.id IN (
+	SELECT id FROM lost
+	UNION ALL
+	SELECT q.id FROM connector_outbox_commands q WHERE q.state = 'dead_letter' AND NOT EXISTS (SELECT 1 FROM connector_dead_letter_events d WHERE d.command_id = q.id AND d.replayed_at IS NULL)
+)
 ON CONFLICT (command_id) DO UPDATE SET attempts = EXCLUDED.attempts, error_message = EXCLUDED.error_message, dead_lettered_at = NOW(), alerted_at = NULL, replayed_at = NULL, updated_at = NOW()
 RETURNING command_id
 )
@@ -64,7 +67,9 @@ func (q *Queries) BuryLostCommands(ctx context.Context, problem string) ([]Conne
 }
 
 const connectionCommands = `-- name: ConnectionCommands :many
-SELECT o.id, o.command_type, o.correlation_id, o.state, o.attempts, o.created_at, o.updated_at, COALESCE(o.last_error, '')::text AS problem, COALESCE(o.answer::text, '')::text AS answer
+SELECT o.id, o.command_type, o.correlation_id, o.state, o.attempts, o.created_at, o.updated_at, COALESCE(o.last_error, '')::text AS problem, COALESCE(o.answer::text, '')::text AS answer,
+	(o.command_type <> 'payment.refund' OR EXISTS (SELECT 1 FROM payment_refunds r JOIN payment_intents i ON i.id = r.payment_intent_id
+		WHERE i.company_id = o.company_id AND i.connection_id = o.connection_id AND r.provider_reference = o.payload->>'refund_key' AND r.status IN ('PENDING', 'PROCESSING')))::boolean AS repeatable
 FROM connector_outbox_commands o
 WHERE o.connection_id = $1 AND o.company_id = $2
 ORDER BY o.state <> 'dead_letter', o.id DESC LIMIT 100
@@ -85,6 +90,7 @@ type ConnectionCommandsRow struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 	Problem       string             `json:"problem"`
 	Answer        string             `json:"answer"`
+	Repeatable    bool               `json:"repeatable"`
 }
 
 // What was sent to a provider, with what has stopped first.
@@ -107,6 +113,7 @@ func (q *Queries) ConnectionCommands(ctx context.Context, arg ConnectionCommands
 			&i.UpdatedAt,
 			&i.Problem,
 			&i.Answer,
+			&i.Repeatable,
 		); err != nil {
 			return nil, err
 		}
@@ -220,13 +227,27 @@ func (q *Queries) ConnectionNotices(ctx context.Context, arg ConnectionNoticesPa
 	return items, nil
 }
 
+const connectionTold = `-- name: ConnectionTold :exec
+UPDATE connector_connections SET told_at = NOW() WHERE id = $1 AND company_id = $2
+`
+
+type ConnectionToldParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ConnectionTold(ctx context.Context, arg ConnectionToldParams) error {
+	_, err := q.db.Exec(ctx, connectionTold, arg.ID, arg.CompanyID)
+	return err
+}
+
 const connectionsToCheck = `-- name: ConnectionsToCheck :many
-SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since FROM connector_connections
-WHERE status <> 'disabled' AND (checked_at IS NULL OR checked_at < NOW() - INTERVAL '1 hour' OR status = 'healthy' AND failing_since IS NOT NULL AND checked_at < NOW() - INTERVAL '4 minutes')
+SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since, told_at FROM connector_connections
+WHERE status <> 'disabled' AND (checked_at IS NULL OR checked_at < NOW() - INTERVAL '1 hour' OR status = 'healthy' AND failing_since IS NOT NULL AND checked_at < NOW() - INTERVAL '4 minutes' OR status <> 'healthy' AND checked_at < NOW() - INTERVAL '10 minutes')
 ORDER BY checked_at NULLS FIRST, id LIMIT 50
 `
 
-// Every hour, and again soon after the first failure.
+// Every hour, again soon after the first failure, and more often while it does not work.
 func (q *Queries) ConnectionsToCheck(ctx context.Context) ([]ConnectorConnection, error) {
 	rows, err := q.db.Query(ctx, connectionsToCheck)
 	if err != nil {
@@ -251,6 +272,48 @@ func (q *Queries) ConnectionsToCheck(ctx context.Context) ([]ConnectorConnection
 			&i.UpdatedAt,
 			&i.CheckedAt,
 			&i.FailingSince,
+			&i.ToldAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const connectionsToTellAbout = `-- name: ConnectionsToTellAbout :many
+SELECT id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since, told_at FROM connector_connections WHERE status NOT IN ('healthy', 'disabled') AND failing_since < NOW() - INTERVAL '4 minutes' AND (told_at IS NULL OR told_at < failing_since) ORDER BY id LIMIT 200
+`
+
+// Whoever has just seen that it fails has a few minutes to put it right.
+func (q *Queries) ConnectionsToTellAbout(ctx context.Context) ([]ConnectorConnection, error) {
+	rows, err := q.db.Query(ctx, connectionsToTellAbout)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConnectorConnection
+	for rows.Next() {
+		var i ConnectorConnection
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.Provider,
+			&i.Type,
+			&i.Name,
+			&i.SecretRef,
+			&i.Status,
+			&i.LastSync,
+			&i.LastError,
+			&i.TokenExpiry,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CheckedAt,
+			&i.FailingSince,
+			&i.ToldAt,
 		); err != nil {
 			return nil, err
 		}
@@ -266,11 +329,11 @@ const giveUpCommand = `-- name: GiveUpCommand :one
 WITH closed AS (
 	UPDATE connector_outbox_commands o SET state = 'failed', updated_at = NOW()
 	WHERE o.id = $1 AND o.connection_id = $2 AND o.company_id = $3 AND o.state = 'dead_letter'
-	RETURNING o.id, o.command_type, o.correlation_id
+	RETURNING o.id, o.command_type, o.correlation_id, COALESCE(o.payload->>'refund_key', '')::text AS refund_key
 ), letter AS (
 	UPDATE connector_dead_letter_events d SET replayed_at = NOW(), updated_at = NOW() FROM closed WHERE d.command_id = closed.id AND d.replayed_at IS NULL
 )
-SELECT command_type, correlation_id FROM closed
+SELECT command_type, correlation_id, refund_key FROM closed
 `
 
 type GiveUpCommandParams struct {
@@ -282,12 +345,13 @@ type GiveUpCommandParams struct {
 type GiveUpCommandRow struct {
 	CommandType   string `json:"command_type"`
 	CorrelationID string `json:"correlation_id"`
+	RefundKey     string `json:"refund_key"`
 }
 
 func (q *Queries) GiveUpCommand(ctx context.Context, arg GiveUpCommandParams) (GiveUpCommandRow, error) {
 	row := q.db.QueryRow(ctx, giveUpCommand, arg.ID, arg.ConnectionID, arg.CompanyID)
 	var i GiveUpCommandRow
-	err := row.Scan(&i.CommandType, &i.CorrelationID)
+	err := row.Scan(&i.CommandType, &i.CorrelationID, &i.RefundKey)
 	return i, err
 }
 
@@ -371,24 +435,28 @@ func (q *Queries) MapRecord(ctx context.Context, arg MapRecordParams) (int64, er
 
 const noteConnectionCheck = `-- name: NoteConnectionCheck :one
 UPDATE connector_connections SET checked_at = NOW(), last_error = NULLIF($1::text, ''),
-	status = CASE WHEN $1 = '' THEN 'healthy' WHEN failing_since IS NOT NULL THEN $2::text ELSE status END,
+	status = CASE WHEN $1 = '' THEN 'healthy' WHEN failing_since IS NOT NULL OR $2::boolean THEN $3::text ELSE status END,
 	failing_since = CASE WHEN $1 <> '' THEN COALESCE(failing_since, NOW()) END
-WHERE id = $3 AND company_id = $4 AND status <> 'disabled' AND secret_ref = $5
-RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since
+WHERE id = $4 AND company_id = $5 AND status <> 'disabled' AND secret_ref = $6
+RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since, told_at
 `
 
 type NoteConnectionCheckParams struct {
 	Problem   string `json:"problem"`
+	AtOnce    bool   `json:"at_once"`
 	Status    string `json:"status"`
 	ID        int64  `json:"id"`
 	CompanyID int64  `json:"company_id"`
 	SecretRef string `json:"secret_ref"`
 }
 
-// One failure is not the end of a connection: payments only leave through one that is healthy.
+// One failure is not the end of a connection: new batches are only paid through one that is healthy. When somebody asks, the
+// answer counts at once. It counts for the secret with which the provider was asked, and as long as nobody has switched
+// the connection off.
 func (q *Queries) NoteConnectionCheck(ctx context.Context, arg NoteConnectionCheckParams) (ConnectorConnection, error) {
 	row := q.db.QueryRow(ctx, noteConnectionCheck,
 		arg.Problem,
+		arg.AtOnce,
 		arg.Status,
 		arg.ID,
 		arg.CompanyID,
@@ -410,6 +478,7 @@ func (q *Queries) NoteConnectionCheck(ctx context.Context, arg NoteConnectionChe
 		&i.UpdatedAt,
 		&i.CheckedAt,
 		&i.FailingSince,
+		&i.ToldAt,
 	)
 	return i, err
 }
@@ -459,17 +528,16 @@ func (q *Queries) ParkedEvents(ctx context.Context, companyID int64) ([]ParkedEv
 }
 
 const parkedEventsToTell = `-- name: ParkedEventsToTell :many
-SELECT company_id, COUNT(*) AS events, MAX(id)::bigint AS latest, MIN(event_type)::text AS event_type FROM outbox_events
+SELECT company_id, ARRAY_AGG(id ORDER BY id)::bigint[] AS ids, MIN(event_type)::text AS event_type FROM outbox_events
 WHERE published_at IS NULL AND publish_attempts >= 10 AND next_attempt_at <= NOW() AND alerted_at IS NULL
 	AND NOT (aggregate_type = 'PaymentIntent' AND event_type LIKE 'payment.%')
 GROUP BY company_id
 `
 
 type ParkedEventsToTellRow struct {
-	CompanyID int64  `json:"company_id"`
-	Events    int64  `json:"events"`
-	Latest    int64  `json:"latest"`
-	EventType string `json:"event_type"`
+	CompanyID int64   `json:"company_id"`
+	Ids       []int64 `json:"ids"`
+	EventType string  `json:"event_type"`
 }
 
 func (q *Queries) ParkedEventsToTell(ctx context.Context) ([]ParkedEventsToTellRow, error) {
@@ -481,12 +549,7 @@ func (q *Queries) ParkedEventsToTell(ctx context.Context) ([]ParkedEventsToTellR
 	var items []ParkedEventsToTellRow
 	for rows.Next() {
 		var i ParkedEventsToTellRow
-		if err := rows.Scan(
-			&i.CompanyID,
-			&i.Events,
-			&i.Latest,
-			&i.EventType,
-		); err != nil {
+		if err := rows.Scan(&i.CompanyID, &i.Ids, &i.EventType); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -499,16 +562,30 @@ func (q *Queries) ParkedEventsToTell(ctx context.Context) ([]ParkedEventsToTellR
 
 const parkedEventsTold = `-- name: ParkedEventsTold :exec
 UPDATE outbox_events SET alerted_at = NOW()
-WHERE company_id = $1 AND id <= $2 AND published_at IS NULL AND publish_attempts >= 10 AND next_attempt_at <= NOW() AND alerted_at IS NULL
+WHERE company_id = $1 AND id = ANY ($2::bigint[]) AND published_at IS NULL AND publish_attempts >= 10
 `
 
 type ParkedEventsToldParams struct {
-	CompanyID int64 `json:"company_id"`
-	Latest    int64 `json:"latest"`
+	CompanyID int64   `json:"company_id"`
+	Ids       []int64 `json:"ids"`
 }
 
 func (q *Queries) ParkedEventsTold(ctx context.Context, arg ParkedEventsToldParams) error {
-	_, err := q.db.Exec(ctx, parkedEventsTold, arg.CompanyID, arg.Latest)
+	_, err := q.db.Exec(ctx, parkedEventsTold, arg.CompanyID, arg.Ids)
+	return err
+}
+
+const postponeConnectionCheck = `-- name: PostponeConnectionCheck :exec
+UPDATE connector_connections SET checked_at = NOW() WHERE id = $1 AND company_id = $2
+`
+
+type PostponeConnectionCheckParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) PostponeConnectionCheck(ctx context.Context, arg PostponeConnectionCheckParams) error {
+	_, err := q.db.Exec(ctx, postponeConnectionCheck, arg.ID, arg.CompanyID)
 	return err
 }
 
@@ -537,7 +614,7 @@ func (q *Queries) RecordToMap(ctx context.Context, arg RecordToMapParams) (int64
 }
 
 const replaceConnectionSecret = `-- name: ReplaceConnectionSecret :one
-UPDATE connector_connections SET secret_ref = $1, updated_at = NOW() WHERE id = $2 AND company_id = $3 RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since
+UPDATE connector_connections SET secret_ref = $1, updated_at = NOW() WHERE id = $2 AND company_id = $3 RETURNING id, company_id, provider, type, name, secret_ref, status, last_sync, last_error, token_expiry, created_at, updated_at, checked_at, failing_since, told_at
 `
 
 type ReplaceConnectionSecretParams struct {
@@ -564,6 +641,7 @@ func (q *Queries) ReplaceConnectionSecret(ctx context.Context, arg ReplaceConnec
 		&i.UpdatedAt,
 		&i.CheckedAt,
 		&i.FailingSince,
+		&i.ToldAt,
 	)
 	return i, err
 }
@@ -571,7 +649,9 @@ func (q *Queries) ReplaceConnectionSecret(ctx context.Context, arg ReplaceConnec
 const sendCommandAgain = `-- name: SendCommandAgain :one
 WITH sent AS (
 	UPDATE connector_outbox_commands o SET state = 'pending', attempts = 0, next_attempt = NOW(), updated_at = NOW()
-	WHERE o.id = $1 AND o.connection_id = $2 AND o.company_id = $3 AND o.state = 'dead_letter' AND o.command_type <> 'payment.refund'
+	WHERE o.id = $1 AND o.connection_id = $2 AND o.company_id = $3 AND o.state = 'dead_letter'
+		AND (o.command_type <> 'payment.refund' OR EXISTS (SELECT 1 FROM payment_refunds r JOIN payment_intents i ON i.id = r.payment_intent_id
+			WHERE i.company_id = o.company_id AND i.connection_id = o.connection_id AND r.provider_reference = o.payload->>'refund_key' AND r.status IN ('PENDING', 'PROCESSING')))
 	RETURNING o.id, o.command_type, o.correlation_id
 ), letter AS (
 	UPDATE connector_dead_letter_events d SET replayed_at = NOW(), updated_at = NOW() FROM sent WHERE d.command_id = sent.id AND d.replayed_at IS NULL
@@ -590,7 +670,8 @@ type SendCommandAgainRow struct {
 	CorrelationID string `json:"correlation_id"`
 }
 
-// A refund is asked for again where the payment is, which knows what is left of it.
+// A refund that the provider refused is no longer kept free, and another one may have been made since. One of which nobody
+// knows whether it was made still is: with the same key it is made once.
 func (q *Queries) SendCommandAgain(ctx context.Context, arg SendCommandAgainParams) (SendCommandAgainRow, error) {
 	row := q.db.QueryRow(ctx, sendCommandAgain, arg.ID, arg.ConnectionID, arg.CompanyID)
 	var i SendCommandAgainRow

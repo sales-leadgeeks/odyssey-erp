@@ -253,12 +253,12 @@ func (s *paymentAlertSink) ConnectionFails(ctx context.Context, conn connectors.
 }
 
 // EventsParked implements connectors.OperatorAlerts.
-func (s *paymentAlertSink) EventsParked(ctx context.Context, companyID, events, latest int64, eventType string) error {
+func (s *paymentAlertSink) EventsParked(ctx context.Context, companyID int64, events []int64, eventType string) error {
 	return s.tell(ctx, companyID, notifications.Message{
-		DedupeKey: fmt.Sprintf("events-parked:%d:%d", companyID, latest),
+		DedupeKey: fmt.Sprintf("events-parked:%d:%d", companyID, events[len(events)-1]),
 		Type:      notifications.TypeEventsParked,
 		Title:     "Berita antar modul berhenti / News between modules has stopped",
-		Body:      fmt.Sprintf("%s (%d)", eventType, events),
+		Body:      fmt.Sprintf("%s (%d)", eventType, len(events)),
 		URL:       shared.InCompany("/settings/integrations", companyID),
 	})
 }
@@ -577,7 +577,7 @@ func main() {
 	connectorsRegistry.Register(snapbank.Provider, snapbank.Connector{Adapter: snapbank.NewAdapter(snapbank.Options{ProviderOptions: providerOptions})})
 	connectorsRepo := connectors.NewRepository(pool)
 	financeAutomationSettings := automation.NewRepository(pool)
-	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger))
+	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger), connectors.WithOutboxWorkerVault(vault))
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
 	notificationDispatcher.SetMessaging(connectorsService)
 	recoveryMetrics := observability.NewPaymentRecoveryMetrics(nil)

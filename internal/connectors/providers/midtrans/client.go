@@ -256,5 +256,5 @@ func apiError(status int, body []byte) error {
 	if message == "" {
 		message = "provider request failed"
 	}
-	return fmt.Errorf("midtrans API error (status %d): %s", status, shared.CleanText(message, 500))
+	return connectors.Refused(status, fmt.Errorf("midtrans API error (status %d): %s", status, shared.CleanText(message, 500)))
 }

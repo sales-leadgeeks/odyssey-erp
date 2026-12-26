@@ -1,6 +1,8 @@
 -- name: ConnectionCommands :many
 -- What was sent to a provider, with what has stopped first.
-SELECT o.id, o.command_type, o.correlation_id, o.state, o.attempts, o.created_at, o.updated_at, COALESCE(o.last_error, '')::text AS problem, COALESCE(o.answer::text, '')::text AS answer
+SELECT o.id, o.command_type, o.correlation_id, o.state, o.attempts, o.created_at, o.updated_at, COALESCE(o.last_error, '')::text AS problem, COALESCE(o.answer::text, '')::text AS answer,
+	(o.command_type <> 'payment.refund' OR EXISTS (SELECT 1 FROM payment_refunds r JOIN payment_intents i ON i.id = r.payment_intent_id
+		WHERE i.company_id = o.company_id AND i.connection_id = o.connection_id AND r.provider_reference = o.payload->>'refund_key' AND r.status IN ('PENDING', 'PROCESSING')))::boolean AS repeatable
 FROM connector_outbox_commands o
 WHERE o.connection_id = @connection_id AND o.company_id = @company_id
 ORDER BY o.state <> 'dead_letter', o.id DESC LIMIT 100;
@@ -43,10 +45,13 @@ DELETE FROM connector_object_mappings WHERE id = @id AND connection_id = @connec
 RETURNING local_entity_type, local_entity_id, remote_entity_id;
 
 -- name: SendCommandAgain :one
--- A refund is asked for again where the payment is, which knows what is left of it.
+-- A refund that the provider refused is no longer kept free, and another one may have been made since. One of which nobody
+-- knows whether it was made still is: with the same key it is made once.
 WITH sent AS (
 	UPDATE connector_outbox_commands o SET state = 'pending', attempts = 0, next_attempt = NOW(), updated_at = NOW()
-	WHERE o.id = @id AND o.connection_id = @connection_id AND o.company_id = @company_id AND o.state = 'dead_letter' AND o.command_type <> 'payment.refund'
+	WHERE o.id = @id AND o.connection_id = @connection_id AND o.company_id = @company_id AND o.state = 'dead_letter'
+		AND (o.command_type <> 'payment.refund' OR EXISTS (SELECT 1 FROM payment_refunds r JOIN payment_intents i ON i.id = r.payment_intent_id
+			WHERE i.company_id = o.company_id AND i.connection_id = o.connection_id AND r.provider_reference = o.payload->>'refund_key' AND r.status IN ('PENDING', 'PROCESSING')))
 	RETURNING o.id, o.command_type, o.correlation_id
 ), letter AS (
 	UPDATE connector_dead_letter_events d SET replayed_at = NOW(), updated_at = NOW() FROM sent WHERE d.command_id = sent.id AND d.replayed_at IS NULL
@@ -57,11 +62,11 @@ SELECT command_type, correlation_id FROM sent;
 WITH closed AS (
 	UPDATE connector_outbox_commands o SET state = 'failed', updated_at = NOW()
 	WHERE o.id = @id AND o.connection_id = @connection_id AND o.company_id = @company_id AND o.state = 'dead_letter'
-	RETURNING o.id, o.command_type, o.correlation_id
+	RETURNING o.id, o.command_type, o.correlation_id, COALESCE(o.payload->>'refund_key', '')::text AS refund_key
 ), letter AS (
 	UPDATE connector_dead_letter_events d SET replayed_at = NOW(), updated_at = NOW() FROM closed WHERE d.command_id = closed.id AND d.replayed_at IS NULL
 )
-SELECT command_type, correlation_id FROM closed;
+SELECT command_type, correlation_id, refund_key FROM closed;
 
 -- name: BuryLostCommands :many
 -- Commands of which nobody was told: the program stopped during the last attempt, or before it wrote down how that ended.
@@ -73,8 +78,11 @@ WITH lost AS (
 INSERT INTO connector_dead_letter_events (command_id, company_id, connection_id, command_type, correlation_id, attempts, error_message)
 SELECT o.id, o.company_id, o.connection_id, o.command_type, o.correlation_id, o.attempts, COALESCE(o.last_error, @problem::text)
 FROM connector_outbox_commands o
-WHERE (o.state = 'dead_letter' OR o.id IN (SELECT id FROM lost))
-	AND NOT EXISTS (SELECT 1 FROM connector_dead_letter_events d WHERE d.command_id = o.id AND d.replayed_at IS NULL)
+WHERE o.id IN (
+	SELECT id FROM lost
+	UNION ALL
+	SELECT q.id FROM connector_outbox_commands q WHERE q.state = 'dead_letter' AND NOT EXISTS (SELECT 1 FROM connector_dead_letter_events d WHERE d.command_id = q.id AND d.replayed_at IS NULL)
+)
 ON CONFLICT (command_id) DO UPDATE SET attempts = EXCLUDED.attempts, error_message = EXCLUDED.error_message, dead_lettered_at = NOW(), alerted_at = NULL, replayed_at = NULL, updated_at = NOW()
 RETURNING command_id
 )
@@ -84,18 +92,30 @@ SELECT o.* FROM connector_outbox_commands o JOIN letters l ON l.command_id = o.i
 UPDATE connector_connections SET secret_ref = @secret_ref, updated_at = NOW() WHERE id = @id AND company_id = @company_id RETURNING *;
 
 -- name: ConnectionsToCheck :many
--- Every hour, and again soon after the first failure.
+-- Every hour, again soon after the first failure, and more often while it does not work.
 SELECT * FROM connector_connections
-WHERE status <> 'disabled' AND (checked_at IS NULL OR checked_at < NOW() - INTERVAL '1 hour' OR status = 'healthy' AND failing_since IS NOT NULL AND checked_at < NOW() - INTERVAL '4 minutes')
+WHERE status <> 'disabled' AND (checked_at IS NULL OR checked_at < NOW() - INTERVAL '1 hour' OR status = 'healthy' AND failing_since IS NOT NULL AND checked_at < NOW() - INTERVAL '4 minutes' OR status <> 'healthy' AND checked_at < NOW() - INTERVAL '10 minutes')
 ORDER BY checked_at NULLS FIRST, id LIMIT 50;
 
 -- name: NoteConnectionCheck :one
--- One failure is not the end of a connection: payments only leave through one that is healthy.
+-- One failure is not the end of a connection: new batches are only paid through one that is healthy. When somebody asks, the
+-- answer counts at once. It counts for the secret with which the provider was asked, and as long as nobody has switched
+-- the connection off.
 UPDATE connector_connections SET checked_at = NOW(), last_error = NULLIF(@problem::text, ''),
-	status = CASE WHEN @problem = '' THEN 'healthy' WHEN failing_since IS NOT NULL THEN @status::text ELSE status END,
+	status = CASE WHEN @problem = '' THEN 'healthy' WHEN failing_since IS NOT NULL OR @at_once::boolean THEN @status::text ELSE status END,
 	failing_since = CASE WHEN @problem <> '' THEN COALESCE(failing_since, NOW()) END
 WHERE id = @id AND company_id = @company_id AND status <> 'disabled' AND secret_ref = @secret_ref
 RETURNING *;
+
+-- name: PostponeConnectionCheck :exec
+UPDATE connector_connections SET checked_at = NOW() WHERE id = @id AND company_id = @company_id;
+
+-- name: ConnectionsToTellAbout :many
+-- Whoever has just seen that it fails has a few minutes to put it right.
+SELECT * FROM connector_connections WHERE status NOT IN ('healthy', 'disabled') AND failing_since < NOW() - INTERVAL '4 minutes' AND (told_at IS NULL OR told_at < failing_since) ORDER BY id LIMIT 200;
+
+-- name: ConnectionTold :exec
+UPDATE connector_connections SET told_at = NOW() WHERE id = @id AND company_id = @company_id;
 
 -- name: ParkedEvents :many
 -- News between modules that could not be handled. Those of payments have a page of their own.
@@ -118,11 +138,11 @@ WHERE id = @id AND company_id = @company_id AND published_at IS NULL AND publish
 RETURNING event_type, aggregate_type, aggregate_id;
 
 -- name: ParkedEventsToTell :many
-SELECT company_id, COUNT(*) AS events, MAX(id)::bigint AS latest, MIN(event_type)::text AS event_type FROM outbox_events
+SELECT company_id, ARRAY_AGG(id ORDER BY id)::bigint[] AS ids, MIN(event_type)::text AS event_type FROM outbox_events
 WHERE published_at IS NULL AND publish_attempts >= 10 AND next_attempt_at <= NOW() AND alerted_at IS NULL
 	AND NOT (aggregate_type = 'PaymentIntent' AND event_type LIKE 'payment.%')
 GROUP BY company_id;
 
 -- name: ParkedEventsTold :exec
 UPDATE outbox_events SET alerted_at = NOW()
-WHERE company_id = @company_id AND id <= @latest AND published_at IS NULL AND publish_attempts >= 10 AND next_attempt_at <= NOW() AND alerted_at IS NULL;
+WHERE company_id = @company_id AND id = ANY (@ids::bigint[]) AND published_at IS NULL AND publish_attempts >= 10;

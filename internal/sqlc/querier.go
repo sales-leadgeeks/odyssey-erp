@@ -117,8 +117,11 @@ type Querier interface {
 	ConnectionMappings(ctx context.Context, arg ConnectionMappingsParams) ([]ConnectionMappingsRow, error)
 	ConnectionNotices(ctx context.Context, arg ConnectionNoticesParams) ([]ConnectionNoticesRow, error)
 	ConnectionOfBankFeed(ctx context.Context, arg ConnectionOfBankFeedParams) (int64, error)
-	// Every hour, and again soon after the first failure.
+	ConnectionTold(ctx context.Context, arg ConnectionToldParams) error
+	// Every hour, again soon after the first failure, and more often while it does not work.
 	ConnectionsToCheck(ctx context.Context) ([]ConnectorConnection, error)
+	// Whoever has just seen that it fails has a few minutes to put it right.
+	ConnectionsToTellAbout(ctx context.Context) ([]ConnectorConnection, error)
 	// What the companies of a statement have in each group account, debit less credit, in their
 	// own currency. Without from_date it is the balance on to_date. An entry between companies,
 	// such as an elimination, counts only when all of them are in the statement.
@@ -954,7 +957,9 @@ type Querier interface {
 	NextQMSDocumentSequence(ctx context.Context, arg NextQMSDocumentSequenceParams) (int64, error)
 	// WO-<year>-<number>
 	NextWorkOrderNumber(ctx context.Context, companyID int64) (string, error)
-	// One failure is not the end of a connection: payments only leave through one that is healthy.
+	// One failure is not the end of a connection: new batches are only paid through one that is healthy. When somebody asks, the
+	// answer counts at once. It counts for the secret with which the provider was asked, and as long as nobody has switched
+	// the connection off.
 	NoteConnectionCheck(ctx context.Context, arg NoteConnectionCheckParams) (ConnectorConnection, error)
 	OpenBankFeed(ctx context.Context, arg OpenBankFeedParams) (int64, error)
 	// Quantity reserved on each line of the sales order by open delivery orders
@@ -1000,6 +1005,7 @@ type Querier interface {
 	PostAdjustmentHeader(ctx context.Context, arg PostAdjustmentHeaderParams) (int64, error)
 	PostGRNHeader(ctx context.Context, arg PostGRNHeaderParams) (int64, error)
 	PostStockTakeHeader(ctx context.Context, arg PostStockTakeHeaderParams) (int64, error)
+	PostponeConnectionCheck(ctx context.Context, arg PostponeConnectionCheckParams) error
 	// A product with no company is shared by every company.
 	ProductVisibleToCompany(ctx context.Context, arg ProductVisibleToCompanyParams) (bool, error)
 	// What a release before 000161 booked for a receipt before posting it failed:
@@ -1067,7 +1073,8 @@ type Querier interface {
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
 	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)
-	// A refund is asked for again where the payment is, which knows what is left of it.
+	// A refund that the provider refused is no longer kept free, and another one may have been made since. One of which nobody
+	// knows whether it was made still is: with the same key it is made once.
 	SendCommandAgain(ctx context.Context, arg SendCommandAgainParams) (SendCommandAgainRow, error)
 	SerialsByNumber(ctx context.Context, arg SerialsByNumberParams) ([]SerialsByNumberRow, error)
 	SerialsFound(ctx context.Context, arg SerialsFoundParams) error

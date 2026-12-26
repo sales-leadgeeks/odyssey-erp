@@ -26,6 +26,7 @@ const (
 	PaymentIssueUnexpectedNews = "UNEXPECTED_NEWS" // money moved in a way that does not fit
 	PaymentIssueDisputed       = "DISPUTED"
 	PaymentIssueRefundFailed   = "REFUND_FAILED"
+	PaymentIssueRefundUnknown  = "REFUND_UNKNOWN" // whether the provider has made it
 	PaymentIssueNotBooked      = "NOT_BOOKED"
 )
 
