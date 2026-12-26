@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/categories"
 	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/suppliers"
+	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -51,6 +53,7 @@ type ownedLookup struct {
 	prepare     string // what else the record needs, and keeps
 	call        func(ctx context.Context, company, id int64) error
 	changes     bool   // the record
+	missing     error  // what another company is told, when it could fail for other reasons as well
 	silent      string // why it is no error that nothing has changed
 }
 
@@ -113,6 +116,9 @@ func TestRealisticRecordsAreFoundInTheirCompanyOnly(t *testing.T) {
 				return
 			}
 			require.Error(t, err, "another company finds the record")
+			if c.missing != nil {
+				require.ErrorIs(t, err, c.missing)
+			}
 			if c.changes {
 				return
 			}
@@ -139,6 +145,7 @@ func ownedLookups(pool *pgxpool.Pool) []ownedLookup {
 		receivableLookups(pool),
 		taxLookups(pool),
 		moneyLookups(pool),
+		payrollLookups(pool),
 	} {
 		all = append(all, module...)
 	}
@@ -587,6 +594,56 @@ func moneyLookups(pool *pgxpool.Pool) []ownedLookup {
 		}},
 		{name: "free money at a supplier", table: "ap_payments", where: "id IN (SELECT id FROM payment_credits WHERE side = 'ap')", call: func(ctx context.Context, company, id int64) error {
 			_, err := free.Detail(ctx, credits.Payable, company, id)
+			return err
+		}},
+	}
+}
+
+func payrollLookups(pool *pgxpool.Pool) []ownedLookup {
+	r := payroll.NewRepository(pool)
+	const (
+		draft = `WITH period AS (INSERT INTO payroll_periods(company_id, code, starts_on, ends_on, pay_date) SELECT company_id, 'SUITE' || gen_random_uuid(), DATE '2019-01-01', DATE '2019-01-31', DATE '2019-01-25' FROM payroll_runs ORDER BY id LIMIT 1 RETURNING id, company_id)
+			INSERT INTO payroll_runs(run_uuid, company_id, period_id, tax_rule_version_id, bpjs_rule_version_id, company_policy_id, status, created_by) SELECT gen_random_uuid(), p.company_id, p.id, o.tax_rule_version_id, o.bpjs_rule_version_id, o.company_policy_id, '%s', 1 FROM period p, (SELECT * FROM payroll_runs ORDER BY id LIMIT 1) o`
+		paid = "status = 'POSTED'"
+	)
+	return []ownedLookup{
+		{name: "payroll", table: "payroll_runs", call: found(r.GetRun)},
+		{name: "payroll with its lines", table: "payroll_runs", call: func(ctx context.Context, company, id int64) error {
+			_, err := r.Detail(ctx, company, id, "")
+			return err
+		}},
+		{name: "payments of a payroll", table: "payroll_runs", where: paid, call: func(ctx context.Context, company, id int64) error {
+			lines, err := r.PaymentInstructions(ctx, company, id)
+			if err == nil && len(lines) == 0 {
+				return pgx.ErrNoRows
+			}
+			return err
+		}},
+		{name: "payslip", table: "payroll_runs", where: paid, call: func(ctx context.Context, company, id int64) error {
+			var slip int64
+			if err := pool.QueryRow(ctx, `SELECT MIN(s.id) FROM payroll_payslips s JOIN payroll_run_lines l ON l.id = s.run_line_id WHERE l.run_id = $1`, id).Scan(&slip); err != nil {
+				return err
+			}
+			if _, err := r.Payslip(ctx, company, slip, 1, true); errors.Is(err, payroll.ErrUnauthorized) {
+				return err
+			}
+			return nil // the figures of the demo data are not complete
+		}},
+		{name: "payroll calculated", table: "payroll_runs", where: "status = 'DRAFT'", insert: fmt.Sprintf(draft, "DRAFT"), changes: true, missing: pgx.ErrNoRows, call: func(ctx context.Context, company, id int64) error {
+			_, err := r.Calculate(ctx, company, id)
+			return err
+		}},
+		{name: "payroll discarded", table: "payroll_runs", where: "status = 'DRAFT'", insert: fmt.Sprintf(draft, "DRAFT"), changes: true, missing: pgx.ErrNoRows, call: func(ctx context.Context, company, id int64) error {
+			return r.Discard(ctx, company, id, 1)
+		}},
+		{name: "payroll submitted", table: "payroll_runs", where: "status = 'DRAFT'", insert: fmt.Sprintf(draft, "DRAFT"), changes: true, missing: pgx.ErrNoRows, call: func(ctx context.Context, company, id int64) error {
+			return r.Submit(ctx, company, id, "", func(pgx.Tx, payroll.Run) (int64, error) { return 0, nil })
+		}},
+		{name: "payroll rejected", table: "payroll_runs", where: "status = 'APPROVAL'", insert: fmt.Sprintf(draft, "APPROVAL"), changes: true, call: func(ctx context.Context, company, id int64) error {
+			return r.ResetRejected(ctx, company, id, 1, "suite")
+		}},
+		{name: "payroll posted", table: "payroll_runs", where: "status = 'APPROVAL'", insert: fmt.Sprintf(draft, "APPROVAL"), changes: true, missing: pgx.ErrNoRows, call: func(ctx context.Context, company, id int64) error {
+			_, _, err := r.Post(ctx, company, id, func(pgx.Tx, payroll.Posting) (int64, error) { return 0, errors.New("suite") })
 			return err
 		}},
 	}

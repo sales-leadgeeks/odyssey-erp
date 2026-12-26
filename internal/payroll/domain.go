@@ -78,26 +78,27 @@ type Posting struct {
 	PeriodID int64
 }
 
+// Store keeps runs. One of another company is not found: pgx.ErrNoRows.
 type Store interface {
 	CreateDraft(context.Context, int64, int64, int64) (Run, error)
-	Calculate(context.Context, int64) (Run, error)
-	GetRun(context.Context, int64) (Run, error)
+	Calculate(ctx context.Context, companyID, runID int64) (Run, error)
+	GetRun(ctx context.Context, companyID, runID int64) (Run, error)
 	ListRuns(context.Context, int64) ([]Run, error)
 	// Submit moves a draft run on together with the request that submit makes on
 	// the same transaction.
-	Submit(ctx context.Context, runID int64, seen string, submit func(pgx.Tx, Run) (requestID int64, err error)) error
-	Discard(ctx context.Context, runID, actorID int64) error
-	ResetRejected(context.Context, int64, int64, string) error
+	Submit(ctx context.Context, companyID, runID int64, seen string, submit func(pgx.Tx, Run) (requestID int64, err error)) error
+	Discard(ctx context.Context, companyID, runID, actorID int64) error
+	ResetRejected(ctx context.Context, companyID, runID, actorID int64, note string) error
 	// Post posts an approved run with the journal that is made on the same transaction. A
 	// run that is posted already is returned without its payslips.
-	Post(ctx context.Context, runID int64, journal func(pgx.Tx, Posting) (entryID int64, err error)) (Run, []RunLine, error)
+	Post(ctx context.Context, companyID, runID int64, journal func(pgx.Tx, Posting) (entryID int64, err error)) (Run, []RunLine, error)
 	Pay(ctx context.Context, companyID, actorID, runID, bankAccountID int64, day time.Time, ledger JournalPoster) error
 	UndoPayment(ctx context.Context, companyID, actorID, runID int64, reason string, ledger JournalPoster) error
 	BackToDraft(ctx context.Context, companyID, actorID, runID int64, reason string) error
 	Reverse(ctx context.Context, companyID, actorID, runID int64, reason string, ledger JournalPoster) error
 	PendingPayslips(context.Context, int64) ([]RunLine, error)
-	Payslip(context.Context, int64, int64, bool) (RunLine, error)
-	PaymentInstructions(context.Context, int64) ([]PaymentInstruction, error)
+	Payslip(ctx context.Context, companyID, payslipID, actorID int64, payrollStaff bool) (RunLine, error)
+	PaymentInstructions(ctx context.Context, companyID, runID int64) ([]PaymentInstruction, error)
 }
 
 type ApprovalEngine interface {

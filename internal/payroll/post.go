@@ -47,7 +47,7 @@ func (r *Repository) CreateDraft(ctx context.Context, companyID, periodID, actor
 	if err != nil {
 		return Run{}, err
 	}
-	return r.GetRun(ctx, id)
+	return r.GetRun(ctx, companyID, id)
 }
 
 func record(ctx context.Context, tx pgx.Tx, companyID, actorID int64, action, entity string, id int64, meta map[string]any) error {
@@ -55,12 +55,12 @@ func record(ctx context.Context, tx pgx.Tx, companyID, actorID int64, action, en
 }
 
 // Discard deletes a draft. One that was rejected stays, with the reason.
-func (r *Repository) Discard(ctx context.Context, runID, actorID int64) error {
+func (r *Repository) Discard(ctx context.Context, companyID, runID, actorID int64) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if err := lockDraft(ctx, tx, runID); err != nil {
+		if err := lockDraft(ctx, tx, companyID, runID); err != nil {
 			return err
 		}
-		run, err := getRun(ctx, tx, runID)
+		run, err := getRun(ctx, tx, companyID, runID)
 		if err != nil {
 			return err
 		}
@@ -84,13 +84,13 @@ func (r *Repository) Discard(ctx context.Context, runID, actorID int64) error {
 // Submit implements Store. The run is locked first, so that pressing twice makes
 // one request, and calculated once more. It is submitted only if that gives the figures that whoever
 // submits it has seen: seen is what the page said of them.
-func (r *Repository) Submit(ctx context.Context, runID int64, seen string, submit func(pgx.Tx, Run) (int64, error)) error {
+func (r *Repository) Submit(ctx context.Context, companyID, runID int64, seen string, submit func(pgx.Tx, Run) (int64, error)) error {
 	changed := false
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if err := lockDraft(ctx, tx, runID); err != nil {
+		if err := lockDraft(ctx, tx, companyID, runID); err != nil {
 			return err
 		}
-		if err := calculate(ctx, tx, runID); err != nil {
+		if err := calculate(ctx, tx, companyID, runID); err != nil {
 			return err
 		}
 		now, err := figures(ctx, tx, runID)
@@ -100,7 +100,7 @@ func (r *Repository) Submit(ctx context.Context, runID int64, seen string, submi
 		if changed = now != seen; changed {
 			return nil // the new figures are kept
 		}
-		run, err := getRun(ctx, tx, runID)
+		run, err := getRun(ctx, tx, companyID, runID)
 		if err != nil {
 			return err
 		}
@@ -145,17 +145,17 @@ func accounting(ctx context.Context, q rowQuerier, run Run) (m AccountMappings, 
 
 // Post implements Store. Journal, status, bank batch and payslips are one transaction: half
 // of them would leave a run that nobody can finish.
-func (r *Repository) Post(ctx context.Context, runID int64, journal func(pgx.Tx, Posting) (int64, error)) (Run, []RunLine, error) {
+func (r *Repository) Post(ctx context.Context, companyID, runID int64, journal func(pgx.Tx, Posting) (int64, error)) (Run, []RunLine, error) {
 	var lines []RunLine
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM payroll_runs WHERE id=$1 FOR UPDATE`, runID).Scan(&status); err != nil || status == StatusPosted {
+		if err := tx.QueryRow(ctx, `SELECT status FROM payroll_runs WHERE id=$1 AND company_id=$2 FOR UPDATE`, runID, companyID).Scan(&status); err != nil || status == StatusPosted {
 			return err
 		}
 		if status != StatusApproval {
 			return ErrInvalidState
 		}
-		run, err := getRun(ctx, tx, runID)
+		run, err := getRun(ctx, tx, companyID, runID)
 		if err != nil {
 			return err
 		}
@@ -200,7 +200,7 @@ func (r *Repository) Post(ctx context.Context, runID int64, journal func(pgx.Tx,
 	if err != nil {
 		return Run{}, nil, err
 	}
-	run, err := r.GetRun(ctx, runID)
+	run, err := r.GetRun(ctx, companyID, runID)
 	return run, lines, err
 }
 

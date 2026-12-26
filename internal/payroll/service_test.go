@@ -29,11 +29,18 @@ type storeFake struct {
 }
 
 func (s *storeFake) CreateDraft(context.Context, int64, int64, int64) (Run, error) { return s.run, nil }
-func (s *storeFake) Calculate(context.Context, int64) (Run, error)                 { return s.run, nil }
-func (s *storeFake) GetRun(context.Context, int64) (Run, error)                    { return s.run, nil }
-func (s *storeFake) ListRuns(context.Context, int64) ([]Run, error)                { return []Run{s.run}, nil }
-func (s *storeFake) Discard(context.Context, int64, int64) error                   { return nil }
-func (s *storeFake) Submit(_ context.Context, _ int64, _ string, submit func(pgx.Tx, Run) (int64, error)) error {
+func (s *storeFake) Calculate(ctx context.Context, companyID, _ int64) (Run, error) {
+	return s.GetRun(ctx, companyID, 0)
+}
+func (s *storeFake) GetRun(_ context.Context, companyID, _ int64) (Run, error) {
+	if s.run.CompanyID != companyID {
+		return Run{}, pgx.ErrNoRows
+	}
+	return s.run, nil
+}
+func (s *storeFake) ListRuns(context.Context, int64) ([]Run, error)     { return []Run{s.run}, nil }
+func (s *storeFake) Discard(context.Context, int64, int64, int64) error { return nil }
+func (s *storeFake) Submit(_ context.Context, _, _ int64, _ string, submit func(pgx.Tx, Run) (int64, error)) error {
 	id, err := submit(nil, s.run)
 	if err != nil {
 		return err
@@ -42,12 +49,12 @@ func (s *storeFake) Submit(_ context.Context, _ int64, _ string, submit func(pgx
 	s.run.Status = StatusApproval
 	return nil
 }
-func (s *storeFake) ResetRejected(_ context.Context, _ int64, actorID int64, note string) error {
+func (s *storeFake) ResetRejected(_ context.Context, _, _, actorID int64, note string) error {
 	s.run.Status = StatusDraft
 	s.rejectedBy, s.rejectNote = actorID, note
 	return nil
 }
-func (s *storeFake) Post(_ context.Context, _ int64, journal func(pgx.Tx, Posting) (int64, error)) (Run, []RunLine, error) {
+func (s *storeFake) Post(_ context.Context, _, _ int64, journal func(pgx.Tx, Posting) (int64, error)) (Run, []RunLine, error) {
 	if s.run.Status == StatusPosted {
 		return s.run, nil, nil
 	}
@@ -77,11 +84,11 @@ func (s *storeFake) Reverse(context.Context, int64, int64, int64, string, Journa
 	return nil
 }
 func (s *storeFake) PendingPayslips(context.Context, int64) ([]RunLine, error) { return s.lines, nil }
-func (s *storeFake) Payslip(_ context.Context, _ int64, actorID int64, staff bool) (RunLine, error) {
+func (s *storeFake) Payslip(_ context.Context, _, _, actorID int64, staff bool) (RunLine, error) {
 	s.payslipActor, s.payslipStaff = actorID, staff
 	return s.payslipLine, s.payslipErr
 }
-func (s *storeFake) PaymentInstructions(context.Context, int64) ([]PaymentInstruction, error) {
+func (s *storeFake) PaymentInstructions(context.Context, int64, int64) ([]PaymentInstruction, error) {
 	return s.payments, nil
 }
 
@@ -137,14 +144,14 @@ func TestPayrollApprovalAndRepeatedPostIdempotency(t *testing.T) {
 	store := &storeFake{run: Run{ID: 7, CompanyID: 1, PeriodID: 2, RunUUID: runUUID, Status: StatusDraft, Gross: 10000000, PeriodCode: "2026-07", PayDate: time.Date(2026, 7, 25, 0, 0, 0, 0, time.UTC)}}
 	ledger := &ledgerFake{}
 	service := NewService(store, approvalFake{}, ledger, nil)
-	run, err := service.Submit(context.Background(), 7, 3, "seen")
+	run, err := service.Submit(context.Background(), 1, 7, 3, "seen")
 	require.NoError(t, err)
 	require.Equal(t, StatusApproval, run.Status)
 	require.Equal(t, int64(44), store.approvalID)
-	run, err = service.Post(context.Background(), 7, 3)
+	run, err = service.Post(context.Background(), 1, 7, 3)
 	require.NoError(t, err)
 	require.Equal(t, StatusPosted, run.Status)
-	_, err = service.Post(context.Background(), 7, 3)
+	_, err = service.Post(context.Background(), 1, 7, 3)
 	require.NoError(t, err)
 	require.Equal(t, 1, ledger.calls)
 	require.Equal(t, 1, store.posted)
@@ -157,12 +164,12 @@ func TestPayrollApprovalAndPostingRecordActors(t *testing.T) {
 	approval := &approvalCapture{}
 	ledger := &ledgerFake{}
 	service := NewService(store, approval, ledger, nil)
-	_, err := service.Submit(context.Background(), 7, 55, "seen")
+	_, err := service.Submit(context.Background(), 1, 7, 55, "seen")
 	require.NoError(t, err)
 	require.Equal(t, int64(55), approval.submission.RequesterID)
 	require.Equal(t, "PAYROLL", approval.submission.Module)
 	require.Equal(t, float64(10000000), approval.submission.Amount)
-	_, err = service.Post(context.Background(), 7, 77)
+	_, err = service.Post(context.Background(), 1, 7, 77)
 	require.NoError(t, err)
 	require.Equal(t, int64(77), ledger.input.PostedBy)
 }
@@ -170,7 +177,7 @@ func TestPayrollApprovalAndPostingRecordActors(t *testing.T) {
 func TestPayrollJournalIsBalanced(t *testing.T) {
 	store := &storeFake{run: Run{ID: 7, CompanyID: 1, RunUUID: uuid.New(), Status: StatusApproval, PeriodCode: "P", PayDate: time.Now()}}
 	ledger := &ledgerFake{}
-	_, err := NewService(store, nil, ledger, nil).Post(context.Background(), 7, 3)
+	_, err := NewService(store, nil, ledger, nil).Post(context.Background(), 1, 7, 3)
 	require.NoError(t, err)
 	var debit, credit float64
 	for _, line := range ledger.input.Lines {
@@ -191,7 +198,7 @@ func TestPayrollJournalBalancesEachDepartmentAndCostCenter(t *testing.T) {
 		},
 	}
 	ledger := &ledgerFake{}
-	_, err := NewService(store, nil, ledger, nil).Post(context.Background(), 7, 3)
+	_, err := NewService(store, nil, ledger, nil).Post(context.Background(), 1, 7, 3)
 	require.NoError(t, err)
 	require.Len(t, ledger.input.Lines, 10)
 	for groupIndex, group := range store.groups {
@@ -211,7 +218,7 @@ func TestPostedPayslipEnqueueCanBeRetried(t *testing.T) {
 	store := &storeFake{run: Run{ID: 7, CompanyID: 1, RunUUID: uuid.New(), Status: StatusApproval, PeriodCode: "P", PayDate: time.Now()}, lines: []RunLine{{PayslipID: 9}, {PayslipID: 10}}}
 	delivery := &deliveryFake{failAt: 1}
 	service := NewService(store, nil, &ledgerFake{}, delivery)
-	_, err := service.Post(context.Background(), 7, 3)
+	_, err := service.Post(context.Background(), 1, 7, 3)
 	require.NoError(t, err)
 	require.Equal(t, StatusPosted, store.run.Status)
 	require.Equal(t, 2, delivery.calls)
@@ -219,46 +226,47 @@ func TestPostedPayslipEnqueueCanBeRetried(t *testing.T) {
 
 func TestRejectedApprovalPersistsActorAndNote(t *testing.T) {
 	current := int64(44)
-	store := &storeFake{run: Run{ID: 7, Status: StatusApproval, ApprovalRequestID: &current}}
+	company := int64(1)
+	store := &storeFake{run: Run{ID: 7, CompanyID: 1, Status: StatusApproval, ApprovalRequestID: &current}}
 	service := NewService(store, nil, nil, nil)
 	// A decision about figures that have been submitted again since.
-	require.NoError(t, service.FinalizeApproval(context.Background(), approvals.Request{ID: 43, DocumentID: 7}, approvals.StatusRejected, 12, "old"))
+	require.NoError(t, service.FinalizeApproval(context.Background(), approvals.Request{ID: 43, DocumentID: 7, CompanyID: &company}, approvals.StatusRejected, 12, "old"))
 	require.Zero(t, store.rejectedBy)
-	require.ErrorIs(t, service.FinalizeApproval(context.Background(), approvals.Request{ID: 43, DocumentID: 7}, approvals.StatusApproved, 12, "old"), ErrInvalidState)
-	err := service.FinalizeApproval(context.Background(), approvals.Request{ID: 44, DocumentID: 7}, approvals.StatusRejected, 12, "incorrect allowance")
+	require.ErrorIs(t, service.FinalizeApproval(context.Background(), approvals.Request{ID: 43, DocumentID: 7, CompanyID: &company}, approvals.StatusApproved, 12, "old"), ErrInvalidState)
+	err := service.FinalizeApproval(context.Background(), approvals.Request{ID: 44, DocumentID: 7, CompanyID: &company}, approvals.StatusRejected, 12, "incorrect allowance")
 	require.NoError(t, err)
 	require.Equal(t, int64(12), store.rejectedBy)
 	require.Equal(t, "incorrect allowance", store.rejectNote)
 }
 
 func TestBankCSVRequiresPostedRunAndConcealsNoEmployeeData(t *testing.T) {
-	store := &storeFake{run: Run{ID: 7, Status: StatusPosted}, payments: []PaymentInstruction{{
+	store := &storeFake{run: Run{ID: 7, CompanyID: 1, Status: StatusPosted}, payments: []PaymentInstruction{{
 		EmployeeNumber: "E-01", EmployeeName: "Ayu", BankCode: "BCA", AccountNumber: "123", AccountName: "Ayu", Amount: 9000000,
 	}}}
-	data, err := NewService(store, nil, nil, nil).BankCSV(context.Background(), 7)
+	data, err := NewService(store, nil, nil, nil).BankCSV(context.Background(), 1, 7)
 	require.NoError(t, err)
 	require.Contains(t, string(data), "employee_number,employee_name,bank_code,account_number,account_name,amount,currency")
 	require.Contains(t, string(data), "E-01,Ayu,BCA,123,Ayu,9000000,IDR")
 
 	store.run.Status = StatusApproval
-	_, err = NewService(store, nil, nil, nil).BankCSV(context.Background(), 7)
+	_, err = NewService(store, nil, nil, nil).BankCSV(context.Background(), 1, 7)
 	require.ErrorIs(t, err, ErrInvalidState)
 
 	store.run.Status = StatusPosted
 	store.payments[0].AccountNumber = ""
-	_, err = NewService(store, nil, nil, nil).BankCSV(context.Background(), 7)
+	_, err = NewService(store, nil, nil, nil).BankCSV(context.Background(), 1, 7)
 	require.ErrorIs(t, err, ErrConfiguration)
 }
 
 func TestPayslipAccessPassesActorAndStaffScopeToStore(t *testing.T) {
 	store := &storeFake{payslipLine: RunLine{EmployeeID: 8}}
-	line, err := NewService(store, nil, nil, nil).Payslip(context.Background(), 5, 42, false)
+	line, err := NewService(store, nil, nil, nil).Payslip(context.Background(), 1, 5, 42, false)
 	require.NoError(t, err)
 	require.Equal(t, int64(8), line.EmployeeID)
 	require.Equal(t, int64(42), store.payslipActor)
 	require.False(t, store.payslipStaff)
 
-	_, err = NewService(store, nil, nil, nil).Payslip(context.Background(), 5, 99, true)
+	_, err = NewService(store, nil, nil, nil).Payslip(context.Background(), 1, 5, 99, true)
 	require.NoError(t, err)
 	require.Equal(t, int64(99), store.payslipActor)
 	require.True(t, store.payslipStaff)
@@ -270,4 +278,15 @@ func TestPayslipOutboxContinuesAfterFailure(t *testing.T) {
 	err := NewOutboxDispatcher(store, delivery).DispatchPending(context.Background())
 	require.Error(t, err)
 	require.Equal(t, 2, delivery.calls)
+}
+
+func TestAnApprovalFindsTheRunOfItsCompany(t *testing.T) {
+	current, other := int64(44), int64(2)
+	store := &storeFake{run: Run{ID: 7, CompanyID: 1, Status: StatusApproval, ApprovalRequestID: &current}}
+	service := NewService(store, nil, nil, nil)
+	require.ErrorIs(t, service.FinalizeApproval(context.Background(), approvals.Request{ID: 44, DocumentID: 7, CompanyID: &other}, approvals.StatusRejected, 12, "x"), pgx.ErrNoRows)
+	require.ErrorIs(t, service.FinalizeApproval(context.Background(), approvals.Request{ID: 44, DocumentID: 7}, approvals.StatusRejected, 12, "x"), ErrInvalidState)
+	require.Equal(t, StatusApproval, store.run.Status)
+	_, err := service.BankCSV(context.Background(), 2, 7)
+	require.ErrorIs(t, err, pgx.ErrNoRows)
 }
