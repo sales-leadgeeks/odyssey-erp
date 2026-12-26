@@ -1,6 +1,9 @@
 package notifications
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	TypeInvoiceIssued                  = "invoice_issued"
@@ -72,12 +75,20 @@ type Notification struct {
 	UpdatedAt   time.Time  `json:"updatedAt"`
 }
 
+// Text is what a notice says, line by line. A line is "Indonesian / English", of which a page shows one side, or it is the
+// same in both languages. What people and providers have written goes through Plain. Only a text that is written out in both
+// languages is converted, so that nobody takes a name for one by mistake.
+type Text string
+
+// Plain is a text that is the same in both languages: it cannot look like one that has two sides.
+func Plain(text string) Text { return Text(strings.ReplaceAll(text, " / ", "/")) }
+
 type Message struct {
 	RecipientID int64
 	DedupeKey   string
 	Type        string
 	Title       string
-	Body        string // of lines, each "Indonesian / English" or a name
+	Body        Text
 	URL         string
 	CompanyID   int64 // that it is about, if its address does not say so
 }

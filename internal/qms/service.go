@@ -984,7 +984,11 @@ func (s *Service) CreateComplaint(ctx context.Context, req CreateComplaintReques
 	if err != nil {
 		return CustomerComplaint{}, err
 	}
-	s.record(ctx, req.ActorID, AuditEntityComplaint, "create", complaint.ID, map[string]any{"number": complaint.ComplaintNumber, "company_id": req.CompanyID})
+	meta := map[string]any{"number": complaint.ComplaintNumber, "company_id": req.CompanyID}
+	if req.AssignedTo != nil {
+		meta["assigned_to"] = *req.AssignedTo
+	}
+	s.record(ctx, req.ActorID, AuditEntityComplaint, "create", complaint.ID, meta)
 	return complaint, nil
 }
 

@@ -78,7 +78,11 @@ func (s *Service) MoveComplaint(ctx context.Context, companyID, id, actorID int6
 			closed_at=CASE WHEN $4::text='CLOSED' THEN NOW() END,updated_by=$7,updated_at=NOW() WHERE id=$1 AND company_id=$2 AND status=$3`, id, companyID, complaint.Status, to, response, assignee, actorID); err != nil {
 		return err
 	}
-	s.record(ctx, actorID, AuditEntityComplaint, "status", id, map[string]any{"from": complaint.Status, "to": to, "company_id": companyID})
+	meta := map[string]any{"from": complaint.Status, "to": to, "company_id": companyID}
+	if assignee != nil && (complaint.AssignedTo == nil || *complaint.AssignedTo != *assignee) {
+		meta["assigned_to"] = *assignee // package duties reads who gave it to whom
+	}
+	s.record(ctx, actorID, AuditEntityComplaint, "status", id, meta)
 	return nil
 }
 

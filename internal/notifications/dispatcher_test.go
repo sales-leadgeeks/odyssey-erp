@@ -3,6 +3,7 @@ package notifications
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -143,8 +144,8 @@ func TestSeveralThingsAreOneEmail(t *testing.T) {
 		{RecipientID: 8, Type: TypeWorkOrdersDue, Title: "Perintah kerja / Work orders", Body: "W-1\nW-<2>", DedupeKey: "a", URL: "/cmms/work-orders?company=7"},
 		{RecipientID: 8, Type: TypeInspectionsDue, Title: "Pemeriksaan / Inspections", Body: "Q-1", DedupeKey: "a", URL: "/qms/inspections", CompanyID: 9},
 	}
-	require.Error(t, dispatcher.DispatchTogether(t.Context(), "Pagi / Morning", things))
-	require.NoError(t, dispatcher.DispatchTogether(t.Context(), "Pagi / Morning", things))
+	require.Error(t, dispatcher.DispatchTogether(t.Context(), "Pagi / Morning", "day", things))
+	require.NoError(t, dispatcher.DispatchTogether(t.Context(), "Pagi / Morning", "day", things))
 	require.Len(t, store.items, 2)
 	require.Equal(t, "Perintah kerja · PT Laut/Darat / Work orders · PT Laut/Darat", store.items[0].Title)
 	require.Equal(t, "Pemeriksaan / Inspections", store.items[1].Title)
@@ -156,9 +157,9 @@ func TestSeveralThingsAreOneEmail(t *testing.T) {
 	require.Contains(t, mail.Body, `href="https://erp.example.test/cmms/work-orders?company=7"`)
 	require.Contains(t, mail.Body, `<h3>Pemeriksaan / Inspections</h3><p>Q-1</p>`)
 
-	require.NoError(t, dispatcher.DispatchTogether(t.Context(), "Pagi / Morning", things[:1]))
+	require.NoError(t, dispatcher.DispatchTogether(t.Context(), "Pagi / Morning", "next day", things[:1]))
 	require.Equal(t, store.items[0].Title, queue.messages[2].Subject, "one thing is an email of its own")
-	require.ErrorIs(t, dispatcher.DispatchTogether(t.Context(), "x", []Message{things[0], {RecipientID: 9, Type: "x", Title: "x", DedupeKey: "x"}}), ErrInvalidNotification)
+	require.ErrorIs(t, dispatcher.DispatchTogether(t.Context(), "x", "x", []Message{things[0], {RecipientID: 9, Type: "x", Title: "x", DedupeKey: "x"}}), ErrInvalidNotification)
 }
 
 // TestEmailsLeadToWhatTheyAreAbout, and what somebody wrote in a name stays text.
@@ -177,4 +178,54 @@ func TestEmailsLeadToWhatTheyAreAbout(t *testing.T) {
 	message.URL = "//evil.test/x"
 	require.NoError(t, dispatcher.Dispatch(context.Background(), message))
 	require.Contains(t, queue.messages[3].Body, `href="https://erp.example.test//evil.test/x"`)
+}
+
+// memory remembers whom a notice has reached, as the repository does.
+type memory struct {
+	preferenceFake
+	told map[string]bool
+}
+
+func (m memory) Told(_ context.Context, recipient int64, kind, key string) (bool, error) {
+	return m.told[fmt.Sprint(recipient, kind, key)], nil
+}
+
+func (m memory) RememberTold(_ context.Context, recipient int64, kind, key string) error {
+	m.told[fmt.Sprint(recipient, kind, key)] = true
+	return nil
+}
+
+// TestAMorningIsOneEmail, however often the worker looks: what it finds later stands in the app.
+func TestAMorningIsOneEmail(t *testing.T) {
+	store, queue := &memoryStore{}, &emailQueueFake{}
+	dispatcher := NewDispatcher(NewService(store), memory{preferenceFake{channels: Channels{InApp: true, Email: true}, email: "person@example.com"}, map[string]bool{}}, queue, nil)
+	thing := func(kind, day string) Message {
+		return Message{RecipientID: 8, Type: kind, Title: kind, Body: "x", DedupeKey: day}
+	}
+	tell := func(day string, kinds ...string) (notices, mails int) {
+		notices, mails = len(store.items), len(queue.messages)
+		var msgs []Message
+		for _, kind := range kinds {
+			msgs = append(msgs, thing(kind, day))
+		}
+		require.NoError(t, dispatcher.DispatchTogether(t.Context(), "Pagi / Morning", day, msgs))
+		return len(store.items) - notices, len(queue.messages) - mails
+	}
+	for _, c := range []struct {
+		day            string
+		kinds          []string
+		notices, mails int
+	}{{"1", []string{"a"}, 1, 1}, {"1", []string{"a"}, 0, 0}, {"1", []string{"a", "b"}, 1, 0}, {"1", []string{"c"}, 1, 0}, {"2", []string{"a", "b", "c"}, 3, 1}} {
+		notices, mails := tell(c.day, c.kinds...)
+		require.Equal(t, []int{c.notices, c.mails}, []int{notices, mails}, "%+v", c)
+	}
+	require.NotEqual(t, queue.messages[0].CorrelationID, queue.messages[1].CorrelationID)
+	require.Contains(t, queue.messages[1].Body, "<h3>c</h3>")
+	require.NoError(t, dispatcher.Dispatch(t.Context(), thing("d", "2")))
+	require.Len(t, queue.messages, 3, "anything else is an email of its own")
+}
+
+func TestPlainHasOneSide(t *testing.T) {
+	require.EqualValues(t, "Other/Lain, a/b/c", Plain("Other / Lain, a / b / c"))
+	require.EqualValues(t, "1 / 2", Text("1 / 2"))
 }

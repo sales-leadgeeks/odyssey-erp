@@ -268,7 +268,7 @@ func (r *Rules) TellAboutException(ctx context.Context, notifier Notifier, userI
 	people, err := pgx.CollectRows(rows, pgx.RowToStructByPos[person])
 	for _, p := range people {
 		err = errors.Join(err, notifier.Dispatch(ctx, notifications.Message{RecipientID: p.ID, Type: notifications.TypeSignInException, DedupeKey: fmt.Sprintf("sign-in-exception:%d:%d", userID, time.Now().UnixNano()),
-			Title: "Masuk dengan password darurat / Signed in with an emergency password", Body: p.Email, URL: shared.InCompany("/settings/integrations", p.Company)}))
+			Title: "Masuk dengan password darurat / Signed in with an emergency password", Body: notifications.Plain(p.Email), URL: shared.InCompany("/settings/integrations", p.Company)}))
 	}
 	return err
 }

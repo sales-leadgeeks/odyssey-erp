@@ -4,8 +4,6 @@
 package duties
 
 import (
-	"strings"
-
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 )
 
@@ -29,7 +27,7 @@ func (d Duty) plain(name string) string {
 	if d.Worded {
 		return name
 	}
-	return strings.ReplaceAll(name, " / ", "/")
+	return string(notifications.Plain(name))
 }
 
 // A statement begins with the records that wait, and names for each: company_id; owner, the one whose it is, or NULL;
@@ -144,12 +142,14 @@ var Soon = []Duty{
 			FROM qms_inspections i WHERE i.status IN ('PLANNED','IN_PROGRESS')` + soonAll,
 	},
 	{
-		// Whoever manages complaints and heard that nobody has one hears again when it becomes theirs.
+		// Whoever manages complaints and heard that nobody has one hears again when it becomes theirs. The audit trail knows
+		// who gave it to them; until it does, whoever has written to it last.
 		Kind: notifications.TypeComplaint, Route: "GET /qms/complaints/{id}", List: "/qms/complaints", Title: "Keluhan pelanggan / A complaint of a customer",
 		Opens: []string{"qms.complaint.view", "qms.admin"}, Manages: []string{"qms.complaint.manage"},
-		Query: `WITH records AS (SELECT c.company_id,c.assigned_to AS owner,ARRAY[c.updated_by] AS by,'complaint:'||c.id||CASE WHEN c.assigned_to IS NULL THEN '' ELSE ':assigned' END AS key,c.complaint_number||' · '||c.title AS what,
+		Query: `WITH records AS (SELECT c.company_id,c.assigned_to AS owner,CASE WHEN c.assigned_to IS NULL THEN ARRAY[c.created_by,c.updated_by] ELSE ARRAY[COALESCE(gave.actor_id,c.updated_by)] END AS by,'complaint:'||c.id||CASE WHEN c.assigned_to IS NULL THEN '' ELSE ':assigned' END AS key,c.complaint_number||' · '||c.title AS what,
 				CASE WHEN c.assigned_to IS NULL THEN ` + nobodys + ` ELSE ` + yours + ` END AS why,'/qms/complaints/'||c.id AS url,c.updated_at AS since
-			FROM customer_complaints c WHERE c.status<>'CLOSED'` + soonAll,
+			FROM customer_complaints c LEFT JOIN LATERAL (SELECT l.actor_id FROM audit_logs l WHERE l.entity='qms_complaint' AND l.entity_id=c.id::text AND l.meta->>'assigned_to'=c.assigned_to::text ORDER BY l.id DESC LIMIT 1) gave ON TRUE
+			WHERE c.status<>'CLOSED'` + soonAll,
 	},
 	{
 		Kind: notifications.TypeQualityHold, Route: "GET /qms/holds", List: "/qms/holds", Title: "Barang ditahan / Something was put on hold",

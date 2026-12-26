@@ -7,7 +7,7 @@
         <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">{{ if $d.Unread }}{{ $d.Unread }} belum dibaca / {{ $d.Unread }} not read yet{{ else }}Semua sudah dibaca / Everything has been read{{ end }}</p></div>
         <div class="page-header__actions">
             {{ if $d.Chooses }}<a class="btn btn--secondary" href="/settings/notices">Pilih yang Anda terima / Choose what you get</a>{{ end }}
-            {{ if $d.Unread }}<form method="post" action="/notices/read" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="show" value="{{ $d.Show }}"><button type="submit" class="btn btn--secondary">Tandai semua sudah dibaca / Mark all as read</button></form>{{ end }}
+            {{ if $d.Unread }}<form method="post" action="/notices/read" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="show" value="{{ $d.Show }}"><input type="hidden" name="all" value="yes"><button type="submit" class="btn btn--secondary">Tandai semua sudah dibaca / Mark all as read</button></form>{{ end }}
         </div>
     </header>
     <div class="page-content">

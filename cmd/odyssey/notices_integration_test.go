@@ -285,6 +285,11 @@ func TestQualityFindsItsPeople(t *testing.T) {
 	d.soon()
 	d.hears("deputy", "Lecet | Pemegangnya tidak dapat membukanya lagi") // the worker cannot open it
 	silence()
+	// One that somebody took themselves is no news to them, whoever moves it on.
+	own := complain("deputy", "Penyok", d.text(`SELECT id::text FROM users WHERE email=$1`, d.email("deputy")))
+	d.tells("chief", own+"/status", url.Values{"status": {"TRIAGED"}, "assigned_to": {""}}, "Saved")
+	d.soon()
+	silence()
 
 	product := d.product(company, "Baut")
 	d.tells("deputy", "/qms/holds", url.Values{"product": {d.text(`SELECT sku FROM products WHERE id=$1`, product)}, "reason": {"Diduga cacat"}}, "")
@@ -495,16 +500,23 @@ func TestEveryMorningPeopleHearWhatIsDue(t *testing.T) {
 		fmt.Sprintf("production_late: Perintah produksi terlambat / Production orders are late | MO-1 · %s (%s)", d.text(`SELECT name FROM products WHERE id=$1`, product), day(-1)),
 		"supplier_work_late: Pekerjaan pemasok belum kembali / Work of suppliers is not back | MO-1 · Cat · ",
 		fmt.Sprintf("bank_feed_failed: Mutasi bank gagal diambil / Transactions could not be fetched from the bank | snapbank (%s)", day(-1)))
+	d.hears("mechanic", fmt.Sprintf("corrective_actions_due: Tindakan perbaikan jatuh tempo / Corrective actions due | C-1 · Cetakan (%s)", day(-2)), fmt.Sprintf("inspections_due: Pemeriksaan mutu jatuh tempo / Quality inspections due | Cek (%s)", day(1)))
+	silence()
+
+	// They have had their email this morning. The next one has all of it, and is one.
+	require.Empty(t, d.mails)
+	d.daily(morning.AddDate(0, 0, 2))
 	mails := map[string][]string{}
 	for _, mail := range d.mails {
 		mails[mail.To] = append(mails[mail.To], mail.Subject+"\n"+mail.Body)
 	}
-	require.Len(t, mails[d.email("chief")], 1, "one email with all of it")
-	for _, part := range []string{"Jatuh tempo dan terlambat hari ini / Due and late today", "<h3>Perawatan berkala", "<h3>Garansi aset", "<h3>Suku cadang", "<h3>Ketidaksesuaian", "<h3>Perintah produksi", "<h3>Pekerjaan pemasok", "<h3>Mutasi bank", "S-1 · Baut: 3 PCS"} {
+	require.Len(t, mails[d.email("chief")], 1)
+	for _, part := range []string{"Jatuh tempo dan terlambat hari ini / Due and late today", "<h3>Perawatan berkala", "<h3>Garansi aset", "<h3>Suku cadang", "<h3>Ketidaksesuaian", "<h3>Perintah produksi", "<h3>Pekerjaan pemasok", "S-1 · Baut: 3 PCS"} {
 		require.Contains(t, mails[d.email("chief")][0], part)
 	}
 	require.Len(t, mails[d.email("mechanic")], 1)
-	d.hears("mechanic", fmt.Sprintf("corrective_actions_due: Tindakan perbaikan jatuh tempo / Corrective actions due | C-1 · Cetakan (%s)", day(-2)), fmt.Sprintf("inspections_due: Pemeriksaan mutu jatuh tempo / Quality inspections due | Cek (%s)", day(1)))
+	d.hears("chief", "maintenance_due", "warranty_ends", "spare_parts_low", "nonconformities_due", "production_late", "supplier_work_late")
+	d.hears("mechanic", "corrective_actions_due", "inspections_due")
 	silence()
 
 	// The company wants to hear of it earlier.
@@ -525,7 +537,7 @@ func TestEveryMorningPeopleHearWhatIsDue(t *testing.T) {
 	d.soon()
 	d.hears("mechanic", "work_order_assigned: Perintah kerja pemeliharaan · PT A / A maintenance work order · PT A | Two · Two")
 	d.mails = nil
-	d.daily(morning.AddDate(0, 0, 2))
+	d.daily(morning.AddDate(0, 0, 3))
 	d.hears("mechanic", "work_orders_due: Perintah kerja jatuh tempo · PT A / Maintenance work orders due · PT A | Two · Two", "corrective_actions_due: Tindakan perbaikan jatuh tempo · PT A", "inspections_due: ")
 	for _, mail := range d.mails {
 		require.Equal(t, mail.To == d.email("mechanic"), strings.Contains(mail.Body, "PT A"), "only for whoever works in several")
@@ -662,7 +674,14 @@ func TestAllNoticesOfSomebody(t *testing.T) {
 	require.NotContains(t, shows("/notices?show=READ", "Judul"), ">N-01<")
 	c.do(http.MethodPost, "/notices/read", url.Values{"id": {fmt.Sprint(secret)}}, nil)
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM notifications WHERE id=$1 AND read_at IS NOT NULL`, secret))
-	c.do(http.MethodPost, "/notices/read", nil, nil)
+	for _, wrong := range []url.Values{nil, {"id": {"abc"}}, {"id": {"abc"}, "all": {"yes"}}, {"id": {"-1"}}, {"all": {"no"}}} {
+		require.Equal(t, http.StatusBadRequest, c.do(http.MethodPost, "/notices/read", wrong, nil).Code, wrong)
+	}
+	shows("/notices?show=UNREAD", "60 not read yet")
+	form, ok := formTo(t, shows("/notices"), "/notices/read")
+	require.True(t, ok)
+	require.Equal(t, "yes", form.Get("all"), "the button of the page")
+	c.do(http.MethodPost, "/notices/read", form, nil)
 	shows("/notices?show=UNREAD", "Everything has been read", "No notices")
 	require.Zero(t, f.id(`SELECT COUNT(*) FROM notifications WHERE id=$1 AND read_at IS NOT NULL`, secret))
 }

@@ -202,7 +202,7 @@ func (s *paymentAlertSink) AlertUnmatchedPayment(ctx context.Context, issue conn
 			DedupeKey:   paymentIssueKey(issue),
 			Type:        notifications.TypePaymentReconciliationUnmatched,
 			Title:       "Pembayaran online perlu ditindaklanjuti / An online payment needs attention",
-			Body:        fmt.Sprintf("Provider %s reported %q for payment %s; local status is %q. %s", issue.Provider, issue.ObservedStatus, issue.ProviderReference, issue.ExpectedStatus, issue.Details),
+			Body:        notifications.Plain(fmt.Sprintf("Provider %s reported %q for payment %s; local status is %q. %s", issue.Provider, issue.ObservedStatus, issue.ProviderReference, issue.ExpectedStatus, issue.Details)),
 			URL:         shared.InCompany("/finance/ar/online-payments", issue.CompanyID),
 		})
 		if err != nil {
@@ -240,7 +240,7 @@ func (s *paymentAlertSink) AlertConnectorDeadLetter(ctx context.Context, first c
 		DedupeKey: fmt.Sprintf("connector-dead-letter:%d:%d", first.ID, first.DeadLetteredAt.Unix()),
 		Type:      notifications.TypeConnectorDeadLetter,
 		Title:     "Perintah ke penyedia berhenti / A command to a provider has stopped",
-		Body:      fmt.Sprintf("%s: %s (%s)%s: %s", first.Provider, first.CommandType, first.CorrelationID, more, first.ErrorMessage),
+		Body:      notifications.Plain(fmt.Sprintf("%s: %s (%s)%s: %s", first.Provider, first.CommandType, first.CorrelationID, more, first.ErrorMessage)),
 		URL:       fmt.Sprintf("/settings/integrations/%d", first.ConnectionID),
 	})
 }
@@ -251,7 +251,7 @@ func (s *paymentAlertSink) ConnectionFails(ctx context.Context, conn connectors.
 		DedupeKey: fmt.Sprintf("connection-fails:%d:%d", conn.ID, since.Unix()),
 		Type:      notifications.TypeConnectionFails,
 		Title:     "Sebuah integrasi tidak bekerja / An integration does not work",
-		Body:      fmt.Sprintf("%s: %s", conn.Name, problem),
+		Body:      notifications.Plain(fmt.Sprintf("%s: %s", conn.Name, problem)),
 		URL:       fmt.Sprintf("/settings/integrations/%d", conn.ID),
 	})
 }
@@ -262,7 +262,7 @@ func (s *paymentAlertSink) EventsParked(ctx context.Context, companyID int64, ev
 		DedupeKey: fmt.Sprintf("events-parked:%d:%d", companyID, events[len(events)-1]),
 		Type:      notifications.TypeEventsParked,
 		Title:     "Berita antar modul berhenti / News between modules has stopped",
-		Body:      fmt.Sprintf("%s (%d)", eventType, len(events)),
+		Body:      notifications.Plain(fmt.Sprintf("%s (%d)", eventType, len(events))),
 		URL:       shared.InCompany("/settings/integrations", companyID),
 	})
 }
