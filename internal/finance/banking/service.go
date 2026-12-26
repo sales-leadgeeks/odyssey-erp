@@ -688,9 +688,9 @@ func (s *Service) Reconcile(ctx context.Context, actor Actor, id, sameAs uuid.UU
 		if t.Matched() {
 			return ErrReconciled
 		}
-		if t.Waiting() { // by itself it would count next to the entry
+		if t.Waiting() { // by itself it would count next to the entry that recorded it; another row of a statement is other money
 			var recorded bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bank_transactions t JOIN bank_transactions r ON `+sameMoney+` WHERE t.id=$1)`, id).Scan(&recorded); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bank_transactions t JOIN bank_transactions r ON `+sameMoney+` AND r.import_run_id IS NULL WHERE t.id=$1)`, id).Scan(&recorded); err != nil {
 				return err
 			}
 			if recorded {

@@ -220,10 +220,10 @@ FROM unused_money($2::date) u JOIN companies co ON co.id=u.company_id WHERE co.i
 UNION ALL
 -- Bank accounts by their account in the ledger: what is on them, without rows of statements that nobody has booked yet,
 -- against what the ledger has. Nobody can tell them apart if money in another currency goes through that account as well;
--- if a row of a statement was reconciled by hand, so that nothing says where the ledger has it; or if an account has an
--- opening balance, of which nobody knows the day, and was added after the month but used before.
+-- if a row of a statement was reconciled by hand, so that nothing says where the ledger has it; or if the ledger does not
+-- have the opening balance yet, or the account was added after the month but used before, as that balance has no day.
 SELECT 'BANK',b.id,b.number,b.name,b.currency,m.amount::text,g.carried::text,
-	CASE WHEN b.currencies>1 OR EXISTS (SELECT 1 FROM account_mappings x WHERE x.account_id=b.ledger AND x.key IN ('ar.payment.cash','ap.payment.cash') AND (x.company_id=$1 OR x.company_id IS NULL)) THEN 'SHARED' WHEN m.by_hand THEN 'BY_HAND' WHEN b.later THEN 'OPENING' ELSE '' END,b.ledger
+	CASE WHEN b.currencies>1 OR EXISTS (SELECT 1 FROM account_mappings x WHERE x.account_id=b.ledger AND x.key IN ('ar.payment.cash','ap.payment.cash') AND (x.company_id=$1 OR x.company_id IS NULL)) THEN 'SHARED' WHEN m.by_hand THEN 'BY_HAND' WHEN b.later OR g.carried=0 AND m.amount<>0 THEN 'OPENING' ELSE '' END,b.ledger
 FROM (SELECT k.gl_account_id AS ledger,MIN(k.id) AS id,STRING_AGG(k.account_number,', ' ORDER BY k.id) AS number,STRING_AGG(k.name,', ' ORDER BY k.id) AS name,MIN(k.currency) FILTER (WHERE k.currency<>COALESCE(co.base_currency,'IDR')) AS currency,COUNT(DISTINCT k.currency) AS currencies,COALESCE(SUM(k.initial_balance) FILTER (WHERE (k.created_at AT TIME ZONE 'Asia/Jakarta')::date<=$2::date),0) AS initial,BOOL_OR((k.created_at AT TIME ZONE 'Asia/Jakarta')::date>$2::date AND k.initial_balance<>0) AS later,ARRAY_AGG(k.id) AS accounts
 	FROM bank_accounts k JOIN companies co ON co.id=k.company_id WHERE k.company_id=$1 GROUP BY k.gl_account_id) b
 CROSS JOIN LATERAL (SELECT b.initial+COALESCE(SUM(t.amount),0) AS amount,COALESCE(BOOL_OR(t.status='RECONCILED' AND t.gl_journal_id IS NULL AND t.import_run_id IS NOT NULL),FALSE) AS by_hand FROM bank_transactions t WHERE t.bank_account_id=ANY(b.accounts) AND t.date<=$2::date AND t.status<>'MATCHED' AND (t.status<>'PENDING' OR t.gl_journal_id IS NOT NULL)) m

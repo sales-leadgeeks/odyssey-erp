@@ -66,7 +66,8 @@ func TestPaymentsNameTheirBankAccount(t *testing.T) {
 			require.EqualValues(t, 1, payments())
 
 			// The statement has it two days later: the page offers what was recorded, and both are the same money.
-			m.exec(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status) VALUES($1,CURRENT_DATE,$2,'TRSF E-BANKING','PENDING')`, rupiah, 300000*sign)
+			run := m.id(`INSERT INTO statement_import_runs(company_id,bank_account_id,filename,content_hash) VALUES($1,$2,'x.csv','') RETURNING id`, m.company, rupiah)
+			m.exec(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status,import_run_id) VALUES($1,CURRENT_DATE,$2,'TRSF E-BANKING','PENDING',$3)`, rupiah, 300000*sign, run)
 			account := fmt.Sprintf("/finance/banking/accounts/%d", rupiah)
 			number := m.text(`SELECT number FROM `+side+`_payments WHERE id=$1`, payment)
 			require.Contains(t, m.clerk.do(http.MethodGet, account, nil, nil).Body.String(), number)
@@ -75,6 +76,17 @@ func TestPaymentsNameTheirBankAccount(t *testing.T) {
 			require.Contains(t, said, "A transaction of the same amount is recorded in this account", "it would count twice")
 			_, said = m.clerk.tell("/finance/banking/transactions/"+row+"/reconcile", url.Values{"same_as": {recorded}})
 			require.Equal(t, "MATCHED RECONCILED", m.text(`SELECT (SELECT status FROM bank_transactions WHERE id=$1::uuid)||' '||(SELECT status FROM bank_transactions WHERE id=$2::uuid)`, row, recorded), said)
+
+			// Two equal rows of a statement are two payments: whoever knows both without an entry here reconciles both.
+			for range 2 {
+				m.exec(`INSERT INTO bank_transactions(bank_account_id,date,amount,description,status,import_run_id) SELECT $1,CURRENT_DATE,$2,'SETORAN','PENDING',MAX(id) FROM statement_import_runs WHERE bank_account_id=$1`, rupiah, 777*sign)
+			}
+			for range 2 {
+				id := m.text(`SELECT id::text FROM bank_transactions WHERE bank_account_id=$1 AND description='SETORAN' AND status='PENDING' LIMIT 1`, rupiah)
+				_, said := m.clerk.tell("/finance/banking/transactions/"+id+"/reconcile", nil)
+				require.Equal(t, "RECONCILED", m.text(`SELECT status FROM bank_transactions WHERE id=$1::uuid`, id), said)
+			}
+			m.exec(`DELETE FROM bank_transactions WHERE description='SETORAN' AND bank_account_id=$1`, rupiah)
 
 			// What was too much goes back through the same account, unless somebody chooses another.
 			credit := fmt.Sprintf("/finance/%s/credits/%d", side, payment)
@@ -168,9 +180,13 @@ func TestMoneyInTheBankIsRevalued(t *testing.T) {
 	require.NotContains(t, show(before), "LATE", "it was added after the month")
 	m.bank = late
 	move(first.AddDate(0, 0, -10), "7")
-	require.Contains(t, show(before), "its opening balance was added after this month")
+	require.Contains(t, show(before), "the ledger did not have its opening balance on that day")
 	m.exec(`UPDATE bank_accounts SET created_at=$2::date WHERE id=$1`, late, first.Format(time.DateOnly))
 	require.NotContains(t, show(before), "Not valued")
+	opened := m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "P"+m.suffix[6:])
+	m.exec(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id,initial_balance,created_at) VALUES($1,'Opened','OPENED','USD',$2,1000,$3::date)`, m.company, opened, first.Format(time.DateOnly))
+	require.Contains(t, show(before), "OPENED Opened</span>", "nobody has posted its opening entry")
+	m.exec(`DELETE FROM bank_accounts WHERE gl_account_id=$1`, opened)
 	require.Contains(t, show(before), "LATE")
 	statement := m.text(`WITH r AS (INSERT INTO statement_import_runs(company_id,bank_account_id,filename,content_hash) SELECT company_id,id,'x.csv','' FROM bank_accounts WHERE id=$1 RETURNING id) INSERT INTO bank_transactions(bank_account_id,date,amount,description,status,import_run_id) SELECT $1,$2::date,-3,'x','PENDING',id FROM r RETURNING id::text`, late, first.Format(time.DateOnly))
 	require.True(t, m.does("/finance/banking/transactions/"+statement+"/reconcile", url.Values{}))
