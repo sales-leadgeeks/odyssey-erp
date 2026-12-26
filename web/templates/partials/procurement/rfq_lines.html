@@ -1,0 +1,15 @@
+{{ define "partials/procurement/rfq_line.html" }}
+<tr data-line>
+    <td class="table__wide"><input type="hidden" name="pr_line_id" value="{{ .PRLine }}"><input class="form-input" name="product" list="product-choices" required aria-label="Produk / Product" placeholder="Kode atau nama / Code or name" value="{{ .Product }}"></td>
+    <td><input class="form-input" name="qty" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ .Quantity }}"></td>
+    <td><input class="form-input" name="line_note" maxlength="500" aria-label="Catatan baris / Note of the line" value="{{ .Note }}"></td>
+    <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>
+{{ end }}
+{{/* A supplier to ask. The argument has Suppliers and Chosen. */}}
+{{ define "partials/procurement/rfq_supplier.html" }}
+<tr data-line>
+    <td class="table__wide"><select class="form-select" name="supplier_id" aria-label="Pemasok / Supplier"><option value="">—</option>{{ $chosen := .Chosen }}{{ range .Suppliers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $chosen }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></td>
+    <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>
+{{ end }}

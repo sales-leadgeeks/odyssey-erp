@@ -1,0 +1,87 @@
+{{ define "pages/procurement/rfq.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $r := .Data.R }}{{ $csrf := .CSRFToken }}{{ $form := .Data.Form }}{{ $path := printf "/procurement/rfqs/%d" $r.ID }}{{ $issued := eq $r.Status "ISSUED" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title" data-verbatim>{{ $r.Number }}</h1>
+            <p class="page-subtitle"><span>Permintaan penawaran / Request for quotation</span> {{ template "partials/procurement/rfq_status.html" $r.Status }}{{ if and $issued $r.Over }} <span class="badge badge--warning">Batasnya lewat / Past its day</span>{{ end }}</p>
+        </div>
+        <div class="page-header__actions">
+            <a class="btn btn--secondary" href="/procurement/rfqs">Semua permintaan / All requests</a>
+            {{ if and $d.Manages (eq $r.Status "DRAFT") }}<a class="btn btn--secondary" href="{{ $path }}/edit">Ubah / Edit</a>
+            <form method="post" action="{{ $path }}/send" class="inline-form" data-confirm="Kirim ke semua pemasok? Setelah itu tidak dapat diubah. / Send it to all suppliers? Nothing can be changed after that."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $r.Seen }}"><input type="hidden" name="once" value="{{ once }}"><button type="submit" class="btn btn--primary">Kirim ke pemasok / Send to the suppliers</button></form>{{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with $d.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        {{ with $d.Uncompared }}<div class="alert alert--warning mb-6" role="status"><span>Penawaran belum dapat dibandingkan: / The offers cannot be compared yet:</span> <span>{{ . }}</span></div>{{ end }}
+        <section class="card p-4 mb-6">
+            <dl class="form-grid">
+                <div><dt class="form-label">Dibuat / Made</dt><dd><span data-verbatim>{{ $r.Maker }}</span>, <span>{{ formatDate $r.CreatedAt }}</span></dd></div>
+                <div><dt class="form-label">Jawab paling lambat / Answer by</dt><dd>{{ formatDate $r.ResponseDueAt }}</dd></div>
+                {{ if $r.IssuedAt.Valid }}<div><dt class="form-label">Dikirim / Sent</dt><dd>{{ formatDate $r.IssuedAt }}</dd></div>{{ end }}
+                {{ if $r.Terms }}<div><dt class="form-label">Syarat untuk pemasok / Terms for the suppliers</dt><dd data-verbatim>{{ $r.Terms }}</dd></div>{{ end }}
+                {{ if $r.StateNote }}<div><dt class="form-label">Alasan / Reason</dt><dd data-verbatim>{{ $r.StateNote }}</dd></div>{{ end }}
+                {{ with $r.Award }}<div><dt class="form-label">Pemenang dipilih oleh / Awarded by</dt><dd><span data-verbatim>{{ .Awarder }}</span>, <span>{{ formatDate .CreatedAt }}</span>{{ if .Note }}: <span data-verbatim>{{ .Note }}</span>{{ end }}</dd></div>
+                {{ if .Results }}<div><dt class="form-label">Hasilnya / What came of it</dt><dd>{{ range .Results }}<div>{{ if eq .Kind "ORDER" }}<span>Pesanan / Order</span> {{ if $d.Orders }}<a href="/procurement/pos/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}{{ else }}<span>Kontrak / Contract</span> {{ if $d.Contracts }}<a href="/procurement/contracts/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}{{ end }} · <span data-verbatim>{{ .Supplier }}</span></div>{{ end }}</dd></div>{{ end }}{{ end }}
+            </dl>
+        </section>
+        <section class="card p-4 mb-6" aria-labelledby="suppliers">
+            <h2 class="card__title" id="suppliers">Pemasok / Suppliers</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="suppliers">
+                <thead><tr><th scope="col">Pemasok / Supplier</th><th scope="col">Dikirim ke / Sent to</th><th scope="col">Jawaban / Answer</th><th scope="col">Berlaku sampai / Valid until</th>{{ if and $issued $d.Manages }}<th scope="col"><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
+                <tbody>{{ range $r.Suppliers }}<tr>
+                    <td data-verbatim>{{ .Name }}</td>
+                    <td>{{ if .SentTo }}<span data-verbatim>{{ .SentTo }}</span>, <span>{{ formatDate .InvitedAt }}</span>{{ else if .Email }}<span class="text-muted">Belum dikirim / Not sent yet</span>{{ else }}<span class="text-muted">Tanpa alamat email / No email address</span>{{ end }}</td>
+                    <td>{{ if .Offers }}<span class="badge badge--success">Menawarkan / Offered</span>{{ if .AnsweredOn.Valid }} <span>{{ formatDate .AnsweredOn }}</span>{{ end }}{{ if .Reference }} <span data-verbatim class="text-muted">{{ .Reference }}</span>{{ end }}{{ else if eq .Status "DECLINED" }}<span class="badge badge--neutral">Menolak / Declined</span>{{ else if ne $r.Status "DRAFT" }}<span class="text-muted">Belum menjawab / No answer yet</span>{{ else }}—{{ end }}{{ if .AnswerNote }}<br><small data-verbatim class="text-muted">{{ .AnswerNote }}</small>{{ end }}</td>
+                    <td>{{ if .ValidUntil.Valid }}{{ formatDate .ValidUntil }}{{ if .Over }} <span class="badge badge--warning">Berakhir / Ended</span>{{ end }}{{ else }}—{{ end }}</td>
+                    {{ if and $issued $d.Manages }}<td><div class="button-group"><a class="btn btn--primary btn--sm" href="{{ $path }}/suppliers/{{ .SupplierID }}">{{ if .Answered }}Ubah jawaban / Change the answer{{ else }}Catat jawaban / Enter the answer{{ end }}</a>{{ if .Email }}<form method="post" action="{{ $path }}/suppliers/{{ .SupplierID }}/send" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ once }}"><button type="submit" class="btn btn--secondary btn--sm">{{ if .SentTo }}Kirim lagi / Send again{{ else }}Kirim email / Send the email{{ end }}</button></form>{{ end }}</div></td>{{ end }}
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if $d.Awards }}<form method="post" action="{{ $path }}/award"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $r.Seen }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">{{ end }}
+        <section class="card p-4 mb-6" aria-labelledby="offers">
+            <h2 class="card__title" id="offers">Barang dan penawaran / Goods and offers</h2>
+            <p class="mt-4 text-muted"><span>Harga satuan dalam mata uang perusahaan, menurut kurs hari ini atau hari pemilihan / Unit prices in the currency of the company, at the rate of today or of the day of the award</span> (<span data-verbatim>{{ $r.Base }}</span>).</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="offers">
+                <thead><tr><th scope="col">Produk / Product</th><th scope="col" class="numeric-right">Jumlah / Quantity</th>{{ range $r.Suppliers }}<th scope="col" class="numeric-right"><span data-verbatim>{{ .Name }}</span>{{ if and .Offers (ne .Currency $r.Base) }}<br><small>{{ .Currency }} = {{ formatQuantity .Rate }}, {{ formatDate .RateOn }}</small>{{ end }}</th>{{ end }}</tr></thead>
+                <tbody>{{ range $line := $r.Lines }}<tr>
+                    <td data-verbatim>{{ .Name }}<br><small class="text-muted">{{ .Sku }}{{ if .Note }} · {{ .Note }}{{ end }}{{ if .PrNumber }} · {{ .PrNumber }}{{ end }}</small></td><td class="numeric-right">{{ formatQuantity .Quantity }} <span data-verbatim>{{ .Unit }}</span></td>
+                    {{ range $i, $offer := .Offers }}{{ $asked := index $r.Suppliers $i }}<td class="numeric-right">{{ if not .ID }}—{{ else }}
+                        <label class="check">{{ if and $d.Awards (not $d.Waits) (not $asked.Over) .Base }}<input class="check__input" type="radio" name="offer_{{ $line.ID }}" value="{{ .ID }}"{{ if eq (index $form (printf "offer_%d" $line.ID)) (printf "%d" .ID) }} checked{{ end }} aria-label="{{ $line.Sku }}, {{ $asked.Name }}">{{ end }}<span><strong>{{ if .Base }}{{ formatQuantity .Base }}{{ else }}—{{ end }}</strong></span></label>
+                        {{ if ne $asked.Currency $r.Base }}<br><small class="text-muted">{{ $asked.Currency }} {{ formatQuantity .Price }}</small>{{ end }}<br><small><span>{{ .Days }} hari / {{ .Days }} days</span></small>{{ if .Note }}<br><small data-verbatim class="text-muted">{{ .Note }}</small>{{ end }}
+                        {{ if .Cheapest }}<br><span class="badge badge--success">Termurah / Cheapest</span>{{ end }}{{ if .Chosen }}<br><span class="badge badge--info">Dipilih / Chosen</span>{{ end }}{{ end }}</td>{{ end }}
+                </tr>{{ end }}</tbody>
+                <tfoot><tr><td colspan="2">Jumlah yang ditawarkan / Total of what is offered</td>{{ range $r.Suppliers }}<td class="numeric-right">{{ if .Offers }}<strong>{{ formatDecimal .Total }}</strong>{{ if not .All }}<br><small class="text-muted">tidak semua / not everything</small>{{ end }}{{ else }}—{{ end }}</td>{{ end }}</tr></tfoot>
+            </table></div>
+        </section>
+        {{ if $d.Awards }}
+        <section class="card p-4 mb-6" aria-labelledby="award">
+            <h2 class="card__title" id="award">Pilih pemenang / Award</h2>
+            {{ if $d.Waits }}<p class="mt-4">Masih ada pemasok yang dapat menjawab. Pemenang dipilih setelah semua menjawab atau hari terakhirnya lewat. / Some suppliers can still answer. The request is awarded once all have answered or the last day is over.</p>{{ else }}
+            {{ $all := index $form "supplier_id" }}{{ $warehouse := index $form "expected_warehouse_id" }}{{ $kind := index $form "kind" }}
+            <div class="form-grid mt-4">
+                <div class="form-group"><label class="form-label" for="supplier_id">Berikan kepada / Give it to</label><select class="form-select" id="supplier_id" name="supplier_id"><option data-bilingual value="">Yang dipilih per baris di atas / Those chosen line by line above</option>{{ range $r.Suppliers }}{{ if and .Offers .All (not .Over) }}<option value="{{ .SupplierID }}"{{ if eq (printf "%d" .SupplierID) $all }} selected{{ end }}>{{ .Name }}</option>{{ end }}{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="reason">Alasan, jika bukan yang termurah / Reason, if it is not the cheapest</label><input class="form-input" id="reason" name="reason" maxlength="1000" value="{{ index $form "reason" }}"></div>
+            </div>
+            <div class="form-grid mt-4">
+                <div class="form-group"><label class="check"><input class="check__input" type="radio" name="kind" value="orders"{{ if ne $kind "contracts" }} checked{{ end }}><span>Buat draf pesanan / Make draft orders</span></label>
+                    <label class="form-label mt-4" for="expected_warehouse_id">Ke gudang / To warehouse</label><select class="form-select" id="expected_warehouse_id" name="expected_warehouse_id"><option value="">—</option>{{ range $d.Warehouses }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $warehouse }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="check"><input class="check__input" type="radio" name="kind" value="contracts"{{ if eq $kind "contracts" }} checked{{ end }}><span>Buat draf kontrak / Make draft contracts</span></label>
+                    <label class="form-label mt-4" for="until">Berlaku sampai / Valid until</label><input class="form-input" type="date" id="until" name="until" value="{{ index $form "until" }}"></div>
+            </div>
+            <p class="mt-4 text-muted">Pesanan menutup permintaan pembelian asalnya; barang yang tidak dipilih perlu diminta lagi. / Orders close the purchase request that this came from; goods without a choice have to be requested again.</p>
+            <button type="submit" class="btn btn--primary mt-4">Pilih pemenang / Award</button>{{ end }}
+        </section></form>
+        {{ else if $d.Mine }}<div class="alert alert--info mb-6" role="status">Anda mencatat jawaban pemasok; orang lain yang memilih pemenangnya. / You have entered answers of suppliers; somebody else awards the request.</div>{{ end }}
+        {{ if and $d.Manages (or $issued (eq $r.Status "DRAFT") (eq $r.Status "CLOSED")) }}
+        <section class="card p-4 mb-6" aria-labelledby="cancel">
+            <h2 class="card__title" id="cancel">Batalkan permintaan / Call the request off</h2>
+            <form method="post" action="{{ $path }}/cancel" class="inline-form mt-4" data-confirm="Batalkan permintaan ini? / Call this request off?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $r.Seen }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan / Reason"><button type="submit" class="btn btn--secondary">Batalkan / Call it off</button></form>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

@@ -213,7 +213,7 @@ func (h *Handler) requestsPage(w http.ResponseWriter, r *http.Request, companyID
 		}
 	}
 	f.template = "pages/procurement/requests.html"
-	f.extra = map[string]any{"Requests": requests[:min(len(requests), requestsPerPage)], "Status": status, "Previous": page - 1, "Next": 0}
+	f.extra = map[string]any{"Asks": h.suppliers != nil && h.may(r, shared.PermProcurementRFQManage), "Requests": requests[:min(len(requests), requestsPerPage)], "Status": status, "Previous": page - 1, "Next": 0}
 	if len(requests) > requestsPerPage {
 		f.extra["Next"] = page + 1
 	}

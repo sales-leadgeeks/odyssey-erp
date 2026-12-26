@@ -70,7 +70,7 @@
                             <td>{{ if $.Data.Edits }}
                                 {{ if eq .Status "DRAFT" }}<form method="post" action="/procurement/prs/{{ .ID }}/submit" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button type="submit" class="btn btn--secondary btn--sm">Ajukan / Submit</button></form>
                                 {{ else if eq .Status "SUBMITTED" }}<a href="/procurement/pos/new?pr_id={{ .ID }}" class="btn btn--primary btn--sm">Buat pesanan / Make an order</a>{{ end }}
-                            {{ end }}</td>
+                            {{ end }}{{ if and $.Data.Asks (eq .Status "SUBMITTED") }}<a href="/procurement/rfqs/new?pr_id={{ .ID }}" class="btn btn--secondary btn--sm">Minta penawaran / Ask for quotations</a>{{ end }}</td>
                         </tr>
                         {{ end }}
                     </tbody>

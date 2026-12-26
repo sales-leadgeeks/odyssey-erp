@@ -39,11 +39,12 @@ type Handler struct {
 	choices   *choices.Service
 	templates *view.Engine
 	rbac      rbac.Middleware
+	mailer    Mailer
 }
 
 // NewHandler returns a handler.
-func NewHandler(logger *slog.Logger, service *Service, offered *choices.Service, templates *view.Engine, rbac rbac.Middleware) *Handler {
-	return &Handler{logger: logger, service: service, choices: offered, templates: templates, rbac: rbac}
+func NewHandler(logger *slog.Logger, service *Service, offered *choices.Service, templates *view.Engine, rbac rbac.Middleware, mailer Mailer) *Handler {
+	return &Handler{logger: logger, service: service, choices: offered, templates: templates, rbac: rbac, mailer: mailer}
 }
 
 // MountRoutes registers the routes below /procurement.
@@ -66,6 +67,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.With(h.rbac.RequireAll("procurement.edit")).Get("/pos/terms", h.terms)
 	r.With(h.rbac.RequireAny(permDifferenceView, permDifferenceAccept)).Get("/differences", h.listDifferences)
 	r.With(h.rbac.RequireAll(permDifferenceAccept)).Post("/pos/{id}/differences/accept", h.acceptDifferences)
+
+	h.mountRequests(r)
 
 	scores, rates := []string{shared.PermSupplierRatingView, shared.PermSupplierRatingManage}, shared.PermSupplierRatingManage
 	r.With(h.rbac.RequireAny(scores...)).Get("/scorecards", h.listScorecards)

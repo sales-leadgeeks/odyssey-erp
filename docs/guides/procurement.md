@@ -57,11 +57,38 @@ Menjamin alur pengadaan PR → PO → GRN → AP berjalan konsisten, terdokument
    - Langsung: `GET /report/stock-card/pdf?warehouse_id=...&product_id=...&from=...&to=...` dan
      `GET /report/grn/pdf?number=...`.
 
-## RFQ sourcing foundation
+## Requests for quotation
 
-RFQ sourcing is available as a secured, form-encoded backend workflow. A dedicated
-SSR workbench is still planned; use the endpoints below from an internal form or
-integration with a valid CSRF token.
+`/procurement/rfqs` (not in `v0.10-core`, see below).
+
+1. **Ask.** Start from a submitted purchase request (**Minta penawaran** in the list of requests) or by
+   hand: goods, the last day for an answer, terms, and the suppliers. It is a draft until you send it.
+2. **Send.** Every supplier with an email address gets the request as a PDF without prices, the same way
+   as purchase orders. The page names those without an address; the request can be sent again to one
+   supplier. Nothing of it changes after that. Suppliers with portal access see it there as well; a price
+   that they propose there is shown where the answer is entered.
+3. **Enter the answers.** For each supplier: the day, currency, validity, terms, and for each line the
+   price and the days of delivery. Leave out what is not offered, or note that the supplier declined.
+   An answer can be corrected until the award. Everybody who has written into one is remembered.
+4. **Compare.** The offers stand side by side in the currency of the company at the rate of the day, with
+   the cheapest marked. An offer whose validity is over does not count. Without a rate for one of the
+   currencies nothing is awarded.
+5. **Award** once all have answered or the last day is over: everything to one supplier, or line by line.
+   Lines without a choice get no supplier; goods that are still needed are requested again. If any choice is not the cheapest, a reason is needed.
+   The rates of that day are kept. The award makes, for each supplier, a draft order (and closes the
+   purchase request; one that somebody has ordered meanwhile stops the award) or a draft contract with the
+   quantity as what was agreed (the purchase request stays open). Both are approved as usual.
+
+| Step | Permission |
+| --- | --- |
+| See requests | `procurement.rfq.view` |
+| Ask, send, enter answers, call off with a reason | `procurement.rfq.manage` |
+| Award | `procurement.rfq.award`, and never somebody who has entered an answer to that request |
+
+### Routes for programs in `v0.10-core`
+
+That release has no pages for this. It serves form-encoded routes that answer in JSON and need a valid CSRF
+token; other profiles do not serve them.
 
 1. Create an RFQ with `POST /procurement/rfqs`. Provide the company-scoped supplier
    IDs, product lines, RFC3339 response deadline, and optional comparison weights.
@@ -81,15 +108,15 @@ integration with a valid CSRF token.
    decides the `RFQ_AWARD` request. Approval creates one draft PO per supplier and
    links PO lines back to the award; rejection leaves no POs.
 
-Required permissions are `procurement.rfq.view`, `procurement.rfq.manage`, and
-`procurement.rfq.award`. The migration seeds these only for administrator roles.
+An award that was submitted there and still waits for its approval after an upgrade is decided in
+`/approvals` as before.
 
 ## Kontrol & Audit
 * Semua mutasi inventory menulis log ke `audit_logs` dengan entity `inventory_tx`.
 * Approval PO tersimpan di tabel `approvals` dan dapat ditelusur berdasarkan UUID referensi.
 * Idempotency key diterapkan pada GRN posting dan transaksi inventory untuk mencegah duplikasi saat retry.
-* RFQ issue, bid submission, comparison, award, approval, and generated POs record
-  audit entries. Award approval and PO generation are idempotent.
+* Permintaan penawaran, jawaban, pemenang, kontrak, penerimaan selisih, penilaian pemasok, dan aturan
+  pengadaan mencatat siapa dan kapan di `audit_logs`, dalam transaksi yang sama.
 
 ## Troubleshooting
 * **Error 403** – pastikan role memiliki permission yang sesuai.

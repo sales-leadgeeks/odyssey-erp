@@ -38,9 +38,10 @@ type Actor struct{ UserID, CompanyID int64 }
 
 // Service keeps contracts, requests for quotation and scorecards.
 type Service struct {
-	pool  *pgxpool.Pool
-	q     *sqlc.Queries
-	rates procurement.RateResolver
+	pool   *pgxpool.Pool
+	q      *sqlc.Queries
+	rates  procurement.RateResolver
+	orders Orders
 }
 
 // NewService returns a service. Without rates nothing in a foreign currency can be compared.

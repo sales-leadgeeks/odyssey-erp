@@ -59,7 +59,7 @@ func (s *supplied) refuses(query string, args ...any) {
 // going back counts versions by supplier again.
 func TestSupplierContractsBeforeAndAfter000248(t *testing.T) {
 	const name = "000248_supplier_contracts"
-	tx, run := rewind(t, "000249_supplier_scores", name)
+	tx, run := rewind(t, "000251_drop_price_history", "000250_requests_for_quotation", "000249_supplier_scores", name)
 	s := newSupplied(t, tx, "SC248")
 	for i, status := range []string{"ACTIVE", "DRAFT", "EXPIRED"} {
 		s.exec(`INSERT INTO supplier_contracts(company_id,supplier_id,version,status,currency,effective_from,effective_to,renewal_notice_days,expiry_notification_sent,created_by,created_at) VALUES($1,$2,$3,$4,'IDR','2026-01-01','2026-12-31',$5,$6,$7,'2026-01-31 20:00+00')`,
@@ -94,7 +94,7 @@ func TestSupplierContractsBeforeAndAfter000248(t *testing.T) {
 // published.
 func TestSupplierScoresBeforeAndAfter000249(t *testing.T) {
 	const name = "000249_supplier_scores"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000251_drop_price_history", "000250_requests_for_quotation", name)
 	s := newSupplied(t, tx, "SS249")
 	s.exec(`INSERT INTO supplier_scorecards(company_id,supplier_id,version,period_start,period_end,created_by) VALUES($1,$2,1,'2026-01-01','2026-03-31',$3)`, s.company, s.supplier, s.user)
 	s.exec(`INSERT INTO procurement_settings(company_id,contract_rule,updated_by) VALUES($1,'STOP',$2)`, s.company, s.user)
@@ -114,4 +114,50 @@ func TestSupplierScoresBeforeAndAfter000249(t *testing.T) {
 	require.NoError(t, run(name+".down.sql"))
 	require.Equal(t, "1 DRAFT 0.00 t; 3 PUBLISHED 0.00 t", cards("version,status,overall_score,created_by IS NOT NULL"))
 	require.NoError(t, run(name+".up.sql"), "and forward again")
+}
+
+// TestRequestsForQuotationBeforeAndAfter000250: an award of the earlier release is one of orders, and going back removes
+// those that made contracts, but not the contracts.
+func TestRequestsForQuotationBeforeAndAfter000250(t *testing.T) {
+	const name = "000250_requests_for_quotation"
+	tx, run := rewind(t, "000251_drop_price_history", name)
+	s := newSupplied(t, tx, "RQ250")
+	branch := s.id(`INSERT INTO branches(company_id,code,name) VALUES($1,'RQ250','x') RETURNING id`, s.company)
+	warehouse := s.id(`INSERT INTO warehouses(branch_id,code,name) VALUES($1,'RQ250','x') RETURNING id`, branch)
+	request := func(number string) int64 {
+		return s.id(`INSERT INTO rfqs(company_id,number,status,currency,response_due_at,created_by) VALUES($1,$2,'AWARDED','IDR',NOW(),$3) RETURNING id`, s.company, number, s.user)
+	}
+	old := request("OLD")
+	s.exec(`INSERT INTO rfq_suppliers(rfq_id,supplier_id) VALUES($1,$2)`, old, s.supplier)
+	s.exec(`INSERT INTO rfq_awards(rfq_id,company_id,status,expected_warehouse_id,created_by) VALUES($1,$2,'APPROVED',$3,$4)`, old, s.company, warehouse, s.user)
+
+	require.NoError(t, run(name+".up.sql"))
+	require.Equal(t, "ORDER {}", s.text(`SELECT a.kind||' '||s.entered_by::text FROM rfq_awards a JOIN rfq_suppliers s ON s.rfq_id=a.rfq_id WHERE a.company_id=$1`, s.company))
+	add := `INSERT INTO rfq_awards(rfq_id,company_id,kind,created_by) VALUES($1,$2,$3,$4) RETURNING id`
+	s.refuses(add, request("NOWHERE"), s.company, "ORDER", s.user)
+	award := s.id(add, request("NEW"), s.company, "CONTRACT", s.user)
+	contract := s.id(`INSERT INTO supplier_contracts(company_id,supplier_id,number,currency,effective_from,created_by,rfq_award_id) VALUES($1,$2,'C','IDR','2026-01-01',$3,$4) RETURNING id`, s.company, s.supplier, s.user, award)
+
+	require.NoError(t, run(name+".down.sql"))
+	require.Equal(t, "OLD, and C", s.text(`SELECT (SELECT STRING_AGG(r.number,',') FROM rfq_awards a JOIN rfqs r ON r.id=a.rfq_id WHERE a.company_id=$1)||', and '||(SELECT number FROM supplier_contracts WHERE id=$2)`, s.company, contract))
+	require.NoError(t, run(name+".up.sql"), "and forward again")
+}
+
+// TestPriceHistoryGoes000251: rows that repeat a contract go with the table, and any other stops the migration.
+func TestPriceHistoryGoes000251(t *testing.T) {
+	const name = "000251_drop_price_history"
+	tx, run := rewind(t, name)
+	s := newSupplied(t, tx, "PH251")
+	contract := s.id(`INSERT INTO supplier_contracts(company_id,supplier_id,number,currency,effective_from,created_by) VALUES($1,$2,'C','IDR','2026-01-01',$3) RETURNING id`, s.company, s.supplier, s.user)
+	s.exec(`INSERT INTO contract_price_lines(contract_id,product_id,unit_price) VALUES($1,$2,24000)`, contract, s.product)
+	add := `INSERT INTO price_history(company_id,supplier_id,product_id,source_type,source_id,currency,unit_price,quantity,observation_date) VALUES($1,$2,$3,$4,$5,'IDR',24000,1,'2026-01-01')`
+	s.exec(add, s.company, s.supplier, s.product, "CONTRACT", contract)
+	s.exec(`SAVEPOINT demo`)
+	s.exec(add, s.company, s.supplier, s.product, "BID", 7)
+	require.ErrorContains(t, run(name+".up.sql"), "save them and empty it first")
+	s.exec(`ROLLBACK TO SAVEPOINT demo`)
+	require.NoError(t, run(name+".up.sql"))
+	require.NoError(t, run(name+".down.sql"))
+	require.Equal(t, "0", s.text(`SELECT COUNT(*)::text FROM price_history`))
+	s.refuses(`INSERT INTO price_history(company_id,supplier_id,product_id,source_type,source_id,currency,unit_price,quantity,observation_date) VALUES($1,$2,$3,'BID',1,'IDR','NaN',1,'2026-01-01')`, s.company, s.supplier, s.product)
 }

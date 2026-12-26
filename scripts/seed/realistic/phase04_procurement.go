@@ -174,17 +174,6 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 			}
 		}
 
-		// Record price history
-		_, _ = tx.Exec(ctx, `
-			INSERT INTO price_history (
-				company_id, supplier_id, product_id, source_type, source_id, currency,
-				unit_price, quantity, tax_rate, moq, lead_time_days, observation_date, note
-			) VALUES (
-				$1, $2, $3, 'CONTRACT', $4, 'IDR',
-				24000, 500, 11.00, 500, 14, '2026-01-02', 'Contract base tier price'
-			) ON CONFLICT DO NOTHING`,
-			sctx.CompanyNTPID, jayaSupID, pcbProdID, contractID)
-
 		// -------------------------------------------------------------------------
 		// 3. Purchase Orders (10 POs: IDR & USD, across full lifecycle)
 		// -------------------------------------------------------------------------

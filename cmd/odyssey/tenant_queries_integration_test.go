@@ -586,10 +586,20 @@ func supplierLookups(pool *pgxpool.Pool) []ownedLookup {
 	s := sourcing.NewService(pool, nil)
 	const (
 		contract = `INSERT INTO supplier_contracts(company_id, supplier_id, number, status, currency, effective_from, created_by) SELECT company_id, id, 'SUITE' || gen_random_uuid(), '%s', 'IDR', CURRENT_DATE, 1 FROM suppliers WHERE company_id IS NOT NULL AND is_active ORDER BY id LIMIT 1`
+		request  = `INSERT INTO rfqs(company_id, number, status, currency, response_due_at, created_by) SELECT id, 'SUITE' || gen_random_uuid(), '%s', 'IDR', NOW() + INTERVAL '3 days', 1 FROM companies ORDER BY id LIMIT 1`
 		monthly  = `INSERT INTO supplier_scorecards(company_id, supplier_id, version, period_start, period_end, month) SELECT company_id, id, 98, '2020-01-01', '2020-01-31', '2020-01-01' FROM suppliers WHERE company_id IS NOT NULL ORDER BY id LIMIT 1`
 		waiting  = `INSERT INTO po_contract_variances(company_id, po_id, po_line_id, variance_type, variance_reason) SELECT o.company_id, o.id, l.id, 'NO_CONTRACT', 'suite' FROM pos o JOIN po_lines l ON l.po_id = o.id WHERE o.company_id IS NOT NULL AND o.status = 'APPROVAL' ORDER BY l.id LIMIT 1`
 	)
 	by := func(company int64) sourcing.Actor { return sourcing.Actor{UserID: 1, CompanyID: company} }
+	asked := func(do func(ctx context.Context, by sourcing.Actor, id int64, was string) error) func(context.Context, int64, int64) error {
+		return func(ctx context.Context, company, id int64) error {
+			var was string
+			if err := pool.QueryRow(ctx, `SELECT (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint::text FROM rfqs WHERE id = $1`, id).Scan(&was); err != nil {
+				return err
+			}
+			return do(ctx, by(company), id, was)
+		}
+	}
 	scored := func(do func(ctx context.Context, by sourcing.Actor, id int64, was string) error) func(context.Context, int64, int64) error {
 		return func(ctx context.Context, company, id int64) error {
 			var was string
@@ -616,6 +626,11 @@ func supplierLookups(pool *pgxpool.Pool) []ownedLookup {
 			return err
 		}},
 		{name: "contract ended on its page", table: "supplier_contracts", where: "status = 'ACTIVE'", insert: fmt.Sprintf(contract, "ACTIVE"), changes: true, call: step("terminate"), missing: sourcing.ErrNotFound},
+		{name: "request for quotation on its page", table: "rfqs", insert: fmt.Sprintf(request, "ISSUED"), call: found(s.Request), missing: sourcing.ErrNotFound},
+		{name: "request for quotation issued", table: "rfqs", where: "status = 'DRAFT' AND response_due_at > NOW()", insert: fmt.Sprintf(request, "DRAFT"), changes: true, missing: sourcing.ErrNotFound, call: asked(s.Issue)},
+		{name: "request for quotation called off", table: "rfqs", where: "status = 'ISSUED'", insert: fmt.Sprintf(request, "ISSUED"), changes: true, missing: sourcing.ErrNotFound, call: asked(func(ctx context.Context, by sourcing.Actor, id int64, was string) error {
+			return s.CallOff(ctx, by, id, was, "suite")
+		})},
 		{name: "scorecard on its page", table: "supplier_scorecards", where: "month IS NOT NULL", insert: monthly, call: found(s.Scorecard), missing: sourcing.ErrNotFound},
 		{name: "scorecard judged", table: "supplier_scorecards", where: "month IS NOT NULL AND status = 'DRAFT'", insert: monthly, changes: true, missing: sourcing.ErrNotFound, call: scored(func(ctx context.Context, by sourcing.Actor, id int64, was string) error {
 			return s.Judge(ctx, by, id, was, "50", "suite")

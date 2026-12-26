@@ -164,6 +164,7 @@ var menu = []MenuGroup{
 	}},
 	{Label: "Pengadaan / Purchasing", Icon: `<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>`, Items: []MenuItem{
 		{Path: "/procurement/prs", Label: "Permintaan pembelian / Purchase requests", Opens: "procurement.view"},
+		{Path: "/procurement/rfqs", Label: "Permintaan penawaran / Requests for quotation", Opens: "procurement.rfq.award procurement.rfq.manage procurement.rfq.view"},
 		{Path: "/procurement/pos", Label: "Pesanan pembelian / Purchase orders", Opens: "procurement.view"},
 		{Path: "/procurement/grns", Label: "Penerimaan barang / Goods receipts", Opens: "procurement.view"},
 		{Path: "/procurement/contracts", Label: "Kontrak pemasok / Supplier contracts", Opens: "procurement.contract.manage procurement.contract.view", With: "/procurement/contracts/new"},

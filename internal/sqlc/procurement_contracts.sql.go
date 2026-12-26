@@ -580,7 +580,7 @@ func (q *Queries) EndContracts(ctx context.Context, today pgtype.Date) ([]EndCon
 }
 
 const getContract = `-- name: GetContract :one
-SELECT c.id, c.company_id, c.supplier_id, c.version, c.status, c.currency, c.effective_from, c.effective_to, c.payment_terms, c.incoterms, c.renewal_notice_days, c.created_by, c.approved_by, c.approved_at, c.terminated_at, c.note, c.created_at, c.updated_at, c.number, c.replaces_id, c.document_id, c.changed_by, c.state_by, c.state_note, c.notice_for, s.name AS supplier, COALESCE(d.document_number, '')::text AS document, COALESCE(NULLIF(m.name, ''), m.email)::text AS maker, COALESCE(NULLIF(h.name, ''), h.email, '')::text AS changer,
+SELECT c.id, c.company_id, c.supplier_id, c.version, c.status, c.currency, c.effective_from, c.effective_to, c.payment_terms, c.incoterms, c.renewal_notice_days, c.created_by, c.approved_by, c.approved_at, c.terminated_at, c.note, c.created_at, c.updated_at, c.number, c.replaces_id, c.document_id, c.changed_by, c.state_by, c.state_note, c.notice_for, c.rfq_award_id, s.name AS supplier, COALESCE(d.document_number, '')::text AS document, COALESCE(NULLIF(m.name, ''), m.email)::text AS maker, COALESCE(NULLIF(h.name, ''), h.email, '')::text AS changer,
     COALESCE(NULLIF(a.name, ''), a.email, '')::text AS approver, COALESCE(NULLIF(b.name, ''), b.email, '')::text AS mover
 FROM supplier_contracts c JOIN suppliers s ON s.id = c.supplier_id JOIN users m ON m.id = c.created_by
 LEFT JOIN users h ON h.id = c.changed_by LEFT JOIN users a ON a.id = c.approved_by LEFT JOIN users b ON b.id = c.state_by LEFT JOIN documents d ON d.id = c.document_id
@@ -618,6 +618,7 @@ type GetContractRow struct {
 	StateBy           pgtype.Int8        `json:"state_by"`
 	StateNote         string             `json:"state_note"`
 	NoticeFor         pgtype.Date        `json:"notice_for"`
+	RfqAwardID        pgtype.Int8        `json:"rfq_award_id"`
 	Supplier          string             `json:"supplier"`
 	Document          string             `json:"document"`
 	Maker             string             `json:"maker"`
@@ -655,6 +656,7 @@ func (q *Queries) GetContract(ctx context.Context, arg GetContractParams) (GetCo
 		&i.StateBy,
 		&i.StateNote,
 		&i.NoticeFor,
+		&i.RfqAwardID,
 		&i.Supplier,
 		&i.Document,
 		&i.Maker,
@@ -825,7 +827,7 @@ func (q *Queries) ListOrderDifferences(ctx context.Context, arg ListOrderDiffere
 }
 
 const lockContract = `-- name: LockContract :one
-SELECT id, company_id, supplier_id, version, status, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, created_by, approved_by, approved_at, terminated_at, note, created_at, updated_at, number, replaces_id, document_id, changed_by, state_by, state_note, notice_for FROM supplier_contracts WHERE id = $1 AND company_id = $2 FOR UPDATE
+SELECT id, company_id, supplier_id, version, status, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, created_by, approved_by, approved_at, terminated_at, note, created_at, updated_at, number, replaces_id, document_id, changed_by, state_by, state_note, notice_for, rfq_award_id FROM supplier_contracts WHERE id = $1 AND company_id = $2 FOR UPDATE
 `
 
 type LockContractParams struct {
@@ -862,6 +864,7 @@ func (q *Queries) LockContract(ctx context.Context, arg LockContractParams) (Sup
 		&i.StateBy,
 		&i.StateNote,
 		&i.NoticeFor,
+		&i.RfqAwardID,
 	)
 	return i, err
 }

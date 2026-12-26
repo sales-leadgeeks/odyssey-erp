@@ -182,6 +182,11 @@ func (s *Service) About(ctx context.Context, companyID, orderID int64) (procurem
 		return about, procurement.ErrNoOrder
 	}
 	about.Stops = rule == RuleStop
+	if origin, err := s.q.RequestOfOrder(ctx, sqlc.RequestOfOrderParams{OrderID: orderID, CompanyID: companyID}); err == nil {
+		about.RequestID, about.Request = origin.ID, origin.Number
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return about, err
+	}
 	draft := len(lines) > 0 && lines[0].Status == string(procurement.POStatusDraft)
 	if len(lines) > 0 {
 		about.Made = lines[0].ChangedBy

@@ -620,8 +620,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		inventoryHandler.OfferLots(inventoryRepo)
 		suppliers := sourcing.NewService(dbpool, rates)
 		procurementService.SetContracts(suppliers)
+		suppliers.SetOrders(procurementService)
 		approvalRepo.SetCheck("PO", suppliers.MayApprove)
-		supplierPages = sourcing.NewHandler(logger, suppliers, formChoices, templates, rbacMiddleware)
+		supplierPages = sourcing.NewHandler(logger, suppliers, formChoices, templates, rbacMiddleware, documentSender)
 		procurementHandler.OfferSuppliers(supplierPages.MountRoutes)
 	}
 	procurementHandler.ServePrograms(sourcingService, procurement.NewContractService(dbpool), procurement.NewScorecardService(dbpool))

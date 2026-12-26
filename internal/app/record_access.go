@@ -182,6 +182,7 @@ var pathRecords = map[string]string{
 	"/procurement/rfq-awards/{id}":                          ownedBy("rfq_awards"),
 	"/procurement/rfq-bids/{id}":                            ownedBy("rfq_bids"),
 	"/procurement/rfqs/{id}":                                ownedBy("rfqs"),
+	"/procurement/rfqs/{id}/suppliers/{supplierID}":         ownedBy("suppliers"),
 	"/procurement/scorecards/{id}":                          ownedBy("supplier_scorecards"),
 	"/procurement/variances/{id}":                           ownedBy("po_contract_variances"),
 	"/projects/timesheets/{id}":                             ownedBy("timesheets"),

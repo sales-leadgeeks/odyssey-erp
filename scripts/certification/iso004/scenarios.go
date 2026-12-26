@@ -642,7 +642,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskDocumentOCR, reflect.TypeOf(jobs.DocumentOCRPayload{}), "jobs/document_ocr.go:15"},
 	{jobs.TaskProcessAPInvoice, reflect.TypeOf(jobs.ProcessAPInvoicePayload{}), "jobs/ap_invoice.go:14"},
 	{jobs.TypeSalesOrderEmail, reflect.TypeOf(jobs.SalesOrderEmailPayload{}), "jobs/sales_order_email_task.go:22"},
-	{jobs.TypeDocumentEmail, reflect.TypeOf(jobs.DocumentEmailPayload{}), "jobs/document_email_task.go:29"},
+	{jobs.TypeDocumentEmail, reflect.TypeOf(jobs.DocumentEmailPayload{}), "jobs/document_email_task.go:31"},
 	{jobs.TypeOverdueInvoicesScan, nil, "jobs/scheduler.go:18"},
 	{jobs.TaskLedgerIntegrity, nil, "jobs/gl_integrity.go:15"},
 	{jobs.TaskStockWatch, nil, "jobs/stock_watch.go:16"},
