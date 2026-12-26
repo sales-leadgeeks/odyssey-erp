@@ -1392,17 +1392,22 @@ func debitOrCredit(account int64, amount float64) journals.PostingLineInput {
 	return journals.PostingLineInput{AccountID: account, Debit: max(amount, 0), Credit: max(-amount, 0)}
 }
 
-// heldByOrders is how much of the value of an adjustment is that of material which open production orders hold. They
-// have what they were issued and have not used or given back, as far as it is there (as in internal/mrp).
-func heldByOrders(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) (float64, error) {
-	var held float64
-	err := tx.QueryRow(ctx, `WITH orders AS MATERIALIZED (
+// materialHeld is how much of a product in a warehouse open production orders hold. They have what they were issued and
+// have not used or given back, as far as it is there (as in internal/mrp).
+func materialHeld(ctx context.Context, tx pgx.Tx, warehouseID, productID int64) (held float64, err error) {
+	err = tx.QueryRow(ctx, `WITH orders AS MATERIALIZED (
 			SELECT DISTINCT m.work_order_id AS id FROM mrp_material_movements m JOIN mrp_work_orders o ON o.id=m.work_order_id AND o.status NOT IN ('CLOSED','CANCELLED')
 			WHERE m.movement_type='ISSUE' AND m.destination_warehouse_id=$1 AND m.product_id=$2)
 		SELECT GREATEST(COALESCE((SELECT SUM(CASE WHEN m.movement_type='ISSUE' THEN m.quantity ELSE -m.quantity END) FROM orders JOIN mrp_material_movements m ON m.work_order_id=orders.id AND m.product_id=$2
 				WHERE CASE WHEN m.movement_type='ISSUE' THEN m.destination_warehouse_id ELSE m.source_warehouse_id END=$1),0)
 			-COALESCE((SELECT SUM(ROUND(c.quantity,4)) FROM orders JOIN mrp_production_events e ON e.work_order_id=orders.id JOIN mrp_production_receipt_costs c ON c.production_event_id=e.id WHERE c.component_product_id=$2 AND COALESCE(c.wip_warehouse_id,(SELECT f.destination_warehouse_id FROM mrp_material_movements f WHERE f.work_order_id=orders.id AND f.product_id=$2 AND f.movement_type='ISSUE' ORDER BY f.id LIMIT 1))=$1),0),0)::float8`,
-		evt.WarehouseID, evt.ProductID).Scan(&held)
+		warehouseID, productID).Scan(&held)
+	return held, err
+}
+
+// heldByOrders is how much of the value of an adjustment is that of material which open production orders hold.
+func heldByOrders(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) (float64, error) {
+	held, err := materialHeld(ctx, tx, evt.WarehouseID, evt.ProductID)
 	if err != nil || held == 0 {
 		return 0, err
 	}

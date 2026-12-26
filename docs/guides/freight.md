@@ -61,14 +61,25 @@ rate of the day.
 ### Undoing
 
 With a reason, as long as no invoice names the charge. The whole amount is taken back in the
-accounts in which it was posted, and the goods cost what they would have cost without the charge.
+accounts in which it was posted, and the stock costs what it would have cost without the charge.
 
 Posting raised the average cost of all stock of the product in that warehouse. From then on goods
 that leave take their part of the freight with them, goods that come back bring it, and a transfer
 takes it to another warehouse. Undoing follows this along the stock cards and takes out what is
-left, wherever it is. What has left with a sale comes out of `freight.difference`, and so does what
-is on its way between two warehouses at that moment or was used in production. Afterwards the charge
-can be changed, posted again or set aside.
+left, wherever it is. What has left with a sale comes out of `freight.difference`. The part of
+material that production orders hold is in the account of work in progress
+(`manufacturing.wip.inventory`), when it is posted and when it is undone.
+
+These goods keep their freight, because it has left the stock when the charge is undone:
+
+- goods between two warehouses at that moment: they arrive at the cost at which they left;
+- goods that production has used: the finished article keeps its cost;
+- goods that were sold before and come back afterwards: they return at the cost of their sale;
+- goods that somebody finds in a warehouse without stock of the product, and that took the cost of
+  another warehouse while the freight was in it.
+
+What they are worth more came out of `freight.difference`; where it matters, correct the stock or
+post the charge again. Afterwards the charge can be changed, posted again or set aside.
 
 ## The bill of the carrier
 

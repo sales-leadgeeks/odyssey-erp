@@ -38,6 +38,25 @@ func (h *Hooks) FreightAccounts(ctx context.Context, tx pgx.Tx, companyID int64)
 	return accounts, nil
 }
 
+// MaterialInProgress says how much of a product in a warehouse open production orders hold, and in which account that is.
+// A company without an account for it has it in that of the stock.
+func (h *Hooks) MaterialInProgress(ctx context.Context, tx pgx.Tx, companyID, warehouseID, productID int64) (fx.Decimal, int64, error) {
+	if h.ledgerReady() != nil {
+		return fx.Decimal{}, 0, nil
+	}
+	held, err := materialHeld(ctx, tx, warehouseID, productID)
+	if err != nil || held <= 0 {
+		return fx.Decimal{}, 0, err
+	}
+	h = h.on(tx)
+	h.company = companyID
+	account, err := h.resolveAccount(ctx, "INVENTORY", "manufacturing.wip.inventory")
+	if errors.Is(err, shared.ErrMappingNotFound) {
+		return fx.Decimal{}, 0, nil
+	}
+	return fx.Exact(held), account, err
+}
+
 // PostFreight posts a journal of a freight charge today, on the transaction that changes the charge and the stock. Unlike
 // postTx it reports a journal that is there already: the stock must not change again.
 func (h *Hooks) PostFreight(ctx context.Context, tx pgx.Tx, entry freight.Entry) error {
