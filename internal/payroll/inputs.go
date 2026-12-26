@@ -367,14 +367,11 @@ const lineLimit = 200
 
 // Detail reads a run; the lines are of employees whose name or number contains search.
 func (r *Repository) Detail(ctx context.Context, companyID, runID int64, search string) (d Detail, err error) {
-	if d.Run, err = r.GetRun(ctx, runID); err != nil {
+	if d.Run, err = r.GetRun(ctx, companyID, runID); err != nil {
 		return d, err
 	}
-	if d.CompanyID != companyID {
-		return d, pgx.ErrNoRows
-	}
 	if err := r.pool.QueryRow(ctx, `SELECT p.starts_on,p.ends_on,COALESCE((SELECT status FROM approval_requests WHERE id=r.approval_request_id),''),COALESCE((SELECT note FROM payroll_run_events WHERE run_id=r.id ORDER BY id DESC LIMIT 1),''),COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM payroll_run_events v JOIN users u ON u.id=v.actor_id WHERE v.run_id=r.id ORDER BY v.id DESC LIMIT 1),''),COALESCE((SELECT number::text FROM journal_entries WHERE id=r.journal_entry_id),'')
-		FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1`, runID).Scan(&d.From, &d.Until, &d.Approval, &d.Remark, &d.RemarkBy, &d.Journal); err != nil {
+		FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1 AND r.company_id=$2`, runID, companyID).Scan(&d.From, &d.Until, &d.Approval, &d.Remark, &d.RemarkBy, &d.Journal); err != nil {
 		return d, err
 	}
 	// Before the lines: if they change in between, submitting what this page shows is refused.

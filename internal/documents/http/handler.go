@@ -651,7 +651,7 @@ func (h *Handler) applyRetention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := h.service.ApplyRetention(r.Context(), version.ID)
+	err := h.service.ApplyRetention(r.Context(), version.CompanyID, version.ID)
 	if err != nil {
 		h.redirectWithFlash(w, r, "/documents/library/"+docID+"/versions", "danger", shared.UserSafeMessage(err))
 		return

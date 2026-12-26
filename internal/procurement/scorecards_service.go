@@ -29,7 +29,7 @@ func (s *ScorecardService) CreateDraftScorecard(ctx context.Context, input Creat
 		return nil, err
 	}
 
-	return s.repo.GetScorecard(ctx, scorecardID)
+	return s.repo.GetScorecard(ctx, input.CompanyID, scorecardID)
 }
 
 // CalculateOTIFScore calculates on-time delivery performance from posted GRNs.
@@ -142,8 +142,8 @@ func scoreFromCounts(successes, total int64) accountingmoney.Money {
 }
 
 // PublishScorecard publishes a draft scorecard (makes it immutable)
-func (s *ScorecardService) PublishScorecard(ctx context.Context, scorecardID int64, publishedBy int64) error {
-	scorecard, err := s.repo.GetScorecard(ctx, scorecardID)
+func (s *ScorecardService) PublishScorecard(ctx context.Context, companyID, scorecardID int64, publishedBy int64) error {
+	scorecard, err := s.repo.GetScorecard(ctx, companyID, scorecardID)
 	if err != nil {
 		return err
 	}
@@ -152,7 +152,7 @@ func (s *ScorecardService) PublishScorecard(ctx context.Context, scorecardID int
 		return fmt.Errorf("can only publish DRAFT scorecards, current status: %s", scorecard.Status)
 	}
 
-	return s.repo.PublishScorecard(ctx, scorecardID, publishedBy)
+	return s.repo.PublishScorecard(ctx, companyID, scorecardID, publishedBy)
 }
 
 // GetLatestScorecardForSupplier retrieves the most recent published scorecard for a supplier
@@ -253,7 +253,7 @@ func (s *ScorecardService) ExecuteScorecardCalculation(ctx context.Context, job 
 		rfqScore, rfqWeight,
 		reviewerScore, reviewerWeight,
 	)
-	if err := s.repo.UpdateScorecardScores(ctx, scorecard.ID,
+	if err := s.repo.UpdateScorecardScores(ctx, job.CompanyID, scorecard.ID,
 		deliveryScore, deliverySampleSize,
 		qualityScore, qualitySampleSize,
 		priceScore, priceSampleSize,
@@ -261,5 +261,5 @@ func (s *ScorecardService) ExecuteScorecardCalculation(ctx context.Context, job 
 		reviewerScore, overallScore); err != nil {
 		return nil, err
 	}
-	return s.repo.GetScorecard(ctx, scorecard.ID)
+	return s.repo.GetScorecard(ctx, job.CompanyID, scorecard.ID)
 }

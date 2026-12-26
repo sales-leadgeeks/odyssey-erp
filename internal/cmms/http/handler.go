@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -58,6 +59,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/{id}/tasks/{taskID}", h.finishStep())
 	})
 	r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/work-order-spare-parts/{id}/issue", h.issueWorkOrderSparePart)
+	r.With(h.rbac.RequireAny(shared.PermCMMSWorkOrderExecute)).Post("/work-order-spare-parts/{id}/return", h.returnWorkOrderSparePart)
 
 	// Assets
 	r.Route("/assets", func(r chi.Router) {
@@ -66,6 +68,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/new", h.newAssetForm)
 		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/", h.createAsset)
 		r.Get("/{id}", h.getAsset)
+		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Get("/{id}/edit", h.editAsset)
+		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/{id}/edit", h.saveAsset)
 		r.Get("/{id}/meter-readings", h.listMeterReadings)
 		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/{id}/meter-readings", h.recordMeterReading)
 	})
@@ -78,6 +82,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermCMMSPlanManage)).Post("/", h.createPMSchedule)
 		r.With(h.rbac.RequireAny(shared.PermCMMSPlanManage)).Post("/run-due", h.runDuePMSchedules)
 		r.Get("/{id}", h.getPMSchedule)
+		r.With(h.rbac.RequireAny(shared.PermCMMSPlanManage)).Get("/{id}/edit", h.editPMSchedule)
+		r.With(h.rbac.RequireAny(shared.PermCMMSPlanManage)).Post("/{id}/edit", h.savePMSchedule)
+		r.With(h.rbac.RequireAny(shared.PermCMMSPlanManage)).Post("/{id}/status", h.pausePMSchedule())
 	})
 
 	// Spare Parts
@@ -86,6 +93,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/", h.listSpareParts)
 		r.Get("/new", h.newSparePartForm)
 		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/", h.createSparePart)
+		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Get("/{id}/edit", h.editSparePart)
+		r.With(h.rbac.RequireAny(shared.PermCMMSAssetManage)).Post("/{id}/edit", h.saveSparePart)
 	})
 
 	h.mountWorkshop(r)
@@ -258,6 +267,7 @@ func (h *Handler) getWorkOrder(w http.ResponseWriter, r *http.Request) {
 		"WorkOrder":       wo,
 		"SparePartUsages": usages,
 		"SpareParts":      parts,
+		"Issues":          h.may(r, shared.PermCMMSWorkOrderExecute),
 		// COMPLETED and CLOSED have their own actions (complete, close).
 		"Statuses": []cmms.Status{
 			cmms.WorkOrderStatusPlanned, cmms.WorkOrderStatusScheduled, cmms.WorkOrderStatusInProgress,
@@ -382,8 +392,30 @@ func (h *Handler) issueWorkOrderSparePart(w http.ResponseWriter, r *http.Request
 	}
 }
 
+func (h *Handler) returnWorkOrderSparePart(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(chi.URLParam(r, "id"))
+	quantity, err := shared.ParseAmount(r.PostFormValue("quantity"))
+	if err != nil {
+		quantity = 0 // refused by the service, which knows the way back to the page
+	}
+	usage, err := h.service.ReturnSparePart(shared.OnceOnly(r, "cmms.part.return"), id, currentCompany(r), currentUser(r), quantity)
+	path := "/cmms/work-orders"
+	if usage.WorkOrderID > 0 {
+		path += "/" + strconv.FormatInt(usage.WorkOrderID, 10)
+	}
+	if err != nil {
+		h.logger.Warn("return work order spare part", slog.Int64("usage_id", id), slog.Any("error", err))
+		h.redirectWithFlash(w, r, path, "danger", cmmsErrorMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, path, "success", "Pengembalian dicatat / The return was recorded")
+}
+
 // cmmsErrorMessage maps CMMS sentinel errors to flash messages.
 func cmmsErrorMessage(err error) string {
+	if hold, held := inventory.QualityHoldMessage(err); held {
+		return hold
+	}
 	switch {
 	case errors.Is(err, cmms.ErrInvalidStatus):
 		return "That status change is not allowed for this work order."
@@ -399,6 +431,12 @@ func cmmsErrorMessage(err error) string {
 		return "Work-order spare part not found."
 	case errors.Is(err, cmms.ErrWorkOrderNotOpen):
 		return "The work order is completed, closed or cancelled."
+	case errors.Is(err, cmms.ErrLocationNotFound):
+		return "Lokasi tidak ditemukan / The location was not found"
+	case errors.Is(err, cmms.ErrProductNotFound):
+		return "The selected product was not found for this company."
+	case errors.Is(err, cmms.ErrWarehouseNotFound):
+		return "The selected warehouse was not found for this company."
 	}
 	return shared.UserMessage(err)
 }
@@ -425,8 +463,8 @@ func (h *Handler) listAssets(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/cmms/assets.html", "Assets", map[string]any{
 		"Assets":     assets,
 		"Filter":     filter,
-		"AssetTypes": []string{"EQUIPMENT", "FACILITY", "VEHICLE", "TOOL", "INFRASTRUCTURE"},
-		"Statuses":   []string{"ACTIVE", "INACTIVE", "DECOMMISSIONED", "SCRAPPED"},
+		"AssetTypes": assetTypes,
+		"Statuses":   cmms.AssetStatuses,
 	})
 }
 
@@ -437,7 +475,7 @@ func (h *Handler) newAssetForm(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/cmms/asset_new.html", "New Asset", map[string]any{
 		"Locations":     locations,
 		"Assets":        assets,
-		"AssetTypes":    []string{"EQUIPMENT", "FACILITY", "VEHICLE", "TOOL", "INFRASTRUCTURE"},
+		"AssetTypes":    assetTypes,
 		"Criticalities": []string{"A", "B", "C", "D"},
 	})
 }
@@ -447,11 +485,19 @@ func (h *Handler) createAsset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	actorID := currentUser(r)
-	companyID := currentCompany(r)
+	asset, err := h.service.CreateAsset(r.Context(), assetForm(r))
+	if err != nil {
+		h.logger.Warn("create asset", slog.Any("error", err))
+		h.redirectWithFlash(w, r, "/cmms/assets/new", "danger", shared.UserSafeMessage(err))
+		return
+	}
+	h.redirectWithFlash(w, r, "/cmms/assets/"+strconv.FormatInt(asset.ID, 10), "success", "Asset created successfully")
+}
 
+// assetForm reads what the page of a new asset sends.
+func assetForm(r *http.Request) cmms.CreateAssetRequest {
 	req := cmms.CreateAssetRequest{
-		CompanyID:    companyID,
+		CompanyID:    currentCompany(r),
 		Code:         strings.TrimSpace(r.PostFormValue("code")),
 		Name:         strings.TrimSpace(r.PostFormValue("name")),
 		Description:  strings.TrimSpace(r.PostFormValue("description")),
@@ -460,7 +506,7 @@ func (h *Handler) createAsset(w http.ResponseWriter, r *http.Request) {
 		Model:        strings.TrimSpace(r.PostFormValue("model")),
 		SerialNumber: strings.TrimSpace(r.PostFormValue("serial_number")),
 		Criticality:  strings.ToUpper(strings.TrimSpace(r.PostFormValue("criticality"))),
-		ActorID:      actorID,
+		ActorID:      currentUser(r),
 	}
 	if locationID := parseInt64(r.PostFormValue("location_id")); locationID > 0 {
 		req.LocationID = &locationID
@@ -468,14 +514,7 @@ func (h *Handler) createAsset(w http.ResponseWriter, r *http.Request) {
 	if parentID := parseInt64(r.PostFormValue("parent_id")); parentID > 0 {
 		req.ParentID = &parentID
 	}
-
-	asset, err := h.service.CreateAsset(r.Context(), req)
-	if err != nil {
-		h.logger.Warn("create asset", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/cmms/assets/new", "danger", shared.UserSafeMessage(err))
-		return
-	}
-	h.redirectWithFlash(w, r, "/cmms/assets/"+strconv.FormatInt(asset.ID, 10), "success", "Asset created successfully")
+	return req
 }
 
 func (h *Handler) getAsset(w http.ResponseWriter, r *http.Request) {
@@ -511,11 +550,17 @@ func (h *Handler) getAsset(w http.ResponseWriter, r *http.Request) {
 		"Asset":      asset,
 		"WorkOrders": wos,
 		"Schedules":  schedules,
+		"Manages":    h.may(r, shared.PermCMMSAssetManage),
 	})
 }
 
-// meterReadingTypes are the reading types offered on the meter-readings form.
-var meterReadingTypes = []string{"HOURS", "CYCLES", "DISTANCE", "TEMPERATURE", "PRESSURE", "VOLTAGE"}
+// What the forms offer.
+var (
+	assetTypes        = []string{"EQUIPMENT", "FACILITY", "VEHICLE", "TOOL", "INFRASTRUCTURE"}
+	unitsOfMeasure    = []string{"EA", "PCS", "KG", "M", "L", "BOX", "SET"}
+	meterTypes        = []string{"HOURS", "CYCLES", "DISTANCE"} // that a schedule can go by
+	meterReadingTypes = []string{"HOURS", "CYCLES", "DISTANCE", "TEMPERATURE", "PRESSURE", "VOLTAGE"}
+)
 
 func (h *Handler) listMeterReadings(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(chi.URLParam(r, "id"))
@@ -636,8 +681,8 @@ func (h *Handler) newPMScheduleForm(w http.ResponseWriter, r *http.Request) {
 	assets, _ := h.service.ListAssets(r.Context(), cmms.ListAssetsFilter{CompanyID: companyID, Limit: 200})
 	h.render(w, r, "pages/cmms/pm_schedule_new.html", "New PM Schedule", map[string]any{
 		"Assets":         assets,
-		"FrequencyTypes": []string{"DAILY", "WEEKLY", "MONTHLY", "QUARTERLY", "SEMI_ANNUAL", "ANNUAL", "METER_BASED"},
-		"MeterTypes":     []string{"HOURS", "CYCLES", "DISTANCE"},
+		"FrequencyTypes": cmms.FrequencyTypes,
+		"MeterTypes":     meterTypes,
 	})
 }
 
@@ -646,21 +691,7 @@ func (h *Handler) createPMSchedule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	actorID := currentUser(r)
-	companyID := currentCompany(r)
-
-	req := cmms.CreatePMScheduleRequest{
-		CompanyID:        companyID,
-		AssetID:          parseInt64(r.PostFormValue("asset_id")),
-		Name:             strings.TrimSpace(r.PostFormValue("name")),
-		Description:      strings.TrimSpace(r.PostFormValue("description")),
-		FrequencyType:    strings.ToUpper(strings.TrimSpace(r.PostFormValue("frequency_type"))),
-		FrequencyValue:   int(parseInt64(r.PostFormValue("frequency_value"))),
-		MeterReadingType: strings.ToUpper(strings.TrimSpace(r.PostFormValue("meter_reading_type"))),
-		Active:           r.PostFormValue("active") == "true",
-		Steps:            strings.FieldsFunc(r.PostFormValue("steps"), func(c rune) bool { return c == '\n' || c == '\r' }),
-		ActorID:          actorID,
-	}
+	req := scheduleForm(r)
 	if raw := strings.TrimSpace(r.PostFormValue("next_due_date")); raw != "" {
 		due, err := time.Parse("2006-01-02", raw)
 		if err != nil {
@@ -673,10 +704,26 @@ func (h *Handler) createPMSchedule(w http.ResponseWriter, r *http.Request) {
 	sched, err := h.service.CreatePMSchedule(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create pm schedule", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/cmms/pm-schedules/new", "danger", shared.UserSafeMessage(err))
+		h.redirectWithFlash(w, r, "/cmms/pm-schedules/new", "danger", cmmsErrorMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/cmms/pm-schedules/"+strconv.FormatInt(sched.ID, 10), "success", "PM schedule created")
+}
+
+// scheduleForm reads what the page of a new schedule sends, but for its date.
+func scheduleForm(r *http.Request) cmms.CreatePMScheduleRequest {
+	return cmms.CreatePMScheduleRequest{
+		CompanyID:        currentCompany(r),
+		AssetID:          parseInt64(r.PostFormValue("asset_id")),
+		Name:             strings.TrimSpace(r.PostFormValue("name")),
+		Description:      strings.TrimSpace(r.PostFormValue("description")),
+		FrequencyType:    strings.ToUpper(strings.TrimSpace(r.PostFormValue("frequency_type"))),
+		FrequencyValue:   int(parseInt64(r.PostFormValue("frequency_value"))),
+		MeterReadingType: strings.ToUpper(strings.TrimSpace(r.PostFormValue("meter_reading_type"))),
+		Active:           r.PostFormValue("active") == "true",
+		Steps:            strings.FieldsFunc(r.PostFormValue("steps"), func(c rune) bool { return c == '\n' || c == '\r' }),
+		ActorID:          currentUser(r),
+	}
 }
 
 // runDuePMSchedules generates the preventive work orders of every schedule of
@@ -709,8 +756,15 @@ func (h *Handler) getPMSchedule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
+	asset, err := h.service.AssetForCompany(r.Context(), sched.AssetID, companyID)
+	if err != nil {
+		h.failed(w, r, err)
+		return
+	}
 	h.render(w, r, "pages/cmms/pm_schedule_detail.html", "PM Schedule", map[string]any{
 		"Schedule": sched,
+		"Asset":    asset,
+		"Manages":  h.may(r, shared.PermCMMSPlanManage),
 	})
 }
 
@@ -732,20 +786,21 @@ func (h *Handler) listSpareParts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.render(w, r, "pages/cmms/spare_parts.html", "Spare Parts", map[string]any{
-		"Parts": parts,
-		"Stock": stock,
+		"Parts":   parts,
+		"Stock":   stock,
+		"Manages": h.may(r, shared.PermCMMSAssetManage),
 	})
 }
 
 func (h *Handler) newSparePartForm(w http.ResponseWriter, r *http.Request) {
-	products, warehouses, err := h.service.SparePartFormOptions(r.Context(), currentCompany(r))
+	products, warehouses, err := h.service.SparePartFormOptions(r.Context(), currentCompany(r), nil)
 	if err != nil {
 		h.logger.Error("spare part form options", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 	h.render(w, r, "pages/cmms/spare_part_new.html", "New Spare Part", map[string]any{
-		"UOMs":       []string{"EA", "PCS", "KG", "M", "L", "BOX", "SET"},
+		"UOMs":       unitsOfMeasure,
 		"Products":   products,
 		"Warehouses": warehouses,
 	})
@@ -756,48 +811,42 @@ func (h *Handler) createSparePart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	actorID := currentUser(r)
-	companyID := currentCompany(r)
-	var numbers [3]float64
-	for i, name := range []string{"unit_cost", "min_quantity", "reorder_point"} {
-		v, err := parseFloatField(r, name)
-		if err != nil {
-			h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", "Unit cost, minimum quantity and reorder point must be finite numbers.")
-			return
-		}
-		numbers[i] = v
-	}
-
-	req := cmms.CreateSparePartRequest{
-		CompanyID:     companyID,
-		Code:          strings.TrimSpace(r.PostFormValue("code")),
-		Name:          strings.TrimSpace(r.PostFormValue("name")),
-		Description:   strings.TrimSpace(r.PostFormValue("description")),
-		Category:      strings.TrimSpace(r.PostFormValue("category")),
-		UnitOfMeasure: strings.TrimSpace(r.PostFormValue("unit_of_measure")),
-		UnitCost:      numbers[0],
-		MinQuantity:   numbers[1],
-		ReorderPoint:  numbers[2],
-		CriticalSpare: r.PostFormValue("critical_spare") == "true",
-		ProductID:     optionalIDField(r, "product_id"),
-		WarehouseID:   optionalIDField(r, "warehouse_id"),
-		ActorID:       actorID,
+	req, err := sparePartForm(r)
+	if err != nil {
+		h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", "Unit cost, minimum quantity and reorder point must be finite numbers.")
+		return
 	}
 
 	part, err := h.service.CreateSparePart(r.Context(), req)
 	if err != nil {
 		h.logger.Warn("create spare part", slog.Any("error", err))
-		msg := shared.UserSafeMessage(err)
-		switch {
-		case errors.Is(err, cmms.ErrProductNotFound):
-			msg = "The selected product was not found for this company."
-		case errors.Is(err, cmms.ErrWarehouseNotFound):
-			msg = "The selected warehouse was not found for this company."
-		}
-		h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", msg)
+		h.redirectWithFlash(w, r, "/cmms/spare-parts/new", "danger", cmmsErrorMessage(err))
 		return
 	}
 	h.redirectWithFlash(w, r, "/cmms/spare-parts#part-"+strconv.FormatInt(part.ID, 10), "success", "Spare part created")
+}
+
+// sparePartForm reads what the page of a new spare part sends.
+func sparePartForm(r *http.Request) (cmms.CreateSparePartRequest, error) {
+	req := cmms.CreateSparePartRequest{
+		CompanyID:     currentCompany(r),
+		Code:          strings.TrimSpace(r.PostFormValue("code")),
+		Name:          strings.TrimSpace(r.PostFormValue("name")),
+		Description:   strings.TrimSpace(r.PostFormValue("description")),
+		Category:      strings.TrimSpace(r.PostFormValue("category")),
+		UnitOfMeasure: strings.TrimSpace(r.PostFormValue("unit_of_measure")),
+		CriticalSpare: r.PostFormValue("critical_spare") == "true",
+		ProductID:     optionalIDField(r, "product_id"),
+		WarehouseID:   optionalIDField(r, "warehouse_id"),
+		ActorID:       currentUser(r),
+	}
+	var err error
+	for name, field := range map[string]*float64{"unit_cost": &req.UnitCost, "min_quantity": &req.MinQuantity, "reorder_point": &req.ReorderPoint} {
+		if *field, err = parseFloatField(r, name); err != nil {
+			return req, err
+		}
+	}
+	return req, nil
 }
 
 // ============================================================================
@@ -805,6 +854,10 @@ func (h *Handler) createSparePart(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, tpl, title string, data any) {
+	h.renderStatus(w, r, tpl, title, data, http.StatusOK)
+}
+
+func (h *Handler) renderStatus(w http.ResponseWriter, r *http.Request, tpl, title string, data any, status int) {
 	sess := shared.SessionFromContext(r.Context())
 	csrfToken, _ := h.csrf.EnsureToken(r.Context(), sess)
 	var flash *shared.FlashMessage
@@ -818,7 +871,7 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, tpl, title stri
 		CurrentPath: r.URL.Path,
 		Data:        data,
 	}
-	if err := h.templates.Render(w, tpl, viewData); err != nil && h.logger != nil {
+	if err := h.templates.RenderStatus(w, tpl, viewData, status); err != nil && h.logger != nil {
 		h.logger.Error("render cmms template", slog.Any("error", err))
 	}
 }
@@ -910,7 +963,7 @@ func (h *Handler) recordIoTReading(w http.ResponseWriter, r *http.Request) {
 	in.CompanyID = currentCompany(r)
 	created, err := h.service.RecordIoTReading(r.Context(), in, currentUser(r))
 	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+		shared.JSONError(w, shared.HTTPStatus(err), shared.UserMessage(err)) // says what is wrong with its time
 		return
 	}
 	shared.JSONResponse(w, http.StatusCreated, created)

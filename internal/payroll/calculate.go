@@ -56,19 +56,19 @@ func versions(ctx context.Context, q rowQuerier, companyID int64, payDate time.T
 }
 
 // Calculate computes a draft again from what holds now.
-func (r *Repository) Calculate(ctx context.Context, runID int64) (Run, error) {
-	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error { return calculate(ctx, tx, runID) }); err != nil {
+func (r *Repository) Calculate(ctx context.Context, companyID, runID int64) (Run, error) {
+	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error { return calculate(ctx, tx, companyID, runID) }); err != nil {
 		return Run{}, err
 	}
-	return r.GetRun(ctx, runID)
+	return r.GetRun(ctx, companyID, runID)
 }
 
 // lockDraft locks a run, its period and the settings of its company, so that nobody changes what goes
 // into it meanwhile.
-func lockDraft(ctx context.Context, tx pgx.Tx, runID int64) error {
+func lockDraft(ctx context.Context, tx pgx.Tx, companyID, runID int64) error {
 	var status string
 	var open bool
-	err := tx.QueryRow(ctx, `SELECT r.status,p.status='OPEN' FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1 FOR UPDATE OF r,p`, runID).Scan(&status, &open)
+	err := tx.QueryRow(ctx, `SELECT r.status,p.status='OPEN' FROM payroll_runs r JOIN payroll_periods p ON p.id=r.period_id WHERE r.id=$1 AND r.company_id=$2 FOR UPDATE OF r,p`, runID, companyID).Scan(&status, &open)
 	switch {
 	case err != nil:
 	case status != StatusDraft:
@@ -79,7 +79,7 @@ func lockDraft(ctx context.Context, tx pgx.Tx, runID int64) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `SELECT 1 FROM companies WHERE id=(SELECT company_id FROM payroll_runs WHERE id=$1) FOR SHARE`, runID)
+	_, err = tx.Exec(ctx, `SELECT 1 FROM companies WHERE id=$1 FOR SHARE`, companyID)
 	return err
 }
 
@@ -123,11 +123,11 @@ type draftItem struct {
 // calculate replaces the lines of a draft. Posted runs cannot enter it, so their
 // component breakdown remains immutable. Every statement sees what is committed when it
 // starts, so that a change which held the period before is counted.
-func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
-	if err := lockDraft(ctx, tx, runID); err != nil {
+func calculate(ctx context.Context, tx pgx.Tx, companyID, runID int64) error {
+	if err := lockDraft(ctx, tx, companyID, runID); err != nil {
 		return err
 	}
-	run, err := getRun(ctx, tx, runID)
+	run, err := getRun(ctx, tx, companyID, runID)
 	if err != nil {
 		return err
 	}

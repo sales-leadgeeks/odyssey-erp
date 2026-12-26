@@ -143,18 +143,19 @@ func (s *Service) GetKPIs(ctx context.Context, companyID int64, access Access) (
 				JOIN warehouses w ON w.id = ib.warehouse_id
 				JOIN branches b ON b.id = w.branch_id
 				WHERE b.company_id = $1
-				GROUP BY ib.product_id)
+				GROUP BY ib.product_id),
+			moving AS (SELECT product_id, SUM(qty) AS qty FROM v_goods_in_transit WHERE company_id = $1 GROUP BY product_id)
 			SELECT COUNT(*)
-			FROM products p LEFT JOIN stock s ON s.product_id = p.id
+			FROM products p LEFT JOIN stock s ON s.product_id = p.id LEFT JOIN moving m ON m.product_id = p.id
 			WHERE p.is_active AND p.deleted_at IS NULL AND p.min_stock > 0
-			  AND COALESCE(s.qty, 0) < p.min_stock
+			  AND COALESCE(s.qty, 0) + COALESCE(m.qty, 0) < p.min_stock
 			  -- A shared product concerns a company once it stocks it.
 			  AND (p.company_id = $1 OR (p.company_id IS NULL AND s.product_id IS NOT NULL))`,
 			&kpi.LowStockItems); err != nil {
 			return nil, err
 		}
 		if err := read("inventory value", `
-			SELECT COALESCE(SUM(ib.qty * ib.avg_cost), 0)
+			SELECT COALESCE(SUM(ib.qty * ib.avg_cost), 0) + COALESCE((SELECT SUM(value) FROM v_goods_in_transit WHERE company_id = $1), 0)
 			FROM inventory_balances ib
 			JOIN warehouses w ON w.id = ib.warehouse_id
 			JOIN branches b ON b.id = w.branch_id

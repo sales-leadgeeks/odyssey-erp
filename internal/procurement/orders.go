@@ -114,7 +114,7 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input CreatePOInput) 
 			return err
 		}
 		for _, line := range input.lines(po.ID) {
-			if err := tx.InsertPOLine(ctx, line); err != nil {
+			if err := tx.InsertPOLine(ctx, po.CompanyID, line); err != nil {
 				return err
 			}
 		}
@@ -285,7 +285,7 @@ func (s *Service) Reorder(ctx context.Context, companyID, actorID int64) (int, e
 				}
 				made = append(made, pr)
 			}
-			if err := tx.InsertPRLine(ctx, PRLine{PRID: made[len(made)-1].ID, ProductID: product.ProductID, Qty: product.Qty}); err != nil {
+			if err := tx.InsertPRLine(ctx, companyID, PRLine{PRID: made[len(made)-1].ID, ProductID: product.ProductID, Qty: product.Qty}); err != nil {
 				return err
 			}
 		}
@@ -374,9 +374,9 @@ func (r *Repository) OrderDocument(ctx context.Context, companyID, id int64) (Or
 	return doc, nil
 }
 
-// StillToCome returns what has not arrived of an order.
-func (r *Repository) StillToCome(ctx context.Context, order int64) ([]sqlc.OrderIsStillToComeRow, error) {
-	return r.queries.OrderIsStillToCome(ctx, order)
+// StillToCome returns what has not arrived of an order of the company.
+func (r *Repository) StillToCome(ctx context.Context, companyID, order int64) ([]sqlc.OrderIsStillToComeRow, error) {
+	return r.queries.OrderIsStillToCome(ctx, sqlc.OrderIsStillToComeParams{PoID: order, CompanyID: companyID})
 }
 
 // KnownSerials returns those of the serial numbers, each of the product at the same place, that a

@@ -41,21 +41,21 @@ type TxRepository interface {
 	AverageCostElsewhere(ctx context.Context, warehouseID, productID int64) (float64, bool, error)
 	// MovementCost returns the unit cost at which a movement booked a product,
 	// false when there is no such movement.
-	MovementCost(ctx context.Context, code string, productID int64) (float64, bool, error)
+	MovementCost(ctx context.Context, warehouseID int64, code string, productID int64) (float64, bool, error)
 	UpsertBalance(ctx context.Context, balance Balance) error
 	InsertCardEntry(ctx context.Context, card StockCardEntry, warehouseID, productID int64, txID int64) error
 	InsertStockTake(ctx context.Context, input StockTakeInsert) (int64, error)
 	// ReplaceStockTakeLine stores the count of a product instead of an earlier
 	// one, ErrNotDraft once the stock take is posted.
 	ReplaceStockTakeLine(ctx context.Context, input StockTakeLineInsert) error
-	GetStockTake(ctx context.Context, id int64) (StockTake, error)
+	GetStockTake(ctx context.Context, companyID, id int64) (StockTake, error)
 	// PostStockTakeHeader locks the document and marks it as posted,
 	// ErrNotDraft when it is no draft. A second posting waits for the first.
 	PostStockTakeHeader(ctx context.Context, posting DocumentPosting) error
 
 	// Stock Adjustments
 	InsertAdjustment(ctx context.Context, input AdjustmentInsert) (int64, error)
-	GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error)
+	GetAdjustment(ctx context.Context, companyID, id int64) (StockAdjustment, error)
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]StockAdjustmentLine, error)
 	// PostAdjustmentHeader is PostStockTakeHeader for an adjustment.
 	PostAdjustmentHeader(ctx context.Context, posting DocumentPosting) error
@@ -68,12 +68,12 @@ type TxRepository interface {
 	EstimateLots(ctx context.Context, warehouseID, productID int64) error
 	// HoldMovements lets nobody else bring back what these movements took, or name other lots of theirs. It comes before
 	// the lock of a balance.
-	HoldMovements(ctx context.Context, codes []string) error
+	HoldMovements(ctx context.Context, warehouseIDs []int64, codes []string) error
 	// RefusesExpiredLots reports whether the company of a warehouse sells nothing out of an expired lot.
 	RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error)
 	// LotsThatLeft returns what a movement took from lots and has not come back, and the id of the
 	// movement, 0 when there is none.
-	LotsThatLeft(ctx context.Context, code string, productID int64) ([]lotShare, int64, error)
+	LotsThatLeft(ctx context.Context, warehouseID int64, code string, productID int64) ([]lotShare, int64, error)
 	// ReceiveSerial stores a piece that arrives, ErrSerialKnown when it is in stock already.
 	ReceiveSerial(ctx context.Context, productID, warehouseID int64, lotNumber, serialNumber string) error
 
@@ -116,8 +116,8 @@ func (r *Repository) TransactionRepository(tx pgx.Tx) TxRepository {
 	return &txRepo{queries: r.queries.WithTx(tx), tx: tx}
 }
 
-func (r *Repository) GetStockTake(ctx context.Context, id int64) (StockTake, error) {
-	row, err := r.queries.GetStockTake(ctx, id)
+func (r *Repository) GetStockTake(ctx context.Context, companyID, id int64) (StockTake, error) {
+	row, err := r.queries.GetStockTake(ctx, sqlc.GetStockTakeParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return StockTake{}, err
 	}
@@ -219,10 +219,11 @@ func (r *Repository) GetStockBalance(ctx context.Context, query StockBalanceQuer
 
 func (r *Repository) GetReorderAlerts(ctx context.Context, companyID int64) ([]ReorderAlert, error) {
 	rows, err := r.pool.Query(ctx, `SELECT p.id, p.name, p.sku, p.min_stock, b.warehouse_id, w.name, b.qty,
-		p.reorder_target, p.preferred_supplier_id
+		p.reorder_target, p.preferred_supplier_id, COALESCE(v.qty, 0)
 		FROM products p JOIN inventory_balances b ON p.id = b.product_id JOIN warehouses w ON b.warehouse_id = w.id
 		JOIN branches br ON br.id = w.branch_id
-		WHERE br.company_id = $1 AND b.qty < p.min_stock AND p.is_active = true ORDER BY w.name, p.name`, companyID)
+		LEFT JOIN (SELECT to_warehouse_id, product_id, SUM(qty) AS qty FROM v_goods_in_transit WHERE company_id = $1 GROUP BY to_warehouse_id, product_id) v ON v.to_warehouse_id = b.warehouse_id AND v.product_id = b.product_id
+		WHERE br.company_id = $1 AND b.qty + COALESCE(v.qty, 0) < p.min_stock AND p.is_active = true ORDER BY w.name, p.name`, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -230,22 +231,18 @@ func (r *Repository) GetReorderAlerts(ctx context.Context, companyID int64) ([]R
 	var res []ReorderAlert
 	for rows.Next() {
 		var alert ReorderAlert
-		var minStock, currentQty, target pgtype.Numeric
+		var minStock, currentQty, target, coming pgtype.Numeric
 		var supplierID pgtype.Int8
-		if err := rows.Scan(&alert.ProductID, &alert.ProductName, &alert.SKU, &minStock, &alert.WarehouseID, &alert.WarehouseName, &currentQty, &target, &supplierID); err != nil {
+		if err := rows.Scan(&alert.ProductID, &alert.ProductName, &alert.SKU, &minStock, &alert.WarehouseID, &alert.WarehouseName, &currentQty, &target, &supplierID, &coming); err != nil {
 			return nil, err
 		}
 		alert.MinStock = numericToFloat(minStock)
-		alert.CurrentQty = numericToFloat(currentQty)
+		alert.CurrentQty, alert.Coming = numericToFloat(currentQty), numericToFloat(coming)
 		alert.ReorderTarget = numericToFloat(target)
 		if supplierID.Valid {
 			alert.PreferredSupplierID = supplierID.Int64
 		}
-		res = append(res, ReorderAlert{
-			ProductID: alert.ProductID, ProductName: alert.ProductName, SKU: alert.SKU, MinStock: alert.MinStock,
-			WarehouseID: alert.WarehouseID, WarehouseName: alert.WarehouseName, CurrentQty: alert.CurrentQty,
-			ReorderTarget: alert.ReorderTarget, PreferredSupplierID: alert.PreferredSupplierID,
-		})
+		res = append(res, alert)
 	}
 	return res, rows.Err()
 }
@@ -343,8 +340,8 @@ func (r *txRepo) AverageCostElsewhere(ctx context.Context, warehouseID, productI
 	return numericToFloat(cost), cost.Valid, err
 }
 
-func (r *txRepo) MovementCost(ctx context.Context, code string, productID int64) (float64, bool, error) {
-	cost, err := r.queries.MovementCost(ctx, sqlc.MovementCostParams{Code: code, ProductID: productID})
+func (r *txRepo) MovementCost(ctx context.Context, warehouseID int64, code string, productID int64) (float64, bool, error) {
+	cost, err := r.queries.MovementCost(ctx, sqlc.MovementCostParams{WarehouseID: warehouseID, Code: code, ProductID: productID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -389,7 +386,7 @@ func (r *txRepo) InsertStockTake(ctx context.Context, input StockTakeInsert) (in
 }
 
 func (r *txRepo) ReplaceStockTakeLine(ctx context.Context, input StockTakeLineInsert) error {
-	if _, err := r.queries.LockDraftStockTake(ctx, input.StockTakeID); err != nil {
+	if _, err := r.queries.LockDraftStockTake(ctx, sqlc.LockDraftStockTakeParams{ID: input.StockTakeID, CompanyID: input.CompanyID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotDraft
 		}
@@ -410,13 +407,13 @@ func (r *txRepo) ReplaceStockTakeLine(ctx context.Context, input StockTakeLineIn
 
 func (r *txRepo) PostStockTakeHeader(ctx context.Context, posting DocumentPosting) error {
 	return postedOne(r.queries.PostStockTakeHeader(ctx, sqlc.PostStockTakeHeaderParams{
-		ID: posting.ID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
+		ID: posting.ID, CompanyID: posting.CompanyID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
 	}))
 }
 
 func (r *txRepo) PostAdjustmentHeader(ctx context.Context, posting DocumentPosting) error {
 	return postedOne(r.queries.PostAdjustmentHeader(ctx, sqlc.PostAdjustmentHeaderParams{
-		ID: posting.ID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
+		ID: posting.ID, CompanyID: posting.CompanyID, PostedBy: pgtype.Int8{Int64: posting.PostedBy, Valid: posting.PostedBy != 0}, PostedAt: pgtype.Timestamptz{Time: posting.PostedAt, Valid: true},
 	}))
 }
 
@@ -428,8 +425,8 @@ func postedOne(rows int64, err error) error {
 	return err
 }
 
-func (r *txRepo) GetStockTake(ctx context.Context, id int64) (StockTake, error) {
-	row, err := r.queries.GetStockTake(ctx, id)
+func (r *txRepo) GetStockTake(ctx context.Context, companyID, id int64) (StockTake, error) {
+	row, err := r.queries.GetStockTake(ctx, sqlc.GetStockTakeParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return StockTake{}, err
 	}
@@ -481,8 +478,8 @@ func (r *txRepo) InsertAdjustment(ctx context.Context, input AdjustmentInsert) (
 	})
 }
 
-func (r *txRepo) GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error) {
-	row, err := r.queries.GetAdjustment(ctx, id)
+func (r *txRepo) GetAdjustment(ctx context.Context, companyID, id int64) (StockAdjustment, error) {
+	row, err := r.queries.GetAdjustment(ctx, sqlc.GetAdjustmentParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return StockAdjustment{}, err
 	}
@@ -519,8 +516,8 @@ func (r *Repository) InsertAdjustment(ctx context.Context, input AdjustmentInser
 	})
 }
 
-func (r *Repository) GetAdjustment(ctx context.Context, id int64) (StockAdjustment, error) {
-	row, err := r.queries.GetAdjustment(ctx, id)
+func (r *Repository) GetAdjustment(ctx context.Context, companyID, id int64) (StockAdjustment, error) {
+	row, err := r.queries.GetAdjustment(ctx, sqlc.GetAdjustmentParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		return StockAdjustment{}, err
 	}
@@ -559,6 +556,7 @@ func (r *Repository) ListAdjustments(ctx context.Context, companyID int64) ([]St
 
 func (r *Repository) InsertAdjustmentLine(ctx context.Context, input AdjustmentLineInsert) error {
 	return postedOne(r.queries.InsertAdjustmentLine(ctx, sqlc.InsertAdjustmentLineParams{
+		CompanyID:    input.CompanyID,
 		AdjustmentID: input.AdjustmentID,
 		ProductID:    int32(input.ProductID),
 		Qty:          floatToNumeric(input.Qty),

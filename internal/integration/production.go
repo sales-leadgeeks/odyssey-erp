@@ -55,7 +55,7 @@ func (h *Hooks) PostWorkToWIP(ctx context.Context, tx pgx.Tx, costID, actorID in
 	if amount < 0 {
 		debit, credit, amount = credit, debit, -amount
 	}
-	return h.postPair(ctx, tx, document{"MRP.WORK", fmt.Sprintf("MRP-WORK:%d", costID), fmt.Sprintf(memo, costID), ownerOfWork, costID}, time.Now(), actorID, amount, "INVENTORY", debit, credit, 0)
+	return h.postPair(ctx, tx, document{"MRP.WORK", fmt.Sprintf("MRP-WORK:%d", costID), fmt.Sprintf(memo, costID), ownerOfWork, costID}, time.Now(), actorID, amount, "INVENTORY", debit, credit, 0, 0)
 }
 
 // PostProductionVariance takes out of work in progress what is left of an order that closes: cents of rounding, and work
@@ -65,7 +65,7 @@ func (h *Hooks) PostProductionVariance(ctx context.Context, tx pgx.Tx, orderID, 
 	if amount < 0 {
 		debit, credit, amount = credit, debit, -amount
 	}
-	return h.postPair(ctx, tx, document{"MRP.VARIANCE", fmt.Sprintf("MRP-VARIANCE:%d", orderID), fmt.Sprintf("Left of production order %d", orderID), ownerOfOrder, orderID}, time.Now(), actorID, amount, "INVENTORY", debit, credit, 0)
+	return h.postPair(ctx, tx, document{"MRP.VARIANCE", fmt.Sprintf("MRP-VARIANCE:%d", orderID), fmt.Sprintf("Left of production order %d", orderID), ownerOfOrder, orderID}, time.Now(), actorID, amount, "INVENTORY", debit, credit, 0, 0)
 }
 
 // forProduction says whether an order for a service is for a step of production, whose cost has gone or will go to work in

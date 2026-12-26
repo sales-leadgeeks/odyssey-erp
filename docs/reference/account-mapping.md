@@ -44,6 +44,7 @@ to another one.
 | --- | --- | --- | --- |
 | `GRN` | `grn.inventory` | Stock received | ASSET |
 | `GRN` | `grn.grir` | Goods received not invoiced | LIABILITY |
+| `GRN` | `grn.variance` | Difference between receipt and invoice, when somebody [clears it](../guides/procurement.md#barang-diterima-belum-ditagih); empty = nobody can | REVENUE or EXPENSE |
 | `AP` | `ap.invoice.ap` | Payables | LIABILITY |
 | `AP` | `ap.invoice.expense` | Expense without a receipt | EXPENSE |
 | `AP` | `ap.invoice.tax_input` | Input tax | LIABILITY or ASSET |
@@ -63,6 +64,8 @@ to another one.
 | `INVENTORY` | `inventory.adjustment.inventory` | Stock | ASSET |
 | `INVENTORY` | `inventory.adjustment.gain` | Gain | REVENUE or EXPENSE |
 | `INVENTORY` | `inventory.adjustment.loss` | Loss | EXPENSE |
+| `INVENTORY` | `inventory.maintenance.expense` | Spare parts that maintenance takes from the stock | EXPENSE |
+| `INVENTORY` | `inventory.transfer.in_transit` | Goods on their way between warehouses; empty = `inventory.adjustment.inventory` | ASSET |
 | `INVENTORY` | `manufacturing.wip.inventory` | Work in progress | ASSET |
 | `INVENTORY` | `manufacturing.finished_goods.inventory` | Finished goods | ASSET |
 | `INVENTORY` | `manufacturing.work.absorbed` | Work and machines in the cost of goods. Without it they are left out | EXPENSE or LIABILITY |

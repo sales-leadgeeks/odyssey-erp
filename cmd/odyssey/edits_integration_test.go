@@ -145,17 +145,25 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/sales/orders/{id}/edit":          {"sales_orders", `UPDATE sales_orders SET status='DRAFT' WHERE id=(SELECT MAX(id) FROM sales_orders o WHERE company_id=$1 AND NOT EXISTS (SELECT 1 FROM delivery_orders WHERE sales_order_id=o.id)) RETURNING id`, "notes"},
 		"/procurement/pos/{id}/edit": {"pos", `WITH o AS (INSERT INTO pos(number,supplier_id,status,company_id,expected_warehouse_id) SELECT 'EDITED',MAX(id),'DRAFT',$1,(SELECT MIN(w.id) FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1) FROM suppliers WHERE company_id=$1 RETURNING id)
 			INSERT INTO po_lines(po_id,product_id,qty,price) SELECT o.id,(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),1,1 FROM o RETURNING po_id`, "note"},
+		"/distribution/transfers/{id}/edit": {"transfer_orders", `WITH w AS (SELECT w.id FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1), t AS (INSERT INTO transfer_orders(company_id,transfer_number,from_warehouse_id,to_warehouse_id,created_by) SELECT $1,'EDITED',MIN(id),MAX(id),(SELECT MAX(id) FROM users WHERE name='editor') FROM w RETURNING id)
+			INSERT INTO transfer_order_lines(company_id,transfer_order_id,product_id,quantity_requested) SELECT $1,t.id,(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),1 FROM t RETURNING transfer_order_id`, "notes"},
 		"/accounting/coa/{id}/edit":    {"accounts", `INSERT INTO accounts(code,name,type,company_id) VALUES('EDITED','Edited','EXPENSE',$1) RETURNING id`, "name"},
 		"/crm/leads/{id}/edit":         {"crm_leads", `INSERT INTO crm_leads(company_id,name,owner_id,created_by) SELECT $1,'Lead',MAX(id),MAX(id) FROM users RETURNING id`, "notes"},
 		"/crm/opportunities/{id}/edit": {"crm_opportunities", `INSERT INTO crm_opportunities(company_id,name,stage_id,owner_id,created_by) SELECT $1,'Deal',(SELECT MIN(id) FROM crm_pipeline_stages WHERE company_id=$1),MAX(id),MAX(id) FROM users RETURNING id`, "name"},
 		"/crm/contacts/{id}":           {"crm_contacts", `INSERT INTO crm_contacts(company_id,name,created_by) SELECT $1,'Contact',MAX(id) FROM users RETURNING id`, "name"},
+		"/cmms/assets/{id}/edit":       {"assets", of("assets", "company_id=$1 AND status='ACTIVE'"), "name"},
+		"/cmms/pm-schedules/{id}/edit": {"pm_schedules", of("pm_schedules", "company_id=$1 AND active"), "name"},
+		"/cmms/sensors/{id}":           {"cmms_iot_sensors", `INSERT INTO cmms_iot_sensors(company_id,asset_id,sensor_code,sensor_type) SELECT $1,MAX(id),'EDITED','x' FROM assets WHERE company_id=$1 RETURNING id`, "unit"},
+		"/cmms/spare-parts/{id}/edit":  {"spare_parts", of("spare_parts", "company_id=$1"), "name"},
 		"/hr/employees/{id}/profile":   {"hr_employees", of("hr_employees", "company_id=$1 AND status='ACTIVE'"), "name"},
 		"/hr/performance/reviews/{pid}/goals/{gid}/update": {"hr_performance_goals", `WITH c AS (INSERT INTO hr_performance_cycles(company_id,name,period_start,period_end,self_review_due,manager_review_due,status) VALUES($1,'Edited',CURRENT_DATE,CURRENT_DATE+30,CURRENT_DATE+40,CURRENT_DATE+50,'ACTIVE') RETURNING id),
 			p AS (INSERT INTO hr_performance_participants(company_id,cycle_id,employee_id) SELECT $1,c.id,(SELECT MAX(id) FROM hr_employees WHERE company_id=$1 AND status='ACTIVE') FROM c RETURNING id)
 			INSERT INTO hr_performance_goals(company_id,participant_id,seq,title,weight) SELECT $1,p.id,1,'Goal',100 FROM p RETURNING id`, "title"},
 		"/projects/workspace/{id}":                {"projects", of("projects", "company_id=$1"), "name"},
 		"/projects/workspace/{id}/tasks/{taskID}": {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "name"},
-		"/access/users/{id}":                      {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
+		"/finance/consol/groups/{id}": {"consol_groups", `WITH g AS (INSERT INTO consol_groups(name,reporting_currency) VALUES('Edited '||$1::bigint,'IDR') RETURNING id)
+			INSERT INTO consol_members(group_id,company_id) SELECT g.id,$1 FROM g RETURNING group_id`, "name"},
+		"/access/users/{id}": {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
 	}
 	const refused = "This has been changed since you opened the page"
 	watched := app.EditPages()

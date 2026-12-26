@@ -161,7 +161,7 @@ func (h *Handler) triggerSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.jobs != nil {
-		if _, err := h.jobs.EnqueueVarianceSnapshot(r.Context(), snapshot.ID); err != nil && h.logger != nil {
+		if _, err := h.jobs.EnqueueVarianceSnapshot(r.Context(), req.CompanyID, snapshot.ID); err != nil && h.logger != nil {
 			h.logger.Warn("enqueue variance snapshot", slog.Any("error", err))
 		}
 	}

@@ -79,7 +79,7 @@ func (h *Handler) MountScopedRoutes(r chi.Router, require func(...string) func(h
 	r.With(require(shared.PermFinancePaymentPropose)).Post("/batches/{id}/submit", either(pages.batchAction, h.SubmitBatch))
 	r.With(require(shared.PermFinancePaymentApprove)).Post("/batches/{id}/approve", either(pages.batchAction, h.ApproveBatch))
 	r.With(require(shared.PermFinancePaymentExport)).Post("/batches/{id}/export", either(pages.batchAction, h.ExportBatch))
-	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/execute", h.ExecuteBatch)
+	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/execute", either(pages.batchAction, h.ExecuteBatch))
 	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/settle", either(pages.batchAction, h.SettleBatch))
 	r.With(require(shared.PermFinancePaymentExecute)).Post("/batches/{id}/cancel", either(pages.batchAction, h.CancelBatch))
 }

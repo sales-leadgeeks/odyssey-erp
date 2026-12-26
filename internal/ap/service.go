@@ -127,8 +127,8 @@ type TransactionalAPPaymentFXJournalPort interface {
 }
 
 type TaxServicePort interface {
-	RecordAPInvoice(context.Context, int64, int64) error
-	RecordAPDebitNote(context.Context, int64, int64) error
+	RecordAPInvoice(ctx context.Context, companyID, id, actorID int64) error
+	RecordAPDebitNote(ctx context.Context, companyID, id, actorID int64) error
 	// Deduct says what is withheld from a payment for an invoice, on the transaction that makes
 	// the payment and holds the invoice; RecordDeduction records it once the payment has an id.
 	Deduct(ctx context.Context, tx pgx.Tx, payment tax.SupplierPayment) (tax.Deduction, error)
@@ -373,7 +373,7 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		return err
 	}
 	if inv.Status == APStatusPosted && s.tax != nil {
-		taxLater(ctx, "invoice", input.InvoiceID, s.tax.RecordAPInvoice(ctx, input.InvoiceID, input.PostedBy))
+		taxLater(ctx, "invoice", input.InvoiceID, s.tax.RecordAPInvoice(ctx, input.CompanyID, input.InvoiceID, input.PostedBy))
 		return nil
 	}
 	if inv.Status != APStatusDraft {
@@ -433,7 +433,7 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 				return err
 			}
 		}
-		if err := s.withholdWithInvoice(txctx, tx, inv.ID, withheld, input.PostedBy); err != nil {
+		if err := s.withholdWithInvoice(txctx, tx, input.CompanyID, inv.ID, withheld, input.PostedBy); err != nil {
 			return err
 		}
 		return s.auditTx(txctx, tx, shared.AuditLog{ActorID: input.PostedBy, Action: "post", Entity: "ap_invoice", EntityID: strconv.FormatInt(inv.ID, 10), Meta: map[string]any{"fx_rate": valuation.Rate.String()}})
@@ -441,7 +441,7 @@ func (s *Service) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) e
 		return err
 	}
 	if s.tax != nil {
-		taxLater(ctx, "invoice", input.InvoiceID, s.tax.RecordAPInvoice(ctx, input.InvoiceID, input.PostedBy))
+		taxLater(ctx, "invoice", input.InvoiceID, s.tax.RecordAPInvoice(ctx, input.CompanyID, input.InvoiceID, input.PostedBy))
 	}
 	return nil
 }
@@ -846,7 +846,7 @@ func (s *Service) RegisterAPPayment(ctx context.Context, input CreateAPPaymentIn
 			return nil
 		}
 		return s.integration.HandleAPPaymentPosted(ctx, tx.PGXTx(), procurement.APPaymentPostedEvent{
-			ID: paymentID, Number: input.Number, APInvoiceID: allocationInvoiceID, BaseAmount: moneyFloat(paymentVal.BaseAmount), Withheld: withheld, CashAccountID: input.CashAccountID, PaidAt: input.PaidAt, PostedBy: input.CreatedBy,
+			ID: paymentID, Number: input.Number, APInvoiceID: allocationInvoiceID, BaseAmount: moneyFloat(paymentVal.BaseAmount), Withheld: withheld, PaidAt: input.PaidAt, PostedBy: input.CreatedBy,
 		})
 	})
 	if err != nil {
@@ -891,14 +891,7 @@ func (s *Service) ListAPPayments(ctx context.Context, companyID int64) ([]APPaym
 }
 
 func (s *Service) GetAPPaymentWithDetails(ctx context.Context, companyID, id int64) (APPaymentWithDetails, error) {
-	ours, err := s.repo.PaymentInCompany(ctx, companyID, id)
-	if err != nil {
-		return APPaymentWithDetails{}, err
-	}
-	if !ours {
-		return APPaymentWithDetails{}, ErrPaymentNotFound
-	}
-	return s.repo.GetAPPaymentWithDetails(ctx, id)
+	return s.repo.GetAPPaymentWithDetails(ctx, companyID, id)
 }
 
 // invoiceDays are the days on which invoices were posted.

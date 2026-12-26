@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -30,12 +32,10 @@ const (
 	AuditEntityIoTReading         = "cmms_iot_reading"
 	AuditEntityPredictiveModel    = "cmms_predictive_model"
 	AuditEntityPredictiveAlert    = "cmms_predictive_alert"
+	AuditEntitySettings           = "cmms_settings"
 )
 
 // ServiceRepository is the persistence contract used by the CMMS service.
-// Keeping the contract at the service boundary makes predictive evaluation
-// testable without a database while the SQL repository remains the production
-// implementation.
 type ServiceRepository interface {
 	InsertWorkOrder(ctx context.Context, req CreateWorkOrderRequest, number string) (WorkOrder, error)
 	GetWorkOrder(ctx context.Context, id, companyID int64) (WorkOrder, error)
@@ -63,17 +63,12 @@ type ServiceRepository interface {
 	ListSpareParts(ctx context.Context, companyID int64) ([]SparePart, error)
 	SparePartProductVisible(ctx context.Context, productID, companyID int64) (bool, error)
 	SparePartWarehouseVisible(ctx context.Context, warehouseID, companyID int64) (bool, error)
-	ListSparePartProductOptions(ctx context.Context, companyID int64) ([]SparePartOption, error)
+	ListSparePartProductOptions(ctx context.Context, companyID int64, chosen *int64) ([]SparePartOption, error)
 	ListSparePartWarehouseOptions(ctx context.Context, companyID int64) ([]SparePartOption, error)
 	InsertWorkOrderSparePart(ctx context.Context, req AddSparePartRequest) (WorkOrderSparePart, error)
-	IssueSparePart(ctx context.Context, id, companyID, actorID int64) (bool, error)
 	GetIoTSensor(ctx context.Context, id, companyID int64) (IoTSensor, error)
 	CreateIoTSensor(ctx context.Context, sensor IoTSensor) (int64, error)
-	InsertIoTReadingAt(ctx context.Context, companyID, sensorID int64, value float64, timestamp time.Time) (int64, error)
-	UpdateIoTSensorReading(ctx context.Context, companyID, sensorID int64, val float64, ts time.Time) error
 	CreatePredictiveModel(ctx context.Context, model PredictiveModel) (int64, error)
-	CreatePredictiveAlert(ctx context.Context, alert PredictiveAlert) (int64, error)
-	ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]PredictiveAnomaly, error)
 	CloseWorkOrder(ctx context.Context, id, companyID int64) (bool, error)
 	CompleteWorkOrder(ctx context.Context, id, companyID int64, actualHours *float64) (bool, error)
 	GetWorkOrderSparePart(ctx context.Context, id, companyID int64) (WorkOrderSparePart, error)
@@ -83,29 +78,12 @@ type ServiceRepository interface {
 
 var _ ServiceRepository = (*Repository)(nil)
 
-// DefaultPredictiveThreshold is the service-level fallback for predictive
-// evaluations. Threshold selection belongs to the service so callers can
-// replace it with a rule that uses the complete anomaly projection.
-const DefaultPredictiveThreshold = 1000.0
-
-// PredictiveThresholdRule resolves the threshold for one predictive anomaly.
-// The service rejects a non-finite value returned by the rule.
-type PredictiveThresholdRule func(PredictiveAnomaly) float64
-
-// PredictiveThreshold is retained as a concise alias for callers that prefer
-// to name the injected dependency as a threshold rather than a rule.
-type PredictiveThreshold = PredictiveThresholdRule
-
-func defaultPredictiveThreshold(_ PredictiveAnomaly) float64 {
-	return DefaultPredictiveThreshold
-}
-
 // Service orchestrates CMMS operations.
 type Service struct {
-	repo                ServiceRepository
-	now                 func() time.Time
-	predictiveThreshold PredictiveThresholdRule
-	audit               AuditPort
+	repo  ServiceRepository
+	now   func() time.Time
+	audit AuditPort
+	stock StockPort
 }
 
 // SetAuditLogger attaches the audit sink. Without one, writes are not audited.
@@ -136,23 +114,7 @@ func (s *Service) record(ctx context.Context, actorID int64, entity, action stri
 
 // NewService constructs a Service instance.
 func NewService(repo ServiceRepository) *Service {
-	return &Service{repo: repo, now: time.Now, predictiveThreshold: defaultPredictiveThreshold}
-}
-
-// NewServiceWithPredictiveThreshold constructs a Service with an injected
-// threshold rule for predictive evaluations. A nil rule restores the default.
-func NewServiceWithPredictiveThreshold(repo ServiceRepository, rule PredictiveThresholdRule) *Service {
-	service := NewService(repo)
-	if rule != nil {
-		service.predictiveThreshold = rule
-	}
-	return service
-}
-
-// NewServiceWithThresholdRule is an explicit alias for callers that describe
-// the injected threshold dependency as a rule.
-func NewServiceWithThresholdRule(repo ServiceRepository, rule PredictiveThresholdRule) *Service {
-	return NewServiceWithPredictiveThreshold(repo, rule)
+	return &Service{repo: repo, now: time.Now}
 }
 
 // WithNow overrides the clock for deterministic tests.
@@ -395,12 +357,12 @@ func (s *Service) ListLocations(ctx context.Context, companyID int64) ([]Locatio
 
 // CreatePMSchedule creates a preventive maintenance schedule. The asset and
 // the task template, when set, must belong to req.CompanyID
-// (ErrAssetNotFound, ErrTaskTemplateNotFound).
+// (ErrAssetNotFound, ErrTaskTemplateNotFound), and the asset is not retired.
 func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequest) (PreventiveMaintenanceSchedule, error) {
 	if err := req.Validate(); err != nil {
 		return PreventiveMaintenanceSchedule{}, err
 	}
-	if _, err := s.AssetForCompany(ctx, req.AssetID, req.CompanyID); err != nil {
+	if err := s.inUse(ctx, req.CompanyID, req.AssetID); err != nil {
 		return PreventiveMaintenanceSchedule{}, err
 	}
 	if req.TaskTemplateID != nil {
@@ -408,27 +370,11 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 			return PreventiveMaintenanceSchedule{}, err
 		}
 	}
-	if req.FrequencyType == FrequencyMeterBased {
-		// A meter schedule is first due one frequency past the latest
-		// reading of its type (or at the frequency when there is none), the
-		// same rule migration 000139 backfills; it keeps a nil date.
-		readings, err := s.GetMeterReadings(ctx, req.CompanyID, req.AssetID, req.MeterReadingType, 1)
-		if err != nil {
-			return PreventiveMaintenanceSchedule{}, fmt.Errorf("cmms: latest meter reading: %w", err)
-		}
-		next := float64(req.FrequencyValue)
-		if len(readings) > 0 {
-			next += readings[0].Value
-		}
-		req.NextDueMeter = &next
-	} else if req.NextDueDate == nil {
-		// A calendar schedule without a first due date is due today,
-		// so the next run-due picks it up.
-		today := shared.BusinessDate(s.now())
-		req.NextDueDate = &today
+	if err := s.firstDue(ctx, &req); err != nil {
+		return PreventiveMaintenanceSchedule{}, err
 	}
 	if req.TaskTemplateID == nil {
-		template, err := s.stepsTemplate(ctx, req.CompanyID, req.Name, req.Steps)
+		template, err := s.stepsTemplate(ctx, req.CompanyID, req.Name, req.Steps, nil)
 		if err != nil {
 			return PreventiveMaintenanceSchedule{}, fmt.Errorf("cmms: steps of the schedule: %w", err)
 		}
@@ -444,6 +390,33 @@ func (s *Service) CreatePMSchedule(ctx context.Context, req CreatePMScheduleRequ
 	}
 	s.record(ctx, req.ActorID, AuditEntityPMSchedule, "create", sched.ID, meta)
 	return sched, nil
+}
+
+// firstDue says when a schedule is due, where nobody has.
+func (s *Service) firstDue(ctx context.Context, req *CreatePMScheduleRequest) error {
+	if req.FrequencyType == FrequencyMeterBased {
+		if req.NextDueMeter != nil {
+			return nil
+		}
+		// A meter schedule is first due one frequency past the latest
+		// reading of its type (or at the frequency when there is none), the
+		// same rule migration 000139 backfills; it keeps a nil date.
+		readings, err := s.GetMeterReadings(ctx, req.CompanyID, req.AssetID, req.MeterReadingType, 1)
+		if err != nil {
+			return fmt.Errorf("cmms: latest meter reading: %w", err)
+		}
+		next := float64(req.FrequencyValue)
+		if len(readings) > 0 {
+			next += readings[0].Value
+		}
+		req.NextDueMeter = &next
+	} else if req.NextDueDate == nil {
+		// A calendar schedule without a first due date is due today,
+		// so the next run-due picks it up.
+		today := shared.BusinessDate(s.now())
+		req.NextDueDate = &today
+	}
+	return nil
 }
 
 // GetPMSchedule loads a PM schedule of the company; ErrPMScheduleNotFound
@@ -660,28 +633,13 @@ func (s *Service) GetMeterReadings(ctx context.Context, companyID, assetID int64
 // CreateSparePart creates a new spare part. An optional product link must
 // name a product of the company or a shared one (ErrProductNotFound); an
 // optional warehouse link must name a warehouse whose branch belongs to the
-// company (ErrWarehouseNotFound). No stock movement is posted.
+// company (ErrWarehouseNotFound).
 func (s *Service) CreateSparePart(ctx context.Context, req CreateSparePartRequest) (SparePart, error) {
 	if err := req.Validate(); err != nil {
 		return SparePart{}, err
 	}
-	if req.ProductID != nil {
-		ok, err := s.repo.SparePartProductVisible(ctx, *req.ProductID, req.CompanyID)
-		if err != nil {
-			return SparePart{}, fmt.Errorf("check spare part product: %w", err)
-		}
-		if !ok {
-			return SparePart{}, ErrProductNotFound
-		}
-	}
-	if req.WarehouseID != nil {
-		ok, err := s.repo.SparePartWarehouseVisible(ctx, *req.WarehouseID, req.CompanyID)
-		if err != nil {
-			return SparePart{}, fmt.Errorf("check spare part warehouse: %w", err)
-		}
-		if !ok {
-			return SparePart{}, ErrWarehouseNotFound
-		}
+	if err := s.checkStockLink(ctx, req); err != nil {
+		return SparePart{}, err
 	}
 	part, err := s.repo.InsertSparePart(ctx, req)
 	if err != nil {
@@ -694,13 +652,37 @@ func (s *Service) CreateSparePart(ctx context.Context, req CreateSparePartReques
 	return part, nil
 }
 
+// checkStockLink makes sure that the company may link a part to the product and the warehouse.
+func (s *Service) checkStockLink(ctx context.Context, req CreateSparePartRequest) error {
+	if req.ProductID != nil {
+		ok, err := s.repo.SparePartProductVisible(ctx, *req.ProductID, req.CompanyID)
+		if err != nil {
+			return fmt.Errorf("check spare part product: %w", err)
+		}
+		if !ok {
+			return ErrProductNotFound
+		}
+	}
+	if req.WarehouseID != nil {
+		ok, err := s.repo.SparePartWarehouseVisible(ctx, *req.WarehouseID, req.CompanyID)
+		if err != nil {
+			return fmt.Errorf("check spare part warehouse: %w", err)
+		}
+		if !ok {
+			return ErrWarehouseNotFound
+		}
+	}
+	return nil
+}
+
 // SparePartFormOptions returns the products (of the company or shared) and
-// the warehouses of the company offered as spare-part links.
-func (s *Service) SparePartFormOptions(ctx context.Context, companyID int64) (products, warehouses []SparePartOption, err error) {
+// the warehouses of the company offered as spare-part links. The product that is
+// chosen already is among them, even if it is not sold any more.
+func (s *Service) SparePartFormOptions(ctx context.Context, companyID int64, chosen *int64) (products, warehouses []SparePartOption, err error) {
 	if companyID <= 0 {
 		return nil, nil, errors.New("cmms: company id required")
 	}
-	if products, err = s.repo.ListSparePartProductOptions(ctx, companyID); err != nil {
+	if products, err = s.repo.ListSparePartProductOptions(ctx, companyID, chosen); err != nil {
 		return nil, nil, fmt.Errorf("list spare part product options: %w", err)
 	}
 	if warehouses, err = s.repo.ListSparePartWarehouseOptions(ctx, companyID); err != nil {
@@ -724,8 +706,8 @@ func (s *Service) ListSpareParts(ctx context.Context, companyID int64) ([]SpareP
 }
 
 // AddSparePartToWorkOrder adds a spare part of the company to an open work
-// order of the same company. No stock movement is created:
-// work_order_spare_parts carries no stock columns.
+// order of the same company. What it costs is typed, unless it comes from the
+// stock, which says so when it is issued.
 func (s *Service) AddSparePartToWorkOrder(ctx context.Context, req AddSparePartRequest) (WorkOrderSparePart, error) {
 	if err := req.Validate(); err != nil {
 		return WorkOrderSparePart{}, err
@@ -737,8 +719,15 @@ func (s *Service) AddSparePartToWorkOrder(ctx context.Context, req AddSparePartR
 	if !workOrderOpen(wo.Status) {
 		return WorkOrderSparePart{}, ErrWorkOrderNotOpen
 	}
-	if _, err := s.repo.GetSparePart(ctx, req.SparePartID, req.CompanyID); err != nil {
+	part, err := s.repo.GetSparePart(ctx, req.SparePartID, req.CompanyID)
+	if err != nil {
 		return WorkOrderSparePart{}, err
+	}
+	if s.stock != nil && part.ProductID != nil && part.WarehouseID != nil {
+		if err := checkStockQuantity(req.Quantity); err != nil {
+			return WorkOrderSparePart{}, err
+		}
+		req.UnitCost = 0
 	}
 	usage, err := s.repo.InsertWorkOrderSparePart(ctx, req)
 	if err != nil {
@@ -755,44 +744,6 @@ func (s *Service) ListWorkOrderSpareParts(ctx context.Context, companyID, workOr
 		return nil, errors.New("cmms: company id required")
 	}
 	return s.repo.ListWorkOrderSpareParts(ctx, companyID, workOrderID)
-}
-
-// IssueSparePart marks a spare-part usage of an open work order of the
-// company as issued by actorID. A usage that is already issued is returned
-// unchanged with ErrSparePartAlreadyIssued.
-func (s *Service) IssueSparePart(ctx context.Context, id, companyID, actorID int64) (WorkOrderSparePart, error) {
-	if actorID <= 0 {
-		return WorkOrderSparePart{}, errors.New("cmms: actor id required")
-	}
-	if companyID <= 0 {
-		return WorkOrderSparePart{}, errors.New("cmms: company id required")
-	}
-	usage, err := s.repo.GetWorkOrderSparePart(ctx, id, companyID)
-	if err != nil {
-		return WorkOrderSparePart{}, err
-	}
-	wo, err := s.workOrderForCompany(ctx, usage.WorkOrderID, companyID)
-	if err != nil {
-		if errors.Is(err, ErrWorkOrderNotFound) {
-			return WorkOrderSparePart{}, ErrSparePartUsageNotFound
-		}
-		return WorkOrderSparePart{}, err
-	}
-	if usage.IssuedAt != nil {
-		return usage, ErrSparePartAlreadyIssued
-	}
-	if !workOrderOpen(wo.Status) {
-		return usage, ErrWorkOrderNotOpen
-	}
-	issued, err := s.repo.IssueSparePart(ctx, id, companyID, actorID)
-	if err != nil {
-		return WorkOrderSparePart{}, err
-	}
-	if !issued {
-		return usage, ErrSparePartAlreadyIssued
-	}
-	s.record(ctx, actorID, AuditEntityWorkOrderSparePart, "issue", id, map[string]any{"work_order_id": usage.WorkOrderID})
-	return s.repo.GetWorkOrderSparePart(ctx, id, companyID)
 }
 
 // workOrderOpen reports whether spare parts may still be added or issued:
@@ -875,7 +826,7 @@ type CreatePMScheduleRequest struct {
 	MeterReadingType string
 	TaskTemplateID   *int64
 	NextDueDate      *time.Time // first due date; defaults to today for calendar schedules
-	NextDueMeter     *float64   // set by CreatePMSchedule for METER_BASED schedules
+	NextDueMeter     *float64   // for METER_BASED schedules; one frequency after the latest reading if nil
 	Steps            []string   // what every work order of the schedule starts with
 	Active           bool
 	ActorID          int64
@@ -1110,84 +1061,9 @@ func (s *Service) ProcessIoTReading(ctx context.Context, companyID, sensorID int
 	return err
 }
 
-// EvaluatePredictiveAlerts runs a simplified heuristic model evaluation over incoming sensor data.
-// In a real system, this would call out to an external ML inference service or rule engine.
-// An alert it opens is audited as actorID.
-func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, assetID int64, modelID int64, sensorID int64, reading float64, actorID int64) error {
-	if actorID <= 0 {
-		return errActorRequired
-	}
-	anomaly := PredictiveAnomaly{
-		CompanyID: companyID,
-		AssetID:   assetID,
-		SensorID:  sensorID,
-		ModelID:   modelID,
-		Value:     reading,
-	}
-	if err := validatePredictiveFinite("reading", anomaly.Value); err != nil {
-		return err
-	}
-	threshold, err := s.predictiveThresholdFor(anomaly)
-	if err != nil {
-		return err
-	}
-	if reading <= threshold {
-		return nil
-	}
-
-	alert := PredictiveAlert{
-		CompanyID:   companyID,
-		AssetID:     assetID,
-		SensorID:    &sensorID,
-		ModelID:     &modelID,
-		Severity:    "CRITICAL",
-		Description: fmt.Sprintf("Predictive Model detected anomaly in sensor reading: %f", reading),
-	}
-	id, err := s.repo.CreatePredictiveAlert(ctx, alert)
-	if err != nil {
-		if errors.Is(err, ErrPredictiveAlertExists) {
-			// Already open for this sensor and model: nothing to do.
-			return nil
-		}
-		return fmt.Errorf("cmms: failed to generate predictive alert: %w", err)
-	}
-	alert.ID = id
-	s.recordPredictiveAlert(ctx, actorID, alert)
-	return nil
-}
-
-func (s *Service) recordPredictiveAlert(ctx context.Context, actorID int64, alert PredictiveAlert) {
-	meta := map[string]any{"company_id": alert.CompanyID, "asset_id": alert.AssetID, "severity": alert.Severity}
-	if alert.SensorID != nil {
-		meta["sensor_id"] = *alert.SensorID
-	}
-	if alert.ModelID != nil {
-		meta["model_id"] = *alert.ModelID
-	}
-	s.record(ctx, actorID, AuditEntityPredictiveAlert, "create", alert.ID, meta)
-}
-
-func (s *Service) predictiveThresholdFor(anomaly PredictiveAnomaly) (float64, error) {
-	rule := s.predictiveThreshold
-	if rule == nil {
-		rule = defaultPredictiveThreshold
-	}
-	threshold := rule(anomaly)
-	if err := validatePredictiveFinite("threshold", threshold); err != nil {
-		return 0, err
-	}
-	return threshold, nil
-}
-
-func validatePredictiveFinite(name string, value float64) error {
-	if math.IsNaN(value) || math.IsInf(value, 0) {
-		return fmt.Errorf("cmms: predictive %s must be finite", name)
-	}
-	return nil
-}
-
-// RecordIoTReading stores a reading for an active sensor of the company and
-// audits it as actorID.
+// RecordIoTReading stores a reading that somebody enters for an active sensor of
+// the company, and audits it as actorID, with the alert that it raises. What a
+// device sends goes through TakeReadings and leaves no audit row.
 func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, actorID int64) (IoTReading, error) {
 	if reading.SensorID <= 0 {
 		return IoTReading{}, errors.New("cmms: sensor id required")
@@ -1198,8 +1074,8 @@ func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, acto
 	if actorID <= 0 {
 		return IoTReading{}, errActorRequired
 	}
-	if math.IsNaN(reading.Value) || math.IsInf(reading.Value, 0) {
-		return IoTReading{}, errors.New("cmms: IoT reading must be finite")
+	if wrong := checkValue(reading.Value); wrong != "" {
+		return IoTReading{}, errors.New("cmms: " + wrong)
 	}
 	sensor, err := s.repo.GetIoTSensor(ctx, reading.SensorID, reading.CompanyID)
 	if err != nil {
@@ -1210,16 +1086,36 @@ func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, acto
 	}
 	if reading.Timestamp.IsZero() {
 		reading.Timestamp = s.now()
+	} else if wrong := shared.CheckMeasured("-", reading.Timestamp, s.now()); wrong == shared.ClockBehind {
+		return IoTReading{}, errClockBehind
+	} else if wrong != "" {
+		return IoTReading{}, errReadingAhead
 	}
-	reading.ID, err = s.repo.InsertIoTReadingAt(ctx, reading.CompanyID, reading.SensorID, reading.Value, reading.Timestamp)
+	var raised []PredictiveAlert
+	err = pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
+		sensors, err := lockSensors(ctx, tx, reading.CompanyID, []string{sensor.SensorCode})
+		if err != nil {
+			return err
+		}
+		stored, _, err := storeReadings(ctx, tx, reading.CompanyID, []IoTReading{reading}, []*string{nil})
+		if err != nil {
+			return err
+		}
+		if len(stored) == 1 {
+			reading.ID = stored[0].ID
+		}
+		dealtWith, err := lastDealtWith(ctx, tx, sensors)
+		if err != nil {
+			return err
+		}
+		raised, err = raiseAlerts(ctx, tx, reading.CompanyID, sensors, stored, dealtWith)
+		return err
+	})
 	if err != nil {
 		return IoTReading{}, fmt.Errorf("cmms: insert IoT reading: %w", err)
 	}
-	if err := s.repo.UpdateIoTSensorReading(ctx, reading.CompanyID, reading.SensorID, reading.Value, reading.Timestamp); err != nil {
-		return IoTReading{}, fmt.Errorf("cmms: update IoT sensor state: %w", err)
-	}
-	reading.CompanyID = sensor.CompanyID
-	s.record(ctx, actorID, AuditEntityIoTReading, "create", reading.ID, map[string]any{"company_id": reading.CompanyID, "sensor_id": reading.SensorID, "value": reading.Value})
+	s.record(ctx, actorID, AuditEntityIoTReading, "create", reading.ID, map[string]any{"company_id": reading.CompanyID, "sensor_id": reading.SensorID, "value": reading.Value, "measured_at": reading.Timestamp})
+	s.alertsRaised(ctx, actorID, raised)
 	return reading, nil
 }
 
@@ -1247,56 +1143,4 @@ func (s *Service) CreatePredictiveModel(ctx context.Context, model PredictiveMod
 	model.ID = id
 	s.record(ctx, actorID, AuditEntityPredictiveModel, "create", model.ID, map[string]any{"company_id": model.CompanyID, "asset_type": model.AssetType, "model_name": model.ModelName, "version": model.Version})
 	return model, nil
-}
-
-// EvaluatePredictiveAlertsBatch opens an alert for every anomaly of the
-// company over its threshold and audits each new alert as actorID.
-func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID, actorID int64) ([]PredictiveAlert, error) {
-	if companyID <= 0 {
-		return nil, errors.New("cmms: company id required")
-	}
-	if actorID <= 0 {
-		return nil, errActorRequired
-	}
-	anomalies, err := s.repo.ListPredictiveAnomalies(ctx, companyID)
-	if err != nil {
-		return nil, fmt.Errorf("cmms: list predictive anomalies: %w", err)
-	}
-	alerts := make([]PredictiveAlert, 0, len(anomalies))
-	for _, anomaly := range anomalies {
-		if err := validatePredictiveFinite("anomaly value", anomaly.Value); err != nil {
-			return alerts, err
-		}
-		threshold, err := s.predictiveThresholdFor(anomaly)
-		if err != nil {
-			return alerts, err
-		}
-		if anomaly.Value <= threshold {
-			continue
-		}
-
-		alert := PredictiveAlert{
-			CompanyID:   anomaly.CompanyID,
-			AssetID:     anomaly.AssetID,
-			SensorID:    &anomaly.SensorID,
-			ModelID:     &anomaly.ModelID,
-			Severity:    "CRITICAL",
-			Description: fmt.Sprintf("Predictive model reading %.4f exceeded the configured anomaly threshold", anomaly.Value),
-			GeneratedAt: anomaly.Timestamp,
-		}
-		alert.ID, err = s.repo.CreatePredictiveAlert(ctx, alert)
-		if errors.Is(err, ErrPredictiveAlertExists) {
-			// A concurrent evaluation opened it after the anomaly scan.
-			continue
-		}
-		if err != nil {
-			return alerts, fmt.Errorf("cmms: create predictive alert: %w", err)
-		}
-		if alert.GeneratedAt.IsZero() {
-			alert.GeneratedAt = s.now()
-		}
-		s.recordPredictiveAlert(ctx, actorID, alert)
-		alerts = append(alerts, alert)
-	}
-	return alerts, nil
 }

@@ -270,9 +270,14 @@ func (q *Queries) ElimOneCurrency(ctx context.Context, arg ElimOneCurrencyParams
 
 const elimRunPeriod = `-- name: ElimRunPeriod :one
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
-FROM elimination_runs er JOIN accounting_periods ap ON ap.id = er.period_id
-WHERE er.id = $1
+FROM elimination_runs er JOIN elimination_rules u ON u.id = er.rule_id JOIN accounting_periods ap ON ap.id = er.period_id
+WHERE er.id = $1 AND $2::bigint IN (u.source_company_id, u.target_company_id)
 `
+
+type ElimRunPeriodParams struct {
+	RunID     int64 `json:"run_id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type ElimRunPeriodRow struct {
 	ID        int64       `json:"id"`
@@ -283,8 +288,8 @@ type ElimRunPeriodRow struct {
 }
 
 // The month of a run, whoever keeps it: it belongs to the two companies of the rule.
-func (q *Queries) ElimRunPeriod(ctx context.Context, runID int64) (ElimRunPeriodRow, error) {
-	row := q.db.QueryRow(ctx, elimRunPeriod, runID)
+func (q *Queries) ElimRunPeriod(ctx context.Context, arg ElimRunPeriodParams) (ElimRunPeriodRow, error) {
+	row := q.db.QueryRow(ctx, elimRunPeriod, arg.RunID, arg.CompanyID)
 	var i ElimRunPeriodRow
 	err := row.Scan(
 		&i.ID,
@@ -324,8 +329,14 @@ func (q *Queries) EliminationBalance(ctx context.Context, arg EliminationBalance
 }
 
 const eliminationSource = `-- name: EliminationSource :one
-SELECT e.source_module, e.source_id FROM elimination_runs r JOIN journal_entries e ON e.id = r.journal_entry_id WHERE r.id = $1
+SELECT e.source_module, e.source_id FROM elimination_runs r JOIN elimination_rules u ON u.id = r.rule_id JOIN journal_entries e ON e.id = r.journal_entry_id
+WHERE r.id = $1 AND $2::bigint IN (u.source_company_id, u.target_company_id)
 `
+
+type EliminationSourceParams struct {
+	RunID     int64 `json:"run_id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type EliminationSourceRow struct {
 	SourceModule string      `json:"source_module"`
@@ -333,8 +344,8 @@ type EliminationSourceRow struct {
 }
 
 // Under which module and id the journal of a run was posted.
-func (q *Queries) EliminationSource(ctx context.Context, id int64) (EliminationSourceRow, error) {
-	row := q.db.QueryRow(ctx, eliminationSource, id)
+func (q *Queries) EliminationSource(ctx context.Context, arg EliminationSourceParams) (EliminationSourceRow, error) {
+	row := q.db.QueryRow(ctx, eliminationSource, arg.RunID, arg.CompanyID)
 	var i EliminationSourceRow
 	err := row.Scan(&i.SourceModule, &i.SourceID)
 	return i, err

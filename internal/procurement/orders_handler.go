@@ -402,7 +402,7 @@ func (h *Handler) showOrder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	still, err := h.documentsOf.StillToCome(r.Context(), doc.ID)
+	still, err := h.documentsOf.StillToCome(r.Context(), currentCompany(r), doc.ID)
 	if err != nil {
 		h.logger.Error("what is still to come", slog.Any("error", err))
 	}
@@ -495,7 +495,7 @@ func (h *Handler) newReceipt(w http.ResponseWriter, r *http.Request) {
 		h.receiptForm(w, r, companyID, 0, f, nil)
 		return
 	}
-	still, err := h.documentsOf.StillToCome(r.Context(), order)
+	still, err := h.documentsOf.StillToCome(r.Context(), companyID, order)
 	if err != nil {
 		h.logger.Error("what is still to come", slog.Any("error", err))
 	}

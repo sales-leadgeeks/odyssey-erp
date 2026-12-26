@@ -368,6 +368,86 @@ func (q *Queries) TreasuryBatchFile(ctx context.Context, arg TreasuryBatchFilePa
 	return i, err
 }
 
+const treasuryBatchPayments = `-- name: TreasuryBatchPayments :many
+SELECT t.id, t.batch_id, t.supplier_id, s.name AS supplier, COALESCE(NULLIF(a.holder, ''), s.name)::text AS holder, a.bank_name, a.account_number, t.amount::text AS amount, COALESCE(t.ap_invoice_id, 0)::bigint AS invoice_id, COALESCE(i.number, '')::text AS invoice, i.due_at, t.status,
+    CASE WHEN e.state = 'SUBMITTED' AND COALESCE(e.payload -> 'Submission' -> 'Reference' ->> 'ObjectID', '') = '' THEN 'AMBIGUOUS' ELSE COALESCE(e.state, '') END::text AS state, COALESCE(e.payload -> 'Instruction' ->> 'EndToEndReference', '')::text AS reference, COALESCE(e.payload -> 'Submission' -> 'Reference' ->> 'ObjectID', '')::text AS provider_number, COALESCE(e.payload -> 'Transitions' -> -1 ->> 'Reason', '')::text AS why, COALESCE(e.payload ->> 'ExecutorID', '0')::bigint AS sent_by,
+    COALESCE((SELECT o.status || ' ' || COALESCE(o.last_error, '') FROM finance_automation_outbox o WHERE o.company_id = e.company_id AND o.aggregate_id = e.object_id AND o.operation = 'payment.execute' AND e.state = 'APPROVED' ORDER BY o.id DESC LIMIT 1), '')::text AS command,
+    COALESCE((SELECT MIN(p.id) FROM payment_settlement_results r JOIN payment_settlement_effect_links l ON l.company_id = r.company_id AND l.result_id = r.result_id AND l.entity_type = 'ap_payment' JOIN ap_payments p ON p.id::text = l.entity_id AND p.company_id = r.company_id WHERE r.company_id = e.company_id AND r.instruction_id = e.object_id), 0)::bigint AS payment_id
+FROM treasury_payment_batch_items t JOIN treasury_payment_batches b ON b.id = t.batch_id JOIN suppliers s ON s.id = t.supplier_id
+    JOIN treasury_supplier_bank_accounts a ON a.id = t.bank_account_id LEFT JOIN ap_invoices i ON i.id = t.ap_invoice_id
+    LEFT JOIN payment_executions e ON e.company_id = b.company_id AND e.object_id = 'treasury-batch-' || b.id || '-item-' || t.id
+WHERE t.batch_id = $1 AND b.company_id = $2 AND t.status <> 'REMOVED'
+ORDER BY s.name, t.bank_account_id, t.id
+`
+
+type TreasuryBatchPaymentsParams struct {
+	BatchID   int64 `json:"batch_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type TreasuryBatchPaymentsRow struct {
+	ID             int64       `json:"id"`
+	BatchID        int64       `json:"batch_id"`
+	SupplierID     int64       `json:"supplier_id"`
+	Supplier       string      `json:"supplier"`
+	Holder         string      `json:"holder"`
+	BankName       string      `json:"bank_name"`
+	AccountNumber  string      `json:"account_number"`
+	Amount         string      `json:"amount"`
+	InvoiceID      int64       `json:"invoice_id"`
+	Invoice        string      `json:"invoice"`
+	DueAt          pgtype.Date `json:"due_at"`
+	Status         string      `json:"status"`
+	State          string      `json:"state"`
+	Reference      string      `json:"reference"`
+	ProviderNumber string      `json:"provider_number"`
+	Why            string      `json:"why"`
+	SentBy         int64       `json:"sent_by"`
+	Command        string      `json:"command"`
+	PaymentID      int64       `json:"payment_id"`
+}
+
+// Every payment of a batch, with what has become of it at a provider and in the books.
+func (q *Queries) TreasuryBatchPayments(ctx context.Context, arg TreasuryBatchPaymentsParams) ([]TreasuryBatchPaymentsRow, error) {
+	rows, err := q.db.Query(ctx, treasuryBatchPayments, arg.BatchID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TreasuryBatchPaymentsRow
+	for rows.Next() {
+		var i TreasuryBatchPaymentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.BatchID,
+			&i.SupplierID,
+			&i.Supplier,
+			&i.Holder,
+			&i.BankName,
+			&i.AccountNumber,
+			&i.Amount,
+			&i.InvoiceID,
+			&i.Invoice,
+			&i.DueAt,
+			&i.Status,
+			&i.State,
+			&i.Reference,
+			&i.ProviderNumber,
+			&i.Why,
+			&i.SentBy,
+			&i.Command,
+			&i.PaymentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const treasuryBatchPeople = `-- name: TreasuryBatchPeople :one
 SELECT COALESCE(p.name, '')::text AS proposed_by, COALESCE(a.name, '')::text AS approved_by, COALESCE(e.name, '')::text AS exported_by, COALESCE(s.name, '')::text AS settled_by, COALESCE(k.name || ' ' || k.account_number, '')::text AS source, (b.exported_file IS NOT NULL AND b.status IN ('EXPORTED', 'SETTLED'))::boolean AS has_file
 FROM treasury_payment_batches b LEFT JOIN users p ON p.id = b.proposed_by LEFT JOIN users a ON a.id = b.approved_by LEFT JOIN users e ON e.id = b.exported_by LEFT JOIN users s ON s.id = b.settled_by

@@ -42,8 +42,8 @@ var (
 
 func init() {
 	for err, message := range map[error]string{
-		ErrInvalidPeriod:   "No accounting period is open for this date.",
-		ErrPeriodLocked:    "The accounting period of this date is closed.",
+		ErrInvalidPeriod:   "Tidak ada periode akuntansi yang terbuka untuk tanggal ini / No accounting period is open for this date",
+		ErrPeriodLocked:    "Periode akuntansi untuk tanggal ini sudah ditutup / The accounting period of this date is closed",
 		ErrDateOutOfRange:  "The date is outside its accounting period.",
 		ErrCompanyRequired: "Dokumen ini tidak menyebut satu perusahaan, jadi tidak dapat dijurnal / This document does not lead to one company, so it cannot be posted",
 		ErrForeignAccount:  "Salah satu akun jurnal ini milik perusahaan lain. Pemetaan akun memerlukan akun yang dipakai semua perusahaan / An account of this journal belongs to another company. The account mapping needs accounts that every company uses",

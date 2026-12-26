@@ -64,7 +64,7 @@ func (r *ContractRepository) CreateContract(ctx context.Context, input CreateCon
 		}
 		for _, line := range input.PriceLines {
 			line.ContractID = id
-			if err := insertContractPriceLine(ctx, tx, line); err != nil {
+			if err := insertContractPriceLine(ctx, tx, input.CompanyID, line); err != nil {
 				return err
 			}
 		}
@@ -77,7 +77,7 @@ func (r *ContractRepository) CreateContract(ctx context.Context, input CreateCon
 }
 
 // GetContract retrieves a contract by ID
-func (r *ContractRepository) GetContract(ctx context.Context, contractID int64) (*SupplierContract, error) {
+func (r *ContractRepository) GetContract(ctx context.Context, companyID, contractID int64) (*SupplierContract, error) {
 	contract := &SupplierContract{}
 	err := r.db.QueryRow(ctx, `
 		SELECT id, company_id, supplier_id, version, status, currency,
@@ -86,8 +86,8 @@ func (r *ContractRepository) GetContract(ctx context.Context, contractID int64) 
 		       created_by, approved_by, approved_at, terminated_at, note,
 		       created_at, updated_at
 		FROM supplier_contracts
-		WHERE id = $1
-	`, contractID).Scan(
+		WHERE id = $1 AND company_id = $2
+	`, contractID, companyID).Scan(
 		&contract.ID, &contract.CompanyID, &contract.SupplierID, &contract.Version,
 		&contract.Status, &contract.Currency, &contract.EffectiveFrom, &contract.EffectiveTo,
 		&contract.PaymentTerms, &contract.Incoterms, &contract.RenewalNoticeDays,
@@ -96,6 +96,9 @@ func (r *ContractRepository) GetContract(ctx context.Context, contractID int64) 
 		&contract.CreatedAt, &contract.UpdatedAt,
 	)
 
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get contract: %w", err)
 	}
@@ -110,16 +113,19 @@ func (r *ContractRepository) GetContract(ctx context.Context, contractID int64) 
 	return contract, nil
 }
 
-// UpdateContractStatus updates the contract status
-func (r *ContractRepository) UpdateContractStatus(ctx context.Context, contractID int64, status ContractStatus) error {
-	_, err := r.db.Exec(ctx, `
+// UpdateContractStatus changes a contract from the status that was read.
+func (r *ContractRepository) UpdateContractStatus(ctx context.Context, companyID, contractID int64, from, to ContractStatus) error {
+	tag, err := r.db.Exec(ctx, `
 		UPDATE supplier_contracts
-		SET status = $2, updated_at = NOW()
-		WHERE id = $1
-	`, contractID, string(status))
+		SET status = $4, updated_at = NOW()
+		WHERE id = $1 AND company_id = $2 AND status = $3
+	`, contractID, companyID, string(from), string(to))
 
 	if err != nil {
 		return fmt.Errorf("failed to update contract status: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidState
 	}
 	return nil
 }
@@ -215,29 +221,35 @@ func (r *ContractRepository) ListContracts(ctx context.Context, companyID, suppl
 }
 
 // ApproveContract transitions contract to ACTIVE status
-func (r *ContractRepository) ApproveContract(ctx context.Context, contractID int64, approvedBy int64) error {
-	_, err := r.db.Exec(ctx, `
+func (r *ContractRepository) ApproveContract(ctx context.Context, companyID, contractID int64, approvedBy int64) error {
+	tag, err := r.db.Exec(ctx, `
 		UPDATE supplier_contracts
 		SET status = 'ACTIVE', approved_by = $2, approved_at = NOW(), updated_at = NOW()
-		WHERE id = $1 AND status = 'APPROVAL'
-	`, contractID, approvedBy)
+		WHERE id = $1 AND company_id = $3 AND status = 'APPROVAL'
+	`, contractID, approvedBy, companyID)
 
 	if err != nil {
 		return fmt.Errorf("failed to approve contract: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidState
 	}
 	return nil
 }
 
 // TerminateContract transitions contract to TERMINATED status
-func (r *ContractRepository) TerminateContract(ctx context.Context, contractID int64) error {
-	_, err := r.db.Exec(ctx, `
+func (r *ContractRepository) TerminateContract(ctx context.Context, companyID, contractID int64) error {
+	tag, err := r.db.Exec(ctx, `
 		UPDATE supplier_contracts
 		SET status = 'TERMINATED', terminated_at = NOW(), updated_at = NOW()
-		WHERE id = $1 AND status = 'ACTIVE'
-	`, contractID)
+		WHERE id = $1 AND company_id = $2 AND status = 'ACTIVE'
+	`, contractID, companyID)
 
 	if err != nil {
 		return fmt.Errorf("failed to terminate contract: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidState
 	}
 	return nil
 }
@@ -288,8 +300,8 @@ func (r *ContractRepository) GetContractPriceLines(ctx context.Context, contract
 }
 
 // InsertContractPriceLine adds a price tier to a contract
-func (r *ContractRepository) InsertContractPriceLine(ctx context.Context, line ContractPriceLineInput) error {
-	return insertContractPriceLine(ctx, r.db, line)
+func (r *ContractRepository) InsertContractPriceLine(ctx context.Context, companyID int64, line ContractPriceLineInput) error {
+	return insertContractPriceLine(ctx, r.db, companyID, line)
 }
 
 type contractExecer interface {
@@ -298,7 +310,7 @@ type contractExecer interface {
 
 // insertContractPriceLine only accepts products the contract's company can
 // use: its own or the shared ones.
-func insertContractPriceLine(ctx context.Context, db contractExecer, line ContractPriceLineInput) error {
+func insertContractPriceLine(ctx context.Context, db contractExecer, companyID int64, line ContractPriceLineInput) error {
 	tag, err := db.Exec(ctx, `
 		INSERT INTO contract_price_lines (
 			contract_id, product_id, min_quantity, unit_price, tax_rate,
@@ -307,9 +319,9 @@ func insertContractPriceLine(ctx context.Context, db contractExecer, line Contra
 		SELECT c.id, p.id, $3, $4, $5, $6, $7
 		FROM supplier_contracts c
 		JOIN products p ON p.id = $2 AND (p.company_id = c.company_id OR p.company_id IS NULL)
-		WHERE c.id = $1
+		WHERE c.id = $1 AND c.company_id = $8
 	`, line.ContractID, line.ProductID, line.MinQuantity.String(), line.UnitPrice.String(),
-		line.TaxRate.String(), line.LeadTimeDays, line.MOQ.String())
+		line.TaxRate.String(), line.LeadTimeDays, line.MOQ.String(), companyID)
 	if err != nil {
 		return fmt.Errorf("failed to insert price line: %w", err)
 	}
@@ -458,7 +470,7 @@ func (r *ContractRepository) CreateScorecard(ctx context.Context, input CreateSc
 }
 
 // GetScorecard retrieves a scorecard by ID
-func (r *ContractRepository) GetScorecard(ctx context.Context, scorecardID int64) (*SupplierScorecard, error) {
+func (r *ContractRepository) GetScorecard(ctx context.Context, companyID, scorecardID int64) (*SupplierScorecard, error) {
 	sc := &SupplierScorecard{}
 	var deliveryScoreStr, qualityScoreStr, priceScoreStr, rfqScoreStr, reviewerScoreStr, overallScoreStr string
 
@@ -471,8 +483,8 @@ func (r *ContractRepository) GetScorecard(ctx context.Context, scorecardID int64
 		       reviewer_assessment_score, reviewer_assessment_weight,
 		       overall_score, published_by, published_at, note, created_by, created_at
 		FROM supplier_scorecards
-		WHERE id = $1
-	`, scorecardID).Scan(
+		WHERE id = $1 AND company_id = $2
+	`, scorecardID, companyID).Scan(
 		&sc.ID, &sc.CompanyID, &sc.SupplierID, &sc.Version, &sc.PeriodStart, &sc.PeriodEnd,
 		&sc.Status, &deliveryScoreStr, &sc.DeliveryOTIFWeight, &sc.DeliveryOTIFSampleSize,
 		&qualityScoreStr, &sc.QualityWeight, &sc.QualitySampleSize,
@@ -482,6 +494,9 @@ func (r *ContractRepository) GetScorecard(ctx context.Context, scorecardID int64
 		&overallScoreStr, &sc.PublishedBy, &sc.PublishedAt, &sc.Note, &sc.CreatedBy, &sc.CreatedAt,
 	)
 
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get scorecard: %w", err)
 	}
@@ -497,12 +512,12 @@ func (r *ContractRepository) GetScorecard(ctx context.Context, scorecardID int64
 }
 
 // PublishScorecard publishes a scorecard (immutable after publication)
-func (r *ContractRepository) PublishScorecard(ctx context.Context, scorecardID int64, publishedBy int64) error {
+func (r *ContractRepository) PublishScorecard(ctx context.Context, companyID, scorecardID int64, publishedBy int64) error {
 	tag, err := r.db.Exec(ctx, `
 		UPDATE supplier_scorecards
 		SET status = 'PUBLISHED', published_by = $2, published_at = NOW()
-		WHERE id = $1 AND status = 'DRAFT'
-	`, scorecardID, publishedBy)
+		WHERE id = $1 AND company_id = $3 AND status = 'DRAFT'
+	`, scorecardID, publishedBy, companyID)
 
 	if err != nil {
 		return fmt.Errorf("failed to publish scorecard: %w", err)
@@ -531,7 +546,7 @@ func (r *ContractRepository) GetLatestPublishedScorecard(ctx context.Context, co
 	if err != nil {
 		return nil, fmt.Errorf("failed to find latest published scorecard: %w", err)
 	}
-	return r.GetScorecard(ctx, id)
+	return r.GetScorecard(ctx, companyID, id)
 }
 
 // UpdateScorecardScores fills a draft scorecard while preserving its status.
@@ -539,7 +554,7 @@ func (r *ContractRepository) GetLatestPublishedScorecard(ctx context.Context, co
 // scorecards cannot be changed after the reviewer has released them.
 func (r *ContractRepository) UpdateScorecardScores(
 	ctx context.Context,
-	scorecardID int64,
+	companyID, scorecardID int64,
 	deliveryScore accountingmoney.Money, deliverySampleSize int,
 	qualityScore accountingmoney.Money, qualitySampleSize int,
 	priceScore accountingmoney.Money, priceSampleSize int,
@@ -558,13 +573,13 @@ func (r *ContractRepository) UpdateScorecardScores(
 		    rfq_responsiveness_sample_size = $9,
 		    reviewer_assessment_score = $10,
 		    overall_score = $11
-		WHERE id = $1 AND status = 'DRAFT'
+		WHERE id = $1 AND company_id = $12 AND status = 'DRAFT'
 	`, scorecardID,
 		deliveryScore.String(), deliverySampleSize,
 		qualityScore.String(), qualitySampleSize,
 		priceScore.String(), priceSampleSize,
 		rfqScore.String(), rfqSampleSize,
-		reviewerScore.String(), overallScore.String())
+		reviewerScore.String(), overallScore.String(), companyID)
 	if err != nil {
 		return fmt.Errorf("failed to update scorecard scores: %w", err)
 	}
@@ -594,7 +609,7 @@ func (r *ContractRepository) CreatePOVariance(ctx context.Context, input CreateP
 }
 
 // GetPOVariance retrieves a variance record by ID
-func (r *ContractRepository) GetPOVariance(ctx context.Context, varianceID int64) (*POContractVariance, error) {
+func (r *ContractRepository) GetPOVariance(ctx context.Context, companyID, varianceID int64) (*POContractVariance, error) {
 	variance := &POContractVariance{}
 	var varianceTypeStr string
 	var variancePctStr *string
@@ -605,14 +620,17 @@ func (r *ContractRepository) GetPOVariance(ctx context.Context, varianceID int64
 		       approval_status, approved_by, approved_at, note,
 		       created_at, updated_at
 		FROM po_contract_variances
-		WHERE id = $1
-	`, varianceID).Scan(
+		WHERE id = $1 AND company_id = $2
+	`, varianceID, companyID).Scan(
 		&variance.ID, &variance.CompanyID, &variance.POID, &variance.POLineID, &variance.ContractID,
 		&varianceTypeStr, &variancePctStr, &variance.VarianceReason,
 		&variance.ApprovalStatus, &variance.ApprovedBy, &variance.ApprovedAt, &variance.Note,
 		&variance.CreatedAt, &variance.UpdatedAt,
 	)
 
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get po variance: %w", err)
 	}
@@ -627,30 +645,33 @@ func (r *ContractRepository) GetPOVariance(ctx context.Context, varianceID int64
 }
 
 // ApprovePOVariance approves a variance exception
-func (r *ContractRepository) ApprovePOVariance(ctx context.Context, varianceID int64, approvedBy int64) error {
-	_, err := r.db.Exec(ctx, `
+func (r *ContractRepository) ApprovePOVariance(ctx context.Context, companyID, varianceID int64, approvedBy int64) error {
+	tag, err := r.db.Exec(ctx, `
 		UPDATE po_contract_variances
 		SET approval_status = 'APPROVED', approved_by = $2, approved_at = NOW(),
 		    updated_at = NOW()
-		WHERE id = $1
-	`, varianceID, approvedBy)
+		WHERE id = $1 AND company_id = $3
+	`, varianceID, approvedBy, companyID)
 
 	if err != nil {
 		return fmt.Errorf("failed to approve variance: %w", err)
 	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
 	return nil
 }
 
-func (r *ContractRepository) ListPOVariancesByPO(ctx context.Context, poID int64) ([]POContractVariance, error) {
+func (r *ContractRepository) ListPOVariancesByPO(ctx context.Context, companyID, poID int64) ([]POContractVariance, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT id, company_id, po_id, po_line_id, contract_id,
 		       variance_type, variance_percentage, variance_reason,
 		       approval_status, approved_by, approved_at, note,
 		       created_at, updated_at
 		FROM po_contract_variances
-		WHERE po_id = $1
+		WHERE po_id = $1 AND company_id = $2
 		ORDER BY po_line_id
-	`, poID)
+	`, poID, companyID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query variances: %w", err)
 	}

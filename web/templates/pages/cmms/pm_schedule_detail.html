@@ -11,7 +11,13 @@
       <h1 class="h3 text-info mb-1">PM Schedule: {{ .Data.Schedule.Name }}</h1>
       <p class="text-muted">{{ .Data.Schedule.Description }}</p>
     </div>
-    <a href="/cmms/pm-schedules" class="btn btn-outline-secondary">Back to Schedules</a>
+    <div class="d-flex gap-2">
+      {{ if and .Data.Manages (pathAllowed "GET /cmms/pm-schedules/{id}/edit") }}
+      <a href="/cmms/pm-schedules/{{ .Data.Schedule.ID }}/edit" class="btn btn--secondary">Ubah / Change</a>
+      <form method="post" action="/cmms/pm-schedules/{{ .Data.Schedule.ID }}/status"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" name="active" value="{{ if .Data.Schedule.Active }}false{{ else }}true{{ end }}" class="btn btn--secondary">{{ if .Data.Schedule.Active }}Hentikan sementara / Pause{{ else }}Lanjutkan / Resume{{ end }}</button></form>
+      {{ end }}
+      <a href="/cmms/pm-schedules" class="btn btn-outline-secondary">Back to Schedules</a>
+    </div>
   </div>
 
   <div class="card shadow-sm mb-4">
@@ -19,6 +25,7 @@
     <div class="card-body">
       <div class="row">
         <div class="col-sm-6">
+          <p><strong>Asset:</strong> <span data-verbatim>{{ .Data.Asset.Code }} · {{ .Data.Asset.Name }}</span></p>
           <p><strong>Frequency:</strong> {{ .Data.Schedule.FrequencyValue }} {{ .Data.Schedule.FrequencyType }}</p>
           <p><strong>Next Due Date:</strong> {{ if .Data.Schedule.NextDueDate }}{{ .Data.Schedule.NextDueDate.Format "2006-01-02" }}{{ else }}-{{ end }}</p>
           {{ if .Data.Schedule.NextDueMeter }}<p><strong>Jatuh tempo pada / Due at:</strong> {{ formatQuantity .Data.Schedule.NextDueMeter }} {{ .Data.Schedule.MeterReadingType }}</p>{{ end }}

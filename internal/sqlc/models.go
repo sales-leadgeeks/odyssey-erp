@@ -1084,6 +1084,7 @@ type ApPayment struct {
 	ReversesID             pgtype.Int8        `json:"reverses_id"`
 	RefundsID              pgtype.Int8        `json:"refunds_id"`
 	CompanyID              pgtype.Int8        `json:"company_id"`
+	BankAccountID          pgtype.Int8        `json:"bank_account_id"`
 }
 
 type ApPaymentAllocation struct {
@@ -1106,14 +1107,16 @@ type ApPaymentAllocation struct {
 }
 
 type ApiKey struct {
-	ID        int64              `json:"id"`
-	CompanyID int64              `json:"company_id"`
-	Name      string             `json:"name"`
-	KeyHash   string             `json:"key_hash"`
-	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
-	RevokedAt pgtype.Timestamptz `json:"revoked_at"`
-	CreatedBy int64              `json:"created_by"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID         int64              `json:"id"`
+	CompanyID  int64              `json:"company_id"`
+	Name       string             `json:"name"`
+	KeyHash    string             `json:"key_hash"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+	CreatedBy  int64              `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
+	ParentID   pgtype.Int8        `json:"parent_id"`
 }
 
 type ApiKeyScope struct {
@@ -1347,6 +1350,7 @@ type ArPayment struct {
 	OnAccount              bool               `json:"on_account"`
 	ProviderRefund         pgtype.Text        `json:"provider_refund"`
 	CompanyID              pgtype.Int8        `json:"company_id"`
+	BankAccountID          pgtype.Int8        `json:"bank_account_id"`
 }
 
 type ArPaymentAllocation struct {
@@ -1480,6 +1484,7 @@ type BankConnectionAccount struct {
 	LastSyncedAt      pgtype.Timestamptz `json:"last_synced_at"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	StartsOn          pgtype.Date        `json:"starts_on"`
 }
 
 type BankFeedEvent struct {
@@ -1503,6 +1508,7 @@ type BankFeedSyncRun struct {
 	StartedAt    pgtype.Timestamptz `json:"started_at"`
 	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
 	ErrorDetails pgtype.Text        `json:"error_details"`
+	NewRows      int32              `json:"new_rows"`
 }
 
 type BankStatement struct {
@@ -1673,6 +1679,7 @@ type CmmsIotReading struct {
 	SensorID  int64              `json:"sensor_id"`
 	Value     pgtype.Numeric     `json:"value"`
 	Timestamp pgtype.Timestamptz `json:"timestamp"`
+	DeviceKey pgtype.Text        `json:"device_key"`
 }
 
 type CmmsIotSensor struct {
@@ -1685,6 +1692,13 @@ type CmmsIotSensor struct {
 	LastReadingAt    pgtype.Timestamptz `json:"last_reading_at"`
 	LastReadingValue pgtype.Numeric     `json:"last_reading_value"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	Unit             string             `json:"unit"`
+	AlarmLow         pgtype.Numeric     `json:"alarm_low"`
+	WarningLow       pgtype.Numeric     `json:"warning_low"`
+	WarningHigh      pgtype.Numeric     `json:"warning_high"`
+	AlarmHigh        pgtype.Numeric     `json:"alarm_high"`
+	LimitsChangedBy  pgtype.Int8        `json:"limits_changed_by"`
+	LimitsChangedAt  pgtype.Timestamptz `json:"limits_changed_at"`
 }
 
 type CmmsPredictiveAlert struct {
@@ -1697,6 +1711,7 @@ type CmmsPredictiveAlert struct {
 	Description string             `json:"description"`
 	GeneratedAt pgtype.Timestamptz `json:"generated_at"`
 	ResolvedAt  pgtype.Timestamptz `json:"resolved_at"`
+	WorkOrderID pgtype.Int8        `json:"work_order_id"`
 }
 
 type CmmsPredictiveModel struct {
@@ -1708,6 +1723,13 @@ type CmmsPredictiveModel struct {
 	Accuracy   pgtype.Numeric     `json:"accuracy"`
 	IsActive   bool               `json:"is_active"`
 	DeployedAt pgtype.Timestamptz `json:"deployed_at"`
+}
+
+type CmmsSetting struct {
+	CompanyID        int64              `json:"company_id"`
+	KeepReadingsDays pgtype.Int4        `json:"keep_readings_days"`
+	ChangedBy        pgtype.Int8        `json:"changed_by"`
+	ChangedAt        pgtype.Timestamptz `json:"changed_at"`
 }
 
 type Company struct {
@@ -2812,6 +2834,21 @@ type GoodsReturnGrnLine struct {
 	LineOrder        int32              `json:"line_order"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type GrirClearing struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	PoID         pgtype.Int8        `json:"po_id"`
+	GrnID        int64              `json:"grn_id"`
+	Amount       pgtype.Numeric     `json:"amount"`
+	ClearedOn    pgtype.Date        `json:"cleared_on"`
+	Reason       string             `json:"reason"`
+	ClearedBy    int64              `json:"cleared_by"`
+	ClearedAt    pgtype.Timestamptz `json:"cleared_at"`
+	UndoneBy     pgtype.Int8        `json:"undone_by"`
+	UndoneAt     pgtype.Timestamptz `json:"undone_at"`
+	UndoneReason string             `json:"undone_reason"`
 }
 
 type Grn struct {
@@ -4325,6 +4362,7 @@ type PaymentExecution struct {
 	Payload      []byte             `json:"payload"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	LookedAt     pgtype.Timestamptz `json:"looked_at"`
 }
 
 type PaymentIntent struct {
@@ -5254,6 +5292,7 @@ type QmsAteTestResult struct {
 	RawData       string             `json:"raw_data"`
 	TestedAt      pgtype.Timestamptz `json:"tested_at"`
 	CompanyID     int64              `json:"company_id"`
+	DeviceKey     pgtype.Text        `json:"device_key"`
 }
 
 type QmsHold struct {
@@ -6427,6 +6466,8 @@ type TransferOrder struct {
 	CreatedBy            int64              `json:"created_by"`
 	ApprovedBy           pgtype.Int8        `json:"approved_by"`
 	ApprovedAt           pgtype.Timestamptz `json:"approved_at"`
+	Receipts             int32              `json:"receipts"`
+	Reason               string             `json:"reason"`
 }
 
 type TransferOrderLine struct {
@@ -6440,6 +6481,8 @@ type TransferOrderLine struct {
 	LotNumber         pgtype.Text        `json:"lot_number"`
 	SerialNumbers     []string           `json:"serial_numbers"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	QuantityLost      pgtype.Numeric     `json:"quantity_lost"`
+	UnitCost          pgtype.Numeric     `json:"unit_cost"`
 }
 
 type TreasuryPaymentBatch struct {
@@ -6663,6 +6706,19 @@ type VArInvoiceBalance struct {
 	DaysOverdue     int32              `json:"days_overdue"`
 }
 
+type VGoodsInTransit struct {
+	CompanyID          int64          `json:"company_id"`
+	TransferOrderID    int64          `json:"transfer_order_id"`
+	TransferNumber     string         `json:"transfer_number"`
+	FromWarehouseID    int64          `json:"from_warehouse_id"`
+	ToWarehouseID      int64          `json:"to_warehouse_id"`
+	PlannedArrivalDate pgtype.Date    `json:"planned_arrival_date"`
+	LineID             int64          `json:"line_id"`
+	ProductID          int64          `json:"product_id"`
+	Qty                int32          `json:"qty"`
+	Value              pgtype.Numeric `json:"value"`
+}
+
 // Shows all sales and delivery permission assignments by role for easy verification
 type VSalesDeliveryPermission struct {
 	RoleName              string `json:"role_name"`
@@ -6815,6 +6871,9 @@ type WebhookSubscription struct {
 	Active           bool               `json:"active"`
 	CreatedBy        int64              `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	Failures         int32              `json:"failures"`
+	QuietUntil       pgtype.Timestamptz `json:"quiet_until"`
+	FailingSince     pgtype.Timestamptz `json:"failing_since"`
 }
 
 type WmsBarcodeAlias struct {
@@ -6938,15 +6997,19 @@ type WorkOrder struct {
 }
 
 type WorkOrderSparePart struct {
-	ID          int64              `json:"id"`
-	WorkOrderID int64              `json:"work_order_id"`
-	SparePartID int64              `json:"spare_part_id"`
-	Quantity    float64            `json:"quantity"`
-	UnitCost    float64            `json:"unit_cost"`
-	TotalCost   float64            `json:"total_cost"`
-	IssuedAt    pgtype.Timestamptz `json:"issued_at"`
-	IssuedBy    pgtype.Int8        `json:"issued_by"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	ID               int64              `json:"id"`
+	WorkOrderID      int64              `json:"work_order_id"`
+	SparePartID      int64              `json:"spare_part_id"`
+	Quantity         pgtype.Numeric     `json:"quantity"`
+	UnitCost         pgtype.Numeric     `json:"unit_cost"`
+	TotalCost        pgtype.Numeric     `json:"total_cost"`
+	IssuedAt         pgtype.Timestamptz `json:"issued_at"`
+	IssuedBy         pgtype.Int8        `json:"issued_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	ReturnedQuantity pgtype.Numeric     `json:"returned_quantity"`
+	ProductID        pgtype.Int8        `json:"product_id"`
+	WarehouseID      pgtype.Int8        `json:"warehouse_id"`
+	Movement         pgtype.Text        `json:"movement"`
 }
 
 type WorkOrderTask struct {

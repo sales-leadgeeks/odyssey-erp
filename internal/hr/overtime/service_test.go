@@ -404,8 +404,8 @@ func TestFinalizeApprovalApplyFailureStoresApplyError(t *testing.T) {
 	expectFinalizeLock(db, "")
 	db.ExpectExec("UPDATE hr_overtime_requests SET status='APPROVED'").WithArgs(requestID, actorID).WillReturnError(errors.New("disk full"))
 	db.ExpectRollback()
-	db.ExpectExec(regexp.QuoteMeta("UPDATE hr_overtime_requests SET apply_error=$2, updated_at=NOW() WHERE id=$1 AND status='PENDING'")).
-		WithArgs(requestID, "finalize overtime: approve: disk full").WillReturnResult(pgxmock.NewResult("UPDATE", 1))
+	db.ExpectExec(regexp.QuoteMeta("UPDATE hr_overtime_requests SET apply_error=$2, updated_at=NOW() WHERE id=$1 AND company_id=$3 AND status='PENDING'")).
+		WithArgs(requestID, "finalize overtime: approve: disk full", ptr(companyA)).WillReturnResult(pgxmock.NewResult("UPDATE", 1))
 
 	err := svc.FinalizeApproval(context.Background(), approvalReq(companyA), approvals.StatusApproved, actorID, "")
 	require.ErrorContains(t, err, "disk full")
@@ -421,8 +421,8 @@ func expectRetryReads(db pgxmock.PgxPoolIface, approvalStatus string) {
 	db.ExpectQuery(regexp.QuoteMeta("SELECT o.status, o.approval_request_id FROM hr_overtime_requests o WHERE o.id=$1 AND o.company_id=$2")).
 		WithArgs(requestID, companyA).
 		WillReturnRows(pgxmock.NewRows([]string{"status", "approval_request_id"}).AddRow(StatusPending, ptr(approvalID)))
-	db.ExpectQuery(regexp.QuoteMeta("FROM approval_requests WHERE id=$1 AND module=$2 AND document_id=$3")).
-		WithArgs(approvalID, Module, requestID).
+	db.ExpectQuery(regexp.QuoteMeta("FROM approval_requests WHERE id=$1 AND module=$2 AND document_id=$3 AND company_id=$4")).
+		WithArgs(approvalID, Module, requestID, companyA).
 		WillReturnRows(pgxmock.NewRows(approvalCols).AddRow(approvalID, int64(1), Module, requestID, ptr(companyA), 1.5, userID, 1, approvalStatus, createdAt))
 }
 

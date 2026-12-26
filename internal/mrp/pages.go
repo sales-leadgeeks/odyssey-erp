@@ -175,13 +175,13 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			return nil, ErrNotFound
 		}
 		order := found[0]
-		materials, err := rowsOf[orderMaterial](ctx, h, `WITH m AS (SELECT product_id,SUM(CASE WHEN movement_type='ISSUE' THEN quantity ELSE -quantity END) AS net FROM mrp_material_movements WHERE work_order_id=$1 GROUP BY 1),
-				used AS (SELECT c.component_product_id AS product_id,SUM(ROUND(c.quantity,4)) AS quantity FROM mrp_production_receipt_costs c JOIN mrp_production_events e ON e.id=c.production_event_id WHERE e.work_order_id=$1 GROUP BY 1),
-				needs AS (SELECT l.component_product_id AS product_id,ROUND(o.planned_qty*l.quantity*(1+b.scrap_pct/100)*(1+l.scrap_pct/100),4) AS quantity,l.id FROM mrp_work_orders o JOIN mrp_boms b ON b.id=o.bom_id JOIN mrp_bom_lines l ON l.bom_id=b.id WHERE o.id=$1)
+		materials, err := rowsOf[orderMaterial](ctx, h, `WITH m AS (SELECT product_id,SUM(CASE WHEN movement_type='ISSUE' THEN quantity ELSE -quantity END) AS net FROM mrp_material_movements WHERE work_order_id=$1 AND company_id=$2 GROUP BY 1),
+				used AS (SELECT c.component_product_id AS product_id,SUM(ROUND(c.quantity,4)) AS quantity FROM mrp_production_receipt_costs c JOIN mrp_production_events e ON e.id=c.production_event_id WHERE e.work_order_id=$1 AND e.company_id=$2 GROUP BY 1),
+				needs AS (SELECT l.component_product_id AS product_id,ROUND(o.planned_qty*l.quantity*(1+b.scrap_pct/100)*(1+l.scrap_pct/100),4) AS quantity,l.id FROM mrp_work_orders o JOIN mrp_boms b ON b.id=o.bom_id JOIN mrp_bom_lines l ON l.bom_id=b.id WHERE o.id=$1 AND o.company_id=$2)
 			SELECT p.id,p.sku,p.name,COALESCE(u.code,''),TRIM_SCALE(COALESCE(n.quantity,0))::text,TRIM_SCALE(COALESCE(m.net,0))::text,TRIM_SCALE(COALESCE(x.quantity,0))::text,TRIM_SCALE(COALESCE(m.net,0)-COALESCE(x.quantity,0))::text,TRIM_SCALE(GREATEST(LEAST(COALESCE(n.quantity,0)-COALESCE(m.net,0),COALESCE(s.qty,0)),0))::text,
 				TRIM_SCALE(COALESCE(s.qty,0))::text,p.track_batch,COALESCE(m.net,0)>COALESCE(x.quantity,0),COALESCE(s.qty,0)<COALESCE(n.quantity,0)-COALESCE(m.net,0)
 			FROM (SELECT product_id FROM needs UNION SELECT product_id FROM m) a JOIN products p ON p.id=a.product_id LEFT JOIN units u ON u.id=p.unit_id LEFT JOIN needs n ON n.product_id=p.id LEFT JOIN m ON m.product_id=p.id LEFT JOIN used x ON x.product_id=p.id
-				LEFT JOIN mrp_work_orders o ON o.id=$1 LEFT JOIN inventory_balances s ON s.warehouse_id=o.warehouse_id AND s.product_id=p.id ORDER BY n.id NULLS LAST,p.sku`, id)
+				LEFT JOIN mrp_work_orders o ON o.id=$1 AND o.company_id=$2 LEFT JOIN inventory_balances s ON s.warehouse_id=o.warehouse_id AND s.product_id=p.id ORDER BY n.id NULLS LAST,p.sku`, id, company)
 		if err != nil {
 			return nil, err
 		}
@@ -199,10 +199,10 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 		}
 		history, err := rowsOf[entry](ctx, h, `SELECT * FROM (
 				SELECT m.created_at,m.movement_type,p.sku,TRIM_SCALE(m.quantity)::text,COALESCE((SELECT STRING_AGG(DISTINCT x.lot_number,', ') FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id=t.id JOIN inventory_lots x ON x.id=l.lot_id WHERE t.code='MRP-'||m.movement_type||'-'||m.id||CASE WHEN m.movement_type='SCRAP' THEN '' ELSE '-OUT' END),''),COALESCE(NULLIF(u.name,''),u.email,'')
-					FROM mrp_material_movements m JOIN products p ON p.id=m.product_id LEFT JOIN users u ON u.id=m.created_by WHERE m.work_order_id=$1
+					FROM mrp_material_movements m JOIN products p ON p.id=m.product_id LEFT JOIN users u ON u.id=m.created_by WHERE m.work_order_id=$1 AND m.company_id=$2
 				UNION ALL
 				SELECT e.created_at,'RECEIPT',p.sku,TRIM_SCALE(e.quantity)::text,COALESCE((SELECT STRING_AGG(DISTINCT x.lot_number,', ') FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id=t.id JOIN inventory_lots x ON x.id=l.lot_id WHERE t.code='MRP-RECEIPT-'||e.work_order_id||'-'||e.id),''),COALESCE(NULLIF(u.name,''),u.email,'')
-					FROM mrp_production_events e JOIN mrp_work_orders o ON o.id=e.work_order_id JOIN products p ON p.id=o.product_id LEFT JOIN users u ON u.id=e.created_by WHERE e.work_order_id=$1) h ORDER BY 1 DESC LIMIT 200`, id)
+					FROM mrp_production_events e JOIN mrp_work_orders o ON o.id=e.work_order_id JOIN products p ON p.id=o.product_id LEFT JOIN users u ON u.id=e.created_by WHERE e.work_order_id=$1 AND e.company_id=$2) h ORDER BY 1 DESC LIMIT 200`, id, company)
 		if err != nil {
 			return nil, err
 		}
@@ -443,10 +443,10 @@ func (h *Handler) workplacesPage(w http.ResponseWriter, r *http.Request) {
 		list := make([]full, len(centers))
 		for i, c := range centers {
 			list[i].center = c
-			if list[i].Shifts, err = rowsOf[shift](ctx, h, `SELECT weekday::int,TO_CHAR(start_time,'HH24:MI'),TO_CHAR(end_time,'HH24:MI'),TRIM_SCALE(capacity_hours)::text FROM mrp_work_center_shifts WHERE work_center_id=$1 AND active ORDER BY (weekday+6)%7,start_time`, c.ID); err != nil {
+			if list[i].Shifts, err = rowsOf[shift](ctx, h, `SELECT weekday::int,TO_CHAR(start_time,'HH24:MI'),TO_CHAR(end_time,'HH24:MI'),TRIM_SCALE(capacity_hours)::text FROM mrp_work_center_shifts WHERE work_center_id=$1 AND company_id=$2 AND active ORDER BY (weekday+6)%7,start_time`, c.ID, company); err != nil {
 				return nil, err
 			}
-			if list[i].Specials, err = rowsOf[special](ctx, h, `SELECT exception_date,exception_type,TRIM_SCALE(capacity_hours)::text,note FROM mrp_work_center_calendar_exceptions WHERE work_center_id=$1 AND exception_date>=$2 ORDER BY exception_date LIMIT 60`, c.ID, shared.BusinessToday()); err != nil {
+			if list[i].Specials, err = rowsOf[special](ctx, h, `SELECT exception_date,exception_type,TRIM_SCALE(capacity_hours)::text,note FROM mrp_work_center_calendar_exceptions WHERE work_center_id=$1 AND company_id=$3 AND exception_date>=$2 ORDER BY exception_date LIMIT 60`, c.ID, shared.BusinessToday(), company); err != nil {
 				return nil, err
 			}
 		}

@@ -30,7 +30,7 @@ type Repository interface {
 	List(ctx context.Context, req ListQuotationsRequest) ([]QuotationWithDetails, int, error)
 	Create(ctx context.Context, quotation Quotation) (int64, error)
 	Update(ctx context.Context, companyID, id int64, updates map[string]interface{}) error
-	InsertLine(ctx context.Context, line QuotationLine) (int64, error)
+	InsertLine(ctx context.Context, companyID int64, line QuotationLine) (int64, error)
 	// UpdateStatus moves the quotation to `to` only while its status is one of
 	// `from`: ErrNotFound when it is not the company's, ErrInvalidStatus when
 	// its status is not in `from`.
@@ -343,7 +343,7 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, updates ma
 	return nil
 }
 
-func (r *repository) InsertLine(ctx context.Context, line QuotationLine) (int64, error) {
+func (r *repository) InsertLine(ctx context.Context, companyID int64, line QuotationLine) (int64, error) {
 	var quantity, unitPrice, discountPercent, discountAmount, taxPercent, taxAmount, lineTotal pgtype.Numeric
 	quantity = numericOf(line.Quantity)
 	unitPrice = numericOf(line.UnitPrice)
@@ -365,14 +365,14 @@ func (r *repository) InsertLine(ctx context.Context, line QuotationLine) (int64,
 		SELECT q.id,p.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
 		FROM quotations q
 		JOIN products p ON p.id=$2 AND (p.company_id IS NULL OR p.company_id=q.company_id)
-		WHERE q.id=$1
+		WHERE q.id=$1 AND q.company_id=$14
 		RETURNING id`,
 		line.QuotationID, line.ProductID, pgtype.Text{String: getString(line.Description), Valid: line.Description != nil}, quantity, line.UOM, unitPrice,
-		discountPercent, discountAmount, taxPercent, taxAmount, lineTotal, pgtype.Text{String: getString(line.Notes), Valid: line.Notes != nil}, int32(line.LineOrder),
+		discountPercent, discountAmount, taxPercent, taxAmount, lineTotal, pgtype.Text{String: getString(line.Notes), Valid: line.Notes != nil}, int32(line.LineOrder), companyID,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var quotationExists bool
-		if probeErr := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM quotations WHERE id=$1)`, line.QuotationID).Scan(&quotationExists); probeErr != nil {
+		if probeErr := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM quotations WHERE id=$1 AND company_id=$2)`, line.QuotationID, companyID).Scan(&quotationExists); probeErr != nil {
 			return 0, fmt.Errorf("check quotation line references: %w", probeErr)
 		}
 		if !quotationExists {

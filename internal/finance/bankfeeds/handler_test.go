@@ -48,7 +48,7 @@ func TestWebhookHandlerSignalsQueueFailureAfterDurableSave(t *testing.T) {
 	repo := &bankFeedRepoFake{connection: BankConnection{ID: 9, CompanyID: 7, ProviderID: "fake", Status: "ACTIVE"}}
 	service := NewService(repo, &bankingImportFake{}, map[string]FeedPort{"fake": fakeFeed{}})
 	handler := NewHandler(service, nil)
-	handler.SetEventEnqueuer(func(context.Context, int64) error { return errors.New("redis unavailable") })
+	handler.SetEventEnqueuer(func(context.Context, int64, int64) error { return errors.New("redis unavailable") })
 	router := chi.NewRouter()
 	handler.MountRoutes(router)
 

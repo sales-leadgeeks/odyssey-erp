@@ -288,12 +288,13 @@ SELECT EXISTS (
 
 -- name: ListSparePartProductOptions :many
 -- Active products of the company plus shared ones, for the spare-part form;
--- the company's own products come first, the list is capped at 500.
+-- the company's own products come first, after the one that is chosen already;
+-- the list is capped at 500.
 SELECT id, sku, name
 FROM products
 WHERE (company_id IS NULL OR company_id = sqlc.arg(company_id))
-  AND is_active AND deleted_at IS NULL
-ORDER BY (company_id IS NULL), sku
+  AND (is_active AND deleted_at IS NULL OR id = sqlc.narg(chosen))
+ORDER BY (id = sqlc.narg(chosen)) DESC NULLS LAST, (company_id IS NULL), sku
 LIMIT 500;
 
 -- name: ListSparePartWarehouseOptions :many
@@ -310,32 +311,31 @@ ORDER BY w.code;
 
 -- name: InsertWorkOrderSparePart :one
 INSERT INTO work_order_spare_parts (work_order_id, spare_part_id, quantity, unit_cost, total_cost)
-VALUES ($1, $2, $3, $4, $5)
+VALUES ($1, $2, sqlc.arg(quantity)::float8, sqlc.arg(unit_cost)::float8, sqlc.arg(total_cost)::float8)
 RETURNING id;
 
 -- name: GetWorkOrderSparePart :one
 -- Scoped through the work order's company.
-SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
+       u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
+       u.product_id, u.warehouse_id, u.movement, p.code, p.name, p.unit_of_measure,
+       (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id
+JOIN spare_parts p ON p.id = u.spare_part_id
 WHERE u.id = sqlc.arg(id) AND wo.company_id = sqlc.arg(company_id);
 
 -- name: ListWorkOrderSpareParts :many
 -- Scoped through the work order's company.
-SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity, u.unit_cost, u.total_cost, u.issued_at, u.issued_by, u.created_at
+SELECT u.id, u.work_order_id, u.spare_part_id, u.quantity::float8 AS quantity, u.returned_quantity::float8 AS returned_quantity,
+       u.unit_cost::float8 AS unit_cost, u.total_cost::float8 AS total_cost, u.issued_at, u.issued_by, u.created_at,
+       u.product_id, u.warehouse_id, u.movement, p.code, p.name, p.unit_of_measure,
+       (p.product_id IS NOT NULL AND p.warehouse_id IS NOT NULL)::boolean AS stocked
 FROM work_order_spare_parts u
 JOIN work_orders wo ON wo.id = u.work_order_id
+JOIN spare_parts p ON p.id = u.spare_part_id
 WHERE u.work_order_id = sqlc.arg(work_order_id) AND wo.company_id = sqlc.arg(company_id)
 ORDER BY u.id;
-
--- name: IssueWorkOrderSparePart :execrows
--- Issues a usage of a work order of the company once; a second call matches
--- no row.
-UPDATE work_order_spare_parts u
-SET issued_at = NOW(), issued_by = sqlc.arg(issued_by)
-FROM work_orders wo
-WHERE u.id = sqlc.arg(id) AND u.issued_at IS NULL
-  AND wo.id = u.work_order_id AND wo.company_id = sqlc.arg(company_id);
 
 -- =============================================================================
 -- METER READINGS
@@ -377,80 +377,9 @@ SELECT id, company_id, asset_id, sensor_code, sensor_type, status,
 FROM cmms_iot_sensors
 WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
 
--- name: UpdateIoTSensorReading :exec
-UPDATE cmms_iot_sensors
-SET last_reading_at = sqlc.arg(last_reading_at), last_reading_value = sqlc.arg(last_reading_value)
-WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id)
-  AND (last_reading_at IS NULL OR last_reading_at <= sqlc.arg(last_reading_at));
-
--- name: InsertIoTReading :one
-INSERT INTO cmms_iot_readings (
-    sensor_id, value, timestamp
-) VALUES (
-    $1, $2, NOW()
-) RETURNING id;
-
--- name: InsertIoTReadingAt :one
--- Inserts only for a sensor of the company; no row otherwise.
-INSERT INTO cmms_iot_readings (sensor_id, value, timestamp)
-SELECT s.id, sqlc.arg(value), sqlc.arg(reading_at)
-FROM cmms_iot_sensors s
-WHERE s.id = sqlc.arg(sensor_id) AND s.company_id = sqlc.arg(company_id)
-RETURNING id;
-
 -- name: CreatePredictiveModel :one
 INSERT INTO cmms_predictive_models (
     company_id, asset_type, model_name, version, accuracy, is_active
 ) VALUES (
     $1, $2, $3, $4, $5, $6
 ) RETURNING id;
-
--- name: CreatePredictiveAlert :one
--- Returns no row when an open alert already exists for the same company,
--- asset, sensor and model (uq_cmms_predictive_alert_open, 000140).
-INSERT INTO cmms_predictive_alerts (
-    company_id, asset_id, sensor_id, model_id, severity, description
-) VALUES (
-    $1, $2, $3, $4, $5, $6
-)
-ON CONFLICT (company_id, asset_id, sensor_id, model_id)
-    WHERE resolved_at IS NULL AND sensor_id IS NOT NULL AND model_id IS NOT NULL
-    DO NOTHING
-RETURNING id;
-
--- name: ResolvePredictiveAlert :exec
-UPDATE cmms_predictive_alerts
-SET resolved_at = NOW()
-WHERE id = sqlc.arg(id) AND company_id = sqlc.arg(company_id);
-
--- name: ListPredictiveAnomalies :many
-SELECT s.company_id, s.asset_id, s.id AS sensor_id, m.id AS model_id,
-       r.value, r.timestamp
-FROM cmms_iot_sensors s
-JOIN assets a ON a.id = s.asset_id AND a.company_id = s.company_id
-JOIN LATERAL (
-    SELECT value, timestamp
-    FROM cmms_iot_readings r
-    WHERE r.sensor_id = s.id
-    ORDER BY r.timestamp DESC, r.id DESC
-    LIMIT 1
-) r ON TRUE
-JOIN LATERAL (
-    SELECT pm.id
-    FROM cmms_predictive_models pm
-    WHERE pm.company_id = s.company_id
-      AND pm.is_active = TRUE
-      AND (pm.asset_type = '' OR pm.asset_type = a.asset_type)
-    ORDER BY pm.deployed_at DESC, pm.id DESC
-    LIMIT 1
-) m ON TRUE
-WHERE s.company_id = $1
-  AND NOT EXISTS (
-      SELECT 1
-      FROM cmms_predictive_alerts pa
-      WHERE pa.company_id = s.company_id
-        AND pa.asset_id = s.asset_id
-        AND pa.sensor_id = s.id
-        AND pa.model_id = m.id
-        AND pa.resolved_at IS NULL
-  );

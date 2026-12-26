@@ -19,6 +19,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
@@ -255,6 +256,18 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 			parts = append(parts, difference)
 		}
 	}
+	// What a provider paid has a journal of its own kind.
+	provider := ""
+	if side == "ap" {
+		var result string
+		err := tx.QueryRow(ctx, `SELECT result_id FROM payment_settlement_effect_links WHERE company_id=$1 AND entity_type='ap_payment' AND entity_id=$2::bigint::text`, whose.Company, paymentID).Scan(&result)
+		if err == nil {
+			provider = fmt.Sprintf("MIDTRANS_IRIS:%d:%s", whose.Company, result)
+			parts = append(parts, part{providerJournal, provider, day})
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
 	slices.SortStableFunc(parts, func(a, b part) int { return a.Day.Compare(b.Day) }) // as every journal locks its month
 	for _, p := range parts {
 		month, err := h.periodRepo.FindOpenPeriodByDate(ctx, whose.Company, p.Day)
@@ -265,8 +278,29 @@ func (h *Hooks) ReversePaymentTx(ctx context.Context, tx pgx.Tx, side string, pa
 			return err
 		}
 	}
-	return nil
+	if provider == "" {
+		return nil
+	}
+	// The money came back, but not what the provider charged for sending it.
+	return h.postWithDifference(ctx, tx, document{providerJournal + ".FEE", provider + ":FEE", "Fee of a payment that came back", ownerOfAPPayment, paymentID}, day, actorID, func(*Hooks) ([]journals.PostingLineInput, error) {
+		// Its journal debits the payable first and then the fee, if there is one, and ends with the bank.
+		var fee, bank int64
+		var charged string
+		err := tx.QueryRow(ctx, `WITH l AS (SELECT l.id,l.account_id,l.debit FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id WHERE s.module=$1 AND s.ref_id=$2)
+			SELECT f.account_id,f.debit::text,(SELECT account_id FROM l ORDER BY id DESC LIMIT 1) FROM l f WHERE f.debit>0 ORDER BY f.id OFFSET 1 LIMIT 1`, providerJournal, uuid.NewSHA1(uuid.Nil, []byte(provider))).Scan(&fee, &charged, &bank)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		amount, err := fx.ParseDecimal(charged)
+		return []journals.PostingLineInput{debitOf(fee, amount), debitOf(bank, fx.Decimal{}.Sub(amount))}, err
+	})
 }
+
+// providerJournal is the source of the journals of payments that a provider made, see treasury.TreasurySettlementEffects.
+const providerJournal = "FINANCE.MIDTRANS_IRIS"
 
 func moveKey(side string, paymentID, allocationID int64) string {
 	return fmt.Sprintf("%sPAY:%d:MOVE:%d", strings.ToUpper(side), paymentID, allocationID)
@@ -351,14 +385,20 @@ func (h *Hooks) PostRefundTx(ctx context.Context, tx pgx.Tx, side string, refund
 	if side == "ap" {
 		module, control, cash, sign = "AP", "ap.payment.ap", "ap.payment.cash", fx.MustDecimal("-1")
 	}
-	return h.postWithDifference(ctx, tx, refundDocument(side, refundID, number), day, actorID, func(h *Hooks) ([]journals.PostingLineInput, error) {
+	money, err := h.bankOf(ctx, tx, side, refundID)
+	if err != nil {
+		return err
+	}
+	if err := h.postWithDifference(ctx, tx, refundDocument(side, refundID, number), day, actorID, func(h *Hooks) ([]journals.PostingLineInput, error) {
 		party, err := h.resolveAccount(ctx, module, control)
-		if err != nil {
-			return nil, err
+		if err == nil && money == 0 {
+			money, err = h.resolveAccount(ctx, module, cash)
 		}
-		money, err := h.resolveAccount(ctx, module, cash)
 		return []journals.PostingLineInput{debitOf(party, carried.Mul(sign)), debitOf(money, fx.Decimal{}.Sub(paid.Mul(sign)))}, err
-	})
+	}); err != nil {
+		return err
+	}
+	return banking.Moved(ctx, tx, side, refundID)
 }
 
 // ReverseRefundTx takes back the journal of a refund that did not happen.
@@ -934,7 +974,17 @@ func (h *Hooks) HandleAPPaymentPosted(ctx context.Context, tx pgx.Tx, evt procur
 	if evt.PaidAt.IsZero() {
 		return errors.New("integration: AP payment date required")
 	}
-	return h.postPair(ctx, tx, document{"PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", evt.ID), "AP Payment " + evt.Number, ownerOfAPPayment, evt.ID}, evt.PaidAt, evt.PostedBy, evt.BaseAmount, "AP", "ap.payment.ap", "ap.payment.cash", evt.CashAccountID, evt.Withheld...)
+	cash := evt.CashAccountID
+	if cash == 0 {
+		var err error
+		if cash, err = h.bankOf(ctx, tx, "ap", evt.ID); err != nil {
+			return err
+		}
+	}
+	if err := h.postPair(ctx, tx, document{"PROCUREMENT.AP_PAYMENT", fmt.Sprintf("APPAY:%d", evt.ID), "AP Payment " + evt.Number, ownerOfAPPayment, evt.ID}, evt.PaidAt, evt.PostedBy, evt.BaseAmount, "AP", "ap.payment.ap", "ap.payment.cash", 0, cash, evt.Withheld...); err != nil {
+		return err
+	}
+	return banking.Moved(ctx, tx, "ap", evt.ID)
 }
 
 // CreateARPaymentJournalTx posts the money a customer paid. The difference to
@@ -944,13 +994,27 @@ func (h *Hooks) CreateARPaymentJournalTx(ctx context.Context, tx pgx.Tx, payment
 	if err != nil {
 		return err
 	}
-	return h.postPair(ctx, tx, document{"AR.PAYMENT", fmt.Sprintf("ARPAY:%d", payment.ID), "AR Payment " + payment.Number, ownerOfARPayment, payment.ID}, payment.PaidAt, payment.CreatedBy, amount, "AR", "ar.payment.cash", "ar.payment.ar", 0)
+	cash, err := h.bankOf(ctx, tx, "ar", payment.ID)
+	if err != nil {
+		return err
+	}
+	if err := h.postPair(ctx, tx, document{"AR.PAYMENT", fmt.Sprintf("ARPAY:%d", payment.ID), "AR Payment " + payment.Number, ownerOfARPayment, payment.ID}, payment.PaidAt, payment.CreatedBy, amount, "AR", "ar.payment.cash", "ar.payment.ar", cash, 0); err != nil {
+		return err
+	}
+	return banking.Moved(ctx, tx, "ar", payment.ID)
 }
 
-// postPair posts one amount from one mapped account to another; credit names the second instead,
-// unless it is 0. More credits are debited to
-// the first account as well.
-func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.Time, actorID int64, amount float64, module, debitKey, creditKey string, credit int64, more ...procurement.AccountAmount) error {
+// bankOf returns the ledger account of the bank account that a payment names, or zero.
+func (h *Hooks) bankOf(ctx context.Context, tx pgx.Tx, side string, payment int64) (int64, error) {
+	if err := h.on(tx).ledgerReady(); err != nil {
+		return 0, err
+	}
+	return banking.OfPayment(ctx, tx, side, payment)
+}
+
+// postPair posts one amount from one mapped account to another; debit and credit name them instead,
+// unless they are 0. More credits are debited to the first account as well.
+func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.Time, actorID int64, amount float64, module, debitKey, creditKey string, debit, credit int64, more ...procurement.AccountAmount) error {
 	h = h.on(tx)
 	if err := h.ledgerReady(); err != nil {
 		return err
@@ -966,9 +1030,10 @@ func (h *Hooks) postPair(ctx context.Context, tx pgx.Tx, d document, date time.T
 	if err != nil {
 		return err
 	}
-	debit, err := h.resolveAccount(ctx, module, debitKey)
-	if err != nil {
-		return err
+	if debit == 0 {
+		if debit, err = h.resolveAccount(ctx, module, debitKey); err != nil {
+			return err
+		}
 	}
 	if credit == 0 {
 		if credit, err = h.resolveAccount(ctx, module, creditKey); err != nil {
@@ -1197,6 +1262,25 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		return &journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "PROCUREMENT.GOODS_RETURN",
 			SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("ADJ:%s:%d", evt.Code, evt.ProductID))), Memo: "Goods Return " + evt.Code, Lines: lines}, nil
 	}
+	if evt.RefModule == "MAINTENANCE" {
+		used, err := h.resolveAccount(ctx, "INVENTORY", "inventory.maintenance.expense")
+		if err != nil {
+			return nil, err
+		}
+		amount := monetary(abs(evt.Qty), evt.UnitCost)
+		if evt.LedgerAmount != nil {
+			amount = round2(*evt.LedgerAmount)
+		}
+		if amount == 0 {
+			return nil, nil
+		}
+		lines := []journals.PostingLineInput{{AccountID: used, Debit: amount}, {AccountID: inventoryAccount, Credit: amount}}
+		if evt.Qty > 0 { // it was not needed after all
+			lines = []journals.PostingLineInput{{AccountID: inventoryAccount, Debit: amount}, {AccountID: used, Credit: amount}}
+		}
+		return &journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: evt.PostedAt, SourceModule: "MAINTENANCE.SPARE_PART",
+			SourceID: adjustmentSource(evt.Code, evt.ProductID), Memo: "Maintenance spare part " + evt.Code, Lines: lines}, nil
+	}
 	gainAccount, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.gain")
 	if err != nil {
 		return nil, err
@@ -1320,6 +1404,85 @@ func (h *Hooks) PostMaterialToWIP(ctx context.Context, tx pgx.Tx, movementID, ac
 	return h.postTx(ctx, tx, journals.PostingInput{CompanyID: whose.Company, BranchID: whose.Branch, Warehouse: whose.Warehouse, PeriodID: period.ID, Date: now, PostedBy: actorID, SourceModule: "MRP.MATERIAL",
 		SourceID: uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("MRP-MATERIAL:%d", movementID))), Memo: fmt.Sprintf("Material and work in progress %d", movementID),
 		Lines: []journals.PostingLineInput{{AccountID: debit, Debit: amount}, {AccountID: credit, Credit: amount}}})
+}
+
+// accountOnTheWay is the account that the journal of the dispatch put the goods of a transfer order into, or
+// pgx.ErrNoRows while it has none.
+func accountOnTheWay(ctx context.Context, tx pgx.Tx, company int64, step inventory.TransitStep) (account int64, err error) {
+	left := inventory.TransitStep{Kind: inventory.GoodsLeft, TransferID: step.TransferID}
+	err = tx.QueryRow(ctx, `SELECT l.account_id FROM source_links s JOIN journal_entries e ON e.id=s.je_id JOIN journal_lines l ON l.je_id=e.id
+		WHERE s.module=$1 AND s.ref_id=$2 AND e.company_id=$3 AND l.debit>0 ORDER BY e.id,l.id LIMIT 1`, inventory.TransitModule, left.SourceID(), company).Scan(&account)
+	return account, err
+}
+
+// PostGoodsInTransit books goods of a transfer order that leave a warehouse, arrive in the other, or are given up on
+// the way. Between both they are in an account of their own, in the branch that they left, so that it is empty there
+// once everything has arrived; a loss belongs to that branch as well. A company that has not chosen an account keeps
+// them with its stock. They leave the account that they were put into, whatever is chosen by then. Unlike postTx it reports a step that was booked before: the movement must not happen again.
+func (h *Hooks) PostGoodsInTransit(ctx context.Context, tx pgx.Tx, step inventory.TransitStep) error {
+	if h == nil || h.ledger == nil || h.periodRepo == nil || h.mappingRepo == nil {
+		return nil
+	}
+	amount := step.Value.Round(2).Float64()
+	if amount == 0 {
+		return nil
+	}
+	ledger, ok := h.ledger.(TransactionalLedger)
+	if !ok {
+		return errors.New("integration: ledger does not support caller transaction")
+	}
+	h = h.on(tx)
+	now := time.Now()
+	from, err := h.booksOf(ctx, tx, ownerOfWarehouse, step.From)
+	if err != nil {
+		return err
+	}
+	to, err := h.booksOf(ctx, tx, ownerOfWarehouse, step.To)
+	if err != nil {
+		return err
+	}
+	if from.Company != to.Company {
+		return fmt.Errorf("integration: transfer %s goes to another company: %w", step.Number, shared.ErrCompanyRequired)
+	}
+	period, err := h.periodRepo.FindOpenPeriodByDate(ctx, from.Company, now)
+	if err != nil {
+		return err
+	}
+	stock, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.inventory")
+	if err != nil {
+		return err
+	}
+	transit, err := accountOnTheWay(ctx, tx, from.Company, step)
+	if errors.Is(err, pgx.ErrNoRows) {
+		transit, err = h.resolveAccount(ctx, "INVENTORY", "inventory.transfer.in_transit")
+		if errors.Is(err, shared.ErrMappingNotFound) {
+			transit, err = stock, nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	at := func(account int64, place books) journals.PostingLineInput {
+		return journals.PostingLineInput{AccountID: account, BranchID: place.Branch, Warehouse: place.Warehouse}
+	}
+	debit, credit, what := at(transit, from), at(stock, from), "Goods sent with"
+	switch step.Kind {
+	case inventory.GoodsArrived:
+		debit, credit, what = at(stock, to), at(transit, from), "Goods received of"
+	case inventory.GoodsLost:
+		loss, err := h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.loss")
+		if err != nil {
+			return err
+		}
+		debit, credit, what = at(loss, from), at(transit, from), "Goods missing of"
+	}
+	debit.Debit, credit.Credit = amount, amount
+	_, err = ledger.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: from.Company, PeriodID: period.ID, Date: now, PostedBy: step.ActorID, SourceModule: inventory.TransitModule,
+		SourceID: step.SourceID(), Memo: what + " transfer " + step.Number, Lines: []journals.PostingLineInput{debit, credit}})
+	if err != nil {
+		return fmt.Errorf("integration: post transfer %s: %w", step.Number, err)
+	}
+	return nil
 }
 
 // PostWIPUsedUp writes off material that a production order used up without making anything of it.

@@ -49,13 +49,13 @@
                         <td>{{ .WarehouseName }}</td>
                         <td class="font-medium">{{ .ProductName }}</td>
                         <td>{{ .SKU }}</td>
-                        <td class="text-right font-bold text-danger">{{ .CurrentQty | formatDecimal }}</td>
+                        <td class="text-right font-bold text-danger">{{ .CurrentQty | formatDecimal }}{{ if .Coming }}<br><small class="text-muted"><span>+{{ .Coming | formatDecimal }}</span> dalam perjalanan / on the way</small>{{ end }}</td>
                         <td class="text-right">{{ .MinStock | formatDecimal }}</td>
                         <td class="text-right text-muted italic">
-                            {{ printf "%.2f" (subf .MinStock .CurrentQty) }} unit lagi
+                            {{ printf "%.2f" (subf (subf .MinStock .CurrentQty) .Coming) }} unit lagi
                         </td>
                         <td class="text-right">
-                            <a href="/procurement/prs?product_id={{ .ProductID }}&qty={{ subf .MinStock .CurrentQty }}" class="btn btn--secondary btn--sm">Buat PR</a>
+                            <a href="/procurement/prs?product_id={{ .ProductID }}&qty={{ subf (subf .MinStock .CurrentQty) .Coming }}" class="btn btn--secondary btn--sm">Buat PR</a>
                         </td>
                     </tr>
                     {{ else }}

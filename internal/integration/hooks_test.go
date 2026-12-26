@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,8 +56,17 @@ func (l *txLedgerCapture) HasSourceInTx(_ context.Context, _ pgx.Tx, module stri
 
 type hooksFakeTx struct{ pgx.Tx }
 
-// QueryRow answers fx.TakeLeftover: rounding leaves nothing. And no order holds any material.
-func (hooksFakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nothingLeft{} }
+// QueryRow answers fx.TakeLeftover: rounding leaves nothing. No order holds any material, and no payment names a bank account.
+func (hooksFakeTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	if strings.Contains(query, "JOIN bank_accounts") {
+		return noRow{}
+	}
+	return nothingLeft{}
+}
+
+type noRow struct{}
+
+func (noRow) Scan(...any) error { return pgx.ErrNoRows }
 
 type nothingLeft struct{}
 
@@ -81,7 +91,7 @@ func ownedHooks(ledger Ledger, periods PeriodRepository, mappings AccountMapping
 
 func newTxHooks(ledger Ledger, postedAt time.Time) *Hooks {
 	return ownedHooks(ledger, periodFake{period: periods.Period{ID: 1, StartDate: postedAt, EndDate: postedAt, Status: periods.PeriodStatusOpen}}, mappingFake{
-		"inventory.adjustment.inventory": 40, "inventory.adjustment.gain": 41, "inventory.adjustment.loss": 42, "ar.return.cogs": 50,
+		"inventory.adjustment.inventory": 40, "inventory.adjustment.gain": 41, "inventory.adjustment.loss": 42, "ar.return.cogs": 50, "inventory.maintenance.expense": 60,
 	})
 }
 
@@ -99,6 +109,8 @@ func TestInventoryAdjustmentPostsInCallerTx(t *testing.T) {
 		{inventory.AdjustmentPostedEvent{Code: "DO-1-C-7", Qty: -2}, 42, 40, 50},
 		{inventory.AdjustmentPostedEvent{Code: "DO-1-X-7", Qty: 2}, 40, 41, 50},
 		{inventory.AdjustmentPostedEvent{Code: "RDO-R1-C-3", Qty: 3, RefModule: "RETURN_DELIVERY", RefID: "4"}, 40, 50, 75},
+		{inventory.AdjustmentPostedEvent{Code: "CMMS-PART-1", Qty: -2, RefModule: "MAINTENANCE"}, 60, 40, 50},
+		{inventory.AdjustmentPostedEvent{Code: "CMMS-PART-1-BACK-1", Qty: 1, RefModule: "MAINTENANCE"}, 40, 60, 25},
 	} {
 		tc.evt.ProductID, tc.evt.UnitCost, tc.evt.PostedAt, tc.evt.ActorID = 7, 25, postedAt, 3
 		ledger.postings, ledger.txs = nil, nil

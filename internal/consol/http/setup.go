@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,7 +25,7 @@ const groupsPath = "/finance/consol/groups"
 func (h *Handler) SetSetup(setup *consol.Setup) { h.setup = setup }
 
 func (h *Handler) mountSetup(r chi.Router) {
-	r.Use(h.rbac.RequireAny(shared.PermFinanceConsolManage))
+	r.Use(h.rbac.RequireAny(shared.PermFinanceConsolManage), h.asEditor)
 	r.Get(groupsPath, h.listGroups)
 	r.Post(groupsPath, h.createGroup)
 	r.Get(groupsPath+"/{id}", h.showGroup)
@@ -38,9 +39,24 @@ func (h *Handler) mountSetup(r chi.Router) {
 	r.Post("/finance/consol/rates", h.saveRates)
 }
 
+type editorKey struct{}
+
+// asEditor finds the companies in which the user may set up groups: a group opens the books of its companies.
+func (h *Handler) asEditor(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scope := mdshared.ScopeFrom(r.Context())
+		companies, err := h.rbac.CompaniesWith(r, scope.Companies, shared.PermFinanceConsolManage)
+		if err != nil {
+			h.failed(w, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), editorKey{}, consol.Editor{UserID: scope.UserID, CompanyID: scope.CompanyID, Companies: companies})))
+	})
+}
+
 func editor(r *http.Request) consol.Editor {
-	scope := mdshared.ScopeFrom(r.Context())
-	return consol.Editor{UserID: scope.UserID, CompanyID: scope.CompanyID, Companies: scope.Companies}
+	by, _ := r.Context().Value(editorKey{}).(consol.Editor)
+	return by
 }
 
 func (h *Handler) page(w http.ResponseWriter, r *http.Request, template, title string, data any) {
@@ -153,6 +169,10 @@ func (h *Handler) showGroup(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) saveGroup(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r, "id")
+	if err := shared.StillAsSeen(r.Context()); err != nil {
+		h.done(w, r, fmt.Sprintf("%s/%d", groupsPath, id), "", err)
+		return
+	}
 	name, currency := r.PostFormValue("name"), r.PostFormValue("currency")
 	h.done(w, r, fmt.Sprintf("%s/%d", groupsPath, id), "Disimpan / Saved", h.setup.Save(r.Context(), editor(r), id, name, currency, ids(r.PostForm["company_id"])))
 }
@@ -202,20 +222,24 @@ func (h *Handler) takeAccounts(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) mapAccounts(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r, "id")
 	company, _ := strconv.ParseInt(r.PostFormValue("company_id"), 10, 64)
-	chosen := map[int64]int64{}
+	chosen := map[int64]string{}
 	for name, values := range r.PostForm {
 		local, found := strings.CutPrefix(name, "local_")
-		if !found || len(values) == 0 {
+		if !found || len(values) == 0 || values[0] == r.PostForm.Get("was_"+local) { // somebody else may have mapped the others meanwhile
 			continue
 		}
 		account, err := strconv.ParseInt(local, 10, 64)
 		if err != nil {
 			continue
 		}
-		group, _ := strconv.ParseInt(values[0], 10, 64)
-		chosen[account] = group
+		chosen[account] = shared.CleanText(values[0], 20)
 	}
-	h.done(w, r, mapping(id, company, r), "Pemetaan disimpan / The mapping is saved", h.setup.Map(r.Context(), editor(r), id, company, chosen))
+	wrong, err := h.setup.Map(r.Context(), editor(r), id, company, chosen)
+	if err == nil && len(wrong) > 0 {
+		names := strings.Join(wrong[:min(len(wrong), 10)], ", ")
+		err = shared.NewValidationError("", fmt.Sprintf("%d disimpan, %d tidak: grup tidak punya akun dengan kode itu dan jenis yang sama. %s / %d saved, %d not: the group has no account with that code and of the same type. %s", len(chosen)-len(wrong), len(wrong), names, len(chosen)-len(wrong), len(wrong), names))
+	}
+	h.done(w, r, mapping(id, company, r), "Pemetaan disimpan / The mapping is saved", err)
 }
 
 // ratesMonth is the month of a request, or the last one that is over.
@@ -234,10 +258,15 @@ func (h *Handler) showRates(w http.ResponseWriter, r *http.Request) {
 		h.failed(w, err)
 		return
 	}
-	h.page(w, r, "pages/finance/consol_rates.html", "Kurs bulanan / Monthly rates", map[string]any{"Month": month.Format("2006-01"), "Rates": rates})
+	h.page(w, r, "pages/finance/consol_rates.html", "Kurs bulanan / Monthly rates", map[string]any{"Month": month.Format("2006-01"), "Rates": rates, "MayEnter": mdshared.ScopeFrom(r.Context()).Shared})
 }
 
+// saveRates is for those who may change what all companies share, as are the daily rates.
 func (h *Handler) saveRates(w http.ResponseWriter, r *http.Request) {
+	if !mdshared.ScopeFrom(r.Context()).Shared {
+		shared.WriteHTTPError(w, http.StatusForbidden, shared.UserSafeMessage(mdshared.ErrSharedRecord))
+		return
+	}
 	month, err := time.Parse("2006-01", r.PostFormValue("month"))
 	to := "/finance/consol/rates?month=" + month.Format("2006-01")
 	if err != nil {
@@ -249,9 +278,12 @@ func (h *Handler) saveRates(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "")
 		return
 	}
-	rates := make([]consol.MonthRate, len(pairs))
+	rates, before := make([]consol.MonthRate, len(pairs)), map[string]string{}
 	for i, pair := range pairs {
 		rates[i] = consol.MonthRate{Pair: pair, Average: strings.TrimSpace(averages[i]), Closing: strings.TrimSpace(closings[i])}
+		if was, shown := r.PostForm["was_"+pair]; shown {
+			before[pair] = was[0]
+		}
 	}
-	h.done(w, r, to, "Kurs disimpan / The rates are saved", h.setup.SaveRates(r.Context(), editor(r), month, rates))
+	h.done(w, r, to, "Kurs disimpan / The rates are saved", h.setup.SaveRates(r.Context(), editor(r), month, rates, before))
 }

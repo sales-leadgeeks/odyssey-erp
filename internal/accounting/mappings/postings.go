@@ -39,6 +39,7 @@ var Postings = []Posting{
 
 	{"GRN", "grn.inventory", "Pembelian / Purchasing", "Persediaan barang diterima / Stock received", stock},
 	{"GRN", "grn.grir", "Pembelian / Purchasing", "Barang diterima belum ditagih / Goods received not invoiced", payable},
+	{"GRN", "grn.variance", "Pembelian / Purchasing", "Selisih antara penerimaan dan tagihan; kosong = tidak dapat dibersihkan / Difference between receipt and invoice; empty = cannot be cleared", gain},
 	{"AP", "ap.invoice.ap", "Pembelian / Purchasing", "Utang usaha / Payables", payable},
 	{"AP", "ap.invoice.expense", "Pembelian / Purchasing", "Beban tanpa penerimaan barang / Expense without a receipt", expense},
 	{"AP", "ap.invoice.tax_input", "Pembelian / Purchasing", "PPN masukan / Input tax", taxes},
@@ -54,6 +55,8 @@ var Postings = []Posting{
 	{"INVENTORY", "inventory.adjustment.inventory", "Persediaan / Stock", "Persediaan / Stock", stock},
 	{"INVENTORY", "inventory.adjustment.gain", "Persediaan / Stock", "Selisih lebih / Gain", gain},
 	{"INVENTORY", "inventory.adjustment.loss", "Persediaan / Stock", "Selisih kurang / Loss", expense},
+	{"INVENTORY", "inventory.maintenance.expense", "Persediaan / Stock", "Suku cadang untuk pemeliharaan / Spare parts used for maintenance", expense},
+	{"INVENTORY", "inventory.transfer.in_transit", "Persediaan / Stock", "Barang dalam perjalanan antar gudang; kosong = persediaan / Goods on their way between warehouses; empty = stock", stock},
 	{"INVENTORY", "manufacturing.wip.inventory", "Persediaan / Stock", "Barang dalam proses / Work in progress", stock},
 	{"INVENTORY", "manufacturing.finished_goods.inventory", "Persediaan / Stock", "Barang jadi / Finished goods", stock},
 	{"INVENTORY", "manufacturing.work.absorbed", "Persediaan / Stock", "Kerja dan mesin yang masuk biaya barang; kosong = tidak masuk / Work and machines in the cost of goods; empty = left out", absorbed},

@@ -109,7 +109,7 @@ func (s *Service) SetWithholding(ctx context.Context, companyID, invoiceID, type
 		var with, held bool // the old or the new type goes with the invoice; and something was withheld with it
 		if err := db.QueryRow(ctx, `SELECT COALESCE(i.withholding_type_id,0),EXISTS (SELECT 1 FROM tax_withholding_types w WHERE w.id IN (i.withholding_type_id,$2) AND w.recognition_event='INVOICE'),
 				EXISTS (SELECT 1 FROM tax_withholding_records r LEFT JOIN ap_payments p ON p.id=r.ap_payment_id WHERE r.ap_invoice_id=i.id AND COALESCE(p.amount,0)=0)
-			FROM ap_invoices i WHERE i.id=$1`, invoiceID, typeID).Scan(&before, &with, &held); err != nil {
+			FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND COALESCE(i.company_id,s.company_id)=$3`, invoiceID, typeID, companyID).Scan(&before, &with, &held); err != nil {
 			return err
 		}
 		status := locked[invoiceID].Status
@@ -125,7 +125,7 @@ func (s *Service) SetWithholding(ctx context.Context, companyID, invoiceID, type
 			}
 			// What was withheld goes back today, and the new tax is of the day of the invoice.
 			var posted time.Time
-			if err := db.QueryRow(ctx, `SELECT COALESCE(posted_at,NOW())::date FROM ap_invoices WHERE id=$1`, invoiceID).Scan(&posted); err != nil {
+			if err := db.QueryRow(ctx, `SELECT COALESCE(i.posted_at,NOW())::date FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND COALESCE(i.company_id,s.company_id)=$2`, invoiceID, companyID).Scan(&posted); err != nil {
 				return err
 			}
 			if err := periods.Hold(ctx, db, companyID, posted, shared.BusinessToday()); err != nil {
@@ -146,7 +146,7 @@ func (s *Service) SetWithholding(ctx context.Context, companyID, invoiceID, type
 		if err != nil {
 			return err
 		}
-		if err := s.withholdWithInvoice(ctx, tx, invoiceID, withheld, actorID); err != nil {
+		if err := s.withholdWithInvoice(ctx, tx, companyID, invoiceID, withheld, actorID); err != nil {
 			return err
 		}
 		return shared.RecordAudit(ctx, db, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "set_withholding", Entity: "ap_invoice", EntityID: strconv.FormatInt(invoiceID, 10), Meta: map[string]any{"withholding_type_id": typeID, "before": before}})
@@ -172,7 +172,7 @@ func (s *Service) deductWithInvoice(ctx context.Context, tx TxRepository, invoic
 
 // withholdWithInvoice settles a part of a posted invoice with the tax that is withheld with it: a payment without money.
 // Its number comes from that of the invoice, so that nobody waits for it. The caller holds the lock on the invoice.
-func (s *Service) withholdWithInvoice(ctx context.Context, tx TxRepository, invoiceID int64, d tax.Deduction, actorID int64) error {
+func (s *Service) withholdWithInvoice(ctx context.Context, tx TxRepository, companyID, invoiceID int64, d tax.Deduction, actorID int64) error {
 	if d.IsZero() {
 		return nil
 	}
@@ -184,10 +184,10 @@ func (s *Service) withholdWithInvoice(ctx context.Context, tx TxRepository, invo
 	var id int64
 	var currency, base, rateText string
 	if err := db.QueryRow(ctx, `WITH paid AS (INSERT INTO ap_payments(number,ap_invoice_id,supplier_id,amount,paid_at,method,note,created_by,currency,original_currency_amount,base_currency,base_amount,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
-			SELECT i.number||'-T'||(SELECT COUNT(*)+1 FROM ap_payments p WHERE p.ap_invoice_id=i.id AND p.amount=0),i.id,i.supplier_id,0,$2::date,'WITHHOLDING',i.number,$3,i.currency,0,i.base_currency,0,i.fx_rate,i.fx_rate_date,i.fx_rate_source,i.fx_rate_locked_at FROM ap_invoices i WHERE i.id=$1 RETURNING *)
+			SELECT i.number||'-T'||(SELECT COUNT(*)+1 FROM ap_payments p WHERE p.ap_invoice_id=i.id AND p.amount=0),i.id,i.supplier_id,0,$2::date,'WITHHOLDING',i.number,$3,i.currency,0,i.base_currency,0,i.fx_rate,i.fx_rate_date,i.fx_rate_source,i.fx_rate_locked_at FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND COALESCE(i.company_id,s.company_id)=$6 RETURNING *)
 		INSERT INTO ap_payment_allocations(ap_payment_id,ap_invoice_id,amount,withheld,original_currency_amount,base_amount,currency,base_currency,fx_rate,fx_rate_date,fx_rate_source,fx_rate_locked_at)
 			SELECT p.id,$1,$4::numeric,$4::numeric,$4::numeric,$5::numeric,p.currency,p.base_currency,p.fx_rate,p.fx_rate_date,p.fx_rate_source,p.fx_rate_locked_at FROM paid p RETURNING ap_payment_id,(SELECT p.number FROM paid p),COALESCE(currency,''),COALESCE(base_currency,''),COALESCE(fx_rate,1)::text`,
-		invoiceID, day, actorID, d.Amount.String(), d.Rupiah.String()).Scan(&id, &number, &currency, &base, &rateText); err != nil {
+		invoiceID, day, actorID, d.Amount.String(), d.Rupiah.String(), companyID).Scan(&id, &number, &currency, &base, &rateText); err != nil {
 		return err
 	}
 	if _, err := s.tax.RecordDeduction(ctx, db, d, id, actorID, day); err != nil {
@@ -278,7 +278,7 @@ func (h *Handler) paymentForm(w http.ResponseWriter, r *http.Request, rows []pay
 	data := map[string]any{"Errors": formErrors{}, "Rows": rows, "Form": map[string]string{"method": "TRANSFER"}, "Today": time.Now().Format(time.DateOnly)}
 	if problem != nil {
 		data["Errors"] = formErrors{"general": shared.UserSafeMessage(problem)}
-		data["Form"] = map[string]string{"amount": r.PostFormValue("amount"), "paid_at": r.PostFormValue("paid_at"), "method": r.PostFormValue("method"), "note": r.PostFormValue("note")}
+		data["Form"] = map[string]string{"amount": r.PostFormValue("amount"), "paid_at": r.PostFormValue("paid_at"), "method": r.PostFormValue("method"), "note": r.PostFormValue("note"), "bank_account_id": r.PostFormValue("bank_account_id")}
 	}
 	repo, err := h.service.withholdings()
 	var open []OpenPayable
@@ -304,6 +304,11 @@ func (h *Handler) paymentForm(w http.ResponseWriter, r *http.Request, rows []pay
 		data["Rows"] = []paymentRow{{}}
 	}
 	data["Invoices"] = open
+	if h.choices != nil {
+		if data["Banks"], err = h.choices.BankAccounts(r.Context(), sessionCompany(r), ""); err != nil {
+			h.logger.Error("bank accounts for a payment", slog.Any("error", err))
+		}
+	}
 	h.render(w, r, "pages/ap/ap_payment_form.html", data, status)
 }
 

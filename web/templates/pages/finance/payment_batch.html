@@ -25,9 +25,11 @@
                 {{ if and (eq $status "DRAFT") $may.Propose .Data.Mine .Data.Items }}<form method="post" action="{{ $base }}/submit" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Ajukan / Submit</button></form>{{ end }}
                 {{ if and (eq $status "PENDING_APPROVAL") $may.Approve }}<form method="post" action="{{ $base }}/approve" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Setujui / Approve</button></form>{{ end }}
                 {{ if and (eq $status "APPROVED") $may.Export }}<form method="post" action="{{ $base }}/export" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Buat berkas untuk bank / Make the file for the bank</button></form>{{ end }}
+                {{ if and .Data.Unsent $may.Execute }}<form method="post" action="{{ $base }}/execute" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Kirim lagi yang belum terkirim / Send again what has not gone out</button></form>{{ end }}
                 {{ if and $people.HasFile $may.Export }}<a href="{{ $base }}/file" class="btn btn--secondary">Unduh berkas / Download the file</a>{{ end }}
                 {{ if $edits }}<a href="/finance/treasury/batches/new?batch={{ $batch.ID }}" class="btn btn--secondary">Tambah tagihan / Add invoices</a>{{ end }}
             </div>
+            {{ if and .Data.Connections $may.Execute }}<form method="post" action="{{ $base }}/execute" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><label class="form-group"><span class="form-label">Atau kirim lewat / Or send through</span><select class="form-select" name="connection_id" required>{{ range .Data.Connections }}<option value="{{ .ID }}" data-verbatim>{{ .Name }}</option>{{ end }}</select></label><button type="submit" class="btn btn--secondary">Kirim ke penyedia / Send to the provider</button></form>{{ end }}
             {{ if and $edits (ne $status "DRAFT") }}<p class="text-muted">Mengubah isi batch menghapus persetujuannya. / Changing what is in the batch takes its approval away.</p>{{ end }}
             {{ if and (eq $status "EXPORTED") $may.Execute }}<form method="post" action="{{ $base }}/settle" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><label class="form-group"><span class="form-label">Dibayar bank pada / Paid by the bank on</span><input class="form-input" type="date" name="paid_at" required max="{{ .Data.Today }}" value="{{ .Data.Today }}"></label><button type="submit" class="btn btn--primary">Bank sudah membayar / The bank has paid</button></form>{{ end }}
             {{ $back := and (or (eq $status "PENDING_APPROVAL") (eq $status "APPROVED")) (or $may.Propose $may.Approve) }}
@@ -43,14 +45,19 @@
         <section class="card" aria-labelledby="payments">
             <h2 class="card__title" id="payments">Pembayaran / Payments</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="payments">
-                <thead><tr><th>Pemasok / Supplier</th><th>Rekening / Account</th><th>Tagihan / Invoice</th><th class="text-right">Jumlah / Amount</th>{{ if $edits }}<th></th>{{ end }}</tr></thead>
+                <thead><tr><th>Pemasok / Supplier</th><th>Rekening / Account</th><th>Tagihan / Invoice</th><th class="text-right">Jumlah / Amount</th>{{ if .Data.Through }}<th>Di penyedia / At the provider</th>{{ end }}{{ if $edits }}<th></th>{{ end }}</tr></thead>
                 <tbody>{{ range .Data.Items }}<tr>
                     <td><div data-verbatim>{{ .Supplier }}</div>{{ if ne .Supplier .Holder }}<div class="text-muted" data-verbatim>{{ .Holder }}</div>{{ end }}</td>
                     <td><span data-verbatim>{{ .BankName }}</span> <code>{{ .AccountNumber }}</code></td>
-                    <td>{{ if .APInvoiceID }}<a href="/finance/ap/invoices/{{ .APInvoiceID }}">{{ .Invoice }}</a>{{ else }}—{{ end }}{{ with .DueAt }} <span class="text-muted">{{ .Format "02 Jan 2006" }}</span>{{ end }}</td>
-                    <td class="text-right">{{ formatCurrency $batch.Currency .Amount.String }}</td>
+                    <td>{{ if .InvoiceID }}<a href="/finance/ap/invoices/{{ .InvoiceID }}">{{ .Invoice }}</a>{{ else }}—{{ end }}{{ if .DueAt.Valid }} <span class="text-muted">{{ .DueAt.Time.Format "02 Jan 2006" }}</span>{{ end }}</td>
+                    <td class="text-right">{{ formatCurrency $batch.Currency .Amount }}</td>
+                    {{ if $.Data.Through }}<td>{{ template "partials/finance/payment_state.html" . }}
+                        {{ $item := printf "%s/items/%d" $base .ID }}{{ if and (eq $status "PROCESSING") (eq .Status "ACTIVE") }}{{ if eq .State "AMBIGUOUS" "PARTIALLY_SETTLED" }}
+                        {{ if and (eq .State "AMBIGUOUS") $may.Execute }}<form method="post" action="{{ $item }}/found" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="number" required maxlength="100" placeholder="Nomor di penyedia / Number at the provider" aria-label="Nomor pembayaran {{ .Invoice }} di penyedia / Number of payment {{ .Invoice }} at the provider"><button type="submit" class="btn btn--secondary btn--sm">Ditemukan / Found</button></form>{{ end }}
+                        {{ if and $may.Approve (ne .SentBy $.Data.User) }}<form method="post" action="{{ $item }}/absent" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">{{ if eq .State "AMBIGUOUS" }}Penyedia tidak punya pembayaran ini / The provider does not have this payment{{ else }}Sisanya tidak akan dibayar / The rest will not be paid{{ end }}</button></form>{{ end }}
+                        {{ else if and (eq .State "" "APPROVED" "SUBMITTED") (or $may.Execute $may.Approve) }}{{ if .State }}<form method="post" action="{{ $item }}/stop" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Hentikan / Stop</button></form>{{ end }}{{ end }}{{ end }}</td>{{ end }}
                     {{ if $edits }}<td><form method="post" action="{{ $base }}/items/{{ .ID }}/remove" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm" aria-label="Keluarkan {{ .Invoice }} / Remove {{ .Invoice }}">Keluarkan / Remove</button></form></td>{{ end }}
-                </tr>{{ else }}<tr><td colspan="{{ if $edits }}5{{ else }}4{{ end }}" class="table-empty">Tidak ada pembayaran / No payments</td></tr>{{ end }}</tbody>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Tidak ada pembayaran / No payments</td></tr>{{ end }}</tbody>
             </table></div>
         </section>
     </div>

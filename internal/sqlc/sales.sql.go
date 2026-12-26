@@ -12,22 +12,32 @@ import (
 )
 
 const countOpenDeliveriesForOrder = `-- name: CountOpenDeliveriesForOrder :one
-SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status <> 'CANCELLED'
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND company_id = $2 AND status <> 'CANCELLED'
 `
 
-func (q *Queries) CountOpenDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error) {
-	row := q.db.QueryRow(ctx, countOpenDeliveriesForOrder, salesOrderID)
+type CountOpenDeliveriesForOrderParams struct {
+	SalesOrderID int64 `json:"sales_order_id"`
+	CompanyID    int64 `json:"company_id"`
+}
+
+func (q *Queries) CountOpenDeliveriesForOrder(ctx context.Context, arg CountOpenDeliveriesForOrderParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenDeliveriesForOrder, arg.SalesOrderID, arg.CompanyID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
 const countPendingDeliveriesForOrder = `-- name: CountPendingDeliveriesForOrder :one
-SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status IN ('DRAFT', 'CONFIRMED', 'IN_TRANSIT')
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND company_id = $2 AND status IN ('DRAFT', 'CONFIRMED', 'IN_TRANSIT')
 `
 
-func (q *Queries) CountPendingDeliveriesForOrder(ctx context.Context, salesOrderID int64) (int64, error) {
-	row := q.db.QueryRow(ctx, countPendingDeliveriesForOrder, salesOrderID)
+type CountPendingDeliveriesForOrderParams struct {
+	SalesOrderID int64 `json:"sales_order_id"`
+	CompanyID    int64 `json:"company_id"`
+}
+
+func (q *Queries) CountPendingDeliveriesForOrder(ctx context.Context, arg CountPendingDeliveriesForOrderParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countPendingDeliveriesForOrder, arg.SalesOrderID, arg.CompanyID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

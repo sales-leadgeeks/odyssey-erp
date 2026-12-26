@@ -28,20 +28,12 @@ func TestSettlementSourceBankAccountQueryScopesLinkedGLAccount(t *testing.T) {
 	}
 }
 
-func TestSettlementBeneficiaryQueryRevalidatesCurrentPaymentControls(t *testing.T) {
-	for _, fragment := range []string{
-		"id = $1",
-		"company_id = $2",
-		"supplier_id = $3",
-		"UPPER(TRIM(currency)) = $4",
-		"verification_status = 'VERIFIED'",
-		"hold_payments = FALSE",
-		"effective_from <= $5",
-		"effective_to IS NULL OR effective_to >= $5",
-		"FOR UPDATE",
-	} {
+// The account has to be one of the company, the supplier and the currency. Whether it may be paid was asked before the
+// money left (PGRepository.MaySend, TestSuppliersArePaidThroughAProvider): what has left is booked in any case.
+func TestSettlementBeneficiaryQueryIsScoped(t *testing.T) {
+	for _, fragment := range []string{"company_id = $2", "supplier_id = $3", "UPPER(TRIM(currency)) = $4"} {
 		if !strings.Contains(settlementBeneficiarySQL, fragment) {
-			t.Fatalf("settlement beneficiary query is missing current-control guard %q: %s", fragment, settlementBeneficiarySQL)
+			t.Fatalf("settlement beneficiary query is missing %q: %s", fragment, settlementBeneficiarySQL)
 		}
 	}
 }
@@ -88,14 +80,14 @@ func TestSettlementBeneficiaryGuardFailsBeforeAccountingWrites(t *testing.T) {
 			"amount", "currency", "ap_invoice_id", "base_currency",
 		}).AddRow(int64(7), int64(10), int64(99), int64(55), int64(66), "10.00", "USD", int64(101), "USD"),
 	)
-	db.ExpectQuery("SELECT id\\s+FROM treasury_supplier_bank_accounts").WithArgs(
-		int64(55), int64(7), int64(99), "USD", pgxmock.AnyArg(),
+	db.ExpectQuery("FROM treasury_supplier_bank_accounts").WithArgs(
+		int64(55), int64(7), int64(99), "USD",
 	).WillReturnError(pgx.ErrNoRows)
 	db.ExpectRollback()
 
 	effects := TreasurySettlementEffects{now: func() time.Time { return now }}
 	_, err = effects.ApplySettlementEffectsTx(ctx, tx, request)
-	if !errors.Is(err, ErrSettlementBeneficiaryNotPayable) {
+	if !errors.Is(err, ErrSettlementBeneficiary) {
 		t.Fatalf("expected beneficiary guard error, got %v", err)
 	}
 	if err := tx.Rollback(ctx); err != nil {

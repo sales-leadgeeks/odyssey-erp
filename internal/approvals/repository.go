@@ -637,20 +637,28 @@ func (r *Repository) EscalateOverdue(ctx context.Context) ([]Assignment, error) 
 // of request r since. An older decision says nothing about the document any more.
 const latestRequest = `NOT EXISTS (SELECT 1 FROM approval_requests l WHERE l.module=r.module AND l.document_id=r.document_id AND l.id>r.id)`
 
-// FindDecidedRequest returns the last request of a document when it has been
-// decided, with its last decision. It is named by its id or by the document.
-func (r *Repository) FindDecidedRequest(ctx context.Context, id int64, module string, documentID int64) (Request, error) {
-	var q Request
-	err := r.pool.QueryRow(ctx, `SELECT r.id,r.policy_id,r.module,r.document_id,r.company_id,r.amount,r.requester_id,r.current_step,r.status,r.submitted_at,r.applied_at IS NOT NULL,COALESCE(d.actor_id,0),COALESCE(d.note,'')
-		FROM approval_requests r LEFT JOIN LATERAL (SELECT actor_id,note FROM approval_decisions WHERE request_id=r.id ORDER BY id DESC LIMIT 1) d ON TRUE
-		WHERE r.status IN ('APPROVED','REJECTED') AND (r.id=$1 OR ($1=0 AND r.module=$2 AND r.document_id=$3)) AND `+latestRequest, id, module, documentID).
-		Scan(&q.ID, &q.PolicyID, &q.Module, &q.DocumentID, &q.CompanyID, &q.Amount, &q.RequesterID, &q.CurrentStep, &q.Status, &q.SubmittedAt, &q.Applied, &q.DecidedBy, &q.Note)
+const decidedRequest = `SELECT r.id,r.policy_id,r.module,r.document_id,r.company_id,r.amount,r.requester_id,r.current_step,r.status,r.submitted_at,r.applied_at IS NOT NULL,COALESCE(d.actor_id,0),COALESCE(d.note,'')
+	FROM approval_requests r LEFT JOIN LATERAL (SELECT actor_id,note FROM approval_decisions WHERE request_id=r.id ORDER BY id DESC LIMIT 1) d ON TRUE
+	WHERE r.status IN ('APPROVED','REJECTED') AND ` + latestRequest
+
+func scanDecided(row pgx.Row) (q Request, err error) {
+	err = row.Scan(&q.ID, &q.PolicyID, &q.Module, &q.DocumentID, &q.CompanyID, &q.Amount, &q.RequesterID, &q.CurrentStep, &q.Status, &q.SubmittedAt, &q.Applied, &q.DecidedBy, &q.Note)
 	return q, err
 }
 
+// FindDecidedRequest implements Store.
+func (r *Repository) FindDecidedRequest(ctx context.Context, companyID int64, module string, documentID int64) (Request, error) {
+	return scanDecided(r.pool.QueryRow(ctx, decidedRequest+` AND (r.company_id=$1 OR r.company_id IS NULL) AND r.module=$2 AND r.document_id=$3`, companyID, module, documentID))
+}
+
+// OwnDecision implements Store.
+func (r *Repository) OwnDecision(ctx context.Context, actorID, requestID int64) (Request, error) {
+	return scanDecided(r.pool.QueryRow(ctx, decidedRequest+` AND d.actor_id=$1 AND r.id=$2`, actorID, requestID))
+}
+
 // MarkApplied records that the document of a decided request knows the decision.
-func (r *Repository) MarkApplied(ctx context.Context, requestID int64) error {
-	_, err := r.pool.Exec(ctx, `UPDATE approval_requests SET applied_at=NOW(),updated_at=NOW() WHERE id=$1 AND applied_at IS NULL`, requestID)
+func (r *Repository) MarkApplied(ctx context.Context, request Request) error {
+	_, err := r.pool.Exec(ctx, `UPDATE approval_requests SET applied_at=NOW(),updated_at=NOW() WHERE id=$1 AND company_id IS NOT DISTINCT FROM $2::bigint AND applied_at IS NULL`, request.ID, request.CompanyID)
 	return err
 }
 
@@ -702,8 +710,8 @@ func (r *Repository) EndDelegation(ctx context.Context, delegatorID, companyID, 
 	})
 }
 
-func (r *Repository) FindPendingRequest(ctx context.Context, module string, documentID int64) (Request, error) {
+func (r *Repository) FindPendingRequest(ctx context.Context, companyID int64, module string, documentID int64) (Request, error) {
 	var q Request
-	err := r.pool.QueryRow(ctx, `SELECT id,policy_id,module,document_id,company_id,amount,requester_id,current_step,status,submitted_at FROM approval_requests WHERE module=$1 AND document_id=$2 AND status='PENDING'`, module, documentID).Scan(&q.ID, &q.PolicyID, &q.Module, &q.DocumentID, &q.CompanyID, &q.Amount, &q.RequesterID, &q.CurrentStep, &q.Status, &q.SubmittedAt)
+	err := r.pool.QueryRow(ctx, `SELECT id,policy_id,module,document_id,company_id,amount,requester_id,current_step,status,submitted_at FROM approval_requests WHERE module=$1 AND document_id=$2 AND (company_id=$3 OR company_id IS NULL) AND status='PENDING'`, module, documentID, companyID).Scan(&q.ID, &q.PolicyID, &q.Module, &q.DocumentID, &q.CompanyID, &q.Amount, &q.RequesterID, &q.CurrentStep, &q.Status, &q.SubmittedAt)
 	return q, err
 }

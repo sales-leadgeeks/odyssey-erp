@@ -81,14 +81,6 @@ INSERT INTO price_history (
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW())
 RETURNING id;
 
--- name: GetPriceHistoryBySource :many
-SELECT id, company_id, supplier_id, product_id, source_type, source_id,
-       currency, unit_price, quantity, tax_rate, moq, lead_time_days,
-       fx_rate, base_currency_price, observation_date, note, created_at
-FROM price_history
-WHERE source_type = $1 AND source_id = $2
-ORDER BY observation_date DESC;
-
 -- name: ListPriceHistoryBySupplierProduct :many
 SELECT id, company_id, supplier_id, product_id, source_type, source_id,
        currency, unit_price, quantity, tax_rate, moq, lead_time_days,
@@ -156,15 +148,6 @@ INSERT INTO po_contract_variances (
     created_at, updated_at
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
 RETURNING id;
-
--- name: ListPOVariancesByPO :many
-SELECT id, company_id, po_id, po_line_id, contract_id,
-       variance_type, variance_percentage, variance_reason,
-       approval_status, approved_by, approved_at, note,
-       created_at, updated_at
-FROM po_contract_variances
-WHERE po_id = $1
-ORDER BY po_line_id;
 
 -- name: ListPendingVariances :many
 SELECT id, company_id, po_id, po_line_id, contract_id,

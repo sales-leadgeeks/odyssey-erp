@@ -100,7 +100,7 @@ func (r *Repository) GetBoardPack(ctx context.Context, companyID, id int64) (Boa
 	return mapBoardPackFromGet(row), nil
 }
 
-// ListBoardPacks returns paginated rows filtered by optional company, period, and status.
+// ListBoardPacks returns paginated rows of a company, filtered by optional period and status.
 func (r *Repository) ListBoardPacks(ctx context.Context, filter ListFilter) ([]BoardPack, error) {
 	limit := filter.Limit
 	if limit <= 0 || limit > 200 {
@@ -142,7 +142,7 @@ func (r *Repository) MarkReady(ctx context.Context, companyID, id int64, filePat
 		return err
 	}
 
-	return r.queries.MarkReady(ctx, sqlc.MarkReadyParams{
+	return shared.Changed(r.queries.MarkReady(ctx, sqlc.MarkReadyParams{
 		CompanyID:   companyID,
 		ID:          id,
 		FilePath:    pgtype.Text{String: filePath, Valid: true},
@@ -150,16 +150,16 @@ func (r *Repository) MarkReady(ctx context.Context, companyID, id int64, filePat
 		PageCount:   intFromIntPointer(pageCount),
 		Metadata:    payload,
 		GeneratedAt: pgtype.Timestamptz{Time: generatedAt, Valid: true},
-	})
+	}))
 }
 
 // MarkFailed captures the error message and switches the status to failed.
 func (r *Repository) MarkFailed(ctx context.Context, companyID, id int64, msg string) error {
-	return r.queries.MarkFailed(ctx, sqlc.MarkFailedParams{
+	return shared.Changed(r.queries.MarkFailed(ctx, sqlc.MarkFailedParams{
 		CompanyID:    companyID,
 		ID:           id,
 		ErrorMessage: pgtype.Text{String: truncateError(msg), Valid: true},
-	})
+	}))
 }
 
 // GetCompany returns company metadata by id.
@@ -248,9 +248,9 @@ func (r *Repository) ListVarianceSnapshots(ctx context.Context, companyID int64,
 	return snaps, nil
 }
 
-// GetVarianceSnapshot returns snapshot metadata for validation and UI.
-func (r *Repository) GetVarianceSnapshot(ctx context.Context, id int64) (VarianceSnapshot, error) {
-	row, err := r.queries.GetVarianceSnapshot(ctx, id)
+// GetVarianceSnapshot returns the metadata of a snapshot of the company for validation and UI.
+func (r *Repository) GetVarianceSnapshot(ctx context.Context, companyID, id int64) (VarianceSnapshot, error) {
+	row, err := r.queries.GetVarianceSnapshot(ctx, sqlc.GetVarianceSnapshotParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return VarianceSnapshot{}, fmt.Errorf("boardpack: variance snapshot %d tidak ditemukan", id)

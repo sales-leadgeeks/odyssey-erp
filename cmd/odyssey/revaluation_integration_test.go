@@ -84,7 +84,7 @@ func TestForeignCurrencyIsRevalued(t *testing.T) {
 	then("ar_invoices", old)
 	m.exec(`UPDATE ar_invoices SET fx_rate=1,fx_rate_source='INTERNAL' WHERE id=$1`, old)
 	_, body = show(m.clerk, preview)
-	require.Contains(t, body, "an earlier release did not record their rate")
+	require.Contains(t, body, "an earlier release did not record its rate")
 	require.Contains(t, body, m.text(`SELECT number FROM ar_invoices WHERE id=$1`, old))
 	require.Contains(t, body, "IDR 200.000,00", "it is left out")
 	m.exec(`UPDATE ar_invoices SET status='VOID',voided_at=posted_at WHERE id=$1`, old)

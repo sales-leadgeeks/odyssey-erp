@@ -108,7 +108,7 @@ database and add the variable to this file, or the workflow's worker
 [Worker System User](DEPLOYMENT.md#worker-system-user).
 
 The application and worker wire the Midtrans Iris adapter in sandbox-only mode
-when `APP_ENV=finance-sandbox`. Credentials marked `is_prod=true`, known
+wherever `APP_ENV` is not `production`, so also in `finance-sandbox`. Credentials marked `is_prod=true`, known
 production Midtrans hosts, and unapproved custom hosts are rejected before any
 provider request. Keep the connection secret on the documented sandbox
 endpoint and do not reuse production payout credentials in this environment.

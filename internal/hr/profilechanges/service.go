@@ -493,7 +493,7 @@ func (s *Service) finalize(ctx context.Context, a approvals.Request, status stri
 	}
 	if err != nil {
 		_ = tx.Rollback(ctx)
-		s.markApplyError(ctx, a.DocumentID, err)
+		s.markApplyError(ctx, a, err)
 		return err
 	}
 	return nil
@@ -612,14 +612,14 @@ VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`, companyID, employeeID, name, relatio
 // 31st in UTC, which would backdate the bank change by a day.
 const decisionDateExpr = `(COALESCE(completed_at, NOW()) AT TIME ZONE 'Asia/Jakarta')::date`
 
-const decisionDateSQL = `SELECT ` + decisionDateExpr + ` FROM approval_requests WHERE id=$1`
+const decisionDateSQL = `SELECT ` + decisionDateExpr + ` FROM approval_requests WHERE id=$1 AND company_id=$2`
 
 func (s *Service) applyBank(ctx context.Context, tx pgx.Tx, a approvals.Request, companyID, employeeID int64, payload map[string]string, actorID int64) error {
 	if s.bank == nil {
 		return errBankNotConfigured
 	}
 	var decided time.Time
-	if err := tx.QueryRow(ctx, decisionDateSQL, a.ID).Scan(&decided); err != nil {
+	if err := tx.QueryRow(ctx, decisionDateSQL, a.ID, companyID).Scan(&decided); err != nil {
 		return fmt.Errorf("apply bank change: decision date: %w", err)
 	}
 	_, err := s.bank.ChangeBankTx(ctx, tx, companyID, employeeID, compensation.BankDetails{
@@ -634,9 +634,9 @@ func (s *Service) applyBank(ctx context.Context, tx pgx.Tx, a approvals.Request,
 }
 
 // markApplyError records a failed apply on the still-PENDING row (best effort).
-func (s *Service) markApplyError(ctx context.Context, requestID int64, cause error) {
+func (s *Service) markApplyError(ctx context.Context, a approvals.Request, cause error) {
 	msg := shared.CleanText(cause.Error(), 500)
-	_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE hr_profile_change_requests SET apply_error=$2, updated_at=NOW() WHERE id=$1 AND status='PENDING'`, requestID, msg)
+	_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE hr_profile_change_requests SET apply_error=$2, updated_at=NOW() WHERE id=$1 AND company_id=$3 AND status='PENDING'`, a.DocumentID, msg, a.CompanyID)
 }
 
 // RetryApply re-runs the finalizer for a PENDING request whose approval is
@@ -664,7 +664,7 @@ func (s *Service) RetryApply(ctx context.Context, companyID, requestID, actorID 
 		return ErrNoApproval
 	}
 	var a approvals.Request
-	err = s.pool.QueryRow(ctx, `SELECT id, policy_id, module, document_id, company_id, amount, requester_id, current_step, status, submitted_at FROM approval_requests WHERE id=$1 AND module=$2 AND document_id=$3`, *approvalReqID, Module, requestID).
+	err = s.pool.QueryRow(ctx, `SELECT id, policy_id, module, document_id, company_id, amount, requester_id, current_step, status, submitted_at FROM approval_requests WHERE id=$1 AND module=$2 AND document_id=$3 AND company_id=$4`, *approvalReqID, Module, requestID, companyID).
 		Scan(&a.ID, &a.PolicyID, &a.Module, &a.DocumentID, &a.CompanyID, &a.Amount, &a.RequesterID, &a.CurrentStep, &a.Status, &a.SubmittedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNoApproval

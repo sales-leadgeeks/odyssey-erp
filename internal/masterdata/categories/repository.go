@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
+	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -136,13 +137,13 @@ func (r *repository) Update(ctx context.Context, companyID, id int64, category C
 	if err := shared.Find(ctx, r.pool, shared.Categories, id, true); err != nil {
 		return err
 	}
-	return r.queries.UpdateCategory(ctx, sqlc.UpdateCategoryParams{
+	return appshared.Changed(r.queries.UpdateCategory(ctx, sqlc.UpdateCategoryParams{
 		CompanyID: companyID,
 		Code:      category.Code,
 		Name:      category.Name,
 		UpdatedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		ID:        id,
-	})
+	}))
 }
 
 func (r *repository) Delete(ctx context.Context, id int64) error {

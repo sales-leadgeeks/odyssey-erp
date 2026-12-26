@@ -117,9 +117,18 @@ func (r *Repository) ListSnapshots(ctx context.Context, filters ListFilters) ([]
 	return snapshots, int(total), nil
 }
 
-// GetSnapshot loads by id.
-func (r *Repository) GetSnapshot(ctx context.Context, id int64) (Snapshot, error) {
-	row, err := r.queries.GetSnapshot(ctx, id)
+// CompanyOfSnapshot returns whose a snapshot is that is known by its id alone.
+func (r *Repository) CompanyOfSnapshot(ctx context.Context, id int64) (int64, error) {
+	company, err := r.queries.CompanyOfSnapshot(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrSnapshotNotFound
+	}
+	return company, err
+}
+
+// GetSnapshot loads a snapshot of the company.
+func (r *Repository) GetSnapshot(ctx context.Context, companyID, id int64) (Snapshot, error) {
+	row, err := r.queries.GetSnapshot(ctx, sqlc.GetSnapshotParams{ID: id, CompanyID: companyID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Snapshot{}, ErrSnapshotNotFound

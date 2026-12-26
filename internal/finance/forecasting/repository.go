@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -50,14 +51,14 @@ func (r *PGRepository) CreateForecastRun(ctx context.Context, input CreateForeca
 }
 
 func (r *PGRepository) UpdateForecastRunStatus(ctx context.Context, update ForecastRunStatusUpdate) error {
-	return r.queries.UpdateForecastRunStatus(ctx, sqlc.UpdateForecastRunStatusParams{
+	return shared.Changed(r.queries.UpdateForecastRunStatus(ctx, sqlc.UpdateForecastRunStatusParams{
 		CompanyID:    update.CompanyID,
 		ID:           update.ID,
 		Status:       update.Status,
 		CompletedAt:  nullableTime(update.CompletedAt),
 		ErrorDetails: nullableText(update.ErrorDetails),
 		FxSnapshot:   update.FxSnapshot,
-	})
+	}))
 }
 
 func (r *PGRepository) CreateForecastDailyBucket(ctx context.Context, input CreateForecastDailyBucketInput) (ForecastDailyBucket, error) {

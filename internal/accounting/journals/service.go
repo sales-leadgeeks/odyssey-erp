@@ -285,7 +285,7 @@ func (s *Service) ReverseSourceInTx(ctx context.Context, dbtx pgx.Tx, in SourceR
 	}
 	return s.PostJournalInTx(ctx, dbtx, PostingInput{
 		CompanyID: company, Group: company == 0, PeriodID: in.PeriodID, Date: in.Date, Memo: defaultReversalMemo(in.Memo, original.Number), PostedBy: in.PostedBy,
-		SourceModule: reversalSourceModule(original), SourceID: reversalSourceID(original.ID), Lines: reverseLines(lines), reversal: true,
+		SourceModule: reversalSourceModule(original), SourceID: ReversalSourceID(original.ID), Lines: reverseLines(lines), reversal: true,
 	})
 }
 
@@ -311,14 +311,15 @@ type txProvider interface {
 	Tx() pgx.Tx
 }
 
-// reversalSourceModule and reversalSourceID form the deterministic
+// reversalSourceModule and ReversalSourceID form the deterministic
 // source_links key of the reversal of an entry, so an entry can be reversed at
 // most once (uq_source_links (module, ref_id)).
 func reversalSourceModule(original JournalEntry) string {
 	return original.SourceModule + ":REVERSAL"
 }
 
-func reversalSourceID(originalID int64) uuid.UUID {
+// ReversalSourceID names the reversal of an entry as its source.
+func ReversalSourceID(originalID int64) uuid.UUID {
 	return uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("journal-reversal:%d", originalID)))
 }
 
@@ -412,7 +413,7 @@ func (s *Service) Get(ctx context.Context, companyID, id int64) (JournalEntry, e
 		}
 		entry = current
 		entry.Lines = lines
-		entry.Reversed, err = tx.SourceLinked(ctx, reversalSourceModule(current), reversalSourceID(current.ID))
+		entry.Reversed, err = tx.SourceLinked(ctx, reversalSourceModule(current), ReversalSourceID(current.ID))
 		return err
 	})
 	if err != nil {
@@ -466,7 +467,7 @@ func (s *Service) VoidJournal(ctx context.Context, input VoidInput) (JournalEntr
 		if period.Status == periods.PeriodStatusClosed {
 			return shared.ErrInvalidPeriod
 		}
-		reversed, err := tx.SourceLinked(ctx, reversalSourceModule(current), reversalSourceID(current.ID))
+		reversed, err := tx.SourceLinked(ctx, reversalSourceModule(current), ReversalSourceID(current.ID))
 		if err != nil {
 			return err
 		}
@@ -535,7 +536,7 @@ func (s *Service) ReverseJournal(ctx context.Context, input ReverseInput) (Journ
 			return err
 		}
 		sourceModule := reversalSourceModule(original)
-		sourceID := reversalSourceID(original.ID)
+		sourceID := ReversalSourceID(original.ID)
 		reversed, err := tx.SourceLinked(ctx, sourceModule, sourceID)
 		if err != nil {
 			return err

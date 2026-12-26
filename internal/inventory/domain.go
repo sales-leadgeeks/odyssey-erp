@@ -87,6 +87,9 @@ type AdjustmentInput struct {
 	// a physical sub-ledger and post their own accounting entry in the caller's
 	// transaction (for example, manufacturing WIP).
 	SkipIntegration bool
+	// LedgerAmount is what the journal is about where Qty at its cost, rounded, is not: goods that come back one by one
+	// add up to what they left with. Only the journals of maintenance ask for it.
+	LedgerAmount *float64
 	// CostFromStock values a positive quantity without a UnitCost at the
 	// average cost of the stock it joins, and refuses it when there is none.
 	// Without it such a quantity is booked at zero.
@@ -101,6 +104,8 @@ type AdjustmentInput struct {
 	// that are added to a lot new to the warehouse open it with ExpiryDate.
 	LotNumber  string
 	ExpiryDate *time.Time
+	// Destination is the warehouse that goods leave for. A quality hold that keeps them there as well lets them go.
+	Destination int64
 	// SkipHoldCheck is set only by PostStockTake; a stock take records what is
 	// physically there and must not be blocked by a hold.
 	SkipHoldCheck bool
@@ -266,6 +271,7 @@ type ReorderAlert struct {
 	WarehouseID         int64
 	WarehouseName       string
 	CurrentQty          float64
+	Coming              float64 // on its way from another warehouse
 	ReorderTarget       float64
 	PreferredSupplierID int64
 }
@@ -280,6 +286,7 @@ type CreateStockTakeInput struct {
 
 // AddStockTakeLineInput for session items.
 type AddStockTakeLineInput struct {
+	CompanyID   int64
 	StockTakeID int64
 	ProductID   int64
 	PhysicalQty float64
@@ -297,6 +304,7 @@ type StockTakeInsert struct {
 }
 
 type StockTakeLineInsert struct {
+	CompanyID   int64
 	StockTakeID int64
 	ProductID   int64
 	SystemQty   float64
@@ -307,9 +315,10 @@ type StockTakeLineInsert struct {
 
 // DocumentPosting turns a draft stock document into a posted one.
 type DocumentPosting struct {
-	ID       int64
-	PostedBy int64
-	PostedAt time.Time
+	CompanyID int64
+	ID        int64
+	PostedBy  int64
+	PostedAt  time.Time
 }
 
 type AdjustmentInsert struct {
@@ -322,6 +331,7 @@ type AdjustmentInsert struct {
 }
 
 type AdjustmentLineInsert struct {
+	CompanyID    int64
 	AdjustmentID int64
 	ProductID    int64
 	Qty          float64

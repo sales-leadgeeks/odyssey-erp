@@ -437,19 +437,10 @@ func (s *Service) ExecuteBatch(ctx context.Context, companyID, batchID, executor
 	if err := s.validateExportDuties(ctx, batch, items, executorID); err != nil {
 		return ExecutionBatchResult{}, err
 	}
-	if batch.Status == "PROCESSING" {
-		// It is not marked again, so nobody else looks at the accounts.
-		for _, item := range items {
-			account, err := s.repo.GetSupplierBankAccount(ctx, companyID, item.BankAccountID)
-			if err != nil {
-				return ExecutionBatchResult{}, err
-			}
-			if !payableAccount(account, companyID, item.SupplierID, batch.Currency, time.Now()) {
-				return ExecutionBatchResult{}, errNotPayable
-			}
+	if batch.Status != "PROCESSING" { // the worker looks at each account before it sends a payment
+		if err := policy.ValidateBatch(batch, items); err != nil {
+			return ExecutionBatchResult{}, err
 		}
-	} else if err := policy.ValidateBatch(batch, items); err != nil {
-		return ExecutionBatchResult{}, err
 	}
 	if err := policy.Closed(time.Now()); err != nil {
 		return ExecutionBatchResult{}, err

@@ -36,8 +36,7 @@ type Repository interface {
 	ListAPPayments(ctx context.Context, companyID int64) ([]APPayment, error)
 	// PaymentInCompany reports whether a payment settles an invoice of the
 	// company, or is on account with one of its suppliers.
-	PaymentInCompany(ctx context.Context, companyID, id int64) (bool, error)
-	GetAPPaymentWithDetails(ctx context.Context, id int64) (APPaymentWithDetails, error)
+	GetAPPaymentWithDetails(ctx context.Context, companyID, id int64) (APPaymentWithDetails, error)
 
 	CreateAPDebitNotesFromReturn(ctx context.Context, input CreateAPDebitNoteFromReturnInput) ([]APDebitNote, error)
 	GetAPDebitNote(ctx context.Context, companyID, id int64) (*APDebitNote, error)
@@ -57,7 +56,7 @@ type Repository interface {
 	// SuppliersOf lists the suppliers that a company may choose, by name.
 	SuppliersOf(ctx context.Context, companyID int64) ([]SupplierChoice, error)
 	// Standing returns what the last comparison of an invoice is worth, nil if there is none.
-	Standing(ctx context.Context, invoiceID int64) (*Standing, error)
+	Standing(ctx context.Context, companyID, invoiceID int64) (*Standing, error)
 	// FilledInBy returns who has changed what an invoice bills.
 	FilledInBy(ctx context.Context, companyID *int64, invoiceID int64) ([]int64, error)
 
@@ -275,8 +274,8 @@ func (r *pgRepository) SuppliersOf(ctx context.Context, companyID int64) ([]Supp
 	return suppliers, nil
 }
 
-func (r *pgRepository) Standing(ctx context.Context, invoiceID int64) (*Standing, error) {
-	return standing(r.q.MatchingStanding(ctx, invoiceID))
+func (r *pgRepository) Standing(ctx context.Context, companyID, invoiceID int64) (*Standing, error) {
+	return standing(r.q.MatchingStanding(ctx, sqlc.MatchingStandingParams{CompanyID: companyID, InvoiceID: invoiceID}))
 }
 
 func standing(row sqlc.MatchingStandingRow, err error) (*Standing, error) {
@@ -522,20 +521,20 @@ func (r *pgRepository) GetAPInvoice(ctx context.Context, companyID, id int64) (A
 		CreatedAt:              safeTime(dbInv.CreatedAt),
 		UpdatedAt:              safeTime(dbInv.UpdatedAt),
 	}
-	if err := r.loadInvoiceValuation(ctx, id, &result); err != nil {
+	if err := r.loadInvoiceValuation(ctx, companyID, id, &result); err != nil {
 		return APInvoice{}, err
 	}
 	return result, nil
 }
 
-func (r *pgRepository) loadInvoiceValuation(ctx context.Context, id int64, inv *APInvoice) error {
+func (r *pgRepository) loadInvoiceValuation(ctx context.Context, companyID, id int64, inv *APInvoice) error {
 	var original, base, rate, source, currency, baseCurrency string
 	var owner pgtype.Int8
 	var rateDate, lockedAt time.Time
 	err := r.pool.QueryRow(ctx, `SELECT COALESCE(i.company_id, s.company_id), COALESCE(i.currency,''), COALESCE(i.original_currency_amount,i.total,0)::text,
 		COALESCE(i.base_currency,co.base_currency,'IDR'), COALESCE(i.base_amount,0)::text, COALESCE(i.fx_rate,0)::text,
 		COALESCE(fx_rate_date, DATE '0001-01-01'), COALESCE(fx_rate_source,''),
-		COALESCE(fx_rate_locked_at, TIMESTAMPTZ '0001-01-01') FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id LEFT JOIN companies co ON co.id=s.company_id WHERE i.id=$1`, id).
+		COALESCE(fx_rate_locked_at, TIMESTAMPTZ '0001-01-01') FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id LEFT JOIN companies co ON co.id=s.company_id WHERE i.id=$1 AND COALESCE(i.company_id, s.company_id)=$2`, id, companyID).
 		Scan(&owner, &currency, &original, &baseCurrency, &base, &rate, &rateDate, &source, &lockedAt)
 	if err != nil {
 		return err
@@ -679,10 +678,6 @@ func (r *pgRepository) ListAPInvoices(ctx context.Context, req ListAPInvoicesReq
 	return invoices, nil
 }
 
-func (r *pgRepository) PaymentInCompany(ctx context.Context, companyID, id int64) (bool, error) {
-	return r.q.APPaymentInCompany(ctx, sqlc.APPaymentInCompanyParams{ID: id, CompanyID: companyID})
-}
-
 func (r *pgRepository) ListAPPayments(ctx context.Context, companyID int64) ([]APPayment, error) {
 	rows, err := r.q.ListAPPayments(ctx, companyID)
 	if err != nil {
@@ -708,7 +703,7 @@ func (r *pgRepository) ListAPPayments(ctx context.Context, companyID int64) ([]A
 	return payments, nil
 }
 
-func (r *pgRepository) GetAPPaymentWithDetails(ctx context.Context, id int64) (APPaymentWithDetails, error) {
+func (r *pgRepository) GetAPPaymentWithDetails(ctx context.Context, companyID, id int64) (APPaymentWithDetails, error) {
 	var (
 		apInvoiceID pgtype.Int8
 		supplierID  pgtype.Int8
@@ -722,10 +717,11 @@ func (r *pgRepository) GetAPPaymentWithDetails(ctx context.Context, id int64) (A
 	err := r.pool.QueryRow(ctx, `
 SELECT p.id, p.number, p.ap_invoice_id, p.supplier_id, COALESCE(s.name, '') AS supplier_name,
        p.amount, p.paid_at, p.method, p.note, p.created_by, p.created_at, p.updated_at,
-       p.amount>0 AND p.reverses_id IS NULL AND p.refunds_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id)
+       p.amount>0 AND p.reverses_id IS NULL AND p.refunds_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND EXISTS (SELECT 1 FROM ap_payment_allocations a WHERE a.ap_payment_id=p.id),
+       COALESCE((SELECT b.name || ' ' || b.account_number FROM bank_accounts b WHERE b.id = p.bank_account_id AND b.company_id = $2), '')
 FROM ap_payments p
 LEFT JOIN suppliers s ON s.id = p.supplier_id
-WHERE p.id = $1`, id).Scan(
+WHERE p.id = $1 AND COALESCE(p.company_id, s.company_id) = $2`, id, companyID).Scan(
 		&payment.ID,
 		&payment.Number,
 		&apInvoiceID,
@@ -739,7 +735,11 @@ WHERE p.id = $1`, id).Scan(
 		&createdAt,
 		&updatedAt,
 		&payment.Reversible,
+		&payment.BankAccount,
 	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return APPaymentWithDetails{}, ErrPaymentNotFound
+	}
 	if err != nil {
 		return APPaymentWithDetails{}, err
 	}
@@ -813,8 +813,8 @@ ORDER BY i.number`, id)
 SELECT EXISTS (
     SELECT 1
     FROM journal_entries
-    WHERE source_module = $1 AND source_id = $2 AND status = 'POSTED'
-)`, "PROCUREMENT.AP_PAYMENT", uuidToPg(sourceID)).Scan(&posted); err != nil {
+    WHERE source_module = $1 AND source_id = $2 AND (company_id = $3 OR company_id IS NULL) AND status = 'POSTED'
+)`, "PROCUREMENT.AP_PAYMENT", uuidToPg(sourceID), companyID).Scan(&posted); err != nil {
 		return APPaymentWithDetails{}, err
 	}
 
@@ -997,7 +997,7 @@ func (tx *pgTxRepository) HoldForPosting(ctx context.Context, companyID, invoice
 		return "", nil, err
 	}
 	// Another statement: it sees what the transactions before this one have posted.
-	s, err := standing(tx.q.MatchingStanding(ctx, invoiceID))
+	s, err := standing(tx.q.MatchingStanding(ctx, sqlc.MatchingStandingParams{CompanyID: companyID, InvoiceID: invoiceID}))
 	return invoice.Status, s, err
 }
 
@@ -1101,28 +1101,28 @@ func (tx *pgTxRepository) ResolveAPExceptionForCompany(ctx context.Context, comp
 }
 
 func (tx *pgTxRepository) UpdateAPStatus(ctx context.Context, companyID, id int64, status APInvoiceStatus) error {
-	return tx.q.UpdateAPStatus(ctx, sqlc.UpdateAPStatusParams{
+	return shared.Changed(tx.q.UpdateAPStatus(ctx, sqlc.UpdateAPStatusParams{
 		CompanyID: companyID,
 		ID:        id,
 		Status:    string(status),
-	})
+	}))
 }
 
 func (tx *pgTxRepository) PostAPInvoice(ctx context.Context, input PostAPInvoiceInput) error {
-	return tx.q.PostAPInvoice(ctx, sqlc.PostAPInvoiceParams{
+	return shared.Changed(tx.q.PostAPInvoice(ctx, sqlc.PostAPInvoiceParams{
 		CompanyID: input.CompanyID,
 		ID:        input.InvoiceID,
 		PostedBy:  toNullInt64(&input.PostedBy),
-	})
+	}))
 }
 
 func (tx *pgTxRepository) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) error {
-	return tx.q.VoidAPInvoice(ctx, sqlc.VoidAPInvoiceParams{
+	return shared.Changed(tx.q.VoidAPInvoice(ctx, sqlc.VoidAPInvoiceParams{
 		CompanyID:  input.CompanyID,
 		ID:         input.InvoiceID,
 		VoidedBy:   toNullInt64(&input.VoidedBy),
 		VoidReason: toText(input.VoidReason),
-	})
+	}))
 }
 
 func (tx *pgTxRepository) CreateAPPayment(ctx context.Context, input CreateAPPaymentInput) (int64, error) {
@@ -1137,15 +1137,16 @@ func (tx *pgTxRepository) CreateAPPayment(ctx context.Context, input CreateAPPay
 	}
 
 	return tx.q.CreateAPPayment(ctx, sqlc.CreateAPPaymentParams{
-		Number:      input.Number,
-		ApInvoiceID: toNullInt64(invoiceIDPtr),
-		SupplierID:  toNullInt64(supplierIDPtr),
-		Amount:      floatToNumeric(input.Amount),
-		PaidAt:      timeToDate(input.PaidAt),
-		Method:      input.Method,
-		Note:        input.Note,
-		CreatedBy:   toNullInt64(&input.CreatedBy),
-		CompanyID:   input.CompanyID,
+		Number:        input.Number,
+		ApInvoiceID:   toNullInt64(invoiceIDPtr),
+		SupplierID:    toNullInt64(supplierIDPtr),
+		Amount:        floatToNumeric(input.Amount),
+		PaidAt:        timeToDate(input.PaidAt),
+		Method:        input.Method,
+		Note:          input.Note,
+		CreatedBy:     toNullInt64(&input.CreatedBy),
+		BankAccountID: input.BankAccountID,
+		CompanyID:     input.CompanyID,
 	})
 }
 

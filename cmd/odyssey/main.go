@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -54,6 +52,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/mockpay"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/oidc"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/snapbank"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/stripe"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/whatsapp"
 	"github.com/odyssey-erp/odyssey-erp/internal/consol"
@@ -61,6 +60,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/crm"
 	"github.com/odyssey-erp/odyssey-erp/internal/dashboard"
 	deliveryorders "github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
+	"github.com/odyssey-erp/odyssey-erp/internal/distribution"
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	documentshttp "github.com/odyssey-erp/odyssey-erp/internal/documents/http"
@@ -71,7 +71,8 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/credits"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
-	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/payout"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/received"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
@@ -140,7 +141,7 @@ type notificationEmailQueue struct{ client *jobs.Client }
 type payrollDeliveryQueue struct{ client *jobs.Client }
 
 func (q payrollDeliveryQueue) EnqueuePayslip(ctx context.Context, line payroll.RunLine) error {
-	return jobs.EnqueuePayslip(ctx, q.client.AsynqClient(), line.PayslipID)
+	return jobs.EnqueuePayslip(ctx, q.client.AsynqClient(), line.CompanyID, line.PayslipID)
 }
 
 func (q notificationEmailQueue) EnqueueEmail(ctx context.Context, email notifications.Email) error {
@@ -351,14 +352,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	bankingService := banking.NewService(dbpool, logger, journalService, rates)
 	bankingHandler := banking.NewHandler(logger, bankingService, templates, csrfManager)
 
-	bankfeedsRepo := bankfeeds.NewPGRepository(dbpool)
-	bankfeedsRouter := bankfeeds.NewProviderRouter(nil)
-	if len(bankfeedsRouter.Providers()) == 0 {
-		logger.Warn("bank-feed provider adapters are not configured; sync and webhook operations will fail closed")
-	}
-	bankfeedsService := bankfeeds.NewServiceWithProviderRouter(bankfeedsRepo, bankingService, bankfeedsRouter)
-	bankFeedsHandler := bankfeeds.NewHandler(bankfeedsService, logger)
-
 	forecastRepo := forecasting.NewPGRepository(dbpool)
 	forecastReaders := forecasting.NewDatabaseReaders(dbpool)
 	forecastService := forecasting.NewServiceWithFXResolver(
@@ -413,10 +406,6 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 			logger.Warn("close job client", slog.Any("error", err))
 		}
 	})
-	bankFeedsHandler.SetEventEnqueuer(func(ctx context.Context, eventID int64) error {
-		_, err := jobClient.EnqueueBankFeedsEvent(ctx, eventID)
-		return err
-	})
 	outboxRepo := outbox.NewRepository(dbpool)
 	connectorsRepo := connectors.NewRepository(dbpool)
 	connectorsRegistry := connectors.NewRegistry()
@@ -446,54 +435,21 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsRegistry.Register("whatsapp", whatsapp.NewAdapter(logger, vault, providerOptions))
 	connectorsRegistry.Register("dhl", dhl.NewAdapter(logger, providerOptions))
 	connectorsRegistry.Register("awss3", awss3.NewAdapter(logger, vault, providerOptions))
-	irisAdapter := midtransiris.NewAdapter(logger, vault, midtransiris.Options{
-		ProviderOptions: providerOptions,
-		SandboxOnly:     cfg.IsFinanceSandbox(),
-		ConnectionResolver: func(ctx context.Context, ref automation.ConnectionRef) (*connectors.Connection, error) {
-			conn, err := connectorsRepo.GetConnection(ctx, ref.CompanyID, ref.ConnectionID)
-			if err != nil {
-				return nil, err
-			}
-			if conn.CompanyID != ref.CompanyID {
-				return nil, fmt.Errorf("midtrans iris: connection company mismatch")
-			}
-			return &conn, nil
-		},
-		ScopedBeneficiaryResolver: func(ctx context.Context, connection automation.ConnectionRef, ref string) (midtransiris.Beneficiary, error) {
-			const prefix = "bank-account:"
-			value := strings.TrimPrefix(strings.TrimSpace(ref), prefix)
-			accountID, parseErr := strconv.ParseInt(value, 10, 64)
-			if parseErr != nil || accountID <= 0 {
-				return midtransiris.Beneficiary{}, fmt.Errorf("invalid bank account reference")
-			}
-			account, accountErr := treasuryRepo.GetSupplierBankAccount(ctx, connection.CompanyID, accountID)
-			if accountErr != nil {
-				return midtransiris.Beneficiary{}, accountErr
-			}
-			if account.CompanyID != connection.CompanyID {
-				return midtransiris.Beneficiary{}, fmt.Errorf("bank account is outside connection company scope")
-			}
-			bank := account.RoutingNumber
-			if strings.TrimSpace(bank) == "" {
-				bank = account.BankName
-			}
-			return midtransiris.Beneficiary{
-				Name:    fmt.Sprintf("Supplier %d", account.SupplierID),
-				Account: account.AccountNumber,
-				Bank:    bank,
-			}, nil
-		},
+	connectorsRegistry.Register(snapbank.Provider, snapbank.Connector{Adapter: snapbank.NewAdapter(snapbank.Options{ProviderOptions: providerOptions})})
+	bankFeedPorts := snapbank.Ports(dbpool, connectorsRepo, providerOptions)
+	bankFeedsHandler := bankfeeds.NewHandler(bankfeeds.NewServiceWithProviderRouter(bankfeeds.NewPGRepository(dbpool), bankingService, bankFeedPorts), logger)
+	bankFeedsHandler.SetEventEnqueuer(func(ctx context.Context, companyID, eventID int64) error {
+		_, err := jobClient.EnqueueBankFeedsEvent(ctx, companyID, eventID)
+		return err
 	})
-	// Register one canonical Midtrans Iris key; the router normalizes the
-	// persisted hyphenated spelling and rejects duplicate normalized aliases.
-	paymentRouter := payments.NewProviderRouter(map[string]payments.ExecutionPort{
-		midtransiris.Provider: irisAdapter,
-		"midtransiris":        irisAdapter,
-		"iris":                irisAdapter,
-	})
-	paymentAuthorizer := payments.NewSeparationAuthorizer(automation.Settings{})
-	paymentAuthorizer.SettingsForCompany = financeAutomationSettings.Settings
-	paymentCoordinator := payments.NewCoordinator(paymentRouter, payments.NewPostgresStore(dbpool), paymentAuthorizer)
+	bankFeedsHandler.SetPages(bankfeeds.NewPages(dbpool, logger, templates, csrfManager, bankFeedPorts, func(ctx context.Context, companyID, connectionID int64) error {
+		_, err := jobClient.EnqueueBankFeedsSync(ctx, companyID, connectionID)
+		return err
+	}))
+	payoutDesk := payout.New(dbpool, connectorsRepo, treasuryRepo, payout.Options{Providers: providerOptions, RealMoney: cfg.IsProduction()}, logger)
+	if cfg.PaysThroughProviders() {
+		connectorsRegistry.Register(midtransiris.Provider, midtransiris.Connector{Adapter: payoutDesk.Provider})
+	}
 	financeAutomationOutbox := automation.NewOutboxRepository(dbpool)
 	operationsReader := treasury.NewOperationsRepository(dbpool)
 	treasuryPages := treasury.NewOperationsHandler(
@@ -505,22 +461,12 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	)
 	treasuryPages.SetRules(treasury.NewRulesRepository(dbpool))
 	treasuryHandler.SetOperationsHandler(treasuryPages)
-	treasuryHandler.SetPages(treasury.NewPages(treasuryPages, treasuryService, dbpool))
-	if cfg.IsFinanceSandbox() && strings.EqualFold(strings.TrimSpace(cfg.ReleaseProfile), string(app.ReleaseProfileV011Finance)) {
-		treasuryService.SetExecutionEnqueuer(treasury.NewBatchExecutionEnqueuer(
-			treasuryRepo,
-			financeAutomationOutbox,
-			paymentCoordinator,
-			func(ctx context.Context, companyID, connectionID int64) (automation.ConnectionRef, error) {
-				conn, err := connectorsRepo.GetConnection(ctx, companyID, connectionID)
-				if err != nil {
-					return automation.ConnectionRef{}, err
-				}
-				return automation.ConnectionRef{CompanyID: conn.CompanyID, ConnectionID: conn.ID, Provider: conn.Provider}, nil
-			},
-		))
-	} else {
-		logger.Info("treasury live execution disabled by release profile", slog.String("release_profile", cfg.ReleaseProfile))
+	batchPages := treasury.NewPages(treasuryPages, treasuryService, dbpool)
+	treasuryHandler.SetPages(batchPages)
+	if cfg.PaysThroughProviders() {
+		enqueuer := treasury.NewBatchExecutionEnqueuer(treasuryRepo, financeAutomationOutbox, payoutDesk.Coordinator, payoutDesk.Connection)
+		treasuryService.SetExecutionEnqueuer(enqueuer)
+		batchPages.SetPayouts(treasury.NewPayouts(enqueuer, treasuryService, dbpool))
 	}
 	connectorsProcessor := connectors.NewInboxProcessor(connectorsRepo, connectorsRegistry, logger)
 	connectorsHandler := connectors.NewWebhookHandler(connectorsProcessor)
@@ -607,6 +553,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apHandler := ap.NewHandler(logger, apService, templates, csrfManager, sessionManager, rbacMiddleware)
 	apHandler.SetChoices(formChoices)
 	var creditsHandler *credits.Handler
+	receivedHandler := received.NewHandler(logger, received.NewService(dbpool, integrationHooks), templates, rbacMiddleware)
 	reversalsHandler := reversals.NewHandler(logger, reversals.NewService(dbpool, integrationHooks, taxService), templates, rbacMiddleware)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		arHandler.OfferReversals()
@@ -754,7 +701,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	dashboardService := dashboard.NewService(dbpool)
 	dashboardHandler := dashboard.NewHandler(logger, dashboardService, rbacMiddleware)
 	wmsHandler := wms.NewHandler(rbacMiddleware, dbpool, inventoryService, templates, csrfManager, logger)
-	apiHandler := apihttp.NewHandler(dbpool, []byte(cfg.SessionSecret))
+	apiHandler := apihttp.NewHandler(dbpool, vault, []byte(cfg.SessionSecret))
+	apiHandler.SetRights(rbacService)
 	portalHandler := portal.NewHandler(dbpool, templates, csrfManager, rbacMiddleware)
 	portalHandler.SetSignIn(signInChecker)
 	if releaseProfile.Offers("POST /portal/customer/invoices/{id}/pay") {
@@ -794,8 +742,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	}
 	portalHandler.SetDocumentsService(documentsService)
 	portalHandler.SetStaff(notificationEmailQueue{client: jobClient}, cfg.AppBaseURL, choices.NewService(dbpool), releaseProfile.Offers("GET /portal/admin"))
-	portalHandler.SetPayslips(func(ctx context.Context, payslipID, userID int64) ([]byte, error) {
-		line, err := payrollService.OwnPayslip(ctx, payslipID, userID)
+	portalHandler.SetPayslips(func(ctx context.Context, companyID, payslipID, userID int64) ([]byte, error) {
+		line, err := payrollService.OwnPayslip(ctx, companyID, payslipID, userID)
 		if err != nil {
 			return nil, errors.Join(shared.ErrNotFound, err) // missing or somebody else's
 		}
@@ -805,12 +753,17 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	cmmsRepo := cmms.NewRepository(dbpool)
 	cmmsService := cmms.NewService(cmmsRepo)
+	if releaseProfile != app.ReleaseProfileV010Core {
+		cmmsService.MoveStock(inventoryService)
+	}
 	cmmsHandler := cmmshttp.NewHandler(logger, cmmsService, templates, csrfManager, rbacMiddleware, dbpool)
 
 	qmsRepo := qms.NewRepository(dbpool)
 	qmsService := qms.NewService(qmsRepo)
 	wireAuditLoggers(auditLogger, arService, apService, cmmsService, qmsService)
 	qmsHandler := qmshttp.NewHandler(logger, qmsService, templates, csrfManager, rbacMiddleware, dbpool, outboxRepo)
+
+	apiHandler.TakeFromDevices(cmmsService, qmsService)
 
 	mrpHandler.SetQMSService(qmsService)
 	if wireQualityHolds(releaseProfile, inventoryService, mrpHandler, qmsService) {
@@ -819,6 +772,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	logisticsService := logistics.NewService(dbpool)
 	distributionHandler := app.NewDistributionHandler(dbpool, logisticsService, inventoryService)
+	transferHandler := distribution.NewTransferHandler(logger, distribution.NewTransfers(dbpool, inventoryService, integrationHooks), rbacMiddleware, templates, csrfManager)
 
 	// Init Freight Module
 	freightQueries := sqlc.New(dbpool)
@@ -862,12 +816,14 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		BankingHandler:         bankingHandler,
 		ReversalsHandler:       reversalsHandler,
 		CreditsHandler:         creditsHandler,
+		ReceivedHandler:        receivedHandler,
 		BankFeedsHandler:       bankFeedsHandler,
 		ForecastingHandler:     forecastHandler,
 		TreasuryHandler:        treasuryHandler,
 		InventoryService:       inventoryService,
 		LogisticsService:       logisticsService,
 		DistributionHandler:    distributionHandler,
+		TransferHandler:        transferHandler,
 		FreightService:         freightService,
 		Metrics:                metrics,
 		DashboardHandler:       dashboardHandler,
@@ -891,6 +847,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		CRMHandler:             crmHandler,
 		WMSHandler:             wmsHandler,
 		APIHandler:             apiHandler,
+		APIPages:               apihttp.NewPages(apiHandler, logger, templates, rbacMiddleware),
 		PortalHandler:          portalHandler,
 		POSHandler:             posHandler,
 		ProjectsHandler:        projectsHandler,

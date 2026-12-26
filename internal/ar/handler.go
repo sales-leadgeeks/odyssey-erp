@@ -18,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
@@ -459,12 +460,24 @@ func (h *Handler) paymentForm(w http.ResponseWriter, r *http.Request, companyID 
 	if err != nil {
 		h.logger.Error("open invoices of customers", slog.Any("error", err))
 	}
-	data, status := map[string]any{"Errors": formErrors{}, "Invoices": open, "Form": form, "Today": shared.BusinessToday().Format(time.DateOnly), "Surplus": h.reversals}, http.StatusOK
+	data, status := map[string]any{"Errors": formErrors{}, "Invoices": open, "Form": form, "Today": shared.BusinessToday().Format(time.DateOnly), "Surplus": h.reversals, "Banks": h.banks(r, companyID)}, http.StatusOK
 	if problem != nil {
 		h.logger.Error("create AR payment", slog.Any("error", problem))
 		data["Errors"], status = formErrors{"general": shared.UserSafeMessage(problem)}, http.StatusBadRequest
 	}
 	h.render(w, r, "pages/ar/ar_payment_form.html", data, status)
+}
+
+// banks lists the bank accounts into which a payment can come.
+func (h *Handler) banks(r *http.Request, companyID int64) []sqlc.ActiveBankAccountsRow {
+	if h.choices == nil {
+		return nil
+	}
+	accounts, err := h.choices.BankAccounts(r.Context(), companyID, "")
+	if err != nil {
+		h.logger.Error("bank accounts for a payment", slog.Any("error", err))
+	}
+	return accounts
 }
 
 // createARPayment handles payment creation.
@@ -480,6 +493,7 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	invoiceID, _ := strconv.ParseInt(r.PostFormValue("ar_invoice_id"), 10, 64)
+	bankAccount, _ := strconv.ParseInt(r.PostFormValue("bank_account_id"), 10, 64)
 	amount, err := shared.ParseMoney(r.PostFormValue("amount"))
 	paidAt, _ := time.Parse("2006-01-02", r.PostFormValue("paid_at"))
 	if paidAt.IsZero() {
@@ -502,6 +516,7 @@ func (h *Handler) createARPayment(w http.ResponseWriter, r *http.Request) {
 			Allocations: []PaymentAllocationInput{
 				{ARInvoiceID: invoiceID, Amount: forInvoice},
 			},
+			BankAccountID: bankAccount,
 		})
 	}
 	if errors.Is(err, shared.ErrSentTwice) { // the form again would be a new one

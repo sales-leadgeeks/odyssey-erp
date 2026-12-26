@@ -103,7 +103,8 @@ SELECT r.id AS run_id, r.status, r.action_recommended, i.total::text AS total, i
         AND NOT EXISTS (SELECT 1 FROM ap_matching_run_lines l WHERE l.ap_matching_run_id = r.id AND l.invoice_tax_pct IS NULL))::bool AS accepted
 FROM ap_invoices i
 JOIN LATERAL (SELECT * FROM ap_matching_runs x WHERE x.ap_invoice_id = i.id ORDER BY x.run_at DESC, x.id DESC LIMIT 1) r ON TRUE
-WHERE i.id = $1;
+JOIN suppliers s ON s.id = i.supplier_id
+WHERE i.id = @invoice_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint;
 
 -- name: CloseSupersededExceptions :exec
 -- A new comparison replaces what the earlier ones asked somebody to decide. It comes before the
@@ -154,7 +155,7 @@ WHERE h.id = @return_id AND h.company_id = @company_id::bigint AND h.status = 'C
 -- name: LockInvoicesOfReceipts :exec
 SELECT 1 FROM ap_invoices i WHERE i.id IN (
     SELECT l.ap_invoice_id FROM ap_invoice_lines l WHERE l.grn_line_id = ANY(@receipt_lines::bigint[])
-    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY(@orders::bigint[])) AND i.company_id = @company_id::bigint
+    UNION SELECT v.id FROM ap_invoices v WHERE v.po_id = ANY(@orders::bigint[]) AND v.company_id = @company_id::bigint) AND i.company_id = @company_id::bigint
 ORDER BY i.id FOR UPDATE;
 
 -- name: BilledGoods :many

@@ -410,7 +410,7 @@ func (s *Service) FinalizeApproval(ctx context.Context, a approvals.Request, sta
 	}
 	if err != nil {
 		_ = tx.Rollback(ctx)
-		s.markApplyError(ctx, a.DocumentID, err)
+		s.markApplyError(ctx, a, err)
 		return err
 	}
 	return nil
@@ -438,9 +438,9 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, a approvals.Request, sta
 }
 
 // markApplyError records a failed apply on the still-PENDING row (best effort).
-func (s *Service) markApplyError(ctx context.Context, claimID int64, cause error) {
+func (s *Service) markApplyError(ctx context.Context, a approvals.Request, cause error) {
 	msg := shared.CleanText(cause.Error(), 500)
-	_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE hr_expense_claims SET apply_error=$2, updated_at=NOW() WHERE id=$1 AND status='PENDING'`, claimID, msg)
+	_, _ = s.pool.Exec(context.WithoutCancel(ctx), `UPDATE hr_expense_claims SET apply_error=$2, updated_at=NOW() WHERE id=$1 AND company_id=$3 AND status='PENDING'`, a.DocumentID, msg, a.CompanyID)
 }
 
 // RetryApply re-runs the finalizer for a PENDING claim whose approval is
@@ -468,7 +468,7 @@ func (s *Service) RetryApply(ctx context.Context, companyID, claimID, actorID in
 		return ErrNoApproval
 	}
 	var a approvals.Request
-	err = s.pool.QueryRow(ctx, `SELECT id, policy_id, module, document_id, company_id, amount, requester_id, current_step, status, submitted_at FROM approval_requests WHERE id=$1 AND module=$2 AND document_id=$3`, *approvalReqID, Module, claimID).
+	err = s.pool.QueryRow(ctx, `SELECT id, policy_id, module, document_id, company_id, amount, requester_id, current_step, status, submitted_at FROM approval_requests WHERE id=$1 AND module=$2 AND document_id=$3 AND company_id=$4`, *approvalReqID, Module, claimID, companyID).
 		Scan(&a.ID, &a.PolicyID, &a.Module, &a.DocumentID, &a.CompanyID, &a.Amount, &a.RequesterID, &a.CurrentStep, &a.Status, &a.SubmittedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNoApproval

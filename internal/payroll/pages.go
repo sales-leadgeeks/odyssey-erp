@@ -204,7 +204,7 @@ func say(r *http.Request, kind, message string) {
 // onPeriod hands do the period of the run in the path.
 func (h *Handler) onPeriod(do change) change {
 	return func(r *http.Request, company, user, id int64) error {
-		run, err := h.repo.GetRun(r.Context(), id)
+		run, err := h.repo.GetRun(r.Context(), company, id)
 		if err != nil {
 			return err
 		}
@@ -251,7 +251,7 @@ func (h *Handler) save(page func(http.ResponseWriter, *http.Request, error), pat
 }
 
 func (h *Handler) discard(w http.ResponseWriter, r *http.Request) {
-	if err := h.service.Discard(r.Context(), h.id(r), payrollUserID(r)); err != nil {
+	if err := h.service.Discard(r.Context(), payrollCompanyID(r), h.id(r), payrollUserID(r)); err != nil {
 		h.run(w, r, err)
 		return
 	}
@@ -269,7 +269,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/payroll", http.StatusSeeOther)
 		return
 	}
-	if _, err := h.service.Calculate(r.Context(), run.ID); err != nil {
+	if _, err := h.service.Calculate(r.Context(), run.CompanyID, run.ID); err != nil {
 		h.logger.Warn("calculate payroll run", slog.Int64("run_id", run.ID), slog.Any("error", err))
 		say(r, "error", explain(err))
 	} else {

@@ -80,7 +80,7 @@ func (rc *rateCalculator) CalculateFreight(ctx context.Context, input CalculateF
 	}
 
 	// Get applicable surcharges
-	surcharges, err := rc.repo.ListRateSurcharges(ctx, rateCard.ID)
+	surcharges, err := rc.repo.ListRateSurcharges(ctx, input.CompanyID, rateCard.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch surcharges: %w", err)
 	}

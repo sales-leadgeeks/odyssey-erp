@@ -37,7 +37,7 @@ func TestARScopeDuplicateInvoice(t *testing.T) {
 
 	first, err := arDuplicateInvoice(f, c, doID)
 	require.NoError(t, err)
-	n, err := repo.CountInvoicesByDelivery(ctx, doID)
+	n, err := repo.CountInvoicesByDelivery(ctx, c.ID, doID)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 
@@ -45,7 +45,7 @@ func TestARScopeDuplicateInvoice(t *testing.T) {
 	require.ErrorIs(t, err, ar.ErrAlreadyInvoiced)
 
 	require.NoError(t, f.ar.VoidARInvoice(ctx, c.ID, ar.VoidARInvoiceInput{InvoiceID: first.ID, VoidedBy: c.UserID, VoidReason: "re-invoice"}))
-	n, err = repo.CountInvoicesByDelivery(ctx, doID)
+	n, err = repo.CountInvoicesByDelivery(ctx, c.ID, doID)
 	require.NoError(t, err)
 	require.Zero(t, n, "a VOID invoice must not count")
 
@@ -94,7 +94,7 @@ func TestARScopeDuplicateCreditNote(t *testing.T) {
 	_, err = create()
 	require.ErrorIs(t, err, ar.ErrCreditNoteExists)
 
-	require.NoError(t, repo.VoidARCreditNote(ctx, first.ID, c.UserID, "redo"))
+	require.NoError(t, repo.VoidARCreditNote(ctx, c.ID, first.ID, c.UserID, "redo"))
 	_, err = create()
 	require.NoError(t, err, "a VOID credit note must not block a new one")
 	_, err = create()

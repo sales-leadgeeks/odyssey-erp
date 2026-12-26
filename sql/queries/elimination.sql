@@ -93,7 +93,8 @@ WHERE r.id = $1 ORDER BY c.id FOR NO KEY UPDATE OF c;
 
 -- name: EliminationSource :one
 -- Under which module and id the journal of a run was posted.
-SELECT e.source_module, e.source_id FROM elimination_runs r JOIN journal_entries e ON e.id = r.journal_entry_id WHERE r.id = $1;
+SELECT e.source_module, e.source_id FROM elimination_runs r JOIN elimination_rules u ON u.id = r.rule_id JOIN journal_entries e ON e.id = r.journal_entry_id
+WHERE r.id = @run_id AND @company_id::bigint IN (u.source_company_id, u.target_company_id);
 
 -- name: SetRunStatus :exec
 UPDATE elimination_runs SET status = $2 WHERE id = $1;
@@ -112,8 +113,8 @@ WHERE ap.id = @id AND (ap.company_id = @company_id OR NOT EXISTS (
 -- name: ElimRunPeriod :one
 -- The month of a run, whoever keeps it: it belongs to the two companies of the rule.
 SELECT ap.id, ap.period_id, ap.name, ap.start_date, ap.end_date
-FROM elimination_runs er JOIN accounting_periods ap ON ap.id = er.period_id
-WHERE er.id = @run_id;
+FROM elimination_runs er JOIN elimination_rules u ON u.id = er.rule_id JOIN accounting_periods ap ON ap.id = er.period_id
+WHERE er.id = @run_id AND @company_id::bigint IN (u.source_company_id, u.target_company_id);
 
 -- name: ElimListRecentPeriods :many
 -- An elimination is between companies, so each month once: from the company that is worked in, else from

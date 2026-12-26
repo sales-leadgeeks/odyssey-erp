@@ -54,17 +54,17 @@ func rupiah(document string) string {
 	return amounts
 }
 
-func (r *Repository) CaptureARInvoice(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT c.company_id,i.id,'AR_INVOICE',i.number,'INVOICE','OUTPUT',COALESCE(i.posted_at,i.created_at),c.name,COALESCE(c.tax_id,''),`+rupiah("i")+`,1 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID') FOR NO KEY UPDATE OF i`)
+func (r *Repository) CaptureARInvoice(ctx context.Context, companyID, id, actorID int64) (Document, error) {
+	return r.capture(ctx, companyID, id, actorID, `SELECT c.company_id,i.id,'AR_INVOICE',i.number,'INVOICE','OUTPUT',COALESCE(i.posted_at,i.created_at),c.name,COALESCE(c.tax_id,''),`+rupiah("i")+`,1 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=$1 AND i.company_id=$2 AND i.status IN ('POSTED','PAID') FOR NO KEY UPDATE OF i`)
 }
-func (r *Repository) CaptureARCreditNote(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT c.company_id,n.id,'AR_CREDIT_NOTE',n.number,'CREDIT_NOTE','OUTPUT',COALESCE(n.posted_at,n.created_at),c.name,COALESCE(c.tax_id,''),`+rupiah("n")+`,-1 FROM ar_credit_notes n JOIN ar_invoices i ON i.id=n.ar_invoice_id JOIN customers c ON c.id=n.customer_id WHERE n.id=$1 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
+func (r *Repository) CaptureARCreditNote(ctx context.Context, companyID, id, actorID int64) (Document, error) {
+	return r.capture(ctx, companyID, id, actorID, `SELECT c.company_id,n.id,'AR_CREDIT_NOTE',n.number,'CREDIT_NOTE','OUTPUT',COALESCE(n.posted_at,n.created_at),c.name,COALESCE(c.tax_id,''),`+rupiah("n")+`,-1 FROM ar_credit_notes n JOIN ar_invoices i ON i.id=n.ar_invoice_id JOIN customers c ON c.id=n.customer_id WHERE n.id=$1 AND n.company_id=$2 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
 }
-func (r *Repository) CaptureAPInvoice(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),i.id,'AP_INVOICE',i.number,'INVOICE','INPUT',COALESCE(i.posted_at,i.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("i")+`,1 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND i.status IN ('POSTED','PAID') FOR NO KEY UPDATE OF i`)
+func (r *Repository) CaptureAPInvoice(ctx context.Context, companyID, id, actorID int64) (Document, error) {
+	return r.capture(ctx, companyID, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),i.id,'AP_INVOICE',i.number,'INVOICE','INPUT',COALESCE(i.posted_at,i.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("i")+`,1 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$1 AND COALESCE(i.company_id,s.company_id)=$2 AND i.status IN ('POSTED','PAID') FOR NO KEY UPDATE OF i`)
 }
-func (r *Repository) CaptureAPDebitNote(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("n")+`,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
+func (r *Repository) CaptureAPDebitNote(ctx context.Context, companyID, id, actorID int64) (Document, error) {
+	return r.capture(ctx, companyID, id, actorID, `SELECT COALESCE(i.company_id,s.company_id),n.id,'AP_DEBIT_NOTE',n.number,'DEBIT_NOTE','INPUT',COALESCE(n.posted_at,n.created_at),s.name,COALESCE(s.tax_id,''),`+rupiah("n")+`,-1 FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=$1 AND COALESCE(i.company_id,s.company_id)=$2 AND n.status='POSTED' FOR NO KEY UPDATE OF n`)
 }
 
 // linesBack are the lines of refund f, and what of them had tax.
@@ -76,37 +76,37 @@ const taxedLines = `COALESCE((SELECT ROUND(SUM(l.quantity*l.unit_price-l.discoun
 // CaptureTicket records the tax of a sale at the till, also of one that has been refunded since:
 // the refund has a record of its own. Tickets without completed_at are of releases that booked no
 // tax for them, so neither has one.
-func (r *Repository) CaptureTicket(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT t.company_id,t.id,'POS_TICKET',t.number,'INVOICE','OUTPUT',t.completed_at,'Eceran / Retail','',t.currency='IDR',`+taxedLines+`,1
-		FROM pos_tickets t WHERE t.id=$1 AND t.completed_at IS NOT NULL AND t.status IN ('COMPLETED','REFUNDED')`)
+func (r *Repository) CaptureTicket(ctx context.Context, companyID, id, actorID int64) (Document, error) {
+	return r.capture(ctx, companyID, id, actorID, `SELECT t.company_id,t.id,'POS_TICKET',t.number,'INVOICE','OUTPUT',t.completed_at,'Eceran / Retail','',t.currency='IDR',`+taxedLines+`,1
+		FROM pos_tickets t WHERE t.id=$1 AND t.company_id=$2 AND t.completed_at IS NOT NULL AND t.status IN ('COMPLETED','REFUNDED')`)
 }
 
 // CaptureRefund records the tax that a refund at the till gives back, on the day of the refund. The
 // month of the sale may be locked by then, or be before the company used this.
-func (r *Repository) CaptureRefund(ctx context.Context, id, actorID int64) (Document, error) {
-	return r.capture(ctx, id, actorID, `SELECT t.company_id,f.id,'POS_REFUND',t.number,'CREDIT_NOTE','OUTPUT',f.created_at,'Eceran / Retail','',t.currency='IDR',
+func (r *Repository) CaptureRefund(ctx context.Context, companyID, id, actorID int64) (Document, error) {
+	return r.capture(ctx, companyID, id, actorID, `SELECT t.company_id,f.id,'POS_REFUND',t.number,'CREDIT_NOTE','OUTPUT',f.created_at,'Eceran / Retail','',t.currency='IDR',
 			COALESCE((SELECT ROUND(SUM(b.amount) FILTER (WHERE b.tax_amount>0))`+linesBack+`),0)::bigint,(SELECT ROUND(SUM(b.tax_amount))`+linesBack+`)::bigint,(SELECT ROUND(SUM(b.amount+b.tax_amount))`+linesBack+`)::bigint,-1
-		FROM pos_refunds f JOIN pos_tickets t ON t.id=f.ticket_id WHERE f.id=$1 AND t.completed_at IS NOT NULL AND EXISTS (SELECT 1`+linesBack+`)`)
+		FROM pos_refunds f JOIN pos_tickets t ON t.id=f.ticket_id WHERE f.id=$1 AND t.company_id=$2 AND t.completed_at IS NOT NULL AND EXISTS (SELECT 1`+linesBack+`)`)
 }
 
 const documentColumns = `id,company_id,tax_period_id,source_id,rule_version_id,source_type,source_number,document_kind,direction,COALESCE(tax_number,''),counterparty_name,counterparty_tax_id,issue_date,ROUND(taxable_base)::bigint,ROUND(vat_amount)::bigint,ROUND(gross_amount)::bigint,sign,status`
 
-func (r *Repository) capture(ctx context.Context, sourceID, actorID int64, query string) (result Document, err error) {
+func (r *Repository) capture(ctx context.Context, companyID, sourceID, actorID int64, query string) (result Document, err error) {
 	for range 5 { // somebody else may be recording it, or its neighbour
 		var broken *pgconn.PgError
-		if result, err = r.captureOnce(ctx, sourceID, actorID, query); !errors.As(err, &broken) || broken.Code != "40001" {
+		if result, err = r.captureOnce(ctx, companyID, sourceID, actorID, query); !errors.As(err, &broken) || broken.Code != "40001" {
 			break
 		}
 	}
 	return result, err
 }
 
-func (r *Repository) captureOnce(ctx context.Context, sourceID, actorID int64, query string) (Document, error) {
+func (r *Repository) captureOnce(ctx context.Context, companyID, sourceID, actorID int64, query string) (Document, error) {
 	var result Document
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
 		var s sourceSnapshot
 		var known bool
-		if err := tx.QueryRow(ctx, query, sourceID).Scan(&s.companyID, &s.sourceID, &s.sourceType, &s.number, &s.kind, &s.direction, &s.postedAt, &s.counterpartyName, &s.counterpartyTaxID, &known, &s.base, &s.vat, &s.gross, &s.sign); errors.Is(err, pgx.ErrNoRows) {
+		if err := tx.QueryRow(ctx, query, sourceID, companyID).Scan(&s.companyID, &s.sourceID, &s.sourceType, &s.number, &s.kind, &s.direction, &s.postedAt, &s.counterpartyName, &s.counterpartyTaxID, &known, &s.base, &s.vat, &s.gross, &s.sign); errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotPosted
 		} else if err != nil {
 			return err
@@ -215,10 +215,10 @@ func scanDocument(row pgx.Row, d *Document) error {
 	return row.Scan(&d.ID, &d.CompanyID, &d.PeriodID, &d.SourceID, &d.RuleVersionID, &d.SourceType, &d.SourceNumber, &d.Kind, &d.Direction, &d.TaxNumber, &d.CounterpartyName, &d.CounterpartyTaxID, &d.IssueDate, &d.TaxableBase, &d.VATAmount, &d.GrossAmount, &d.Sign, &d.Status)
 }
 
-func (r *Repository) CaptureAPPayment(ctx context.Context, paymentID, actorID int64) ([]Withholding, error) {
+func (r *Repository) CaptureAPPayment(ctx context.Context, companyID, paymentID, actorID int64) ([]Withholding, error) {
 	var out []Withholding
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT COALESCE(i.company_id,s.company_id),i.id,p.id,p.paid_at,ROUND(a.amount)::bigint,ROUND(i.subtotal)::bigint,ROUND(i.total)::bigint,s.tax_id,w.id,w.article,w.code,w.rate_bps FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=i.withholding_type_id JOIN tax_rule_versions rv ON rv.id=w.rule_version_id WHERE p.id=$1 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND w.recognition_event='PAYMENT' AND rv.reviewed_at IS NOT NULL FOR SHARE OF p`, paymentID)
+		rows, err := tx.Query(ctx, `SELECT COALESCE(i.company_id,s.company_id),i.id,p.id,p.paid_at,ROUND(a.amount)::bigint,ROUND(i.subtotal)::bigint,ROUND(i.total)::bigint,s.tax_id,w.id,w.article,w.code,w.rate_bps FROM ap_payments p JOIN ap_payment_allocations a ON a.ap_payment_id=p.id JOIN ap_invoices i ON i.id=a.ap_invoice_id JOIN suppliers s ON s.id=i.supplier_id JOIN tax_withholding_types w ON w.id=i.withholding_type_id JOIN tax_rule_versions rv ON rv.id=w.rule_version_id WHERE p.id=$1 AND COALESCE(i.company_id,s.company_id)=$2 AND p.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM ap_payments r WHERE r.reverses_id=p.id) AND w.recognition_event='PAYMENT' AND rv.reviewed_at IS NOT NULL FOR SHARE OF p`, paymentID, companyID)
 		if err != nil {
 			return err
 		}
@@ -277,29 +277,29 @@ func (r *Repository) CaptureAPPayment(ctx context.Context, paymentID, actorID in
 	return out, err
 }
 
-func (r *Repository) CancelDocument(ctx context.Context, documentID, actorID int64, reason string) error {
+func (r *Repository) CancelDocument(ctx context.Context, companyID, documentID, actorID int64, reason string) error {
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		return cancelDocument(ctx, tx, documentID, actorID, reason)
+		return cancelDocument(ctx, tx, companyID, documentID, actorID, reason)
 	})
 }
 
-// lockInvoices locks the invoices that tax documents are of. It comes before the lock of the period, as when an invoice
+// lockInvoices locks the invoices that tax documents of a company are of. It comes before the lock of the period, as when an invoice
 // is posted or voided.
-func lockInvoices(ctx context.Context, tx pgx.Tx, documents ...int64) error {
-	_, err := tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id=ANY(ARRAY(SELECT source_id FROM tax_documents WHERE id=ANY($1) AND source_type='AR_INVOICE')) ORDER BY id FOR NO KEY UPDATE`, documents)
+func lockInvoices(ctx context.Context, tx pgx.Tx, companyID int64, documents ...int64) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM ar_invoices WHERE id=ANY(ARRAY(SELECT source_id FROM tax_documents WHERE id=ANY($1) AND company_id=$2 AND source_type='AR_INVOICE')) ORDER BY id FOR NO KEY UPDATE`, documents, companyID)
 	return err
 }
 
-func cancelDocument(ctx context.Context, tx pgx.Tx, documentID, actorID int64, reason string) error {
-	if err := lockInvoices(ctx, tx, documentID); err != nil {
+func cancelDocument(ctx context.Context, tx pgx.Tx, companyID, documentID, actorID int64, reason string) error {
+	if err := lockInvoices(ctx, tx, companyID, documentID); err != nil {
 		return err
 	}
-	var companyID, periodID, sourceID, accountID int64
+	var periodID, sourceID, accountID int64
 	var sourceType string
 	var category string
 	var base, amount Money
 	var sign int
-	if err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.status='ISSUED'`, documentID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign); errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, `SELECT d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.company_id=$2 AND d.status='ISSUED'`, documentID, companyID).Scan(&periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign); errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotIssued
 	} else if err != nil {
 		return err
@@ -330,15 +330,15 @@ func (r *Repository) CancelSource(ctx context.Context, tx pgx.Tx, sourceType str
 	if _, err := tx.Exec(ctx, `UPDATE tax_capture_outbox SET completed_at=NOW(),updated_at=NOW() WHERE source_type=$1 AND source_id=$2 AND completed_at IS NULL`, sourceType, sourceID); err != nil {
 		return err
 	}
-	var id int64
-	err := tx.QueryRow(ctx, `SELECT id FROM v_tax_document_status WHERE source_type=$1 AND source_id=$2 AND status='ISSUED'`, sourceType, sourceID).Scan(&id)
+	var id, companyID int64
+	err := tx.QueryRow(ctx, `SELECT id,company_id FROM v_tax_document_status WHERE source_type=$1 AND source_id=$2 AND status='ISSUED'`, sourceType, sourceID).Scan(&id, &companyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // never recorded, or corrected by hand already
 	}
 	if err != nil {
 		return err
 	}
-	if err := cancelDocument(ctx, tx, id, actorID, reason); err != nil || sourceType != "AP_INVOICE" {
+	if err := cancelDocument(ctx, tx, companyID, id, actorID, reason); err != nil || sourceType != "AP_INVOICE" {
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO tax_ledger_entries(company_id,tax_period_id,category,withholding_record_id,account_id,source_type,source_id,source_date,taxable_base,tax_amount,sign)
@@ -420,27 +420,27 @@ func (r *Repository) OutstandingCaptures(ctx context.Context, companyID int64) (
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[OutstandingCapture])
 }
 
-func (r *Repository) ReplaceDocument(ctx context.Context, originalID, replacementID, actorID int64, reason string) error {
+func (r *Repository) ReplaceDocument(ctx context.Context, companyID, originalID, replacementID, actorID int64, reason string) error {
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := lockInvoices(ctx, tx, originalID, replacementID); err != nil {
+		if err := lockInvoices(ctx, tx, companyID, originalID, replacementID); err != nil {
 			return err
 		}
-		var companyID, periodID, accountID, sourceID int64
+		var periodID, accountID, sourceID int64
 		var category, sourceType string
 		var base, amount Money
 		var sign int
-		err := tx.QueryRow(ctx, `SELECT d.company_id,d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.status='ISSUED'`, originalID).Scan(&companyID, &periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign)
+		err := tx.QueryRow(ctx, `SELECT d.tax_period_id,d.source_type,d.source_id,l.category,l.account_id,ROUND(d.taxable_base)::bigint,ROUND(d.vat_amount)::bigint,d.sign FROM v_tax_document_status d JOIN tax_ledger_entries l ON l.tax_document_id=d.id AND l.source_type=d.source_type WHERE d.id=$1 AND d.company_id=$2 AND d.status='ISSUED'`, originalID, companyID).Scan(&periodID, &sourceType, &sourceID, &category, &accountID, &base, &amount, &sign)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotIssued
 		}
 		if err != nil {
 			return err
 		}
-		var replacementCompany int64
-		if err = tx.QueryRow(ctx, `SELECT company_id FROM tax_documents WHERE id=$1`, replacementID).Scan(&replacementCompany); err != nil {
+		var known bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tax_documents WHERE id=$1 AND company_id=$2)`, replacementID, companyID).Scan(&known); err != nil {
 			return err
 		}
-		if replacementCompany != companyID {
+		if !known {
 			return ErrInvalidInput
 		}
 		periodID, day, err := today(ctx, tx, companyID, periodID)
@@ -671,7 +671,14 @@ func (r *Repository) RecordExport(ctx context.Context, companyID, periodID, sche
 }
 
 func (r *Repository) PendingCaptures(ctx context.Context, limit int) ([]PendingCapture, error) {
-	rows, err := r.pool.Query(ctx, `WITH claimed AS (SELECT id FROM tax_capture_outbox WHERE completed_at IS NULL AND actor_id IS NOT NULL AND available_at<=NOW() ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT $1) UPDATE tax_capture_outbox o SET attempts=o.attempts+1,available_at=NOW()+INTERVAL '5 minutes',updated_at=NOW() FROM claimed WHERE o.id=claimed.id RETURNING o.id,o.source_type,o.source_id,o.actor_id`, limit)
+	rows, err := r.pool.Query(ctx, `WITH claimed AS (SELECT id FROM tax_capture_outbox WHERE completed_at IS NULL AND actor_id IS NOT NULL AND available_at<=NOW() ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT $1) UPDATE tax_capture_outbox o SET attempts=o.attempts+1,available_at=NOW()+INTERVAL '5 minutes',updated_at=NOW() FROM claimed WHERE o.id=claimed.id RETURNING o.id,o.source_type,o.source_id,o.actor_id,COALESCE(CASE o.source_type
+		WHEN 'AR_INVOICE' THEN (SELECT i.company_id FROM ar_invoices i WHERE i.id=o.source_id)
+		WHEN 'AR_CREDIT_NOTE' THEN (SELECT n.company_id FROM ar_credit_notes n WHERE n.id=o.source_id)
+		WHEN 'AP_INVOICE' THEN (SELECT COALESCE(i.company_id,s.company_id) FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=o.source_id)
+		WHEN 'AP_DEBIT_NOTE' THEN (SELECT COALESCE(i.company_id,s.company_id) FROM ap_debit_notes n JOIN ap_invoices i ON i.id=n.ap_invoice_id JOIN suppliers s ON s.id=n.supplier_id WHERE n.id=o.source_id)
+		WHEN 'AP_PAYMENT' THEN (SELECT COALESCE(p.company_id,s.company_id) FROM ap_payments p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE p.id=o.source_id)
+		WHEN 'POS_TICKET' THEN (SELECT t.company_id FROM pos_tickets t WHERE t.id=o.source_id)
+		WHEN 'POS_REFUND' THEN (SELECT t.company_id FROM pos_refunds f JOIN pos_tickets t ON t.id=f.ticket_id WHERE f.id=o.source_id) END,0)`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -679,7 +686,7 @@ func (r *Repository) PendingCaptures(ctx context.Context, limit int) ([]PendingC
 	var out []PendingCapture
 	for rows.Next() {
 		var item PendingCapture
-		if err = rows.Scan(&item.ID, &item.SourceType, &item.SourceID, &item.ActorID); err != nil {
+		if err = rows.Scan(&item.ID, &item.SourceType, &item.SourceID, &item.ActorID, &item.CompanyID); err != nil {
 			return nil, err
 		}
 		out = append(out, item)

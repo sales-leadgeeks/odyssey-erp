@@ -51,13 +51,13 @@ func TestContractLifecycle(t *testing.T) {
 	}
 
 	// Submit for approval
-	err = service.SubmitContractForApproval(ctx, contract.ID)
+	err = service.SubmitContractForApproval(ctx, companyID, contract.ID)
 	if err != nil {
 		t.Fatalf("SubmitContractForApproval failed: %v", err)
 	}
 
 	// Verify status changed to APPROVAL
-	contract, err = service.repo.GetContract(ctx, contract.ID)
+	contract, err = service.repo.GetContract(ctx, companyID, contract.ID)
 	if err != nil {
 		t.Fatalf("GetContract failed: %v", err)
 	}
@@ -66,13 +66,13 @@ func TestContractLifecycle(t *testing.T) {
 	}
 
 	// Approve contract
-	err = service.ApproveContract(ctx, contract.ID, createdBy)
+	err = service.ApproveContract(ctx, companyID, contract.ID, createdBy)
 	if err != nil {
 		t.Fatalf("ApproveContract failed: %v", err)
 	}
 
 	// Verify status changed to ACTIVE
-	contract, err = service.repo.GetContract(ctx, contract.ID)
+	contract, err = service.repo.GetContract(ctx, companyID, contract.ID)
 	if err != nil {
 		t.Fatalf("GetContract failed: %v", err)
 	}
@@ -81,13 +81,13 @@ func TestContractLifecycle(t *testing.T) {
 	}
 
 	// Terminate contract
-	err = service.TerminateContract(ctx, contract.ID)
+	err = service.TerminateContract(ctx, companyID, contract.ID)
 	if err != nil {
 		t.Fatalf("TerminateContract failed: %v", err)
 	}
 
 	// Verify status changed to TERMINATED
-	contract, err = service.repo.GetContract(ctx, contract.ID)
+	contract, err = service.repo.GetContract(ctx, companyID, contract.ID)
 	if err != nil {
 		t.Fatalf("GetContract failed: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestContractPriceTierSelection(t *testing.T) {
 	}
 
 	for _, tier := range tiers {
-		err := repo.InsertContractPriceLine(ctx, tier)
+		err := repo.InsertContractPriceLine(ctx, companyID, tier)
 		if err != nil {
 			t.Fatalf("InsertContractPriceLine failed: %v", err)
 		}
@@ -393,13 +393,13 @@ func TestScorecardLifecycle(t *testing.T) {
 	}
 
 	// Publish scorecard
-	err = service.PublishScorecard(ctx, scorecard.ID, createdBy)
+	err = service.PublishScorecard(ctx, companyID, scorecard.ID, createdBy)
 	if err != nil {
 		t.Fatalf("PublishScorecard failed: %v", err)
 	}
 
 	// Verify status changed to PUBLISHED
-	scorecard, err = service.repo.GetScorecard(ctx, scorecard.ID)
+	scorecard, err = service.repo.GetScorecard(ctx, companyID, scorecard.ID)
 	if err != nil {
 		t.Fatalf("GetScorecard failed: %v", err)
 	}

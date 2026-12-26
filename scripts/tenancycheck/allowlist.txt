@@ -1,4 +1,4 @@
-# Tenancy-check allowlist: sqlc queries that look up a row of a company-scoped table by id
+# Tenancy-check allowlist: SQL in sql/queries or in Go that names a row of a company-scoped table
 # without comparing company_id with a parameter. One entry per line: file:QueryName # reason
 # It is empty: every query names the company. Pass the company down instead of adding a line here.
 # make tenancy-check warns about entries that no longer match a flagged query.

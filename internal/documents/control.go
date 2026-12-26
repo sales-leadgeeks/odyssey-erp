@@ -145,13 +145,13 @@ func (s *Service) UploadMegabytes(limit int64) float64 {
 }
 
 // allowsFile checks a file against the rules of a classification.
-func (s *Service) allowsFile(ctx context.Context, classificationID int64, name string, size int64) error {
+func (s *Service) allowsFile(ctx context.Context, companyID, classificationID int64, name string, size int64) error {
 	if !s.Controlled() {
 		return nil
 	}
 	var extensions []string
 	var limit *int64
-	if err := s.repo.pool.QueryRow(ctx, `SELECT COALESCE(allowed_extensions,'{}'),max_size_bytes FROM document_classifications WHERE id=$1`, classificationID).Scan(&extensions, &limit); err != nil {
+	if err := s.repo.pool.QueryRow(ctx, `SELECT COALESCE(allowed_extensions,'{}'),max_size_bytes FROM document_classifications WHERE id=$1 AND company_id=$2`, classificationID, companyID).Scan(&extensions, &limit); err != nil {
 		return err
 	}
 	if limit != nil && size > *limit {
@@ -206,7 +206,7 @@ func (s *Service) signable(status Status, archived bool) error {
 // CreateWithFile creates a document together with its first version. When the file is
 // refused or cannot be stored, there is no document either.
 func (s *Service) CreateWithFile(ctx context.Context, req CreateDocumentRequest, file io.Reader, size int64, mimeType, name, summary string) (Document, error) {
-	if err := s.allowsFile(ctx, req.ClassificationID, name, size); err != nil {
+	if err := s.allowsFile(ctx, req.CompanyID, req.ClassificationID, name, size); err != nil {
 		return Document{}, err
 	}
 	doc, err := s.Create(ctx, req)
@@ -215,7 +215,7 @@ func (s *Service) CreateWithFile(ctx context.Context, req CreateDocumentRequest,
 	}
 	_, err = s.UploadAndCreateVersion(ctx, file, size, mimeType, CreateVersionRequest{CompanyID: req.CompanyID, DocumentID: doc.ID, Description: summary, ActorID: req.ActorID, FileName: name})
 	if err != nil {
-		if _, cleanup := s.repo.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM documents d WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM document_versions v WHERE v.document_id=d.id)`, doc.ID); cleanup != nil {
+		if _, cleanup := s.repo.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM documents d WHERE id=$1 AND company_id=$2 AND NOT EXISTS (SELECT 1 FROM document_versions v WHERE v.document_id=d.id)`, doc.ID, doc.CompanyID); cleanup != nil {
 			return Document{}, errors.Join(err, cleanup)
 		}
 		return Document{}, err
@@ -422,11 +422,11 @@ func (s *Service) Versions(ctx context.Context, companyID, documentID, viewerID 
 		pages[i] = VersionPage{DocumentVersion: version, Own: version.CreatedBy == viewerID, Older: newer}
 		newer = newer || version.Status == StatusPublished || version.Status == "EFFECTIVE"
 		err := s.repo.pool.QueryRow(ctx, `SELECT
-			COALESCE((SELECT id FROM document_review_steps WHERE document_version_id=$1 AND status='PENDING' ORDER BY step_order LIMIT 1),0),
-			COALESCE((SELECT q.decision||' · '||u.email||COALESCE(' · '||NULLIF(q.comment,''),'') FROM document_review_decisions q JOIN document_review_steps t ON t.id=q.review_step_id JOIN users u ON u.id=q.reviewer_id WHERE t.document_version_id=$1 ORDER BY q.id DESC LIMIT 1),''),
-			COALESCE((SELECT STRING_AGG(u.email||': '||g.meaning,'; ' ORDER BY g.id) FROM document_signatures g JOIN users u ON u.id=g.signer_id WHERE g.document_version_id=$1),''),
-			COALESCE((SELECT challenge_id::text FROM document_signature_challenges WHERE document_version_id=$1 AND signer_id=$2 AND NOT used AND expiry>NOW() ORDER BY id DESC LIMIT 1),'')`,
-			version.ID, viewerID).Scan(&pages[i].StepID, &pages[i].Decision, &pages[i].Signatures, &pages[i].Challenge)
+			COALESCE((SELECT id FROM document_review_steps WHERE document_version_id=$1 AND company_id=$3 AND status='PENDING' ORDER BY step_order LIMIT 1),0),
+			COALESCE((SELECT q.decision||' · '||u.email||COALESCE(' · '||NULLIF(q.comment,''),'') FROM document_review_decisions q JOIN document_review_steps t ON t.id=q.review_step_id JOIN users u ON u.id=q.reviewer_id WHERE t.document_version_id=$1 AND t.company_id=$3 ORDER BY q.id DESC LIMIT 1),''),
+			COALESCE((SELECT STRING_AGG(u.email||': '||g.meaning,'; ' ORDER BY g.id) FROM document_signatures g JOIN users u ON u.id=g.signer_id WHERE g.document_version_id=$1 AND g.company_id=$3),''),
+			COALESCE((SELECT challenge_id::text FROM document_signature_challenges WHERE document_version_id=$1 AND company_id=$3 AND signer_id=$2 AND NOT used AND expiry>NOW() ORDER BY id DESC LIMIT 1),'')`,
+			version.ID, viewerID, companyID).Scan(&pages[i].StepID, &pages[i].Decision, &pages[i].Signatures, &pages[i].Challenge)
 		if err != nil {
 			return nil, err
 		}

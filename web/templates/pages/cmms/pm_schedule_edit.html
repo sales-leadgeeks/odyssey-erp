@@ -1,0 +1,32 @@
+{{ define "pages/cmms/pm_schedule_edit.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Ubah jadwal / Change schedule{{ end }}
+{{ define "content" }}
+{{ $form := .Data.Form }}{{ $id := .Data.ID }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">Ubah jadwal / Change schedule</h1><p class="page-subtitle" data-verbatim>{{ .Data.Schedule.Name }} · {{ .Data.Asset.Code }} {{ .Data.Asset.Name }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/cmms/pm-schedules/{{ $id }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card">
+            <form method="post" action="/cmms/pm-schedules/{{ $id }}/edit"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" value="{{ $form.Get "name" }}" maxlength="200" required></div>
+                    <div class="form-group"><label class="form-label" for="frequency_type">Frekuensi / Frequency</label><select class="form-select" id="frequency_type" name="frequency_type">
+                        {{ range .Data.FrequencyTypes }}<option data-bilingual value="{{ . }}"{{ if eq . ($form.Get "frequency_type") }} selected{{ end }}>{{ if eq . "DAILY" }}Harian / Daily{{ else if eq . "WEEKLY" }}Mingguan / Weekly{{ else if eq . "MONTHLY" }}Bulanan / Monthly{{ else if eq . "QUARTERLY" }}Triwulan / Quarterly{{ else if eq . "SEMI_ANNUAL" }}Setengah tahun / Half-yearly{{ else if eq . "ANNUAL" }}Tahunan / Yearly{{ else }}Menurut meter / By a meter{{ end }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="frequency_value">Setiap / Every</label><input class="form-input" type="number" id="frequency_value" name="frequency_value" min="1" value="{{ $form.Get "frequency_value" }}" required></div>
+                    <div class="form-group"><label class="form-label" for="next_due_date">Jatuh tempo pada tanggal / Due on</label><input class="form-input" type="date" id="next_due_date" name="next_due_date" value="{{ $form.Get "next_due_date" }}"></div>
+                    <div class="form-group"><label class="form-label" for="meter_reading_type">Meter</label><select class="form-select" id="meter_reading_type" name="meter_reading_type"><option value="">—</option>{{ range .Data.MeterTypes }}<option value="{{ . }}"{{ if eq . ($form.Get "meter_reading_type") }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="next_due_meter">Jatuh tempo pada angka meter / Due at the meter reading</label><input class="form-input" id="next_due_meter" name="next_due_meter" inputmode="decimal" value="{{ $form.Get "next_due_meter" }}"></div>
+                    <div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="active" value="true"{{ if eq ($form.Get "active") "true" }} checked{{ end }}><span>Berjalan / Running</span></label></div>
+                </div>
+                <div class="form-group mt-4"><label class="form-label" for="steps">Langkah, satu per baris / Steps, one per line</label><textarea class="form-textarea" id="steps" name="steps" rows="4" aria-describedby="steps-hint">{{ $form.Get "steps" }}</textarea>
+                    <small class="text-muted" id="steps-hint">Keterangan dan jam sebuah langkah tetap ada selama namanya sama. / A step keeps its description and hours as long as it is called the same.</small></div>
+                <div class="form-group mt-4"><label class="form-label" for="description">Keterangan / Description</label><textarea class="form-textarea" id="description" name="description" rows="3">{{ $form.Get "description" }}</textarea></div>
+                <p class="text-muted mt-4">Perintah kerja yang sudah dibuat tidak berubah. / Work orders that have been made do not change.</p>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+    </div>
+</div>
+{{ end }}

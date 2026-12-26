@@ -200,15 +200,15 @@ func insertInvoiceLine(ctx context.Context, tx pgx.Tx, invoiceID int64, line Cre
 	return err
 }
 
-// GetARInvoice retrieves an invoice by ID.
-func (r *Repository) GetARInvoice(ctx context.Context, id int64) (*ARInvoice, error) {
+// GetARInvoice retrieves an invoice of a company.
+func (r *Repository) GetARInvoice(ctx context.Context, companyID, id int64) (*ARInvoice, error) {
 	query := `
 		SELECT id, number, customer_id, so_id, delivery_order_id, currency,
 			subtotal, tax_amount, total, status, due_at,
 			posted_at, posted_by, voided_at, voided_by, void_reason,
 			created_by, created_at, updated_at
 		FROM ar_invoices
-		WHERE id = $1`
+		WHERE id = $1 AND company_id = $2`
 
 	var inv ARInvoice
 	var soID, doID, postedBy, voidedBy, createdBy pgtype.Int8
@@ -216,7 +216,7 @@ func (r *Repository) GetARInvoice(ctx context.Context, id int64) (*ARInvoice, er
 	var voidReason pgtype.Text
 	var subtotal, taxAmount pgtype.Numeric
 
-	err := r.pool.QueryRow(ctx, query, id).Scan(
+	err := r.pool.QueryRow(ctx, query, id, companyID).Scan(
 		&inv.ID, &inv.Number, &inv.CustomerID, &soID, &doID, &inv.Currency,
 		&subtotal, &taxAmount, &inv.Total, &inv.Status, &inv.DueAt,
 		&postedAt, &postedBy, &voidedAt, &voidedBy, &voidReason,
@@ -251,7 +251,7 @@ func (r *Repository) GetARInvoice(ctx context.Context, id int64) (*ARInvoice, er
 	if voidReason.Valid {
 		inv.VoidReason = voidReason.String
 	}
-	if err := r.loadInvoiceValuation(ctx, id, &inv); err != nil {
+	if err := r.loadInvoiceValuation(ctx, companyID, id, &inv); err != nil {
 		return nil, err
 	}
 
@@ -260,13 +260,13 @@ func (r *Repository) GetARInvoice(ctx context.Context, id int64) (*ARInvoice, er
 
 // loadInvoiceValuation reads NUMERIC columns as text. The legacy float fields
 // above remain projections for templates; they are not used for valuation.
-func (r *Repository) loadInvoiceValuation(ctx context.Context, id int64, inv *ARInvoice) error {
+func (r *Repository) loadInvoiceValuation(ctx context.Context, companyID, id int64, inv *ARInvoice) error {
 	var original, base, rate, source, currency, baseCurrency string
 	var rateDate, lockedAt time.Time
 	err := r.pool.QueryRow(ctx, `SELECT COALESCE(i.currency,''), COALESCE(i.original_currency_amount,i.total,0)::text,
 		COALESCE(i.base_currency,co.base_currency,'IDR'), COALESCE(i.base_amount,0)::text, COALESCE(i.fx_rate,0)::text,
 		COALESCE(fx_rate_date, DATE '0001-01-01'), COALESCE(fx_rate_source,''),
-		COALESCE(fx_rate_locked_at, TIMESTAMPTZ '0001-01-01') FROM ar_invoices i JOIN customers c ON c.id=i.customer_id JOIN companies co ON co.id=c.company_id WHERE i.id=$1`, id).
+		COALESCE(fx_rate_locked_at, TIMESTAMPTZ '0001-01-01') FROM ar_invoices i JOIN customers c ON c.id=i.customer_id JOIN companies co ON co.id=c.company_id WHERE i.id=$1 AND i.company_id=$2`, id, companyID).
 		Scan(&currency, &original, &baseCurrency, &base, &rate, &rateDate, &source, &lockedAt)
 	if err != nil {
 		return err
@@ -292,31 +292,31 @@ func decimalScale(v string) int {
 	return 0
 }
 
-func (r *Repository) GetARInvoiceByDelivery(ctx context.Context, deliveryOrderID int64) (*ARInvoice, error) {
+func (r *Repository) GetARInvoiceByDelivery(ctx context.Context, companyID, deliveryOrderID int64) (*ARInvoice, error) {
 	var id int64
 	err := r.pool.QueryRow(ctx, `
 		SELECT id FROM ar_invoices
-		WHERE delivery_order_id = $1 AND status IN ('POSTED', 'PAID')
-		ORDER BY id DESC LIMIT 1`, deliveryOrderID).Scan(&id)
+		WHERE company_id = $2 AND delivery_order_id = $1 AND status IN ('POSTED', 'PAID')
+		ORDER BY id DESC LIMIT 1`, deliveryOrderID, companyID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrInvoiceNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	return r.GetARInvoice(ctx, id)
+	return r.GetARInvoice(ctx, companyID, id)
 }
 
 // GetARInvoiceWithDetails retrieves an invoice with lines and payments.
-func (r *Repository) GetARInvoiceWithDetails(ctx context.Context, id int64) (*ARInvoiceWithDetails, error) {
-	inv, err := r.GetARInvoice(ctx, id)
+func (r *Repository) GetARInvoiceWithDetails(ctx context.Context, companyID, id int64) (*ARInvoiceWithDetails, error) {
+	inv, err := r.GetARInvoice(ctx, companyID, id)
 	if err != nil {
 		return nil, err
 	}
 
 	// Get customer name
 	var customerName string
-	_ = r.pool.QueryRow(ctx, "SELECT name FROM customers WHERE id = $1", inv.CustomerID).Scan(&customerName)
+	_ = r.pool.QueryRow(ctx, "SELECT name FROM customers WHERE id = $1 AND company_id = $2", inv.CustomerID, companyID).Scan(&customerName)
 	inv.CustomerName = customerName
 
 	// Get lines
@@ -332,7 +332,7 @@ func (r *Repository) GetARInvoiceWithDetails(ctx context.Context, id int64) (*AR
 	}
 
 	// Get balance
-	_, paidAmount, balance, _ := r.GetInvoiceBalance(ctx, id)
+	_, paidAmount, balance, _ := r.GetInvoiceBalance(ctx, companyID, id)
 
 	return &ARInvoiceWithDetails{
 		ARInvoice:  *inv,
@@ -486,7 +486,7 @@ func (r *Repository) ListARInvoiceLines(ctx context.Context, invoiceID int64) ([
 }
 
 // GetInvoiceBalance returns the balance for an invoice.
-func (r *Repository) GetInvoiceBalance(ctx context.Context, id int64) (total, paid, balance float64, err error) {
+func (r *Repository) GetInvoiceBalance(ctx context.Context, companyID, id int64) (total, paid, balance float64, err error) {
 	query := `
 			SELECT 
 				i.total,
@@ -503,10 +503,10 @@ func (r *Repository) GetInvoiceBalance(ctx context.Context, id int64) (total, pa
 				FROM ar_credit_note_allocations
 				GROUP BY ar_invoice_id
 			) cna ON cna.ar_invoice_id = i.id
-			WHERE i.id = $1
+			WHERE i.id = $1 AND i.company_id = $2
 			GROUP BY i.id, pa.paid_amount, cna.credit_amount`
 
-	err = r.pool.QueryRow(ctx, query, id).Scan(&total, &paid, &balance)
+	err = r.pool.QueryRow(ctx, query, id, companyID).Scan(&total, &paid, &balance)
 	if err == pgx.ErrNoRows {
 		return 0, 0, 0, ErrNotFound
 	}
@@ -515,11 +515,11 @@ func (r *Repository) GetInvoiceBalance(ctx context.Context, id int64) (total, pa
 
 // CountInvoicesByDelivery counts the live (not VOID) invoices of a delivery
 // order; a voided invoice does not block invoicing it again.
-func (r *Repository) CountInvoicesByDelivery(ctx context.Context, deliveryOrderID int64) (int, error) {
+func (r *Repository) CountInvoicesByDelivery(ctx context.Context, companyID, deliveryOrderID int64) (int, error) {
 	var count int
 	err := r.pool.QueryRow(ctx,
-		"SELECT COUNT(*) FROM ar_invoices WHERE delivery_order_id = $1 AND status <> 'VOID'",
-		deliveryOrderID,
+		"SELECT COUNT(*) FROM ar_invoices WHERE company_id = $2 AND delivery_order_id = $1 AND status <> 'VOID'",
+		deliveryOrderID, companyID,
 	).Scan(&count)
 	return count, err
 }
@@ -776,7 +776,7 @@ func (t *txRepo) CreateARPayment(ctx context.Context, input CreateARPaymentInput
 	if len(input.Allocations) > 0 {
 		invoiceID = input.Allocations[0].ARInvoiceID
 	}
-	err := t.tx.QueryRow(ctx, `INSERT INTO ar_payments (number, ar_invoice_id, amount, currency, paid_at, method, note, created_by, on_account, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW(),NOW()) RETURNING id, created_at, updated_at`, input.Number, invoiceID, input.Amount, input.Currency, input.PaidAt, input.Method, input.Note, input.CreatedBy, len(input.Allocations) == 0).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
+	err := t.tx.QueryRow(ctx, `INSERT INTO ar_payments (number, ar_invoice_id, amount, currency, paid_at, method, note, created_by, on_account, bank_account_id, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10::bigint,0),NOW(),NOW()) RETURNING id, created_at, updated_at`, input.Number, invoiceID, input.Amount, input.Currency, input.PaidAt, input.Method, input.Note, input.CreatedBy, len(input.Allocations) == 0, input.BankAccountID).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}

@@ -72,7 +72,7 @@ func (h *Handler) reverse(w http.ResponseWriter, r *http.Request, side Side) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	day, err := shared.DayOr(r.PostFormValue("day"), time.Now())
 	if err == nil {
-		_, err = h.service.Reverse(r.Context(), side, Input{CompanyID: identity.CompanyID, UserID: identity.UserID, PaymentID: id, Day: day, Reason: r.PostFormValue("reason")})
+		_, err = h.service.Reverse(r.Context(), side, Input{CompanyID: identity.CompanyID, UserID: identity.UserID, PaymentID: id, Day: day, Reason: r.PostFormValue("reason"), Returned: r.PostFormValue("returned") != ""})
 	}
 	if err != nil {
 		h.logger.Warn("reverse payment", slog.String("side", string(side)), slog.Int64("id", id), slog.Any("error", err))

@@ -32,19 +32,19 @@ The 13 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` 
 
 | Permission | Description | Enforced at |
 |------------|-------------|-------------|
-| `cmms.asset.view` | View assets, meter readings and spare parts | `GET /cmms/assets/*`, `GET /cmms/spare-parts/*` |
-| `cmms.asset.manage` | Create assets, record meter readings, create spare parts, register IoT sensors and readings | `POST /cmms/assets/`, `POST /cmms/assets/{id}/meter-readings`, `POST /cmms/spare-parts/`, `POST /cmms/iot/sensors`, `POST /cmms/iot/readings` |
+| `cmms.asset.view` | View assets, meter readings, spare parts and sensors | `GET /cmms/assets/*`, `GET /cmms/spare-parts/*`, `GET /cmms/sensors/*` |
+| `cmms.asset.manage` | Create and change assets and spare parts, record meter readings, register sensors, set their limits and put them out of use | `POST /cmms/assets/`, `GET`, `POST /cmms/assets/{id}/edit`, `GET`, `POST /cmms/spare-parts/{id}/edit`, `POST /cmms/assets/{id}/meter-readings`, `POST /cmms/spare-parts/`, `POST /cmms/iot/sensors`, `POST /cmms/iot/readings`, `POST /cmms/sensors/*` |
 | `cmms.request.create` | Create work orders | `POST /cmms/work-orders/` |
 | `cmms.request.triage` | Triage and prioritize requests | seeded, no route yet |
 | `cmms.plan.view` | View preventive maintenance schedules | `GET /cmms/pm-schedules/*` |
-| `cmms.plan.manage` | Create PM schedules, generate due work orders, manage predictive models and alerts | `POST /cmms/pm-schedules/`, `POST /cmms/pm-schedules/run-due`, `POST /cmms/predictive/models`, `POST /cmms/predictive/evaluate` |
+| `cmms.plan.manage` | Create, change and pause PM schedules, generate due work orders, manage predictive models, compare all sensors with their limits | `POST /cmms/pm-schedules/`, `GET`, `POST /cmms/pm-schedules/{id}/edit`, `POST /cmms/pm-schedules/{id}/status`, `POST /cmms/pm-schedules/run-due`, `POST /cmms/predictive/models`, `POST /cmms/predictive/evaluate` |
 | `cmms.work_order.view` | View work orders and details | `GET /cmms/work-orders/*` |
 | `cmms.work_order.release` | Release planned work orders | seeded, no route yet |
-| `cmms.work_order.execute` | Change status, complete work, add and issue spare parts | `POST /cmms/work-orders/{id}/status`, `POST /cmms/work-orders/{id}/complete`, `POST /cmms/work-orders/{id}/spare-parts`, `POST /cmms/work-order-spare-parts/{id}/issue` |
+| `cmms.work_order.execute` | Change status, complete work, add, issue and take back spare parts, with the stock they come from, deal with alerts of sensors | `POST /cmms/work-orders/{id}/status`, `POST /cmms/work-orders/{id}/complete`, `POST /cmms/work-orders/{id}/spare-parts`, `POST /cmms/work-order-spare-parts/{id}/issue`, `POST /cmms/work-order-spare-parts/{id}/return`, `POST /cmms/sensors/alerts/{id}/resolve` (with a work order: `cmms.request.create` as well) |
 | `cmms.work_order.close` | Close completed work orders | `POST /cmms/work-orders/{id}/close` |
 | `cmms.cost.view` | View maintenance costs | seeded, no route yet |
 | `cmms.cost.approve` | Approve cost exceptions, capital improvements | seeded, no route yet |
-| `cmms.admin` | Full administrative access to CMMS | seeded, no route yet |
+| `cmms.admin` | Decide for how long readings of sensors are kept | `POST /cmms/sensors/keep` |
 
 ### CMMS Separation of Duties Matrix
 
@@ -100,8 +100,8 @@ See `docs/guides/qms.md` for the single-user impact of these rules.
 - QMS links documents (specifications, certificates, evidence) via `documents.view` + document ACL
 - QMS inspections/NCRs/CAPAs can require document attachments → `documents.upload`
 
-### CMMS integrations (not implemented)
-CMMS does not call any other module yet, so no cross-module permission applies to it. The following integrations are planned: document attachments (Documents), linked fixed assets and capitalization (Fixed Assets), spare-part issue and reservation (Inventory; Batch C added only catalogue links from a spare part to a product and warehouse of the company, with no stock movement), external service requests and vendors (Procurement), expense posting (Accounting) and downtime and work center references (MRP).
+### CMMS integrations
+Issuing a spare part that is linked to a product and a warehouse, and taking it back, moves stock and posts a journal (not in `v0.10-core`). `cmms.work_order.execute` is enough for it, as `mrp.manage` is for material of production. The following integrations are planned: document attachments (Documents), linked fixed assets and capitalization (Fixed Assets), reservation of spare parts (Inventory), external service requests and vendors (Procurement) and downtime and work center references (MRP).
 
 ### QMS ↔ MRP
 - MRP raises and releases quality holds through the outbox events `mrp.quality_hold.requested` and `mrp.quality_hold.release_requested`, consumed by `internal/qms/outbox.go`. The MRP routes that publish them (`POST /mrp/quality-holds`, `POST /mrp/quality-holds/{id}/release`) are gated by `mrp.manage`; releasing also takes `qms.hold.manage`, as the QMS release route `POST /qms/holds/{id}/release` does, and reaches holds of work orders only.

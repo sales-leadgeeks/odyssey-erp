@@ -55,8 +55,11 @@ func (c *arCheckoutFake) Refund(_ context.Context, companyID, _, _, _ int64, _, 
 // of company 1 (customer 5).
 type arDeliveryFake struct{ calls int }
 
-func (d *arDeliveryFake) GetDeliveryOrderForInvoicing(_ context.Context, id int64) (*DeliveryOrderInfo, error) {
+func (d *arDeliveryFake) GetDeliveryOrderForInvoicing(_ context.Context, companyID, id int64) (*DeliveryOrderInfo, error) {
 	d.calls++
+	if companyID != 1 {
+		return nil, ErrDeliveryOrderNotFound
+	}
 	return &DeliveryOrderInfo{
 		ID: id, CompanyID: 1, DocNumber: "DO-A", CustomerID: 5, CustomerName: "Company 1 customer", SalesOrderID: 70, Currency: "IDR",
 		Lines: []DeliveryLineInfo{{ID: 1, ProductID: 9, ProductName: "Widget", Quantity: 1, UnitPrice: 100}},

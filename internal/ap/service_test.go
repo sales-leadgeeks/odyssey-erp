@@ -43,8 +43,8 @@ type memoryAPTx struct {
 
 type taxPortFake struct{ debitNoteCalls int }
 
-func (*taxPortFake) RecordAPInvoice(context.Context, int64, int64) error { return nil }
-func (f *taxPortFake) RecordAPDebitNote(context.Context, int64, int64) error {
+func (*taxPortFake) RecordAPInvoice(context.Context, int64, int64, int64) error { return nil }
+func (f *taxPortFake) RecordAPDebitNote(context.Context, int64, int64, int64) error {
 	f.debitNoteCalls++
 	return nil
 }
@@ -127,11 +127,6 @@ func (r *memoryAPRepo) GetAPInvoiceWithDetails(ctx context.Context, companyID, i
 	}, nil
 }
 
-func (r *memoryAPRepo) PaymentInCompany(_ context.Context, _, id int64) (bool, error) {
-	_, ok := r.payments[id]
-	return ok, nil
-}
-
 func (m *memoryAPRepo) CheckDuplicateInvoice(ctx context.Context, companyID, supplierID int64, docNumber string) (bool, error) {
 	for _, inv := range m.invoices {
 		if inv.SupplierID == supplierID && inv.SupplierDocumentNumber != nil && *inv.SupplierDocumentNumber == docNumber {
@@ -157,7 +152,7 @@ func (m *memoryAPRepo) SuppliersOf(context.Context, int64) ([]SupplierChoice, er
 func (m *memoryAPRepo) FilledInBy(context.Context, *int64, int64) ([]int64, error)   { return nil, nil }
 
 // Standing is that of an invoice that agrees.
-func (m *memoryAPRepo) Standing(_ context.Context, invoiceID int64) (*Standing, error) {
+func (m *memoryAPRepo) Standing(_ context.Context, _, invoiceID int64) (*Standing, error) {
 	return &Standing{Status: MatchExact, Automatic: true, Describes: true, Total: money(m.invoices[invoiceID].Total), Tax: money(m.invoices[invoiceID].TaxAmount)}, nil
 }
 
@@ -241,7 +236,7 @@ func (r *memoryAPRepo) ListAPPayments(ctx context.Context, companyID int64) ([]A
 	return out, nil
 }
 
-func (r *memoryAPRepo) GetAPPaymentWithDetails(ctx context.Context, id int64) (APPaymentWithDetails, error) {
+func (r *memoryAPRepo) GetAPPaymentWithDetails(ctx context.Context, _, id int64) (APPaymentWithDetails, error) {
 	pay, ok := r.payments[id]
 	if !ok {
 		return APPaymentWithDetails{}, ErrPaymentNotFound
@@ -541,8 +536,8 @@ func (t *memoryAPTx) GetActiveMatchingPolicy(ctx context.Context) (MatchingPolic
 }
 
 func (t *memoryAPTx) CloseSupersededExceptions(context.Context, int64, *int64) error { return nil }
-func (t *memoryAPTx) HoldForPosting(ctx context.Context, _, invoiceID int64) (APInvoiceStatus, *Standing, error) {
-	standing, err := t.repo.Standing(ctx, invoiceID)
+func (t *memoryAPTx) HoldForPosting(ctx context.Context, companyID, invoiceID int64) (APInvoiceStatus, *Standing, error) {
+	standing, err := t.repo.Standing(ctx, companyID, invoiceID)
 	return t.repo.invoices[invoiceID].Status, standing, err
 }
 func (t *memoryAPTx) SaveBill(context.Context, BilledInvoice, int64, map[int64]amounts, amounts) error {

@@ -65,20 +65,6 @@ func (h *Handler) MountRoutes(r chi.Router, require func(...string) func(http.Ha
 			r.With(view).Get("/", h.GetRouteHandler)
 		})
 	})
-	r.Route("/transfers", func(r chi.Router) {
-		view := require(shared.PermDistributionTransfersView, shared.PermDistributionTransfersCreate, shared.PermDistributionTransfersApprove,
-			shared.PermDistributionTransfersDispatch, shared.PermDistributionTransfersReceive)
-		create := require(shared.PermDistributionTransfersCreate)
-		r.With(view).Get("/", h.ListTransfersHandler)
-		r.With(create).Post("/", h.CreateTransferHandler)
-		r.Route("/{id}", func(r chi.Router) {
-			r.With(create).Post("/lines", h.AddTransferItemHandler)
-			r.With(require(shared.PermDistributionTransfersApprove)).Post("/approve", h.ApproveTransferHandler)
-			r.With(require(shared.PermDistributionTransfersDispatch)).Post("/dispatch", h.DispatchTransferHandler)
-			r.With(require(shared.PermDistributionTransfersReceive)).Post("/receive", h.ReceiveTransferHandler)
-			r.With(view).Get("/", h.GetTransferHandler)
-		})
-	})
 }
 
 type CreatePlanningHorizonRequest struct {
@@ -157,6 +143,11 @@ func (h *Handler) ListPlanningRulesHandler(w http.ResponseWriter, r *http.Reques
 
 // SetPlanningRuleActiveHandler switches a rule on or off.
 func (h *Handler) SetPlanningRuleActiveHandler(w http.ResponseWriter, r *http.Request) {
+	companyID, _, err := requestScope(r)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
 	id, err := pathID(r, "id")
 	if err != nil {
 		respondClientError(w, err)
@@ -169,7 +160,7 @@ func (h *Handler) SetPlanningRuleActiveHandler(w http.ResponseWriter, r *http.Re
 		respondError(w, refusef("active is required"))
 		return
 	}
-	if err := h.service.SetRuleActive(r.Context(), id, *request.Active); err != nil {
+	if err := h.service.SetRuleActive(r.Context(), companyID, id, *request.Active); err != nil {
 		respondError(w, err)
 		return
 	}
@@ -333,12 +324,13 @@ func (h *Handler) GetLoadHandler(w http.ResponseWriter, r *http.Request) {
 		respondClientError(w, err)
 		return
 	}
-	load, items, err := h.service.GetLoad(r.Context(), loadID)
+	companyID, _, err := requestScope(r)
 	if err != nil {
 		respondError(w, err)
 		return
 	}
-	if err := verifyCompany(r, load.CompanyID); err != nil {
+	load, items, err := h.service.GetLoad(r.Context(), companyID, loadID)
+	if err != nil {
 		respondError(w, err)
 		return
 	}
@@ -365,7 +357,7 @@ type CreateShipmentLineRequest struct {
 }
 
 func (h *Handler) CreateShipmentHandler(w http.ResponseWriter, r *http.Request) {
-	_, userID, err := requestScope(r)
+	companyID, userID, err := requestScope(r)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -394,7 +386,7 @@ func (h *Handler) CreateShipmentHandler(w http.ResponseWriter, r *http.Request) 
 	for _, line := range request.Lines {
 		lines = append(lines, ShipmentLineInput{ProductID: line.ProductID, Quantity: line.Quantity, WeightKg: line.WeightKg, VolumeCbm: line.VolumeCbm})
 	}
-	shipmentID, err := h.service.CreateShipmentForLoad(r.Context(), loadID, ShipmentCreateInput{
+	shipmentID, err := h.service.CreateShipmentForLoad(r.Context(), companyID, loadID, ShipmentCreateInput{
 		ShipmentNumber:         request.ShipmentNumber,
 		ShipmentType:           request.ShipmentType,
 		DestinationWarehouseID: request.DestinationWarehouseID,
@@ -420,7 +412,7 @@ type DispatchLoadRequest struct {
 }
 
 func (h *Handler) DispatchLoadHandler(w http.ResponseWriter, r *http.Request) {
-	_, _, err := requestScope(r)
+	companyID, _, err := requestScope(r)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -435,7 +427,7 @@ func (h *Handler) DispatchLoadHandler(w http.ResponseWriter, r *http.Request) {
 		respondClientError(w, err)
 		return
 	}
-	if err := h.service.DispatchLoad(r.Context(), loadID, request.VehicleID, request.DriverID, request.CarrierID, request.CarrierService); err != nil {
+	if err := h.service.DispatchLoad(r.Context(), companyID, loadID, request.VehicleID, request.DriverID, request.CarrierID, request.CarrierService); err != nil {
 		respondError(w, err)
 		return
 	}
@@ -447,7 +439,8 @@ type DeliverLoadRequest struct {
 }
 
 func (h *Handler) MarkLoadReadyHandler(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := requestScope(r); err != nil {
+	companyID, _, err := requestScope(r)
+	if err != nil {
 		respondError(w, err)
 		return
 	}
@@ -456,7 +449,7 @@ func (h *Handler) MarkLoadReadyHandler(w http.ResponseWriter, r *http.Request) {
 		respondClientError(w, err)
 		return
 	}
-	_, err = h.service.MarkLoadReady(r.Context(), loadID)
+	_, err = h.service.MarkLoadReady(r.Context(), companyID, loadID)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -465,7 +458,7 @@ func (h *Handler) MarkLoadReadyHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) DeliverLoadHandler(w http.ResponseWriter, r *http.Request) {
-	_, userID, err := requestScope(r)
+	companyID, userID, err := requestScope(r)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -490,7 +483,7 @@ func (h *Handler) DeliverLoadHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.service.DeliverLoad(r.Context(), loadID, userID, deliveredAt); err != nil {
+	if err := h.service.DeliverLoad(r.Context(), companyID, loadID, userID, deliveredAt); err != nil {
 		respondError(w, err)
 		return
 	}
@@ -560,16 +553,17 @@ func (h *Handler) GetRouteHandler(w http.ResponseWriter, r *http.Request) {
 		respondClientError(w, err)
 		return
 	}
-	route, err := h.service.repo.GetRoute(r.Context(), routeID)
+	companyID, _, err := requestScope(r)
 	if err != nil {
 		respondError(w, err)
 		return
 	}
-	if err := verifyCompany(r, route.CompanyID); err != nil {
+	route, err := h.service.repo.GetRoute(r.Context(), companyID, routeID)
+	if err != nil {
 		respondError(w, err)
 		return
 	}
-	stops, err := h.service.repo.GetRouteStops(r.Context(), routeID)
+	stops, err := h.service.repo.GetRouteStops(r.Context(), companyID, routeID)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -588,16 +582,7 @@ func (h *Handler) OptimizeRouteHandler(w http.ResponseWriter, r *http.Request) {
 		respondClientError(w, err)
 		return
 	}
-	route, err := h.service.repo.GetRoute(r.Context(), routeID)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	if route == nil || route.CompanyID != companyID {
-		respondError(w, shared.ErrNotFound)
-		return
-	}
-	if err := h.service.OptimizeRoute(r.Context(), routeID); err != nil {
+	if err := h.service.OptimizeRoute(r.Context(), companyID, routeID); err != nil {
 		respondError(w, err)
 		return
 	}
@@ -605,7 +590,8 @@ func (h *Handler) OptimizeRouteHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ApproveRouteHandler(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := requestScope(r); err != nil {
+	companyID, _, err := requestScope(r)
+	if err != nil {
 		respondError(w, err)
 		return
 	}
@@ -614,7 +600,7 @@ func (h *Handler) ApproveRouteHandler(w http.ResponseWriter, r *http.Request) {
 		respondClientError(w, err)
 		return
 	}
-	if err := h.service.ApproveRoute(r.Context(), routeID); err != nil {
+	if err := h.service.ApproveRoute(r.Context(), companyID, routeID); err != nil {
 		respondError(w, err)
 		return
 	}
@@ -687,210 +673,18 @@ func (h *Handler) AddRouteStopHandler(w http.ResponseWriter, r *http.Request) {
 	shared.JSONResponse(w, http.StatusCreated, map[string]any{"stop": stop})
 }
 
-type CreateTransferOrderRequest struct {
-	FromWarehouseID     int64   `json:"from_warehouse_id"`
-	ToWarehouseID       int64   `json:"to_warehouse_id"`
-	PlannedDispatchDate *string `json:"planned_dispatch_date"`
-	PlannedArrivalDate  *string `json:"planned_arrival_date"`
-	Notes               string  `json:"notes"`
-}
-
-func (h *Handler) CreateTransferHandler(w http.ResponseWriter, r *http.Request) {
-	companyID, userID, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	var request CreateTransferOrderRequest
-	if err := shared.DecodeJSON(r, &request); err != nil {
-		respondClientError(w, err)
-		return
-	}
-	dispatchDate, err := parseOptionalDate(request.PlannedDispatchDate)
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	arrivalDate, err := parseOptionalDate(request.PlannedArrivalDate)
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	transfer, err := h.service.CreateTransferOrder(r.Context(), CreateTransferOrderInput{
-		CompanyID:           companyID,
-		FromWarehouseID:     request.FromWarehouseID,
-		ToWarehouseID:       request.ToWarehouseID,
-		PlannedDispatchDate: dispatchDate,
-		PlannedArrivalDate:  arrivalDate,
-		Notes:               request.Notes,
-		CreatedBy:           userID,
-	})
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusCreated, map[string]any{"transfer": transfer})
-}
-
-func (h *Handler) ListTransfersHandler(w http.ResponseWriter, r *http.Request) {
-	companyID, _, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	status, err := parseTransferStatus(r.URL.Query().Get("status"))
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	transfers, err := h.service.ListTransfers(r.Context(), companyID, status)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"transfers": transfers})
-}
-
-func (h *Handler) GetTransferHandler(w http.ResponseWriter, r *http.Request) {
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	transfer, lines, err := h.service.GetTransfer(r.Context(), transferID)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	if err := verifyCompany(r, transfer.CompanyID); err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"transfer": transfer, "lines": lines})
-}
-
-type AddTransferItemRequest struct {
-	ProductID     int64    `json:"product_id"`
-	Quantity      string   `json:"quantity"`
-	LotNumber     string   `json:"lot_number"`
-	SerialNumbers []string `json:"serial_numbers"`
-}
-
-func (h *Handler) AddTransferItemHandler(w http.ResponseWriter, r *http.Request) {
-	_, actorID, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	var request AddTransferItemRequest
-	if err := shared.DecodeJSON(r, &request); err != nil {
-		respondClientError(w, err)
-		return
-	}
-	quantity, err := parseRequiredMoney(request.Quantity, 4)
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	if err := h.service.AddTransferItem(r.Context(), transferID, actorID, request.ProductID, quantity, request.LotNumber, request.SerialNumbers); err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusCreated, map[string]any{"status": "added"})
-}
-
-func (h *Handler) ApproveTransferHandler(w http.ResponseWriter, r *http.Request) {
-	_, actorID, err := requestScope(r)
-	if err != nil {
-		respondError(w, err)
-		return
-	}
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	if err := h.service.ApproveTransfer(r.Context(), transferID, actorID); err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"status": TransferStatusApproved})
-}
-
-type DispatchTransferRequest struct {
-	VehicleID *int64 `json:"vehicle_id"`
-	DriverID  *int64 `json:"driver_id"`
-	CarrierID *int64 `json:"carrier_id"`
-}
-
-func (h *Handler) DispatchTransferHandler(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := requestScope(r); err != nil {
-		respondError(w, err)
-		return
-	}
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	var request DispatchTransferRequest
-	if err := shared.DecodeJSON(r, &request); err != nil {
-		respondClientError(w, err)
-		return
-	}
-	if err := h.service.DispatchTransfer(r.Context(), transferID, request.VehicleID, request.DriverID, request.CarrierID); err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"status": TransferStatusInTransit})
-}
-
-func (h *Handler) ReceiveTransferHandler(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := requestScope(r); err != nil {
-		respondError(w, err)
-		return
-	}
-	transferID, err := pathID(r, "id")
-	if err != nil {
-		respondClientError(w, err)
-		return
-	}
-	var request struct {
-		ReceivedAt *string `json:"received_at"`
-	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := shared.DecodeJSON(r, &request); err != nil {
-			respondClientError(w, err)
-			return
-		}
-	}
-	receivedAt := time.Now()
-	if request.ReceivedAt != nil {
-		receivedAt, err = parseTimestamp(*request.ReceivedAt)
-		if err != nil {
-			respondClientError(w, err)
-			return
-		}
-	}
-	if err := h.service.ReceiveTransfer(r.Context(), transferID, receivedAt); err != nil {
-		respondError(w, err)
-		return
-	}
-	shared.JSONResponse(w, http.StatusOK, map[string]any{"status": TransferStatusReceived})
-}
-
 func (h *Handler) GetLoadUtilizationHandler(w http.ResponseWriter, r *http.Request) {
 	loadID, err := pathID(r, "id")
 	if err != nil {
 		respondClientError(w, err)
 		return
 	}
-	utilization, err := h.service.GetLoadUtilization(r.Context(), loadID)
+	companyID, _, err := requestScope(r)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	utilization, err := h.service.GetLoadUtilization(r.Context(), companyID, loadID)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -904,7 +698,12 @@ func (h *Handler) GetRouteMetricsHandler(w http.ResponseWriter, r *http.Request)
 		respondClientError(w, err)
 		return
 	}
-	metrics, err := h.service.GetRouteMetrics(r.Context(), routeID)
+	companyID, _, err := requestScope(r)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	metrics, err := h.service.GetRouteMetrics(r.Context(), companyID, routeID)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -926,17 +725,6 @@ func requestScope(r *http.Request) (int64, int64, error) {
 		return 0, 0, shared.ErrInvalidInput
 	}
 	return companyID, userID, nil
-}
-
-func verifyCompany(r *http.Request, companyID int64) error {
-	scopeCompany, _, err := requestScope(r)
-	if err != nil {
-		return err
-	}
-	if companyID != scopeCompany {
-		return shared.ErrNotFound
-	}
-	return nil
 }
 
 func pathID(r *http.Request, name string) (int64, error) {
@@ -1034,14 +822,6 @@ func parseMoney(value *string, scale int) (*accountingmoney.Money, error) {
 	return &parsed, nil
 }
 
-func parseRequiredMoney(value string, scale int) (accountingmoney.Money, error) {
-	parsed, err := accountingmoney.Parse(value, scale)
-	if err != nil {
-		return accountingmoney.Money{}, errors.New("quantity must be a valid decimal")
-	}
-	return parsed, nil
-}
-
 func parseLoadStatus(value string) (*LoadStatus, error) {
 	if strings.TrimSpace(value) == "" {
 		return nil, nil
@@ -1065,18 +845,5 @@ func parseRouteStatus(value string) (*RouteStatus, error) {
 		return &status, nil
 	default:
 		return nil, errors.New("invalid route status")
-	}
-}
-
-func parseTransferStatus(value string) (*TransferStatus, error) {
-	if strings.TrimSpace(value) == "" {
-		return nil, nil
-	}
-	status := TransferStatus(strings.ToUpper(value))
-	switch status {
-	case TransferStatusDraft, TransferStatusApproved, TransferStatusDispatched, TransferStatusInTransit, TransferStatusReceived, TransferStatusCancelled:
-		return &status, nil
-	default:
-		return nil, errors.New("invalid transfer status")
 	}
 }

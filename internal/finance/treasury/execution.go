@@ -106,6 +106,10 @@ func (e *BatchExecutionEnqueuer) EnqueueBatchExecution(ctx context.Context, comp
 			return ExecutionBatchResult{}, fmt.Errorf("treasury: build payment item %d command: %w", item.ID, err)
 		}
 		message, err := e.outbox.Enqueue(ctx, input)
+		if err == nil && message.Status == automation.OutboxDeadLettered { // the provider could not be reached for long, for example
+			input.IdempotencyKey += ":again:" + strconv.FormatInt(e.now().UnixNano(), 36) // with whoever sends it now
+			message, err = e.outbox.Enqueue(ctx, input)
+		}
 		if err != nil {
 			return ExecutionBatchResult{}, fmt.Errorf("treasury: enqueue payment item %d: %w", item.ID, err)
 		}
@@ -122,7 +126,11 @@ func (e *BatchExecutionEnqueuer) instruction(batch PaymentBatch, connection auto
 	if item.APInvoiceID == nil || *item.APInvoiceID <= 0 {
 		return payments.Instruction{}, fmt.Errorf("treasury: payment batch item %d has no AP invoice", item.ID)
 	}
-	money, err := exactTreasuryMoney(item.Amount.String())
+	whole, cents, _ := strings.Cut(item.Amount.Short(), ".")
+	if len(cents) > 2 {
+		return payments.Instruction{}, refuse("Lewat penyedia pembayaran jumlah punya paling banyak dua desimal / Through a payment provider an amount has at most two decimals")
+	}
+	money, err := accountingmoney.Parse(whole+"."+(cents + "00")[:2], 2)
 	if err != nil {
 		return payments.Instruction{}, fmt.Errorf("treasury: item %d amount: %w", item.ID, err)
 	}
@@ -144,8 +152,8 @@ func (e *BatchExecutionEnqueuer) instruction(batch PaymentBatch, connection auto
 		},
 		BeneficiaryRef:    prefix + strconv.FormatInt(item.BankAccountID, 10),
 		Correlation:       automation.Correlation{ID: correlationID},
-		EndToEndReference: objectID,
-		BeneficiaryName:   "",
+		EndToEndReference: fmt.Sprintf("ODY B%d P%d", batch.ID, item.ID), // letters, digits and spaces, which every provider takes
+		BeneficiaryName:   item.Holder,
 	}, nil
 }
 

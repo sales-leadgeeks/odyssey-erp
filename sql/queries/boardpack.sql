@@ -90,7 +90,7 @@ FROM board_packs bp
 JOIN companies c ON c.id = bp.company_id
 JOIN accounting_periods ap ON ap.id = bp.period_id
 JOIN board_pack_templates tpl ON tpl.id = bp.template_id
-WHERE ($1::bigint = 0 OR bp.company_id = $1)
+WHERE bp.company_id = $1::bigint
   AND ($2::bigint = 0 OR bp.period_id = $2)
   AND ($3::text = '' OR bp.status::TEXT = $3)
 ORDER BY bp.created_at DESC
@@ -101,13 +101,13 @@ UPDATE board_packs
 SET status = 'IN_PROGRESS', error_message = NULL, updated_at = NOW()
 WHERE company_id = @company_id AND id = @id AND status = 'PENDING';
 
--- name: MarkReady :exec
+-- name: MarkReady :execrows
 UPDATE board_packs
 SET status = 'READY', file_path = $2, file_size = $3, page_count = $4, metadata = $5,
     generated_at = $6, updated_at = NOW()
 WHERE id = $1 AND company_id = $7;
 
--- name: MarkFailed :exec
+-- name: MarkFailed :execrows
 UPDATE board_packs SET status = 'FAILED', error_message = $2, updated_at = NOW() WHERE id = $1 AND company_id = $3;
 
 -- name: ListCompanies :many
@@ -139,11 +139,11 @@ LIMIT @page_limit;
 SELECT vs.id, COALESCE(vr.name,'') as rule_name, vs.period_id, vr.company_id, vs.status
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
-WHERE vs.id = $1;
+WHERE vs.id = @id AND vr.company_id = @company_id;
 
 -- name: AggregateAccountBalances :many
 WITH target_period AS (
-    SELECT ap.id, ap.start_date, ap.end_date FROM accounting_periods ap WHERE ap.id = $2
+    SELECT ap.id, ap.start_date, ap.end_date FROM accounting_periods ap WHERE ap.id = $2 AND ap.company_id = $1
 )
 SELECT acc.code, acc.name, acc.type,
        COALESCE(SUM(CASE WHEN je.date < tp.start_date THEN (jl.debit - jl.credit) ELSE 0 END),0)::float8 AS opening,

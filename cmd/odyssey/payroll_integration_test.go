@@ -536,7 +536,7 @@ func TestAPayrollIsPaidAndReversed(t *testing.T) {
 	pending, err := repo.PendingPayslips(t.Context(), run)
 	require.NoError(t, err)
 	require.Empty(t, pending, "nobody gets the payslip any more")
-	sent, err := repo.DeliverPayslipOnce(t.Context(), f.id(`SELECT s.id FROM payroll_payslips s JOIN payroll_run_lines l ON l.id=s.run_line_id WHERE l.run_id=$1`, run), func(context.Context, payroll.PayslipRecord) error { return errors.New("mailed") })
+	sent, err := repo.DeliverPayslipOnce(t.Context(), f.company, f.id(`SELECT s.id FROM payroll_payslips s JOIN payroll_run_lines l ON l.id=s.run_line_id WHERE l.run_id=$1`, run), func(context.Context, payroll.PayslipRecord) error { return errors.New("mailed") })
 	require.NoError(t, err)
 	require.False(t, sent)
 	years, err := repo.TaxYears(t.Context(), f.company, f.pay.Year())

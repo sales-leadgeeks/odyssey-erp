@@ -204,10 +204,10 @@ that keeps its database, copy the previous release's `data/storage` into
 needs no copy.
 
 `CMMS_SYSTEM_USER_ID` is the `users.id` the worker's hourly CMMS PM scan
-records as requester and actor of the work orders it generates. It is required
-wherever the worker runs: with `0` (the default) the scan is disabled and the
-worker logs a warning at start and on every scheduled run. Staging uses the
-seeded admin user. The `POST /cmms/pm-schedules/run-due` route does not use it;
+records as requester and actor of the work orders it generates. With `0` (the
+default) that is `WORKER_SYSTEM_USER_ID`; under `v0.10-core` the scan is
+disabled instead, and the worker logs a warning at start and on every scheduled
+run. Staging uses the seeded admin user. The `POST /cmms/pm-schedules/run-due` route does not use it;
 it records the signed-in user.
 
 Use a staging-only database and Redis namespace. Never point staging at the

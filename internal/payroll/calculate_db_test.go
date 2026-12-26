@@ -77,7 +77,7 @@ func TestCalculateRunsAgainstLocalDatabase(t *testing.T) {
 	}
 	// Calculate twice: the second call replaces the draft snapshot.
 	for i := 0; i < 2; i++ {
-		if _, err := repo.Calculate(ctx, runID); err != nil {
+		if _, err := repo.Calculate(ctx, companyID, runID); err != nil {
 			t.Fatalf("Calculate #%d: %v", i+1, err)
 		}
 		var lines int

@@ -88,10 +88,10 @@ func (r *returnRepoFake) WithTxIsolation(ctx context.Context, _ pgx.TxIsoLevel, 
 
 type returnTxFake struct{ repo *returnRepoFake }
 
-func (*returnTxFake) PGXTx() pgx.Tx                                            { return nil }
-func (*returnTxFake) LockSalesOrderLines(context.Context, int64) error         { return nil }
-func (t *returnTxFake) UnchangedSince(context.Context, int64, time.Time) error { return nil }
-func (t *returnTxFake) LockDeliveryOrder(context.Context, int64) (Status, error) {
+func (*returnTxFake) PGXTx() pgx.Tx                                                   { return nil }
+func (*returnTxFake) LockSalesOrderLines(context.Context, int64) error                { return nil }
+func (t *returnTxFake) UnchangedSince(context.Context, int64, int64, time.Time) error { return nil }
+func (t *returnTxFake) LockDeliveryOrder(context.Context, int64, int64) (Status, error) {
 	if t.repo.delivery == nil {
 		return "", ErrNotFound
 	}
@@ -118,10 +118,7 @@ func (*returnTxFake) CreateDeliveryOrder(context.Context, DeliveryOrder) (int64,
 	return 0, nil
 }
 func (*returnTxFake) InsertLine(context.Context, Line) (int64, error) { return 0, nil }
-func (*returnTxFake) UpdateDeliveryOrder(context.Context, int64, map[string]interface{}) error {
-	return nil
-}
-func (*returnTxFake) UpdateStatus(context.Context, int64, []Status, Status, map[string]interface{}) error {
+func (*returnTxFake) UpdateStatus(context.Context, int64, int64, []Status, Status, map[string]interface{}) error {
 	return nil
 }
 func (*returnTxFake) DeleteLines(context.Context, int64) error                 { return nil }
@@ -138,7 +135,7 @@ func (t *returnTxFake) InsertReturnLine(_ context.Context, line ReturnLine) (int
 	t.repo.returned.Lines = append(t.repo.returned.Lines, line)
 	return 1, nil
 }
-func (t *returnTxFake) UpdateReturnStatus(_ context.Context, _ int64, from []ReturnStatus, status ReturnStatus, _ map[string]interface{}) error {
+func (t *returnTxFake) UpdateReturnStatus(_ context.Context, _, _ int64, from []ReturnStatus, status ReturnStatus, _ map[string]interface{}) error {
 	t.repo.calls = append(t.repo.calls, fmt.Sprintf("return-status:%v->%s", from, status))
 	t.repo.returned.Status = status
 	return nil

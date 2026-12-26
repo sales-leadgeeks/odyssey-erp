@@ -69,14 +69,7 @@ func (s *Service) ListSnapshots(ctx context.Context, filters ListFilters) ([]Sna
 
 // GetSnapshot returns a snapshot of the company.
 func (s *Service) GetSnapshot(ctx context.Context, companyID, id int64) (Snapshot, error) {
-	snapshot, err := s.repo.GetSnapshot(ctx, id)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if snapshot.Rule == nil || snapshot.Rule.CompanyID != companyID {
-		return Snapshot{}, ErrSnapshotNotFound
-	}
-	return snapshot, nil
+	return s.repo.GetSnapshot(ctx, companyID, id)
 }
 
 // LoadSnapshotPayload returns the variance rows of a snapshot of the company.
@@ -87,9 +80,16 @@ func (s *Service) LoadSnapshotPayload(ctx context.Context, companyID, id int64) 
 	return s.repo.LoadPayload(ctx, id)
 }
 
-// ProcessSnapshot performs aggregation and persists payload.
-func (s *Service) ProcessSnapshot(ctx context.Context, snapshotID int64) error {
-	snap, err := s.repo.GetSnapshot(ctx, snapshotID)
+// ProcessSnapshot performs aggregation and persists payload. Tasks of an earlier release name no
+// company, and find it first.
+func (s *Service) ProcessSnapshot(ctx context.Context, companyID, snapshotID int64) error {
+	if companyID == 0 {
+		var err error
+		if companyID, err = s.repo.CompanyOfSnapshot(ctx, snapshotID); err != nil {
+			return err
+		}
+	}
+	snap, err := s.repo.GetSnapshot(ctx, companyID, snapshotID)
 	if err != nil {
 		return err
 	}

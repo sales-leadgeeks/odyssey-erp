@@ -171,15 +171,15 @@ func (r *Repository) DeleteAnnualRule(ctx context.Context, companyID, actorID, i
 const pensionOfLine = `(SELECT COALESCE(SUM((c->>'Employee')::bigint),0) FROM jsonb_array_elements(CASE jsonb_typeof(l.breakdown->'Contributions') WHEN 'array' THEN l.breakdown->'Contributions' ELSE '[]' END) c WHERE c->>'Program' IN ('JHT','JP'))`
 
 // unpaidMonths counts the months of the tax year before period $1 in which each of the employees $2 was
-// employed and got no payroll. A month has the periods that were paid in it; where there is none, or
+// employed and got no payroll. Both are of company $3. A month has the periods that were paid in it; where there is none, or
 // none that was paid here, it is as long as period $1 and as far from its pay day, unless a period that
 // was paid in another month has all of its days.
-const unpaidMonths = `WITH now AS (SELECT * FROM payroll_periods WHERE id=$1),
+const unpaidMonths = `WITH now AS (SELECT * FROM payroll_periods WHERE id=$1 AND company_id=$3),
 	months AS (SELECT m AS month,(EXTRACT(MONTH FROM now.pay_date)-EXTRACT(MONTH FROM m))::int AS ago FROM now,GENERATE_SERIES(DATE_TRUNC('year',now.pay_date::timestamp),DATE_TRUNC('month',now.pay_date::timestamp)-INTERVAL '1 month',INTERVAL '1 month') m),
 	here AS (SELECT m.month,o.starts_on AS first,LEAST(o.pay_date,o.ends_on) AS last FROM now JOIN months m ON TRUE JOIN payroll_periods o ON o.company_id=now.company_id AND DATE_TRUNC('month',o.pay_date::timestamp)=m.month AND (o.status='OPEN' OR EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=o.id AND r.status='POSTED'))),
 	windows AS (SELECT * FROM here UNION ALL SELECT m.month,w.first,w.last FROM now CROSS JOIN months m CROSS JOIN LATERAL (SELECT (now.starts_on-MAKE_INTERVAL(months=>m.ago))::date AS first,(LEAST(now.pay_date,now.ends_on)-MAKE_INTERVAL(months=>m.ago))::date AS last) w
 		WHERE NOT EXISTS (SELECT 1 FROM here h WHERE h.month=m.month) AND NOT EXISTS (SELECT 1 FROM payroll_periods o WHERE o.company_id=now.company_id AND o.starts_on<=w.first AND o.ends_on>=w.last AND (o.status='OPEN' OR EXISTS (SELECT 1 FROM payroll_runs r WHERE r.period_id=o.id AND r.status='POSTED'))))
-	SELECT e.id,COUNT(DISTINCT w.month)::int FROM windows w JOIN hr_employees e ON e.id=ANY($2)
+	SELECT e.id,COUNT(DISTINCT w.month)::int FROM windows w JOIN hr_employees e ON e.id=ANY($2) AND e.company_id=$3
 	WHERE e.hire_date<=w.last AND (e.termination_date IS NULL OR e.termination_date>=w.first)
 		AND (NOT EXISTS (SELECT 1 FROM hr_employee_job_history j WHERE j.employee_id=e.id AND j.valid_from<=w.last AND (j.valid_to IS NULL OR j.valid_to>=w.first))
 			OR EXISTS (SELECT 1 FROM hr_employee_job_history j WHERE j.employee_id=e.id AND j.status='ACTIVE' AND j.valid_from<=w.last AND (j.valid_to IS NULL OR j.valid_to>=w.first)))
@@ -189,9 +189,9 @@ const unpaidMonths = `WITH now AS (SELECT * FROM payroll_periods WHERE id=$1),
 // monthsWithoutPayroll counts the calendar months of the tax year before that of the pay day of period
 // $1 in which each of the employees $2 was employed and got no payroll. It is the most that opening
 // figures can be for; unpaidMonths, the least, leaves out a month in which nobody could be paid for them.
-const monthsWithoutPayroll = `SELECT e.id,COUNT(*)::int FROM payroll_periods now JOIN hr_employees e ON e.id=ANY($2)
+const monthsWithoutPayroll = `SELECT e.id,COUNT(*)::int FROM payroll_periods now JOIN hr_employees e ON e.id=ANY($2) AND e.company_id=$3
 	JOIN LATERAL GENERATE_SERIES(DATE_TRUNC('year',now.pay_date::timestamp),DATE_TRUNC('month',now.pay_date::timestamp)-INTERVAL '1 month',INTERVAL '1 month') m ON e.hire_date<m+INTERVAL '1 month' AND (e.termination_date IS NULL OR e.termination_date>=m)
-	WHERE now.id=$1 AND (NOT EXISTS (SELECT 1 FROM hr_employee_job_history j WHERE j.employee_id=e.id AND j.valid_from<m+INTERVAL '1 month' AND (j.valid_to IS NULL OR j.valid_to>=m))
+	WHERE now.id=$1 AND now.company_id=$3 AND (NOT EXISTS (SELECT 1 FROM hr_employee_job_history j WHERE j.employee_id=e.id AND j.valid_from<m+INTERVAL '1 month' AND (j.valid_to IS NULL OR j.valid_to>=m))
 			OR EXISTS (SELECT 1 FROM hr_employee_job_history j WHERE j.employee_id=e.id AND j.status='ACTIVE' AND j.valid_from<m+INTERVAL '1 month' AND (j.valid_to IS NULL OR j.valid_to>=m)))
 		AND NOT EXISTS (SELECT 1 FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.status='POSTED' JOIN payroll_periods o ON o.id=r.period_id WHERE l.employee_id=e.id AND DATE_TRUNC('month',o.pay_date::timestamp)=m)
 	GROUP BY e.id`
@@ -240,7 +240,7 @@ func loadAnnual(ctx context.Context, tx pgx.Tx, run Run, ids []int64, works bool
 	// Months of this year in which they were employed and were not paid here: opening figures say what
 	// they had then, also if it was nothing.
 	missing := map[int64]int{}
-	if rows, err = tx.Query(ctx, unpaidMonths, run.PeriodID, ids); err != nil {
+	if rows, err = tx.Query(ctx, unpaidMonths, run.PeriodID, ids, run.CompanyID); err != nil {
 		return nil, err
 	}
 	var months int
@@ -251,7 +251,7 @@ func loadAnnual(ctx context.Context, tx pgx.Tx, run Run, ids []int64, works bool
 		return nil, err
 	}
 	most := map[int64]int{}
-	if rows, err = tx.Query(ctx, monthsWithoutPayroll, run.PeriodID, ids); err != nil {
+	if rows, err = tx.Query(ctx, monthsWithoutPayroll, run.PeriodID, ids, run.CompanyID); err != nil {
 		return nil, err
 	}
 	if _, err = pgx.ForEachRow(rows, []any{&employee, &months}, func() error {

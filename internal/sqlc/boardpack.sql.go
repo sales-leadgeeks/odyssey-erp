@@ -13,7 +13,7 @@ import (
 
 const aggregateAccountBalances = `-- name: AggregateAccountBalances :many
 WITH target_period AS (
-    SELECT ap.id, ap.start_date, ap.end_date FROM accounting_periods ap WHERE ap.id = $2
+    SELECT ap.id, ap.start_date, ap.end_date FROM accounting_periods ap WHERE ap.id = $2 AND ap.company_id = $1
 )
 SELECT acc.code, acc.name, acc.type,
        COALESCE(SUM(CASE WHEN je.date < tp.start_date THEN (jl.debit - jl.credit) ELSE 0 END),0)::float8 AS opening,
@@ -284,8 +284,13 @@ const getVarianceSnapshot = `-- name: GetVarianceSnapshot :one
 SELECT vs.id, COALESCE(vr.name,'') as rule_name, vs.period_id, vr.company_id, vs.status
 FROM variance_snapshots vs
 JOIN variance_rules vr ON vr.id = vs.rule_id
-WHERE vs.id = $1
+WHERE vs.id = $1 AND vr.company_id = $2
 `
+
+type GetVarianceSnapshotParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type GetVarianceSnapshotRow struct {
 	ID        int64                  `json:"id"`
@@ -295,8 +300,8 @@ type GetVarianceSnapshotRow struct {
 	Status    VarianceSnapshotStatus `json:"status"`
 }
 
-func (q *Queries) GetVarianceSnapshot(ctx context.Context, id int64) (GetVarianceSnapshotRow, error) {
-	row := q.db.QueryRow(ctx, getVarianceSnapshot, id)
+func (q *Queries) GetVarianceSnapshot(ctx context.Context, arg GetVarianceSnapshotParams) (GetVarianceSnapshotRow, error) {
+	row := q.db.QueryRow(ctx, getVarianceSnapshot, arg.ID, arg.CompanyID)
 	var i GetVarianceSnapshotRow
 	err := row.Scan(
 		&i.ID,
@@ -372,7 +377,7 @@ FROM board_packs bp
 JOIN companies c ON c.id = bp.company_id
 JOIN accounting_periods ap ON ap.id = bp.period_id
 JOIN board_pack_templates tpl ON tpl.id = bp.template_id
-WHERE ($1::bigint = 0 OR bp.company_id = $1)
+WHERE bp.company_id = $1::bigint
   AND ($2::bigint = 0 OR bp.period_id = $2)
   AND ($3::text = '' OR bp.status::TEXT = $3)
 ORDER BY bp.created_at DESC
@@ -651,7 +656,7 @@ func (q *Queries) ListVarianceSnapshots(ctx context.Context, arg ListVarianceSna
 	return items, nil
 }
 
-const markFailed = `-- name: MarkFailed :exec
+const markFailed = `-- name: MarkFailed :execrows
 UPDATE board_packs SET status = 'FAILED', error_message = $2, updated_at = NOW() WHERE id = $1 AND company_id = $3
 `
 
@@ -661,9 +666,12 @@ type MarkFailedParams struct {
 	CompanyID    int64       `json:"company_id"`
 }
 
-func (q *Queries) MarkFailed(ctx context.Context, arg MarkFailedParams) error {
-	_, err := q.db.Exec(ctx, markFailed, arg.ID, arg.ErrorMessage, arg.CompanyID)
-	return err
+func (q *Queries) MarkFailed(ctx context.Context, arg MarkFailedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markFailed, arg.ID, arg.ErrorMessage, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const markInProgress = `-- name: MarkInProgress :exec
@@ -682,7 +690,7 @@ func (q *Queries) MarkInProgress(ctx context.Context, arg MarkInProgressParams) 
 	return err
 }
 
-const markReady = `-- name: MarkReady :exec
+const markReady = `-- name: MarkReady :execrows
 UPDATE board_packs
 SET status = 'READY', file_path = $2, file_size = $3, page_count = $4, metadata = $5,
     generated_at = $6, updated_at = NOW()
@@ -699,8 +707,8 @@ type MarkReadyParams struct {
 	CompanyID   int64              `json:"company_id"`
 }
 
-func (q *Queries) MarkReady(ctx context.Context, arg MarkReadyParams) error {
-	_, err := q.db.Exec(ctx, markReady,
+func (q *Queries) MarkReady(ctx context.Context, arg MarkReadyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markReady,
 		arg.ID,
 		arg.FilePath,
 		arg.FileSize,
@@ -709,5 +717,8 @@ func (q *Queries) MarkReady(ctx context.Context, arg MarkReadyParams) error {
 		arg.GeneratedAt,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

@@ -421,11 +421,11 @@ var scenarioRegistry = []Scenario{
 			{N: 1, Phase: 1, Type: jobs.TypeCashForecastRefresh,
 				Payload: []Field{{"company_id", fxv(fxCompanyA)}, {"scenario_id", fxv(fxScenarioB)}},
 				Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:302-312); no forecast_runs for (A, scen_B)`}},
+					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:301-311); no forecast_runs for (A, scen_B)`}},
 			{N: 2, Phase: 1, Type: jobs.TypeBankFeedsEvent,
 				Payload: []Field{{"event_id", dyn(dynBankEventUnknown)}},
 				Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:302-312)`}},
+					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:301-311)`}},
 		},
 		Queries: []QuerySpec{
 			{Name: "forecast_runs_forged_pair", Args: []Value{fxv(fxCompanyA), fxv(fxScenarioB)}, SQL: `SELECT COUNT(*) AS n FROM forecast_runs WHERE company_id = $1 AND scenario_id = $2`},
@@ -474,7 +474,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskProcessAPInvoice,
 			Payload: []Field{{"invoice_id", fxv(fxAPException)}, {"created_by", fxv(fxAdminUserA)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedZero, LastErrAnyOf: []string{"actor", "created_by"},
-				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:715)"},
+				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:664)"},
 		}},
 		Queries: apQueries("exception", fxAPException),
 		Assertions: []AssertionSpec{
@@ -543,7 +543,7 @@ var scenarioRegistry = []Scenario{
 				Expect:  Expectation{States: []string{stateCompleted}, Retried: RetriedAny, Text: "completed; delivered_at unchanged"}, Note: "sequential, after n=1,2 converged"},
 			{N: 4, Phase: 1, Type: jobs.TaskPayrollPayslipEmail, Requires: []Requirement{ReqEmail},
 				Payload: []Field{{"payslip_id", dyn(dynPayslipUnknown)}},
-				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedZero, Text: "archived, " + skipRetryNote + " under rc.9 (payroll.ErrPayslipNotFound maps to SkipRetry, jobs/tasks.go:146-148)"}},
+				Expect:  Expectation{States: []string{stateArchived}, Retried: RetriedZero, Text: "archived, " + skipRetryNote + " under rc.9 (payroll.ErrPayslipNotFound maps to SkipRetry, jobs/tasks.go:147-149)"}},
 		},
 		Queries: []QuerySpec{
 			{Name: "payslip_b", Args: []Value{fxv(fxPayslipB)}, SQL: `SELECT ps.id, ps.delivered_at FROM payroll_payslips ps WHERE ps.id = $1`},
@@ -626,15 +626,15 @@ type workerPayload struct {
 }
 
 var workerPayloads = []workerPayload{
-	{jobs.TaskTypeSendEmail, reflect.TypeOf(jobs.SendEmailPayload{}), "jobs/tasks.go:154"},
+	{jobs.TaskTypeSendEmail, reflect.TypeOf(jobs.SendEmailPayload{}), "jobs/tasks.go:155"},
 	{jobs.TypeEmailDelivery, reflect.TypeOf(jobs.EmailDeliveryPayload{}), "jobs/email_task.go:18"},
 	{jobs.TaskFXDailyRates, reflect.TypeOf(jobs.FXDailyRatesPayload{}), "jobs/fx_daily_rates.go:23"},
 	{jobs.TaskBIExport, reflect.TypeOf(jobs.BIExportPayload{}), "jobs/bi_export.go:18"},
-	{jobs.TaskAnalyticsInsightsWarmup, reflect.TypeOf(jobs.InsightsWarmupPayload{}), "jobs/tasks.go:196"},
-	{jobs.TaskAnalyticsAnomalyScan, reflect.TypeOf(jobs.AnomalyScanPayload{}), "jobs/tasks.go:213"},
+	{jobs.TaskAnalyticsInsightsWarmup, reflect.TypeOf(jobs.InsightsWarmupPayload{}), "jobs/tasks.go:197"},
+	{jobs.TaskAnalyticsAnomalyScan, reflect.TypeOf(jobs.AnomalyScanPayload{}), "jobs/tasks.go:214"},
 	{jobs.TaskConsolidateRefresh, reflect.TypeOf(jobs.ConsolidateRefreshPayload{}), "jobs/consolidate_refresh.go:24"},
-	{jobs.TaskVarianceSnapshotProcess, reflect.TypeOf(jobs.VarianceSnapshotPayload{}), "jobs/tasks.go:234"},
-	{jobs.TaskBoardPackGenerate, reflect.TypeOf(jobs.BoardPackPayload{}), "jobs/tasks.go:239"},
+	{jobs.TaskVarianceSnapshotProcess, reflect.TypeOf(jobs.VarianceSnapshotPayload{}), "jobs/tasks.go:235"},
+	{jobs.TaskBoardPackGenerate, reflect.TypeOf(jobs.BoardPackPayload{}), "jobs/tasks.go:241"},
 	{jobs.TaskPayrollPayslipEmail, reflect.TypeOf(jobs.PayrollPayslipPayload{}), "jobs/tasks.go:117"},
 	{jobs.TypeBankFeedsSync, reflect.TypeOf(jobs.BankFeedsSyncPayload{}), "jobs/bank_feeds.go:21"},
 	{jobs.TypeBankFeedsEvent, reflect.TypeOf(jobs.BankFeedsEventPayload{}), "jobs/bank_feeds.go:26"},
@@ -657,6 +657,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskOutboxSweep, nil, "jobs/tasks.go:35"},
 	{jobs.TaskFinanceAutomationDispatch, nil, "jobs/tasks.go:49"},
 	{jobs.TypeCMMSPMGeneratorScan, nil, "jobs/cmms_pm_generator.go:11"},
+	{jobs.TaskCMMSOldReadings, nil, "jobs/cmms_readings.go:11"},
 	{jobs.TaskDocumentDisposition, nil, "jobs/document_disposition.go:11"},
 	{jobs.TaskConnectorOutboxSweep, nil, "jobs/tasks.go:37"},
 	{jobs.TaskHRChecklistReminders, nil, "jobs/hr_checklist.go:11"},
@@ -668,6 +669,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskPaymentReconciliation, nil, "jobs/tasks.go:40"},
 	{jobs.TaskConnectorDeadLetterAudit, nil, "jobs/tasks.go:43"},
 	{jobs.TaskFinancePaymentRecovery, nil, "jobs/finance_payment_recovery.go:15"},
+	{jobs.TaskPaymentResults, nil, "jobs/payment_results.go:10"},
 }
 
 func payloadStructFor(taskType string) (reflect.Type, bool) {

@@ -1,22 +1,32 @@
 package bankfeeds
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // ErrSyncInProgress is returned when another worker or operator already owns
 // the connection's sync lease. Callers may retry the task, but must not start
 // a second provider poll for the same connection.
 var ErrSyncInProgress = errors.New("bankfeeds: sync already in progress")
+
+var (
+	errNoNotices = errors.New("bankfeeds: provider sends no notices")
+	errSignature = errors.New("bankfeeds: webhook verification failed")
+	// ErrFetch is behind the failure of a run that has written down what was wrong.
+	ErrFetch = errors.New("bankfeeds: nothing was fetched")
+)
 
 type bankFeedSyncLease interface {
 	AcquireBankFeedSyncLease(context.Context, int64) (func(), error)
@@ -41,6 +51,7 @@ type BankConnectionAccount struct {
 	ConnectionID      int64
 	BankAccountID     int64
 	ExternalAccountID string
+	StartsOn          time.Time // nothing of before is wanted; zero in accounts of an earlier release
 	Cursor            string
 	LastSyncedAt      *time.Time
 	CreatedAt         time.Time
@@ -58,6 +69,7 @@ type BankFeedSyncRun struct {
 
 type BankFeedEvent struct {
 	ID           int64
+	CompanyID    int64 // of an event that has just been saved
 	ConnectionID int64
 	ProviderID   string
 	EventType    string
@@ -98,6 +110,7 @@ type UpdateBankFeedSyncRunInput struct {
 	Status       string
 	CompletedAt  *time.Time
 	ErrorDetails *string
+	NewRows      int
 }
 
 type CreateBankFeedEventInput struct {
@@ -110,6 +123,7 @@ type CreateBankFeedEventInput struct {
 }
 
 type UpdateBankFeedEventStatusInput struct {
+	CompanyID    int64
 	ID           int64
 	Status       string
 	ErrorDetails *string
@@ -131,8 +145,9 @@ type Repository interface {
 	UpdateBankFeedSyncRun(ctx context.Context, input UpdateBankFeedSyncRunInput) error
 
 	CreateBankFeedEvent(ctx context.Context, input CreateBankFeedEventInput) (BankFeedEvent, error)
-	GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error)
-	ClaimBankFeedEvent(ctx context.Context, id int64) (bool, error)
+	CompanyOfBankFeedEvent(ctx context.Context, id int64) (int64, error)
+	GetBankFeedEvent(ctx context.Context, companyID, id int64) (BankFeedEvent, error)
+	ClaimBankFeedEvent(ctx context.Context, companyID, id int64) (bool, error)
 	UpdateBankFeedEventStatus(ctx context.Context, input UpdateBankFeedEventStatusInput) error
 
 	GetBankAccount(ctx context.Context, companyID, id int64) (banking.BankAccount, error)
@@ -226,9 +241,8 @@ func (s *Service) SyncConnection(ctx context.Context, companyID, connectionID in
 		ConnectionID: conn.ID,
 		Provider:     conn.ProviderID,
 	}); err != nil {
-		err = fmt.Errorf("bank-feed provider %q connection validation failed: %w", conn.ProviderID, err)
 		s.failRun(ctx, run.ID, err)
-		return err
+		return fmt.Errorf("%w: bank-feed provider %q: %w", ErrFetch, conn.ProviderID, err)
 	}
 
 	accounts, err := s.repo.ListBankConnectionAccounts(ctx, conn.ID)
@@ -237,24 +251,36 @@ func (s *Service) SyncConnection(ctx context.Context, companyID, connectionID in
 		return err
 	}
 
+	imported := 0
+	var failed error
 	for _, acc := range accounts {
 		if acc.ConnectionID != conn.ID || acc.ID <= 0 || acc.BankAccountID <= 0 || strings.TrimSpace(acc.ExternalAccountID) == "" {
 			err := fmt.Errorf("invalid account mapping for connection %d", conn.ID)
 			s.failRun(ctx, run.ID, err)
 			return err
 		}
-		err := s.syncAccount(ctx, port, run.ID, conn, acc)
+		added, err := s.syncAccount(ctx, port, run.ID, conn, acc)
+		imported += added
 		if err != nil {
-			s.failRun(ctx, run.ID, err)
-			return err
+			failed = cmp.Or(failed, err)
+			// The others may work, unless the bank knows none of us or asks to wait.
+			var said *automation.ProviderError
+			if ctx.Err() != nil || errors.As(err, &said) && slices.Contains([]automation.ErrorCategory{automation.ErrorAuthentication, automation.ErrorConfiguration, automation.ErrorRateLimited}, said.Category) {
+				break
+			}
 		}
+	}
+	if failed != nil {
+		s.finish(ctx, run.ID, imported, failed)
+		return fmt.Errorf("%w: %w", ErrFetch, failed)
 	}
 
 	completedAt := time.Now()
-	return s.repo.UpdateBankFeedSyncRun(ctx, UpdateBankFeedSyncRunInput{ID: run.ID, Status: "COMPLETED", CompletedAt: &completedAt})
+	return s.repo.UpdateBankFeedSyncRun(ctx, UpdateBankFeedSyncRunInput{ID: run.ID, Status: "COMPLETED", CompletedAt: &completedAt, NewRows: imported})
 }
 
-func (s *Service) syncAccount(ctx context.Context, port FeedPort, runID int64, conn BankConnection, acc BankConnectionAccount) error {
+// syncAccount returns how many transactions are new.
+func (s *Service) syncAccount(ctx context.Context, port FeedPort, runID int64, conn BankConnection, acc BankConnectionAccount) (imported int, err error) {
 	cursor := acc.Cursor
 	seenCursors := map[string]struct{}{cursor: {}}
 
@@ -275,57 +301,55 @@ func (s *Service) syncAccount(ctx context.Context, port FeedPort, runID int64, c
 				ObjectID:   acc.ExternalAccountID,
 			},
 			Cursor: cursor,
+			From:   acc.StartsOn,
 		}
 
 		result, err := port.Transactions(ctx, req)
 		if err != nil {
-			return fmt.Errorf("failed to sync external account %s: %w", acc.ExternalAccountID, err)
+			return imported, fmt.Errorf("failed to sync external account %s: %w", acc.ExternalAccountID, err)
 		}
 		if err := validateCursorProgress(seenCursors, cursor, result.NextCursor, result.HasMore); err != nil {
-			return err
+			return imported, err
 		}
 
 		if len(result.Transactions) > 0 {
 			bankAcc, err := s.repo.GetBankAccount(ctx, conn.CompanyID, acc.BankAccountID)
 			if err != nil {
-				return fmt.Errorf("failed to get internal bank account: %w", err)
+				return imported, fmt.Errorf("failed to get internal bank account: %w", err)
 			}
 
 			// Map bankfeeds.Transaction to banking.NormalizedStatementEntry
 			var entries []banking.NormalizedStatementEntry
 			for _, t := range result.Transactions {
 				if err := validateTransaction(t, req.Account, bankAcc.Currency); err != nil {
-					return fmt.Errorf("invalid transaction for external account %s: %w", acc.ExternalAccountID, err)
+					return imported, fmt.Errorf("invalid transaction for external account %s: %w", acc.ExternalAccountID, err)
 				}
-				fingerprint := transactionFingerprint(t, acc.ExternalAccountID)
-				entries = append(entries, banking.NormalizedStatementEntry{
-					Date:        t.BookedAt,
-					Amount:      t.Amount,
-					Description: t.Description,
-					Reference:   t.Reference.ObjectID,
-					External:    t.Reference.ObjectID,
-					Fingerprint: fingerprint,
-				})
+				entry := banking.NormalizedStatementEntry{Date: t.BookedAt, Amount: t.Amount, Description: t.Description, Reference: t.Number, Fingerprint: t.Mark}
+				if t.Mark == "" {
+					entry.Reference, entry.External, entry.Fingerprint = t.Reference.ObjectID, t.Reference.ObjectID, transactionFingerprint(t, acc.ExternalAccountID)
+				}
+				entries = append(entries, entry)
 			}
 
 			filename := fmt.Sprintf("feed_sync_run_%d", runID)
-			_, err = s.banking.ImportStatement(ctx, bankAcc, entries, filename, "")
+			added, err := s.banking.ImportStatement(ctx, bankAcc, entries, filename, "")
 			if err != nil {
-				return fmt.Errorf("banking service failed to import statement: %w", err)
+				return imported, fmt.Errorf("banking service failed to import statement: %w", err)
 			}
+			imported += added.Imported
 		}
 
 		cursor = result.NextCursor
 		err = s.repo.UpdateBankConnectionAccountCursor(ctx, acc.ID, cursor)
 		if err != nil {
-			return fmt.Errorf("failed to update cursor: %w", err)
+			return imported, fmt.Errorf("failed to update cursor: %w", err)
 		}
 
 		if !result.HasMore {
 			break
 		}
 	}
-	return nil
+	return imported, nil
 }
 
 // validateCursorProgress prevents a malformed provider page from making a
@@ -369,7 +393,7 @@ func validateTransaction(transaction Transaction, expectedAccount automation.Ext
 		return fmt.Errorf("transaction amount: %w", err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(transaction.Amount.Currency), strings.TrimSpace(accountCurrency)) {
-		return errors.New("transaction currency does not match bank account")
+		return shared.NewValidationError("", "Bank mengirim mutasi dalam mata uang lain daripada rekening ini / The bank sends transactions in another currency than that of this account")
 	}
 	if transaction.BookedAt.IsZero() {
 		return errors.New("transaction booked date is required")
@@ -382,13 +406,33 @@ func isZeroTransactionReference(reference automation.ExternalReference) bool {
 		reference.ObjectType == "" && reference.ObjectID == ""
 }
 
-func (s *Service) failRun(ctx context.Context, runID int64, err error) {
+func (s *Service) failRun(ctx context.Context, runID int64, err error) { s.finish(ctx, runID, 0, err) }
+
+// finish writes down that a run has failed, and what it brought before.
+func (s *Service) finish(ctx context.Context, runID int64, imported int, err error) {
 	if s == nil || s.repo == nil || err == nil {
 		return
 	}
-	completedAt := time.Now()
-	errorDetails := err.Error()
-	_ = s.repo.UpdateBankFeedSyncRun(ctx, UpdateBankFeedSyncRunInput{ID: runID, Status: "FAILED", CompletedAt: &completedAt, ErrorDetails: &errorDetails})
+	completedAt, details := time.Now(), explain(err)
+	_ = s.repo.UpdateBankFeedSyncRun(context.WithoutCancel(ctx), UpdateBankFeedSyncRunInput{ID: runID, Status: "FAILED", CompletedAt: &completedAt, ErrorDetails: &details, NewRows: imported})
+}
+
+// explain says to people why nothing came. The log has the rest.
+func explain(err error) string {
+	var said *automation.ProviderError
+	if !errors.As(err, &said) {
+		return shared.UserMessage(err)
+	}
+	reason := map[automation.ErrorCategory][2]string{
+		automation.ErrorAuthentication: {"Bank menolak kunci koneksi", "The bank refuses the keys of the connection"},
+		automation.ErrorConfiguration:  {"Koneksi belum lengkap", "The connection is not complete"},
+		automation.ErrorRateLimited:    {"Bank meminta kita menunggu", "The bank asks us to wait"},
+		automation.ErrorTransient:      {"Bank tidak dapat dihubungi", "The bank cannot be reached"},
+	}[said.Category]
+	if reason[0] == "" {
+		reason = [2]string{"Bank menolak permintaan", "The bank refuses the request"}
+	}
+	return fmt.Sprintf("%s (%s) / %s (%s)", reason[0], said.Message, reason[1], said.Message)
 }
 
 // SaveWebhookEvent verifies and saves a webhook payload for later asynchronous
@@ -427,7 +471,7 @@ func (s *Service) SaveWebhookEvent(ctx context.Context, connectionID int64, prov
 	}
 	verifier, ok := port.(WebhookVerifier)
 	if !ok {
-		return BankFeedEvent{}, errors.New("provider does not support verified webhooks")
+		return BankFeedEvent{}, errNoNotices
 	}
 
 	inbound, err := verifier.VerifyWebhook(ctx, automation.ConnectionRef{
@@ -436,7 +480,7 @@ func (s *Service) SaveWebhookEvent(ctx context.Context, connectionID int64, prov
 		Provider:     conn.ProviderID,
 	}, headers, payload)
 	if err != nil {
-		return BankFeedEvent{}, fmt.Errorf("webhook verification failed: %w", err)
+		return BankFeedEvent{}, fmt.Errorf("%w: %w", errSignature, err)
 	}
 	if inbound.EventType != "" {
 		eventType = inbound.EventType
@@ -454,7 +498,7 @@ func (s *Service) SaveWebhookEvent(ctx context.Context, connectionID int64, prov
 		payloadHash = hex.EncodeToString(hash[:])
 	}
 
-	return s.repo.CreateBankFeedEvent(ctx, CreateBankFeedEventInput{
+	event, err := s.repo.CreateBankFeedEvent(ctx, CreateBankFeedEventInput{
 		ConnectionID: connectionID,
 		ProviderID:   provider,
 		EventType:    eventType,
@@ -462,6 +506,8 @@ func (s *Service) SaveWebhookEvent(ctx context.Context, connectionID int64, prov
 		PayloadHash:  payloadHash,
 		OccurredAt:   occurredAt,
 	})
+	event.CompanyID = conn.CompanyID
+	return event, err
 }
 
 func (s *Service) providerPort(ref automation.ConnectionRef) (FeedPort, error) {
@@ -488,57 +534,64 @@ func (s *Service) acquireSyncLease(ctx context.Context, connectionID int64) (fun
 // polling path used by scheduled syncs. Claiming and terminal status checks
 // make duplicate deliveries safe; banking.ImportStatement performs the final
 // transaction-level deduplication by external reference/fingerprint.
-func (s *Service) ProcessWebhookEvent(ctx context.Context, eventID int64) error {
+// companyID is 0 in tasks of a release that did not name it.
+func (s *Service) ProcessWebhookEvent(ctx context.Context, companyID, eventID int64) error {
 	if eventID <= 0 {
 		return errors.New("event id is required")
 	}
 	if s == nil || s.repo == nil {
 		return errors.New("bank feed repository is not configured")
 	}
-	event, err := s.repo.GetBankFeedEvent(ctx, eventID)
+	if companyID == 0 {
+		var err error
+		if companyID, err = s.repo.CompanyOfBankFeedEvent(ctx, eventID); err != nil {
+			return fmt.Errorf("failed to find the company of a bank feed event: %w", err)
+		}
+	}
+	event, err := s.repo.GetBankFeedEvent(ctx, companyID, eventID)
 	if err != nil {
 		return fmt.Errorf("failed to get bank feed event: %w", err)
 	}
 	if event.Status == "PROCESSED" {
 		return nil
 	}
-	claimed, err := s.repo.ClaimBankFeedEvent(ctx, eventID)
+	claimed, err := s.repo.ClaimBankFeedEvent(ctx, companyID, eventID)
 	if err != nil {
 		return fmt.Errorf("failed to claim bank feed event: %w", err)
 	}
 	if !claimed {
-		latest, getErr := s.repo.GetBankFeedEvent(ctx, eventID)
+		latest, getErr := s.repo.GetBankFeedEvent(ctx, companyID, eventID)
 		if getErr == nil && latest.Status == "PROCESSED" {
 			return nil
 		}
 		return errors.New("bank feed event is already being processed")
 	}
-	event, err = s.repo.GetBankFeedEvent(ctx, eventID)
+	event, err = s.repo.GetBankFeedEvent(ctx, companyID, eventID)
 	if err != nil {
 		return fmt.Errorf("failed to reload claimed bank feed event: %w", err)
 	}
-	conn, err := s.connectionByID(ctx, event.ConnectionID)
+	conn, err := s.repo.GetBankConnection(ctx, companyID, event.ConnectionID)
 	if err != nil {
-		return s.failEvent(ctx, eventID, fmt.Errorf("failed to get event connection: %w", err))
+		return s.failEvent(ctx, companyID, eventID, fmt.Errorf("failed to get event connection: %w", err))
 	}
 	if conn.ProviderID != event.ProviderID {
-		return s.failEvent(ctx, eventID, errors.New("event provider does not match connection"))
+		return s.failEvent(ctx, companyID, eventID, errors.New("event provider does not match connection"))
 	}
 	if err := s.SyncConnection(ctx, conn.CompanyID, conn.ID); err != nil {
-		return s.failEvent(ctx, eventID, fmt.Errorf("failed to converge webhook with bank sync: %w", err))
+		return s.failEvent(ctx, companyID, eventID, fmt.Errorf("failed to converge webhook with bank sync: %w", err))
 	}
-	if err := s.repo.UpdateBankFeedEventStatus(ctx, UpdateBankFeedEventStatusInput{ID: eventID, Status: "PROCESSED"}); err != nil {
+	if err := s.repo.UpdateBankFeedEventStatus(ctx, UpdateBankFeedEventStatusInput{CompanyID: companyID, ID: eventID, Status: "PROCESSED"}); err != nil {
 		return fmt.Errorf("failed to mark bank feed event processed: %w", err)
 	}
 	return nil
 }
 
-func (s *Service) failEvent(ctx context.Context, eventID int64, err error) error {
+func (s *Service) failEvent(ctx context.Context, companyID, eventID int64, err error) error {
 	if s == nil || s.repo == nil {
 		return err
 	}
 	details := err.Error()
-	_ = s.repo.UpdateBankFeedEventStatus(ctx, UpdateBankFeedEventStatusInput{ID: eventID, Status: "FAILED", ErrorDetails: &details})
+	_ = s.repo.UpdateBankFeedEventStatus(ctx, UpdateBankFeedEventStatusInput{CompanyID: companyID, ID: eventID, Status: "FAILED", ErrorDetails: &details})
 	return err
 }
 

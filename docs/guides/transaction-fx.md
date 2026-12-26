@@ -73,7 +73,7 @@ AP_PAYMENT_FX:<payment-id>:<invoice-id>
 
 `/accounting/revaluations` (**Akuntansi > Revaluasi valas**) shows what a company had open in foreign
 currencies on the last day of a month, at the rate of that day: invoices of customers and suppliers,
-and [money that settles none](accounting.md). Whoever has `finance.fx.revalue` posts the difference to
+[money that settles none](accounting.md), and what is on bank accounts. Whoever has `finance.fx.revalue` posts the difference to
 what the ledger carries, once for each month:
 
 - one journal on the last day, against `ar.invoice.ar`, `ar.payment.ar`, `ap.invoice.ap` and
@@ -85,8 +85,20 @@ The month has to be over, and it and the next one have to be open. What was valu
 page of the run says so; undo it with a reason and post it again. On the last day of the month the
 control accounts differ from the ageing by the revaluation, as the ageing is at the rates of the documents.
 
-Balances of bank accounts in foreign currencies are not part of it. Value them with a manual journal and its
-reversal.
+Bank accounts are valued by their account in the ledger: what is on them, without rows of statements that nobody
+has booked yet, against the balance of that account. Their difference has a journal of its own on the last day
+(`FX.REVALUATION.BANK`) which is not taken back, as money in the bank has no original rate; it holds what was gained
+or lost on money that has left as well. Listed and not valued, as nobody could say what the difference is, are:
+
+- an account of the ledger that takes money in several currencies, or that `ar.payment.cash` or `ap.payment.cash`
+  names: give each bank account in a foreign currency an account of its own, and name the bank account when a payment
+  is recorded;
+- an account with rows of a statement that were reconciled by hand, without a journal. Take the reconciliation back, and
+  match the row with its entry, or post it. If the payment went to the cash account of all payments, post it against
+  that one: this moves the money to where it is. If the row is in a closed period, add the bank account anew with an
+  account of the ledger of its own, and transfer the balance. What the old account then has below zero is on the cash
+  account of all payments: move it with a journal;
+- an account whose opening balance is not in the ledger on that day, or that was added after the month and used in it.
 
 ## Local acceptance result
 

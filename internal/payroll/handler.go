@@ -45,12 +45,12 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermPayrollProcess))
 		r.Post("/", h.create)
-		r.Post("/{id}/calculate", h.act("Penggajian dihitung / The payroll was calculated", func(r *http.Request, _, _, id int64) error {
-			_, err := h.service.Calculate(r.Context(), id)
+		r.Post("/{id}/calculate", h.act("Penggajian dihitung / The payroll was calculated", func(r *http.Request, company, _, id int64) error {
+			_, err := h.service.Calculate(r.Context(), company, id)
 			return err
 		}))
-		r.Post("/{id}/submit", h.act("Penggajian diajukan untuk disetujui / The payroll was submitted for approval", func(r *http.Request, _, user, id int64) error {
-			_, err := h.service.Submit(r.Context(), id, user, r.PostFormValue("figures"))
+		r.Post("/{id}/submit", h.act("Penggajian diajukan untuk disetujui / The payroll was submitted for approval", func(r *http.Request, company, user, id int64) error {
+			_, err := h.service.Submit(r.Context(), company, id, user, r.PostFormValue("figures"))
 			return err
 		}))
 		if h.pages {
@@ -64,8 +64,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		if !h.pages {
 			return
 		}
-		r.Post("/{id}/post", h.act("Penggajian dibukukan / The payroll was posted", func(r *http.Request, _, user, id int64) error {
-			return h.service.Finish(r.Context(), id, user)
+		r.Post("/{id}/post", h.act("Penggajian dibukukan / The payroll was posted", func(r *http.Request, company, user, id int64) error {
+			return h.service.Finish(r.Context(), company, id, user)
 		}))
 		r.Post("/{id}/draft", h.act("Kembali menjadi draf / It is a draft again", func(r *http.Request, company, user, id int64) error {
 			return h.service.BackToDraft(r.Context(), company, user, id, r.PostFormValue("draft_reason"))
@@ -114,7 +114,7 @@ func payrollCompanyID(r *http.Request) int64 {
 
 func (h *Handler) bankCSV(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	data, err := h.service.BankCSV(r.Context(), id)
+	data, err := h.service.BankCSV(r.Context(), payrollCompanyID(r), id)
 	if err != nil {
 		shared.WriteErrorStatus(w, http.StatusConflict, err)
 		return
@@ -130,7 +130,7 @@ func (h *Handler) payslip(w http.ResponseWriter, r *http.Request) {
 		perms, _ = h.rbac.Service.EffectivePermissions(r.Context(), payrollUserID(r))
 	}
 	staff := slices.ContainsFunc(perms, func(p string) bool { return p == "payroll.view" || p == "payroll.process" || p == "payroll.post" })
-	line, err := h.service.Payslip(r.Context(), id, payrollUserID(r), staff)
+	line, err := h.service.Payslip(r.Context(), payrollCompanyID(r), id, payrollUserID(r), staff)
 	if own := line.UserID != nil && *line.UserID == payrollUserID(r); err == nil && !staff && !own && !slices.Contains(perms, shared.PermPayrollPayslipManager) {
 		err = ErrUnauthorized // somebody else's takes the permission for that
 	}

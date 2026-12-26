@@ -404,7 +404,7 @@ func (q *Queries) DeactivateRateCard(ctx context.Context, arg DeactivateRateCard
 	return err
 }
 
-const deleteRateSurcharge = `-- name: DeleteRateSurcharge :exec
+const deleteRateSurcharge = `-- name: DeleteRateSurcharge :execrows
 DELETE FROM rate_surcharges WHERE company_id = $1 AND id = $2
 `
 
@@ -413,9 +413,12 @@ type DeleteRateSurchargeParams struct {
 	ID        int64 `json:"id"`
 }
 
-func (q *Queries) DeleteRateSurcharge(ctx context.Context, arg DeleteRateSurchargeParams) error {
-	_, err := q.db.Exec(ctx, deleteRateSurcharge, arg.CompanyID, arg.ID)
-	return err
+func (q *Queries) DeleteRateSurcharge(ctx context.Context, arg DeleteRateSurchargeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRateSurcharge, arg.CompanyID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getApplicableRateCard = `-- name: GetApplicableRateCard :one
@@ -1062,14 +1065,19 @@ func (q *Queries) ListRateCards(ctx context.Context, arg ListRateCardsParams) ([
 
 const listRateSurcharges = `-- name: ListRateSurcharges :many
 SELECT id, company_id, rate_card_id, surcharge_type, surcharge_name, surcharge_amount, surcharge_percent, effective_date, expiration_date, created_at FROM rate_surcharges
-WHERE rate_card_id = $1
+WHERE rate_card_id = $1 AND company_id = $2
   AND effective_date <= CURRENT_DATE
   AND (expiration_date IS NULL OR expiration_date >= CURRENT_DATE)
 ORDER BY created_at ASC
 `
 
-func (q *Queries) ListRateSurcharges(ctx context.Context, rateCardID int64) ([]RateSurcharge, error) {
-	rows, err := q.db.Query(ctx, listRateSurcharges, rateCardID)
+type ListRateSurchargesParams struct {
+	RateCardID int64 `json:"rate_card_id"`
+	CompanyID  int64 `json:"company_id"`
+}
+
+func (q *Queries) ListRateSurcharges(ctx context.Context, arg ListRateSurchargesParams) ([]RateSurcharge, error) {
+	rows, err := q.db.Query(ctx, listRateSurcharges, arg.RateCardID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}

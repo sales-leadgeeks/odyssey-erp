@@ -73,8 +73,9 @@ type Config struct {
 	SMTPPassword string `envconfig:"SMTP_PASSWORD"`
 
 	// CMMSSystemUserID is the users.id the worker's hourly PM scan records
-	// as requester and actor of generated work orders. Required wherever the
-	// worker runs the scan; 0 disables the scan with a logged warning.
+	// as requester and actor of generated work orders. With 0 it is
+	// WorkerSystemUserID; under v0.10-core, 0 disables the scan with a logged
+	// warning.
 	CMMSSystemUserID int64 `envconfig:"CMMS_SYSTEM_USER_ID" default:"0"`
 
 	// WorkerSystemUserID is the users.id every worker-originated business
@@ -173,6 +174,13 @@ func (c *Config) GlobalRoleNames() []string {
 // IsProduction returns true when the application runs in production.
 func (c *Config) IsProduction() bool {
 	return c != nil && c.AppEnv == "production"
+}
+
+// PaysThroughProviders reports whether suppliers can be paid through a connected provider: everywhere in the full
+// product, where each company decides about it, and in the sandbox of v0.11-finance.
+func (c *Config) PaysThroughProviders() bool {
+	profile, err := ParseReleaseProfile(c.ReleaseProfile)
+	return err == nil && (profile == ReleaseProfileFull || profile == ReleaseProfileV011Finance && c.IsFinanceSandbox())
 }
 
 // IsFinanceSandbox reports whether the process is running in the isolated

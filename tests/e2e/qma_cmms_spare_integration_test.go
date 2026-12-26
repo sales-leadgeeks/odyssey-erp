@@ -53,8 +53,10 @@ func TestQMACMMSSparePartCompleted(t *testing.T) {
 // TestQMACMMSSparePartBridge checks the 000146 product/warehouse links: the
 // form offers the company's product and warehouse, a create with them stores
 // both ids, a foreign company's warehouse or product is refused with a
-// danger flash and no row, and the list shows the linked product's SKU. No
-// stock movement is posted.
+// danger flash and no row, and the list shows the linked product's SKU. The
+// link itself moves no stock. Issuing the part does, except under v0.10-core:
+// TestSparePartsMoveStock and TestCoreKeepsItsCatalogueOfSpareParts in
+// cmd/odyssey.
 func TestQMACMMSSparePartBridge(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newRC11CMMSHarness(t, p, f)
@@ -127,6 +129,6 @@ func TestQMACMMSSparePartBridge(t *testing.T) {
 	require.True(t, bytes.Contains(list.body, []byte("<td>"+sku+"</td>")), "list shows the product SKU")
 	require.True(t, bytes.Contains(list.body, []byte("<td>"+whCode+"</td>")), "list shows the warehouse code")
 
-	// No stock movement is posted for the link.
+	// Linking a part moves nothing.
 	require.Equal(t, movementsBefore, h.count(`SELECT COUNT(*) FROM inventory_cards WHERE product_id=$1`, f.ProductID))
 }

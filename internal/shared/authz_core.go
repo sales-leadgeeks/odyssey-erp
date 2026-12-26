@@ -18,6 +18,8 @@ const (
 	// Organization permissions
 	PermOrgView = "org.view"
 	PermOrgEdit = "org.edit"
+	// PermAPIManage manages the keys of programs, and who is told what.
+	PermAPIManage = "api.manage"
 
 	// Master data permissions
 	PermMasterView   = "master.view"

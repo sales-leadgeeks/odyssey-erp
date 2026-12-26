@@ -106,11 +106,11 @@ func TestSalesScopeQuotationLineProducts(t *testing.T) {
 		return quotations.QuotationLine{QuotationID: id, ProductID: productID, Quantity: 1, UOM: "EA", UnitPrice: 10, LineTotal: 10, LineOrder: 1}
 	}
 
-	_, err := repo.InsertLine(ctx, line(f.B.ProductID))
+	_, err := repo.InsertLine(ctx, f.A.ID, line(f.B.ProductID))
 	require.ErrorIs(t, err, quotations.ErrProductNotAvailable, "company B's product on company A's quotation")
-	_, err = repo.InsertLine(ctx, line(f.SharedProductID))
+	_, err = repo.InsertLine(ctx, f.A.ID, line(f.SharedProductID))
 	require.NoError(t, err, "a shared (NULL-company) product")
-	_, err = repo.InsertLine(ctx, line(f.A.ProductID))
+	_, err = repo.InsertLine(ctx, f.A.ID, line(f.A.ProductID))
 	require.NoError(t, err, "company A's own product")
 
 	var n int
@@ -166,11 +166,11 @@ func TestSalesScopeOrderLineProducts(t *testing.T) {
 		return orders.SalesOrderLine{SalesOrderID: so.ID, ProductID: productID, FulfillmentWarehouseID: &warehouseID, Quantity: 1, UOM: "EA", UnitPrice: 10, LineTotal: 10, LineOrder: 2}
 	}
 
-	_, err := repo.InsertLine(ctx, line(f.B.ProductID, f.A.WarehouseID))
+	_, err := repo.InsertLine(ctx, f.A.ID, line(f.B.ProductID, f.A.WarehouseID))
 	require.ErrorIs(t, err, orders.ErrProductNotAvailable, "company B's product on company A's order")
-	_, err = repo.InsertLine(ctx, line(f.A.ProductID, f.B.WarehouseID))
+	_, err = repo.InsertLine(ctx, f.A.ID, line(f.A.ProductID, f.B.WarehouseID))
 	require.ErrorIs(t, err, orders.ErrWarehouseNotAvailable, "company B's warehouse on company A's order")
-	_, err = repo.InsertLine(ctx, line(f.SharedProductID, f.A.WarehouseID))
+	_, err = repo.InsertLine(ctx, f.A.ID, line(f.SharedProductID, f.A.WarehouseID))
 	require.NoError(t, err, "a shared (NULL-company) product")
 
 	var n int

@@ -203,7 +203,8 @@ type CreateARPaymentInput struct {
 	Allocations []PaymentAllocationInput
 	// OnAccountOf is set in place of Allocations: the invoice that a customer meant with money that it does
 	// not wait for. The money is on the customer's account.
-	OnAccountOf int64
+	OnAccountOf   int64
+	BankAccountID int64 // through which it came; zero for the ledger account of all payments
 }
 
 // PaymentAllocationInput for allocating payment to invoices.

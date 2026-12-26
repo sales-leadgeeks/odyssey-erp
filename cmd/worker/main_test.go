@@ -151,7 +151,7 @@ func TestWorkerCronForProfile(t *testing.T) {
 
 func TestTaskTypeEnabledForProfile(t *testing.T) {
 	gated := []string{jobs.TypeBankFeedsSync, jobs.TypeBankFeedsEvent, jobs.TypeCashForecastRefresh, jobs.TaskFinanceAutomationDispatch,
-		jobs.TypeBankFeedsSyncScan, jobs.TypeCashForecastRefreshScan, jobs.TaskPaymentReconciliation, jobs.TaskConnectorDeadLetterAudit, jobs.TaskFinancePaymentRecovery}
+		jobs.TypeBankFeedsSyncScan, jobs.TypeCashForecastRefreshScan, jobs.TaskPaymentReconciliation, jobs.TaskConnectorDeadLetterAudit, jobs.TaskFinancePaymentRecovery, jobs.TaskPaymentResults}
 	always := []string{jobs.TaskProcessAPInvoice, jobs.TaskConnectorOutboxSweep, jobs.TaskTaxCaptureDispatch}
 
 	for _, taskType := range gated {
@@ -281,8 +281,8 @@ func (apWorkerAccountingFake) HandleDebitNotePosted(context.Context, pgx.Tx, pro
 
 type apWorkerTaxFake struct{}
 
-func (apWorkerTaxFake) RecordAPInvoice(context.Context, int64, int64) error { return nil }
-func (apWorkerTaxFake) RecordAPDebitNote(context.Context, int64, int64) error {
+func (apWorkerTaxFake) RecordAPInvoice(context.Context, int64, int64, int64) error { return nil }
+func (apWorkerTaxFake) RecordAPDebitNote(context.Context, int64, int64, int64) error {
 	return nil
 }
 func (apWorkerTaxFake) Deduct(context.Context, pgx.Tx, tax.SupplierPayment) (tax.Deduction, error) {

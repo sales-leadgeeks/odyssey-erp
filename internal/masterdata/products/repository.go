@@ -30,12 +30,15 @@ func NewRepository(pool *pgxpool.Pool) Repository {
 	}
 }
 
+// visible is shared.Products.Visible, written out for those who read the statements: make tenancy-check is one of them.
+const visible = `products t WHERE (t.company_id = $1::bigint OR t.company_id IS NULL) AND $2::bigint[] IS NOT NULL`
+
 // List uses dynamic query (not sqlc) due to filter complexity
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Product, int, error) {
 	// Note: DB uses 'sku' column, but we map to 'code' for backward compatibility
 	query := `SELECT id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at,
 		cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial
-		FROM products t WHERE ` + shared.Products.Visible
+		FROM ` + visible
 	args := shared.ScopeFrom(ctx).Args()
 	argCount := len(args)
 
@@ -58,7 +61,7 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Pr
 	}
 
 	// Count
-	countQuery := `SELECT COUNT(*) FROM products t WHERE ` + shared.Products.Visible
+	countQuery := `SELECT COUNT(*) FROM ` + visible
 	countArgs := shared.ScopeFrom(ctx).Args()
 	countArgCount := len(countArgs)
 
@@ -204,11 +207,14 @@ func (r *repository) Update(ctx context.Context, id int64, product Product) erro
 	if product.PreferredSupplierID > 0 {
 		supplierID = &product.PreferredSupplierID
 	}
-	_, err := r.pool.Exec(ctx, `UPDATE products SET sku=$1, name=$2, category_id=$3, unit_id=$4, price=$5,
+	done, err := r.pool.Exec(ctx, `UPDATE products SET sku=$1, name=$2, category_id=$3, unit_id=$4, price=$5,
 		tax_id=NULLIF($6,0), is_active=$7, cost_method=$8, min_stock=$9, reorder_target=$10,
-		preferred_supplier_id=$11, track_batch=$12, track_serial=$13 WHERE id=$14`,
+		preferred_supplier_id=$11, track_batch=$12, track_serial=$13 WHERE id=$14 AND (company_id=$15 OR company_id IS NULL)`,
 		product.Code, product.Name, product.CategoryID, product.UnitID, product.Price, product.TaxID, product.IsActive,
-		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial, id)
+		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial, id, shared.ScopeFrom(ctx).CompanyID)
+	if err == nil && done.RowsAffected() == 0 {
+		return shared.ErrNotFound
+	}
 	return err
 }
 

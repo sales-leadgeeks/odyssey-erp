@@ -14,7 +14,7 @@ import (
 
 // snapshotProcessor is the part of Service the job needs.
 type snapshotProcessor interface {
-	ProcessSnapshot(ctx context.Context, snapshotID int64) error
+	ProcessSnapshot(ctx context.Context, companyID, snapshotID int64) error
 }
 
 // SnapshotJob processes variance snapshot tasks.
@@ -37,7 +37,7 @@ func (j *SnapshotJob) Handle(ctx context.Context, task *asynq.Task) error {
 	if payload.SnapshotID == 0 {
 		return asynq.SkipRetry
 	}
-	if err := j.service.ProcessSnapshot(ctx, payload.SnapshotID); err != nil {
+	if err := j.service.ProcessSnapshot(ctx, payload.CompanyID, payload.SnapshotID); err != nil {
 		if j.logger != nil {
 			j.logger.Error("variance snapshot", slog.Int64("snapshot_id", payload.SnapshotID), slog.Any("error", err))
 		}

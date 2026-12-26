@@ -1,0 +1,77 @@
+{{ define "pages/finance/received.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $may := .Data.May }}{{ $form := .Data.Form }}{{ $o := .Data.Overview }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Yang sudah diterima dari pemasok dan belum ditagih, per pesanan, seperti tercatat di buku besar. / What suppliers have delivered and not invoiced, by order, as the ledger has it.</p>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger" role="alert">{{ . }}</div>{{ end }}
+        <section class="card" aria-labelledby="account">
+            <h2 class="card__title" id="account">Akun di buku besar / Account in the ledger</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="account"><tbody>
+                <tr><th scope="row">Sisa semua pesanan / Left of all orders</th><td class="numeric-right">{{ formatDecimal $o.Left }}</td></tr>
+                {{ if $o.Different }}<tr><th scope="row">Jurnal tanpa pesanan / Entries that belong to no order</th><td class="numeric-right">{{ formatDecimal $o.Other }}</td></tr>{{ end }}
+                <tr><th scope="row">Saldo akun / Balance of the account</th><td class="numeric-right"><strong>{{ formatDecimal $o.Account }}</strong></td></tr>
+            </tbody></table></div>
+        </section>
+        <section class="filters-card">
+            <form method="get" action="/finance/ap/received" class="filters-form" role="search">
+                <label class="form-group"><span class="form-label">Cari pesanan atau pemasok / Search for an order or a supplier</span><input class="form-input" type="search" name="q" maxlength="100" value="{{ .Data.Search }}"></label>
+                <div class="filters-actions"><button type="submit" class="btn btn--secondary">Cari / Search</button></div>
+            </form>
+        </section>
+        <form method="post" action="/finance/ap/received/clear">
+            <input type="hidden" name="q" value="{{ .Data.Search }}">
+            <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ .Once }}">
+            <section class="card" aria-labelledby="orders">
+                <h2 class="card__title" id="orders">Pesanan dengan sisa / Orders with something left</h2>
+                <div class="table-wrap mt-4"><table class="table" aria-labelledby="orders">
+                    <thead><tr>{{ if $may }}<th scope="col"><span class="sr-only">Pilih / Choose</span></th>{{ end }}<th scope="col">Pesanan / Order</th><th scope="col">Penerimaan pertama / First receipt</th><th scope="col" class="numeric-right">Diterima / Received</th><th scope="col" class="numeric-right">Diretur / Returned</th><th scope="col" class="numeric-right">Ditagih / Invoiced</th><th scope="col" class="numeric-right">Dibersihkan / Cleared</th><th scope="col" class="numeric-right">Sisa / Left</th><th scope="col">Keadaan / State</th></tr></thead>
+                    <tbody>{{ range $o.Orders }}<tr>
+                        {{ if $may }}<td><input class="check__input" type="checkbox" name="order" value="{{ .Key }}" aria-label="{{ .Number }}"{{ if index $form.Chosen .Key }} checked{{ end }}></td>{{ end }}
+                        <td>{{ if .OrderID }}<a href="/procurement/pos/{{ .OrderID }}">{{ .Number }}</a>{{ else }}<a href="/procurement/grns/{{ .ReceiptID }}">{{ .Number }}</a>{{ end }}<div class="text-muted" data-verbatim>{{ .Supplier }}</div></td>
+                        <td>{{ with .FirstReceipt }}{{ formatDate . }}{{ else }}—{{ end }}</td>
+                        <td class="numeric-right">{{ formatDecimal .Received }}</td>
+                        <td class="numeric-right">{{ formatDecimal .Returned }}</td>
+                        <td class="numeric-right">{{ formatDecimal .Invoiced }}</td>
+                        <td class="numeric-right">{{ formatDecimal .Cleared }}</td>
+                        <td class="numeric-right"><strong>{{ formatDecimal .Left }}</strong></td>
+                        <td>{{ if eq .WaitsFor "INVOICE" }}<span class="badge badge--neutral">Menunggu tagihan / Waits for an invoice</span>{{ else if eq .WaitsFor "GOODS" }}<span class="badge badge--neutral">Menunggu barang atau nota / Waits for goods or a note</span>{{ else if eq .WaitsFor "MOVED" }}<span class="badge badge--danger">Diterima pada akun lain / Received on another account</span>{{ else }}<span class="badge badge--warning">Selisih / Difference</span>{{ end }}</td>
+                    </tr>{{ else }}<tr><td colspan="9" class="table-empty">{{ if .Data.Search }}Tidak ditemukan / Not found{{ else }}Tidak ada sisa / Nothing is left{{ end }}</td></tr>{{ end }}</tbody>
+                </table></div>
+                {{ if $o.More }}<p class="mt-4 text-muted">{{ $o.More }} pesanan lain tidak tampil; cari nomornya. / {{ $o.More }} other orders are not shown; search for their number.</p>{{ end }}
+            </section>
+            {{ if and $may $o.Orders }}<section class="card" aria-labelledby="clear">
+                <h2 class="card__title" id="clear">Bersihkan yang dipilih / Clear what is chosen</h2>
+                <p class="text-muted">Sisanya dipindahkan ke akun selisih pembelian. Pakai bila harga pada tagihan lain, atau tagihannya tidak akan datang. / What is left goes to the account for purchase differences. Use it when the invoice had another price, or will never come.</p>
+                <div class="form-grid mt-4">
+                    <label class="form-group"><span class="form-label">Tanggal jurnal / Day of the journal</span><input class="form-input" type="date" name="day" value="{{ $form.Day }}" required></label>
+                    <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" value="{{ $form.Reason }}" maxlength="300" required></label>
+                </div>
+                <div class="mt-4"><label class="check"><input class="check__input" type="checkbox" name="no_invoice"{{ if $form.NoInvoice }} checked{{ end }}> <span>Yang masih ditunggu tidak akan datang / What is waited for will not come</span></label></div>
+                <button type="submit" class="btn btn--primary mt-4">Bersihkan / Clear</button>
+            </section>{{ end }}
+        </form>
+        {{ if $o.Clearings }}<section class="card" aria-labelledby="clearings">
+            <h2 class="card__title" id="clearings">Pembersihan terakhir / Latest clearings</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="clearings">
+                <thead><tr><th scope="col">Pesanan / Order</th><th scope="col">Tanggal / Day</th><th scope="col" class="numeric-right">Jumlah / Amount</th><th scope="col">Alasan / Reason</th><th scope="col">Oleh / By</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $o.Clearings }}<tr>
+                    <td>{{ .Number }}</td>
+                    <td>{{ formatDate .ClearedOn.Time }}</td>
+                    <td class="numeric-right">{{ formatDecimal .Amount }}</td>
+                    <td data-verbatim>{{ .Reason }}</td>
+                    <td data-verbatim>{{ .ClearedBy }}</td>
+                    <td>{{ if .UndoneAt.Valid }}<span class="badge badge--neutral">Dibatalkan / Taken back</span> <span data-verbatim class="text-muted">{{ .UndoneBy }}: {{ .UndoneReason }}</span>
+                        {{ else if $may }}<form method="post" action="/finance/ap/received/clearings/{{ .ID }}/undo" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="reason" placeholder="Alasan / Reason" aria-label="Alasan / Reason" maxlength="300" required><button type="submit" class="btn btn--secondary btn--sm">Batalkan / Take back</button></form>{{ end }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

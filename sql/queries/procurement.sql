@@ -14,7 +14,7 @@ RETURNING id;
 -- No row when the product belongs to another company.
 INSERT INTO pr_lines (pr_id, product_id, qty, note)
 SELECT pr.id, p.id, @qty, @note FROM prs pr JOIN products p ON p.company_id = pr.company_id OR p.company_id IS NULL
-WHERE pr.id = @pr_id AND p.id = @product_id;
+WHERE pr.id = @pr_id AND pr.company_id IS NOT DISTINCT FROM NULLIF(@company_id::bigint, 0) AND p.id = @product_id;
 
 -- name: GetPR :one
 -- Of a company, or one of an earlier release that has none.
@@ -56,7 +56,7 @@ RETURNING id;
 -- No row when the product belongs to another company.
 INSERT INTO po_lines (po_id, product_id, qty, price, tax_id, note)
 SELECT o.id, p.id, @qty, @price, @tax_id, @note FROM pos o JOIN products p ON p.company_id = o.company_id OR p.company_id IS NULL
-WHERE o.id = @po_id AND p.id = @product_id;
+WHERE o.id = @po_id AND o.company_id = @company_id::bigint AND p.id = @product_id;
 
 -- name: UpdateDraftPO :execrows
 -- No row when it is no draft any more, or the supplier or warehouse belongs to another company.
@@ -106,9 +106,9 @@ WHERE l.po_id = $1 ORDER BY l.id;
 -- The products of an order that have not come, drafts of receipts included, at their price. What
 -- went back to the supplier can come again.
 SELECT x.product_id, p.sku, p.name, p.track_batch, p.track_serial, (x.qty - COALESCE(r.qty, 0))::text AS qty, ROUND(x.value / x.qty, 4)::text AS price
-FROM (SELECT l.product_id, SUM(l.qty) AS qty, SUM(l.qty * l.price) AS value, MIN(l.id) AS first FROM po_lines l WHERE l.po_id = $1 GROUP BY l.product_id) x
+FROM (SELECT l.product_id, SUM(l.qty) AS qty, SUM(l.qty * l.price) AS value, MIN(l.id) AS first FROM pos o JOIN po_lines l ON l.po_id = o.id WHERE o.id = @po_id AND o.company_id = @company_id::bigint GROUP BY l.product_id) x
 JOIN products p ON p.id = x.product_id
-LEFT JOIN (SELECT gl.product_id, SUM(gl.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = gl.id AND h.status = 'CONFIRMED'), 0)) AS qty FROM grns g JOIN grn_lines gl ON gl.grn_id = g.id WHERE g.po_id = $1 AND g.status IN ('DRAFT', 'POSTED') GROUP BY gl.product_id) r ON r.product_id = x.product_id
+LEFT JOIN (SELECT gl.product_id, SUM(gl.qty - COALESCE((SELECT SUM(x.quantity_returned) FROM goods_return_grn_lines x JOIN goods_return_grns h ON h.id = x.goods_return_grn_id WHERE x.grn_line_id = gl.id AND h.status = 'CONFIRMED'), 0)) AS qty FROM pos o JOIN grns g ON g.po_id = o.id JOIN grn_lines gl ON gl.grn_id = g.id WHERE o.id = @po_id AND o.company_id = @company_id::bigint AND g.status IN ('DRAFT', 'POSTED') GROUP BY gl.product_id) r ON r.product_id = x.product_id
 WHERE x.qty > COALESCE(r.qty, 0) ORDER BY x.first;
 
 -- name: OpenOrders :many
@@ -120,14 +120,16 @@ WHERE o.company_id = @company_id::bigint AND o.status = 'APPROVED' ORDER BY o.cr
 SELECT 1 FROM companies WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: ProductsToReorder :many
--- What warehouses of a company miss, less what is requested or ordered and has not come. Drafts
--- of orders without any price do not count: those of earlier releases never become an order.
+-- What warehouses of a company miss, less what is on its way from another one, and what is requested
+-- or ordered and has not come. Drafts of orders without any price do not count: those of earlier
+-- releases never become an order.
 SELECT p.preferred_supplier_id::bigint AS supplier_id, p.id AS product_id, p.sku, (n.qty - COALESCE(q.qty, 0) - COALESCE(o.qty, 0))::float8 AS qty
 FROM products p
 JOIN suppliers s ON s.id = p.preferred_supplier_id AND (s.company_id = @company_id::bigint OR s.company_id IS NULL)
-JOIN (SELECT b.product_id, SUM(GREATEST(x.reorder_target, x.min_stock) - b.qty) AS qty
+JOIN (SELECT b.product_id, SUM(GREATEST(x.reorder_target, x.min_stock) - b.qty - COALESCE(v.qty, 0)) AS qty
       FROM inventory_balances b JOIN products x ON x.id = b.product_id JOIN warehouses w ON w.id = b.warehouse_id JOIN branches br ON br.id = w.branch_id
-      WHERE br.company_id = @company_id::bigint AND b.qty < x.min_stock GROUP BY b.product_id) n ON n.product_id = p.id
+      LEFT JOIN (SELECT to_warehouse_id, product_id, SUM(qty) AS qty FROM v_goods_in_transit WHERE company_id = @company_id::bigint GROUP BY to_warehouse_id, product_id) v ON v.to_warehouse_id = b.warehouse_id AND v.product_id = b.product_id
+      WHERE br.company_id = @company_id::bigint AND b.qty + COALESCE(v.qty, 0) < x.min_stock GROUP BY b.product_id) n ON n.product_id = p.id
 LEFT JOIN (SELECT l.product_id, SUM(l.qty) AS qty FROM prs r JOIN pr_lines l ON l.pr_id = r.id WHERE r.company_id = @company_id AND r.status IN ('DRAFT', 'SUBMITTED') GROUP BY l.product_id) q ON q.product_id = p.id
 LEFT JOIN (SELECT y.product_id, SUM(GREATEST(y.qty - COALESCE((SELECT SUM(gl.qty) FROM grns g JOIN grn_lines gl ON gl.grn_id = g.id WHERE g.po_id = y.po_id AND g.status = 'POSTED' AND gl.product_id = y.product_id), 0), 0)) AS qty
            FROM (SELECT l.po_id, l.product_id, SUM(l.qty) AS qty FROM pos z JOIN po_lines l ON l.po_id = z.id WHERE z.company_id = @company_id AND NOT z.is_service AND (z.status IN ('APPROVAL', 'APPROVED') OR z.status = 'DRAFT' AND EXISTS (SELECT 1 FROM po_lines v WHERE v.po_id = z.id AND v.price > 0)) GROUP BY l.po_id, l.product_id) y
@@ -153,7 +155,7 @@ FROM po_lines WHERE po_id = $1 ORDER BY id;
 UPDATE pos SET status = sqlc.arg(to_status)
 WHERE id = sqlc.arg(id) AND COALESCE(company_id, 0) = sqlc.arg(company_id)::bigint AND status = sqlc.arg(from_status);
 
--- name: SetPOApproval :exec
+-- name: SetPOApproval :execrows
 UPDATE pos SET approved_by = $1, approved_at = $2 WHERE id = $3 AND company_id IS NOT DISTINCT FROM sqlc.narg(company_id)::bigint;
 
 -- =============================================================================
@@ -297,4 +299,5 @@ WHERE x.goods_return_grn_id = $1 ORDER BY x.line_order, x.id;
 
 -- name: CreditsOfReturn :many
 SELECT d.id, d.number, d.status::text AS status, d.currency, d.total::numeric(18,2)::text AS total, i.number AS invoice
-FROM ap_debit_notes d JOIN ap_invoices i ON i.id = d.ap_invoice_id WHERE d.goods_return_grn_id = @return_id::bigint ORDER BY d.id;
+FROM ap_debit_notes d JOIN goods_return_grns r ON r.id = d.goods_return_grn_id JOIN ap_invoices i ON i.id = d.ap_invoice_id
+WHERE r.id = @return_id AND r.company_id = @company_id ORDER BY d.id;

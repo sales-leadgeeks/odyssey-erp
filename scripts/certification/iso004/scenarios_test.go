@@ -404,13 +404,13 @@ var citationAnchors = map[string]string{
 	"jobs/document_ocr.go:62":            "ProcessOCRJob",
 	"internal/ap/orchestrator.go:94-101": "ErrActorMismatch",
 	"jobs/ap_invoice.go:129-133":         "asynq.SkipRetry",
-	"cmd/worker/main.go:715":             "ap.ErrActorMismatch",
-	"cmd/worker/main.go:302-312":         "TypeCashForecastRefresh",
+	"cmd/worker/main.go:664":             "ap.ErrActorMismatch",
+	"cmd/worker/main.go:301-311":         "TypeCashForecastRefresh",
 	"cmd/worker/main.go:347-349":         "ReleaseProfileV010Core",
 	"jobs/asynq_server.go:99-101":        "TaskBIExport",
 	"jobs/asynq_server.go:186-193":       "TaskID(payload.CorrelationID)",
 	"jobs/bi_export.go:55-63":            "GenerateBIExport",
-	"jobs/tasks.go:146-148":              "ErrPayslipNotFound",
+	"jobs/tasks.go:147-149":              "ErrPayslipNotFound",
 }
 
 // TestScenarioTextCitationsMatchSource checks that every file:line citation

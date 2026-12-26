@@ -106,8 +106,8 @@ type PaymentReconciliationStore interface {
 	// that nobody was told about yet.
 	IssuesToAlert(context.Context) ([]PaymentReconciliationIssue, error)
 	ListConnectorDeadLetters(context.Context, int) ([]ConnectorDeadLetter, error)
-	MarkConnectorDeadLetterAlerted(context.Context, int64, time.Time) error
-	ReplayConnectorDeadLetter(context.Context, int64) error
+	MarkConnectorDeadLetterAlerted(ctx context.Context, companyID, deadLetterID int64, at time.Time) error
+	ReplayConnectorDeadLetter(ctx context.Context, companyID, deadLetterID int64) error
 }
 
 // PaymentReconciliationAlertSink delivers durable operator alerts. The
@@ -430,7 +430,7 @@ func (s *PaymentReconciliationService) AuditDeadLetters(ctx context.Context, lim
 			failures = append(failures, err)
 			continue
 		}
-		if err := s.store.MarkConnectorDeadLetterAlerted(ctx, deadLetter.ID, s.now().UTC()); err != nil {
+		if err := s.store.MarkConnectorDeadLetterAlerted(ctx, deadLetter.CompanyID, deadLetter.ID, s.now().UTC()); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -439,9 +439,9 @@ func (s *PaymentReconciliationService) AuditDeadLetters(ctx context.Context, lim
 
 // ReplayDeadLetter requeues one operator-selected dead letter. It does not
 // automatically replay financial commands after a timeout or ambiguous result.
-func (s *PaymentReconciliationService) ReplayDeadLetter(ctx context.Context, deadLetterID int64) error {
+func (s *PaymentReconciliationService) ReplayDeadLetter(ctx context.Context, companyID, deadLetterID int64) error {
 	if s == nil || s.store == nil || deadLetterID <= 0 {
 		return errors.New("connectors: dead-letter ID is required")
 	}
-	return s.store.ReplayConnectorDeadLetter(ctx, deadLetterID)
+	return s.store.ReplayConnectorDeadLetter(ctx, companyID, deadLetterID)
 }

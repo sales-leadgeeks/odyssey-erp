@@ -183,7 +183,7 @@ GROUP BY o.currency ORDER BY o.currency;
 SELECT 1 FROM sales_orders WHERE id = @id AND company_id = @company_id FOR UPDATE;
 
 -- name: CountPendingDeliveriesForOrder :one
-SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status IN ('DRAFT', 'CONFIRMED', 'IN_TRANSIT');
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = @sales_order_id AND company_id = @company_id AND status IN ('DRAFT', 'CONFIRMED', 'IN_TRANSIT');
 
 -- name: UpdateSalesOrderStatus :execrows
 UPDATE sales_orders SET 
@@ -207,7 +207,7 @@ DELETE FROM sales_order_lines WHERE sales_order_id = $1;
 SELECT id FROM sales_order_lines WHERE sales_order_id = $1 ORDER BY id FOR UPDATE;
 
 -- name: CountOpenDeliveriesForOrder :one
-SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = $1 AND status <> 'CANCELLED';
+SELECT COUNT(*) FROM delivery_orders WHERE sales_order_id = @sales_order_id AND company_id = @company_id AND status <> 'CANCELLED';
 
 -- name: SumDeliveredForOrder :one
 SELECT COALESCE(SUM(quantity_delivered), 0)::float8 AS delivered FROM sales_order_lines WHERE sales_order_id = $1;

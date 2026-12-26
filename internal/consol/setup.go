@@ -15,13 +15,13 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-// Setup keeps groups, their members and accounts, and the rates of a month. A group is for those who work in all of its
-// companies, enabled or not.
+// Setup keeps groups, their members and accounts, and the rates of a month. A group is for those who may do this in all
+// of its companies, enabled or not, while they work in one of them.
 type Setup struct{ pool *pgxpool.Pool }
 
 func NewSetup(pool *pgxpool.Pool) *Setup { return &Setup{pool: pool} }
 
-// Editor is who changes something, with the companies in which they work.
+// Editor is who changes something, with the companies in which they may.
 type Editor struct {
 	UserID, CompanyID int64
 	Companies         []int64
@@ -59,11 +59,11 @@ type GroupSetup struct {
 	Accounts       []GroupAccount
 }
 
-// LocalAccount is an account of a member, with the group account that takes it in, or zero.
+// LocalAccount is an account of a member, with the code of the group account that takes it in, or nothing.
 type LocalAccount struct {
 	ID               int64
 	Code, Name, Type string
-	GroupAccountID   int64
+	GroupCode        string
 }
 
 // AccountTypes are in the order of a chart of accounts.
@@ -71,17 +71,17 @@ var AccountTypes = []string{"ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"
 
 func refuse(message string) error { return shared.NewValidationError("", message) }
 
-// Groups lists those in which the user works everywhere.
+// Groups lists those of the active company that are for the user.
 func (s *Setup) Groups(ctx context.Context, by Editor) ([]GroupSummary, error) {
 	rows, err := s.pool.Query(ctx, `SELECT g.id,g.name,g.reporting_currency,STRING_AGG(c.name,', ' ORDER BY c.name) FILTER (WHERE m.enabled),(SELECT COUNT(*) FROM consol_group_accounts a WHERE a.group_id=g.id)
-		FROM consol_groups g JOIN consol_members m ON m.group_id=g.id JOIN companies c ON c.id=m.company_id GROUP BY g.id HAVING BOOL_AND(m.company_id=ANY($1)) ORDER BY g.name`, by.Companies)
+		FROM consol_groups g JOIN consol_members m ON m.group_id=g.id JOIN companies c ON c.id=m.company_id GROUP BY g.id HAVING BOOL_AND(m.company_id=ANY($1)) AND BOOL_OR(m.company_id=$2) ORDER BY g.name`, by.Companies, by.CompanyID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[GroupSummary])
 }
 
-// Companies lists where the user works, for a new group.
+// Companies lists those from which the user may make a group.
 func (s *Setup) Companies(ctx context.Context, by Editor) ([]GroupMember, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id,name,base_currency::text,id=$2,0::bigint FROM companies WHERE id=ANY($1) ORDER BY name`, by.Companies, by.CompanyID)
 	if err != nil {
@@ -99,7 +99,7 @@ func open(ctx context.Context, tx pgx.Tx, by Editor, id int64) error {
 		}
 		return err
 	}
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(BOOL_AND(company_id=ANY($2)),FALSE) FROM consol_members WHERE group_id=$1`, id, by.Companies).Scan(&theirs); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(BOOL_AND(company_id=ANY($2)) AND BOOL_OR(company_id=$3),FALSE) FROM consol_members WHERE group_id=$1`, id, by.Companies, by.CompanyID).Scan(&theirs); err != nil {
 		return err
 	}
 	if !theirs {
@@ -166,16 +166,16 @@ func checked(by Editor, name, currency string, members []int64) (string, string,
 	return name, currency, members, nil
 }
 
-// named says it when another group has the name. It may be one that the user does not see.
+// named asks for another name when a group has it, which may be one that the user does not see.
 func named(err error) error {
 	var refused *pgconn.PgError
 	if errors.As(err, &refused) && refused.ConstraintName == "consol_groups_name_key" {
-		return refuse("Nama ini sudah dipakai grup lain / Another group has this name already")
+		return refuse("Nama ini tidak dapat dipakai; pilih yang lain / This name cannot be used; choose another")
 	}
 	return err
 }
 
-// Create makes a group of companies in which the user works.
+// Create makes a group of companies in which the user may do so.
 func (s *Setup) Create(ctx context.Context, by Editor, name, currency string, members []int64) (id int64, err error) {
 	if name, currency, members, err = checked(by, name, currency, members); err != nil {
 		return 0, err
@@ -312,7 +312,7 @@ func (s *Setup) Locals(ctx context.Context, by Editor, id, company int64, open b
 	if !slices.Contains(by.Companies, company) {
 		return nil, ErrNotMember
 	}
-	rows, err := s.pool.Query(ctx, `SELECT a.id,a.code,a.name,a.type::text,COALESCE((SELECT m.group_account_id FROM account_map m WHERE m.group_id=$1 AND m.company_id=$2 AND m.local_account_id=a.id),0) AS taken
+	rows, err := s.pool.Query(ctx, `SELECT a.id,a.code,a.name,a.type::text,COALESCE((SELECT g.code FROM account_map m JOIN consol_group_accounts g ON g.id=m.group_account_id WHERE m.group_id=$1 AND m.company_id=$2 AND m.local_account_id=a.id),'')
 		FROM `+accountsOf+` AND ($3='' OR POSITION(LOWER($3) IN LOWER(a.code||' '||a.name))>0) AND (NOT $4 OR NOT EXISTS (SELECT 1 FROM account_map m WHERE m.group_id=$1 AND m.company_id=$2 AND m.local_account_id=a.id)) ORDER BY a.code,a.id LIMIT 501`, id, company, search, open)
 	if err != nil {
 		return nil, err
@@ -320,33 +320,35 @@ func (s *Setup) Locals(ctx context.Context, by Editor, id, company int64, open b
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[LocalAccount])
 }
 
-// Map says which group accounts take in the accounts of a company; zero takes a mapping away. The types have to agree,
-// or the statements would not balance.
-func (s *Setup) Map(ctx context.Context, by Editor, id, company int64, chosen map[int64]int64) error {
-	return s.change(ctx, by, id, "map_accounts", func(tx pgx.Tx) (map[string]any, error) {
+// Map says which group accounts take in the accounts of a company, by their codes; no code takes a mapping away. The
+// types have to agree, or the statements would not balance. It returns the accounts for which that is not so and which
+// stay as they were.
+func (s *Setup) Map(ctx context.Context, by Editor, id, company int64, chosen map[int64]string) (wrong []string, err error) {
+	err = s.change(ctx, by, id, "map_accounts", func(tx pgx.Tx) (map[string]any, error) {
 		if err := member(ctx, tx, id, company); err != nil {
 			return nil, err
 		}
-		var locals, groups []int64
-		for local, group := range chosen {
-			locals, groups = append(locals, local), append(groups, group)
+		locals, codes := make([]int64, 0, len(chosen)), make([]string, 0, len(chosen))
+		for local, code := range chosen {
+			locals, codes = append(locals, local), append(codes, strings.TrimSpace(code))
 		}
-		var wrong string
-		err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT COALESCE(a.code,'?') FROM UNNEST($3::bigint[],$4::bigint[]) c(local,grp)
-			LEFT JOIN accounts a ON a.id=c.local AND (a.company_id=$2 OR a.company_id IS NULL) LEFT JOIN consol_group_accounts g ON g.id=c.grp AND g.group_id=$1 AND g.type=a.type WHERE a.id IS NULL OR c.grp<>0 AND g.id IS NULL ORDER BY 1 LIMIT 1),'')`, id, company, locals, groups).Scan(&wrong)
+		rows, err := tx.Query(ctx, `SELECT COALESCE(a.code||' → '||c.code,'?') FROM UNNEST($3::bigint[],$4::text[]) c(local,code)
+			LEFT JOIN accounts a ON a.id=c.local AND (a.company_id=$2 OR a.company_id IS NULL) LEFT JOIN consol_group_accounts g ON g.group_id=$1 AND g.code=c.code AND g.type=a.type WHERE a.id IS NULL OR c.code<>'' AND g.id IS NULL ORDER BY 1`, id, company, locals, codes)
 		if err != nil {
 			return nil, err
 		}
-		if wrong != "" {
-			return nil, refuse("Akun " + wrong + " harus dipetakan ke akun grup dengan jenis yang sama / Account " + wrong + " has to be mapped to a group account of the same type")
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM account_map m USING UNNEST($3::bigint[],$4::bigint[]) c(local,grp) WHERE m.group_id=$1 AND m.company_id=$2 AND m.local_account_id=c.local AND c.grp=0`, id, company, locals, groups); err != nil {
+		if wrong, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 			return nil, err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO account_map(group_id,company_id,local_account_id,group_account_id) SELECT $1,$2,c.local,c.grp FROM UNNEST($3::bigint[],$4::bigint[]) c(local,grp) WHERE c.grp<>0
-			ON CONFLICT (group_id,company_id,local_account_id) DO UPDATE SET group_account_id=EXCLUDED.group_account_id,updated_at=NOW()`, id, company, locals, groups)
-		return map[string]any{"company_id": company, "accounts": len(chosen)}, err
+		if _, err := tx.Exec(ctx, `DELETE FROM account_map m USING UNNEST($3::bigint[],$4::text[]) c(local,code) WHERE m.group_id=$1 AND m.company_id=$2 AND m.local_account_id=c.local AND c.code=''`, id, company, locals, codes); err != nil {
+			return nil, err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO account_map(group_id,company_id,local_account_id,group_account_id) SELECT $1,$2,a.id,g.id FROM UNNEST($3::bigint[],$4::text[]) c(local,code)
+			JOIN accounts a ON a.id=c.local AND (a.company_id=$2 OR a.company_id IS NULL) JOIN consol_group_accounts g ON g.group_id=$1 AND g.code=c.code AND g.type=a.type
+			ON CONFLICT (group_id,company_id,local_account_id) DO UPDATE SET group_account_id=EXCLUDED.group_account_id,updated_at=NOW()`, id, company, locals, codes)
+		return map[string]any{"company_id": company, "accounts": chosen}, err
 	})
+	return wrong, err
 }
 
 // MonthRate is what statements of a month need for a pair of currencies: how much of the second one of the first is worth.
@@ -371,25 +373,35 @@ const pairsOf = `WITH needed AS (
 			(SELECT l.closing_rate FROM fx_rates l WHERE l.pair=w.a||w.b ORDER BY l.as_of_date DESC LIMIT 1) AS last
 		FROM ways w LEFT JOIN fx_rates r ON r.pair=w.a||w.b AND r.as_of_date=$2::date
 	)
-	SELECT DISTINCT ON (LEAST(a,b),GREATEST(a,b)) a||b,COALESCE(TRIM_SCALE(average_rate)::text,''),COALESCE(TRIM_SCALE(closing_rate)::text,''),COALESCE(TRIM_SCALE(ROUND(average,6))::text,''),COALESCE(TRIM_SCALE(ROUND(closing,6))::text,''),days
-	FROM said ORDER BY LEAST(a,b),GREATEST(a,b),average_rate IS NOT NULL DESC,COALESCE(closing,last,0)>=1 DESC,EXISTS (SELECT 1 FROM needed n WHERE n.own=a AND n.grp=b) DESC,a`
+	SELECT DISTINCT ON (LEAST(s.a,s.b),GREATEST(s.a,s.b)) s.a||s.b,COALESCE(TRIM_SCALE(s.average_rate)::text,''),COALESCE(TRIM_SCALE(s.closing_rate)::text,''),COALESCE(TRIM_SCALE(ROUND(s.average,6))::text,''),COALESCE(TRIM_SCALE(ROUND(s.closing,6))::text,''),s.days
+	FROM said s JOIN said o ON o.a=s.b AND o.b=s.a ORDER BY LEAST(s.a,s.b),GREATEST(s.a,s.b),COALESCE(s.closing_rate,s.closing,s.last,1/NULLIF(COALESCE(o.closing_rate,o.closing,o.last),0),0)>=1 DESC,s.average_rate IS NOT NULL DESC,EXISTS (SELECT 1 FROM needed n WHERE n.own=s.a AND n.grp=s.b) DESC,s.a`
 
 // Rates lists the pairs that statements of a month need.
 func (s *Setup) Rates(ctx context.Context, by Editor, month time.Time) ([]MonthRate, error) {
-	rows, err := s.pool.Query(ctx, pairsOf, by.Companies, month)
+	return ratesOf(ctx, s.pool, by, month)
+}
+
+func ratesOf(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, by Editor, month time.Time) ([]MonthRate, error) {
+	rows, err := db.Query(ctx, pairsOf, by.Companies, month)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[MonthRate])
 }
 
-// SaveRates keeps rates of a month. Every group uses the same ones.
-func (s *Setup) SaveRates(ctx context.Context, by Editor, month time.Time, rates []MonthRate) error {
-	known, err := s.Rates(ctx, by, month)
-	if err != nil {
-		return err
-	}
+// SaveRates keeps rates of a month. Every group uses the same ones. Before holds the average and the closing rate that
+// the page showed as saved, with a space between them: what somebody else has saved meanwhile stays.
+func (s *Setup) SaveRates(ctx context.Context, by Editor, month time.Time, rates []MonthRate, before map[string]string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `LOCK TABLE fx_rates IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		known, err := ratesOf(ctx, tx, by, month)
+		if err != nil {
+			return err
+		}
 		for _, rate := range rates {
 			i := slices.IndexFunc(known, func(k MonthRate) bool { return k.Pair == rate.Pair })
 			if i < 0 {
@@ -397,6 +409,9 @@ func (s *Setup) SaveRates(ctx context.Context, by Editor, month time.Time, rates
 			}
 			if rate.Average == "" && rate.Closing == "" || rate.Average == known[i].Average && rate.Closing == known[i].Closing {
 				continue
+			}
+			if was, shown := before[rate.Pair]; shown && was != known[i].Average+" "+known[i].Closing {
+				return shared.ErrChangedMeanwhile
 			}
 			for _, text := range []*string{&rate.Average, &rate.Closing} {
 				if *text, err = shared.ParseAmountText(*text); err != nil {

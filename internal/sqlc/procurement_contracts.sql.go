@@ -263,58 +263,6 @@ func (q *Queries) GetLatestSupplierScorecard(ctx context.Context, arg GetLatestS
 	return i, err
 }
 
-const getPriceHistoryBySource = `-- name: GetPriceHistoryBySource :many
-SELECT id, company_id, supplier_id, product_id, source_type, source_id,
-       currency, unit_price, quantity, tax_rate, moq, lead_time_days,
-       fx_rate, base_currency_price, observation_date, note, created_at
-FROM price_history
-WHERE source_type = $1 AND source_id = $2
-ORDER BY observation_date DESC
-`
-
-type GetPriceHistoryBySourceParams struct {
-	SourceType string `json:"source_type"`
-	SourceID   int64  `json:"source_id"`
-}
-
-func (q *Queries) GetPriceHistoryBySource(ctx context.Context, arg GetPriceHistoryBySourceParams) ([]PriceHistory, error) {
-	rows, err := q.db.Query(ctx, getPriceHistoryBySource, arg.SourceType, arg.SourceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []PriceHistory
-	for rows.Next() {
-		var i PriceHistory
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.SupplierID,
-			&i.ProductID,
-			&i.SourceType,
-			&i.SourceID,
-			&i.Currency,
-			&i.UnitPrice,
-			&i.Quantity,
-			&i.TaxRate,
-			&i.Moq,
-			&i.LeadTimeDays,
-			&i.FxRate,
-			&i.BaseCurrencyPrice,
-			&i.ObservationDate,
-			&i.Note,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getSupplierContractByVersion = `-- name: GetSupplierContractByVersion :one
 SELECT id, company_id, supplier_id, version, status, currency,
        effective_from, effective_to, payment_terms, incoterms,
@@ -436,51 +384,6 @@ func (q *Queries) ListActiveContractsBySupplier(ctx context.Context, arg ListAct
 			&i.ApprovedBy,
 			&i.ApprovedAt,
 			&i.TerminatedAt,
-			&i.Note,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPOVariancesByPO = `-- name: ListPOVariancesByPO :many
-SELECT id, company_id, po_id, po_line_id, contract_id,
-       variance_type, variance_percentage, variance_reason,
-       approval_status, approved_by, approved_at, note,
-       created_at, updated_at
-FROM po_contract_variances
-WHERE po_id = $1
-ORDER BY po_line_id
-`
-
-func (q *Queries) ListPOVariancesByPO(ctx context.Context, poID int64) ([]PoContractVariance, error) {
-	rows, err := q.db.Query(ctx, listPOVariancesByPO, poID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []PoContractVariance
-	for rows.Next() {
-		var i PoContractVariance
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.PoID,
-			&i.PoLineID,
-			&i.ContractID,
-			&i.VarianceType,
-			&i.VariancePercentage,
-			&i.VarianceReason,
-			&i.ApprovalStatus,
-			&i.ApprovedBy,
-			&i.ApprovedAt,
 			&i.Note,
 			&i.CreatedAt,
 			&i.UpdatedAt,

@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,15 @@ type moneyAround struct {
 	currency string
 	customer int64
 	rate     float64
+	bank     int64 // a bank account in the currency, which every second payment and refund names
+	ledgered int64 // its account in the ledger
+	named    int
+}
+
+// banks opens a bank account.
+func (m *moneyAround) banks() {
+	m.ledgered = m.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "B"+m.currency+m.suffix[8:])
+	m.bank = m.id(`INSERT INTO bank_accounts(company_id,name,account_number,currency,gl_account_id) VALUES($1,'Suite',$2,$3,$4) RETURNING id`, m.company, m.suffix, m.currency, m.ledgered)
 }
 
 func (m *moneyAround) rated(rate float64) {
@@ -46,6 +56,11 @@ func (m *moneyAround) rated(rate float64) {
 // does reports whether the program did it, by the page after it.
 func (m *moneyAround) does(path string, form url.Values) bool {
 	m.t.Helper()
+	if m.bank != 0 && (strings.HasSuffix(path, "/payments") || strings.HasSuffix(path, "/refund")) {
+		if m.named++; m.named%2 == 0 {
+			form.Set("bank_account_id", fmt.Sprint(m.bank))
+		}
+	}
 	w := m.clerk.do(http.MethodPost, path, form, nil)
 	require.Less(m.t, w.Code, 500, path)
 	return w.Code == http.StatusSeeOther
@@ -110,6 +125,14 @@ func (m *moneyAround) exact(step string) {
 	require.Equal(m.t, "0", m.text(`SELECT COUNT(*)::text FROM `+m.side+`_invoices i WHERE `+company+`=$1 AND i.status='PAID' AND i.base_amount<>COALESCE((SELECT SUM(ROUND(a.amount*COALESCE(i.fx_rate,1),2)+a.rounding) FROM `+m.side+`_payment_allocations a WHERE a.`+m.side+`_invoice_id=i.id),0)
 		+COALESCE((SELECT SUM(ROUND(a.amount*i.base_amount/i.total,2)+a.rounding) FROM `+notes+`_allocations a WHERE a.`+m.side+`_invoice_id=i.id),0)`, m.company), step+": cents of a settled invoice stay in the ledger")
 	require.Equal(m.t, "0", m.text(`SELECT COUNT(*)::text FROM unused_money(CURRENT_DATE) u WHERE u.side=$2 AND u.company_id=$1 AND (u.amount<0 OR u.amount<>COALESCE((SELECT k.open FROM payment_credits k WHERE k.side=u.side AND k.id=u.payment_id),0))`, m.company, m.side), step+": unused money differs")
+	if m.bank == 0 {
+		return
+	}
+	require.Equal(m.t, "0.00 0", m.text(`SELECT (COALESCE((SELECT SUM(CASE $2 WHEN 'ar' THEN p.amount ELSE -p.amount END) FROM `+m.side+`_payments p WHERE p.bank_account_id=$1),0)-COALESCE((SELECT SUM(amount) FROM bank_transactions WHERE bank_account_id=$1),0))::numeric(18,2)||' '||
+		(SELECT COUNT(*) FROM bank_transactions WHERE bank_account_id=$1 AND (gl_journal_id IS NULL OR status<>'CLEARED'))`, m.bank, m.side), step+": movements of the bank account")
+	if m.currency == "IDR" {
+		require.Equal(m.t, m.text(`SELECT COALESCE(SUM(amount),0)::numeric(18,2)::text FROM bank_transactions WHERE bank_account_id=$1`, m.bank), m.text(`SELECT COALESCE(SUM(debit-credit),0)::numeric(18,2)::text FROM journal_lines WHERE account_id=$1`, m.ledgered), step+": the bank account in the ledger")
+	}
 }
 
 func newMoneyAround(t *testing.T, side, currency string) *moneyAround {
@@ -123,6 +146,7 @@ func TestMoneyMovesInAnyOrder(t *testing.T) {
 	for _, c := range []struct{ side, currency string }{{"ar", "USD"}, {"ap", "USD"}, {"ap", "IDR"}} {
 		t.Run(c.side+" "+c.currency, func(t *testing.T) {
 			m := newMoneyAround(t, c.side, c.currency)
+			m.banks()
 			kinds := []int64{0}
 			if c.side == "ap" {
 				kinds = []int64{0, m.kind, m.withInvoice()}
@@ -323,12 +347,12 @@ func TestRefundsWaitForNobody(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, payment := range money {
 		wg.Go(func() {
-			assert.NoError(t, service.Refund(ctx, credits.Receivable, m.company, m.user, payment, "5.55", shared.BusinessToday(), "x"))
+			assert.NoError(t, service.Refund(ctx, credits.Receivable, m.company, m.user, payment, "5.55", shared.BusinessToday(), "x", 0))
 		})
 	}
 	wg.Wait()
 	m.exact("refunds")
 	m.exec(`UPDATE ar_payments SET fx_rate=NULL WHERE id=$1`, money[0])
-	require.ErrorIs(t, service.Refund(t.Context(), credits.Receivable, m.company, m.user, money[0], "1", shared.BusinessToday(), "x"), credits.ErrUnrated)
+	require.ErrorIs(t, service.Refund(t.Context(), credits.Receivable, m.company, m.user, money[0], "1", shared.BusinessToday(), "x", 0), credits.ErrUnrated)
 	require.ErrorIs(t, service.Settle(t.Context(), credits.Receivable, m.company, m.user, money[0], m.post("10", 0), "1"), credits.ErrUnrated)
 }

@@ -11,18 +11,247 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addBankFeedAccount = `-- name: AddBankFeedAccount :one
+INSERT INTO bank_connection_accounts (connection_id, bank_account_id, external_account_id, starts_on)
+VALUES ($1, $2, $3, $4::date) RETURNING id
+`
+
+type AddBankFeedAccountParams struct {
+	ConnectionID      int64       `json:"connection_id"`
+	BankAccountID     int64       `json:"bank_account_id"`
+	ExternalAccountID string      `json:"external_account_id"`
+	StartsOn          pgtype.Date `json:"starts_on"`
+}
+
+func (q *Queries) AddBankFeedAccount(ctx context.Context, arg AddBankFeedAccountParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addBankFeedAccount,
+		arg.ConnectionID,
+		arg.BankAccountID,
+		arg.ExternalAccountID,
+		arg.StartsOn,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const bankAccountToFeed = `-- name: BankAccountToFeed :one
+SELECT account_number FROM bank_accounts WHERE id = $1 AND company_id = $2 AND is_active FOR SHARE
+`
+
+type BankAccountToFeedParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) BankAccountToFeed(ctx context.Context, arg BankAccountToFeedParams) (string, error) {
+	row := q.db.QueryRow(ctx, bankAccountToFeed, arg.ID, arg.CompanyID)
+	var account_number string
+	err := row.Scan(&account_number)
+	return account_number, err
+}
+
+const bankAccountsWithoutFeed = `-- name: BankAccountsWithoutFeed :many
+SELECT b.id, b.name, b.account_number, b.currency FROM bank_accounts b
+WHERE b.company_id = $1::bigint AND b.is_active AND NOT EXISTS (SELECT 1 FROM bank_connection_accounts a WHERE a.bank_account_id = b.id)
+ORDER BY b.name, b.id
+`
+
+type BankAccountsWithoutFeedRow struct {
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	AccountNumber string `json:"account_number"`
+	Currency      string `json:"currency"`
+}
+
+func (q *Queries) BankAccountsWithoutFeed(ctx context.Context, companyID int64) ([]BankAccountsWithoutFeedRow, error) {
+	rows, err := q.db.Query(ctx, bankAccountsWithoutFeed, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BankAccountsWithoutFeedRow
+	for rows.Next() {
+		var i BankAccountsWithoutFeedRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.AccountNumber,
+			&i.Currency,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const bankFeedAccounts = `-- name: BankFeedAccounts :many
+SELECT a.id, a.connection_id, a.bank_account_id, b.name, b.currency, a.external_account_id, a.starts_on, COALESCE(a.cursor, '')::text AS until, a.last_synced_at,
+    COALESCE(k.name, c.provider_id)::text AS connection, COALESCE(k.status = 'disabled', TRUE)::boolean AS disabled
+FROM bank_connection_accounts a
+JOIN bank_connections c ON c.id = a.connection_id
+JOIN bank_accounts b ON b.id = a.bank_account_id AND b.company_id = c.company_id
+LEFT JOIN connector_connections k ON k.id::text = c.connection_ref AND k.company_id = c.company_id AND k.provider = c.provider_id
+WHERE c.company_id = $1::bigint
+ORDER BY connection, a.connection_id, b.name, a.id
+`
+
+type BankFeedAccountsRow struct {
+	ID                int64              `json:"id"`
+	ConnectionID      int64              `json:"connection_id"`
+	BankAccountID     int64              `json:"bank_account_id"`
+	Name              string             `json:"name"`
+	Currency          string             `json:"currency"`
+	ExternalAccountID string             `json:"external_account_id"`
+	StartsOn          pgtype.Date        `json:"starts_on"`
+	Until             string             `json:"until"`
+	LastSyncedAt      pgtype.Timestamptz `json:"last_synced_at"`
+	Connection        string             `json:"connection"`
+	Disabled          bool               `json:"disabled"`
+}
+
+// The bank accounts of a company that are fetched from their bank.
+func (q *Queries) BankFeedAccounts(ctx context.Context, companyID int64) ([]BankFeedAccountsRow, error) {
+	rows, err := q.db.Query(ctx, bankFeedAccounts, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BankFeedAccountsRow
+	for rows.Next() {
+		var i BankFeedAccountsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConnectionID,
+			&i.BankAccountID,
+			&i.Name,
+			&i.Currency,
+			&i.ExternalAccountID,
+			&i.StartsOn,
+			&i.Until,
+			&i.LastSyncedAt,
+			&i.Connection,
+			&i.Disabled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const bankFeedConnections = `-- name: BankFeedConnections :many
+SELECT id, name FROM connector_connections
+WHERE company_id = $1::bigint AND provider = ANY($2::text[]) AND status <> 'disabled'
+ORDER BY name, id
+`
+
+type BankFeedConnectionsParams struct {
+	CompanyID int64    `json:"company_id"`
+	Providers []string `json:"providers"`
+}
+
+type BankFeedConnectionsRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// The connections to banks that people have made on the settings page.
+func (q *Queries) BankFeedConnections(ctx context.Context, arg BankFeedConnectionsParams) ([]BankFeedConnectionsRow, error) {
+	rows, err := q.db.Query(ctx, bankFeedConnections, arg.CompanyID, arg.Providers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BankFeedConnectionsRow
+	for rows.Next() {
+		var i BankFeedConnectionsRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const bankFeedRuns = `-- name: BankFeedRuns :many
+SELECT r.id, r.status, r.started_at, r.completed_at, COALESCE(r.error_details, '')::text AS problem, r.new_rows, COALESCE(k.name, c.provider_id)::text AS connection,
+    (r.status = 'PENDING' AND r.started_at < NOW() - INTERVAL '15 minutes')::boolean AS broken_off
+FROM bank_feed_sync_runs r
+JOIN bank_connections c ON c.id = r.connection_id
+LEFT JOIN connector_connections k ON k.id::text = c.connection_ref AND k.company_id = c.company_id AND k.provider = c.provider_id
+WHERE c.company_id = $1::bigint
+ORDER BY r.id DESC LIMIT 20
+`
+
+type BankFeedRunsRow struct {
+	ID          int64              `json:"id"`
+	Status      string             `json:"status"`
+	StartedAt   pgtype.Timestamptz `json:"started_at"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	Problem     string             `json:"problem"`
+	NewRows     int32              `json:"new_rows"`
+	Connection  string             `json:"connection"`
+	BrokenOff   bool               `json:"broken_off"`
+}
+
+func (q *Queries) BankFeedRuns(ctx context.Context, companyID int64) ([]BankFeedRunsRow, error) {
+	rows, err := q.db.Query(ctx, bankFeedRuns, companyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BankFeedRunsRow
+	for rows.Next() {
+		var i BankFeedRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.Problem,
+			&i.NewRows,
+			&i.Connection,
+			&i.BrokenOff,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimBankFeedEvent = `-- name: ClaimBankFeedEvent :execrows
-UPDATE bank_feed_events
+UPDATE bank_feed_events e
 SET status = 'PROCESSING', updated_at = NOW()
-WHERE id = $1
+FROM bank_connections b
+WHERE e.id = $1 AND b.id = e.connection_id AND b.company_id = $2
   AND (
-      status IN ('PENDING', 'FAILED')
-      OR (status = 'PROCESSING' AND updated_at < NOW() - INTERVAL '15 minutes')
+      e.status IN ('PENDING', 'FAILED')
+      OR (e.status = 'PROCESSING' AND e.updated_at < NOW() - INTERVAL '15 minutes')
   )
 `
 
-func (q *Queries) ClaimBankFeedEvent(ctx context.Context, id int64) (int64, error) {
-	result, err := q.db.Exec(ctx, claimBankFeedEvent, id)
+type ClaimBankFeedEventParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ClaimBankFeedEvent(ctx context.Context, arg ClaimBankFeedEventParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimBankFeedEvent, arg.ID, arg.CompanyID)
 	if err != nil {
 		return 0, err
 	}
@@ -38,6 +267,35 @@ SELECT c.id FROM companies c JOIN bank_connections b ON b.company_id = c.id WHER
 // that an earlier release has queued.
 func (q *Queries) CompanyOfBankConnection(ctx context.Context, connectionID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, companyOfBankConnection, connectionID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const companyOfBankFeedEvent = `-- name: CompanyOfBankFeedEvent :one
+SELECT c.id FROM companies c JOIN bank_connections b ON b.company_id = c.id JOIN bank_feed_events e ON e.connection_id = b.id WHERE e.id = $1
+`
+
+// Nothing but the company, for a task that an earlier release has queued without it.
+func (q *Queries) CompanyOfBankFeedEvent(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, companyOfBankFeedEvent, id)
+	var id_2 int64
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const connectionOfBankFeed = `-- name: ConnectionOfBankFeed :one
+SELECT k.id FROM bank_connections c JOIN connector_connections k ON k.id::text = c.connection_ref AND k.company_id = c.company_id AND k.provider = c.provider_id
+WHERE c.id = $1 AND c.company_id = $2
+`
+
+type ConnectionOfBankFeedParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ConnectionOfBankFeed(ctx context.Context, arg ConnectionOfBankFeedParams) (int64, error) {
+	row := q.db.QueryRow(ctx, connectionOfBankFeed, arg.ID, arg.CompanyID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -90,7 +348,7 @@ INSERT INTO bank_connection_accounts (
     connection_id, bank_account_id, external_account_id
 ) VALUES (
     $1, $2, $3
-) RETURNING id, connection_id, bank_account_id, external_account_id, cursor, last_synced_at, created_at, updated_at
+) RETURNING id, connection_id, bank_account_id, external_account_id, cursor, last_synced_at, created_at, updated_at, starts_on
 `
 
 type CreateBankConnectionAccountParams struct {
@@ -111,6 +369,7 @@ func (q *Queries) CreateBankConnectionAccount(ctx context.Context, arg CreateBan
 		&i.LastSyncedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.StartsOn,
 	)
 	return i, err
 }
@@ -166,7 +425,7 @@ INSERT INTO bank_feed_sync_runs (
     connection_id, status
 ) VALUES (
     $1, $2
-) RETURNING id, connection_id, status, started_at, completed_at, error_details
+) RETURNING id, connection_id, status, started_at, completed_at, error_details, new_rows
 `
 
 type CreateBankFeedSyncRunParams struct {
@@ -184,8 +443,20 @@ func (q *Queries) CreateBankFeedSyncRun(ctx context.Context, arg CreateBankFeedS
 		&i.StartedAt,
 		&i.CompletedAt,
 		&i.ErrorDetails,
+		&i.NewRows,
 	)
 	return i, err
+}
+
+const fetchesBankFeeds = `-- name: FetchesBankFeeds :one
+SELECT COALESCE((SELECT bank_feed_auto_sync_enabled FROM finance_automation_settings WHERE company_id = $1::bigint), FALSE)::boolean
+`
+
+func (q *Queries) FetchesBankFeeds(ctx context.Context, companyID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, fetchesBankFeeds, companyID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const getBankConnection = `-- name: GetBankConnection :one
@@ -216,7 +487,7 @@ func (q *Queries) GetBankConnection(ctx context.Context, arg GetBankConnectionPa
 }
 
 const getBankConnectionAccount = `-- name: GetBankConnectionAccount :one
-SELECT id, connection_id, bank_account_id, external_account_id, cursor, last_synced_at, created_at, updated_at FROM bank_connection_accounts WHERE connection_id = $1 AND external_account_id = $2
+SELECT id, connection_id, bank_account_id, external_account_id, cursor, last_synced_at, created_at, updated_at, starts_on FROM bank_connection_accounts WHERE connection_id = $1 AND external_account_id = $2
 `
 
 type GetBankConnectionAccountParams struct {
@@ -236,16 +507,22 @@ func (q *Queries) GetBankConnectionAccount(ctx context.Context, arg GetBankConne
 		&i.LastSyncedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.StartsOn,
 	)
 	return i, err
 }
 
 const getBankFeedEvent = `-- name: GetBankFeedEvent :one
-SELECT id, provider_id, event_type, payload, status, error_details, occurred_at, created_at, updated_at, connection_id, payload_hash FROM bank_feed_events WHERE id = $1
+SELECT e.id, e.provider_id, e.event_type, e.payload, e.status, e.error_details, e.occurred_at, e.created_at, e.updated_at, e.connection_id, e.payload_hash FROM bank_feed_events e JOIN bank_connections b ON b.id = e.connection_id WHERE e.id = $1 AND b.company_id = $2
 `
 
-func (q *Queries) GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent, error) {
-	row := q.db.QueryRow(ctx, getBankFeedEvent, id)
+type GetBankFeedEventParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) GetBankFeedEvent(ctx context.Context, arg GetBankFeedEventParams) (BankFeedEvent, error) {
+	row := q.db.QueryRow(ctx, getBankFeedEvent, arg.ID, arg.CompanyID)
 	var i BankFeedEvent
 	err := row.Scan(
 		&i.ID,
@@ -263,8 +540,26 @@ func (q *Queries) GetBankFeedEvent(ctx context.Context, id int64) (BankFeedEvent
 	return i, err
 }
 
+const lastDayOfFiles = `-- name: LastDayOfFiles :one
+SELECT COALESCE(MAX(t.date), '-infinity')::date FROM bank_transactions t JOIN statement_import_runs r ON r.id = t.import_run_id
+WHERE t.bank_account_id = $1 AND r.company_id = $2 AND r.filename NOT LIKE 'feed\_sync\_run\_%'
+`
+
+type LastDayOfFilesParams struct {
+	BankAccountID int64 `json:"bank_account_id"`
+	CompanyID     int64 `json:"company_id"`
+}
+
+// The last day for which a bank account has rows of a file. The bank may name them otherwise than the file.
+func (q *Queries) LastDayOfFiles(ctx context.Context, arg LastDayOfFilesParams) (pgtype.Date, error) {
+	row := q.db.QueryRow(ctx, lastDayOfFiles, arg.BankAccountID, arg.CompanyID)
+	var column_1 pgtype.Date
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listBankConnectionAccounts = `-- name: ListBankConnectionAccounts :many
-SELECT id, connection_id, bank_account_id, external_account_id, cursor, last_synced_at, created_at, updated_at FROM bank_connection_accounts WHERE connection_id = $1
+SELECT id, connection_id, bank_account_id, external_account_id, cursor, last_synced_at, created_at, updated_at, starts_on FROM bank_connection_accounts WHERE connection_id = $1 ORDER BY id
 `
 
 func (q *Queries) ListBankConnectionAccounts(ctx context.Context, connectionID int64) ([]BankConnectionAccount, error) {
@@ -285,6 +580,7 @@ func (q *Queries) ListBankConnectionAccounts(ctx context.Context, connectionID i
 			&i.LastSyncedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.StartsOn,
 		); err != nil {
 			return nil, err
 		}
@@ -345,9 +641,14 @@ LEFT JOIN latest ON latest.connection_id = bc.id
 WHERE fas.bank_feed_auto_sync_enabled
   AND bc.status = 'ACTIVE'
   AND (bc.consent_expires_at IS NULL OR bc.consent_expires_at > NOW())
+  AND EXISTS (SELECT 1 FROM bank_connection_accounts a WHERE a.connection_id = bc.id)
+  AND NOT EXISTS (SELECT 1 FROM connector_connections k WHERE k.id::text = bc.connection_ref AND k.company_id = bc.company_id AND k.status = 'disabled')
   AND (
       latest.connection_id IS NULL
-      OR latest.status = 'FAILED'
+      OR (
+          latest.status = 'FAILED'
+          AND COALESCE(latest.completed_at, latest.started_at) <= NOW() - INTERVAL '1 hour'
+      )
       OR (
           latest.status = 'PENDING'
           AND latest.started_at <= NOW() - INTERVAL '15 minutes'
@@ -367,7 +668,8 @@ type ListDueBankFeedConnectionsRow struct {
 }
 
 // The scheduler runs at a fixed cadence, while each company controls its own
-// sync interval. A failed run is eligible for recovery on the next scan;
+// sync interval. A failed run is repeated after an hour, so that a bank does not
+// lock keys that it refuses;
 // an abandoned PENDING run is recoverable after the same 15-minute lease
 // window used by the connection sync task. Consent and status are checked in
 // SQL so a queued scanner task cannot broaden into disconnected or expired
@@ -392,6 +694,44 @@ func (q *Queries) ListDueBankFeedConnections(ctx context.Context) ([]ListDueBank
 	return items, nil
 }
 
+const openBankFeed = `-- name: OpenBankFeed :one
+INSERT INTO bank_connections (company_id, provider_id, connection_ref)
+SELECT k.company_id, k.provider, k.id::text FROM connector_connections k
+WHERE k.id = $1::bigint AND k.company_id = $2::bigint AND k.provider = ANY($3::text[]) AND k.status <> 'disabled'
+ON CONFLICT (company_id, provider_id, connection_ref) DO UPDATE SET updated_at = NOW()
+RETURNING id
+`
+
+type OpenBankFeedParams struct {
+	ConnectionID int64    `json:"connection_id"`
+	CompanyID    int64    `json:"company_id"`
+	Providers    []string `json:"providers"`
+}
+
+func (q *Queries) OpenBankFeed(ctx context.Context, arg OpenBankFeedParams) (int64, error) {
+	row := q.db.QueryRow(ctx, openBankFeed, arg.ConnectionID, arg.CompanyID, arg.Providers)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const removeBankFeedAccount = `-- name: RemoveBankFeedAccount :one
+DELETE FROM bank_connection_accounts a USING bank_connections c
+WHERE a.id = $1 AND c.id = a.connection_id AND c.company_id = $2 RETURNING a.bank_account_id
+`
+
+type RemoveBankFeedAccountParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) RemoveBankFeedAccount(ctx context.Context, arg RemoveBankFeedAccountParams) (int64, error) {
+	row := q.db.QueryRow(ctx, removeBankFeedAccount, arg.ID, arg.CompanyID)
+	var bank_account_id int64
+	err := row.Scan(&bank_account_id)
+	return bank_account_id, err
+}
+
 const updateBankConnectionAccountCursor = `-- name: UpdateBankConnectionAccountCursor :exec
 UPDATE bank_connection_accounts SET cursor = $2, last_synced_at = NOW(), updated_at = NOW() WHERE id = $1
 `
@@ -406,7 +746,7 @@ func (q *Queries) UpdateBankConnectionAccountCursor(ctx context.Context, arg Upd
 	return err
 }
 
-const updateBankConnectionStatus = `-- name: UpdateBankConnectionStatus :exec
+const updateBankConnectionStatus = `-- name: UpdateBankConnectionStatus :execrows
 UPDATE bank_connections SET status = $2, health_status = $3, error_details = $4, updated_at = NOW() WHERE id = $1 AND company_id = $5
 `
 
@@ -418,34 +758,47 @@ type UpdateBankConnectionStatusParams struct {
 	CompanyID    int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateBankConnectionStatus(ctx context.Context, arg UpdateBankConnectionStatusParams) error {
-	_, err := q.db.Exec(ctx, updateBankConnectionStatus,
+func (q *Queries) UpdateBankConnectionStatus(ctx context.Context, arg UpdateBankConnectionStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateBankConnectionStatus,
 		arg.ID,
 		arg.Status,
 		arg.HealthStatus,
 		arg.ErrorDetails,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateBankFeedEventStatus = `-- name: UpdateBankFeedEventStatus :exec
-UPDATE bank_feed_events SET status = $2, error_details = $3, updated_at = NOW() WHERE id = $1
+const updateBankFeedEventStatus = `-- name: UpdateBankFeedEventStatus :execrows
+UPDATE bank_feed_events e SET status = $1, error_details = $2, updated_at = NOW()
+FROM bank_connections b WHERE e.id = $3 AND b.id = e.connection_id AND b.company_id = $4
 `
 
 type UpdateBankFeedEventStatusParams struct {
-	ID           int64       `json:"id"`
 	Status       string      `json:"status"`
 	ErrorDetails pgtype.Text `json:"error_details"`
+	ID           int64       `json:"id"`
+	CompanyID    int64       `json:"company_id"`
 }
 
-func (q *Queries) UpdateBankFeedEventStatus(ctx context.Context, arg UpdateBankFeedEventStatusParams) error {
-	_, err := q.db.Exec(ctx, updateBankFeedEventStatus, arg.ID, arg.Status, arg.ErrorDetails)
-	return err
+func (q *Queries) UpdateBankFeedEventStatus(ctx context.Context, arg UpdateBankFeedEventStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateBankFeedEventStatus,
+		arg.Status,
+		arg.ErrorDetails,
+		arg.ID,
+		arg.CompanyID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateBankFeedSyncRun = `-- name: UpdateBankFeedSyncRun :exec
-UPDATE bank_feed_sync_runs SET status = $2, completed_at = $3, error_details = $4 WHERE id = $1
+UPDATE bank_feed_sync_runs SET status = $2, completed_at = $3, error_details = $4, new_rows = $5 WHERE id = $1
 `
 
 type UpdateBankFeedSyncRunParams struct {
@@ -453,6 +806,7 @@ type UpdateBankFeedSyncRunParams struct {
 	Status       string             `json:"status"`
 	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
 	ErrorDetails pgtype.Text        `json:"error_details"`
+	NewRows      int32              `json:"new_rows"`
 }
 
 func (q *Queries) UpdateBankFeedSyncRun(ctx context.Context, arg UpdateBankFeedSyncRunParams) error {
@@ -461,6 +815,7 @@ func (q *Queries) UpdateBankFeedSyncRun(ctx context.Context, arg UpdateBankFeedS
 		arg.Status,
 		arg.CompletedAt,
 		arg.ErrorDetails,
+		arg.NewRows,
 	)
 	return err
 }

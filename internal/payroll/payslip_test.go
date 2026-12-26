@@ -20,8 +20,15 @@ type payslipStoreFake struct {
 	marks     int
 }
 
-func (s *payslipStoreFake) DeliverPayslipOnce(ctx context.Context, id int64, deliver func(context.Context, PayslipRecord) error) (bool, error) {
+func (s *payslipStoreFake) CompanyOfPayslip(context.Context, int64) (int64, error) {
 	if !s.exists {
+		return 0, ErrPayslipNotFound
+	}
+	return 7, nil
+}
+
+func (s *payslipStoreFake) DeliverPayslipOnce(ctx context.Context, companyID, id int64, deliver func(context.Context, PayslipRecord) error) (bool, error) {
+	if !s.exists || companyID != 7 {
 		return false, ErrPayslipNotFound
 	}
 	if s.delivered || s.locked {
@@ -69,7 +76,7 @@ func (m *mailerFake) SendEmail(_ context.Context, to, subject, body string, a *s
 func TestPayslipWorkerRendersAndEmailsPDF(t *testing.T) {
 	store := &payslipStoreFake{exists: true}
 	mail := &mailerFake{}
-	err := NewPayslipProcessor(store, &rendererFake{}, mail).DeliverPayslip(context.Background(), 5)
+	err := NewPayslipProcessor(store, &rendererFake{}, mail).DeliverPayslip(context.Background(), 7, 5)
 	require.NoError(t, err)
 	require.Equal(t, "ayu@example.com", mail.to)
 	require.Equal(t, "application/pdf", mail.attachment.ContentType)
@@ -108,7 +115,7 @@ func TestDeliverPayslipIdempotency(t *testing.T) {
 			store := tc.store
 			renderer := &rendererFake{err: tc.renderErr}
 			mail := &mailerFake{err: tc.sendErr}
-			err := NewPayslipProcessor(&store, renderer, mail).DeliverPayslip(context.Background(), 5)
+			err := NewPayslipProcessor(&store, renderer, mail).DeliverPayslip(context.Background(), 7, 5)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				require.Zero(t, store.marks, "no mark on error")
@@ -123,6 +130,6 @@ func TestDeliverPayslipIdempotency(t *testing.T) {
 }
 
 func TestDeliverPayslipRequiresConfiguration(t *testing.T) {
-	require.ErrorIs(t, NewPayslipProcessor(nil, &rendererFake{}, &mailerFake{}).DeliverPayslip(context.Background(), 5), ErrConfiguration)
-	require.ErrorIs(t, NewPayslipProcessor(&payslipStoreFake{exists: true}, &rendererFake{}, nil).DeliverPayslip(context.Background(), 5), ErrConfiguration)
+	require.ErrorIs(t, NewPayslipProcessor(nil, &rendererFake{}, &mailerFake{}).DeliverPayslip(context.Background(), 7, 5), ErrConfiguration)
+	require.ErrorIs(t, NewPayslipProcessor(&payslipStoreFake{exists: true}, &rendererFake{}, nil).DeliverPayslip(context.Background(), 7, 5), ErrConfiguration)
 }

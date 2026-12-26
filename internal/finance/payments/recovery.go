@@ -24,6 +24,7 @@ const (
 	PaymentRecoveryIssueAmbiguous        PaymentRecoveryIssue = "AMBIGUOUS"
 	PaymentRecoveryIssuePartial          PaymentRecoveryIssue = "PARTIAL_SETTLEMENT"
 	PaymentRecoveryIssueFailed           PaymentRecoveryIssue = "FAILED"
+	PaymentRecoveryIssueWaiting          PaymentRecoveryIssue = "WAITING"
 	PaymentRecoveryIssueUnappliedEffects PaymentRecoveryIssue = "UNAPPLIED_EFFECTS"
 	PaymentRecoveryIssueUnmatched        PaymentRecoveryIssue = "UNMATCHED_SETTLEMENT"
 	PaymentRecoveryIssueDeadLetter       PaymentRecoveryIssue = "DEAD_LETTER"
@@ -101,15 +102,18 @@ WITH unresolved AS (
         CASE
             WHEN e.state = 'AMBIGUOUS' THEN 'AMBIGUOUS'
             WHEN e.state = 'FAILED' THEN 'FAILED'
+            WHEN e.state = 'SUBMITTED' THEN 'WAITING'
             ELSE 'PARTIAL_SETTLEMENT'
         END AS issue,
         CASE
             WHEN e.state = 'AMBIGUOUS' THEN 'Provider outcome is unresolved; lookup is required before any replay.'
             WHEN e.state = 'FAILED' THEN 'Payment execution failed and requires operator review.'
+            WHEN e.state = 'SUBMITTED' THEN 'The provider has not paid for three days; it may wait for an approval in the portal of the provider.'
             ELSE 'Payment execution remains partially settled and requires follow-up.'
         END AS details
     FROM payment_executions e
-    WHERE e.state IN ('AMBIGUOUS', 'FAILED', 'PARTIALLY_SETTLED')
+    WHERE (e.state IN ('AMBIGUOUS', 'FAILED', 'PARTIALLY_SETTLED') OR e.state = 'SUBMITTED' AND e.updated_at < NOW() - INTERVAL '3 days')
+      AND (e.state <> 'AMBIGUOUS' OR e.updated_at < NOW() - INTERVAL '2 minutes') -- it may just be on its way out
 
     UNION ALL
 
@@ -489,6 +493,8 @@ func financeRecoveryMessage(recipientID int64, item PaymentRecoveryCase) notific
 		title = "Finance payment is partially settled"
 	case PaymentRecoveryIssueFailed:
 		title = "Finance payment execution failed"
+	case PaymentRecoveryIssueWaiting:
+		title = "Finance payment is waiting at the provider"
 	case PaymentRecoveryIssueUnappliedEffects:
 		title = "Finance settlement effects require review"
 	case PaymentRecoveryIssueUnmatched:
@@ -497,13 +503,18 @@ func financeRecoveryMessage(recipientID int64, item PaymentRecoveryCase) notific
 		title = "Finance payment worker recovery required"
 	}
 	body := fmt.Sprintf("Payment %s (%s) is in %s. %s", item.InstructionID, item.Issue, item.State, item.Details)
+	page := "/finance/treasury/operations"
+	var batch, line int64
+	if n, _ := fmt.Sscanf(item.InstructionID, "treasury-batch-%d-item-%d", &batch, &line); n == 2 {
+		page = fmt.Sprintf("/finance/treasury/batches/%d", batch)
+	}
 	return notifications.Message{
 		RecipientID: recipientID,
 		DedupeKey:   item.Key(),
 		Type:        notifications.TypeFinancePaymentRecovery,
 		Title:       title,
 		Body:        body,
-		URL:         shared.InCompany("/finance/treasury/operations", item.CompanyID),
+		URL:         shared.InCompany(page, item.CompanyID),
 	}
 }
 

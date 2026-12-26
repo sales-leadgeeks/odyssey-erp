@@ -20,14 +20,14 @@ func NewInvoicingAdapter(pool *pgxpool.Pool) *InvoicingAdapter {
 	return &InvoicingAdapter{pool: pool}
 }
 
-func (a *InvoicingAdapter) GetReturnForCreditNote(ctx context.Context, id int64) (*ar.ReturnDeliveryInfo, error) {
+func (a *InvoicingAdapter) GetReturnForCreditNote(ctx context.Context, companyID, id int64) (*ar.ReturnDeliveryInfo, error) {
 	const headerSQL = `
 		SELECT id, company_id, original_delivery_order_id, customer_id, status
-		FROM return_delivery_orders WHERE id = $1`
+		FROM return_delivery_orders WHERE id = $1 AND company_id = $2`
 	info := ar.ReturnDeliveryInfo{}
-	if err := a.pool.QueryRow(ctx, headerSQL, id).Scan(&info.ID, &info.CompanyID, &info.OriginalDeliveryOrderID, &info.CustomerID, &info.Status); err != nil {
+	if err := a.pool.QueryRow(ctx, headerSQL, id, companyID).Scan(&info.ID, &info.CompanyID, &info.OriginalDeliveryOrderID, &info.CustomerID, &info.Status); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, errors.New("return delivery order not found")
+			return nil, ar.ErrReturnNotFound
 		}
 		return nil, err
 	}
@@ -58,19 +58,19 @@ func (a *InvoicingAdapter) GetReturnForCreditNote(ctx context.Context, id int64)
 	return &info, nil
 }
 
-func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, id int64) (*ar.DeliveryOrderInfo, error) {
+func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, companyID, id int64) (*ar.DeliveryOrderInfo, error) {
 	const headerSQL = `
 		SELECT d.id, d.company_id, d.doc_number, d.customer_id, c.name, d.sales_order_id,
 		       d.warehouse_id, d.status, so.currency
 		FROM delivery_orders d
 		INNER JOIN customers c ON c.id = d.customer_id
 		INNER JOIN sales_orders so ON so.id = d.sales_order_id
-		WHERE d.id = $1
+		WHERE d.id = $1 AND d.company_id = $2
 	`
 
 	var status string
 	info := ar.DeliveryOrderInfo{}
-	if err := a.pool.QueryRow(ctx, headerSQL, id).Scan(
+	if err := a.pool.QueryRow(ctx, headerSQL, id, companyID).Scan(
 		&info.ID,
 		&info.CompanyID,
 		&info.DocNumber,
@@ -82,7 +82,7 @@ func (a *InvoicingAdapter) GetDeliveryOrderForInvoicing(ctx context.Context, id 
 		&info.Currency,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, errors.New("delivery order not found")
+			return nil, ar.ErrDeliveryOrderNotFound
 		}
 		return nil, err
 	}

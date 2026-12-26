@@ -40,13 +40,22 @@
         {{ end }}
         <section class="card" aria-labelledby="equipment">
             <h2 class="card__title" id="equipment">Alat uji otomatis / Automated test equipment</h2>
-            <p class="mt-4">Alat mengirim hasilnya sebagai JSON ke <code>/qms/ate/results</code> dengan nomor alat ini. / Equipment sends its results as JSON to <code>/qms/ate/results</code> with this number.</p>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="equipment">
                 <thead><tr><th>No.</th><th>Nama / Name</th><th>Alamat / Address</th><th class="text-right">Uji dalam 30 hari / Tests in 30 days</th><th class="text-right">Gagal / Failed</th><th>Terakhir / Latest</th></tr></thead>
                 <tbody>{{ range .Data.Equipment }}<tr><td>{{ .ID }}</td><td data-verbatim>{{ .Name }}</td><td data-verbatim>{{ or .Address "—" }}{{ with .Protocol }} · {{ . }}{{ end }}</td><td class="text-right">{{ .Tests }}</td><td class="text-right">{{ .Failed }}</td><td data-verbatim>{{ if .LastSerial }}{{ .LastSerial }} · {{ .LastResult }} · {{ formatDateTime .LastTest }}{{ else }}—{{ end }}</td></tr>
                 {{ else }}<tr><td colspan="6" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
-            {{ if $specifies }}<form method="post" action="/qms/measurements/equipment" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="name" maxlength="150" required placeholder="Nama / Name" aria-label="Nama / Name"><input class="form-input" name="address" maxlength="50" placeholder="Alamat / Address" aria-label="Alamat / Address"><input class="form-input" name="protocol" maxlength="50" placeholder="Protokol / Protocol" aria-label="Protokol / Protocol"><button type="submit" class="btn btn--secondary btn--sm">Daftarkan / Register</button></form>{{ end }}
+            {{ if $specifies }}<form method="post" action="/qms/measurements/equipment" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="name" maxlength="150" required placeholder="Nama / Name" aria-label="Nama / Name"><input class="form-input" name="address" maxlength="50" placeholder="Alamat / Address" aria-label="Alamat / Address"><input class="form-input" name="protocol" maxlength="50" placeholder="Protokol / Protocol" aria-label="Protokol / Protocol"><button type="submit" class="btn btn--secondary btn--sm">Daftarkan / Register</button></form>
+            <h3 class="card__title mt-4">Yang dikirim alat uji / What test equipment sends</h3>
+            <p class="mt-4">Hasil uji dengan nomor alatnya, dan kunci API yang memiliki lingkup qms.results.write: / Results with the number of the equipment, and an API key that has the scope qms.results.write:</p>
+            <pre class="mt-4" data-verbatim>POST /api/v1/qms/results
+X-API-Key: odk_...
+Content-Type: application/json
+
+{"results": [
+  {"equipment": {{ if .Data.Equipment }}{{ (index .Data.Equipment 0).ID }}{{ else }}1{{ end }}, "key": "000123", "at": "{{ now.Format "2006-01-02T15:04:05Z07:00" }}", "serial": "SN-1", "test": "FINAL", "pass": true}
+]}</pre>
+            {{ template "partials/ui/device_rules.html" . }}{{ end }}
         </section>
         <section class="card" aria-labelledby="laboratory">
             <h2 class="card__title" id="laboratory">Sampel laboratorium / Laboratory samples</h2>

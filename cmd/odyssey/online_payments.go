@@ -57,7 +57,7 @@ func (o onlinePayments) Of(ctx context.Context, companyID, invoiceID int64) ([]a
 func (o onlinePayments) Start(ctx context.Context, companyID, wayID int64, invoice *ar.ARInvoiceWithDetails) (string, error) {
 	// Between the notice of the provider and the booking the invoice still looks unpaid.
 	var paid bool
-	if err := o.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_intents i WHERE i.company_id=$1 AND i.source_type=$2 AND i.source_id=$3 AND i.status IN ('AUTHORIZED','CAPTURED','SETTLED')
+	if err := o.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_intents i WHERE i.company_id=$1 AND i.source_type=$2 AND i.source_id=$3 AND i.status IN ('AUTHORIZED','CAPTURED','SETTLED','PARTIALLY_REFUNDED','DISPUTED')
 		AND NOT EXISTS (SELECT 1 FROM ar_payments p WHERE p.company_id=$1 AND starts_with(p.number,'PAY-ONL-'||i.provider_reference)))`, companyID, ar.OnlineSource, invoice.ID).Scan(&paid); err != nil {
 		return "", err
 	}

@@ -18,13 +18,17 @@ type CatalogEntry struct {
 }
 
 // Catalog is the fixed list of integrations the settings page offers.
-// Adapters registered without a catalog entry (awss3, midtransiris) are
-// intentionally not offered here.
+// Adapters registered without a catalog entry (awss3) are intentionally
+// not offered here.
 var Catalog = []CatalogEntry{
 	{Key: "midtrans", Provider: "Midtrans", Type: "payment", Icon: "credit-card", Description: "Customers pay invoices in rupiah.", Callbacks: true,
 		Secret: `{"server_key": "…", "is_prod": true}`},
 	{Key: "stripe", Provider: "Stripe", Type: "payment", Icon: "credit-card", Description: "Customers pay invoices by card.", Callbacks: true,
 		Secret: `{"api_key": "sk_live_…", "webhook_secret": "whsec_…"}`},
+	{Key: "midtrans_iris", Provider: "Midtrans Payouts (Iris)", Type: "payout", Icon: "banknote", Description: "Pay suppliers in rupiah from payment batches.",
+		Secret: `{"api_key": "IRIS-…", "is_prod": true}`},
+	{Key: "snap_bank", Provider: "Bank (SNAP BI)", Type: "bank", Icon: "landmark", Description: "Fetch the transactions of bank accounts from any bank that offers the bank statement of the national standard.",
+		Secret: `{"base_url": "https://…", "client_key": "…", "client_secret": "…", "private_key": "-----BEGIN PRIVATE KEY-----\n…", "partner_id": "…", "channel_id": "…"}`},
 	{Key: "mockpay", Provider: "MockPay", Type: "payment", Icon: "banknote", Description: "Test payment gateway for sandbox environments.", Callbacks: true},
 	{Key: "shopify", Provider: "Shopify", Type: "marketplace", Icon: "shopping-bag", Description: "Sync products, orders, and customers.", Callbacks: true,
 		Secret: `{"shop_url": "https://….myshopify.com", "access_token": "…", "webhook_secret": "…"}`},

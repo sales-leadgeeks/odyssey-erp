@@ -76,17 +76,17 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, version`, rfq.CompanyID, r
 	return rfq, err
 }
 
-func (r *SourcingRepository) GetRFQ(ctx context.Context, id int64) (RFQ, error) {
+func (r *SourcingRepository) GetRFQ(ctx context.Context, companyID, id int64) (RFQ, error) {
 	var rfq RFQ
-	err := r.pool.QueryRow(ctx, `SELECT id, company_id, number, status, currency, response_due_at, commercial_terms, price_weight, lead_time_weight, terms_weight, supplier_rating_weight, created_by, version FROM rfqs WHERE id=$1`, id).Scan(&rfq.ID, &rfq.CompanyID, &rfq.Number, &rfq.Status, &rfq.Currency, &rfq.ResponseDueAt, &rfq.CommercialTerms, &rfq.Weights.Price, &rfq.Weights.LeadTime, &rfq.Weights.Terms, &rfq.Weights.SupplierRating, &rfq.CreatedBy, &rfq.Version)
+	err := r.pool.QueryRow(ctx, `SELECT id, company_id, number, status, currency, response_due_at, commercial_terms, price_weight, lead_time_weight, terms_weight, supplier_rating_weight, created_by, version FROM rfqs WHERE id=$1 AND company_id=$2`, id, companyID).Scan(&rfq.ID, &rfq.CompanyID, &rfq.Number, &rfq.Status, &rfq.Currency, &rfq.ResponseDueAt, &rfq.CommercialTerms, &rfq.Weights.Price, &rfq.Weights.LeadTime, &rfq.Weights.Terms, &rfq.Weights.SupplierRating, &rfq.CreatedBy, &rfq.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RFQ{}, ErrNotFound
 	}
 	return rfq, err
 }
 
-func (r *SourcingRepository) UpdateRFQStatus(ctx context.Context, id int64, from, to RFQStatus) error {
-	command, err := r.pool.Exec(ctx, `UPDATE rfqs SET status=$3, version=version+1, issued_at=CASE WHEN $3='ISSUED' THEN NOW() ELSE issued_at END, closed_at=CASE WHEN $3='CLOSED' THEN NOW() ELSE closed_at END, awarded_at=CASE WHEN $3='AWARDED' THEN NOW() ELSE awarded_at END, updated_at=NOW() WHERE id=$1 AND status=$2`, id, from, to)
+func (r *SourcingRepository) UpdateRFQStatus(ctx context.Context, companyID, id int64, from, to RFQStatus) error {
+	command, err := r.pool.Exec(ctx, `UPDATE rfqs SET status=$3, version=version+1, issued_at=CASE WHEN $3='ISSUED' THEN NOW() ELSE issued_at END, closed_at=CASE WHEN $3='CLOSED' THEN NOW() ELSE closed_at END, awarded_at=CASE WHEN $3='AWARDED' THEN NOW() ELSE awarded_at END, updated_at=NOW() WHERE id=$1 AND company_id=$4 AND status=$2`, id, from, to, companyID)
 	if err != nil {
 		return err
 	}
@@ -122,11 +122,10 @@ func (r *SourcingRepository) CreateBid(ctx context.Context, input CreateBidInput
 	var id int64
 	err := r.withTx(ctx, func(tx pgx.Tx) error {
 		var rfqStatus RFQStatus
-		var companyID int64
-		if err := tx.QueryRow(ctx, `SELECT status, company_id FROM rfqs WHERE id=$1 FOR SHARE`, input.RFQID).Scan(&rfqStatus, &companyID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT status FROM rfqs WHERE id=$1 AND company_id=$2 FOR SHARE`, input.RFQID, input.CompanyID).Scan(&rfqStatus); err != nil {
 			return err
 		}
-		if rfqStatus != RFQStatusIssued || companyID != input.CompanyID {
+		if rfqStatus != RFQStatusIssued {
 			return ErrInvalidState
 		}
 		var invited bool
@@ -159,8 +158,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, id, line.RFQLineID, li
 	return id, err
 }
 
-func (r *SourcingRepository) UpdateBidStatus(ctx context.Context, bidID int64, from, to BidStatus) error {
-	command, err := r.pool.Exec(ctx, `UPDATE rfq_bids SET status=$3, submitted_at=CASE WHEN $3='SUBMITTED' THEN NOW() ELSE submitted_at END, version=version+1, updated_at=NOW() WHERE id=$1 AND status=$2`, bidID, from, to)
+func (r *SourcingRepository) UpdateBidStatus(ctx context.Context, companyID, bidID int64, from, to BidStatus) error {
+	command, err := r.pool.Exec(ctx, `UPDATE rfq_bids SET status=$3, submitted_at=CASE WHEN $3='SUBMITTED' THEN NOW() ELSE submitted_at END, version=version+1, updated_at=NOW() WHERE id=$1 AND company_id=$4 AND status=$2`, bidID, from, to, companyID)
 	if err != nil {
 		return err
 	}
@@ -170,12 +169,12 @@ func (r *SourcingRepository) UpdateBidStatus(ctx context.Context, bidID int64, f
 	return nil
 }
 
-func (r *SourcingRepository) ComparisonCandidates(ctx context.Context, rfqID int64) ([]comparisonCandidate, error) {
+func (r *SourcingRepository) ComparisonCandidates(ctx context.Context, companyID, rfqID int64) ([]comparisonCandidate, error) {
 	rows, err := r.pool.Query(ctx, `SELECT l.rfq_line_id, b.id, l.id, b.supplier_id,
        ((l.quantity*l.unit_price_base)+l.tax_amount_base+l.freight_amount_base)::text,
        l.lead_time_days, l.commercial_score, l.supplier_rating_score
 FROM rfq_bid_lines l JOIN rfq_bids b ON b.id=l.bid_id
-WHERE b.rfq_id=$1 AND b.status='SUBMITTED' ORDER BY l.rfq_line_id, b.id`, rfqID)
+WHERE b.rfq_id=$1 AND b.company_id=$2 AND b.status='SUBMITTED' ORDER BY l.rfq_line_id, b.id`, rfqID, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -248,23 +247,23 @@ SELECT $1, $2, bl.id, b.supplier_id, $3, bl.unit_price, bl.tax_amount, bl.freigh
 
 // SubmitAward moves a draft award on together with what submit does on the same
 // transaction.
-func (r *SourcingRepository) SubmitAward(ctx context.Context, id int64, submit func(pgx.Tx) error) error {
+func (r *SourcingRepository) SubmitAward(ctx context.Context, companyID, id int64, submit func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if err := moveAward(ctx, tx, id, AwardStatusDraft, AwardStatusApproval, 0); err != nil {
+		if err := moveAward(ctx, tx, companyID, id, AwardStatusDraft, AwardStatusApproval, 0); err != nil {
 			return err
 		}
 		return submit(tx)
 	})
 }
 
-func (r *SourcingRepository) UpdateAwardStatus(ctx context.Context, id int64, from, to AwardStatus, actorID int64) error {
-	return moveAward(ctx, r.pool, id, from, to, actorID)
+func (r *SourcingRepository) UpdateAwardStatus(ctx context.Context, companyID, id int64, from, to AwardStatus, actorID int64) error {
+	return moveAward(ctx, r.pool, companyID, id, from, to, actorID)
 }
 
 func moveAward(ctx context.Context, db interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}, id int64, from, to AwardStatus, actorID int64) error {
-	command, err := db.Exec(ctx, `UPDATE rfq_awards SET status=$3, approved_by=CASE WHEN $3='APPROVED' THEN $4 ELSE approved_by END, approved_at=CASE WHEN $3='APPROVED' THEN NOW() ELSE approved_at END, version=version+1, updated_at=NOW() WHERE id=$1 AND status=$2`, id, from, to, actorID)
+}, companyID, id int64, from, to AwardStatus, actorID int64) error {
+	command, err := db.Exec(ctx, `UPDATE rfq_awards SET status=$3, approved_by=CASE WHEN $3='APPROVED' THEN $4 ELSE approved_by END, approved_at=CASE WHEN $3='APPROVED' THEN NOW() ELSE approved_at END, version=version+1, updated_at=NOW() WHERE id=$1 AND company_id=$5 AND status=$2`, id, from, to, actorID, companyID)
 	if err != nil {
 		return err
 	}
@@ -274,22 +273,22 @@ func moveAward(ctx context.Context, db interface {
 	return nil
 }
 
-func (r *SourcingRepository) GetAward(ctx context.Context, id int64) (Award, error) {
+func (r *SourcingRepository) GetAward(ctx context.Context, companyID, id int64) (Award, error) {
 	var award Award
-	err := r.pool.QueryRow(ctx, `SELECT id, rfq_id, company_id, expected_warehouse_id, status, note, created_by, version FROM rfq_awards WHERE id=$1`, id).Scan(&award.ID, &award.RFQID, &award.CompanyID, &award.ExpectedWarehouseID, &award.Status, &award.Note, &award.CreatedBy, &award.Version)
+	err := r.pool.QueryRow(ctx, `SELECT id, rfq_id, company_id, expected_warehouse_id, status, note, created_by, version FROM rfq_awards WHERE id=$1 AND company_id=$2`, id, companyID).Scan(&award.ID, &award.RFQID, &award.CompanyID, &award.ExpectedWarehouseID, &award.Status, &award.Note, &award.CreatedBy, &award.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Award{}, ErrNotFound
 	}
 	return award, err
 }
 
-func (r *SourcingRepository) GenerateAwardPOs(ctx context.Context, awardID int64) error {
+func (r *SourcingRepository) GenerateAwardPOs(ctx context.Context, companyID, awardID int64) error {
 	// READ COMMITTED: the award is locked first, and the document numbers wait
 	// for other orders under way.
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		var companyID, warehouseID, rfqID int64
+		var warehouseID, rfqID int64
 		var status AwardStatus
-		if err := tx.QueryRow(ctx, `SELECT company_id, expected_warehouse_id, rfq_id, status FROM rfq_awards WHERE id=$1 FOR UPDATE`, awardID).Scan(&companyID, &warehouseID, &rfqID, &status); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT expected_warehouse_id, rfq_id, status FROM rfq_awards WHERE id=$1 AND company_id=$2 FOR UPDATE`, awardID, companyID).Scan(&warehouseID, &rfqID, &status); err != nil {
 			return err
 		}
 		if status != AwardStatusApproved {

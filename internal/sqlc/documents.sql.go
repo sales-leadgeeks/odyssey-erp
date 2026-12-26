@@ -16,12 +16,17 @@ const areAllReviewStepsApproved = `-- name: AreAllReviewStepsApproved :one
 SELECT NOT EXISTS (
     SELECT 1
     FROM document_review_steps
-    WHERE document_version_id = $1 AND status != 'APPROVED'
+    WHERE document_version_id = $1 AND company_id = $2 AND status != 'APPROVED'
 )
 `
 
-func (q *Queries) AreAllReviewStepsApproved(ctx context.Context, documentVersionID int64) (bool, error) {
-	row := q.db.QueryRow(ctx, areAllReviewStepsApproved, documentVersionID)
+type AreAllReviewStepsApprovedParams struct {
+	DocumentVersionID int64 `json:"document_version_id"`
+	CompanyID         int64 `json:"company_id"`
+}
+
+func (q *Queries) AreAllReviewStepsApproved(ctx context.Context, arg AreAllReviewStepsApprovedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, areAllReviewStepsApproved, arg.DocumentVersionID, arg.CompanyID)
 	var not_exists bool
 	err := row.Scan(&not_exists)
 	return not_exists, err
@@ -42,9 +47,16 @@ func (q *Queries) CompanyOfOCRJob(ctx context.Context, id int64) (int64, error) 
 const consumeDocumentSignatureChallenge = `-- name: ConsumeDocumentSignatureChallenge :one
 UPDATE document_signature_challenges
 SET used = TRUE
-WHERE challenge_id = $1 AND used = FALSE AND expiry > NOW()
+WHERE challenge_id = $1 AND company_id = $2 AND document_version_id = $3 AND signer_id = $4 AND used = FALSE AND expiry > NOW()
 RETURNING challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry, used, created_at
 `
+
+type ConsumeDocumentSignatureChallengeParams struct {
+	ChallengeID       pgtype.UUID `json:"challenge_id"`
+	CompanyID         int64       `json:"company_id"`
+	DocumentVersionID int64       `json:"document_version_id"`
+	SignerID          int64       `json:"signer_id"`
+}
 
 type ConsumeDocumentSignatureChallengeRow struct {
 	ChallengeID       pgtype.UUID        `json:"challenge_id"`
@@ -59,9 +71,15 @@ type ConsumeDocumentSignatureChallengeRow struct {
 }
 
 // Atomically marks an unused, unexpired challenge as used. No row means the
-// challenge is unknown, already used or expired.
-func (q *Queries) ConsumeDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (ConsumeDocumentSignatureChallengeRow, error) {
-	row := q.db.QueryRow(ctx, consumeDocumentSignatureChallenge, challengeID)
+// challenge is unknown, already used or expired, or was issued for another
+// signature.
+func (q *Queries) ConsumeDocumentSignatureChallenge(ctx context.Context, arg ConsumeDocumentSignatureChallengeParams) (ConsumeDocumentSignatureChallengeRow, error) {
+	row := q.db.QueryRow(ctx, consumeDocumentSignatureChallenge,
+		arg.ChallengeID,
+		arg.CompanyID,
+		arg.DocumentVersionID,
+		arg.SignerID,
+	)
 	var i ConsumeDocumentSignatureChallengeRow
 	err := row.Scan(
 		&i.ChallengeID,
@@ -178,7 +196,7 @@ func (q *Queries) CreateDocumentOCRJob(ctx context.Context, arg CreateDocumentOC
 	return id, err
 }
 
-const deleteDocument = `-- name: DeleteDocument :exec
+const deleteDocument = `-- name: DeleteDocument :execrows
 UPDATE documents
 SET status = 'ARCHIVED', updated_at = NOW()
 WHERE id = $1 AND company_id = $2
@@ -189,12 +207,15 @@ type DeleteDocumentParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) DeleteDocument(ctx context.Context, arg DeleteDocumentParams) error {
-	_, err := q.db.Exec(ctx, deleteDocument, arg.ID, arg.CompanyID)
-	return err
+func (q *Queries) DeleteDocument(ctx context.Context, arg DeleteDocumentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDocument, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const deleteDocumentLink = `-- name: DeleteDocumentLink :exec
+const deleteDocumentLink = `-- name: DeleteDocumentLink :execrows
 DELETE FROM document_links WHERE id = $1 AND company_id = $2
 `
 
@@ -203,9 +224,12 @@ type DeleteDocumentLinkParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) DeleteDocumentLink(ctx context.Context, arg DeleteDocumentLinkParams) error {
-	_, err := q.db.Exec(ctx, deleteDocumentLink, arg.ID, arg.CompanyID)
-	return err
+func (q *Queries) DeleteDocumentLink(ctx context.Context, arg DeleteDocumentLinkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDocumentLink, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteStorageBlob = `-- name: DeleteStorageBlob :exec
@@ -476,8 +500,13 @@ func (q *Queries) GetDocumentReviewStep(ctx context.Context, arg GetDocumentRevi
 const getDocumentSignatureChallenge = `-- name: GetDocumentSignatureChallenge :one
 SELECT challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry, used, created_at
 FROM document_signature_challenges
-WHERE challenge_id = $1
+WHERE challenge_id = $1 AND company_id = $2
 `
+
+type GetDocumentSignatureChallengeParams struct {
+	ChallengeID pgtype.UUID `json:"challenge_id"`
+	CompanyID   int64       `json:"company_id"`
+}
 
 type GetDocumentSignatureChallengeRow struct {
 	ChallengeID       pgtype.UUID        `json:"challenge_id"`
@@ -491,8 +520,8 @@ type GetDocumentSignatureChallengeRow struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 }
 
-func (q *Queries) GetDocumentSignatureChallenge(ctx context.Context, challengeID pgtype.UUID) (GetDocumentSignatureChallengeRow, error) {
-	row := q.db.QueryRow(ctx, getDocumentSignatureChallenge, challengeID)
+func (q *Queries) GetDocumentSignatureChallenge(ctx context.Context, arg GetDocumentSignatureChallengeParams) (GetDocumentSignatureChallengeRow, error) {
+	row := q.db.QueryRow(ctx, getDocumentSignatureChallenge, arg.ChallengeID, arg.CompanyID)
 	var i GetDocumentSignatureChallengeRow
 	err := row.Scan(
 		&i.ChallengeID,
@@ -591,10 +620,15 @@ FROM document_versions dv
 LEFT JOIN documents d ON dv.document_id = d.id
 LEFT JOIN storage_blobs b ON dv.blob_id = b.id
 LEFT JOIN users u ON dv.created_by = u.id
-WHERE dv.document_id = $1
+WHERE dv.document_id = $1 AND dv.company_id = $2
 ORDER BY dv.version_number DESC
 LIMIT 1
 `
+
+type GetLatestDocumentVersionParams struct {
+	DocumentID int64 `json:"document_id"`
+	CompanyID  int64 `json:"company_id"`
+}
 
 type GetLatestDocumentVersionRow struct {
 	ID                    int64              `json:"id"`
@@ -620,8 +654,8 @@ type GetLatestDocumentVersionRow struct {
 	CreatedByName         pgtype.Text        `json:"created_by_name"`
 }
 
-func (q *Queries) GetLatestDocumentVersion(ctx context.Context, documentID int64) (GetLatestDocumentVersionRow, error) {
-	row := q.db.QueryRow(ctx, getLatestDocumentVersion, documentID)
+func (q *Queries) GetLatestDocumentVersion(ctx context.Context, arg GetLatestDocumentVersionParams) (GetLatestDocumentVersionRow, error) {
+	row := q.db.QueryRow(ctx, getLatestDocumentVersion, arg.DocumentID, arg.CompanyID)
 	var i GetLatestDocumentVersionRow
 	err := row.Scan(
 		&i.ID,
@@ -1286,44 +1320,6 @@ func (q *Queries) ListDocumentClassifications(ctx context.Context, companyID int
 	return items, nil
 }
 
-const listDocumentLinks = `-- name: ListDocumentLinks :many
-SELECT id, company_id, document_version_id, target_module, target_id, target_company_id, link_type, description, created_at, created_by
-FROM document_links
-WHERE document_version_id = $1
-ORDER BY created_at DESC
-`
-
-func (q *Queries) ListDocumentLinks(ctx context.Context, documentVersionID int64) ([]DocumentLink, error) {
-	rows, err := q.db.Query(ctx, listDocumentLinks, documentVersionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DocumentLink
-	for rows.Next() {
-		var i DocumentLink
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.DocumentVersionID,
-			&i.TargetModule,
-			&i.TargetID,
-			&i.TargetCompanyID,
-			&i.LinkType,
-			&i.Description,
-			&i.CreatedAt,
-			&i.CreatedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listDocumentNumberingRules = `-- name: ListDocumentNumberingRules :many
 
 SELECT id, company_id, code, name, prefix, suffix, pattern, sequence_start, sequence_current, scope, scope_id, active, created_at, created_by
@@ -1775,7 +1771,7 @@ func (q *Queries) SearchDocumentsFullText(ctx context.Context, arg SearchDocumen
 	return items, nil
 }
 
-const setCurrentDocumentVersion = `-- name: SetCurrentDocumentVersion :exec
+const setCurrentDocumentVersion = `-- name: SetCurrentDocumentVersion :execrows
 UPDATE documents
 SET current_version_id = $2, updated_at = NOW()
 WHERE id = $1 AND company_id = $3
@@ -1787,9 +1783,12 @@ type SetCurrentDocumentVersionParams struct {
 	CompanyID        int64       `json:"company_id"`
 }
 
-func (q *Queries) SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) error {
-	_, err := q.db.Exec(ctx, setCurrentDocumentVersion, arg.ID, arg.CurrentVersionID, arg.CompanyID)
-	return err
+func (q *Queries) SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setCurrentDocumentVersion, arg.ID, arg.CurrentVersionID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const takeDocumentSequence = `-- name: TakeDocumentSequence :one
@@ -1862,7 +1861,7 @@ func (q *Queries) UpdateDocument(ctx context.Context, arg UpdateDocumentParams) 
 	return err
 }
 
-const updateDocumentOCRJob = `-- name: UpdateDocumentOCRJob :exec
+const updateDocumentOCRJob = `-- name: UpdateDocumentOCRJob :execrows
 UPDATE doc_ocr_jobs 
 SET status = $2, extracted_text = $3, error_message = $4, completed_at = $5
 WHERE id = $1 AND company_id = $6
@@ -1877,8 +1876,8 @@ type UpdateDocumentOCRJobParams struct {
 	CompanyID     int64              `json:"company_id"`
 }
 
-func (q *Queries) UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOCRJobParams) error {
-	_, err := q.db.Exec(ctx, updateDocumentOCRJob,
+func (q *Queries) UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOCRJobParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateDocumentOCRJob,
 		arg.ID,
 		arg.Status,
 		arg.ExtractedText,
@@ -1886,7 +1885,10 @@ func (q *Queries) UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOC
 		arg.CompletedAt,
 		arg.CompanyID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateDocumentVersionStatus = `-- name: UpdateDocumentVersionStatus :exec
@@ -1906,7 +1908,7 @@ func (q *Queries) UpdateDocumentVersionStatus(ctx context.Context, arg UpdateDoc
 	return err
 }
 
-const updateReviewStepStatus = `-- name: UpdateReviewStepStatus :exec
+const updateReviewStepStatus = `-- name: UpdateReviewStepStatus :execrows
 UPDATE document_review_steps
 SET status = $2
 WHERE id = $1 AND company_id = $3
@@ -1918,7 +1920,10 @@ type UpdateReviewStepStatusParams struct {
 	CompanyID int64  `json:"company_id"`
 }
 
-func (q *Queries) UpdateReviewStepStatus(ctx context.Context, arg UpdateReviewStepStatusParams) error {
-	_, err := q.db.Exec(ctx, updateReviewStepStatus, arg.ID, arg.Status, arg.CompanyID)
-	return err
+func (q *Queries) UpdateReviewStepStatus(ctx context.Context, arg UpdateReviewStepStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateReviewStepStatus, arg.ID, arg.Status, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

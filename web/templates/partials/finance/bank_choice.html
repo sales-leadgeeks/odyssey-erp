@@ -1,0 +1,6 @@
+{{/* The bank account through which the money of a payment went. Data: Banks, and Chosen, the id of one as text. */}}
+{{ define "partials/finance/bank_choice.html" }}{{ $chosen := .Chosen }}{{ if .Banks }}<div class="form-group">
+    <label class="form-label" for="bank_account_id">Rekening bank / Bank account</label>
+    <select class="form-select" id="bank_account_id" name="bank_account_id" aria-describedby="bank_account_help"><option value="0" data-bilingual>Akun kas untuk semua pembayaran / The cash account of all payments</option>{{ range .Banks }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $chosen }} selected{{ end }} data-verbatim>{{ .Name }} {{ .AccountNumber }} ({{ .Currency }})</option>{{ end }}</select>
+    <p class="text-muted text-sm" id="bank_account_help">Rekening dalam mata uang pembayaran ini. Mutasinya dicatat di rekening itu, untuk dicocokkan dengan rekening koran. / An account in the currency of the payment. Its movement is recorded there, to be matched with the statement of the bank.</p>
+</div>{{ end }}{{ end }}

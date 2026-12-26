@@ -126,9 +126,9 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 	}
 	// Money comes in with the tickets of the session, and goes out of the drawer that gave it back.
 	if rows, err = h.pool.Query(r.Context(), `SELECT method,SUM(taken)::text,SUM(back)::text,SUM(taken-back)::text FROM (
-			SELECT p.method,p.amount AS taken,0::numeric(20,2) AS back FROM pos_payments p JOIN pos_tickets k ON k.id=p.ticket_id WHERE k.session_id=$1
+			SELECT p.method,p.amount AS taken,0::numeric(20,2) AS back FROM pos_payments p JOIN pos_tickets k ON k.id=p.ticket_id WHERE k.session_id=$1 AND k.company_id=$3
 			UNION ALL SELECT b.method,0::numeric(20,2),b.amount FROM pos_refund_payments b JOIN pos_refunds r ON r.id=b.refund_id WHERE r.session_id=$1) m
-		GROUP BY method ORDER BY ARRAY_POSITION($2::text[],method)`, id, methods); err != nil {
+		GROUP BY method ORDER BY ARRAY_POSITION($2::text[],method)`, id, methods, c.CompanyID); err != nil {
 		h.fail(w, r, err)
 		return
 	}

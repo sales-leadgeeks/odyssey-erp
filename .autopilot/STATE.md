@@ -1,22 +1,21 @@
 STATUS: RUNNING
 
-- **Iteration:** 6, on 2026-12-26 (the owner asked to fast-forward `main`, to finish the low items of Phase 1 and to start Phase 2).
-- **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). `main` is fast-forwarded only when the owner asks; it is at `b45cca4`, with CI green, and the branch is ahead of it. CI does not run for the branch: `ci.yml` triggers on `main`, `staging`, release branches and pull requests.
-- **Phase:** 2. Phase 0 is closed. Of Phase 1 the low items that remain are listed in the backlog as `todo`; none blocks.
-- **Done in iteration 6:** the low items F-49, F-52, L-27, Q-29, Q-30, Q-32, Q-33, Q-35, S-32, S-34, S-36, S-38, S-49, S-50 and S-52, and of Phase 2 everything but D-14. Decisions 125 to 135.
-- **In progress:** nothing.
-- **Next:** D-14 (SQL in Go names its company, first in `internal/distribution`), then the exit check of Phase 2, then Phase 3 (F-76, F-83, Q-24, Q-25 and S-48 belong to it). F-82 is blocked: it needs files of the tax office.
-- **Migrations:** the next free number is 000226. Those up to 000216 are on `main` and stay as they are. 000217 to 000225 are on the branch only; 000218, 000220 and 000225 changed after they were first pushed.
+- **Iteration:** 7, on 2026-12-26 (the owner asked to fast-forward `main` and to go on).
+- **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). `main` is fast-forwarded only when the owner asks; it is at `e6d5d7b`, with CI green, and the branch is ahead of it. CI does not run for the branch: `ci.yml` triggers on `main`, `staging`, release branches and pull requests.
+- **Phase:** 3. Phases 0 and 2 are closed. Of Phase 1 the low items that remain are listed in the backlog as `todo`; none blocks.
+- **Done in iteration 7:** D-14; RP-1, RP-2, QM-1, FA-1 to FA-5, CN-2, CN-8, CM-1 to CM-3, DI-1, PL-3. Decisions 136 to 155.
+- **In progress, on local branches of this machine that are not pushed** (a new machine starts them again from the backlog): MP-1 to MP-3 (`local/mrp`, findings of a review being fixed), PL-1 (`local/distribution`, in review) and PL-2, FA-6 (`local/forecast`), PL-4 to PL-6 (`local/sourcing`).
+- **Next:** the open items of Phase 3 in the backlog: CN-1, CN-3 to CN-7, QM-2, QM-3, DO-1, DO-2, DI-2, RP-3, RP-4. F-82 is blocked: it needs files of the tax office.
+- **Migrations:** those up to 000225 are on `main` and stay as they are. On the branch: 000226 to 000235 and 000247. Given out: 000236 to 000239 distribution, 000240 to 000244 production, 000245 and 000246 forecast, 000248 to 000251 sourcing. The next free number is 000252.
 - **Last green gates:**
-  - At `32eeea6`: 922 integration tests (none skipped) on PostgreSQL 15, unit tests, lint, `tenancy-check` (its allowlist is empty now), `sqlc diff`, `docs-check`, `release-check`.
-  - At `9d93e8a`, one small commit before: `.autopilot/live.sh` with 491, 711 and 803 route checks under the three profiles, migrations up, down to 000146 and up, seeds twice; race tests of what changed last.
-  - At `e62a3f6`: all 919 integration tests on PostgreSQL 17, race tests of 26 packages, `pdf-release-check`, `production-build-check`, and the upgrade: a database of `b45cca4` with all seeds went up to 000225, down to 000216 and up again, and the new seeds ran on it.
-- **Reviews of this iteration:** three reviewers, seven rounds. Each round found something that had to be fixed, and it is fixed with a test: a role that outlived its withdrawal, a payment batch that stopped after its first supplier, partial credit notes above the invoice, a movement read as goods, seeders that ran only once. The last round asked for one expression in `leftToCredit`, which `32eeea6` changes as described; nobody has looked at that commit again.
+  - At `78c0ea9`: unit tests, lint, checks; 968 integration tests, and two tests that did not know new behaviour, both adapted in `c3b2762`. The whole run has not been repeated since.
+  - Not yet run in this iteration: `.autopilot/live.sh`, PostgreSQL 17, race tests, `pdf-release-check`, `production-build-check`, the upgrade of a database with data.
+- **Reviews of this iteration:** every item that moves money or stock was reviewed by somebody who had not written it, up to four rounds each, and every finding has a test. The bank feeds alone had fourteen.
 - **Who proves that nothing happens twice (D-10):** `TestNothingHappensTwice` for purchase to payment and quotation to money; and for the rest `TestTwoAtTheSameTill`, `TestGoodsComeBackOneByOne`, `TestAPayrollIsPaidAndReversed`, `TestPaymentsAndReversalsAtOnce`, `TestABatchOnItsWayStaysAsItIs`, `TestOneOrderIsCompletedByTwoAtOnce`, `TestCompaniesRevalueAtOnce`, `TestSimultaneousStartsMakeOneCloseRun`, `TestMoneyMovesBetweenBankAccounts`, `TestAWaveIsPickedOnThePage`, `TestMoneyThatSettlesNoInvoice`, `TestDisposeWaitsForACloseAndNeedsOneConnection`.
 - **Not run:** CI, until `main` has the commits; the production image (below); Firefox, Safari and a real identity provider for single sign-on; the official template of Coretax.
 - **Disk:** the Go build cache grows to 49 GB within an iteration and fills the disk (twice so far). `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.
 - **Environment:** `bash .autopilot/setup.sh && source ~/.odyssey-auto/env.sh`. The host exports AWS credentials; `env.sh` unsets them, never use them.
-- **Not possible here:** building the production image. Its `apk` step needs `dl-cdn.alpinelinux.org`, which the network refuses. The Compose wiring was tried with the same binaries in another base image.
+- **Not possible here:** building the production image. Its `apk` step needs `dl-cdn.alpinelinux.org`, which the network refuses. Documentation of providers (`docs.midtrans.com`, `developers.bri.co.id`, `developer.bca.co.id`) is refused as well; contracts were read from published clients and modules. The Compose wiring was tried with the same binaries in another base image.
 
 ## Tools built for this run
 

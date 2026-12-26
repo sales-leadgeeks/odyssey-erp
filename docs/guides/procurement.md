@@ -113,6 +113,32 @@ Tersedia di `v0.11-finance` dan `full`.
 
 Pengembalian yang belum dikonfirmasi dapat dibatalkan.
 
+## Barang diterima belum ditagih
+
+`/finance/ap/received` (*Diterima belum ditagih*, izin `finance.ap.view`; tidak ada di profil
+`v0.10-core`) menunjukkan sisa setiap pesanan, dan setiap penerimaan tanpa pesanan, pada akun
+`grn.grir`: yang diterima, diretur, ditagih setelah nota debit, dan dibersihkan. Angkanya berasal dari
+buku besar sendiri, sehingga jumlahnya dapat dibandingkan dengan saldo akun di bagian atas; jurnal yang
+dibuat dengan tangan tidak milik pesanan mana pun dan ditunjukkan terpisah.
+
+- **Menunggu tagihan**: ada barang yang sudah datang dan belum ditagih. Pada akhir bulan inilah utang
+  yang belum ada tagihannya.
+- **Menunggu barang atau nota**: yang ditagih lebih banyak daripada yang ada, karena fakturnya datang
+  lebih dulu atau barangnya dikembalikan dan nota debitnya belum ada.
+- **Selisih**: yang ditagih sama banyak dengan yang ada, tetapi harga atau kursnya lain.
+- **Diterima pada akun lain**: pemetaan `grn.grir` diganti di antara penerimaan dan tagihan. Pindahkan
+  nilainya dengan jurnal.
+
+Yang juga berizin `finance.gl.edit` memilih pesanan dan membersihkannya, dengan alasan dan tanggal
+jurnal. Sisanya pindah ke akun pemetaan `grn.variance`. Selama perusahaan belum memilih akun itu tidak
+ada yang dapat dibersihkan, dan tidak pernah ada yang dibersihkan sendiri oleh program. Pesanan yang
+masih menunggu perlu tanda centang bahwa yang ditunggu tidak akan datang. Jika datang juga,
+pesanan itu muncul lagi dengan nilai di bawah nol: batalkan pembersihannya. Tanggalnya tidak boleh
+sebelum dokumen terakhir pesanan, dan periodenya harus terbuka.
+
+Barang yang datang tanpa pesanan belum dapat ditagih di dalam program; catat tagihan pemasoknya tanpa
+penerimaan, dan bersihkan penerimaannya.
+
 ## Pencocokan faktur
 
 Halaman `/finance/ap/matching/{id}` (tidak ada di profil `v0.10-core`) membandingkan faktur

@@ -501,8 +501,8 @@ func (r *Repository) SparePartWarehouseVisible(ctx context.Context, warehouseID,
 	return r.queries.SparePartWarehouseVisible(ctx, sqlc.SparePartWarehouseVisibleParams{WarehouseID: warehouseID, CompanyID: companyID})
 }
 
-func (r *Repository) ListSparePartProductOptions(ctx context.Context, companyID int64) ([]SparePartOption, error) {
-	rows, err := r.queries.ListSparePartProductOptions(ctx, pgtype.Int8{Int64: companyID, Valid: true})
+func (r *Repository) ListSparePartProductOptions(ctx context.Context, companyID int64, chosen *int64) ([]SparePartOption, error) {
+	rows, err := r.queries.ListSparePartProductOptions(ctx, sqlc.ListSparePartProductOptionsParams{CompanyID: pgtype.Int8{Int64: companyID, Valid: true}, Chosen: optInt8(chosen)})
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +553,7 @@ func (r *Repository) GetWorkOrderSparePart(ctx context.Context, id, companyID in
 		}
 		return WorkOrderSparePart{}, err
 	}
-	return toWorkOrderSparePart(row), nil
+	return toWorkOrderSparePart(sqlc.ListWorkOrderSparePartsRow(row)), nil
 }
 
 // ListWorkOrderSpareParts lists the spare-part usages of a work order of the
@@ -568,21 +568,6 @@ func (r *Repository) ListWorkOrderSpareParts(ctx context.Context, companyID, wor
 		items[i] = toWorkOrderSparePart(row)
 	}
 	return items, nil
-}
-
-// IssueSparePart marks a usage of a work order of the company issued by
-// actorID. It reports false when the usage was already issued (or does not
-// exist in the company).
-func (r *Repository) IssueSparePart(ctx context.Context, id, companyID, actorID int64) (bool, error) {
-	n, err := r.queries.IssueWorkOrderSparePart(ctx, sqlc.IssueWorkOrderSparePartParams{
-		ID:        id,
-		CompanyID: companyID,
-		IssuedBy:  pgtype.Int8{Int64: actorID, Valid: true},
-	})
-	if err != nil {
-		return false, err
-	}
-	return n == 1, nil
 }
 
 // =============================================================================
@@ -1011,7 +996,7 @@ func toSparePart(row sqlc.SparePart) SparePart {
 	}
 }
 
-func toWorkOrderSparePart(row sqlc.WorkOrderSparePart) WorkOrderSparePart {
+func toWorkOrderSparePart(row sqlc.ListWorkOrderSparePartsRow) WorkOrderSparePart {
 	var issuedAt *time.Time
 	if row.IssuedAt.Valid {
 		issuedAt = &row.IssuedAt.Time
@@ -1024,12 +1009,20 @@ func toWorkOrderSparePart(row sqlc.WorkOrderSparePart) WorkOrderSparePart {
 		ID:          row.ID,
 		WorkOrderID: row.WorkOrderID,
 		SparePartID: row.SparePartID,
+		Code:        row.Code,
+		Name:        row.Name,
+		Unit:        row.UnitOfMeasure,
 		Quantity:    row.Quantity,
+		Returned:    row.ReturnedQuantity,
 		UnitCost:    row.UnitCost,
 		TotalCost:   row.TotalCost,
 		IssuedAt:    issuedAt,
 		IssuedBy:    issuedBy,
 		CreatedAt:   row.CreatedAt.Time,
+		ProductID:   int8Ptr(row.ProductID),
+		WarehouseID: int8Ptr(row.WarehouseID),
+		Movement:    row.Movement.String,
+		Stocked:     row.Stocked,
 	}
 }
 
@@ -1047,6 +1040,13 @@ func toMeterReading(row sqlc.MeterReading) MeterReading {
 }
 
 // Helper functions
+func int8Ptr(v pgtype.Int8) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	return &v.Int64
+}
+
 func valueOrZero(ptr *int64) int64 {
 	if ptr == nil {
 		return 0
@@ -1301,54 +1301,6 @@ func (r *Repository) GetIoTSensor(ctx context.Context, id, companyID int64) (IoT
 	}, nil
 }
 
-func (r *Repository) InsertIoTReading(ctx context.Context, sensorID int64, value float64) (int64, error) {
-	val := pgtype.Numeric{}
-	if err := val.Scan(fmt.Sprintf("%f", value)); err != nil {
-		return 0, err
-	}
-	return r.queries.InsertIoTReading(ctx, sqlc.InsertIoTReadingParams{
-		SensorID: sensorID,
-		Value:    val,
-	})
-}
-
-// InsertIoTReadingAt stores a reading of a sensor of the company. A sensor
-// of another company inserts nothing and returns ErrIoTSensorNotFound.
-func (r *Repository) InsertIoTReadingAt(ctx context.Context, companyID, sensorID int64, value float64, timestamp time.Time) (int64, error) {
-	val := pgtype.Numeric{}
-	if err := val.Scan(fmt.Sprintf("%f", value)); err != nil {
-		return 0, err
-	}
-	id, err := r.queries.InsertIoTReadingAt(ctx, sqlc.InsertIoTReadingAtParams{
-		SensorID:  sensorID,
-		CompanyID: companyID,
-		Value:     val,
-		ReadingAt: pgtype.Timestamptz{Time: timestamp, Valid: true},
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrIoTSensorNotFound
-	}
-	return id, err
-}
-
-// UpdateIoTSensorReading records the latest reading on a sensor of the
-// company.
-func (r *Repository) UpdateIoTSensorReading(ctx context.Context, companyID, sensorID int64, val float64, ts time.Time) error {
-	numericVal := pgtype.Numeric{}
-	if err := numericVal.Scan(fmt.Sprintf("%f", val)); err != nil {
-		return err
-	}
-	var lastReading pgtype.Timestamptz
-	lastReading.Time = ts
-	lastReading.Valid = true
-	return r.queries.UpdateIoTSensorReading(ctx, sqlc.UpdateIoTSensorReadingParams{
-		ID:               sensorID,
-		CompanyID:        companyID,
-		LastReadingAt:    lastReading,
-		LastReadingValue: numericVal,
-	})
-}
-
 func (r *Repository) CreatePredictiveModel(ctx context.Context, model PredictiveModel) (int64, error) {
 	acc := pgtype.Numeric{}
 	if err := acc.Scan(fmt.Sprintf("%f", model.Accuracy)); err != nil {
@@ -1362,107 +1314,4 @@ func (r *Repository) CreatePredictiveModel(ctx context.Context, model Predictive
 		Accuracy:  acc,
 		IsActive:  model.IsActive,
 	})
-}
-
-// CreatePredictiveAlert inserts an open alert. It returns
-// ErrPredictiveAlertExists when an open alert for the same company, asset,
-// sensor and model already exists.
-func (r *Repository) CreatePredictiveAlert(ctx context.Context, alert PredictiveAlert) (int64, error) {
-	if err := alert.Validate(); err != nil {
-		return 0, err
-	}
-	id, err := r.queries.CreatePredictiveAlert(ctx, sqlc.CreatePredictiveAlertParams{
-		CompanyID:   alert.CompanyID,
-		AssetID:     alert.AssetID,
-		SensorID:    pgtype.Int8{Int64: *alert.SensorID, Valid: true},
-		ModelID:     pgtype.Int8{Int64: *alert.ModelID, Valid: true},
-		Severity:    alert.Severity,
-		Description: alert.Description,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrPredictiveAlertExists
-	}
-	return id, err
-}
-
-// Keep the projection query local to the repository until sqlc is regenerated.
-// The checked-in generated query still contains the old heuristic predicate;
-// using the pool here keeps runtime behavior aligned with the service-level
-// threshold without modifying generated files.
-const listPredictiveAnomaliesQuery = `
-SELECT s.company_id, s.asset_id, s.id AS sensor_id, m.id AS model_id,
-       r.value, r.timestamp
-FROM cmms_iot_sensors s
-JOIN assets a ON a.id = s.asset_id AND a.company_id = s.company_id
-JOIN LATERAL (
-    SELECT value, timestamp
-    FROM cmms_iot_readings r
-    WHERE r.sensor_id = s.id
-    ORDER BY r.timestamp DESC, r.id DESC
-    LIMIT 1
-) r ON TRUE
-JOIN LATERAL (
-    SELECT pm.id
-    FROM cmms_predictive_models pm
-    WHERE pm.company_id = s.company_id
-      AND pm.is_active = TRUE
-      AND (pm.asset_type = '' OR pm.asset_type = a.asset_type)
-    ORDER BY pm.deployed_at DESC, pm.id DESC
-    LIMIT 1
-) m ON TRUE
-WHERE s.company_id = $1
-  AND NOT EXISTS (
-      SELECT 1
-      FROM cmms_predictive_alerts pa
-      WHERE pa.company_id = s.company_id
-        AND pa.asset_id = s.asset_id
-        AND pa.sensor_id = s.id
-        AND pa.model_id = m.id
-        AND pa.resolved_at IS NULL
-  )
-`
-
-func (r *Repository) ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]PredictiveAnomaly, error) {
-	if r == nil || r.pool == nil {
-		return nil, errors.New("cmms: repository is not configured")
-	}
-	rows, err := r.pool.Query(ctx, listPredictiveAnomaliesQuery, companyID)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]PredictiveAnomaly, 0)
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			anomaly   PredictiveAnomaly
-			value     pgtype.Numeric
-			timeValue pgtype.Timestamptz
-		)
-		if err := rows.Scan(
-			&anomaly.CompanyID,
-			&anomaly.AssetID,
-			&anomaly.SensorID,
-			&anomaly.ModelID,
-			&value,
-			&timeValue,
-		); err != nil {
-			return nil, err
-		}
-		converted, valueErr := value.Float64Value()
-		if valueErr != nil {
-			return nil, fmt.Errorf("cmms: convert predictive reading: %w", valueErr)
-		}
-		anomaly.Value = converted.Float64
-		anomaly.Timestamp = timeValue.Time
-		items = append(items, anomaly)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-// ResolvePredictiveAlert resolves a predictive alert of the company.
-func (r *Repository) ResolvePredictiveAlert(ctx context.Context, id, companyID int64) error {
-	return r.queries.ResolvePredictiveAlert(ctx, sqlc.ResolvePredictiveAlertParams{ID: id, CompanyID: companyID})
 }

@@ -11,17 +11,17 @@ INSERT INTO ap_invoices (
     $12, $13, @company_id::bigint, NOW(), NOW()
 ) RETURNING id;
 
--- name: UpdateAPStatus :exec
+-- name: UpdateAPStatus :execrows
 UPDATE ap_invoices i
 SET status = $2, updated_at = NOW()
 WHERE i.id = $1 AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint);
 
--- name: PostAPInvoice :exec
+-- name: PostAPInvoice :execrows
 UPDATE ap_invoices i
 SET status = 'POSTED', posted_at = NOW(), posted_by = $2, updated_at = NOW()
 WHERE i.id = $1 AND i.status = 'DRAFT' AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint);
 
--- name: VoidAPInvoice :exec
+-- name: VoidAPInvoice :execrows
 UPDATE ap_invoices i
 SET status = 'VOID', voided_at = NOW(), voided_by = $2, void_reason = $3, updated_at = NOW()
 WHERE i.id = $1 AND i.status IN ('DRAFT', 'POSTED') AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = i.supplier_id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint);
@@ -78,9 +78,9 @@ ORDER BY i.created_at DESC, i.id DESC;
 -- name: CreateAPPayment :one
 INSERT INTO ap_payments (
     number, ap_invoice_id, supplier_id, amount, paid_at, method, note, 
-    created_by, company_id, created_at, updated_at
+    created_by, company_id, bank_account_id, created_at, updated_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, @company_id::bigint, NOW(), NOW()
+    $1, $2, $3, $4, $5, $6, $7, $8, @company_id::bigint, NULLIF(@bank_account_id::bigint, 0), NOW(), NOW()
 ) RETURNING id;
 
 -- name: CreateAPPaymentAllocation :one
@@ -103,14 +103,6 @@ ORDER BY p.paid_at DESC, p.id DESC;
 
 -- A payment belongs to the company of the invoice it settles; one on account
 -- belongs to the company of its supplier.
--- name: APPaymentInCompany :one
-SELECT EXISTS (
-    SELECT 1 FROM ap_payments p
-    LEFT JOIN suppliers s ON s.id = p.supplier_id
-    LEFT JOIN ap_invoices i ON i.id = COALESCE(p.ap_invoice_id, (SELECT MIN(a.ap_invoice_id) FROM ap_payment_allocations a WHERE a.ap_payment_id = p.id))
-    WHERE p.id = @id AND (i.company_id = @company_id::bigint OR (i.company_id IS NULL AND s.company_id = @company_id::bigint))
-)::boolean;
-
 -- name: ListAPInvoicePayments :many
 SELECT 
     p.id, p.number, p.amount, p.paid_at, p.method, p.note,

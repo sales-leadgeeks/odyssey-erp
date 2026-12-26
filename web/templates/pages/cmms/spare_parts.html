@@ -5,6 +5,7 @@
 {{ define "title" }}Spare Parts{{ end }}
 
 {{ define "content" }}
+{{ $edits := and .Data.Manages (pathAllowed "GET /cmms/spare-parts/{id}/edit") }}
 <div class="container-fluid mt-4">
   <div class="d-flex justify-content-between align-items-center mb-4">
     <h1 class="h3 text-warning"><i class="bi bi-gear"></i> Spare Parts</h1>
@@ -24,6 +25,7 @@
             <th class="text-right">Stok / In stock</th>
             <th class="text-right">Harga satuan / Unit cost</th>
             <th>Critical</th>
+            {{ if $edits }}<th></th>{{ end }}
           </tr>
         </thead>
         <tbody>
@@ -39,10 +41,11 @@
               <td class="text-right">{{ if $stock.PartID }}{{ formatQuantity $stock.OnHand }} {{ .UnitOfMeasure }}{{ if $stock.Low }} <span class="badge badge--warning">Pesan / Order</span>{{ end }}{{ else }}—{{ end }}</td>
               <td class="text-right">{{ formatDecimal .UnitCost }}</td>
               <td>{{ if .CriticalSpare }}<span class="badge bg-danger">Yes</span>{{ else }}No{{ end }}</td>
+              {{ if $edits }}<td><a class="btn btn--sm btn--secondary" href="/cmms/spare-parts/{{ .ID }}/edit">Ubah / Change</a></td>{{ end }}
             </tr>
             {{ end }}
           {{ else }}
-            <tr><td colspan="8" class="text-center text-muted py-4">No spare parts found.</td></tr>
+            <tr><td colspan="9" class="text-center text-muted py-4">No spare parts found.</td></tr>
           {{ end }}
         </tbody>
       </table>

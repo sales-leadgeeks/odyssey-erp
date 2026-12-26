@@ -58,16 +58,32 @@ Do not pass `*sqlc.Queries`, `sqlc.*Params`, or `pgtype.*` values through servic
 domain, or handler interfaces. Define a local input/row contract and map it in
 the repository implementation instead.
 
-Scope by-id queries in SQL, not only in the service: a query in `sql/queries/*.sql`
-that reads or writes a company-scoped table `WHERE id = ...` must also compare
-`company_id` with a parameter (child tables join their company-bearing parent). To
-select the company and compare it afterwards is not enough. `make tenancy-check`
-(part of `make release-check`) runs `scripts/tenancycheck`, which learns the
-company-scoped tables from `migrations/*.up.sql` and fails on any unscoped by-id
-query. The list of exceptions, `scripts/tenancycheck/allowlist.txt`, is empty: pass
-the company down to the query instead of adding to it. A job that was queued without
-a company asks for it with a `CompanyOf...` query, which returns nothing else. The
-check does not see SQL that is written in Go.
+Scope queries in SQL, not only in the service: whatever names a row of a
+company-scoped table, by its id, its number or code, or the id of its parent, must
+also compare `company_id` with a parameter (child tables join their company-bearing
+parent). To select the company and compare it afterwards is not enough, and neither
+is `$1 = 0 OR company_id = $1`. A change that finds no row has to fail: see
+`shared.Changed` and `shared.ChangedBy`. `make tenancy-check` (part of
+`make release-check`) runs `scripts/tenancycheck`, which learns the company-scoped
+tables from `migrations/*.up.sql` and looks at `sql/queries` and at the SQL that is
+written in Go. The list of exceptions, `scripts/tenancycheck/allowlist.txt`, is
+empty: pass the company down to the query instead of adding to it. A job that was
+queued without a company asks for it with a `CompanyOf...` query, which returns
+nothing else.
+
+The company has to be that of the row, or of something that the row cannot be there
+without: an `EXISTS` about another table, a `LEFT JOIN`, or a query in `WITH` that finds
+its own row by id says nothing about whose it is.
+
+The check does not see lists that are not limited to a company at all, records that have
+no `company_id` of their own (the lines of a document, stock adjustments and counts,
+events of a bank: join what they belong to), and what is sent to a transaction (`tx`):
+lock the row that it is about in its company first. Nor does it see conditions
+that are put together with `strings.Join` or a `strings.Builder` (it follows `+=`), a
+`SELECT` from a table whose name is filled in at run time, a row that is named by
+several columns at once or inside of a function, and what an `OR` leaves open. Write the
+company into the text of the statement there, and add a lookup to
+`cmd/odyssey/tenant_queries_integration_test.go`.
 
 ## 4. Testing
 

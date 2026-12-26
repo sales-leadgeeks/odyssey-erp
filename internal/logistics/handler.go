@@ -231,7 +231,7 @@ func (h *Handler) ListVehiclesHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vehicles, err := h.service.repo.ListVehiclesByFleet(r.Context(), fleetID)
+	vehicles, err := h.service.repo.ListVehiclesByFleet(r.Context(), currentCompany(r), fleetID)
 	if err != nil {
 		JSONErrorFrom(w, err, http.StatusInternalServerError)
 		return
@@ -578,7 +578,7 @@ func (h *Handler) GetTripHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stops, err := h.service.repo.GetTripStops(r.Context(), tripID)
+	stops, err := h.service.repo.GetTripStops(r.Context(), currentCompany(r), tripID)
 	if err != nil {
 		JSONErrorFrom(w, err, http.StatusInternalServerError)
 		return

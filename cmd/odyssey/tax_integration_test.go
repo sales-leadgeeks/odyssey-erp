@@ -81,7 +81,7 @@ func TestTaxOfForeignInvoicesIsInRupiah(t *testing.T) {
 	// What was recorded last month is taken back in the period of today, as in the ledger.
 	f.exec(`INSERT INTO accounting_periods(name,start_date,end_date,status) SELECT 'Last '||$1,date_trunc('month',CURRENT_DATE)-INTERVAL '1 month',date_trunc('month',CURRENT_DATE)-INTERVAL '1 day','OPEN' WHERE NOT EXISTS (SELECT 1 FROM accounting_periods WHERE start_date<=CURRENT_DATE-INTERVAL '1 month' AND end_date>=CURRENT_DATE-INTERVAL '1 month')`, f.suffix)
 	old := f.id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,tax_amount,total,status,due_at,posted_at) VALUES('OLD'||$1,$2,'IDR',1000,110,1110,'POSTED',NOW(),NOW()-INTERVAL '1 month') RETURNING id`, f.suffix, customer)
-	require.NoError(t, service.RecordARInvoice(t.Context(), old, user))
+	require.NoError(t, service.RecordARInvoice(t.Context(), company, old, user))
 	c.do(http.MethodPost, fmt.Sprintf("/finance/ar/invoices/%d/void", old), url.Values{"reason": {"x"}}, nil)
 	require.Equal(t, "AR_INVOICE true,AR_INVOICE_CANCEL false", f.text(`SELECT STRING_AGG(l.source_type||' '||(p.end_date<CURRENT_DATE),',' ORDER BY l.id) FROM tax_ledger_entries l JOIN tax_documents d ON d.id=l.tax_document_id JOIN tax_periods t ON t.id=l.tax_period_id JOIN accounting_periods p ON p.id=t.accounting_period_id WHERE d.source_type='AR_INVOICE' AND d.source_id=$1`, old))
 
@@ -101,7 +101,7 @@ func TestTaxOfForeignInvoicesIsInRupiah(t *testing.T) {
 		INSERT INTO journal_lines(je_id,account_id,debit,credit) SELECT id,$2::bigint,0,110 FROM j UNION ALL SELECT id,$3::bigint,110,0 FROM j`, company, ledger["TAX"], ledger["AR"])
 	abroad := f.id(`INSERT INTO ar_invoices(number,customer_id,currency,subtotal,total,status,due_at,posted_at) VALUES('EXPORT'||$1,$2,'IDR',5000,5000,'POSTED',NOW(),NOW()-INTERVAL '1 month') RETURNING id`, f.suffix, customer)
 	require.Contains(t, lock(last), "has documents without a tax record")
-	require.NoError(t, service.RecordARInvoice(t.Context(), abroad, user))
+	require.NoError(t, service.RecordARInvoice(t.Context(), company, abroad, user))
 	till := f.id(`INSERT INTO journal_entries(period_id,date,source_module,memo,company_id) SELECT period_id,CURRENT_DATE-INTERVAL '1 month','POS.SALE','x',company_id FROM journal_entries WHERE company_id=$1 LIMIT 1 RETURNING id`, company)
 	f.exec(`INSERT INTO journal_lines(je_id,account_id,debit,credit) VALUES($1,$2,0,11),($1,$3,11,0)`, till, ledger["TAX"], ledger["CASH"])
 	require.Contains(t, lock(last), "does not agree", "sales at the till have no tax document yet")
@@ -112,8 +112,8 @@ func TestTaxOfForeignInvoicesIsInRupiah(t *testing.T) {
 
 	// What is cancelled cannot be replaced, or the tax would go back twice.
 	cancelled := f.id(`SELECT id FROM tax_documents WHERE source_type='AR_INVOICE' AND source_id=$1`, old)
-	require.ErrorIs(t, service.Replace(t.Context(), cancelled, cancelled-1, user, "x"), tax.ErrNotIssued)
-	require.ErrorIs(t, service.Cancel(t.Context(), cancelled, user, "x"), tax.ErrNotIssued)
+	require.ErrorIs(t, service.Replace(t.Context(), company, cancelled, cancelled-1, user, "x"), tax.ErrNotIssued)
+	require.ErrorIs(t, service.Cancel(t.Context(), company, cancelled, user, "x"), tax.ErrNotIssued)
 }
 
 // withholding sets up what a company withholds from payments for services, on an account, and

@@ -118,10 +118,10 @@ func (m *MockRepository) CreateRateSurcharge(ctx context.Context, companyID, rat
 	return s, nil
 }
 
-func (m *MockRepository) ListRateSurcharges(ctx context.Context, rateCardID int64) ([]*RateSurcharge, error) {
+func (m *MockRepository) ListRateSurcharges(ctx context.Context, companyID, rateCardID int64) ([]*RateSurcharge, error) {
 	var list []*RateSurcharge
 	for _, s := range m.Surcharges {
-		if s.RateCardID == rateCardID {
+		if s.RateCardID == rateCardID && s.CompanyID == companyID {
 			list = append(list, s)
 		}
 	}

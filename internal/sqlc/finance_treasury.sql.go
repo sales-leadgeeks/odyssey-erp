@@ -53,9 +53,9 @@ func (q *Queries) APInvoiceEligibleForTreasuryPayment(ctx context.Context, arg A
 }
 
 const activeBankAccounts = `-- name: ActiveBankAccounts :many
-SELECT k.id, k.name, k.account_number
+SELECT k.id, k.name, k.account_number, k.currency
 FROM bank_accounts k JOIN accounts a ON a.id = k.gl_account_id AND a.is_active AND (a.company_id = k.company_id OR a.company_id IS NULL)
-WHERE k.company_id = $1::bigint AND k.currency = $2 AND k.is_active
+WHERE k.company_id = $1::bigint AND ($2::text = '' OR k.currency = $2::text) AND k.is_active
 ORDER BY k.name, k.id
 `
 
@@ -68,9 +68,10 @@ type ActiveBankAccountsRow struct {
 	ID            int64  `json:"id"`
 	Name          string `json:"name"`
 	AccountNumber string `json:"account_number"`
+	Currency      string `json:"currency"`
 }
 
-// From which a company can pay in a currency: they need an account in its ledger.
+// Through which money of a company can go, in a currency or, without one, in all: they need an account in its ledger.
 func (q *Queries) ActiveBankAccounts(ctx context.Context, arg ActiveBankAccountsParams) ([]ActiveBankAccountsRow, error) {
 	rows, err := q.db.Query(ctx, activeBankAccounts, arg.CompanyID, arg.Currency)
 	if err != nil {
@@ -80,7 +81,12 @@ func (q *Queries) ActiveBankAccounts(ctx context.Context, arg ActiveBankAccounts
 	var items []ActiveBankAccountsRow
 	for rows.Next() {
 		var i ActiveBankAccountsRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.AccountNumber); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.AccountNumber,
+			&i.Currency,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

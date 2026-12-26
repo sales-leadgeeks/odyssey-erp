@@ -518,6 +518,7 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 	sess := shared.SessionFromContext(r.Context())
 	userID := getUserID(sess)
 
+	bankAccount, _ := strconv.ParseInt(r.PostFormValue("bank_account_id"), 10, 64)
 	var allocations []PaymentAllocationInput
 	invoiceIDs := r.PostForm["ap_invoice_id"]
 	allocationAmounts := r.PostForm["allocation_amount"]
@@ -554,6 +555,8 @@ func (h *Handler) createAPPayment(w http.ResponseWriter, r *http.Request) {
 			Note:        r.PostFormValue("note"),
 			CreatedBy:   userID,
 			Allocations: allocations,
+
+			BankAccountID: bankAccount,
 		})
 	}
 	if errors.Is(err, shared.ErrSentTwice) { // the form again would be a new one

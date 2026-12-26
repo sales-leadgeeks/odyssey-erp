@@ -78,7 +78,7 @@ func lockPosted(ctx context.Context, tx pgx.Tx, companyID, runID int64) (run Run
 	if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll_payments WHERE run_id=$1 AND undone_at IS NULL)`, runID).Scan(&paid); err != nil {
 		return run, false, err
 	}
-	run, err = getRun(ctx, tx, runID)
+	run, err = getRun(ctx, tx, companyID, runID)
 	return run, paid, err
 }
 

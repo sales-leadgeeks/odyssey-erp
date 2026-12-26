@@ -170,6 +170,7 @@ var menu = []MenuGroup{
 		{Path: "/inventory/stock-card", Label: "Kartu stok / Stock card", Opens: "inventory.view"},
 		{Path: "/inventory/adjustments", Label: "Penyesuaian stok / Stock adjustments", Opens: "inventory.edit", Needs: "inventory.view"},
 		{Path: "/inventory/transfers", Label: "Transfer stok / Stock transfers", Opens: "inventory.edit", Needs: "inventory.view"},
+		{Path: "/distribution/transfers", Label: "Order transfer / Transfer orders", Opens: "distribution.transfers.approve distribution.transfers.close distribution.transfers.create distribution.transfers.dispatch distribution.transfers.receive distribution.transfers.view"},
 		{Path: "/inventory/stock-takes", Label: "Stok opname / Stock takes", Opens: "inventory.edit", Needs: "inventory.view"},
 		{Path: "/inventory/valuation", Label: "Nilai stok / Stock value", Opens: "inventory.edit", Needs: "inventory.view"},
 		{Path: "/wms/operations", Label: "Operasi gudang / Warehouse operations", Opens: "wms.manage wms.view"},
@@ -244,6 +245,7 @@ var menu = []MenuGroup{
 	{Label: "Kas dan periode / Cash and periods", Icon: `<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>`, Items: []MenuItem{
 		{Path: "/accounting/periods", Label: "Periode dan tutup buku / Periods and closing", Opens: "finance.period.close"},
 		{Path: "/finance/banking/accounts", Label: "Rekening bank / Bank accounts", Opens: "finance.gl.edit finance.gl.view"},
+		{Path: "/finance/bankfeeds", Label: "Mutasi dari bank / Transactions from the bank", Opens: "finance.bank_feed.manage"},
 		{Path: "/finance/banking/till", Label: "Uang kartu dari kasir / Card money of the till", Opens: "finance.gl.edit finance.gl.view"},
 		{Path: "/accounting/banks/statements", Label: "Mutasi bank / Bank statements", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 		{Path: "/accounting/cash-flow", Label: "Arus kas / Cash flow", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
@@ -261,6 +263,7 @@ var menu = []MenuGroup{
 		{Path: "/finance/treasury/accounts", Label: "Rekening pemasok / Bank accounts of suppliers", Opens: "finance.payment.view"},
 		{Path: "/finance/treasury/rules", Label: "Aturan pembayaran / Payment rules", Opens: "finance.automation.manage"},
 		{Path: "/finance/ap/aging", Label: "Umur utang / Payables ageing", Opens: "finance.ap.view"},
+		{Path: "/finance/ap/received", Label: "Diterima belum ditagih / Received not invoiced", Opens: "finance.ap.view"},
 		{Path: "/finance/ap/exceptions", Label: "Selisih tagihan / Invoice differences", Opens: "procurement.p2p_exception.view", Needs: "finance.ap.view"},
 	}},
 	{Label: "Piutang / Receivables", Icon: `<rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/><polyline points="6 15 9 15 9 12"/>`, Items: []MenuItem{
@@ -294,6 +297,7 @@ var menu = []MenuGroup{
 		{Path: "/permissions", Label: "Izin / Permissions", Opens: "permissions.view"},
 		{Path: "/jobs", Label: "Pekerjaan latar / Background jobs", Opens: "system.operations.view"},
 		{Path: "/metrics", Label: "Metrik / Metrics", Opens: "system.operations.view"},
+		{Path: "/settings/api", Label: "API dan webhook / API and webhooks", Opens: "api.manage"},
 		{Path: "/settings/integrations", Label: "Integrasi / Integrations", Opens: "org.edit org.view"},
 		{Path: "/report/ping", Label: "Layanan PDF / PDF service", Opens: "report.view"},
 	}},
