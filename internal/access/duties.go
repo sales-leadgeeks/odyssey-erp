@@ -28,7 +28,9 @@ var Conflicts = []Conflict{
 	{"supplier-pay", []string{"master.edit"}, []string{"finance.payment.approve", "finance.payment.execute", "finance.ap.payment"}, "Mengubah data pemasok dan membayarnya / Changes suppliers and pays them"},
 	{"supplier-bill", []string{"master.edit"}, []string{"finance.ap.create", "finance.ap.post"}, "Mengubah data pemasok dan mencatat tagihannya / Changes suppliers and enters their invoices"},
 	{"bill-pay", []string{"finance.ap.create", "finance.ap.edit", "finance.ap.post"}, []string{"finance.payment.approve", "finance.payment.execute", "finance.ap.payment"}, "Mencatat tagihan pemasok dan menyetujui pembayarannya / Enters supplier invoices and releases their payment"},
+	{"order-receive", []string{"procurement.edit"}, []string{"procurement.receive"}, "Memesan barang dan mencatat penerimaannya / Orders goods and records their receipt"},
 	{"order-bill", []string{"procurement.edit"}, []string{"finance.ap.post"}, "Memesan barang dan membukukan tagihannya / Orders goods and posts their invoices"},
+	{"receive-bill", []string{"procurement.receive"}, []string{"finance.ap.post"}, "Mencatat penerimaan barang dan membukukan tagihannya / Records receipts of goods and posts their invoices"},
 	{"order-variance", []string{"procurement.edit"}, []string{"procurement.variance.approve"}, "Memesan barang dan menerima selisih harganya / Orders goods and accepts differences of price"},
 	{"contract-approve", []string{"procurement.contract.create", "procurement.contract.manage"}, []string{"procurement.contract.approve"}, "Menulis dan menyetujui kontrak pemasok / Writes and approves supplier contracts"},
 	{"rfq-award", []string{"procurement.rfq.manage"}, []string{"procurement.rfq.award"}, "Mencatat penawaran dan memilih pemenangnya / Enters offers and awards them"},
@@ -157,8 +159,8 @@ func combinations(ctx context.Context, db querier, companyID, userID int64) (all
 			found.Roles = strings.Join(via, ", ")
 			slices.Sort(found.brings)
 			for _, x := range accepted {
-				// A reason is about the roles that brought the pair then.
-				if x.UserID == who.UserID && x.Conflict == c.Key && !slices.ContainsFunc(found.brings, func(id int64) bool { return !slices.Contains(x.Assignments, id) }) {
+				// A reason is about exactly the roles that brought the pair then. What is left of them may bring it for another.
+				if x.UserID == who.UserID && x.Conflict == c.Key && slices.Equal(found.brings, x.Assignments) {
 					found.Reason, found.By, found.AcceptedAt = x.Reason, x.By, &x.At
 				}
 			}
@@ -222,7 +224,7 @@ func (s *Service) accept(ctx context.Context, tx pgx.Tx, actor Actor, userID int
 }
 
 // forgetReasons drops the reasons for pairs that a change of a role has ended, so that they need another one if they
-// come back.
+// come back. Those of closed accounts go as well: whoever opens one again looks at it anew.
 func forgetReasons(ctx context.Context, tx pgx.Tx, companies []int64) error {
 	for _, company := range companies {
 		held, err := combinations(ctx, tx, company, 0)
@@ -234,8 +236,7 @@ func forgetReasons(ctx context.Context, tx pgx.Tx, companies []int64) error {
 		for _, c := range held {
 			users, keys = append(users, c.UserID), append(keys, c.Conflict.Key)
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM duty_exceptions x WHERE x.company_id=$1 AND EXISTS (SELECT 1 FROM users u WHERE u.id=x.user_id AND u.is_active)
-			AND NOT EXISTS (SELECT 1 FROM UNNEST($2::bigint[],$3::text[]) h(user_id,conflict) WHERE h.user_id=x.user_id AND h.conflict=x.conflict)`, company, users, keys); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM duty_exceptions x WHERE x.company_id=$1 AND NOT EXISTS (SELECT 1 FROM UNNEST($2::bigint[],$3::text[]) h(user_id,conflict) WHERE h.user_id=x.user_id AND h.conflict=x.conflict)`, company, users, keys); err != nil {
 			return err
 		}
 	}

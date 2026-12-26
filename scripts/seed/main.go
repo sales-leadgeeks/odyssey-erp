@@ -320,6 +320,7 @@ func seedPermissions(ctx context.Context, pool *pgxpool.Pool) error {
 		// Procurement
 		{"procurement.view", "View procurement documents"},
 		{"procurement.edit", "Manage procurement documents"},
+		{"procurement.receive", "Record and post goods receipts"},
 		{"procurement.contract.view", "View supplier contracts"},
 		{"procurement.contract.manage", "Manage supplier contracts and overrides"},
 		{"procurement.contract.create", "Create supplier contracts"},
@@ -466,7 +467,7 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			"inventory.view", "inventory.edit",
 			// Approves the transfers of the logistics manager, and writes off what never arrived.
 			"distribution.transfers.view", "distribution.transfers.approve", "distribution.transfers.close",
-			"procurement.view", "procurement.edit",
+			"procurement.view", "procurement.edit", "procurement.receive",
 			// Decides about the contracts of the buyers, and accepts orders that differ from them.
 			"procurement.contract.view", "procurement.contract.approve", "procurement.variance.view", "procurement.variance.approve",
 			"procurement.supplier_rating.view", "procurement.supplier_rating.create", "procurement.supplier_rating.publish",
@@ -487,7 +488,7 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		}},
 		{"procurement_officer", "Source, order and receive goods", []string{
 			"org.view", "master.view", "report.view", "inventory.view", "finance.ap.view",
-			"procurement.view", "procurement.edit",
+			"procurement.view", "procurement.edit", "procurement.receive",
 			"procurement.rfq.view", "procurement.rfq.manage",
 			"procurement.contract.view", "procurement.contract.manage", "procurement.contract.create", "procurement.contract.submit",
 			"procurement.supplier_rating.view", "procurement.supplier_rating.create",

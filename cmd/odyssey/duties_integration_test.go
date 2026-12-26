@@ -130,6 +130,16 @@ func TestDutiesThatCheckEachOther(t *testing.T) {
 		right("", fmt.Sprint(propose))
 		require.True(t, open(ann))
 
+		// Two roles brought it, one is over, and the other learns to do both.
+		dora := f.user("dora", company)
+		first, last := f.role("first", "finance.payment.propose"), f.role("last", "finance.payment.approve")
+		require.Contains(t, give(dora, first, ""), "Role given")
+		require.Contains(t, give(dora, last, "Selama Budi sakit"), "Role given")
+		require.False(t, open(dora))
+		f.exec(`UPDATE rbac_user_role_assignments SET valid_to=NOW() WHERE user_id=$1 AND role_id=$2`, dora, last)
+		f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE name='finance.payment.approve'`, first)
+		require.True(t, open(dora), "Budi is well again")
+
 		// Entering an invoice and paying it, also without a batch.
 		payer, clerk := f.role("payer", "finance.ap.payment"), f.role("clerk", "finance.ap.create", "finance.ap.post")
 		f.user("all", company, append(slices.Clone(administrator), "finance.ap.payment", "finance.ap.create", "finance.ap.post")...)
@@ -157,7 +167,7 @@ func TestDutiesThatCheckEachOther(t *testing.T) {
 		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), "give a reason")
 
-		require.EqualValues(t, 6, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='duties.accepted' AND company_id=$1`, company))
+		require.EqualValues(t, 7, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='duties.accepted' AND company_id=$1`, company))
 		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='duties.reopened' AND company_id=$1`, company))
 		require.Contains(t, c.do(http.MethodGet, fmt.Sprintf("/access/roles/%d", both), nil, nil).Body.String(), "combines duties")
 	})
@@ -247,7 +257,7 @@ func TestReviewsOfEverybody(t *testing.T) {
 		}
 		page := c.do(http.MethodGet, "/access/reviews", nil, nil).Body.String()
 		require.Contains(t, page, "Proposes and approves payments")
-		f.exec(`INSERT INTO duty_exceptions(company_id,user_id,conflict,reason,accepted_by,assignments) SELECT $1,$2,'pay-propose-approve','Kantor kecil',id,ARRAY(SELECT a.id FROM rbac_user_role_assignments a WHERE a.user_id=$2 AND a.company_id=$1) FROM users WHERE email=$3`, company, bob, f.email("boss"))
+		f.exec(`INSERT INTO duty_exceptions(company_id,user_id,conflict,reason,accepted_by,assignments) SELECT $1,$2,'pay-propose-approve','Kantor kecil',id,ARRAY(SELECT a.id FROM rbac_user_role_assignments a WHERE a.user_id=$2 AND a.company_id=$1 AND a.role_id=$4) FROM users WHERE email=$3`, company, bob, f.email("boss"), payer)
 		decide := func(user int64, decision, seen string) string {
 			_, said := c.tell(fmt.Sprintf("/access/reviews/%d", review(user)), url.Values{"decision": {decision}, "seen": {seen}})
 			return said
@@ -257,6 +267,9 @@ func TestReviewsOfEverybody(t *testing.T) {
 		more := f.role("more", "sales.order.view")
 		f.works(bob, company, more)
 		require.Contains(t, decide(bob, "keep", opened), "look again")
+		opened = c.seenReview(review(bob))
+		f.exec(`INSERT INTO role_permissions(role_id,permission_id) SELECT $1,id FROM permissions WHERE name='finance.gl.edit'`, more)
+		require.Contains(t, decide(bob, "keep", opened), "look again", "the same role, and it allows more")
 		require.Contains(t, decide(bob, "keep", ""), "look again")
 		require.Contains(t, decide(bob, "keep", c.seenReview(review(bob))), "Decision saved")
 		require.Contains(t, decide(ann, "end", c.seenReview(review(ann))), "Decision saved")
@@ -268,10 +281,18 @@ func TestReviewsOfEverybody(t *testing.T) {
 		f.exec(`UPDATE users SET email='elsewhere-'||email,name='Robert',mfa_enabled=TRUE WHERE id=$1`, bob)
 		f.exec(`INSERT INTO sessions(id,user_id,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 day')`, "later-"+f.suffix, bob)
 		f.exec(`INSERT INTO rbac_access_reviews(company_id,subject_user_id,review_key,status,decision,opened_by_user_id,decided_by_user_id,decided_at) SELECT $1,$2,'2026-Q1','COMPLETED','APPROVE',id,id,NOW() FROM users WHERE email=$3`, company, bob, f.email("boss"))
+		// So does somebody whose review is still open.
+		cara := f.user("cara", company)
+		require.Contains(t, all(), "1 reviews opened")
+		f.exec(`UPDATE rbac_user_role_assignments SET valid_to=clock_timestamp() WHERE user_id=$1`, cara)
+		f.works(cara, other, clerk)
+		f.exec(`UPDATE users SET email='elsewhere-'||email,name='Carla' WHERE id=$1`, cara)
+		f.exec(`INSERT INTO sessions(id,user_id,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 day')`, "cara-"+f.suffix, cara)
 		w := c.do(http.MethodGet, "/access/reviews/export?name=2026-Q4", nil, nil)
+		require.Contains(t, w.Body.String(), fmt.Sprintf("2026-Q4,user %d,,no,no,,,,open,,", cara))
 		require.Equal(t, "text/csv; charset=utf-8", w.Header().Get("Content-Type"))
 		lines := strings.Split(strings.TrimSpace(w.Body.String()), "\n")
-		require.Len(t, lines, 4)
+		require.Len(t, lines, 5)
 		line := func(name string) string {
 			return lines[slices.IndexFunc(lines, func(l string) bool {
 				return strings.Contains(l, f.email(name)+",") && strings.HasPrefix(l, "2026-Q4,"+f.email(name))

@@ -166,7 +166,7 @@ var menu = []MenuGroup{
 		{Path: "/procurement/prs", Label: "Permintaan pembelian / Purchase requests", Opens: "procurement.view"},
 		{Path: "/procurement/rfqs", Label: "Permintaan penawaran / Requests for quotation", Opens: "procurement.rfq.award procurement.rfq.manage procurement.rfq.view"},
 		{Path: "/procurement/pos", Label: "Pesanan pembelian / Purchase orders", Opens: "procurement.view"},
-		{Path: "/procurement/grns", Label: "Penerimaan barang / Goods receipts", Opens: "procurement.view"},
+		{Path: "/procurement/grns", Label: "Penerimaan barang / Goods receipts", Opens: "procurement.view procurement.receive"},
 		{Path: "/procurement/contracts", Label: "Kontrak pemasok / Supplier contracts", Opens: "procurement.contract.manage procurement.contract.view", With: "/procurement/contracts/new"},
 		{Path: "/procurement/differences", Label: "Selisih dari kontrak / Differences from contracts", Opens: "procurement.variance.approve procurement.variance.view"},
 		{Path: "/procurement/scorecards", Label: "Nilai pemasok / Scores of suppliers", Opens: "procurement.supplier_rating.manage procurement.supplier_rating.view"},

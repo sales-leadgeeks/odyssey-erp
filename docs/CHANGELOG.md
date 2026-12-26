@@ -23,6 +23,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Before migrating, run the read-only queries at the top of migrations `000150`
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
+- Goods receipts have a right of their own, `procurement.receive`. Every role with `procurement.edit` gets it as well; take it
+  from those who order if somebody else receives. Under `v0.10-core` receipts go with `procurement.edit` as before.
 - After upgrading, look at `/access/duties`: it lists people who already hold duties that check each other, without a
   reason yet. Nothing is taken from them.
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.

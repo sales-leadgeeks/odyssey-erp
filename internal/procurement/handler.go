@@ -74,13 +74,24 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/prs", h.showRequests)
 		r.Get("/pos", h.handleListPOs)
 		r.Get("/pos/new", h.newOrder)
-		r.Get("/grns", h.handleListGRNs)
-		r.Get("/grns/new", h.newReceipt)
-		r.Get("/grns/{id}", h.showGRN)
 		if h.details {
 			r.Get("/pos/{id}", h.showOrder)
 			r.Get("/returns", h.listReturns)
 			r.Get("/returns/{id}", h.showReturn)
+		}
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny("procurement.view", shared.PermProcurementReceive))
+		r.Get("/grns", h.handleListGRNs)
+		r.Get("/grns/new", h.newReceipt)
+		r.Get("/grns/{id}", h.showGRN)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAll(h.receives()))
+		r.Post("/grns", h.createReceipt)
+		r.Post("/grns/{id}/post", h.postGRN)
+		if h.details {
+			r.Post("/grns/{id}/cancel", h.cancelReceipt)
 		}
 	})
 	r.Group(func(r chi.Router) {
@@ -95,8 +106,6 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			return h.service.ApprovePurchaseOrder(r.Context(), currentCompany(r), id, currentUser(r))
 		}))
 		r.Post("/pos/{id}/email", h.emailPO)
-		r.Post("/grns", h.createReceipt)
-		r.Post("/grns/{id}/post", h.postGRN)
 		if h.details {
 			r.Get("/pos/{id}/edit", h.editOrder)
 			r.Post("/pos/{id}/edit", h.saveOrder)
@@ -106,7 +115,6 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Post("/pos/{id}/cancel", h.orderAction("Pesanan dibatalkan / The order was cancelled", func(r *http.Request, id int64) error {
 				return h.service.CancelPurchaseOrder(r.Context(), currentCompany(r), id)
 			}))
-			r.Post("/grns/{id}/cancel", h.cancelReceipt)
 			r.Get("/grns/{id}/return", h.newReturn)
 			r.Post("/grns/{id}/return", h.createReturn)
 			r.Post("/returns/{id}/confirm", h.returnAction("Barang keluar dari stok / The goods have left the stock", h.service.ConfirmGoodsReturnGRN))
@@ -121,6 +129,14 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	} else {
 		h.mountForPrograms(r)
 	}
+}
+
+// receives is the right with which goods are received: one of its own, except under v0.10-core.
+func (h *Handler) receives() string {
+	if h.details {
+		return shared.PermProcurementReceive
+	}
+	return shared.PermProcurementEdit
 }
 
 func (h *Handler) handleListPOs(w http.ResponseWriter, r *http.Request) {
@@ -306,7 +322,7 @@ func (h *Handler) grnPage(w http.ResponseWriter, r *http.Request, problem string
 	h.render(w, r, "pages/procurement/grn_detail.html", map[string]any{
 		"GRN": doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
 		"Currency": doc.Currency, "Rate": doc.Rate, "Problem": problem,
-		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, "procurement.edit"), "CanCancel": h.details,
+		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, h.receives()), "Costs": slices.Contains(granted, "procurement.view"), "CanCancel": h.details,
 		"PDF":       map[bool]string{true: "/report/grn/pdf?" + url.Values{"number": {doc.GRN.Number}}.Encode()}[slices.Contains(granted, shared.PermReportView)],
 		"CanReturn": h.details && doc.GRN.Status == GRNStatusPosted && doc.GRN.CompanyID != 0 && len(doc.Lines) > 0 && slices.Contains(granted, "procurement.edit"), "Returns": h.returnsOf(r, companyID, id),
 	}, status)

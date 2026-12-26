@@ -536,9 +536,18 @@ func (h *Handler) newReceipt(w http.ResponseWriter, r *http.Request) {
 	h.receiptForm(w, r, companyID, order, f, nil)
 }
 
+// setsCosts says whether somebody may say what received goods cost. Whoever only receives them does not see it either.
+func (h *Handler) setsCosts(r *http.Request) bool {
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("permissions for a receipt", slog.Any("error", err))
+	}
+	return slices.Contains(granted, "procurement.edit")
+}
+
 func (h *Handler) receiptForm(w http.ResponseWriter, r *http.Request, companyID, order int64, f form, problem error) {
 	f.template = "pages/procurement/grn_form.html"
-	f.extra = map[string]any{}
+	f.extra = map[string]any{"Costs": h.setsCosts(r)}
 	if h.documentsOf != nil {
 		open, err := h.documentsOf.OpenOrders(r.Context(), companyID)
 		if err != nil {
@@ -581,6 +590,11 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lines := choices.Lines(r.PostForm, "unit_cost")
+	if !h.setsCosts(r) { // the price of the order counts
+		for i := range lines {
+			lines[i].Price = ""
+		}
+	}
 	order := number(r.PostFormValue("po_id"))
 	grn, err := func() (GoodsReceipt, error) {
 		values, err := h.understand(r, companyID, lines, true)

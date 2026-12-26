@@ -161,20 +161,26 @@ type Review struct {
 	OpenedAt   time.Time
 	DecidedBy  string
 	DecidedAt  *time.Time
+	Rights     string // a digest of what the roles allow
 }
 
-// Seen changes when the roles or the pairs do.
-func (r Review) Seen() string { return shared.Digest(r.Roles + "\x00" + r.Combined)[:32] }
+// Seen changes when the roles, what they allow, or the pairs do.
+func (r Review) Seen() string {
+	return shared.Digest(strings.Join([]string{r.Roles, r.Combined, r.Rights}, "\x00"))[:32]
+}
 
 // records reads the reviews of a company: one, those of a name, or with neither all, up to most if that is not 0. What has
 // been decided is as it was then: people change their names, and work elsewhere. Reviews of earlier releases kept no more
-// than the decision, and name those only who still have a role here.
+// than the decision. Whoever has no role here any more is a number, also while a review is open: their name, their email and
+// when they sign in are a matter of where they work now.
 func records(ctx context.Context, db querier, companyID, reviewID int64, key string, most int) ([]Review, error) {
-	rows, err := db.Query(ctx, `SELECT v.id,v.subject_user_id,v.review_key,CASE WHEN v.status='OPEN' OR `+hereStill("v.subject_user_id")+` THEN u.email ELSE 'user '||u.id END,CASE WHEN v.status='OPEN' OR `+hereStill("v.subject_user_id")+` THEN u.name ELSE '' END,
-			u.is_active AND v.status='OPEN',u.mfa_enabled AND v.status='OPEN',CASE WHEN v.status='OPEN' THEN (SELECT MAX(created_at) FROM sessions s WHERE s.user_id=u.id) END,
+	rows, err := db.Query(ctx, `SELECT v.id,v.subject_user_id,v.review_key,CASE WHEN h.here THEN u.email ELSE 'user '||u.id END,CASE WHEN h.here THEN u.name ELSE '' END,
+			u.is_active AND h.now,u.mfa_enabled AND h.now,CASE WHEN h.now THEN (SELECT MAX(created_at) FROM sessions s WHERE s.user_id=u.id) END,
 			CASE WHEN v.status='OPEN' THEN COALESCE((SELECT STRING_AGG(DISTINCT r.name,', ' ORDER BY r.name) FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),'') ELSE '' END,
-			'',v.status='OPEN',COALESCE(v.decision='APPROVE',FALSE),CASE WHEN `+hereStill("v.opened_by_user_id")+` THEN o.email ELSE 'user '||o.id END,v.created_at,COALESCE(CASE WHEN `+hereStill("v.decided_by_user_id")+` THEN d.email ELSE 'user '||d.id END,''),v.decided_at,v.record
+			'',v.status='OPEN',COALESCE(v.decision='APPROVE',FALSE),CASE WHEN `+hereStill("v.opened_by_user_id")+` THEN o.email ELSE 'user '||o.id END,v.created_at,COALESCE(CASE WHEN `+hereStill("v.decided_by_user_id")+` THEN d.email ELSE 'user '||d.id END,''),v.decided_at,
+			CASE WHEN h.now THEN COALESCE((SELECT MD5(STRING_AGG(DISTINCT a.role_id||':'||rp.permission_id,',' ORDER BY a.role_id||':'||rp.permission_id)) FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id WHERE a.user_id=u.id AND a.company_id=v.company_id AND `+lasting+`),'') ELSE '' END,v.record
 		FROM rbac_access_reviews v JOIN users u ON u.id=v.subject_user_id JOIN users o ON o.id=v.opened_by_user_id LEFT JOIN users d ON d.id=v.decided_by_user_id
+			CROSS JOIN LATERAL (SELECT x.here,x.here AND v.status='OPEN' AS now FROM (SELECT `+hereStill("v.subject_user_id")+` AS here) x) h
 		WHERE v.company_id=$1 AND ($2::bigint=0 OR v.id=$2) AND ($3::text='' OR v.review_key=$3)
 		ORDER BY v.status DESC,v.decided_at DESC,v.created_at,LOWER(u.name),u.email,v.id LIMIT NULLIF($4::int,0)`, companyID, reviewID, key, most)
 	if err != nil {
