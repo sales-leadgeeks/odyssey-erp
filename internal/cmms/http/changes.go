@@ -17,6 +17,8 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
+var errNumbers = shared.NewValidationError("", "Isi angka yang benar, dengan titik desimal / Enter proper numbers, with a decimal point")
+
 // The pages for changing a record fill their fields from a form: that of the record, or what somebody typed when it
 // was refused.
 
@@ -47,7 +49,7 @@ func (h *Handler) saved(w http.ResponseWriter, r *http.Request, back string, err
 }
 
 func notFound(err error) bool {
-	return errors.Is(err, cmms.ErrAssetNotFound) || errors.Is(err, cmms.ErrSparePartNotFound) || errors.Is(err, cmms.ErrPMScheduleNotFound)
+	return errors.Is(err, cmms.ErrAssetNotFound) || errors.Is(err, cmms.ErrSparePartNotFound) || errors.Is(err, cmms.ErrPMScheduleNotFound) || errors.Is(err, cmms.ErrIoTSensorNotFound)
 }
 
 func (h *Handler) missing(w http.ResponseWriter, r *http.Request, err error) {
@@ -146,7 +148,7 @@ func (h *Handler) saveSparePart(w http.ResponseWriter, r *http.Request) {
 		in.MaxQuantity, err = parseFloatField(r, "max_quantity")
 	}
 	if err != nil {
-		err = shared.NewValidationError("", "Isi angka yang benar / Enter proper numbers")
+		err = errNumbers
 	} else {
 		in.LeadTimeDays = int(parseInt64(r.PostFormValue("lead_time_days")))
 		err = h.service.UpdateSparePart(r.Context(), id, in)
@@ -192,7 +194,7 @@ func (h *Handler) savePMSchedule(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.TrimSpace(r.PostFormValue("next_due_meter")); err == nil && raw != "" {
 		var meter float64
 		if meter, err = shared.ParseAmount(raw); err != nil {
-			err = shared.NewValidationError("", "Isi angka yang benar / Enter proper numbers")
+			err = errNumbers
 		}
 		in.NextDueMeter = &meter
 	}

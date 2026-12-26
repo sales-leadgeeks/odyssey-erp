@@ -12,9 +12,10 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 )
 
-// TestQMACMMSTelemetryAudited checks that registering an IoT sensor,
-// recording an IoT reading, creating a predictive model and opening a
-// predictive alert each write one audit_logs row carrying the actor.
+// TestQMACMMSTelemetryAudited checks that registering an IoT sensor, setting
+// its limits, creating a predictive model and dealing with an alert each write
+// one audit_logs row carrying the actor. Readings, and the alerts that they
+// raise, are measurements and write none: a sensor would flood the trail.
 func TestQMACMMSTelemetryAudited(t *testing.T) {
 	p, f := newRC11Fixture(t)
 	h := newRC11CMMSHarness(t, p, f)
@@ -38,26 +39,24 @@ func TestQMACMMSTelemetryAudited(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, audited(cmms.AuditEntityIoTSensor, "create", sensor.ID), "IoT sensor audited")
 
-	reading, err := h.svc.RecordIoTReading(ctx, cmms.IoTReading{
-		CompanyID: f.CompanyID, SensorID: sensor.ID, Value: cmms.DefaultPredictiveThreshold + 1,
-	}, f.AdminID)
-	require.NoError(t, err)
-	require.Equal(t, 1, audited(cmms.AuditEntityIoTReading, "create", reading.ID), "IoT reading audited")
+	limit := 1000.0
+	require.NoError(t, h.svc.SetLimits(ctx, f.CompanyID, sensor.ID, f.AdminID, "", cmms.Limits{AlarmHigh: &limit}))
+	require.Equal(t, 1, audited(cmms.AuditEntityIoTSensor, "limits", sensor.ID), "limits audited")
 
-	before := h.count(`SELECT COUNT(*) FROM audit_logs WHERE entity=$1`, cmms.AuditEntityPredictiveAlert)
+	before := h.count(`SELECT COUNT(*) FROM audit_logs`)
+	reading, err := h.svc.RecordIoTReading(ctx, cmms.IoTReading{CompanyID: f.CompanyID, SensorID: sensor.ID, Value: limit + 1}, f.AdminID)
+	require.NoError(t, err)
+	require.NotZero(t, reading.ID)
+	var alertID int64
+	require.NoError(t, p.QueryRow(ctx, `SELECT id FROM cmms_predictive_alerts WHERE sensor_id=$1 AND resolved_at IS NULL`, sensor.ID).Scan(&alertID), "alert opened for the sensor")
+
+	// An evaluation finds the alert already open.
 	alerts, err := h.svc.EvaluatePredictiveAlertsBatch(ctx, f.CompanyID, f.AdminID)
 	require.NoError(t, err)
-	var alertID int64
-	for _, a := range alerts {
-		if a.SensorID != nil && *a.SensorID == sensor.ID {
-			alertID = a.ID
-		}
-	}
-	require.NotZero(t, alertID, "alert opened for the sensor")
-	require.Equal(t, 1, audited(cmms.AuditEntityPredictiveAlert, "create", alertID), "predictive alert audited")
+	require.Empty(t, alerts)
+	require.Equal(t, before, h.count(`SELECT COUNT(*) FROM audit_logs`), "measurements are no changes that somebody makes")
 
-	// A second evaluation finds the alert already open and writes no audit row.
-	_, err = h.svc.EvaluatePredictiveAlertsBatch(ctx, f.CompanyID, f.AdminID)
+	_, err = h.svc.ResolveAlert(ctx, f.CompanyID, alertID, f.AdminID, false)
 	require.NoError(t, err)
-	require.Equal(t, before+len(alerts), h.count(`SELECT COUNT(*) FROM audit_logs WHERE entity=$1`, cmms.AuditEntityPredictiveAlert))
+	require.Equal(t, 1, audited(cmms.AuditEntityPredictiveAlert, "resolve", alertID), "dealing with the alert audited")
 }

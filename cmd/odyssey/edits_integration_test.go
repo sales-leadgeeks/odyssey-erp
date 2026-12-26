@@ -151,6 +151,7 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/crm/contacts/{id}":           {"crm_contacts", `INSERT INTO crm_contacts(company_id,name,created_by) SELECT $1,'Contact',MAX(id) FROM users RETURNING id`, "name"},
 		"/cmms/assets/{id}/edit":       {"assets", of("assets", "company_id=$1 AND status='ACTIVE'"), "name"},
 		"/cmms/pm-schedules/{id}/edit": {"pm_schedules", of("pm_schedules", "company_id=$1 AND active"), "name"},
+		"/cmms/sensors/{id}":           {"cmms_iot_sensors", `INSERT INTO cmms_iot_sensors(company_id,asset_id,sensor_code,sensor_type) SELECT $1,MAX(id),'EDITED','x' FROM assets WHERE company_id=$1 RETURNING id`, "unit"},
 		"/cmms/spare-parts/{id}/edit":  {"spare_parts", of("spare_parts", "company_id=$1"), "name"},
 		"/hr/employees/{id}/profile":   {"hr_employees", of("hr_employees", "company_id=$1 AND status='ACTIVE'"), "name"},
 		"/hr/performance/reviews/{pid}/goals/{gid}/update": {"hr_performance_goals", `WITH c AS (INSERT INTO hr_performance_cycles(company_id,name,period_start,period_end,self_review_due,manager_review_due,status) VALUES($1,'Edited',CURRENT_DATE,CURRENT_DATE+30,CURRENT_DATE+40,CURRENT_DATE+50,'ACTIVE') RETURNING id),

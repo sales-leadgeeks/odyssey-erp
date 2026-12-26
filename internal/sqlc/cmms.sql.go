@@ -79,43 +79,6 @@ func (q *Queries) CreateIoTSensor(ctx context.Context, arg CreateIoTSensorParams
 	return id, err
 }
 
-const createPredictiveAlert = `-- name: CreatePredictiveAlert :one
-INSERT INTO cmms_predictive_alerts (
-    company_id, asset_id, sensor_id, model_id, severity, description
-) VALUES (
-    $1, $2, $3, $4, $5, $6
-)
-ON CONFLICT (company_id, asset_id, sensor_id, model_id)
-    WHERE resolved_at IS NULL AND sensor_id IS NOT NULL AND model_id IS NOT NULL
-    DO NOTHING
-RETURNING id
-`
-
-type CreatePredictiveAlertParams struct {
-	CompanyID   int64       `json:"company_id"`
-	AssetID     int64       `json:"asset_id"`
-	SensorID    pgtype.Int8 `json:"sensor_id"`
-	ModelID     pgtype.Int8 `json:"model_id"`
-	Severity    string      `json:"severity"`
-	Description string      `json:"description"`
-}
-
-// Returns no row when an open alert already exists for the same company,
-// asset, sensor and model (uq_cmms_predictive_alert_open, 000140).
-func (q *Queries) CreatePredictiveAlert(ctx context.Context, arg CreatePredictiveAlertParams) (int64, error) {
-	row := q.db.QueryRow(ctx, createPredictiveAlert,
-		arg.CompanyID,
-		arg.AssetID,
-		arg.SensorID,
-		arg.ModelID,
-		arg.Severity,
-		arg.Description,
-	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
 const createPredictiveModel = `-- name: CreatePredictiveModel :one
 INSERT INTO cmms_predictive_models (
     company_id, asset_type, model_name, version, accuracy, is_active
@@ -217,9 +180,21 @@ type GetIoTSensorParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) GetIoTSensor(ctx context.Context, arg GetIoTSensorParams) (CmmsIotSensor, error) {
+type GetIoTSensorRow struct {
+	ID               int64              `json:"id"`
+	CompanyID        int64              `json:"company_id"`
+	AssetID          int64              `json:"asset_id"`
+	SensorCode       string             `json:"sensor_code"`
+	SensorType       string             `json:"sensor_type"`
+	Status           string             `json:"status"`
+	LastReadingAt    pgtype.Timestamptz `json:"last_reading_at"`
+	LastReadingValue pgtype.Numeric     `json:"last_reading_value"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) GetIoTSensor(ctx context.Context, arg GetIoTSensorParams) (GetIoTSensorRow, error) {
 	row := q.db.QueryRow(ctx, getIoTSensor, arg.ID, arg.CompanyID)
-	var i CmmsIotSensor
+	var i GetIoTSensorRow
 	err := row.Scan(
 		&i.ID,
 		&i.CompanyID,
@@ -1383,75 +1358,6 @@ func (q *Queries) ListPMSchedules(ctx context.Context, arg ListPMSchedulesParams
 	return items, nil
 }
 
-const listPredictiveAnomalies = `-- name: ListPredictiveAnomalies :many
-SELECT s.company_id, s.asset_id, s.id AS sensor_id, m.id AS model_id,
-       r.value, r.timestamp
-FROM cmms_iot_sensors s
-JOIN assets a ON a.id = s.asset_id AND a.company_id = s.company_id
-JOIN LATERAL (
-    SELECT value, timestamp
-    FROM cmms_iot_readings r
-    WHERE r.sensor_id = s.id
-    ORDER BY r.timestamp DESC, r.id DESC
-    LIMIT 1
-) r ON TRUE
-JOIN LATERAL (
-    SELECT pm.id
-    FROM cmms_predictive_models pm
-    WHERE pm.company_id = s.company_id
-      AND pm.is_active = TRUE
-      AND (pm.asset_type = '' OR pm.asset_type = a.asset_type)
-    ORDER BY pm.deployed_at DESC, pm.id DESC
-    LIMIT 1
-) m ON TRUE
-WHERE s.company_id = $1
-  AND NOT EXISTS (
-      SELECT 1
-      FROM cmms_predictive_alerts pa
-      WHERE pa.company_id = s.company_id
-        AND pa.asset_id = s.asset_id
-        AND pa.sensor_id = s.id
-        AND pa.model_id = m.id
-        AND pa.resolved_at IS NULL
-  )
-`
-
-type ListPredictiveAnomaliesRow struct {
-	CompanyID int64              `json:"company_id"`
-	AssetID   int64              `json:"asset_id"`
-	SensorID  int64              `json:"sensor_id"`
-	ModelID   int64              `json:"model_id"`
-	Value     pgtype.Numeric     `json:"value"`
-	Timestamp pgtype.Timestamptz `json:"timestamp"`
-}
-
-func (q *Queries) ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]ListPredictiveAnomaliesRow, error) {
-	rows, err := q.db.Query(ctx, listPredictiveAnomalies, companyID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPredictiveAnomaliesRow
-	for rows.Next() {
-		var i ListPredictiveAnomaliesRow
-		if err := rows.Scan(
-			&i.CompanyID,
-			&i.AssetID,
-			&i.SensorID,
-			&i.ModelID,
-			&i.Value,
-			&i.Timestamp,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listSparePartProductOptions = `-- name: ListSparePartProductOptions :many
 SELECT id, sku, name
 FROM products
@@ -1937,22 +1843,6 @@ func (q *Queries) NextWorkOrderNumber(ctx context.Context, companyID int64) (str
 	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const resolvePredictiveAlert = `-- name: ResolvePredictiveAlert :exec
-UPDATE cmms_predictive_alerts
-SET resolved_at = NOW()
-WHERE id = $1 AND company_id = $2
-`
-
-type ResolvePredictiveAlertParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
-}
-
-func (q *Queries) ResolvePredictiveAlert(ctx context.Context, arg ResolvePredictiveAlertParams) error {
-	_, err := q.db.Exec(ctx, resolvePredictiveAlert, arg.ID, arg.CompanyID)
-	return err
 }
 
 const sparePartProductVisible = `-- name: SparePartProductVisible :one

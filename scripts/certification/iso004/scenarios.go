@@ -655,6 +655,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TaskOutboxSweep, nil, "jobs/tasks.go:35"},
 	{jobs.TaskFinanceAutomationDispatch, nil, "jobs/tasks.go:49"},
 	{jobs.TypeCMMSPMGeneratorScan, nil, "jobs/cmms_pm_generator.go:11"},
+	{jobs.TaskCMMSOldReadings, nil, "jobs/cmms_readings.go:11"},
 	{jobs.TaskDocumentDisposition, nil, "jobs/document_disposition.go:11"},
 	{jobs.TaskConnectorOutboxSweep, nil, "jobs/tasks.go:37"},
 	{jobs.TaskHRChecklistReminders, nil, "jobs/hr_checklist.go:11"},

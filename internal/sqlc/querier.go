@@ -209,9 +209,6 @@ type Querier interface {
 	CreatePaymentIntent(ctx context.Context, arg CreatePaymentIntentParams) (PaymentIntent, error)
 	CreatePaymentRefund(ctx context.Context, arg CreatePaymentRefundParams) (PaymentRefund, error)
 	CreatePermission(ctx context.Context, arg CreatePermissionParams) (Permission, error)
-	// Returns no row when an open alert already exists for the same company,
-	// asset, sensor and model (uq_cmms_predictive_alert_open, 000140).
-	CreatePredictiveAlert(ctx context.Context, arg CreatePredictiveAlertParams) (int64, error)
 	CreatePredictiveModel(ctx context.Context, arg CreatePredictiveModelParams) (int64, error)
 	// =============================================================================
 	// PRODUCTS (id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at)
@@ -392,7 +389,7 @@ type Querier interface {
 	GetGroup(ctx context.Context, id int64) (GetGroupRow, error)
 	// What is still there came in last.
 	GetInboundHistory(ctx context.Context, arg GetInboundHistoryParams) ([]GetInboundHistoryRow, error)
-	GetIoTSensor(ctx context.Context, arg GetIoTSensorParams) (CmmsIotSensor, error)
+	GetIoTSensor(ctx context.Context, arg GetIoTSensorParams) (GetIoTSensorRow, error)
 	GetLabSample(ctx context.Context, arg GetLabSampleParams) (QmsLabSample, error)
 	GetLandedCost(ctx context.Context, arg GetLandedCostParams) (LandedCost, error)
 	GetLandedCostByShipment(ctx context.Context, arg GetLandedCostByShipmentParams) (LandedCost, error)
@@ -802,7 +799,6 @@ type Querier interface {
 	ListPendingVariances(ctx context.Context, companyID int64) ([]PoContractVariance, error)
 	ListPeriods(ctx context.Context, arg ListPeriodsParams) ([]ListPeriodsRow, error)
 	ListPermissions(ctx context.Context) ([]Permission, error)
-	ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]ListPredictiveAnomaliesRow, error)
 	ListPriceHistoryBySupplierProduct(ctx context.Context, arg ListPriceHistoryBySupplierProductParams) ([]PriceHistory, error)
 	ListPriceHistoryTrend(ctx context.Context, arg ListPriceHistoryTrendParams) ([]ListPriceHistoryTrendRow, error)
 	// What a form offers to choose from. Records without a company are shared by all.
@@ -1042,7 +1038,6 @@ type Querier interface {
 	// The company predicate is applied while acquiring the row lock; a
 	// cross-company ID therefore cannot be updated or generate an event.
 	ResolveAPExceptionForCompany(ctx context.Context, arg ResolveAPExceptionForCompanyParams) (int64, error)
-	ResolvePredictiveAlert(ctx context.Context, arg ResolvePredictiveAlertParams) error
 	ReturnToSupplier(ctx context.Context, arg ReturnToSupplierParams) (ReturnToSupplierRow, error)
 	// What went back to a supplier, by line of the receipt, what debit notes have credited of that,
 	// what was kept of the line, and what was kept of the order and is on no invoice for its receipt.

@@ -48,13 +48,13 @@
             {{ if $specifies }}<form method="post" action="/qms/measurements/equipment" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="name" maxlength="150" required placeholder="Nama / Name" aria-label="Nama / Name"><input class="form-input" name="address" maxlength="50" placeholder="Alamat / Address" aria-label="Alamat / Address"><input class="form-input" name="protocol" maxlength="50" placeholder="Protokol / Protocol" aria-label="Protokol / Protocol"><button type="submit" class="btn btn--secondary btn--sm">Daftarkan / Register</button></form>
             <h3 class="card__title mt-4">Yang dikirim alat uji / What test equipment sends</h3>
             <p class="mt-4">Hasil uji dengan nomor alatnya, dan kunci API yang memiliki lingkup qms.results.write: / Results with the number of the equipment, and an API key that has the scope qms.results.write:</p>
-            <div class="table-wrap mt-4"><pre data-verbatim>POST /api/v1/qms/results
+            <pre class="mt-4" data-verbatim>POST /api/v1/qms/results
 X-API-Key: odk_...
 Content-Type: application/json
 
 {"results": [
   {"equipment": {{ if .Data.Equipment }}{{ (index .Data.Equipment 0).ID }}{{ else }}1{{ end }}, "key": "000123", "at": "2026-01-31T08:00:00+07:00", "serial": "SN-1", "test": "FINAL", "pass": true}
-]}</pre></div>
+]}</pre>
             {{ template "partials/ui/device_rules.html" . }}{{ end }}
         </section>
         <section class="card" aria-labelledby="laboratory">

@@ -1,0 +1,56 @@
+{{ define "pages/cmms/sensor.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $s := .Data.Sensor }}{{ $form := .Data.Form }}{{ $curve := .Data.Curve }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $s.Code }} · {{ $s.Kind }}</h1><p class="page-subtitle" data-verbatim><a href="/cmms/assets/{{ $s.AssetID }}">{{ $s.Asset }}</a></p></div>
+        <div class="page-header__actions">{{ template "partials/ui/status_badge.html" $s.Status }} <a class="btn btn--secondary" href="/cmms/sensors">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="readings">
+            <h2 class="card__title" id="readings">Pembacaan terakhir / Latest readings</h2>
+            {{ if .Data.Readings }}
+            <svg class="control-chart mt-4" viewBox="0 0 600 160" role="img" aria-label="Pembacaan terakhir dan batasnya / The latest readings and their limits">
+                {{ range $curve.Limits }}<line class="{{ if .Alarm }}control-chart__limit{{ else }}control-chart__warning{{ end }}" x1="0" x2="600" y1="{{ .Y }}" y2="{{ .Y }}"/>{{ end }}
+                <polyline class="control-chart__values" points="{{ $curve.Points }}"/>
+                {{ range $curve.Beyond }}<circle class="control-chart__outlier" cx="{{ .X }}" cy="{{ .Y }}" r="4"><title>{{ .Text }}</title></circle>{{ end }}
+            </svg>
+            <p class="mt-4"><span>{{ formatDateTime $curve.From }} – {{ formatDateTime $curve.Until }}</span> · <span>Terendah / Lowest</span> {{ formatQuantity $curve.Low }} · <span>Tertinggi / Highest</span> {{ formatQuantity $curve.High }} <span data-verbatim>{{ $s.Unit }}</span></p>
+            {{ else }}<p class="table-empty">Belum ada / None yet</p>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="limits">
+            <h2 class="card__title" id="limits">Batas / Limits</h2>
+            <p class="mt-4">Pembacaan di luar batas langsung menjadi peringatan. Kosong berarti tanpa batas. / A reading beyond a limit raises an alert at once. Empty means no limit.</p>
+            {{ if $s.ChangedAt }}<p class="text-muted"><span>Diubah oleh / Changed by</span> <span data-verbatim>{{ if $s.ChangedBy }}{{ $s.ChangedBy }}{{ else }}—{{ end }}</span>, {{ formatDateTime $s.ChangedAt }}</p>{{ end }}
+            {{ if .Data.Manages }}<form method="post" action="/cmms/sensors/{{ $s.ID }}" class="mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="seen" value="{{ .Seen }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="alarm_low">Alarm bawah / Lower alarm</label><input class="form-input" id="alarm_low" name="alarm_low" inputmode="decimal" value="{{ $form.Get "alarm_low" }}"></div>
+                    <div class="form-group"><label class="form-label" for="warning_low">Peringatan bawah / Lower warning</label><input class="form-input" id="warning_low" name="warning_low" inputmode="decimal" value="{{ $form.Get "warning_low" }}"></div>
+                    <div class="form-group"><label class="form-label" for="warning_high">Peringatan atas / Upper warning</label><input class="form-input" id="warning_high" name="warning_high" inputmode="decimal" value="{{ $form.Get "warning_high" }}"></div>
+                    <div class="form-group"><label class="form-label" for="alarm_high">Alarm atas / Upper alarm</label><input class="form-input" id="alarm_high" name="alarm_high" inputmode="decimal" value="{{ $form.Get "alarm_high" }}"></div>
+                    <div class="form-group"><label class="form-label" for="unit">Satuan / Unit</label><input class="form-input" id="unit" name="unit" maxlength="20" value="{{ $form.Get "unit" }}" placeholder="°C"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+            {{ else }}<p class="mt-4"><span>Alarm bawah / Lower alarm</span>: {{ or ($form.Get "alarm_low") "—" }} · <span>Peringatan bawah / Lower warning</span>: {{ or ($form.Get "warning_low") "—" }} · <span>Peringatan atas / Upper warning</span>: {{ or ($form.Get "warning_high") "—" }} · <span>Alarm atas / Upper alarm</span>: {{ or ($form.Get "alarm_high") "—" }} <span data-verbatim>{{ $s.Unit }}</span></p>{{ end }}
+        </section>
+        <section class="card" aria-labelledby="alerts">
+            <h2 class="card__title" id="alerts">Peringatan / Alerts</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="alerts">
+                <thead><tr><th>Sejak / Since</th><th>Masalah / Problem</th><th>Ditangani / Dealt with</th></tr></thead>
+                <tbody>{{ range .Data.Alerts }}<tr><td>{{ formatDateTime .At }}</td><td>{{ template "partials/cmms/severity.html" .Severity }} <span>{{ .Description }}</span></td>
+                    <td>{{ if .ResolvedAt }}{{ formatDateTime .ResolvedAt }}{{ if .OrderID }} · <a href="/cmms/work-orders/{{ val .OrderID }}">{{ val .Order }}</a>{{ end }}{{ else }}<a href="/cmms/sensors#alerts">Belum / Not yet</a>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="3" class="table-empty">Tidak ada / Nothing</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if .Data.Readings }}<section class="card" aria-labelledby="values">
+            <h2 class="card__title" id="values">Nilai / Values</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="values">
+                <thead><tr><th>Pada / At</th><th class="text-right">Nilai / Value</th><th></th></tr></thead>
+                <tbody>{{ range $i, $r := .Data.Readings }}{{ if lt $i 50 }}<tr><td>{{ formatDateTime .At }}</td><td class="text-right">{{ formatQuantity .Value }} <span data-verbatim>{{ $s.Unit }}</span></td><td>{{ if eq .Severity "CRITICAL" }}<span class="badge badge--danger">Alarm</span>{{ else if .Severity }}<span class="badge badge--warning">Peringatan / Warning</span>{{ end }}</td></tr>{{ end }}{{ end }}</tbody>
+            </table></div>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

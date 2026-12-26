@@ -44,6 +44,7 @@ var editPages = map[string]editPage{
 	"/crm/contacts/{id}":                               {"/crm/contacts/{id}", "id", "SELECT md5(t::text) FROM crm_contacts t WHERE t.id=$1"},
 	"/cmms/assets/{id}/edit":                           {"/cmms/assets/{id}/edit", "id", "SELECT md5(t::text) FROM assets t WHERE t.id=$1"},
 	"/cmms/pm-schedules/{id}/edit":                     {"/cmms/pm-schedules/{id}/edit", "id", "SELECT md5(t::text) FROM pm_schedules t WHERE t.id=$1"},
+	"/cmms/sensors/{id}":                               {"/cmms/sensors/{id}", "id", "SELECT md5(ROW(t.unit,t.alarm_low,t.warning_low,t.warning_high,t.alarm_high)::text) FROM cmms_iot_sensors t WHERE t.id=$1"},
 	"/cmms/spare-parts/{id}/edit":                      {"/cmms/spare-parts/{id}/edit", "id", "SELECT md5(t::text) FROM spare_parts t WHERE t.id=$1"},
 	"/hr/employees/{id}/profile":                       {"/hr/employees/{id}", "id", "SELECT md5(t::text) FROM hr_employees t WHERE t.id=$1"},
 	"/hr/performance/reviews/{pid}/goals/{gid}/update": {"/hr/performance/reviews/{pid}", "pid", "SELECT md5(COALESCE(string_agg(ROW(g.id,g.title,g.description,g.kpi_target,g.weight)::text,'' ORDER BY g.id),'')) FROM hr_performance_goals g WHERE g.participant_id=$1"},

@@ -2,11 +2,9 @@
 
 ## Current status
 
-**Core implementation with advanced telemetry foundations.** The Horizon foundation
-supports maintenance operations in `internal/cmms/`. IoT readings, predictive-model
-metadata, and idempotent anomaly alerts are now persisted and exposed through the
-service boundary; these are deterministic foundations, not a replacement for a
-calibrated ML platform.
+Maintenance is `internal/cmms/`. Work orders, assets, schedules, meters and spare parts are served in every release
+profile; sensors, their limits and alerts in `full` only. Limits are compared with what a sensor measures. Nothing
+predicts a failure: models are stored as names and versions, and no program evaluates them.
 
 ## Supported scope
 
@@ -23,13 +21,31 @@ calibrated ML platform.
 - **Meter Readings:** Tracking of usage or environmental metrics (e.g., hours, temperature, pressure) against assets.
 - **Sensors:** Devices send readings with an API key, each of them once, see [Devices](integrations.md#devices). A
   sensor that is out of use takes none.
-- **Predictive Models and Alerts:** Active model metadata is stored per company. The
-  batch evaluator (`POST /cmms/predictive/evaluate`) selects the latest reading and
-  creates at most one open critical alert per sensor/model anomaly. The unique partial
-  index `uq_cmms_predictive_alert_open` (migration `000140`) enforces that one open
-  alert, and the insert uses `ON CONFLICT DO NOTHING`, so retries and concurrent
-  evaluations are safe. The default anomaly threshold is `1000`; callers can inject a
-  finite anomaly-specific threshold rule.
+- **Limits and alerts:** see below.
+
+## Sensors: limits, alerts and old readings
+
+The page of a sensor (`/cmms/sensors/{id}`) shows its latest readings as a line and a table, its alerts, and its limits:
+
+- **Limits.** Four of them, each of which can be missing: lower alarm, lower warning, upper warning, upper alarm, in this
+  order. Whoever has `cmms.asset.manage` sets them; the page says who changed them last, and the audit trail has every
+  change. A new sensor has no limits and raises no alerts, and says so in the list. Migration `000232` sets none either:
+  the limit of 1000 that all sensors had before is gone.
+- **Alerts.** A reading below a lower or above an upper limit raises the alert when it is stored, and new limits do so for
+  the latest reading. It says the value and the limit. A sensor has one open alert; a warning becomes an alarm when it
+  gets worse.
+- **Dealing with an alert** closes it, or makes a work order for the asset. While that work order is open, further
+  warnings are not raised again, and alarms neither if it was one. Readings that arrive late, from before somebody dealt
+  with the last alert, raise nothing.
+- **Notices** to people are not sent yet. `Service.alertsRaised` in `internal/cmms/limits.go` is called once for each
+  alert that was opened or got worse, after it was stored; that is where they belong.
+- **Old readings.** All readings are kept for ever, unless somebody with `cmms.admin` enters a number of days on
+  `/cmms/sensors`. The worker then removes older ones every night at 02:10 in Jakarta (`cmms:old_readings`). The latest
+  value stays with the sensor, and alerts stay.
+- Readings, and the alerts that they raise, are measurements: they are not in the audit trail. What people do is.
+
+`POST /cmms/predictive/evaluate` (JSON, `cmms.plan.manage`) compares the latest reading of all sensors in use with their
+limits and returns the alerts that it raised, for example after a sensor came back into use.
 
 ## Spare parts and the stock
 
@@ -64,8 +80,8 @@ The worker makes the work orders that are due every hour, in the name of `CMMS_S
 - Numeric inputs must be finite: NaN or Inf estimated hours, spare-part costs and
   quantities, meter readings and IoT readings are refused, as are negative hours,
   costs and quantities and a maximum quantity below the minimum.
-- Work-order, asset, PM-schedule, meter-reading and spare-part writes, IoT sensors,
-  IoT readings, predictive models and new predictive alerts are recorded in
+- Work-order, asset, PM-schedule, meter-reading and spare-part writes, sensors and
+  their limits, predictive models and what people do about alerts are recorded in
   `audit_logs` with the acting user.
 
 ## Integrations
@@ -80,8 +96,5 @@ The worker makes the work orders that are due every hour, in the name of `CMMS_S
 
 ## Gaps
 
-Advanced predictive inference, model training, persisted/configurable per-sensor
-threshold policy, real-time streaming dashboards, detailed project-based cost
-accounting, and a dedicated mobile offline-first execution app for field technicians
-are not currently supported out-of-the-box. The current evaluator is a deliberately
-explicit heuristic (`reading > 1000`) unless an application injects a threshold rule.
+Notices of alerts and of work that is due or late, prediction of failures, live updates of the pages, a page for API
+keys, the cost of work and of outside services, and an app for technicians that works offline do not exist.

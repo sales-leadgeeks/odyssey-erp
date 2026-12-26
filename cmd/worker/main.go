@@ -784,7 +784,9 @@ func main() {
 			Options: []asynq.Option{asynq.MaxRetry(3)},
 		})
 	}
-	if profile != app.ReleaseProfileV010Core { // where neither lots nor the comparison have a page
+	if profile != app.ReleaseProfileV010Core { // where neither lots, the comparison nor sensors have a page
+		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskCMMSOldReadings, Handler: jobs.HandleCMMSOldReadings(logger, cmmsService.RemoveOldReadings)})
+		cron = append(cron, jobs.CronRegistration{Spec: "10 19 * * *", Task: asynq.NewTask(jobs.TaskCMMSOldReadings, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // in the night of Jakarta
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskStockWatch, Handler: jobs.HandleStockWatch(logger, pool, notificationDispatcher)})
 		cron = append(cron, jobs.CronRegistration{Spec: "40 23 * * *", Task: asynq.NewTask(jobs.TaskStockWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // before work begins in Jakarta
 	}

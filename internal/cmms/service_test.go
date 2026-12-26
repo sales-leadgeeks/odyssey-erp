@@ -61,7 +61,6 @@ func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
 			return err
 		}},
 		{"predictive alerts without actor", func() error { _, err := svc.EvaluatePredictiveAlertsBatch(ctx, 1, 0); return err }},
-		{"direct predictive alert without actor", func() error { return svc.EvaluatePredictiveAlerts(ctx, 1, 1, 1, 1, 1, 0) }},
 	}
 
 	for _, tt := range tests {

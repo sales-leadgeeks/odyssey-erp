@@ -32,19 +32,19 @@ The 13 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` 
 
 | Permission | Description | Enforced at |
 |------------|-------------|-------------|
-| `cmms.asset.view` | View assets, meter readings and spare parts | `GET /cmms/assets/*`, `GET /cmms/spare-parts/*` |
-| `cmms.asset.manage` | Create and change assets and spare parts, record meter readings, register IoT sensors and readings | `POST /cmms/assets/`, `GET`, `POST /cmms/assets/{id}/edit`, `GET`, `POST /cmms/spare-parts/{id}/edit`, `POST /cmms/assets/{id}/meter-readings`, `POST /cmms/spare-parts/`, `POST /cmms/iot/sensors`, `POST /cmms/iot/readings` |
+| `cmms.asset.view` | View assets, meter readings, spare parts and sensors | `GET /cmms/assets/*`, `GET /cmms/spare-parts/*`, `GET /cmms/sensors/*` |
+| `cmms.asset.manage` | Create and change assets and spare parts, record meter readings, register sensors, set their limits and put them out of use | `POST /cmms/assets/`, `GET`, `POST /cmms/assets/{id}/edit`, `GET`, `POST /cmms/spare-parts/{id}/edit`, `POST /cmms/assets/{id}/meter-readings`, `POST /cmms/spare-parts/`, `POST /cmms/iot/sensors`, `POST /cmms/iot/readings`, `POST /cmms/sensors/*` |
 | `cmms.request.create` | Create work orders | `POST /cmms/work-orders/` |
 | `cmms.request.triage` | Triage and prioritize requests | seeded, no route yet |
 | `cmms.plan.view` | View preventive maintenance schedules | `GET /cmms/pm-schedules/*` |
-| `cmms.plan.manage` | Create, change and pause PM schedules, generate due work orders, manage predictive models and alerts | `POST /cmms/pm-schedules/`, `GET`, `POST /cmms/pm-schedules/{id}/edit`, `POST /cmms/pm-schedules/{id}/status`, `POST /cmms/pm-schedules/run-due`, `POST /cmms/predictive/models`, `POST /cmms/predictive/evaluate` |
+| `cmms.plan.manage` | Create, change and pause PM schedules, generate due work orders, manage predictive models, compare all sensors with their limits | `POST /cmms/pm-schedules/`, `GET`, `POST /cmms/pm-schedules/{id}/edit`, `POST /cmms/pm-schedules/{id}/status`, `POST /cmms/pm-schedules/run-due`, `POST /cmms/predictive/models`, `POST /cmms/predictive/evaluate` |
 | `cmms.work_order.view` | View work orders and details | `GET /cmms/work-orders/*` |
 | `cmms.work_order.release` | Release planned work orders | seeded, no route yet |
-| `cmms.work_order.execute` | Change status, complete work, add, issue and take back spare parts, with the stock they come from | `POST /cmms/work-orders/{id}/status`, `POST /cmms/work-orders/{id}/complete`, `POST /cmms/work-orders/{id}/spare-parts`, `POST /cmms/work-order-spare-parts/{id}/issue`, `POST /cmms/work-order-spare-parts/{id}/return` |
+| `cmms.work_order.execute` | Change status, complete work, add, issue and take back spare parts, with the stock they come from, deal with alerts of sensors | `POST /cmms/work-orders/{id}/status`, `POST /cmms/work-orders/{id}/complete`, `POST /cmms/work-orders/{id}/spare-parts`, `POST /cmms/work-order-spare-parts/{id}/issue`, `POST /cmms/work-order-spare-parts/{id}/return`, `POST /cmms/sensors/alerts/{id}/resolve` (with a work order: `cmms.request.create` as well) |
 | `cmms.work_order.close` | Close completed work orders | `POST /cmms/work-orders/{id}/close` |
 | `cmms.cost.view` | View maintenance costs | seeded, no route yet |
 | `cmms.cost.approve` | Approve cost exceptions, capital improvements | seeded, no route yet |
-| `cmms.admin` | Full administrative access to CMMS | seeded, no route yet |
+| `cmms.admin` | Decide for how long readings of sensors are kept | `POST /cmms/sensors/keep` |
 
 ### CMMS Separation of Duties Matrix
 

@@ -3,6 +3,7 @@ package cmms
 import (
 	"context"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,9 +31,11 @@ type storedReading struct {
 }
 
 // TakeReadings stores what devices of a company have measured. A reading that was stored before counts as repeated, and
-// one that cannot be stored is refused with its reason; the others are not held up by it.
+// one that cannot be stored is refused with its reason; the others are not held up by it. A new one that is beyond a
+// limit of its sensor raises the alert in the same transaction.
 func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []DeviceReading) (shared.Delivery, error) {
 	var delivery shared.Delivery
+	var raised []PredictiveAlert
 	err := pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
 		delivery = shared.Delivery{Refused: []shared.Refusal{}}
 		codes := make([]string, 0, len(sent))
@@ -41,33 +44,20 @@ func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []Devi
 				codes = append(codes, reading.Sensor)
 			}
 		}
-		// In the order of their ids, so that two deliveries do not wait for each other.
-		rows, err := tx.Query(ctx, `SELECT id,sensor_code,status FROM cmms_iot_sensors WHERE company_id=$1 AND sensor_code=ANY($2) ORDER BY id FOR UPDATE`, companyID, codes)
+		sensors, err := lockSensors(ctx, tx, companyID, codes)
 		if err != nil {
 			return err
-		}
-		type sensor struct {
-			ID           int64
-			Code, Status string
-		}
-		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[sensor])
-		if err != nil {
-			return err
-		}
-		sensors := make(map[string]sensor, len(found))
-		for _, one := range found {
-			sensors[one.Code] = one
 		}
 		now := s.now()
 		var good []IoTReading
 		var keys []*string
 		for i, reading := range sent {
-			sensor, known := sensors[reading.Sensor]
+			at := slices.IndexFunc(sensors, func(sensor lockedSensor) bool { return sensor.Code == reading.Sensor })
 			reason := shared.CheckMeasured(reading.Key, reading.At, now)
 			switch {
-			case !known:
+			case at < 0:
 				reason = "sensor is not known: it is the code on the page of the sensors"
-			case sensor.Status != "ACTIVE":
+			case sensors[at].Status != "ACTIVE":
 				reason = "sensor is out of use"
 			case reason == "":
 				reason = checkValue(reading.Value)
@@ -76,14 +66,39 @@ func (s *Service) TakeReadings(ctx context.Context, companyID int64, sent []Devi
 				delivery.Refuse(i, reading.Key, reason)
 				continue
 			}
-			good = append(good, IoTReading{SensorID: sensor.ID, Value: reading.Value, Timestamp: reading.At})
+			good = append(good, IoTReading{SensorID: sensors[at].ID, Value: reading.Value, Timestamp: reading.At})
 			keys = append(keys, &sent[i].Key)
 		}
 		stored, err := storeReadings(ctx, tx, companyID, good, keys)
+		if err != nil {
+			return err
+		}
 		delivery.Stored, delivery.Repeated = len(stored), len(good)-len(stored)
+		raised, err = raiseAlerts(ctx, tx, companyID, sensors, stored)
 		return err
 	})
-	return delivery, err
+	if err != nil {
+		return delivery, err
+	}
+	s.alertsRaised(ctx, raised)
+	return delivery, nil
+}
+
+// lockedSensor is a sensor that nobody else stores readings of, or changes, until the transaction ends.
+type lockedSensor struct {
+	ID         int64
+	Code, Unit string
+	Status     string
+	Limits
+}
+
+// lockSensors locks sensors in the order of their ids, so that two deliveries do not wait for each other.
+func lockSensors(ctx context.Context, tx pgx.Tx, companyID int64, codes []string) ([]lockedSensor, error) {
+	rows, err := tx.Query(ctx, `SELECT id,sensor_code,unit,status,alarm_low::float8,warning_low::float8,warning_high::float8,alarm_high::float8 FROM cmms_iot_sensors WHERE company_id=$1 AND sensor_code=ANY($2) ORDER BY id FOR UPDATE`, companyID, codes)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[lockedSensor])
 }
 
 // checkValue says what is wrong with a value, empty if nothing is.

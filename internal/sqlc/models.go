@@ -1686,6 +1686,13 @@ type CmmsIotSensor struct {
 	LastReadingAt    pgtype.Timestamptz `json:"last_reading_at"`
 	LastReadingValue pgtype.Numeric     `json:"last_reading_value"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	Unit             string             `json:"unit"`
+	AlarmLow         pgtype.Numeric     `json:"alarm_low"`
+	WarningLow       pgtype.Numeric     `json:"warning_low"`
+	WarningHigh      pgtype.Numeric     `json:"warning_high"`
+	AlarmHigh        pgtype.Numeric     `json:"alarm_high"`
+	LimitsChangedBy  pgtype.Int8        `json:"limits_changed_by"`
+	LimitsChangedAt  pgtype.Timestamptz `json:"limits_changed_at"`
 }
 
 type CmmsPredictiveAlert struct {
@@ -1698,6 +1705,7 @@ type CmmsPredictiveAlert struct {
 	Description string             `json:"description"`
 	GeneratedAt pgtype.Timestamptz `json:"generated_at"`
 	ResolvedAt  pgtype.Timestamptz `json:"resolved_at"`
+	WorkOrderID pgtype.Int8        `json:"work_order_id"`
 }
 
 type CmmsPredictiveModel struct {
@@ -1709,6 +1717,13 @@ type CmmsPredictiveModel struct {
 	Accuracy   pgtype.Numeric     `json:"accuracy"`
 	IsActive   bool               `json:"is_active"`
 	DeployedAt pgtype.Timestamptz `json:"deployed_at"`
+}
+
+type CmmsSetting struct {
+	CompanyID        int64              `json:"company_id"`
+	KeepReadingsDays pgtype.Int4        `json:"keep_readings_days"`
+	ChangedBy        pgtype.Int8        `json:"changed_by"`
+	ChangedAt        pgtype.Timestamptz `json:"changed_at"`
 }
 
 type Company struct {

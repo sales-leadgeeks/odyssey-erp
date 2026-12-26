@@ -26,9 +26,12 @@ func (h *Handler) mountWorkshop(r chi.Router) {
 	r.Route("/sensors", func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermCMMSAssetView))
 		r.Get("/", h.listSensors)
+		r.Get("/{id}", h.sensor)
+		r.With(h.rbac.RequireAny(shared.PermCMMSAdmin)).Post("/keep", h.form("/cmms/sensors", "Tersimpan / Saved", h.keepReadings))
 		r.Group(func(r chi.Router) {
 			r.Use(h.rbac.RequireAny(shared.PermCMMSAssetManage))
 			r.Post("/", h.form("/cmms/sensors", "Sensor didaftarkan / The sensor was registered", h.addSensor))
+			r.Post("/{id}", h.saveLimits)
 			r.Post("/{id}/status", h.form("/cmms/sensors", "Tersimpan / Saved", func(ctx context.Context, r *http.Request, id int64) error {
 				return h.service.SetSensor(ctx, currentCompany(r), id, currentUser(r), r.PostFormValue("active") == "true")
 			}))
@@ -135,7 +138,12 @@ func (h *Handler) listSensors(w http.ResponseWriter, r *http.Request) {
 		h.failed(w, r, err)
 		return
 	}
-	h.render(w, r, "pages/cmms/sensors.html", "Sensor / Sensors", map[string]any{"Sensors": sensors, "Alerts": alerts, "Assets": assets, "Manages": h.may(r, shared.PermCMMSAssetManage), "Works": h.may(r, shared.PermCMMSWorkOrderExecute), "Orders": h.may(r, shared.PermCMMSRequestCreate)})
+	keep, err := h.service.KeepReadings(r.Context(), company)
+	if err != nil {
+		h.failed(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/cmms/sensors.html", "Sensor / Sensors", map[string]any{"Keep": keep, "Decides": h.may(r, shared.PermCMMSAdmin), "Sensors": sensors, "Alerts": alerts, "Assets": assets, "Manages": h.may(r, shared.PermCMMSAssetManage), "Works": h.may(r, shared.PermCMMSWorkOrderExecute), "Orders": h.may(r, shared.PermCMMSRequestCreate)})
 }
 
 func (h *Handler) addSensor(ctx context.Context, r *http.Request, _ int64) error {

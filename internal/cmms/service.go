@@ -29,15 +29,12 @@ const (
 	AuditEntitySparePart          = "cmms_spare_part"
 	AuditEntityWorkOrderSparePart = "cmms_work_order_spare_part"
 	AuditEntityIoTSensor          = "cmms_iot_sensor"
-	AuditEntityIoTReading         = "cmms_iot_reading"
 	AuditEntityPredictiveModel    = "cmms_predictive_model"
 	AuditEntityPredictiveAlert    = "cmms_predictive_alert"
+	AuditEntitySettings           = "cmms_settings"
 )
 
 // ServiceRepository is the persistence contract used by the CMMS service.
-// Keeping the contract at the service boundary makes predictive evaluation
-// testable without a database while the SQL repository remains the production
-// implementation.
 type ServiceRepository interface {
 	InsertWorkOrder(ctx context.Context, req CreateWorkOrderRequest, number string) (WorkOrder, error)
 	GetWorkOrder(ctx context.Context, id, companyID int64) (WorkOrder, error)
@@ -71,8 +68,6 @@ type ServiceRepository interface {
 	GetIoTSensor(ctx context.Context, id, companyID int64) (IoTSensor, error)
 	CreateIoTSensor(ctx context.Context, sensor IoTSensor) (int64, error)
 	CreatePredictiveModel(ctx context.Context, model PredictiveModel) (int64, error)
-	CreatePredictiveAlert(ctx context.Context, alert PredictiveAlert) (int64, error)
-	ListPredictiveAnomalies(ctx context.Context, companyID int64) ([]PredictiveAnomaly, error)
 	CloseWorkOrder(ctx context.Context, id, companyID int64) (bool, error)
 	CompleteWorkOrder(ctx context.Context, id, companyID int64, actualHours *float64) (bool, error)
 	GetWorkOrderSparePart(ctx context.Context, id, companyID int64) (WorkOrderSparePart, error)
@@ -82,30 +77,12 @@ type ServiceRepository interface {
 
 var _ ServiceRepository = (*Repository)(nil)
 
-// DefaultPredictiveThreshold is the service-level fallback for predictive
-// evaluations. Threshold selection belongs to the service so callers can
-// replace it with a rule that uses the complete anomaly projection.
-const DefaultPredictiveThreshold = 1000.0
-
-// PredictiveThresholdRule resolves the threshold for one predictive anomaly.
-// The service rejects a non-finite value returned by the rule.
-type PredictiveThresholdRule func(PredictiveAnomaly) float64
-
-// PredictiveThreshold is retained as a concise alias for callers that prefer
-// to name the injected dependency as a threshold rather than a rule.
-type PredictiveThreshold = PredictiveThresholdRule
-
-func defaultPredictiveThreshold(_ PredictiveAnomaly) float64 {
-	return DefaultPredictiveThreshold
-}
-
 // Service orchestrates CMMS operations.
 type Service struct {
-	repo                ServiceRepository
-	now                 func() time.Time
-	predictiveThreshold PredictiveThresholdRule
-	audit               AuditPort
-	stock               StockPort
+	repo  ServiceRepository
+	now   func() time.Time
+	audit AuditPort
+	stock StockPort
 }
 
 // SetAuditLogger attaches the audit sink. Without one, writes are not audited.
@@ -136,23 +113,7 @@ func (s *Service) record(ctx context.Context, actorID int64, entity, action stri
 
 // NewService constructs a Service instance.
 func NewService(repo ServiceRepository) *Service {
-	return &Service{repo: repo, now: time.Now, predictiveThreshold: defaultPredictiveThreshold}
-}
-
-// NewServiceWithPredictiveThreshold constructs a Service with an injected
-// threshold rule for predictive evaluations. A nil rule restores the default.
-func NewServiceWithPredictiveThreshold(repo ServiceRepository, rule PredictiveThresholdRule) *Service {
-	service := NewService(repo)
-	if rule != nil {
-		service.predictiveThreshold = rule
-	}
-	return service
-}
-
-// NewServiceWithThresholdRule is an explicit alias for callers that describe
-// the injected threshold dependency as a rule.
-func NewServiceWithThresholdRule(repo ServiceRepository, rule PredictiveThresholdRule) *Service {
-	return NewServiceWithPredictiveThreshold(repo, rule)
+	return &Service{repo: repo, now: time.Now}
 }
 
 // WithNow overrides the clock for deterministic tests.
@@ -1093,90 +1054,15 @@ func (s *Service) RegisterIoTSensor(ctx context.Context, sensor IoTSensor, actor
 }
 
 // ProcessIoTReading ingests a time-series reading from an IoT sensor of the
-// company and updates its latest state, auditing it as actorID.
+// company and updates its latest state.
 func (s *Service) ProcessIoTReading(ctx context.Context, companyID, sensorID int64, value float64, actorID int64) error {
 	_, err := s.RecordIoTReading(ctx, IoTReading{CompanyID: companyID, SensorID: sensorID, Value: value, Timestamp: s.now()}, actorID)
 	return err
 }
 
-// EvaluatePredictiveAlerts runs a simplified heuristic model evaluation over incoming sensor data.
-// In a real system, this would call out to an external ML inference service or rule engine.
-// An alert it opens is audited as actorID.
-func (s *Service) EvaluatePredictiveAlerts(ctx context.Context, companyID, assetID int64, modelID int64, sensorID int64, reading float64, actorID int64) error {
-	if actorID <= 0 {
-		return errActorRequired
-	}
-	anomaly := PredictiveAnomaly{
-		CompanyID: companyID,
-		AssetID:   assetID,
-		SensorID:  sensorID,
-		ModelID:   modelID,
-		Value:     reading,
-	}
-	if err := validatePredictiveFinite("reading", anomaly.Value); err != nil {
-		return err
-	}
-	threshold, err := s.predictiveThresholdFor(anomaly)
-	if err != nil {
-		return err
-	}
-	if reading <= threshold {
-		return nil
-	}
-
-	alert := PredictiveAlert{
-		CompanyID:   companyID,
-		AssetID:     assetID,
-		SensorID:    &sensorID,
-		ModelID:     &modelID,
-		Severity:    "CRITICAL",
-		Description: fmt.Sprintf("Predictive Model detected anomaly in sensor reading: %f", reading),
-	}
-	id, err := s.repo.CreatePredictiveAlert(ctx, alert)
-	if err != nil {
-		if errors.Is(err, ErrPredictiveAlertExists) {
-			// Already open for this sensor and model: nothing to do.
-			return nil
-		}
-		return fmt.Errorf("cmms: failed to generate predictive alert: %w", err)
-	}
-	alert.ID = id
-	s.recordPredictiveAlert(ctx, actorID, alert)
-	return nil
-}
-
-func (s *Service) recordPredictiveAlert(ctx context.Context, actorID int64, alert PredictiveAlert) {
-	meta := map[string]any{"company_id": alert.CompanyID, "asset_id": alert.AssetID, "severity": alert.Severity}
-	if alert.SensorID != nil {
-		meta["sensor_id"] = *alert.SensorID
-	}
-	if alert.ModelID != nil {
-		meta["model_id"] = *alert.ModelID
-	}
-	s.record(ctx, actorID, AuditEntityPredictiveAlert, "create", alert.ID, meta)
-}
-
-func (s *Service) predictiveThresholdFor(anomaly PredictiveAnomaly) (float64, error) {
-	rule := s.predictiveThreshold
-	if rule == nil {
-		rule = defaultPredictiveThreshold
-	}
-	threshold := rule(anomaly)
-	if err := validatePredictiveFinite("threshold", threshold); err != nil {
-		return 0, err
-	}
-	return threshold, nil
-}
-
-func validatePredictiveFinite(name string, value float64) error {
-	if math.IsNaN(value) || math.IsInf(value, 0) {
-		return fmt.Errorf("cmms: predictive %s must be finite", name)
-	}
-	return nil
-}
-
-// RecordIoTReading stores a reading for an active sensor of the company and
-// audits it as actorID.
+// RecordIoTReading stores a reading that somebody sends for an active sensor of
+// the company. It is a measurement and changes nothing, so it does not go into
+// the audit trail.
 func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, actorID int64) (IoTReading, error) {
 	if reading.SensorID <= 0 {
 		return IoTReading{}, errors.New("cmms: sensor id required")
@@ -1202,21 +1088,26 @@ func (s *Service) RecordIoTReading(ctx context.Context, reading IoTReading, acto
 	} else if wrong := shared.CheckMeasured("-", reading.Timestamp, s.now()); wrong != "" {
 		return IoTReading{}, errReadingAhead
 	}
+	var raised []PredictiveAlert
 	err = pgx.BeginFunc(ctx, s.pool(), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM cmms_iot_sensors WHERE id=$1 AND company_id=$2 FOR UPDATE`, reading.SensorID, reading.CompanyID); err != nil {
+		sensors, err := lockSensors(ctx, tx, reading.CompanyID, []string{sensor.SensorCode})
+		if err != nil {
 			return err
 		}
 		stored, err := storeReadings(ctx, tx, reading.CompanyID, []IoTReading{reading}, []*string{nil})
-		if err == nil && len(stored) == 1 {
+		if err != nil {
+			return err
+		}
+		if len(stored) == 1 {
 			reading.ID = stored[0].ID
 		}
+		raised, err = raiseAlerts(ctx, tx, reading.CompanyID, sensors, stored)
 		return err
 	})
 	if err != nil {
 		return IoTReading{}, fmt.Errorf("cmms: insert IoT reading: %w", err)
 	}
-	reading.CompanyID = sensor.CompanyID
-	s.record(ctx, actorID, AuditEntityIoTReading, "create", reading.ID, map[string]any{"company_id": reading.CompanyID, "sensor_id": reading.SensorID, "value": reading.Value})
+	s.alertsRaised(ctx, raised)
 	return reading, nil
 }
 
@@ -1244,56 +1135,4 @@ func (s *Service) CreatePredictiveModel(ctx context.Context, model PredictiveMod
 	model.ID = id
 	s.record(ctx, actorID, AuditEntityPredictiveModel, "create", model.ID, map[string]any{"company_id": model.CompanyID, "asset_type": model.AssetType, "model_name": model.ModelName, "version": model.Version})
 	return model, nil
-}
-
-// EvaluatePredictiveAlertsBatch opens an alert for every anomaly of the
-// company over its threshold and audits each new alert as actorID.
-func (s *Service) EvaluatePredictiveAlertsBatch(ctx context.Context, companyID, actorID int64) ([]PredictiveAlert, error) {
-	if companyID <= 0 {
-		return nil, errors.New("cmms: company id required")
-	}
-	if actorID <= 0 {
-		return nil, errActorRequired
-	}
-	anomalies, err := s.repo.ListPredictiveAnomalies(ctx, companyID)
-	if err != nil {
-		return nil, fmt.Errorf("cmms: list predictive anomalies: %w", err)
-	}
-	alerts := make([]PredictiveAlert, 0, len(anomalies))
-	for _, anomaly := range anomalies {
-		if err := validatePredictiveFinite("anomaly value", anomaly.Value); err != nil {
-			return alerts, err
-		}
-		threshold, err := s.predictiveThresholdFor(anomaly)
-		if err != nil {
-			return alerts, err
-		}
-		if anomaly.Value <= threshold {
-			continue
-		}
-
-		alert := PredictiveAlert{
-			CompanyID:   anomaly.CompanyID,
-			AssetID:     anomaly.AssetID,
-			SensorID:    &anomaly.SensorID,
-			ModelID:     &anomaly.ModelID,
-			Severity:    "CRITICAL",
-			Description: fmt.Sprintf("Predictive model reading %.4f exceeded the configured anomaly threshold", anomaly.Value),
-			GeneratedAt: anomaly.Timestamp,
-		}
-		alert.ID, err = s.repo.CreatePredictiveAlert(ctx, alert)
-		if errors.Is(err, ErrPredictiveAlertExists) {
-			// A concurrent evaluation opened it after the anomaly scan.
-			continue
-		}
-		if err != nil {
-			return alerts, fmt.Errorf("cmms: create predictive alert: %w", err)
-		}
-		if alert.GeneratedAt.IsZero() {
-			alert.GeneratedAt = s.now()
-		}
-		s.recordPredictiveAlert(ctx, actorID, alert)
-		alerts = append(alerts, alert)
-	}
-	return alerts, nil
 }
