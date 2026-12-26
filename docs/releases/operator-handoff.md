@@ -90,6 +90,14 @@ the bank, and earlier differences of drawers on `/pos/history?differences=1` as 
 knows the books takes those that were posted by hand off the list ("Everything until a day was posted
 before"), before anybody records new arrivals. Choose the accounts below first if card money should not stay in the account of the till.
 
+## Choices that nobody has made yet
+
+Everything goes on as before until somebody makes them:
+
+- `/payroll/settings`: rates for overtime on holidays and rest days. Until then it is paid like on
+  working days; ask the payroll adviser which rates hold. Shifts and holidays have to be right first.
+- `/masterdata/companies`: whether goods of expired lots may be sold, and notices before lots expire.
+
 ## Accounts that automatic postings need
 
 `/accounting/account-mappings` lists all of them with those that are missing. New since `v0.10`:

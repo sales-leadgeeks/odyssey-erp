@@ -178,7 +178,7 @@ WHERE r.status='POSTED' AND p.starts_on<=$3 AND p.ends_on>=$2 AND l.overtime<>0
 GROUP BY 1, 2
 ORDER BY 2`
 
-	overtimePolicySQL = `SELECT pcp.id, pcp.overtime_divisor, pcp.first_hour_multiplier_bps, pcp.subsequent_hour_multiplier_bps, pcp.rounding_unit, pcp.overtime_with_allowances
+	overtimePolicySQL = `SELECT pcp.id, pcp.overtime_divisor, pcp.first_hour_multiplier_bps, pcp.subsequent_hour_multiplier_bps, pcp.rounding_unit, pcp.overtime_with_allowances, COALESCE(pcp.rest_hours,0), COALESCE(pcp.rest_first_bps,0), COALESCE(pcp.rest_next_bps,0), COALESCE(pcp.rest_later_bps,0)
 FROM payroll_company_policies pcp
 WHERE pcp.company_id=$1 AND pcp.effective_from<=$2 AND (pcp.effective_to IS NULL OR pcp.effective_to>=$2)
 ORDER BY pcp.effective_from DESC
@@ -189,8 +189,8 @@ LIMIT 1`
 	// a company can choose to pay overtime on, too.
 	overtimeUnrunSQL = `SELECT o.id, COALESCE(d.id,0), COALESCE(d.name,''), o.minutes, ROUND(c.base_salary)::bigint,
 	COALESCE((SELECT SUM(rc.amount) FROM payroll_recurring_components rc JOIN payroll_components pc ON pc.id=rc.component_id AND pc.kind='EARNING' AND pc.bpjs_base
-		WHERE rc.assignment_id=c.id AND rc.effective_from<=o.worked_on AND (rc.effective_to IS NULL OR rc.effective_to>=o.worked_on)),0)::bigint
-FROM hr_overtime_requests o
+		WHERE rc.assignment_id=c.id AND rc.effective_from<=o.worked_on AND (rc.effective_to IS NULL OR rc.effective_to>=o.worked_on)),0)::bigint, ` + payroll.RestDay + `
+FROM hr_overtime_requests o CROSS JOIN LATERAL (SELECT o.worked_on) x
 JOIN hr_employees e ON e.id=o.employee_id AND e.company_id=$1
 ` + jobAsOf("o.worked_on") + `
 ` + compensationAsOf("o.worked_on") + `
@@ -604,7 +604,7 @@ func (s *Service) OvertimeCost(ctx context.Context, companyID int64, from, to ti
 	var policy payroll.Policy
 	var rounding int64
 	err = s.pool.QueryRow(ctx, overtimePolicySQL, companyID, dateOnly(s.now())).Scan(
-		&policy.VersionID, &policy.OvertimeDivisor, &policy.FirstHourMultiplierBPS, &policy.SubsequentHourMultiplierBPS, &rounding, &policy.OvertimeWithAllowances)
+		&policy.VersionID, &policy.OvertimeDivisor, &policy.FirstHourMultiplierBPS, &policy.SubsequentHourMultiplierBPS, &rounding, &policy.OvertimeWithAllowances, &policy.RestHours, &policy.RestFirstBPS, &policy.RestNextBPS, &policy.RestLaterBPS)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		out.PolicyMissing = true
@@ -625,8 +625,9 @@ func (s *Service) OvertimeCost(ctx context.Context, companyID int64, from, to ti
 			name                       string
 			base                       *int64
 			allowances                 int64
+			rest                       bool
 		)
-		if err := rows.Scan(&requestID, &deptID, &name, &minutes, &base, &allowances); err != nil {
+		if err := rows.Scan(&requestID, &deptID, &name, &minutes, &base, &allowances, &rest); err != nil {
 			rows.Close()
 			return OvertimeCostReport{}, fmt.Errorf("unrun overtime: %w", err)
 		}
@@ -640,7 +641,7 @@ func (s *Service) OvertimeCost(ctx context.Context, companyID int64, from, to ti
 		if policy.OvertimeWithAllowances {
 			*base += allowances
 		}
-		pay := payroll.OvertimePay(payroll.Money(*base), minutes, policy)
+		pay := payroll.OvertimePay(payroll.Money(*base), minutes, rest, policy)
 		r.Unrun += pay
 		out.Unrun += pay
 	}

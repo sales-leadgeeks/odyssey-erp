@@ -22,6 +22,10 @@ var (
 	ErrNoApprovers = errors.New("approvals: not enough approvers")
 	// ErrOwnRequest means that the requester tried to approve.
 	ErrOwnRequest = errors.New("approvals: requester cannot approve")
+	// ErrNotStuck means that somebody can still decide a request.
+	ErrNotStuck = errors.New("approvals: somebody can decide the request")
+	// ErrStandIn means that whoever was named cannot decide the request.
+	ErrStandIn = errors.New("approvals: this person cannot stand in")
 	// ErrAlreadyDecided means the request is no longer PENDING (approved,
 	// rejected or cancelled), e.g. a double click or a second approver acting
 	// late.
@@ -33,6 +37,8 @@ func init() {
 		ErrInvalid:        "Periksa kembali isian: ada nilai atau pilihan yang kurang atau tidak dapat dipakai / Check the form: a value or choice is missing or cannot be used",
 		ErrNoPolicy:       "Belum ada kebijakan persetujuan yang berlaku untuk dokumen ini / No approval policy applies to this document yet",
 		ErrNoApprovers:    "Tidak cukup penyetuju untuk kebijakan ini: mereka harus aktif dan bekerja di perusahaan ini dan dapat membuka persetujuan, dan pemohon tidak dihitung kecuali kebijakan mengizinkannya / This policy has not enough approvers: they have to be active, work in this company and be able to open approvals, and the requester does not count unless the policy allows it",
+		ErrNotStuck:       "Masih ada yang dapat memutuskan permintaan ini / Somebody can still decide this request",
+		ErrStandIn:        "Pilih orang lain: bukan Anda sendiri atau pemohon, dan ia boleh menyetujui di perusahaan ini / Choose somebody else: not yourself or the requester, and somebody who may approve in this company",
 		ErrOwnRequest:     "Permintaan sendiri tidak dapat disetujui sendiri / You cannot approve your own request",
 		ErrNotAssigned:    "Permintaan ini tidak ditugaskan kepada Anda / This request is not assigned to you",
 		ErrAlreadyDecided: "Permintaan ini sudah diputuskan / This request has already been decided",
@@ -53,6 +59,10 @@ type Store interface {
 	Staff(ctx context.Context, companyID int64) ([]Person, error)
 	SetPolicy(ctx context.Context, companyID int64, everyCompany bool, change PolicyChange) error
 	Refresh(ctx context.Context) ([]Assignment, error)
+	// Stuck lists the requests of a company that nobody can decide.
+	Stuck(ctx context.Context, companyID int64) ([]Request, error)
+	// NameStandIn lets userID decide the current step of such a request, and returns whom to tell.
+	NameStandIn(ctx context.Context, companyID, requestID, userID, actorID int64, reason string) ([]Assignment, error)
 	EscalateOverdue(context.Context) ([]Assignment, error)
 	CreateDelegation(context.Context, DelegationInput) error
 	// Delegations lists what somebody has delegated and has not ended.
@@ -290,6 +300,33 @@ func (s *Service) Escalate(ctx context.Context) (int, error) {
 		}
 	}
 	return len(items), nil
+}
+
+// Stuck lists the requests of a company that nobody can decide, such as after the only approver of a step has left.
+func (s *Service) Stuck(ctx context.Context, companyID int64) ([]Request, error) {
+	return s.store.Stuck(ctx, companyID)
+}
+
+// NameStandIn lets somebody decide the current step of such a request, and tells them. Whoever names them is somebody
+// else, and says why.
+func (s *Service) NameStandIn(ctx context.Context, companyID, requestID, userID, actorID int64, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if userID <= 0 || userID == actorID {
+		return ErrStandIn
+	}
+	if reason == "" || len(reason) > 500 {
+		return shared.NewValidationError("", "Tulis alasannya / Say why")
+	}
+	asked, err := s.store.NameStandIn(ctx, companyID, requestID, userID, actorID, reason)
+	if err != nil {
+		return err
+	}
+	for _, a := range asked {
+		if s.notifier != nil {
+			_ = s.notifier.Assigned(ctx, a.ApproverID, Request{ID: a.RequestID, Module: a.Module, DocumentID: a.DocumentID, CurrentStep: a.StepOrder, Status: StatusPending, AskedAgain: time.Now()})
+		}
+	}
+	return nil
 }
 
 // Delegations lists what somebody has delegated and has not ended.

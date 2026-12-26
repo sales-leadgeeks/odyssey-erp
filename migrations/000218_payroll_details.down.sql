@@ -1,0 +1,10 @@
+DROP TRIGGER payroll_payments_kept ON payroll_payments;
+DROP FUNCTION keep_payroll_payments();
+DROP TRIGGER payroll_payslips_kept ON payroll_payslips;
+DROP FUNCTION keep_payroll_payslips();
+DROP TRIGGER payroll_deductions_posted_immutable ON payroll_run_deductions;
+DROP FUNCTION keep_posted_payroll_deductions();
+DROP TABLE approval_stand_ins;
+DROP TABLE payroll_former_employers;
+ALTER TABLE payroll_components DROP COLUMN religious;
+ALTER TABLE payroll_company_policies DROP CONSTRAINT payroll_rest_rates_together, DROP COLUMN rest_later_bps, DROP COLUMN rest_next_bps, DROP COLUMN rest_first_bps, DROP COLUMN rest_hours;

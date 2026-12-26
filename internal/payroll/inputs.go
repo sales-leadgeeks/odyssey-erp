@@ -310,6 +310,9 @@ type Detail struct {
 	Adjustments []Adjustment
 	THRs        []THR
 	Unpaid      []string // employees without a salary for the pay day
+	Inactive    []string // employees who are not active and have no last day
+	Married     []string // or otherwise with another PTKP status than earlier in the year
+	Waiting     []string // overtime that was approved after the run was submitted
 	Returned    []string // people whom this run does not pay, and who get tax of the year back with it
 	Short       []string // people whose tax was more than their pay
 	LeftOpen    int      // people whose tax of the year before nobody has settled
@@ -408,6 +411,18 @@ func (r *Repository) Detail(ctx context.Context, companyID, runID int64, search 
 		return d, err
 	}
 	if d.Unpaid, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_periods p JOIN hr_employees e ON e.company_id=p.company_id AND `+payrollEligibleEmployeeSQL+` WHERE p.id=$1 AND p.company_id=$2 AND NOT EXISTS `+salaryOfPeriod+` ORDER BY e.name LIMIT 101`, d.PeriodID, companyID)); err != nil {
+		return d, err
+	}
+	if d.Inactive, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_periods p JOIN hr_employees e ON e.company_id=p.company_id AND e.status<>'ACTIVE' AND e.termination_date IS NULL AND e.hire_date<=p.ends_on WHERE p.id=$1 AND p.company_id=$2 ORDER BY e.name LIMIT 101`, d.PeriodID, companyID)); err != nil {
+		return d, err
+	}
+	if d.Married, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name||' · '||before.ptkp_code||' → '||l.ptkp_code FROM payroll_run_lines l JOIN payroll_periods p ON p.id=$1 AND p.company_id=$2 JOIN hr_employees e ON e.id=l.employee_id
+			JOIN LATERAL (SELECT o.ptkp_code FROM payroll_run_lines o JOIN payroll_runs r ON r.id=o.run_id AND r.status='POSTED' JOIN payroll_periods q ON q.id=r.period_id AND EXTRACT(YEAR FROM q.pay_date)=EXTRACT(YEAR FROM p.pay_date) AND (q.pay_date,q.starts_on)<(p.pay_date,p.starts_on) WHERE o.employee_id=l.employee_id ORDER BY q.pay_date,q.starts_on LIMIT 1) before ON before.ptkp_code<>l.ptkp_code
+			WHERE l.run_id=$3 ORDER BY e.name LIMIT 101`, d.PeriodID, companyID, runID)); err != nil {
+		return d, err
+	}
+	if d.Waiting, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name||' · '||h.worked_on||' · '||h.minutes||' min' FROM payroll_periods p JOIN hr_overtime_requests h ON h.company_id=p.company_id AND h.status='PENDING' AND h.worked_on BETWEEN p.starts_on AND p.ends_on JOIN hr_employees e ON e.id=h.employee_id JOIN approval_requests a ON a.id=h.approval_request_id AND a.status='APPROVED'
+			WHERE p.id=$1 AND p.company_id=$2 ORDER BY h.worked_on,e.name LIMIT 101`, d.PeriodID, companyID)); err != nil {
 		return d, err
 	}
 	if d.Returned, err = names(r.pool.Query(ctx, `SELECT e.employee_number||' · '||e.name FROM payroll_run_lines l JOIN payroll_periods p ON p.id=$1 AND p.company_id=$2 JOIN hr_employees e ON e.id=l.employee_id AND l.base_salary=0 AND l.net_pay>0 AND l.breakdown->'Annual'->>'RuleID' IS NOT NULL WHERE l.run_id=$3 ORDER BY e.name LIMIT 101`, d.PeriodID, companyID, runID)); err != nil {

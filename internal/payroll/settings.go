@@ -50,7 +50,16 @@ type CompanyPolicy struct {
 	From            time.Time
 	Until           *time.Time
 	Used            bool
+	RestHours       int64 // that have the first rate on rest days and holidays; 0 without rates of their own
+	RestFirstBPS    int64
+	RestNextBPS     int64
+	RestLaterBPS    int64
 }
+
+// RestFirst, RestNext and RestLater are the multipliers of overtime on rest days and holidays.
+func (p CompanyPolicy) RestFirst() string { return multiplier(p.RestFirstBPS) }
+func (p CompanyPolicy) RestNext() string  { return multiplier(p.RestNextBPS) }
+func (p CompanyPolicy) RestLater() string { return multiplier(p.RestLaterBPS) }
 
 // First is the multiplier of the first hour of overtime of a day.
 func (p CompanyPolicy) First() string { return multiplier(p.FirstBPS) }
@@ -86,6 +95,7 @@ type Component struct {
 	Taxable, BPJSBase, Active bool
 	AccountID                 int64
 	Account                   string
+	Religious                 bool // a deduction that reduces the income of the year, such as zakat
 }
 
 // Period is a time that is paid at once.
@@ -126,7 +136,7 @@ func (r *Repository) AccountChoices(ctx context.Context, companyID int64) ([]Acc
 
 // Settings reads the payroll settings of a company.
 func (r *Repository) Settings(ctx context.Context, companyID int64) (s Settings, err error) {
-	rows, err := r.pool.Query(ctx, `SELECT p.id,p.overtime_divisor,p.first_hour_multiplier_bps,p.subsequent_hour_multiplier_bps,p.jkk_risk_class,p.rounding_unit,p.overtime_with_allowances,p.effective_from,p.effective_to,EXISTS (SELECT 1 FROM payroll_runs r WHERE r.company_policy_id=p.id) FROM payroll_company_policies p WHERE p.company_id=$1 ORDER BY p.effective_from DESC`, companyID)
+	rows, err := r.pool.Query(ctx, `SELECT p.id,p.overtime_divisor,p.first_hour_multiplier_bps,p.subsequent_hour_multiplier_bps,p.jkk_risk_class,p.rounding_unit,p.overtime_with_allowances,p.effective_from,p.effective_to,EXISTS (SELECT 1 FROM payroll_runs r WHERE r.company_policy_id=p.id),COALESCE(p.rest_hours,0),COALESCE(p.rest_first_bps,0),COALESCE(p.rest_next_bps,0),COALESCE(p.rest_later_bps,0) FROM payroll_company_policies p WHERE p.company_id=$1 ORDER BY p.effective_from DESC`, companyID)
 	if err != nil {
 		return s, err
 	}
@@ -182,7 +192,7 @@ func nextPeriod(periods []Period) Period {
 
 // Components lists the components of a company.
 func (r *Repository) Components(ctx context.Context, companyID int64) ([]Component, error) {
-	rows, err := r.pool.Query(ctx, `SELECT c.id,c.code,c.name,c.kind,c.taxable,c.bpjs_base,c.is_active,COALESCE(c.account_id,0),COALESCE(a.code||' · '||a.name,'') FROM payroll_components c LEFT JOIN accounts a ON a.id=c.account_id WHERE c.company_id=$1 AND c.kind<>'EMPLOYER_CONTRIBUTION' ORDER BY c.is_active DESC,c.kind DESC,c.code`, companyID)
+	rows, err := r.pool.Query(ctx, `SELECT c.id,c.code,c.name,c.kind,c.taxable,c.bpjs_base,c.is_active,COALESCE(c.account_id,0),COALESCE(a.code||' · '||a.name,''),c.religious FROM payroll_components c LEFT JOIN accounts a ON a.id=c.account_id WHERE c.company_id=$1 AND c.kind<>'EMPLOYER_CONTRIBUTION' ORDER BY c.is_active DESC,c.kind DESC,c.code`, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -199,6 +209,9 @@ func (r *Repository) SetPolicy(ctx context.Context, companyID, actorID int64, in
 		return invalid("Pembagi upah lembur adalah jumlah jam kerja sebulan", "The overtime divisor is the number of working hours in a month")
 	case in.FirstBPS < 1 || in.NextBPS < 1 || in.FirstBPS > 100000 || in.NextBPS > 100000:
 		return invalid("Pengali lembur lebih dari 0 dan paling banyak 10", "The overtime multipliers are above 0 and at most 10")
+	case in.RestHours < 0 || in.RestHours > 24 || (in.RestHours == 0) != (in.RestFirstBPS == 0 && in.RestNextBPS == 0 && in.RestLaterBPS == 0),
+		in.RestHours > 0 && (min(in.RestFirstBPS, in.RestNextBPS, in.RestLaterBPS) < 1 || max(in.RestFirstBPS, in.RestNextBPS, in.RestLaterBPS) > 100000):
+		return invalid("Untuk hari libur isi jumlah jam pertama dan ketiga pengalinya, paling banyak 10, atau kosongkan semuanya", "For rest days enter the number of first hours and all three multipliers, at most 10, or leave all of them empty")
 	case in.RoundingUnit < 1 || in.RoundingUnit > 1000:
 		return invalid("Pembulatan antara 1 dan 1000 rupiah", "Rounding is between 1 and 1000 rupiah")
 	}
@@ -223,7 +236,7 @@ func (r *Repository) SetPolicy(ctx context.Context, companyID, actorID int64, in
 			return err
 		}
 		if same != 0 {
-			if _, err := tx.Exec(ctx, `UPDATE payroll_company_policies SET overtime_divisor=$2,first_hour_multiplier_bps=$3,subsequent_hour_multiplier_bps=$4,jkk_risk_class=$5,rounding_unit=$6,overtime_with_allowances=$7 WHERE id=$1`, same, in.OvertimeDivisor, in.FirstBPS, in.NextBPS, in.RiskClass, in.RoundingUnit, in.Allowances); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE payroll_company_policies SET overtime_divisor=$2,first_hour_multiplier_bps=$3,subsequent_hour_multiplier_bps=$4,jkk_risk_class=$5,rounding_unit=$6,overtime_with_allowances=$7,rest_hours=NULLIF($8::int,0),rest_first_bps=NULLIF($9::bigint,0),rest_next_bps=NULLIF($10::bigint,0),rest_later_bps=NULLIF($11::bigint,0) WHERE id=$1`, same, in.OvertimeDivisor, in.FirstBPS, in.NextBPS, in.RiskClass, in.RoundingUnit, in.Allowances, in.RestHours, in.RestFirstBPS, in.RestNextBPS, in.RestLaterBPS); err != nil {
 				return err
 			}
 		} else {
@@ -231,12 +244,12 @@ func (r *Repository) SetPolicy(ctx context.Context, companyID, actorID int64, in
 				return err
 			}
 			if err := tx.QueryRow(ctx, `WITH version AS (INSERT INTO payroll_rule_versions(code,rule_type,effective_from,source_name,source_url,source_reference) VALUES('COMPANY-'||$1::bigint||'-'||$2::date||'-'||nextval('payroll_company_policies_id_seq'),'COMPANY',$2::date,'Company','','') RETURNING id)
-				INSERT INTO payroll_company_policies(rule_version_id,company_id,overtime_divisor,first_hour_multiplier_bps,subsequent_hour_multiplier_bps,jkk_risk_class,rounding_unit,effective_from,effective_to,overtime_with_allowances) SELECT id,$1,$3,$4,$5,$6,$7,$2::date,$8::date,$9 FROM version RETURNING id`,
-				companyID, in.From, in.OvertimeDivisor, in.FirstBPS, in.NextBPS, in.RiskClass, in.RoundingUnit, until, in.Allowances).Scan(&same); err != nil {
+				INSERT INTO payroll_company_policies(rule_version_id,company_id,overtime_divisor,first_hour_multiplier_bps,subsequent_hour_multiplier_bps,jkk_risk_class,rounding_unit,effective_from,effective_to,overtime_with_allowances,rest_hours,rest_first_bps,rest_next_bps,rest_later_bps) SELECT id,$1,$3,$4,$5,$6,$7,$2::date,$8::date,$9,NULLIF($10::int,0),NULLIF($11::bigint,0),NULLIF($12::bigint,0),NULLIF($13::bigint,0) FROM version RETURNING id`,
+				companyID, in.From, in.OvertimeDivisor, in.FirstBPS, in.NextBPS, in.RiskClass, in.RoundingUnit, until, in.Allowances, in.RestHours, in.RestFirstBPS, in.RestNextBPS, in.RestLaterBPS).Scan(&same); err != nil {
 				return err
 			}
 		}
-		return record(ctx, tx, companyID, actorID, "payroll.policy.set", "payroll_company_policy", same, map[string]any{"from": in.From.Format(time.DateOnly), "divisor": in.OvertimeDivisor, "first": in.First(), "later": in.Later(), "jkk": in.RiskClass, "rounding": in.RoundingUnit, "allowances": in.Allowances})
+		return record(ctx, tx, companyID, actorID, "payroll.policy.set", "payroll_company_policy", same, map[string]any{"from": in.From.Format(time.DateOnly), "divisor": in.OvertimeDivisor, "first": in.First(), "later": in.Later(), "jkk": in.RiskClass, "rounding": in.RoundingUnit, "allowances": in.Allowances, "rest_hours": in.RestHours, "rest": []string{in.RestFirst(), in.RestNext(), in.RestLater()}})
 	})
 }
 
@@ -296,6 +309,8 @@ func (r *Repository) SetComponent(ctx context.Context, companyID, actorID int64,
 		return invalid("Isi kode dan nama", "Enter a code and a name")
 	case in.Kind != KindEarning && in.Kind != KindDeduction:
 		return invalid("Pilih tambahan atau potongan", "Choose an addition or a deduction")
+	case in.Religious && in.Kind != KindDeduction:
+		return invalid("Hanya potongan yang dapat menjadi zakat", "Only a deduction can be zakat")
 	case in.Kind == KindDeduction:
 		in.Taxable, in.BPJSBase = false, false
 	case in.AccountID != 0:
@@ -312,16 +327,16 @@ func (r *Repository) SetComponent(ctx context.Context, companyID, actorID int64,
 			return invalid("Pilih akun utang atau piutang untuk potongan ini", "Choose a payable or receivable account for this deduction")
 		}
 		// Runs that are posted keep their figures; the kind would turn others around.
-		err := tx.QueryRow(ctx, `INSERT INTO payroll_components AS c(company_id,code,name,kind,taxable,bpjs_base,account_id) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7::bigint,0))
-			ON CONFLICT(company_id,code) DO UPDATE SET name=EXCLUDED.name,taxable=EXCLUDED.taxable,bpjs_base=EXCLUDED.bpjs_base,account_id=EXCLUDED.account_id,is_active=TRUE WHERE c.kind=EXCLUDED.kind RETURNING c.id`,
-			companyID, in.Code, in.Name, in.Kind, in.Taxable, in.BPJSBase, in.AccountID).Scan(&id)
+		err := tx.QueryRow(ctx, `INSERT INTO payroll_components AS c(company_id,code,name,kind,taxable,bpjs_base,account_id,religious) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7::bigint,0),$8)
+			ON CONFLICT(company_id,code) DO UPDATE SET name=EXCLUDED.name,taxable=EXCLUDED.taxable,bpjs_base=EXCLUDED.bpjs_base,account_id=EXCLUDED.account_id,religious=EXCLUDED.religious,is_active=TRUE WHERE c.kind=EXCLUDED.kind RETURNING c.id`,
+			companyID, in.Code, in.Name, in.Kind, in.Taxable, in.BPJSBase, in.AccountID, in.Religious).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return invalid("Kode ini sudah dipakai untuk jenis lain", "This code is used for the other kind already")
 		}
 		if err != nil {
 			return err
 		}
-		return record(ctx, tx, companyID, actorID, "payroll.component.set", "payroll_component", id, map[string]any{"code": in.Code, "kind": in.Kind, "taxable": in.Taxable, "bpjs": in.BPJSBase, "account": in.AccountID})
+		return record(ctx, tx, companyID, actorID, "payroll.component.set", "payroll_component", id, map[string]any{"code": in.Code, "kind": in.Kind, "taxable": in.Taxable, "bpjs": in.BPJSBase, "account": in.AccountID, "religious": in.Religious})
 	})
 }
 

@@ -32,8 +32,13 @@ type PPh21AnnualInput struct {
 	Periods                        []PPh21Period
 	PensionContribution            Money
 	MandatoryReligiousContribution Money
-	LastTaxPeriod                  int
+	// Former is what the certificate of a former employer says of the same year.
+	Former        FormerIncome
+	LastTaxPeriod int
 }
+
+// FormerIncome is the net income that somebody had from a former employer, and the tax withheld from it.
+type FormerIncome struct{ Net, Withheld Money }
 
 // PPh21AnnualBracket is one progressive annual PPh 21 band. A nil UpperBound
 // marks the final, unlimited band. Bounds are inclusive from the tax
@@ -69,6 +74,7 @@ type PPh21AnnualResult struct {
 	AnnualPPh21                    Money
 	WithheldBeforeLastTaxPeriod    Money
 	LastTaxPeriodPPh21             Money
+	Former                         FormerIncome // part of NetIncome and of what was withheld before
 }
 
 // MonthsError refuses to settle a year of which figures are missing.
@@ -100,7 +106,10 @@ type AnnualBasis struct {
 	Months   int           // with income, the last one included
 	Earlier  []PPh21Period // month 0 for opening figures
 	Pension  Money
-	Problem  error // why the year cannot be settled
+	// Religious is what was deducted for zakat before.
+	Religious Money
+	Former    FormerIncome
+	Problem   error // why the year cannot be settled
 }
 
 // AnnualTax is how the tax of the last tax period came about.
@@ -111,7 +120,7 @@ type AnnualTax struct {
 }
 
 // settle calculates the tax of the last tax period from the income of the year.
-func (b AnnualBasis) settle(ptkp, gross, pension Money) (*AnnualTax, error) {
+func (b AnnualBasis) settle(ptkp, gross, pension, religious Money) (*AnnualTax, error) {
 	if b.Problem != nil {
 		return nil, b.Problem
 	}
@@ -125,7 +134,7 @@ func (b AnnualBasis) settle(ptkp, gross, pension Money) (*AnnualTax, error) {
 		byMonth[month].Gross += earlier.Gross
 		byMonth[month].Withheld += earlier.Withheld
 	}
-	in := PPh21AnnualInput{PTKPAnnual: ptkp, PensionContribution: b.Pension + pension, LastTaxPeriod: b.Month}
+	in := PPh21AnnualInput{PTKPAnnual: ptkp, PensionContribution: b.Pension + pension, MandatoryReligiousContribution: b.Religious + religious, Former: b.Former, LastTaxPeriod: b.Month}
 	for _, period := range byMonth {
 		in.Periods = append(in.Periods, *period)
 	}
@@ -140,7 +149,7 @@ func (b AnnualBasis) settle(ptkp, gross, pension Money) (*AnnualTax, error) {
 // suitable for December or an earlier termination month when the caller sets
 // LastTaxPeriod to that month and supplies the corresponding period history.
 func CalculateAnnualPPh21(in PPh21AnnualInput, policy PPh21AnnualPolicy) (PPh21AnnualResult, error) {
-	if in.PTKPAnnual < 0 || in.PensionContribution < 0 || in.MandatoryReligiousContribution < 0 || len(in.Periods) == 0 {
+	if in.PTKPAnnual < 0 || in.PensionContribution < 0 || in.MandatoryReligiousContribution < 0 || in.Former.Net < 0 || in.Former.Withheld < 0 || len(in.Periods) == 0 {
 		return PPh21AnnualResult{}, ErrInvalidAnnualInput
 	}
 	if in.LastTaxPeriod == 0 {
@@ -180,6 +189,9 @@ func CalculateAnnualPPh21(in PPh21AnnualInput, policy PPh21AnnualPolicy) (PPh21A
 	if result.NetIncome < 0 {
 		result.NetIncome = 0
 	}
+	result.Former = in.Former
+	result.NetIncome += in.Former.Net
+	result.WithheldBeforeLastTaxPeriod += in.Former.Withheld
 	result.PTKPAnnual = in.PTKPAnnual
 	result.TaxableIncome = result.NetIncome - result.PTKPAnnual
 	if result.TaxableIncome < 0 {

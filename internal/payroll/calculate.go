@@ -31,6 +31,11 @@ const bankOnPayDay = `(SELECT ca.bank_code,ca.bank_account_number,ca.bank_accoun
 const overtimeOfPeriod = `(SELECT o.worked_on,o.minutes FROM payroll_overtime o WHERE o.employee_id=e.id AND o.period_id=p.id AND o.approved_by IS NOT NULL
 	UNION ALL SELECT h.worked_on,h.minutes FROM hr_overtime_requests h WHERE h.employee_id=e.id AND h.status='APPROVED' AND h.worked_on BETWEEN p.starts_on AND p.ends_on)`
 
+// RestDay is SQL that says whether day x.worked_on is a holiday of the company of employee e, or a rest day of their
+// shift. Without a shift they work from Monday to Friday, as schedule.DefaultWorkDays has it.
+const RestDay = `(EXISTS (SELECT 1 FROM hr_holidays rest WHERE rest.company_id=e.company_id AND rest.holiday_date=x.worked_on) OR NOT EXTRACT(ISODOW FROM x.worked_on)::smallint=ANY(COALESCE((SELECT works.work_days FROM hr_employee_shifts turn JOIN hr_shifts works ON works.id=turn.shift_id
+	WHERE turn.employee_id=e.id AND turn.valid_from<=x.worked_on AND (turn.valid_to IS NULL OR turn.valid_to>=x.worked_on) ORDER BY turn.valid_from DESC LIMIT 1),'{1,2,3,4,5}')))`
+
 type rowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
@@ -99,6 +104,7 @@ type draftRow struct {
 	Health         bool
 	Employment     bool
 	OvertimeDays   []int64
+	RestDays       []int64
 	THR            Money
 	AttendanceDays int64
 	LeaveDays      string
@@ -111,6 +117,7 @@ type draftItem struct {
 	Taxable, BPJSBase       bool
 	Amount                  Money
 	OneOff                  bool
+	Religious               bool
 }
 
 // calculate replaces the lines of a draft. Posted runs cannot enter it, so their
@@ -141,7 +148,7 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 	// a pgx connection cannot run Exec while a result set is still open
 	// ("conn busy").
 	rows, err := tx.Query(ctx, `SELECT e.id,e.name,COALESCE(jh.department_id,e.department_id),c.id,c.base_salary::bigint,c.ptkp_code,c.bpjs_health,c.bpjs_employment,
-		COALESCE((SELECT ARRAY_AGG(d.minutes ORDER BY d.worked_on) FROM (SELECT x.worked_on,SUM(x.minutes)::bigint AS minutes FROM `+overtimeOfPeriod+` x GROUP BY x.worked_on) d),'{}'),
+		COALESCE(o.days,'{}'),COALESCE(o.rest_days,'{}'),
 		COALESCE((SELECT amount FROM payroll_thr t WHERE t.employee_id=e.id AND t.period_id=p.id),0)::bigint,
 		COALESCE((SELECT COUNT(*) FROM hr_attendance a WHERE a.employee_id=e.id AND a.attendance_date BETWEEN p.starts_on AND p.ends_on AND a.status='PRESENT'),0)::bigint,
 		COALESCE((SELECT SUM(lr.days) FROM hr_leave_requests lr WHERE lr.employee_id=e.id AND lr.status='APPROVED' AND lr.start_date<=p.ends_on AND lr.end_date>=p.starts_on),0)::numeric::text,
@@ -149,6 +156,8 @@ func calculate(ctx context.Context, tx pgx.Tx, runID int64) error {
 	FROM payroll_runs pr JOIN payroll_periods p ON p.id=pr.period_id JOIN hr_employees e ON e.company_id=pr.company_id AND `+payrollEligibleEmployeeSQL+`
 	LEFT JOIN LATERAL (SELECT department_id FROM hr_employee_job_history jh WHERE jh.employee_id=e.id AND jh.valid_from<=LEAST(p.pay_date,p.ends_on) AND (jh.valid_to IS NULL OR jh.valid_to>=LEAST(p.pay_date,p.ends_on)) ORDER BY jh.valid_from DESC LIMIT 1) jh ON TRUE
 	JOIN LATERAL `+salaryOfPeriod+` c ON TRUE
+	CROSS JOIN LATERAL (SELECT ARRAY_AGG(d.minutes ORDER BY d.worked_on) FILTER (WHERE NOT d.rest) AS days,ARRAY_AGG(d.minutes ORDER BY d.worked_on) FILTER (WHERE d.rest) AS rest_days
+		FROM (SELECT x.worked_on,SUM(x.minutes)::bigint AS minutes,`+RestDay+` AS rest FROM `+overtimeOfPeriod+` x GROUP BY x.worked_on) d) o
 	WHERE pr.id=$1 ORDER BY e.id`, runID)
 	if err != nil {
 		return err
@@ -241,7 +250,7 @@ func clearLines(ctx context.Context, tx pgx.Tx, runID int64) error {
 
 // draftItems reads the additions and deductions of a run by employee.
 func draftItems(ctx context.Context, tx pgx.Tx, runID int64) (map[int64][]draftItem, error) {
-	rows, err := tx.Query(ctx, `SELECT e.id,pc.id,pc.code,pc.name,pc.kind,pc.taxable,pc.bpjs_base,ABS(x.amount)::bigint*(CASE WHEN x.amount<0 AND pc.kind='EARNING' THEN -1 ELSE 1 END),x.one_off
+	rows, err := tx.Query(ctx, `SELECT e.id,pc.id,pc.code,pc.name,pc.kind,pc.taxable,pc.bpjs_base,ABS(x.amount)::bigint*(CASE WHEN x.amount<0 AND pc.kind='EARNING' THEN -1 ELSE 1 END),x.one_off,pc.religious
 		FROM payroll_runs pr JOIN payroll_periods p ON p.id=pr.period_id JOIN hr_employees e ON e.company_id=pr.company_id
 		JOIN LATERAL (
 			SELECT rc.id,rc.component_id,rc.amount,FALSE AS one_off FROM payroll_recurring_components rc WHERE rc.assignment_id=(SELECT c.id FROM `+salaryOfPeriod+` c) AND rc.effective_from<=LEAST(p.pay_date,p.ends_on) AND (rc.effective_to IS NULL OR rc.effective_to>=LEAST(p.pay_date,p.ends_on))
@@ -264,12 +273,15 @@ func payOf(d draftRow, items []draftItem, month MonthSoFar, annual *AnnualBasis,
 	if err != nil {
 		return Result{}, err
 	}
-	in := Input{EmployeeID: d.EmployeeID, PTKPCode: d.PTKP, BaseSalary: d.Base, THR: d.THR, BPJSWage: d.Base, OvertimeDays: d.OvertimeDays,
+	in := Input{EmployeeID: d.EmployeeID, PTKPCode: d.PTKP, BaseSalary: d.Base, THR: d.THR, BPJSWage: d.Base, OvertimeDays: d.OvertimeDays, RestDays: d.RestDays,
 		BPJSHealth: d.Health, BPJSEmployment: d.Employment, AttendanceDays: d.AttendanceDays, LeaveDays: leaveDays, LeaveDaysExact: leaveDaysExact, Month: month, Annual: annual}
 	for _, item := range items {
 		in.Items = append(in.Items, Item{ComponentID: item.ComponentID, Code: item.Code, Name: item.Name, Kind: item.Kind, OneOff: item.OneOff, Amount: item.Amount})
 		if item.Kind == KindDeduction {
 			in.OtherDeductions += item.Amount
+			if item.Religious {
+				in.Religious += item.Amount
+			}
 			continue
 		}
 		if item.OneOff {

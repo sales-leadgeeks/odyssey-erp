@@ -3,7 +3,10 @@ package payroll
 import (
 	"context"
 	"errors"
+	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -276,6 +279,28 @@ func loadAnnual(ctx context.Context, tx pgx.Tx, run Run, ids []int64, works bool
 	}); err != nil {
 		return nil, err
 	}
+	if rows, err = tx.Query(ctx, `SELECT l.employee_id,SUM((i->>'Amount')::bigint)::bigint FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.company_id=$1 AND r.status='POSTED' JOIN payroll_periods p ON p.id=r.period_id AND EXTRACT(YEAR FROM p.pay_date)=$2
+		CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(l.breakdown->'Items') WHEN 'array' THEN l.breakdown->'Items' ELSE '[]' END) i JOIN payroll_components c ON c.id=(i->>'ComponentID')::bigint AND c.religious
+		WHERE l.employee_id=ANY($3) AND r.id<>$4 GROUP BY 1`, run.CompanyID, year, ids, run.ID); err != nil {
+		return nil, err
+	}
+	var given Money
+	if _, err = pgx.ForEachRow(rows, []any{&employee, &given}, func() error {
+		basis[employee].Religious = given
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if rows, err = tx.Query(ctx, `SELECT employee_id,net,withheld FROM payroll_former_employers WHERE tax_year=$1 AND employee_id=ANY($2)`, year, ids); err != nil {
+		return nil, err
+	}
+	var former FormerIncome
+	if _, err = pgx.ForEachRow(rows, []any{&employee, &former.Net, &former.Withheld}, func() error {
+		basis[employee].Former = former
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 	// What was given back by hand to somebody who has come back since.
 	if rows, err = tx.Query(ctx, `SELECT employee_id,returned FROM payroll_tax_settled WHERE tax_year=$1 AND employee_id=ANY($2)`, year, ids); err != nil {
 		return nil, err
@@ -430,6 +455,19 @@ const settledYear = `SELECT COALESCE((SELECT l.breakdown->'Annual'->>'RuleID' IS
 // SetOpening stores the opening figures of somebody, found by number.
 func (r *Repository) SetOpening(ctx context.Context, companyID, actorID int64, employee string, in Opening) error {
 	in.Source = strings.TrimSpace(in.Source)
+	if err := in.valid(); err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := lockCompany(ctx, tx, companyID); err != nil { // runs that are calculated now
+			return err
+		}
+		_, err := setOpening(ctx, tx, companyID, actorID, employee, in)
+		return err
+	})
+}
+
+func (in Opening) valid() error {
 	switch {
 	case in.Year < 2000 || in.Year > 2200:
 		return invalid("Isi tahun pajak", "Enter the tax year")
@@ -440,23 +478,150 @@ func (r *Repository) SetOpening(ctx context.Context, companyID, actorID int64, e
 	case in.Source == "" || len(in.Source) > 200:
 		return invalid("Sebutkan asal angkanya", "Say where the figures come from")
 	}
+	return nil
+}
+
+func setOpening(ctx context.Context, tx pgx.Tx, companyID, actorID int64, employee string, in Opening) (id int64, err error) {
+	if id, err = employeeByNumber(ctx, tx, companyID, employee); err != nil {
+		return 0, err
+	}
+	if err := unsettled(ctx, tx, id, in.Year); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO payroll_tax_openings(employee_id,tax_year,months,gross,pension,withheld,source,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+		ON CONFLICT(employee_id,tax_year) DO UPDATE SET months=EXCLUDED.months,gross=EXCLUDED.gross,pension=EXCLUDED.pension,withheld=EXCLUDED.withheld,source=EXCLUDED.source,created_by=EXCLUDED.created_by,created_at=NOW()`,
+		id, in.Year, in.Months, int64(in.Gross), int64(in.Pension), int64(in.Withheld), in.Source, actorID); err != nil {
+		return 0, err
+	}
+	return id, record(ctx, tx, companyID, actorID, "payroll.tax_opening.set", "hr_employee", id, map[string]any{"year": in.Year, "months": in.Months, "source": in.Source})
+}
+
+// ImportOpenings stores the opening figures of many employees, copied from a spreadsheet: a line for each with the
+// number, the months, gross, pension and tax. It takes all lines or none, and says what is wrong with which.
+func (r *Repository) ImportOpenings(ctx context.Context, companyID, actorID int64, year int, source, text string) (count int, err error) {
+	source = strings.TrimSpace(source)
+	var wrong, inEnglish []string
+	bad := func(line int, indonesian, english string) {
+		if len(wrong) < 20 {
+			wrong, inEnglish = append(wrong, fmt.Sprintf("baris %d: %s", line, indonesian)), append(inEnglish, fmt.Sprintf("line %d: %s", line, english))
+		}
+	}
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := lockCompany(ctx, tx, companyID); err != nil {
+			return err
+		}
+		lines := map[int64]int{}
+		for at, line := range strings.Split(text, "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if at >= 5000 {
+				return invalid("Paling banyak 5.000 baris sekaligus", "At most 5,000 lines at once")
+			}
+			employee, in, err := openingLine(line)
+			if err == nil {
+				in.Year, in.Source = year, source
+				err = in.valid()
+			}
+			var id int64
+			if err == nil {
+				id, err = setOpening(ctx, tx, companyID, actorID, employee, in)
+			}
+			var known *shared.ValidationError
+			switch {
+			case err == nil && lines[id] != 0:
+				bad(at+1, "karyawan ini sudah ada di baris "+strconv.Itoa(lines[id]), "this employee is on line "+strconv.Itoa(lines[id])+" already")
+			case err == nil:
+				lines[id] = at + 1
+				count++
+			case errors.As(err, &known):
+				indonesian, english, _ := strings.Cut(known.Message, " / ")
+				bad(at+1, indonesian, english)
+			default:
+				return err
+			}
+		}
+		if len(wrong) > 0 {
+			return invalid("Tidak ada yang disimpan. "+strings.Join(wrong, "; "), "Nothing was stored. "+strings.Join(inEnglish, "; "))
+		}
+		if count == 0 {
+			return invalid("Tempelkan paling sedikit satu baris", "Paste at least one line")
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// grouped is a number whose thousands are told apart, as 72.000.000 or 72,000,000.
+var grouped = regexp.MustCompile(`^\d{1,3}(\.\d{3})+$|^\d{1,3}(,\d{3})+$`)
+
+// openingLine reads a line of a spreadsheet: cells between tabs, or else semicolons or commas.
+func openingLine(line string) (employee string, in Opening, err error) {
+	cells := strings.Split(strings.TrimRight(line, "\r"), "\t")
+	for _, sign := range []string{";", ","} {
+		if len(cells) == 1 {
+			cells = strings.Split(line, sign)
+		}
+	}
+	for i := range cells {
+		cells[i] = strings.Trim(strings.TrimSpace(cells[i]), `"`)
+	}
+	for len(cells) > 5 && cells[len(cells)-1] == "" {
+		cells = cells[:len(cells)-1]
+	}
+	if len(cells) != 5 || cells[0] == "" {
+		return "", in, invalid("Isi lima kolom: nomor karyawan, jumlah bulan, bruto, iuran JHT dan JP, PPh 21", "Fill in five columns: employee number, months, gross, JHT and JP, PPh 21")
+	}
+	if in.Months, err = strconv.Atoi(cells[1]); err != nil {
+		return "", in, invalid("Jumlah bulan antara 0 dan 12", "The number of months is between 0 and 12")
+	}
+	for i, amount := range []*Money{&in.Gross, &in.Pension, &in.Withheld} {
+		cell := cells[i+2]
+		if grouped.MatchString(cell) { // whole rupiah have no decimals
+			cell = strings.NewReplacer(".", "", ",", "").Replace(cell)
+		}
+		if *amount, err = rupiah(cell); err != nil {
+			return "", in, invalid("Kolom "+strconv.Itoa(i+3)+" bukan jumlah dalam rupiah bulat", "Column "+strconv.Itoa(i+3)+" is not an amount in whole rupiah")
+		}
+	}
+	return cells[0], in, nil
+}
+
+// SetFormer stores what the certificate of a former employer says of a tax year; without any figure it is taken away.
+func (r *Repository) SetFormer(ctx context.Context, companyID, actorID int64, employee string, year int, in FormerIncome, source string) error {
+	source = strings.TrimSpace(source)
+	switch {
+	case year < 2000 || year > 2200:
+		return invalid("Isi tahun pajak", "Enter the tax year")
+	case in.Net < 0 || in.Withheld < 0 || in.Withheld > in.Net:
+		return invalid("Pajaknya tidak dapat melebihi penghasilan neto", "The tax cannot exceed the net income")
+	case source == "" || len(source) > 200:
+		return invalid("Sebutkan nomor bukti potong dan pemberi kerjanya", "Name the certificate and the employer")
+	}
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if err := lockCompany(ctx, tx, companyID); err != nil { // runs that are calculated now
+		if err := lockCompany(ctx, tx, companyID); err != nil {
 			return err
 		}
 		id, err := employeeByNumber(ctx, tx, companyID, employee)
 		if err != nil {
 			return err
 		}
-		if err := unsettled(ctx, tx, id, in.Year); err != nil {
+		if err := unsettled(ctx, tx, id, year); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO payroll_tax_openings(employee_id,tax_year,months,gross,pension,withheld,source,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-			ON CONFLICT(employee_id,tax_year) DO UPDATE SET months=EXCLUDED.months,gross=EXCLUDED.gross,pension=EXCLUDED.pension,withheld=EXCLUDED.withheld,source=EXCLUDED.source,created_by=EXCLUDED.created_by,created_at=NOW()`,
-			id, in.Year, in.Months, int64(in.Gross), int64(in.Pension), int64(in.Withheld), in.Source, actorID); err != nil {
+		if in == (FormerIncome{}) {
+			_, err = tx.Exec(ctx, `DELETE FROM payroll_former_employers WHERE employee_id=$1 AND tax_year=$2`, id, year)
+		} else {
+			_, err = tx.Exec(ctx, `INSERT INTO payroll_former_employers(employee_id,tax_year,net,withheld,source,created_by) VALUES($1,$2,$3,$4,$5,$6)
+				ON CONFLICT(employee_id,tax_year) DO UPDATE SET net=EXCLUDED.net,withheld=EXCLUDED.withheld,source=EXCLUDED.source,created_by=EXCLUDED.created_by,created_at=NOW()`, id, year, int64(in.Net), int64(in.Withheld), source, actorID)
+		}
+		if err != nil {
 			return err
 		}
-		return record(ctx, tx, companyID, actorID, "payroll.tax_opening.set", "hr_employee", id, map[string]any{"year": in.Year, "months": in.Months, "source": in.Source})
+		return record(ctx, tx, companyID, actorID, "payroll.former_employer.set", "hr_employee", id, map[string]any{"year": year, "source": source})
 	})
 }
 
@@ -543,6 +708,9 @@ type TaxYear struct {
 	Elsewhere                                  string // why it needs no settling here
 	Returned                                   Money  // what was given back in the year without Odyssey
 	JobExpense, Net, PTKPAnnual, Taxable, Owed Money
+	Religious                                  Money // of a year that was settled
+	Former                                     FormerIncome
+	FormerSource                               string
 }
 
 // Short is what was withheld too little of a year that is settled.
@@ -560,15 +728,18 @@ func (r *Repository) TaxYears(ctx context.Context, companyID int64, year int) ([
 			FROM payroll_run_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.company_id=$1 AND r.status='POSTED' JOIN payroll_periods p ON p.id=r.period_id AND EXTRACT(YEAR FROM p.pay_date)=$2),
 		sums AS (SELECT employee_id,COUNT(DISTINCT month) AS months,SUM(gross) AS gross,SUM(tax) AS tax,SUM(pension) AS pension FROM paid GROUP BY 1),
 		latest AS (SELECT DISTINCT ON (employee_id) employee_id,ptkp_code,annual,pay_date FROM paid ORDER BY employee_id,pay_date DESC,starts_on DESC)
-		SELECT e.id,e.employee_number,e.name,e.tax_id,COALESCE(latest.ptkp_code,''),LEAST(COALESCE(s.months,0)+COALESCE(o.months,0),12)::bigint,(COALESCE(s.gross,0)+COALESCE(o.gross,0))::bigint,(COALESCE(s.pension,0)+COALESCE(o.pension,0))::bigint,(COALESCE(s.tax,0)+COALESCE(o.withheld,0)-COALESCE((SELECT d.returned FROM payroll_tax_settled d WHERE d.employee_id=e.id AND d.tax_year=$2),0))::bigint,
+		SELECT e.id,e.employee_number,e.name,e.tax_id,COALESCE(latest.ptkp_code,''),LEAST(COALESCE(s.months,0)+COALESCE(o.months,0),12)::bigint,(COALESCE(s.gross,0)+COALESCE(o.gross,0))::bigint,(COALESCE(s.pension,0)+COALESCE(o.pension,0))::bigint,(COALESCE(s.tax,0)+COALESCE(o.withheld,0)+COALESCE(f.withheld,0)-COALESCE((SELECT d.returned FROM payroll_tax_settled d WHERE d.employee_id=e.id AND d.tax_year=$2),0))::bigint,
 			o.employee_id IS NOT NULL,COALESCE(o.source,''),COALESCE((latest.annual->>'RuleID')::bigint,0)>0 AND (latest.annual->>'GrossIncome')::bigint=COALESCE(s.gross,0)+COALESCE(o.gross,0),COALESCE(EXTRACT(YEAR FROM e.termination_date)<=$2,FALSE),COALESCE((SELECT d.reason FROM payroll_tax_settled d WHERE d.employee_id=e.id AND d.tax_year=$2 AND (d.until>=latest.pay_date OR latest.pay_date IS NULL AND d.until IS NOT NULL)),''),COALESCE((SELECT d.returned FROM payroll_tax_settled d WHERE d.employee_id=e.id AND d.tax_year=$2),0),
-			COALESCE((latest.annual->>'JobExpense')::bigint,0),COALESCE((latest.annual->>'NetIncome')::bigint,0),COALESCE((latest.annual->>'PTKPAnnual')::bigint,0),COALESCE((latest.annual->>'TaxableIncome')::bigint,0),COALESCE((latest.annual->>'AnnualPPh21')::bigint,0)
-		FROM hr_employees e LEFT JOIN sums s ON s.employee_id=e.id LEFT JOIN latest ON latest.employee_id=e.id LEFT JOIN payroll_tax_openings o ON o.employee_id=e.id AND o.tax_year=$2
-		WHERE e.company_id=$1 AND (s.employee_id IS NOT NULL OR o.employee_id IS NOT NULL) ORDER BY e.name,e.id`, companyID, year)
+			COALESCE((latest.annual->>'JobExpense')::bigint,0),COALESCE((latest.annual->>'NetIncome')::bigint,0),COALESCE((latest.annual->>'PTKPAnnual')::bigint,0),COALESCE((latest.annual->>'TaxableIncome')::bigint,0),COALESCE((latest.annual->>'AnnualPPh21')::bigint,0),COALESCE((latest.annual->>'MandatoryReligiousContribution')::bigint,0),COALESCE(f.net,0),COALESCE(f.withheld,0),COALESCE(f.source,'')
+		FROM hr_employees e LEFT JOIN sums s ON s.employee_id=e.id LEFT JOIN latest ON latest.employee_id=e.id LEFT JOIN payroll_tax_openings o ON o.employee_id=e.id AND o.tax_year=$2 LEFT JOIN payroll_former_employers f ON f.employee_id=e.id AND f.tax_year=$2
+		WHERE e.company_id=$1 AND (s.employee_id IS NOT NULL OR o.employee_id IS NOT NULL OR f.employee_id IS NOT NULL) ORDER BY e.name,e.id`, companyID, year)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[TaxYear])
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (y TaxYear, err error) {
+		err = row.Scan(&y.EmployeeID, &y.Number, &y.Name, &y.TaxID, &y.PTKP, &y.Months, &y.Gross, &y.Pension, &y.Withheld, &y.Opened, &y.Source, &y.Final, &y.Left, &y.Elsewhere, &y.Returned, &y.JobExpense, &y.Net, &y.PTKPAnnual, &y.Taxable, &y.Owed, &y.Religious, &y.Former.Net, &y.Former.Withheld, &y.FormerSource)
+		return y, err
+	})
 }
 
 // lastTaxPeriod says whether a run on a pay day is the last tax period of employee d.

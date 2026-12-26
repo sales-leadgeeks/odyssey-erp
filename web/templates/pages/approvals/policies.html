@@ -10,6 +10,23 @@
         <div class="page-header__actions"><a class="btn btn--secondary" href="/approvals">Persetujuan saya / My approvals</a></div>
     </header>
     <div class="page-content">
+        {{ with .Data.Stuck }}
+        <section class="card mb-6" aria-labelledby="stuck">
+            <h2 class="card__title" id="stuck">Tidak ada yang dapat memutuskan / Nobody can decide these</h2>
+            <p class="text-muted">Penyetujunya sudah berhenti, tidak aktif, atau tidak boleh lagi. Tunjuk orang lain untuk langkah ini saja, dan perbaiki kebijakannya untuk permintaan berikutnya. / Their approver has left, is inactive, or may not decide any more. Name somebody else for this step only, and correct the policy for the next requests.</p>
+            {{ range . }}
+            <form method="post" action="/approvals/policies" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="request_id" value="{{ .ID }}">
+                <p><strong>{{ .Module }} #{{ .DocumentID }}</strong> · <span>{{ .SubmittedAt.Format "02 Jan 2006" }}</span></p>
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="stand_in_{{ .ID }}">Diputuskan oleh / Decided by</label><select class="form-select" id="stand_in_{{ .ID }}" name="stand_in" required><option value="">—</option>{{ range $.Data.Users }}{{ if ne .ID $.Data.Me }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="reason_{{ .ID }}">Alasan / Reason</label><input class="form-input" id="reason_{{ .ID }}" name="reason" maxlength="500" required></div>
+                </div>
+                <button class="btn btn--primary mt-4" type="submit">Tunjuk / Name them</button>
+            </form>
+            {{ end }}
+        </section>
+        {{ end }}
         <section class="card card-table mb-6" data-component="datatable">
             <div class="card__header"><h2 class="card__title">Kebijakan yang ada / Existing policies</h2></div>
             <div class="table-responsive">

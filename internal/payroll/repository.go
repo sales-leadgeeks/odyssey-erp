@@ -70,7 +70,7 @@ func loadRules(ctx context.Context, tx pgx.Tx, run Run) (Rules, Policy, error) {
 	}
 	rows.Close()
 	var policy Policy
-	err = tx.QueryRow(ctx, `SELECT id,overtime_divisor,first_hour_multiplier_bps,subsequent_hour_multiplier_bps,rounding_unit,overtime_with_allowances FROM payroll_company_policies WHERE id=$1`, run.PolicyID).Scan(&policy.VersionID, &policy.OvertimeDivisor, &policy.FirstHourMultiplierBPS, &policy.SubsequentHourMultiplierBPS, &policy.RoundingUnit, &policy.OvertimeWithAllowances)
+	err = tx.QueryRow(ctx, `SELECT id,overtime_divisor,first_hour_multiplier_bps,subsequent_hour_multiplier_bps,rounding_unit,overtime_with_allowances,COALESCE(rest_hours,0),COALESCE(rest_first_bps,0),COALESCE(rest_next_bps,0),COALESCE(rest_later_bps,0) FROM payroll_company_policies WHERE id=$1`, run.PolicyID).Scan(&policy.VersionID, &policy.OvertimeDivisor, &policy.FirstHourMultiplierBPS, &policy.SubsequentHourMultiplierBPS, &policy.RoundingUnit, &policy.OvertimeWithAllowances, &policy.RestHours, &policy.RestFirstBPS, &policy.RestNextBPS, &policy.RestLaterBPS)
 	return rules, policy, err
 }
 

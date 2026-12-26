@@ -236,6 +236,19 @@ func (r *Repository) approversNow(ctx context.Context, tx pgx.Tx, req Request) (
 	if err != nil {
 		return nil, false, err
 	}
+	if people, err = r.approvers(ctx, tx, policy, step, in, spoken); err != nil || len(people) > 0 {
+		return people, !policy.AllowRequester, err
+	}
+	// Nobody is left whom the policy means. Somebody may have been named instead, see NameStandIn.
+	var instead int64
+	err = tx.QueryRow(ctx, `SELECT user_id FROM approval_stand_ins WHERE request_id=$1 AND step_order=$2`, req.ID, req.CurrentStep).Scan(&instead)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, !policy.AllowRequester, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	step.ApproverUserID, step.ApproverRoleID, step.ApproverManager = &instead, nil, false
 	people, err = r.approvers(ctx, tx, policy, step, in, spoken)
 	return people, !policy.AllowRequester, err
 }
@@ -513,6 +526,74 @@ func (r *Repository) refresh(ctx context.Context, tx pgx.Tx, id int64) ([]Assign
 	}
 	_, err = tx.Exec(ctx, `UPDATE approval_assignments SET status='CANCELLED',updated_at=NOW() WHERE request_id=$1 AND step_order=$2 AND status='PENDING' AND approver_id<>ALL($3)`, id, req.CurrentStep, asked)
 	return added, err
+}
+
+const waitingRequest = `SELECT r.id,r.policy_id,r.module,r.document_id,r.company_id,r.requester_id,r.current_step,r.submitted_at FROM approval_requests r WHERE r.company_id=$1 AND r.status='PENDING'`
+
+func scanWaiting(row pgx.CollectableRow) (req Request, err error) {
+	err = row.Scan(&req.ID, &req.PolicyID, &req.Module, &req.DocumentID, &req.CompanyID, &req.RequesterID, &req.CurrentStep, &req.SubmittedAt)
+	return req, err
+}
+
+// Stuck lists the requests of a company that nobody can decide, the oldest first. It looks at the oldest 500.
+func (r *Repository) Stuck(ctx context.Context, companyID int64) (stuck []Request, err error) {
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, waitingRequest+` ORDER BY r.id LIMIT 500`, companyID)
+		if err != nil {
+			return err
+		}
+		waiting, err := pgx.CollectRows(rows, scanWaiting)
+		if err != nil {
+			return err
+		}
+		for _, req := range waiting {
+			people, _, err := r.approversNow(ctx, tx, req)
+			if err != nil {
+				return err
+			}
+			if len(people) == 0 {
+				stuck = append(stuck, req)
+			}
+		}
+		return nil
+	})
+	return stuck, err
+}
+
+// NameStandIn lets somebody decide the current step of a request that nobody can decide. It returns whom to tell.
+func (r *Repository) NameStandIn(ctx context.Context, companyID, requestID, userID, actorID int64, reason string) (asked []Assignment, err error) {
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, waitingRequest+` AND r.id=$2 FOR UPDATE`, companyID, requestID)
+		if err != nil {
+			return err
+		}
+		req, err := pgx.CollectExactlyOneRow(rows, scanWaiting)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrAlreadyDecided
+		}
+		if err != nil {
+			return err
+		}
+		people, _, err := r.approversNow(ctx, tx, req)
+		if err != nil {
+			return err
+		}
+		if len(people) > 0 {
+			return ErrNotStuck
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO approval_stand_ins(request_id,step_order,user_id,named_by,reason) VALUES($1,$2,$3,$4,$5)
+			ON CONFLICT(request_id,step_order) DO UPDATE SET user_id=EXCLUDED.user_id,named_by=EXCLUDED.named_by,reason=EXCLUDED.reason,created_at=NOW()`, requestID, req.CurrentStep, userID, actorID, reason); err != nil {
+			return err
+		}
+		if asked, err = r.refresh(ctx, tx, requestID); err != nil {
+			return err
+		}
+		if len(asked) == 0 { // they may not decide here, or it is their own request
+			return ErrStandIn
+		}
+		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "name_stand_in", Entity: "approval_request", EntityID: strconv.FormatInt(requestID, 10), Meta: map[string]any{"step": req.CurrentStep, "user_id": userID, "reason": reason}})
+	})
+	return asked, err
 }
 
 // EscalateOverdue returns the assignments of the current steps that are overdue,

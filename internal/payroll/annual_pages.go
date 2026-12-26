@@ -31,6 +31,20 @@ func (h *Handler) mountAnnual(r chi.Router) {
 			}
 			return h.repo.SetOpening(r.Context(), company, user, r.PostFormValue("employee"), in)
 		}))
+		r.Post("/tax/openings/import", h.saveYear("Angka awal disimpan / The opening figures were saved", func(r *http.Request, company, user, _ int64) error {
+			_, err := h.repo.ImportOpenings(r.Context(), company, user, taxYearOf(r), r.PostFormValue("import_source"), r.PostFormValue("openings"))
+			return err
+		}))
+		r.Post("/tax/former", h.saveYear("Bukti potong disimpan / The certificate was saved", func(r *http.Request, company, user, _ int64) error {
+			var in FormerIncome
+			for field, amount := range map[string]*Money{"former_net": &in.Net, "former_withheld": &in.Withheld} {
+				var err error
+				if *amount, err = rupiah(r.PostFormValue(field)); err != nil {
+					return err
+				}
+			}
+			return h.repo.SetFormer(r.Context(), company, user, r.PostFormValue("former_employee"), taxYearOf(r), in, r.PostFormValue("former_source"))
+		}))
 		r.Post("/tax/settled/{id}", h.saveYear("Dicatat / Recorded", func(r *http.Request, company, user, id int64) error {
 			returned, err := shared.ParseOptionalMoney(r.PostFormValue("returned"))
 			if err != nil {
@@ -150,12 +164,12 @@ func (h *Handler) taxYearCSV(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "attachment; filename=pph21-"+strconv.Itoa(year)+".csv")
 	writer := csv.NewWriter(w)
 	defer writer.Flush()
-	_ = writer.Write([]string{"employee_number", "name", "tax_id", "ptkp", "months", "gross", "pension", "job_expense", "net_income", "ptkp_annual", "taxable_income", "tax_of_year", "withheld", "settled"})
+	_ = writer.Write([]string{"employee_number", "name", "tax_id", "ptkp", "months", "gross", "pension", "job_expense", "net_income", "ptkp_annual", "taxable_income", "tax_of_year", "withheld", "settled", "religious", "former_net", "former_withheld"})
 	amount := func(m Money) string { return strconv.FormatInt(int64(m), 10) }
 	for _, p := range people {
-		row := []string{p.Number, p.Name, p.TaxID, p.PTKP, strconv.FormatInt(p.Months, 10), amount(p.Gross), amount(p.Pension), "", "", "", "", "", amount(p.Withheld), strconv.FormatBool(p.Final)}
+		row := []string{p.Number, p.Name, p.TaxID, p.PTKP, strconv.FormatInt(p.Months, 10), amount(p.Gross), amount(p.Pension), "", "", "", "", "", amount(p.Withheld), strconv.FormatBool(p.Final), "", amount(p.Former.Net), amount(p.Former.Withheld)}
 		if p.Final {
-			row[7], row[8], row[9], row[10], row[11] = amount(p.JobExpense), amount(p.Net), amount(p.PTKPAnnual), amount(p.Taxable), amount(p.Owed)
+			row[7], row[8], row[9], row[10], row[11], row[14] = amount(p.JobExpense), amount(p.Net), amount(p.PTKPAnnual), amount(p.Taxable), amount(p.Owed), amount(p.Religious)
 		}
 		if err := shared.WriteCSVRow(writer, row...); err != nil {
 			h.logger.Error("write tax of the year", slog.Any("error", err))

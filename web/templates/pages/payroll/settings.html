@@ -16,10 +16,10 @@
         <section class="card" aria-labelledby="rules">
             <h2 class="card__title" id="rules">Aturan perusahaan / Rules of the company</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="rules">
-                <thead><tr><th>Berlaku / Holds</th><th class="text-right">Pembagi upah lembur, jam / Overtime divisor, hours</th><th>Dasar lembur / Overtime on</th><th class="text-right">Jam pertama / First hour</th><th class="text-right">Jam berikutnya / Later hours</th><th>Risiko JKK / JKK risk</th><th class="text-right">Pembulatan (Rp) / Rounding (Rp)</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
-                <tbody>{{ range $s.Policies }}<tr><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td><td class="text-right">{{ .OvertimeDivisor }}</td><td>{{ if .Allowances }}Gaji pokok dan tunjangan tetap / Base salary and fixed allowances{{ else }}Gaji pokok / Base salary{{ end }}</td><td class="text-right">× {{ .First }}</td><td class="text-right">× {{ .Later }}</td><td>{{ .RiskClass }}</td><td class="text-right">{{ .RoundingUnit }}</td>
+                <thead><tr><th>Berlaku / Holds</th><th class="text-right">Pembagi upah lembur, jam / Overtime divisor, hours</th><th>Dasar lembur / Overtime on</th><th class="text-right">Jam pertama / First hour</th><th class="text-right">Jam berikutnya / Later hours</th><th>Hari libur / Rest days</th><th>Risiko JKK / JKK risk</th><th class="text-right">Pembulatan (Rp) / Rounding (Rp)</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $s.Policies }}<tr><td>{{ .From.Format "02 Jan 2006" }} – {{ with .Until }}{{ .Format "02 Jan 2006" }}{{ end }}</td><td class="text-right">{{ .OvertimeDivisor }}</td><td>{{ if .Allowances }}Gaji pokok dan tunjangan tetap / Base salary and fixed allowances{{ else }}Gaji pokok / Base salary{{ end }}</td><td class="text-right">× {{ .First }}</td><td class="text-right">× {{ .Later }}</td><td>{{ if .RestHours }}<span>× {{ .RestFirst }} ({{ .RestHours }}</span> jam / hours<span>), × {{ .RestNext }}, × {{ .RestLater }}</span>{{ else }}Seperti hari kerja / Like working days{{ end }}</td><td>{{ .RiskClass }}</td><td class="text-right">{{ .RoundingUnit }}</td>
                     <td>{{ if not .Used }}<form method="post" action="/payroll/settings/policies/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus aturan ini? / Remove these rules?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Remove</button></form>{{ end }}</td>
-                </tr>{{ else }}<tr><td colspan="8" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+                </tr>{{ else }}<tr><td colspan="9" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
             <form method="post" action="/payroll/settings/policies" class="mt-4">
                 <input type="hidden" name="csrf_token" value="{{ $csrf }}">
@@ -32,6 +32,15 @@
                     <div class="form-group"><label class="form-label" for="risk_class">Kelas risiko JKK / JKK risk class</label><select class="form-select" id="risk_class" name="risk_class" required><option value="">—</option>{{ range $s.RiskClasses }}<option{{ if eq . ($form.Get "risk_class") }} selected{{ end }}>{{ . }}</option>{{ end }}</select></div>
                     <div class="form-group"><label class="form-label" for="rounding">Bulatkan ke rupiah / Round to rupiah</label><input class="form-input" id="rounding" name="rounding" inputmode="numeric" required value="{{ or ($form.Get "rounding") "1" }}"></div>
                 </div>
+                <fieldset class="mt-4"><legend class="form-label">Lembur pada hari libur dan hari istirahat / Overtime on holidays and rest days</legend>
+                    <p class="form-text text-muted small">Harinya diambil dari kalender hari libur dan giliran kerja karyawan. Ambil angkanya dari peraturan yang berlaku; kosongkan semuanya bila dibayar seperti hari kerja. / The days come from the calendar of holidays and the shifts of the employees. Take the figures from the regulation in force; leave all of them empty if they are paid like working days.</p>
+                    <div class="form-grid mt-4">
+                        <div class="form-group"><label class="form-label" for="rest_hours">Jumlah jam pertama / Number of first hours</label><input class="form-input" id="rest_hours" name="rest_hours" inputmode="numeric" value="{{ $form.Get "rest_hours" }}"></div>
+                        <div class="form-group"><label class="form-label" for="rest_first">Pengali jam pertama itu / Multiplier of those first hours</label><input class="form-input" id="rest_first" name="rest_first" inputmode="decimal" value="{{ $form.Get "rest_first" }}"></div>
+                        <div class="form-group"><label class="form-label" for="rest_next">Pengali satu jam sesudahnya / Multiplier of the hour after them</label><input class="form-input" id="rest_next" name="rest_next" inputmode="decimal" value="{{ $form.Get "rest_next" }}"></div>
+                        <div class="form-group"><label class="form-label" for="rest_later">Pengali jam selebihnya / Multiplier of the hours after that</label><input class="form-input" id="rest_later" name="rest_later" inputmode="decimal" value="{{ $form.Get "rest_later" }}"></div>
+                    </div>
+                </fieldset>
                 <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
             </form>
         </section>
@@ -74,7 +83,7 @@
             <p class="text-muted">Kode yang sudah ada mengubah komponen itu. Potongan untuk pihak lain, misalnya koperasi, dapat memakai akun utangnya sendiri; tanpa akun, potongan tinggal di utang gaji. / A code that exists changes that component. A deduction for somebody else, such as a cooperative, can use a payable account of its own; without one it stays in payroll payable.</p>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="components">
                 <thead><tr><th>Kode / Code</th><th>Nama / Name</th><th>Jenis / Kind</th><th>PPh 21</th><th>BPJS, THR</th><th>Akun / Account</th><th><span class="sr-only">Tindakan / Action</span></th></tr></thead>
-                <tbody>{{ range $s.Components }}<tr><td>{{ .Code }}</td><td>{{ .Name }}</td><td>{{ if eq .Kind "DEDUCTION" }}Potongan / Deduction{{ else }}Tambahan / Addition{{ end }}</td><td>{{ if .Taxable }}Ya / Yes{{ else }}—{{ end }}</td><td>{{ if .BPJSBase }}Ya / Yes{{ else }}—{{ end }}</td><td>{{ or .Account "—" }}</td>
+                <tbody>{{ range $s.Components }}<tr><td>{{ .Code }}</td><td>{{ .Name }}</td><td>{{ if .Religious }}Zakat{{ else if eq .Kind "DEDUCTION" }}Potongan / Deduction{{ else }}Tambahan / Addition{{ end }}</td><td>{{ if .Taxable }}Ya / Yes{{ else }}—{{ end }}</td><td>{{ if .BPJSBase }}Ya / Yes{{ else }}—{{ end }}</td><td>{{ or .Account "—" }}</td>
                     <td>{{ if .Active }}<form method="post" action="/payroll/settings/components/{{ .ID }}/retire" class="inline-form" data-confirm="Jangan tawarkan lagi? Yang sudah memakainya tetap berjalan. / Offer it no more? What uses it goes on."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hentikan / Retire</button></form>{{ else }}<span class="badge badge--neutral">Tidak ditawarkan / Not offered</span>{{ end }}</td>
                 </tr>{{ else }}<tr><td colspan="7" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
@@ -88,6 +97,7 @@
                 </div>
                 <label class="check mt-4"><input class="check__input" type="checkbox" name="taxable" value="1"{{ if or ($form.Get "taxable") (not ($form.Get "code")) }} checked{{ end }}><span>Tambahan ini dikenai PPh 21 / This addition is subject to PPh 21</span></label>
                 <label class="check mt-4"><input class="check__input" type="checkbox" name="bpjs_base" value="1"{{ if $form.Get "bpjs_base" }} checked{{ end }}><span>Tunjangan tetap: dihitung untuk BPJS dan THR / A fixed allowance: counts for BPJS and the holiday allowance</span></label>
+                <label class="check mt-4"><input class="check__input" type="checkbox" name="religious" value="1"{{ if $form.Get "religious" }} checked{{ end }}><span>Potongan zakat atau sumbangan keagamaan wajib yang disetorkan perusahaan ke lembaga yang diakui: mengurangi penghasilan setahun / A deduction for zakat or another mandatory religious contribution that the company passes on to a recognised body: it reduces the income of the year</span></label>
                 <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
             </form>
         </section>

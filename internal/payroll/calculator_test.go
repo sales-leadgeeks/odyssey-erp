@@ -62,7 +62,7 @@ func TestBPJSCapsAndCompleteBreakdown(t *testing.T) {
 
 func TestOvertimeTHRNegativeAdjustmentAndRounding(t *testing.T) {
 	policy := testPolicy()
-	require.Equal(t, Money(202312), OvertimePay(10000000, 120, policy))
+	require.Equal(t, Money(202312), OvertimePay(10000000, 120, false, policy))
 	require.Equal(t, Money(5000000), THRAmount(10000000, 6))
 	require.Equal(t, Money(10000000), THRAmount(10000000, 12))
 	result, err := Calculate(Input{EmployeeID: 1, PTKPCode: "TK/0", BaseSalary: 5000000, Adjustments: -500000, BPJSWage: 0}, testRules(), policy)
@@ -193,7 +193,7 @@ func TestOvertimeTHRAdjustmentAndRoundingTables(t *testing.T) {
 		{"first hour", 10000000, 60, 86705},
 		{"two hours", 10000000, 120, 202312},
 	} {
-		t.Run(tc.name, func(t *testing.T) { require.Equal(t, tc.want, OvertimePay(tc.base, tc.mins, policy)) })
+		t.Run(tc.name, func(t *testing.T) { require.Equal(t, tc.want, OvertimePay(tc.base, tc.mins, false, policy)) })
 	}
 	for _, tc := range []struct {
 		months int64
@@ -245,4 +245,28 @@ func TestNormalizeLeaveDays(t *testing.T) {
 	}
 	_, _, err := normalizeLeaveDays("abc")
 	require.Error(t, err)
+}
+
+// TestOvertimeOnRestDays: 1,730,000 a month is 10,000 an hour. Eight hours are paid twice, the ninth three times, and
+// later ones four times.
+func TestOvertimeOnRestDays(t *testing.T) {
+	policy := Policy{VersionID: 1, OvertimeDivisor: 173, FirstHourMultiplierBPS: 15000, SubsequentHourMultiplierBPS: 20000, RoundingUnit: 1, RestHours: 8, RestFirstBPS: 20000, RestNextBPS: 30000, RestLaterBPS: 40000}
+	for hours, want := range map[int64]Money{1: 20000, 8: 160000, 9: 190000, 11: 270000} {
+		require.Equal(t, want, OvertimePay(1730000, hours*60, true, policy), hours)
+	}
+	require.Equal(t, Money(35000), OvertimePay(1730000, 120, false, policy))
+	require.Equal(t, Money(35000+190000), overtimePay(1730000, []int64{120}, []int64{540}, policy))
+	policy.RestHours = 0
+	require.Equal(t, Money(35000), OvertimePay(1730000, 120, true, policy), "like a working day without rates of its own")
+}
+
+// TestAFormerEmployerAndZakat: what the certificate says joins the year, and zakat leaves it.
+func TestAFormerEmployerAndZakat(t *testing.T) {
+	upper := Money(60000000)
+	in := PPh21AnnualInput{PTKPAnnual: 54000000, LastTaxPeriod: 12, Periods: []PPh21Period{{Month: 11, Gross: 40000000, Withheld: 1000000}, {Month: 12, Gross: 40000000}}, MandatoryReligiousContribution: 2000000, Former: FormerIncome{Net: 30000000, Withheld: 700000}}
+	policy := PPh21AnnualPolicy{JobExpenseRateBPS: 500, JobExpenseCap: 1000000, TaxableRoundingUnit: 1000, ProgressiveBrackets: []PPh21AnnualBracket{{UpperBound: &upper, RateBPS: 500}, {RateBPS: 1500}}}
+	tax, err := CalculateAnnualPPh21(in, policy)
+	require.NoError(t, err)
+	// 80 - 1 job expense - 2 zakat + 30 from before - 54 = 53 million at 5%, less what both have withheld.
+	require.Equal(t, []Money{107000000, 53000000, 2650000, 1700000, 950000}, []Money{tax.NetIncome, tax.TaxableIncome, tax.AnnualPPh21, tax.WithheldBeforeLastTaxPeriod, tax.LastTaxPeriodPPh21})
 }

@@ -103,19 +103,19 @@ func TestSettleTheYear(t *testing.T) {
 	basis := AnnualBasis{RuleID: 7, CapMonth: 500000, Month: 11, Months: 11, Pension: 3000000,
 		Policy:  PPh21AnnualPolicy{JobExpenseRateBPS: 500, TaxableRoundingUnit: 1000, ProgressiveBrackets: []PPh21AnnualBracket{{UpperBound: &upper, RateBPS: 500}, {RateBPS: 1500}}},
 		Earlier: []PPh21Period{{Month: 10, Gross: 10484000, Withheld: 262100}, {Gross: 94356000, Withheld: 2358900}}}
-	tax, err := basis.settle(54000000, 10484000, 300000)
+	tax, err := basis.settle(54000000, 10484000, 300000, 0)
 	require.NoError(t, err)
 	require.Equal(t, []Money{115324000, 5500000, 3300000, 52524000, 2626200, 5200}, []Money{tax.GrossIncome, tax.JobExpense, tax.PensionContribution, tax.TaxableIncome, tax.AnnualPPh21, tax.LastTaxPeriodPPh21})
 
 	// A second payment in the last month counts what the first has withheld, or given back.
 	basis.Earlier = append(basis.Earlier, PPh21Period{Month: 11, Gross: 10484000, Withheld: 5200})
 	basis.Pension = 3300000
-	tax, err = basis.settle(54000000, 1000000, 0)
+	tax, err = basis.settle(54000000, 1000000, 0, 0)
 	require.NoError(t, err)
 	require.Equal(t, []Money{116324000, 11, 50000}, []Money{tax.GrossIncome, Money(tax.Months), tax.LastTaxPeriodPPh21}, "5% of another million")
 
 	basis.Problem = &MonthsError{Missing: 2}
-	_, err = basis.settle(54000000, 1000000, 0)
+	_, err = basis.settle(54000000, 1000000, 0, 0)
 	require.ErrorIs(t, err, basis.Problem)
 }
 

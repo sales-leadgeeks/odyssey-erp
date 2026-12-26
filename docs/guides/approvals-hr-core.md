@@ -351,7 +351,9 @@ Offboarding cancels the leaver's pending approval assignments in the company bei
 offboarded. Before completing, reassign them: create a delegation from the leaver to a
 replacement at `/approvals/policies` (needs `approvals.delegate`), and change any policy
 step that names the leaver. A policy of another company that still names a closed login
-needs the same there.
+needs the same there. If a request is stuck because nobody is left who can decide its step,
+`/approvals/policies` lists it, and whoever has `approvals.policy.admin` names somebody else for that
+step only, with a reason; not themselves, and not the requester.
 
 Existing sessions end on the next request. `activeUserMiddleware` (`internal/app/active_user.go`) looks up `users.is_active` for every request with a logged-in session (static assets and anonymous requests are skipped). For an inactive or deleted user it destroys the session and returns 401. This costs one extra `users` query per authenticated request. Login already refuses inactive users.
 

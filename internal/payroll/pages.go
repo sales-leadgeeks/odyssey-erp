@@ -108,7 +108,7 @@ func (h *Handler) mountSettings(r chi.Router) {
 		})
 		set("components", "Komponen disimpan / The component was saved", func(r *http.Request, company, user, _ int64) error {
 			account, _ := strconv.ParseInt(r.PostFormValue("account_id"), 10, 64)
-			return h.repo.SetComponent(r.Context(), company, user, Component{Code: r.PostFormValue("code"), Name: r.PostFormValue("name"), Kind: r.PostFormValue("kind"), Taxable: r.PostFormValue("taxable") != "", BPJSBase: r.PostFormValue("bpjs_base") != "", AccountID: account})
+			return h.repo.SetComponent(r.Context(), company, user, Component{Code: r.PostFormValue("code"), Name: r.PostFormValue("name"), Kind: r.PostFormValue("kind"), Taxable: r.PostFormValue("taxable") != "", BPJSBase: r.PostFormValue("bpjs_base") != "", AccountID: account, Religious: r.PostFormValue("religious") != ""})
 		})
 		set("components/{id}/retire", "Komponen tidak ditawarkan lagi / The component is offered no more", func(r *http.Request, company, user, id int64) error {
 			return h.repo.RetireComponent(r.Context(), company, user, id)
@@ -145,7 +145,14 @@ func policyForm(r *http.Request) (p CompanyPolicy, err error) {
 	if r.PostFormValue("overtime_base") == "" {
 		return p, invalid("Pilih dasar upah lembur", "Choose what overtime is paid on")
 	}
-	for field, bps := range map[string]*int64{"first_hour": &p.FirstBPS, "later_hours": &p.NextBPS} {
+	p.RestHours, _ = strconv.ParseInt(strings.TrimSpace(r.PostFormValue("rest_hours")), 10, 64)
+	if p.RestHours == 0 && strings.TrimSpace(r.PostFormValue("rest_hours")) != "" {
+		p.RestHours = -1 // refused with a reason
+	}
+	for field, bps := range map[string]*int64{"first_hour": &p.FirstBPS, "later_hours": &p.NextBPS, "rest_first": &p.RestFirstBPS, "rest_next": &p.RestNextBPS, "rest_later": &p.RestLaterBPS} {
+		if strings.HasPrefix(field, "rest_") && strings.TrimSpace(r.PostFormValue(field)) == "" {
+			continue // all of them or none
+		}
 		value, err := shared.ParseAmount(r.PostFormValue(field))
 		if err != nil {
 			return p, err

@@ -439,9 +439,9 @@ func TestTheTaxOfTheYearIsSettled(t *testing.T) {
 	page := f.c.do(http.MethodGet, "/payroll/tax?year=2026", nil, nil).Body.String()
 	require.Contains(t, page, "3.331.200")
 	csv := f.c.do(http.MethodGet, "/payroll/tax.csv?year=2026", nil, nil).Body.String()
-	require.Contains(t, csv, "E1,Ayu,,TK/0,12,125808000,3600000,6000000,116208000,54000000,62208000,3331200,3331200,true\n")
-	require.Contains(t, csv, "E2,Budi,,TK/0,3,25161600,720000,1258080,23183520,54000000,0,0,0,true\n")
-	require.Contains(t, csv, "E3,Cici,,TK/0,11,115324000,3300000,5500000,106524000,54000000,52524000,2626200,2626200,true\n")
+	require.Contains(t, csv, "E1,Ayu,,TK/0,12,125808000,3600000,6000000,116208000,54000000,62208000,3331200,3331200,true,0,0,0\n")
+	require.Contains(t, csv, "E2,Budi,,TK/0,3,25161600,720000,1258080,23183520,54000000,0,0,0,true,0,0,0\n")
+	require.Contains(t, csv, "E3,Cici,,TK/0,11,115324000,3300000,5500000,106524000,54000000,52524000,2626200,2626200,true,0,0,0\n")
 	require.NotContains(t, f.c.do(http.MethodGet, "/payroll/tax?year=2025", nil, nil).Body.String(), "Ayu")
 }
 

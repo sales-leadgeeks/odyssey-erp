@@ -109,6 +109,12 @@ func (m *memoryStore) CreatePolicy(_ context.Context, in CreatePolicyInput) (Pol
 }
 func (m *memoryStore) EscalateOverdue(context.Context) ([]Assignment, error)  { return nil, nil }
 func (*memoryStore) Delegations(context.Context, int64) ([]Delegation, error) { return nil, nil }
+func (*memoryStore) Stuck(context.Context, int64) ([]Request, error)          { return nil, nil }
+
+func (*memoryStore) NameStandIn(context.Context, int64, int64, int64, int64, string) ([]Assignment, error) {
+	return nil, nil
+}
+
 func (*memoryStore) EndDelegation(context.Context, int64, int64, int64) error { return nil }
 func (m *memoryStore) CreateDelegation(_ context.Context, in DelegationInput) error {
 	m.delegates[in.DelegatorID] = in.DelegateID
@@ -285,6 +291,12 @@ func (s *phase3ApprovalStore) EscalateOverdue(_ context.Context) ([]Assignment, 
 func (*phase3ApprovalStore) Delegations(context.Context, int64) ([]Delegation, error) {
 	return nil, nil
 }
+func (*phase3ApprovalStore) Stuck(context.Context, int64) ([]Request, error) { return nil, nil }
+
+func (*phase3ApprovalStore) NameStandIn(context.Context, int64, int64, int64, int64, string) ([]Assignment, error) {
+	return nil, nil
+}
+
 func (*phase3ApprovalStore) EndDelegation(context.Context, int64, int64, int64) error { return nil }
 func (s *phase3ApprovalStore) CreateDelegation(_ context.Context, in DelegationInput) error {
 	s.delegates[in.DelegatorID] = in.DelegateID

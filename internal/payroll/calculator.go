@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 )
 
@@ -51,6 +52,10 @@ type Policy struct {
 	RoundingUnit                Money
 	// OvertimeWithAllowances pays overtime on the wage for BPJS: base salary and fixed allowances.
 	OvertimeWithAllowances bool
+	// RestHours are the first hours of overtime on a rest day or holiday, which have the first of three rates; the hour
+	// after them has the next, and those that follow the later one. Without it such days are paid like the others.
+	RestHours                               int64
+	RestFirstBPS, RestNextBPS, RestLaterBPS int64
 }
 
 type Input struct {
@@ -63,6 +68,10 @@ type Input struct {
 	BPJSWage   Money
 	// OvertimeDays are the minutes of overtime of each day: every day has a first hour.
 	OvertimeDays []int64
+	// RestDays are the same for rest days and holidays.
+	RestDays []int64
+	// Religious is the part of OtherDeductions that reduces the income of the year, such as zakat.
+	Religious Money
 	// Items are what allowances, adjustments and deductions consist of.
 	Items                     []Item
 	AttendanceDays, LeaveDays int64
@@ -126,7 +135,7 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 	if policy.OvertimeWithAllowances {
 		hourly = max(in.BPJSWage, in.BaseSalary)
 	}
-	overtime := overtimePay(hourly, in.OvertimeDays, policy)
+	overtime := overtimePay(hourly, in.OvertimeDays, in.RestDays, policy)
 	gross := Round(in.BaseSalary+in.Allowances+overtime+in.THR+in.Adjustments, policy.RoundingUnit)
 	if gross < 0 {
 		return Result{}, ErrNothingLeft
@@ -163,7 +172,7 @@ func Calculate(in Input, rules Rules, policy Policy) (Result, error) {
 	result.PPh21 = Percent(result.TaxableGross+in.Month.Gross, result.TERRateBPS) - in.Month.Withheld
 	if in.Annual != nil {
 		var err error
-		if result.Annual, err = in.Annual.settle(ptkpAnnual, result.TaxableGross, pension); err != nil {
+		if result.Annual, err = in.Annual.settle(ptkpAnnual, result.TaxableGross, pension, in.Religious); err != nil {
 			return Result{}, err
 		}
 		result.PPh21, result.TERRateBPS = result.Annual.LastTaxPeriodPPh21, 0
@@ -194,26 +203,36 @@ func FindTERRate(category string, gross Money, brackets []TERBracket) (int64, bo
 	return -1, false
 }
 
-// OvertimePay is the pay for the overtime of one day.
-func OvertimePay(base Money, minutes int64, policy Policy) Money {
-	return overtimePay(base, []int64{minutes}, policy)
+// OvertimePay is the pay for the overtime of one day, on a rest day or holiday or on another.
+func OvertimePay(base Money, minutes int64, rest bool, policy Policy) Money {
+	if rest {
+		return overtimePay(base, nil, []int64{minutes}, policy)
+	}
+	return overtimePay(base, []int64{minutes}, nil, policy)
 }
 
-func overtimePay(base Money, days []int64, policy Policy) Money {
+func overtimePay(base Money, days, restDays []int64, policy Policy) Money {
 	if base <= 0 || policy.OvertimeDivisor <= 0 {
 		return 0
 	}
-	var first, rest int64
+	if policy.RestHours <= 0 {
+		days, restDays = slices.Concat(days, restDays), nil
+	}
+	var weighted int64 // minutes times their rates
 	for _, minutes := range days {
 		if minutes > 0 {
-			first += min(minutes, 60)
-			rest += max(minutes-60, 0)
+			weighted += min(minutes, 60)*policy.FirstHourMultiplierBPS + max(minutes-60, 0)*policy.SubsequentHourMultiplierBPS
+		}
+	}
+	for _, minutes := range restDays {
+		if minutes > 0 {
+			first := min(minutes, policy.RestHours*60)
+			next := min(minutes-first, 60)
+			weighted += first*policy.RestFirstBPS + next*policy.RestNextBPS + (minutes-first-next)*policy.RestLaterBPS
 		}
 	}
 	// Combine before division to retain sub-hour precision, then round once.
-	numerator := int64(base) * (first*policy.FirstHourMultiplierBPS + rest*policy.SubsequentHourMultiplierBPS)
-	denominator := policy.OvertimeDivisor * 60 * 10000
-	return Round(Money(divRoundHalfAway(numerator, denominator)), policy.RoundingUnit)
+	return Round(Money(divRoundHalfAway(int64(base)*weighted, policy.OvertimeDivisor*60*10000)), policy.RoundingUnit)
 }
 
 func THRAmount(monthlyBase Money, serviceMonths int64) Money {

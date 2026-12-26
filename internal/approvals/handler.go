@@ -199,12 +199,16 @@ func (h *Handler) policies(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		users, roles, err = h.loadOptions(r)
 	}
+	var stuck []Request
+	if err == nil {
+		stuck, err = h.service.Stuck(r.Context(), companyID(r))
+	}
 	if err != nil {
 		h.logger.Error("list approval policies", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	h.render(w, r, "pages/approvals/policies.html", "Kebijakan persetujuan / Approval policies", map[string]any{"Policies": items, "Users": users, "Roles": roles, "Modules": h.service.Modules(), "Shared": mdshared.ScopeFrom(r.Context()).Shared})
+	h.render(w, r, "pages/approvals/policies.html", "Kebijakan persetujuan / Approval policies", map[string]any{"Stuck": stuck, "Me": userID(r), "Policies": items, "Users": users, "Roles": roles, "Modules": h.service.Modules(), "Shared": mdshared.ScopeFrom(r.Context()).Shared})
 }
 func companyID(r *http.Request) int64 {
 	id, _ := shared.CompanyIDFromContext(r.Context())
@@ -219,13 +223,24 @@ func parseOptionalInt(v string) *int64 {
 }
 
 // createPolicy stores a new policy, or switches the one named by policy_id. Its
-// steps are not edited: requests refer to those they were made under.
+// steps are not edited: requests refer to those they were made under. With request_id it names who decides a request
+// that nobody can decide any more.
 func (h *Handler) createPolicy(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
 	company := companyID(r)
+	if request := parseOptionalInt(r.PostFormValue("request_id")); request != nil {
+		standIn, _ := strconv.ParseInt(r.PostFormValue("stand_in"), 10, 64)
+		if err := h.service.NameStandIn(r.Context(), company, *request, standIn, userID(r), r.PostFormValue("reason")); err != nil {
+			h.logger.Warn("name a stand-in", slog.Int64("request_id", *request), slog.Any("error", err))
+			flashRedirect(w, r, "/approvals/policies", "error", shared.UserMessage(err))
+			return
+		}
+		flashRedirect(w, r, "/approvals/policies", "success", "Permintaan itu menunggu keputusannya sekarang / The request waits for their decision now")
+		return
+	}
 	if policy := parseOptionalInt(r.PostFormValue("policy_id")); policy != nil {
 		change := PolicyChange{PolicyID: *policy, Active: formSwitch(r, "active"), AllowRequester: formSwitch(r, "allow_requester")}
 		if err := h.service.SetPolicy(r.Context(), company, mdshared.ScopeFrom(r.Context()).Shared, change); err != nil {

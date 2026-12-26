@@ -24,13 +24,17 @@ missing.
 
 1. **Rules of the company**, from a day on: the hours that the overtime rate divides by, whether overtime
    is paid on the base salary or with the fixed allowances, the multipliers of the first hour of a day
-   and of later ones, the JKK risk class and the rounding. New rules end the
+   and of later ones, the JKK risk class and the rounding. Overtime on holidays and rest days can have
+   rates of its own: for the first hours, the hour after them, and the rest. The days come from
+   `/hr/holidays` and the shift of the employee, or Saturday and Sunday without a shift. Without such
+   rates these days are paid like working days. New rules end the
    ones before; the same day corrects them. They cannot change for a pay day whose run was submitted.
 2. **Accounts**: salaries and the employer's BPJS (expense), payroll payable, PPh 21 and BPJS payable.
 3. **Periods**. The next month is proposed. A period is done when its run is posted.
 4. **Additions and deductions**. A flag says whether an addition is taxed, and one whether it is a fixed
    allowance, which counts for BPJS and THR. A deduction for somebody else, such as a cooperative or a loan,
-   can name its own account; the others stay in payroll payable.
+   can name its own account; the others stay in payroll payable. A deduction can be marked as zakat, which
+   the company passes on to a recognised body: it reduces the income of the year.
 5. Salaries, PTKP status and bank accounts are on the page of the employee; monthly additions and
    deductions on `/payroll/recurring`.
 6. An approval policy for the module `PAYROLL`.
@@ -38,8 +42,10 @@ missing.
 ## A run
 
 1. `/payroll` makes the run of a period and calculates it. Its page lists everybody, and warns of
-   employees without a salary, without a bank account, and with overtime that HR had to refuse because
-   the payroll of its month was posted. Such overtime is shown once, on the next run.
+   employees without a salary, without a bank account, inactive without a last working day, with another
+   PTKP status than earlier in the year, and with overtime that HR had to refuse because
+   the payroll of its month was posted. Such overtime is shown once, on the next run. Overtime that was
+   approved while the run waits is named as well; HR tries it again on `/hr/overtime`.
 2. While it is a draft, one-off additions and deductions (each with a reason) and the THR can be entered,
    for people whom this run pays. What somebody gets after their last payroll, such as severance, has tax
    rules of its own and does not belong here.
@@ -96,8 +102,11 @@ withheld too much goes back to the employee with that pay.
 - The tax year and month are those of the pay day. PTKP is deducted for the whole year, with the status
   on the pay day: change it from 1 January only.
 - `/payroll/tax` shows the year by employee and exports it as CSV, for the certificates (BPA1), which
-  Odyssey does not produce. Income from a former employer, zakat through the employer, and
-  employees who start or end being residents within the year are not covered.
+  Odyssey does not produce. Employees who start or end being residents within the year are not covered.
+- **A former employer** of the same year: enter the net income and the tax of their certificate on
+  `/payroll/tax`. The income joins the year, and the tax is credited.
+- **Zakat** that is deducted with a component marked as such reduces the income of the year in its last payroll.
+- Opening figures of many employees are pasted from a spreadsheet, all lines or none.
 
 ## Paying and correcting
 

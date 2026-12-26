@@ -41,7 +41,13 @@ Every movement of a product that has lots takes from them or adds to them:
   page where the warehouse says what really left (`/inventory/lots/movements/{id}`, with
   `inventory.edit`). It corrects the lots of that movement, not its quantity or cost. Every
   movement that took goods can be opened from the page of lots, except transfers and material of
-  production. Once goods have come back to their lots, count the lots instead.
+  production. Once goods have come back to their lots, count the lots instead. A lot that was counted
+  since the movement keeps what was counted.
+- **Expired lots.** On the form of a company (`/masterdata/companies`) somebody chooses whether deliveries
+  and the till warn when only goods of expired lots are left, or refuse to sell them. The same form
+  says how many days before their expiry date lots are announced to everybody with `inventory.edit`:
+  once for each lot, or again if its date changes. The worker does it every morning (`inventory:watch`).
+- **A quality hold on a lot** means that lot in every warehouse of the company, unless it names one.
 - **Goods that come back** return to the lots that they left from, at the cost
   at which they left.
 - **Transfers** take the lots along, with their expiry dates.

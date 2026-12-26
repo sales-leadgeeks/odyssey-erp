@@ -353,23 +353,23 @@ func TestOvertimeCost(t *testing.T) {
 			AddRow(int64(1), "Finance", int64(250000)))
 	mock.ExpectQuery("FROM payroll_company_policies pcp").
 		WithArgs(companyA, day(2026, 10, 12)).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "divisor", "first", "subsequent", "rounding", "allowances"}).
-			AddRow(int64(9), int64(173), int64(15000), int64(20000), int64(1), true))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "divisor", "first", "subsequent", "rounding", "allowances", "rest_hours", "rest_first", "rest_next", "rest_later"}).
+			AddRow(int64(9), int64(173), int64(15000), int64(20000), int64(1), true, int64(8), int64(20000), int64(30000), int64(40000)))
 	base, base2 := int64(8_650_000), int64(8_000_000) // and 650,000 of fixed allowances
 	mock.ExpectQuery("FROM hr_overtime_requests o").
 		WithArgs(companyA, rangeFrom, rangeTo).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "dept_id", "dept", "minutes", "base", "allowances"}).
-			AddRow(int64(11), int64(1), "Finance", int64(120), &base, int64(0)).
-			AddRow(int64(12), int64(2), "Ops", int64(90), &base2, int64(650_000)).
-			AddRow(int64(13), int64(2), "Ops", int64(30), (*int64)(nil), int64(0)))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "dept_id", "dept", "minutes", "base", "allowances", "rest"}).
+			AddRow(int64(11), int64(1), "Finance", int64(120), &base, int64(0), false).
+			AddRow(int64(12), int64(2), "Ops", int64(90), &base2, int64(650_000), false).
+			AddRow(int64(13), int64(2), "Ops", int64(30), (*int64)(nil), int64(0), true))
 
 	got, err := svc.OvertimeCost(context.Background(), companyA, rangeFrom, rangeTo)
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 
 	policy := payroll.Policy{VersionID: 9, OvertimeDivisor: 173, FirstHourMultiplierBPS: 15000, SubsequentHourMultiplierBPS: 20000, RoundingUnit: 1}
-	pay120 := payroll.OvertimePay(payroll.Money(base), 120, policy)
-	pay90 := payroll.OvertimePay(payroll.Money(base), 90, policy)
+	pay120 := payroll.OvertimePay(payroll.Money(base), 120, false, policy)
+	pay90 := payroll.OvertimePay(payroll.Money(base), 90, false, policy)
 	require.Equal(t, payroll.Money(175000), pay120) // 50,000/h: 1.5x first hour + 2x second hour
 	require.Equal(t, int64(9), got.PolicyID)
 	require.False(t, got.PolicyMissing)
@@ -401,8 +401,8 @@ func TestOvertimeCostWithoutPolicyLeavesUnrunUnpriced(t *testing.T) {
 		WillReturnError(pgx.ErrNoRows)
 	base := int64(5_000_000)
 	mock.ExpectQuery("FROM hr_overtime_requests o").WithArgs(companyA, rangeFrom, rangeTo).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "dept_id", "dept", "minutes", "base", "allowances"}).
-			AddRow(int64(1), int64(0), "", int64(60), &base, int64(0)))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "dept_id", "dept", "minutes", "base", "allowances", "rest"}).
+			AddRow(int64(1), int64(0), "", int64(60), &base, int64(0), false))
 
 	got, err := svc.OvertimeCost(context.Background(), companyA, rangeFrom, rangeTo)
 	require.NoError(t, err)
