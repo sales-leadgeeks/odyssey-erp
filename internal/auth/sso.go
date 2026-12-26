@@ -128,14 +128,14 @@ func (h *Handler) mountSSO(r chi.Router) {
 
 // attempt is the way of one browser to a provider and back.
 type attempt struct {
-	Connection, Since      int64
-	State, Nonce, Verifier string
+	Connection, Company, Since int64
+	State, Nonce, Verifier     string
 }
 
 // newcomer is somebody whom a provider knows and we do not.
 type newcomer struct {
-	Connection, Since int64
-	Identity          oidc.Identity
+	Connection, Company, Since int64
+	Identity                   oidc.Identity
 }
 
 // mark tells newcomers apart on the page that shows one.
@@ -164,9 +164,19 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// connection returns one through which people may sign in, and the name of its company.
-func (s *SingleSignOn) connection(ctx context.Context, db querier, id int64) (conn connectors.Connection, company string, err error) {
-	err = db.QueryRow(ctx, `SELECT n.id,n.company_id,n.name,n.secret_ref,c.name FROM connector_connections n JOIN companies c ON c.id=n.company_id WHERE n.id=$1 AND n.provider='oidc' AND n.status<>'disabled'`, id).Scan(&conn.ID, &conn.CompanyID, &conn.Name, &conn.SecretRef, &company)
+// companyOf returns whose a connection is. Whoever follows the link of a company to sign in works nowhere yet; from then
+// on their session names it.
+func (s *SingleSignOn) companyOf(ctx context.Context, connection int64) (company int64, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT company_id FROM connector_connections WHERE id=$1 AND provider='oidc'`, connection).Scan(&company)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errSSOOff
+	}
+	return company, err
+}
+
+// connection returns one of a company through which people may sign in, and the name of the company.
+func (s *SingleSignOn) connection(ctx context.Context, db querier, companyID, id int64) (conn connectors.Connection, company string, err error) {
+	err = db.QueryRow(ctx, `SELECT n.id,n.company_id,n.name,n.secret_ref,c.name FROM connector_connections n JOIN companies c ON c.id=n.company_id WHERE n.id=$1 AND n.company_id=$2 AND n.provider='oidc' AND n.status<>'disabled'`, id, companyID).Scan(&conn.ID, &conn.CompanyID, &conn.Name, &conn.SecretRef, &company)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return conn, "", errSSOOff
 	}
@@ -243,12 +253,17 @@ func (h *Handler) startSSO(w http.ResponseWriter, r *http.Request) {
 		h.ssoUnavailable(w, r)
 		return
 	}
-	conn, _, err := h.sso.connection(r.Context(), h.sso.pool, id)
+	company, err := h.sso.companyOf(r.Context(), id)
 	if err != nil {
 		h.ssoRefused(w, r, "/auth/login", err)
 		return
 	}
-	a := attempt{Connection: id, Since: time.Now().Unix(), State: rand.Text(), Nonce: rand.Text(), Verifier: rand.Text() + rand.Text()}
+	conn, _, err := h.sso.connection(r.Context(), h.sso.pool, company, id)
+	if err != nil {
+		h.ssoRefused(w, r, "/auth/login", err)
+		return
+	}
+	a := attempt{Connection: id, Company: company, Since: time.Now().Unix(), State: rand.Text(), Nonce: rand.Text(), Verifier: rand.Text() + rand.Text()}
 	address, err := h.sso.provider.SignInURL(r.Context(), &conn, h.sso.atProvider(a, ""))
 	if err != nil {
 		h.ssoRefused(w, r, "/auth/login", err)
@@ -308,7 +323,7 @@ func (h *Handler) whoComes(r *http.Request, sess *shared.Session) (start begun, 
 	if code == "" {
 		return start, 0, fmt.Errorf("%w: %s", errSSOFailed, shared.CleanText(query.Get("error"), 100))
 	}
-	conn, _, err := h.sso.connection(ctx, h.sso.pool, a.Connection)
+	conn, _, err := h.sso.connection(ctx, h.sso.pool, a.Company, a.Connection)
 	if err != nil {
 		return start, 0, err
 	}
@@ -320,7 +335,7 @@ func (h *Handler) whoComes(r *http.Request, sess *shared.Session) (start begun, 
 	start = begun{Connection: conn.ID, Company: conn.CompanyID, Since: time.Now().Unix()}
 	err = h.sso.pool.QueryRow(ctx, `UPDATE user_identities SET email=$4 WHERE company_id=$1 AND issuer=$2 AND subject=$3 RETURNING id,user_id`, conn.CompanyID, identity.Issuer, identity.Subject, identity.Email).Scan(&start.Identity, &userID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		keep(sess, ssoNewcomer, newcomer{conn.ID, time.Now().Unix(), identity})
+		keep(sess, ssoNewcomer, newcomer{conn.ID, conn.CompanyID, time.Now().Unix(), identity})
 		return start, 0, nil
 	}
 	if err != nil {
@@ -349,7 +364,7 @@ func (h *Handler) entering(w http.ResponseWriter, r *http.Request) (start begun,
 		h.back(w, r, "/", "error", shared.UserSafeMessage(errSSOExpired))
 		return start, 0, page, false
 	}
-	err := h.sso.pool.QueryRow(r.Context(), `SELECT u.id,u.email,c.name FROM user_identities i JOIN users u ON u.id=i.user_id JOIN companies c ON c.id=i.company_id WHERE i.id=$1`, start.Identity).Scan(&userID, &page.Account, &page.Company)
+	err := h.sso.pool.QueryRow(r.Context(), `SELECT u.id,u.email,c.name FROM user_identities i JOIN users u ON u.id=i.user_id JOIN companies c ON c.id=i.company_id WHERE i.id=$1 AND i.company_id=$2`, start.Identity, start.Company).Scan(&userID, &page.Account, &page.Company)
 	if err != nil {
 		h.ssoRefused(w, r, "/auth/login", err)
 		return start, 0, page, false
@@ -450,7 +465,7 @@ func (h *Handler) showLink(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) linkPage(w http.ResponseWriter, r *http.Request, n newcomer, user *User, wrong error) {
-	conn, company, err := h.sso.connection(r.Context(), h.sso.pool, n.Connection)
+	conn, company, err := h.sso.connection(r.Context(), h.sso.pool, n.Company, n.Connection)
 	if err != nil {
 		h.ssoRefused(w, r, "/", err)
 		return
@@ -479,7 +494,7 @@ func (h *Handler) link(w http.ResponseWriter, r *http.Request) {
 		if err := h.service.checker.Own(ctx, tx, user.ID, r.PostFormValue("password")); err != nil {
 			return err
 		}
-		conn, _, err := h.sso.connection(ctx, tx, n.Connection)
+		conn, _, err := h.sso.connection(ctx, tx, n.Company, n.Connection)
 		if err != nil {
 			return err
 		}
