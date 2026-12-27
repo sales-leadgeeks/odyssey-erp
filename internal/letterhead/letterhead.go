@@ -93,6 +93,10 @@ func Draw(content []byte) (Logo, error) {
 	if size.Width < 1 || size.Height < 1 || size.Width > widest || size.Height > widest {
 		return Logo{}, shared.NewValidationError("logo", fmt.Sprintf("Logo paling besar %[1]d x %[1]d piksel, yang ini %[2]d x %[3]d / A logo has %[1]d x %[1]d pixels at most, this one has %[2]d x %[3]d", widest, size.Width, size.Height))
 	}
+	// A JPEG can be sent in thousands of passes over the whole picture, which take minutes. Programs make about ten.
+	if kind == "jpeg" && bytes.Count(content, []byte{0xFF, 0xDA}) > 64 {
+		return Logo{}, shared.NewValidationError("logo", "Gambar ini terlalu rumit untuk logo / This picture is too intricate for a logo")
+	}
 	picture, _, err := image.Decode(bytes.NewReader(content))
 	if err != nil {
 		return Logo{}, shared.NewValidationError("logo", "Gambar ini rusak / This picture is damaged")

@@ -53,6 +53,7 @@ func TestDrawTakesPicturesOnly(t *testing.T) {
 		"a picture that is cut off":   {small[:len(small)-30], "", "is damaged"},
 		"one that fills the memory":   {bomb, "", "this one has 60000 x 60000"},
 		"a wide one":                  {picture(t, 1601, 2, asPNG), "", "1600 x 1600 pixels at most"},
+		"a JPEG in many passes":       {append(bytes.Clone(photo), bytes.Repeat([]byte{0xFF, 0xDA}, 64)...), "", "too intricate"},
 		"a large file":                {make([]byte, Largest+1), "", "1 MB at most"},
 	} {
 		t.Run(name, func(t *testing.T) {
