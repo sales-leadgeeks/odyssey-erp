@@ -33,6 +33,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   `DOCUMENT_TEXT=false` for the web process and the worker. Copies of the files are made under `TMPDIR`
   while they are read. Versions from before are read when somebody asks for it. Migration `000264`
   builds the search index again and locks the texts of documents meanwhile.
+- On `full` and `v0.11-finance` a version is reviewed by the people whom its submitter chooses, together or
+  in turn, all of them or a number of them, by a day, and has comments; the open page follows what others do
+  ([guide](guides/documents.md#reviews-and-comments)). Whoever refuses a version now says what has to change,
+  its author can no longer refuse it either, and a new version ends the open review of the one before. Reviews
+  that are open when you upgrade go on. The notice to the author no longer has the reason in it. Migration `000283`
+  builds an index on the versions of documents and locks them meanwhile; `000284` adds the comments. `v0.10-core` is unchanged.
 - A Prometheus scraper of the web application needs `METRICS_TOKEN`.
 - Customers are not sent overdue reminders until a company sets an interval on
   its master-data page.

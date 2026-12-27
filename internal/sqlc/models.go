@@ -2299,6 +2299,20 @@ type DocumentClassification struct {
 	CreatedBy                int64              `json:"created_by"`
 }
 
+type DocumentComment struct {
+	ID                int64              `json:"id"`
+	CompanyID         int64              `json:"company_id"`
+	DocumentVersionID int64              `json:"document_version_id"`
+	Answers           pgtype.Int8        `json:"answers"`
+	Page              pgtype.Int4        `json:"page"`
+	Place             string             `json:"place"`
+	Body              string             `json:"body"`
+	WrittenBy         int64              `json:"written_by"`
+	WrittenAt         pgtype.Timestamptz `json:"written_at"`
+	SettledBy         pgtype.Int8        `json:"settled_by"`
+	SettledAt         pgtype.Timestamptz `json:"settled_at"`
+}
+
 type DocumentLink struct {
 	ID                int64              `json:"id"`
 	CompanyID         int64              `json:"company_id"`
@@ -2341,6 +2355,17 @@ type DocumentRetention struct {
 	Automatic         bool               `json:"automatic"`
 }
 
+type DocumentReview struct {
+	DocumentVersionID int64              `json:"document_version_id"`
+	CompanyID         int64              `json:"company_id"`
+	InTurn            bool               `json:"in_turn"`
+	ApprovalsNeeded   int32              `json:"approvals_needed"`
+	DueOn             pgtype.Date        `json:"due_on"`
+	AskedBy           int64              `json:"asked_by"`
+	AskedAt           pgtype.Timestamptz `json:"asked_at"`
+	OvertakenBy       pgtype.Int8        `json:"overtaken_by"`
+}
+
 type DocumentReviewDecision struct {
 	ID           int64              `json:"id"`
 	CompanyID    int64              `json:"company_id"`
@@ -2363,6 +2388,10 @@ type DocumentReviewStep struct {
 	Status            string             `json:"status"`
 	DueAt             pgtype.Timestamptz `json:"due_at"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	Turn              pgtype.Int4        `json:"turn"`
+	PassedFrom        pgtype.Int8        `json:"passed_from"`
+	PassedBy          pgtype.Int8        `json:"passed_by"`
+	PassedWhy         pgtype.Text        `json:"passed_why"`
 }
 
 type DocumentSequence struct {

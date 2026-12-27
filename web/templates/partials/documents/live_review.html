@@ -1,0 +1,22 @@
+{{ define "partials/documents/live_review.html" }}{{ $review := .Review }}{{ $path := .Path }}{{ $active := .Active }}
+<div class="card__header"><h2 class="card__title">Tinjauan / Review</h2>{{ template "partials/documents/version_status.html" .Version.Status }}</div>
+{{ if not $review.Asked }}<p class="text-muted">Versi ini belum diajukan untuk ditinjau. / This version has not been submitted for review.</p>
+{{ else }}
+{{ if $review.Overtaken }}<div class="alert alert--info mb-6" role="status">Tinjauan ini berakhir karena versi {{ $review.Overtaken }} sudah diunggah. / This review ended because version {{ $review.Overtaken }} was uploaded.</div>{{ end }}
+<dl class="data-list">
+    <div class="data-list__item"><dt>Persetujuan / Approvals</dt><dd>{{ $review.Approved }} dari {{ $review.Needed }} / {{ $review.Approved }} of {{ $review.Needed }}</dd></div>
+    {{ if gt (len $review.Steps) 1 }}<div class="data-list__item"><dt>Urutan / Order</dt><dd>{{ if $review.InTurn }}Bergiliran / In turn{{ else }}Bersamaan / Together{{ end }}</dd></div>{{ end }}
+    {{ if $review.Due }}<div class="data-list__item"><dt>Batas waktu / Due</dt><dd>{{ formatDate $review.Due }}{{ if $review.Late }} <span class="badge badge--warning">Terlambat / Late</span>{{ end }}</dd></div>{{ end }}
+    {{ if $review.AskedAt }}<div class="data-list__item"><dt>Diajukan oleh / Submitted by</dt><dd><span data-verbatim>{{ $review.AskedBy }}</span><br>{{ formatDateTime $review.AskedAt }}</dd></div>{{ end }}
+</dl>
+<div class="mt-6">{{ range $review.Steps }}
+<article class="comment">
+    <p>{{ if and $review.InTurn .Turn }}{{ .Turn }}. {{ end }}{{ if .Reviewer }}<strong data-verbatim>{{ .Reviewer }}</strong>{{ else }}<strong>Siapa pun yang boleh meninjau / Anybody who may review</strong>{{ end }}
+        {{ if eq .Status "PENDING" }}<span class="badge badge--info">Menunggu keputusan / Waits for a decision</span>{{ else if eq .Status "WAITING" }}<span class="badge badge--muted">Belum gilirannya / Not their turn yet</span>{{ else if eq .Status "APPROVED" }}<span class="badge badge--success">Menyetujui / Approves</span>{{ else if eq .Status "REJECTED" }}<span class="badge badge--warning">Minta perubahan / Asks for changes</span>{{ else if eq .Status "PASSED_ON" }}<span class="badge badge--muted">Dioper / Passed on</span>{{ else }}<span class="badge badge--muted">Tidak diperlukan lagi / No longer needed</span>{{ end }}
+        {{ if .Away }}<span class="badge badge--warning">Tidak dapat meninjau lagi / Can no longer review it</span>{{ end }}
+        {{ if .DecidedAt }}<span class="text-muted text-sm">{{ formatDateTime .DecidedAt }}</span>{{ end }}
+        {{ if and .MayPassOn $active }}<a class="btn btn--secondary btn--sm" href="{{ $path }}/review?pass={{ .ID }}#pass">Oper / Pass on</a>{{ end }}</p>
+    {{ if .PassedOnBy }}<p class="text-sm"><span>Dioper oleh / Passed on by</span> <span data-verbatim>{{ .PassedOnBy }}{{ with .PassedOnWhy }}: {{ . }}{{ end }}</span></p>{{ end }}
+    {{ with .Reason }}<div class="whitespace-pre-wrap document-text" data-verbatim>{{ . }}</div>{{ end }}
+</article>{{ end }}</div>
+{{ end }}{{ end }}

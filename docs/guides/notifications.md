@@ -61,9 +61,9 @@ for the whole company if they should hear of it.
 | Quality inspection | its inspector | `qms.inspection.execute` |
 | Complaint of a customer | whoever has it | `qms.complaint.manage` |
 | Hold | who made the production order that is on hold | `qms.hold.manage` in any case |
-| Document to review | the reviewer, if one is named | `documents.review`, `documents.approve`, but not its author |
+| Document to review, when it is their turn | the reviewer, if one was chosen; if they may no longer review, `documents.admin` | `documents.review`, `documents.approve`, but not its author |
 | Disposal of a document, unless a legal hold keeps it; again when a hold has undone the approval | | `documents.admin`, but not who proposed it |
-| Document approved or refused | its author | nobody |
+| Document approved, or in need of changes, when the last reviewer has decided; without what they wrote | its author | nobody |
 | Decision about production | who has a role of the step, and those who stand in after its time limit | nobody |
 | Work of a supplier accepted, refused or taken back | who made the production order | `mrp.manage` |
 | Something new from planning by the timetable | | `mrp.manage`, `mrp.planner` |

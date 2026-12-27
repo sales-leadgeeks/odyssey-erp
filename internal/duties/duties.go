@@ -165,22 +165,28 @@ var Soon = []Duty{
 			FROM qms_holds h JOIN mrp_work_orders o ON o.id=h.reference_id AND o.company_id=h.company_id WHERE h.status='ACTIVE' AND h.reference_module='WORK_ORDER'` + soonAll,
 	},
 	{
-		// The author does not approve their own version.
-		Kind: notifications.TypeDocumentReview, Route: "GET /documents/library/{id}", List: "/documents/library", Title: "Dokumen menunggu tinjauan / A document waits for your review",
+		// Where nobody was chosen, anybody who may review decides. The author does not approve their own version.
+		Kind: notifications.TypeDocumentReview, Route: reviewRoute, List: "/documents/library", Title: "Dokumen menunggu tinjauan / A document waits for your review",
 		Opens: []string{"documents.view"}, Manages: []string{"documents.review", "documents.approve"},
-		Query: `WITH records AS (SELECT s.company_id,s.reviewer_user_id AS owner,ARRAY[v.created_by] AS by,'review-step:'||s.id AS key,d.document_number||' · '||d.title AS what,` + yourChoice + ` AS why,
-				'/documents/library/'||d.id AS url,s.created_at AS since,d.id AS document,'APPROVE' AS needed
-			` + reviewsThatWait + soonDocuments,
+		Query: `WITH records AS (SELECT ` + reviewColumns + reviewsThatWait + ` AND s.reviewer_user_id IS NULL` + soonDocuments,
 	},
 	{
-		// News, not a duty: what was decided long ago before anybody was told stays untold.
-		Kind: notifications.TypeDocumentDecided, Route: "GET /documents/library/{id}", List: "/documents/library", Title: "Dokumen Anda sudah ditinjau / Your document was reviewed",
+		// The place of somebody who was chosen, and may no longer review, is given away by whoever administers documents. An
+		// access entry that keeps them out makes the step nobody's (0).
+		Kind: notifications.TypeDocumentReview, Route: reviewRoute, List: "/documents/library", Title: "Dokumen menunggu tinjauan / A document waits for your review",
+		Opens: []string{"documents.review", "documents.approve", "documents.admin"}, Manages: []string{"documents.admin"},
+		Query: `WITH records AS (SELECT ` + reviewColumns + reviewsThatWait + ` AND s.reviewer_user_id IS NOT NULL` + soonDocuments,
+	},
+	{
+		// News, not a duty: what was decided long ago before anybody was told stays untold. Of several reviewers the last one
+		// ends the review. What they wrote stays on the page.
+		Kind: notifications.TypeDocumentDecided, Route: reviewRoute, List: "/documents/library", Title: "Dokumen Anda sudah ditinjau / Your document was reviewed",
 		Opens: []string{"documents.view"},
 		Query: `WITH records AS (SELECT r.company_id,v.created_by AS owner,ARRAY[r.reviewer_id] AS by,'review-decision:'||r.id AS key,d.document_number||' · '||d.title AS what,
-				CASE r.decision WHEN 'APPROVED' THEN 'Disetujui'||n.note||' / Approved'||n.note ELSE 'Ditolak'||n.note||' / Refused'||n.note END AS why,'/documents/library/'||d.id AS url,r.decided_at AS since,d.id AS document,'READ' AS needed
+				CASE r.decision WHEN 'APPROVED' THEN 'Disetujui / Approved' ELSE 'Perlu diubah / Needs changes' END AS why,` + reviewURL + ` AS url,r.decided_at AS since,d.id AS document,'READ' AS needed
 			FROM document_review_decisions r JOIN document_review_steps s ON s.id=r.review_step_id JOIN document_versions v ON v.id=s.document_version_id JOIN documents d ON d.id=v.document_id
-				CROSS JOIN LATERAL (SELECT COALESCE(': '||NULLIF(BTRIM(REPLACE(r.comment,' / ','/')),''),'') AS note) n
-			WHERE r.decided_at>NOW()-INTERVAL '7 days' AND v.status<>'UNDER_REVIEW'` + soonDocuments,
+			WHERE r.decided_at>NOW()-INTERVAL '7 days' AND v.status NOT IN ('UNDER_REVIEW','DRAFT')
+				AND NOT EXISTS (SELECT 1 FROM document_review_decisions l JOIN document_review_steps t ON t.id=l.review_step_id WHERE t.document_version_id=v.id AND l.id>r.id)` + soonDocuments,
 	},
 	{
 		// Whoever proposed it does not decide, as documents.DecideDisposals says. After a legal hold it waits once more.
@@ -236,6 +242,11 @@ const (
 				LEFT JOIN mrp_work_orders o ON h.reference_module='WORK_ORDER' AND o.id=h.reference_id AND o.company_id=h.company_id
 				LEFT JOIN qms_inspections i ON h.reference_module='INSPECTION' AND i.id=h.reference_id AND i.company_id=h.company_id `
 
+	reviewRoute   = "GET /documents/control/{id}/versions/{versionID}/review"
+	reviewURL     = `'/documents/control/'||d.id||'/versions/'||v.id||'/review'`
+	reviewColumns = `s.company_id,CASE WHEN s.reviewer_user_id IS NULL OR document_may(d.id,s.reviewer_user_id,'APPROVE',TRUE) THEN s.reviewer_user_id ELSE 0 END AS owner,ARRAY[v.created_by] AS by,'review-step:'||s.id AS key,d.document_number||' · '||d.title AS what,` + yourChoice + ` AS why,
+				` + reviewURL + ` AS url,s.created_at AS since,d.id AS document,'APPROVE' AS needed
+			`
 	reviewsThatWait = `FROM document_review_steps s JOIN document_versions v ON v.id=s.document_version_id AND v.status='UNDER_REVIEW' JOIN documents d ON d.id=v.document_id AND d.status<>'ARCHIVED' WHERE s.status='PENDING'`
 
 	nobody  = `ARRAY[]::bigint[]` // what is due concerns also the one who made it

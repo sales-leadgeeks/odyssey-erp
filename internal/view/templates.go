@@ -404,6 +404,19 @@ func NewEngine(opts ...Option) (*Engine, error) {
 	return &Engine{templates: templates, served: options.pathAllowed}, nil
 }
 
+// Part executes a partial as the page uses it, for a page that gets one of its parts anew.
+func (e *Engine) Part(page, part string, data any) (template.HTML, error) {
+	tpl, ok := e.templates[page]
+	if !ok {
+		return "", fmt.Errorf("template %s not found", page)
+	}
+	var buf bytes.Buffer
+	if err := tpl.ExecuteTemplate(&buf, part, data); err != nil {
+		return "", err
+	}
+	return template.HTML(buf.String()), nil // #nosec G203 -- the template has escaped it
+}
+
 // Render executes a named template with TemplateData, responding with 200.
 func (e *Engine) Render(w http.ResponseWriter, name string, data TemplateData) error {
 	return e.RenderStatus(w, name, data, http.StatusOK)

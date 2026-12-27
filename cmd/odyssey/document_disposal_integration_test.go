@@ -97,6 +97,7 @@ func TestDocumentsAreDisposedOfByDecision(t *testing.T) {
 		f.exec(`UPDATE document_versions SET created_at=NOW()-INTERVAL '400 days' WHERE id=ANY($1)`, []int64{old, draft, kept})
 		f.exec(`UPDATE document_versions SET status='PUBLISHED',effective_at=NOW()-INTERVAL '399 days' WHERE id=$1`, old)
 		f.exec(`INSERT INTO doc_search_indices(document_id,document_version_id,title,content) VALUES($1,$2,'Contract','secret words') ON CONFLICT DO NOTHING`, contract, old)
+		w.do(http.MethodPost, fmt.Sprintf("/documents/control/%d/versions/%d/comments", contract, old), url.Values{"body": {"About the secret words"}}, nil)
 
 		// Who may not administer documents sees nothing of it.
 		require.Equal(t, http.StatusForbidden, w.do(http.MethodGet, retentionPage, nil, nil).Code)
@@ -189,6 +190,7 @@ func TestDocumentsAreDisposedOfByDecision(t *testing.T) {
 		require.Error(t, worker.ProcessRetentionAndDispositions(t.Context()))
 		require.Equal(t, "APPROVED", requests(old))
 		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM doc_search_indices WHERE document_version_id=$1`, old), "nothing has changed")
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM document_comments WHERE document_version_id=$1`, old))
 		store.broken = false
 		night()
 		night()
@@ -197,6 +199,7 @@ func TestDocumentsAreDisposedOfByDecision(t *testing.T) {
 		require.Equal(t, "EXECUTED", requests(old))
 		require.Equal(t, "ARCHIVED true true true", f.text(`SELECT v.status||' '||(v.disposed_at IS NOT NULL)||' '||(q.execution_evidence->>'sha256'=b.checksum_sha256)||' '||(q.executed_by=$2) FROM document_versions v JOIN disposition_requests q ON q.id=v.disposition_request_id JOIN storage_blobs b ON b.id=v.blob_id WHERE v.id=$1`, old, system))
 		require.Zero(t, f.id(`SELECT COUNT(*) FROM doc_search_indices WHERE document_version_id=$1`, old))
+		require.Zero(t, f.id(`SELECT COUNT(*) FROM document_comments WHERE document_version_id=$1`, old), "comments may repeat what the file said")
 		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM audit_logs WHERE action='documents.disposed' AND entity_id=$1::text AND company_id=$2`, fmt.Sprint(contract), company))
 		gone := b.do(http.MethodGet, fmt.Sprintf("/documents/library/%d/versions/%d/download", contract, old), nil, nil)
 		require.Equal(t, http.StatusGone, gone.Code)

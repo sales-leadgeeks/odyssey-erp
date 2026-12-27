@@ -220,8 +220,10 @@ func TestADocumentFromDraftToArchive(t *testing.T) {
 	a.do(http.MethodPost, at(version, "submit-review"), nil, nil)
 	require.Equal(t, "UNDER_REVIEW", status(version))
 	step := fmt.Sprint(f.id(`SELECT id FROM document_review_steps WHERE document_version_id=$1`, version))
-	require.NotContains(t, a.do(http.MethodGet, path+"/versions", nil, nil).Body.String(), `name="step_id"`)
-	require.Contains(t, b.do(http.MethodGet, path+"/versions", nil, nil).Body.String(), `name="step_id" value="`+step+`"`)
+	review := fmt.Sprintf("/documents/control/%d/versions/%d/review", doc, version)
+	require.Contains(t, b.do(http.MethodGet, path+"/versions", nil, nil).Body.String(), `href="`+review+`"`)
+	require.NotContains(t, a.do(http.MethodGet, review, nil, nil).Body.String(), `name="step_id"`)
+	require.Contains(t, b.do(http.MethodGet, review, nil, nil).Body.String(), `name="step_id" value="`+step+`"`)
 	a.quiet()
 	_, page = a.tell(at(version, "review"), url.Values{"step_id": {step}, "decision": {"APPROVED"}})
 	require.Contains(t, page, "author of a version does not approve")
@@ -276,7 +278,7 @@ func TestADocumentFromDraftToArchive(t *testing.T) {
 	require.NotRegexp(t, `<form [^>]*action="`+path+`/versions(/\d+/(submit-review|challenge|sign|review))?"`, a.do(http.MethodGet, path+"/versions", nil, nil).Body.String())
 	a.do(http.MethodPost, archive, url.Values{"action": {"restore"}}, nil)
 	require.Equal(t, "PUBLISHED", f.text(`SELECT status FROM documents WHERE id=$1`, doc))
-	require.Equal(t, "documents.archived,documents.published,documents.restored", f.text(`SELECT STRING_AGG(DISTINCT action,',' ORDER BY action) FROM audit_logs WHERE entity='document' AND entity_id=$1::text`, fmt.Sprint(doc)))
+	require.Equal(t, "documents.archived,documents.published,documents.restored,documents.review_asked", f.text(`SELECT STRING_AGG(DISTINCT action,',' ORDER BY action) FROM audit_logs WHERE entity='document' AND entity_id=$1::text`, fmt.Sprint(doc)))
 
 	// Many at once: every document its own number, every version too.
 	category := f.text(`SELECT category_id::text FROM documents WHERE id=$1`, doc)
@@ -374,7 +376,7 @@ func TestSigningAndRejectingAtOnce(t *testing.T) {
 			signer.do(http.MethodPost, at("sign"), url.Values{"challenge_id": {challenge}, "meaning": {"Read"}, "credential": {suitePassword}}, nil)
 		})
 		wg.Go(func() {
-			judge.do(http.MethodPost, at("review"), url.Values{"step_id": {step}, "decision": {"REJECTED"}}, nil)
+			judge.do(http.MethodPost, at("review"), url.Values{"step_id": {step}, "decision": {"REJECTED"}, "comments": {"no"}}, nil)
 		})
 		wg.Wait()
 		require.Equal(t, "REJECTED", f.text(`SELECT status FROM document_versions WHERE id=$1`, version))

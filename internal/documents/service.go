@@ -35,6 +35,8 @@ type Service struct {
 
 	uploadMegabytes int64 // see LimitUploads
 
+	audience *Audience // see ShowAudience
+
 	system    int64 // in whose name the worker acts, set by KeepRetention
 	automatic bool
 }
@@ -245,6 +247,11 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 		if version, err = tx.InsertDocumentVersion(ctx, req); err != nil {
 			return err
 		}
+		if s.Controlled() {
+			if err := s.overtake(ctx, tx, version, req.ActorID); err != nil {
+				return err
+			}
+		}
 		if s.ReadsTexts() && version.BlobID != nil {
 			if reading, err = tx.queries.CreateDocumentOCRJob(ctx, sqlc.CreateDocumentOCRJobParams{CompanyID: req.CompanyID, VersionID: version.ID, ActorID: req.ActorID}); err != nil {
 				return err
@@ -452,23 +459,20 @@ func (s *Service) RemoveLink(ctx context.Context, companyID, id int64) error {
 	return s.repo.DeleteLink(ctx, companyID, id)
 }
 
-// DefaultReviewStepName names the single review step a submission creates.
+// DefaultReviewStepName names the review steps that a submission creates.
 const DefaultReviewStepName = "Review"
 
 // SubmitForReview moves a DRAFT version of the company to UNDER_REVIEW and
 // creates its one default PENDING review step (no assigned reviewer), in one
-// transaction.
+// transaction. This is the profile v0.10-core; the others have AskForReview.
 func (s *Service) SubmitForReview(ctx context.Context, companyID, versionID, actorID int64) (DocumentVersion, error) {
 	if companyID <= 0 || versionID <= 0 || actorID <= 0 {
 		return DocumentVersion{}, errors.New("documents: company, version and actor are required")
 	}
 	err := s.repo.InTx(ctx, func(tx *Repository) error {
-		status, archived, err := tx.LockVersionStatus(ctx, companyID, versionID)
+		status, _, err := tx.LockVersionStatus(ctx, companyID, versionID)
 		if err != nil {
 			return err
-		}
-		if archived && s.Controlled() {
-			return ErrArchived
 		}
 		if status != StatusDraft {
 			return ErrReviewNotOpen
@@ -495,9 +499,13 @@ func (s *Service) SubmitForReview(ctx context.Context, companyID, versionID, act
 // RecordReviewDecision records one reviewer's APPROVED or REJECTED decision
 // on a PENDING step of an UNDER_REVIEW version of the company, then moves
 // the version to APPROVED when every step is approved or to REJECTED on a
-// rejection, in one transaction.
+// rejection, in one transaction. A controlled service does more, see
+// decideReview.
 func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRequest) (DocumentReviewDecision, error) {
 	req.Decision = strings.ToUpper(strings.TrimSpace(req.Decision))
+	if s.Controlled() {
+		return s.decideReview(ctx, req)
+	}
 	if req.Decision != "APPROVED" && req.Decision != "REJECTED" {
 		return DocumentReviewDecision{}, ErrInvalidReviewDecision
 	}
@@ -506,14 +514,7 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 	}
 	var decision DocumentReviewDecision
 	err := s.repo.InTx(ctx, func(tx *Repository) error {
-		status, archived, err := tx.LockVersionStatus(ctx, req.CompanyID, req.DocumentVersionID)
-		if err != nil {
-			return err
-		}
-		if archived && s.Controlled() {
-			return ErrArchived
-		}
-		version, err := tx.GetDocumentVersion(ctx, req.CompanyID, req.DocumentVersionID)
+		status, _, err := tx.LockVersionStatus(ctx, req.CompanyID, req.DocumentVersionID)
 		if err != nil {
 			return err
 		}
@@ -526,9 +527,6 @@ func (s *Service) RecordReviewDecision(ctx context.Context, req ReviewDecisionRe
 		}
 		if step.ReviewerUserID != nil && *step.ReviewerUserID != req.ReviewerID {
 			return ErrInvalidReviewDecision
-		}
-		if s.Controlled() && version.CreatedBy == req.ReviewerID && req.Decision == "APPROVED" {
-			return ErrOwnVersion
 		}
 		// Insert before the state check so a repeat by the same reviewer
 		// reports ErrReviewAlreadyDecided (UNIQUE(review_step_id,

@@ -619,12 +619,26 @@ type GetDocumentReviewStepParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
+type GetDocumentReviewStepRow struct {
+	ID                int64              `json:"id"`
+	CompanyID         int64              `json:"company_id"`
+	DocumentVersionID int64              `json:"document_version_id"`
+	StepOrder         int32              `json:"step_order"`
+	Name              string             `json:"name"`
+	ReviewerRoleID    pgtype.Int8        `json:"reviewer_role_id"`
+	ReviewerUserID    pgtype.Int8        `json:"reviewer_user_id"`
+	RequiredApprovals int32              `json:"required_approvals"`
+	Status            string             `json:"status"`
+	DueAt             pgtype.Timestamptz `json:"due_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+}
+
 // =============================================================================
 // DOCUMENT REVIEW STEPS
 // =============================================================================
-func (q *Queries) GetDocumentReviewStep(ctx context.Context, arg GetDocumentReviewStepParams) (DocumentReviewStep, error) {
+func (q *Queries) GetDocumentReviewStep(ctx context.Context, arg GetDocumentReviewStepParams) (GetDocumentReviewStepRow, error) {
 	row := q.db.QueryRow(ctx, getDocumentReviewStep, arg.ID, arg.CompanyID)
-	var i DocumentReviewStep
+	var i GetDocumentReviewStepRow
 	err := row.Scan(
 		&i.ID,
 		&i.CompanyID,

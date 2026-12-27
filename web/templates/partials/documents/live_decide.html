@@ -1,0 +1,12 @@
+{{ define "partials/documents/live_decide.html" }}{{ if and .Review.Mine .Active }}
+<section class="card mb-6" aria-labelledby="decide-title">
+    <div class="card__header"><h2 class="card__title" id="decide-title">Keputusan Anda / Your decision</h2></div>
+    {{ with .Open }}<p class="text-sm mb-6"><span>Komentar yang masih terbuka / Comments that are still open</span>: {{ len . }}</p>{{ end }}
+    <form class="form-grid" action="/documents/library/{{ .Document.ID }}/versions/{{ .Version.ID }}/review" method="post">
+        <input type="hidden" name="csrf_token" value="{{ .CSRF }}"><input type="hidden" name="step_id" value="{{ .Review.Mine }}">
+        <label class="form-group"><span class="form-label">Keputusan / Decision</span><select class="form-select" name="decision" required><option data-bilingual value="">Pilih / Choose</option><option data-bilingual value="APPROVED">Setujui / Approve</option><option data-bilingual value="REJECTED">Minta perubahan / Ask for changes</option></select></label>
+        <label class="form-group"><span class="form-label">Catatan; wajib bila minta perubahan / Note; needed when you ask for changes</span><textarea class="form-textarea" name="comments" rows="2" maxlength="2000"></textarea></label>
+        <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Simpan keputusan / Save decision</button></div>
+    </form>
+</section>
+{{ end }}{{ end }}

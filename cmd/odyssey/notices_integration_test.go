@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -324,7 +325,8 @@ func TestDocumentsFindTheirReviewers(t *testing.T) {
 	d.hears("author")
 	d.tells("first", at+"/review", url.Values{"step_id": {step}, "decision": {"REJECTED"}, "comments": {"Halaman 2 kosong"}}, "recorded")
 	d.soon()
-	d.hears("author", "Terbuka | Ditolak: Halaman 2 kosong / Refused: Halaman 2 kosong")
+	d.hears("author", "Terbuka | Perlu diubah / Needs changes")
+	require.Zero(t, d.id(`SELECT COUNT(*) FROM notifications WHERE body LIKE '%Halaman 2%'`), "what somebody wrote stays on the page")
 	for _, who := range []string{"first", "second", "reader"} {
 		d.hears(who)
 	}
@@ -332,7 +334,6 @@ func TestDocumentsFindTheirReviewers(t *testing.T) {
 	// Only one of them may read the next one.
 	secret := l.document(a, "Rahasia", 0)
 	d.exec(`INSERT INTO document_acls(company_id,document_id,principal_type,principal_id,permission,effect,granted_by) SELECT $1,$2,'USER',u,w,'ALLOW',$3 FROM UNNEST(ARRAY[$3::bigint,$4::bigint]) u,UNNEST(ARRAY['READ','APPROVE']) w`, company, secret, author, second)
-	require.NotZero(t, first)
 	at, step = submits(secret)
 	d.soon()
 	d.hears("second", "Rahasia | Menunggu keputusan Anda")
@@ -347,8 +348,52 @@ func TestDocumentsFindTheirReviewers(t *testing.T) {
 	d.soon()
 	d.hears("author")
 
-	// Whoever proposed to dispose of something does not decide. Nobody is asked about what a legal hold keeps.
+	// In turn: each hears when it is theirs, and the author once, at the end. Nobody hears what somebody wrote.
 	d.user("archivist", company, "documents.view", "documents.admin")
+	d.user("boss", company, append(slices.Clone(administrator), writer...)...)
+	third, fourth := d.user("third", company, writer...), d.user("fourth", company, writer...)
+	turns := l.document(a, "Bergiliran", 0)
+	version := l.version(a, turns)
+	at = fmt.Sprintf("/documents/library/%d/versions/%d", turns, version)
+	pass := func(who string, from, to int64) {
+		t.Helper()
+		d.tells(who, fmt.Sprintf("/documents/control/%d/versions/%d/pass-on", turns, version), url.Values{"step_id": {d.text(`SELECT MAX(id)::text FROM document_review_steps WHERE document_version_id=$1 AND reviewer_user_id=$2`, version, from)}, "reviewer": {fmt.Sprint(to)}, "reason": {"Sakit gigi"}}, "passed on")
+	}
+	decide := func(who string, person int64) {
+		t.Helper()
+		d.tells(who, at+"/review", url.Values{"step_id": {d.text(`SELECT MAX(id)::text FROM document_review_steps WHERE document_version_id=$1 AND reviewer_user_id=$2`, version, person)}, "decision": {"APPROVED"}, "comments": {"Halaman 3 baik"}}, "recorded")
+	}
+	require.Equal(t, http.StatusSeeOther, a.do(http.MethodPost, at+"/submit-review", url.Values{"reviewer": {fmt.Sprint(first), fmt.Sprint(second)}, "order": {"turn"}}, nil).Code)
+	d.soon()
+	d.hears("first", "Bergiliran | Menunggu keputusan Anda")
+	d.hears("second")
+	decide("first", first)
+	d.soon()
+	d.hears("second", "Bergiliran | Menunggu keputusan Anda")
+	d.hears("author")
+	pass("second", second, third)
+	d.soon()
+	d.hears("third", "Bergiliran | Menunggu keputusan Anda")
+	d.hears("archivist")
+	// The third leaves before they have decided. Those who can give their place away hear of it.
+	d.tells("boss", fmt.Sprintf("/access/assignments/%d/end", d.id(`SELECT id FROM rbac_user_role_assignments WHERE user_id=$1`, third)), url.Values{"person": {fmt.Sprint(third)}}, "Role ended")
+	d.soon()
+	d.hears("archivist", "Bergiliran | Pemegangnya tidak dapat membukanya lagi")
+	pass("archivist", third, fourth)
+	d.soon()
+	d.hears("fourth", "Bergiliran | Menunggu keputusan Anda")
+	decide("fourth", fourth)
+	d.soon()
+	d.hears("author", "Bergiliran | Disetujui / Approved")
+	for _, who := range []string{"first", "second", "archivist", "reader"} {
+		d.hears(who)
+	}
+	require.Zero(t, d.id(`SELECT COUNT(*) FROM notifications WHERE body ~ 'Halaman 3|Sakit gigi'`))
+	for _, mail := range d.mails {
+		require.NotRegexp(t, "Halaman [23]|Sakit gigi", mail.Subject+mail.Body)
+	}
+
+	// Whoever proposed to dispose of something does not decide. Nobody is asked about what a legal hold keeps.
 	old := l.document(a, "Lama", 0)
 	d.tells("author", fmt.Sprintf("/documents/control/%d/versions/%d/dispose", old, l.version(a, old)), url.Values{"reason": {"over"}}, "Disposal proposed")
 	d.exec(`INSERT INTO legal_holds(company_id,name,scope_type,scope_id,issued_by) VALUES($1,'Case','COMPANY',$1,$2)`, company, author)
