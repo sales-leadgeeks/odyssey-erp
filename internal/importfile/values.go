@@ -50,20 +50,50 @@ func newReader(column Column) reader {
 	}
 	return func(c cell) (string, string, string) {
 		switch {
+		case c.open:
+			return "", "selnya berisi rumus tanpa hasil; buka berkasnya di program lembar kerja dan simpan lagi", "the cell has a formula without a result; open the file in the spreadsheet program and save it again"
 		case c.broken:
 			return "", "selnya berisi kesalahan " + c.text, "the cell has the error " + c.text
 		case c.empty():
 			return "", "", ""
+		case column.Kind != Text && len(c.text) > longestValue:
+			return "", "isinya terlalu panjang", "it is too long"
 		}
 		return read(c)
 	}
 }
 
-// text keeps a text as it is written. A number in its place is one that the spreadsheet made of what somebody typed:
+const longestValue = 1000 // of anything that is no text, in bytes
+
+// calculated is a number as a spreadsheet writes one that is too long for its cell. What it was before nobody knows.
+var calculated = regexp.MustCompile(`^[+-]?[0-9]([.,][0-9]+)?[eE][+-][0-9]{2,3}$`)
+
+// folded puts one blank where there are several, or one that only looks like it, as text from web pages has.
+func folded(value string, lines bool) string {
+	var out strings.Builder
+	blank := false
+	for _, r := range value {
+		if r == '\n' || r == '\r' || r == '\t' || !unicode.IsSpace(r) {
+			if blank && out.Len() > 0 && (r != '\n' || !lines) {
+				out.WriteByte(' ')
+			}
+			blank = false
+			out.WriteRune(r)
+			continue
+		}
+		blank = true
+	}
+	return out.String()
+}
+
+// text keeps a text as it is written, but for its blanks. A number in its place is one that the spreadsheet made of what somebody typed:
 // it is taken when the cell shows all of it.
 func text(c cell, longest int, lines bool) (string, string, string) {
 	if c.truth {
 		return "", "selnya berisi TRUE atau FALSE; format kolomnya sebagai teks", "the cell is TRUE or FALSE; format the column as text"
+	}
+	if len(c.text) > utf8.UTFMax*longest+longestValue { // before anything is done with all of it
+		return "", fmt.Sprintf("paling panjang %d karakter", longest), fmt.Sprintf("at most %d characters", longest)
 	}
 	value := strings.TrimSpace(c.text)
 	if c.number {
@@ -72,7 +102,10 @@ func text(c cell, longest int, lines bool) (string, string, string) {
 			return "", fmt.Sprintf("selnya berisi angka %s, yang tidak tampil utuh di lembar kerja; format kolomnya sebagai teks, lalu tulis lagi", c.text), fmt.Sprintf("the cell is the number %s, which the spreadsheet does not show as a whole; format the column as text and write it again", c.text)
 		}
 	}
-	value = strings.ReplaceAll(value, "\r\n", "\n")
+	if calculated.MatchString(value) {
+		return "", fmt.Sprintf("%s adalah angka yang disingkat lembar kerja, jadi angka aslinya hilang; format kolomnya sebagai teks, lalu tulis lagi", value), fmt.Sprintf("%s is a number that a spreadsheet has shortened, so its digits are lost; format the column as text and write it again", value)
+	}
+	value = folded(strings.ReplaceAll(value, "\r\n", "\n"), lines)
 	for _, r := range value {
 		switch {
 		case r == '\n' && lines:
@@ -104,9 +137,7 @@ func shown(c cell) (string, bool) {
 	switch {
 	case !digitsOnly.MatchString(stored), len(digits) > 15:
 		return "", false
-	case c.format == "" || strings.EqualFold(c.format, "general"):
-		return stored, len(digits) <= 11
-	case c.format == "@":
+	case plainFormat(c.format):
 		return stored, len(digits) <= 11
 	case zerosFormat.MatchString(c.format):
 		if missing := len(c.format) - len(digits); missing > 0 {
@@ -115,6 +146,24 @@ func shown(c cell) (string, bool) {
 		return stored, true
 	}
 	return "", false
+}
+
+// plainFormat is one that shows a number as it is, but shortens it after eleven digits.
+func plainFormat(format string) bool {
+	return format == "" || format == "@" || strings.EqualFold(format, "general")
+}
+
+// shortened writes a number as a cell without a format shows it, if that does not show all of it: 1.23457E+14.
+func shortened(value string) string {
+	exact, _, err := big.ParseFloat(value, 10, 64, big.ToNearestEven)
+	if err != nil {
+		return value
+	}
+	digits, power, _ := strings.Cut(exact.Text('E', 5), "E")
+	if strings.Contains(digits, ".") {
+		digits = strings.TrimSuffix(strings.TrimRight(digits, "0"), ".")
+	}
+	return digits + "E" + power
 }
 
 // inDigits writes a number of a spreadsheet out. It counts in fifteen digits, and stores 0.1+0.2 as 0.30000000000000004.

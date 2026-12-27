@@ -36,16 +36,18 @@ again.
 
 - **Columns** are known by their heading, in Indonesian or English, in any order. A heading that is not known, a needed one that
   is missing, or two that mean the same refuse the file. Columns that are not there are named on the page and stay as they are.
-- **The code** says which record is meant, exactly as it is written. The same file a second time changes nothing.
+- **The code** says which record is meant, as it is written. The same file a second time changes nothing. Blanks around a text go,
+  and several of them, or ones that only look like a blank, become one. A new code that is there already but for capitals or
+  blanks can be taken, with a warning in the preview.
 - **An empty cell** leaves what there is. To clear something, use the form.
 - **Codes, phone and tax numbers** are text. Where a spreadsheet has made a number of one, it is taken as long as the cell
-  shows all of it; one that shows as `1.2E+15`, or has more than 15 digits, is refused. The columns of the template are
+  shows all of it; one that shows as `1.2E+15`, or has more than 15 digits, is refused, in a CSV file as well. The columns of the template are
   formatted as text, so that zeros in front stay.
 - **Amounts** are written as in the forms, `1250.50`. In a CSV file `30.000` is refused, since it can mean two things. A number in
   a cell of an XLSX file has no such doubt.
 - **Dates** are `2026-12-31`, or a date in XLSX. `03/04/2026` is refused; `31/12/2026` can only be read in one way.
 - Text that begins with `=`, `+`, `-` or `@` is text, also in the files that can be downloaded. Formulas are not calculated: what
-  the cell last showed counts.
+  the cell last showed counts. A formula that nothing has calculated yet is refused; open the file in the spreadsheet and save it.
 - A workbook has one sheet with rows.
 
 | Limit | |
@@ -54,21 +56,24 @@ again.
 | Products, customers, suppliers | 20,000 rows |
 | Accounts, units, categories | 5,000 rows |
 | Employees | 2,000 rows |
+| A workbook, unpacked | 96 MB for all of it, 100 sheets, 200 columns, a million different texts |
+| Reading a file | 30 seconds |
 
 ### Who may
 
 `master.import` opens the page. Each kind also takes the rights of its form: `finance.gl.edit` for accounts, `master.edit` for
 units, categories, products and suppliers, `sales.customer.create` and `sales.customer.edit` for customers, and
 `hr.employee.admin` for employees. Units, and records that every company uses, are changed by whoever holds `org.edit`; an
-installation with one company does not ask for that.
+installation with one company does not ask for that. Barcodes of products take `wms.manage`, as on their page.
 
 Personal data of employees (NIK, NPWP, date of birth, address) take `hr.employee.sensitive`, salary and bank account
-`hr.compensation.admin`. For others these headings are not known, and the preview shows nothing of them. A salary is only taken for
+`hr.compensation.admin`. For others these headings are not known, and the preview shows nothing of them; if somebody loses the
+right between the preview and taking the file over, nothing is taken over and the page says so. A salary is only taken for
 an employee who has none, from the hire date on. Department, position, manager, employment type and salary of somebody who is
 there already change on a certain day, so they are changed on their page.
 
 Bank accounts of suppliers are not in the file: a second person accepts them on the page of the supplier.
 
-A file is seen by whoever sent it, and kept until it is taken over or thrown away, or a day later at the latest when the next one
-comes. The audit trail has who took over which file, with the numbers of new, changed and unchanged records
-(`data_import.take`).
+A file is seen by whoever sent it, and kept until it is taken over or thrown away. The worker removes one that has waited for a
+day, at night (`maintenance:old_rows`). The audit trail has who took over which file, with the numbers of new, changed and
+unchanged records (`data_import.take`), and an entry for each account of the ledger that is new or changed.

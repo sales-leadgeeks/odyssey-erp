@@ -92,6 +92,7 @@ type Entry struct {
 	Shared     bool // every company uses the record
 	Changes    []Change
 	Problems   []string
+	Warnings   []string // that somebody should look at, though the row can be taken
 
 	id     int64
 	values []string // of the record afterwards
@@ -215,16 +216,55 @@ func newPlan(ctx context.Context, q *sqlc.Queries, kind Kind, who Who, table imp
 	if kind.check != nil {
 		kind.check(p, k)
 	}
+	if err := p.warnOfSpellings(ctx, q, who); err != nil {
+		return nil, err
+	}
 	sum := sha256.New()
 	for _, e := range p.Entries {
 		p.Count[e.State]++
-		_, _ = fmt.Fprintf(sum, "%d %s %d %t %q %q\n", e.Line, e.State, e.id, e.Shared, e.values, e.Problems)
+		_, _ = fmt.Fprintf(sum, "%d %s %d %t %q %q %q\n", e.Line, e.State, e.id, e.Shared, e.values, e.Problems, e.Warnings)
 		for _, c := range e.Changes {
 			_, _ = fmt.Fprintf(sum, "%q %q %q\n", c.Column.Key, c.From, c.To)
 		}
 	}
 	p.Digest = hex.EncodeToString(sum.Sum(nil))
 	return p, nil
+}
+
+// spelled is a code without what people overlook: capitals and blanks.
+func spelled(code string) string {
+	return strings.ToLower(strings.Join(strings.Fields(code), ""))
+}
+
+// warnOfSpellings tells of new codes that are there already but for capitals and blanks, in the records or in the file.
+func (p *Plan) warnOfSpellings(ctx context.Context, q *sqlc.Queries, who Who) error {
+	added := p.in(New)
+	if len(added) == 0 {
+		return nil
+	}
+	keys := make([]string, len(added))
+	for i, e := range added {
+		keys[i] = spelled(e.Code)
+	}
+	rows, err := q.OtherSpellings(ctx, sqlc.OtherSpellingsParams{Kind: p.Kind.Key, CompanyID: who.CompanyID, Spelled: keys})
+	if err != nil {
+		return err
+	}
+	others := map[string]string{}
+	for _, r := range rows {
+		others[r.Spelled] = r.Code
+	}
+	first := map[string]*Entry{}
+	for i, e := range added {
+		if other := others[keys[i]]; other != "" {
+			e.Warnings = append(e.Warnings, fmt.Sprintf("Sudah ada %q, yang hanya berbeda huruf besar atau spasi. Pakai kode itu bila sama / There is %q already, which differs only in capitals or blanks. Use that code if it is the same", other, other))
+		} else if before := first[keys[i]]; before != nil {
+			e.Warnings = append(e.Warnings, fmt.Sprintf("Baris %d punya %q, yang hanya berbeda huruf besar atau spasi / Row %d has %q, which differs only in capitals or blanks", before.Line, before.Code, before.Line, before.Code))
+		} else {
+			first[keys[i]] = e
+		}
+	}
+	return nil
 }
 
 // compare fills in what a row makes of its record. A cell that is empty leaves what there is.

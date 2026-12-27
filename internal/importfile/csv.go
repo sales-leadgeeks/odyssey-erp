@@ -2,6 +2,7 @@ package importfile
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -59,14 +60,18 @@ func CSV(content []byte) *csv.Reader {
 	return reader
 }
 
-func readCSV(content []byte, most int) ([]line, error) {
+func readCSV(ctx context.Context, content []byte, most int) ([]line, error) {
 	content, err := Decode(content)
 	if err != nil {
 		return nil, err
 	}
 	reader := CSV(content)
 	var lines []line
+	inside := 0 // line breaks in cells so far: a spreadsheet does not count them as rows
 	for len(lines) < most {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		record, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			break
@@ -75,14 +80,23 @@ func readCSV(content []byte, most int) ([]line, error) {
 			at := 0
 			var broken *csv.ParseError
 			if errors.As(err, &broken) {
-				at = broken.Line
+				at = broken.StartLine - inside
 			}
 			return nil, refuse(fmt.Sprintf("Baris %d tidak dapat dibaca", at), fmt.Sprintf("Row %d cannot be read", at))
 		}
-		if strings.TrimSpace(strings.Join(record, "")) == "" {
+		at, _ := reader.FieldPos(0)
+		at -= inside
+		filled := false
+		for _, text := range record {
+			inside += strings.Count(text, "\n")
+			filled = filled || strings.TrimSpace(text) != ""
+		}
+		if !filled {
 			continue
 		}
-		at, _ := reader.FieldPos(0)
+		if len(record) > mostColumns {
+			return nil, tooWide()
+		}
 		cells := make([]cell, len(record))
 		for i, text := range record {
 			// The list of wrong rows has a mark in front of what a spreadsheet would take for a formula.

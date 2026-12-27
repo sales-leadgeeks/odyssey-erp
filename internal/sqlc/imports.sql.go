@@ -70,6 +70,42 @@ func (q *Queries) AccountsForImport(ctx context.Context, companyID int64) ([]Acc
 	return items, nil
 }
 
+const accountsOfCodes = `-- name: AccountsOfCodes :many
+SELECT a.id, a.code::text AS code, COALESCE(a.company_id, 0)::bigint AS company_id FROM accounts a
+WHERE (a.company_id = $1::bigint OR a.company_id IS NULL) AND a.code = ANY($2::text[])
+`
+
+type AccountsOfCodesParams struct {
+	CompanyID int64    `json:"company_id"`
+	Codes     []string `json:"codes"`
+}
+
+type AccountsOfCodesRow struct {
+	ID        int64  `json:"id"`
+	Code      string `json:"code"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) AccountsOfCodes(ctx context.Context, arg AccountsOfCodesParams) ([]AccountsOfCodesRow, error) {
+	rows, err := q.db.Query(ctx, accountsOfCodes, arg.CompanyID, arg.Codes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountsOfCodesRow
+	for rows.Next() {
+		var i AccountsOfCodesRow
+		if err := rows.Scan(&i.ID, &i.Code, &i.CompanyID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const addDataImport = `-- name: AddDataImport :one
 
 INSERT INTO data_imports(company_id, kind, file_name, content, uploaded_by) VALUES ($1, $2, $3, $4, $5) RETURNING id
@@ -286,15 +322,6 @@ func (q *Queries) DropDataImport(ctx context.Context, arg DropDataImportParams) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const dropOldDataImports = `-- name: DropOldDataImports :exec
-DELETE FROM data_imports WHERE company_id = $1 AND taken_at IS NULL AND uploaded_at < NOW() - INTERVAL '1 day'
-`
-
-func (q *Queries) DropOldDataImports(ctx context.Context, companyID int64) error {
-	_, err := q.db.Exec(ctx, dropOldDataImports, companyID)
-	return err
 }
 
 const employeesForImport = `-- name: EmployeesForImport :many
@@ -1080,6 +1107,50 @@ type OneImportAtATimeParams struct {
 func (q *Queries) OneImportAtATime(ctx context.Context, arg OneImportAtATimeParams) error {
 	_, err := q.db.Exec(ctx, oneImportAtATime, arg.Kind, arg.CompanyID)
 	return err
+}
+
+const otherSpellings = `-- name: OtherSpellings :many
+SELECT x.code::text AS code, LOWER(TRANSLATE(x.code, U&' \0009\000A\00A0\2007\2009\202F\3000', ''))::text AS spelled FROM (
+    SELECT a.code::text AS code FROM accounts a WHERE $1::text = 'accounts' AND (a.company_id = $2::bigint OR a.company_id IS NULL)
+    UNION ALL SELECT u.code FROM units u WHERE $1::text = 'units'
+    UNION ALL SELECT c.code FROM categories c WHERE $1::text = 'categories' AND (c.company_id = $2::bigint OR c.company_id IS NULL)
+    UNION ALL SELECT p.sku FROM products p WHERE $1::text = 'products' AND (p.company_id = $2::bigint OR p.company_id IS NULL)
+    UNION ALL SELECT c.code FROM customers c WHERE $1::text = 'customers' AND c.company_id = $2::bigint
+    UNION ALL SELECT s.code FROM suppliers s WHERE $1::text = 'suppliers' AND (s.company_id = $2::bigint OR s.company_id IS NULL)
+    UNION ALL SELECT e.employee_number FROM hr_employees e WHERE $1::text = 'employees' AND e.company_id = $2::bigint
+) x WHERE LOWER(TRANSLATE(x.code, U&' \0009\000A\00A0\2007\2009\202F\3000', '')) IN (SELECT UNNEST($3::text[])) ORDER BY x.code
+`
+
+type OtherSpellingsParams struct {
+	Kind      string   `json:"kind"`
+	CompanyID int64    `json:"company_id"`
+	Spelled   []string `json:"spelled"`
+}
+
+type OtherSpellingsRow struct {
+	Code    string `json:"code"`
+	Spelled string `json:"spelled"`
+}
+
+// Codes that are the same as others but for capitals and blanks: @spelled is what is left without them.
+func (q *Queries) OtherSpellings(ctx context.Context, arg OtherSpellingsParams) ([]OtherSpellingsRow, error) {
+	rows, err := q.db.Query(ctx, otherSpellings, arg.Kind, arg.CompanyID, arg.Spelled)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OtherSpellingsRow
+	for rows.Next() {
+		var i OtherSpellingsRow
+		if err := rows.Scan(&i.Code, &i.Spelled); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const positionsForImport = `-- name: PositionsForImport :many

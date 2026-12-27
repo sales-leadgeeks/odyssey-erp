@@ -20,9 +20,6 @@ WHERE id = @id AND company_id = @company_id AND taken_at IS NULL;
 -- name: DropDataImport :execrows
 DELETE FROM data_imports WHERE id = @id AND company_id = @company_id AND uploaded_by = @uploaded_by AND taken_at IS NULL;
 
--- name: DropOldDataImports :exec
-DELETE FROM data_imports WHERE company_id = @company_id AND taken_at IS NULL AND uploaded_at < NOW() - INTERVAL '1 day';
-
 -- name: ListDataImports :many
 SELECT d.id, d.kind, d.file_name, d.taken_at, d.rows_new, d.rows_changed, d.rows_same, COALESCE(u.name, u.email, '')::text AS person
 FROM data_imports d JOIN users u ON u.id = d.uploaded_by
@@ -30,6 +27,18 @@ WHERE d.company_id = @company_id AND d.taken_at IS NOT NULL AND d.kind = ANY(@ki
 
 -- name: OneImportAtATime :exec
 SELECT pg_advisory_xact_lock(hashtextextended('data import:' || @kind::text, @company_id::bigint));
+
+-- name: OtherSpellings :many
+-- Codes that are the same as others but for capitals and blanks: @spelled is what is left without them.
+SELECT x.code::text AS code, LOWER(TRANSLATE(x.code, U&' \0009\000A\00A0\2007\2009\202F\3000', ''))::text AS spelled FROM (
+    SELECT a.code::text AS code FROM accounts a WHERE @kind::text = 'accounts' AND (a.company_id = @company_id::bigint OR a.company_id IS NULL)
+    UNION ALL SELECT u.code FROM units u WHERE @kind::text = 'units'
+    UNION ALL SELECT c.code FROM categories c WHERE @kind::text = 'categories' AND (c.company_id = @company_id::bigint OR c.company_id IS NULL)
+    UNION ALL SELECT p.sku FROM products p WHERE @kind::text = 'products' AND (p.company_id = @company_id::bigint OR p.company_id IS NULL)
+    UNION ALL SELECT c.code FROM customers c WHERE @kind::text = 'customers' AND c.company_id = @company_id::bigint
+    UNION ALL SELECT s.code FROM suppliers s WHERE @kind::text = 'suppliers' AND (s.company_id = @company_id::bigint OR s.company_id IS NULL)
+    UNION ALL SELECT e.employee_number FROM hr_employees e WHERE @kind::text = 'employees' AND e.company_id = @company_id::bigint
+) x WHERE LOWER(TRANSLATE(x.code, U&' \0009\000A\00A0\2007\2009\202F\3000', '')) IN (SELECT UNNEST(@spelled::text[])) ORDER BY x.code;
 
 -- =============================================================================
 -- CHART OF ACCOUNTS
@@ -57,6 +66,10 @@ UPDATE accounts a SET name = n.name, type = n.type::account_type, is_active = n.
 FROM (SELECT unnest(@codes::text[]) AS code, unnest(@names::text[]) AS name, unnest(@types::text[]) AS type, unnest(@parents::text[]) AS parent, unnest(@active::boolean[]) AS active) n
 WHERE a.code = n.code AND (a.company_id = @company_id::bigint OR a.company_id IS NULL)
   AND (n.parent = '' OR EXISTS (SELECT 1 FROM accounts p WHERE p.code = n.parent AND (p.company_id = @company_id::bigint OR p.company_id IS NULL)));
+
+-- name: AccountsOfCodes :many
+SELECT a.id, a.code::text AS code, COALESCE(a.company_id, 0)::bigint AS company_id FROM accounts a
+WHERE (a.company_id = @company_id::bigint OR a.company_id IS NULL) AND a.code = ANY(@codes::text[]);
 
 -- =============================================================================
 -- UNITS AND CATEGORIES

@@ -3,6 +3,7 @@ package importfile
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ var columns = []Column{
 
 func read(t *testing.T, content string) Table {
 	t.Helper()
-	table, err := Read([]byte(content), columns, 100)
+	table, err := Read(t.Context(), []byte(content), columns, 100)
 	require.NoError(t, err)
 	return table
 }
@@ -45,7 +46,7 @@ func TestHeadingsAreClear(t *testing.T) {
 		"an archive that is no table": "PK\x03\x04nothing",
 		"a quote that does not end":   "Kode;Nama\nA;\"B\n",
 	} {
-		_, err := Read([]byte(content), columns, 100)
+		_, err := Read(t.Context(), []byte(content), columns, 100)
 		require.NotEmpty(t, Problems(err), name)
 		for _, problem := range Problems(err) {
 			require.Contains(t, problem, " / ", name)
@@ -92,9 +93,9 @@ func TestRowsHaveTheNumbersOfTheSpreadsheet(t *testing.T) {
 	require.Equal(t, []int{2, 4, 5, 6}, []int{table.Rows[0].Line, table.Rows[1].Line, table.Rows[2].Line, table.Rows[3].Line})
 	require.Equal(t, 2, table.Wrong())
 	require.Contains(t, table.Rows[3].Problems[0], "500")
-	_, err := Read([]byte("Kode;Nama\nA;B\nC;D\nE;F\n"), columns, 2)
+	_, err := Read(t.Context(), []byte("Kode;Nama\nA;B\nC;D\nE;F\n"), columns, 2)
 	require.Contains(t, Problems(err)[0], "paling banyak 2 baris")
-	_, err = Read(bytes.Repeat([]byte("a"), Largest+1), columns, 2)
+	_, err = Read(t.Context(), bytes.Repeat([]byte("a"), Largest+1), columns, 2)
 	require.Contains(t, Problems(err)[0], "10 MB")
 }
 
@@ -154,7 +155,7 @@ func TestCellsAreWhatTheSpreadsheetShows(t *testing.T) {
 		{"E", `t="d"><v>2025-12-31T00:00:00</v>`, "2025-12-31"},
 	} {
 		content := book(t, titles+`<row r="7"><c r="A7" t="inlineStr"><is><t>A</t></is></c><c r="B7" t="inlineStr"><is><t>B</t></is></c><c r="`+test.column+`7" `+test.cell+`</c></row>`)
-		table, err := Read(content, columns, 100)
+		table, err := Read(t.Context(), content, columns, 100)
 		require.NoError(t, err)
 		require.Len(t, table.Rows, 1)
 		require.Equal(t, 7, table.Rows[0].Line)
@@ -170,14 +171,14 @@ func TestCellsAreWhatTheSpreadsheetShows(t *testing.T) {
 
 func TestOneSheet(t *testing.T) {
 	row := `<row r="2"><c r="A2" t="inlineStr"><is><t>A</t></is></c><c r="B2" t="inlineStr"><is><t>B</t></is></c></row>`
-	table, err := Read(book(t, titles+row, `<row r="1"><c r="A1" s="1"/></row>`), columns, 100)
+	table, err := Read(t.Context(), book(t, titles+row, `<row r="1"><c r="A1" s="1"/></row>`), columns, 100)
 	require.NoError(t, err, "an empty sheet does not matter")
 	require.Len(t, table.Rows, 1)
-	_, err = Read(book(t, titles+row, titles+row), columns, 100)
+	_, err = Read(t.Context(), book(t, titles+row, titles+row), columns, 100)
 	require.Contains(t, Problems(err)[0], "Sheet2")
-	_, err = Read(book(t, titles+strings.Repeat(row, 101)), columns, 100)
+	_, err = Read(t.Context(), book(t, titles+strings.Repeat(row, 101)), columns, 100)
 	require.Contains(t, Problems(err)[0], "100 baris")
-	_, err = Read(book(t, titles+`<row r="2"><c r="ZZZ2" t="inlineStr"><is><t>far</t></is></c></row>`), columns, 100)
+	_, err = Read(t.Context(), book(t, titles+`<row r="2"><c r="ZZZ2" t="inlineStr"><is><t>far</t></is></c></row>`), columns, 100)
 	require.Contains(t, Problems(err)[0], "200 kolom")
 }
 
@@ -185,7 +186,7 @@ func TestATemplateCanBeFilledIn(t *testing.T) {
 	for _, spreadsheet := range []bool{false, true} {
 		var file bytes.Buffer
 		require.NoError(t, WriteTemplate(&file, spreadsheet, columns))
-		table, err := Read(file.Bytes(), columns, 100)
+		table, err := Read(t.Context(), file.Bytes(), columns, 100)
 		require.NoError(t, err)
 		require.Empty(t, table.Missing())
 		require.Len(t, table.Rows, 1)
@@ -203,7 +204,7 @@ func TestATemplateCanBeFilledIn(t *testing.T) {
 	require.NoError(t, filled.SetCellValue("Data", "G2", time.Date(2026, 4, 3, 0, 0, 0, 0, time.UTC)))
 	file.Reset()
 	require.NoError(t, filled.Write(&file))
-	table, err := Read(file.Bytes(), columns, 100)
+	table, err := Read(t.Context(), file.Bytes(), columns, 100)
 	require.NoError(t, err)
 	require.Empty(t, table.Rows[0].Problems)
 	require.Equal(t, []string{"007", "Baut / Bolt", "", "1250.5", "", "", "2026-04-03", "yes", ""}, table.Rows[0].Values)
@@ -222,7 +223,7 @@ func TestTheListOfWrongRowsComesBack(t *testing.T) {
 				}
 			}
 		}
-		again, err := Read(file.Bytes(), columns, 100)
+		again, err := Read(t.Context(), file.Bytes(), columns, 100)
 		require.NoError(t, err)
 		require.Len(t, again.Rows, 2)
 		for i, row := range again.Rows {
@@ -258,10 +259,141 @@ func TestTwentyThousandRowsTakeSeconds(t *testing.T) {
 	var file bytes.Buffer
 	require.NoError(t, book.Write(&file))
 	started := time.Now()
-	table, err := Read(file.Bytes(), columns, rows)
+	table, err := Read(t.Context(), file.Bytes(), columns, rows)
 	require.NoError(t, err)
 	require.Len(t, table.Rows, rows)
 	require.Zero(t, table.Wrong())
 	t.Logf("%d bytes in %s", file.Len(), time.Since(started))
 	require.Less(t, time.Since(started), 20*time.Second)
+}
+
+// TestAShortenedNumberIsNoText: a spreadsheet writes 123456789012345 as 1.23457E+14 into a CSV file, and what is left is
+// neither an account nor a phone number.
+func TestAShortenedNumberIsNoText(t *testing.T) {
+	for _, value := range []string{"1.23457E+14", "1,23457E+14", "8.12e+10", "1E+15", " 1.23457E+014 "} {
+		table := read(t, "Kode;Nama;Telepon\nA;B;"+value+"\n")
+		require.Len(t, table.Rows[0].Problems, 1, value)
+		require.Contains(t, table.Rows[0].Problems[0], "a number that a spreadsheet has shortened")
+		content := book(t, titles+`<row r="2"><c r="A2" t="inlineStr"><is><t>`+value+`</t></is></c><c r="B2" t="inlineStr"><is><t>B</t></is></c></row>`)
+		table, err := Read(t.Context(), content, columns, 100)
+		require.NoError(t, err)
+		require.Len(t, table.Rows[0].Problems, 1, "as text in a workbook: %s", value)
+	}
+	for _, code := range []string{"12E3", "1E5", "E+14", "1.2.3E+14", "A1E+14", "12.5E+14"} { // codes that people make
+		require.Empty(t, read(t, "Kode;Nama\n"+code+";B\n").Rows[0].Problems, code)
+	}
+}
+
+// TestBlanksAreFolded, so that a code from a web page is the code.
+func TestBlanksAreFolded(t *testing.T) {
+	table := read(t, "Kode;Nama\n\u00a0A\u00a0\u202f 1 ;Baut   \u00a0M8\n")
+	require.Empty(t, table.Rows[0].Problems)
+	require.Equal(t, []string{"A 1", "Baut M8"}, table.Rows[0].Values[:2])
+	notes, err := Read(t.Context(), []byte("Notes\n\"one  two \r\n  three\"\n"), []Column{{Key: "notes", Indonesian: "Catatan", English: "Notes", Lines: true}}, 10)
+	require.NoError(t, err)
+	require.Equal(t, "one two\n three", notes.Rows[0].Values[0])
+}
+
+// TestRowsAfterACellWithSeveralLines have the numbers that a spreadsheet gives them.
+func TestRowsAfterACellWithSeveralLines(t *testing.T) {
+	table := read(t, "Kode,Nama\nA,\"one\ntwo\r\nthree\"\nB,C\n\nD,E\n")
+	require.Equal(t, []int{2, 3, 5}, []int{table.Rows[0].Line, table.Rows[1].Line, table.Rows[2].Line})
+	_, err := Read(t.Context(), []byte("Kode,Nama\nA,\"one\ntwo\"\nB,C\"D\n"), columns, 10)
+	require.Contains(t, Problems(err)[0], "Row 3 cannot be read")
+}
+
+// TestAFormulaNeedsItsResult: a program that writes a formula and does not calculate it leaves none.
+func TestAFormulaNeedsItsResult(t *testing.T) {
+	cells := func(phone string) Table {
+		table, err := Read(t.Context(), book(t, titles+`<row r="2"><c r="A2" t="inlineStr"><is><t>A</t></is></c><c r="B2" t="inlineStr"><is><t>B</t></is></c><c r="C2"`+phone+`</c></row>`), columns, 100)
+		require.NoError(t, err)
+		return table
+	}
+	for _, without := range []string{`><f>B1&amp;"1"</f>`, ` t="str"><f>B1</f>`, `><f/>`} {
+		table := cells(without)
+		require.Len(t, table.Rows[0].Problems, 1, without)
+		require.Contains(t, table.Rows[0].Problems[0], "a formula without a result")
+	}
+	require.Empty(t, cells(` t="str"><f>IF(B1="","","x")</f><v></v>`).Rows[0].Problems, "its result is empty")
+}
+
+// TestTheListOfWrongRowsHasWhatTheCellsShow, and not what is stored behind it.
+func TestTheListOfWrongRowsHasWhatTheCellsShow(t *testing.T) {
+	table, err := Read(t.Context(), book(t, titles+`<row r="2"><c r="A2" s="1"><v>123</v></c><c r="C2"><v>123457000000000</v></c><c r="D2"><v>123456789012.5</v></c><c r="E2" t="str"><v>x</v></c></row>`), columns, 100)
+	require.NoError(t, err)
+	require.Equal(t, []string{"00123", "", "1.23457E+14", "123456789012.5"}, table.Rows[0].Written[:4])
+	var file bytes.Buffer
+	require.NoError(t, WriteWrong(&file, true, table))
+	again, err := Read(t.Context(), file.Bytes(), columns, 100)
+	require.NoError(t, err)
+	require.Equal(t, "00123", again.Rows[0].Values[0])
+	require.Contains(t, strings.Join(again.Rows[0].Problems, " "), "shortened", "it does not come back as a number that somebody has typed")
+}
+
+// archive makes a workbook of the given parts, each written as often as it says.
+func archive(t *testing.T, parts map[string][3]any) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	file := zip.NewWriter(&buffer)
+	for name, part := range parts {
+		w, err := file.Create(name)
+		require.NoError(t, err)
+		block := []byte(strings.Repeat(part[1].(string), 1000))
+		before, after, _ := strings.Cut(part[0].(string), "|")
+		_, _ = w.Write([]byte(before))
+		for range part[2].(int) / 1000 {
+			_, _ = w.Write(block)
+		}
+		_, _ = w.Write([]byte(after))
+	}
+	require.NoError(t, file.Close())
+	return buffer.Bytes()
+}
+
+// TestASmallFileDoesNotFillTheMemory: what can be packed small is counted when it is unpacked, all of it together, and
+// everything is read once.
+func TestASmallFileDoesNotFillTheMemory(t *testing.T) {
+	const relations, one = `<Relationships><Relationship Id="r1" Target="worksheets/a.xml"/></Relationships>`, `<workbook><sheets><sheet name="A" r:id="r1"/></sheets></workbook>`
+	sheets := ""
+	for i := range 10 {
+		sheets += fmt.Sprintf(`<sheet name="S%d" r:id="r1"/>`, i)
+	}
+	plain := func(text string) [3]any { return [3]any{text, "", 0} }
+	empty := plain(`<worksheet><sheetData></sheetData></worksheet>`)
+	for name, parts := range map[string]map[string][3]any{
+		"ten names for one sheet":    {"xl/workbook.xml": plain(`<workbook><sheets>` + sheets + `</sheets></workbook>`), "xl/worksheets/a.xml": {`<worksheet><sheetData>|</sheetData></worksheet>`, `<c/>`, 5_000_000}},
+		"strings that say nothing":   {"xl/workbook.xml": plain(one), "xl/worksheets/a.xml": empty, "xl/sharedStrings.xml": {`<sst>|</sst>`, `<si/>`, 1_100_000}},
+		"formats that say nothing":   {"xl/workbook.xml": plain(one), "xl/worksheets/a.xml": empty, "xl/styles.xml": {`<styleSheet><cellXfs>|</cellXfs></styleSheet>`, `<xf/>`, 70_000}},
+		"parts of half the limit":    {"xl/workbook.xml": plain(one), "xl/worksheets/a.xml": {`<worksheet><sheetData>|</sheetData></worksheet>`, `<!--          -->`, 3_000_000}, "xl/sharedStrings.xml": {`<sst>|</sst>`, `<!--                -->`, 3_000_000}},
+		"a cell of twenty megabytes": {"xl/workbook.xml": plain(one), "xl/worksheets/a.xml": {`<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>|</t></is></c></row></sheetData></worksheet>`, `aaaaaaaaaa`, 2_000_000}},
+	} {
+		parts["xl/_rels/workbook.xml.rels"] = plain(relations)
+		content := archive(t, parts)
+		started := time.Now()
+		_, err := Read(t.Context(), content, columns, 20000)
+		require.NotEmpty(t, Problems(err), "%s: %v", name, err)
+		require.Less(t, len(content), 1<<20, name)
+		t.Logf("%s: %d KB, %s, %s", name, len(content)>>10, time.Since(started).Round(time.Millisecond), Problems(err)[0])
+	}
+	many := ""
+	for i := range 101 {
+		many += fmt.Sprintf(`<sheet name="S%d" r:id="r1"/>`, i)
+	}
+	_, err := Read(t.Context(), archive(t, map[string][3]any{"xl/workbook.xml": plain(`<workbook><sheets>` + many + `</sheets></workbook>`)}), columns, 10)
+	require.Contains(t, Problems(err)[0], "at most 100 sheets")
+
+	// Nobody waits for the answer any more.
+	gone, stop := context.WithCancel(t.Context())
+	stop()
+	for _, content := range [][]byte{archive(t, map[string][3]any{"xl/workbook.xml": plain(one)}), []byte("Kode;Nama\nA;B\n")} {
+		_, err = Read(gone, content, columns, 10)
+		require.ErrorIs(t, err, context.Canceled)
+	}
+}
+
+// TestAWideFileIsRefused before anybody writes ten sentences about each of its cells.
+func TestAWideFileIsRefused(t *testing.T) {
+	_, err := Read(t.Context(), []byte("Kode;Nama\nA;B"+strings.Repeat(";x", 300)+"\n"), columns, 10)
+	require.Contains(t, Problems(err)[0], "at most 200 columns")
+	require.Len(t, read(t, "Kode;Nama\nA;B"+strings.Repeat(";x", 100)+"\n").Rows[0].Problems, 10)
 }

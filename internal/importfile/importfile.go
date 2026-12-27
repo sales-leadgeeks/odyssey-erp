@@ -4,6 +4,7 @@
 package importfile
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -88,9 +89,13 @@ type Row struct {
 	Problems []string // "Indonesian / English"
 }
 
-// Refuse adds what is wrong with the row.
+const mostProblems = 10
+
+// Refuse adds what is wrong with the row. After ten things nobody needs more to know that it is.
 func (r *Row) Refuse(indonesian, english string) {
-	r.Problems = append(r.Problems, indonesian+" / "+english)
+	if len(r.Problems) < mostProblems {
+		r.Problems = append(r.Problems, indonesian+" / "+english)
+	}
 }
 
 // Table is a file that was read. A row can have problems; everything else that is wrong refuses the file.
@@ -163,16 +168,27 @@ type cell struct {
 	format string // of a number: how it is shown
 	truth  bool   // TRUE or FALSE, text is 1 or 0
 	broken bool   // #N/A, #REF! and so on
+	open   bool   // a formula that nothing has calculated yet
 	early  bool   // dates of the workbook begin in 1904
 }
 
-func (c cell) empty() bool { return strings.TrimSpace(c.text) == "" }
+func (c cell) empty() bool { return !c.open && strings.TrimSpace(c.text) == "" }
 
-// written is what people see in the cell. A spreadsheet stores a day as a number.
-func (c cell) written() string {
-	if c.number && dateFormat(c.format) {
+// written is what people see in the cell. A spreadsheet stores a day as a number, and 00123 as 123. An amount is written
+// as it is stored, with all its digits.
+func (c cell) written(kind Kind) string {
+	switch {
+	case c.number && dateFormat(c.format):
 		if day, _, wrong := date(c); wrong == "" {
 			return day
+		}
+	case c.number && kind == Text:
+		value, clear := shown(c)
+		if clear {
+			return value
+		}
+		if whole, sure := inDigits(value); sure && plainFormat(c.format) {
+			return shortened(whole)
 		}
 	}
 	return c.text
@@ -184,8 +200,8 @@ type line struct {
 	cells  []cell
 }
 
-// Read reads a file with at most most rows. The kind of the file is taken from its content.
-func Read(content []byte, columns []Column, most int) (Table, error) {
+// Read reads a file with at most most rows, until the context ends. The kind of the file is taken from its content.
+func Read(ctx context.Context, content []byte, columns []Column, most int) (Table, error) {
 	if len(content) > Largest {
 		return Table{}, refuse(fmt.Sprintf("Berkas paling besar %d MB; bagi menjadi beberapa berkas", Largest>>20), fmt.Sprintf("A file is at most %d MB; divide it into several files", Largest>>20))
 	}
@@ -197,7 +213,7 @@ func Read(content []byte, columns []Column, most int) (Table, error) {
 		return Table{}, refuse("Ini berkas Excel lama atau yang diberi kata sandi; simpan sebagai .xlsx tanpa kata sandi, atau CSV UTF-8", "This is an old Excel file or one with a password; save it as .xlsx without a password, or as CSV UTF-8")
 	}
 	// One row more than allowed is enough to know, and the headings are one.
-	lines, err := read(content, most+2)
+	lines, err := read(ctx, content, most+2)
 	if err != nil {
 		return Table{}, err
 	}
@@ -224,6 +240,9 @@ func Read(content []byte, columns []Column, most int) (Table, error) {
 		example[i], _, _ = readers[i](cell{text: column.Example})
 	}
 	for i, line := range lines[1:] {
+		if err := ctx.Err(); err != nil {
+			return Table{}, err
+		}
 		row := Row{Line: line.number, Values: make([]string, len(columns)), Written: make([]string, len(columns))}
 		for at, c := range line.cells {
 			column := beyond
@@ -236,7 +255,7 @@ func Read(content []byte, columns []Column, most int) (Table, error) {
 				}
 				continue
 			}
-			row.Written[column] = c.written()
+			row.Written[column] = c.written(columns[column].Kind)
 			value, indonesian, english := readers[column](c)
 			if english != "" {
 				name, inEnglish := columns[column].Indonesian, columns[column].English

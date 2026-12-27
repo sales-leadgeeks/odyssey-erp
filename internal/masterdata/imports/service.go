@@ -79,6 +79,19 @@ func (s *Service) enter() (leave func(), err error) {
 	}
 }
 
+// longestRead is far more than the largest file needs, and an end for one that was made to have none.
+const longestRead = 30 * time.Second
+
+func read(ctx context.Context, content []byte, kind Kind, who Who) (importfile.Table, error) {
+	soon, stop := context.WithTimeout(ctx, longestRead)
+	defer stop()
+	table, err := importfile.Read(soon, content, kind.Columns(who), kind.Most)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		err = &importfile.FileError{Problems: []string{"Berkas ini terlalu lama dibaca; simpan hanya barisnya sebagai CSV UTF-8 / This file takes too long to read; save only its rows as CSV UTF-8"}}
+	}
+	return table, err
+}
+
 // Add keeps a file that can be read. One that cannot is refused with an *importfile.FileError, and nothing of it stays.
 func (s *Service) Add(ctx context.Context, who Who, kind Kind, name string, content []byte) (int64, error) {
 	leave, err := s.enter()
@@ -86,14 +99,10 @@ func (s *Service) Add(ctx context.Context, who Who, kind Kind, name string, cont
 		return 0, err
 	}
 	defer leave()
-	if _, err := importfile.Read(content, kind.Columns(who), kind.Most); err != nil {
+	if _, err := read(ctx, content, kind, who); err != nil {
 		return 0, err
 	}
-	q := sqlc.New(s.pool)
-	if err := q.DropOldDataImports(ctx, who.CompanyID); err != nil {
-		return 0, err
-	}
-	return q.AddDataImport(ctx, sqlc.AddDataImportParams{CompanyID: who.CompanyID, Kind: kind.Key, FileName: cleanName(name), Content: content, UploadedBy: who.UserID})
+	return sqlc.New(s.pool).AddDataImport(ctx, sqlc.AddDataImportParams{CompanyID: who.CompanyID, Kind: kind.Key, FileName: cleanName(name), Content: content, UploadedBy: who.UserID})
 }
 
 // cleanName is the last part of a name, without what cannot be shown.
@@ -141,7 +150,7 @@ func (s *Service) Preview(ctx context.Context, who Who, id int64) (Upload, *Plan
 }
 
 func readPlan(ctx context.Context, q *sqlc.Queries, kind Kind, who Who, content []byte, lock bool) (*Plan, error) {
-	table, err := importfile.Read(content, kind.Columns(who), kind.Most)
+	table, err := read(ctx, content, kind, who)
 	if err != nil {
 		return nil, err
 	}

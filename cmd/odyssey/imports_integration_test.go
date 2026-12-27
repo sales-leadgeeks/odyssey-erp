@@ -29,7 +29,7 @@ type importSuite struct {
 	company int64
 }
 
-var everyImport = []string{"master.import", "master.view", "master.edit", "finance.gl.view", "finance.gl.edit", "sales.customer.view", "sales.customer.create", "sales.customer.edit", "hr.employee.view", "hr.employee.admin", "hr.employee.sensitive", "hr.compensation.view", "hr.compensation.admin"}
+var everyImport = []string{"master.import", "master.view", "master.edit", "finance.gl.view", "finance.gl.edit", "sales.customer.view", "sales.customer.create", "sales.customer.edit", "hr.employee.view", "hr.employee.admin", "hr.employee.sensitive", "hr.compensation.view", "hr.compensation.admin", "wms.manage"}
 
 func newImportSuite(f *httpSuite) *importSuite {
 	w := &importSuite{httpSuite: f}
@@ -295,14 +295,10 @@ func TestAFileIsTakenOverAsItWasLookedAt(t *testing.T) {
 	require.ElementsMatch(t, []int{http.StatusSeeOther, http.StatusConflict}, codes)
 	require.EqualValues(t, 303, w.id(`SELECT COUNT(*) FROM suppliers WHERE company_id=$1`, w.company))
 
-	// Thrown away, and forgotten after a day.
+	// Thrown away.
 	path, page = w.preview(c, "suppliers", "Code,Name", "Z"+x+",Z")
 	form, _ = formTo(t, page, path+"/drop")
 	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, path+"/drop", form, nil).Code)
-	w.page(c, path, http.StatusNotFound)
-	path, _ = w.preview(c, "suppliers", "Code,Name", "Z"+x+",Z")
-	w.exec(`UPDATE data_imports SET uploaded_at=NOW()-INTERVAL '25 hours' WHERE company_id=$1 AND taken_at IS NULL`, w.company)
-	w.preview(c, "suppliers", "Code,Name", "Z"+x+",Z")
 	w.page(c, path, http.StatusNotFound)
 }
 
@@ -413,4 +409,84 @@ func TestTwentyThousandProducts(t *testing.T) {
 	require.NoError(t, stream.Flush())
 	file.WriteString("")
 	require.Equal(t, http.StatusUnprocessableEntity, w.send(c, "units", "large.xlsx", file.Bytes()).Code)
+}
+
+// TestBarcodesNeedTheRightOfTheWarehouse, as on its page. Without it the column is not known, and nothing says which
+// barcodes there are.
+func TestBarcodesNeedTheRightOfTheWarehouse(t *testing.T) {
+	w := newImportSuite(newHTTPSuite(t))
+	w.httpSuite.user("keeper", w.company, append([]string{"org.edit"}, everyImport...)...)
+	w.httpSuite.user("buyer", w.company, "master.import", "master.view", "master.edit", "org.edit")
+	keeper, buyer, x := w.signIn("keeper"), w.signIn("buyer"), w.suffix
+	w.bring(keeper, "units", "1 0 0 0", "Code,Name", "U"+x+",Pieces")
+	w.bring(keeper, "categories", "1 0 0 0", "Code,Name", "K"+x+",Parts")
+	w.bring(keeper, "products", "1 0 0 0", "Code,Name,Category,Unit,Barcode,Price", "P1"+x+",One,K"+x+",U"+x+",B1"+x+",1")
+	require.Contains(t, w.page(keeper, "/masterdata/import/template?kind=products&format=csv", http.StatusOK), "Barcode")
+	require.NotContains(t, w.page(buyer, "/masterdata/import/template?kind=products&format=csv", http.StatusOK), "Barcode")
+	answer := w.send(buyer, "products", "x.csv", []byte("Code,Name,Category,Unit,Barcode,Price\nP1"+x+",One,K"+x+",U"+x+",B2"+x+",1\n"))
+	require.Equal(t, http.StatusUnprocessableEntity, answer.Code)
+	require.Contains(t, answer.Body.String(), "The heading &#34;Barcode&#34; is not known")
+	page := w.bring(buyer, "products", "1 1 0 0", "Code,Name,Category,Unit,Price,Active", "P1"+x+",Uno,K"+x+",U"+x+",2,Yes", "P2"+x+",Two,K"+x+",U"+x+",3,Yes")
+	require.NotContains(t, page, "B1"+x)
+	require.Equal(t, "Uno 2.00 B1"+x, w.text(`SELECT p.name||' '||p.price||' '||(SELECT STRING_AGG(b.barcode,',') FROM wms_barcode_aliases b WHERE b.product_id=p.id) FROM products p WHERE p.sku=$1`, "P1"+x))
+}
+
+// TestCodesInAnotherSpelling: whoever types abc 1 for ABC1 is told, and may still mean it.
+func TestCodesInAnotherSpelling(t *testing.T) {
+	w := newImportSuite(newHTTPSuite(t))
+	w.httpSuite.user("clerk", w.company, append([]string{"org.edit"}, everyImport...)...)
+	c, x := w.signIn("clerk"), w.suffix
+	for kind, columns := range map[string][2]string{"accounts": {"Code,Name,Type", ",Kas,Asset"}, "units": {"Code,Name", ",x"}, "categories": {"Code,Name", ",x"}, "customers": {"Code,Name", ",x"}, "suppliers": {"Code,Name", ",x"},
+		"employees": {"Employee number,Name,Email,Hire date", ",x,@example.test,2024-01-01"}} {
+		line := func(code string) string {
+			return code + strings.Replace(columns[1], "@", strings.Join(strings.Fields(code), "")+kind+"@", 1)
+		}
+		_, page := w.preview(c, kind, columns[0], line("AB1"+x[6:]), line("ab 1"+x[6:]))
+		require.Contains(t, page, "Row 2 has &#34;AB1"+x[6:]+"&#34;, which differs only in capitals or blanks", kind)
+		w.bring(c, kind, "1 0 0 0", columns[0], line("AB1"+x[6:]))
+		_, page = w.preview(c, kind, columns[0], line("\u00a0ab\u00a0 1"+x[6:]+" "))
+		require.Equal(t, "1 0 0 0", counts(page), kind)
+		require.Contains(t, page, "There is &#34;AB1"+x[6:]+"&#34; already, which differs only in capitals or blanks", kind)
+		_, page = w.preview(c, kind, columns[0], line("  AB1"+x[6:]+"\u00a0"))
+		require.Equal(t, "0 0 1 0", counts(page), "blanks around it say nothing: %s", kind)
+		require.NotContains(t, page, "differs only in capitals")
+	}
+}
+
+// TestAnAccountFromAFileHasItsTrail, as one from the form.
+func TestAnAccountFromAFileHasItsTrail(t *testing.T) {
+	w := newImportSuite(newHTTPSuite(t))
+	clerk := w.httpSuite.user("clerk", w.company, append([]string{"org.edit"}, everyImport...)...)
+	c, x := w.signIn("clerk"), w.suffix[8:]
+	shared := w.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Old','ASSET') RETURNING id`, "S"+x)
+	w.bring(c, "accounts", "2 0 0 0", "Code,Name,Type", "A"+x+",Kas,Asset", "B"+x+",Bank,Asset")
+	w.bring(c, "accounts", "0 2 1 0", "Code,Name,Type,Active", "A"+x+",Kas kecil,Asset,No", "B"+x+",Bank,Asset,Yes", "S"+x+",New,Asset,Yes")
+	trail := func(code string) string {
+		return w.text(`SELECT COALESCE(STRING_AGG(l.action||' '||(l.meta->>'name')||' '||(l.meta->>'active')||' '||(l.company_id=$3)::text,', ' ORDER BY l.id),'') FROM audit_logs l JOIN accounts a ON l.entity='account' AND l.entity_id=a.id::text WHERE a.code=$1 AND l.actor_id=$2`, code, clerk, w.company)
+	}
+	require.Equal(t, "account.create Kas true true, account.update Kas kecil false true", trail("A"+x))
+	require.Equal(t, "account.create Bank true true", trail("B"+x), "nothing has changed")
+	require.EqualValues(t, 1, w.id(`SELECT COUNT(*) FROM audit_logs WHERE entity='account' AND entity_id=$1 AND company_id IS NULL`, fmt.Sprint(shared)), "it is that of every company")
+}
+
+// TestARightThatIsGoneIsNamed: between looking at a file and taking it over, somebody loses the right to salaries.
+func TestARightThatIsGoneIsNamed(t *testing.T) {
+	w := newImportSuite(newHTTPSuite(t))
+	user := w.httpSuite.user("clerk", w.company, everyImport...)
+	c, x := w.signIn("clerk"), w.suffix
+	head := "Employee number,Name,Email,Hire date,Base salary,PTKP,Bank account number"
+	answer := w.send(c, "employees", "x.csv", []byte(head+"\nE1"+x+",A,a@example.test,2024-01-01,5000000,TK/0,1.23457E+14\n"))
+	page := w.page(c, answer.Header().Get("Location"), http.StatusOK)
+	require.Equal(t, "0 0 0 1", counts(page))
+	require.Contains(t, page, "1.23457E&#43;14 is a number that a spreadsheet has shortened")
+	path, page := w.preview(c, "employees", head, "E1"+x+",A,a@example.test,2024-01-01,5000000,TK/0,0012345678")
+	form, found := formTo(t, page, path)
+	require.True(t, found)
+	w.exec(`DELETE FROM role_permissions WHERE permission_id=(SELECT id FROM permissions WHERE name='hr.compensation.admin') AND role_id IN (SELECT role_id FROM user_roles WHERE user_id=$1 UNION SELECT role_id FROM rbac_user_role_assignments WHERE user_id=$1)`, user)
+	for _, again := range []*httptest.ResponseRecorder{c.do(http.MethodPost, path, form, nil), c.do(http.MethodGet, path, nil, nil), c.do(http.MethodGet, path+"/wrong", nil, nil)} {
+		require.Equal(t, http.StatusUnprocessableEntity, again.Code)
+		require.Contains(t, again.Body.String(), "Your rights have changed since this file was sent")
+		require.NotContains(t, again.Body.String(), "0012345678")
+	}
+	require.Zero(t, w.id(`SELECT COUNT(*) FROM hr_employees WHERE company_id=$1`, w.company))
 }

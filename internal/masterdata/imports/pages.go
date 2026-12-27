@@ -191,8 +191,7 @@ func (p *Pages) show(w http.ResponseWriter, r *http.Request, status int, problem
 	id := number(r)
 	up, plan, err := p.service.Preview(r.Context(), who, id)
 	if problems := importfile.Problems(err); problems != nil {
-		// It could be read when it was sent: a column needs a right that is gone since then.
-		p.list(w, r, http.StatusUnprocessableEntity, up.Kind.Key, problems)
+		p.unread(w, r, up.Kind.Key, problems)
 		return
 	}
 	if err != nil {
@@ -238,6 +237,12 @@ func (p *Pages) show(w http.ResponseWriter, r *http.Request, status int, problem
 	p.render(w, r, status, "import", up.FileName, data)
 }
 
+// unread says why a file that could be read when it was sent cannot be read any more: a column needs a right that is gone
+// since then.
+func (p *Pages) unread(w http.ResponseWriter, r *http.Request, kind string, problems []string) {
+	p.list(w, r, http.StatusUnprocessableEntity, kind, append([]string{"Hak Anda telah berubah sejak berkas ini dikirim, jadi berkas ini tidak dapat dipakai lagi. Tidak ada yang diambil alih. / Your rights have changed since this file was sent, so it cannot be used any more. Nothing was taken over."}, problems...))
+}
+
 func (p *Pages) wrong(w http.ResponseWriter, r *http.Request) {
 	who, err := p.who(r)
 	if err != nil {
@@ -247,6 +252,10 @@ func (p *Pages) wrong(w http.ResponseWriter, r *http.Request) {
 	up, plan, err := p.service.Preview(r.Context(), who, number(r))
 	if err == nil && plan == nil {
 		err = shared.ErrNotFound
+	}
+	if problems := importfile.Problems(err); problems != nil {
+		p.unread(w, r, up.Kind.Key, problems)
+		return
 	}
 	if err != nil {
 		p.failed(w, r, err)
@@ -278,6 +287,9 @@ func (p *Pages) take(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, ErrWrong), errors.Is(err, ErrTaken):
 		p.show(w, r, http.StatusConflict, err)
+		return
+	case importfile.Problems(err) != nil:
+		p.unread(w, r, "", importfile.Problems(err))
 		return
 	case err != nil:
 		p.failed(w, r, err)

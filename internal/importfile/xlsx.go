@@ -3,6 +3,7 @@ package importfile
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -16,8 +17,15 @@ import (
 // This reads what a cell holds and how it is shown, both of which decide whether a code or a phone number is still
 // what somebody typed. Formulas are not calculated: their last result counts, as it stands in the sheet.
 
-// unpacked is how much of a workbook is read, by part: a small archive can unpack to any size.
-const unpacked = 96 << 20
+// A small archive can unpack to any size, and to any number of things that say nothing. These are far more than twenty
+// thousand rows need.
+const (
+	unpacked    = 96 << 20 // bytes of all parts together
+	mostSheets  = 100
+	mostStrings = 1_000_000
+	mostFormats = 65_536  // as a spreadsheet itself allows
+	longestCell = 131_068 // bytes: 32,767 characters, as a spreadsheet itself allows
+)
 
 const guideSheet = "Petunjuk - Guide" // of the template, which a sheet cannot call "Petunjuk / Guide"
 
@@ -25,30 +33,48 @@ func unreadable() error {
 	return refuse("Berkas Excel ini tidak dapat dibaca; simpan lagi sebagai .xlsx atau CSV UTF-8", "This Excel file cannot be read; save it again as .xlsx or CSV UTF-8")
 }
 
+func tooLarge() error {
+	return refuse("Berkas Excel ini terlalu besar setelah dibuka; hapus format dan lembar yang tidak dipakai", "This Excel file is too large once it is unpacked; remove formats and sheets that are not used")
+}
+
+func tooWide() error {
+	return refuse(fmt.Sprintf("Berkas paling banyak %d kolom", mostColumns), fmt.Sprintf("A file has at most %d columns", mostColumns))
+}
+
 type workbook struct {
+	ctx     context.Context //nolint:containedctx // it lives as long as the one call of readXLSX
+	left    int64           // bytes that can still be unpacked
 	parts   map[string]*zip.File
 	strings []string
 	formats []string // by the style of a cell
 	early   bool
 }
 
-// each goes through the elements of a part. The function is told about every start and end, and about text.
+// each goes through the elements of a part, once. The function is told about every start and end, and about text.
 func (w *workbook) each(name string, visit func(token xml.Token) error) error {
-	part := w.parts[strings.ToLower(name)]
+	name = strings.ToLower(name)
+	part := w.parts[name]
 	if part == nil {
 		return nil
 	}
+	delete(w.parts, name)
 	file, err := part.Open()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	limited := &io.LimitedReader{R: file, N: unpacked}
+	limited := &io.LimitedReader{R: file, N: w.left}
+	defer func() { w.left = limited.N }()
 	decoder := xml.NewDecoder(limited)
-	for {
+	for turn := 0; ; turn++ {
+		if turn%1024 == 0 {
+			if err := w.ctx.Err(); err != nil {
+				return err
+			}
+		}
 		token, err := decoder.RawToken()
 		if limited.N <= 0 {
-			return refuse("Berkas Excel ini terlalu besar setelah dibuka; hapus format dan lembar yang tidak dipakai", "This Excel file is too large once it is unpacked; remove formats and sheets that are not used")
+			return tooLarge()
 		}
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -73,12 +99,12 @@ func attribute(element xml.StartElement, name string) string {
 
 var errEnough = errors.New("enough rows")
 
-func readXLSX(content []byte, most int) ([]line, error) {
+func readXLSX(ctx context.Context, content []byte, most int) ([]line, error) {
 	archive, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
 	if err != nil {
 		return nil, unreadable()
 	}
-	w := &workbook{parts: map[string]*zip.File{}}
+	w := &workbook{ctx: ctx, left: unpacked, parts: map[string]*zip.File{}}
 	for _, file := range archive.File {
 		w.parts[strings.ToLower(strings.TrimPrefix(file.Name, "/"))] = file
 	}
@@ -94,7 +120,9 @@ func readXLSX(content []byte, most int) ([]line, error) {
 						link = a.Value
 					}
 				}
-				sheets = append(sheets, sheet{attribute(element, "name"), link})
+				if sheets = append(sheets, sheet{attribute(element, "name"), link}); len(sheets) > mostSheets {
+					return refuse(fmt.Sprintf("Berkas paling banyak %d lembar", mostSheets), fmt.Sprintf("A file has at most %d sheets", mostSheets))
+				}
 			case "workbookPr":
 				early := attribute(element, "date1904")
 				w.early = early == "1" || early == "true"
@@ -134,7 +162,11 @@ func readXLSX(content []byte, most int) ([]line, error) {
 		if sheet.name == guideSheet {
 			continue
 		}
-		found, err := w.readSheet(targets[sheet.link], most)
+		rows := most
+		if filled != "" { // the first row is enough to know that this one has something in it as well
+			rows = 1
+		}
+		found, err := w.readSheet(targets[sheet.link], rows)
 		if err != nil {
 			return nil, err
 		}
@@ -166,6 +198,9 @@ func (w *workbook) readStrings() error {
 		case xml.EndElement:
 			switch element.Name.Local {
 			case "si":
+				if text.Len() > longestCell || len(w.strings) == mostStrings {
+					return tooLarge()
+				}
 				w.strings = append(w.strings, unescape(text.String()))
 			case "rPh":
 				phonetic = false
@@ -223,7 +258,9 @@ func (w *workbook) readFormats() error {
 			switch element.Name.Local {
 			case "numFmt":
 				id, _ := strconv.Atoi(attribute(element, "numFmtId"))
-				own[id] = attribute(element, "formatCode")
+				if own[id] = attribute(element, "formatCode"); len(own) > mostFormats {
+					return tooLarge()
+				}
 			case "cellXfs":
 				cells = true
 			case "xf":
@@ -235,7 +272,9 @@ func (w *workbook) readFormats() error {
 				if !found {
 					format = builtIn(id)
 				}
-				w.formats = append(w.formats, format)
+				if w.formats = append(w.formats, format); len(w.formats) > mostFormats {
+					return tooLarge()
+				}
 			}
 		case xml.EndElement:
 			if element.Name.Local == "cellXfs" {
@@ -275,6 +314,8 @@ func (w *workbook) readSheet(name string, most int) ([]line, error) {
 		text    strings.Builder
 		reading bool
 		filled  bool
+		formula bool // the cell has one
+		result  bool // and its result, which can be empty
 	)
 	err := w.each(name, func(token xml.Token) error {
 		switch element := token.(type) {
@@ -297,8 +338,11 @@ func (w *workbook) readSheet(name string, most int) ([]line, error) {
 					format = w.formats[style]
 				}
 				text.Reset()
+				formula, result = false, false
+			case "f":
+				formula = true
 			case "v", "t": // the value, or the text that stands in the cell itself
-				reading = true
+				reading, result = true, true
 			}
 		case xml.CharData:
 			if reading {
@@ -309,7 +353,10 @@ func (w *workbook) readSheet(name string, most int) ([]line, error) {
 			case "v", "t":
 				reading = false
 			case "c":
-				found := cell{text: text.String(), early: w.early}
+				if text.Len() > longestCell {
+					return tooLarge()
+				}
+				found := cell{text: text.String(), early: w.early, open: formula && !result}
 				switch kind {
 				case "s":
 					place, err := strconv.Atoi(strings.TrimSpace(found.text))
@@ -332,7 +379,7 @@ func (w *workbook) readSheet(name string, most int) ([]line, error) {
 					return nil
 				}
 				if at < 0 || at >= mostColumns {
-					return refuse(fmt.Sprintf("Berkas paling banyak %d kolom", mostColumns), fmt.Sprintf("A file has at most %d columns", mostColumns))
+					return tooWide()
 				}
 				for len(row.cells) <= at {
 					row.cells = append(row.cells, cell{})

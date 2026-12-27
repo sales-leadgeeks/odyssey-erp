@@ -71,8 +71,37 @@ var accountKind = Kind{
 		if err := wrote(added, q.ImportNewAccounts, sqlc.ImportNewAccountsParams{CompanyID: who.CompanyID, Codes: p.column(added, "code"), Names: p.column(added, "name"), Types: p.column(added, "type")})(ctx); err != nil {
 			return err
 		}
-		return wrote(all, q.ImportAccounts, sqlc.ImportAccountsParams{CompanyID: who.CompanyID, Codes: p.column(all, "code"), Names: p.column(all, "name"), Types: p.column(all, "type"), Parents: p.column(all, "parent"), Active: p.yes(all, "active")})(ctx)
+		if err := wrote(all, q.ImportAccounts, sqlc.ImportAccountsParams{CompanyID: who.CompanyID, Codes: p.column(all, "code"), Names: p.column(all, "name"), Types: p.column(all, "type"), Parents: p.column(all, "parent"), Active: p.yes(all, "active")})(ctx); err != nil {
+			return err
+		}
+		return auditAccounts(ctx, tx, who, p, all)
 	},
+}
+
+// auditAccounts writes for each account what its form writes.
+func auditAccounts(ctx context.Context, tx pgx.Tx, who Who, p *Plan, entries []*Entry) error {
+	rows, err := sqlc.New(tx).AccountsOfCodes(ctx, sqlc.AccountsOfCodesParams{CompanyID: who.CompanyID, Codes: p.column(entries, "code")})
+	if err != nil {
+		return err
+	}
+	ids := map[string]sqlc.AccountsOfCodesRow{}
+	for _, r := range rows {
+		ids[r.Code] = r
+	}
+	for _, e := range entries {
+		action, company := "account.create", ids[e.Code].CompanyID
+		if e.State == Changed {
+			action = "account.update"
+		}
+		if company == 0 {
+			company = shared.NoCompany // every company uses it
+		}
+		if err := shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: company, ActorID: who.UserID, Action: action, Entity: "account", EntityID: strconv.FormatInt(ids[e.Code].ID, 10),
+			Meta: map[string]any{"code": e.Code, "name": p.get(e, "name"), "type": p.get(e, "type"), "active": p.get(e, "active") == importfile.Yes, "company_id": who.CompanyID, "from": "file"}}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkAccounts looks at the chart as it will be: a parent can be in the file as well.
@@ -331,26 +360,33 @@ const (
 
 var productKind = Kind{
 	Key: "products", Name: "Produk / Products", Most: twentyThousand, Rights: []string{shared.PermMasterEdit}, Route: "GET /masterdata/products",
-	Note: "Satuan, kategori, pajak dan pemasok harus sudah ada. Barcode ditambahkan pada yang sudah dimiliki produk. / Units, categories, taxes and suppliers have to be there already. A barcode is added to those that the product has.",
-	columns: fixed(
-		column{Key: "code", Indonesian: "Kode", English: "Code", Also: []string{"SKU", "Kode produk", "Product code"}, Needed: true, Longest: 100, Example: "BRG-001"},
-		column{Key: "name", Indonesian: "Nama", English: "Name", Also: []string{"Nama produk", "Product name"}, Needed: true, Example: "Baut M8"},
-		column{Key: "category", Indonesian: "Kategori", English: "Category", Also: []string{"Kode kategori", "Category code"}, Needed: true, Example: "SPARE", Help: "Kodenya / Its code"},
-		column{Key: "unit", Indonesian: "Satuan", English: "Unit", Also: []string{"Kode satuan", "Unit code"}, Needed: true, Example: "PCS", Help: "Kodenya / Its code"},
-		column{Key: "barcode", Indonesian: "Barcode", English: "Barcode", Longest: 100, Example: "8991234567890"},
-		column{Key: "price", Indonesian: "Harga jual", English: "Price", Also: []string{"Harga", "Selling price"}, Needed: true, Kind: importfile.Money, Example: "1250.50"},
-		column{Key: "min_stock", Indonesian: "Stok minimum", English: "Minimum stock", Kind: importfile.Quantity, Digits: 10, Example: "10"},
-		column{Key: "reorder_target", Indonesian: "Target pengisian", English: "Reorder target", Kind: importfile.Quantity, Digits: 10},
-		column{Key: "cost_method", Indonesian: "Metode biaya", English: "Cost method", Kind: importfile.Choice, Options: []importfile.Option{{Value: "AVG", Label: "Rata-rata / Average", Also: []string{"weighted average"}}, {Value: "FIFO", Label: "FIFO"}}, Example: "Rata-rata", Help: "Tanpa isi: rata-rata / Average if it is empty"},
-		column{Key: "tracking", Indonesian: "Pelacakan", English: "Tracking", Kind: importfile.Choice, Options: []importfile.Option{{Value: trackNone, Label: "Tidak / None", Also: []string{"no"}}, {Value: trackLot, Label: "Lot", Also: []string{"batch"}}, {Value: trackSerial, Label: "Nomor seri / Serial number", Also: []string{"serial"}}}, Example: "Tidak"},
-		column{Key: "tax", Indonesian: "Pajak", English: "Tax", Also: []string{"Kode pajak", "Tax code"}, Help: "Kodenya / Its code"},
-		column{Key: "supplier", Indonesian: "Pemasok utama", English: "Preferred supplier", Help: "Kodenya / Its code"},
-		column{Key: "weight", Indonesian: "Berat (kg)", English: "Weight (kg)", Also: []string{"Berat", "Weight"}, Kind: importfile.Quantity, Digits: 10},
-		active,
-	),
+	Note: "Satuan, kategori, pajak dan pemasok harus sudah ada. Barcode hanya diterima dari orang yang mengelola gudang, dan ditambahkan pada yang sudah dimiliki produk. / Units, categories, taxes and suppliers have to be there already. A barcode is only taken from people who manage the warehouse, and added to those that the product has.",
+	columns: func(who Who) []column {
+		if who.may(shared.PermWMSManage) {
+			return productColumns
+		}
+		return slices.DeleteFunc(slices.Clone(productColumns), func(c column) bool { return c.Key == "barcode" })
+	},
 	initial: map[string]string{"min_stock": "0", "reorder_target": "0", "cost_method": "AVG", "tracking": trackNone, "weight": "0", "active": importfile.Yes},
 	adds:    "barcode",
 	find:    findProducts, check: checkProducts, save: saveProducts,
+}
+
+var productColumns = []column{
+	{Key: "code", Indonesian: "Kode", English: "Code", Also: []string{"SKU", "Kode produk", "Product code"}, Needed: true, Longest: 100, Example: "BRG-001"},
+	{Key: "name", Indonesian: "Nama", English: "Name", Also: []string{"Nama produk", "Product name"}, Needed: true, Example: "Baut M8"},
+	{Key: "category", Indonesian: "Kategori", English: "Category", Also: []string{"Kode kategori", "Category code"}, Needed: true, Example: "SPARE", Help: "Kodenya / Its code"},
+	{Key: "unit", Indonesian: "Satuan", English: "Unit", Also: []string{"Kode satuan", "Unit code"}, Needed: true, Example: "PCS", Help: "Kodenya / Its code"},
+	{Key: "barcode", Indonesian: "Barcode", English: "Barcode", Longest: 100, Example: "8991234567890"},
+	{Key: "price", Indonesian: "Harga jual", English: "Price", Also: []string{"Harga", "Selling price"}, Needed: true, Kind: importfile.Money, Example: "1250.50"},
+	{Key: "min_stock", Indonesian: "Stok minimum", English: "Minimum stock", Kind: importfile.Quantity, Digits: 10, Example: "10"},
+	{Key: "reorder_target", Indonesian: "Target pengisian", English: "Reorder target", Kind: importfile.Quantity, Digits: 10},
+	{Key: "cost_method", Indonesian: "Metode biaya", English: "Cost method", Kind: importfile.Choice, Options: []importfile.Option{{Value: "AVG", Label: "Rata-rata / Average", Also: []string{"weighted average"}}, {Value: "FIFO", Label: "FIFO"}}, Example: "Rata-rata", Help: "Tanpa isi: rata-rata / Average if it is empty"},
+	{Key: "tracking", Indonesian: "Pelacakan", English: "Tracking", Kind: importfile.Choice, Options: []importfile.Option{{Value: trackNone, Label: "Tidak / None", Also: []string{"no"}}, {Value: trackLot, Label: "Lot", Also: []string{"batch"}}, {Value: trackSerial, Label: "Nomor seri / Serial number", Also: []string{"serial"}}}, Example: "Tidak"},
+	{Key: "tax", Indonesian: "Pajak", English: "Tax", Also: []string{"Kode pajak", "Tax code"}, Help: "Kodenya / Its code"},
+	{Key: "supplier", Indonesian: "Pemasok utama", English: "Preferred supplier", Help: "Kodenya / Its code"},
+	{Key: "weight", Indonesian: "Berat (kg)", English: "Weight (kg)", Also: []string{"Berat", "Weight"}, Kind: importfile.Quantity, Digits: 10},
+	active,
 }
 
 func set(values []string, err error) (map[string]bool, error) {
@@ -373,7 +409,12 @@ func findProducts(ctx context.Context, q *sqlc.Queries, who Who, t importfile.Ta
 	}
 	k := &known{records: map[string]record{}, choices: map[string]map[string]bool{}, barcodes: map[string]string{}}
 	for _, r := range rows {
-		k.records[r.Record[0]] = record{r.ID, r.Shared, r.Record}
+		values := r.Record
+		if t.Place("barcode") < 0 {
+			at := slices.IndexFunc(productColumns, func(c column) bool { return c.Key == "barcode" })
+			values = slices.Delete(slices.Clone(values), at, at+1)
+		}
+		k.records[r.Record[0]] = record{r.ID, r.Shared, values}
 	}
 	if k.choices["unit"], err = set(q.UnitCodesForImport(ctx, codes(t, "unit"))); err != nil {
 		return nil, err
@@ -397,7 +438,10 @@ func findProducts(ctx context.Context, q *sqlc.Queries, who Who, t importfile.Ta
 func checkProducts(p *Plan, k *known) {
 	place, first := p.place("barcode"), map[string]string{}
 	for _, e := range p.in(New, Changed, Same) {
-		barcode := e.given[place]
+		barcode := ""
+		if place >= 0 {
+			barcode = e.given[place]
+		}
 		if barcode == "" {
 			continue
 		}

@@ -23,6 +23,7 @@ type Querier interface {
 	AcceptOrderDifferences(ctx context.Context, arg AcceptOrderDifferencesParams) (int64, error)
 	AccountOfEmployee(ctx context.Context, arg AccountOfEmployeeParams) (pgtype.Int8, error)
 	AccountsForImport(ctx context.Context, companyID int64) ([]AccountsForImportRow, error)
+	AccountsOfCodes(ctx context.Context, arg AccountsOfCodesParams) ([]AccountsOfCodesRow, error)
 	// Through which money of a company can go, in a currency or, without one, in all: they need an account in its ledger.
 	ActiveBankAccounts(ctx context.Context, arg ActiveBankAccountsParams) ([]ActiveBankAccountsRow, error)
 	// The period marked for consolidation, or the latest one that has begun:
@@ -348,7 +349,6 @@ type Querier interface {
 	DropDataImport(ctx context.Context, arg DropDataImportParams) (int64, error)
 	DropLines(ctx context.Context, ids []int64) error
 	DropOfferedLines(ctx context.Context, bidID int64) error
-	DropOldDataImports(ctx context.Context, companyID int64) error
 	DropRequestedLines(ctx context.Context, rfqID int64) error
 	DropTextOfVersion(ctx context.Context, documentVersionID int64) error
 	// One that was rejected in an earlier release, or never submitted there, makes room for another.
@@ -1241,6 +1241,8 @@ type Querier interface {
 	// Whether these dates overlap a month of the ledger with others. The same dates are fine, and so is a company
 	// whose months differ from those of others already.
 	OtherCalendar(ctx context.Context, arg OtherCalendarParams) (bool, error)
+	// Codes that are the same as others but for capitals and blanks: @spelled is what is left without them.
+	OtherSpellings(ctx context.Context, arg OtherSpellingsParams) ([]OtherSpellingsRow, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	// News between modules that could not be handled. Those of payments have a page of their own.
 	ParkedEvents(ctx context.Context, companyID int64) ([]ParkedEventsRow, error)
