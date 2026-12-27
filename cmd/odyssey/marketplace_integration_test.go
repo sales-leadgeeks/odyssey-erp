@@ -1223,8 +1223,8 @@ func TestOneBadRecordDoesNotStopTheShop(t *testing.T) {
 		}
 	}
 
-	// Three in a row, each about something else: the shop is left alone, and the page says about what it failed last. Those
-	// that have never failed come first afterwards.
+	// Three in a row, each about something else: no more orders in this run, but the stock is told, and the page says about what
+	// the shop failed last. Those that have never failed come first afterwards.
 	for id := int64(20); id <= 24; id++ {
 		require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", fmt.Sprint("e", id), m.shop.place(id, "2026-12-04", item(100+id, 555, 1))))
 	}
@@ -1235,12 +1235,29 @@ func TestOneBadRecordDoesNotStopTheShop(t *testing.T) {
 		}
 		return 0, nil, true
 	}
+	m.exec(`UPDATE inventory_balances SET qty=qty+100 WHERE warehouse_id=$1`, m.warehouse)
+	told := m.shop.stock[555000]
 	run()
-	require.Regexp(t, `^1 pause .*/ The shop has failed about 3 things in a row, the last one #22: shopify: the shop answered 500`, how())
+	require.Regexp(t, `^0 goes on .*/ The shop has failed about 3 things in a row, the last one #22: shopify: the shop answered 500`, how())
 	require.Equal(t, "WAITING", m.state(23))
+	require.Greater(t, m.shop.stock[555000], told+80, "orders that fail do not keep the stock back")
 	require.Contains(t, m.see(m.boss, m.page), "The shop has failed about 3 things in a row, the last one #22")
 	m.work()
 	require.Equal(t, "IMPORTED made/IMPORTED made", m.state(23)+"/"+m.state(24), "three that fail for ever do not keep the others waiting")
+
+	// If the next thing fails as well, whatever it is, the shop does not work, although it says so.
+	m.exec(`UPDATE marketplace_orders SET next_attempt_at=NOW() WHERE connection_id=$1`, m.connection)
+	m.exec(`UPDATE inventory_balances SET qty=qty-100 WHERE warehouse_id=$1`, m.warehouse)
+	m.shop.fault = func(req string) (int, http.Header, bool) {
+		if req == "GET /shop.json" {
+			return 0, nil, true
+		}
+		return http.StatusInternalServerError, nil, false
+	}
+	run()
+	require.Regexp(t, `^1 pause .*/ The shop has failed about 4 things in a row`, how())
+	m.exec(`UPDATE marketplace_settings SET paused_until=NULL WHERE connection_id=$1`, m.connection)
+	m.exec(`UPDATE marketplace_orders SET next_attempt_at=NOW() WHERE connection_id=$1`, m.connection)
 	m.shop.fault = nil
 	m.shop.orders[12]["current_total_price"] = "100000.00"
 	m.work()

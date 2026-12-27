@@ -104,8 +104,9 @@ A single order, shipment or product about which the shop fails, which it refuses
 sense, is tried again by itself after 2, 4, 8 minutes and so on, six hours at most, and the others go on. The page of the
 connection lists them, with what the shop has said.
 
-After a failure the shop is asked once whether it works at all. If it does not, does not let us in, asks to be left alone, or
-fails about three different things in a row, it is left alone for 2, 4, 8 minutes and so on, an hour at most, or as long as it
+After a failure the shop is asked once whether it works at all. If it says so and fails about three different orders in a row,
+the orders wait for the next run, a few minutes later, and shipments and stock have their turn. If it does not work, does not
+let us in, asks to be left alone, or fails about the next thing as well, it is left alone for 2, 4, 8 minutes and so on, an hour at most, or as long as it
 asks for. The page of the connection says since when, why, about what it failed last, and when it goes on; *Try now* ends the
 pause. After that, what has never failed comes first. Other shops do not wait for it. A connection that is disabled or does not
 work is not asked at all.

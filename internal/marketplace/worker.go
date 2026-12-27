@@ -133,6 +133,12 @@ type down struct{ error }
 
 func (d down) Unwrap() error { return d.error }
 
+// enough is an error of a shop that works, as it says, and has failed about several things in a row: a part of the work ends,
+// and the others have their turn. It would be a pity if orders that cannot be read kept the stock from being told.
+type enough struct{ error }
+
+func (e enough) Unwrap() error { return e.error }
+
 // broken is an error of the shop when it was asked about one record: it may be the record, or the shop.
 type broken struct{ error }
 
@@ -164,7 +170,7 @@ func (r *run) blame(ctx context.Context, what string, err error, note func() err
 		return err
 	}
 	if r.failing++; r.failing >= inARow {
-		return down{errors.New(say("Toko gagal untuk %d hal berturut-turut, terakhir %s: %s", "The shop has failed about %d things in a row, the last one %s: %s", r.failing, what, err.Error()))}
+		return enough{errors.New(say("Toko gagal untuk %d hal berturut-turut, terakhir %s: %s", "The shop has failed about %d things in a row, the last one %s: %s", r.failing, what, err.Error()))}
 	}
 	return nil
 }
@@ -198,9 +204,18 @@ func (w *Worker) workFor(ctx context.Context, companyID, connectionID int64) (er
 	}
 	ran := sqlc.ShopRanParams{ConnectionID: connectionID, CompanyID: companyID}
 	// What has happened at the shop comes before what it is told.
+	ended := 0
 	for _, do := range []func(context.Context) error{r.review, r.imports, r.shipments, r.stock} {
 		err := do(ctx)
 		var shop down
+		var much enough
+		if errors.As(err, &much) {
+			r.trouble = much.Error()
+			if ended++; ended == 1 {
+				continue
+			}
+			err = down{much} // the next part has failed as well, before anything of it worked
+		}
 		if errors.As(err, &shop) {
 			if ran.Failed = !errors.Is(ctx.Err(), context.Canceled); ran.Failed { // otherwise it was us who stopped
 				r.trouble = shop.Error()
