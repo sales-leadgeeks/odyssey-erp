@@ -55,12 +55,25 @@ func NewPages(pool *pgxpool.Pool, reader *Reader, rights Rights, logger *slog.Lo
 	return &Pages{pool: pool, queries: sqlc.New(pool), reader: reader, rights: rights, logger: logger, templates: templates, csrf: csrf}
 }
 
+// chosen leads to the list whoever comes without having chosen what the page is about.
+func chosen(what string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get(what) == "" {
+				http.Redirect(w, r, Path, http.StatusSeeOther)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // MountRoutes adds the pages. Require asks for one of the permissions it is given.
 func (p *Pages) MountRoutes(r chi.Router, require func(...string) func(http.Handler) http.Handler) {
 	r.Group(func(r chi.Router) {
 		r.Use(require(shared.PermReportRun))
 		r.Get("/", p.list)
-		r.Get("/build", func(w http.ResponseWriter, r *http.Request) { p.build(w, r, http.StatusOK, nil, true) })
+		r.With(chosen("dataset")).Get("/build", func(w http.ResponseWriter, r *http.Request) { p.build(w, r, http.StatusOK, nil, true) })
 		r.Post("/saved", p.save)
 		r.Get("/saved/{id}", func(w http.ResponseWriter, r *http.Request) { p.showSaved(w, r, http.StatusOK, nil, nil) })
 		r.Get("/saved/{id}/export.csv", p.exportSaved(CSV))
@@ -84,7 +97,7 @@ func (p *Pages) MountRoutes(r chi.Router, require func(...string) func(http.Hand
 	r.Group(func(r chi.Router) {
 		r.Use(require(shared.PermReportRun), require(shared.PermReportSchedule))
 		r.Get("/schedules", p.listSchedules)
-		r.Get("/schedules/new", p.newSchedule)
+		r.With(chosen("report_id")).Get("/schedules/new", p.newSchedule)
 		r.Post("/schedules", p.addSchedule)
 		r.Get("/schedules/{id}", p.editSchedule)
 		r.Post("/schedules/{id}", p.saveSchedule)

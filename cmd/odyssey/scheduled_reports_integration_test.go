@@ -166,6 +166,9 @@ func TestAScheduledReportReachesPeople(t *testing.T) {
 	id := report[strings.LastIndex(report, "/")+1:]
 
 	// Who may not send reports, and who may not get this one.
+	for _, page := range []string{"/reports/build", "/reports/schedules/new"} { // without a choice they lead to where one makes it
+		require.Equal(t, "/reports", c.do(http.MethodGet, page, nil, nil).Header().Get("Location"), page)
+	}
 	w.get(r, "/reports/schedules/new?report_id="+id, http.StatusForbidden)
 	w.get(elsewhere, "/reports/schedules/new?report_id="+id, http.StatusNotFound)
 	_, said := w.plan(c, report, http.StatusUnprocessableEntity, []int64{reader, buyer})
