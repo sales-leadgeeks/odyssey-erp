@@ -153,6 +153,43 @@ whoever holds `api.manage` in that company. Notices about online payments go to 
 If a migration stops, nothing of it was changed, but its version is marked as begun. Put the data right, run
 `migrate force <the version before it>` with the same connection, and upgrade again.
 
+Of the migrations after `000225` two can stop, before they change anything, when somebody has filled tables by hand that no
+release writes: `000238` (landed costs, sequences and jobs of routes) and `000251` (prices of suppliers that repeat no contract).
+Each has its query at the top. `migrate up` goes on from the
+version of the database: one that was migrated from an unfinished branch has to be made again.
+
+## Set up after the upgrade to this release
+
+1. **Backups.** Nothing makes any until somebody installs the timers: storage in another place, a key pair whose private half is not
+   on the server, and a restore that was tried ([Backup and restore](../guides/backup-and-restore.md)).
+2. **Accounts of the demonstration data.** If the target `seed-production` was ever run, look through `admin@odyssey.local`,
+   `manager@odyssey.local` and `accountant@odyssey.local`: their published passwords open nothing outside of development any more.
+3. **Build servers** need the version of Go in `go.mod`; production was built without the security releases of Go until now.
+4. **Accounts** in `/accounting/account-mappings`, besides those below: `ar.return.cogs` (sold goods leave the stock for it from
+   now on), `inventory.transfer.in_transit` and `grn.variance`, the accounts of freight, `inventory.maintenance.expense`, and
+   `fx.revaluation.gain` and `.loss`. The page names what each is for and what happens without it.
+5. **Rights.** `/access/duties` lists who holds duties that check each other. `procurement.receive` records receipts of goods: every
+   role that could order has it, so take it from those who should not do both. Rights that only administrators hold until
+   somebody gives them: `procurement.variance.approve` and `mrp.policy.manage`.
+6. **What reaches people.** `/settings/notices` is new: everybody chooses, and what is due comes as one email a morning. The worker
+   needs `APP_BASE_URL` for links and a mail server.
+7. **Text of documents.** The worker reads scans with Tesseract and Poppler, which the image brings; a native installation needs the
+   packages ([Documents](../guides/documents.md)). Files from before are read when somebody asks for it.
+
+## Connections: what only a real account can show
+
+Each was built against the published contract and tested against a stand-in on the same machine. Before one is relied on, somebody
+with an account tries it, with keys for tests first:
+
+| Connection | Try |
+| --- | --- |
+| Midtrans, payments of customers | Payment, refund, one that expires; the notice arrives with `APP_BASE_URL` reachable from outside |
+| Midtrans Iris, payments to suppliers | One transfer that arrives and one that comes back; the rules of `/finance/treasury/rules` first |
+| Bank transactions through SNAP | One day of one account; no bank was reached from here (decision 146) |
+| An identity provider | Sign in, sign out there, and the account for emergencies ([Sign-in](../guides/sign-in.md)) |
+| A web shop (Shopify) | A development shop: an order with VAT, a change, a cancellation, a parcel, the stock ([Web shops](../guides/web-shops.md)) |
+| Devices of machines | One sensor with its limits ([Maintenance](../guides/cmms.md)) |
+
 ## One server process
 
 Run one `odyssey` process for each database. Two people who save the same record at the same moment wait for each
@@ -255,7 +292,7 @@ to know one redirect address only, the one that the page shows.
   tax adviser has to agree that it may (decision 89).
 - Decide with the accountant who revalues foreign currencies at the end of a month (`finance.fx.revalue`, only
   administrators at first), and check the accounts `fx.revaluation.gain` and `fx.revaluation.loss` in the account
-  mapping. Bank accounts in foreign currencies are not included (backlog F-83). Whoever has `finance.fx.view` sees
+  mapping. Whoever has `finance.fx.view` sees
   on that page what customers and suppliers owe in foreign currencies.
 - Going back to the release before migration 000214: first choose "None" on drafts whose type is withheld
   with the invoice, and wait until the tax page lists no document as outstanding. The earlier release
@@ -271,4 +308,25 @@ to know one redirect address only, the one that the page shows.
   of the invoice (decision 79). The tax adviser has to agree before the first period is locked.
 - A session that began at an identity provider lasts 12 hours, because the provider does not say when somebody
   leaves (decision 120). People who work in several companies cannot use single sign-on.
+- **Reports change from the upgrade on:** the cost of what is sold stands under cost of sales and no longer under losses of stock, in
+  every profile; entries that are booked stay (decision 194). Without `ar.return.cogs` the old account stays. Should a sale be
+  refused instead?
+- **Money.** Payment batches are never approved by whoever proposed them, and payments through a provider are off until a company
+  switches them on (137, 140 to 143). Bank accounts in foreign currencies are revalued at the end of a month (145). The cash
+  forecast assumes days for VAT, income tax and BPJS, and counts late customer invoices for 30 days (184): assumptions, no advice.
+  Whoever has `finance.forecast.view` sees the total of a payroll (186).
+- **Freight** makes what is still in stock dearer; what has left, and differences between a charge and its bill, are a cost of the
+  day (187). Charges of earlier releases that were "posted" without a journal are set aside (188). Freight for deliveries to
+  customers is an expense (196).
+- **Purchasing.** An order that is dearer than its contract waits for somebody else (177, 178); differences between receipt and
+  invoice are cleared by a person, per order, and there is no tolerance (155). The weights of the scorecards are 35, 25, 20 and 20 (179).
+- **Production and quality.** Decisions about recipes and orders are off until a company sets a policy, and nobody decides about
+  their own (166). A quality hold keeps as much as the receipt brought (136). A sensor alarms only after somebody has set limits (150).
+- **People.** Pairs of duties that check each other need a reason, and are not forbidden (174; the 24 pairs are in the
+  [RBAC reference](../reference/rbac.md)); so are the templates for roles suggestions (176). A company may demand its identity
+  provider; the named accounts for emergencies keep a password (171).
+- **Web shops.** An order becomes a draft with exactly the total of the shop, or waits. Prices that include VAT often differ by a
+  cent: of 20,000 simulated orders 43 % would wait at the difference of 0 that is set today, and none at 0.05 (197). Copies of
+  notices are kept for 30 days, the contact of an order 90 days (198).
+- **Dates and codes.** Companies may use the same codes and numbers (128, 132), and close their months for themselves.
 - Invoices without VAT need no number of Coretax, and do not keep a tax period open (decision 121).

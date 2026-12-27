@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -103,8 +102,8 @@ func (c *Client) send(ctx context.Context, method, path string, body any, again 
 		case resp.StatusCode == http.StatusTooManyRequests:
 			wait := time.Second
 			// They write 2.0.
-			if seconds, err := strconv.ParseFloat(resp.Header.Get("Retry-After"), 64); err == nil && seconds >= 0 && seconds < 86400 {
-				wait = time.Duration(seconds * float64(time.Second))
+			if asked, err := time.ParseDuration(resp.Header.Get("Retry-After") + "s"); err == nil && asked >= 0 && asked < 24*time.Hour {
+				wait = asked
 			}
 			if busy++; busy >= busyTries || wait > longestWait {
 				return nil, fmt.Errorf("shopify: %w", connectors.TooBusy{For: wait})
