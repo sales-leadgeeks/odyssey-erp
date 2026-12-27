@@ -56,6 +56,43 @@ type TemplateData struct {
 
 	served func(string) bool
 	viewer Viewer
+	files  func() *Files
+}
+
+// Files are the files of the record that a page shows, or nil. The table of internal/attachments says which pages have
+// them; partials/documents/files.html shows them.
+type Files struct {
+	Action          string // where new ones are sent; those that there are come below it
+	Items           []File
+	MayChange       bool
+	NeedsReason     bool // to take one off
+	Failed          bool // they could not be read
+	Classifications []FileClass
+	Megabytes       float64
+}
+
+// File is one of them.
+type File struct {
+	ID   int64
+	Name string
+	Size int64
+	By   string
+	At   time.Time
+	Gone bool // disposed of
+}
+
+// FileClass is what a new file can be classified as.
+type FileClass struct {
+	ID   int64
+	Name string
+}
+
+// Files reads the files of the record, once a page asks for them.
+func (d TemplateData) Files() *Files {
+	if d.files == nil {
+		return nil
+	}
+	return d.files()
 }
 
 // Once is different on every page that is shown. A form that posts at once sends it in the field "once", so that the
@@ -115,6 +152,17 @@ func formatLocal(v any, layout string) string {
 		return ""
 	}
 	return t.In(shared.BusinessLocation).Format(layout)
+}
+
+// formatSize writes the size of a file.
+func formatSize(bytes int64) string {
+	switch {
+	case bytes >= 1<<20:
+		return strconv.FormatFloat(float64(bytes)/(1<<20), 'f', 1, 64) + " MB"
+	case bytes >= 1<<10:
+		return strconv.FormatInt(bytes>>10, 10) + " KB"
+	}
+	return strconv.FormatInt(bytes, 10) + " B"
 }
 
 func formatMoment(v any, layout string) string {
@@ -196,6 +244,7 @@ func NewEngine(opts ...Option) (*Engine, error) {
 		"formatDate":     formatDate,
 		"formatDateTime": func(v any) string { return formatLocal(v, "02 Jan 2006 15:04") },
 		"formatTime":     func(v any) string { return formatMoment(v, "15:04") },
+		"formatSize":     formatSize,
 		"formatDecimal":  func(v any) string { return printer.Sprintf("%.2f", numberOf(v)) },
 		// dict passes several values to a part: name, value, name, value.
 		"dict": func(pairs ...any) (map[string]any, error) {
@@ -442,6 +491,9 @@ func (e *Engine) RenderStatus(w http.ResponseWriter, name string, data TemplateD
 	data.served, data.viewer = e.served, viewerOf(w)
 	if record := writerAs[interface{ Seen() string }](w); record != nil {
 		data.Seen = record.Seen()
+	}
+	if record := writerAs[interface{ Files() *Files }](w); record != nil {
+		data.files = record.Files
 	}
 	var buf bytes.Buffer
 	if err := tpl.ExecuteTemplate(&buf, name, data); err != nil {

@@ -116,6 +116,7 @@ var coreRoutePrefixes = []string{
 var financeAutomationRoutePrefixes = []string{
 	"/access",
 	"/close-runs",
+	"/files",
 	"/finance/bankfeeds",
 	"/finance/forecasting",
 	"/finance/treasury",

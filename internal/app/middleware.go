@@ -201,6 +201,18 @@ func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 	return middlewares
 }
 
+// accessLog writes a line for each request. That with which a provider checks an address of ours has a secret word in it.
+func accessLog(next http.Handler) http.Handler {
+	logged := middleware.Logger(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" && strings.HasPrefix(r.URL.Path, "/webhooks/") {
+			r = r.WithContext(r.Context()) // a copy
+			r.RequestURI = r.URL.EscapedPath() + "?…"
+		}
+		logged.ServeHTTP(w, r)
+	})
+}
+
 func isBankFeedWebhookPath(path string) bool {
 	const prefix = "/finance/bankfeeds/webhooks/"
 	return strings.HasPrefix(path, prefix) && strings.TrimPrefix(path, prefix) != ""

@@ -17,6 +17,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/importfile"
 	mdshared "github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -53,7 +54,7 @@ func (p *Pages) MountRoutes(r chi.Router) {
 func (p *Pages) who(r *http.Request) (Who, error) {
 	scope := mdshared.ScopeFrom(r.Context())
 	granted, err := p.rbac.Granted(r)
-	return Who{UserID: scope.UserID, CompanyID: scope.CompanyID, Shared: scope.Shared, Granted: granted}, err
+	return Who{UserID: scope.UserID, CompanyID: scope.CompanyID, Shared: scope.Shared, Granted: granted, Hides: func(path string) bool { return modules.Hides(r.Context(), path) }}, err
 }
 
 func (p *Pages) render(w http.ResponseWriter, r *http.Request, status int, page, title string, data map[string]any) {

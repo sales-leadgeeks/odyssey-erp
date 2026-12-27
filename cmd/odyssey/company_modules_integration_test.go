@@ -23,7 +23,7 @@ func TestACompanyDoesWithoutAModule(t *testing.T) {
 	f := newHTTPSuite(t)
 	company, _, _ := f.company("A")
 	other, _, _ := f.company("B")
-	f.user("chief", company, "org.edit", "cmms.plan.view", "cmms.plan.manage", "cmms.asset.view", "cmms.work_order.view", "crm.view", "hr.view", "payroll.view")
+	f.user("chief", company, "org.edit", "cmms.plan.view", "cmms.plan.manage", "cmms.asset.view", "cmms.work_order.view", "crm.view", "hr.view", "payroll.view", "master.view", "master.import", "hr.employee.admin")
 	f.user("staff", company, "cmms.asset.view", "cmms.work_order.view")
 	f.user("far", other, "org.edit", "cmms.asset.view", "cmms.work_order.view")
 	chief, staff, far := f.signIn("chief"), f.signIn("staff"), f.signIn("far")
@@ -70,6 +70,7 @@ func TestACompanyDoesWithoutAModule(t *testing.T) {
 	require.EqualValues(t, 1, orders())
 
 	// One needs the other.
+	require.Contains(t, page(chief, "/masterdata/import"), "Employees")
 	f.id(`INSERT INTO hr_employees(company_id,employee_number,name,email,hire_date) VALUES($1,'E1','Ayu','ayu@example.test',CURRENT_DATE) RETURNING id`, company)
 	require.Contains(t, flip(chief, "hr", false), "Still needed by: Payroll")
 	require.Contains(t, flip(chief, "payroll", false), "was saved")
@@ -78,6 +79,7 @@ func TestACompanyDoesWithoutAModule(t *testing.T) {
 	f.exec(`UPDATE hr_expense_claims SET status='REJECTED' WHERE id=$1`, claim)
 	require.Contains(t, flip(chief, "hr", false), "was saved")
 	require.Contains(t, flip(chief, "payroll", true), "Switch this on first: Personnel")
+	require.NotContains(t, page(chief, "/masterdata/import"), "Employees", "nor from a file")
 	f.atOnce("chief", modules.Page, url.Values{"module": {"hr"}, "on": {"true"}})
 	require.Contains(t, flip(chief, "payroll", true), "was saved")
 

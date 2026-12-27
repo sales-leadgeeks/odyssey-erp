@@ -230,23 +230,6 @@ func (q *Queries) DeleteDocument(ctx context.Context, arg DeleteDocumentParams) 
 	return result.RowsAffected(), nil
 }
 
-const deleteDocumentLink = `-- name: DeleteDocumentLink :execrows
-DELETE FROM document_links WHERE id = $1 AND company_id = $2
-`
-
-type DeleteDocumentLinkParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
-}
-
-func (q *Queries) DeleteDocumentLink(ctx context.Context, arg DeleteDocumentLinkParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteDocumentLink, arg.ID, arg.CompanyID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteStorageBlob = `-- name: DeleteStorageBlob :exec
 DELETE FROM storage_blobs
 WHERE id = $1 AND company_id = $2
@@ -1046,43 +1029,6 @@ func (q *Queries) InsertDocumentCategory(ctx context.Context, arg InsertDocument
 		&i.CreatedBy,
 	)
 	return i, err
-}
-
-const insertDocumentLink = `-- name: InsertDocumentLink :one
-
-INSERT INTO document_links (company_id, document_version_id, target_module, target_id, target_company_id, link_type, description, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id
-`
-
-type InsertDocumentLinkParams struct {
-	CompanyID         int64       `json:"company_id"`
-	DocumentVersionID int64       `json:"document_version_id"`
-	TargetModule      string      `json:"target_module"`
-	TargetID          int64       `json:"target_id"`
-	TargetCompanyID   int64       `json:"target_company_id"`
-	LinkType          string      `json:"link_type"`
-	Description       pgtype.Text `json:"description"`
-	CreatedBy         int64       `json:"created_by"`
-}
-
-// =============================================================================
-// DOCUMENT LINKS
-// =============================================================================
-func (q *Queries) InsertDocumentLink(ctx context.Context, arg InsertDocumentLinkParams) (int64, error) {
-	row := q.db.QueryRow(ctx, insertDocumentLink,
-		arg.CompanyID,
-		arg.DocumentVersionID,
-		arg.TargetModule,
-		arg.TargetID,
-		arg.TargetCompanyID,
-		arg.LinkType,
-		arg.Description,
-		arg.CreatedBy,
-	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
 }
 
 const insertDocumentReviewStep = `-- name: InsertDocumentReviewStep :exec

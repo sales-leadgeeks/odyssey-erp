@@ -37,6 +37,18 @@ type ShopSettings interface {
 // SetShops adds them. It has to be called before the routes are registered.
 func (h *AdminHandler) SetShops(shops ShopSettings) { h.shops = shops }
 
+// MessageSettings is what a company has said about a connection through which messages go to phones, on its page.
+type MessageSettings interface {
+	// Show returns what the page shows. manages says that whoever looks may change it. typed is as for ShopSettings.
+	Show(ctx context.Context, companyID, connectionID int64, manages bool, typed url.Values) (any, error)
+	Save(ctx context.Context, companyID, actorID, connectionID int64, form url.Values) error
+	// Fetch asks the provider for the texts that it has approved.
+	Fetch(ctx context.Context, companyID, connectionID int64) error
+}
+
+// SetMessages adds them. It has to be called before the routes are registered.
+func (h *AdminHandler) SetMessages(messages MessageSettings) { h.messages = messages }
+
 // SetOperations adds the page of each connection, and the news that have stopped.
 func (h *AdminHandler) SetOperations(operations *Operations) { h.operations = operations }
 
@@ -52,6 +64,12 @@ func (h *AdminHandler) mountOperations(r chi.Router) {
 		edit.Post("/{id}/shop", h.saveShop)
 		edit.Post("/{id}/shop/resume", h.press("Dicoba lagi dalam beberapa menit / It is tried again within some minutes", "id", func(ctx context.Context, companyID, actorID, connectionID, _ int64) error {
 			return h.shops.Resume(ctx, companyID, actorID, connectionID)
+		}))
+	}
+	if h.messages != nil {
+		edit.Post("/{id}/messages", h.changeMessages("Disimpan / Saved", h.messages.Save))
+		edit.Post("/{id}/messages/templates", h.changeMessages("Daftar templat diambil / The list of templates was fetched", func(ctx context.Context, companyID, _, connectionID int64, _ url.Values) error {
+			return h.messages.Fetch(ctx, companyID, connectionID)
 		}))
 	}
 	edit.Post("/{id}/test", h.test)
@@ -109,6 +127,14 @@ func (h *AdminHandler) detail(w http.ResponseWriter, r *http.Request, status int
 			return
 		}
 	}
+	if entry.Type == MessagingType && h.messages != nil {
+		typed, _ := shown["Typed"].(url.Values)
+		if data["Messages"], err = h.messages.Show(r.Context(), who.CompanyID, found.Connection.ID, h.canManage(r), typed); err != nil {
+			h.logger.ErrorContext(r.Context(), "show how messages go out", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+	}
 	for name, value := range shown {
 		data[name] = value
 	}
@@ -118,6 +144,30 @@ func (h *AdminHandler) detail(w http.ResponseWriter, r *http.Request, status int
 	}
 	if err := h.templates.RenderStatus(w, "pages/integration.html", view.TemplateData{Title: found.Connection.Name, CSRFToken: shared.CSRFTokenFromContext(r.Context()), Flash: flash, CurrentPath: "/settings/integrations", Data: data}, status); err != nil {
 		h.logger.ErrorContext(r.Context(), "render a connection", slog.Any("error", err))
+	}
+}
+
+// changeMessages does something to a connection through which messages go out.
+func (h *AdminHandler) changeMessages(message string, do func(ctx context.Context, companyID, actorID, connectionID int64, form url.Values) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		who, _ := shared.IdentityFromContext(r.Context())
+		id := number(r, "id")
+		conn, err := h.operations.service.repo.GetConnection(r.Context(), who.CompanyID, id)
+		if entry, _ := LookupCatalog(conn.Provider); err == nil && entry.Type != MessagingType {
+			err = ErrNothingToDo
+		}
+		if err == nil {
+			err = do(r.Context(), who.CompanyID, who.UserID, id, r.PostForm)
+		}
+		if err != nil {
+			shown := map[string]any{}
+			if r.PostForm.Has("month_limit") {
+				shown["Typed"] = r.PostForm
+			}
+			h.refusedWith(w, r, err, shown)
+			return
+		}
+		h.done(w, r, "success", message)
 	}
 }
 

@@ -8,6 +8,25 @@
         <div class="page-header__actions"><a class="btn btn--secondary" href="/notices">Notifikasi Anda / Your notices</a> <a class="btn btn--secondary" href="/settings">Pengaturan / Settings</a></div>
     </header>
     <div class="page-content">
+        {{ with $d.Phone }}<section class="card mb-6" aria-labelledby="phone">
+            <h2 class="card__title" id="phone">WhatsApp</h2>
+            {{ if .Number }}<p class="mt-4"><span>Nomor Anda / Your number</span>: <strong data-verbatim>{{ .Number }}</strong></p>
+            {{ if .StoppedAt }}<div class="alert alert--warning mt-4"><div><p>Anda menulis STOP, jadi tidak ada yang dikirim ke sana. Yang hanya Anda pilih di sana datang lewat email. / You have written STOP, so nothing goes there. What you have chosen for there only comes by email.</p>
+                <form method="post" action="/settings/notices/number/restart" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Terima lagi, dengan kode baru / Get them again, with a new code</button></form></div></div>
+            {{ else }}<p class="text-muted">Pilih di bawah jenis yang dikirim ke sana. Pagi hari semuanya satu pesan. Balas STOP di WhatsApp untuk berhenti. / Choose below which kinds go there. In the morning all of them are one message. Reply STOP in WhatsApp to end it.</p>{{ end }}
+            {{ else if not .Pending }}<p class="text-muted">Terima kabar di telepon Anda. Nomor Anda hanya dipakai untuk itu, dan rekan Anda tidak melihatnya. / Get notices on your phone. Your number is used for nothing else, and your colleagues do not see it.</p>{{ end }}
+            <p class="text-muted">Judul dan isi singkat kabar terlihat di layar yang terkunci, kecuali Anda mengatur lain di telepon. / The title and a short text of a notice can be read on a locked screen, unless your phone is set otherwise.</p>
+            {{ if .Pending }}<p class="mt-4"><span>Kode dikirim ke / A code was sent to</span> <strong data-verbatim>{{ .Pending }}</strong>. <span>Berlaku sepuluh menit. / It is valid for ten minutes.</span></p>
+            <form method="post" action="/settings/notices/number/prove" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required aria-label="Kode / Code"><button type="submit" class="btn btn--primary btn--sm">Pastikan / Confirm</button></form>{{ end }}
+            {{ with .Trouble }}<div class="alert alert--warning mt-4"><span>{{ . }}</span></div>{{ end }}
+            {{ if .Companies }}{{ if .Number }}<details class="mt-4"><summary>Nomor lain / Another number</summary>{{ end }}
+            <form method="post" action="/settings/notices/number" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <label class="form-group"><span class="form-label">Nomor WhatsApp / WhatsApp number</span><input class="form-input" type="tel" name="number" autocomplete="tel" maxlength="30" placeholder="+62 812 3456 7890" required></label>
+                <label class="check"><input class="check__input" type="checkbox" name="agree" required> <span>Saya setuju menerima pesan WhatsApp di nomor ini dari / I agree to get WhatsApp messages at this number from</span></label> <span data-verbatim>{{ range $i, $name := .Companies }}{{ if $i }}, {{ end }}{{ $name }}{{ end }}</span>
+                <div class="mt-4"><button type="submit" class="btn btn--secondary">Kirim kode / Send a code</button></div>
+            </form>{{ if .Number }}</details>{{ end }}{{ end }}
+            {{ if or .Number .Pending }}<form method="post" action="/settings/notices/number/remove" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus nomor / Remove the number</button></form>{{ end }}
+        </section>{{ end }}
         <form method="post" action="/settings/notices"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
             {{ range $i, $group := $d.Groups }}<section class="card" aria-labelledby="group-{{ $i }}">
                 <h2 class="card__title" id="group-{{ $i }}">{{ $group.Name }}</h2>
@@ -16,6 +35,7 @@
                         {{ if .Always }}<span class="text-muted">Selalu, di aplikasi dan lewat email / Always, in the app and by email</span>{{ else }}<input type="hidden" name="kind" value="{{ .Type }}">
                         <label class="check"><input class="check__input" type="checkbox" name="in_app" value="{{ .Type }}" aria-labelledby="kind-{{ .Type }} app-{{ .Type }}"{{ if .InApp }} checked{{ end }}><span id="app-{{ .Type }}">Di aplikasi / In the app</span></label>
                         <label class="check"><input class="check__input" type="checkbox" name="email" value="{{ .Type }}" aria-labelledby="kind-{{ .Type }} email-{{ .Type }}"{{ if .Email }} checked{{ end }}><span id="email-{{ .Type }}">Email</span></label>{{ end }}
+                        {{ if .Phone }}<input type="hidden" name="phone" value="{{ .Type }}"><label class="check"><input class="check__input" type="checkbox" name="whatsapp" value="{{ .Type }}" aria-labelledby="kind-{{ .Type }} whatsapp-{{ .Type }}"{{ if .WhatsApp }} checked{{ end }}><span id="whatsapp-{{ .Type }}">WhatsApp</span></label>{{ end }}
                     </li>{{ end }}
                 </ul>
             </section>{{ end }}

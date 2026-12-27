@@ -22,6 +22,7 @@ type Who struct {
 	UserID, CompanyID int64
 	Shared            bool // may change what every company uses
 	Granted           []string
+	Hides             func(path string) bool // what the company has switched off; nil for nothing
 }
 
 func (w Who) may(permission string) bool { return slices.Contains(w.Granted, permission) }
@@ -47,6 +48,9 @@ func (k Kind) Columns(who Who) []importfile.Column { return k.columns(who) }
 
 // OpenTo says whether somebody may change these records.
 func (k Kind) OpenTo(who Who) bool {
+	if _, page, _ := strings.Cut(k.Route, " "); who.Hides != nil && who.Hides(page) {
+		return false
+	}
 	return !slices.ContainsFunc(k.Rights, func(right string) bool { return !who.may(right) })
 }
 

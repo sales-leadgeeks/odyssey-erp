@@ -71,10 +71,6 @@ func (notificationsPreferenceFake) UserEmail(context.Context, int64) (string, er
 	return "", nil
 }
 
-func (notificationsPreferenceFake) UserPhone(context.Context, int64) (string, error) {
-	return "", nil
-}
-
 type notificationsTestStore struct {
 	memoryStore *notificationsMemoryStore
 }

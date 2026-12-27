@@ -477,7 +477,7 @@ func TestSuppliersArePaidThroughAProvider(t *testing.T) {
 	require.Contains(t, page(proposer, "/finance/treasury/batches/new"), `value="150000"`)
 
 	// The schema goes back and forward again with payments in it, and the worker goes on.
-	for _, step := range []string{"000233_payment_bank_accounts.down", "000229_payment_results.down", "000229_payment_results.up", "000233_payment_bank_accounts.up"} {
+	for _, step := range []string{"000282_revalued_cents.down", "000233_payment_bank_accounts.down", "000229_payment_results.down", "000229_payment_results.up", "000233_payment_bank_accounts.up", "000282_revalued_cents.up"} {
 		migration, err := os.ReadFile("../../migrations/" + step + ".sql")
 		require.NoError(t, err)
 		w.exec(string(migration))

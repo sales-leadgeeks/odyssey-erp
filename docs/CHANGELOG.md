@@ -22,6 +22,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   automatic work stop, and the data stays. What is open keeps a module on, such as goods on hold (`full` and
   `v0.11-finance`, migration `000298`). Every company uses everything until then: rows that somebody put into
   `company_module_features` by hand are set to in use, as nothing has read them so far.
+- Files can be attached to invoices, purchase and sales orders, goods receipts, delivery orders, manual journals, fixed
+  assets and expense claims. Whoever may see the record opens them, and whoever may change it attaches and removes, without
+  a right in the library (`full` and `v0.11-finance`, migration `000296`, see
+  [Documents](guides/documents.md#files-attached-to-business-records)).
 - A manual journal can have more than two lines, keeps what was typed when it cannot be posted, and shows accounts, month
   and person by name. The month of the books follows from its date. In `full` and `v0.11-finance` a journal can repeat
   every month: it waits to be checked and posted (migration `000295`, see [Accounting](guides/accounting.md)).
@@ -303,6 +307,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Give `master.import` to the roles that should bring master data from files, besides the rights of the forms. The administrator
   role gets it with migration `000285`; until now it opened nothing.
 
+- WhatsApp (`full` only): messages that an earlier release had waiting are closed, as Meta takes no free text, and what it had
+  stored of messages is emptied. A preference for WhatsApp that is in the database already has no effect until its owner confirms
+  their number; until then such notices come by email. The secret needs `business_account_id` as well. Migration `000292`.
+
 ### Fixed
 
 - `/accounting/opening` takes over the balances of the old books: the trial balance, open invoices of both sides, stock by lot and
@@ -316,6 +324,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - The chart of accounts, units, categories, products, customers, suppliers and employees come from CSV or XLSX files, with a
   template for each. A preview says for every row what it would do; a file is taken over as a whole or not at all, and only as it
   was looked at. Not part of `v0.10-core`. See [Starting a company](guides/starting-a-company.md#master-data-from-files).
+- Notices by WhatsApp: a company switches it on with templates that Meta has approved, people confirm their number with a code
+  and choose what goes there, and the page of the connection shows what was delivered, read or failed. What does not arrive comes
+  by email, once; a message without an answer is not sent again; STOP is kept for the number. Cash, personnel, passwords and
+  emergency access stay off phones until the company chooses a template for them. Not tried against a real account yet. See
+  [Notices by WhatsApp](guides/whatsapp.md).
 - People put reports together themselves: sales by customer and product, purchases, lead time of suppliers, stock turnover
   and stock that does not move, ageing, ledger, budget, production and headcount, with columns, filters and a period of
   their choice, on the page and as CSV or XLSX. Reports are saved with their versions, shared with the company, and put

@@ -259,6 +259,9 @@ func RecordsOfPaths() map[string]string { return maps.Clone(pathRecords) }
 var otherPaths = map[string]string{
 	"/accounting/journals/{id}":                         "an entry carries its company on its lines and accounts; journals.Service checks them",
 	"/accounting/opening/parts/{part}":                  "a word; the rows are those of the opening of the active company",
+	"/files/{kind}":                                     "a word",
+	"/files/{kind}/{id}":                                "the table depends on the word before; attachments finds the record in the active company",
+	"/files/{kind}/{id}/{file}":                         "attachments takes only a file of the record before it",
 	"/access/templates/{key}":                           "a word: templates are part of the program",
 	"/approvals/{id}":                                   "belongs to its approver, who may decide for several companies from one list; approvals checks the assignment",
 	"/api/notifications/{id}":                           "belongs to its recipient",
@@ -375,6 +378,9 @@ var recordForms = []recordForm{
 		"trip_id":           ownedBy("trips"),
 		"vehicle_id":        ownedBy("vehicles"),
 		"warehouse_id":      ownerOfWarehouse,
+	}},
+	{"/files", []string{"attachments"}, map[string]string{
+		"classification_id": ownedBy("document_classifications"),
 	}},
 	{"/documents", []string{"documents/http"}, map[string]string{
 		"category_id":       ownedBy("document_categories"),

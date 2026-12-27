@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/access"
@@ -26,6 +25,7 @@ import (
 	apihttp "github.com/odyssey-erp/odyssey-erp/internal/api"
 	"github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/attachments"
 	audithttp "github.com/odyssey-erp/odyssey-erp/internal/audit/http"
 	auth "github.com/odyssey-erp/odyssey-erp/internal/auth"
 	boardpackhttp "github.com/odyssey-erp/odyssey-erp/internal/boardpack/http"
@@ -170,6 +170,7 @@ type RouterParams struct {
 	ProjectsHandler        *projects.Handler
 	MRPHandler             *mrp.Handler
 	DocumentsHandler       *documentshttp.Handler
+	Attachments            *attachments.Handler // of business records; not in v0.10-core
 	CMMSHandler            *cmmshttp.Handler
 	QMSHandler             *qmshttp.Handler
 	ConnectorsHandler      *connectors.WebhookHandler
@@ -353,7 +354,7 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Use(mw)
 	}
 
-	r.Use(chimw.Logger)
+	r.Use(accessLog)
 	r.Use(refuseUnreadable)
 	r.Use(arrive(params.SessionManager))
 	r.Use(activeUserMiddleware(poolUserActiveLookup(params.Pool), params.SingleSignOn, params.SessionManager, params.Logger))
@@ -382,6 +383,9 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Use(params.Modules.Gate(params.Logger))
 	}
 	r.Use(menuViewer(params.RBACMiddleware, coreScoped, params.Logger))
+	if params.Attachments != nil {
+		r.Use(params.Attachments.OnPages)
+	}
 	useCoreScope := func(router chi.Router, permissions ...string) {
 		if coreScoped && !viewFirst {
 			router.Use(rbac.ScopedRoute)
@@ -1012,6 +1016,9 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.MRPHandler != nil {
 		r.Route("/mrp", companyScoped(params.MRPHandler.MountRoutes))
+	}
+	if params.Attachments != nil {
+		r.Route("/files", companyScoped(params.Attachments.MountRoutes))
 	}
 	if params.DocumentsHandler != nil {
 		r.Route("/documents", companyScoped(func(r chi.Router) {

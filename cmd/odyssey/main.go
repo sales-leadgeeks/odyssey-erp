@@ -38,6 +38,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	approvalengine "github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/attachments"
 	"github.com/odyssey-erp/odyssey-erp/internal/audit"
 	audithttp "github.com/odyssey-erp/odyssey-erp/internal/audit/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/auth"
@@ -104,6 +105,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/imports"
+	"github.com/odyssey-erp/odyssey-erp/internal/messaging"
 	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
@@ -501,7 +503,13 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
-	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: jobClient}, connectorsService).LinkTo(cfg.AppBaseURL)
+	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: jobClient}, nil).LinkTo(cfg.AppBaseURL)
+	noticeChoices := notifications.NewChoices(dbpool, logger, templates, csrfManager, rbacMiddleware, releaseProfile.Offers)
+	if releaseProfile == app.ReleaseProfileFull { // the others have no address to which a provider sends its news
+		notificationDispatcher.SetMessaging(messaging.NewSender(dbpool, cfg.AppBaseURL))
+		connectorsAdminHandler.SetMessages(messaging.NewSettings(dbpool, connectorsService, cfg.AppBaseURL))
+		noticeChoices.SetPhones(messaging.NewPeople(dbpool, cfg.AppBaseURL, jobClient.EnqueueConnectorSweep, logger))
+	}
 	forecastService.WarnWith(forecasting.Notices(dbpool, notificationDispatcher))
 	if singleSignOn != nil {
 		rules := singleSignOn.Rules()
@@ -832,6 +840,11 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	})
 	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, nil)
 
+	var recordFiles *attachments.Handler
+	if releaseProfile.Offers("GET /files/{kind}/{id}") {
+		recordFiles = attachments.NewHandler(logger, dbpool, documentsService, templates, csrfManager, rbacMiddleware)
+	}
+
 	cmmsRepo := cmms.NewRepository(dbpool)
 	cmmsService := cmms.NewService(cmmsRepo)
 	if releaseProfile != app.ReleaseProfileV010Core {
@@ -924,7 +937,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		DashboardHandler:       dashboardHandler,
 		SearchHandler:          search.NewHandler(logger, search.NewService(dbpool), rbacMiddleware),
 		NotificationHandler:    notificationHandler,
-		NoticeChoices:          notifications.NewChoices(dbpool, logger, templates, csrfManager, rbacMiddleware, releaseProfile.Offers),
+		NoticeChoices:          noticeChoices,
 		NotificationDispatcher: notificationDispatcher,
 		ApprovalsHandler:       approvalsHandler,
 		SignIn:                 signInChecker,
@@ -949,6 +962,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		ProjectsHandler:        projectsHandler,
 		MRPHandler:             mrpHandler,
 		DocumentsHandler:       documentsHandler,
+		Attachments:            recordFiles,
 		CMMSHandler:            cmmsHandler,
 		QMSHandler:             qmsHandler,
 		ConnectorsHandler:      connectorsHandler,

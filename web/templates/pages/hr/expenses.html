@@ -63,6 +63,7 @@
                             <td>{{ template "partials/ui/status_badge.html" .Status }}{{ with .PaidOn }}<div><small>Dibayar / Paid</small> <small>{{ formatDatePtr . }}</small></div>{{ end }}{{ with .SettledNote }}<div data-verbatim><small>{{ . }}</small></div>{{ end }}</td>
                             <td>{{ if .ApplyError }}<small>{{ .ApplyError }}</small>{{ else }}<span class="text-muted">–</span>{{ end }}</td>
                             <td class="table__actions">
+                                {{ if pathAllowed "GET /files/{kind}/{id}" }}<a href="/files/expense-claim/{{ .ID }}">Berkas / Files</a>{{ end }}
                                 {{ if and (eq .Status "PENDING") .ApprovalRequestID }}
                                 <form method="post" action="/hr/expenses/{{ .ID }}/retry">
                                     <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">

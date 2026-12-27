@@ -17,7 +17,7 @@
                 <tbody>{{ range $books.Post }}<tr>
                     <td><input class="checkbox-input" type="checkbox" form="settle" name="claim" value="{{ .ID }}" aria-label="Pilih / Choose"></td>
                     <td data-verbatim>{{ .Employee }} · {{ .Number }}</td><td>{{ formatDatePtr .ClaimDate }}</td><td data-verbatim>{{ .Category }}{{ with .About }} · {{ . }}{{ end }}</td>
-                    <td>{{ if and .DocumentID $.Data.SeesReceipts }}<a href="/documents/library/{{ .DocumentID }}">Lihat / View</a>{{ else }}—{{ end }}</td><td class="text-right">{{ formatCurrency .Currency .Amount }}</td>
+                    <td>{{ if and .DocumentID $.Data.SeesReceipts }}<a href="/documents/library/{{ .DocumentID }}">Lihat / View</a>{{ else }}—{{ end }}{{ if pathAllowed "GET /files/{kind}/{id}" }}<br><a href="/files/expense-claim/{{ .ID }}">Berkas / Files</a>{{ end }}</td><td class="text-right">{{ formatCurrency .Currency .Amount }}</td>
                     <td>{{ if .Own }}Klaim Anda sendiri / Your own claim{{ else }}<form method="post" action="/hr/expenses/{{ .ID }}/post" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
                         <select class="form-select" name="account_id" required aria-label="Akun biaya / Expense account"><option value="">—</option>{{ $account := .AccountID }}{{ range $books.Accounts }}<option value="{{ .ID }}"{{ if eq .ID $account }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
                         <input class="form-input" type="date" name="day" value="{{ $today }}" max="{{ $today }}" required aria-label="Hari pencatatan / Posting day"><button type="submit" class="btn btn--primary btn--sm">Catat / Post</button></form>{{ end }}</td>

@@ -153,8 +153,17 @@ func plainFormat(format string) bool {
 	return format == "" || format == "@" || strings.EqualFold(format, "general")
 }
 
+// tiny says whether a number is as good as zero. No spreadsheet stores one below 1e-308, and all the digits of 1e-1000000 take
+// minutes to write out.
+func tiny(value string) bool { return hundredsBelow.MatchString(value) }
+
+var hundredsBelow = regexp.MustCompile(`[eE]-0*[1-9][0-9]{2,}$`)
+
 // shortened writes a number as a cell without a format shows it, if that does not show all of it: 1.23457E+14.
 func shortened(value string) string {
+	if tiny(value) {
+		return "0"
+	}
 	exact, _, err := big.ParseFloat(value, 10, 64, big.ToNearestEven)
 	if err != nil {
 		return value
@@ -168,6 +177,9 @@ func shortened(value string) string {
 
 // inDigits writes a number of a spreadsheet out. It counts in fifteen digits, and stores 0.1+0.2 as 0.30000000000000004.
 func inDigits(stored string) (string, bool) {
+	if tiny(stored) {
+		return "0", true
+	}
 	exact, _, err := big.ParseFloat(stored, 10, 64, big.ToNearestEven)
 	if err != nil || exact.IsInf() || new(big.Float).Abs(exact).Cmp(big.NewFloat(1e15)) >= 0 {
 		return "", false

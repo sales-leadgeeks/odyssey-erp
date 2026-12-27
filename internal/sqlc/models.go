@@ -2383,6 +2383,9 @@ type DocumentLink struct {
 	Description       pgtype.Text        `json:"description"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	CreatedBy         int64              `json:"created_by"`
+	RemovedAt         pgtype.Timestamptz `json:"removed_at"`
+	RemovedBy         pgtype.Int8        `json:"removed_by"`
+	RemovedReason     string             `json:"removed_reason"`
 }
 
 type DocumentNumberingRule struct {
@@ -3874,6 +3877,39 @@ type MarketplaceStock struct {
 	Trouble       string             `json:"trouble"`
 }
 
+type MessageChoice struct {
+	ConnectionID int64  `json:"connection_id"`
+	CompanyID    int64  `json:"company_id"`
+	Kind         string `json:"kind"`
+	Template     string `json:"template"`
+	Language     string `json:"language"`
+}
+
+type MessageTemplate struct {
+	ConnectionID int64              `json:"connection_id"`
+	CompanyID    int64              `json:"company_id"`
+	Name         string             `json:"name"`
+	Language     string             `json:"language"`
+	Status       string             `json:"status"`
+	Content      []byte             `json:"content"`
+	SeenAt       pgtype.Timestamptz `json:"seen_at"`
+}
+
+type MessagingSetting struct {
+	ConnectionID     int64              `json:"connection_id"`
+	CompanyID        int64              `json:"company_id"`
+	SwitchedOn       bool               `json:"switched_on"`
+	MonthLimit       int32              `json:"month_limit"`
+	AddressCheckedAt pgtype.Timestamptz `json:"address_checked_at"`
+	NewsAt           pgtype.Timestamptz `json:"news_at"`
+	AskedAt          pgtype.Timestamptz `json:"asked_at"`
+	Trouble          string             `json:"trouble"`
+	NumberShown      string             `json:"number_shown"`
+	NumberName       string             `json:"number_name"`
+	NumberQuality    string             `json:"number_quality"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
 type MeterReading struct {
 	ID          int64              `json:"id"`
 	AssetID     int64              `json:"asset_id"`
@@ -4588,6 +4624,15 @@ type NotificationPreference struct {
 	WhatsappEnabled  bool               `json:"whatsapp_enabled"`
 }
 
+type NumberConsent struct {
+	ID          int64              `json:"id"`
+	UserID      pgtype.Int8        `json:"user_id"`
+	NumberShown string             `json:"number_shown"`
+	Given       bool               `json:"given"`
+	How         string             `json:"how"`
+	At          pgtype.Timestamptz `json:"at"`
+}
+
 type OpeningAccount struct {
 	ID        int64          `json:"id"`
 	OpeningID int64          `json:"opening_id"`
@@ -5187,6 +5232,34 @@ type Permission struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+}
+
+type PhoneMessage struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	ConnectionID int64              `json:"connection_id"`
+	Kind         string             `json:"kind"`
+	UserID       pgtype.Int8        `json:"user_id"`
+	DedupeKey    string             `json:"dedupe_key"`
+	NumberShown  string             `json:"number_shown"`
+	NumberHash   string             `json:"number_hash"`
+	Template     string             `json:"template"`
+	Language     string             `json:"language"`
+	CommandID    pgtype.Int8        `json:"command_id"`
+	ProviderID   pgtype.Text        `json:"provider_id"`
+	State        string             `json:"state"`
+	Reason       string             `json:"reason"`
+	Code         int32              `json:"code"`
+	Said         string             `json:"said"`
+	Category     string             `json:"category"`
+	Billed       pgtype.Bool        `json:"billed"`
+	Instead      []byte             `json:"instead"`
+	MailedAt     pgtype.Timestamptz `json:"mailed_at"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	SentAt       pgtype.Timestamptz `json:"sent_at"`
+	DeliveredAt  pgtype.Timestamptz `json:"delivered_at"`
+	ReadAt       pgtype.Timestamptz `json:"read_at"`
+	FailedAt     pgtype.Timestamptz `json:"failed_at"`
 }
 
 type PlanningHorizon struct {
@@ -6466,6 +6539,13 @@ type StatementImportRun struct {
 	BankStatementID pgtype.Int8        `json:"bank_statement_id"`
 }
 
+type StoppedNumber struct {
+	NumberHash string             `json:"number_hash"`
+	CompanyID  int64              `json:"company_id"`
+	StoppedAt  pgtype.Timestamptz `json:"stopped_at"`
+	CodesAt    pgtype.Timestamptz `json:"codes_at"`
+}
+
 type StorageBlob struct {
 	ID                  int64              `json:"id"`
 	CompanyID           int64              `json:"company_id"`
@@ -7154,6 +7234,18 @@ type UserIdentity struct {
 	SignedOutAt     pgtype.Timestamptz `json:"signed_out_at"`
 	ProviderSession pgtype.Text        `json:"provider_session"`
 	ConnectionID    pgtype.Int8        `json:"connection_id"`
+}
+
+type UserNumber struct {
+	UserID      int64              `json:"user_id"`
+	Number      pgtype.Text        `json:"number"`
+	ProvedAt    pgtype.Timestamptz `json:"proved_at"`
+	ProvedAfter pgtype.Timestamptz `json:"proved_after"`
+	Pending     pgtype.Text        `json:"pending"`
+	CodeHash    string             `json:"code_hash"`
+	CodeUntil   pgtype.Timestamptz `json:"code_until"`
+	CodeTries   int32              `json:"code_tries"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type UserRecoveryCode struct {

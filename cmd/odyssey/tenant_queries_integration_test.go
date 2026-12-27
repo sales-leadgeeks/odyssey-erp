@@ -466,7 +466,6 @@ func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 		job       = `INSERT INTO doc_ocr_jobs(company_id, document_version_id, blob_id, status) SELECT company_id, id, blob_id, 'PENDING' FROM document_versions LIMIT 1`
 		session   = `INSERT INTO doc_collaboration_sessions(company_id, document_version_id, session_token, host_user_id, expires_at) SELECT company_id, id, 'suite', 1, NOW() FROM document_versions LIMIT 1`
 		challenge = `INSERT INTO document_signature_challenges(challenge_id, company_id, document_version_id, signer_id, meaning, policy_version, expiry) SELECT gen_random_uuid(), company_id, id, 1, 'suite', 1, NOW() FROM document_versions LIMIT 1`
-		link      = `INSERT INTO document_links(company_id, document_version_id, target_module, target_id, target_company_id, link_type, created_by) SELECT company_id, id, 'SUITE', 1, company_id, 'REFERENCE', 1 FROM document_versions LIMIT 1`
 	)
 	return []ownedLookup{
 		{name: "document classification", table: "document_classifications", call: found(r.GetClassification)},
@@ -502,7 +501,6 @@ func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 			return err
 		}},
 		{name: "blob", table: "storage_blobs", call: found(r.GetBlob)},
-		{name: "document link", table: "document_links", insert: link, changes: true, call: r.DeleteLink},
 		{name: "review step", table: "document_review_steps", insert: step, call: found(r.GetReviewStep)},
 		{name: "review step status", table: "document_review_steps", insert: step, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateReviewStepStatus(ctx, company, id, "APPROVED", 1)

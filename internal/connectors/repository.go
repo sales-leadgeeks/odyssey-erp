@@ -132,16 +132,9 @@ func (r *PGRepository) GetPaymentIntentByProviderReference(ctx context.Context, 
 	return mapPaymentIntent(row), nil
 }
 
-// ConnectionForUser returns a connection to a provider that is not disabled, of a company
-// in which a user works.
-func (r *PGRepository) ConnectionForUser(ctx context.Context, userID int64, provider string) (companyID, connectionID int64, err error) {
-	err = r.pool.QueryRow(ctx, `
-		SELECT c.company_id, c.id FROM connector_connections c
-		WHERE c.provider = $2 AND c.status <> 'disabled' AND EXISTS (
-			SELECT 1 FROM rbac_user_role_assignments a
-			WHERE a.user_id = $1 AND a.company_id = c.company_id AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()))
-		ORDER BY c.company_id, c.id LIMIT 1`, userID, provider).Scan(&companyID, &connectionID)
-	return companyID, connectionID, err
+// AddressChecked implements AddressNotes.
+func (r *PGRepository) AddressChecked(ctx context.Context, conn Connection) error {
+	return r.queries.MessageAddressChecked(ctx, sqlc.MessageAddressCheckedParams{ConnectionID: conn.ID, CompanyID: conn.CompanyID})
 }
 
 // PaymentsOf implements PaymentIntentRepository.
