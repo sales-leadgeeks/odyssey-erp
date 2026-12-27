@@ -28,9 +28,9 @@ var table = mdshared.Table{
 
 var (
 	errCodeTaken  = errors.New("accounts: code is taken")
-	errTypeInUse  = errors.New("accounts: type of a posted account")
-	errMappedOnly = errors.New("accounts: account receives automatic postings")
-	errParent     = errors.New("accounts: parent cannot be used")
+	ErrTypeInUse  = errors.New("accounts: type of a posted account")
+	ErrMappedOnly = errors.New("accounts: account receives automatic postings")
+	ErrParent     = errors.New("accounts: parent cannot be used")
 	errIncomplete = errors.New("accounts: code, name and type are required")
 )
 
@@ -39,9 +39,9 @@ var accountTypes = []AccountType{AccountTypeAsset, AccountTypeLiability, Account
 func init() {
 	for err, message := range map[error]string{
 		errCodeTaken:  "Kode akun sudah dipakai / The account code is already used",
-		errTypeInUse:  "Tipe akun yang sudah memiliki jurnal tidak dapat diubah / The type of an account with journal entries cannot change",
-		errMappedOnly: "Akun ini menerima posting otomatis; ubah pemetaannya dahulu / The account receives automatic postings; change the mapping first",
-		errParent:     "Akun induk harus bertipe sama dan bukan turunan akun ini / The parent must have the same type and not be below this account",
+		ErrTypeInUse:  "Tipe akun yang sudah memiliki jurnal tidak dapat diubah / The type of an account with journal entries cannot change",
+		ErrMappedOnly: "Akun ini menerima posting otomatis; ubah pemetaannya dahulu / The account receives automatic postings; change the mapping first",
+		ErrParent:     "Akun induk harus bertipe sama dan bukan turunan akun ini / The parent must have the same type and not be below this account",
 		errIncomplete: "Kode, nama, dan tipe wajib diisi / Code, name and type are required",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -172,11 +172,19 @@ func (h *Handler) done(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/accounting/coa", http.StatusSeeOther)
 }
 
+// Validate says what is wrong with an account by itself, wherever it comes from.
+func Validate(a Account) error {
+	if a.Code == "" || a.Name == "" || len(a.Code) > 20 || len(a.Name) > 120 || !slices.Contains(accountTypes, a.Type) {
+		return errIncomplete
+	}
+	return nil
+}
+
 // save inserts a new account or changes an existing one, with its audit row.
 func (h *Handler) save(r *http.Request, a *Account, owner *int64) error {
 	ctx := r.Context()
-	if a.Code == "" || a.Name == "" || len(a.Code) > 20 || len(a.Name) > 120 || !slices.Contains(accountTypes, a.Type) {
-		return errIncomplete
+	if err := Validate(*a); err != nil {
+		return err
 	}
 	err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
 		if err := checkParent(ctx, tx, *a); err != nil {
@@ -198,10 +206,10 @@ func (h *Handler) save(r *http.Request, a *Account, owner *int64) error {
 				return err
 			}
 			if kind != a.Type && posted {
-				return errTypeInUse
+				return ErrTypeInUse
 			}
 			if mapped && !a.IsActive {
-				return errMappedOnly
+				return ErrMappedOnly
 			}
 			if _, err := tx.Exec(ctx, `UPDATE accounts SET code=$2,name=$3,type=$4,parent_id=$5,is_active=$6,updated_at=NOW() WHERE id=$1`, a.ID, a.Code, a.Name, a.Type, a.ParentID, a.IsActive); err != nil {
 				return err
@@ -229,7 +237,7 @@ func checkParent(ctx context.Context, tx pgx.Tx, a Account) error {
 		return nil
 	}
 	if err := mdshared.Find(ctx, tx, table, *a.ParentID, false); errors.Is(err, mdshared.ErrNotFound) {
-		return errParent
+		return ErrParent
 	} else if err != nil {
 		return err
 	}
@@ -239,7 +247,7 @@ func checkParent(ctx context.Context, tx pgx.Tx, a Account) error {
 			UNION SELECT p.id, p.parent_id, p.type FROM accounts p JOIN up ON p.id=up.parent_id)
 		SELECT (SELECT type FROM accounts WHERE id=$1) = $2::account_type AND NOT EXISTS (SELECT 1 FROM up WHERE id=$3)`, *a.ParentID, a.Type, a.ID).Scan(&fits)
 	if err == nil && !fits {
-		return errParent
+		return ErrParent
 	}
 	return err
 }

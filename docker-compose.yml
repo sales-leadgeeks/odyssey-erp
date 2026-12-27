@@ -40,6 +40,7 @@ services:
     env_file:
       - .env.example
     environment:
+      WORKER_SYSTEM_USER_ID: ${WORKER_SYSTEM_USER_ID:-1} # as for the worker; /getting-started looks at it
       PG_DSN: postgres://odyssey:odyssey@postgres:5432/odyssey?sslmode=disable
       REDIS_ADDR: redis:6379
       GOTENBERG_URL: http://gotenberg:3000

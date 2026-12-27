@@ -73,3 +73,14 @@ var Postings = []Posting{
 	{"FX", "fx.revaluation.gain", "Kurs / Exchange rates", "Laba revaluasi / Revaluation gain", gain},
 	{"FX", "fx.revaluation.loss", "Kurs / Exchange rates", "Rugi revaluasi / Revaluation loss", gain},
 }
+
+// first are the postings of nearly every company: it sells, buys, is paid and pays, and has stock. The others are needed by
+// those who use a till, produce, or trade in other currencies.
+var first = map[string]bool{
+	"ar.invoice.ar": true, "ar.invoice.revenue": true, "ar.invoice.tax": true, "ar.payment.cash": true, "ar.payment.ar": true,
+	"grn.inventory": true, "grn.grir": true, "ap.invoice.ap": true, "ap.invoice.expense": true, "ap.invoice.tax_input": true, "ap.payment.ap": true, "ap.payment.cash": true,
+	"inventory.adjustment.inventory": true, "inventory.adjustment.gain": true, "inventory.adjustment.loss": true,
+}
+
+// First says whether nearly every company needs an account for it.
+func (p Posting) First() bool { return first[p.Key] }

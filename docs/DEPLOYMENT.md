@@ -184,6 +184,9 @@ unset, or when it does not name an existing user with `is_active = TRUE` (one
 leaving it empty; an empty value fails configuration loading for both
 processes.
 
+Give the web process the same value: `/getting-started` can only see its own
+environment, and otherwise says that the account of the worker is missing.
+
 Create the user once per database before the first worker restart of a
 release that contains this check, then put its id in the environment file:
 
@@ -401,13 +404,15 @@ PG_DSN=... BOOTSTRAP_ADMIN_EMAIL=person@example.com BOOTSTRAP_ADMIN_PASSWORD=...
 
 The password has at least 12 characters; put it into the environment from a file or a prompt, not into the history of the shell.
 `BOOTSTRAP_COMPANY_CURRENCY` is the currency of the books, `IDR` if it is left out; it cannot be changed later. Then sign in and,
-in this order, with `RELEASE_PROFILE=v0.11-finance` or `full`:
+in this order, with `RELEASE_PROFILE=v0.11-finance` or `full`; `/getting-started` shows what is left:
 
 1. `/accounting/coa`: the chart of accounts, with the names and numbers that your accountant uses.
 2. `/accounting/account-mappings`: which of them automatic journals use. What has no account yet is refused with a sentence.
 3. `/accounting/periods`: the months in which you book. `/tax/settings` and `/masterdata/taxes`: the rates that apply to you. None
    is assumed.
 4. `/masterdata/branches`, `/masterdata/warehouses`, `/masterdata/units`, then products, customers and suppliers.
+   `/masterdata/import` takes accounts, units, products, customers, suppliers and employees from files; see
+   [Starting a company](guides/starting-a-company.md).
 5. `/users/new` for the people, with roles made at `/access/templates`. Set `WORKER_SYSTEM_USER_ID` to an account that nobody uses.
 
 `v0.10-core` has no pages for steps 1 to 3 and for the templates: set such an installation up with `v0.11-finance`, which serves

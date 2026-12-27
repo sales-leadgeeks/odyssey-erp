@@ -24,9 +24,11 @@ var (
 	errEffectiveDateRequired = errors.New("hr: effective date required")
 )
 
+// PTKPCodes are the kinds of tax-free income of an employee.
+var PTKPCodes = []string{"TK/0", "TK/1", "TK/2", "TK/3", "K/0", "K/1", "K/2", "K/3"}
+
 var (
 	employmentTypes = []string{EmploymentPermanent, EmploymentContract, EmploymentProbation, EmploymentIntern}
-	ptkpCodes       = []string{"TK/0", "TK/1", "TK/2", "TK/3", "K/0", "K/1", "K/2", "K/3"}
 	detailTabs      = map[string]bool{"profile": true, "contacts": true, "job": true, "compensation": true, "assets": true}
 )
 
@@ -267,7 +269,7 @@ func (h *Handler) detailData(r *http.Request, companyID int64, perms accessFlags
 		"CanSeeCompensation":   canSeeCompensation,
 		"CanAdminCompensation": perms.compensationAdmin && h.compensation != nil,
 		"EmploymentTypes":      employmentTypes,
-		"PTKPCodes":            ptkpCodes,
+		"PTKPCodes":            PTKPCodes,
 		"Genders":              []string{"MALE", "FEMALE", "OTHER"},
 		"MaritalStatuses":      []string{"SINGLE", "MARRIED", "DIVORCED", "WIDOWED"},
 		"Statuses":             []string{StatusActive, StatusInactive},

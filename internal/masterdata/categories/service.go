@@ -27,7 +27,7 @@ func (s *Service) Get(ctx context.Context, companyID, id int64) (Category, error
 }
 
 func (s *Service) Create(ctx context.Context, category Category) (Category, error) {
-	if err := s.validate(category); err != nil {
+	if err := Validate(category); err != nil {
 		return Category{}, err
 	}
 	return s.repo.Create(ctx, category)
@@ -37,7 +37,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, category Cate
 	if id <= 0 {
 		return errors.New("invalid category ID")
 	}
-	if err := s.validate(category); err != nil {
+	if err := Validate(category); err != nil {
 		return err
 	}
 	return s.repo.Update(ctx, companyID, id, category)

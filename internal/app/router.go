@@ -47,6 +47,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/reversals"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
+	"github.com/odyssey-erp/odyssey-erp/internal/gettingstarted"
 	hrattendance "github.com/odyssey-erp/odyssey-erp/internal/hr/attendance"
 	hrchecklists "github.com/odyssey-erp/odyssey-erp/internal/hr/checklists"
 	hremployees "github.com/odyssey-erp/odyssey-erp/internal/hr/employees"
@@ -62,6 +63,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/imports"
 	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
@@ -118,6 +120,8 @@ type RouterParams struct {
 	SalesHandler       *sales.Handler
 	ShopOrders         *marketplace.Pages // nil where shops are not served
 	MasterDataHandler  *masterdata.Handler
+	ImportPages        *imports.Pages
+	GettingStarted     *gettingstarted.Pages
 	APHandler          *ap.Handler
 	Pool               *pgxpool.Pool
 	RBACMiddleware     rbac.Middleware
@@ -492,12 +496,17 @@ func NewRouter(params RouterParams) http.Handler {
 		if params.Config != nil {
 			appEnv = params.Config.AppEnv
 		}
+		left := 0
+		if params.GettingStarted != nil {
+			left = params.GettingStarted.Left(r)
+		}
 		data := view.TemplateData{
 			Title:     "Odyssey ERP",
 			CSRFToken: csrfToken,
 			Flash:     flash,
 			Data: map[string]any{
 				"AppEnv":            appEnv,
+				"SetupLeft":         left,
 				"NoCompanyAssigned": params.Pool != nil && sess.Get("company_id") == "",
 			},
 		}
@@ -962,6 +971,15 @@ func NewRouter(params RouterParams) http.Handler {
 			if params.ShopOrders != nil {
 				r.Route("/shop-orders", params.ShopOrders.MountRoutes)
 			}
+		}))
+	}
+	if params.GettingStarted != nil {
+		r.Route(gettingstarted.Path, companyScoped(params.GettingStarted.MountRoutes))
+	}
+	if params.ImportPages != nil {
+		r.Route(imports.Path, companyScoped(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles))
+			params.ImportPages.MountRoutes(r)
 		}))
 	}
 	if params.MasterDataHandler != nil {

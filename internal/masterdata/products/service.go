@@ -28,7 +28,7 @@ func (s *Service) Get(ctx context.Context, id int64) (Product, error) {
 
 func (s *Service) Create(ctx context.Context, product Product) (Product, error) {
 	product.normalizeInventorySettings()
-	if err := s.validate(product); err != nil {
+	if err := Validate(product); err != nil {
 		return Product{}, err
 	}
 	return s.repo.Create(ctx, product)
@@ -39,7 +39,7 @@ func (s *Service) Update(ctx context.Context, id int64, product Product) error {
 		return errors.New("invalid product ID")
 	}
 	product.normalizeInventorySettings()
-	if err := s.validate(product); err != nil {
+	if err := Validate(product); err != nil {
 		return err
 	}
 	return s.repo.Update(ctx, id, product)

@@ -9,13 +9,11 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	"golang.org/x/text/encoding/charmap"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/banks"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
+	"github.com/odyssey-erp/odyssey-erp/internal/importfile"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -57,38 +55,15 @@ func (e *StatementError) add(line int, indonesian, english string) {
 // persisting anything. Feed adapters use this same parser as manual imports so
 // automated transport cannot introduce a second amount/date interpretation.
 func ParseStatement(filename string, content []byte, currency string) ([]NormalizedStatementEntry, error) {
-	if bytes.ContainsRune(content, 0) {
-		return nil, refuseFile("Berkas ini bukan teks biasa; simpan sebagai CSV UTF-8 / This file is not plain text; save it as CSV UTF-8")
-	}
-	if !utf8.Valid(content) {
-		if hasUTF8(content) {
-			return nil, refuseFile("Berkas ini berisi karakter yang rusak; simpan lagi sebagai CSV UTF-8 / This file has broken characters; save it again as CSV UTF-8")
-		}
-		// Older programs of Windows write Western text in one byte per character.
-		decoded, err := charmap.Windows1252.NewDecoder().Bytes(content)
-		if err != nil {
-			return nil, refuseFile("Berkas ini tidak dapat dibaca; simpan sebagai CSV UTF-8 / This file cannot be read; save it as CSV UTF-8")
-		}
-		content = decoded
+	content, err := importfile.Decode(content)
+	if err != nil {
+		return nil, &StatementError{Problems: importfile.Problems(err)}
 	}
 	name := strings.ToLower(filename)
 	if strings.HasSuffix(name, ".ofx") || strings.HasSuffix(name, ".qfx") {
 		return parseOFX(content, currency)
 	}
 	return parseCSV(content, currency)
-}
-
-// hasUTF8 reports whether a text has characters that only UTF-8 writes so. It is then not
-// one of an older encoding.
-func hasUTF8(content []byte) bool {
-	for len(content) > 0 {
-		char, size := utf8.DecodeRune(content)
-		if size > 1 && char != utf8.RuneError {
-			return true
-		}
-		content = content[size:]
-	}
-	return false
 }
 
 // The columns of a statement, by the names that banks give them.
@@ -130,16 +105,7 @@ func findColumns(header []string) (map[string]int, error) {
 }
 
 func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, error) {
-	content = bytes.TrimPrefix(content, []byte("\xef\xbb\xbf"))
-	first, _, _ := bytes.Cut(content, []byte("\n"))
-	reader := csv.NewReader(bytes.NewReader(content))
-	reader.FieldsPerRecord = -1
-	for _, separator := range ";\t" { // spreadsheets write these where the comma is decimal
-		if bytes.Count(first, []byte(string(separator))) > bytes.Count(first, []byte(string(reader.Comma))) {
-			reader.Comma = separator
-		}
-	}
-	reader.TrimLeadingSpace = reader.Comma != '\t' // it would skip empty fields between tabs
+	reader := importfile.CSV(content)
 	header, err := reader.Read()
 	if err != nil {
 		return nil, refuseFile("Berkas CSV kosong atau tidak dapat dibaca / The CSV file is empty or cannot be read")

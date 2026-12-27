@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-func (s *Service) validate(p Product) error {
+// Validate says what is wrong with a product, wherever it comes from.
+func Validate(p Product) error {
 	if strings.TrimSpace(p.Code) == "" {
 		return errors.New("product code is required")
 	}

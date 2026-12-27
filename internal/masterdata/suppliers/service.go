@@ -27,7 +27,7 @@ func (s *Service) Get(ctx context.Context, companyID, id int64) (Supplier, error
 }
 
 func (s *Service) Create(ctx context.Context, supplier Supplier) (Supplier, error) {
-	if err := s.validate(supplier); err != nil {
+	if err := Validate(supplier); err != nil {
 		return Supplier{}, err
 	}
 	return s.repo.Create(ctx, supplier)
@@ -37,7 +37,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, supplier Supp
 	if id <= 0 {
 		return errors.New("invalid supplier ID")
 	}
-	if err := s.validate(supplier); err != nil {
+	if err := Validate(supplier); err != nil {
 		return err
 	}
 	return s.repo.Update(ctx, companyID, id, supplier)

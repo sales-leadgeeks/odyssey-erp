@@ -82,6 +82,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	"github.com/odyssey-erp/odyssey-erp/internal/freight"
 	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/gettingstarted"
 	hrattendance "github.com/odyssey-erp/odyssey-erp/internal/hr/attendance"
 	hrchecklists "github.com/odyssey-erp/odyssey-erp/internal/hr/checklists"
 	hrcompensation "github.com/odyssey-erp/odyssey-erp/internal/hr/compensation"
@@ -102,6 +103,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/imports"
 	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
@@ -684,6 +686,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	crmHandler := crm.NewHandler(logger, crmService, templates, csrfManager, rbacMiddleware)
 	crmHandler.SetForms(salesshared.Forms{Choices: choices.NewService(dbpool)})
 
+	var firstSteps *gettingstarted.Pages
+	if releaseProfile.Offers("GET " + gettingstarted.Path) {
+		firstSteps = gettingstarted.NewPages(dbpool, logger, templates, rbacMiddleware, cfg.WorkerSystemUserID, releaseProfile.Offers)
+	}
 	masterdataHandler := masterdata.NewHandler(logger, dbpool, templates, csrfManager, sessionManager, rbacMiddleware, cfg.GlobalRoleNames()...)
 	if supplierPages != nil {
 		masterdataHandler.ShowCourse(supplierPages.SupplierCourse)
@@ -893,6 +899,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		SalesHandler:           salesHandler,
 		ShopOrders:             shopOrders,
 		MasterDataHandler:      masterdataHandler,
+		GettingStarted:         firstSteps,
+		ImportPages:            imports.NewPages(logger, imports.NewService(dbpool, hrEmployeeService, hrCompensationService, releaseProfile.Offers), templates, rbacMiddleware),
 		Pool:                   dbpool,
 		RBACMiddleware:         rbacMiddleware,
 		ReportHandler:          reportHandler,
