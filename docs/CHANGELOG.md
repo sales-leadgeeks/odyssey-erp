@@ -285,8 +285,16 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   hand. Let the shop send the notices `orders/cancelled` and `refunds/create` as well. Migration `000266`; `000267` drops
   `connector_sync_runs`, to which nothing has ever written. See the [guide](guides/web-shops.md#after-an-upgrade).
 
+- WhatsApp (`full` only): messages that an earlier release had waiting are closed, as Meta takes no free text, and what it had
+  stored of messages is emptied. A preference for WhatsApp that is in the database already has no effect until its owner confirms
+  their number; until then such notices come by email. The secret needs `business_account_id` as well. Migration `000292`.
+
 ### Fixed
 
+- Notices by WhatsApp: a company switches it on with templates that Meta has approved, people confirm their number with a code
+  and choose what goes there, and the page of the connection shows what was delivered, read or failed. What does not arrive comes
+  by email, once; a message without an answer is not sent again; STOP is kept. Not tried against a real account yet. See
+  [Notices by WhatsApp](guides/whatsapp.md).
 - People put reports together themselves: sales by customer and product, purchases, lead time of suppliers, stock turnover
   and stock that does not move, ageing, ledger, budget, production and headcount, with columns, filters and a period of
   their choice, on the page and as CSV or XLSX. Reports are saved with their versions, shared with the company, and put

@@ -1,6 +1,6 @@
 -- name: ConnectionCommands :many
 -- What was sent to a provider, with what has stopped first.
-SELECT o.id, o.command_type, o.correlation_id, o.state, o.attempts, o.created_at, o.updated_at, COALESCE(o.last_error, '')::text AS problem, COALESCE(o.answer::text, '')::text AS answer,
+SELECT o.id, o.command_type, o.correlation_id, o.state, o.attempts, o.created_at, o.updated_at, COALESCE(o.last_error, '')::text AS problem, CASE WHEN o.command_type = 'messaging.send' THEN '' ELSE COALESCE(o.answer::text, '') END::text AS answer,
 	(o.command_type <> 'payment.refund' OR EXISTS (SELECT 1 FROM payment_refunds r JOIN payment_intents i ON i.id = r.payment_intent_id
 		WHERE i.company_id = o.company_id AND i.connection_id = o.connection_id AND r.provider_reference = o.payload->>'refund_key' AND r.status IN ('PENDING', 'PROCESSING')))::boolean AS repeatable
 FROM connector_outbox_commands o

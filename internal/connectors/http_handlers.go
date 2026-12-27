@@ -43,6 +43,7 @@ type AdminHandler struct {
 	operations *Operations
 	rules      SignInRules
 	shops      ShopSettings
+	messages   MessageSettings
 }
 
 func NewAdminHandler(service *Service, logger *slog.Logger, templates *view.Engine, csrf *shared.CSRFManager, rbacMiddleware rbac.Middleware) *AdminHandler {

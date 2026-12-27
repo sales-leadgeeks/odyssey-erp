@@ -86,6 +86,14 @@ type Text string
 // Plain is a text that is the same in both languages: it cannot look like one that has two sides.
 func Plain(text string) Text { return Text(strings.ReplaceAll(text, " / ", "/")) }
 
+// Sides returns a line in Indonesian and in English.
+func (t Text) Sides() (indonesian, english string) {
+	if one, other, both := strings.Cut(string(t), " / "); both {
+		return one, other
+	}
+	return string(t), string(t)
+}
+
 type Message struct {
 	RecipientID int64
 	DedupeKey   string
@@ -99,6 +107,5 @@ type Message struct {
 type Channels struct {
 	InApp    bool
 	Email    bool
-	SMS      bool
 	WhatsApp bool
 }

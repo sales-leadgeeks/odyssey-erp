@@ -169,7 +169,6 @@ func (p arNotificationPrefs) Channels(context.Context, int64, string) (notificat
 }
 
 func (arNotificationPrefs) UserEmail(context.Context, int64) (string, error) { return "", nil }
-func (arNotificationPrefs) UserPhone(context.Context, int64) (string, error) { return "", nil }
 
 type arNotificationsStore struct {
 	items []notifications.Notification

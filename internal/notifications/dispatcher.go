@@ -15,7 +15,6 @@ import (
 type PreferenceStore interface {
 	Channels(context.Context, int64, string) (Channels, error)
 	UserEmail(context.Context, int64) (string, error)
-	UserPhone(context.Context, int64) (string, error)
 }
 
 type Email struct {
@@ -50,15 +49,26 @@ func (d *Dispatcher) emailBody(msg Message) string {
 	return body + `<p><a href="` + html.EscapeString(d.baseURL+msg.URL) + `">Buka di Odyssey / Open in Odyssey</a></p>`
 }
 
+// Morning is the kind of the message that has everything of a morning.
+const Morning = "morning"
+
+// OutboundMessage is a notice for the phone of somebody who works here.
 type OutboundMessage struct {
-	RecipientID   int64
-	To            string
-	Content       string
-	Channel       string // "sms" or "whatsapp"
-	CorrelationID string
+	RecipientID int64
+	CompanyID   int64  // that it is about, or 0 if that is not known
+	Kind        string // of the notice, or Morning
+	Title       string
+	Body        Text
+	URL         string
+	DedupeKey   string
+	// Instead is the email that goes if the message does not arrive, without its address. It is nil for somebody who gets
+	// the same by email anyway.
+	Instead *Email
 }
 
+// MessagingEnqueuer sends messages to phones.
 type MessagingEnqueuer interface {
+	// EnqueueMessage sends a message once for each key. It returns ErrNoWay if it cannot, and then has done nothing.
 	EnqueueMessage(context.Context, OutboundMessage) error
 }
 
@@ -66,11 +76,11 @@ func NewDispatcher(service *Service, prefs PreferenceStore, email EmailEnqueuer,
 	return &Dispatcher{service: service, prefs: prefs, email: email, messaging: messaging}
 }
 
-// SetMessaging adds the way to send SMS and WhatsApp messages.
+// SetMessaging adds the way to phones.
 func (d *Dispatcher) SetMessaging(messaging MessagingEnqueuer) { d.messaging = messaging }
 
-// ErrNoWay is returned by a MessagingEnqueuer that cannot reach the recipient at all, as nothing is connected. Trying again
-// does not help.
+// ErrNoWay is returned by a MessagingEnqueuer that cannot reach the recipient, as nothing is connected, or they have not
+// proved their number. They get an email.
 var ErrNoWay = errors.New("notifications: no way to send this message")
 
 // toldStore remembers whom a notice has reached. The repository is one.
@@ -98,12 +108,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, msg Message) error {
 const together = "one_email"
 
 // DispatchTogether tells somebody several things at once: in the app each is a notice of its own, and all of them are one
-// email with this subject. Which of them come by email is chosen for each kind. There is one email for each occasion, unless
-// that is empty: what comes up later stands in the app only.
+// email with this subject, and one message to their phone from each company. Which of them come in which way is chosen for
+// each kind. There is one email for each occasion, unless that is empty: what comes up later stands in the app only. What
+// cannot go to a phone goes by email.
 func (d *Dispatcher) DispatchTogether(ctx context.Context, subject, occasion string, msgs []Message) error {
 	told, remembers := d.prefs.(toldStore)
-	var news, mailed []Message
+	var news, mailed, phoned []Message
 	var one int64 // the notice in the app that goes with the email, if it is about one thing
+	byEmail := map[string]bool{}
 	for _, msg := range msgs {
 		if msg.RecipientID <= 0 || msg.RecipientID != msgs[0].RecipientID || msg.DedupeKey == "" || msg.Type == "" || msg.Title == "" {
 			return ErrInvalidNotification
@@ -119,16 +131,44 @@ func (d *Dispatcher) DispatchTogether(ctx context.Context, subject, occasion str
 		if err != nil {
 			return err
 		}
+		if msg.CompanyID == 0 { // a link to a list says which company it is about
+			if page, err := url.Parse(msg.URL); err == nil {
+				msg.CompanyID = shared.FormID(page.Query().Get("company"))
+			}
+		}
 		if msg.Title, err = d.titleFor(ctx, msg); err != nil {
 			return err
 		}
-		id, err := d.inAppAndByPhone(ctx, msg, channels)
-		if err != nil {
-			return err
+		if channels.InApp {
+			if one, err = d.inApp(ctx, msg); err != nil {
+				return err
+			}
 		}
-		if news = append(news, msg); channels.Email && d.email != nil {
-			mailed, one = append(mailed, msg), id
+		news, byEmail[msg.Type+"\n"+msg.DedupeKey] = append(news, msg), channels.Email
+		if channels.WhatsApp {
+			phoned = append(phoned, msg)
 		}
+	}
+	unreached, err := d.toPhone(ctx, subject, occasion, phoned, byEmail)
+	if err != nil {
+		return err
+	}
+	for _, msg := range news {
+		key := msg.Type + "\n" + msg.DedupeKey
+		if !byEmail[key] && !unreached[key] {
+			continue
+		}
+		if d.email == nil && unreached[key] { // whoever wants nothing else finds it here
+			if _, err := d.inApp(ctx, msg); err != nil {
+				return err
+			}
+		}
+		if d.email != nil {
+			mailed = append(mailed, msg)
+		}
+	}
+	if len(news) != 1 {
+		one = 0
 	}
 	if len(mailed) > 0 && occasion != "" && remembers {
 		if sent, err := told.Told(ctx, mailed[0].RecipientID, together, occasion); err != nil {
@@ -170,11 +210,6 @@ func (d *Dispatcher) channels(ctx context.Context, msg Message) (Channels, error
 // titleFor names the company for somebody who works in several: they have the same documents in each.
 func (d *Dispatcher) titleFor(ctx context.Context, msg Message) (string, error) {
 	places, ok := d.prefs.(workplaces)
-	if msg.CompanyID == 0 { // a link to a list says which company it is about
-		if page, err := url.Parse(msg.URL); err == nil {
-			msg.CompanyID = shared.FormID(page.Query().Get("company"))
-		}
-	}
 	if !ok || msg.CompanyID <= 0 {
 		return msg.Title, nil
 	}
@@ -193,30 +228,72 @@ func AddToBoth(text, more string) string {
 	return text + more
 }
 
-// inAppAndByPhone returns the notice in the app, or 0 if there is none.
-func (d *Dispatcher) inAppAndByPhone(ctx context.Context, msg Message, channels Channels) (id int64, err error) {
-	create := func() error {
-		created, err := d.service.Create(ctx, Notification{RecipientID: msg.RecipientID, DedupeKey: msg.DedupeKey, Type: msg.Type, Title: msg.Title, Body: string(msg.Body), URL: msg.URL})
-		id = created.ID
-		return err
-	}
-	if channels.InApp {
-		if err := create(); err != nil {
-			return 0, err
-		}
-	}
-	if channels.SMS || channels.WhatsApp {
-		err := d.message(ctx, msg, channels, id)
-		if errors.Is(err, ErrNoWay) { // whoever wants nothing else finds it here
-			if err = nil; !channels.InApp && !channels.Email {
-				err = create()
+// inApp puts a notice into the app, once, and returns its number.
+func (d *Dispatcher) inApp(ctx context.Context, msg Message) (int64, error) {
+	created, err := d.service.Create(ctx, Notification{RecipientID: msg.RecipientID, DedupeKey: msg.DedupeKey, Type: msg.Type, Title: msg.Title, Body: string(msg.Body), URL: msg.URL})
+	return created.ID, err
+}
+
+// toPhone sends each of these, or those of an occasion as one message from each company: another company does not get to
+// know them. It returns those that cannot go this way.
+func (d *Dispatcher) toPhone(ctx context.Context, subject, occasion string, msgs []Message, byEmail map[string]bool) (map[string]bool, error) {
+	unreached := map[string]bool{}
+	for len(msgs) > 0 {
+		var together, others []Message
+		for _, msg := range msgs {
+			if len(together) == 0 || occasion != "" && msg.CompanyID == together[0].CompanyID && !aboutMessages[msg.Type] {
+				together = append(together, msg)
+			} else {
+				others = append(others, msg)
 			}
 		}
-		if err != nil {
-			return id, err
+		msgs = others
+		out := OutboundMessage{RecipientID: together[0].RecipientID, CompanyID: together[0].CompanyID, Kind: together[0].Type, Title: together[0].Title, Body: together[0].Body, URL: together[0].URL, DedupeKey: together[0].Type + ":" + together[0].DedupeKey}
+		if occasion != "" {
+			out.Kind, out.DedupeKey = Morning, Morning+":"+occasion
+		}
+		if len(together) > 1 {
+			out.Title, out.Body, out.URL = subject, inShort(together), Inbox
+		}
+		var missing []Message
+		for _, msg := range together {
+			if !byEmail[msg.Type+"\n"+msg.DedupeKey] {
+				missing = append(missing, msg)
+			}
+		}
+		if len(missing) > 0 {
+			mail := d.compose(subject, missing)
+			out.Instead = &mail
+		}
+		err := ErrNoWay
+		if d.messaging != nil && !aboutMessages[together[0].Type] {
+			err = d.messaging.EnqueueMessage(ctx, out)
+		}
+		if err != nil && !errors.Is(err, ErrNoWay) {
+			return nil, err
+		}
+		for _, msg := range together {
+			if err != nil {
+				unreached[msg.Type+"\n"+msg.DedupeKey] = true
+			}
 		}
 	}
-	return id, nil
+	return unreached, nil
+}
+
+// inShort says several things in a line each.
+func inShort(msgs []Message) Text {
+	lines := make([]string, len(msgs))
+	for i, msg := range msgs {
+		var indonesian, english []string
+		for _, line := range strings.Split(string(msg.Body), "\n") {
+			one, other := Text(line).Sides()
+			indonesian, english = append(indonesian, one), append(english, other)
+		}
+		one, other := Text(msg.Title).Sides()
+		lines[i] = one + ": " + strings.Join(indonesian, ", ") + " / " + other + ": " + strings.Join(english, ", ")
+	}
+	return Text(strings.Join(lines, "\n"))
 }
 
 // mail queues one email about these things.
@@ -225,45 +302,32 @@ func (d *Dispatcher) mail(ctx context.Context, subject, occasion string, msgs []
 	if err != nil {
 		return err
 	}
-	mail := Email{To: address, Subject: msgs[0].Title, Body: d.emailBody(msgs[0]), CorrelationID: correlation("email", notificationID, msgs[0])}
+	mail := d.compose(subject, msgs)
+	mail.To, mail.CorrelationID = address, correlation(notificationID, msgs[0])
 	if occasion != "" { // the queue takes one, too, if somebody stops the worker before it has noted that
 		mail.CorrelationID = fmt.Sprintf("notifications-email-%d-%x", msgs[0].RecipientID, sha256.Sum256([]byte(occasion)))
-	}
-	if len(msgs) > 1 {
-		var body strings.Builder
-		for _, msg := range msgs {
-			body.WriteString("<h3>" + html.EscapeString(msg.Title) + "</h3>" + d.emailBody(msg))
-		}
-		mail.Subject, mail.Body = subject, body.String()
 	}
 	return d.email.EnqueueEmail(ctx, mail)
 }
 
-// correlation names what goes out for a notice, so that a queue takes it once.
-func correlation(kind string, notificationID int64, msg Message) string {
-	if notificationID > 0 {
-		return fmt.Sprintf("notification-%s-%d", kind, notificationID)
+// compose writes the email about these things.
+func (d *Dispatcher) compose(subject string, msgs []Message) Email {
+	if len(msgs) == 1 {
+		return Email{Subject: msgs[0].Title, Body: d.emailBody(msgs[0])}
 	}
-	return fmt.Sprintf("notification-%s-%x", kind, sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", msg.RecipientID, msg.Type, msg.DedupeKey))))
+	var body strings.Builder
+	for _, msg := range msgs {
+		body.WriteString("<h3>" + html.EscapeString(msg.Title) + "</h3>" + d.emailBody(msg))
+	}
+	return Email{Subject: subject, Body: body.String()}
 }
 
-// message sends an SMS or a WhatsApp message.
-func (d *Dispatcher) message(ctx context.Context, msg Message, channels Channels, notificationID int64) error {
-	if d.messaging == nil || aboutMessages[msg.Type] {
-		return ErrNoWay
+// correlation names the email of a notice, so that a queue takes it once.
+func correlation(notificationID int64, msg Message) string {
+	if notificationID > 0 {
+		return fmt.Sprintf("notification-email-%d", notificationID)
 	}
-	phone, err := d.prefs.UserPhone(ctx, msg.RecipientID)
-	if err != nil {
-		return err
-	}
-	if phone == "" {
-		return ErrNoWay
-	}
-	channel := "sms"
-	if channels.WhatsApp {
-		channel = "whatsapp"
-	}
-	return d.messaging.EnqueueMessage(ctx, OutboundMessage{RecipientID: msg.RecipientID, To: phone, Content: msg.Title + "\n\n" + string(msg.Body), Channel: channel, CorrelationID: correlation("msg", notificationID, msg)})
+	return fmt.Sprintf("notification-email-%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", msg.RecipientID, msg.Type, msg.DedupeKey))))
 }
 
 func InvoiceIssued(recipientID, invoiceID int64, number string) Message {

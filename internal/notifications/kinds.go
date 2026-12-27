@@ -97,6 +97,9 @@ var Kinds = []Group{
 	}},
 }
 
+// ToPhones says whether a kind can go to phones at all: those that say that messages do not get through would not either.
+func ToPhones(kind string) bool { return !aboutMessages[kind] }
+
 // always are the kinds that nobody can switch off.
 var always = func() map[string]bool {
 	kinds := map[string]bool{}

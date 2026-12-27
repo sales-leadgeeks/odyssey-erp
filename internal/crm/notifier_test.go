@@ -24,7 +24,6 @@ func (*heard) Channels(context.Context, int64, string) (notifications.Channels, 
 	return notifications.Channels{InApp: true}, nil
 }
 func (*heard) UserEmail(context.Context, int64) (string, error) { return "", nil }
-func (*heard) UserPhone(context.Context, int64) (string, error) { return "", nil }
 
 // TestASubjectIsNotCutInHalf: a page shows one side of a text in two languages, and a subject is none.
 func TestASubjectIsNotCutInHalf(t *testing.T) {

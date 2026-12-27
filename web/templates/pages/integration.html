@@ -97,6 +97,49 @@
                 <tbody>{{ range .Stock }}<tr><td data-verbatim>{{ .Sku }} {{ .Name }}</td><td data-verbatim>{{ .Trouble }}</td><td>{{ formatDateTime .NextAttemptAt.Time }}</td></tr>{{ end }}</tbody>
             </table></div>{{ end }}
         </section>{{ end }}
+        {{ with .Data.Messages }}<section class="card" aria-labelledby="messages">
+            <h2 class="card__title" id="messages">Kabar lewat WhatsApp / Notices by WhatsApp</h2>
+            <p class="text-muted">Mati sampai dinyalakan di sini. Hanya orang yang memastikan nomornya dan memilih WhatsApp yang menerimanya; yang tidak sampai datang lewat email. / Off until it is switched on here. Only people who have confirmed their number and chosen WhatsApp get them; what does not arrive comes by email.</p>
+            {{ with .Trouble }}<div class="alert alert--danger mt-4" role="alert"><span>{{ . }}</span></div>{{ end }}
+            {{ range .Lost }}<div class="alert alert--warning mt-4"><span>{{ . }}</span></div>{{ end }}
+            {{ if .Full }}<div class="alert alert--warning mt-4"><span>Batas bulan ini tercapai; sisanya datang lewat email. / The limit of this month is reached; the rest comes by email.</span></div>{{ end }}
+            {{ range .Troubles }}<div class="alert alert--warning mt-4"><div><span>{{ .Text }}</span> <span class="text-muted"><span>Pesan sejak kemarin / Messages since yesterday</span>: {{ .Messages }}{{ if .Code }}, Meta {{ .Code }}{{ end }}</span></div></div>{{ end }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="messages"><tbody>
+                <tr><th scope="row">Nomor pengirim / Number that sends</th><td data-verbatim>{{ if .Number }}{{ .Number }} {{ .NumberName }}{{ with .Quality }} ({{ . }}){{ end }}{{ else }}—{{ end }}</td></tr>
+                <tr><th scope="row">Alamat notifikasi diperiksa Meta / Notification address checked by Meta</th><td>{{ with .CheckedAt }}{{ formatDateTime . }}{{ else }}<span class="badge badge--warning">Belum / Not yet</span>{{ end }}</td></tr>
+                {{ if $may }}<tr><th scope="row">Verify token</th><td>{{ if .Word }}<code data-verbatim>{{ .Word }}</code>{{ else }}{{ .WordProblem }}{{ end }}</td></tr>{{ end }}
+                <tr><th scope="row">Kabar terakhir dari Meta / Last news from Meta</th><td>{{ with .NewsAt }}{{ formatDateTime . }}{{ else }}—{{ end }}</td></tr>
+                <tr><th scope="row">Bulan ini / This month</th><td><span>{{ .Used }} pesan, {{ .Billed }} ditagih Meta / {{ .Used }} messages, {{ .Billed }} billed by Meta</span></td></tr>
+            </tbody></table></div>
+            {{ if not .CheckedAt }}<p class="text-muted mt-4">Di Meta, masukkan alamat notifikasi di atas dan verify token ini sebagai webhook, dan berlangganan messages serta message_template_status_update. / At Meta, enter the notification address above and this verify token as the webhook, and subscribe to messages and message_template_status_update.</p>{{ end }}
+            {{ if $may }}<form method="post" action="{{ $path }}/messages" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ end }}
+                <fieldset class="mt-4"{{ if not $may }} disabled{{ end }}>
+                    <label class="check"><input class="check__input" type="checkbox" name="on"{{ if .On }} checked{{ end }}> <span>Kirim kabar lewat WhatsApp / Send notices by WhatsApp</span></label>
+                    <label class="form-group mt-4"><span class="form-label">Batas pesan per bulan / Limit of messages in a month</span><input class="form-input" type="number" name="month_limit" min="0" max="1000000" value="{{ .MonthLimit }}" required><span class="text-muted">Meta menagih setiap pesan templat / Meta bills each template message</span></label>
+                    {{ $notices := .Notices }}{{ $codes := .Codes }}
+                    {{ range $i, $c := .Choices }}{{ if eq $i 3 }}<details class="mt-4"><summary>Templat lain untuk jenis tertentu / Other templates for certain kinds</summary>{{ end }}
+                    <label class="form-group mt-4"><span class="form-label">{{ $c.Name }}</span><select class="form-select" name="template:{{ $c.Kind }}">
+                        <option value="" data-bilingual>{{ if lt $i 2 }}Pilih templat / Choose a template{{ else }}Seperti semua jenis lain / As all other kinds{{ end }}</option>
+                        {{ if ge $i 2 }}<option value="-" data-bilingual{{ if eq $c.Value "-" }} selected{{ end }}>Lewat email / By email</option>{{ end }}
+                        {{ if eq $c.Kind "code" }}{{ range $codes }}<option value="{{ .Value }}"{{ if eq .Value $c.Value }} selected{{ end }}>{{ .Label }}</option>{{ end }}{{ else }}{{ range $notices }}<option value="{{ .Value }}"{{ if eq .Value $c.Value }} selected{{ end }}>{{ .Label }}</option>{{ end }}{{ end }}
+                    </select></label>{{ end }}</details>
+                    {{ if $may }}<button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>{{ end }}
+                </fieldset>
+            {{ if $may }}</form>
+            <form method="post" action="{{ $path }}/messages/templates" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Ambil daftar templat dari Meta / Fetch the list of templates from Meta</button>{{ with .AskedAt }} <span class="text-muted">{{ formatDateTime . }}</span>{{ end }}</form>{{ end }}
+            <div class="table-wrap mt-6"><table class="table" aria-label="Templat / Templates">
+                <thead><tr><th scope="col">Templat / Template</th><th scope="col" class="table__wide">Isi / Content</th><th scope="col">Keadaan / State</th></tr></thead>
+                <tbody>{{ range .Templates }}<tr><td><strong data-verbatim>{{ .Name }}</strong><div class="text-muted" data-verbatim>{{ .Language }} · {{ .Category }}</div></td><td data-verbatim>{{ .Body }}</td><td><span class="badge {{ if eq .Status "APPROVED" }}badge--success{{ else }}badge--warning{{ end }}" data-verbatim>{{ .Status }}</span>{{ with .Problem }}<div class="text-muted">{{ . }}</div>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="3" class="table-empty">Belum diambil / Not fetched yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            <div class="table-wrap mt-6"><table class="table" aria-label="Pesan / Messages">
+                <thead><tr><th scope="col">Pesan / Message</th><th scope="col">Kepada / To</th><th scope="col" class="table__wide">Keadaan / State</th></tr></thead>
+                <tbody>{{ range .Messages }}<tr><td>{{ .What }}<div class="text-muted">{{ formatDateTime .CreatedAt.Time }}</div></td><td data-verbatim>{{ .Person }}<div class="text-muted">{{ .NumberShown }}</div></td>
+                    <td>{{ if eq .State "READ" }}<span class="badge badge--success">Dibaca / Read</span> <span class="text-muted">{{ formatDateTime .ReadAt.Time }}</span>{{ else if eq .State "DELIVERED" }}<span class="badge badge--success">Sampai / Delivered</span> <span class="text-muted">{{ formatDateTime .DeliveredAt.Time }}</span>{{ else if eq .State "SENT" }}<span class="badge badge--neutral">Terkirim / Sent</span>{{ else if eq .State "ACCEPTED" }}<span class="badge badge--neutral">Diterima Meta / Taken by Meta</span>{{ else if eq .State "WAITING" }}<span class="badge badge--neutral">Menunggu / Waiting</span>{{ else }}<span class="badge badge--danger">Gagal / Failed</span> <span class="text-muted">{{ formatDateTime .FailedAt.Time }}</span><div>{{ .Why }}</div>{{ with .Said }}<div class="text-muted" data-verbatim>{{ . }}</div>{{ end }}{{ end }}{{ if .MailedAt.Valid }}<div class="text-muted"><span>Lewat email / By email</span> {{ formatDateTime .MailedAt.Time }}</div>{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>{{ end }}
         {{ if .Data.Maps }}<section class="card" aria-labelledby="mappings">
             <h2 class="card__title" id="mappings">Pemetaan / Mappings</h2>
             <p class="text-muted">Nomor yang dipakai penyedia untuk catatan di sini. Pelanggan tanpa akun: nomor guest. Gudang pengiriman: nomor default. / The numbers that the provider uses for records here. Customers without an account: number guest. The warehouse that ships: number default.</p>

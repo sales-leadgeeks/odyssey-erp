@@ -25,7 +25,7 @@ has chosen: how many days ahead its people hear of what is due.
 Everybody chooses on `/settings/notices` how they get each kind of notice: in the app, by email, both or not at all. Without a
 choice they get it both ways. What is about somebody's own security always comes, both ways, whatever is stored: a new password,
 an identity of a provider that was linked, and a password for emergencies that was used (`Always` in `kinds.go`; the dispatcher
-sees to it). The page shows the kinds that the release sends; SMS and WhatsApp will be added to it with messaging. Whoever switches a kind on again hears of what is new from then on, not of
+sees to it). The page shows the kinds that the release sends; a third way, [WhatsApp](whatsapp.md), is there for those who have confirmed their number. Whoever switches a kind on again hears of what is new from then on, not of
 what they have missed. `v0.10-core` has no such page.
 
 `/notices` lists everything that somebody has got in the app: what they have not read, what they have, and what is older. The bell
