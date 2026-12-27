@@ -113,7 +113,7 @@ func (p *People) Ask(ctx context.Context, userID int64, typed string, agrees boo
 	if !agrees {
 		return invalid("Setujui dulu bahwa pesan boleh dikirim ke nomor ini / Agree first that messages may be sent to this number")
 	}
-	stopped, err := p.queries.NumberStopped(ctx, connectors.NumberHash(number))
+	stopped, err := p.queries.NoCodesTo(ctx, connectors.NumberHash(number))
 	if err != nil {
 		return fmt.Errorf("messaging: look for a stop: %w", err)
 	}
@@ -123,7 +123,7 @@ func (p *People) Ask(ctx context.Context, userID int64, typed string, agrees boo
 			return fmt.Errorf("messaging: read the number: %w", err)
 		}
 		if err != nil || own.Number.String != number {
-			return invalid("Dari nomor ini pernah ditulis STOP, jadi tidak ada kode yang dikirim. Bila ini nomor Anda, tulis START dari sana ke nomor WhatsApp perusahaan, lalu coba lagi / STOP was written from this number, so no code is sent to it. If it is yours, write START from it to the WhatsApp number of the company, and try again")
+			return invalid("Dari nomor ini pernah ditulis STOP, jadi tidak ada kode yang dikirim. Bila ini nomor Anda, tulis START dari sana ke nomor WhatsApp yang menerima STOP itu, lalu coba lagi / STOP was written from this number, so no code is sent to it. If it is yours, write START from it to the WhatsApp number that got the STOP, and try again")
 		}
 	}
 	return p.code(ctx, userID, number)
@@ -225,7 +225,7 @@ func (p *People) Prove(ctx context.Context, userID int64, typed string) error {
 		if right = subtle.ConstantTimeCompare([]byte(hashOf(userID, number.Pending.String, typed)), []byte(number.CodeHash)) == 1; !right {
 			return q.WrongCode(ctx, userID)
 		}
-		if err := q.UserNumberProved(ctx, userID); err != nil {
+		if err := q.UserNumberProved(ctx, sqlc.UserNumberProvedParams{NumberHash: connectors.NumberHash(number.Pending.String), UserID: userID}); err != nil {
 			return err
 		}
 		if number.Number.Valid && number.Number != number.Pending {
@@ -233,7 +233,7 @@ func (p *People) Prove(ctx context.Context, userID int64, typed string) error {
 				return err
 			}
 		}
-		if err := q.LiftStop(ctx, sqlc.LiftStopParams{NumberHash: connectors.NumberHash(number.Pending.String), At: at(time.Now())}); err != nil {
+		if err := q.NumberProvedAgain(ctx, connectors.NumberHash(number.Pending.String)); err != nil {
 			return err
 		}
 		return q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(userID), NumberShown: masked(number.Pending.String), Given: true, How: "code entered on " + notifications.ChoicesPage})

@@ -56,8 +56,10 @@ is confirmed, not before. Whoever has no confirmed number gets each kind as they
 about their own security come in the app and by email in any case, and news about connections that do not work never by WhatsApp.
 
 Whoever writes `STOP`, `BERHENTI` or `UNSUBSCRIBE` gets nothing at that number any more, from any company, and no code either, also
-if they work nowhere here and a colleague has only mistyped a number. It is kept by a hash of the number. The owner of a
-confirmed number takes it back on the same page with a new code; from the phone itself, `START` or `MULAI` does.
+if they work nowhere here and a colleague has only mistyped a number. It is kept by a hash of the number. A number that was
+confirmed before a STOP does not count any more, for anybody: whoever wants messages again confirms it with a new code. Whoever had
+confirmed it asks for the code on the same page. Anybody else first writes `START` or `MULAI` from that phone to the number that
+got the STOP: that allows codes again, and nothing more.
 `number_consents` keeps when somebody has agreed or stopped, and how.
 
 ## What becomes of a message

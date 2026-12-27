@@ -67,6 +67,8 @@ type Querier interface {
 	AddToPart(ctx context.Context, arg AddToPartParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
+	// START, which counts for the STOP that was said to the same company. No proof comes to life by it.
+	AllowCodes(ctx context.Context, arg AllowCodesParams) error
 	AnyCompany(ctx context.Context) (bool, error)
 	AreAllReviewStepsApproved(ctx context.Context, arg AreAllReviewStepsApprovedParams) (bool, error)
 	AskForInspection(ctx context.Context, arg AskForInspectionParams) (int64, error)
@@ -833,8 +835,6 @@ type Querier interface {
 	// OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
 	LedgerPeriodStatus(ctx context.Context, arg LedgerPeriodStatusParams) (LedgerPeriodStatusRow, error)
 	LetterheadOfCompany(ctx context.Context, companyID int64) (LetterheadOfCompanyRow, error)
-	// Its owner wants messages, as of that time: also after a STOP of the same second.
-	LiftStop(ctx context.Context, arg LiftStopParams) error
 	LineCameFromAward(ctx context.Context, arg LineCameFromAwardParams) error
 	LinesOfNewOrder(ctx context.Context, arg LinesOfNewOrderParams) ([]int64, error)
 	LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error)
@@ -1178,6 +1178,8 @@ type Querier interface {
 	NextQMSDocumentSequence(ctx context.Context, arg NextQMSDocumentSequenceParams) (int64, error)
 	// WO-<year>-<number>
 	NextWorkOrderNumber(ctx context.Context, companyID int64) (string, error)
+	// Whether somebody has said STOP and nobody has allowed codes since where it was said.
+	NoCodesTo(ctx context.Context, numberHash string) (bool, error)
 	// One failure is not the end of a connection: new batches are only paid through one that is healthy. When somebody asks, the
 	// answer counts at once. It counts for the secret with which the provider was asked, and as long as nobody has switched
 	// the connection off.
@@ -1188,7 +1190,8 @@ type Querier interface {
 	NoteMessageNews(ctx context.Context, arg NoteMessageNewsParams) (NoteMessageNewsRow, error)
 	NoteUserConsent(ctx context.Context, arg NoteUserConsentParams) error
 	NoteWebhookRefusal(ctx context.Context, arg NoteWebhookRefusalParams) error
-	NumberStopped(ctx context.Context, numberHash string) (bool, error)
+	// Whoever has the phone has asked for a code and entered it.
+	NumberProvedAgain(ctx context.Context, numberHash string) error
 	// With what was measured last. All of them, those of a status, or the one with an id.
 	Objectives(ctx context.Context, arg ObjectivesParams) ([]ObjectivesRow, error)
 	OfferedLines(ctx context.Context, arg OfferedLinesParams) ([]OfferedLinesRow, error)
@@ -1235,6 +1238,7 @@ type Querier interface {
 	// Whether these dates overlap a month of the ledger with others. The same dates are fine, and so is a company
 	// whose months differ from those of others already.
 	OtherCalendar(ctx context.Context, arg OtherCalendarParams) (bool, error)
+	// Those whose proof counts now.
 	OwnersOfNumber(ctx context.Context, numberHash string) ([]OwnersOfNumberRow, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	// News between modules that could not be handled. Those of payments have a page of their own.
@@ -1630,8 +1634,10 @@ type Querier interface {
 	UserEffectivePermissions(ctx context.Context, userID int64) ([]string, error)
 	UserGlobalRoleNames(ctx context.Context, userID int64) ([]string, error)
 	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)
+	// stopped_at is that of a STOP that is not older than the proof, which does not count any more then.
 	UserNumber(ctx context.Context, userID int64) (UserNumberRow, error)
-	UserNumberProved(ctx context.Context, userID int64) error
+	// After every STOP that is known, also one of the same second.
+	UserNumberProved(ctx context.Context, arg UserNumberProvedParams) error
 	ValueOfferedLines(ctx context.Context, arg ValueOfferedLinesParams) error
 	// The rate of the day of the award stays with the offers.
 	ValueOffersAt(ctx context.Context, arg ValueOffersAtParams) error

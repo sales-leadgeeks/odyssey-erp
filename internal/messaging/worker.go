@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -46,8 +47,8 @@ func (w *Worker) Register(news Registrar) {
 	for kind, what := range map[string]string{connectors.MessageSent: "SENT", connectors.MessageDelivered: "DELIVERED", connectors.MessageRead: "READ", connectors.MessageFailed: "FAILED"} {
 		news.Register(kind, func(ctx context.Context, event outbox.Event) error { return w.heard(ctx, event, what) })
 	}
-	news.Register(connectors.MessagesStopped, func(ctx context.Context, event outbox.Event) error { return w.asked(ctx, event, false) })
-	news.Register(connectors.MessagesResumed, func(ctx context.Context, event outbox.Event) error { return w.asked(ctx, event, true) })
+	news.Register(connectors.MessagesStopped, w.stopped)
+	news.Register(connectors.MessagesResumed, w.resumed)
 	news.Register(connectors.TemplateChanged, w.templateChanged)
 }
 
@@ -92,42 +93,45 @@ func (w *Worker) lookInto(ctx context.Context, companyID, connectionID int64, re
 	return nil
 }
 
-// asked notes that somebody wants no more messages, or wants them again. It counts for their number, whoever has entered it.
-func (w *Worker) asked(ctx context.Context, event outbox.Event, wants bool) error {
+// stopped notes that somebody wants no more messages. It counts for their number, in all companies and whoever has entered it.
+func (w *Worker) stopped(ctx context.Context, event outbox.Event) error {
 	var news connectors.StopNews
 	if err := w.read(ctx, event, &news); err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
-		before, err := q.NumberStopped(ctx, news.Number)
+		before, err := q.OwnersOfNumber(ctx, news.Number)
 		if err != nil {
 			return err
 		}
-		how := "STOP"
-		if wants {
-			how, err = "START", q.LiftStop(ctx, sqlc.LiftStopParams{NumberHash: news.Number, At: at(news.At)})
-		} else {
-			err = q.StopNumber(ctx, sqlc.StopNumberParams{NumberHash: news.Number, At: at(news.At)})
+		if err := q.StopNumber(ctx, sqlc.StopNumberParams{NumberHash: news.Number, CompanyID: event.CompanyID, At: at(news.At)}); err != nil {
+			return fmt.Errorf("messaging: note a stop: %w", err)
 		}
-		if err != nil {
-			return fmt.Errorf("messaging: note %s: %w", how, err)
-		}
-		after, err := q.NumberStopped(ctx, news.Number)
-		if err != nil || after == before { // an old one that came again
-			return err
-		}
-		people, err := q.OwnersOfNumber(ctx, news.Number)
+		after, err := q.OwnersOfNumber(ctx, news.Number)
 		if err != nil {
 			return err
 		}
-		for _, person := range people {
-			if err := q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(person.UserID), NumberShown: masked(person.Number), Given: wants, How: how}); err != nil {
+		for _, person := range before {
+			if slices.Contains(after, person) { // an old one that came again
+				continue
+			}
+			if err := q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(person.UserID), NumberShown: masked(person.Number), How: "STOP"}); err != nil {
 				return fmt.Errorf("messaging: note the consent: %w", err)
 			}
 		}
 		return nil
 	})
+}
+
+// resumed lets codes go to a number again after a STOP that was said to the same company. Whoever wants messages proves the
+// number with one: the phone may be in other hands now.
+func (w *Worker) resumed(ctx context.Context, event outbox.Event) error {
+	var news connectors.StopNews
+	if err := w.read(ctx, event, &news); err != nil {
+		return err
+	}
+	return w.queries.AllowCodes(ctx, sqlc.AllowCodesParams{NumberHash: news.Number, CompanyID: event.CompanyID, At: at(news.At)})
 }
 
 func (w *Worker) templateChanged(ctx context.Context, event outbox.Event) error {

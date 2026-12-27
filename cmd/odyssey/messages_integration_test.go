@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,7 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand/v2"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -180,7 +181,7 @@ type phoneSuite struct {
 
 // aNumber returns one that no other suite has, and how somebody may write it.
 func aNumber() (number, typed string) {
-	digits := fmt.Sprintf("%08d", rand.IntN(100_000_000))
+	digits := fmt.Sprintf("%08d", mathrand.IntN(100_000_000))
 	return "62812" + digits, "0812-" + digits[:4] + "-" + digits[4:]
 }
 
@@ -590,12 +591,7 @@ func TestSomebodyWritesSTOP(t *testing.T) {
 	p.tell(kind, "two")
 	p.run()
 	require.Equal(t, "ACCEPTED", p.state())
-	stop("STOP", time.Now().Add(time.Second))
-	stop("mulai", time.Now().Add(2*time.Second))
-	p.tell(kind, "three")
-	p.run()
-	require.Equal(t, "ACCEPTED, ACCEPTED", p.state(), "said from the phone itself")
-	require.Equal(t, "true false true false true", p.text(`SELECT STRING_AGG(given::text,' ' ORDER BY id) FROM number_consents WHERE user_id=$1`, p.ayuID))
+	require.Equal(t, "true false true", p.text(`SELECT STRING_AGG(given::text,' ' ORDER BY id) FROM number_consents WHERE user_id=$1`, p.ayuID))
 }
 
 // TestWhatsAppDoesNotWork: the notice arrives as it does otherwise, once, and nothing is sent twice.
@@ -834,6 +830,93 @@ func TestAMessageThatIsNotWantedAnyMore(t *testing.T) {
 	p.run()
 	require.Equal(t, "FAILED WITHDRAWN", p.state())
 	require.Empty(t, *p.mails)
+}
+
+// write has somebody write one word to the number of a company, whose app has a secret.
+func (p *phoneSuite) write(company, connection int64, secret, number, word string, at time.Time) {
+	p.t.Helper()
+	body, err := json.Marshal(object{"object": "whatsapp_business_account", "entry": []object{{"id": "2002", "changes": []object{{"field": "messages", "value": object{"metadata": object{"phone_number_id": "1001"},
+		"messages": []object{{"from": number, "id": rand.Text(), "timestamp": fmt.Sprint(at.Unix()), "type": "text", "text": object{"body": word}}}}}}}}})
+	require.NoError(p.t, err)
+	require.Equal(p.t, http.StatusAccepted, p.ask(http.MethodPost, fmt.Sprintf("/webhooks/connectors/%d/%d", company, connection), "sha256="+keyed(secret, string(body)), body).Code)
+	require.NoError(p.t, p.news.ProcessPending(p.t.Context(), 1000))
+}
+
+// TestNobodyElseTakesBackASTOP: neither another company, whatever times it writes, nor somebody who has the phone later. Only a
+// new code does, for whoever enters it.
+func TestNobodyElseTakesBackASTOP(t *testing.T) {
+	const kind, page = notifications.TypeWorkOrderAssigned, "/settings/notices/number"
+	p := newPhoneSuite(t)
+	p.ready()
+	p.wants(kind, "whatsapp")
+	far := time.Date(2101, 1, 1, 0, 0, 0, 0, time.UTC)
+	elsewhere, _, _ := p.httpSuite.company("B")
+	p.user("chief", elsewhere, shared.PermOrgEdit, shared.PermOrgView)
+	chief := p.signIn("chief")
+	chief.tell("/settings/integrations", url.Values{"provider": {"whatsapp"}, "name": {"B"}, "secret": {strings.Replace(phoneSecret, `"appsecret"`, `"theirs"`, 1)}})
+	theirs := p.id(`SELECT MAX(id) FROM connector_connections WHERE company_id=$1`, elsewhere)
+	p.exec(`UPDATE connector_connections SET status='healthy' WHERE id=$1`, theirs)
+	budi := p.user("budi", p.company, "sales.order.view")
+	budiPage := p.signIn("budi")
+	silent := func(why string) {
+		t.Helper()
+		sent := len(p.api.sent)
+		p.tell(kind, why)
+		p.run()
+		require.Len(t, p.api.sent, sent, why)
+		require.Contains(t, p.see(p.ayu, "/settings/notices"), "You have written STOP", why)
+	}
+	older := func() {
+		p.exec(`UPDATE phone_messages SET created_at=created_at-INTERVAL '2 hours' WHERE connection_id=$1`, p.connection)
+	}
+
+	// A START of another company, dated far ahead: neither this STOP nor the next one is undone, and no code goes there.
+	p.write(elsewhere, theirs, "theirs", p.number, "START", far)
+	p.write(p.company, p.connection, "appsecret", p.number, "STOP", time.Now())
+	p.write(elsewhere, theirs, "theirs", p.number, "START", far)
+	silent("lifted by another company")
+	require.Contains(t, p.say(budiPage, page, "number", p.typed, "agree", "on"), "STOP was written from this number")
+
+	// START to the company that got the STOP allows codes, and brings no old proof to life.
+	p.write(p.company, p.connection, "appsecret", p.number, "START", far)
+	silent("START from the phone")
+	older()
+	p.prove(budiPage, p.typed)
+	require.EqualValues(t, 1, p.id(`SELECT COUNT(*) FROM user_numbers WHERE user_id=$1 AND number=$2`, budi, p.number))
+	silent("somebody else has the number now")
+
+	// A new code of her own does, also after a STOP that another company dates far ahead: it counts as of now.
+	p.write(elsewhere, theirs, "theirs", p.number, "STOP", far)
+	silent("STOP in another company")
+	older()
+	require.Contains(t, p.say(p.ayu, page+"/restart"), "A code is on its way")
+	p.run()
+	require.Contains(t, p.say(p.ayu, page+"/prove", "code", said(p.api.sent[len(p.api.sent)-1])[0]), "Your number is confirmed")
+	sent := len(p.api.sent)
+	p.tell(kind, "again")
+	p.run()
+	require.Len(t, p.api.sent, sent+1)
+	p.write(p.company, p.connection, "appsecret", p.number, "STOP", time.Now().Add(2*time.Second))
+	silent("a real STOP after all of that")
+}
+
+// TestNothingIsLeftOfSomebodyWhoIsRemoved: the command that waited with their number and a text goes with their messages.
+func TestNothingIsLeftOfSomebodyWhoIsRemoved(t *testing.T) {
+	p := newPhoneSuite(t)
+	p.ready()
+	p.wants(notifications.TypeWorkOrderAssigned, "whatsapp")
+	p.tell(notifications.TypeWorkOrderAssigned, "one")
+	left := func() int64 {
+		return p.id(`SELECT COUNT(*) FROM connector_outbox_commands WHERE connection_id=$1 AND payload::text LIKE '%'||$2||'%'`, p.connection, p.number)
+	}
+	require.EqualValues(t, 1, left())
+	p.exec(`DELETE FROM phone_messages WHERE user_id=$1`, p.ayuID)
+	asked := p.api.asked
+	require.NoError(t, p.worker.Run(t.Context()))
+	require.Zero(t, left())
+	p.run()
+	require.Equal(t, asked, p.api.asked)
+	require.Zero(t, p.id(`SELECT COUNT(*) FROM connector_outbox_commands WHERE connection_id=$1 AND state='pending'`, p.connection))
 }
 
 // TestCodesToAStranger: whoever has written STOP gets none, also if nobody has ever confirmed the number, and nobody gets many

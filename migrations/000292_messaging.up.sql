@@ -62,12 +62,14 @@ CREATE TABLE user_numbers (
 );
 
 -- Numbers from which somebody has written STOP, whoever had entered them, also if nobody has. Only by their hash: the owner of
--- a number that a colleague has typed does not have to be known here. The time is that of the provider, in whole seconds, and an
--- old STOP may come again: it counts if it is not older than when its owner has last wanted messages.
+-- a number that a colleague has typed does not have to be known here. A STOP holds for all companies: no proof of a number that
+-- is older counts any more. The company to which it was said can be told that codes may go there again, and no other one.
 CREATE TABLE stopped_numbers (
-    number_hash TEXT PRIMARY KEY,
-    stopped_at  TIMESTAMPTZ,
-    lifted_at   TIMESTAMPTZ
+    number_hash TEXT NOT NULL,
+    company_id  BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    stopped_at  TIMESTAMPTZ NOT NULL, -- as the provider says, in whole seconds, but not later than now
+    codes_at    TIMESTAMPTZ,          -- START was written there, or the number was proved by a new code
+    PRIMARY KEY (number_hash, company_id)
 );
 
 -- Who has agreed to messages, or does not want them any more, when and how. Nothing changes it.
@@ -122,6 +124,9 @@ CREATE INDEX phone_messages_codes ON phone_messages (number_hash, created_at) WH
 CREATE INDEX phone_messages_age ON phone_messages (created_at);
 CREATE INDEX phone_messages_sending ON phone_messages (command_id) WHERE command_id IS NOT NULL;
 CREATE INDEX phone_messages_instead ON phone_messages (id) WHERE instead IS NOT NULL;
+
+-- Commands whose text is still there.
+CREATE INDEX connector_outbox_messages ON connector_outbox_commands (id) WHERE command_type = 'messaging.send' AND payload <> '{}';
 
 -- What an earlier release has kept. Its messages were not of the form that Meta takes, and nothing here waits for their end.
 UPDATE connector_outbox_commands SET state = CASE WHEN state = 'completed' THEN state ELSE 'failed' END, payload = '{}', answer = NULL WHERE command_type = 'messaging.send';

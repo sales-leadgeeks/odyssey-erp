@@ -6419,8 +6419,9 @@ type StatementImportRun struct {
 
 type StoppedNumber struct {
 	NumberHash string             `json:"number_hash"`
+	CompanyID  int64              `json:"company_id"`
 	StoppedAt  pgtype.Timestamptz `json:"stopped_at"`
-	LiftedAt   pgtype.Timestamptz `json:"lifted_at"`
+	CodesAt    pgtype.Timestamptz `json:"codes_at"`
 }
 
 type StorageBlob struct {

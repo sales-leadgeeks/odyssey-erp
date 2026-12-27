@@ -123,7 +123,7 @@ type MessageNews struct {
 	Billed   *bool     `json:"billed,omitempty"`
 }
 
-// StopNews says that somebody does not want messages any more, or that they do again.
+// StopNews says that somebody does not want messages any more, or that codes may be sent to them again.
 type StopNews struct {
 	Number string    `json:"number_hash"` // see NumberHash
 	At     time.Time `json:"at"`
