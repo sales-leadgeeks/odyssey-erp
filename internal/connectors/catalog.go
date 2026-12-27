@@ -24,6 +24,9 @@ const MarketplaceType = "marketplace"
 // StorageType is the type of connections that keep files, see FileStore.
 const StorageType = "storage"
 
+// ShippingType is the type of connections to carriers, see Carrier.
+const ShippingType = "shipping"
+
 // Catalog is the fixed list of integrations the settings page offers.
 var Catalog = []CatalogEntry{
 	{Key: "midtrans", Provider: "Midtrans", Type: "payment", Icon: "credit-card", Description: "Customers pay invoices in rupiah.", Callbacks: true,
@@ -39,8 +42,8 @@ var Catalog = []CatalogEntry{
 		Secret: `{"shop_url": "https://….myshopify.com", "access_token": "…", "webhook_secret": "…"}`},
 	{Key: "whatsapp", Provider: "WhatsApp", Type: "messaging", Icon: "message-circle", Description: "Send notifications and chat with customers.", Callbacks: true,
 		Secret: `{"access_token": "…", "phone_number_id": "…", "app_secret": "…"}`},
-	{Key: "dhl", Provider: "DHL", Type: "shipping", Icon: "truck", Description: "Book shipments and track deliveries.", Callbacks: true,
-		Secret: `{"api_key": "…", "api_secret": "…", "account_number": "…", "webhook_secret": "…"}`},
+	{Key: "dhl", Provider: "DHL", Type: ShippingType, Icon: "truck", Description: "Have DHL Express take the parcels of a load, print its label, and follow them.", Callbacks: true,
+		Secret: `{"api_key": "…", "api_secret": "…", "account_number": "…", "test": true}`},
 	{Key: "awss3", Provider: "Amazon S3", Type: StorageType, Icon: "archive", Description: "Scheduled reports are put into a bucket, of Amazon or of storage that works like it.", Quiet: true,
 		Secret: `{"access_key_id": "…", "secret_access_key": "…", "region": "ap-southeast-3", "bucket": "…"}`},
 	{Key: "oidc", Provider: "OIDC/SSO", Type: "identity", Icon: "shield-check", Description: "People sign in with the identity provider of the company.", SignIn: true, Callbacks: true,

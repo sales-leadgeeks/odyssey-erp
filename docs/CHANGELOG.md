@@ -314,6 +314,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Reports are sent by a timetable with the file, by email and in the program, to people who may see their data at that
   moment, and to a connected S3 bucket. See [By a timetable](guides/reports.md#by-a-timetable).
 - A large file can be downloaded over a slow line: reports as files have three minutes, not `APP_WRITE_TIMEOUT`.
+- DHL Express takes the parcels of a load (`full` only, migration `000299`): booking with label and courier, cancelling, and
+  tracking that completes deliveries. Two switches on the page of the connection, both off. A booking whose answer never came is
+  not made twice, and the price of DHL is only proposed for a freight charge. The adapter had spoken an interface that DHL does not
+  have; `base_url` is not needed any more. Not tried with DHL yet. See [Booking a carrier](guides/carriers-by-interface.md).
 - Web shops (Shopify): orders become drafts of sales orders with the total of the shop, discounts, tax and shipping included, or
   the page says what is missing or differs. The shop is told of shipments and of what can still be sold. The adapter speaks
   release `2026-07` of the API instead of `2024-04`, which is not supported any more, and an answer in the 400s no longer counts

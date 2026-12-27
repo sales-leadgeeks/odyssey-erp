@@ -334,6 +334,7 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskFinancePaymentRecovery:    {},
 	jobs.TaskPaymentResults:            {},
 	jobs.TaskMarketplace:               {},
+	jobs.TaskParcels:                   {},
 	jobs.TaskNoticesSoon:               {}, // there is no page on which people choose what they get
 	jobs.TaskNoticesDaily:              {},
 	jobs.TaskSupplierWatch:             {},
@@ -631,8 +632,9 @@ func main() {
 	// Nobody has to do anything about these: the ledger has the disposal already, and a message that arrives is no news.
 	outboxDispatcher.Ignore("fixed_assets.asset.disposed", "messaging.sent", "messaging.delivered", "messaging.read", "messaging.unknown")
 	// These wait for the modules that will take them.
-	outboxDispatcher.Hold("messaging.failed", "shipment.status_updated")
+	outboxDispatcher.Hold("messaging.failed")
 	wireMarketplace(outboxDispatcher, profile, pool, connectorsService, logger)
+	parcelsWorker := wireParcels(outboxDispatcher, profile, pool, connectorsService, cfg.WorkerSystemUserID, logger)
 
 	bankfeedsRepo := bankfeeds.NewPGRepository(pool)
 	bankFeedScheduleStore := newBankFeedScheduleStore(pool)
@@ -821,6 +823,10 @@ func main() {
 	}
 	if profile == app.ReleaseProfileFull { // which has the pages for it
 		handler, schedule := marketplaceTask(pool, connectorsService, cfg.WorkerSystemUserID, notificationDispatcher, logger)
+		handlers, cron = append(handlers, handler), append(cron, schedule)
+	}
+	if parcelsWorker != nil {
+		handler, schedule := parcelsTask(parcelsWorker)
 		handlers, cron = append(handlers, handler), append(cron, schedule)
 	}
 	if financePaymentRecovery != nil {

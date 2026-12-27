@@ -43,8 +43,7 @@ are available only with `CONNECTORS_DEVELOPMENT_MODE=true`; this flag must remai
 unset/false in production.
 
 The adapter layer is not the same as a complete business-channel rollout: WhatsApp
-notification preferences/templates, reconciliation of Shopify orders, DHL
-rate/label lifecycle, and OIDC PKCE/linking policy still need their respective acceptance
+notification preferences/templates, reconciliation of Shopify orders, and OIDC PKCE/linking policy still need their respective acceptance
 gates below. [Scheduled reports](reports.md#connected-storage) are put into a connected
 bucket; Parquet files and a model for one BI tool are not there.
 
@@ -195,6 +194,10 @@ an ambiguous timeout with exactly one Odyssey payment and balanced accounting ou
 ### Phase A2 — Shipping and carrier services
 
 **Estimate:** 3–5 weeks
+
+**Status:** Partial — booking, label, courier, cancelling and tracking of one carrier (DHL Express) work for loads, behind
+switches ([guide](carriers-by-interface.md)). Quotes before booking, manifests, proof of delivery as a picture, a second carrier and
+production certification remain.
 
 **Depends on:** Phase 0; payment integration is not required
 

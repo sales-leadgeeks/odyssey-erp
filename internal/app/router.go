@@ -66,6 +66,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
+	"github.com/odyssey-erp/odyssey-erp/internal/parcels"
 	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/portal"
 	"github.com/odyssey-erp/odyssey-erp/internal/pos"
@@ -172,6 +173,7 @@ type RouterParams struct {
 	ConnectorsAdminHandler *connectors.AdminHandler
 	LogisticsPages         *logistics.Pages
 	LoadHandler            *distribution.LoadHandler
+	Parcels                *parcels.Pages // nil where carriers are not asked
 	TransferHandler        *distribution.TransferHandler
 	FreightService         freight.Service
 	FreightPages           *freight.Pages
@@ -949,6 +951,9 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/distribution", companyScoped(func(r chi.Router) {
 			r.Use(params.scoped)
 			params.LoadHandler.MountRoutes(r)
+			if params.Parcels != nil {
+				r.Route("/loads/{id}/parcels", params.Parcels.MountRoutes)
+			}
 			r.Route("/transfers", params.TransferHandler.MountRoutes)
 		}))
 	}

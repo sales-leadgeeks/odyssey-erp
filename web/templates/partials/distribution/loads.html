@@ -52,4 +52,4 @@
 
 {{/* A document of a load with its state, its goods and what became of it. The argument has X (the document), Can, and Left: whether there is a state to show. */}}
 {{ define "partials/distribution/on_load.html" }}{{ $x := .X }}{{ template "partials/distribution/document_link.html" (dict "Kind" $x.Kind "ID" $x.DocumentID "Number" $x.Number "Can" .Can) }}{{ if .Left }} {{ template "partials/distribution/document_status.html" $x.State }}{{ end }}{{ if and $x.Reason (eq $x.State "IN_TRANSIT") }} <span class="badge badge--danger">Tidak sampai / Did not get there</span>{{ end }}
-<br><small data-verbatim>{{ $x.Goods }}</small>{{ if and $x.Arrived (eq $x.State "ARRIVED") }}<br><small>{{ formatDateTime $x.Arrived }}</small>{{ end }}{{ if $x.Reason }}<br><small data-verbatim>{{ $x.Reason }}</small>{{ end }}{{ end }}
+{{ if $x.Tracking }} <small data-verbatim>{{ $x.Tracking }}</small>{{ end }}<br><small data-verbatim>{{ $x.Goods }}</small>{{ if and $x.Arrived (eq $x.State "ARRIVED") }}<br><small>{{ formatDateTime $x.Arrived }}</small>{{ end }}{{ if $x.Reason }}<br><small data-verbatim>{{ $x.Reason }}</small>{{ end }}{{ end }}

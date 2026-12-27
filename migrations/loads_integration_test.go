@@ -14,7 +14,7 @@ import (
 // before has no place for.
 func TestLoadsBeforeAndAfter000261(t *testing.T) {
 	const name, order = "000261_loads_and_their_documents", "000262_order_of_stops"
-	tx, run := rewind(t, order, name)
+	tx, run := rewind(t, "000299_carrier_bookings", order, name)
 	id := func(query string, args ...any) (out int64) {
 		t.Helper()
 		require.NoError(t, tx.QueryRow(t.Context(), query, args...).Scan(&out), query)

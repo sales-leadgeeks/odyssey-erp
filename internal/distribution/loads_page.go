@@ -1,6 +1,7 @@
 package distribution
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,8 +22,19 @@ import (
 // LoadHandler serves the pages of loads and of the rules for them.
 type LoadHandler struct {
 	desk
-	service *Loads
+	service  *Loads
+	bookings Bookings
 }
+
+// Bookings is what carriers are asked for through their interfaces. The page of a load shows it.
+type Bookings interface {
+	// OfLoad returns what the page shows, or nil if there is nothing and nothing can be booked. changes says whether the
+	// person may book.
+	OfLoad(ctx context.Context, company int64, l Load, changes bool) (any, error)
+}
+
+// SetBookings adds them.
+func (h *LoadHandler) SetBookings(bookings Bookings) { h.bookings = bookings }
 
 // NewLoadHandler builds the handler.
 func NewLoadHandler(logger *slog.Logger, service *Loads, middleware rbac.Middleware, templates *view.Engine, csrf *shared.CSRFManager) *LoadHandler {
@@ -301,6 +313,12 @@ func (h *LoadHandler) show(w http.ResponseWriter, r *http.Request) {
 	}
 	if can["Freight"] {
 		if data["Freight"], err = h.service.Freight(ctx, company, l.ID); err != nil {
+			h.fail(w, r, err)
+			return
+		}
+	}
+	if h.bookings != nil {
+		if data["Bookings"], err = h.bookings.OfLoad(ctx, company, l, can["Create"] || can["Dispatch"]); err != nil {
 			h.fail(w, r, err)
 			return
 		}

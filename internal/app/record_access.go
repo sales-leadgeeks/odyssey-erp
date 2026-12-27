@@ -86,6 +86,7 @@ var pathRecords = map[string]string{
 	"/delivery/orders/{id}":                                 ownedBy("delivery_orders"),
 	"/distribution/loads/{id}":                              ownedBy("loads"),
 	"/distribution/loads/{id}/documents/{documentID}":       ownedBy("load_documents"),
+	"/distribution/loads/{id}/parcels/{bookingID}":          ownedBy("carrier_bookings"),
 	"/distribution/planning/rules/{id}":                     ownedBy("planning_rules"),
 	"/distribution/transfers/{id}":                          ownedBy("transfer_orders"),
 	"/documents/control/{id}":                               ownedBy("documents"),
@@ -256,7 +257,8 @@ func RecordsOfPaths() map[string]string { return maps.Clone(pathRecords) }
 // otherPaths holds the parameters that recordAccess leaves to the module,
 // each with the reason.
 var otherPaths = map[string]string{
-	"/accounting/journals/{id}":                         "an entry carries its company on its lines and accounts; journals.Service checks them",
+	"/accounting/journals/{id}":                                  "an entry carries its company on its lines and accounts; journals.Service checks them",
+	"/distribution/loads/{id}/parcels/{bookingID}/papers/{kind}": "a word, such as label",
 	"/files/{kind}":                                     "a word",
 	"/files/{kind}/{id}":                                "the table depends on the word before; attachments finds the record in the active company",
 	"/files/{kind}/{id}/{file}":                         "attachments takes only a file of the record before it",
