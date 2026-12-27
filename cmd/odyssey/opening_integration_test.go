@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/aging"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -263,6 +266,15 @@ func TestACompanyBeginsWithItsOpeningBalances(t *testing.T) {
 		require.Empty(t, o.books("2100-01-01"))
 		require.Zero(t, f.id(`SELECT COUNT(*) FROM ar_invoices WHERE company_id=$1`, o.company))
 
+		// Two differences that make up for each other leave nothing on the account for opening balances, and are differences.
+		o.fills("stock", openingFiles["stock"]...)
+		moved := strings.NewReplacer("1201@,Piutang usaha,14300000", "1201@,Piutang usaha,14300500", "1301@,Persediaan,1833.33", "1301@,Persediaan,1333.33").Replace(strings.Join(openingFiles["accounts"], "\n"))
+		o.fills("accounts", moved)
+		require.Equal(t, http.StatusConflict, o.post(o.budi).Code)
+		require.Empty(t, o.books("2100-01-01"))
+		o.fills("accounts", openingFiles["accounts"]...)
+		o.fills("stock", openingFiles["stock"][:4]...)
+
 		// One row by hand, one mistake first. The same record twice is one row.
 		stale := o.version()
 		row := url.Values{"version": {stale}, "f_warehouse": {"G" + o.x}, "f_product": {"MESIN" + o.x}, "f_serials": {"S1\nS2"}, "f_quantity": {"3"}, "f_value": {"499"}}
@@ -434,16 +446,16 @@ func TestOpeningRecordsLiveOn(t *testing.T) {
 		require.Contains(t, o.books("2025-07-10"), "8100 -25000")
 		require.NotContains(t, o.books("2025-07-10"), "2101 ")
 
-		// The van goes on with its thirteenth month, once.
+		// The van goes on with its thirteenth month, once. The opening month is done, also for a run that comes late.
 		ledger := journals.NewService(journals.NewRepository(f.pool), shared.NewAuditLogger(f.pool), nil)
+		_, err = fixedassets.NewService(f.pool, ledger).RunMonthlyDepreciation(t.Context(), time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC))
+		require.NoError(t, err)
+		require.Equal(t, openedBooks, o.books("2025-06-30"))
 		for range 2 {
 			_, err = fixedassets.NewService(f.pool, ledger).RunMonthlyDepreciation(t.Context(), time.Date(2025, 7, 1, 0, 0, 0, 0, time.UTC))
 			require.NoError(t, err)
 		}
 		require.Contains(t, o.books("2025-07-31"), "1502 -6500000,")
-		_, err = fixedassets.NewService(f.pool, ledger).RunMonthlyDepreciation(t.Context(), time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC))
-		require.NoError(t, err)
-		require.Equal(t, openedBooks, o.books("2025-06-30"), "the opening month is done")
 
 		// 150 dollars and 1,000 on the bank at 16,400 at the end of July.
 		o.does(o.anna, "/accounting/revaluations", url.Values{"period_id": {f.text(`SELECT ledger_period_of($1,'2025-07-31')::text`, o.company)}})
@@ -673,4 +685,28 @@ func TestNotesOnOpeningInvoices(t *testing.T) {
 		_, said = o.anna.tell(ours+"/credit-note", url.Values{"amount": {"1"}, "account_id": {o.account["5100"]}, "reason": {"x"}})
 		require.Contains(t, said, "only for invoices from the opening balances")
 	})
+}
+
+// TestGoodsThatHaveMovedAreNotTakenOver: every movement since the opening day would have to be counted again.
+func TestGoodsThatHaveMovedAreNotTakenOver(t *testing.T) {
+	o := newOpeningSuite(newHTTPSuite(t))
+	o.fillAll()
+	sheet := o.anna.do(http.MethodPost, "/inventory/adjustments", url.Values{"warehouse_id": {o.warehouse}, "note": {"ditemukan"}, "adjustment_at": {time.Now().Format(time.DateOnly)}}, nil).Header().Get("Location")
+	o.does(o.anna, sheet+"/lines", url.Values{"product_id": {o.text(`SELECT id::text FROM products WHERE sku=$1`, "BAUT"+o.x)}, "qty": {"5"}, "unit_cost": {"7"}, "note": {"x"}})
+	o.does(o.anna, sheet+"/post", nil)
+	const why = "This product has moved in that warehouse already"
+	require.Contains(t, o.page(o.budi, openingPage, http.StatusOK), "1 rows are wrong in Stock")
+	require.Contains(t, o.page(o.budi, openingPage+"/parts/stock", http.StatusOK), why)
+	require.Equal(t, http.StatusConflict, o.post(o.budi).Code)
+	answer := o.file(o.anna, "stock", openingFiles["stock"]...)
+	require.Equal(t, http.StatusUnprocessableEntity, answer.Code)
+	require.Contains(t, answer.Body.String(), why)
+	require.Zero(t, o.id(`SELECT COUNT(*) FROM inventory_tx WHERE warehouse_id=$1::bigint AND ref_module='OPENING'`, o.warehouse))
+
+	// The stock service says so itself, whoever asks.
+	service := inventory.NewService(inventory.NewRepository(o.pool), nil, nil, inventory.ServiceConfig{}, nil)
+	err := pgx.BeginFunc(t.Context(), o.pool, func(tx pgx.Tx) error {
+		return service.PostOpeningTx(t.Context(), tx, time.Date(2025, 6, 30, 5, 0, 0, 0, time.UTC), []inventory.InboundInput{{Code: "OPEN-T" + o.suffix, WarehouseID: o.id(`SELECT $1::bigint`, o.warehouse), ProductID: o.id(`SELECT id FROM products WHERE sku=$1`, "BAUT"+o.x), Qty: 1, UnitCost: 1, RefID: uuid.NewString()}})
+	})
+	require.ErrorIs(t, err, inventory.ErrMovedBefore)
 }
