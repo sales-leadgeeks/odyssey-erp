@@ -65,3 +65,7 @@ tests/e2e/test-screenshots/
 /.go-tmp/
 /.golangci-cache/
 graphify-out/
+
+# Files of the application in development: DOCUMENT_STORAGE_DIR and BOARD_PACK_STORAGE by default
+/data/storage/
+/var/boardpacks/

@@ -6,9 +6,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/scripts/seed/sample"
 )
 
-// seedPhase16Documents seeds storage blobs with clean malware scan statuses and SHA-256 checksums,
+// seedPhase16Documents writes the files where the application reads documents, and seeds their storage blobs,
 // document classifications (PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED), document categories,
 // 5 controlled documents with immutable versions, and properly resolves the circular FK current_version_id.
 func seedPhase16Documents(ctx context.Context, sctx *SeedContext) error {
@@ -31,77 +33,34 @@ func seedPhase16Documents(ctx context.Context, sctx *SeedContext) error {
 		}
 
 		// -------------------------------------------------------------------------
-		// 1. Storage Blobs (5 Object Storage Blobs with SHA-256 and CLEAN scan status)
+		// 1. The files, as if somebody had uploaded them
 		// -------------------------------------------------------------------------
-		type blobDef struct {
-			key         string
-			sizeBytes   int64
-			checksum    string
-			contentType string
-			details     string
-		}
-
-		blobs := []blobDef{
-			{
-				key:         "docs/eng/NTP-GW01-SPEC-v2.1.pdf",
-				sizeBytes:   2458900,
-				checksum:    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-				contentType: "application/pdf",
-				details:     `{"engine": "ClamAV", "definition": "2026.03.01", "verdict": "CLEAN"}`,
-			},
-			{
-				key:         "docs/legal/MSA-2026-NTP-IFH-Signed.pdf",
-				sizeBytes:   4120800,
-				checksum:    "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
-				contentType: "application/pdf",
-				details:     `{"engine": "ClamAV", "definition": "2026.03.01", "verdict": "CLEAN"}`,
-			},
-			{
-				key:         "docs/qms/QM-ISO9001-2015-Rev4.2.pdf",
-				sizeBytes:   6890400,
-				checksum:    "a591a6d40bf420404a011733cfb7b190d62c65bf0bcda32b57b277d9ad9f146e",
-				contentType: "application/pdf",
-				details:     `{"engine": "ClamAV", "definition": "2026.03.01", "verdict": "CLEAN"}`,
-			},
-			{
-				key:         "docs/sop/SOP-MFG-SMT-Reflow-v3.0.pdf",
-				sizeBytes:   3250100,
-				checksum:    "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8",
-				contentType: "application/pdf",
-				details:     `{"engine": "ClamAV", "definition": "2026.03.01", "verdict": "CLEAN"}`,
-			},
-			{
-				key:         "docs/cert/ISO27001-2022-ISMS-Certificate.pdf",
-				sizeBytes:   1850300,
-				checksum:    "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a",
-				contentType: "application/pdf",
-				details:     `{"engine": "ClamAV", "definition": "2026.03.01", "verdict": "CLEAN"}`,
-			},
-		}
-
 		blobIDs := make(map[string]int64)
-		for _, b := range blobs {
-			var bid int64
-			err := tx.QueryRow(ctx, `
-				INSERT INTO storage_blobs (
-					company_id, storage_key, storage_driver, bucket, size_bytes,
-					checksum_sha256, declared_content_type, detected_content_type,
-					malware_scan_status, malware_scan_details, reference_count,
-					created_at, created_by
-				)
-				VALUES ($1, $2, 'local', NULL, $3, $4, $5, $5, 'CLEAN', $6::jsonb, 1, NOW(), $7)
-				ON CONFLICT (company_id, storage_key) DO UPDATE SET
-					size_bytes = EXCLUDED.size_bytes,
-					checksum_sha256 = EXCLUDED.checksum_sha256,
-					malware_scan_status = 'CLEAN',
-					malware_scan_details = EXCLUDED.malware_scan_details
-				RETURNING id`,
-				sctx.CompanyNTPID, b.key, b.sizeBytes, b.checksum, b.contentType, b.details, adminID,
-			).Scan(&bid)
+		for key, title := range map[string]string{
+			"docs/eng/NTP-GW01-SPEC-v2.1.pdf":              "Product specification: Nusantara IoT Gateway Pro 4G/LoRaWAN (NTP-GW-01), version 2.1",
+			"docs/legal/MSA-2026-NTP-IFH-Signed.pdf":       "Master supplier agreement: PT Indo Fastener & Hardware (MSA-2026-NTP-IFH)",
+			"docs/qms/QM-ISO9001-2015-Rev4.2.pdf":          "Quality manual after ISO 9001:2015, revision 4.2",
+			"docs/sop/SOP-MFG-SMT-Reflow-v3.0.pdf":         "Standard operating procedure SOP-PRD-012: SMT assembly and reflow soldering, version 3.0",
+			"docs/cert/ISO27001-2022-ISMS-Certificate.pdf": "Placeholder for a certificate of the information security management system",
+		} {
+			content := sample.PDF(title, "PT Nusantara Teknik Perkasa")
+			stored, sum, err := sample.Document(sctx.CompanyNTPID, key, content)
 			if err != nil {
-				return fmt.Errorf("upsert storage_blob %q: %w", b.key, err)
+				return fmt.Errorf("write %s: %w", key, err)
 			}
-			blobIDs[b.key] = bid
+			var id int64
+			if err := tx.QueryRow(ctx, `
+				INSERT INTO storage_blobs (
+					company_id, storage_key, storage_driver, size_bytes, checksum_sha256,
+					declared_content_type, detected_content_type, malware_scan_status, reference_count, created_by
+				)
+				VALUES ($1, $2, 'default', $3, $4, 'application/pdf', 'application/pdf', 'SKIPPED', 1, $5)
+				ON CONFLICT (company_id, storage_key) DO UPDATE SET
+					size_bytes = EXCLUDED.size_bytes, checksum_sha256 = EXCLUDED.checksum_sha256
+				RETURNING id`, sctx.CompanyNTPID, stored, len(content), sum, adminID).Scan(&id); err != nil {
+				return fmt.Errorf("upsert storage_blob %q: %w", key, err)
+			}
+			blobIDs[key] = id
 		}
 
 		// -------------------------------------------------------------------------
