@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -90,7 +91,7 @@ func (a *Adapter) CheckHealth(ctx context.Context, conn *connectors.Connection) 
 	if a.options.DevelopmentMode && creds.Endpoint == "" { // nobody has a bucket of Amazon to develop with
 		return connectors.StatusHealthy, nil
 	}
-	client, err := a.client(ctx, creds)
+	client, err := a.client(ctx, creds, a.options.HTTPClientOrDefault())
 	if err != nil {
 		return connectors.StatusActionRequired, err
 	}
@@ -122,7 +123,10 @@ func (a *Adapter) PutFile(ctx context.Context, conn *connectors.Connection, name
 	if err != nil {
 		return err
 	}
-	client, err := a.client(ctx, creds)
+	// A question is answered in seconds, but a file on a slow line takes minutes. Whoever sends it says how many.
+	patient := *a.options.HTTPClientOrDefault()
+	patient.Timeout = 0
+	client, err := a.client(ctx, creds, &patient)
 	if err != nil {
 		return err
 	}
@@ -141,11 +145,11 @@ func (a *Adapter) PutFile(ctx context.Context, conn *connectors.Connection, name
 	return nil
 }
 
-func (a *Adapter) client(ctx context.Context, creds Credentials) (*s3.Client, error) {
+func (a *Adapter) client(ctx context.Context, creds Credentials, over *http.Client) (*s3.Client, error) {
 	loadOptions := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithRegion(creds.Region),
 		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken)),
-		awsconfig.WithHTTPClient(a.options.HTTPClientOrDefault()),
+		awsconfig.WithHTTPClient(over),
 	}
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, loadOptions...)
 	if err != nil {

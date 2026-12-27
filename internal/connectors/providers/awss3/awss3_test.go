@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -46,6 +47,27 @@ func TestAFileArrivesWhole(t *testing.T) {
 	require.Contains(t, request.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=sandbox-key/")
 	require.NotEmpty(t, request.Header.Get("X-Amz-Checksum-Sha256"))
 	require.ErrorContains(t, adapter.PutFile(context.Background(), conn, " ", "", content), "needs a name")
+}
+
+// TestALargeFileHasTime: a question to the bucket is given up soon, and a file on a slow line is not. Whoever sends it says
+// how long it may take.
+func TestALargeFileHasTime(t *testing.T) {
+	store := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		time.Sleep(200 * time.Millisecond)
+	}))
+	defer store.Close()
+	client := store.Client()
+	client.Timeout = 50 * time.Millisecond
+	adapter := awss3.NewAdapter(slog.Default(), nil, connectors.ProviderOptions{HTTPClient: client, DevelopmentMode: true})
+	conn := connection(t, map[string]any{"endpoint": store.URL})
+	_, err := adapter.CheckHealth(t.Context(), conn)
+	require.Error(t, err)
+	require.NoError(t, adapter.PutFile(t.Context(), conn, "a", "b", []byte("x")))
+	ctx, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer stop()
+	require.ErrorIs(t, adapter.PutFile(ctx, conn, "a", "b", []byte("x")), context.DeadlineExceeded)
+	require.Equal(t, 50*time.Millisecond, client.Timeout)
 }
 
 func TestARefusalIsAnError(t *testing.T) {
