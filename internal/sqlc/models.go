@@ -1654,6 +1654,80 @@ type Carrier struct {
 	SupplierID            pgtype.Int8        `json:"supplier_id"`
 }
 
+type CarrierBooking struct {
+	ID             int64              `json:"id"`
+	CompanyID      int64              `json:"company_id"`
+	ConnectionID   int64              `json:"connection_id"`
+	LoadID         int64              `json:"load_id"`
+	Reference      string             `json:"reference"`
+	State          string             `json:"state"`
+	Asked          []byte             `json:"asked"`
+	AskedAt        pgtype.Timestamptz `json:"asked_at"`
+	BookedAt       pgtype.Timestamptz `json:"booked_at"`
+	TrackingNumber string             `json:"tracking_number"`
+	Proven         bool               `json:"proven"`
+	Typed          bool               `json:"typed"`
+	MissingAt      pgtype.Timestamptz `json:"missing_at"`
+	Price          pgtype.Numeric     `json:"price"`
+	Currency       string             `json:"currency"`
+	Trouble        string             `json:"trouble"`
+	Pickup         string             `json:"pickup"`
+	PickupNumber   string             `json:"pickup_number"`
+	PickupTrouble  string             `json:"pickup_trouble"`
+	PickupReason   string             `json:"pickup_reason"`
+	Standing       string             `json:"standing"`
+	StandingAt     pgtype.Timestamptz `json:"standing_at"`
+	RecordedAt     pgtype.Timestamptz `json:"recorded_at"`
+	RecordAfter    pgtype.Timestamptz `json:"record_after"`
+	Pieces         int32              `json:"pieces"`
+	PiecesArrived  int32              `json:"pieces_arrived"`
+	NextLookAt     pgtype.Timestamptz `json:"next_look_at"`
+	CreatedBy      int64              `json:"created_by"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	TidiedAt       pgtype.Timestamptz `json:"tidied_at"`
+}
+
+type CarrierBookingDocument struct {
+	BookingID      int64 `json:"booking_id"`
+	CompanyID      int64 `json:"company_id"`
+	LoadDocumentID int64 `json:"load_document_id"`
+	Open           bool  `json:"open"`
+}
+
+type CarrierNews struct {
+	BookingID  int64              `json:"booking_id"`
+	CompanyID  int64              `json:"company_id"`
+	HappenedAt pgtype.Timestamptz `json:"happened_at"`
+	Code       string             `json:"code"`
+	Said       string             `json:"said"`
+	Place      string             `json:"place"`
+	SignedBy   string             `json:"signed_by"`
+}
+
+type CarrierPaper struct {
+	BookingID int64  `json:"booking_id"`
+	CompanyID int64  `json:"company_id"`
+	Kind      string `json:"kind"`
+	Format    string `json:"format"`
+	Content   []byte `json:"content"`
+}
+
+type CarrierSetting struct {
+	ConnectionID    int64              `json:"connection_id"`
+	CompanyID       int64              `json:"company_id"`
+	CarrierID       pgtype.Int8        `json:"carrier_id"`
+	Book            bool               `json:"book"`
+	Follow          bool               `json:"follow"`
+	ProductDomestic string             `json:"product_domestic"`
+	ProductAbroad   string             `json:"product_abroad"`
+	RanAt           pgtype.Timestamptz `json:"ran_at"`
+	Failures        int32              `json:"failures"`
+	PausedUntil     pgtype.Timestamptz `json:"paused_until"`
+	Trouble         string             `json:"trouble"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Category struct {
 	ID        int64              `json:"id"`
 	Code      string             `json:"code"`
@@ -3787,10 +3861,11 @@ type LoadDocument struct {
 	// documents for one place have the same number
 	Stop int32 `json:"stop"`
 	// false once the load was cancelled or the goods came back: another load may take the document
-	Active    bool               `json:"active"`
-	FailedAt  pgtype.Timestamptz `json:"failed_at"`
-	Reason    string             `json:"reason"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Active         bool               `json:"active"`
+	FailedAt       pgtype.Timestamptz `json:"failed_at"`
+	Reason         string             `json:"reason"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	TrackingNumber string             `json:"tracking_number"`
 }
 
 type LoadItem struct {

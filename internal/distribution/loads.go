@@ -1,6 +1,7 @@
 package distribution
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -225,6 +226,8 @@ type LoadDocument struct {
 	Failed  *time.Time
 	Reason  string
 	Arrived *time.Time
+	// Tracking is the number of its own parcels, in the place of that of the load.
+	Tracking string
 }
 
 // LoadStop is a place where a load goes, with what it brings there.
@@ -271,7 +274,7 @@ func readLoad(ctx context.Context, db querier, company, id int64) (Load, error) 
 	if err != nil {
 		return l, err
 	}
-	rows, err = db.Query(ctx, `SELECT `+waitingColumns+`,d.id,d.state,d.stop,d.failed_at,d.reason,d.arrived_at FROM v_load_documents d JOIN (`+loadable+`) x ON x.kind=d.kind AND x.id=d.document_id WHERE d.company_id=$1 AND d.load_id=$2 ORDER BY d.stop,d.id`, company, id)
+	rows, err = db.Query(ctx, `SELECT `+waitingColumns+`,d.id,d.state,d.stop,d.failed_at,d.reason,d.arrived_at,t.tracking_number FROM v_load_documents d JOIN load_documents t ON t.id=d.id JOIN (`+loadable+`) x ON x.kind=d.kind AND x.id=d.document_id WHERE d.company_id=$1 AND d.load_id=$2 ORDER BY d.stop,d.id`, company, id)
 	if err != nil {
 		return l, err
 	}
@@ -532,6 +535,9 @@ func (s *Loads) Remove(ctx context.Context, by Actor, id, document int64) error 
 		if err != nil {
 			return nil, err
 		}
+		if err := notBooked(ctx, tx, by.CompanyID, id, d.ID, false); err != nil {
+			return nil, err
+		}
 		_, err = tx.Exec(ctx, `DELETE FROM load_documents WHERE id=$1 AND load_id=$2 AND company_id=$3`, d.ID, id, by.CompanyID)
 		return map[string]any{"goods": []string{d.Number}}, err
 	})
@@ -581,6 +587,11 @@ func (s *Loads) HandOver(ctx context.Context, by Actor, id int64, seen string, t
 		return shared.ErrInvalidInput
 	}
 	return s.change(ctx, by, id, seen, "handed_over", []string{LoadPlanned, LoadInTransit}, func(ctx context.Context, tx pgx.Tx, l *Load) (map[string]any, error) {
+		if to.CarrierID != l.CarrierID {
+			if err := notBooked(ctx, tx, by.CompanyID, id, 0, false); err != nil {
+				return nil, err
+			}
+		}
 		if to.CarrierID == 0 {
 			if !l.Is(LoadPlanned) {
 				return nil, shared.NewValidationError("", "Pilih ekspedisi / Choose a carrier")
@@ -648,6 +659,9 @@ func (s *Loads) Dispatch(ctx context.Context, by Actor, id int64, seen string, k
 		if err := l.ready(findings, kinds); err != nil {
 			return nil, err
 		}
+		if err := notBooked(ctx, tx, by.CompanyID, id, 0, true); err != nil {
+			return nil, err
+		}
 		orders, err := transfers.together(ctx, tx, by.CompanyID, l.Documents)
 		if err != nil {
 			return nil, err
@@ -660,7 +674,7 @@ func (s *Loads) Dispatch(ctx context.Context, by Actor, id int64, seen string, k
 		for _, d := range l.Documents {
 			goods = append(goods, d.Number)
 			if d.Kind == KindDelivery {
-				err = s.deliveries.Ship(ctx, tx, by, d.DocumentID, l.Vehicle, l.Driver, l.Tracking)
+				err = s.deliveries.Ship(ctx, tx, by, d.DocumentID, l.Vehicle, l.Driver, cmp.Or(d.Tracking, l.Tracking))
 			} else {
 				t := orders[d.DocumentID]
 				err = transfers.Dispatch(ctx, by, d.DocumentID, "", Departure{Transport: transport, Arrives: t.Arrives, Parts: t.all()})
@@ -816,6 +830,9 @@ func (s *Loads) Cancel(ctx context.Context, by Actor, id int64, seen, reason str
 		return err
 	}
 	return s.change(ctx, by, id, seen, "cancelled", []string{LoadPlanned}, func(ctx context.Context, tx pgx.Tx, l *Load) (map[string]any, error) {
+		if err := notBooked(ctx, tx, by.CompanyID, id, 0, false); err != nil {
+			return nil, err
+		}
 		if err := s.trips.TakeOff(ctx, tx, by, id); err != nil {
 			return nil, err
 		}
@@ -901,6 +918,22 @@ func (s *Loads) moveOld(ctx context.Context, tx pgx.Tx, by Actor, l *Load) (move
 	}
 	_, err = s.transfers.stock.PostAdjustmentsTx(ctx, tx, moved)
 	return moved, goods, err
+}
+
+// notBooked refuses a step while a carrier has been asked to carry something of the load, or one document of it. unanswered
+// counts only what the carrier has not answered yet.
+func notBooked(ctx context.Context, tx pgx.Tx, company, load, document int64, unanswered bool) error {
+	var reference string
+	err := tx.QueryRow(ctx, `SELECT b.reference FROM carrier_bookings b JOIN carrier_booking_documents d ON d.booking_id=b.id WHERE b.company_id=$1 AND b.load_id=$2 AND d.open AND ($3=0 OR d.load_document_id=$3) AND (NOT $4 OR b.state<>'BOOKED') ORDER BY b.id LIMIT 1`, company, load, document, unanswered).Scan(&reference)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	case unanswered:
+		return problem(reference, "ekspedisi belum menjawab pemesanan ini; tunggu, atau katakan di bawah apa yang diketahui tentangnya", "the carrier has not answered this booking yet; wait, or say below what is known of it")
+	}
+	return problem(reference, "batalkan dulu pemesanan ini pada ekspedisi", "cancel this booking with the carrier first")
 }
 
 // LoadFreight is a freight charge for a load, or for a transfer that it carries.

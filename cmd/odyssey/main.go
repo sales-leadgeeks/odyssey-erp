@@ -111,6 +111,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
 	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+	"github.com/odyssey-erp/odyssey-erp/internal/parcels"
 	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/portal"
 	"github.com/odyssey-erp/odyssey-erp/internal/pos"
@@ -498,6 +499,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	var shopOrders *marketplace.Pages
 	if releaseProfile == app.ReleaseProfileFull { // the others hold the orders of shops
 		connectorsAdminHandler.SetShops(marketplace.NewSettings(dbpool, connectorsService))
+		connectorsAdminHandler.SetCarriers(parcels.NewSettings(dbpool))
 		shopOrders = marketplace.NewPages(dbpool, templates, csrfManager, rbacMiddleware, logger)
 	}
 
@@ -876,6 +878,12 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	deliveries := deliveryorders.NewService(deliveryorders.NewRepository(dbpool))
 	deliveries.SetInventory(deliveryorders.NewInventoryAdapter(inventoryService))
 	loads := distribution.NewLoads(dbpool, transfers, app.LoadDeliveries{Orders: deliveries}, app.LoadTrips{Transport: transport})
+	loadHandler := distribution.NewLoadHandler(logger, loads, rbacMiddleware, templates, csrfManager)
+	var parcelPages *parcels.Pages
+	if releaseProfile == app.ReleaseProfileFull { // which has the pages for carriers
+		parcelPages = parcels.NewPages(parcels.NewService(dbpool), templates, csrfManager, rbacMiddleware, logger)
+		loadHandler.SetBookings(parcelPages)
+	}
 
 	// Init Freight Module
 	freightQueries := sqlc.New(dbpool)
@@ -937,7 +945,8 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		TreasuryHandler:        treasuryHandler,
 		InventoryService:       inventoryService,
 		LogisticsPages:         logistics.NewPages(logger, transport, rbacMiddleware, templates, csrfManager, releaseProfile.Offers),
-		LoadHandler:            distribution.NewLoadHandler(logger, loads, rbacMiddleware, templates, csrfManager),
+		LoadHandler:            loadHandler,
+		Parcels:                parcelPages,
 		TransferHandler:        distribution.NewTransferHandler(logger, transfers, rbacMiddleware, templates, csrfManager),
 		FreightService:         freightService,
 		FreightPages:           freight.NewPages(logger, freightCharges, rbacMiddleware, templates, csrfManager, releaseProfile.Offers, apHandler.BillFreight),

@@ -221,7 +221,7 @@ func (h *Pages) form(w http.ResponseWriter, r *http.Request) {
 	id := shared.FormID(chi.URLParam(r, "id"))
 	values := url.Values{"source": {SourceBill}, "purpose": {ForGoods}, "basis": {ByValue}}
 	if id == 0 {
-		for _, name := range []string{"goods", "carrier_id", "trip_id", "source", "purpose"} { // links fill the form in
+		for _, name := range []string{"goods", "carrier_id", "trip_id", "source", "purpose", "amount", "currency", "notes"} { // links fill the form in
 			if given := r.URL.Query()[name]; len(given) > 0 {
 				values[name] = given
 			}

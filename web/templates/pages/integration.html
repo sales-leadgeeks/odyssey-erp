@@ -140,6 +140,29 @@
                 {{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
             </table></div>
         </section>{{ end }}
+        {{ with .Data.Carrier }}<section class="card" aria-labelledby="carrier">
+            <h2 class="card__title" id="carrier">Muatan yang dibawa ekspedisi ini / Loads that this carrier takes</h2>
+            <p class="text-muted">Keduanya mati sampai dinyalakan di sini. / Both are off until they are switched on here.</p>
+            {{ if .Trouble }}<div class="alert alert--warning mt-4"><div><p>{{ .Trouble }}</p>{{ with .PausedUntil }}<p><span>Dicoba lagi / Tried again</span>: {{ formatDateTime . }}. <span>Menyimpan pengaturan ini mencoba sekarang. / Saving these settings tries now.</span></p>{{ end }}</div></div>{{ end }}
+            <p class="mt-4"><span>Terakhir bekerja / Last run</span>: {{ with .RanAt }}{{ formatDateTime . }}{{ else }}<span class="text-muted">Belum pernah / Never</span>{{ end }}</p>
+            {{ if $may }}<form method="post" action="{{ $path }}/carrier" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ end }}
+                <fieldset class="mt-4"{{ if not $may }} disabled{{ end }}>
+                    <div class="form-grid">
+                        <label class="form-group"><span class="form-label">Untuk muatan dengan ekspedisi / For loads with the carrier</span><select class="form-select" name="carrier_id"><option value="">—</option>{{ $chosen := .CarrierID }}{{ range .Carriers }}<option value="{{ .ID }}"{{ if eq .ID $chosen }} selected{{ end }}>{{ .CarrierName }}</option>{{ end }}</select>{{ if not .Carriers }}<span class="text-muted">Belum ada ekspedisi yang aktif. / There is no active carrier.</span>{{ end }}</label>
+                        <label class="form-group"><span class="form-label">Kode layanan di dalam negeri / Code of the service within the country</span><input class="form-input" name="product_domestic" maxlength="1" required value="{{ .Domestic }}"></label>
+                        <label class="form-group"><span class="form-label">Kode layanan ke luar negeri / Code of the service abroad</span><input class="form-input" name="product_abroad" maxlength="1" required value="{{ .Abroad }}"></label>
+                    </div>
+                    <div class="mt-4"><label class="check"><input class="check__input" type="checkbox" name="book"{{ if .Book }} checked{{ end }}> <span>Muatan dapat dipesan dari halamannya / Loads can be booked from their page</span></label></div>
+                    <div class="mt-4"><label class="check"><input class="check__input" type="checkbox" name="follow"{{ if .Follow }} checked{{ end }}> <span>Ikuti paketnya, dan catat pada muatan bila pengiriman sampai atau terkendala / Follow the parcels, and record on the load when a delivery gets there or something is in its way</span></label></div>
+                    {{ if $may }}<button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>{{ end }}
+                </fieldset>
+            {{ if $may }}</form>{{ end }}
+            {{ if .Bookings }}<div class="table-wrap mt-6"><table class="table" aria-label="Pemesanan yang perlu ditindaklanjuti / Bookings that need somebody">
+                <thead><tr><th scope="col">Pemesanan yang perlu ditindaklanjuti / Bookings that need somebody</th><th scope="col">Muatan / Load</th></tr></thead>
+                <tbody>{{ range .Bookings }}<tr><td data-verbatim>{{ .Reference }}</td><td>{{ if and $.Data.SeesLoads (pathAllowed "GET /distribution/loads/{id}") }}<a class="link" href="/distribution/loads/{{ .LoadID }}" data-verbatim>{{ .LoadNumber }}</a>{{ else }}<span data-verbatim>{{ .LoadNumber }}</span>{{ end }}</td></tr>{{ end }}</tbody>
+            </table></div>{{ end }}
+        </section>{{ end }}
         {{ if .Data.Maps }}<section class="card" aria-labelledby="mappings">
             <h2 class="card__title" id="mappings">Pemetaan / Mappings</h2>
             <p class="text-muted">Nomor yang dipakai penyedia untuk catatan di sini. Pelanggan tanpa akun: nomor guest. Gudang pengiriman: nomor default. / The numbers that the provider uses for records here. Customers without an account: number guest. The warehouse that ships: number default.</p>

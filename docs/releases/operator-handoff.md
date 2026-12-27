@@ -188,6 +188,7 @@ with an account tries it, with keys for tests first:
 | Bank transactions through SNAP | One day of one account; no bank was reached from here (decision 146) |
 | An identity provider | Sign in, sign out there, and the account for emergencies ([Sign-in](../guides/sign-in.md)) |
 | A web shop (Shopify) | A development shop: an order with VAT, a change, a cancellation, a parcel, the stock ([Web shops](../guides/web-shops.md)) |
+| A carrier (DHL Express) | With `"test": true`: a parcel in the country and one abroad, a courier asked for and cancelled, the codes of tracking ([Booking a carrier](../guides/carriers-by-interface.md#before-you-rely-on-it)) |
 | Storage for reports (S3) | One timetable with a small report, to a bucket with a key that may only write there ([Reports](../guides/reports.md)) |
 | Notices by WhatsApp | A test number of Meta: a code, one notice, STOP, a new code; that the templates are approved; what a locked phone shows ([Notices by WhatsApp](../guides/whatsapp.md)) |
 | Devices of machines | One sensor with its limits ([Maintenance](../guides/cmms.md)) |

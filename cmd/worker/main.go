@@ -335,6 +335,7 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskPaymentResults:            {},
 	jobs.TaskMarketplace:               {},
 	jobs.TaskMessages:                  {},
+	jobs.TaskParcels:                   {},
 	jobs.TaskNoticesSoon:               {}, // there is no page on which people choose what they get
 	jobs.TaskNoticesDaily:              {},
 	jobs.TaskSupplierWatch:             {},
@@ -630,10 +631,9 @@ func main() {
 	outboxDispatcher.Register(auth.LoggedOutEvent, auth.EndAtProvider(pool))
 	// Nobody has to do anything about these: the ledger has the disposal already, and an earlier release did not know what became of a message.
 	outboxDispatcher.Ignore("fixed_assets.asset.disposed", "messaging.unknown")
-	// These wait for the modules that will take them.
-	outboxDispatcher.Hold("shipment.status_updated")
 	messagesTask, messagesSchedule := wireMessages(outboxDispatcher, profile, pool, notificationDispatcher, connectorsService, notificationEmailQueue{client: asynqClient}, cfg.AppBaseURL, logger)
 	wireMarketplace(outboxDispatcher, profile, pool, connectorsService, logger)
+	parcelsWorker := wireParcels(outboxDispatcher, profile, pool, connectorsService, cfg.WorkerSystemUserID, logger)
 
 	bankfeedsRepo := bankfeeds.NewPGRepository(pool)
 	bankFeedScheduleStore := newBankFeedScheduleStore(pool)
@@ -826,6 +826,10 @@ func main() {
 	}
 	if messagesTask != nil {
 		handlers, cron = append(handlers, *messagesTask), append(cron, messagesSchedule)
+	}
+	if parcelsWorker != nil {
+		handler, schedule := parcelsTask(parcelsWorker)
+		handlers, cron = append(handlers, handler), append(cron, schedule)
 	}
 	if financePaymentRecovery != nil {
 		handlers = append(handlers, jobs.TaskHandler{
