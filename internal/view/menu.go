@@ -206,6 +206,7 @@ var menu = []MenuGroup{
 	}},
 	{Label: "Mutu / Quality", Icon: `<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>`, Items: []MenuItem{
 		{Path: "/qms/inspections", Label: "Pemeriksaan / Inspections", Opens: "qms.admin qms.inspection.view"},
+		{Path: "/qms/plans", Label: "Rencana pemeriksaan / Inspection plans", Opens: "qms.admin qms.inspection.view qms.specification.manage qms.specification.view"},
 		{Path: "/qms/complaints", Label: "Keluhan pelanggan / Customer complaints", Opens: "qms.admin qms.complaint.view"},
 		{Path: "/qms/ncrs", Label: "Ketidaksesuaian / Nonconformities", Opens: "qms.ncr.view"},
 		{Path: "/qms/capas", Label: "Tindakan perbaikan / Corrective actions", Opens: "qms.capa.view"},
@@ -213,7 +214,7 @@ var menu = []MenuGroup{
 		{Path: "/qms/supplier-quality", Label: "Mutu pemasok / Supplier quality", Opens: "qms.supplier_quality.view"},
 		{Path: "/qms/measurements", Label: "Pengukuran / Measurements", Opens: "qms.admin qms.inspection.view"},
 		{Path: "/qms/holds", Label: "Penahanan / Holds", Opens: "qms.hold.view"},
-		{Path: "/qms/dashboard", Label: "Ringkasan / Overview", Opens: "qms.admin qms.audit.view qms.capa.view qms.complaint.view qms.hold.view qms.inspection.view qms.ncr.view qms.supplier_quality.view"},
+		{Path: "/qms/dashboard", Label: "Ringkasan / Overview", Opens: "qms.admin qms.audit.view qms.capa.view qms.complaint.view qms.hold.view qms.inspection.view qms.ncr.view qms.specification.manage qms.specification.view qms.supplier_quality.view"},
 	}},
 	{Label: "Perawatan / Maintenance", Icon: `<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>`, Items: []MenuItem{
 		{Path: "/cmms/assets", Label: "Aset / Assets", Opens: "cmms.asset.view"},

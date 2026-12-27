@@ -473,6 +473,11 @@ var (
 	ErrWarehouseNotFound = errors.New("qms: warehouse not found")
 	// ErrLotNotFound: the hold's lot is not in one of the company's warehouses.
 	ErrLotNotFound = errors.New("qms: lot not found")
+	// ErrHoldOfInspection: nobody lets goods go that wait for their inspection.
+	ErrHoldOfInspection = errors.New("qms: the goods wait for their inspection")
+	// ErrOwnInspection: whoever inspected goods that failed does not let them
+	// go.
+	ErrOwnInspection = errors.New("qms: whoever inspected the goods does not let them go")
 	// ErrInspectionNotOpen: results are recorded only on a PLANNED or
 	// IN_PROGRESS inspection.
 	ErrInspectionNotOpen = errors.New("qms: inspection is not open for results")
@@ -574,6 +579,18 @@ type Inspection struct {
 	CreatedBy       int64
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+
+	// Its goods, where it names them: in a warehouse, or on a step of
+	// production. Quantity is a decimal, empty where it names none. Without
+	// them the fields are 0.
+	PlanID      int64
+	PlanVersion int32
+	ProductID   int64
+	WarehouseID int64
+	LotID       int64
+	OperationID int64
+	HoldID      int64
+	Quantity    string
 }
 
 // InspectionResult represents a single result characteristic of an Inspection.
@@ -779,6 +796,9 @@ type QualityHold struct {
 	Product        string `json:"product,omitempty"`
 	Warehouse      string `json:"warehouse,omitempty"`
 	Lot            string `json:"lot,omitempty"`
+	Qty            string `json:"qty,omitempty"`
+	InspectionID   int64  `json:"inspection_id,omitempty"` // whose goods it keeps
+	Waits          bool   `json:"waits,omitempty"`         // for the results of that
 	RaisedBy       string `json:"raised_by,omitempty"`
 	ReleasedByName string `json:"released_by_name,omitempty"`
 }
@@ -824,6 +844,9 @@ type CreateQualityHoldRequest struct {
 	ProductID       *int64
 	WarehouseID     *int64
 	LotID           *int64
+	// Qty is so much of the product in the warehouse, or of the lot there;
+	// empty is all of it. Only inspections hold a quantity.
+	Qty string `json:"-"`
 }
 
 // ValidateHoldScope checks the shape of a hold's product, warehouse and lot

@@ -1191,18 +1191,21 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 		for _, ip := range inspectionPlans {
 			var ipID int64
 			err := tx.QueryRow(ctx, `
-				INSERT INTO qms_inspection_plans (company_id, name, description, reference_module, is_active, created_by, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, TRUE, $5, NOW(), NOW())
+				INSERT INTO qms_inspection_plans (company_id, name, description, reference_module, version, is_active, created_by, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, 1, TRUE, $5, NOW(), NOW())
 				RETURNING id`, companyID, ip.name, ip.desc, ip.module, qaMgrID).Scan(&ipID)
 			if err != nil {
 				return fmt.Errorf("insert qms_inspection_plan %q: %w", ip.name, err)
 			}
+			if _, err := tx.Exec(ctx, `INSERT INTO qms_inspection_plan_versions (company_id, plan_id, version, sample_kind, written_by) VALUES ($1, $2, 1, 'ALL', $3)`, companyID, ipID, qaMgrID); err != nil {
+				return fmt.Errorf("insert version of qms_inspection_plan %q: %w", ip.name, err)
+			}
 
 			for _, st := range ip.steps {
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO qms_inspection_plan_steps (plan_id, step_sequence, name, instructions, is_required, created_at)
-					VALUES ($1, $2, $3, $4, TRUE, NOW())`,
-					ipID, st.seq, st.name, st.instr); err != nil {
+					INSERT INTO qms_inspection_plan_steps (company_id, plan_id, version, step_sequence, name, instructions, is_required, created_at)
+					VALUES ($5, $1, 1, $2, $3, $4, TRUE, NOW())`,
+					ipID, st.seq, st.name, st.instr, companyID); err != nil {
 					return fmt.Errorf("insert qms_inspection_plan_step for %q seq %d: %w", ip.name, st.seq, err)
 				}
 			}

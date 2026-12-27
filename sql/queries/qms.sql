@@ -380,19 +380,22 @@ RETURNING id;
 -- name: GetQMSInspection :one
 SELECT id, company_id, name, description, reference_module, reference_id,
        status, inspector_id, scheduled_at, started_at, completed_at,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at,
+       plan_id, plan_version, product_id, warehouse_id, lot_id, operation_id, hold_id, COALESCE(quantity::text, '')::text AS quantity
 FROM qms_inspections
 WHERE id = $1 AND company_id = $2;
 
 -- name: ListQMSInspections :many
-SELECT id, company_id, name, description, reference_module, reference_id,
-       status, inspector_id, scheduled_at, started_at, completed_at,
-       created_by, created_at, updated_at
-FROM qms_inspections
-WHERE company_id = sqlc.arg(company_id)
-  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
-  AND (sqlc.narg(reference_module)::text IS NULL OR reference_module = sqlc.narg(reference_module)::text)
-ORDER BY created_at DESC
+-- What they are about has names for people.
+SELECT i.id, i.company_id, i.name, COALESCE(i.description, '')::text AS description, COALESCE(i.reference_module, '')::text AS reference_module, i.status, i.scheduled_at, i.completed_at,
+    COALESCE(g.number, o.number, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(l.lot_number, '')::text AS lot, COALESCE(TRIM_SCALE(i.quantity)::text, '')::text AS quantity,
+    COALESCE(h.status = 'ACTIVE', FALSE)::boolean AS held
+FROM qms_inspections i LEFT JOIN products p ON p.id = i.product_id LEFT JOIN inventory_lots l ON l.id = i.lot_id LEFT JOIN qms_holds h ON h.id = i.hold_id AND h.company_id = i.company_id
+    LEFT JOIN grns g ON i.reference_module = 'GRN' AND g.id = i.reference_id AND g.company_id = i.company_id LEFT JOIN mrp_work_orders o ON i.reference_module = 'WORK_ORDER' AND o.id = i.reference_id AND o.company_id = i.company_id
+WHERE i.company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(status)::text IS NULL OR i.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(reference_module)::text IS NULL OR i.reference_module = sqlc.narg(reference_module)::text)
+ORDER BY i.created_at DESC, i.id DESC
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- GetQMSInspectionForUpdate loads an inspection of the company and locks it
@@ -400,7 +403,8 @@ LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 -- name: GetQMSInspectionForUpdate :one
 SELECT id, company_id, name, description, reference_module, reference_id,
        status, inspector_id, scheduled_at, started_at, completed_at,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at,
+       plan_id, plan_version, product_id, warehouse_id, lot_id, operation_id, hold_id, COALESCE(quantity::text, '')::text AS quantity
 FROM qms_inspections
 WHERE id = $1 AND company_id = $2
 FOR UPDATE;
@@ -480,10 +484,10 @@ LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 -- =============================================================================
 
 -- name: InsertQMSHold :one
-INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id)
+INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id, qty)
 VALUES (
     sqlc.arg(company_id), sqlc.arg(reference_module), sqlc.arg(reference_id), sqlc.arg(reason), sqlc.arg(created_by),
-    sqlc.narg(product_id), sqlc.narg(warehouse_id), sqlc.narg(lot_id)
+    sqlc.narg(product_id), sqlc.narg(warehouse_id), sqlc.narg(lot_id), NULLIF(sqlc.arg(qty)::text, '')::numeric
 )
 RETURNING id;
 
@@ -507,9 +511,10 @@ LIMIT 1;
 
 -- name: HeldGoods :many
 -- What active holds keep of a product in a warehouse, the oldest first, without what they keep at the destination as well.
+-- Goods of an inspection, of which there are so many, stay in any case: what is decided about them happens where they are.
 SELECT h.id, h.reason, g.document::text AS document, (g.lot IS NULL)::boolean AS everything, COALESCE(g.lot, '')::text AS lot, COALESCE(g.qty, 0)::numeric(14,4) AS qty
 FROM held_goods(@warehouse_id::bigint, @product_id::bigint) g JOIN qms_holds h ON h.id = g.hold_id
-WHERE NOT EXISTS (SELECT 1 FROM held_goods(@destination::bigint, @product_id::bigint) t WHERE t.lot IS NULL OR t.lot = g.lot AND g.lot <> '')
+WHERE h.qty IS NOT NULL OR NOT EXISTS (SELECT 1 FROM held_goods(@destination::bigint, @product_id::bigint) t WHERE t.lot IS NULL OR t.lot = g.lot AND g.lot <> '' AND t.qty IS NULL)
 ORDER BY h.id;
 
 -- name: CreateSPCChart :one
@@ -581,6 +586,8 @@ INSERT INTO qms_lab_tests (
 -- The company's holds, newest first; module and reference_id filter when set. What they are on has names for people.
 SELECT h.id, h.company_id, h.reference_module, h.reference_id, h.reason, h.status, h.created_by, h.created_at, h.released_by, h.released_at,
     COALESCE(g.number, o.number, i.name, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
+    COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS qty, COALESCE((SELECT x.id FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id AND x.quantity IS NOT NULL), 0)::bigint AS inspection_id,
+    EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id AND x.quantity IS NOT NULL AND x.status IN ('PLANNED', 'IN_PROGRESS')) AS waits,
     raiser.name AS raised_by, COALESCE(releaser.name, '')::text AS released_by_name
 FROM qms_holds h JOIN users raiser ON raiser.id = h.created_by LEFT JOIN users releaser ON releaser.id = h.released_by
     LEFT JOIN products p ON p.id = h.product_id LEFT JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id
@@ -604,8 +611,10 @@ ORDER BY l.id LIMIT 1;
 -- =============================================================================
 
 -- name: InsertQMSInspectionPlan :one
-INSERT INTO qms_inspection_plans (company_id, name, description, reference_module, reference_id, created_by)
-VALUES ($1, $2, $3, $4, $5, $6)
+-- Production asks for a plan by its product. Somebody has to say what it wants before it is used.
+INSERT INTO qms_inspection_plans (company_id, name, description, reference_module, reference_id, created_by, product_id)
+VALUES (sqlc.arg(company_id)::bigint, sqlc.arg(name), sqlc.arg(description), sqlc.narg(reference_module)::text, sqlc.narg(reference_id)::bigint, sqlc.arg(created_by),
+    (SELECT p.id FROM products p WHERE sqlc.narg(reference_module)::text = 'PRODUCT' AND p.id = sqlc.narg(reference_id)::bigint AND (p.company_id IS NULL OR p.company_id = sqlc.arg(company_id)::bigint)))
 RETURNING id;
 
 -- name: GetQMSInspectionPlan :one

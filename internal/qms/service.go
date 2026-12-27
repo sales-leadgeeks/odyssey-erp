@@ -15,6 +15,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 func init() {
@@ -36,6 +37,8 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrInvalidHoldScope, "The hold's product, warehouse and lot do not match.")
 	shared.RegisterUserSafeMessage(ErrWarehouseNotFound, "Warehouse not found.")
 	shared.RegisterUserSafeMessage(ErrLotNotFound, "Lot not found.")
+	shared.RegisterUserSafeMessage(ErrHoldOfInspection, "Barang ini menunggu pemeriksaannya; catat hasilnya dulu / These goods wait for their inspection; record its results first")
+	shared.RegisterUserSafeMessage(ErrOwnInspection, "Yang memeriksa barang ini tidak melepasnya; orang lain yang berhak harus melakukannya / Whoever inspected these goods does not let them go; somebody else with the right has to")
 }
 
 // AuditPort records audit events for QMS writes.
@@ -103,6 +106,17 @@ func (s *Service) record(ctx context.Context, actorID int64, entity, action stri
 	}); err != nil {
 		slog.Default().Warn("qms: record audit event", slog.String("entity", entity), slog.String("action", action), slog.Int64("entity_id", entityID), slog.Any("error", err))
 	}
+}
+
+// recordTx writes an audit event that commits together with what it is about.
+func (s *Service) recordTx(ctx context.Context, tx pgx.Tx, actorID int64, entity, action string, entityID int64, meta map[string]any) error {
+	audit, ok := s.audit.(interface {
+		RecordTx(ctx context.Context, tx pgx.Tx, log shared.AuditLog) error
+	})
+	if !ok {
+		return nil
+	}
+	return audit.RecordTx(ctx, tx, shared.AuditLog{ActorID: actorID, Action: action, Entity: entity, EntityID: strconv.FormatInt(entityID, 10), Meta: meta})
 }
 
 // NewService constructs a Service instance.
@@ -802,7 +816,7 @@ func (s *Service) GetInspection(ctx context.Context, id, companyID int64) (Inspe
 }
 
 // ListInspections retrieves a page of inspections.
-func (s *Service) ListInspections(ctx context.Context, companyID int64, status, refModule string, limit, offset int32) ([]Inspection, error) {
+func (s *Service) ListInspections(ctx context.Context, companyID int64, status, refModule string, limit, offset int32) ([]sqlc.ListQMSInspectionsRow, error) {
 	return s.repo.ListInspections(ctx, companyID, status, refModule, limit, offset)
 }
 
@@ -865,15 +879,26 @@ func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, com
 	if err := ValidateInspectionResults(results); err != nil {
 		return Inspection{}, err
 	}
-	pass := InspectionPassed(results)
-	now := s.now()
+	return s.recordResults(ctx, inspectionID, companyID, actorID, func(_ *Repository, insp Inspection) ([]InspectionResultInput, error) {
+		if insp.PlanID != 0 {
+			return nil, refuse("Pemeriksaan ini mengikuti rencananya; isi hasil setiap kriteria / This inspection follows its plan; enter a result for each criterion")
+		}
+		return results, nil
+	})
+}
 
+// recordResults records what read makes of the results, once the inspection is locked. One that names its goods holds or
+// releases them, and leads to a decision about them; any other puts its document on hold and raises an NCR.
+func (s *Service) recordResults(ctx context.Context, inspectionID, companyID, actorID int64, read func(*Repository, Inspection) ([]InspectionResultInput, error)) (Inspection, error) {
+	now := s.now()
 	var (
-		out    Inspection
-		from   string
-		hold   CreateQualityHoldRequest
-		holdID int64
-		ncr    NonConformanceReport
+		out     Inspection
+		results []InspectionResultInput
+		pass    bool
+		from    string
+		hold    CreateQualityHoldRequest
+		holdID  int64
+		ncr     NonConformanceReport
 	)
 	err := s.repo.WithTx(ctx, func(tx *Repository) error {
 		insp, err := tx.GetInspectionForUpdate(ctx, inspectionID, companyID)
@@ -883,17 +908,26 @@ func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, com
 		if insp.Status != "PLANNED" && insp.Status != "IN_PROGRESS" {
 			return fmt.Errorf("%w: inspection %d is %s", ErrInspectionNotOpen, insp.ID, insp.Status)
 		}
-		from = insp.Status
+		if results, err = read(tx, insp); err != nil {
+			return err
+		}
+		pass, from = InspectionPassed(results), insp.Status
 		for _, res := range results {
 			if _, err := tx.InsertInspectionResult(ctx, insp.CompanyID, insp.ID, actorID, res); err != nil {
 				return err
 			}
 		}
-		if pass {
-			if err := tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusPassed, &now, actorID); err != nil {
+		if insp.Quantity != "" {
+			if holdID, err = s.goodsInspected(ctx, tx, insp, actorID, results); err != nil {
 				return err
 			}
-		} else {
+		}
+		switch {
+		case pass:
+			err = tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusPassed, &now, actorID)
+		case insp.Quantity != "":
+			err = tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusHold, nil, actorID)
+		default:
 			module, refID := InspectionHoldTarget(insp.ReferenceModule, insp.ReferenceID, insp.ID)
 			hold = CreateQualityHoldRequest{
 				CompanyID:       companyID,
@@ -942,6 +976,9 @@ func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, com
 				return err
 			}
 		}
+		if err != nil {
+			return err
+		}
 		out, err = tx.GetInspection(ctx, insp.ID, companyID)
 		return err
 	})
@@ -951,8 +988,10 @@ func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, com
 
 	// Recorded after WithTx committed: a rolled-back post leaves no audit row.
 	meta := map[string]any{"pass": pass, "from": from, "to": out.Status, "results": len(results)}
-	if !pass {
+	if holdID != 0 {
 		meta["hold_id"] = holdID
+	}
+	if ncr.ID != 0 {
 		meta["ncr_id"] = ncr.ID
 		s.record(ctx, actorID, AuditEntityHold, "create", holdID, map[string]any{
 			"company_id": companyID, "reference_module": hold.ReferenceModule, "reference_id": hold.ReferenceID, "inspection_id": out.ID,
@@ -1114,15 +1153,43 @@ func (s *Service) ListQualityHolds(ctx context.Context, companyID int64, module 
 
 // ReleaseQualityHold releases an ACTIVE hold of companyID and audits it
 // (qms_hold/release). ErrHoldNotFound when the hold is unknown, belongs to
-// another company or is already released.
+// another company or is already released. Goods that failed an inspection are let
+// go by somebody else than whoever inspected them, see MayRelease, and with that
+// the inspection is closed.
 func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID int64) error {
 	if id <= 0 || companyID <= 0 || actorID <= 0 {
 		return errors.New("qms: invalid arguments for release hold")
 	}
-	if err := s.repo.ReleaseQualityHold(ctx, id, companyID, actorID); err != nil {
+	if err := s.MayRelease(ctx, id, companyID, actorID); err != nil {
+		return err
+	}
+	if err := s.repo.WithTx(ctx, func(tx *Repository) error {
+		if err := tx.ReleaseQualityHold(ctx, id, companyID, actorID); err != nil {
+			return err
+		}
+		return tx.queries.CloseFailedInspection(ctx, sqlc.CloseFailedInspectionParams{HoldID: id, CompanyID: companyID, ActorID: actorID})
+	}); err != nil {
 		return err
 	}
 	s.record(ctx, actorID, AuditEntityHold, "release", id, map[string]any{"company_id": companyID})
+	return nil
+}
+
+// MayRelease refuses to let goods of an inspection go before anybody has made it
+// (ErrHoldOfInspection), and to whoever has made it (ErrOwnInspection). Any other
+// hold can be released.
+func (s *Service) MayRelease(ctx context.Context, holdID, companyID, actorID int64) error {
+	of, err := s.repo.queries.InspectionOfHold(ctx, sqlc.InspectionOfHoldParams{HoldID: holdID, CompanyID: companyID, UserID: actorID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	case of.Status == "PLANNED" || of.Status == "IN_PROGRESS":
+		return ErrHoldOfInspection
+	case of.InspectedIt:
+		return ErrOwnInspection
+	}
 	return nil
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -303,8 +304,15 @@ func (h *Handler) grnPage(w http.ResponseWriter, r *http.Request, problem string
 	if err != nil {
 		h.logger.Error("GRN permissions", slog.Any("error", err))
 	}
+	var inspected []inventory.Inspected
+	if h.service.inspections != nil {
+		if inspected, err = h.service.inspections.InspectionsOf(r.Context(), companyID, false, id); err != nil {
+			h.logger.Error("inspections of a GRN", slog.Any("error", err), slog.Int64("id", id))
+		}
+	}
 	h.render(w, r, "pages/procurement/grn_detail.html", map[string]any{
-		"GRN": doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
+		"Inspections": inspected,
+		"GRN":         doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
 		"Currency": doc.Currency, "Rate": doc.Rate, "Problem": problem,
 		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, "procurement.edit"), "CanCancel": h.details,
 		"PDF":       map[bool]string{true: "/report/grn/pdf?" + url.Values{"number": {doc.GRN.Number}}.Encode()}[slices.Contains(granted, shared.PermReportView)],

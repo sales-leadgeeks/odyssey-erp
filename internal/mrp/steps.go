@@ -735,6 +735,14 @@ func (h *Handler) releaseQualityHold(ctx context.Context, q *request) (int64, an
 	if err != nil {
 		return 0, nil, missing(err)
 	}
+	// Quality answers later; whoever asks hears at once that it will not.
+	if h.quality != nil {
+		if err := h.quality.MayRelease(ctx, q.id, q.company, q.user); errors.Is(err, qms.ErrHoldOfInspection) || errors.Is(err, qms.ErrOwnInspection) {
+			return 0, nil, fmt.Errorf("%w: %w", ErrInvalidState, err)
+		} else if err != nil {
+			return 0, nil, err
+		}
+	}
 	payload, err := json.Marshal(map[string]int64{"hold_id": q.id, "actor_id": q.user})
 	if err != nil {
 		return 0, nil, err

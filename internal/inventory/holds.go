@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,8 +16,9 @@ import (
 // With a HoldChecker (cmd/odyssey gives the QMS service under RELEASE_PROFILE=full only), every adjustment that takes
 // goods out of a warehouse, whoever posts it, and every transfer asks whether an active hold keeps them there, in the
 // same transaction and with the balance locked, and fails with a *QualityHoldError before anything moves. A hold is on
-// a product, a lot, a receipt or a work order (function held_goods, migration 000226). What it does not name goes on
-// leaving: other lots, and of goods without a lot what is there beyond the quantity on hold. A transfer to where the
+// a product, a lot, a receipt, a work order, or on so much of the goods as an inspection is about (function held_goods,
+// migrations 000226 and 000257). What it does not name goes on leaving: other lots, and of a lot or of goods without
+// one what is there beyond the quantity on hold. A transfer to where the
 // goods stay on hold is allowed, for example into a warehouse that is itself on hold (quarantine).
 //
 // Not refused: stock takes, which record what is there (SkipHoldCheck), and goods that arrive. Work orders on hold are
@@ -31,8 +33,8 @@ type HoldChecker interface {
 	ActiveHoldForReference(ctx context.Context, tx pgx.Tx, companyID int64, module string, referenceID int64) (holdID int64, reason string, err error)
 }
 
-// HeldGoods is what one hold keeps: everything of the product, a lot, or a quantity that came without a lot. Holds on the
-// same document mean the same goods.
+// HeldGoods is what one hold keeps: everything of the product, a lot or so much of it, or a quantity that came without a
+// lot. Holds on the same document mean the same goods.
 type HeldGoods struct {
 	HoldID     int64
 	Reason     string
@@ -40,6 +42,25 @@ type HeldGoods struct {
 	Everything bool
 	Lot        string
 	Qty        float64
+}
+
+// Arrival is goods that a receipt or a production order has just brought into a warehouse. Quality may ask for an
+// inspection of them, in the same transaction.
+type Arrival struct {
+	CompanyID, ActorID     int64
+	Production             bool // else from a supplier
+	DocumentID             int64
+	Document               string // its number
+	WarehouseID, ProductID int64
+	Lot                    string
+	Qty                    float64
+}
+
+// Inspected is an inspection of goods that a document brought, for its page.
+type Inspected struct {
+	ID           int64
+	Name, Status string
+	Held         bool
 }
 
 // ErrQualityHold matches every *QualityHoldError via errors.Is.
@@ -96,19 +117,26 @@ func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balanc
 
 	var first *HeldGoods // of the holds that are in the way whatever is taken, or on something that is here
 	never := false
-	documents, heldLots := map[string]bool{}, map[string]bool{}
+	documents, heldInLot, ofLot := map[string]bool{}, map[string]int64{}, (*HeldGoods)(nil)
 	for i := range holds {
 		h := &holds[i]
 		here := false
 		switch {
-		case h.Everything || lot != "" && h.Lot == lot:
+		case h.Everything || lot != "" && h.Lot == lot && h.Qty == 0:
 			if !never {
 				first, never = h, true
 			}
 			continue
 		case h.Lot != "":
 			here = inLot[h.Lot] > 0
-			heldLots[h.Lot] = true
+			if h.Qty == 0 {
+				heldInLot[h.Lot] = inLot[h.Lot]
+			} else {
+				heldInLot[h.Lot] = min(heldInLot[h.Lot]+toUnits(h.Qty), inLot[h.Lot])
+			}
+			if h.Lot == lot && ofLot == nil {
+				ofLot = h
+			}
 		default:
 			here = loose > 0
 			if !documents[h.Document] { // several holds on it mean the same goods
@@ -123,15 +151,17 @@ func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balanc
 	keep = min(keep, loose)
 	free, held := loose-keep, keep
 	for number, units := range inLot {
-		switch {
-		case heldLots[number]:
-			held += units
-		case number != lot:
-			free += units
+		held += heldInLot[number]
+		if number != lot {
+			free += units - heldInLot[number]
 		}
 	}
 	need := toUnits(qty)
-	need -= min(need, inLot[lot])
+	named := min(need, inLot[lot])
+	if ofLot != nil && !never && named > inLot[lot]-heldInLot[lot] {
+		return keep, &QualityHoldError{HoldID: ofLot.HoldID, Reason: ofLot.Reason}
+	}
+	need -= named
 	// Lots can hold more than the books know of. What is on hold is there first.
 	if never || first != nil && need > min(free, stock-held) {
 		return keep, &QualityHoldError{HoldID: first.HoldID, Reason: first.Reason}
@@ -140,12 +170,15 @@ func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balanc
 }
 
 // QualityHoldMessage returns the user-facing flash text "Quality hold #<id>:
-// <reason>" when err carries a *QualityHoldError. shared.UserSafeMessage
+// <reason>" when err carries a *QualityHoldError, in both languages if the reason is. shared.UserSafeMessage
 // cannot carry the reason, so flash routes use this first.
 func QualityHoldMessage(err error) (string, bool) {
 	var qh *QualityHoldError
 	if !errors.As(err, &qh) {
 		return "", false
+	}
+	if indonesian, english, both := strings.Cut(qh.Reason, " / "); both {
+		return fmt.Sprintf("Penahanan mutu #%d: %s / Quality hold #%d: %s", qh.HoldID, indonesian, qh.HoldID, english), true
 	}
 	return fmt.Sprintf("Quality hold #%d: %s", qh.HoldID, qh.Reason), true
 }

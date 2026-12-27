@@ -158,7 +158,8 @@ type InventoryLot struct {
 	ReceivedAt  time.Time
 	QtyOnHand   float64
 	UnitCost    float64
-	Estimated   bool // nobody has counted it since goods left that nobody named the lot of
+	Estimated   bool    // nobody has counted it since goods left that nobody named the lot of
+	Held        float64 // so much of it is on hold
 }
 
 // StockCardFilter filters card entries.

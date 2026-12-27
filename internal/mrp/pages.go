@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -288,10 +289,11 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		centers, err := rowsOf[choices.Option](ctx, h, `SELECT id,code,name FROM mrp_work_centers WHERE company_id=$1 AND active ORDER BY name,id`, company)
-		return map[string]any{"Gates": gates, "Reports": reports, "Costs": costs[0], "Booked": booked, "Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
+		inspected, err2 := h.inspected(ctx, company, order.ID)
+		return map[string]any{"Inspections": inspected, "Gates": gates, "Reports": reports, "Costs": costs[0], "Booked": booked, "Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
 			"Open":     order.Status == "RELEASED" || order.Status == "IN_PROGRESS",
 			"HasLeft":  slices.ContainsFunc(materials, func(m orderMaterial) bool { return m.HasLeft }),
-			"Holdable": h.HoldCheckerConfigured()}, err
+			"Holdable": h.HoldCheckerConfigured()}, errors.Join(err, err2)
 	})
 }
 
@@ -741,4 +743,12 @@ func (h *Handler) analyticsPage(w http.ResponseWriter, r *http.Request) {
 		centers, err := rowsOf[choices.Option](ctx, h, `SELECT id,code,name FROM mrp_work_centers WHERE company_id=$1 ORDER BY name,id`, company)
 		return map[string]any{"Metrics": metrics, "Lines": lines, "From": from, "To": to, "Center": center, "Centers": centers, "Query": fmt.Sprintf("from=%s&to=%s&work_center_id=%d&product_id=%d", from.Format(time.DateOnly), to.Format(time.DateOnly), center, product)}, err
 	})
+}
+
+// inspected lists the inspections of an order, where quality hears of its steps and goods.
+func (h *Handler) inspected(ctx context.Context, company, order int64) ([]inventory.Inspected, error) {
+	if h.quality == nil {
+		return nil, nil
+	}
+	return h.quality.InspectionsOf(ctx, company, true, order)
 }

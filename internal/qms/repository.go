@@ -1056,22 +1056,14 @@ func (r *Repository) GetInspection(ctx context.Context, id, companyID int64) (In
 	return toInspection(row), nil
 }
 
-func (r *Repository) ListInspections(ctx context.Context, companyID int64, status, refModule string, limit, offset int32) ([]Inspection, error) {
-	rows, err := r.queries.ListQMSInspections(ctx, sqlc.ListQMSInspectionsParams{
+func (r *Repository) ListInspections(ctx context.Context, companyID int64, status, refModule string, limit, offset int32) ([]sqlc.ListQMSInspectionsRow, error) {
+	return r.queries.ListQMSInspections(ctx, sqlc.ListQMSInspectionsParams{
 		CompanyID:       companyID,
 		Status:          optText(status),
 		ReferenceModule: optText(refModule),
 		RowLimit:        listLimit(int(limit)),
 		RowOffset:       offset,
 	})
-	if err != nil {
-		return nil, err
-	}
-	items := make([]Inspection, len(rows))
-	for i, row := range rows {
-		items[i] = toInspectionFromList(row)
-	}
-	return items, nil
 }
 
 // GetInspectionForUpdate loads and locks an inspection of companyID inside
@@ -1254,6 +1246,7 @@ func (r *Repository) InsertQualityHold(ctx context.Context, req CreateQualityHol
 		ProductID:       optInt8(req.ProductID),
 		WarehouseID:     optInt8(req.WarehouseID),
 		LotID:           optInt8(req.LotID),
+		Qty:             req.Qty,
 	})
 }
 
@@ -1346,6 +1339,9 @@ func (r *Repository) ListQualityHolds(ctx context.Context, companyID int64, modu
 			Product:         row.Product,
 			Warehouse:       row.Warehouse,
 			Lot:             row.Lot,
+			Qty:             row.Qty,
+			InspectionID:    row.InspectionID,
+			Waits:           row.Waits,
 			RaisedBy:        row.RaisedBy,
 			ReleasedByName:  row.ReleasedByName,
 		}
@@ -1429,55 +1425,8 @@ func toInspection(row sqlc.GetQMSInspectionRow) Inspection {
 		CreatedBy: row.CreatedBy,
 		CreatedAt: row.CreatedAt.Time,
 		UpdatedAt: row.UpdatedAt.Time,
-	}
-}
-
-func toInspectionFromList(row sqlc.ListQMSInspectionsRow) Inspection {
-	return Inspection{
-		ID:              row.ID,
-		CompanyID:       row.CompanyID,
-		Name:            row.Name,
-		Description:     row.Description.String,
-		ReferenceModule: row.ReferenceModule.String,
-		ReferenceID: func() *int64 {
-			if row.ReferenceID.Valid {
-				return &row.ReferenceID.Int64
-			} else {
-				return nil
-			}
-		}(),
-		Status: row.Status,
-		InspectorID: func() *int64 {
-			if row.InspectorID.Valid {
-				return &row.InspectorID.Int64
-			} else {
-				return nil
-			}
-		}(),
-		ScheduledAt: func() *time.Time {
-			if row.ScheduledAt.Valid {
-				return &row.ScheduledAt.Time
-			} else {
-				return nil
-			}
-		}(),
-		StartedAt: func() *time.Time {
-			if row.StartedAt.Valid {
-				return &row.StartedAt.Time
-			} else {
-				return nil
-			}
-		}(),
-		CompletedAt: func() *time.Time {
-			if row.CompletedAt.Valid {
-				return &row.CompletedAt.Time
-			} else {
-				return nil
-			}
-		}(),
-		CreatedBy: row.CreatedBy,
-		CreatedAt: row.CreatedAt.Time,
-		UpdatedAt: row.UpdatedAt.Time,
+		PlanID:    row.PlanID.Int64, PlanVersion: row.PlanVersion.Int32, ProductID: row.ProductID.Int64, WarehouseID: row.WarehouseID.Int64, LotID: row.LotID.Int64,
+		OperationID: row.OperationID.Int64, HoldID: row.HoldID.Int64, Quantity: row.Quantity,
 	}
 }
 

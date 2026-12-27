@@ -141,6 +141,7 @@
                 <button type="submit" class="btn btn--secondary">{{ if eq $o.Completed "0" }}Batalkan / Cancel{{ else }}Tutup / Close{{ end }}</button></form>
         </section>
         {{ end }}
+        {{ template "partials/qms/inspected.html" $d.Inspections }}
         {{ if $d.History }}
         <section class="card" aria-labelledby="history">
             <h2 class="card__title" id="history">Riwayat / History</h2>

@@ -1,0 +1,140 @@
+-- name: InspectionRule :one
+-- What a company does with goods that a plan asks an inspection for: OFF, WARN or HOLD, which is what it does until it chooses.
+SELECT COALESCE((SELECT s.inspection_rule FROM qms_settings s WHERE s.company_id = @company_id::bigint), 'HOLD')::text AS rule;
+
+-- name: SetInspectionRule :exec
+INSERT INTO qms_settings (company_id, inspection_rule, changed_by) VALUES (@company_id, @rule, @actor_id)
+ON CONFLICT (company_id) DO UPDATE SET inspection_rule = EXCLUDED.inspection_rule, changed_by = EXCLUDED.changed_by, changed_at = NOW();
+
+-- name: ListInspectionPlans :many
+-- With an id only that one.
+SELECT p.id, p.name, COALESCE(p.description, '')::text AS description, p.is_active, COALESCE(p.occasion, '')::text AS occasion, COALESCE(p.step, 0)::int AS step, p.version,
+    COALESCE(p.product_id, 0)::bigint AS product_id, COALESCE(x.sku || ' — ' || x.name, '')::text AS product, COALESCE(p.category_id, 0)::bigint AS category_id, COALESCE(c.code || ' — ' || c.name, '')::text AS category,
+    COALESCE(v.sample_kind, 'ALL')::text AS sample_kind, COALESCE(TRIM_SCALE(v.sample_number)::text, '')::text AS sample_number, COALESCE(NULLIF(u.name, ''), u.email, '')::text AS written_by, v.written_at,
+    (SELECT COUNT(*) FROM qms_inspection_plan_steps s WHERE s.company_id = p.company_id AND s.plan_id = p.id AND s.version = p.version)::int AS criteria
+FROM qms_inspection_plans p LEFT JOIN products x ON x.id = p.product_id LEFT JOIN categories c ON c.id = p.category_id
+    LEFT JOIN qms_inspection_plan_versions v ON v.company_id = p.company_id AND v.plan_id = p.id AND v.version = p.version LEFT JOIN users u ON u.id = v.written_by
+WHERE p.company_id = sqlc.arg(company_id) AND (sqlc.arg(id)::bigint = 0 OR p.id = sqlc.arg(id)::bigint)
+ORDER BY p.is_active DESC, p.occasion NULLS FIRST, p.name, p.id LIMIT 500;
+
+-- name: PlanVersions :many
+SELECT v.version, v.sample_kind, COALESCE(TRIM_SCALE(v.sample_number)::text, '')::text AS sample_number, v.written_at, COALESCE(NULLIF(u.name, ''), u.email)::text AS written_by
+FROM qms_inspection_plan_versions v JOIN users u ON u.id = v.written_by WHERE v.company_id = @company_id AND v.plan_id = @plan_id ORDER BY v.version DESC LIMIT 100;
+
+-- name: PlanCriteria :many
+SELECT s.id, s.step_sequence, s.name, COALESCE(s.instructions, '')::text AS instructions, s.is_required, s.kind, COALESCE(TRIM_SCALE(s.lower_limit)::text, '')::text AS lower_limit, COALESCE(TRIM_SCALE(s.upper_limit)::text, '')::text AS upper_limit, s.unit
+FROM qms_inspection_plan_steps s WHERE s.company_id = @company_id AND s.plan_id = @plan_id AND s.version = @version ORDER BY s.step_sequence, s.id;
+
+-- name: AddInspectionPlan :one
+INSERT INTO qms_inspection_plans (company_id, name, is_active, created_by) VALUES (@company_id, @name, FALSE, @actor_id) RETURNING id;
+
+-- name: LockInspectionPlan :one
+SELECT p.version, p.is_active, (p.occasion IS NOT NULL)::boolean AS complete FROM qms_inspection_plans p WHERE p.id = @id AND p.company_id = @company_id FOR UPDATE;
+
+-- name: AddPlanVersion :exec
+INSERT INTO qms_inspection_plan_versions (company_id, plan_id, version, sample_kind, sample_number, written_by) VALUES (@company_id, @plan_id, @version, @sample_kind, NULLIF(@sample_number::text, '')::numeric, @actor_id);
+
+-- name: AddPlanCriterion :exec
+INSERT INTO qms_inspection_plan_steps (company_id, plan_id, version, step_sequence, name, instructions, is_required, kind, lower_limit, upper_limit, unit)
+VALUES (@company_id, @plan_id, @version, @step_sequence, @name, NULLIF(@instructions::text, ''), @is_required, @kind, NULLIF(@lower_limit::text, '')::numeric, NULLIF(@upper_limit::text, '')::numeric, @unit);
+
+-- name: UseInspectionPlan :exec
+UPDATE qms_inspection_plans SET name = @name, description = NULLIF(@description::text, ''), product_id = NULLIF(@product_id::bigint, 0), category_id = NULLIF(@category_id::bigint, 0), occasion = @occasion::text, step = NULLIF(@step::int, 0),
+    version = @version, is_active = @is_active, updated_at = NOW()
+WHERE id = @id AND company_id = @company_id;
+
+-- name: SwitchInspectionPlan :exec
+UPDATE qms_inspection_plans SET is_active = @is_active, updated_at = NOW() WHERE id = @id AND company_id = @company_id;
+
+-- name: ListCategoriesOfCompany :many
+SELECT c.id, c.code, c.name FROM categories c WHERE c.company_id IS NULL OR c.company_id = @company_id::bigint ORDER BY c.code, c.id LIMIT 2000;
+
+-- name: CategoryVisibleToCompany :one
+SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = @id::bigint AND (c.company_id IS NULL OR c.company_id = @company_id::bigint)) AS visible;
+
+-- name: StepsOfProduct :many
+-- The steps of the routings that a product is made by now.
+SELECT DISTINCT o.sequence, o.name FROM mrp_routings r JOIN mrp_routing_operations o ON o.routing_id = r.id WHERE r.company_id = @company_id AND r.product_id = @product_id AND r.active ORDER BY o.sequence, o.name;
+
+-- name: PlansFor :many
+-- The plan for each of these products on an occasion: its own, else that of its category, else that of the nearest one above.
+WITH RECURSIVE above(product_id, category_id, distance) AS (
+    SELECT p.id, p.category_id, 1 FROM products p WHERE p.id = ANY(@products::bigint[]) AND (p.company_id IS NULL OR p.company_id = @company_id::bigint)
+    UNION ALL SELECT a.product_id, c.parent_id, a.distance + 1 FROM above a JOIN categories c ON c.id = a.category_id WHERE c.parent_id IS NOT NULL AND a.distance < 20
+)
+SELECT DISTINCT ON (a.product_id) a.product_id::bigint AS product_id, x.sku, x.name AS product, p.id AS plan_id, p.version, v.sample_kind, COALESCE(v.sample_number::text, '')::text AS sample_number
+FROM above a JOIN products x ON x.id = a.product_id
+    JOIN qms_inspection_plans p ON p.company_id = @company_id::bigint AND p.is_active AND p.occasion = @occasion::text AND COALESCE(p.step, 0) = @step::int AND (p.product_id = a.product_id AND a.distance = 1 OR p.category_id = a.category_id)
+    JOIN qms_inspection_plan_versions v ON v.company_id = p.company_id AND v.plan_id = p.id AND v.version = p.version
+ORDER BY a.product_id, p.product_id IS NULL, a.distance;
+
+-- name: AskForInspection :one
+INSERT INTO qms_inspections (company_id, name, description, reference_module, reference_id, status, inspector_id, scheduled_at, created_by, updated_by,
+    plan_id, plan_version, product_id, warehouse_id, lot_id, operation_id, quantity, sample)
+VALUES (@company_id, @name, NULLIF(@description::text, ''), @reference_module, NULLIF(@reference_id::bigint, 0), 'PLANNED', NULLIF(@inspector_id::bigint, 0), COALESCE(sqlc.narg(scheduled_at)::timestamptz, NOW()), @actor_id, @actor_id,
+    NULLIF(@plan_id::bigint, 0), NULLIF(@plan_version::int, 0), @product_id::bigint, NULLIF(@warehouse_id::bigint, 0), NULLIF(@lot_id::bigint, 0), NULLIF(@operation_id::bigint, 0), NULLIF(@quantity::text, '')::numeric, NULLIF(@sample::text, '')::numeric)
+RETURNING id;
+
+-- name: InspectionHeldBy :exec
+UPDATE qms_inspections SET hold_id = @hold_id::bigint WHERE id = @id AND company_id = @company_id;
+
+-- name: SayWhyHeld :execrows
+-- Of the hold that waited for an inspection. Nothing changes if somebody released it.
+UPDATE qms_holds SET reason = @reason WHERE id = @id AND company_id = @company_id AND status = 'ACTIVE';
+
+-- name: InspectionOfHold :one
+-- The inspection whose goods a hold keeps, and whether somebody has made it.
+SELECT i.id, i.status, EXISTS (SELECT 1 FROM qms_inspection_results r WHERE r.inspection_id = i.id AND r.company_id = i.company_id AND r.created_by = @user_id) AS inspected_it
+FROM qms_inspections i WHERE i.hold_id = @hold_id::bigint AND i.company_id = @company_id AND i.quantity IS NOT NULL;
+
+-- name: CloseFailedInspection :exec
+-- With the release of its hold somebody has decided that the goods may go.
+UPDATE qms_inspections SET status = 'CLOSED', completed_at = NOW(), updated_by = @actor_id, updated_at = NOW() WHERE hold_id = @hold_id::bigint AND company_id = @company_id AND quantity IS NOT NULL AND status = 'HOLD';
+
+-- name: OpenStepInspection :one
+-- An inspection of a step that nobody has made yet. What was reported since changes how much it is about.
+SELECT i.id FROM qms_inspections i WHERE i.company_id = @company_id AND i.operation_id = @operation_id::bigint AND i.status IN ('PLANNED', 'IN_PROGRESS') ORDER BY i.id LIMIT 1 FOR UPDATE;
+
+-- name: MeasureStepInspection :exec
+UPDATE qms_inspections SET quantity = NULLIF(@quantity::text, '')::numeric, sample = NULLIF(@sample::text, '')::numeric, updated_by = @actor_id, updated_at = NOW() WHERE id = @id AND company_id = @company_id;
+
+-- name: StepToInspect :one
+-- The good pieces of a step that no inspection has let pass.
+SELECT TRIM_SCALE(GREATEST(o.good_quantity - COALESCE((SELECT SUM(i.quantity) FROM qms_inspections i WHERE i.company_id = o.company_id AND i.operation_id = o.id AND i.status IN ('PASSED', 'CLOSED')), 0), 0))::text AS quantity
+FROM mrp_work_order_operations o WHERE o.id = @id AND o.company_id = @company_id;
+
+-- name: StepNotReported :one
+-- A step of an order that a plan asks an inspection for, and that nobody has reported as finished.
+SELECT o.sequence, o.name FROM mrp_work_order_operations o JOIN mrp_work_orders w ON w.id = o.work_order_id AND w.company_id = o.company_id
+    JOIN qms_inspection_plans p ON p.company_id = w.company_id AND p.is_active AND p.occasion = 'PRODUCTION' AND p.product_id = w.product_id AND p.step = o.sequence
+WHERE w.id = @order_id AND w.company_id = @company_id AND o.status <> 'COMPLETED' ORDER BY o.sequence LIMIT 1;
+
+-- name: LockStockToInspect :one
+-- Whoever plans an inspection waits here for others. What they have planned is for the next statement to see.
+SELECT b.product_id FROM inventory_balances b JOIN warehouses w ON w.id = b.warehouse_id JOIN branches r ON r.id = w.branch_id WHERE b.product_id = @product_id AND b.warehouse_id = @warehouse_id AND r.company_id = @company_id FOR UPDATE OF b;
+
+-- name: StockToInspect :one
+-- What there is of a product in a warehouse, or of one lot of it, without what other inspections are still about.
+SELECT GREATEST(CASE WHEN @lot_id::bigint = 0 THEN b.qty - COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = b.product_id AND l.warehouse_id = b.warehouse_id), 0)
+        ELSE COALESCE((SELECT l.qty_on_hand FROM inventory_lots l WHERE l.id = @lot_id::bigint), 0) END
+    - COALESCE((SELECT SUM(i.quantity) FROM qms_inspections i WHERE i.company_id = @company_id AND i.product_id = b.product_id AND i.warehouse_id = b.warehouse_id AND COALESCE(i.lot_id, 0) = @lot_id::bigint AND i.quantity IS NOT NULL AND i.status IN ('PLANNED', 'IN_PROGRESS', 'HOLD')), 0), 0)::numeric(14,4)::text AS quantity
+FROM inventory_balances b JOIN warehouses w ON w.id = b.warehouse_id JOIN branches r ON r.id = w.branch_id WHERE b.product_id = @product_id AND b.warehouse_id = @warehouse_id AND r.company_id = @company_id;
+
+-- name: LotHere :one
+SELECT l.id FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOIN branches b ON b.id = w.branch_id WHERE l.product_id = @product_id AND l.warehouse_id = @warehouse_id AND l.lot_number = @lot_number AND b.company_id = @company_id;
+
+-- name: GoodsOfInspection :one
+-- What an inspection is about, by names for people.
+SELECT COALESCE(g.number, o.number, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
+    COALESCE(s.sequence || ' · ' || s.name, '')::text AS step, COALESCE(TRIM_SCALE(i.quantity)::text, '')::text AS quantity, COALESCE(TRIM_SCALE(i.sample)::text, '')::text AS sample, COALESCE(y.code, '')::text AS unit,
+    COALESCE(n.name, '')::text AS plan, COALESCE(i.plan_id, 0)::bigint AS plan_id, COALESCE(i.plan_version, 0)::int AS plan_version, COALESCE(h.status = 'ACTIVE', FALSE)::boolean AS held,
+    COALESCE(NULLIF(u.name, ''), u.email, '')::text AS inspector
+FROM qms_inspections i LEFT JOIN products p ON p.id = i.product_id LEFT JOIN units y ON y.id = p.unit_id LEFT JOIN warehouses w ON w.id = i.warehouse_id LEFT JOIN inventory_lots l ON l.id = i.lot_id
+    LEFT JOIN grns g ON i.reference_module = 'GRN' AND g.id = i.reference_id AND g.company_id = i.company_id LEFT JOIN mrp_work_orders o ON i.reference_module = 'WORK_ORDER' AND o.id = i.reference_id AND o.company_id = i.company_id
+    LEFT JOIN mrp_work_order_operations s ON s.id = i.operation_id AND s.company_id = i.company_id LEFT JOIN qms_inspection_plans n ON n.id = i.plan_id AND n.company_id = i.company_id
+    LEFT JOIN qms_holds h ON h.id = i.hold_id AND h.company_id = i.company_id LEFT JOIN users u ON u.id = i.inspector_id
+WHERE i.id = sqlc.arg(id) AND i.company_id = sqlc.arg(company_id);
+
+-- name: InspectionsOfDocument :many
+SELECT i.id, i.name, i.status, COALESCE(h.status = 'ACTIVE', FALSE)::boolean AS held FROM qms_inspections i LEFT JOIN qms_holds h ON h.id = i.hold_id AND h.company_id = i.company_id
+WHERE i.company_id = @company_id AND i.reference_module = @reference_module::text AND i.reference_id = @reference_id::bigint ORDER BY i.id DESC LIMIT 100;

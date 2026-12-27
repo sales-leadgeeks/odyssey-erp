@@ -1,87 +1,40 @@
-{{ define "pages/qms/inspection_new.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Inspection New{{ end }}
-
+{{ define "pages/qms/inspection_new.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-
-
-<div class="container-fluid mt-4 mb-5">
-  <div class="qms-header d-flex justify-content-between align-items-center mb-4">
-    <div>
-      <h1 class="h3 mb-1 fw-bold text-dark">
-        <i class="bi bi-clipboard-plus text-primary me-2"></i> Plan New Inspection
-      </h1>
-      <p class="text-muted mb-0 small">Create a new quality inspection plan and assign an inspector.</p>
-    </div>
-  </div>
-
-  <div class="row g-4">
-    <div class="col-lg-8">
-      <div class="qms-card p-4">
-        <form action="/qms/inspections" method="post">
-          <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-          
-          <div class="mb-4">
-            <label for="name" class="form-label">Inspection Name <span class="text-danger">*</span></label>
-            <input type="text" class="form-input" id="name" name="name" required placeholder="e.g. Incoming Material Check - Batch 404">
-          </div>
-          
-          <div class="mb-4">
-            <label for="description" class="form-label">Description</label>
-            <textarea class="form-textarea" id="description" name="description" rows="3" placeholder="Describe the focus or criteria for this inspection..."></textarea>
-          </div>
-
-          <div class="row mb-4 g-3">
-            <div class="col-md-6">
-              <label for="reference_module" class="form-label">Reference Module <span class="text-danger">*</span></label>
-              <select class="form-select" id="reference_module" name="reference_module" required>
-                <option value="" disabled selected>Select module...</option>
-                <option value="GRN" data-bilingual>Penerimaan barang / Goods receipt</option>
-                <option value="WORK_ORDER" data-bilingual>Perintah produksi / Work order</option>
-                <option value="INVENTORY">Inventory</option>
-                <option value="OTHER">Other</option>
-              </select>
+{{ $d := .Data }}{{ $form := $d.Form }}{{ $module := index $form "reference_module" }}{{ $warehouse := index $form "warehouse_id" }}{{ $inspector := index $form "inspector_id" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Barang yang gagal ditahan. / Goods that fail are put on hold.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/qms/inspections">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with $d.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/qms/inspections" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">
+            <div class="form-grid">
+                <label class="form-group"><span class="form-label">Apa yang diperiksa / What is inspected</span><select class="form-select" name="reference_module" required>{{ range $d.Modules }}<option value="{{ . }}" data-bilingual{{ if eq . $module }} selected{{ end }}>{{ template "partials/qms/inspected_module.html" . }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="200" value="{{ index $form "name" }}"></label>
+                <label class="form-group"><span class="form-label">Pemeriksa / Inspector</span><select class="form-select" name="inspector_id"><option value="">—</option>{{ range $d.Colleagues }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $inspector }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Dijadwalkan / Scheduled</span><input class="form-input" type="datetime-local" name="scheduled_at" value="{{ index $form "scheduled_at" }}"></label>
+                <label class="form-group"><span class="form-label">Keterangan / Description</span><input class="form-input" name="description" maxlength="1000" value="{{ index $form "description" }}"></label>
             </div>
-            <div class="col-md-6">
-              <label for="reference" class="form-label">Nomor dokumen / Number of the document</label>
-              <input class="form-input" id="reference" name="reference" list="document-choices" autocomplete="off">
-              {{ template "partials/forms/document_choices.html" .Data.Documents }}
-              <div class="form-text text-muted small mt-1">Nomor penerimaan atau perintah produksi; kosongkan untuk yang lain. Bila inspeksi gagal, barangnya ditahan. / The number of the receipt or the work order; leave it empty for others. If the inspection fails, its goods are put on hold.</div>
-            </div>
-          </div>
-
-          <div class="row mb-5 g-3">
-            <div class="col-md-6">
-              <label for="inspector_id" class="form-label">Assign Inspector <span class="text-danger">*</span></label>
-              <select class="form-select" id="inspector_id" name="inspector_id" required><option value="">—</option>{{ range .Data.Colleagues }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
-            </div>
-            <div class="col-md-6">
-              <label for="scheduled_at" class="form-label">Scheduled For</label>
-              <input type="datetime-local" class="form-input" id="scheduled_at" name="scheduled_at">
-            </div>
-          </div>
-
-          <div class="d-flex justify-content-end gap-3 pt-4 border-top">
-            <a href="/qms/inspections" class="qms-btn-secondary text-decoration-none">Cancel</a>
-            <button type="submit" class="btn qms-btn-primary">Save Plan</button>
-          </div>
+            <fieldset class="mt-6">
+                <legend class="card__title">Penerimaan atau produksi / Receipt or production</legend>
+                <div class="form-grid mt-4"><label class="form-group"><span class="form-label">Nomor dokumen / Number of the document</span><input class="form-input" name="reference" list="document-choices" autocomplete="off" value="{{ index $form "reference" }}"></label></div>
+            </fieldset>
+            <fieldset class="mt-6">
+                <legend class="card__title">Barang di gudang / Goods in stock</legend>
+                <div class="form-grid mt-4">
+                    <label class="form-group"><span class="form-label">Produk / Product</span><input class="form-input" name="product" list="product-choices" autocomplete="off" placeholder="Kode atau nama / Code or name" value="{{ index $form "product" }}"></label>
+                    <label class="form-group"><span class="form-label">Gudang / Warehouse</span><select class="form-select" name="warehouse_id"><option value="">—</option>{{ range $d.Warehouses }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $warehouse }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+                    <label class="form-group"><span class="form-label">Nomor lot / Lot number</span><input class="form-input" name="lot" autocomplete="off" value="{{ index $form "lot" }}" placeholder="Kosong: tanpa lot / Empty: without a lot"></label>
+                    <label class="form-group"><span class="form-label">Jumlah / Quantity</span><input class="form-input" name="quantity" inputmode="decimal" value="{{ index $form "quantity" }}"></label>
+                </div>
+                <p class="mt-4 text-muted">Bila ada rencana untuk barang di gudang, kriterianya dari situ dan namanya boleh kosong. / If there is a plan for goods in stock, the criteria come from it and the name can stay empty.</p>
+            </fieldset>
+            {{ template "partials/forms/document_choices.html" $d.Documents }}{{ template "partials/forms/product_choices.html" $d.Products }}
+            <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
         </form>
-      </div>
     </div>
-    
-    <div class="col-lg-4">
-      <div class="qms-card p-4 bg-primary bg-opacity-10 border-primary border-opacity-25 shadow-none">
-        <div class="d-flex align-items-center mb-3">
-          <i class="bi bi-info-circle-fill text-primary fs-4 me-2"></i>
-          <h6 class="fw-bold text-primary mb-0">Note on Inspections</h6>
-        </div>
-        <p class="small text-muted mb-0">
-          Planned inspections generate an <strong class="text-dark">"In Progress"</strong> log once the assigned inspector begins their checks. Ensure the Reference Module corresponds to an existing record to enable cross-module validations.
-        </p>
-      </div>
-    </div>
-  </div>
 </div>
 {{ end }}

@@ -54,7 +54,7 @@ func fromUnits(units int64) float64 { return float64(units) / 1e4 }
 
 // takeFromLots says which lots goods are taken from. First the lot that somebody named;
 // then stock without a lot, which is mostly older; then lots in their order. keep is how much of the
-// stock without a lot is on hold, and taken only when nothing else is left.
+// stock without a lot is on hold. That, and what is on hold of a lot, is taken only when nothing else is left.
 func takeFromLots(lots []InventoryLot, stock, need int64, number string, keep int64) []lotShare {
 	loose := stock
 	for _, lot := range lots {
@@ -64,8 +64,14 @@ func takeFromLots(lots []InventoryLot, stock, need int64, number string, keep in
 	var shares []lotShare
 	take := func(lot InventoryLot, has int64, assumed bool) {
 		if qty := min(need, has); qty > 0 {
-			shares = append(shares, lotShare{lot: lot, units: qty, assumed: assumed})
 			need -= qty
+			for i := range shares {
+				if shares[i].lot.LotNumber == lot.LotNumber {
+					shares[i].units += qty
+					return
+				}
+			}
+			shares = append(shares, lotShare{lot: lot, units: qty, assumed: assumed})
 		}
 	}
 	var others []InventoryLot
@@ -85,7 +91,10 @@ func takeFromLots(lots []InventoryLot, stock, need int64, number string, keep in
 	assumed := number != "" || sources > 1 && need < left
 	take(InventoryLot{}, loose-min(keep, loose), assumed)
 	for _, lot := range others {
-		take(lot, toUnits(lot.QtyOnHand), assumed)
+		take(lot, toUnits(lot.QtyOnHand-lot.Held), assumed)
+	}
+	for _, lot := range others {
+		take(lot, toUnits(min(lot.Held, lot.QtyOnHand)), assumed)
 	}
 	take(InventoryLot{}, min(keep, loose), assumed)
 	return withoutLot(shares, need) // more than there is, where negative stock is allowed
@@ -229,7 +238,7 @@ func (r *txRepo) LotsToTakeFrom(ctx context.Context, warehouseID, productID int6
 	for _, row := range rows {
 		lots = append(lots, InventoryLot{
 			ID: row.ID, ProductID: productID, WarehouseID: warehouseID, LotNumber: row.LotNumber, ExpiryDate: timeOf(row.ExpiryDate), ReceivedAt: row.ReceivedAt.Time,
-			QtyOnHand: numericToFloat(row.QtyOnHand), UnitCost: numericToFloat(row.UnitCost),
+			QtyOnHand: numericToFloat(row.QtyOnHand), UnitCost: numericToFloat(row.UnitCost), Held: numericToFloat(row.Held),
 		})
 	}
 	return lots, nil

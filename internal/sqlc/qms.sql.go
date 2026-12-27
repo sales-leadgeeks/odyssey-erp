@@ -744,7 +744,8 @@ func (q *Queries) GetNCRForUpdate(ctx context.Context, arg GetNCRForUpdateParams
 const getQMSInspection = `-- name: GetQMSInspection :one
 SELECT id, company_id, name, description, reference_module, reference_id,
        status, inspector_id, scheduled_at, started_at, completed_at,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at,
+       plan_id, plan_version, product_id, warehouse_id, lot_id, operation_id, hold_id, COALESCE(quantity::text, '')::text AS quantity
 FROM qms_inspections
 WHERE id = $1 AND company_id = $2
 `
@@ -769,6 +770,14 @@ type GetQMSInspectionRow struct {
 	CreatedBy       int64              `json:"created_by"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	PlanID          pgtype.Int8        `json:"plan_id"`
+	PlanVersion     pgtype.Int4        `json:"plan_version"`
+	ProductID       pgtype.Int8        `json:"product_id"`
+	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
+	LotID           pgtype.Int8        `json:"lot_id"`
+	OperationID     pgtype.Int8        `json:"operation_id"`
+	HoldID          pgtype.Int8        `json:"hold_id"`
+	Quantity        string             `json:"quantity"`
 }
 
 func (q *Queries) GetQMSInspection(ctx context.Context, arg GetQMSInspectionParams) (GetQMSInspectionRow, error) {
@@ -789,6 +798,14 @@ func (q *Queries) GetQMSInspection(ctx context.Context, arg GetQMSInspectionPara
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PlanID,
+		&i.PlanVersion,
+		&i.ProductID,
+		&i.WarehouseID,
+		&i.LotID,
+		&i.OperationID,
+		&i.HoldID,
+		&i.Quantity,
 	)
 	return i, err
 }
@@ -796,7 +813,8 @@ func (q *Queries) GetQMSInspection(ctx context.Context, arg GetQMSInspectionPara
 const getQMSInspectionForUpdate = `-- name: GetQMSInspectionForUpdate :one
 SELECT id, company_id, name, description, reference_module, reference_id,
        status, inspector_id, scheduled_at, started_at, completed_at,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at,
+       plan_id, plan_version, product_id, warehouse_id, lot_id, operation_id, hold_id, COALESCE(quantity::text, '')::text AS quantity
 FROM qms_inspections
 WHERE id = $1 AND company_id = $2
 FOR UPDATE
@@ -822,6 +840,14 @@ type GetQMSInspectionForUpdateRow struct {
 	CreatedBy       int64              `json:"created_by"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	PlanID          pgtype.Int8        `json:"plan_id"`
+	PlanVersion     pgtype.Int4        `json:"plan_version"`
+	ProductID       pgtype.Int8        `json:"product_id"`
+	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
+	LotID           pgtype.Int8        `json:"lot_id"`
+	OperationID     pgtype.Int8        `json:"operation_id"`
+	HoldID          pgtype.Int8        `json:"hold_id"`
+	Quantity        string             `json:"quantity"`
 }
 
 // GetQMSInspectionForUpdate loads an inspection of the company and locks it
@@ -844,6 +870,14 @@ func (q *Queries) GetQMSInspectionForUpdate(ctx context.Context, arg GetQMSInspe
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PlanID,
+		&i.PlanVersion,
+		&i.ProductID,
+		&i.WarehouseID,
+		&i.LotID,
+		&i.OperationID,
+		&i.HoldID,
+		&i.Quantity,
 	)
 	return i, err
 }
@@ -859,9 +893,22 @@ type GetQMSInspectionPlanParams struct {
 	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) GetQMSInspectionPlan(ctx context.Context, arg GetQMSInspectionPlanParams) (QmsInspectionPlan, error) {
+type GetQMSInspectionPlanRow struct {
+	ID              int64              `json:"id"`
+	CompanyID       int64              `json:"company_id"`
+	Name            string             `json:"name"`
+	Description     pgtype.Text        `json:"description"`
+	ReferenceModule pgtype.Text        `json:"reference_module"`
+	ReferenceID     pgtype.Int8        `json:"reference_id"`
+	IsActive        bool               `json:"is_active"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	CreatedBy       int64              `json:"created_by"`
+}
+
+func (q *Queries) GetQMSInspectionPlan(ctx context.Context, arg GetQMSInspectionPlanParams) (GetQMSInspectionPlanRow, error) {
 	row := q.db.QueryRow(ctx, getQMSInspectionPlan, arg.ID, arg.CompanyID)
-	var i QmsInspectionPlan
+	var i GetQMSInspectionPlanRow
 	err := row.Scan(
 		&i.ID,
 		&i.CompanyID,
@@ -1119,7 +1166,7 @@ func (q *Queries) GetSupplierQualityBySupplier(ctx context.Context, arg GetSuppl
 const heldGoods = `-- name: HeldGoods :many
 SELECT h.id, h.reason, g.document::text AS document, (g.lot IS NULL)::boolean AS everything, COALESCE(g.lot, '')::text AS lot, COALESCE(g.qty, 0)::numeric(14,4) AS qty
 FROM held_goods($1::bigint, $2::bigint) g JOIN qms_holds h ON h.id = g.hold_id
-WHERE NOT EXISTS (SELECT 1 FROM held_goods($3::bigint, $2::bigint) t WHERE t.lot IS NULL OR t.lot = g.lot AND g.lot <> '')
+WHERE h.qty IS NOT NULL OR NOT EXISTS (SELECT 1 FROM held_goods($3::bigint, $2::bigint) t WHERE t.lot IS NULL OR t.lot = g.lot AND g.lot <> '' AND t.qty IS NULL)
 ORDER BY h.id
 `
 
@@ -1139,6 +1186,7 @@ type HeldGoodsRow struct {
 }
 
 // What active holds keep of a product in a warehouse, the oldest first, without what they keep at the destination as well.
+// Goods of an inspection, of which there are so many, stay in any case: what is decided about them happens where they are.
 func (q *Queries) HeldGoods(ctx context.Context, arg HeldGoodsParams) ([]HeldGoodsRow, error) {
 	rows, err := q.db.Query(ctx, heldGoods, arg.WarehouseID, arg.ProductID, arg.Destination)
 	if err != nil {
@@ -1441,10 +1489,10 @@ func (q *Queries) InsertNCRDisposition(ctx context.Context, arg InsertNCRDisposi
 
 const insertQMSHold = `-- name: InsertQMSHold :one
 
-INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id)
+INSERT INTO qms_holds (company_id, reference_module, reference_id, reason, created_by, product_id, warehouse_id, lot_id, qty)
 VALUES (
     $1, $2, $3, $4, $5,
-    $6, $7, $8
+    $6, $7, $8, NULLIF($9::text, '')::numeric
 )
 RETURNING id
 `
@@ -1458,6 +1506,7 @@ type InsertQMSHoldParams struct {
 	ProductID       pgtype.Int8 `json:"product_id"`
 	WarehouseID     pgtype.Int8 `json:"warehouse_id"`
 	LotID           pgtype.Int8 `json:"lot_id"`
+	Qty             string      `json:"qty"`
 }
 
 // =============================================================================
@@ -1473,6 +1522,7 @@ func (q *Queries) InsertQMSHold(ctx context.Context, arg InsertQMSHoldParams) (i
 		arg.ProductID,
 		arg.WarehouseID,
 		arg.LotID,
+		arg.Qty,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -1523,8 +1573,9 @@ func (q *Queries) InsertQMSInspection(ctx context.Context, arg InsertQMSInspecti
 
 const insertQMSInspectionPlan = `-- name: InsertQMSInspectionPlan :one
 
-INSERT INTO qms_inspection_plans (company_id, name, description, reference_module, reference_id, created_by)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO qms_inspection_plans (company_id, name, description, reference_module, reference_id, created_by, product_id)
+VALUES ($1::bigint, $2, $3, $4::text, $5::bigint, $6,
+    (SELECT p.id FROM products p WHERE $4::text = 'PRODUCT' AND p.id = $5::bigint AND (p.company_id IS NULL OR p.company_id = $1::bigint)))
 RETURNING id
 `
 
@@ -1540,6 +1591,7 @@ type InsertQMSInspectionPlanParams struct {
 // =============================================================================
 // QMS INSPECTION PLANS
 // =============================================================================
+// Production asks for a plan by its product. Somebody has to say what it wants before it is used.
 func (q *Queries) InsertQMSInspectionPlan(ctx context.Context, arg InsertQMSInspectionPlanParams) (int64, error) {
 	row := q.db.QueryRow(ctx, insertQMSInspectionPlan,
 		arg.CompanyID,
@@ -2204,6 +2256,8 @@ func (q *Queries) ListNCRs(ctx context.Context, arg ListNCRsParams) ([]Ncr, erro
 const listQMSHolds = `-- name: ListQMSHolds :many
 SELECT h.id, h.company_id, h.reference_module, h.reference_id, h.reason, h.status, h.created_by, h.created_at, h.released_by, h.released_at,
     COALESCE(g.number, o.number, i.name, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
+    COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS qty, COALESCE((SELECT x.id FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id AND x.quantity IS NOT NULL), 0)::bigint AS inspection_id,
+    EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id AND x.quantity IS NOT NULL AND x.status IN ('PLANNED', 'IN_PROGRESS')) AS waits,
     raiser.name AS raised_by, COALESCE(releaser.name, '')::text AS released_by_name
 FROM qms_holds h JOIN users raiser ON raiser.id = h.created_by LEFT JOIN users releaser ON releaser.id = h.released_by
     LEFT JOIN products p ON p.id = h.product_id LEFT JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id
@@ -2239,6 +2293,9 @@ type ListQMSHoldsRow struct {
 	Product         string             `json:"product"`
 	Warehouse       string             `json:"warehouse"`
 	Lot             string             `json:"lot"`
+	Qty             string             `json:"qty"`
+	InspectionID    int64              `json:"inspection_id"`
+	Waits           bool               `json:"waits"`
 	RaisedBy        string             `json:"raised_by"`
 	ReleasedByName  string             `json:"released_by_name"`
 }
@@ -2273,6 +2330,9 @@ func (q *Queries) ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]L
 			&i.Product,
 			&i.Warehouse,
 			&i.Lot,
+			&i.Qty,
+			&i.InspectionID,
+			&i.Waits,
 			&i.RaisedBy,
 			&i.ReleasedByName,
 		); err != nil {
@@ -2343,14 +2403,15 @@ func (q *Queries) ListQMSInspectionResults(ctx context.Context, arg ListQMSInspe
 }
 
 const listQMSInspections = `-- name: ListQMSInspections :many
-SELECT id, company_id, name, description, reference_module, reference_id,
-       status, inspector_id, scheduled_at, started_at, completed_at,
-       created_by, created_at, updated_at
-FROM qms_inspections
-WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2::text)
-  AND ($3::text IS NULL OR reference_module = $3::text)
-ORDER BY created_at DESC
+SELECT i.id, i.company_id, i.name, COALESCE(i.description, '')::text AS description, COALESCE(i.reference_module, '')::text AS reference_module, i.status, i.scheduled_at, i.completed_at,
+    COALESCE(g.number, o.number, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(l.lot_number, '')::text AS lot, COALESCE(TRIM_SCALE(i.quantity)::text, '')::text AS quantity,
+    COALESCE(h.status = 'ACTIVE', FALSE)::boolean AS held
+FROM qms_inspections i LEFT JOIN products p ON p.id = i.product_id LEFT JOIN inventory_lots l ON l.id = i.lot_id LEFT JOIN qms_holds h ON h.id = i.hold_id AND h.company_id = i.company_id
+    LEFT JOIN grns g ON i.reference_module = 'GRN' AND g.id = i.reference_id AND g.company_id = i.company_id LEFT JOIN mrp_work_orders o ON i.reference_module = 'WORK_ORDER' AND o.id = i.reference_id AND o.company_id = i.company_id
+WHERE i.company_id = $1
+  AND ($2::text IS NULL OR i.status = $2::text)
+  AND ($3::text IS NULL OR i.reference_module = $3::text)
+ORDER BY i.created_at DESC, i.id DESC
 LIMIT $5 OFFSET $4
 `
 
@@ -2366,19 +2427,19 @@ type ListQMSInspectionsRow struct {
 	ID              int64              `json:"id"`
 	CompanyID       int64              `json:"company_id"`
 	Name            string             `json:"name"`
-	Description     pgtype.Text        `json:"description"`
-	ReferenceModule pgtype.Text        `json:"reference_module"`
-	ReferenceID     pgtype.Int8        `json:"reference_id"`
+	Description     string             `json:"description"`
+	ReferenceModule string             `json:"reference_module"`
 	Status          string             `json:"status"`
-	InspectorID     pgtype.Int8        `json:"inspector_id"`
 	ScheduledAt     pgtype.Timestamptz `json:"scheduled_at"`
-	StartedAt       pgtype.Timestamptz `json:"started_at"`
 	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
-	CreatedBy       int64              `json:"created_by"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	Document        string             `json:"document"`
+	Product         string             `json:"product"`
+	Lot             string             `json:"lot"`
+	Quantity        string             `json:"quantity"`
+	Held            bool               `json:"held"`
 }
 
+// What they are about has names for people.
 func (q *Queries) ListQMSInspections(ctx context.Context, arg ListQMSInspectionsParams) ([]ListQMSInspectionsRow, error) {
 	rows, err := q.db.Query(ctx, listQMSInspections,
 		arg.CompanyID,
@@ -2400,15 +2461,14 @@ func (q *Queries) ListQMSInspections(ctx context.Context, arg ListQMSInspections
 			&i.Name,
 			&i.Description,
 			&i.ReferenceModule,
-			&i.ReferenceID,
 			&i.Status,
-			&i.InspectorID,
 			&i.ScheduledAt,
-			&i.StartedAt,
 			&i.CompletedAt,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Document,
+			&i.Product,
+			&i.Lot,
+			&i.Quantity,
+			&i.Held,
 		); err != nil {
 			return nil, err
 		}

@@ -7,6 +7,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -25,13 +26,16 @@ func wireAuditLoggers(audit *shared.AuditLogger, arService *ar.Service, apServic
 // wireQualityHolds attaches the QMS service as the quality-hold checker of
 // inventory (every outbound adjustment) and of the MRP handler, only under
 // RELEASE_PROFILE=full (unset counts as full). The bounded profiles do not
-// serve QMS, so they keep today's behaviour: no checker, no hold lookups.
-// It reports whether it wired.
-func wireQualityHolds(profile app.ReleaseProfile, inventoryService *inventory.Service, mrpHandler *mrp.Handler, qmsService *qms.Service) bool {
+// serve QMS, so they keep today's behaviour: no checker, no hold lookups. For
+// the same reason only there receipts and production ask for the inspections
+// that plans want. It reports whether it wired.
+func wireQualityHolds(profile app.ReleaseProfile, inventoryService *inventory.Service, procurementService *procurement.Service, mrpHandler *mrp.Handler, qmsService *qms.Service) bool {
 	if profile != app.ReleaseProfileFull {
 		return false
 	}
 	inventoryService.SetHoldChecker(qmsService)
 	mrpHandler.SetHoldChecker(qmsService)
+	procurementService.SetInspections(qmsService)
+	mrpHandler.SetInspections(qmsService)
 	return true
 }

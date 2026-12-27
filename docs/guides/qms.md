@@ -32,7 +32,7 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
 - **Audits & Findings:** An audit goes from `PLANNED` through `IN_PROGRESS`, `COMPLETED` and `REPORTED` to `CLOSED`, which takes that all its findings are closed. Planning and execution of internal, supplier, and regulatory audits against specific standards (ISO9001, AS9100, etc.). Includes finding tracking and risk assessments.
 - **Supplier Quality:** Supplier approval status, quality ratings, risk levels, and specific supplier audit tracking.
 - **Quality Objectives:** Definition and tracking of KPIs (e.g., DPPM, First Pass Yield, On-Time Delivery) with measurement logging.
-- **Inspections:** Execution of inspection plans recording expected vs. actual values for product characteristics. Results are posted at `POST /qms/inspections/{id}/results` (`qms.inspection.execute` or `qms.admin`); see [Inspection results](#inspection-results).
+- **Inspections:** Plans with criteria ask for inspections of goods by themselves, see [Inspection plans](#inspection-plans). Results are posted at `POST /qms/inspections/{id}/results` (`qms.inspection.execute` or `qms.admin`); see [Inspection results](#inspection-results).
 - **Customer Complaints:** `/qms/complaints` records a complaint and moves it from `RECEIVED` through
   `TRIAGED`, `INVESTIGATING` and `RESPONDED` to `CLOSED` (`qms.complaint.manage`). Responding takes what the
   customer was told. An open complaint can lead to one nonconformity report and one corrective action.
@@ -95,9 +95,50 @@ as the `000145` backfill does. The NCR detail page lists its linked CAPAs.
 Closing an NCR is refused while any linked CAPA is not `EFFECTIVE` or
 `CLOSED` (cancelling is not guarded).
 
+## Inspection plans
+
+`/qms/plans` (`qms.specification.manage` or `qms.admin` writes, `qms.specification.view` and `qms.inspection.view` read) holds
+what is inspected about which goods, and when. A plan is about a product or a category; the plan of a product comes first, then
+that of its category, then of the nearest category above it. It has one occasion:
+
+| Occasion | Who asks for the inspection | What it is about |
+|---|---|---|
+| goods come from a supplier | whoever posts the receipt | each product and lot of the receipt, with all of its quantity |
+| production, after a step by its number | whoever reports the step as finished | the good pieces of the step that no inspection has let pass |
+| production, without a number | whoever receives finished goods | the goods of that receipt from production |
+| goods in stock | whoever plans one at `/qms/inspections/new` | the product, warehouse, lot and quantity that they name |
+
+How much is looked at is everything, a number, or a percentage of the quantity, rounded up to whole pieces. A criterion is
+something to measure, with a lower limit, an upper limit or both and a unit, or a question that has to be answered with yes; it is
+required or can stay empty. Only one plan is in use for the same goods and occasion.
+
+A plan that is changed gets a new version. An inspection keeps the version that counted when it was made. Plans of earlier
+releases, and those that production asks for, are shown as not complete: they are used once somebody has said for which goods and
+when.
+
+**What happens to the goods** is a rule of the company on the same page (`qms.admin`), for goods that come from then on:
+
+- *Hold*, which it is until somebody chooses: the inspection is made, and the goods stay until it has passed. A production order
+  whose step is inspected goes on after that, and takes no finished goods before the step was reported as finished.
+- *Warn*: the inspection is made, and the goods can leave. The pages of the receipt and of the production order say that they
+  have not passed yet.
+- *Off*: plans ask for no inspections. People can still plan them.
+
+Goods without a plan are not touched by any of this, and whatever fails is on hold under each of the rules. Only `full` asks for
+inspections; the other profiles have no page for them.
+
 ## Inspection results
 
-`POST /qms/inspections/{id}/results` records one or more characteristic
+An inspection with a plan shows its criteria. The inspector writes what they found, several values with semicolons between them
+if several pieces were measured, and the limits say whether it conforms. All results conform: it has passed, and the goods come
+off their hold. One does not: the goods stay on hold until somebody else lets them go, see
+[Quality hold enforcement](#quality-hold-enforcement), and nothing else is made of it by itself. Whoever has `qms.ncr.create` can
+write a nonconformity report.
+
+One without a plan, for goods in stock, is the same, but the inspector writes the criteria as well and says what conforms.
+
+An inspection that names a document and no goods, as those that people and production plan by the number of a receipt or work
+order, works as before: `POST /qms/inspections/{id}/results` records one or more characteristic
 results on a `PLANNED` or `IN_PROGRESS` inspection of the session company, in
 one transaction:
 
@@ -135,10 +176,11 @@ What a hold keeps depends on what it is on:
 | a lot of a product | that lot, in whichever warehouse it is; the others go on leaving |
 | a goods receipt | the lots that it brought; of a product without lots as much as it brought, in its warehouse |
 | a work order | the lots that it made, or as much as it made; and the order itself: no completion and no report on a step |
-| an inspection that names no document | nothing |
+| goods of an inspection | so many of the product or of the lot, in the warehouse of the inspection; the rest goes on leaving |
+| an inspection that names neither a document nor goods | nothing |
 
 Goods without a lot cannot be told apart, so as many as are on hold have to stay
-behind. A movement that names no lot takes what is free first and is refused only
+behind. The goods of an inspection count once if their receipt or work order is on hold as a whole. A movement that names no lot takes what is free first and is refused only
 when that is not enough. Several holds on one document mean the same goods. A
 transfer is allowed when the goods stay on hold where they arrive: a lot does,
 everything else in a warehouse that is itself on hold for the product
@@ -152,7 +194,9 @@ that arrive are not asked.
 
 Whoever has `qms.hold.manage` places holds at `/qms/holds`, by the number of a
 receipt or work order, or by product, lot and warehouse; the page of lots leads
-there. A release matching no `ACTIVE` hold of the session company answers `404`.
+there. Goods that wait for an inspection cannot be released there, nor by production: record its results first. Goods that failed are let
+go there as a whole, by somebody else than whoever inspected them, administrators included; that closes the inspection, and
+after it they can be used, written off or sent back like any others. A release matching no `ACTIVE` hold of the session company answers `404`.
 
 Every hold's scope is checked against its company when it is raised: a
 `PRODUCT` hold's product is its reference (a different product is
@@ -170,6 +214,7 @@ morning what is due or late: see [Notifications](notifications.md). Whoever may 
 
 - The user who detected or created an NCR cannot approve its disposition.
 - The owner of a CAPA cannot verify it.
+- Whoever inspected goods that failed does not let them go.
 
 A company with a single QMS user therefore cannot disposition its own NCRs
 or verify its own CAPAs: give `qms.ncr.manage` and `qms.capa.verify` to at
@@ -183,7 +228,11 @@ list the NCRs and CAPAs that no other user of the company can move on.
 
 ## Gaps
 
-- Severity rules for inspection NCRs and inspection-plan step enforcement are
-  not implemented (every failure raises a `MAJOR` NCR).
+- Severity rules for inspection NCRs are not implemented (the failure of an inspection
+  that names no goods raises a `MAJOR` NCR).
+- Goods of an inspection stay in their warehouse until they are let go, also if there is a quarantine.
+- There is no decision about failed goods in parts, or one that writes them off or sends them back by itself: let them go at
+  `/qms/holds` and use the stock adjustment or the return to the supplier. Purchasing does not read the status of a supplier in
+  quality. Both are in the backlog.
 - Calibration management beyond raising a CMMS calibration work order from
   an audit finding, and automated regulatory reporting, are not supported.

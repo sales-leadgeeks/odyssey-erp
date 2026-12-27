@@ -1,0 +1,39 @@
+{{ define "pages/qms/plan_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $p := .Data.Plan }}{{ $id := .Data.ID }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">{{ if $id }}Disimpan sebagai versi berikutnya; pemeriksaan yang sudah dibuat tidak berubah. / Saved as the next version; inspections that were made already do not change.{{ else }}Dipakai begitu disimpan. / In use as soon as it is saved.{{ end }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/qms/plans{{ if $id }}/{{ $id }}{{ end }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/qms/plans{{ if $id }}/{{ $id }}/edit{{ end }}" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">{{ if $id }}<input type="hidden" name="seen" value="{{ .Seen }}">{{ else }}<input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">{{ end }}
+            <div class="form-grid mb-6">
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" required maxlength="100" value="{{ $p.Name }}"></label>
+                <label class="form-group"><span class="form-label">Kapan / When</span><select class="form-select" name="occasion" required>{{ range .Data.Occasions }}<option value="{{ . }}" data-bilingual{{ if eq . $p.Occasion }} selected{{ end }}>{{ template "partials/qms/occasion.html" . }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Produk / Product</span><input class="form-input" name="product" list="product-choices" autocomplete="off" placeholder="Kode atau nama / Code or name" value="{{ $p.Product }}"></label>
+                <label class="form-group"><span class="form-label">Atau kategori / Or a category</span><select class="form-select" name="category_id"><option value="">—</option>{{ range .Data.Categories }}<option value="{{ .ID }}"{{ if eq .ID $p.CategoryID }} selected{{ end }}>{{ .Code }} — {{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Sesudah langkah produksi nomor / After production step number</span><input class="form-input" name="step" inputmode="numeric" value="{{ $p.StepText }}" placeholder="Kosong: barang jadi / Empty: finished goods"></label>
+                <label class="form-group"><span class="form-label">Berapa banyak diperiksa / How much is looked at</span><select class="form-select" name="sample_kind"><option value="ALL" data-bilingual{{ if eq $p.SampleKind "ALL" }} selected{{ end }}>Semuanya / Everything</option><option value="COUNT" data-bilingual{{ if eq $p.SampleKind "COUNT" }} selected{{ end }}>Jumlah tertentu / A number</option><option value="PERCENT" data-bilingual{{ if eq $p.SampleKind "PERCENT" }} selected{{ end }}>Persen / Per cent</option></select></label>
+                <label class="form-group"><span class="form-label">Jumlah atau persennya / That number or percentage</span><input class="form-input" name="sample_number" inputmode="decimal" value="{{ $p.SampleNumber }}"></label>
+                <label class="form-group"><span class="form-label">Keterangan / Description</span><input class="form-input" name="description" maxlength="1000" value="{{ $p.Description }}"></label>
+            </div>
+            <div data-lines>
+                <div class="table-wrap"><table class="table">
+                    <caption class="sr-only">Kriteria / Criteria</caption>
+                    <thead><tr><th scope="col">Kriteria / Criterion</th><th scope="col">Jenis / Kind</th><th scope="col">Batas bawah / Lower limit</th><th scope="col">Batas atas / Upper limit</th><th scope="col">Satuan / Unit</th><th scope="col">Wajib / Required</th><th scope="col">Petunjuk / Instructions</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <tbody data-lines-body>{{ range $p.Criteria }}{{ template "partials/qms/criterion.html" . }}{{ end }}</tbody>
+                </table></div>
+                <template data-line-template>{{ template "partials/qms/criterion.html" .Data.Blank }}</template>
+                <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah kriteria / Add a criterion</button>
+            </div>
+            {{ template "partials/forms/product_choices.html" .Data.Products }}
+            <p class="mt-4 text-muted">Yang diukur lulus bila tidak di luar batasnya; satu batas cukup. Pertanyaan lulus bila jawabannya ya. Rencana untuk sebuah produk didahulukan dari rencana kategorinya, dan kategori terdekat dari yang di atasnya. / What is measured passes within its limits; one limit is enough. A question passes when the answer is yes. A plan for a product comes before one for its category, and the nearest category before those above it.</p>
+            <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+        </form>
+    </div>
+</div>
+{{ end }}

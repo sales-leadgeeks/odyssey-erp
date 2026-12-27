@@ -1166,6 +1166,8 @@ var qmsViewPermissions = []string{
 	shared.PermQMSComplaintView,
 	shared.PermQMSSupplierQualityView,
 	shared.PermQMSHoldView,
+	shared.PermQMSSpecificationView,
+	shared.PermQMSSpecificationManage,
 	shared.PermQMSAdmin,
 }
 

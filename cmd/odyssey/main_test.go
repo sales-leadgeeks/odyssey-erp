@@ -14,6 +14,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/cmms"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -96,8 +97,8 @@ func TestDocumentStorageUsesSharedResolver(t *testing.T) {
 }
 
 // TestWireQualityHoldsFollowsReleaseProfile: the hold checker is attached to
-// inventory and MRP only under the full profile; the bounded profiles keep
-// today's behaviour (no checker).
+// inventory and MRP only under the full profile, and only there receipts and
+// production ask for inspections; the bounded profiles keep today's behaviour.
 func TestWireQualityHoldsFollowsReleaseProfile(t *testing.T) {
 	tests := []struct {
 		profile app.ReleaseProfile
@@ -111,9 +112,10 @@ func TestWireQualityHoldsFollowsReleaseProfile(t *testing.T) {
 		t.Run(string(tc.profile), func(t *testing.T) {
 			inventoryService := inventory.NewService(nil, nil, nil, inventory.ServiceConfig{}, nil)
 			mrpHandler := mrp.NewHandler(nil, rbac.Middleware{})
+			procurementService := procurement.NewService(nil, nil, nil, nil, nil, nil, nil)
 			qmsService := qms.NewService(qms.NewRepository(nil))
 
-			if got := wireQualityHolds(tc.profile, inventoryService, mrpHandler, qmsService); got != tc.want {
+			if got := wireQualityHolds(tc.profile, inventoryService, procurementService, mrpHandler, qmsService); got != tc.want {
 				t.Fatalf("wireQualityHolds(%s) = %v, want %v", tc.profile, got, tc.want)
 			}
 			if got := inventoryService.HoldCheckerConfigured(); got != tc.want {
@@ -121,6 +123,9 @@ func TestWireQualityHoldsFollowsReleaseProfile(t *testing.T) {
 			}
 			if got := mrpHandler.HoldCheckerConfigured(); got != tc.want {
 				t.Fatalf("mrp HoldCheckerConfigured = %v, want %v", got, tc.want)
+			}
+			if got := []bool{procurementService.InspectionsConfigured(), mrpHandler.InspectionsConfigured()}; got[0] != tc.want || got[1] != tc.want {
+				t.Fatalf("receipts and production ask for inspections = %v, want %v", got, tc.want)
 			}
 		})
 	}

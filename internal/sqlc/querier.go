@@ -36,8 +36,11 @@ type Querier interface {
 	AddContract(ctx context.Context, arg AddContractParams) (int64, error)
 	// No row when the product belongs to another company.
 	AddContractLine(ctx context.Context, arg AddContractLineParams) (int64, error)
+	AddInspectionPlan(ctx context.Context, arg AddInspectionPlanParams) (int64, error)
 	AddOfferedLine(ctx context.Context, arg AddOfferedLineParams) (int64, error)
 	AddOrderDifference(ctx context.Context, arg AddOrderDifferenceParams) error
+	AddPlanCriterion(ctx context.Context, arg AddPlanCriterionParams) error
+	AddPlanVersion(ctx context.Context, arg AddPlanVersionParams) error
 	AddQuotationRequest(ctx context.Context, arg AddQuotationRequestParams) (int64, error)
 	// No row when the product belongs to another company. It is tied to the line of a purchase request that asks for the same
 	// product, whatever became of that: the award refuses to order a second time.
@@ -50,6 +53,7 @@ type Querier interface {
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
 	AreAllReviewStepsApproved(ctx context.Context, arg AreAllReviewStepsApprovedParams) (bool, error)
+	AskForInspection(ctx context.Context, arg AskForInspectionParams) (int64, error)
 	AskSupplier(ctx context.Context, arg AskSupplierParams) (int64, error)
 	AskedOnce(ctx context.Context, arg AskedOnceParams) (bool, error)
 	// Each supplier that is asked, with what it answered. entered says who has written into the answer.
@@ -97,6 +101,7 @@ type Querier interface {
 	CancelOtherCloseRuns(ctx context.Context, arg CancelOtherCloseRunsParams) (int64, error)
 	// Nobody wants to pay it any more, or the bank, which has it, did not (sent). Waits for whoever is confirming that it did.
 	CancelTreasuryPaymentBatch(ctx context.Context, arg CancelTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error)
+	CategoryVisibleToCompany(ctx context.Context, arg CategoryVisibleToCompanyParams) (bool, error)
 	ChangeContract(ctx context.Context, arg ChangeContractParams) (int64, error)
 	ChangeQuotationRequest(ctx context.Context, arg ChangeQuotationRequestParams) error
 	CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error)
@@ -106,6 +111,8 @@ type Querier interface {
 	// attempts and leases the row for 10 minutes so an overlapping sweep skips it.
 	ClaimOutboxCommand(ctx context.Context, arg ClaimOutboxCommandParams) (ConnectorOutboxCommand, error)
 	Clearings(ctx context.Context, companyID int64) ([]ClearingsRow, error)
+	// With the release of its hold somebody has decided that the goods may go.
+	CloseFailedInspection(ctx context.Context, arg CloseFailedInspectionParams) error
 	// The purchase requests whose lines were awarded are ordered now. One that somebody has ordered already comes back with
 	// its status, unchanged.
 	CloseOrderedRequests(ctx context.Context, arg CloseOrderedRequestsParams) ([]CloseOrderedRequestsRow, error)
@@ -461,7 +468,7 @@ type Querier interface {
 	// GetQMSInspectionForUpdate loads an inspection of the company and locks it
 	// for the results transaction (RecordInspectionResults).
 	GetQMSInspectionForUpdate(ctx context.Context, arg GetQMSInspectionForUpdateParams) (GetQMSInspectionForUpdateRow, error)
-	GetQMSInspectionPlan(ctx context.Context, arg GetQMSInspectionPlanParams) (QmsInspectionPlan, error)
+	GetQMSInspectionPlan(ctx context.Context, arg GetQMSInspectionPlanParams) (GetQMSInspectionPlanRow, error)
 	GetQualityObjective(ctx context.Context, arg GetQualityObjectiveParams) (QualityObjective, error)
 	GetQualityObjectiveMeasurement(ctx context.Context, arg GetQualityObjectiveMeasurementParams) (QualityObjectiveMeasurement, error)
 	// =============================================================================
@@ -533,6 +540,8 @@ type Querier interface {
 	// Scoped through the work order's company.
 	GetWorkOrderTask(ctx context.Context, arg GetWorkOrderTaskParams) (WorkOrderTask, error)
 	GiveUpCommand(ctx context.Context, arg GiveUpCommandParams) (GiveUpCommandRow, error)
+	// What an inspection is about, by names for people.
+	GoodsOfInspection(ctx context.Context, arg GoodsOfInspectionParams) (GoodsOfInspectionRow, error)
 	GrantAllPermissionsToRole(ctx context.Context, roleID int64) error
 	// Single-company, company-wide (no branch) assignment starting now; idempotent
 	// on the company scope key.
@@ -543,6 +552,7 @@ type Querier interface {
 	GrantCompanyWideAssignment(ctx context.Context, arg GrantCompanyWideAssignmentParams) (int64, error)
 	HandleEventAgain(ctx context.Context, arg HandleEventAgainParams) (HandleEventAgainRow, error)
 	// What active holds keep of a product in a warehouse, the oldest first, without what they keep at the destination as well.
+	// Goods of an inspection, of which there are so many, stay in any case: what is decided about them happens where they are.
 	HeldGoods(ctx context.Context, arg HeldGoodsParams) ([]HeldGoodsRow, error)
 	// Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
 	// same goods back.
@@ -650,6 +660,7 @@ type Querier interface {
 	// =============================================================================
 	// QMS INSPECTION PLANS
 	// =============================================================================
+	// Production asks for a plan by its product. Somebody has to say what it wants before it is used.
 	InsertQMSInspectionPlan(ctx context.Context, arg InsertQMSInspectionPlanParams) (int64, error)
 	// =============================================================================
 	// QMS INSPECTION RESULTS
@@ -707,6 +718,12 @@ type Querier interface {
 	// WORK ORDER TASKS
 	// =============================================================================
 	InsertWorkOrderTask(ctx context.Context, arg InsertWorkOrderTaskParams) (int64, error)
+	InspectionHeldBy(ctx context.Context, arg InspectionHeldByParams) error
+	// The inspection whose goods a hold keeps, and whether somebody has made it.
+	InspectionOfHold(ctx context.Context, arg InspectionOfHoldParams) (InspectionOfHoldRow, error)
+	// What a company does with goods that a plan asks an inspection for: OFF, WARN or HOLD, which is what it does until it chooses.
+	InspectionRule(ctx context.Context, companyID int64) (string, error)
+	InspectionsOfDocument(ctx context.Context, arg InspectionsOfDocumentParams) ([]InspectionsOfDocumentRow, error)
 	// What is withheld with the payments of the rest of an invoice, or was with the invoice. A draft has nothing yet.
 	InvoiceWithholding(ctx context.Context, arg InvoiceWithholdingParams) (InvoiceWithholdingRow, error)
 	// What customers still owe; first is listed in any case, however many there are.
@@ -766,6 +783,7 @@ type Querier interface {
 	// Every filter is nullable: NULL means "any".
 	ListCAPAs(ctx context.Context, arg ListCAPAsParams) ([]Capa, error)
 	ListCAPAsForNCR(ctx context.Context, arg ListCAPAsForNCRParams) ([]Capa, error)
+	ListCategoriesOfCompany(ctx context.Context, companyID int64) ([]ListCategoriesOfCompanyRow, error)
 	ListChecklistItems(ctx context.Context, periodCloseRunID int64) ([]PeriodCloseChecklistItem, error)
 	// Who works in a company now.
 	ListColleagues(ctx context.Context, companyID int64) ([]ListColleaguesRow, error)
@@ -812,6 +830,8 @@ type Querier interface {
 	ListGoodsReturnGRNLines(ctx context.Context, goodsReturnGrnID int64) ([]ListGoodsReturnGRNLinesRow, error)
 	ListGoodsReturnGRNs(ctx context.Context) ([]GoodsReturnGrn, error)
 	ListGroupIDs(ctx context.Context) ([]int64, error)
+	// With an id only that one.
+	ListInspectionPlans(ctx context.Context, arg ListInspectionPlansParams) ([]ListInspectionPlansRow, error)
 	ListLandedCosts(ctx context.Context, arg ListLandedCostsParams) ([]LandedCost, error)
 	ListLocations(ctx context.Context, companyID int64) ([]Location, error)
 	// With a product also its empty lots.
@@ -835,6 +855,7 @@ type Querier interface {
 	// The company's holds, newest first; module and reference_id filter when set. What they are on has names for people.
 	ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]ListQMSHoldsRow, error)
 	ListQMSInspectionResults(ctx context.Context, arg ListQMSInspectionResultsParams) ([]ListQMSInspectionResultsRow, error)
+	// What they are about has names for people.
 	ListQMSInspections(ctx context.Context, arg ListQMSInspectionsParams) ([]ListQMSInspectionsRow, error)
 	ListQualityObjectiveMeasurements(ctx context.Context, arg ListQualityObjectiveMeasurementsParams) ([]QualityObjectiveMeasurement, error)
 	ListQualityObjectives(ctx context.Context, arg ListQualityObjectivesParams) ([]QualityObjective, error)
@@ -901,6 +922,7 @@ type Querier interface {
 	// One posting at a time between two companies, and for either of them: several rules may
 	// take off the same account, and the balances have to include what another one took.
 	LockEliminationRule(ctx context.Context, id int64) error
+	LockInspectionPlan(ctx context.Context, arg LockInspectionPlanParams) (LockInspectionPlanRow, error)
 	LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error
 	LockMovement(ctx context.Context, arg LockMovementParams) (int64, error)
 	// Whoever names pieces for a movement holds it, too.
@@ -925,12 +947,15 @@ type Querier interface {
 	LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error)
 	LockScorecard(ctx context.Context, arg LockScorecardParams) (LockScorecardRow, error)
 	LockSerials(ctx context.Context, arg LockSerialsParams) ([]LockSerialsRow, error)
+	// Whoever plans an inspection waits here for others. What they have planned is for the next statement to see.
+	LockStockToInspect(ctx context.Context, arg LockStockToInspectParams) (int64, error)
 	// Versions of scorecards count by supplier.
 	LockSupplierForScorecard(ctx context.Context, arg LockSupplierForScorecardParams) error
 	// The bank accounts that a batch pays to, and whether they can be paid now. Whoever wants to hold or close one waits.
 	LockTreasuryBatchAccounts(ctx context.Context, arg LockTreasuryBatchAccountsParams) ([]LockTreasuryBatchAccountsRow, error)
 	// The account that a company uses under a code: its own, or a shared one. There is never both.
 	LookupAccountID(ctx context.Context, arg LookupAccountIDParams) (int64, error)
+	LotHere(ctx context.Context, arg LotHereParams) (int64, error)
 	// Where the goods of a lot came from and went, in all warehouses of the company.
 	LotMovements(ctx context.Context, arg LotMovementsParams) ([]LotMovementsRow, error)
 	// Read once to know which balance to lock, and again under that lock.
@@ -947,7 +972,7 @@ type Querier interface {
 	// The lots that a movement took goods from, less what has come back to them, wherever in the company it arrived.
 	LotsThatLeft(ctx context.Context, arg LotsThatLeftParams) ([]LotsThatLeftRow, error)
 	// The lots of a product in a warehouse in the order in which goods leave: unexpired ones first,
-	// then the one that expires first. Lots on hold come last.
+	// then the one that expires first. Lots on hold come last. held is how much of a lot is.
 	LotsToTakeFrom(ctx context.Context, arg LotsToTakeFromParams) ([]LotsToTakeFromRow, error)
 	MapRecord(ctx context.Context, arg MapRecordParams) (int64, error)
 	MarkFailed(ctx context.Context, arg MarkFailedParams) (int64, error)
@@ -977,6 +1002,7 @@ type Querier interface {
 	// =============================================================================
 	MdGetCompany(ctx context.Context, id int64) (MdGetCompanyRow, error)
 	MeasureScorecard(ctx context.Context, arg MeasureScorecardParams) error
+	MeasureStepInspection(ctx context.Context, arg MeasureStepInspectionParams) error
 	MemberCurrencies(ctx context.Context, groupID int64) ([]MemberCurrenciesRow, error)
 	Members(ctx context.Context, groupID int64) ([]MembersRow, error)
 	MonthlyCashflow(ctx context.Context, arg MonthlyCashflowParams) ([]MonthlyCashflowRow, error)
@@ -1020,6 +1046,8 @@ type Querier interface {
 	// What is open at the end of a day, by how long it is overdue, in the currency of the
 	// company at the rates of the invoices. What was settled after the day was open on it.
 	OpenReceivables(ctx context.Context, arg OpenReceivablesParams) (OpenReceivablesRow, error)
+	// An inspection of a step that nobody has made yet. What was reported since changes how much it is about.
+	OpenStepInspection(ctx context.Context, arg OpenStepInspectionParams) (int64, error)
 	OrderCameFromAward(ctx context.Context, arg OrderCameFromAwardParams) error
 	OrderDifferences(ctx context.Context, arg OrderDifferencesParams) ([]OrderDifferencesRow, error)
 	OrderHeader(ctx context.Context, arg OrderHeaderParams) (OrderHeaderRow, error)
@@ -1056,6 +1084,10 @@ type Querier interface {
 	// warehouse, because movements of an earlier release may not have one.
 	PiecesAway(ctx context.Context, arg PiecesAwayParams) (pgtype.Numeric, error)
 	PiecesOfMovements(ctx context.Context, arg PiecesOfMovementsParams) ([]PiecesOfMovementsRow, error)
+	PlanCriteria(ctx context.Context, arg PlanCriteriaParams) ([]PlanCriteriaRow, error)
+	PlanVersions(ctx context.Context, arg PlanVersionsParams) ([]PlanVersionsRow, error)
+	// The plan for each of these products on an occasion: its own, else that of its category, else that of the nearest one above.
+	PlansFor(ctx context.Context, arg PlansForParams) ([]PlansForRow, error)
 	PostAPInvoice(ctx context.Context, arg PostAPInvoiceParams) (int64, error)
 	PostAdjustmentHeader(ctx context.Context, arg PostAdjustmentHeaderParams) (int64, error)
 	PostGRNHeader(ctx context.Context, arg PostGRNHeaderParams) (int64, error)
@@ -1136,6 +1168,8 @@ type Querier interface {
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveProcurementSettings(ctx context.Context, arg SaveProcurementSettingsParams) error
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
+	// Of the hold that waited for an inspection. Nothing changes if somebody released it.
+	SayWhyHeld(ctx context.Context, arg SayWhyHeldParams) (int64, error)
 	SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error)
 	// A refund that the provider refused is no longer kept free, and another one may have been made since. One of which nobody
 	// knows whether it was made still is: with the same key it is made once.
@@ -1145,6 +1179,7 @@ type Querier interface {
 	SerialsLeft(ctx context.Context, arg SerialsLeftParams) error
 	SerialsNamedFor(ctx context.Context, txID pgtype.Int8) (int64, error)
 	SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentDocumentVersionParams) (int64, error)
+	SetInspectionRule(ctx context.Context, arg SetInspectionRuleParams) error
 	// No row when the invoice is settled or void, when a payment batch has it, when an earlier release recorded its tax, or
 	// when the type cannot be withheld by a company with books in rupiah: today or, with the invoice, on its day. After a
 	// payment it is too late to withhold with the invoice.
@@ -1156,9 +1191,17 @@ type Querier interface {
 	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)
 	// A warehouse links to a spare part when its branch belongs to the company.
 	SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error)
+	// A step of an order that a plan asks an inspection for, and that nobody has reported as finished.
+	StepNotReported(ctx context.Context, arg StepNotReportedParams) (StepNotReportedRow, error)
+	// The good pieces of a step that no inspection has let pass.
+	StepToInspect(ctx context.Context, arg StepToInspectParams) (string, error)
+	// The steps of the routings that a product is made by now.
+	StepsOfProduct(ctx context.Context, arg StepsOfProductParams) ([]StepsOfProductRow, error)
 	// Where the stock of a product with lots or serial numbers is not all in lots, or has more or
 	// fewer serial numbers than pieces.
 	StockAndTraces(ctx context.Context, arg StockAndTracesParams) ([]StockAndTracesRow, error)
+	// What there is of a product in a warehouse, or of one lot of it, without what other inspections are still about.
+	StockToInspect(ctx context.Context, arg StockToInspectParams) (string, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	// With an offer, or without one when it says no. Who writes it is remembered, whoever wrote before.
 	SupplierAnswered(ctx context.Context, arg SupplierAnsweredParams) (int64, error)
@@ -1184,6 +1227,7 @@ type Querier interface {
 	SupplierVisibleToCompany(ctx context.Context, arg SupplierVisibleToCompanyParams) (bool, error)
 	SuppliersOfCompany(ctx context.Context, companyID int64) ([]SuppliersOfCompanyRow, error)
 	SuppliersWithScorecard(ctx context.Context, arg SuppliersWithScorecardParams) ([]int64, error)
+	SwitchInspectionPlan(ctx context.Context, arg SwitchInspectionPlanParams) error
 	// The number a document gets: that of the rule of its category, or of the company.
 	// Two documents at once wait for each other here.
 	TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error)
@@ -1283,6 +1327,7 @@ type Querier interface {
 	UpsertBalance(ctx context.Context, arg UpsertBalanceParams) error
 	UpsertFxRate(ctx context.Context, arg UpsertFxRateParams) error
 	UpsertRole(ctx context.Context, arg UpsertRoleParams) (Role, error)
+	UseInspectionPlan(ctx context.Context, arg UseInspectionPlanParams) error
 	UserEffectivePermissions(ctx context.Context, userID int64) ([]string, error)
 	UserGlobalRoleNames(ctx context.Context, userID int64) ([]string, error)
 	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)

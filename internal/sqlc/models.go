@@ -5351,6 +5351,7 @@ type QmsHold struct {
 	ProductID       pgtype.Int8        `json:"product_id"`
 	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
 	LotID           pgtype.Int8        `json:"lot_id"`
+	Qty             pgtype.Numeric     `json:"qty"`
 }
 
 type QmsInspection struct {
@@ -5369,6 +5370,15 @@ type QmsInspection struct {
 	CreatedBy       int64              `json:"created_by"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	UpdatedBy       int64              `json:"updated_by"`
+	PlanID          pgtype.Int8        `json:"plan_id"`
+	PlanVersion     pgtype.Int4        `json:"plan_version"`
+	ProductID       pgtype.Int8        `json:"product_id"`
+	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
+	LotID           pgtype.Int8        `json:"lot_id"`
+	OperationID     pgtype.Int8        `json:"operation_id"`
+	Quantity        pgtype.Numeric     `json:"quantity"`
+	Sample          pgtype.Numeric     `json:"sample"`
+	HoldID          pgtype.Int8        `json:"hold_id"`
 }
 
 type QmsInspectionPlan struct {
@@ -5382,6 +5392,11 @@ type QmsInspectionPlan struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	CreatedBy       int64              `json:"created_by"`
+	ProductID       pgtype.Int8        `json:"product_id"`
+	CategoryID      pgtype.Int8        `json:"category_id"`
+	Occasion        pgtype.Text        `json:"occasion"`
+	Step            pgtype.Int4        `json:"step"`
+	Version         int32              `json:"version"`
 }
 
 type QmsInspectionPlanStep struct {
@@ -5392,6 +5407,22 @@ type QmsInspectionPlanStep struct {
 	Instructions pgtype.Text        `json:"instructions"`
 	IsRequired   bool               `json:"is_required"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	CompanyID    int64              `json:"company_id"`
+	Version      int32              `json:"version"`
+	Kind         string             `json:"kind"`
+	LowerLimit   pgtype.Numeric     `json:"lower_limit"`
+	UpperLimit   pgtype.Numeric     `json:"upper_limit"`
+	Unit         string             `json:"unit"`
+}
+
+type QmsInspectionPlanVersion struct {
+	CompanyID    int64              `json:"company_id"`
+	PlanID       int64              `json:"plan_id"`
+	Version      int32              `json:"version"`
+	SampleKind   string             `json:"sample_kind"`
+	SampleNumber pgtype.Numeric     `json:"sample_number"`
+	WrittenBy    int64              `json:"written_by"`
+	WrittenAt    pgtype.Timestamptz `json:"written_at"`
 }
 
 type QmsInspectionResult struct {
@@ -5431,6 +5462,13 @@ type QmsLabTest struct {
 	IsPass      bool               `json:"is_pass"`
 	TestedBy    int64              `json:"tested_by"`
 	TestedAt    pgtype.Timestamptz `json:"tested_at"`
+}
+
+type QmsSetting struct {
+	CompanyID      int64              `json:"company_id"`
+	InspectionRule string             `json:"inspection_rule"`
+	ChangedBy      int64              `json:"changed_by"`
+	ChangedAt      pgtype.Timestamptz `json:"changed_at"`
 }
 
 type QmsSpcChart struct {

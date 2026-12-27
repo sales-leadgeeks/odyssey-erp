@@ -1,0 +1,1 @@
+{{ define "partials/qms/plan_status.html" }}{{ if not .Occasion }}<span class="badge badge--warning">Belum lengkap / Not complete</span>{{ else if .IsActive }}<span class="badge badge--success">Dipakai / In use</span>{{ else }}<span class="badge badge--neutral">Dihentikan / Not in use</span>{{ end }}{{ end }}

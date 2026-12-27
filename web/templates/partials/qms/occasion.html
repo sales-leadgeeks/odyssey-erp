@@ -1,0 +1,1 @@
+{{ define "partials/qms/occasion.html" }}{{ if eq . "RECEIPT" }}Barang datang dari pemasok / Goods come from a supplier{{ else if eq . "PRODUCTION" }}Produksi / Production{{ else if eq . "STOCK" }}Barang di gudang, saat seseorang merencanakannya / Goods in stock, when somebody plans it{{ else }}Belum dipilih / Not chosen yet{{ end }}{{ end }}
