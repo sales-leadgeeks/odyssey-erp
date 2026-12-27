@@ -286,6 +286,16 @@ func (r *run) find(ctx context.Context, id int64) error {
 	}
 	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		q := r.queries.WithTx(tx)
+		// While the carrier was asked, somebody may have settled it and booked again. What it is now decides.
+		if _, err := locked(ctx, q, r.company, b.LoadID); err != nil {
+			return err
+		}
+		if b, err = q.BookingToChange(ctx, sqlc.BookingToChangeParams{ID: id, CompanyID: r.company}); err != nil {
+			return err
+		}
+		if b.State != Unclear && b.State != Refused {
+			return errMovedOn
+		}
 		if b.State == Refused { // somebody has said that the carrier does not have it
 			if _, err := q.CarrierHasItAfterAll(ctx, sqlc.CarrierHasItAfterAllParams{TrackingNumber: number, Trouble: afterAll(number), ID: id, CompanyID: r.company}); err != nil {
 				return err
@@ -303,8 +313,7 @@ func (r *run) find(ctx context.Context, id int64) error {
 	if err = oneNumber(err); err != nil {
 		var taken *shared.ValidationError
 		if errors.As(err, &taken) {
-			b.Trouble = number + ": " + taken.Error()
-			return r.later(ctx, b, nil)
+			return r.queries.LookAgain(ctx, sqlc.LookAgainParams{Trouble: noted(number + ": " + taken.Error()), ID: id, CompanyID: r.company})
 		}
 	}
 	return err
@@ -316,9 +325,9 @@ func afterAll(number string) string {
 
 // later looks again some time later. A refusal is about this booking only, anything else about the carrier.
 func (r *run) later(ctx context.Context, b sqlc.CarrierBooking, cause error) error {
-	trouble := b.Trouble
+	var trouble pgtype.Text // as it is
 	if errors.Is(cause, connectors.ErrRefused) {
-		trouble, cause = shared.CleanText(cause.Error(), 600), nil
+		trouble, cause = noted(shared.CleanText(cause.Error(), 600)), nil
 	}
 	err := r.queries.LookAgain(context.WithoutCancel(ctx), sqlc.LookAgainParams{Trouble: trouble, ID: b.ID, CompanyID: r.company})
 	if cause != nil {
@@ -453,7 +462,10 @@ func (r *run) track(ctx context.Context, id int64) error {
 				if err := q.ForeignParcels(ctx, sqlc.ForeignParcelsParams{ID: id, CompanyID: r.company}); err != nil {
 					return err
 				}
-				return q.LookAgain(ctx, sqlc.LookAgainParams{Trouble: say("Nomor %s milik paket lain: ekspedisi menyebut referensi lain. Tidak ada yang dicatat pada muatan; perbaiki nomornya", "The number %s is that of other parcels: the carrier names another reference. Nothing is recorded on the load; correct the number", b.TrackingNumber), ID: id, CompanyID: r.company})
+				if !b.Typed {
+					return q.LookAgain(ctx, sqlc.LookAgainParams{Trouble: noted(say("Ekspedisi sendiri memberi nomor %s untuk pemesanan ini, tetapi menyebut referensi lain. Sampai jelas, tidak ada yang dicatat sendiri; tanyakan ekspedisi, atau catat kedatangannya pada muatan", "The carrier itself gave the number %s for this booking, but names another reference with it. Until that is clear nothing is recorded by itself; ask the carrier, or record the arrival on the load", b.TrackingNumber)), ID: id, CompanyID: r.company})
+				}
+				return q.LookAgain(ctx, sqlc.LookAgainParams{Trouble: noted(say("Nomor %s milik paket lain: ekspedisi menyebut referensi lain. Tidak ada yang dicatat pada muatan; perbaiki nomornya", "The number %s is that of other parcels: the carrier names another reference. Nothing is recorded on the load; correct the number", b.TrackingNumber)), ID: id, CompanyID: r.company})
 			}
 			b.Proven = true
 		} else if !b.Proven && len(track.News) > 0 {
@@ -476,9 +488,11 @@ func (r *run) track(ctx context.Context, id int64) error {
 				return err
 			}
 		}
-		return q.LookAgain(ctx, sqlc.LookAgainParams{Trouble: trouble, ID: id, CompanyID: r.company})
+		return q.LookAgain(ctx, sqlc.LookAgainParams{Trouble: noted(trouble), ID: id, CompanyID: r.company})
 	})
 }
+
+func noted(text string) pgtype.Text { return pgtype.Text{String: text, Valid: true} }
 
 func stamp(at time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: at, Valid: true} }
 

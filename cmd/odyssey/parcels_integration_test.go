@@ -45,9 +45,13 @@ type carrierStandIn struct {
 	fault func(what string) (status int, after, happens bool)
 	next  int
 	price any
+	while func(what string) // it is asked, before it answers
 }
 
 func (c *carrierStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.while != nil {
+		c.while(r.Method + " " + strings.TrimPrefix(r.URL.Path, "/mydhlapi"))
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	path := strings.TrimPrefix(r.URL.Path, "/mydhlapi")
@@ -526,6 +530,25 @@ func TestTheNumberOfOtherParcels(t *testing.T) {
 	p.run()
 	require.Equal(t, "DELIVERED "+ours, p.order(label))
 	require.NotContains(t, p.fetch("loader", loadAt(load)), "Correct the tracking number")
+
+	// A number that DHL itself has given is not called wrong.
+	label = p.sold(p.shop, 1, p.milk)
+	load = p.given(label)
+	p.book(load)
+	p.run()
+	number := p.number(p.last())
+	require.Contains(t, p.does("dispatcher", load, "dispatch"), "The load has left")
+	was := p.dhl.shipments[number]["customerReferences"]
+	refer(number, object{"value": "SALES-7"})
+	p.run()
+	page = p.fetch("loader", loadAt(load))
+	require.Contains(t, page, "The carrier itself gave the number "+number)
+	require.NotContains(t, page, "is that of other parcels")
+	require.NotContains(t, page, "Correct the tracking number")
+	require.Equal(t, "IN_TRANSIT "+number, p.order(label))
+	p.dhl.shipments[number]["customerReferences"] = was
+	p.run()
+	require.Equal(t, "DELIVERED "+number, p.order(label))
 }
 
 // TestGoodsThatAreCancelledAreNotBooked: between the form and the worker.
@@ -599,9 +622,14 @@ func TestWhatTheCarrierDidNotHaveTurnsUp(t *testing.T) {
 	p.run()
 	require.Equal(t, asked, p.dhl.count("GET /tracking"), "it is found")
 
-	// Use the first, once the second is out of the way.
+	// Use the first, once the second is out of the way, and as long as DHL carries the load.
 	require.Contains(t, p.press(load, booking, "take-up"), "were booked again")
 	p.press(load, again, "cancel", "reason", "dua kiriman")
+	tiki := p.id(`INSERT INTO carriers(company_id,carrier_name,carrier_code,created_by,updated_by) VALUES($1,'TIKI','TIKI',$2,$2) RETURNING id`, p.company, p.systemUser)
+	require.Contains(t, p.does("loader", load, "carrier", "carrier_id", fmt.Sprint(tiki)), "The carrier was saved")
+	require.Contains(t, p.press(load, booking, "take-up"), "Somebody else carries this load now")
+	require.Equal(t, "REFUSED", p.state(booking))
+	require.Contains(t, p.does("loader", load, "carrier", "carrier_id", fmt.Sprint(p.carrier)), "The carrier was saved")
 	require.Contains(t, p.press(load, booking, "take-up"), "It is used")
 	require.Equal(t, "BOOKED UNCLEAR", p.state(booking), "and its courier has to be looked up")
 	require.Equal(t, p.number(booking), p.text(`SELECT tracking_number FROM load_documents WHERE load_id=$1`, load))
@@ -622,6 +650,44 @@ func TestWhatTheCarrierDidNotHaveTurnsUp(t *testing.T) {
 	asked = p.dhl.count("GET /tracking")
 	p.run()
 	require.Equal(t, asked, p.dhl.count("GET /tracking"))
+}
+
+// TestSomebodyIsFasterThanTheAnswer: while DHL is asked for a booking that is not clear, somebody says that it does not have it,
+// and books again. The answer is about what the booking is by then.
+func TestSomebodyIsFasterThanTheAnswer(t *testing.T) {
+	p := newParcelSuite(t)
+	p.lets("book")
+	p.dhl.fault = func(what string) (int, bool, bool) { return 0, true, what == "POST /shipments" }
+	load := p.given(p.sold(p.shop, 1, p.milk))
+	p.book(load)
+	booking := p.last()
+	p.run()
+	require.Equal(t, "UNCLEAR", p.state(booking))
+	p.dhl.fault, p.dhl.known = nil, true
+
+	asked, answer, done := make(chan struct{}), make(chan struct{}), make(chan error)
+	p.dhl.while = func(what string) {
+		if what == "GET /tracking" {
+			asked <- struct{}{}
+			<-answer
+		}
+	}
+	p.exec(`UPDATE carrier_bookings SET next_look_at=NOW()-INTERVAL '1 second' WHERE id=$1`, booking)
+	p.exec(`UPDATE carrier_settings SET paused_until=NULL WHERE company_id=$1`, p.company)
+	go func() { done <- p.worker.Run(t.Context()) }()
+	<-asked
+	require.Contains(t, p.press(load, booking, "missing"), "can be booked again")
+	require.Contains(t, p.book(load), "asked within a minute")
+	close(answer)
+	require.NoError(t, <-done)
+	p.dhl.while = nil
+	require.Equal(t, "REFUSED", p.state(booking))
+	require.Contains(t, p.fetch("loader", loadAt(load)), "there are two shipments")
+	p.run()
+	require.Equal(t, "BOOKED", p.state(p.last()))
+	require.Equal(t, p.number(p.last()), p.text(`SELECT tracking_number FROM load_documents WHERE load_id=$1`, load), "that of the second")
+	require.Equal(t, http.StatusOK, p.boss.do(http.MethodGet, p.page, nil, nil).Code)
+	require.Contains(t, p.press(load, booking, "take-up"), "were booked again")
 }
 
 // TestWhatTheCarrierRefusesOrDoesNotHear: a refusal frees the goods, and an outage only delays.

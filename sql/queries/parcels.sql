@@ -31,7 +31,7 @@ SELECT 1 FROM loads WHERE id = @load_id AND company_id = @company_id FOR NO KEY 
 
 -- name: LoadToBook :one
 -- After LockLoadToBook, or the state is that from before the lock.
-SELECT l.load_number, l.origin_warehouse_id, v.state::text AS state FROM loads l JOIN v_loads v ON v.id = l.id WHERE l.id = @load_id AND l.company_id = @company_id;
+SELECT l.load_number, l.origin_warehouse_id, l.carrier_id, v.state::text AS state FROM loads l JOIN v_loads v ON v.id = l.id WHERE l.id = @load_id AND l.company_id = @company_id;
 
 -- name: LoadDocumentsToBook :many
 -- Of a load, what waits and is in no parcel yet.
@@ -142,7 +142,7 @@ UPDATE carrier_bookings SET state = 'UNCLEAR', trouble = @trouble, next_look_at 
 UPDATE carrier_bookings SET pickup = 'UNCLEAR', pickup_trouble = @trouble, updated_at = NOW() WHERE state = 'BOOKED' AND pickup = 'ASKING' AND asked_at < NOW() - INTERVAL '3 minutes';
 
 -- name: CarrierBooked :one
-UPDATE carrier_bookings SET state = 'BOOKED', tracking_number = @tracking_number, proven = @proven, missing_at = NULL, booked_at = NOW(), price = NULLIF(@price::text, '')::numeric, currency = @currency, trouble = '', pickup = @pickup, pickup_number = @pickup_number, pickup_trouble = @pickup_trouble,
+UPDATE carrier_bookings SET state = 'BOOKED', tracking_number = @tracking_number, proven = @proven, typed = NOT @proven, missing_at = NULL, booked_at = NOW(), price = NULLIF(@price::text, '')::numeric, currency = @currency, trouble = '', pickup = @pickup, pickup_number = @pickup_number, pickup_trouble = @pickup_trouble,
     next_look_at = CASE WHEN @proven THEN NOW() + INTERVAL '1 hour' ELSE NOW() END, updated_at = NOW() WHERE id = @id AND company_id = @company_id AND (state IN ('ASKING', 'UNCLEAR') OR state = 'REFUSED' AND missing_at IS NOT NULL) RETURNING id;
 
 -- name: NumberBookedDocuments :exec
@@ -188,7 +188,7 @@ ORDER BY b.state <> 'WAITING', b.pickup NOT IN ('CANCELLING', 'WAITING'), b.next
 
 -- name: LookAgain :exec
 -- Less often as time goes by.
-UPDATE carrier_bookings SET next_look_at = NOW() + CASE WHEN asked_at > NOW() - INTERVAL '1 hour' THEN INTERVAL '10 minutes' WHEN asked_at > NOW() - INTERVAL '14 days' THEN INTERVAL '1 hour' ELSE INTERVAL '6 hours' END, trouble = @trouble WHERE id = @id AND company_id = @company_id;
+UPDATE carrier_bookings SET next_look_at = NOW() + CASE WHEN asked_at > NOW() - INTERVAL '1 hour' THEN INTERVAL '10 minutes' WHEN asked_at > NOW() - INTERVAL '14 days' THEN INTERVAL '1 hour' ELSE INTERVAL '6 hours' END, trouble = COALESCE(sqlc.narg(trouble), trouble) WHERE id = @id AND company_id = @company_id;
 
 -- name: AddCarrierNews :exec
 INSERT INTO carrier_news (booking_id, company_id, happened_at, code, said, place, signed_by) VALUES (@booking_id, @company_id, @happened_at, @code, @said, @place, @signed_by)

@@ -40,6 +40,7 @@ CREATE TABLE carrier_bookings (
     booked_at       TIMESTAMPTZ,
     tracking_number TEXT NOT NULL DEFAULT '',
     proven          BOOLEAN NOT NULL DEFAULT TRUE, -- that the number is that of these parcels; not until the carrier names our reference, if somebody has entered it
+    typed           BOOLEAN NOT NULL DEFAULT FALSE, -- somebody has entered the number; otherwise it is from the carrier
     missing_at      TIMESTAMPTZ, -- somebody has said that the carrier does not have it. It is looked for nevertheless, for a week.
     price           NUMERIC(18,2) CHECK (price >= 0), -- as the carrier estimates it. It is in no ledger.
     currency        TEXT NOT NULL DEFAULT '',

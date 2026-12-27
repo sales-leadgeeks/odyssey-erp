@@ -521,7 +521,7 @@ func (s *Service) Settle(ctx context.Context, by distribution.Actor, loadID, id 
 	}
 	action := map[bool]string{true: "booking_missing", false: "booking_found"}[number == ""]
 	return oneNumber(s.change(ctx, by, loadID, id, action, number, func(q *sqlc.Queries, b sqlc.CarrierBooking) error {
-		if number != "" && b.State == Booked && !b.Proven {
+		if number != "" && b.State == Booked && b.Typed && !b.Proven {
 			return correct(ctx, q, b, number)
 		}
 		if b.State != Unclear {
@@ -552,6 +552,17 @@ func (s *Service) TakeUp(ctx context.Context, by distribution.Actor, loadID, id 
 	err := s.change(ctx, by, loadID, id, "booking_found", "", func(q *sqlc.Queries, b sqlc.CarrierBooking) error {
 		if b.State != Refused || !b.MissingAt.Valid || b.TrackingNumber == "" {
 			return errMovedOn
+		}
+		load, err := locked(ctx, q, by.CompanyID, loadID)
+		if err != nil {
+			return err
+		}
+		settings, err := q.CarrierSettings(ctx, sqlc.CarrierSettingsParams{ConnectionID: b.ConnectionID, CompanyID: by.CompanyID})
+		if err != nil {
+			return err
+		}
+		if !load.CarrierID.Valid || load.CarrierID != settings.CarrierID {
+			return invalid("Muatan ini sekarang dibawa pihak lain; pilih lagi ekspedisi %s dulu, atau bereskan kiriman ini di sana", "Somebody else carries this load now; choose the carrier %s again first, or settle this shipment there", settings.Carrier)
 		}
 		many, err := q.OpenBookedDocuments(ctx, sqlc.OpenBookedDocumentsParams{BookingID: id, CompanyID: by.CompanyID})
 		if err != nil {

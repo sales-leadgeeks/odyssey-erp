@@ -107,8 +107,8 @@ func (r Row) CanCancel() bool {
 	return (r.State == Waiting || r.State == Booked) && r.Standing != Delivered && r.Pickup != Asking && r.Pickup != Unclear
 }
 
-// CanCorrect says whether the number may be that of other parcels.
-func (r Row) CanCorrect() bool { return r.State == Booked && !r.Proven }
+// CanCorrect says whether somebody may have entered the number of other parcels.
+func (r Row) CanCorrect() bool { return r.State == Booked && r.Typed && !r.Proven }
 
 // TurnedUp says whether the carrier has it although somebody has said that it does not.
 func (r Row) TurnedUp() bool {

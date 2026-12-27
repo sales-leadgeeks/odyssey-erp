@@ -107,7 +107,7 @@ func (q *Queries) AddPaper(ctx context.Context, arg AddPaperParams) error {
 }
 
 const askCarrier = `-- name: AskCarrier :one
-UPDATE carrier_bookings SET state = 'ASKING', asked_at = NOW(), pickup = CASE WHEN pickup = 'WAITING' THEN 'ASKING' ELSE pickup END, updated_at = NOW() WHERE id = $1 AND company_id = $2 AND state = 'WAITING' RETURNING id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at
+UPDATE carrier_bookings SET state = 'ASKING', asked_at = NOW(), pickup = CASE WHEN pickup = 'WAITING' THEN 'ASKING' ELSE pickup END, updated_at = NOW() WHERE id = $1 AND company_id = $2 AND state = 'WAITING' RETURNING id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, typed, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at
 `
 
 type AskCarrierParams struct {
@@ -131,6 +131,7 @@ func (q *Queries) AskCarrier(ctx context.Context, arg AskCarrierParams) (Carrier
 		&i.BookedAt,
 		&i.TrackingNumber,
 		&i.Proven,
+		&i.Typed,
 		&i.MissingAt,
 		&i.Price,
 		&i.Currency,
@@ -155,7 +156,7 @@ func (q *Queries) AskCarrier(ctx context.Context, arg AskCarrierParams) (Carrier
 }
 
 const askForPickup = `-- name: AskForPickup :one
-UPDATE carrier_bookings SET pickup = 'ASKING', asked_at = NOW(), updated_at = NOW() WHERE id = $1 AND company_id = $2 AND state = 'BOOKED' AND pickup = 'WAITING' RETURNING id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at
+UPDATE carrier_bookings SET pickup = 'ASKING', asked_at = NOW(), updated_at = NOW() WHERE id = $1 AND company_id = $2 AND state = 'BOOKED' AND pickup = 'WAITING' RETURNING id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, typed, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at
 `
 
 type AskForPickupParams struct {
@@ -178,6 +179,7 @@ func (q *Queries) AskForPickup(ctx context.Context, arg AskForPickupParams) (Car
 		&i.BookedAt,
 		&i.TrackingNumber,
 		&i.Proven,
+		&i.Typed,
 		&i.MissingAt,
 		&i.Price,
 		&i.Currency,
@@ -202,7 +204,7 @@ func (q *Queries) AskForPickup(ctx context.Context, arg AskForPickupParams) (Car
 }
 
 const booking = `-- name: Booking :one
-SELECT id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at FROM carrier_bookings WHERE id = $1 AND company_id = $2
+SELECT id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, typed, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at FROM carrier_bookings WHERE id = $1 AND company_id = $2
 `
 
 type BookingParams struct {
@@ -225,6 +227,7 @@ func (q *Queries) Booking(ctx context.Context, arg BookingParams) (CarrierBookin
 		&i.BookedAt,
 		&i.TrackingNumber,
 		&i.Proven,
+		&i.Typed,
 		&i.MissingAt,
 		&i.Price,
 		&i.Currency,
@@ -347,7 +350,7 @@ func (q *Queries) BookingStands(ctx context.Context, arg BookingStandsParams) er
 }
 
 const bookingToChange = `-- name: BookingToChange :one
-SELECT id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at FROM carrier_bookings WHERE id = $1 AND company_id = $2 FOR NO KEY UPDATE
+SELECT id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, typed, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at FROM carrier_bookings WHERE id = $1 AND company_id = $2 FOR NO KEY UPDATE
 `
 
 type BookingToChangeParams struct {
@@ -370,6 +373,7 @@ func (q *Queries) BookingToChange(ctx context.Context, arg BookingToChangeParams
 		&i.BookedAt,
 		&i.TrackingNumber,
 		&i.Proven,
+		&i.Typed,
 		&i.MissingAt,
 		&i.Price,
 		&i.Currency,
@@ -394,7 +398,7 @@ func (q *Queries) BookingToChange(ctx context.Context, arg BookingToChangeParams
 }
 
 const bookingsOfLoad = `-- name: BookingsOfLoad :many
-SELECT b.id, b.company_id, b.connection_id, b.load_id, b.reference, b.state, b.asked, b.asked_at, b.booked_at, b.tracking_number, b.proven, b.missing_at, b.price, b.currency, b.trouble, b.pickup, b.pickup_number, b.pickup_trouble, b.pickup_reason, b.standing, b.standing_at, b.recorded_at, b.record_after, b.pieces, b.pieces_arrived, b.next_look_at, b.created_by, b.created_at, b.updated_at, b.tidied_at, COALESCE(b.price::text, '')::text AS price_text, c.name AS connection, COALESCE(NULLIF(u.name, ''), u.email)::text AS creator, ARRAY(SELECT v.number FROM carrier_booking_documents d JOIN v_load_documents v ON v.id = d.load_document_id WHERE d.booking_id = b.id ORDER BY v.id)::text[] AS documents,
+SELECT b.id, b.company_id, b.connection_id, b.load_id, b.reference, b.state, b.asked, b.asked_at, b.booked_at, b.tracking_number, b.proven, b.typed, b.missing_at, b.price, b.currency, b.trouble, b.pickup, b.pickup_number, b.pickup_trouble, b.pickup_reason, b.standing, b.standing_at, b.recorded_at, b.record_after, b.pieces, b.pieces_arrived, b.next_look_at, b.created_by, b.created_at, b.updated_at, b.tidied_at, COALESCE(b.price::text, '')::text AS price_text, c.name AS connection, COALESCE(NULLIF(u.name, ''), u.email)::text AS creator, ARRAY(SELECT v.number FROM carrier_booking_documents d JOIN v_load_documents v ON v.id = d.load_document_id WHERE d.booking_id = b.id ORDER BY v.id)::text[] AS documents,
     ARRAY(SELECT p.kind FROM carrier_papers p WHERE p.booking_id = b.id ORDER BY p.kind <> 'label', p.kind)::text[] AS papers,
     (b.tracking_number <> '' AND EXISTS (SELECT 1 FROM freight_charges f WHERE f.company_id = b.company_id AND f.load_id = b.load_id AND f.status <> 'CANCELLED' AND POSITION(b.tracking_number IN CONCAT_WS(' ', f.invoice_number, f.notes)) > 0))::boolean AS charged
 FROM carrier_bookings b JOIN connector_connections c ON c.id = b.connection_id JOIN users u ON u.id = b.created_by WHERE b.load_id = $1 AND b.company_id = $2 ORDER BY b.id DESC
@@ -417,6 +421,7 @@ type BookingsOfLoadRow struct {
 	BookedAt       pgtype.Timestamptz `json:"booked_at"`
 	TrackingNumber string             `json:"tracking_number"`
 	Proven         bool               `json:"proven"`
+	Typed          bool               `json:"typed"`
 	MissingAt      pgtype.Timestamptz `json:"missing_at"`
 	Price          pgtype.Numeric     `json:"price"`
 	Currency       string             `json:"currency"`
@@ -465,6 +470,7 @@ func (q *Queries) BookingsOfLoad(ctx context.Context, arg BookingsOfLoadParams) 
 			&i.BookedAt,
 			&i.TrackingNumber,
 			&i.Proven,
+			&i.Typed,
 			&i.MissingAt,
 			&i.Price,
 			&i.Currency,
@@ -660,7 +666,7 @@ func (q *Queries) CancelBooking(ctx context.Context, arg CancelBookingParams) er
 }
 
 const carrierBooked = `-- name: CarrierBooked :one
-UPDATE carrier_bookings SET state = 'BOOKED', tracking_number = $1, proven = $2, missing_at = NULL, booked_at = NOW(), price = NULLIF($3::text, '')::numeric, currency = $4, trouble = '', pickup = $5, pickup_number = $6, pickup_trouble = $7,
+UPDATE carrier_bookings SET state = 'BOOKED', tracking_number = $1, proven = $2, typed = NOT $2, missing_at = NULL, booked_at = NOW(), price = NULLIF($3::text, '')::numeric, currency = $4, trouble = '', pickup = $5, pickup_number = $6, pickup_trouble = $7,
     next_look_at = CASE WHEN $2 THEN NOW() + INTERVAL '1 hour' ELSE NOW() END, updated_at = NOW() WHERE id = $8 AND company_id = $9 AND (state IN ('ASKING', 'UNCLEAR') OR state = 'REFUSED' AND missing_at IS NOT NULL) RETURNING id
 `
 
@@ -1196,7 +1202,7 @@ func (q *Queries) LoadDocumentsToBook(ctx context.Context, arg LoadDocumentsToBo
 }
 
 const loadToBook = `-- name: LoadToBook :one
-SELECT l.load_number, l.origin_warehouse_id, v.state::text AS state FROM loads l JOIN v_loads v ON v.id = l.id WHERE l.id = $1 AND l.company_id = $2
+SELECT l.load_number, l.origin_warehouse_id, l.carrier_id, v.state::text AS state FROM loads l JOIN v_loads v ON v.id = l.id WHERE l.id = $1 AND l.company_id = $2
 `
 
 type LoadToBookParams struct {
@@ -1205,16 +1211,22 @@ type LoadToBookParams struct {
 }
 
 type LoadToBookRow struct {
-	LoadNumber        string `json:"load_number"`
-	OriginWarehouseID int64  `json:"origin_warehouse_id"`
-	State             string `json:"state"`
+	LoadNumber        string      `json:"load_number"`
+	OriginWarehouseID int64       `json:"origin_warehouse_id"`
+	CarrierID         pgtype.Int8 `json:"carrier_id"`
+	State             string      `json:"state"`
 }
 
 // After LockLoadToBook, or the state is that from before the lock.
 func (q *Queries) LoadToBook(ctx context.Context, arg LoadToBookParams) (LoadToBookRow, error) {
 	row := q.db.QueryRow(ctx, loadToBook, arg.LoadID, arg.CompanyID)
 	var i LoadToBookRow
-	err := row.Scan(&i.LoadNumber, &i.OriginWarehouseID, &i.State)
+	err := row.Scan(
+		&i.LoadNumber,
+		&i.OriginWarehouseID,
+		&i.CarrierID,
+		&i.State,
+	)
 	return i, err
 }
 
@@ -1233,13 +1245,13 @@ func (q *Queries) LockLoadToBook(ctx context.Context, arg LockLoadToBookParams) 
 }
 
 const lookAgain = `-- name: LookAgain :exec
-UPDATE carrier_bookings SET next_look_at = NOW() + CASE WHEN asked_at > NOW() - INTERVAL '1 hour' THEN INTERVAL '10 minutes' WHEN asked_at > NOW() - INTERVAL '14 days' THEN INTERVAL '1 hour' ELSE INTERVAL '6 hours' END, trouble = $1 WHERE id = $2 AND company_id = $3
+UPDATE carrier_bookings SET next_look_at = NOW() + CASE WHEN asked_at > NOW() - INTERVAL '1 hour' THEN INTERVAL '10 minutes' WHEN asked_at > NOW() - INTERVAL '14 days' THEN INTERVAL '1 hour' ELSE INTERVAL '6 hours' END, trouble = COALESCE($1, trouble) WHERE id = $2 AND company_id = $3
 `
 
 type LookAgainParams struct {
-	Trouble   string `json:"trouble"`
-	ID        int64  `json:"id"`
-	CompanyID int64  `json:"company_id"`
+	Trouble   pgtype.Text `json:"trouble"`
+	ID        int64       `json:"id"`
+	CompanyID int64       `json:"company_id"`
 }
 
 // Less often as time goes by.

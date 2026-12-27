@@ -55,12 +55,13 @@ proves nothing. Look for the reference on MyDHL+: either enter the number that y
 that DHL does not have it. The same holds for a courier that was asked for.
 
 A number belongs to one booking. One that somebody has entered counts only when DHL names our reference with it. If DHL names
-another reference, nothing is recorded, the load says so, and the number can be corrected. If it names none, what happens is
+another reference, nothing is recorded, the load says so, and the number can be corrected. A number that DHL itself has given is not
+called wrong then: the load has a hint, and nothing is recorded until DHL names our reference or somebody records the arrival. If it names none, what happens is
 shown, and somebody records the arrival.
 
 Whoever says that DHL does not have a booking can be too early. So it is looked for until the week is over. If it turns up, the
 load and the page of the connection say so: there may be two shipments and two couriers. Either use the first one, after the
-second was cancelled, or settle it with DHL and say that.
+second was cancelled and as long as the load is still that of DHL, or settle it with DHL and say that.
 
 ## A courier, and cancelling
 
