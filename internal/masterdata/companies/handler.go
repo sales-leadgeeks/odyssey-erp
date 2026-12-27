@@ -110,7 +110,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("create company failed", "error", err)
 		h.render(w, r, "pages/masterdata/company_form.html", map[string]any{
 			"Errors":  map[string]string{"general": internalShared.UserMessage(err)},
-			"Company": nil,
+			"Company": company, // as it was typed, without an id
 		}, http.StatusBadRequest)
 		return
 	}

@@ -20,9 +20,6 @@ import (
 )
 
 func main() {
-	if err := signin.DemonstrationData(os.Getenv("APP_ENV")); err != nil {
-		log.Fatal(err)
-	}
 	dsn := getenv("PG_DSN", "postgres://odyssey:odyssey@localhost:5432/odyssey?sslmode=disable")
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
@@ -30,6 +27,9 @@ func main() {
 		log.Fatalf("connect postgres: %v", err)
 	}
 	defer pool.Close()
+	if err := signin.DemonstrationData(ctx, pool, os.Getenv("APP_ENV")); err != nil {
+		log.Fatal(err)
+	}
 
 	if err := seedAll(ctx, pool); err != nil {
 		log.Fatal(err)

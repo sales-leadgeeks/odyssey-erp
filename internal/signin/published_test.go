@@ -1,11 +1,13 @@
 package signin
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -48,10 +50,24 @@ func TestPublishedPasswordsAreAll(t *testing.T) {
 	}
 }
 
+// companies is a database that has some of its own, or none.
+type companies bool
+
+func (c companies) QueryRow(context.Context, string, ...any) pgx.Row { return c }
+func (c companies) Scan(to ...any) error                             { *to[0].(*bool) = bool(c); return nil }
+
 func TestDemonstrationData(t *testing.T) {
-	for environment, fine := range map[string]bool{"": true, "development": true, "test": true, "production": false, "Production ": false, "staging": false, "finance-sandbox": false} {
-		if err := DemonstrationData(environment); (err == nil) != fine {
+	for environment, fine := range map[string]bool{"": true, "development": true, "test": true, "production": false, "Production ": false, "staging": false, "finance-sandbox": false, "prod": false} {
+		if err := DemonstrationData(t.Context(), companies(false), environment); (err == nil) != fine {
 			t.Errorf("%q: %v", environment, err)
+		}
+	}
+	if err := DemonstrationData(t.Context(), companies(true), "development"); err == nil {
+		t.Error("somebody's own database takes the demonstration data")
+	}
+	for environment, work := range map[string]bool{"": true, "development": true, "test": true, "staging": true, "production": false, "Production": false, "prod": false, "finance-sandbox": false} {
+		if PublishedPasswordsWork(environment) != work {
+			t.Errorf("PublishedPasswordsWork(%q) = %v", environment, !work)
 		}
 	}
 }

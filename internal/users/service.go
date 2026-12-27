@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 )
 
 // Password bounds. The floor matches cmd/bootstrap-admin; the ceiling is the
@@ -264,6 +265,8 @@ func validateCreateUser(in CreateUserInput) (string, string, error) {
 		fields["password"] = fmt.Sprintf("Password must contain at least %d characters.", minPasswordChars)
 	case len(in.Password) > maxPasswordBytes:
 		fields["password"] = fmt.Sprintf("Password must be at most %d bytes.", maxPasswordBytes)
+	case signin.Published(in.Password):
+		fields["password"] = signin.PublishedText
 	}
 
 	if in.RoleID <= 0 {

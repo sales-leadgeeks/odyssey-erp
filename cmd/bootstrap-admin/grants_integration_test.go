@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -95,10 +96,25 @@ func TestTheFirstCompany(t *testing.T) {
 	require.NoError(t, run(map[string]string{"BOOTSTRAP_COMPANY_CODE": "OTHER", "BOOTSTRAP_COMPANY_NAME": "PT Other"}))
 	require.Equal(t, "MAJU PT Maju IDR", text(companies), "the others are made in the application")
 
+	// Its database is no place for the demonstration data, whatever the shell says about the environment.
+	require.ErrorContains(t, signin.DemonstrationData(ctx, tx, "development"), "companies of its own")
+
+	// A password from the operator leaves the roles of a clerk alone, and does not stay.
+	_, err = tx.Exec(ctx, `INSERT INTO users(email,password_hash,is_active) VALUES('clerk@example.test','old',TRUE)`)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id) SELECT c.id,u.id,r.id FROM companies c,users u,roles r WHERE u.email='clerk@example.test' AND r.name='Sales Staff'`)
+	require.NoError(t, err)
+	require.NoError(t, signin.SetPassword(ctx, tx, " Clerk@example.test ", "new"))
+	require.Equal(t, "new true Sales Staff", text(`SELECT u.password_hash||' '||u.password_change_required||' '||STRING_AGG(r.name,',') FROM users u JOIN rbac_user_role_assignments a ON a.user_id=u.id JOIN roles r ON r.id=a.role_id WHERE u.email='clerk@example.test' GROUP BY u.id`))
+	require.Equal(t, "password.set_by_operator", text(`SELECT l.action FROM audit_logs l JOIN users u ON u.id=l.actor_id WHERE u.email='clerk@example.test'`))
+	require.ErrorIs(t, signin.SetPassword(ctx, tx, "nobody@example.test", "new"), pgx.ErrNoRows)
+
 	_, err = tx.Exec(ctx, `TRUNCATE companies CASCADE`)
 	require.NoError(t, err)
-	first["BOOTSTRAP_COMPANY_CURRENCY"] = "rupiah"
-	require.ErrorContains(t, run(first), "BOOTSTRAP_COMPANY_CURRENCY")
+	for _, unknown := range []string{"rupiah", "DEM", "XAU"} {
+		first["BOOTSTRAP_COMPANY_CURRENCY"] = unknown
+		require.ErrorContains(t, run(first), "BOOTSTRAP_COMPANY_CURRENCY")
+	}
 	first["BOOTSTRAP_COMPANY_CURRENCY"] = "usd"
 	require.NoError(t, run(first))
 	require.Equal(t, "MAJU PT Maju USD", text(companies))
