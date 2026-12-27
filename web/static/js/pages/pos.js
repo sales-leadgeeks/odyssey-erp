@@ -403,12 +403,18 @@
         `).join('');
     }
 
+    // What one piece costs in a quantity: the last step of the price list that is reached.
+    function priceOf(product, quantity) {
+        const step = (product.prices || []).filter(p => p.from <= quantity).pop();
+        return step || { cents: product.price_cents, list: '' };
+    }
+
     // Cart Calculation. The server decides; this is the same sum for the screen.
     function calculateTotals() {
         let subtotalCents = 0;
         let taxCents = 0;
         state.cart.forEach(item => {
-            const net = item.quantity * item.product.price_cents;
+            const net = item.quantity * priceOf(item.product, item.quantity).cents;
             subtotalCents += net;
             taxCents += Math.floor((net * (item.product.tax_basis_points || 0) + 5000) / 10000);
         });
@@ -451,13 +457,14 @@
         }
 
         container.innerHTML = state.cart.map((item, index) => {
-            const lineTotal = item.quantity * item.product.price_cents;
+            const price = priceOf(item.product, item.quantity);
+            const lineTotal = item.quantity * price.cents;
             return `
                 <div class="pos-cart-item" data-index="${index}">
                     <div class="pos-cart-item__top">
                         <div>
                             <div class="pos-cart-item__name">${esc(item.product.name)}</div>
-                            <div class="pos-cart-item__price">${formatMoney(item.product.price_cents)} / ${esc(item.product.unit || 'pcs')}</div>
+                            <div class="pos-cart-item__price">${formatMoney(price.cents)} / ${esc(item.product.unit || 'pcs')}${price.list ? ` · ${esc(price.list)}` : ''}</div>
                         </div>
                         <div class="pos-cart-item__total">${formatMoney(lineTotal)}</div>
                     </div>
@@ -768,14 +775,14 @@
             if (!sale) {
                 const ticket = await send('/pos/tickets', {
                     session_id: state.terminal.session_id,
-                    lines: state.cart.map(item => ({ product_id: item.product.id, quantity: item.quantity, unit_price_cents: item.product.price_cents }))
+                    lines: state.cart.map(item => ({ product_id: item.product.id, quantity: item.quantity, unit_price_cents: priceOf(item.product, item.quantity).cents }))
                 });
                 sale = {
                     cartId: state.cartId,
                     attempts: 0,
                     ticket: { id: ticket.id, number: ticket.number, subtotal_cents: ticket.subtotal_cents, tax_cents: ticket.tax_cents, total_cents: ticket.total_cents },
                     terminal: state.terminal.name,
-                    items: state.cart.map(item => ({ product: { name: item.product.name, price_cents: item.product.price_cents }, quantity: item.quantity }))
+                    items: state.cart.map(item => ({ product: { name: item.product.name, price_cents: priceOf(item.product, item.quantity).cents }, quantity: item.quantity }))
                 };
             }
         } catch (err) {

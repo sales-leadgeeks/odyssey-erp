@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -18,7 +19,11 @@ const AsProduct = "product"
 
 // Forms offers the records of a company to the forms of quotations and orders, and understands what comes
 // back. The zero value offers nothing.
-type Forms struct{ Choices *choices.Service }
+type Forms struct {
+	Choices *choices.Service
+	// Lists says that the prices that are left out come from the price lists, when the document is saved.
+	Lists bool
+}
 
 // FormLine is a line of a quotation or an order as somebody typed it, so that a form with a mistake comes
 // back as it was.
@@ -26,6 +31,8 @@ type FormLine struct {
 	Product, Warehouse, Quantity, Price, Discount, Tax, Note, Description string
 	// Unit is what the document has for UnitOf, a product that may be sold in another unit since.
 	Unit, UnitOf string
+	// Reason is why somebody typed another price. From says where that of a stored line came from, and Held what it was.
+	Reason, From, Held string
 }
 
 // Line is a line that has been understood.
@@ -35,6 +42,8 @@ type Line struct {
 	Quantity, Price, Discount, Tax float64
 	Note, Description              *string
 	Number                         int
+	Auto                           bool // the price is that of the lists
+	Reason                         string
 }
 
 // TaxRate is a rate to choose from.
@@ -55,16 +64,11 @@ func Named(form url.Values) bool { return form.Has("lines") }
 
 // FormLines reads the lines of a form. Those without anything in them are left out.
 func FormLines(form url.Values) []FormLine {
-	at := func(name string, i int) string {
-		if values := form[name]; i < len(values) {
-			return strings.TrimSpace(values[i])
-		}
-		return ""
-	}
+	at := func(name string, i int) string { return At(form[name], i) }
 	var lines []FormLine
 	for i := range form["product"] {
 		line := FormLine{Product: at("product", i), Warehouse: at("fulfillment_warehouse_id", i), Quantity: at("quantity", i), Price: at("unit_price", i),
-			Discount: at("discount_percent", i), Tax: at("tax_percent", i), Note: at("line_note", i), Description: at("line_description", i), Unit: at("unit", i), UnitOf: at("unit_of", i)}
+			Discount: at("discount_percent", i), Tax: at("tax_percent", i), Note: at("line_note", i), Description: at("line_description", i), Unit: at("unit", i), UnitOf: at("unit_of", i), Reason: at("price_reason", i)}
 		if line.Product != "" || line.Quantity != "" || line.Price != "" {
 			lines = append(lines, line)
 		}
@@ -75,7 +79,7 @@ func FormLines(form url.Values) []FormLine {
 // Data is what the form of a quotation or an order offers, with what it shows.
 func (f Forms) Data(ctx context.Context, companyID int64, values map[string]string, lines []FormLine) (map[string]any, error) {
 	blank := FormLine{Tax: AsProduct}
-	data := map[string]any{"Form": values, "Lines": lines, "Blank": blank}
+	data := map[string]any{"Form": values, "Lines": lines, "Blank": blank, "Lists": f.Lists}
 	if f.Choices == nil {
 		return data, nil
 	}
@@ -95,6 +99,26 @@ func (f Forms) Data(ctx context.Context, companyID int64, values map[string]stri
 	}
 	data["Lines"], data["Blank"], data["Products"], data["Customers"], data["Warehouses"], data["Rates"], data["Base"] = lines, blank, products, customers, warehouses, rates(taxes), base
 	return data, errors.Join(err, err2, err3, err4, err5)
+}
+
+// FromBasis shows where the price of a stored line came from. That of a list is not proposed as if somebody had typed it:
+// it is another one for another quantity.
+func FromBasis(line *FormLine, b prices.Basis) {
+	line.From, line.Reason = b.Name(), b.Reason
+	if b.List != "" && b.Source != prices.Typed {
+		line.From += ": " + b.List
+	}
+	if b.OfList() {
+		line.Held, line.Price = line.Price, ""
+	}
+}
+
+// At returns a value of a form that need not be there.
+func At(values []string, i int) string {
+	if i < len(values) {
+		return strings.TrimSpace(values[i])
+	}
+	return ""
 }
 
 // rates lists every rate once, with the names that it has.
@@ -181,7 +205,8 @@ func (f Forms) Understand(ctx context.Context, companyID int64, currency string,
 		if l.Price, err = read(line.Price, "harga", "price", appshared.ParseOptionalMoney, MaxAmount); err != nil {
 			return nil, err
 		}
-		if line.Price == "" {
+		l.Auto, l.Reason = f.Lists && line.Price == "", line.Reason
+		if line.Price == "" && !l.Auto {
 			if !strings.EqualFold(currency, base) {
 				return nil, choices.Problem(i, "isi harganya; harga produk dalam "+base, "enter the price; prices of products are in "+base)
 			}

@@ -107,6 +107,8 @@ pick up new ones; it does not change the password unless told to.
 | `sales.order.confirm` | Confirm sales orders (enforced; granted by `000137` to roles holding `sales.order.edit`) | Lock orders for fulfillment |
 | `sales.order.cancel` | Cancel sales orders (enforced; granted by `000137` to roles holding `sales.order.edit`) | Cancel orders with reasons |
 | `sales.order.credit` | Confirm an order of somebody else that exceeds the credit limit of the customer (`000197`; administrators only at first) | Give to whoever answers for credit |
+| `sales.price.manage` | Write price lists and choose whose they are (`000301`; administrators only at first; not in `v0.10-core`) | Give to whoever decides about prices |
+| `sales.price.override` | Type another price or a discount into a quotation or an order (`000301` gives it to roles that may write them; not in `v0.10-core`) | Take away where the price lists decide |
 
 ### Delivery Order Permissions
 
@@ -295,8 +297,8 @@ like, stands in `internal/access/duties.go` and `templates.go`; how both are use
 | Payroll approver | Preparing payroll and changing pay | `payroll.view`, `payroll.post`, `hr.expense.pay`, `finance.gl.view`, `approvals.inbox` |
 | Performance administrator | Payroll | `hr.employee.view`, `hr.performance.view`, `hr.performance.admin` |
 | Employee | Anything about others | `hr.leave.request`, `hr.overtime.request`, `payroll.payslip.own`, `projects.time` |
-| Sales representative | Credit limits (a customer who was a lead has none yet), approval of quotations, and receivables | `inventory.view`, `crm.view`, `crm.create`, `crm.edit`, `crm.convert`, `sales.customer.view`, `sales.quotation.view`, `sales.quotation.create`, `sales.quotation.edit`, `sales.quotation.convert`, `sales.order.view`, `sales.order.create`, `sales.order.edit`, `sales.order.confirm`, `delivery.order.view` |
-| Sales manager | Writing quotations and orders | `inventory.view`, `crm.view`, `crm.team.view`, `crm.manage`, `sales.customer.view`, `sales.customer.create`, `sales.customer.edit`, `sales.customer.delete`, `sales.quotation.view`, `sales.quotation.approve`, `sales.quotation.reject`, `sales.order.view`, `sales.order.cancel`, `sales.order.credit`, `delivery.order.view`, `delivery.return.view`, `finance.ar.view`, `finance.view_analytics`, `report.view`, `approvals.inbox` |
+| Sales representative | Credit limits (a customer who was a lead has none yet), approval of quotations, and receivables | `inventory.view`, `crm.view`, `crm.create`, `crm.edit`, `crm.convert`, `sales.customer.view`, `sales.quotation.view`, `sales.quotation.create`, `sales.quotation.edit`, `sales.quotation.convert`, `sales.order.view`, `sales.order.create`, `sales.order.edit`, `sales.order.confirm`, `sales.price.override`, `delivery.order.view` |
+| Sales manager | Writing quotations and orders | `inventory.view`, `crm.view`, `crm.team.view`, `crm.manage`, `sales.customer.view`, `sales.customer.create`, `sales.customer.edit`, `sales.customer.delete`, `sales.quotation.view`, `sales.quotation.approve`, `sales.quotation.reject`, `sales.order.view`, `sales.order.cancel`, `sales.order.credit`, `sales.price.manage`, `delivery.order.view`, `delivery.return.view`, `finance.ar.view`, `finance.view_analytics`, `report.view`, `approvals.inbox` |
 | Integration administrator | Business records and people | `org.view`, `org.edit`, `api.manage` |
 | Document controller | Approving their own documents | `documents.view`, `documents.upload`, `documents.version`, `documents.review`, `documents.share`, `documents.retention.manage`, `documents.hold.manage`, `documents.admin` |
 <!-- end of templates -->

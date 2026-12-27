@@ -167,6 +167,14 @@
                                 <span class="text-xs text-secondary uppercase font-medium">Payment Terms</span>
                                 <span class="font-medium text-primary">{{ .Data.Customer.PaymentTermsDays }} Days</span>
                             </div>
+                            {{ if .Data.Lists }}<div class="flex justify-between items-end">
+                                <span class="text-xs text-secondary uppercase font-medium">Daftar harga / Price list</span>
+                                <span class="font-medium text-primary">{{ with .Data.PriceList }}<span data-verbatim>{{ . }}</span>{{ else }}—{{ end }}</span>
+                            </div>
+                            <div class="flex justify-between items-end">
+                                <span class="text-xs text-secondary uppercase font-medium">Kelompok / Group</span>
+                                <span class="font-medium text-primary">{{ with .Data.Group }}<span data-verbatim>{{ . }}</span>{{ else }}—{{ end }}</span>
+                            </div>{{ end }}
                             
                             <hr class="my-2">
                             

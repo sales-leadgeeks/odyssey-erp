@@ -164,6 +164,9 @@ func (f *quotationFake) Create(_ context.Context, in quotations.CreateQuotationR
 	f.last = in
 	return &quotations.Quotation{ID: 77, CompanyID: in.CompanyID, CustomerID: in.CustomerID, Lines: make([]quotations.QuotationLine, len(in.Lines))}, nil
 }
+func (f *quotationFake) CheckPrices(context.Context, quotations.CreateQuotationRequest) error {
+	return nil
+}
 func (f *quotationFake) GetByCRMOpportunity(context.Context, int64, int64) (*quotations.Quotation, error) {
 	return nil, quotations.ErrNotFound
 }

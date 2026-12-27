@@ -441,7 +441,7 @@ func TestWhatAShopSellsIsTakenOver(t *testing.T) {
 	require.Equal(t, "IMPORTED made", m.state(1001))
 	sale := m.sale(1001)
 	require.Equal(t, "DRAFT 2026-12-02 400000.00 #1001", m.text(`SELECT status||' '||order_date||' '||total_amount||' '||notes FROM sales_orders WHERE id=$1 AND customer_id=$2 AND created_by=$3`, sale, m.customer, m.systemUser))
-	require.Equal(t, "3.0000x100000.00,1.0000x100000.00", m.text(`SELECT STRING_AGG(quantity||'x'||unit_price,',' ORDER BY line_order) FROM sales_order_lines WHERE sales_order_id=$1 AND fulfillment_warehouse_id=$2`, sale, m.warehouse))
+	require.Equal(t, "3.0000x100000.00 SHOP,1.0000x100000.00 SHOP", m.text(`SELECT STRING_AGG(quantity||'x'||unit_price||' '||price_source,',' ORDER BY line_order) FROM sales_order_lines WHERE sales_order_id=$1 AND fulfillment_warehouse_id=$2`, sale, m.warehouse))
 	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "b", first))
 	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/updated", "c", first))
 	m.work()
