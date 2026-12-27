@@ -203,7 +203,7 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		token, _ = h.csrf.EnsureToken(r.Context(), sess)
 	}
 	data := map[string]any{
-		"Names":       h.names(r.Context(), entry),
+		"Names":       h.names(r.Context(), companyID, entry),
 		"Today":       shared.BusinessToday(),
 		"Entry":       entry,
 		"Status":      string(entry.Status),

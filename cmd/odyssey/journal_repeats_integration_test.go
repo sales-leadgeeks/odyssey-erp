@@ -75,6 +75,7 @@ func TestAManualJournalHasManyLines(t *testing.T) {
 				"negative":              {entry(today, "x", b.rent, "-10", "", b.bank, "", "-10"), "Line 1: enter an amount above zero"},
 				"a day without a month": {entry("2199-01-01", "x", b.rent, "10", "", b.bank, "", "10"), "no accounting period for this day"},
 				"no day":                {entry("31-12", "x", b.rent, "10", "", b.bank, "", "10"), ""},
+				"too much":              {entry(today, "x", b.rent, "1000000000000", "", b.bank, "", "1000000000000"), "Line 1: the amount is too large"},
 				"nothing":               {entry(today, "x"), "at least two lines"},
 			} {
 				w := b.clerk.do(http.MethodPost, path, c.form, nil)
@@ -95,6 +96,10 @@ func TestAManualJournalHasManyLines(t *testing.T) {
 				require.Contains(t, shown, want)
 			}
 			require.Equal(t, profile != "v0.10-core", strings.Contains(shown, "Repeat every month"))
+
+			// A month that is closed except for corrections takes one, and says so.
+			b.exec(`UPDATE accounting_periods SET status='SOFT_CLOSED' WHERE company_id=$1 AND end_date=(SELECT MAX(end_date) FROM accounting_periods WHERE company_id=$1)`, b.company)
+			require.Contains(t, does(b.clerk, path, entry(today, "x", b.rent, "1", "", b.bank, "", "1")), "closed except for corrections")
 		})
 	}
 }
@@ -182,6 +187,12 @@ func TestAJournalComesAgainEveryMonth(t *testing.T) {
 		says(b.clerk, at+"/stop", nil, "was stopped")
 		require.Equal(t, "none", waits())
 		says(b.clerk, at+"/resume", nil, "goes on")
+		require.Equal(t, last(month(1)), waits())
+		says(b.clerk, at+"/stop", nil, "was stopped")
+		f.exec(`UPDATE journal_repeats SET stopped_at=NOW()-INTERVAL '70 days' WHERE company_id=$1`, b.company) // so nothing waits for last month
+		says(b.clerk, at+"/resume", nil, "goes on")
+		require.Equal(t, "none", waits())
+		f.exec(`DELETE FROM journal_repeat_months WHERE company_id=$1 AND month=$2::date`, b.company, month(1).Format(time.DateOnly))
 		says(b.clerk, at, url.Values{"name": {"Sewa"}, "day": {"5"}, "last_month": {month(1).Format("2006-01")}}, "were saved")
 		require.Equal(t, month(1).AddDate(0, 0, 4).Format(time.DateOnly), waits())
 		f.exec(`UPDATE accounting_periods SET status='HARD_CLOSED' WHERE company_id=$1 AND start_date=$2::date`, b.company, month(1).Format(time.DateOnly))
