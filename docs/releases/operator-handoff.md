@@ -189,6 +189,7 @@ with an account tries it, with keys for tests first:
 | An identity provider | Sign in, sign out there, and the account for emergencies ([Sign-in](../guides/sign-in.md)) |
 | A web shop (Shopify) | A development shop: an order with VAT, a change, a cancellation, a parcel, the stock ([Web shops](../guides/web-shops.md)) |
 | Storage for reports (S3) | One timetable with a small report, to a bucket with a key that may only write there ([Reports](../guides/reports.md)) |
+| Notices by WhatsApp | A test number of Meta: a code, one notice, STOP, a new code; that the templates are approved; what a locked phone shows ([Notices by WhatsApp](../guides/whatsapp.md)) |
 | Devices of machines | One sensor with its limits ([Maintenance](../guides/cmms.md)) |
 
 ## One server process
@@ -336,5 +337,14 @@ to know one redirect address only, the one that the page shows.
 - **Quality.** A product with an inspection plan stays on hold from its receipt until the results are there; a company can choose to be
   warned only, or nothing (204). Whoever inspected goods that failed cannot release them: two people with the right are needed. A
   failure neither opens a nonconformity report nor moves the goods by itself (205). Audits need `qms.audit.manage`.
+- **Printed documents.** Invoices, quotations, orders, credit and debit notes and payslips begin with the name, address and tax
+  number of the company (207); they said "Odyssey ERP", or nothing. Look at these fields before the next one goes out.
+- **Files on records.** Whoever may see an invoice, order, receipt or claim opens its files, whatever their classification in the
+  library (212).
+- **Notices on phones.** A limit of 1,000 messages a month for each connection, as Meta bills them; cash, personnel, passwords and
+  emergency access go by email unless a company chooses otherwise; STOP holds for all companies (213).
+- **What the program forgets.** Keys of forms after 30 days, notices of providers 90 days after they were handled; what they wrote
+  about payments stays (209).
+- **Modules.** A company switches off what it does not use at `/settings/modules` (210). Nothing is off after an upgrade.
 - **Dates and codes.** Companies may use the same codes and numbers (128, 132), and close their months for themselves.
 - Invoices without VAT need no number of Coretax, and do not keep a tax period open (decision 121).
