@@ -465,7 +465,10 @@ func TestManualJournalStaysInsideTheCompany(t *testing.T) {
 	require.Contains(t, newForm, "D"+f.suffix)
 	require.NotContains(t, newForm, "F"+f.suffix)
 	require.NotContains(t, newForm, "Foreign department")
-	require.Contains(t, newForm, f.text(`SELECT code FROM periods WHERE start_date='2092-02-01'`), "the calendar is shared, whoever created the month")
+	// Without a month from the caller it is that of the day. The calendar is shared, whoever created the month.
+	next := form(func(v url.Values) { v.Del("period_id"); v.Set("date", "2092-02-01") })
+	require.Equal(t, http.StatusSeeOther, c.do(http.MethodPost, "/accounting/journals", next, nil).Code)
+	require.Equal(t, "2092-02-01", f.text(`SELECT p.start_date::text FROM journal_entries e JOIN periods p ON p.id=e.period_id WHERE e.memo=$1 ORDER BY e.id DESC LIMIT 1`, "suite "+f.suffix))
 
 	page := fmt.Sprintf("/accounting/journals/%d", entry)
 	require.Contains(t, c.do(http.MethodGet, page, nil, nil).Body.String(), page+"/void")

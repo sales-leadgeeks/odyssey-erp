@@ -3625,6 +3625,40 @@ type JournalLine struct {
 	CostCenterID   pgtype.Int8        `json:"cost_center_id"`
 }
 
+type JournalRepeat struct {
+	ID         int64              `json:"id"`
+	CompanyID  int64              `json:"company_id"`
+	Name       string             `json:"name"`
+	Memo       string             `json:"memo"`
+	Day        int16              `json:"day"`
+	FirstMonth pgtype.Date        `json:"first_month"`
+	LastMonth  pgtype.Date        `json:"last_month"`
+	StoppedAt  pgtype.Timestamptz `json:"stopped_at"`
+	CreatedBy  int64              `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type JournalRepeatLine struct {
+	ID           int64          `json:"id"`
+	CompanyID    int64          `json:"company_id"`
+	RepeatID     int64          `json:"repeat_id"`
+	AccountID    int64          `json:"account_id"`
+	DepartmentID pgtype.Int8    `json:"department_id"`
+	CostCenterID pgtype.Int8    `json:"cost_center_id"`
+	Debit        pgtype.Numeric `json:"debit"`
+	Credit       pgtype.Numeric `json:"credit"`
+}
+
+type JournalRepeatMonth struct {
+	CompanyID int64              `json:"company_id"`
+	RepeatID  int64              `json:"repeat_id"`
+	Month     pgtype.Date        `json:"month"`
+	JeID      pgtype.Int8        `json:"je_id"`
+	Skipped   pgtype.Text        `json:"skipped"`
+	DecidedBy int64              `json:"decided_by"`
+	DecidedAt pgtype.Timestamptz `json:"decided_at"`
+}
+
 type LedgerException struct {
 	JeID       int64              `json:"je_id"`
 	CompanyID  int64              `json:"company_id"`
@@ -7061,6 +7095,14 @@ type VGoodsInTransit struct {
 	ProductID          int64          `json:"product_id"`
 	Qty                int32          `json:"qty"`
 	Value              pgtype.Numeric `json:"value"`
+}
+
+type VJournalRepeatsDue struct {
+	CompanyID int64       `json:"company_id"`
+	RepeatID  int64       `json:"repeat_id"`
+	Name      string      `json:"name"`
+	Month     pgtype.Date `json:"month"`
+	Day       interface{} `json:"day"`
 }
 
 type VLoad struct {

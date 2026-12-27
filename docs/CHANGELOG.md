@@ -17,13 +17,16 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   supplier and score, and removes the table. A number that another audit of the company has is replaced. Reports of your
   own that read `supplier_audits` or `quality_objectives.current_value` have to read `audits` and
   `quality_objective_measurements`.
+- A manual journal can have more than two lines, keeps what was typed when it cannot be posted, and shows accounts, month
+  and person by name. The month of the books follows from its date. In `full` and `v0.11-finance` a journal can repeat
+  every month: it waits to be checked and posted (migration `000295`, see [Accounting](guides/accounting.md)).
 - Invoices, quotations, orders, requests for quotation, credit and debit notes and payslips begin with the name, address
   and tax number of the company that sends them. Sales orders and credit notes said "Odyssey ERP" there, and debit
   notes and payslips nothing. Look at these fields of your companies before the next document goes out. A company can
   have a logo as well, on its page under `/masterdata/companies` (`full` and `v0.11-finance`, migration `000294`).
 - The worker removes what it needs no more, every night (`maintenance:old_rows`): keys of forms after 30 days, and what
   providers wrote in notices that were handled after 90 days, as it names customers. The first night after an upgrade can
-  remove many rows. Keys of documents stay.
+  remove many rows. Keys of documents stay, and so does what a provider wrote about a payment, as evidence of it.
 - Every route now refuses anonymous callers unless it is on a short public
   list, and routes that answered any signed-in user need a permission. The
   administrator role is granted them by migration `000147`; give other roles the

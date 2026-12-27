@@ -379,7 +379,7 @@ From an inventory of both depth plans and the other plans against the code of `8
 | N-5 (S) | Logo of the company on printed documents | Upload on the page of the company | | done (000294, `internal/letterhead`, `TestTheLogoOfACompany`); documents name the company instead of "Odyssey ERP" |
 | N-6 (M) | Price lists by customer, quantity and date | Fill quotation, order and till | | todo |
 | N-7 (M) | Units per product: buy by carton, sell by piece | Orders, receipts, sales and stock convert exactly | | todo |
-| N-8 (S) | Journals that repeat | A template makes a draft each month | | todo |
+| N-8 (S) | Journals that repeat | A template makes a draft each month | | done (000295, `internal/accounting/journals/repeats.go`, `TestAJournalComesAgainEveryMonth`); with it a manual journal has any number of lines (`TestAManualJournalHasManyLines`): the page had two |
 | P4-1 (S) | Modules per company (`company_module_features`, 000082, has no reader) | Switched on the page of the company; menu, routes and worker leave out what is off, the data stays | | todo |
 | P4-2 (L) | Project schedule: dependencies of four kinds with lag, working days, critical path, baselines | On the project: cycles refused, fixed dates show their conflict, changing an active baseline needs a reason | P4-1 | todo |
 | P4-3 (M) | Project board (only `projects.manage` changes a task today) | A member moves a card, also without dragging; limits hold with two at once | P4-1 | todo |
