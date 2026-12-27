@@ -19,9 +19,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
-	"github.com/odyssey-erp/odyssey-erp/web"
 )
 
 // Reasons a document is not sent. Each wraps jobs.ErrDocumentNotMailable.
@@ -98,7 +98,7 @@ func (r *Reader) LoadDocumentEmail(ctx context.Context, kind jobs.DocumentKind, 
 	if !ok || companyID <= 0 || documentID <= 0 {
 		return jobs.DocumentEmail{}, ErrNotFound
 	}
-	doc := jobs.DocumentEmail{Title: src.title, PartyLabel: src.party}
+	doc := jobs.DocumentEmail{CompanyID: companyID, Title: src.title, PartyLabel: src.party}
 	var status, subtotal, tax, total, balance string
 	var address []string
 	var issued time.Time
@@ -212,24 +212,32 @@ type PDFClient interface {
 type Renderer struct {
 	template *template.Template
 	client   PDFClient
+	heads    letterhead.Source
 }
 
 // NewRenderer parses the document template.
-func NewRenderer(client PDFClient) (*Renderer, error) {
-	if client == nil {
-		return nil, errors.New("docmail: PDF client required")
+func NewRenderer(client PDFClient, heads letterhead.Source) (*Renderer, error) {
+	if client == nil || heads == nil {
+		return nil, errors.New("docmail: PDF client and letterheads required")
 	}
-	tpl, err := template.ParseFS(web.Templates, "templates/reports/business_document_pdf.html")
+	tpl, err := letterhead.Parse("business_document_pdf.html")
 	if err != nil {
 		return nil, err
 	}
-	return &Renderer{template: tpl, client: client}, nil
+	return &Renderer{template: tpl, client: client, heads: heads}, nil
 }
 
 // RenderDocumentPDF implements jobs.DocumentEmailRenderer.
 func (r *Renderer) RenderDocumentPDF(ctx context.Context, doc jobs.DocumentEmail) ([]byte, error) {
+	head, err := r.heads.Of(ctx, doc.CompanyID)
+	if err != nil {
+		return nil, err
+	}
 	var html bytes.Buffer
-	if err := r.template.ExecuteTemplate(&html, "business_document_pdf.html", doc); err != nil {
+	if err := r.template.ExecuteTemplate(&html, "business_document_pdf.html", struct {
+		jobs.DocumentEmail
+		Head letterhead.Head
+	}{doc, head}); err != nil {
 		return nil, fmt.Errorf("docmail: render HTML: %w", err)
 	}
 	return r.client.RenderHTML(ctx, html.String())

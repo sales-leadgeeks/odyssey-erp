@@ -54,6 +54,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/fixedassets"
 	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/checklists"
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
@@ -469,8 +470,8 @@ func main() {
 	boardpackBuilder := boardpack.NewBuilder(boardpackRepo, varianceService, analyticsService)
 	pdfClient := report.NewClient(cfg.GotenbergURL)
 	payrollRepo := payroll.NewRepository(pool)
-	payslipProcessor := payroll.NewPayslipProcessor(payrollRepo, pdfClient, mailClient)
-	documentRenderer, err := docmail.NewRenderer(pdfClient)
+	payslipProcessor := payroll.NewPayslipProcessor(payrollRepo, pdfClient, mailClient, letterhead.NewReader(pool))
+	documentRenderer, err := docmail.NewRenderer(pdfClient, letterhead.NewReader(pool))
 	if err != nil {
 		logger.Error("init document email", slog.Any("error", err))
 		os.Exit(1)
@@ -875,7 +876,7 @@ func main() {
 // company-scoped order reader, the sales order PDF template rendered through
 // Gotenberg, and the SMTP client.
 func newSalesOrderEmailConfig(pool *pgxpool.Pool, pdfClient orders.SalesOrderPDFClient, mailer jobs.PDFMailer) (jobs.SalesOrderEmailConfig, error) {
-	renderer, err := orders.NewSalesOrderPDFRenderer(pdfClient)
+	renderer, err := orders.NewSalesOrderPDFRenderer(pdfClient, letterhead.NewReader(pool))
 	if err != nil {
 		return jobs.SalesOrderEmailConfig{}, err
 	}

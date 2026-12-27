@@ -26,6 +26,11 @@ func (s *Service) Get(ctx context.Context, id int64) (Company, error) {
 	return s.repo.Get(ctx, id)
 }
 
+// MayOpen says whether the user of a request sees a company, and whether they may change it.
+func (s *Service) MayOpen(ctx context.Context, id int64, change bool) error {
+	return s.repo.MayOpen(ctx, id, change)
+}
+
 func (s *Service) Create(ctx context.Context, company Company) (Company, error) {
 	if err := s.validate(company); err != nil {
 		return Company{}, err

@@ -1733,6 +1733,14 @@ type Company struct {
 	ExpiryNoticeDays       pgtype.Int4 `json:"expiry_notice_days"`
 }
 
+type CompanyLogo struct {
+	CompanyID  int64              `json:"company_id"`
+	Kind       string             `json:"kind"`
+	Content    []byte             `json:"content"`
+	UploadedBy int64              `json:"uploaded_by"`
+	UploadedAt pgtype.Timestamptz `json:"uploaded_at"`
+}
+
 type CompanyModuleFeature struct {
 	ID              int64              `json:"id"`
 	CompanyID       int64              `json:"company_id"`

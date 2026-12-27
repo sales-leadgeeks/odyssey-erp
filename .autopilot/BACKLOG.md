@@ -376,7 +376,7 @@ From an inventory of both depth plans and the other plans against the code of `8
 | N-2 (L) | Opening balances: trial balance, open invoices, stock, assets, leave (invoices post to revenue, stock to `adjustment.gain`, `CreateAsset` takes no earlier depreciation) | One page and one day; the parts agree with the ledger; touches neither revenue nor tax | N-1 | todo, with N-1 |
 | N-3 (L) | Down payments, both sides (`ar/service.go`, `ap/service.go` refuse a payment without an invoice) | Money before an invoice is a liability or an advance, used up by later invoices; VAT as the company says | | todo |
 | N-4 (M) | Files on invoices, orders and receipts (`documents.AddLink` has no caller) | Attach and open on the page of the document, with its rights | DO-1 | todo |
-| N-5 (S) | Logo of the company on printed documents | Upload on the page of the company | | todo |
+| N-5 (S) | Logo of the company on printed documents | Upload on the page of the company | | done (000294, `internal/letterhead`, `TestTheLogoOfACompany`); documents name the company instead of "Odyssey ERP" |
 | N-6 (M) | Price lists by customer, quantity and date | Fill quotation, order and till | | todo |
 | N-7 (M) | Units per product: buy by carton, sell by piece | Orders, receipts, sales and stock convert exactly | | todo |
 | N-8 (S) | Journals that repeat | A template makes a draft each month | | todo |

@@ -48,6 +48,7 @@ type DocumentEmailLine struct{ Description, Quantity, UnitPrice, Tax, Total stri
 
 // DocumentEmail is what the PDF shows and who receives it.
 type DocumentEmail struct {
+	CompanyID     int64
 	Title         string
 	Number        string
 	Currency      string

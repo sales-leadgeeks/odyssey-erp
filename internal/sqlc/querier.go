@@ -798,6 +798,7 @@ type Querier interface {
 	LeaveShopOrderOut(ctx context.Context, arg LeaveShopOrderOutParams) (string, error)
 	// OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
 	LedgerPeriodStatus(ctx context.Context, arg LedgerPeriodStatusParams) (LedgerPeriodStatusRow, error)
+	LetterheadOfCompany(ctx context.Context, companyID int64) (LetterheadOfCompanyRow, error)
 	LineCameFromAward(ctx context.Context, arg LineCameFromAwardParams) error
 	LinesOfNewOrder(ctx context.Context, arg LinesOfNewOrderParams) ([]int64, error)
 	LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error)
@@ -1036,6 +1037,7 @@ type Querier interface {
 	LockSupplierForScorecard(ctx context.Context, arg LockSupplierForScorecardParams) error
 	// The bank accounts that a batch pays to, and whether they can be paid now. Whoever wants to hold or close one waits.
 	LockTreasuryBatchAccounts(ctx context.Context, arg LockTreasuryBatchAccountsParams) ([]LockTreasuryBatchAccountsRow, error)
+	LogoOfCompany(ctx context.Context, companyID int64) (LogoOfCompanyRow, error)
 	// The account that a company uses under a code: its own, or a shared one. There is never both.
 	LookupAccountID(ctx context.Context, arg LookupAccountIDParams) (int64, error)
 	// Of all companies, for the worker: readings that nobody has touched for some time.
@@ -1246,6 +1248,7 @@ type Querier interface {
 	// Gives back a batch of which nothing went to a provider.
 	ReleaseTreasuryPaymentBatch(ctx context.Context, arg ReleaseTreasuryPaymentBatchParams) error
 	RemoveBankFeedAccount(ctx context.Context, arg RemoveBankFeedAccountParams) (int64, error)
+	RemoveCompanyLogo(ctx context.Context, companyID int64) (int64, error)
 	RemoveDashboardWidget(ctx context.Context, arg RemoveDashboardWidgetParams) (int64, error)
 	RemoveForecastAdjustment(ctx context.Context, arg RemoveForecastAdjustmentParams) (int64, error)
 	RemoveForecastScenario(ctx context.Context, arg RemoveForecastScenarioParams) (int64, error)
@@ -1287,6 +1290,7 @@ type Querier interface {
 	RolesListRoles(ctx context.Context, arg RolesListRolesParams) ([]Role, error)
 	// What somebody has to know before it is cancelled.
 	SalesOrderOfShop(ctx context.Context, arg SalesOrderOfShopParams) (SalesOrderOfShopRow, error)
+	SaveCompanyLogo(ctx context.Context, arg SaveCompanyLogoParams) error
 	SaveOffer(ctx context.Context, arg SaveOfferParams) (int64, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveProcurementSettings(ctx context.Context, arg SaveProcurementSettingsParams) error

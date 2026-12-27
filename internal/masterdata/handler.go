@@ -6,6 +6,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/branches"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/categories"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/companies"
@@ -55,7 +56,7 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 	productService := products.NewService(productRepo)
 
 	// Handlers
-	companiesHandler := companies.NewHandler(logger, companyService, templates, csrf, sessions, rbac)
+	companiesHandler := companies.NewHandler(logger, companyService, templates, csrf, sessions, rbac, letterhead.NewStore(db))
 	branchesHandler := branches.NewHandler(logger, branchService, templates, csrf, sessions, rbac)
 	warehousesHandler := warehouses.NewHandler(logger, warehouseService, branchService, templates, csrf, sessions, rbac)
 	// (Note: warehouse handler needs branchService for list options)

@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"html/template"
 	"log/slog"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
-	"github.com/odyssey-erp/odyssey-erp/web"
 )
 
 type PDFRenderer interface {
@@ -22,22 +21,30 @@ type PayslipProcessor struct {
 	store    PayslipStore
 	renderer PDFRenderer
 	mailer   PayslipMailer
+	heads    letterhead.Source
 }
 
-func NewPayslipProcessor(store PayslipStore, renderer PDFRenderer, mailer PayslipMailer) *PayslipProcessor {
-	return &PayslipProcessor{store: store, renderer: renderer, mailer: mailer}
+func NewPayslipProcessor(store PayslipStore, renderer PDFRenderer, mailer PayslipMailer, heads letterhead.Source) *PayslipProcessor {
+	return &PayslipProcessor{store: store, renderer: renderer, mailer: mailer, heads: heads}
 }
 
-func (p *PayslipProcessor) Render(ctx context.Context, record PayslipRecord) ([]byte, error) {
-	if p.renderer == nil {
+func (p *PayslipProcessor) Render(ctx context.Context, companyID int64, record PayslipRecord) ([]byte, error) {
+	if p.renderer == nil || p.heads == nil {
 		return nil, ErrConfiguration
 	}
-	tpl, err := template.ParseFS(web.Templates, "templates/reports/payroll_payslip_pdf.html")
+	head, err := p.heads.Of(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
+	tpl, err := letterhead.Parse("payroll_payslip_pdf.html")
 	if err != nil {
 		return nil, err
 	}
 	var html bytes.Buffer
-	if err = tpl.Execute(&html, record); err != nil {
+	if err = tpl.ExecuteTemplate(&html, "payroll_payslip_pdf.html", struct {
+		PayslipRecord
+		Head letterhead.Head
+	}{record, head}); err != nil {
 		return nil, err
 	}
 	return p.renderer.RenderHTML(ctx, html.String())
@@ -61,7 +68,7 @@ func (p *PayslipProcessor) DeliverPayslip(ctx context.Context, companyID, paysli
 		}
 	}
 	delivered, err := p.store.DeliverPayslipOnce(ctx, companyID, payslipID, func(ctx context.Context, record PayslipRecord) error {
-		pdf, err := p.Render(ctx, record)
+		pdf, err := p.Render(ctx, companyID, record)
 		if err != nil {
 			return err
 		}

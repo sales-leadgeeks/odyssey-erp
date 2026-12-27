@@ -1,0 +1,1 @@
+{{ define "letterhead" }}{{ with .Logo }}<img src="{{ . }}" alt="" style="display:block;max-width:220px;max-height:72px;margin-bottom:8px">{{ end }}<p><strong>{{ .Name }}</strong></p>{{ range .Address }}<p>{{ . }}</p>{{ end }}{{ with .TaxID }}<p>NPWP (Tax ID): {{ . }}</p>{{ end }}{{ end }}

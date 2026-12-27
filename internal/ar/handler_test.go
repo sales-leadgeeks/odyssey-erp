@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -98,7 +99,7 @@ func TestCreditNotePDFDownloadReturnsPDF(t *testing.T) {
 	repo.notes[1] = &ARCreditNote{ID: 1, Number: "CN-2", CustomerID: 5, ARInvoiceID: 9, Currency: "IDR", Reason: "Damaged", Status: ARCreditNoteStatusDraft}
 	repo.lines[1] = []ARCreditNoteLine{{ID: 11, ARCreditNoteID: 1, ProductID: 7, Description: "Returned part", Quantity: 2, UnitPrice: 15, Total: 30}}
 	handler := NewHandler(slog.Default(), &Service{creditNotes: repo}, nil, nil, nil, rbac.Middleware{}, nil)
-	renderer, err := NewCreditNotePDFRenderer(creditNotePDFFake{})
+	renderer, err := NewCreditNotePDFRenderer(creditNotePDFFake{}, letterhead.Head{Name: "PT Contoh"})
 	if err != nil {
 		t.Fatal(err)
 	}

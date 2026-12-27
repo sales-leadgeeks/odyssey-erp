@@ -15,6 +15,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
@@ -71,7 +72,7 @@ func TestSalesScopeEmailOrderReader(t *testing.T) {
 	require.ErrorIs(t, err, jobs.ErrSalesOrderEmailNotFound, "company B reads company A's order")
 
 	client := &salesEmailPDFClient{}
-	renderer, err := orders.NewSalesOrderPDFRenderer(client)
+	renderer, err := orders.NewSalesOrderPDFRenderer(client, letterhead.Head{Name: "PT Contoh"})
 	require.NoError(t, err)
 	mailer := &salesEmailMailer{}
 	task, err := jobs.NewSalesOrderEmailTask(jobs.SalesOrderEmailPayload{CompanyID: f.A.ID, OrderID: so.ID, RequestedBy: f.A.UserID})

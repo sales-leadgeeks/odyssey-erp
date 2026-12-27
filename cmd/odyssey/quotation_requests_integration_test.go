@@ -22,6 +22,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement/sourcing"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -178,7 +179,7 @@ func TestSeveralSuppliersAreAskedAndTwoGetOrders(t *testing.T) {
 	require.Contains(t, page, "near@supplier.test")
 	require.Len(t, mails(), 2)
 	printer, box := &htmlPDF{}, &mailbox{}
-	renderer, err := docmail.NewRenderer(printer)
+	renderer, err := docmail.NewRenderer(printer, letterhead.NewReader(q.pool))
 	require.NoError(t, err)
 	work := jobs.HandleDocumentEmailTask(slog.New(slog.NewTextHandler(io.Discard, nil)), docmail.NewReader(q.pool), renderer, box)
 	task := mails()[0]

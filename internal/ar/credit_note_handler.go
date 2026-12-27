@@ -132,7 +132,7 @@ func (h *Handler) creditNotePDFDownload(w http.ResponseWriter, r *http.Request) 
 		shared.WriteErrorStatus(w, http.StatusNotFound, err)
 		return
 	}
-	pdf, err := h.creditNotePDF.Render(r.Context(), *note)
+	pdf, err := h.creditNotePDF.Render(r.Context(), ident.CompanyID, *note)
 	if err != nil {
 		http.Error(w, "Failed to render PDF", http.StatusBadGateway)
 		return
