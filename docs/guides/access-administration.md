@@ -135,12 +135,15 @@ company, is not): `users.role_given`, `users.role_ended`,
 ## Modules of a company
 
 At `/settings/modules` somebody with `org.edit` switches off what the active company does not use. For everybody in that
-company its entries leave the menu, its pages answer that the company does not use it, and the worker leaves the company
-out: reminders, regular maintenance, planning by timetable, and the notices about its pages. The data stays, and is there
-again when the module is switched on. It is no right: use roles to decide who may do what.
+company its entries leave the menu, and its pages answer that the company does not use it. The worker leaves the company out
+of reminders, regular maintenance, planning by timetable, disposal of documents and old decisions, and notices about these
+pages. What somebody had begun is finished: approvals, mails with payslips, changes of jobs on their day. The data stays, and
+is there again when the module is switched on. It is no right: use roles to decide who may do what.
 
 - Payroll needs personnel, so personnel cannot be switched off before it.
-- A module stays on while something would be left where nobody reaches it: an open shift of the till, production orders that
-  were released, goods on hold and inspections that wait, transfers on their way.
+- A module stays on while something would be left where nobody reaches it: an open shift of the till, expense claims that are
+  not decided or paid, payroll that waits for approval or payment, production orders that are not closed, goods on hold and
+  inspections that wait, goods on their way and freight that is not settled.
 - Without quality, receipts and production ask for no inspection, whatever the plans say.
-- Portals, the API and web shops are not switched here: end the invitations, keys and connections instead.
+- Portals, the API and web shops are not switched here: end the invitations, keys and connections instead. Employees with a
+  portal can still send claims and requests, which nobody handles without personnel.
