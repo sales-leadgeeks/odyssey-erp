@@ -107,7 +107,7 @@ func (q *Queries) AddPaper(ctx context.Context, arg AddPaperParams) error {
 }
 
 const askCarrier = `-- name: AskCarrier :one
-UPDATE carrier_bookings SET state = 'ASKING', asked_at = NOW(), pickup = CASE WHEN pickup = 'WAITING' THEN 'ASKING' ELSE pickup END, updated_at = NOW() WHERE id = $1 AND company_id = $2 AND state = 'WAITING' RETURNING id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at
+UPDATE carrier_bookings SET state = 'ASKING', asked_at = NOW(), pickup = CASE WHEN pickup = 'WAITING' THEN 'ASKING' ELSE pickup END, updated_at = NOW() WHERE id = $1 AND company_id = $2 AND state = 'WAITING' RETURNING id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at
 `
 
 type AskCarrierParams struct {
@@ -130,6 +130,8 @@ func (q *Queries) AskCarrier(ctx context.Context, arg AskCarrierParams) (Carrier
 		&i.AskedAt,
 		&i.BookedAt,
 		&i.TrackingNumber,
+		&i.Proven,
+		&i.MissingAt,
 		&i.Price,
 		&i.Currency,
 		&i.Trouble,
@@ -153,7 +155,7 @@ func (q *Queries) AskCarrier(ctx context.Context, arg AskCarrierParams) (Carrier
 }
 
 const askForPickup = `-- name: AskForPickup :one
-UPDATE carrier_bookings SET pickup = 'ASKING', asked_at = NOW(), updated_at = NOW() WHERE id = $1 AND company_id = $2 AND state = 'BOOKED' AND pickup = 'WAITING' RETURNING id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at
+UPDATE carrier_bookings SET pickup = 'ASKING', asked_at = NOW(), updated_at = NOW() WHERE id = $1 AND company_id = $2 AND state = 'BOOKED' AND pickup = 'WAITING' RETURNING id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at
 `
 
 type AskForPickupParams struct {
@@ -175,6 +177,8 @@ func (q *Queries) AskForPickup(ctx context.Context, arg AskForPickupParams) (Car
 		&i.AskedAt,
 		&i.BookedAt,
 		&i.TrackingNumber,
+		&i.Proven,
+		&i.MissingAt,
 		&i.Price,
 		&i.Currency,
 		&i.Trouble,
@@ -198,7 +202,7 @@ func (q *Queries) AskForPickup(ctx context.Context, arg AskForPickupParams) (Car
 }
 
 const booking = `-- name: Booking :one
-SELECT id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at FROM carrier_bookings WHERE id = $1 AND company_id = $2
+SELECT id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at FROM carrier_bookings WHERE id = $1 AND company_id = $2
 `
 
 type BookingParams struct {
@@ -220,6 +224,8 @@ func (q *Queries) Booking(ctx context.Context, arg BookingParams) (CarrierBookin
 		&i.AskedAt,
 		&i.BookedAt,
 		&i.TrackingNumber,
+		&i.Proven,
+		&i.MissingAt,
 		&i.Price,
 		&i.Currency,
 		&i.Trouble,
@@ -240,6 +246,20 @@ func (q *Queries) Booking(ctx context.Context, arg BookingParams) (CarrierBookin
 		&i.TidiedAt,
 	)
 	return i, err
+}
+
+const bookingDealtWith = `-- name: BookingDealtWith :exec
+UPDATE carrier_bookings SET missing_at = NULL, trouble = '', updated_at = NOW() WHERE id = $1 AND company_id = $2
+`
+
+type BookingDealtWithParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) BookingDealtWith(ctx context.Context, arg BookingDealtWithParams) error {
+	_, err := q.db.Exec(ctx, bookingDealtWith, arg.ID, arg.CompanyID)
+	return err
 }
 
 const bookingNotRecorded = `-- name: BookingNotRecorded :exec
@@ -327,7 +347,7 @@ func (q *Queries) BookingStands(ctx context.Context, arg BookingStandsParams) er
 }
 
 const bookingToChange = `-- name: BookingToChange :one
-SELECT id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at FROM carrier_bookings WHERE id = $1 AND company_id = $2 FOR NO KEY UPDATE
+SELECT id, company_id, connection_id, load_id, reference, state, asked, asked_at, booked_at, tracking_number, proven, missing_at, price, currency, trouble, pickup, pickup_number, pickup_trouble, pickup_reason, standing, standing_at, recorded_at, record_after, pieces, pieces_arrived, next_look_at, created_by, created_at, updated_at, tidied_at FROM carrier_bookings WHERE id = $1 AND company_id = $2 FOR NO KEY UPDATE
 `
 
 type BookingToChangeParams struct {
@@ -349,6 +369,8 @@ func (q *Queries) BookingToChange(ctx context.Context, arg BookingToChangeParams
 		&i.AskedAt,
 		&i.BookedAt,
 		&i.TrackingNumber,
+		&i.Proven,
+		&i.MissingAt,
 		&i.Price,
 		&i.Currency,
 		&i.Trouble,
@@ -372,8 +394,9 @@ func (q *Queries) BookingToChange(ctx context.Context, arg BookingToChangeParams
 }
 
 const bookingsOfLoad = `-- name: BookingsOfLoad :many
-SELECT b.id, b.company_id, b.connection_id, b.load_id, b.reference, b.state, b.asked, b.asked_at, b.booked_at, b.tracking_number, b.price, b.currency, b.trouble, b.pickup, b.pickup_number, b.pickup_trouble, b.pickup_reason, b.standing, b.standing_at, b.recorded_at, b.record_after, b.pieces, b.pieces_arrived, b.next_look_at, b.created_by, b.created_at, b.updated_at, b.tidied_at, COALESCE(b.price::text, '')::text AS price_text, c.name AS connection, COALESCE(NULLIF(u.name, ''), u.email)::text AS creator, ARRAY(SELECT v.number FROM carrier_booking_documents d JOIN v_load_documents v ON v.id = d.load_document_id WHERE d.booking_id = b.id ORDER BY v.id)::text[] AS documents,
-    ARRAY(SELECT p.kind FROM carrier_papers p WHERE p.booking_id = b.id ORDER BY p.kind <> 'label', p.kind)::text[] AS papers
+SELECT b.id, b.company_id, b.connection_id, b.load_id, b.reference, b.state, b.asked, b.asked_at, b.booked_at, b.tracking_number, b.proven, b.missing_at, b.price, b.currency, b.trouble, b.pickup, b.pickup_number, b.pickup_trouble, b.pickup_reason, b.standing, b.standing_at, b.recorded_at, b.record_after, b.pieces, b.pieces_arrived, b.next_look_at, b.created_by, b.created_at, b.updated_at, b.tidied_at, COALESCE(b.price::text, '')::text AS price_text, c.name AS connection, COALESCE(NULLIF(u.name, ''), u.email)::text AS creator, ARRAY(SELECT v.number FROM carrier_booking_documents d JOIN v_load_documents v ON v.id = d.load_document_id WHERE d.booking_id = b.id ORDER BY v.id)::text[] AS documents,
+    ARRAY(SELECT p.kind FROM carrier_papers p WHERE p.booking_id = b.id ORDER BY p.kind <> 'label', p.kind)::text[] AS papers,
+    (b.tracking_number <> '' AND EXISTS (SELECT 1 FROM freight_charges f WHERE f.company_id = b.company_id AND f.load_id = b.load_id AND f.status <> 'CANCELLED' AND POSITION(b.tracking_number IN CONCAT_WS(' ', f.invoice_number, f.notes)) > 0))::boolean AS charged
 FROM carrier_bookings b JOIN connector_connections c ON c.id = b.connection_id JOIN users u ON u.id = b.created_by WHERE b.load_id = $1 AND b.company_id = $2 ORDER BY b.id DESC
 `
 
@@ -393,6 +416,8 @@ type BookingsOfLoadRow struct {
 	AskedAt        pgtype.Timestamptz `json:"asked_at"`
 	BookedAt       pgtype.Timestamptz `json:"booked_at"`
 	TrackingNumber string             `json:"tracking_number"`
+	Proven         bool               `json:"proven"`
+	MissingAt      pgtype.Timestamptz `json:"missing_at"`
 	Price          pgtype.Numeric     `json:"price"`
 	Currency       string             `json:"currency"`
 	Trouble        string             `json:"trouble"`
@@ -416,6 +441,7 @@ type BookingsOfLoadRow struct {
 	Creator        string             `json:"creator"`
 	Documents      []string           `json:"documents"`
 	Papers         []string           `json:"papers"`
+	Charged        bool               `json:"charged"`
 }
 
 func (q *Queries) BookingsOfLoad(ctx context.Context, arg BookingsOfLoadParams) ([]BookingsOfLoadRow, error) {
@@ -438,6 +464,8 @@ func (q *Queries) BookingsOfLoad(ctx context.Context, arg BookingsOfLoadParams) 
 			&i.AskedAt,
 			&i.BookedAt,
 			&i.TrackingNumber,
+			&i.Proven,
+			&i.MissingAt,
 			&i.Price,
 			&i.Currency,
 			&i.Trouble,
@@ -461,6 +489,7 @@ func (q *Queries) BookingsOfLoad(ctx context.Context, arg BookingsOfLoadParams) 
 			&i.Creator,
 			&i.Documents,
 			&i.Papers,
+			&i.Charged,
 		); err != nil {
 			return nil, err
 		}
@@ -474,7 +503,7 @@ func (q *Queries) BookingsOfLoad(ctx context.Context, arg BookingsOfLoadParams) 
 
 const bookingsToRecord = `-- name: BookingsToRecord :many
 SELECT b.id, b.company_id, b.load_id, b.standing, b.standing_at, b.tracking_number FROM carrier_bookings b JOIN carrier_settings s ON s.connection_id = b.connection_id JOIN v_loads v ON v.id = b.load_id
-WHERE b.company_id = $1 AND b.connection_id = $2 AND s.follow AND b.state = 'BOOKED' AND b.standing IN ('DELIVERED', 'FAILED', 'RETURNED') AND b.recorded_at IS DISTINCT FROM b.standing_at AND b.record_after <= NOW() AND v.state <> 'PLANNED' ORDER BY b.standing_at, b.id LIMIT 200
+WHERE b.company_id = $1 AND b.connection_id = $2 AND s.follow AND b.state = 'BOOKED' AND b.proven AND b.standing IN ('DELIVERED', 'FAILED', 'RETURNED') AND b.recorded_at IS DISTINCT FROM b.standing_at AND b.record_after <= NOW() AND v.state <> 'PLANNED' ORDER BY b.standing_at, b.id LIMIT 200
 `
 
 type BookingsToRecordParams struct {
@@ -520,9 +549,9 @@ func (q *Queries) BookingsToRecord(ctx context.Context, arg BookingsToRecordPara
 }
 
 const bookingsToWorkFor = `-- name: BookingsToWorkFor :many
-SELECT b.id, (CASE WHEN b.state = 'WAITING' THEN 'BOOK' WHEN b.pickup = 'CANCELLING' THEN 'DO_NOT_FETCH' WHEN b.state = 'BOOKED' AND b.pickup = 'WAITING' THEN 'FETCH' WHEN b.state = 'UNCLEAR' THEN 'FIND' ELSE 'TRACK' END)::text AS task
+SELECT b.id, (CASE WHEN b.state = 'WAITING' THEN 'BOOK' WHEN b.pickup = 'CANCELLING' THEN 'DO_NOT_FETCH' WHEN b.state = 'BOOKED' AND b.pickup = 'WAITING' THEN 'FETCH' WHEN b.state IN ('UNCLEAR', 'REFUSED') THEN 'FIND' ELSE 'TRACK' END)::text AS task
 FROM carrier_bookings b JOIN carrier_settings s ON s.connection_id = b.connection_id WHERE b.connection_id = $1 AND b.company_id = $2 AND (s.book AND (b.state = 'WAITING' OR b.state = 'BOOKED' AND b.pickup = 'WAITING') OR b.pickup = 'CANCELLING' AND b.next_look_at <= NOW()
-    OR b.state = 'UNCLEAR' AND b.next_look_at <= NOW() AND b.asked_at > NOW() - INTERVAL '7 days'
+    OR (b.state = 'UNCLEAR' OR b.state = 'REFUSED' AND b.missing_at IS NOT NULL AND b.tracking_number = '') AND b.next_look_at <= NOW() AND b.asked_at > NOW() - INTERVAL '7 days'
     OR s.follow AND b.next_look_at <= NOW() AND b.tracking_number <> '' AND b.standing NOT IN ('DELIVERED', 'RETURNED') AND (b.state = 'BOOKED' AND b.booked_at > NOW() - INTERVAL '90 days' OR b.state = 'CANCELLED' AND b.booked_at > NOW() - INTERVAL '14 days'))
 ORDER BY b.state <> 'WAITING', b.pickup NOT IN ('CANCELLING', 'WAITING'), b.next_look_at, b.id LIMIT 200
 `
@@ -560,7 +589,7 @@ func (q *Queries) BookingsToWorkFor(ctx context.Context, arg BookingsToWorkForPa
 
 const bookingsWithTrouble = `-- name: BookingsWithTrouble :many
 SELECT b.id, b.load_id, l.load_number, b.reference, b.state, b.pickup, b.trouble, b.pickup_trouble FROM carrier_bookings b JOIN loads l ON l.id = b.load_id
-WHERE b.connection_id = $1 AND b.company_id = $2 AND (b.state = 'UNCLEAR' OR b.pickup_trouble <> '' AND b.pickup IN ('BOOKED', 'CANCELLING', 'UNCLEAR') AND b.standing = '' OR b.state = 'BOOKED' AND b.trouble <> '') ORDER BY b.id LIMIT 50
+WHERE b.connection_id = $1 AND b.company_id = $2 AND (b.state = 'UNCLEAR' OR b.state = 'REFUSED' AND b.missing_at IS NOT NULL AND b.tracking_number <> '' OR b.pickup_trouble <> '' AND b.pickup IN ('BOOKED', 'CANCELLING', 'UNCLEAR') AND b.standing = '' OR b.state = 'BOOKED' AND b.trouble <> '') ORDER BY b.id LIMIT 50
 `
 
 type BookingsWithTroubleParams struct {
@@ -610,27 +639,34 @@ func (q *Queries) BookingsWithTrouble(ctx context.Context, arg BookingsWithTroub
 }
 
 const cancelBooking = `-- name: CancelBooking :exec
-UPDATE carrier_bookings SET state = 'CANCELLED', pickup = CASE pickup WHEN 'BOOKED' THEN 'CANCELLING' WHEN 'WAITING' THEN 'CANCELLED' ELSE pickup END, pickup_reason = $1, trouble = '', next_look_at = NOW(), updated_at = NOW() WHERE id = $2 AND company_id = $3
+UPDATE carrier_bookings SET state = 'CANCELLED', pickup = CASE pickup WHEN 'BOOKED' THEN 'CANCELLING' WHEN 'WAITING' THEN 'CANCELLED' ELSE pickup END, pickup_reason = $1, trouble = $2, next_look_at = NOW(), updated_at = NOW() WHERE id = $3 AND company_id = $4
 `
 
 type CancelBookingParams struct {
 	Reason    string `json:"reason"`
+	Trouble   string `json:"trouble"`
 	ID        int64  `json:"id"`
 	CompanyID int64  `json:"company_id"`
 }
 
 func (q *Queries) CancelBooking(ctx context.Context, arg CancelBookingParams) error {
-	_, err := q.db.Exec(ctx, cancelBooking, arg.Reason, arg.ID, arg.CompanyID)
+	_, err := q.db.Exec(ctx, cancelBooking,
+		arg.Reason,
+		arg.Trouble,
+		arg.ID,
+		arg.CompanyID,
+	)
 	return err
 }
 
 const carrierBooked = `-- name: CarrierBooked :one
-UPDATE carrier_bookings SET state = 'BOOKED', tracking_number = $1, booked_at = NOW(), price = NULLIF($2::text, '')::numeric, currency = $3, trouble = '', pickup = $4, pickup_number = $5, pickup_trouble = $6,
-    next_look_at = NOW() + INTERVAL '1 hour', updated_at = NOW() WHERE id = $7 AND company_id = $8 AND state IN ('ASKING', 'UNCLEAR') RETURNING id
+UPDATE carrier_bookings SET state = 'BOOKED', tracking_number = $1, proven = $2, missing_at = NULL, booked_at = NOW(), price = NULLIF($3::text, '')::numeric, currency = $4, trouble = '', pickup = $5, pickup_number = $6, pickup_trouble = $7,
+    next_look_at = CASE WHEN $2 THEN NOW() + INTERVAL '1 hour' ELSE NOW() END, updated_at = NOW() WHERE id = $8 AND company_id = $9 AND (state IN ('ASKING', 'UNCLEAR') OR state = 'REFUSED' AND missing_at IS NOT NULL) RETURNING id
 `
 
 type CarrierBookedParams struct {
 	TrackingNumber string `json:"tracking_number"`
+	Proven         bool   `json:"proven"`
 	Price          string `json:"price"`
 	Currency       string `json:"currency"`
 	Pickup         string `json:"pickup"`
@@ -643,6 +679,7 @@ type CarrierBookedParams struct {
 func (q *Queries) CarrierBooked(ctx context.Context, arg CarrierBookedParams) (int64, error) {
 	row := q.db.QueryRow(ctx, carrierBooked,
 		arg.TrackingNumber,
+		arg.Proven,
 		arg.Price,
 		arg.Currency,
 		arg.Pickup,
@@ -654,6 +691,45 @@ func (q *Queries) CarrierBooked(ctx context.Context, arg CarrierBookedParams) (i
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const carrierHasItAfterAll = `-- name: CarrierHasItAfterAll :one
+UPDATE carrier_bookings SET tracking_number = $1, trouble = $2, updated_at = NOW() WHERE id = $3 AND company_id = $4 AND state = 'REFUSED' AND missing_at IS NOT NULL AND tracking_number = '' RETURNING id
+`
+
+type CarrierHasItAfterAllParams struct {
+	TrackingNumber string `json:"tracking_number"`
+	Trouble        string `json:"trouble"`
+	ID             int64  `json:"id"`
+	CompanyID      int64  `json:"company_id"`
+}
+
+func (q *Queries) CarrierHasItAfterAll(ctx context.Context, arg CarrierHasItAfterAllParams) (int64, error) {
+	row := q.db.QueryRow(ctx, carrierHasItAfterAll,
+		arg.TrackingNumber,
+		arg.Trouble,
+		arg.ID,
+		arg.CompanyID,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const carrierLacks = `-- name: CarrierLacks :exec
+UPDATE carrier_bookings SET state = 'REFUSED', pickup = '', trouble = $1, missing_at = NOW(), next_look_at = NOW(), updated_at = NOW() WHERE id = $2 AND company_id = $3 AND state = 'UNCLEAR'
+`
+
+type CarrierLacksParams struct {
+	Trouble   string `json:"trouble"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+// Somebody says so, and may be wrong: it is looked for as before.
+func (q *Queries) CarrierLacks(ctx context.Context, arg CarrierLacksParams) error {
+	_, err := q.db.Exec(ctx, carrierLacks, arg.Trouble, arg.ID, arg.CompanyID)
+	return err
 }
 
 const carrierNotAsked = `-- name: CarrierNotAsked :exec
@@ -844,7 +920,7 @@ func (q *Queries) CarriersToChoose(ctx context.Context, arg CarriersToChoosePara
 
 const carriersToWorkFor = `-- name: CarriersToWorkFor :many
 SELECT s.connection_id, s.company_id FROM carrier_settings s JOIN connector_connections c ON c.id = s.connection_id AND c.company_id = s.company_id
-WHERE c.status <> 'disabled' AND (s.paused_until IS NULL OR s.paused_until <= NOW()) AND (s.book OR s.follow OR EXISTS (SELECT 1 FROM carrier_bookings b WHERE b.connection_id = s.connection_id AND b.company_id = s.company_id AND (b.state = 'UNCLEAR' OR b.pickup = 'CANCELLING')))
+WHERE c.status <> 'disabled' AND (s.paused_until IS NULL OR s.paused_until <= NOW()) AND (s.book OR s.follow OR EXISTS (SELECT 1 FROM carrier_bookings b WHERE b.connection_id = s.connection_id AND b.company_id = s.company_id AND (b.state = 'UNCLEAR' OR b.pickup = 'CANCELLING' OR b.state = 'REFUSED' AND b.missing_at > NOW() - INTERVAL '7 days' AND b.tracking_number = '')))
 ORDER BY s.ran_at NULLS FIRST, s.connection_id LIMIT 500
 `
 
@@ -872,6 +948,46 @@ func (q *Queries) CarriersToWorkFor(ctx context.Context) ([]CarriersToWorkForRow
 		return nil, err
 	}
 	return items, nil
+}
+
+const correctBookingNumber = `-- name: CorrectBookingNumber :exec
+WITH gone AS (DELETE FROM carrier_news n WHERE n.booking_id = $2 AND n.company_id = $3)
+UPDATE carrier_bookings b SET tracking_number = $1, proven = FALSE, standing = '', standing_at = NULL, recorded_at = NULL, pieces_arrived = 0, trouble = '', next_look_at = NOW(), updated_at = NOW() WHERE b.id = $2 AND b.company_id = $3
+`
+
+type CorrectBookingNumberParams struct {
+	TrackingNumber string `json:"tracking_number"`
+	ID             int64  `json:"id"`
+	CompanyID      int64  `json:"company_id"`
+}
+
+// What was known of the wrong one goes with it.
+func (q *Queries) CorrectBookingNumber(ctx context.Context, arg CorrectBookingNumberParams) error {
+	_, err := q.db.Exec(ctx, correctBookingNumber, arg.TrackingNumber, arg.ID, arg.CompanyID)
+	return err
+}
+
+const correctNumberOfDeliveries = `-- name: CorrectNumberOfDeliveries :exec
+UPDATE delivery_orders o SET tracking_number = $1::text, updated_at = NOW() FROM carrier_booking_documents d JOIN load_documents t ON t.id = d.load_document_id
+WHERE t.delivery_order_id = o.id AND d.booking_id = $2 AND d.company_id = $3 AND o.company_id = $3 AND d.open AND o.status = 'IN_TRANSIT' AND o.tracking_number = $4::text
+`
+
+type CorrectNumberOfDeliveriesParams struct {
+	TrackingNumber string `json:"tracking_number"`
+	BookingID      int64  `json:"booking_id"`
+	CompanyID      int64  `json:"company_id"`
+	Was            string `json:"was"`
+}
+
+// Of those that have left with the wrong one.
+func (q *Queries) CorrectNumberOfDeliveries(ctx context.Context, arg CorrectNumberOfDeliveriesParams) error {
+	_, err := q.db.Exec(ctx, correctNumberOfDeliveries,
+		arg.TrackingNumber,
+		arg.BookingID,
+		arg.CompanyID,
+		arg.Was,
+	)
+	return err
 }
 
 const customerOfDelivery = `-- name: CustomerOfDelivery :one
@@ -956,6 +1072,22 @@ func (q *Queries) DocumentsOfBooking(ctx context.Context, arg DocumentsOfBooking
 	return items, nil
 }
 
+const foreignParcels = `-- name: ForeignParcels :exec
+WITH gone AS (DELETE FROM carrier_news n WHERE n.booking_id = $1 AND n.company_id = $2)
+UPDATE carrier_bookings b SET proven = FALSE, standing = '', standing_at = NULL, pieces_arrived = 0, updated_at = NOW() WHERE b.id = $1 AND b.company_id = $2
+`
+
+type ForeignParcelsParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// The number is that of other parcels: nothing that happens to them is kept here.
+func (q *Queries) ForeignParcels(ctx context.Context, arg ForeignParcelsParams) error {
+	_, err := q.db.Exec(ctx, foreignParcels, arg.ID, arg.CompanyID)
+	return err
+}
+
 const freeBookedDocuments = `-- name: FreeBookedDocuments :exec
 UPDATE carrier_booking_documents SET open = FALSE WHERE booking_id = $1 AND company_id = $2
 `
@@ -971,9 +1103,10 @@ func (q *Queries) FreeBookedDocuments(ctx context.Context, arg FreeBookedDocumen
 }
 
 const goodsOfDeliveries = `-- name: GoodsOfDeliveries :many
-SELECT p.name, SUM(l.quantity_to_deliver)::text AS quantity, l.unit_price::text AS price, COALESCE(TRIM_SCALE(SUM(l.quantity_to_deliver * p.weight_kg)), 0)::text AS weight, s.currency
+SELECT p.name, SUM(l.quantity_to_deliver)::text AS quantity, u.price::text AS price, COALESCE(TRIM_SCALE(SUM(l.quantity_to_deliver * p.weight_kg)), 0)::text AS weight, s.currency
 FROM delivery_order_lines l JOIN delivery_orders o ON o.id = l.delivery_order_id JOIN sales_orders s ON s.id = o.sales_order_id JOIN products p ON p.id = l.product_id
-WHERE o.id = ANY($1::bigint[]) AND o.company_id = $2 GROUP BY p.id, p.name, l.unit_price, s.currency ORDER BY p.name, l.unit_price
+JOIN sales_order_lines i ON i.id = l.sales_order_line_id CROSS JOIN LATERAL (SELECT ROUND((i.quantity * i.unit_price - i.discount_amount) / i.quantity, 2) AS price) u
+WHERE o.id = ANY($1::bigint[]) AND o.company_id = $2 GROUP BY p.id, p.name, u.price, s.currency ORDER BY p.name, u.price
 `
 
 type GoodsOfDeliveriesParams struct {
@@ -989,7 +1122,8 @@ type GoodsOfDeliveriesRow struct {
 	Currency string `json:"currency"`
 }
 
-// With the price that the customer pays for each and what they weigh together, or nothing if the product has no weight.
+// With the price that the customer pays for each after the discount of the line, in whole cents, and what they weigh together,
+// or nothing if the product has no weight.
 func (q *Queries) GoodsOfDeliveries(ctx context.Context, arg GoodsOfDeliveriesParams) ([]GoodsOfDeliveriesRow, error) {
 	rows, err := q.db.Query(ctx, goodsOfDeliveries, arg.Ids, arg.CompanyID)
 	if err != nil {
@@ -1062,7 +1196,7 @@ func (q *Queries) LoadDocumentsToBook(ctx context.Context, arg LoadDocumentsToBo
 }
 
 const loadToBook = `-- name: LoadToBook :one
-SELECT l.load_number, l.origin_warehouse_id, v.state FROM loads l JOIN v_loads v ON v.id = l.id WHERE l.id = $1 AND l.company_id = $2
+SELECT l.load_number, l.origin_warehouse_id, v.state::text AS state FROM loads l JOIN v_loads v ON v.id = l.id WHERE l.id = $1 AND l.company_id = $2
 `
 
 type LoadToBookParams struct {
@@ -1071,9 +1205,9 @@ type LoadToBookParams struct {
 }
 
 type LoadToBookRow struct {
-	LoadNumber        string      `json:"load_number"`
-	OriginWarehouseID int64       `json:"origin_warehouse_id"`
-	State             interface{} `json:"state"`
+	LoadNumber        string `json:"load_number"`
+	OriginWarehouseID int64  `json:"origin_warehouse_id"`
+	State             string `json:"state"`
 }
 
 // After LockLoadToBook, or the state is that from before the lock.
@@ -1282,6 +1416,23 @@ func (q *Queries) NumberBookedDocuments(ctx context.Context, arg NumberBookedDoc
 	return err
 }
 
+const openBookedDocuments = `-- name: OpenBookedDocuments :execrows
+UPDATE carrier_booking_documents SET open = TRUE WHERE booking_id = $1 AND company_id = $2
+`
+
+type OpenBookedDocumentsParams struct {
+	BookingID int64 `json:"booking_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) OpenBookedDocuments(ctx context.Context, arg OpenBookedDocumentsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, openBookedDocuments, arg.BookingID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const pickupAnswered = `-- name: PickupAnswered :exec
 UPDATE carrier_bookings SET pickup = $1, pickup_number = CASE WHEN $2::text = '' THEN pickup_number ELSE $2 END, pickup_trouble = $3, updated_at = NOW() WHERE id = $4 AND company_id = $5 AND pickup = $6
 `
@@ -1304,6 +1455,21 @@ func (q *Queries) PickupAnswered(ctx context.Context, arg PickupAnsweredParams) 
 		arg.CompanyID,
 		arg.Was,
 	)
+	return err
+}
+
+const provenParcels = `-- name: ProvenParcels :exec
+UPDATE carrier_bookings SET proven = $1 WHERE id = $2 AND company_id = $3
+`
+
+type ProvenParcelsParams struct {
+	Proven    bool  `json:"proven"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ProvenParcels(ctx context.Context, arg ProvenParcelsParams) error {
+	_, err := q.db.Exec(ctx, provenParcels, arg.Proven, arg.ID, arg.CompanyID)
 	return err
 }
 
@@ -1401,15 +1567,16 @@ func (q *Queries) SetPickup(ctx context.Context, arg SetPickupParams) error {
 
 const tidyBookings = `-- name: TidyBookings :exec
 WITH old AS (
-    UPDATE carrier_bookings SET asked = asked - 'receiver', tidied_at = NOW()
-    WHERE id IN (SELECT o.id FROM carrier_bookings o WHERE o.tidied_at IS NULL AND o.updated_at < NOW() - INTERVAL '90 days' AND (o.state IN ('REFUSED', 'CANCELLED') OR o.standing IN ('DELIVERED', 'RETURNED') OR o.booked_at < NOW() - INTERVAL '180 days') AND o.pickup NOT IN ('CANCELLING', 'ASKING') LIMIT 1000) RETURNING id
+    UPDATE carrier_bookings SET asked = asked - 'receiver', trouble = '', pickup_trouble = '', tidied_at = NOW()
+    WHERE id IN (SELECT o.id FROM carrier_bookings o WHERE o.tidied_at IS NULL AND o.updated_at < NOW() - INTERVAL '90 days' AND (o.state IN ('REFUSED', 'CANCELLED', 'UNCLEAR') OR o.standing IN ('DELIVERED', 'RETURNED') OR o.booked_at < NOW() - INTERVAL '180 days') AND o.pickup NOT IN ('CANCELLING', 'ASKING') LIMIT 1000) RETURNING id
 ), papers AS (
     DELETE FROM carrier_papers p USING old WHERE p.booking_id = old.id
 )
 UPDATE carrier_news n SET signed_by = '' FROM old WHERE n.booking_id = old.id AND n.signed_by <> ''
 `
 
-// Who gets them goes with the papers, 90 days after it is over.
+// Who gets them goes with the papers and with what the carrier has said about an error, which can quote them, 90 days after it
+// is over, or after nobody has said what became of it.
 func (q *Queries) TidyBookings(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, tidyBookings)
 	return err

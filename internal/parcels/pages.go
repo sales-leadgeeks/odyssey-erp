@@ -65,6 +65,12 @@ func (p *Pages) MountRoutes(r chi.Router) {
 	press("missing", "Dicatat; dapat dipesan lagi / Noted; it can be booked again", func(r *http.Request, by distribution.Actor, load, id int64) error {
 		return p.service.Settle(r.Context(), by, load, id, "")
 	})
+	press("take-up", "Dipakai / It is used", func(r *http.Request, by distribution.Actor, load, id int64) error {
+		return p.service.TakeUp(r.Context(), by, load, id)
+	})
+	press("settled", "Dicatat / Noted", func(r *http.Request, by distribution.Actor, load, id int64) error {
+		return p.service.DealtWith(r.Context(), by, load, id)
+	})
 	press("pickup", "Penjemputan diminta dalam semenit / A pickup is asked for within a minute", func(r *http.Request, by distribution.Actor, load, id int64) error {
 		return p.service.Fetch(r.Context(), by, load, id, r.PostForm)
 	})
@@ -99,6 +105,14 @@ func (r Row) Open() bool { return r.State != Refused && r.State != Cancelled }
 // CanCancel, and the others below, say which buttons there are.
 func (r Row) CanCancel() bool {
 	return (r.State == Waiting || r.State == Booked) && r.Standing != Delivered && r.Pickup != Asking && r.Pickup != Unclear
+}
+
+// CanCorrect says whether the number may be that of other parcels.
+func (r Row) CanCorrect() bool { return r.State == Booked && !r.Proven }
+
+// TurnedUp says whether the carrier has it although somebody has said that it does not.
+func (r Row) TurnedUp() bool {
+	return r.State == Refused && r.MissingAt.Valid && r.TrackingNumber != ""
 }
 
 // CanFetch says whether nobody comes for the parcels yet.

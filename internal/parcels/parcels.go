@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -491,52 +492,150 @@ func (s *Service) Cancel(ctx context.Context, by distribution.Actor, loadID, id 
 		if b.Pickup == Asking || b.Pickup == Unclear {
 			return invalid("Penjemputannya belum jelas; katakan dulu apa yang diketahui tentangnya", "It is not clear whether somebody comes to fetch them; say first what is known of that")
 		}
-		if err := q.NumberBookedDocuments(ctx, sqlc.NumberBookedDocumentsParams{TrackingNumber: "", BookingID: id, CompanyID: by.CompanyID}); err != nil {
-			return err
-		}
-		if err := q.FreeBookedDocuments(ctx, sqlc.FreeBookedDocumentsParams{BookingID: id, CompanyID: by.CompanyID}); err != nil {
-			return err
-		}
-		return q.CancelBooking(ctx, sqlc.CancelBookingParams{Reason: reason, ID: id, CompanyID: by.CompanyID})
+		return drop(ctx, q, b, reason, "")
 	})
 }
 
 var waybill = regexp.MustCompile(`^\d{10}$`)
 
+// lacks is said of what a carrier does not have.
+func lacks() string {
+	return say("Ekspedisi tidak memilikinya", "The carrier does not have it")
+}
+
+// oneNumber turns the error of a number that another booking has into words.
+func oneNumber(err error) error {
+	var problem *pgconn.PgError
+	if errors.As(err, &problem) && problem.ConstraintName == "carrier_bookings_number" {
+		return invalid("Nomor resi ini milik pemesanan lain", "This tracking number is that of another booking")
+	}
+	return err
+}
+
 // Settle says what somebody has found out at the carrier about a booking without an answer: its number, or, if number is
-// empty, that the carrier does not have it.
+// empty, that the carrier does not have it. A number that turned out to be that of other parcels can be corrected.
 func (s *Service) Settle(ctx context.Context, by distribution.Actor, loadID, id int64, number string) error {
 	number = strings.ReplaceAll(strings.TrimSpace(number), " ", "")
 	if number != "" && !waybill.MatchString(number) {
 		return invalid("Nomor resi DHL Express punya sepuluh angka", "A tracking number of DHL Express has ten digits")
 	}
 	action := map[bool]string{true: "booking_missing", false: "booking_found"}[number == ""]
-	return s.change(ctx, by, loadID, id, action, number, func(q *sqlc.Queries, b sqlc.CarrierBooking) error {
+	return oneNumber(s.change(ctx, by, loadID, id, action, number, func(q *sqlc.Queries, b sqlc.CarrierBooking) error {
+		if number != "" && b.State == Booked && !b.Proven {
+			return correct(ctx, q, b, number)
+		}
 		if b.State != Unclear {
 			return errMovedOn
 		}
 		if number != "" {
-			return found(ctx, q, b, number)
+			return found(ctx, q, b, number, false)
 		}
 		if err := q.FreeBookedDocuments(ctx, sqlc.FreeBookedDocumentsParams{BookingID: id, CompanyID: by.CompanyID}); err != nil {
 			return err
 		}
-		return q.CarrierRefused(ctx, sqlc.CarrierRefusedParams{Trouble: say("Ekspedisi tidak memilikinya", "The carrier does not have it"), ID: id, CompanyID: by.CompanyID})
+		return q.CarrierLacks(ctx, sqlc.CarrierLacksParams{Trouble: lacks(), ID: id, CompanyID: by.CompanyID})
+	}))
+}
+
+func correct(ctx context.Context, q *sqlc.Queries, b sqlc.CarrierBooking, number string) error {
+	if err := q.CorrectBookingNumber(ctx, sqlc.CorrectBookingNumberParams{TrackingNumber: number, ID: b.ID, CompanyID: b.CompanyID}); err != nil {
+		return err
+	}
+	if err := q.CorrectNumberOfDeliveries(ctx, sqlc.CorrectNumberOfDeliveriesParams{TrackingNumber: number, BookingID: b.ID, CompanyID: b.CompanyID, Was: b.TrackingNumber}); err != nil {
+		return err
+	}
+	return q.NumberBookedDocuments(ctx, sqlc.NumberBookedDocumentsParams{TrackingNumber: number, BookingID: b.ID, CompanyID: b.CompanyID})
+}
+
+// TakeUp uses a booking that somebody had called missing and that the carrier has after all.
+func (s *Service) TakeUp(ctx context.Context, by distribution.Actor, loadID, id int64) error {
+	err := s.change(ctx, by, loadID, id, "booking_found", "", func(q *sqlc.Queries, b sqlc.CarrierBooking) error {
+		if b.State != Refused || !b.MissingAt.Valid || b.TrackingNumber == "" {
+			return errMovedOn
+		}
+		many, err := q.OpenBookedDocuments(ctx, sqlc.OpenBookedDocumentsParams{BookingID: id, CompanyID: by.CompanyID})
+		if err != nil {
+			return err
+		}
+		if why, err := hindrance(ctx, q, b, distribution.LoadPlanned); err != nil {
+			return err
+		} else if why != "" || many == 0 {
+			return errMovedOn
+		}
+		var asked connectors.CarrierBooking
+		if err := json.Unmarshal(b.Asked, &asked); err != nil {
+			return err
+		}
+		if asked.Pickup {
+			b.Pickup = Waiting
+		}
+		return found(ctx, q, b, b.TrackingNumber, true)
+	})
+	var problem *pgconn.PgError
+	if errors.As(err, &problem) && problem.ConstraintName == "carrier_booking_documents_once" {
+		return invalid("Barangnya sudah dipesan lagi; batalkan dulu pemesanan itu", "The goods were booked again; cancel that booking first")
+	}
+	return oneNumber(err)
+}
+
+// DealtWith notes that somebody has cleared up at the carrier what TakeUp is not to use.
+func (s *Service) DealtWith(ctx context.Context, by distribution.Actor, loadID, id int64) error {
+	return s.change(ctx, by, loadID, id, "booking_settled", "", func(q *sqlc.Queries, b sqlc.CarrierBooking) error {
+		if b.State != Refused || !b.MissingAt.Valid || b.TrackingNumber == "" {
+			return errMovedOn
+		}
+		return q.BookingDealtWith(ctx, sqlc.BookingDealtWithParams{ID: id, CompanyID: by.CompanyID})
 	})
 }
 
-// found notes the number of a booking whose answer never came. Its label was in that answer.
-func found(ctx context.Context, q *sqlc.Queries, b sqlc.CarrierBooking, number string) error {
+// found notes the number of a booking whose answer never came. Its label was in that answer. proven says that the carrier has
+// named our reference with it.
+func found(ctx context.Context, q *sqlc.Queries, b sqlc.CarrierBooking, number string, proven bool) error {
 	pickup, trouble := b.Pickup, ""
 	if pickup == Asking || pickup == Waiting {
 		pickup, trouble = Unclear, say("Jawaban ekspedisi tidak sampai", "The answer of the carrier did not arrive")
 	}
-	if _, err := q.CarrierBooked(ctx, sqlc.CarrierBookedParams{TrackingNumber: number, Pickup: pickup, PickupTrouble: trouble, ID: b.ID, CompanyID: b.CompanyID}); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := q.CarrierBooked(ctx, sqlc.CarrierBookedParams{TrackingNumber: number, Proven: proven, Pickup: pickup, PickupTrouble: trouble, ID: b.ID, CompanyID: b.CompanyID}); errors.Is(err, pgx.ErrNoRows) {
 		return errMovedOn
 	} else if err != nil {
 		return err
 	}
 	return q.NumberBookedDocuments(ctx, sqlc.NumberBookedDocumentsParams{TrackingNumber: number, BookingID: b.ID, CompanyID: b.CompanyID})
+}
+
+// hindrance says why the goods of a booking are not to go any more, or nothing. The load is locked and in one of the states.
+func hindrance(ctx context.Context, q *sqlc.Queries, b sqlc.CarrierBooking, states ...string) (string, error) {
+	load, err := locked(ctx, q, b.CompanyID, b.LoadID)
+	if err != nil {
+		return "", err
+	}
+	if !slices.Contains(states, load.State) {
+		return say("Muatan %s tidak menunggu ekspedisi lagi", "Load %s does not wait for a carrier any more", load.LoadNumber), nil
+	}
+	documents, err := q.DocumentsOfBooking(ctx, sqlc.DocumentsOfBookingParams{BookingID: b.ID, CompanyID: b.CompanyID})
+	if err != nil {
+		return "", err
+	}
+	for _, d := range documents {
+		if d.State != distribution.DocumentWaiting && (d.State != distribution.DocumentOnWay || !slices.Contains(states, distribution.LoadInTransit)) {
+			return say("%s tidak menunggu pengiriman lagi", "%s does not wait to be sent any more", d.Number), nil
+		}
+	}
+	if len(documents) == 0 {
+		return say("Tidak ada barang lagi untuk pemesanan ini", "There are no goods for this booking any more"), nil
+	}
+	return "", nil
+}
+
+// drop takes a booking back that the carrier takes no goods for.
+func drop(ctx context.Context, q *sqlc.Queries, b sqlc.CarrierBooking, reason, trouble string) error {
+	if err := q.NumberBookedDocuments(ctx, sqlc.NumberBookedDocumentsParams{BookingID: b.ID, CompanyID: b.CompanyID}); err != nil {
+		return err
+	}
+	if err := q.FreeBookedDocuments(ctx, sqlc.FreeBookedDocumentsParams{BookingID: b.ID, CompanyID: b.CompanyID}); err != nil {
+		return err
+	}
+	return q.CancelBooking(ctx, sqlc.CancelBookingParams{Reason: reason, Trouble: trouble, ID: b.ID, CompanyID: b.CompanyID})
 }
 
 // Fetch has somebody come for parcels that are booked and that nobody comes for yet.
@@ -595,7 +694,7 @@ func (s *Service) SettlePickup(ctx context.Context, by distribution.Actor, loadI
 		}
 		to := sqlc.SetPickupParams{Pickup: Booked, PickupNumber: number, ID: id, CompanyID: by.CompanyID}
 		if number == "" {
-			to.Pickup, to.Trouble = Refused, say("Ekspedisi tidak memilikinya", "The carrier does not have it")
+			to.Pickup, to.Trouble = Refused, lacks()
 		}
 		return q.SetPickup(ctx, to)
 	})

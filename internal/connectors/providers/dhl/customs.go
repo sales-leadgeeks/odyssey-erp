@@ -19,9 +19,10 @@ func declaration(b connectors.CarrierBooking) (object, json.Number, error) {
 		if err != nil {
 			return nil, "", fmt.Errorf("%w: dhl: price of %s: %w", connectors.ErrRefused, good.Name, err)
 		}
+		price = price.Round(2) // so that the lines come to what is declared
 		pieces, _ := fx.ParseDecimal(fmt.Sprint(good.Pieces))
 		total = total.Add(price.Mul(pieces))
-		line := object{"number": i + 1, "description": good.Name, "price": good.Price, "quantity": object{"value": good.Pieces, "unitOfMeasurement": "PCS"},
+		line := object{"number": i + 1, "description": good.Name, "price": json.Number(price.String()), "quantity": object{"value": good.Pieces, "unitOfMeasurement": "PCS"},
 			"manufacturerCountry": b.Origin, "exportReasonType": "permanent", "weight": object{"netValue": good.Weight, "grossValue": good.Weight}}
 		if good.Code != "" {
 			line["commodityCodes"] = []object{{"typeCode": "outbound", "value": good.Code}}

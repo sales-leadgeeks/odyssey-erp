@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -170,13 +171,46 @@ func undone(err error) bool {
 	return errors.Is(err, connectors.ErrNothingSent) || errors.As(err, &busy)
 }
 
+// stillWanted looks, right before the carrier is asked, whether the goods of a booking still wait: a delivery may have been
+// cancelled meanwhile. do gets the reason why not, or nothing, and claims the booking. It is false if there is nothing to ask,
+// also because somebody else does.
+func (r *run) stillWanted(ctx context.Context, id int64, do func(q *sqlc.Queries, tx pgx.Tx, b sqlc.CarrierBooking, why string) error, states ...string) (still bool, err error) {
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := r.queries.WithTx(tx)
+		b, err := q.Booking(ctx, sqlc.BookingParams{ID: id, CompanyID: r.company})
+		if err != nil {
+			return err
+		}
+		why, err := hindrance(ctx, q, b, states...) // locks the load, and then the booking is as it is
+		if err != nil {
+			return err
+		}
+		if b, err = q.BookingToChange(ctx, sqlc.BookingToChangeParams{ID: id, CompanyID: r.company}); err != nil {
+			return err
+		}
+		still = why == ""
+		return do(q, tx, b, why)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return still && err == nil, err
+}
+
 // book asks the carrier to take parcels. What came of it is stored even if the program is told to stop meanwhile.
 func (r *run) book(ctx context.Context, id int64) error {
-	b, err := r.queries.AskCarrier(ctx, sqlc.AskCarrierParams{ID: id, CompanyID: r.company})
-	if errors.Is(err, pgx.ErrNoRows) { // cancelled, or somebody else asks
-		return nil
-	}
-	if err != nil {
+	var b sqlc.CarrierBooking
+	still, err := r.stillWanted(ctx, id, func(q *sqlc.Queries, tx pgx.Tx, was sqlc.CarrierBooking, why string) (err error) {
+		if why != "" {
+			if was.State != Waiting {
+				return pgx.ErrNoRows
+			}
+			return errors.Join(drop(ctx, q, was, why, why), record(ctx, tx, r.by(), was.LoadID, "booking_cancelled", was.Reference, why))
+		}
+		b, err = q.AskCarrier(ctx, sqlc.AskCarrierParams{ID: id, CompanyID: r.company})
+		return err
+	}, distribution.LoadPlanned)
+	if err != nil || !still {
 		return err
 	}
 	ctx = context.WithoutCancel(ctx)
@@ -195,11 +229,11 @@ func (r *run) book(ctx context.Context, id int64) error {
 			q, trouble := r.queries.WithTx(tx), shared.CleanText(err.Error(), 600)
 			return errors.Join(q.CarrierRefused(ctx, sqlc.CarrierRefusedParams{Trouble: trouble, ID: id, CompanyID: r.company}),
 				q.FreeBookedDocuments(ctx, sqlc.FreeBookedDocumentsParams{BookingID: id, CompanyID: r.company}),
-				record(ctx, tx, r.by(), b.LoadID, "booking_refused", b.Reference, trouble))
+				record(ctx, tx, r.by(), b.LoadID, "booking_refused", b.Reference, "")) // the history is kept, and the words may quote the receiver
 		})
 	}
 	r.logger.WarnContext(ctx, "a carrier did not answer a booking", slog.Int64("booking_id", id)) // what it says may name the receiver
-	return errors.Join(r.queries.CarrierUnclear(ctx, sqlc.CarrierUnclearParams{Trouble: noAnswer + "\n" + shared.CleanText(err.Error(), 500), ID: id, CompanyID: r.company}), down{err})
+	return errors.Join(r.queries.CarrierUnclear(ctx, sqlc.CarrierUnclearParams{Trouble: noAnswer + "\n" + shared.CleanText(err.Error(), 500), ID: id, CompanyID: r.company}), down{errors.New(noAnswer)})
 }
 
 func (r *run) booked(ctx context.Context, b sqlc.CarrierBooking, asked connectors.CarrierBooking, answer connectors.CarrierAnswer) error {
@@ -218,7 +252,7 @@ func (r *run) booked(ctx context.Context, b sqlc.CarrierBooking, asked connector
 	}
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		q := r.queries.WithTx(tx)
-		if _, err := q.CarrierBooked(ctx, sqlc.CarrierBookedParams{TrackingNumber: answer.Number, Price: answer.Price, Currency: shared.CleanText(answer.Currency, 3), Pickup: pickup, PickupNumber: shared.CleanText(answer.Pickup, 40), PickupTrouble: trouble, ID: b.ID, CompanyID: r.company}); err != nil {
+		if _, err := q.CarrierBooked(ctx, sqlc.CarrierBookedParams{TrackingNumber: answer.Number, Proven: true, Price: answer.Price, Currency: shared.CleanText(answer.Currency, 3), Pickup: pickup, PickupNumber: shared.CleanText(answer.Pickup, 40), PickupTrouble: trouble, ID: b.ID, CompanyID: r.company}); err != nil {
 			return fmt.Errorf("store %s: %w", answer.Number, err)
 		}
 		for _, paper := range answer.Papers {
@@ -251,15 +285,33 @@ func (r *run) find(ctx context.Context, id int64) error {
 		return r.later(ctx, b, nil)
 	}
 	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if err := found(ctx, r.queries.WithTx(tx), b, number); err != nil {
+		q := r.queries.WithTx(tx)
+		if b.State == Refused { // somebody has said that the carrier does not have it
+			if _, err := q.CarrierHasItAfterAll(ctx, sqlc.CarrierHasItAfterAllParams{TrackingNumber: number, Trouble: afterAll(number), ID: id, CompanyID: r.company}); err != nil {
+				return err
+			}
+			return record(ctx, tx, r.by(), b.LoadID, "booking_turned_up", b.Reference, number)
+		}
+		if err := found(ctx, q, b, number, true); err != nil {
 			return err
 		}
 		return record(ctx, tx, r.by(), b.LoadID, "booking_found", b.Reference, number)
 	})
-	if errors.Is(err, errMovedOn) { // somebody was faster
+	if errors.Is(err, errMovedOn) || errors.Is(err, pgx.ErrNoRows) { // somebody was faster
 		return nil
 	}
+	if err = oneNumber(err); err != nil {
+		var taken *shared.ValidationError
+		if errors.As(err, &taken) {
+			b.Trouble = number + ": " + taken.Error()
+			return r.later(ctx, b, nil)
+		}
+	}
 	return err
+}
+
+func afterAll(number string) string {
+	return say("Ekspedisi ternyata memilikinya, dengan nomor %s. Jika barangnya sudah dipesan lagi, ada dua kiriman dan mungkin dua kurir: pakai satu, dan batalkan yang lain pada ekspedisi", "The carrier has it after all, with the number %s. If the goods were booked again, there are two shipments and maybe two couriers: use one, and cancel the other at the carrier", number)
 }
 
 // later looks again some time later. A refusal is about this booking only, anything else about the carrier.
@@ -276,11 +328,15 @@ func (r *run) later(ctx context.Context, b sqlc.CarrierBooking, cause error) err
 }
 
 func (r *run) fetch(ctx context.Context, id int64) error {
-	b, err := r.queries.AskForPickup(ctx, sqlc.AskForPickupParams{ID: id, CompanyID: r.company})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	var b sqlc.CarrierBooking
+	still, err := r.stillWanted(ctx, id, func(q *sqlc.Queries, _ pgx.Tx, was sqlc.CarrierBooking, why string) (err error) {
+		if why != "" {
+			return q.PickupAnswered(ctx, sqlc.PickupAnsweredParams{Pickup: Cancelled, Trouble: why, ID: id, CompanyID: r.company, Was: Waiting})
+		}
+		b, err = q.AskForPickup(ctx, sqlc.AskForPickupParams{ID: id, CompanyID: r.company})
+		return err
+	}, distribution.LoadPlanned, distribution.LoadInTransit)
+	if err != nil || !still {
 		return err
 	}
 	ctx = context.WithoutCancel(ctx)
@@ -301,7 +357,7 @@ func (r *run) fetch(ctx context.Context, id int64) error {
 		return r.queries.PickupAnswered(ctx, to)
 	}
 	to.Pickup, to.Trouble = Unclear, noAnswer+"\n"+shared.CleanText(err.Error(), 500)
-	return errors.Join(r.queries.PickupAnswered(ctx, to), down{err})
+	return errors.Join(r.queries.PickupAnswered(ctx, to), down{errors.New(noAnswer)})
 }
 
 // doNotFetch tells the carrier that nobody is to come. That can be said twice, so it is said until there is an answer.
@@ -336,9 +392,9 @@ const (
 )
 
 // standing works out how it goes, from everything that has happened and in whatever order it became known: the first arrival or
-// return decides, and without one the last thing that happened. What arrives after a return is back at the sender. Of
-// several parcels all have to get there, and the last one says when.
-func standing(news []sqlc.NewsOfBookingRow, pieces, arrived int) (string, time.Time) {
+// return decides, and without one the last thing that happened. What arrives after a return is back at the sender. all says that
+// every parcel has got there; the last one says when.
+func standing(news []sqlc.NewsOfBookingRow, all bool) (string, time.Time) {
 	how, at := "", time.Time{}
 	last := time.Time{}
 	for _, one := range news {
@@ -351,7 +407,7 @@ func standing(news []sqlc.NewsOfBookingRow, pieces, arrived int) (string, time.T
 		switch {
 		case one.Code == codeReturned:
 			return Returned, at
-		case one.Code == codeArrived && arrived >= pieces:
+		case one.Code == codeArrived && all:
 			return Delivered, last
 		case slices.Contains(problems, one.Code):
 			how = Failed
@@ -360,6 +416,12 @@ func standing(news []sqlc.NewsOfBookingRow, pieces, arrived int) (string, time.T
 		}
 	}
 	return how, at
+}
+
+// complete says whether an arrival is that of all parcels. The carrier has to say it of each one that was booked and that it
+// lists. A booking of one parcel needs no list.
+func complete(track connectors.CarrierTrack, booked int) bool {
+	return booked == 1 && track.Pieces <= 1 || track.Arrived >= max(booked, track.Pieces)
 }
 
 func (r *run) track(ctx context.Context, id int64) error {
@@ -371,9 +433,33 @@ func (r *run) track(ctx context.Context, id int64) error {
 	if err != nil {
 		return r.later(ctx, b, err)
 	}
+	var asked connectors.CarrierBooking
+	if err := json.Unmarshal(b.Asked, &asked); err != nil {
+		return err
+	}
+	booked := 0
+	for _, p := range asked.Parcels {
+		booked += p.Count
+	}
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		q := r.queries.WithTx(tx)
-		if _, err := q.BookingToChange(ctx, sqlc.BookingToChangeParams{ID: id, CompanyID: r.company}); err != nil {
+		now, err := q.BookingToChange(ctx, sqlc.BookingToChangeParams{ID: id, CompanyID: r.company})
+		if err != nil || now.TrackingNumber != b.TrackingNumber { // corrected meanwhile
+			return err
+		}
+		trouble := ""
+		if named := len(track.References) > 0; named {
+			if !slices.ContainsFunc(track.References, func(one string) bool { return strings.EqualFold(one, b.Reference) }) {
+				if err := q.ForeignParcels(ctx, sqlc.ForeignParcelsParams{ID: id, CompanyID: r.company}); err != nil {
+					return err
+				}
+				return q.LookAgain(ctx, sqlc.LookAgainParams{Trouble: say("Nomor %s milik paket lain: ekspedisi menyebut referensi lain. Tidak ada yang dicatat pada muatan; perbaiki nomornya", "The number %s is that of other parcels: the carrier names another reference. Nothing is recorded on the load; correct the number", b.TrackingNumber), ID: id, CompanyID: r.company})
+			}
+			b.Proven = true
+		} else if !b.Proven && len(track.News) > 0 {
+			trouble = say("Ekspedisi tidak menyebut referensi untuk nomor ini, jadi kedatangannya tidak dicatat sendiri; catat pada muatan", "The carrier names no reference for this number, so an arrival is not recorded by itself; record it on the load")
+		}
+		if err := q.ProvenParcels(ctx, sqlc.ProvenParcelsParams{Proven: b.Proven, ID: id, CompanyID: r.company}); err != nil {
 			return err
 		}
 		for _, one := range track.News {
@@ -385,12 +471,12 @@ func (r *run) track(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
-		if how, at := standing(news, track.Pieces, track.Arrived); how != "" {
-			if err := q.BookingStands(ctx, sqlc.BookingStandsParams{Standing: how, StandingAt: stamp(at), Pieces: int32(track.Pieces), PiecesArrived: int32(track.Arrived), ID: id, CompanyID: r.company}); err != nil {
+		if how, at := standing(news, complete(track, booked)); how != "" {
+			if err := q.BookingStands(ctx, sqlc.BookingStandsParams{Standing: how, StandingAt: stamp(at), Pieces: int32(max(booked, track.Pieces)), PiecesArrived: int32(track.Arrived), ID: id, CompanyID: r.company}); err != nil {
 				return err
 			}
 		}
-		return q.LookAgain(ctx, sqlc.LookAgainParams{ID: id, CompanyID: r.company})
+		return q.LookAgain(ctx, sqlc.LookAgainParams{Trouble: trouble, ID: id, CompanyID: r.company})
 	})
 }
 

@@ -101,7 +101,7 @@ func TestCustomsAreToldOfWhatGoesAbroad(t *testing.T) {
 	a, conn, got := open(t, http.StatusCreated, `{"shipmentTrackingNumber":"1234567890"}`)
 	b := booking()
 	b.Product, b.Receiver.Country, b.Terms, b.Currency, b.Origin, b.Invoice = "P", "SG", "DDP", "USD", "ID", "SJ-7"
-	b.Goods = []connectors.CarrierGood{{Name: "Kaos", Code: "6109.10", Pieces: 3, Price: "4.10", Weight: "0.6"}, {Name: "Topi", Pieces: 1, Price: "2.05", Weight: "0.1"}}
+	b.Goods = []connectors.CarrierGood{{Name: "Kaos", Code: "6109.10", Pieces: 3, Price: "4.104", Weight: "0.6"}, {Name: "Topi", Pieces: 1, Price: "2.05", Weight: "0.1"}}
 	_, err := a.Book(t.Context(), conn, b)
 	require.NoError(t, err)
 	content := (*got)[0].body["content"].(object)
@@ -205,11 +205,12 @@ func TestWhatHasHappenedToAShipment(t *testing.T) {
 	a, conn, got := open(t, 200, `{"shipments":[{"shipmentTrackingNumber":"1234567890","events":[
 		{"date":"2026-05-05","time":"10:00:00","typeCode":"PU","description":"Shipment picked up","serviceArea":[{"code":"JKT","description":"Jakarta-ID"}]},
 		{"date":"2026-05-06","time":"11:00:00","GMTOffset":"+08:00","typeCode":"ok","description":"Delivered","signedBy":"Budi"},{"date":"","time":"","typeCode":"??"}],
-		"pieces":[{"events":[{"typeCode":"PU"},{"typeCode":"OK"}]},{"events":[{"typeCode":"PU"}]}]}]}`)
+		"pieces":[{"events":[{"typeCode":"PU"},{"typeCode":"OK"}]},{"events":[{"typeCode":"PU"}]},{"events":[]}],"shipperReferences":[{"value":"LD-1-7","typeCode":"CU"}]}]}`)
 	track, err := a.Track(t.Context(), conn, "1234567890")
 	require.NoError(t, err)
 	require.Equal(t, "GET /mydhlapi/shipments/1234567890/tracking?levelOfDetail=all", (*got)[0].method+" "+(*got)[0].path+"?"+(*got)[0].query)
-	require.Equal(t, []int{2, 1}, []int{track.Pieces, track.Arrived})
+	require.Equal(t, []int{3, 1}, []int{track.Pieces, track.Arrived}, "nothing is known of one")
+	require.Equal(t, []string{"LD-1-7"}, track.References)
 	require.Len(t, track.News, 2)
 	require.Equal(t, "PU Shipment picked up Jakarta-ID", track.News[0].Code+" "+track.News[0].Said+" "+track.News[0].Place)
 	require.True(t, track.News[0].At.Equal(time.Date(2026, 5, 5, 10, 0, 0, 0, shared.BusinessLocation)))

@@ -415,10 +415,10 @@ func (a *Adapter) Track(ctx context.Context, conn *connectors.Connection, number
 			}
 			track.News = append(track.News, news)
 		}
+		for _, reference := range one.References {
+			track.References = append(track.References, shared.CleanText(strings.TrimSpace(reference.Value), 100))
+		}
 		for _, piece := range one.Pieces {
-			if len(piece.Events) == 0 {
-				continue
-			}
 			track.Pieces++
 			if slices.ContainsFunc(piece.Events, func(e event) bool { return strings.EqualFold(e.Code, arrived) }) {
 				track.Arrived++

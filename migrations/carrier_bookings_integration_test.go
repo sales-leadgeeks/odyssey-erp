@@ -3,6 +3,7 @@
 package migrations
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,11 @@ func TestParcelsKeepTheReleaseFromGoingBack000299(t *testing.T) {
 			require.NoError(t, undone)
 		}
 		return err
+	}
+	for _, way := range []string{".up.sql", ".down.sql"} { // it waits for no lock for ever, also not for those of the tables that the new ones refer to
+		text, err := os.ReadFile(name + way)
+		require.NoError(t, err)
+		require.Regexp(t, `(?s)^(--[^\n]*\n)+SET lock_timeout = '5s';\n.*\nRESET lock_timeout;\n$`, string(text), way)
 	}
 	company := id(`INSERT INTO companies(code,name) VALUES('CB299','x') RETURNING id`)
 	user := id(`INSERT INTO users(email,password_hash) VALUES('cb299@example.test','x') RETURNING id`)

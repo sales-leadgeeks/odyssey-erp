@@ -1,11 +1,11 @@
 -- Parcels that a carrier is asked to carry through its interface: for documents of a load that go to one place.
 --
--- New tables. load_documents gets a column, without being rewritten; it is locked (ACCESS EXCLUSIVE) for a moment. After
+-- New tables. load_documents gets a column, without being rewritten; it is locked (ACCESS EXCLUSIVE). companies, carriers,
+-- connector_connections, loads and users are locked against changes while the new tables refer to them. After
 -- 5 seconds of waiting the migration gives up and has changed nothing; run "migrate force" with the version before and then
 -- the migration again.
 SET lock_timeout = '5s';
 ALTER TABLE load_documents ADD COLUMN tracking_number TEXT NOT NULL DEFAULT ''; -- of its own parcels, in the place of that of the load
-RESET lock_timeout;
 
 -- What a company lets a connection to a carrier do. Both switches are off until somebody turns them on.
 CREATE TABLE carrier_settings (
@@ -39,6 +39,8 @@ CREATE TABLE carrier_bookings (
     asked_at        TIMESTAMPTZ,
     booked_at       TIMESTAMPTZ,
     tracking_number TEXT NOT NULL DEFAULT '',
+    proven          BOOLEAN NOT NULL DEFAULT TRUE, -- that the number is that of these parcels; not until the carrier names our reference, if somebody has entered it
+    missing_at      TIMESTAMPTZ, -- somebody has said that the carrier does not have it. It is looked for nevertheless, for a week.
     price           NUMERIC(18,2) CHECK (price >= 0), -- as the carrier estimates it. It is in no ledger.
     currency        TEXT NOT NULL DEFAULT '',
     trouble         TEXT NOT NULL DEFAULT '',
@@ -51,7 +53,7 @@ CREATE TABLE carrier_bookings (
     standing_at     TIMESTAMPTZ,
     recorded_at     TIMESTAMPTZ, -- the standing_at that is on the load
     record_after    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    pieces          INTEGER NOT NULL DEFAULT 0, -- of which the carrier tells one by one
+    pieces          INTEGER NOT NULL DEFAULT 0, -- that there are
     pieces_arrived  INTEGER NOT NULL DEFAULT 0,
     next_look_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     created_by      BIGINT NOT NULL REFERENCES users(id),
@@ -68,6 +70,8 @@ SELECT keep_numbers_finite('carrier_bookings');
 CREATE INDEX carrier_bookings_load ON carrier_bookings (load_id, id);
 CREATE INDEX carrier_bookings_connection ON carrier_bookings (connection_id, id DESC);
 CREATE INDEX carrier_bookings_tracking ON carrier_bookings (connection_id, tracking_number) WHERE tracking_number <> '';
+-- A number is that of one booking. Carriers use them again after a long time.
+CREATE UNIQUE INDEX carrier_bookings_number ON carrier_bookings (connection_id, tracking_number) WHERE state = 'BOOKED' AND tidied_at IS NULL;
 CREATE INDEX carrier_bookings_company ON carrier_bookings (company_id, id DESC);
 
 -- What the parcels are for. open says that nobody else can book the document.
@@ -103,3 +107,4 @@ CREATE TABLE carrier_news (
     PRIMARY KEY (booking_id, happened_at, code, place),
     FOREIGN KEY (company_id, booking_id) REFERENCES carrier_bookings(company_id, id) ON DELETE CASCADE
 );
+RESET lock_timeout;

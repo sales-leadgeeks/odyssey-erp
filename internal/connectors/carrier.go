@@ -108,10 +108,12 @@ type CarrierNews struct {
 	SignedBy          string
 }
 
-// CarrierTrack is all of it. Pieces is how many parcels the carrier tells of one by one, and Arrived how many of them got there.
+// CarrierTrack is all of it. Pieces is how many parcels the carrier lists, and Arrived of how many of them it says that they got
+// there. References are those of the sender, if it names them.
 type CarrierTrack struct {
 	News            []CarrierNews
 	Pieces, Arrived int
+	References      []string
 }
 
 // Carriage is the connection to one carrier. Its errors name no secret.

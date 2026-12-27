@@ -33,7 +33,10 @@ asks DHL, and the page shows the number and the label.
 
 - Each delivery order leaves with the number of its own parcels. A load whose booking has no answer yet does not leave.
 - What is booked stays on the load, and the load with its carrier. Cancel the booking first.
-- To another country, DHL makes the invoice for customs from the lines and prices of the sales orders. That needs whole pieces,
+- Right before DHL is asked, the program looks whether the goods still wait. If a delivery was cancelled meanwhile, the booking is
+  cancelled with that reason, and no courier comes.
+- To another country, DHL makes the invoice for customs from the lines of the sales orders, with the
+  price after the discount of the line, in whole cents. That needs whole pieces,
   one currency and the net weight of each product. Transfers and samples go through the site of DHL; enter their number on the
   load.
 
@@ -51,6 +54,14 @@ For a booking that is not clear, the program asks DHL for a week whether it know
 proves nothing. Look for the reference on MyDHL+: either enter the number that you find there, with the label from there, or say
 that DHL does not have it. The same holds for a courier that was asked for.
 
+A number belongs to one booking. One that somebody has entered counts only when DHL names our reference with it. If DHL names
+another reference, nothing is recorded, the load says so, and the number can be corrected. If it names none, what happens is
+shown, and somebody records the arrival.
+
+Whoever says that DHL does not have a booking can be too early. So it is looked for until the week is over. If it turns up, the
+load and the page of the connection say so: there may be two shipments and two couriers. Either use the first one, after the
+second was cancelled, or settle it with DHL and say that.
+
 ## A courier, and cancelling
 
 A courier is asked for with the booking or later, and can be cancelled with a reason. DHL has no way to cancel a shipment: an
@@ -61,7 +72,8 @@ nevertheless, the load says so. If it refuses to send the courier away, the page
 
 | What DHL says | On the load |
 | --- | --- |
-| Delivered (`OK`), all parcels of the booking | The delivery is complete, with the time of DHL, by the system user. Not earlier than the load has left |
+| Delivered (`OK`), for as many parcels as were booked and as DHL lists | The delivery is complete, with the time of DHL, by the system user. Not earlier than the load has left |
+| Delivered, for fewer; or without a list, for a booking of several parcels | Only the history, with how many got there. Somebody records the arrival |
 | Not at home, wrong address, held, refused and similar | "Did not get there" with the words of DHL; the load is under "Did not get there" in the list until it arrives |
 | On its way back (`RT`) | The same. When the goods are here, somebody records that they came back |
 | Anything else | Only the history of the parcels |
@@ -75,12 +87,14 @@ DHL can also send notices to the address on the page of the connection, signed o
 ## The price
 
 What DHL answers as price is an estimate. It is shown to those who may see [freight](freight.md) and is in no ledger. Once the load
-has left, a link fills it into a new freight charge, which somebody saves, corrects by the bill, and posts.
+has left, a link fills it into a new freight charge, which somebody saves, corrects by the bill, and posts. The link goes once the
+load has a charge that names the tracking number.
 
 ## Personal data
 
 A booking has the name, address and phone of who gets the parcels, and its label as well. Both are deleted 90 days after it is over,
-with the name of who signed. The number and what happened stay.
+with the name of who signed and what DHL has said about an error, which may quote them. That holds for bookings that nobody has
+cleared up as well. The history of the load has no words of DHL about an error. The number and what happened stay.
 
 ## What it does not do
 
@@ -98,6 +112,7 @@ With `"test": true`, look at each of these once, and note the day in the
 - a courier who is asked for and cancelled;
 - the codes of what happens: the ones that count as a problem are in `internal/parcels/worker.go`, from a program of others
   (`shipit` 1.2.0);
+- whether DHL lists every parcel of a shipment with what happened to it, and names our reference (`shipperReferences`);
 - whether times come with their zone. Without one they are taken for Jakarta time;
 - the signature of notices, if you want them: DHL's description of its notices could not be read.
 

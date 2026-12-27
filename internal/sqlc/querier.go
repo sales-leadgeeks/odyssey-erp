@@ -125,6 +125,7 @@ type Querier interface {
 	// those included that are not posted yet.
 	BilledGoods(ctx context.Context, arg BilledGoodsParams) ([]BilledGoodsRow, error)
 	Booking(ctx context.Context, arg BookingParams) (CarrierBooking, error)
+	BookingDealtWith(ctx context.Context, arg BookingDealtWithParams) error
 	BookingNotRecorded(ctx context.Context, arg BookingNotRecordedParams) error
 	BookingPaper(ctx context.Context, arg BookingPaperParams) (BookingPaperRow, error)
 	BookingRecorded(ctx context.Context, arg BookingRecordedParams) error
@@ -150,6 +151,9 @@ type Querier interface {
 	// Nobody wants to pay it any more, or the bank, which has it, did not (sent). Waits for whoever is confirming that it did.
 	CancelTreasuryPaymentBatch(ctx context.Context, arg CancelTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error)
 	CarrierBooked(ctx context.Context, arg CarrierBookedParams) (int64, error)
+	CarrierHasItAfterAll(ctx context.Context, arg CarrierHasItAfterAllParams) (int64, error)
+	// Somebody says so, and may be wrong: it is looked for as before.
+	CarrierLacks(ctx context.Context, arg CarrierLacksParams) error
 	CarrierNotAsked(ctx context.Context, arg CarrierNotAskedParams) error
 	// The connection with which a load can be booked.
 	CarrierOfLoad(ctx context.Context, arg CarrierOfLoadParams) (CarrierOfLoadRow, error)
@@ -273,6 +277,10 @@ type Querier interface {
 	CopyForecastAdjustments(ctx context.Context, arg CopyForecastAdjustmentsParams) error
 	// The lines of an entry are those of its repetition from now on.
 	CopyLinesToJournalRepeat(ctx context.Context, arg CopyLinesToJournalRepeatParams) (int64, error)
+	// What was known of the wrong one goes with it.
+	CorrectBookingNumber(ctx context.Context, arg CorrectBookingNumberParams) error
+	// Of those that have left with the wrong one.
+	CorrectNumberOfDeliveries(ctx context.Context, arg CorrectNumberOfDeliveriesParams) error
 	// Whoever only corrects the expiry date has not counted anything.
 	CountLot(ctx context.Context, arg CountLotParams) error
 	// CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
@@ -465,6 +473,8 @@ type Querier interface {
 	// The state of a scenario that nobody has been told about yet.
 	ForecastToWarnOf(ctx context.Context, arg ForecastToWarnOfParams) (ForecastToWarnOfRow, error)
 	ForecastWarned(ctx context.Context, arg ForecastWarnedParams) error
+	// The number is that of other parcels: nothing that happens to them is kept here.
+	ForeignParcels(ctx context.Context, arg ForeignParcelsParams) error
 	ForgetForecastPaymentRows(ctx context.Context, arg ForgetForecastPaymentRowsParams) error
 	// Of runs that are older than five weeks the last one of each week stays for two years, to compare it with what came.
 	ForgetForecastRuns(ctx context.Context, arg ForgetForecastRunsParams) error
@@ -672,7 +682,8 @@ type Querier interface {
 	GiveUpCommand(ctx context.Context, arg GiveUpCommandParams) (GiveUpCommandRow, error)
 	// Those that a run which is given up has not come to, or was in the middle of.
 	GiveUpReportDeliveries(ctx context.Context, arg GiveUpReportDeliveriesParams) (int64, error)
-	// With the price that the customer pays for each and what they weigh together, or nothing if the product has no weight.
+	// With the price that the customer pays for each after the discount of the line, in whole cents, and what they weigh together,
+	// or nothing if the product has no weight.
 	GoodsOfDeliveries(ctx context.Context, arg GoodsOfDeliveriesParams) ([]GoodsOfDeliveriesRow, error)
 	// What an inspection is about, by names for people.
 	GoodsOfInspection(ctx context.Context, arg GoodsOfInspectionParams) (GoodsOfInspectionRow, error)
@@ -1311,6 +1322,7 @@ type Querier interface {
 	// Also those of shops of which nothing has arrived yet that can be read: somebody has to be told that.
 	OpenAllShopSettings(ctx context.Context) error
 	OpenBankFeed(ctx context.Context, arg OpenBankFeedParams) (int64, error)
+	OpenBookedDocuments(ctx context.Context, arg OpenBookedDocumentsParams) (int64, error)
 	// Quantity reserved on each line of the sales order by open delivery orders
 	// (DRAFT reserves too), excluding delivery order $2. Run after
 	// LockSalesOrderLines in the same READ COMMITTED transaction: lock first,
@@ -1399,6 +1411,7 @@ type Querier interface {
 	// or ordered and has not come. Drafts of orders without any price do not count: those of earlier
 	// releases never become an order.
 	ProductsToReorder(ctx context.Context, companyID int64) ([]ProductsToReorderRow, error)
+	ProvenParcels(ctx context.Context, arg ProvenParcelsParams) error
 	PublishScorecard(ctx context.Context, arg PublishScorecardParams) error
 	PurchaseRequestOfLine(ctx context.Context, arg PurchaseRequestOfLineParams) (PurchaseRequestOfLineRow, error)
 	// QMSUpdateCAPAStatus is a compare-and-set on the status the caller read:
@@ -1659,7 +1672,8 @@ type Querier interface {
 	TaxCodesForImport(ctx context.Context, codes []string) ([]string, error)
 	// Pages of a text. marked has the words of a search between marks, but lacks what looks like a tag.
 	TextOfVersion(ctx context.Context, arg TextOfVersionParams) ([]TextOfVersionRow, error)
-	// Who gets them goes with the papers, 90 days after it is over.
+	// Who gets them goes with the papers and with what the carrier has said about an error, which can quote them, 90 days after it
+	// is over, or after nobody has said what became of it.
 	TidyBookings(ctx context.Context) error
 	ToldAboutContract(ctx context.Context, arg ToldAboutContractParams) error
 	ToldAboutLots(ctx context.Context, ids []int64) error

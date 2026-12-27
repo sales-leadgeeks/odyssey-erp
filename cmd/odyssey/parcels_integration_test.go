@@ -37,7 +37,8 @@ type carrierStandIn struct {
 	mu        sync.Mutex
 	shipments map[string]object // by number, as they were asked for
 	events    map[string][]object
-	pickups   map[string]string // their state
+	pieces    map[string][]object // that are listed one by one
+	pickups   map[string]string   // their state
 	asked     []string
 	known     bool // whether tracking finds a shipment by its reference
 	// fault answers in the place of DHL; 0 loses the answer. after says that DHL has done it nevertheless.
@@ -84,7 +85,7 @@ func (c *carrierStandIn) answer(r *http.Request, path string) (int, object) {
 	_ = json.Unmarshal(text, &sent)
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	tracked := func(number string) object {
-		found := object{"shipmentTrackingNumber": number, "status": "Success", "shipperReferences": c.shipments[number]["customerReferences"], "events": c.events[number]}
+		found := object{"shipmentTrackingNumber": number, "status": "Success", "shipperReferences": c.shipments[number]["customerReferences"], "events": c.events[number], "pieces": c.pieces[number]}
 		return found
 	}
 	missing := object{"title": "Not found", "detail": "No data found"}
@@ -158,7 +159,7 @@ type parcelSuite struct {
 }
 
 func newParcelSuite(t *testing.T) *parcelSuite {
-	there := &carrierStandIn{shipments: map[string]object{}, events: map[string][]object{}, pickups: map[string]string{}, price: 125000.5}
+	there := &carrierStandIn{shipments: map[string]object{}, events: map[string][]object{}, pieces: map[string][]object{}, pickups: map[string]string{}, price: 125000.5}
 	server := httptest.NewUnstartedServer(there)
 	server.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
 	server.StartTLS()
@@ -354,6 +355,15 @@ func TestParcelsOfALoadToTheCustomer(t *testing.T) {
 	require.Equal(t, "BOOKED BOOKED MOVING", p.state(one))
 	require.Contains(t, p.fetch("watcher", loadAt(load)), "Shipment picked up")
 	p.dhl.happens(p.number(one), 2*time.Hour, "OK", "Delivered")
+	there := object{"events": []object{{"typeCode": "OK"}}}
+	for _, listed := range [][]object{nil, {there}, {there, {"events": []object{{"typeCode": "PU"}}}, {"events": []object{}}}} {
+		p.dhl.pieces[p.number(one)] = listed
+		p.run()
+		require.Equal(t, "BOOKED BOOKED MOVING", p.state(one), "one of three: %v", listed)
+		require.Equal(t, "IN_TRANSIT "+p.number(one), p.order(first))
+	}
+	require.Contains(t, p.fetch("watcher", loadAt(load)), "1/3")
+	p.dhl.pieces[p.number(one)] = []object{there, there, there}
 	p.run()
 	p.run()
 	require.Equal(t, "DELIVERED "+p.number(one), p.order(first))
@@ -461,6 +471,159 @@ func TestABookingWithoutAnAnswerIsNotMadeTwice(t *testing.T) {
 	require.EqualValues(t, 1, p.id(`SELECT COUNT(*) FROM carrier_bookings WHERE load_id=$1`, load))
 }
 
+// TestTheNumberOfOtherParcels: whoever enters a wrong number does not complete a delivery with the parcels of somebody else.
+func TestTheNumberOfOtherParcels(t *testing.T) {
+	p := newParcelSuite(t)
+	p.lets("book", "follow")
+	first := p.given(p.sold(p.shop, 1, p.milk))
+	p.book(first)
+	p.run()
+	other := p.last()
+	p.dhl.fault = func(what string) (int, bool, bool) { return 503, false, what == "POST /shipments" }
+	label := p.sold(p.shop, 1, p.milk)
+	load := p.given(label)
+	p.book(load)
+	p.run()
+	booking := p.last()
+	p.dhl.fault = nil
+	require.Equal(t, "UNCLEAR", p.state(booking))
+	require.Contains(t, p.press(load, booking, "found", "number", p.number(other)), "that of another booking")
+	require.Equal(t, "UNCLEAR", p.state(booking))
+
+	// One that somebody has made on the site of DHL.
+	const theirs, silent, ours = "5555555555", "6666666666", "7777777777"
+	reference := p.text(`SELECT reference FROM carrier_bookings WHERE id=$1`, booking)
+	refer := func(number string, references ...object) {
+		p.dhl.shipments[number] = object{"customerReferences": references}
+		p.dhl.happens(number, time.Hour, "OK", "Delivered")
+	}
+	refer(theirs, object{"value": "SALES-7", "typeCode": "CU"})
+	refer(silent)
+	refer(ours, object{"value": "SALES-7"}, object{"value": reference, "typeCode": "CU"})
+	require.Contains(t, p.press(load, booking, "found", "number", theirs), "Noted")
+	require.Contains(t, p.does("dispatcher", load, "dispatch"), "The load has left")
+	require.Equal(t, "IN_TRANSIT "+theirs, p.order(label))
+	p.run()
+	p.run()
+	require.Equal(t, "IN_TRANSIT "+theirs, p.order(label))
+	require.Equal(t, "BOOKED", p.state(booking))
+	page := p.fetch("loader", loadAt(load))
+	require.Contains(t, page, "is that of other parcels")
+	require.NotContains(t, page, "Bogor-ID", "what happens to them is nobody's business here")
+	require.Contains(t, p.see(p.boss, p.page), reference)
+
+	// DHL names no reference: that is shown, and people record it.
+	require.Contains(t, p.press(load, booking, "found", "number", silent), "Noted")
+	require.Equal(t, "IN_TRANSIT "+silent, p.order(label), "the customer looks for this one")
+	p.run()
+	require.Equal(t, "BOOKED DELIVERED", p.state(booking))
+	require.Equal(t, "IN_TRANSIT "+silent, p.order(label))
+	page = p.fetch("loader", loadAt(load))
+	require.Contains(t, page, "names no reference")
+	require.Contains(t, page, "Bogor-ID")
+
+	require.Contains(t, p.press(load, booking, "found", "number", ours), "Noted")
+	p.run()
+	require.Equal(t, "DELIVERED "+ours, p.order(label))
+	require.NotContains(t, p.fetch("loader", loadAt(load)), "Correct the tracking number")
+}
+
+// TestGoodsThatAreCancelledAreNotBooked: between the form and the worker.
+func TestGoodsThatAreCancelledAreNotBooked(t *testing.T) {
+	p := newParcelSuite(t)
+	p.lets("book")
+	stop := func(label string) {
+		t.Helper()
+		_, number, _ := strings.Cut(label, " ")
+		order := p.id(`SELECT id FROM delivery_orders WHERE company_id=$1 AND doc_number=$2`, p.company, number)
+		p.seller.tell(fmt.Sprintf("/delivery/orders/%d/cancel", order), url.Values{"cancellation_reason": {"pelanggan mundur"}})
+		require.Contains(t, p.order(label), "CANCELLED")
+	}
+	gone, stays := p.sold(p.shop, 1, p.milk), p.sold(p.shop, 1, p.milk)
+	load := p.given(gone, stays)
+	p.book(load, "pickup", "on")
+	booking := p.last()
+	stop(gone)
+	p.run()
+	require.Equal(t, "CANCELLED CANCELLED", p.state(booking))
+	require.Zero(t, p.dhl.count("POST /shipments"))
+	_, number, _ := strings.Cut(gone, " ")
+	page := p.fetch("loader", loadAt(load))
+	require.Contains(t, page, number+" does not wait to be sent any more")
+	require.Contains(t, page, "Booking cancelled")
+	require.Contains(t, page, "/parcels/new?stop=1", "the other one can still go")
+	p.book(load)
+	p.run()
+	booking = p.last()
+	require.Equal(t, "BOOKED", p.state(booking))
+
+	// Nor does a courier come for them.
+	p.press(load, booking, "pickup", "ready", tomorrow("10:00"), "close", "15:00")
+	stop(stays)
+	p.run()
+	require.Equal(t, "BOOKED CANCELLED", p.state(booking))
+	require.Zero(t, p.dhl.count("POST /pickups"))
+}
+
+// TestWhatTheCarrierDidNotHaveTurnsUp: somebody has looked too early. Then there are two shipments, and somebody has to know.
+func TestWhatTheCarrierDidNotHaveTurnsUp(t *testing.T) {
+	p := newParcelSuite(t)
+	p.lets("book")
+	lost := func() (load, booking int64) {
+		t.Helper()
+		p.dhl.known = false
+		p.dhl.fault = func(what string) (int, bool, bool) { return 0, true, what == "POST /shipments" }
+		load = p.given(p.sold(p.shop, 1, p.milk))
+		p.book(load, "pickup", "on")
+		booking = p.last()
+		p.run()
+		p.dhl.fault = nil
+		require.Contains(t, p.press(load, booking, "missing"), "can be booked again")
+		p.run()
+		require.Equal(t, "REFUSED", p.state(booking))
+		return load, booking
+	}
+	load, booking := lost()
+	p.book(load)
+	p.run()
+	again := p.last()
+	require.Equal(t, "BOOKED", p.state(again))
+	p.dhl.known = true
+	p.run()
+	require.Equal(t, "REFUSED", p.state(booking))
+	page := p.fetch("loader", loadAt(load))
+	require.Contains(t, page, "there are two shipments and maybe two couriers")
+	require.Contains(t, page, p.number(booking))
+	require.Contains(t, p.see(p.boss, p.page), p.text(`SELECT reference FROM carrier_bookings WHERE id=$1`, booking))
+	asked := p.dhl.count("GET /tracking")
+	p.run()
+	require.Equal(t, asked, p.dhl.count("GET /tracking"), "it is found")
+
+	// Use the first, once the second is out of the way.
+	require.Contains(t, p.press(load, booking, "take-up"), "were booked again")
+	p.press(load, again, "cancel", "reason", "dua kiriman")
+	require.Contains(t, p.press(load, booking, "take-up"), "It is used")
+	require.Equal(t, "BOOKED UNCLEAR", p.state(booking), "and its courier has to be looked up")
+	require.Equal(t, p.number(booking), p.text(`SELECT tracking_number FROM load_documents WHERE load_id=$1`, load))
+
+	// Or keep the second, and settle the first there.
+	load, booking = lost()
+	p.dhl.known = true
+	p.lets() // it is looked for also with the switches off
+	p.run()
+	require.Contains(t, p.press(load, booking, "settled"), "Noted")
+	require.NotContains(t, p.fetch("loader", loadAt(load)), "two shipments")
+	require.NotContains(t, p.see(p.boss, p.page), p.text(`SELECT reference FROM carrier_bookings WHERE id=$1`, booking))
+
+	// After a week nobody looks any more.
+	p.lets("book")
+	_, booking = lost()
+	p.exec(`UPDATE carrier_bookings SET asked_at=NOW()-INTERVAL '8 days',missing_at=NOW()-INTERVAL '8 days' WHERE id=$1`, booking)
+	asked = p.dhl.count("GET /tracking")
+	p.run()
+	require.Equal(t, asked, p.dhl.count("GET /tracking"))
+}
+
 // TestWhatTheCarrierRefusesOrDoesNotHear: a refusal frees the goods, and an outage only delays.
 func TestWhatTheCarrierRefusesOrDoesNotHear(t *testing.T) {
 	p := newParcelSuite(t)
@@ -472,6 +635,7 @@ func TestWhatTheCarrierRefusesOrDoesNotHear(t *testing.T) {
 	require.Equal(t, "REFUSED", p.state(p.last()))
 	page := p.fetch("loader", loadAt(load))
 	require.Contains(t, page, "DHL answered 422: Bad request; we do not want that")
+	require.Zero(t, p.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND meta::text LIKE '%do not want%'`, p.company), "the history stays, and DHL may quote the receiver")
 	require.Contains(t, page, fmt.Sprintf("/parcels/new?stop=1&amp;again=%d", p.last()))
 	p.dhl.fault = nil
 
@@ -687,6 +851,7 @@ func TestParcelsAbroadAndTheirPrice(t *testing.T) {
 	p.lets("book")
 	p.exec(`UPDATE customers SET country='SG',postal_code='049213',city='Singapore' WHERE id=$1`, p.shop)
 	load := p.given(p.sold(p.shop, 2, p.milk))
+	p.exec(`UPDATE sales_order_lines SET quantity=3,unit_price=10,discount_percent=33.33,discount_amount=10 WHERE sales_order_id=(SELECT MAX(sales_order_id) FROM delivery_orders WHERE company_id=$1)`, p.company)
 	require.Contains(t, p.book(load, "net_0", ""), "fill in the net weight")
 	require.Contains(t, p.book(load, "origin", "Indonesia"), "country where the goods were made")
 	require.Contains(t, p.book(load, "hs_0", "0401.20"), "asked within a minute")
@@ -700,6 +865,7 @@ func TestParcelsAbroadAndTheirPrice(t *testing.T) {
 
 	require.NotContains(t, p.fetch("payer", loadAt(load)), "Write down as a freight charge", "a charge is for a load that has left")
 	require.Contains(t, p.does("dispatcher", load, "dispatch"), "The load has left")
+	require.Equal(t, "6.67 13.34", fmt.Sprint(line["price"], " ", content["declaredValue"]), "what the customer pays, and the lines come to what is declared")
 	require.Zero(t, p.id(`SELECT COUNT(*) FROM freight_charges WHERE company_id=$1`, p.company))
 	page := p.fetch("payer", loadAt(load))
 	at := strings.Index(page, "/logistics/freight/new?") // the first one is that with the price
@@ -710,6 +876,10 @@ func TestParcelsAbroadAndTheirPrice(t *testing.T) {
 	require.Equal(t, "BILL EXPENSE 125000.50 IDR DHL "+p.number(p.last()), strings.Join([]string{form.Get("source"), form.Get("purpose"), form.Get("amount"), form.Get("currency"), form.Get("notes")}, " "))
 	p.people["payer"].tell("/logistics/freight/new", form)
 	require.Equal(t, "CALCULATED 125000.50 "+fmt.Sprint(load), p.text(`SELECT status||' '||ROUND(freight_total,2)||' '||load_id FROM freight_charges WHERE company_id=$1`, p.company))
+
+	require.NotContains(t, p.fetch("payer", loadAt(load)), "Write down as a freight charge", "it is written down")
+	p.exec(`UPDATE freight_charges SET status='CANCELLED' WHERE company_id=$1`, p.company)
+	require.Contains(t, p.fetch("payer", loadAt(load)), "Write down as a freight charge")
 
 	require.Contains(t, p.lets("book"), "Saved")
 	load = p.given(p.moved("MILK", "1"))
@@ -756,6 +926,13 @@ func TestBookingsOfACompanyAreItsOwn(t *testing.T) {
 	require.NoError(t, p.worker.Run(t.Context()))
 	require.Zero(t, p.id(`SELECT COUNT(*) FROM carrier_bookings WHERE id=$1 AND asked ? 'receiver'`, booking))
 	require.Zero(t, p.id(`SELECT COUNT(*) FROM carrier_papers WHERE booking_id=$1`, booking))
+	for _, state := range []string{"REFUSED", "UNCLEAR"} { // DHL may have quoted them
+		load = p.given(p.sold(p.shop, 1, p.milk))
+		p.book(load)
+		p.exec(`UPDATE carrier_bookings SET state=$2,asked_at=NOW()-INTERVAL '91 days',updated_at=NOW()-INTERVAL '91 days',trouble='Toko Satu',pickup_trouble='Toko Satu' WHERE id=$1`, p.last(), state)
+		require.NoError(t, p.worker.Run(t.Context()))
+		require.NotContains(t, p.text(`SELECT b::text FROM carrier_bookings b WHERE id=$1`, p.last()), "Toko Satu", state)
+	}
 }
 
 // TestCarriersAreAskedByFullOnly: the other profiles have no page for it.

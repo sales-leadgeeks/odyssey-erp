@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
@@ -13,7 +14,7 @@ import (
 func TestHowItGoesWithParcels(t *testing.T) {
 	for name, tc := range map[string]struct {
 		codes           []string
-		pieces, arrived int
+		pieces, arrived int // of so many that were booked
 		how             string
 		at              int // which of them
 	}{
@@ -35,11 +36,21 @@ func TestHowItGoesWithParcels(t *testing.T) {
 			for i, code := range tc.codes {
 				news = append(news, sqlc.NewsOfBookingRow{Code: code, HappenedAt: stamp(start.Add(time.Duration(i) * time.Hour))})
 			}
-			how, at := standing(news, tc.pieces, tc.arrived)
+			how, at := standing(news, complete(connectors.CarrierTrack{Pieces: tc.pieces, Arrived: tc.arrived}, max(tc.pieces, 1)))
 			require.Equal(t, tc.how, how)
 			if how != "" {
 				require.Equal(t, start.Add(time.Duration(tc.at)*time.Hour), at)
 			}
 		})
+	}
+}
+
+// TestAllParcelsHaveToArrive, those as well of which the carrier says nothing.
+func TestAllParcelsHaveToArrive(t *testing.T) {
+	for _, tc := range []struct {
+		booked, listed, arrived int
+		all                     bool
+	}{{1, 0, 0, true}, {1, 1, 0, true}, {1, 2, 1, false}, {3, 0, 0, false}, {3, 1, 1, false}, {3, 3, 1, false}, {3, 3, 3, true}, {2, 3, 2, false}} {
+		require.Equal(t, tc.all, complete(connectors.CarrierTrack{Pieces: tc.listed, Arrived: tc.arrived}, tc.booked), "%+v", tc)
 	}
 }

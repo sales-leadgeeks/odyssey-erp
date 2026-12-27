@@ -1665,6 +1665,8 @@ type CarrierBooking struct {
 	AskedAt        pgtype.Timestamptz `json:"asked_at"`
 	BookedAt       pgtype.Timestamptz `json:"booked_at"`
 	TrackingNumber string             `json:"tracking_number"`
+	Proven         bool               `json:"proven"`
+	MissingAt      pgtype.Timestamptz `json:"missing_at"`
 	Price          pgtype.Numeric     `json:"price"`
 	Currency       string             `json:"currency"`
 	Trouble        string             `json:"trouble"`
