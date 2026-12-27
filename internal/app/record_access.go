@@ -59,6 +59,7 @@ var pathRecords = map[string]string{
 	"/accounting/budgets/{id}":                              ownedBy("accounts"),
 	"/accounting/coa/{id}":                                  ownedBy("accounts"),
 	"/accounting/fixed-assets/{id}":                         ownedBy("fixed_assets"),
+	"/accounting/journals/repeating/{id}":                   ownedBy("journal_repeats"),
 	"/accounting/periods/{id}":                              ownedBy("accounting_periods"),
 	"/accounting/report-schedules/{id}":                     ownedBy("report_schedules"),
 	"/accounting/revaluations/{id}":                         ownedBy("fx_revaluation_runs"),

@@ -35,7 +35,7 @@ var All = []Module{
 	{Key: "hr", Name: "Kepegawaian / Personnel", Note: "Karyawan, cuti, kehadiran, klaim biaya / Employees, leave, attendance, expense claims", Paths: []string{"/hr"},
 		Stops: `SELECT COUNT(*) FROM hr_expense_claims WHERE company_id=$1 AND (status='PENDING' OR status='APPROVED' AND payment_id IS NULL AND settled_at IS NULL)`, Stuck: "Masih ada klaim biaya yang belum diputuskan atau belum dibayar; selesaikan dahulu / Expense claims are not decided or not paid yet; settle them first"},
 	{Key: "payroll", Name: "Penggajian / Payroll", Note: "Gaji, THR dan slip / Salaries, holiday allowance and payslips", Paths: []string{"/payroll"}, Needs: []string{"hr"},
-		Stops: `SELECT COUNT(*) FROM payroll_runs r LEFT JOIN payroll_payment_batches b ON b.run_id=r.id WHERE r.company_id=$1 AND (r.status='APPROVAL' OR r.status='POSTED' AND b.status IN ('READY','EXPORTED'))`,
+		Stops: `SELECT COUNT(*) FROM payroll_runs r LEFT JOIN payroll_payment_batches b ON b.run_id=r.id WHERE r.company_id=$1 AND (r.status='APPROVAL' OR r.status='POSTED' AND b.status IN ('READY','EXPORTED') AND b.total_amount>0)`,
 		Stuck: "Masih ada penggajian yang menunggu persetujuan atau pembayaran; catat pembayarannya dahulu / Payroll still waits for approval or payment; record its payment first"},
 	{Key: "projects", Name: "Proyek / Projects", Note: "Tugas, tonggak dan jam kerja / Tasks, milestones and hours", Paths: []string{"/projects"}},
 	{Key: "mrp", Name: "Produksi / Production", Note: "Resep, perencanaan dan perintah produksi / Recipes, planning and production orders", Paths: []string{"/mrp"},
@@ -45,7 +45,8 @@ var All = []Module{
 		Stuck: "Masih ada barang yang ditahan atau pemeriksaan yang menunggu; selesaikan dahulu / Goods are still on hold, or inspections wait; settle them first"},
 	{Key: "cmms", Name: "Pemeliharaan / Maintenance", Note: "Aset, perintah kerja, sensor / Assets, work orders, sensors", Paths: []string{"/cmms"}},
 	{Key: "logistics", Name: "Pengangkutan / Transport", Note: "Kendaraan, perjalanan, muatan dan transfer antargudang / Vehicles, trips, loads and transfers between warehouses", Paths: []string{"/logistics", "/distribution"},
-		Stops: `SELECT (SELECT COUNT(*) FROM transfer_orders WHERE company_id=$1 AND status='IN_TRANSIT')+(SELECT COUNT(*) FROM v_loads WHERE company_id=$1 AND state='IN_TRANSIT')+(SELECT COUNT(*) FROM freight_charges WHERE company_id=$1 AND status='CALCULATED')`,
+		Stops: `SELECT (SELECT COUNT(*) FROM transfer_orders WHERE company_id=$1 AND status='IN_TRANSIT')+(SELECT COUNT(*) FROM v_loads WHERE company_id=$1 AND state='IN_TRANSIT')+(SELECT COUNT(*) FROM freight_charges c WHERE c.company_id=$1 AND (c.status='CALCULATED' OR c.status='POSTED' AND c.source<>'TRIP'
+			AND NOT EXISTS (SELECT 1 FROM ap_invoice_lines l JOIN ap_invoices i ON i.id=l.ap_invoice_id WHERE l.freight_charge_id=c.id AND i.status NOT IN ('VOID','DRAFT') AND l.quantity>0)))`,
 		Stuck: "Masih ada barang di jalan, atau biaya angkut yang belum selesai / Goods are still on their way, or freight charges are not settled"},
 	{Key: "documents", Name: "Dokumen / Documents", Note: "Pustaka, tinjauan, tanda tangan dan masa simpan / Library, reviews, signatures and retention; also the receipts of expense claims", Paths: []string{"/documents"}},
 }
