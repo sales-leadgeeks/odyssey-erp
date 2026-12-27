@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/scripts/seed/sample"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -1739,12 +1740,25 @@ func seedListingFixtures(ctx context.Context, pool *pgxpool.Pool) error {
 	var templateID int64
 	_ = pool.QueryRow(ctx, "SELECT id FROM board_pack_templates ORDER BY id LIMIT 1").Scan(&templateID)
 	if templateID != 0 && companyID != 0 {
-		if _, err := pool.Exec(ctx, `
+		var id int64
+		err := pool.QueryRow(ctx, `
 			INSERT INTO board_packs (company_id, period_id, template_id, variance_snapshot_id, status, generated_at, generated_by, page_count)
-			SELECT $1, $2, $3, NULLIF($4, 0), 'READY', NOW(), $5, 12
+			SELECT $1, $2, $3, NULLIF($4, 0), 'READY', NOW(), $5, 1
 			WHERE NOT EXISTS (
 				SELECT 1 FROM board_packs WHERE company_id = $1 AND period_id = $2 AND template_id = $3
-			)`, companyID, accountingPeriodID, templateID, varianceSnapshotID, adminID); err != nil {
+			) RETURNING id`, companyID, accountingPeriodID, templateID, varianceSnapshotID, adminID).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		content := sample.PDF("Paket laporan dewan / Board pack", "Buat paket dengan angka sebenarnya di /board-packs. / Make one with real figures at /board-packs.")
+		var path string
+		if err == nil {
+			path, err = sample.BoardPack(id, content)
+		}
+		if err == nil {
+			_, err = pool.Exec(ctx, `UPDATE board_packs SET file_path = $2, file_size = $3 WHERE id = $1`, id, path, len(content))
+		}
+		if err != nil {
 			return fmt.Errorf("board pack: %w", err)
 		}
 	}
