@@ -323,19 +323,20 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | Id | Title | Needs | Status |
 |---|---|---|---|
 | DI-1 (M) | Transfer orders post stock and ledger: dispatch into transit, receipt in parts, difference, cancel | D-14 | done (migration 000235) |
-| DI-2 (L) | Pages for planning, loads, routes, dispatch, transfers; a load knows its delivery orders and transfers; a load to an own warehouse arrives; goods of a sale are cost of sales, not a loss; cancel | DI-1, PL-1 | todo |
+| DI-2 (L) | Pages for planning, loads, routes, dispatch, transfers; a load knows its delivery orders and transfers; a load to an own warehouse arrives; goods of a sale are cost of sales, not a loss; cancel | DI-1, PL-1 | built (`local/distribution`, 000260 to 000262), in review |
 
 ### Documents, maintenance, quality, production
 | Id | Title | Needs | Status |
 |---|---|---|---|
 | QM-1 (M) | Holds that hold: a failed inspection planned on the page raises a hold that no gate reads, a hold on a receipt or a lot is not looked at as such, no page places a hold | | done (this commit, migration 000226, `TestHoldsKeepWhatTheyName`) |
 | QM-2 (M) | Notices of quality, maintenance, documents, production (assigned, due, late, alert) | | done (merge of 40cad3b and fad55e4, migration 000256, `internal/duties`, `cmd/odyssey/notices_integration_test.go`) |
-| QM-3 (L) | Inspections of goods in stock name a product and a lot; inspection plans with criteria on pages, asked for at receipt and at a step; decisions on goods (scrap, return, use as is) that move stock and release the hold; supplier status read by purchasing; S-41 | QM-1 | todo |
+| QM-3 (L) | Inspections of goods in stock name a product and a lot; inspection plans with criteria on pages, asked for at receipt and at a step; S-41 | QM-1 | doing (`local/notices`, `local/qm3-wip`) |
+| QM-3b (M) | Decisions on goods (scrap, return, use as is) that move stock and release the hold; status of a supplier read by purchasing. Until then goods are let go on the page of holds, and written off or returned by hand | QM-3 | todo; drafts in `local/qm3-wip` |
 | CM-1 (M) | Devices send readings and results with an API key (`/cmms/iot/readings` and `/qms/ate/results` need a session today) | | done (migrations 000231, 000232; `TestDevicesSendReadings`, `TestADeviceThatStartsAgain`) |
 | CM-2 (M) | Limits for each sensor, upper and lower, on a page; a reading raises its alert; history; old readings are pruned | CM-1, QM-2 | done (migration 000232; notices with QM-2) |
 | CM-3 (M) | Spare parts issued and returned move stock and post; the page shows their names; parts, assets and schedules can be changed; the scan of schedules does nothing without `CMMS_SYSTEM_USER_ID` | | done (migration 000230) |
 | DO-1 (M) | Text recognition behind `OCRExtractor` with a local engine, started by the upload, shown on the page, search in the text on the page | | done (this commit, migration 000264, `TestAScanIsReadAndFound`, `TestTheProgramsReadFiles`) |
-| DO-2 (L) | Live updates of a document: who is there, status, comments; several reviewers | QM-2 | todo |
+| DO-2 (L) | Live updates of a document: who is there, status, comments; several reviewers | QM-2 | begun (`local/do2-wip`, 000265 and 000271), paused |
 | MP-1 (L) | Decision gates that decide: several steps, separation of duties, evidence, retention, page of all policies; off by default | QM-1 | done (merged with this commit, migration 000240) |
 | MP-2 (L) | Cost of work and of steps done by suppliers in the cost of the product; `INSPECTING` has no way out; S-44 | | done (merged with this commit, migration 000241) |
 | MP-3 (S) | Planning on a timetable in the worker | QM-2 | done (merged with this commit, migration 000242) |
@@ -348,13 +349,13 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | CN-2 (S) | Q-25: paying from the portal | | done (this commit) |
 | CN-3 (M) | Q-24: modules publish their webhooks in the transaction, secrets under `APP_MASTER_KEY`, pages for keys and subscriptions | | done (this commit, migration 000252, `TestEveryEventIsAnnounced`, `TestOthersAreTold`) |
 | CN-4 (M) | S-48: notices of the identity provider, sign-on required with a way in for emergencies; S-39: a forgotten password by email | | done (this commit, migration 000255, `TestACompanySignsInWithItsProviderOnly`, `TestTheProviderSignsPeopleOut`, `TestAForgottenPassword`) |
-| CN-5 (M) | Messaging: phone and preferences of staff, check of the webhook by GET, templates, fallback when no connection exists | CN-1 | todo |
+| CN-5 (M) | Messaging: phone and preferences of staff, check of the webhook by GET, templates, fallback when no connection exists | CN-1 | begun (`local/messaging`, `local/cn5-wip`), paused |
 | CN-6 (L) | Carrier: booking, label, pickup, cancel, tracking into delivery orders, on DHL's documented contract | CN-1 | todo |
-| CN-7 (L) | Marketplace: switch per connection (off), replay of held events, cancel, refund, fulfilment, stock (L-01); a refused call counts as done today (`shopify/client.go:95`) | CN-1 | todo |
+| CN-7 (L) | Marketplace: switch per connection (off), replay of held events, cancel, refund, fulfilment, stock (L-01); a refused call counts as done today (`shopify/client.go:95`) | CN-1 | built (`local/market`, 000266 and 000267), in review |
 | CN-8 (S) | Remove what pretends: the OpenAI adapter logs and reports success; dead code in `cmd/odyssey/cli` | | done (this commit) |
 | RP-2 (M) | Exchange rates of a month and groups with their mapping on pages (F-51) | FA-4 | done (this commit, `TestAGroupIsSetUpOnItsPages`) |
 | RP-3 (M) | Role templates of newer modules, comparison of roles, conflicts of duties, export of reviews | | done (this commit, migration 000263, `TestDutiesThatCheckEachOther`, `TestRoleTemplates`, `TestReviewsOfEverybody`) |
-| RP-4 (L) | Reports: datasets, builder with CSV and XLSX, saved and scheduled with the file (Q-22), sales by customer and product, stock turnover and dead stock, lead time of suppliers; delivery to S3 (Q-05); widgets | CN-1 | todo |
+| RP-4 (L) | Reports: datasets, builder with CSV and XLSX, saved and scheduled with the file (Q-22), sales by customer and product, stock turnover and dead stock, lead time of suppliers; delivery to S3 (Q-05); widgets | CN-1 | built (`local/reports`, 000268 to 000270), in review |
 
 Asset transfers, warranty and capitalisation (A1 to A3 of the finance plan) have no row in the matrix: Phase 4.
 
@@ -364,9 +365,9 @@ From an inventory of both depth plans and the other plans against the code of `8
 | Id | Item | Acceptance | Depends on | Status |
 |---|---|---|---|---|
 | N-0 (S) | An installation without demonstration data: the first company, passwords that everybody knows, currency of a company | `bootstrap-admin` makes the first company; demonstration data only in development | | doing (`local/first-run`, in review) |
-| N-1 (L) | Master data from files: accounts, customers, suppliers, products, employees (`internal/masterdata/*/routes.go` has forms for single records only) | A preview names every bad row, all or nothing, a repeat changes nothing | N-0 | doing (`local/start`) |
-| N-9 (S) | A page that lists what is missing before the first posting | Links to each step, a line on the dashboard until all is there | N-0 | doing (`local/start`) |
-| N-2 (L) | Opening balances: trial balance, open invoices, stock, assets, leave (invoices post to revenue, stock to `adjustment.gain`, `CreateAsset` takes no earlier depreciation) | One page and one day; the parts agree with the ledger; touches neither revenue nor tax | N-1 | doing (`local/start`) |
+| N-1 (L) | Master data from files: accounts, customers, suppliers, products, employees (`internal/masterdata/*/routes.go` has forms for single records only) | A preview names every bad row, all or nothing, a repeat changes nothing | N-0 | begun (`local/start`, `local/n1-wip`), paused |
+| N-9 (S) | A page that lists what is missing before the first posting | Links to each step, a line on the dashboard until all is there | N-0 | todo, with N-1 |
+| N-2 (L) | Opening balances: trial balance, open invoices, stock, assets, leave (invoices post to revenue, stock to `adjustment.gain`, `CreateAsset` takes no earlier depreciation) | One page and one day; the parts agree with the ledger; touches neither revenue nor tax | N-1 | todo, with N-1 |
 | N-3 (L) | Down payments, both sides (`ar/service.go`, `ap/service.go` refuse a payment without an invoice) | Money before an invoice is a liability or an advance, used up by later invoices; VAT as the company says | | todo |
 | N-4 (M) | Files on invoices, orders and receipts (`documents.AddLink` has no caller) | Attach and open on the page of the document, with its rights | DO-1 | todo |
 | N-5 (S) | Logo of the company on printed documents | Upload on the page of the company | | todo |

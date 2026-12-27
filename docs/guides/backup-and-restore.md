@@ -124,7 +124,8 @@ the private key for as long as it takes, and what the list above says to keep in
    ```
 
 It refuses a database that is not the named one, that others are connected to, or that has tables, unless you say
-`--overwrite` (then it reads the dump to its end before it removes them); and directories that have files, always. The database comes back in one transaction or not at all. Then it
+`--overwrite` (then it reads the dump to its end before it removes them); and directories that have files, always. A restore that fails in the middle leaves an empty
+database. Then it
 compares, and ends with an error that names all that does not fit: the migration, the rows of every table, the owner, each
 document with its checksum, each board pack with its size, and whether `APP_MASTER_KEY` of the environment file opens the secrets.
 

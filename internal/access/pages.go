@@ -25,7 +25,7 @@ type Entry struct {
 
 // People lists the accounts the actor may see.
 func (s *Service) People(ctx context.Context, actor Actor) ([]Entry, error) {
-	rows, err := s.pool.Query(ctx, `SELECT u.id,u.email,u.name,u.is_active,u.mfa_enabled,`+global("u.id", "$4")+`,
+	rows, err := s.pool.Query(ctx, `SELECT u.id,u.email,u.name,u.is_active,u.mfa_enabled,`+hasGlobalRole+`$4)),
 			COALESCE((SELECT STRING_AGG(DISTINCT r.name,', ' ORDER BY r.name) FROM rbac_user_role_assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=u.id AND a.company_id=$1 AND `+lasting+`),''),
 			(SELECT MAX(created_at) FROM sessions s WHERE s.user_id=u.id)
 		FROM users u WHERE `+visible+`

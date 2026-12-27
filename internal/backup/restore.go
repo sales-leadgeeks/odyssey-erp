@@ -111,14 +111,16 @@ func (r Restore) Run(ctx context.Context, s *Store, say func(string, ...any)) er
 	}
 	begun := time.Now()
 	part, err := s.open(ctx, r.From+"/"+databaseObject, identities, func(from io.Reader) error {
-		// In one transaction: all of it or nothing. Whoever may connect as the owner needs no more rights than that.
-		return run(exec.CommandContext(ctx, "pg_restore", "--no-password", "--no-owner", "--no-privileges", "--exit-on-error", "--single-transaction", "--role="+owner, "--dbname="+r.Database), nil, from) // #nosec G204 -- names, not a shell
+		// Not in one transaction: the locks for all tables at once are more than a server has room for, and its other databases
+		// would be refused theirs, among them the one that people still work with. Whoever may connect as the owner needs no
+		// more rights than that.
+		return run(exec.CommandContext(ctx, "pg_restore", "--no-password", "--no-owner", "--no-privileges", "--exit-on-error", "--role="+owner, "--dbname="+r.Database), nil, from) // #nosec G204 -- names, not a shell
 	})
-	if err != nil {
-		return fmt.Errorf("restore the database: %w", err)
+	if err == nil && part != (Part{Size: m.Dump.Size, SHA256: m.Dump.SHA256}) {
+		err = errors.New("the dump is not the one that the manifest names")
 	}
-	if part != (Part{Size: m.Dump.Size, SHA256: m.Dump.SHA256}) {
-		return errors.New("the dump is not the one that the manifest names")
+	if err != nil { // half a database is none
+		return errors.Join(fmt.Errorf("restore the database: %w", err), r.clear(context.WithoutCancel(ctx), owner))
 	}
 	say("database restored in %.1f s", time.Since(begun).Seconds())
 	if withFiles {
@@ -196,6 +198,19 @@ func (r Restore) prepare(ctx context.Context, owner string) error {
 		return fmt.Errorf("%w: %s has %d tables. Restore into a new database, or say --overwrite to lose these", ErrNotEmpty, database, tables)
 	}
 	return empty(ctx, conn, owner)
+}
+
+// clear leaves nothing of a restore that failed.
+func (r Restore) clear(ctx context.Context, owner string) error {
+	conn, err := pgx.Connect(ctx, "")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if err := empty(ctx, conn, owner); err != nil {
+		return fmt.Errorf("a part of the backup is left in %s, remove it: %w", r.Database, err)
+	}
+	return nil
 }
 
 // empty drops all that a database holds. A few tables at a time: each takes locks until its transaction ends, and all at

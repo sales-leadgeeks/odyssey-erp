@@ -234,7 +234,7 @@ func (s *Service) find(ctx context.Context, db querier, actor Actor, userID int6
 			ARRAY(SELECT DISTINCT a.company_id FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND `+lasting+` ORDER BY 1),
 			ARRAY(SELECT company_id FROM `+belongs+` b ORDER BY 1),
 			EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id),
-			`+global("u.id", "$4")+`
+			`+hasGlobalRole+`$4))
 		FROM users u WHERE u.id=$5 AND `+visible, actor.CompanyID, actor.Organization, actor.companies(), s.globalRoles, userID).Scan(&p.ID, &p.Email, &p.Name, &p.Active, &p.Works, &p.Belongs, &p.Portal, &p.Global)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
@@ -242,6 +242,10 @@ func (s *Service) find(ctx context.Context, db querier, actor Actor, userID int6
 	p.Here = slices.Contains(p.Works, actor.CompanyID)
 	return p, err
 }
+
+// hasGlobalRole is the condition that user u has a role that works in every company. The parameter with the names of these roles
+// and two closing parentheses follow it.
+const hasGlobalRole = `EXISTS (SELECT 1 FROM user_roles g JOIN roles r ON r.id=g.role_id WHERE g.user_id=u.id AND LOWER(TRIM(r.name))=ANY(`
 
 // global is the condition that a user holds one of the roles that work in every
 // company.
@@ -744,7 +748,7 @@ func (s *Service) Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actor
 	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id<>$2 AND `+lasting+`)
 			OR EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id AND m.company_id<>$2 AND m.active)
 			OR EXISTS (SELECT 1 FROM hr_employees e WHERE e.user_id=u.id AND e.company_id<>$2 AND e.status='ACTIVE'),
-		`+global("u.id", "$3")+` FROM users u WHERE id=$1`, userID, companyID, s.globalRoles).Scan(&elsewhere, &operator)
+		`+hasGlobalRole+`$3)) FROM users u WHERE id=$1`, userID, companyID, s.globalRoles).Scan(&elsewhere, &operator)
 	if err != nil {
 		return left, err
 	}

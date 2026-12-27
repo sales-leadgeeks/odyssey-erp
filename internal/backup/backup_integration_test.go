@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -250,6 +251,16 @@ func TestABackupComesBack(t *testing.T) {
 	require.NoError(t, other.QueryRow(t.Context(), `SELECT COUNT(*) FROM pg_tables WHERE schemaname='public'`).Scan(&tables))
 	require.Zero(t, tables)
 	require.NoError(t, other.Close(t.Context()))
+
+	// A restore that fails after it has begun leaves nothing, and another can begin.
+	path := os.Getenv("PATH")
+	real, err := exec.LookPath("pg_restore")
+	require.NoError(t, err)
+	tools := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tools, "pg_restore"), []byte("#!/bin/sh\n"+real+" \"$@\" || exit\n[ \"$1\" = --version ] || { echo 'the connection was lost' >&2; exit 1; }\n"), 0o700)) // #nosec G306
+	t.Setenv("PATH", tools+":"+path)
+	require.ErrorContains(t, run(func(*Restore) {}), "the connection was lost")
+	t.Setenv("PATH", path)
 
 	i.said.Reset()
 	require.NoError(t, run(func(*Restore) {}), "%s", i.said)
