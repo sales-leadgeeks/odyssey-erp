@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
-	pgxmock "github.com/pashagolub/pgxmock/v4"
+	pgxmock "github.com/pashagolub/pgxmock/v5"
 )
 
 func TestGetRejectsIncompleteMappingKeyBeforeDatabase(t *testing.T) {
@@ -30,11 +31,11 @@ func TestGetNormalizesModuleAndMapsRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	repo := &repository{db: db}
+	repo, now := &repository{db: db}, time.Now() // the columns are never empty
 	db.ExpectQuery("company_id NULLS LAST LIMIT 1\\) m JOIN accounts a ON a.id=m.account_id AND a.is_active").
 		WithArgs("SALES", "invoice", int64(7)).
 		WillReturnRows(pgxmock.NewRows([]string{"module", "key", "account_id", "created_at", "updated_at"}).
-			AddRow("SALES", "invoice", int64(12), nil, nil))
+			AddRow("SALES", "invoice", int64(12), now, now))
 	mapping, err := repo.Get(context.Background(), 7, "sales", "invoice")
 	if err != nil || mapping.Module != "SALES" || mapping.AccountID != 12 {
 		t.Fatalf("Get() = %#v, %v", mapping, err)

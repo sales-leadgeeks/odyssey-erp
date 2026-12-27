@@ -63,6 +63,9 @@ func newInstallation(t *testing.T) *installation {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = i.conn.Close(t.Context()) })
 
+	// The demonstration data has a board pack in a directory of its own.
+	_, err = i.conn.Exec(t.Context(), `UPDATE board_packs SET file_path=NULL`)
+	require.NoError(t, err)
 	key, err := age.GenerateX25519Identity()
 	require.NoError(t, err)
 	i.identity = filepath.Join(t.TempDir(), "key.txt")
