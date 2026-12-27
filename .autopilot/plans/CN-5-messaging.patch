@@ -1,0 +1,2150 @@
+diff --git a/internal/connectors/http_webhook.go b/internal/connectors/http_webhook.go
+index 9238baf..0a09e9b 100644
+--- a/internal/connectors/http_webhook.go
++++ b/internal/connectors/http_webhook.go
+@@ -29,6 +29,26 @@ func NewWebhookHandler(processor *InboxProcessor) *WebhookHandler {
+ func (h *WebhookHandler) MountRoutes(r chi.Router) {
+ 	// The route includes the companyID and connectionID to map the request directly to a tenant connection.
+ 	r.Post("/{companyID}/{connectionID}", h.handleWebhook)
++	r.Get("/{companyID}/{connectionID}", h.checkAddress)
++}
++
++// checkAddress answers a provider that asks whether an address is ours, as WhatsApp does before it sends anything there.
++func (h *WebhookHandler) checkAddress(w http.ResponseWriter, r *http.Request) {
++	company, connection := number(r, "companyID"), number(r, "connectionID")
++	answer, err := h.processor.CheckAddress(r.Context(), connection, company, r.URL.Query())
++	switch {
++	case errors.Is(err, ErrConnectionNotFound):
++		http.Error(w, "not found", http.StatusNotFound)
++	case errors.Is(err, ErrInvalidSignature):
++		http.Error(w, "not verified", http.StatusForbidden)
++	case err != nil:
++		h.processor.logger.Error("check of a webhook address failed", slog.Int64("connection_id", connection), slog.Any("error", err))
++		http.Error(w, "not verified", http.StatusInternalServerError)
++	default:
++		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
++		w.Header().Set("X-Content-Type-Options", "nosniff")
++		_, _ = io.WriteString(w, answer)
++	}
+ }
+ 
+ func (h *WebhookHandler) handleWebhook(w http.ResponseWriter, r *http.Request) {
+diff --git a/internal/connectors/inbox_processor.go b/internal/connectors/inbox_processor.go
+index 36e3db8..d4f3cc2 100644
+--- a/internal/connectors/inbox_processor.go
++++ b/internal/connectors/inbox_processor.go
+@@ -6,6 +6,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"net/url"
+ 	"strings"
+ 
+ 	"github.com/jackc/pgx/v5"
+@@ -56,6 +57,9 @@ func (p *InboxProcessor) ProcessWebhook(ctx context.Context, connectionID int64,
+ 	}
+ 
+ 	raw := payload
++	if discreet, ok := adapter.(Discreet); ok {
++		raw = discreet.WithoutPeople(payload)
++	}
+ 	if !json.Valid(raw) { // a sign-out at an identity provider is a form
+ 		raw, _ = json.Marshal(strings.ToValidUTF8(string(payload), "\uFFFD"))
+ 	}
+@@ -83,6 +87,35 @@ func (p *InboxProcessor) ProcessWebhook(ctx context.Context, connectionID int64,
+ 	return nil
+ }
+ 
++// CheckAddress answers a provider that asks whether an address is ours, and notes that it has asked.
++func (p *InboxProcessor) CheckAddress(ctx context.Context, connectionID, companyID int64, query url.Values) (string, error) {
++	conn, err := p.repo.GetConnection(ctx, companyID, connectionID)
++	if errors.Is(err, pgx.ErrNoRows) {
++		return "", ErrConnectionNotFound
++	}
++	if err != nil {
++		return "", fmt.Errorf("connectors: load connection: %w", err)
++	}
++	adapter, err := p.registry.GetAdapter(conn.Provider)
++	if err != nil {
++		return "", ErrConnectionNotFound
++	}
++	checker, ok := adapter.(AddressChecker)
++	if !ok {
++		return "", ErrConnectionNotFound
++	}
++	answer, err := checker.CheckAddress(&conn, query)
++	if err != nil {
++		return "", fmt.Errorf("%w: %w", ErrInvalidSignature, err)
++	}
++	if notes, ok := p.repo.(AddressNotes); ok {
++		if err := notes.AddressChecked(ctx, conn); err != nil {
++			return "", fmt.Errorf("connectors: note that the address was checked: %w", err)
++		}
++	}
++	return answer, nil
++}
++
+ // webhookEventID returns a provider event identifier without generating a
+ // random value. Random fallbacks made identical webhook replays look like new
+ // events and defeated the inbox uniqueness constraint.
+diff --git a/internal/connectors/messaging.go b/internal/connectors/messaging.go
+new file mode 100644
+index 0000000..d9cf68c
+--- /dev/null
++++ b/internal/connectors/messaging.go
+@@ -0,0 +1,286 @@
++package connectors
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/url"
++	"time"
++
++	"github.com/odyssey-erp/odyssey-erp/internal/shared"
++)
++
++// MessagingType is the type of connections through which messages go to phones.
++const MessagingType = "messaging"
++
++// SendMessage is the command that sends a message to a phone. Its payload is a PhoneMessage.
++const SendMessage = "messaging.send"
++
++// What a provider of messages says afterwards. The first four have a MessageNews, the others a StopNews and a TemplateNews.
++const (
++	MessageSent      = "messaging.sent"
++	MessageDelivered = "messaging.delivered"
++	MessageRead      = "messaging.read"
++	MessageFailed    = "messaging.failed"
++	MessagesStopped  = "messaging.stopped"
++	TemplateChanged  = "messaging.template"
++)
++
++// Messenger is what the adapter of a provider of messages can do besides sending them.
++type Messenger interface {
++	// Number says how people see the number that the messages come from.
++	Number(ctx context.Context, conn *Connection) (SenderNumber, error)
++	// Templates lists the texts that the provider has, whatever has become of them.
++	Templates(ctx context.Context, conn *Connection) ([]MessageTemplate, error)
++	// Upload gives the provider a PDF to send, and returns what the provider calls it.
++	Upload(ctx context.Context, conn *Connection, name string, content []byte) (string, error)
++	// CallbackWord is what the provider has to know to check our address, see AddressChecker.
++	CallbackWord(conn *Connection) (string, error)
++	// UseAddress asks the provider to send its notices to an address, which it checks at once.
++	UseAddress(ctx context.Context, conn *Connection, address string) error
++}
++
++// AddressChecker is an adapter whose provider checks by GET that an address is ours, before it sends anything there.
++type AddressChecker interface {
++	// CheckAddress returns what the provider wants to hear, or ErrInvalidSignature if somebody else asks.
++	CheckAddress(conn *Connection, query url.Values) (string, error)
++}
++
++// AddressNotes remembers when the provider of a connection has checked its address.
++type AddressNotes interface {
++	AddressChecked(ctx context.Context, conn Connection) error
++}
++
++// Discreet is an adapter whose notices contain what people write and who they are. Only the rest is stored.
++type Discreet interface {
++	WithoutPeople(payload []byte) []byte
++}
++
++// SenderNumber is a number of a company, as people see it.
++type SenderNumber struct {
++	Shown   string // +62 21 …
++	Name    string
++	Quality string // GREEN, YELLOW, RED, or something else if it is not known
++}
++
++// TemplateApproved is the state of a template with which messages can be sent.
++const TemplateApproved = "APPROVED"
++
++// MessageTemplate is a text that the provider has checked, with gaps for what differs.
++type MessageTemplate struct {
++	Name     string           `json:"name"`
++	Language string           `json:"language"`
++	Category string           `json:"category"` // UTILITY, AUTHENTICATION, MARKETING
++	Status   string           `json:"status"`   // TemplateApproved, or what the provider calls it
++	Reason   string           `json:"reason,omitempty"`
++	Named    bool             `json:"named,omitempty"` // the gaps have names, and not numbers
++	Header   string           `json:"header,omitempty"`
++	Media    string           `json:"media,omitempty"` // IMAGE, VIDEO, DOCUMENT or LOCATION instead of a header with text
++	Body     string           `json:"body"`
++	Footer   string           `json:"footer,omitempty"`
++	Buttons  []TemplateButton `json:"buttons,omitempty"`
++	Other    bool             `json:"other,omitempty"` // it has a part that is not known here
++}
++
++// TemplateButton is a button under a message.
++type TemplateButton struct {
++	Kind string `json:"kind"` // URL, OTP, QUICK_REPLY, PHONE_NUMBER, …
++	Text string `json:"text"`
++	URL  string `json:"url,omitempty"` // with a gap at its end, or none
++}
++
++// PhoneMessage is what a message says, and to whom.
++type PhoneMessage struct {
++	Message  int64           `json:"message"` // its number here, which the provider repeats in its news
++	To       string          `json:"to,omitempty"`
++	Template string          `json:"template,omitempty"`
++	Language string          `json:"language,omitempty"`
++	Values   []TemplateValue `json:"values,omitempty"` // for the gaps of the body
++	Button   *ButtonValue    `json:"button,omitempty"`
++	Document *PhoneDocument  `json:"document,omitempty"`
++}
++
++// TemplateValue fills a gap. Name is empty if the gaps have numbers; then the order counts.
++type TemplateValue struct {
++	Name string `json:"name,omitempty"`
++	Text string `json:"text"`
++}
++
++// ButtonValue fills the gap in the address of a button.
++type ButtonValue struct {
++	Index int    `json:"index"`
++	Text  string `json:"text"`
++}
++
++// PhoneDocument is a file that goes with a message.
++type PhoneDocument struct {
++	Name string `json:"name"`
++	File string `json:"file"` // what the provider calls it, see Messenger.Upload
++}
++
++// MessageNews is what a provider says about a message.
++type MessageNews struct {
++	Message  int64     `json:"message,omitempty"`     // its number here, if the provider repeats it
++	Provider string    `json:"provider_id,omitempty"` // its number there
++	At       time.Time `json:"at"`
++	Reason   string    `json:"reason,omitempty"` // of a failure, one of those below
++	Code     int       `json:"code,omitempty"`
++	Said     string    `json:"said,omitempty"`
++	Category string    `json:"category,omitempty"` // by which the provider bills it
++	Billed   *bool     `json:"billed,omitempty"`
++}
++
++// StopNews says that somebody does not want messages any more.
++type StopNews struct {
++	Number string    `json:"number_hash"` // see NumberHash
++	At     time.Time `json:"at"`
++}
++
++// TemplateNews says what has become of a template.
++type TemplateNews struct {
++	Name     string `json:"name"`
++	Language string `json:"language"`
++	Status   string `json:"status"`
++	Reason   string `json:"reason,omitempty"`
++}
++
++// Why a message was not sent, or did not arrive.
++const (
++	ReasonToken     = "TOKEN"     // the provider does not know us any more, or does not let us do this
++	ReasonPayment   = "PAYMENT"   // the account cannot pay
++	ReasonAccount   = "ACCOUNT"   // the account or its number is blocked or not ready
++	ReasonLimit     = "LIMIT"     // too many messages from this number
++	ReasonPair      = "PAIR"      // too many messages to this person
++	ReasonTemplate  = "TEMPLATE"  // the text is gone, or does not fit what was filled in
++	ReasonRecipient = "RECIPIENT" // the number has no account, or cannot get it
++	ReasonStopped   = "STOPPED"   // the person has told the provider that they want no such messages
++	ReasonHeld      = "HELD"      // the provider has decided not to deliver it
++	ReasonAsleep    = "ASLEEP"    // the phone was off for too long
++	ReasonLate      = "LATE"      // it could not be sent for so long that it went another way
++	ReasonServer    = "SERVER"    // the provider does not work
++	ReasonUnclear   = "UNCLEAR"   // nobody knows whether it was sent
++	ReasonOther     = "OTHER"
++)
++
++// MessageFailure is the error of a message that was not sent. It never becomes a letter to those who look after the
++// connection: whoever has sent the message goes another way.
++type MessageFailure struct {
++	Reason string
++	Code   int // of the provider
++	Said   string
++	Again  time.Duration // after which it can be tried again; 0: never
++}
++
++func (f *MessageFailure) Error() string { return f.Said }
++
++// Is says that nothing was sent, unless that is not clear.
++func (f *MessageFailure) Is(target error) bool {
++	return target == ErrRefused && f.Reason != ReasonUnclear
++}
++
++// Answer is kept with the command.
++func (f *MessageFailure) Answer() []byte {
++	kept, _ := json.Marshal(MessageAnswer{Reason: f.Reason, Code: f.Code})
++	return kept
++}
++
++// MessageAnswer is what is kept of the answer to a SendMessage: the number that the provider gives the message, or why there is none.
++type MessageAnswer struct {
++	ID     string `json:"id,omitempty"`
++	Reason string `json:"reason,omitempty"`
++	Code   int    `json:"code,omitempty"`
++}
++
++// NumberHash is how news name a number: they are kept for longer than anybody needs to know whose they were.
++func NumberHash(number string) string {
++	sum := sha256.Sum256([]byte(number))
++	return hex.EncodeToString(sum[:])
++}
++
++// Sender is a connection through which messages go to phones. Its errors name no secret.
++type Sender struct {
++	Connection Connection
++	adapter    Messenger
++	vault      *shared.Vault
++}
++
++// Sender opens a connection of a company to a provider of messages, also one that is switched off: its page shows it.
++func (s *Service) Sender(ctx context.Context, companyID, connectionID int64) (*Sender, error) {
++	conn, err := s.repo.GetConnection(ctx, companyID, connectionID)
++	if err != nil {
++		return nil, err
++	}
++	adapter, err := s.registry.GetAdapter(conn.Provider)
++	if err != nil {
++		return nil, fmt.Errorf("%w: %w", ErrUnknownProvider, err)
++	}
++	messenger, ok := adapter.(Messenger)
++	if !ok {
++		return nil, fmt.Errorf("%w: %q sends no messages", ErrUnknownProvider, conn.Provider)
++	}
++	return &Sender{Connection: conn, adapter: messenger, vault: s.vault}, nil
++}
++
++func (s *Sender) clean(err error) error { return withoutSecretsIn(s.vault, &s.Connection, err) }
++
++// withoutSecretsIn takes the secrets out of an error, which stays of the kind that it was.
++func withoutSecretsIn(vault *shared.Vault, conn *Connection, err error) error {
++	if err == nil {
++		return nil
++	}
++	if text := withoutSecrets(vault, conn, err.Error()); text != err.Error() {
++		return hidden{text, err}
++	}
++	return err
++}
++
++// hidden is an error whose own text must not be seen.
++type hidden struct {
++	text string
++	err  error
++}
++
++func (h hidden) Error() string        { return h.text }
++func (h hidden) Is(target error) bool { return errors.Is(h.err, target) }
++func (h hidden) As(target any) bool {
++	failure, ok := target.(**MessageFailure)
++	if !ok || !errors.As(h.err, failure) {
++		return false
++	}
++	clean := **failure
++	clean.Said = h.text
++	*failure = &clean
++	return true
++}
++
++// Number says how people see the number that the messages come from.
++func (s *Sender) Number(ctx context.Context) (SenderNumber, error) {
++	number, err := s.adapter.Number(ctx, &s.Connection)
++	return number, s.clean(err)
++}
++
++// Templates lists the texts that the provider has.
++func (s *Sender) Templates(ctx context.Context) ([]MessageTemplate, error) {
++	templates, err := s.adapter.Templates(ctx, &s.Connection)
++	return templates, s.clean(err)
++}
++
++// Upload gives the provider a PDF to send.
++func (s *Sender) Upload(ctx context.Context, name string, content []byte) (string, error) {
++	file, err := s.adapter.Upload(ctx, &s.Connection, name, content)
++	return file, s.clean(err)
++}
++
++// CallbackWord is what the provider has to know to check our address.
++func (s *Sender) CallbackWord() (string, error) {
++	word, err := s.adapter.CallbackWord(&s.Connection)
++	return word, s.clean(err)
++}
++
++// UseAddress asks the provider to send its notices to an address.
++func (s *Sender) UseAddress(ctx context.Context, address string) error {
++	return s.clean(s.adapter.UseAddress(ctx, &s.Connection, address))
++}
+diff --git a/internal/connectors/outbox_worker.go b/internal/connectors/outbox_worker.go
+index 3f25321..0a1ce2f 100644
+--- a/internal/connectors/outbox_worker.go
++++ b/internal/connectors/outbox_worker.go
+@@ -7,7 +7,6 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
+-	"net/http"
+ 	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+@@ -19,6 +18,9 @@ import (
+ // the `attempts >= 5` guard in BuryLostCommands.
+ const maxOutboxAttempts = 5
+ 
++// longestWait is how long a provider can ask to be left alone.
++const longestWait = 30 * time.Minute
++
+ // LostCommand is what is said of a command during whose last attempt the program stopped.
+ const LostCommand = "the worker stopped while the command was carried out; it is not known whether the provider did it"
+ 
+@@ -142,10 +144,7 @@ func (w *OutboxWorker) processCommand(ctx context.Context, pending *OutboxComman
+ 	answer := sqlCmd.Payload
+ 	sqlCmd.Payload = asked
+ 	if err != nil {
+-		if text := withoutSecrets(w.vault, conn, err.Error()); text != err.Error() {
+-			err = Refused(refusedWith(err), errors.New(text))
+-		}
+-		w.markFailure(ctx, sqlCmd, err)
++		w.markFailure(ctx, sqlCmd, withoutSecretsIn(w.vault, conn, err))
+ 		return nil
+ 	}
+ 	answer = []byte(withoutSecrets(w.vault, conn, string(answer)))
+@@ -172,18 +171,28 @@ func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, e
+ 	attempts := sqlCmd.Attempts
+ 	var nextState string
+ 	var nextAttempt time.Time
+-
+-	if attempts >= maxOutboxAttempts {
++	var answer []byte
++	var message *MessageFailure
++	isMessage := errors.As(execErr, &message)
++
++	switch {
++	case isMessage && (message.Again == 0 || attempts >= maxOutboxAttempts):
++		// Whoever has sent it goes another way, so that nobody has to look.
++		nextState, nextAttempt, answer = "failed", time.Now(), message.Answer()
++	case attempts >= maxOutboxAttempts:
+ 		nextState = "dead_letter"
+ 		nextAttempt = time.Now()
+-	} else {
++	default:
+ 		nextState = "pending"
+ 		// Exponential backoff
+ 		backoffDuration := time.Duration(1<<attempts) * time.Minute
++		if isMessage {
++			backoffDuration = max(backoffDuration, min(message.Again, longestWait))
++		}
+ 		nextAttempt = time.Now().Add(backoffDuration)
+ 	}
+ 
+-	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt, Problem: shared.CleanText(execErr.Error(), 2000), Unclear: !errors.Is(execErr, ErrRefused)}); err != nil {
++	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt, Problem: shared.CleanText(execErr.Error(), 2000), Unclear: !errors.Is(execErr, ErrRefused), Answer: answer}); err != nil {
+ 		w.logger.Error("connector outbox failure update failed", slog.Int64("outbox_id", sqlCmd.ID), slog.Any("error", err))
+ 		return
+ 	}
+@@ -198,14 +207,6 @@ func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, e
+ 	w.refundFailed(ctx, sqlCmd, execErr)
+ }
+ 
+-// refusedWith is a status for Refused that keeps whether an error was a refusal.
+-func refusedWith(err error) int {
+-	if errors.Is(err, ErrRefused) {
+-		return http.StatusBadRequest
+-	}
+-	return 0
+-}
+-
+ // refundFailed tells the payment, if the command was a refund. A refusal counts only if no earlier attempt may have worked.
+ func (w *OutboxWorker) refundFailed(ctx context.Context, sqlCmd *OutboxCommand, execErr error) {
+ 	if sqlCmd.Uncertain && errors.Is(execErr, ErrRefused) {
+diff --git a/internal/connectors/providers/whatsapp/client.go b/internal/connectors/providers/whatsapp/client.go
+index 6239e21..6a0be97 100644
+--- a/internal/connectors/providers/whatsapp/client.go
++++ b/internal/connectors/providers/whatsapp/client.go
+@@ -1,128 +1,235 @@
+ package whatsapp
+ 
+ import (
++	"bytes"
+ 	"context"
++	"crypto/hmac"
++	"crypto/sha256"
++	"encoding/hex"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
++	"mime/multipart"
++	"net"
+ 	"net/http"
++	"net/textproto"
++	"net/url"
++	"regexp"
++	"strconv"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
++	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+ )
+ 
+-const (
+-	graphAPIBaseURL = "https://graph.facebook.com/v19.0"
+-)
++// graphVersion is a release of the Graph API. Meta keeps each for about two years: look at this one again before 2028. The
++// paths and fields used here are those of v25.0 in a published client (@great-detail/whatsapp 9.2.0 on npm).
++const graphVersion = "v25.0"
+ 
+-type Client struct {
+-	accessToken   string
+-	phoneNumberID string
+-	httpClient    *http.Client
+-	baseURL       string
+-	retryPolicy   connectors.RetryPolicy
+-}
++const graphAPIBaseURL = "https://graph.facebook.com/" + graphVersion
+ 
+-func NewClient(accessToken string, phoneNumberID string) *Client {
+-	return NewClientWithOptions(accessToken, phoneNumberID, connectors.ProviderOptions{})
++// client speaks to the Cloud API with the secret of one connection.
++type client struct {
++	Credentials
++	httpClient  *http.Client
++	baseURL     string
++	retryPolicy connectors.RetryPolicy
+ }
+ 
+-func NewClientWithOptions(accessToken string, phoneNumberID string, options connectors.ProviderOptions) *Client {
+-	baseURL := graphAPIBaseURL
+-	if strings.TrimSpace(options.BaseURL) != "" {
+-		baseURL = strings.TrimRight(options.BaseURL, "/")
+-	}
+-	return &Client{
+-		accessToken:   accessToken,
+-		phoneNumberID: phoneNumberID,
+-		httpClient:    options.HTTPClientOrDefault(),
+-		baseURL:       baseURL,
+-		retryPolicy:   options.RetryPolicyOrDefault(),
++func newClient(credentials Credentials, options connectors.ProviderOptions) *client {
++	c := &client{Credentials: credentials, httpClient: options.HTTPClientOrDefault(), baseURL: graphAPIBaseURL, retryPolicy: options.RetryPolicyOrDefault()}
++	if base := strings.TrimSpace(options.BaseURL); base != "" {
++		c.baseURL = strings.TrimRight(base, "/")
+ 	}
++	return c
+ }
+ 
+-type MessageRequest struct {
+-	MessagingProduct string      `json:"messaging_product"`
+-	To               string      `json:"to"`
+-	Type             string      `json:"type"`
+-	Text             *TextObject `json:"text,omitempty"`
++// get asks for something, again if there is no answer.
++func (c *client) get(ctx context.Context, path string, query url.Values, answer any) error {
++	return c.call(ctx, http.MethodGet, path, query, "", nil, c.retryPolicy, answer)
+ }
+ 
+-type TextObject struct {
+-	Body string `json:"body"`
++// post does something once: the Cloud API has no key by which it knows a request that it has had before.
++func (c *client) post(ctx context.Context, path string, body, answer any) error {
++	sent, err := json.Marshal(body)
++	if err != nil {
++		return fmt.Errorf("whatsapp: write request: %w", err)
++	}
++	return c.call(ctx, http.MethodPost, path, nil, "application/json", sent, connectors.RetryPolicy{MaxAttempts: 1}, answer)
+ }
+ 
+-type MessageResponse struct {
+-	MessagingProduct string `json:"messaging_product"`
+-	Contacts         []struct {
+-		Input string `json:"input"`
+-		WaID  string `json:"wa_id"`
+-	} `json:"contacts"`
+-	Messages []struct {
++// upload gives Meta a PDF, which it keeps for thirty days, and returns its number there.
++func (c *client) upload(ctx context.Context, name string, content []byte) (string, error) {
++	var body bytes.Buffer
++	form := multipart.NewWriter(&body)
++	_ = form.WriteField("messaging_product", "whatsapp")
++	_ = form.WriteField("type", "application/pdf")
++	part, err := form.CreatePart(textproto.MIMEHeader{"Content-Disposition": {multipart.FileContentDisposition("file", name)}, "Content-Type": {"application/pdf"}})
++	if err == nil {
++		_, err = part.Write(content)
++	}
++	if err = errors.Join(err, form.Close()); err != nil {
++		return "", fmt.Errorf("whatsapp: write upload: %w", err)
++	}
++	var answer struct {
+ 		ID string `json:"id"`
+-	} `json:"messages"`
+-}
+-
+-func (c *Client) SendTextMessage(ctx context.Context, to string, body string) (*MessageResponse, error) {
+-	return c.SendTextMessageWithIdempotency(ctx, to, body, "")
++	}
++	if err := c.call(ctx, http.MethodPost, "/"+c.PhoneNumberID+"/media", nil, form.FormDataContentType(), body.Bytes(), connectors.RetryPolicy{MaxAttempts: 1}, &answer); err != nil {
++		return "", err
++	}
++	if answer.ID == "" {
++		return "", errors.New("whatsapp: the answer to an upload has no number")
++	}
++	return answer.ID, nil
+ }
+ 
+-func (c *Client) SendTextMessageWithIdempotency(ctx context.Context, to string, body string, idempotencyKey string) (*MessageResponse, error) {
+-	if strings.TrimSpace(to) == "" || strings.TrimSpace(body) == "" {
+-		return nil, fmt.Errorf("whatsapp: recipient and body are required")
++// call returns a *connectors.MessageFailure for whatever is not an answer of the 200s.
++func (c *client) call(ctx context.Context, method, path string, query url.Values, kind string, body []byte, policy connectors.RetryPolicy, answer any) error {
++	if query == nil {
++		query = url.Values{}
+ 	}
+-	reqData := MessageRequest{
+-		MessagingProduct: "whatsapp",
+-		To:               to,
+-		Type:             "text",
+-		Text: &TextObject{
+-			Body: body,
+-		},
++	if c.AppSecret != "" {
++		// With it nobody can use a token that has got out, and a wrong secret, by which every notice would be refused, is found at once.
++		query.Set("appsecret_proof", sign(c.AppSecret, []byte(c.AccessToken)))
+ 	}
+-
+-	payload, err := json.Marshal(reqData)
++	headers := http.Header{"Authorization": {"Bearer " + c.AccessToken}, "Accept": {"application/json"}}
++	if kind != "" {
++		headers.Set("Content-Type", kind)
++	}
++	resp, received, err := connectors.DoWithRetry(ctx, c.httpClient, method, c.baseURL+path+"?"+query.Encode(), body, headers, policy)
+ 	if err != nil {
+-		return nil, fmt.Errorf("failed to marshal request: %w", err)
++		return noAnswer(method, err)
+ 	}
+-
+-	url := fmt.Sprintf("%s/%s/messages", strings.TrimRight(c.baseURL, "/"), c.phoneNumberID)
+-	headers := http.Header{
+-		"Content-Type":  []string{"application/json"},
+-		"Authorization": []string{"Bearer " + c.accessToken},
++	if resp.StatusCode < 200 || resp.StatusCode > 299 {
++		return refused(method, resp.StatusCode, resp.Header.Get("Retry-After"), received)
+ 	}
+-	if strings.TrimSpace(idempotencyKey) != "" {
+-		headers.Set("Idempotency-Key", idempotencyKey)
+-		headers.Set("X-Odyssey-Correlation-ID", idempotencyKey)
++	if json.Unmarshal(received, answer) != nil {
++		return &connectors.MessageFailure{Reason: connectors.ReasonUnclear, Said: "whatsapp: the answer cannot be read"}
+ 	}
+-	resp, responseBody, err := connectors.DoWithRetry(ctx, c.httpClient, http.MethodPost, url, payload, headers, c.retryPolicy)
+-	if err != nil {
+-		return nil, fmt.Errorf("whatsapp: failed to execute request: %w", err)
++	return nil
++}
++
++func sign(secret string, text []byte) string {
++	mac := hmac.New(sha256.New, []byte(secret))
++	_, _ = mac.Write(text)
++	return hex.EncodeToString(mac.Sum(nil))
++}
++
++// noAnswer is the failure of a request that got none. Only if there was no connection is it clear that nothing was done.
++func noAnswer(method string, err error) error {
++	var address *url.Error
++	if errors.As(err, &address) {
++		err = address.Err // the address contains a proof of the secret
+ 	}
++	failure := &connectors.MessageFailure{Reason: connectors.ReasonUnclear, Said: shared.CleanText("whatsapp: no answer: "+err.Error(), 300)}
++	var dial *net.OpError
++	if method == http.MethodGet || errors.As(err, &dial) && dial.Op == "dial" {
++		failure.Reason, failure.Again = connectors.ReasonServer, 2*time.Minute
++	}
++	return failure
++}
+ 
+-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+-		return nil, fmt.Errorf("whatsapp API error (status %d): %s", resp.StatusCode, string(responseBody))
++// graphError is what Meta says, as the answer to a request or in a notice about a message.
++type graphError struct {
++	Code    int    `json:"code"`
++	Title   string `json:"title"`
++	Message string `json:"message"`
++	Data    struct {
++		Details string `json:"details"`
++	} `json:"error_data"`
++}
++
++func (e graphError) said() string {
++	text := e.Message
++	if text == "" {
++		text = e.Title
+ 	}
++	if e.Data.Details != "" && !strings.Contains(text, e.Data.Details) {
++		text += " – " + e.Data.Details
++	}
++	return fmt.Sprintf("%d: %s", e.Code, withoutNumbers(shared.CleanText(text, 300)))
++}
+ 
+-	var msgResp MessageResponse
+-	if err := json.Unmarshal(responseBody, &msgResp); err != nil {
+-		return nil, fmt.Errorf("whatsapp: failed to decode response: %w", err)
++func refused(method string, status int, retryAfter string, received []byte) error {
++	var answer struct {
++		Error graphError `json:"error"`
+ 	}
+-	if len(msgResp.Messages) == 0 || strings.TrimSpace(msgResp.Messages[0].ID) == "" {
+-		return nil, fmt.Errorf("whatsapp: provider response did not contain a message id")
++	if json.Unmarshal(received, &answer) != nil || answer.Error.Code == 0 && answer.Error.Message == "" {
++		// Something between us and Meta has answered.
++		failure := &connectors.MessageFailure{Reason: connectors.ReasonOther, Said: fmt.Sprintf("whatsapp: status %d: %s", status, withoutNumbers(shared.CleanText(strings.TrimSpace(string(received)), 300)))}
++		switch {
++		case status == http.StatusUnauthorized || status == http.StatusForbidden:
++			failure.Reason = connectors.ReasonToken
++		case status == http.StatusTooManyRequests:
++			failure.Reason, failure.Again = connectors.ReasonLimit, wait(retryAfter, time.Minute)
++		case status >= 500 && method != http.MethodGet:
++			failure.Reason = connectors.ReasonUnclear
++		case status >= 500:
++			failure.Reason, failure.Again = connectors.ReasonServer, wait(retryAfter, 2*time.Minute)
++		}
++		return failure
+ 	}
++	reason, again := meaning(answer.Error.Code)
++	if reason == connectors.ReasonOther {
++		switch {
++		case status == http.StatusTooManyRequests:
++			reason, again = connectors.ReasonLimit, time.Minute
++		case status >= 500:
++			reason, again = connectors.ReasonServer, 2*time.Minute
++		case status == http.StatusUnauthorized || status == http.StatusForbidden:
++			reason = connectors.ReasonToken
++		}
++	}
++	if again > 0 {
++		again = wait(retryAfter, again)
++	}
++	return &connectors.MessageFailure{Reason: reason, Code: answer.Error.Code, Said: "whatsapp: " + answer.Error.said(), Again: again}
++}
+ 
+-	return &msgResp, nil
++func wait(retryAfter string, otherwise time.Duration) time.Duration {
++	if seconds, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && seconds > 0 && seconds < 86400 {
++		return max(time.Duration(seconds)*time.Second, otherwise)
++	}
++	return otherwise
+ }
+ 
+-// CheckPhoneNumber performs a real authenticated Graph API request.
+-func (c *Client) CheckPhoneNumber(ctx context.Context) error {
+-	url := fmt.Sprintf("%s/%s?fields=id", strings.TrimRight(c.baseURL, "/"), c.phoneNumberID)
+-	headers := http.Header{"Authorization": []string{"Bearer " + c.accessToken}}
+-	resp, body, err := connectors.DoWithRetry(ctx, c.httpClient, http.MethodGet, url, nil, headers, c.retryPolicy)
+-	if err != nil {
+-		return fmt.Errorf("whatsapp: health request failed: %w", err)
++// meaning says what a code of the Cloud API means for the message, and when it can be sent again. Handling them by code, and
++// not by status, is what Meta asks for.
++func meaning(code int) (string, time.Duration) {
++	switch code {
++	case 0, 3, 10, 190, 131005:
++		return connectors.ReasonToken, 0
++	case 131042:
++		return connectors.ReasonPayment, 0
++	case 368, 130497, 131031, 131037, 131045, 133000, 133005, 133006, 133008, 133009, 133010, 133015, 134011:
++		return connectors.ReasonAccount, 0
++	case 4, 80007, 130429:
++		return connectors.ReasonLimit, time.Minute
++	case 131048: // of the number, because people have blocked or reported it
++		return connectors.ReasonLimit, 15 * time.Minute
++	case 131056:
++		return connectors.ReasonPair, time.Minute
++	case 132000, 132001, 132005, 132007, 132012, 132015, 132016, 132018, 132068, 132069:
++		return connectors.ReasonTemplate, 0
++	case 131021, 131026, 131030:
++		return connectors.ReasonRecipient, 0
++	case 131050:
++		return connectors.ReasonStopped, 0
++	case 130472, 131049:
++		return connectors.ReasonHeld, 0
++	case 131043:
++		return connectors.ReasonAsleep, 0
++	case 1, 2, 131000, 131016, 131057, 133004:
++		return connectors.ReasonServer, 2 * time.Minute
+ 	}
+-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+-		return fmt.Errorf("whatsapp: health request returned %d: %s", resp.StatusCode, string(body))
++	if code >= 200 && code <= 299 {
++		return connectors.ReasonToken, 0
+ 	}
+-	return nil
++	return connectors.ReasonOther, 0
+ }
++
++var longNumber = regexp.MustCompile(`[0-9]{8,}`)
++
++// withoutNumbers hides what may be the number of a person in what Meta says.
++func withoutNumbers(text string) string { return longNumber.ReplaceAllString(text, "•••") }
+diff --git a/internal/connectors/providers/whatsapp/whatsapp.go b/internal/connectors/providers/whatsapp/whatsapp.go
+index eac557f..f5f759e 100644
+--- a/internal/connectors/providers/whatsapp/whatsapp.go
++++ b/internal/connectors/providers/whatsapp/whatsapp.go
+@@ -1,3 +1,4 @@
++// Package whatsapp sends messages through the WhatsApp Cloud API of Meta.
+ package whatsapp
+ 
+ import (
+@@ -9,19 +10,29 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"net/url"
++	"strconv"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
+ 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+ )
+ 
+-// Adapter implements the connectors.ProviderAdapter interface for WhatsApp.
++// Adapter is the connection to WhatsApp.
+ type Adapter struct {
+ 	logger  *slog.Logger
+-	vault   *shared.Vault
+ 	options connectors.ProviderOptions
+ }
+ 
++var (
++	_ connectors.ProviderAdapter = (*Adapter)(nil)
++	_ connectors.Messenger       = (*Adapter)(nil)
++	_ connectors.AddressChecker  = (*Adapter)(nil)
++	_ connectors.Discreet        = (*Adapter)(nil)
++)
++
++// NewAdapter returns an adapter.
+ func NewAdapter(logger *slog.Logger, vault *shared.Vault, options ...connectors.ProviderOptions) *Adapter {
+ 	var opts connectors.ProviderOptions
+ 	if len(options) > 0 {
+@@ -30,193 +41,499 @@ func NewAdapter(logger *slog.Logger, vault *shared.Vault, options ...connectors.
+ 	if opts.Vault == nil {
+ 		opts.Vault = vault
+ 	}
+-	return &Adapter{logger: logger, vault: vault, options: opts}
++	return &Adapter{logger: logger, options: opts}
+ }
+ 
+-type WhatsAppCredentials struct {
+-	AccessToken   string `json:"access_token"`
+-	PhoneNumberID string `json:"phone_number_id"`
+-	AppSecret     string `json:"app_secret"`
++// Credentials is the secret of a connection.
++type Credentials struct {
++	AccessToken       string `json:"access_token"`
++	PhoneNumberID     string `json:"phone_number_id"`
++	BusinessAccountID string `json:"business_account_id"` // that has the templates
++	AppSecret         string `json:"app_secret"`          // with which Meta signs its notices
+ }
+ 
+-func (a *Adapter) credentials(conn *connectors.Connection) (WhatsAppCredentials, error) {
+-	options := a.options
+-	if options.Vault == nil {
+-		options.Vault = a.vault
+-	}
+-	secret, err := options.ResolveSecret(conn)
++func (a *Adapter) credentials(conn *connectors.Connection) (Credentials, error) {
++	secret, err := a.options.ResolveSecret(conn)
+ 	if err != nil {
+-		return WhatsAppCredentials{}, err
++		return Credentials{}, err
+ 	}
+-	var creds WhatsAppCredentials
++	var creds Credentials
+ 	if err := json.Unmarshal([]byte(secret), &creds); err != nil {
+-		return WhatsAppCredentials{}, fmt.Errorf("whatsapp: invalid credential format: %w", err)
++		return Credentials{}, errors.New("whatsapp: the secret is not of the form that is shown")
+ 	}
+-	if strings.TrimSpace(creds.AccessToken) == "" || strings.TrimSpace(creds.PhoneNumberID) == "" {
+-		return WhatsAppCredentials{}, errors.New("whatsapp: access_token and phone_number_id are required")
++	creds.AccessToken, creds.PhoneNumberID = strings.TrimSpace(creds.AccessToken), strings.TrimSpace(creds.PhoneNumberID)
++	creds.BusinessAccountID, creds.AppSecret = strings.TrimSpace(creds.BusinessAccountID), strings.TrimSpace(creds.AppSecret)
++	if creds.AccessToken == "" || creds.PhoneNumberID == "" {
++		return Credentials{}, errors.New("whatsapp: access_token and phone_number_id are required")
+ 	}
+ 	return creds, nil
+ }
+ 
+-func (a *Adapter) ValidateConnection(ctx context.Context, conn *connectors.Connection) error {
+-	if _, err := a.credentials(conn); err != nil {
+-		return fmt.Errorf("whatsapp: validate credentials: %w", err)
++func (a *Adapter) client(conn *connectors.Connection) (*client, error) {
++	creds, err := a.credentials(conn)
++	if err != nil {
++		return nil, err
+ 	}
+-	return nil
++	return newClient(creds, a.options), nil
++}
++
++// account is a client for what belongs to the whole account and not to one of its numbers.
++func (a *Adapter) account(conn *connectors.Connection) (*client, error) {
++	c, err := a.client(conn)
++	if err == nil && c.BusinessAccountID == "" {
++		err = shared.NewValidationError("", "Tambahkan business_account_id ke rahasia koneksi ini / Add business_account_id to the secret of this connection")
++	}
++	return c, err
+ }
+ 
++// ValidateConnection implements connectors.ProviderAdapter.
++func (a *Adapter) ValidateConnection(_ context.Context, conn *connectors.Connection) error {
++	_, err := a.credentials(conn)
++	return err
++}
++
++// CheckHealth implements connectors.ProviderAdapter.
+ func (a *Adapter) CheckHealth(ctx context.Context, conn *connectors.Connection) (connectors.ConnectionStatus, error) {
+-	creds, err := a.credentials(conn)
++	c, err := a.client(conn)
+ 	if err != nil {
+ 		return connectors.StatusActionRequired, err
+ 	}
+ 	if a.options.DevelopmentMode {
+ 		return connectors.StatusHealthy, nil
+ 	}
+-	client := NewClientWithOptions(creds.AccessToken, creds.PhoneNumberID, a.options)
+-	if err := client.CheckPhoneNumber(ctx); err != nil {
++	if err := c.get(ctx, "/"+c.PhoneNumberID, url.Values{"fields": {"id"}}, &struct{}{}); err != nil {
+ 		return connectors.StatusActionRequired, err
+ 	}
+ 	return connectors.StatusHealthy, nil
+ }
+ 
+-func (a *Adapter) RefreshToken(ctx context.Context, conn *connectors.Connection) error {
++// RefreshToken implements connectors.ProviderAdapter. Tokens of a system user do not end.
++func (a *Adapter) RefreshToken(context.Context, *connectors.Connection) error {
+ 	return connectors.ErrUnsupportedOperation
+ }
+ 
+-// VerifyCallbackSignature verifies WhatsApp Cloud API's X-Hub-Signature-256
+-// HMAC envelope using the app secret stored with the connection.
+-func (a *Adapter) VerifyCallbackSignature(ctx context.Context, conn *connectors.Connection, headers map[string]string, payload []byte) error {
++// Number implements connectors.Messenger.
++func (a *Adapter) Number(ctx context.Context, conn *connectors.Connection) (connectors.SenderNumber, error) {
++	c, err := a.client(conn)
++	if err != nil {
++		return connectors.SenderNumber{}, err
++	}
++	var answer struct {
++		Shown   string `json:"display_phone_number"`
++		Name    string `json:"verified_name"`
++		Quality string `json:"quality_rating"`
++	}
++	err = c.get(ctx, "/"+c.PhoneNumberID, url.Values{"fields": {"display_phone_number,verified_name,quality_rating"}}, &answer)
++	return connectors.SenderNumber{Shown: answer.Shown, Name: answer.Name, Quality: answer.Quality}, err
++}
++
++// template is a template as Meta writes it.
++type template struct {
++	Name       string `json:"name"`
++	Language   string `json:"language"`
++	Category   string `json:"category"`
++	Status     string `json:"status"`
++	Reason     string `json:"rejected_reason"`
++	Gaps       string `json:"parameter_format"`
++	Components []struct {
++		Type    string `json:"type"`
++		Format  string `json:"format"`
++		Text    string `json:"text"`
++		Buttons []struct {
++			Type string `json:"type"`
++			Text string `json:"text"`
++			URL  string `json:"url"`
++		} `json:"buttons"`
++	} `json:"components"`
++}
++
++// mostTemplates is more than Meta lets an account have in 2026.
++const mostTemplates = 10_000
++
++// Templates implements connectors.Messenger.
++func (a *Adapter) Templates(ctx context.Context, conn *connectors.Connection) ([]connectors.MessageTemplate, error) {
++	c, err := a.account(conn)
++	if err != nil {
++		return nil, err
++	}
++	var found []connectors.MessageTemplate
++	query := url.Values{"fields": {"name,language,category,status,rejected_reason,parameter_format,components"}, "limit": {"100"}}
++	for len(found) < mostTemplates {
++		var page struct {
++			Data   []template `json:"data"`
++			Paging struct {
++				Next    string `json:"next"`
++				Cursors struct {
++					After string `json:"after"`
++				} `json:"cursors"`
++			} `json:"paging"`
++		}
++		if err := c.get(ctx, "/"+c.BusinessAccountID+"/message_templates", query, &page); err != nil {
++			return nil, err
++		}
++		for _, one := range page.Data {
++			found = append(found, one.neutral())
++		}
++		if page.Paging.Next == "" || page.Paging.Cursors.After == "" {
++			break
++		}
++		query.Set("after", page.Paging.Cursors.After)
++	}
++	return found, nil
++}
++
++func (t template) neutral() connectors.MessageTemplate {
++	out := connectors.MessageTemplate{Name: t.Name, Language: t.Language, Category: strings.ToUpper(t.Category), Status: strings.ToUpper(t.Status), Named: strings.EqualFold(t.Gaps, "NAMED")}
++	if t.Reason != "NONE" {
++		out.Reason = t.Reason
++	}
++	for _, part := range t.Components {
++		switch strings.ToUpper(part.Type) {
++		case "HEADER":
++			if format := strings.ToUpper(part.Format); format == "" || format == "TEXT" {
++				out.Header = part.Text
++			} else {
++				out.Media = format
++			}
++		case "BODY":
++			out.Body = part.Text
++		case "FOOTER":
++			out.Footer = part.Text
++		case "BUTTONS":
++			for _, button := range part.Buttons {
++				out.Buttons = append(out.Buttons, connectors.TemplateButton{Kind: strings.ToUpper(button.Type), Text: button.Text, URL: button.URL})
++			}
++		default: // a carousel or an offer that ends
++			out.Other = true
++		}
++	}
++	return out
++}
++
++// Upload implements connectors.Messenger.
++func (a *Adapter) Upload(ctx context.Context, conn *connectors.Connection, name string, content []byte) (string, error) {
++	c, err := a.client(conn)
++	if err != nil {
++		return "", err
++	}
++	return c.upload(ctx, name, content)
++}
++
++// CallbackWord implements connectors.Messenger. It follows from the secret with which Meta signs, so that nobody has to
++// think of one, and is another one for each connection.
++func (a *Adapter) CallbackWord(conn *connectors.Connection) (string, error) {
+ 	creds, err := a.credentials(conn)
++	if err != nil {
++		return "", err
++	}
++	if creds.AppSecret == "" {
++		return "", shared.NewValidationError("", "Tambahkan app_secret ke rahasia koneksi ini / Add app_secret to the secret of this connection")
++	}
++	return sign(creds.AppSecret, fmt.Appendf(nil, "odyssey callback %d/%d", conn.CompanyID, conn.ID))[:32], nil
++}
++
++// UseAddress implements connectors.Messenger. The address counts for this account, whatever the app has otherwise.
++func (a *Adapter) UseAddress(ctx context.Context, conn *connectors.Connection, address string) error {
++	c, err := a.account(conn)
+ 	if err != nil {
+ 		return err
+ 	}
+-	if strings.TrimSpace(creds.AppSecret) == "" {
+-		return errors.New("whatsapp: app_secret is required for callbacks")
++	word, err := a.CallbackWord(conn)
++	if err != nil {
++		return err
+ 	}
+-	signature := connectors.Header(headers, "X-Hub-Signature-256", "X-Provider-Signature")
+-	if signature == "" {
+-		return errors.New("whatsapp: missing callback signature")
++	return c.post(ctx, "/"+c.BusinessAccountID+"/subscribed_apps", map[string]string{"override_callback_uri": address, "verify_token": word}, &struct{}{})
++}
++
++// CheckAddress implements connectors.AddressChecker.
++func (a *Adapter) CheckAddress(conn *connectors.Connection, query url.Values) (string, error) {
++	word, err := a.CallbackWord(conn)
++	if err != nil {
++		return "", err
++	}
++	challenge := query.Get("hub.challenge")
++	if query.Get("hub.mode") != "subscribe" || !hmac.Equal([]byte(query.Get("hub.verify_token")), []byte(word)) || challenge == "" || len(challenge) > 200 {
++		return "", connectors.ErrInvalidSignature
++	}
++	return challenge, nil
++}
++
++// VerifyCallbackSignature verifies the X-Hub-Signature-256 of a notice with the secret of the app.
++func (a *Adapter) VerifyCallbackSignature(_ context.Context, conn *connectors.Connection, headers map[string]string, payload []byte) error {
++	creds, err := a.credentials(conn)
++	if err != nil {
++		return err
+ 	}
+-	prefix, encoded, ok := strings.Cut(signature, "=")
+-	if !ok || prefix != "sha256" || strings.TrimSpace(encoded) == "" {
+-		return errors.New("whatsapp: invalid callback signature format")
++	if creds.AppSecret == "" {
++		return errors.New("whatsapp: app_secret is required for callbacks")
+ 	}
++	prefix, encoded, _ := strings.Cut(connectors.Header(headers, "X-Hub-Signature-256"), "=")
+ 	provided, err := hex.DecodeString(encoded)
+-	if err != nil || len(provided) != sha256.Size {
+-		return errors.New("whatsapp: invalid callback signature encoding")
++	if prefix != "sha256" || err != nil || len(provided) != sha256.Size {
++		return errors.New("whatsapp: missing or unreadable callback signature")
+ 	}
+-	h := hmac.New(sha256.New, []byte(creds.AppSecret))
+-	_, _ = h.Write(payload)
+-	if !hmac.Equal(provided, h.Sum(nil)) {
++	mac := hmac.New(sha256.New, []byte(creds.AppSecret))
++	_, _ = mac.Write(payload)
++	if !hmac.Equal(provided, mac.Sum(nil)) {
+ 		return errors.New("whatsapp: callback signature mismatch")
+ 	}
+ 	return nil
+ }
+ 
++// ExecuteCommand sends a message. The Cloud API has no key by which it knows one that it has had: what may have been sent
++// is not sent again.
+ func (a *Adapter) ExecuteCommand(ctx context.Context, conn *connectors.Connection, cmd *connectors.OutboxCommand) error {
+ 	if cmd == nil {
+ 		return errors.New("whatsapp: command is required")
+ 	}
+-	if cmd.CommandType != "messaging.send" {
++	if cmd.CommandType != connectors.SendMessage {
+ 		return errors.New("unsupported command type for whatsapp")
+ 	}
++	if cmd.Uncertain {
++		return &connectors.MessageFailure{Reason: connectors.ReasonUnclear, Said: "whatsapp: it is not known whether an earlier attempt has worked"}
++	}
+ 	if a.options.DevelopmentMode && strings.TrimSpace(conn.SecretRef) == "" {
+ 		a.logger.Info("WhatsApp message simulated in explicit development mode", slog.Int64("company_id", conn.CompanyID))
+ 		return nil
+ 	}
+-	return a.handleSendWhatsApp(ctx, conn, cmd)
+-}
+-
+-// WebhookPayload represents a WhatsApp Cloud API webhook structure.
+-type WebhookPayload struct {
+-	Object string `json:"object"`
+-	Entry  []struct {
+-		ID      string `json:"id"`
+-		Changes []struct {
+-			Value struct {
+-				MessagingProduct string `json:"messaging_product"`
+-				Metadata         struct {
+-					DisplayPhoneNumber string `json:"display_phone_number"`
+-					PhoneNumberID      string `json:"phone_number_id"`
+-				} `json:"metadata"`
+-				Statuses []struct {
+-					ID        string `json:"id"`
+-					Status    string `json:"status"`
+-					Timestamp string `json:"timestamp"`
+-				} `json:"statuses"`
+-			} `json:"value"`
+-			Field string `json:"field"`
+-		} `json:"changes"`
+-	} `json:"entry"`
+-}
+-
+-func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connection, headers map[string]string, payload []byte) ([]*connectors.CanonicalEvent, error) {
+-	var notif WebhookPayload
+-	if err := json.Unmarshal(payload, &notif); err != nil {
+-		return nil, fmt.Errorf("whatsapp: invalid webhook payload: %w", err)
++	var message connectors.PhoneMessage
++	if err := json.Unmarshal(cmd.Payload, &message); err != nil || message.Message <= 0 || message.To == "" || message.Template == "" || message.Language == "" {
++		return &connectors.MessageFailure{Reason: connectors.ReasonOther, Said: "whatsapp: the message is not complete"}
+ 	}
+-	if notif.Object != "whatsapp_business_account" && notif.Object != "" {
+-		return nil, errors.New("whatsapp: unexpected webhook object")
++	c, err := a.client(conn)
++	if err != nil {
++		return &connectors.MessageFailure{Reason: connectors.ReasonToken, Said: err.Error()}
+ 	}
++	var answer struct {
++		Messages []struct {
++			ID string `json:"id"`
++		} `json:"messages"`
++	}
++	if err := c.post(ctx, "/"+c.PhoneNumberID+"/messages", written(message), &answer); err != nil {
++		return err
++	}
++	if len(answer.Messages) == 0 || strings.TrimSpace(answer.Messages[0].ID) == "" {
++		return &connectors.MessageFailure{Reason: connectors.ReasonUnclear, Said: "whatsapp: the answer has no number of a message"}
++	}
++	cmd.Payload, err = json.Marshal(connectors.MessageAnswer{ID: answer.Messages[0].ID})
++	return err
++}
+ 
+-	var events []*connectors.CanonicalEvent
+-	for _, entry := range notif.Entry {
++type object = map[string]any
++
++// written is a message as the Cloud API wants it.
++func written(m connectors.PhoneMessage) object {
++	parts := []object{}
++	if m.Document != nil {
++		parts = append(parts, object{"type": "header", "parameters": []object{{"type": "document", "document": object{"id": m.Document.File, "filename": m.Document.Name}}}})
++	}
++	if len(m.Values) > 0 {
++		var values []object
++		for _, value := range m.Values {
++			one := object{"type": "text", "text": value.Text}
++			if value.Name != "" {
++				one["parameter_name"] = value.Name
++			}
++			values = append(values, one)
++		}
++		parts = append(parts, object{"type": "body", "parameters": values})
++	}
++	if m.Button != nil {
++		parts = append(parts, object{"type": "button", "sub_type": "url", "index": strconv.Itoa(m.Button.Index), "parameters": []object{{"type": "text", "text": m.Button.Text}}})
++	}
++	return object{
++		"messaging_product": "whatsapp", "recipient_type": "individual", "to": m.To, "type": "template",
++		"biz_opaque_callback_data": strconv.FormatInt(m.Message, 10),
++		"template":                 object{"name": m.Template, "language": object{"code": m.Language}, "components": parts},
++	}
++}
++
++// notice is what Meta sends to our address, as far as it is needed. Stored is what this has.
++type notice struct {
++	Object string  `json:"object"`
++	Entry  []entry `json:"entry"`
++}
++
++type entry struct {
++	ID      string   `json:"id"`
++	Changes []change `json:"changes"`
++}
++
++type change struct {
++	Field string `json:"field"`
++	Value struct {
++		Metadata struct {
++			PhoneNumberID string `json:"phone_number_id"`
++		} `json:"metadata"`
++		Statuses []status   `json:"statuses,omitempty"`
++		Messages []incoming `json:"messages,omitempty"`
++		// Of a template.
++		Event    string `json:"event,omitempty"`
++		Name     string `json:"message_template_name,omitempty"`
++		Language string `json:"message_template_language,omitempty"`
++		Reason   string `json:"reason,omitempty"`
++	} `json:"value"`
++}
++
++// moment is a time in seconds, which Meta writes as a text, and its published types as a number.
++type moment string
++
++func (m *moment) UnmarshalJSON(text []byte) error {
++	*m = moment(strings.Trim(string(text), `"`))
++	return nil
++}
++
++func (m moment) time() time.Time {
++	if seconds, err := strconv.ParseInt(string(m), 10, 64); err == nil && seconds > 0 {
++		return time.Unix(seconds, 0).UTC()
++	}
++	return time.Now().UTC()
++}
++
++type status struct {
++	ID        string       `json:"id"`
++	Status    string       `json:"status"`
++	Timestamp moment       `json:"timestamp"`
++	Opaque    string       `json:"biz_opaque_callback_data,omitempty"`
++	Errors    []graphError `json:"errors,omitempty"`
++	Pricing   *struct {
++		Billable *bool  `json:"billable,omitempty"`
++		Type     string `json:"type,omitempty"`
++		Category string `json:"category"`
++	} `json:"pricing,omitempty"`
++}
++
++type incoming struct {
++	ID        string `json:"id"`
++	Type      string `json:"type"`
++	Timestamp moment `json:"timestamp"`
++	From      string `json:"from,omitempty"`
++	Text      *struct {
++		Body string `json:"body"`
++	} `json:"text,omitempty"`
++	Button *struct {
++		Text string `json:"text"`
++	} `json:"button,omitempty"`
++	Interactive *struct {
++		Reply struct {
++			Title string `json:"title"`
++		} `json:"button_reply"`
++	} `json:"interactive,omitempty"`
++}
++
++// stops reports whether somebody asks for no more messages, with one of the words that are given to them.
++func (m incoming) stops() bool {
++	text := ""
++	switch {
++	case m.Text != nil:
++		text = m.Text.Body
++	case m.Button != nil:
++		text = m.Button.Text
++	case m.Interactive != nil:
++		text = m.Interactive.Reply.Title
++	}
++	switch strings.ToUpper(strings.Trim(text, " \t\r\n.,!?*\"'")) {
++	case "STOP", "BERHENTI", "UNSUBSCRIBE":
++		return true
++	}
++	return false
++}
++
++// WithoutPeople implements connectors.Discreet: neither what somebody has written nor their number and name are kept.
++func (a *Adapter) WithoutPeople(payload []byte) []byte {
++	var seen notice
++	if json.Unmarshal(payload, &seen) != nil {
++		return []byte(`{}`)
++	}
++	for _, entry := range seen.Entry {
+ 		for _, change := range entry.Changes {
+-			if change.Field != "messages" {
+-				continue
++			for i, message := range change.Value.Messages {
++				change.Value.Messages[i] = incoming{Type: message.Type, Timestamp: message.Timestamp}
+ 			}
+-			for _, status := range change.Value.Statuses {
+-				eventType := "messaging.unknown"
+-				switch status.Status {
+-				case "sent":
+-					eventType = "messaging.sent"
+-				case "delivered":
+-					eventType = "messaging.delivered"
+-				case "read":
+-					eventType = "messaging.read"
+-				case "failed":
+-					eventType = "messaging.failed"
++			for i := range change.Value.Statuses {
++				one := &change.Value.Statuses[i]
++				one.ID = "" // which has the number of the person in it
++				for j := range one.Errors {
++					one.Errors[j].Message, one.Errors[j].Data.Details = withoutNumbers(one.Errors[j].Message), withoutNumbers(one.Errors[j].Data.Details)
+ 				}
+-				if strings.TrimSpace(status.ID) == "" {
+-					return nil, errors.New("whatsapp: webhook message id is required")
+-				}
+-				events = append(events, &connectors.CanonicalEvent{
+-					CompanyID:     conn.CompanyID,
+-					ConnectionID:  conn.ID,
+-					EventType:     eventType,
+-					CorrelationID: status.ID,
+-					Payload:       payload,
+-				})
+ 			}
+ 		}
+ 	}
+-	return events, nil
++	kept, err := json.Marshal(seen)
++	if err != nil {
++		return []byte(`{}`)
++	}
++	return kept
+ }
+ 
+-type SendWhatsAppPayload struct {
+-	To      string `json:"to"`
+-	Content string `json:"content"`
+-}
++var statuses = map[string]string{"sent": connectors.MessageSent, "delivered": connectors.MessageDelivered, "read": connectors.MessageRead, "failed": connectors.MessageFailed}
+ 
+-func (a *Adapter) handleSendWhatsApp(ctx context.Context, conn *connectors.Connection, cmd *connectors.OutboxCommand) error {
++// TranslateWebhook implements connectors.ProviderAdapter. What people write is not for this program, unless they want no
++// more messages.
++func (a *Adapter) TranslateWebhook(_ context.Context, conn *connectors.Connection, _ map[string]string, payload []byte) ([]*connectors.CanonicalEvent, error) {
++	var seen notice
++	if err := json.Unmarshal(payload, &seen); err != nil {
++		return nil, fmt.Errorf("whatsapp: invalid webhook payload: %w", err)
++	}
++	if seen.Object != "whatsapp_business_account" {
++		return nil, errors.New("whatsapp: unexpected webhook object")
++	}
+ 	creds, err := a.credentials(conn)
+ 	if err != nil {
++		return nil, err
++	}
++	var events []*connectors.CanonicalEvent
++	tell := func(kind string, at time.Time, news any) error {
++		body, err := json.Marshal(news)
++		events = append(events, &connectors.CanonicalEvent{CompanyID: conn.CompanyID, ConnectionID: conn.ID, EventType: kind, EventTime: at, Payload: body})
+ 		return err
+ 	}
+-	var reqPayload SendWhatsAppPayload
+-	if err := json.Unmarshal(cmd.Payload, &reqPayload); err != nil {
+-		return fmt.Errorf("whatsapp: failed to parse send payload: %w", err)
++	for _, entry := range seen.Entry {
++		for _, change := range entry.Changes {
++			value := change.Value
++			if change.Field == "message_template_status_update" {
++				state := strings.ToUpper(value.Event)
++				if state == "REINSTATED" {
++					state = connectors.TemplateApproved
++				}
++				err = errors.Join(err, tell(connectors.TemplateChanged, time.Now(), connectors.TemplateNews{Name: value.Name, Language: value.Language, Status: state, Reason: strings.TrimPrefix(value.Reason, "NONE")}))
++				continue
++			}
++			// An account can have several numbers, each with a connection or none.
++			if change.Field != "messages" || value.Metadata.PhoneNumberID != creds.PhoneNumberID {
++				continue
++			}
++			for _, one := range value.Statuses {
++				if kind := statuses[one.Status]; kind != "" {
++					err = errors.Join(err, tell(kind, one.Timestamp.time(), one.news()))
++				}
++			}
++			for _, message := range value.Messages {
++				if message.From != "" && message.stops() {
++					err = errors.Join(err, tell(connectors.MessagesStopped, message.Timestamp.time(), connectors.StopNews{Number: connectors.NumberHash(message.From), At: message.Timestamp.time()}))
++				}
++			}
++		}
+ 	}
+-	client := NewClientWithOptions(creds.AccessToken, creds.PhoneNumberID, a.options)
+-	key := cmd.CorrelationID
+-	if cmd.ID > 0 {
+-		key = fmt.Sprintf("odyssey-command-%d", cmd.ID)
++	return events, err
++}
++
++func (s status) news() connectors.MessageNews {
++	news := connectors.MessageNews{Provider: s.ID, At: s.Timestamp.time()}
++	news.Message, _ = strconv.ParseInt(s.Opaque, 10, 64)
++	if s.Pricing != nil {
++		news.Category, news.Billed = strings.ToLower(s.Pricing.Category), s.Pricing.Billable
++		if s.Pricing.Type != "" { // which replaces the older one
++			billed := s.Pricing.Type == "regular"
++			news.Billed = &billed
++		}
+ 	}
+-	answer, err := client.SendTextMessageWithIdempotency(ctx, reqPayload.To, reqPayload.Content, key)
+-	if err != nil {
+-		return err
++	if s.Status == "failed" {
++		news.Reason = connectors.ReasonOther
++		if len(s.Errors) > 0 {
++			news.Reason, _ = meaning(s.Errors[0].Code)
++			news.Code, news.Said = s.Errors[0].Code, s.Errors[0].said()
++		}
+ 	}
+-	cmd.Payload, err = json.Marshal(answer) // later news name the message by its id
+-	return err
++	return news
+ }
+diff --git a/internal/notifications/dispatcher.go b/internal/notifications/dispatcher.go
+index 94be383..e001320 100644
+--- a/internal/notifications/dispatcher.go
++++ b/internal/notifications/dispatcher.go
+@@ -15,7 +15,6 @@ import (
+ type PreferenceStore interface {
+ 	Channels(context.Context, int64, string) (Channels, error)
+ 	UserEmail(context.Context, int64) (string, error)
+-	UserPhone(context.Context, int64) (string, error)
+ }
+ 
+ type Email struct {
+@@ -50,15 +49,26 @@ func (d *Dispatcher) emailBody(msg Message) string {
+ 	return body + `<p><a href="` + html.EscapeString(d.baseURL+msg.URL) + `">Buka di Odyssey / Open in Odyssey</a></p>`
+ }
+ 
++// Morning is the kind of the message that has everything of a morning.
++const Morning = "morning"
++
++// OutboundMessage is a notice for the phone of somebody who works here.
+ type OutboundMessage struct {
+-	RecipientID   int64
+-	To            string
+-	Content       string
+-	Channel       string // "sms" or "whatsapp"
+-	CorrelationID string
++	RecipientID int64
++	CompanyID   int64  // that it is about, or 0 if that is not known
++	Kind        string // of the notice, or Morning
++	Title       string
++	Body        Text
++	URL         string
++	DedupeKey   string
++	// Instead is the email that goes if the message does not arrive, without its address. It is nil for somebody who gets
++	// the same by email anyway.
++	Instead *Email
+ }
+ 
++// MessagingEnqueuer sends messages to phones.
+ type MessagingEnqueuer interface {
++	// EnqueueMessage sends a message once for each key. It returns ErrNoWay if it cannot, and then has done nothing.
+ 	EnqueueMessage(context.Context, OutboundMessage) error
+ }
+ 
+@@ -66,11 +76,11 @@ func NewDispatcher(service *Service, prefs PreferenceStore, email EmailEnqueuer,
+ 	return &Dispatcher{service: service, prefs: prefs, email: email, messaging: messaging}
+ }
+ 
+-// SetMessaging adds the way to send SMS and WhatsApp messages.
++// SetMessaging adds the way to phones.
+ func (d *Dispatcher) SetMessaging(messaging MessagingEnqueuer) { d.messaging = messaging }
+ 
+-// ErrNoWay is returned by a MessagingEnqueuer that cannot reach the recipient at all, as nothing is connected. Trying again
+-// does not help.
++// ErrNoWay is returned by a MessagingEnqueuer that cannot reach the recipient, as nothing is connected, or they have not
++// proved their number. They get an email.
+ var ErrNoWay = errors.New("notifications: no way to send this message")
+ 
+ // toldStore remembers whom a notice has reached. The repository is one.
+@@ -98,12 +108,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, msg Message) error {
+ const together = "one_email"
+ 
+ // DispatchTogether tells somebody several things at once: in the app each is a notice of its own, and all of them are one
+-// email with this subject. Which of them come by email is chosen for each kind. There is one email for each occasion, unless
+-// that is empty: what comes up later stands in the app only.
++// email with this subject, and one message to their phone from each company. Which of them come in which way is chosen for
++// each kind. There is one email for each occasion, unless that is empty: what comes up later stands in the app only. What
++// cannot go to a phone goes by email.
+ func (d *Dispatcher) DispatchTogether(ctx context.Context, subject, occasion string, msgs []Message) error {
+ 	told, remembers := d.prefs.(toldStore)
+-	var news, mailed []Message
++	var news, mailed, phoned []Message
+ 	var one int64 // the notice in the app that goes with the email, if it is about one thing
++	byEmail := map[string]bool{}
+ 	for _, msg := range msgs {
+ 		if msg.RecipientID <= 0 || msg.RecipientID != msgs[0].RecipientID || msg.DedupeKey == "" || msg.Type == "" || msg.Title == "" {
+ 			return ErrInvalidNotification
+@@ -119,17 +131,45 @@ func (d *Dispatcher) DispatchTogether(ctx context.Context, subject, occasion str
+ 		if err != nil {
+ 			return err
+ 		}
++		if msg.CompanyID == 0 { // a link to a list says which company it is about
++			if page, err := url.Parse(msg.URL); err == nil {
++				msg.CompanyID = shared.FormID(page.Query().Get("company"))
++			}
++		}
+ 		if msg.Title, err = d.titleFor(ctx, msg); err != nil {
+ 			return err
+ 		}
+-		id, err := d.inAppAndByPhone(ctx, msg, channels)
+-		if err != nil {
+-			return err
++		if channels.InApp {
++			if one, err = d.inApp(ctx, msg); err != nil {
++				return err
++			}
+ 		}
+-		if news = append(news, msg); channels.Email && d.email != nil {
+-			mailed, one = append(mailed, msg), id
++		news, byEmail[msg.Type+"\n"+msg.DedupeKey] = append(news, msg), channels.Email
++		if channels.WhatsApp {
++			phoned = append(phoned, msg)
+ 		}
+ 	}
++	unreached, err := d.toPhone(ctx, subject, occasion, phoned, byEmail)
++	if err != nil {
++		return err
++	}
++	for _, msg := range news {
++		key := msg.Type + "\n" + msg.DedupeKey
++		if !byEmail[key] && !unreached[key] {
++			continue
++		}
++		if d.email == nil && unreached[key] { // whoever wants nothing else finds it here
++			if _, err := d.inApp(ctx, msg); err != nil {
++				return err
++			}
++		}
++		if d.email != nil {
++			mailed = append(mailed, msg)
++		}
++	}
++	if len(news) != 1 {
++		one = 0
++	}
+ 	if len(mailed) > 0 && occasion != "" && remembers {
+ 		if sent, err := told.Told(ctx, mailed[0].RecipientID, together, occasion); err != nil {
+ 			return err
+@@ -170,11 +210,6 @@ func (d *Dispatcher) channels(ctx context.Context, msg Message) (Channels, error
+ // titleFor names the company for somebody who works in several: they have the same documents in each.
+ func (d *Dispatcher) titleFor(ctx context.Context, msg Message) (string, error) {
+ 	places, ok := d.prefs.(workplaces)
+-	if msg.CompanyID == 0 { // a link to a list says which company it is about
+-		if page, err := url.Parse(msg.URL); err == nil {
+-			msg.CompanyID = shared.FormID(page.Query().Get("company"))
+-		}
+-	}
+ 	if !ok || msg.CompanyID <= 0 {
+ 		return msg.Title, nil
+ 	}
+@@ -193,30 +228,72 @@ func AddToBoth(text, more string) string {
+ 	return text + more
+ }
+ 
+-// inAppAndByPhone returns the notice in the app, or 0 if there is none.
+-func (d *Dispatcher) inAppAndByPhone(ctx context.Context, msg Message, channels Channels) (id int64, err error) {
+-	create := func() error {
+-		created, err := d.service.Create(ctx, Notification{RecipientID: msg.RecipientID, DedupeKey: msg.DedupeKey, Type: msg.Type, Title: msg.Title, Body: string(msg.Body), URL: msg.URL})
+-		id = created.ID
+-		return err
+-	}
+-	if channels.InApp {
+-		if err := create(); err != nil {
+-			return 0, err
++// inApp puts a notice into the app, once, and returns its number.
++func (d *Dispatcher) inApp(ctx context.Context, msg Message) (int64, error) {
++	created, err := d.service.Create(ctx, Notification{RecipientID: msg.RecipientID, DedupeKey: msg.DedupeKey, Type: msg.Type, Title: msg.Title, Body: string(msg.Body), URL: msg.URL})
++	return created.ID, err
++}
++
++// toPhone sends each of these, or those of an occasion as one message from each company: another company does not get to
++// know them. It returns those that cannot go this way.
++func (d *Dispatcher) toPhone(ctx context.Context, subject, occasion string, msgs []Message, byEmail map[string]bool) (map[string]bool, error) {
++	unreached := map[string]bool{}
++	for len(msgs) > 0 {
++		var together, others []Message
++		for _, msg := range msgs {
++			if len(together) == 0 || occasion != "" && msg.CompanyID == together[0].CompanyID && !aboutMessages[msg.Type] {
++				together = append(together, msg)
++			} else {
++				others = append(others, msg)
++			}
+ 		}
+-	}
+-	if channels.SMS || channels.WhatsApp {
+-		err := d.message(ctx, msg, channels, id)
+-		if errors.Is(err, ErrNoWay) { // whoever wants nothing else finds it here
+-			if err = nil; !channels.InApp && !channels.Email {
+-				err = create()
++		msgs = others
++		out := OutboundMessage{RecipientID: together[0].RecipientID, CompanyID: together[0].CompanyID, Kind: together[0].Type, Title: together[0].Title, Body: together[0].Body, URL: together[0].URL, DedupeKey: together[0].Type + ":" + together[0].DedupeKey}
++		if occasion != "" {
++			out.Kind, out.DedupeKey = Morning, Morning+":"+occasion
++		}
++		if len(together) > 1 {
++			out.Title, out.Body, out.URL = subject, inShort(together), Inbox
++		}
++		var missing []Message
++		for _, msg := range together {
++			if !byEmail[msg.Type+"\n"+msg.DedupeKey] {
++				missing = append(missing, msg)
+ 			}
+ 		}
+-		if err != nil {
+-			return id, err
++		if len(missing) > 0 {
++			mail := d.compose(subject, missing)
++			out.Instead = &mail
++		}
++		err := ErrNoWay
++		if d.messaging != nil && !aboutMessages[together[0].Type] {
++			err = d.messaging.EnqueueMessage(ctx, out)
++		}
++		if err != nil && !errors.Is(err, ErrNoWay) {
++			return nil, err
++		}
++		for _, msg := range together {
++			if err != nil {
++				unreached[msg.Type+"\n"+msg.DedupeKey] = true
++			}
++		}
++	}
++	return unreached, nil
++}
++
++// inShort says several things in a line each.
++func inShort(msgs []Message) Text {
++	lines := make([]string, len(msgs))
++	for i, msg := range msgs {
++		var indonesian, english []string
++		for _, line := range strings.Split(string(msg.Body), "\n") {
++			one, other := Text(line).Sides()
++			indonesian, english = append(indonesian, one), append(english, other)
+ 		}
++		one, other := Text(msg.Title).Sides()
++		lines[i] = one + ": " + strings.Join(indonesian, ", ") + " / " + other + ": " + strings.Join(english, ", ")
+ 	}
+-	return id, nil
++	return Text(strings.Join(lines, "\n"))
+ }
+ 
+ // mail queues one email about these things.
+@@ -225,45 +302,32 @@ func (d *Dispatcher) mail(ctx context.Context, subject, occasion string, msgs []
+ 	if err != nil {
+ 		return err
+ 	}
+-	mail := Email{To: address, Subject: msgs[0].Title, Body: d.emailBody(msgs[0]), CorrelationID: correlation("email", notificationID, msgs[0])}
++	mail := d.compose(subject, msgs)
++	mail.To, mail.CorrelationID = address, correlation(notificationID, msgs[0])
+ 	if occasion != "" { // the queue takes one, too, if somebody stops the worker before it has noted that
+ 		mail.CorrelationID = fmt.Sprintf("notifications-email-%d-%x", msgs[0].RecipientID, sha256.Sum256([]byte(occasion)))
+ 	}
+-	if len(msgs) > 1 {
+-		var body strings.Builder
+-		for _, msg := range msgs {
+-			body.WriteString("<h3>" + html.EscapeString(msg.Title) + "</h3>" + d.emailBody(msg))
+-		}
+-		mail.Subject, mail.Body = subject, body.String()
+-	}
+ 	return d.email.EnqueueEmail(ctx, mail)
+ }
+ 
+-// correlation names what goes out for a notice, so that a queue takes it once.
+-func correlation(kind string, notificationID int64, msg Message) string {
+-	if notificationID > 0 {
+-		return fmt.Sprintf("notification-%s-%d", kind, notificationID)
++// compose writes the email about these things.
++func (d *Dispatcher) compose(subject string, msgs []Message) Email {
++	if len(msgs) == 1 {
++		return Email{Subject: msgs[0].Title, Body: d.emailBody(msgs[0])}
++	}
++	var body strings.Builder
++	for _, msg := range msgs {
++		body.WriteString("<h3>" + html.EscapeString(msg.Title) + "</h3>" + d.emailBody(msg))
+ 	}
+-	return fmt.Sprintf("notification-%s-%x", kind, sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", msg.RecipientID, msg.Type, msg.DedupeKey))))
++	return Email{Subject: subject, Body: body.String()}
+ }
+ 
+-// message sends an SMS or a WhatsApp message.
+-func (d *Dispatcher) message(ctx context.Context, msg Message, channels Channels, notificationID int64) error {
+-	if d.messaging == nil || aboutMessages[msg.Type] {
+-		return ErrNoWay
+-	}
+-	phone, err := d.prefs.UserPhone(ctx, msg.RecipientID)
+-	if err != nil {
+-		return err
+-	}
+-	if phone == "" {
+-		return ErrNoWay
+-	}
+-	channel := "sms"
+-	if channels.WhatsApp {
+-		channel = "whatsapp"
++// correlation names the email of a notice, so that a queue takes it once.
++func correlation(notificationID int64, msg Message) string {
++	if notificationID > 0 {
++		return fmt.Sprintf("notification-email-%d", notificationID)
+ 	}
+-	return d.messaging.EnqueueMessage(ctx, OutboundMessage{RecipientID: msg.RecipientID, To: phone, Content: msg.Title + "\n\n" + string(msg.Body), Channel: channel, CorrelationID: correlation("msg", notificationID, msg)})
++	return fmt.Sprintf("notification-email-%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", msg.RecipientID, msg.Type, msg.DedupeKey))))
+ }
+ 
+ func InvoiceIssued(recipientID, invoiceID int64, number string) Message {
+diff --git a/internal/notifications/domain.go b/internal/notifications/domain.go
+index 74f3e7a..b1d3301 100644
+--- a/internal/notifications/domain.go
++++ b/internal/notifications/domain.go
+@@ -85,6 +85,14 @@ type Text string
+ // Plain is a text that is the same in both languages: it cannot look like one that has two sides.
+ func Plain(text string) Text { return Text(strings.ReplaceAll(text, " / ", "/")) }
+ 
++// Sides returns a line in Indonesian and in English.
++func (t Text) Sides() (indonesian, english string) {
++	if one, other, both := strings.Cut(string(t), " / "); both {
++		return one, other
++	}
++	return string(t), string(t)
++}
++
+ type Message struct {
+ 	RecipientID int64
+ 	DedupeKey   string
+@@ -98,6 +106,5 @@ type Message struct {
+ type Channels struct {
+ 	InApp    bool
+ 	Email    bool
+-	SMS      bool
+ 	WhatsApp bool
+ }
+diff --git a/internal/notifications/repository.go b/internal/notifications/repository.go
+index c0895b7..517c3ce 100644
+--- a/internal/notifications/repository.go
++++ b/internal/notifications/repository.go
+@@ -86,9 +86,9 @@ func (r *Repository) MarkAllRead(ctx context.Context, recipientID int64, at time
+ }
+ 
+ func (r *Repository) Channels(ctx context.Context, recipientID int64, notificationType string) (Channels, error) {
+-	channels := Channels{InApp: true, Email: true, SMS: false, WhatsApp: false}
+-	err := r.db.QueryRow(ctx, `SELECT in_app_enabled, email_enabled, sms_enabled, whatsapp_enabled FROM notification_preferences
+-		WHERE user_id=$1 AND notification_type=$2`, recipientID, notificationType).Scan(&channels.InApp, &channels.Email, &channels.SMS, &channels.WhatsApp)
++	channels := Channels{InApp: true, Email: true}
++	err := r.db.QueryRow(ctx, `SELECT in_app_enabled, email_enabled, whatsapp_enabled FROM notification_preferences
++		WHERE user_id=$1 AND notification_type=$2`, recipientID, notificationType).Scan(&channels.InApp, &channels.Email, &channels.WhatsApp)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return channels, nil
+ 	}
+@@ -101,18 +101,6 @@ func (r *Repository) UserEmail(ctx context.Context, recipientID int64) (string,
+ 	return email, err
+ }
+ 
+-func (r *Repository) UserPhone(ctx context.Context, recipientID int64) (string, error) {
+-	var phone *string
+-	err := r.db.QueryRow(ctx, `SELECT phone FROM users WHERE id=$1 AND is_active=TRUE`, recipientID).Scan(&phone)
+-	if err != nil {
+-		return "", err
+-	}
+-	if phone == nil {
+-		return "", nil
+-	}
+-	return *phone, nil
+-}
+-
+ // PeopleWith lists the active users who hold a permission in a company now.
+ func PeopleWith(ctx context.Context, db DB, companyID int64, permission string) ([]int64, error) {
+ 	rows, err := db.Query(ctx, `SELECT DISTINCT u.id FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id JOIN permissions p ON p.id=rp.permission_id AND p.name=$2
+diff --git a/migrations/000273_messaging.down.sql b/migrations/000273_messaging.down.sql
+new file mode 100644
+index 0000000..a5b6e45
+--- /dev/null
++++ b/migrations/000273_messaging.down.sql
+@@ -0,0 +1,5 @@
++-- What was emptied stays empty. Messages that wait are not sent by an earlier release, which would write them differently.
++SET lock_timeout='5s';
++UPDATE connector_outbox_commands SET state = 'failed', payload = '{}' WHERE command_type = 'messaging.send' AND state IN ('pending', 'processing');
++UPDATE outbox_events SET published_at = NOW() WHERE event_type IN ('messaging.stopped', 'messaging.template') AND published_at IS NULL;
++DROP TABLE phone_messages, number_consents, user_numbers, message_choices, message_templates, messaging_settings;
+diff --git a/migrations/000273_messaging.up.sql b/migrations/000273_messaging.up.sql
+new file mode 100644
+index 0000000..3a192df
+--- /dev/null
++++ b/migrations/000273_messaging.up.sql
+@@ -0,0 +1,117 @@
++-- Notices go to phones by WhatsApp: with texts that Meta has approved, to numbers that their owners have proved.
++--
++-- New tables, and what was kept until now of messages is emptied: neither what people have written nor their numbers are
++-- needed. That locks the rows of WhatsApp connections, of which there are few; nobody could send through them yet.
++SET lock_timeout='5s';
++
++-- One row for each connection through which messages go out.
++CREATE TABLE messaging_settings (
++    connection_id      BIGINT PRIMARY KEY,
++    company_id         BIGINT NOT NULL,
++    month_limit        INTEGER NOT NULL DEFAULT 1000 CHECK (month_limit BETWEEN 0 AND 1000000), -- each message costs money
++    address_checked_at TIMESTAMPTZ, -- by the provider, which sends nothing there before
++    news_at            TIMESTAMPTZ, -- when it last sent something
++    -- What it said about itself.
++    asked_at           TIMESTAMPTZ,
++    trouble            TEXT NOT NULL DEFAULT '', -- why it could not be asked
++    number_shown       TEXT NOT NULL DEFAULT '',
++    number_name        TEXT NOT NULL DEFAULT '',
++    number_quality     TEXT NOT NULL DEFAULT '',
++    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++    FOREIGN KEY (connection_id, company_id) REFERENCES connector_connections(id, company_id) ON DELETE CASCADE
++);
++
++-- The texts that the provider has, whatever has become of them.
++CREATE TABLE message_templates (
++    connection_id BIGINT NOT NULL,
++    company_id    BIGINT NOT NULL,
++    name          TEXT NOT NULL,
++    language      TEXT NOT NULL,
++    status        TEXT NOT NULL, -- APPROVED, or what the provider calls it; GONE if it does not have it any more
++    content       JSONB NOT NULL, -- connectors.MessageTemplate
++    told          TEXT NOT NULL DEFAULT '', -- the status of which somebody was told, if it was chosen
++    seen_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++    PRIMARY KEY (connection_id, name, language),
++    FOREIGN KEY (connection_id, company_id) REFERENCES connector_connections(id, company_id) ON DELETE CASCADE
++);
++
++-- Which text says which kind of news. The kind '' is for all that have no row; a row without a template goes by email.
++CREATE TABLE message_choices (
++    connection_id BIGINT NOT NULL,
++    company_id    BIGINT NOT NULL,
++    kind          TEXT NOT NULL,
++    template      TEXT NOT NULL DEFAULT '',
++    language      TEXT NOT NULL DEFAULT '',
++    PRIMARY KEY (connection_id, kind),
++    FOREIGN KEY (connection_id, company_id) REFERENCES connector_connections(id, company_id) ON DELETE CASCADE,
++    CHECK ((template = '') = (language = ''))
++);
++
++-- The phone of somebody who works here. users.phone is what anybody has typed at some time; this one has proved itself.
++CREATE TABLE user_numbers (
++    user_id    BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
++    number     TEXT NOT NULL CHECK (number ~ '^[1-9][0-9]{7,14}$'), -- with the code of its country, without a plus
++    proved_at  TIMESTAMPTZ,
++    stopped_at TIMESTAMPTZ, -- they want no more messages, until they say otherwise
++    code_hash  TEXT NOT NULL DEFAULT '',
++    code_until TIMESTAMPTZ,
++    code_tries INTEGER NOT NULL DEFAULT 0, -- wrong ones
++    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
++);
++
++-- Who has agreed to messages, or does not want them any more, when and how. Nothing changes it.
++CREATE TABLE number_consents (
++    id           BIGSERIAL PRIMARY KEY,
++    user_id      BIGINT REFERENCES users(id) ON DELETE CASCADE,
++    number_shown TEXT NOT NULL, -- its last digits
++    given        BOOLEAN NOT NULL,
++    how          TEXT NOT NULL,
++    at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++    CONSTRAINT number_consents_whose CHECK (user_id IS NOT NULL)
++);
++CREATE INDEX number_consents_user ON number_consents (user_id, id DESC);
++
++-- Each message that was to go out, and what became of it. What it says is only in the command that sends it, until that has
++-- ended, and in the email that goes instead.
++CREATE TABLE phone_messages (
++    id            BIGSERIAL PRIMARY KEY,
++    company_id    BIGINT NOT NULL,
++    connection_id BIGINT NOT NULL,
++    kind          TEXT NOT NULL,
++    user_id       BIGINT REFERENCES users(id) ON DELETE CASCADE,
++    dedupe_key    TEXT NOT NULL,
++    number_shown  TEXT NOT NULL,
++    template      TEXT NOT NULL,
++    language      TEXT NOT NULL,
++    command_id    BIGINT REFERENCES connector_outbox_commands(id) ON DELETE SET NULL, -- until it has ended
++    provider_id   TEXT,
++    state         TEXT NOT NULL DEFAULT 'WAITING' CHECK (state IN ('WAITING', 'ACCEPTED', 'SENT', 'DELIVERED', 'READ', 'FAILED')),
++    reason        TEXT NOT NULL DEFAULT '', -- of a failure, see connectors.MessageFailure
++    code          INTEGER NOT NULL DEFAULT 0,
++    said          TEXT NOT NULL DEFAULT '',
++    category      TEXT NOT NULL DEFAULT '', -- by which it is billed
++    billed        BOOLEAN,
++    instead       JSONB, -- the email that goes if it does not arrive
++    mailed_at     TIMESTAMPTZ,
++    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++    sent_at       TIMESTAMPTZ,
++    delivered_at  TIMESTAMPTZ,
++    read_at       TIMESTAMPTZ,
++    failed_at     TIMESTAMPTZ,
++    FOREIGN KEY (connection_id, company_id) REFERENCES connector_connections(id, company_id) ON DELETE CASCADE,
++    CONSTRAINT phone_messages_whose CHECK (user_id IS NOT NULL),
++    CHECK (instead IS NULL OR mailed_at IS NULL)
++);
++CREATE UNIQUE INDEX phone_messages_once ON phone_messages (user_id, company_id, dedupe_key) WHERE user_id IS NOT NULL;
++CREATE INDEX phone_messages_provider ON phone_messages (connection_id, provider_id) WHERE provider_id IS NOT NULL;
++CREATE INDEX phone_messages_latest ON phone_messages (connection_id, id DESC);
++CREATE INDEX phone_messages_month ON phone_messages (connection_id, created_at);
++CREATE INDEX phone_messages_age ON phone_messages (created_at);
++CREATE INDEX phone_messages_sending ON phone_messages (command_id) WHERE command_id IS NOT NULL;
++CREATE INDEX phone_messages_instead ON phone_messages (id) WHERE instead IS NOT NULL;
++
++-- What an earlier release has kept. Its messages were not of the form that Meta takes, and nothing here waits for their end.
++UPDATE connector_outbox_commands SET state = CASE WHEN state = 'completed' THEN state ELSE 'failed' END, payload = '{}', answer = NULL WHERE command_type = 'messaging.send';
++UPDATE connector_inbox_events e SET raw_payload = '{}' FROM connector_connections c WHERE c.id = e.connection_id AND c.provider = 'whatsapp';
++UPDATE connector_canonical_events SET payload = '{}' WHERE event_type LIKE 'messaging.%';
++UPDATE outbox_events SET payload = '{}', published_at = COALESCE(published_at, NOW()) WHERE event_type LIKE 'messaging.%';
+diff --git a/sql/queries/messaging.sql b/sql/queries/messaging.sql
+new file mode 100644
+index 0000000..d286cb9
+--- /dev/null
++++ b/sql/queries/messaging.sql
+@@ -0,0 +1,210 @@
++-- name: OpenMessagingSettings :exec
++INSERT INTO messaging_settings (connection_id, company_id)
++SELECT c.id, c.company_id FROM connector_connections c WHERE c.id = @connection_id AND c.company_id = @company_id
++ON CONFLICT (connection_id) DO NOTHING;
++
++-- name: MessagingSettings :one
++SELECT * FROM messaging_settings WHERE connection_id = @connection_id AND company_id = @company_id;
++
++-- name: MessageAddressChecked :exec
++INSERT INTO messaging_settings (connection_id, company_id, address_checked_at)
++SELECT c.id, c.company_id, NOW() FROM connector_connections c WHERE c.id = @connection_id AND c.company_id = @company_id
++ON CONFLICT (connection_id) DO UPDATE SET address_checked_at = NOW();
++
++-- name: MessagingNews :exec
++UPDATE messaging_settings SET news_at = NOW() WHERE connection_id = @connection_id AND company_id = @company_id;
++
++-- name: SaveMonthLimit :exec
++UPDATE messaging_settings SET month_limit = @month_limit, updated_at = NOW() WHERE connection_id = @connection_id AND company_id = @company_id;
++
++-- name: SenderAsked :exec
++UPDATE messaging_settings SET asked_at = NOW(), trouble = '', number_shown = @number_shown, number_name = @number_name, number_quality = @number_quality
++WHERE connection_id = @connection_id AND company_id = @company_id;
++
++-- name: SenderNotAsked :exec
++UPDATE messaging_settings SET asked_at = NOW(), trouble = @trouble WHERE connection_id = @connection_id AND company_id = @company_id;
++
++-- name: SendersToAsk :many
++-- Every hour, whether a text has been withdrawn.
++SELECT s.connection_id, s.company_id FROM messaging_settings s JOIN connector_connections c ON c.id = s.connection_id AND c.company_id = s.company_id
++WHERE c.type = 'messaging' AND c.status <> 'disabled' AND (s.asked_at IS NULL OR s.asked_at < NOW() - INTERVAL '1 hour')
++	AND EXISTS (SELECT 1 FROM message_choices x WHERE x.connection_id = s.connection_id AND x.template <> '')
++ORDER BY s.asked_at NULLS FIRST, s.connection_id LIMIT 50;
++
++-- name: SaveMessageTemplate :exec
++INSERT INTO message_templates (connection_id, company_id, name, language, status, content)
++SELECT c.id, c.company_id, @name, @language, @status, @content FROM connector_connections c WHERE c.id = @connection_id AND c.company_id = @company_id
++ON CONFLICT (connection_id, name, language) DO UPDATE SET status = EXCLUDED.status, content = EXCLUDED.content, seen_at = NOW(),
++	told = CASE WHEN EXCLUDED.status = 'APPROVED' THEN '' ELSE message_templates.told END;
++
++-- name: MessageTemplatesGone :exec
++-- Those that the provider has not listed any more. One that was chosen stays, so that the page can say what is missing.
++UPDATE message_templates SET status = 'GONE' WHERE connection_id = @connection_id AND company_id = @company_id AND seen_at < @since AND status <> 'GONE';
++
++-- name: ForgetMessageTemplates :exec
++DELETE FROM message_templates t WHERE t.connection_id = @connection_id AND t.company_id = @company_id AND t.status = 'GONE'
++	AND NOT EXISTS (SELECT 1 FROM message_choices x WHERE x.connection_id = t.connection_id AND x.template = t.name AND x.language = t.language);
++
++-- name: MessageTemplateChanged :exec
++UPDATE message_templates SET status = @status, told = CASE WHEN @status::text = 'APPROVED' THEN '' ELSE told END WHERE connection_id = @connection_id AND company_id = @company_id AND name = @name AND language = @language;
++
++-- name: MessageTemplates :many
++SELECT * FROM message_templates WHERE connection_id = @connection_id AND company_id = @company_id ORDER BY name, language;
++
++-- name: MessageChoices :many
++SELECT * FROM message_choices WHERE connection_id = @connection_id AND company_id = @company_id ORDER BY kind;
++
++-- name: ForgetMessageChoices :exec
++DELETE FROM message_choices WHERE connection_id = @connection_id AND company_id = @company_id AND kind = ANY(@kinds::text[]);
++
++-- name: SaveMessageChoice :exec
++INSERT INTO message_choices (connection_id, company_id, kind, template, language)
++SELECT c.id, c.company_id, @kind, @template, @language FROM connector_connections c WHERE c.id = @connection_id AND c.company_id = @company_id
++ON CONFLICT (connection_id, kind) DO UPDATE SET template = EXCLUDED.template, language = EXCLUDED.language;
++
++-- name: ChosenTemplatesLost :many
++-- Texts that were chosen and cannot be used any more, of which nobody was told yet.
++SELECT t.* FROM message_templates t JOIN connector_connections c ON c.id = t.connection_id AND c.company_id = t.company_id
++WHERE t.status <> 'APPROVED' AND t.told <> t.status AND c.status <> 'disabled'
++	AND EXISTS (SELECT 1 FROM message_choices x WHERE x.connection_id = t.connection_id AND x.template = t.name AND x.language = t.language)
++ORDER BY t.connection_id, t.name, t.language LIMIT 100;
++
++-- name: MessageTemplateTold :exec
++UPDATE message_templates SET told = status WHERE connection_id = @connection_id AND company_id = @company_id AND name = @name AND language = @language;
++
++-- name: SendersForUser :many
++-- The connections that can send now of the companies in which somebody works, or of one of them, with every choice. Without
++-- news of the provider nobody would learn that a message has failed, or that somebody wants no more of them.
++WITH senders AS MATERIALIZED (
++	SELECT s.connection_id, s.company_id, o.name AS company, s.month_limit,
++		(SELECT COUNT(*) FROM phone_messages m WHERE m.connection_id = s.connection_id AND m.created_at >= @month_start AND m.state <> 'FAILED') AS used
++	FROM messaging_settings s JOIN connector_connections c ON c.id = s.connection_id AND c.company_id = s.company_id JOIN companies o ON o.id = s.company_id
++	WHERE c.type = 'messaging' AND c.status = 'healthy' AND s.address_checked_at IS NOT NULL AND (@company_id::bigint = 0 OR s.company_id = @company_id)
++		AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = @user_id AND a.company_id = s.company_id AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()))
++)
++SELECT s.connection_id, s.company_id, s.company, s.month_limit, s.used, x.kind, x.template, x.language, t.content
++FROM senders s JOIN message_choices x ON x.connection_id = s.connection_id
++LEFT JOIN message_templates t ON t.connection_id = x.connection_id AND t.name = x.template AND t.language = x.language AND t.status = 'APPROVED'
++ORDER BY s.company_id, s.connection_id, x.kind;
++
++-- name: SenderUsage :many
++-- What was sent since a day, by what the provider bills it as.
++SELECT category, COUNT(*) AS messages, COUNT(*) FILTER (WHERE billed) AS billed FROM phone_messages
++WHERE connection_id = @connection_id AND company_id = @company_id AND created_at >= @since AND state <> 'FAILED' GROUP BY category ORDER BY category;
++
++-- name: LatestMessages :many
++SELECT m.id, m.kind, m.number_shown, m.state, m.reason, m.code, m.said, m.mailed_at, m.created_at, m.sent_at, m.delivered_at, m.read_at, m.failed_at, m.template, m.language, COALESCE(u.email, '')::text AS person
++FROM phone_messages m LEFT JOIN users u ON u.id = m.user_id
++WHERE m.connection_id = @connection_id AND m.company_id = @company_id ORDER BY m.id DESC LIMIT 50;
++
++-- name: MessageTroubles :many
++-- Why messages of the last day have failed, the most frequent reason first.
++SELECT reason, code, COUNT(*) AS messages, MAX(failed_at)::timestamptz AS latest FROM phone_messages
++WHERE connection_id = @connection_id AND company_id = @company_id AND state = 'FAILED' AND failed_at > NOW() - INTERVAL '1 day' GROUP BY reason, code ORDER BY COUNT(*) DESC, reason, code;
++
++-- name: InsertPhoneMessage :one
++-- Once for each key, for somebody whose number is good.
++INSERT INTO phone_messages (company_id, connection_id, kind, user_id, dedupe_key, number_shown, template, language, instead)
++SELECT c.company_id, c.id, @kind, @user_id, @dedupe_key, @number_shown, @template, @language, @instead
++FROM connector_connections c WHERE c.id = @connection_id AND c.company_id = @company_id
++ON CONFLICT (user_id, company_id, dedupe_key) WHERE user_id IS NOT NULL DO NOTHING RETURNING id;
++
++-- name: PhoneMessageCommand :exec
++UPDATE phone_messages SET command_id = @command_id WHERE id = @id AND company_id = @company_id;
++
++-- name: CloseLateMessages :exec
++-- What could not be sent for so long goes another way: a connection that is off, or a provider that wants to be left alone.
++UPDATE connector_outbox_commands o SET state = 'failed', last_error = 'it could not be sent in time',
++	answer = CASE WHEN o.state = 'pending' THEN '{"reason":"LATE"}'::jsonb ELSE '{"reason":"UNCLEAR"}' END, updated_at = NOW() -- the worker has stopped while it sent it
++FROM phone_messages m WHERE m.command_id = o.id AND m.company_id = o.company_id AND (o.state = 'pending' OR o.state = 'processing' AND o.next_attempt <= NOW()) AND m.created_at < NOW() - CASE WHEN m.kind = 'code' THEN INTERVAL '10 minutes' ELSE INTERVAL '1 hour' END;
++
++-- name: SettleMessages :many
++-- What has become of the commands that have ended. News of the provider may have been faster.
++WITH ended AS (
++	SELECT o.id, o.state, o.last_error, o.answer FROM connector_outbox_commands o
++	WHERE o.command_type = 'messaging.send' AND o.state IN ('completed', 'failed', 'dead_letter') AND EXISTS (SELECT 1 FROM phone_messages w WHERE w.command_id = o.id)
++	ORDER BY o.id LIMIT 1000 FOR UPDATE SKIP LOCKED
++), emptied AS (
++	UPDATE connector_outbox_commands o SET payload = '{}', state = CASE WHEN o.state = 'dead_letter' THEN 'failed' ELSE o.state END FROM ended WHERE o.id = ended.id RETURNING o.id
++)
++UPDATE phone_messages m SET command_id = NULL, provider_id = COALESCE(m.provider_id, ended.answer->>'id'),
++	state = CASE WHEN m.state <> 'WAITING' THEN m.state WHEN ended.state = 'completed' THEN 'ACCEPTED' ELSE 'FAILED' END,
++	reason = CASE WHEN m.state <> 'WAITING' THEN m.reason WHEN ended.state = 'completed' THEN '' ELSE COALESCE(ended.answer->>'reason', 'UNCLEAR') END,
++	code = CASE WHEN m.state <> 'WAITING' THEN m.code ELSE COALESCE((ended.answer->>'code')::int, 0) END,
++	said = CASE WHEN m.state <> 'WAITING' OR ended.state = 'completed' THEN m.said ELSE COALESCE(ended.last_error, '') END,
++	failed_at = CASE WHEN m.state = 'WAITING' AND ended.state <> 'completed' THEN NOW() ELSE m.failed_at END
++FROM ended JOIN emptied ON emptied.id = ended.id WHERE m.command_id = ended.id
++RETURNING m.id, m.connection_id, m.company_id, m.state, m.reason, m.template, m.language;
++
++-- name: NoteMessageNews :one
++-- News come in any order, and twice. What has arrived has not failed; what was read has arrived.
++UPDATE phone_messages m SET provider_id = COALESCE(m.provider_id, NULLIF(@provider_id::text, '')),
++	sent_at = CASE WHEN @what::text = 'SENT' THEN COALESCE(m.sent_at, @at::timestamptz) ELSE m.sent_at END,
++	delivered_at = CASE WHEN @what = 'DELIVERED' THEN COALESCE(m.delivered_at, @at) ELSE m.delivered_at END,
++	read_at = CASE WHEN @what = 'READ' THEN COALESCE(m.read_at, @at) ELSE m.read_at END,
++	failed_at = CASE WHEN @what = 'FAILED' THEN COALESCE(m.failed_at, @at) ELSE m.failed_at END,
++	state = next.state,
++	reason = CASE WHEN next.state <> 'FAILED' THEN '' WHEN m.state = 'FAILED' AND m.reason <> 'UNCLEAR' THEN m.reason ELSE @reason END,
++	code = CASE WHEN next.state <> 'FAILED' THEN 0 WHEN m.state = 'FAILED' AND m.reason <> 'UNCLEAR' THEN m.code ELSE @code END,
++	said = CASE WHEN next.state <> 'FAILED' THEN '' WHEN m.state = 'FAILED' AND m.reason <> 'UNCLEAR' THEN m.said ELSE @said END,
++	instead = CASE WHEN next.state IN ('DELIVERED', 'READ') THEN NULL ELSE m.instead END,
++	category = COALESCE(NULLIF(@category::text, ''), m.category), billed = COALESCE(sqlc.narg(billed)::boolean, m.billed)
++FROM (SELECT p.id, CASE
++		WHEN @what = 'READ' OR @what = 'DELIVERED' AND p.state <> 'READ' OR @what = 'FAILED' AND p.state NOT IN ('DELIVERED', 'READ')
++			OR @what = 'SENT' AND (p.state IN ('WAITING', 'ACCEPTED') OR p.state = 'FAILED' AND p.reason = 'UNCLEAR') THEN @what
++		ELSE p.state END AS state
++	FROM phone_messages p WHERE p.company_id = @company_id AND p.connection_id = @connection_id
++		AND (p.provider_id = @provider_id OR p.id = @id::bigint AND p.provider_id IS NULL) ORDER BY p.id LIMIT 1 FOR UPDATE) next
++WHERE m.id = next.id AND m.company_id = @company_id
++RETURNING m.id, m.user_id, m.state, m.reason, m.template, m.language;
++
++-- name: MessagesToMail :many
++-- What did not arrive, and nobody has got by email yet. If it is not known whether it was sent, or nothing was heard of it,
++-- the provider has some time to say so.
++SELECT id FROM phone_messages WHERE instead IS NOT NULL AND (state = 'FAILED' AND (reason <> 'UNCLEAR' OR failed_at < NOW() - INTERVAL '30 minutes') OR state IN ('ACCEPTED', 'SENT') AND created_at < NOW() - INTERVAL '1 day')
++ORDER BY id LIMIT 500;
++
++-- name: TakeMessageToMail :one
++UPDATE phone_messages m SET mailed_at = NOW(), instead = NULL
++FROM (SELECT p.id, p.instead FROM phone_messages p WHERE p.id = @id AND p.instead IS NOT NULL AND p.state NOT IN ('DELIVERED', 'READ') FOR UPDATE SKIP LOCKED) was
++WHERE m.id = was.id RETURNING m.user_id, was.instead::text AS instead;
++
++-- name: ForgetMessages :exec
++DELETE FROM phone_messages WHERE created_at < NOW() - INTERVAL '400 days';
++
++-- name: UserNumber :one
++SELECT * FROM user_numbers WHERE user_id = @user_id;
++
++-- name: LockUserNumber :one
++SELECT * FROM user_numbers WHERE user_id = @user_id FOR UPDATE;
++
++-- name: AskUserNumber :exec
++INSERT INTO user_numbers (user_id, number, code_hash, code_until) VALUES (@user_id, @number, @code_hash, @code_until)
++ON CONFLICT (user_id) DO UPDATE SET number = EXCLUDED.number, proved_at = NULL, stopped_at = NULL, code_hash = EXCLUDED.code_hash, code_until = EXCLUDED.code_until, code_tries = 0, updated_at = NOW();
++
++-- name: WrongCode :exec
++UPDATE user_numbers SET code_tries = code_tries + 1, updated_at = NOW() WHERE user_id = @user_id;
++
++-- name: UserNumberProved :exec
++UPDATE user_numbers SET proved_at = NOW(), stopped_at = NULL, code_hash = '', code_until = NULL, code_tries = 0, updated_at = NOW() WHERE user_id = @user_id;
++
++-- name: ForgetUserNumber :exec
++DELETE FROM user_numbers WHERE user_id = @user_id;
++
++-- name: RestartUserNumber :execrows
++UPDATE user_numbers SET stopped_at = NULL, updated_at = NOW() WHERE user_id = @user_id AND proved_at IS NOT NULL AND stopped_at IS NOT NULL;
++
++-- name: StopUserNumbers :many
++UPDATE user_numbers SET stopped_at = NOW(), updated_at = NOW()
++WHERE encode(sha256(convert_to(number, 'UTF8')), 'hex') = @number_hash::text AND proved_at IS NOT NULL AND stopped_at IS NULL AND proved_at < @at RETURNING user_id, number;
++
++-- name: NoteUserConsent :exec
++INSERT INTO number_consents (user_id, number_shown, given, how) VALUES (@user_id, @number_shown, @given, @how);
++
++-- name: CodesSent :one
++SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour') AS hour, COUNT(*) AS day, COALESCE(MAX(created_at), 'epoch')::timestamptz AS latest
++FROM phone_messages WHERE user_id = @user_id AND kind = 'code' AND created_at > NOW() - INTERVAL '1 day';
++
++-- name: LatestMessageOfUser :one
++-- What became of the last message that is known to have arrived or failed, or of the last one.
++SELECT state, reason, created_at, kind FROM phone_messages WHERE user_id = @user_id AND (@codes::boolean = (kind = 'code')) ORDER BY state IN ('WAITING', 'ACCEPTED', 'SENT'), id DESC LIMIT 1;

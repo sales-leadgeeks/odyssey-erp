@@ -1,0 +1,1906 @@
+diff --git a/internal/finance/banking/import.go b/internal/finance/banking/import.go
+index 43c4173..fe5f452 100644
+--- a/internal/finance/banking/import.go
++++ b/internal/finance/banking/import.go
+@@ -9,13 +9,11 @@ import (
+ 	"slices"
+ 	"strings"
+ 	"time"
+-	"unicode/utf8"
+-
+-	"golang.org/x/text/encoding/charmap"
+ 
+ 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/banks"
+ 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
+ 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
++	"github.com/odyssey-erp/odyssey-erp/internal/importfile"
+ 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+ )
+ 
+@@ -57,19 +55,9 @@ func (e *StatementError) add(line int, indonesian, english string) {
+ // persisting anything. Feed adapters use this same parser as manual imports so
+ // automated transport cannot introduce a second amount/date interpretation.
+ func ParseStatement(filename string, content []byte, currency string) ([]NormalizedStatementEntry, error) {
+-	if bytes.ContainsRune(content, 0) {
+-		return nil, refuseFile("Berkas ini bukan teks biasa; simpan sebagai CSV UTF-8 / This file is not plain text; save it as CSV UTF-8")
+-	}
+-	if !utf8.Valid(content) {
+-		if hasUTF8(content) {
+-			return nil, refuseFile("Berkas ini berisi karakter yang rusak; simpan lagi sebagai CSV UTF-8 / This file has broken characters; save it again as CSV UTF-8")
+-		}
+-		// Older programs of Windows write Western text in one byte per character.
+-		decoded, err := charmap.Windows1252.NewDecoder().Bytes(content)
+-		if err != nil {
+-			return nil, refuseFile("Berkas ini tidak dapat dibaca; simpan sebagai CSV UTF-8 / This file cannot be read; save it as CSV UTF-8")
+-		}
+-		content = decoded
++	content, err := importfile.Decode(content)
++	if err != nil {
++		return nil, &StatementError{Problems: importfile.Problems(err)}
+ 	}
+ 	name := strings.ToLower(filename)
+ 	if strings.HasSuffix(name, ".ofx") || strings.HasSuffix(name, ".qfx") {
+@@ -78,19 +66,6 @@ func ParseStatement(filename string, content []byte, currency string) ([]Normali
+ 	return parseCSV(content, currency)
+ }
+ 
+-// hasUTF8 reports whether a text has characters that only UTF-8 writes so. It is then not
+-// one of an older encoding.
+-func hasUTF8(content []byte) bool {
+-	for len(content) > 0 {
+-		char, size := utf8.DecodeRune(content)
+-		if size > 1 && char != utf8.RuneError {
+-			return true
+-		}
+-		content = content[size:]
+-	}
+-	return false
+-}
+-
+ // The columns of a statement, by the names that banks give them.
+ var columnNames = map[string][]string{
+ 	"date":        {"date", "tanggal", "transaction date", "tanggal transaksi"},
+@@ -130,16 +105,7 @@ func findColumns(header []string) (map[string]int, error) {
+ }
+ 
+ func parseCSV(content []byte, currency string) ([]NormalizedStatementEntry, error) {
+-	content = bytes.TrimPrefix(content, []byte("\xef\xbb\xbf"))
+-	first, _, _ := bytes.Cut(content, []byte("\n"))
+-	reader := csv.NewReader(bytes.NewReader(content))
+-	reader.FieldsPerRecord = -1
+-	for _, separator := range ";\t" { // spreadsheets write these where the comma is decimal
+-		if bytes.Count(first, []byte(string(separator))) > bytes.Count(first, []byte(string(reader.Comma))) {
+-			reader.Comma = separator
+-		}
+-	}
+-	reader.TrimLeadingSpace = reader.Comma != '\t' // it would skip empty fields between tabs
++	reader := importfile.CSV(content)
+ 	header, err := reader.Read()
+ 	if err != nil {
+ 		return nil, refuseFile("Berkas CSV kosong atau tidak dapat dibaca / The CSV file is empty or cannot be read")
+diff --git a/internal/importfile/csv.go b/internal/importfile/csv.go
+new file mode 100644
+index 0000000..d8f99d2
+--- /dev/null
++++ b/internal/importfile/csv.go
+@@ -0,0 +1,97 @@
++package importfile
++
++import (
++	"bytes"
++	"encoding/csv"
++	"errors"
++	"fmt"
++	"io"
++	"strings"
++	"unicode/utf8"
++
++	"golang.org/x/text/encoding/charmap"
++
++	"github.com/odyssey-erp/odyssey-erp/internal/shared"
++)
++
++// Decode returns the text of a file, whatever a spreadsheet of today or of twenty years ago made of it.
++func Decode(content []byte) ([]byte, error) {
++	if bytes.IndexByte(content, 0) >= 0 {
++		return nil, refuse("Berkas ini bukan teks biasa; simpan sebagai CSV UTF-8", "This file is not plain text; save it as CSV UTF-8")
++	}
++	if !utf8.Valid(content) {
++		if hasUTF8(content) {
++			return nil, refuse("Berkas ini berisi karakter yang rusak; simpan lagi sebagai CSV UTF-8", "This file has broken characters; save it again as CSV UTF-8")
++		}
++		// Older programs of Windows write Western text in one byte per character.
++		decoded, err := charmap.Windows1252.NewDecoder().Bytes(content)
++		if err != nil {
++			return nil, refuse("Berkas ini tidak dapat dibaca; simpan sebagai CSV UTF-8", "This file cannot be read; save it as CSV UTF-8")
++		}
++		content = decoded
++	}
++	return bytes.TrimPrefix(content, []byte("\xef\xbb\xbf")), nil
++}
++
++// hasUTF8 reports whether a text has characters that only UTF-8 writes so. It is then not one of an older encoding.
++func hasUTF8(content []byte) bool {
++	for len(content) > 0 {
++		char, size := utf8.DecodeRune(content)
++		if size > 1 && char != utf8.RuneError {
++			return true
++		}
++		content = content[size:]
++	}
++	return false
++}
++
++// CSV returns a reader for a decoded file. Spreadsheets separate with semicolons or tabs where the comma is decimal.
++func CSV(content []byte) *csv.Reader {
++	first, _, _ := bytes.Cut(content, []byte("\n"))
++	reader := csv.NewReader(bytes.NewReader(content))
++	reader.FieldsPerRecord = -1
++	for _, separator := range ";\t" {
++		if bytes.Count(first, []byte(string(separator))) > bytes.Count(first, []byte(string(reader.Comma))) {
++			reader.Comma = separator
++		}
++	}
++	reader.TrimLeadingSpace = reader.Comma != '\t' // it would skip empty fields between tabs
++	return reader
++}
++
++func readCSV(content []byte, most int) ([]line, error) {
++	content, err := Decode(content)
++	if err != nil {
++		return nil, err
++	}
++	reader := CSV(content)
++	var lines []line
++	for len(lines) < most {
++		record, err := reader.Read()
++		if errors.Is(err, io.EOF) {
++			break
++		}
++		if err != nil {
++			at := 0
++			var broken *csv.ParseError
++			if errors.As(err, &broken) {
++				at = broken.Line
++			}
++			return nil, refuse(fmt.Sprintf("Baris %d tidak dapat dibaca", at), fmt.Sprintf("Row %d cannot be read", at))
++		}
++		if strings.TrimSpace(strings.Join(record, "")) == "" {
++			continue
++		}
++		at, _ := reader.FieldPos(0)
++		cells := make([]cell, len(record))
++		for i, text := range record {
++			// The list of wrong rows has a mark in front of what a spreadsheet would take for a formula.
++			if rest, marked := strings.CutPrefix(text, "'"); marked && shared.CSVSafeCell(rest) == text {
++				text = rest
++			}
++			cells[i] = cell{text: text}
++		}
++		lines = append(lines, line{at, cells})
++	}
++	return lines, nil
++}
+diff --git a/internal/importfile/importfile.go b/internal/importfile/importfile.go
+new file mode 100644
+index 0000000..9e0f553
+--- /dev/null
++++ b/internal/importfile/importfile.go
+@@ -0,0 +1,320 @@
++// Package importfile reads tables that people filled in with a spreadsheet, CSV or XLSX, and writes the templates for
++// them. It knows what a column takes and refuses what could be read in two ways. What the rows are about is the
++// business of whoever asks.
++package importfile
++
++import (
++	"errors"
++	"fmt"
++	"slices"
++	"strings"
++)
++
++// Kind says what the cells of a column hold.
++type Kind int
++
++const (
++	Text     Kind = iota // names and addresses, and codes, phone and tax numbers, whose zeros in front count
++	Money                // at most two decimals
++	Quantity             // at most four decimals
++	Rate                 // at most ten decimals
++	Whole                // 0, 1, 2
++	Date
++	YesNo
++	Choice // one of the options
++)
++
++// Yes and No are the values of a YesNo column.
++const (
++	Yes = "yes"
++	No  = "no"
++)
++
++// Option is one of the values of a Choice column, with the words for it.
++type Option struct {
++	Value string
++	Label string   // "Indonesian / English"; both words are understood as well
++	Also  []string // other words
++}
++
++// Column is a column of a file.
++type Column struct {
++	Key                 string
++	Indonesian, English string   // the heading
++	Also                []string // other headings
++	Kind                Kind
++	Options             []Option
++	Needed              bool   // the file is refused without this column
++	Digits              int    // before the decimal point, 12 if it is not given
++	Longest             int    // characters of a text, 200 if it is not given
++	Lines               bool   // a text that may have several lines
++	Example             string // for the template
++	Help                string // "Indonesian / English"
++}
++
++// Heading is the title in a template. Either half of it is understood as well.
++func (c Column) Heading() string {
++	if c.Indonesian == c.English {
++		return c.English
++	}
++	return c.Indonesian + " / " + c.English
++}
++
++// Show returns a value as people read it.
++func (c Column) Show(value string) string {
++	switch {
++	case value == Yes && c.Kind == YesNo:
++		return "Ya / Yes"
++	case value == No && c.Kind == YesNo:
++		return "Tidak / No"
++	}
++	for _, option := range c.Options {
++		if option.Value == value {
++			return option.Label
++		}
++	}
++	return value
++}
++
++// Fixed reports whether the values are words of the program, which a page shows in the language of the reader.
++func (c Column) Fixed() bool { return c.Kind == YesNo || c.Kind == Choice }
++
++// Row is a row of a file.
++type Row struct {
++	Line     int      // as the spreadsheet numbers it
++	Values   []string // by column, empty where the cell is
++	Written  []string // what stands in the file, by column
++	Problems []string // "Indonesian / English"
++}
++
++// Refuse adds what is wrong with the row.
++func (r *Row) Refuse(indonesian, english string) {
++	r.Problems = append(r.Problems, indonesian+" / "+english)
++}
++
++// Table is a file that was read. A row can have problems; everything else that is wrong refuses the file.
++type Table struct {
++	Columns []Column
++	Present []bool // whether the file has the column
++	Rows    []Row
++}
++
++// Place returns where the values of a column are.
++func (t Table) Place(key string) int {
++	return slices.IndexFunc(t.Columns, func(c Column) bool { return c.Key == key })
++}
++
++// Get returns the value of a column, empty for one that there is not.
++func (t Table) Get(row Row, key string) string {
++	if place := t.Place(key); place >= 0 {
++		return row.Values[place]
++	}
++	return ""
++}
++
++// Missing lists the headings of columns that the file does not have.
++func (t Table) Missing() []string {
++	var missing []string
++	for i, column := range t.Columns {
++		if !t.Present[i] {
++			missing = append(missing, column.Heading())
++		}
++	}
++	return missing
++}
++
++// Wrong counts the rows with a problem.
++func (t Table) Wrong() int {
++	count := 0
++	for _, row := range t.Rows {
++		if len(row.Problems) > 0 {
++			count++
++		}
++	}
++	return count
++}
++
++// FileError says why a file cannot be read at all, "Indonesian / English".
++type FileError struct{ Problems []string }
++
++func (e *FileError) Error() string { return "import file: " + strings.Join(e.Problems, "; ") }
++
++func refuse(indonesian, english string) error {
++	return &FileError{Problems: []string{indonesian + " / " + english}}
++}
++
++// Problems returns the reasons for which a file was refused, nil if err is something else.
++func Problems(err error) []string {
++	var refused *FileError
++	if errors.As(err, &refused) {
++		return refused.Problems
++	}
++	return nil
++}
++
++// Largest is how large a file can be, in bytes.
++const Largest = 10 << 20
++
++// cell is what stands in a cell. A spreadsheet knows more than its text.
++type cell struct {
++	text   string
++	number bool   // text is the number as the file stores it
++	format string // of a number: how it is shown
++	truth  bool   // TRUE or FALSE, text is 1 or 0
++	broken bool   // #N/A, #REF! and so on
++	early  bool   // dates of the workbook begin in 1904
++}
++
++func (c cell) empty() bool { return strings.TrimSpace(c.text) == "" }
++
++// written is what people see in the cell. A spreadsheet stores a day as a number.
++func (c cell) written() string {
++	if c.number && dateFormat(c.format) {
++		if day, _, wrong := date(c); wrong == "" {
++			return day
++		}
++	}
++	return c.text
++}
++
++// line is a row of cells before anything is known about them.
++type line struct {
++	number int
++	cells  []cell
++}
++
++// Read reads a file with at most most rows. The kind of the file is taken from its content.
++func Read(content []byte, columns []Column, most int) (Table, error) {
++	if len(content) > Largest {
++		return Table{}, refuse(fmt.Sprintf("Berkas paling besar %d MB; bagi menjadi beberapa berkas", Largest>>20), fmt.Sprintf("A file is at most %d MB; divide it into several files", Largest>>20))
++	}
++	read := readCSV
++	switch {
++	case strings.HasPrefix(string(content[:min(4, len(content))]), "PK\x03\x04"):
++		read = readXLSX
++	case strings.HasPrefix(string(content[:min(4, len(content))]), "\xd0\xcf\x11\xe0"):
++		return Table{}, refuse("Ini berkas Excel lama atau yang diberi kata sandi; simpan sebagai .xlsx tanpa kata sandi, atau CSV UTF-8", "This is an old Excel file or one with a password; save it as .xlsx without a password, or as CSV UTF-8")
++	}
++	// One row more than allowed is enough to know, and the headings are one.
++	lines, err := read(content, most+2)
++	if err != nil {
++		return Table{}, err
++	}
++	if len(lines) == 0 {
++		return Table{}, refuse("Berkasnya kosong", "The file is empty")
++	}
++	if len(lines) == 1 {
++		return Table{}, refuse("Berkas ini hanya berisi judul kolom", "This file has headings and nothing else")
++	}
++	if len(lines) > most+1 {
++		return Table{}, refuse(fmt.Sprintf("Berkas paling banyak %d baris; bagi menjadi beberapa berkas", most), fmt.Sprintf("A file has at most %d rows; divide it into several files", most))
++	}
++	places, err := find(lines[0].cells, columns)
++	if err != nil {
++		return Table{}, err
++	}
++	table := Table{Columns: columns, Present: make([]bool, len(columns)), Rows: make([]Row, len(lines)-1)}
++	for column := range columns {
++		table.Present[column] = slices.Contains(places, column)
++	}
++	readers, example := make([]reader, len(columns)), make([]string, len(columns))
++	for i, column := range columns {
++		readers[i] = newReader(column)
++		example[i], _, _ = readers[i](cell{text: column.Example})
++	}
++	for i, line := range lines[1:] {
++		row := Row{Line: line.number, Values: make([]string, len(columns)), Written: make([]string, len(columns))}
++		for at, c := range line.cells {
++			column := beyond
++			if at < len(places) {
++				column = places[at]
++			}
++			if column < 0 {
++				if column == beyond && !c.empty() {
++					row.Refuse(fmt.Sprintf("Ada isi tanpa judul kolom: %q. Beri tanda kutip pada nilai yang memakai koma", short(c.text)), fmt.Sprintf("A cell has no heading: %q. Put quotes around values with a comma", short(c.text)))
++				}
++				continue
++			}
++			row.Written[column] = c.written()
++			value, indonesian, english := readers[column](c)
++			if english != "" {
++				name, inEnglish := columns[column].Indonesian, columns[column].English
++				row.Refuse(name+": "+indonesian, inEnglish+": "+english)
++			}
++			row.Values[column] = value
++		}
++		if len(row.Problems) == 0 && slices.Equal(row.Values, example) {
++			row.Refuse("Ini baris contoh dari templat; hapus", "This is the example of the template; delete it")
++		}
++		table.Rows[i] = row
++	}
++	return table, nil
++}
++
++func short(text string) string {
++	if runes := []rune(text); len(runes) > 40 {
++		return string(runes[:40]) + "…"
++	}
++	return text
++}
++
++// What a column of the file can be other than one of the columns.
++const (
++	beyond = -1 // it has no heading
++	ours   = -2 // the list of wrong rows added it
++)
++
++// The headings that the list of wrong rows puts in front. Somebody corrects the rows in it and sends it back.
++const (
++	lineHeading   = "Baris / Row"
++	reasonHeading = "Alasan / Reason"
++)
++
++func plain(heading string) string { return strings.ToLower(strings.Join(strings.Fields(heading), " ")) }
++
++// find tells for every column of the file which one it is. Everything has to be clear: a heading that is not known may
++// be one that was written wrongly.
++func find(headings []cell, columns []Column) ([]int, error) {
++	known := map[string]int{plain(lineHeading): ours, plain(reasonHeading): ours}
++	for i, column := range columns {
++		for _, name := range append([]string{column.Heading(), column.Indonesian, column.English}, column.Also...) {
++			known[plain(name)] = i
++		}
++	}
++	places, taken := make([]int, len(headings)), map[int]string{}
++	var problems []string
++	add := func(indonesian, english string) { problems = append(problems, indonesian+" / "+english) }
++	for i, heading := range headings {
++		name := strings.TrimSpace(heading.text)
++		column, found := known[plain(name)]
++		switch {
++		case name == "":
++			places[i] = beyond
++			continue
++		case !found:
++			add(fmt.Sprintf("Judul kolom %q tidak dikenal", short(name)), fmt.Sprintf("The heading %q is not known", short(name)))
++			continue
++		}
++		if column >= 0 {
++			if other, twice := taken[column]; twice {
++				add(fmt.Sprintf("Dua kolom berisi hal yang sama: %q dan %q", other, short(name)), fmt.Sprintf("Two columns mean the same: %q and %q", other, short(name)))
++				continue
++			}
++			taken[column] = name
++		}
++		places[i] = column
++	}
++	for i, column := range columns {
++		if _, there := taken[i]; column.Needed && !there {
++			add(fmt.Sprintf("Kolom %q tidak ada", column.Indonesian), fmt.Sprintf("There is no column %q", column.English))
++		}
++	}
++	if len(problems) > 0 {
++		const most = 10
++		if len(problems) > most {
++			problems = append(problems[:most], "Dan lainnya / And others")
++		}
++		return nil, &FileError{Problems: problems}
++	}
++	return places, nil
++}
+diff --git a/internal/importfile/importfile_test.go b/internal/importfile/importfile_test.go
+new file mode 100644
+index 0000000..19d5c11
+--- /dev/null
++++ b/internal/importfile/importfile_test.go
+@@ -0,0 +1,267 @@
++package importfile
++
++import (
++	"archive/zip"
++	"bytes"
++	"fmt"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++	"github.com/xuri/excelize/v2"
++)
++
++var columns = []Column{
++	{Key: "code", Indonesian: "Kode", English: "Code", Needed: true, Longest: 20, Example: "P-001"},
++	{Key: "name", Indonesian: "Nama", English: "Name", Needed: true, Example: "Baut / Bolt"},
++	{Key: "phone", Indonesian: "Telepon", English: "Phone", Also: []string{"No. HP"}},
++	{Key: "price", Indonesian: "Harga", English: "Price", Kind: Money, Example: "1250.50"},
++	{Key: "stock", Indonesian: "Stok", English: "Stock", Kind: Quantity},
++	{Key: "days", Indonesian: "Hari", English: "Days", Kind: Whole},
++	{Key: "since", Indonesian: "Sejak", English: "Since", Kind: Date, Example: "2026-01-31"},
++	{Key: "active", Indonesian: "Aktif", English: "Active", Kind: YesNo, Example: "Ya"},
++	{Key: "type", Indonesian: "Tipe", English: "Type", Kind: Choice, Options: []Option{{"ASSET", "Aset / Asset", []string{"harta"}}, {"EXPENSE", "Beban / Expense", nil}}},
++}
++
++func read(t *testing.T, content string) Table {
++	t.Helper()
++	table, err := Read([]byte(content), columns, 100)
++	require.NoError(t, err)
++	return table
++}
++
++func TestHeadingsAreClear(t *testing.T) {
++	for name, content := range map[string]string{
++		"one that is not known":       "Kode;Nama;Hrga\nA;B;1\n",
++		"one that is missing":         "Kode;Harga\nA;1\n",
++		"the same twice":              "Kode;Nama;Kode\nA;B;C\n",
++		"the same in both languages":  "Kode;Nama;Code\nA;B;C\n",
++		"the same by its other name":  "Kode;Nama;No. HP;Telepon\nA;B;1;2\n",
++		"nothing but headings":        "Kode;Nama\n",
++		"nothing":                     "",
++		"a binary file":               "Kode;Nama\nA;\x00\n",
++		"an old Excel file":           "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
++		"an archive that is no table": "PK\x03\x04nothing",
++		"a quote that does not end":   "Kode;Nama\nA;\"B\n",
++	} {
++		_, err := Read([]byte(content), columns, 100)
++		require.NotEmpty(t, Problems(err), name)
++		for _, problem := range Problems(err) {
++			require.Contains(t, problem, " / ", name)
++		}
++	}
++	table := read(t, " KODE ;nama / name;No.  hp\nA;B;0812\n")
++	require.Equal(t, []string{"A", "B", "0812"}, table.Rows[0].Values[:3])
++	require.Equal(t, []string{"Harga / Price", "Stok / Stock", "Hari / Days", "Sejak / Since", "Aktif / Active", "Tipe / Type"}, table.Missing())
++}
++
++func TestValuesAreThoseOfTheForms(t *testing.T) {
++	for _, test := range []struct{ column, written, want string }{
++		{"price", "1250.50", "1250.5"}, {"price", "30000", "30000"}, {"price", "30.000", "!"}, {"price", "1.250,50", "!"}, {"price", "1,250.50", "!"}, {"price", "1e5", "!"},
++		{"price", "1.005", "!"}, {"price", "10.123456", "!"}, {"price", "9999999999999", "!"}, {"price", "NaN", "!"}, {"price", "0.00", "0"},
++		{"stock", "2.5", "2.5"}, {"stock", "2.125", "!"}, {"stock", "2.1250", "2.125"}, {"stock", "0.125", "0.125"},
++		{"days", "30", "30"}, {"days", "30.5", "!"}, {"days", "-1", "!"},
++		{"since", "2026-12-31", "2026-12-31"}, {"since", "31/12/2026", "2026-12-31"}, {"since", "12/31/2026", "2026-12-31"}, {"since", "3-3-2026", "2026-03-03"},
++		{"since", "03/04/2026", "!"}, {"since", "31/02/2026", "!"}, {"since", "2026-02-30", "!"}, {"since", "0026-12-31", "!"}, {"since", "46022", "!"},
++		{"active", "ya", "yes"}, {"active", "NO", "no"}, {"active", "mungkin", "!"},
++		{"type", "aset", "ASSET"}, {"type", "Asset", "ASSET"}, {"type", "ASSET", "ASSET"}, {"type", "Harta", "ASSET"}, {"type", "Kas", "!"},
++		{"phone", "0812-000", "0812-000"}, {"phone", "+62812", "+62812"}, {"phone", "=1+1", "=1+1"}, {"phone", "12\u200b3", "!"}, {"phone", "12\u00a0", "12"},
++		{"code", "123456789012345678901", "!"},
++	} {
++		headings, values := "Kode;Nama;"+test.column, "A;B;"+test.written
++		if test.column == "code" {
++			headings, values = "Kode;Nama", test.written+";B"
++		}
++		for _, c := range columns {
++			headings = strings.Replace(headings, ";"+c.Key, ";"+c.English, 1)
++		}
++		table := read(t, headings+"\n"+values+"\n")
++		if test.want == "!" {
++			require.Len(t, table.Rows[0].Problems, 1, "%s %q gave %q", test.column, test.written, table.Get(table.Rows[0], test.column))
++			require.Empty(t, table.Get(table.Rows[0], test.column))
++			continue
++		}
++		require.Empty(t, table.Rows[0].Problems, "%s %q", test.column, test.written)
++		require.Equal(t, test.want, table.Get(table.Rows[0], test.column), "%s %q", test.column, test.written)
++	}
++}
++
++func TestRowsHaveTheNumbersOfTheSpreadsheet(t *testing.T) {
++	table := read(t, "Kode,Nama,Harga\nA,B,1\n\n\"C\",\"D\",2\nE,F,\"30.000\"\nG,H,1,500\n")
++	require.Equal(t, []int{2, 4, 5, 6}, []int{table.Rows[0].Line, table.Rows[1].Line, table.Rows[2].Line, table.Rows[3].Line})
++	require.Equal(t, 2, table.Wrong())
++	require.Contains(t, table.Rows[3].Problems[0], "500")
++	_, err := Read([]byte("Kode;Nama\nA;B\nC;D\nE;F\n"), columns, 2)
++	require.Contains(t, Problems(err)[0], "paling banyak 2 baris")
++	_, err = Read(bytes.Repeat([]byte("a"), Largest+1), columns, 2)
++	require.Contains(t, Problems(err)[0], "10 MB")
++}
++
++// workbook makes a file as a spreadsheet writes it, with cells such as `<c r="A2" s="1"><v>1</v></c>`.
++func book(t *testing.T, sheets ...string) []byte {
++	t.Helper()
++	var buffer bytes.Buffer
++	archive := zip.NewWriter(&buffer)
++	add := func(name, content string) {
++		part, err := archive.Create(name)
++		require.NoError(t, err)
++		_, err = part.Write([]byte(content))
++		require.NoError(t, err)
++	}
++	names, links := "", ""
++	for i, sheet := range sheets {
++		names += fmt.Sprintf(`<sheet name="Sheet%d" sheetId="%d" r:id="rId%d"/>`, i+1, i+1, i+1)
++		links += fmt.Sprintf(`<Relationship Id="rId%d" Target="worksheets/sheet%d.xml"/>`, i+1, i+1)
++		add(fmt.Sprintf("xl/worksheets/sheet%d.xml", i+1), `<worksheet><sheetData>`+sheet+`</sheetData></worksheet>`)
++	}
++	add("xl/workbook.xml", `<workbook><sheets>`+names+`</sheets></workbook>`)
++	add("xl/_rels/workbook.xml.rels", `<Relationships>`+links+`</Relationships>`)
++	add("xl/sharedStrings.xml", `<sst><si><t>Kode</t></si><si><r><t>Na</t></r><r><t>ma</t></r><rPh><t>x</t></rPh></si><si><t>Telepon</t></si><si><t>Harga</t></si><si><t>Sejak</t></si><si><t>0812 &amp; 0813</t></si></sst>`)
++	add("xl/styles.xml", `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="00000"/><numFmt numFmtId="165" formatCode="dd/mm/yyyy;@"/><numFmt numFmtId="166" formatCode="&quot;Rp&quot;#,##0"/></numFmts><cellStyleXfs><xf numFmtId="9"/></cellStyleXfs>
++		<cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="1"/><xf numFmtId="166"/><xf numFmtId="9"/></cellXfs></styleSheet>`)
++	require.NoError(t, archive.Close())
++	return buffer.Bytes()
++}
++
++const titles = `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c></row>`
++
++func TestCellsAreWhatTheSpreadsheetShows(t *testing.T) {
++	for _, test := range []struct{ column, cell, want string }{
++		{"C", `t="s"><v>5</v>`, "0812 & 0813"},
++		{"C", `t="inlineStr"><is><t>0812</t></is>`, "0812"},
++		{"C", `t="str"><f>B2</f><v>=1</v>`, "=1"},
++		{"C", `><v>812</v>`, "812"},
++		{"C", `s="1"><v>812</v>`, "00812"},
++		{"C", `><v>8.12E10</v>`, "81200000000"},
++		{"C", `><v>6281234567890</v>`, "!"}, // shown as 6.28123E+12
++		{"C", `s="3"><v>6281234567890</v>`, "6281234567890"},
++		{"C", `><v>1.2E+15</v>`, "!"},
++		{"C", `s="3"><v>1234567890123456</v>`, "!"}, // the last digit is not what was typed
++		{"C", `><v>1.5</v>`, "!"},
++		{"C", `s="2"><v>46022</v>`, "!"},
++		{"C", `t="b"><v>1</v>`, "!"},
++		{"C", `t="e"><v>#N/A</v>`, "!"},
++		{"D", `><v>30.125</v>`, "!"},
++		{"D", `s="4"><v>30000</v>`, "30000"},
++		{"D", `><v>0.30000000000000004</v>`, "0.3"},
++		{"D", `s="5"><v>0.11</v>`, "!"},
++		{"D", `s="2"><v>46022</v>`, "!"},
++		{"D", `t="str"><v>30.000</v>`, "!"},
++		{"E", `s="2"><v>46022</v>`, "2025-12-31"},
++		{"E", `s="2"><v>46022.75</v>`, "2025-12-31"},
++		{"E", `><v>46022</v>`, "!"},
++		{"E", `t="d"><v>2025-12-31T00:00:00</v>`, "2025-12-31"},
++	} {
++		content := book(t, titles+`<row r="7"><c r="A7" t="inlineStr"><is><t>A</t></is></c><c r="B7" t="inlineStr"><is><t>B</t></is></c><c r="`+test.column+`7" `+test.cell+`</c></row>`)
++		table, err := Read(content, columns, 100)
++		require.NoError(t, err)
++		require.Len(t, table.Rows, 1)
++		require.Equal(t, 7, table.Rows[0].Line)
++		value := table.Get(table.Rows[0], map[string]string{"C": "phone", "D": "price", "E": "since"}[test.column])
++		if test.want == "!" {
++			require.Len(t, table.Rows[0].Problems, 1, "%s gave %q", test.cell, value)
++			continue
++		}
++		require.Empty(t, table.Rows[0].Problems, test.cell)
++		require.Equal(t, test.want, value, test.cell)
++	}
++}
++
++func TestOneSheet(t *testing.T) {
++	row := `<row r="2"><c r="A2" t="inlineStr"><is><t>A</t></is></c><c r="B2" t="inlineStr"><is><t>B</t></is></c></row>`
++	table, err := Read(book(t, titles+row, `<row r="1"><c r="A1" s="1"/></row>`), columns, 100)
++	require.NoError(t, err, "an empty sheet does not matter")
++	require.Len(t, table.Rows, 1)
++	_, err = Read(book(t, titles+row, titles+row), columns, 100)
++	require.Contains(t, Problems(err)[0], "Sheet2")
++	_, err = Read(book(t, titles+strings.Repeat(row, 101)), columns, 100)
++	require.Contains(t, Problems(err)[0], "100 baris")
++	_, err = Read(book(t, titles+`<row r="2"><c r="ZZZ2" t="inlineStr"><is><t>far</t></is></c></row>`), columns, 100)
++	require.Contains(t, Problems(err)[0], "200 kolom")
++}
++
++func TestATemplateCanBeFilledIn(t *testing.T) {
++	for _, spreadsheet := range []bool{false, true} {
++		var file bytes.Buffer
++		require.NoError(t, WriteTemplate(&file, spreadsheet, columns))
++		table, err := Read(file.Bytes(), columns, 100)
++		require.NoError(t, err)
++		require.Empty(t, table.Missing())
++		require.Len(t, table.Rows, 1)
++		require.Len(t, table.Rows[0].Problems, 1, "the example is not a record")
++		require.Contains(t, table.Rows[0].Problems[0], "contoh")
++	}
++	var file bytes.Buffer
++	require.NoError(t, WriteTemplate(&file, true, columns))
++	filled, err := excelize.OpenReader(&file)
++	require.NoError(t, err)
++	kind, err := filled.GetCellType("Data", "D2")
++	require.NoError(t, err)
++	require.Contains(t, []excelize.CellType{excelize.CellTypeUnset, excelize.CellTypeNumber}, kind, "an amount is a number, whatever language the spreadsheet has")
++	require.NoError(t, filled.SetCellStr("Data", "A2", "007"))
++	require.NoError(t, filled.SetCellValue("Data", "G2", time.Date(2026, 4, 3, 0, 0, 0, 0, time.UTC)))
++	file.Reset()
++	require.NoError(t, filled.Write(&file))
++	table, err := Read(file.Bytes(), columns, 100)
++	require.NoError(t, err)
++	require.Empty(t, table.Rows[0].Problems)
++	require.Equal(t, []string{"007", "Baut / Bolt", "", "1250.5", "", "", "2026-04-03", "yes", ""}, table.Rows[0].Values)
++}
++
++func TestTheListOfWrongRowsComesBack(t *testing.T) {
++	table := read(t, "Kode;Nama;Telepon;Harga\nA;fine;1;1\n=1+1;@name;+62812;30.000\nB;-5;'tis;x\n")
++	require.Equal(t, 2, table.Wrong())
++	for _, spreadsheet := range []bool{false, true} {
++		var file bytes.Buffer
++		require.NoError(t, WriteWrong(&file, spreadsheet, table))
++		if !spreadsheet {
++			for line := range strings.Lines(file.String()) {
++				for _, start := range []string{"=", "+", "@"} {
++					require.NotContains(t, line, ","+start, "a spreadsheet would calculate it")
++				}
++			}
++		}
++		again, err := Read(file.Bytes(), columns, 100)
++		require.NoError(t, err)
++		require.Len(t, again.Rows, 2)
++		for i, row := range again.Rows {
++			require.Equal(t, table.Rows[i+1].Written, row.Written)
++			require.Equal(t, table.Rows[i+1].Values, row.Values)
++		}
++	}
++}
++
++func TestAFormulaInAListOfWrongRowsIsText(t *testing.T) {
++	var file bytes.Buffer
++	require.NoError(t, WriteWrong(&file, true, read(t, "Kode;Nama;Harga\n=1+1;B;x\n")))
++	made, err := excelize.OpenReader(&file)
++	require.NoError(t, err)
++	formula, err := made.GetCellFormula("Data", "C2")
++	require.NoError(t, err)
++	require.Empty(t, formula)
++	value, err := made.GetCellValue("Data", "C2")
++	require.NoError(t, err)
++	require.Equal(t, "=1+1", value)
++}
++
++func TestTwentyThousandRowsTakeSeconds(t *testing.T) {
++	book := excelize.NewFile()
++	stream, err := book.NewStreamWriter("Sheet1")
++	require.NoError(t, err)
++	require.NoError(t, stream.SetRow("A1", []any{"Kode", "Nama", "Telepon", "Harga", "Stok", "Hari", "Aktif"}))
++	const rows = 20000
++	for i := range rows {
++		require.NoError(t, stream.SetRow(fmt.Sprintf("A%d", i+2), []any{fmt.Sprintf("P-%05d", i), fmt.Sprintf("Product %d", i), "0812", 1250.5, i, 30, "Ya"}))
++	}
++	require.NoError(t, stream.Flush())
++	var file bytes.Buffer
++	require.NoError(t, book.Write(&file))
++	started := time.Now()
++	table, err := Read(file.Bytes(), columns, rows)
++	require.NoError(t, err)
++	require.Len(t, table.Rows, rows)
++	require.Zero(t, table.Wrong())
++	t.Logf("%d bytes in %s", file.Len(), time.Since(started))
++	require.Less(t, time.Since(started), 20*time.Second)
++}
+diff --git a/internal/importfile/template.go b/internal/importfile/template.go
+new file mode 100644
+index 0000000..3f1013e
+--- /dev/null
++++ b/internal/importfile/template.go
+@@ -0,0 +1,213 @@
++package importfile
++
++import (
++	"encoding/csv"
++	"io"
++	"strconv"
++	"strings"
++	"time"
++
++	"github.com/xuri/excelize/v2"
++
++	"github.com/odyssey-erp/odyssey-erp/internal/shared"
++)
++
++// What the files are called for a browser.
++const (
++	TypeCSV  = "text/csv; charset=utf-8"
++	TypeXLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
++)
++
++func headings(columns []Column) []string {
++	names := make([]string, len(columns))
++	for i, column := range columns {
++		names[i] = column.Heading()
++	}
++	return names
++}
++
++func examples(columns []Column) []string {
++	values := make([]string, len(columns))
++	for i, column := range columns {
++		values[i] = column.Example
++	}
++	return values
++}
++
++// WriteTemplate writes a file to fill in: the headings with one example, and for a spreadsheet a second sheet that
++// says what each column takes.
++func WriteTemplate(w io.Writer, spreadsheet bool, columns []Column) error {
++	rows := [][]string{headings(columns), examples(columns)}
++	if !spreadsheet {
++		return writeCSV(w, rows)
++	}
++	guide := [][]string{{"Kolom / Column", "Wajib / Needed", "Isi / What it takes", "Contoh / Example"}}
++	for _, column := range columns {
++		needed := ""
++		if column.Needed {
++			needed = "Ya / Yes"
++		}
++		guide = append(guide, []string{column.Heading(), needed, column.About(), column.Example})
++	}
++	return writeXLSX(w, columns, rows, guide)
++}
++
++// About says what a column takes.
++func (c Column) About() string {
++	about := map[Kind]string{
++		Money:    "Angka biasa, misalnya 1250.50 / A plain number, such as 1250.50",
++		Quantity: "Angka biasa, misalnya 2.5 / A plain number, such as 2.5",
++		Rate:     "Angka biasa, misalnya 15750.25 / A plain number, such as 15750.25",
++		Whole:    "Angka bulat / A whole number",
++		Date:     "Tanggal, misalnya 2026-12-31 / A date, such as 2026-12-31",
++		YesNo:    "Ya atau Tidak / Yes or No",
++		Text:     "Teks / Text",
++	}[c.Kind]
++	if c.Kind == Choice {
++		var indonesian, english []string
++		for _, option := range c.Options {
++			one, two, found := strings.Cut(option.Label, " / ")
++			if !found {
++				two = one
++			}
++			indonesian, english = append(indonesian, one), append(english, two)
++		}
++		about = strings.Join(indonesian, ", ") + " / " + strings.Join(english, ", ")
++	}
++	if c.Help == "" {
++		return about
++	}
++	one, two, _ := strings.Cut(about, " / ")
++	help, inEnglish, _ := strings.Cut(c.Help, " / ")
++	return one + ". " + help + " / " + two + ". " + inEnglish
++}
++
++// WriteWrong writes the rows that have a problem as they stand in the file, with their number and the reasons, for
++// somebody who corrects them. The columns are those of the file.
++func WriteWrong(w io.Writer, spreadsheet bool, table Table) error {
++	pick := func(values []string) []string {
++		var picked []string
++		for i, value := range values {
++			if table.Present[i] {
++				picked = append(picked, value)
++			}
++		}
++		return picked
++	}
++	rows := [][]string{append([]string{lineHeading, reasonHeading}, pick(headings(table.Columns))...)}
++	columns := make([]Column, 2)
++	for i, column := range table.Columns {
++		if table.Present[i] {
++			columns = append(columns, column)
++		}
++	}
++	for _, row := range table.Rows {
++		if len(row.Problems) > 0 {
++			rows = append(rows, append([]string{strconv.Itoa(row.Line), strings.Join(row.Problems, "; ")}, pick(row.Written)...))
++		}
++	}
++	if spreadsheet {
++		return writeXLSX(w, columns, rows, nil)
++	}
++	return writeCSV(w, rows)
++}
++
++func writeCSV(w io.Writer, rows [][]string) error {
++	if _, err := io.WriteString(w, "\xef\xbb\xbf"); err != nil { // so that a spreadsheet reads it as UTF-8
++		return err
++	}
++	writer := csv.NewWriter(w)
++	for _, row := range rows {
++		if err := shared.WriteCSVRow(writer, row...); err != nil {
++			return err
++		}
++	}
++	writer.Flush()
++	return writer.Error()
++}
++
++// writeXLSX formats the columns with codes, numbers of people and other text as text. A spreadsheet then keeps zeros in
++// front and long numbers as they are typed. Amounts and days it stores as such, whatever way its language writes them.
++func writeXLSX(w io.Writer, columns []Column, rows, guide [][]string) error {
++	book := excelize.NewFile()
++	defer func() { _ = book.Close() }()
++	const sheet = "Data"
++	if err := book.SetSheetName(book.GetSheetName(0), sheet); err != nil {
++		return err
++	}
++	if err := fill(book, sheet, columns, rows); err != nil {
++		return err
++	}
++	if guide != nil {
++		if _, err := book.NewSheet(guideSheet); err != nil {
++			return err
++		}
++		if err := fill(book, guideSheet, make([]Column, len(guide[0])), guide); err != nil {
++			return err
++		}
++	}
++	return book.Write(w)
++}
++
++func fill(book *excelize.File, sheet string, columns []Column, rows [][]string) error {
++	const asText = 49
++	day := "yyyy-mm-dd"
++	styles := map[bool]*excelize.Style{false: {NumFmt: asText}, true: {CustomNumFmt: &day}}
++	last := ""
++	for i, column := range columns {
++		name, err := excelize.ColumnNumberToName(i + 1)
++		if err != nil {
++			return err
++		}
++		if last = name; amounts(column.Kind) {
++			continue
++		}
++		style, err := book.NewStyle(styles[column.Kind == Date])
++		if err != nil {
++			return err
++		}
++		if err := book.SetColStyle(sheet, name, style); err != nil {
++			return err
++		}
++	}
++	if err := book.SetColWidth(sheet, "A", last, 24); err != nil {
++		return err
++	}
++	for i, row := range rows {
++		for j, value := range row {
++			at, err := excelize.CoordinatesToCellName(j+1, i+1)
++			if err != nil {
++				return err
++			}
++			if stored, isNumber := asNumber(columns[j], value); isNumber && i > 0 {
++				err = book.SetCellFloat(sheet, at, stored, -1, 64)
++			} else {
++				err = book.SetCellStr(sheet, at, value) // text, also when it begins with =
++			}
++			if err != nil {
++				return err
++			}
++		}
++	}
++	bold, err := book.NewStyle(&excelize.Style{NumFmt: asText, Font: &excelize.Font{Bold: true}})
++	if err != nil {
++		return err
++	}
++	return book.SetCellStyle(sheet, "A1", last+"1", bold)
++}
++
++func amounts(kind Kind) bool {
++	return kind == Money || kind == Quantity || kind == Rate || kind == Whole
++}
++
++// asNumber returns what a spreadsheet stores for an amount or a day.
++func asNumber(column Column, value string) (float64, bool) {
++	if day, err := time.Parse(time.DateOnly, value); err == nil && column.Kind == Date {
++		return day.Sub(time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)).Hours() / 24, true
++	}
++	if !amounts(column.Kind) || len(value) > 15 {
++		return 0, false
++	}
++	stored, err := shared.ParseMoney(value)
++	return stored, err == nil
++}
+diff --git a/internal/importfile/values.go b/internal/importfile/values.go
+new file mode 100644
+index 0000000..b3ab4c0
+--- /dev/null
++++ b/internal/importfile/values.go
+@@ -0,0 +1,267 @@
++package importfile
++
++import (
++	"errors"
++	"fmt"
++	"math"
++	"regexp"
++	"strconv"
++	"strings"
++	"time"
++	"unicode"
++	"unicode/utf8"
++
++	"github.com/odyssey-erp/odyssey-erp/internal/shared"
++)
++
++// reader turns a cell into the value of its column, or says what is wrong with it.
++type reader func(cell) (value, indonesian, english string)
++
++var decimalPlaces = map[Kind]int{Money: 2, Quantity: 4, Rate: 10}
++
++func newReader(column Column) reader {
++	var read reader
++	switch column.Kind {
++	case Money, Quantity, Rate:
++		digits := column.Digits
++		if digits == 0 {
++			digits = 12
++		}
++		read = func(c cell) (string, string, string) { return number(c, decimalPlaces[column.Kind], digits) }
++	case Whole:
++		read = whole
++	case Date:
++		read = date
++	case YesNo:
++		read = choice([]Option{
++			{Yes, "Ya / Yes", []string{"y", "true", "benar", "1"}},
++			{No, "Tidak / No", []string{"n", "t", "false", "salah", "0"}},
++		})
++	case Choice:
++		read = choice(column.Options)
++	default:
++		longest := column.Longest
++		if longest == 0 {
++			longest = 200
++		}
++		read = func(c cell) (string, string, string) { return text(c, longest, column.Lines) }
++	}
++	return func(c cell) (string, string, string) {
++		switch {
++		case c.broken:
++			return "", "selnya berisi kesalahan " + c.text, "the cell has the error " + c.text
++		case c.empty():
++			return "", "", ""
++		}
++		return read(c)
++	}
++}
++
++// text keeps a text as it is written. A number in its place is one that the spreadsheet made of what somebody typed:
++// it is taken when the cell shows all of it.
++func text(c cell, longest int, lines bool) (string, string, string) {
++	if c.truth {
++		return "", "selnya berisi TRUE atau FALSE; format kolomnya sebagai teks", "the cell is TRUE or FALSE; format the column as text"
++	}
++	value := strings.TrimSpace(c.text)
++	if c.number {
++		var clear bool
++		if value, clear = shown(c); !clear {
++			return "", fmt.Sprintf("selnya berisi angka %s, yang tidak tampil utuh di lembar kerja; format kolomnya sebagai teks, lalu tulis lagi", c.text), fmt.Sprintf("the cell is the number %s, which the spreadsheet does not show as a whole; format the column as text and write it again", c.text)
++		}
++	}
++	value = strings.ReplaceAll(value, "\r\n", "\n")
++	for _, r := range value {
++		switch {
++		case r == '\n' && lines:
++		case r == '\n', r == '\t', r == '\r':
++			return "", "ada ganti baris atau tab di dalamnya", "it has a line break or a tab in it"
++		case r == utf8.RuneError || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r):
++			return "", "ada karakter yang tidak terlihat di dalamnya; ketik lagi", "it has a character in it that cannot be seen; type it again"
++		}
++	}
++	if utf8.RuneCountInString(value) > longest {
++		return "", fmt.Sprintf("paling panjang %d karakter", longest), fmt.Sprintf("at most %d characters", longest)
++	}
++	return value, "", ""
++}
++
++var (
++	digitsOnly  = regexp.MustCompile(`^-?[0-9]+$`)
++	zerosFormat = regexp.MustCompile(`^0+$`)
++)
++
++// shown returns the digits of a whole number as its cell shows them, and false where the cell shows something else: a
++// number without a format turns into 1.2E+15 after eleven digits, and none has more than fifteen that are certain.
++func shown(c cell) (string, bool) {
++	stored := strings.TrimSpace(c.text)
++	if value, err := strconv.ParseFloat(stored, 64); err == nil && !digitsOnly.MatchString(stored) && value == math.Trunc(value) && math.Abs(value) < 1e15 {
++		stored = strconv.FormatFloat(value, 'f', -1, 64) // 8.12E+10
++	}
++	digits := strings.TrimPrefix(stored, "-")
++	switch {
++	case !digitsOnly.MatchString(stored), len(digits) > 15:
++		return "", false
++	case c.format == "" || strings.EqualFold(c.format, "general"):
++		return stored, len(digits) <= 11
++	case c.format == "@":
++		return stored, len(digits) <= 11
++	case zerosFormat.MatchString(c.format):
++		if missing := len(c.format) - len(digits); missing > 0 {
++			stored = strings.TrimSuffix(stored, digits) + strings.Repeat("0", missing) + digits
++		}
++		return stored, true
++	}
++	return "", false
++}
++
++// number reads an amount as the forms do. 30.000 is thirty thousand for one reader and thirty for another; the number
++// in a cell of a spreadsheet has no such doubt.
++func number(c cell, decimals, digits int) (string, string, string) {
++	value := strings.TrimSpace(c.text)
++	switch {
++	case c.truth:
++		return "", "selnya berisi TRUE atau FALSE", "the cell is TRUE or FALSE"
++	case c.number && dateFormat(c.format):
++		return "", "selnya berisi tanggal", "the cell is a date"
++	case c.number && strings.Contains(c.format, "%"):
++		return "", "selnya berisi persentase", "the cell is a percentage"
++	case c.number:
++		stored, err := strconv.ParseFloat(value, 64)
++		if err != nil || math.IsNaN(stored) || math.Abs(stored) >= 1e15 {
++			return "", fmt.Sprintf("angka %s terlalu besar", value), fmt.Sprintf("the number %s is too large", value)
++		}
++		// A spreadsheet counts in fifteen digits, and stores 0.1+0.2 as 0.30000000000000004.
++		rounded, _ := strconv.ParseFloat(strconv.FormatFloat(stored, 'g', 15, 64), 64)
++		value = strconv.FormatFloat(rounded, 'f', -1, 64)
++	default:
++		var err error
++		if value, err = shared.ParseMoneyText(value); err != nil {
++			message := "tulis angka biasa, misalnya 1250.50"
++			english := "write a plain number, such as 1250.50"
++			if errors.Is(err, shared.ErrUnclearAmount) {
++				message, english = "nilai seperti 30.000 tidak jelas: tulis 30000 atau 30.00", "an amount such as 30.000 is unclear: write 30000 or 30.00"
++			}
++			return "", fmt.Sprintf("%q: %s", short(c.text), message), fmt.Sprintf("%q: %s", short(c.text), english)
++		}
++	}
++	value = Plain(value)
++	before, after, _ := strings.Cut(strings.TrimPrefix(value, "-"), ".")
++	if len(after) > decimals {
++		return "", fmt.Sprintf("%s: paling banyak %d angka di belakang koma", value, decimals), fmt.Sprintf("%s: at most %d decimals", value, decimals)
++	}
++	if len(before) > digits {
++		return "", fmt.Sprintf("angka %s terlalu besar", value), fmt.Sprintf("the number %s is too large", value)
++	}
++	return value, "", ""
++}
++
++// Plain writes a decimal without zeros that say nothing, so that 10, 10.0 and 010 are the same.
++func Plain(value string) string {
++	sign := ""
++	if strings.HasPrefix(value, "-") {
++		sign, value = "-", value[1:]
++	}
++	if strings.Contains(value, ".") {
++		value = strings.TrimSuffix(strings.TrimRight(value, "0"), ".")
++	}
++	if value = strings.TrimLeft(value, "0"); value == "" || value[0] == '.' {
++		value = "0" + value
++	}
++	if value == "0" {
++		return value
++	}
++	return sign + value
++}
++
++func whole(c cell) (string, string, string) {
++	value, indonesian, english := number(c, 0, 9)
++	if english == "" && strings.HasPrefix(value, "-") {
++		return "", "tidak boleh kurang dari nol", "it cannot be less than zero"
++	}
++	return value, indonesian, english
++}
++
++var (
++	dayFirst  = regexp.MustCompile(`^([0-9]{1,2})[/.-]([0-9]{1,2})[/.-]([0-9]{4})$`)
++	firstDay  = time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)
++	lastDay   = time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)
++	dateParts = regexp.MustCompile(`"[^"]*"|\\.|\[[^\]]*\]`)
++)
++
++// dateFormat reports whether a format shows a number as a date.
++func dateFormat(format string) bool {
++	first, _, _ := strings.Cut(strings.ToLower(dateParts.ReplaceAllString(format, "")), ";")
++	return !strings.HasPrefix(first, "general") && strings.ContainsAny(first, "ymd")
++}
++
++// date reads a day. In 03/04/2026 nobody knows which one is the month.
++func date(c cell) (string, string, string) {
++	value := strings.TrimSpace(c.text)
++	wrong := func() (string, string, string) {
++		return "", fmt.Sprintf("tanggal %q tidak dikenali; tulis 2026-12-31", short(value)), fmt.Sprintf("the date %q is not known; write 2026-12-31", short(value))
++	}
++	var day time.Time
++	switch {
++	case c.truth:
++		return wrong()
++	case c.number:
++		serial, err := strconv.ParseFloat(value, 64)
++		if err != nil || !dateFormat(c.format) || serial < 61 || serial > 200000 {
++			return wrong()
++		}
++		start := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)
++		if c.early {
++			start = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC)
++		}
++		day = start.AddDate(0, 0, int(serial))
++	default:
++		var err error
++		if day, err = time.Parse(time.DateOnly, value); err == nil {
++			break
++		}
++		parts := dayFirst.FindStringSubmatch(value)
++		if parts == nil {
++			return wrong()
++		}
++		first, _ := strconv.Atoi(parts[1])
++		second, _ := strconv.Atoi(parts[2])
++		if first <= 12 && second <= 12 && first != second {
++			return "", fmt.Sprintf("tanggal %q dapat berarti dua hari yang berbeda; tulis 2026-12-31", value), fmt.Sprintf("the date %q can mean two different days; write 2026-12-31", value)
++		}
++		if first <= 12 && second > 12 { // the month comes first
++			parts[1], parts[2] = parts[2], parts[1]
++		}
++		if day, err = time.Parse("2-1-2006", parts[1]+"-"+parts[2]+"-"+parts[3]); err != nil {
++			return wrong()
++		}
++	}
++	if day.Before(firstDay) || day.After(lastDay) {
++		return wrong()
++	}
++	return day.Format(time.DateOnly), "", ""
++}
++
++func choice(options []Option) reader {
++	known := map[string]string{}
++	for _, option := range options {
++		known[plain(option.Value)], known[plain(option.Label)] = option.Value, option.Value
++		for _, word := range append(strings.Split(option.Label, " / "), option.Also...) {
++			known[plain(word)] = option.Value
++		}
++	}
++	return func(c cell) (string, string, string) {
++		if value, found := known[plain(c.text)]; found {
++			return value, "", ""
++		}
++		var indonesian, english []string
++		for _, option := range options {
++			one, two, found := strings.Cut(option.Label, " / ")
++			if !found {
++				two = one
++			}
++			indonesian, english = append(indonesian, one), append(english, two)
++		}
++		return "", fmt.Sprintf("%q bukan salah satu dari: %s", short(c.text), strings.Join(indonesian, ", ")), fmt.Sprintf("%q is none of: %s", short(c.text), strings.Join(english, ", "))
++	}
++}
+diff --git a/internal/importfile/xlsx.go b/internal/importfile/xlsx.go
+new file mode 100644
+index 0000000..82ff8b7
+--- /dev/null
++++ b/internal/importfile/xlsx.go
+@@ -0,0 +1,355 @@
++package importfile
++
++import (
++	"archive/zip"
++	"bytes"
++	"encoding/xml"
++	"errors"
++	"fmt"
++	"io"
++	"path"
++	"regexp"
++	"strconv"
++	"strings"
++)
++
++// This reads what a cell holds and how it is shown, both of which decide whether a code or a phone number is still
++// what somebody typed. Formulas are not calculated: their last result counts, as it stands in the sheet.
++
++// unpacked is how much of a workbook is read, by part: a small archive can unpack to any size.
++const unpacked = 96 << 20
++
++const guideSheet = "Petunjuk - Guide" // of the template, which a sheet cannot call "Petunjuk / Guide"
++
++func unreadable() error {
++	return refuse("Berkas Excel ini tidak dapat dibaca; simpan lagi sebagai .xlsx atau CSV UTF-8", "This Excel file cannot be read; save it again as .xlsx or CSV UTF-8")
++}
++
++type workbook struct {
++	parts   map[string]*zip.File
++	strings []string
++	formats []string // by the style of a cell
++	early   bool
++}
++
++// each goes through the elements of a part. The function is told about every start and end, and about text.
++func (w *workbook) each(name string, visit func(token xml.Token) error) error {
++	part := w.parts[strings.ToLower(name)]
++	if part == nil {
++		return nil
++	}
++	file, err := part.Open()
++	if err != nil {
++		return err
++	}
++	defer func() { _ = file.Close() }()
++	limited := &io.LimitedReader{R: file, N: unpacked}
++	decoder := xml.NewDecoder(limited)
++	for {
++		token, err := decoder.RawToken()
++		if limited.N <= 0 {
++			return refuse("Berkas Excel ini terlalu besar setelah dibuka; hapus format dan lembar yang tidak dipakai", "This Excel file is too large once it is unpacked; remove formats and sheets that are not used")
++		}
++		if errors.Is(err, io.EOF) {
++			return nil
++		}
++		if err != nil {
++			return unreadable()
++		}
++		if err := visit(token); err != nil {
++			return err
++		}
++	}
++}
++
++func attribute(element xml.StartElement, name string) string {
++	for _, a := range element.Attr {
++		if a.Name.Local == name {
++			return a.Value
++		}
++	}
++	return ""
++}
++
++var errEnough = errors.New("enough rows")
++
++func readXLSX(content []byte, most int) ([]line, error) {
++	archive, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
++	if err != nil {
++		return nil, unreadable()
++	}
++	w := &workbook{parts: map[string]*zip.File{}}
++	for _, file := range archive.File {
++		w.parts[strings.ToLower(strings.TrimPrefix(file.Name, "/"))] = file
++	}
++	type sheet struct{ name, link string }
++	var sheets []sheet
++	err = w.each("xl/workbook.xml", func(token xml.Token) error {
++		if element, ok := token.(xml.StartElement); ok {
++			switch element.Name.Local {
++			case "sheet":
++				link := ""
++				for _, a := range element.Attr { // r:id, while sheetId is something else
++					if a.Name.Local == "id" {
++						link = a.Value
++					}
++				}
++				sheets = append(sheets, sheet{attribute(element, "name"), link})
++			case "workbookPr":
++				early := attribute(element, "date1904")
++				w.early = early == "1" || early == "true"
++			}
++		}
++		return nil
++	})
++	if err != nil {
++		return nil, err
++	}
++	targets := map[string]string{}
++	err = w.each("xl/_rels/workbook.xml.rels", func(token xml.Token) error {
++		if element, ok := token.(xml.StartElement); ok && element.Name.Local == "Relationship" {
++			target := attribute(element, "Target")
++			if !strings.HasPrefix(target, "/") {
++				target = path.Join("xl", target)
++			}
++			targets[attribute(element, "Id")] = strings.TrimPrefix(target, "/")
++		}
++		return nil
++	})
++	if err != nil {
++		return nil, err
++	}
++	if len(sheets) == 0 {
++		return nil, unreadable()
++	}
++	if err := w.readStrings(); err != nil {
++		return nil, err
++	}
++	if err := w.readFormats(); err != nil {
++		return nil, err
++	}
++	var lines []line
++	filled := ""
++	for _, sheet := range sheets {
++		if sheet.name == guideSheet {
++			continue
++		}
++		found, err := w.readSheet(targets[sheet.link], most)
++		if err != nil {
++			return nil, err
++		}
++		if len(found) == 0 {
++			continue
++		}
++		if filled != "" {
++			return nil, refuse(fmt.Sprintf("Lembar %q dan %q sama-sama berisi; sisakan satu", filled, sheet.name), fmt.Sprintf("The sheets %q and %q both have something in them; keep one", filled, sheet.name))
++		}
++		lines, filled = found, sheet.name
++	}
++	return lines, nil
++}
++
++func (w *workbook) readStrings() error {
++	var text strings.Builder
++	reading, phonetic := false, false
++	return w.each("xl/sharedstrings.xml", func(token xml.Token) error {
++		switch element := token.(type) {
++		case xml.StartElement:
++			switch element.Name.Local {
++			case "si":
++				text.Reset()
++			case "rPh":
++				phonetic = true
++			case "t":
++				reading = !phonetic
++			}
++		case xml.EndElement:
++			switch element.Name.Local {
++			case "si":
++				w.strings = append(w.strings, unescape(text.String()))
++			case "rPh":
++				phonetic = false
++			case "t":
++				reading = false
++			}
++		case xml.CharData:
++			if reading {
++				text.Write(element)
++			}
++		}
++		return nil
++	})
++}
++
++var escaped = regexp.MustCompile(`_x([0-9A-Fa-f]{4})_`)
++
++// unescape undoes the way in which a workbook writes characters that XML does not have, such as _x000D_.
++func unescape(text string) string {
++	if !strings.Contains(text, "_x") {
++		return text
++	}
++	return escaped.ReplaceAllStringFunc(text, func(code string) string {
++		char, _ := strconv.ParseUint(code[2:6], 16, 32)
++		return string(rune(char))
++	})
++}
++
++// builtIn are the formats that a workbook only names by number. Those of dates depend on the language of the
++// computer, but they are dates everywhere.
++func builtIn(id int) string {
++	switch {
++	case id == 0:
++		return "General"
++	case id == 1:
++		return "0"
++	case id == 9, id == 10:
++		return "0%"
++	case id >= 14 && id <= 17, id == 22, id >= 27 && id <= 36, id >= 50 && id <= 58:
++		return "yyyy-mm-dd"
++	case id >= 18 && id <= 21, id >= 45 && id <= 47:
++		return "h:mm:ss"
++	case id == 49:
++		return "@"
++	}
++	return "#,##0.00"
++}
++
++func (w *workbook) readFormats() error {
++	own := map[int]string{}
++	cells := false
++	return w.each("xl/styles.xml", func(token xml.Token) error {
++		switch element := token.(type) {
++		case xml.StartElement:
++			switch element.Name.Local {
++			case "numFmt":
++				id, _ := strconv.Atoi(attribute(element, "numFmtId"))
++				own[id] = attribute(element, "formatCode")
++			case "cellXfs":
++				cells = true
++			case "xf":
++				if !cells {
++					return nil
++				}
++				id, _ := strconv.Atoi(attribute(element, "numFmtId"))
++				format, found := own[id]
++				if !found {
++					format = builtIn(id)
++				}
++				w.formats = append(w.formats, format)
++			}
++		case xml.EndElement:
++			if element.Name.Local == "cellXfs" {
++				cells = false
++			}
++		}
++		return nil
++	})
++}
++
++const mostColumns = 200
++
++// column turns the letters of A1 into 0.
++func column(reference string) int {
++	at := 0
++	for _, letter := range reference {
++		if letter < 'A' || letter > 'Z' {
++			break
++		}
++		if at = at*26 + int(letter-'A') + 1; at > 1<<20 {
++			break
++		}
++	}
++	return at - 1
++}
++
++func (w *workbook) readSheet(name string, most int) ([]line, error) {
++	if w.parts[strings.ToLower(name)] == nil {
++		return nil, unreadable()
++	}
++	var (
++		lines   []line
++		row     line
++		at      int
++		kind    string
++		format  string
++		text    strings.Builder
++		reading bool
++		filled  bool
++	)
++	err := w.each(name, func(token xml.Token) error {
++		switch element := token.(type) {
++		case xml.StartElement:
++			switch element.Name.Local {
++			case "row":
++				number, err := strconv.Atoi(attribute(element, "r"))
++				if err != nil {
++					number = row.number + 1
++				}
++				row, at, filled = line{number: number}, -1, false
++			case "c":
++				at++
++				if reference := attribute(element, "r"); reference != "" {
++					at = column(reference)
++				}
++				kind = attribute(element, "t")
++				format = "General"
++				if style, err := strconv.Atoi(attribute(element, "s")); err == nil && style >= 0 && style < len(w.formats) {
++					format = w.formats[style]
++				}
++				text.Reset()
++			case "v", "t": // the value, or the text that stands in the cell itself
++				reading = true
++			}
++		case xml.CharData:
++			if reading {
++				text.Write(element)
++			}
++		case xml.EndElement:
++			switch element.Name.Local {
++			case "v", "t":
++				reading = false
++			case "c":
++				found := cell{text: text.String(), early: w.early}
++				switch kind {
++				case "s":
++					place, err := strconv.Atoi(strings.TrimSpace(found.text))
++					if err != nil || place < 0 || place >= len(w.strings) {
++						return unreadable()
++					}
++					found.text = w.strings[place]
++				case "inlineStr", "str":
++					found.text = unescape(found.text)
++				case "b":
++					found.truth = found.text != ""
++				case "e":
++					found.broken = true
++				case "d": // a date as text
++					found.text, _, _ = strings.Cut(found.text, "T")
++				default:
++					found.number, found.format = found.text != "", format
++				}
++				if found.empty() {
++					return nil
++				}
++				if at < 0 || at >= mostColumns {
++					return refuse(fmt.Sprintf("Berkas paling banyak %d kolom", mostColumns), fmt.Sprintf("A file has at most %d columns", mostColumns))
++				}
++				for len(row.cells) <= at {
++					row.cells = append(row.cells, cell{})
++				}
++				row.cells[at], filled = found, true
++			case "row":
++				if filled {
++					if lines = append(lines, row); len(lines) == most {
++						return errEnough
++					}
++				}
++			}
++		}
++		return nil
++	})
++	if errors.Is(err, errEnough) {
++		err = nil
++	}
++	return lines, err
++}
+diff --git a/migrations/000275_data_imports.down.sql b/migrations/000275_data_imports.down.sql
+new file mode 100644
+index 0000000..317de34
+--- /dev/null
++++ b/migrations/000275_data_imports.down.sql
+@@ -0,0 +1,3 @@
++-- The right stays: it was there before.
++SET lock_timeout='5s';
++DROP TABLE data_imports;
+diff --git a/migrations/000275_data_imports.up.sql b/migrations/000275_data_imports.up.sql
+new file mode 100644
+index 0000000..dfcbf8b
+--- /dev/null
++++ b/migrations/000275_data_imports.up.sql
+@@ -0,0 +1,30 @@
++-- Files with master data. One that somebody sent waits here while they look at what it would change, and goes once they
++-- have taken it over or thrown it away. What stays is who took over which file, and how many records it made or changed.
++SET lock_timeout='5s';
++
++CREATE TABLE data_imports (
++    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++    company_id   BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
++    kind         TEXT NOT NULL CHECK (kind<>'' AND LENGTH(kind)<=40),         -- the keys in internal/masterdata/imports
++    file_name    TEXT NOT NULL CHECK (file_name<>'' AND LENGTH(file_name)<=200),
++    content      BYTEA,
++    uploaded_by  BIGINT NOT NULL REFERENCES users(id),
++    uploaded_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++    taken_at     TIMESTAMPTZ,
++    rows_new     INTEGER CHECK (rows_new>=0),
++    rows_changed INTEGER CHECK (rows_changed>=0),
++    rows_same    INTEGER CHECK (rows_same>=0),
++    CONSTRAINT data_imports_waits_or_is_done CHECK (
++        (taken_at IS NULL AND content IS NOT NULL AND rows_new IS NULL AND rows_changed IS NULL AND rows_same IS NULL) OR
++        (taken_at IS NOT NULL AND content IS NULL AND rows_new IS NOT NULL AND rows_changed IS NOT NULL AND rows_same IS NOT NULL))
++);
++CREATE INDEX data_imports_done ON data_imports(company_id, taken_at DESC) WHERE taken_at IS NOT NULL;
++CREATE INDEX data_imports_waiting ON data_imports(company_id, uploaded_at) WHERE taken_at IS NULL;
++
++-- The right has been in the lists of the program for a long time, and opened nothing. Installations from before have it
++-- with nobody.
++INSERT INTO permissions(name,description) VALUES('master.import','Import master data from files') ON CONFLICT (name) DO NOTHING;
++INSERT INTO role_permissions(role_id,permission_id)
++SELECT r.id,p.id FROM roles r CROSS JOIN permissions p
++WHERE LOWER(TRIM(r.name)) IN ('admin','administrator') AND p.name='master.import'
++ON CONFLICT DO NOTHING;
+diff --git a/sql/queries/imports.sql b/sql/queries/imports.sql
+new file mode 100644
+index 0000000..9f83755
+--- /dev/null
++++ b/sql/queries/imports.sql
+@@ -0,0 +1,220 @@
++-- Master data from files, see internal/masterdata/imports. The arrays hold one value for each record, all in the same
++-- order; the values of a record that was found are in the order of the columns of its kind. A company reaches its own
++-- records and those that every company uses, as in internal/masterdata/shared.
++
++-- name: AddDataImport :one
++INSERT INTO data_imports(company_id, kind, file_name, content, uploaded_by) VALUES (@company_id, @kind, @file_name, @content, @uploaded_by) RETURNING id;
++
++-- name: GetDataImport :one
++SELECT id, kind, file_name, content, uploaded_at, taken_at, rows_new, rows_changed, rows_same
++FROM data_imports WHERE id = @id AND company_id = @company_id AND uploaded_by = @uploaded_by;
++
++-- name: LockDataImport :one
++SELECT id, kind, file_name, content, uploaded_at, taken_at, rows_new, rows_changed, rows_same
++FROM data_imports WHERE id = @id AND company_id = @company_id AND uploaded_by = @uploaded_by FOR UPDATE;
++
++-- name: FinishDataImport :execrows
++UPDATE data_imports SET content = NULL, taken_at = NOW(), rows_new = @rows_new::int, rows_changed = @rows_changed::int, rows_same = @rows_same::int
++WHERE id = @id AND company_id = @company_id AND taken_at IS NULL;
++
++-- name: DropDataImport :execrows
++DELETE FROM data_imports WHERE id = @id AND company_id = @company_id AND uploaded_by = @uploaded_by AND taken_at IS NULL;
++
++-- name: DropOldDataImports :exec
++DELETE FROM data_imports WHERE company_id = @company_id AND taken_at IS NULL AND uploaded_at < NOW() - INTERVAL '1 day';
++
++-- name: ListDataImports :many
++SELECT d.id, d.kind, d.file_name, d.taken_at, d.rows_new, d.rows_changed, d.rows_same, COALESCE(u.name, u.email, '')::text AS person
++FROM data_imports d JOIN users u ON u.id = d.uploaded_by
++WHERE d.company_id = @company_id AND d.taken_at IS NOT NULL AND d.kind = ANY(@kinds::text[]) ORDER BY d.taken_at DESC, d.id DESC LIMIT 20;
++
++-- name: OneImportAtATime :exec
++SELECT pg_advisory_xact_lock(hashtextextended('data import:' || @kind::text, @company_id::bigint));
++
++-- =============================================================================
++-- CHART OF ACCOUNTS
++-- =============================================================================
++
++-- name: LockAccountsForImport :exec
++SELECT 1 FROM accounts WHERE (company_id = @company_id::bigint OR company_id IS NULL) AND code = ANY(@codes::text[]) ORDER BY id FOR UPDATE;
++
++-- name: AccountsForImport :many
++SELECT a.id, (a.company_id IS NULL)::boolean AS shared,
++    ARRAY[a.code::text, a.name::text, a.type::text, COALESCE(p.code, '')::text, CASE WHEN a.is_active THEN 'yes' ELSE 'no' END]::text[] AS record,
++    EXISTS (SELECT 1 FROM journal_lines l WHERE l.account_id = a.id) AS posted,
++    EXISTS (SELECT 1 FROM account_mappings m WHERE m.account_id = a.id) AS mapped
++FROM accounts a LEFT JOIN accounts p ON p.id = a.parent_id
++WHERE a.company_id = @company_id::bigint OR a.company_id IS NULL;
++
++-- name: ImportNewAccounts :execrows
++INSERT INTO accounts(code, name, type, company_id)
++SELECT n.code, n.name, n.type::account_type, @company_id::bigint
++FROM (SELECT unnest(@codes::text[]) AS code, unnest(@names::text[]) AS name, unnest(@types::text[]) AS type) n;
++
++-- name: ImportAccounts :execrows
++UPDATE accounts a SET name = n.name, type = n.type::account_type, is_active = n.active, updated_at = NOW(),
++    parent_id = (SELECT p.id FROM accounts p WHERE p.code = n.parent AND (p.company_id = @company_id::bigint OR p.company_id IS NULL))
++FROM (SELECT unnest(@codes::text[]) AS code, unnest(@names::text[]) AS name, unnest(@types::text[]) AS type, unnest(@parents::text[]) AS parent, unnest(@active::boolean[]) AS active) n
++WHERE a.code = n.code AND (a.company_id = @company_id::bigint OR a.company_id IS NULL)
++  AND (n.parent = '' OR EXISTS (SELECT 1 FROM accounts p WHERE p.code = n.parent AND (p.company_id = @company_id::bigint OR p.company_id IS NULL)));
++
++-- =============================================================================
++-- UNITS AND CATEGORIES
++-- =============================================================================
++
++-- name: LockUnitsForImport :exec
++SELECT 1 FROM units WHERE code = ANY(@codes::text[]) ORDER BY id FOR NO KEY UPDATE;
++
++-- name: UnitsForImport :many
++SELECT id, TRUE AS shared, ARRAY[code, name]::text[] AS record FROM units WHERE code = ANY(@codes::text[]);
++
++-- name: ImportNewUnits :execrows
++INSERT INTO units(code, name) SELECT unnest(@codes::text[]), unnest(@names::text[]);
++
++-- name: ImportUnits :execrows
++UPDATE units u SET name = n.name, updated_at = NOW()
++FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@names::text[]) AS name) n WHERE u.id = n.id;
++
++-- name: LockCategoriesForImport :exec
++SELECT 1 FROM categories WHERE (company_id = @company_id::bigint OR company_id IS NULL) AND code = ANY(@codes::text[]) ORDER BY id FOR NO KEY UPDATE;
++
++-- name: CategoriesForImport :many
++SELECT id, (company_id IS NULL)::boolean AS shared, ARRAY[code, name]::text[] AS record
++FROM categories WHERE (company_id = @company_id::bigint OR company_id IS NULL) AND code = ANY(@codes::text[]);
++
++-- name: ImportNewCategories :execrows
++INSERT INTO categories(code, name, company_id) SELECT unnest(@codes::text[]), unnest(@names::text[]), @company_id::bigint;
++
++-- name: ImportCategories :execrows
++UPDATE categories c SET name = n.name, updated_at = NOW()
++FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@names::text[]) AS name) n
++WHERE c.id = n.id AND (c.company_id = @company_id::bigint OR c.company_id IS NULL);
++
++-- =============================================================================
++-- CUSTOMERS AND SUPPLIERS
++-- =============================================================================
++
++-- name: LockCustomersForImport :exec
++SELECT 1 FROM customers WHERE company_id = @company_id AND code = ANY(@codes::text[]) ORDER BY id FOR NO KEY UPDATE;
++
++-- name: CustomersForImport :many
++SELECT id, FALSE AS shared, ARRAY[code, name, COALESCE(email, ''), COALESCE(phone, ''), COALESCE(tax_id, ''), trim_scale(credit_limit)::text, payment_terms_days::text,
++    COALESCE(address_line1, ''), COALESCE(address_line2, ''), COALESCE(city, ''), COALESCE(state, ''), COALESCE(postal_code, ''), country, COALESCE(notes, '')]::text[] AS record
++FROM customers WHERE company_id = @company_id AND code = ANY(@codes::text[]);
++
++-- name: ImportNewCustomers :execrows
++INSERT INTO customers(company_id, created_by, code, name, email, phone, tax_id, credit_limit, payment_terms_days, address_line1, address_line2, city, state, postal_code, country, notes)
++SELECT @company_id::bigint, @created_by::bigint, n.code, n.name, NULLIF(n.email, ''), NULLIF(n.phone, ''), NULLIF(n.tax_id, ''), n.credit_limit::numeric, n.terms,
++    NULLIF(n.address1, ''), NULLIF(n.address2, ''), NULLIF(n.city, ''), NULLIF(n.state, ''), NULLIF(n.postal_code, ''), n.country, NULLIF(n.notes, '')
++FROM (SELECT unnest(@codes::text[]) AS code, unnest(@names::text[]) AS name, unnest(@emails::text[]) AS email, unnest(@phones::text[]) AS phone, unnest(@tax_ids::text[]) AS tax_id,
++    unnest(@credit_limits::text[]) AS credit_limit, unnest(@terms::int[]) AS terms, unnest(@addresses1::text[]) AS address1, unnest(@addresses2::text[]) AS address2,
++    unnest(@cities::text[]) AS city, unnest(@states::text[]) AS state, unnest(@postal_codes::text[]) AS postal_code, unnest(@countries::text[]) AS country, unnest(@notes::text[]) AS notes) n;
++
++-- name: ImportCustomers :execrows
++UPDATE customers c SET name = n.name, email = NULLIF(n.email, ''), phone = NULLIF(n.phone, ''), tax_id = NULLIF(n.tax_id, ''), credit_limit = n.credit_limit::numeric, payment_terms_days = n.terms,
++    address_line1 = NULLIF(n.address1, ''), address_line2 = NULLIF(n.address2, ''), city = NULLIF(n.city, ''), state = NULLIF(n.state, ''), postal_code = NULLIF(n.postal_code, ''),
++    country = n.country, notes = NULLIF(n.notes, ''), updated_at = NOW()
++FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@names::text[]) AS name, unnest(@emails::text[]) AS email, unnest(@phones::text[]) AS phone, unnest(@tax_ids::text[]) AS tax_id,
++    unnest(@credit_limits::text[]) AS credit_limit, unnest(@terms::int[]) AS terms, unnest(@addresses1::text[]) AS address1, unnest(@addresses2::text[]) AS address2,
++    unnest(@cities::text[]) AS city, unnest(@states::text[]) AS state, unnest(@postal_codes::text[]) AS postal_code, unnest(@countries::text[]) AS country, unnest(@notes::text[]) AS notes) n
++WHERE c.id = n.id AND c.company_id = @company_id;
++
++-- name: LockSuppliersForImport :exec
++SELECT 1 FROM suppliers WHERE (company_id = @company_id::bigint OR company_id IS NULL) AND code = ANY(@codes::text[]) ORDER BY id FOR NO KEY UPDATE;
++
++-- name: SuppliersForImport :many
++SELECT id, (company_id IS NULL)::boolean AS shared, ARRAY[code, name, email, phone, tax_id, address, CASE WHEN is_active THEN 'yes' ELSE 'no' END]::text[] AS record
++FROM suppliers WHERE (company_id = @company_id::bigint OR company_id IS NULL) AND code = ANY(@codes::text[]);
++
++-- name: ImportNewSuppliers :execrows
++INSERT INTO suppliers(company_id, code, name, email, phone, tax_id, address, is_active)
++SELECT @company_id::bigint, unnest(@codes::text[]), unnest(@names::text[]), unnest(@emails::text[]), unnest(@phones::text[]), unnest(@tax_ids::text[]), unnest(@addresses::text[]), unnest(@active::boolean[]);
++
++-- name: ImportSuppliers :execrows
++UPDATE suppliers s SET name = n.name, email = n.email, phone = n.phone, tax_id = n.tax_id, address = n.address, is_active = n.active
++FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@names::text[]) AS name, unnest(@emails::text[]) AS email, unnest(@phones::text[]) AS phone, unnest(@tax_ids::text[]) AS tax_id,
++    unnest(@addresses::text[]) AS address, unnest(@active::boolean[]) AS active) n
++WHERE s.id = n.id AND (s.company_id = @company_id::bigint OR s.company_id IS NULL);
++
++-- =============================================================================
++-- PRODUCTS
++-- =============================================================================
++
++-- name: LockProductsForImport :exec
++SELECT 1 FROM products WHERE (company_id = @company_id::bigint OR company_id IS NULL) AND sku = ANY(@codes::text[]) ORDER BY id FOR NO KEY UPDATE;
++
++-- name: ProductsForImport :many
++SELECT p.id, (p.company_id IS NULL)::boolean AS shared, ARRAY[p.sku, p.name, c.code, u.code,
++    COALESCE((SELECT string_agg(b.barcode, ' · ' ORDER BY b.id) FROM wms_barcode_aliases b WHERE b.product_id = p.id AND b.company_id = @company_id::bigint), ''),
++    trim_scale(p.price)::text, trim_scale(p.min_stock)::text, trim_scale(p.reorder_target)::text, p.cost_method,
++    CASE WHEN p.track_serial THEN 'SERIAL' WHEN p.track_batch THEN 'LOT' ELSE 'NONE' END,
++    COALESCE(t.code, ''), COALESCE(s.code, ''), COALESCE(trim_scale(p.weight_kg)::text, ''), CASE WHEN p.is_active THEN 'yes' ELSE 'no' END]::text[] AS record
++FROM products p JOIN categories c ON c.id = p.category_id JOIN units u ON u.id = p.unit_id LEFT JOIN taxes t ON t.id = p.tax_id
++LEFT JOIN suppliers s ON s.id = p.preferred_supplier_id AND (s.company_id = @company_id::bigint OR s.company_id IS NULL)
++WHERE (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND p.sku = ANY(@codes::text[]);
++
++-- name: UnitCodesForImport :many
++SELECT code FROM units WHERE code = ANY(@codes::text[]);
++
++-- name: TaxCodesForImport :many
++SELECT code FROM taxes WHERE code = ANY(@codes::text[]);
++
++-- name: CategoryCodesForImport :many
++SELECT code FROM categories WHERE (company_id = @company_id::bigint OR company_id IS NULL) AND code = ANY(@codes::text[]);
++
++-- name: SupplierCodesForImport :many
++SELECT code FROM suppliers WHERE (company_id = @company_id::bigint OR company_id IS NULL) AND code = ANY(@codes::text[]);
++
++-- name: BarcodesForImport :many
++SELECT b.barcode, COALESCE(p.sku, '')::text AS sku FROM wms_barcode_aliases b LEFT JOIN products p ON p.id = b.product_id
++WHERE b.company_id = @company_id AND b.barcode = ANY(@barcodes::text[]);
++
++-- name: ImportNewProducts :execrows
++INSERT INTO products(company_id, sku, name, category_id, unit_id, price, min_stock, reorder_target, cost_method, track_batch, track_serial, tax_id, preferred_supplier_id, weight_kg, is_active)
++SELECT @company_id::bigint, n.sku, n.name, c.id, u.id, n.price::numeric, n.min_stock::numeric, n.reorder_target::numeric, n.cost_method, n.tracking = 'LOT', n.tracking = 'SERIAL', t.id, s.id,
++    NULLIF(NULLIF(n.weight, '')::numeric, 0), n.active
++FROM (SELECT unnest(@codes::text[]) AS sku, unnest(@names::text[]) AS name, unnest(@categories::text[]) AS category, unnest(@units::text[]) AS unit, unnest(@prices::text[]) AS price,
++    unnest(@min_stocks::text[]) AS min_stock, unnest(@reorder_targets::text[]) AS reorder_target, unnest(@cost_methods::text[]) AS cost_method, unnest(@trackings::text[]) AS tracking,
++    unnest(@taxes::text[]) AS tax, unnest(@suppliers::text[]) AS supplier, unnest(@weights::text[]) AS weight, unnest(@active::boolean[]) AS active) n
++JOIN categories c ON c.code = n.category AND (c.company_id = @company_id::bigint OR c.company_id IS NULL) JOIN units u ON u.code = n.unit
++LEFT JOIN taxes t ON t.code = n.tax LEFT JOIN suppliers s ON s.code = n.supplier AND (s.company_id = @company_id::bigint OR s.company_id IS NULL)
++WHERE (n.tax = '' OR t.id IS NOT NULL) AND (n.supplier = '' OR s.id IS NOT NULL);
++
++-- name: ImportProducts :execrows
++UPDATE products p SET name = n.name, category_id = c.id, unit_id = u.id, price = n.price::numeric, min_stock = n.min_stock::numeric, reorder_target = n.reorder_target::numeric, cost_method = n.cost_method,
++    track_batch = n.tracking = 'LOT', track_serial = n.tracking = 'SERIAL', tax_id = t.id, preferred_supplier_id = s.id, weight_kg = NULLIF(NULLIF(n.weight, '')::numeric, 0), is_active = n.active
++FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@names::text[]) AS name, unnest(@categories::text[]) AS category, unnest(@units::text[]) AS unit, unnest(@prices::text[]) AS price,
++    unnest(@min_stocks::text[]) AS min_stock, unnest(@reorder_targets::text[]) AS reorder_target, unnest(@cost_methods::text[]) AS cost_method, unnest(@trackings::text[]) AS tracking,
++    unnest(@taxes::text[]) AS tax, unnest(@suppliers::text[]) AS supplier, unnest(@weights::text[]) AS weight, unnest(@active::boolean[]) AS active) n
++JOIN categories c ON c.code = n.category AND (c.company_id = @company_id::bigint OR c.company_id IS NULL) JOIN units u ON u.code = n.unit
++LEFT JOIN taxes t ON t.code = n.tax LEFT JOIN suppliers s ON s.code = n.supplier AND (s.company_id = @company_id::bigint OR s.company_id IS NULL)
++WHERE p.id = n.id AND (p.company_id = @company_id::bigint OR p.company_id IS NULL) AND (n.tax = '' OR t.id IS NOT NULL) AND (n.supplier = '' OR s.id IS NOT NULL);
++
++-- name: ImportNewBarcodes :execrows
++INSERT INTO wms_barcode_aliases(company_id, barcode, product_id)
++SELECT @company_id::bigint, n.barcode, p.id FROM (SELECT unnest(@codes::text[]) AS sku, unnest(@barcodes::text[]) AS barcode) n
++JOIN products p ON p.sku = n.sku AND (p.company_id = @company_id::bigint OR p.company_id IS NULL);
++
++-- =============================================================================
++-- EMPLOYEES. They are written by internal/hr/employees, with the history of their job.
++-- =============================================================================
++
++-- name: LockEmployeesForImport :exec
++SELECT 1 FROM hr_employees WHERE company_id = @company_id AND employee_number = ANY(@codes::text[]) ORDER BY id FOR NO KEY UPDATE;
++
++-- name: EmployeesForImport :many
++SELECT e.id, FALSE AS shared, ARRAY[e.employee_number, e.name, e.email, e.phone, e.hire_date::text, e.employment_type, COALESCE(d.code, ''), COALESCE(p.code, ''), COALESCE(m.employee_number, ''),
++    COALESCE(e.gender, ''), COALESCE(e.marital_status, ''), e.dependents_count::text, COALESCE(e.contract_start_date::text, ''), COALESCE(e.contract_end_date::text, ''), COALESCE(e.probation_end_date::text, ''),
++    COALESCE(e.date_of_birth::text, ''), e.national_id, e.tax_id, e.address_line1, e.address_line2, e.city, e.province, e.postal_code, e.country]::text[] AS record,
++    COALESCE(e.user_id, 0)::bigint AS user_id
++FROM hr_employees e LEFT JOIN hr_departments d ON d.id = e.department_id LEFT JOIN hr_positions p ON p.id = e.position_id LEFT JOIN hr_employees m ON m.id = e.manager_id
++WHERE e.company_id = @company_id AND e.employee_number = ANY(@codes::text[]);
++
++-- name: DepartmentsForImport :many
++SELECT id, code FROM hr_departments WHERE company_id = @company_id AND code = ANY(@codes::text[]);
++
++-- name: PositionsForImport :many
++SELECT id, code FROM hr_positions WHERE company_id = @company_id AND code = ANY(@codes::text[]);
++
++-- name: ManagersForImport :many
++SELECT id, employee_number FROM hr_employees WHERE company_id = @company_id AND employee_number = ANY(@codes::text[]);
