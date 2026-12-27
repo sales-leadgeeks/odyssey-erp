@@ -5,6 +5,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/products"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 )
 
@@ -14,6 +15,14 @@ type Service struct {
 	Orders     *orders.Service
 	Products   *products.Service
 	pool       *pgxpool.Pool
+	lists      *prices.Lists
+}
+
+// ByLists makes quotations and orders use the price lists of their company.
+func (s *Service) ByLists() {
+	s.lists = prices.NewLists(s.pool)
+	s.Quotations.ByLists(s.pool)
+	s.Orders.ByLists(s.pool)
 }
 
 func NewService(pool *pgxpool.Pool) *Service {

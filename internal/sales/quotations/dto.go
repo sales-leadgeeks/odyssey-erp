@@ -1,6 +1,10 @@
 package quotations
 
-import "time"
+import (
+	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
+)
 
 type CreateQuotationRequest struct {
 	CompanyID        int64     `json:"company_id" validate:"required,gt=0"`
@@ -13,6 +17,8 @@ type CreateQuotationRequest struct {
 	// Lines may be empty only for a CRM conversion (CRMOpportunityID set);
 	// Service.Create enforces that rule.
 	Lines []CreateQuotationLineReq `json:"lines" validate:"dive"`
+
+	MayPrice bool `json:"-"` // whoever writes it may type prices
 }
 
 type CreateQuotationLineReq struct {
@@ -25,6 +31,9 @@ type CreateQuotationLineReq struct {
 	TaxPercent      float64 `json:"tax_percent" validate:"gte=0,lte=100"`
 	Notes           *string `json:"notes,omitempty"`
 	LineOrder       int     `json:"line_order" validate:"gte=0"`
+	// Auto asks for the price that holds; Basis has the reason for another one.
+	Auto  bool         `json:"-"`
+	Basis prices.Basis `json:"-"`
 }
 
 type UpdateQuotationRequest struct {
@@ -32,6 +41,8 @@ type UpdateQuotationRequest struct {
 	ValidUntil *time.Time                `json:"valid_until,omitempty"`
 	Notes      *string                   `json:"notes,omitempty"`
 	Lines      *[]CreateQuotationLineReq `json:"lines,omitempty" validate:"omitempty,min=1,dive"`
+
+	MayPrice bool `json:"-"` // whoever changes it may type prices
 }
 
 type ListQuotationsRequest struct {

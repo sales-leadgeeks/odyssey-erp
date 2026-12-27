@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
@@ -360,15 +361,16 @@ func (r *repository) InsertLine(ctx context.Context, companyID int64, line Quota
 		INSERT INTO quotation_lines (
 			quotation_id,product_id,description,quantity,uom,unit_price,
 			discount_percent,discount_amount,tax_percent,tax_amount,line_total,
-			notes,line_order
+			notes,line_order,price_source,price_list_period_id,price_listed,price_reason
 		)
-		SELECT q.id,p.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
+		SELECT q.id,p.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULLIF($15,''),$16,$17::float8::numeric,$18
 		FROM quotations q
 		JOIN products p ON p.id=$2 AND (p.company_id IS NULL OR p.company_id=q.company_id)
 		WHERE q.id=$1 AND q.company_id=$14
 		RETURNING id`,
 		line.QuotationID, line.ProductID, pgtype.Text{String: getString(line.Description), Valid: line.Description != nil}, quantity, line.UOM, unitPrice,
 		discountPercent, discountAmount, taxPercent, taxAmount, lineTotal, pgtype.Text{String: getString(line.Notes), Valid: line.Notes != nil}, int32(line.LineOrder), companyID,
+		line.Source, line.PeriodID, line.Listed, line.Reason,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var quotationExists bool
@@ -563,6 +565,7 @@ func mapLinesFromSqlc(rows []sqlc.GetQuotationLinesRow) []QuotationLine {
 			LineOrder:   int(l.LineOrder),
 			ProductSKU:  l.ProductSku,
 			ProductName: l.ProductName,
+			Basis:       prices.Stored(l.PriceSource, l.PriceListPeriodID, l.PriceList, l.PriceListed, l.PriceReason),
 		}
 		if l.Description.Valid {
 			val := l.Description.String

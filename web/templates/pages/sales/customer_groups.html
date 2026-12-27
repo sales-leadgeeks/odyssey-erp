@@ -1,0 +1,25 @@
+{{ define "pages/sales/customer_groups.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Pelanggan dalam satu kelompok memakai daftar harga yang sama, bila tidak memiliki sendiri. / Customers of a group have the same price list, unless they have their own.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/sales/price-lists">Daftar harga / Price lists</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card"><div class="table-wrap"><table class="table">
+            <caption class="sr-only">Kelompok pelanggan / Customer groups</caption>
+            <thead><tr><th scope="col">Nama / Name</th><th scope="col">Daftar harga / Price list</th><th scope="col" class="text-right">Pelanggan / Customers</th></tr></thead>
+            <tbody>{{ range .Data.Groups }}<tr><th scope="row"><a href="/sales/customer-groups/{{ .ID }}"><span data-verbatim>{{ .Name }}</span></a></th><td data-verbatim>{{ if .List }}{{ .List }} · {{ .Currency }}{{ else }}—{{ end }}</td><td class="text-right">{{ .Customers }}</td></tr>{{ else }}<tr><td colspan="3" class="table-empty">Belum ada kelompok / No groups yet</td></tr>{{ end }}</tbody>
+        </table></div></section>
+        <section class="card mt-6" aria-labelledby="new-group">
+            <h2 class="card__title" id="new-group">Kelompok baru / New group</h2>
+            <form class="form-grid mt-4" method="post" action="/sales/customer-groups"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="120" required></div>
+                <div class="form-group"><label class="form-label" for="price_list_id">Daftar harga / Price list</label><select class="form-select" id="price_list_id" name="price_list_id"><option value="">—</option>{{ range .Data.Lists }}<option value="{{ .ID }}">{{ .Name }} · {{ .Currency }}</option>{{ end }}</select></div>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--primary">Buat / Make</button></div>
+            </form>
+        </section>
+    </div>
+</div>
+{{ end }}

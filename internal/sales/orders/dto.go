@@ -1,6 +1,10 @@
 package orders
 
-import "time"
+import (
+	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
+)
 
 type CreateSalesOrderRequest struct {
 	CompanyID            int64                     `json:"company_id" validate:"required,gt=0"`
@@ -11,6 +15,8 @@ type CreateSalesOrderRequest struct {
 	Currency             string                    `json:"currency" validate:"required,len=3"`
 	Notes                *string                   `json:"notes,omitempty"`
 	Lines                []CreateSalesOrderLineReq `json:"lines" validate:"required,min=1,dive"`
+
+	MayPrice bool `json:"-"` // whoever writes it may type prices
 }
 
 type CreateSalesOrderLineReq struct {
@@ -24,6 +30,9 @@ type CreateSalesOrderLineReq struct {
 	TaxPercent             float64 `json:"tax_percent" validate:"gte=0,lte=100"`
 	Notes                  *string `json:"notes,omitempty"`
 	LineOrder              int     `json:"line_order" validate:"gte=0"`
+	// Auto asks for the price that holds; Basis has the reason for another one.
+	Auto  bool         `json:"-"`
+	Basis prices.Basis `json:"-"`
 }
 
 type UpdateSalesOrderRequest struct {
@@ -33,6 +42,8 @@ type UpdateSalesOrderRequest struct {
 	Lines                *[]CreateSalesOrderLineReq `json:"lines,omitempty" validate:"omitempty,min=1,dive"`
 	ActorID              int64                      `json:"-"` // who changes it
 	Whole                bool                       `json:"-"` // what is missing was cleared, not left as it is
+
+	MayPrice bool `json:"-"` // whoever changes it may type prices
 }
 
 type ListSalesOrdersRequest struct {

@@ -149,6 +149,7 @@ type ConvertInput struct {
 	QuoteDate, ValidUntil                      time.Time
 	Currency                                   string
 	Lines                                      []quotations.CreateQuotationLineReq
+	MayPrice                                   bool // may type prices
 }
 type Conversion struct {
 	CustomerID, QuotationID int64
@@ -190,6 +191,7 @@ type CustomerGateway interface {
 }
 type QuotationGateway interface {
 	Create(context.Context, quotations.CreateQuotationRequest, int64) (*quotations.Quotation, error)
+	CheckPrices(context.Context, quotations.CreateQuotationRequest) error
 	GetByCRMOpportunity(ctx context.Context, companyID, opportunityID int64) (*quotations.Quotation, error)
 }
 type Notifier interface {

@@ -1,0 +1,30 @@
+{{ define "pages/sales/price_lists.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Penawaran dan pesanan memakai daftar pelanggan, lalu kelompoknya, lalu daftar umum, lalu harga produk. / Quotations and orders use the list of the customer, then that of their group, then the general one, then the price of the product.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/sales/customer-groups">Kelompok pelanggan / Customer groups</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card"><div class="table-wrap"><table class="table">
+            <caption class="sr-only">Daftar harga / Price lists</caption>
+            <thead><tr><th scope="col">Nama / Name</th><th scope="col">Mata uang / Currency</th><th scope="col">Untuk / For</th><th scope="col">Hari ini / Today</th></tr></thead>
+            <tbody>{{ range .Data.Lists }}<tr>
+                <th scope="row"><a href="/sales/price-lists/{{ .ID }}"><span data-verbatim>{{ .Name }}</span></a></th><td>{{ .Currency }}</td>
+                <td>{{ if .Default }}<div>Semua pelanggan / All customers</div>{{ end }}{{ if .Customers }}<div><span>{{ .Customers }}</span> <span>pelanggan / customers</span></div>{{ end }}{{ if .Groups }}<div><span>{{ .Groups }}</span> <span>kelompok / groups</span></div>{{ end }}{{ if not (or .Default .Customers .Groups) }}Belum dipakai / Not used yet{{ end }}</td>
+                <td>{{ with .Now }}<span>Berlaku sejak / In force since</span> <span>{{ formatDatePtr . }}</span>{{ else }}Tidak ada harga yang berlaku / No prices in force{{ end }}</td>
+            </tr>{{ else }}<tr><td colspan="4" class="table-empty">Belum ada daftar; yang berlaku harga produk / No lists yet; the price of the product holds</td></tr>{{ end }}</tbody>
+        </table></div></section>
+        <section class="card mt-6" aria-labelledby="new-list">
+            <h2 class="card__title" id="new-list">Daftar baru / New list</h2>
+            <form class="form-grid mt-4" method="post" action="/sales/price-lists"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="120" required></div>
+                <div class="form-group"><label class="form-label" for="currency">Mata uang / Currency</label><input class="form-input" id="currency" name="currency" minlength="3" maxlength="3" required value="{{ .Data.Base }}"></div>
+                <div class="form-group"><label class="form-label" for="valid_from">Berlaku mulai / In force from</label><input class="form-input" type="date" id="valid_from" name="valid_from" required value="{{ .Data.Today }}"></div>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--primary">Buat / Make</button></div>
+            </form>
+        </section>
+    </div>
+</div>
+{{ end }}

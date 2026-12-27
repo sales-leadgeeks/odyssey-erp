@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -439,9 +440,9 @@ func (r *repository) InsertLine(ctx context.Context, companyID int64, line Sales
 		INSERT INTO sales_order_lines (
 			sales_order_id,product_id,description,quantity,uom,unit_price,
 			discount_percent,discount_amount,tax_percent,tax_amount,line_total,
-			notes,line_order,fulfillment_warehouse_id
+			notes,line_order,fulfillment_warehouse_id,price_source,price_list_period_id,price_listed,price_reason
 		)
-		SELECT $1,p.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,w.id
+		SELECT $1,p.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,w.id,NULLIF($16,''),$17,$18::float8::numeric,$19
 		FROM sales_orders so
 		JOIN products p ON p.id=$2 AND (p.company_id IS NULL OR p.company_id=so.company_id)
 		JOIN warehouses w ON w.id=$14
@@ -450,6 +451,7 @@ func (r *repository) InsertLine(ctx context.Context, companyID int64, line Sales
 		RETURNING id`,
 		line.SalesOrderID, line.ProductID, pgtype.Text{String: getString(line.Description), Valid: line.Description != nil}, quantity, line.UOM, unitPrice,
 		discountPercent, discountAmount, taxPercent, taxAmount, lineTotal, pgtype.Text{String: getString(line.Notes), Valid: line.Notes != nil}, line.LineOrder, *line.FulfillmentWarehouseID, companyID,
+		line.Source, line.PeriodID, line.Listed, line.Reason,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, r.lineReferenceError(ctx, companyID, line)
@@ -645,6 +647,7 @@ func mapLinesFromSqlc(rows []sqlc.GetSalesOrderLinesRow) []SalesOrderLine {
 			ProductSKU:   l.ProductSku,
 			ProductName:  l.ProductName,
 			Warehouse:    l.WarehouseName,
+			Basis:        prices.Stored(l.PriceSource, l.PriceListPeriodID, l.PriceList, l.PriceListed, l.PriceReason),
 		}
 		if l.FulfillmentWarehouseID.Valid {
 			value := l.FulfillmentWarehouseID.Int64

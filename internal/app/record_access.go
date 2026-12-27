@@ -224,6 +224,12 @@ var pathRecords = map[string]string{
 	"/qms/measurements/charts/{id}":                         ownedBy("qms_spc_charts"),
 	"/qms/measurements/samples/{id}":                        ownedBy("qms_lab_samples"),
 	"/qms/supplier-quality/{id}":                            ownedBy("supplier_quality"),
+	"/sales/customer-groups/{id}":                           ownedBy("customer_groups"),
+	"/sales/customer-groups/{id}/customers/{customer}":      ownedBy("customers"),
+	"/sales/price-lists/{id}":                               ownedBy("price_lists"),
+	"/sales/price-lists/{id}/customers/{customer}":          ownedBy("customers"),
+	"/sales/price-lists/{id}/from/{period}":                 ownedBy("price_list_periods"),
+	"/sales/price-lists/{id}/from/{period}/prices/{line}":   ownedBy("price_list_lines"),
 	"/sales/customers/{id}":                                 ownedBy("customers"),
 	"/sales/orders/{id}":                                    ownedBy("sales_orders"),
 	"/sales/quotations/{id}":                                ownedBy("quotations"),
@@ -566,7 +572,8 @@ var recordForms = []recordForm{
 		"supplier_id":  ownedBy("suppliers"),
 		"warehouse_id": ownerOfWarehouse,
 	}},
-	{"/sales", []string{"sales/customers", "sales/orders", "sales/quotations"}, map[string]string{
+	{"/sales", []string{"sales/customers", "sales/orders", "sales/prices", "sales/quotations"}, map[string]string{
+		"price_list_id":            ownedBy("price_lists"),
 		"customer_id":              ownedBy("customers"),
 		"fulfillment_warehouse_id": ownerOfWarehouse,
 		"product_id":               ownedBy("products"),

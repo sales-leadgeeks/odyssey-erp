@@ -100,7 +100,8 @@ func TestCreateOrderFromQuotationRequiresSameCompanyAndCustomer(t *testing.T) {
 		wantErr error
 	}{
 		"quotation of another company":  {quotations.Quotation{ID: quoteID, CompanyID: 2, CustomerID: 5, Status: quotations.QuotationStatusApproved}, quotations.ErrNotFound},
-		"quotation of another customer": {quotations.Quotation{ID: quoteID, CompanyID: 1, CustomerID: 6, Status: quotations.QuotationStatusApproved}, ErrQuotationCustomerMismatch},
+		"quotation of another customer": {quotations.Quotation{ID: quoteID, CompanyID: 1, CustomerID: 6, Currency: "IDR", Status: quotations.QuotationStatusApproved}, ErrQuotationCustomerMismatch},
+		"quotation in another currency": {quotations.Quotation{ID: quoteID, CompanyID: 1, CustomerID: 5, Currency: "USD", Status: quotations.QuotationStatusApproved}, ErrQuotationCurrency},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -118,7 +119,7 @@ func TestCreateOrderFromQuotationRequiresSameCompanyAndCustomer(t *testing.T) {
 	}
 
 	repo := newMemoryRepo()
-	q := quotations.Quotation{ID: quoteID, CompanyID: 1, CustomerID: 5, Status: quotations.QuotationStatusApproved, ValidUntil: time.Now()}
+	q := quotations.Quotation{ID: quoteID, CompanyID: 1, CustomerID: 5, Currency: "IDR", Status: quotations.QuotationStatusApproved, ValidUntil: time.Now()}
 	req := validOrderRequest(1, 5, orderLine(1, 3))
 	req.QuotationID = &quoteID
 	o, err := NewService(repo, &mockCustomerRepo{}, &mockQuoteRepo{items: map[int64]*quotations.Quotation{quoteID: &q}}).Create(context.Background(), req, 7)

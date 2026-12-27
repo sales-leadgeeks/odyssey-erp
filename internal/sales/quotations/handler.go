@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/products"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
@@ -182,6 +184,7 @@ func formLines(q *Quotation) []salesshared.FormLine {
 		lines[i] = salesshared.FormLine{Product: choices.Product{SKU: l.ProductSKU, Name: l.ProductName}.Label(), Quantity: salesshared.Number(l.Quantity), Price: salesshared.Number(l.UnitPrice),
 			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: getString(l.Notes), Description: getString(l.Description), Unit: l.UOM}
 		lines[i].UnitOf = lines[i].Product
+		salesshared.FromBasis(&lines[i], l.Basis)
 	}
 	return lines
 }
@@ -201,6 +204,17 @@ func (h *Handler) form(w http.ResponseWriter, r *http.Request, companyID int64, 
 		status, data["Errors"] = http.StatusBadRequest, formErrors{"general": salesshared.UserMessage(problem)}
 	}
 	h.render(w, r, "pages/sales/quotation_form.html", data, status)
+}
+
+func (h *Handler) may(r *http.Request, permission string) bool {
+	if h.rbac.Service == nil {
+		return false
+	}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("sales permissions", slog.Any("error", err))
+	}
+	return slices.Contains(granted, permission)
 }
 
 // typed shows a form again as it was sent, with what is wrong.
@@ -226,7 +240,7 @@ func (h *Handler) lines(r *http.Request, companyID int64, currency string, befor
 func LinesOf(understood []salesshared.Line) []CreateQuotationLineReq {
 	lines := make([]CreateQuotationLineReq, len(understood))
 	for i, l := range understood {
-		lines[i] = CreateQuotationLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.Unit, UnitPrice: l.Price, DiscountPercent: l.Discount, TaxPercent: l.Tax, Notes: l.Note, LineOrder: l.Number}
+		lines[i] = CreateQuotationLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.Unit, UnitPrice: l.Price, DiscountPercent: l.Discount, TaxPercent: l.Tax, Notes: l.Note, LineOrder: l.Number, Auto: l.Auto, Basis: prices.Basis{Reason: l.Reason}}
 	}
 	return lines
 }
@@ -276,6 +290,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		ValidUntil: validUntil,
 		Currency:   currency,
 		Lines:      lines,
+		MayPrice:   h.may(r, shared.PermSalesPriceOverride),
 	}
 	if notes := r.PostFormValue("notes"); notes != "" {
 		req.Notes = &notes
@@ -341,7 +356,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req := UpdateQuotationRequest{}
+	req := UpdateQuotationRequest{MayPrice: h.may(r, shared.PermSalesPriceOverride)}
 
 	if req.QuoteDate, err = salesshared.ParseOptionalDate("quote_date", r.PostFormValue("quote_date")); err != nil {
 		h.renderUpdateError(w, r, ident.CompanyID, id, err)
@@ -504,6 +519,7 @@ func (h *Handler) parseQuotationLines(r *http.Request) ([]CreateQuotationLineReq
 			ProductID:       pid,
 			Quantity:        qty,
 			UOM:             uoms[i],
+			Basis:           prices.Basis{Reason: salesshared.At(r.PostForm["price_reason"], i)},
 			UnitPrice:       price,
 			DiscountPercent: discount,
 			TaxPercent:      tax,
