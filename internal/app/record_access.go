@@ -248,6 +248,10 @@ var pathRecords = map[string]string{
 	"/wms/waves/{id}":                                       ownedBy("wms_pick_waves"),
 }
 
+// RecordsOfPaths returns, for each address with one record, the statement that finds the company of records by $1, a list
+// of ids. For suites that open what there is.
+func RecordsOfPaths() map[string]string { return maps.Clone(pathRecords) }
+
 // otherPaths holds the parameters that recordAccess leaves to the module,
 // each with the reason.
 var otherPaths = map[string]string{

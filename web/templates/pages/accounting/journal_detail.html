@@ -5,7 +5,7 @@
 {{ define "title" }}{{ .Title }}{{ end }}
 
 {{ define "content" }}
-{{ $entry := .Data.Entry }}
+{{ $entry := .Data.Entry }}{{ $names := .Data.Names }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
@@ -13,23 +13,23 @@
             <p class="page-subtitle">{{ $entry.SourceModule }} · {{ template "partials/ui/status_badge.html" .Data.Status }}</p>
         </div>
         <div class="page-header__actions">
-            <a href="/accounting/journals" class="btn btn--secondary">Journal Entries</a>
+            <a href="/accounting/journals" class="btn btn--secondary">Semua jurnal / All journals</a>
         </div>
     </header>
 
     <div class="page-content">
         <section class="card">
             <div class="card__header">
-                <h2 class="card__title">Entry details</h2>
+                <h2 class="card__title">Rincian jurnal / Entry details</h2>
             </div>
             <dl class="responsive-grid responsive-grid--wide">
-                <div><dt class="label">Number</dt><dd>{{ $entry.Number }}</dd></div>
-                <div><dt class="label">Date</dt><dd>{{ $entry.Date.Format "2006-01-02" }}</dd></div>
-                <div><dt class="label">Period</dt><dd>#{{ $entry.PeriodID }}</dd></div>
-                <div><dt class="label">Source</dt><dd>{{ $entry.SourceModule }}</dd></div>
-                <div><dt class="label">Posted by</dt><dd>{{ if $entry.PostedBy }}#{{ $entry.PostedBy }}{{ else }}-{{ end }}</dd></div>
-                <div><dt class="label">Posted at</dt><dd>{{ $entry.PostedAt.Format "2006-01-02 15:04" }}</dd></div>
-                <div><dt class="label">Memo</dt><dd>{{ if $entry.Memo }}{{ $entry.Memo }}{{ else }}-{{ end }}</dd></div>
+                <div><dt class="label">Nomor / Number</dt><dd>{{ $entry.Number }}</dd></div>
+                <div><dt class="label">Tanggal / Date</dt><dd>{{ $entry.Date.Format "2006-01-02" }}</dd></div>
+                <div><dt class="label">Periode / Period</dt><dd>{{ if $names.Period }}{{ $names.Period }}{{ else }}#{{ $entry.PeriodID }}{{ end }}</dd></div>
+                <div><dt class="label">Sumber / Source</dt><dd>{{ $entry.SourceModule }}</dd></div>
+                <div><dt class="label">Diposting oleh / Posted by</dt><dd data-verbatim>{{ if $names.PostedBy }}{{ $names.PostedBy }}{{ else if $entry.PostedBy }}#{{ $entry.PostedBy }}{{ else }}-{{ end }}</dd></div>
+                <div><dt class="label">Diposting pada / Posted at</dt><dd>{{ $entry.PostedAt.Format "2006-01-02 15:04" }}</dd></div>
+                <div><dt class="label">Keterangan / Memo</dt><dd>{{ if $entry.Memo }}{{ $entry.Memo }}{{ else }}-{{ end }}</dd></div>
             </dl>
         </section>
 
@@ -38,19 +38,19 @@
                 <table class="table">
                     <thead>
                         <tr>
-                            <th>Account</th>
-                            <th>Department</th>
-                            <th>Cost centre</th>
+                            <th>Akun / Account</th>
+                            <th>Departemen / Department</th>
+                            <th>Pusat biaya / Cost center</th>
                             <th class="text-right">Debit</th>
-                            <th class="text-right">Credit</th>
+                            <th class="text-right">Kredit / Credit</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {{ range $entry.Lines }}
+                        {{ range $entry.Lines }}{{ $n := index $names.Lines .ID }}
                         <tr>
-                            <td>#{{ .AccountID }}</td>
-                            <td>{{ with .DepartmentID }}#{{ . }}{{ else }}-{{ end }}</td>
-                            <td>{{ with .CostCenterID }}#{{ . }}{{ else }}-{{ end }}</td>
+                            <td data-verbatim>{{ if $n.Code }}{{ $n.Code }} · {{ $n.Name }}{{ else }}#{{ .AccountID }}{{ end }}</td>
+                            <td data-verbatim>{{ if $n.Department }}{{ $n.Department }}{{ else if .DepartmentID }}#{{ .DepartmentID }}{{ else }}-{{ end }}</td>
+                            <td data-verbatim>{{ if $n.CostCenter }}{{ $n.CostCenter }}{{ else if .CostCenterID }}#{{ .CostCenterID }}{{ else }}-{{ end }}</td>
                             <td class="text-right">{{ .Debit | formatCurrency $.Data.Entry.Currency }}</td>
                             <td class="text-right">{{ .Credit | formatCurrency $.Data.Entry.Currency }}</td>
                         </tr>
@@ -71,11 +71,24 @@
             </div>
         </section>
 
+        {{ if $names.RepeatID }}<p class="text-muted"><span>Jurnal ini berulang setiap bulan: / This journal comes again every month:</span> <a href="/accounting/journals/repeating" data-verbatim>{{ $names.RepeatName }}</a></p>{{ end }}
         {{ if .Data.IsReversal }}
         <p class="text-muted">Reversal entries cannot be voided or reversed.</p>
         {{ else if .Data.Reversed }}
         <p class="text-muted">This entry has been reversed. It cannot be voided or reversed again.</p>
         {{ else if .Data.CanModify }}
+        {{ if and (pathAllowed "GET /accounting/journals/repeating") (not $names.RepeatID) }}
+        <section class="card">
+            <div class="card__header"><h2 class="card__title">Ulangi setiap bulan / Repeat every month</h2></div>
+            <form method="post" action="/accounting/journals/{{ $entry.ID }}/repeat" class="form-grid">
+                <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="200" required value="{{ $entry.Memo }}"></label>
+                <label class="form-group"><span class="form-label">Hari dalam bulan / Day of the month</span><input class="form-input" type="number" name="day" min="1" max="31" required value="{{ $entry.Date.Day }}"></label>
+                <label class="form-group"><span class="form-label">Bulan terakhir, jika ada / Last month, if any</span><input class="form-input" type="month" name="last_month"></label>
+                <div class="form-group form-group--actions"><button class="btn btn--secondary">Ulangi / Repeat</button></div>
+            </form>
+        </section>
+        {{ end }}
         <section class="card">
             <div class="card__header">
                 <h2 class="card__title">Reverse entry</h2>

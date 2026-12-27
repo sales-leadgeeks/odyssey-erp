@@ -22,6 +22,12 @@ part of `v0.10-core`.
   by the accounting services.
 - Use the journal workflow for manual entries. Void or reverse a posted entry
   through the available journal actions instead of changing records directly.
+  An entry can have any number of lines. It is in the month of its date.
+- A manual journal that comes again every month, such as rent: post it once, open it, and choose **Repeat every month** with
+  a day. In a shorter month it is due on the last day. What is due waits at `/accounting/journals/repeating`, and those with
+  `finance.gl.edit` are told in the morning. **Nothing is posted by itself:** somebody opens the prepared entry, changes the
+  amounts if they differ, and posts it, or skips the month with a reason. Each month is posted once; after a void it waits
+  again, after a reversal it does not. Lines that were changed are used for the following months only if that is ticked.
 - A payment that bounced or was entered wrongly is taken back under **Balik / Reverse** in
   `/finance/ar/payments`, or on the page of a supplier payment. The reversal is a payment of
   its own, with the opposite sign and `-R` after the number, on the day that is chosen. Its

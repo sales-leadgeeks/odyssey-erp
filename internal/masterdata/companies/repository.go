@@ -14,6 +14,7 @@ import (
 type Repository interface {
 	List(ctx context.Context, filters shared.ListFilters) ([]Company, int, error)
 	Get(ctx context.Context, id int64) (Company, error)
+	MayOpen(ctx context.Context, id int64, change bool) error
 	Create(ctx context.Context, company Company) (Company, error)
 	Update(ctx context.Context, id int64, company Company) error
 	Delete(ctx context.Context, id int64) error
@@ -106,6 +107,11 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Co
 		companies = append(companies, c)
 	}
 	return companies, total, rows.Err()
+}
+
+// MayOpen finds a company in the scope of a request.
+func (r *repository) MayOpen(ctx context.Context, id int64, change bool) error {
+	return shared.Find(ctx, r.pool, shared.Companies, id, change)
 }
 
 // Get uses sqlc generated query

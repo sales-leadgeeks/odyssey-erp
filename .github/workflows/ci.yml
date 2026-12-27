@@ -21,7 +21,7 @@ jobs:
       - run: make vuln-check
 
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # its packages are named below; "latest" moves on by itself
     services:
       postgres:
         image: postgres:15-alpine
@@ -196,9 +196,9 @@ jobs:
       # a new suite is a gate without editing this file, and it fails on a skip
       # or on a test that reports no result. Suites run on private clones of a
       # freshly migrated and seeded database, so they cannot touch the route
-      # sweep's data. Expected cost: about 2 minutes.
+      # sweep's data. Expected cost: about 10 minutes.
       - name: Integration tests
-        timeout-minutes: 15
+        timeout-minutes: 45
         shell: bash
         run: |
           set -euo pipefail

@@ -421,11 +421,11 @@ var scenarioRegistry = []Scenario{
 			{N: 1, Phase: 1, Type: jobs.TypeCashForecastRefresh,
 				Payload: []Field{{"company_id", fxv(fxCompanyA)}, {"scenario_id", fxv(fxScenarioB)}},
 				Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:317-327); no forecast_runs for (A, scen_B)`}},
+					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:318-328); no forecast_runs for (A, scen_B)`}},
 			{N: 2, Phase: 1, Type: jobs.TypeBankFeedsEvent,
 				Payload: []Field{{"event_id", dyn(dynBankEventUnknown)}},
 				Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:317-327)`}},
+					Text: `archived, ` + maxRetryNote + `, "handler not found" (cmd/worker/main.go:318-328)`}},
 		},
 		Queries: []QuerySpec{
 			{Name: "forecast_runs_forged_pair", Args: []Value{fxv(fxCompanyA), fxv(fxScenarioB)}, SQL: `SELECT COUNT(*) AS n FROM forecast_runs WHERE company_id = $1 AND scenario_id = $2`},
@@ -474,7 +474,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskProcessAPInvoice,
 			Payload: []Field{{"invoice_id", fxv(fxAPException)}, {"created_by", fxv(fxAdminUserA)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedZero, LastErrAnyOf: []string{"actor", "created_by"},
-				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:721)"},
+				Text: "archived, " + skipRetryNote + ", LastErr names the actor mismatch; no new runs/exceptions (internal/ap/orchestrator.go:94-101, jobs/ap_invoice.go:129-133, cmd/worker/main.go:722)"},
 		}},
 		Queries: apQueries("exception", fxAPException),
 		Assertions: []AssertionSpec{
@@ -491,7 +491,7 @@ var scenarioRegistry = []Scenario{
 			N: 1, Phase: 1, Type: jobs.TaskReportRun,
 			Payload: []Field{{"company_id", fxv(fxCompanyB)}, {"run_id", dyn(dynReportRunUnknown)}},
 			Expect: Expectation{States: []string{stateArchived}, Retried: RetriedMax, LastErrAnyOf: []string{handlerNotFound},
-				Text: `archived, "handler not found" (profile gating, cmd/worker/main.go:347-349)`},
+				Text: `archived, "handler not found" (profile gating, cmd/worker/main.go:348-350)`},
 		}},
 		Queries: []QuerySpec{
 			{Name: "report_runs_ab", Args: []Value{fxv(fxCompanyA), fxv(fxCompanyB)}, SQL: `SELECT company_id, status, COUNT(*) AS n FROM saved_report_runs WHERE company_id IN ($1, $2) GROUP BY company_id, status ORDER BY company_id, status`},
@@ -503,7 +503,7 @@ var scenarioRegistry = []Scenario{
 			unchanged("report_deliveries_unchanged", "report_deliveries_ab", "saved_report_deliveries for A and B unchanged"),
 			eq("connector_connections_none", "connector_connections_ab", "n", lit(0), "defense in depth: no connector connection for A or B"),
 		},
-		Observations: []string{"the worker takes a run only together with its company (jobs/bi_export.go:71-73); a run of another company is archived without effect under v0.11-finance and full, and v0.10-core does not register the task (cmd/worker/main.go:347-349)"},
+		Observations: []string{"the worker takes a run only together with its company (jobs/bi_export.go:71-73); a run of another company is archived without effect under v0.11-finance and full, and v0.10-core does not register the task (cmd/worker/main.go:348-350)"},
 	},
 	{
 		ID:       "S11-forged-recipient-mail",
@@ -647,6 +647,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TypeSalesOrderEmail, reflect.TypeOf(jobs.SalesOrderEmailPayload{}), "jobs/sales_order_email_task.go:22"},
 	{jobs.TypeDocumentEmail, reflect.TypeOf(jobs.DocumentEmailPayload{}), "jobs/document_email_task.go:31"},
 	{jobs.TypeOverdueInvoicesScan, nil, "jobs/scheduler.go:18"},
+	{jobs.TaskOldRows, nil, "jobs/old_rows.go:13"},
 	{jobs.TaskLedgerIntegrity, nil, "jobs/gl_integrity.go:15"},
 	{jobs.TaskStockWatch, nil, "jobs/stock_watch.go:16"},
 	{jobs.TaskSupplierWatch, nil, "jobs/supplier_watch.go:13"},

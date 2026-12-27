@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"html/template"
 
-	"github.com/odyssey-erp/odyssey-erp/web"
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 )
 
 type CreditNotePDFClient interface {
@@ -15,28 +15,36 @@ type CreditNotePDFClient interface {
 }
 
 type CreditNotePDFRenderer interface {
-	Render(ctx context.Context, note ARCreditNoteWithDetails) ([]byte, error)
+	Render(ctx context.Context, companyID int64, note ARCreditNoteWithDetails) ([]byte, error)
 }
 
 type creditNotePDFRenderer struct {
 	template *template.Template
 	client   CreditNotePDFClient
+	heads    letterhead.Source
 }
 
-func NewCreditNotePDFRenderer(client CreditNotePDFClient) (CreditNotePDFRenderer, error) {
-	if client == nil {
-		return nil, errors.New("ar: PDF client required")
+func NewCreditNotePDFRenderer(client CreditNotePDFClient, heads letterhead.Source) (CreditNotePDFRenderer, error) {
+	if client == nil || heads == nil {
+		return nil, errors.New("ar: PDF client and letterheads required")
 	}
-	tpl, err := template.ParseFS(web.Templates, "templates/reports/ar_credit_note_pdf.html")
+	tpl, err := letterhead.Parse("ar_credit_note_pdf.html")
 	if err != nil {
 		return nil, err
 	}
-	return &creditNotePDFRenderer{template: tpl, client: client}, nil
+	return &creditNotePDFRenderer{template: tpl, client: client, heads: heads}, nil
 }
 
-func (r *creditNotePDFRenderer) Render(ctx context.Context, note ARCreditNoteWithDetails) ([]byte, error) {
+func (r *creditNotePDFRenderer) Render(ctx context.Context, companyID int64, note ARCreditNoteWithDetails) ([]byte, error) {
+	head, err := r.heads.Of(ctx, companyID)
+	if err != nil {
+		return nil, err
+	}
 	var html bytes.Buffer
-	if err := r.template.ExecuteTemplate(&html, "ar_credit_note_pdf.html", note); err != nil {
+	if err := r.template.ExecuteTemplate(&html, "ar_credit_note_pdf.html", struct {
+		ARCreditNoteWithDetails
+		Head letterhead.Head
+	}{note, head}); err != nil {
 		return nil, fmt.Errorf("ar: render credit note HTML: %w", err)
 	}
 	return r.client.RenderHTML(ctx, html.String())

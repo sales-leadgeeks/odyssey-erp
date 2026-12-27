@@ -85,6 +85,7 @@ var Kinds = []Group{
 		{Type: TypeReportDelivered, Name: "Laporan Anda siap / Your report is ready", Route: "GET /board-packs/{id}"},
 		{Type: TypeReportStopped, Name: "Laporan terjadwal tidak terkirim lagi / A scheduled report that is not sent any more", Route: "GET /reports/schedules/{id}"},
 		{Type: TypeCashForecastLow, Name: "Kas diperkirakan di bawah batas / Cash that is expected to fall below its limit", Route: "GET /finance/forecasting"},
+		{Type: TypeJournalsDue, Name: "Setiap pagi: jurnal berulang yang menunggu / Every morning: repeating journals that wait", Route: "GET /accounting/journals/repeating"},
 		{Type: TypeBankFeedFailed, Name: "Setiap pagi: mutasi bank gagal diambil / Every morning: transactions that could not be fetched", Route: "GET /finance/bankfeeds"},
 		{Type: TypeFinancePaymentRecovery, Name: "Pembayaran lewat penyedia perlu ditinjau / Payments through a provider that need a look", Route: "GET /finance/treasury/operations"},
 		{Type: TypePaymentReconciliationUnmatched, Name: "Pembayaran online perlu ditindaklanjuti / Online payments that need attention", Route: "GET /finance/ar/online-payments"},

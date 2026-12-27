@@ -12,6 +12,7 @@
             <p class="page-subtitle">Daftar Journal Entries untuk pencatatan keuangan</p>
         </div>
         <div class="page-header__actions">
+            {{ if pathAllowed "GET /accounting/journals/repeating" }}<a href="/accounting/journals/repeating" class="btn btn--secondary">Jurnal berulang / Repeating journals</a>{{ end }}
             <a href="/accounting/journals/new" class="btn btn--primary">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <line x1="12" y1="5" x2="12" y2="19" />

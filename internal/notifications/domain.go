@@ -57,6 +57,7 @@ const (
 	TypeProductionLate       = "production_late"
 	TypeSupplierWorkLate     = "supplier_work_late"
 	TypeBankFeedFailed       = "bank_feed_failed"
+	TypeJournalsDue          = "journals_due"
 
 	// TypeFinancePaymentRecovery is emitted by the v0.11 finance payment
 	// recovery scan. It is intentionally separate from the legacy connector

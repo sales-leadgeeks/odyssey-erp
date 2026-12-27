@@ -1,13 +1,16 @@
 package companies
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	internalShared "github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -21,10 +24,11 @@ type Handler struct {
 	csrf      *internalShared.CSRFManager
 	sessions  *internalShared.SessionManager
 	rbac      rbac.Middleware
+	logos     *letterhead.Store
 }
 
-func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *internalShared.CSRFManager, sessions *internalShared.SessionManager, rbac rbac.Middleware) *Handler {
-	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac}
+func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *internalShared.CSRFManager, sessions *internalShared.SessionManager, rbac rbac.Middleware, logos *letterhead.Store) *Handler {
+	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac, logos: logos}
 }
 
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
@@ -72,8 +76,14 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	logo, err := h.logos.Get(r.Context(), id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		h.logger.Error("get logo of company", "error", err, "id", id)
+	}
 	h.render(w, r, "pages/masterdata/company_detail.html", map[string]any{
 		"Company": company,
+		"HasLogo": len(logo.Content) > 0,
+		"MayEdit": shared.ScopeFrom(r.Context()).Shared,
 	}, http.StatusOK)
 }
 

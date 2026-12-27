@@ -26,7 +26,7 @@ import (
 
 type pdfRendererFake struct{ rendered []string }
 
-func (p *pdfRendererFake) Render(_ context.Context, note ARCreditNoteWithDetails) ([]byte, error) {
+func (p *pdfRendererFake) Render(_ context.Context, _ int64, note ARCreditNoteWithDetails) ([]byte, error) {
 	p.rendered = append(p.rendered, note.Number)
 	return []byte("%PDF-fake"), nil
 }

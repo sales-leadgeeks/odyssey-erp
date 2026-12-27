@@ -1,8 +1,37 @@
 {{ define "pages/accounting/journal_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
-{{ define "title" }}New journal entry{{ end }}
+{{ define "title" }}Jurnal baru / New journal entry{{ end }}
 {{ define "content" }}
-<div class="page-container"><header class="page-header"><div class="page-header__content"><h1 class="page-title">New journal entry</h1><p class="page-subtitle">Post a balanced manual journal with optional reporting dimensions.</p></div></header>
-<form method="post" action="/accounting/journals" class="card p-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off"><div class="form-grid"><div class="form-group"><label class="form-label">Period</label><select class="form-select" name="period_id" required>{{ range .Data.Periods }}<option value="{{ .ID }}">{{ .Code }}</option>{{ end }}</select></div><div class="form-group"><label class="form-label">Date</label><input class="form-input" type="date" name="date" value="{{ .Data.Today }}" required></div><div class="form-group"><label class="form-label">Memo</label><input class="form-input" name="memo"></div></div>
-<div class="card card-table table-responsive mt-6"><table class="table"><thead><tr><th>Account</th><th>Debit</th><th>Credit</th><th>Department</th><th>Cost center</th></tr></thead><tbody>{{ template "journal-line" . }}{{ template "journal-line" . }}</tbody></table></div><div class="mt-6"><button class="btn btn--primary">Post journal</button></div></form></div>
+{{ $form := .Data.Form }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Jurnal baru / New journal entry</h1>
+            <p class="page-subtitle">Debit dan kredit harus sama. Bulan bukunya adalah bulan dari tanggalnya. / Debit and credit have to be equal. The entry is in the month of its date.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="{{ if $form.Repeat }}/accounting/journals/repeating{{ else }}/accounting/journals{{ end }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        {{ if $form.Repeat }}<div class="alert alert--info mb-6"><span>Jurnal berulang untuk bulan ini. Periksa jumlahnya sebelum diposting. / A repeating journal for this month. Look at its amounts before you post it.</span> <strong data-verbatim>{{ $form.Month }}{{ with $form.Name }} · {{ . }}{{ end }}</strong></div>{{ end }}
+        <form method="post" action="/accounting/journals" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">
+            {{ if $form.Repeat }}<input type="hidden" name="repeat" value="{{ $form.Repeat }}"><input type="hidden" name="month" value="{{ $form.Month }}">{{ end }}
+            <div class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="date">Tanggal / Date</label><input class="form-input" type="date" id="date" name="date" value="{{ $form.Date }}" required></div>
+                <div class="form-group"><label class="form-label" for="memo">Keterangan / Memo</label><input class="form-input" id="memo" name="memo" maxlength="500" value="{{ $form.Memo }}"></div>
+            </div>
+            <div data-lines>
+                <div class="table-wrap"><table class="table">
+                    <caption class="sr-only">Baris jurnal / Lines of the journal</caption>
+                    <thead><tr><th scope="col">Akun / Account</th><th scope="col" class="text-right">Debit</th><th scope="col" class="text-right">Kredit / Credit</th><th scope="col">Departemen / Department</th><th scope="col">Pusat biaya / Cost center</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                    <tbody data-lines-body>{{ range $form.Lines }}{{ template "partials/accounting/journal_line.html" (dict "Line" . "Data" $.Data) }}{{ end }}</tbody>
+                </table></div>
+                <template data-line-template>{{ template "partials/accounting/journal_line.html" (dict "Line" .Data.Blank "Data" .Data) }}</template>
+                <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
+            </div>
+            {{ if $form.Repeat }}<label class="check mt-4"><input class="check__input" type="checkbox" name="remember" value="1"{{ if $form.Remember }} checked{{ end }}> <span>Pakai baris ini juga untuk bulan berikutnya / Use these lines for the months that follow as well</span></label>{{ end }}
+            <div><button type="submit" class="btn btn--primary mt-4">Posting jurnal / Post journal</button></div>
+        </form>
+    </div>
+</div>
 {{ end }}
-{{ define "journal-line" }}<tr><td><select class="form-select" name="account_id">{{ range .Data.Accounts }}<option value="{{ .ID }}">{{ .Code }} — {{ .Name }}</option>{{ end }}</select></td><td><input class="form-input" type="number" step="0.01" name="debit" value="0"></td><td><input class="form-input" type="number" step="0.01" name="credit" value="0"></td><td><select class="form-select" name="department_id"><option value="">—</option>{{ range .Data.Departments }}<option value="{{ .ID }}">{{ .Code }} — {{ .Name }}</option>{{ end }}</select></td><td><select class="form-select" name="cost_center_id"><option value="">—</option>{{ range .Data.CostCenters }}<option value="{{ .ID }}">{{ .Code }} — {{ .Name }}</option>{{ end }}</select></td></tr>{{ end }}

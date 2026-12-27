@@ -87,6 +87,7 @@ it is done.
 | Reviews of documents | the day set for them, or else that on which they were asked for |
 | Production orders past their day | due day |
 | Work of suppliers that is not back | day of the order for the service, or else of the step, or of the production order |
+| Repeating journals of which a month waits | day of the journal |
 | Bank feeds whose last run has failed since yesterday | |
 
 To add a duty, add its kind to `kinds.go` and its statement to `duties.go`. The key names the occasion: the record, and the state

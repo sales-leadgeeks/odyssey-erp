@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -104,7 +105,7 @@ func TestPayslipDeliveryConcurrentDuplicateSendsOnce(t *testing.T) {
 	payslipID := seedPayslip(t, p, fmt.Sprintf("dup-%d", time.Now().UnixNano()))
 	repo := payroll.NewRepository(p)
 	mailer := newBarrierMailer()
-	processor := payroll.NewPayslipProcessor(repo, payslipPDFStub{}, mailer)
+	processor := payroll.NewPayslipProcessor(repo, payslipPDFStub{}, mailer, letterhead.Head{Name: "PT Contoh"})
 
 	firstErr := make(chan error, 1)
 	go func() { firstErr <- processor.DeliverPayslip(ctx, 0, payslipID) }()
@@ -162,7 +163,7 @@ func TestPayslipDeliveryFailedSendLeavesPayslipUndeliveredAndUnlocked(t *testing
 	repo := payroll.NewRepository(p)
 
 	failing := &barrierMailer{err: errors.New("smtp unavailable")}
-	err := payroll.NewPayslipProcessor(repo, payslipPDFStub{}, failing).DeliverPayslip(ctx, 0, payslipID)
+	err := payroll.NewPayslipProcessor(repo, payslipPDFStub{}, failing, letterhead.Head{Name: "PT Contoh"}).DeliverPayslip(ctx, 0, payslipID)
 	require.ErrorContains(t, err, "smtp unavailable")
 	require.Equal(t, 1, failing.Calls())
 	require.Nil(t, payslipDeliveredAt(t, p, payslipID))
@@ -176,7 +177,7 @@ func TestPayslipDeliveryFailedSendLeavesPayslipUndeliveredAndUnlocked(t *testing
 
 	// The retry delivers and marks it.
 	ok := &barrierMailer{}
-	require.NoError(t, payroll.NewPayslipProcessor(repo, payslipPDFStub{}, ok).DeliverPayslip(ctx, 0, payslipID))
+	require.NoError(t, payroll.NewPayslipProcessor(repo, payslipPDFStub{}, ok, letterhead.Head{Name: "PT Contoh"}).DeliverPayslip(ctx, 0, payslipID))
 	require.Equal(t, 1, ok.Calls())
 	require.NotNil(t, payslipDeliveredAt(t, p, payslipID))
 }

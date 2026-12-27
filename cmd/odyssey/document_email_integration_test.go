@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
@@ -106,7 +107,7 @@ func TestDocumentEmailReachesTheRightParty(t *testing.T) {
 	require.Len(t, queued(), 2)
 
 	pdf := &htmlPDF{}
-	renderer, err := docmail.NewRenderer(pdf)
+	renderer, err := docmail.NewRenderer(pdf, letterhead.NewReader(f.pool))
 	require.NoError(t, err)
 	box := &mailbox{}
 	handle := jobs.HandleDocumentEmailTask(slog.New(slog.NewTextHandler(io.Discard, nil)), docmail.NewReader(f.pool), renderer, box)

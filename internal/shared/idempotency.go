@@ -45,16 +45,6 @@ func (s *IdempotencyStore) CheckAndInsert(ctx context.Context, key, module strin
 	return nil
 }
 
-// Cleanup removes entries older than retention.
-func (s *IdempotencyStore) Cleanup(ctx context.Context, olderThan time.Duration) error {
-	if s == nil {
-		return nil
-	}
-	cutoff := time.Now().Add(-olderThan)
-	_, err := s.pool.Exec(ctx, `DELETE FROM idempotency_keys WHERE created_at < $1`, cutoff)
-	return err
-}
-
 // Delete removes a key, typically used to roll back failed processing.
 func (s *IdempotencyStore) Delete(ctx context.Context, key string) error {
 	if s == nil {

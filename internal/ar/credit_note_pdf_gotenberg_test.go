@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/report"
 )
 
@@ -34,7 +35,7 @@ func gotenbergTestClient(t *testing.T) *report.Client {
 // TestGotenbergCreditNotePDF renders an AR credit note through a real
 // Gotenberg.
 func TestGotenbergCreditNotePDF(t *testing.T) {
-	renderer, err := NewCreditNotePDFRenderer(gotenbergTestClient(t))
+	renderer, err := NewCreditNotePDFRenderer(gotenbergTestClient(t), letterhead.Head{Name: "PT Contoh"})
 	if err != nil {
 		t.Fatalf("new renderer: %v", err)
 	}
@@ -51,7 +52,7 @@ func TestGotenbergCreditNotePDF(t *testing.T) {
 		},
 		Lines: []ARCreditNoteLine{{Description: "Widget", Quantity: 2, UnitPrice: 100, Subtotal: 200, TaxAmount: 22, Total: 222}},
 	}
-	pdf, err := renderer.Render(context.Background(), note)
+	pdf, err := renderer.Render(context.Background(), 1, note)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}

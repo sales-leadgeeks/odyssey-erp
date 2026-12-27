@@ -20,6 +20,11 @@ func (r *crudRepo) List(context.Context, shared.ListFilters) ([]Company, int, er
 	}
 	return out, len(out), nil
 }
+func (r *crudRepo) MayOpen(ctx context.Context, id int64, _ bool) error {
+	_, err := r.Get(ctx, id)
+	return err
+}
+
 func (r *crudRepo) Get(_ context.Context, id int64) (Company, error) {
 	v, ok := r.items[id]
 	if !ok {

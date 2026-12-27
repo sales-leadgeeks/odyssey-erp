@@ -42,6 +42,8 @@ var (
 
 func init() {
 	for err, message := range map[error]string{
+		ErrUnbalanced:      "Debit dan kredit tidak sama / Debit and credit are not equal",
+		ErrTooFewLines:     "Jurnal perlu paling sedikit dua baris / A journal needs at least two lines",
 		ErrInvalidPeriod:   "Tidak ada periode akuntansi yang terbuka untuk tanggal ini / No accounting period is open for this date",
 		ErrPeriodLocked:    "Periode akuntansi untuk tanggal ini sudah ditutup / The accounting period of this date is closed",
 		ErrDateOutOfRange:  "The date is outside its accounting period.",

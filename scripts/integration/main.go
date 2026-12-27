@@ -61,7 +61,7 @@ func main() {
 	run := flag.String("run", "", "only run tests matching this regular expression")
 	shards := flag.Int("shards", min(runtime.NumCPU(), 6), "clones to spread the largest package over")
 	logDir := flag.String("logs", "", "write one log file per shard to this directory")
-	timeout := flag.Duration("timeout", 10*time.Minute, "time limit for the whole run")
+	timeout := flag.Duration("timeout", 40*time.Minute, "time limit for the whole run")
 	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()

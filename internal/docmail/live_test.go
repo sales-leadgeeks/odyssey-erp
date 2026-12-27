@@ -16,6 +16,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
 	"github.com/odyssey-erp/odyssey-erp/report"
@@ -36,7 +37,7 @@ func TestLiveDocumentEmail(t *testing.T) {
 	}
 	port, err := strconv.Atoi(os.Getenv("SMTP_PORT"))
 	require.NoError(t, err)
-	renderer, err := NewRenderer(report.NewClient(gotenberg))
+	renderer, err := NewRenderer(report.NewClient(gotenberg), letterhead.Head{Name: "PT Contoh"})
 	require.NoError(t, err)
 	mailer := shared.NewMailClient(shared.MailConfig{Host: os.Getenv("SMTP_HOST"), Port: port, From: "no-reply@odyssey.local"})
 	number := fmt.Sprintf("INV/LIVE/%d", time.Now().UnixNano())
