@@ -87,6 +87,12 @@ SELECT GREATEST(COALESCE((SELECT CASE WHEN @lot_id::bigint = 0 THEN b.qty - COAL
     - COALESCE((SELECT SUM(d.qty) FROM (SELECT MAX(g.qty) AS qty FROM held_goods(@warehouse_id::bigint, @product_id::bigint) g WHERE g.qty IS NOT NULL AND g.document <> @document::text
             AND g.lot = COALESCE((SELECT l.lot_number FROM inventory_lots l WHERE l.id = @lot_id::bigint), '') GROUP BY g.document) d), 0), 0)::numeric(14,4)::text AS quantity;
 
+-- name: LockHoldsOfProduct :exec
+-- A count changes the holds on a quantity of a product in all warehouses of the company, and every count takes them in the
+-- same order: two at the same time would wait for each other otherwise.
+SELECT h.id FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = @warehouse_id::bigint) AND h.status = 'ACTIVE' AND h.qty IS NOT NULL AND h.product_id = @product_id::bigint
+ORDER BY h.id FOR UPDATE;
+
 -- name: PartsOnHold :many
 -- The holds on a quantity of a product in a warehouse, the newest first, with what is there of the lot or without one.
 SELECT h.id, h.company_id, COALESCE(h.part_of, h.id)::bigint AS whole, h.qty::text AS quantity, COALESCE(h.lot_id, 0)::bigint AS lot_id,

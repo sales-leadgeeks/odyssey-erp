@@ -159,7 +159,7 @@ func TestWhoeverInspectedADocumentDoesNotLetItGo(t *testing.T) {
 			paths = append(paths, fmt.Sprintf("/mrp/quality-holds/%d/release", hold))
 		}
 		for _, path := range paths {
-			l.says(boss, path, nil, "Whoever inspected these goods does not let them go")
+			l.says(boss, path, nil, "Whoever inspected these goods, or withdrew the inspection, does not let them go")
 		}
 		require.Equal(t, "ACTIVE", l.text(`SELECT status FROM qms_holds WHERE id=$1`, hold))
 		require.Contains(t, l.shows(colleague, "/qms/holds"), at)
@@ -348,7 +348,7 @@ func TestACountDoesNotLetGoodsGo(t *testing.T) {
 	require.Equal(t, home+" 14 missing 0", held(plain))
 	adjusts(plain, l.warehouse, "-7", "", stays)
 	adjusts(plain, l.warehouse, "-6", "", posted)
-	release(alone, inspection, "Whoever inspected these goods does not let them go")
+	release(alone, inspection, "Whoever inspected these goods, or withdrew the inspection, does not let them go")
 	release(colleague, inspection, "released")
 	adjusts(plain, l.warehouse, "-14", "", posted)
 
@@ -364,7 +364,7 @@ func TestACountDoesNotLetGoodsGo(t *testing.T) {
 	require.Equal(t, home+" 4 missing 8, "+other+" 2 missing 0", held(moved))
 	counts(moved, shop, "4")
 	part := l.id(`SELECT MAX(id) FROM qms_holds WHERE product_id=$1`, moved)
-	l.says(alone, fmt.Sprintf("/qms/holds/%d/release", part), nil, "Whoever inspected these goods does not let them go")
+	l.says(alone, fmt.Sprintf("/qms/holds/%d/release", part), nil, "Whoever inspected these goods, or withdrew the inspection, does not let them go")
 	l.says(colleague, fmt.Sprintf("/qms/holds/%d/release", part), nil, "released")
 	require.Equal(t, "none", held(moved))
 	require.Equal(t, "CLOSED", l.text(`SELECT status FROM qms_inspections WHERE id=$1`, inspection))
@@ -418,11 +418,40 @@ func TestACountDoesNotLetGoodsGo(t *testing.T) {
 	l.says(alone, fmt.Sprintf("/qms/inspections/%d/withdraw", waits), why, "The inspection was withdrawn")
 	counts(early, l.warehouse, "20")
 	require.Equal(t, home+" 14 missing 0, "+home+" 6 missing 0", held(early))
-	release(alone, waits, "Whoever inspected these goods does not let them go")
+	release(alone, waits, "Whoever inspected these goods, or withdrew the inspection, does not let them go")
 	release(colleague, waits, "released")
 	adjusts(early, l.warehouse, "-6", "", posted)
 	adjusts(early, l.warehouse, "-1", "", stays)
 	l.says(alone, fmt.Sprintf("/qms/inspections/%d/withdraw", inspection), why, "This inspection has ended already")
+}
+
+// TestTwoCountsAtTheSameTime of a product in two warehouses, with goods missing in both: each may find those of the other.
+func TestTwoCountsAtTheSameTime(t *testing.T) {
+	l := newLaboratory(t, "full")
+	shop := l.httpSuite.warehouse(l.company, "SHOP")
+	product := l.product(l.company, "TWICE")
+	l.says(l.planner, "/qms/plans", thickness(l.text(`SELECT sku FROM products WHERE id=$1`, product), "RECEIPT"), "The plan was saved")
+	home := l.warehouse
+	for _, l.warehouse = range []int64{home, shop} {
+		l.receives([3]any{product, "14", ""})
+		l.judges(l.last(), "11", "Inspection failed")
+	}
+	count := func(round int, warehouse int64, change float64) error {
+		_, err := l.stock.PostAdjustment(t.Context(), inventory.AdjustmentInput{Code: fmt.Sprintf("TWICE-%d-%d-%g-%s", round, warehouse, change, l.suffix), WarehouseID: warehouse, ProductID: product, Qty: change, UnitCost: 1, SkipHoldCheck: true, ActorID: 1})
+		return err
+	}
+	for round := range 25 {
+		for _, change := range []float64{-14, 14} {
+			errs := make([]error, 2)
+			var wg sync.WaitGroup
+			for i, warehouse := range []int64{home, shop} {
+				wg.Go(func() { errs[i] = count(round, warehouse, change) })
+			}
+			wg.Wait()
+			require.NoError(t, errors.Join(errs...), "round %d", round)
+		}
+		require.Equal(t, "28", l.text(`SELECT TRIM_SCALE(SUM(qty))::text FROM qms_holds WHERE product_id=$1 AND status='ACTIVE'`, product))
+	}
 }
 
 // TestNobodyReceivesMoreThanWasReported: finished goods do not get past a step that is inspected, whatever somebody reports

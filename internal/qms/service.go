@@ -40,7 +40,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrWarehouseNotFound, "Warehouse not found.")
 	shared.RegisterUserSafeMessage(ErrLotNotFound, "Lot not found.")
 	shared.RegisterUserSafeMessage(ErrHoldOfInspection, "Barang ini menunggu pemeriksaannya; catat hasilnya dulu / These goods wait for their inspection; record its results first")
-	shared.RegisterUserSafeMessage(ErrOwnInspection, "Yang memeriksa barang ini tidak melepasnya; orang lain yang berhak harus melakukannya / Whoever inspected these goods does not let them go; somebody else with the right has to")
+	shared.RegisterUserSafeMessage(ErrOwnInspection, "Yang memeriksa barang ini, atau menarik pemeriksaannya, tidak melepasnya; orang lain yang berhak harus melakukannya / Whoever inspected these goods, or withdrew the inspection, does not let them go; somebody else with the right has to")
 }
 
 // AuditPort records audit events for QMS writes.

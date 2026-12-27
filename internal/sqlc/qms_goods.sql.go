@@ -571,6 +571,23 @@ func (q *Queries) ListInspectionPlans(ctx context.Context, arg ListInspectionPla
 	return items, nil
 }
 
+const lockHoldsOfProduct = `-- name: LockHoldsOfProduct :exec
+SELECT h.id FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $1::bigint) AND h.status = 'ACTIVE' AND h.qty IS NOT NULL AND h.product_id = $2::bigint
+ORDER BY h.id FOR UPDATE
+`
+
+type LockHoldsOfProductParams struct {
+	WarehouseID int64 `json:"warehouse_id"`
+	ProductID   int64 `json:"product_id"`
+}
+
+// A count changes the holds on a quantity of a product in all warehouses of the company, and every count takes them in the
+// same order: two at the same time would wait for each other otherwise.
+func (q *Queries) LockHoldsOfProduct(ctx context.Context, arg LockHoldsOfProductParams) error {
+	_, err := q.db.Exec(ctx, lockHoldsOfProduct, arg.WarehouseID, arg.ProductID)
+	return err
+}
+
 const lockInspectionPlan = `-- name: LockInspectionPlan :one
 SELECT p.version, p.is_active, (p.occasion IS NOT NULL)::boolean AS complete FROM qms_inspection_plans p WHERE p.id = $1 AND p.company_id = $2 FOR UPDATE
 `

@@ -186,7 +186,7 @@ func TestAPlanAsksAboutEveryReceipt(t *testing.T) {
 		require.Contains(t, holds, shown)
 	}
 	l.says(l.planner, release(first+2), nil, "wait for their inspection")
-	l.says(l.inspector, release(first+1), nil, "Whoever inspected these goods does not let them go")
+	l.says(l.inspector, release(first+1), nil, "Whoever inspected these goods, or withdrew the inspection, does not let them go")
 	require.Equal(t, http.StatusNotFound, l.stranger.do(http.MethodPost, release(first+1), nil, nil).Code)
 	require.False(t, l.leaves(wire, "L2", 1))
 	require.Contains(t, l.shows(l.inspector, at(first+1)), "Somebody else than whoever inspected them lets them go")

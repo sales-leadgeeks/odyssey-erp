@@ -1,5 +1,5 @@
 -- An earlier release knows no hold on a quantity: those keep all of the product in the warehouse, or all of the lot, until
--- somebody releases them. The inspections stay without their goods, and a plan with the criteria that count now.
+-- somebody releases them. That goes for those of which a count found nothing (qty = 0) as well: look at them first. The inspections stay without their goods, and a plan with the criteria that count now.
 CREATE OR REPLACE FUNCTION held_goods(warehouse BIGINT, product BIGINT) RETURNS TABLE (hold_id BIGINT, document TEXT, lot TEXT, qty NUMERIC) LANGUAGE sql STABLE AS $$
     WITH holds AS MATERIALIZED (
         SELECT h.*, h.reference_module || ' ' || h.reference_id AS document FROM warehouses w JOIN branches b ON b.id = w.branch_id JOIN qms_holds h ON h.company_id = b.company_id

@@ -337,6 +337,9 @@ func (s *Service) WithdrawInspection(ctx context.Context, by By, id int64, reaso
 // they turn up, until somebody lets them go.
 func (s *Service) GoodsCounted(ctx context.Context, tx pgx.Tx, count inventory.Counted) error {
 	r := s.on(tx)
+	if err := r.queries.LockHoldsOfProduct(ctx, sqlc.LockHoldsOfProductParams{WarehouseID: count.WarehouseID, ProductID: count.ProductID}); err != nil {
+		return err
+	}
 	parts, err := r.queries.PartsOnHold(ctx, sqlc.PartsOnHoldParams{ProductID: count.ProductID, WarehouseID: count.WarehouseID})
 	if err != nil {
 		return err

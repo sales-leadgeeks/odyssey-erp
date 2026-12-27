@@ -943,6 +943,9 @@ type Querier interface {
 	LockEliminationRule(ctx context.Context, id int64) error
 	// Whether somebody is refreshing it already. A run that has said nothing for five minutes was broken off.
 	LockForecastScenario(ctx context.Context, arg LockForecastScenarioParams) (bool, error)
+	// A count changes the holds on a quantity of a product in all warehouses of the company, and every count takes them in the
+	// same order: two at the same time would wait for each other otherwise.
+	LockHoldsOfProduct(ctx context.Context, arg LockHoldsOfProductParams) error
 	LockInspectionPlan(ctx context.Context, arg LockInspectionPlanParams) (LockInspectionPlanRow, error)
 	LockInvoicesOfReceipts(ctx context.Context, arg LockInvoicesOfReceiptsParams) error
 	LockMovement(ctx context.Context, arg LockMovementParams) (int64, error)
