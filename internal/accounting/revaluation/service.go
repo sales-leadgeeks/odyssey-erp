@@ -189,6 +189,8 @@ func BankJournal(run int64) uuid.UUID {
 
 // Open returns what a company had open in foreign currencies at the end of a day, whatever has happened since, without a
 // rate. An amount is below zero where a later day has put in order what was recorded before it; the ledger has it as well.
+// What the ledger carries for an invoice is what it was booked at, less every payment and note as it was booked: each is
+// rounded by itself, so that it can differ by cents from what is open at the rate of the invoice.
 // As in the ageing (sql/queries/aging.sql), PAID counts as settled: invoices of earlier releases may be paid
 // without a row that says with what.
 func Open(ctx context.Context, db DBTX, companyID int64, day time.Time) ([]Line, error) {
@@ -197,19 +199,21 @@ func Open(ctx context.Context, db DBTX, companyID int64, day time.Time) ([]Line,
 		return nil, err
 	}
 	rows, err := db.Query(ctx, `
-SELECT 'AR_INVOICE' AS kind,i.id,i.number,c.name AS party,i.currency,o.open::text,ROUND(o.open*COALESCE(NULLIF(i.fx_rate,0),1),2)::text,CASE WHEN COALESCE(i.fx_rate,0)=0 OR i.fx_rate=1 AND i.fx_rate_source='INTERNAL' THEN 'RATE' ELSE '' END,0::bigint
+SELECT 'AR_INVOICE' AS kind,i.id,i.number,c.name AS party,i.currency,o.open::text,ROUND(o.carried,2)::text,CASE WHEN COALESCE(i.fx_rate,0)=0 OR i.fx_rate=1 AND i.fx_rate_source='INTERNAL' THEN 'RATE' ELSE '' END,0::bigint
 FROM ar_invoices i JOIN customers c ON c.id=i.customer_id JOIN companies co ON co.id=c.company_id
-CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$2::date),0) AS open FROM (
-	SELECT a.amount,COALESCE(a.applied_on,p.paid_at::date) AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE a.ar_invoice_id=i.id
-	UNION ALL SELECT a.amount,COALESCE(n.posted_at,a.created_at)::date FROM ar_credit_note_allocations a JOIN ar_credit_notes n ON n.id=a.ar_credit_note_id WHERE a.ar_invoice_id=i.id) x) o
-WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND o.open<>0
+CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$2::date),0) AS open,
+		CASE WHEN i.status='PAID' THEN 0 ELSE COALESCE(i.base_amount,ROUND(i.total*COALESCE(NULLIF(i.fx_rate,0),1),2))-COALESCE(SUM(x.booked),0) END+COALESCE(SUM(x.booked) FILTER (WHERE x.day>$2::date),0) AS carried FROM (
+	SELECT a.amount,ROUND(a.amount*COALESCE(NULLIF(i.fx_rate,0),1),2)+a.rounding AS booked,COALESCE(a.applied_on,p.paid_at::date) AS day FROM ar_payment_allocations a JOIN ar_payments p ON p.id=a.ar_payment_id WHERE a.ar_invoice_id=i.id
+	UNION ALL SELECT a.amount,ROUND(a.amount*COALESCE(i.base_amount,ROUND(i.total*COALESCE(NULLIF(i.fx_rate,0),1),2))/NULLIF(i.total,0),2)+a.rounding,COALESCE(n.posted_at,a.created_at)::date FROM ar_credit_note_allocations a JOIN ar_credit_notes n ON n.id=a.ar_credit_note_id WHERE a.ar_invoice_id=i.id) x) o
+WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND (o.open<>0 OR ROUND(o.carried,2)<>0)
 UNION ALL
-SELECT 'AP_INVOICE',i.id,i.number,s.name,i.currency,o.open::text,ROUND(o.open*COALESCE(NULLIF(i.fx_rate,0),1),2)::text,CASE WHEN COALESCE(i.fx_rate,0)=0 OR i.fx_rate=1 AND i.fx_rate_source='INTERNAL' THEN 'RATE' ELSE '' END,0
+SELECT 'AP_INVOICE',i.id,i.number,s.name,i.currency,o.open::text,ROUND(o.carried,2)::text,CASE WHEN COALESCE(i.fx_rate,0)=0 OR i.fx_rate=1 AND i.fx_rate_source='INTERNAL' THEN 'RATE' ELSE '' END,0
 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id JOIN companies co ON co.id=COALESCE(i.company_id,s.company_id)
-CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$2::date),0) AS open FROM (
-	SELECT a.amount,COALESCE(a.applied_on,p.paid_at) AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.ap_invoice_id=i.id
-	UNION ALL SELECT a.amount,COALESCE(n.posted_at,a.created_at)::date FROM ap_debit_note_allocations a JOIN ap_debit_notes n ON n.id=a.ap_debit_note_id WHERE a.ap_invoice_id=i.id) x) o
-WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND o.open<>0
+CROSS JOIN LATERAL (SELECT CASE WHEN i.status='PAID' THEN 0 ELSE i.total-COALESCE(SUM(x.amount),0) END+COALESCE(SUM(x.amount) FILTER (WHERE x.day>$2::date),0) AS open,
+		CASE WHEN i.status='PAID' THEN 0 ELSE COALESCE(i.base_amount,ROUND(i.total*COALESCE(NULLIF(i.fx_rate,0),1),2))-COALESCE(SUM(x.booked),0) END+COALESCE(SUM(x.booked) FILTER (WHERE x.day>$2::date),0) AS carried FROM (
+	SELECT a.amount,ROUND(a.amount*COALESCE(NULLIF(i.fx_rate,0),1),2)+a.rounding AS booked,COALESCE(a.applied_on,p.paid_at) AS day FROM ap_payment_allocations a JOIN ap_payments p ON p.id=a.ap_payment_id WHERE a.ap_invoice_id=i.id
+	UNION ALL SELECT a.amount,ROUND(a.amount*COALESCE(i.base_amount,ROUND(i.total*COALESCE(NULLIF(i.fx_rate,0),1),2))/NULLIF(i.total,0),2)+a.rounding,COALESCE(n.posted_at,a.created_at)::date FROM ap_debit_note_allocations a JOIN ap_debit_notes n ON n.id=a.ap_debit_note_id WHERE a.ap_invoice_id=i.id) x) o
+WHERE co.id=$1 AND (i.status IN ('POSTED','PAID') OR (i.status='VOID' AND i.voided_at::date>$2::date)) AND i.posted_at::date<=$2::date AND i.currency<>COALESCE(co.base_currency,'IDR') AND (o.open<>0 OR ROUND(o.carried,2)<>0)
 UNION ALL
 SELECT CASE u.side WHEN 'ar' THEN 'AR_CREDIT' ELSE 'AP_CREDIT' END,u.payment_id,
 	COALESCE(CASE u.side WHEN 'ar' THEN (SELECT p.number FROM ar_payments p WHERE p.id=u.payment_id) ELSE (SELECT p.number FROM ap_payments p WHERE p.id=u.payment_id) END,''),

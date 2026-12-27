@@ -448,15 +448,18 @@ func (j *sending) tellOwner(ctx context.Context, why string) error {
 	if !here(who) {
 		return j.tellOthers(ctx, who.Name)
 	}
-	return j.Notices.Dispatch(ctx, notifications.Message{RecipientID: j.run.OwnerID, DedupeKey: fmt.Sprintf("report-run-failed:%d", j.run.ID), Type: notifications.TypeReportDelivered,
-		Title: "Laporan tidak terkirim / A report was not sent", Body: j.called() + "\n" + why, URL: runPath(j.run.ID)})
+	return j.Notices.Dispatch(ctx, notifications.Message{RecipientID: j.run.OwnerID, DedupeKey: fmt.Sprintf("report-run-failed:%d", j.run.ID), Type: notifications.TypeReportStopped,
+		Title: "Laporan tidak terkirim / A report was not sent", Body: j.called() + "\n" + notifications.Text(why), URL: j.at(runPath(j.run.ID))})
 }
 
 // called is the name of the report, or when it is sent if somebody took it back before the run: what it is called since
 // then is no business of others.
-func (j *sending) called() string {
-	return cmp.Or(j.run.ReportName, Schedule{ListReportSchedulesRow: sqlc.ListReportSchedulesRow{Every: j.run.Every, Weekday: j.run.Weekday, MonthDay: j.run.MonthDay, RunsAt: j.run.RunsAt}}.When())
+func (j *sending) called() notifications.Text {
+	return cmp.Or(notifications.Plain(j.run.ReportName), notifications.Text(Schedule{ListReportSchedulesRow: sqlc.ListReportSchedulesRow{Every: j.run.Every, Weekday: j.run.Weekday, MonthDay: j.run.MonthDay, RunsAt: j.run.RunsAt}}.When()))
 }
+
+// at is the address of a page, for people who may be at work in another company.
+func (j *sending) at(path string) string { return shared.InCompany(path, j.company) }
 
 // mostTold is how many people hear that a timetable needs somebody.
 const mostTold = 10
@@ -491,9 +494,10 @@ func (j *sending) tellOthers(ctx context.Context, sender string) error {
 		j.Logger.WarnContext(ctx, "a timetable of a report has stopped and nobody can take it over", slog.Int64("company_id", j.company), slog.Int64("schedule_id", j.run.ScheduleID))
 	}
 	var failed error
+	who := notifications.Plain(sender)
 	for _, person := range to {
-		failed = errors.Join(failed, j.Notices.Dispatch(ctx, notifications.Message{RecipientID: person, DedupeKey: fmt.Sprintf("report-take-over:%d", j.run.ID), Type: notifications.TypeReportDelivered,
-			Title: "Jadwal laporan memerlukan pengirim / A timetable of a report needs a sender", Body: j.called() + "\n" + sender + " tidak lagi bekerja di sini, dan laporannya tidak dikirim lagi. Anda dapat mengambil alih jadwalnya. / " + sender + " no longer works here, and the report is not sent any more. You can take the timetable over.", URL: schedulePath(j.run.ScheduleID)}))
+		failed = errors.Join(failed, j.Notices.Dispatch(ctx, notifications.Message{RecipientID: person, DedupeKey: fmt.Sprintf("report-take-over:%d", j.run.ID), Type: notifications.TypeReportStopped,
+			Title: "Jadwal laporan memerlukan pengirim / A timetable of a report needs a sender", Body: j.called() + "\n" + who + " tidak lagi bekerja di sini, dan laporannya tidak dikirim lagi. Anda dapat mengambil alih jadwalnya. / " + who + " no longer works here, and the report is not sent any more. You can take the timetable over.", URL: j.at(schedulePath(j.run.ScheduleID))}))
 	}
 	return failed
 }
@@ -511,8 +515,8 @@ func (j *sending) give(ctx context.Context, user int64) (emailed string, err err
 				return "", failed
 			}
 			// Told once, and again only after there was a report in between.
-			if err := j.Notices.Dispatch(ctx, notifications.Message{RecipientID: user, DedupeKey: fmt.Sprintf("report-refused:%d:%d", j.run.ScheduleID, last), Type: notifications.TypeReportDelivered,
-				Title: "Anda tidak lagi menerima sebuah laporan / You no longer get a report", Body: j.run.ReportName + "\nIzin Anda untuk datanya, atau untuk laporan, sudah tidak ada. Mintalah kepada administrator bila Anda masih memerlukannya. / You no longer have the permission for its data, or for reports. Ask an administrator if you still need it.", URL: Path}); err != nil {
+			if err := j.Notices.Dispatch(ctx, notifications.Message{RecipientID: user, DedupeKey: fmt.Sprintf("report-refused:%d:%d", j.run.ScheduleID, last), Type: notifications.TypeReportStopped,
+				Title: "Anda tidak lagi menerima sebuah laporan / You no longer get a report", Body: j.called() + "\nIzin Anda untuk datanya, atau untuk laporan, sudah tidak ada. Mintalah kepada administrator bila Anda masih memerlukannya. / You no longer have the permission for its data, or for reports. Ask an administrator if you still need it.", URL: j.at(Path)}); err != nil {
 				return "", err
 			}
 		}
@@ -527,9 +531,9 @@ func (j *sending) give(ctx context.Context, user int64) (emailed string, err err
 	}
 	title := "Laporan siap / A report is ready"
 	if !j.run.ByEmail {
-		return "", j.Notices.Dispatch(ctx, notifications.Message{RecipientID: user, DedupeKey: fmt.Sprintf("report-run:%d", j.run.ID), Type: notifications.TypeReportDelivered, Title: title, Body: j.run.ReportName, URL: runPath(j.run.ID)})
+		return "", j.Notices.Dispatch(ctx, notifications.Message{RecipientID: user, DedupeKey: fmt.Sprintf("report-run:%d", j.run.ID), Type: notifications.TypeReportDelivered, Title: title, Body: j.called(), URL: j.at(runPath(j.run.ID))})
 	}
-	if _, err := j.Inbox.Create(ctx, notifications.Notification{RecipientID: user, DedupeKey: fmt.Sprintf("report-run:%d", j.run.ID), Type: notifications.TypeReportDelivered, Title: title, Body: j.run.ReportName, URL: runPath(j.run.ID)}); err != nil {
+	if _, err := j.Inbox.Create(ctx, notifications.Notification{RecipientID: user, DedupeKey: fmt.Sprintf("report-run:%d", j.run.ID), Type: notifications.TypeReportDelivered, Title: title, Body: string(j.called()), URL: j.at(runPath(j.run.ID))}); err != nil {
 		return "", err
 	}
 	body := "<p>" + html.EscapeString(j.run.ReportName) + "</p>"
@@ -539,7 +543,7 @@ func (j *sending) give(ctx context.Context, user int64) (emailed string, err err
 	}
 	link := strings.TrimRight(j.BaseURL, "/")
 	if link != "" {
-		link = `<p><a href="` + html.EscapeString(link+runPath(j.run.ID)) + `">Buka di Odyssey / Open in Odyssey</a></p>`
+		link = `<p><a href="` + html.EscapeString(link+j.at(runPath(j.run.ID))) + `">Buka di Odyssey / Open in Odyssey</a></p>`
 	}
 	switch {
 	case j.set.personal() && !j.leaves:

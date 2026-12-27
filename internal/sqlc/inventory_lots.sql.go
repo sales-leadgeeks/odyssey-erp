@@ -846,7 +846,7 @@ func (q *Queries) MovementsToTrace(ctx context.Context, arg MovementsToTracePara
 }
 
 const movementsWithoutSerials = `-- name: MovementsWithoutSerials :many
-SELECT id, code, posted_at, note, qty, named FROM (SELECT t.id, t.code, t.posted_at, t.note, (CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END)::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
+SELECT id, code, posted_at, note, qty, named FROM (SELECT t.id, t.code, t.posted_at, t.note, (CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_back, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END)::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
     FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
     LEFT JOIN transfer_order_lines x ON x.id = CASE WHEN t.ref_module = 'TRANSFER_ORDER' AND t.code LIKE 'TO-%-OUT' THEN SPLIT_PART(t.code, '-', 2)::bigint END AND x.company_id = b.company_id
     WHERE b.company_id = $1 AND l.product_id = $2 AND l.qty < 0 AND t.tx_type <> 'TRANSFER'
@@ -923,7 +923,7 @@ func (q *Queries) PiecesArrive(ctx context.Context, arg PiecesArriveParams) erro
 }
 
 const piecesAway = `-- name: PiecesAway :one
-SELECT COALESCE((SELECT CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+SELECT COALESCE((SELECT CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_back, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
     LEFT JOIN transfer_order_lines x ON x.id = CASE WHEN t.ref_module = 'TRANSFER_ORDER' AND t.code LIKE 'TO-%-OUT' THEN SPLIT_PART(t.code, '-', 2)::bigint END AND x.company_id = b.company_id
     WHERE t.id = $1 AND b.company_id = $2 AND l.product_id = $3 AND l.qty < 0 GROUP BY x.id), 0)::numeric(14,4) AS qty
 `
@@ -935,7 +935,7 @@ type PiecesAwayParams struct {
 }
 
 // How many pieces of a product a movement took away, asked under the lock on it. Those of a transfer order are away
-// until all of them have arrived in the other warehouse; then only what was lost still is. The company is that of the
+// until all of them have arrived in the other warehouse or come back; then only what was lost still is. The company is that of the
 // warehouse, because movements of an earlier release may not have one.
 func (q *Queries) PiecesAway(ctx context.Context, arg PiecesAwayParams) (pgtype.Numeric, error) {
 	row := q.db.QueryRow(ctx, piecesAway, arg.ID, arg.CompanyID, arg.ProductID)

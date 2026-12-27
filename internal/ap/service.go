@@ -179,8 +179,8 @@ func (s *Service) CreateAPInvoice(ctx context.Context, input CreateAPInvoiceInpu
 	return s.createInvoice(ctx, input, nil)
 }
 
-// createInvoice stores an invoice. lines, if any, says in the transaction what is left to bill of an order: two people
-// may bill the same at the same moment.
+// createInvoice stores an invoice. lines, if any, says in the transaction what is left to bill of an order, or of freight:
+// two people may bill the same at the same moment.
 func (s *Service) createInvoice(ctx context.Context, input CreateAPInvoiceInput, lines func(ctx context.Context, tx TxRepository) ([]CreateAPInvoiceLineInput, error)) (APInvoice, error) {
 	// The table refuses it as well. Asked here, before the transaction, it needs no second connection.
 	if document := input.SupplierDocumentNumber; document != nil && *document != "" {
@@ -193,7 +193,10 @@ func (s *Service) createInvoice(ctx context.Context, input CreateAPInvoiceInput,
 	var invoiceID int64
 	err := s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		if lines != nil {
-			err := tx.HoldOrder(ctx, input.CompanyID, *input.POID)
+			var err error
+			if input.POID != nil {
+				err = tx.HoldOrder(ctx, input.CompanyID, *input.POID)
+			}
 			if err == nil {
 				input.Lines, err = lines(ctx, tx)
 			}

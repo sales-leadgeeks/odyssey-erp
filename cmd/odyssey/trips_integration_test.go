@@ -128,7 +128,7 @@ func (f *tripSuite) together(who, lock string, id int64, forms map[string]url.Va
 }
 
 // queue does several things that wait for a lock that this takes. They get it in this order.
-func (f *tripSuite) queue(lock string, id int64, sends ...func()) {
+func (f *httpSuite) queue(lock string, id int64, sends ...func()) {
 	f.t.Helper()
 	busy, err := f.pool.Begin(f.t.Context())
 	require.NoError(f.t, err)
@@ -471,19 +471,14 @@ func TestFreightNamesItsCarrier(t *testing.T) {
 	shipment := f.id(`INSERT INTO shipments(company_id,shipment_number,status,shipment_type,created_by) SELECT $1,'SHP-1','CONFIRMED','DELIVERY',MAX(id) FROM users RETURNING id`, f.company)
 	charge := f.id(`INSERT INTO freight_charges(company_id,shipment_id,carrier_id,origin_city,destination_city,base_charge,freight_total,currency,status,created_by) SELECT $1,$2,$3,'Jakarta','Solo',5000,5000,'IDR','CALCULATED',MAX(id) FROM users RETURNING id`, f.company, shipment, carrier)
 	page = f.people["payer"].do(http.MethodGet, "/logistics/freight", nil, nil).Body.String()
-	require.Contains(t, page, fmt.Sprintf(`<a href="/logistics/shipments/%d">SHP-1</a>`, shipment))
+	require.Contains(t, page, "SHP-1")
 	require.Contains(t, page, "JNE Express")
-	f.fill("payer", "/logistics/freight", fmt.Sprintf("/logistics/freight/%d/invoice", charge))
-	require.Equal(t, "INVOICED", f.text(`SELECT status FROM freight_charges WHERE id=$1`, charge))
-	require.EqualValues(t, 0, f.id(`SELECT COUNT(*) FROM journal_entries WHERE company_id=$1`, f.company), "as the page says")
+	require.Contains(t, page, `href="`+chargePath(charge)+`"`)
 
-	// Below /api it is the company of the rate card that counts, not that of another record with the same id in the old
-	// table of rates.
+	// Below /api it is the company of the rate card that counts.
 	stranger := f.id(`INSERT INTO companies(code,name) VALUES('X'||$1,'X') RETURNING id`, f.suffix)
 	_, outsider := f.everything("outsider", stranger)
 	id := f.id(`SELECT MAX(id) FROM rate_cards WHERE company_id=$1`, f.company)
-	f.exec(`WITH c AS (INSERT INTO carriers(company_id,carrier_name,carrier_code,created_by,updated_by) SELECT $1,'X','X',MAX(id),MAX(id) FROM users RETURNING id)
-		INSERT INTO carrier_rate_cards(id,company_id,carrier_id,route_from_city,route_to_city,weight_from,weight_to,volume_from,volume_to,rate_per_unit,rate_unit,effective_from) SELECT $2,$1,id,'A','B',0,1,0,1,1,'KG',CURRENT_DATE FROM c`, stranger, id)
 	card := fmt.Sprintf("/api/freight/rate-cards/%d", id)
 	require.Equal(t, http.StatusOK, f.people["payer"].do(http.MethodGet, card, nil, nil).Code)
 	require.Equal(t, http.StatusNotFound, outsider.do(http.MethodGet, card, nil, nil).Code)
@@ -530,6 +525,13 @@ func TestTheSameGoodsGoOnce(t *testing.T) {
 	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM trip_stops WHERE company_id=$1`, f.company))
 	f.exec(`DELETE FROM trip_stops WHERE company_id=$1`, f.company)
 
+	// A shipment that was cancelled stays in its load, and is not carried with it.
+	f.add(first, "LOAD LOAD-1")
+	f.exec(`UPDATE shipments SET status='CANCELLED' WHERE id=$1`, shipment)
+	require.Contains(t, f.people["planner"].do(http.MethodGet, tripAt(second), nil, nil).Body.String(), `<option value="DELIVERY DO-1">`)
+	require.Contains(t, f.add(second, "DELIVERY DO-1"), "The stop was added")
+	f.exec(`DELETE FROM trip_stops WHERE company_id=$1`, f.company)
+
 	// Saying later that a shipment belongs to a delivery does not put it on two trips.
 	single := f.shipment("SHP-3", 0)
 	f.delivery("DO-3")
@@ -543,38 +545,6 @@ func TestTheSameGoodsGoOnce(t *testing.T) {
 	_, said = f.people["planner"].tell(link, url.Values{"order": {"DELIVERY DO-3"}})
 	require.Contains(t, messages(said), "The shipment was saved")
 	require.Contains(t, f.add(second, "DELIVERY DO-3"), "is on trip")
-}
-
-// TestALoadLeavesWhileItsOrderGoesOnATrip: sending a load changes its shipments more than once, and each time after the
-// first the database looks at their orders again. Whoever holds such an order and waits for the shipment must not stop that.
-func TestALoadLeavesWhileItsOrderGoesOnATrip(t *testing.T) {
-	f := newTripSuite(t)
-	trip := f.plan(f.vehicle("B 1 TRP", ""), f.driver("BUDI"))
-	carrier := f.id(`INSERT INTO carriers(company_id,carrier_name,carrier_code,created_by,updated_by) SELECT $1,'JNE','JNE',MAX(id),MAX(id) FROM users RETURNING id`, f.company)
-	_, sender := f.everything("sender", f.company)
-	planner := f.people["planner"]
-	for i, kind := range []string{"DELIVERY", "TRANSFER", "DELIVERY", "TRANSFER"} {
-		number := fmt.Sprint("DOC-", i)
-		shipment := f.shipment(fmt.Sprint("SHP-", i), 0)
-		column, order := "delivery_order_id", int64(0)
-		if kind == "TRANSFER" {
-			column, order = "transfer_order_id", f.transfer(number)
-		} else {
-			order = f.delivery(number)
-		}
-		f.exec(`UPDATE shipments SET `+column+`=$2 WHERE id=$1`, shipment, order)
-		load := f.load(fmt.Sprint("LOAD-", i), shipment)
-		path, form, done := tripAt(trip)+"/stops", url.Values{"document": {kind + " " + number}, "once": {number}}, "The stop was added"
-		if i >= 2 {
-			path, form, done = fmt.Sprintf("/logistics/shipments/%d/order", shipment), url.Values{"order": {kind + " " + number}}, "The shipment was saved"
-		}
-		var sent, said string
-		f.queue(`SELECT 1 FROM shipments WHERE id=$1 FOR UPDATE`, shipment, func() {
-			sent = sender.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/loads/%d/dispatch", load), fmt.Sprintf(`{"carrier_id":%d,"carrier_service_type":"EXPRESS"}`, carrier)).Body.String()
-		}, func() { _, said = planner.tell(path, form) })
-		require.Equal(t, "IN_TRANSIT IN_TRANSIT", f.text(`SELECT l.status||' '||s.status FROM loads l,shipments s WHERE l.id=$1 AND s.id=$2`, load, shipment), "%s: %s", path, sent)
-		require.Contains(t, messages(said), done, "%s %s", path, kind)
-	}
 }
 
 // TestFormsOfferEverything that can be chosen, however much there is, and what a trip has already.
@@ -659,12 +629,21 @@ func TestPlansThatCannotComeTrue(t *testing.T) {
 	for _, field := range []string{"max_weight", "max_volume"} {
 		require.Contains(t, f.fill("fleet", fmt.Sprintf("/logistics/vehicles/%d/edit", truck), fmt.Sprintf("/logistics/vehicles/%d/edit", truck), field, "9999999"), "too small or too large")
 	}
+	require.Contains(t, f.fill("fleet", fmt.Sprintf("/logistics/vehicles/%d/edit", truck), fmt.Sprintf("/logistics/vehicles/%d/edit", truck), "max_weight", "0.001"), "too small or too large", "it would be nothing")
 	f.step("planner", first, fmt.Sprintf("stops/%d/remove", f.stop(first, 1)))
 	f.step("planner", first, "stops", "city", "Bogor")
 	require.Contains(t, f.step("dispatcher", first, "start"), "The vehicle has left")
 	require.Contains(t, f.step("dispatcher", first, "costs", "amount", "9999999999999"), "too large")
 	require.Contains(t, f.step("dispatcher", first, "finish", "fuel", "1000000"), "too small or too large")
 	require.NotContains(t, f.people["dispatcher"].do(http.MethodGet, tripAt(first), nil, nil).Body.String(), `max="`, "the page may have been open for hours")
+
+	// Afterwards nobody says that the vehicle has left at a time when it was on this trip.
+	require.Contains(t, f.step("dispatcher", first, "finish"), "The vehicle is back")
+	next := f.plan(truck, sari)
+	f.step("planner", next, "stops", "city", "Bogor")
+	f.exec(`UPDATE trips SET actual_start_at=NOW()-INTERVAL '5 hours',actual_end_at=NOW()-INTERVAL '2 hours' WHERE id=$1`, first)
+	require.Contains(t, f.step("dispatcher", next, "start", "at", at(-3)), "was still on trip "+f.text(`SELECT trip_number FROM trips WHERE id=$1`, first))
+	require.Contains(t, f.step("dispatcher", next, "start", "at", at(-2)), "The vehicle has left", "in the minute in which it was back")
 
 	// A carrier that is suspended takes no transfer, whatever the form sends.
 	carrier := f.id(`INSERT INTO carriers(company_id,carrier_name,carrier_code,status,created_by,updated_by) SELECT $1,'JNE','JNE','SUSPENDED',MAX(id),MAX(id) FROM users RETURNING id`, f.company)
@@ -690,5 +669,25 @@ func TestLinksOpenForWhoSeesThem(t *testing.T) {
 		require.NotContains(t, body, link, page)
 	}
 	f.people["clerk"] = f.signIn("clerk")
+	transfer := f.transfer("TO-1")
+	f.delivery("DO-1")
+	carrying := f.plan(f.vehicle("B 2 TRP", ""), f.driver("SARI"))
+	for _, document := range []string{"DELIVERY DO-1", "TRANSFER TO-1"} {
+		f.add(carrying, document)
+	}
+	f.user("mover", f.company, shared.PermDistributionTransfersReceive)
+	f.user("both", f.company, shared.PermDistributionTransfersReceive, shared.PermDeliveryOrderView, shared.PermLogisticsPlanView)
+	for who, opens := range map[string]bool{"clerk": false, "mover": false, "both": true} {
+		client := f.signIn(who)
+		for page, links := range map[string][]string{tripAt(carrying): {"/distribution/transfers/", "/delivery/orders/"}, transferPath(transfer): {tripAt(carrying)}} {
+			shown := client.do(http.MethodGet, page, nil, nil)
+			if shown.Code == http.StatusForbidden {
+				continue
+			}
+			for _, link := range links {
+				require.Equal(t, opens, strings.Contains(shown.Body.String(), `href="`+link), "%s: %s on %s", who, link, page)
+			}
+		}
+	}
 	require.Contains(t, f.step("clerk", trip, "costs", "amount", "5"), "The cost was recorded", "they find the trip that the cost is for")
 }

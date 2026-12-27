@@ -2,8 +2,8 @@
 
 Pages under `/logistics`, for goods that the company brings with its own vehicles, and for the
 companies that carry the rest. There is one list of carriers and one of vehicles and drivers;
-loads, [transfer orders](distribution.md#transfer-orders), shipments, freight and rate cards
-all use them.
+[loads](distribution.md#loads), [transfer orders](distribution.md#transfer-orders), shipments,
+freight and rate cards all use them.
 
 | Page | See | Change |
 | --- | --- | --- |
@@ -31,8 +31,8 @@ A trip is a vehicle of the company with its driver.
 
 | Step | What happens |
 | --- | --- |
-| Plan | A vehicle, a driver, when it should leave and be back. Then what it carries and where it goes, in order: delivery orders, transfer orders, loads and shipments, or an address alone. The same goods are on one open trip at a time, whether it names their delivery, a shipment of it or the load. Two trips with one vehicle or driver do not overlap, as far as both times are planned. |
-| It has left | With the time. Refused when the vehicle is not available, may not carry that much, or is still on another trip, and when the driver is not at work, on another trip, or has an expired licence, and while something that it carries was cancelled. |
+| Plan | A vehicle, a driver, when it should leave and be back. Then what it carries and where it goes, in order: delivery orders, transfer orders, loads and shipments, or an address alone. The same goods are on one open trip at a time, whether it names their delivery, a shipment of it or the load. A document that is on a load goes with that. Two trips with one vehicle or driver do not overlap, as far as both times are planned. |
+| It has left | With the time. Refused when the vehicle is not available, may not carry that much, or is on another trip at that time, and when the driver is not at work, on another trip, or has an expired licence, and while something that it carries was cancelled. |
 | It arrived | For each stop, with the time. |
 | It is back | With the time and, if known, the distance and the fuel. The vehicle is available again. |
 | Cancel | Before it has left, with a reason. What it was to carry waits for another trip. |
@@ -43,19 +43,19 @@ are on the road but not recorded as sent. The page of a transfer names its trip,
 the vehicle and the driver of it.
 
 Costs of a trip (fuel, tolls, the driver's allowance and others) are written down in the base
-currency, from when it has left. **They are not posted**: neither to the ledger nor to the
-cost of the goods. The weight of each stop is kept, so that they can be divided later.
+currency, from when it has left. Writing them down posts nothing. For a trip that has brought
+goods to the company, a [freight charge](freight.md) takes them into the cost of those goods;
+a cost that is in a charge stays as it is.
 
 ## Shipments
 
-A shipment is made for a load. On its page somebody chooses the delivery order, transfer order
-or purchase order that it is for.
+Shipments belong to loads of earlier releases; loads name their orders themselves now. On the page
+of a shipment somebody chooses the delivery order, transfer order or purchase order that it is for.
+They are over with [their load](distribution.md#loads-of-earlier-releases).
 
 ## Freight charges and rate cards
 
-A rate card is for one carrier or for all of them. `/logistics/freight` lists what was
-calculated for loads and shipments. Marking a charge as invoiced changes its status only;
-nothing is posted.
+They have [a guide of their own](freight.md).
 
 ## Upgrading
 

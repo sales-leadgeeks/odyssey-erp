@@ -2,7 +2,8 @@
 
 Documents post their journals by themselves, to the accounts chosen here. An
 account that is not chosen refuses the documents that need it; nothing falls back
-to another one.
+to another one, except where the list below says what an empty one means. An
+account that is not active any more counts as empty, and the page says so.
 
 - Choose them under Finance, Account mapping (`/accounting/account-mappings`, not
   in `v0.10-core`). What is chosen there holds for every company, so changing it
@@ -10,8 +11,8 @@ to another one.
 - **For this company only** opens the same list for the active company, for
   whoever has `finance.gl.edit` there. It may choose its own accounts or shared
   ones; what it leaves empty is the account of all companies. If its own account
-  is switched off, its documents are refused: they do not go to the account of
-  the others in silence.
+  is switched off, its documents are refused, or go where the list below says for
+  an empty one: they do not go to the account of the others in silence.
 - Change `grn.grir` or a receivable or payable account when it is empty: what was
   posted before stays where it is, and the invoice that settles it goes to the
   new account.
@@ -30,7 +31,7 @@ to another one.
 | `AR` | `ar.invoice.tax` | Output tax | LIABILITY or ASSET |
 | `AR` | `ar.payment.cash` | Cash or bank received | ASSET |
 | `AR` | `ar.payment.ar` | Receivables settled | ASSET |
-| `AR` | `ar.return.cogs` | Cost of returned goods | EXPENSE |
+| `AR` | `ar.return.cogs` | Cost of goods that were sold through a delivery order or a till, and of those that come back; empty = `inventory.adjustment.loss` | EXPENSE |
 | `POS` | `pos.cash` | Till | ASSET |
 | `POS` | `pos.card` | Card money of the till on its way to the bank. Without it, the account of the till | ASSET |
 | `POS` | `pos.transfer` | QRIS and transfers of the till on their way to the bank. Without it, the account of the till | ASSET |
@@ -56,6 +57,15 @@ to another one.
 | `AP` | `ap.debit_note.ap` | Payables on a debit note | LIABILITY |
 | `AP` | `ap.debit_note.expense` | Expense on a debit note | EXPENSE |
 | `AP` | `ap.debit_note.inventory` | Stock on a debit note | ASSET |
+
+### Freight
+
+| Module | Key | Account | Type |
+| --- | --- | --- | --- |
+| `FREIGHT` | `freight.accrued` | Freight that waits for the bill of the carrier; empty = freight is not posted | LIABILITY |
+| `FREIGHT` | `freight.difference` | Shares of freight for goods that are gone, and what a bill is more or less | EXPENSE |
+| `FREIGHT` | `freight.expense` | Freight to customers | EXPENSE |
+| `FREIGHT` | `freight.own` | Costs of own trips, less what becomes part of the cost of goods | EXPENSE |
 
 ### Stock
 

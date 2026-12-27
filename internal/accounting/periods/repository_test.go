@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
-	pgxmock "github.com/pashagolub/pgxmock/v4"
+	pgxmock "github.com/pashagolub/pgxmock/v5"
 )
 
 func TestRepositoryFindsOpenPeriod(t *testing.T) {

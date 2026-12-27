@@ -158,16 +158,3 @@ type ObjectMapping struct {
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }
-
-// SyncRun tracks the execution and cursor state of an incremental synchronization.
-type SyncRun struct {
-	ID           int64
-	CompanyID    int64
-	ConnectionID int64
-	SyncType     string
-	Status       string
-	CursorValue  *string
-	StartedAt    time.Time
-	CompletedAt  *time.Time
-	ErrorMessage *string
-}

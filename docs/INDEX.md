@@ -30,6 +30,7 @@ Detailed guides for various business domains and technical workflows.
 * [Bank accounts](./guides/banking.md)
 * [Consolidated statements](./guides/consolidation.md)
 * [Payments to Suppliers in Batches](./guides/supplier-payment-batches.md)
+* [Cash Forecast](./guides/cash-forecast.md)
 * [Payment Recovery](./guides/payment-recovery.md)
 * [Tax Compliance](./guides/tax-compliance.md)
 * [Tax Staff CoreTax Validation](./guides/tax-staff-coretax-validation.md)
@@ -43,6 +44,7 @@ Detailed guides for various business domains and technical workflows.
 * [Procurement Logistics Depth Plan](./guides/procurement-logistics-depth-plan.md)
 * [Distribution](./guides/distribution.md)
 * [Carriers, vehicles and trips](./guides/logistics.md)
+* [Freight](./guides/freight.md)
 * [Manufacturing MRP](./guides/manufacturing-mrp.md)
 * [Manufacturing Governance Index](./guides/INDEX-MANUFACTURING-GOVERNANCE.md)
 * [Manufacturing Governance Plan](./guides/manufacturing-governance-plan.md)
@@ -61,6 +63,7 @@ Detailed guides for various business domains and technical workflows.
 
 ### Customer & Sales
 * [CRM](./guides/crm.md)
+* [Web Shops](./guides/web-shops.md)
 * [Sales](./guides/sales.md)
 * [POS](./guides/pos.md)
 * [Reports](./guides/reports.md)
@@ -85,7 +88,7 @@ Detailed guides for various business domains and technical workflows.
 * [Testing Runbook](./guides/testing-runbook.md)
 * [User Profile Settings Runbook](./guides/runbook-user-preferences.md)
 * [Boardpack Runbook](./guides/runbook-boardpack.md)
-* [Marketplace Import (Parked)](./operations/marketplace-import-parked.md)
+* [Marketplace Import (Parked)](./operations/marketplace-import-parked.md) – `v0.10-core` and `v0.11-finance`
 * [Order-to-Cash Audit Data Checks](./operations/o2c-audit-data-checks.md)
 * [QMS and CMMS Audit Data Checks](./operations/qms-cmms-audit-data-checks.md)
 * [How-to Boardpack](./guides/howto-boardpack.md)
@@ -156,7 +159,6 @@ Instructions and details for deploying Odyssey ERP across different environments
 * [Local Deployment](./DEPLOYMENT.md)
 * [Staging Deployment](./STAGING_DEPLOYMENT.md)
 * [Finance Sandbox Deployment](./FINANCE_SANDBOX_DEPLOYMENT.md)
-* [Production Deployment](./PRODUCTION_DEPLOYMENT.md)
 
 ## Archive
 The `docs/archive/` directory contains older documents, historical feature checklists, previous release notes, completed phase summaries, and other deprecated documentation that is no longer actively maintained but kept for historical context.

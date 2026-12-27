@@ -144,14 +144,21 @@ type ReturnedQuantity struct {
 
 // repository implements Repository using pgxpool.
 type repository struct {
-	pool    *pgxpool.Pool
+	pool interface { // or a transaction, see Service.In
+		Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	}
+	begin   func(ctx context.Context, level pgx.TxIsoLevel, do func(pgx.Tx) error) error
 	queries *sqlc.Queries
 }
 
 // NewRepository creates a new repository.
 func NewRepository(pool *pgxpool.Pool) Repository {
 	return &repository{
-		pool:    pool,
+		pool: pool,
+		begin: func(ctx context.Context, level pgx.TxIsoLevel, do func(pgx.Tx) error) error {
+			return db.WithTxIsolation(ctx, pool, level, do)
+		},
 		queries: sqlc.New(pool),
 	}
 }
@@ -170,7 +177,7 @@ func (r *repository) WithTx(ctx context.Context, fn func(context.Context, TxRepo
 // WithTxIsolation wraps callback in a transaction at the given isolation
 // level (internal/platform/db.WithTxIsolation).
 func (r *repository) WithTxIsolation(ctx context.Context, level pgx.TxIsoLevel, fn func(context.Context, TxRepository) error) error {
-	return db.WithTxIsolation(ctx, r.pool, level, func(tx pgx.Tx) error {
+	return r.begin(ctx, level, func(tx pgx.Tx) error {
 		return fn(ctx, &txRepository{tx: tx, queries: r.queries.WithTx(tx)})
 	})
 }

@@ -53,7 +53,9 @@ func (s *SingleSignOn) needed(ctx context.Context, tx pgx.Tx, userID int64) erro
 	if s == nil {
 		return nil
 	}
-	if _, exception, err := s.demands(ctx, tx, userID); err != nil || !exception {
+	// Also while the connection is off, as it may come on again, and for somebody who works elsewhere as well.
+	var kept bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM company_sign_in_exceptions e JOIN company_sign_in s ON s.company_id=e.company_id WHERE e.user_id=$1)`, userID).Scan(&kept); err != nil || !kept {
 		return err
 	}
 	return errStillNeeded
@@ -125,7 +127,10 @@ func (r *Rules) Of(ctx context.Context, companyID, connectionID int64) (rule Rul
 
 func (r *Rules) change(ctx context.Context, companyID, actorID int64, action string, meta map[string]any, do func(tx pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		// One change at a time, so that two people do not remove the last two exceptions.
+		// One change at a time, so that two people do not remove the last two exceptions, here or by closing an account.
+		if err := signin.LockAccess(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM companies WHERE id=$1 FOR NO KEY UPDATE`, companyID); err != nil {
 			return err
 		}
@@ -229,7 +234,7 @@ func EndAtProvider(pool *pgxpool.Pool) outbox.Handler {
 		// Whoever has signed in again since is not signed out by an old notice, also when it is sent once more. The clock of
 		// the provider may be a little behind ours.
 		at := event.CreatedAt
-		if issued, err := time.Parse(time.RFC3339, who.Issued); err == nil && issued.Add(time.Minute).Before(at) {
+		if issued, err := time.Parse(time.RFC3339, who.Issued); err == nil && issued.Year() > 2000 && issued.Add(time.Minute).Before(at) { // some providers leave it out
 			at = issued.Add(time.Minute)
 		}
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -268,7 +273,7 @@ func (r *Rules) TellAboutException(ctx context.Context, notifier Notifier, userI
 	people, err := pgx.CollectRows(rows, pgx.RowToStructByPos[person])
 	for _, p := range people {
 		err = errors.Join(err, notifier.Dispatch(ctx, notifications.Message{RecipientID: p.ID, Type: notifications.TypeSignInException, DedupeKey: fmt.Sprintf("sign-in-exception:%d:%d", userID, time.Now().UnixNano()),
-			Title: "Masuk dengan password darurat / Signed in with an emergency password", Body: p.Email, URL: shared.InCompany("/settings/integrations", p.Company)}))
+			Title: "Masuk dengan password darurat / Signed in with an emergency password", Body: notifications.Plain(p.Email), URL: shared.InCompany("/settings/integrations", p.Company)}))
 	}
 	return err
 }
@@ -276,7 +281,7 @@ func (r *Rules) TellAboutException(ctx context.Context, notifier Notifier, userI
 // Watch tells those who may change connections, once a day, that nobody is left who could take the rule back if the provider
 // did not answer: accounts are closed, and roles end by themselves.
 func (r *Rules) Watch(ctx context.Context, notifier Notifier) error {
-	companies, err := signin.WithoutWayIn(ctx, r.pool)
+	companies, err := signin.WithoutWayIn(ctx, r.pool, false)
 	if err != nil || len(companies) == 0 {
 		return err
 	}

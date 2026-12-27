@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -712,13 +713,21 @@ func (h *Hooks) HandleAPInvoicePosted(ctx context.Context, tx pgx.Tx, evt procur
 	if evt.BaseAmount > 0 {
 		rate = evt.BaseAmount / evt.Total
 	}
-	goods, err := h.goods(ctx, tx, evt.ID, evt.GRNID, evt.POID, "ap.invoice", round2(amount-tax), rate)
-	if err != nil {
-		return err
-	}
 	var lines []journals.PostingLineInput
-	for _, part := range goods {
-		lines = append(lines, journals.PostingLineInput{AccountID: part.Account, Debit: part.Amount})
+	if freight, err := isFreight(ctx, tx, evt.ID); err != nil {
+		return err
+	} else if freight {
+		if lines, err = h.billedFreight(ctx, tx, evt.ID, round2(amount-tax)); err != nil {
+			return err
+		}
+	} else {
+		goods, err := h.goods(ctx, tx, evt.ID, evt.GRNID, evt.POID, "ap.invoice", round2(amount-tax), rate)
+		if err != nil {
+			return err
+		}
+		for _, part := range goods {
+			lines = append(lines, journals.PostingLineInput{AccountID: part.Account, Debit: part.Amount})
+		}
 	}
 	lines = append(lines, journals.PostingLineInput{AccountID: payable, Credit: amount})
 	if tax > 0 {
@@ -1086,6 +1095,13 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 		var received int64
 		received, err = h.resolveAccount(ctx, "GRN", "grn.grir")
 		goods = []share{{received, round2(amount - tax)}}
+	} else if freight, readErr := isFreight(ctx, tx, evt.APInvoiceID); readErr != nil || freight {
+		// The charges are settled by the invoice. What it was too much is a difference of freight.
+		if err = readErr; err == nil {
+			var account int64
+			account, err = h.resolveAccount(ctx, "FREIGHT", "freight.difference")
+			goods = []share{{account, round2(amount - tax)}}
+		}
 	} else {
 		goods, err = h.asInvoiced(ctx, tx, evt.APInvoiceID, round2(amount-tax))
 		if err == nil && len(goods) == 0 {
@@ -1201,7 +1217,10 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		return nil, err
 	}
 	if evt.RefModule == "RETURN_DELIVERY" {
-		cogsAccount, err := h.resolveAccount(ctx, "AR", "ar.return.cogs")
+		cogsAccount, err := h.costOfSales(ctx, tx, evt)
+		if err == nil && cogsAccount == 0 {
+			cogsAccount, err = h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.loss")
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1296,6 +1315,13 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 	if evt.Qty < 0 {
 		result, amount = lossAccount, -amount
 	}
+	if soldBy[evt.RefModule] {
+		cost, err := h.costOfSales(ctx, tx, evt)
+		if err != nil {
+			return nil, err
+		}
+		result = cmp.Or(cost, result)
+	}
 	// Somebody has counted, or written something off. What production orders hold is in the account of work in
 	// progress, and the rest in that of the stock.
 	inProgress := 0.0
@@ -1345,22 +1371,49 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 	}, nil
 }
 
+// soldBy are the modules whose goods leave because somebody has bought them: deliveries, tills, and loads of an earlier
+// release that named no delivery.
+var soldBy = map[string]bool{"DELIVERY": true, "POS": true, "DISTRIBUTION": true}
+
+// costOfSales is the account for the cost of goods that were sold, the one that returns of customers go to. Goods that
+// come back leave the account in which their sale has put them, whatever was chosen since, and go there again when the
+// return is cancelled. 0 is a company that has chosen none: it keeps the account of a loss of stock.
+func (h *Hooks) costOfSales(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) (int64, error) {
+	if evt.ReturnOf != "" {
+		var account int64
+		err := tx.QueryRow(ctx, `SELECT l.account_id FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id WHERE s.module=$1 AND s.ref_id=$2 AND l.debit>0 ORDER BY l.id LIMIT 1`, adjustmentModule, adjustmentSource(evt.ReturnOf, evt.ProductID)).Scan(&account)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return account, err
+		}
+	}
+	account, err := h.resolveAccount(ctx, "AR", "ar.return.cogs")
+	if errors.Is(err, shared.ErrMappingNotFound) {
+		return 0, nil
+	}
+	return account, err
+}
+
 // debitOrCredit debits an amount, or credits one that is negative.
 func debitOrCredit(account int64, amount float64) journals.PostingLineInput {
 	return journals.PostingLineInput{AccountID: account, Debit: max(amount, 0), Credit: max(-amount, 0)}
 }
 
-// heldByOrders is how much of the value of an adjustment is that of material which open production orders hold. They
-// have what they were issued and have not used or given back, as far as it is there (as in internal/mrp).
-func heldByOrders(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) (float64, error) {
-	var held float64
-	err := tx.QueryRow(ctx, `WITH orders AS MATERIALIZED (
+// materialHeld is how much of a product in a warehouse open production orders hold. They have what they were issued and
+// have not used or given back, as far as it is there (as in internal/mrp).
+func materialHeld(ctx context.Context, tx pgx.Tx, warehouseID, productID int64) (held float64, err error) {
+	err = tx.QueryRow(ctx, `WITH orders AS MATERIALIZED (
 			SELECT DISTINCT m.work_order_id AS id FROM mrp_material_movements m JOIN mrp_work_orders o ON o.id=m.work_order_id AND o.status NOT IN ('CLOSED','CANCELLED')
 			WHERE m.movement_type='ISSUE' AND m.destination_warehouse_id=$1 AND m.product_id=$2)
 		SELECT GREATEST(COALESCE((SELECT SUM(CASE WHEN m.movement_type='ISSUE' THEN m.quantity ELSE -m.quantity END) FROM orders JOIN mrp_material_movements m ON m.work_order_id=orders.id AND m.product_id=$2
 				WHERE CASE WHEN m.movement_type='ISSUE' THEN m.destination_warehouse_id ELSE m.source_warehouse_id END=$1),0)
 			-COALESCE((SELECT SUM(ROUND(c.quantity,4)) FROM orders JOIN mrp_production_events e ON e.work_order_id=orders.id JOIN mrp_production_receipt_costs c ON c.production_event_id=e.id WHERE c.component_product_id=$2 AND COALESCE(c.wip_warehouse_id,(SELECT f.destination_warehouse_id FROM mrp_material_movements f WHERE f.work_order_id=orders.id AND f.product_id=$2 AND f.movement_type='ISSUE' ORDER BY f.id LIMIT 1))=$1),0),0)::float8`,
-		evt.WarehouseID, evt.ProductID).Scan(&held)
+		warehouseID, productID).Scan(&held)
+	return held, err
+}
+
+// heldByOrders is how much of the value of an adjustment is that of material which open production orders hold.
+func heldByOrders(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) (float64, error) {
+	held, err := materialHeld(ctx, tx, evt.WarehouseID, evt.ProductID)
 	if err != nil || held == 0 {
 		return 0, err
 	}

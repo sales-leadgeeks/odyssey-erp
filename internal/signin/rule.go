@@ -22,13 +22,20 @@ const (
 // RuleHolds is the condition that a rule s is in force: the connection is on.
 const RuleHolds = `EXISTS (SELECT 1 FROM connector_connections n WHERE n.id=s.connection_id AND n.company_id=s.company_id AND n.provider='oidc' AND n.status<>'disabled')`
 
-const withoutWayIn = `SELECT s.company_id FROM company_sign_in s WHERE ` + RuleHolds + `
+const withoutWayIn = `SELECT s.company_id FROM company_sign_in s WHERE ($1::boolean OR ` + RuleHolds + `)
 	AND NOT EXISTS (SELECT 1 FROM company_sign_in_exceptions e JOIN users u ON u.id=e.user_id WHERE e.company_id=s.company_id AND ` + WayInOfRule + `) ORDER BY 1`
 
 // WithoutWayIn lists the companies in which nobody is left who could take the rule back if the provider did not answer.
+// resting has it count rules whose connection is off as well: it may come on again at any time.
 func WithoutWayIn(ctx context.Context, db interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}) (companies []int64, err error) {
-	err = db.QueryRow(ctx, `SELECT ARRAY(`+withoutWayIn+`)`).Scan(&companies)
+}, resting bool) (companies []int64, err error) {
+	err = db.QueryRow(ctx, `SELECT ARRAY(`+withoutWayIn+`)`, resting).Scan(&companies)
 	return companies, err
+}
+
+// LockAccess has everything that decides who gets in wait for each other: roles, accounts, and who keeps a password.
+func LockAccess(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('access'))`)
+	return err
 }

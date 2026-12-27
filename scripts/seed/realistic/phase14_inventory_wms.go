@@ -310,6 +310,20 @@ func seedPhase14InventoryWMS(ctx context.Context, sctx *SeedContext) error {
 			},
 		}
 
+		// The receipt whose freight waits to be posted, under the name that the program gives its movements, and what
+		// production has used of it since.
+		var receiptID, connectors, antennas int64
+		if err := tx.QueryRow(ctx, `SELECT g.id, MAX(l.id) FILTER (WHERE p.sku = 'RM-CON-M12'), MAX(l.id) FILTER (WHERE p.sku = 'RM-ANT-LORA')
+			FROM grns g JOIN grn_lines l ON l.grn_id = g.id JOIN products p ON p.id = l.product_id WHERE g.company_id = $1 AND g.number = 'GRN-202606-0006' GROUP BY g.id`, sctx.CompanyNTPID).Scan(&receiptID, &connectors, &antennas); err != nil {
+			return fmt.Errorf("receipt with freight: %w", err)
+		}
+		arrived := time.Date(2026, 6, 5, 13, 15, 0, 0, time.UTC)
+		inventoryTxs = append(inventoryTxs,
+			txDef{code: fmt.Sprintf("GRN-%d-%d", receiptID, connectors), txType: "IN", whID: whJktRawPtr, refMod: "PROCUREMENT", note: "GRN GRN-202606-0006", postedAt: arrived, lines: []txLineDef{{sku: "RM-CON-M12", qty: 1000, unitCost: 18000, dstWH: whJktRawPtr}}},
+			txDef{code: fmt.Sprintf("GRN-%d-%d", receiptID, antennas), txType: "IN", whID: whJktRawPtr, refMod: "PROCUREMENT", note: "GRN GRN-202606-0006", postedAt: arrived, lines: []txLineDef{{sku: "RM-ANT-LORA", qty: 400, unitCost: 75000, dstWH: whJktRawPtr}}},
+			txDef{code: "ITX-202607-0008", txType: "OUT", whID: whJktRawPtr, refMod: "MRP.WORK_ORDER", note: "Connectors for the assembly of gateways", postedAt: arrived.AddDate(0, 1, 0), lines: []txLineDef{{sku: "RM-CON-M12", qty: 600, unitCost: 18000, srcWH: whJktRawPtr}}},
+		)
+
 		// Track running balances for inventory cards
 		runningCardBal := make(map[string]float64)
 
@@ -684,8 +698,8 @@ func seedPhase14InventoryWMS(ctx context.Context, sctx *SeedContext) error {
 			}
 		}
 
-		// Two transfers to Surabaya: one that is ready to leave, and one that somebody else has to approve first. Nothing
-		// has moved with either of them yet.
+		// Transfers to Surabaya: one that is on a load, one that waits for one, and one that somebody else has to approve
+		// first. Nothing has moved with any of them yet.
 		for _, transfer := range []struct {
 			number, status, notes string
 			sku                   string
@@ -694,6 +708,7 @@ func seedPhase14InventoryWMS(ctx context.Context, sctx *SeedContext) error {
 		}{
 			{"TO-2608-00001", "APPROVED", "Stok untuk peluncuran di Surabaya / Stock for the launch in Surabaya", "FG-IOT-GW01", 20, 2},
 			{"TO-2608-00002", "DRAFT", "Pengisian ulang bulanan / Monthly replenishment", "FG-IOT-FLT01", 40, 7},
+			{"TO-2608-00003", "APPROVED", "Cadangan garansi / Spares for the warranty", "FG-IOT-PWR01", 5, 3},
 		} {
 			if _, err := tx.Exec(ctx, `WITH t AS (
 					INSERT INTO transfer_orders(company_id, transfer_number, from_warehouse_id, to_warehouse_id, status, planned_dispatch_date, planned_arrival_date, notes, created_by, approved_by, approved_at)
@@ -702,6 +717,37 @@ func seedPhase14InventoryWMS(ctx context.Context, sctx *SeedContext) error {
 				INSERT INTO transfer_order_lines(company_id, transfer_order_id, product_id, quantity_requested) SELECT $1, t.id, p.id, $11 FROM t JOIN products p ON p.sku = $10`,
 				sctx.CompanyNTPID, transfer.number, whJktFG, whSbyDist, transfer.status, transfer.days, transfer.notes, warehouseLeadID, adminID, transfer.sku, transfer.quantity); err != nil {
 				return fmt.Errorf("transfer order %s: %w", transfer.number, err)
+			}
+		}
+
+		// Loads: one that is over, and one that waits for its trip, with what the warehouse asks of it.
+		for sku, volume := range map[string]float64{"FG-IOT-GW01": 0.012, "FG-IOT-PWR01": 0.008} {
+			if _, err := tx.Exec(ctx, `UPDATE products SET volume_cbm = $3::numeric WHERE company_id = $1 AND sku = $2 AND volume_cbm IS NULL`, sctx.CompanyNTPID, sku, volume); err != nil {
+				return fmt.Errorf("volume of %s: %w", sku, err)
+			}
+		}
+		for _, statement := range []string{
+			`INSERT INTO loads(company_id, load_number, status, origin_warehouse_id, carrier_id, carrier_service_type, planned_pickup_date, actual_dispatch_at, notes, created_by)
+				SELECT $1, 'LD-2604-00001', 'IN_TRANSIT', $2, c.id, 'STANDARD', '2026-04-18', '2026-04-18 08:30+07', 'Dua proyek, satu kali jalan', $3 FROM carriers c WHERE c.company_id = $1 AND c.carrier_code = 'CARRIER-JNE' ON CONFLICT DO NOTHING`,
+			`INSERT INTO load_documents(company_id, load_id, delivery_order_id, stop) SELECT l.company_id, l.id, o.id, ROW_NUMBER() OVER (ORDER BY o.id) FROM loads l JOIN delivery_orders o ON o.company_id = l.company_id AND o.doc_number IN ('DO-202604-00003', 'DO-202604-00004')
+				WHERE l.company_id = $1 AND l.origin_warehouse_id = $2 AND l.created_by = $3 AND l.load_number = 'LD-2604-00001' ON CONFLICT DO NOTHING`,
+			`INSERT INTO loads(company_id, load_number, status, origin_warehouse_id, planned_pickup_date, total_weight_kg, total_volume_cbm, notes, created_by) VALUES ($1, 'LD-2608-00001', 'PLANNED', $2, CURRENT_DATE + 2, 40, 0.24, 'Untuk peluncuran di Surabaya', $3) ON CONFLICT DO NOTHING`,
+			`INSERT INTO load_documents(company_id, load_id, transfer_order_id, stop) SELECT l.company_id, l.id, t.id, 1 FROM loads l JOIN transfer_orders t ON t.company_id = l.company_id AND t.transfer_number = 'TO-2608-00001'
+				WHERE l.company_id = $1 AND l.origin_warehouse_id = $2 AND l.created_by = $3 AND l.load_number = 'LD-2608-00001' ON CONFLICT DO NOTHING`,
+			`INSERT INTO trips(company_id, trip_number, vehicle_id, driver_id, fleet_id, origin_warehouse_id, planned_start_at, planned_end_at, notes, created_by)
+				SELECT $1, 'TRP-2608-00003', v.id, (SELECT MIN(d.id) FROM drivers d WHERE d.company_id = $1 AND d.status = 'ACTIVE'), v.fleet_id, $2, CURRENT_DATE + 2 + TIME '07:00', CURRENT_DATE + 4 + TIME '18:00', 'Jakarta ke Surabaya', $3 FROM vehicles v WHERE v.company_id = $1 AND v.vehicle_registration = 'VEH-VAN-001' ON CONFLICT DO NOTHING`,
+			`INSERT INTO trip_stops(company_id, trip_id, stop_sequence, stop_type, load_id) SELECT t.company_id, t.id, 1, 'DELIVERY', l.id FROM trips t JOIN loads l ON l.company_id = t.company_id AND l.load_number = 'LD-2608-00001'
+				WHERE t.company_id = $1 AND t.origin_warehouse_id = $2 AND t.created_by = $3 AND t.trip_number = 'TRP-2608-00003' ON CONFLICT DO NOTHING`,
+			`INSERT INTO planning_rules(company_id, warehouse_id, rule_name, rule_type, max_load_weight_kg, effect, created_by) SELECT $1, $2, 'Lantai muat', 'WEIGHT', 4000, 'BLOCK', $3 WHERE NOT EXISTS (SELECT 1 FROM planning_rules WHERE company_id = $1 AND warehouse_id = $2 AND rule_type = 'WEIGHT')`,
+			`INSERT INTO planning_rules(company_id, warehouse_id, rule_name, rule_type, time_window_start, time_window_end, effect, created_by) SELECT $1, $2, 'Jam muat', 'TIME_WINDOW', '06:00', '16:00', 'WARN', $3 WHERE NOT EXISTS (SELECT 1 FROM planning_rules WHERE company_id = $1 AND warehouse_id = $2 AND rule_type = 'TIME_WINDOW')`,
+		} {
+			if _, err := tx.Exec(ctx, statement, sctx.CompanyNTPID, whJktFG, warehouseLeadID); err != nil {
+				return fmt.Errorf("loads: %w", err)
+			}
+		}
+		for warehouse, at := range map[int64][2]float64{whJktFG: {-6.2047, 106.9104}, whSbyDist: {-7.3300, 112.7680}} {
+			if _, err := tx.Exec(ctx, `INSERT INTO delivery_places(company_id, warehouse_id, latitude, longitude, updated_by) VALUES ($1, $2, $3::float8::numeric, $4::float8::numeric, $5) ON CONFLICT (warehouse_id) DO NOTHING`, sctx.CompanyNTPID, warehouse, at[0], at[1], warehouseLeadID); err != nil {
+				return fmt.Errorf("where a warehouse is: %w", err)
 			}
 		}
 

@@ -22,24 +22,20 @@ import (
 
 // TransferHandler serves the pages of transfer orders.
 type TransferHandler struct {
-	logger    *slog.Logger
-	service   *Transfers
-	lots      *inventory.Repository
-	rbac      rbac.Middleware
-	templates *view.Engine
-	csrf      *shared.CSRFManager
+	desk
+	service *Transfers
+	lots    *inventory.Repository
 }
 
 // NewTransferHandler builds the handler.
 func NewTransferHandler(logger *slog.Logger, service *Transfers, middleware rbac.Middleware, templates *view.Engine, csrf *shared.CSRFManager) *TransferHandler {
-	return &TransferHandler{logger: logger, service: service, lots: inventory.NewRepository(service.pool), rbac: middleware, templates: templates, csrf: csrf}
+	return &TransferHandler{desk: desk{logger, middleware, templates, csrf}, service: service, lots: inventory.NewRepository(service.pool)}
 }
 
 // MountRoutes registers the routes below /distribution/transfers.
 func (h *TransferHandler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny(shared.PermDistributionTransfersView, shared.PermDistributionTransfersCreate, shared.PermDistributionTransfersApprove,
-			shared.PermDistributionTransfersDispatch, shared.PermDistributionTransfersReceive, shared.PermDistributionTransfersClose))
+		r.Use(h.rbac.RequireAny(shared.TransferReaders()...))
 		r.Get("/", h.list)
 		r.Get("/{id}", h.show)
 	})
@@ -60,6 +56,7 @@ func (h *TransferHandler) MountRoutes(r chi.Router) {
 	step("cancel", "Transfer dibatalkan / The transfer is cancelled", h.cancel, shared.PermDistributionTransfersCreate, shared.PermDistributionTransfersApprove)
 	step("dispatch", "Barang dalam perjalanan / The goods are on their way", h.dispatch, shared.PermDistributionTransfersDispatch)
 	step("receive", "Barang diterima / The goods have arrived", h.receive, shared.PermDistributionTransfersReceive)
+	step("back", "Barang ada lagi di gudang asal / The goods are in the warehouse again that they left", h.back, shared.PermDistributionTransfersReceive)
 	step("close", "Transfer ditutup; yang tidak tiba menjadi kerugian / The transfer is closed; what did not arrive is a loss", h.close, shared.PermDistributionTransfersClose)
 }
 
@@ -73,64 +70,8 @@ func actorOf(r *http.Request) Actor {
 func pathNumber(r *http.Request) int64 { return shared.FormID(chi.URLParam(r, "id")) }
 
 func (h *TransferHandler) may(r *http.Request) map[string]bool {
-	granted, err := h.rbac.Granted(r)
-	if err != nil {
-		h.logger.ErrorContext(r.Context(), "transfer permissions", slog.Any("error", err))
-	}
-	can := map[string]bool{}
-	for name, permission := range map[string]string{"Create": shared.PermDistributionTransfersCreate, "Approve": shared.PermDistributionTransfersApprove, "Dispatch": shared.PermDistributionTransfersDispatch,
-		"Receive": shared.PermDistributionTransfersReceive, "Close": shared.PermDistributionTransfersClose, "Name": shared.PermInventoryEdit, "Costs": shared.PermInventoryView, "Ledger": shared.PermFinanceGLView} {
-		can[name] = slices.Contains(granted, permission)
-	}
-	return can
-}
-
-func (h *TransferHandler) render(w http.ResponseWriter, r *http.Request, status int, page, title string, data map[string]any) {
-	sess := shared.SessionFromContext(r.Context())
-	token, _ := h.csrf.EnsureToken(r.Context(), sess)
-	var flash *shared.FlashMessage
-	if sess != nil {
-		flash = sess.PopFlash()
-	}
-	if status != http.StatusOK {
-		w.WriteHeader(status)
-	}
-	if err := h.templates.Render(w, page, view.TemplateData{Title: title, CSRFToken: token, Flash: flash, CurrentPath: r.URL.Path, Data: data}); err != nil {
-		h.logger.ErrorContext(r.Context(), "render a transfer", slog.Any("error", err))
-	}
-}
-
-func (h *TransferHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, ErrTransferNotFound) {
-		shared.WriteHTTPError(w, http.StatusNotFound, "")
-		return
-	}
-	h.logger.ErrorContext(r.Context(), "transfers", slog.String("path", r.URL.Path), slog.Any("error", err))
-	shared.WriteHTTPError(w, http.StatusInternalServerError, "")
-}
-
-// refusal is what somebody reads about an error.
-func refusal(err error) string {
-	if held, ok := inventory.QualityHoldMessage(err); ok {
-		return held
-	}
-	return shared.UserMessage(err)
-}
-
-func (h *TransferHandler) outcome(w http.ResponseWriter, r *http.Request, path, done string, err error) {
-	if errors.Is(err, ErrTransferNotFound) {
-		shared.WriteHTTPError(w, http.StatusNotFound, "")
-		return
-	}
-	message := shared.FlashMessage{Kind: "success", Message: done}
-	if err != nil {
-		h.logger.WarnContext(r.Context(), "transfer refused", slog.String("path", r.URL.Path), slog.Any("error", err))
-		message = shared.FlashMessage{Kind: "danger", Message: refusal(err)}
-	}
-	if sess := shared.SessionFromContext(r.Context()); sess != nil {
-		sess.AddFlash(message)
-	}
-	http.Redirect(w, r, path, http.StatusSeeOther)
+	return h.granted(r, map[string][]string{"Create": {shared.PermDistributionTransfersCreate}, "Approve": {shared.PermDistributionTransfersApprove}, "Dispatch": {shared.PermDistributionTransfersDispatch},
+		"Receive": {shared.PermDistributionTransfersReceive}, "Close": {shared.PermDistributionTransfersClose}, "Name": {shared.PermInventoryEdit}, "Costs": {shared.PermInventoryView}, "Ledger": {shared.PermFinanceGLView}, "Trip": shared.TripReaders(), "Load": shared.LoadReaders()})
 }
 
 func (h *TransferHandler) list(w http.ResponseWriter, r *http.Request) {
@@ -206,9 +147,10 @@ func (h *TransferHandler) show(w http.ResponseWriter, r *http.Request) {
 		}
 		taken.Back, taken.Names = transferPath(t.ID), can["Name"]
 		data["Taken"] = taken
-		// Of the pieces that were named some have arrived and some are lost, and only people know which.
+		// Of the pieces that were named some have arrived, and some are lost or came back, and only people know which.
 		for i, line := range t.Lines {
-			if !t.Is(TransferReceived) || decimal(line.Lost).IsZero() || decimal(line.Received).IsZero() {
+			places := slices.DeleteFunc([]string{line.Received, line.Lost, line.Back}, func(quantity string) bool { return decimal(quantity).IsZero() })
+			if !t.Is(TransferReceived) || len(places) < 2 {
 				continue
 			}
 			for _, row := range taken.Rows {
@@ -381,15 +323,29 @@ func (h *TransferHandler) dispatch(r *http.Request, by Actor, id int64, seen str
 }
 
 func (h *TransferHandler) receive(r *http.Request, by Actor, id int64, seen string) error {
-	parts, err := partsOf(r)
+	arrived, err := quantitiesOf(r)
 	if err != nil {
 		return err
 	}
-	arrived := make(map[int64]fx.Decimal, len(parts))
-	for line, part := range parts {
-		arrived[line] = part.Quantity
-	}
 	return h.service.Receive(shared.OnceOnly(r, "transfer receipt"), by, id, seen, arrived)
+}
+
+func (h *TransferHandler) back(r *http.Request, by Actor, id int64, seen string) error {
+	back, err := quantitiesOf(r)
+	if err != nil {
+		return err
+	}
+	return h.service.ComeBack(shared.OnceOnly(r, "transfer receipt"), by, id, seen, r.PostFormValue("reason"), back)
+}
+
+// quantitiesOf is partsOf without the lots.
+func quantitiesOf(r *http.Request) (map[int64]fx.Decimal, error) {
+	parts, err := partsOf(r)
+	quantities := make(map[int64]fx.Decimal, len(parts))
+	for line, part := range parts {
+		quantities[line] = part.Quantity
+	}
+	return quantities, err
 }
 
 func (h *TransferHandler) close(r *http.Request, by Actor, id int64, seen string) error {

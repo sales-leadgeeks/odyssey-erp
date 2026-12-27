@@ -189,8 +189,10 @@ func (f *inventoryFake) RestockTx(_ context.Context, _ pgx.Tx, items []Inventory
 	f.restocked = append(f.restocked, items...)
 	return nil
 }
-func (*inventoryFake) AuditReduce(context.Context, []InventoryItem)  {}
-func (*inventoryFake) AuditRestock(context.Context, []InventoryItem) {}
+func (*inventoryFake) AuditReduce(context.Context, []InventoryItem)                      {}
+func (*inventoryFake) AuditRestock(context.Context, []InventoryItem)                     {}
+func (*inventoryFake) StillFreeTx(context.Context, pgx.Tx, int64, []InventoryItem) error { return nil }
+
 func (f *inventoryFake) CheckAvailability(context.Context, int64, int64) (float64, error) {
 	return 1e9, nil
 }

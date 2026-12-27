@@ -16,7 +16,7 @@ import (
 
 type RateCalculator interface {
 	CalculateFreight(ctx context.Context, input CalculateFreightInput) (*CalculateFreightOutput, error)
-	CalculateLandedCost(ctx context.Context, input CalculateLandedCostInput) (*LandedCost, error)
+	PriceOf(ctx context.Context, companyID, rateCardID int64, weight, volume *accountingmoney.Money) (*CalculateFreightOutput, error)
 	ValidateRateCard(rateCard *RateCard, weight, volume *accountingmoney.Money) error
 }
 
@@ -29,7 +29,7 @@ func NewRateCalculator(repo Repository) RateCalculator {
 }
 
 // CalculateFreight computes total freight charge including surcharges
-// Calculation: base_rate + (weight * per_kg_rate) + (volume * per_cbm_rate) + surcharges
+// Calculation: base_rate + (weight * per_kg_rate) + (volume * per_cbm_rate) + surcharges, and at least the minimum charge
 func (rc *rateCalculator) CalculateFreight(ctx context.Context, input CalculateFreightInput) (*CalculateFreightOutput, error) {
 	if input.CompanyID == 0 {
 		return nil, fmt.Errorf("company_id is required")
@@ -57,9 +57,25 @@ func (rc *rateCalculator) CalculateFreight(ctx context.Context, input CalculateF
 		return nil, fmt.Errorf("no applicable rate card found for route %s -> %s", input.OriginCity, input.DestinationCity)
 	}
 
+	return rc.price(ctx, rateCard, input.CarrierID, input.WeightKg, input.VolumeCbm)
+}
+
+// PriceOf computes the charge of one rate card.
+func (rc *rateCalculator) PriceOf(ctx context.Context, companyID, rateCardID int64, weight, volume *accountingmoney.Money) (*CalculateFreightOutput, error) {
+	rateCard, err := rc.repo.GetRateCard(ctx, companyID, rateCardID)
+	if err != nil {
+		return nil, fmt.Errorf("rate card: %w", err)
+	}
+	return rc.price(ctx, rateCard, nil, weight, volume)
+}
+
+func (rc *rateCalculator) price(ctx context.Context, rateCard *RateCard, carrierID *int64, weight, volume *accountingmoney.Money) (*CalculateFreightOutput, error) {
 	// Validate rate card applies to weight/volume range
-	if err := rc.ValidateRateCard(rateCard, input.WeightKg, input.VolumeCbm); err != nil {
+	if err := rc.ValidateRateCard(rateCard, weight, volume); err != nil {
 		return nil, err
+	}
+	if carrierID == nil {
+		carrierID = rateCard.CarrierID
 	}
 
 	// Calculate base charge (always applies)
@@ -67,23 +83,33 @@ func (rc *rateCalculator) CalculateFreight(ctx context.Context, input CalculateF
 
 	// Calculate weight charge (weight_kg * per_kg_rate)
 	var weightCharge *accountingmoney.Money
-	if input.WeightKg != nil && rateCard.PerKgRate != nil {
-		wc := multiplyMoney(*input.WeightKg, *rateCard.PerKgRate)
+	if weight != nil && rateCard.PerKgRate != nil {
+		wc := multiplyMoney(*weight, *rateCard.PerKgRate)
 		weightCharge = &wc
 	}
 
 	// Calculate volume charge (volume_cbm * per_cbm_rate)
 	var volumeCharge *accountingmoney.Money
-	if input.VolumeCbm != nil && rateCard.PerCbmRate != nil {
-		vc := multiplyMoney(*input.VolumeCbm, *rateCard.PerCbmRate)
+	if volume != nil && rateCard.PerCbmRate != nil {
+		vc := multiplyMoney(*volume, *rateCard.PerCbmRate)
 		volumeCharge = &vc
 	}
 
 	// Get applicable surcharges
-	surcharges, err := rc.repo.ListRateSurcharges(ctx, input.CompanyID, rateCard.ID)
+	surcharges, err := rc.repo.ListRateSurcharges(ctx, rateCard.CompanyID, rateCard.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch surcharges: %w", err)
 	}
+
+	// What the transport itself costs. A percentage is of that.
+	freightTotal := baseCharge
+	if weightCharge != nil {
+		freightTotal = freightTotal.Add(*weightCharge)
+	}
+	if volumeCharge != nil {
+		freightTotal = freightTotal.Add(*volumeCharge)
+	}
+	transport := freightTotal
 
 	// Calculate total surcharges
 	var surchargeTotal accountingmoney.Money
@@ -103,31 +129,27 @@ func (rc *rateCalculator) CalculateFreight(ctx context.Context, input CalculateF
 
 		// Percentage-based surcharge
 		if surcharge.SurchargePercent != nil && *surcharge.SurchargePercent > 0 {
-			percentMoney := percentageOf(baseCharge, *surcharge.SurchargePercent)
+			percentMoney := percentageOf(transport, *surcharge.SurchargePercent)
 			surchargeTotal = surchargeTotal.Add(percentMoney)
 			surchargeBreakdown += fmt.Sprintf("%s (%.2f%%): %s\n", surcharge.SurchargeName, *surcharge.SurchargePercent, percentMoney)
 		}
 	}
 
 	// Calculate total freight
-	freightTotal := baseCharge
-	if weightCharge != nil {
-		freightTotal = freightTotal.Add(*weightCharge)
-	}
-	if volumeCharge != nil {
-		freightTotal = freightTotal.Add(*volumeCharge)
-	}
 	if surchargeTotal.Amount != "" {
 		freightTotal = freightTotal.Add(surchargeTotal)
+	}
+	if rateCard.MinimumCharge != nil && parseDecimal(freightTotal.Amount) < parseDecimal(rateCard.MinimumCharge.Amount) {
+		freightTotal = *rateCard.MinimumCharge
 	}
 
 	// Build breakdown for audit trail
 	breakdown := fmt.Sprintf("Base Rate: %s\n", baseCharge)
 	if weightCharge != nil {
-		breakdown += fmt.Sprintf("Weight (%.2f kg × %s/kg): %s\n", parseDecimal(input.WeightKg.Amount), rateCard.PerKgRate, weightCharge)
+		breakdown += fmt.Sprintf("Weight (%.2f kg × %s/kg): %s\n", parseDecimal(weight.Amount), rateCard.PerKgRate, weightCharge)
 	}
 	if volumeCharge != nil {
-		breakdown += fmt.Sprintf("Volume (%.2f cbm × %s/cbm): %s\n", parseDecimal(input.VolumeCbm.Amount), rateCard.PerCbmRate, volumeCharge)
+		breakdown += fmt.Sprintf("Volume (%.2f cbm × %s/cbm): %s\n", parseDecimal(volume.Amount), rateCard.PerCbmRate, volumeCharge)
 	}
 	if surchargeTotal.Amount != "" {
 		breakdown += fmt.Sprintf("Surcharges: %s\n%s", surchargeTotal, surchargeBreakdown)
@@ -141,6 +163,7 @@ func (rc *rateCalculator) CalculateFreight(ctx context.Context, input CalculateF
 
 	return &CalculateFreightOutput{
 		RateCardID:     rateCard.ID,
+		CarrierID:      carrierID,
 		BaseCharge:     baseCharge,
 		WeightCharge:   weightCharge,
 		VolumeCharge:   volumeCharge,
@@ -148,78 +171,6 @@ func (rc *rateCalculator) CalculateFreight(ctx context.Context, input CalculateF
 		FreightTotal:   freightTotal,
 		Currency:       rateCard.Currency,
 		Breakdown:      breakdown,
-	}, nil
-}
-
-// CalculateLandedCost computes total landed cost including freight, duties, taxes, insurance
-func (rc *rateCalculator) CalculateLandedCost(ctx context.Context, input CalculateLandedCostInput) (*LandedCost, error) {
-	if input.CompanyID == 0 {
-		return nil, fmt.Errorf("company_id is required")
-	}
-	if input.ShipmentID == 0 {
-		return nil, fmt.Errorf("shipment_id is required")
-	}
-	if input.FreightChargeID == 0 {
-		return nil, fmt.Errorf("freight_charge_id is required")
-	}
-
-	// Get freight charge
-	freightCharge, err := rc.repo.GetFreightCharge(ctx, input.CompanyID, input.FreightChargeID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch freight charge: %w", err)
-	}
-	if freightCharge == nil {
-		return nil, fmt.Errorf("freight charge not found")
-	}
-
-	// Calculate total landed cost
-	totalLandedCost := input.ProductCost
-	totalLandedCost = totalLandedCost.Add(freightCharge.FreightTotal)
-
-	// Add optional costs
-	if input.DutyCost != nil {
-		totalLandedCost = totalLandedCost.Add(*input.DutyCost)
-	}
-	if input.TaxCost != nil {
-		totalLandedCost = totalLandedCost.Add(*input.TaxCost)
-	}
-	if input.InsuranceCost != nil {
-		totalLandedCost = totalLandedCost.Add(*input.InsuranceCost)
-	}
-	if input.OtherCost != nil {
-		totalLandedCost = totalLandedCost.Add(*input.OtherCost)
-	}
-
-	// Calculate cost per unit (if applicable)
-	var costPerUnit *accountingmoney.Money
-	if freightCharge.WeightKg != nil && freightCharge.WeightKg.Amount != "" {
-		// Divide landed cost by weight
-		weight := parseDecimal(freightCharge.WeightKg.Amount)
-		if weight > 0 {
-			costStr := divideMoney(totalLandedCost, weight)
-			cpu := accountingmoney.Money{Amount: costStr, Scale: totalLandedCost.Scale}
-			costPerUnit = &cpu
-		}
-	}
-
-	return &LandedCost{
-		CompanyID:        input.CompanyID,
-		ShipmentID:       input.ShipmentID,
-		LoadID:           input.LoadID,
-		FreightChargeID:  input.FreightChargeID,
-		POID:             input.POID,
-		ProductCost:      input.ProductCost,
-		FreightCost:      freightCharge.FreightTotal,
-		DutyCost:         input.DutyCost,
-		TaxCost:          input.TaxCost,
-		InsuranceCost:    input.InsuranceCost,
-		OtherCost:        input.OtherCost,
-		TotalLandedCost:  totalLandedCost,
-		CostPerUnit:      costPerUnit,
-		Currency:         freightCharge.Currency,
-		AllocationMethod: input.AllocationMethod,
-		CreatedAt:        time.Now(),
-		UpdatedAt:        time.Now(),
 	}, nil
 }
 
@@ -283,16 +234,6 @@ func percentageOf(m accountingmoney.Money, percent float64) accountingmoney.Mone
 		Amount: result.FloatString(m.Scale),
 		Scale:  m.Scale,
 	}
-}
-
-// divideMoney divides a Money value by a float
-func divideMoney(m accountingmoney.Money, divisor float64) string {
-	mRat := new(big.Rat)
-	mRat.SetString(m.Amount)
-	divisorRat := new(big.Rat).SetFloat64(divisor)
-	result := new(big.Rat).Quo(mRat, divisorRat)
-
-	return result.FloatString(m.Scale)
 }
 
 // parseDecimal converts a Money amount string to float64

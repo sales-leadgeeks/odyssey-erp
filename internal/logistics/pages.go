@@ -65,7 +65,7 @@ func (h *Pages) MountRoutes(r chi.Router) {
 	manage.Post("/logistics/drivers/{id}/edit", h.saveDriver)
 
 	// Who manages freight writes costs of trips down, and has to see them.
-	view, manage = with(tripReaders...), with(shared.PermLogisticsPlanManage)
+	view, manage = with(shared.TripReaders()...), with(shared.PermLogisticsPlanManage)
 	view.Get("/logistics/trips", h.trips)
 	manage.Get("/logistics/trips/new", h.tripForm)
 	manage.Post("/logistics/trips/new", h.saveTrip)
@@ -117,8 +117,6 @@ func (h *Pages) MountRoutes(r chi.Router) {
 	})
 }
 
-var tripReaders = []string{shared.PermLogisticsPlanView, shared.PermLogisticsPlanManage, shared.PermLogisticsDispatchManage, shared.PermLogisticsFreightManage}
-
 func actorOf(r *http.Request) Actor {
 	identity, _ := shared.IdentityFromContext(r.Context())
 	return Actor{UserID: identity.UserID, CompanyID: identity.CompanyID}
@@ -138,7 +136,8 @@ func (h *Pages) can(r *http.Request) map[string]bool {
 	can := map[string]bool{}
 	for name, permissions := range map[string][]string{
 		"Carriers": {shared.PermLogisticsCarrierManage}, "Fleet": {shared.PermLogisticsFleetManage}, "Plan": {shared.PermLogisticsPlanManage}, "Dispatch": {shared.PermLogisticsDispatchManage},
-		"Trips": tripReaders, "Costs": {shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage, shared.PermLogisticsDispatchManage}, "Spend": {shared.PermLogisticsFreightManage, shared.PermLogisticsDispatchManage},
+		"Trips": shared.TripReaders(), "Costs": {shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage, shared.PermLogisticsDispatchManage}, "Spend": {shared.PermLogisticsFreightManage, shared.PermLogisticsDispatchManage},
+		"Orders": {"procurement.view"}, "Deliveries": {shared.PermDeliveryOrderView}, "Transfers": shared.TransferReaders(), "Loads": shared.LoadReaders(), "Freight": {shared.PermLogisticsFreightManage},
 	} {
 		can[name] = slices.ContainsFunc(permissions, func(p string) bool { return slices.Contains(granted, p) })
 	}
@@ -262,7 +261,8 @@ func timeField(r *http.Request, name string) (*time.Time, error) {
 	return &at, err
 }
 
-func numberField(r *http.Request, name string) (string, error) {
+// numberField reads a number that may be missing. The least is what its column can still tell from nothing.
+func numberField(r *http.Request, name, least string) (string, error) {
 	value := text(r, name)
 	if value == "" {
 		return "", nil
@@ -270,7 +270,7 @@ func numberField(r *http.Request, name string) (string, error) {
 	if _, err := shared.ParseAmountText(value); err != nil {
 		return "", err
 	}
-	if number := decimal(value); number.Cmp(decimal("0")) <= 0 || number.Cmp(decimal("0.0001")) < 0 || number.Cmp(decimal("999999")) > 0 {
+	if number := decimal(value); number.Cmp(decimal(least)) < 0 || number.Cmp(decimal("999999")) > 0 {
 		return "", missing("Angka ini terlalu kecil atau terlalu besar: "+shared.CleanText(value, 40), "This number is too small or too large: "+shared.CleanText(value, 40))
 	}
 	return value, nil
@@ -434,8 +434,8 @@ func (h *Pages) saveVehicle(w http.ResponseWriter, r *http.Request) {
 		v.Status = "AVAILABLE"
 	}
 	var errs [6]error
-	v.MaxWeight, errs[0] = numberField(r, "max_weight")
-	v.MaxVolume, errs[1] = numberField(r, "max_volume")
+	v.MaxWeight, errs[0] = numberField(r, "max_weight", "0.01")
+	v.MaxVolume, errs[1] = numberField(r, "max_volume", "0.0001")
 	v.Serviced, errs[2] = dayField(r, "serviced_on")
 	v.ServiceDue, errs[3] = dayField(r, "service_due")
 	v.InsuredTill, errs[4] = dayField(r, "insurance_expires")
@@ -618,7 +618,7 @@ func (h *Pages) saveTrip(w http.ResponseWriter, r *http.Request) {
 func (h *Pages) addStop(r *http.Request, by Actor, id int64, _ string) error {
 	stop := NewStop{Document: text(r, "document"), Pickup: text(r, "pickup") != "", Address: text(r, "address"), City: text(r, "city"), Contact: text(r, "contact_name"), Phone: text(r, "contact_phone"), Notes: text(r, "notes")}
 	due, err := timeField(r, "due")
-	weight, err2 := numberField(r, "weight")
+	weight, err2 := numberField(r, "weight", "0.0001")
 	if err := errors.Join(err, err2); err != nil {
 		return err
 	}
@@ -628,8 +628,8 @@ func (h *Pages) addStop(r *http.Request, by Actor, id int64, _ string) error {
 
 func (h *Pages) finish(r *http.Request, by Actor, id int64, seen string) error {
 	at, err := timeOr(r.PostFormValue("at"), time.Now())
-	distance, err2 := numberField(r, "distance")
-	fuel, err3 := numberField(r, "fuel")
+	distance, err2 := numberField(r, "distance", "0.01")
+	fuel, err3 := numberField(r, "fuel", "0.0001")
 	if err := errors.Join(err, err2, err3); err != nil {
 		return err
 	}
@@ -651,7 +651,7 @@ func (h *Pages) addCost(r *http.Request, by Actor, id int64, _ string) error {
 // ---------------------------------------------------------------- shipments
 
 func (h *Pages) shipments(w http.ResponseWriter, r *http.Request) {
-	statuses := []string{string(ShipmentStatusDraft), string(ShipmentStatusConfirmed), string(ShipmentStatusDispatched), string(ShipmentStatusInTransit), string(ShipmentStatusDelivered), string(ShipmentStatusCancelled)}
+	statuses := []string{"DRAFT", "CONFIRMED", "DISPATCHED", "IN_TRANSIT", "DELIVERED", "CANCELLED"}
 	f := filterOf(r, statuses...)
 	list, more, err := h.transport.Shipments(r.Context(), actorOf(r).CompanyID, f)
 	if err != nil {

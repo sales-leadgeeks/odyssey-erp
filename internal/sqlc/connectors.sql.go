@@ -145,45 +145,6 @@ func (q *Queries) CreateObjectMapping(ctx context.Context, arg CreateObjectMappi
 	return i, err
 }
 
-const createSyncRun = `-- name: CreateSyncRun :one
-INSERT INTO connector_sync_runs (
-    company_id, connection_id, sync_type, status, cursor_value
-) VALUES (
-    $1, $2, $3, $4, $5
-) RETURNING id, company_id, connection_id, sync_type, status, cursor_value, started_at, completed_at, error_message
-`
-
-type CreateSyncRunParams struct {
-	CompanyID    int64       `json:"company_id"`
-	ConnectionID int64       `json:"connection_id"`
-	SyncType     string      `json:"sync_type"`
-	Status       string      `json:"status"`
-	CursorValue  pgtype.Text `json:"cursor_value"`
-}
-
-func (q *Queries) CreateSyncRun(ctx context.Context, arg CreateSyncRunParams) (ConnectorSyncRun, error) {
-	row := q.db.QueryRow(ctx, createSyncRun,
-		arg.CompanyID,
-		arg.ConnectionID,
-		arg.SyncType,
-		arg.Status,
-		arg.CursorValue,
-	)
-	var i ConnectorSyncRun
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.ConnectionID,
-		&i.SyncType,
-		&i.Status,
-		&i.CursorValue,
-		&i.StartedAt,
-		&i.CompletedAt,
-		&i.ErrorMessage,
-	)
-	return i, err
-}
-
 const enqueueOutboxCommand = `-- name: EnqueueOutboxCommand :one
 INSERT INTO connector_outbox_commands (
     company_id, connection_id, command_type, correlation_id, payload
@@ -375,7 +336,7 @@ func (q *Queries) GetPendingOutboxCommands(ctx context.Context, limit int32) ([]
 }
 
 const getUnprocessedInboxEvents = `-- name: GetUnprocessedInboxEvents :many
-SELECT id, company_id, connection_id, provider_event_id, raw_payload, processed, created_at, processed_at FROM connector_inbox_events
+SELECT id, company_id, connection_id, provider_event_id, raw_payload, processed, created_at, processed_at, problem FROM connector_inbox_events
 WHERE company_id = $1 AND connection_id = $2 AND processed = false
 ORDER BY created_at ASC
 LIMIT $3
@@ -405,6 +366,7 @@ func (q *Queries) GetUnprocessedInboxEvents(ctx context.Context, arg GetUnproces
 			&i.Processed,
 			&i.CreatedAt,
 			&i.ProcessedAt,
+			&i.Problem,
 		); err != nil {
 			return nil, err
 		}
@@ -466,7 +428,7 @@ INSERT INTO connector_inbox_events (
     $1, $2, $3, $4
 ) ON CONFLICT (connection_id, provider_event_id) DO UPDATE
 SET provider_event_id = connector_inbox_events.provider_event_id
-RETURNING id, company_id, connection_id, provider_event_id, raw_payload, processed, created_at, processed_at
+RETURNING id, company_id, connection_id, provider_event_id, raw_payload, processed, created_at, processed_at, problem
 `
 
 type InsertInboxEventParams struct {
@@ -493,6 +455,7 @@ func (q *Queries) InsertInboxEvent(ctx context.Context, arg InsertInboxEventPara
 		&i.Processed,
 		&i.CreatedAt,
 		&i.ProcessedAt,
+		&i.Problem,
 	)
 	return i, err
 }
@@ -537,6 +500,21 @@ func (q *Queries) ListConnections(ctx context.Context, companyID int64) ([]Conne
 		return nil, err
 	}
 	return items, nil
+}
+
+const noteWebhookRefusal = `-- name: NoteWebhookRefusal :exec
+UPDATE connector_inbox_events SET problem = $1 WHERE id = $2 AND company_id = $3 AND NOT processed
+`
+
+type NoteWebhookRefusalParams struct {
+	Problem   string `json:"problem"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) NoteWebhookRefusal(ctx context.Context, arg NoteWebhookRefusalParams) error {
+	_, err := q.db.Exec(ctx, noteWebhookRefusal, arg.Problem, arg.ID, arg.CompanyID)
+	return err
 }
 
 const updateConnectionStatus = `-- name: UpdateConnectionStatus :one

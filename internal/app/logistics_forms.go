@@ -39,11 +39,7 @@ func (p RouterParams) names(ctx context.Context, sql string, companyID int64) ma
 	return names
 }
 
-const (
-	carrierNames    = `SELECT id,carrier_name FROM carriers WHERE company_id=$1 ORDER BY carrier_name`
-	loadNumbers     = `SELECT id,load_number FROM loads WHERE company_id=$1`
-	shipmentNumbers = `SELECT id,shipment_number FROM shipments WHERE company_id=$1`
-)
+const carrierNames = `SELECT id,carrier_name FROM carriers WHERE company_id=$1 ORDER BY carrier_name`
 
 func named(names map[int64]string, id *int64) string {
 	if id == nil {
@@ -67,25 +63,10 @@ func (p RouterParams) rateCardRows(ctx context.Context, companyID int64, cards [
 	return rows
 }
 
-// chargeRow is a freight charge with the names of what it is for.
-type chargeRow struct {
-	*freight.FreightCharge
-	Carrier, Shipment, Load string
-}
-
-func (p RouterParams) chargeRows(ctx context.Context, companyID int64, charges []*freight.FreightCharge) []chargeRow {
-	carriers, shipments, loads := p.names(ctx, carrierNames, companyID), p.names(ctx, shipmentNumbers, companyID), p.names(ctx, loadNumbers, companyID)
-	rows := make([]chargeRow, len(charges))
-	for i, charge := range charges {
-		rows[i] = chargeRow{charge, named(carriers, charge.CarrierID), named(shipments, charge.ShipmentID), named(loads, charge.LoadID)}
-	}
-	return rows
-}
-
 func (p RouterParams) renderRateCardForm(w http.ResponseWriter, r *http.Request, token, message string, status int) {
 	id, _ := shared.IdentityFromContext(r.Context())
 	err := p.Templates.RenderStatus(w, "pages/logistics/new_rate_card.html", view.TemplateData{
-		Title: "New Rate Card", CurrentPath: "/logistics/rate-cards", CSRFToken: token,
+		Title: "Tarif baru / New rate card", CurrentPath: "/logistics/rate-cards", CSRFToken: token,
 		Data: map[string]any{"Carriers": p.names(r.Context(), carrierNames, id.CompanyID), "ServiceLevels": rateCardServiceLevels, "Error": message, "Form": r.Form, "Today": time.Now().Format("2006-01-02")},
 	}, status)
 	if err != nil {
@@ -145,7 +126,7 @@ func rateCardInput(r *http.Request) (freight.CreateRateCardInput, error) {
 		return &m
 	}
 	base := amount("base_rate", 2)
-	in.PerKgRate, in.PerCbmRate = amount("per_kg_rate", 2), amount("per_cbm_rate", 2)
+	in.PerKgRate, in.PerCbmRate, in.MinimumCharge = amount("per_kg_rate", 2), amount("per_cbm_rate", 2), amount("minimum_charge", 2)
 	in.MinWeightKg, in.MaxWeightKg = amount("min_weight_kg", 4), amount("max_weight_kg", 4)
 	var err error
 	if in.EffectiveDate, err = time.Parse("2006-01-02", text("effective_date")); err != nil {

@@ -2,154 +2,56 @@ package app
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/delivery/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/distribution"
-	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
-	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-// logisticsDistributionGateway adapts the logistics service to the narrow
-// distribution port. The distribution package never sees logistics' SQLC
-// models or repository types.
-type logisticsDistributionGateway struct {
-	service *logistics.Service
-}
+// LoadDeliveries lets loads send, complete and take back delivery orders through the module that owns them.
+type LoadDeliveries struct{ Orders *orders.Service }
 
-// NewDistributionHandler wires distribution to the application-owned
-// logistics and inventory services. The adapter is kept in app so neither
-// domain package needs to import the other.
-func NewDistributionHandler(db *pgxpool.Pool, logisticsService *logistics.Service, inventoryService *inventory.Service) *distribution.Handler {
-	service := distribution.NewServiceWithDependencies(distribution.NewRepository(db), distribution.Dependencies{
-		Shipments: logisticsDistributionGateway{service: logisticsService},
-		Inventory: inventoryDistributionGateway{service: inventoryService},
-		Join: func(tx pgx.Tx) (distribution.ShipmentGateway, distribution.InventoryGateway, func(context.Context)) {
-			stock := inventoryDistributionGateway{service: inventoryService, tx: tx, posted: new([]inventory.AdjustmentInput)}
-			return logisticsDistributionGateway{service: logistics.InTx(tx)}, stock, stock.committed
-		},
-	})
-	return distribution.NewHandler(service)
-}
-
-func (g logisticsDistributionGateway) CreateShipment(ctx context.Context, input distribution.ShipmentCreateInput) (int64, error) {
-	shipment, err := g.service.CreateShipment(ctx, logistics.CreateShipmentInput{
-		CompanyID:              input.CompanyID,
-		ShipmentNumber:         input.ShipmentNumber,
-		ShipmentType:           logistics.ShipmentType(input.ShipmentType),
-		OriginWarehouseID:      input.OriginWarehouseID,
-		DestinationWarehouseID: input.DestinationWarehouseID,
-		DestinationAddress:     input.DestinationAddress,
-		DestinationCity:        input.DestinationCity,
-		DestinationCountry:     input.DestinationCountry,
-		PlannedDispatchAt:      input.PlannedDispatchAt,
-		PlannedDeliveryAt:      input.PlannedDeliveryAt,
-		CreatedBy:              input.CreatedBy,
-	})
-	if err != nil {
-		return 0, err
-	}
-	return shipment.ID, nil
-}
-
-func (g logisticsDistributionGateway) AddShipmentLine(ctx context.Context, input distribution.ShipmentLineInput) error {
-	_, err := g.service.AddItemToShipment(ctx, logistics.AddShipmentLineInput{
-		CompanyID:  input.CompanyID,
-		ShipmentID: input.ShipmentID,
-		ProductID:  input.ProductID,
-		Quantity:   input.Quantity,
-		WeightKg:   input.WeightKg,
-		VolumeCbm:  input.VolumeCbm,
-	})
-	return err
-}
-
-var carrierServices = []logistics.CarrierServiceType{logistics.CarrierServiceStandard, logistics.CarrierServiceExpress, logistics.CarrierServiceOvernight, logistics.CarrierServiceEconomy}
-
-func (g logisticsDistributionGateway) DispatchShipment(ctx context.Context, companyID, shipmentID int64, vehicleID, driverID, carrierID *int64, carrierService *string) error {
-	shipment, err := g.service.GetShipment(ctx, companyID, shipmentID)
-	if err != nil {
-		return err
-	}
-	if shipment.Status != logistics.ShipmentStatusDraft && shipment.Status != logistics.ShipmentStatusConfirmed {
-		return &distribution.Refusal{Kind: shared.ErrConflict, Text: fmt.Sprintf("Shipment %s is %s and cannot be dispatched", shipment.ShipmentNumber, shipment.Status)}
-	}
-	var serviceType *logistics.CarrierServiceType
-	if carrierService != nil {
-		value := logistics.CarrierServiceType(*carrierService)
-		if !slices.Contains(carrierServices, value) {
-			return &distribution.Refusal{Kind: shared.ErrInvalidInput, Text: fmt.Sprintf("The service of the carrier is one of %v", carrierServices)}
+// Ship sends the goods of a delivery order, and says who brings them.
+func (d LoadDeliveries) Ship(ctx context.Context, tx pgx.Tx, by distribution.Actor, id int64, vehicle, driver, tracking string) error {
+	said := func(text string) *string {
+		if text == "" {
+			return nil
 		}
-		serviceType = &value
+		return &text
 	}
-	return g.service.DispatchShipment(ctx, companyID, shipmentID, vehicleID, driverID, carrierID, serviceType)
-}
-
-func (g logisticsDistributionGateway) MarkShipmentInTransit(ctx context.Context, companyID, shipmentID int64) error {
-	return g.service.MarkShipmentInTransit(ctx, companyID, shipmentID)
-}
-
-func (g logisticsDistributionGateway) MarkShipmentDelivered(ctx context.Context, companyID, shipmentID int64, deliveredAt time.Time) error {
-	return g.service.MarkShipmentDelivered(ctx, companyID, shipmentID, deliveredAt)
-}
-
-func (g logisticsDistributionGateway) VehicleType(ctx context.Context, companyID, vehicleID int64) (string, error) {
-	return g.service.VehicleType(ctx, companyID, vehicleID)
-}
-
-// inventoryDistributionGateway posts stock, in a transaction of distribution when it has
-// one.
-type inventoryDistributionGateway struct {
-	service *inventory.Service
-	tx      pgx.Tx
-	posted  *[]inventory.AdjustmentInput
-}
-
-func (g inventoryDistributionGateway) PostAdjustments(ctx context.Context, inputs []distribution.InventoryAdjustmentInput) error {
-	adjustments := make([]inventory.AdjustmentInput, 0, len(inputs))
-	for _, input := range inputs {
-		adjustments = append(adjustments, distributionAdjustment(input))
-	}
-	var err error
-	if g.tx == nil {
-		_, err = g.service.PostAdjustments(ctx, adjustments)
-	} else if _, err = g.service.PostAdjustmentsTx(ctx, g.tx, adjustments); err == nil {
-		*g.posted = append(*g.posted, adjustments...)
-	}
-	var hold *inventory.QualityHoldError
-	switch {
-	case errors.As(err, &hold): // answered as by the tills and the warehouse
-		return &distribution.Refusal{Kind: shared.ErrConflict, Text: "quality hold", Details: map[string]any{"hold_id": hold.HoldID, "reason": hold.Reason}}
-	case errors.Is(err, inventory.ErrNegativeStock):
-		return &distribution.Refusal{Kind: shared.ErrConflict, Text: "There is not enough stock of the goods on the load"}
-	case errors.Is(err, accountingshared.ErrInvalidPeriod), errors.Is(err, accountingshared.ErrPeriodLocked):
-		return &distribution.Refusal{Kind: shared.ErrConflict, Text: shared.UserSafeMessage(err)}
-	}
+	request := orders.MarkInTransitRequest{VehicleNumber: said(vehicle), DriverName: said(driver), TrackingNumber: said(tracking), UpdatedBy: by.UserID}
+	_, err := d.Orders.In(tx).MarkInTransit(ctx, id, by.CompanyID, request)
 	return err
 }
 
-// committed records in the trail what the transaction has posted.
-func (g inventoryDistributionGateway) committed(ctx context.Context) {
-	for _, input := range *g.posted {
-		g.service.RecordAdjustmentAudit(ctx, input)
-	}
+// Complete says when a delivery arrived.
+func (d LoadDeliveries) Complete(ctx context.Context, tx pgx.Tx, by distribution.Actor, id int64, at time.Time) error {
+	_, err := d.Orders.In(tx).MarkDelivered(ctx, id, by.CompanyID, orders.MarkDeliveredRequest{DeliveredAt: at, UpdatedBy: by.UserID})
+	return err
 }
 
-func distributionAdjustment(input distribution.InventoryAdjustmentInput) inventory.AdjustmentInput {
-	return inventory.AdjustmentInput{
-		Code:        input.Code,
-		WarehouseID: input.WarehouseID,
-		ProductID:   input.ProductID,
-		Qty:         input.Quantity,
-		Note:        input.Note,
-		ActorID:     input.ActorID,
-		RefModule:   input.RefModule,
-		RefID:       input.RefID,
-	}
+// ComeBack lets a delivery that did not get there wait again.
+func (d LoadDeliveries) ComeBack(ctx context.Context, tx pgx.Tx, by distribution.Actor, id int64, reason string) error {
+	return d.Orders.In(tx).ComeBack(ctx, id, by.CompanyID, reason)
+}
+
+// LoadTrips lets loads go with the trips of logistics.
+type LoadTrips struct{ Transport *logistics.Transport }
+
+// PutOn lets a planned trip carry a load.
+func (t LoadTrips) PutOn(ctx context.Context, by distribution.Actor, trip int64, load string) error {
+	return t.Transport.AddStop(ctx, logistics.Actor(by), trip, logistics.NewStop{Document: "LOAD " + load})
+}
+
+// TakeOff takes a load off the trips that have not left.
+func (t LoadTrips) TakeOff(ctx context.Context, tx pgx.Tx, by distribution.Actor, load int64) error {
+	return t.Transport.TakeOffLoad(ctx, tx, logistics.Actor(by), load)
+}
+
+// EndShipments ends the shipments of a load of an earlier release.
+func (t LoadTrips) EndShipments(ctx context.Context, tx pgx.Tx, by distribution.Actor, load int64, arrived bool) error {
+	return t.Transport.EndShipments(ctx, tx, logistics.Actor(by), load, arrived)
 }

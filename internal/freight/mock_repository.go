@@ -10,14 +10,12 @@ type MockRepository struct {
 	RateCards   map[int64]*RateCard
 	Surcharges  map[int64]*RateSurcharge
 	Charges     map[int64]*FreightCharge
-	LandedCosts map[int64]*LandedCost
 	CostCenters map[int64]*CostCenter
 	AuditLogs   map[int64][]*FreightAuditLog
 
 	nextRateCardID   int64
 	nextSurchargeID  int64
 	nextChargeID     int64
-	nextLandedCostID int64
 	nextCostCenterID int64
 }
 
@@ -26,13 +24,11 @@ func NewMockRepository() *MockRepository {
 		RateCards:        make(map[int64]*RateCard),
 		Surcharges:       make(map[int64]*RateSurcharge),
 		Charges:          make(map[int64]*FreightCharge),
-		LandedCosts:      make(map[int64]*LandedCost),
 		CostCenters:      make(map[int64]*CostCenter),
 		AuditLogs:        make(map[int64][]*FreightAuditLog),
 		nextRateCardID:   1,
 		nextSurchargeID:  1,
 		nextChargeID:     1,
-		nextLandedCostID: 1,
 		nextCostCenterID: 1,
 	}
 }
@@ -81,10 +77,6 @@ func (m *MockRepository) ListRateCards(ctx context.Context, companyID int64, fil
 
 func (m *MockRepository) UpdateRateCard(ctx context.Context, companyID, rateCardID int64, updates RateCardUpdate) (*RateCard, error) {
 	return nil, nil
-}
-
-func (m *MockRepository) DeactivateRateCard(ctx context.Context, companyID, rateCardID int64) error {
-	return nil
 }
 
 func (m *MockRepository) GetApplicableRateCard(ctx context.Context, companyID int64, lookup RateLookup) (*RateCard, error) {
@@ -158,57 +150,6 @@ func (m *MockRepository) ListFreightCharges(ctx context.Context, companyID int64
 	return list, nil
 }
 
-func (m *MockRepository) UpdateFreightCharge(ctx context.Context, companyID, chargeID int64, updates FreightChargeUpdate) (*FreightCharge, error) {
-	c, err := m.GetFreightCharge(ctx, companyID, chargeID)
-	if err != nil {
-		return nil, err
-	}
-	if updates.Status != nil {
-		c.Status = *updates.Status
-	}
-	if updates.InvoiceNumber != nil {
-		c.InvoiceNumber = updates.InvoiceNumber
-	}
-	if updates.InvoiceDate != nil {
-		c.InvoiceDate = updates.InvoiceDate
-	}
-	if updates.GLPostingID != nil {
-		c.GLPostingID = updates.GLPostingID
-	}
-	if updates.Notes != nil {
-		c.Notes = updates.Notes
-	}
-	return c, nil
-}
-
-func (m *MockRepository) UpdateFreightChargeStatus(ctx context.Context, companyID, chargeID int64, status FreightChargeStatus) error {
-	c, err := m.GetFreightCharge(ctx, companyID, chargeID)
-	if err != nil {
-		return err
-	}
-	c.Status = status
-	return nil
-}
-
-func (m *MockRepository) CreateLandedCost(ctx context.Context, cost *LandedCost) (*LandedCost, error) {
-	cost.ID = m.nextLandedCostID
-	m.LandedCosts[cost.ID] = cost
-	m.nextLandedCostID++
-	return cost, nil
-}
-
-func (m *MockRepository) GetLandedCost(ctx context.Context, companyID, costID int64) (*LandedCost, error) {
-	return nil, nil
-}
-
-func (m *MockRepository) ListLandedCosts(ctx context.Context, companyID int64, filter LandedCostFilter) ([]*LandedCost, error) {
-	return nil, nil
-}
-
-func (m *MockRepository) GetLandedCostByShipment(ctx context.Context, companyID, shipmentID int64) (*LandedCost, error) {
-	return nil, nil
-}
-
 func (m *MockRepository) CreateCostCenter(ctx context.Context, companyID int64, input CreateCostCenterInput) (*CostCenter, error) {
 	cc := &CostCenter{
 		ID:             m.nextCostCenterID,
@@ -260,4 +201,9 @@ func (m *MockRepository) CreateAuditLog(ctx context.Context, log *FreightAuditLo
 
 func (m *MockRepository) ListAuditLogs(ctx context.Context, companyID, freightChargeID int64) ([]*FreightAuditLog, error) {
 	return m.AuditLogs[freightChargeID], nil
+}
+
+func (m *MockRepository) UseRateCard(_ context.Context, _, rateCardID int64, active bool) error {
+	m.RateCards[rateCardID].IsActive = active
+	return nil
 }

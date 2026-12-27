@@ -55,6 +55,30 @@ func TestLoadConfigRefusesProxiesItCannotRead(t *testing.T) {
 	}
 }
 
+// TestLoadConfigRefusesTextsWithoutLimits: the languages end up in the arguments of a program.
+func TestLoadConfigRefusesTextsWithoutLimits(t *testing.T) {
+	t.Setenv("SESSION_SECRET", "session")
+	t.Setenv("CSRF_SECRET", "csrf")
+	t.Setenv("RELEASE_PROFILE", "full")
+	cfg, err := LoadConfig()
+	if err != nil || !cfg.DocumentText || cfg.DocumentTextLanguages != "ind+eng" || cfg.DocumentTextAtOnce != 1 {
+		t.Fatalf("cfg=%+v err=%v", cfg, err)
+	}
+	for name, values := range map[string][]string{
+		"DOCUMENT_TEXT_LANGUAGES": {"", "-c tessedit_write_images=1", "ind eng", "../eng"}, "DOCUMENT_TEXT_TIMEOUT": {"0s", "1h"},
+		"DOCUMENT_TEXT_MAX_PAGES": {"0", "100000"}, "DOCUMENT_TEXT_MAX_MB": {"0", "-1"}, "DOCUMENT_TEXT_MEMORY_MB": {"0", "64"}, "DOCUMENT_TEXT_AT_ONCE": {"0", "100"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, value := range values {
+				t.Setenv(name, value)
+				if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), name) {
+					t.Errorf("%q: %v", value, err)
+				}
+			}
+		})
+	}
+}
+
 func TestLoadConfigAcceptsCoreProfile(t *testing.T) {
 	t.Setenv("APP_ENV", "staging")
 	t.Setenv("SESSION_SECRET", "test-session-secret")

@@ -29,7 +29,7 @@ var Postings = []Posting{
 	{"AR", "ar.invoice.tax", "Penjualan / Sales", "PPN keluaran / Output tax", taxes},
 	{"AR", "ar.payment.cash", "Penjualan / Sales", "Kas atau bank penerimaan / Cash or bank received", money},
 	{"AR", "ar.payment.ar", "Penjualan / Sales", "Piutang yang dilunasi / Receivables settled", receivable},
-	{"AR", "ar.return.cogs", "Penjualan / Sales", "Harga pokok barang retur / Cost of returned goods", expense},
+	{"AR", "ar.return.cogs", "Penjualan / Sales", "Harga pokok penjualan, juga dari barang yang diretur; kosong = selisih kurang persediaan / Cost of goods sold, and of those that come back; empty = loss of stock", expense},
 	{"POS", "pos.cash", "Penjualan / Sales", "Kas kasir / Till", money},
 	{"POS", "pos.card", "Penjualan / Sales", "Uang kartu dari kasir, dalam perjalanan ke bank; kosong = kas kasir / Card money of the till on its way to the bank; empty = till", money},
 	{"POS", "pos.transfer", "Penjualan / Sales", "Uang QRIS dan transfer dari kasir, dalam perjalanan ke bank; kosong = kas kasir / QRIS and transfers of the till on their way to the bank; empty = till", money},
@@ -51,6 +51,11 @@ var Postings = []Posting{
 	{"AP", "ap.debit_note.ap", "Pembelian / Purchasing", "Utang pada nota debit / Payables on a debit note", payable},
 	{"AP", "ap.debit_note.expense", "Pembelian / Purchasing", "Beban pada nota debit / Expense on a debit note", expense},
 	{"AP", "ap.debit_note.inventory", "Pembelian / Purchasing", "Persediaan pada nota debit / Stock on a debit note", stock},
+
+	{"FREIGHT", "freight.accrued", "Biaya pengiriman / Freight", "Biaya pengiriman belum ditagih; kosong = tidak dibukukan / Freight not billed yet; empty = nothing is posted", payable},
+	{"FREIGHT", "freight.difference", "Biaya pengiriman / Freight", "Bagian barang yang sudah keluar, dan selisih tagihan / Share of goods that are gone, and differences of bills", expense},
+	{"FREIGHT", "freight.expense", "Biaya pengiriman / Freight", "Biaya pengiriman ke pelanggan / Freight to customers", expense},
+	{"FREIGHT", "freight.own", "Biaya pengiriman / Freight", "Biaya perjalanan sendiri, dikurangi saat menjadi harga pokok / Costs of own trips, less what becomes part of the cost of goods", expense},
 
 	{"INVENTORY", "inventory.adjustment.inventory", "Persediaan / Stock", "Persediaan / Stock", stock},
 	{"INVENTORY", "inventory.adjustment.gain", "Persediaan / Stock", "Selisih lebih / Gain", gain},

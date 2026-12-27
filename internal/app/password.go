@@ -35,6 +35,10 @@ func (p RouterParams) changePassword(w http.ResponseWriter, r *http.Request) {
 		done("error", "Password baru 8 sampai 72 karakter, dan konfirmasi harus sama / The new password has 8 to 72 characters, and the confirmation has to be the same")
 		return
 	}
+	if signin.Published(password) {
+		done("error", signin.PublishedText)
+		return
+	}
 	if password == r.PostFormValue("current_password") {
 		done("error", "Password baru harus berbeda dari password saat ini / The new password has to differ from the current one")
 		return

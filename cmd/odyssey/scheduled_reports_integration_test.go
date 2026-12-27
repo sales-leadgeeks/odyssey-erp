@@ -209,7 +209,7 @@ func TestAScheduledReportReachesPeople(t *testing.T) {
 		got := post.to(w.email(name))
 		require.Len(t, got, 1, name)
 		require.Equal(t, "Laporan / Report: Penjualan / Sales", got[0].Subject)
-		require.Contains(t, got[0].Body, `href="https://erp.example.test/reports/runs/`+run+`"`)
+		require.Contains(t, got[0].Body, fmt.Sprintf(`href="https://erp.example.test/reports/runs/%s?company=%d"`, run, w.company))
 		require.Equal(t, "sales-2026-03-31.xlsx", got[0].Attachment.Filename)
 		book, err := excelize.OpenReader(bytes.NewReader(got[0].Attachment.Data))
 		require.NoError(t, err)

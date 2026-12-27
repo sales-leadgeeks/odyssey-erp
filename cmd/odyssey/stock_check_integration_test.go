@@ -59,6 +59,7 @@ func TestStockThatDoesNotAgreeIsFound(t *testing.T) {
 	f.exec(`UPDATE inventory_balances SET qty=11 WHERE warehouse_id=$1 AND product_id=$2`, warehouse, product)
 	f.exec(`INSERT INTO inventory_lots(product_id,warehouse_id,lot_number,qty_on_hand) VALUES($1,$2,'L',12)`, product, warehouse)
 	require.Equal(t, "MOVEMENTS 11 8; LOTS 11 12", found())
+	f.exec(`UPDATE products SET name='Baut / Bolt',sku='Baut / Bolt'||$2 WHERE id=$1`, product, f.suffix)
 	var notices noticed
 	keys := func() int {
 		_, err := inventory.TellAboutDifferences(t.Context(), f.pool, &notices)
@@ -70,7 +71,7 @@ func TestStockThatDoesNotAgreeIsFound(t *testing.T) {
 				continue
 			}
 			require.Equal(t, keeper, notice.RecipientID, "nobody else")
-			require.Contains(t, notice.Body, "Bolt"+f.suffix)
+			require.Contains(t, notice.Body, "Baut/Bolt", "a page shows one side of a text in two languages")
 			different[notice.DedupeKey] = true
 		}
 		return len(different)

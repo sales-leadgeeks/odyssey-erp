@@ -42,6 +42,7 @@ type AdminHandler struct {
 	// operations are nil in tests of the list.
 	operations *Operations
 	rules      SignInRules
+	shops      ShopSettings
 }
 
 func NewAdminHandler(service *Service, logger *slog.Logger, templates *view.Engine, csrf *shared.CSRFManager, rbacMiddleware rbac.Middleware) *AdminHandler {
@@ -146,13 +147,15 @@ func (h *AdminHandler) catalogViews(connections []Connection) []CatalogView {
 
 // canManage reports whether the current user may create or toggle
 // connections (org.edit). Lookup failures render the page read-only.
-func (h *AdminHandler) canManage(r *http.Request) bool {
+func (h *AdminHandler) canManage(r *http.Request) bool { return h.holds(r, shared.PermOrgEdit) }
+
+func (h *AdminHandler) holds(r *http.Request, permission string) bool {
 	perms, err := h.rbac.Granted(r)
 	if err != nil {
 		return false
 	}
 	for _, perm := range perms {
-		if strings.EqualFold(strings.TrimSpace(perm), shared.PermOrgEdit) {
+		if strings.EqualFold(strings.TrimSpace(perm), permission) {
 			return true
 		}
 	}

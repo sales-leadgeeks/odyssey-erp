@@ -11,6 +11,8 @@ type ProductForm struct {
 	MinStock            float64 `json:"min_stock"`
 	ReorderTarget       float64 `json:"reorder_target"`
 	PreferredSupplierID int64   `json:"preferred_supplier_id"`
+	WeightKg            float64 `json:"weight_kg"`
+	VolumeCbm           float64 `json:"volume_cbm"`
 	TrackBatch          bool    `json:"track_batch"`
 	TrackSerial         bool    `json:"track_serial"`
 	TaxID               int64   `json:"tax_id"`

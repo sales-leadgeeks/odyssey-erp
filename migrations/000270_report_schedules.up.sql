@@ -5,8 +5,6 @@ ALTER TABLE report_settings
     ADD COLUMN names_leave BOOLEAN NOT NULL DEFAULT FALSE, -- files that name people are attached to emails and put in connected storage
     ADD COLUMN keep_files_days INTEGER NOT NULL DEFAULT 30 CHECK (keep_files_days BETWEEN 1 AND 366);
 
-ALTER TABLE connector_connections ADD CONSTRAINT connector_connections_id_company_key UNIQUE (id, company_id);
-
 CREATE TABLE saved_report_schedules (
     id BIGSERIAL PRIMARY KEY,
     company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,

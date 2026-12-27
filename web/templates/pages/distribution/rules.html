@@ -1,0 +1,44 @@
+{{ define "pages/distribution/rules.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $f := .Data.Form }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Apa yang diminta sebuah gudang dari muatan yang berangkat dari sana. Halaman muatan menunjukkan setiap aturan yang berlaku dan apa katanya. / What a warehouse asks of the loads that leave it. The page of a load shows every rule that counts and what it says.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/distribution/loads">Muatan / Loads</a></div>
+    </header>
+    <div class="page-content">
+        {{ if $d.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ $d.Problem }}</div>{{ end }}
+        <section class="card p-4 mb-6">
+            <div class="table-wrap"><table class="table">
+                <caption class="sr-only">Aturan / Rules</caption>
+                <thead><tr><th scope="col">Gudang / Warehouse</th><th scope="col">Nama / Name</th><th scope="col">Minta / Asks</th><th scope="col">Jika dilanggar / If broken</th><th scope="col">Dibuat oleh / Made by</th><th scope="col">Berlaku / Counts</th></tr></thead>
+                <tbody>{{ range $d.Rules }}<tr>
+                    <td data-verbatim>{{ .Warehouse }}</td><td data-verbatim>{{ .Name }}</td><td>{{ .Asks }}{{ if .Expression }}<br><small><code data-verbatim>{{ .Expression }}</code></small>{{ end }}</td>
+                    <td>{{ if eq .Effect "BLOCK" }}Muatan tidak dapat berangkat / The load cannot leave{{ else }}Hanya peringatan / Only a warning{{ end }}</td><td><span data-verbatim>{{ .Creator }}</span><br><small class="text-muted">{{ formatDate .CreatedAt }}</small></td>
+                    <td>{{ if .Active }}<span class="badge badge--success">Ya / Yes</span>{{ else }}<span class="badge badge--neutral">Tidak / No</span>{{ end }}{{ if $d.Can.Manage }}<form method="post" action="/distribution/planning/rules/{{ .ID }}/active" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="active" value="{{ not .Active }}"><button type="submit" class="btn btn--ghost btn--sm">{{ if .Active }}Matikan / Switch off{{ else }}Nyalakan / Switch on{{ end }}</button></form>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada aturan. / There are no rules yet.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if $d.Can.Manage }}
+        <section class="card p-4" aria-labelledby="new">
+            <h2 class="card__title" id="new">Aturan baru / New rule</h2>
+            <p class="mt-4">Aturan langsung berlaku, juga untuk muatan yang sedang disiapkan. Untuk mengubahnya, matikan dan buat yang baru. / A rule counts at once, also for loads that are being prepared. To change it, switch it off and make a new one.</p>
+            <form method="post" action="/distribution/planning/rules"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">
+                <div class="form-grid mt-4">
+                    <div class="form-group"><label class="form-label" for="warehouse_id">Gudang / Warehouse</label><select class="form-select" id="warehouse_id" name="warehouse_id" required><option value="">—</option>{{ range $d.Warehouses }}<option value="{{ .ID }}"{{ if eq (print .ID) ($f.Get "warehouse_id") }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" required maxlength="200" value="{{ $f.Get "name" }}"></div>
+                    <div class="form-group"><label class="form-label" for="kind">Tentang / About</label><select class="form-select" id="kind" name="kind">{{ range $d.Kinds }}<option data-bilingual value="{{ . }}"{{ if eq . ($f.Get "kind") }} selected{{ end }}>{{ if eq . "WEIGHT" }}Berat paling banyak (kg) / Weight at most (kg){{ else if eq . "VOLUME" }}Volume paling banyak (m³) / Volume at most (m³){{ else if eq . "ITEMS" }}Jumlah barang paling banyak / Quantity at most{{ else if eq . "TIME_WINDOW" }}Jam berangkat / Hours of departure{{ else if eq . "VEHICLE_TYPE" }}Jenis kendaraan sendiri / Type of the own vehicle{{ end }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="limit">Batas (berat, volume, jumlah) / Limit (weight, volume, quantity)</label><input class="form-input" id="limit" name="limit" inputmode="decimal" value="{{ $f.Get "limit" }}"></div>
+                    <div class="form-group"><label class="form-label" for="from">Berangkat dari jam / Leaves from</label><input class="form-input" type="time" id="from" name="from" value="{{ $f.Get "from" }}"></div>
+                    <div class="form-group"><label class="form-label" for="until">Sampai jam / Until</label><input class="form-input" type="time" id="until" name="until" value="{{ $f.Get "until" }}"></div>
+                    <div class="form-group"><label class="form-label" for="vehicle_type">Jenis kendaraan / Type of vehicle</label><select class="form-select" id="vehicle_type" name="vehicle_type"><option value="">—</option>{{ range $d.Vehicles }}<option data-bilingual value="{{ . }}"{{ if eq . ($f.Get "vehicle_type") }} selected{{ end }}>{{ template "partials/logistics/word.html" . }}</option>{{ end }}</select></div>
+                    <div class="form-group"><label class="form-label" for="effect">Jika dilanggar / If broken</label><select class="form-select" id="effect" name="effect"><option data-bilingual value="BLOCK"{{ if ne ($f.Get "effect") "WARN" }} selected{{ end }}>Muatan tidak dapat berangkat / The load cannot leave</option><option data-bilingual value="WARN"{{ if eq ($f.Get "effect") "WARN" }} selected{{ end }}>Hanya peringatan / Only a warning</option></select></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Buat aturan / Make the rule</button>
+            </form>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

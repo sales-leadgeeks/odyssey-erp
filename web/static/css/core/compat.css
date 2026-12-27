@@ -104,6 +104,7 @@
 .capitalize { text-transform: capitalize; }
 .text-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .whitespace-pre-wrap { white-space: pre-wrap; }
+.document-text, .document-found { overflow-wrap: anywhere; }
 .tabular-nums { font-variant-numeric: var(--numeric); }
 .tracking-wider { letter-spacing: 0.05em; }
 .text-md { font-size: var(--text-md); }

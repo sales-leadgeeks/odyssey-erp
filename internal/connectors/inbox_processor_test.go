@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -177,3 +178,27 @@ func inboxCallback(orderID, status, transactionID, grossAmount string, occurredA
 }
 
 var _ connectors.InboxRepository = (*paymentInboxFake)(nil)
+
+// TestStorable: what the database does not take is left out, and everything else stays as it was.
+func TestStorable(t *testing.T) {
+	for payload, want := range map[string]string{
+		`{"a": "x", "n": 820982911946154508}`:                                `{"a": "x", "n": 820982911946154508}`,
+		`{"a":"x\u0000y","\u0000b":[{"c":"\u0000"}],"n":820982911946154508}`: `{"a":"xy","b":[{"c":""}],"n":820982911946154508}`,
+		`{"a":"\\u0000 stays"}`:                                              `{"a":"\\u0000 stays"}`,
+		`{"a":"\ud83d\ude00 \ud83d"}`:                                        `{"a":"\ud83d\ude00 \ufffd"}`,
+		`\u0000 is no JSON`:                                                  `\u0000 is no JSON`,
+	} {
+		got := connectors.Storable([]byte(payload))
+		if string(got) != want && !reflect.DeepEqual(exactly(got), exactly([]byte(want))) {
+			t.Errorf("%s became %s", payload, got)
+		}
+	}
+}
+
+// exactly reads JSON with its numbers as they are written.
+func exactly(text []byte) (value any) {
+	d := json.NewDecoder(bytes.NewReader(text))
+	d.UseNumber()
+	_ = d.Decode(&value)
+	return value
+}

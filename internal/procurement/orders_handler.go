@@ -433,7 +433,7 @@ func (h *Handler) showOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	contracts, actor := h.aboutContracts(r.Context(), currentCompany(r), doc.ID), currentUser(r)
 	h.render(w, r, "pages/procurement/po_detail.html", map[string]any{"Order": doc, "Contracts": contracts, "Accepts": h.may(r, "procurement.variance.approve"), "Mine": slices.Contains(contracts.Wrote, actor),
-		"SeesContracts": h.may(r, shared.PermProcurementContractView), "SeesRequests": h.may(r, shared.PermProcurementRFQView), "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service}, http.StatusOK)
+		"SeesContracts": h.may(r, shared.PermProcurementContractView), "SeesRequests": h.may(r, shared.PermProcurementRFQView), "Edits": h.may(r, "procurement.edit"), "Bills": h.may(r, "finance.ap.create"), "Arrives": len(still) > 0 && !doc.Service && h.may(r, h.receives())}, http.StatusOK)
 }
 
 func (h *Handler) editOrder(w http.ResponseWriter, r *http.Request) {
@@ -536,9 +536,12 @@ func (h *Handler) newReceipt(w http.ResponseWriter, r *http.Request) {
 	h.receiptForm(w, r, companyID, order, f, nil)
 }
 
+// setsCosts says whether somebody may say what received goods cost. Whoever only receives them does not see it either.
+func (h *Handler) setsCosts(r *http.Request) bool { return h.may(r, shared.PermProcurementEdit) }
+
 func (h *Handler) receiptForm(w http.ResponseWriter, r *http.Request, companyID, order int64, f form, problem error) {
 	f.template = "pages/procurement/grn_form.html"
-	f.extra = map[string]any{}
+	f.extra = map[string]any{"Costs": h.setsCosts(r), "Receives": h.may(r, h.receives()), "Right": h.receives()}
 	if h.documentsOf != nil {
 		open, err := h.documentsOf.OpenOrders(r.Context(), companyID)
 		if err != nil {
@@ -581,6 +584,11 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lines := choices.Lines(r.PostForm, "unit_cost")
+	if !h.setsCosts(r) { // the price of the order counts
+		for i := range lines {
+			lines[i].Price = ""
+		}
+	}
 	order := number(r.PostFormValue("po_id"))
 	grn, err := func() (GoodsReceipt, error) {
 		values, err := h.understand(r, companyID, lines, true)

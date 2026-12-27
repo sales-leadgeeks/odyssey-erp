@@ -1,0 +1,13 @@
+{{ define "payment_state" }}{{ if eq .State "SEEN" }}<span class="badge badge--success">Ada / Yes</span>
+    {{- else if eq .State "LINKED" }}<span class="badge badge--success">Dihubungkan / Linked</span>
+    {{- else if eq .State "PARTLY" }}<span class="badge badge--warning">Sebagian dihubungkan / Linked in part</span>
+    {{- else if eq .State "OFF" }}<span class="badge badge--neutral">Rekening dimatikan / Account switched off</span>
+    {{- else if eq .State "NONE" }}<span class="badge badge--neutral">Tidak ada / No</span>
+    {{- else }}<span class="badge badge--warning">Tidak ditemukan / Not found</span>{{ end }}
+    {{- if and .SaidBy (ne .State "SEEN") }}<br><span class="text-muted text-sm"><span>kata / says</span> <span data-verbatim>{{ .SaidBy }}</span>, {{ formatDateTime .SaidAt }}</span>{{ end }}{{ end }}
+{{ define "payment_row_marks" }}{{ if .Elsewhere }} · <span>dibukukan sebagai hal lain / booked as something else</span>{{ end }}
+    {{- if .OtherAccount }} · <span>di rekening lain / on another bank account</span>{{ end }}
+    {{- if .ByHand }} · <span>dicatat dengan tangan / recorded by hand</span>{{ end }}
+    {{- if .Entry }} · <span>sama dengan transaksi yang sudah dicatat / the same as a recorded entry</span>{{ end }}
+    {{- if .For }} · <span>baris dari / row of</span> <span data-verbatim>{{ .For }}</span>{{ end }}
+    {{- if .Refused }} · <span>bukan pembayaran ini, kata seseorang / not this payment, somebody said</span>{{ end }}{{ end }}

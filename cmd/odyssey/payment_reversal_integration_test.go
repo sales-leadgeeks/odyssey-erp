@@ -168,16 +168,11 @@ func TestAPaymentIsTakenBack(t *testing.T) {
 						answer = fmt.Sprintf("%.2f", b.Amount.Float64())
 					}
 				}
-				for _, reader := range forecasting.NewDatabaseReaders(f.pool) {
-					if reader.Name() == "forecast-adjustments" {
-						continue // it belongs to a scenario
-					}
-					flows, err := reader.ReadExpectedFlows(t.Context(), company, now.AddDate(0, 0, -1), now.AddDate(0, 1, 0))
-					require.NoError(t, err)
-					for _, flow := range flows {
-						if flow.SourceRef == fmt.Sprintf("%s-invoice:%d", s.name, invoice) {
-							return answer + ", expected " + strings.TrimSuffix(strings.TrimPrefix(flow.Amount.Amount.String(), "-"), "00")
-						}
+				books, err := forecasting.NewBooks(f.pool).Read(t.Context(), company, 0, now.AddDate(0, 0, -1), now.AddDate(0, 1, 0))
+				require.NoError(t, err)
+				for _, flow := range books.Flows {
+					if flow.SourceRef == fmt.Sprintf("%s-invoice:%d", s.name, invoice) {
+						return answer + ", expected " + strings.TrimSuffix(strings.TrimPrefix(flow.Amount.Amount.String(), "-"), "00")
 					}
 				}
 				return answer

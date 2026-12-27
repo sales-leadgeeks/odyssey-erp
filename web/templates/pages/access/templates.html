@@ -1,0 +1,38 @@
+{{ define "pages/access/templates.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $make := and .Data.May.roles_edit .Data.May.permissions_assign .Data.Everywhere }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Titik awal untuk peran baru. Tidak ada yang memperoleh hak dari contoh; peran yang dibuat darinya dapat diubah. / Starting points for new roles. Nobody holds anything by a template; a role made from one can be changed.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/roles">Semua peran / All roles</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card card-table">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th scope="col">Peran / Role</th><th scope="col">Hak / Rights</th><th scope="col">Sengaja tanpa / Left out on purpose</th>{{ if $make }}<th scope="col">Buat peran / Make a role</th>{{ end }}</tr></thead>
+                    <tbody>
+                        {{ range .Data.Templates }}
+                        <tr>
+                            <td><strong>{{ .Name }}</strong></td>
+                            <td><details><summary>{{ len .Rights }} hak / {{ len .Rights }} rights</summary>{{ range .Rights }}<code>{{ . }}</code><br>{{ end }}</details></td>
+                            <td>{{ .Without }}</td>
+                            {{ if $make }}<td>{{ if .Missing }}<small class="text-muted"><span>Anda sendiri tidak memegang / You do not hold yourself</span>: {{ range $i, $p := .Missing }}{{ if $i }}, {{ end }}<code>{{ $p }}</code>{{ end }}</small>{{ else }}
+                                <form class="button-group" method="post" action="/access/templates/{{ .Key }}">
+                                    <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
+                                    <input class="form-input" name="name" value="{{ .Suggested }}" maxlength="100" required aria-label="Nama peran / Name of the role">
+                                    <button class="btn btn--secondary btn--sm" type="submit">Buat / Make</button>
+                                </form>{{ end }}</td>{{ end }}
+                        </tr>
+                        {{ end }}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</div>
+{{ end }}

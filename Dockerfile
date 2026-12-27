@@ -1,5 +1,6 @@
 # Build stage
-FROM golang:1.25.0-alpine AS builder
+# The version of go.mod, so that a security release of Go is one change.
+FROM golang:1.27.5-alpine AS builder
 
 WORKDIR /app
 
@@ -27,6 +28,10 @@ WORKDIR /app
 
 # Install runtime dependencies
 RUN apk --no-cache add ca-certificates tzdata
+# With these the worker reads the text of documents (docs/guides/documents.md).
+# Without them it says so on the page of the document. Another language is
+# another tesseract-ocr-data package, and DOCUMENT_TEXT_LANGUAGES.
+RUN apk --no-cache add poppler-utils tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-ind
 RUN addgroup -S odyssey && adduser -S -G odyssey odyssey
 
 # Copy binaries from builder

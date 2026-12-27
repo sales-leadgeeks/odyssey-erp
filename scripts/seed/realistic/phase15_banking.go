@@ -242,6 +242,18 @@ func seedPhase15Banking(ctx context.Context, sctx *SeedContext) error {
 			}
 		}
 
+		// The cash forecast is on, with what the books do not know.
+		if _, err := tx.Exec(ctx, `UPDATE finance_automation_settings SET cash_forecast_enabled=TRUE WHERE company_id=$1`, sctx.CompanyNTPID); err != nil {
+			return fmt.Errorf("switch the cash forecast on: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			WITH s AS (INSERT INTO forecast_scenarios (company_id, name) VALUES ($1, 'Utama (Main)') ON CONFLICT DO NOTHING RETURNING id)
+			INSERT INTO forecast_adjustments (company_id, scenario_id, adjustment_type, description, amount, currency, expected_date, certainty, every)
+			SELECT $1, s.id, 'RECURRING', a.description, a.amount, 'IDR', DATE_TRUNC('month', CURRENT_DATE)::date + a.day, a.certainty, 'MONTH'
+			FROM s CROSS JOIN (VALUES ('Sewa gudang Cikarang', -85000000, 4, 'COMMITTED'), ('Angsuran pinjaman bank', -120000000, 14, 'COMMITTED'), ('Penjualan ritel', 60000000, 24, 'PROBABLE')) a(description, amount, day, certainty)`, sctx.CompanyNTPID); err != nil {
+			return fmt.Errorf("forecast scenario: %w", err)
+		}
+
 		return nil
 	})
 }

@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -101,6 +102,12 @@ func (p *CashForecastProcessor) ProcessRefreshTask(ctx context.Context, t *asynq
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Error("Cash forecast refresh failed", "company_id", payload.CompanyID, "error", err)
+		}
+		switch {
+		case errors.Is(err, forecasting.ErrFailed), errors.Is(err, forecasting.ErrBusy):
+			return nil // the run says why, or somebody else is at it; the next night asks again
+		case errors.Is(err, forecasting.ErrNotFound):
+			return fmt.Errorf("cash forecast: company %d has no scenario %d: %w", payload.CompanyID, payload.ScenarioID, asynq.SkipRetry)
 		}
 		return err
 	}

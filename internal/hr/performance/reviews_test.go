@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	pgxmock "github.com/pashagolub/pgxmock/v4"
+	pgxmock "github.com/pashagolub/pgxmock/v5"
 )
 
 var lockParticipantCls = []string{"id", "cycle_id", "employee_id", "name", "status", "status", "self_review_due", "user_id", "reviewer_employee_id", "user_id", "manager_comments"}

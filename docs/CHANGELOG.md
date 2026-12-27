@@ -14,20 +14,45 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   administrator role is granted them by migration `000147`; give other roles the
   ones they need (see the [RBAC reference](reference/rbac.md)). Accountants in
   particular need `finance.gl.view` or `finance.gl.edit` for `/accounting`.
+- The application is built with Go 1.27.5, which `go.mod` names; build servers need that version or a newer one. `make vuln-check`
+  compares what the programs call with the database of known vulnerabilities: 14 were found and are gone.
+- **If the target `seed-production` of the Makefile was ever run, as earlier versions of the deployment guide said**, the installation has the
+  accounts `admin@odyssey.local`, `manager@odyssey.local` and `accountant@odyssey.local` with passwords that everybody can read.
+  Outside of development, tests and staging these passwords open nothing any more. Whoever works with such an account gets a new
+  one from an administrator at `/access/users`, asks for it at the sign-in page, or from the operator with
+  `bootstrap-admin --set-password person@example.com`, which leaves the roles as they are. Switch the accounts off that nobody
+  needs, and look at `/audit` for what they did. The command is gone, and the demonstration data refuses production and every
+  database with companies of its own. A new installation begins with `bootstrap-admin`, which makes the first company as well
+  ([deployment](DEPLOYMENT.md#4-the-first-administrator-and-the-first-company)).
 - Payments to suppliers through Midtrans Payouts (Iris) are served by `full` when
   a company switches them on in its payment rules and connects the provider.
   Outside `APP_ENV=production` keys for real money are refused.
+- The worker of `full` reads the text of uploaded documents, and the library searches it
+  ([guide](guides/documents.md#the-text-of-documents)). The image has the programs for it; on a server
+  of your own install `poppler-utils` and `tesseract-ocr` with `ind` and `eng` for the worker, or set
+  `DOCUMENT_TEXT=false` for the web process and the worker. Copies of the files are made under `TMPDIR`
+  while they are read. Versions from before are read when somebody asks for it. Migration `000264`
+  builds the search index again and locks the texts of documents meanwhile.
 - A Prometheus scraper of the web application needs `METRICS_TOKEN`.
 - Customers are not sent overdue reminders until a company sets an interval on
   its master-data page.
 - Before migrating, run the read-only queries at the top of migrations `000150`
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
+- Goods receipts have a right of their own, `procurement.receive`. Every role with `procurement.edit` gets it as well; take it
+  from those who order if somebody else receives. Under `v0.10-core` receipts go with `procurement.edit` as before: a role that is
+  made there after this migration needs the new right as well before the company moves to another profile.
+- After upgrading, look at `/access/duties`: it lists people who already hold duties that check each other, without a
+  reason yet. Nothing is taken from them.
+- Set up the backups ([guide](guides/backup-and-restore.md)): nothing makes any until an operator has installed the timers.
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
-- A load is dispatched and delivered as a whole. Loads that an earlier release left in
-  `DISPATCHED` with shipments that never started are found with
-  `SELECT l.id, l.load_number FROM loads l WHERE l.status = 'DISPATCHED'`; set them back to
-  `READY` and dispatch them again.
+- Loads have pages and carry delivery orders and transfer orders instead of loose goods; the JSON
+  requests for loads, routes, horizons and rules are gone. Loads that an earlier release sent and
+  never finished are listed at `/distribution/loads?status=DISPATCHED`, where somebody says whether
+  the goods got there; until then their stock is not taken out
+  ([guide](guides/distribution.md#loads-of-earlier-releases)). Who sends a load needs the right to
+  send what is on it, `delivery.order.ship` or `distribution.transfers.dispatch`. Migrations
+  `000261` and `000262`.
 - The balance sheet includes the earnings of this and earlier years, shows liabilities and
   equity as positive amounts, and warns when the two sides differ. The trial balance and the
   cash flow statement start with the fiscal year and have an opening balance; both can be
@@ -82,6 +107,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
   reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
   runs that were paid. Migration `000196`.
+- The [cash forecast](guides/cash-forecast.md) has pages, scenarios, a warning and exports, and reads the
+  books anew. Forecasts of before were wrong where a supplier belongs to all companies, where VAT on
+  purchases was added to that on sales, and where payroll was paid and not on the statement yet. Late
+  receivables are probable and not committed, and do not count after 30 days. Payments that no statement
+  shows yet are taken off the balance; what the program cannot tell, somebody links to its rows. Migration `000245`.
 - CRM: contacts have pages, leads and opportunities can be corrected, a lead can be given up and taken
   up again, and customers, products and owners are chosen by name ([guide](guides/crm.md)). Times are those
   of the business and not of the server, also in other lists with a time. One reminder that cannot be
@@ -179,10 +209,25 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   an account for goods in transit in the
   [account mapping](reference/account-mapping.md), or they stay in that of the stock
   ([guide](guides/distribution.md#transfer-orders)).
+- Goods of a transfer order that never got there can come back to the warehouse that they left
+  (migration `000260`), and a delivery order does not ship goods that were put on hold after it was
+  confirmed.
 - Carriers, fleets, vehicles, drivers and trips have pages: what a trip carries, when it left,
   arrived and came back, and what it cost. A carrier has a supplier, and a shipment an order.
-  Trips that were dispatched are on the road since migration `000236`. Nothing of it is posted
-  yet ([guide](guides/logistics.md)).
+  Trips that were dispatched are on the road since migration `000236`
+  ([guide](guides/logistics.md)).
+- What is sold through a delivery order or a till is cost of sales: it goes to the account of
+  `ar.return.cogs`, to which returns of customers went before, and no longer to the loss of stock.
+  Companies without that account keep the old one; choose it in the
+  [account mapping](reference/account-mapping.md). Entries that were posted before stay as they
+  are, and what comes back leaves the account in which its sale was put.
+- Freight becomes part of the cost of goods, or an expense, and is posted. The bill of the carrier
+  is a supplier invoice, and a page of each purchase order traces both. Choose the four accounts for
+  freight in the [account mapping](reference/account-mapping.md#freight), or nothing is posted.
+  Charges that an earlier release called invoiced or paid were never in the ledger; migration
+  `000237` sets them aside. `000238` turns rates of carriers that nothing used into rate cards out of
+  use. `POST /api/freight/charges/{id}/invoice` and `/pay`, which only changed a status, are gone
+  ([guide](guides/freight.md)).
 - Releasing a quality hold through `/mrp/quality-holds/{id}/release` also takes
   `qms.hold.manage`, and signing through `/mrp/compliance/signatures` takes
   `mrp.quality.approve` instead of `mrp.manage`, like the pages for both.
@@ -220,6 +265,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   `before_000268_dataset_fields` and `before_000268_runs`.
 - Headcount and absences on the personnel dashboard and in its CSV files no longer show groups of fewer than five people
   by themselves. `/reports/settings` changes the number; with 1 everything is as before.
+- Web shops (`full` only): orders of Shopify that an earlier release has held arrive on `/sales/shop-orders` within minutes of
+  the upgrade and wait there. Nothing is made of them, and the shop is told nothing, until somebody with `org.edit` switches it
+  on for the connection. Choose the day from which orders are taken over so that none comes a second time that was entered by
+  hand. Let the shop send the notices `orders/cancelled` and `refunds/create` as well. Migration `000266`; `000267` drops
+  `connector_sync_runs`, to which nothing has ever written. See the [guide](guides/web-shops.md#after-an-upgrade).
 
 ### Fixed
 
@@ -231,6 +281,21 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Reports are sent by a timetable with the file, by email and in the program, to people who may see their data at that
   moment, and to a connected S3 bucket. See [By a timetable](guides/reports.md#by-a-timetable).
 - A large file can be downloaded over a slow line: reports as files have three minutes, not `APP_WRITE_TIMEOUT`.
+- Web shops (Shopify): orders become drafts of sales orders with the total of the shop, discounts, tax and shipping included, or
+  the page says what is missing or differs. The shop is told of shipments and of what can still be sold. The adapter speaks
+  release `2026-07` of the API instead of `2024-04`, which is not supported any more, and an answer in the 400s no longer counts
+  as done. Not tried against a real shop yet. See [Web shops](guides/web-shops.md).
+- The bell opened a list that nobody could see. It opens now, also with the keyboard and on a phone, in the
+  language of the page, and leads to `/notices` with everything that somebody has got. A new password, a linked
+  identity and a password for emergencies are always told, whatever choice is stored. What is due comes as one
+  email a morning. See [Notifications](guides/notifications.md).
+- Giving somebody a role with which they hold duties that check each other, such as proposing and approving payments,
+  needs a reason; a page lists who does. Access reviews can be opened for everybody, keep what was decided about, and are exported as
+  CSV. Roles can be made from templates and compared. See
+  [People, roles and access reviews](guides/access-administration.md#separation-of-duties).
+- Backups: `odyssey-backup` stores the database every hour, and with the documents and board packs every night, encrypted for a
+  key that is not on the server, and brings one back with a comparison of rows, files and the master key. The scripts for
+  recovery that assumed containers are gone. See [Backup and restore](guides/backup-and-restore.md).
 - A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
   provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
   [Sign-in](guides/sign-in.md#with-the-provider-only).

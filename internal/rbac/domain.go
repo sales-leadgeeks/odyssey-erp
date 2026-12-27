@@ -62,6 +62,7 @@ type ScopedRoleAssignmentInput struct {
 	BranchID  *int64
 	ValidFrom time.Time
 	ValidTo   *time.Time
+	Reason    string // why duties that check each other may meet in one person
 }
 
 type AccessReviewStatus string

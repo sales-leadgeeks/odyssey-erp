@@ -1,0 +1,31 @@
+{{ define "pages/settings_notices.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Pilih bagaimana Anda menerima setiap jenis. Anda hanya menerima kabar tentang halaman yang boleh Anda buka. / Choose how you get each kind. You only hear of pages that you may open.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/notices">Notifikasi Anda / Your notices</a> <a class="btn btn--secondary" href="/settings">Pengaturan / Settings</a></div>
+    </header>
+    <div class="page-content">
+        <form method="post" action="/settings/notices"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+            {{ range $i, $group := $d.Groups }}<section class="card" aria-labelledby="group-{{ $i }}">
+                <h2 class="card__title" id="group-{{ $i }}">{{ $group.Name }}</h2>
+                <ul class="notice-choices mt-4">{{ range $group.Choices }}
+                    <li class="notice-choice"><span class="notice-choice__name" id="kind-{{ .Type }}">{{ .Name }}</span>
+                        {{ if .Always }}<span class="text-muted">Selalu, di aplikasi dan lewat email / Always, in the app and by email</span>{{ else }}<input type="hidden" name="kind" value="{{ .Type }}">
+                        <label class="check"><input class="check__input" type="checkbox" name="in_app" value="{{ .Type }}" aria-labelledby="kind-{{ .Type }} app-{{ .Type }}"{{ if .InApp }} checked{{ end }}><span id="app-{{ .Type }}">Di aplikasi / In the app</span></label>
+                        <label class="check"><input class="check__input" type="checkbox" name="email" value="{{ .Type }}" aria-labelledby="kind-{{ .Type }} email-{{ .Type }}"{{ if .Email }} checked{{ end }}><span id="email-{{ .Type }}">Email</span></label>{{ end }}
+                    </li>{{ end }}
+                </ul>
+            </section>{{ end }}
+            <button type="submit" class="btn btn--primary mt-4">Simpan pilihan / Save the choices</button>
+        </form>
+        {{ if $d.Days }}<section class="card mt-6" aria-labelledby="company">
+            <h2 class="card__title" id="company">Perusahaan ini / This company</h2>
+            <p class="mt-4">Setiap pagi semua orang mendapat kabar tentang yang terlambat, dan yang jatuh tempo dalam {{ $d.Days }} hari. / Every morning everybody hears of what is late, and of what is due within {{ $d.Days }} days.</p>
+            {{ if $d.Manages }}<form method="post" action="/settings/notices/company" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input class="form-input" type="number" name="days" min="0" max="60" required value="{{ $d.Days }}" aria-label="Hari sebelum jatuh tempo / Days before it is due"><button type="submit" class="btn btn--secondary btn--sm">Simpan / Save</button></form>{{ end }}
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

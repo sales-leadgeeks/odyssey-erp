@@ -23,9 +23,19 @@
             {{ if $fate.Disposed }}<p class="text-sm"><span>Dimusnahkan / Disposed of</span>: {{ formatDate $fate.Disposed }}</p>
             {{ else if $fate.Until }}<p class="text-sm"><span>Disimpan sampai / Kept until</span>: {{ formatDate $fate.Until }}</p>
             {{ end }}{{ if and $fate.Waits (not $fate.Disposed) }}<p class="text-sm"><span>Disimpan tanpa batas dahulu; kejadian yang dihitung kebijakan ini belum ada / Kept without an end for now; what this policy counts from has not happened</span>: <span data-verbatim>{{ $fate.Waits }}</span></p>{{ end }}
+            {{ if and $.Data.Texts (not $fate.Disposed) }}{{ $reading := index $.Data.Readings .ID }}{{ $open := or (eq $reading.State "WAITING") (eq $reading.State "RUNNING") }}
+            <div class="text-sm mt-4" id="text-{{ .ID }}"><span>Teks berkas / Text of the file</span>: {{ if and (not $reading.State) (not $.Data.ReadsTexts) }}<span class="text-muted">Pengenalan teks dimatikan di server ini / Text recognition is switched off on this server</span>{{ else }}{{ template "partials/documents/reading.html" $reading }}{{ end }}
+                {{ if $open }}<span class="text-muted">{{ formatDate $reading.Since }}</span> <a href="{{ $path }}#text-{{ .ID }}">Lihat lagi / Look again</a>
+                {{ else if and (eq $reading.State "DONE") $reading.Pages }}<span class="text-muted">{{ if $reading.Recognized }}Dikenali dari gambar / Recognised from pictures{{ else }}Dari berkasnya sendiri / From the file itself{{ end }}</span>{{ if $reading.LeftOut }} <span class="badge badge--warning">{{ $reading.LeftOut }} halaman tidak terbaca / {{ $reading.LeftOut }} pages not read</span>{{ end }}
+                {{ else if $reading.Problem }}<span>{{ $reading.Problem }}</span>{{ end }}</div>
+            {{ end }}
             {{ if $fate.Held }}<p class="text-sm"><span class="badge badge--warning">Ditahan untuk kepentingan hukum / Legal hold</span></p>{{ end }}
             <div class="button-group mt-4">
                 {{ if not $fate.Disposed }}<a class="btn btn--secondary btn--sm" href="{{ $version }}/download">Unduh / Download</a>{{ end }}
+                {{ if and $.Data.Texts (not $fate.Disposed) }}{{ $reading := index $.Data.Readings .ID }}
+                {{ if $reading.Pages }}<a class="btn btn--secondary btn--sm" href="{{ $version }}/ocr">Lihat teks / Show the text</a>{{ end }}
+                {{ if and $.Data.ReadsTexts $may.Write (not $archived) (or (not $reading.State) $reading.Again) }}<form action="{{ $version }}/ocr" method="post"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button class="btn btn--secondary btn--sm" type="submit">{{ if $reading.State }}Coba baca lagi / Try to read it again{{ else }}Baca teks / Read the text{{ end }}</button></form>{{ end }}
+                {{ end }}
                 {{ if and (eq .Status "DRAFT") $may.Submit (not $archived) }}
                 <form action="{{ $version }}/submit-review" method="post"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button class="btn btn--primary btn--sm" type="submit">Ajukan tinjauan / Submit for review</button></form>
                 {{ end }}

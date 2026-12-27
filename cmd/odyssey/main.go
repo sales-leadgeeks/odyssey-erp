@@ -65,6 +65,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
 	documentshttp "github.com/odyssey-erp/odyssey-erp/internal/documents/http"
+	"github.com/odyssey-erp/odyssey-erp/internal/documents/recognition"
 	eliminationpkg "github.com/odyssey-erp/odyssey-erp/internal/elimination"
 	eliminationhttp "github.com/odyssey-erp/odyssey-erp/internal/elimination/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
@@ -96,6 +97,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	jobmetrics "github.com/odyssey-erp/odyssey-erp/internal/jobs"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
@@ -247,6 +249,13 @@ func main() {
 	// else sees the companies of their active role assignments.
 	logger.Info("rbac global roles", slog.Any("roles", cfg.GlobalRoleNames()))
 
+	// The programs with which the worker reads files run as the same user where both are installed on one machine.
+	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && cfg.DocumentText && profile.Offers("GET /documents/library/{id}/versions/{versionID}/ocr") {
+		if err := recognition.HideProcess(); err != nil {
+			logger.Error("hide the application from the programs that read files", slog.Any("error", err))
+		}
+	}
+
 	server := &http.Server{
 		Addr:         cfg.AppAddr,
 		Handler:      router,
@@ -331,6 +340,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		logger.Error("init vault", slog.Any("error", err))
 	}
 	signInChecker := signin.NewChecker(sessionManager.Attempts(), vault, logger)
+	if !signin.PublishedPasswordsWork(cfg.AppEnv) {
+		signInChecker.RefusePublished()
+	}
 	authHandler := auth.NewHandler(logger, auth.NewService(auth.NewRepository(dbpool), signInChecker), templates, sessionManager, csrfManager)
 
 	auditLogger := shared.NewAuditLogger(dbpool)
@@ -355,14 +367,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	bankingService := banking.NewService(dbpool, logger, journalService, rates)
 	bankingHandler := banking.NewHandler(logger, bankingService, templates, csrfManager)
 
-	forecastRepo := forecasting.NewPGRepository(dbpool)
-	forecastReaders := forecasting.NewDatabaseReaders(dbpool)
-	forecastService := forecasting.NewServiceWithFXResolver(
-		forecastRepo,
-		forecastReaders,
-		rates,
-		logger,
-	)
+	forecastService := forecasting.NewService(forecasting.NewPGRepository(dbpool), forecasting.NewBooks(dbpool), rates, logger)
 	financeAutomationSettings := automation.NewRepository(dbpool)
 	forecastHandler := forecasting.NewHandler(forecastService, financeAutomationSettings)
 
@@ -448,6 +453,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		_, err := jobClient.EnqueueBankFeedsEvent(ctx, companyID, eventID)
 		return err
 	})
+	forecastHandler.SetPages(forecasting.NewPages(dbpool, forecastService, financeAutomationSettings, logger, templates, csrfManager, rbacMiddleware))
 	bankFeedsHandler.SetPages(bankfeeds.NewPages(dbpool, logger, templates, csrfManager, bankFeedPorts, func(ctx context.Context, companyID, connectionID int64) error {
 		_, err := jobClient.EnqueueBankFeedsSync(ctx, companyID, connectionID)
 		return err
@@ -482,10 +488,16 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
 	connectorsAdminHandler.SetPublicURL(cfg.AppBaseURL)
 	connectorsAdminHandler.SetOperations(connectors.NewOperations(dbpool, connectorsService, logger))
+	var shopOrders *marketplace.Pages
+	if releaseProfile == app.ReleaseProfileFull { // the others hold the orders of shops
+		connectorsAdminHandler.SetShops(marketplace.NewSettings(dbpool, connectorsService))
+		shopOrders = marketplace.NewPages(dbpool, templates, csrfManager, rbacMiddleware, logger)
+	}
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
 	notificationDispatcher := notifications.NewDispatcher(notificationService, notificationRepo, notificationEmailQueue{client: jobClient}, connectorsService).LinkTo(cfg.AppBaseURL)
+	forecastService.WarnWith(forecasting.Notices(dbpool, notificationDispatcher))
 	if singleSignOn != nil {
 		rules := singleSignOn.Rules()
 		connectorsAdminHandler.SetSignInRules(rules)
@@ -785,6 +797,13 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		documentsService.Control(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
 	}
+	if releaseProfile.Offers("GET /documents/library/{id}/versions/{versionID}/ocr") {
+		queue := jobs.DocumentTextQueue(jobClient.AsynqClient())
+		if !cfg.DocumentText {
+			queue = nil
+		}
+		documentsService.ReadTexts(queue)
+	}
 	portalHandler.SetDocumentsService(documentsService)
 	portalHandler.SetStaff(notificationEmailQueue{client: jobClient}, cfg.AppBaseURL, choices.NewService(dbpool), releaseProfile.Offers("GET /portal/admin"))
 	portalHandler.SetPayslips(func(ctx context.Context, companyID, payslipID, userID int64) ([]byte, error) {
@@ -794,7 +813,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		}
 		return payrollProcessor.Render(ctx, payroll.PayslipRecord{ID: payslipID, Line: line, PeriodCode: line.PeriodCode})
 	})
-	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, jobClient, nil)
+	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, nil)
 
 	cmmsRepo := cmms.NewRepository(dbpool)
 	cmmsService := cmms.NewService(cmmsRepo)
@@ -815,15 +834,22 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		logger.Info("quality holds enforced on outbound stock moves", slog.String("release_profile", string(releaseProfile)))
 	}
 
-	logisticsService := logistics.NewService(dbpool)
-	distributionHandler := app.NewDistributionHandler(dbpool, logisticsService, inventoryService)
-	transferHandler := distribution.NewTransferHandler(logger, distribution.NewTransfers(dbpool, inventoryService, integrationHooks), rbacMiddleware, templates, csrfManager)
+	transport, transfers := logistics.NewTransport(dbpool), distribution.NewTransfers(dbpool, inventoryService, integrationHooks)
+	deliveries := deliveryorders.NewService(deliveryorders.NewRepository(dbpool))
+	deliveries.SetInventory(deliveryorders.NewInventoryAdapter(inventoryService))
+	loads := distribution.NewLoads(dbpool, transfers, app.LoadDeliveries{Orders: deliveries}, app.LoadTrips{Transport: transport})
 
 	// Init Freight Module
 	freightQueries := sqlc.New(dbpool)
 	freightRepo := freight.NewPostgresRepository(freightQueries)
-	// freightGL is internally initialized in NewFreightService or separated. Actually let's just use NewFreightService
 	freightService := freight.NewFreightService(freightRepo)
+	freightCharges := freight.NewCharges(logger, dbpool, inventoryService, integrationHooks, rates, freightRepo)
+	procurementService.OnReceipt(func(ctx context.Context, companyID, receiptID, userID int64) {
+		freightCharges.Arrived(ctx, freight.Actor{UserID: userID, CompanyID: companyID}, receiptID)
+	})
+	if releaseProfile.Offers("GET /logistics/freight/{id}") {
+		apHandler.ShowsFreight()
+	}
 
 	router := app.NewRouter(app.RouterParams{
 		Logger:                 logger,
@@ -848,6 +874,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		InventoryHandler:       inventoryHandler,
 		ProcurementHandler:     procurementHandler,
 		SalesHandler:           salesHandler,
+		ShopOrders:             shopOrders,
 		MasterDataHandler:      masterdataHandler,
 		Pool:                   dbpool,
 		RBACMiddleware:         rbacMiddleware,
@@ -867,14 +894,16 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		ForecastingHandler:     forecastHandler,
 		TreasuryHandler:        treasuryHandler,
 		InventoryService:       inventoryService,
-		LogisticsPages:         logistics.NewPages(logger, logistics.NewTransport(dbpool), rbacMiddleware, templates, csrfManager, releaseProfile.Offers),
-		DistributionHandler:    distributionHandler,
-		TransferHandler:        transferHandler,
+		LogisticsPages:         logistics.NewPages(logger, transport, rbacMiddleware, templates, csrfManager, releaseProfile.Offers),
+		LoadHandler:            distribution.NewLoadHandler(logger, loads, rbacMiddleware, templates, csrfManager),
+		TransferHandler:        distribution.NewTransferHandler(logger, transfers, rbacMiddleware, templates, csrfManager),
 		FreightService:         freightService,
+		FreightPages:           freight.NewPages(logger, freightCharges, rbacMiddleware, templates, csrfManager, releaseProfile.Offers, apHandler.BillFreight),
 		Metrics:                metrics,
 		DashboardHandler:       dashboardHandler,
 		SearchHandler:          search.NewHandler(logger, search.NewService(dbpool), rbacMiddleware),
 		NotificationHandler:    notificationHandler,
+		NoticeChoices:          notifications.NewChoices(dbpool, logger, templates, csrfManager, rbacMiddleware, releaseProfile.Offers),
 		NotificationDispatcher: notificationDispatcher,
 		ApprovalsHandler:       approvalsHandler,
 		SignIn:                 signInChecker,

@@ -119,7 +119,9 @@ var financeAutomationRoutePrefixes = []string{
 	"/finance/bankfeeds",
 	"/finance/forecasting",
 	"/finance/treasury",
+	"/notices",
 	"/reports",
+	"/settings/notices",
 }
 
 var coreRouteExact = []string{
@@ -139,6 +141,7 @@ var coreRouteBlockedPrefixes = []string{
 	"/cmms/predictive",
 	"/cmms/sensors",               // which send their readings to /cmms/iot
 	"/finance/ar/online-payments", // no provider sends its notices there
+	"/sales/shop-orders",          // nor any shop
 }
 
 // v0.11-only surfaces that live under prefixes the v0.10-core profile

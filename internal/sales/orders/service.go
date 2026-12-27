@@ -356,6 +356,16 @@ func validateFulfillmentLine(line CreateSalesOrderLineReq) error {
 
 // Cancel cancels an order, or the rest of one of which a part was delivered: that order is done then.
 func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy int64, reason string) (*SalesOrder, error) {
+	return s.cancel(ctx, companyID, id, cancelledBy, reason, true)
+}
+
+// CancelUntouched cancels an order as a whole. If anything was delivered or is under way, it is ErrHasDeliveries: that is
+// for somebody to look at.
+func (s *Service) CancelUntouched(ctx context.Context, companyID, id int64, cancelledBy int64, reason string) (*SalesOrder, error) {
+	return s.cancel(ctx, companyID, id, cancelledBy, reason, false)
+}
+
+func (s *Service) cancel(ctx context.Context, companyID, id int64, cancelledBy int64, reason string, rest bool) (*SalesOrder, error) {
 	existing, err := s.orderForCompany(ctx, companyID, id)
 	if err != nil {
 		return nil, fmt.Errorf("get order: %w", err)
@@ -389,6 +399,9 @@ func (s *Service) Cancel(ctx context.Context, companyID, id int64, cancelledBy i
 		}
 		status := SalesOrderStatusCancelled
 		if open > 0 || delivered > 0 { // what was delivered stays, and the rest is not
+			if !rest {
+				return ErrHasDeliveries
+			}
 			status = SalesOrderStatusCompleted
 		}
 		return repo.UpdateStatus(ctx, companyID, id, cancellableStatuses, status, cancelledBy, &reason)

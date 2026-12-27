@@ -25,6 +25,7 @@ type RateCard struct {
 	BaseRate           accountingmoney.Money
 	PerKgRate          *accountingmoney.Money
 	PerCbmRate         *accountingmoney.Money
+	MinimumCharge      *accountingmoney.Money // nothing is carried for less
 	Currency           string
 	EffectiveDate      time.Time
 	ExpirationDate     *time.Time
@@ -51,7 +52,7 @@ type RateSurcharge struct {
 	SurchargeType    SurchargeType // FUEL, HOLIDAY, ZONE, HANDLING, INSURANCE
 	SurchargeName    string
 	SurchargeAmount  *accountingmoney.Money
-	SurchargePercent *float64 // Percentage of base rate
+	SurchargePercent *float64 // of what the transport costs
 	EffectiveDate    time.Time
 	ExpirationDate   *time.Time
 	CreatedAt        time.Time
@@ -74,6 +75,7 @@ const (
 // FreightCharge represents the calculated freight cost for a shipment or load
 type FreightCharge struct {
 	ID              int64
+	Number          string
 	CompanyID       int64
 	ShipmentID      *int64
 	LoadID          *int64
@@ -93,7 +95,6 @@ type FreightCharge struct {
 	Status          FreightChargeStatus
 	InvoiceNumber   *string
 	InvoiceDate     *time.Time
-	GLPostingID     *int64
 	CostCenterID    *int64
 	Notes           *string
 	CreatedBy       int64
@@ -103,45 +104,11 @@ type FreightCharge struct {
 
 type FreightChargeStatus string
 
+// The life of a charge. What becomes of it at the supplier invoice is said by that invoice.
 const (
 	FreightChargeStatusCalculated FreightChargeStatus = "CALCULATED"
-	FreightChargeStatusInvoiced   FreightChargeStatus = "INVOICED"
-	FreightChargeStatusPaid       FreightChargeStatus = "PAID"
-)
-
-// ═══════════════════════════════════════════════════════════════════════════
-// LANDED COST TYPES
-// ═══════════════════════════════════════════════════════════════════════════
-
-// LandedCost represents total cost of goods including freight and duties
-type LandedCost struct {
-	ID               int64
-	CompanyID        int64
-	ShipmentID       int64
-	LoadID           *int64
-	FreightChargeID  int64
-	POID             *int64
-	ProductCost      accountingmoney.Money
-	FreightCost      accountingmoney.Money
-	DutyCost         *accountingmoney.Money
-	TaxCost          *accountingmoney.Money
-	InsuranceCost    *accountingmoney.Money
-	OtherCost        *accountingmoney.Money
-	TotalLandedCost  accountingmoney.Money
-	CostPerUnit      *accountingmoney.Money
-	Currency         string
-	AllocationMethod AllocationMethod // WEIGHT, VOLUME, ITEM_COUNT, MANUAL
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-}
-
-type AllocationMethod string
-
-const (
-	AllocationMethodWeight    AllocationMethod = "WEIGHT"
-	AllocationMethodVolume    AllocationMethod = "VOLUME"
-	AllocationMethodItemCount AllocationMethod = "ITEM_COUNT"
-	AllocationMethodManual    AllocationMethod = "MANUAL"
+	FreightChargeStatusPosted     FreightChargeStatus = "POSTED"
+	FreightChargeStatusCancelled  FreightChargeStatus = "CANCELLED" // set aside, with a reason
 )
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -216,6 +183,7 @@ type CreateRateCardInput struct {
 	BaseRate           accountingmoney.Money
 	PerKgRate          *accountingmoney.Money
 	PerCbmRate         *accountingmoney.Money
+	MinimumCharge      *accountingmoney.Money // nothing is carried for less
 	Currency           string
 	EffectiveDate      time.Time
 	ExpirationDate     *time.Time
@@ -238,6 +206,7 @@ type CalculateFreightInput struct {
 
 type CalculateFreightOutput struct {
 	RateCardID     int64
+	CarrierID      *int64
 	BaseCharge     accountingmoney.Money
 	WeightCharge   *accountingmoney.Money
 	VolumeCharge   *accountingmoney.Money
@@ -245,18 +214,4 @@ type CalculateFreightOutput struct {
 	FreightTotal   accountingmoney.Money
 	Currency       string
 	Breakdown      string // Human-readable breakdown of charges
-}
-
-type CalculateLandedCostInput struct {
-	ShipmentID       int64
-	LoadID           *int64
-	POID             *int64
-	ProductCost      accountingmoney.Money
-	FreightChargeID  int64
-	DutyCost         *accountingmoney.Money
-	TaxCost          *accountingmoney.Money
-	InsuranceCost    *accountingmoney.Money
-	OtherCost        *accountingmoney.Money
-	AllocationMethod AllocationMethod
-	CompanyID        int64
 }
