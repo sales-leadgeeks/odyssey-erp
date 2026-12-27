@@ -173,6 +173,8 @@ type Querier interface {
 	CompanyOfOrder(ctx context.Context, id int64) (int64, error)
 	// Nothing but the company, for a task that an earlier release has queued without it.
 	CompanyOfSnapshot(ctx context.Context, id int64) (int64, error)
+	// What a company has of the things that it needs before its first posting, see internal/gettingstarted.
+	CompanySetup(ctx context.Context, arg CompanySetupParams) (CompanySetupRow, error)
 	CompareMonthlyNetRevenue(ctx context.Context, arg CompareMonthlyNetRevenueParams) ([]CompareMonthlyNetRevenueRow, error)
 	CompleteForecastRun(ctx context.Context, arg CompleteForecastRunParams) (int64, error)
 	// CompleteQMSInspection records the outcome of a results post (PASSED or
@@ -1114,6 +1116,8 @@ type Querier interface {
 	LotsToTakeFrom(ctx context.Context, arg LotsToTakeFromParams) ([]LotsToTakeFromRow, error)
 	ManagersForImport(ctx context.Context, arg ManagersForImportParams) ([]ManagersForImportRow, error)
 	MapRecord(ctx context.Context, arg MapRecordParams) (int64, error)
+	// The keys with an account that takes postings. The choice of a company counts before that for all of them, as in the postings.
+	MappedPostings(ctx context.Context, companyID int64) ([]string, error)
 	MappedProducts(ctx context.Context, arg MappedProductsParams) ([]MappedProductsRow, error)
 	MarkFailed(ctx context.Context, arg MarkFailedParams) (int64, error)
 	MarkInProgress(ctx context.Context, arg MarkInProgressParams) error
@@ -1375,6 +1379,8 @@ type Querier interface {
 	SetRunStatus(ctx context.Context, arg SetRunStatusParams) error
 	// Somebody has seen what has changed at the shop, as it was at that time.
 	SettleShopOrder(ctx context.Context, arg SettleShopOrderParams) (string, error)
+	SetupStepNeeded(ctx context.Context, arg SetupStepNeededParams) (int64, error)
+	SetupStepNotNeeded(ctx context.Context, arg SetupStepNotNeededParams) (int64, error)
 	// Everything of a sales order that is on its way or has arrived, the first delivery first.
 	ShippedHere(ctx context.Context, arg ShippedHereParams) ([]ShippedHereRow, error)
 	// With delivery 0 all that are on their way or have arrived.

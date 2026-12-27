@@ -260,6 +260,7 @@ var otherPaths = map[string]string{
 	"/api/v1/webhooks/{id}":                             "the API key names the company",
 	"/api/v2/keys/{id}":                                 "the API key names the company",
 	"/api/v2/webhooks/{id}":                             "the API key names the company",
+	"/getting-started/{step}":                           "a word: the steps are part of the program",
 	"/portal/admin/conversations/{kind}":                "customer or supplier",
 	"/portal/employee/payslips/{id}":                    "the user has to be the employee; payroll.Service.OwnPayslip checks it",
 	"/portal/admin/conversations/{kind}/{party}":        "the table depends on the word before; portal.Handler.chatThread checks the company",

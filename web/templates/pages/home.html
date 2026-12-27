@@ -11,6 +11,9 @@
         Belum ada perusahaan yang ditugaskan ke akun Anda. Hubungi administrator untuk mendapatkan akses perusahaan.
     </div>
     {{ end }}
+    {{ if .Data.SetupLeft }}
+    <div class="alert alert-info" role="status"><span><span>Perusahaan ini belum siap untuk pembukuan pertama; {{ .Data.SetupLeft }} langkah menunggu Anda. / This company is not ready for its first posting; {{ .Data.SetupLeft }} steps wait for you.</span> <a class="link" href="/getting-started">Lihat langkahnya / See the steps</a></span></div>
+    {{ end }}
     <div class="dashboard-header">
         <div class="dashboard-header-content">
             <h1 class="dashboard-title">Dashboard</h1>

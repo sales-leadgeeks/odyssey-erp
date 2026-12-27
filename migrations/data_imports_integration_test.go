@@ -12,7 +12,7 @@ import (
 // looked at or as a line of what was done.
 func TestImportsBeforeAndAfter000285(t *testing.T) {
 	const name = "000285_data_imports"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000286_setup_steps", name)
 	ctx := t.Context()
 	id := func(query string, args ...any) (n int64) {
 		t.Helper()
@@ -37,6 +37,24 @@ func TestImportsBeforeAndAfter000285(t *testing.T) {
 		_, err = tx.Exec(ctx, `ROLLBACK TO before`)
 		require.NoError(t, err)
 	}
+	require.NoError(t, run(name+".down.sql"))
+	require.NoError(t, run(name+".up.sql"))
+}
+
+// TestSetupStepsBeforeAndAfter000286: what one company does not need is said once, and says nothing about another.
+func TestSetupStepsBeforeAndAfter000286(t *testing.T) {
+	const name = "000286_setup_steps"
+	tx, run := rewind(t, name)
+	require.NoError(t, run(name+".up.sql"))
+	const said = `INSERT INTO setup_steps_not_needed(company_id,step,said_by) SELECT c.id,'warehouse',u.id FROM companies c, (SELECT MIN(id) AS id FROM users) u WHERE c.code LIKE 'DI286%'`
+	for _, query := range []string{`INSERT INTO companies(code,name) VALUES('DI286A','x'),('DI286B','x')`, said, `SAVEPOINT before`} {
+		_, err := tx.Exec(t.Context(), query)
+		require.NoError(t, err)
+	}
+	_, err := tx.Exec(t.Context(), said)
+	require.ErrorContains(t, err, "setup_steps_not_needed_pkey")
+	_, err = tx.Exec(t.Context(), `ROLLBACK TO before`)
+	require.NoError(t, err)
 	require.NoError(t, run(name+".down.sql"))
 	require.NoError(t, run(name+".up.sql"))
 }

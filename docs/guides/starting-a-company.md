@@ -3,6 +3,18 @@
 How a new company comes to its first posting. The first administrator and the first company are made on the server, see
 [Deployment](../DEPLOYMENT.md#4-the-first-administrator-and-the-first-company).
 
+## What is missing
+
+`/getting-started` lists what a company needs before its first posting, in the order of the work: a chart of accounts with
+all five types, the account mappings that nearly every company needs, an open period for today, tax rates and the tax settings, a
+branch, a warehouse, units, a second person with a role, and the account of the worker (`WORKER_SYSTEM_USER_ID`). Each step says
+what is missing and leads to its page. The page opens for whoever may do one of the steps, and the dashboard says how many wait for
+them until all are done.
+
+A company that does not need a step, such as a warehouse when it sells services, says so there; that is in the audit trail
+(`setup.not_needed`) and can be taken back. The accounts for a till, production, freight and exchange rates are not among the
+steps: a posting that needs one of them is refused with a sentence. `v0.10-core` has no such page.
+
 ## Master data from files
 
 `/masterdata/import` takes the chart of accounts, units, product categories, products, customers, suppliers and employees

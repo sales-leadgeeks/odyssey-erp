@@ -6233,6 +6233,13 @@ type Session struct {
 	ProviderSession pgtype.Text        `json:"provider_session"`
 }
 
+type SetupStepsNotNeeded struct {
+	CompanyID int64              `json:"company_id"`
+	Step      string             `json:"step"`
+	SaidBy    int64              `json:"said_by"`
+	SaidAt    pgtype.Timestamptz `json:"said_at"`
+}
+
 type Shipment struct {
 	ID                      int64              `json:"id"`
 	CompanyID               int64              `json:"company_id"`
