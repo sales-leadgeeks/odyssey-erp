@@ -226,9 +226,10 @@ func TestEachCompanyClosesItsOwnMonths(t *testing.T) {
 	require.NoError(t, post(entry(second)))
 	require.NoError(t, inTx(entry(second)))
 	require.NoError(t, find(second))
-	offered := f.text(`SELECT code FROM periods WHERE id=$1`, ledger)
-	require.NotContains(t, a.do(http.MethodGet, "/accounting/journals/new", nil, nil).Body.String(), offered)
-	require.Contains(t, b.do(http.MethodGet, "/accounting/journals/new", nil, nil).Body.String(), offered)
+	one, two := f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "HO"+f.suffix[8:]), f.id(`INSERT INTO accounts(code,name,type) VALUES($1,'Suite','ASSET') RETURNING id`, "HT"+f.suffix[8:])
+	form := url.Values{"date": {"2091-07-31"}, "memo": {"x"}, "account_id": {fmt.Sprint(one), fmt.Sprint(two)}, "debit": {"1", ""}, "credit": {"", "1"}}
+	require.Contains(t, a.do(http.MethodPost, "/accounting/journals", form, nil).Body.String(), "is closed")
+	require.Equal(t, http.StatusSeeOther, b.do(http.MethodPost, "/accounting/journals", form, nil).Code)
 }
 
 // TestAHardCloseHoldsWhateverTheLedgerSays: the month of the ledger may have a state of its own, from the time

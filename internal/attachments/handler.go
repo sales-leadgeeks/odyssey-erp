@@ -122,7 +122,7 @@ func (h *Handler) named(w http.ResponseWriter, r *http.Request, change bool) (fo
 		return found, false
 	}
 	found, err := h.find(r, kinds[i], id)
-	if err == nil && change && !found.mayChange {
+	if change && !found.mayChange && (err == nil || errors.Is(err, shared.ErrNotFound)) { // nor of what is not there
 		err = shared.ErrForbidden
 	}
 	switch {

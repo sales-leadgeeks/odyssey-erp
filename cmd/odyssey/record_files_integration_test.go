@@ -138,7 +138,7 @@ func recordsWithFiles(t *testing.T, f *httpSuite, company, customer, supplier in
 	f.exec(`INSERT INTO approval_policies(name,module,company_id,created_by) SELECT 'claims','EXPENSE',$1,id FROM users WHERE email=$2`, company, f.email("chief"))
 	f.exec(`INSERT INTO approval_policy_steps(policy_id,step_order,name,approver_user_id) SELECT id,1,'one',created_by FROM approval_policies WHERE company_id=$1 AND module='EXPENSE'`, company)
 	for i := range 2 {
-		c.tell("/accounting/fixed-assets", url.Values{"category_id": {fmt.Sprint(latest("fixed_asset_categories"))}, "number": {fmt.Sprintf("FA-%d", i)}, "name": {"Lathe"}, "in_service_date": {"2094-03-01"}, "acquisition_cost": {"1000"}, "useful_life_months": {"48"}})
+		c.tell("/accounting/fixed-assets", url.Values{"category_id": {fmt.Sprint(f.id(`SELECT MAX(id) FROM fixed_asset_categories WHERE company_id=$1`, company))}, "number": {fmt.Sprintf("FA-%d", i)}, "name": {"Lathe"}, "in_service_date": {"2094-03-01"}, "acquisition_cost": {"1000"}, "useful_life_months": {"48"}})
 		add("fixed-asset", f.id(`SELECT COALESCE(MAX(id),0) FROM fixed_assets WHERE company_id=$1`, company))
 		w := c.sendJSON(http.MethodPost, "/portal/employee/expenses", fmt.Sprintf(`{"claim_date":%q,"category":"Taxi","description":"x","amount":"10"}`, today))
 		require.Less(t, w.Code, 300, w.Body.String())
