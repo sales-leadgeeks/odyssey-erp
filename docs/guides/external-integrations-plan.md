@@ -259,6 +259,9 @@ order/payment/stock movement.
 
 ### Phase B1 — WhatsApp, SMS, and push
 
+**State:** transactional WhatsApp for the people who work here is there ([guide](whatsapp.md)). SMS, push, quiet hours, messages to
+customers and the acceptance against a sandbox are not.
+
 **Estimate:** 3–4 weeks
 
 **Depends on:** Phase 0

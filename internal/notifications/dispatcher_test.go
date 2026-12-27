@@ -18,7 +18,6 @@ func (p preferenceFake) Channels(context.Context, int64, string) (Channels, erro
 	return p.channels, nil
 }
 func (p preferenceFake) UserEmail(context.Context, int64) (string, error) { return p.email, nil }
-func (p preferenceFake) UserPhone(context.Context, int64) (string, error) { return "", nil }
 
 type preferenceMatrixFake struct {
 	channels map[string]Channels
@@ -33,7 +32,6 @@ func (p preferenceMatrixFake) Channels(_ context.Context, _ int64, typ string) (
 }
 
 func (p preferenceMatrixFake) UserEmail(context.Context, int64) (string, error) { return p.email, nil }
-func (p preferenceMatrixFake) UserPhone(context.Context, int64) (string, error) { return "", nil }
 
 type emailQueueFake struct {
 	messages []Email

@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -583,33 +582,6 @@ func idrMinorUnits(amount float64) (int64, error) {
 		return 0, errWholeRupiah
 	}
 	return int64(rounded), nil
-}
-
-// ErrNoMessaging is returned when no company of a user can send messages in a channel.
-var ErrNoMessaging = fmt.Errorf("connectors: no company of the recipient sends messages this way: %w", notifications.ErrNoWay)
-
-// EnqueueMessage implements notifications.MessagingEnqueuer: it sends an SMS or a WhatsApp
-// message to somebody who works here, through the connection of a company they work in.
-func (s *Service) EnqueueMessage(ctx context.Context, msg notifications.OutboundMessage) error {
-	repo, ok := s.repo.(interface {
-		ConnectionForUser(ctx context.Context, userID int64, provider string) (companyID, connectionID int64, err error)
-	})
-	if !ok {
-		return ErrNoMessaging
-	}
-	companyID, connectionID, err := repo.ConnectionForUser(ctx, msg.RecipientID, msg.Channel)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNoMessaging
-	}
-	if err != nil {
-		return fmt.Errorf("connectors: look for a messaging connection: %w", err)
-	}
-	payload, err := json.Marshal(map[string]string{"to": msg.To, "content": msg.Content})
-	if err != nil {
-		return err
-	}
-	_, err = s.repo.EnqueueOutboxCommand(ctx, OutboxEnqueueInput{CompanyID: companyID, ConnectionID: connectionID, CommandType: "messaging.send", CorrelationID: msg.CorrelationID, Payload: payload})
-	return err
 }
 
 // putTimeout is how long a file may take to arrive at a provider.

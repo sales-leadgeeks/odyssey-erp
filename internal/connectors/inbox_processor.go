@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -64,6 +65,9 @@ func (p *InboxProcessor) ProcessWebhook(ctx context.Context, connectionID int64,
 	number := webhookEventID(conn.Provider, headers, payload)
 	payload = Storable(payload)
 	raw := payload
+	if discreet, ok := adapter.(Discreet); ok {
+		raw = discreet.WithoutPeople(payload)
+	}
 	if !json.Valid(raw) { // a sign-out at an identity provider is a form
 		raw, _ = json.Marshal(strings.ToValidUTF8(string(payload), "\uFFFD"))
 	}
@@ -138,6 +142,35 @@ func withoutNUL(value any) any {
 		}
 	}
 	return value
+}
+
+// CheckAddress answers a provider that asks whether an address is ours, and notes that it has asked.
+func (p *InboxProcessor) CheckAddress(ctx context.Context, connectionID, companyID int64, query url.Values) (string, error) {
+	conn, err := p.repo.GetConnection(ctx, companyID, connectionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrConnectionNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("connectors: load connection: %w", err)
+	}
+	adapter, err := p.registry.GetAdapter(conn.Provider)
+	if err != nil {
+		return "", ErrConnectionNotFound
+	}
+	checker, ok := adapter.(AddressChecker)
+	if !ok {
+		return "", ErrConnectionNotFound
+	}
+	answer, err := checker.CheckAddress(&conn, query)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidSignature, err)
+	}
+	if notes, ok := p.repo.(AddressNotes); ok {
+		if err := notes.AddressChecked(ctx, conn); err != nil {
+			return "", fmt.Errorf("connectors: note that the address was checked: %w", err)
+		}
+	}
+	return answer, nil
 }
 
 // webhookEventID returns a provider event identifier without generating a
