@@ -35,7 +35,7 @@ func (f *fakeHoldChecker) HeldGoods(context.Context, pgx.Tx, int64, int64, int64
 	return nil, errors.New("not expected by these tests")
 }
 
-func (f *fakeHoldChecker) GoodsCounted(context.Context, pgx.Tx, int64, int64, int64) error {
+func (f *fakeHoldChecker) GoodsCounted(context.Context, pgx.Tx, inventory.Counted) error {
 	return errors.New("not expected by these tests")
 }
 

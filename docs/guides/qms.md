@@ -123,7 +123,8 @@ when.
 **What happens to the goods** is a rule of the company on the same page (`qms.admin`), for goods that come from then on:
 
 - *Hold*, which it is until somebody chooses: the inspection is made, and the goods stay until it has passed. A production order
-  whose step is inspected goes on after that, and takes no finished goods before the step was reported as finished.
+  whose step is inspected goes on after that. It takes no finished goods before the step was reported as finished, and never more
+  than there are good pieces reported on it.
 - *Warn*: the inspection is made, and the goods can leave. The pages of the receipt and of the production order say that they
   have not passed yet.
 - *Off*: plans ask for no inspections. People can still plan them.
@@ -144,7 +145,8 @@ sold or sent back, nothing is on hold, the inspection is `FAILED`, and the page 
 
 An inspection that nobody will carry out is withdrawn on its page, with a reason (`qms.inspection.execute` or `qms.admin`), for
 example when the goods left under the rule *Warn*. One that keeps goods on hold is made instead, and so is one that a delivery of
-a supplier to production waits for. The inspection of a step is withdrawn by itself when the report that finished the step is taken
+a supplier to production waits for. If a count did not find those goods it can be withdrawn; what turns up later is on hold, and
+somebody else lets it go. The inspection of a step is withdrawn by itself when the report that finished the step is taken
 back, when no good pieces are left on it, and when its order is closed; if the report was about some of the pieces, the
 inspection is about the others.
 
@@ -215,9 +217,11 @@ received: release its hold once the goods are in quarantine.
 
 A stock take is never refused, because a count records what is there; it takes
 goods on hold last. When it finds fewer than are on hold for inspections, those holds are on what is left, of the oldest inspections
-first, and end when nothing is; goods that a later count finds again are not on hold. The same goes for the count of a lot, which can turn stock
-without a lot into stock of that lot: look at the holds before counting. Goods
-that arrive are not asked.
+first, and remember what is missing, up to all of it. As soon as a stock take or an adjustment finds more of the product, in any
+warehouse of the company, as many are on hold again, until somebody else than whoever inspected lets them go; `/qms/holds` shows
+what is missing. When goods change lots, because a lot was counted or the lots of a movement were named, the hold of an inspection
+follows them. A hold on a whole lot or on a receipt does not: look at the holds before counting a lot. Goods that arrive are not
+asked.
 
 Whoever has `qms.hold.manage` places holds at `/qms/holds`, by the number of a
 receipt or work order, or by product, lot and warehouse; the page of lots leads

@@ -84,6 +84,7 @@
                 {{ with .Product }}<div class="small">{{ . }}</div>{{ end }}
                 {{ with .Lot }}<div class="small text-muted"><span>Lot</span> <span>{{ . }}</span></div>{{ end }}
                 {{ with .Qty }}<div class="small text-muted"><span>Jumlah / Quantity</span> <span>{{ formatQuantity . }}</span></div>{{ end }}
+                {{ with .Missing }}<div class="small text-muted"><span>Tidak ditemukan saat dihitung / Not found by a count</span> <span>{{ formatQuantity . }}</span></div>{{ end }}
                 {{ with .Warehouse }}<div class="small text-muted">{{ . }}</div>{{ end }}
               </td>
               <td class="py-3">

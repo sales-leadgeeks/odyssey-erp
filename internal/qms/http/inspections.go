@@ -148,11 +148,22 @@ func (h *Handler) recordInspectionResults(w http.ResponseWriter, r *http.Request
 		h.redirectWithFlash(w, r, location, "warning", "Pemeriksaan gagal; barangnya tidak ada lagi di gudang itu, jadi tidak ada yang ditahan / Inspection failed; none of its goods are left in that warehouse, so nothing is on hold")
 	case inspection.Status != qms.InspectionStatusHold:
 		h.redirectWithFlash(w, r, location, "success", "Pemeriksaan lulus / Inspection passed")
+	case inspection.Quantity != "" && h.nothingThere(r, inspection):
+		h.redirectWithFlash(w, r, location, "warning", "Pemeriksaan gagal; barangnya tidak ditemukan saat dihitung, dan ditahan begitu ditemukan / Inspection failed; a count did not find its goods, which are on hold as soon as one does")
 	case inspection.Quantity != "":
 		h.redirectWithFlash(w, r, location, "warning", "Pemeriksaan gagal; barangnya ditahan sampai orang lain melepasnya / Inspection failed; its goods are on hold until somebody else lets them go")
 	default:
 		h.redirectWithFlash(w, r, location, "warning", "Pemeriksaan gagal: dibuat penahanan mutu dan laporan ketidaksesuaian / Inspection failed: a quality hold and an NCR were raised")
 	}
+}
+
+// nothingThere says that a failed inspection has nothing on hold now.
+func (h *Handler) nothingThere(r *http.Request, inspection qms.Inspection) bool {
+	goods, err := h.service.GoodsOf(r.Context(), inspection.CompanyID, inspection.ID)
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "goods of an inspection", slog.Int64("inspection_id", inspection.ID), slog.Any("error", err))
+	}
+	return err == nil && !goods.Held
 }
 
 func (h *Handler) newInspection(w http.ResponseWriter, r *http.Request) {

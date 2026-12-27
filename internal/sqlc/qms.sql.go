@@ -2105,8 +2105,8 @@ func (q *Queries) ListNCRs(ctx context.Context, arg ListNCRsParams) ([]Ncr, erro
 const listQMSHolds = `-- name: ListQMSHolds :many
 SELECT h.id, h.company_id, h.reference_module, h.reference_id, h.reason, h.status, h.created_by, h.created_at, h.released_by, h.released_at,
     COALESCE(g.number, o.number, i.name, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
-    COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS qty, COALESCE((SELECT x.id FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id), 0)::bigint AS inspection_id,
-    EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id AND x.status IN ('PLANNED', 'IN_PROGRESS')) AS waits,
+    COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS qty, COALESCE(TRIM_SCALE(NULLIF(h.counted_off, 0))::text, '')::text AS missing, COALESCE((SELECT x.id FROM qms_inspections x WHERE x.hold_id = COALESCE(h.part_of, h.id) AND x.company_id = h.company_id), 0)::bigint AS inspection_id,
+    EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = COALESCE(h.part_of, h.id) AND x.company_id = h.company_id AND x.status IN ('PLANNED', 'IN_PROGRESS')) AS waits,
     raiser.name AS raised_by, COALESCE(releaser.name, '')::text AS released_by_name
 FROM qms_holds h JOIN users raiser ON raiser.id = h.created_by LEFT JOIN users releaser ON releaser.id = h.released_by
     LEFT JOIN products p ON p.id = h.product_id LEFT JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id
@@ -2116,6 +2116,7 @@ FROM qms_holds h JOIN users raiser ON raiser.id = h.created_by LEFT JOIN users r
 WHERE h.company_id = $1
   AND ($2::text IS NULL OR h.reference_module = $2::text)
   AND ($3::int8 IS NULL OR h.reference_id = $3::int8)
+  AND (h.part_of IS NULL OR h.qty > 0)
 ORDER BY h.created_at DESC, h.id DESC
 LIMIT $4
 `
@@ -2143,6 +2144,7 @@ type ListQMSHoldsRow struct {
 	Warehouse       string             `json:"warehouse"`
 	Lot             string             `json:"lot"`
 	Qty             string             `json:"qty"`
+	Missing         string             `json:"missing"`
 	InspectionID    int64              `json:"inspection_id"`
 	Waits           bool               `json:"waits"`
 	RaisedBy        string             `json:"raised_by"`
@@ -2180,6 +2182,7 @@ func (q *Queries) ListQMSHolds(ctx context.Context, arg ListQMSHoldsParams) ([]L
 			&i.Warehouse,
 			&i.Lot,
 			&i.Qty,
+			&i.Missing,
 			&i.InspectionID,
 			&i.Waits,
 			&i.RaisedBy,
@@ -2254,8 +2257,8 @@ func (q *Queries) ListQMSInspectionResults(ctx context.Context, arg ListQMSInspe
 const listQMSInspections = `-- name: ListQMSInspections :many
 SELECT i.id, i.company_id, i.name, COALESCE(i.description, '')::text AS description, COALESCE(i.reference_module, '')::text AS reference_module, i.status, i.scheduled_at, i.completed_at,
     COALESCE(g.number, o.number, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(l.lot_number, '')::text AS lot, COALESCE(TRIM_SCALE(i.quantity)::text, '')::text AS quantity,
-    COALESCE(h.status = 'ACTIVE', FALSE)::boolean AS held
-FROM qms_inspections i LEFT JOIN products p ON p.id = i.product_id LEFT JOIN inventory_lots l ON l.id = i.lot_id LEFT JOIN qms_holds h ON h.id = i.hold_id AND h.company_id = i.company_id
+    EXISTS (SELECT 1 FROM qms_holds h WHERE h.company_id = i.company_id AND h.status = 'ACTIVE' AND h.qty IS DISTINCT FROM 0 AND (h.id = i.hold_id OR h.part_of = i.hold_id)) AS held
+FROM qms_inspections i LEFT JOIN products p ON p.id = i.product_id LEFT JOIN inventory_lots l ON l.id = i.lot_id
     LEFT JOIN grns g ON i.reference_module = 'GRN' AND g.id = i.reference_id AND g.company_id = i.company_id LEFT JOIN mrp_work_orders o ON i.reference_module = 'WORK_ORDER' AND o.id = i.reference_id AND o.company_id = i.company_id
 WHERE i.company_id = $1
   AND ($2::text IS NULL OR i.status = $2::text)
@@ -2632,7 +2635,7 @@ func (q *Queries) QMSVerifyCAPA(ctx context.Context, arg QMSVerifyCAPAParams) (i
 const releaseQMSHold = `-- name: ReleaseQMSHold :execrows
 UPDATE qms_holds
 SET status = 'RELEASED', released_by = $2, released_at = NOW()
-WHERE id = $1 AND company_id = $3 AND status = 'ACTIVE'
+WHERE COALESCE(part_of, id) = (SELECT COALESCE(h.part_of, h.id) FROM qms_holds h WHERE h.id = $1 AND h.company_id = $3) AND company_id = $3 AND status = 'ACTIVE'
 `
 
 type ReleaseQMSHoldParams struct {
@@ -2641,8 +2644,8 @@ type ReleaseQMSHoldParams struct {
 	CompanyID  int64       `json:"company_id"`
 }
 
-// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
-// already released).
+// With its parts, whichever of them is named. Zero rows: no ACTIVE hold with
+// that id in the company (unknown, foreign or already released).
 func (q *Queries) ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error) {
 	result, err := q.db.Exec(ctx, releaseQMSHold, arg.ID, arg.ReleasedBy, arg.CompanyID)
 	if err != nil {

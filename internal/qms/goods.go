@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -309,7 +310,14 @@ func (s *Service) WithdrawInspection(ctx context.Context, by By, id int64, reaso
 		if err != nil {
 			return err
 		}
-		if insp.HoldID != 0 {
+		if insp.Status != "PLANNED" && insp.Status != "IN_PROGRESS" {
+			return refuse("Pemeriksaan ini sudah berakhir / This inspection has ended already")
+		}
+		goods, err := r.queries.GoodsOfInspection(ctx, sqlc.GoodsOfInspectionParams{ID: id, CompanyID: by.CompanyID})
+		if err != nil {
+			return err
+		}
+		if goods.Held {
 			return refuse("Barangnya ditahan untuk pemeriksaan ini; catat hasilnya / Its goods are on hold for this inspection; record the results")
 		}
 		waits, err := r.queries.SupplierWaitsForInspection(ctx, sqlc.SupplierWaitsForInspectionParams{InspectionID: id, CompanyID: by.CompanyID})
@@ -319,71 +327,133 @@ func (s *Service) WithdrawInspection(ctx context.Context, by By, id int64, reaso
 		if waits {
 			return refuse("Kiriman pemasok di produksi menunggu hasilnya; catat hasilnya / A delivery of a supplier to production waits for it; record the results")
 		}
+		// A hold on goods that a count did not find goes on waiting for them.
 		return s.withdraw(ctx, r, by, id, 0, reason)
 	})
 }
 
-// GoodsCounted implements inventory.HoldChecker: after a stock take the holds on a quantity are on what is there, those of
-// the oldest inspections first. The balance is locked.
-func (s *Service) GoodsCounted(ctx context.Context, tx pgx.Tx, productID, warehouseID, actorID int64) error {
+// GoodsCounted implements inventory.HoldChecker: the holds on a quantity are on what is there, those of the oldest inspections
+// first, and remember what is missing. Goods that a count finds are on hold again for the holds that miss them, wherever
+// they turn up, until somebody lets them go.
+func (s *Service) GoodsCounted(ctx context.Context, tx pgx.Tx, count inventory.Counted) error {
 	r := s.on(tx)
-	parts, err := r.queries.PartsOnHold(ctx, sqlc.PartsOnHoldParams{ProductID: productID, WarehouseID: warehouseID})
+	parts, err := r.queries.PartsOnHold(ctx, sqlc.PartsOnHoldParams{ProductID: count.ProductID, WarehouseID: count.WarehouseID})
 	if err != nil {
 		return err
 	}
-	left := map[int64]fx.Decimal{}
+	short := map[int64]fx.Decimal{} // by lot: how many more are on hold than there are
 	for _, part := range parts {
-		there, known := left[part.LotID]
-		if !known {
-			if there, err = fx.ParseDecimal(part.There); err != nil {
-				return err
-			}
-		}
 		held, err := fx.ParseDecimal(part.Quantity)
 		if err != nil {
 			return err
 		}
-		keeps := least(held, there)
-		left[part.LotID] = there.Sub(keeps)
-		if keeps.Cmp(held) < 0 {
-			if err := s.holdLess(ctx, r, By{CompanyID: part.CompanyID, UserID: actorID}, part.InspectionID, part.ID, held, keeps); err != nil {
+		if _, known := short[part.LotID]; !known {
+			there, err := fx.ParseDecimal(part.There)
+			if err != nil {
 				return err
 			}
+			short[part.LotID] = fx.Decimal{}.Sub(there)
+		}
+		short[part.LotID] = short[part.LotID].Add(held)
+	}
+	var lost fx.Decimal
+	for _, part := range parts {
+		held, _ := fx.ParseDecimal(part.Quantity)
+		missing := least(held, short[part.LotID])
+		if missing.Cmp(fx.Decimal{}) <= 0 {
+			continue
+		}
+		short[part.LotID], lost = short[part.LotID].Sub(missing), lost.Add(missing)
+		by := By{CompanyID: part.CompanyID, UserID: count.ActorID}
+		if err := s.changeHold(ctx, r, by, part.ID, part.Whole, fx.Decimal{}.Sub(missing)); err != nil {
+			return err
+		}
+	}
+
+	for _, lot := range slices.Sorted(maps.Keys(count.Found)) {
+		found := fx.Exact(count.Found[lot]).Round(4)
+		if count.Sorted {
+			found = least(found, lost)
+			lost = lost.Sub(found)
+		}
+		if err := s.putBack(ctx, r, count, lot, found); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// holdLess leaves a hold on the goods of an inspection that are still there, and ends it when there are none.
-func (s *Service) holdLess(ctx context.Context, r *Repository, by By, inspection, hold int64, from, to fx.Decimal) error {
-	if !to.IsZero() {
-		if err := r.queries.HoldLess(ctx, sqlc.HoldLessParams{ID: hold, CompanyID: by.CompanyID, Quantity: to.String()}); err != nil {
-			return err
-		}
-		return s.recordTx(ctx, r.tx, by.UserID, AuditEntityHold, "less", hold, map[string]any{"company_id": by.CompanyID, "inspection_id": inspection, "from": from.String(), "to": to.String()})
+// putBack puts goods of a lot, or without one, on hold again for the holds that miss them.
+func (s *Service) putBack(ctx context.Context, r *Repository, count inventory.Counted, lot string, found fx.Decimal) error {
+	if found.Cmp(fx.Decimal{}) <= 0 {
+		return nil
 	}
-	if err := s.letGo(ctx, r, by, hold, inspection); err != nil || inspection == 0 {
+	misses, err := r.queries.HoldsToPutBack(ctx, sqlc.HoldsToPutBackParams{ProductID: count.ProductID, WarehouseID: count.WarehouseID, Lot: lot})
+	if err != nil {
 		return err
 	}
-	return r.queries.NothingHeld(ctx, sqlc.NothingHeldParams{ID: inspection, CompanyID: by.CompanyID, ActorID: by.UserID})
+	for _, hold := range misses {
+		missing, err := fx.ParseDecimal(hold.Missing)
+		if err != nil {
+			return err
+		}
+		back, by := least(found, missing), By{CompanyID: hold.CompanyID, UserID: count.ActorID}
+		if back.IsZero() {
+			break
+		}
+		found = found.Sub(back)
+		part := hold.ID
+		if !hold.Here { // in a part of the hold that is on where they are now
+			part = 0
+			known, err := r.queries.AddToPart(ctx, sqlc.AddToPartParams{Whole: hold.ID, CompanyID: hold.CompanyID, WarehouseID: count.WarehouseID, LotID: hold.LotID, More: back.String()})
+			if err == nil && known == 0 {
+				err = r.queries.AddPart(ctx, sqlc.AddPartParams{Whole: hold.ID, CompanyID: hold.CompanyID, WarehouseID: count.WarehouseID, LotID: hold.LotID, More: back.String()})
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if err := s.changeHold(ctx, r, by, part, hold.ID, back); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// StepsBeforeReceipt refuses goods of a production order while a step that has to be inspected is not reported as
-// finished: nobody would have asked for its inspection.
-func (s *Service) StepsBeforeReceipt(ctx context.Context, tx pgx.Tx, companyID, orderID int64) error {
+// changeHold puts more goods on hold that were missing, or fewer if some are. part is the row that is on them, 0 if it knows
+// already, and whole the hold that remembers.
+func (s *Service) changeHold(ctx context.Context, r *Repository, by By, part, whole int64, more fx.Decimal) error {
+	none, missing := fx.Decimal{}.String(), fx.Decimal{}.Sub(more).String()
+	rows := []sqlc.ChangeHoldParams{{ID: whole, CompanyID: by.CompanyID, More: none, Missing: missing}}
+	if part == whole {
+		rows[0].More = more.String()
+	} else if part != 0 {
+		rows = append(rows, sqlc.ChangeHoldParams{ID: part, CompanyID: by.CompanyID, More: more.String(), Missing: none})
+	}
+	for _, row := range rows {
+		if err := r.queries.ChangeHold(ctx, row); err != nil {
+			return err
+		}
+	}
+	return s.recordTx(ctx, r.tx, by.UserID, AuditEntityHold, "count", whole, map[string]any{"company_id": by.CompanyID, "more_on_hold": more.String()})
+}
+
+// StepsBeforeReceipt refuses goods of a production order while a step that has to be inspected is not reported as finished with
+// as many good pieces as the order will have made (made): nobody would have been asked to inspect the others.
+func (s *Service) StepsBeforeReceipt(ctx context.Context, tx pgx.Tx, companyID, orderID int64, made fx.Decimal) error {
 	q := sqlc.New(tx)
 	rule, err := q.InspectionRule(ctx, companyID)
 	if err != nil || rule != RuleHold {
 		return err
 	}
-	step, err := q.StepNotReported(ctx, sqlc.StepNotReportedParams{OrderID: orderID, CompanyID: companyID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
+	step, err := q.StepNotReported(ctx, sqlc.StepNotReportedParams{OrderID: orderID, CompanyID: companyID, Made: made.String()})
 	if err != nil {
-		return err
+		return noRowsIsNil(err)
 	}
 	name := fmt.Sprintf("%d · %s", step.Sequence, strings.ReplaceAll(step.Name, " / ", "/"))
+	if step.Finished {
+		return refuse(fmt.Sprintf("Di langkah %s baru %s barang baik yang dilaporkan; lebih dari itu tidak diterima tanpa diperiksa / Only %s good pieces are reported on step %s; no more than those are received without an inspection", name, step.Good, step.Good, name))
+	}
 	return refuse("Langkah " + name + " harus dilaporkan selesai dan diperiksa dulu / Step " + name + " has to be reported as finished and inspected first")
 }
 
@@ -577,7 +647,7 @@ func (c Criterion) holds(value string) (bool, error) {
 }
 
 // goodsInspected lets the goods of an inspection go that has passed, or holds what is still there of them until somebody else
-// lets it go. It returns the hold, 0 when nothing is left to hold. The caller has the balance locked.
+// lets it go, and what a count did not find when it turns up. It returns the hold, 0 when nothing is left to hold. The caller has the balance locked.
 func (s *Service) goodsInspected(ctx context.Context, tx *Repository, insp Inspection, actorID int64, results []InspectionResultInput) (int64, error) {
 	by := By{CompanyID: insp.CompanyID, UserID: actorID}
 	if InspectionPassed(results) {
@@ -609,10 +679,26 @@ func (s *Service) goodsInspected(ctx context.Context, tx *Repository, insp Inspe
 			return 0, err
 		}
 		left, err := fx.ParseDecimal(text)
-		if err != nil || left.IsZero() {
+		if err != nil {
 			return 0, err
 		}
 		a.quantity = least(quantity, left)
+		if text, err = tx.queries.CountedOffSince(ctx, sqlc.CountedOffSinceParams{ID: insp.ID, CompanyID: insp.CompanyID}); err != nil {
+			return 0, err
+		}
+		counted, err := fx.ParseDecimal(text)
+		if err != nil {
+			return 0, err
+		}
+		missing := least(quantity.Sub(a.quantity), counted)
+		if a.quantity.IsZero() && missing.IsZero() {
+			return 0, nil
+		}
+		hold, err := tx.holdGoods(ctx, s, by, insp.ID, a, reason)
+		if err == nil && !missing.IsZero() {
+			err = tx.queries.ChangeHold(ctx, sqlc.ChangeHoldParams{ID: hold, CompanyID: insp.CompanyID, More: fx.Decimal{}.String(), Missing: missing.String()})
+		}
+		return hold, err
 	}
 	return tx.holdGoods(ctx, s, by, insp.ID, a, reason)
 }

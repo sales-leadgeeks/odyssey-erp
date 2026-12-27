@@ -763,6 +763,7 @@ type QualityHold struct {
 	Warehouse      string `json:"warehouse,omitempty"`
 	Lot            string `json:"lot,omitempty"`
 	Qty            string `json:"qty,omitempty"`
+	Missing        string `json:"missing,omitempty"`       // that a count did not find
 	InspectionID   int64  `json:"inspection_id,omitempty"` // whose goods it keeps
 	Waits          bool   `json:"waits,omitempty"`         // for the results of that
 	RaisedBy       string `json:"raised_by,omitempty"`

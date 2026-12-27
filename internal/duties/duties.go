@@ -234,7 +234,7 @@ const (
 	// The inspection whose goods a hold keeps. While it waits, the hold is no news: whoever inspects hears of that. When it has
 	// failed, somebody else than whoever made it lets the goods go. Its reason is ours, in both languages.
 	inspectedGoods = ` LEFT JOIN LATERAL (SELECT x.status,ARRAY(SELECT DISTINCT r.created_by FROM qms_inspection_results r WHERE r.inspection_id=x.id AND r.company_id=x.company_id) AS people
-				FROM qms_inspections x WHERE x.hold_id=h.id AND x.company_id=h.company_id) of ON TRUE `
+				FROM qms_inspections x WHERE x.hold_id=COALESCE(h.part_of,h.id) AND x.company_id=h.company_id) of ON TRUE `
 	heldBy     = `CASE WHEN of.status IS NULL THEN ARRAY[h.created_by] ELSE of.people END`
 	heldReason = `CASE WHEN of.status IS NULL THEN REPLACE(h.reason,' / ','/') ELSE h.reason END`
 	heldGoods  = `COALESCE(o.number,g.number,i.name,p.sku||' · '||p.name,h.reference_module)::text`

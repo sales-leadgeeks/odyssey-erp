@@ -44,6 +44,7 @@ type Querier interface {
 	AddObjective(ctx context.Context, arg AddObjectiveParams) (int64, error)
 	AddOfferedLine(ctx context.Context, arg AddOfferedLineParams) (int64, error)
 	AddOrderDifference(ctx context.Context, arg AddOrderDifferenceParams) error
+	AddPart(ctx context.Context, arg AddPartParams) error
 	AddPlanCriterion(ctx context.Context, arg AddPlanCriterionParams) error
 	AddPlanVersion(ctx context.Context, arg AddPlanVersionParams) error
 	AddQuotationRequest(ctx context.Context, arg AddQuotationRequestParams) (int64, error)
@@ -55,6 +56,7 @@ type Querier interface {
 	AddTextOfVersion(ctx context.Context, arg AddTextOfVersionParams) error
 	// A lot keeps its earlier expiry date: whoever typed another one can correct it on the page of lots.
 	AddToLot(ctx context.Context, arg AddToLotParams) (int64, error)
+	AddToPart(ctx context.Context, arg AddToPartParams) (int64, error)
 	AggregateAccountBalances(ctx context.Context, arg AggregateAccountBalancesParams) ([]AggregateAccountBalancesRow, error)
 	AggregateBalances(ctx context.Context, arg AggregateBalancesParams) ([]AggregateBalancesRow, error)
 	AnyCompany(ctx context.Context) (bool, error)
@@ -110,6 +112,7 @@ type Querier interface {
 	ChangeForecastAdjustment(ctx context.Context, arg ChangeForecastAdjustmentParams) (int64, error)
 	// Another limit is another state: the next forecast tells people again.
 	ChangeForecastScenario(ctx context.Context, arg ChangeForecastScenarioParams) (int64, error)
+	ChangeHold(ctx context.Context, arg ChangeHoldParams) error
 	ChangeObjective(ctx context.Context, arg ChangeObjectiveParams) (int64, error)
 	ChangeQuotationRequest(ctx context.Context, arg ChangeQuotationRequestParams) error
 	CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error)
@@ -204,6 +207,8 @@ type Querier interface {
 	CountPendingDeliveriesForOrder(ctx context.Context, arg CountPendingDeliveriesForOrderParams) (int64, error)
 	CountRuns(ctx context.Context, arg CountRunsParams) (int64, error)
 	CountSnapshots(ctx context.Context, companyID int64) (int64, error)
+	// How many of the product counts and adjustments have taken off the books of a warehouse since an inspection was asked for.
+	CountedOffSince(ctx context.Context, arg CountedOffSinceParams) (string, error)
 	// =============================================================================
 	// AP DEBIT NOTES
 	// =============================================================================
@@ -580,10 +585,12 @@ type Querier interface {
 	// What active holds keep of a product in a warehouse, the oldest first, without what they keep at the destination as well.
 	// Goods of an inspection, of which there are so many, stay in any case: what is decided about them happens where they are.
 	HeldGoods(ctx context.Context, arg HeldGoodsParams) ([]HeldGoodsRow, error)
-	HoldLess(ctx context.Context, arg HoldLessParams) error
 	// Goods come back to the lots that they left from. Until they are there nobody names others, and nobody else brings the
 	// same goods back.
 	HoldMovements(ctx context.Context, arg HoldMovementsParams) error
+	// The holds of a company of which a count did not find everything, for goods of the product that one has found in a warehouse:
+	// first those on the same lot there, then those of that warehouse, the oldest first.
+	HoldsToPutBack(ctx context.Context, arg HoldsToPutBackParams) ([]HoldsToPutBackRow, error)
 	InsertAccountingPeriod(ctx context.Context, arg InsertAccountingPeriodParams) (int64, error)
 	InsertAdjustment(ctx context.Context, arg InsertAdjustmentParams) (int64, error)
 	// Waits for a posting under way, and adds nothing once it has gone through.
@@ -733,7 +740,7 @@ type Querier interface {
 	// =============================================================================
 	InsertWorkOrderTask(ctx context.Context, arg InsertWorkOrderTaskParams) (int64, error)
 	InspectionHeldBy(ctx context.Context, arg InspectionHeldByParams) error
-	// The inspection that a hold is there for, and whether somebody has made it.
+	// The inspection that a hold is there for, and whether somebody has made it, or withdrawn it when nothing was there.
 	InspectionOfHold(ctx context.Context, arg InspectionOfHoldParams) (InspectionOfHoldRow, error)
 	// What a company does with goods that a plan asks an inspection for: OFF, WARN or HOLD, which is what it does until it chooses.
 	InspectionRule(ctx context.Context, companyID int64) (string, error)
@@ -1058,8 +1065,6 @@ type Querier interface {
 	// A forecast that falls below what the scenario allows stays in that state until one is above it again.
 	NoteForecastLow(ctx context.Context, arg NoteForecastLowParams) error
 	NoteWebhookRefusal(ctx context.Context, arg NoteWebhookRefusalParams) error
-	// Of an inspection whose goods are gone. If it has failed, there is nothing left to decide.
-	NothingHeld(ctx context.Context, arg NothingHeldParams) error
 	// With what was measured last. All of them, those of a status, or the one with an id.
 	Objectives(ctx context.Context, arg ObjectivesParams) ([]ObjectivesRow, error)
 	OfferedLines(ctx context.Context, arg OfferedLinesParams) ([]OfferedLinesRow, error)
@@ -1108,7 +1113,7 @@ type Querier interface {
 	ParkedEvents(ctx context.Context, companyID int64) ([]ParkedEventsRow, error)
 	ParkedEventsToTell(ctx context.Context) ([]ParkedEventsToTellRow, error)
 	ParkedEventsTold(ctx context.Context, arg ParkedEventsToldParams) error
-	// The holds on a quantity of a product in a warehouse, the oldest first, with what is there of the lot or without one.
+	// The holds on a quantity of a product in a warehouse, the newest first, with what is there of the lot or without one.
 	PartsOnHold(ctx context.Context, arg PartsOnHoldParams) ([]PartsOnHoldRow, error)
 	PeopleForShopOrders(ctx context.Context, companyID int64) ([]int64, error)
 	PeriodHasActiveRun(ctx context.Context, arg PeriodHasActiveRunParams) (int32, error)
@@ -1175,8 +1180,8 @@ type Querier interface {
 	// Notices of shops that could not be read, so that an order or a change of it is missing. The name of the order is in them, if anything is.
 	RefusedNotices(ctx context.Context, arg RefusedNoticesParams) ([]RefusedNoticesRow, error)
 	RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error)
-	// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
-	// already released).
+	// With its parts, whichever of them is named. Zero rows: no ACTIVE hold with
+	// that id in the company (unknown, foreign or already released).
 	ReleaseQMSHold(ctx context.Context, arg ReleaseQMSHoldParams) (int64, error)
 	// Gives back a batch of which nothing went to a provider.
 	ReleaseTreasuryPaymentBatch(ctx context.Context, arg ReleaseTreasuryPaymentBatchParams) error
@@ -1225,7 +1230,7 @@ type Querier interface {
 	SaveShopSettings(ctx context.Context, arg SaveShopSettingsParams) error
 	// That rows of statements are a payment, or that they are not.
 	SayForecastPaymentRows(ctx context.Context, arg SayForecastPaymentRowsParams) error
-	// Of the hold that waited for an inspection. Nothing changes if somebody released it.
+	// Of the hold that waited for an inspection, with its parts. Nothing changes if somebody released it.
 	SayWhyHeld(ctx context.Context, arg SayWhyHeldParams) (int64, error)
 	// A refund that the provider refused is no longer kept free, and another one may have been made since. One of which nobody
 	// knows whether it was made still is: with the same key it is made once.
@@ -1297,7 +1302,8 @@ type Querier interface {
 	SparePartWarehouseVisible(ctx context.Context, arg SparePartWarehouseVisibleParams) (bool, error)
 	// No row when it is finished. The message is that of the attempt before, if it has said why it ended, and otherwise empty.
 	StartDocumentOCRJob(ctx context.Context, arg StartDocumentOCRJobParams) (DocOcrJob, error)
-	// A step of an order that a plan asks an inspection for, and that nobody has reported as finished.
+	// A step of an order that a plan asks an inspection for, and that is not reported as finished with as many good pieces as the
+	// order will have made: nobody would have been asked to inspect the others.
 	StepNotReported(ctx context.Context, arg StepNotReportedParams) (StepNotReportedRow, error)
 	// The good pieces of a step that no inspection has let pass.
 	StepToInspect(ctx context.Context, arg StepToInspectParams) (string, error)

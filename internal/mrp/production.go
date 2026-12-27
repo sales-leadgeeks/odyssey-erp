@@ -410,7 +410,7 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 		return err
 	}
 	if e.quality != nil {
-		if err := e.quality.StepsBeforeReceipt(ctx, tx, order.CompanyID, order.ID); err != nil {
+		if err := e.quality.StepsBeforeReceipt(ctx, tx, order.CompanyID, order.ID, fx.Exact(order.CompletedQty).Add(fx.Exact(input.Quantity)).Round(4)); err != nil {
 			return err
 		}
 	}

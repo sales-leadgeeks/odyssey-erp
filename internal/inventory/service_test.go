@@ -441,7 +441,7 @@ type fakeHoldChecker struct {
 	held       map[int64]int64 // product id -> hold id
 	warehouses map[int64]int64 // warehouse id -> hold id
 	calls      []holdCall
-	counted    []holdCall
+	counted    []Counted
 }
 
 type holdCall struct {
@@ -461,8 +461,8 @@ func (f *fakeHoldChecker) HeldGoods(_ context.Context, tx pgx.Tx, productID, war
 	return []HeldGoods{{HoldID: id, Reason: "contaminated batch", Everything: true}}, nil
 }
 
-func (f *fakeHoldChecker) GoodsCounted(_ context.Context, _ pgx.Tx, productID, warehouseID, _ int64) error {
-	f.counted = append(f.counted, holdCall{productID: productID, warehouseID: warehouseID})
+func (f *fakeHoldChecker) GoodsCounted(_ context.Context, _ pgx.Tx, count Counted) error {
+	f.counted = append(f.counted, count)
 	return nil
 }
 

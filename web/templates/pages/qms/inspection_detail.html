@@ -36,6 +36,7 @@
         </section>
         {{ end }}
         {{ if and (eq $i.Status "HOLD") $g.Held }}<div class="alert alert--warning mb-6" role="status">{{ if $g.HeldQuantity }}<strong>{{ formatQuantity $g.HeldQuantity }} <span data-verbatim>{{ $g.Unit }}</span></strong> {{ end }}<span>Barangnya ditahan. Orang lain, bukan yang memeriksa, melepasnya bila boleh dipakai; sesudah itu barang dapat dibuang atau dikembalikan seperti biasa. / The goods are on hold. Somebody else than whoever inspected them lets them go if they can be used; after that they can be written off or sent back as usual.</span>{{ if $d.Holds }} <a href="/qms/holds">Penahanan / Holds</a>{{ end }}</div>{{ end }}
+        {{ if and $g.Missing (ne $i.Status "PASSED") }}<div class="alert alert--warning mb-6" role="status"><strong>{{ formatQuantity $g.Missing }} <span data-verbatim>{{ $g.Unit }}</span></strong> <span>tidak ditemukan saat dihitung, dan ditahan begitu ditemukan. / were not found by a count, and are on hold as soon as one finds them.</span></div>{{ end }}
         {{ if and $d.Open $d.Executes }}
         <section class="card p-4" aria-labelledby="record">
             <h2 class="card__title" id="record">Catat hasil / Record the results</h2>

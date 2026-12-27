@@ -130,7 +130,7 @@ func (r *Repository) Traces(ctx context.Context, companyID int64, f LotFilter) (
 }
 
 // CountLot stores what somebody counted of a lot, and its expiry date. The stock does not change.
-func (r *Repository) CountLot(ctx context.Context, companyID, actorID, id int64, qty float64, expiry *time.Time) error {
+func (r *Repository) CountLot(ctx context.Context, companyID, actorID, id int64, qty float64, expiry *time.Time, holds HoldChecker) error {
 	return r.WithTx(ctx, func(ctx context.Context, repo TxRepository) error {
 		tx := repo.PGXTx()
 		queries := sqlc.New(tx)
@@ -152,6 +152,11 @@ func (r *Repository) CountLot(ctx context.Context, companyID, actorID, id int64,
 			return ErrLotsExceedStock
 		}
 		if err := queries.CountLot(ctx, sqlc.CountLotParams{ID: id, Qty: floatToNumeric(qty), ExpiryDate: dateOf(expiry)}); err != nil {
+			return err
+		}
+		// What is on hold for an inspection stays so in the lot in which it was found, or without one.
+		if err := sorted(ctx, tx, holds, Counted{ProductID: lot.ProductID, WarehouseID: lot.WarehouseID, ActorID: actorID}, balance.Qty-numericToFloat(now.Others),
+			map[string]float64{now.LotNumber: numericToFloat(now.QtyOnHand)}, map[string]float64{now.LotNumber: qty}); err != nil {
 			return err
 		}
 		day := func(t *time.Time) string {
@@ -314,7 +319,7 @@ func (h *Handler) countLot(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return h.lots.CountLot(r.Context(), sessionCompany(r), currentUserID(shared.SessionFromContext(r.Context())), id, qty, expiry)
+		return h.lots.CountLot(r.Context(), sessionCompany(r), currentUserID(shared.SessionFromContext(r.Context())), id, qty, expiry, h.service.holds)
 	}()
 	h.backToLots(w, r, "Isi lot disimpan / The count of the lot was saved", err)
 }

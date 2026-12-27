@@ -60,11 +60,15 @@ ALTER TABLE qms_inspection_plans ADD CHECK (occasion IS NULL OR version > 0 AND 
 CREATE UNIQUE INDEX qms_inspection_plans_in_use ON qms_inspection_plans (company_id, occasion, COALESCE(product_id, 0), COALESCE(category_id, 0), COALESCE(step, 0)) WHERE is_active AND occasion IS NOT NULL;
 CREATE INDEX idx_qms_plans_category ON qms_inspection_plans (category_id) WHERE category_id IS NOT NULL;
 
--- A hold on a quantity: so much of a product in a warehouse, or of one lot there.
+-- A hold on a quantity: so much of a product in a warehouse, or of one lot there. counted_off is what a stock take did not
+-- find of it: when a later one does, it is on hold again, as a part of this hold if that is in another lot or warehouse.
 ALTER TABLE qms_holds
-    ADD COLUMN qty NUMERIC(14,4) CHECK (qty > 0),
-    ADD CHECK (qty IS NULL OR product_id IS NOT NULL AND warehouse_id IS NOT NULL);
+    ADD COLUMN qty NUMERIC(14,4) CHECK (qty >= 0),
+    ADD COLUMN counted_off NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (counted_off >= 0),
+    ADD COLUMN part_of BIGINT REFERENCES qms_holds(id),
+    ADD CHECK (qty IS NULL AND counted_off = 0 AND part_of IS NULL OR qty IS NOT NULL AND product_id IS NOT NULL AND warehouse_id IS NOT NULL);
 SELECT keep_numbers_finite('qms_holds');
+CREATE INDEX idx_qms_holds_part_of ON qms_holds (part_of) WHERE part_of IS NOT NULL;
 
 -- An inspection names its goods: in stock, or on a step of a production order.
 ALTER TABLE qms_inspections
@@ -99,7 +103,7 @@ CREATE OR REPLACE FUNCTION held_goods(warehouse BIGINT, product BIGINT) RETURNS 
     WITH holds AS MATERIALIZED (
         SELECT h.*, h.reference_module || ' ' || h.reference_id AS document, i.reference_module AS came_with, i.reference_id AS came_with_id, i.created_at AS asked, CASE WHEN i.operation_id IS NOT NULL THEN i.created_at END AS since
         FROM warehouses w JOIN branches b ON b.id = w.branch_id JOIN qms_holds h ON h.company_id = b.company_id LEFT JOIN qms_inspections i ON i.hold_id = h.id
-        WHERE w.id = warehouse AND h.status = 'ACTIVE' AND COALESCE(h.warehouse_id, w.id) = w.id AND COALESCE(h.product_id, product) = product
+        WHERE w.id = warehouse AND h.status = 'ACTIVE' AND h.qty IS DISTINCT FROM 0 AND COALESCE(h.warehouse_id, w.id) = w.id AND COALESCE(h.product_id, product) = product
     ), documents AS MATERIALIZED (SELECT h.reference_module, h.reference_id, h.since FROM holds h WHERE h.product_id IS NULL)
     SELECT h.id, h.document, NULL::text, NULL::numeric FROM holds h WHERE h.product_id IS NOT NULL AND h.lot_id IS NULL AND h.qty IS NULL
     UNION ALL

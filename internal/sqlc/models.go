@@ -5477,6 +5477,8 @@ type QmsHold struct {
 	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
 	LotID           pgtype.Int8        `json:"lot_id"`
 	Qty             pgtype.Numeric     `json:"qty"`
+	CountedOff      pgtype.Numeric     `json:"counted_off"`
+	PartOf          pgtype.Int8        `json:"part_of"`
 }
 
 type QmsInspection struct {

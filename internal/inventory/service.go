@@ -388,8 +388,14 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 		params.lots = arriving(input.LotNumber, input.ExpiryDate, input.Qty, input.UnitCost)
 	}
 	entry, err := s.postMovement(ctx, tx, balance, params)
-	if err == nil && heldAreGone {
-		err = s.holds.GoodsCounted(ctx, tx.PGXTx(), input.ProductID, input.WarehouseID, input.ActorID)
+	// Goods that somebody finds come with a stock take or with an adjustment.
+	found := input.Qty > 0 && (input.SkipHoldCheck || input.RefModule == "STOCK_ADJUSTMENT")
+	if err == nil && s.holds != nil && (heldAreGone || found) {
+		count := Counted{ProductID: input.ProductID, WarehouseID: input.WarehouseID, ActorID: input.ActorID}
+		if found {
+			count.Found = map[string]float64{input.LotNumber: input.Qty}
+		}
+		err = s.holds.GoodsCounted(ctx, tx.PGXTx(), count)
 	}
 	return entry, err
 }

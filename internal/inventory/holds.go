@@ -21,7 +21,7 @@ import (
 // one what is there beyond the quantity on hold. A transfer to where the
 // goods stay on hold is allowed, for example into a warehouse that is itself on hold (quarantine).
 //
-// Not refused: stock takes, which record what is there (SkipHoldCheck) and leave no more on hold than that, and goods that arrive. Work orders on hold are
+// Not refused: stock takes, which record what is there (SkipHoldCheck) and leave no more on hold than that (GoodsCounted), and goods that arrive. Work orders on hold are
 // refused by internal/mrp, which asks ActiveHoldForReference.
 
 // HoldChecker reports active quality holds. Without a transaction it asks the pool. "No hold" is (0, "", nil).
@@ -31,9 +31,44 @@ type HoldChecker interface {
 	HeldGoods(ctx context.Context, tx pgx.Tx, productID, warehouseID, destination int64) ([]HeldGoods, error)
 	// ActiveHoldForReference reports the active hold on (module, referenceID) in companyID.
 	ActiveHoldForReference(ctx context.Context, tx pgx.Tx, companyID int64, module string, referenceID int64) (holdID int64, reason string, err error)
-	// GoodsCounted hears of a stock take that has taken goods off the books which were on hold. A hold on a quantity is on
-	// what is there: on more, it would keep the goods that come next.
-	GoodsCounted(ctx context.Context, tx pgx.Tx, productID, warehouseID, actorID int64) error
+	// GoodsCounted hears of a count, with the balance locked and the goods booked. A hold on a quantity is on what is there: on
+	// more, it would keep the goods that come next. What it lost is on hold again as soon as a count finds it.
+	GoodsCounted(ctx context.Context, tx pgx.Tx, count Counted) error
+}
+
+// Counted is what somebody has counted of a product in a warehouse. Found is how many more there are than the books said, by
+// lot, or "" without one. If they were Sorted, they have only changed lots: what is missing is still missing.
+type Counted struct {
+	ProductID, WarehouseID, ActorID int64
+	Found                           map[string]float64
+	Sorted                          bool
+}
+
+// sorted tells holds about goods that have changed lots, by how many there were and are in each. free is the stock without.
+func sorted(ctx context.Context, tx pgx.Tx, holds HoldChecker, count Counted, stock float64, before, after map[string]float64) error {
+	if holds == nil {
+		return nil
+	}
+	loose := func(lots map[string]float64) int64 {
+		rest := toUnits(stock)
+		for _, qty := range lots {
+			rest -= toUnits(qty)
+		}
+		return max(rest, 0)
+	}
+	count.Sorted, count.Found = true, map[string]float64{}
+	if more := loose(after) - loose(before); more > 0 {
+		count.Found[""] = fromUnits(more)
+	}
+	for lot, qty := range after {
+		if more := toUnits(qty) - toUnits(before[lot]); more > 0 {
+			count.Found[lot] = fromUnits(more)
+		}
+	}
+	if len(count.Found) == 0 {
+		return nil
+	}
+	return holds.GoodsCounted(ctx, tx, count)
 }
 
 // HeldGoods is what one hold keeps: everything of the product, a lot or so much of it, or a quantity that came without a

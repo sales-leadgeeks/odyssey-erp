@@ -259,7 +259,7 @@ func (r *Repository) Taken(ctx context.Context, companyID, warehouseID int64, li
 }
 
 // NameLots says which lots the goods of a movement were from, by the id of the lot. The rest was in none.
-func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64, named map[int64]float64) error {
+func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64, named map[int64]float64, holds HoldChecker) error {
 	before, err := r.Movement(ctx, companyID, id)
 	if err != nil {
 		return err
@@ -291,6 +291,14 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 		if err != nil {
 			return err
 		}
+		inLot := func(lots []sqlc.LotsInWarehouseRow) map[string]float64 {
+			found := map[string]float64{}
+			for _, lot := range lots {
+				found[lot.LotNumber] = numericToFloat(lot.QtyOnHand)
+			}
+			return found
+		}
+		first := inLot(there)
 		// A lot that was counted since holds what they found, whatever left before.
 		counted := map[int64]bool{}
 		for _, lot := range there {
@@ -361,6 +369,12 @@ func (r *Repository) NameLots(ctx context.Context, companyID, actorID, id int64,
 			}
 		}
 		if err := queries.DropLines(ctx, old); err != nil {
+			return err
+		}
+		if there, err = queries.LotsInWarehouse(ctx, sqlc.LotsInWarehouseParams{CompanyID: companyID, WarehouseID: before.WarehouseID, ProductID: before.ProductID}); err != nil {
+			return err
+		}
+		if err := sorted(ctx, tx, holds, Counted{ProductID: before.ProductID, WarehouseID: before.WarehouseID, ActorID: actorID}, balance.Qty, first, inLot(there)); err != nil {
 			return err
 		}
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: companyID, ActorID: actorID, Action: "name_lots", Entity: "inventory_tx", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"code": before.Code, "before": was, "lots": says}})
@@ -458,7 +472,7 @@ func (h *Handler) nameLots(w http.ResponseWriter, r *http.Request) {
 		if len(quantities) == 0 {
 			return ErrNoSerials
 		}
-		return h.lots.NameLots(r.Context(), company, user, id, named)
+		return h.lots.NameLots(r.Context(), company, user, id, named, h.service.holds)
 	}()
 	if err != nil {
 		h.logger.Warn("name the lots of a movement", slog.Any("error", err), slog.Int64("movement", id))

@@ -33,7 +33,7 @@ ALTER TABLE qms_inspections
     DROP CONSTRAINT qms_inspections_company_id_id_key;
 SELECT keep_numbers_finite('qms_inspections');
 DROP INDEX idx_qms_inspections_reference;
-ALTER TABLE qms_holds DROP COLUMN qty;
+ALTER TABLE qms_holds DROP COLUMN qty, DROP COLUMN counted_off, DROP COLUMN part_of;
 SELECT keep_numbers_finite('qms_holds');
 DELETE FROM qms_inspection_plan_steps s USING qms_inspection_plans p WHERE p.id = s.plan_id AND s.version <> p.version;
 ALTER TABLE qms_inspection_plan_steps DROP COLUMN company_id, DROP COLUMN version, DROP COLUMN kind, DROP COLUMN lower_limit, DROP COLUMN upper_limit, DROP COLUMN unit;
