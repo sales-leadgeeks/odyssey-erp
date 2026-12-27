@@ -24,6 +24,9 @@ CREATE OR REPLACE FUNCTION held_goods(warehouse BIGINT, product BIGINT) RETURNS 
     GROUP BY 1, 2, 3, l.id;
 $$;
 DROP FUNCTION held_lots(BIGINT, BIGINT);
+UPDATE qms_inspections SET status = 'CLOSED', withdrawn_because = NULL WHERE status = 'CANCELLED'; -- as nobody inspects them any more
+ALTER TABLE qms_inspections DROP CONSTRAINT chk_qms_inspections_status, DROP COLUMN withdrawn_because,
+    ADD CONSTRAINT chk_qms_inspections_status CHECK (status IN ('PLANNED', 'IN_PROGRESS', 'PASSED', 'FAILED', 'HOLD', 'CLOSED'));
 ALTER TABLE qms_inspections
     DROP COLUMN plan_id, DROP COLUMN plan_version, DROP COLUMN product_id, DROP COLUMN warehouse_id, DROP COLUMN lot_id, DROP COLUMN operation_id,
     DROP COLUMN quantity, DROP COLUMN sample, DROP COLUMN hold_id,

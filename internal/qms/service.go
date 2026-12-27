@@ -714,11 +714,13 @@ func (s *Service) UpdateInspectionStatus(ctx context.Context, id, companyID int6
 	return nil
 }
 
-// InspectionStatusPassed and InspectionStatusHold are the outcomes of a
-// results post.
+// InspectionStatusPassed, InspectionStatusHold and InspectionStatusFailed are
+// the outcomes of a results post; the last one is a failure with nothing left
+// of the goods to hold.
 const (
 	InspectionStatusPassed = "PASSED"
 	InspectionStatusHold   = "HOLD"
+	InspectionStatusFailed = "FAILED"
 )
 
 // inspectionNCRCategory is the category of the NCR a failed inspection
@@ -767,6 +769,16 @@ func (s *Service) recordResults(ctx context.Context, inspectionID, companyID, ac
 		ncr     NonConformanceReport
 	)
 	err := s.repo.WithTx(ctx, func(tx *Repository) error {
+		// A stock take has the balance first, and then the inspection of what is on hold.
+		goods, err := tx.GetInspection(ctx, inspectionID, companyID)
+		if err != nil {
+			return err
+		}
+		if goods.WarehouseID != 0 {
+			if _, err := tx.queries.LockStockToInspect(ctx, sqlc.LockStockToInspectParams{ProductID: goods.ProductID, WarehouseID: goods.WarehouseID, CompanyID: companyID}); noRowsIsNil(err) != nil {
+				return err
+			}
+		}
 		insp, err := tx.GetInspectionForUpdate(ctx, inspectionID, companyID)
 		if err != nil {
 			return err
@@ -791,6 +803,8 @@ func (s *Service) recordResults(ctx context.Context, inspectionID, companyID, ac
 		switch {
 		case pass:
 			err = tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusPassed, &now, actorID)
+		case insp.Quantity != "" && holdID == 0:
+			err = tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusFailed, &now, actorID)
 		case insp.Quantity != "":
 			err = tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusHold, nil, actorID)
 		default:
@@ -815,6 +829,9 @@ func (s *Service) recordResults(ctx context.Context, inspectionID, companyID, ac
 			}
 			if holdID, err = tx.InsertQualityHold(ctx, hold); err != nil {
 				return fmt.Errorf("qms: insert inspection hold: %w", err)
+			}
+			if err := tx.queries.InspectionHeldBy(ctx, sqlc.InspectionHeldByParams{HoldID: holdID, ID: insp.ID, CompanyID: companyID}); err != nil {
+				return err
 			}
 			sourceID := insp.ID
 			req := normaliseNCRRequest(CreateNCRRequest{
@@ -1041,9 +1058,9 @@ func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID
 	return nil
 }
 
-// MayRelease refuses to let goods of an inspection go before anybody has made it
-// (ErrHoldOfInspection), and to whoever has made it (ErrOwnInspection). Any other
-// hold can be released.
+// MayRelease refuses to end the hold of an inspection before anybody has made it
+// (ErrHoldOfInspection), and to whoever has made it (ErrOwnInspection), also when
+// it names a document and no goods. Any other hold can be released.
 func (s *Service) MayRelease(ctx context.Context, holdID, companyID, actorID int64) error {
 	of, err := s.repo.queries.InspectionOfHold(ctx, sqlc.InspectionOfHoldParams{HoldID: holdID, CompanyID: companyID, UserID: actorID})
 	switch {

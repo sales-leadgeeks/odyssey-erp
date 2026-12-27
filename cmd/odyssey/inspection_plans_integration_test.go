@@ -12,6 +12,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // laboratory is a company that buys goods and inspects them.
@@ -34,7 +35,9 @@ func newLaboratory(t *testing.T, profile string) *laboratory {
 		l.planner, l.inspector, l.stranger, l.visitor = l.signIn("planner"), l.signIn("inspector"), l.signIn("stranger"), l.signIn("visitor")
 	}
 	l.stock = inventory.NewService(inventory.NewRepository(l.pool), nil, nil, inventory.ServiceConfig{}, nil)
-	l.stock.SetHoldChecker(qms.NewService(qms.NewRepository(l.pool)))
+	quality := qms.NewService(qms.NewRepository(l.pool))
+	quality.SetAuditLogger(shared.NewAuditLogger(l.pool))
+	l.stock.SetHoldChecker(quality)
 	return l
 }
 

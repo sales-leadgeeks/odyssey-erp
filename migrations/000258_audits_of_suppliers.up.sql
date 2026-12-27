@@ -1,6 +1,6 @@
 -- One way to audit: audits of suppliers had a table of their own with a date and a score, and no page. Audits have pages,
 -- a way from the plan to the report, and findings. So an audit can be about a supplier and have a score, and what is in the
--- other table becomes one. An audit that both have, by its number, is one audit.
+-- other table becomes one. An audit that both have, by its number and its days, is one audit.
 ALTER TABLE audits
     ADD COLUMN supplier_id BIGINT REFERENCES suppliers(id) ON DELETE RESTRICT,
     ADD COLUMN score NUMERIC(5,2) CHECK (score >= 0 AND score <= 100);
@@ -10,7 +10,7 @@ CREATE INDEX idx_audits_supplier ON audits (company_id, supplier_id) WHERE suppl
 INSERT INTO audits AS a (company_id, number, title, description, audit_type, status, standard, lead_auditor_id, planned_start, planned_end, actual_start, actual_end, report_number, created_by, created_at, updated_at, supplier_id, score)
 SELECT s.company_id,
     -- A number that is empty, or that something else has, is replaced.
-    CASE WHEN s.number <> '' AND s.nth = 1 AND NOT EXISTS (SELECT 1 FROM audits o WHERE o.company_id = s.company_id AND o.number = s.number AND o.audit_type <> 'SUPPLIER') THEN s.number
+    CASE WHEN s.number <> '' AND s.nth = 1 AND NOT EXISTS (SELECT 1 FROM audits o WHERE o.company_id = s.company_id AND o.number = s.number AND NOT (o.audit_type = 'SUPPLIER' AND o.planned_start IS NOT DISTINCT FROM s.planned_date AND COALESCE(o.actual_end, o.actual_start) IS NOT DISTINCT FROM s.actual_date)) THEN s.number
         ELSE 'SA-' || s.id || '-' || LEFT(MD5(s.id || ' ' || s.created_at), 6) END,
     LEFT('Audit ' || p.name, 500), s.audit_type, 'SUPPLIER',
     CASE WHEN UPPER(TRIM(s.status)) IN ('PLANNED', 'IN_PROGRESS', 'COMPLETED', 'REPORTED', 'CLOSED') THEN UPPER(TRIM(s.status)) WHEN s.actual_date IS NULL THEN 'PLANNED' ELSE 'COMPLETED' END,

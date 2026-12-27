@@ -21,7 +21,7 @@ import (
 // one what is there beyond the quantity on hold. A transfer to where the
 // goods stay on hold is allowed, for example into a warehouse that is itself on hold (quarantine).
 //
-// Not refused: stock takes, which record what is there (SkipHoldCheck), and goods that arrive. Work orders on hold are
+// Not refused: stock takes, which record what is there (SkipHoldCheck) and leave no more on hold than that, and goods that arrive. Work orders on hold are
 // refused by internal/mrp, which asks ActiveHoldForReference.
 
 // HoldChecker reports active quality holds. Without a transaction it asks the pool. "No hold" is (0, "", nil).
@@ -31,6 +31,9 @@ type HoldChecker interface {
 	HeldGoods(ctx context.Context, tx pgx.Tx, productID, warehouseID, destination int64) ([]HeldGoods, error)
 	// ActiveHoldForReference reports the active hold on (module, referenceID) in companyID.
 	ActiveHoldForReference(ctx context.Context, tx pgx.Tx, companyID int64, module string, referenceID int64) (holdID int64, reason string, err error)
+	// GoodsCounted hears of a stock take that has taken goods off the books which were on hold. A hold on a quantity is on
+	// what is there: on more, it would keep the goods that come next.
+	GoodsCounted(ctx context.Context, tx pgx.Tx, productID, warehouseID, actorID int64) error
 }
 
 // HeldGoods is what one hold keeps: everything of the product, a lot or so much of it, or a quantity that came without a

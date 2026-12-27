@@ -349,10 +349,12 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 		return StockCardEntry{}, err
 	}
 	var keep int64
+	heldAreGone := false
 	if input.Qty < 0 {
 		if keep, err = s.checkHold(ctx, tx, balance, -input.Qty, input.LotNumber, input.Destination); err != nil && (!input.SkipHoldCheck || !errors.Is(err, ErrQualityHold)) {
 			return StockCardEntry{}, err
 		}
+		heldAreGone = err != nil
 	}
 	params := movementParams{
 		Code: input.Code, WarehouseID: input.WarehouseID, ProductID: input.ProductID,
@@ -385,7 +387,11 @@ func (s *Service) postAdjustmentMovement(ctx context.Context, tx TxRepository, i
 	if input.Qty > 0 && input.LotNumber != "" {
 		params.lots = arriving(input.LotNumber, input.ExpiryDate, input.Qty, input.UnitCost)
 	}
-	return s.postMovement(ctx, tx, balance, params)
+	entry, err := s.postMovement(ctx, tx, balance, params)
+	if err == nil && heldAreGone {
+		err = s.holds.GoodsCounted(ctx, tx.PGXTx(), input.ProductID, input.WarehouseID, input.ActorID)
+	}
+	return entry, err
 }
 
 // stockCost is the average cost of the stock itself, else that of the same

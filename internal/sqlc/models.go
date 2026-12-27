@@ -5390,30 +5390,31 @@ type QmsHold struct {
 }
 
 type QmsInspection struct {
-	ID              int64              `json:"id"`
-	CompanyID       int64              `json:"company_id"`
-	Name            string             `json:"name"`
-	Description     pgtype.Text        `json:"description"`
-	ReferenceModule pgtype.Text        `json:"reference_module"`
-	ReferenceID     pgtype.Int8        `json:"reference_id"`
-	Status          string             `json:"status"`
-	InspectorID     pgtype.Int8        `json:"inspector_id"`
-	ScheduledAt     pgtype.Timestamptz `json:"scheduled_at"`
-	StartedAt       pgtype.Timestamptz `json:"started_at"`
-	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	CreatedBy       int64              `json:"created_by"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	UpdatedBy       int64              `json:"updated_by"`
-	PlanID          pgtype.Int8        `json:"plan_id"`
-	PlanVersion     pgtype.Int4        `json:"plan_version"`
-	ProductID       pgtype.Int8        `json:"product_id"`
-	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
-	LotID           pgtype.Int8        `json:"lot_id"`
-	OperationID     pgtype.Int8        `json:"operation_id"`
-	Quantity        pgtype.Numeric     `json:"quantity"`
-	Sample          pgtype.Numeric     `json:"sample"`
-	HoldID          pgtype.Int8        `json:"hold_id"`
+	ID               int64              `json:"id"`
+	CompanyID        int64              `json:"company_id"`
+	Name             string             `json:"name"`
+	Description      pgtype.Text        `json:"description"`
+	ReferenceModule  pgtype.Text        `json:"reference_module"`
+	ReferenceID      pgtype.Int8        `json:"reference_id"`
+	Status           string             `json:"status"`
+	InspectorID      pgtype.Int8        `json:"inspector_id"`
+	ScheduledAt      pgtype.Timestamptz `json:"scheduled_at"`
+	StartedAt        pgtype.Timestamptz `json:"started_at"`
+	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	CreatedBy        int64              `json:"created_by"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	UpdatedBy        int64              `json:"updated_by"`
+	PlanID           pgtype.Int8        `json:"plan_id"`
+	PlanVersion      pgtype.Int4        `json:"plan_version"`
+	ProductID        pgtype.Int8        `json:"product_id"`
+	WarehouseID      pgtype.Int8        `json:"warehouse_id"`
+	LotID            pgtype.Int8        `json:"lot_id"`
+	OperationID      pgtype.Int8        `json:"operation_id"`
+	Quantity         pgtype.Numeric     `json:"quantity"`
+	Sample           pgtype.Numeric     `json:"sample"`
+	HoldID           pgtype.Int8        `json:"hold_id"`
+	WithdrawnBecause pgtype.Text        `json:"withdrawn_because"`
 }
 
 type QmsInspectionPlan struct {

@@ -1,6 +1,7 @@
 package qmshttp
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"math"
@@ -101,6 +102,9 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/", h.createInspection)
 		r.Get("/{id}", h.getInspection)
 		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/{id}/results", h.recordInspectionResults)
+		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/{id}/withdraw", h.form("/qms/inspections/{id}", "Pemeriksaan ditarik kembali / The inspection was withdrawn", func(ctx context.Context, r *http.Request, id int64) error {
+			return h.service.WithdrawInspection(ctx, by(r), id, r.PostFormValue("reason"))
+		}))
 	})
 
 	h.mountPlans(r)

@@ -180,9 +180,30 @@ type StepDone struct {
 }
 
 // StepFinished asks for the inspection that a plan wants after a step, of the good pieces that none has let pass. If one
-// is open, because the step was reported again, it is about more or fewer pieces now.
+// is open, because the step was reported again, it is about more or fewer pieces now, and withdrawn if there are none.
 func (s *Service) StepFinished(ctx context.Context, tx pgx.Tx, done StepDone) error {
 	r := s.on(tx)
+	text, err := r.queries.StepToInspect(ctx, sqlc.StepToInspectParams{ID: done.OperationID, CompanyID: done.CompanyID})
+	if err != nil {
+		return err
+	}
+	quantity, err := fx.ParseDecimal(text)
+	if err != nil {
+		return err
+	}
+	open, err := r.queries.OpenStepInspection(ctx, sqlc.OpenStepInspectionParams{CompanyID: done.CompanyID, OperationID: done.OperationID})
+	switch {
+	case err == nil && quantity.IsZero():
+		return s.withdraw(ctx, r, done.By, open.ID, open.HoldID, noPieces)
+	case err == nil:
+		sample, err := sampleOf(open.SampleKind, open.SampleNumber, quantity)
+		if err != nil {
+			return err
+		}
+		return r.queries.MeasureStepInspection(ctx, sqlc.MeasureStepInspectionParams{ID: open.ID, CompanyID: done.CompanyID, Quantity: quantity.String(), Sample: sample.String(), ActorID: done.UserID})
+	case !errors.Is(err, pgx.ErrNoRows) || quantity.IsZero():
+		return noRowsIsNil(err)
+	}
 	rule, err := r.queries.InspectionRule(ctx, done.CompanyID)
 	if err != nil || rule == RuleOff {
 		return err
@@ -191,28 +212,160 @@ func (s *Service) StepFinished(ctx context.Context, tx pgx.Tx, done StepDone) er
 	if err != nil || len(plans) == 0 {
 		return err
 	}
-	text, err := r.queries.StepToInspect(ctx, sqlc.StepToInspectParams{ID: done.OperationID, CompanyID: done.CompanyID})
-	if err != nil {
-		return err
-	}
-	quantity, err := fx.ParseDecimal(text)
-	if err != nil || quantity.IsZero() {
-		return err
-	}
-	open, err := r.queries.OpenStepInspection(ctx, sqlc.OpenStepInspectionParams{CompanyID: done.CompanyID, OperationID: done.OperationID})
-	if err == nil {
-		sample, err := sampleOf(plans[0].SampleKind, plans[0].SampleNumber, quantity)
-		if err != nil {
-			return err
-		}
-		return r.queries.MeasureStepInspection(ctx, sqlc.MeasureStepInspectionParams{ID: open, CompanyID: done.CompanyID, Quantity: quantity.String(), Sample: sample.String(), ActorID: done.UserID})
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
 	_, err = r.ask(ctx, s, done.By, asked{name: fmt.Sprintf("%s · %d %s · %s — %s", done.Order, done.Step, done.Name, plans[0].Sku, plans[0].Product), module: HoldModuleWorkOrder, document: done.OrderID, plan: &plans[0],
 		product: done.ProductID, operation: done.OperationID, quantity: quantity, hold: rule == RuleHold})
 	return err
+}
+
+// StepTakenBack is told when a report on a step was taken back, after LockSteps. A step that is not finished any more has
+// nothing to inspect until it is, and of another it is about fewer pieces.
+func (s *Service) StepTakenBack(ctx context.Context, tx pgx.Tx, step StepDone, finished bool) error {
+	if !finished {
+		return s.StepFinished(ctx, tx, step)
+	}
+	r := s.on(tx)
+	open, err := r.queries.OpenStepInspection(ctx, sqlc.OpenStepInspectionParams{CompanyID: step.CompanyID, OperationID: step.OperationID})
+	if err != nil {
+		return noRowsIsNil(err)
+	}
+	return s.withdraw(ctx, r, step.By, open.ID, open.HoldID, "Laporan langkahnya ditarik kembali / The report on its step was taken back")
+}
+
+// LockSteps keeps the inspections of the steps of an order as they are until the transaction ends, and says what stops the
+// order besides those that nobody has made yet: a report can be taken back while they wait.
+func (s *Service) LockSteps(ctx context.Context, tx pgx.Tx, companyID, orderID int64) (hold int64, reason string, err error) {
+	q := sqlc.New(tx)
+	if _, err := q.LockStepInspections(ctx, sqlc.LockStepInspectionsParams{CompanyID: companyID, OrderID: orderID}); err != nil {
+		return 0, "", err
+	}
+	stopped, err := q.OrderStopped(ctx, sqlc.OrderStoppedParams{CompanyID: companyID, OrderID: orderID})
+	return stopped.ID, stopped.Reason, noRowsIsNil(err)
+}
+
+// OrderEnded withdraws the inspections of steps of an order that nobody will go on with.
+func (s *Service) OrderEnded(ctx context.Context, tx pgx.Tx, by By, orderID int64) error {
+	r := s.on(tx)
+	waiting, err := r.queries.LockStepInspections(ctx, sqlc.LockStepInspectionsParams{CompanyID: by.CompanyID, OrderID: orderID})
+	if err != nil {
+		return err
+	}
+	for _, i := range waiting {
+		if err := s.withdraw(ctx, r, by, i.ID, i.HoldID, "Perintah produksinya ditutup / Its production order was closed"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const noPieces = "Tidak ada barang baik di langkah ini / There are no good pieces on this step"
+
+func least(a, b fx.Decimal) fx.Decimal {
+	if a.Cmp(b) < 0 {
+		return a
+	}
+	return b
+}
+
+func noRowsIsNil(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+// withdraw ends an inspection that nobody has made and that the caller has locked, with the hold that waited for it.
+func (s *Service) withdraw(ctx context.Context, r *Repository, by By, id, hold int64, reason string) error {
+	changed, err := r.queries.WithdrawInspection(ctx, sqlc.WithdrawInspectionParams{ID: id, CompanyID: by.CompanyID, ActorID: by.UserID, Reason: reason})
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return ErrInspectionNotOpen
+	}
+	if err := s.recordTx(ctx, r.tx, by.UserID, AuditEntityInspection, "withdraw", id, map[string]any{"company_id": by.CompanyID, "reason": reason}); err != nil || hold == 0 {
+		return err
+	}
+	return s.letGo(ctx, r, by, hold, id)
+}
+
+// letGo ends the hold of an inspection.
+func (s *Service) letGo(ctx context.Context, r *Repository, by By, hold, inspection int64) error {
+	if err := r.ReleaseQualityHold(ctx, hold, by.CompanyID, by.UserID); err != nil {
+		return err
+	}
+	return s.recordTx(ctx, r.tx, by.UserID, AuditEntityHold, "release", hold, map[string]any{"company_id": by.CompanyID, "inspection_id": inspection})
+}
+
+// WithdrawInspection ends an inspection that nobody will make, for example of goods that were sold or sent back before
+// anybody has looked at them. One that keeps goods on hold is made instead: otherwise they would leave without it.
+func (s *Service) WithdrawInspection(ctx context.Context, by By, id int64, reason string) error {
+	reason = strings.TrimSpace(strings.ReplaceAll(reason, " / ", "/")) // two languages are for our own reasons
+	if reason == "" || utf8.RuneCountInString(reason) > 500 {
+		return refuse("Tulis alasannya, paling banyak 500 huruf / Write the reason, at most 500 letters")
+	}
+	return pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
+		r := s.on(tx)
+		insp, err := r.GetInspectionForUpdate(ctx, id, by.CompanyID)
+		if err != nil {
+			return err
+		}
+		if insp.HoldID != 0 {
+			return refuse("Barangnya ditahan untuk pemeriksaan ini; catat hasilnya / Its goods are on hold for this inspection; record the results")
+		}
+		waits, err := r.queries.SupplierWaitsForInspection(ctx, sqlc.SupplierWaitsForInspectionParams{InspectionID: id, CompanyID: by.CompanyID})
+		if err != nil {
+			return err
+		}
+		if waits {
+			return refuse("Kiriman pemasok di produksi menunggu hasilnya; catat hasilnya / A delivery of a supplier to production waits for it; record the results")
+		}
+		return s.withdraw(ctx, r, by, id, 0, reason)
+	})
+}
+
+// GoodsCounted implements inventory.HoldChecker: after a stock take the holds on a quantity are on what is there, those of
+// the oldest inspections first. The balance is locked.
+func (s *Service) GoodsCounted(ctx context.Context, tx pgx.Tx, productID, warehouseID, actorID int64) error {
+	r := s.on(tx)
+	parts, err := r.queries.PartsOnHold(ctx, sqlc.PartsOnHoldParams{ProductID: productID, WarehouseID: warehouseID})
+	if err != nil {
+		return err
+	}
+	left := map[int64]fx.Decimal{}
+	for _, part := range parts {
+		there, known := left[part.LotID]
+		if !known {
+			if there, err = fx.ParseDecimal(part.There); err != nil {
+				return err
+			}
+		}
+		held, err := fx.ParseDecimal(part.Quantity)
+		if err != nil {
+			return err
+		}
+		keeps := least(held, there)
+		left[part.LotID] = there.Sub(keeps)
+		if keeps.Cmp(held) < 0 {
+			if err := s.holdLess(ctx, r, By{CompanyID: part.CompanyID, UserID: actorID}, part.InspectionID, part.ID, held, keeps); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// holdLess leaves a hold on the goods of an inspection that are still there, and ends it when there are none.
+func (s *Service) holdLess(ctx context.Context, r *Repository, by By, inspection, hold int64, from, to fx.Decimal) error {
+	if !to.IsZero() {
+		if err := r.queries.HoldLess(ctx, sqlc.HoldLessParams{ID: hold, CompanyID: by.CompanyID, Quantity: to.String()}); err != nil {
+			return err
+		}
+		return s.recordTx(ctx, r.tx, by.UserID, AuditEntityHold, "less", hold, map[string]any{"company_id": by.CompanyID, "inspection_id": inspection, "from": from.String(), "to": to.String()})
+	}
+	if err := s.letGo(ctx, r, by, hold, inspection); err != nil || inspection == 0 {
+		return err
+	}
+	return r.queries.NothingHeld(ctx, sqlc.NothingHeldParams{ID: inspection, CompanyID: by.CompanyID, ActorID: by.UserID})
 }
 
 // StepsBeforeReceipt refuses goods of a production order while a step that has to be inspected is not reported as
@@ -423,22 +576,19 @@ func (c Criterion) holds(value string) (bool, error) {
 	return true, nil
 }
 
-// goodsInspected lets the goods of an inspection go that has passed, or holds them until somebody else lets them go. It returns
-// the hold.
+// goodsInspected lets the goods of an inspection go that has passed, or holds what is still there of them until somebody else
+// lets it go. It returns the hold, 0 when nothing is left to hold. The caller has the balance locked.
 func (s *Service) goodsInspected(ctx context.Context, tx *Repository, insp Inspection, actorID int64, results []InspectionResultInput) (int64, error) {
 	by := By{CompanyID: insp.CompanyID, UserID: actorID}
 	if InspectionPassed(results) {
 		if insp.HoldID == 0 {
 			return 0, nil
 		}
-		if err := tx.ReleaseQualityHold(ctx, insp.HoldID, insp.CompanyID, actorID); err != nil {
-			return 0, err
-		}
-		return insp.HoldID, s.recordTx(ctx, tx.tx, actorID, AuditEntityHold, "release", insp.HoldID, map[string]any{"company_id": insp.CompanyID, "inspection_id": insp.ID})
+		return insp.HoldID, s.letGo(ctx, tx, by, insp.HoldID, insp.ID)
 	}
 	name := strings.ReplaceAll(FirstNonConforming(results), " / ", "/")
 	reason := "Pemeriksaan gagal: " + name + " / The inspection failed: " + name
-	if insp.HoldID != 0 {
+	if insp.HoldID != 0 { // a stock take has seen to it that it is on no more than there is
 		changed, err := tx.queries.SayWhyHeld(ctx, sqlc.SayWhyHeldParams{Reason: reason, ID: insp.HoldID, CompanyID: insp.CompanyID})
 		if err == nil && changed == 0 {
 			err = ErrStatusChanged
@@ -452,6 +602,17 @@ func (s *Service) goodsInspected(ctx context.Context, tx *Repository, insp Inspe
 	a := asked{product: insp.ProductID, warehouse: insp.WarehouseID, lot: insp.LotID, operation: insp.OperationID, quantity: quantity}
 	if insp.ReferenceID != nil {
 		a.document = *insp.ReferenceID
+	}
+	if insp.WarehouseID != 0 {
+		text, err := tx.queries.StockNotHeld(ctx, sqlc.StockNotHeldParams{ProductID: insp.ProductID, WarehouseID: insp.WarehouseID, LotID: insp.LotID, CompanyID: insp.CompanyID, Document: fmt.Sprintf("%s %d", insp.ReferenceModule, a.document)})
+		if err != nil {
+			return 0, err
+		}
+		left, err := fx.ParseDecimal(text)
+		if err != nil || left.IsZero() {
+			return 0, err
+		}
+		a.quantity = least(quantity, left)
 	}
 	return tx.holdGoods(ctx, s, by, insp.ID, a, reason)
 }

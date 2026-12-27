@@ -2105,8 +2105,8 @@ func (q *Queries) ListNCRs(ctx context.Context, arg ListNCRsParams) ([]Ncr, erro
 const listQMSHolds = `-- name: ListQMSHolds :many
 SELECT h.id, h.company_id, h.reference_module, h.reference_id, h.reason, h.status, h.created_by, h.created_at, h.released_by, h.released_at,
     COALESCE(g.number, o.number, i.name, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
-    COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS qty, COALESCE((SELECT x.id FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id AND x.quantity IS NOT NULL), 0)::bigint AS inspection_id,
-    EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id AND x.quantity IS NOT NULL AND x.status IN ('PLANNED', 'IN_PROGRESS')) AS waits,
+    COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS qty, COALESCE((SELECT x.id FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id), 0)::bigint AS inspection_id,
+    EXISTS (SELECT 1 FROM qms_inspections x WHERE x.hold_id = h.id AND x.company_id = h.company_id AND x.status IN ('PLANNED', 'IN_PROGRESS')) AS waits,
     raiser.name AS raised_by, COALESCE(releaser.name, '')::text AS released_by_name
 FROM qms_holds h JOIN users raiser ON raiser.id = h.created_by LEFT JOIN users releaser ON releaser.id = h.released_by
     LEFT JOIN products p ON p.id = h.product_id LEFT JOIN warehouses w ON w.id = h.warehouse_id LEFT JOIN inventory_lots l ON l.id = h.lot_id

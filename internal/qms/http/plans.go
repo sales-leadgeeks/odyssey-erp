@@ -197,7 +197,7 @@ func (h *Handler) readPlan(r *http.Request) (typedPlan, error) {
 
 // states are what a list of inspections can be narrowed to.
 var (
-	inspectionStates  = []string{"PLANNED", "IN_PROGRESS", "HOLD", "PASSED", "CLOSED", "FAILED"}
+	inspectionStates  = []string{"PLANNED", "IN_PROGRESS", "HOLD", "PASSED", "CLOSED", "FAILED", "CANCELLED"}
 	inspectionModules = []string{qms.HoldModuleGRN, qms.HoldModuleWorkOrder, "INVENTORY", "OTHER"}
 )
 

@@ -139,6 +139,15 @@ off their hold. One does not: the goods stay on hold until somebody else lets th
 [Quality hold enforcement](#quality-hold-enforcement), and nothing else is made of it by itself. Whoever has `qms.ncr.create` can
 write a nonconformity report.
 
+A failure holds what is still there of the goods in that warehouse and is not on hold for something else. If everything has been
+sold or sent back, nothing is on hold, the inspection is `FAILED`, and the page says so.
+
+An inspection that nobody will carry out is withdrawn on its page, with a reason (`qms.inspection.execute` or `qms.admin`), for
+example when the goods left under the rule *Warn*. One that keeps goods on hold is made instead, and so is one that a delivery of
+a supplier to production waits for. The inspection of a step is withdrawn by itself when the report that finished the step is taken
+back, when no good pieces are left on it, and when its order is closed; if the report was about some of the pieces, the
+inspection is about the others.
+
 One without a plan, for goods in stock, is the same, but the inspector writes the criteria as well and says what conforms.
 
 An inspection that names a document and no goods, as those that people and production plan by the number of a receipt or work
@@ -153,7 +162,8 @@ one transaction:
   is on the inspection's reference when it is a work order (`WORK_ORDER`,
   including MRP-created inspections), a GRN or a product (`PRODUCT`, with
   `product_id` set, so the product's outbound moves are blocked); otherwise
-  it is on the inspection itself (`INSPECTION`).
+  it is on the inspection itself (`INSPECTION`);
+- the release of that hold closes the inspection, and whoever posted the results does not release it, here as for goods.
 
 Posting results again is refused; the inspection detail page shows the
 recorded results.
@@ -191,6 +201,7 @@ What a hold keeps depends on what it is on:
 | a lot of a product | that lot, in whichever warehouse it is; the others go on leaving |
 | a goods receipt | the lots that it brought; of a product without lots as much as it brought, in its warehouse |
 | a work order | the lots that it made, or as much as it made; and the order itself: no completion and no report on a step |
+| a step of a work order that is inspected | the order itself, and of what it made only what came after the inspection was asked for; a report can still be taken back while nobody has inspected |
 | goods of an inspection | so many of the product or of the lot, in the warehouse of the inspection; the rest goes on leaving |
 | an inspection that names neither a document nor goods | nothing |
 
@@ -203,7 +214,8 @@ everything else in a warehouse that is itself on hold for the product
 received: release its hold once the goods are in quarantine.
 
 A stock take is never refused, because a count records what is there; it takes
-goods on hold last. The same goes for the count of a lot, which can turn stock
+goods on hold last. When it finds fewer than are on hold for inspections, those holds are on what is left, of the oldest inspections
+first, and end when nothing is; goods that a later count finds again are not on hold. The same goes for the count of a lot, which can turn stock
 without a lot into stock of that lot: look at the holds before counting. Goods
 that arrive are not asked.
 
@@ -229,7 +241,8 @@ morning what is due or late: see [Notifications](notifications.md). Whoever may 
 
 - The user who detected or created an NCR cannot approve its disposition.
 - The owner of a CAPA cannot verify it.
-- Whoever inspected goods that failed does not let them go.
+- Whoever recorded that an inspection failed does not release its hold, also when it names a receipt or a work order and no goods,
+  and also when they are an administrator.
 
 A company with a single QMS user therefore cannot disposition its own NCRs
 or verify its own CAPAs: give `qms.ncr.manage` and `qms.capa.verify` to at

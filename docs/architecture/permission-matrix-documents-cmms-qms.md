@@ -68,7 +68,7 @@ The 20 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` 
 | `qms.specification.view` | View inspection plans | `GET /qms/plans/*` |
 | `qms.specification.manage` | Create specifications, inspection plans and SPC control charts | `POST /qms/plans/`, `POST /qms/plans/{id}/edit`, `POST /qms/plans/{id}/use`, `POST /qms/spc/charts` |
 | `qms.inspection.view` | View inspections and SPC, ATE and LIMS data | `GET /qms/inspections/*`, `GET /qms/plans/*`, `/qms/spc/*` group |
-| `qms.inspection.execute` | Create inspections, record SPC samples, ATE results, lab samples and lab results | `POST /qms/inspections/`, `POST /qms/inspections/{id}/results`, `POST /qms/spc/data`, `POST /qms/ate/results`, `POST /qms/lims/samples`, `POST /qms/lims/results` |
+| `qms.inspection.execute` | Create inspections, record SPC samples, ATE results, lab samples and lab results | `POST /qms/inspections/`, `POST /qms/inspections/{id}/results`, `POST /qms/inspections/{id}/withdraw`, `POST /qms/spc/data`, `POST /qms/ate/results`, `POST /qms/lims/samples`, `POST /qms/lims/results` |
 | `qms.hold.view` | View quality holds | `GET /qms/holds/` (list, filters `module` and `reference_id`) |
 | `qms.hold.manage` | Release quality holds | `POST /qms/holds/{id}/release` (also needs `qms.hold.view`); holds are raised by failed inspection results and the MRP outbox events (`internal/qms/outbox.go`) |
 | `qms.ncr.view` | View NCRs | `GET /qms/ncrs/*` |

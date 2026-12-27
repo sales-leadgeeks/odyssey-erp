@@ -78,22 +78,65 @@ RETURNING id;
 -- name: InspectionHeldBy :exec
 UPDATE qms_inspections SET hold_id = @hold_id::bigint WHERE id = @id AND company_id = @company_id;
 
+-- name: StockNotHeld :one
+-- What is there of the goods of an inspection and is not on hold for others. A hold on the document that brought them means
+-- the same goods. The caller has the balance locked.
+SELECT GREATEST(COALESCE((SELECT CASE WHEN @lot_id::bigint = 0 THEN b.qty - COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = b.product_id AND l.warehouse_id = b.warehouse_id), 0)
+            ELSE COALESCE((SELECT l.qty_on_hand FROM inventory_lots l WHERE l.id = @lot_id::bigint), 0) END
+        FROM inventory_balances b JOIN warehouses w ON w.id = b.warehouse_id JOIN branches r ON r.id = w.branch_id WHERE b.product_id = @product_id AND b.warehouse_id = @warehouse_id AND r.company_id = @company_id), 0)
+    - COALESCE((SELECT SUM(d.qty) FROM (SELECT MAX(g.qty) AS qty FROM held_goods(@warehouse_id::bigint, @product_id::bigint) g WHERE g.qty IS NOT NULL AND g.document <> @document::text
+            AND g.lot = COALESCE((SELECT l.lot_number FROM inventory_lots l WHERE l.id = @lot_id::bigint), '') GROUP BY g.document) d), 0), 0)::numeric(14,4)::text AS quantity;
+
+-- name: PartsOnHold :many
+-- The holds on a quantity of a product in a warehouse, the oldest first, with what is there of the lot or without one.
+SELECT h.id, h.company_id, h.qty::text AS quantity, COALESCE(h.lot_id, 0)::bigint AS lot_id, COALESCE((SELECT i.id FROM qms_inspections i WHERE i.hold_id = h.id AND i.company_id = h.company_id), 0)::bigint AS inspection_id,
+    CASE WHEN h.lot_id IS NOT NULL THEN COALESCE((SELECT l.qty_on_hand FROM inventory_lots l WHERE l.id = h.lot_id), 0)
+        ELSE GREATEST(COALESCE((SELECT s.qty FROM inventory_balances s WHERE s.product_id = h.product_id AND s.warehouse_id = h.warehouse_id), 0) - COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = h.product_id AND l.warehouse_id = h.warehouse_id), 0), 0) END::numeric(14,4)::text AS there
+FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = @warehouse_id::bigint) AND h.status = 'ACTIVE' AND h.qty IS NOT NULL AND h.product_id = @product_id::bigint AND h.warehouse_id = @warehouse_id::bigint
+ORDER BY h.id FOR UPDATE OF h;
+
+-- name: HoldLess :exec
+UPDATE qms_holds SET qty = NULLIF(@quantity::text, '')::numeric WHERE id = @id AND company_id = @company_id AND status = 'ACTIVE';
+
+-- name: NothingHeld :exec
+-- Of an inspection whose goods are gone. If it has failed, there is nothing left to decide.
+UPDATE qms_inspections SET hold_id = NULL, status = CASE WHEN status = 'HOLD' THEN 'FAILED' ELSE status END, completed_at = CASE WHEN status = 'HOLD' THEN NOW() ELSE completed_at END, updated_by = @actor_id, updated_at = NOW()
+WHERE id = @id AND company_id = @company_id;
+
+-- name: WithdrawInspection :execrows
+UPDATE qms_inspections SET status = 'CANCELLED', withdrawn_because = @reason::text, completed_at = NOW(), updated_by = @actor_id, updated_at = NOW() WHERE id = @id AND company_id = @company_id AND status IN ('PLANNED', 'IN_PROGRESS');
+
+-- name: SupplierWaitsForInspection :one
+-- Goods that came back from a supplier of a step are accepted when this inspection has passed.
+SELECT EXISTS (SELECT 1 FROM mrp_subcontract_deliveries d WHERE d.qms_inspection_id = @inspection_id::bigint AND d.company_id = @company_id) AS waits;
+
+-- name: LockStepInspections :many
+-- The inspections of steps of an order that nobody has made yet.
+SELECT i.id, COALESCE(i.hold_id, 0)::bigint AS hold_id FROM qms_inspections i WHERE i.company_id = @company_id AND i.reference_module = 'WORK_ORDER' AND i.reference_id = @order_id::bigint AND i.operation_id IS NOT NULL AND i.status IN ('PLANNED', 'IN_PROGRESS') ORDER BY i.id FOR UPDATE;
+
+-- name: OrderStopped :one
+-- The hold on an order that is there for more than an inspection of a step that nobody has made yet.
+SELECT h.id, h.reason FROM qms_holds h WHERE h.company_id = @company_id AND h.reference_module = 'WORK_ORDER' AND h.reference_id = @order_id::bigint AND h.status = 'ACTIVE'
+    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = h.id AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1;
+
 -- name: SayWhyHeld :execrows
 -- Of the hold that waited for an inspection. Nothing changes if somebody released it.
 UPDATE qms_holds SET reason = @reason WHERE id = @id AND company_id = @company_id AND status = 'ACTIVE';
 
 -- name: InspectionOfHold :one
--- The inspection whose goods a hold keeps, and whether somebody has made it.
+-- The inspection that a hold is there for, and whether somebody has made it.
 SELECT i.id, i.status, EXISTS (SELECT 1 FROM qms_inspection_results r WHERE r.inspection_id = i.id AND r.company_id = i.company_id AND r.created_by = @user_id) AS inspected_it
-FROM qms_inspections i WHERE i.hold_id = @hold_id::bigint AND i.company_id = @company_id AND i.quantity IS NOT NULL;
+FROM qms_inspections i WHERE i.hold_id = @hold_id::bigint AND i.company_id = @company_id;
 
 -- name: CloseFailedInspection :exec
 -- With the release of its hold somebody has decided that the goods may go.
-UPDATE qms_inspections SET status = 'CLOSED', completed_at = NOW(), updated_by = @actor_id, updated_at = NOW() WHERE hold_id = @hold_id::bigint AND company_id = @company_id AND quantity IS NOT NULL AND status = 'HOLD';
+UPDATE qms_inspections SET status = 'CLOSED', completed_at = NOW(), updated_by = @actor_id, updated_at = NOW() WHERE hold_id = @hold_id::bigint AND company_id = @company_id AND status = 'HOLD';
 
 -- name: OpenStepInspection :one
--- An inspection of a step that nobody has made yet. What was reported since changes how much it is about.
-SELECT i.id FROM qms_inspections i WHERE i.company_id = @company_id AND i.operation_id = @operation_id::bigint AND i.status IN ('PLANNED', 'IN_PROGRESS') ORDER BY i.id LIMIT 1 FOR UPDATE;
+-- An inspection of a step that nobody has made yet, with how much its version of the plan looks at.
+SELECT i.id, COALESCE(i.hold_id, 0)::bigint AS hold_id, COALESCE(v.sample_kind, 'ALL')::text AS sample_kind, COALESCE(v.sample_number::text, '')::text AS sample_number
+FROM qms_inspections i LEFT JOIN qms_inspection_plan_versions v ON v.company_id = i.company_id AND v.plan_id = i.plan_id AND v.version = i.plan_version
+WHERE i.company_id = @company_id AND i.operation_id = @operation_id::bigint AND i.status IN ('PLANNED', 'IN_PROGRESS') ORDER BY i.id LIMIT 1 FOR UPDATE OF i;
 
 -- name: MeasureStepInspection :exec
 UPDATE qms_inspections SET quantity = NULLIF(@quantity::text, '')::numeric, sample = NULLIF(@sample::text, '')::numeric, updated_by = @actor_id, updated_at = NOW() WHERE id = @id AND company_id = @company_id;
@@ -117,7 +160,7 @@ SELECT b.product_id FROM inventory_balances b JOIN warehouses w ON w.id = b.ware
 -- What there is of a product in a warehouse, or of one lot of it, without what other inspections are still about.
 SELECT GREATEST(CASE WHEN @lot_id::bigint = 0 THEN b.qty - COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = b.product_id AND l.warehouse_id = b.warehouse_id), 0)
         ELSE COALESCE((SELECT l.qty_on_hand FROM inventory_lots l WHERE l.id = @lot_id::bigint), 0) END
-    - COALESCE((SELECT SUM(i.quantity) FROM qms_inspections i WHERE i.company_id = @company_id AND i.product_id = b.product_id AND i.warehouse_id = b.warehouse_id AND COALESCE(i.lot_id, 0) = @lot_id::bigint AND i.quantity IS NOT NULL AND i.status IN ('PLANNED', 'IN_PROGRESS', 'HOLD')), 0), 0)::numeric(14,4)::text AS quantity
+    - COALESCE((SELECT SUM(COALESCE((SELECT h.qty FROM qms_holds h WHERE h.id = i.hold_id AND h.status = 'ACTIVE'), i.quantity)) FROM qms_inspections i WHERE i.company_id = @company_id AND i.product_id = b.product_id AND i.warehouse_id = b.warehouse_id AND COALESCE(i.lot_id, 0) = @lot_id::bigint AND i.quantity IS NOT NULL AND i.status IN ('PLANNED', 'IN_PROGRESS', 'HOLD')), 0), 0)::numeric(14,4)::text AS quantity
 FROM inventory_balances b JOIN warehouses w ON w.id = b.warehouse_id JOIN branches r ON r.id = w.branch_id WHERE b.product_id = @product_id AND b.warehouse_id = @warehouse_id AND r.company_id = @company_id;
 
 -- name: LotHere :one
@@ -128,7 +171,7 @@ SELECT l.id FROM inventory_lots l JOIN warehouses w ON w.id = l.warehouse_id JOI
 SELECT COALESCE(g.number, o.number, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
     COALESCE(s.sequence || ' · ' || s.name, '')::text AS step, COALESCE(TRIM_SCALE(i.quantity)::text, '')::text AS quantity, COALESCE(TRIM_SCALE(i.sample)::text, '')::text AS sample, COALESCE(y.code, '')::text AS unit,
     COALESCE(n.name, '')::text AS plan, COALESCE(i.plan_id, 0)::bigint AS plan_id, COALESCE(i.plan_version, 0)::int AS plan_version, COALESCE(h.status = 'ACTIVE', FALSE)::boolean AS held,
-    COALESCE(NULLIF(u.name, ''), u.email, '')::text AS inspector
+    COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS held_quantity, COALESCE(i.withdrawn_because, '')::text AS withdrawn_because, COALESCE(NULLIF(u.name, ''), u.email, '')::text AS inspector
 FROM qms_inspections i LEFT JOIN products p ON p.id = i.product_id LEFT JOIN units y ON y.id = p.unit_id LEFT JOIN warehouses w ON w.id = i.warehouse_id LEFT JOIN inventory_lots l ON l.id = i.lot_id
     LEFT JOIN grns g ON i.reference_module = 'GRN' AND g.id = i.reference_id AND g.company_id = i.company_id LEFT JOIN mrp_work_orders o ON i.reference_module = 'WORK_ORDER' AND o.id = i.reference_id AND o.company_id = i.company_id
     LEFT JOIN mrp_work_order_operations s ON s.id = i.operation_id AND s.company_id = i.company_id LEFT JOIN qms_inspection_plans n ON n.id = i.plan_id AND n.company_id = i.company_id

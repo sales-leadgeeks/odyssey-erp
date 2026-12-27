@@ -928,6 +928,11 @@ func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orde
 		if err := e.settle(ctx, tx, order, actorID); err != nil {
 			return err
 		}
+		if e.quality != nil {
+			if err := e.quality.OrderEnded(ctx, tx, qms.By{CompanyID: companyID, UserID: actorID}, order.ID); err != nil {
+				return err
+			}
+		}
 		status := "CLOSED"
 		if units(order.CompletedQty) == 0 {
 			status = "CANCELLED"

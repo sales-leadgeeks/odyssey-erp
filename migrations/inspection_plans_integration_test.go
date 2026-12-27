@@ -38,6 +38,9 @@ func TestPlansGetVersions000257(t *testing.T) {
 	bare, foreign, gone, steps := plan("PRODUCT", ours), plan("PRODUCT", theirs), plan("PRODUCT", -5), plan("GRN", nil)
 	id(`INSERT INTO qms_inspection_plan_steps(plan_id,step_sequence,name,is_required) VALUES($1,1,'Dokumen',TRUE),($1,2,'Visual',FALSE) RETURNING id`, steps)
 	inspection := id(`INSERT INTO qms_inspections(company_id,name,reference_module,status,created_by,updated_by) VALUES($1,'x','INVENTORY','PLANNED',$2,$2) RETURNING id`, company, user)
+	// Whoever inspected a document that failed does not let it go; the hold says of which inspection it is.
+	failed := id(`INSERT INTO qms_inspections(company_id,name,reference_module,reference_id,status,created_by,updated_by) VALUES($1,'x','GRN',-7,'HOLD',$2,$2) RETURNING id`, company, user)
+	of := id(`INSERT INTO qms_holds(company_id,reference_module,reference_id,reason,created_by) VALUES($1,'GRN',-7,'Inspection '||$2::bigint||' failed',$3) RETURNING id`, company, failed, user)
 	held := func() string {
 		return text(`SELECT COALESCE(STRING_AGG(COALESCE(lot,'all')||' '||COALESCE(TRIM_SCALE(qty)::text,'all'),', ' ORDER BY hold_id),'nothing') FROM held_goods($1,$2)`, warehouse, ours)
 	}
@@ -50,6 +53,8 @@ func TestPlansGetVersions000257(t *testing.T) {
 	require.Equal(t, "1 t", text(state, steps))
 	require.Equal(t, "1 Dokumen YES_NO t, 1 Visual YES_NO f", text(`SELECT STRING_AGG(CONCAT_WS(' ',version,name,kind,is_required),', ' ORDER BY step_sequence) FROM qms_inspection_plan_steps WHERE plan_id=$1`, steps))
 	require.Equal(t, "nothing", held())
+	require.Equal(t, of, id(`SELECT hold_id FROM qms_inspections WHERE id=$1`, failed))
+	withdrawn := id(`INSERT INTO qms_inspections(company_id,name,status,withdrawn_because,created_by,updated_by) VALUES($1,'x','CANCELLED','y',$2,$2) RETURNING id`, company, user)
 
 	// What the new release writes: another version, and so much on hold.
 	id(`INSERT INTO qms_inspection_plan_versions(company_id,plan_id,version,sample_kind,sample_number,written_by) VALUES($1,$2,2,'COUNT',3,$3) RETURNING plan_id`, company, steps, user)
@@ -63,6 +68,7 @@ func TestPlansGetVersions000257(t *testing.T) {
 	require.Equal(t, "all all", held(), "not less than before")
 	require.Equal(t, "Tebal", text(`SELECT STRING_AGG(name,',') FROM qms_inspection_plan_steps WHERE plan_id=$1`, steps))
 	require.Equal(t, "PLANNED", text(`SELECT status FROM qms_inspections WHERE id=$1`, inspection))
+	require.Equal(t, "CLOSED", text(`SELECT status FROM qms_inspections WHERE id=$1`, withdrawn), "a status that an earlier release knows")
 
 	require.NoError(t, run(name+".up.sql"))
 	require.Equal(t, "1 t", text(state, steps), "somebody has to say again what it is for")

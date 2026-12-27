@@ -77,29 +77,37 @@ ALTER TABLE qms_inspections
     ADD COLUMN quantity NUMERIC(14,4) CHECK (quantity > 0),
     ADD COLUMN sample NUMERIC(14,4) CHECK (sample > 0 AND sample <= quantity),
     ADD COLUMN hold_id BIGINT REFERENCES qms_holds(id),
+    ADD COLUMN withdrawn_because TEXT,
     ADD UNIQUE (company_id, id),
     ADD FOREIGN KEY (company_id, plan_id, plan_version) REFERENCES qms_inspection_plan_versions(company_id, plan_id, version),
     ADD FOREIGN KEY (operation_id, company_id) REFERENCES mrp_work_order_operations(id, company_id),
     ADD CHECK ((plan_id IS NULL) = (plan_version IS NULL)),
     ADD CHECK (quantity IS NULL AND lot_id IS NULL AND operation_id IS NULL OR quantity IS NOT NULL AND product_id IS NOT NULL AND (warehouse_id IS NULL) <> (operation_id IS NULL));
 SELECT keep_numbers_finite('qms_inspections');
+ALTER TABLE qms_inspections DROP CONSTRAINT chk_qms_inspections_status,
+    ADD CONSTRAINT chk_qms_inspections_status CHECK (status IN ('PLANNED', 'IN_PROGRESS', 'PASSED', 'FAILED', 'HOLD', 'CLOSED', 'CANCELLED') AND (status = 'CANCELLED') = (withdrawn_because IS NOT NULL));
+-- The hold that a failed inspection made, by what earlier releases wrote on it: whoever inspected does not let it go.
+UPDATE qms_inspections i SET hold_id = h.id FROM qms_holds h WHERE h.company_id = i.company_id AND h.status = 'ACTIVE' AND i.status = 'HOLD' AND h.reason = 'Inspection ' || i.id || ' failed'
+    AND h.id = (SELECT MIN(x.id) FROM qms_holds x WHERE x.company_id = h.company_id AND x.status = 'ACTIVE' AND x.reason = h.reason);
 CREATE INDEX idx_qms_inspections_reference ON qms_inspections (company_id, reference_module, reference_id);
 CREATE INDEX idx_qms_inspections_goods ON qms_inspections (company_id, product_id, warehouse_id) WHERE quantity IS NOT NULL;
 CREATE UNIQUE INDEX qms_inspections_hold ON qms_inspections (hold_id) WHERE hold_id IS NOT NULL;
 
--- held_goods as in 000226, and holds on a quantity. A lot with a quantity is on hold in one warehouse and in part.
+-- held_goods as in 000226, and holds on a quantity. A lot with a quantity is on hold in one warehouse and in part. A step that
+-- is inspected (since) holds its order, and of the finished goods only those that came afterwards.
 CREATE OR REPLACE FUNCTION held_goods(warehouse BIGINT, product BIGINT) RETURNS TABLE (hold_id BIGINT, document TEXT, lot TEXT, qty NUMERIC) LANGUAGE sql STABLE AS $$
     WITH holds AS MATERIALIZED (
-        SELECT h.*, h.reference_module || ' ' || h.reference_id AS document FROM warehouses w JOIN branches b ON b.id = w.branch_id JOIN qms_holds h ON h.company_id = b.company_id
+        SELECT h.*, h.reference_module || ' ' || h.reference_id AS document, i.reference_module AS came_with, i.reference_id AS came_with_id, i.created_at AS asked, CASE WHEN i.operation_id IS NOT NULL THEN i.created_at END AS since
+        FROM warehouses w JOIN branches b ON b.id = w.branch_id JOIN qms_holds h ON h.company_id = b.company_id LEFT JOIN qms_inspections i ON i.hold_id = h.id
         WHERE w.id = warehouse AND h.status = 'ACTIVE' AND COALESCE(h.warehouse_id, w.id) = w.id AND COALESCE(h.product_id, product) = product
-    )
+    ), documents AS MATERIALIZED (SELECT h.reference_module, h.reference_id, h.since FROM holds h WHERE h.product_id IS NULL)
     SELECT h.id, h.document, NULL::text, NULL::numeric FROM holds h WHERE h.product_id IS NOT NULL AND h.lot_id IS NULL AND h.qty IS NULL
     UNION ALL
     SELECT h.id, h.document, l.lot_number, h.qty FROM holds h JOIN inventory_lots l ON l.id = h.lot_id AND l.product_id = product
     UNION ALL
     SELECT h.id, h.document, '', h.qty FROM holds h WHERE h.lot_id IS NULL AND h.qty IS NOT NULL
         -- A hold on all that the document of the inspection brought means these goods as well.
-        AND NOT EXISTS (SELECT 1 FROM qms_inspections i JOIN holds d ON d.product_id IS NULL AND d.reference_module = i.reference_module AND d.reference_id = i.reference_id WHERE i.hold_id = h.id)
+        AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.reference_module = h.came_with AND d.reference_id = h.came_with_id AND h.asked >= COALESCE(d.since, '-infinity'))
     UNION ALL
     SELECT h.id, h.document, COALESCE(l.lot_number, ''), CASE WHEN COALESCE(l.lot_number, '') = '' THEN SUM(l.qty) END
     FROM holds h JOIN grns g ON g.id = h.reference_id AND g.company_id = h.company_id AND g.status = 'POSTED' JOIN grn_lines l ON l.grn_id = g.id AND l.product_id = product
@@ -111,7 +119,7 @@ CREATE OR REPLACE FUNCTION held_goods(warehouse BIGINT, product BIGINT) RETURNS 
     FROM holds h JOIN mrp_work_orders o ON o.id = h.reference_id AND o.company_id = h.company_id AND o.product_id = product
         JOIN mrp_production_events e ON e.company_id = o.company_id AND e.work_order_id = o.id
         -- one by one through the index on the code, however many there are
-        CROSS JOIN LATERAL (SELECT x.id, x.warehouse_id FROM inventory_tx x WHERE x.code = 'MRP-RECEIPT-' || o.id || '-' || e.id OFFSET 0) t JOIN inventory_tx_lines m ON m.tx_id = t.id AND m.product_id = product LEFT JOIN inventory_lots l ON l.id = m.lot_id
+        CROSS JOIN LATERAL (SELECT x.id, x.warehouse_id FROM inventory_tx x WHERE x.code = 'MRP-RECEIPT-' || o.id || '-' || e.id AND x.created_at >= COALESCE(h.since, '-infinity') OFFSET 0) t JOIN inventory_tx_lines m ON m.tx_id = t.id AND m.product_id = product LEFT JOIN inventory_lots l ON l.id = m.lot_id
     WHERE h.product_id IS NULL AND h.reference_module = 'WORK_ORDER' AND (l.id IS NOT NULL OR t.warehouse_id = warehouse)
     GROUP BY 1, 2, 3, l.id;
 $$;

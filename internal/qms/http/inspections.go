@@ -144,6 +144,8 @@ func (h *Handler) recordInspectionResults(w http.ResponseWriter, r *http.Request
 		return
 	}
 	switch {
+	case inspection.Status == qms.InspectionStatusFailed:
+		h.redirectWithFlash(w, r, location, "warning", "Pemeriksaan gagal; barangnya tidak ada lagi di gudang itu, jadi tidak ada yang ditahan / Inspection failed; none of its goods are left in that warehouse, so nothing is on hold")
 	case inspection.Status != qms.InspectionStatusHold:
 		h.redirectWithFlash(w, r, location, "success", "Pemeriksaan lulus / Inspection passed")
 	case inspection.Quantity != "":

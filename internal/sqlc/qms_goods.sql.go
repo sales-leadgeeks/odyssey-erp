@@ -157,7 +157,7 @@ func (q *Queries) CategoryVisibleToCompany(ctx context.Context, arg CategoryVisi
 }
 
 const closeFailedInspection = `-- name: CloseFailedInspection :exec
-UPDATE qms_inspections SET status = 'CLOSED', completed_at = NOW(), updated_by = $1, updated_at = NOW() WHERE hold_id = $2::bigint AND company_id = $3 AND quantity IS NOT NULL AND status = 'HOLD'
+UPDATE qms_inspections SET status = 'CLOSED', completed_at = NOW(), updated_by = $1, updated_at = NOW() WHERE hold_id = $2::bigint AND company_id = $3 AND status = 'HOLD'
 `
 
 type CloseFailedInspectionParams struct {
@@ -176,7 +176,7 @@ const goodsOfInspection = `-- name: GoodsOfInspection :one
 SELECT COALESCE(g.number, o.number, '')::text AS document, COALESCE(p.sku || ' — ' || p.name, '')::text AS product, COALESCE(w.name, '')::text AS warehouse, COALESCE(l.lot_number, '')::text AS lot,
     COALESCE(s.sequence || ' · ' || s.name, '')::text AS step, COALESCE(TRIM_SCALE(i.quantity)::text, '')::text AS quantity, COALESCE(TRIM_SCALE(i.sample)::text, '')::text AS sample, COALESCE(y.code, '')::text AS unit,
     COALESCE(n.name, '')::text AS plan, COALESCE(i.plan_id, 0)::bigint AS plan_id, COALESCE(i.plan_version, 0)::int AS plan_version, COALESCE(h.status = 'ACTIVE', FALSE)::boolean AS held,
-    COALESCE(NULLIF(u.name, ''), u.email, '')::text AS inspector
+    COALESCE(TRIM_SCALE(h.qty)::text, '')::text AS held_quantity, COALESCE(i.withdrawn_because, '')::text AS withdrawn_because, COALESCE(NULLIF(u.name, ''), u.email, '')::text AS inspector
 FROM qms_inspections i LEFT JOIN products p ON p.id = i.product_id LEFT JOIN units y ON y.id = p.unit_id LEFT JOIN warehouses w ON w.id = i.warehouse_id LEFT JOIN inventory_lots l ON l.id = i.lot_id
     LEFT JOIN grns g ON i.reference_module = 'GRN' AND g.id = i.reference_id AND g.company_id = i.company_id LEFT JOIN mrp_work_orders o ON i.reference_module = 'WORK_ORDER' AND o.id = i.reference_id AND o.company_id = i.company_id
     LEFT JOIN mrp_work_order_operations s ON s.id = i.operation_id AND s.company_id = i.company_id LEFT JOIN qms_inspection_plans n ON n.id = i.plan_id AND n.company_id = i.company_id
@@ -190,19 +190,21 @@ type GoodsOfInspectionParams struct {
 }
 
 type GoodsOfInspectionRow struct {
-	Document    string `json:"document"`
-	Product     string `json:"product"`
-	Warehouse   string `json:"warehouse"`
-	Lot         string `json:"lot"`
-	Step        string `json:"step"`
-	Quantity    string `json:"quantity"`
-	Sample      string `json:"sample"`
-	Unit        string `json:"unit"`
-	Plan        string `json:"plan"`
-	PlanID      int64  `json:"plan_id"`
-	PlanVersion int32  `json:"plan_version"`
-	Held        bool   `json:"held"`
-	Inspector   string `json:"inspector"`
+	Document         string `json:"document"`
+	Product          string `json:"product"`
+	Warehouse        string `json:"warehouse"`
+	Lot              string `json:"lot"`
+	Step             string `json:"step"`
+	Quantity         string `json:"quantity"`
+	Sample           string `json:"sample"`
+	Unit             string `json:"unit"`
+	Plan             string `json:"plan"`
+	PlanID           int64  `json:"plan_id"`
+	PlanVersion      int32  `json:"plan_version"`
+	Held             bool   `json:"held"`
+	HeldQuantity     string `json:"held_quantity"`
+	WithdrawnBecause string `json:"withdrawn_because"`
+	Inspector        string `json:"inspector"`
 }
 
 // What an inspection is about, by names for people.
@@ -222,9 +224,26 @@ func (q *Queries) GoodsOfInspection(ctx context.Context, arg GoodsOfInspectionPa
 		&i.PlanID,
 		&i.PlanVersion,
 		&i.Held,
+		&i.HeldQuantity,
+		&i.WithdrawnBecause,
 		&i.Inspector,
 	)
 	return i, err
+}
+
+const holdLess = `-- name: HoldLess :exec
+UPDATE qms_holds SET qty = NULLIF($1::text, '')::numeric WHERE id = $2 AND company_id = $3 AND status = 'ACTIVE'
+`
+
+type HoldLessParams struct {
+	Quantity  string `json:"quantity"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) HoldLess(ctx context.Context, arg HoldLessParams) error {
+	_, err := q.db.Exec(ctx, holdLess, arg.Quantity, arg.ID, arg.CompanyID)
+	return err
 }
 
 const inspectionHeldBy = `-- name: InspectionHeldBy :exec
@@ -244,7 +263,7 @@ func (q *Queries) InspectionHeldBy(ctx context.Context, arg InspectionHeldByPara
 
 const inspectionOfHold = `-- name: InspectionOfHold :one
 SELECT i.id, i.status, EXISTS (SELECT 1 FROM qms_inspection_results r WHERE r.inspection_id = i.id AND r.company_id = i.company_id AND r.created_by = $1) AS inspected_it
-FROM qms_inspections i WHERE i.hold_id = $2::bigint AND i.company_id = $3 AND i.quantity IS NOT NULL
+FROM qms_inspections i WHERE i.hold_id = $2::bigint AND i.company_id = $3
 `
 
 type InspectionOfHoldParams struct {
@@ -259,7 +278,7 @@ type InspectionOfHoldRow struct {
 	InspectedIt bool   `json:"inspected_it"`
 }
 
-// The inspection whose goods a hold keeps, and whether somebody has made it.
+// The inspection that a hold is there for, and whether somebody has made it.
 func (q *Queries) InspectionOfHold(ctx context.Context, arg InspectionOfHoldParams) (InspectionOfHoldRow, error) {
 	row := q.db.QueryRow(ctx, inspectionOfHold, arg.UserID, arg.HoldID, arg.CompanyID)
 	var i InspectionOfHoldRow
@@ -447,6 +466,41 @@ func (q *Queries) LockInspectionPlan(ctx context.Context, arg LockInspectionPlan
 	return i, err
 }
 
+const lockStepInspections = `-- name: LockStepInspections :many
+SELECT i.id, COALESCE(i.hold_id, 0)::bigint AS hold_id FROM qms_inspections i WHERE i.company_id = $1 AND i.reference_module = 'WORK_ORDER' AND i.reference_id = $2::bigint AND i.operation_id IS NOT NULL AND i.status IN ('PLANNED', 'IN_PROGRESS') ORDER BY i.id FOR UPDATE
+`
+
+type LockStepInspectionsParams struct {
+	CompanyID int64 `json:"company_id"`
+	OrderID   int64 `json:"order_id"`
+}
+
+type LockStepInspectionsRow struct {
+	ID     int64 `json:"id"`
+	HoldID int64 `json:"hold_id"`
+}
+
+// The inspections of steps of an order that nobody has made yet.
+func (q *Queries) LockStepInspections(ctx context.Context, arg LockStepInspectionsParams) ([]LockStepInspectionsRow, error) {
+	rows, err := q.db.Query(ctx, lockStepInspections, arg.CompanyID, arg.OrderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockStepInspectionsRow
+	for rows.Next() {
+		var i LockStepInspectionsRow
+		if err := rows.Scan(&i.ID, &i.HoldID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockStockToInspect = `-- name: LockStockToInspect :one
 SELECT b.product_id FROM inventory_balances b JOIN warehouses w ON w.id = b.warehouse_id JOIN branches r ON r.id = w.branch_id WHERE b.product_id = $1 AND b.warehouse_id = $2 AND r.company_id = $3 FOR UPDATE OF b
 `
@@ -511,8 +565,27 @@ func (q *Queries) MeasureStepInspection(ctx context.Context, arg MeasureStepInsp
 	return err
 }
 
+const nothingHeld = `-- name: NothingHeld :exec
+UPDATE qms_inspections SET hold_id = NULL, status = CASE WHEN status = 'HOLD' THEN 'FAILED' ELSE status END, completed_at = CASE WHEN status = 'HOLD' THEN NOW() ELSE completed_at END, updated_by = $1, updated_at = NOW()
+WHERE id = $2 AND company_id = $3
+`
+
+type NothingHeldParams struct {
+	ActorID   int64 `json:"actor_id"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Of an inspection whose goods are gone. If it has failed, there is nothing left to decide.
+func (q *Queries) NothingHeld(ctx context.Context, arg NothingHeldParams) error {
+	_, err := q.db.Exec(ctx, nothingHeld, arg.ActorID, arg.ID, arg.CompanyID)
+	return err
+}
+
 const openStepInspection = `-- name: OpenStepInspection :one
-SELECT i.id FROM qms_inspections i WHERE i.company_id = $1 AND i.operation_id = $2::bigint AND i.status IN ('PLANNED', 'IN_PROGRESS') ORDER BY i.id LIMIT 1 FOR UPDATE
+SELECT i.id, COALESCE(i.hold_id, 0)::bigint AS hold_id, COALESCE(v.sample_kind, 'ALL')::text AS sample_kind, COALESCE(v.sample_number::text, '')::text AS sample_number
+FROM qms_inspections i LEFT JOIN qms_inspection_plan_versions v ON v.company_id = i.company_id AND v.plan_id = i.plan_id AND v.version = i.plan_version
+WHERE i.company_id = $1 AND i.operation_id = $2::bigint AND i.status IN ('PLANNED', 'IN_PROGRESS') ORDER BY i.id LIMIT 1 FOR UPDATE OF i
 `
 
 type OpenStepInspectionParams struct {
@@ -520,12 +593,97 @@ type OpenStepInspectionParams struct {
 	OperationID int64 `json:"operation_id"`
 }
 
-// An inspection of a step that nobody has made yet. What was reported since changes how much it is about.
-func (q *Queries) OpenStepInspection(ctx context.Context, arg OpenStepInspectionParams) (int64, error) {
+type OpenStepInspectionRow struct {
+	ID           int64  `json:"id"`
+	HoldID       int64  `json:"hold_id"`
+	SampleKind   string `json:"sample_kind"`
+	SampleNumber string `json:"sample_number"`
+}
+
+// An inspection of a step that nobody has made yet, with how much its version of the plan looks at.
+func (q *Queries) OpenStepInspection(ctx context.Context, arg OpenStepInspectionParams) (OpenStepInspectionRow, error) {
 	row := q.db.QueryRow(ctx, openStepInspection, arg.CompanyID, arg.OperationID)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+	var i OpenStepInspectionRow
+	err := row.Scan(
+		&i.ID,
+		&i.HoldID,
+		&i.SampleKind,
+		&i.SampleNumber,
+	)
+	return i, err
+}
+
+const orderStopped = `-- name: OrderStopped :one
+SELECT h.id, h.reason FROM qms_holds h WHERE h.company_id = $1 AND h.reference_module = 'WORK_ORDER' AND h.reference_id = $2::bigint AND h.status = 'ACTIVE'
+    AND NOT EXISTS (SELECT 1 FROM qms_inspections i WHERE i.hold_id = h.id AND i.company_id = h.company_id AND i.status IN ('PLANNED', 'IN_PROGRESS')) ORDER BY h.id LIMIT 1
+`
+
+type OrderStoppedParams struct {
+	CompanyID int64 `json:"company_id"`
+	OrderID   int64 `json:"order_id"`
+}
+
+type OrderStoppedRow struct {
+	ID     int64  `json:"id"`
+	Reason string `json:"reason"`
+}
+
+// The hold on an order that is there for more than an inspection of a step that nobody has made yet.
+func (q *Queries) OrderStopped(ctx context.Context, arg OrderStoppedParams) (OrderStoppedRow, error) {
+	row := q.db.QueryRow(ctx, orderStopped, arg.CompanyID, arg.OrderID)
+	var i OrderStoppedRow
+	err := row.Scan(&i.ID, &i.Reason)
+	return i, err
+}
+
+const partsOnHold = `-- name: PartsOnHold :many
+SELECT h.id, h.company_id, h.qty::text AS quantity, COALESCE(h.lot_id, 0)::bigint AS lot_id, COALESCE((SELECT i.id FROM qms_inspections i WHERE i.hold_id = h.id AND i.company_id = h.company_id), 0)::bigint AS inspection_id,
+    CASE WHEN h.lot_id IS NOT NULL THEN COALESCE((SELECT l.qty_on_hand FROM inventory_lots l WHERE l.id = h.lot_id), 0)
+        ELSE GREATEST(COALESCE((SELECT s.qty FROM inventory_balances s WHERE s.product_id = h.product_id AND s.warehouse_id = h.warehouse_id), 0) - COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = h.product_id AND l.warehouse_id = h.warehouse_id), 0), 0) END::numeric(14,4)::text AS there
+FROM qms_holds h WHERE h.company_id = (SELECT b.company_id FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $1::bigint) AND h.status = 'ACTIVE' AND h.qty IS NOT NULL AND h.product_id = $2::bigint AND h.warehouse_id = $1::bigint
+ORDER BY h.id FOR UPDATE OF h
+`
+
+type PartsOnHoldParams struct {
+	WarehouseID int64 `json:"warehouse_id"`
+	ProductID   int64 `json:"product_id"`
+}
+
+type PartsOnHoldRow struct {
+	ID           int64  `json:"id"`
+	CompanyID    int64  `json:"company_id"`
+	Quantity     string `json:"quantity"`
+	LotID        int64  `json:"lot_id"`
+	InspectionID int64  `json:"inspection_id"`
+	There        string `json:"there"`
+}
+
+// The holds on a quantity of a product in a warehouse, the oldest first, with what is there of the lot or without one.
+func (q *Queries) PartsOnHold(ctx context.Context, arg PartsOnHoldParams) ([]PartsOnHoldRow, error) {
+	rows, err := q.db.Query(ctx, partsOnHold, arg.WarehouseID, arg.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PartsOnHoldRow
+	for rows.Next() {
+		var i PartsOnHoldRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.Quantity,
+			&i.LotID,
+			&i.InspectionID,
+			&i.There,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const planCriteria = `-- name: PlanCriteria :many
@@ -800,10 +958,41 @@ func (q *Queries) StepsOfProduct(ctx context.Context, arg StepsOfProductParams) 
 	return items, nil
 }
 
+const stockNotHeld = `-- name: StockNotHeld :one
+SELECT GREATEST(COALESCE((SELECT CASE WHEN $1::bigint = 0 THEN b.qty - COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = b.product_id AND l.warehouse_id = b.warehouse_id), 0)
+            ELSE COALESCE((SELECT l.qty_on_hand FROM inventory_lots l WHERE l.id = $1::bigint), 0) END
+        FROM inventory_balances b JOIN warehouses w ON w.id = b.warehouse_id JOIN branches r ON r.id = w.branch_id WHERE b.product_id = $2 AND b.warehouse_id = $3 AND r.company_id = $4), 0)
+    - COALESCE((SELECT SUM(d.qty) FROM (SELECT MAX(g.qty) AS qty FROM held_goods($3::bigint, $2::bigint) g WHERE g.qty IS NOT NULL AND g.document <> $5::text
+            AND g.lot = COALESCE((SELECT l.lot_number FROM inventory_lots l WHERE l.id = $1::bigint), '') GROUP BY g.document) d), 0), 0)::numeric(14,4)::text AS quantity
+`
+
+type StockNotHeldParams struct {
+	LotID       int64  `json:"lot_id"`
+	ProductID   int64  `json:"product_id"`
+	WarehouseID int64  `json:"warehouse_id"`
+	CompanyID   int64  `json:"company_id"`
+	Document    string `json:"document"`
+}
+
+// What is there of the goods of an inspection and is not on hold for others. A hold on the document that brought them means
+// the same goods. The caller has the balance locked.
+func (q *Queries) StockNotHeld(ctx context.Context, arg StockNotHeldParams) (string, error) {
+	row := q.db.QueryRow(ctx, stockNotHeld,
+		arg.LotID,
+		arg.ProductID,
+		arg.WarehouseID,
+		arg.CompanyID,
+		arg.Document,
+	)
+	var quantity string
+	err := row.Scan(&quantity)
+	return quantity, err
+}
+
 const stockToInspect = `-- name: StockToInspect :one
 SELECT GREATEST(CASE WHEN $1::bigint = 0 THEN b.qty - COALESCE((SELECT SUM(l.qty_on_hand) FROM inventory_lots l WHERE l.product_id = b.product_id AND l.warehouse_id = b.warehouse_id), 0)
         ELSE COALESCE((SELECT l.qty_on_hand FROM inventory_lots l WHERE l.id = $1::bigint), 0) END
-    - COALESCE((SELECT SUM(i.quantity) FROM qms_inspections i WHERE i.company_id = $2 AND i.product_id = b.product_id AND i.warehouse_id = b.warehouse_id AND COALESCE(i.lot_id, 0) = $1::bigint AND i.quantity IS NOT NULL AND i.status IN ('PLANNED', 'IN_PROGRESS', 'HOLD')), 0), 0)::numeric(14,4)::text AS quantity
+    - COALESCE((SELECT SUM(COALESCE((SELECT h.qty FROM qms_holds h WHERE h.id = i.hold_id AND h.status = 'ACTIVE'), i.quantity)) FROM qms_inspections i WHERE i.company_id = $2 AND i.product_id = b.product_id AND i.warehouse_id = b.warehouse_id AND COALESCE(i.lot_id, 0) = $1::bigint AND i.quantity IS NOT NULL AND i.status IN ('PLANNED', 'IN_PROGRESS', 'HOLD')), 0), 0)::numeric(14,4)::text AS quantity
 FROM inventory_balances b JOIN warehouses w ON w.id = b.warehouse_id JOIN branches r ON r.id = w.branch_id WHERE b.product_id = $3 AND b.warehouse_id = $4 AND r.company_id = $2
 `
 
@@ -825,6 +1014,23 @@ func (q *Queries) StockToInspect(ctx context.Context, arg StockToInspectParams) 
 	var quantity string
 	err := row.Scan(&quantity)
 	return quantity, err
+}
+
+const supplierWaitsForInspection = `-- name: SupplierWaitsForInspection :one
+SELECT EXISTS (SELECT 1 FROM mrp_subcontract_deliveries d WHERE d.qms_inspection_id = $1::bigint AND d.company_id = $2) AS waits
+`
+
+type SupplierWaitsForInspectionParams struct {
+	InspectionID int64 `json:"inspection_id"`
+	CompanyID    int64 `json:"company_id"`
+}
+
+// Goods that came back from a supplier of a step are accepted when this inspection has passed.
+func (q *Queries) SupplierWaitsForInspection(ctx context.Context, arg SupplierWaitsForInspectionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, supplierWaitsForInspection, arg.InspectionID, arg.CompanyID)
+	var waits bool
+	err := row.Scan(&waits)
+	return waits, err
 }
 
 const switchInspectionPlan = `-- name: SwitchInspectionPlan :exec
@@ -875,4 +1081,28 @@ func (q *Queries) UseInspectionPlan(ctx context.Context, arg UseInspectionPlanPa
 		arg.CompanyID,
 	)
 	return err
+}
+
+const withdrawInspection = `-- name: WithdrawInspection :execrows
+UPDATE qms_inspections SET status = 'CANCELLED', withdrawn_because = $1::text, completed_at = NOW(), updated_by = $2, updated_at = NOW() WHERE id = $3 AND company_id = $4 AND status IN ('PLANNED', 'IN_PROGRESS')
+`
+
+type WithdrawInspectionParams struct {
+	Reason    string `json:"reason"`
+	ActorID   int64  `json:"actor_id"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) WithdrawInspection(ctx context.Context, arg WithdrawInspectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, withdrawInspection,
+		arg.Reason,
+		arg.ActorID,
+		arg.ID,
+		arg.CompanyID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
