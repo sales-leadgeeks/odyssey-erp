@@ -95,7 +95,7 @@ func (h *Pages) can(r *http.Request) map[string]bool {
 	for name, permissions := range map[string][]string{
 		"Manage": {shared.PermLogisticsFreightManage}, "Post": {shared.PermFinanceGLEdit}, "Bill": {"finance.ap.create"}, "Ledger": {shared.PermFinanceGLView, shared.PermFinanceGLEdit},
 		"Freight": {shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage}, "Payables": {"finance.ap.view"}, "Mapping": {shared.PermFinanceGLEdit}, "Trips": shared.TripReaders(),
-		"Transfers": shared.TransferReaders(), "Orders": {"procurement.view"},
+		"Transfers": shared.TransferReaders(), "Loads": shared.LoadReaders(), "Orders": {"procurement.view"},
 	} {
 		can[name] = slices.ContainsFunc(permissions, func(p string) bool {
 			return slices.ContainsFunc(granted, func(g string) bool { return strings.EqualFold(g, p) })

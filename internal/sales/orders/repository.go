@@ -564,6 +564,9 @@ func (r *repository) CreateOrderMapping(ctx context.Context, companyID, orderID 
 	if err != nil {
 		return fmt.Errorf("create order mapping: %w", err)
 	}
+	if m.Note != nil {
+		return m.Note(ctx, r.db, orderID)
+	}
 	return nil
 }
 

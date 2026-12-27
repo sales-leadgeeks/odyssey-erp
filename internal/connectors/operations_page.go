@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
@@ -24,6 +25,18 @@ type SignInRules interface {
 // SetSignInRules adds them. It has to be called before the routes are registered.
 func (h *AdminHandler) SetSignInRules(rules SignInRules) { h.rules = rules }
 
+// ShopSettings is what a company lets a shop do, on the page of its connection.
+type ShopSettings interface {
+	// Show returns what the page shows. typed is what somebody has just typed, if that was refused.
+	Show(ctx context.Context, companyID, connectionID int64, typed url.Values) (any, error)
+	Save(ctx context.Context, companyID, actorID, connectionID int64, form url.Values) error
+	// Resume ends the pause that a shop is given after a failure.
+	Resume(ctx context.Context, companyID, actorID, connectionID int64) error
+}
+
+// SetShops adds them. It has to be called before the routes are registered.
+func (h *AdminHandler) SetShops(shops ShopSettings) { h.shops = shops }
+
 // SetOperations adds the page of each connection, and the news that have stopped.
 func (h *AdminHandler) SetOperations(operations *Operations) { h.operations = operations }
 
@@ -34,6 +47,12 @@ func (h *AdminHandler) mountOperations(r chi.Router) {
 	edit := r.With(h.rbac.RequireAny(shared.PermOrgEdit))
 	if h.rules != nil {
 		h.rules.Mount(edit)
+	}
+	if h.shops != nil {
+		edit.Post("/{id}/shop", h.saveShop)
+		edit.Post("/{id}/shop/resume", h.press("Dicoba lagi dalam beberapa menit / It is tried again within some minutes", "id", func(ctx context.Context, companyID, actorID, connectionID, _ int64) error {
+			return h.shops.Resume(ctx, companyID, actorID, connectionID)
+		}))
 	}
 	edit.Post("/{id}/test", h.test)
 	edit.Post("/{id}/secret", h.replaceSecret)
@@ -81,6 +100,15 @@ func (h *AdminHandler) detail(w http.ResponseWriter, r *http.Request, status int
 			return
 		}
 	}
+	if entry.Type == MarketplaceType && h.shops != nil {
+		data["SeesOrders"] = h.holds(r, shared.PermSalesOrderView)
+		typed, _ := shown["Typed"].(url.Values)
+		if data["Shop"], err = h.shops.Show(r.Context(), who.CompanyID, found.Connection.ID, typed); err != nil {
+			h.logger.ErrorContext(r.Context(), "show what a shop may do", slog.Any("error", err))
+			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+			return
+		}
+	}
 	for name, value := range shown {
 		data[name] = value
 	}
@@ -93,13 +121,35 @@ func (h *AdminHandler) detail(w http.ResponseWriter, r *http.Request, status int
 	}
 }
 
+func (h *AdminHandler) saveShop(w http.ResponseWriter, r *http.Request) {
+	who, _ := shared.IdentityFromContext(r.Context())
+	id := number(r, "id")
+	conn, err := h.operations.service.repo.GetConnection(r.Context(), who.CompanyID, id)
+	if entry, _ := LookupCatalog(conn.Provider); err == nil && entry.Type != MarketplaceType {
+		err = ErrNothingToDo
+	}
+	if err == nil {
+		err = h.shops.Save(r.Context(), who.CompanyID, who.UserID, id, r.PostForm)
+	}
+	if err != nil {
+		h.refusedWith(w, r, err, map[string]any{"Typed": r.PostForm})
+		return
+	}
+	h.done(w, r, "success", "Disimpan / Saved")
+}
+
 func (h *AdminHandler) refused(w http.ResponseWriter, r *http.Request, err error) {
+	h.refusedWith(w, r, err, map[string]any{})
+}
+
+func (h *AdminHandler) refusedWith(w http.ResponseWriter, r *http.Request, err error, shown map[string]any) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
 	}
 	h.logger.WarnContext(r.Context(), "change a connection", slog.String("path", r.URL.Path), slog.Any("error", err))
-	h.detail(w, r, http.StatusUnprocessableEntity, map[string]any{"Problem": shared.UserMessage(err)})
+	shown["Problem"] = shared.UserMessage(err)
+	h.detail(w, r, http.StatusUnprocessableEntity, shown)
 }
 
 func (h *AdminHandler) done(w http.ResponseWriter, r *http.Request, kind, message string) {

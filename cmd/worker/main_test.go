@@ -151,7 +151,7 @@ func TestWorkerCronForProfile(t *testing.T) {
 
 func TestTaskTypeEnabledForProfile(t *testing.T) {
 	gated := []string{jobs.TypeBankFeedsSync, jobs.TypeBankFeedsEvent, jobs.TypeCashForecastRefresh, jobs.TaskFinanceAutomationDispatch,
-		jobs.TypeBankFeedsSyncScan, jobs.TypeCashForecastRefreshScan, jobs.TaskPaymentReconciliation, jobs.TaskConnectorDeadLetterAudit, jobs.TaskFinancePaymentRecovery, jobs.TaskPaymentResults, jobs.TaskNoticesSoon, jobs.TaskNoticesDaily, jobs.TaskDocumentTextSweep}
+		jobs.TypeBankFeedsSyncScan, jobs.TypeCashForecastRefreshScan, jobs.TaskPaymentReconciliation, jobs.TaskConnectorDeadLetterAudit, jobs.TaskFinancePaymentRecovery, jobs.TaskPaymentResults, jobs.TaskNoticesSoon, jobs.TaskNoticesDaily, jobs.TaskDocumentTextSweep, jobs.TaskMarketplace}
 	always := []string{jobs.TaskProcessAPInvoice, jobs.TaskConnectorOutboxSweep, jobs.TaskTaxCaptureDispatch}
 
 	for _, taskType := range gated {

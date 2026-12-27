@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -71,7 +72,7 @@ func (a *Adapter) CheckHealth(ctx context.Context, conn *connectors.Connection) 
 	if a.options.DevelopmentMode {
 		return connectors.StatusHealthy, nil
 	}
-	if err := NewClientWithOptions(creds.ShopURL, creds.AccessToken, a.options).CheckHealth(ctx); err != nil {
+	if err := newClient(creds.ShopURL, creds.AccessToken, a.options).get(ctx, "/shop.json", nil, nil); err != nil {
 		return connectors.StatusActionRequired, err
 	}
 	return connectors.StatusHealthy, nil
@@ -103,108 +104,69 @@ func (a *Adapter) VerifyCallbackSignature(ctx context.Context, conn *connectors.
 	return nil
 }
 
-type OrderPayload struct {
-	OrderID       string             `json:"order_id"`
-	TotalAmount   string             `json:"total_amount"`
-	Currency      string             `json:"currency"`
-	Status        string             `json:"status"`
-	CustomerEmail string             `json:"customer_email,omitempty"`
-	LineItems     []ShopifyOrderLine `json:"line_items"`
-}
-
-type ShopifyOrderLine struct {
-	VariantID int64  `json:"variant_id,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Quantity  int    `json:"quantity"`
-	Price     string `json:"price,omitempty"`
-}
-
-type InventorySyncPayload struct {
-	ProductID       int64 `json:"product_id"`
-	WarehouseID     int64 `json:"warehouse_id"`
-	LocationID      int64 `json:"location_id"`
-	InventoryItemID int64 `json:"inventory_item_id"`
-	Available       *int  `json:"available"`
-}
-
-func (a *Adapter) ExecuteCommand(ctx context.Context, conn *connectors.Connection, cmd *connectors.OutboxCommand) error {
+// ExecuteCommand implements connectors.ProviderAdapter. What a shop is told is worked out anew each time, in
+// internal/marketplace, and not sent as a command.
+func (a *Adapter) ExecuteCommand(_ context.Context, _ *connectors.Connection, cmd *connectors.OutboxCommand) error {
 	if cmd == nil {
 		return errors.New("shopify: command is required")
 	}
-	if a.options.DevelopmentMode && strings.TrimSpace(conn.SecretRef) == "" {
-		a.logger.Info("Shopify command simulated in explicit development mode", slog.String("command", cmd.CommandType))
-		return nil
-	}
-	creds, err := a.credentials(conn)
-	if err != nil {
-		return err
-	}
-	client := NewClientWithOptions(creds.ShopURL, creds.AccessToken, a.options)
-	key := cmd.CorrelationID
-	if cmd.ID > 0 {
-		key = fmt.Sprintf("odyssey-command-%d", cmd.ID)
-	}
-	switch cmd.CommandType {
-	case "ecommerce.order.sync":
-		var payload OrderPayload
-		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
-			return fmt.Errorf("shopify: failed to parse order payload: %w", err)
-		}
-		return client.CreateOrder(ctx, payload, key)
-	case "ecommerce.inventory.sync":
-		var payload InventorySyncPayload
-		if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
-			return fmt.Errorf("shopify: failed to parse inventory sync payload: %w", err)
-		}
-		if payload.Available == nil {
-			return errors.New("shopify: provider available quantity is required; map local inventory before enqueueing")
-		}
-		return client.UpdateInventory(ctx, payload.LocationID, payload.InventoryItemID, *payload.Available, key)
-	default:
-		return fmt.Errorf("shopify: unsupported command type: %s", cmd.CommandType)
-	}
+	return connectors.Refused(http.StatusBadRequest, fmt.Errorf("shopify: %w: %s", connectors.ErrUnsupportedOperation, cmd.CommandType))
 }
 
+// refundTime is how long the shop may take to send an order while it waits for our answer, for which it has little patience.
+const refundTime = 4 * time.Second
+
+// TranslateWebhook implements connectors.ProviderAdapter. Every notice brings the whole order as it was then; that of money
+// given back does not, so the order is fetched.
 func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connection, headers map[string]string, payload []byte) ([]*connectors.CanonicalEvent, error) {
 	topic := connectors.Header(headers, "X-Shopify-Topic")
 	if topic == "" {
 		return nil, errors.New("shopify: missing X-Shopify-Topic header")
 	}
-	providerEventID := connectors.Header(headers, "X-Shopify-Webhook-Id")
-	if providerEventID == "" {
+	notice := connectors.Header(headers, "X-Shopify-Webhook-Id")
+	if notice == "" {
 		return nil, errors.New("shopify: missing X-Shopify-Webhook-Id header")
 	}
-
-	var eventType, correlationID string
-	var eventTime = time.Now()
-	switch topic {
-	case "orders/create":
-		var order ShopifyOrder
-		if err := json.Unmarshal(payload, &order); err != nil {
-			return nil, fmt.Errorf("shopify: failed to unmarshal orders/create: %w", err)
-		}
-		if order.ID <= 0 {
-			return nil, errors.New("shopify: orders/create payload is missing order id")
-		}
-		eventType = "ecommerce.order.created"
-		correlationID = fmt.Sprintf("shopify_order_%d", order.ID)
-		if parsed, err := time.Parse(time.RFC3339, order.CreatedAt); err == nil {
-			eventTime = parsed.UTC()
-		}
-	case "orders/updated":
-		eventType = "ecommerce.order.updated"
-		correlationID = providerEventID
-	default:
+	eventType, known := map[string]string{
+		"orders/create":    "ecommerce.order.created",
+		"orders/updated":   "ecommerce.order.updated",
+		"orders/cancelled": "ecommerce.order.cancelled",
+		"refunds/create":   "ecommerce.order.updated",
+	}[topic]
+	if !known {
 		a.logger.Info("shopify: unhandled webhook topic", slog.String("topic", topic))
 		return nil, nil
+	}
+	if topic == "refunds/create" {
+		var refund struct {
+			OrderID int64 `json:"order_id"`
+		}
+		if err := json.Unmarshal(payload, &refund); err != nil || refund.OrderID <= 0 {
+			return nil, errors.New("shopify: refunds/create names no order")
+		}
+		ctx, cancel := context.WithTimeout(ctx, refundTime)
+		defer cancel()
+		var answer struct {
+			Order json.RawMessage `json:"order"`
+		}
+		if err := a.about(ctx, conn, "/orders/", text(refund.OrderID), ".json", nil, &answer); errors.Is(err, connectors.ErrShopLacks) {
+			return nil, nil // deleted since
+		} else if err != nil { // which may repeat a secret, and would be in the log
+			return nil, fmt.Errorf("%w: the shop did not send the order of a refund", connectors.ErrProviderFailed)
+		}
+		payload = answer.Order
+	}
+	order, err := a.ReadOrder(payload)
+	if err != nil {
+		return nil, fmt.Errorf("shopify: %s: %w", topic, err)
 	}
 	return []*connectors.CanonicalEvent{{
 		CompanyID:     conn.CompanyID,
 		ConnectionID:  conn.ID,
 		EventType:     eventType,
-		EventTime:     eventTime,
-		CorrelationID: correlationID,
-		CausationID:   providerEventID,
+		EventTime:     order.UpdatedAt,
+		CorrelationID: "shopify_order_" + order.ID,
+		CausationID:   notice,
 		Payload:       payload,
 	}}, nil
 }

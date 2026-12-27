@@ -84,6 +84,16 @@
                                 <dt>Tracking Number</dt>
                                 <dd>{{ if .Data.DeliveryOrder.TrackingNumber }}<code>{{ .Data.DeliveryOrder.TrackingNumber }}</code>{{ else }}<span class="text-muted">Not available</span>{{ end }}</dd>
                             </div>
+                            {{ with .Data.Transport }}{{ $may := . }}{{ with .On }}
+                            {{ if .Load }}<div class="data-list__item">
+                                <dt>Muatan / Load</dt>
+                                <dd>{{ if and $may.Loads (pathAllowed "GET /distribution/loads/{id}") }}<a href="/distribution/loads/{{ .LoadID }}" class="link" data-verbatim>{{ .Load }}</a>{{ else }}<span data-verbatim>{{ .Load }}</span>{{ end }}</dd>
+                            </div>{{ end }}
+                            {{ if .Trip }}<div class="data-list__item">
+                                <dt>Perjalanan / Trip</dt>
+                                <dd>{{ if and $may.Trips (pathAllowed "GET /logistics/trips/{id}") }}<a href="/logistics/trips/{{ .TripID }}" class="link" data-verbatim>{{ .Trip }}</a>{{ else }}<span data-verbatim>{{ .Trip }}</span>{{ end }}</dd>
+                            </div>{{ end }}
+                            {{ end }}{{ end }}
                             <div class="data-list__item">
                                 <dt>Driver Name</dt>
                                 <dd>{{ if .Data.DeliveryOrder.DriverName }}{{ .Data.DeliveryOrder.DriverName }}{{ else }}<span class="text-muted">-</span>{{ end }}</dd>

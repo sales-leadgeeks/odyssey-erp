@@ -97,6 +97,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	jobmetrics "github.com/odyssey-erp/odyssey-erp/internal/jobs"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
@@ -483,6 +484,11 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
 	connectorsAdminHandler.SetPublicURL(cfg.AppBaseURL)
 	connectorsAdminHandler.SetOperations(connectors.NewOperations(dbpool, connectorsService, logger))
+	var shopOrders *marketplace.Pages
+	if releaseProfile == app.ReleaseProfileFull { // the others hold the orders of shops
+		connectorsAdminHandler.SetShops(marketplace.NewSettings(dbpool, connectorsService))
+		shopOrders = marketplace.NewPages(dbpool, templates, csrfManager, rbacMiddleware, logger)
+	}
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
@@ -821,9 +827,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		logger.Info("quality holds enforced on outbound stock moves", slog.String("release_profile", string(releaseProfile)))
 	}
 
-	logisticsService := logistics.NewService(dbpool)
-	distributionHandler := app.NewDistributionHandler(dbpool, logisticsService, inventoryService)
-	transferHandler := distribution.NewTransferHandler(logger, distribution.NewTransfers(dbpool, inventoryService, integrationHooks), rbacMiddleware, templates, csrfManager)
+	transport, transfers := logistics.NewTransport(dbpool), distribution.NewTransfers(dbpool, inventoryService, integrationHooks)
+	deliveries := deliveryorders.NewService(deliveryorders.NewRepository(dbpool))
+	deliveries.SetInventory(deliveryorders.NewInventoryAdapter(inventoryService))
+	loads := distribution.NewLoads(dbpool, transfers, app.LoadDeliveries{Orders: deliveries}, app.LoadTrips{Transport: transport})
 
 	// Init Freight Module
 	freightQueries := sqlc.New(dbpool)
@@ -860,6 +867,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		InventoryHandler:       inventoryHandler,
 		ProcurementHandler:     procurementHandler,
 		SalesHandler:           salesHandler,
+		ShopOrders:             shopOrders,
 		MasterDataHandler:      masterdataHandler,
 		Pool:                   dbpool,
 		RBACMiddleware:         rbacMiddleware,
@@ -878,9 +886,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		ForecastingHandler:     forecastHandler,
 		TreasuryHandler:        treasuryHandler,
 		InventoryService:       inventoryService,
-		LogisticsPages:         logistics.NewPages(logger, logistics.NewTransport(dbpool), rbacMiddleware, templates, csrfManager, releaseProfile.Offers),
-		DistributionHandler:    distributionHandler,
-		TransferHandler:        transferHandler,
+		LogisticsPages:         logistics.NewPages(logger, transport, rbacMiddleware, templates, csrfManager, releaseProfile.Offers),
+		LoadHandler:            distribution.NewLoadHandler(logger, loads, rbacMiddleware, templates, csrfManager),
+		TransferHandler:        distribution.NewTransferHandler(logger, transfers, rbacMiddleware, templates, csrfManager),
 		FreightService:         freightService,
 		FreightPages:           freight.NewPages(logger, freightCharges, rbacMiddleware, templates, csrfManager, releaseProfile.Offers, apHandler.BillFreight),
 		Metrics:                metrics,

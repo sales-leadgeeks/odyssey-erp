@@ -54,10 +54,13 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   reason yet. Nothing is taken from them.
 - Set up the backups ([guide](guides/backup-and-restore.md)): nothing makes any until an operator has installed the timers.
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
-- A load is dispatched and delivered as a whole. Loads that an earlier release left in
-  `DISPATCHED` with shipments that never started are found with
-  `SELECT l.id, l.load_number FROM loads l WHERE l.status = 'DISPATCHED'`; set them back to
-  `READY` and dispatch them again.
+- Loads have pages and carry delivery orders and transfer orders instead of loose goods; the JSON
+  requests for loads, routes, horizons and rules are gone. Loads that an earlier release sent and
+  never finished are listed at `/distribution/loads?status=DISPATCHED`, where somebody says whether
+  the goods got there; until then their stock is not taken out
+  ([guide](guides/distribution.md#loads-of-earlier-releases)). Who sends a load needs the right to
+  send what is on it, `delivery.order.ship` or `distribution.transfers.dispatch`. Migrations
+  `000261` and `000262`.
 - The balance sheet includes the earnings of this and earlier years, shows liabilities and
   equity as positive amounts, and warns when the two sides differ. The trial balance and the
   cash flow statement start with the fiscal year and have an opening balance; both can be
@@ -214,10 +217,18 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   an account for goods in transit in the
   [account mapping](reference/account-mapping.md), or they stay in that of the stock
   ([guide](guides/distribution.md#transfer-orders)).
+- Goods of a transfer order that never got there can come back to the warehouse that they left
+  (migration `000260`), and a delivery order does not ship goods that were put on hold after it was
+  confirmed.
 - Carriers, fleets, vehicles, drivers and trips have pages: what a trip carries, when it left,
   arrived and came back, and what it cost. A carrier has a supplier, and a shipment an order.
   Trips that were dispatched are on the road since migration `000236`
   ([guide](guides/logistics.md)).
+- What is sold through a delivery order or a till is cost of sales: it goes to the account of
+  `ar.return.cogs`, to which returns of customers went before, and no longer to the loss of stock.
+  Companies without that account keep the old one; choose it in the
+  [account mapping](reference/account-mapping.md). Entries that were posted before stay as they
+  are, and what comes back leaves the account in which its sale was put.
 - Freight becomes part of the cost of goods, or an expense, and is posted. The bill of the carrier
   is a supplier invoice, and a page of each purchase order traces both. Choose the four accounts for
   freight in the [account mapping](reference/account-mapping.md#freight), or nothing is posted.
@@ -254,8 +265,18 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   planning run after the upgrade replaces the open recommendations and exceptions of earlier ones. Signatures on recipes are
   shown as stale, as their versions now contain the state of the recipe: sign again what has to be signed.
 
+- Web shops (`full` only): orders of Shopify that an earlier release has held arrive on `/sales/shop-orders` within minutes of
+  the upgrade and wait there. Nothing is made of them, and the shop is told nothing, until somebody with `org.edit` switches it
+  on for the connection. Choose the day from which orders are taken over so that none comes a second time that was entered by
+  hand. Let the shop send the notices `orders/cancelled` and `refunds/create` as well. Migration `000266`; `000267` drops
+  `connector_sync_runs`, to which nothing has ever written. See the [guide](guides/web-shops.md#after-an-upgrade).
+
 ### Fixed
 
+- Web shops (Shopify): orders become drafts of sales orders with the total of the shop, discounts, tax and shipping included, or
+  the page says what is missing or differs. The shop is told of shipments and of what can still be sold. The adapter speaks
+  release `2026-07` of the API instead of `2024-04`, which is not supported any more, and an answer in the 400s no longer counts
+  as done. Not tried against a real shop yet. See [Web shops](guides/web-shops.md).
 - The bell opened a list that nobody could see. It opens now, also with the keyboard and on a phone, in the
   language of the page, and leads to `/notices` with everything that somebody has got. A new password, a linked
   identity and a password for emergencies are always told, whatever choice is stored. What is due comes as one

@@ -172,6 +172,39 @@ func (s *Service) checkHold(ctx context.Context, tx TxRepository, balance Balanc
 	return keep, nil
 }
 
+// HeldSinceTx refuses goods that have left the books with the movements of these codes, and are still in their warehouse,
+// when a hold on the product or on their lot keeps them there. A hold on a quantity without a lot keeps other goods: what
+// it means is still in the stock.
+func (s *Service) HeldSinceTx(ctx context.Context, tx pgx.Tx, companyID int64, codes []string) error {
+	if s.holds == nil {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT t.warehouse_id,l.product_id,COALESCE(o.lot_number,'') FROM inventory_tx t JOIN inventory_tx_lines l ON l.tx_id=t.id LEFT JOIN inventory_lots o ON o.id=l.lot_id WHERE t.company_id=$1 AND t.code=ANY($2) ORDER BY 1,2,3`, companyID, codes)
+	if err != nil {
+		return err
+	}
+	type goods struct {
+		Warehouse, Product int64
+		Lot                string
+	}
+	left, err := pgx.CollectRows(rows, pgx.RowToStructByPos[goods])
+	if err != nil {
+		return err
+	}
+	for _, g := range left {
+		held, err := s.holds.HeldGoods(ctx, tx, g.Product, g.Warehouse, 0)
+		if err != nil {
+			return fmt.Errorf("inventory: check quality hold: %w", err)
+		}
+		for _, h := range held {
+			if h.Everything || h.Lot != "" && h.Lot == g.Lot {
+				return &QualityHoldError{HoldID: h.HoldID, Reason: h.Reason}
+			}
+		}
+	}
+	return nil
+}
+
 // QualityHoldMessage returns the user-facing flash text "Quality hold #<id>:
 // <reason>" when err carries a *QualityHoldError, in both languages if the reason is. shared.UserSafeMessage
 // cannot carry the reason, so flash routes use this first.

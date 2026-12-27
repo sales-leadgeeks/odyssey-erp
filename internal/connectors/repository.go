@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -718,7 +719,7 @@ func (r *PGRepository) ApplyWebhook(ctx context.Context, inbox InboxEvent, event
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `UPDATE connector_inbox_events SET processed = TRUE, processed_at = NOW() WHERE id = $1`, inbox.ID)
+		_, err := tx.Exec(ctx, `UPDATE connector_inbox_events SET processed = TRUE, processed_at = NOW(), problem = '' WHERE id = $1`, inbox.ID)
 		return err
 	})
 }
@@ -762,7 +763,9 @@ func (r *PGRepository) tellModules(ctx context.Context, tx pgx.Tx, inbox InboxEv
 		causation = &id
 	}
 	var payload map[string]any
-	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+	exact := json.NewDecoder(bytes.NewReader(event.Payload))
+	exact.UseNumber() // numbers of a provider can be longer than what a float keeps
+	if err := exact.Decode(&payload); err != nil {
 		payload = map[string]any{"raw": string(event.Payload)}
 	}
 	if _, err := r.outbox.InsertEventTx(ctx, tx, outbox.PublishRequest{
@@ -976,6 +979,11 @@ func (r *PGRepository) InsertInboxEvent(ctx context.Context, input InboxEventInp
 		return InboxEvent{}, err
 	}
 	return mapInboxEvent(row), nil
+}
+
+// NoteRefusal implements RefusalNotes.
+func (r *PGRepository) NoteRefusal(ctx context.Context, inbox InboxEvent, problem string) error {
+	return r.queries.NoteWebhookRefusal(ctx, sqlc.NoteWebhookRefusalParams{Problem: problem, ID: inbox.ID, CompanyID: inbox.CompanyID})
 }
 
 func (r *PGRepository) GetPendingOutboxCommands(ctx context.Context, limit int32) ([]OutboxCommand, error) {

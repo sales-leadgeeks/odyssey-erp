@@ -11,7 +11,7 @@
     </header>
     <div class="page-content">
         {{ if .Data.Error }}<div class="alert alert-error" role="alert">{{ .Data.Error }}</div>{{ end }}
-        {{ if .Data.Missing }}<div class="alert alert-warning" role="status"><strong>{{ .Data.Missing }}</strong> <span>posting belum memiliki akun; dokumennya akan ditolak. / postings have no account yet; their documents are refused.</span></div>{{ end }}
+        {{ if .Data.Missing }}<div class="alert alert-warning" role="status"><strong>{{ .Data.Missing }}</strong> <span>posting belum memiliki akun. Dokumennya ditolak, kecuali yang menyebut akibatnya bila kosong. / postings have no account yet. Their documents are refused, except where it says what an empty one means.</span></div>{{ end }}
         <form method="post" action="/accounting/account-mappings">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">{{ if .Data.Own }}<input type="hidden" name="own" value="1">{{ end }}
             {{ range .Data.Groups }}
@@ -28,7 +28,7 @@
                         </select>
                         {{ if .Changed }}<p class="text-danger text-sm">Diubah oleh orang lain / Changed by somebody else</p>{{ end }}
                         {{ if .OneCompany }}<p class="text-warning text-sm">Akun ini milik satu perusahaan, tetapi dipakai oleh semua; pilih akun bersama. / This account belongs to one company but serves all of them; choose a shared one.</p>{{ end }}
-                        {{ if .Missing }}<p class="text-danger text-sm" id="{{ .Field }}-missing">Belum ada akun / No account yet</p>{{ end }}
+                        {{ if .Missing }}<p class="text-danger text-sm" id="{{ .Field }}-missing">{{ if .Inactive }}Akun yang dipilih tidak aktif lagi, jadi dianggap kosong / The chosen account is not active any more, so it counts as empty{{ else }}Belum ada akun / No account yet{{ end }}</p>{{ end }}
                     </div>
                     {{ end }}
                 </div>

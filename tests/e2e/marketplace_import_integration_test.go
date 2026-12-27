@@ -4,28 +4,23 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"log/slog"
 	"strconv"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
-	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/shopify"
-	"github.com/odyssey-erp/odyssey-erp/internal/outbox"
+	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 )
 
-// The TestSalesScopeMarketplace suites drive the S19 marketplace import
-// (orders.MarketplaceProcessor, not registered by the worker: S1 parks it)
-// against the real SQL: dedupe on the Shopify order id, no fallbacks for
-// unmapped references, and one order per remote order under concurrency.
+// The TestSalesScopeMarketplace suites drive the import of an order of a shop
+// (marketplace.Importer) against the real SQL: dedupe on the Shopify order id,
+// no fallbacks for unmapped references, and one order per remote order under
+// concurrency. The worker around it is tested in cmd/odyssey.
 // Like the other o2c suites they must not call t.Parallel() and run with -p 1.
 
 const (
@@ -39,7 +34,7 @@ const (
 type marketplaceImport struct {
 	fixture      o2cFixture
 	connectionID int64
-	proc         *orders.MarketplaceProcessor
+	importer     *marketplace.Importer
 }
 
 // newMarketplaceImport creates a Shopify connection for company B, maps the
@@ -55,6 +50,10 @@ func newMarketplaceImport(t *testing.T, p *pgxpool.Pool, f o2cFixture, skip ...s
 		`INSERT INTO connector_connections(company_id,provider,type,name,secret_ref,status)
 		 VALUES($1,'shopify','ecommerce','Marketplace import integration','vault:none','healthy') RETURNING id`,
 		b.ID).Scan(&connectionID))
+
+	// The unit of the product becomes that of the line, which has room for 20 characters.
+	_, err := p.Exec(ctx, `UPDATE units SET code=RIGHT(code,20) WHERE id=(SELECT unit_id FROM products WHERE id=$1)`, b.ProductID)
+	require.NoError(t, err)
 
 	skipped := map[string]bool{}
 	for _, s := range skip {
@@ -73,44 +72,42 @@ func newMarketplaceImport(t *testing.T, p *pgxpool.Pool, f o2cFixture, skip ...s
 	mapRemote("product", b.ProductID, "product", strconv.FormatInt(mpShopifyVariant, 10))
 	mapRemote("warehouse", b.WarehouseID, "warehouse", "default")
 
-	return marketplaceImport{fixture: f, connectionID: connectionID, proc: newMarketplaceProc(p, f, orders.NewMappingRepository(p))}
+	return marketplaceImport{fixture: f, connectionID: connectionID, importer: newImporter(p, f, marketplace.NewRecords(p))}
 }
 
-func newMarketplaceProc(p *pgxpool.Pool, f o2cFixture, mappings orders.ObjectMappingReader) *orders.MarketplaceProcessor {
-	proc := orders.NewMarketplaceProcessor(slog.New(slog.NewTextHandler(io.Discard, nil)), f.sales,
-		mappings, app.NewSystemUserChecker(p), f.B.UserID)
-	proc.SetClock(func() time.Time { return f.B.DocDate })
-	return proc
+func newImporter(p *pgxpool.Pool, f o2cFixture, records marketplace.Records) *marketplace.Importer {
+	return marketplace.NewImporter(f.sales, records, app.NewSystemUserChecker(p), f.B.UserID)
 }
 
-// barrierMappings delays every dedupe ("order") lookup until n lookups have
+// barrierRecords delays every dedupe ("order") lookup until n lookups have
 // run, so n concurrent imports all pass the dedupe read before any writes.
-type barrierMappings struct {
-	orders.ObjectMappingReader
+type barrierRecords struct {
+	marketplace.Records
+	mu      sync.Mutex
+	left    int
 	arrived sync.WaitGroup
 }
 
-func (b *barrierMappings) GetObjectMappingByRemote(ctx context.Context, q orders.ObjectMappingQuery) (connectors.ObjectMapping, error) {
-	m, err := b.ObjectMappingReader.GetObjectMappingByRemote(ctx, q)
-	if q.RemoteEntityType == "order" {
+func (b *barrierRecords) Mapped(ctx context.Context, companyID, connectionID int64, kind, remoteID string) (int64, error) {
+	id, err := b.Records.Mapped(ctx, companyID, connectionID, kind, remoteID)
+	b.mu.Lock()
+	first := kind == "order" && b.left > 0
+	if first {
+		b.left--
+	}
+	b.mu.Unlock()
+	if first {
 		b.arrived.Done()
 		b.arrived.Wait()
 	}
-	return m, err
+	return id, err
 }
 
-func (m marketplaceImport) event(t *testing.T) *connectors.CanonicalEvent {
-	t.Helper()
-	payload, err := json.Marshal(shopify.ShopifyOrder{
-		ID: mpShopifyOrderID, Name: "#1001", Currency: "IDR",
-		Customer:  shopify.ShopifyCustomer{ID: mpShopifyCustomer},
-		LineItems: []shopify.ShopifyLineItem{{VariantID: mpShopifyVariant, Title: "Widget", Quantity: 2, Price: "12.345"}},
-	})
-	require.NoError(t, err)
-	return &connectors.CanonicalEvent{
-		CompanyID: m.fixture.B.ID, ConnectionID: m.connectionID,
-		EventType: orders.MarketplaceOrderCreatedEvent, Payload: payload,
-	}
+func (m marketplaceImport) run() (marketplace.Taken, error) {
+	return m.importer.Import(context.Background(), m.fixture.B.ID, m.connectionID, connectors.ShopOrder{
+		ID: strconv.FormatInt(mpShopifyOrderID, 10), Name: "#1001", Currency: "IDR", OrderedAt: m.fixture.B.DocDate, Total: "24.70", Tax: "0.00", CustomerID: strconv.FormatInt(mpShopifyCustomer, 10),
+		Lines: []connectors.ShopLine{{ID: "1", VariantID: strconv.FormatInt(mpShopifyVariant, 10), Title: "Widget", Ordered: 2, Quantity: 2, Price: "12.35", Discount: "0.00"}},
+	}, marketplace.Terms{}, nil)
 }
 
 // counts returns the company's sales orders and the connection's order
@@ -133,8 +130,11 @@ func TestSalesScopeMarketplaceImportIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	m := newMarketplaceImport(t, p, f)
 
-	require.NoError(t, m.proc.ProcessEvent(ctx, m.event(t)))
-	require.NoError(t, m.proc.ProcessEvent(ctx, m.event(t)), "a re-delivered event is already imported")
+	first, err := m.run()
+	require.NoError(t, err)
+	again, err := m.run()
+	require.NoError(t, err, "it is already imported")
+	require.Equal(t, first.SalesOrderID, again.SalesOrderID)
 
 	so, maps := m.counts(t, p)
 	require.Equal(t, 1, so, "exactly one sales order")
@@ -171,9 +171,10 @@ func TestSalesScopeMarketplaceImportRefusesUnmappedReferences(t *testing.T) {
 			p, f := newO2CFixture(t)
 			m := newMarketplaceImport(t, p, f, missing)
 
-			err := m.proc.ProcessEvent(context.Background(), m.event(t))
-			require.ErrorIs(t, err, orders.ErrMappingMissing)
-			require.ErrorIs(t, err, outbox.ErrPermanent)
+			_, err := m.run()
+			require.ErrorIs(t, err, marketplace.ErrMappingMissing)
+			var trouble *marketplace.Trouble
+			require.ErrorAs(t, err, &trouble, "somebody has to map it")
 
 			so, maps := m.counts(t, p)
 			require.Zero(t, so, "no sales order may be created")
@@ -197,24 +198,25 @@ func TestSalesScopeMarketplaceImportRemoteConstraintName(t *testing.T) {
 // TestSalesScopeMarketplaceConcurrentImportsCreateOneOrder: two imports of
 // the same Shopify order that both pass the dedupe read yield exactly one
 // order and one mapping; the loser hits the remote mapping constraint, rolls
-// its order back and reports success. barrierMappings holds both imports at
+// its order back and reports success. barrierRecords holds both imports at
 // the dedupe read until both have done it.
 func TestSalesScopeMarketplaceConcurrentImportsCreateOneOrder(t *testing.T) {
 	p, f := newO2CFixture(t)
 	m := newMarketplaceImport(t, p, f)
-	barrier := &barrierMappings{ObjectMappingReader: orders.NewMappingRepository(p)}
+	barrier := &barrierRecords{Records: marketplace.NewRecords(p), left: 2}
 	barrier.arrived.Add(2)
-	m.proc = newMarketplaceProc(p, f, barrier)
+	m.importer = newImporter(p, f, barrier)
 
 	start := make(chan struct{})
 	errs := make([]error, 2)
+	taken := make([]marketplace.Taken, 2)
 	var wg sync.WaitGroup
 	for i := range errs {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			errs[i] = m.proc.ProcessEvent(context.Background(), m.event(t))
+			taken[i], errs[i] = m.run()
 		}(i)
 	}
 	close(start)
@@ -223,6 +225,7 @@ func TestSalesScopeMarketplaceConcurrentImportsCreateOneOrder(t *testing.T) {
 	for i, err := range errs {
 		require.NoError(t, err, "import %d", i)
 	}
+	require.Equal(t, taken[0].SalesOrderID, taken[1].SalesOrderID)
 	so, maps := m.counts(t, p)
 	require.Equal(t, 1, so, "exactly one sales order")
 	require.Equal(t, 1, maps, "exactly one order mapping")

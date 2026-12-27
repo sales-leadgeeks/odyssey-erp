@@ -10,10 +10,11 @@ import (
 )
 
 // TestTransferOrdersBeforeAndAfter000235: an order that left without booking its goods can be sent again, one that has
-// arrived stays, and going back stops while goods are on the way, which the release before would lose.
+// arrived stays, and going back stops while goods are on the way, which the release before would lose. Since 000260 goods
+// can come back; they are not on the way any more.
 func TestTransferOrdersBeforeAndAfter000235(t *testing.T) {
-	const name = "000235_transfer_orders"
-	tx, run := rewind(t, name)
+	const name, back = "000235_transfer_orders", "000260_goods_that_come_back"
+	tx, run := rewind(t, back, name)
 	id := func(query string, args ...any) (out int64) {
 		t.Helper()
 		require.NoError(t, tx.QueryRow(t.Context(), query, args...).Scan(&out), query)
@@ -78,6 +79,17 @@ func TestTransferOrdersBeforeAndAfter000235(t *testing.T) {
 		return exec(`UPDATE transfer_orders SET vehicle_id=1 WHERE company_id=$1`, company)
 	})
 	refused("goods of transfer orders are on the way", func() error { return run(name + ".down.sql") })
+	require.NoError(t, run(back+".up.sql"))
+	require.Equal(t, "1 2.50", text(`SELECT TRIM_SCALE(qty)||' '||value FROM v_goods_in_transit WHERE company_id=$1`, company))
+	refused("transfer_lines_never_more", func() error {
+		return exec(`UPDATE transfer_order_lines SET quantity_back=2 WHERE company_id=$1 AND quantity_lost=1`, company)
+	})
+	require.NoError(t, exec(`UPDATE transfer_order_lines SET quantity_back=1 WHERE company_id=$1 AND quantity_lost=1`, company))
+	require.Equal(t, "0", text(`SELECT COUNT(*)::text FROM v_goods_in_transit WHERE company_id=$1`, company))
+	refused("have come back", func() error { return run(back + ".down.sql") })
+	require.NoError(t, exec(`UPDATE transfer_order_lines SET quantity_back=NULL WHERE company_id=$1`, company))
+	require.NoError(t, run(back+".down.sql"))
+	require.Equal(t, "1 2.50", text(`SELECT TRIM_SCALE(qty)||' '||value FROM v_goods_in_transit WHERE company_id=$1`, company))
 
 	require.NoError(t, exec(`UPDATE transfer_orders SET status='RECEIVED' WHERE company_id=$1 AND status='IN_TRANSIT'`, company))
 	require.NoError(t, run(name+".down.sql"))

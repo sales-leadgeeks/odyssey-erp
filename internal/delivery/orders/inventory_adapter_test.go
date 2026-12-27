@@ -31,6 +31,8 @@ func (*posterFake) CheckAvailability(context.Context, int64, int64) (float64, er
 	return 1e9, nil
 }
 
+func (*posterFake) HeldSinceTx(context.Context, pgx.Tx, int64, []string) error { return nil }
+
 // TestInventoryAdapterSortsItemsAndKeepsLineCodes: a delivery confirm through
 // the real adapter posts one adjustment per line in a single
 // PostAdjustmentsTx call on the status transaction, with a unique code per

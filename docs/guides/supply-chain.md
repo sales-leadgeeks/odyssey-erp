@@ -2,8 +2,8 @@
 
 ## Current status
 
-**Partial.** Odyssey provides WMS/fulfillment foundations and a core distribution
-load lifecycle, but not a complete transportation-management suite.
+**Partial.** Odyssey provides WMS/fulfillment foundations and loads from the warehouse to
+their stops, but not a complete transportation-management suite.
 
 ## Supported scope
 
@@ -12,14 +12,13 @@ load lifecycle, but not a complete transportation-management suite.
 - Procurement-to-receipt and delivery-to-inventory links.
 - Supplier master data and warehouse isolation.
 - Shipping/delivery orders and tracking fields where provided by the delivery module.
-- Distribution planning horizons, company-scoped loads, linked logistics shipments,
-  carrier/fleet dispatch, delivery completion, and outbound inventory posting;
-  see [Distribution planning](distribution.md).
+- Loads of deliveries and transfers that leave together, with rules, trips or carriers, and
+  arrival by stop; see [Loads and transfer orders](distribution.md).
 - Carriers, vehicles, drivers and trips; see [Carriers, vehicles and trips](logistics.md).
 - Freight that becomes part of the cost of goods or an expense, up to the bill of the carrier;
   see [Freight](freight.md).
 
 ## Gaps
 
-Distance-based route optimization, proof of delivery, and external
-carrier execution remain incomplete.
+Routes over real roads, proof of delivery, and external carrier execution remain
+incomplete.

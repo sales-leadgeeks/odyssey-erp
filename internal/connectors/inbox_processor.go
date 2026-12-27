@@ -1,14 +1,20 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // What a callback can be refused for. Anything else is a failure of our own, after which
@@ -55,12 +61,14 @@ func (p *InboxProcessor) ProcessWebhook(ctx context.Context, connectionID int64,
 		return ErrConnectionDisabled
 	}
 
+	number := webhookEventID(conn.Provider, headers, payload)
+	payload = Storable(payload)
 	raw := payload
 	if !json.Valid(raw) { // a sign-out at an identity provider is a form
 		raw, _ = json.Marshal(strings.ToValidUTF8(string(payload), "\uFFFD"))
 	}
 	inbox, err := p.repo.InsertInboxEvent(ctx, InboxEventInput{
-		CompanyID: companyID, ConnectionID: connectionID, ProviderEventID: webhookEventID(conn.Provider, headers, payload), RawPayload: raw,
+		CompanyID: companyID, ConnectionID: connectionID, ProviderEventID: number, RawPayload: raw,
 	})
 	if err != nil {
 		return fmt.Errorf("connectors: store webhook: %w", err)
@@ -74,6 +82,11 @@ func (p *InboxProcessor) ProcessWebhook(ctx context.Context, connectionID int64,
 		return fmt.Errorf("connectors: ask about the webhook: %w", err)
 	}
 	if err != nil {
+		if notes, ok := p.repo.(RefusalNotes); ok { // what it was about is missing here, which somebody has to know
+			if failed := notes.NoteRefusal(ctx, inbox, shared.CleanText(err.Error(), 500)); failed != nil {
+				p.logger.Error("note a refused webhook", slog.Any("error", failed))
+			}
+		}
 		return fmt.Errorf("%w: %w", ErrUnreadableWebhook, err)
 	}
 	if err := p.repo.ApplyWebhook(ctx, inbox, events); err != nil {
@@ -81,6 +94,50 @@ func (p *InboxProcessor) ProcessWebhook(ctx context.Context, connectionID int64,
 	}
 	p.logger.Info("webhook processed", slog.Int("events", len(events)), slog.String("provider_event_id", inbox.ProviderEventID))
 	return nil
+}
+
+// RefusalNotes remembers why a callback could not be read.
+type RefusalNotes interface {
+	NoteRefusal(ctx context.Context, inbox InboxEvent, problem string) error
+}
+
+// unstorable is what JSON may contain and the database does not take: a NUL, or half of a character.
+var unstorable = regexp.MustCompile(`\\u(0000|[dD][89abAB])`)
+
+// Storable returns a payload without the characters that the database does not take. Anything else in it means the same.
+func Storable(payload []byte) []byte {
+	if !unstorable.Match(payload) {
+		return payload
+	}
+	var value any
+	exact := json.NewDecoder(bytes.NewReader(payload))
+	exact.UseNumber() // numbers of a provider can be longer than what a float keeps
+	if exact.Decode(&value) != nil || exact.More() {
+		return payload // no JSON
+	}
+	clean, err := json.Marshal(withoutNUL(value))
+	if err != nil {
+		return payload
+	}
+	return clean
+}
+
+func withoutNUL(value any) any {
+	switch value := value.(type) {
+	case string:
+		return strings.ReplaceAll(value, "\x00", "")
+	case []any:
+		for i := range value {
+			value[i] = withoutNUL(value[i])
+		}
+	case map[string]any:
+		for _, name := range slices.Collect(maps.Keys(value)) {
+			one := value[name]
+			delete(value, name)
+			value[strings.ReplaceAll(name, "\x00", "")] = withoutNUL(one)
+		}
+	}
+	return value
 }
 
 // webhookEventID returns a provider event identifier without generating a

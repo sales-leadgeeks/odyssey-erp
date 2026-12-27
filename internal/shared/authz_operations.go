@@ -65,6 +65,11 @@ func TripReaders() []string {
 	return []string{PermLogisticsPlanView, PermLogisticsPlanManage, PermLogisticsDispatchManage, PermLogisticsFreightManage}
 }
 
+// LoadReaders are the permissions that open loads. Whoever arranges the stops does it on the page of a load.
+func LoadReaders() []string {
+	return []string{PermDistributionLoadsView, PermDistributionLoadsCreate, PermDistributionLoadsDispatch, PermDistributionRoutesView, PermDistributionRoutesCreate, PermDistributionRoutesOptimize}
+}
+
 // TransferReaders are the permissions that open transfer orders.
 func TransferReaders() []string {
 	return []string{PermDistributionTransfersView, PermDistributionTransfersCreate, PermDistributionTransfersApprove, PermDistributionTransfersDispatch, PermDistributionTransfersReceive, PermDistributionTransfersClose}

@@ -43,7 +43,7 @@ are available only with `CONNECTORS_DEVELOPMENT_MODE=true`; this flag must remai
 unset/false in production.
 
 The adapter layer is not the same as a complete business-channel rollout: WhatsApp
-notification preferences/templates, Shopify object mapping/reconciliation, DHL
+notification preferences/templates, reconciliation of Shopify orders, DHL
 rate/label lifecycle, OIDC PKCE/linking policy, and BI export scheduling still need
 their respective acceptance gates below.
 
@@ -221,8 +221,10 @@ provider outage flows; stock moves once and the full tracking history remains au
 
 **Estimate:** 6–8 weeks
 
-**Status:** Partial — adapter transport exists; end-to-end marketplace synchronization,
-reconciliation, and production certification remain.
+**Status:** Partial — orders, cancellations, refunds as notes for a person, shipments, and
+available stock of one provider (Shopify) work behind switches ([guide](web-shops.md)).
+Catalogue and prices are not sent, notices that got lost are not looked for, and
+production certification remains.
 
 **Depends on:** Phase 0 and the stable payment/shipping domain contracts from A1/A2
 

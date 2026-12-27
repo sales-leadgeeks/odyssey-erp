@@ -29,7 +29,7 @@ var Postings = []Posting{
 	{"AR", "ar.invoice.tax", "Penjualan / Sales", "PPN keluaran / Output tax", taxes},
 	{"AR", "ar.payment.cash", "Penjualan / Sales", "Kas atau bank penerimaan / Cash or bank received", money},
 	{"AR", "ar.payment.ar", "Penjualan / Sales", "Piutang yang dilunasi / Receivables settled", receivable},
-	{"AR", "ar.return.cogs", "Penjualan / Sales", "Harga pokok barang retur / Cost of returned goods", expense},
+	{"AR", "ar.return.cogs", "Penjualan / Sales", "Harga pokok penjualan, juga dari barang yang diretur; kosong = selisih kurang persediaan / Cost of goods sold, and of those that come back; empty = loss of stock", expense},
 	{"POS", "pos.cash", "Penjualan / Sales", "Kas kasir / Till", money},
 	{"POS", "pos.card", "Penjualan / Sales", "Uang kartu dari kasir, dalam perjalanan ke bank; kosong = kas kasir / Card money of the till on its way to the bank; empty = till", money},
 	{"POS", "pos.transfer", "Penjualan / Sales", "Uang QRIS dan transfer dari kasir, dalam perjalanan ke bank; kosong = kas kasir / QRIS and transfers of the till on their way to the bank; empty = till", money},
