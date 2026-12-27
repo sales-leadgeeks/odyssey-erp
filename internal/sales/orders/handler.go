@@ -18,6 +18,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/products"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -238,7 +239,7 @@ func (h *Handler) lines(r *http.Request, companyID int64, currency string, befor
 	understood, err := h.forms.Understand(r.Context(), companyID, currency, salesshared.FormLines(r.PostForm), true, before...)
 	lines := make([]CreateSalesOrderLineReq, len(understood))
 	for i, l := range understood {
-		lines[i] = CreateSalesOrderLineReq{ProductID: l.ProductID, FulfillmentWarehouseID: l.WarehouseID, Description: l.Description, Quantity: l.Quantity, UOM: l.Unit, UnitPrice: l.Price, DiscountPercent: l.Discount, TaxPercent: l.Tax, Notes: l.Note, LineOrder: l.Number}
+		lines[i] = CreateSalesOrderLineReq{ProductID: l.ProductID, FulfillmentWarehouseID: l.WarehouseID, Description: l.Description, Quantity: l.Quantity, UOM: l.Unit, UnitPrice: l.Price, DiscountPercent: l.Discount, TaxPercent: l.Tax, Notes: l.Note, LineOrder: l.Number, Auto: l.Auto, Basis: prices.Basis{Reason: l.Reason}}
 	}
 	return lines, err
 }
@@ -307,6 +308,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		ExpectedDeliveryDate: expectedDeliveryDate,
 		Currency:             currency,
 		Lines:                lines,
+		MayPrice:             h.may(r, shared.PermSalesPriceOverride),
 	}
 	if n := r.PostFormValue("notes"); n != "" {
 		req.Notes = &n
@@ -354,6 +356,7 @@ func (h *Handler) ShowEditForm(w http.ResponseWriter, r *http.Request) {
 		lines[i] = salesshared.FormLine{Product: choices.Product{SKU: l.ProductSKU, Name: l.ProductName}.Label(), Quantity: salesshared.Number(l.Quantity), Price: salesshared.Number(l.UnitPrice),
 			Discount: salesshared.Number(l.DiscountPercent), Tax: salesshared.Number(l.TaxPercent), Note: deref(l.Notes), Description: deref(l.Description), Unit: l.UOM}
 		lines[i].UnitOf = lines[i].Product
+		salesshared.FromBasis(&lines[i], l.Basis)
 		if l.FulfillmentWarehouseID != nil {
 			lines[i].Warehouse = strconv.FormatInt(*l.FulfillmentWarehouseID, 10)
 		}
@@ -384,7 +387,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req := UpdateSalesOrderRequest{ActorID: ident.UserID}
+	req := UpdateSalesOrderRequest{ActorID: ident.UserID, MayPrice: h.may(r, shared.PermSalesPriceOverride)}
 
 	if req.OrderDate, err = salesshared.ParseOptionalDate("order_date", r.PostFormValue("order_date")); err != nil {
 		h.renderUpdateError(w, r, ident.CompanyID, id, err)
@@ -691,6 +694,7 @@ func (h *Handler) parseSalesOrderLines(r *http.Request) ([]CreateSalesOrderLineR
 			FulfillmentWarehouseID: warehouseID,
 			Quantity:               qty,
 			UOM:                    uoms[i],
+			Basis:                  prices.Basis{Reason: salesshared.At(r.PostForm["price_reason"], i)},
 			UnitPrice:              price,
 			DiscountPercent:        discount,
 			TaxPercent:             tax,

@@ -8,9 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 var (
@@ -32,6 +34,7 @@ type Service struct {
 	customerRepo customers.Repository
 	quoteRepo    quotations.Repository
 	rates        Rates
+	lists        sqlc.DBTX // of prices; nil where there are none
 }
 
 func NewService(repo Repository, customerRepo customers.Repository, quoteRepo quotations.Repository) *Service {
@@ -40,6 +43,26 @@ func NewService(repo Repository, customerRepo customers.Repository, quoteRepo qu
 		customerRepo: customerRepo,
 		quoteRepo:    quoteRepo,
 	}
+}
+
+// ByLists makes the prices of lines those of the price lists.
+func (s *Service) ByLists(db sqlc.DBTX) { s.lists = db }
+
+func (s *Service) settle(ctx context.Context, terms prices.Terms, may bool, before []prices.Line, lines []CreateSalesOrderLineReq) error {
+	if s.lists == nil {
+		return nil
+	}
+	asked := make([]prices.Line, len(lines))
+	for i, l := range lines {
+		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
+	}
+	if err := prices.Settle(ctx, s.lists, terms, may, before, asked); err != nil {
+		return err
+	}
+	for i, l := range asked {
+		lines[i].UnitPrice, lines[i].Basis = l.Price, l.Basis
+	}
+	return nil
 }
 
 // Create creates a DRAFT sales order of req.CompanyID. Every reference must
@@ -52,6 +75,20 @@ func NewService(repo Repository, customerRepo customers.Repository, quoteRepo qu
 // pass its field tags, including at least one line (a *shared.ValidationError
 // otherwise).
 func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, createdBy int64) (*SalesOrder, error) {
+	if err := shared.Struct(req); err != nil {
+		return nil, err
+	}
+	var before []prices.Line // what was quoted stays
+	if req.QuotationID != nil && s.lists != nil {
+		q, err := quotations.ForCompany(ctx, s.quoteRepo, req.CompanyID, *req.QuotationID)
+		if err != nil {
+			return nil, fmt.Errorf("verify quotation: %w", err)
+		}
+		before = quotations.AsPriced(q.Lines)
+	}
+	if err := s.settle(ctx, prices.Terms{CompanyID: req.CompanyID, CustomerID: req.CustomerID, Currency: req.Currency, Day: req.OrderDate}, req.MayPrice, before, req.Lines); err != nil {
+		return nil, err
+	}
 	return s.create(ctx, req, createdBy, nil)
 }
 
@@ -62,6 +99,9 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 // violation of MarketplaceRemoteMappingConstraint) the order is rolled back
 // and the error returned.
 func (s *Service) CreateWithMapping(ctx context.Context, req CreateSalesOrderRequest, createdBy int64, m ExternalOrderMapping) (*SalesOrder, error) {
+	for i := range req.Lines { // the customer has paid these prices
+		req.Lines[i].Basis = prices.Basis{Source: prices.OfShop}
+	}
 	return s.create(ctx, req, createdBy, func(ctx context.Context, repo Repository, orderID int64) error {
 		return repo.CreateOrderMapping(ctx, req.CompanyID, orderID, m)
 	})
@@ -199,6 +239,7 @@ func (s *Service) create(ctx context.Context, req CreateSalesOrderRequest, creat
 				LineTotal:              lineTotal,
 				Notes:                  lineReq.Notes,
 				LineOrder:              lineReq.LineOrder,
+				Basis:                  lineReq.Basis,
 			}
 			if line.LineOrder == 0 {
 				line.LineOrder = i + 1
@@ -250,6 +291,17 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 	var linesToInsert []SalesOrderLine
 
 	if req.Lines != nil {
+		terms := prices.Terms{CompanyID: companyID, CustomerID: existing.CustomerID, Currency: existing.Currency, Day: existing.OrderDate}
+		if req.OrderDate != nil {
+			terms.Day = *req.OrderDate
+		}
+		before := make([]prices.Line, len(existing.Lines))
+		for i, l := range existing.Lines {
+			before[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Basis: l.Basis}
+		}
+		if err := s.settle(ctx, terms, req.MayPrice, before, *req.Lines); err != nil {
+			return nil, err
+		}
 		for i, lineReq := range *req.Lines {
 			if err := validateFulfillmentLine(lineReq); err != nil {
 				return nil, err
@@ -283,6 +335,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 				LineTotal:              lineTotal,
 				Notes:                  lineReq.Notes,
 				LineOrder:              lineReq.LineOrder,
+				Basis:                  lineReq.Basis,
 			}
 			if line.LineOrder == 0 {
 				line.LineOrder = i + 1

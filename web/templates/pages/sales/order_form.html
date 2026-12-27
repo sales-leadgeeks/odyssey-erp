@@ -21,7 +21,7 @@
             <div class="form-grid mb-6">
                 {{ if .Data.Order }}
                 <div><span class="form-label">Pelanggan / Customer</span><p>{{ with .Data.Customer }}{{ .Code }} · {{ .Name }}{{ end }}</p></div>
-                <div><span class="form-label">Mata uang / Currency</span><p>{{ .Data.Order.Currency }}</p></div>
+                <div><span class="form-label">Mata uang / Currency</span><p data-currency="{{ .Data.Order.Currency }}" data-customer-id="{{ .Data.Order.CustomerID }}">{{ .Data.Order.Currency }}</p></div>
                 {{ else }}
                 <div class="form-group"><label class="form-label" for="customer_id">Pelanggan / Customer</label>
                     <select class="form-select" id="customer_id" name="customer_id" required><option value="">—</option>{{ range .Data.Customers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $customer }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></div>
@@ -31,7 +31,7 @@
                 <div class="form-group"><label class="form-label" for="expected_delivery_date">Diharapkan tiba / Expected on</label><input class="form-input" type="date" id="expected_delivery_date" name="expected_delivery_date" value="{{ index $form "expected_delivery_date" }}"></div>
                 <div class="form-group"><label class="form-label" for="notes">Catatan / Notes</label><textarea class="form-textarea" id="notes" name="notes" rows="2" maxlength="2000">{{ index $form "notes" }}</textarea></div>
             </div>
-            {{ template "partials/forms/sales_lines.html" (dict "Lines" .Data.Lines "Blank" .Data.Blank "Products" .Data.Products "Rates" .Data.Rates "Base" .Data.Base "Warehouses" .Data.Warehouses) }}
+            {{ template "partials/forms/sales_lines.html" (dict "Lines" .Data.Lines "Blank" .Data.Blank "Products" .Data.Products "Rates" .Data.Rates "Base" .Data.Base "Lists" .Data.Lists "Warehouses" .Data.Warehouses) }}
             <button type="submit" class="btn btn--primary mt-4">Simpan sebagai draf / Save as a draft</button>
         </form>
     </div>

@@ -9,6 +9,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -19,6 +20,7 @@ type Handler struct {
 	customers  *customers.Handler
 	quotations *quotations.Handler
 	orders     *orders.Handler
+	prices     *prices.Handler // nil where there are no price lists
 }
 
 func NewHandler(
@@ -71,7 +73,11 @@ func NewHandler(
 		),
 	}
 	if service.pool != nil {
-		forms := salesshared.Forms{Choices: choices.NewService(service.pool)}
+		forms := salesshared.Forms{Choices: choices.NewService(service.pool), Lists: service.lists != nil}
+		if service.lists != nil {
+			h.prices = prices.NewHandler(logger, service.lists, templates, csrf, rbac)
+			h.customers.ShowPriceList(service.lists.OfCustomer)
+		}
 		h.quotations.SetForms(forms)
 		h.orders.SetForms(forms)
 		h.customers.SetForms(forms)
@@ -84,4 +90,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	h.customers.MountRoutes(r)
 	h.quotations.MountRoutes(r)
 	h.orders.MountRoutes(r)
+	if h.prices != nil {
+		h.prices.MountRoutes(r)
+	}
 }

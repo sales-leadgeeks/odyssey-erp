@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	appshared "github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 var (
@@ -20,6 +23,7 @@ var (
 type Service struct {
 	repo         Repository
 	customerRepo customers.Repository
+	lists        sqlc.DBTX // of prices; nil where there are none
 }
 
 func NewService(repo Repository, customerRepo customers.Repository) *Service {
@@ -35,6 +39,40 @@ func CheckDates(quoteDate, validUntil time.Time) error {
 		return appshared.NewValidationError("", "Hari terakhir berlaku sebelum tanggal penawaran / valid_until must not be before quote_date")
 	}
 	return nil
+}
+
+// ByLists makes the prices of lines those of the price lists.
+func (s *Service) ByLists(db sqlc.DBTX) { s.lists = db }
+
+// CheckPrices says whether a quotation would be refused for its prices.
+func (s *Service) CheckPrices(ctx context.Context, req CreateQuotationRequest) error {
+	return s.settle(ctx, prices.Terms{CompanyID: req.CompanyID, CustomerID: req.CustomerID, Currency: req.Currency, Day: req.QuoteDate}, req.MayPrice, nil, slices.Clone(req.Lines))
+}
+
+func (s *Service) settle(ctx context.Context, terms prices.Terms, may bool, before []QuotationLine, lines []CreateQuotationLineReq) error {
+	if s.lists == nil {
+		return nil
+	}
+	asked := make([]prices.Line, len(lines))
+	for i, l := range lines {
+		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
+	}
+	if err := prices.Settle(ctx, s.lists, terms, may, AsPriced(before), asked); err != nil {
+		return err
+	}
+	for i, l := range asked {
+		lines[i].UnitPrice, lines[i].Basis = l.Price, l.Basis
+	}
+	return nil
+}
+
+// AsPriced returns the lines of a quotation as prices sees them.
+func AsPriced(lines []QuotationLine) []prices.Line {
+	priced := make([]prices.Line, len(lines))
+	for i, l := range lines {
+		priced[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Basis: l.Basis}
+	}
+	return priced
 }
 
 // Create creates a DRAFT quotation of req.CompanyID. The request must pass its
@@ -66,6 +104,10 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 	_, err := customers.Buying(ctx, s.customerRepo, req.CompanyID, req.CustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("verify customer: %w", err)
+	}
+
+	if err := s.settle(ctx, prices.Terms{CompanyID: req.CompanyID, CustomerID: req.CustomerID, Currency: req.Currency, Day: req.QuoteDate}, req.MayPrice, nil, req.Lines); err != nil {
+		return nil, err
 	}
 
 	// Amounts are computed (and checked against the columns) before the
@@ -142,6 +184,7 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 				LineTotal:       lineTotal,
 				Notes:           lineReq.Notes,
 				LineOrder:       lineReq.LineOrder,
+				Basis:           lineReq.Basis,
 			}
 			if line.LineOrder == 0 {
 				line.LineOrder = i + 1
@@ -207,6 +250,13 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 	var linesToInsert []QuotationLine
 
 	if req.Lines != nil {
+		terms := prices.Terms{CompanyID: companyID, CustomerID: existing.CustomerID, Currency: existing.Currency, Day: existing.QuoteDate}
+		if req.QuoteDate != nil {
+			terms.Day = *req.QuoteDate
+		}
+		if err := s.settle(ctx, terms, req.MayPrice, existing.Lines, *req.Lines); err != nil {
+			return nil, err
+		}
 		for i, lineReq := range *req.Lines {
 			discount, tax, lineTotal, net := shared.CalculateLineTotals(
 				lineReq.Quantity,
@@ -235,6 +285,7 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 				LineTotal:       lineTotal,
 				Notes:           lineReq.Notes,
 				LineOrder:       lineReq.LineOrder,
+				Basis:           lineReq.Basis,
 			}
 			if line.LineOrder == 0 {
 				line.LineOrder = i + 1

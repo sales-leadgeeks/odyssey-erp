@@ -1,6 +1,10 @@
 package quotations
 
-import "time"
+import (
+	"time"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
+)
 
 type QuotationStatus string
 
@@ -65,6 +69,7 @@ type QuotationLine struct {
 	ProductName     string    `json:"product_name" db:"-"`
 	CreatedAt       time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at" db:"updated_at"`
+	prices.Basis
 }
 
 // Expired says whether the customer accepts the quotation too late on a day.

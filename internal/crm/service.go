@@ -1,6 +1,7 @@
 package crm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -280,6 +281,12 @@ func (s *Service) Convert(ctx context.Context, scope Scope, in ConvertInput) (Co
 			return Conversion{}, ErrInvalidInput
 		}
 	}
+	currency := cmp.Or(in.Currency, "IDR")
+	if len(in.Lines) > 0 && s.quotations != nil && opp.QuotationID == nil {
+		if err := s.quotations.CheckPrices(ctx, quotations.CreateQuotationRequest{CompanyID: scope.CompanyID, CustomerID: customerID, QuoteDate: quoteDate, Currency: currency, Lines: in.Lines, MayPrice: in.MayPrice}); err != nil {
+			return Conversion{}, err
+		}
+	}
 	if customerID == 0 {
 		if s.customers == nil || opp.LeadID == nil {
 			return Conversion{}, ErrInvalidInput
@@ -334,12 +341,8 @@ func (s *Service) Convert(ctx context.Context, scope Scope, in ConvertInput) (Co
 	if s.quotations == nil {
 		return Conversion{}, ErrInvalidInput
 	}
-	currency := in.Currency
-	if currency == "" {
-		currency = "IDR"
-	}
 	note := fmt.Sprintf("CRM opportunity #%d", opp.ID)
-	quote, err := s.quotations.Create(ctx, quotations.CreateQuotationRequest{CompanyID: scope.CompanyID, CustomerID: customerID, CRMOpportunityID: &opp.ID, QuoteDate: quoteDate, ValidUntil: validUntil, Currency: currency, Notes: &note, Lines: in.Lines}, scope.UserID)
+	quote, err := s.quotations.Create(ctx, quotations.CreateQuotationRequest{CompanyID: scope.CompanyID, CustomerID: customerID, CRMOpportunityID: &opp.ID, QuoteDate: quoteDate, ValidUntil: validUntil, Currency: currency, Notes: &note, Lines: in.Lines, MayPrice: in.MayPrice}, scope.UserID)
 	if err != nil {
 		return Conversion{CustomerID: customerID}, err
 	}

@@ -39,7 +39,7 @@ to `v0.11-finance` and `full`.
 - One terminal has one open session, which belongs to one cashier.
 - How VAT of the till is reported is a choice of the company; see
   [Sales at the till](tax-compliance.md#sales-at-the-till).
-- The server takes price and tax from the product data and rounds the tax of each
+- The server takes the price from the general [price list](sales.md#prices) of the company, by the quantity of the line, or else from the product, and the tax from the product. It rounds the tax of each
   line. If the till shows an old price, the sale is refused and the catalog loaded
   again.
 - Tickets are in the base currency of the company.

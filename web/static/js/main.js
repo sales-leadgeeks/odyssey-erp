@@ -29,6 +29,7 @@ import { StockTake } from './features/inventory/stock-take.js';
 import { Confirm } from './features/confirm/index.js';
 import { APPaymentAllocation } from './features/ap-payment-allocation/index.js';
 import { Lines } from './features/lines/index.js';
+import { Prices } from './features/prices/index.js';
 import { OrderTerms } from './features/order-terms/index.js';
 import { Pick } from './features/pick/index.js';
 import { Live } from './features/live/index.js';
@@ -330,6 +331,7 @@ document.addEventListener('DOMContentLoaded', () => {
     Confirm.init();
     APPaymentAllocation.init();
     Lines.init();
+    Prices.init();
     OrderTerms.init();
     Pick.init();
     Live.init((part) => localizeBilingualContent(document.documentElement.dataset.uiLanguage, part));

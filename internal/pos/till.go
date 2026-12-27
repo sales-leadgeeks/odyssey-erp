@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -125,7 +126,12 @@ type Till struct {
 	pool   *pgxpool.Pool
 	stock  *inventory.Service
 	ledger Ledger
+	lists  bool // of prices are asked
 }
+
+// ByLists sells at the prices of the general price list of a company. Nobody at a till says who they are, so the lists of
+// customers do not count here.
+func (t *Till) ByLists() { t.lists = true }
 
 // NewTill returns a till that posts to stock and ledger. The database queues what tax has to record.
 func NewTill(pool *pgxpool.Pool, stock *inventory.Service, ledger Ledger) *Till {
@@ -263,6 +269,17 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 		if in.Currency != "" && !strings.EqualFold(in.Currency, out.Currency) {
 			return ErrCurrency
 		}
+		held := make([]prices.Held, len(out.Lines))
+		if t.lists {
+			products, quantities := make([]int64, len(out.Lines)), make([]float64, len(out.Lines))
+			for i, line := range out.Lines {
+				products[i], quantities[i] = line.ProductID, float64(line.Quantity)
+			}
+			var err error
+			if held, err = prices.Find(ctx, tx, prices.Terms{CompanyID: c.CompanyID, Currency: out.Currency, Day: shared.BusinessToday()}, products, quantities); err != nil {
+				return err
+			}
+		}
 		for i := range out.Lines {
 			line := &out.Lines[i]
 			if line.Quantity <= 0 || line.DiscountCents < 0 {
@@ -275,6 +292,9 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 			var rate *int64
 			err := tx.QueryRow(ctx, `SELECT (p.price*100)::bigint,(x.rate*100)::bigint FROM products p LEFT JOIN taxes x ON x.id=p.tax_id
 				WHERE p.id=$1 AND p.is_active AND p.deleted_at IS NULL AND (p.company_id=$2 OR p.company_id IS NULL)`, line.ProductID, c.CompanyID).Scan(&priceCents, &rate)
+			if held[i].OfList() {
+				priceCents = cents(held[i].Price)
+			}
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
 				return ErrNoProduct
@@ -305,8 +325,8 @@ func (t *Till) Sell(ctx context.Context, c Cashier, in Ticket) (Ticket, error) {
 			c.CompanyID, in.SessionID, out.Currency, out.SubtotalCents, out.TaxCents, out.TotalCents, c.UserID).Scan(&out.ID, &out.Number); err != nil {
 			return err
 		}
-		for _, line := range out.Lines {
-			if _, err := tx.Exec(ctx, `INSERT INTO pos_ticket_lines(ticket_id,product_id,quantity,unit_price,discount,tax_amount) VALUES($1,$2,$3,$4/100.0,$5/100.0,$6/100.0)`, out.ID, line.ProductID, line.Quantity, line.UnitPriceCents, line.DiscountCents, line.TaxCents); err != nil {
+		for i, line := range out.Lines {
+			if _, err := tx.Exec(ctx, `INSERT INTO pos_ticket_lines(ticket_id,product_id,quantity,unit_price,discount,tax_amount,price_source,price_list_period_id) VALUES($1,$2,$3,$4/100.0,$5/100.0,$6/100.0,NULLIF($7,''),$8)`, out.ID, line.ProductID, line.Quantity, line.UnitPriceCents, line.DiscountCents, line.TaxCents, held[i].Source, held[i].PeriodID); err != nil {
 				return err
 			}
 		}

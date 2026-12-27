@@ -1,6 +1,7 @@
 package customers
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -22,6 +23,12 @@ type Handler struct {
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
 	forms     salesshared.Forms
+	priceList func(ctx context.Context, companyID, customer int64) (list, group string, err error)
+}
+
+// ShowPriceList shows on the page of a customer which price list and group they have.
+func (h *Handler) ShowPriceList(of func(ctx context.Context, companyID, customer int64) (list, group string, err error)) {
+	h.priceList = of
 }
 
 // SetForms offers the records of the company to the pages.
@@ -136,10 +143,15 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 			h.logger.Error("currency of the credit limit", slog.Any("error", err))
 		}
 	}
-	h.render(w, r, "pages/sales/customer_detail.html", map[string]any{
-		"Customer": customer,
-		"Currency": currency,
-	}, http.StatusOK)
+	data := map[string]any{"Customer": customer, "Currency": currency}
+	if h.priceList != nil {
+		list, group, err := h.priceList(r.Context(), ident.CompanyID, id)
+		if err != nil {
+			h.logger.Error("price list of a customer", slog.Any("error", err))
+		}
+		data["Lists"], data["PriceList"], data["Group"] = true, list, group
+	}
+	h.render(w, r, "pages/sales/customer_detail.html", data, http.StatusOK)
 }
 
 func (h *Handler) ShowForm(w http.ResponseWriter, r *http.Request) {

@@ -234,7 +234,7 @@ const getCustomer = `-- name: GetCustomer :one
 SELECT id, code, name, company_id, email, phone, tax_id,
        credit_limit, payment_terms_days, address_line1, address_line2,
        city, state, postal_code, country, is_active, notes,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at, customer_group_id, price_list_id
 FROM customers
 WHERE id = $1 AND company_id = $2
 `
@@ -271,6 +271,8 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Custo
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CustomerGroupID,
+		&i.PriceListID,
 	)
 	return i, err
 }
@@ -279,7 +281,7 @@ const getCustomerByCode = `-- name: GetCustomerByCode :one
 SELECT id, code, name, company_id, email, phone, tax_id,
        credit_limit, payment_terms_days, address_line1, address_line2,
        city, state, postal_code, country, is_active, notes,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at, customer_group_id, price_list_id
 FROM customers
 WHERE company_id = $1 AND code = $2
 `
@@ -313,6 +315,8 @@ func (q *Queries) GetCustomerByCode(ctx context.Context, arg GetCustomerByCodePa
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CustomerGroupID,
+		&i.PriceListID,
 	)
 	return i, err
 }
@@ -473,31 +477,37 @@ const getQuotationLines = `-- name: GetQuotationLines :many
 SELECT l.id, l.quotation_id, l.product_id, l.description, l.quantity, l.uom,
        l.unit_price, l.discount_percent, l.discount_amount, l.tax_percent,
        l.tax_amount, l.line_total, l.notes, l.line_order, l.created_at, l.updated_at,
-       p.sku AS product_sku, p.name AS product_name
-FROM quotation_lines l JOIN products p ON p.id = l.product_id
+       p.sku AS product_sku, p.name AS product_name,
+       COALESCE(l.price_source, '')::text AS price_source, l.price_list_period_id, l.price_listed, l.price_reason, COALESCE(x.name, '')::text AS price_list
+FROM quotation_lines l JOIN products p ON p.id = l.product_id LEFT JOIN price_list_periods v ON v.id = l.price_list_period_id LEFT JOIN price_lists x ON x.id = v.price_list_id
 WHERE l.quotation_id = $1
 ORDER BY l.line_order, l.id
 `
 
 type GetQuotationLinesRow struct {
-	ID              int64              `json:"id"`
-	QuotationID     int64              `json:"quotation_id"`
-	ProductID       int64              `json:"product_id"`
-	Description     pgtype.Text        `json:"description"`
-	Quantity        pgtype.Numeric     `json:"quantity"`
-	Uom             string             `json:"uom"`
-	UnitPrice       pgtype.Numeric     `json:"unit_price"`
-	DiscountPercent pgtype.Numeric     `json:"discount_percent"`
-	DiscountAmount  pgtype.Numeric     `json:"discount_amount"`
-	TaxPercent      pgtype.Numeric     `json:"tax_percent"`
-	TaxAmount       pgtype.Numeric     `json:"tax_amount"`
-	LineTotal       pgtype.Numeric     `json:"line_total"`
-	Notes           pgtype.Text        `json:"notes"`
-	LineOrder       int32              `json:"line_order"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	ProductSku      string             `json:"product_sku"`
-	ProductName     string             `json:"product_name"`
+	ID                int64              `json:"id"`
+	QuotationID       int64              `json:"quotation_id"`
+	ProductID         int64              `json:"product_id"`
+	Description       pgtype.Text        `json:"description"`
+	Quantity          pgtype.Numeric     `json:"quantity"`
+	Uom               string             `json:"uom"`
+	UnitPrice         pgtype.Numeric     `json:"unit_price"`
+	DiscountPercent   pgtype.Numeric     `json:"discount_percent"`
+	DiscountAmount    pgtype.Numeric     `json:"discount_amount"`
+	TaxPercent        pgtype.Numeric     `json:"tax_percent"`
+	TaxAmount         pgtype.Numeric     `json:"tax_amount"`
+	LineTotal         pgtype.Numeric     `json:"line_total"`
+	Notes             pgtype.Text        `json:"notes"`
+	LineOrder         int32              `json:"line_order"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	ProductSku        string             `json:"product_sku"`
+	ProductName       string             `json:"product_name"`
+	PriceSource       string             `json:"price_source"`
+	PriceListPeriodID pgtype.Int8        `json:"price_list_period_id"`
+	PriceListed       pgtype.Numeric     `json:"price_listed"`
+	PriceReason       string             `json:"price_reason"`
+	PriceList         string             `json:"price_list"`
 }
 
 func (q *Queries) GetQuotationLines(ctx context.Context, quotationID int64) ([]GetQuotationLinesRow, error) {
@@ -528,6 +538,11 @@ func (q *Queries) GetQuotationLines(ctx context.Context, quotationID int64) ([]G
 			&i.UpdatedAt,
 			&i.ProductSku,
 			&i.ProductName,
+			&i.PriceSource,
+			&i.PriceListPeriodID,
+			&i.PriceListed,
+			&i.PriceReason,
+			&i.PriceList,
 		); err != nil {
 			return nil, err
 		}
@@ -638,8 +653,10 @@ SELECT l.id, l.sales_order_id, l.product_id, l.description, l.quantity,
        l.quantity_delivered, l.quantity_invoiced, l.uom, l.unit_price,
        l.discount_percent, l.discount_amount, l.tax_percent, l.tax_amount,
        l.line_total, l.notes, l.line_order, l.fulfillment_warehouse_id, l.created_at, l.updated_at,
-       p.sku AS product_sku, p.name AS product_name, COALESCE(w.name, '')::text AS warehouse_name
+       p.sku AS product_sku, p.name AS product_name, COALESCE(w.name, '')::text AS warehouse_name,
+       COALESCE(l.price_source, '')::text AS price_source, l.price_list_period_id, l.price_listed, l.price_reason, COALESCE(x.name, '')::text AS price_list
 FROM sales_order_lines l JOIN products p ON p.id = l.product_id LEFT JOIN warehouses w ON w.id = l.fulfillment_warehouse_id
+    LEFT JOIN price_list_periods v ON v.id = l.price_list_period_id LEFT JOIN price_lists x ON x.id = v.price_list_id
 WHERE l.sales_order_id = $1
 ORDER BY l.line_order, l.id
 `
@@ -667,6 +684,11 @@ type GetSalesOrderLinesRow struct {
 	ProductSku             string             `json:"product_sku"`
 	ProductName            string             `json:"product_name"`
 	WarehouseName          string             `json:"warehouse_name"`
+	PriceSource            string             `json:"price_source"`
+	PriceListPeriodID      pgtype.Int8        `json:"price_list_period_id"`
+	PriceListed            pgtype.Numeric     `json:"price_listed"`
+	PriceReason            string             `json:"price_reason"`
+	PriceList              string             `json:"price_list"`
 }
 
 func (q *Queries) GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([]GetSalesOrderLinesRow, error) {
@@ -701,6 +723,11 @@ func (q *Queries) GetSalesOrderLines(ctx context.Context, salesOrderID int64) ([
 			&i.ProductSku,
 			&i.ProductName,
 			&i.WarehouseName,
+			&i.PriceSource,
+			&i.PriceListPeriodID,
+			&i.PriceListed,
+			&i.PriceReason,
+			&i.PriceList,
 		); err != nil {
 			return nil, err
 		}

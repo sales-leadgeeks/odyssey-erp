@@ -2061,6 +2061,8 @@ type Customer struct {
 	CreatedBy        int64              `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	CustomerGroupID  pgtype.Int8        `json:"customer_group_id"`
+	PriceListID      pgtype.Int8        `json:"price_list_id"`
 }
 
 type CustomerComplaint struct {
@@ -2080,6 +2082,15 @@ type CustomerComplaint struct {
 	CreatedBy        int64              `json:"created_by"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	UpdatedBy        int64              `json:"updated_by"`
+}
+
+type CustomerGroup struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	Name        string             `json:"name"`
+	PriceListID pgtype.Int8        `json:"price_list_id"`
+	CreatedBy   int64              `json:"created_by"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
 type DashboardWidget struct {
@@ -5484,13 +5495,15 @@ type PosTicket struct {
 }
 
 type PosTicketLine struct {
-	ID        int64          `json:"id"`
-	TicketID  int64          `json:"ticket_id"`
-	ProductID int64          `json:"product_id"`
-	Quantity  pgtype.Numeric `json:"quantity"`
-	UnitPrice pgtype.Numeric `json:"unit_price"`
-	Discount  pgtype.Numeric `json:"discount"`
-	TaxAmount pgtype.Numeric `json:"tax_amount"`
+	ID                int64          `json:"id"`
+	TicketID          int64          `json:"ticket_id"`
+	ProductID         int64          `json:"product_id"`
+	Quantity          pgtype.Numeric `json:"quantity"`
+	UnitPrice         pgtype.Numeric `json:"unit_price"`
+	Discount          pgtype.Numeric `json:"discount"`
+	TaxAmount         pgtype.Numeric `json:"tax_amount"`
+	PriceSource       pgtype.Text    `json:"price_source"`
+	PriceListPeriodID pgtype.Int8    `json:"price_list_period_id"`
 }
 
 type Pr struct {
@@ -5510,6 +5523,37 @@ type PrLine struct {
 	ProductID int64          `json:"product_id"`
 	Qty       pgtype.Numeric `json:"qty"`
 	Note      string         `json:"note"`
+}
+
+type PriceList struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	Name      string             `json:"name"`
+	Currency  string             `json:"currency"`
+	IsDefault bool               `json:"is_default"`
+	CreatedBy int64              `json:"created_by"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type PriceListLine struct {
+	ID          int64          `json:"id"`
+	CompanyID   int64          `json:"company_id"`
+	PeriodID    int64          `json:"period_id"`
+	ProductID   int64          `json:"product_id"`
+	MinQuantity pgtype.Numeric `json:"min_quantity"`
+	Price       pgtype.Numeric `json:"price"`
+}
+
+type PriceListPeriod struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	PriceListID int64              `json:"price_list_id"`
+	ValidFrom   pgtype.Date        `json:"valid_from"`
+	ValidTo     pgtype.Date        `json:"valid_to"`
+	ReleasedAt  pgtype.Timestamptz `json:"released_at"`
+	ReleasedBy  pgtype.Int8        `json:"released_by"`
+	CreatedBy   int64              `json:"created_by"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
 type ProcurementSetting struct {
@@ -5846,22 +5890,26 @@ type Quotation struct {
 }
 
 type QuotationLine struct {
-	ID              int64              `json:"id"`
-	QuotationID     int64              `json:"quotation_id"`
-	ProductID       int64              `json:"product_id"`
-	Description     pgtype.Text        `json:"description"`
-	Quantity        pgtype.Numeric     `json:"quantity"`
-	Uom             string             `json:"uom"`
-	UnitPrice       pgtype.Numeric     `json:"unit_price"`
-	DiscountPercent pgtype.Numeric     `json:"discount_percent"`
-	DiscountAmount  pgtype.Numeric     `json:"discount_amount"`
-	TaxPercent      pgtype.Numeric     `json:"tax_percent"`
-	TaxAmount       pgtype.Numeric     `json:"tax_amount"`
-	LineTotal       pgtype.Numeric     `json:"line_total"`
-	Notes           pgtype.Text        `json:"notes"`
-	LineOrder       int32              `json:"line_order"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	ID                int64              `json:"id"`
+	QuotationID       int64              `json:"quotation_id"`
+	ProductID         int64              `json:"product_id"`
+	Description       pgtype.Text        `json:"description"`
+	Quantity          pgtype.Numeric     `json:"quantity"`
+	Uom               string             `json:"uom"`
+	UnitPrice         pgtype.Numeric     `json:"unit_price"`
+	DiscountPercent   pgtype.Numeric     `json:"discount_percent"`
+	DiscountAmount    pgtype.Numeric     `json:"discount_amount"`
+	TaxPercent        pgtype.Numeric     `json:"tax_percent"`
+	TaxAmount         pgtype.Numeric     `json:"tax_amount"`
+	LineTotal         pgtype.Numeric     `json:"line_total"`
+	Notes             pgtype.Text        `json:"notes"`
+	LineOrder         int32              `json:"line_order"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	PriceSource       pgtype.Text        `json:"price_source"`
+	PriceListPeriodID pgtype.Int8        `json:"price_list_period_id"`
+	PriceListed       pgtype.Numeric     `json:"price_listed"`
+	PriceReason       string             `json:"price_reason"`
 }
 
 type RateCard struct {
@@ -6235,6 +6283,10 @@ type SalesOrderLine struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	FulfillmentWarehouseID pgtype.Int8        `json:"fulfillment_warehouse_id"`
+	PriceSource            pgtype.Text        `json:"price_source"`
+	PriceListPeriodID      pgtype.Int8        `json:"price_list_period_id"`
+	PriceListed            pgtype.Numeric     `json:"price_listed"`
+	PriceReason            string             `json:"price_reason"`
 }
 
 type SavedReport struct {
