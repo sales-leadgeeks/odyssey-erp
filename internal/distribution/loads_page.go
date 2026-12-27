@@ -137,7 +137,7 @@ func (h *LoadHandler) kinds(r *http.Request, deliveries, transfers string) (kind
 }
 
 // momentOf reads the time of a form; empty is now. A form has minutes, and the goods may have been sent within the same one,
-// so a minute stands for its last second, or for now.
+// so a minute stands for its end, or for now.
 func momentOf(text string) (time.Time, error) {
 	if text = strings.TrimSpace(text); text == "" {
 		return time.Now(), nil
@@ -150,7 +150,7 @@ func momentOf(text string) (time.Time, error) {
 	if at.After(now) {
 		return at, shared.NewValidationError("", "Waktu itu belum terjadi / That time is still to come")
 	}
-	if at = at.Add(time.Minute - time.Second); at.After(now) {
+	if at = at.Add(time.Minute - time.Microsecond); at.After(now) {
 		at = now
 	}
 	return at, nil
