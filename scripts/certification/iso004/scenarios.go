@@ -647,6 +647,7 @@ var workerPayloads = []workerPayload{
 	{jobs.TypeSalesOrderEmail, reflect.TypeOf(jobs.SalesOrderEmailPayload{}), "jobs/sales_order_email_task.go:22"},
 	{jobs.TypeDocumentEmail, reflect.TypeOf(jobs.DocumentEmailPayload{}), "jobs/document_email_task.go:31"},
 	{jobs.TypeOverdueInvoicesScan, nil, "jobs/scheduler.go:18"},
+	{jobs.TaskOldRows, nil, "jobs/old_rows.go:13"},
 	{jobs.TaskLedgerIntegrity, nil, "jobs/gl_integrity.go:15"},
 	{jobs.TaskStockWatch, nil, "jobs/stock_watch.go:16"},
 	{jobs.TaskSupplierWatch, nil, "jobs/supplier_watch.go:13"},

@@ -718,6 +718,7 @@ func main() {
 		{Type: jobs.TaskRoleSync, Handler: jobs.HandleRoleSync(access.NewService(pool, cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile)).SyncRoles)},
 		{Type: jobs.TaskApprovalReminders, Handler: jobs.HandleApprovalReminders(logger, approvals.NewService(approvalRepo, approvals.NewNotificationAdapter(notificationDispatcher)))},
 		{Type: jobs.TaskProcessAPInvoice, Handler: jobs.HandleProcessAPInvoice(apOrchestrator.ProcessInvoice, ap.ErrInvoiceNotFound, ap.ErrActorMismatch)},
+		{Type: jobs.TaskOldRows, Handler: jobs.HandleOldRows(logger, pool)},
 		{Type: jobs.TaskLedgerIntegrity, Handler: jobs.HandleLedgerIntegrity(logger, pool, notificationDispatcher)},
 		{Type: jobs.TaskSupplierWatch, Handler: jobs.HandleSupplierWatch(func(ctx context.Context, today time.Time) error {
 			return sourcing.NewService(pool, fxResolver).Watch(ctx, logger, notificationDispatcher, cfg.WorkerSystemUserID, today)
@@ -768,6 +769,7 @@ func main() {
 		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskConnectorDeadLetterAudit, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		// In the night of Jakarta.
 		{Spec: "30 19 * * *", Task: asynq.NewTask(jobs.TaskLedgerIntegrity, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "50 19 * * *", Task: asynq.NewTask(jobs.TaskOldRows, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		// Before the approvals, which ask who holds a role.
 		{Spec: "*/15 * * * *", Task: asynq.NewTask(jobs.TaskRoleSync, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "20 * * * *", Task: asynq.NewTask(jobs.TaskApprovalReminders, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},

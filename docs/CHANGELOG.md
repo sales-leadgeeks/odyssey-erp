@@ -17,6 +17,9 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   supplier and score, and removes the table. A number that another audit of the company has is replaced. Reports of your
   own that read `supplier_audits` or `quality_objectives.current_value` have to read `audits` and
   `quality_objective_measurements`.
+- The worker removes what it needs no more, every night (`maintenance:old_rows`): keys of forms after 30 days, and what
+  providers wrote in notices that were handled after 90 days, as it names customers. The first night after an upgrade can
+  remove many rows. Keys of documents stay.
 - Every route now refuses anonymous callers unless it is on a short public
   list, and routes that answered any signed-in user need a permission. The
   administrator role is granted them by migration `000147`; give other roles the
