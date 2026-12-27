@@ -28,6 +28,8 @@ var noticesItself = map[string]string{
 	"/projects/hours/{sheetID}":                     "only the person whose hours they are changes them",
 	"/finance/ap/matching/{id}":                     "an invoice is matched once",
 	"/inventory/lots/movements/{id}":                "adds the numbers of a movement, and refuses too many",
+	"/reports/saved/{id}":                           "makes a new version of the one that was on the page, and is refused when there is a later one",
+	"/reports/schedules/{id}":                       "sends which change of the timetable was on the page, and is refused after another one",
 	"/accounting/budgets/{id}":                      "compares each month that was changed, in the same transaction",
 	"/finance/ar/payment-reversals/{id}":            "a payment is reversed once",
 	"/finance/ap/payment-reversals/{id}":            "a payment is reversed once",

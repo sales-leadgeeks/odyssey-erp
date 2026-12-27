@@ -1,0 +1,4 @@
+{{ define "partials/reports/shows" }}
+{{/* What a report on the dashboard shows: the columns with a total */}}
+<label class="form-group"><span class="form-label">Yang ditampilkan / What it shows</span><select class="form-select" name="total_of"><option data-bilingual value="">Baris pertama / The first rows</option>{{ range . }}<option data-bilingual value="{{ .Key }}">{{ .Name }}</option>{{ end }}</select></label>
+{{ end }}

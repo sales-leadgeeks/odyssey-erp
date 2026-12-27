@@ -136,7 +136,7 @@
                         {{ if not .Repeatable }}<a class="btn btn--secondary btn--sm" href="/finance/ar/online-payments">Lihat pembayaran / See the payment</a>{{ else }}<form method="post" action="{{ $path }}/commands/{{ .ID }}/repeat"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary btn--sm">Kirim lagi / Send again</button></form>{{ end }}
                         <form method="post" action="{{ $path }}/commands/{{ .ID }}/close" data-confirm="{{ if eq .CommandType "payment.refund" }}Pastikan penyedia tidak mengembalikan dana ini. Jumlahnya dapat dikembalikan lagi. Tutup? / Make sure that the provider has not made this refund. Its amount can be refunded again. Close?{{ else }}Tutup tanpa mengirim? / Close without sending?{{ end }}"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Tutup / Close</button></form>
                     </div>{{ end }}</td>
-                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">{{ if eq $.Data.Provider.Type "storage" }}File laporan tidak ada di sini, tetapi di halaman jadwalnya. / Files of reports are not here but on the page of their timetable.{{ else }}Belum ada / None yet{{ end }}</td></tr>{{ end }}</tbody>
             </table></div>
         </section>
         <section class="card" aria-labelledby="notices">

@@ -6,8 +6,9 @@ outputs. Its `Status` column describes route/code availability only. The
 certification. “Not mapped” means the requirement should not be advertised as available
 until a route and data contract are added.
 
-Governed datasets, custom report definitions, dashboard widgets, broader operational
-and HR coverage, and their certification sequence are planned in the
+Reports that people put together, save, share, put on the dashboard and send by a timetable
+have their own [guide](../guides/reports.md). Broader operational and HR coverage and the
+certification sequence are planned in the
 [`Reporting and Administration Depth Execution Plan`](../guides/reporting-administration-depth-plan.md).
 
 | Report / KPI | Status | Route | Data source | Filters | Export |
@@ -26,6 +27,7 @@ and HR coverage, and their certification sequence are planned in the
 | AP aging | Implemented | `/finance/ap/aging` | AP invoices, payment and debit note allocations | Active company, as-of date | HTML; by due date, in the currency of the company |
 | Consolidated P&L / BS | Implemented | `/finance/consol/pl`, `/finance/consol/bs` | Posted journals of the members, translated to the currency of the group | Group, month | CSV, PDF |
 | Finance insights | Implemented | `/insights` | Cached finance metrics | Company, date range | Dashboard/export behavior documented in insights guide |
+| Reports that people put together | Implemented | `/reports` | Thirteen datasets: sales, purchases, stock, ageing, ledger, budget, production, headcount ([guide](../guides/reports.md)) | Columns, filters and period of choice; by a timetable to people and to S3 | CSV, XLSX; requires `report.run` and the permission of the data |
 | Board pack | Implemented | `/board-packs` | Selected finance reports and KPIs | Template, period, group | PDF |
 | Sales by customer/product | Not mapped | — | Sales orders/deliveries/invoices | — | — |
 | Monthly revenue | Partial | Analytics/dashboard surfaces | AR and sales sources | Company, period | Analytics CSV/PDF |
@@ -35,10 +37,10 @@ and HR coverage, and their certification sequence are planned in the
 | Payroll | Partial | `/payroll` | Payroll runs and payslips | Company, period, employee | Payslip PDF; run export is CSV |
 | Leave report | Partial | `/hr/leave` | Leave requests and balances | Company, employee, period, status | Not catalogued |
 | HR dashboard | Implemented | `/hr/dashboard` | Employees, job history, attendance, leave balances, payroll runs | Company; year-to-date and 30-day windows | HTML; requires `hr.reports.view` |
-| HR headcount | Implemented | `/hr/reports/headcount.csv` | Employees and effective-dated job history | `as_of` (default today) | CSV; requires `hr.reports.view` |
+| HR headcount | Implemented | `/hr/reports/headcount.csv` | Employees and effective-dated job history | `as_of` (default today) | CSV; requires `hr.reports.view`; [few people](../guides/reports.md#rights) are not shown by themselves |
 | HR hires and leavers | Implemented | `/hr/reports/hires-leavers.csv` | Employee hire and termination dates | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view` |
 | HR turnover | Implemented | `/hr/reports/turnover.csv` | Leavers and average headcount | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view` |
-| HR absenteeism | Implemented | `/hr/reports/absenteeism.csv` | ABSENT attendance over scheduled working days | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view` |
+| HR absenteeism | Implemented | `/hr/reports/absenteeism.csv` | ABSENT attendance over scheduled working days | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view`; [few people](../guides/reports.md#rights) are not shown by themselves |
 | HR leave liability | Implemented | `/hr/reports/leave-liability.csv` | Leave balances and base salary | `year` (default current year) | CSV; requires `hr.reports.view` and `hr.compensation.view` |
 | HR overtime cost | Implemented | `/hr/reports/overtime-cost.csv` | POSTED payroll run overtime plus approved unrun overtime | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view` and `hr.compensation.view` |
 | HR contract and probation expiries | Implemented | `/hr/reports/expiries.csv` | Employee contract and probation end dates | `days` (default 30) | CSV; requires `hr.reports.view` |

@@ -316,7 +316,7 @@ func workerPoolUndersized(maxConns int32, concurrency int) bool {
 // routes are v0.11-finance only (bankfeeds, cashforecast, treasury), or no
 // application code enqueues them at all (finance:automation_dispatch drains
 // finance_automation_outbox, which only the v0.11 automation surfaces would
-// fill; analytics:bi_export). They are neither registered nor scheduled under
+// fill). They are neither registered nor scheduled under
 // v0.10-core, so an injected task converges as "handler not found" and is
 // archived after its retries. The v0.11 finance-prep scans, payment
 // reconciliation, connector dead-letter audit and payment recovery are not
@@ -336,6 +336,8 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskNoticesSoon:               {}, // there is no page on which people choose what they get
 	jobs.TaskNoticesDaily:              {},
 	jobs.TaskSupplierWatch:             {},
+	jobs.TaskReportsDue:                {},
+	jobs.TaskReportRun:                 {},
 	jobs.TaskDocumentTextSweep:         {},
 }
 
@@ -374,12 +376,6 @@ func workerCronForProfile(profile app.ReleaseProfile, all []jobs.CronRegistratio
 		out = append(out, c)
 	}
 	return out
-}
-
-// registerBIExportForProfile reports whether analytics:bi_export is
-// registered; it has no in-profile producer under v0.10-core.
-func registerBIExportForProfile(profile app.ReleaseProfile) bool {
-	return profile != app.ReleaseProfileV010Core
 }
 
 func main() {
@@ -684,6 +680,7 @@ func main() {
 
 	approvalRepo := approvals.NewRepository(pool)
 	approvalRepo.SetAccess(cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
+	reportSender := newReportSender(pool, cfg, notificationDispatcher, notificationService, mailClient, connectorsService, logger)
 	handlers := []jobs.TaskHandler{
 		{Type: jobs.TaskAnalyticsInsightsWarmup, Handler: warmupJob.Handle},
 		{Type: jobs.TaskAnalyticsAnomalyScan, Handler: anomalyJob.Handle},
@@ -726,6 +723,8 @@ func main() {
 			return sourcing.NewService(pool, fxResolver).Watch(ctx, logger, notificationDispatcher, cfg.WorkerSystemUserID, today)
 		})},
 		{Type: jobs.TaskHRApplyJobChanges, Handler: jobs.HandleHRApplyJobChanges(newHRJobChangeApplier(pool), mustLocation("Asia/Jakarta"))},
+		{Type: jobs.TaskReportsDue, Handler: jobs.HandleReportsDue(reportSender, asynqClient)},
+		{Type: jobs.TaskReportRun, Handler: jobs.HandleReportRun(logger, reportSender)},
 	}
 	if cashForecastScheduleEnabled(cfg.ReleaseProfile) {
 		handlers = append(handlers, jobs.TaskHandler{
@@ -777,6 +776,7 @@ func main() {
 		{Spec: "20 17 * * *", Task: asynq.NewTask(jobs.TaskSupplierWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		// Mirror job changes that have become effective since the last run
 		{Spec: "10 17 * * *", Task: asynq.NewTask(jobs.TaskHRApplyJobChanges, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskReportsDue, nil), Options: []asynq.Option{asynq.MaxRetry(0)}}, // it comes round again soon enough
 	}
 	if cashForecastScheduleEnabled(cfg.ReleaseProfile) {
 		// Scan every 15 minutes. The SQL projection applies each company's
@@ -833,21 +833,18 @@ func main() {
 	}
 
 	worker, err := jobs.NewWorker(jobs.WorkerConfig{
-		RedisOpts:        redisOpts,
-		Logger:           logger,
-		Mailer:           mailClient,
-		Handlers:         workerHandlersForProfile(profile, handlers),
-		RegisterBIExport: registerBIExportForProfile(profile),
-		FXFetcher:        fxJobFetcher{service: fxDailyService},
-		FXCompanies:      fxRepo,
-		FXLocation:       mustLocation("Asia/Jakarta"),
-		FXLogger:         logger,
-		Analytics:        analyticsService,
-		Connectors:       connectorsService,
-		Cron:             workerCronForProfile(profile, cron),
-		SalesOrderEmail:  salesOrderEmail,
-		TextsAtOnce:      textsAtOnce,
-		DocumentEmail:    jobs.DocumentEmailConfig{Reader: docmail.NewReader(pool), Renderer: documentRenderer, Mailer: mailClient},
+		RedisOpts:       redisOpts,
+		Logger:          logger,
+		Mailer:          mailClient,
+		Handlers:        workerHandlersForProfile(profile, handlers),
+		FXFetcher:       fxJobFetcher{service: fxDailyService},
+		FXCompanies:     fxRepo,
+		FXLocation:      mustLocation("Asia/Jakarta"),
+		FXLogger:        logger,
+		Cron:            workerCronForProfile(profile, cron),
+		SalesOrderEmail: salesOrderEmail,
+		TextsAtOnce:     textsAtOnce,
+		DocumentEmail:   jobs.DocumentEmailConfig{Reader: docmail.NewReader(pool), Renderer: documentRenderer, Mailer: mailClient},
 	})
 	if err != nil {
 		logger.Error("init worker", slog.Any("error", err))

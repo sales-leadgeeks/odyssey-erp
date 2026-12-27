@@ -12,8 +12,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
 
-	"github.com/odyssey-erp/odyssey-erp/internal/analytics"
-	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -51,11 +49,6 @@ type WorkerConfig struct {
 	FXCompanies    FXCompanyCurrencies
 	FXLocation     *time.Location
 	FXLogger       *slog.Logger
-	Analytics      *analytics.Service
-	Connectors     *connectors.Service
-	// RegisterBIExport enables the analytics:bi_export handler (in addition
-	// to Analytics and Connectors being set).
-	RegisterBIExport bool
 	// SalesOrderEmail enables the sales:order_email handler when its reader
 	// and renderer are set.
 	SalesOrderEmail SalesOrderEmailConfig
@@ -97,10 +90,6 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 	mux.HandleFunc(TypeEmailDelivery, HandleEmailDeliveryTask(cfg.Logger, cfg.Mailer))
 	if cfg.FXFetcher != nil && cfg.FXCompanies != nil {
 		mux.HandleFunc(TaskFXDailyRates, HandleFXDailyRatesTask(cfg.FXFetcher, cfg.FXCompanies, cfg.FXLocation, cfg.FXLogger))
-	}
-	if cfg.RegisterBIExport && cfg.Analytics != nil && cfg.Connectors != nil {
-		biExportJob := NewBIExportJob(cfg.Analytics, cfg.Connectors)
-		mux.HandleFunc(TaskBIExport, biExportJob.Handle)
 	}
 	if cfg.DocumentEmail.Reader != nil && cfg.DocumentEmail.Renderer != nil {
 		mux.HandleFunc(TypeDocumentEmail, HandleDocumentEmailTask(cfg.Logger, cfg.DocumentEmail.Reader, cfg.DocumentEmail.Renderer, cfg.DocumentEmail.Mailer))

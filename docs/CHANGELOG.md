@@ -263,6 +263,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   planning run after the upgrade replaces the open recommendations and exceptions of earlier ones. Signatures on recipes are
   shown as stale, as their versions now contain the state of the recipe: sign again what has to be signed.
 
+- Give `report.run` to the roles that should put reports together, `report.share` to those that share them, and
+  `report.schedule.manage` to those that send them by a timetable. The administrator role gets them with migrations `000268`
+  to `000270`.
+- Migration `000268` removes the tables `reporting_datasets`, `reporting_dataset_fields` and `report_runs`, which no release
+  has used. If somebody has put rows into them by hand, all three stay as `before_000268_datasets`,
+  `before_000268_dataset_fields` and `before_000268_runs`.
+- Headcount and absences on the personnel dashboard and in its CSV files no longer show groups of fewer than five people
+  by themselves. `/reports/settings` changes the number; with 1 everything is as before. `v0.10-core` stays as it was.
 - Web shops (`full` only): orders of Shopify that an earlier release has held arrive on `/sales/shop-orders` within minutes of
   the upgrade and wait there. Nothing is made of them, and the shop is told nothing, until somebody with `org.edit` switches it
   on for the connection. Choose the day from which orders are taken over so that none comes a second time that was entered by
@@ -271,6 +279,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- People put reports together themselves: sales by customer and product, purchases, lead time of suppliers, stock turnover
+  and stock that does not move, ageing, ledger, budget, production and headcount, with columns, filters and a period of
+  their choice, on the page and as CSV or XLSX. Reports are saved with their versions, shared with the company, and put
+  on the dashboard; each is read with the rights of whoever looks at it. Not part of `v0.10-core`. See
+  [Reports](guides/reports.md).
+- Reports are sent by a timetable with the file, by email and in the program, to people who may see their data at that
+  moment, and to a connected S3 bucket. See [By a timetable](guides/reports.md#by-a-timetable).
+- A large file can be downloaded over a slow line: reports as files have three minutes, not `APP_WRITE_TIMEOUT`.
 - Web shops (Shopify): orders become drafts of sales orders with the total of the shop, discounts, tax and shipping included, or
   the page says what is missing or differs. The shop is told of shipments and of what can still be sold. The adapter speaks
   release `2026-07` of the API instead of `2024-04`, which is not supported any more, and an answer in the 400s no longer counts

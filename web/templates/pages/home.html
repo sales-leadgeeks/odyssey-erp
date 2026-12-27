@@ -57,6 +57,7 @@
         </div>
     </div>
 
+    {{ if pathAllowed "GET /reports/widgets/board" }}<div id="report-widgets" class="mb-6" data-src="/reports/widgets/board" hidden></div>{{ end }}
     <div class="dashboard-grid">
         <div class="dashboard-main">
             <div class="dashboard-panel" id="recent-orders-panel" hidden>
@@ -127,4 +128,5 @@
     {{ end }}
 </div>
 <script src="/static/js/dashboard.js" defer></script>
+{{ if pathAllowed "GET /reports/widgets/board" }}<script src="/static/js/pages/report-widgets.js" defer></script>{{ end }}
 {{ end }}

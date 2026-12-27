@@ -9,6 +9,7 @@ const (
 	TypeInvoiceIssued                  = "invoice_issued"
 	TypeApprovalRequested              = "approval_requested"
 	TypeReportDelivered                = "report_delivered"
+	TypeReportStopped                  = "report_stopped"
 	TypePasswordReset                  = "password_reset"
 	TypeApprovalAssigned               = "approval_assigned"
 	TypeApprovalEscalated              = "approval_escalated"

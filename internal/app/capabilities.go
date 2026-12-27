@@ -120,6 +120,7 @@ var financeAutomationRoutePrefixes = []string{
 	"/finance/forecasting",
 	"/finance/treasury",
 	"/notices",
+	"/reports",
 	"/settings/notices",
 }
 

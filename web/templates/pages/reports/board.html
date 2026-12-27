@@ -1,0 +1,4 @@
+{{ define "pages/reports/board.html" }}{{ if .Data.Widgets }}
+<div class="panel-header"><h2 class="panel-title font-mono">Laporan / Reports</h2><a href="/reports/widgets" class="panel-action font-mono">Atur / Arrange</a></div>
+<div class="responsive-grid responsive-grid--wide">{{ range .Data.Widgets }}<div class="dashboard-panel" data-report-widget="/reports/widgets/{{ .ID }}"><div class="panel-body padded text-muted">Memuat… / Loading…</div></div>{{ end }}</div>
+{{ end }}{{ end }}

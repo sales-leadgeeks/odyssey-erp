@@ -15,14 +15,16 @@ type CatalogEntry struct {
 	Secret      string // what the secret looks like
 	Callbacks   bool   // the provider sends notices to an address of ours
 	SignIn      bool   // people sign in with it, for which it needs our address
+	Quiet       bool   // is not mentioned where nothing can use it
 }
 
 // MarketplaceType is the type of connections whose records have numbers of their own.
 const MarketplaceType = "marketplace"
 
+// StorageType is the type of connections that keep files, see FileStore.
+const StorageType = "storage"
+
 // Catalog is the fixed list of integrations the settings page offers.
-// Adapters registered without a catalog entry (awss3) are intentionally
-// not offered here.
 var Catalog = []CatalogEntry{
 	{Key: "midtrans", Provider: "Midtrans", Type: "payment", Icon: "credit-card", Description: "Customers pay invoices in rupiah.", Callbacks: true,
 		Secret: `{"server_key": "…", "is_prod": true}`},
@@ -39,6 +41,8 @@ var Catalog = []CatalogEntry{
 		Secret: `{"access_token": "…", "phone_number_id": "…", "app_secret": "…"}`},
 	{Key: "dhl", Provider: "DHL", Type: "shipping", Icon: "truck", Description: "Book shipments and track deliveries.", Callbacks: true,
 		Secret: `{"api_key": "…", "api_secret": "…", "account_number": "…", "webhook_secret": "…"}`},
+	{Key: "awss3", Provider: "Amazon S3", Type: StorageType, Icon: "archive", Description: "Scheduled reports are put into a bucket, of Amazon or of storage that works like it.", Quiet: true,
+		Secret: `{"access_key_id": "…", "secret_access_key": "…", "region": "ap-southeast-3", "bucket": "…"}`},
 	{Key: "oidc", Provider: "OIDC/SSO", Type: "identity", Icon: "shield-check", Description: "People sign in with the identity provider of the company.", SignIn: true, Callbacks: true,
 		Secret: `{"issuer": "https://…", "client_id": "…", "client_secret": "…"}`},
 }

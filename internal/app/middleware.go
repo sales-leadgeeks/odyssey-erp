@@ -50,6 +50,12 @@ func (w *responseWriterWithCommit) Write(data []byte) (int, error) {
 	return w.ResponseWriter.Write(data)
 }
 
+// SetWriteDeadline is for http.ResponseController: an answer that takes long, such as a large file, can have more time than
+// a page. There is no Unwrap, with which others could write past the session.
+func (w *responseWriterWithCommit) SetWriteDeadline(deadline time.Time) error {
+	return http.NewResponseController(w.ResponseWriter).SetWriteDeadline(deadline)
+}
+
 // MiddlewareStack installs the Odyssey middleware chain.
 func MiddlewareStack(cfg MiddlewareConfig) []func(http.Handler) http.Handler {
 	// CSP allows:

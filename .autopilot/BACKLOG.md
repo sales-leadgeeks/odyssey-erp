@@ -209,7 +209,7 @@ title and module only. Rediscover the detail from the code; fix them early.
 | Q-02 | Approval policy form covers only PO and LEAVE and lacks company/escalation/quorum fields; no edit or deactivate | done: page for every module, quorum, reminder and switching off (`TestAPolicyIsWrittenOnThePage`) |
 | Q-03 | Connectors: disabled is not enforced (`internal/connectors/outbox_worker.go:112` and others) | done: a disabled connection sends and takes nothing, enabling asks the provider; review open |
 | Q-04 | Connector webhooks and API-key POSTs are refused by CSRF middleware (`internal/app/middleware.go:170`) | done 764728e, 625fa0a |
-| Q-05 | BI export never enqueued; `awss3` missing from the catalog (`jobs/bi_export.go:24`) | todo |
+| Q-05 | BI export never enqueued; `awss3` missing from the catalog (`jobs/bi_export.go:24`) | done with RP-4: reports go to S3 by a timetable, `awss3` is in the catalog |
 | Q-06 | Connector secret column VARCHAR(255) and 160-byte UI cap (000087, `internal/connectors/http_handlers.go:32`) | done, 000182; review open |
 | Q-07 | PDF errors drop Gotenberg's message (`report/gotenberg.go:77`) | done: the reason is part of the error (`TestRenderHTMLSaysWhatWasWrong`) |
 | Q-08 | Audit: tie-breaker, CSV bound, "to" day excluded, actor filter by id only (`sql/queries/audit.sql`, `internal/audit/http/handlers.go:204`) | done: whole last day, stable order, actor by a part of the address, export of at most 100,000 rows (`TestAuditTimelineFilters`) |
@@ -359,7 +359,8 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | CN-8 (S) | Remove what pretends: the OpenAI adapter logs and reports success; dead code in `cmd/odyssey/cli` | | done (this commit) |
 | RP-2 (M) | Exchange rates of a month and groups with their mapping on pages (F-51) | FA-4 | done (this commit, `TestAGroupIsSetUpOnItsPages`) |
 | RP-3 (M) | Role templates of newer modules, comparison of roles, conflicts of duties, export of reviews | | done (this commit, migration 000263, `TestDutiesThatCheckEachOther`, `TestRoleTemplates`, `TestReviewsOfEverybody`) |
-| RP-4 (L) | Reports: datasets, builder with CSV and XLSX, saved and scheduled with the file (Q-22), sales by customer and product, stock turnover and dead stock, lead time of suppliers; delivery to S3 (Q-05); widgets | CN-1 | built (`local/reports`, 000268 to 000270), in review |
+| RP-4 (L) | Reports: datasets, builder with CSV and XLSX, saved and scheduled with the file (Q-22), sales by customer and product, stock turnover and dead stock, lead time of suppliers; delivery to S3 (Q-05); widgets | CN-1 | done (this merge, three reviews; 000268 to 000270, `docs/guides/reports.md`). Open: a real bucket, by the operator |
+| RP-5 (S) | Left over from RP-4: long files as XLSX with less memory (50,000 rows and 14 columns take 550 to 670 MB, two at a time); hires and leavers by month show single people per department; whoever was switched off for a day loses the timetable of a shared report that a colleague took over, and is not told | RP-4 | todo |
 
 Asset transfers, warranty and capitalisation (A1 to A3 of the finance plan) have no row in the matrix: Phase 4.
 

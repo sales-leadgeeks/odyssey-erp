@@ -88,11 +88,11 @@
                         {{ range .Data.Headcount.Rows }}
                         <tr>
                             <td>{{ if .Department }}{{ .Department }}{{ else }}<span class="text-muted">No department</span>{{ end }}</td>
-                            <td>{{ .EmploymentType }}</td>
+                            <td>{{ or .EmploymentType "–" }}</td>
                             <td class="numeric">{{ .Count }}</td>
                         </tr>
                         {{ else }}
-                        <tr><td colspan="3" class="table-empty">No active employees.</td></tr>
+                        <tr><td colspan="3" class="table-empty">{{ if .Data.Headcount.Hidden }}Terlalu sedikit orang untuk ditampilkan per departemen. / Too few people to show them by department.{{ else }}No active employees.{{ end }}</td></tr>
                         {{ end }}
                     </tbody>
                 </table>

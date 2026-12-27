@@ -128,6 +128,9 @@ func (h *AdminHandler) catalogViews(connections []Connection) []CatalogView {
 			CatalogEntry: entry,
 			Available:    h.available(entry),
 		}
+		if entry.Quiet && !v.Available {
+			continue
+		}
 		for _, conn := range connections {
 			if !strings.EqualFold(strings.TrimSpace(conn.Provider), entry.Key) {
 				continue

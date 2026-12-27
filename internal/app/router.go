@@ -71,6 +71,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/projects"
 	qmshttp "github.com/odyssey-erp/odyssey-erp/internal/qms/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
+	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	"github.com/odyssey-erp/odyssey-erp/internal/roles"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales"
 	"github.com/odyssey-erp/odyssey-erp/internal/search"
@@ -107,6 +108,7 @@ type RouterParams struct {
 	EliminationHandler *eliminationhttp.Handler
 	VarianceHandler    *variance.Handler
 	InsightsHandler    *insightshhtp.Handler
+	ReportPages        *reporting.Pages
 	AuditHandler       *audithttp.Handler
 	InventoryHandler   *inventory.Handler
 	ProcurementHandler *procurement.Handler
@@ -1081,6 +1083,9 @@ func NewRouter(params RouterParams) http.Handler {
 	}
 	if params.AnalyticsHandler != nil {
 		scopedGroup(params.AnalyticsHandler.MountRoutes)
+	}
+	if params.ReportPages != nil {
+		r.Route(reporting.Path, companyScoped(func(r chi.Router) { params.ReportPages.MountRoutes(r, params.RBACMiddleware.RequireAny) }))
 	}
 	if params.InsightsHandler != nil {
 		scopedGroup(params.InsightsHandler.MountRoutes)

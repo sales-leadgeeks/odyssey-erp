@@ -83,19 +83,20 @@ func TestWorkerHandlersForProfile(t *testing.T) {
 		{Type: jobs.TypeCashForecastRefresh},
 		{Type: jobs.TaskFinanceAutomationDispatch},
 		{Type: jobs.TaskConnectorOutboxSweep},
+		{Type: jobs.TaskReportsDue},
+		{Type: jobs.TaskReportRun},
 	}
 	inProfile := []string{jobs.TaskProcessAPInvoice, jobs.TaskBoardPackGenerate, jobs.TaskConnectorOutboxSweep}
 	full := append(append([]string(nil), inProfile...),
-		jobs.TypeBankFeedsSync, jobs.TypeBankFeedsEvent, jobs.TypeCashForecastRefresh, jobs.TaskFinanceAutomationDispatch)
+		jobs.TypeBankFeedsSync, jobs.TypeBankFeedsEvent, jobs.TypeCashForecastRefresh, jobs.TaskFinanceAutomationDispatch, jobs.TaskReportsDue, jobs.TaskReportRun)
 
 	tests := []struct {
-		profile  app.ReleaseProfile
-		want     []string
-		biExport bool
+		profile app.ReleaseProfile
+		want    []string
 	}{
-		{app.ReleaseProfileV010Core, inProfile, false},
-		{app.ReleaseProfileV011Finance, full, true},
-		{app.ReleaseProfileFull, full, true},
+		{app.ReleaseProfileV010Core, inProfile},
+		{app.ReleaseProfileV011Finance, full},
+		{app.ReleaseProfileFull, full},
 	}
 	for _, tc := range tests {
 		t.Run(string(tc.profile), func(t *testing.T) {
@@ -104,7 +105,6 @@ func TestWorkerHandlersForProfile(t *testing.T) {
 				got = append(got, h.Type)
 			}
 			require.ElementsMatch(t, tc.want, got)
-			require.Equal(t, tc.biExport, registerBIExportForProfile(tc.profile))
 		})
 	}
 }

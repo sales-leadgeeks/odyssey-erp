@@ -2072,6 +2072,17 @@ type CustomerComplaint struct {
 	UpdatedBy        int64              `json:"updated_by"`
 }
 
+type DashboardWidget struct {
+	ID         int64              `json:"id"`
+	CompanyID  int64              `json:"company_id"`
+	UserID     int64              `json:"user_id"`
+	ReportID   pgtype.Int8        `json:"report_id"`
+	Definition []byte             `json:"definition"`
+	TotalOf    string             `json:"total_of"`
+	Place      int32              `json:"place"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
 // Delivery orders for fulfilling sales orders with inventory integration
 type DeliveryOrder struct {
 	ID int64 `json:"id"`
@@ -5755,22 +5766,6 @@ type ReceiptLinesKept struct {
 	Billed    interface{} `json:"billed"`
 }
 
-type ReportRun struct {
-	ID                pgtype.UUID        `json:"id"`
-	CompanyID         int64              `json:"company_id"`
-	DatasetID         pgtype.UUID        `json:"dataset_id"`
-	ActorID           int64              `json:"actor_id"`
-	Status            string             `json:"status"`
-	RowCount          pgtype.Int4        `json:"row_count"`
-	ErrorMessage      pgtype.Text        `json:"error_message"`
-	ExecutedSql       pgtype.Text        `json:"executed_sql"`
-	ExecutionTimeMs   pgtype.Int4        `json:"execution_time_ms"`
-	QueryCostEstimate pgtype.Int4        `json:"query_cost_estimate"`
-	StartedAt         pgtype.Timestamptz `json:"started_at"`
-	CompletedAt       pgtype.Timestamptz `json:"completed_at"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-}
-
 type ReportSchedule struct {
 	ID                 int64              `json:"id"`
 	CompanyID          pgtype.Int8        `json:"company_id"`
@@ -5794,29 +5789,13 @@ type ReportScheduleDelivery struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
-type ReportingDataset struct {
-	ID             pgtype.UUID        `json:"id"`
-	CompanyID      int64              `json:"company_id"`
-	Version        int32              `json:"version"`
-	Key            string             `json:"key"`
-	BusinessOwner  pgtype.Int8        `json:"business_owner"`
-	TechnicalOwner pgtype.Int8        `json:"technical_owner"`
-	Status         string             `json:"status"`
-	Description    pgtype.Text        `json:"description"`
-	Grain          pgtype.Text        `json:"grain"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-}
-
-type ReportingDatasetField struct {
-	ID             pgtype.UUID        `json:"id"`
-	DatasetID      pgtype.UUID        `json:"dataset_id"`
-	FieldName      string             `json:"field_name"`
-	FieldType      string             `json:"field_type"`
-	Classification string             `json:"classification"`
-	IsDimension    bool               `json:"is_dimension"`
-	IsMeasure      bool               `json:"is_measure"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+type ReportSetting struct {
+	CompanyID     int64              `json:"company_id"`
+	SmallestGroup int32              `json:"smallest_group"`
+	UpdatedBy     pgtype.Int8        `json:"updated_by"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	NamesLeave    bool               `json:"names_leave"`
+	KeepFilesDays int32              `json:"keep_files_days"`
 }
 
 type RetentionPolicy struct {
@@ -6084,6 +6063,96 @@ type SalesOrderLine struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	FulfillmentWarehouseID pgtype.Int8        `json:"fulfillment_warehouse_id"`
+}
+
+type SavedReport struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	OwnerID   int64              `json:"owner_id"`
+	Name      string             `json:"name"`
+	Shared    bool               `json:"shared"`
+	Version   int32              `json:"version"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	RemovedAt pgtype.Timestamptz `json:"removed_at"`
+}
+
+type SavedReportDelivery struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	RunID        int64              `json:"run_id"`
+	UserID       pgtype.Int8        `json:"user_id"`
+	ConnectionID pgtype.Int8        `json:"connection_id"`
+	Status       string             `json:"status"`
+	Emailed      string             `json:"emailed"`
+	Detail       string             `json:"detail"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type SavedReportFile struct {
+	RunID     int64              `json:"run_id"`
+	CompanyID int64              `json:"company_id"`
+	Partly    bool               `json:"partly"`
+	RowCount  int32              `json:"row_count"`
+	Content   []byte             `json:"content"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type SavedReportRecipient struct {
+	ScheduleID int64 `json:"schedule_id"`
+	CompanyID  int64 `json:"company_id"`
+	UserID     int64 `json:"user_id"`
+}
+
+type SavedReportRun struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	ScheduleID  int64              `json:"schedule_id"`
+	ReportID    int64              `json:"report_id"`
+	Version     int32              `json:"version"`
+	ReportName  string             `json:"report_name"`
+	Slot        pgtype.Timestamptz `json:"slot"`
+	AskedBy     pgtype.Int8        `json:"asked_by"`
+	Status      string             `json:"status"`
+	Problem     string             `json:"problem"`
+	Tries       int32              `json:"tries"`
+	RowCount    pgtype.Int4        `json:"row_count"`
+	PeriodFrom  pgtype.Date        `json:"period_from"`
+	PeriodUntil pgtype.Date        `json:"period_until"`
+	FileName    string             `json:"file_name"`
+	FileSize    pgtype.Int8        `json:"file_size"`
+	StartedAt   pgtype.Timestamptz `json:"started_at"`
+	EndedAt     pgtype.Timestamptz `json:"ended_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type SavedReportSchedule struct {
+	ID           int64              `json:"id"`
+	CompanyID    int64              `json:"company_id"`
+	ReportID     int64              `json:"report_id"`
+	OwnerID      int64              `json:"owner_id"`
+	Every        string             `json:"every"`
+	Weekday      pgtype.Int4        `json:"weekday"`
+	MonthDay     pgtype.Int4        `json:"month_day"`
+	RunsAt       pgtype.Time        `json:"runs_at"`
+	Format       string             `json:"format"`
+	ByEmail      bool               `json:"by_email"`
+	ConnectionID pgtype.Int8        `json:"connection_id"`
+	Active       bool               `json:"active"`
+	Stopped      string             `json:"stopped"`
+	LastSlot     pgtype.Timestamptz `json:"last_slot"`
+	Version      int32              `json:"version"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type SavedReportVersion struct {
+	ReportID   int64              `json:"report_id"`
+	Version    int32              `json:"version"`
+	CompanyID  int64              `json:"company_id"`
+	Definition []byte             `json:"definition"`
+	CreatedBy  int64              `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
 type ScopedUserRole struct {

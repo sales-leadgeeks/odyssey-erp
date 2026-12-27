@@ -351,28 +351,6 @@ func (s *Service) connection(ctx context.Context, companyID, connectionID int64)
 	return conn, adapter, err
 }
 
-// enabled returns the first connection of a company to a provider that is not disabled.
-func (s *Service) enabled(ctx context.Context, companyID int64, provider string) (int64, error) {
-	connections, err := s.repo.ListConnections(ctx, companyID)
-	if err != nil {
-		return 0, fmt.Errorf("list connections: %w", err)
-	}
-	disabled := false
-	for _, c := range connections {
-		if c.Provider != provider {
-			continue
-		}
-		if c.Status != StatusDisabled {
-			return c.ID, nil
-		}
-		disabled = true
-	}
-	if disabled {
-		return 0, fmt.Errorf("%w: %q", ErrConnectionDisabled, provider)
-	}
-	return 0, fmt.Errorf("connectors: no connection found for provider %q", provider)
-}
-
 // CreateConnectionParams represents the input to create a new connection.
 type CreateConnectionParams struct {
 	CompanyID       int64
@@ -634,26 +612,24 @@ func (s *Service) EnqueueMessage(ctx context.Context, msg notifications.Outbound
 	return err
 }
 
-// EnqueueBIExport asynchronously enqueues a BI export payload to an object storage provider (e.g. AWS S3).
-func (s *Service) EnqueueBIExport(ctx context.Context, companyID int64, provider string, objectKey string, content string, mimeType string, correlationID string) error {
-	connID, err := s.enabled(ctx, companyID, provider)
+// putTimeout is how long a file may take to arrive at a provider.
+const putTimeout = 2 * time.Minute
+
+// PutFile puts a file into the storage of a connection of a company. What the provider says against it is without its
+// secrets.
+func (s *Service) PutFile(ctx context.Context, companyID, connectionID int64, name, contentType string, content []byte) error {
+	conn, adapter, err := s.connection(ctx, companyID, connectionID)
 	if err != nil {
 		return err
 	}
-
-	payload := map[string]string{
-		"object_key": objectKey,
-		"content":    content,
-		"mime_type":  mimeType,
+	store, ok := adapter.(FileStore)
+	if !ok {
+		return ErrUnsupportedOperation
 	}
-	payloadBytes, _ := json.Marshal(payload)
-
-	_, err = s.repo.EnqueueOutboxCommand(ctx, OutboxEnqueueInput{
-		CompanyID:     companyID,
-		ConnectionID:  connID,
-		CommandType:   "bi.export",
-		CorrelationID: correlationID,
-		Payload:       payloadBytes,
-	})
-	return err
+	ctx, cancel := context.WithTimeout(ctx, putTimeout)
+	defer cancel()
+	if err := store.PutFile(ctx, &conn, name, contentType, content); err != nil {
+		return errors.New(s.unnamed(&conn, err.Error()))
+	}
+	return nil
 }

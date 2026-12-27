@@ -1,0 +1,17 @@
+{{ define "pages/reports/schedule_closed.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{/* The timetable of a report that its owner no longer shares. What it is called and shows by now is not said. */}}
+{{ $s := .Data.Schedule }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/reports/schedules">Laporan terjadwal / Scheduled reports</a></p>
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle"><span>{{ $s.When }}</span></p>
+        </div>
+        <div class="page-header__actions"><form method="post" action="/reports/schedules/{{ $s.ID }}/remove" class="inline-form" data-confirm="Hapus jadwal ini beserta riwayat dan filenya? / Remove this timetable with its history and files?"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--danger">Hapus / Remove</button></form></div>
+    </header>
+    <div class="page-content"><div class="alert alert-warning" role="status">Laporan ini tidak lagi dibagikan oleh pemiliknya, jadi tidak dikirim lagi. / The owner of this report no longer shares it, so it is not sent any more.</div></div>
+</div>
+{{ end }}

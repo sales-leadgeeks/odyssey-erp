@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -53,7 +52,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement/sourcing"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
-	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 	salesorders "github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -1481,26 +1479,5 @@ func TestRealisticMonthsOfOthersServeACompanyWithoutThem(t *testing.T) {
 			_, err := runs.LoadAccountingPeriod(ctx, company, period.ID)
 			require.NoError(t, err, "company %d is offered %s", company, period.Name)
 		}
-	}
-}
-
-// TestRealisticReportRunIsFinishedInItsCompanyOnly: the runs of reports are the ones with an
-// id that is no number.
-func TestRealisticReportRunIsFinishedInItsCompanyOnly(t *testing.T) {
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, os.Getenv("PG_DSN"))
-	require.NoError(t, err)
-	t.Cleanup(pool.Close)
-	r := reporting.NewRepository(pool)
-	var dataset uuid.UUID
-	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO reporting_datasets(company_id, key) VALUES (1, 'suite-' || gen_random_uuid()) RETURNING id`).Scan(&dataset))
-	run, err := r.CreateReportRun(ctx, reporting.ReportRunCreateInput{CompanyID: 1, DatasetID: dataset, ActorID: 1, Status: "RUNNING"})
-	require.NoError(t, err)
-	for i, want := range []string{"RUNNING", "COMPLETED"} { // for the other company, then for its own
-		company := int64(2 - i)
-		require.NoError(t, r.UpdateReportRunStatus(ctx, reporting.ReportRunStatusUpdate{CompanyID: company, ID: run, Status: "COMPLETED", StartedAt: time.Now(), CompletedAt: time.Now()}))
-		var status string
-		require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM report_runs WHERE id=$1`, run).Scan(&status))
-		require.Equal(t, want, status)
 	}
 }

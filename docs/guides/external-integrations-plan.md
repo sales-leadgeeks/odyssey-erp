@@ -44,8 +44,9 @@ unset/false in production.
 
 The adapter layer is not the same as a complete business-channel rollout: WhatsApp
 notification preferences/templates, reconciliation of Shopify orders, DHL
-rate/label lifecycle, OIDC PKCE/linking policy, and BI export scheduling still need
-their respective acceptance gates below.
+rate/label lifecycle, and OIDC PKCE/linking policy still need their respective acceptance
+gates below. [Scheduled reports](reports.md#connected-storage) are put into a connected
+bucket; Parquet files and a model for one BI tool are not there.
 
 ## Existing baseline
 

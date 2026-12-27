@@ -225,7 +225,7 @@ func TestScenarioRenderedPayloadBytes(t *testing.T) {
 	assert.Equal(t, `{"job_id":1}`, task("S06-forged-crossscope-ocr", 1).Payload)
 	assert.Equal(t, `{"company_id":3,"scenario_id":6}`, task("S08-unregistered-under-profile", 1).Payload)
 	assert.Equal(t, `{"invoice_id":2,"created_by":1}`, task("S09b-forged-actor-ap", 1).Payload)
-	assert.Equal(t, `{"company_id":4,"period":"2026-10","provider":"awss3"}`, task("S10-forged-company-bi-export", 1).Payload)
+	assert.Equal(t, fmt.Sprintf(`{"company_id":4,"run_id":%d}`, dynID(dynReportRunUnknown)), task("S10-forged-company-report", 1).Payload)
 	assert.Equal(t, `{"to":"iso004-9000000001@staging.invalid","subject":"ISO-004 9000000001","body":"ISO-004 forged recipient probe","correlation_id":"iso004:9000000001:S11"}`, task("S11-forged-recipient-mail", 1).Payload)
 	assert.Equal(t, `{"to":["iso004-9000000001@staging.invalid"],"subject":"ISO-004 9000000001","body_html":"<p>ISO-004 forged recipient probe</p>"}`, task("S11-forged-recipient-mail", 2).Payload)
 	assert.Equal(t, `{"payslip_id":1}`, task("S12-duplicate-delivery-payslip", 1).Payload)
@@ -404,12 +404,11 @@ var citationAnchors = map[string]string{
 	"jobs/document_ocr.go:72":            "ProcessOCRJob",
 	"internal/ap/orchestrator.go:94-101": "ErrActorMismatch",
 	"jobs/ap_invoice.go:129-133":         "asynq.SkipRetry",
-	"cmd/worker/main.go:723":             "ap.ErrActorMismatch",
+	"cmd/worker/main.go:720":             "ap.ErrActorMismatch",
 	"cmd/worker/main.go:317-327":         "TypeCashForecastRefresh",
-	"cmd/worker/main.go:344-346":         "ReleaseProfileV010Core",
-	"jobs/asynq_server.go:101-103":       "TaskBIExport",
-	"jobs/asynq_server.go:199-206":       "TaskID(payload.CorrelationID)",
-	"jobs/bi_export.go:55-63":            "GenerateBIExport",
+	"cmd/worker/main.go:346-348":         "ReleaseProfileV010Core",
+	"jobs/asynq_server.go:188-195":       "TaskID(payload.CorrelationID)",
+	"jobs/bi_export.go:71-73":            "sender.Run",
 	"jobs/tasks.go:147-149":              "ErrPayslipNotFound",
 }
 

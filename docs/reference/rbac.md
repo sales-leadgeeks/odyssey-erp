@@ -69,6 +69,7 @@ pick up new ones; it does not change the password unless told to.
 | `/distribution/planning/rules` | `distribution.planning.view` | `distribution.planning.manage` |
 | `/distribution/transfers` | `distribution.transfers.view` | one permission per duty; approving a transfer is `distribution.transfers.approve`, writing off what never arrived `distribution.transfers.close` |
 | `/report` | `report.view` | `report.view` |
+| `/reports` | `report.run`, and the permission of the data ([guide](../guides/reports.md)) | sharing `report.share`; timetables `report.schedule.manage`; the settings `report.settings.manage` |
 | `/jobs`, `/metrics` | `system.operations.view` | none |
 | `/settings/integrations` | `org.view` | `org.edit` |
 

@@ -6,8 +6,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,60 +16,87 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors/providers/awss3"
 )
 
-func TestExecuteCommand_BIExportRequiresExplicitDevelopmentModeForFake(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	adapter := awss3.NewAdapter(logger, nil, connectors.ProviderOptions{DevelopmentMode: true})
-	cmd := &connectors.OutboxCommand{
-		CommandType: "bi.export",
-		Payload:     []byte(`{"object_key":"exports/test.csv","content":"Metric,Value\nRevenue,1000\n","mime_type":"text/csv"}`),
+func connection(t *testing.T, change map[string]any) *connectors.Connection {
+	t.Helper()
+	secret := map[string]any{"access_key_id": "sandbox-key", "secret_access_key": "sandbox-secret", "region": "us-east-1", "bucket": "reports", "use_path_style": true}
+	for name, value := range change {
+		secret[name] = value
 	}
-	err := adapter.ExecuteCommand(context.Background(), &connectors.Connection{CompanyID: 1}, cmd)
+	content, err := json.Marshal(secret)
 	require.NoError(t, err)
+	return &connectors.Connection{CompanyID: 1, SecretRef: string(content)}
 }
 
-func TestExecuteCommand_BIExportUsesS3Contract(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	var gotMethod, gotPath string
-	var gotBody string
-	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		gotMethod, gotPath = req.Method, req.URL.Path
-		body, _ := io.ReadAll(req.Body)
-		gotBody = string(body)
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
-	})
-	adapter := awss3.NewAdapter(logger, nil, connectors.ProviderOptions{
-		HTTPClient:                &http.Client{Transport: transport},
-		AllowPlaintextCredentials: true,
-	})
-	secret, _ := json.Marshal(awss3.Credentials{
-		AccessKeyID:     "sandbox-key",
-		SecretAccessKey: "sandbox-secret",
-		Region:          "us-east-1",
-		Bucket:          "bi-exports",
-		Endpoint:        "https://s3.sandbox.invalid",
-		UsePathStyle:    true,
-	})
-	cmd := &connectors.OutboxCommand{
-		ID:            42,
-		CommandType:   "bi.export",
-		CorrelationID: "corr-42",
-		Payload:       []byte(`{"object_key":"exports/2026/kpi.csv","content":"Metric,Value\nRevenue,1000\n","mime_type":"text/csv"}`),
-	}
-	err := adapter.ExecuteCommand(context.Background(), &connectors.Connection{CompanyID: 1, SecretRef: string(secret)}, cmd)
-	require.NoError(t, err)
-	require.Equal(t, http.MethodPut, gotMethod)
-	require.Contains(t, gotPath, "/bi-exports/exports/2026/kpi.csv")
-	require.Equal(t, "Metric,Value\nRevenue,1000\n", gotBody)
+// TestAFileArrivesWhole: any bytes, under its name, signed and with a checksum.
+func TestAFileArrivesWhole(t *testing.T) {
+	content := []byte("PK\x03\x04\x00\xff not a text")
+	var got []byte
+	var request *http.Request
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request = r
+		got, _ = io.ReadAll(r.Body)
+	}))
+	defer store.Close()
+	adapter := awss3.NewAdapter(slog.Default(), nil, connectors.ProviderOptions{HTTPClient: store.Client(), DevelopmentMode: true})
+	conn := connection(t, map[string]any{"endpoint": store.URL})
+	require.NoError(t, adapter.PutFile(context.Background(), conn, "reports/7/a b.xlsx", "application/x-test", content))
+	require.Equal(t, http.MethodPut, request.Method)
+	require.Equal(t, "/reports/reports/7/a b.xlsx", request.URL.Path)
+	require.Equal(t, content, got)
+	require.Equal(t, "application/x-test", request.Header.Get("Content-Type"))
+	require.Contains(t, request.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=sandbox-key/")
+	require.NotEmpty(t, request.Header.Get("X-Amz-Checksum-Sha256"))
+	require.ErrorContains(t, adapter.PutFile(context.Background(), conn, " ", "", content), "needs a name")
 }
 
-func TestVerifyCallbackSignatureFailsClosed(t *testing.T) {
-	adapter := awss3.NewAdapter(slog.Default(), nil)
-	err := adapter.VerifyCallbackSignature(context.Background(), &connectors.Connection{SecretRef: "secret"}, nil, nil)
+// TestALargeFileHasTime: a question to the bucket is given up soon, and a file on a slow line is not. Whoever sends it says
+// how long it may take.
+func TestALargeFileHasTime(t *testing.T) {
+	store := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		time.Sleep(200 * time.Millisecond)
+	}))
+	defer store.Close()
+	client := store.Client()
+	client.Timeout = 50 * time.Millisecond
+	adapter := awss3.NewAdapter(slog.Default(), nil, connectors.ProviderOptions{HTTPClient: client, DevelopmentMode: true})
+	conn := connection(t, map[string]any{"endpoint": store.URL})
+	_, err := adapter.CheckHealth(t.Context(), conn)
 	require.Error(t, err)
+	require.NoError(t, adapter.PutFile(t.Context(), conn, "a", "b", []byte("x")))
+	ctx, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer stop()
+	require.ErrorIs(t, adapter.PutFile(ctx, conn, "a", "b", []byte("x")), context.DeadlineExceeded)
+	require.Equal(t, 50*time.Millisecond, client.Timeout)
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
+func TestARefusalIsAnError(t *testing.T) {
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `<Error><Code>InvalidAccessKeyId</Code><Message>No such key</Message></Error>`)
+	}))
+	defer store.Close()
+	adapter := awss3.NewAdapter(slog.Default(), nil, connectors.ProviderOptions{HTTPClient: store.Client(), DevelopmentMode: true})
+	require.ErrorContains(t, adapter.PutFile(context.Background(), connection(t, map[string]any{"endpoint": store.URL}), "a", "b", nil), "InvalidAccessKeyId")
+}
 
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
+func TestWhatASecretNeeds(t *testing.T) {
+	adapter := awss3.NewAdapter(slog.Default(), nil, connectors.ProviderOptions{AllowPlaintextCredentials: true})
+	require.NoError(t, adapter.ValidateConnection(context.Background(), connection(t, nil)))
+	require.NoError(t, adapter.ValidateConnection(context.Background(), connection(t, map[string]any{"endpoint": "https://storage.example.test"})))
+	for want, change := range map[string]map[string]any{
+		"bucket is required":                       {"bucket": " "},
+		"region is required":                       {"region": ""},
+		"secret_access_key are required":           {"secret_access_key": ""},
+		"endpoint has to be an https address":      {"endpoint": "http://storage.example.test"},
+		"cannot unmarshal bool into Go struct fie": {"bucket": true},
+	} {
+		require.ErrorContains(t, adapter.ValidateConnection(context.Background(), connection(t, change)), want)
+	}
+}
+
+func TestItAnswersNobody(t *testing.T) {
+	adapter := awss3.NewAdapter(slog.Default(), nil)
+	require.Error(t, adapter.VerifyCallbackSignature(context.Background(), &connectors.Connection{SecretRef: "secret"}, nil, nil))
+	require.ErrorIs(t, adapter.ExecuteCommand(context.Background(), &connectors.Connection{}, &connectors.OutboxCommand{CommandType: "bi.export"}), connectors.ErrUnsupportedOperation)
 }

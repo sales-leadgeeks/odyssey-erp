@@ -1,0 +1,1 @@
+{{ define "partials/reports/run_status" }}{{ if eq . "DONE" }}<span class="badge badge--success">Selesai / Done</span>{{ else if eq . "FAILED" }}<span class="badge badge--error">Gagal / Failed</span>{{ else if eq . "RUNNING" }}<span class="badge badge--info">Sedang dibuat / Being made</span>{{ else }}<span class="badge badge--neutral">Menunggu / Waiting</span>{{ end }}{{ end }}

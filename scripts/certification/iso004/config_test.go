@@ -152,11 +152,11 @@ func TestParseRunConfigRejectsInvalidValues(t *testing.T) {
 
 func TestParseRunConfigScenarioSelectionAndWorkerEnv(t *testing.T) {
 	cfg, err := parseRunConfig(requiredArgs("--dry-run",
-		"--scenarios", " S10-forged-company-bi-export, S01-unregistered-type ",
+		"--scenarios", " S10-forged-company-report, S01-unregistered-type ",
 		"--worker-env", "a.env", "--worker-env", "b.env",
 		"--allow-email", "--mail-api", "http://127.0.0.1:8025"), envMap(nil), io.Discard)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"S10-forged-company-bi-export", "S01-unregistered-type"}, cfg.Scenarios)
+	assert.Equal(t, []string{"S10-forged-company-report", "S01-unregistered-type"}, cfg.Scenarios)
 	assert.Equal(t, []string{"a.env", "b.env"}, cfg.WorkerEnv)
 	sel := selectedScenarios(cfg)
 	require.Len(t, sel, 2)

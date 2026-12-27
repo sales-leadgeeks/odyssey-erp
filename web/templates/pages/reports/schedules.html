@@ -1,0 +1,21 @@
+{{ define "pages/reports/schedules.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/reports">Laporan / Reports</a></p>
+            <h1 class="page-title" id="timetables">{{ .Title }}</h1>
+            <p class="page-subtitle">Buka laporan yang disimpan lalu pilih "Kirim terjadwal" untuk menambah jadwal. / Open a saved report and choose "Send by a timetable" to add one.</p>
+        </div>
+    </header>
+    <div class="page-content"><section class="card"><div class="table-wrap"><table class="table" aria-labelledby="timetables">
+        <thead><tr><th scope="col">Laporan / Report</th><th scope="col">Kapan / When</th><th scope="col">Berikutnya / Next</th><th scope="col">Pengirim / Sender</th><th scope="col" class="numeric-right">Penerima / Recipients</th><th scope="col">Terakhir / Last time</th></tr></thead>
+        <tbody>{{ range .Data.Schedules }}<tr>
+            <td><a class="link" href="/reports/schedules/{{ .ID }}" {{ if .Opens }}data-verbatim>{{ .ReportName }}{{ else }}>Tidak lagi dibagikan / No longer shared{{ end }}</a></td><td><span>{{ .When }}</span></td>
+            <td class="whitespace-nowrap">{{ if .SenderGone }}<span class="badge badge--warning">Memerlukan pengirim / Needs a sender</span>{{ else if and .Active .Opens }}{{ formatDateTime .Next }}{{ else if .Active }}<span class="text-muted">–</span>{{ else if .Stopped }}<span class="badge badge--error">Dihentikan / Stopped</span>{{ else }}<span class="badge badge--neutral">Dijeda / Paused</span>{{ end }}</td>
+            <td data-verbatim>{{ .Owner }}</td><td class="numeric-right">{{ .Recipients }}</td><td>{{ if .LastStatus }}{{ template "partials/reports/run_status" .LastStatus }}{{ else }}<span class="text-muted">–</span>{{ end }}</td>
+        </tr>{{ else }}<tr><td colspan="6">Belum ada jadwal. / There is no timetable yet.</td></tr>{{ end }}</tbody>
+    </table></div></section></div>
+</div>
+{{ end }}

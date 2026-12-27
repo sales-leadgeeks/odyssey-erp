@@ -1,0 +1,46 @@
+{{ define "pages/reports/build.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/reports">Laporan / Reports</a></p>
+            {{ with .Data.Report }}<h1 class="page-title"><a class="link" href="/reports/saved/{{ .ID }}" data-verbatim>{{ .Name }}</a></h1>
+            <p class="page-subtitle"><span>{{ $.Data.Set.Name }}</span> · <span>Yang diubah di sini baru berlaku sesudah disimpan. / What is changed here only counts once it is saved.</span></p>
+            {{ else }}<h1 class="page-title">{{ .Data.Set.Name }}</h1>
+            <p class="page-subtitle">{{ .Data.Set.About }}</p>{{ end }}
+        </div>
+        {{ with .Data.Set.Link }}{{ if pathAllowed (printf "GET %s" .) }}<div class="page-header__actions"><a class="btn btn--secondary" href="{{ . }}">Halaman aslinya / Its own page</a></div>{{ end }}{{ end }}
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert-error" role="alert"><span>{{ . }}</span></div>{{ end }}
+        <form method="get" action="{{ with .Data.Report }}/reports/saved/{{ .ID }}/edit{{ else }}/reports/build{{ end }}" class="card mb-6">
+            <input type="hidden" name="dataset" value="{{ .Data.Set.Key }}">
+            {{ template "partials/reports/choices" .Data }}
+            <div class="flex-wrap flex gap-2 mt-4">
+                <button type="submit" class="btn btn--primary">Tampilkan / Show</button>
+                <button type="submit" class="btn btn--secondary" formaction="/reports/export.csv">Unduh CSV / Download CSV</button>
+                <button type="submit" class="btn btn--secondary" formaction="/reports/export.xlsx">Unduh XLSX / Download XLSX</button>
+                <a class="btn btn--ghost" href="{{ with .Data.Report }}/reports/saved/{{ .ID }}/edit{{ else }}/reports/build?dataset={{ .Data.Set.Key }}{{ end }}">Mulai lagi / Start again</a>
+            </div>
+        </form>
+        {{ with .Data.Table }}{{ template "partials/reports/result" . }}{{ end }}
+        {{ if .Data.Good }}<section class="card mt-6" aria-labelledby="keep">
+            {{ with .Data.Report }}<h2 class="card__title" id="keep">Simpan yang ditampilkan / Save what is shown</h2>
+            <form method="post" action="/reports/saved/{{ .ID }}" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="definition" value="{{ $.Data.Address }}"><input type="hidden" name="version" value="{{ .Version }}">
+                <button type="submit" class="btn btn--primary">Simpan sebagai versi {{ .Following }} / Save as version {{ .Following }}</button>
+            </form>
+            {{ else }}<h2 class="card__title" id="keep">Simpan yang ditampilkan / Save what is shown</h2>
+            <form method="post" action="/reports/saved" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}"><input type="hidden" name="definition" value="{{ .Data.Address }}">
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" maxlength="120" required value="{{ .Data.Name }}"></label>
+                {{ if .Data.Share }}<div class="form-group"><label class="check"><input class="check__input" type="checkbox" name="shared" value="1"><span>Bagikan dengan perusahaan / Share with the company</span></label></div>{{ end }}
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--primary">Simpan laporan / Save the report</button></div>
+            </form>
+            {{ if pathAllowed "POST /reports/widgets" }}<form method="post" action="/reports/widgets" class="form-grid mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}"><input type="hidden" name="definition" value="{{ .Data.Address }}">
+                {{ template "partials/reports/shows" .Data.Figures }}
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Taruh di dasbor tanpa menyimpan / Put on the dashboard without saving</button></div>
+            </form>{{ end }}{{ end }}
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

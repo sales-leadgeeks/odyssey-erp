@@ -1,0 +1,9 @@
+{{ define "partials/reports/result" }}
+{{/* A report on its page: reporting.table */}}
+<section class="card" aria-label="Hasil / Result">
+    <p class="text-muted text-sm mb-4"><span>{{ .PeriodName }}</span> · <span>{{ if .More }}{{ len .Body }} baris pertama dari {{ len .Rows }}; file memuat semuanya. / The first {{ len .Body }} of {{ len .Rows }} rows; a file has all of them.{{ else }}{{ len .Rows }} baris / {{ len .Rows }} rows{{ end }}</span></p>
+    {{ if .Hidden }}<div class="alert alert-info" role="status">Kelompok dengan sedikit orang digabung, atau tidak ditampilkan bila bersama pun terlalu sedikit. / Groups of few people are put together, or not shown if they are too few even then.</div>{{ end }}
+    {{ with .LeftOut }}<div class="alert alert-info" role="status"><span><span>Tidak termasuk, karena Anda tidak memiliki izin untuk melihatnya / Left out, as you do not have the permission to see them</span>: <span>{{ . }}</span></span></div>{{ end }}
+    {{ template "partials/reports/table" . }}
+</section>
+{{ end }}

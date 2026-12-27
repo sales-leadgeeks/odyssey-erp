@@ -80,6 +80,12 @@ type ProviderAdapter interface {
 	TranslateWebhook(ctx context.Context, conn *Connection, headers map[string]string, payload []byte) ([]*CanonicalEvent, error)
 }
 
+// FileStore is an adapter that keeps files.
+type FileStore interface {
+	// PutFile puts a file in the place of one of the same name, so that it can be tried again.
+	PutFile(ctx context.Context, conn *Connection, name, contentType string, content []byte) error
+}
+
 // CanonicalEvent represents a provider-neutral event produced for domain modules.
 type CanonicalEvent struct {
 	ID            int64

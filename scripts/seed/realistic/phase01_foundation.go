@@ -174,7 +174,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"finance.fx.view", "finance.fx.manage", "finance.fx.revalue", "finance.fx.override",
 					"tax.view", "tax.config.manage", "tax.period.lock", "tax.document.correct", "tax.report.export",
 					"payroll.view", "payroll.post", "payroll.policy.admin", "payroll.payslip.manager",
-					"report.view", "master.view", "procurement.view", "sales.customer.view",
+					"report.view", "report.run", "report.share", "report.schedule.manage", "master.view", "procurement.view", "sales.customer.view",
 					// Decides about contracts, accepts orders that differ from them, and awards what the buyers asked for.
 					"procurement.rfq.view", "procurement.rfq.award",
 					"procurement.contract.view", "procurement.contract.approve", "procurement.variance.view", "procurement.variance.approve",
@@ -190,7 +190,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"delivery.order.view", "delivery.return.view", "delivery.return.create", "delivery.return.post",
 					"crm.view", "crm.create", "crm.edit", "crm.convert", "crm.team.view", "crm.manage",
 					"finance.ar.view", "finance.ar.credit_note.view",
-					"inventory.view", "master.view", "report.view",
+					"inventory.view", "master.view", "report.view", "report.run",
 				},
 			},
 			{
@@ -203,7 +203,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"procurement.supplier_rating.view", "procurement.supplier_rating.manage",
 					"procurement.return.view", "procurement.return.create", "procurement.return.post", "procurement.return.void",
 					"finance.ap.view", "finance.ap.debit_note.view",
-					"inventory.view", "master.view", "report.view",
+					"inventory.view", "master.view", "report.view", "report.run",
 				},
 			},
 			{
@@ -219,7 +219,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"delivery.return.view", "delivery.return.create", "delivery.return.post",
 					"logistics.carrier.view", "logistics.carrier.manage", "logistics.fleet.view", "logistics.fleet.manage",
 					"logistics.plan.view", "logistics.plan.manage", "logistics.dispatch.manage", "logistics.freight.view",
-					"procurement.view", "master.view", "report.view",
+					"procurement.view", "master.view", "report.view", "report.run",
 				},
 			},
 			{
@@ -230,7 +230,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"inventory.view", "inventory.edit",
 					"qms.inspection.view", "qms.ncr.view", "qms.ncr.create",
 					"cmms.work_order.view", "cmms.request.create",
-					"master.view", "report.view",
+					"master.view", "report.view", "report.run",
 				},
 			},
 			{
@@ -247,7 +247,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"qms.supplier_quality.view", "qms.supplier_quality.manage",
 					"qms.admin",
 					"documents.view", "documents.upload", "documents.version", "documents.review", "documents.approve",
-					"inventory.view", "mrp.view", "master.view", "report.view",
+					"inventory.view", "mrp.view", "master.view", "report.view", "report.run",
 					// Signs MRP governance decisions (approver role in the
 					// seeded controlled-record policies) without operating
 					// MRP (no mrp.manage).
@@ -264,7 +264,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"cmms.work_order.view", "cmms.work_order.release", "cmms.work_order.execute", "cmms.work_order.close",
 					"cmms.cost.view", "cmms.cost.approve", "cmms.admin",
 					"fixedassets.location.manage", "fixedassets.maintenance.manage",
-					"inventory.view", "documents.view", "master.view", "report.view",
+					"inventory.view", "documents.view", "master.view", "report.view", "report.run",
 				},
 			},
 			{
@@ -276,7 +276,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"hr.attendance.import",
 					"payroll.view", "payroll.process", "payroll.post", "payroll.policy.admin",
 					"payroll.payslip.own", "payroll.payslip.manager",
-					"users.view", "master.view", "report.view",
+					"users.view", "master.view", "report.view", "report.run",
 				},
 			},
 		}

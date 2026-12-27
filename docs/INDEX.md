@@ -66,6 +66,7 @@ Detailed guides for various business domains and technical workflows.
 * [Web Shops](./guides/web-shops.md)
 * [Sales](./guides/sales.md)
 * [POS](./guides/pos.md)
+* [Reports](./guides/reports.md)
 * [Portal](./guides/portal.md)
 
 ### Architecture & Engineering

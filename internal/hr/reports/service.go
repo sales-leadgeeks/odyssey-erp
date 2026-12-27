@@ -22,6 +22,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/schedule"
 	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
+	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
 )
 
 // Expiry kinds returned by UpcomingExpiries.
@@ -62,9 +63,21 @@ type db interface {
 
 // Service computes HR reports. It is read-only.
 type Service struct {
-	pool     db
-	schedule Schedule
-	now      func() time.Time
+	pool       db
+	schedule   Schedule
+	now        func() time.Time
+	everyGroup bool
+}
+
+// ShowEveryGroup shows groups of few people by themselves, for a release that has no page to decide it.
+func (s *Service) ShowEveryGroup() { s.everyGroup = true }
+
+// alone says which groups of people stand by themselves, and how many people the others have together.
+func (s *Service) alone(counts []int64, least int64) (alone []bool, together int64) {
+	if s.everyGroup {
+		least = 0
+	}
+	return reporting.FewTogether(counts, least)
 }
 
 // NewService builds a Service backed by the pool and the schedule service.
@@ -112,7 +125,7 @@ func compensationAsOf(dateExpr string) string {
 // ---- Queries ----------------------------------------------------------------
 
 var (
-	headcountSQL = `SELECT COALESCE(d.id,0), COALESCE(d.name,''), COALESCE(jh.employment_type, e.employment_type), COUNT(*)
+	headcountSQL = `SELECT COALESCE(d.id,0), COALESCE(d.name,''), COALESCE(jh.employment_type, e.employment_type), COUNT(*), ` + reporting.SmallestGroup + `
 FROM hr_employees e
 ` + jobAsOf("$2") + `
 WHERE e.company_id=$1 AND ` + employedOn("$2") + `
@@ -148,7 +161,7 @@ ORDER BY ev.event_month, 3`
 	// in one query each.
 	absenteeismEmployeesSQL = `SELECT e.id, e.hire_date, e.termination_date, COALESCE(d.id,0), COALESCE(d.name,''),
 	(SELECT COUNT(*) FROM hr_attendance a
-	 WHERE a.employee_id=e.id AND a.status='ABSENT' AND a.attendance_date BETWEEN $2 AND $3)
+	 WHERE a.employee_id=e.id AND a.status='ABSENT' AND a.attendance_date BETWEEN $2 AND $3), ` + reporting.SmallestGroup + `
 FROM hr_employees e
 ` + jobAsOf("$3") + `
 WHERE e.company_id=$1 AND e.hire_date<=$3 AND (e.termination_date IS NULL OR e.termination_date>=$2)
@@ -246,15 +259,19 @@ type HeadcountRow struct {
 	Count          int64
 }
 
-// HeadcountReport is the headcount as of a date.
+// HeadcountReport is the headcount as of a date. Total is of the whole company; Hidden says that groups of few people were
+// put together, or are not among the rows.
 type HeadcountReport struct {
-	AsOf  time.Time
-	Total int64
-	Rows  []HeadcountRow
+	AsOf   time.Time
+	Total  int64
+	Rows   []HeadcountRow
+	Hidden bool
 }
 
 // Headcount counts employees employed and ACTIVE on asOf, grouped by their
-// as-of department and employment type.
+// as-of department and employment type. Few people are never shown by
+// themselves, by the rule and setting of the report builder, which shows the
+// same figures to the same people.
 func (s *Service) Headcount(ctx context.Context, companyID int64, asOf time.Time) (HeadcountReport, error) {
 	if companyID <= 0 {
 		return HeadcountReport{}, ErrCompanyRequired
@@ -269,16 +286,29 @@ func (s *Service) Headcount(ctx context.Context, companyID int64, asOf time.Time
 	}
 	defer rows.Close()
 	out := HeadcountReport{AsOf: asOf}
+	var all []HeadcountRow
+	var counts []int64
+	var least int64
 	for rows.Next() {
 		var r HeadcountRow
-		if err := rows.Scan(&r.DepartmentID, &r.Department, &r.EmploymentType, &r.Count); err != nil {
+		if err := rows.Scan(&r.DepartmentID, &r.Department, &r.EmploymentType, &r.Count, &least); err != nil {
 			return HeadcountReport{}, fmt.Errorf("headcount: %w", err)
 		}
 		out.Total += r.Count
-		out.Rows = append(out.Rows, r)
+		all, counts = append(all, r), append(counts, r.Count)
 	}
 	if err := rows.Err(); err != nil {
 		return HeadcountReport{}, fmt.Errorf("headcount: %w", err)
+	}
+	alone, together := s.alone(counts, least)
+	for i, r := range all {
+		if alone[i] {
+			out.Rows = append(out.Rows, r)
+		}
+	}
+	out.Hidden = len(out.Rows) < len(all)
+	if together > 0 {
+		out.Rows = append(out.Rows, HeadcountRow{Department: reporting.FewPeople, Count: together})
 	}
 	return out, nil
 }
@@ -369,7 +399,8 @@ type AbsenteeismReport struct {
 	AbsentDays    int64
 	ScheduledDays float64
 	Rate          float64
-	ByDepartment  []AbsenteeismRow
+	ByDepartment  []AbsenteeismRow // departments with few people are put together, as in HeadcountReport
+	Hidden        bool
 }
 
 // Absenteeism issues exactly three queries regardless of employee count: the
@@ -396,9 +427,10 @@ func (s *Service) Absenteeism(ctx context.Context, companyID int64, from, to tim
 		return AbsenteeismReport{}, fmt.Errorf("absenteeism employees: %w", err)
 	}
 	var employees []employee
+	var least int64
 	for rows.Next() {
 		var e employee
-		if err := rows.Scan(&e.id, &e.hire, &e.termination, &e.deptID, &e.dept, &e.absent); err != nil {
+		if err := rows.Scan(&e.id, &e.hire, &e.termination, &e.deptID, &e.dept, &e.absent, &least); err != nil {
 			rows.Close()
 			return AbsenteeismReport{}, fmt.Errorf("absenteeism employees: %w", err)
 		}
@@ -444,10 +476,25 @@ func (s *Service) Absenteeism(ctx context.Context, companyID int64, from, to tim
 		out.AbsentDays += e.absent
 		out.ScheduledDays += scheduled
 	}
-	for _, id := range order {
+	counts := make([]int64, len(order))
+	for i, id := range order {
+		counts[i] = byDept[id].Employees
+	}
+	alone, together := s.alone(counts, least)
+	few := AbsenteeismRow{Department: reporting.FewPeople}
+	for i, id := range order {
 		row := byDept[id]
+		if !alone[i] {
+			out.Hidden = true
+			few.Employees, few.AbsentDays, few.ScheduledDays = few.Employees+row.Employees, few.AbsentDays+row.AbsentDays, few.ScheduledDays+row.ScheduledDays
+			continue
+		}
 		row.Rate = AbsenteeismRate(row.AbsentDays, row.ScheduledDays)
 		out.ByDepartment = append(out.ByDepartment, *row)
+	}
+	if together > 0 {
+		few.Rate = AbsenteeismRate(few.AbsentDays, few.ScheduledDays)
+		out.ByDepartment = append(out.ByDepartment, few)
 	}
 	out.Rate = AbsenteeismRate(out.AbsentDays, out.ScheduledDays)
 	return out, nil
