@@ -3,7 +3,7 @@
 {{ define "content" }}
 {{ $d := .Data }}
 <div class="page-container">
-    <header class="page-header"><div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Kiriman dalam muatan, dengan pesanan yang dipenuhinya. / Shipments in loads, with the order that they belong to.</p></div></header>
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Kiriman dari muatan versi lama, dengan pesanan yang dipenuhinya. / Shipments of loads of earlier releases, with the order that they belong to.</p></div></header>
     <div class="page-content"><section class="card card-table">
         {{ template "partials/logistics/filter.html" (dict "Data" $d "Path" "/logistics/shipments" "Hint" "Nomor, kota, ekspedisi, atau pesanan / Number, city, carrier or order") }}
         <div class="table-wrap"><table class="table">

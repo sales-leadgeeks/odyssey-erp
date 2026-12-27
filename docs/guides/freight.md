@@ -26,7 +26,7 @@ Choose the supplier of each [carrier](logistics.md#carriers), or nobody can ente
 | | |
 | --- | --- |
 | Where the amount comes from | The bill of a carrier; a [rate card](#rate-cards) with a weight and a volume; or a trip with an own vehicle, whose costs are taken, each into one charge only |
-| What it is for | A purchase order (all goods that arrive for it), receipts, transfer orders, or a shipment for one of these. Or it is an expense, such as freight to a customer |
+| What it is for | A purchase order (all goods that arrive for it), receipts, transfer orders, a shipment for one of these, or a [load](distribution.md#what-a-carrier-asks-for-a-load) of transfer orders. Or it is an expense, such as freight to a customer |
 | How it is divided | By value, by quantity, or by weight. For the weight, each product needs one on its page |
 
 | Step | Permission | What happens |

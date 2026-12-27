@@ -254,6 +254,8 @@ func (f *txInventory) AuditReduce(_ context.Context, items []InventoryItem) {
 	f.r.log = append(f.r.log, "audit-reduce")
 	f.audited = append(f.audited, items...)
 }
+func (*txInventory) StillFreeTx(context.Context, pgx.Tx, int64, []InventoryItem) error { return nil }
+
 func (f *txInventory) AuditRestock(_ context.Context, items []InventoryItem) {
 	f.r.log = append(f.r.log, "audit-restock")
 	f.audited = append(f.audited, items...)

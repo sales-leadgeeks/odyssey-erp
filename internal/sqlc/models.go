@@ -2125,6 +2125,18 @@ type DeliveryOrderLine struct {
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
+// coordinates of customers and warehouses, for the order of the stops of a load
+type DeliveryPlace struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	CustomerID  pgtype.Int8        `json:"customer_id"`
+	WarehouseID pgtype.Int8        `json:"warehouse_id"`
+	Latitude    pgtype.Numeric     `json:"latitude"`
+	Longitude   pgtype.Numeric     `json:"longitude"`
+	UpdatedBy   int64              `json:"updated_by"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
 type DeliveryRoute struct {
 	ID                       int64              `json:"id"`
 	CompanyID                int64              `json:"company_id"`
@@ -3634,6 +3646,24 @@ type Load struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	CreatedBy              int64              `json:"created_by"`
+	TrackingNumber         string             `json:"tracking_number"`
+	Reason                 string             `json:"reason"`
+	RouteBasis             string             `json:"route_basis"`
+}
+
+type LoadDocument struct {
+	ID              int64       `json:"id"`
+	CompanyID       int64       `json:"company_id"`
+	LoadID          int64       `json:"load_id"`
+	DeliveryOrderID pgtype.Int8 `json:"delivery_order_id"`
+	TransferOrderID pgtype.Int8 `json:"transfer_order_id"`
+	// documents for one place have the same number
+	Stop int32 `json:"stop"`
+	// false once the load was cancelled or the goods came back: another load may take the document
+	Active    bool               `json:"active"`
+	FailedAt  pgtype.Timestamptz `json:"failed_at"`
+	Reason    string             `json:"reason"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type LoadItem struct {
@@ -4933,9 +4963,10 @@ type PlanningRule struct {
 	VehicleTypeRequired  pgtype.Text        `json:"vehicle_type_required"`
 	CustomRuleExpression pgtype.Text        `json:"custom_rule_expression"`
 	Priority             pgtype.Int4        `json:"priority"`
-	IsActive             pgtype.Bool        `json:"is_active"`
+	IsActive             bool               `json:"is_active"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	CreatedBy            int64              `json:"created_by"`
+	Effect               string             `json:"effect"`
 }
 
 type PmSchedule struct {
@@ -5283,6 +5314,7 @@ type Product struct {
 	TrackBatch          bool           `json:"track_batch"`
 	TrackSerial         bool           `json:"track_serial"`
 	WeightKg            pgtype.Numeric `json:"weight_kg"`
+	VolumeCbm           pgtype.Numeric `json:"volume_cbm"`
 }
 
 type Project struct {
@@ -6584,6 +6616,7 @@ type TransferOrderLine struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	QuantityLost      pgtype.Numeric     `json:"quantity_lost"`
 	UnitCost          pgtype.Numeric     `json:"unit_cost"`
+	QuantityBack      pgtype.Numeric     `json:"quantity_back"`
 }
 
 type TreasuryPaymentBatch struct {
@@ -6839,6 +6872,31 @@ type VGoodsInTransit struct {
 	ProductID          int64          `json:"product_id"`
 	Qty                int32          `json:"qty"`
 	Value              pgtype.Numeric `json:"value"`
+}
+
+type VLoad struct {
+	ID        int64              `json:"id"`
+	CompanyID int64              `json:"company_id"`
+	Documents int32              `json:"documents"`
+	Open      int32              `json:"open"`
+	Failed    int32              `json:"failed"`
+	State     interface{}        `json:"state"`
+	ArrivedAt pgtype.Timestamptz `json:"arrived_at"`
+}
+
+type VLoadDocument struct {
+	ID         int64              `json:"id"`
+	CompanyID  int64              `json:"company_id"`
+	LoadID     int64              `json:"load_id"`
+	Stop       int32              `json:"stop"`
+	Active     bool               `json:"active"`
+	FailedAt   pgtype.Timestamptz `json:"failed_at"`
+	Reason     string             `json:"reason"`
+	Kind       string             `json:"kind"`
+	DocumentID pgtype.Int8        `json:"document_id"`
+	Number     string             `json:"number"`
+	State      string             `json:"state"`
+	ArrivedAt  pgtype.Timestamptz `json:"arrived_at"`
 }
 
 // Shows all sales and delivery permission assignments by role for easy verification

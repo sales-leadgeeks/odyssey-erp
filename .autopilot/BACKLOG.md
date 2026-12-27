@@ -43,6 +43,8 @@ title and module only. Rediscover the detail from the code; fix them early.
 | F-88 | Low, from the review of ebefdd2: when a person chooses rows for a payment, linked rows should come first and their amount stand in the list, with a warning when a row in another currency is far from the rate of the day; a payment linked to an entry on a transit account counts twice in the comparison; transfers between own accounts are offered as entries by hand; the link of an entry stays when the opposite entry is made (the guide should say: undo it then) | todo |
 | F-89 | Low, from the review of 7fb06f2, older than it: work in progress drifts when a workplace warehouse holds goods of its own at another cost: 10@500 there and 10@1000 issued to it make an average of 750, so that the account says 10000 for goods worth 7500, and the stock account is 2500 too low; both together are right | todo |
 | F-92 | Low, from the review of a9241ae: when a payment to a supplier is dated before its invoice and tax was withheld from it, `unused_money` counts only the cash until the day of the invoice, while the journal of the payment has the tax already: the revaluation differs from the control account by whole rupiah on 116 of 576 days tried | todo |
+| F-90 | Low, from the review of 34ca8a8: a return that an earlier release confirmed and somebody cancels after the upgrade goes to the account of its sale, although the earlier release had taken it out of cost of sales: 160 stays in the wrong one of two expense accounts. For `RETURN_DELIVERY` with `Qty<0`, take the account from the journal of the return first | todo |
+| F-91 | Low, for the owner: `delivery_routes`, `route_stops` and `planning_horizons` are read by nothing since DI-2; drop them in a later release | todo |
 | S-52 | Low, from the last review of iteration 5: money that is recorded for a day before that of its invoice is off by the exchange difference in between, as that is booked on the day of the payment; `SetWithholding` from one type with the invoice to another, a provider refund dated before a move, and a reversal over three months take the ledger's months in the wrong order (the loser of a deadlock tries again); naming a lot that was counted after the sale corrects it twice | done |
 | S-06 | `[S]` Banking and accounting route permissions (`internal/app`, `internal/finance/banking`) | done 764728e, 625fa0a |
 | S-07 | `[S]` Treasury per-duty permissions (`internal/app`) | done 764728e, 625fa0a |
@@ -324,7 +326,7 @@ From three inventories of 2026-12-26 (code at `e6d5d7b`). Sizes: S, M, L. "Page"
 | Id | Title | Needs | Status |
 |---|---|---|---|
 | DI-1 (M) | Transfer orders post stock and ledger: dispatch into transit, receipt in parts, difference, cancel | D-14 | done (migration 000235) |
-| DI-2 (L) | Pages for planning, loads, routes, dispatch, transfers; a load knows its delivery orders and transfers; a load to an own warehouse arrives; goods of a sale are cost of sales, not a loss; cancel | DI-1, PL-1 | built (`local/distribution`, 000260 to 000262), in review |
+| DI-2 (L) | Pages for planning, loads, routes, dispatch, transfers; a load knows its delivery orders and transfers; a load to an own warehouse arrives; goods of a sale are cost of sales, not a loss; cancel | DI-1, PL-1 | done (this merge, two reviews; 000260 to 000262, `cmd/odyssey/loads_integration_test.go`). Rights per branch for loads as for transfer orders: whoever holds the right acts for every warehouse of the company |
 
 ### Documents, maintenance, quality, production
 | Id | Title | Needs | Status |

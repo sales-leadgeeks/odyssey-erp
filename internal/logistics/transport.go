@@ -148,7 +148,7 @@ type Carrier struct {
 
 const carriers = `SELECT c.id,c.carrier_code,c.carrier_name,c.status,COALESCE(c.supplier_id,0),COALESCE(s.name,''),COALESCE(c.contact_name,''),COALESCE(c.contact_email,''),COALESCE(c.contact_phone,''),COALESCE(c.insurance_provider,''),COALESCE(c.insurance_policy_number,''),
 		c.insurance_expires_at,COALESCE(c.insurance_expires_at::date<CURRENT_DATE,FALSE),
-		((SELECT COUNT(*) FROM loads l WHERE l.carrier_id=c.id AND l.status IN ('DISPATCHED','IN_TRANSIT'))+(SELECT COUNT(*) FROM transfer_orders t WHERE t.carrier_id=c.id AND t.status='IN_TRANSIT'))::int
+		((SELECT COUNT(*) FROM loads l JOIN v_loads v ON v.id=l.id WHERE l.carrier_id=c.id AND v.state IN ('DISPATCHED','IN_TRANSIT'))+(SELECT COUNT(*) FROM transfer_orders t WHERE t.carrier_id=c.id AND t.status='IN_TRANSIT'))::int
 	FROM carriers c LEFT JOIN suppliers s ON s.id=c.supplier_id WHERE c.company_id=$1`
 
 // Carriers lists them by name.
@@ -172,7 +172,7 @@ type Job struct {
 // CarrierJobs lists the latest loads and transfers of a carrier.
 func (s *Transport) CarrierJobs(ctx context.Context, company, id int64) ([]Job, error) {
 	return many[Job](ctx, s.pool, `SELECT * FROM (
-			SELECT 'LOAD' AS kind,l.load_number,l.status,l.id,w.name,COALESCE(d.name,l.destination_city,''),COALESCE(l.actual_dispatch_at::date,l.planned_pickup_date) AS day FROM loads l JOIN warehouses w ON w.id=l.origin_warehouse_id LEFT JOIN warehouses d ON d.id=l.destination_warehouse_id WHERE l.company_id=$1 AND l.carrier_id=$2
+			SELECT 'LOAD' AS kind,l.load_number,v.state,l.id,w.name,COALESCE(d.name,l.destination_city,''),COALESCE(l.actual_dispatch_at::date,l.planned_pickup_date) AS day FROM loads l JOIN v_loads v ON v.id=l.id JOIN warehouses w ON w.id=l.origin_warehouse_id LEFT JOIN warehouses d ON d.id=l.destination_warehouse_id WHERE l.company_id=$1 AND l.carrier_id=$2
 			UNION ALL SELECT 'TRANSFER',t.transfer_number,t.status,t.id,w.name,d.name,COALESCE(t.actual_dispatch_at::date,t.planned_dispatch_date) FROM transfer_orders t JOIN warehouses w ON w.id=t.from_warehouse_id JOIN warehouses d ON d.id=t.to_warehouse_id WHERE t.company_id=$1 AND t.carrier_id=$2) jobs
 		ORDER BY day DESC NULLS FIRST,id DESC LIMIT 20`, company, id)
 }
@@ -458,6 +458,13 @@ func (s *Transport) Shipments(ctx context.Context, company int64, f Filter) ([]S
 // Shipment returns one of them.
 func (s *Transport) Shipment(ctx context.Context, company, id int64) (ShipmentRow, error) {
 	return one[ShipmentRow](ctx, s.pool, shipments+` AND x.id=$2`, company, id)
+}
+
+// EndShipments ends the shipments of a load of an earlier release: they have arrived, or they never left.
+func (s *Transport) EndShipments(ctx context.Context, tx pgx.Tx, by Actor, load int64, arrived bool) error {
+	_, err := tx.Exec(ctx, `UPDATE shipments SET status=CASE WHEN $3::boolean THEN 'DELIVERED' ELSE 'CANCELLED' END,actual_delivery_at=CASE WHEN $3 THEN COALESCE(actual_delivery_at,NOW()) END,updated_at=NOW()
+		WHERE company_id=$1 AND status NOT IN ('DELIVERED','CANCELLED') AND id IN (SELECT i.shipment_id FROM load_items i WHERE i.company_id=$1 AND i.load_id=$2)`, by.CompanyID, load, arrived)
+	return err
 }
 
 // Orders that a shipment can belong to, by the word before their number in the form.

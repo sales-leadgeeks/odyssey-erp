@@ -223,6 +223,54 @@ func TestTheLastPartTakesWhatIsLeft(t *testing.T) {
 	require.Equal(t, "RECEIVED 3", f.text(`SELECT status||' '||receipts FROM transfer_orders WHERE id=$1`, transfer))
 }
 
+// back sends the form for goods that arrive, with the button for goods that come back.
+func (f *transferSuite) back(transfer int64, reason string, quantities ...string) string {
+	f.t.Helper()
+	form, found := formTo(f.t, f.people["receiver"].do(http.MethodGet, transferPath(transfer), nil, nil).Body.String(), transferPath(transfer)+"/receive")
+	require.True(f.t, found)
+	form["reason"] = []string{reason}
+	if len(quantities) > 0 {
+		form["quantity"] = quantities
+	}
+	_, said := f.people["receiver"].tell(transferPath(transfer)+"/back", form)
+	return messages(said)
+}
+
+// TestGoodsOfATransferComeBack: they are in the warehouse again that they left, at their cost and with their lots, and the
+// ledger is as if that part had never been sent.
+func TestGoodsOfATransferComeBack(t *testing.T) {
+	f := newTransferSuite(t)
+	f.arrive(f.from, f.milk, "SOON", 3, 4, 10)
+	f.arrive(f.from, f.milk, "LATE", 90, 6, 10)
+	f.arrive(f.from, f.bolts, "", 0, 3, 3.3333)
+	transfer := f.approved("MILK", "7")
+	f.step("sender", transfer, "dispatch", nil)
+	require.Equal(t, "3@10 LATE 3 90", f.here(f.from, f.milk))
+	f.step("receiver", transfer, "receive", url.Values{"quantity": {"2"}})
+	require.Contains(t, f.back(transfer, " ", "3"), "Give a reason")
+	require.Contains(t, f.back(transfer, "nobody was there", "6"), "at most 5 are still on the way")
+	require.Contains(t, f.back(transfer, "nobody was there", "3"), "The goods are in the warehouse again")
+	require.Equal(t, "IN_TRANSIT 6@10", f.status(transfer)+" "+strings.Fields(f.here(f.from, f.milk))[0])
+	require.Equal(t, "90 20 0", f.ledger())
+	f.agrees()
+	require.Contains(t, f.back(transfer, "nobody was there", "2"), "The goods are in the warehouse again")
+	require.Equal(t, "RECEIVED 8@10", f.status(transfer)+" "+strings.Fields(f.here(f.from, f.milk))[0], "some of it has arrived")
+	f.agrees()
+	page := f.people["viewer"].do(http.MethodGet, transferPath(transfer), nil, nil).Body.String()
+	require.Contains(t, page, "Back where they left")
+	require.Contains(t, page, "nobody was there")
+
+	// When nothing got there, nothing was transferred.
+	before := f.here(f.from, f.bolts) + " " + f.ledger()
+	all := f.approved("BOLT", "3")
+	f.step("sender", all, "dispatch", nil)
+	f.back(all, "the road was closed")
+	require.Equal(t, "CANCELLED", f.status(all))
+	require.Equal(t, before, f.here(f.from, f.bolts)+" "+f.ledger())
+	f.agrees()
+	require.Contains(t, f.people["viewer"].do(http.MethodGet, transferPath(all), nil, nil).Body.String(), "Came back")
+}
+
 // TestEveryStepOfATransferHasItsOwnRight, nobody approves what they wrote, and nobody of another company finds it.
 func TestEveryStepOfATransferHasItsOwnRight(t *testing.T) {
 	f := newTransferSuite(t)
@@ -237,7 +285,7 @@ func TestEveryStepOfATransferHasItsOwnRight(t *testing.T) {
 		who, path string
 	}{
 		{"creator", transferPath(written) + "/edit"}, {"approver", transferPath(written) + "/approve"}, {"creator", transferPath(ready) + "/cancel"}, {"sender", transferPath(ready) + "/dispatch"},
-		{"receiver", transferPath(sent) + "/receive"}, {"closer", transferPath(sent) + "/close"}, {"creator", "/distribution/transfers"},
+		{"receiver", transferPath(sent) + "/receive"}, {"receiver", transferPath(sent) + "/back"}, {"closer", transferPath(sent) + "/close"}, {"creator", "/distribution/transfers"},
 	} {
 		for who, c := range f.people {
 			if who == step.who || who == "approver" && strings.HasSuffix(step.path, "/cancel") {
@@ -424,6 +472,16 @@ func TestNamedPiecesArriveWithTheirTransfer(t *testing.T) {
 	f.step("receiver", transfer, "receive", url.Values{"quantity": {"1"}})
 	require.Equal(t, "S1 away, S2 here, S3 away", pieces(), "nobody knows yet which one it is")
 	f.step("receiver", transfer, "receive", nil)
+	require.Equal(t, "S1 there, S2 here, S3 there", pieces())
+
+	// One that nobody took comes back as itself.
+	again := f.approved("BOLT", "1")
+	f.step("sender", again, "dispatch", nil)
+	form["movement_id"], form["serial_id"] = []string{f.text(`SELECT MAX(id)::text FROM inventory_tx WHERE company_id=$1 AND ref_module='TRANSFER_ORDER'`, f.company)}, []string{f.text(`SELECT id::text FROM inventory_serials WHERE product_id=$1 AND serial_number='S2'`, f.bolts)}
+	_, page = keeper.tell("/inventory/lots/serials", form)
+	require.Contains(t, page, "were saved")
+	require.Equal(t, "S1 there, S2 away, S3 there", pieces())
+	f.back(again, "nobody was there")
 	require.Equal(t, "S1 there, S2 here, S3 there", pieces())
 }
 
