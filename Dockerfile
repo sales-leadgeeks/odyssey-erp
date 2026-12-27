@@ -1,5 +1,6 @@
 # Build stage
-FROM golang:1.25.0-alpine AS builder
+# The version of go.mod, so that a security release of Go is one change.
+FROM golang:1.27.5-alpine AS builder
 
 WORKDIR /app
 

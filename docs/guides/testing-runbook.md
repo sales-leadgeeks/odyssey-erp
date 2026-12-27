@@ -22,6 +22,15 @@ beside the relevant module or release guide.
 For manual login and TOTP checks against a local instance, follow
 [Testing Authentication & Security Flows Locally](testing_auth_flow.md).
 
+## Known vulnerabilities
+
+`make vuln-check` compares what the programs call with the Go vulnerability database, and CI does so in a job of its own. That
+job can fail without a change of the code, when something new becomes known: update the module that it names, or the version of
+Go in `go.mod`, which the image, CI and the deployments follow (the first line of the `Dockerfile` names it as well). On a
+machine that cannot reach `vuln.go.dev`, name a copy of the database: `make vuln-check VULN_DB=file:///path/to/db`.
+
+`pgx` stays at the newest version that `pgxmock` can stand in for.
+
 ## Coverage maintenance
 
 Use focused coverage runs when changing a high-risk module. The following

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	pgxmock "github.com/pashagolub/pgxmock/v4"
+	pgxmock "github.com/pashagolub/pgxmock/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/hr/employees"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"

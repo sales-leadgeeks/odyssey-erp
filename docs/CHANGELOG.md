@@ -14,6 +14,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   administrator role is granted them by migration `000147`; give other roles the
   ones they need (see the [RBAC reference](reference/rbac.md)). Accountants in
   particular need `finance.gl.view` or `finance.gl.edit` for `/accounting`.
+- The application is built with Go 1.27.5, which `go.mod` names; build servers need that version or a newer one. `make vuln-check`
+  compares what the programs call with the database of known vulnerabilities: 14 were found and are gone.
 - **If the target `seed-production` of the Makefile was ever run, as earlier versions of the deployment guide said**, the installation has the
   accounts `admin@odyssey.local`, `manager@odyssey.local` and `accountant@odyssey.local` with passwords that everybody can read.
   Outside of development, tests and staging these passwords open nothing any more. Whoever works with such an account gets a new
