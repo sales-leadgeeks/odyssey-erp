@@ -306,6 +306,7 @@ func TestSomebodyLinksAPaymentToItsRows(t *testing.T) {
 		opening("95000", "somebody has seen that, and says it again")
 	})
 	eachForecast(t, "a bill in another currency", func(t *testing.T, w *forecastSuite, opening func(string, string)) {
+		defer w.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='XTS'`) // all companies share the rates
 		w.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source,fetched_at) VALUES('IDR','XTS',CURRENT_DATE,100,'MANUAL',NOW()) ON CONFLICT DO NOTHING`)
 		key := w.supplied("10", -2)
 		w.exec(`UPDATE ap_payments SET currency='XTS' WHERE company_id=$1`, w.company)

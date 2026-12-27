@@ -57,9 +57,10 @@ func TestPaymentsNameTheirBankAccount(t *testing.T) {
 			require.EqualValues(t, 300000*sign, m.balance(ledger))
 			require.EqualValues(t, 0, m.balance(m.ledger["CASH"]))
 
-			// The schema can take a step back and come forward again.
-			for _, step := range []string{"down", "up"} {
-				migration, err := os.ReadFile("../../migrations/000233_payment_bank_accounts." + step + ".sql")
+			// The schema can take a step back and come forward again, with the one after it that changes the same constraint: the
+			// suites that follow use this database.
+			for _, step := range []string{"000282_revalued_cents.down", "000233_payment_bank_accounts.down", "000233_payment_bank_accounts.up", "000282_revalued_cents.up"} {
+				migration, err := os.ReadFile("../../migrations/" + step + ".sql")
 				require.NoError(t, err)
 				m.exec(string(migration))
 			}
