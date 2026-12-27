@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -162,12 +163,22 @@ func (m *moneyAround) revaluedOn() {
 
 // TestTheLedgerIsWhatTheRatesSay: random documents before and after the end of a month, paid, credited and reversed on
 // any day. On the last day receivables and payables are worth what the rate says, and on the next day what they were.
+// What happens depends on the day as well, as so many days have passed since the month: several rounds, so that a cent
+// does not wait for a certain day.
 func TestTheLedgerIsWhatTheRatesSay(t *testing.T) {
+	kinds := map[string]bool{}
+	for seed := range int64(10) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) { theLedgerIsWhatTheRatesSay(t, seed, kinds) })
+	}
+	require.Len(t, kinds, 4, "invoices and unused money, of customers and of suppliers")
+}
+
+func theLedgerIsWhatTheRatesSay(t *testing.T, seed int64, kinds map[string]bool) {
 	m := newMoneyAround(t, "ar", "USD")
 	m.revaluedOn()
 	month, end := m.lastMonth()
 	defer m.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
-	random := rand.New(rand.NewSource(8))
+	random := rand.New(rand.NewSource(seed))
 	m.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
 	since := int(shared.BusinessToday().Sub(end).Hours() / 24)
 	for back := range since + 25 {
@@ -228,7 +239,9 @@ func TestTheLedgerIsWhatTheRatesSay(t *testing.T) {
 	require.Equal(t, control(end), lines("value"))
 	require.NotEqual(t, before, control(end))
 	require.Equal(t, after, control(next))
-	require.Equal(t, "4", m.text(`SELECT COUNT(DISTINCT kind)::text FROM fx_revaluation_lines l JOIN fx_revaluation_runs r ON r.id=l.run_id WHERE r.company_id=$1`, m.company), "of every kind")
+	for _, kind := range strings.Split(m.text(`SELECT STRING_AGG(DISTINCT kind,' ') FROM fx_revaluation_lines l JOIN fx_revaluation_runs r ON r.id=l.run_id WHERE r.company_id=$1`, m.company), " ") {
+		kinds[kind] = true
+	}
 
 	// Money that came before the day of its invoice is unused until then.
 	m.side = "ar"
