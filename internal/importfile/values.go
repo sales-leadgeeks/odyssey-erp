@@ -3,7 +3,6 @@ package importfile
 import (
 	"errors"
 	"fmt"
-	"math"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -156,10 +155,9 @@ func plainFormat(format string) bool {
 
 // tiny says whether a number is as good as zero. No spreadsheet stores one below 1e-308, and all the digits of 1e-1000000 take
 // minutes to write out.
-func tiny(value string) bool {
-	near, err := strconv.ParseFloat(value, 64)
-	return err == nil && math.Abs(near) < 1e-20
-}
+func tiny(value string) bool { return hundredsBelow.MatchString(value) }
+
+var hundredsBelow = regexp.MustCompile(`[eE]-0*[1-9][0-9]{2,}$`)
 
 // shortened writes a number as a cell without a format shows it, if that does not show all of it: 1.23457E+14.
 func shortened(value string) string {

@@ -354,7 +354,7 @@ func archive(t *testing.T, parts map[string][3]any) []byte {
 // everything is read once.
 func TestATinyNumberTakesNoTime(t *testing.T) {
 	begun := time.Now()
-	for value, want := range map[string]string{"1e-1000000": "0", "-1E-3000000": "0", "0": "0", "1e-3": "0.001", "0.30000000000000004": "0.3", "1e-19": "0.0000000000000000001"} {
+	for value, want := range map[string]string{"1e-1000000": "0", "-1E-3000000": "0", "0": "0", "1e-3": "0.001", "0.30000000000000004": "0.3", "1e-19": "0.0000000000000000001", "1e-0100": "0"} {
 		digits, sure := inDigits(value)
 		require.True(t, sure, value)
 		require.Equal(t, want, digits, value)
