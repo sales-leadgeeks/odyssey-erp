@@ -46,11 +46,14 @@ INSERT INTO freight_charges (
   origin_city, destination_city, service_level,
   weight_kg, volume_cbm, base_charge, weight_charge, volume_charge,
   surcharge_total, freight_total, currency, status, cost_center_id,
-  notes, created_by
+  notes, created_by, number, purpose
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+  next_document_number('freight_charges'::regclass, 'number', $1, 'FRC', $21::text, 5, ''),
+  -- What brings goods to customers is an expense.
+  CASE WHEN $2::bigint IS NULL AND $3::bigint IS NULL OR EXISTS (SELECT 1 FROM shipments s WHERE s.id = $2 AND s.company_id = $1 AND (s.po_id IS NOT NULL OR s.transfer_order_id IS NOT NULL)) THEN 'GOODS' ELSE 'EXPENSE' END
 )
-RETURNING id, company_id, shipment_id, load_id, carrier_id, rate_card_id, origin_city, destination_city, service_level, weight_kg, volume_cbm, base_charge, weight_charge, volume_charge, surcharge_total, freight_total, currency, status, invoice_number, invoice_date, gl_posting_id, cost_center_id, notes, created_by, created_at, updated_at
+RETURNING id, company_id, shipment_id, load_id, carrier_id, rate_card_id, origin_city, destination_city, service_level, weight_kg, volume_cbm, base_charge, weight_charge, volume_charge, surcharge_total, freight_total, currency, status, invoice_number, invoice_date, cost_center_id, notes, created_by, created_at, updated_at, number, source, purpose, basis, po_id, trip_id, tax_pct, reason, postings, posted_on, posted_by, base_amount, fx_rate, credit_account_id, cost_account_id, warehouse_id
 `
 
 type CreateFreightChargeParams struct {
@@ -74,6 +77,7 @@ type CreateFreightChargeParams struct {
 	CostCenterID    pgtype.Int8    `json:"cost_center_id"`
 	Notes           pgtype.Text    `json:"notes"`
 	CreatedBy       int64          `json:"created_by"`
+	Month           string         `json:"month"`
 }
 
 func (q *Queries) CreateFreightCharge(ctx context.Context, arg CreateFreightChargeParams) (FreightCharge, error) {
@@ -98,6 +102,7 @@ func (q *Queries) CreateFreightCharge(ctx context.Context, arg CreateFreightChar
 		arg.CostCenterID,
 		arg.Notes,
 		arg.CreatedBy,
+		arg.Month,
 	)
 	var i FreightCharge
 	err := row.Scan(
@@ -121,12 +126,27 @@ func (q *Queries) CreateFreightCharge(ctx context.Context, arg CreateFreightChar
 		&i.Status,
 		&i.InvoiceNumber,
 		&i.InvoiceDate,
-		&i.GlPostingID,
 		&i.CostCenterID,
 		&i.Notes,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Number,
+		&i.Source,
+		&i.Purpose,
+		&i.Basis,
+		&i.PoID,
+		&i.TripID,
+		&i.TaxPct,
+		&i.Reason,
+		&i.Postings,
+		&i.PostedOn,
+		&i.PostedBy,
+		&i.BaseAmount,
+		&i.FxRate,
+		&i.CreditAccountID,
+		&i.CostAccountID,
+		&i.WarehouseID,
 	)
 	return i, err
 }
@@ -194,85 +214,16 @@ func (q *Queries) CreateFreightCostCenter(ctx context.Context, arg CreateFreight
 	return i, err
 }
 
-const createLandedCost = `-- name: CreateLandedCost :one
-INSERT INTO landed_costs (
-  company_id, shipment_id, load_id, freight_charge_id, po_id,
-  product_cost, freight_cost, duty_cost, tax_cost, insurance_cost, other_cost,
-  total_landed_cost, cost_per_unit, currency, allocation_method
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-RETURNING id, company_id, shipment_id, load_id, freight_charge_id, po_id, product_cost, freight_cost, duty_cost, tax_cost, insurance_cost, other_cost, total_landed_cost, cost_per_unit, currency, allocation_method, created_at, updated_at
-`
-
-type CreateLandedCostParams struct {
-	CompanyID        int64          `json:"company_id"`
-	ShipmentID       int64          `json:"shipment_id"`
-	LoadID           pgtype.Int8    `json:"load_id"`
-	FreightChargeID  int64          `json:"freight_charge_id"`
-	PoID             pgtype.Int8    `json:"po_id"`
-	ProductCost      pgtype.Numeric `json:"product_cost"`
-	FreightCost      pgtype.Numeric `json:"freight_cost"`
-	DutyCost         pgtype.Numeric `json:"duty_cost"`
-	TaxCost          pgtype.Numeric `json:"tax_cost"`
-	InsuranceCost    pgtype.Numeric `json:"insurance_cost"`
-	OtherCost        pgtype.Numeric `json:"other_cost"`
-	TotalLandedCost  pgtype.Numeric `json:"total_landed_cost"`
-	CostPerUnit      pgtype.Numeric `json:"cost_per_unit"`
-	Currency         string         `json:"currency"`
-	AllocationMethod string         `json:"allocation_method"`
-}
-
-func (q *Queries) CreateLandedCost(ctx context.Context, arg CreateLandedCostParams) (LandedCost, error) {
-	row := q.db.QueryRow(ctx, createLandedCost,
-		arg.CompanyID,
-		arg.ShipmentID,
-		arg.LoadID,
-		arg.FreightChargeID,
-		arg.PoID,
-		arg.ProductCost,
-		arg.FreightCost,
-		arg.DutyCost,
-		arg.TaxCost,
-		arg.InsuranceCost,
-		arg.OtherCost,
-		arg.TotalLandedCost,
-		arg.CostPerUnit,
-		arg.Currency,
-		arg.AllocationMethod,
-	)
-	var i LandedCost
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.ShipmentID,
-		&i.LoadID,
-		&i.FreightChargeID,
-		&i.PoID,
-		&i.ProductCost,
-		&i.FreightCost,
-		&i.DutyCost,
-		&i.TaxCost,
-		&i.InsuranceCost,
-		&i.OtherCost,
-		&i.TotalLandedCost,
-		&i.CostPerUnit,
-		&i.Currency,
-		&i.AllocationMethod,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const createRateCard = `-- name: CreateRateCard :one
 INSERT INTO rate_cards (
   company_id, carrier_id, origin_city, origin_country,
   destination_city, destination_country, service_level,
   min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate,
-  currency, effective_date, expiration_date, is_active, created_by
+  currency, effective_date, expiration_date, is_active, created_by, minimum_charge
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
 )
-RETURNING id, company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate, currency, effective_date, expiration_date, is_active, created_by, created_at, updated_at
+RETURNING id, company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate, currency, effective_date, expiration_date, is_active, created_by, created_at, updated_at, minimum_charge
 `
 
 type CreateRateCardParams struct {
@@ -293,6 +244,7 @@ type CreateRateCardParams struct {
 	ExpirationDate     pgtype.Date    `json:"expiration_date"`
 	IsActive           bool           `json:"is_active"`
 	CreatedBy          int64          `json:"created_by"`
+	MinimumCharge      pgtype.Numeric `json:"minimum_charge"`
 }
 
 // Phase 6: Freight Finance SQL Queries
@@ -315,6 +267,7 @@ func (q *Queries) CreateRateCard(ctx context.Context, arg CreateRateCardParams) 
 		arg.ExpirationDate,
 		arg.IsActive,
 		arg.CreatedBy,
+		arg.MinimumCharge,
 	)
 	var i RateCard
 	err := row.Scan(
@@ -338,6 +291,7 @@ func (q *Queries) CreateRateCard(ctx context.Context, arg CreateRateCardParams) 
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MinimumCharge,
 	)
 	return i, err
 }
@@ -388,22 +342,6 @@ func (q *Queries) CreateRateSurcharge(ctx context.Context, arg CreateRateSurchar
 	return i, err
 }
 
-const deactivateRateCard = `-- name: DeactivateRateCard :exec
-UPDATE rate_cards
-SET is_active = FALSE, updated_at = NOW()
-WHERE id = $1 AND company_id = $2
-`
-
-type DeactivateRateCardParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
-}
-
-func (q *Queries) DeactivateRateCard(ctx context.Context, arg DeactivateRateCardParams) error {
-	_, err := q.db.Exec(ctx, deactivateRateCard, arg.ID, arg.CompanyID)
-	return err
-}
-
 const deleteRateSurcharge = `-- name: DeleteRateSurcharge :execrows
 DELETE FROM rate_surcharges WHERE company_id = $1 AND id = $2
 `
@@ -421,65 +359,8 @@ func (q *Queries) DeleteRateSurcharge(ctx context.Context, arg DeleteRateSurchar
 	return result.RowsAffected(), nil
 }
 
-const getApplicableRateCard = `-- name: GetApplicableRateCard :one
-SELECT id, company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate, currency, effective_date, expiration_date, is_active, created_by, created_at, updated_at FROM rate_cards
-WHERE company_id = $1
-  AND origin_city = $2
-  AND destination_city = $3
-  AND service_level = $4
-  AND is_active = TRUE
-  AND effective_date <= CURRENT_DATE
-  AND (expiration_date IS NULL OR expiration_date >= CURRENT_DATE)
-  AND ($5::NUMERIC IS NULL OR min_weight IS NULL OR min_weight <= $5)
-  AND ($5::NUMERIC IS NULL OR max_weight IS NULL OR max_weight >= $5)
-ORDER BY effective_date DESC
-LIMIT 1
-`
-
-type GetApplicableRateCardParams struct {
-	CompanyID       int64          `json:"company_id"`
-	OriginCity      string         `json:"origin_city"`
-	DestinationCity string         `json:"destination_city"`
-	ServiceLevel    string         `json:"service_level"`
-	Column5         pgtype.Numeric `json:"column_5"`
-}
-
-func (q *Queries) GetApplicableRateCard(ctx context.Context, arg GetApplicableRateCardParams) (RateCard, error) {
-	row := q.db.QueryRow(ctx, getApplicableRateCard,
-		arg.CompanyID,
-		arg.OriginCity,
-		arg.DestinationCity,
-		arg.ServiceLevel,
-		arg.Column5,
-	)
-	var i RateCard
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.CarrierID,
-		&i.OriginCity,
-		&i.OriginCountry,
-		&i.DestinationCity,
-		&i.DestinationCountry,
-		&i.ServiceLevel,
-		&i.MinWeight,
-		&i.MaxWeight,
-		&i.BaseRate,
-		&i.PerKgRate,
-		&i.PerCbmRate,
-		&i.Currency,
-		&i.EffectiveDate,
-		&i.ExpirationDate,
-		&i.IsActive,
-		&i.CreatedBy,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getFreightCharge = `-- name: GetFreightCharge :one
-SELECT id, company_id, shipment_id, load_id, carrier_id, rate_card_id, origin_city, destination_city, service_level, weight_kg, volume_cbm, base_charge, weight_charge, volume_charge, surcharge_total, freight_total, currency, status, invoice_number, invoice_date, gl_posting_id, cost_center_id, notes, created_by, created_at, updated_at FROM freight_charges
+SELECT id, company_id, shipment_id, load_id, carrier_id, rate_card_id, origin_city, destination_city, service_level, weight_kg, volume_cbm, base_charge, weight_charge, volume_charge, surcharge_total, freight_total, currency, status, invoice_number, invoice_date, cost_center_id, notes, created_by, created_at, updated_at, number, source, purpose, basis, po_id, trip_id, tax_pct, reason, postings, posted_on, posted_by, base_amount, fx_rate, credit_account_id, cost_account_id, warehouse_id FROM freight_charges
 WHERE id = $1 AND company_id = $2
 `
 
@@ -512,12 +393,27 @@ func (q *Queries) GetFreightCharge(ctx context.Context, arg GetFreightChargePara
 		&i.Status,
 		&i.InvoiceNumber,
 		&i.InvoiceDate,
-		&i.GlPostingID,
 		&i.CostCenterID,
 		&i.Notes,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Number,
+		&i.Source,
+		&i.Purpose,
+		&i.Basis,
+		&i.PoID,
+		&i.TripID,
+		&i.TaxPct,
+		&i.Reason,
+		&i.Postings,
+		&i.PostedOn,
+		&i.PostedBy,
+		&i.BaseAmount,
+		&i.FxRate,
+		&i.CreditAccountID,
+		&i.CostAccountID,
+		&i.WarehouseID,
 	)
 	return i, err
 }
@@ -616,82 +512,8 @@ func (q *Queries) GetFreightCostCenterByCode(ctx context.Context, arg GetFreight
 	return i, err
 }
 
-const getLandedCost = `-- name: GetLandedCost :one
-SELECT id, company_id, shipment_id, load_id, freight_charge_id, po_id, product_cost, freight_cost, duty_cost, tax_cost, insurance_cost, other_cost, total_landed_cost, cost_per_unit, currency, allocation_method, created_at, updated_at FROM landed_costs
-WHERE id = $1 AND company_id = $2
-`
-
-type GetLandedCostParams struct {
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
-}
-
-func (q *Queries) GetLandedCost(ctx context.Context, arg GetLandedCostParams) (LandedCost, error) {
-	row := q.db.QueryRow(ctx, getLandedCost, arg.ID, arg.CompanyID)
-	var i LandedCost
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.ShipmentID,
-		&i.LoadID,
-		&i.FreightChargeID,
-		&i.PoID,
-		&i.ProductCost,
-		&i.FreightCost,
-		&i.DutyCost,
-		&i.TaxCost,
-		&i.InsuranceCost,
-		&i.OtherCost,
-		&i.TotalLandedCost,
-		&i.CostPerUnit,
-		&i.Currency,
-		&i.AllocationMethod,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const getLandedCostByShipment = `-- name: GetLandedCostByShipment :one
-SELECT id, company_id, shipment_id, load_id, freight_charge_id, po_id, product_cost, freight_cost, duty_cost, tax_cost, insurance_cost, other_cost, total_landed_cost, cost_per_unit, currency, allocation_method, created_at, updated_at FROM landed_costs
-WHERE shipment_id = $1 AND company_id = $2
-ORDER BY created_at DESC
-LIMIT 1
-`
-
-type GetLandedCostByShipmentParams struct {
-	ShipmentID int64 `json:"shipment_id"`
-	CompanyID  int64 `json:"company_id"`
-}
-
-func (q *Queries) GetLandedCostByShipment(ctx context.Context, arg GetLandedCostByShipmentParams) (LandedCost, error) {
-	row := q.db.QueryRow(ctx, getLandedCostByShipment, arg.ShipmentID, arg.CompanyID)
-	var i LandedCost
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.ShipmentID,
-		&i.LoadID,
-		&i.FreightChargeID,
-		&i.PoID,
-		&i.ProductCost,
-		&i.FreightCost,
-		&i.DutyCost,
-		&i.TaxCost,
-		&i.InsuranceCost,
-		&i.OtherCost,
-		&i.TotalLandedCost,
-		&i.CostPerUnit,
-		&i.Currency,
-		&i.AllocationMethod,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getRateCard = `-- name: GetRateCard :one
-SELECT id, company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate, currency, effective_date, expiration_date, is_active, created_by, created_at, updated_at FROM rate_cards
+SELECT id, company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate, currency, effective_date, expiration_date, is_active, created_by, created_at, updated_at, minimum_charge FROM rate_cards
 WHERE id = $1 AND company_id = $2
 `
 
@@ -724,6 +546,7 @@ func (q *Queries) GetRateCard(ctx context.Context, arg GetRateCardParams) (RateC
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MinimumCharge,
 	)
 	return i, err
 }
@@ -770,7 +593,7 @@ func (q *Queries) ListFreightAuditLogs(ctx context.Context, arg ListFreightAudit
 }
 
 const listFreightCharges = `-- name: ListFreightCharges :many
-SELECT id, company_id, shipment_id, load_id, carrier_id, rate_card_id, origin_city, destination_city, service_level, weight_kg, volume_cbm, base_charge, weight_charge, volume_charge, surcharge_total, freight_total, currency, status, invoice_number, invoice_date, gl_posting_id, cost_center_id, notes, created_by, created_at, updated_at FROM freight_charges
+SELECT id, company_id, shipment_id, load_id, carrier_id, rate_card_id, origin_city, destination_city, service_level, weight_kg, volume_cbm, base_charge, weight_charge, volume_charge, surcharge_total, freight_total, currency, status, invoice_number, invoice_date, cost_center_id, notes, created_by, created_at, updated_at, number, source, purpose, basis, po_id, trip_id, tax_pct, reason, postings, posted_on, posted_by, base_amount, fx_rate, credit_account_id, cost_account_id, warehouse_id FROM freight_charges
 WHERE company_id = $1
   AND ($2::BIGINT = 0 OR shipment_id = $2)
   AND ($3::BIGINT = 0 OR load_id = $3)
@@ -840,12 +663,27 @@ func (q *Queries) ListFreightCharges(ctx context.Context, arg ListFreightCharges
 			&i.Status,
 			&i.InvoiceNumber,
 			&i.InvoiceDate,
-			&i.GlPostingID,
 			&i.CostCenterID,
 			&i.Notes,
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Number,
+			&i.Source,
+			&i.Purpose,
+			&i.Basis,
+			&i.PoID,
+			&i.TripID,
+			&i.TaxPct,
+			&i.Reason,
+			&i.Postings,
+			&i.PostedOn,
+			&i.PostedBy,
+			&i.BaseAmount,
+			&i.FxRate,
+			&i.CreditAccountID,
+			&i.CostAccountID,
+			&i.WarehouseID,
 		); err != nil {
 			return nil, err
 		}
@@ -913,88 +751,17 @@ func (q *Queries) ListFreightCostCenters(ctx context.Context, companyID int64) (
 	return items, nil
 }
 
-const listLandedCosts = `-- name: ListLandedCosts :many
-SELECT id, company_id, shipment_id, load_id, freight_charge_id, po_id, product_cost, freight_cost, duty_cost, tax_cost, insurance_cost, other_cost, total_landed_cost, cost_per_unit, currency, allocation_method, created_at, updated_at FROM landed_costs
-WHERE company_id = $1
-  AND ($2::BIGINT = 0 OR shipment_id = $2)
-  AND ($3::BIGINT = 0 OR load_id = $3)
-  AND ($4::BIGINT = 0 OR po_id = $4)
-  AND ($5::timestamptz IS NULL OR created_at >= $5)
-  AND ($6::timestamptz IS NULL OR created_at <= $6)
-ORDER BY created_at DESC, id DESC
-LIMIT $7 OFFSET $8
-`
-
-type ListLandedCostsParams struct {
-	CompanyID int64              `json:"company_id"`
-	Column2   int64              `json:"column_2"`
-	Column3   int64              `json:"column_3"`
-	Column4   int64              `json:"column_4"`
-	Column5   pgtype.Timestamptz `json:"column_5"`
-	Column6   pgtype.Timestamptz `json:"column_6"`
-	Limit     int32              `json:"limit"`
-	Offset    int32              `json:"offset"`
-}
-
-func (q *Queries) ListLandedCosts(ctx context.Context, arg ListLandedCostsParams) ([]LandedCost, error) {
-	rows, err := q.db.Query(ctx, listLandedCosts,
-		arg.CompanyID,
-		arg.Column2,
-		arg.Column3,
-		arg.Column4,
-		arg.Column5,
-		arg.Column6,
-		arg.Limit,
-		arg.Offset,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []LandedCost
-	for rows.Next() {
-		var i LandedCost
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.ShipmentID,
-			&i.LoadID,
-			&i.FreightChargeID,
-			&i.PoID,
-			&i.ProductCost,
-			&i.FreightCost,
-			&i.DutyCost,
-			&i.TaxCost,
-			&i.InsuranceCost,
-			&i.OtherCost,
-			&i.TotalLandedCost,
-			&i.CostPerUnit,
-			&i.Currency,
-			&i.AllocationMethod,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRateCards = `-- name: ListRateCards :many
-SELECT id, company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate, currency, effective_date, expiration_date, is_active, created_by, created_at, updated_at FROM rate_cards
+SELECT id, company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate, currency, effective_date, expiration_date, is_active, created_by, created_at, updated_at, minimum_charge FROM rate_cards
 WHERE company_id = $1
-  AND ($2::BIGINT = 0 OR carrier_id = $2)
+  AND ($2::BIGINT = 0 OR carrier_id = $2 OR carrier_id IS NULL)
   AND ($3::VARCHAR = '' OR origin_city = $3)
   AND ($4::VARCHAR = '' OR destination_city = $4)
   AND ($5::VARCHAR = '' OR service_level = $5)
   AND ($6::BOOLEAN IS FALSE OR is_active = TRUE)
   AND ($7::DATE IS NULL OR effective_date >= $7)
   AND ($8::DATE IS NULL OR effective_date <= $8)
-ORDER BY effective_date DESC, id DESC
+ORDER BY ($2 <> 0 AND carrier_id IS NULL), effective_date DESC, id DESC
 LIMIT $9 OFFSET $10
 `
 
@@ -1011,6 +778,7 @@ type ListRateCardsParams struct {
 	Offset    int32       `json:"offset"`
 }
 
+// One for a carrier comes with those for all of them, and before them on the same day.
 func (q *Queries) ListRateCards(ctx context.Context, arg ListRateCardsParams) ([]RateCard, error) {
 	rows, err := q.db.Query(ctx, listRateCards,
 		arg.CompanyID,
@@ -1052,6 +820,7 @@ func (q *Queries) ListRateCards(ctx context.Context, arg ListRateCardsParams) ([
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MinimumCharge,
 		); err != nil {
 			return nil, err
 		}
@@ -1105,87 +874,6 @@ func (q *Queries) ListRateSurcharges(ctx context.Context, arg ListRateSurcharges
 		return nil, err
 	}
 	return items, nil
-}
-
-const updateFreightCharge = `-- name: UpdateFreightCharge :one
-UPDATE freight_charges
-SET status = COALESCE($3, status),
-    invoice_number = COALESCE($4, invoice_number),
-    invoice_date = COALESCE($5, invoice_date),
-    gl_posting_id = COALESCE($6, gl_posting_id),
-    notes = COALESCE($7, notes),
-    updated_at = NOW()
-WHERE id = $1 AND company_id = $2
-RETURNING id, company_id, shipment_id, load_id, carrier_id, rate_card_id, origin_city, destination_city, service_level, weight_kg, volume_cbm, base_charge, weight_charge, volume_charge, surcharge_total, freight_total, currency, status, invoice_number, invoice_date, gl_posting_id, cost_center_id, notes, created_by, created_at, updated_at
-`
-
-type UpdateFreightChargeParams struct {
-	ID            int64       `json:"id"`
-	CompanyID     int64       `json:"company_id"`
-	Status        string      `json:"status"`
-	InvoiceNumber pgtype.Text `json:"invoice_number"`
-	InvoiceDate   pgtype.Date `json:"invoice_date"`
-	GlPostingID   pgtype.Int8 `json:"gl_posting_id"`
-	Notes         pgtype.Text `json:"notes"`
-}
-
-func (q *Queries) UpdateFreightCharge(ctx context.Context, arg UpdateFreightChargeParams) (FreightCharge, error) {
-	row := q.db.QueryRow(ctx, updateFreightCharge,
-		arg.ID,
-		arg.CompanyID,
-		arg.Status,
-		arg.InvoiceNumber,
-		arg.InvoiceDate,
-		arg.GlPostingID,
-		arg.Notes,
-	)
-	var i FreightCharge
-	err := row.Scan(
-		&i.ID,
-		&i.CompanyID,
-		&i.ShipmentID,
-		&i.LoadID,
-		&i.CarrierID,
-		&i.RateCardID,
-		&i.OriginCity,
-		&i.DestinationCity,
-		&i.ServiceLevel,
-		&i.WeightKg,
-		&i.VolumeCbm,
-		&i.BaseCharge,
-		&i.WeightCharge,
-		&i.VolumeCharge,
-		&i.SurchargeTotal,
-		&i.FreightTotal,
-		&i.Currency,
-		&i.Status,
-		&i.InvoiceNumber,
-		&i.InvoiceDate,
-		&i.GlPostingID,
-		&i.CostCenterID,
-		&i.Notes,
-		&i.CreatedBy,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const updateFreightChargeStatus = `-- name: UpdateFreightChargeStatus :exec
-UPDATE freight_charges
-SET status = $3, updated_at = NOW()
-WHERE id = $1 AND company_id = $2
-`
-
-type UpdateFreightChargeStatusParams struct {
-	ID        int64  `json:"id"`
-	CompanyID int64  `json:"company_id"`
-	Status    string `json:"status"`
-}
-
-func (q *Queries) UpdateFreightChargeStatus(ctx context.Context, arg UpdateFreightChargeStatusParams) error {
-	_, err := q.db.Exec(ctx, updateFreightChargeStatus, arg.ID, arg.CompanyID, arg.Status)
-	return err
 }
 
 const updateFreightCostCenter = `-- name: UpdateFreightCostCenter :one
@@ -1266,7 +954,7 @@ SET base_rate = COALESCE($3, base_rate),
     is_active = COALESCE($7, is_active),
     updated_at = NOW()
 WHERE id = $1 AND company_id = $2
-RETURNING id, company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate, currency, effective_date, expiration_date, is_active, created_by, created_at, updated_at
+RETURNING id, company_id, carrier_id, origin_city, origin_country, destination_city, destination_country, service_level, min_weight, max_weight, base_rate, per_kg_rate, per_cbm_rate, currency, effective_date, expiration_date, is_active, created_by, created_at, updated_at, minimum_charge
 `
 
 type UpdateRateCardParams struct {
@@ -1311,6 +999,25 @@ func (q *Queries) UpdateRateCard(ctx context.Context, arg UpdateRateCardParams) 
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MinimumCharge,
 	)
 	return i, err
+}
+
+const useRateCard = `-- name: UseRateCard :execrows
+UPDATE rate_cards SET is_active = $1, updated_at = NOW() WHERE id = $2 AND company_id = $3
+`
+
+type UseRateCardParams struct {
+	Active    bool  `json:"active"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) UseRateCard(ctx context.Context, arg UseRateCardParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useRateCard, arg.Active, arg.ID, arg.CompanyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

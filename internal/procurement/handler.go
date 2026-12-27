@@ -33,6 +33,7 @@ type Handler struct {
 	choices     *choices.Service
 	documentsOf *Repository
 	details     bool
+	suppliers   func(chi.Router)
 }
 
 // SetForms gives the pages what they offer to choose from, and the documents they show.
@@ -42,6 +43,10 @@ func (h *Handler) SetForms(offered *choices.Service, repository *Repository) {
 
 // OfferOrderPages lets each order have a page of its own.
 func (h *Handler) OfferOrderPages() { h.details = true }
+
+// OfferSuppliers adds the pages of contracts, requests for quotation and scorecards (package sourcing) in place of what
+// v0.10-core answers to programs.
+func (h *Handler) OfferSuppliers(mount func(chi.Router)) { h.suppliers = mount }
 
 // receiptPage is where a goods receipt is shown: v0.10-core has only the list.
 func (h *Handler) receiptPage(id int64) string {
@@ -62,16 +67,6 @@ func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, c
 	return &Handler{logger: logger, service: service, templates: templates, csrf: csrf, sessions: sessions, rbac: rbac, documents: documents}
 }
 
-// SetSourcingService enables RFQ-to-award routes without changing the
-// established handler constructor used by existing callers and tests.
-func (h *Handler) SetSourcingService(service *SourcingService) { h.sourcing = service }
-
-// SetContractService enables supplier contract routes.
-func (h *Handler) SetContractService(service *ContractService) { h.contracts = service }
-
-// SetScorecardService enables supplier scorecard routes.
-func (h *Handler) SetScorecardService(service *ScorecardService) { h.scorecards = service }
-
 // MountRoutes registers procurement routes.
 func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
@@ -79,13 +74,24 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.Get("/prs", h.showRequests)
 		r.Get("/pos", h.handleListPOs)
 		r.Get("/pos/new", h.newOrder)
-		r.Get("/grns", h.handleListGRNs)
-		r.Get("/grns/new", h.newReceipt)
-		r.Get("/grns/{id}", h.showGRN)
 		if h.details {
 			r.Get("/pos/{id}", h.showOrder)
 			r.Get("/returns", h.listReturns)
 			r.Get("/returns/{id}", h.showReturn)
+		}
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAny("procurement.view", shared.PermProcurementReceive))
+		r.Get("/grns", h.handleListGRNs)
+		r.Get("/grns/new", h.newReceipt)
+		r.Get("/grns/{id}", h.showGRN)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(h.rbac.RequireAll(h.receives()))
+		r.Post("/grns", h.createReceipt)
+		r.Post("/grns/{id}/post", h.postGRN)
+		if h.details {
+			r.Post("/grns/{id}/cancel", h.cancelReceipt)
 		}
 	})
 	r.Group(func(r chi.Router) {
@@ -100,8 +106,6 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			return h.service.ApprovePurchaseOrder(r.Context(), currentCompany(r), id, currentUser(r))
 		}))
 		r.Post("/pos/{id}/email", h.emailPO)
-		r.Post("/grns", h.createReceipt)
-		r.Post("/grns/{id}/post", h.postGRN)
 		if h.details {
 			r.Get("/pos/{id}/edit", h.editOrder)
 			r.Post("/pos/{id}/edit", h.saveOrder)
@@ -111,7 +115,6 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			r.Post("/pos/{id}/cancel", h.orderAction("Pesanan dibatalkan / The order was cancelled", func(r *http.Request, id int64) error {
 				return h.service.CancelPurchaseOrder(r.Context(), currentCompany(r), id)
 			}))
-			r.Post("/grns/{id}/cancel", h.cancelReceipt)
 			r.Get("/grns/{id}/return", h.newReturn)
 			r.Post("/grns/{id}/return", h.createReturn)
 			r.Post("/returns/{id}/confirm", h.returnAction("Barang keluar dari stok / The goods have left the stock", h.service.ConfirmGoodsReturnGRN))
@@ -121,65 +124,19 @@ func (h *Handler) MountRoutes(r chi.Router) {
 			}))
 		}
 	})
-	r.Group(func(r chi.Router) { // it is kept, for whoever awards later
-		r.Use(h.rbac.RequireAny(shared.PermProcurementRFQManage, shared.PermProcurementRFQAward))
-		r.Post("/rfqs/{id}/comparison", h.compareRFQ)
-	})
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAll(shared.PermProcurementRFQManage))
-		r.Post("/rfqs", h.createRFQ)
-		r.Post("/rfqs/{id}/issue", h.issueRFQ)
-		r.Post("/rfqs/{id}/close", h.closeRFQ)
-		r.Post("/rfq-bids", h.createBid)
-		r.Post("/rfq-bids/{id}/submit", h.submitBid)
-	})
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAll(shared.PermProcurementRFQAward))
-		r.Post("/rfq-awards", h.createAward)
-		r.Post("/rfq-awards/{id}/submit", h.submitAward)
-	})
+	if h.suppliers != nil {
+		h.suppliers(r)
+	} else {
+		h.mountForPrograms(r)
+	}
+}
 
-	// Phase 3: Supplier Contracts and Scorecards
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny(shared.PermProcurementContractView))
-		r.Get("/contracts", h.listContracts)
-		r.Get("/contracts/{id}", h.getContract)
-	})
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAll("procurement.contract.create"))
-		r.Post("/contracts", h.createContract)
-	})
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAll("procurement.contract.approve"))
-		r.Post("/contracts/{id}/approve", h.approveContract)
-		r.Post("/contracts/{id}/reject", h.rejectContract)
-		r.Post("/contracts/{id}/terminate", h.terminateContract)
-	})
-
-	// Supplier Scorecards
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("procurement.supplier_rating.view"))
-		r.Get("/scorecards/{id}", h.getScorecard)
-	})
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAll("procurement.supplier_rating.create"))
-		r.Post("/scorecards", h.createScorecard)
-	})
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAll("procurement.supplier_rating.publish"))
-		r.Post("/scorecards/{id}/publish", h.publishScorecard)
-	})
-
-	// PO Variances
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAny("procurement.variance.view"))
-		r.Get("/variances", h.listPendingVariances)
-	})
-	r.Group(func(r chi.Router) {
-		r.Use(h.rbac.RequireAll("procurement.variance.approve"))
-		r.Post("/variances", h.createPOVariance)
-		r.Post("/variances/{id}/approve", h.approvePOVariance)
-	})
+// receives is the right with which goods are received: one of its own, except under v0.10-core.
+func (h *Handler) receives() string {
+	if h.details {
+		return shared.PermProcurementReceive
+	}
+	return shared.PermProcurementEdit
 }
 
 func (h *Handler) handleListPOs(w http.ResponseWriter, r *http.Request) {
@@ -250,7 +207,7 @@ func (h *Handler) handleListGRNs(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, r, "pages/procurement/grns_list.html", map[string]any{
 		"GRNs":    items,
-		"Returns": h.details,
+		"Returns": h.details && h.may(r, shared.PermProcurementView), "Receives": h.may(r, h.receives()),
 		"Total":   total,
 		"Limit":   limit,
 		"Offset":  offset,
@@ -365,8 +322,8 @@ func (h *Handler) grnPage(w http.ResponseWriter, r *http.Request, problem string
 	h.render(w, r, "pages/procurement/grn_detail.html", map[string]any{
 		"GRN": doc.GRN, "Lines": doc.Lines, "Supplier": doc.Supplier, "Warehouse": doc.Warehouse, "PONumber": doc.PONumber,
 		"Currency": doc.Currency, "Rate": doc.Rate, "Problem": problem,
-		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, "procurement.edit"), "CanCancel": h.details,
-		"PDF":       map[bool]string{true: "/report/grn/pdf?" + url.Values{"number": {doc.GRN.Number}}.Encode()}[slices.Contains(granted, shared.PermReportView)],
+		"CanPost": doc.GRN.Status == GRNStatusDraft && slices.Contains(granted, h.receives()), "Costs": slices.Contains(granted, "procurement.view"), "CanCancel": h.details,
+		"PDF":       map[bool]string{true: "/report/grn/pdf?" + url.Values{"number": {doc.GRN.Number}}.Encode()}[slices.Contains(granted, shared.PermReportView) && slices.Contains(granted, shared.PermProcurementView)],
 		"CanReturn": h.details && doc.GRN.Status == GRNStatusPosted && doc.GRN.CompanyID != 0 && len(doc.Lines) > 0 && slices.Contains(granted, "procurement.edit"), "Returns": h.returnsOf(r, companyID, id),
 	}, status)
 }

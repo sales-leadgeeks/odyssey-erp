@@ -1,0 +1,12 @@
+{{ define "partials/procurement/contract_line.html" }}
+<tr data-line>
+    <td class="table__wide"><input class="form-input" name="product" list="product-choices" required aria-label="Produk / Product" placeholder="Kode atau nama / Code or name" value="{{ .Product }}"></td>
+    <td><input class="form-input" name="price" inputmode="decimal" required aria-label="Harga satuan / Unit price" value="{{ .Price }}"></td>
+    <td><input class="form-input" name="from_quantity" inputmode="decimal" aria-label="Mulai jumlah / From quantity" value="{{ .From }}"></td>
+    <td><input class="form-input" name="days" inputmode="numeric" aria-label="Hari pengiriman / Days of delivery" value="{{ .Days }}"></td>
+    <td><input class="form-input" name="agreed_quantity" inputmode="decimal" aria-label="Jumlah disepakati / Agreed quantity" value="{{ .AgreedQuantity }}"></td>
+    <td><input class="form-input" name="agreed_amount" inputmode="decimal" aria-label="Atau nilai disepakati / Or agreed value" value="{{ .AgreedAmount }}"></td>
+    <td><input class="form-input" name="tolerance" inputmode="decimal" aria-label="Toleransi % / Tolerance %" value="{{ .Tolerance }}"></td>
+    <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>
+{{ end }}

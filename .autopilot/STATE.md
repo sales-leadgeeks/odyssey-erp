@@ -1,16 +1,13 @@
 STATUS: RUNNING
 
-- **Iteration:** 7, on 2026-12-26 (the owner asked to fast-forward `main` and to go on).
+- **Iteration:** 7, since 2026-12-26 (the owner asked to fast-forward `main` and to go on).
 - **Branch:** `claude/gracious-wozniak-rbdyg5` (decision 1). `main` is fast-forwarded only when the owner asks; it is at `e6d5d7b`, with CI green, and the branch is ahead of it. CI does not run for the branch: `ci.yml` triggers on `main`, `staging`, release branches and pull requests.
-- **Phase:** 3. Phases 0 and 2 are closed. Of Phase 1 the low items that remain are listed in the backlog as `todo`; none blocks.
-- **Done in iteration 7:** D-14; RP-1, RP-2, QM-1, FA-1 to FA-5, CN-2, CN-8, CM-1 to CM-3, DI-1, PL-3. Decisions 136 to 155.
-- **In progress, on local branches of this machine that are not pushed** (a new machine starts them again from the backlog): MP-1 to MP-3 (`local/mrp`, findings of a review being fixed), PL-1 (`local/distribution`, in review) and PL-2, FA-6 (`local/forecast`), PL-4 to PL-6 (`local/sourcing`).
-- **Next:** the open items of Phase 3 in the backlog: CN-1, CN-3 to CN-7, QM-2, QM-3, DO-1, DO-2, DI-2, RP-3, RP-4. F-82 is blocked: it needs files of the tax office.
-- **Migrations:** those up to 000225 are on `main` and stay as they are. On the branch: 000226 to 000235 and 000247. Given out: 000236 to 000239 distribution, 000240 to 000244 production, 000245 and 000246 forecast, 000248 to 000251 sourcing. The next free number is 000252.
-- **Last green gates:**
-  - At `78c0ea9`: unit tests, lint, checks; 968 integration tests, and two tests that did not know new behaviour, both adapted in `c3b2762`. The whole run has not been repeated since.
-  - Not yet run in this iteration: `.autopilot/live.sh`, PostgreSQL 17, race tests, `pdf-release-check`, `production-build-check`, the upgrade of a database with data.
-- **Reviews of this iteration:** every item that moves money or stock was reviewed by somebody who had not written it, up to four rounds each, and every finding has a test. The bank feeds alone had fourteen.
+- **Phase:** 3, with the parts of 4 and 5 that did not have to wait. Phases 0 and 2 are closed. Of Phase 1 the low items that remain are listed in the backlog as `todo`; none blocks.
+- **Done in iteration 7:** D-14; RP-1 to RP-3, QM-1, QM-2, FA-1 to FA-6, CN-1 to CN-4, CN-8, CM-1 to CM-3, DI-1, PL-1 to PL-6, MP-1 to MP-3, DO-1, S-56, BR-1, BR-2, N-0. Decisions 136 to 191.
+- **Not merged yet, on local branches of one machine** (whoever starts on another builds them again from the backlog): in review RP-4 (`local/reports`), CN-7 (`local/market`), DI-2 (`local/distribution`); being built QM-3 (`local/notices`); paused DO-2 (`local/do2-wip`), CN-5 (`local/cn5-wip`), N-1 (`local/n1-wip`).
+- **Next:** bring those home in this order: DI-2, CN-7, RP-4, QM-3, DO-2; then N-1, N-9 and N-2, without which no real company can begin; CN-5, CN-6; QM-3b; then the depth streams of Phase 4. F-82 is blocked: it needs files of the tax office.
+- **Pace:** eight agents at once used up the weekly allowance of the owner on 2026-12-26. Two or three at a time are enough: one builds, one reviews.
+- **Migrations:** those up to 000225 are on `main` and stay as they are. On the branch: 000226 to 000238, 000240 to 000242, 000245, 000247 to 000256, 000263, 000264, 000272. Given out: 000257 to 000259 QM-3, 000260 to 000262 DI-2, 000265 and 000271 DO-2, 000266 and 000267 CN-7, 000268 to 000270 RP-4, 000273 and 000274 CN-5, 000275 to 000279 N-1 and N-2, 000280 and 000281 CN-6. The next free number is 000282. **`migrate up` skips a number that is lower than the version of the database.** So before `main` is fast-forwarded, every lower number has to be merged or given a new one above the highest; databases that were migrated from the branch have to be made again.
 - **Who proves that nothing happens twice (D-10):** `TestNothingHappensTwice` for purchase to payment and quotation to money; and for the rest `TestTwoAtTheSameTill`, `TestGoodsComeBackOneByOne`, `TestAPayrollIsPaidAndReversed`, `TestPaymentsAndReversalsAtOnce`, `TestABatchOnItsWayStaysAsItIs`, `TestOneOrderIsCompletedByTwoAtOnce`, `TestCompaniesRevalueAtOnce`, `TestSimultaneousStartsMakeOneCloseRun`, `TestMoneyMovesBetweenBankAccounts`, `TestAWaveIsPickedOnThePage`, `TestMoneyThatSettlesNoInvoice`, `TestDisposeWaitsForACloseAndNeedsOneConnection`.
 - **Not run:** CI, until `main` has the commits; the production image (below); Firefox, Safari and a real identity provider for single sign-on; the official template of Coretax.
 - **Disk:** the Go build cache grows to 49 GB within an iteration and fills the disk (twice so far). `find ~/.cache/go-build -type f -mmin +120 -delete` is safe while tests run.

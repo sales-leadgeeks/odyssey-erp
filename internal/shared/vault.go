@@ -20,11 +20,14 @@ func NewVault() (*Vault, error) {
 		return nil, errors.New("APP_MASTER_KEY environment variable is required for Encryption-at-Rest")
 	}
 
+	return VaultWith(masterKey), nil
+}
+
+// VaultWith is the vault of another master key than that of this process.
+func VaultWith(masterKey string) *Vault {
 	// Derive a 32-byte key using PBKDF2 (using a static salt for application-level deterministic encryption)
 	salt := []byte("odyssey-erp-encryption-salt-2026")
-	key := pbkdf2.Key([]byte(masterKey), salt, 100000, 32, sha256.New)
-
-	return &Vault{key: key}, nil
+	return &Vault{key: pbkdf2.Key([]byte(masterKey), salt, 100000, 32, sha256.New)}
 }
 
 // EncryptSecure stores API keys, PII, and other sensitive data safely in the DB.

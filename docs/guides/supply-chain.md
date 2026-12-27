@@ -16,8 +16,10 @@ load lifecycle, but not a complete transportation-management suite.
   carrier/fleet dispatch, delivery completion, and outbound inventory posting;
   see [Distribution planning](distribution.md).
 - Carriers, vehicles, drivers and trips; see [Carriers, vehicles and trips](logistics.md).
+- Freight that becomes part of the cost of goods or an expense, up to the bill of the carrier;
+  see [Freight](freight.md).
 
 ## Gaps
 
-Distance-based route optimization, freight costing, proof of delivery, and external
+Distance-based route optimization, proof of delivery, and external
 carrier execution remain incomplete.

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -134,6 +135,7 @@ type RouterParams struct {
 	TreasuryHandler        *treasury.Handler
 	InventoryService       *inventory.Service
 	NotificationHandler    *notifications.Handler
+	NoticeChoices          *notifications.Choices
 	NotificationDispatcher *notifications.Dispatcher
 	ApprovalsHandler       *approvals.Handler
 	SignIn                 *signin.Checker
@@ -166,6 +168,7 @@ type RouterParams struct {
 	DistributionHandler    *distribution.Handler
 	TransferHandler        *distribution.TransferHandler
 	FreightService         freight.Service
+	FreightPages           *freight.Pages
 }
 
 // releaseProfileWorkspaceFields returns the release profile members of the
@@ -735,13 +738,14 @@ func NewRouter(params RouterParams) http.Handler {
 		ctx := r.Context()
 		companyID := identity(r).CompanyID
 
-		filter := freight.RateCardFilter{} // fetch all
+		filter := freight.RateCardFilter{IncludeInactive: true, Limit: 1000}
 		rateCards, _ := params.FreightService.ListRateCards(ctx, companyID, filter)
+		granted, _ := params.RBACMiddleware.Granted(r)
 		_ = params.Templates.Render(w, "pages/logistics/rate_cards.html", view.TemplateData{
 			Title:       "Tarif pengiriman / Rate cards",
 			CurrentPath: "/logistics/rate-cards",
 			CSRFToken:   csrfForReq(r),
-			Data:        map[string]interface{}{"RateCards": params.rateCardRows(ctx, companyID, rateCards)},
+			Data:        map[string]interface{}{"RateCards": params.rateCardRows(ctx, companyID, rateCards), "Uses": slices.Contains(granted, shared.PermLogisticsFreightManage)},
 		})
 	})
 
@@ -753,34 +757,17 @@ func NewRouter(params RouterParams) http.Handler {
 		params.createRateCard(w, r, identity(r), csrfForReq(r))
 	})
 
-	logisticsRoute(shared.PermLogisticsFreightView, shared.PermLogisticsFreightManage).Get("/logistics/freight", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		companyID := identity(r).CompanyID
-
-		filter := freight.FreightChargeFilter{}
-		charges, _ := params.FreightService.ListFreightCharges(ctx, companyID, filter)
-		_ = params.Templates.Render(w, "pages/logistics/freight_charges.html", view.TemplateData{
-			Title:       "Biaya pengiriman / Freight charges",
-			CurrentPath: "/logistics/freight",
-			CSRFToken:   csrfForReq(r),
-			Data:        map[string]interface{}{"FreightCharges": params.chargeRows(ctx, companyID, charges), "Failed": r.URL.Query().Has("error")},
-		})
-	})
-
-	logisticsRoute(shared.PermLogisticsFreightManage, shared.PermLogisticsFreightManage).Post("/logistics/freight/{id}/invoice", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		ident := identity(r)
-		chargeIDStr := chi.URLParam(r, "id")
-		chargeID, _ := strconv.ParseInt(chargeIDStr, 10, 64)
-
-		_, err := params.FreightService.MarkFreightChargeInvoiced(ctx, ident.CompanyID, ident.UserID, chargeID)
-		if err != nil {
-			params.Logger.Error("failed to mark freight charge invoiced", "error", err)
-			http.Redirect(w, r, "/logistics/freight?error=1", http.StatusSeeOther)
+	logisticsRoute(shared.PermLogisticsFreightManage).Post("/logistics/rate-cards/{id}/use", func(w http.ResponseWriter, r *http.Request) {
+		if err := params.FreightService.UseRateCard(r.Context(), identity(r).CompanyID, shared.FormID(chi.URLParam(r, "id")), r.PostFormValue("active") == "1"); err != nil {
+			params.Logger.Warn("use rate card", "error", err)
+			shared.WriteHTTPError(w, http.StatusNotFound, "")
 			return
 		}
-		http.Redirect(w, r, "/logistics/freight", http.StatusSeeOther)
+		http.Redirect(w, r, "/logistics/rate-cards", http.StatusSeeOther)
 	})
+	if params.FreightPages != nil {
+		r.With(requireActiveCompany, params.scoped).Group(params.FreightPages.MountRoutes)
+	}
 
 	r.Get("/api/me", func(w http.ResponseWriter, r *http.Request) {
 		sess := shared.SessionFromContext(r.Context())
@@ -819,6 +806,9 @@ func NewRouter(params RouterParams) http.Handler {
 	})
 	if params.NotificationHandler != nil {
 		params.NotificationHandler.MountRoutes(r)
+	}
+	if params.NoticeChoices != nil {
+		params.NoticeChoices.MountRoutes(r, requireActiveCompany, params.scoped)
 	}
 	if params.ApprovalsHandler != nil {
 		// A policy may serve every company, like master data.
@@ -1207,6 +1197,7 @@ func mountForecastingRoutes(router chi.Router, handler *forecasting.Handler, cor
 	}
 	router.With(require(shared.PermFinanceForecastView, shared.PermFinanceForecastManage)).Get("/runs/latest", handler.GetLatestRun)
 	router.With(require(shared.PermFinanceForecastManage)).Post("/runs", handler.TriggerRun)
+	handler.MountPages(router, require)
 }
 
 // staticCacheHandler wraps a file server with Cache-Control headers.

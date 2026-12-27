@@ -31,6 +31,7 @@ type Handler struct {
 	rbac         rbac.Middleware
 	debitNotePDF DebitNotePDFRenderer
 	enqueueJob   func(companyID, invoiceID, createdBy int64) error
+	freight      bool
 	// processInline runs matching (and, on a match, posting) for a new
 	// invoice inside the create request; see SetInlineProcessor.
 	processInline func(ctx context.Context, companyID, invoiceID, createdBy int64) error
@@ -323,6 +324,30 @@ func (h *Handler) SetEnqueueJob(fn func(companyID, invoiceID, createdBy int64) e
 func (h *Handler) SetInlineProcessor(fn func(ctx context.Context, companyID, invoiceID, createdBy int64) error) {
 	h.processInline = fn
 }
+
+// BillFreight creates the draft of a carrier's bill for freight charges, from the page of the first of them.
+func (h *Handler) BillFreight(w http.ResponseWriter, r *http.Request, charges []int64) {
+	in := CreateAPInvoiceFromFreightInput{CompanyID: sessionCompany(r), CreatedBy: getUserID(shared.SessionFromContext(r.Context())), Charges: charges, DocumentNumber: shared.CleanText(r.PostFormValue("document_number"), 100)}
+	var invoice APInvoice
+	due, err := shared.DayOr(r.PostFormValue("due_date"), time.Now().AddDate(0, 0, 30))
+	if err == nil {
+		in.DueDate = due
+		invoice, err = h.service.CreateAPInvoiceFromFreight(r.Context(), in)
+	}
+	if err != nil {
+		h.logger.Warn("bill freight", slog.Any("error", err), slog.Any("charges", charges))
+		page := "/logistics/freight"
+		if h.freight {
+			page += "/" + strconv.FormatInt(charges[0], 10)
+		}
+		h.redirectWithFlash(w, r, page, "error", shared.UserSafeMessage(err))
+		return
+	}
+	h.created(w, r, invoice)
+}
+
+// ShowsFreight says that charges have a page of their own, which v0.10-core does not serve.
+func (h *Handler) ShowsFreight() { h.freight = true }
 
 // createInvoiceFromGRN creates invoice from goods receipt.
 func (h *Handler) createInvoiceFromGRN(w http.ResponseWriter, r *http.Request) {

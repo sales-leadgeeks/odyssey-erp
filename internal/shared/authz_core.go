@@ -40,6 +40,8 @@ const (
 	// Procurement permissions
 	PermProcurementView = "procurement.view"
 	PermProcurementEdit = "procurement.edit"
+	// PermProcurementReceive records and posts goods receipts. Under v0.10-core that goes with PermProcurementEdit.
+	PermProcurementReceive = "procurement.receive"
 
 	// Finance AP permissions
 	PermFinanceAPView    = "finance.ap.view"
@@ -71,6 +73,7 @@ func CoreScopes() []string {
 		PermInventoryEdit,
 		PermProcurementView,
 		PermProcurementEdit,
+		PermProcurementReceive,
 		PermFinanceAPView,
 		PermFinanceAPCreate,
 		PermFinanceAPPost,

@@ -46,16 +46,16 @@ WHERE i.id = @id AND COALESCE(i.company_id, s.company_id) = @company_id::bigint;
 INSERT INTO ap_invoice_lines (
     ap_invoice_id, grn_line_id, po_line_id, product_id, description,
     quantity, unit_price, discount_pct, tax_pct,
-    subtotal, tax_amount, total, created_at
+    subtotal, tax_amount, total, created_at, freight_charge_id
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW()
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), $13
 ) RETURNING id;
 
 -- name: ListAPInvoiceLines :many
 SELECT 
-    id, ap_invoice_id, grn_line_id, po_line_id, product_id, description,
+    id, ap_invoice_id, grn_line_id, po_line_id, COALESCE(product_id, 0)::bigint AS product_id, description,
     quantity, unit_price, discount_pct, tax_pct,
-    subtotal, tax_amount, total, created_at
+    subtotal, tax_amount, total, created_at, freight_charge_id
 FROM ap_invoice_lines
 WHERE ap_invoice_id = $1
 ORDER BY id;

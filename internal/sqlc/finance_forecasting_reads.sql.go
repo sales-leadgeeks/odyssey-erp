@@ -10,7 +10,7 @@ import (
 )
 
 const getLatestForecastRun = `-- name: GetLatestForecastRun :one
-SELECT id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at FROM forecast_runs 
+SELECT id, company_id, scenario_id, status, fx_snapshot, completed_at, error_details, created_at, as_of, started_by, lowest, lowest_on, remarks, summed FROM forecast_runs 
 WHERE company_id = $1 AND scenario_id = $2
 ORDER BY created_at DESC, id DESC LIMIT 1
 `
@@ -32,41 +32,12 @@ func (q *Queries) GetLatestForecastRun(ctx context.Context, arg GetLatestForecas
 		&i.CompletedAt,
 		&i.ErrorDetails,
 		&i.CreatedAt,
+		&i.AsOf,
+		&i.StartedBy,
+		&i.Lowest,
+		&i.LowestOn,
+		&i.Remarks,
+		&i.Summed,
 	)
 	return i, err
-}
-
-const listForecastDailyBucketsByRun = `-- name: ListForecastDailyBucketsByRun :many
-SELECT id, run_id, bank_account_id, currency, bucket_date, opening_balance, total_inflow, total_outflow, closing_balance, created_at FROM forecast_daily_buckets WHERE run_id = $1 ORDER BY bucket_date ASC
-`
-
-func (q *Queries) ListForecastDailyBucketsByRun(ctx context.Context, runID int64) ([]ForecastDailyBucket, error) {
-	rows, err := q.db.Query(ctx, listForecastDailyBucketsByRun, runID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ForecastDailyBucket
-	for rows.Next() {
-		var i ForecastDailyBucket
-		if err := rows.Scan(
-			&i.ID,
-			&i.RunID,
-			&i.BankAccountID,
-			&i.Currency,
-			&i.BucketDate,
-			&i.OpeningBalance,
-			&i.TotalInflow,
-			&i.TotalOutflow,
-			&i.ClosingBalance,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

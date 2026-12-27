@@ -5,8 +5,10 @@ import (
 	"testing"
 	"time"
 
-	pgxmock "github.com/pashagolub/pgxmock/v4"
+	pgxmock "github.com/pashagolub/pgxmock/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 )
 
 var reminderCls = []string{"id", "checklist_id", "title", "assignee_user_id", "due_date", "name"}
@@ -23,7 +25,7 @@ func TestDispatchOverdueRemindersDedupeKeyAndURL(t *testing.T) {
 	require.Equal(t, "hr-checklist-overdue-5-2026-10-12", notifier.msgs[0].DedupeKey)
 	require.Equal(t, "hr-checklist-overdue-6-2026-10-12", notifier.msgs[1].DedupeKey)
 	require.Equal(t, int64(300), notifier.msgs[0].RecipientID)
-	require.Equal(t, NotificationTypeTaskOverdue, notifier.msgs[0].Type)
+	require.Equal(t, notifications.TypeChecklistTaskOverdue, notifier.msgs[0].Type)
 	require.Equal(t, "/hr/checklists/31", notifier.msgs[0].URL)
 	require.NoError(t, db.ExpectationsWereMet())
 }

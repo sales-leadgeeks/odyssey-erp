@@ -42,6 +42,8 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/crm"
 	"github.com/odyssey-erp/odyssey-erp/internal/docmail"
 	"github.com/odyssey-erp/odyssey-erp/internal/documents"
+	"github.com/odyssey-erp/odyssey-erp/internal/documents/recognition"
+	"github.com/odyssey-erp/odyssey-erp/internal/duties"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/bankfeeds"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/banking"
@@ -60,6 +62,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/cache"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
+	"github.com/odyssey-erp/odyssey-erp/internal/procurement/sourcing"
 	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -200,7 +203,7 @@ func (s *paymentAlertSink) AlertUnmatchedPayment(ctx context.Context, issue conn
 			DedupeKey:   paymentIssueKey(issue),
 			Type:        notifications.TypePaymentReconciliationUnmatched,
 			Title:       "Pembayaran online perlu ditindaklanjuti / An online payment needs attention",
-			Body:        fmt.Sprintf("Provider %s reported %q for payment %s; local status is %q. %s", issue.Provider, issue.ObservedStatus, issue.ProviderReference, issue.ExpectedStatus, issue.Details),
+			Body:        notifications.Plain(fmt.Sprintf("Provider %s reported %q for payment %s; local status is %q. %s", issue.Provider, issue.ObservedStatus, issue.ProviderReference, issue.ExpectedStatus, issue.Details)),
 			URL:         shared.InCompany("/finance/ar/online-payments", issue.CompanyID),
 		})
 		if err != nil {
@@ -238,7 +241,7 @@ func (s *paymentAlertSink) AlertConnectorDeadLetter(ctx context.Context, first c
 		DedupeKey: fmt.Sprintf("connector-dead-letter:%d:%d", first.ID, first.DeadLetteredAt.Unix()),
 		Type:      notifications.TypeConnectorDeadLetter,
 		Title:     "Perintah ke penyedia berhenti / A command to a provider has stopped",
-		Body:      fmt.Sprintf("%s: %s (%s)%s: %s", first.Provider, first.CommandType, first.CorrelationID, more, first.ErrorMessage),
+		Body:      notifications.Plain(fmt.Sprintf("%s: %s (%s)%s: %s", first.Provider, first.CommandType, first.CorrelationID, more, first.ErrorMessage)),
 		URL:       fmt.Sprintf("/settings/integrations/%d", first.ConnectionID),
 	})
 }
@@ -249,7 +252,7 @@ func (s *paymentAlertSink) ConnectionFails(ctx context.Context, conn connectors.
 		DedupeKey: fmt.Sprintf("connection-fails:%d:%d", conn.ID, since.Unix()),
 		Type:      notifications.TypeConnectionFails,
 		Title:     "Sebuah integrasi tidak bekerja / An integration does not work",
-		Body:      fmt.Sprintf("%s: %s", conn.Name, problem),
+		Body:      notifications.Plain(fmt.Sprintf("%s: %s", conn.Name, problem)),
 		URL:       fmt.Sprintf("/settings/integrations/%d", conn.ID),
 	})
 }
@@ -260,7 +263,7 @@ func (s *paymentAlertSink) EventsParked(ctx context.Context, companyID int64, ev
 		DedupeKey: fmt.Sprintf("events-parked:%d:%d", companyID, events[len(events)-1]),
 		Type:      notifications.TypeEventsParked,
 		Title:     "Berita antar modul berhenti / News between modules has stopped",
-		Body:      fmt.Sprintf("%s (%d)", eventType, len(events)),
+		Body:      notifications.Plain(fmt.Sprintf("%s (%d)", eventType, len(events))),
 		URL:       shared.InCompany("/settings/integrations", companyID),
 	})
 }
@@ -330,6 +333,10 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskFinancePaymentRecovery:    {},
 	jobs.TaskPaymentResults:            {},
 	jobs.TaskMarketplace:               {},
+	jobs.TaskNoticesSoon:               {}, // there is no page on which people choose what they get
+	jobs.TaskNoticesDaily:              {},
+	jobs.TaskSupplierWatch:             {},
+	jobs.TaskDocumentTextSweep:         {},
 }
 
 // taskTypeEnabledForProfile reports whether a task type is registered and
@@ -405,7 +412,12 @@ func main() {
 	logger.Info("worker release profile", slog.String("profile", string(profile)))
 	mailClient := shared.NewMailClient(shared.MailConfig{Host: cfg.SMTPHost, Port: cfg.SMTPPort, From: cfg.SMTPFrom, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword})
 
-	pool, err := db.NewWithMaxConns(ctx, cfg.PGDSN, cfg.PGMaxConns, workerDefaultPoolMaxConns)
+	textsAtOnce := 0
+	if profile.Offers("GET /documents/library/{id}/versions/{versionID}/ocr") {
+		textsAtOnce = cfg.DocumentTextAtOnce // each keeps a connection for as long as it reads
+	}
+	concurrency := jobs.WorkerConcurrency + textsAtOnce
+	pool, err := db.NewWithMaxConns(ctx, cfg.PGDSN, cfg.PGMaxConns, workerDefaultPoolMaxConns+int32(workerPoolConnsPerTask*textsAtOnce)) // #nosec G115 -- checked with the configuration
 	if err != nil {
 		logger.Error("connect database", slog.Any("error", err))
 		os.Exit(1)
@@ -416,11 +428,11 @@ func main() {
 		pool.Close()
 		os.Exit(1)
 	}
-	if maxConns := pool.Config().MaxConns; workerPoolUndersized(maxConns, jobs.WorkerConcurrency) {
+	if maxConns := pool.Config().MaxConns; workerPoolUndersized(maxConns, concurrency) {
 		logger.Warn("worker database pool is smaller than 3 x task concurrency; set PG_MAX_CONNS",
 			slog.Int("max_conns", int(maxConns)),
-			slog.Int("concurrency", jobs.WorkerConcurrency),
-			slog.Int("recommended_min", workerPoolConnsPerTask*jobs.WorkerConcurrency))
+			slog.Int("concurrency", concurrency),
+			slog.Int("recommended_min", workerPoolConnsPerTask*concurrency))
 	}
 
 	redisClient, err := cache.New(ctx, cfg.RedisAddr)
@@ -554,6 +566,21 @@ func main() {
 	}
 	documentsService := documents.NewService(documents.NewRepository(pool), docStorage).KeepRetention(cfg.WorkerSystemUserID, profile != app.ReleaseProfileV010Core)
 
+	reader := recognition.New(ctx, recognition.Options{Languages: cfg.DocumentTextLanguages, Timeout: cfg.DocumentTextTimeout, MaxPages: cfg.DocumentTextMaxPages, MaxBytes: cfg.DocumentTextMaxMB << 20, MemoryMB: cfg.DocumentTextMemoryMB, AtOnce: cfg.DocumentTextAtOnce})
+	if textsAtOnce > 0 {
+		documentsService.ReadTexts(jobs.DocumentTextQueue(asynqClient))
+		if cfg.DocumentText {
+			documentsService.WithOCRExtractor(reader)
+			if err := recognition.HideProcess(); err != nil {
+				logger.Error("hide the worker from the programs that read files", slog.Any("error", err))
+				os.Exit(1)
+			}
+			if missing := reader.Missing(); len(missing) > 0 {
+				logger.Warn("not every document can be read: programs are not installed", slog.Any("missing", missing))
+			}
+		}
+	}
+
 	vault, err := shared.NewVault()
 	if err != nil {
 		logger.Error("init vault", slog.Any("error", err))
@@ -644,14 +671,8 @@ func main() {
 		)
 	}
 
-	forecastRepo := forecasting.NewPGRepository(pool)
-	forecastReaders := forecasting.NewDatabaseReaders(pool)
-	forecastService := forecasting.NewServiceWithFXResolver(
-		forecastRepo,
-		forecastReaders,
-		fxResolver,
-		logger,
-	)
+	forecastService := forecasting.NewService(forecasting.NewPGRepository(pool), forecasting.NewBooks(pool), fxResolver, logger)
+	forecastService.WarnWith(forecasting.Notices(pool, notificationDispatcher))
 	forecastProcessor := jobs.NewCashForecastProcessor(forecastService, logger, financeAutomationSettings)
 	forecastScheduleStore := newCashForecastScheduleStore(pool)
 
@@ -691,6 +712,7 @@ func main() {
 			return err
 		})},
 		{Type: jobs.TaskDocumentOCR, Handler: jobs.HandleDocumentOCR(documentsService)},
+		{Type: jobs.TaskDocumentTextSweep, Handler: jobs.HandleDocumentTextSweep(documentsService, cfg.DocumentTextTimeout, reader.Tidy)},
 		{Type: jobs.TaskDocumentDisposition, Handler: jobs.HandleDocumentDisposition(documentsService)},
 		{Type: jobs.TaskConnectorOutboxSweep, Handler: jobs.HandleConnectorOutboxSweep(connectorsOutboxWorker)},
 		{Type: jobs.TaskPaymentReconciliation, Handler: jobs.HandlePaymentReconciliation(paymentReconciliation)},
@@ -700,6 +722,9 @@ func main() {
 		{Type: jobs.TaskApprovalReminders, Handler: jobs.HandleApprovalReminders(logger, approvals.NewService(approvalRepo, approvals.NewNotificationAdapter(notificationDispatcher)))},
 		{Type: jobs.TaskProcessAPInvoice, Handler: jobs.HandleProcessAPInvoice(apOrchestrator.ProcessInvoice, ap.ErrInvoiceNotFound, ap.ErrActorMismatch)},
 		{Type: jobs.TaskLedgerIntegrity, Handler: jobs.HandleLedgerIntegrity(logger, pool, notificationDispatcher)},
+		{Type: jobs.TaskSupplierWatch, Handler: jobs.HandleSupplierWatch(func(ctx context.Context, today time.Time) error {
+			return sourcing.NewService(pool, fxResolver).Watch(ctx, logger, notificationDispatcher, cfg.WorkerSystemUserID, today)
+		})},
 		{Type: jobs.TaskHRApplyJobChanges, Handler: jobs.HandleHRApplyJobChanges(newHRJobChangeApplier(pool), mustLocation("Asia/Jakarta"))},
 	}
 	if cashForecastScheduleEnabled(cfg.ReleaseProfile) {
@@ -737,6 +762,7 @@ func main() {
 		// Run CMMS PM generator hourly
 		{Spec: "0 * * * *", Task: asynq.NewTask(jobs.TypeCMMSPMGeneratorScan, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "5 0 * * *", Task: func() *asynq.Task { task, _ := jobs.NewFXDailyRatesTask(time.Time{}, false); return task }(), Options: []asynq.Option{asynq.MaxRetry(5)}},
+		{Spec: "*/10 * * * *", Task: asynq.NewTask(jobs.TaskDocumentTextSweep, nil), Options: []asynq.Option{asynq.MaxRetry(0)}},
 		{Spec: "0 18 * * *", Task: asynq.NewTask(jobs.TaskDocumentDisposition, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskConnectorOutboxSweep, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPaymentReconciliation, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
@@ -747,6 +773,8 @@ func main() {
 		{Spec: "*/15 * * * *", Task: asynq.NewTask(jobs.TaskRoleSync, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "20 * * * *", Task: asynq.NewTask(jobs.TaskApprovalReminders, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		{Spec: "0 8 * * *", Task: asynq.NewTask(jobs.TaskHRChecklistReminders, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
+		// After midnight in Jakarta, when contracts have ended.
+		{Spec: "20 17 * * *", Task: asynq.NewTask(jobs.TaskSupplierWatch, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 		// Mirror job changes that have become effective since the last run
 		{Spec: "10 17 * * *", Task: asynq.NewTask(jobs.TaskHRApplyJobChanges, nil), Options: []asynq.Option{asynq.MaxRetry(3)}},
 	}
@@ -763,7 +791,7 @@ func main() {
 		// is profile-gated; individual refreshes remain feature-flag and scope
 		// checked by the handler before any work is enqueued.
 		cron = append(cron, jobs.CronRegistration{
-			Spec:    "0 1 * * *",
+			Spec:    "25 0 * * *", // after the rates of the day, before work begins in Jakarta
 			Task:    jobs.NewCashForecastRefreshScanTask(),
 			Options: []asynq.Option{asynq.MaxRetry(3)},
 		})
@@ -780,6 +808,10 @@ func main() {
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskProductionPlanning, Handler: jobs.HandleProductionPlanning(logger, mrp.NewPlanningRunService(pool), cfg.WorkerSystemUserID)})
 		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskProductionPlanning, nil), Options: []asynq.Option{asynq.MaxRetry(0)}}) // it comes round again soon enough
 	}
+	teller := duties.NewTeller(pool, notificationDispatcher, profile.Offers)
+	handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskNoticesSoon, Handler: jobs.HandleNoticesSoon(logger, teller)}, jobs.TaskHandler{Type: jobs.TaskNoticesDaily, Handler: jobs.HandleNoticesDaily(logger, teller)})
+	cron = append(cron, jobs.CronRegistration{Spec: "2-59/5 * * * *", Task: asynq.NewTask(jobs.TaskNoticesSoon, nil), Options: []asynq.Option{asynq.MaxRetry(0)}}, // it comes round again soon enough
+		jobs.CronRegistration{Spec: "50 23,0-4 * * *", Task: asynq.NewTask(jobs.TaskNoticesDaily, nil), Options: []asynq.Option{asynq.MaxRetry(3)}}) // at 6:50 in Jakarta, and every hour until noon for a worker that was away
 	if paymentResults != nil {
 		handlers = append(handlers, jobs.TaskHandler{Type: jobs.TaskPaymentResults, Handler: jobs.HandlePaymentResults(paymentResults.Look)})
 		cron = append(cron, jobs.CronRegistration{Spec: "*/5 * * * *", Task: asynq.NewTask(jobs.TaskPaymentResults, nil), Options: []asynq.Option{asynq.MaxRetry(3)}})
@@ -814,6 +846,7 @@ func main() {
 		Connectors:       connectorsService,
 		Cron:             workerCronForProfile(profile, cron),
 		SalesOrderEmail:  salesOrderEmail,
+		TextsAtOnce:      textsAtOnce,
 		DocumentEmail:    jobs.DocumentEmailConfig{Reader: docmail.NewReader(pool), Renderer: documentRenderer, Mailer: mailClient},
 	})
 	if err != nil {

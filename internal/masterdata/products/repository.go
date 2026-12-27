@@ -37,7 +37,7 @@ const visible = `products t WHERE (t.company_id = $1::bigint OR t.company_id IS 
 func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Product, int, error) {
 	// Note: DB uses 'sku' column, but we map to 'code' for backward compatibility
 	query := `SELECT id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at,
-		cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial
+		cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial, COALESCE(weight_kg, 0)::float8
 		FROM ` + visible
 	args := shared.ScopeFrom(ctx).Args()
 	argCount := len(args)
@@ -118,7 +118,7 @@ func (r *repository) List(ctx context.Context, filters shared.ListFilters) ([]Pr
 		var minStock, reorderTarget pgtype.Numeric
 		var supplierID pgtype.Int8
 		err := rows.Scan(&p.ID, &p.Code, &p.Name, &p.CategoryID, &p.UnitID, &price, &taxID, &p.IsActive, &deletedAt,
-			&p.CostMethod, &minStock, &reorderTarget, &supplierID, &p.TrackBatch, &p.TrackSerial)
+			&p.CostMethod, &minStock, &reorderTarget, &supplierID, &p.TrackBatch, &p.TrackSerial, &p.WeightKg)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -186,10 +186,10 @@ func (r *repository) Create(ctx context.Context, product Product) (Product, erro
 		supplierID = &product.PreferredSupplierID
 	}
 	err = r.pool.QueryRow(ctx, `INSERT INTO products
-		(sku, name, category_id, unit_id, price, tax_id, is_active, cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial, company_id)
-		VALUES ($1,$2,$3,$4,$5,NULLIF($6,0),$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+		(sku, name, category_id, unit_id, price, tax_id, is_active, cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial, company_id, weight_kg)
+		VALUES ($1,$2,$3,$4,$5,NULLIF($6,0),$7,$8,$9,$10,$11,$12,$13,$14,NULLIF(ROUND($15::float8::numeric,4),0)) RETURNING id`,
 		product.Code, product.Name, product.CategoryID, product.UnitID, product.Price, product.TaxID, product.IsActive,
-		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial, owner).Scan(&product.ID)
+		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial, owner, product.WeightKg).Scan(&product.ID)
 	if err != nil {
 		return Product{}, err
 	}
@@ -209,9 +209,9 @@ func (r *repository) Update(ctx context.Context, id int64, product Product) erro
 	}
 	done, err := r.pool.Exec(ctx, `UPDATE products SET sku=$1, name=$2, category_id=$3, unit_id=$4, price=$5,
 		tax_id=NULLIF($6,0), is_active=$7, cost_method=$8, min_stock=$9, reorder_target=$10,
-		preferred_supplier_id=$11, track_batch=$12, track_serial=$13 WHERE id=$14 AND (company_id=$15 OR company_id IS NULL)`,
+		preferred_supplier_id=$11, track_batch=$12, track_serial=$13, weight_kg=NULLIF(ROUND($16::float8::numeric,4),0) WHERE id=$14 AND (company_id=$15 OR company_id IS NULL)`,
 		product.Code, product.Name, product.CategoryID, product.UnitID, product.Price, product.TaxID, product.IsActive,
-		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial, id, shared.ScopeFrom(ctx).CompanyID)
+		product.CostMethod, product.MinStock, product.ReorderTarget, supplierID, product.TrackBatch, product.TrackSerial, id, shared.ScopeFrom(ctx).CompanyID, product.WeightKg)
 	if err == nil && done.RowsAffected() == 0 {
 		return shared.ErrNotFound
 	}
@@ -220,7 +220,7 @@ func (r *repository) Update(ctx context.Context, id int64, product Product) erro
 
 func (r *repository) listByQuery(ctx context.Context, suffix string, args []interface{}) ([]Product, int, error) {
 	query := `SELECT id, sku, name, category_id, unit_id, price, tax_id, is_active, deleted_at,
-		cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial FROM products ` + suffix
+		cost_method, min_stock, reorder_target, preferred_supplier_id, track_batch, track_serial, COALESCE(weight_kg, 0)::float8 FROM products ` + suffix
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
@@ -232,7 +232,7 @@ func (r *repository) listByQuery(ctx context.Context, suffix string, args []inte
 		var price, minStock, reorderTarget pgtype.Numeric
 		var taxID, supplierID pgtype.Int8
 		var deletedAt pgtype.Timestamptz
-		if err := rows.Scan(&p.ID, &p.Code, &p.Name, &p.CategoryID, &p.UnitID, &price, &taxID, &p.IsActive, &deletedAt, &p.CostMethod, &minStock, &reorderTarget, &supplierID, &p.TrackBatch, &p.TrackSerial); err != nil {
+		if err := rows.Scan(&p.ID, &p.Code, &p.Name, &p.CategoryID, &p.UnitID, &price, &taxID, &p.IsActive, &deletedAt, &p.CostMethod, &minStock, &reorderTarget, &supplierID, &p.TrackBatch, &p.TrackSerial, &p.WeightKg); err != nil {
 			return nil, 0, err
 		}
 		if price.Valid {

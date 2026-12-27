@@ -38,8 +38,8 @@ The page of a sensor (`/cmms/sensors/{id}`) shows its latest readings as a line 
 - **Dealing with an alert** closes it, or makes a work order for the asset. While that work order is open, further
   warnings are not raised again, and alarms neither if it was one. Readings that arrive late, from before somebody dealt
   with the last alert, raise nothing; those after it in the same delivery do.
-- **Notices** to people are not sent yet. `Service.alertsRaised` in `internal/cmms/limits.go` is called once for each
-  alert that was opened or got worse, after it was stored; that is where they belong.
+- **Notices.** Those who can deal with an alert (`cmms.work_order.execute`) hear of it within minutes, and again when it
+  gets worse; not of one that has a work order already.
 - **Old readings.** All readings are kept for ever, unless somebody with `cmms.admin` enters a number of days on
   `/cmms/sensors`. The worker then removes older ones every night at 02:10 in Jakarta (`cmms:old_readings`). The latest
   value stays with the sensor, and alerts stay.
@@ -98,7 +98,14 @@ The worker makes the work orders that are due every hour, in the name of `CMMS_S
   warehouse leaves the stock when it is issued, with its journal. No purchase
   request is made.
 
+## Notices
+
+Whoever is given a work order hears of it within minutes. If nobody has it, as when a schedule or an alert made it, those with
+`cmms.work_order.close` do. Every morning people hear of work orders, regular maintenance and warranties that are due or late,
+of schedules that did not become a work order, and of spare parts that run low. See [Notifications](notifications.md).
+Somebody is given a work order only when it is made; it cannot be given to another person afterwards.
+
 ## Gaps
 
-Notices of alerts and of work that is due or late, prediction of failures, live updates of the pages, a page for API
+Prediction of failures, live updates of the pages, a page for API
 keys, the cost of work and of outside services, and an app for technicians that works offline do not exist.

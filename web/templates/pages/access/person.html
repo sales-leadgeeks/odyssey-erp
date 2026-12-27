@@ -46,6 +46,7 @@
                 <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
                 <label class="form-group"><span class="form-label">Peran / Role</span><select class="form-select" name="role_id" required><option data-bilingual value="">-- pilih / choose --</option>{{ range $p.Roles }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></label>
                 <label class="form-group"><span class="form-label">Sampai dengan / Until and including</span><input class="form-input" type="date" name="until"></label>
+                <label class="form-group"><span class="form-label">Alasan / Reason</span><input class="form-input" name="reason" maxlength="500"><small class="text-muted">Bila peran ini menggabungkan tugas yang saling mengawasi / If it combines duties that check each other</small></label>
                 <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Beri peran / Give role</button></div>
             </form>
             <p class="text-muted text-sm">Hanya peran dengan hak yang Anda pegang sendiri. / Only roles whose rights you hold yourself.</p>

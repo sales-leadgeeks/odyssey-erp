@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	pgxmock "github.com/pashagolub/pgxmock/v4"
+	pgxmock "github.com/pashagolub/pgxmock/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/access"
@@ -182,7 +182,7 @@ func TestStartResolvesManagerSetsDueDatesAndKeepsStatus(t *testing.T) {
 	require.Equal(t, hrUserID, notifier.msgs[1].RecipientID)
 	require.Equal(t, "hr-checklist-task-101", notifier.msgs[1].DedupeKey)
 	for _, m := range notifier.msgs {
-		require.Equal(t, NotificationTypeTaskAssigned, m.Type)
+		require.Equal(t, notifications.TypeChecklistTaskAssigned, m.Type)
 		require.Equal(t, "/hr/checklists/31", m.URL)
 		require.NotEmpty(t, m.Title)
 	}

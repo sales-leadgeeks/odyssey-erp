@@ -21,17 +21,18 @@ import (
 
 // noticesItself are the routes that change a record without editPages, each with its reason.
 var noticesItself = map[string]string{
-	"/delivery/orders/{id}/edit":                 "compares when the draft was changed, in the same transaction",
-	"/access/roles/{id}":                         "sends which permissions were on the page, and changes only what was changed there",
-	"/hr/checklists/templates/{tid}/update":      "all templates are on one page, with the three fields that this saves",
-	"/hr/employees/{id}/update":                  "has no page any more; it changes the fields that it is sent",
-	"/projects/hours/{sheetID}":                  "only the person whose hours they are changes them",
-	"/finance/ap/matching/{id}":                  "an invoice is matched once",
-	"/inventory/lots/movements/{id}":             "adds the numbers of a movement, and refuses too many",
-	"/accounting/budgets/{id}":                   "compares each month that was changed, in the same transaction",
-	"/finance/ar/payment-reversals/{id}":         "a payment is reversed once",
-	"/finance/ap/payment-reversals/{id}":         "a payment is reversed once",
-	"/portal/admin/conversations/{kind}/{party}": "adds a message",
+	"/delivery/orders/{id}/edit":                    "compares when the draft was changed, in the same transaction",
+	"/access/roles/{id}":                            "sends which permissions were on the page, and changes only what was changed there",
+	"/hr/checklists/templates/{tid}/update":         "all templates are on one page, with the three fields that this saves",
+	"/hr/employees/{id}/update":                     "has no page any more; it changes the fields that it is sent",
+	"/projects/hours/{sheetID}":                     "only the person whose hours they are changes them",
+	"/finance/ap/matching/{id}":                     "an invoice is matched once",
+	"/inventory/lots/movements/{id}":                "adds the numbers of a movement, and refuses too many",
+	"/accounting/budgets/{id}":                      "compares each month that was changed, in the same transaction",
+	"/finance/ar/payment-reversals/{id}":            "a payment is reversed once",
+	"/finance/ap/payment-reversals/{id}":            "a payment is reversed once",
+	"/portal/admin/conversations/{kind}/{party}":    "adds a message",
+	"/procurement/rfqs/{id}/suppliers/{supplierID}": "sends when the request was changed last, by any answer, and is refused if that is not so any more",
 	"/profile":          "only the person who has signed in changes it",
 	"/customer/profile": "only the customer who has signed in changes it",
 	"/supplier/profile": "only the supplier who has signed in changes it",
@@ -145,6 +146,10 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/sales/orders/{id}/edit":          {"sales_orders", `UPDATE sales_orders SET status='DRAFT' WHERE id=(SELECT MAX(id) FROM sales_orders o WHERE company_id=$1 AND NOT EXISTS (SELECT 1 FROM delivery_orders WHERE sales_order_id=o.id)) RETURNING id`, "notes"},
 		"/procurement/pos/{id}/edit": {"pos", `WITH o AS (INSERT INTO pos(number,supplier_id,status,company_id,expected_warehouse_id) SELECT 'EDITED',MAX(id),'DRAFT',$1,(SELECT MIN(w.id) FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1) FROM suppliers WHERE company_id=$1 RETURNING id)
 			INSERT INTO po_lines(po_id,product_id,qty,price) SELECT o.id,(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),1,1 FROM o RETURNING po_id`, "note"},
+		"/procurement/contracts/{id}/edit": {"supplier_contracts", `WITH c AS (INSERT INTO supplier_contracts(company_id,supplier_id,number,currency,effective_from,created_by) SELECT $1,(SELECT MAX(id) FROM suppliers WHERE company_id=$1 AND is_active),'EDITED','IDR',CURRENT_DATE,MAX(id) FROM users RETURNING id)
+			INSERT INTO contract_price_lines(contract_id,product_id,unit_price) SELECT c.id,(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),1 FROM c RETURNING contract_id`, "note"},
+		"/procurement/rfqs/{id}/edit": {"rfqs", `WITH r AS (INSERT INTO rfqs(company_id,number,currency,response_due_at,created_by) SELECT $1,'EDITED','IDR',NOW()+INTERVAL '3 days',MAX(id) FROM users RETURNING id), s AS (INSERT INTO rfq_suppliers(rfq_id,supplier_id) SELECT r.id,(SELECT MAX(id) FROM suppliers WHERE company_id=$1 AND is_active) FROM r)
+			INSERT INTO rfq_lines(rfq_id,product_id,quantity) SELECT r.id,(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),1 FROM r RETURNING rfq_id`, "commercial_terms"},
 		"/distribution/transfers/{id}/edit": {"transfer_orders", `WITH w AS (SELECT w.id FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1), t AS (INSERT INTO transfer_orders(company_id,transfer_number,from_warehouse_id,to_warehouse_id,created_by) SELECT $1,'EDITED',MIN(id),MAX(id),(SELECT MAX(id) FROM users WHERE name='editor') FROM w RETURNING id)
 			INSERT INTO transfer_order_lines(company_id,transfer_order_id,product_id,quantity_requested) SELECT $1,t.id,(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),1 FROM t RETURNING transfer_order_id`, "notes"},
 		"/accounting/coa/{id}/edit":     {"accounts", `INSERT INTO accounts(code,name,type,company_id) VALUES('EDITED','Edited','EXPENSE',$1) RETURNING id`, "name"},
@@ -160,6 +165,7 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/logistics/fleets/{id}/edit":   {"fleets", of("fleets", "company_id=$1"), "notes"},
 		"/logistics/vehicles/{id}/edit": {"vehicles", of("vehicles", "company_id=$1"), "notes"},
 		"/logistics/drivers/{id}/edit":  {"drivers", of("drivers", "company_id=$1"), "notes"},
+		"/logistics/freight/{id}/edit":  {"freight_charges", `INSERT INTO freight_charges(company_id,number,source,origin_city,destination_city,base_charge,freight_total,currency,carrier_id,created_by) SELECT $1,'EDITED','BILL','','',5,5,'IDR',(SELECT MAX(id) FROM carriers WHERE company_id=$1),(SELECT MAX(id) FROM users WHERE name='editor') RETURNING id`, "notes"},
 		"/logistics/trips/{id}/edit":    {"trips", `INSERT INTO trips(company_id,trip_number,vehicle_id,driver_id,created_by) SELECT $1,'EDITED',(SELECT MAX(id) FROM vehicles WHERE company_id=$1),(SELECT MAX(id) FROM drivers WHERE company_id=$1 AND status='ACTIVE'),(SELECT MAX(id) FROM users WHERE name='editor') RETURNING id`, "notes"},
 		"/hr/performance/reviews/{pid}/goals/{gid}/update": {"hr_performance_goals", `WITH c AS (INSERT INTO hr_performance_cycles(company_id,name,period_start,period_end,self_review_due,manager_review_due,status) VALUES($1,'Edited',CURRENT_DATE,CURRENT_DATE+30,CURRENT_DATE+40,CURRENT_DATE+50,'ACTIVE') RETURNING id),
 			p AS (INSERT INTO hr_performance_participants(company_id,cycle_id,employee_id) SELECT $1,c.id,(SELECT MAX(id) FROM hr_employees WHERE company_id=$1 AND status='ACTIVE') FROM c RETURNING id)
@@ -168,6 +174,9 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/projects/workspace/{id}/tasks/{taskID}": {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "name"},
 		"/finance/consol/groups/{id}": {"consol_groups", `WITH g AS (INSERT INTO consol_groups(name,reporting_currency) VALUES('Edited '||$1::bigint,'IDR') RETURNING id)
 			INSERT INTO consol_members(group_id,company_id) SELECT g.id,$1 FROM g RETURNING group_id`, "name"},
+		"/finance/forecasting/scenarios/{id}": {"forecast_scenarios", `INSERT INTO forecast_scenarios(company_id,name) VALUES($1,'Edited') RETURNING id`, "name"},
+		"/finance/forecasting/adjustments/{id}": {"forecast_adjustments", `WITH s AS (INSERT INTO forecast_scenarios(company_id,name) VALUES($1,'Adjusted') RETURNING id)
+			INSERT INTO forecast_adjustments(company_id,scenario_id,adjustment_type,description,amount,currency,expected_date) SELECT $1,s.id,'MANUAL','Rent',-5,'IDR',CURRENT_DATE FROM s RETURNING id`, "description"},
 		"/access/users/{id}": {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
 	}
 	const refused = "This has been changed since you opened the page"

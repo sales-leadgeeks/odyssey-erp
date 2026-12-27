@@ -35,7 +35,8 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (Settings, e
 		       p2p_auto_post_enabled, asset_operations_enabled,
 		       forecast_horizon_weeks, bank_feed_sync_interval_minutes,
 		       payment_maker_checker_enabled, payment_executor_separation_enabled,
-		       COALESCE(updated_by, 0)
+		       COALESCE(updated_by, 0),
+		       forecast_overdue_days, vat_due_day, withheld_tax_due_day, contributions_due_day
 		FROM finance_automation_settings
 		WHERE company_id = $1`, companyID).Scan(
 		&settings.CompanyID,
@@ -50,6 +51,7 @@ func (r *Repository) Settings(ctx context.Context, companyID int64) (Settings, e
 		&settings.PaymentMakerCheckerEnabled,
 		&settings.PaymentExecutorSeparationEnabled,
 		&settings.UpdatedBy,
+		&settings.ForecastOverdueDays, &settings.VATDueDay, &settings.WithheldTaxDueDay, &settings.ContributionsDueDay,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Settings{}, ErrInvalidSettings
@@ -75,6 +77,7 @@ func (r *Repository) SaveSettings(ctx context.Context, settings Settings) (Setti
 		    payment_maker_checker_enabled = $10,
 		    payment_executor_separation_enabled = $11,
 		    updated_by = NULLIF($12, 0),
+		    forecast_overdue_days = $13, vat_due_day = $14, withheld_tax_due_day = $15, contributions_due_day = $16,
 		    updated_at = NOW()
 		WHERE company_id = $1
 		RETURNING company_id, bank_feed_auto_sync_enabled, cash_forecast_enabled,
@@ -82,7 +85,8 @@ func (r *Repository) SaveSettings(ctx context.Context, settings Settings) (Setti
 		          p2p_auto_post_enabled, asset_operations_enabled,
 		          forecast_horizon_weeks, bank_feed_sync_interval_minutes,
 		          payment_maker_checker_enabled, payment_executor_separation_enabled,
-		          COALESCE(updated_by, 0)`,
+		          COALESCE(updated_by, 0),
+		          forecast_overdue_days, vat_due_day, withheld_tax_due_day, contributions_due_day`,
 		settings.CompanyID,
 		settings.BankFeedAutoSyncEnabled,
 		settings.CashForecastEnabled,
@@ -95,6 +99,7 @@ func (r *Repository) SaveSettings(ctx context.Context, settings Settings) (Setti
 		settings.PaymentMakerCheckerEnabled,
 		settings.PaymentExecutorSeparationEnabled,
 		settings.UpdatedBy,
+		settings.ForecastOverdueDays, settings.VATDueDay, settings.WithheldTaxDueDay, settings.ContributionsDueDay,
 	).Scan(
 		&saved.CompanyID,
 		&saved.BankFeedAutoSyncEnabled,
@@ -108,6 +113,7 @@ func (r *Repository) SaveSettings(ctx context.Context, settings Settings) (Setti
 		&saved.PaymentMakerCheckerEnabled,
 		&saved.PaymentExecutorSeparationEnabled,
 		&saved.UpdatedBy,
+		&saved.ForecastOverdueDays, &saved.VATDueDay, &saved.WithheldTaxDueDay, &saved.ContributionsDueDay,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Settings{}, ErrInvalidSettings

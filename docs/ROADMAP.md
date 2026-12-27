@@ -96,8 +96,8 @@ capability status.
 | Connector foundation (Phase 0) | ✅ Implemented | `internal/connectors/` — `ProviderAdapter` interface, vault-encrypted `SecretRef`, transactional outbox/inbox, deduplication, canonical event routing, `/settings/integrations` UI; migrations `000076`+ |
 | Payment gateway — Midtrans (Phase A1) | ✅ Implemented | Snap checkout, SHA-512 webhook signature verification, `payment.captured/authorized/failed` canonical events, automatic AR invoice allocation; `internal/connectors/providers/midtrans/`; 17-test suite |
 | Payment gateway — Stripe (Phase A1) | 🟡 Partial | Checkout intent and `payment.captured` translation implemented; full AR webhook allocation wired via shared outbox handler; `internal/connectors/providers/stripe/` |
-| Freight charge workbench | 🟡 Partial | Rate cards, surcharges, freight charge calculation, landed costs, cost centers; not posted to the ledger; `internal/freight/`; 5-test suite with mock repository |
-| Logistics UI (fleet/trip/dispatch) | 🟡 Partial | Carriers, fleets, vehicles, drivers, trips with cargo, times and costs, and shipments have [pages](guides/logistics.md); trip costs and freight are not posted; `internal/logistics/` |
+| Freight charge workbench | 🟡 Partial | [Freight](guides/freight.md) from a bill, a rate card or an own trip, divided over receipts and transfers, in stock and ledger, billed as a supplier invoice and traced per purchase order; no comparison of quotes and no carrier APIs; `internal/freight/` |
+| Logistics UI (fleet/trip/dispatch) | 🟡 Partial | Carriers, fleets, vehicles, drivers, trips with cargo, times and costs, and shipments have [pages](guides/logistics.md); no route optimization; `internal/logistics/` |
 
 The phase descriptions below are retained for reference. **Completed phases (10, 11, and
 most of 12) are kept for historical context; focus new work on the "Remaining Priorities"
@@ -538,7 +538,7 @@ governed AI connectors.
      are not implemented). HR benefits are done; advanced QMS (SPC/ATE/calibration/LIMS), Portal
      depth (profiles/RFQ/chat/analytics), and provider connectors are not.
    - Enforce manufacturing controlled-record policies at approval and release decision
-     points; add document management depth (OCR/collaboration/search are backend-only),
+     points; add document management depth (collaboration is backend-only),
      2FA/SSO, and enterprise compliance controls
 
 ---

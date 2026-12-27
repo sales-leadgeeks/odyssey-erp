@@ -1,0 +1,4 @@
+{{/* How far the text of a version is. The argument is a documents.Reading. */}}
+{{ define "partials/documents/reading.html" }}{{ if eq .State "WAITING" }}<span class="badge badge--info">Menunggu dibaca / Waiting to be read</span>{{ else if eq .State "RUNNING" }}<span class="badge badge--info">Sedang dibaca / Being read</span>{{ else if eq .State "DONE" }}{{ if .Pages }}<span class="badge badge--success">Sudah dibaca / Read</span>{{ else }}<span class="badge badge--muted">Tidak berisi teks / Has no text</span>{{ end }}{{ else if eq .State "FAILED" }}<span class="badge badge--warning">Tidak terbaca / Not read</span>{{ else }}<span class="text-muted">Belum dibaca / Not read yet</span>{{ end }}{{ end }}
+{{/* A text with what somebody has searched for. The argument is a list of documents.Piece. */}}
+{{ define "partials/documents/pieces.html" }}{{ range . }}{{ if .Found }}<mark>{{ .Text }}</mark>{{ else }}{{ .Text }}{{ end }}{{ end }}{{ end }}

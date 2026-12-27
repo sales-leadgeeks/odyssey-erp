@@ -67,7 +67,14 @@ func (s *LocalStorage) Save(_ context.Context, id int64, pdf []byte) (string, er
 	return path, nil
 }
 
+// Open returns a file that Save has stored. The key is the path of that day: after the directory was moved or restored
+// somewhere else, the file is in the present one under the same name.
 func (s *LocalStorage) Open(_ context.Context, key string) (io.ReadCloser, error) {
+	if dir := strings.TrimSpace(s.dir); dir != "" {
+		if file, err := os.Open(filepath.Join(dir, filepath.Base(key))); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return file, err
+		}
+	}
 	return os.Open(key)
 }
 

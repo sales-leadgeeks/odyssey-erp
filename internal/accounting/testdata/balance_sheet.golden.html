@@ -98,19 +98,19 @@
         </button>
 
         <div class="notification-menu" data-notification-control>
-            <button class="btn btn--icon btn--ghost header-btn-icon" data-notification-trigger aria-label="Notifications" aria-expanded="false">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <button type="button" class="btn btn--icon btn--ghost header-btn-icon" data-dropdown-trigger="notifications" data-notification-trigger aria-label="Notifikasi / Notices" aria-expanded="false" aria-controls="notification-dropdown">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
                     <path d="M13.73 21a2 2 0 0 1-3.46 0" />
                 </svg>
                 <span class="notification-badge" data-notification-count hidden>0</span>
             </button>
-            <div class="dropdown-menu notification-dropdown" data-notification-dropdown hidden>
-                <div class="notification-dropdown__header">
-                    <strong>Notifications</strong>
-                    <button type="button" class="btn btn--ghost btn--sm" data-notification-read-all>Mark all read</button>
+            <div class="dropdown-menu notification-dropdown" id="notification-dropdown" data-dropdown="notifications" role="region" aria-label="Notifikasi / Notices" hidden aria-hidden="true">
+                <div data-notification-list><p class="notification-empty">Tidak ada notifikasi / No notices</p></div>
+                <div class="notification-dropdown__footer">
+                    <a class="btn btn--ghost btn--sm" href="/notices">Semua notifikasi / All notices</a>
+                    <button type="button" class="btn btn--ghost btn--sm" data-notification-read-all>Tandai sudah dibaca / Mark all as read</button>
                 </div>
-                <div data-notification-list><p class="notification-empty">No recent notifications.</p></div>
             </div>
         </div>
 
@@ -253,8 +253,13 @@
                 <summary data-tooltip="Pengadaan / Purchasing"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></span><span class="nav-item-text">Pengadaan / Purchasing</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
                     <a href="/procurement/prs" class="nav-item" data-tooltip="Permintaan pembelian / Purchase requests"><span class="nav-item-text">Permintaan pembelian / Purchase requests</span></a>
+                    <a href="/procurement/rfqs" class="nav-item" data-tooltip="Permintaan penawaran / Requests for quotation"><span class="nav-item-text">Permintaan penawaran / Requests for quotation</span></a>
                     <a href="/procurement/pos" class="nav-item" data-tooltip="Pesanan pembelian / Purchase orders"><span class="nav-item-text">Pesanan pembelian / Purchase orders</span></a>
                     <a href="/procurement/grns" class="nav-item" data-tooltip="Penerimaan barang / Goods receipts"><span class="nav-item-text">Penerimaan barang / Goods receipts</span></a>
+                    <a href="/procurement/contracts" class="nav-item" data-tooltip="Kontrak pemasok / Supplier contracts"><span class="nav-item-text">Kontrak pemasok / Supplier contracts</span></a>
+                    <a href="/procurement/differences" class="nav-item" data-tooltip="Selisih dari kontrak / Differences from contracts"><span class="nav-item-text">Selisih dari kontrak / Differences from contracts</span></a>
+                    <a href="/procurement/scorecards" class="nav-item" data-tooltip="Nilai pemasok / Scores of suppliers"><span class="nav-item-text">Nilai pemasok / Scores of suppliers</span></a>
+                    <a href="/procurement/settings" class="nav-item" data-tooltip="Aturan pengadaan / Purchasing rules"><span class="nav-item-text">Aturan pengadaan / Purchasing rules</span></a>
                     
                 </div>
             </details>
@@ -411,6 +416,7 @@
                 <summary data-tooltip="Kas dan periode / Cash and periods"><span class="nav-item-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span class="nav-item-text">Kas dan periode / Cash and periods</span><span class="sidebar-menu__arrow">⌄</span></summary>
                 <div class="sidebar-menu__items">
                     <a href="/accounting/periods" class="nav-item" data-tooltip="Periode dan tutup buku / Periods and closing"><span class="nav-item-text">Periode dan tutup buku / Periods and closing</span></a>
+                    <a href="/finance/forecasting" class="nav-item" data-tooltip="Prakiraan kas / Cash forecast"><span class="nav-item-text">Prakiraan kas / Cash forecast</span></a>
                     <a href="/finance/banking/accounts" class="nav-item" data-tooltip="Rekening bank / Bank accounts"><span class="nav-item-text">Rekening bank / Bank accounts</span></a>
                     <a href="/finance/bankfeeds" class="nav-item" data-tooltip="Mutasi dari bank / Transactions from the bank"><span class="nav-item-text">Mutasi dari bank / Transactions from the bank</span></a>
                     <a href="/finance/banking/till" class="nav-item" data-tooltip="Uang kartu dari kasir / Card money of the till"><span class="nav-item-text">Uang kartu dari kasir / Card money of the till</span></a>
@@ -495,6 +501,7 @@
                     <a href="/audit" class="nav-item" data-tooltip="Jejak audit / Audit trail"><span class="nav-item-text">Jejak audit / Audit trail</span></a>
                     <a href="/users" class="nav-item" data-tooltip="Pengguna / Users"><span class="nav-item-text">Pengguna / Users</span></a>
                     <a href="/access/reviews" class="nav-item" data-tooltip="Tinjauan akses / Access reviews"><span class="nav-item-text">Tinjauan akses / Access reviews</span></a>
+                    <a href="/access/duties" class="nav-item" data-tooltip="Pemisahan tugas / Separation of duties"><span class="nav-item-text">Pemisahan tugas / Separation of duties</span></a>
                     <a href="/roles" class="nav-item" data-tooltip="Peran / Roles"><span class="nav-item-text">Peran / Roles</span></a>
                     <a href="/permissions" class="nav-item" data-tooltip="Izin / Permissions"><span class="nav-item-text">Izin / Permissions</span></a>
                     <a href="/jobs" class="nav-item" data-tooltip="Pekerjaan latar / Background jobs"><span class="nav-item-text">Pekerjaan latar / Background jobs</span></a>

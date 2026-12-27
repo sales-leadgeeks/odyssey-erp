@@ -181,7 +181,7 @@ func Watch(ctx context.Context, db querier, dispatcher Dispatcher, now time.Time
 		for _, person := range people {
 			failures = append(failures, dispatcher.Dispatch(ctx, notifications.Message{RecipientID: person, Type: notifications.TypeLedgerIntegrity,
 				DedupeKey: fmt.Sprintf("ledger-integrity:%d:%s", company, now.Format(time.DateOnly)), URL: shared.InCompany("/accounting/periods", company),
-				Title: "Jurnal perlu diperiksa / Journal entries need attention", Body: "Bulan " + in + ". " + indonesian + " / Months " + in + ". " + english}))
+				Title: "Jurnal perlu diperiksa / Journal entries need attention", Body: notifications.Text("Bulan " + in + ". " + indonesian + " / Months " + in + ". " + english)}))
 		}
 	}
 	return total, errors.Join(failures...)

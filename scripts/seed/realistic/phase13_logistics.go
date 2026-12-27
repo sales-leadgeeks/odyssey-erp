@@ -951,6 +951,22 @@ func seedPhase13Logistics(ctx context.Context, sctx *SeedContext) error {
 			}
 		}
 
+		// -------------------------------------------------------------------------
+		// 8. Inbound freight that somebody can post, and what a unit of the goods weighs
+		// -------------------------------------------------------------------------
+		for sku, weight := range map[string]float64{"RM-PCB-GW01": 0.08, "RM-ENC-IP67": 0.65, "RM-ANT-LORA": 0.35, "RM-CON-M12": 0.04, "RM-BAT-LIION": 0.1, "RM-PKG-BOX01": 0.25, "FG-IOT-GW01": 2, "FG-IOT-PWR01": 1.5} {
+			if _, err := tx.Exec(ctx, `UPDATE products SET weight_kg = $3::numeric WHERE company_id = $1 AND sku = $2 AND weight_kg IS NULL`, sctx.CompanyNTPID, sku, weight); err != nil {
+				return fmt.Errorf("weight of %s: %w", sku, err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO freight_charges (company_id, number, source, purpose, basis, carrier_id, po_id, origin_city, destination_city, base_charge, freight_total, currency, tax_pct, invoice_number, notes, created_by)
+			SELECT o.company_id, 'FRC-202606-0001', 'BILL', 'GOODS', 'WEIGHT', $2, o.id, 'Surabaya', 'Jakarta', 1750000, 1750000, 'IDR', 1.1, 'DKT/2026/06/0118', 'Angkutan bahan baku dari pemasok', $3
+			FROM pos o WHERE o.company_id = $1 AND o.number = 'PO-202605-0006'
+			ON CONFLICT (company_id, number) DO NOTHING`, sctx.CompanyNTPID, carrierIDs["CARRIER-DAKOTA"], warehouseLeadID); err != nil {
+			return fmt.Errorf("inbound freight: %w", err)
+		}
+
 		_ = whSbyDist
 		return nil
 	})

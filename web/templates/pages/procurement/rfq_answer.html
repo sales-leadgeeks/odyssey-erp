@@ -1,0 +1,39 @@
+{{ define "pages/procurement/rfq_answer.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $r := .Data.R }}{{ $a := .Data.A }}{{ $form := .Data.Form }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle"><span data-verbatim>{{ $a.Name }}</span>, <span data-verbatim>{{ $r.Number }}</span></p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/procurement/rfqs/{{ $r.ID }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        {{ if $a.PortalPrice }}<div class="alert alert--info mb-6" role="status"><span>Di portal pemasok ini mengusulkan harga / In the portal this supplier proposed a price of</span> <strong>{{ $r.Base }} {{ formatQuantity $a.PortalPrice }}</strong></div>{{ end }}
+        <form method="post" action="/procurement/rfqs/{{ $r.ID }}/suppliers/{{ $a.SupplierID }}" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="was" value="{{ $r.Seen }}">
+            <p class="mb-6 text-muted">Siapa pun yang mencatat jawaban tidak dapat memilih pemenangnya. / Whoever enters an answer cannot award the request.</p>
+            <div class="form-grid mb-6">
+                <div class="form-group"><label class="form-label" for="answered_on">Dijawab pada / Answered on</label><input class="form-input" type="date" id="answered_on" name="answered_on" required value="{{ index $form "answered_on" }}"></div>
+                <div class="form-group"><label class="form-label" for="currency">Mata uang / Currency</label><input class="form-input" id="currency" name="currency" minlength="3" maxlength="3" value="{{ index $form "currency" }}"></div>
+                <div class="form-group"><label class="form-label" for="valid_until">Berlaku sampai / Valid until</label><input class="form-input" type="date" id="valid_until" name="valid_until" value="{{ index $form "valid_until" }}"></div>
+                <div class="form-group"><label class="form-label" for="payment_terms">Syarat pembayaran / Terms of payment</label><input class="form-input" id="payment_terms" name="payment_terms" maxlength="200" value="{{ index $form "payment_terms" }}"></div>
+                <div class="form-group"><label class="form-label" for="reference">Nomor penawaran pemasok / Number of their quotation</label><input class="form-input" id="reference" name="reference" maxlength="100" value="{{ index $form "reference" }}"></div>
+                <div class="form-group"><label class="form-label" for="note">Catatan / Note</label><input class="form-input" id="note" name="note" maxlength="1000" value="{{ index $form "note" }}"></div>
+            </div>
+            <div class="table-wrap"><table class="table">
+                <caption class="sr-only">Harga yang ditawarkan / Prices that are offered</caption>
+                <thead><tr><th scope="col">Produk / Product</th><th scope="col" class="numeric-right">Jumlah / Quantity</th><th scope="col">Harga satuan / Unit price</th><th scope="col">Hari kirim / Days of delivery</th><th scope="col">Catatan / Note</th></tr></thead>
+                <tbody>{{ range $r.Lines }}<tr>
+                    <td data-verbatim>{{ .Name }}<br><small class="text-muted">{{ .Sku }}</small></td><td class="numeric-right">{{ formatQuantity .Quantity }} <span data-verbatim>{{ .Unit }}</span></td>
+                    <td><input class="form-input" name="price_{{ .ID }}" inputmode="decimal" aria-label="Harga satuan / Unit price" value="{{ index $form (printf "price_%d" .ID) }}"></td>
+                    <td><input class="form-input" name="days_{{ .ID }}" inputmode="numeric" aria-label="Hari kirim / Days of delivery" value="{{ index $form (printf "days_%d" .ID) }}"></td>
+                    <td><input class="form-input" name="note_{{ .ID }}" maxlength="500" aria-label="Catatan / Note" value="{{ index $form (printf "note_%d" .ID) }}"></td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+            <p class="mt-4 text-muted">Kosongkan harga barang yang tidak ditawarkan. / Leave the price empty for goods that are not offered.</p>
+            <div class="button-group mt-4"><button type="submit" class="btn btn--primary">Simpan jawaban / Save the answer</button><button type="submit" name="declined" value="1" class="btn btn--secondary" formnovalidate>Pemasok menolak / The supplier declined</button></div>
+        </form>
+    </div>
+</div>
+{{ end }}

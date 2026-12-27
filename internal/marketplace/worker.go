@@ -305,7 +305,7 @@ func (r *run) tell(ctx context.Context) error {
 	}
 	for _, person := range people {
 		if err := r.notifier.Dispatch(ctx, notifications.Message{RecipientID: person, Type: notifications.TypeShopOrders, DedupeKey: fmt.Sprintf("shop-orders:%d:%d", r.connection, found.Latest.Time.Unix()),
-			Title: "Pesanan toko perlu ditindaklanjuti / Orders of a shop need somebody", Body: fmt.Sprintf("%s (%d)", found.Name, found.Orders), URL: shared.InCompany(ordersPath+"?state="+Problem, r.company)}); err != nil {
+			Title: "Pesanan toko perlu ditindaklanjuti / Orders of a shop need somebody", Body: notifications.Plain(fmt.Sprintf("%s (%d)", found.Name, found.Orders)), URL: shared.InCompany(ordersPath+"?state="+Problem, r.company)}); err != nil {
 			return err
 		}
 	}

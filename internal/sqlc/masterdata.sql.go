@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const anyCompany = `-- name: AnyCompany :one
+SELECT EXISTS (SELECT 1 FROM companies)
+`
+
+func (q *Queries) AnyCompany(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, anyCompany)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const createBranch = `-- name: CreateBranch :one
 INSERT INTO branches (company_id, code, name, address, created_at, updated_at) 
 VALUES ($1, $2, $3, $4, $5, $6) 
@@ -94,8 +105,8 @@ func (q *Queries) CreateCategory(ctx context.Context, arg CreateCategoryParams) 
 }
 
 const createCompany = `-- name: CreateCompany :one
-INSERT INTO companies (code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days)
-VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::smallint, 1), $9, $10)
+INSERT INTO companies (code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days, base_currency)
+VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::smallint, 1), $9, $10, COALESCE(NULLIF($11::text, ''), 'IDR'))
 RETURNING id, code, name, address, tax_id, created_at, updated_at
 `
 
@@ -110,6 +121,7 @@ type CreateCompanyParams struct {
 	FiscalYearStartMonth   pgtype.Int2        `json:"fiscal_year_start_month"`
 	RefuseExpiredLots      bool               `json:"refuse_expired_lots"`
 	ExpiryNoticeDays       pgtype.Int4        `json:"expiry_notice_days"`
+	BaseCurrency           string             `json:"base_currency"`
 }
 
 type CreateCompanyRow struct {
@@ -134,6 +146,7 @@ func (q *Queries) CreateCompany(ctx context.Context, arg CreateCompanyParams) (C
 		arg.FiscalYearStartMonth,
 		arg.RefuseExpiredLots,
 		arg.ExpiryNoticeDays,
+		arg.BaseCurrency,
 	)
 	var i CreateCompanyRow
 	err := row.Scan(
@@ -516,7 +529,7 @@ func (q *Queries) GetWarehouse(ctx context.Context, id int64) (Warehouse, error)
 
 const mdGetCompany = `-- name: MdGetCompany :one
 
-SELECT id, code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days
+SELECT id, code, name, address, tax_id, created_at, updated_at, ar_reminder_interval_days, fiscal_year_start_month, refuse_expired_lots, expiry_notice_days, base_currency::text AS base_currency
 FROM companies WHERE id = $1
 `
 
@@ -532,6 +545,7 @@ type MdGetCompanyRow struct {
 	FiscalYearStartMonth   int16              `json:"fiscal_year_start_month"`
 	RefuseExpiredLots      bool               `json:"refuse_expired_lots"`
 	ExpiryNoticeDays       pgtype.Int4        `json:"expiry_notice_days"`
+	BaseCurrency           string             `json:"base_currency"`
 }
 
 // =============================================================================
@@ -552,6 +566,7 @@ func (q *Queries) MdGetCompany(ctx context.Context, id int64) (MdGetCompanyRow, 
 		&i.FiscalYearStartMonth,
 		&i.RefuseExpiredLots,
 		&i.ExpiryNoticeDays,
+		&i.BaseCurrency,
 	)
 	return i, err
 }

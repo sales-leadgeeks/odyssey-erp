@@ -232,7 +232,7 @@ func TestPortalShowsEachPartyItsOwnPapers(t *testing.T) {
 	}
 
 	// A request for quotation, answered with the price as people type it.
-	request := f.id(`INSERT INTO rfqs(company_id,number,status,currency,response_due_at,created_by) VALUES($1,$2,'ISSUED','IDR',NOW()+INTERVAL '1 day',$3) RETURNING id`, company, "RFQ-"+f.suffix, staff)
+	request := f.id(`INSERT INTO rfqs(company_id,number,status,currency,response_due_at,created_by,issued_at) VALUES($1,$2,'ISSUED','IDR',NOW()+INTERVAL '1 day',$3,NOW()) RETURNING id`, company, "RFQ-"+f.suffix, staff)
 	f.exec(`INSERT INTO rfq_suppliers(rfq_id,supplier_id) VALUES($1,$2)`, request, supplier)
 	f.exec(`INSERT INTO rfq_lines(rfq_id,product_id,quantity) VALUES($1,$2,12.5)`, request, product)
 	require.Contains(t, seller.portal(t, "requests"), fmt.Sprintf(`data-offer="%d"`, request))

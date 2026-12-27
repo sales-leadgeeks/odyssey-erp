@@ -69,6 +69,8 @@ type Service struct {
 	idempotency    *shared.IdempotencyStore
 	integration    IntegrationHandler
 	rates          RateResolver
+	contracts      Contracts
+	onReceipt      func(ctx context.Context, companyID, receiptID, userID int64)
 }
 
 // RateResolver returns what one unit of a currency is worth in the base
@@ -234,6 +236,12 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, companyID, poID, acto
 	if err != nil {
 		return err
 	}
+	keepsToContracts := func(context.Context, pgx.Tx) error { return nil }
+	if s.contracts != nil {
+		if keepsToContracts, err = s.contracts.Submitting(ctx, companyID, poID, actorID); err != nil {
+			return err
+		}
+	}
 	notify := func(context.Context) {}
 	// The order moves on and its request is made together, or neither is.
 	err = s.withReadCommittedTx(ctx, func(ctx context.Context, tx TxRepository) error {
@@ -245,6 +253,9 @@ func (s *Service) SubmitPurchaseOrder(ctx context.Context, companyID, poID, acto
 			return err
 		} else if order.Currency != po.Currency || !slices.Equal(now, lines) {
 			return ErrInvalidState
+		}
+		if err := keepsToContracts(ctx, tx.PGXTx()); err != nil {
+			return err
 		}
 		if s.approvalEngine != nil {
 			var owner *int64
@@ -598,7 +609,15 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, companyID, grnID int64) 
 		s.inventory.RecordInboundAudit(ctx, receipt)
 	}
 	s.recordAudit(ctx, "GRN_POST", grnID, map[string]any{"number": grn.Number})
+	if s.onReceipt != nil {
+		s.onReceipt(ctx, grn.CompanyID, grnID, requestUser(ctx))
+	}
 	return nil
+}
+
+// OnReceipt is called with every receipt that has been posted. What follows from it must not make the receipt fail.
+func (s *Service) OnReceipt(do func(ctx context.Context, companyID, receiptID, userID int64)) {
+	s.onReceipt = do
 }
 
 // receiptMovement names the stock movement of a line of a receipt.

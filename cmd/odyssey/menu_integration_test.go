@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"slices"
@@ -56,7 +57,7 @@ func TestTheMenuKnowsWhatOpens(t *testing.T) {
 			first := func(list string) []string { return strings.Fields(list)[:min(1, len(strings.Fields(list)))] }
 			checked := 0
 			view.Menu(func(item view.MenuItem) {
-				if !parsed.Offers("GET " + item.Path) {
+				if !parsed.Offers("GET " + cmp.Or(item.With, item.Path)) {
 					return
 				}
 				checked++

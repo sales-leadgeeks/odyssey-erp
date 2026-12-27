@@ -187,6 +187,10 @@ func (h *Handler) choosePassword(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, "Password baru 8 sampai 72 karakter, dan konfirmasi harus sama / The new password has 8 to 72 characters, and the confirmation has to be the same")
 		return
 	}
+	if signin.Published(password) {
+		refuse(http.StatusBadRequest, signin.PublishedText)
+		return
+	}
 	// Nobody guesses a token; this keeps somebody from having us hash passwords all day.
 	if n, err := h.forgotten.attempts.Add(r.Context(), "password-links:new:"+shared.ClientNetwork(r.RemoteAddr), time.Hour); err != nil || n > linksPerNetwork {
 		refuse(http.StatusTooManyRequests, "Terlalu banyak percobaan dari jaringan Anda. Coba lagi dalam satu jam / Too many attempts from your network. Try again in an hour")

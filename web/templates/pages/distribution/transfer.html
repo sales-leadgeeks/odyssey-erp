@@ -24,7 +24,7 @@
                 <div><dt class="form-label">Dikirim / Left</dt><dd>{{ if $t.Left }}{{ formatDateTime $t.Left }}{{ else if $t.Leaves }}<span>{{ formatDatePtr $t.Leaves }}</span> <span class="text-muted">rencana / planned</span>{{ else }}—{{ end }}</dd></div>
                 <div><dt class="form-label">Tiba / Arrived</dt><dd>{{ if $t.Arrived }}{{ formatDateTime $t.Arrived }}{{ else if $t.Arrives }}<span>{{ formatDatePtr $t.Arrives }}</span> <span class="text-muted">diharapkan / expected</span>{{ else }}—{{ end }}</dd></div>
                 {{ if $t.Transport }}<div><dt class="form-label">Dibawa oleh / Carried by</dt><dd data-verbatim>{{ $t.Transport }}</dd></div>{{ end }}
-                {{ if $t.Trip }}<div><dt class="form-label">Perjalanan / Trip</dt><dd>{{ if pathAllowed "GET /logistics/trips/{id}" }}<a href="/logistics/trips/{{ $t.TripID }}" data-verbatim>{{ $t.Trip }}</a>{{ else }}<span data-verbatim>{{ $t.Trip }}</span>{{ end }}</dd></div>{{ end }}
+                {{ if $t.Trip }}<div><dt class="form-label">Perjalanan / Trip</dt><dd>{{ if and $d.Can.Trip (pathAllowed "GET /logistics/trips/{id}") }}<a href="/logistics/trips/{{ $t.TripID }}" data-verbatim>{{ $t.Trip }}</a>{{ else }}<span data-verbatim>{{ $t.Trip }}</span>{{ end }}</dd></div>{{ end }}
                 {{ if and (eq $t.Status "IN_TRANSIT") $d.Can.Costs }}<div><dt class="form-label">Nilai dalam perjalanan / Value on the way</dt><dd>{{ formatDecimal $d.Value }}</dd></div>{{ end }}
                 {{ if $t.Notes }}<div><dt class="form-label">Catatan / Note</dt><dd data-verbatim>{{ $t.Notes }}</dd></div>{{ end }}
                 {{ if $t.Reason }}<div><dt class="form-label">Alasan / Reason</dt><dd data-verbatim>{{ $t.Reason }}</dd></div>{{ end }}

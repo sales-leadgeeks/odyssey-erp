@@ -23,9 +23,11 @@ import (
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
+	"github.com/odyssey-erp/odyssey-erp/internal/finance/forecasting"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payments"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/payout"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/treasury"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -434,6 +436,21 @@ func TestSuppliersArePaidThroughAProvider(t *testing.T) {
 	path = batch(third, 300000)
 	released(path)
 	send()
+	// toGo is what the forecast expects to pay for the batch and its invoice.
+	toGo := func() float64 {
+		t.Helper()
+		today := shared.BusinessToday()
+		reading, err := forecasting.NewBooks(w.pool).Read(t.Context(), w.company, 0, today, today.AddDate(0, 3, 0))
+		require.NoError(t, err)
+		sum := 0.0
+		for _, flow := range reading.Flows {
+			if "/finance/treasury/batches/"+strings.TrimPrefix(flow.SourceRef, "payment-batch:") == path || flow.SourceRef == fmt.Sprint("ap-invoice:", third) {
+				sum += fx.MustDecimal(flow.Amount.Amount.String()).Float64()
+			}
+		}
+		return sum
+	}
+	require.EqualValues(t, -300000, toGo())
 	part := number(third)
 	gate.payouts[part]["amount"] = "100000.00"
 	gate.becomes(part, "completed")
@@ -451,6 +468,7 @@ func TestSuppliersArePaidThroughAProvider(t *testing.T) {
 	gate.payouts[part]["amount"] = "150000.00" // the provider gives totals
 	look()
 	require.Equal(t, "POSTED 150000.00 0.00", w.state(third))
+	require.EqualValues(t, -150000, toGo(), "the half that was paid has left the bank account")
 	gate.payouts[part]["amount"] = "160000.00"
 	press(approver, path+item(third)+"/absent", nil, "The provider has paid, and the payment is not booked yet")
 	gate.payouts[part]["amount"] = "150000.00"

@@ -44,7 +44,12 @@ The menu shows the pages that somebody may open, and nothing else. Which permiss
 | `/access/users/{id}` | `users.view`, `users.edit` or `permissions.assign` | Roles here, and what the permissions below allow |
 | … give and end roles | `permissions.assign` | For good or until a day, which still counts |
 | … name, email, password, close, open | `users.edit` | |
-| `/access/reviews` | `permissions.review` | Open a review of somebody, keep their roles, or end all of them in this company |
+| `/access/reviews` | `permissions.review` | Open a review of somebody or of everybody, keep their roles, or end all of them in this company; what was decided, and a CSV file of it |
+| `/access/duties` | `permissions.review` or `permissions.assign` | Who holds duties that should check each other, and why |
+| … give a reason, or take it back | `permissions.review` | Not for oneself |
+| `/access/compare` | `roles.view`, `roles.edit` or `permissions.assign` | What one role allows and another does not; also with a template |
+| `/access/templates` | the same | Suggestions for roles |
+| … a new role from one | `roles.edit`, `permissions.assign` and `org.edit` | With rights that its maker holds; nobody holds the role yet |
 | `/access/roles/{id}` | `roles.view`, `roles.edit` or `permissions.assign` | What a role allows |
 | … change it | `permissions.assign` and `org.edit` | For every company, because roles are shared. Takes `permissions.assign` in each company where somebody holds the role, and each right that is given or taken there as well |
 
@@ -67,6 +72,34 @@ The JSON addresses under `/permissions/scoped-assignments` and
   to end each of them, and leaves those in other companies alone.
 - **The page of a role** writes only what was changed on it, and refuses a permission
   that somebody else has changed since.
+
+## Separation of duties
+
+`internal/access/duties.go` names pairs of duties that check each other, such as proposing and
+approving payments; the [reference](../reference/rbac.md#separation-of-duties-and-role-templates)
+lists them with their rights. Somebody who holds both in one company, through one role or
+several, now or from a day on, is on the page `/access/duties`.
+
+- **Whoever gives a role** that brings such a pair about, also with a new account or through the JSON
+  address (`reason`), has to say why. A small company may have good reasons. Who gave which
+  reason is kept, and is in the audit trail (`duties.accepted`, `duties.reopened`).
+- A role whose rights change later can bring such a pair about without anybody being asked. The page
+  shows it without a reason, and somebody with `permissions.review` gives one, or takes a
+  role away. The same is true for people who had a pair before this was there.
+- A reason is about the roles that brought the pair then. When another role brings it, or brings it for longer, or
+  the pair ends and comes back, it needs a new one.
+- A reason does not open anything else. Whoever proposed a payment still cannot approve that
+  one, and the same goes for transfers, contracts, NCRs and the other documents.
+- The list is the same for every company and is changed in the program. It is a suggestion, not legal advice:
+  have the auditor of the company look at it.
+
+## Reviews
+
+Name a review after its quarter and open it for everybody with a role here. Each line shows the
+roles, the last sign-in, and duties that check each other. The decision keeps the roles and pairs
+as the page showed them; if they changed since it was opened, it asks to look again. The CSV file has a line for each
+person of a review, open or decided: that is what an auditor asks for. What was decided keeps the name, email and last
+sign-in of that day, as people may work elsewhere since. Reviews from before this was kept say no more than the decision.
 
 ## Where a role counts
 
@@ -97,4 +130,4 @@ ones count as before on `v0.10-core`, for the whole company, and nowhere else.
 What administrators do is in the audit log (what the operator does on the server, such as roles for every
 company, is not): `users.role_given`, `users.role_ended`,
 `users.renamed`, `users.closed`, `users.reopened`, `users.password_reset`,
-`access_review.*`, `roles.permissions_changed`.
+`access_review.*`, `duties.*`, `roles.created` (from a template), `roles.permissions_changed`.

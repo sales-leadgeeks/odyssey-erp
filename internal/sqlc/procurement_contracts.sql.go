@@ -11,193 +11,184 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createPOVariance = `-- name: CreatePOVariance :one
-
-INSERT INTO po_contract_variances (
-    company_id, po_id, po_line_id, contract_id,
-    variance_type, variance_percentage, variance_reason, note,
-    created_at, updated_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
-RETURNING id
+const acceptOrderDifferences = `-- name: AcceptOrderDifferences :execrows
+UPDATE po_contract_variances SET approval_status = 'APPROVED', approved_by = $1::bigint, approved_at = NOW(), note = $2, updated_at = NOW() WHERE po_id = $3 AND company_id = $4 AND approval_status = 'PENDING'
 `
 
-type CreatePOVarianceParams struct {
-	CompanyID          int64          `json:"company_id"`
-	PoID               int64          `json:"po_id"`
-	PoLineID           int64          `json:"po_line_id"`
-	ContractID         pgtype.Int8    `json:"contract_id"`
-	VarianceType       string         `json:"variance_type"`
-	VariancePercentage pgtype.Numeric `json:"variance_percentage"`
-	VarianceReason     string         `json:"variance_reason"`
-	Note               string         `json:"note"`
+type AcceptOrderDifferencesParams struct {
+	ActorID   int64  `json:"actor_id"`
+	Reason    string `json:"reason"`
+	OrderID   int64  `json:"order_id"`
+	CompanyID int64  `json:"company_id"`
 }
 
-// =============================================================================
-// PO CONTRACT VARIANCES
-// =============================================================================
-func (q *Queries) CreatePOVariance(ctx context.Context, arg CreatePOVarianceParams) (int64, error) {
-	row := q.db.QueryRow(ctx, createPOVariance,
+func (q *Queries) AcceptOrderDifferences(ctx context.Context, arg AcceptOrderDifferencesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, acceptOrderDifferences,
+		arg.ActorID,
+		arg.Reason,
+		arg.OrderID,
 		arg.CompanyID,
-		arg.PoID,
-		arg.PoLineID,
-		arg.ContractID,
-		arg.VarianceType,
-		arg.VariancePercentage,
-		arg.VarianceReason,
-		arg.Note,
 	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const createSupplierContract = `-- name: CreateSupplierContract :one
-
-INSERT INTO supplier_contracts (
-    company_id, supplier_id, version, status, currency,
-    effective_from, effective_to, payment_terms, incoterms,
-    renewal_notice_days, created_by, note, created_at, updated_at
-) VALUES ($1, $2, 1, 'DRAFT', $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
+const addContract = `-- name: AddContract :one
+INSERT INTO supplier_contracts (company_id, supplier_id, number, version, replaces_id, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, document_id, note, created_by, changed_by, written_by)
+SELECT $1::bigint, s.id, $2::text, $3::int, NULLIF($4::bigint, 0), $5::text, $6::date, $7::date, $8::text, $9::text, $10::int, NULLIF($11::bigint, 0), $12::text, $13::bigint, $13::bigint, ARRAY[$13::bigint]
+FROM suppliers s WHERE s.id = $14 AND (s.company_id = $1::bigint OR s.company_id IS NULL) AND s.is_active
 RETURNING id
 `
 
-type CreateSupplierContractParams struct {
-	CompanyID         int64       `json:"company_id"`
-	SupplierID        int64       `json:"supplier_id"`
-	Currency          string      `json:"currency"`
-	EffectiveFrom     pgtype.Date `json:"effective_from"`
-	EffectiveTo       pgtype.Date `json:"effective_to"`
-	PaymentTerms      string      `json:"payment_terms"`
-	Incoterms         string      `json:"incoterms"`
-	RenewalNoticeDays int32       `json:"renewal_notice_days"`
-	CreatedBy         int64       `json:"created_by"`
-	Note              string      `json:"note"`
+type AddContractParams struct {
+	CompanyID     int64       `json:"company_id"`
+	Number        string      `json:"number"`
+	Version       int32       `json:"version"`
+	ReplacesID    int64       `json:"replaces_id"`
+	Currency      string      `json:"currency"`
+	EffectiveFrom pgtype.Date `json:"effective_from"`
+	EffectiveTo   pgtype.Date `json:"effective_to"`
+	PaymentTerms  string      `json:"payment_terms"`
+	Incoterms     string      `json:"incoterms"`
+	NoticeDays    int32       `json:"notice_days"`
+	DocumentID    int64       `json:"document_id"`
+	Note          string      `json:"note"`
+	ActorID       int64       `json:"actor_id"`
+	SupplierID    int64       `json:"supplier_id"`
 }
 
-// =============================================================================
-// SUPPLIER CONTRACTS (Phase 3: Vendor Intelligence)
-// =============================================================================
-func (q *Queries) CreateSupplierContract(ctx context.Context, arg CreateSupplierContractParams) (int64, error) {
-	row := q.db.QueryRow(ctx, createSupplierContract,
+// No row when the supplier belongs to another company or is not used any more.
+func (q *Queries) AddContract(ctx context.Context, arg AddContractParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addContract,
 		arg.CompanyID,
-		arg.SupplierID,
+		arg.Number,
+		arg.Version,
+		arg.ReplacesID,
 		arg.Currency,
 		arg.EffectiveFrom,
 		arg.EffectiveTo,
 		arg.PaymentTerms,
 		arg.Incoterms,
-		arg.RenewalNoticeDays,
-		arg.CreatedBy,
+		arg.NoticeDays,
+		arg.DocumentID,
 		arg.Note,
-	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
-const createSupplierScorecard = `-- name: CreateSupplierScorecard :one
-
-INSERT INTO supplier_scorecards (
-    company_id, supplier_id, version, period_start, period_end,
-    status, created_by, created_at
-) VALUES ($1, $2, (
-    SELECT COALESCE(MAX(version), 0) + 1
-    FROM supplier_scorecards
-    WHERE company_id = $1 AND supplier_id = $2
-), $3, $4, 'DRAFT', $5, NOW())
-RETURNING id
-`
-
-type CreateSupplierScorecardParams struct {
-	CompanyID   int64       `json:"company_id"`
-	SupplierID  int64       `json:"supplier_id"`
-	PeriodStart pgtype.Date `json:"period_start"`
-	PeriodEnd   pgtype.Date `json:"period_end"`
-	CreatedBy   int64       `json:"created_by"`
-}
-
-// =============================================================================
-// SUPPLIER SCORECARDS
-// =============================================================================
-func (q *Queries) CreateSupplierScorecard(ctx context.Context, arg CreateSupplierScorecardParams) (int64, error) {
-	row := q.db.QueryRow(ctx, createSupplierScorecard,
-		arg.CompanyID,
+		arg.ActorID,
 		arg.SupplierID,
-		arg.PeriodStart,
-		arg.PeriodEnd,
-		arg.CreatedBy,
 	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
 }
 
-const deleteContractPriceLines = `-- name: DeleteContractPriceLines :exec
-DELETE FROM contract_price_lines WHERE contract_id = $1
+const addContractLine = `-- name: AddContractLine :execrows
+INSERT INTO contract_price_lines (contract_id, product_id, min_quantity, unit_price, lead_time_days, agreed_quantity, agreed_value, tolerance_percent)
+SELECT c.id, p.id, ($1::text)::numeric, ($2::text)::numeric, $3::int, NULLIF($4::text, '')::numeric, NULLIF($5::text, '')::numeric, ($6::text)::numeric
+FROM supplier_contracts c JOIN products p ON p.company_id = c.company_id OR p.company_id IS NULL WHERE c.id = $7 AND c.company_id = $8 AND p.id = $9
 `
 
-func (q *Queries) DeleteContractPriceLines(ctx context.Context, contractID int64) error {
-	_, err := q.db.Exec(ctx, deleteContractPriceLines, contractID)
+type AddContractLineParams struct {
+	FromQuantity   string `json:"from_quantity"`
+	Price          string `json:"price"`
+	Days           int32  `json:"days"`
+	AgreedQuantity string `json:"agreed_quantity"`
+	AgreedValue    string `json:"agreed_value"`
+	Tolerance      string `json:"tolerance"`
+	ContractID     int64  `json:"contract_id"`
+	CompanyID      int64  `json:"company_id"`
+	ProductID      int64  `json:"product_id"`
+}
+
+// No row when the product belongs to another company.
+func (q *Queries) AddContractLine(ctx context.Context, arg AddContractLineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addContractLine,
+		arg.FromQuantity,
+		arg.Price,
+		arg.Days,
+		arg.AgreedQuantity,
+		arg.AgreedValue,
+		arg.Tolerance,
+		arg.ContractID,
+		arg.CompanyID,
+		arg.ProductID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const addOrderDifference = `-- name: AddOrderDifference :exec
+INSERT INTO po_contract_variances (company_id, po_id, po_line_id, contract_id, variance_type, variance_percentage, variance_reason, raised_by)
+SELECT o.company_id, o.id, l.id, $1::bigint, $2::text, NULLIF($3::text, '')::numeric, $4::text, $5::bigint FROM pos o JOIN po_lines l ON l.po_id = o.id WHERE o.id = $6 AND l.id = $7 AND o.company_id = $8::bigint
+`
+
+type AddOrderDifferenceParams struct {
+	ContractID int64  `json:"contract_id"`
+	Kind       string `json:"kind"`
+	Percentage string `json:"percentage"`
+	Reason     string `json:"reason"`
+	ActorID    int64  `json:"actor_id"`
+	OrderID    int64  `json:"order_id"`
+	LineID     int64  `json:"line_id"`
+	CompanyID  int64  `json:"company_id"`
+}
+
+func (q *Queries) AddOrderDifference(ctx context.Context, arg AddOrderDifferenceParams) error {
+	_, err := q.db.Exec(ctx, addOrderDifference,
+		arg.ContractID,
+		arg.Kind,
+		arg.Percentage,
+		arg.Reason,
+		arg.ActorID,
+		arg.OrderID,
+		arg.LineID,
+		arg.CompanyID,
+	)
 	return err
 }
 
-const getContractPriceLineForProduct = `-- name: GetContractPriceLineForProduct :one
-SELECT id, contract_id, product_id, min_quantity, unit_price, tax_rate,
-       lead_time_days, moq
-FROM contract_price_lines
-WHERE contract_id = $1 AND product_id = $2 AND min_quantity <= $3
-ORDER BY min_quantity DESC
-LIMIT 1
+const calledOff = `-- name: CalledOff :many
+SELECT l.product_id, SUM(q.qty)::text AS quantity, COALESCE(SUM(ROUND(q.qty * pl.price, 2)) FILTER (WHERE o.currency = c.currency), 0)::text AS value,
+    COUNT(DISTINCT o.id) AS orders, (COUNT(*) FILTER (WHERE o.currency <> c.currency))::bigint AS other_currency
+FROM supplier_contracts c JOIN contract_price_lines l ON l.contract_id = c.id JOIN po_lines pl ON pl.contract_line_id = l.id
+JOIN pos o ON o.id = pl.po_id AND o.company_id = c.company_id AND o.status IN ('APPROVAL', 'APPROVED', 'CLOSED')
+LEFT JOIN po_matching_facts f ON f.po_line_id = pl.id AND f.po_id = o.id
+CROSS JOIN LATERAL (SELECT CASE WHEN o.status = 'CLOSED' AND NOT o.is_service THEN pl.qty * LEAST(1, COALESCE(f.received_qty, 0) / NULLIF(f.ordered_qty, 0)) ELSE pl.qty END AS qty) q
+WHERE c.company_id = $1 AND c.number = $2 GROUP BY l.product_id
 `
 
-type GetContractPriceLineForProductParams struct {
-	ContractID  int64          `json:"contract_id"`
-	ProductID   int64          `json:"product_id"`
-	MinQuantity pgtype.Numeric `json:"min_quantity"`
+type CalledOffParams struct {
+	CompanyID int64  `json:"company_id"`
+	Number    string `json:"number"`
 }
 
-func (q *Queries) GetContractPriceLineForProduct(ctx context.Context, arg GetContractPriceLineForProductParams) (ContractPriceLine, error) {
-	row := q.db.QueryRow(ctx, getContractPriceLineForProduct, arg.ContractID, arg.ProductID, arg.MinQuantity)
-	var i ContractPriceLine
-	err := row.Scan(
-		&i.ID,
-		&i.ContractID,
-		&i.ProductID,
-		&i.MinQuantity,
-		&i.UnitPrice,
-		&i.TaxRate,
-		&i.LeadTimeDays,
-		&i.Moq,
-	)
-	return i, err
+type CalledOffRow struct {
+	ProductID     int64  `json:"product_id"`
+	Quantity      string `json:"quantity"`
+	Value         string `json:"value"`
+	Orders        int64  `json:"orders"`
+	OtherCurrency int64  `json:"other_currency"`
 }
 
-const getContractPriceLines = `-- name: GetContractPriceLines :many
-SELECT id, contract_id, product_id, min_quantity, unit_price, tax_rate,
-       lead_time_days, moq
-FROM contract_price_lines
-WHERE contract_id = $1
-ORDER BY product_id, min_quantity
-`
-
-func (q *Queries) GetContractPriceLines(ctx context.Context, contractID int64) ([]ContractPriceLine, error) {
-	rows, err := q.db.Query(ctx, getContractPriceLines, contractID)
+// What orders took from all versions of a contract, by product. Of an order that was closed only what arrived counts. Its
+// value counts in the currency of the contract; orders in another one are told apart.
+func (q *Queries) CalledOff(ctx context.Context, arg CalledOffParams) ([]CalledOffRow, error) {
+	rows, err := q.db.Query(ctx, calledOff, arg.CompanyID, arg.Number)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ContractPriceLine
+	var items []CalledOffRow
 	for rows.Next() {
-		var i ContractPriceLine
+		var i CalledOffRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.ContractID,
 			&i.ProductID,
-			&i.MinQuantity,
-			&i.UnitPrice,
-			&i.TaxRate,
-			&i.LeadTimeDays,
-			&i.Moq,
+			&i.Quantity,
+			&i.Value,
+			&i.Orders,
+			&i.OtherCurrency,
 		); err != nil {
 			return nil, err
 		}
@@ -209,78 +200,646 @@ func (q *Queries) GetContractPriceLines(ctx context.Context, contractID int64) (
 	return items, nil
 }
 
-const getLatestSupplierScorecard = `-- name: GetLatestSupplierScorecard :one
-SELECT id, company_id, supplier_id, version, period_start, period_end, status,
-       delivery_otif_score, delivery_otif_weight, delivery_otif_sample_size,
-       quality_score, quality_weight, quality_sample_size,
-       price_adherence_score, price_adherence_weight, price_adherence_sample_size,
-       rfq_responsiveness_score, rfq_responsiveness_weight, rfq_responsiveness_sample_size,
-       reviewer_assessment_score, reviewer_assessment_weight,
-       overall_score, published_by, published_at, note, created_by, created_at
-FROM supplier_scorecards
-WHERE company_id = $1 AND supplier_id = $2
-ORDER BY version DESC
-LIMIT 1
+const changeContract = `-- name: ChangeContract :execrows
+UPDATE supplier_contracts c SET supplier_id = s.id, currency = $1, effective_from = $2, effective_to = $3, payment_terms = $4, incoterms = $5,
+    renewal_notice_days = $6, document_id = NULLIF($7::bigint, 0), note = $8, changed_by = $9::bigint,
+    written_by = CASE WHEN $9::bigint = ANY(c.written_by) THEN c.written_by ELSE c.written_by || $9::bigint END, updated_at = NOW()
+FROM suppliers s
+WHERE c.id = $10 AND c.company_id = $11 AND c.status = 'DRAFT' AND s.id = $12 AND (s.company_id = c.company_id OR s.company_id IS NULL) AND (s.is_active OR s.id = c.supplier_id)
 `
 
-type GetLatestSupplierScorecardParams struct {
-	CompanyID  int64 `json:"company_id"`
-	SupplierID int64 `json:"supplier_id"`
+type ChangeContractParams struct {
+	Currency      string      `json:"currency"`
+	EffectiveFrom pgtype.Date `json:"effective_from"`
+	EffectiveTo   pgtype.Date `json:"effective_to"`
+	PaymentTerms  string      `json:"payment_terms"`
+	Incoterms     string      `json:"incoterms"`
+	NoticeDays    int32       `json:"notice_days"`
+	DocumentID    int64       `json:"document_id"`
+	Note          string      `json:"note"`
+	ActorID       int64       `json:"actor_id"`
+	ID            int64       `json:"id"`
+	CompanyID     int64       `json:"company_id"`
+	SupplierID    int64       `json:"supplier_id"`
 }
 
-func (q *Queries) GetLatestSupplierScorecard(ctx context.Context, arg GetLatestSupplierScorecardParams) (SupplierScorecard, error) {
-	row := q.db.QueryRow(ctx, getLatestSupplierScorecard, arg.CompanyID, arg.SupplierID)
-	var i SupplierScorecard
+func (q *Queries) ChangeContract(ctx context.Context, arg ChangeContractParams) (int64, error) {
+	result, err := q.db.Exec(ctx, changeContract,
+		arg.Currency,
+		arg.EffectiveFrom,
+		arg.EffectiveTo,
+		arg.PaymentTerms,
+		arg.Incoterms,
+		arg.NoticeDays,
+		arg.DocumentID,
+		arg.Note,
+		arg.ActorID,
+		arg.ID,
+		arg.CompanyID,
+		arg.SupplierID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const contractLines = `-- name: ContractLines :many
+SELECT l.id, l.product_id, p.sku, p.name, u.code AS unit, GREATEST(l.min_quantity, l.moq)::text AS from_quantity, l.unit_price::text AS price, l.lead_time_days AS days,
+    COALESCE(l.agreed_quantity::text, '')::text AS agreed_quantity, COALESCE(l.agreed_value::text, '')::text AS agreed_value, l.tolerance_percent::text AS tolerance
+FROM contract_price_lines l JOIN products p ON p.id = l.product_id JOIN units u ON u.id = p.unit_id WHERE l.contract_id = $1 ORDER BY p.sku, l.min_quantity, l.id
+`
+
+type ContractLinesRow struct {
+	ID             int64  `json:"id"`
+	ProductID      int64  `json:"product_id"`
+	Sku            string `json:"sku"`
+	Name           string `json:"name"`
+	Unit           string `json:"unit"`
+	FromQuantity   string `json:"from_quantity"`
+	Price          string `json:"price"`
+	Days           int32  `json:"days"`
+	AgreedQuantity string `json:"agreed_quantity"`
+	AgreedValue    string `json:"agreed_value"`
+	Tolerance      string `json:"tolerance"`
+}
+
+func (q *Queries) ContractLines(ctx context.Context, contractID int64) ([]ContractLinesRow, error) {
+	rows, err := q.db.Query(ctx, contractLines, contractID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ContractLinesRow
+	for rows.Next() {
+		var i ContractLinesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.Sku,
+			&i.Name,
+			&i.Unit,
+			&i.FromQuantity,
+			&i.Price,
+			&i.Days,
+			&i.AgreedQuantity,
+			&i.AgreedValue,
+			&i.Tolerance,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const contractLinesOfOrder = `-- name: ContractLinesOfOrder :many
+SELECT pl.id AS order_line_id, c.id AS contract_id, c.number, c.currency, l.unit_price::text AS price, l.lead_time_days AS days
+FROM pos o JOIN po_lines pl ON pl.po_id = o.id JOIN contract_price_lines l ON l.id = pl.contract_line_id JOIN supplier_contracts c ON c.id = l.contract_id WHERE o.id = $1 AND o.company_id = $2::bigint
+`
+
+type ContractLinesOfOrderParams struct {
+	OrderID   int64 `json:"order_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type ContractLinesOfOrderRow struct {
+	OrderLineID int64  `json:"order_line_id"`
+	ContractID  int64  `json:"contract_id"`
+	Number      string `json:"number"`
+	Currency    string `json:"currency"`
+	Price       string `json:"price"`
+	Days        int32  `json:"days"`
+}
+
+func (q *Queries) ContractLinesOfOrder(ctx context.Context, arg ContractLinesOfOrderParams) ([]ContractLinesOfOrderRow, error) {
+	rows, err := q.db.Query(ctx, contractLinesOfOrder, arg.OrderID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ContractLinesOfOrderRow
+	for rows.Next() {
+		var i ContractLinesOfOrderRow
+		if err := rows.Scan(
+			&i.OrderLineID,
+			&i.ContractID,
+			&i.Number,
+			&i.Currency,
+			&i.Price,
+			&i.Days,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const contractTerms = `-- name: ContractTerms :many
+SELECT DISTINCT ON (a.place) a.place::int AS place, l.id AS line_id, c.id AS contract_id, c.number, c.version, c.supplier_id, s.name AS supplier, c.currency, l.unit_price::text AS price, l.lead_time_days AS days,
+    l.tolerance_percent::text AS tolerance, step.quantity::text AS from_quantity, step.applies::boolean AS applies
+FROM (SELECT p.place, p.product_id, q.quantity::numeric AS quantity FROM UNNEST($1::bigint[]) WITH ORDINALITY AS p(product_id, place) JOIN UNNEST($2::text[]) WITH ORDINALITY AS q(quantity, place) ON q.place = p.place) a
+JOIN contract_price_lines l ON l.product_id = a.product_id
+JOIN supplier_contracts c ON c.id = l.contract_id AND c.company_id = $3 AND c.status = 'ACTIVE' AND c.effective_from <= $4::date AND (c.effective_to IS NULL OR c.effective_to >= $4::date)
+JOIN suppliers s ON s.id = c.supplier_id
+CROSS JOIN LATERAL (SELECT GREATEST(l.min_quantity, l.moq) AS quantity, GREATEST(l.min_quantity, l.moq) <= a.quantity AS applies) step
+ORDER BY a.place, (step.applies AND c.supplier_id = $5::bigint) DESC, step.applies DESC, (c.supplier_id = $5::bigint) DESC, (c.currency = $6::text) DESC,
+    c.effective_from DESC, c.id DESC, CASE WHEN step.applies THEN -step.quantity ELSE step.quantity END, l.id
+`
+
+type ContractTermsParams struct {
+	Products   []int64     `json:"products"`
+	Quantities []string    `json:"quantities"`
+	CompanyID  int64       `json:"company_id"`
+	Day        pgtype.Date `json:"day"`
+	SupplierID int64       `json:"supplier_id"`
+	Currency   string      `json:"currency"`
+}
+
+type ContractTermsRow struct {
+	Place        int32  `json:"place"`
+	LineID       int64  `json:"line_id"`
+	ContractID   int64  `json:"contract_id"`
+	Number       string `json:"number"`
+	Version      int32  `json:"version"`
+	SupplierID   int64  `json:"supplier_id"`
+	Supplier     string `json:"supplier"`
+	Currency     string `json:"currency"`
+	Price        string `json:"price"`
+	Days         int32  `json:"days"`
+	Tolerance    string `json:"tolerance"`
+	FromQuantity string `json:"from_quantity"`
+	Applies      bool   `json:"applies"`
+}
+
+// For each product and quantity, by their place in the lists, the line of a contract that counts on a day: one with the
+// supplier if there is any, and otherwise one with somebody else. A line that begins at a larger quantity than is asked
+// for does not apply, and comes only if no other does.
+func (q *Queries) ContractTerms(ctx context.Context, arg ContractTermsParams) ([]ContractTermsRow, error) {
+	rows, err := q.db.Query(ctx, contractTerms,
+		arg.Products,
+		arg.Quantities,
+		arg.CompanyID,
+		arg.Day,
+		arg.SupplierID,
+		arg.Currency,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ContractTermsRow
+	for rows.Next() {
+		var i ContractTermsRow
+		if err := rows.Scan(
+			&i.Place,
+			&i.LineID,
+			&i.ContractID,
+			&i.Number,
+			&i.Version,
+			&i.SupplierID,
+			&i.Supplier,
+			&i.Currency,
+			&i.Price,
+			&i.Days,
+			&i.Tolerance,
+			&i.FromQuantity,
+			&i.Applies,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const contractVersions = `-- name: ContractVersions :many
+SELECT id, version, status, effective_from, effective_to FROM supplier_contracts WHERE company_id = $1 AND number = $2 ORDER BY version DESC
+`
+
+type ContractVersionsParams struct {
+	CompanyID int64  `json:"company_id"`
+	Number    string `json:"number"`
+}
+
+type ContractVersionsRow struct {
+	ID            int64       `json:"id"`
+	Version       int32       `json:"version"`
+	Status        string      `json:"status"`
+	EffectiveFrom pgtype.Date `json:"effective_from"`
+	EffectiveTo   pgtype.Date `json:"effective_to"`
+}
+
+func (q *Queries) ContractVersions(ctx context.Context, arg ContractVersionsParams) ([]ContractVersionsRow, error) {
+	rows, err := q.db.Query(ctx, contractVersions, arg.CompanyID, arg.Number)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ContractVersionsRow
+	for rows.Next() {
+		var i ContractVersionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Version,
+			&i.Status,
+			&i.EffectiveFrom,
+			&i.EffectiveTo,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const contractsAboutToEnd = `-- name: ContractsAboutToEnd :many
+SELECT c.id, c.company_id, c.number, c.effective_to, s.name AS supplier FROM supplier_contracts c JOIN suppliers s ON s.id = c.supplier_id
+WHERE c.status = 'ACTIVE' AND c.effective_to >= $1::date AND c.effective_to - c.renewal_notice_days <= $1::date AND c.notice_for IS DISTINCT FROM c.effective_to
+    AND NOT EXISTS (SELECT 1 FROM supplier_contracts n WHERE n.company_id = c.company_id AND n.replaces_id = c.id AND n.status = 'ACTIVE')
+ORDER BY c.company_id, c.effective_to, c.id
+`
+
+type ContractsAboutToEndRow struct {
+	ID          int64       `json:"id"`
+	CompanyID   int64       `json:"company_id"`
+	Number      string      `json:"number"`
+	EffectiveTo pgtype.Date `json:"effective_to"`
+	Supplier    string      `json:"supplier"`
+}
+
+// Those that end within their days of notice, that nothing replaces, and about whose last day nobody has been told.
+func (q *Queries) ContractsAboutToEnd(ctx context.Context, today pgtype.Date) ([]ContractsAboutToEndRow, error) {
+	rows, err := q.db.Query(ctx, contractsAboutToEnd, today)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ContractsAboutToEndRow
+	for rows.Next() {
+		var i ContractsAboutToEndRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CompanyID,
+			&i.Number,
+			&i.EffectiveTo,
+			&i.Supplier,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const documentByNumber = `-- name: DocumentByNumber :one
+SELECT id FROM documents WHERE company_id = $1 AND LOWER(document_number) = LOWER($2::text)
+`
+
+type DocumentByNumberParams struct {
+	CompanyID int64  `json:"company_id"`
+	Number    string `json:"number"`
+}
+
+func (q *Queries) DocumentByNumber(ctx context.Context, arg DocumentByNumberParams) (int64, error) {
+	row := q.db.QueryRow(ctx, documentByNumber, arg.CompanyID, arg.Number)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const dropContractLines = `-- name: DropContractLines :exec
+DELETE FROM contract_price_lines WHERE contract_id = $1
+`
+
+func (q *Queries) DropContractLines(ctx context.Context, contractID int64) error {
+	_, err := q.db.Exec(ctx, dropContractLines, contractID)
+	return err
+}
+
+const endContractBefore = `-- name: EndContractBefore :exec
+UPDATE supplier_contracts SET effective_to = ($1::date) - 1, updated_at = NOW() WHERE id = $2 AND company_id = $3 AND effective_from < $1::date AND (effective_to IS NULL OR effective_to >= $1::date)
+`
+
+type EndContractBeforeParams struct {
+	Day       pgtype.Date `json:"day"`
+	ID        int64       `json:"id"`
+	CompanyID int64       `json:"company_id"`
+}
+
+// The version before ends on the day before the new one begins.
+func (q *Queries) EndContractBefore(ctx context.Context, arg EndContractBeforeParams) error {
+	_, err := q.db.Exec(ctx, endContractBefore, arg.Day, arg.ID, arg.CompanyID)
+	return err
+}
+
+const endContracts = `-- name: EndContracts :many
+UPDATE supplier_contracts SET status = 'EXPIRED', state_by = NULL, state_note = '', updated_at = NOW() WHERE status = 'ACTIVE' AND effective_to < $1::date RETURNING id, company_id, number
+`
+
+type EndContractsRow struct {
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+	Number    string `json:"number"`
+}
+
+// Contracts that are over, for the worker: of all companies.
+func (q *Queries) EndContracts(ctx context.Context, today pgtype.Date) ([]EndContractsRow, error) {
+	rows, err := q.db.Query(ctx, endContracts, today)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EndContractsRow
+	for rows.Next() {
+		var i EndContractsRow
+		if err := rows.Scan(&i.ID, &i.CompanyID, &i.Number); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getContract = `-- name: GetContract :one
+SELECT c.id, c.company_id, c.supplier_id, c.version, c.status, c.currency, c.effective_from, c.effective_to, c.payment_terms, c.incoterms, c.renewal_notice_days, c.created_by, c.approved_by, c.approved_at, c.terminated_at, c.note, c.created_at, c.updated_at, c.number, c.replaces_id, c.document_id, c.changed_by, c.written_by, c.state_by, c.state_note, c.notice_for, c.rfq_award_id, s.name AS supplier, COALESCE(d.document_number, '')::text AS document, COALESCE(NULLIF(m.name, ''), m.email)::text AS maker, COALESCE(NULLIF(h.name, ''), h.email, '')::text AS changer,
+    COALESCE(NULLIF(a.name, ''), a.email, '')::text AS approver, COALESCE(NULLIF(b.name, ''), b.email, '')::text AS mover
+FROM supplier_contracts c JOIN suppliers s ON s.id = c.supplier_id JOIN users m ON m.id = c.created_by
+LEFT JOIN users h ON h.id = c.changed_by LEFT JOIN users a ON a.id = c.approved_by LEFT JOIN users b ON b.id = c.state_by LEFT JOIN documents d ON d.id = c.document_id
+WHERE c.id = $1 AND c.company_id = $2
+`
+
+type GetContractParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type GetContractRow struct {
+	ID                int64              `json:"id"`
+	CompanyID         int64              `json:"company_id"`
+	SupplierID        int64              `json:"supplier_id"`
+	Version           int32              `json:"version"`
+	Status            string             `json:"status"`
+	Currency          string             `json:"currency"`
+	EffectiveFrom     pgtype.Date        `json:"effective_from"`
+	EffectiveTo       pgtype.Date        `json:"effective_to"`
+	PaymentTerms      string             `json:"payment_terms"`
+	Incoterms         string             `json:"incoterms"`
+	RenewalNoticeDays int32              `json:"renewal_notice_days"`
+	CreatedBy         int64              `json:"created_by"`
+	ApprovedBy        pgtype.Int8        `json:"approved_by"`
+	ApprovedAt        pgtype.Timestamptz `json:"approved_at"`
+	TerminatedAt      pgtype.Timestamptz `json:"terminated_at"`
+	Note              string             `json:"note"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	Number            string             `json:"number"`
+	ReplacesID        pgtype.Int8        `json:"replaces_id"`
+	DocumentID        pgtype.Int8        `json:"document_id"`
+	ChangedBy         pgtype.Int8        `json:"changed_by"`
+	WrittenBy         []int64            `json:"written_by"`
+	StateBy           pgtype.Int8        `json:"state_by"`
+	StateNote         string             `json:"state_note"`
+	NoticeFor         pgtype.Date        `json:"notice_for"`
+	RfqAwardID        pgtype.Int8        `json:"rfq_award_id"`
+	Supplier          string             `json:"supplier"`
+	Document          string             `json:"document"`
+	Maker             string             `json:"maker"`
+	Changer           string             `json:"changer"`
+	Approver          string             `json:"approver"`
+	Mover             string             `json:"mover"`
+}
+
+func (q *Queries) GetContract(ctx context.Context, arg GetContractParams) (GetContractRow, error) {
+	row := q.db.QueryRow(ctx, getContract, arg.ID, arg.CompanyID)
+	var i GetContractRow
 	err := row.Scan(
 		&i.ID,
 		&i.CompanyID,
 		&i.SupplierID,
 		&i.Version,
-		&i.PeriodStart,
-		&i.PeriodEnd,
 		&i.Status,
-		&i.DeliveryOtifScore,
-		&i.DeliveryOtifWeight,
-		&i.DeliveryOtifSampleSize,
-		&i.QualityScore,
-		&i.QualityWeight,
-		&i.QualitySampleSize,
-		&i.PriceAdherenceScore,
-		&i.PriceAdherenceWeight,
-		&i.PriceAdherenceSampleSize,
-		&i.RfqResponsivenessScore,
-		&i.RfqResponsivenessWeight,
-		&i.RfqResponsivenessSampleSize,
-		&i.ReviewerAssessmentScore,
-		&i.ReviewerAssessmentWeight,
-		&i.OverallScore,
-		&i.PublishedBy,
-		&i.PublishedAt,
-		&i.Note,
+		&i.Currency,
+		&i.EffectiveFrom,
+		&i.EffectiveTo,
+		&i.PaymentTerms,
+		&i.Incoterms,
+		&i.RenewalNoticeDays,
 		&i.CreatedBy,
+		&i.ApprovedBy,
+		&i.ApprovedAt,
+		&i.TerminatedAt,
+		&i.Note,
 		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Number,
+		&i.ReplacesID,
+		&i.DocumentID,
+		&i.ChangedBy,
+		&i.WrittenBy,
+		&i.StateBy,
+		&i.StateNote,
+		&i.NoticeFor,
+		&i.RfqAwardID,
+		&i.Supplier,
+		&i.Document,
+		&i.Maker,
+		&i.Changer,
+		&i.Approver,
+		&i.Mover,
 	)
 	return i, err
 }
 
-const getSupplierContractByVersion = `-- name: GetSupplierContractByVersion :one
-SELECT id, company_id, supplier_id, version, status, currency,
-       effective_from, effective_to, payment_terms, incoterms,
-       renewal_notice_days, expiry_notification_sent,
-       created_by, approved_by, approved_at, terminated_at, note,
-       created_at, updated_at
-FROM supplier_contracts
-WHERE company_id = $1 AND supplier_id = $2 AND version = $3
+const getProcurementSettings = `-- name: GetProcurementSettings :one
+SELECT company_id, contract_rule, updated_by, updated_at, weight_delivery, weight_quality, weight_price, weight_answers, weight_judgement FROM procurement_settings WHERE company_id = $1
 `
 
-type GetSupplierContractByVersionParams struct {
-	CompanyID  int64 `json:"company_id"`
-	SupplierID int64 `json:"supplier_id"`
-	Version    int32 `json:"version"`
+func (q *Queries) GetProcurementSettings(ctx context.Context, companyID int64) (ProcurementSetting, error) {
+	row := q.db.QueryRow(ctx, getProcurementSettings, companyID)
+	var i ProcurementSetting
+	err := row.Scan(
+		&i.CompanyID,
+		&i.ContractRule,
+		&i.UpdatedBy,
+		&i.UpdatedAt,
+		&i.WeightDelivery,
+		&i.WeightQuality,
+		&i.WeightPrice,
+		&i.WeightAnswers,
+		&i.WeightJudgement,
+	)
+	return i, err
 }
 
-func (q *Queries) GetSupplierContractByVersion(ctx context.Context, arg GetSupplierContractByVersionParams) (SupplierContract, error) {
-	row := q.db.QueryRow(ctx, getSupplierContractByVersion, arg.CompanyID, arg.SupplierID, arg.Version)
+const listContracts = `-- name: ListContracts :many
+SELECT c.id, c.number, c.version, c.status, c.currency, c.effective_from, c.effective_to, s.name AS supplier, l.products, l.lines,
+    COALESCE(c.status = 'ACTIVE' AND c.effective_to - c.renewal_notice_days <= $1::date AND NOT EXISTS (SELECT 1 FROM supplier_contracts n WHERE n.company_id = c.company_id AND n.replaces_id = c.id AND n.status = 'ACTIVE'), FALSE)::boolean AS ending
+FROM supplier_contracts c JOIN suppliers s ON s.id = c.supplier_id
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS lines, COALESCE(STRING_AGG(x.sku, ', ' ORDER BY x.sku) FILTER (WHERE x.nr <= 3), '')::text AS products
+    FROM (SELECT p.sku, ROW_NUMBER() OVER (ORDER BY p.sku) AS nr FROM contract_price_lines y JOIN products p ON p.id = y.product_id WHERE y.contract_id = c.id GROUP BY p.sku) x
+) l
+WHERE c.company_id = $2 AND ($3::bigint = 0 OR c.supplier_id = $3::bigint)
+    AND ($4::text = '' OR c.status = $4::text
+        OR $4::text = 'ENDING' AND c.status = 'ACTIVE' AND c.effective_to - c.renewal_notice_days <= $1::date AND NOT EXISTS (SELECT 1 FROM supplier_contracts n WHERE n.company_id = c.company_id AND n.replaces_id = c.id AND n.status = 'ACTIVE'))
+    AND ($5::text = '' OR POSITION(LOWER($5::text) IN LOWER(c.number || ' ' || s.name)) > 0
+        OR EXISTS (SELECT 1 FROM contract_price_lines y JOIN products p ON p.id = y.product_id WHERE y.contract_id = c.id AND POSITION(LOWER($5::text) IN LOWER(p.sku || ' ' || p.name)) > 0))
+ORDER BY c.created_at DESC, c.id DESC LIMIT $7 OFFSET $6
+`
+
+type ListContractsParams struct {
+	Today      pgtype.Date `json:"today"`
+	CompanyID  int64       `json:"company_id"`
+	SupplierID int64       `json:"supplier_id"`
+	State      string      `json:"state"`
+	Search     string      `json:"search"`
+	RowOffset  int32       `json:"row_offset"`
+	RowLimit   int32       `json:"row_limit"`
+}
+
+type ListContractsRow struct {
+	ID            int64       `json:"id"`
+	Number        string      `json:"number"`
+	Version       int32       `json:"version"`
+	Status        string      `json:"status"`
+	Currency      string      `json:"currency"`
+	EffectiveFrom pgtype.Date `json:"effective_from"`
+	EffectiveTo   pgtype.Date `json:"effective_to"`
+	Supplier      string      `json:"supplier"`
+	Products      string      `json:"products"`
+	Lines         int64       `json:"lines"`
+	Ending        bool        `json:"ending"`
+}
+
+// The contracts of a company, the newest version of each first. State is a status, or ENDING for those that end within
+// their days of notice.
+func (q *Queries) ListContracts(ctx context.Context, arg ListContractsParams) ([]ListContractsRow, error) {
+	rows, err := q.db.Query(ctx, listContracts,
+		arg.Today,
+		arg.CompanyID,
+		arg.SupplierID,
+		arg.State,
+		arg.Search,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListContractsRow
+	for rows.Next() {
+		var i ListContractsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Version,
+			&i.Status,
+			&i.Currency,
+			&i.EffectiveFrom,
+			&i.EffectiveTo,
+			&i.Supplier,
+			&i.Products,
+			&i.Lines,
+			&i.Ending,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOrderDifferences = `-- name: ListOrderDifferences :many
+SELECT o.id, o.number, o.status, o.created_at, s.name AS supplier, (COUNT(*) FILTER (WHERE v.approval_status = 'PENDING'))::bigint AS waiting, ARRAY_AGG(v.variance_reason ORDER BY v.id)::text[] AS reasons,
+    COALESCE(MAX(NULLIF(u.name, '')), '')::text AS accepted_by, COALESCE(MAX(v.note), '')::text AS note
+FROM po_contract_variances v JOIN pos o ON o.id = v.po_id JOIN suppliers s ON s.id = o.supplier_id LEFT JOIN users u ON u.id = v.approved_by
+WHERE v.company_id = $1 AND ($2::boolean AND v.approval_status = 'APPROVED' OR NOT $2::boolean AND v.approval_status = 'PENDING' AND o.status IN ('DRAFT', 'APPROVAL'))
+GROUP BY o.id, s.name ORDER BY o.id DESC LIMIT 200
+`
+
+type ListOrderDifferencesParams struct {
+	CompanyID int64 `json:"company_id"`
+	Accepted  bool  `json:"accepted"`
+}
+
+type ListOrderDifferencesRow struct {
+	ID         int64              `json:"id"`
+	Number     string             `json:"number"`
+	Status     string             `json:"status"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	Supplier   string             `json:"supplier"`
+	Waiting    int64              `json:"waiting"`
+	Reasons    []string           `json:"reasons"`
+	AcceptedBy string             `json:"accepted_by"`
+	Note       string             `json:"note"`
+}
+
+// Orders that differ from contracts and wait to be approved, or that somebody has accepted.
+func (q *Queries) ListOrderDifferences(ctx context.Context, arg ListOrderDifferencesParams) ([]ListOrderDifferencesRow, error) {
+	rows, err := q.db.Query(ctx, listOrderDifferences, arg.CompanyID, arg.Accepted)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOrderDifferencesRow
+	for rows.Next() {
+		var i ListOrderDifferencesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Status,
+			&i.CreatedAt,
+			&i.Supplier,
+			&i.Waiting,
+			&i.Reasons,
+			&i.AcceptedBy,
+			&i.Note,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockContract = `-- name: LockContract :one
+SELECT id, company_id, supplier_id, version, status, currency, effective_from, effective_to, payment_terms, incoterms, renewal_notice_days, created_by, approved_by, approved_at, terminated_at, note, created_at, updated_at, number, replaces_id, document_id, changed_by, written_by, state_by, state_note, notice_for, rfq_award_id FROM supplier_contracts WHERE id = $1 AND company_id = $2 FOR UPDATE
+`
+
+type LockContractParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) LockContract(ctx context.Context, arg LockContractParams) (SupplierContract, error) {
+	row := q.db.QueryRow(ctx, lockContract, arg.ID, arg.CompanyID)
 	var i SupplierContract
 	err := row.Scan(
 		&i.ID,
@@ -294,7 +853,6 @@ func (q *Queries) GetSupplierContractByVersion(ctx context.Context, arg GetSuppl
 		&i.PaymentTerms,
 		&i.Incoterms,
 		&i.RenewalNoticeDays,
-		&i.ExpiryNotificationSent,
 		&i.CreatedBy,
 		&i.ApprovedBy,
 		&i.ApprovedAt,
@@ -302,136 +860,120 @@ func (q *Queries) GetSupplierContractByVersion(ctx context.Context, arg GetSuppl
 		&i.Note,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Number,
+		&i.ReplacesID,
+		&i.DocumentID,
+		&i.ChangedBy,
+		&i.WrittenBy,
+		&i.StateBy,
+		&i.StateNote,
+		&i.NoticeFor,
+		&i.RfqAwardID,
 	)
 	return i, err
 }
 
-const insertContractPriceLine = `-- name: InsertContractPriceLine :exec
-
-INSERT INTO contract_price_lines (
-    contract_id, product_id, min_quantity, unit_price, tax_rate,
-    lead_time_days, moq
-) VALUES ($1, $2, $3, $4, $5, $6, $7)
+const lockOrderToAccept = `-- name: LockOrderToAccept :one
+SELECT number, status, written_by FROM pos WHERE id = $1 AND company_id = $2::bigint FOR UPDATE
 `
 
-type InsertContractPriceLineParams struct {
-	ContractID   int64          `json:"contract_id"`
-	ProductID    int64          `json:"product_id"`
-	MinQuantity  pgtype.Numeric `json:"min_quantity"`
-	UnitPrice    pgtype.Numeric `json:"unit_price"`
-	TaxRate      pgtype.Numeric `json:"tax_rate"`
-	LeadTimeDays int32          `json:"lead_time_days"`
-	Moq          pgtype.Numeric `json:"moq"`
+type LockOrderToAcceptParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
 }
 
-// =============================================================================
-// CONTRACT PRICE LINES
-// =============================================================================
-func (q *Queries) InsertContractPriceLine(ctx context.Context, arg InsertContractPriceLineParams) error {
-	_, err := q.db.Exec(ctx, insertContractPriceLine,
-		arg.ContractID,
-		arg.ProductID,
-		arg.MinQuantity,
-		arg.UnitPrice,
-		arg.TaxRate,
-		arg.LeadTimeDays,
-		arg.Moq,
+type LockOrderToAcceptRow struct {
+	Number    string  `json:"number"`
+	Status    string  `json:"status"`
+	WrittenBy []int64 `json:"written_by"`
+}
+
+func (q *Queries) LockOrderToAccept(ctx context.Context, arg LockOrderToAcceptParams) (LockOrderToAcceptRow, error) {
+	row := q.db.QueryRow(ctx, lockOrderToAccept, arg.ID, arg.CompanyID)
+	var i LockOrderToAcceptRow
+	err := row.Scan(&i.Number, &i.Status, &i.WrittenBy)
+	return i, err
+}
+
+const moveContract = `-- name: MoveContract :exec
+UPDATE supplier_contracts SET status = $1::text, state_by = NULLIF($2::bigint, 0), state_note = $3, updated_at = NOW(),
+    approved_by = CASE WHEN $1::text = 'ACTIVE' THEN $2::bigint ELSE approved_by END, approved_at = CASE WHEN $1::text = 'ACTIVE' THEN NOW() ELSE approved_at END,
+    terminated_at = CASE WHEN $1::text = 'TERMINATED' THEN NOW() ELSE terminated_at END
+WHERE id = $4 AND company_id = $5
+`
+
+type MoveContractParams struct {
+	ToStatus  string `json:"to_status"`
+	ActorID   int64  `json:"actor_id"`
+	Reason    string `json:"reason"`
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) MoveContract(ctx context.Context, arg MoveContractParams) error {
+	_, err := q.db.Exec(ctx, moveContract,
+		arg.ToStatus,
+		arg.ActorID,
+		arg.Reason,
+		arg.ID,
+		arg.CompanyID,
 	)
 	return err
 }
 
-const listActiveContractsBySupplier = `-- name: ListActiveContractsBySupplier :many
-SELECT id, company_id, supplier_id, version, status, currency,
-       effective_from, effective_to, payment_terms, incoterms,
-       renewal_notice_days, expiry_notification_sent,
-       created_by, approved_by, approved_at, terminated_at, note,
-       created_at, updated_at
-FROM supplier_contracts
-WHERE company_id = $1 AND supplier_id = $2 AND status = 'ACTIVE'
-  AND effective_from <= CURRENT_DATE
-  AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
-ORDER BY version DESC
+const orderDifferences = `-- name: OrderDifferences :many
+SELECT v.id, v.po_line_id, v.variance_type AS kind, COALESCE(v.variance_percentage::text, '')::text AS percentage, v.variance_reason AS reason, v.approval_status AS status, v.approved_at, v.note,
+    COALESCE(v.raised_by, 0)::bigint AS raised_by, COALESCE(NULLIF(u.name, ''), u.email, '')::text AS accepted_by, p.sku, p.name, COALESCE(c.id, 0)::bigint AS contract_id, COALESCE(c.number, '')::text AS contract
+FROM po_contract_variances v JOIN po_lines l ON l.id = v.po_line_id JOIN products p ON p.id = l.product_id LEFT JOIN supplier_contracts c ON c.id = v.contract_id LEFT JOIN users u ON u.id = v.approved_by
+WHERE v.po_id = $1 AND v.company_id = $2 ORDER BY v.id
 `
 
-type ListActiveContractsBySupplierParams struct {
-	CompanyID  int64 `json:"company_id"`
-	SupplierID int64 `json:"supplier_id"`
+type OrderDifferencesParams struct {
+	OrderID   int64 `json:"order_id"`
+	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) ListActiveContractsBySupplier(ctx context.Context, arg ListActiveContractsBySupplierParams) ([]SupplierContract, error) {
-	rows, err := q.db.Query(ctx, listActiveContractsBySupplier, arg.CompanyID, arg.SupplierID)
+type OrderDifferencesRow struct {
+	ID         int64              `json:"id"`
+	PoLineID   int64              `json:"po_line_id"`
+	Kind       string             `json:"kind"`
+	Percentage string             `json:"percentage"`
+	Reason     string             `json:"reason"`
+	Status     string             `json:"status"`
+	ApprovedAt pgtype.Timestamptz `json:"approved_at"`
+	Note       string             `json:"note"`
+	RaisedBy   int64              `json:"raised_by"`
+	AcceptedBy string             `json:"accepted_by"`
+	Sku        string             `json:"sku"`
+	Name       string             `json:"name"`
+	ContractID int64              `json:"contract_id"`
+	Contract   string             `json:"contract"`
+}
+
+func (q *Queries) OrderDifferences(ctx context.Context, arg OrderDifferencesParams) ([]OrderDifferencesRow, error) {
+	rows, err := q.db.Query(ctx, orderDifferences, arg.OrderID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SupplierContract
+	var items []OrderDifferencesRow
 	for rows.Next() {
-		var i SupplierContract
+		var i OrderDifferencesRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.CompanyID,
-			&i.SupplierID,
-			&i.Version,
-			&i.Status,
-			&i.Currency,
-			&i.EffectiveFrom,
-			&i.EffectiveTo,
-			&i.PaymentTerms,
-			&i.Incoterms,
-			&i.RenewalNoticeDays,
-			&i.ExpiryNotificationSent,
-			&i.CreatedBy,
-			&i.ApprovedBy,
-			&i.ApprovedAt,
-			&i.TerminatedAt,
-			&i.Note,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPendingVariances = `-- name: ListPendingVariances :many
-SELECT id, company_id, po_id, po_line_id, contract_id,
-       variance_type, variance_percentage, variance_reason,
-       approval_status, approved_by, approved_at, note,
-       created_at, updated_at
-FROM po_contract_variances
-WHERE company_id = $1 AND approval_status = 'PENDING'
-ORDER BY created_at DESC
-`
-
-func (q *Queries) ListPendingVariances(ctx context.Context, companyID int64) ([]PoContractVariance, error) {
-	rows, err := q.db.Query(ctx, listPendingVariances, companyID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []PoContractVariance
-	for rows.Next() {
-		var i PoContractVariance
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.PoID,
 			&i.PoLineID,
+			&i.Kind,
+			&i.Percentage,
+			&i.Reason,
+			&i.Status,
+			&i.ApprovedAt,
+			&i.Note,
+			&i.RaisedBy,
+			&i.AcceptedBy,
+			&i.Sku,
+			&i.Name,
 			&i.ContractID,
-			&i.VarianceType,
-			&i.VariancePercentage,
-			&i.VarianceReason,
-			&i.ApprovalStatus,
-			&i.ApprovedBy,
-			&i.ApprovedAt,
-			&i.Note,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Contract,
 		); err != nil {
 			return nil, err
 		}
@@ -443,105 +985,50 @@ func (q *Queries) ListPendingVariances(ctx context.Context, companyID int64) ([]
 	return items, nil
 }
 
-const listPriceHistoryBySupplierProduct = `-- name: ListPriceHistoryBySupplierProduct :many
-SELECT id, company_id, supplier_id, product_id, source_type, source_id,
-       currency, unit_price, quantity, tax_rate, moq, lead_time_days,
-       fx_rate, base_currency_price, observation_date, note, created_at
-FROM price_history
-WHERE company_id = $1 AND supplier_id = $2 AND product_id = $3
-ORDER BY observation_date DESC
+const orderToCompare = `-- name: OrderToCompare :many
+SELECT l.id, l.product_id, p.sku, p.name, l.price::text AS price, (SUM(l.qty) OVER (PARTITION BY l.product_id))::text AS quantity, o.supplier_id, o.currency, o.status, o.written_by
+FROM pos o JOIN po_lines l ON l.po_id = o.id JOIN products p ON p.id = l.product_id WHERE o.id = $1 AND o.company_id = $2::bigint ORDER BY l.id
 `
 
-type ListPriceHistoryBySupplierProductParams struct {
-	CompanyID  int64 `json:"company_id"`
-	SupplierID int64 `json:"supplier_id"`
-	ProductID  int64 `json:"product_id"`
+type OrderToCompareParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
 }
 
-func (q *Queries) ListPriceHistoryBySupplierProduct(ctx context.Context, arg ListPriceHistoryBySupplierProductParams) ([]PriceHistory, error) {
-	rows, err := q.db.Query(ctx, listPriceHistoryBySupplierProduct, arg.CompanyID, arg.SupplierID, arg.ProductID)
+type OrderToCompareRow struct {
+	ID         int64   `json:"id"`
+	ProductID  int64   `json:"product_id"`
+	Sku        string  `json:"sku"`
+	Name       string  `json:"name"`
+	Price      string  `json:"price"`
+	Quantity   string  `json:"quantity"`
+	SupplierID int64   `json:"supplier_id"`
+	Currency   string  `json:"currency"`
+	Status     string  `json:"status"`
+	WrittenBy  []int64 `json:"written_by"`
+}
+
+// The lines of an order, with how many of each product all of them order.
+func (q *Queries) OrderToCompare(ctx context.Context, arg OrderToCompareParams) ([]OrderToCompareRow, error) {
+	rows, err := q.db.Query(ctx, orderToCompare, arg.ID, arg.CompanyID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []PriceHistory
+	var items []OrderToCompareRow
 	for rows.Next() {
-		var i PriceHistory
+		var i OrderToCompareRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.CompanyID,
-			&i.SupplierID,
 			&i.ProductID,
-			&i.SourceType,
-			&i.SourceID,
-			&i.Currency,
-			&i.UnitPrice,
+			&i.Sku,
+			&i.Name,
+			&i.Price,
 			&i.Quantity,
-			&i.TaxRate,
-			&i.Moq,
-			&i.LeadTimeDays,
-			&i.FxRate,
-			&i.BaseCurrencyPrice,
-			&i.ObservationDate,
-			&i.Note,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPriceHistoryTrend = `-- name: ListPriceHistoryTrend :many
-SELECT observation_date, currency, unit_price, base_currency_price,
-       source_type, source_id
-FROM price_history
-WHERE company_id = $1 AND supplier_id = $2 AND product_id = $3
-ORDER BY observation_date DESC
-LIMIT $4
-`
-
-type ListPriceHistoryTrendParams struct {
-	CompanyID  int64 `json:"company_id"`
-	SupplierID int64 `json:"supplier_id"`
-	ProductID  int64 `json:"product_id"`
-	Limit      int32 `json:"limit"`
-}
-
-type ListPriceHistoryTrendRow struct {
-	ObservationDate   pgtype.Date    `json:"observation_date"`
-	Currency          string         `json:"currency"`
-	UnitPrice         pgtype.Numeric `json:"unit_price"`
-	BaseCurrencyPrice pgtype.Numeric `json:"base_currency_price"`
-	SourceType        string         `json:"source_type"`
-	SourceID          int64          `json:"source_id"`
-}
-
-func (q *Queries) ListPriceHistoryTrend(ctx context.Context, arg ListPriceHistoryTrendParams) ([]ListPriceHistoryTrendRow, error) {
-	rows, err := q.db.Query(ctx, listPriceHistoryTrend,
-		arg.CompanyID,
-		arg.SupplierID,
-		arg.ProductID,
-		arg.Limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPriceHistoryTrendRow
-	for rows.Next() {
-		var i ListPriceHistoryTrendRow
-		if err := rows.Scan(
-			&i.ObservationDate,
+			&i.SupplierID,
 			&i.Currency,
-			&i.UnitPrice,
-			&i.BaseCurrencyPrice,
-			&i.SourceType,
-			&i.SourceID,
+			&i.Status,
+			&i.WrittenBy,
 		); err != nil {
 			return nil, err
 		}
@@ -553,46 +1040,57 @@ func (q *Queries) ListPriceHistoryTrend(ctx context.Context, arg ListPriceHistor
 	return items, nil
 }
 
-const listSupplierContracts = `-- name: ListSupplierContracts :many
-SELECT id, company_id, supplier_id, version, status, currency,
-       effective_from, effective_to, payment_terms, incoterms,
-       renewal_notice_days, expiry_notification_sent,
-       created_by, approved_by, approved_at, terminated_at, note,
-       created_at, updated_at
-FROM supplier_contracts
-WHERE company_id = $1
-ORDER BY supplier_id, version DESC
+const orderUnderContract = `-- name: OrderUnderContract :exec
+UPDATE po_lines l SET contract_line_id = $1::bigint FROM pos o WHERE l.id = $2 AND o.id = l.po_id AND o.company_id = $3::bigint
 `
 
-func (q *Queries) ListSupplierContracts(ctx context.Context, companyID int64) ([]SupplierContract, error) {
-	rows, err := q.db.Query(ctx, listSupplierContracts, companyID)
+type OrderUnderContractParams struct {
+	ContractLineID int64 `json:"contract_line_id"`
+	ID             int64 `json:"id"`
+	CompanyID      int64 `json:"company_id"`
+}
+
+func (q *Queries) OrderUnderContract(ctx context.Context, arg OrderUnderContractParams) error {
+	_, err := q.db.Exec(ctx, orderUnderContract, arg.ContractLineID, arg.ID, arg.CompanyID)
+	return err
+}
+
+const ordersOfContract = `-- name: OrdersOfContract :many
+SELECT o.id, o.number, o.status, o.created_at, o.currency, SUM(ROUND(pl.qty * pl.price, 2))::text AS value
+FROM supplier_contracts c JOIN contract_price_lines l ON l.contract_id = c.id JOIN po_lines pl ON pl.contract_line_id = l.id JOIN pos o ON o.id = pl.po_id AND o.company_id = c.company_id
+WHERE c.company_id = $1 AND c.number = $2 GROUP BY o.id ORDER BY o.id DESC LIMIT 50
+`
+
+type OrdersOfContractParams struct {
+	CompanyID int64  `json:"company_id"`
+	Number    string `json:"number"`
+}
+
+type OrdersOfContractRow struct {
+	ID        int64              `json:"id"`
+	Number    string             `json:"number"`
+	Status    string             `json:"status"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Currency  string             `json:"currency"`
+	Value     string             `json:"value"`
+}
+
+func (q *Queries) OrdersOfContract(ctx context.Context, arg OrdersOfContractParams) ([]OrdersOfContractRow, error) {
+	rows, err := q.db.Query(ctx, ordersOfContract, arg.CompanyID, arg.Number)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SupplierContract
+	var items []OrdersOfContractRow
 	for rows.Next() {
-		var i SupplierContract
+		var i OrdersOfContractRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.CompanyID,
-			&i.SupplierID,
-			&i.Version,
+			&i.Number,
 			&i.Status,
+			&i.CreatedAt,
 			&i.Currency,
-			&i.EffectiveFrom,
-			&i.EffectiveTo,
-			&i.PaymentTerms,
-			&i.Incoterms,
-			&i.RenewalNoticeDays,
-			&i.ExpiryNotificationSent,
-			&i.CreatedBy,
-			&i.ApprovedBy,
-			&i.ApprovedAt,
-			&i.TerminatedAt,
-			&i.Note,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Value,
 		); err != nil {
 			return nil, err
 		}
@@ -604,122 +1102,47 @@ func (q *Queries) ListSupplierContracts(ctx context.Context, companyID int64) ([
 	return items, nil
 }
 
-const listSupplierScorecards = `-- name: ListSupplierScorecards :many
-SELECT id, company_id, supplier_id, version, period_start, period_end, status,
-       delivery_otif_score, delivery_otif_weight, delivery_otif_sample_size,
-       quality_score, quality_weight, quality_sample_size,
-       price_adherence_score, price_adherence_weight, price_adherence_sample_size,
-       rfq_responsiveness_score, rfq_responsiveness_weight, rfq_responsiveness_sample_size,
-       reviewer_assessment_score, reviewer_assessment_weight,
-       overall_score, published_by, published_at, note, created_by, created_at
-FROM supplier_scorecards
-WHERE company_id = $1 AND supplier_id = $2
-ORDER BY version DESC
+const saveProcurementSettings = `-- name: SaveProcurementSettings :exec
+INSERT INTO procurement_settings (company_id, contract_rule, weight_delivery, weight_quality, weight_price, weight_answers, weight_judgement, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (company_id) DO UPDATE SET contract_rule = EXCLUDED.contract_rule, weight_delivery = EXCLUDED.weight_delivery, weight_quality = EXCLUDED.weight_quality, weight_price = EXCLUDED.weight_price, weight_answers = EXCLUDED.weight_answers, weight_judgement = EXCLUDED.weight_judgement,
+    updated_by = EXCLUDED.updated_by, updated_at = NOW()
 `
 
-type ListSupplierScorecardsParams struct {
-	CompanyID  int64 `json:"company_id"`
-	SupplierID int64 `json:"supplier_id"`
+type SaveProcurementSettingsParams struct {
+	CompanyID       int64  `json:"company_id"`
+	ContractRule    string `json:"contract_rule"`
+	WeightDelivery  int32  `json:"weight_delivery"`
+	WeightQuality   int32  `json:"weight_quality"`
+	WeightPrice     int32  `json:"weight_price"`
+	WeightAnswers   int32  `json:"weight_answers"`
+	WeightJudgement int32  `json:"weight_judgement"`
+	ActorID         int64  `json:"actor_id"`
 }
 
-func (q *Queries) ListSupplierScorecards(ctx context.Context, arg ListSupplierScorecardsParams) ([]SupplierScorecard, error) {
-	rows, err := q.db.Query(ctx, listSupplierScorecards, arg.CompanyID, arg.SupplierID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SupplierScorecard
-	for rows.Next() {
-		var i SupplierScorecard
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.SupplierID,
-			&i.Version,
-			&i.PeriodStart,
-			&i.PeriodEnd,
-			&i.Status,
-			&i.DeliveryOtifScore,
-			&i.DeliveryOtifWeight,
-			&i.DeliveryOtifSampleSize,
-			&i.QualityScore,
-			&i.QualityWeight,
-			&i.QualitySampleSize,
-			&i.PriceAdherenceScore,
-			&i.PriceAdherenceWeight,
-			&i.PriceAdherenceSampleSize,
-			&i.RfqResponsivenessScore,
-			&i.RfqResponsivenessWeight,
-			&i.RfqResponsivenessSampleSize,
-			&i.ReviewerAssessmentScore,
-			&i.ReviewerAssessmentWeight,
-			&i.OverallScore,
-			&i.PublishedBy,
-			&i.PublishedAt,
-			&i.Note,
-			&i.CreatedBy,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const recordPriceHistory = `-- name: RecordPriceHistory :one
-
-INSERT INTO price_history (
-    company_id, supplier_id, product_id, source_type, source_id,
-    currency, unit_price, quantity, tax_rate, moq, lead_time_days,
-    fx_rate, base_currency_price, observation_date, note, created_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW())
-RETURNING id
-`
-
-type RecordPriceHistoryParams struct {
-	CompanyID         int64          `json:"company_id"`
-	SupplierID        int64          `json:"supplier_id"`
-	ProductID         int64          `json:"product_id"`
-	SourceType        string         `json:"source_type"`
-	SourceID          int64          `json:"source_id"`
-	Currency          string         `json:"currency"`
-	UnitPrice         pgtype.Numeric `json:"unit_price"`
-	Quantity          pgtype.Numeric `json:"quantity"`
-	TaxRate           pgtype.Numeric `json:"tax_rate"`
-	Moq               pgtype.Numeric `json:"moq"`
-	LeadTimeDays      int32          `json:"lead_time_days"`
-	FxRate            pgtype.Numeric `json:"fx_rate"`
-	BaseCurrencyPrice pgtype.Numeric `json:"base_currency_price"`
-	ObservationDate   pgtype.Date    `json:"observation_date"`
-	Note              string         `json:"note"`
-}
-
-// =============================================================================
-// PRICE HISTORY (Immutable)
-// =============================================================================
-func (q *Queries) RecordPriceHistory(ctx context.Context, arg RecordPriceHistoryParams) (int64, error) {
-	row := q.db.QueryRow(ctx, recordPriceHistory,
+func (q *Queries) SaveProcurementSettings(ctx context.Context, arg SaveProcurementSettingsParams) error {
+	_, err := q.db.Exec(ctx, saveProcurementSettings,
 		arg.CompanyID,
-		arg.SupplierID,
-		arg.ProductID,
-		arg.SourceType,
-		arg.SourceID,
-		arg.Currency,
-		arg.UnitPrice,
-		arg.Quantity,
-		arg.TaxRate,
-		arg.Moq,
-		arg.LeadTimeDays,
-		arg.FxRate,
-		arg.BaseCurrencyPrice,
-		arg.ObservationDate,
-		arg.Note,
+		arg.ContractRule,
+		arg.WeightDelivery,
+		arg.WeightQuality,
+		arg.WeightPrice,
+		arg.WeightAnswers,
+		arg.WeightJudgement,
+		arg.ActorID,
 	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+	return err
+}
+
+const toldAboutContract = `-- name: ToldAboutContract :exec
+UPDATE supplier_contracts SET notice_for = effective_to WHERE id = $1 AND company_id = $2
+`
+
+type ToldAboutContractParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) ToldAboutContract(ctx context.Context, arg ToldAboutContractParams) error {
+	_, err := q.db.Exec(ctx, toldAboutContract, arg.ID, arg.CompanyID)
+	return err
 }

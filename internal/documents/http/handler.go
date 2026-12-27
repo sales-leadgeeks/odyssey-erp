@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,7 +21,6 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
-	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
 
 // Handler wires HTTP endpoints for Document Management.
@@ -30,19 +30,17 @@ type Handler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
-	jobs      *jobs.Client
 	pool      *pgxpool.Pool
 }
 
 // NewHandler constructs a Handler value.
-func NewHandler(logger *slog.Logger, service *documents.Service, templates *view.Engine, csrf *shared.CSRFManager, rbac rbac.Middleware, jobsClient *jobs.Client, pool *pgxpool.Pool) *Handler {
+func NewHandler(logger *slog.Logger, service *documents.Service, templates *view.Engine, csrf *shared.CSRFManager, rbac rbac.Middleware, pool *pgxpool.Pool) *Handler {
 	return &Handler{
 		logger:    logger,
 		service:   service,
 		templates: templates,
 		csrf:      csrf,
 		rbac:      rbac,
-		jobs:      jobsClient,
 		pool:      pool,
 	}
 }
@@ -71,6 +69,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 
 		// Advanced Documents
 		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion), h.may(documents.RightWrite)).Post("/{id}/versions/{versionID}/ocr", h.processOCR)
+		read.Get("/{id}/versions/{versionID}/ocr", h.readText)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion), h.may(documents.RightWrite)).Post("/{id}/sessions", h.createCollaborationSession)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion), h.may(documents.RightWrite)).Post("/{id}/sessions/{sessionID}/changes", h.recordCollaborationChange)
 	})
@@ -140,6 +139,7 @@ func (h *Handler) listDocuments(w http.ResponseWriter, r *http.Request) {
 		filter.ClassificationID = &id
 	}
 	docs, err := h.service.List(r.Context(), filter)
+	refused, err := refusedSearch(err) // the page says why nothing is found
 	if err != nil {
 		h.refuse(w, r, err)
 		return
@@ -166,7 +166,16 @@ func (h *Handler) listDocuments(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, r, err)
 		return
 	}
+	var found map[int64]documents.FoundIn
+	if refused == "" {
+		found, err = h.service.WhereFound(r.Context(), viewer.CompanyID, docs, filter.Search)
+		if refused, err = refusedSearch(err); err != nil {
+			h.refuse(w, r, err)
+			return
+		}
+	}
 	h.render(w, r, "pages/documents/library.html", "Dokumen / Documents", map[string]any{
+		"Refused": refused, "Found": found, "Texts": h.service.ShowsTexts(),
 		"MayAdd": slices.Contains(granted, shared.PermDocumentsUpload), "Admin": viewer.Admin,
 		"Documents": docs, "Next": next, "Previous": previous, "Categories": categories, "Classifications": classifications,
 		"Search": filter.Search, "Status": query.Get("status"), "Category": parseInt64(query.Get("category_id")), "Classification": parseInt64(query.Get("classification_id")),
@@ -252,8 +261,13 @@ func (h *Handler) versionsPage(w http.ResponseWriter, r *http.Request, page, tit
 		h.refuse(w, r, err)
 		return
 	}
+	readings, err := h.service.Readings(r.Context(), doc.CompanyID, doc.ID)
+	if err != nil {
+		h.refuse(w, r, err)
+		return
+	}
 	h.render(w, r, page, title, map[string]any{
-		"Fates":    fates,
+		"Fates": fates, "Readings": readings, "Texts": h.service.ShowsTexts(), "ReadsTexts": h.service.ReadsTexts(),
 		"Document": doc, "Versions": versions, "Classification": classification, "May": may, "Controlled": h.service.Controlled(),
 	})
 }
@@ -766,36 +780,66 @@ func parseInt64(value string) int64 {
 // Advanced Documents (OCR, Collaboration, Search)
 // ============================================================================
 
+// wantsPage tells a browser from a program.
+func wantsPage(r *http.Request) bool { return strings.Contains(r.Header.Get("Accept"), "text/html") }
+
+// processOCR has the text of a version read.
 func (h *Handler) processOCR(w http.ResponseWriter, r *http.Request) {
-	versionID := parseInt64(chi.URLParam(r, "versionID"))
-	if versionID <= 0 {
-		shared.JSONErrorFrom(w, http.StatusBadRequest, errors.New("documents: valid version id required"))
+	doc := opened(r)
+	jobID, err := h.service.InitiateOCRJob(r.Context(), doc.CompanyID, parseInt64(chi.URLParam(r, "versionID")), currentUser(r))
+	if wantsPage(r) {
+		h.outcome(w, r, libraryPath(doc.ID)+"/versions", "Berkas ini akan dibaca / The file will be read", err)
 		return
 	}
-	if h.jobs == nil {
-		shared.JSONErrorFrom(w, http.StatusServiceUnavailable, errors.New("documents: OCR worker is not configured"))
-		return
-	}
-	companyID := currentCompany(r)
-	version, err := h.service.GetVersion(r.Context(), companyID, versionID)
-	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusNotFound, err)
-		return
-	}
-	if version.BlobID == nil {
-		shared.JSONErrorFrom(w, http.StatusBadRequest, errors.New("documents: version is not available for this company"))
-		return
-	}
-	jobID, err := h.service.InitiateOCRJob(r.Context(), companyID, versionID, *version.BlobID)
-	if err != nil {
-		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
-		return
-	}
-	if _, err := h.jobs.EnqueueDocumentOCR(r.Context(), companyID, jobID); err != nil {
+	switch {
+	case errors.Is(err, documents.ErrNoEngine):
 		shared.JSONErrorFrom(w, http.StatusServiceUnavailable, err)
+	case documents.IsTextProblem(err):
+		shared.JSONErrorFrom(w, http.StatusConflict, err)
+	case err != nil:
+		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
+	default:
+		shared.JSONResponse(w, http.StatusAccepted, map[string]any{"job_id": jobID, "status": "PENDING"})
+	}
+}
+
+// readText shows the text of a version, some pages at a time.
+func (h *Handler) readText(w http.ResponseWriter, r *http.Request) {
+	doc, query := opened(r), r.URL.Query()
+	version, ok := h.versionOfDocument(r)
+	if !ok {
+		h.refuse(w, r, documents.ErrDocumentVersionNotFound)
 		return
 	}
-	shared.JSONResponse(w, http.StatusAccepted, map[string]any{"job_id": jobID, "status": "PENDING"})
+	readings, err := h.service.Readings(r.Context(), doc.CompanyID, doc.ID)
+	if err != nil {
+		h.refuse(w, r, err)
+		return
+	}
+	from, search := int32(min(max(parseInt64(query.Get("page")), 1), 1_000_000)), strings.TrimSpace(query.Get("q")) // #nosec G115 -- bounded
+	text := func(search string) ([]documents.PageOfText, error) {
+		return h.service.TextOf(r.Context(), doc.CompanyID, version.ID, currentUser(r), from, search, clientIP(r), r.UserAgent())
+	}
+	pages, err := text(search)
+	refused, err := refusedSearch(err)
+	if refused != "" { // the text all the same, with nothing marked
+		pages, err = text("")
+	}
+	if err != nil {
+		h.refuse(w, r, err)
+		return
+	}
+	data := map[string]any{"Document": doc, "Version": version, "Reading": readings[version.ID], "Pages": pages, "Search": search, "Refused": refused}
+	link := func(page int32) string {
+		return "?" + url.Values{"q": {search}, "page": {strconv.Itoa(int(page))}}.Encode()
+	}
+	if from > 1 {
+		data["First"] = link(1)
+	}
+	if len(pages) == documents.TextPages {
+		data["Next"] = link(pages[len(pages)-1].Number + 1)
+	}
+	h.render(w, r, "pages/documents/text.html", "Teks dokumen / Text of a document", data)
 }
 
 func (h *Handler) createCollaborationSession(w http.ResponseWriter, r *http.Request) {
@@ -839,22 +883,23 @@ func (h *Handler) recordCollaborationChange(w http.ResponseWriter, r *http.Reque
 	shared.JSONResponse(w, http.StatusCreated, created)
 }
 
+// refusedSearch is what to tell somebody whose search was not carried out, or the error if it is another one.
+func refusedSearch(err error) (string, error) {
+	if errors.Is(err, documents.ErrSearchTooLong) || errors.Is(err, documents.ErrSearchTooHeavy) {
+		return shared.UserSafeMessage(err), nil
+	}
+	return "", err
+}
+
+// searchContent is the library for people, and a list of documents for programs.
 func (h *Handler) searchContent(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	companyID := currentCompany(r)
-	if companyID <= 0 {
-		shared.JSONErrorFrom(w, http.StatusBadRequest, errors.New("documents: company and search query are required"))
+	if wantsPage(r) || query == "" && !strings.Contains(r.Header.Get("Accept"), "application/json") {
+		h.listDocuments(w, r)
 		return
 	}
-	// The route is linked from browser navigation as well as consumed by the
-	// search client. A bare browser request should land on a usable workspace;
-	// JSON callers receive an empty result set until a query is supplied.
 	if query == "" {
-		if strings.Contains(r.Header.Get("Accept"), "application/json") {
-			shared.JSONResponse(w, http.StatusOK, []documents.Document{})
-			return
-		}
-		h.listDocuments(w, r)
+		shared.JSONResponse(w, http.StatusOK, []documents.Document{})
 		return
 	}
 	viewer, err := h.viewer(r)
@@ -862,7 +907,12 @@ func (h *Handler) searchContent(w http.ResponseWriter, r *http.Request) {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return
 	}
-	results, err := h.service.SearchContent(r.Context(), viewer, query)
+	results, err := h.service.List(r.Context(), documents.ListFilter{Viewer: viewer, CompanyID: viewer.CompanyID, Search: query, Limit: 20})
+	refused, err := refusedSearch(err)
+	if refused != "" {
+		shared.JSONError(w, http.StatusBadRequest, refused)
+		return
+	}
 	if err != nil {
 		shared.JSONErrorFrom(w, http.StatusInternalServerError, err)
 		return

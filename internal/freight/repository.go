@@ -22,7 +22,7 @@ type Repository interface {
 	GetRateCard(ctx context.Context, companyID, rateCardID int64) (*RateCard, error)
 	ListRateCards(ctx context.Context, companyID int64, filter RateCardFilter) ([]*RateCard, error)
 	UpdateRateCard(ctx context.Context, companyID, rateCardID int64, updates RateCardUpdate) (*RateCard, error)
-	DeactivateRateCard(ctx context.Context, companyID, rateCardID int64) error
+	UseRateCard(ctx context.Context, companyID, rateCardID int64, active bool) error
 
 	// Rate Card lookup for calculation
 	GetApplicableRateCard(ctx context.Context, companyID int64, lookup RateLookup) (*RateCard, error)
@@ -37,14 +37,6 @@ type Repository interface {
 	CreateFreightCharge(ctx context.Context, charge *FreightCharge) (*FreightCharge, error)
 	GetFreightCharge(ctx context.Context, companyID, chargeID int64) (*FreightCharge, error)
 	ListFreightCharges(ctx context.Context, companyID int64, filter FreightChargeFilter) ([]*FreightCharge, error)
-	UpdateFreightCharge(ctx context.Context, companyID, chargeID int64, updates FreightChargeUpdate) (*FreightCharge, error)
-	UpdateFreightChargeStatus(ctx context.Context, companyID, chargeID int64, status FreightChargeStatus) error
-
-	// Landed Cost operations
-	CreateLandedCost(ctx context.Context, cost *LandedCost) (*LandedCost, error)
-	GetLandedCost(ctx context.Context, companyID, costID int64) (*LandedCost, error)
-	ListLandedCosts(ctx context.Context, companyID int64, filter LandedCostFilter) ([]*LandedCost, error)
-	GetLandedCostByShipment(ctx context.Context, companyID, shipmentID int64) (*LandedCost, error)
 
 	// Cost Center operations
 	CreateCostCenter(ctx context.Context, companyID int64, input CreateCostCenterInput) (*CostCenter, error)
@@ -112,24 +104,6 @@ type FreightChargeFilter struct {
 	CreatedBefore   *time.Time
 	Limit           int
 	Offset          int
-}
-
-type FreightChargeUpdate struct {
-	Status        *FreightChargeStatus
-	InvoiceNumber *string
-	InvoiceDate   *time.Time
-	GLPostingID   *int64
-	Notes         *string
-}
-
-type LandedCostFilter struct {
-	ShipmentID    *int64
-	LoadID        *int64
-	POID          *int64
-	CreatedAfter  *time.Time
-	CreatedBefore *time.Time
-	Limit         int
-	Offset        int
 }
 
 type CreateCostCenterInput struct {
@@ -264,6 +238,7 @@ func mapRateCard(s sqlc.RateCard) *RateCard {
 		BaseRate:           numericToMoneyVal(s.BaseRate, 2),
 		PerKgRate:          numericToMoney(s.PerKgRate, 2),
 		PerCbmRate:         numericToMoney(s.PerCbmRate, 2),
+		MinimumCharge:      numericToMoney(s.MinimumCharge, 2),
 		Currency:           s.Currency,
 		EffectiveDate:      s.EffectiveDate.Time,
 		ExpirationDate:     expDate,
@@ -288,6 +263,7 @@ func (r *postgresRepository) CreateRateCard(ctx context.Context, input CreateRat
 		BaseRate:           moneyToNumericVal(input.BaseRate),
 		PerKgRate:          moneyToNumeric(input.PerKgRate),
 		PerCbmRate:         moneyToNumeric(input.PerCbmRate),
+		MinimumCharge:      moneyToNumeric(input.MinimumCharge),
 		Currency:           input.Currency,
 		EffectiveDate:      timeToDateVal(input.EffectiveDate),
 		ExpirationDate:     timeToDate(input.ExpirationDate),
@@ -393,10 +369,6 @@ func mapFreightCharge(s sqlc.FreightCharge) *FreightCharge {
 	if s.InvoiceDate.Valid {
 		invoiceDate = &s.InvoiceDate.Time
 	}
-	var glPost *int64
-	if s.GlPostingID.Valid {
-		glPost = &s.GlPostingID.Int64
-	}
 	var cc *int64
 	if s.CostCenterID.Valid {
 		cc = &s.CostCenterID.Int64
@@ -404,6 +376,7 @@ func mapFreightCharge(s sqlc.FreightCharge) *FreightCharge {
 
 	return &FreightCharge{
 		ID:              s.ID,
+		Number:          s.Number.String,
 		CompanyID:       s.CompanyID,
 		ShipmentID:      shipmentID,
 		LoadID:          loadID,
@@ -423,7 +396,6 @@ func mapFreightCharge(s sqlc.FreightCharge) *FreightCharge {
 		Status:          FreightChargeStatus(s.Status),
 		InvoiceNumber:   invoiceNum,
 		InvoiceDate:     invoiceDate,
-		GLPostingID:     glPost,
 		CostCenterID:    cc,
 		Notes:           notes,
 		CreatedBy:       s.CreatedBy,
@@ -454,6 +426,7 @@ func (r *postgresRepository) CreateFreightCharge(ctx context.Context, charge *Fr
 		CostCenterID:    int64ToInt8(charge.CostCenterID),
 		Notes:           stringToText(charge.Notes),
 		CreatedBy:       charge.CreatedBy,
+		Month:           shared.BusinessToday().Format("0601"),
 	}
 	if charge.ServiceLevel != nil {
 		arg.ServiceLevel = pgtype.Text{String: string(*charge.ServiceLevel), Valid: true}
@@ -500,36 +473,6 @@ func mapRateSurcharge(s sqlc.RateSurcharge) *RateSurcharge {
 		EffectiveDate:    s.EffectiveDate.Time,
 		ExpirationDate:   expirationDate,
 		CreatedAt:        s.CreatedAt.Time,
-	}
-}
-
-func mapLandedCost(s sqlc.LandedCost) *LandedCost {
-	var loadID, poID *int64
-	if s.LoadID.Valid {
-		loadID = &s.LoadID.Int64
-	}
-	if s.PoID.Valid {
-		poID = &s.PoID.Int64
-	}
-	return &LandedCost{
-		ID:               s.ID,
-		CompanyID:        s.CompanyID,
-		ShipmentID:       s.ShipmentID,
-		LoadID:           loadID,
-		FreightChargeID:  s.FreightChargeID,
-		POID:             poID,
-		ProductCost:      numericToMoneyVal(s.ProductCost, 2),
-		FreightCost:      numericToMoneyVal(s.FreightCost, 2),
-		DutyCost:         numericToMoney(s.DutyCost, 2),
-		TaxCost:          numericToMoney(s.TaxCost, 2),
-		InsuranceCost:    numericToMoney(s.InsuranceCost, 2),
-		OtherCost:        numericToMoney(s.OtherCost, 2),
-		TotalLandedCost:  numericToMoneyVal(s.TotalLandedCost, 2),
-		CostPerUnit:      numericToMoney(s.CostPerUnit, 2),
-		Currency:         s.Currency,
-		AllocationMethod: AllocationMethod(s.AllocationMethod),
-		CreatedAt:        s.CreatedAt.Time,
-		UpdatedAt:        s.UpdatedAt.Time,
 	}
 }
 
@@ -610,9 +553,6 @@ func (r *postgresRepository) UpdateRateCard(ctx context.Context, companyID, rate
 		return nil, err
 	}
 	return mapRateCard(res), nil
-}
-func (r *postgresRepository) DeactivateRateCard(ctx context.Context, companyID, rateCardID int64) error {
-	return r.q.DeactivateRateCard(ctx, sqlc.DeactivateRateCardParams{ID: rateCardID, CompanyID: companyID})
 }
 func (r *postgresRepository) GetApplicableRateCard(ctx context.Context, companyID int64, lookup RateLookup) (*RateCard, error) {
 	cards, err := r.ListApplicableRateCards(ctx, companyID, lookup)
@@ -743,102 +683,6 @@ func (r *postgresRepository) ListFreightCharges(ctx context.Context, companyID i
 	}
 	return result, nil
 }
-func (r *postgresRepository) UpdateFreightCharge(ctx context.Context, companyID, chargeID int64, updates FreightChargeUpdate) (*FreightCharge, error) {
-	current, err := r.GetFreightCharge(ctx, companyID, chargeID)
-	if err != nil {
-		return nil, err
-	}
-	status := string(current.Status)
-	if updates.Status != nil {
-		status = string(*updates.Status)
-	}
-	res, err := r.q.UpdateFreightCharge(ctx, sqlc.UpdateFreightChargeParams{
-		ID:            chargeID,
-		CompanyID:     companyID,
-		Status:        status,
-		InvoiceNumber: stringToText(updates.InvoiceNumber),
-		InvoiceDate:   timeToDate(updates.InvoiceDate),
-		GlPostingID:   int64ToInt8(updates.GLPostingID),
-		Notes:         stringToText(updates.Notes),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mapFreightCharge(res), nil
-}
-func (r *postgresRepository) UpdateFreightChargeStatus(ctx context.Context, companyID, chargeID int64, status FreightChargeStatus) error {
-	return r.q.UpdateFreightChargeStatus(ctx, sqlc.UpdateFreightChargeStatusParams{
-		ID: chargeID, CompanyID: companyID, Status: string(status),
-	})
-}
-func (r *postgresRepository) CreateLandedCost(ctx context.Context, cost *LandedCost) (*LandedCost, error) {
-	res, err := r.q.CreateLandedCost(ctx, sqlc.CreateLandedCostParams{
-		CompanyID:        cost.CompanyID,
-		ShipmentID:       cost.ShipmentID,
-		LoadID:           int64ToInt8(cost.LoadID),
-		FreightChargeID:  cost.FreightChargeID,
-		PoID:             int64ToInt8(cost.POID),
-		ProductCost:      moneyToNumericVal(cost.ProductCost),
-		FreightCost:      moneyToNumericVal(cost.FreightCost),
-		DutyCost:         moneyToNumeric(cost.DutyCost),
-		TaxCost:          moneyToNumeric(cost.TaxCost),
-		InsuranceCost:    moneyToNumeric(cost.InsuranceCost),
-		OtherCost:        moneyToNumeric(cost.OtherCost),
-		TotalLandedCost:  moneyToNumericVal(cost.TotalLandedCost),
-		CostPerUnit:      moneyToNumeric(cost.CostPerUnit),
-		Currency:         cost.Currency,
-		AllocationMethod: string(cost.AllocationMethod),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mapLandedCost(res), nil
-}
-func (r *postgresRepository) GetLandedCost(ctx context.Context, companyID, costID int64) (*LandedCost, error) {
-	res, err := r.q.GetLandedCost(ctx, sqlc.GetLandedCostParams{ID: costID, CompanyID: companyID})
-	if err != nil {
-		return nil, err
-	}
-	return mapLandedCost(res), nil
-}
-func (r *postgresRepository) ListLandedCosts(ctx context.Context, companyID int64, filter LandedCostFilter) ([]*LandedCost, error) {
-	var shipmentID, loadID, poID int64
-	if filter.ShipmentID != nil {
-		shipmentID = *filter.ShipmentID
-	}
-	if filter.LoadID != nil {
-		loadID = *filter.LoadID
-	}
-	if filter.POID != nil {
-		poID = *filter.POID
-	}
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	rows, err := r.q.ListLandedCosts(ctx, sqlc.ListLandedCostsParams{
-		CompanyID: companyID, Column2: shipmentID, Column3: loadID, Column4: poID,
-		Column5: timeToTimestamp(filter.CreatedAfter), Column6: timeToTimestamp(filter.CreatedBefore),
-		Limit: int32(limit), Offset: int32(maxInt(filter.Offset, 0)),
-	})
-	if err != nil {
-		return nil, err
-	}
-	result := make([]*LandedCost, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, mapLandedCost(row))
-	}
-	return result, nil
-}
-func (r *postgresRepository) GetLandedCostByShipment(ctx context.Context, companyID, shipmentID int64) (*LandedCost, error) {
-	res, err := r.q.GetLandedCostByShipment(ctx, sqlc.GetLandedCostByShipmentParams{
-		ShipmentID: shipmentID, CompanyID: companyID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return mapLandedCost(res), nil
-}
 func (r *postgresRepository) CreateCostCenter(ctx context.Context, companyID int64, input CreateCostCenterInput) (*CostCenter, error) {
 	centerType := input.CostCenterType
 	if centerType == "" {
@@ -927,4 +771,8 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func (r *postgresRepository) UseRateCard(ctx context.Context, companyID, rateCardID int64, active bool) error {
+	return shared.Changed(r.q.UseRateCard(ctx, sqlc.UseRateCardParams{CompanyID: companyID, ID: rateCardID, Active: active}))
 }

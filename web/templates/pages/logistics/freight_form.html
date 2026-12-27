@@ -1,0 +1,48 @@
+{{ define "pages/logistics/freight_form.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $f := .Data.Form }}{{ $carrier := $f.Get "carrier_id" }}{{ $card := $f.Get "rate_card_id" }}{{ $trip := $f.Get "trip_id" }}{{ $chosen := index $f "goods" }}{{ $tax := or ($f.Get "tax_pct") "0" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ if $d.ID }}Ubah biaya pengiriman / Edit freight charge{{ else }}Biaya pengiriman baru / New freight charge{{ end }}</h1><p class="page-subtitle">Menyimpan belum membukukan apa pun. / Saving does not post anything.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/logistics/freight{{ with $d.ID }}/{{ . }}{{ end }}">Batal / Cancel</a></div>
+    </header>
+    <div class="page-content">
+        {{ with $d.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/logistics/freight/{{ if $d.ID }}{{ $d.ID }}/edit{{ else }}new{{ end }}" class="card p-4">
+            {{ template "partials/logistics/form_start.html" . }}
+            <h2 class="card__title">Berapa biayanya? / What does it cost?</h2>
+            <div class="form-grid mt-4">
+                <div class="form-group"><label class="form-label" for="source">Nilainya dari / The amount comes from</label><select class="form-select" id="source" name="source">{{ template "partials/logistics/options.html" (dict "Values" $d.Sources "Chosen" ($f.Get "source")) }}</select></div>
+                <div class="form-group"><label class="form-label" for="carrier_id">Ekspedisi / Carrier</label><select class="form-select" id="carrier_id" name="carrier_id"><option value="">—</option>{{ range $d.Carriers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $carrier }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+            </div>
+            <fieldset class="form-grid mt-4"><legend class="form-label">Tagihan / Bill</legend>
+                <div class="form-group"><label class="form-label" for="amount">Nilai tanpa pajak / Amount without tax</label><input class="form-input" id="amount" name="amount" inputmode="decimal" value="{{ $f.Get "amount" }}"></div>
+                <div class="form-group"><label class="form-label" for="currency">Mata uang / Currency</label><input class="form-input" id="currency" name="currency" maxlength="3" value="{{ or ($f.Get "currency") $d.BaseCurrency }}"></div>
+                <div class="form-group"><label class="form-label" for="document_number">Nomor tagihan / Bill number</label><input class="form-input" id="document_number" name="document_number" maxlength="100" value="{{ $f.Get "document_number" }}"></div>
+                <div class="form-group"><label class="form-label" for="document_date">Tanggal tagihan / Bill date</label><input class="form-input" type="date" id="document_date" name="document_date" value="{{ $f.Get "document_date" }}"></div>
+                <div class="form-group"><label class="form-label" for="tax_pct">Pajak masukan % / Input tax %</label><input class="form-input" id="tax_pct" name="tax_pct" inputmode="decimal" list="taxes" value="{{ $tax }}"><datalist id="taxes">{{ range $d.Taxes }}<option value="{{ .Rate }}">{{ .Name }}</option>{{ end }}</datalist></div>
+            </fieldset>
+            <fieldset class="form-grid mt-4"><legend class="form-label">Tarif / Rate card</legend>
+                <div class="form-group"><label class="form-label" for="rate_card_id">Tarif / Rate card</label><select class="form-select" id="rate_card_id" name="rate_card_id"><option value="">—</option>{{ range $d.Cards }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $card }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></div>
+                <div class="form-group"><label class="form-label" for="weight">Berat (kg) / Weight (kg)</label><input class="form-input" id="weight" name="weight" inputmode="decimal" value="{{ $f.Get "weight" }}"></div>
+                <div class="form-group"><label class="form-label" for="volume">Isi (m³) / Volume (m³)</label><input class="form-input" id="volume" name="volume" inputmode="decimal" value="{{ $f.Get "volume" }}"></div>
+            </fieldset>
+            <fieldset class="form-grid mt-4"><legend class="form-label">Perjalanan sendiri / Own trip</legend>
+                <div class="form-group"><label class="form-label" for="trip_id">Biaya yang belum dipakai dari / Costs not used yet of</label><select class="form-select" id="trip_id" name="trip_id"><option value="">—</option>{{ range $d.Trips }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $trip }} selected{{ end }}>{{ .Number }} · {{ .Vehicle }} · {{ formatCurrency $d.BaseCurrency .Cost }}</option>{{ end }}</select></div>
+            </fieldset>
+            <h2 class="card__title mt-6">Untuk apa? / What is it for?</h2>
+            <div class="form-grid mt-4">
+                <div class="form-group"><label class="form-label" for="purpose">Menjadi / Becomes</label><select class="form-select" id="purpose" name="purpose">{{ template "partials/logistics/options.html" (dict "Values" $d.Purposes "Chosen" ($f.Get "purpose")) }}</select></div>
+                <div class="form-group"><label class="form-label" for="basis">Dibagi / Divided</label><select class="form-select" id="basis" name="basis">{{ template "partials/logistics/options.html" (dict "Values" $d.Bases "Chosen" ($f.Get "basis")) }}</select></div>
+            </div>
+            <div class="form-group mt-4"><label class="form-label" for="goods">Satu pesanan atau kiriman, atau beberapa penerimaan dan transfer / One order or shipment, or several receipts and transfers</label>
+                <select class="form-select" id="goods" name="goods" multiple size="10" aria-describedby="goods_help">{{ range $d.Goods }}{{ $label := .Label }}<option value="{{ $label }}"{{ range $chosen }}{{ if eq . $label }} selected{{ end }}{{ end }}>{{ .Number }} — {{ .Party }}</option>{{ end }}</select>
+                <p class="text-muted text-sm" id="goods_help">Biaya sebuah pesanan dibagi ke semua barang yang datang untuknya, dan dibukukan sendiri setelah semuanya tiba. / The charge of an order is divided over all goods that arrive for it, and is posted by itself once all of them are there.</p></div>
+            <div class="form-group"><label class="form-label" for="goods_numbers">Yang lebih lama, dengan nomornya / Older ones, by their number</label><input class="form-input" id="goods_numbers" name="goods_numbers" maxlength="2000" value="{{ $f.Get "goods_numbers" }}" aria-describedby="numbers_help"><p class="text-muted text-sm" id="numbers_help">Daftar di atas memuat yang terbaru dari setiap jenis. Pisahkan nomor dengan koma. / The list above has the latest of each kind. Separate numbers with commas.</p></div>
+            <div class="form-group"><label class="form-label" for="notes">Catatan / Note</label><input class="form-input" id="notes" name="notes" maxlength="1000" value="{{ $f.Get "notes" }}"></div>
+            <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+        </form>
+    </div>
+</div>
+{{ end }}

@@ -32,8 +32,6 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 		r.Post("/charges/calculate", h.CalculateFreightCharge)
 		r.Get("/charges", h.ListFreightCharges)
 		r.Get("/charges/{id}", h.GetFreightCharge)
-		r.Post("/charges/{id}/invoice", h.MarkFreightChargeInvoiced)
-		r.Post("/charges/{id}/pay", h.MarkFreightChargePaid)
 
 		r.Post("/cost-centers", h.CreateCostCenter)
 		r.Get("/cost-centers", h.ListCostCenters)
@@ -352,58 +350,6 @@ func (h *Handler) ListFreightCharges(w http.ResponseWriter, r *http.Request) {
 		"data":  responses,
 		"count": len(responses),
 	})
-}
-
-// POST /api/freight/charges/:id/invoice
-func (h *Handler) MarkFreightChargeInvoiced(w http.ResponseWriter, r *http.Request) {
-	ident, ok := requireIdentity(w, r)
-	if !ok {
-		return
-	}
-	companyID := ident.CompanyID
-	chargeID, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-
-	var req struct {
-		InvoiceNumber string `json:"invoice_number"`
-		InvoiceDate   string `json:"invoice_date"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErrorFrom(w, http.StatusBadRequest, "Invalid request body", err)
-		return
-	}
-
-	invoiceDate, err := time.Parse("2006-01-02", req.InvoiceDate)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid invoice_date format", "Use YYYY-MM-DD")
-		return
-	}
-
-	charge, err := h.svc.UpdateFreightChargeInvoice(r.Context(), companyID, ident.UserID, chargeID, req.InvoiceNumber, invoiceDate)
-	if err != nil {
-		writeErrorFrom(w, http.StatusInternalServerError, "Failed to update freight charge", err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, toFreightChargeResponse(charge))
-}
-
-// POST /api/freight/charges/:id/paid
-func (h *Handler) MarkFreightChargePaid(w http.ResponseWriter, r *http.Request) {
-	ident, ok := requireIdentity(w, r)
-	if !ok {
-		return
-	}
-	companyID := ident.CompanyID
-	chargeID, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-
-	charge, err := h.svc.MarkFreightChargePaid(r.Context(), companyID, ident.UserID, chargeID)
-	if err != nil {
-		writeErrorFrom(w, http.StatusInternalServerError, "Failed to mark charge as paid", err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, toFreightChargeResponse(charge))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

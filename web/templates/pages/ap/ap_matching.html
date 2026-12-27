@@ -78,7 +78,7 @@
                     <tbody>
                         {{ range $m.Lines }}{{ $line := . }}
                         <tr>
-                            <td>{{ .Description }}<input type="hidden" name="line_id" value="{{ .ID }}"></td>
+                            <td data-verbatim>{{ .Description }}<input type="hidden" name="line_id" value="{{ .ID }}"></td>
                             {{ with .Result }}
                             <td class="numeric-right">{{ if .POQty }}{{ formatQuantity .POQty }}{{ else }}—{{ end }}</td>
                             <td class="numeric-right">{{ if .GRNQty }}{{ formatQuantity .GRNQty }}{{ else }}—{{ end }}</td>

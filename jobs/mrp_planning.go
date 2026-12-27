@@ -18,7 +18,7 @@ func HandleProductionPlanning(logger *slog.Logger, planner *mrp.PlanningRunServi
 	return func(ctx context.Context, _ *asynq.Task) error {
 		news, err := planner.RunDue(ctx, time.Now(), systemUser)
 		for _, n := range news {
-			// Whoever is to be told what is new is told here; the page of planning shows it until then.
+			// People hear of it a few minutes later, see package duties.
 			logger.Info("production was planned by its timetable", slog.Int64("company_id", n.CompanyID), slog.Int64("run_id", n.RunID), slog.Int("new_orders", n.Orders), slog.Int("new_findings", n.Findings))
 		}
 		return err

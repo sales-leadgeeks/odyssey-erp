@@ -56,7 +56,7 @@ func TestMatchComparesWithWhatArrived(t *testing.T) {
 		"an order without a price":           {exact, orderFact(200, 7, "0", "0", "10", "10", "0"), line(10, 0, 0), 0, MatchException, []string{reasonNoPrice}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			run, err := match(APInvoiceWithDetails{APInvoice: APInvoice{ID: 1, Total: test.total}, Lines: []APInvoiceLine{test.line}}, test.policy, map[int64]OrderFact{200: test.fact})
+			run, err := match(APInvoiceWithDetails{APInvoice: APInvoice{ID: 1, Total: test.total}, Lines: []APInvoiceLine{test.line}}, test.policy, map[int64]OrderFact{200: test.fact}, nil)
 			require.NoError(t, err)
 			require.Equal(t, test.want, run.Status)
 			require.Equal(t, test.reasons, append(run.Lines[0].Reasons, run.Reasons...))
@@ -89,7 +89,7 @@ func TestMatchAddsUpTheProduct(t *testing.T) {
 	policy := MatchingPolicy{RequireReceipt: true}
 	compare := func(a, priceA, b, priceB float64, facts map[int64]OrderFact) MatchingRun {
 		run, err := match(APInvoiceWithDetails{APInvoice: APInvoice{ID: 1, Total: a*priceA + b*priceB}, Lines: []APInvoiceLine{
-			{ID: 1, POLineID: &first, ProductID: 7, Quantity: a, UnitPrice: priceA}, {ID: 2, POLineID: &second, ProductID: 7, Quantity: b, UnitPrice: priceB}}}, policy, facts)
+			{ID: 1, POLineID: &first, ProductID: 7, Quantity: a, UnitPrice: priceA}, {ID: 2, POLineID: &second, ProductID: 7, Quantity: b, UnitPrice: priceB}}}, policy, facts, nil)
 		require.NoError(t, err)
 		return run
 	}
@@ -118,7 +118,7 @@ func TestMatchAddsUpTheProduct(t *testing.T) {
 	facts = onLines([2]string{"0", "0"}, [2]string{"10", "1"}, [2]string{"0", "0"}, "11")
 	require.Equal(t, []string{reasonNoPrice}, compare(10, 0, 1, 0, facts).Lines[0].Reasons, "nobody has entered a price")
 
-	empty, err := match(APInvoiceWithDetails{APInvoice: APInvoice{ID: 1}}, policy, nil)
+	empty, err := match(APInvoiceWithDetails{APInvoice: APInvoice{ID: 1}}, policy, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{reasonNoLines}, empty.Reasons)
 }

@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+	"github.com/odyssey-erp/odyssey-erp/scripts/seed/sample"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -26,6 +28,9 @@ func main() {
 		log.Fatalf("connect postgres: %v", err)
 	}
 	defer pool.Close()
+	if err := signin.DemonstrationData(ctx, pool, os.Getenv("APP_ENV")); err != nil {
+		log.Fatal(err)
+	}
 
 	if err := seedAll(ctx, pool); err != nil {
 		log.Fatal(err)
@@ -166,6 +171,7 @@ var devMappings = map[string]string{
 	"ar.invoice.ar": "1210", "ar.payment.ar": "1210", "ar.invoice.revenue": "4100", "ar.invoice.tax": "2120", "ar.payment.cash": "1120", "ar.return.cogs": "5100",
 	"pos.cash": "1110", "pos.card": "1140", "pos.transfer": "1140", "pos.fee": "5300", "pos.difference": "5300", "pos.sales": "4100",
 	"grn.inventory": "1300", "grn.grir": "2140", "grn.variance": "5300",
+	"freight.accrued": "2150", "freight.difference": "5100", "freight.expense": "5200", "freight.own": "5200",
 	"ap.invoice.ap": "2110", "ap.payment.ap": "2110", "ap.debit_note.ap": "2110", "ap.invoice.expense": "5200", "ap.debit_note.expense": "5200", "ap.invoice.inventory": "1300", "ap.debit_note.inventory": "1300",
 	"ap.invoice.tax_input": "1230", "ap.payment.cash": "1120", "ap.payment.fee": "5300", "ap.payment.fx_loss": "5300",
 	"inventory.adjustment.inventory": "1300", "inventory.adjustment.gain": "4200", "inventory.adjustment.loss": "5300", "inventory.maintenance.expense": "5200", "inventory.transfer.in_transit": "1350", "manufacturing.wip.inventory": "1300", "manufacturing.finished_goods.inventory": "1300",
@@ -320,6 +326,7 @@ func seedPermissions(ctx context.Context, pool *pgxpool.Pool) error {
 		// Procurement
 		{"procurement.view", "View procurement documents"},
 		{"procurement.edit", "Manage procurement documents"},
+		{"procurement.receive", "Record and post goods receipts"},
 		{"procurement.contract.view", "View supplier contracts"},
 		{"procurement.contract.manage", "Manage supplier contracts and overrides"},
 		{"procurement.contract.create", "Create supplier contracts"},
@@ -466,7 +473,12 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 			"inventory.view", "inventory.edit",
 			// Approves the transfers of the logistics manager, and writes off what never arrived.
 			"distribution.transfers.view", "distribution.transfers.approve", "distribution.transfers.close",
-			"procurement.view", "procurement.edit",
+			"procurement.view", "procurement.edit", "procurement.receive",
+			// Decides about the contracts of the buyers, and accepts orders that differ from them.
+			"procurement.contract.view", "procurement.contract.approve", "procurement.variance.view", "procurement.variance.approve",
+			"procurement.supplier_rating.view", "procurement.supplier_rating.create", "procurement.supplier_rating.publish",
+			// Awards what the buyers have asked for, whose answers they entered.
+			"procurement.rfq.view", "procurement.rfq.award",
 			"finance.ap.view", "finance.boardpack", "finance.ar.view", "finance.ar.edit",
 			"sales.customer.view", "sales.customer.create", "sales.customer.edit",
 			"sales.quotation.view", "sales.quotation.create", "sales.quotation.edit", "sales.quotation.approve", "sales.quotation.reject", "sales.quotation.convert",
@@ -482,9 +494,9 @@ func seedRBAC(ctx context.Context, pool *pgxpool.Pool) error {
 		}},
 		{"procurement_officer", "Source, order and receive goods", []string{
 			"org.view", "master.view", "report.view", "inventory.view", "finance.ap.view",
-			"procurement.view", "procurement.edit",
+			"procurement.view", "procurement.edit", "procurement.receive",
 			"procurement.rfq.view", "procurement.rfq.manage",
-			"procurement.contract.view", "procurement.contract.create", "procurement.contract.submit",
+			"procurement.contract.view", "procurement.contract.manage", "procurement.contract.create", "procurement.contract.submit",
 			"procurement.supplier_rating.view", "procurement.supplier_rating.create",
 			"procurement.price_history.view", "procurement.variance.view", "procurement.p2p_exception.view",
 		}},
@@ -847,6 +859,7 @@ func seedAccounting(ctx context.Context, pool *pgxpool.Pool) error {
 		{"2120", "Hutang Pajak", "LIABILITY", nil},
 		{"2130", "Hutang Gaji", "LIABILITY", nil},
 		{"2140", "Barang Diterima Belum Ditagih", "LIABILITY", nil},
+		{"2150", "Biaya Pengiriman Belum Ditagih", "LIABILITY", nil},
 		// Equity
 		{"3000", "EKUITAS", "EQUITY", nil},
 		{"3100", "Modal Disetor", "EQUITY", nil},
@@ -1727,12 +1740,25 @@ func seedListingFixtures(ctx context.Context, pool *pgxpool.Pool) error {
 	var templateID int64
 	_ = pool.QueryRow(ctx, "SELECT id FROM board_pack_templates ORDER BY id LIMIT 1").Scan(&templateID)
 	if templateID != 0 && companyID != 0 {
-		if _, err := pool.Exec(ctx, `
+		var id int64
+		err := pool.QueryRow(ctx, `
 			INSERT INTO board_packs (company_id, period_id, template_id, variance_snapshot_id, status, generated_at, generated_by, page_count)
-			SELECT $1, $2, $3, NULLIF($4, 0), 'READY', NOW(), $5, 12
+			SELECT $1, $2, $3, NULLIF($4, 0), 'READY', NOW(), $5, 1
 			WHERE NOT EXISTS (
 				SELECT 1 FROM board_packs WHERE company_id = $1 AND period_id = $2 AND template_id = $3
-			)`, companyID, accountingPeriodID, templateID, varianceSnapshotID, adminID); err != nil {
+			) RETURNING id`, companyID, accountingPeriodID, templateID, varianceSnapshotID, adminID).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		content := sample.PDF("Paket laporan dewan / Board pack", "Buat paket dengan angka sebenarnya di /board-packs. / Make one with real figures at /board-packs.")
+		var path string
+		if err == nil {
+			path, err = sample.BoardPack(id, content)
+		}
+		if err == nil {
+			_, err = pool.Exec(ctx, `UPDATE board_packs SET file_path = $2, file_size = $3 WHERE id = $1`, id, path, len(content))
+		}
+		if err != nil {
 			return fmt.Errorf("board pack: %w", err)
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
@@ -82,6 +83,11 @@ func TestPlanningByATimetable(t *testing.T) {
 	require.EqualValues(t, 1, runs())
 	news := due(at(0, 5, 35))
 	require.Empty(t, news, "once")
+	d := newDesk(f.httpSuite, app.ReleaseProfileFull)
+	d.soon()
+	d.hears("boss", "planning_news: Hasil perencanaan / What planning has found | Perlu dipesan: 3, perlu dilihat: 0 / To order: 3, to look at: 0")
+	d.hears("reader")
+	d.hears("stranger")
 	require.Equal(t, "3 0 true "+strconv.FormatInt(system, 10), f.text(`SELECT new_orders||' '||new_findings||' '||(scheduled_for=$2)||' '||created_by FROM mrp_planning_runs WHERE company_id=$1`, f.company, at(0, 5, 30)), "tables, legs and paint")
 	shown := f.page(f.reader, page)
 	require.Contains(t, shown, "by the timetable")
@@ -101,7 +107,11 @@ func TestPlanningByATimetable(t *testing.T) {
 	require.Equal(t, 4, strings.Count(shown, "Baru / New<"))
 
 	// Somebody presses the button: what has not changed is not new.
+	d.soon()
+	d.hears("boss", "To order: 2, to look at: 2")
 	f.tells(f.c, "/mrp/planning-runs", nil, "Planning is done")
+	d.soon()
+	d.hears("boss")
 	require.Equal(t, "0 0 false", f.text(`SELECT new_orders||' '||new_findings||' '||(scheduled_for IS NOT NULL) FROM mrp_planning_runs WHERE company_id=$1 ORDER BY id DESC LIMIT 1`, f.company))
 	require.NotContains(t, f.page(f.c, page), "Baru / New<")
 	require.NotContains(t, f.page(f.stranger, page), "by the timetable")

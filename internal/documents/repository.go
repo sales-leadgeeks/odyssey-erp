@@ -287,6 +287,7 @@ func (r *Repository) ListDocuments(ctx context.Context, filter ListFilter, every
 		OwnerID:          int8Ptr(filter.OwnerID),
 		Status:           statusStringOrEmpty(filter.Status),
 		Search:           strings.TrimSpace(filter.Search),
+		InText:           filter.InText,
 		Every:            every,
 		ViewerID:         filter.Viewer.UserID,
 		RolesInCompany:   rolesInCompany,
@@ -1076,15 +1077,6 @@ func (r *Repository) SignWithChallenge(ctx context.Context, req SignDocumentRequ
 // Advanced Features (OCR, Collaboration, Search)
 // =============================================================================
 
-func (r *Repository) CreateOCRJob(ctx context.Context, job DocumentOCRJob) (int64, error) {
-	return r.queries.CreateDocumentOCRJob(ctx, sqlc.CreateDocumentOCRJobParams{
-		CompanyID:         job.CompanyID,
-		DocumentVersionID: job.DocumentVersionID,
-		BlobID:            job.BlobID,
-		Status:            job.Status,
-	})
-}
-
 // CompanyOfOCRJob returns whose a job is that is known by its id alone.
 func (r *Repository) CompanyOfOCRJob(ctx context.Context, id int64) (int64, error) {
 	companyID, err := r.queries.CompanyOfOCRJob(ctx, id)
@@ -1121,30 +1113,6 @@ func (r *Repository) GetOCRJob(ctx context.Context, companyID, id int64) (Docume
 		CreatedAt:         row.CreatedAt.Time,
 		CompletedAt:       completedAt,
 	}, nil
-}
-
-func (r *Repository) UpdateOCRJob(ctx context.Context, companyID, id int64, status, text, errMsg string, completedAt *time.Time) error {
-	var extracted pgtype.Text
-	if text != "" {
-		extracted = pgtype.Text{String: text, Valid: true}
-	}
-	var errorMsg pgtype.Text
-	if errMsg != "" {
-		errorMsg = pgtype.Text{String: errMsg, Valid: true}
-	}
-	var compAt pgtype.Timestamptz
-	if completedAt != nil {
-		compAt = pgtype.Timestamptz{Time: *completedAt, Valid: true}
-	}
-
-	return shared.Changed(r.queries.UpdateDocumentOCRJob(ctx, sqlc.UpdateDocumentOCRJobParams{
-		CompanyID:     companyID,
-		ID:            id,
-		Status:        status,
-		ExtractedText: extracted,
-		ErrorMessage:  errorMsg,
-		CompletedAt:   compAt,
-	}))
 }
 
 func (r *Repository) CreateCollaborationSession(ctx context.Context, session DocumentCollaborationSession) (int64, error) {
@@ -1199,54 +1167,4 @@ func (r *Repository) CreateCollaborationChange(ctx context.Context, change Colla
 		Payload:   row.Payload,
 		Timestamp: row.Timestamp.Time,
 	}, nil
-}
-
-func (r *Repository) IndexDocumentSearch(ctx context.Context, docID, docVersionID int64, title, content, keywords string) (int64, error) {
-	var kws pgtype.Text
-	if keywords != "" {
-		kws = pgtype.Text{String: keywords, Valid: true}
-	}
-	return r.queries.IndexDocumentSearch(ctx, sqlc.IndexDocumentSearchParams{
-		DocumentID:        docID,
-		DocumentVersionID: docVersionID,
-		Title:             title,
-		Content:           content,
-		Keywords:          kws,
-	})
-}
-
-func (r *Repository) SearchDocumentsFullText(ctx context.Context, viewer Viewer, every, rolesInCompany bool, query string, limit int32) ([]Document, error) {
-	rows, err := r.queries.SearchDocumentsFullText(ctx, sqlc.SearchDocumentsFullTextParams{
-		CompanyID:      viewer.CompanyID,
-		Every:          every,
-		ViewerID:       viewer.UserID,
-		RolesInCompany: rolesInCompany,
-		Query:          query,
-		RowLimit:       limit,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var results []Document
-	for _, row := range rows {
-		catID := int64(0)
-		if row.CategoryID.Valid {
-			catID = row.CategoryID.Int64
-		}
-
-		results = append(results, Document{
-			ID:               row.ID,
-			CompanyID:        row.CompanyID,
-			Number:           row.DocumentNumber,
-			Title:            row.Title,
-			Description:      row.Description.String,
-			CategoryID:       catID,
-			ClassificationID: row.ClassificationID,
-			OwnerID:          row.OwnerID,
-			Status:           Status(row.Status),
-			CreatedAt:        row.CreatedAt.Time,
-			UpdatedAt:        row.UpdatedAt.Time,
-		})
-	}
-	return results, nil
 }
