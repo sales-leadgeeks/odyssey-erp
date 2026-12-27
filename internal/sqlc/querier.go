@@ -114,6 +114,8 @@ type Querier interface {
 	// Claims one command for execution: CAS on state/next_attempt/attempts, bumps
 	// attempts and leases the row for 10 minutes so an overlapping sweep skips it.
 	ClaimOutboxCommand(ctx context.Context, arg ClaimOutboxCommandParams) (ConnectorOutboxCommand, error)
+	// A worker that is killed says nothing, so each try is counted before it begins. With too many the run is given to a
+	// worker once more, to end it.
 	ClaimReportRun(ctx context.Context, arg ClaimReportRunParams) (ClaimReportRunRow, error)
 	ClearReportRecipients(ctx context.Context, arg ClearReportRecipientsParams) error
 	Clearings(ctx context.Context, companyID int64) ([]ClearingsRow, error)
@@ -484,9 +486,11 @@ type Querier interface {
 	GetQuotationLines(ctx context.Context, quotationID int64) ([]GetQuotationLinesRow, error)
 	GetQuotationRequest(ctx context.Context, arg GetQuotationRequestParams) (GetQuotationRequestRow, error)
 	GetRateCard(ctx context.Context, arg GetRateCardParams) (RateCard, error)
-	GetReportFile(ctx context.Context, arg GetReportFileParams) ([]byte, error)
-	GetReportReader(ctx context.Context, id int64) (GetReportReaderRow, error)
-	// A run for its owner, somebody who gets it, or with everybody whoever looks after shared reports.
+	GetReportFile(ctx context.Context, arg GetReportFileParams) (GetReportFileRow, error)
+	// Somebody, and whether they still have any role in the company.
+	GetReportReader(ctx context.Context, arg GetReportReaderParams) (GetReportReaderRow, error)
+	// A run for its owner, somebody who gets it, or with everybody whoever looks after shared reports, or after one whose owner
+	// is gone. It has one file, or two when some of its rows are not for everybody.
 	GetReportRun(ctx context.Context, arg GetReportRunParams) (GetReportRunRow, error)
 	// What a company has decided about its reports, or the defaults.
 	GetReportSettings(ctx context.Context, companyID int64) (GetReportSettingsRow, error)
@@ -551,6 +555,8 @@ type Querier interface {
 	// Scoped through the work order's company.
 	GetWorkOrderTask(ctx context.Context, arg GetWorkOrderTaskParams) (WorkOrderTask, error)
 	GiveUpCommand(ctx context.Context, arg GiveUpCommandParams) (GiveUpCommandRow, error)
+	// Those that a run which is given up has not come to, or was in the middle of.
+	GiveUpReportDeliveries(ctx context.Context, arg GiveUpReportDeliveriesParams) (int64, error)
 	GrantAllPermissionsToRole(ctx context.Context, roleID int64) error
 	// Single-company, company-wide (no branch) assignment starting now; idempotent
 	// on the company scope key.
@@ -737,6 +743,8 @@ type Querier interface {
 	// Those that cannot be received: they are in stock, or another company had them.
 	KnownSerials(ctx context.Context, arg KnownSerialsParams) ([]string, error)
 	KpiSummary(ctx context.Context, arg KpiSummaryParams) (KpiSummaryRow, error)
+	// When somebody last did not wait for the time, and whether a run is not over yet.
+	LastAskedReportRun(ctx context.Context, arg LastAskedReportRunParams) (LastAskedReportRunRow, error)
 	// The last day for which a bank account has rows of a file. The bank may name them otherwise than the file.
 	LastDayOfFiles(ctx context.Context, arg LastDayOfFilesParams) (pgtype.Date, error)
 	// What the products cost in the last order of a supplier that was approved, in a currency.
@@ -825,7 +833,8 @@ type Querier interface {
 	// as_of is the caller's UTC date, so due-ness does not depend on the
 	// session time zone.
 	ListDuePMSchedules(ctx context.Context, arg ListDuePMSchedulesParams) ([]ListDuePMSchedulesRow, error)
-	// Every active timetable; which of them are due is worked out from their times.
+	// Every active timetable; which of them are due is worked out from their times. One whose report was removed is among them,
+	// so that its sender hears of it.
 	ListDueReportSchedules(ctx context.Context) ([]ListDueReportSchedulesRow, error)
 	ListForecastDailyBuckets(ctx context.Context, runID int64) ([]ForecastDailyBucket, error)
 	ListForecastDailyBucketsByRun(ctx context.Context, runID int64) ([]ForecastDailyBucket, error)
@@ -870,7 +879,10 @@ type Querier interface {
 	ListReportDeliveries(ctx context.Context, arg ListReportDeliveriesParams) ([]ListReportDeliveriesRow, error)
 	ListReportRecipients(ctx context.Context, arg ListReportRecipientsParams) ([]ListReportRecipientsRow, error)
 	ListReportRuns(ctx context.Context, arg ListReportRunsParams) ([]ListReportRunsRow, error)
-	// With id 0, those that a user may look after: their own, and with everybody those of shared reports.
+	// With id 0, those that a user may look after: their own, with everybody those of shared reports, and those of shared
+	// reports whose sender is gone, that is has no open account or no role in the company. A private report whose owner is
+	// gone counts as shared for whoever looks after everybody's. What a report is called and shows is empty when the user can
+	// no longer open it: it was shared once.
 	ListReportSchedules(ctx context.Context, arg ListReportSchedulesParams) ([]ListReportSchedulesRow, error)
 	// Who works in the company now, in all of it.
 	ListReportStaff(ctx context.Context, companyID int64) ([]ListReportStaffRow, error)
@@ -909,7 +921,8 @@ type Querier interface {
 	// evaluation stays on user_roles (UserEffectivePermissions).
 	ListUserCompanies(ctx context.Context, userID int64) ([]ListUserCompaniesRow, error)
 	ListVarianceSnapshots(ctx context.Context, arg ListVarianceSnapshotsParams) ([]ListVarianceSnapshotsRow, error)
-	// Runs that nobody is busy with: new ones, those to be tried again, and those whose worker was gone in the middle.
+	// Runs that nobody is busy with: new ones, those to be tried again, and those whose worker was gone in the middle. One that
+	// was tried so often that nobody tries it again is among them, to be ended.
 	ListWaitingReportRuns(ctx context.Context) ([]ListWaitingReportRunsRow, error)
 	ListWarehouseChoices(ctx context.Context, companyID int64) ([]ListWarehouseChoicesRow, error)
 	// Scoped through the work order's company.
@@ -956,6 +969,7 @@ type Querier interface {
 	LockOrderToAccept(ctx context.Context, arg LockOrderToAcceptParams) (LockOrderToAcceptRow, error)
 	LockQuotationRequest(ctx context.Context, arg LockQuotationRequestParams) (LockQuotationRequestRow, error)
 	LockReceiptForClearing(ctx context.Context, arg LockReceiptForClearingParams) (int64, error)
+	LockReportSchedule(ctx context.Context, arg LockReportScheduleParams) error
 	// Locks the return row before its credit-note check and status change.
 	LockReturnDeliveryOrder(ctx context.Context, arg LockReturnDeliveryOrderParams) (LockReturnDeliveryOrderRow, error)
 	// Nobody edits, confirms or cancels an order while its credit is checked.
@@ -1210,6 +1224,8 @@ type Querier interface {
 	// Where the stock of a product with lots or serial numbers is not all in lots, or has more or
 	// fewer serial numbers than pieces.
 	StockAndTraces(ctx context.Context, arg StockAndTracesParams) ([]StockAndTracesRow, error)
+	// Those by which somebody sends a report that they remove. The worker stops those of others and tells them.
+	StopOwnReportSchedules(ctx context.Context, arg StopOwnReportSchedulesParams) error
 	StopReportSchedule(ctx context.Context, arg StopReportScheduleParams) (int64, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	// With an offer, or without one when it says no. Who writes it is remembered, whoever wrote before.
@@ -1242,8 +1258,12 @@ type Querier interface {
 	TakeFromLot(ctx context.Context, arg TakeFromLotParams) error
 	// A file can be put in its place twice. An email cannot be taken back: one that was on its way when a worker stopped is not sent again.
 	TakeReportDelivery(ctx context.Context, arg TakeReportDeliveryParams) (int64, error)
+	// Somebody else sends it from now on. A time that has passed waits for the next one.
+	TakeReportSchedule(ctx context.Context, arg TakeReportScheduleParams) (int64, error)
 	// Of all workers, one takes a time.
 	TakeReportSlot(ctx context.Context, arg TakeReportSlotParams) (int64, error)
+	// A private report whose owner is gone goes to somebody who may look after the reports of the company.
+	TakeSavedReport(ctx context.Context, arg TakeSavedReportParams) (int64, error)
 	ToldAboutContract(ctx context.Context, arg ToldAboutContractParams) error
 	ToldAboutLots(ctx context.Context, ids []int64) error
 	// Postings lock the month of the ledger. Writing it makes a close wait for them, and makes those that

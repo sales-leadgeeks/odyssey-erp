@@ -152,10 +152,10 @@ func TestHeadcount(t *testing.T) {
 	mock, svc, rec := newMock(t, &fakeSchedule{})
 	mock.ExpectQuery("FROM hr_employee_job_history jh").
 		WithArgs(companyA, rangeTo).
-		WillReturnRows(pgxmock.NewRows([]string{"dept_id", "dept", "type", "count"}).
-			AddRow(int64(1), "Finance", "CONTRACT", int64(2)).
-			AddRow(int64(1), "Finance", "PERMANENT", int64(5)).
-			AddRow(int64(0), "", "PERMANENT", int64(1)))
+		WillReturnRows(pgxmock.NewRows([]string{"dept_id", "dept", "type", "count", "least"}).
+			AddRow(int64(1), "Finance", "CONTRACT", int64(2), int64(1)).
+			AddRow(int64(1), "Finance", "PERMANENT", int64(5), int64(1)).
+			AddRow(int64(0), "", "PERMANENT", int64(1), int64(1)))
 
 	got, err := svc.Headcount(context.Background(), companyA, rangeTo.Add(13*time.Hour))
 	require.NoError(t, err)
@@ -170,6 +170,62 @@ func TestHeadcount(t *testing.T) {
 	require.Contains(t, q[0], "LEFT JOIN LATERAL")
 	require.Contains(t, q[0], "jh.valid_from<=$2 AND (jh.valid_to IS NULL OR jh.valid_to>=$2)")
 	require.Contains(t, q[0], "e.hire_date<=$2")
+}
+
+// TestFewPeopleAreTogether as in the report builder: with the same setting, and also where absences are counted.
+func TestFewPeopleAreTogether(t *testing.T) {
+	for _, c := range []struct {
+		counts []int64 // of departments, the first one is department 1
+		want   string
+		hidden bool
+	}{
+		{[]int64{7, 3, 2}, "1:7 0:5", true},
+		{[]int64{2, 9, 7}, "2:9 0:9", true}, // two alone could be found out from the total
+		{[]int64{5, 6}, "1:5 2:6", false},
+		{[]int64{3, 1}, "", true},
+		{nil, "", false},
+	} {
+		sched := &fakeSchedule{}
+		mock, svc, _ := newMock(t, sched)
+		sched.pool = mock
+		groups := pgxmock.NewRows([]string{"dept_id", "dept", "type", "count", "least"})
+		people := pgxmock.NewRows([]string{"id", "hire", "term", "dept_id", "dept", "absent", "least"})
+		var all, id int64
+		for i, count := range c.counts {
+			all += count
+			groups.AddRow(int64(i+1), fmt.Sprint("Department ", i+1), "PERMANENT", count, int64(5))
+			for range count {
+				id++
+				people.AddRow(id, day(2020, 1, 1), (*time.Time)(nil), int64(i+1), fmt.Sprint("Department ", i+1), int64(1), int64(5))
+			}
+		}
+		mock.ExpectQuery("FROM hr_employee_job_history jh").WithArgs(companyA, rangeTo).WillReturnRows(groups)
+		mock.ExpectQuery("a.status='ABSENT'").WithArgs(companyA, rangeFrom, rangeTo).WillReturnRows(people)
+		mock.ExpectQuery("FROM hr_holidays h").WithArgs(companyA, rangeFrom, rangeTo).WillReturnRows(pgxmock.NewRows([]string{"holiday_date"}))
+		mock.ExpectQuery("FROM hr_employee_shifts es").WithArgs(companyA, pgxmock.AnyArg()).WillReturnRows(pgxmock.NewRows([]string{"id"}))
+
+		heads, err := svc.Headcount(context.Background(), companyA, rangeTo)
+		require.NoError(t, err)
+		require.Equal(t, all, heads.Total, "how many there are in the company is no secret")
+		require.Equal(t, c.hidden, heads.Hidden)
+		var got []string
+		for _, r := range heads.Rows {
+			got = append(got, fmt.Sprintf("%d:%d", r.DepartmentID, r.Count))
+		}
+		require.Equal(t, c.want, strings.Join(got, " "))
+
+		absences, err := svc.Absenteeism(context.Background(), companyA, rangeFrom, rangeTo)
+		require.NoError(t, err)
+		require.Equal(t, all, absences.Employees)
+		require.Equal(t, c.hidden, absences.Hidden)
+		got = nil
+		for _, r := range absences.ByDepartment {
+			require.Equal(t, r.Employees, r.AbsentDays)
+			require.Positive(t, r.Rate)
+			got = append(got, fmt.Sprintf("%d:%d", r.DepartmentID, r.Employees))
+		}
+		require.Equal(t, c.want, strings.Join(got, " "))
+	}
 }
 
 func TestHiresAndLeaversByMonth(t *testing.T) {
@@ -262,7 +318,7 @@ func TestAbsenteeismIssuesExactlyThreeQueries(t *testing.T) {
 			mock, svc, rec := newMock(t, sched)
 			sched.pool = mock
 
-			empRows := pgxmock.NewRows([]string{"id", "hire", "term", "dept_id", "dept", "absent"})
+			empRows := pgxmock.NewRows([]string{"id", "hire", "term", "dept_id", "dept", "absent", "least"})
 			for i := 1; i <= n; i++ {
 				dept, name := int64(1), "Ops"
 				if i%2 == 0 {
@@ -274,7 +330,7 @@ func TestAbsenteeismIssuesExactlyThreeQueries(t *testing.T) {
 					// Hired mid-month: June 15-30 default week = 12 days.
 					hire = day(2026, 6, 15)
 				}
-				empRows.AddRow(int64(i), hire, term, dept, name, int64(1))
+				empRows.AddRow(int64(i), hire, term, dept, name, int64(1), int64(1))
 			}
 			mock.ExpectQuery("a.status='ABSENT'").WithArgs(companyA, rangeFrom, rangeTo).WillReturnRows(empRows)
 			// One weekday holiday (Mon June 1).

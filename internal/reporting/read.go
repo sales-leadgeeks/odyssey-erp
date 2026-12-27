@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 var ErrNotAllowed = errors.New("reporting: the reader may not see this data")
 
 func init() {
+	shared.RegisterUserSafeMessage(ErrBusy, "Banyak laporan sedang dibuat pada saat yang sama; coba lagi sebentar lagi / Many reports are being made at the same time; try again in a moment")
 	shared.RegisterUserSafeMessage(ErrNotAllowed, "Anda tidak memiliki izin untuk data laporan ini / You do not have the permission for the data of this report")
 }
 
@@ -55,21 +57,58 @@ type Result struct {
 	Columns     []Shown
 	Rows        [][]Cell
 	Totals      [][]Cell
-	Read        int  // rows of the dataset
-	Hidden      bool // groups of few people were put together
+	Read        int    // rows of the dataset
+	Hidden      bool   // groups of few people were put together
+	LeftOut     string // rows that the reader may not see, see Part
 	MadeAt      time.Time
 }
 
-// Reader makes reports.
+// Reader makes reports. Only so many at a time: one of the longest takes a few hundred megabytes as a spreadsheet.
 type Reader struct {
-	pool *pgxpool.Pool
-	busy chan struct{} // one place for each report that is made at the same time
-	now  func() time.Time
+	pool     *pgxpool.Pool
+	reading  chan struct{} // one place for each report that is read at the same time
+	files    chan struct{} // one for each file, from its first row until it is ready
+	patience time.Duration // for reading
+	queue    time.Duration // how long to wait for a place
+	now      func() time.Time
 }
 
-// NewReader returns a reader.
+// NewReader returns a reader for a worker: it has all the time there is, and waits for its turn.
 func NewReader(pool *pgxpool.Pool) *Reader {
-	return &Reader{pool: pool, busy: make(chan struct{}, 4), now: time.Now}
+	return &Reader{pool: pool, reading: make(chan struct{}, 4), files: make(chan struct{}, 2), patience: Patience, queue: 10 * time.Minute, now: time.Now}
+}
+
+// answers is how much of the time for a request is kept for its answer.
+const answers = 5 * time.Second
+
+// ForPages makes it one for pages, whose requests are cut off after a time, 0 for never. A report that takes longer is
+// refused before that, so that people hear why, and nobody waits for a place while their request runs out.
+func (r *Reader) ForPages(request time.Duration) *Reader {
+	if request > 0 {
+		r.patience = min(r.patience, max(request-answers, request/2))
+	}
+	r.queue = 2 * time.Second
+	return r
+}
+
+// ErrBusy is returned when there are too many reports at the same time.
+var ErrBusy = errors.New("reporting: too many reports at the same time")
+
+// enter takes a place.
+func (r *Reader) enter(ctx context.Context, places chan struct{}) (leave func(), err error) {
+	timer := time.NewTimer(r.queue)
+	defer timer.Stop()
+	select {
+	case places <- struct{}{}:
+		return func() { <-places }, nil
+	case <-timer.C:
+		return nil, ErrBusy
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, ErrBusy
+		}
+		return nil, ctx.Err()
+	}
 }
 
 // SetNow changes the clock.
@@ -199,26 +238,64 @@ func (r *Reader) ReadOn(ctx context.Context, companyID int64, granted []string, 
 	if err != nil {
 		return nil, err
 	}
-	ctx, stop := context.WithTimeout(ctx, Patience)
-	defer stop()
-	select {
-	case r.busy <- struct{}{}:
-		defer func() { <-r.busy }()
-	case <-ctx.Done():
-		return nil, tooSlow(ctx.Err())
+	leave, err := r.enter(ctx, r.reading)
+	if err != nil {
+		return nil, err
 	}
+	defer leave()
+	ctx, stop := context.WithTimeout(ctx, r.patience)
+	defer stop()
 	out := &Result{Dataset: set, Definition: def, MadeAt: r.now()}
+	if !set.whole(granted) {
+		out.LeftOut = set.Part.Name
+	}
 	if err := r.read(ctx, companyID, plan, out, today); err != nil {
-		return nil, tooSlow(err)
+		return nil, r.tooSlow(err)
 	}
 	return out, nil
 }
 
+// File is a report as a file.
+type File struct {
+	Name        string
+	Content     []byte
+	Rows        int
+	From, Until time.Time
+	Definition  Definition
+	Dataset     Dataset
+	LeftOut     string
+}
+
+// File makes a report of today as a file. Name is what the report is called.
+func (r *Reader) File(ctx context.Context, companyID int64, granted []string, def Definition, name string, format Format) (*File, error) {
+	return r.FileOn(ctx, companyID, granted, def, shared.BusinessDate(r.now()), name, format)
+}
+
+// FileOn makes one as on a day. It has its place until the file is ready, since the rows and what becomes of them are in
+// memory for so long.
+func (r *Reader) FileOn(ctx context.Context, companyID int64, granted []string, def Definition, today time.Time, name string, format Format) (*File, error) {
+	leave, err := r.enter(ctx, r.files)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	result, err := r.ReadOn(ctx, companyID, granted, def, today)
+	if err != nil {
+		return nil, err
+	}
+	content, err := result.file(name, format)
+	return &File{Name: result.FileName(name, format), Content: content, Rows: len(result.Rows), From: result.From, Until: result.Until, Definition: result.Definition, Dataset: result.Dataset, LeftOut: result.LeftOut}, err
+}
+
 // tooSlow says it in words when the time was up.
-func tooSlow(err error) error {
+func (r *Reader) tooSlow(err error) error {
 	var refused *pgconn.PgError
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &refused) && refused.Code == "57014") {
-		return shared.NewValidationError("", fmt.Sprintf("Laporan ini memerlukan lebih dari %d detik; pilih periode yang lebih pendek / This report takes more than %d seconds; choose a shorter period", int(Patience.Seconds()), int(Patience.Seconds())))
+		seconds, otherwise, inEnglish := max(1, int(r.patience.Seconds())), "", ""
+		if r.patience < Patience {
+			otherwise, inEnglish = ", atau kirim laporannya dengan jadwal, yang boleh lebih lama", ", or send the report by a timetable, which may take longer"
+		}
+		return shared.NewValidationError("", fmt.Sprintf("Laporan ini memerlukan lebih dari %d detik; pilih periode yang lebih pendek%s / This report takes more than %d seconds; choose a shorter period%s", seconds, otherwise, seconds, inEnglish))
 	}
 	return err
 }
@@ -231,7 +308,7 @@ func (r *Reader) read(ctx context.Context, companyID int64, p *plan, out *Result
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var base string
 	var starts, few int
-	if err := tx.QueryRow(ctx, `SELECT c.base_currency::text, c.fiscal_year_start_month, COALESCE(s.smallest_group, 5) FROM companies c LEFT JOIN report_settings s ON s.company_id = c.id WHERE c.id = $1`, companyID).Scan(&base, &starts, &few); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT c.base_currency::text, c.fiscal_year_start_month, `+SmallestGroup+` FROM companies c WHERE c.id = $1`, companyID).Scan(&base, &starts, &few); err != nil {
 		return err
 	}
 	if out.From, out.Until, err = out.Definition.Period.covered(p.set.Covers, today, time.Month(starts)); err != nil {
@@ -244,7 +321,10 @@ func (r *Reader) read(ctx context.Context, companyID int64, p *plan, out *Result
 	case AtTheEnd:
 		args = append(args, out.Until)
 	}
-	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '30s'`); err != nil {
+	if p.set.Part != nil {
+		args = append(args, out.LeftOut == "")
+	}
+	if _, err := tx.Exec(ctx, `SELECT SET_CONFIG('statement_timeout', $1, TRUE)`, strconv.FormatInt(r.patience.Milliseconds(), 10)); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, p.set.SQL, args...)
@@ -306,29 +386,30 @@ func (p *plan) cells(raw [][]byte) ([]cell, error) {
 	return row, nil
 }
 
-// fewPeople is what a group is called that stands for several with few people.
-const fewPeople = "Kelompok kecil digabung / Small groups together"
-
-// withoutFew puts the groups together that have fewer than a number of people, before anything else is done with them: no
-// filter can then find out how many there are in one of them. If they are still few together, the next smallest group
-// goes with them, and if that is everybody there is nothing to show.
+// withoutFew puts groups with few people together, before anything else is done with them: no filter can then find out how
+// many there are in one of them.
 func withoutFew(rows [][]cell, place, few int) (_ [][]cell, hidden bool) {
-	slices.SortStableFunc(rows, func(a, b []cell) int { return b[place].number.Cmp(a[place].number) })
-	limit, together, kept := whole(few), fx.Decimal{}, len(rows)
-	for kept > 0 && (rows[kept-1][place].number.Cmp(limit) < 0 || (kept < len(rows) && together.Cmp(limit) < 0)) {
-		kept--
-		together = together.Add(rows[kept][place].number)
+	counts := make([]int64, len(rows))
+	for i, row := range rows {
+		counts[i], _ = strconv.ParseInt(plain(row[place].number, 0), 10, 64)
 	}
-	if kept == len(rows) {
+	alone, together := FewTogether(counts, int64(few))
+	var out [][]cell
+	for i, row := range rows {
+		if alone[i] {
+			out = append(out, row)
+		}
+	}
+	if len(out) == len(rows) {
 		return rows, false
 	}
-	small := make([]cell, len(rows[0]))
-	small[0].text = fewPeople
-	small[place] = cell{number: together, some: true}
-	if together.Cmp(limit) < 0 {
-		return nil, true
+	if together > 0 {
+		small := make([]cell, len(rows[0]))
+		small[0].text = FewPeople
+		small[place] = cell{number: whole(int(together)), some: true}
+		out = append(out, small)
 	}
-	return append(rows[:kept:kept], small), true
+	return out, true
 }
 
 // making is a report while its rows come in.

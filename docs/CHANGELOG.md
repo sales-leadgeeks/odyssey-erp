@@ -215,6 +215,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - Give `report.run` to the roles that should put reports together, `report.share` to those that share them, and
   `report.schedule.manage` to those that send them by a timetable. The administrator role gets them with migrations `000268`
   to `000270`.
+- Migration `000268` removes the tables `reporting_datasets`, `reporting_dataset_fields` and `report_runs`, which no release
+  has used. If somebody has put rows into them by hand, all three stay as `before_000268_datasets`,
+  `before_000268_dataset_fields` and `before_000268_runs`.
+- Headcount and absences on the personnel dashboard and in its CSV files no longer show groups of fewer than five people
+  by themselves. `/reports/settings` changes the number; with 1 everything is as before.
 
 ### Fixed
 
@@ -225,6 +230,7 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   [Reports](guides/reports.md).
 - Reports are sent by a timetable with the file, by email and in the program, to people who may see their data at that
   moment, and to a connected S3 bucket. See [By a timetable](guides/reports.md#by-a-timetable).
+- A large file can be downloaded over a slow line: reports as files have three minutes, not `APP_WRITE_TIMEOUT`.
 - A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
   provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
   [Sign-in](guides/sign-in.md#with-the-provider-only).

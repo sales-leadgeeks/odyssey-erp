@@ -47,12 +47,21 @@ const (
 	Now
 )
 
+// Part are rows of a dataset that need another permission besides that of the dataset. Whoever does not have it gets the
+// report without them, and is told so.
+type Part struct {
+	Name  string
+	Opens []string // any of these permissions
+}
+
 // Dataset is something that people can make reports of. Its statement is written out: it takes the company as $1, and
-// from FromTo the first and the last day as $2 and $3, from AtTheEnd the day as $2. It returns the columns in their order.
+// from FromTo the first and the last day as $2 and $3, from AtTheEnd the day as $2. One with a part has one more: whether
+// its rows are wanted. It returns the columns in their order.
 type Dataset struct {
 	Key, Name, About string
 	Group            string
 	Opens            []string // any of these permissions
+	Part             *Part    // nil for one that is open as a whole
 	Covers           Covers
 	People           string // the column with a number of people, of whom a few are not shown
 	Columns          []Column
@@ -101,6 +110,11 @@ func Find(key string) (Dataset, bool) {
 // OpenTo says whether somebody with these permissions may see the dataset.
 func (d Dataset) OpenTo(granted []string) bool {
 	return slices.ContainsFunc(d.Opens, func(p string) bool { return slices.Contains(granted, p) })
+}
+
+// whole says whether somebody with these permissions sees all rows of the dataset.
+func (d Dataset) whole(granted []string) bool {
+	return d.Part == nil || slices.ContainsFunc(d.Part.Opens, func(p string) bool { return slices.Contains(granted, p) })
 }
 
 const (
@@ -153,6 +167,7 @@ var Datasets = []Dataset{
 			money("net", "Nilai tanpa pajak / Net", "currency"), money("tax", "Pajak / Tax", "currency"), currency,
 			money("net_base", "Nilai tanpa pajak, dikonversi / Net, converted", ""),
 		},
+		Part:  &Part{Name: "Penjualan kasir / Sales of the till", Opens: []string{shared.PermPOSView, shared.PermPOSManage}},
 		Start: []string{"customer", "product", "quantity", "net"}, Over: "last-month",
 		SQL: salesSQL,
 	},

@@ -67,7 +67,7 @@ func (p *Pages) MountRoutes(r chi.Router, require func(...string) func(http.Hand
 		r.Get("/saved/{id}/export.xlsx", p.exportSaved(XLSX))
 		r.Get("/saved/{id}/edit", func(w http.ResponseWriter, r *http.Request) { p.build(w, r, http.StatusOK, nil, true) })
 		r.Post("/saved/{id}", p.act("report.change", "Versi baru disimpan / A new version was saved", "", p.saveVersion))
-		r.Post("/saved/{id}/restore", p.act("report.restore", "Versi ini dipakai lagi / This version is used again", "", p.restore))
+		r.Post("/saved/{id}/restore", p.act(actionRestore, "Versi ini dipakai lagi / This version is used again", "", p.restore))
 		r.Post("/saved/{id}/name", p.act("report.rename", "Laporan diubah / The report was changed", "", p.rename))
 		r.Post("/saved/{id}/remove", p.act("report.remove", "Laporan dihapus / The report was removed", Path, p.remove))
 		r.Get("/widgets", p.listWidgets)
@@ -88,9 +88,10 @@ func (p *Pages) MountRoutes(r chi.Router, require func(...string) func(http.Hand
 		r.Post("/schedules", p.addSchedule)
 		r.Get("/schedules/{id}", p.editSchedule)
 		r.Post("/schedules/{id}", p.saveSchedule)
-		r.Post("/schedules/{id}/run", p.onSchedule("report.schedule.run", "Laporan segera dibuat dan dikirim / The report will be made and sent shortly", runNow))
-		r.Post("/schedules/{id}/pause", p.onSchedule("report.schedule.pause", "Jadwal dijeda / The timetable is paused", setActive(false)))
-		r.Post("/schedules/{id}/resume", p.onSchedule("report.schedule.resume", "Jadwal berjalan lagi / The timetable goes on", setActive(true)))
+		r.Post("/schedules/{id}/run", p.onSchedule("report.schedule.run", "Laporan segera dibuat dan dikirim / The report will be made and sent shortly", ofItsData(runNow)))
+		r.Post("/schedules/{id}/pause", p.onSchedule("report.schedule.pause", "Jadwal dijeda / The timetable is paused", pause))
+		r.Post("/schedules/{id}/resume", p.onSchedule("report.schedule.resume", "Jadwal berjalan lagi / The timetable goes on", ofItsData(resume)))
+		r.Post("/schedules/{id}/take", p.onSchedule("report.schedule.take", "Jadwal ini sekarang milik Anda dan dikirim dengan izin Anda / This timetable is yours now, and is sent with your permissions", ofItsData(takeOver)))
 		r.Post("/schedules/{id}/remove", p.onSchedule("report.schedule.remove", "Jadwal dihapus / The timetable was removed", removeSchedule))
 	})
 	r.Group(func(r chi.Router) {
@@ -150,7 +151,18 @@ func said(r *http.Request, kind, message string) {
 // inWords says whether an error is meant for people: it is about what they asked for and not about the program.
 func inWords(err error) bool {
 	var invalid *shared.ValidationError
-	return errors.As(err, &invalid) || errors.Is(err, ErrNotAllowed) || errors.Is(err, shared.ErrChangedMeanwhile) || errors.Is(err, shared.ErrSentTwice)
+	return errors.As(err, &invalid) || errors.Is(err, ErrNotAllowed) || errors.Is(err, ErrBusy) || errors.Is(err, shared.ErrChangedMeanwhile) || errors.Is(err, shared.ErrSentTwice)
+}
+
+// statusOf is how a page answers with a problem that it says in words.
+func statusOf(err error) int {
+	switch {
+	case errors.Is(err, ErrNotAllowed), errors.Is(err, errNotYours):
+		return http.StatusForbidden
+	case errors.Is(err, ErrBusy):
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusUnprocessableEntity
 }
 
 // datasetGroup is the data of one part of the company.
@@ -266,7 +278,7 @@ func shownCell(c Column, cell Cell) value {
 			return value{Text: day.Format("02 Jan 2006")}
 		}
 	}
-	return value{Text: c.words(cell.Text), Ours: c.Words != nil || cell.Text == fewPeople}
+	return value{Text: c.words(cell.Text), Ours: c.Words != nil || cell.Text == FewPeople}
 }
 
 // local writes every digit of a number as people here do: 1.234.567,89.
@@ -348,7 +360,7 @@ func (p *Pages) build(w http.ResponseWriter, r *http.Request, status int, proble
 	if problem != nil {
 		data["Problem"], data["Name"] = shared.UserMessage(problem), r.PostForm.Get("name")
 		if status == http.StatusOK {
-			status = http.StatusUnprocessableEntity
+			status = statusOf(problem)
 		}
 	}
 	p.render(w, r, status, "build", cmp.Or(title, set.Name), data)
@@ -363,35 +375,41 @@ func (p *Pages) export(format Format) http.HandlerFunc {
 			return
 		}
 		def := FromQuery(r.URL.Query())
-		if _, known := Find(def.Dataset); !known {
+		set, known := Find(def.Dataset)
+		if !known {
 			p.failed(w, r, shared.ErrNotFound)
 			return
 		}
-		result, err := p.reader.Read(r.Context(), who.CompanyID, who.granted, def)
+		roomToSend(w)
+		file, err := p.reader.File(r.Context(), who.CompanyID, who.granted, def, set.Name, format)
 		if err != nil {
 			if inWords(err) && !errors.Is(err, ErrNotAllowed) {
-				p.build(w, r, http.StatusUnprocessableEntity, err, false)
+				p.build(w, r, statusOf(err), err, false)
 				return
 			}
 			p.failed(w, r, err)
 			return
 		}
-		p.send(w, r, who, result, result.Dataset.Name, format, "dataset", result.Dataset.Key)
+		p.send(w, r, who, file, format, "dataset", set.Key)
 	}
 }
 
-// send answers with a file and writes down who took it.
-func (p *Pages) send(w http.ResponseWriter, r *http.Request, who caller, result *Result, name string, format Format, entity, id string) {
-	content, err := result.File(name, format)
-	if err == nil {
-		err = shared.RecordAudit(r.Context(), p.pool, shared.AuditLog{ActorID: who.UserID, CompanyID: who.CompanyID, Action: "report.export", Entity: "report_" + entity, EntityID: id,
-			Meta: map[string]any{"format": string(format), "rows": len(result.Rows), "from": result.From.Format(time.DateOnly), "until": result.Until.Format(time.DateOnly), "definition": result.Definition}})
-	}
-	if err != nil {
+// roomToSend keeps the connection open for a file: making it and sending it to somebody far away takes longer than a page.
+// Where that is not possible the time for pages applies.
+func roomToSend(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
+}
+
+// send answers with a file and writes down who took it, also when the time for the request ran out while it was made.
+func (p *Pages) send(w http.ResponseWriter, r *http.Request, who caller, file *File, format Format, entity, id string) {
+	ctx, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer stop()
+	if err := shared.RecordAudit(ctx, p.pool, shared.AuditLog{ActorID: who.UserID, CompanyID: who.CompanyID, Action: "report.export", Entity: "report_" + entity, EntityID: id,
+		Meta: map[string]any{"format": string(format), "rows": file.Rows, "from": file.From.Format(time.DateOnly), "until": file.Until.Format(time.DateOnly), "definition": file.Definition, "left_out": file.LeftOut}}); err != nil {
 		p.failed(w, r, err)
 		return
 	}
-	download(w, format, result.FileName(name, format), content)
+	download(w, format, file.Name, file.Content)
 }
 
 func download(w http.ResponseWriter, format Format, name string, content []byte) {

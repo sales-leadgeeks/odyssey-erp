@@ -2,21 +2,25 @@
 --
 -- reporting_datasets, reporting_dataset_fields and report_runs were to describe the data of reports. No release has
 -- written into them or read them: what a report can show is in the program (internal/reporting). If one of them has a
--- row, somebody put it there by hand, and this migration stops before it changes anything. Save it and empty the table.
+-- row, somebody put it there by hand. The three are then kept as before_000268_datasets, before_000268_dataset_fields and
+-- before_000268_runs, which nothing reads; look at them, and drop them when they are not needed. Otherwise they go.
 --
 -- Locks: these three tables, and for a moment companies and users, which they refer to. After 5 seconds of waiting the
--- migration gives up and has changed nothing; run "migrate force" with the version before and then the migration again.
+-- migration gives up and has changed nothing. The version is then 268 and dirty: "migrate force" takes the last number
+-- before 268 that is in migrations/, and "migrate up" goes on from there.
 SET lock_timeout = '5s';
 
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM reporting_datasets) OR EXISTS (SELECT 1 FROM reporting_dataset_fields) OR EXISTS (SELECT 1 FROM report_runs) THEN
-        RAISE EXCEPTION 'reporting_datasets, reporting_dataset_fields or report_runs has rows, although no release uses them: save them and empty the tables first';
+        ALTER TABLE report_runs RENAME TO before_000268_runs;
+        ALTER TABLE reporting_dataset_fields RENAME TO before_000268_dataset_fields;
+        ALTER TABLE reporting_datasets RENAME TO before_000268_datasets;
     END IF;
 END $$;
-DROP TABLE report_runs;
-DROP TABLE reporting_dataset_fields;
-DROP TABLE reporting_datasets;
+DROP TABLE IF EXISTS report_runs;
+DROP TABLE IF EXISTS reporting_dataset_fields;
+DROP TABLE IF EXISTS reporting_datasets;
 
 -- What a company has decided about its reports. Without a row the defaults apply.
 CREATE TABLE report_settings (

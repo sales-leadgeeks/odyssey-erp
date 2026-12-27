@@ -13,7 +13,7 @@ Go, with exact decimal numbers.
 
 | Data | Period means | Permission |
 |------|--------------|------------|
-| Sales by customer and product (invoices, credit notes, the till) | from, until | `finance.ar.view` |
+| Sales by customer and product (invoices, credit notes, the till) | from, until | `finance.ar.view`; the till also `pos.view` or `pos.manage` |
 | Orders not delivered yet | now | `sales.order.view` |
 | Purchases by supplier and product (invoices, debit notes) | from, until | `finance.ap.view` |
 | Lead time of suppliers | from, until | `procurement.view` |
@@ -44,16 +44,22 @@ them by a timetable, and `report.settings.manage` opens the settings. Migrations
 administrator role. Every file that is taken is in the audit trail (`report.export`), as is every change of a saved report
 or a timetable.
 
+**Part of the data.** Sales of the till take a right of the till as well. Whoever does not have it gets the report without
+them, and the page, the second sheet of an XLSX file and the email say so. The totals are then without them, too.
+
 **Few people.** A group of fewer than five people is not shown by itself: small groups are put together before anything
 is filtered, and with the next larger one if they are still few. The number is a setting of the company; with 1 every
-group is shown. Data with names offers no counts.
+group is shown. Data with names offers no counts. The rule is the same for headcount and absences on the personnel
+dashboard and in `/hr/reports/headcount.csv` and `/hr/reports/absenteeism.csv`; how many people work in the whole company
+is shown in any case.
 
 ## Saved reports
 
 A report that is shown can be saved with a name. It belongs to whoever saved it. With `report.share` it can be shared with
 the company; then it is listed for everybody who may see its data, and is still read with the rights of whoever looks at
 it: somebody without the permission of the data gets neither the page nor a file, and is told why. A shared report is
-changed by its owner or by somebody with `report.share`.
+changed by its owner, or by somebody with `report.share` who may see its data. An owner who may no longer see the data can
+still rename the report, take it back and remove it, but not go back to an earlier version.
 
 Every change is a new version. Earlier versions can be looked at and used again, which makes another version.
 
@@ -73,13 +79,22 @@ wanted to storage that the company has connected.
 - The period is counted from the day on which the report is due: "last month" stays the same when the worker is late.
 - The file is made with the rights of whoever made the timetable. Everybody who gets it has to have `report.run` and the
   permission of the data at that moment, and again when the file is opened. Whoever has lost one gets nothing, and is told
-  so once. When the sender has lost theirs, the timetable stops and says why.
+  so once. Whoever sees less than the sender, because sales of the till are among the data, gets a file without them.
+- Somebody with `report.share` looks after the timetables of shared reports. To change one, resume it or press "Send now"
+  they have to see its data; pausing and removing are always possible.
+- "Send now" works once in ten minutes, and not while a run is under way.
+
+**When a timetable stops.** It stops, and its sender is told why, when they have lost a right that it needs, when the
+report was removed or is no longer shared by its owner (what it is called since then is not said), and when the program
+was killed five times while it made or sent the file. The sender resumes it once the reason is gone. If the sender has no
+open account or no role in the company any more, they hear nothing: the owner of the report is told, or else up to ten
+people who have every right that the timetable needs. One of them takes it over on its page, and it is sent with their
+rights from then on. A private report whose owner is gone goes with its timetable to somebody with `report.share`.
 
 The worker looks every five minutes. A time is taken once, however many workers there are; after an interruption only the
 last time that was missed is made up for. What does not work is tried five times: a file that has been made is not made
 again, and nobody who has got it gets it twice. If the worker stops while an email is sent, nobody knows whether it went
-out; it is not sent again, and the run says so. The page of the timetable has its runs with what became of each recipient,
-and "Send now".
+out; it is not sent again, and the run says so. The page of the timetable has its runs with what became of each recipient.
 
 Files of runs are kept for 30 days, which is a setting. They are in the database, so that every web process and worker
 has them.
@@ -89,7 +104,7 @@ has them.
 An administrator connects a bucket under integrations (Amazon S3, or storage that works like it: `endpoint` is then its
 https address, and `use_path_style` true if it needs that). The secret needs the right to write objects and to ask for the
 bucket. A file is `reports/<timetable>/<time>/<name>`, and is replaced when it is tried again. What the storage answers
-against it is on the page of the run, without the secret. The old task `analytics:bi_export`, which nothing started, is
+against it is on the page of the run, without the secret; a file has two minutes to arrive. The old task `analytics:bi_export`, which nothing started, is
 gone.
 
 ## On the dashboard
@@ -109,10 +124,15 @@ Page and files show the same totals.
 |-------|-------|
 | Rows of data in the period | 300,000 |
 | Rows of the report | 50,000 |
-| Time | 30 seconds |
+| Time to read, by a timetable | 30 seconds |
+| Time to read, on a page | 5 seconds less than `APP_WRITE_TIMEOUT` or `APP_REQUEST_TIMEOUT`, whichever is shorter, and at most 30: with the defaults 10 |
+| Files made at the same time | 2 in each web process and worker |
 | Back / ahead | 5 years / 1 year |
 
-A report that reaches one is refused and says which. A file is never cut off. The page shows the first 100 rows.
+A report that reaches one is refused and says which. A file is never cut off. The page shows the first 100 rows. Whoever
+wants a file while two others are made is told to try again after two seconds; the worker waits. The largest possible XLSX
+(50,000 rows with every column of sales) takes about five seconds and up to 700 MB of memory while it is made, so plan
+1.5 GB for each process where reports of that size are usual.
 
 In files, numbers are numbers, dates are dates, and texts stay as they are: codes keep their zeros, and a text that begins
 like a formula is not one. XLSX has a second sheet that says what the report shows. A spreadsheet program itself keeps 15

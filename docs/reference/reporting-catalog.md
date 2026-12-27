@@ -37,10 +37,10 @@ certification sequence are planned in the
 | Payroll | Partial | `/payroll` | Payroll runs and payslips | Company, period, employee | Payslip PDF; run export is CSV |
 | Leave report | Partial | `/hr/leave` | Leave requests and balances | Company, employee, period, status | Not catalogued |
 | HR dashboard | Implemented | `/hr/dashboard` | Employees, job history, attendance, leave balances, payroll runs | Company; year-to-date and 30-day windows | HTML; requires `hr.reports.view` |
-| HR headcount | Implemented | `/hr/reports/headcount.csv` | Employees and effective-dated job history | `as_of` (default today) | CSV; requires `hr.reports.view` |
+| HR headcount | Implemented | `/hr/reports/headcount.csv` | Employees and effective-dated job history | `as_of` (default today) | CSV; requires `hr.reports.view`; [few people](../guides/reports.md#rights) are not shown by themselves |
 | HR hires and leavers | Implemented | `/hr/reports/hires-leavers.csv` | Employee hire and termination dates | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view` |
 | HR turnover | Implemented | `/hr/reports/turnover.csv` | Leavers and average headcount | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view` |
-| HR absenteeism | Implemented | `/hr/reports/absenteeism.csv` | ABSENT attendance over scheduled working days | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view` |
+| HR absenteeism | Implemented | `/hr/reports/absenteeism.csv` | ABSENT attendance over scheduled working days | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view`; [few people](../guides/reports.md#rights) are not shown by themselves |
 | HR leave liability | Implemented | `/hr/reports/leave-liability.csv` | Leave balances and base salary | `year` (default current year) | CSV; requires `hr.reports.view` and `hr.compensation.view` |
 | HR overtime cost | Implemented | `/hr/reports/overtime-cost.csv` | POSTED payroll run overtime plus approved unrun overtime | `from`, `to` (default year-to-date) | CSV; requires `hr.reports.view` and `hr.compensation.view` |
 | HR contract and probation expiries | Implemented | `/hr/reports/expiries.csv` | Employee contract and probation end dates | `days` (default 30) | CSV; requires `hr.reports.view` |

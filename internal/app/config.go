@@ -162,6 +162,15 @@ func (c *Config) SecureCookies() bool {
 	return c.IsProduction() || strings.HasPrefix(strings.ToLower(c.AppBaseURL), "https://")
 }
 
+// LongestRequest is after how long a request is cut off, 0 for never: the server closes the connection, or its work is told
+// to stop.
+func (c *Config) LongestRequest() time.Duration {
+	if c.AppWriteTimeout > 0 && (c.AppRequestTimeout <= 0 || c.AppWriteTimeout < c.AppRequestTimeout) {
+		return c.AppWriteTimeout
+	}
+	return max(c.AppRequestTimeout, 0)
+}
+
 // GlobalRoleNames returns RBAC_GLOBAL_ROLES trimmed, lower-cased and
 // de-duplicated: the role names whose holders see every company.
 func (c *Config) GlobalRoleNames() []string {

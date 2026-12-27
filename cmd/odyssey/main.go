@@ -389,7 +389,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	rolesService := roles.NewService(rolesRepo)
 	rolesHandler := roles.NewHandler(logger, rolesService, templates, csrfManager, sessionManager, rbacMiddleware)
 
-	reportPages := reporting.NewPages(dbpool, reporting.NewReader(dbpool), app.ReportRights(rbacService, cfg.ReleaseProfile), logger, templates, csrfManager)
+	reportPages := reporting.NewPages(dbpool, reporting.NewReader(dbpool).ForPages(cfg.LongestRequest()), app.ReportRights(rbacService, cfg.ReleaseProfile), logger, templates, csrfManager)
 	permissionsHandler := rbac.NewPermissionsHandler(logger, rbacService, templates, csrfManager, sessionManager, rbacMiddleware)
 	accessService := access.NewService(dbpool, cfg.GlobalRoleNames(), app.ScopesPermissions(cfg.ReleaseProfile))
 	// The worker does this every 15 minutes; after an upgrade nobody should wait for it.

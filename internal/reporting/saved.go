@@ -124,13 +124,13 @@ func (p *Pages) showSaved(w http.ResponseWriter, r *http.Request, status int, re
 	case err == nil:
 		data["Table"] = tableOf(result, report.Name, previewRows)
 		data["Figures"] = figuresOf(report.Definition)
-	case errors.Is(err, ErrNotAllowed):
-		if status == http.StatusOK {
-			status = http.StatusForbidden
-		}
-		data["Problem"], data["Change"] = shared.UserMessage(err), report.OwnerID == who.UserID
 	case inWords(err):
-		data["Problem"] = shared.UserMessage(err)
+		if errors.Is(err, ErrNotAllowed) {
+			data["Change"] = report.OwnerID == who.UserID // see changesData
+		}
+		if data["Problem"] = shared.UserMessage(err); status == http.StatusOK && (errors.Is(err, ErrNotAllowed) || errors.Is(err, ErrBusy)) {
+			status = statusOf(err)
+		}
 	default:
 		p.failed(w, r, err)
 		return
@@ -150,19 +150,17 @@ func (p *Pages) exportSaved(format Format) http.HandlerFunc {
 			p.failed(w, r, err)
 			return
 		}
-		result, err := p.reader.Read(r.Context(), who.CompanyID, who.granted, report.Definition)
+		roomToSend(w)
+		file, err := p.reader.File(r.Context(), who.CompanyID, who.granted, report.Definition, report.Name, format)
 		if err != nil {
-			switch {
-			case errors.Is(err, ErrNotAllowed):
-				p.showSaved(w, r, http.StatusForbidden, nil, err)
-			case inWords(err):
-				p.showSaved(w, r, http.StatusUnprocessableEntity, nil, err)
-			default:
-				p.failed(w, r, err)
+			if inWords(err) {
+				p.showSaved(w, r, statusOf(err), nil, err)
+				return
 			}
+			p.failed(w, r, err)
 			return
 		}
-		p.send(w, r, who, result, report.Name, format, "saved", strconv.FormatInt(report.ID, 10))
+		p.send(w, r, who, file, format, "saved", strconv.FormatInt(report.ID, 10))
 	}
 }
 
@@ -215,6 +213,9 @@ func (p *Pages) change(ctx context.Context, who caller, id int64, action string,
 		if !(Saved{OwnerID: now.OwnerID, Shared: now.Shared}).changedBy(who) {
 			return errNotYours
 		}
+		if err := p.changesData(ctx, q, who, id, now, action); err != nil {
+			return err
+		}
 		meta, err := do(q, now)
 		if err != nil {
 			return taken(err)
@@ -222,6 +223,25 @@ func (p *Pages) change(ctx context.Context, who caller, id int64, action string,
 		return shared.RecordAudit(ctx, tx, shared.AuditLog{ActorID: who.UserID, CompanyID: who.CompanyID, Action: action, Entity: "saved_report", EntityID: strconv.FormatInt(id, 10), Meta: meta})
 	})
 }
+
+// changesData refuses a change of a report to somebody who may not see its data. Its owner can still give it another name,
+// stop sharing it and remove it, but whatever it shows from now on goes to others.
+func (p *Pages) changesData(ctx context.Context, q *sqlc.Queries, who caller, id int64, now sqlc.LockSavedReportRow, action string) error {
+	if now.OwnerID == who.UserID && action != actionRestore {
+		return nil // a new definition is looked at where it is read
+	}
+	row, err := q.GetSavedReport(ctx, sqlc.GetSavedReportParams{ID: id, CompanyID: who.CompanyID, UserID: who.UserID})
+	if err != nil {
+		return err
+	}
+	def, err := readDefinition(row.Definition)
+	if set, _ := Find(def.Dataset); err == nil && !set.OpenTo(who.granted) {
+		err = ErrNotAllowed
+	}
+	return err
+}
+
+const actionRestore = "report.restore"
 
 var errNotYours = shared.NewValidationError("", "Laporan ini diubah oleh pemiliknya, atau oleh orang yang boleh membagikan laporan / This report is changed by its owner, or by somebody who may share reports")
 
@@ -312,14 +332,11 @@ func (p *Pages) act(action, message, then string, do func(r *http.Request, who c
 			return do(r, who, q, now, id)
 		})
 		if err != nil {
-			switch {
-			case errors.Is(err, errNotYours):
-				p.showSaved(w, r, http.StatusForbidden, err, nil)
-			case inWords(err):
-				p.showSaved(w, r, http.StatusUnprocessableEntity, err, nil)
-			default:
-				p.failed(w, r, err)
+			if inWords(err) {
+				p.showSaved(w, r, statusOf(err), err, nil)
+				return
 			}
+			p.failed(w, r, err)
 			return
 		}
 		said(r, "success", message)
@@ -396,6 +413,9 @@ func (p *Pages) rename(r *http.Request, who caller, q *sqlc.Queries, now sqlc.Lo
 }
 
 func (p *Pages) remove(r *http.Request, who caller, q *sqlc.Queries, now sqlc.LockSavedReportRow, id int64) (map[string]any, error) {
+	if err := q.StopOwnReportSchedules(r.Context(), sqlc.StopOwnReportSchedulesParams{ReportID: id, CompanyID: who.CompanyID, OwnerID: who.UserID}); err != nil {
+		return nil, err
+	}
 	return map[string]any{"name": now.Name}, q.RemoveSavedReport(r.Context(), sqlc.RemoveSavedReportParams{ID: id, CompanyID: who.CompanyID})
 }
 

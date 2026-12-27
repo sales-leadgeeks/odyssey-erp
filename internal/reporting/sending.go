@@ -1,6 +1,7 @@
 package reporting
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -182,19 +183,23 @@ func (s *Sender) Run(ctx context.Context, companyID, runID int64) error {
 		return err
 	}
 	job := &sending{Sender: s, q: q, company: companyID, run: run}
-	err = job.do(ctx)
+	if run.Tries > mostTries {
+		err = job.giveUp(ctx)
+	} else {
+		err = job.do(ctx)
+	}
 	// What was done is written down also when the worker is told to stop.
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stop()
 	end := sqlc.EndReportRunParams{ID: runID, CompanyID: companyID, Status: "DONE"}
 	switch {
 	case err == nil:
-	case inWords(err):
+	case inWords(err) && !errors.Is(err, ErrBusy):
 		end.Status, end.Problem = "FAILED", shared.UserMessage(err)
 		err = job.tellOwner(ctx, end.Problem)
 	case run.Tries < mostTries:
 		end.Status, end.Problem = "WAITING", "Dicoba lagi sebentar lagi / Tried again shortly"
-	case job.content != nil:
+	case job.file != nil:
 		end.Problem = "Tidak semua yang seharusnya menerima laporan ini mendapatkannya / Not everybody who was to get this report has got it"
 		err = errors.Join(err, job.tellOwner(ctx, end.Problem))
 	default:
@@ -203,7 +208,7 @@ func (s *Sender) Run(ctx context.Context, companyID, runID int64) error {
 	}
 	if end.Status == "DONE" {
 		err = errors.Join(err, shared.RecordAudit(ctx, s.Pool, shared.AuditLog{ActorID: s.Actor, CompanyID: companyID, Action: "report.send", Entity: "report_run", EntityID: fmt.Sprint(runID),
-			Meta: map[string]any{"file": job.name, "format": run.Format, "by_email": run.ByEmail, "problem": end.Problem}}))
+			Meta: map[string]any{"file": job.name(), "format": run.Format, "by_email": run.ByEmail, "problem": end.Problem}}))
 	}
 	return errors.Join(err, q.EndReportRun(ctx, end))
 }
@@ -215,9 +220,18 @@ type sending struct {
 	company int64
 	run     sqlc.ClaimReportRunRow
 	set     Dataset
-	content []byte
-	name    string // of the file
-	leaves  bool   // files with names may leave the program
+	def     Definition
+	day     time.Time
+	file    *File // what the sender sees
+	partly  *File // without the rows that take another permission, once somebody gets it who does not have that
+	leaves  bool  // files with names may leave the program
+}
+
+func (j *sending) name() string {
+	if j.file == nil {
+		return ""
+	}
+	return j.file.Name
 }
 
 func (j *sending) do(ctx context.Context) error {
@@ -226,13 +240,12 @@ func (j *sending) do(ctx context.Context) error {
 		return err
 	}
 	j.leaves = settings.NamesLeave
-	def, err := readDefinition(j.run.Definition)
-	if err != nil {
+	if j.def, err = readDefinition(j.run.Definition); err != nil {
 		return err
 	}
-	j.set, _ = Find(def.Dataset)
-	day := j.run.Slot.Time.In(shared.BusinessLocation)
-	if err := j.make(ctx, def, day); err != nil {
+	j.set, _ = Find(j.def.Dataset)
+	j.day = shared.BusinessDate(j.run.Slot.Time)
+	if err := j.make(ctx); err != nil {
 		return err
 	}
 	deliveries, err := j.q.ListReportDeliveries(ctx, sqlc.ListReportDeliveriesParams{RunID: j.run.ID, CompanyID: j.company})
@@ -286,64 +299,129 @@ func (j *sending) end(ctx context.Context, id int64, status, emailed, detail str
 
 // reads says why somebody may not read the report now, or nothing if they may.
 func (s *Sender) reads(ctx context.Context, companyID, userID int64, set Dataset) (sqlc.GetReportReaderRow, []string, error) {
-	who, err := sqlc.New(s.Pool).GetReportReader(ctx, userID)
+	who, err := sqlc.New(s.Pool).GetReportReader(ctx, sqlc.GetReportReaderParams{ID: userID, CompanyID: companyID})
 	if err != nil {
 		return who, nil, err
 	}
 	granted, err := s.Rights(ctx, companyID, userID)
-	if err == nil && (!who.IsActive || !MayReceive(granted, set)) {
+	if err == nil && (!here(who) || !MayReceive(granted, set)) {
 		err = ErrNotAllowed
 	}
 	return who, granted, err
 }
+
+// here says whether somebody still works in the company. Whoever does not hears nothing more of its reports.
+func here(who sqlc.GetReportReaderRow) bool { return who.IsActive && who.WorksHere }
 
 // MayReceive says whether somebody with these permissions may get reports of a dataset.
 func MayReceive(granted []string, set Dataset) bool {
 	return slices.Contains(granted, shared.PermReportRun) && set.OpenTo(granted)
 }
 
-// make reads the report with the rights of whoever sends it, once: people who are reached later get the same file.
-func (j *sending) make(ctx context.Context, def Definition, day time.Time) error {
-	content, err := j.q.GetReportFile(ctx, sqlc.GetReportFileParams{RunID: j.run.ID, CompanyID: j.company})
-	if err == nil {
-		j.content, j.name = content, j.run.FileName
-		return nil
+// kept finds a file that an earlier try has made.
+func (j *sending) kept(ctx context.Context, partly bool) (*File, error) {
+	file, err := j.q.GetReportFile(ctx, sqlc.GetReportFileParams{RunID: j.run.ID, CompanyID: j.company, Partly: partly})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
+		return nil, err
+	}
+	out := &File{Name: j.run.FileName, Content: file.Content, Rows: int(file.RowCount)}
+	if partly {
+		out.LeftOut = j.set.Part.Name
+	}
+	return out, nil
+}
+
+// make reads the report with the rights of whoever sends it, once: people who are reached later get the same file.
+func (j *sending) make(ctx context.Context) (err error) {
+	if j.file, err = j.kept(ctx, false); err != nil {
 		return err
 	}
-	if j.run.Removed {
-		return j.stop(ctx, "Laporannya sudah dihapus / The report was removed")
+	if j.set.Part != nil {
+		if j.partly, err = j.kept(ctx, true); err != nil {
+			return err
+		}
 	}
-	_, granted, err := j.reads(ctx, j.company, j.run.OwnerID, j.set)
+	if j.file == nil {
+		j.file = j.partly
+	}
+	if j.file != nil {
+		return nil
+	}
+	switch {
+	case j.run.Removed:
+		return j.stop(ctx, "Laporannya sudah dihapus / The report was removed")
+	case !j.run.Shared && j.run.ReportOwnerID != j.run.OwnerID:
+		return j.stop(ctx, "Laporannya tidak lagi dibagikan / The report is no longer shared")
+	}
+	who, granted, err := j.reads(ctx, j.company, j.run.OwnerID, j.set)
 	if err == nil && !slices.Contains(granted, shared.PermReportSchedule) {
 		err = ErrNotAllowed
 	}
-	if errors.Is(err, ErrNotAllowed) {
+	switch {
+	case errors.Is(err, ErrNotAllowed) && !here(who):
+		return j.stop(ctx, "Orang yang mengirimnya tidak lagi bekerja di sini; orang yang memiliki izinnya dapat mengambil alih jadwal ini / Whoever sent it no longer works here; somebody who has the permissions can take the timetable over")
+	case errors.Is(err, ErrNotAllowed):
 		return j.stop(ctx, "Orang yang mengirimnya tidak lagi memiliki izin untuk itu atau untuk datanya / Whoever sends it no longer has the permission for that, or for its data")
+	case err != nil:
+		return err
 	}
+	file, err := j.Reader.FileOn(ctx, j.company, granted, j.def, j.day, j.run.ReportName, Format(j.run.Format))
 	if err != nil {
 		return err
 	}
-	result, err := j.Reader.ReadOn(ctx, j.company, granted, def, shared.BusinessDate(day))
-	if err != nil {
-		return err
+	j.file = file
+	if file.LeftOut != "" {
+		j.partly = file
 	}
-	if j.content, err = result.File(j.run.ReportName, Format(j.run.Format)); err != nil {
-		return err
-	}
-	j.name = result.FileName(j.run.ReportName, Format(j.run.Format))
 	return pgx.BeginFunc(ctx, j.Pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
-		if err := q.KeepReportFile(ctx, sqlc.KeepReportFileParams{RunID: j.run.ID, CompanyID: j.company, Content: j.content}); err != nil {
+		if err := j.keep(ctx, q, file); err != nil {
 			return err
 		}
-		if err := q.DescribeReportRun(ctx, sqlc.DescribeReportRunParams{ID: j.run.ID, CompanyID: j.company, RowCount: pgtype.Int4{Int32: int32(len(result.Rows)), Valid: true}, //nolint:gosec // at most MaxRows
-			PeriodFrom: pgtype.Date{Time: result.From, Valid: true}, PeriodUntil: pgtype.Date{Time: result.Until, Valid: true}, FileName: j.name, FileSize: pgtype.Int8{Int64: int64(len(j.content)), Valid: true}}); err != nil {
+		if err := q.DescribeReportRun(ctx, sqlc.DescribeReportRunParams{ID: j.run.ID, CompanyID: j.company, RowCount: pgtype.Int4{Int32: int32(file.Rows), Valid: true}, //nolint:gosec // at most MaxRows
+			PeriodFrom: pgtype.Date{Time: file.From, Valid: true}, PeriodUntil: pgtype.Date{Time: file.Until, Valid: true}, FileName: file.Name, FileSize: pgtype.Int8{Int64: int64(len(file.Content)), Valid: true}}); err != nil {
 			return err
 		}
 		return q.AddReportDeliveries(ctx, sqlc.AddReportDeliveriesParams{RunID: j.run.ID, CompanyID: j.company})
 	})
+}
+
+func (j *sending) keep(ctx context.Context, q *sqlc.Queries, file *File) error {
+	return q.KeepReportFile(ctx, sqlc.KeepReportFileParams{RunID: j.run.ID, CompanyID: j.company, Partly: file.LeftOut != "", RowCount: int32(file.Rows), Content: file.Content}) //nolint:gosec // at most MaxRows
+}
+
+// fileFor is the file that somebody with these permissions gets: never more than the sender sees, nor than they may see
+// themselves.
+func (j *sending) fileFor(ctx context.Context, granted []string) (*File, error) {
+	if j.file.LeftOut != "" || j.set.whole(granted) {
+		return j.file, nil
+	}
+	if j.partly == nil {
+		file, err := j.Reader.FileOn(ctx, j.company, j.set.Opens, j.def, j.day, j.run.ReportName, Format(j.run.Format))
+		if err != nil {
+			return nil, err
+		}
+		if err := j.keep(ctx, j.q, file); err != nil {
+			return nil, err
+		}
+		j.partly = file
+	}
+	return j.partly, nil
+}
+
+// giveUp ends a run that took the program down each time: nobody knows why, but the next one would do the same. The
+// timetable stops, so that this does not begin again the day after.
+func (j *sending) giveUp(ctx context.Context) (err error) {
+	if j.file, err = j.kept(ctx, false); err != nil {
+		return err
+	}
+	if _, err := j.q.GiveUpReportDeliveries(ctx, sqlc.GiveUpReportDeliveriesParams{RunID: j.run.ID, CompanyID: j.company, Detail: "Program berhenti setiap kali ini dicoba / The program stopped each time that this was tried"}); err != nil {
+		return err
+	}
+	return j.stop(ctx, fmt.Sprintf("Program berhenti %d kali saat membuat atau mengirim laporan ini; administrator server dapat mencari sebabnya, dan periode yang lebih pendek mungkin membantu / The program stopped %d times while it made or sent this report; the administrator of the server can look for the reason, and a shorter period may help", mostTries, mostTries))
 }
 
 // stop ends a timetable that cannot go on, and the run with it.
@@ -360,10 +438,64 @@ func (j *sending) stop(ctx context.Context, reason string) error {
 	return shared.NewValidationError("", reason)
 }
 
-// tellOwner tells whoever sends a report that it was not made.
+// tellOwner tells whoever sends a report that it was not made. If they are gone, those hear of it who can take the timetable
+// over.
 func (j *sending) tellOwner(ctx context.Context, why string) error {
+	who, err := j.q.GetReportReader(ctx, sqlc.GetReportReaderParams{ID: j.run.OwnerID, CompanyID: j.company})
+	if err != nil {
+		return err
+	}
+	if !here(who) {
+		return j.tellOthers(ctx, who.Name)
+	}
 	return j.Notices.Dispatch(ctx, notifications.Message{RecipientID: j.run.OwnerID, DedupeKey: fmt.Sprintf("report-run-failed:%d", j.run.ID), Type: notifications.TypeReportDelivered,
-		Title: "Laporan tidak terkirim / A report was not sent", Body: j.run.ReportName + "\n" + why, URL: runPath(j.run.ID)})
+		Title: "Laporan tidak terkirim / A report was not sent", Body: j.called() + "\n" + why, URL: runPath(j.run.ID)})
+}
+
+// called is the name of the report, or when it is sent if somebody took it back before the run: what it is called since
+// then is no business of others.
+func (j *sending) called() string {
+	return cmp.Or(j.run.ReportName, Schedule{ListReportSchedulesRow: sqlc.ListReportSchedulesRow{Every: j.run.Every, Weekday: j.run.Weekday, MonthDay: j.run.MonthDay, RunsAt: j.run.RunsAt}}.When())
+}
+
+// mostTold is how many people hear that a timetable needs somebody.
+const mostTold = 10
+
+// tellOthers tells those who can take a timetable over that its sender is gone: the owner of the report if they can, else
+// others who may see its data and send reports. A private report of somebody who is gone is for those who look after the
+// reports of the company.
+func (j *sending) tellOthers(ctx context.Context, sender string) error {
+	staff, err := j.q.ListReportStaff(ctx, j.company)
+	if err != nil {
+		return err
+	}
+	owned := slices.ContainsFunc(staff, func(p sqlc.ListReportStaffRow) bool { return p.ID == j.run.ReportOwnerID })
+	var to []int64
+	for _, person := range staff {
+		granted, err := j.Rights(ctx, j.company, person.ID)
+		if err != nil {
+			return err
+		}
+		if !maySend(granted, j.set) {
+			continue
+		}
+		if person.ID == j.run.ReportOwnerID {
+			to = []int64{person.ID}
+			break
+		}
+		if len(to) < mostTold && (j.run.Shared || !owned && slices.Contains(granted, shared.PermReportShare)) {
+			to = append(to, person.ID)
+		}
+	}
+	if len(to) == 0 {
+		j.Logger.WarnContext(ctx, "a timetable of a report has stopped and nobody can take it over", slog.Int64("company_id", j.company), slog.Int64("schedule_id", j.run.ScheduleID))
+	}
+	var failed error
+	for _, person := range to {
+		failed = errors.Join(failed, j.Notices.Dispatch(ctx, notifications.Message{RecipientID: person, DedupeKey: fmt.Sprintf("report-take-over:%d", j.run.ID), Type: notifications.TypeReportDelivered,
+			Title: "Jadwal laporan memerlukan pengirim / A timetable of a report needs a sender", Body: j.called() + "\n" + sender + " tidak lagi bekerja di sini, dan laporannya tidak dikirim lagi. Anda dapat mengambil alih jadwalnya. / " + sender + " no longer works here, and the report is not sent any more. You can take the timetable over.", URL: schedulePath(j.run.ScheduleID)}))
+	}
+	return failed
 }
 
 func runPath(id int64) string { return fmt.Sprintf("%s/runs/%d", Path, id) }
@@ -371,9 +503,9 @@ func runPath(id int64) string { return fmt.Sprintf("%s/runs/%d", Path, id) }
 // give tells one person that the report is there, and emails it if that is wanted. The rights are those of now: they may
 // have been taken away since the timetable was made.
 func (j *sending) give(ctx context.Context, user int64) (emailed string, err error) {
-	who, _, err := j.reads(ctx, j.company, user, j.set)
+	who, granted, err := j.reads(ctx, j.company, user, j.set)
 	if errors.Is(err, ErrNotAllowed) {
-		if who.IsActive {
+		if here(who) {
 			last, failed := j.q.LastReportFor(ctx, sqlc.LastReportForParams{ScheduleID: j.run.ScheduleID, CompanyID: j.company, UserID: user})
 			if failed != nil {
 				return "", failed
@@ -389,6 +521,10 @@ func (j *sending) give(ctx context.Context, user int64) (emailed string, err err
 	if err != nil {
 		return "", err
 	}
+	file, err := j.fileFor(ctx, granted)
+	if err != nil {
+		return "", err
+	}
 	title := "Laporan siap / A report is ready"
 	if !j.run.ByEmail {
 		return "", j.Notices.Dispatch(ctx, notifications.Message{RecipientID: user, DedupeKey: fmt.Sprintf("report-run:%d", j.run.ID), Type: notifications.TypeReportDelivered, Title: title, Body: j.run.ReportName, URL: runPath(j.run.ID)})
@@ -397,6 +533,10 @@ func (j *sending) give(ctx context.Context, user int64) (emailed string, err err
 		return "", err
 	}
 	body := "<p>" + html.EscapeString(j.run.ReportName) + "</p>"
+	if file.LeftOut != "" {
+		id, en := halves(file.LeftOut)
+		body += "<p>Tidak termasuk: " + id + ". / Left out: " + en + ".</p>"
+	}
 	link := strings.TrimRight(j.BaseURL, "/")
 	if link != "" {
 		link = `<p><a href="` + html.EscapeString(link+runPath(j.run.ID)) + `">Buka di Odyssey / Open in Odyssey</a></p>`
@@ -404,10 +544,10 @@ func (j *sending) give(ctx context.Context, user int64) (emailed string, err err
 	switch {
 	case j.set.personal() && !j.leaves:
 		body += "<p>Laporan ini menyebut nama orang, jadi filenya hanya ada di Odyssey. / This report names people, so its file is only in Odyssey.</p>"
-	case len(j.content) > mostEmailed:
+	case len(file.Content) > mostEmailed:
 		body += "<p>File ini terlalu besar untuk email dan ada di Odyssey. / This file is too large for an email and is in Odyssey.</p>"
 	default:
-		return "FILE", j.Mail.SendEmail(ctx, who.Email, subject(j.run.ReportName), body+"<p>Filenya terlampir. / The file is attached.</p>"+link, &shared.Attachment{Filename: j.name, ContentType: Format(j.run.Format).ContentType(), Data: j.content})
+		return "FILE", j.Mail.SendEmail(ctx, who.Email, subject(j.run.ReportName), body+"<p>Filenya terlampir. / The file is attached.</p>"+link, &shared.Attachment{Filename: file.Name, ContentType: Format(j.run.Format).ContentType(), Data: file.Content})
 	}
 	return "LINK", j.Mail.SendEmail(ctx, who.Email, subject(j.run.ReportName), body+link, nil)
 }
@@ -419,6 +559,6 @@ func (j *sending) put(ctx context.Context, connection int64) error {
 	if j.set.personal() && !j.leaves {
 		return shared.NewValidationError("", "Laporan yang menyebut nama orang tidak keluar dari Odyssey; pengaturan laporan dapat mengizinkannya / A report that names people does not leave Odyssey; the settings of reports can allow it")
 	}
-	name := fmt.Sprintf("reports/%d/%s/%s", j.run.ScheduleID, j.run.Slot.Time.In(shared.BusinessLocation).Format("2006-01-02T1504"), j.name)
-	return j.Files.PutFile(ctx, j.company, connection, name, Format(j.run.Format).ContentType(), j.content)
+	name := fmt.Sprintf("reports/%d/%s/%s", j.run.ScheduleID, j.run.Slot.Time.In(shared.BusinessLocation).Format("2006-01-02T1504"), j.file.Name)
+	return j.Files.PutFile(ctx, j.company, connection, name, Format(j.run.Format).ContentType(), j.file.Content)
 }

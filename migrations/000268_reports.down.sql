@@ -1,11 +1,19 @@
--- The tables as migrations 000112 and 000113 made them.
+-- The tables as migrations 000112 and 000113 made them, with the rows that the way up has kept.
 SET lock_timeout = '5s';
 
 DELETE FROM role_permissions WHERE permission_id IN (SELECT id FROM permissions WHERE name IN ('report.run', 'report.settings.manage'));
 DELETE FROM permissions WHERE name IN ('report.run', 'report.settings.manage');
 DROP TABLE report_settings;
 
-CREATE TABLE reporting_datasets (
+DO $$
+BEGIN
+    IF TO_REGCLASS('before_000268_datasets') IS NOT NULL THEN
+        ALTER TABLE before_000268_datasets RENAME TO reporting_datasets;
+        ALTER TABLE before_000268_dataset_fields RENAME TO reporting_dataset_fields;
+        ALTER TABLE before_000268_runs RENAME TO report_runs;
+    END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS reporting_datasets (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     company_id BIGINT NOT NULL REFERENCES companies(id),
     version INT NOT NULL DEFAULT 1,
@@ -19,7 +27,7 @@ CREATE TABLE reporting_datasets (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(company_id, key, version)
 );
-CREATE TABLE reporting_dataset_fields (
+CREATE TABLE IF NOT EXISTS reporting_dataset_fields (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     dataset_id UUID NOT NULL REFERENCES reporting_datasets(id) ON DELETE CASCADE,
     field_name VARCHAR(255) NOT NULL,
@@ -30,7 +38,7 @@ CREATE TABLE reporting_dataset_fields (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(dataset_id, field_name)
 );
-CREATE TABLE report_runs (
+CREATE TABLE IF NOT EXISTS report_runs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     company_id BIGINT NOT NULL REFERENCES companies(id),
     dataset_id UUID NOT NULL REFERENCES reporting_datasets(id),

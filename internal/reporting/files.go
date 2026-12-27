@@ -45,8 +45,8 @@ func (r *Result) FileName(name string, format Format) string {
 	return name + "-" + r.Until.Format(time.DateOnly) + "." + strings.ToLower(string(format))
 }
 
-// File makes a file with every row and the totals, the same ones as on the page.
-func (r *Result) File(name string, format Format) ([]byte, error) {
+// file makes a file with every row and the totals, the same ones as on the page.
+func (r *Result) file(name string, format Format) ([]byte, error) {
 	if format == XLSX {
 		return r.xlsx(name)
 	}
@@ -126,12 +126,7 @@ func (r *Result) csv() ([]byte, error) {
 // longestText is what a cell of a spreadsheet can hold.
 const longestText = 32767
 
-// books are the spreadsheets that are made at the same time: one of the longest reports takes a few hundred megabytes.
-var books = make(chan struct{}, 2)
-
 func (r *Result) xlsx(name string) (_ []byte, err error) {
-	books <- struct{}{}
-	defer func() { <-books }()
 	book := excelize.NewFile()
 	defer func() { _ = book.Close() }()
 	const sheet, about = "Laporan - Report", "Tentang - About"
@@ -278,6 +273,9 @@ func (r *Result) About(name string) []Fact {
 	}
 	if r.Hidden {
 		facts = append(facts, Fact{"Perhatian / Note", "Kelompok dengan sedikit orang digabung atau tidak ditampilkan / Groups of few people are put together or not shown"})
+	}
+	if r.LeftOut != "" {
+		facts = append(facts, Fact{"Tidak termasuk / Left out", r.LeftOut})
 	}
 	return append(facts, Fact{"Jumlah baris / Number of rows", strconv.Itoa(len(r.Rows))}, Fact{"Dibuat / Made at", r.MadeAt.In(shared.BusinessLocation).Format("2006-01-02 15:04")})
 }

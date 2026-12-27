@@ -48,6 +48,7 @@ CREATE TABLE saved_report_runs (
     schedule_id BIGINT NOT NULL,
     report_id BIGINT NOT NULL,
     version INTEGER NOT NULL,
+    report_name TEXT NOT NULL DEFAULT '', -- at that time: whoever got it does not hear what it is called later
     slot TIMESTAMPTZ NOT NULL,
     asked_by BIGINT REFERENCES users(id) ON DELETE SET NULL, -- somebody who did not wait for the time
     status TEXT NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING', 'RUNNING', 'DONE', 'FAILED')),
@@ -68,12 +69,16 @@ CREATE TABLE saved_report_runs (
 );
 CREATE INDEX saved_report_runs_open ON saved_report_runs (company_id, id) WHERE status IN ('WAITING', 'RUNNING');
 
--- The file of a run, until the company no longer keeps it.
+-- The file of a run, until the company no longer keeps it. A dataset can have rows that take another permission; there is
+-- then a file without them for those who do not have it.
 CREATE TABLE saved_report_files (
-    run_id BIGINT PRIMARY KEY,
+    run_id BIGINT NOT NULL,
     company_id BIGINT NOT NULL,
+    partly BOOLEAN NOT NULL DEFAULT FALSE, -- without these rows
+    row_count INTEGER NOT NULL DEFAULT 0,
     content BYTEA NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (run_id, partly),
     FOREIGN KEY (run_id, company_id) REFERENCES saved_report_runs(id, company_id) ON DELETE CASCADE
 );
 CREATE INDEX saved_report_files_age ON saved_report_files (company_id, created_at);

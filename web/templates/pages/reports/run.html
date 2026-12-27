@@ -6,17 +6,19 @@
     <header class="page-header">
         <div class="page-header__content">
             <p class="text-sm">{{ if $r.LooksAfter }}<a class="link" href="/reports/schedules/{{ $r.ScheduleID }}">Jadwalnya / Its timetable</a>{{ else }}<a class="link" href="/reports">Laporan / Reports</a>{{ end }}</p>
-            <h1 class="page-title" data-verbatim>{{ $r.ReportName }}</h1>
+            <h1 class="page-title"{{ if $r.ReportName }} data-verbatim>{{ $r.ReportName }}{{ else }}>{{ .Title }}{{ end }}</h1>
             <p class="page-subtitle"><span>{{ .Data.Set.Name }}</span> · {{ formatDateTime $r.Slot }} · {{ template "partials/reports/run_status" $r.Status }}</p>
         </div>
         {{ if $r.Kept }}<div class="page-header__actions"><a class="btn btn--primary" href="/reports/runs/{{ $r.ID }}/file">Unduh file / Download the file</a></div>{{ end }}
     </header>
     <div class="page-content">
         {{ with $r.Problem }}<div class="alert alert-{{ if eq $r.Status "FAILED" }}error{{ else }}warning{{ end }}" role="status"><span>{{ . }}</span></div>{{ end }}
-        {{ if and $r.FileName (not $r.Kept) }}<div class="alert alert-info" role="status">Filenya sudah tidak disimpan. / Its file is no longer kept.</div>{{ end }}
+        {{ if $r.Closed }}<div class="alert alert-info" role="status"><span>File ini memuat data yang memerlukan izin lain / This file has data that take another permission</span>: <span>{{ .Data.Set.Part.Name }}</span></div>
+        {{ else if $r.Partly }}<div class="alert alert-info" role="status"><span>Tidak termasuk, karena tidak ada izinnya / Left out, for want of the permission</span>: <span>{{ .Data.Set.Part.Name }}</span></div>{{ end }}
+        {{ if and $r.FileName (not $r.Kept) (not $r.Closed) }}<div class="alert alert-info" role="status">Filenya sudah tidak disimpan. / Its file is no longer kept.</div>{{ end }}
         {{ if $r.FileName }}<section class="card mb-6"><dl class="data-list">
             <div class="data-list__item"><dt>Periode / Period</dt><dd>{{ formatDate $r.PeriodFrom }} – {{ formatDate $r.PeriodUntil }}</dd></div>
-            <div class="data-list__item"><dt>Baris / Rows</dt><dd>{{ $r.RowCount.Int32 }}</dd></div>
+            {{ if $r.Kept }}<div class="data-list__item"><dt>Baris / Rows</dt><dd>{{ $r.Rows }}</dd></div>{{ end }}
             <div class="data-list__item"><dt>File</dt><dd data-verbatim>{{ $r.FileName }}</dd></div>
         </dl></section>{{ else if not $r.Problem }}<section class="card"><p>Laporan ini segera dibuat; muat ulang halaman sebentar lagi. / This report will be made shortly; reload the page in a moment.</p></section>{{ end }}
         {{ if .Data.Deliveries }}<section class="card" aria-labelledby="to"><h2 class="card__title" id="to">Kepada siapa / To whom</h2>

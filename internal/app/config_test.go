@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadConfigRequiresExplicitProfileForStagingAndProduction(t *testing.T) {
@@ -300,5 +301,15 @@ func TestLoadConfigWorkerSystemUserID(t *testing.T) {
 	}
 	if config.WorkerSystemUserID != 7 {
 		t.Fatalf("WorkerSystemUserID = %d, want 7", config.WorkerSystemUserID)
+	}
+}
+
+func TestTheLongestRequest(t *testing.T) {
+	for _, c := range []struct{ write, request, want time.Duration }{
+		{15 * time.Second, 30 * time.Second, 15 * time.Second}, {time.Minute, 30 * time.Second, 30 * time.Second}, {0, 30 * time.Second, 30 * time.Second}, {time.Minute, 0, time.Minute}, {0, 0, 0},
+	} {
+		if got := (&Config{AppWriteTimeout: c.write, AppRequestTimeout: c.request}).LongestRequest(); got != c.want {
+			t.Errorf("connection %s, request %s: %s, want %s", c.write, c.request, got, c.want)
+		}
 	}
 }

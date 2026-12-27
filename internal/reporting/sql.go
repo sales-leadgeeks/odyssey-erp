@@ -42,15 +42,15 @@ const salesSQL = `WITH docs AS (
 	FROM shares s JOIN customers c ON c.id = s.customer_id
 	UNION ALL
 	SELECT COALESCE(t.completed_at, t.created_at)::date, 'TILL', t.number, '', '', l.product_id, l.quantity, ROUND(l.quantity * l.unit_price - l.discount, 2), l.tax_amount, t.currency::text, ROUND(l.quantity * l.unit_price - l.discount, 2)
-	FROM pos_tickets t JOIN pos_ticket_lines l ON l.ticket_id = t.id WHERE t.company_id = $1 AND t.status IN ('COMPLETED', 'REFUNDED') AND COALESCE(t.completed_at, t.created_at)::date BETWEEN $2::date AND $3::date
+	FROM pos_tickets t JOIN pos_ticket_lines l ON l.ticket_id = t.id WHERE $4::boolean AND t.company_id = $1 AND t.status IN ('COMPLETED', 'REFUNDED') AND COALESCE(t.completed_at, t.created_at)::date BETWEEN $2::date AND $3::date
 	UNION ALL
 	SELECT r.created_at::date, 'TILL_RETURN', t.number, '', '', l.product_id, -b.quantity, -b.amount, -b.tax_amount, t.currency::text, -b.amount
 	FROM pos_refunds r JOIN pos_tickets t ON t.id = r.ticket_id JOIN pos_refund_lines b ON b.refund_id = r.id JOIN pos_ticket_lines l ON l.id = b.ticket_line_id
-	WHERE t.company_id = $1 AND r.created_at::date BETWEEN $2::date AND $3::date
+	WHERE $4::boolean AND t.company_id = $1 AND r.created_at::date BETWEEN $2::date AND $3::date
 	UNION ALL
 	SELECT COALESCE(r.day, t.completed_at::date, t.created_at::date), 'TILL_RETURN', t.number, '', '', l.product_id, -l.quantity, -ROUND(l.quantity * l.unit_price - l.discount, 2), -l.tax_amount, t.currency::text, -ROUND(l.quantity * l.unit_price - l.discount, 2)
 	FROM pos_tickets t JOIN pos_ticket_lines l ON l.ticket_id = t.id LEFT JOIN LATERAL (SELECT MIN(x.created_at)::date AS day FROM pos_refunds x WHERE x.ticket_id = t.id) r ON TRUE
-	WHERE t.company_id = $1 AND t.status = 'REFUNDED' AND COALESCE(r.day, t.completed_at::date, t.created_at::date) BETWEEN $2::date AND $3::date
+	WHERE $4::boolean AND t.company_id = $1 AND t.status = 'REFUNDED' AND COALESCE(r.day, t.completed_at::date, t.created_at::date) BETWEEN $2::date AND $3::date
 		AND NOT EXISTS (SELECT 1 FROM pos_refunds x JOIN pos_refund_lines b ON b.refund_id = x.id WHERE x.ticket_id = t.id)
 )
 SELECT s.day, TO_CHAR(s.day, 'YYYY-MM'), s.kind, s.number, s.customer_code, s.customer, p.sku, p.name, g.name, s.quantity, u.code, s.net, s.tax, s.currency, s.net_base

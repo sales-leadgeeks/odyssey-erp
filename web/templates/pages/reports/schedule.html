@@ -1,7 +1,7 @@
 {{ define "pages/reports/schedule.html" }}{{ template "layouts/base.html" . }}{{ end }}
 {{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-{{ $f := .Data.Form }}{{ $s := .Data.Schedule }}{{ $csrf := .CSRFToken }}
+{{ $f := .Data.Form }}{{ $s := .Data.Schedule }}{{ $csrf := .CSRFToken }}{{ $open := or (not $s) .Data.Open }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
@@ -10,15 +10,19 @@
             <p class="page-subtitle"><a class="link" href="/reports/saved/{{ .Data.Report.ID }}" data-verbatim>{{ .Data.Report.Name }}</a>{{ with $s }} · <span>{{ .When }}</span> · <span>Pengirim / Sender</span> <span data-verbatim>{{ .Owner }}</span>{{ end }}</p>
         </div>
         {{ with $s }}<div class="page-header__actions flex-wrap">
-            <form method="post" action="/reports/schedules/{{ .ID }}/run" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ $.Once }}"><button type="submit" class="btn btn--primary">Kirim sekarang / Send now</button></form>
+            {{ if $.Data.Take }}<form method="post" action="/reports/schedules/{{ .ID }}/take" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--primary">Ambil alih / Take over</button></form>{{ end }}
+            {{ if and $open (not .Orphan) }}<form method="post" action="/reports/schedules/{{ .ID }}/run" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="once" value="{{ $.Once }}"><button type="submit" class="btn btn--primary">Kirim sekarang / Send now</button></form>{{ end }}
             {{ if .Active }}<form method="post" action="/reports/schedules/{{ .ID }}/pause" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Jeda / Pause</button></form>
-            {{ else }}<form method="post" action="/reports/schedules/{{ .ID }}/resume" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Lanjutkan / Resume</button></form>{{ end }}
+            {{ else if and $open (or .SenderMay (not .Orphan)) }}<form method="post" action="/reports/schedules/{{ .ID }}/resume" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Lanjutkan / Resume</button></form>{{ end }}
             <form method="post" action="/reports/schedules/{{ .ID }}/remove" class="inline-form" data-confirm="Hapus jadwal ini beserta riwayat dan filenya? / Remove this timetable with its history and files?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--danger">Hapus / Remove</button></form>
         </div>{{ end }}
     </header>
     <div class="page-content">
         {{ with .Data.Problem }}<div class="alert alert-error" role="alert"><span>{{ . }}</span></div>{{ end }}
-        {{ with $s }}{{ if .Stopped }}<div class="alert alert-error" role="alert"><span><strong>Dihentikan / Stopped</strong>: <span>{{ .Stopped }}</span></span></div>{{ else if not .Active }}<div class="alert alert-warning" role="status">Jadwal ini dijeda; tidak ada yang dikirim sampai dilanjutkan. / This timetable is paused; nothing is sent until somebody resumes it.</div>{{ end }}{{ end }}
+        {{ with $s }}{{ if .Stopped }}<div class="alert alert-error" role="alert"><span><strong>Dihentikan / Stopped</strong>: <span>{{ .Stopped }}</span></span></div>{{ else if not .Active }}<div class="alert alert-warning" role="status">Jadwal ini dijeda; tidak ada yang dikirim sampai dilanjutkan. / This timetable is paused; nothing is sent until somebody resumes it.</div>{{ end }}
+        {{ if and .SenderGone (not .Stopped) }}<div class="alert alert-warning" role="status">Pengirimnya tidak lagi bekerja di sini. Laporan ini tidak dikirim sampai seseorang yang memiliki izinnya mengambil alih jadwalnya. / Its sender no longer works here. This report is not sent until somebody who has the permissions takes the timetable over.</div>{{ end }}{{ end }}
+        {{ with .Data.Without }}<div class="alert alert-info" role="status"><span>Tanpa / Without</span> <span>{{ $.Data.Set.Part.Name }}</span>, <span>karena tidak boleh melihatnya / who may not see them</span>: <span data-verbatim>{{ range $i, $name := . }}{{ if $i }}, {{ end }}{{ $name }}{{ end }}</span></div>{{ end }}
+        {{ if not $open }}<div class="alert alert-info" role="status">Anda tidak memiliki izin untuk data laporan ini. Anda dapat menjeda jadwalnya atau menghapusnya. / You do not have the permission for the data of this report. You can pause its timetable or remove it.</div>{{ else }}
         <form method="post" action="{{ with $s }}/reports/schedules/{{ .ID }}{{ else }}/reports/schedules{{ end }}" class="card mb-6">
             <input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ with $s }}<input type="hidden" name="version" value="{{ .Version }}">{{ else }}<input type="hidden" name="once" value="{{ $.Once }}"><input type="hidden" name="report_id" value="{{ .Data.Report.ID }}">{{ end }}
             <div class="form-grid">
@@ -34,7 +38,7 @@
             <fieldset class="mb-4"><legend class="form-label">Penerima / Recipients</legend><div class="responsive-grid">{{ range .Data.Staff }}<label class="check"><input class="check__input" type="checkbox" name="user" value="{{ .ID }}"{{ if $f.Has .ID }} checked{{ end }}><span data-verbatim>{{ .Name }}</span></label>{{ end }}</div></fieldset>
             <p class="text-muted text-sm mb-4">Setiap orang hanya menerima laporan selama ia boleh melihat datanya. File disimpan {{ .Data.Keep }} hari. / Everybody only gets the report while they may see its data. Files are kept for {{ .Data.Keep }} days.</p>
             <button type="submit" class="btn btn--primary">Simpan / Save</button>
-        </form>
+        </form>{{ end }}
         {{ if $s }}<section class="card" aria-labelledby="runs"><h2 class="card__title" id="runs">Yang sudah dikirim / What was sent</h2>
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="runs"><thead><tr><th scope="col">Waktu / Time</th><th scope="col">Hasil / Result</th><th scope="col" class="numeric-right">Baris / Rows</th><th scope="col" class="numeric-right">Terkirim / Sent</th><th scope="col" class="numeric-right">Tidak / Not</th></tr></thead>
             <tbody>{{ range .Data.Runs }}<tr><td class="whitespace-nowrap"><a class="link" href="/reports/runs/{{ .ID }}">{{ formatDateTime .Slot }}</a></td><td>{{ template "partials/reports/run_status" .Status }}{{ with .Problem }}<br><span class="text-sm">{{ . }}</span>{{ end }}</td><td class="numeric-right">{{ if .RowCount.Valid }}{{ .RowCount.Int32 }}{{ else }}–{{ end }}</td><td class="numeric-right">{{ .Sent }}</td><td class="numeric-right">{{ .Unsent }}</td></tr>{{ else }}<tr><td colspan="5">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody></table></div>

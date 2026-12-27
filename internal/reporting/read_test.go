@@ -201,10 +201,10 @@ func TestFewPeopleAreNotShown(t *testing.T) {
 		hidden bool
 	}{
 		{[]string{"a 9", "b 5"}, "a 9, b 5", false},
-		{[]string{"a 9", "b 3", "c 2", "d 1"}, "a 9, " + fewPeople + " 6", true},
-		{[]string{"a 9", "b 7", "c 2"}, "a 9, " + fewPeople + " 9", true}, // c alone could be found out from the total
+		{[]string{"a 9", "b 3", "c 2", "d 1"}, "a 9, " + FewPeople + " 6", true},
+		{[]string{"a 9", "b 7", "c 2"}, "a 9, " + FewPeople + " 9", true}, // c alone could be found out from the total
 		{[]string{"a 3"}, "", true},
-		{[]string{"a 9", "b 1"}, fewPeople + " 10", true},
+		{[]string{"a 9", "b 1"}, FewPeople + " 10", true},
 		{nil, "", false},
 	} {
 		var rows [][]cell
@@ -230,7 +230,7 @@ func TestFilesSayWhatThePageSays(t *testing.T) {
 	require.Equal(t, "12.345.678.901.234,56", page.Body[0][3].Text)
 	require.Equal(t, value{Text: "Satu / One", Ours: true}, page.Body[0][2])
 
-	content, err := r.File("Uji / Test", CSV)
+	content, err := r.file("Uji / Test", CSV)
 	require.NoError(t, err)
 	table, err := csv.NewReader(bytes.NewReader(content)).ReadAll()
 	require.NoError(t, err)
@@ -244,7 +244,7 @@ func TestFilesSayWhatThePageSays(t *testing.T) {
 	}, table)
 	require.Equal(t, "12.345.678.917.234,46", page.Foot[0][5].Text)
 
-	content, err = r.File("Uji / Test", XLSX)
+	content, err = r.file("Uji / Test", XLSX)
 	require.NoError(t, err)
 	book, err := excelize.OpenReader(bytes.NewReader(content))
 	require.NoError(t, err)
@@ -300,4 +300,14 @@ func TestTooMuchIsRefused(t *testing.T) {
 		require.NoError(t, m.take(row))
 	}
 	require.ErrorContains(t, m.take(row), "This report has more than 50000 rows")
+}
+
+// TestAPageAnswersBeforeItsTimeIsUp: reading ends early enough to say so.
+func TestAPageAnswersBeforeItsTimeIsUp(t *testing.T) {
+	for request, want := range map[time.Duration]time.Duration{15 * time.Second: 10 * time.Second, 5 * time.Minute: Patience, 0: Patience, 4 * time.Second: 2 * time.Second} {
+		r := NewReader(nil).ForPages(request)
+		require.Equal(t, want, r.patience, request.String())
+		require.LessOrEqual(t, r.queue, 2*time.Second)
+	}
+	require.Equal(t, Patience, NewReader(nil).patience, "a worker has all the time")
 }

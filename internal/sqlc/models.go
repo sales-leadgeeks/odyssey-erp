@@ -5931,6 +5931,8 @@ type SavedReportDelivery struct {
 type SavedReportFile struct {
 	RunID     int64              `json:"run_id"`
 	CompanyID int64              `json:"company_id"`
+	Partly    bool               `json:"partly"`
+	RowCount  int32              `json:"row_count"`
 	Content   []byte             `json:"content"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
@@ -5947,6 +5949,7 @@ type SavedReportRun struct {
 	ScheduleID  int64              `json:"schedule_id"`
 	ReportID    int64              `json:"report_id"`
 	Version     int32              `json:"version"`
+	ReportName  string             `json:"report_name"`
 	Slot        pgtype.Timestamptz `json:"slot"`
 	AskedBy     pgtype.Int8        `json:"asked_by"`
 	Status      string             `json:"status"`

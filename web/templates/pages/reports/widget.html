@@ -3,7 +3,7 @@
 <div class="panel-body{{ if not (and .Data.Table (not $w.TotalOf)) }} padded{{ end }}">
     {{ if $w.Gone }}<p class="text-muted">Laporan ini sudah tidak ada atau tidak lagi dibagikan. / This report is gone or no longer shared.</p>
     {{ else if .Data.Problem }}<p class="text-error">{{ .Data.Problem }}</p>
-    {{ else if $w.TotalOf }}<p class="kpi-label">{{ $w.Column }}</p>{{ range .Data.Totals }}<p class="kpi-value"><span data-verbatim>{{ .In }} {{ .Text }}</span></p>{{ else }}<p class="text-muted">Tidak ada yang dapat ditampilkan / There is nothing to show</p>{{ end }}<p class="text-muted text-sm">{{ .Data.Table.PeriodName }}</p>
-    {{ else }}{{ with .Data.Table }}{{ template "partials/reports/table" . }}<p class="text-muted text-sm p-4"><span>{{ .PeriodName }}</span>{{ if .More }} · <span>{{ .More }} baris lagi / {{ .More }} more rows</span>{{ end }}</p>{{ end }}{{ end }}
+    {{ else if $w.TotalOf }}<p class="kpi-label">{{ $w.Column }}</p>{{ range .Data.Totals }}<p class="kpi-value"><span data-verbatim>{{ .In }} {{ .Text }}</span></p>{{ else }}<p class="text-muted">Tidak ada yang dapat ditampilkan / There is nothing to show</p>{{ end }}<p class="text-muted text-sm"><span>{{ .Data.Table.PeriodName }}</span>{{ with .Data.Table.LeftOut }} · <span>Tanpa / Without</span> <span>{{ . }}</span>{{ end }}</p>
+    {{ else }}{{ with .Data.Table }}{{ template "partials/reports/table" . }}<p class="text-muted text-sm p-4"><span>{{ .PeriodName }}</span>{{ if .More }} · <span>{{ .More }} baris lagi / {{ .More }} more rows</span>{{ end }}{{ with .LeftOut }} · <span>Tanpa / Without</span> <span>{{ . }}</span>{{ end }}</p>{{ end }}{{ end }}
 </div>
 {{ end }}
