@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -47,21 +46,46 @@ func newClient(shopURL, accessToken string, options connectors.ProviderOptions) 
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, answer any) error {
+	_, err := c.page(ctx, path, query, answer)
+	return err
+}
+
+// page is get for a list, of which the shop gives a part at a time. It returns what to ask for the next one, or nil.
+func (c *Client) page(ctx context.Context, path string, query url.Values, answer any) (url.Values, error) {
 	if len(query) > 0 {
 		path += "?" + query.Encode()
 	}
-	return c.call(ctx, http.MethodGet, path, nil, true, answer)
+	header, err := c.send(ctx, http.MethodGet, path, nil, true, answer)
+	if err != nil {
+		return nil, err
+	}
+	for _, link := range strings.Split(header.Get("Link"), ",") {
+		address, what, _ := strings.Cut(link, ";")
+		if !strings.Contains(what, `rel="next"`) {
+			continue
+		}
+		// Of the address only what it asks for: where the shop is, is known.
+		if next, err := url.Parse(strings.Trim(strings.TrimSpace(address), "<>")); err == nil && next.Query().Get("page_info") != "" {
+			return next.Query(), nil
+		}
+	}
+	return nil, nil
 }
 
 // call asks the shop for something. again says that asking twice does the same as asking once; otherwise it is asked twice
 // only if the shop has said that it did nothing. An answer other than of the 200s is an error: connectors.ErrRefused if the
 // shop has definitely not done it, connectors.TooBusy if it wants to be left alone.
 func (c *Client) call(ctx context.Context, method, path string, body any, again bool, answer any) error {
+	_, err := c.send(ctx, method, path, body, again, answer)
+	return err
+}
+
+func (c *Client) send(ctx context.Context, method, path string, body any, again bool, answer any) (http.Header, error) {
 	var sent []byte
 	if body != nil {
 		var err error
 		if sent, err = json.Marshal(body); err != nil {
-			return fmt.Errorf("shopify: write request: %w", err)
+			return nil, fmt.Errorf("shopify: write request: %w", err)
 		}
 	}
 	headers := http.Header{
@@ -83,29 +107,29 @@ func (c *Client) call(ctx context.Context, method, path string, body any, again 
 				wait = time.Duration(seconds * float64(time.Second))
 			}
 			if busy++; busy >= busyTries || wait > longestWait {
-				return fmt.Errorf("shopify: %w", connectors.TooBusy{For: wait})
+				return nil, fmt.Errorf("shopify: %w", connectors.TooBusy{For: wait})
 			}
 			if err := pause(ctx, wait); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		case resp.StatusCode >= 500:
 			err = said(resp.StatusCode, received)
 		case resp.StatusCode < 200 || resp.StatusCode >= 300:
-			return said(resp.StatusCode, received)
+			return nil, said(resp.StatusCode, received)
 		case answer == nil:
-			return nil
+			return resp.Header, nil
 		default:
-			if err := json.Unmarshal(received, answer); err != nil {
-				return errors.New("shopify: the answer of the shop cannot be read")
+			if err := json.Unmarshal(connectors.Storable(received), answer); err != nil {
+				return nil, fmt.Errorf("shopify: %w", connectors.ErrShopUnreadable)
 			}
-			return nil
+			return resp.Header, nil
 		}
 		if failed++; !again || failed >= attempts || ctx.Err() != nil {
-			return err
+			return nil, err
 		}
 		if err := pause(ctx, min(c.retryPolicy.BaseDelay<<(failed-1), c.retryPolicy.MaxDelay)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 }

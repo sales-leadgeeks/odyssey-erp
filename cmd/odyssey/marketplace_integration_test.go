@@ -48,6 +48,7 @@ type shopStandIn struct {
 	parcels map[int64][]object // by order
 	stock   map[int64]int64    // by inventory item, which is the number of the variant and 1000
 	set     int                // how often stock was set
+	answers map[string]object  // to what else it is asked
 	asked   []string
 	// fault answers in the place of the shop. after says that the shop has done it nevertheless.
 	fault func(req string) (status int, header http.Header, after bool)
@@ -108,6 +109,8 @@ func (s *shopStandIn) answer(req *http.Request, path string) (int, any) {
 		return 200, object{"shop": object{"id": 1}}
 	case path == "/locations.json":
 		return 200, object{"locations": []object{{"id": 905, "name": "Gudang Jakarta", "active": true}, {"id": 906, "name": "Toko Bandung", "active": true}}}
+	case s.answers[path] != nil:
+		return 200, s.answers[path]
 	case m != nil:
 		id, _ := strconv.ParseInt(m[1], 10, 64)
 		order := s.orders[id]
@@ -255,7 +258,12 @@ func newMarketSuite(t *testing.T) *marketSuite {
 }
 
 func (m *marketSuite) connect(name string) int64 {
-	m.boss.tell("/settings/integrations", url.Values{"provider": {"shopify"}, "name": {name}, "secret": {shopSecret}})
+	// Each at an address of its own; the stand-in answers at all of them.
+	return m.connectTo(name, strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(name, "Toko "), " ", "-"))+".myshopify.example")
+}
+
+func (m *marketSuite) connectTo(name, address string) int64 {
+	m.boss.tell("/settings/integrations", url.Values{"provider": {"shopify"}, "name": {name}, "secret": {strings.Replace(shopSecret, "kaos.myshopify.example", address, 1)}})
 	id := m.id(`SELECT MAX(id) FROM connector_connections WHERE company_id=$1`, m.company)
 	m.boss.tell(fmt.Sprintf("/settings/integrations/%d/status", id), url.Values{"status": {"healthy"}})
 	require.Equal(m.t, "healthy", m.text(`SELECT status FROM connector_connections WHERE id=$1`, id))
@@ -618,11 +626,12 @@ func TestAShopThatDoesNotAnswer(t *testing.T) {
 	}
 	run := func() { require.NoError(t, m.worker.Run(t.Context())) }
 
-	// Down: asked three times, then left alone for longer and longer.
+	// Down: asked three times about an order, and three times whether it works at all; then left alone for longer and longer.
 	m.shop.fault = func(string) (int, http.Header, bool) { return http.StatusBadGateway, nil, false }
 	asked := len(m.shop.asked)
 	run()
-	require.Len(t, m.shop.asked, asked+3)
+	require.Len(t, m.shop.asked, asked+6)
+	require.Equal(t, []string{"GET /orders/1.json", "GET /shop.json"}, slices.Compact(slices.Clone(m.shop.asked[asked:])))
 	require.Regexp(t, `^1 2 min shopify: the shop answered 502`, how())
 	asked = len(m.shop.asked)
 	run()
@@ -707,7 +716,8 @@ func TestAShopThatDoesNotAnswer(t *testing.T) {
 		before := m.shop.count("POST /fulfillments")
 		m.work()
 		require.Equal(t, before+1, m.shop.count("POST /fulfillments"), "it is not repeated at once")
-		require.Regexp(t, `^1 2 min .*connection reset`, how())
+		require.Equal(t, "0 goes on ", how(), "the shop itself works")
+		require.Contains(t, m.problem(1), "connection reset")
 		m.shop.fault = nil
 		m.work()
 		m.work()
@@ -1044,7 +1054,7 @@ func TestWhoHasOrderedIsForgotten(t *testing.T) {
 	later := func(interval string) {
 		m.exec(`UPDATE marketplace_orders SET updated_at=updated_at-$2::interval WHERE company_id=$1`, m.company, interval)
 		m.exec(`UPDATE sales_orders SET updated_at=updated_at-$2::interval WHERE company_id=$1`, m.company, interval)
-		m.exec(`UPDATE connector_inbox_events SET processed_at=processed_at-$2::interval WHERE company_id=$1`, m.company, interval)
+		m.exec(`UPDATE connector_inbox_events SET created_at=created_at-$2::interval,processed_at=processed_at-$2::interval WHERE company_id=$1`, m.company, interval)
 		m.exec(`UPDATE connector_canonical_events SET created_at=created_at-$2::interval WHERE company_id=$1`, m.company, interval)
 		m.exec(`UPDATE outbox_events SET published_at=published_at-$2::interval WHERE company_id=$1`, m.company, interval)
 		m.exec(`UPDATE marketplace_settings SET tidied_at=tidied_at-$2::interval WHERE company_id=$1`, m.company, interval)
@@ -1126,4 +1136,299 @@ func TestTheSalesOrderHasTheTotalOfTheShop(t *testing.T) {
 	m.work()
 	require.Equal(t, "IMPORTED made", m.state(1), m.problem(1))
 	require.Empty(t, m.shop.parcels[1])
+}
+
+// TestOneBadRecordDoesNotStopTheShop: what the shop fails about, or answers with nonsense, waits for itself, and is named on
+// the page of the shop. Only when several things in a row fail it is the shop.
+func TestOneBadRecordDoesNotStopTheShop(t *testing.T) {
+	m := newMarketSuite(t)
+	m.mapAll(m.connection)
+	m.exec(`INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) VALUES($1,$2,50,5),($1,$3,50,5)`, m.warehouse, m.kaos, m.topi)
+	m.set(m.connection, "import_orders", "on", "import_from", "2026-12-01", "send_shipments", "on", "send_stock", "on", "place", "905")
+	for id := int64(1); id <= 2; id++ {
+		require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", fmt.Sprint("a", id), m.shop.place(id, "2026-12-02", item(10+id, 555, 2))))
+	}
+	m.work()
+	for id := int64(1); id <= 2; id++ {
+		m.confirm(m.sale(id))
+		m.ship(m.sale(id), m.kaos, 1, fmt.Sprint("JNE-", id), "confirm", "ship")
+	}
+	run := func() { t.Helper(); m.deliver(); require.NoError(t, m.worker.Run(t.Context())) }
+	how := func() string {
+		return m.text(`SELECT failures||' '||CASE WHEN paused_until IS NULL THEN 'goes on' ELSE 'pause' END||' '||trouble FROM marketplace_settings WHERE connection_id=$1`, m.connection)
+	}
+	own := func(order int64) string {
+		return m.text(`SELECT failures||' '||(next_attempt_at>NOW()+INTERVAL '1 minute') FROM marketplace_orders WHERE company_id=$1 AND remote_id=$2::text`, m.company, fmt.Sprint(order))
+	}
+
+	// Order 10 and the parcel of order 1 always end in a failure, order 12 is written in a way that nobody can read, and the
+	// stock of one product cannot be set. Everything else goes on at once.
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "b", m.shop.place(10, "2026-12-02", item(110, 555, 1))))
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "c", m.shop.place(12, "2026-12-02", item(112, 555, 1))))
+	m.shop.orders[12] = maps.Clone(m.shop.orders[12])
+	m.shop.orders[12]["current_total_price"] = "one third"
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "d", m.shop.place(11, "2026-12-03", item(111, 555, 1))))
+	m.exec(`UPDATE marketplace_stock SET item='' WHERE connection_id=$1`, m.connection)
+	m.exec(`UPDATE inventory_balances SET qty=qty+7 WHERE warehouse_id=$1`, m.warehouse)
+	m.shop.fault = func(req string) (int, http.Header, bool) {
+		switch req {
+		case "GET /orders/10.json", "GET /orders/1/fulfillment_orders.json", "GET /variants/556.json":
+			return http.StatusInternalServerError, nil, false
+		}
+		return 0, nil, true
+	}
+	itself := m.shop.count("GET /shop.json")
+	run()
+	require.Equal(t, "IMPORTED made", m.state(11))
+	require.Equal(t, "WAITING trouble", m.state(10))
+	require.Contains(t, m.problem(10), "the shop answered 500")
+	require.Contains(t, m.problem(12), "the answer of the shop cannot be read")
+	require.Equal(t, "1 true / 1 true / 1 true", own(10)+" / "+own(12)+" / "+own(1), "each has a pause of its own")
+	require.Empty(t, m.shop.parcels[1])
+	require.Len(t, m.shop.parcels[2], 1)
+	require.EqualValues(t, 50+7-2-2-3, m.shop.stock[555000], "two have left, two are still to go, and three orders wait for one each")
+	require.Equal(t, "0 goes on ", how())
+	require.Equal(t, itself+1, m.shop.count("GET /shop.json"), "it is asked once whether it works")
+	page := m.see(m.boss, m.page)
+	for _, text := range []string{"Orders that fail at the shop", "#10", "#12", "#1<", "the shop answered 500", "Stock that the shop refuses"} {
+		require.Contains(t, page, text)
+	}
+	require.NotContains(t, page, "The shop does not answer, or refuses.")
+	asked := m.shop.count("GET /orders/10.json")
+	run()
+	require.Equal(t, asked, m.shop.count("GET /orders/10.json"), "it is not due")
+	require.Equal(t, "0 goes on ", how())
+
+	// Three in a row, each about something else: the shop is left alone, and the page says about what it failed last. Those
+	// that have never failed come first afterwards.
+	for id := int64(20); id <= 24; id++ {
+		require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", fmt.Sprint("e", id), m.shop.place(id, "2026-12-04", item(100+id, 555, 1))))
+	}
+	bad := func(req string) bool { return req >= "GET /orders/20" && req < "GET /orders/23" }
+	m.shop.fault = func(req string) (int, http.Header, bool) {
+		if bad(req) {
+			return http.StatusInternalServerError, nil, false
+		}
+		return 0, nil, true
+	}
+	run()
+	require.Regexp(t, `^1 pause .*/ The shop has failed about 3 things in a row, the last one #22: shopify: the shop answered 500`, how())
+	require.Equal(t, "WAITING", m.state(23))
+	require.Contains(t, m.see(m.boss, m.page), "The shop has failed about 3 things in a row, the last one #22")
+	m.work()
+	require.Equal(t, "IMPORTED made/IMPORTED made", m.state(23)+"/"+m.state(24), "three that fail for ever do not keep the others waiting")
+	m.shop.fault = nil
+	m.shop.orders[12]["current_total_price"] = "100000.00"
+	m.work()
+	for _, id := range []int64{10, 12, 20, 21, 22} {
+		require.Equal(t, "IMPORTED made", m.state(id), id)
+	}
+	require.Len(t, m.shop.parcels[1], 1)
+	require.NotContains(t, m.see(m.boss, m.page), "Orders that fail at the shop")
+}
+
+// TestASalesOrderIsThereOnlyWithItsNote: whatever stops the worker while it takes an order over, there is either a sales order
+// that follows what happens at the shop, or none.
+func TestASalesOrderIsThereOnlyWithItsNote(t *testing.T) {
+	m := newMarketSuite(t)
+	m.mapAll(m.connection)
+	m.set(m.connection, "import_orders", "on", "import_from", "2026-12-01")
+	place := func(id int64) {
+		require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", fmt.Sprint("a", id), m.shop.place(id, "2026-12-02", item(10+id, 555, 4))))
+	}
+	// The connection to the database dies when the sales order is to be noted.
+	m.exec(`CREATE FUNCTION suite_dies() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.sales_order_id IS NOT NULL AND OLD.sales_order_id IS NULL THEN PERFORM pg_terminate_backend(pg_backend_pid()); PERFORM pg_sleep(1); END IF; RETURN NEW; END $$`)
+	m.exec(`CREATE TRIGGER suite_dies BEFORE UPDATE ON marketplace_orders FOR EACH ROW EXECUTE FUNCTION suite_dies()`)
+	t.Cleanup(func() {
+		m.exec(`DROP TRIGGER IF EXISTS suite_dies ON marketplace_orders`)
+		m.exec(`DROP FUNCTION suite_dies()`)
+	})
+	for id := int64(1); id <= 3; id++ {
+		place(id)
+	}
+	m.work()
+	require.Zero(t, m.sales(), "none without its note")
+	require.Zero(t, m.id(`SELECT COUNT(*) FROM connector_object_mappings WHERE connection_id=$1 AND remote_entity_type='order'`, m.connection))
+	require.Equal(t, "WAITING trouble", m.state(1))
+	m.exec(`DROP TRIGGER suite_dies ON marketplace_orders`)
+
+	// Meanwhile one is cancelled at the shop, one is changed there, and somebody leaves one out.
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/cancelled", "b", m.shop.change(1, time.Hour, object{"cancelled_at": "2026-12-02T10:00:00+07:00"})))
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/updated", "c", m.shop.change(2, time.Hour, object{"line_items": []object{item(12, 555, 2)}, "current_total_price": "200000.00"})))
+	m.deliver()
+	m.press(m.seller, 3, "leave")
+	m.work()
+	require.Equal(t, "CANCELLED/IMPORTED made/SKIPPED", m.state(1)+"/"+m.state(2)+"/"+m.state(3))
+	require.EqualValues(t, 1, m.sales())
+	require.Equal(t, "200000.00", m.text(`SELECT total_amount::text FROM sales_orders WHERE id=$1`, m.sale(2)))
+
+	// The same while the sales order is being made: it is not.
+	for id, meanwhile := range map[int64]string{4: `cancelled_at=NOW(),state='CANCELLED'`, 5: `state='SKIPPED',problem='suite'`} {
+		place(id)
+		m.deliver()
+		m.shop.while = func(req string) {
+			if req == fmt.Sprintf("GET /orders/%d.json", id) { // after what is known was read, so that only the transaction can tell
+				m.exec(`CREATE OR REPLACE FUNCTION suite_dies() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE marketplace_orders SET ` + meanwhile + ` WHERE id=(SELECT id FROM marketplace_orders WHERE remote_id=NEW.remote_entity_id AND connection_id=NEW.connection_id); RETURN NEW; END $$`)
+				m.exec(`DROP TRIGGER IF EXISTS suite_dies ON connector_object_mappings`)
+				m.exec(`CREATE TRIGGER suite_dies BEFORE INSERT ON connector_object_mappings FOR EACH ROW EXECUTE FUNCTION suite_dies()`)
+			}
+		}
+		m.work()
+		m.shop.while = nil
+		m.exec(`DROP TRIGGER suite_dies ON connector_object_mappings`)
+		require.EqualValues(t, 1, m.sales(), "order %d", id)
+		require.Equal(t, "WAITING", m.state(id), "what the trigger did went with the transaction")
+		m.press(m.seller, id, "leave")
+	}
+
+	// There is a sales order already, of which nobody knows what it was made of: somebody has to compare them.
+	place(6)
+	m.exec(`INSERT INTO connector_object_mappings(company_id,connection_id,local_entity_type,local_entity_id,remote_entity_type,remote_entity_id) VALUES($1,$2,'sales_order',(SELECT id FROM sales_orders WHERE id=$3),'order','6')`, m.company, m.connection,
+		m.id(`INSERT INTO sales_orders(doc_number,company_id,customer_id,order_date,created_by) VALUES('SO-'||gen_random_uuid(),$1,$2,'2026-12-01',$3) RETURNING id`, m.company, m.customer, m.systemUser))
+	m.work()
+	m.work()
+	require.Equal(t, "PROBLEM made", m.state(6))
+	require.Contains(t, m.problem(6), "Barang 555: 4 now, 0 before")
+	require.Contains(t, m.press(m.seller, 6, "settle"), "Noted")
+	require.Equal(t, "IMPORTED made", m.state(6))
+}
+
+// TestANoticeThatCannotBeReadIsSeen: its order is missing, so those who deal with orders are told, and find out which. Neither
+// it nor news that nobody could handle keep who has ordered for longer than others do.
+func TestANoticeThatCannotBeReadIsSeen(t *testing.T) {
+	m := newMarketSuite(t)
+	m.mapAll(m.connection)
+	elsewhere, _, _ := m.httpSuite.company("B")
+	_, stranger := m.everything("stranger", elsewhere)
+	m.user("viewer", m.company, "sales.order.view")
+	viewer := m.signIn("viewer")
+	order := m.shop.place(1, "2026-12-02", item(11, 555, 1))
+	order["note"] = "tolong cepat"
+	order["line_items"].([]object)[0]["tax_lines"] = []object{{"rate": "a tenth", "price": "9909.91"}}
+	require.Equal(t, http.StatusBadRequest, m.notice(m.connection, "orders/create", "a", order), "it is the first notice of this shop")
+	require.Equal(t, http.StatusBadRequest, m.notice(m.connection, "orders/create", "b", object{"name": "#9", "id": 9, "email": "sari@customer.example"}))
+	m.work()
+	require.Len(t, *m.mail, 1, "those who take orders over are told")
+	require.Contains(t, (*m.mail)[0].Subject, "Orders of a shop need somebody")
+	list := m.see(m.seller, "/sales/shop-orders?state=PROBLEM")
+	for _, text := range []string{"News that could not be read", "#1", "#9", "a tenth", "is no rate", "the order has no date"} {
+		require.Contains(t, list, text)
+	}
+	require.NotContains(t, m.see(stranger, "/sales/shop-orders"), "News that could not be read")
+	require.NotContains(t, m.see(m.seller, "/sales/shop-orders?state=WAITING"), "News that could not be read")
+	refused := m.id(`SELECT id FROM connector_inbox_events WHERE company_id=$1 AND raw_payload->>'name'='#9'`, m.company)
+	done := fmt.Sprintf("/sales/shop-orders/notices/%d/done", refused)
+	require.Contains(t, list, done)
+	require.NotContains(t, m.see(viewer, "/sales/shop-orders"), done)
+	require.Equal(t, http.StatusForbidden, viewer.do(http.MethodPost, done, nil, nil).Code)
+	require.Equal(t, http.StatusNotFound, stranger.do(http.MethodPost, done, nil, nil).Code)
+	m.seller.quiet()
+	_, said := m.seller.tell(done, nil)
+	require.Contains(t, said, "Noted")
+	require.NotContains(t, said, "#9")
+	_, said = m.seller.tell(done, nil)
+	require.Contains(t, said, "nothing was done")
+	require.EqualValues(t, 1, m.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND entity='connector_notice' AND action='done' AND meta->>'order'='#9'`, m.company))
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "b", object{"name": "#9", "id": 9, "email": "sari@customer.example"}), "somebody has dealt with it")
+
+	// The shop sends it again, and now it can be read.
+	order["line_items"].([]object)[0]["tax_lines"] = []object{}
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "a", order))
+	m.deliver()
+	require.Equal(t, "WAITING", m.state(1))
+	require.NotContains(t, m.see(m.seller, "/sales/shop-orders"), "News that could not be read")
+
+	// Of one that stays unreadable, and of news that nobody could handle, no more is kept than of others.
+	require.Equal(t, http.StatusBadRequest, m.notice(m.connection, "orders/create", "c", object{"name": "#8", "id": 8, "email": "sari@customer.example"}))
+	m.exec(`INSERT INTO outbox_events(company_id,correlation_id,event_type,aggregate_type,aggregate_id,payload,publish_attempts,last_error) VALUES($1,gen_random_uuid(),'ecommerce.order.created','ConnectorConnection',$2,'{"email":"sari@customer.example"}',10,'x')`, m.company, m.connection)
+	who := func() string {
+		return m.text(`SELECT (SELECT COUNT(*) FROM connector_inbox_events WHERE company_id=$1 AND raw_payload::text LIKE '%sari@%')||' '||(SELECT COUNT(*) FROM connector_canonical_events WHERE company_id=$1 AND payload::text LIKE '%sari@%')||' '||(SELECT COUNT(*) FROM outbox_events WHERE company_id=$1 AND payload::text LIKE '%sari@%')`, m.company)
+	}
+	later := func(interval string) {
+		m.exec(`UPDATE connector_inbox_events SET created_at=created_at-$2::interval WHERE company_id=$1`, m.company, interval)
+		m.exec(`UPDATE connector_canonical_events SET created_at=created_at-$2::interval WHERE company_id=$1`, m.company, interval)
+		m.exec(`UPDATE outbox_events SET created_at=created_at-$2::interval,published_at=published_at-$2::interval WHERE company_id=$1`, m.company, interval)
+		m.exec(`UPDATE marketplace_settings SET tidied_at=tidied_at-$2::interval WHERE company_id=$1`, m.company, interval)
+		require.NoError(t, m.worker.Run(t.Context()))
+	}
+	require.Equal(t, "3 1 2", who())
+	later("29 days")
+	require.Equal(t, "3 1 2", who())
+	later("2 days")
+	require.Equal(t, "0 0 1", who(), "one that waits for somebody to try it again")
+	later("340 days")
+	require.Equal(t, "0 0 0", who())
+}
+
+// TestTheSameShopTwice: a second connection to a shop does not make sales orders of what the first one has taken over.
+func TestTheSameShopTwice(t *testing.T) {
+	m := newMarketSuite(t)
+	m.mapAll(m.connection)
+	order := m.shop.place(1, "2026-12-02", item(11, 555, 1))
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "a", order))
+	second := m.connectTo("Toko Kaos baru", "KAOS.myshopify.example/")
+	m.mapAll(second)
+	require.Equal(t, http.StatusAccepted, m.notice(second, "orders/create", "b", order))
+	on := []string{"import_orders", "on", "import_from", "2026-12-01"}
+	_, said := m.set(second, on...)
+	require.Contains(t, said, "Saved", "the first one takes nothing over")
+	m.set(second)
+	m.set(m.connection, on...)
+	code, said := m.set(second, on...)
+	require.Equal(t, http.StatusUnprocessableEntity, code)
+	require.Contains(t, said, "The orders of this shop are taken over through the connection Toko Kaos already, and would come twice.")
+	require.Regexp(t, `name="import_orders" checked`, said)
+	m.work()
+	require.EqualValues(t, 1, m.sales())
+
+	// Also if the first one is switched off, or both were on before anything was taken over.
+	m.boss.tell(m.page+"/status", url.Values{"status": {"disabled"}})
+	code, _ = m.set(second, on...)
+	require.Equal(t, http.StatusUnprocessableEntity, code)
+	m.exec(`UPDATE marketplace_settings SET import_orders=TRUE,import_from='2026-12-01' WHERE connection_id=$1`, second)
+	m.work()
+	require.EqualValues(t, 1, m.sales())
+	require.Contains(t, m.see(m.boss, fmt.Sprintf("/settings/integrations/%d", second)), "would come twice. Use that one, and replace its secret if necessary")
+
+	// Another shop has nothing to do with it.
+	other := m.connect("Toko Topi")
+	m.mapAll(other)
+	require.Equal(t, http.StatusAccepted, m.notice(other, "orders/create", "c", order))
+	_, said = m.set(other, on...)
+	require.Contains(t, said, "Saved")
+	m.work()
+	require.EqualValues(t, 2, m.sales())
+}
+
+// TestWhatElseComesFromAShop: changed and changed back, goods on an order that was empty, and what the database does not take.
+func TestWhatElseComesFromAShop(t *testing.T) {
+	m := newMarketSuite(t)
+	m.mapAll(m.connection)
+	m.set(m.connection, "import_orders", "on", "import_from", "2026-12-01")
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "a", m.shop.place(1, "2026-12-02", item(11, 555, 3))))
+	empty := item(12, 555, 1)
+	empty["current_quantity"] = int64(0)
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "b", m.shop.place(2, "2026-12-02", empty)))
+	noted := m.shop.place(3, "2026-12-02", item(13, 555, 1))
+	noted["note"], noted["name"] = "a\x00b", "#3\x00"
+	require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", "c", noted))
+	half := []byte(`{"id":4,"name":"#4","note":"\ud83d","created_at":"2026-11-02T09:00:00+07:00","currency":"IDR","total_price":"1.00","line_items":[]}`) // half of an emoji
+	mac := hmac.New(sha256.New, []byte("whsec"))
+	mac.Write(half)
+	require.Equal(t, http.StatusAccepted, m.send(m.connection, "orders/create", "d", base64.StdEncoding.EncodeToString(mac.Sum(nil)), half))
+	m.work()
+	require.Equal(t, "IMPORTED made/SKIPPED/IMPORTED made/WAITING", m.state(1)+"/"+m.state(2)+"/"+m.state(3)+"/"+m.state(4))
+	require.Equal(t, "#3 ab", m.text(`SELECT name||' '||(contact->>'note') FROM marketplace_orders WHERE company_id=$1 AND remote_id='3'`, m.company))
+
+	change := func(id int64, hours int, number string, with object) {
+		require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/updated", number, m.shop.change(id, time.Duration(hours)*time.Hour, with)))
+		m.work()
+	}
+	change(1, 1, "e", object{"line_items": []object{item(11, 555, 2)}, "current_total_price": "200000.00"})
+	require.Equal(t, "PROBLEM made", m.state(1))
+	change(1, 2, "f", object{"line_items": []object{item(11, 555, 3)}, "current_total_price": "300000.00"})
+	require.Equal(t, "IMPORTED made", m.state(1))
+	require.Empty(t, m.problem(1))
+	change(2, 1, "g", object{"line_items": []object{item(12, 555, 2)}, "current_total_price": "200000.00"})
+	require.Equal(t, "IMPORTED made", m.state(2))
 }

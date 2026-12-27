@@ -1865,6 +1865,7 @@ type ConnectorInboxEvent struct {
 	Processed       bool               `json:"processed"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	ProcessedAt     pgtype.Timestamptz `json:"processed_at"`
+	Problem         string             `json:"problem"`
 }
 
 type ConnectorObjectMapping struct {

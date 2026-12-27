@@ -1,8 +1,12 @@
 -- What a shop has sold, what of it was taken over as sales orders, and what the shop was told since.
 --
 -- New tables. connector_connections is locked (ACCESS EXCLUSIVE) for a moment while its unique index is built; it has a
--- few rows for each company.
+-- few rows for each company. connector_inbox_events gets a column, without being rewritten, and an index that is empty.
 ALTER TABLE connector_connections ADD CONSTRAINT connector_connections_id_company_key UNIQUE (id, company_id);
+
+-- Why a notice could not be read. What it was about is missing here until somebody knows.
+ALTER TABLE connector_inbox_events ADD COLUMN problem TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_connector_inbox_refused ON connector_inbox_events (company_id, id DESC) WHERE NOT processed AND problem <> '';
 
 -- What a company lets a shop do. Nothing happens by itself: every switch is off until somebody turns it on.
 CREATE TABLE marketplace_settings (

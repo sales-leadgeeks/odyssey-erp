@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -26,6 +28,8 @@ type Marketplace interface {
 	SetStock(ctx context.Context, conn *Connection, locationID, item string, available int64) error
 	// Locations lists the places of the shop that have stock.
 	Locations(ctx context.Context, conn *Connection) ([]ShopLocation, error)
+	// Address is where the shop is, written in the same way for every connection to it.
+	Address(conn *Connection) (string, error)
 }
 
 // ErrShopLacks is returned for something that the shop does not have, or not any more.
@@ -33,6 +37,9 @@ var ErrShopLacks error = cleaned{"the shop does not have it", ErrRefused}
 
 // ErrShopShut is returned when a shop takes nothing from us, whatever it is: the secret is not good any more, or the shop is closed.
 var ErrShopShut error = cleaned{"the shop does not let us in", ErrRefused}
+
+// ErrShopUnreadable is returned when a shop has answered, but not with something that makes sense.
+var ErrShopUnreadable = errors.New("the answer of the shop cannot be read")
 
 // TooBusy is the answer of a provider that has done nothing and wants to be left alone for a while.
 type TooBusy struct{ For time.Duration }
@@ -120,6 +127,7 @@ type ShopLocation struct{ ID, Name string }
 type Shop struct {
 	Connection Connection
 	adapter    Marketplace
+	health     ProviderAdapter
 	vault      *shared.Vault
 }
 
@@ -133,7 +141,42 @@ func (s *Service) Shop(ctx context.Context, companyID, connectionID int64) (*Sho
 	if !ok {
 		return nil, fmt.Errorf("%w: %q is no marketplace", ErrUnknownProvider, conn.Provider)
 	}
-	return &Shop{Connection: conn, adapter: market, vault: s.vault}, nil
+	return &Shop{Connection: conn, adapter: market, health: adapter, vault: s.vault}, nil
+}
+
+// SameShop returns the first of these connections of a company that leads to the same shop as another one, also one that is
+// switched off, or pgx.ErrNoRows.
+func (s *Service) SameShop(ctx context.Context, companyID, connectionID int64, others []int64) (Connection, error) {
+	mine, _, err := s.address(ctx, companyID, connectionID)
+	if err != nil {
+		return Connection{}, err
+	}
+	for _, other := range others {
+		// One whose secret cannot be read any more says nothing.
+		if theirs, conn, err := s.address(ctx, companyID, other); err == nil && theirs == mine {
+			return conn, nil
+		} else if ctx.Err() != nil {
+			return Connection{}, ctx.Err()
+		}
+	}
+	return Connection{}, pgx.ErrNoRows
+}
+
+func (s *Service) address(ctx context.Context, companyID, connectionID int64) (string, Connection, error) {
+	conn, err := s.repo.GetConnection(ctx, companyID, connectionID)
+	if err != nil {
+		return "", conn, err
+	}
+	adapter, err := s.registry.GetAdapter(conn.Provider)
+	if err != nil {
+		return "", conn, err
+	}
+	market, ok := adapter.(Marketplace)
+	if !ok {
+		return "", conn, fmt.Errorf("%w: %q is no marketplace", ErrUnknownProvider, conn.Provider)
+	}
+	address, err := market.Address(&conn)
+	return address, conn, err
 }
 
 // ReadShopOrder reads the order of a notice, also one that came before the connection was switched off.
@@ -179,12 +222,20 @@ func (s *Shop) clean(err error) error {
 	if errors.As(err, &busy) {
 		return cleaned{text, busy}
 	}
-	for _, kind := range []error{ErrShopLacks, ErrShopShut, ErrRefused, context.Canceled, context.DeadlineExceeded} {
+	for _, kind := range []error{ErrShopLacks, ErrShopShut, ErrRefused, ErrShopUnreadable, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, kind) {
 			return cleaned{text, kind}
 		}
 	}
 	return errors.New(text)
+}
+
+// Answers asks whether the shop works at all, whatever it says about one order.
+func (s *Shop) Answers(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
+	_, err := s.health.CheckHealth(ctx, &s.Connection)
+	return s.clean(err)
 }
 
 // Order returns an order as it is now, or ErrShopLacks.

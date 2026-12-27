@@ -719,7 +719,7 @@ func (r *PGRepository) ApplyWebhook(ctx context.Context, inbox InboxEvent, event
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `UPDATE connector_inbox_events SET processed = TRUE, processed_at = NOW() WHERE id = $1`, inbox.ID)
+		_, err := tx.Exec(ctx, `UPDATE connector_inbox_events SET processed = TRUE, processed_at = NOW(), problem = '' WHERE id = $1`, inbox.ID)
 		return err
 	})
 }
@@ -979,6 +979,11 @@ func (r *PGRepository) InsertInboxEvent(ctx context.Context, input InboxEventInp
 		return InboxEvent{}, err
 	}
 	return mapInboxEvent(row), nil
+}
+
+// NoteRefusal implements RefusalNotes.
+func (r *PGRepository) NoteRefusal(ctx context.Context, inbox InboxEvent, problem string) error {
+	return r.queries.NoteWebhookRefusal(ctx, sqlc.NoteWebhookRefusalParams{Problem: problem, ID: inbox.ID, CompanyID: inbox.CompanyID})
 }
 
 func (r *PGRepository) GetPendingOutboxCommands(ctx context.Context, limit int32) ([]OutboxCommand, error) {

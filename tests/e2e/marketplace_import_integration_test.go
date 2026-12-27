@@ -107,7 +107,7 @@ func (m marketplaceImport) run() (marketplace.Taken, error) {
 	return m.importer.Import(context.Background(), m.fixture.B.ID, m.connectionID, connectors.ShopOrder{
 		ID: strconv.FormatInt(mpShopifyOrderID, 10), Name: "#1001", Currency: "IDR", OrderedAt: m.fixture.B.DocDate, Total: "24.70", Tax: "0.00", CustomerID: strconv.FormatInt(mpShopifyCustomer, 10),
 		Lines: []connectors.ShopLine{{ID: "1", VariantID: strconv.FormatInt(mpShopifyVariant, 10), Title: "Widget", Ordered: 2, Quantity: 2, Price: "12.35", Discount: "0.00"}},
-	}, marketplace.Terms{})
+	}, marketplace.Terms{}, nil)
 }
 
 // counts returns the company's sales orders and the connection's order

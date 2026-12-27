@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
@@ -34,16 +35,27 @@ func (r *run) stock(ctx context.Context) error {
 				return nil
 			}
 			err := r.tellStock(ctx, product)
-			if err == nil {
-				refused = 0
-				continue
+			note := func() error {
+				if err := r.queries.ShopRefusedStock(context.WithoutCancel(ctx), sqlc.ShopRefusedStockParams{ProductID: product.ProductID, VariantID: product.VariantID, LocationID: r.settings.LocationID, Trouble: shared.CleanText(err.Error(), 500), ConnectionID: r.connection, CompanyID: r.company}); err != nil {
+					return fmt.Errorf("store refusal: %w", err)
+				}
+				return nil
 			}
-			if !refusedOnly(err) {
+			var one broken
+			switch {
+			case err == nil:
+				refused, r.failing = 0, 0
+			case errors.As(err, &one):
+				if err := r.blame(ctx, product.Sku, one, note); err != nil {
+					return err
+				}
+			case refusedOnly(err), errors.Is(err, connectors.ErrShopUnreadable):
+				refused, r.failing = refused+1, 0
+				if err := note(); err != nil {
+					return err
+				}
+			default:
 				return err
-			}
-			refused++
-			if err := r.queries.ShopRefusedStock(ctx, sqlc.ShopRefusedStockParams{ProductID: product.ProductID, VariantID: product.VariantID, LocationID: r.settings.LocationID, Trouble: shared.CleanText(err.Error(), 500), ConnectionID: r.connection, CompanyID: r.company}); err != nil {
-				return fmt.Errorf("store refusal: %w", err)
 			}
 		}
 		if len(changed) == 0 {

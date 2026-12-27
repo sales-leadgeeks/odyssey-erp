@@ -33,12 +33,12 @@ func (q *Queries) ForgetShopContacts(ctx context.Context, arg ForgetShopContacts
 
 const forgetShopNotices = `-- name: ForgetShopNotices :exec
 WITH inbox AS (
-	UPDATE connector_inbox_events SET raw_payload = '{}' WHERE connection_id = $1 AND company_id = $2 AND processed AND processed_at < NOW() - INTERVAL '30 days' AND raw_payload <> '{}'
+	UPDATE connector_inbox_events SET raw_payload = '{}' WHERE connection_id = $1 AND company_id = $2 AND created_at < NOW() - INTERVAL '30 days' AND raw_payload <> '{}'
 ), canonical AS (
 	UPDATE connector_canonical_events SET payload = '{}' WHERE connection_id = $1 AND company_id = $2 AND created_at < NOW() - INTERVAL '30 days' AND payload <> '{}'
-		AND NOT EXISTS (SELECT 1 FROM outbox_events e WHERE e.company_id = $2 AND e.published_at IS NULL AND e.event_type LIKE 'ecommerce.order.%' AND e.aggregate_id = $1)
 ), news AS (
-	UPDATE outbox_events SET payload = '{}' WHERE company_id = $2 AND aggregate_type = 'ConnectorConnection' AND aggregate_id = $1 AND event_type LIKE 'ecommerce.order.%' AND published_at < NOW() - INTERVAL '30 days' AND payload <> '{}'
+	UPDATE outbox_events SET payload = '{}' WHERE company_id = $2 AND aggregate_type = 'ConnectorConnection' AND aggregate_id = $1 AND event_type LIKE 'ecommerce.order.%'
+		AND (published_at < NOW() - INTERVAL '30 days' OR created_at < NOW() - INTERVAL '365 days') AND payload <> '{}'
 )
 UPDATE marketplace_settings s SET tidied_at = NOW() WHERE s.connection_id = $1 AND s.company_id = $2
 `
@@ -48,7 +48,8 @@ type ForgetShopNoticesParams struct {
 	CompanyID    int64 `json:"company_id"`
 }
 
-// The order has what they said. News that nobody has handled yet keep theirs.
+// The order has what they said, and a shop does not repeat for so long what we could not read. Of news that nobody has
+// handled the only copy that is needed is the one that waits; it goes after a year, as an order about which nobody decides.
 func (q *Queries) ForgetShopNotices(ctx context.Context, arg ForgetShopNoticesParams) error {
 	_, err := q.db.Exec(ctx, forgetShopNotices, arg.ConnectionID, arg.CompanyID)
 	return err
@@ -322,6 +323,18 @@ func (q *Queries) MappedProducts(ctx context.Context, arg MappedProductsParams) 
 	return items, nil
 }
 
+const openAllShopSettings = `-- name: OpenAllShopSettings :exec
+INSERT INTO marketplace_settings (connection_id, company_id)
+SELECT c.id, c.company_id FROM connector_connections c WHERE c.type = 'marketplace' AND NOT EXISTS (SELECT 1 FROM marketplace_settings s WHERE s.connection_id = c.id)
+ON CONFLICT (connection_id) DO NOTHING
+`
+
+// Also those of shops of which nothing has arrived yet that can be read: somebody has to be told that.
+func (q *Queries) OpenAllShopSettings(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, openAllShopSettings)
+	return err
+}
+
 const openShopSettings = `-- name: OpenShopSettings :exec
 INSERT INTO marketplace_settings (connection_id, company_id)
 SELECT c.id, c.company_id FROM connector_connections c WHERE c.id = $1 AND c.company_id = $2
@@ -387,6 +400,72 @@ func (q *Queries) ProductToSell(ctx context.Context, arg ProductToSellParams) (P
 	var i ProductToSellRow
 	err := row.Scan(&i.Sku, &i.Unit, &i.Active)
 	return i, err
+}
+
+const refusedNoticeDone = `-- name: RefusedNoticeDone :one
+UPDATE connector_inbox_events e SET processed = TRUE, processed_at = NOW() FROM connector_connections c
+WHERE e.id = $1 AND e.company_id = $2 AND c.id = e.connection_id AND c.company_id = e.company_id AND c.type = 'marketplace' AND NOT e.processed AND e.problem <> ''
+RETURNING COALESCE(e.raw_payload->>'name', e.raw_payload->>'id', e.provider_event_id)::text
+`
+
+type RefusedNoticeDoneParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Somebody has entered by hand what it was about. If the shop sends it again it is not looked at any more.
+func (q *Queries) RefusedNoticeDone(ctx context.Context, arg RefusedNoticeDoneParams) (string, error) {
+	row := q.db.QueryRow(ctx, refusedNoticeDone, arg.ID, arg.CompanyID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const refusedNotices = `-- name: RefusedNotices :many
+SELECT e.id, c.name AS connection_name, e.created_at, e.problem, COALESCE(e.raw_payload->>'name', e.raw_payload->>'order_id', e.raw_payload->>'id', '')::text AS order_name
+FROM connector_inbox_events e JOIN connector_connections c ON c.id = e.connection_id AND c.company_id = e.company_id
+WHERE e.company_id = $1 AND c.type = 'marketplace' AND NOT e.processed AND e.problem <> '' AND ($2::bigint = 0 OR e.connection_id = $2)
+ORDER BY e.id DESC LIMIT 50
+`
+
+type RefusedNoticesParams struct {
+	CompanyID    int64 `json:"company_id"`
+	ConnectionID int64 `json:"connection_id"`
+}
+
+type RefusedNoticesRow struct {
+	ID             int64              `json:"id"`
+	ConnectionName string             `json:"connection_name"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Problem        string             `json:"problem"`
+	OrderName      string             `json:"order_name"`
+}
+
+// Notices of shops that could not be read, so that an order or a change of it is missing. The name of the order is in them, if anything is.
+func (q *Queries) RefusedNotices(ctx context.Context, arg RefusedNoticesParams) ([]RefusedNoticesRow, error) {
+	rows, err := q.db.Query(ctx, refusedNotices, arg.CompanyID, arg.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RefusedNoticesRow
+	for rows.Next() {
+		var i RefusedNoticesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConnectionName,
+			&i.CreatedAt,
+			&i.Problem,
+			&i.OrderName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const resumeShop = `-- name: ResumeShop :execrows
@@ -714,9 +793,10 @@ func (q *Queries) ShopOrderDecided(ctx context.Context, arg ShopOrderDecidedPara
 }
 
 const shopOrderImported = `-- name: ShopOrderImported :execrows
-UPDATE marketplace_orders SET state = 'IMPORTED', sales_order_id = $1::bigint, settled = $2, reviewed_at = CASE WHEN cancelled_at IS NULL THEN $3::timestamptz END,
+
+UPDATE marketplace_orders SET state = 'IMPORTED', sales_order_id = $1::bigint, settled = $2, reviewed_at = $3::timestamptz,
 	problem = '', failures = 0, trouble = '', next_attempt_at = NOW(), updated_at = NOW()
-WHERE id = $4 AND company_id = $5 AND sales_order_id IS NULL
+WHERE id = $4 AND company_id = $5 AND state = 'WAITING' AND sales_order_id IS NULL AND cancelled_at IS NULL
 `
 
 type ShopOrderImportedParams struct {
@@ -727,7 +807,9 @@ type ShopOrderImportedParams struct {
 	CompanyID    int64              `json:"company_id"`
 }
 
-// Whatever has come meanwhile: a cancellation is dealt with next, now that there is something to cancel.
+// those that have failed do not keep the others waiting
+// In the transaction that makes the sales order. Whatever has changed at the shop meanwhile is reviewed next; if it was
+// cancelled there, or left out here, there is to be no sales order.
 func (q *Queries) ShopOrderImported(ctx context.Context, arg ShopOrderImportedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, shopOrderImported,
 		arg.SalesOrderID,
@@ -788,6 +870,48 @@ func (q *Queries) ShopOrderTrouble(ctx context.Context, arg ShopOrderTroublePara
 	return err
 }
 
+const shopOrderTroubles = `-- name: ShopOrderTroubles :many
+SELECT o.id, o.name, o.trouble, o.next_attempt_at FROM marketplace_orders o WHERE o.connection_id = $1 AND o.company_id = $2 AND o.trouble <> '' ORDER BY o.failures DESC, o.id LIMIT 50
+`
+
+type ShopOrderTroublesParams struct {
+	ConnectionID int64 `json:"connection_id"`
+	CompanyID    int64 `json:"company_id"`
+}
+
+type ShopOrderTroublesRow struct {
+	ID            int64              `json:"id"`
+	Name          string             `json:"name"`
+	Trouble       string             `json:"trouble"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+}
+
+// Orders about which the shop has failed or refused something.
+func (q *Queries) ShopOrderTroubles(ctx context.Context, arg ShopOrderTroublesParams) ([]ShopOrderTroublesRow, error) {
+	rows, err := q.db.Query(ctx, shopOrderTroubles, arg.ConnectionID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ShopOrderTroublesRow
+	for rows.Next() {
+		var i ShopOrderTroublesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Trouble,
+			&i.NextAttemptAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const shopOrderWorked = `-- name: ShopOrderWorked :one
 UPDATE marketplace_orders SET failures = 0, trouble = '', next_attempt_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND company_id = $2 AND sales_order_id IS NOT NULL AND (trouble <> '' OR NOT $3::boolean) RETURNING name
@@ -811,7 +935,7 @@ const shopOrdersToImport = `-- name: ShopOrdersToImport :many
 SELECT o.id FROM marketplace_orders o JOIN marketplace_settings s ON s.connection_id = o.connection_id AND s.company_id = o.company_id
 WHERE o.connection_id = $1 AND o.company_id = $2 AND s.import_orders AND o.state = 'WAITING' AND o.sales_order_id IS NULL AND o.next_attempt_at <= NOW()
 	AND (o.wanted OR o.ordered_at >= s.import_from)
-ORDER BY o.ordered_at, o.id LIMIT 200
+ORDER BY o.failures, o.ordered_at, o.id LIMIT 200
 `
 
 type ShopOrdersToImportParams struct {
@@ -841,8 +965,8 @@ func (q *Queries) ShopOrdersToImport(ctx context.Context, arg ShopOrdersToImport
 
 const shopOrdersToReview = `-- name: ShopOrdersToReview :many
 SELECT id, company_id, connection_id, remote_id, name, ordered_at, remote_updated_at, cancelled_at, currency, total, snapshot, contact, state, problem, sales_order_id, settled, reviewed_at, wanted, failures, next_attempt_at, trouble, created_at, updated_at FROM marketplace_orders
-WHERE connection_id = $1 AND company_id = $2 AND sales_order_id IS NOT NULL AND reviewed_at IS DISTINCT FROM remote_updated_at
-ORDER BY id LIMIT 200
+WHERE connection_id = $1 AND company_id = $2 AND sales_order_id IS NOT NULL AND reviewed_at IS DISTINCT FROM remote_updated_at AND next_attempt_at <= NOW()
+ORDER BY failures, id LIMIT 200
 `
 
 type ShopOrdersToReviewParams struct {
@@ -899,7 +1023,7 @@ SELECT o.id FROM marketplace_orders o
 WHERE o.connection_id = $1 AND o.company_id = $2 AND o.sales_order_id IS NOT NULL AND o.cancelled_at IS NULL AND o.next_attempt_at <= NOW()
 	AND EXISTS (SELECT 1 FROM delivery_orders d WHERE d.sales_order_id = o.sales_order_id AND d.company_id = o.company_id AND d.status IN ('IN_TRANSIT', 'DELIVERED')
 		AND NOT EXISTS (SELECT 1 FROM marketplace_shipments t WHERE t.order_id = o.id AND t.delivery_order_id = d.id))
-ORDER BY o.next_attempt_at, o.id LIMIT 200
+ORDER BY o.failures, o.next_attempt_at, o.id LIMIT 200
 `
 
 type ShopOrdersToShipParams struct {
@@ -929,8 +1053,12 @@ func (q *Queries) ShopOrdersToShip(ctx context.Context, arg ShopOrdersToShipPara
 }
 
 const shopProblemsToTell = `-- name: ShopProblemsToTell :one
-SELECT c.name, COUNT(*) AS orders, MAX(o.updated_at)::timestamptz AS latest FROM marketplace_orders o JOIN connector_connections c ON c.id = o.connection_id AND c.company_id = o.company_id JOIN marketplace_settings s ON s.connection_id = o.connection_id AND s.company_id = o.company_id
-WHERE o.connection_id = $1 AND o.company_id = $2 AND o.state = 'PROBLEM' AND (s.told_at IS NULL OR o.updated_at > s.told_at AND s.told_at < NOW() - INTERVAL '1 hour')
+SELECT c.name, COUNT(*) AS orders, MAX(p.at)::timestamptz AS latest FROM (
+	SELECT o.updated_at AS at FROM marketplace_orders o WHERE o.connection_id = $1 AND o.company_id = $2 AND o.state = 'PROBLEM'
+	UNION ALL
+	SELECT e.created_at FROM connector_inbox_events e WHERE e.connection_id = $1 AND e.company_id = $2 AND NOT e.processed AND e.problem <> ''
+) p JOIN connector_connections c ON c.id = $1 AND c.company_id = $2 JOIN marketplace_settings s ON s.connection_id = c.id AND s.company_id = c.company_id
+WHERE s.told_at IS NULL OR p.at > s.told_at AND s.told_at < NOW() - INTERVAL '1 hour'
 GROUP BY c.name
 `
 
@@ -945,7 +1073,7 @@ type ShopProblemsToTellRow struct {
 	Latest pgtype.Timestamptz `json:"latest"`
 }
 
-// New ones, once an hour.
+// New ones, once an hour, and notices that could not be read.
 func (q *Queries) ShopProblemsToTell(ctx context.Context, arg ShopProblemsToTellParams) (ShopProblemsToTellRow, error) {
 	row := q.db.QueryRow(ctx, shopProblemsToTell, arg.ConnectionID, arg.CompanyID)
 	var i ShopProblemsToTellRow
@@ -1127,7 +1255,7 @@ SELECT offered.product_id, offered.variant_id, offered.sku, offered.quantity, CA
 FROM offered LEFT JOIN marketplace_stock s ON s.connection_id = $1 AND s.company_id = $2 AND s.product_id = offered.product_id
 WHERE (s.quantity IS DISTINCT FROM offered.quantity OR s.location_id <> $3::text OR s.variant_id <> offered.variant_id OR s.sent_at < NOW() - INTERVAL '1 day')
 	AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= NOW())
-ORDER BY COALESCE(s.quantity, 0) <= offered.quantity, s.quantity IS NOT DISTINCT FROM offered.quantity, s.sent_at NULLS FIRST, offered.product_id
+ORDER BY COALESCE(s.failures, 0), COALESCE(s.quantity, 0) <= offered.quantity, s.quantity IS NOT DISTINCT FROM offered.quantity, s.sent_at NULLS FIRST, offered.product_id
 LIMIT 100
 `
 
@@ -1150,7 +1278,7 @@ type ShopStockRow struct {
 // have changed it there. On hand in the mapped warehouse are the goods that no confirmed delivery has taken yet. Of these go:
 // what is on hold; what sales orders still wait for, with or without a draft of a delivery, those of shops also as drafts;
 // what waits in any shop that sells from this warehouse; and what is kept back.
-// What the shop could sell without our having it comes first.
+// What the shop could sell without our having it comes first, but what has failed after all others.
 func (q *Queries) ShopStock(ctx context.Context, arg ShopStockParams) ([]ShopStockRow, error) {
 	rows, err := q.db.Query(ctx, shopStock,
 		arg.ConnectionID,
@@ -1221,6 +1349,42 @@ func (q *Queries) ShopStockTroubles(ctx context.Context, arg ShopStockTroublesPa
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const shopsBefore = `-- name: ShopsBefore :many
+SELECT o.connection_id FROM marketplace_settings o JOIN marketplace_settings mine ON mine.connection_id = $1 AND mine.company_id = o.company_id
+CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM marketplace_orders t WHERE t.connection_id = o.connection_id AND t.sales_order_id IS NOT NULL) AS theirs,
+	EXISTS (SELECT 1 FROM marketplace_orders t WHERE t.connection_id = mine.connection_id AND t.sales_order_id IS NOT NULL) AS ours) taken
+WHERE o.company_id = $2 AND o.connection_id <> mine.connection_id
+	AND (taken.theirs AND NOT taken.ours OR (taken.theirs = taken.ours) AND (taken.theirs OR o.import_orders) AND o.connection_id < mine.connection_id)
+ORDER BY taken.theirs DESC, o.connection_id
+`
+
+type ShopsBeforeParams struct {
+	ConnectionID int64 `json:"connection_id"`
+	CompanyID    int64 `json:"company_id"`
+}
+
+// Other connections of the company that have taken orders over, or are the first to do so. If they lead to the same shop, its
+// orders would come twice. Of two that have taken some over, the first goes on.
+func (q *Queries) ShopsBefore(ctx context.Context, arg ShopsBeforeParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, shopsBefore, arg.ConnectionID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var connection_id int64
+		if err := rows.Scan(&connection_id); err != nil {
+			return nil, err
+		}
+		items = append(items, connection_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

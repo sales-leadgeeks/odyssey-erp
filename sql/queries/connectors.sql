@@ -74,6 +74,9 @@ INSERT INTO connector_inbox_events (
 SET provider_event_id = connector_inbox_events.provider_event_id
 RETURNING *;
 
+-- name: NoteWebhookRefusal :exec
+UPDATE connector_inbox_events SET problem = @problem WHERE id = @id AND company_id = @company_id AND NOT processed;
+
 -- name: GetUnprocessedInboxEvents :many
 SELECT * FROM connector_inbox_events
 WHERE company_id = $1 AND connection_id = $2 AND processed = false

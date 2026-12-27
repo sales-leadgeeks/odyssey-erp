@@ -136,6 +136,8 @@ func merge(known sqlc.MarketplaceOrder, order connectors.ShopOrder, snapshot, co
 	}
 	switch {
 	case known.SalesOrderID.Valid: // the worker compares it with the sales order
+	case known.State == Skipped && known.Problem == errNothingLeft.Text && newer && !to.CancelledAt.Valid: // something may be on it again
+		to.State, to.Problem = Waiting, ""
 	case known.State != Waiting && known.State != Problem:
 	case to.CancelledAt.Valid:
 		to.State, to.Problem = Cancelled, ""

@@ -249,3 +249,40 @@ func TestShopifyAdapter_HasNoCommands(t *testing.T) {
 	require.ErrorIs(t, err, connectors.ErrRefused)
 	require.Empty(t, *requests)
 }
+
+// TestRatesAreRounded: a shop that divides writes as many digits as it has.
+func TestRatesAreRounded(t *testing.T) {
+	adapter := shopify.NewAdapter(slog.New(slog.DiscardHandler))
+	for written, want := range map[string]string{"0.11": "0.11", `"0.0833333333333333"`: "0.0833333333", "0.10999999999999999": "0.11", "8.25e-2": "0.0825", "0": "0", "null": "0", "1": "1", "10": "10"} {
+		order, err := adapter.ReadOrder([]byte(`{"id":1,"created_at":"2026-08-09T10:00:00+07:00","line_items":[{"id":1,"quantity":1,"price":"1","tax_lines":[{"rate":` + written + `,"price":"1.00"}]}]}`))
+		require.NoError(t, err, written)
+		require.Equal(t, []connectors.ShopTax{{Rate: want, Amount: "1.00"}}, order.Lines[0].Taxes, written)
+	}
+	for _, bad := range []string{`"a tenth"`, "1e999", "1e-100", `"1/3"`} {
+		_, err := adapter.ReadOrder([]byte(`{"id":1,"created_at":"2026-08-09T10:00:00+07:00","line_items":[{"id":1,"quantity":1,"price":"1","tax_lines":[{"rate":` + bad + `,"price":"1.00"}]}]}`))
+		require.ErrorContains(t, err, "is no rate", bad)
+	}
+}
+
+// TestAllPlacesOfAShop: it gives them in parts. Where the next part is, only the known address is asked.
+func TestAllPlacesOfAShop(t *testing.T) {
+	adapter, conn, requests := shop(t,
+		answer{status: 200, body: `{"locations":[{"id":1,"name":"A"},{"id":2,"name":"B","active":false}]}`, header: http.Header{"Link": {`<https://elsewhere.invalid/x?page_info=first&limit=250>; rel="previous", <https://elsewhere.invalid/x?limit=250&page_info=abc>; rel="next"`}}},
+		answer{status: 200, body: `{"locations":[{"id":3,"name":"C","active":true}]}`, header: http.Header{"Link": {`<https://elsewhere.invalid/x?page_info=first>; rel="previous"`}}})
+	places, err := adapter.Locations(t.Context(), conn)
+	require.NoError(t, err)
+	require.Equal(t, []connectors.ShopLocation{{ID: "1", Name: "A"}, {ID: "3", Name: "C"}}, places)
+	require.Len(t, *requests, 2)
+	for _, request := range *requests {
+		require.Equal(t, "/locations.json", strings.SplitN(request.path, "?", 2)[0])
+	}
+}
+
+func TestOneAddressForAShop(t *testing.T) {
+	adapter := shopify.NewAdapter(slog.New(slog.DiscardHandler), connectors.ProviderOptions{AllowPlaintextCredentials: true})
+	for _, url := range []string{"https://kaos.myshopify.com", "https://KAOS.myshopify.com/", "https://kaos.myshopify.com:443/admin"} {
+		at, err := adapter.Address(&connectors.Connection{SecretRef: `{"shop_url":"` + url + `","access_token":"x"}`})
+		require.NoError(t, err)
+		require.Equal(t, "kaos.myshopify.com", at, url)
+	}
+}

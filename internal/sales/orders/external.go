@@ -1,5 +1,11 @@
 package orders
 
+import (
+	"context"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
+)
+
 // SalesOrderMappingEntityType is what the mapping of an order of a shop calls the record here
 // (connector_object_mappings.local_entity_type; local_entity_id is the id of the sales order).
 const SalesOrderMappingEntityType = "sales_order"
@@ -19,4 +25,7 @@ type ExternalOrderMapping struct {
 	ConnectionID     int64
 	RemoteEntityType string
 	RemoteEntityID   string
+	// Note, if it is not nil, writes down in the same transaction what else follows from the new order. Without it, or if it
+	// fails, there is no order.
+	Note func(ctx context.Context, db sqlc.DBTX, orderID int64) error
 }

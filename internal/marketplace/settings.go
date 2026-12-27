@@ -41,6 +41,7 @@ type SettingsView struct {
 	Trouble                                                  string
 	Waiting, Problems                                        int64
 	Stock                                                    []sqlc.ShopStockTroublesRow
+	Orders                                                   []sqlc.ShopOrderTroublesRow // that the shop fails or refuses
 	Today                                                    string
 }
 
@@ -86,6 +87,9 @@ func (s *Settings) Show(ctx context.Context, companyID, connectionID int64, type
 	}
 	if view.Stock, err = s.queries.ShopStockTroubles(ctx, sqlc.ShopStockTroublesParams{ConnectionID: connectionID, CompanyID: companyID}); err != nil {
 		return nil, fmt.Errorf("marketplace: read stock: %w", err)
+	}
+	if view.Orders, err = s.queries.ShopOrderTroubles(ctx, sqlc.ShopOrderTroublesParams{ConnectionID: connectionID, CompanyID: companyID}); err != nil {
+		return nil, fmt.Errorf("marketplace: read orders: %w", err)
 	}
 	return view, nil
 }
@@ -141,6 +145,16 @@ func (s *Settings) Save(ctx context.Context, companyID, actorID, connectionID in
 	before, err := s.queries.ShopSettings(ctx, sqlc.ShopSettingsParams{ConnectionID: connectionID, CompanyID: companyID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("marketplace: read settings: %w", err)
+	}
+	if to.ImportOrders && !before.ImportOrders {
+		if err := s.queries.OpenShopSettings(ctx, sqlc.OpenShopSettingsParams{ConnectionID: connectionID, CompanyID: companyID}); err != nil {
+			return fmt.Errorf("marketplace: open settings: %w", err)
+		}
+		if same, err := sameShop(ctx, s.queries, s.shops, companyID, connectionID); err != nil {
+			return fmt.Errorf("marketplace: %w", err)
+		} else if same != "" {
+			return shared.NewValidationError("", same)
+		}
 	}
 	if to.SendStock && (!before.SendStock || before.LocationID != to.LocationID) {
 		if err := s.checkPlace(ctx, companyID, connectionID, to.LocationID); err != nil {

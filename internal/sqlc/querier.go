@@ -308,7 +308,8 @@ type Querier interface {
 	ForecastScenarioBelongsToCompany(ctx context.Context, arg ForecastScenarioBelongsToCompanyParams) (bool, error)
 	// Who has ordered is known for 90 days after the last change of an order here or there, and of one that is not decided for a year.
 	ForgetShopContacts(ctx context.Context, arg ForgetShopContactsParams) (int64, error)
-	// The order has what they said. News that nobody has handled yet keep theirs.
+	// The order has what they said, and a shop does not repeat for so long what we could not read. Of news that nobody has
+	// handled the only copy that is needed is the one that waits; it goes after a year, as an order about which nobody decides.
 	ForgetShopNotices(ctx context.Context, arg ForgetShopNoticesParams) error
 	FxRateForPeriod(ctx context.Context, arg FxRateForPeriodParams) (FxRateForPeriodRow, error)
 	// The currency of the costs of a receipt, that of its order, and the currency
@@ -971,6 +972,9 @@ type Querier interface {
 	// answer counts at once. It counts for the secret with which the provider was asked, and as long as nobody has switched
 	// the connection off.
 	NoteConnectionCheck(ctx context.Context, arg NoteConnectionCheckParams) (ConnectorConnection, error)
+	NoteWebhookRefusal(ctx context.Context, arg NoteWebhookRefusalParams) error
+	// Also those of shops of which nothing has arrived yet that can be read: somebody has to be told that.
+	OpenAllShopSettings(ctx context.Context) error
 	OpenBankFeed(ctx context.Context, arg OpenBankFeedParams) (int64, error)
 	// Quantity reserved on each line of the sales order by open delivery orders
 	// (DRAFT reserves too), excluding delivery order $2. Run after
@@ -1055,6 +1059,10 @@ type Querier interface {
 	RecordPriceHistory(ctx context.Context, arg RecordPriceHistoryParams) (int64, error)
 	// Records are named by their code. One without a company belongs to all.
 	RecordToMap(ctx context.Context, arg RecordToMapParams) (int64, error)
+	// Somebody has entered by hand what it was about. If the shop sends it again it is not looked at any more.
+	RefusedNoticeDone(ctx context.Context, arg RefusedNoticeDoneParams) (string, error)
+	// Notices of shops that could not be read, so that an order or a change of it is missing. The name of the order is in them, if anything is.
+	RefusedNotices(ctx context.Context, arg RefusedNoticesParams) ([]RefusedNoticesRow, error)
 	RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error)
 	// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
 	// already released).
@@ -1119,19 +1127,23 @@ type Querier interface {
 	ShopOrderCounts(ctx context.Context, companyID int64) ([]ShopOrderCountsRow, error)
 	// Nothing was made of an order that was waiting: it has a problem, or is left out.
 	ShopOrderDecided(ctx context.Context, arg ShopOrderDecidedParams) (int64, error)
-	// Whatever has come meanwhile: a cancellation is dealt with next, now that there is something to cancel.
+	// those that have failed do not keep the others waiting
+	// In the transaction that makes the sales order. Whatever has changed at the shop meanwhile is reviewed next; if it was
+	// cancelled there, or left out here, there is to be no sales order.
 	ShopOrderImported(ctx context.Context, arg ShopOrderImportedParams) (int64, error)
 	// As it was when it was looked at: a cancellation can arrive with an older time than what is known.
 	ShopOrderReviewed(ctx context.Context, arg ShopOrderReviewedParams) error
 	// It is tried again after 2, 4, 8 minutes and so on, six hours at most.
 	ShopOrderTrouble(ctx context.Context, arg ShopOrderTroubleParams) error
+	// Orders about which the shop has failed or refused something.
+	ShopOrderTroubles(ctx context.Context, arg ShopOrderTroublesParams) ([]ShopOrderTroublesRow, error)
 	// The shop has taken what it was told, or somebody says that it knows.
 	ShopOrderWorked(ctx context.Context, arg ShopOrderWorkedParams) (string, error)
 	ShopOrdersToImport(ctx context.Context, arg ShopOrdersToImportParams) ([]int64, error)
 	ShopOrdersToReview(ctx context.Context, arg ShopOrdersToReviewParams) ([]MarketplaceOrder, error)
 	// Those with a delivery on its way, or arrived, that the shop does not know of.
 	ShopOrdersToShip(ctx context.Context, arg ShopOrdersToShipParams) ([]int64, error)
-	// New ones, once an hour.
+	// New ones, once an hour, and notices that could not be read.
 	ShopProblemsToTell(ctx context.Context, arg ShopProblemsToTellParams) (ShopProblemsToTellRow, error)
 	ShopProblemsTold(ctx context.Context, arg ShopProblemsToldParams) error
 	// pause is how long to leave the shop alone at least, in seconds; each failure in a row doubles it, up to an hour.
@@ -1143,9 +1155,12 @@ type Querier interface {
 	// have changed it there. On hand in the mapped warehouse are the goods that no confirmed delivery has taken yet. Of these go:
 	// what is on hold; what sales orders still wait for, with or without a draft of a delivery, those of shops also as drafts;
 	// what waits in any shop that sells from this warehouse; and what is kept back.
-	// What the shop could sell without our having it comes first.
+	// What the shop could sell without our having it comes first, but what has failed after all others.
 	ShopStock(ctx context.Context, arg ShopStockParams) ([]ShopStockRow, error)
 	ShopStockTroubles(ctx context.Context, arg ShopStockTroublesParams) ([]ShopStockTroublesRow, error)
+	// Other connections of the company that have taken orders over, or are the first to do so. If they lead to the same shop, its
+	// orders would come twice. Of two that have taken some over, the first goes on.
+	ShopsBefore(ctx context.Context, arg ShopsBeforeParams) ([]int64, error)
 	ShopsToTidy(ctx context.Context) ([]ShopsToTidyRow, error)
 	// Those that work and are not left alone, whoever has waited longest first.
 	ShopsToWorkFor(ctx context.Context) ([]ShopsToWorkForRow, error)

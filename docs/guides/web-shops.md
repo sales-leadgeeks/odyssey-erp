@@ -45,13 +45,17 @@ orders.
   lines at the price after it. If total or tax would differ, the page says by how much. Tips and duties have no line here, so
   such orders are entered by hand.
 - **Prices that include VAT:** a sales order works out the tax from the price without it, and about one price in ten that
-  includes 11% cannot be written that way, Rp50,000 for example, which would come to 49,999.99. Set *Difference that is
-  accepted* to 0.01 for each line that orders usually have, such as 0.05, or these orders stop. It is 0 until somebody says
-  otherwise.
+  includes 11% cannot be written that way, Rp50,000 for example, which would come to 49,999.99. Of 20,000 made-up orders
+  with one to four lines, VAT included, 43% would stop at a *Difference that is accepted* of 0, and none at 0.05. It is 0
+  until the company says otherwise, because it is the company's books that differ by it; the page of the setting says the same.
 - **Shipping** needs a product of its own, chosen by SKU. It is a product like others: to be delivered and invoiced it needs
   stock in the warehouse, on paper. Until it is delivered the sales order stays open.
-- **Left out by themselves:** test orders, orders that the shop has shipped already, and those of which nothing is left. One
-  that the shop has shipped in part asks somebody.
+- **Left out by themselves:** test orders, orders that the shop has shipped already, and those of which nothing is left, until
+  something is put on them again. One that the shop has shipped in part asks somebody.
+- **All or nothing:** the sales order and the note that it belongs to the order of the shop are one transaction. If the worker
+  stops in between, or the order is cancelled or left out just then, there is no sales order.
+- **One connection for each shop:** if another connection of the company has taken over orders of the same address, or was
+  switched on first, this one takes over none, and says so. They would come twice. A new token goes into the old connection.
 
 Afterwards:
 
@@ -59,6 +63,7 @@ Afterwards:
   says why not.
 - **Changed at the shop,** or money given back: the page says what is different from the sales order. Nothing is changed,
   credited or paid by itself. *Dealt with* closes it, for the state that was on the page; what changes later comes up again.
+  If it is changed back at the shop, that closes it, too.
 - Cancelling a sales order here does nothing at the shop.
 
 People with `sales.order.create` are told of orders that need somebody, once an hour at most.
@@ -95,10 +100,19 @@ not written off, count as available, too. Keep back a few pieces of what sells f
 
 ## When the shop does not answer
 
-After a failure a shop is left alone for 2, 4, 8 minutes and so on, an hour at most, or as long as it asks for. The page of the
-connection says since when, why, and when it goes on; *Try now* ends the pause. Other shops do not wait for it. A single order,
-shipment or product that the shop refuses is tried again by itself with growing pauses, and the others go on. A connection that
-is disabled or does not work is not asked at all.
+A single order, shipment or product about which the shop fails, which it refuses, or about which it says something that makes no
+sense, is tried again by itself after 2, 4, 8 minutes and so on, six hours at most, and the others go on. The page of the
+connection lists them, with what the shop has said.
+
+After a failure the shop is asked once whether it works at all. If it does not, does not let us in, asks to be left alone, or
+fails about three different things in a row, it is left alone for 2, 4, 8 minutes and so on, an hour at most, or as long as it
+asks for. The page of the connection says since when, why, about what it failed last, and when it goes on; *Try now* ends the
+pause. After that, what has never failed comes first. Other shops do not wait for it. A connection that is disabled or does not
+work is not asked at all.
+
+A notice that cannot be read is refused, and what it was about is missing here. The page of the orders lists such notices with
+the reason and the number of the order, and people with `sales.order.create` are told. Enter the order by hand and say *Dealt
+with*. If the shop sends it again and it can be read then, the row goes away by itself.
 
 A notice that got lost is not found by itself: the shop repeats those that were not answered for some time, but if one never
 comes, its order is not here. Compare the number of orders now and then.
@@ -107,7 +121,8 @@ comes, its order is not here. Compare the number of orders now and then.
 
 Names, addresses, phone numbers and notes of those who have ordered are removed 90 days after the last change of an order at the
 shop or of its sales order, and after a year from orders that nobody has decided about. The notices themselves are emptied 30
-days after they were handled. What was sold, for how much, and the number of the customer at the shop stay.
+days after they came, whether or not they could be read; news that a worker could not handle keep theirs, so that they can be
+tried again, for a year at most. What was sold, for how much, and the number of the customer at the shop stay.
 
 ## After an upgrade
 

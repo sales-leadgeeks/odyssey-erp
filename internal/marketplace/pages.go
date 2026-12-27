@@ -47,12 +47,13 @@ func NewPages(pool *pgxpool.Pool, templates *view.Engine, csrf *shared.CSRFManag
 func (p *Pages) MountRoutes(r chi.Router) {
 	r.With(p.rbac.RequireAny(shared.PermSalesOrderView)).Get("/", p.list)
 	create, edit := r.With(p.rbac.RequireAll(shared.PermSalesOrderCreate)), r.With(p.rbac.RequireAll(shared.PermSalesOrderEdit))
-	create.Post("/again", p.press("Dicoba lagi dalam beberapa menit / They are tried again within some minutes", "again", p.tryAll))
-	create.Post("/{id}/again", p.press("Dicoba lagi dalam beberapa menit / It is tried again within some minutes", "again", p.try))
-	create.Post("/{id}/leave", p.press("Ditinggalkan / Left out", "leave", p.leave))
-	edit.Post("/{id}/settle", p.press("Dicatat / Noted", "settle", p.settle))
-	edit.Post("/{id}/ship", p.press("Toko diberi tahu lagi dalam beberapa menit / The shop is told again within some minutes", "ship", p.ship))
-	edit.Post("/{id}/shipped", p.press("Dicatat / Noted", "shipped", p.shipped))
+	create.Post("/again", p.press("Dicoba lagi dalam beberapa menit / They are tried again within some minutes", "again", "marketplace_order", p.tryAll))
+	create.Post("/{id}/again", p.press("Dicoba lagi dalam beberapa menit / It is tried again within some minutes", "again", "marketplace_order", p.try))
+	create.Post("/{id}/leave", p.press("Ditinggalkan / Left out", "leave", "marketplace_order", p.leave))
+	create.Post("/notices/{id}/done", p.press("Dicatat / Noted", "done", "connector_notice", p.noticeDone))
+	edit.Post("/{id}/settle", p.press("Dicatat / Noted", "settle", "marketplace_order", p.settle))
+	edit.Post("/{id}/ship", p.press("Toko diberi tahu lagi dalam beberapa menit / The shop is told again within some minutes", "ship", "marketplace_order", p.ship))
+	edit.Post("/{id}/shipped", p.press("Dicatat / Noted", "shipped", "marketplace_order", p.shipped))
 }
 
 // OrderRow is an order in the list.
@@ -129,6 +130,13 @@ func (p *Pages) list(w http.ResponseWriter, r *http.Request) {
 		p.fail(w, r, err)
 		return
 	}
+	var refused []sqlc.RefusedNoticesRow
+	if page == 1 && search == "" && (state == "" || state == Problem) {
+		if refused, err = p.queries.RefusedNotices(r.Context(), sqlc.RefusedNoticesParams{CompanyID: who.CompanyID, ConnectionID: shop}); err != nil {
+			p.fail(w, r, err)
+			return
+		}
+	}
 	states := []Count{{State: Problem}, {State: Waiting}, {State: Imported}, {State: Cancelled}, {State: Skipped}}
 	type named struct {
 		ID   int64
@@ -163,7 +171,7 @@ func (p *Pages) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := p.templates.Render(w, "pages/sales/shop_orders.html", view.TemplateData{Title: "Pesanan toko / Orders of shops", CSRFToken: token, Flash: sess.PopFlash(), CurrentPath: ordersPath, Data: map[string]any{
-		"Orders": list, "States": states, "State": state, "Search": search, "Shops": shops, "Shop": shop, "Filter": filter.Encode(), "Newer": page - 1, "Older": page + 1, "More": more,
+		"Refused": refused, "Orders": list, "States": states, "State": state, "Search": search, "Shops": shops, "Shop": shop, "Filter": filter.Encode(), "Newer": page - 1, "Older": page + 1, "More": more,
 		"Creates": may(shared.PermSalesOrderCreate), "Edits": may(shared.PermSalesOrderEdit), "SeesDetail": may(shared.PermOrgView) || may(shared.PermOrgEdit)}}); err != nil {
 		p.logger.ErrorContext(r.Context(), "render orders of shops", slog.Any("error", err))
 	}
@@ -176,7 +184,7 @@ func (p *Pages) fail(w http.ResponseWriter, r *http.Request, err error) {
 
 // press does something to an order and notes who did it. do returns the name of the order, or pgx.ErrNoRows if there is
 // nothing to do any more.
-func (p *Pages) press(message, action string, do func(ctx context.Context, q *sqlc.Queries, companyID, id int64, form url.Values) (string, error)) http.HandlerFunc {
+func (p *Pages) press(message, action, entity string, do func(ctx context.Context, q *sqlc.Queries, companyID, id int64, form url.Values) (string, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		who, _ := shared.IdentityFromContext(r.Context())
 		id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
@@ -188,7 +196,7 @@ func (p *Pages) press(message, action string, do func(ctx context.Context, q *sq
 			if err != nil {
 				return err
 			}
-			return shared.RecordAudit(r.Context(), tx, shared.AuditLog{CompanyID: who.CompanyID, ActorID: who.UserID, Action: action, Entity: "marketplace_order", EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"order": name}})
+			return shared.RecordAudit(r.Context(), tx, shared.AuditLog{CompanyID: who.CompanyID, ActorID: who.UserID, Action: action, Entity: entity, EntityID: strconv.FormatInt(id, 10), Meta: map[string]any{"order": name}})
 		})
 		flash := shared.FlashMessage{Kind: "success", Message: message}
 		if err != nil {
@@ -212,6 +220,11 @@ func (p *Pages) tryAll(ctx context.Context, q *sqlc.Queries, companyID, _ int64,
 		err = pgx.ErrNoRows
 	}
 	return fmt.Sprintf("%d", tried), err
+}
+
+// noticeDone notes that somebody has entered by hand what a notice was about that could not be read.
+func (p *Pages) noticeDone(ctx context.Context, q *sqlc.Queries, companyID, id int64, _ url.Values) (string, error) {
+	return q.RefusedNoticeDone(ctx, sqlc.RefusedNoticeDoneParams{ID: id, CompanyID: companyID})
 }
 
 func (p *Pages) try(ctx context.Context, q *sqlc.Queries, companyID, id int64, _ url.Values) (string, error) {

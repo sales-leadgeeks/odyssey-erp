@@ -14,6 +14,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // What keeps an order from becoming a sales order until somebody does something. Each comes as a *Trouble, with a text
@@ -97,11 +98,15 @@ type Terms struct {
 type Taken struct {
 	SalesOrderID int64
 	Products     map[string]int64 // by the number of the variant
+	Before       bool             // it was there already
 }
+
+// Note writes down what follows from a new sales order, in the transaction that makes it: there is no order without it.
+type Note func(ctx context.Context, db sqlc.DBTX, taken Taken) error
 
 // Import makes a draft of a sales order, once. It never puts something in the place of what it does not know: customer (or
 // the one for guests), products and the warehouse have to be mapped, and total and tax have to be those of the shop.
-func (i *Importer) Import(ctx context.Context, companyID, connectionID int64, order connectors.ShopOrder, terms Terms) (Taken, error) {
+func (i *Importer) Import(ctx context.Context, companyID, connectionID int64, order connectors.ShopOrder, terms Terms, note Note) (Taken, error) {
 	taken := Taken{Products: map[string]int64{}}
 	mapped := func(kind, remoteID string) (id int64, found bool, err error) {
 		id, err = i.records.Mapped(ctx, companyID, connectionID, kind, remoteID)
@@ -119,6 +124,7 @@ func (i *Importer) Import(ctx context.Context, companyID, connectionID int64, or
 	var err error
 	var found bool
 	if taken.SalesOrderID, found, err = mapped("order", order.ID); err != nil || found {
+		taken.Before = found
 		return taken, err
 	}
 
@@ -230,12 +236,20 @@ func (i *Importer) Import(ctx context.Context, companyID, connectionID int64, or
 		return taken, err
 	}
 
-	made, err := i.sales.CreateWithMapping(ctx, req, i.systemUserID, orders.ExternalOrderMapping{ConnectionID: connectionID, RemoteEntityType: "order", RemoteEntityID: order.ID})
+	mapping := orders.ExternalOrderMapping{ConnectionID: connectionID, RemoteEntityType: "order", RemoteEntityID: order.ID}
+	if note != nil {
+		mapping.Note = func(ctx context.Context, db sqlc.DBTX, id int64) error {
+			taken.SalesOrderID = id
+			return note(ctx, db, taken)
+		}
+	}
+	made, err := i.sales.CreateWithMapping(ctx, req, i.systemUserID, mapping)
 	if refused := (*pgconn.PgError)(nil); errors.As(err, &refused) && refused.Code == "23505" && refused.ConstraintName == orders.MarketplaceRemoteMappingConstraint {
 		// Somebody else was faster.
 		if taken.SalesOrderID, found, err = mapped("order", order.ID); err == nil && !found {
 			err = fmt.Errorf("marketplace: order %s was taken over, and is not", order.ID)
 		}
+		taken.Before = true
 		return taken, err
 	}
 	var invalid *shared.ValidationError

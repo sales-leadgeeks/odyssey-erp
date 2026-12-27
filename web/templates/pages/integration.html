@@ -76,7 +76,7 @@
                     <div class="form-grid mt-4">
                         <label class="form-group"><span class="form-label">Untuk pesanan sejak / For orders since</span><input class="form-input" type="date" name="import_from" value="{{ .ImportFrom }}"><span class="text-muted">Yang lebih lama menunggu, dan tetap dapat diambil satu per satu / Older ones wait, and can still be taken over one by one</span></label>
                         <label class="form-group"><span class="form-label">Produk untuk ongkos kirim (SKU) / Product for the cost of shipping (SKU)</span><input class="form-input" name="shipping_sku" maxlength="100" value="{{ .ShippingSKU }}"></label>
-                        <label class="form-group"><span class="form-label">Selisih yang diterima / Difference that is accepted</span><input class="form-input" name="tolerance" inputmode="decimal" maxlength="12" value="{{ .Tolerance }}"><span class="text-muted">Antara total atau pajak di sini dan di toko; 0: harus sama / Between the total or the tax here and at the shop; 0: they have to be the same</span></label>
+                        <label class="form-group"><span class="form-label">Selisih yang diterima / Difference that is accepted</span><input class="form-input" name="tolerance" inputmode="decimal" maxlength="12" value="{{ .Tolerance }}"><span class="text-muted">Antara total atau pajak di sini dan di toko; 0: harus sama. Bila harga sudah termasuk PPN, pada 0 kira-kira empat dari sepuluh pesanan berhenti karena pembulatan 0,01 sampai 0,05; dengan 0,05 hampir semuanya diambil / Between the total or the tax here and at the shop; 0: they have to be the same. If prices include VAT, about four orders in ten stop at 0, as they are rounded by 0.01 to 0.05; with 0.05 nearly all are taken over</span></label>
                     </div>
                     <div class="mt-4"><label class="check"><input class="check__input" type="checkbox" name="send_shipments"{{ if .SendShipments }} checked{{ end }}> <span>Beri tahu toko apa yang sudah dikirim, dengan nomor resinya / Tell the shop what was shipped, with its tracking number</span></label></div>
                     <div class="mt-4"><label class="check"><input class="check__input" type="checkbox" name="tell_customers"{{ if .TellCustomers }} checked{{ end }}> <span>Toko lalu mengirim email kepada pelanggannya / The shop then sends an email to its customer</span></label></div>
@@ -88,6 +88,10 @@
                     {{ if $may }}<button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>{{ end }}
                 </fieldset>
             {{ if $may }}</form>{{ end }}
+            {{ if .Orders }}<div class="table-wrap mt-6"><table class="table" aria-label="Pesanan yang gagal di toko / Orders that fail at the shop">
+                <thead><tr><th scope="col">Pesanan yang gagal di toko / Orders that fail at the shop</th><th scope="col">Kata toko / The shop says</th><th scope="col">Dicoba lagi / Tried again</th></tr></thead>
+                <tbody>{{ range .Orders }}<tr><td>{{ if $.Data.SeesOrders }}<a class="link" href="/sales/shop-orders?q={{ .Name }}" data-verbatim>{{ .Name }}</a>{{ else }}<span data-verbatim>{{ .Name }}</span>{{ end }}</td><td data-verbatim>{{ .Trouble }}</td><td>{{ formatDateTime .NextAttemptAt.Time }}</td></tr>{{ end }}</tbody>
+            </table></div>{{ end }}
             {{ if .Stock }}<div class="table-wrap mt-6"><table class="table" aria-label="Stok yang ditolak toko / Stock that the shop refuses">
                 <thead><tr><th scope="col">Stok yang ditolak toko / Stock that the shop refuses</th><th scope="col">Kata toko / The shop says</th><th scope="col">Dicoba lagi / Tried again</th></tr></thead>
                 <tbody>{{ range .Stock }}<tr><td data-verbatim>{{ .Sku }} {{ .Name }}</td><td data-verbatim>{{ .Trouble }}</td><td>{{ formatDateTime .NextAttemptAt.Time }}</td></tr>{{ end }}</tbody>

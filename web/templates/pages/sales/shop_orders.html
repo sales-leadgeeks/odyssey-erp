@@ -25,6 +25,18 @@
             </form>
             {{ if and $d.Creates (eq $d.State "PROBLEM") $d.Orders }}<form method="post" action="/sales/shop-orders/again" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $d.Filter }}"><button type="submit" class="btn btn--secondary">Coba lagi semua yang belum diambil / Try all again that were not taken over</button></form>{{ end }}
         </section>
+        {{ if $d.Refused }}<section class="card mb-6" aria-labelledby="refused">
+            <h2 class="card__title" id="refused">Kabar yang tidak dapat dibaca / News that could not be read</h2>
+            <p class="text-muted">Pesanan ini, atau perubahannya, tidak ada di bawah. Lihat di toko dan masukkan sendiri. Toko mungkin mengirimnya lagi; bila lalu dapat dibaca, baris ini hilang. / These orders, or what has changed about them, are not below. Look at the shop, and enter them by hand. The shop may send them again; if they can be read then, the row goes away.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="refused">
+                <thead><tr><th scope="col">Pesanan / Order</th><th scope="col" class="table__wide">Sebab / Reason</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $d.Refused }}<tr>
+                    <td>{{ if .OrderName }}<strong data-verbatim>{{ .OrderName }}</strong>{{ else }}—{{ end }}<div class="text-muted" data-verbatim>{{ .ConnectionName }}</div><div class="text-muted">{{ formatDateTime .CreatedAt.Time }}</div></td>
+                    <td data-verbatim>{{ .Problem }}</td>
+                    <td>{{ if $d.Creates }}<form method="post" action="/sales/shop-orders/notices/{{ .ID }}/done" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $d.Filter }}"><button type="submit" class="btn btn--secondary btn--sm">Sudah diurus / Dealt with</button></form>{{ end }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>{{ end }}
         <section class="card">
             <div class="table-wrap"><table class="table" aria-label="Pesanan toko / Orders of shops">
                 <thead><tr><th scope="col">Pesanan / Order</th><th scope="col" class="table__wide">Keadaan / State</th><th scope="col">Pesanan penjualan / Sales order</th><th scope="col" class="numeric-right">Total</th></tr></thead>

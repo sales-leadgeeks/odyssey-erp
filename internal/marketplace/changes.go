@@ -129,6 +129,8 @@ func (r *run) reviewOne(ctx context.Context, row sqlc.MarketplaceOrder) error {
 		}
 	case row.State == Cancelled: // the money goes back after an order was cancelled, and there is nothing to do about it here
 		settle(Cancelled)
+	case len(changes) == 0 && row.State == Problem && !now.Cancelled: // it was changed back
+		settle(Imported)
 	case len(changes) > 0:
 		problem(say("Pesanan ini berubah di toko; sesuaikan pesanan penjualannya", "This order has changed at the shop; adjust its sales order"))
 	}

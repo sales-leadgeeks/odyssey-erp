@@ -8,6 +8,22 @@ INSERT INTO marketplace_settings (connection_id, company_id)
 SELECT c.id, c.company_id FROM connector_connections c WHERE c.id = @connection_id AND c.company_id = @company_id
 ON CONFLICT (connection_id) DO NOTHING;
 
+-- name: OpenAllShopSettings :exec
+-- Also those of shops of which nothing has arrived yet that can be read: somebody has to be told that.
+INSERT INTO marketplace_settings (connection_id, company_id)
+SELECT c.id, c.company_id FROM connector_connections c WHERE c.type = 'marketplace' AND NOT EXISTS (SELECT 1 FROM marketplace_settings s WHERE s.connection_id = c.id)
+ON CONFLICT (connection_id) DO NOTHING;
+
+-- name: ShopsBefore :many
+-- Other connections of the company that have taken orders over, or are the first to do so. If they lead to the same shop, its
+-- orders would come twice. Of two that have taken some over, the first goes on.
+SELECT o.connection_id FROM marketplace_settings o JOIN marketplace_settings mine ON mine.connection_id = @connection_id AND mine.company_id = o.company_id
+CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM marketplace_orders t WHERE t.connection_id = o.connection_id AND t.sales_order_id IS NOT NULL) AS theirs,
+	EXISTS (SELECT 1 FROM marketplace_orders t WHERE t.connection_id = mine.connection_id AND t.sales_order_id IS NOT NULL) AS ours) taken
+WHERE o.company_id = @company_id AND o.connection_id <> mine.connection_id
+	AND (taken.theirs AND NOT taken.ours OR (taken.theirs = taken.ours) AND (taken.theirs OR o.import_orders) AND o.connection_id < mine.connection_id)
+ORDER BY taken.theirs DESC, o.connection_id;
+
 -- name: LockShopSettings :one
 SELECT * FROM marketplace_settings WHERE connection_id = @connection_id AND company_id = @company_id FOR UPDATE;
 
@@ -61,13 +77,14 @@ SELECT * FROM marketplace_orders WHERE id = @id AND company_id = @company_id;
 SELECT o.id FROM marketplace_orders o JOIN marketplace_settings s ON s.connection_id = o.connection_id AND s.company_id = o.company_id
 WHERE o.connection_id = @connection_id AND o.company_id = @company_id AND s.import_orders AND o.state = 'WAITING' AND o.sales_order_id IS NULL AND o.next_attempt_at <= NOW()
 	AND (o.wanted OR o.ordered_at >= s.import_from)
-ORDER BY o.ordered_at, o.id LIMIT 200;
+ORDER BY o.failures, o.ordered_at, o.id LIMIT 200; -- those that have failed do not keep the others waiting
 
 -- name: ShopOrderImported :execrows
--- Whatever has come meanwhile: a cancellation is dealt with next, now that there is something to cancel.
-UPDATE marketplace_orders SET state = 'IMPORTED', sales_order_id = @sales_order_id::bigint, settled = @settled, reviewed_at = CASE WHEN cancelled_at IS NULL THEN @seen::timestamptz END,
+-- In the transaction that makes the sales order. Whatever has changed at the shop meanwhile is reviewed next; if it was
+-- cancelled there, or left out here, there is to be no sales order.
+UPDATE marketplace_orders SET state = 'IMPORTED', sales_order_id = @sales_order_id::bigint, settled = @settled, reviewed_at = sqlc.narg(seen)::timestamptz,
 	problem = '', failures = 0, trouble = '', next_attempt_at = NOW(), updated_at = NOW()
-WHERE id = @id AND company_id = @company_id AND sales_order_id IS NULL;
+WHERE id = @id AND company_id = @company_id AND state = 'WAITING' AND sales_order_id IS NULL AND cancelled_at IS NULL;
 
 -- name: ShopOrderDecided :execrows
 -- Nothing was made of an order that was waiting: it has a problem, or is left out.
@@ -81,8 +98,8 @@ WHERE id = @id AND company_id = @company_id;
 
 -- name: ShopOrdersToReview :many
 SELECT * FROM marketplace_orders
-WHERE connection_id = @connection_id AND company_id = @company_id AND sales_order_id IS NOT NULL AND reviewed_at IS DISTINCT FROM remote_updated_at
-ORDER BY id LIMIT 200;
+WHERE connection_id = @connection_id AND company_id = @company_id AND sales_order_id IS NOT NULL AND reviewed_at IS DISTINCT FROM remote_updated_at AND next_attempt_at <= NOW()
+ORDER BY failures, id LIMIT 200;
 
 -- name: ShopOrderReviewed :exec
 -- As it was when it was looked at: a cancellation can arrive with an older time than what is known.
@@ -100,7 +117,7 @@ SELECT o.id FROM marketplace_orders o
 WHERE o.connection_id = @connection_id AND o.company_id = @company_id AND o.sales_order_id IS NOT NULL AND o.cancelled_at IS NULL AND o.next_attempt_at <= NOW()
 	AND EXISTS (SELECT 1 FROM delivery_orders d WHERE d.sales_order_id = o.sales_order_id AND d.company_id = o.company_id AND d.status IN ('IN_TRANSIT', 'DELIVERED')
 		AND NOT EXISTS (SELECT 1 FROM marketplace_shipments t WHERE t.order_id = o.id AND t.delivery_order_id = d.id))
-ORDER BY o.next_attempt_at, o.id LIMIT 200;
+ORDER BY o.failures, o.next_attempt_at, o.id LIMIT 200;
 
 -- name: ShippedHere :many
 -- Everything of a sales order that is on its way or has arrived, the first delivery first.
@@ -178,8 +195,8 @@ SELECT offered.product_id, offered.variant_id, offered.sku, offered.quantity, CA
 FROM offered LEFT JOIN marketplace_stock s ON s.connection_id = @connection_id AND s.company_id = @company_id AND s.product_id = offered.product_id
 WHERE (s.quantity IS DISTINCT FROM offered.quantity OR s.location_id <> @location_id::text OR s.variant_id <> offered.variant_id OR s.sent_at < NOW() - INTERVAL '1 day')
 	AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= NOW())
--- What the shop could sell without our having it comes first.
-ORDER BY COALESCE(s.quantity, 0) <= offered.quantity, s.quantity IS NOT DISTINCT FROM offered.quantity, s.sent_at NULLS FIRST, offered.product_id
+-- What the shop could sell without our having it comes first, but what has failed after all others.
+ORDER BY COALESCE(s.failures, 0), COALESCE(s.quantity, 0) <= offered.quantity, s.quantity IS NOT DISTINCT FROM offered.quantity, s.sent_at NULLS FIRST, offered.product_id
 LIMIT 100;
 
 -- name: ShopKnowsStock :exec
@@ -198,6 +215,23 @@ SELECT s.product_id, p.sku, p.name, s.trouble, s.next_attempt_at FROM marketplac
 WHERE s.connection_id = @connection_id AND s.company_id = @company_id AND s.trouble <> ''
 	AND EXISTS (SELECT 1 FROM connector_object_mappings m WHERE m.connection_id = s.connection_id AND m.company_id = s.company_id AND m.remote_entity_type = 'product' AND m.local_entity_id = s.product_id)
 ORDER BY p.sku LIMIT 50;
+
+-- name: ShopOrderTroubles :many
+-- Orders about which the shop has failed or refused something.
+SELECT o.id, o.name, o.trouble, o.next_attempt_at FROM marketplace_orders o WHERE o.connection_id = @connection_id AND o.company_id = @company_id AND o.trouble <> '' ORDER BY o.failures DESC, o.id LIMIT 50;
+
+-- name: RefusedNotices :many
+-- Notices of shops that could not be read, so that an order or a change of it is missing. The name of the order is in them, if anything is.
+SELECT e.id, c.name AS connection_name, e.created_at, e.problem, COALESCE(e.raw_payload->>'name', e.raw_payload->>'order_id', e.raw_payload->>'id', '')::text AS order_name
+FROM connector_inbox_events e JOIN connector_connections c ON c.id = e.connection_id AND c.company_id = e.company_id
+WHERE e.company_id = @company_id AND c.type = 'marketplace' AND NOT e.processed AND e.problem <> '' AND (@connection_id::bigint = 0 OR e.connection_id = @connection_id)
+ORDER BY e.id DESC LIMIT 50;
+
+-- name: RefusedNoticeDone :one
+-- Somebody has entered by hand what it was about. If the shop sends it again it is not looked at any more.
+UPDATE connector_inbox_events e SET processed = TRUE, processed_at = NOW() FROM connector_connections c
+WHERE e.id = @id AND e.company_id = @company_id AND c.id = e.connection_id AND c.company_id = e.company_id AND c.type = 'marketplace' AND NOT e.processed AND e.problem <> ''
+RETURNING COALESCE(e.raw_payload->>'name', e.raw_payload->>'id', e.provider_event_id)::text;
 
 -- name: ShopOrderCounts :many
 SELECT o.connection_id, c.name AS connection_name, o.state, COUNT(*) AS orders FROM marketplace_orders o JOIN connector_connections c ON c.id = o.connection_id AND c.company_id = o.company_id
@@ -241,9 +275,13 @@ UPDATE marketplace_orders SET state = CASE WHEN cancelled_at IS NULL THEN 'IMPOR
 WHERE id = @id AND company_id = @company_id AND sales_order_id IS NOT NULL AND state = 'PROBLEM' AND remote_updated_at = @seen AND (cancelled_at IS NOT NULL) = @cancelled::boolean RETURNING name;
 
 -- name: ShopProblemsToTell :one
--- New ones, once an hour.
-SELECT c.name, COUNT(*) AS orders, MAX(o.updated_at)::timestamptz AS latest FROM marketplace_orders o JOIN connector_connections c ON c.id = o.connection_id AND c.company_id = o.company_id JOIN marketplace_settings s ON s.connection_id = o.connection_id AND s.company_id = o.company_id
-WHERE o.connection_id = @connection_id AND o.company_id = @company_id AND o.state = 'PROBLEM' AND (s.told_at IS NULL OR o.updated_at > s.told_at AND s.told_at < NOW() - INTERVAL '1 hour')
+-- New ones, once an hour, and notices that could not be read.
+SELECT c.name, COUNT(*) AS orders, MAX(p.at)::timestamptz AS latest FROM (
+	SELECT o.updated_at AS at FROM marketplace_orders o WHERE o.connection_id = @connection_id AND o.company_id = @company_id AND o.state = 'PROBLEM'
+	UNION ALL
+	SELECT e.created_at FROM connector_inbox_events e WHERE e.connection_id = @connection_id AND e.company_id = @company_id AND NOT e.processed AND e.problem <> ''
+) p JOIN connector_connections c ON c.id = @connection_id AND c.company_id = @company_id JOIN marketplace_settings s ON s.connection_id = c.id AND s.company_id = c.company_id
+WHERE s.told_at IS NULL OR p.at > s.told_at AND s.told_at < NOW() - INTERVAL '1 hour'
 GROUP BY c.name;
 
 -- name: PeopleForShopOrders :many
@@ -264,13 +302,14 @@ WHERE o.connection_id = @connection_id AND o.company_id = @company_id AND o.cont
 	AND NOT EXISTS (SELECT 1 FROM sales_orders s WHERE s.id = o.sales_order_id AND s.updated_at >= NOW() - INTERVAL '90 days');
 
 -- name: ForgetShopNotices :exec
--- The order has what they said. News that nobody has handled yet keep theirs.
+-- The order has what they said, and a shop does not repeat for so long what we could not read. Of news that nobody has
+-- handled the only copy that is needed is the one that waits; it goes after a year, as an order about which nobody decides.
 WITH inbox AS (
-	UPDATE connector_inbox_events SET raw_payload = '{}' WHERE connection_id = @connection_id AND company_id = @company_id AND processed AND processed_at < NOW() - INTERVAL '30 days' AND raw_payload <> '{}'
+	UPDATE connector_inbox_events SET raw_payload = '{}' WHERE connection_id = @connection_id AND company_id = @company_id AND created_at < NOW() - INTERVAL '30 days' AND raw_payload <> '{}'
 ), canonical AS (
 	UPDATE connector_canonical_events SET payload = '{}' WHERE connection_id = @connection_id AND company_id = @company_id AND created_at < NOW() - INTERVAL '30 days' AND payload <> '{}'
-		AND NOT EXISTS (SELECT 1 FROM outbox_events e WHERE e.company_id = @company_id AND e.published_at IS NULL AND e.event_type LIKE 'ecommerce.order.%' AND e.aggregate_id = @connection_id)
 ), news AS (
-	UPDATE outbox_events SET payload = '{}' WHERE company_id = @company_id AND aggregate_type = 'ConnectorConnection' AND aggregate_id = @connection_id AND event_type LIKE 'ecommerce.order.%' AND published_at < NOW() - INTERVAL '30 days' AND payload <> '{}'
+	UPDATE outbox_events SET payload = '{}' WHERE company_id = @company_id AND aggregate_type = 'ConnectorConnection' AND aggregate_id = @connection_id AND event_type LIKE 'ecommerce.order.%'
+		AND (published_at < NOW() - INTERVAL '30 days' OR created_at < NOW() - INTERVAL '365 days') AND payload <> '{}'
 )
 UPDATE marketplace_settings s SET tidied_at = NOW() WHERE s.connection_id = @connection_id AND s.company_id = @company_id;

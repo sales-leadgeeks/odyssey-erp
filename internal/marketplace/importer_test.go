@@ -169,7 +169,7 @@ func TestAnOrderOfAShopBecomesOneSalesOrder(t *testing.T) {
 			order, err := read(theirs(tc.change))
 			require.NoError(t, err)
 			made := &sales{err: tc.salesErr}
-			taken, err := NewImporter(made, known, who, actor).Import(context.Background(), ourCompany, ourConnection, order, Terms{})
+			taken, err := NewImporter(made, known, who, actor).Import(context.Background(), ourCompany, ourConnection, order, Terms{}, nil)
 			var trouble *Trouble
 			switch {
 			case tc.want != nil:
@@ -202,7 +202,7 @@ func TestSomebodyElseWasFaster(t *testing.T) {
 	made := &sales{err: violation(orders.MarketplaceRemoteMappingConstraint), then: func() { known.rows["order/9001"] = 777 }}
 	order, err := read(theirs(nil))
 	require.NoError(t, err)
-	taken, err := NewImporter(made, known, users{active: map[int64]bool{systemUser: true}}, systemUser).Import(context.Background(), ourCompany, ourConnection, order, Terms{})
+	taken, err := NewImporter(made, known, users{active: map[int64]bool{systemUser: true}}, systemUser).Import(context.Background(), ourCompany, ourConnection, order, Terms{}, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 777, taken.SalesOrderID)
 }
@@ -221,7 +221,7 @@ func TestWhatTheSalesOrderSays(t *testing.T) {
 			made := &sales{}
 			order, err := read(theirs(tc.change))
 			require.NoError(t, err)
-			taken, err := NewImporter(made, usual(), users{active: map[int64]bool{systemUser: true}}, systemUser).Import(context.Background(), ourCompany, ourConnection, order, Terms{})
+			taken, err := NewImporter(made, usual(), users{active: map[int64]bool{systemUser: true}}, systemUser).Import(context.Background(), ourCompany, ourConnection, order, Terms{}, nil)
 			require.NoError(t, err)
 			require.Equal(t, Taken{SalesOrderID: 501, Products: map[string]int64{"555": 21, "556": 22}}, taken)
 			require.Equal(t, []int64{systemUser}, made.by)
@@ -313,7 +313,7 @@ func TestTheTotalIsThatOfTheShop(t *testing.T) {
 			if tc.tolerance != "" {
 				terms.Tolerance = fx.MustDecimal(tc.tolerance)
 			}
-			_, err = NewImporter(made, usual(), users{active: map[int64]bool{systemUser: true}}, systemUser).Import(context.Background(), ourCompany, ourConnection, order, terms)
+			_, err = NewImporter(made, usual(), users{active: map[int64]bool{systemUser: true}}, systemUser).Import(context.Background(), ourCompany, ourConnection, order, terms, nil)
 			if tc.says != "" {
 				var trouble *Trouble
 				require.ErrorAs(t, err, &trouble)
@@ -355,7 +355,7 @@ func TestShippingIsALineOfItsOwn(t *testing.T) {
 		made := &sales{}
 		order, err := read(payload)
 		require.NoError(t, err)
-		_, err = NewImporter(made, usual(), users{active: map[int64]bool{systemUser: true}}, systemUser).Import(context.Background(), ourCompany, ourConnection, order, terms)
+		_, err = NewImporter(made, usual(), users{active: map[int64]bool{systemUser: true}}, systemUser).Import(context.Background(), ourCompany, ourConnection, order, terms, nil)
 		return made, err
 	}
 	_, err := try(with("20.00", "15.00", "1115.00"), Terms{})

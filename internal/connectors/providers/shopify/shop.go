@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -116,6 +117,23 @@ func (m money) exact() (fx.Decimal, error) {
 	return fx.ParseDecimal(string(m))
 }
 
+var share = regexp.MustCompile(`^-?[0-9]{1,9}(\.[0-9]{1,60})?([eE]-?[0-9]{1,2})?$`)
+
+// rounded reads a rate, which can be the result of a division, to ten decimals.
+func (m money) rounded() (string, error) {
+	if m == "" {
+		return "0", nil
+	}
+	value, ok := new(big.Rat), share.MatchString(string(m))
+	if ok {
+		_, ok = value.SetString(string(m))
+	}
+	if !ok {
+		return "", fmt.Errorf("shopify: %q is no rate", string(m))
+	}
+	return strings.TrimRight(strings.TrimRight(value.FloatString(10), "0"), "."), nil
+}
+
 func sum(amounts []money) (string, error) {
 	var all fx.Decimal
 	for _, amount := range amounts {
@@ -158,10 +176,11 @@ func taxes(lines []taxLine) ([]connectors.ShopTax, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := line.Rate.exact(); err != nil {
+		rate, err := line.Rate.rounded()
+		if err != nil {
 			return nil, err
 		}
-		if rate := string(or(line.Rate, "0")); !amount.IsZero() {
+		if !amount.IsZero() {
 			all = append(all, connectors.ShopTax{Rate: rate, Amount: plain(amount)})
 		}
 	}
@@ -176,7 +195,7 @@ func words(separator string, parts ...string) string {
 // ReadOrder implements connectors.Marketplace.
 func (a *Adapter) ReadOrder(payload []byte) (connectors.ShopOrder, error) {
 	var o order
-	if err := json.Unmarshal(payload, &o); err != nil {
+	if err := json.Unmarshal(connectors.Storable(payload), &o); err != nil {
 		return connectors.ShopOrder{}, fmt.Errorf("shopify: the order cannot be read: %w", err)
 	}
 	return o.read()
@@ -330,7 +349,24 @@ func (a *Adapter) FetchOrder(ctx context.Context, conn *connectors.Connection, o
 	if err := a.about(ctx, conn, "/orders/", orderID, ".json", nil, &answer); err != nil {
 		return connectors.ShopOrder{}, err
 	}
-	return answer.Order.read()
+	order, err := answer.Order.read()
+	if err != nil {
+		return order, fmt.Errorf("%w: %w", connectors.ErrShopUnreadable, err)
+	}
+	return order, nil
+}
+
+// Address implements connectors.Marketplace.
+func (a *Adapter) Address(conn *connectors.Connection) (string, error) {
+	creds, err := a.credentials(conn)
+	if err != nil {
+		return "", err
+	}
+	at, err := url.Parse(strings.TrimSpace(creds.ShopURL))
+	if err != nil {
+		return "", errors.New("shopify: shop_url cannot be read")
+	}
+	return strings.TrimSuffix(strings.ToLower(at.Host), ":443"), nil
 }
 
 // Shipments implements connectors.Marketplace. What is waiting is asked before what was shipped: whatever goes on its way in
@@ -478,20 +514,23 @@ func (a *Adapter) Locations(ctx context.Context, conn *connectors.Connection) ([
 	if err != nil {
 		return nil, err
 	}
-	var answer struct {
-		Locations []struct {
-			ID     int64  `json:"id"`
-			Name   string `json:"name"`
-			Active *bool  `json:"active"`
-		} `json:"locations"`
-	}
-	if err := client.get(ctx, "/locations.json", nil, &answer); err != nil {
-		return nil, err
-	}
 	var places []connectors.ShopLocation
-	for _, place := range answer.Locations {
-		if place.Active == nil || *place.Active {
-			places = append(places, connectors.ShopLocation{ID: text(place.ID), Name: place.Name})
+	next := url.Values{"limit": {"250"}}
+	for pages := 0; next != nil && pages < 40; pages++ {
+		var answer struct {
+			Locations []struct {
+				ID     int64  `json:"id"`
+				Name   string `json:"name"`
+				Active *bool  `json:"active"`
+			} `json:"locations"`
+		}
+		if next, err = client.page(ctx, "/locations.json", next, &answer); err != nil {
+			return nil, err
+		}
+		for _, place := range answer.Locations {
+			if place.Active == nil || *place.Active {
+				places = append(places, connectors.ShopLocation{ID: text(place.ID), Name: place.Name})
+			}
 		}
 	}
 	return places, nil

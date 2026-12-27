@@ -27,6 +27,8 @@ const (
 	shopAtMost = shopFor + 30*time.Second
 	// refusals in a row after which the rest of a part waits for the next run: the shop may refuse all of it.
 	refusals = 3
+	// failures in a row, each about something else, after which the shop is left alone although it says that it works.
+	inARow = 3
 )
 
 // Timeout is how long a run can take: that of a shop that was begun last, and an answer that it waits for.
@@ -35,6 +37,8 @@ const Timeout = runFor + shopAtMost + 15*time.Second
 // Shops opens shops. *connectors.Service is one.
 type Shops interface {
 	Shop(ctx context.Context, companyID, connectionID int64) (*connectors.Shop, error)
+	// SameShop returns the first of these connections that leads to the same shop as another one, or pgx.ErrNoRows.
+	SameShop(ctx context.Context, companyID, connectionID int64, others []int64) (connectors.Connection, error)
 }
 
 // Orders is what is asked of the sales module besides making orders. *orders.Service is one.
@@ -83,7 +87,7 @@ func (r records) Product(ctx context.Context, companyID, productID int64) (Produ
 // Run works for every shop that is due, for several at once and for none longer than for the others. What goes wrong with a
 // shop is stored with it and is no error of the run.
 func (w *Worker) Run(ctx context.Context) error {
-	failures := []error{w.tidy(ctx)}
+	failures := []error{w.queries.OpenAllShopSettings(ctx), w.tidy(ctx)}
 	due, err := w.queries.ShopsToWorkFor(ctx)
 	if err != nil {
 		return errors.Join(append(failures, fmt.Errorf("marketplace: look for shops: %w", err))...)
@@ -120,6 +124,8 @@ type run struct {
 	began               time.Time
 	trouble             string  // for the page of the connection
 	failures            []error // that are not those of the shop
+	works               bool    // the shop, as it has said after a failure
+	failing             int     // things in a row about which it has failed
 }
 
 // down is an error of the shop itself, and not about one record: nothing else is asked of it in this run.
@@ -127,12 +133,40 @@ type down struct{ error }
 
 func (d down) Unwrap() error { return d.error }
 
-// asked sorts the errors of a shop: a refusal is about what was asked, anything else about the shop.
+// broken is an error of the shop when it was asked about one record: it may be the record, or the shop.
+type broken struct{ error }
+
+func (b broken) Unwrap() error { return b.error }
+
+// asked sorts the errors of a shop: a refusal is about what was asked, and so is an answer that makes no sense. If the shop
+// does not let us in, or wants to be left alone, it is about the shop. Of anything else nobody knows yet.
 func asked(err error) error {
-	if err == nil || refusedOnly(err) {
+	var busy connectors.TooBusy
+	switch {
+	case err == nil || refusedOnly(err) || errors.Is(err, connectors.ErrShopUnreadable):
+		return err
+	case errors.Is(err, connectors.ErrShopShut) || errors.As(err, &busy):
+		return down{err}
+	}
+	return broken{err}
+}
+
+// blame finds out whether the shop has failed, or only what it was asked about, which is then to be noted. what is the name
+// of that. It returns an error if nothing else is to be asked.
+func (r *run) blame(ctx context.Context, what string, err error, note func() error) error {
+	if !r.works {
+		if itself := r.shop.Answers(ctx); itself != nil || ctx.Err() != nil {
+			return down{errors.Join(itself, ctx.Err())}
+		}
+		r.works = true
+	}
+	if err := note(); err != nil {
 		return err
 	}
-	return down{err}
+	if r.failing++; r.failing >= inARow {
+		return down{errors.New(say("Toko gagal untuk %d hal berturut-turut, terakhir %s: %s", "The shop has failed about %d things in a row, the last one %s: %s", r.failing, what, err.Error()))}
+	}
+	return nil
 }
 
 func refusedOnly(err error) bool {
@@ -206,8 +240,8 @@ func (r *run) failed(ctx context.Context, orderID int64, text string) error {
 	return r.queries.ShopOrderTrouble(context.WithoutCancel(ctx), sqlc.ShopOrderTroubleParams{Trouble: shared.CleanText(text, 500), ID: orderID, CompanyID: r.company})
 }
 
-// oneByOne does something for each record, until the time is up, the shop is down or it has refused several in a row. An
-// error of ours is noted with the record.
+// oneByOne does something for each record, until the time is up, the shop is down or it has refused several in a row. What
+// has failed is noted with the record, which has a pause of its own then, and the others go on.
 func (r *run) oneByOne(ctx context.Context, ids []int64, share float64, do func(ctx context.Context, id int64) error) error {
 	refused := 0
 	for _, id := range ids {
@@ -216,13 +250,21 @@ func (r *run) oneByOne(ctx context.Context, ids []int64, share float64, do func(
 		}
 		err := safely(func() error { return do(ctx, id) })
 		var shop down
+		var one broken
 		switch {
 		case err == nil:
-			refused = 0
+			refused, r.failing = 0, 0
 		case errors.As(err, &shop):
 			return err
-		case refusedOnly(err):
-			refused++
+		case errors.As(err, &one):
+			row, _, _ := r.order(ctx, id)
+			if err := r.blame(ctx, row.Name, one, func() error { return r.failed(ctx, id, one.Error()) }); err != nil {
+				return err
+			}
+		case refusedOnly(err), errors.Is(err, connectors.ErrShopUnreadable):
+			if r.failing = 0; refusedOnly(err) {
+				refused++
+			}
 			if err := r.failed(ctx, id, err.Error()); err != nil {
 				return err
 			}
