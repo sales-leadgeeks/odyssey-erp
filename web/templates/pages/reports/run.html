@@ -13,8 +13,8 @@
     </header>
     <div class="page-content">
         {{ with $r.Problem }}<div class="alert alert-{{ if eq $r.Status "FAILED" }}error{{ else }}warning{{ end }}" role="status"><span>{{ . }}</span></div>{{ end }}
-        {{ if $r.Closed }}<div class="alert alert-info" role="status"><span>File ini memuat data yang memerlukan izin lain / This file has data that take another permission</span>: <span>{{ .Data.Set.Part.Name }}</span></div>
-        {{ else if $r.Partly }}<div class="alert alert-info" role="status"><span>Tidak termasuk, karena tidak ada izinnya / Left out, for want of the permission</span>: <span>{{ .Data.Set.Part.Name }}</span></div>{{ end }}
+        {{ if $r.Closed }}<div class="alert alert-info" role="status"><span><span>File ini memuat data yang memerlukan izin lain / This file has data that take another permission</span>: <span>{{ .Data.Set.Part.Name }}</span></span></div>
+        {{ else if $r.Partly }}<div class="alert alert-info" role="status"><span><span>Tidak termasuk, karena tidak ada izinnya / Left out, for want of the permission</span>: <span>{{ .Data.Set.Part.Name }}</span></span></div>{{ end }}
         {{ if and $r.FileName (not $r.Kept) (not $r.Closed) }}<div class="alert alert-info" role="status">Filenya sudah tidak disimpan. / Its file is no longer kept.</div>{{ end }}
         {{ if $r.FileName }}<section class="card mb-6"><dl class="data-list">
             <div class="data-list__item"><dt>Periode / Period</dt><dd>{{ formatDate $r.PeriodFrom }} – {{ formatDate $r.PeriodUntil }}</dd></div>
