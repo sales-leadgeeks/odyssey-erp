@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
@@ -84,6 +85,78 @@ func TestGoodsOfASaleAreCostOfSales(t *testing.T) {
 	f.exec(`UPDATE account_mappings SET key='ar.return.cogs' WHERE key='aside.ar.return.cogs'`)
 	c.tell(fmt.Sprintf("/delivery/orders/%d/cancel", delivery), url.Values{"cancellation_reason": {"The customer has changed their mind"}})
 	require.Equal(t, "-80 80 0", books())
+}
+
+// TestAReturnLeavesTheAccountOfItsSale: whatever account a company chooses, or does not, a sale and its return cancel out,
+// and so do a return and its cancellation.
+func TestAReturnLeavesTheAccountOfItsSale(t *testing.T) {
+	f := newTillSuite(t)
+	customer := f.id(`INSERT INTO customers(code,name,company_id,country,created_by) SELECT $1,'Customer',$2,'ID',MAX(id) FROM users RETURNING id`, "K"+f.suffix, f.company)
+	_, c := f.everything("clerk", f.company)
+	account := func(name string) int64 {
+		return f.id(`INSERT INTO accounts(code,name,type) VALUES($1,$1,'EXPENSE') RETURNING id`, name+f.suffix[8:])
+	}
+	cost, other, loss := account("cost"), account("other"), account("loss")
+	for _, key := range []string{"loss", "gain"} {
+		f.exec(`INSERT INTO account_mappings(module,key,account_id,company_id) VALUES('INVENTORY',$1,$2,$3)`, "inventory.adjustment."+key, loss, f.company)
+	}
+	f.exec(`UPDATE account_mappings SET key='aside.'||key WHERE key='ar.return.cogs'`) // the one for all companies
+	t.Cleanup(func() { f.exec(`UPDATE account_mappings SET key='ar.return.cogs' WHERE key='aside.ar.return.cogs'`) })
+	choose := func(account int64) {
+		f.exec(`DELETE FROM account_mappings WHERE key='ar.return.cogs' AND company_id=$1`, f.company)
+		if account > 0 {
+			f.exec(`INSERT INTO account_mappings(module,key,account_id,company_id) VALUES('AR','ar.return.cogs',$1,$2)`, account, f.company)
+		}
+	}
+	books := func() string {
+		return f.text(`SELECT STRING_AGG(TRIM_SCALE(COALESCE((SELECT SUM(l.debit-l.credit) FROM journal_lines l WHERE l.account_id=a.id),0))::text,' ' ORDER BY a.at) FROM UNNEST($1::bigint[]) WITH ORDINALITY a(id,at)`, []int64{cost, other, loss})
+	}
+	sold := func(quantity int) int64 {
+		delivery := f.ordered(c, f.company, customer, f.warehouse, quantity, f.a) // 40 each
+		for _, step := range []string{"ship", "complete"} {
+			c.tell(fmt.Sprintf("/delivery/orders/%d/%s", delivery, step), url.Values{"delivered_at": {time.Now().Format(time.DateOnly)}})
+		}
+		return delivery
+	}
+	returned := func(delivery int64, quantity int) string {
+		t.Helper()
+		line := f.id(`SELECT id FROM delivery_order_lines WHERE delivery_order_id=$1`, delivery)
+		c.tell(fmt.Sprintf("/delivery/orders/%d/returns", delivery), url.Values{"return_date": {time.Now().Format(time.DateOnly)}, "delivery_order_line_id[]": {fmt.Sprint(line)}, "product_id[]": {fmt.Sprint(f.a)}, "quantity[]": {fmt.Sprint(quantity)}, "restock_warehouse_id[]": {fmt.Sprint(f.warehouse)}, "reason": {"broken"}})
+		path := fmt.Sprintf("/delivery/orders/returns/%d", f.id(`SELECT MAX(id) FROM return_delivery_orders WHERE original_delivery_order_id=$1`, delivery))
+		_, said := c.tell(path+"/confirm", nil)
+		require.Equal(t, "CONFIRMED", f.text(`SELECT status::text FROM return_delivery_orders ORDER BY id DESC LIMIT 1`), messages(said))
+		return path
+	}
+
+	// Without an account the return is not refused, and comes out of the loss of stock like its sale.
+	delivery := sold(4)
+	require.Equal(t, "0 0 160", books())
+	returned(delivery, 2)
+	require.Equal(t, "0 0 80", books())
+	// As after an upgrade: sold when nobody had chosen one, returned when somebody has.
+	choose(cost)
+	path := returned(delivery, 2)
+	require.Equal(t, "0 0 0", books())
+	// The return was a mistake: the goods are sold again, where they were.
+	c.tell(path+"/cancel", url.Values{"reason": {"a mistake"}})
+	require.Equal(t, "CANCELLED", f.text(`SELECT status::text FROM return_delivery_orders ORDER BY id DESC LIMIT 1`))
+	require.Equal(t, "0 0 80", books())
+
+	// Another account is chosen between a sale and its return.
+	delivery = sold(1)
+	require.Equal(t, "40 0 80", books())
+	choose(other)
+	returned(delivery, 1)
+	require.Equal(t, "0 0 80", books())
+	sold(1)
+	require.Equal(t, "0 40 80", books())
+
+	// An account that is not active any more counts as none, and the page of the accounts says so.
+	f.exec(`UPDATE accounts SET is_active=FALSE WHERE id=$1`, other)
+	sold(1)
+	require.Equal(t, "0 40 120", books())
+	page := c.do(http.MethodGet, "/accounting/account-mappings?own=1", nil, nil).Body.String()
+	require.Contains(t, page, `id="AR:ar.return.cogs-missing">Akun yang dipilih tidak aktif lagi, jadi dianggap kosong / The chosen account is not active any more, so it counts as empty`)
 }
 
 // TestDeliveriesLeaveTogether: several of them ship in one transaction, or none does. One that never got to its customer is

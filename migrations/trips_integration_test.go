@@ -43,6 +43,9 @@ func TestTripsKeepTheirState(t *testing.T) {
 	empty()
 	withoutFreight(exec)
 	exec(`DELETE FROM load_documents`)
+	exec(`UPDATE planning_rules SET effect='BLOCK'`)
+	exec(`UPDATE products SET volume_cbm=NULL`)
+	exec(`UPDATE loads SET tracking_number='',reason=''`)
 	exec(`DELETE FROM delivery_places`)
 	for _, later := range []string{"000262_order_of_stops", "000261_loads_and_their_documents", "000238_freight_without_readers", "000237_freight_costs", name} {
 		require.NoError(t, run(later+".down.sql"), later)

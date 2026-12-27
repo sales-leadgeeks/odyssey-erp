@@ -74,8 +74,10 @@ them failed or nobody did, are under "Left open by an earlier release" in the li
 (`/distribution/loads?status=DISPATCHED`), which also says that there are some. On its page somebody
 with `distribution.loads.dispatch` says either that the goods got there: then they leave the stock
 now as cost of sales, or go to the own warehouse for which the load was. Or that they never left:
-then the stock stays as it is. Loads that were only planned have to be cancelled and made again from
-documents.
+then the stock stays as it is. Goods of a shipment that belongs to an order move with that order and
+not with the load, because those of a delivery left the books when it was confirmed; the page names
+the order. The shipments end with their load. Loads that were only planned have to be cancelled and
+made again from documents.
 
 The requests in JSON for loads, routes, horizons and rules are gone; nothing in the program used
 them. What was stored about routes and horizons stays in the tables `delivery_routes`,

@@ -10,7 +10,7 @@ import (
 )
 
 // TestLoadsBeforeAndAfter000261: loads of the release before keep what they are, and those that it sent and never finished
-// are told apart. Going back stops while documents are on open loads. Since 000262 there are coordinates, which the release
+// are told apart. Going back stops while there is something that the release before would lose. Since 000262 there are coordinates, which the release
 // before has no place for.
 func TestLoadsBeforeAndAfter000261(t *testing.T) {
 	const name, order = "000261_loads_and_their_documents", "000262_order_of_stops"
@@ -54,9 +54,6 @@ func TestLoadsBeforeAndAfter000261(t *testing.T) {
 		return text(`SELECT v.state||' '||d.state FROM v_load_documents d JOIN v_loads v ON v.id=d.load_id WHERE d.company_id=$1`, company)
 	}
 	require.Equal(t, "IN_TRANSIT IN_TRANSIT", state("IN_TRANSIT"))
-	exec(`SAVEPOINT try`)
-	require.ErrorContains(t, run(name+".down.sql"), "loads carry documents")
-	exec(`ROLLBACK TO SAVEPOINT try`)
 	require.Equal(t, "CANCELLED BACK", state("CANCELLED"))
 	require.Equal(t, "DELIVERED ARRIVED", state("RECEIVED"))
 
@@ -68,6 +65,23 @@ func TestLoadsBeforeAndAfter000261(t *testing.T) {
 	exec(`DELETE FROM delivery_places WHERE company_id=$1`, company)
 	require.NoError(t, run(order+".down.sql"))
 
+	// What the release before has no place for stops the way back, each by itself.
+	unit, kind := id(`INSERT INTO units(code,name) VALUES('LD261','x') RETURNING id`), id(`INSERT INTO categories(code,name,company_id) VALUES('LD261','x',$1) RETURNING id`, company)
+	exec(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id,volume_cbm) VALUES('LD261','x',$1,$2,100,$3,0.5)`, kind, unit, company)
+	exec(`UPDATE planning_rules SET effect='WARN' WHERE company_id=$1`, company)
+	exec(`UPDATE loads SET reason='rain' WHERE company_id=$1 AND load_number='CANCELLED'`, company)
+	for _, lost := range [][2]string{
+		{"what loads carry", `DELETE FROM load_documents WHERE company_id=$1`}, {"rules that only warn", `UPDATE planning_rules SET effect='BLOCK' WHERE company_id=$1`},
+		{"volumes of products", `UPDATE products SET volume_cbm=NULL WHERE company_id=$1`}, {"tracking numbers and reasons", `UPDATE loads SET reason='' WHERE company_id=$1`},
+	} {
+		exec(`SAVEPOINT try`)
+		require.ErrorContains(t, run(name+".down.sql"), lost[0])
+		exec(`ROLLBACK TO SAVEPOINT try`)
+		if lost[0] == "what loads carry" { // as the migration says
+			exec(`UPDATE loads l SET status=v.state,actual_delivery_at=v.arrived_at FROM v_loads v WHERE v.id=l.id AND v.documents>0 AND l.company_id=$1`, company)
+		}
+		exec(lost[1], company)
+	}
 	require.NoError(t, run(name+".down.sql"))
 	require.Equal(t, "DELIVERED", text(`SELECT status FROM loads WHERE company_id=$1 AND load_number='IN_TRANSIT'`, company))
 	require.Equal(t, "READY", text(`SELECT status FROM loads WHERE company_id=$1 AND load_number='READY'`, company))

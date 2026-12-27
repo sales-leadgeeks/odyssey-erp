@@ -117,6 +117,7 @@ func (h *Handler) mappingPage(w http.ResponseWriter, r *http.Request, form mappi
 		Field, Label string
 		Mapped       int64 // what the page was opened with
 		Missing      bool
+		Inactive     bool // the account that was chosen takes no postings any more
 		OneCompany   bool
 		Changed      bool   // by somebody else, since the page was opened
 		ForAll       string // the account for all companies, where the company has chosen none
@@ -146,6 +147,7 @@ func (h *Handler) mappingPage(w http.ResponseWriter, r *http.Request, form mappi
 		}
 		if l.Missing = active[used] == ""; l.Missing {
 			missing++
+			l.Inactive = used != 0
 		}
 		l.OneCompany = owner == 0 && !l.Missing && !slices.ContainsFunc(accounts, func(a mappable) bool { return a.ID == mapped })
 		if id, ok := form.chosen[field]; ok && !l.Changed {

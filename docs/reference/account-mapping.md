@@ -2,7 +2,8 @@
 
 Documents post their journals by themselves, to the accounts chosen here. An
 account that is not chosen refuses the documents that need it; nothing falls back
-to another one.
+to another one, except where the list below says what an empty one means. An
+account that is not active any more counts as empty, and the page says so.
 
 - Choose them under Finance, Account mapping (`/accounting/account-mappings`, not
   in `v0.10-core`). What is chosen there holds for every company, so changing it
@@ -10,8 +11,8 @@ to another one.
 - **For this company only** opens the same list for the active company, for
   whoever has `finance.gl.edit` there. It may choose its own accounts or shared
   ones; what it leaves empty is the account of all companies. If its own account
-  is switched off, its documents are refused: they do not go to the account of
-  the others in silence.
+  is switched off, its documents are refused, or go where the list below says for
+  an empty one: they do not go to the account of the others in silence.
 - Change `grn.grir` or a receivable or payable account when it is empty: what was
   posted before stays where it is, and the invoice that settles it goes to the
   new account.

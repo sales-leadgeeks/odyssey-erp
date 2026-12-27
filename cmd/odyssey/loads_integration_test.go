@@ -679,12 +679,28 @@ func TestALoadThatAnEarlierReleaseSentIsFinished(t *testing.T) {
 	f.agrees()
 	require.NotContains(t, f.fetch("dispatcher", "/distribution/loads"), "sent and never finished")
 
+	// A shipment can belong to a delivery order. Its goods left the books when that was confirmed, and do not leave twice.
+	delivery := f.ordered(f.seller, f.company, f.shop, f.from, 2, f.bolts)
+	twice := old("LOAD-5", "DISPATCHED", nil)
+	_, said := f.seller.tell(fmt.Sprintf("/logistics/shipments/%d/order", f.id(`SELECT MIN(shipment_id) FROM load_items WHERE load_id=$1`, twice)), url.Values{"order": {"DELIVERY " + f.text(`SELECT doc_number FROM delivery_orders WHERE id=$1`, delivery)}})
+	require.Contains(t, messages(said), "The shipment was saved")
+	require.Equal(t, "14@10", f.here(f.from, f.bolts))
+	page := f.people["dispatcher"].do(http.MethodGet, loadAt(twice), nil, nil).Body.String()
+	require.Contains(t, page, f.text(`SELECT doc_number FROM delivery_orders WHERE id=$1`, delivery))
+	require.Equal(t, 2, strings.Count(page, "belum diketahui / not known"), "nobody knows its weight and volume")
+	require.Contains(t, finish(twice, true, ""), "The load is finished")
+	require.Equal(t, "DELIVERED DELIVERED CANCELLED", state(twice))
+	require.Equal(t, "14@10", f.here(f.from, f.bolts))
+	require.Equal(t, "1160 0 40", f.ledger())
+
 	// One that was only planned names no document, so it does not leave.
 	ready := old("LOAD-4", "READY", nil)
 	f.does("loader", ready, "carrier", "carrier_id", fmt.Sprint(f.carrier))
-	_, said := f.people["dispatcher"].tell(loadAt(ready)+"/dispatch", nil)
+	_, said = f.people["dispatcher"].tell(loadAt(ready)+"/dispatch", nil)
 	require.Contains(t, messages(said), "There is nothing on this load yet")
 	require.Contains(t, f.fetch("loader", loadAt(ready)), "These goods have no document")
+	f.does("loader", ready, "cancel", "reason", "made again")
+	require.Equal(t, "CANCELLED CANCELLED CANCELLED", state(ready), "no other page would end its shipments")
 }
 
 // TestLoadsInAnyOrder does random steps with loads, their documents and the stock, several at once, and compares the

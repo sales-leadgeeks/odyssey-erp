@@ -330,15 +330,22 @@ func (s *Loads) Unfinished(ctx context.Context, company int64) (count int, err e
 	return count, err
 }
 
-// OldItem is goods on a load of an earlier release.
+// OldItem is goods on a load of an earlier release. A shipment of it can belong to an order. Then the goods move with that
+// order: those of a delivery left the books when it was confirmed.
 type OldItem struct {
 	ID, ProductID           int64
 	SKU, Product, Quantity  string
 	Shipment, ShipmentState string
+	Kind                    string // of the order: DELIVERY, TRANSFER or PURCHASE
+	OrderID                 int64
+	Order                   string
 }
 
 func oldItems(ctx context.Context, db querier, company, load int64) ([]OldItem, error) {
-	rows, err := db.Query(ctx, `SELECT i.id,i.product_id,p.sku,p.name,TRIM_SCALE(i.quantity)::text,COALESCE(x.shipment_number,''),COALESCE(x.status,'') FROM load_items i JOIN products p ON p.id=i.product_id LEFT JOIN shipments x ON x.id=i.shipment_id WHERE i.company_id=$1 AND i.load_id=$2 ORDER BY i.id`, company, load)
+	rows, err := db.Query(ctx, `SELECT i.id,i.product_id,p.sku,p.name,TRIM_SCALE(i.quantity)::text,COALESCE(x.shipment_number,''),COALESCE(x.status,''),
+			CASE WHEN o.id IS NOT NULL THEN 'DELIVERY' WHEN t.id IS NOT NULL THEN 'TRANSFER' WHEN b.id IS NOT NULL THEN 'PURCHASE' ELSE '' END,COALESCE(o.id,t.id,b.id,0),COALESCE(o.doc_number,t.transfer_number,b.number,'')
+		FROM load_items i JOIN products p ON p.id=i.product_id LEFT JOIN shipments x ON x.id=i.shipment_id LEFT JOIN delivery_orders o ON o.id=x.delivery_order_id LEFT JOIN transfer_orders t ON t.id=x.transfer_order_id LEFT JOIN pos b ON b.id=x.po_id
+		WHERE i.company_id=$1 AND i.load_id=$2 ORDER BY i.id`, company, load)
 	if err != nil {
 		return nil, err
 	}
@@ -812,6 +819,9 @@ func (s *Loads) Cancel(ctx context.Context, by Actor, id int64, seen, reason str
 		if err := s.trips.TakeOff(ctx, tx, by, id); err != nil {
 			return nil, err
 		}
+		if err := s.trips.EndShipments(ctx, tx, by, id, false); err != nil {
+			return nil, err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE load_documents SET active=FALSE WHERE load_id=$1 AND company_id=$2`, id, by.CompanyID); err != nil {
 			return nil, err
 		}
@@ -821,7 +831,8 @@ func (s *Loads) Cancel(ctx context.Context, by Actor, id int64, seen, reason str
 }
 
 // Finish ends a load that an earlier release sent and never finished. That release took the goods out of the stock when the
-// load was delivered, so this does. Goods for an own warehouse go there. If they never left, the stock stays as it is.
+// load was delivered, so this does, but for goods of an order. Those for an own warehouse go there. If they never left, the
+// stock stays as it is.
 func (s *Loads) Finish(ctx context.Context, by Actor, id int64, seen string, arrived bool, reason string) error {
 	if !arrived {
 		var err error
@@ -861,9 +872,14 @@ func (s *Loads) moveOld(ctx context.Context, tx pgx.Tx, by Actor, l *Load) (move
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(destination_warehouse_id,0) FROM loads WHERE id=$1 AND company_id=$2`, l.ID, by.CompanyID).Scan(&to); err != nil {
 		return nil, nil, err
 	}
+	ordered := false
 	for _, item := range items {
 		if item.ShipmentState == "CANCELLED" {
 			continue // these goods stayed
+		}
+		if item.OrderID > 0 {
+			ordered = true
+			continue
 		}
 		goods = append(goods, item.SKU+" × "+item.Quantity)
 		code, quantity := fmt.Sprintf("DIST-LOAD-%d-ITEM-%d", l.ID, item.ID), decimal(item.Quantity)
@@ -873,6 +889,9 @@ func (s *Loads) moveOld(ctx context.Context, tx pgx.Tx, by Actor, l *Load) (move
 				return nil, nil, &documentError{item.Product, err}
 			}
 		}
+	}
+	if len(moved) == 0 && ordered {
+		return nil, nil, nil
 	}
 	if len(moved) == 0 {
 		return nil, nil, shared.NewValidationError("", "Tidak ada barang di muatan ini; pilih bahwa ia tidak pernah berangkat / There are no goods on this load; say that it never left")
