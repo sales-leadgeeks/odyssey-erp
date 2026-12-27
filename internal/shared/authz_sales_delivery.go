@@ -24,6 +24,10 @@ const (
 	PermSalesOrderCancel  = "sales.order.cancel"
 	PermSalesOrderCredit  = "sales.order.credit"
 
+	// Price permissions
+	PermSalesPriceManage   = "sales.price.manage"
+	PermSalesPriceOverride = "sales.price.override"
+
 	// Delivery Order permissions
 	PermDeliveryOrderView     = "delivery.order.view"
 	PermDeliveryOrderCreate   = "delivery.order.create"
@@ -58,6 +62,8 @@ func SalesScopes() []string {
 		PermSalesOrderConfirm,
 		PermSalesOrderCancel,
 		PermSalesOrderCredit,
+		PermSalesPriceManage,
+		PermSalesPriceOverride,
 	}
 }
 

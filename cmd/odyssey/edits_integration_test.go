@@ -21,6 +21,7 @@ import (
 
 // noticesItself are the routes that change a record without editPages, each with its reason.
 var noticesItself = map[string]string{
+	"/accounting/opening/parts/{part}":                "sends which change of the draft was on the page, and is refused after another one",
 	"/delivery/orders/{id}/edit":                      "compares when the draft was changed, in the same transaction",
 	"/masterdata/import/{id}":                         "sends what the preview said, and is refused when the file does something else by now",
 	"/access/roles/{id}":                              "sends which permissions were on the page, and changes only what was changed there",
@@ -149,6 +150,8 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/sales/customers/{id}/edit":       {"customers", of("customers", "company_id=$1"), "notes"},
 		"/sales/quotations/{id}/edit":      {"quotations", `UPDATE quotations SET status='DRAFT' WHERE id=(SELECT MAX(id) FROM quotations q WHERE company_id=$1 AND NOT EXISTS (SELECT 1 FROM sales_orders WHERE quotation_id=q.id)) RETURNING id`, "notes"},
 		"/sales/orders/{id}/edit":          {"sales_orders", `UPDATE sales_orders SET status='DRAFT' WHERE id=(SELECT MAX(id) FROM sales_orders o WHERE company_id=$1 AND NOT EXISTS (SELECT 1 FROM delivery_orders WHERE sales_order_id=o.id)) RETURNING id`, "notes"},
+		"/sales/price-lists/{id}/edit":     {"price_lists", `INSERT INTO price_lists(company_id,name,currency,created_by) SELECT $1,'Edited','IDR',MAX(id) FROM users RETURNING id`, "name"},
+		"/sales/customer-groups/{id}/edit": {"customer_groups", `INSERT INTO customer_groups(company_id,name,created_by) SELECT $1,'Edited',MAX(id) FROM users RETURNING id`, "name"},
 		"/procurement/pos/{id}/edit": {"pos", `WITH o AS (INSERT INTO pos(number,supplier_id,status,company_id,expected_warehouse_id) SELECT 'EDITED',MAX(id),'DRAFT',$1,(SELECT MIN(w.id) FROM warehouses w JOIN branches b ON b.id=w.branch_id WHERE b.company_id=$1) FROM suppliers WHERE company_id=$1 RETURNING id)
 			INSERT INTO po_lines(po_id,product_id,qty,price) SELECT o.id,(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),1,1 FROM o RETURNING po_id`, "note"},
 		"/procurement/contracts/{id}/edit": {"supplier_contracts", `WITH c AS (INSERT INTO supplier_contracts(company_id,supplier_id,number,currency,effective_from,created_by) SELECT $1,(SELECT MAX(id) FROM suppliers WHERE company_id=$1 AND is_active),'EDITED','IDR',CURRENT_DATE,MAX(id) FROM users RETURNING id)

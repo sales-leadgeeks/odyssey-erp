@@ -22,6 +22,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   automatic work stop, and the data stays. What is open keeps a module on, such as goods on hold (`full` and
   `v0.11-finance`, migration `000298`). Every company uses everything until then: rows that somebody put into
   `company_module_features` by hand are set to in use, as nothing has read them so far.
+- Prices by customer, group of customers, quantity, day and currency: `/sales/price-lists`. Quotations, orders and the till
+  use them and say where a price comes from. Without lists nothing changes. Two new rights: `sales.price.manage` for
+  administrators, and `sales.price.override` for typing another price or a discount, which every role gets that may write
+  quotations or orders. Take it away where the lists shall decide (`full` and `v0.11-finance`, migrations `000301` and
+  `000302`, see [Sales](guides/sales.md#prices)). A draft of a list can be filled from a CSV or XLSX file. In all profiles an
+  order made from a quotation has to be in its currency.
 - Files can be attached to invoices, purchase and sales orders, goods receipts, delivery orders, manual journals, fixed
   assets and expense claims. Whoever may see the record opens them, and whoever may change it attaches and removes, without
   a right in the library (`full` and `v0.11-finance`, migration `000296`, see
@@ -313,6 +319,12 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- `/accounting/opening` takes over the balances of the old books: the trial balance, open invoices of both sides, stock by lot and
+  serial number, fixed assets with their depreciation, banks and leave. All of it is posted at once when the parts agree with
+  the trial balance, by a second person, and can be undone while nothing has used it. Migration `000287`. Choose the account
+  `opening.clearing` in the account mappings. A note on such an invoice is an amount with a reason and an account of your choice,
+  without VAT (`000288`). Not part of `v0.10-core`. See
+  [Starting a company](guides/starting-a-company.md#opening-balances).
 - `/getting-started` lists what a company still needs before its first posting, with a link for each step, and the dashboard says so
   until all is there. Not part of `v0.10-core`. See [Starting a company](guides/starting-a-company.md#what-is-missing).
 - The chart of accounts, units, categories, products, customers, suppliers and employees come from CSV or XLSX files, with a

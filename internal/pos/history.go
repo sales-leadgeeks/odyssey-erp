@@ -188,6 +188,7 @@ type LineRow struct {
 	ID                                             int64
 	Product, Quantity, Price, Discount, Tax, Total string
 	Back, Left                                     string
+	List                                           string // the price list that the price is from
 }
 
 // RefundRow is what went back at once.
@@ -241,8 +242,8 @@ func (h *Handler) ticket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]any{"Ticket": found[0], "Request": uuid.NewString(), "Methods": strings.Fields(found[0].Methods)}
-	rows, err := h.pool.Query(r.Context(), `SELECT l.id,p.sku||' — '||p.name,TRIM_SCALE(l.quantity)::text,l.unit_price::text,l.discount::text,l.tax_amount::text,(l.quantity*l.unit_price-l.discount+l.tax_amount)::numeric(20,2)::text,TRIM_SCALE(b.quantity)::text,TRIM_SCALE(l.quantity-b.quantity)::text
-		FROM pos_ticket_lines l JOIN products p ON p.id=l.product_id CROSS JOIN LATERAL (SELECT COALESCE(SUM(quantity),0) AS quantity FROM pos_refund_lines WHERE ticket_line_id=l.id) b WHERE l.ticket_id=$1 ORDER BY l.id`, id)
+	rows, err := h.pool.Query(r.Context(), `SELECT l.id,p.sku||' — '||p.name,TRIM_SCALE(l.quantity)::text,l.unit_price::text,l.discount::text,l.tax_amount::text,(l.quantity*l.unit_price-l.discount+l.tax_amount)::numeric(20,2)::text,TRIM_SCALE(b.quantity)::text,TRIM_SCALE(l.quantity-b.quantity)::text,COALESCE(x.name,'')
+		FROM pos_ticket_lines l JOIN products p ON p.id=l.product_id LEFT JOIN price_list_periods v ON v.id=l.price_list_period_id LEFT JOIN price_lists x ON x.id=v.price_list_id CROSS JOIN LATERAL (SELECT COALESCE(SUM(quantity),0) AS quantity FROM pos_refund_lines WHERE ticket_line_id=l.id) b WHERE l.ticket_id=$1 ORDER BY l.id`, id)
 	if err != nil {
 		h.fail(w, r, err)
 		return

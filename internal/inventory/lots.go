@@ -189,6 +189,9 @@ func (s *Service) moveLots(ctx context.Context, tx TxRepository, balance Balance
 			lot.Estimated = share.assumed
 			room -= min(share.units, room)
 			if lot.ReceivedAt.IsZero() {
+				lot.ReceivedAt = params.at
+			}
+			if lot.ReceivedAt.IsZero() {
 				lot.ReceivedAt = time.Now()
 			}
 			id, err := tx.AddToLot(ctx, lot)

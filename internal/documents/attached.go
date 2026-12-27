@@ -20,12 +20,14 @@ var (
 	ErrAttachedGone = errors.New("documents: no such file on this record")
 	ErrAttachedMany = errors.New("documents: record has as many files as a page can show")
 	ErrEmptyFile    = errors.New("documents: file is empty")
+	ErrRecordGone   = errors.New("documents: the record is gone")
 )
 
 func init() {
 	shared.RegisterUserSafeMessage(ErrAttachedGone, "Berkas ini tidak ada di catatan ini / This record has no such file")
 	shared.RegisterUserSafeMessage(ErrAttachedMany, "Catatan ini sudah memiliki 100 berkas / This record has 100 files already")
 	shared.RegisterUserSafeMessage(ErrClassificationNotFound, "Klasifikasi tidak ditemukan / The classification was not found")
+	shared.RegisterUserSafeMessage(ErrRecordGone, "Catatan ini sudah tidak ada: saldo awal yang membuatnya telah dibatalkan / This record is gone: the opening balances that made it were undone")
 	shared.RegisterUserSafeMessage(ErrEmptyFile, "Berkas ini kosong / The file is empty")
 }
 
@@ -68,6 +70,19 @@ func (s *Service) attach(ctx context.Context, tx pgx.Tx, record Record, version 
 	// One after the other, or two would both be the hundredth.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('files:'||$1::text,$2))`, record.Kind, record.ID); err != nil {
 		return err
+	}
+	// Undoing the opening balances of a company removes the records that they made. It looks for files first and holds the
+	// opening, so a file waits for it, and then its record may be gone.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM company_openings WHERE company_id=$1 AND status='POSTED' FOR SHARE`, record.CompanyID); err != nil {
+		return err
+	}
+	var there bool
+	if err := tx.QueryRow(ctx, `SELECT CASE $2::text WHEN 'ar-invoice' THEN EXISTS (SELECT 1 FROM ar_invoices WHERE id=$3 AND company_id=$1) WHEN 'ap-invoice' THEN EXISTS (SELECT 1 FROM ap_invoices i JOIN suppliers s ON s.id=i.supplier_id WHERE i.id=$3 AND COALESCE(i.company_id,s.company_id)=$1)
+		WHEN 'fixed-asset' THEN EXISTS (SELECT 1 FROM fixed_assets WHERE id=$3 AND company_id=$1) ELSE TRUE END`, record.CompanyID, record.Kind, record.ID).Scan(&there); err != nil {
+		return err
+	}
+	if !there {
+		return ErrRecordGone
 	}
 	added, err := tx.Exec(ctx, `INSERT INTO document_links(company_id,document_version_id,target_module,target_id,target_company_id,link_type,created_by)
 		SELECT $1,$2,$3::text,$4,$1,'ATTACHMENT',$5 WHERE (SELECT COUNT(*) FROM document_links WHERE company_id=$1 AND target_module=$3::text AND target_id=$4 AND removed_at IS NULL)<$6`,

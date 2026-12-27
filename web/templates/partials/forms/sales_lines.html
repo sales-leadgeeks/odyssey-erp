@@ -1,10 +1,10 @@
-{{/* A line of a quotation or an order. The argument has Line, Rates and, for an order, Warehouses. */}}
+{{/* A line of a quotation or an order. The argument has Line, Rates, Lists where there are price lists, and, for an order, Warehouses. */}}
 {{ define "partials/forms/sales_line.html" }}
 <tr data-line>
     <td class="table__wide"><input class="form-input" name="product" list="product-choices" required aria-label="Produk / Product" placeholder="Kode atau nama / Code or name" value="{{ .Line.Product }}"><input type="hidden" name="line_description" value="{{ .Line.Description }}"><input type="hidden" name="unit" value="{{ .Line.Unit }}"><input type="hidden" name="unit_of" value="{{ .Line.UnitOf }}"></td>
     {{ if .Warehouses }}{{ $warehouse := .Line.Warehouse }}<td><select class="form-select" name="fulfillment_warehouse_id" required aria-label="Dari gudang / From warehouse"><option value="">—</option>{{ range .Warehouses }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $warehouse }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></td>{{ end }}
     <td><input class="form-input" name="quantity" inputmode="decimal" required aria-label="Jumlah / Quantity" value="{{ .Line.Quantity }}">{{ with .Line.Unit }}<small class="text-muted">{{ . }}</small>{{ end }}</td>
-    <td><input class="form-input" name="unit_price" inputmode="decimal" aria-label="Harga satuan / Unit price" placeholder="Harga produk / Product price" value="{{ .Line.Price }}"></td>
+    <td{{ if .Lists }} class="table__wide"{{ end }}><input class="form-input" name="unit_price" inputmode="decimal" aria-label="Harga satuan / Unit price" placeholder="{{ if .Line.Held }}{{ .Line.Held }}{{ else if .Lists }}Yang berlaku / That holds{{ else }}Harga produk / Product price{{ end }}" value="{{ .Line.Price }}">{{ if .Lists }}<small class="text-muted" data-price-from>{{ .Line.From }}</small><input class="form-input" name="price_reason" maxlength="500" aria-label="Alasan harga lain atau diskon / Reason for another price or a discount" placeholder="Alasan harga lain / Why another price" value="{{ .Line.Reason }}">{{ end }}</td>
     <td><input class="form-input" name="discount_percent" inputmode="decimal" aria-label="Diskon dalam persen / Discount in per cent" value="{{ .Line.Discount }}"></td>
     {{ $rate := .Line.Tax }}{{ $known := eq $rate "product" "0" "" }}<td><select class="form-select" name="tax_percent" aria-label="Pajak / Tax"><option data-bilingual value="product">Sesuai produk / As the product</option><option data-bilingual value="0"{{ if eq $rate "0" "" }} selected{{ end }}>Tanpa pajak / No tax</option>{{ range .Rates }}{{ if ne .Rate "0" }}<option value="{{ .Rate }}"{{ if eq .Rate $rate }}{{ $known = true }} selected{{ end }}>{{ .Names }} ({{ .Rate }}%)</option>{{ end }}{{ end }}{{ if not $known }}<option value="{{ $rate }}" selected>{{ $rate }}%</option>{{ end }}</select></td>
     <td><input class="form-input" name="line_note" maxlength="500" aria-label="Catatan baris / Note of the line" value="{{ .Line.Note }}"></td>
@@ -12,21 +12,22 @@
 </tr>
 {{ end }}
 
-{{/* The lines of a quotation or an order. The argument has Lines, Blank, Products, Rates, Base and, for an order, Warehouses. */}}
+{{/* The lines of a quotation or an order. The argument has Lines, Blank, Products, Rates, Base, Lists and, for an order, Warehouses. */}}
 {{ define "partials/forms/sales_lines.html" }}
-{{ $rates := .Rates }}{{ $warehouses := .Warehouses }}
+{{ $rates := .Rates }}{{ $warehouses := .Warehouses }}{{ $lists := .Lists }}
 <input type="hidden" name="lines" value="1">
-<div data-lines>
+<div data-lines{{ if and $lists (pathAllowed "GET /sales/prices") }} data-prices="/sales/prices"{{ end }}>
+    {{ if $lists }}<div hidden><span data-price-name="CUSTOMER">Daftar harga pelanggan / Price list of the customer</span><span data-price-name="GROUP">Daftar harga kelompok pelanggan / Price list of the customer group</span><span data-price-name="DEFAULT">Daftar harga umum / General price list</span><span data-price-name="PRODUCT">Harga produk / Price of the product</span><span data-price-name="NONE">Tidak ada harga dalam mata uang ini / There is no price in this currency</span></div>{{ end }}
     <div class="table-wrap">
         <table class="table">
             <caption class="sr-only">Barang dan harga / Goods and prices</caption>
             <thead><tr><th scope="col">Produk / Product</th>{{ if $warehouses }}<th scope="col">Dari gudang / From warehouse</th>{{ end }}<th scope="col">Jumlah / Quantity</th><th scope="col">Harga satuan / Unit price</th><th scope="col">Diskon (%) / Discount (%)</th><th scope="col">Pajak / Tax</th><th scope="col">Catatan / Note</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
-            <tbody data-lines-body>{{ range .Lines }}{{ template "partials/forms/sales_line.html" (dict "Line" . "Rates" $rates "Warehouses" $warehouses) }}{{ end }}</tbody>
+            <tbody data-lines-body>{{ range .Lines }}{{ template "partials/forms/sales_line.html" (dict "Line" . "Rates" $rates "Warehouses" $warehouses "Lists" $lists) }}{{ end }}</tbody>
         </table>
     </div>
-    <template data-line-template>{{ template "partials/forms/sales_line.html" (dict "Line" .Blank "Rates" $rates "Warehouses" $warehouses) }}</template>
+    <template data-line-template>{{ template "partials/forms/sales_line.html" (dict "Line" .Blank "Rates" $rates "Warehouses" $warehouses "Lists" $lists) }}</template>
     <button type="button" class="btn btn--secondary btn--sm mt-4" data-line-add hidden>Tambah baris / Add a line</button>
 </div>
 <datalist id="product-choices">{{ range .Products }}<option value="{{ .Label }}">{{ plainNumber .Price }} / {{ .Unit }}</option>{{ end }}</datalist>
-<p class="mt-4 text-muted">Harga yang dikosongkan diambil dari produk, dalam mata uang perusahaan. / A price that is left out is that of the product, in the currency of the company.</p>
+{{ if $lists }}<p class="mt-4 text-muted">Harga yang dikosongkan diisi dengan yang berlaku untuk pelanggan, produk, jumlah dan hari ini: dari daftar harga, atau dari produk dalam mata uang perusahaan. Harga lain atau diskon membutuhkan hak untuk itu, dan alasannya bila ada daftar harga. / A price that is left out is the one that holds for this customer, product, quantity and day: from a price list, or from the product in the currency of the company. Another price or a discount needs a right for it, and a reason where there is a price list.</p>{{ else }}<p class="mt-4 text-muted">Harga yang dikosongkan diambil dari produk, dalam mata uang perusahaan. / A price that is left out is that of the product, in the currency of the company.</p>{{ end }}
 {{ end }}

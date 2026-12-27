@@ -1,0 +1,44 @@
+{{ define "pages/sales/price_list.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $list := .Data.List }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><p class="eyebrow">{{ .Title }}</p><h1 class="page-title" data-verbatim>{{ $list.Name }}</h1><p class="page-subtitle"><span>{{ $list.Currency }}</span>{{ if $list.Default }} · <span>Untuk semua pelanggan / For all customers</span>{{ end }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/sales/price-lists">Semua daftar / All lists</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="validities">
+            <h2 class="card__title" id="validities">Masa berlaku / Validities</h2>
+            <p class="mt-4">Harga yang dirilis tidak berubah lagi. Harga baru adalah masa berlaku baru: pada suatu hari berlaku yang mulai paling akhir. / Prices that were released do not change any more. New prices are a new validity: on a day the one that began last counts.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="validities">
+                <thead><tr><th scope="col">Mulai / From</th><th scope="col">Sampai / Until</th><th scope="col" class="text-right">Harga / Prices</th><th scope="col">Status</th><th scope="col">Dirilis oleh / Released by</th></tr></thead>
+                <tbody>{{ range .Data.Periods }}<tr>
+                    <th scope="row"><a href="/sales/price-lists/{{ $list.ID }}/from/{{ .ID }}">{{ formatDate .From }}</a></th><td>{{ with .To }}{{ formatDatePtr . }}{{ else }}—{{ end }}</td><td class="text-right">{{ .Lines }}</td>
+                    <td>{{ template "partials/sales/validity_status.html" . }}</td><td>{{ if .Released }}<span data-verbatim>{{ .ReleasedBy }}</span>{{ else }}—{{ end }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+            <form class="form-grid mt-6" method="post" action="/sales/price-lists/{{ $list.ID }}/from"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-group"><label class="form-label" for="valid_from">Harga baru mulai / New prices from</label><input class="form-input" type="date" id="valid_from" name="valid_from" required min="{{ .Data.Today }}"></div>
+                <div class="form-group"><label class="form-label" for="valid_to">Sampai, bila ada / Until, if any</label><input class="form-input" type="date" id="valid_to" name="valid_to"></div>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Mulai dengan harga yang ada / Begin with the present prices</button></div>
+            </form>
+        </section>
+        <section class="card mt-6" aria-labelledby="for-whom">
+            <h2 class="card__title" id="for-whom">Untuk siapa / For whom</h2>
+            <form class="form-grid mt-4" method="post" action="/sales/price-lists/{{ $list.ID }}/edit"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="seen" value="{{ .Seen }}">
+                <div class="form-group"><label class="form-label" for="name">Nama / Name</label><input class="form-input" id="name" name="name" maxlength="120" required value="{{ $list.Name }}"></div>
+                <div class="form-group"><label class="checkbox"><input class="checkbox-input" type="checkbox" name="is_default" value="1"{{ if $list.Default }} checked{{ end }}> <span>Daftar umum: untuk yang tidak memiliki daftar lain, dan untuk kasir / General list: for those without another, and for the till</span></label></div>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Simpan / Save</button></div>
+            </form>
+            {{ if .Data.Groups }}<h3 class="card__title mt-6">Kelompok / Groups</h3><ul class="mt-4">{{ range .Data.Groups }}<li><a href="/sales/customer-groups/{{ .ID }}"><span data-verbatim>{{ .Name }}</span></a> · <span>{{ .Customers }}</span> <span>pelanggan / customers</span></li>{{ end }}</ul>{{ end }}
+            <h3 class="card__title mt-6">Pelanggan / Customers</h3>
+            <ul class="mt-4">{{ range .Data.Have }}<li><form class="inline-form" method="post" action="/sales/price-lists/{{ $list.ID }}/customers/{{ .ID }}/remove"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><a href="/sales/customers/{{ .ID }}"><span data-verbatim>{{ .Name }}</span></a> <button type="submit" class="btn btn--ghost btn--sm">Keluarkan / Take off</button></form></li>{{ else }}<li class="text-muted">Tidak ada / None</li>{{ end }}</ul>
+            <form class="form-grid mt-4" method="post" action="/sales/price-lists/{{ $list.ID }}/customers"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <div class="form-group"><label class="form-label" for="customer_id">Tambah pelanggan / Add a customer</label><select class="form-select" id="customer_id" name="customer_id" required><option value="">—</option>{{ range .Data.Others }}<option value="{{ .ID }}">{{ .Name }}{{ with .List }} ({{ . }}){{ end }}</option>{{ end }}</select><small class="text-muted">Pelanggan memiliki satu daftar; yang di dalam kurung diganti. / A customer has one list; the one in brackets is replaced.</small></div>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Tambah / Add</button></div>
+            </form>
+        </section>
+    </div>
+</div>
+{{ end }}

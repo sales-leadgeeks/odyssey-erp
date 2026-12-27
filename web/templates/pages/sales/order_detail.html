@@ -177,7 +177,7 @@
                                     <td>{{ or .Warehouse "—" }}</td>
                                     <td class="text-right numeric font-medium">{{ formatDecimal .Quantity }}</td>
                                     <td>{{ .UOM }}</td>
-                                    <td class="text-right numeric">{{ formatDecimal .UnitPrice }}</td>
+                                    <td class="text-right numeric">{{ formatDecimal .UnitPrice }}{{ if .Source }}<div class="text-xs text-muted">{{ if .Reason }}<span>{{ .Basis.Name }}</span>: <span data-verbatim>{{ .Reason }}</span>{{ else }}<span>{{ .Basis.Name }}</span>{{ with .List }}: <span data-verbatim>{{ . }}</span>{{ end }}{{ end }}{{ with .Listed }}<br><span>Yang berlaku / That held</span> {{ formatDecimal . }}{{ end }}</div>{{ end }}</td>
                                     <td class="text-right font-semibold numeric text-primary">{{ formatDecimal .LineTotal }}</td>
                                 </tr>
                                 {{ end }}

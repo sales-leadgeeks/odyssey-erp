@@ -27,12 +27,12 @@
             <div class="card__header"><div><h2 class="card__title">Credit Summary</h2><p class="card__desc">{{ $cn.Reason }}</p></div></div>
             <div class="responsive-grid responsive-grid--wide gap-6">
                 <div><span class="label mb-1">Customer</span><p class="text-primary font-medium">{{ $cn.CustomerName }}</p></div>
-                <div><span class="label mb-1">Return Delivery</span><p class="text-primary font-medium">RDO #{{ $cn.ReturnDeliveryOrderID }}</p></div>
+                {{ if $cn.AccountID }}<div><span class="label mb-1">Akun / Account</span><p class="text-primary font-medium" data-verbatim>{{ $cn.AccountName }}</p></div>{{ else }}<div><span class="label mb-1">Return Delivery</span><p class="text-primary font-medium">RDO #{{ $cn.ReturnDeliveryOrderID }}</p></div>{{ end }}
                 <div><span class="label mb-1">Subtotal</span><p class="text-primary font-medium">{{ $cn.Currency }} {{ printf "%.2f" $cn.Subtotal }}</p></div>
                 <div><span class="label mb-1">Total Credit</span><p class="text-xl font-bold text-primary">{{ $cn.Currency }} {{ printf "%.2f" $cn.Total }}</p></div>
             </div>
         </section>
-        <section class="card mt-6">
+        {{ if $cn.AccountID }}<div class="alert alert-info mt-6" role="status"><span>Atas faktur dari saldo awal, tanpa PPN: nota pajak, bila perlu, dibuat di program lama. / On an invoice from the opening balances, without VAT: a tax note, if one is due, belongs to the old program.</span></div>{{ else }}<section class="card mt-6">
             <div class="card__header"><h2 class="card__title">Returned Items</h2></div>
             <div class="table-wrap">
                 <table class="table" aria-label="Credit note lines">
@@ -40,7 +40,7 @@
                     <tbody>{{ range $cn.Lines }}<tr><td>{{ .Description }}</td><td class="numeric-right">{{ printf "%.2f" .Quantity }}</td><td class="numeric-right">{{ printf "%.2f" .UnitPrice }}</td><td class="numeric-right">{{ printf "%.2f" .TaxAmount }}</td><td class="numeric-right font-medium">{{ printf "%.2f" .Total }}</td></tr>{{ end }}</tbody>
                 </table>
             </div>
-        </section>
+        </section>{{ end }}
         {{ if eq (printf "%s" $cn.Status) "DRAFT" }}
         <section class="card mt-6">
             <div class="card__header"><div><h2 class="card__title">Void Draft</h2><p class="card__desc">Void is available before posting.</p></div></div>

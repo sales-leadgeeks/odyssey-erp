@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -393,7 +394,7 @@ func (h *Handler) convert(w http.ResponseWriter, r *http.Request) {
 	until, err3 := parseDate(r.PostFormValue("valid_until"))
 	var result Conversion
 	if err = cmp.Or(err, err2, err3); err == nil {
-		in := ConvertInput{OpportunityID: routeID(r), ExistingCustomerID: customer, CustomerName: r.PostFormValue("customer_name"), Country: r.PostFormValue("country"), Currency: strings.ToUpper(strings.TrimSpace(r.PostFormValue("currency"))), Lines: lines}
+		in := ConvertInput{OpportunityID: routeID(r), ExistingCustomerID: customer, CustomerName: r.PostFormValue("customer_name"), Country: r.PostFormValue("country"), Currency: strings.ToUpper(strings.TrimSpace(r.PostFormValue("currency"))), Lines: lines, MayPrice: h.may(r, shared.PermSalesPriceOverride)}
 		if from != nil {
 			in.QuoteDate = *from
 		}
@@ -425,7 +426,7 @@ func (h *Handler) quoted(r *http.Request) ([]quotations.CreateQuotationLineReq, 
 		if err = cmp.Or(err, err2); err != nil || product <= 0 || quantity <= 0 {
 			return nil, err
 		}
-		return []quotations.CreateQuotationLineReq{{ProductID: product, Quantity: quantity, UOM: r.PostFormValue("uom"), UnitPrice: price}}, nil
+		return []quotations.CreateQuotationLineReq{{ProductID: product, Quantity: quantity, UOM: r.PostFormValue("uom"), UnitPrice: price, Basis: prices.Basis{Reason: r.PostFormValue("price_reason")}}}, nil
 	}
 	typed := salesshared.FormLines(r.PostForm)
 	if len(typed) == 0 {

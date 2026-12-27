@@ -25,6 +25,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	openings "github.com/odyssey-erp/odyssey-erp/internal/accounting/opening"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	rateshttp "github.com/odyssey-erp/odyssey-erp/internal/accounting/rates"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/revaluation"
@@ -690,10 +691,14 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 
 	salesService := sales.NewService(dbpool)
 	salesService.Orders.SetRates(rates)
+	hasPriceLists := releaseProfile.Offers("GET /sales/price-lists")
+	if hasPriceLists {
+		salesService.ByLists()
+	}
 	salesHandler := sales.NewHandler(logger, salesService, templates, csrfManager, sessionManager, rbacMiddleware, jobClient.AsynqClient())
 	crmService := crm.NewService(crm.NewRepository(dbpool), salesService.Customers, salesService.Quotations, crm.NewNotificationAdapter(notificationDispatcher))
 	crmHandler := crm.NewHandler(logger, crmService, templates, csrfManager, rbacMiddleware)
-	crmHandler.SetForms(salesshared.Forms{Choices: choices.NewService(dbpool)})
+	crmHandler.SetForms(salesshared.Forms{Choices: choices.NewService(dbpool), Lists: hasPriceLists})
 
 	var firstSteps *gettingstarted.Pages
 	if releaseProfile.Offers("GET " + gettingstarted.Path) {
@@ -793,7 +798,11 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	portalHandler.SetHRServices(hrLeaveService, hrOvertimeService, hrExpenseService, hrProfileChangeService, hrScheduleService)
 	portalHandler.SetEmployeeProfileService(hrEmployeeService)
 	posHandler := pos.NewHandler(pos.NewService(pos.NewRepository(dbpool)), rbacMiddleware, dbpool)
-	posHandler.SetTill(pos.NewTill(dbpool, inventoryService, integrationHooks))
+	till := pos.NewTill(dbpool, inventoryService, integrationHooks)
+	if hasPriceLists {
+		till.ByLists()
+	}
+	posHandler.SetTill(till)
 	posHandler.SetPages(templates, csrfManager)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		posHandler.ShowLots(inventoryRepo)
@@ -915,6 +924,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		ShopOrders:             shopOrders,
 		MasterDataHandler:      masterdataHandler,
 		GettingStarted:         firstSteps,
+		OpeningPages:           openings.NewPages(logger, openings.NewService(dbpool, journalService, inventoryService), templates, rbacMiddleware),
 		ImportPages:            imports.NewPages(logger, imports.NewService(dbpool, hrEmployeeService, hrCompensationService, releaseProfile.Offers), templates, rbacMiddleware),
 		Pool:                   dbpool,
 		RBACMiddleware:         rbacMiddleware,

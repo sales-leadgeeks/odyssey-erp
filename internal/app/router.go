@@ -17,6 +17,7 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/access"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting"
+	"github.com/odyssey-erp/odyssey-erp/internal/accounting/opening"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/rates"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/revaluation"
 	analytichttp "github.com/odyssey-erp/odyssey-erp/internal/analytics/http"
@@ -122,6 +123,7 @@ type RouterParams struct {
 	MasterDataHandler  *masterdata.Handler
 	ImportPages        *imports.Pages
 	GettingStarted     *gettingstarted.Pages
+	OpeningPages       *opening.Pages
 	APHandler          *ap.Handler
 	Pool               *pgxpool.Pool
 	RBACMiddleware     rbac.Middleware
@@ -890,6 +892,9 @@ func NewRouter(params RouterParams) http.Handler {
 			useCoreScope(r, shared.PermFinanceGLView)
 			r.Use(params.readWrite([]string{shared.PermFinanceGLView}, []string{shared.PermFinanceGLEdit}))
 			params.AccountingHandler.MountRoutes(r)
+			if params.OpeningPages != nil {
+				r.Route("/opening", params.OpeningPages.MountRoutes)
+			}
 		}))
 	}
 	if params.ARHandler != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
+	"github.com/odyssey-erp/odyssey-erp/internal/sales/prices"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/view"
 )
@@ -356,6 +357,15 @@ type CatalogProduct struct {
 	TaxBasisPoints *int64 `json:"tax_basis_points"`
 	Unit           string `json:"unit"`
 	Barcode        string `json:"barcode"`
+	// Prices are those of a price list, by the quantity from which each counts. PriceCents is that of one.
+	Prices []CatalogPrice `json:"prices,omitempty" db:"-"`
+}
+
+// CatalogPrice is what a product costs from a quantity on. List names the price list, if it is from one.
+type CatalogPrice struct {
+	From  int64  `json:"from"`
+	Cents int64  `json:"cents"`
+	List  string `json:"list"`
 }
 
 type CatalogCategory struct {
@@ -456,6 +466,9 @@ func (h *Handler) loadCatalog(ctx context.Context, c Cashier) (CatalogResponse, 
 	if data.Products, err = pgx.CollectRows(rows, pgx.RowToStructByPos[CatalogProduct]); err != nil {
 		return data, err
 	}
+	if err := h.listed(ctx, c.CompanyID, data.Currency, data.Products); err != nil {
+		return data, err
+	}
 	seen := map[int64]bool{0: true}
 	for _, p := range data.Products {
 		if !seen[p.CategoryID] {
@@ -464,6 +477,44 @@ func (h *Handler) loadCatalog(ctx context.Context, c Cashier) (CatalogResponse, 
 		}
 	}
 	return data, nil
+}
+
+// listed gives products the prices of the general price list.
+func (h *Handler) listed(ctx context.Context, companyID int64, currency string, products []CatalogProduct) error {
+	if h.till == nil || !h.till.lists {
+		return nil
+	}
+	// Whole pieces are sold, so a price from 2.5 on begins with three. What holds at each step is for prices.Find to say.
+	rows, err := h.pool.Query(ctx, `SELECT l.product_id,x.step::float8 FROM price_list_lines l CROSS JOIN LATERAL (VALUES (1),(GREATEST(CEIL(l.min_quantity),1))) x(step)
+		WHERE l.company_id=$1 AND l.period_id=ANY(ARRAY(SELECT v.id FROM price_lists p JOIN price_list_periods v ON v.price_list_id=p.id AND v.company_id=p.company_id
+			WHERE p.company_id=$1 AND p.is_default AND v.released_at IS NOT NULL AND v.valid_from<=$2 AND (v.valid_to IS NULL OR v.valid_to>=$2))) GROUP BY 1,2 ORDER BY 1,2`, companyID, shared.BusinessToday().Format(time.DateOnly))
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	var steps []float64
+	var id int64
+	var step float64
+	if _, err := pgx.ForEachRow(rows, []any{&id, &step}, func() error {
+		ids, steps = append(ids, id), append(steps, step)
+		return nil
+	}); err != nil || len(ids) == 0 {
+		return err
+	}
+	held, err := prices.Find(ctx, h.pool, prices.Terms{CompanyID: companyID, Currency: currency, Day: shared.BusinessToday()}, ids, steps)
+	if err != nil {
+		return err
+	}
+	at := map[int64][]CatalogPrice{}
+	for i, p := range held {
+		at[ids[i]] = append(at[ids[i]], CatalogPrice{From: int64(steps[i]), Cents: cents(p.Price), List: p.List})
+	}
+	for i := range products {
+		if found := at[products[i].ID]; slices.ContainsFunc(found, func(p CatalogPrice) bool { return p.List != "" }) {
+			products[i].Prices, products[i].PriceCents = found, found[0].Cents
+		}
+	}
+	return nil
 }
 
 // recentTickets lists those that are paid in part first, as they keep a session

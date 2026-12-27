@@ -24,7 +24,7 @@
                 <div class="form-group"><label class="form-label" for="quote_date">Tanggal penawaran / Quotation date</label><input class="form-input" type="date" id="quote_date" name="quote_date" required value="{{ index $form "quote_date" }}"></div>
                 <div class="form-group"><label class="form-label" for="valid_until">Berlaku sampai / Valid until</label><input class="form-input" type="date" id="valid_until" name="valid_until" required value="{{ index $form "valid_until" }}"></div>
             </div>
-            {{ template "partials/forms/sales_lines.html" (dict "Lines" .Data.Lines "Blank" .Data.Blank "Products" .Data.Products "Rates" .Data.Rates "Base" .Data.Base "Warehouses" false) }}
+            {{ template "partials/forms/sales_lines.html" (dict "Lines" .Data.Lines "Blank" .Data.Blank "Products" .Data.Products "Rates" .Data.Rates "Base" .Data.Base "Lists" .Data.Lists "Warehouses" false) }}
             <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
         </form>
     </div>

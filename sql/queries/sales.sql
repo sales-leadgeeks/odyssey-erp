@@ -6,7 +6,7 @@
 SELECT id, code, name, company_id, email, phone, tax_id,
        credit_limit, payment_terms_days, address_line1, address_line2,
        city, state, postal_code, country, is_active, notes,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at, customer_group_id, price_list_id
 FROM customers
 WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
 
@@ -14,7 +14,7 @@ WHERE id = sqlc.arg('id') AND company_id = sqlc.arg('company_id');
 SELECT id, code, name, company_id, email, phone, tax_id,
        credit_limit, payment_terms_days, address_line1, address_line2,
        city, state, postal_code, country, is_active, notes,
-       created_by, created_at, updated_at
+       created_by, created_at, updated_at, customer_group_id, price_list_id
 FROM customers
 WHERE company_id = $1 AND code = $2;
 
@@ -86,8 +86,9 @@ RETURNING id;
 SELECT l.id, l.quotation_id, l.product_id, l.description, l.quantity, l.uom,
        l.unit_price, l.discount_percent, l.discount_amount, l.tax_percent,
        l.tax_amount, l.line_total, l.notes, l.line_order, l.created_at, l.updated_at,
-       p.sku AS product_sku, p.name AS product_name
-FROM quotation_lines l JOIN products p ON p.id = l.product_id
+       p.sku AS product_sku, p.name AS product_name,
+       COALESCE(l.price_source, '')::text AS price_source, l.price_list_period_id, l.price_listed, l.price_reason, COALESCE(x.name, '')::text AS price_list
+FROM quotation_lines l JOIN products p ON p.id = l.product_id LEFT JOIN price_list_periods v ON v.id = l.price_list_period_id LEFT JOIN price_lists x ON x.id = v.price_list_id
 WHERE l.quotation_id = $1
 ORDER BY l.line_order, l.id;
 
@@ -150,8 +151,10 @@ SELECT l.id, l.sales_order_id, l.product_id, l.description, l.quantity,
        l.quantity_delivered, l.quantity_invoiced, l.uom, l.unit_price,
        l.discount_percent, l.discount_amount, l.tax_percent, l.tax_amount,
        l.line_total, l.notes, l.line_order, l.fulfillment_warehouse_id, l.created_at, l.updated_at,
-       p.sku AS product_sku, p.name AS product_name, COALESCE(w.name, '')::text AS warehouse_name
+       p.sku AS product_sku, p.name AS product_name, COALESCE(w.name, '')::text AS warehouse_name,
+       COALESCE(l.price_source, '')::text AS price_source, l.price_list_period_id, l.price_listed, l.price_reason, COALESCE(x.name, '')::text AS price_list
 FROM sales_order_lines l JOIN products p ON p.id = l.product_id LEFT JOIN warehouses w ON w.id = l.fulfillment_warehouse_id
+    LEFT JOIN price_list_periods v ON v.id = l.price_list_period_id LEFT JOIN price_lists x ON x.id = v.price_list_id
 WHERE l.sales_order_id = $1
 ORDER BY l.line_order, l.id;
 
