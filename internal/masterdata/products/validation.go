@@ -27,6 +27,9 @@ func (s *Service) validate(p Product) error {
 	if p.WeightKg < 0 || p.WeightKg >= 1e10 {
 		return errors.New("weight cannot be negative or that large")
 	}
+	if p.VolumeCbm < 0 || p.VolumeCbm >= 1e8 {
+		return errors.New("volume cannot be negative or that large")
+	}
 	if p.TrackBatch && p.TrackSerial {
 		return errors.New("a product cannot track both batches and serial numbers")
 	}

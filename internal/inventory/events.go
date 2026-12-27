@@ -18,9 +18,11 @@ type AdjustmentPostedEvent struct {
 	CostBefore float64
 	// LedgerAmount is that of AdjustmentInput.
 	LedgerAmount *float64
-	PostedAt     time.Time
-	RefModule    string
-	RefID        string
+	// ReturnOf is the code of the movement whose goods come back.
+	ReturnOf  string
+	PostedAt  time.Time
+	RefModule string
+	RefID     string
 	// ActorID is the user who posted the movement (AdjustmentInput.ActorID).
 	// A journal posted on the caller's transaction records it as posted_by
 	// and as the actor of its in-transaction audit row.

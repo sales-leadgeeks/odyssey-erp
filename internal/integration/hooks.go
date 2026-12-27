@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1216,7 +1217,10 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		return nil, err
 	}
 	if evt.RefModule == "RETURN_DELIVERY" {
-		cogsAccount, err := h.resolveAccount(ctx, "AR", "ar.return.cogs")
+		cogsAccount, err := h.costOfSales(ctx, tx, evt)
+		if err == nil && cogsAccount == 0 {
+			cogsAccount, err = h.resolveAccount(ctx, "INVENTORY", "inventory.adjustment.loss")
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1311,6 +1315,13 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 	if evt.Qty < 0 {
 		result, amount = lossAccount, -amount
 	}
+	if soldBy[evt.RefModule] {
+		cost, err := h.costOfSales(ctx, tx, evt)
+		if err != nil {
+			return nil, err
+		}
+		result = cmp.Or(cost, result)
+	}
 	// Somebody has counted, or written something off. What production orders hold is in the account of work in
 	// progress, and the rest in that of the stock.
 	inProgress := 0.0
@@ -1358,6 +1369,28 @@ func (h *Hooks) inventoryAdjustmentJournal(ctx context.Context, tx pgx.Tx, evt i
 		Memo:         memo,
 		Lines:        lines,
 	}, nil
+}
+
+// soldBy are the modules whose goods leave because somebody has bought them: deliveries, tills, and loads of an earlier
+// release that named no delivery.
+var soldBy = map[string]bool{"DELIVERY": true, "POS": true, "DISTRIBUTION": true}
+
+// costOfSales is the account for the cost of goods that were sold, the one that returns of customers go to. Goods that
+// come back leave the account in which their sale has put them, whatever was chosen since, and go there again when the
+// return is cancelled. 0 is a company that has chosen none: it keeps the account of a loss of stock.
+func (h *Hooks) costOfSales(ctx context.Context, tx pgx.Tx, evt inventory.AdjustmentPostedEvent) (int64, error) {
+	if evt.ReturnOf != "" {
+		var account int64
+		err := tx.QueryRow(ctx, `SELECT l.account_id FROM source_links s JOIN journal_lines l ON l.je_id=s.je_id WHERE s.module=$1 AND s.ref_id=$2 AND l.debit>0 ORDER BY l.id LIMIT 1`, adjustmentModule, adjustmentSource(evt.ReturnOf, evt.ProductID)).Scan(&account)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return account, err
+		}
+	}
+	account, err := h.resolveAccount(ctx, "AR", "ar.return.cogs")
+	if errors.Is(err, shared.ErrMappingNotFound) {
+		return 0, nil
+	}
+	return account, err
 }
 
 // debitOrCredit debits an amount, or credits one that is negative.

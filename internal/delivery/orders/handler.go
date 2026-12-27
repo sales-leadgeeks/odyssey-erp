@@ -186,6 +186,7 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "pages/delivery/order_detail.html", map[string]interface{}{
 		"DeliveryOrder": order,
 		"Taken":         h.taken(r, order, lines),
+		"Transport":     h.transport(r, order),
 		"Lines":         lines,
 		"Seen":          order.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	})
@@ -196,6 +197,25 @@ func (h *Handler) SetForms(forms *Forms) { h.forms = forms }
 
 // ShowLots adds the lots and serial numbers of the goods to the page of a delivery.
 func (h *Handler) ShowLots(lots *inventory.Repository) { h.lots = lots }
+
+// transport is the load that carries a delivery, and the trip. A profile without lots serves neither.
+func (h *Handler) transport(r *http.Request, order *WithDetails) map[string]any {
+	if h.lots == nil {
+		return nil
+	}
+	on, err := h.forms.Transport(r.Context(), order.CompanyID, order.ID)
+	if err != nil {
+		h.logger.Error("transport of a delivery", "error", err, "id", order.ID)
+	}
+	granted, err := h.rbac.Granted(r)
+	if err != nil {
+		h.logger.Error("permissions for a delivery", "error", err, "id", order.ID)
+	}
+	may := func(permissions []string) bool {
+		return slices.ContainsFunc(permissions, func(p string) bool { return slices.Contains(granted, p) })
+	}
+	return map[string]any{"On": on, "Loads": may(shared.LoadReaders()), "Trips": may(shared.TripReaders())}
+}
 
 // taken is what a delivery took of which lots, or would take while it is a draft.
 func (h *Handler) taken(r *http.Request, order *WithDetails, details []LineWithDetails) inventory.Taken {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -87,12 +88,12 @@ const stops = `SELECT p.id,p.stop_sequence,p.stop_type,COALESCE(NULLIF(CONCAT_WS
 			NULLIF(CONCAT_WS(', ',COALESCE(q.name,g.name),NULLIF(COALESCE(x.destination_address,l.destination_address),''),NULLIF(COALESCE(x.destination_city,l.destination_city),'')),''),'') AS place,
 		CONCAT_WS(' · ',NULLIF(p.contact_name,''),NULLIF(p.contact_phone,'')) AS contact,p.planned_arrival_at,p.actual_arrival_at,
 		CASE WHEN p.delivery_order_id IS NOT NULL THEN 'DELIVERY' WHEN p.transfer_order_id IS NOT NULL THEN 'TRANSFER' WHEN p.load_id IS NOT NULL THEN 'LOAD' WHEN p.shipment_id IS NOT NULL THEN 'SHIPMENT' ELSE '' END AS kind,
-		COALESCE(o.doc_number,f.transfer_number,l.load_number,x.shipment_number,'') AS number,COALESCE(o.status::text,f.status,l.status,x.status,'') AS status,COALESCE(p.delivery_order_id,p.transfer_order_id,p.load_id,p.shipment_id,0) AS document_id,
-		COALESCE(p.weight_kg,l.total_weight_kg,x.total_weight_kg) AS weight,COALESCE(o.status::text IN ('DRAFT','CONFIRMED') OR f.status IN ('DRAFT','APPROVED') OR l.status IN ('DRAFT','PLANNED','READY') OR x.status IN ('DRAFT','CONFIRMED'),FALSE) AS waiting,COALESCE(p.notes,'') AS notes
+		COALESCE(o.doc_number,f.transfer_number,l.load_number,x.shipment_number,'') AS number,COALESCE(o.status::text,f.status,vl.state,x.status,'') AS status,COALESCE(p.delivery_order_id,p.transfer_order_id,p.load_id,p.shipment_id,0) AS document_id,
+		COALESCE(p.weight_kg,l.total_weight_kg,x.total_weight_kg) AS weight,COALESCE(o.status::text IN ('DRAFT','CONFIRMED') OR f.status IN ('DRAFT','APPROVED') OR vl.state='PLANNED' OR x.status IN ('DRAFT','CONFIRMED'),FALSE) AS waiting,COALESCE(p.notes,'') AS notes
 	FROM trip_stops p LEFT JOIN warehouses h ON h.id=p.warehouse_id
 		LEFT JOIN delivery_orders o ON o.id=p.delivery_order_id LEFT JOIN customers c ON c.id=o.customer_id
 		LEFT JOIN transfer_orders f ON f.id=p.transfer_order_id LEFT JOIN warehouses m ON m.id=f.to_warehouse_id
-		LEFT JOIN loads l ON l.id=p.load_id LEFT JOIN warehouses g ON g.id=l.destination_warehouse_id
+		LEFT JOIN loads l ON l.id=p.load_id LEFT JOIN v_loads vl ON vl.id=l.id LEFT JOIN warehouses g ON g.id=l.destination_warehouse_id
 		LEFT JOIN shipments x ON x.id=p.shipment_id LEFT JOIN warehouses q ON q.id=x.destination_warehouse_id`
 
 // Trips lists them: those that wait for something first, then the latest.
@@ -144,14 +145,15 @@ const carried = `aboard AS (SELECT p.id,p.trip_id,p.stop_type='PICKUP' AS fetche
 const sameGoods = `(k.kind=o.kind AND k.id=o.id OR k.kind='SHIPMENT' AND CASE o.kind WHEN 'DELIVERY' THEN EXISTS (SELECT 1 FROM shipments s WHERE s.id=k.id AND s.delivery_order_id=o.id)
 	WHEN 'TRANSFER' THEN EXISTS (SELECT 1 FROM shipments s WHERE s.id=k.id AND s.transfer_order_id=o.id) WHEN 'LOAD' THEN EXISTS (SELECT 1 FROM load_items i WHERE i.shipment_id=k.id AND i.load_id=o.id) ELSE FALSE END)`
 
-// Cargo lists what waits for a trip: goods that are to be delivered or moved, and are on no other trip.
+// Cargo lists what waits for a trip: goods that are to be delivered or moved, and are on no other trip. What is on a load
+// goes with that.
 func (s *Transport) Cargo(ctx context.Context, company int64) ([]Document, error) {
 	return many[Document](ctx, s.pool, `WITH `+carried+` SELECT o.kind,o.id,o.number,o.status,o.party,o.city,COALESCE(TRIM_SCALE(o.weight)::text,'') FROM (
 			SELECT 'DELIVERY' AS kind,d.id,d.doc_number AS number,d.status::text AS status,c.name AS party,COALESCE(c.city,'') AS city,NULL::numeric AS weight FROM delivery_orders d JOIN customers c ON c.id=d.customer_id WHERE d.company_id=$1 AND d.status IN ('CONFIRMED','IN_TRANSIT')
 			UNION ALL SELECT 'TRANSFER',t.id,t.transfer_number,t.status,w.name,'',NULL FROM transfer_orders t JOIN warehouses w ON w.id=t.to_warehouse_id WHERE t.company_id=$1 AND t.status IN ('APPROVED','IN_TRANSIT') AND t.carrier_id IS NULL
-			UNION ALL SELECT 'LOAD',l.id,l.load_number,l.status,COALESCE(w.name,''),COALESCE(l.destination_city,''),l.total_weight_kg FROM loads l LEFT JOIN warehouses w ON w.id=l.destination_warehouse_id WHERE l.company_id=$1 AND l.status IN ('PLANNED','READY','DISPATCHED','IN_TRANSIT') AND l.carrier_id IS NULL
+			UNION ALL SELECT 'LOAD',l.id,l.load_number,v.state,COALESCE(w.name,(SELECT STRING_AGG(DISTINCT COALESCE(m.name,n.name),', ') FROM load_documents d LEFT JOIN delivery_orders o ON o.id=d.delivery_order_id LEFT JOIN customers m ON m.id=o.customer_id LEFT JOIN transfer_orders q ON q.id=d.transfer_order_id LEFT JOIN warehouses n ON n.id=q.to_warehouse_id WHERE d.load_id=l.id AND d.active),''),COALESCE(l.destination_city,''),l.total_weight_kg FROM loads l JOIN v_loads v ON v.id=l.id LEFT JOIN warehouses w ON w.id=l.destination_warehouse_id WHERE l.company_id=$1 AND v.state IN ('PLANNED','DISPATCHED','IN_TRANSIT') AND l.carrier_id IS NULL
 			UNION ALL SELECT 'SHIPMENT',x.id,x.shipment_number,x.status,COALESCE(w.name,''),COALESCE(x.destination_city,''),x.total_weight_kg FROM shipments x LEFT JOIN warehouses w ON w.id=x.destination_warehouse_id WHERE x.company_id=$1 AND x.status IN ('CONFIRMED','DISPATCHED','IN_TRANSIT') AND x.carrier_id IS NULL AND NOT EXISTS (SELECT 1 FROM load_items i WHERE i.shipment_id=x.id)) o
-		WHERE NOT EXISTS (SELECT 1 FROM carried k WHERE `+sameGoods+`)
+		WHERE NOT EXISTS (SELECT 1 FROM carried k WHERE `+sameGoods+`) AND NOT EXISTS (SELECT 1 FROM load_documents d WHERE d.active AND (o.kind='DELIVERY' AND d.delivery_order_id=o.id OR o.kind='TRANSFER' AND d.transfer_order_id=o.id))
 		ORDER BY o.kind,o.number DESC`, company)
 }
 
@@ -333,7 +335,7 @@ func (s *Transport) free(ctx context.Context, tx pgx.Tx, company int64, kind, nu
 	statement, ok := map[string]string{
 		DeliveryOrder: `SELECT id FROM delivery_orders WHERE company_id=$1 AND doc_number=$2 AND status IN ('CONFIRMED','IN_TRANSIT') FOR NO KEY UPDATE`,
 		TransferOrder: `SELECT id FROM transfer_orders WHERE company_id=$1 AND transfer_number=$2 AND status IN ('APPROVED','IN_TRANSIT') AND carrier_id IS NULL FOR NO KEY UPDATE`,
-		"LOAD":        `SELECT id FROM loads WHERE company_id=$1 AND load_number=$2 AND status IN ('PLANNED','READY','DISPATCHED','IN_TRANSIT') AND carrier_id IS NULL FOR NO KEY UPDATE`,
+		"LOAD":        `SELECT id FROM loads l WHERE company_id=$1 AND load_number=$2 AND (SELECT state FROM v_loads v WHERE v.id=l.id) IN ('PLANNED','DISPATCHED','IN_TRANSIT') AND carrier_id IS NULL FOR NO KEY UPDATE`,
 		"SHIPMENT":    `SELECT id FROM shipments WHERE company_id=$1 AND shipment_number=$2 AND status IN ('CONFIRMED','DISPATCHED','IN_TRANSIT') AND carrier_id IS NULL FOR NO KEY UPDATE`,
 	}[kind]
 	if !ok {
@@ -344,6 +346,14 @@ func (s *Transport) free(ctx context.Context, tx pgx.Tx, company int64, kind, nu
 		return 0, missing(number+" tidak menunggu kendaraan perusahaan", number+" does not wait for a vehicle of the company")
 	}
 	if err != nil {
+		return 0, err
+	}
+	var load string
+	err = tx.QueryRow(ctx, `SELECT l.load_number FROM load_documents d JOIN loads l ON l.id=d.load_id WHERE d.company_id=$1 AND d.active AND ($2::text='DELIVERY' AND d.delivery_order_id=$3 OR $2='TRANSFER' AND d.transfer_order_id=$3)`, company, kind, id).Scan(&load)
+	if err == nil {
+		return 0, missing(number+" ada di muatan "+load+"; pilih muatan itu", number+" is on load "+load+"; choose that load")
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, err
 	}
 	// Two documents for the same goods have a shipment in common, so whoever takes either of them waits here.
@@ -370,6 +380,29 @@ func (s *Transport) RemoveStop(ctx context.Context, by Actor, id, stop int64) er
 		}
 		return about, err
 	})
+}
+
+// TakeOffLoad takes a load that will not leave off the trips that have not left either.
+func (s *Transport) TakeOffLoad(ctx context.Context, tx pgx.Tx, by Actor, load int64) error {
+	rows, err := tx.Query(ctx, `DELETE FROM trip_stops p USING trips t,loads l WHERE t.id=p.trip_id AND t.status='PLANNED' AND l.id=p.load_id AND p.company_id=$1 AND p.load_id=$2 RETURNING t.id,l.load_number`, by.CompanyID, load)
+	if err != nil {
+		return err
+	}
+	var trip int64
+	var number string
+	left := map[int64]string{}
+	if _, err := pgx.ForEachRow(rows, []any{&trip, &number}, func() error { left[trip] = number; return nil }); err != nil {
+		return err
+	}
+	for trip, number := range left {
+		if _, err := tx.Exec(ctx, `UPDATE trips SET updated_at=clock_timestamp() WHERE id=$1 AND company_id=$2`, trip, by.CompanyID); err != nil {
+			return err
+		}
+		if err := shared.RecordAudit(ctx, tx, shared.AuditLog{CompanyID: by.CompanyID, ActorID: by.UserID, Action: "logistics.trip_stop_removed", Entity: "trip", EntityID: strconv.FormatInt(trip, 10), Meta: map[string]any{"about": number}}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // StopEarlier changes places with the stop before.

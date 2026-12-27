@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	salesshared "github.com/odyssey-erp/odyssey-erp/internal/sales/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 // InventoryItem represents an item for inventory reduction.
@@ -35,6 +36,8 @@ type InventoryClient interface {
 	RestockTx(ctx context.Context, tx pgx.Tx, items []InventoryItem) error
 	AuditReduce(ctx context.Context, items []InventoryItem)
 	AuditRestock(ctx context.Context, items []InventoryItem)
+	// StillFreeTx refuses goods that ReduceTx took when a quality hold keeps them in their warehouse since then.
+	StillFreeTx(ctx context.Context, tx pgx.Tx, companyID int64, items []InventoryItem) error
 	CheckAvailability(ctx context.Context, warehouseID, productID int64) (float64, error)
 }
 
@@ -52,6 +55,12 @@ func NewService(repo Repository) *Service {
 // SetInventory sets the inventory client for stock operations.
 func (s *Service) SetInventory(inv InventoryClient) {
 	s.inventory = inv
+}
+
+// In returns the service for work that belongs to a transaction of somebody else, READ COMMITTED like those of its own.
+// What it does is there once that is committed.
+func (s *Service) In(tx pgx.Tx) *Service {
+	return &Service{inventory: s.inventory, repo: &repository{pool: tx, queries: sqlc.New(tx), begin: func(_ context.Context, _ pgx.TxIsoLevel, do func(pgx.Tx) error) error { return do(tx) }}}
 }
 
 // Create creates a new delivery order from a sales order.
@@ -530,12 +539,18 @@ func (s *Service) MarkInTransit(ctx context.Context, id, companyID int64, req Ma
 	}
 
 	updates := map[string]interface{}{}
-	if req.TrackingNumber != nil {
-		updates["tracking_number"] = req.TrackingNumber
+	for column, value := range map[string]*string{"tracking_number": req.TrackingNumber, "driver_name": req.DriverName, "vehicle_number": req.VehicleNumber} {
+		if value != nil {
+			updates[column] = value
+		}
 	}
 
 	err = s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
-		return tx.UpdateStatus(ctx, companyID, id, []Status{StatusConfirmed}, StatusInTransit, updates)
+		if err := tx.UpdateStatus(ctx, companyID, id, []Status{StatusConfirmed}, StatusInTransit, updates); err != nil || s.inventory == nil {
+			return err
+		}
+		// They have left the books when the order was confirmed, and are still in the warehouse.
+		return s.inventory.StillFreeTx(ctx, tx.PGXTx(), companyID, deliveryItems(existing, "C", "Shipped", req.UpdatedBy))
 	})
 
 	if err != nil {
@@ -543,6 +558,17 @@ func (s *Service) MarkInTransit(ctx context.Context, id, companyID int64, req Ma
 	}
 
 	return s.repo.GetByID(ctx, companyID, id)
+}
+
+// ComeBack takes a delivery that never got to the customer back to where it was before it left: packed, and out of the
+// stock. It can leave again, or be cancelled, which puts its goods into the stock.
+func (s *Service) ComeBack(ctx context.Context, id, companyID int64, reason string) error {
+	if _, err := s.orderForCompany(ctx, id, companyID); err != nil {
+		return err
+	}
+	return s.repo.WithTxIsolation(ctx, pgx.ReadCommitted, func(ctx context.Context, tx TxRepository) error {
+		return tx.UpdateStatus(ctx, companyID, id, []Status{StatusInTransit}, StatusConfirmed, map[string]interface{}{"notes": appendedLine("Kembali / Came back: " + reason)})
+	})
 }
 
 // MarkDelivered marks a delivery order of the company as delivered.

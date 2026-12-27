@@ -92,7 +92,7 @@ LIMIT 501;
 
 -- name: MovementsWithoutSerials :many
 -- What left of a product with fewer serial numbers named than pieces. PiecesAway says the same of one movement.
-SELECT * FROM (SELECT t.id, t.code, t.posted_at, t.note, (CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END)::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
+SELECT * FROM (SELECT t.id, t.code, t.posted_at, t.note, (CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_back, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END)::numeric(14,4) AS qty, (SELECT COUNT(*) FROM inventory_serials s WHERE s.left_tx_id = t.id) AS named
     FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
     LEFT JOIN transfer_order_lines x ON x.id = CASE WHEN t.ref_module = 'TRANSFER_ORDER' AND t.code LIKE 'TO-%-OUT' THEN SPLIT_PART(t.code, '-', 2)::bigint END AND x.company_id = b.company_id
     WHERE b.company_id = @company_id AND l.product_id = @product_id AND l.qty < 0 AND t.tx_type <> 'TRANSFER'
@@ -126,9 +126,9 @@ FOR UPDATE OF t;
 
 -- name: PiecesAway :one
 -- How many pieces of a product a movement took away, asked under the lock on it. Those of a transfer order are away
--- until all of them have arrived in the other warehouse; then only what was lost still is. The company is that of the
+-- until all of them have arrived in the other warehouse or come back; then only what was lost still is. The company is that of the
 -- warehouse, because movements of an earlier release may not have one.
-SELECT COALESCE((SELECT CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
+SELECT COALESCE((SELECT CASE WHEN x.quantity_shipped <= COALESCE(x.quantity_received, 0) + COALESCE(x.quantity_back, 0) + COALESCE(x.quantity_lost, 0) THEN COALESCE(x.quantity_lost, 0) ELSE -SUM(l.qty) END FROM inventory_tx_lines l JOIN inventory_tx t ON t.id = l.tx_id JOIN warehouses w ON w.id = t.warehouse_id JOIN branches b ON b.id = w.branch_id
     LEFT JOIN transfer_order_lines x ON x.id = CASE WHEN t.ref_module = 'TRANSFER_ORDER' AND t.code LIKE 'TO-%-OUT' THEN SPLIT_PART(t.code, '-', 2)::bigint END AND x.company_id = b.company_id
     WHERE t.id = @id AND b.company_id = @company_id AND l.product_id = @product_id AND l.qty < 0 GROUP BY x.id), 0)::numeric(14,4) AS qty;
 

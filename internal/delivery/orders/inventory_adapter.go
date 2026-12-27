@@ -14,6 +14,7 @@ type adjustmentPoster interface {
 	PostAdjustmentsTx(ctx context.Context, dbtx pgx.Tx, inputs []inventory.AdjustmentInput) ([]inventory.StockCardEntry, error)
 	RecordAdjustmentAudit(ctx context.Context, input inventory.AdjustmentInput)
 	CheckAvailability(ctx context.Context, warehouseID, productID int64) (float64, error)
+	HeldSinceTx(ctx context.Context, tx pgx.Tx, companyID int64, codes []string) error
 }
 
 // InventoryAdapter adapts inventory.Service to the InventoryClient interface.
@@ -54,6 +55,15 @@ func (a *InventoryAdapter) AuditRestock(ctx context.Context, items []InventoryIt
 	for _, input := range adjustmentInputs(items, 1) {
 		a.svc.RecordAdjustmentAudit(ctx, input)
 	}
+}
+
+// StillFreeTx implements the InventoryClient interface.
+func (a *InventoryAdapter) StillFreeTx(ctx context.Context, tx pgx.Tx, companyID int64, items []InventoryItem) error {
+	codes := make([]string, len(items))
+	for i, item := range items {
+		codes[i] = item.Code
+	}
+	return a.svc.HeldSinceTx(ctx, tx, companyID, codes)
 }
 
 // CheckAvailability implements the InventoryClient interface.

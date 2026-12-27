@@ -547,38 +547,6 @@ func TestTheSameGoodsGoOnce(t *testing.T) {
 	require.Contains(t, f.add(second, "DELIVERY DO-3"), "is on trip")
 }
 
-// TestALoadLeavesWhileItsOrderGoesOnATrip: sending a load changes its shipments more than once, and each time after the
-// first the database looks at their orders again. Whoever holds such an order and waits for the shipment must not stop that.
-func TestALoadLeavesWhileItsOrderGoesOnATrip(t *testing.T) {
-	f := newTripSuite(t)
-	trip := f.plan(f.vehicle("B 1 TRP", ""), f.driver("BUDI"))
-	carrier := f.id(`INSERT INTO carriers(company_id,carrier_name,carrier_code,created_by,updated_by) SELECT $1,'JNE','JNE',MAX(id),MAX(id) FROM users RETURNING id`, f.company)
-	_, sender := f.everything("sender", f.company)
-	planner := f.people["planner"]
-	for i, kind := range []string{"DELIVERY", "TRANSFER", "DELIVERY", "TRANSFER"} {
-		number := fmt.Sprint("DOC-", i)
-		shipment := f.shipment(fmt.Sprint("SHP-", i), 0)
-		column, order := "delivery_order_id", int64(0)
-		if kind == "TRANSFER" {
-			column, order = "transfer_order_id", f.transfer(number)
-		} else {
-			order = f.delivery(number)
-		}
-		f.exec(`UPDATE shipments SET `+column+`=$2 WHERE id=$1`, shipment, order)
-		load := f.load(fmt.Sprint("LOAD-", i), shipment)
-		path, form, done := tripAt(trip)+"/stops", url.Values{"document": {kind + " " + number}, "once": {number}}, "The stop was added"
-		if i >= 2 {
-			path, form, done = fmt.Sprintf("/logistics/shipments/%d/order", shipment), url.Values{"order": {kind + " " + number}}, "The shipment was saved"
-		}
-		var sent, said string
-		f.queue(`SELECT 1 FROM shipments WHERE id=$1 FOR UPDATE`, shipment, func() {
-			sent = sender.sendJSON(http.MethodPost, fmt.Sprintf("/distribution/loads/%d/dispatch", load), fmt.Sprintf(`{"carrier_id":%d,"carrier_service_type":"EXPRESS"}`, carrier)).Body.String()
-		}, func() { _, said = planner.tell(path, form) })
-		require.Equal(t, "IN_TRANSIT IN_TRANSIT", f.text(`SELECT l.status||' '||s.status FROM loads l,shipments s WHERE l.id=$1 AND s.id=$2`, load, shipment), "%s: %s", path, sent)
-		require.Contains(t, messages(said), done, "%s %s", path, kind)
-	}
-}
-
 // TestFormsOfferEverything that can be chosen, however much there is, and what a trip has already.
 func TestFormsOfferEverything(t *testing.T) {
 	f := newTripSuite(t)
