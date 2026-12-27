@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,12 +174,21 @@ type phoneSuite struct {
 	sweep      *connectors.OutboxWorker
 	worker     *messaging.Worker
 	dispatcher *notifications.Dispatcher
+	number     string // of Ayu; suites share a database, and each number gets few codes
+	typed      string // as she writes it
 }
+
+// aNumber returns one that no other suite has, and how somebody may write it.
+func aNumber() (number, typed string) {
+	digits := fmt.Sprintf("%08d", rand.IntN(100_000_000))
+	return "62812" + digits, "0812-" + digits[:4] + "-" + digits[4:]
+}
+
+func shown(number string) string { return number[:2] + "•••" + number[len(number)-3:] }
 
 const (
 	phoneSecret = `{"access_token":"EAAgood","phone_number_id":"1001","business_account_id":"2002","app_secret":"appsecret"}`
 	ourAddress  = "https://erp.example.test"
-	ayuNumber   = "6281234567890"
 )
 
 func newPhoneSuite(t *testing.T) *phoneSuite {
@@ -191,6 +202,7 @@ func newPhoneSuite(t *testing.T) *phoneSuite {
 		templateOf("too_many", "id", "UTILITY", "APPROVED", "Kabar: {{1}} {{2}} {{3}} {{4}}."),
 		templateOf("elsewhere", "id", "UTILITY", "APPROVED", "Kabar: {{1}}.", object{"type": "BUTTONS", "buttons": []object{{"type": "URL", "text": "Buka", "url": "https://elsewhere.test/{{1}}"}}}),
 	}}}
+	p.number, p.typed = aNumber()
 	client := providerClient
 	providerClient = func(bool) *http.Client { return &http.Client{Transport: p.api} }
 	t.Cleanup(func() { providerClient = client })
@@ -210,9 +222,9 @@ func newPhoneSuite(t *testing.T) *phoneSuite {
 	registry := connectors.NewRegistry()
 	registry.Register("whatsapp", whatsapp.NewAdapter(nowhere, vault, connectors.ProviderOptions{Vault: vault, HTTPClient: providerClient(false), RetryPolicy: connectors.RetryPolicy{BaseDelay: time.Millisecond}}))
 	repo := connectors.NewRepository(p.pool)
-	p.sweep = connectors.NewOutboxWorker(repo, registry, connectors.WithOutboxWorkerLogger(nowhere), connectors.WithOutboxWorkerVault(vault))
+	p.sweep = connectors.NewOutboxWorker(repo, registry, connectors.WithOutboxWorkerLogger(nowhere), connectors.WithOutboxWorkerVault(vault), connectors.WithMessageCheck(messaging.NewSender(p.pool, ourAddress).StillWanted))
 	told := notifications.NewRepository(p.pool)
-	p.worker = messaging.NewWorker(p.pool, connectors.NewService(repo, vault, registry), p.mails, told, nowhere)
+	p.worker = messaging.NewWorker(p.pool, connectors.NewService(repo, vault, registry), p.mails, nowhere)
 	p.news = outbox.NewDispatcher(p.pool, outbox.NewRepository(p.pool), slog.New(slog.DiscardHandler))
 	p.worker.Register(p.news)
 	p.dispatcher = notifications.NewDispatcher(notifications.NewService(told), told, p.mails, messaging.NewSender(p.pool, ourAddress)).LinkTo(ourAddress)
@@ -283,7 +295,7 @@ func (p *phoneSuite) ready() {
 	require.Contains(p.t, p.say(p.boss, p.page+"/messages/templates"), "The list of templates was fetched")
 	require.Equal(p.t, http.StatusOK, p.check(p.word()).Code)
 	require.Contains(p.t, p.switchOn(), "Saved")
-	p.prove(p.ayu, "0812-3456-7890")
+	p.prove(p.ayu, p.typed)
 }
 
 func (p *phoneSuite) word() string {
@@ -387,24 +399,25 @@ func TestACompanySwitchesMessagesOn(t *testing.T) {
 func TestSomebodyProvesTheirNumber(t *testing.T) {
 	p := newPhoneSuite(t)
 	const page = "/settings/notices/number"
-	require.Contains(t, p.say(p.ayu, page, "number", "0812-3456-7890", "agree", "on"), "Your company does not send by WhatsApp")
+	other, otherTyped := aNumber()
+	require.Contains(t, p.say(p.ayu, page, "number", p.typed, "agree", "on"), "Your company does not send by WhatsApp")
 	require.Contains(t, p.say(p.boss, p.page+"/messages/templates"), "fetched")
 	p.check(p.word())
 	p.switchOn()
 	require.Contains(t, p.say(p.ayu, page, "number", "12", "agree", "on"), "Write the number with the code of its country")
-	require.Contains(t, p.say(p.ayu, page, "number", "0812-3456-7890"), "Agree first")
+	require.Contains(t, p.say(p.ayu, page, "number", p.typed), "Agree first")
 	require.Empty(t, p.api.sent)
-	require.Contains(t, p.say(p.ayu, page, "number", "0812-3456-7890", "agree", "on"), "A code is on its way")
-	require.Contains(t, p.say(p.ayu, page, "number", "0812-3456-7890", "agree", "on"), "Too many codes were asked for")
+	require.Contains(t, p.say(p.ayu, page, "number", p.typed, "agree", "on"), "A code is on its way")
+	require.Contains(t, p.say(p.ayu, page, "number", p.typed, "agree", "on"), "Too many codes were asked for")
 	p.run()
 	require.Len(t, p.api.sent, 1)
-	require.Equal(t, ayuNumber, p.api.sent[0]["to"])
+	require.Equal(t, p.number, p.api.sent[0]["to"])
 	code := said(p.api.sent[0])
 	require.Len(t, code, 2, "in the text, and for the button that copies it")
 	require.Regexp(t, `^\d{6}$`, code[0])
 	require.Equal(t, code[0], code[1])
 	list := p.see(p.ayu, "/settings/notices")
-	require.Contains(t, list, "62•••890")
+	require.Contains(t, list, shown(p.number))
 	require.NotContains(t, list, `name="whatsapp"`, "it is not proved yet")
 
 	// Five wrong ones, and the right one does not count any more.
@@ -414,25 +427,45 @@ func TestSomebodyProvesTheirNumber(t *testing.T) {
 	}
 	require.Contains(t, p.say(p.ayu, page+"/prove", "code", code[0]), "This code is wrong")
 	p.exec(`UPDATE phone_messages SET created_at=created_at-INTERVAL '2 minutes' WHERE user_id=$1`, p.ayuID)
-	p.say(p.ayu, page, "number", "+62 812 3456 7890", "agree", "on")
+	p.say(p.ayu, page, "number", "+"+p.number[:5]+" "+p.number[5:], "agree", "on")
 	p.run()
 	require.Len(t, p.api.sent, 2)
 	p.exec(`UPDATE user_numbers SET code_until=NOW() WHERE user_id=$1`, p.ayuID)
 	require.Contains(t, p.say(p.ayu, page+"/prove", "code", said(p.api.sent[1])[0]), "not valid any more")
 	p.exec(`UPDATE phone_messages SET created_at=created_at-INTERVAL '2 minutes' WHERE user_id=$1`, p.ayuID)
-	p.prove(p.ayu, "00628123456-7890")
+	p.prove(p.ayu, "00"+p.number[:9]+"-"+p.number[9:])
 	require.Contains(t, p.see(p.ayu, "/settings/notices"), `name="whatsapp"`)
-	require.Equal(t, "true +62•••890 code entered on /settings/notices", p.text(`SELECT given||' '||number_shown||' '||how FROM number_consents WHERE user_id=$1`, p.ayuID))
+	require.Equal(t, "true +"+shown(p.number)+" code entered on /settings/notices", p.text(`SELECT given||' '||number_shown||' '||how FROM number_consents WHERE user_id=$1`, p.ayuID))
 	p.exec(`UPDATE phone_messages SET created_at=created_at-INTERVAL '2 minutes' WHERE user_id=$1`, p.ayuID)
 	require.Contains(t, p.say(p.ayu, page, "number", "0812-1", "agree", "on"), "Write the number")
-	require.Contains(t, p.say(p.ayu, page, "number", "0812-3456-7891", "agree", "on"), "Too many codes", "three in an hour")
+	require.Contains(t, p.say(p.ayu, page, "number", otherTyped, "agree", "on"), "Too many codes", "three in an hour")
+	p.exec(`UPDATE phone_messages SET created_at=created_at-INTERVAL '2 hours' WHERE user_id=$1`, p.ayuID)
+
+	// Another one does not take the place of the first before it is confirmed.
+	p.wants(notifications.TypeWorkOrderAssigned, "whatsapp")
+	require.Contains(t, p.say(p.ayu, page, "number", otherTyped, "agree", "on"), "A code is on its way")
+	list = p.see(p.ayu, "/settings/notices")
+	require.Contains(t, list, shown(p.number))
+	require.Contains(t, list, shown(other))
+	p.tell(notifications.TypeWorkOrderAssigned, "meanwhile")
+	p.run()
+	last := p.api.sent[len(p.api.sent)-2:]
+	require.Equal(t, []any{other, p.number}, []any{last[0]["to"], last[1]["to"]})
+	require.Contains(t, p.say(p.ayu, page+"/prove", "code", said(last[0])[0]), "Your number is confirmed")
+	p.tell(notifications.TypeWorkOrderAssigned, "after")
+	p.run()
+	require.Equal(t, other, p.api.sent[len(p.api.sent)-1]["to"])
+	require.Empty(t, *p.mails)
 
 	// Nobody else sees it, and it is not left lying about.
-	require.NotContains(t, p.see(p.boss, "/settings/notices"), "•••890")
-	require.Contains(t, p.see(p.boss, p.page), "62•••890")
-	require.NotContains(t, p.see(p.boss, p.page), "3456")
-	require.Zero(t, p.id(`SELECT COUNT(*) FROM connector_outbox_commands WHERE connection_id=$1 AND (payload::text LIKE '%'||$2||'%' OR payload::text LIKE '%template%' OR answer::text LIKE '%'||$2||'%' OR last_error LIKE '%'||$2||'%')`, p.connection, ayuNumber))
+	require.NotContains(t, p.see(p.boss, "/settings/notices"), "•••"+p.number[10:])
+	require.Contains(t, p.see(p.boss, p.page), shown(other))
+	require.NotContains(t, p.see(p.boss, p.page), p.number[5:11])
+	require.Zero(t, p.id(`SELECT COUNT(*) FROM connector_outbox_commands WHERE connection_id=$1 AND (payload::text LIKE '%'||$2||'%' OR payload::text LIKE '%template%' OR answer::text LIKE '%'||$2||'%' OR last_error LIKE '%'||$2||'%')`, p.connection, p.number))
 	require.Contains(t, p.say(p.ayu, page+"/remove"), "The number was removed")
+	p.tell(notifications.TypeWorkOrderAssigned, "gone")
+	require.Empty(t, *p.mails, "they get what the page shows: neither in the app nor by email")
+	require.NotContains(t, p.see(p.ayu, "/settings/notices"), `name="whatsapp"`)
 	require.Zero(t, p.id(`SELECT COUNT(*) FROM user_numbers WHERE user_id=$1`, p.ayuID))
 	require.Equal(t, "false removed on /settings/notices", p.text(`SELECT given||' '||how FROM number_consents WHERE user_id=$1 ORDER BY id DESC LIMIT 1`, p.ayuID))
 }
@@ -487,7 +520,7 @@ func TestANoticeReachesAPhone(t *testing.T) {
 	require.Contains(t, mail.Body, ourAddress+"/cmms/work-orders/1")
 	for _, page := range []string{p.see(p.boss, p.page), p.see(p.ayu, "/settings/notices")} {
 		require.Contains(t, page, "The number does not use WhatsApp, or cannot get this message.")
-		require.NotContains(t, page, ayuNumber)
+		require.NotContains(t, page, p.number)
 	}
 
 	// Whoever gets it by email anyway does not get it by email again.
@@ -517,9 +550,9 @@ func TestANoticeReachesAPhone(t *testing.T) {
 	require.NotContains(t, p.state(), "DELIVERED")
 
 	// Neither the number nor what somebody writes is kept with what came.
-	require.Equal(t, http.StatusAccepted, p.hear("messages", object{"metadata": object{"phone_number_id": "1001"}, "contacts": []object{{"profile": object{"name": "Ayu Lestari"}, "wa_id": ayuNumber}}, "messages": []object{{"from": ayuNumber, "id": "wamid.in", "timestamp": fmt.Sprint(time.Now().Unix()), "type": "text", "text": object{"body": "rahasia saya"}}}}))
+	require.Equal(t, http.StatusAccepted, p.hear("messages", object{"metadata": object{"phone_number_id": "1001"}, "contacts": []object{{"profile": object{"name": "Ayu Lestari"}, "wa_id": p.number}}, "messages": []object{{"from": p.number, "id": "wamid.in", "timestamp": fmt.Sprint(time.Now().Unix()), "type": "text", "text": object{"body": "rahasia saya"}}}}))
 	for _, table := range []string{"connector_inbox_events e WHERE connection_id=$1 AND raw_payload", "connector_canonical_events e WHERE connection_id=$1 AND payload", "outbox_events e WHERE aggregate_id=$1 AND aggregate_type='ConnectorConnection' AND payload"} {
-		require.Zero(t, p.id(`SELECT COUNT(*) FROM `+table+`::text ~ '6281234567890|Lestari|rahasia'`, p.connection), table)
+		require.Zero(t, p.id(`SELECT COUNT(*) FROM `+table+`::text ~ '`+p.number+`|6281234567890|Lestari|rahasia'`, p.connection), table)
 	}
 }
 
@@ -531,7 +564,7 @@ func TestSomebodyWritesSTOP(t *testing.T) {
 	p.wants(kind, "whatsapp")
 	stop := func(text string, at time.Time) {
 		t.Helper()
-		require.Equal(t, http.StatusAccepted, p.hear("messages", object{"metadata": object{"phone_number_id": "1001"}, "messages": []object{{"from": ayuNumber, "id": "wamid.s" + text, "timestamp": fmt.Sprint(at.Unix()), "type": "text", "text": object{"body": text}}}}))
+		require.Equal(t, http.StatusAccepted, p.hear("messages", object{"metadata": object{"phone_number_id": "1001"}, "messages": []object{{"from": p.number, "id": "wamid.s" + text, "timestamp": fmt.Sprint(at.Unix()), "type": "text", "text": object{"body": text}}}}))
 		p.run()
 	}
 	first := time.Now()
@@ -545,12 +578,24 @@ func TestSomebodyWritesSTOP(t *testing.T) {
 	require.Len(t, *p.mails, 1)
 	require.Equal(t, "false STOP", p.text(`SELECT given||' '||how FROM number_consents WHERE user_id=$1 ORDER BY id DESC LIMIT 1`, p.ayuID))
 
-	require.Contains(t, p.say(p.ayu, "/settings/notices/number/restart"), "Messages are sent again")
+	p.exec(`UPDATE phone_messages SET created_at=created_at-INTERVAL '2 minutes' WHERE user_id=$1`, p.ayuID)
+	require.Contains(t, p.say(p.ayu, "/settings/notices/number/restart"), "A code is on its way")
+	p.run()
+	p.tell(kind, "still")
+	require.Len(t, *p.mails, 2, "the code is not entered yet")
+	require.Contains(t, p.say(p.ayu, "/settings/notices/number/prove", "code", said(p.api.sent[len(p.api.sent)-1])[0]), "Your number is confirmed")
+	require.NotContains(t, p.see(p.ayu, "/settings/notices"), "You have written STOP")
+	require.Contains(t, p.say(p.ayu, "/settings/notices/number/restart"), "nothing was done")
 	stop("STOP", first.Add(-time.Minute)) // the old one, sent again by Meta
 	p.tell(kind, "two")
 	p.run()
 	require.Equal(t, "ACCEPTED", p.state())
-	require.Equal(t, "true false true", p.text(`SELECT STRING_AGG(given::text,' ' ORDER BY id) FROM number_consents WHERE user_id=$1`, p.ayuID))
+	stop("STOP", time.Now().Add(time.Second))
+	stop("mulai", time.Now().Add(2*time.Second))
+	p.tell(kind, "three")
+	p.run()
+	require.Equal(t, "ACCEPTED, ACCEPTED", p.state(), "said from the phone itself")
+	require.Equal(t, "true false true false true", p.text(`SELECT STRING_AGG(given::text,' ' ORDER BY id) FROM number_consents WHERE user_id=$1`, p.ayuID))
 }
 
 // TestWhatsAppDoesNotWork: the notice arrives as it does otherwise, once, and nothing is sent twice.
@@ -652,7 +697,7 @@ func TestWhatsAppDoesNotWork(t *testing.T) {
 		require.Contains(t, page, text)
 	}
 	require.NotContains(t, page, "EAAgood")
-	require.NotContains(t, page, ayuNumber)
+	require.NotContains(t, page, p.number)
 
 	// No way at all: off, not healthy, a withdrawn template, or the limit of the month. By email at once, together with nothing else.
 	for name, change := range map[string][2]string{
@@ -721,9 +766,171 @@ func TestAMorningOnThePhone(t *testing.T) {
 	morning("2026-01-06", other)
 	require.Len(t, p.api.sent, 2)
 	require.Len(t, *p.mails, 3, "one email")
-	for i := range kinds {
-		require.Contains(t, (*p.mails)[2].Body, fmt.Sprintf("Jenis %d", i))
+	require.Contains(t, (*p.mails)[2].Body, "Jenis 0")
+	require.NotContains(t, (*p.mails)[2].Body, "Jenis 1", "it is in the app")
+	require.Contains(t, (*p.mails)[2].Body, "Jenis 2")
+
+	// What the company does not send there is not in the message of the morning either.
+	require.Contains(t, p.switchOn("template:"+kinds[0], "-"), "Saved")
+	morning("2026-01-07", p.company)
+	require.Len(t, p.api.sent, 3)
+	require.Equal(t, "Jenis 1", said(p.api.sent[2])[0])
+	require.Contains(t, (*p.mails)[3].Body, "Jenis 0")
+}
+
+// TestAMessageThatIsNotWantedAnyMore: between the notice and the moment in which it goes much can happen. It does not go then,
+// and an email does only if the person would get nothing at all and still works there.
+func TestAMessageThatIsNotWantedAnyMore(t *testing.T) {
+	const kind = notifications.TypeWorkOrderAssigned
+	for name, c := range map[string]struct {
+		change func(p *phoneSuite)
+		want   string
+		mails  int
+	}{
+		"nothing": {func(*phoneSuite) {}, "ACCEPTED", 0},
+		"stop": {func(p *phoneSuite) {
+			p.hear("messages", object{"metadata": object{"phone_number_id": "1001"}, "messages": []object{{"from": p.number, "id": "s", "timestamp": fmt.Sprint(time.Now().Unix()), "type": "text", "text": object{"body": "STOP"}}}})
+			require.NoError(p.t, p.news.ProcessPending(p.t.Context(), 1000))
+		}, "FAILED STOPPED mailed", 1},
+		"removed": {func(p *phoneSuite) { p.say(p.ayu, "/settings/notices/number/remove") }, "FAILED WITHDRAWN mailed", 1},
+		"replaced": {func(p *phoneSuite) {
+			p.exec(`UPDATE user_numbers SET number='6281234567899' WHERE user_id=$1`, p.ayuID)
+		}, "FAILED WITHDRAWN mailed", 1},
+		"account closed": {func(p *phoneSuite) { p.exec(`UPDATE users SET is_active=FALSE WHERE id=$1`, p.ayuID) }, "FAILED WITHDRAWN", 0},
+		"role ended": {func(p *phoneSuite) {
+			p.exec(`UPDATE rbac_user_role_assignments SET valid_from=NOW()-INTERVAL '2 days',valid_to=NOW()-INTERVAL '1 day' WHERE user_id=$1`, p.ayuID)
+		}, "FAILED WITHDRAWN", 0},
+		"switched off": {func(p *phoneSuite) {
+			require.Contains(p.t, p.say(p.boss, p.page+"/messages", "month_limit", "1000", "template:code", "odyssey_code|id", "template:", "odyssey_notice|id"), "Saved")
+		}, "FAILED OFF mailed", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPhoneSuite(t)
+			p.ready()
+			p.wants(kind, "whatsapp")
+			p.api.fault = func() (int, object, bool) { return 429, graphError(130429, "Rate limit hit"), false }
+			p.tell(kind, "one")
+			p.run()
+			require.Equal(t, "WAITING", p.state())
+			p.api.fault = nil
+			asked := p.api.asked
+			c.change(p)
+			for range 2 {
+				p.exec(`UPDATE connector_outbox_commands SET next_attempt=NOW()-INTERVAL '1 second' WHERE connection_id=$1`, p.connection)
+				p.run()
+			}
+			require.Equal(t, c.want, p.state())
+			require.Len(t, *p.mails, c.mails)
+			require.Equal(t, c.want == "ACCEPTED", p.api.asked > asked)
+			require.Zero(t, p.id(`SELECT COUNT(*) FROM phone_messages WHERE connection_id=$1 AND instead IS NOT NULL AND state='FAILED'`, p.connection))
+		})
 	}
+	// In the app as well: that is enough.
+	p := newPhoneSuite(t)
+	p.ready()
+	p.wants(kind, "whatsapp", "in_app")
+	p.tell(kind, "one")
+	p.say(p.ayu, "/settings/notices/number/remove")
+	p.run()
+	require.Equal(t, "FAILED WITHDRAWN", p.state())
+	require.Empty(t, *p.mails)
+}
+
+// TestCodesToAStranger: whoever has written STOP gets none, also if nobody has ever confirmed the number, and nobody gets many
+// because several ask, in whichever company.
+func TestCodesToAStranger(t *testing.T) {
+	p := newPhoneSuite(t)
+	p.ready()
+	const page = "/settings/notices/number"
+	number, stranger := aNumber()
+	var others []*sweepClient
+	for i := range 5 {
+		name := fmt.Sprint("colleague", i)
+		p.user(name, p.company, "sales.order.view")
+		others = append(others, p.signIn(name))
+	}
+	older := func() {
+		p.exec(`UPDATE phone_messages SET created_at=created_at-INTERVAL '2 minutes' WHERE connection_id=$1`, p.connection)
+	}
+	before := len(p.api.sent)
+	for i, c := range others {
+		answer := p.say(c, page, "number", stranger, "agree", "on")
+		if i < 3 {
+			require.Contains(t, answer, "A code is on its way", i)
+			require.Contains(t, p.say(others[4], page, "number", stranger, "agree", "on"), "Too many codes", "within a minute")
+		} else {
+			require.Contains(t, answer, "Too many codes", "three in an hour, whoever asks")
+		}
+		p.run()
+		older()
+	}
+	require.Len(t, p.api.sent, before+3)
+
+	p.exec(`UPDATE phone_messages SET created_at=created_at-INTERVAL '2 hours' WHERE connection_id=$1`, p.connection)
+	write := func(word string, at time.Time) {
+		require.Equal(t, http.StatusAccepted, p.hear("messages", object{"metadata": object{"phone_number_id": "1001"}, "messages": []object{{"from": number, "id": word, "timestamp": fmt.Sprint(at.Unix()), "type": "text", "text": object{"body": word}}}}))
+		p.run()
+	}
+	now := time.Now()
+	write("Stop", now)
+	for _, c := range others {
+		require.Contains(t, p.say(c, page, "number", stranger, "agree", "on"), "STOP was written from this number")
+	}
+	p.run()
+	require.Len(t, p.api.sent, before+3)
+	require.EqualValues(t, 1, p.id(`SELECT COUNT(*) FROM stopped_numbers WHERE number_hash=$1`, connectors.NumberHash(number)))
+	write("start", now.Add(2*time.Second))
+	require.Contains(t, p.say(others[0], page, "number", stranger, "agree", "on"), "A code is on its way", "its owner says so")
+}
+
+// TestTheLimitOfTheMonth: several at once do not get past it, and codes and messages without an answer count.
+func TestTheLimitOfTheMonth(t *testing.T) {
+	p := newPhoneSuite(t)
+	p.ready()
+	const kind = notifications.TypeWorkOrderAssigned
+	p.wants(kind, "whatsapp")
+	p.api.fault = func() (int, object, bool) { return -1, nil, false }
+	p.tell(kind, "unclear")
+	p.run()
+	require.Equal(t, "FAILED UNCLEAR", p.state())
+	p.api.fault = nil
+	p.exec(`UPDATE messaging_settings SET month_limit=4 WHERE connection_id=$1`, p.connection) // two are used: that one, and the code
+	sender := messaging.NewSender(p.pool, ourAddress)
+	var running sync.WaitGroup
+	var full, sent atomic.Int64
+	for i := range 12 {
+		running.Go(func() {
+			switch err := sender.EnqueueMessage(t.Context(), notifications.OutboundMessage{RecipientID: p.ayuID, CompanyID: p.company, Kind: kind, Title: "x", DedupeKey: fmt.Sprint("at once", i)}); {
+			case err == nil:
+				sent.Add(1)
+			case errors.Is(err, notifications.ErrNoWay):
+				full.Add(1)
+			default:
+				t.Error(err)
+			}
+		})
+	}
+	running.Wait()
+	require.Equal(t, []int64{2, 10}, []int64{sent.Load(), full.Load()})
+	require.Contains(t, p.see(p.boss, p.page), "The limit of this month is reached")
+}
+
+// TestWhatIsNotForALockedPhone: cash, personnel, security and access come by email until the company chooses a template for them.
+func TestWhatIsNotForALockedPhone(t *testing.T) {
+	p := newPhoneSuite(t)
+	p.ready()
+	const kind = notifications.TypeCashForecastLow
+	require.NotContains(t, p.see(p.ayu, "/settings/notices"), `name="whatsapp" value="`+kind)
+	require.Contains(t, p.see(p.ayu, "/settings/notices"), "can be read on a locked screen")
+	p.exec(`INSERT INTO notification_preferences(user_id,notification_type,in_app_enabled,email_enabled,whatsapp_enabled) VALUES($1,$2,FALSE,FALSE,TRUE)`, p.ayuID, kind)
+	p.tell(kind, "one")
+	require.Equal(t, "none", p.state())
+	require.Len(t, *p.mails, 1)
+	require.Contains(t, p.switchOn("template:"+kind, "odyssey_notice|id"), "Saved")
+	require.Contains(t, p.see(p.ayu, "/settings/notices"), `name="whatsapp" value="`+kind)
+	p.tell(kind, "two")
+	p.run()
+	require.Equal(t, "ACCEPTED", p.state())
 }
 
 // TestMessagesAreServedByFullOnly: no provider can reach the other profiles.

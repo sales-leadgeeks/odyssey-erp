@@ -399,8 +399,8 @@ type incoming struct {
 	} `json:"interactive,omitempty"`
 }
 
-// stops reports whether somebody asks for no more messages, with one of the words that are given to them.
-func (m incoming) stops() bool {
+// wants reports what somebody asks for with one word: no more messages, or messages again.
+func (m incoming) wants() string {
 	text := ""
 	switch {
 	case m.Text != nil:
@@ -412,9 +412,11 @@ func (m incoming) stops() bool {
 	}
 	switch strings.ToUpper(strings.Trim(text, " \t\r\n.,!?*\"'")) {
 	case "STOP", "BERHENTI", "UNSUBSCRIBE":
-		return true
+		return connectors.MessagesStopped
+	case "START", "MULAI":
+		return connectors.MessagesResumed
 	}
-	return false
+	return ""
 }
 
 // WithoutPeople implements connectors.Discreet: neither what somebody has written nor their number and name are kept.
@@ -487,8 +489,8 @@ func (a *Adapter) TranslateWebhook(_ context.Context, conn *connectors.Connectio
 				}
 			}
 			for _, message := range value.Messages {
-				if message.From != "" && message.stops() {
-					err = errors.Join(err, tell(connectors.MessagesStopped, message.Timestamp.time(), connectors.StopNews{Number: connectors.NumberHash(message.From), At: message.Timestamp.time()}))
+				if kind := message.wants(); message.From != "" && kind != "" {
+					err = errors.Join(err, tell(kind, message.Timestamp.time(), connectors.StopNews{Number: connectors.NumberHash(message.From), At: message.Timestamp.time()}))
 				}
 			}
 		}

@@ -60,16 +60,15 @@ type Phones interface {
 	Ask(ctx context.Context, userID int64, number string, agrees bool) error
 	// Prove takes the code.
 	Prove(ctx context.Context, userID int64, code string) error
-	// Restart takes back that somebody wanted no more messages.
+	// Restart sends a code to a number from which somebody has written STOP, for its owner to take that back.
 	Restart(ctx context.Context, userID int64) error
 	Forget(ctx context.Context, userID int64) error
 }
 
 // PhoneView is what somebody sees about their number.
 type PhoneView struct {
-	Number    string // most of it hidden
-	Asked     bool   // a code is on its way
-	Proved    bool
+	Number    string          // most of it hidden; empty if none is proved
+	Pending   string          // to which a code is on its way
 	StoppedAt *time.Time      // they have written STOP
 	Trouble   string          // why the last message did not arrive
 	Companies []string        // that can send a code
@@ -92,7 +91,7 @@ func (c *Choices) MountRoutes(r chi.Router, inCompany ...func(http.Handler) http
 		r.Post(ChoicesPage+"/number/prove", c.phone("Nomor Anda sudah dipastikan. Pilih di bawah apa yang dikirim ke sana / Your number is confirmed. Choose below what goes there", func(r *http.Request, person int64) error {
 			return c.phones.Prove(r.Context(), person, r.PostFormValue("code"))
 		}))
-		r.Post(ChoicesPage+"/number/restart", c.phone("Pesan dikirim lagi / Messages are sent again", func(r *http.Request, person int64) error { return c.phones.Restart(r.Context(), person) }))
+		r.Post(ChoicesPage+"/number/restart", c.phone("Kode dikirim lewat WhatsApp; masukkan untuk menerima pesan lagi / A code is on its way by WhatsApp; enter it to get messages again", func(r *http.Request, person int64) error { return c.phones.Restart(r.Context(), person) }))
 		r.Post(ChoicesPage+"/number/remove", c.phone("Nomor dihapus / The number was removed", func(r *http.Request, person int64) error { return c.phones.Forget(r.Context(), person) }))
 	}
 	r.With(inCompany...).With(c.rbac.RequireAny(shared.PermOrgEdit)).Post(ChoicesPage+"/company", c.saveCompany)
@@ -157,11 +156,11 @@ func (c *Choices) show(w http.ResponseWriter, r *http.Request) {
 			if !made || kind.Always {
 				way.InApp, way.Email = true, true
 			}
-			groups[i].Choices = append(groups[i].Choices, choice{kind, way.InApp, way.Email, way.WhatsApp, phone.Proved && ToPhones(kind.Type) && (phone.Kinds[kind.Type] || way.WhatsApp)})
+			groups[i].Choices = append(groups[i].Choices, choice{kind, way.InApp, way.Email, way.WhatsApp, phone.Number != "" && ToPhones(kind.Type) && (phone.Kinds[kind.Type] || way.WhatsApp)})
 		}
 	}
 	data := map[string]any{"Groups": groups}
-	if phone.Number != "" || len(phone.Companies) > 0 {
+	if phone.Number != "" || phone.Pending != "" || len(phone.Companies) > 0 {
 		data["Phone"] = phone
 	}
 	if company, _ := shared.CompanyIDFromContext(ctx); company > 0 {

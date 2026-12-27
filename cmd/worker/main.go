@@ -605,7 +605,7 @@ func main() {
 	connectorsRegistry.Register(snapbank.Provider, snapbank.Connector{Adapter: snapbank.NewAdapter(snapbank.Options{ProviderOptions: providerOptions})})
 	connectorsRepo := connectors.NewRepository(pool)
 	financeAutomationSettings := automation.NewRepository(pool)
-	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger), connectors.WithOutboxWorkerVault(vault))
+	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger), connectors.WithOutboxWorkerVault(vault), messageCheck(profile, pool, cfg.AppBaseURL))
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
 	recoveryMetrics := observability.NewPaymentRecoveryMetrics(nil)
 	operatorAlerts := &paymentAlertSink{pool: pool, dispatcher: notificationDispatcher, logger: logger}

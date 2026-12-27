@@ -40,25 +40,37 @@ Kabar dari Odyssey: *{{1}}*. {{2}}. Balas STOP bila tidak ingin menerima pesan i
 News from Odyssey: *{{1}}*. {{2}}. Reply STOP if you do not want these messages any more.
 ```
 
+**On a locked phone** the title and the short text of a notice can be read by whoever holds it, unless its owner has set the
+phone otherwise. That is why notices about cash and payments, personnel, passwords and emergency access come by email until the
+company chooses a template for the kind itself. A template with `{{1}}` alone says no more than the title.
+
 The list is fetched again every hour, and news of Meta about a template counts at once. If one that was chosen is stopped, the
 page says so and its notices go by email.
 
 ## People
 
 On `/settings/notices` everybody whose company sends by WhatsApp enters their number, agrees, and gets a code of six digits that
-is valid for ten minutes and five attempts; three codes an hour, six a day. After that they choose WhatsApp for each kind. Kinds
+is valid for ten minutes and five attempts. Three codes an hour and six a day go to a person, and to a number, whoever asks for
+them and in whichever company. After that they choose WhatsApp for each kind. Another number takes the place of the first when it
+is confirmed, not before. Whoever has no confirmed number gets each kind as they have chosen it for the app and email. Kinds
 about their own security come in the app and by email in any case, and news about connections that do not work never by WhatsApp.
 
-Whoever answers `STOP`, `BERHENTI` or `UNSUBSCRIBE` gets nothing on their phone any more, from any company, until they switch it
-on again on the same page. `number_consents` keeps when somebody has agreed or stopped, and how.
+Whoever writes `STOP`, `BERHENTI` or `UNSUBSCRIBE` gets nothing at that number any more, from any company, and no code either, also
+if they work nowhere here and a colleague has only mistyped a number. It is kept by a hash of the number. The owner of a
+confirmed number takes it back on the same page with a new code; from the phone itself, `START` or `MULAI` does.
+`number_consents` keeps when somebody has agreed or stopped, and how.
 
 ## What becomes of a message
 
 - **Once.** A notice is a row in `phone_messages` and a command in the outbox, by its key. The Cloud API does not recognise a
   message that it has had before. So one that got no answer, or during which the worker has stopped, is not sent again; if Meta
   does not say within half an hour that it has it, it goes by email.
-- **By email instead.** What cannot be sent (no connection, one that does not work, no usable template, the limit of the month,
-  STOP), what Meta refuses, and what fails later goes by email, once; not if the person gets that kind by email anyway. Limits of
+- **Asked again before it goes.** A message can wait for an hour. Right before it goes the worker looks whether the number is still
+  that of the person, nobody has written STOP, they still work in the company with an open account, and the company still sends.
+- **By email instead.** What Meta refuses and what fails later goes by email, once; not if the person gets that kind by email
+  anyway. What cannot be sent at all (no connection, one that does not work, no usable template, the limit of the month, STOP), or
+  is not to go any more, goes by email only if the person would get it nowhere else. Whoever does not work in the company any more
+  gets no email either, and the page does not say that one went. Limits of
   Meta and failures of its servers are tried again for half an hour, and nothing waits for more than an hour.
 - **A message that Meta has taken and that is not delivered,** because a phone is off, does not go by email: it can still
   arrive, and nobody is to get the same twice. Meta says so if it gives up.
@@ -69,7 +81,7 @@ on again on the same page. `number_consents` keeps when somebody has agreed or s
 
 The page of the connection shows the last fifty messages: sent, delivered, read or failed, with the reason and what to do about
 it, how many went out this month, and how many Meta bills. It says no amounts, because Meta sends none. *Limit of messages in a
-month* is 1,000 until somebody enters another number.
+month* is 1,000 until somebody enters another number; codes count, and messages of which nobody knows whether they went.
 
 ## Personal data
 

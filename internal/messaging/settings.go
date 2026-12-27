@@ -51,7 +51,10 @@ type TemplateRow struct {
 type Option struct{ Value, Label string }
 
 // Choice is what a kind is said with.
-type Choice struct{ Group, Kind, Name, Value string }
+type Choice struct {
+	Group, Kind, Name, Value string
+	Private                  bool // it goes by email unless something is chosen
+}
 
 // MessageRow is a message and what has become of it.
 type MessageRow struct {
@@ -166,7 +169,7 @@ func (s *Settings) choices(ctx context.Context, companyID, connectionID int64, t
 		if typed != nil {
 			value = typed.Get("template:" + kind)
 		}
-		view.Choices = append(view.Choices, Choice{group, kind, name, value})
+		view.Choices = append(view.Choices, Choice{group, kind, name, value, notifications.Private(kind)})
 	}
 	add("", Code, names[Code])
 	add("", "", "Semua jenis lain / All other kinds")

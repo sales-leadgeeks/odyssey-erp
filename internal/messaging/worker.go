@@ -27,24 +27,18 @@ type Senders interface {
 	Sender(ctx context.Context, companyID, connectionID int64) (*connectors.Sender, error)
 }
 
-// Addresses knows where somebody gets email. *notifications.Repository is one.
-type Addresses interface {
-	UserEmail(ctx context.Context, userID int64) (string, error)
-}
-
 // Worker finds out what has become of messages, and sends by email what did not arrive.
 type Worker struct {
-	pool      *pgxpool.Pool
-	queries   *sqlc.Queries
-	senders   Senders
-	email     notifications.EmailEnqueuer
-	addresses Addresses
-	logger    *slog.Logger
+	pool    *pgxpool.Pool
+	queries *sqlc.Queries
+	senders Senders
+	email   notifications.EmailEnqueuer
+	logger  *slog.Logger
 }
 
 // NewWorker returns a worker.
-func NewWorker(pool *pgxpool.Pool, senders Senders, email notifications.EmailEnqueuer, addresses Addresses, logger *slog.Logger) *Worker {
-	return &Worker{pool: pool, queries: sqlc.New(pool), senders: senders, email: email, addresses: addresses, logger: logger}
+func NewWorker(pool *pgxpool.Pool, senders Senders, email notifications.EmailEnqueuer, logger *slog.Logger) *Worker {
+	return &Worker{pool: pool, queries: sqlc.New(pool), senders: senders, email: email, logger: logger}
 }
 
 // Register takes the news of the providers of messages.
@@ -52,7 +46,8 @@ func (w *Worker) Register(news Registrar) {
 	for kind, what := range map[string]string{connectors.MessageSent: "SENT", connectors.MessageDelivered: "DELIVERED", connectors.MessageRead: "READ", connectors.MessageFailed: "FAILED"} {
 		news.Register(kind, func(ctx context.Context, event outbox.Event) error { return w.heard(ctx, event, what) })
 	}
-	news.Register(connectors.MessagesStopped, w.stopped)
+	news.Register(connectors.MessagesStopped, func(ctx context.Context, event outbox.Event) error { return w.asked(ctx, event, false) })
+	news.Register(connectors.MessagesResumed, func(ctx context.Context, event outbox.Event) error { return w.asked(ctx, event, true) })
 	news.Register(connectors.TemplateChanged, w.templateChanged)
 }
 
@@ -97,20 +92,38 @@ func (w *Worker) lookInto(ctx context.Context, companyID, connectionID int64, re
 	return nil
 }
 
-func (w *Worker) stopped(ctx context.Context, event outbox.Event) error {
+// asked notes that somebody wants no more messages, or wants them again. It counts for their number, whoever has entered it.
+func (w *Worker) asked(ctx context.Context, event outbox.Event, wants bool) error {
 	var news connectors.StopNews
 	if err := w.read(ctx, event, &news); err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
-		people, err := q.StopUserNumbers(ctx, sqlc.StopUserNumbersParams{NumberHash: news.Number, At: at(news.At), CompanyID: event.CompanyID})
+		before, err := q.NumberStopped(ctx, news.Number)
 		if err != nil {
-			return fmt.Errorf("messaging: stop: %w", err)
+			return err
+		}
+		how := "STOP"
+		if wants {
+			how, err = "START", q.LiftStop(ctx, sqlc.LiftStopParams{NumberHash: news.Number, At: at(news.At)})
+		} else {
+			err = q.StopNumber(ctx, sqlc.StopNumberParams{NumberHash: news.Number, At: at(news.At)})
+		}
+		if err != nil {
+			return fmt.Errorf("messaging: note %s: %w", how, err)
+		}
+		after, err := q.NumberStopped(ctx, news.Number)
+		if err != nil || after == before { // an old one that came again
+			return err
+		}
+		people, err := q.OwnersOfNumber(ctx, news.Number)
+		if err != nil {
+			return err
 		}
 		for _, person := range people {
-			if err := q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(person.UserID), NumberShown: masked(person.Number), How: "STOP"}); err != nil {
-				return fmt.Errorf("messaging: note the stop: %w", err)
+			if err := q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(person.UserID), NumberShown: masked(person.Number), Given: wants, How: how}); err != nil {
+				return fmt.Errorf("messaging: note the consent: %w", err)
 			}
 		}
 		return nil
@@ -157,24 +170,36 @@ func (w *Worker) Run(ctx context.Context) error {
 // its name if it is asked twice.
 func (w *Worker) mail(ctx context.Context, companyID, id int64) error {
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
-		row, err := sqlc.New(tx).TakeMessageToMail(ctx, sqlc.TakeMessageToMailParams{ID: id, CompanyID: companyID})
+		q := sqlc.New(tx)
+		row, err := q.TakeMessageToMail(ctx, sqlc.TakeMessageToMailParams{ID: id, CompanyID: companyID})
 		if errors.Is(err, pgx.ErrNoRows) { // it has arrived after all, or somebody else has it
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		var mail notifications.Email
-		if err := json.Unmarshal([]byte(row.Instead), &mail); err != nil {
+		var otherwise instead
+		if err := json.Unmarshal([]byte(row.Instead), &otherwise); err != nil {
 			return err
 		}
+		mail := otherwise.Failed
+		switch row.Reason {
+		case connectors.ReasonStopped, connectors.ReasonOff, connectors.ReasonWithdrawn: // as if there had been no way before
+			mail = otherwise.OrNothing
+		}
+		if mail == nil {
+			return nil
+		}
 		mail.CorrelationID = fmt.Sprintf("message-email-%d", id)
-		if mail.To, err = w.addresses.UserEmail(ctx, row.UserID.Int64); errors.Is(err, pgx.ErrNoRows) { // they do not work here any more
+		if mail.To, err = q.EmailOfColleague(ctx, sqlc.EmailOfColleagueParams{UserID: row.UserID.Int64, CompanyID: companyID}); errors.Is(err, pgx.ErrNoRows) { // they do not work there any more
 			return nil
 		} else if err != nil {
 			return err
 		}
-		return w.email.EnqueueEmail(ctx, mail)
+		if err := w.email.EnqueueEmail(ctx, *mail); err != nil {
+			return err
+		}
+		return q.MessageMailed(ctx, sqlc.MessageMailedParams{ID: id, CompanyID: companyID})
 	})
 	if err != nil {
 		return fmt.Errorf("messaging: send message %d by email: %w", id, err)

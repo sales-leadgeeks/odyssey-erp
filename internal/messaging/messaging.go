@@ -92,6 +92,8 @@ var sentences = map[string]string{
 	connectors.ReasonLate:      "Tidak dapat dikirim dalam satu jam. / It could not be sent within an hour.",
 	connectors.ReasonServer:    "WhatsApp tidak menjawab atau sedang terganggu. / WhatsApp did not answer, or did not work.",
 	connectors.ReasonUnclear:   "Tidak ada jawaban, jadi tidak diketahui apakah pesan terkirim. Tidak dikirim lagi. / There was no answer, so it is not known whether it was sent. It is not sent again.",
+	connectors.ReasonOff:       "Pengiriman lewat WhatsApp dimatikan sebelum pesan ini berangkat. / Messages by WhatsApp were switched off before this one went.",
+	connectors.ReasonWithdrawn: "Nomor atau akses penerima berubah sebelum pesan ini berangkat. / The number of the person, or where they work, changed before this one went.",
 	connectors.ReasonOther:     "WhatsApp menolaknya. / WhatsApp has refused it.",
 }
 

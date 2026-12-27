@@ -19,13 +19,14 @@ const MessagingType = "messaging"
 // SendMessage is the command that sends a message to a phone. Its payload is a PhoneMessage.
 const SendMessage = "messaging.send"
 
-// What a provider of messages says afterwards. The first four have a MessageNews, the others a StopNews and a TemplateNews.
+// What a provider of messages says afterwards. The first four have a MessageNews, the others a StopNews, twice, and a TemplateNews.
 const (
 	MessageSent      = "messaging.sent"
 	MessageDelivered = "messaging.delivered"
 	MessageRead      = "messaging.read"
 	MessageFailed    = "messaging.failed"
 	MessagesStopped  = "messaging.stopped"
+	MessagesResumed  = "messaging.resumed"
 	TemplateChanged  = "messaging.template"
 )
 
@@ -122,7 +123,7 @@ type MessageNews struct {
 	Billed   *bool     `json:"billed,omitempty"`
 }
 
-// StopNews says that somebody does not want messages any more.
+// StopNews says that somebody does not want messages any more, or that they do again.
 type StopNews struct {
 	Number string    `json:"number_hash"` // see NumberHash
 	At     time.Time `json:"at"`
@@ -151,6 +152,8 @@ const (
 	ReasonLate      = "LATE"      // it could not be sent for so long that it went another way
 	ReasonServer    = "SERVER"    // the provider does not work
 	ReasonUnclear   = "UNCLEAR"   // nobody knows whether it was sent
+	ReasonOff       = "OFF"       // the company has switched messages off since
+	ReasonWithdrawn = "WITHDRAWN" // the number is not that of the person any more, or they do not work there
 	ReasonOther     = "OTHER"
 )
 

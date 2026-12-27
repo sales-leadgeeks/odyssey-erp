@@ -61,14 +61,17 @@ type OutboundMessage struct {
 	Body        Text
 	URL         string
 	DedupeKey   string
-	// Instead is the email that goes if the message does not arrive, without its address. It is nil for somebody who gets
-	// the same by email anyway.
-	Instead *Email
+	// Instead is the email that goes if the message fails, without its address. It is nil for somebody who gets the same by
+	// email anyway. OrNothing is the one that goes if it is not to be sent any more: only what they would not get at all.
+	Instead, OrNothing *Email
 }
 
 // MessagingEnqueuer sends messages to phones.
 type MessagingEnqueuer interface {
-	// EnqueueMessage sends a message once for each key. It returns ErrNoWay if it cannot, and then has done nothing.
+	// Way returns nil if a kind of notice of a company can go to the phone of somebody, ErrNoNumber or ErrNoWay.
+	Way(ctx context.Context, recipientID, companyID int64, kind string) error
+	// EnqueueMessage sends a message once for each key. It returns ErrNoNumber or ErrNoWay if it cannot, and then has done
+	// nothing.
 	EnqueueMessage(context.Context, OutboundMessage) error
 }
 
@@ -79,9 +82,13 @@ func NewDispatcher(service *Service, prefs PreferenceStore, email EmailEnqueuer,
 // SetMessaging adds the way to phones.
 func (d *Dispatcher) SetMessaging(messaging MessagingEnqueuer) { d.messaging = messaging }
 
-// ErrNoWay is returned by a MessagingEnqueuer that cannot reach the recipient, as nothing is connected, or they have not
-// proved their number. They get an email.
-var ErrNoWay = errors.New("notifications: no way to send this message")
+// ErrNoWay is returned by a MessagingEnqueuer that cannot reach the recipient now, as nothing is connected, for example. They
+// get an email if they would not get the notice at all otherwise. ErrNoNumber is about somebody who has no phone here: they get
+// the notice as they have chosen it for the app and for email, as the page shows them no other way.
+var (
+	ErrNoWay    = errors.New("notifications: no way to send this message")
+	ErrNoNumber = errors.New("notifications: no number to send this message to")
+)
 
 // toldStore remembers whom a notice has reached. The repository is one.
 type toldStore interface {
@@ -110,12 +117,12 @@ const together = "one_email"
 // DispatchTogether tells somebody several things at once: in the app each is a notice of its own, and all of them are one
 // email with this subject, and one message to their phone from each company. Which of them come in which way is chosen for
 // each kind. There is one email for each occasion, unless that is empty: what comes up later stands in the app only. What
-// cannot go to a phone goes by email.
+// cannot go to a phone goes by email if it would not come at all otherwise.
 func (d *Dispatcher) DispatchTogether(ctx context.Context, subject, occasion string, msgs []Message) error {
 	told, remembers := d.prefs.(toldStore)
 	var news, mailed, phoned []Message
 	var one int64 // the notice in the app that goes with the email, if it is about one thing
-	byEmail := map[string]bool{}
+	chosen := map[string]Channels{}
 	for _, msg := range msgs {
 		if msg.RecipientID <= 0 || msg.RecipientID != msgs[0].RecipientID || msg.DedupeKey == "" || msg.Type == "" || msg.Title == "" {
 			return ErrInvalidNotification
@@ -144,18 +151,18 @@ func (d *Dispatcher) DispatchTogether(ctx context.Context, subject, occasion str
 				return err
 			}
 		}
-		news, byEmail[msg.Type+"\n"+msg.DedupeKey] = append(news, msg), channels.Email
+		news, chosen[msg.Type+"\n"+msg.DedupeKey] = append(news, msg), channels
 		if channels.WhatsApp {
 			phoned = append(phoned, msg)
 		}
 	}
-	unreached, err := d.toPhone(ctx, subject, occasion, phoned, byEmail)
+	unreached, err := d.toPhone(ctx, subject, occasion, phoned, chosen)
 	if err != nil {
 		return err
 	}
 	for _, msg := range news {
 		key := msg.Type + "\n" + msg.DedupeKey
-		if !byEmail[key] && !unreached[key] {
+		if !chosen[key].Email && !unreached[key] {
 			continue
 		}
 		if d.email == nil && unreached[key] { // whoever wants nothing else finds it here
@@ -235,19 +242,41 @@ func (d *Dispatcher) inApp(ctx context.Context, msg Message) (int64, error) {
 }
 
 // toPhone sends each of these, or those of an occasion as one message from each company: another company does not get to
-// know them. It returns those that cannot go this way.
-func (d *Dispatcher) toPhone(ctx context.Context, subject, occasion string, msgs []Message, byEmail map[string]bool) (map[string]bool, error) {
+// know them. It returns those that cannot go this way and would not come at all.
+func (d *Dispatcher) toPhone(ctx context.Context, subject, occasion string, msgs []Message, chosen map[string]Channels) (map[string]bool, error) {
+	key := func(msg Message) string { return msg.Type + "\n" + msg.DedupeKey }
 	unreached := map[string]bool{}
-	for len(msgs) > 0 {
+	missed := func(msg Message, why error) error {
+		if errors.Is(why, ErrNoWay) && !chosen[key(msg)].InApp && !chosen[key(msg)].Email {
+			unreached[key(msg)] = true
+		}
+		if errors.Is(why, ErrNoWay) || errors.Is(why, ErrNoNumber) {
+			return nil
+		}
+		return why
+	}
+	var going []Message
+	for _, msg := range msgs {
+		err := ErrNoWay
+		if d.messaging != nil && !aboutMessages[msg.Type] {
+			err = d.messaging.Way(ctx, msg.RecipientID, msg.CompanyID, msg.Type)
+		}
+		if err == nil {
+			going = append(going, msg)
+		} else if err = missed(msg, err); err != nil {
+			return nil, err
+		}
+	}
+	for len(going) > 0 {
 		var together, others []Message
-		for _, msg := range msgs {
-			if len(together) == 0 || occasion != "" && msg.CompanyID == together[0].CompanyID && !aboutMessages[msg.Type] {
+		for _, msg := range going {
+			if len(together) == 0 || occasion != "" && msg.CompanyID == together[0].CompanyID {
 				together = append(together, msg)
 			} else {
 				others = append(others, msg)
 			}
 		}
-		msgs = others
+		going = others
 		out := OutboundMessage{RecipientID: together[0].RecipientID, CompanyID: together[0].CompanyID, Kind: together[0].Type, Title: together[0].Title, Body: together[0].Body, URL: together[0].URL, DedupeKey: together[0].Type + ":" + together[0].DedupeKey}
 		if occasion != "" {
 			out.Kind, out.DedupeKey = Morning, Morning+":"+occasion
@@ -255,30 +284,32 @@ func (d *Dispatcher) toPhone(ctx context.Context, subject, occasion string, msgs
 		if len(together) > 1 {
 			out.Title, out.Body, out.URL = subject, inShort(together), Inbox
 		}
-		var missing []Message
-		for _, msg := range together {
-			if !byEmail[msg.Type+"\n"+msg.DedupeKey] {
-				missing = append(missing, msg)
-			}
-		}
-		if len(missing) > 0 {
-			mail := d.compose(subject, missing)
-			out.Instead = &mail
-		}
-		err := ErrNoWay
-		if d.messaging != nil && !aboutMessages[together[0].Type] {
-			err = d.messaging.EnqueueMessage(ctx, out)
-		}
-		if err != nil && !errors.Is(err, ErrNoWay) {
-			return nil, err
-		}
-		for _, msg := range together {
-			if err != nil {
-				unreached[msg.Type+"\n"+msg.DedupeKey] = true
+		out.Instead = d.composeIf(subject, together, func(msg Message) bool { return !chosen[key(msg)].Email })
+		out.OrNothing = d.composeIf(subject, together, func(msg Message) bool { return !chosen[key(msg)].Email && !chosen[key(msg)].InApp })
+		if err := d.messaging.EnqueueMessage(ctx, out); err != nil {
+			for _, msg := range together {
+				if err := missed(msg, err); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
 	return unreached, nil
+}
+
+// composeIf writes the email about some of these things, or none if there are none.
+func (d *Dispatcher) composeIf(subject string, msgs []Message, is func(Message) bool) *Email {
+	var some []Message
+	for _, msg := range msgs {
+		if is(msg) {
+			some = append(some, msg)
+		}
+	}
+	if len(some) == 0 {
+		return nil
+	}
+	mail := d.compose(subject, some)
+	return &mail
 }
 
 // inShort says several things in a line each.

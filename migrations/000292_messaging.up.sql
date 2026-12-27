@@ -47,17 +47,27 @@ CREATE TABLE message_choices (
     CHECK ((template = '') = (language = ''))
 );
 
--- The phone of somebody who works here. users.phone is what anybody has typed at some time; this one has proved itself.
+-- The phone of somebody who works here. users.phone is what anybody has typed at some time; this one has proved itself. Another
+-- one waits beside it until it has done so, too.
 CREATE TABLE user_numbers (
     user_id    BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    number     TEXT NOT NULL CHECK (number ~ '^[1-9][0-9]{7,14}$'), -- with the code of its country, without a plus
+    number     TEXT CHECK (number ~ '^[1-9][0-9]{7,14}$'), -- with the code of its country, without a plus
     proved_at  TIMESTAMPTZ,
-    agreed_at  TIMESTAMPTZ, -- to messages, the last time
-    stopped_at TIMESTAMPTZ, -- they want no more messages, until they say otherwise
+    pending    TEXT CHECK (pending ~ '^[1-9][0-9]{7,14}$'),
     code_hash  TEXT NOT NULL DEFAULT '',
     code_until TIMESTAMPTZ,
     code_tries INTEGER NOT NULL DEFAULT 0, -- wrong ones
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK ((number IS NULL) = (proved_at IS NULL))
+);
+
+-- Numbers from which somebody has written STOP, whoever had entered them, also if nobody has. Only by their hash: the owner of
+-- a number that a colleague has typed does not have to be known here. The time is that of the provider, in whole seconds, and an
+-- old STOP may come again: it counts if it is not older than when its owner has last wanted messages.
+CREATE TABLE stopped_numbers (
+    number_hash TEXT PRIMARY KEY,
+    stopped_at  TIMESTAMPTZ,
+    lifted_at   TIMESTAMPTZ
 );
 
 -- Who has agreed to messages, or does not want them any more, when and how. Nothing changes it.
@@ -82,6 +92,7 @@ CREATE TABLE phone_messages (
     user_id       BIGINT REFERENCES users(id) ON DELETE CASCADE,
     dedupe_key    TEXT NOT NULL,
     number_shown  TEXT NOT NULL,
+    number_hash   TEXT NOT NULL,
     template      TEXT NOT NULL,
     language      TEXT NOT NULL,
     command_id    BIGINT REFERENCES connector_outbox_commands(id) ON DELETE SET NULL, -- until it has ended
@@ -92,7 +103,7 @@ CREATE TABLE phone_messages (
     said          TEXT NOT NULL DEFAULT '',
     category      TEXT NOT NULL DEFAULT '', -- by which it is billed
     billed        BOOLEAN,
-    instead       JSONB, -- the email that goes if it does not arrive
+    instead       JSONB, -- the emails that go if it does not arrive, see messaging.instead
     mailed_at     TIMESTAMPTZ,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     sent_at       TIMESTAMPTZ,
@@ -107,6 +118,7 @@ CREATE UNIQUE INDEX phone_messages_once ON phone_messages (user_id, company_id, 
 CREATE INDEX phone_messages_provider ON phone_messages (connection_id, provider_id) WHERE provider_id IS NOT NULL;
 CREATE INDEX phone_messages_latest ON phone_messages (connection_id, id DESC);
 CREATE INDEX phone_messages_month ON phone_messages (connection_id, created_at);
+CREATE INDEX phone_messages_codes ON phone_messages (number_hash, created_at) WHERE kind = 'code';
 CREATE INDEX phone_messages_age ON phone_messages (created_at);
 CREATE INDEX phone_messages_sending ON phone_messages (command_id) WHERE command_id IS NOT NULL;
 CREATE INDEX phone_messages_instead ON phone_messages (id) WHERE instead IS NOT NULL;

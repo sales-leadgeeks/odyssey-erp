@@ -116,12 +116,12 @@
                 <input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ end }}
                 <fieldset class="mt-4"{{ if not $may }} disabled{{ end }}>
                     <label class="check"><input class="check__input" type="checkbox" name="on"{{ if .On }} checked{{ end }}> <span>Kirim kabar lewat WhatsApp / Send notices by WhatsApp</span></label>
-                    <label class="form-group mt-4"><span class="form-label">Batas pesan per bulan / Limit of messages in a month</span><input class="form-input" type="number" name="month_limit" min="0" max="1000000" value="{{ .MonthLimit }}" required><span class="text-muted">Meta menagih setiap pesan templat / Meta bills each template message</span></label>
+                    <label class="form-group mt-4"><span class="form-label">Batas pesan per bulan / Limit of messages in a month</span><input class="form-input" type="number" name="month_limit" min="0" max="1000000" value="{{ .MonthLimit }}" required><span class="text-muted">Meta menagih setiap pesan templat, juga kode / Meta bills each template message, codes as well</span></label>
                     {{ $notices := .Notices }}{{ $codes := .Codes }}
-                    {{ range $i, $c := .Choices }}{{ if eq $i 3 }}<details class="mt-4"><summary>Templat lain untuk jenis tertentu / Other templates for certain kinds</summary>{{ end }}
+                    {{ range $i, $c := .Choices }}{{ if eq $i 3 }}<details class="mt-4"><summary>Templat lain untuk jenis tertentu / Other templates for certain kinds</summary><p class="text-muted">Judul dan isi singkat terlihat di layar telepon yang terkunci. Karena itu kas, kepegawaian, keamanan dan akses datang lewat email, kecuali Anda memilih templat. / The title and a short text can be read on a locked phone. Cash, personnel, security and access therefore come by email, unless you choose a template.</p>{{ end }}
                     <label class="form-group mt-4"><span class="form-label">{{ $c.Name }}</span><select class="form-select" name="template:{{ $c.Kind }}">
-                        <option value="" data-bilingual>{{ if lt $i 2 }}Pilih templat / Choose a template{{ else }}Seperti semua jenis lain / As all other kinds{{ end }}</option>
-                        {{ if ge $i 2 }}<option value="-" data-bilingual{{ if eq $c.Value "-" }} selected{{ end }}>Lewat email / By email</option>{{ end }}
+                        <option value="" data-bilingual>{{ if lt $i 2 }}Pilih templat / Choose a template{{ else if $c.Private }}Lewat email / By email{{ else }}Seperti semua jenis lain / As all other kinds{{ end }}</option>
+                        {{ if and (ge $i 2) (not $c.Private) }}<option value="-" data-bilingual{{ if eq $c.Value "-" }} selected{{ end }}>Lewat email / By email</option>{{ end }}
                         {{ if eq $c.Kind "code" }}{{ range $codes }}<option value="{{ .Value }}"{{ if eq .Value $c.Value }} selected{{ end }}>{{ .Label }}</option>{{ end }}{{ else }}{{ range $notices }}<option value="{{ .Value }}"{{ if eq .Value $c.Value }} selected{{ end }}>{{ .Label }}</option>{{ end }}{{ end }}
                     </select></label>{{ end }}</details>
                     {{ if $may }}<button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>{{ end }}

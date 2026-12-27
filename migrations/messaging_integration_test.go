@@ -41,6 +41,8 @@ func TestMessagesOfEarlierReleasesAreEmptied000292(t *testing.T) {
 		require.EqualValues(t, 1, id(`SELECT COUNT(*) FROM connector_inbox_events WHERE company_id=$1 AND raw_payload<>'{}'`, company))
 		require.Zero(t, id(`SELECT COUNT(*) FROM outbox_events WHERE company_id=$1 AND (published_at IS NULL OR payload<>'{}')`, company))
 		require.EqualValues(t, 1, id(`INSERT INTO messaging_settings(connection_id,company_id) VALUES($1,$2) RETURNING CASE WHEN switched_on THEN 0 ELSE 1 END`, whatsapp, company), "off")
+		id(`INSERT INTO notification_preferences(user_id,notification_type,whatsapp_enabled) VALUES((SELECT MIN(id) FROM users),'ms292',TRUE) ON CONFLICT (user_id,notification_type) DO UPDATE SET whatsapp_enabled=TRUE RETURNING user_id`)
 		require.NoError(t, run(name+".down.sql"))
+		require.Zero(t, id(`SELECT COUNT(*) FROM notification_preferences WHERE whatsapp_enabled`), "an earlier release would send to numbers that nobody has proved")
 	}
 }

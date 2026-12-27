@@ -72,6 +72,7 @@ type Querier interface {
 	AskForInspection(ctx context.Context, arg AskForInspectionParams) (int64, error)
 	AskSenderSoon(ctx context.Context, arg AskSenderSoonParams) error
 	AskSupplier(ctx context.Context, arg AskSupplierParams) (int64, error)
+	// The one that was proved stays until this one is, too.
 	AskUserNumber(ctx context.Context, arg AskUserNumberParams) error
 	AskedOnce(ctx context.Context, arg AskedOnceParams) (bool, error)
 	// Each supplier that is asked, with what it answered. entered says who has written into the answer.
@@ -152,7 +153,8 @@ type Querier interface {
 	// comparison is stored: whoever decides locks the exception first and then the invoice, too.
 	CloseSupersededExceptions(ctx context.Context, arg CloseSupersededExceptionsParams) error
 	CloseWorkOrder(ctx context.Context, arg CloseWorkOrderParams) (int64, error)
-	CodesSent(ctx context.Context, userID pgtype.Int8) (CodesSentRow, error)
+	// Those that somebody has asked for, or that went to a number, whichever are more.
+	CodesSent(ctx context.Context, arg CodesSentParams) (CodesSentRow, error)
 	CompaniesOfUser(ctx context.Context, userID int64) ([]int64, error)
 	// Those that have ordered something or asked for prices, for the worker.
 	CompaniesWithSuppliers(ctx context.Context) ([]int64, error)
@@ -365,6 +367,8 @@ type Querier interface {
 	EliminationBalance(ctx context.Context, arg EliminationBalanceParams) (string, error)
 	// Under which module and id the journal of a run was posted.
 	EliminationSource(ctx context.Context, arg EliminationSourceParams) (EliminationSourceRow, error)
+	// Of somebody who works in a company now.
+	EmailOfColleague(ctx context.Context, arg EmailOfColleagueParams) (string, error)
 	// The version before ends on the day before the new one begins.
 	EndContractBefore(ctx context.Context, arg EndContractBeforeParams) error
 	// Contracts that are over, for the worker: of all companies.
@@ -827,6 +831,8 @@ type Querier interface {
 	// OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
 	LedgerPeriodStatus(ctx context.Context, arg LedgerPeriodStatusParams) (LedgerPeriodStatusRow, error)
 	LetterheadOfCompany(ctx context.Context, companyID int64) (LetterheadOfCompanyRow, error)
+	// Its owner wants messages, as of that time: also after a STOP of the same second.
+	LiftStop(ctx context.Context, arg LiftStopParams) error
 	LineCameFromAward(ctx context.Context, arg LineCameFromAwardParams) error
 	LinesOfNewOrder(ctx context.Context, arg LinesOfNewOrderParams) ([]int64, error)
 	LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error)
@@ -1126,6 +1132,10 @@ type Querier interface {
 	Members(ctx context.Context, groupID int64) ([]MembersRow, error)
 	MessageAddressChecked(ctx context.Context, arg MessageAddressCheckedParams) error
 	MessageChoices(ctx context.Context, arg MessageChoicesParams) ([]MessageChoice, error)
+	MessageMailed(ctx context.Context, arg MessageMailedParams) error
+	// Why a message is not to be sent any more, right before it would be; empty if it is. Much may have happened since it was
+	// written: it can have waited for an hour.
+	MessageStillWanted(ctx context.Context, arg MessageStillWantedParams) (string, error)
 	MessageTemplateChanged(ctx context.Context, arg MessageTemplateChangedParams) error
 	MessageTemplates(ctx context.Context, arg MessageTemplatesParams) ([]MessageTemplate, error)
 	// Those that were not saved in the same transaction: the provider has not listed them any more. One that was chosen stays,
@@ -1133,6 +1143,8 @@ type Querier interface {
 	MessageTemplatesGone(ctx context.Context, arg MessageTemplatesGoneParams) error
 	// Why messages of the last day have failed, the most frequent reason first.
 	MessageTroubles(ctx context.Context, arg MessageTroublesParams) ([]MessageTroublesRow, error)
+	// Codes are among them, and those of which nobody knows whether they were sent.
+	MessagesThisMonth(ctx context.Context, arg MessagesThisMonthParams) (int64, error)
 	// What did not arrive, and nobody has got by email yet. If it is not known whether it was sent, the provider has some time
 	// to say so. One that was taken and of which nothing is heard is not among them: the provider repeats its news for days, and
 	// nobody is to get the same twice.
@@ -1174,9 +1186,12 @@ type Querier interface {
 	NoteMessageNews(ctx context.Context, arg NoteMessageNewsParams) (NoteMessageNewsRow, error)
 	NoteUserConsent(ctx context.Context, arg NoteUserConsentParams) error
 	NoteWebhookRefusal(ctx context.Context, arg NoteWebhookRefusalParams) error
+	NumberStopped(ctx context.Context, numberHash string) (bool, error)
 	// With what was measured last. All of them, those of a status, or the one with an id.
 	Objectives(ctx context.Context, arg ObjectivesParams) ([]ObjectivesRow, error)
 	OfferedLines(ctx context.Context, arg OfferedLinesParams) ([]OfferedLinesRow, error)
+	// For a number, whoever asks and in whichever company.
+	OneCodeAtATime(ctx context.Context, numberHash string) error
 	// Also those of shops of which nothing has arrived yet that can be read: somebody has to be told that.
 	OpenAllShopSettings(ctx context.Context) error
 	OpenBankFeed(ctx context.Context, arg OpenBankFeedParams) (int64, error)
@@ -1218,6 +1233,7 @@ type Querier interface {
 	// Whether these dates overlap a month of the ledger with others. The same dates are fine, and so is a company
 	// whose months differ from those of others already.
 	OtherCalendar(ctx context.Context, arg OtherCalendarParams) (bool, error)
+	OwnersOfNumber(ctx context.Context, numberHash string) ([]OwnersOfNumberRow, error)
 	POExistsByNumber(ctx context.Context, arg POExistsByNumberParams) (bool, error)
 	// News between modules that could not be handled. Those of payments have a page of their own.
 	ParkedEvents(ctx context.Context, companyID int64) ([]ParkedEventsRow, error)
@@ -1326,7 +1342,6 @@ type Querier interface {
 	// The company predicate is applied while acquiring the row lock; a
 	// cross-company ID therefore cannot be updated or generate an event.
 	ResolveAPExceptionForCompany(ctx context.Context, arg ResolveAPExceptionForCompanyParams) (int64, error)
-	RestartUserNumber(ctx context.Context, userID int64) (int64, error)
 	ResultsOfAward(ctx context.Context, arg ResultsOfAwardParams) ([]ResultsOfAwardRow, error)
 	ResumeShop(ctx context.Context, arg ResumeShopParams) (int64, error)
 	ReturnShop(ctx context.Context, arg ReturnShopParams) error
@@ -1459,11 +1474,10 @@ type Querier interface {
 	// What there is of a product in a warehouse, or of one lot of it, without what other inspections are still about.
 	StockToInspect(ctx context.Context, arg StockToInspectParams) (string, error)
 	StopJournalRepeat(ctx context.Context, arg StopJournalRepeatParams) error
+	StopNumber(ctx context.Context, arg StopNumberParams) error
 	// Those by which somebody sends a report that they remove. The worker stops those of others and tells them.
 	StopOwnReportSchedules(ctx context.Context, arg StopOwnReportSchedulesParams) error
 	StopReportSchedule(ctx context.Context, arg StopReportScheduleParams) (int64, error)
-	// Of people who work in the company to which it was said. The time of the provider has whole seconds; an old one may come again.
-	StopUserNumbers(ctx context.Context, arg StopUserNumbersParams) ([]StopUserNumbersRow, error)
 	SumDeliveredForOrder(ctx context.Context, salesOrderID int64) (float64, error)
 	// Only the last run shows its lines. Those before it are compared with what came, by day and kind.
 	SumUpForecastRuns(ctx context.Context, arg SumUpForecastRunsParams) error
@@ -1612,7 +1626,7 @@ type Querier interface {
 	UserEffectivePermissions(ctx context.Context, userID int64) ([]string, error)
 	UserGlobalRoleNames(ctx context.Context, userID int64) ([]string, error)
 	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)
-	UserNumber(ctx context.Context, userID int64) (UserNumber, error)
+	UserNumber(ctx context.Context, userID int64) (UserNumberRow, error)
 	UserNumberProved(ctx context.Context, userID int64) error
 	ValueOfferedLines(ctx context.Context, arg ValueOfferedLinesParams) error
 	// The rate of the day of the award stays with the offers.

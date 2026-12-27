@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/access"
@@ -345,7 +344,7 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Use(mw)
 	}
 
-	r.Use(chimw.Logger)
+	r.Use(accessLog)
 	r.Use(refuseUnreadable)
 	r.Use(arrive(params.SessionManager))
 	r.Use(activeUserMiddleware(poolUserActiveLookup(params.Pool), params.SingleSignOn, params.SessionManager, params.Logger))

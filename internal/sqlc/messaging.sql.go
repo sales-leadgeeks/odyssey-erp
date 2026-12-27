@@ -26,8 +26,8 @@ func (q *Queries) AskSenderSoon(ctx context.Context, arg AskSenderSoonParams) er
 }
 
 const askUserNumber = `-- name: AskUserNumber :exec
-INSERT INTO user_numbers (user_id, number, code_hash, code_until) VALUES ($1, $2, $3, $4)
-ON CONFLICT (user_id) DO UPDATE SET number = EXCLUDED.number, proved_at = NULL, stopped_at = NULL, code_hash = EXCLUDED.code_hash, code_until = EXCLUDED.code_until, code_tries = 0, updated_at = NOW()
+INSERT INTO user_numbers (user_id, pending, code_hash, code_until) VALUES ($1, $2::text, $3, $4)
+ON CONFLICT (user_id) DO UPDATE SET pending = EXCLUDED.pending, code_hash = EXCLUDED.code_hash, code_until = EXCLUDED.code_until, code_tries = 0, updated_at = NOW()
 `
 
 type AskUserNumberParams struct {
@@ -37,6 +37,7 @@ type AskUserNumberParams struct {
 	CodeUntil pgtype.Timestamptz `json:"code_until"`
 }
 
+// The one that was proved stays until this one is, too.
 func (q *Queries) AskUserNumber(ctx context.Context, arg AskUserNumberParams) error {
 	_, err := q.db.Exec(ctx, askUserNumber,
 		arg.UserID,
@@ -75,9 +76,15 @@ func (q *Queries) CloseLateMessages(ctx context.Context) error {
 }
 
 const codesSent = `-- name: CodesSent :one
-SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour') AS hour, COUNT(*) AS day, COALESCE(MAX(created_at), 'epoch')::timestamptz AS latest
-FROM phone_messages WHERE user_id = $1 AND kind = 'code' AND created_at > NOW() - INTERVAL '1 day'
+SELECT GREATEST(COUNT(*) FILTER (WHERE user_id = $1 AND created_at > NOW() - INTERVAL '1 hour'), COUNT(*) FILTER (WHERE number_hash = $2 AND created_at > NOW() - INTERVAL '1 hour'))::bigint AS hour,
+	GREATEST(COUNT(*) FILTER (WHERE user_id = $1), COUNT(*) FILTER (WHERE number_hash = $2))::bigint AS day, COALESCE(MAX(created_at), 'epoch')::timestamptz AS latest
+FROM phone_messages WHERE (user_id = $1 OR number_hash = $2) AND kind = 'code' AND created_at > NOW() - INTERVAL '1 day'
 `
+
+type CodesSentParams struct {
+	UserID     pgtype.Int8 `json:"user_id"`
+	NumberHash string      `json:"number_hash"`
+}
 
 type CodesSentRow struct {
 	Hour   int64              `json:"hour"`
@@ -85,8 +92,9 @@ type CodesSentRow struct {
 	Latest pgtype.Timestamptz `json:"latest"`
 }
 
-func (q *Queries) CodesSent(ctx context.Context, userID pgtype.Int8) (CodesSentRow, error) {
-	row := q.db.QueryRow(ctx, codesSent, userID)
+// Those that somebody has asked for, or that went to a number, whichever are more.
+func (q *Queries) CodesSent(ctx context.Context, arg CodesSentParams) (CodesSentRow, error) {
+	row := q.db.QueryRow(ctx, codesSent, arg.UserID, arg.NumberHash)
 	var i CodesSentRow
 	err := row.Scan(&i.Hour, &i.Day, &i.Latest)
 	return i, err
@@ -114,6 +122,24 @@ func (q *Queries) CompaniesOfUser(ctx context.Context, userID int64) ([]int64, e
 		return nil, err
 	}
 	return items, nil
+}
+
+const emailOfColleague = `-- name: EmailOfColleague :one
+SELECT u.email FROM users u WHERE u.id = $1 AND u.is_active
+	AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = $2 AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()))
+`
+
+type EmailOfColleagueParams struct {
+	UserID    int64 `json:"user_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Of somebody who works in a company now.
+func (q *Queries) EmailOfColleague(ctx context.Context, arg EmailOfColleagueParams) (string, error) {
+	row := q.db.QueryRow(ctx, emailOfColleague, arg.UserID, arg.CompanyID)
+	var email string
+	err := row.Scan(&email)
+	return email, err
 }
 
 const forgetMessageChoices = `-- name: ForgetMessageChoices :exec
@@ -166,9 +192,9 @@ func (q *Queries) ForgetUserNumber(ctx context.Context, userID int64) error {
 }
 
 const insertPhoneMessage = `-- name: InsertPhoneMessage :one
-INSERT INTO phone_messages (company_id, connection_id, kind, user_id, dedupe_key, number_shown, template, language, instead)
-SELECT c.company_id, c.id, $1, $2, $3, $4, $5, $6, $7
-FROM connector_connections c WHERE c.id = $8 AND c.company_id = $9
+INSERT INTO phone_messages (company_id, connection_id, kind, user_id, dedupe_key, number_shown, number_hash, template, language, instead)
+SELECT c.company_id, c.id, $1, $2, $3, $4, $5, $6, $7, $8
+FROM connector_connections c WHERE c.id = $9 AND c.company_id = $10
 ON CONFLICT (user_id, company_id, dedupe_key) WHERE user_id IS NOT NULL DO NOTHING RETURNING id
 `
 
@@ -177,6 +203,7 @@ type InsertPhoneMessageParams struct {
 	UserID       pgtype.Int8 `json:"user_id"`
 	DedupeKey    string      `json:"dedupe_key"`
 	NumberShown  string      `json:"number_shown"`
+	NumberHash   string      `json:"number_hash"`
 	Template     string      `json:"template"`
 	Language     string      `json:"language"`
 	Instead      []byte      `json:"instead"`
@@ -191,6 +218,7 @@ func (q *Queries) InsertPhoneMessage(ctx context.Context, arg InsertPhoneMessage
 		arg.UserID,
 		arg.DedupeKey,
 		arg.NumberShown,
+		arg.NumberHash,
 		arg.Template,
 		arg.Language,
 		arg.Instead,
@@ -298,6 +326,22 @@ func (q *Queries) LatestMessages(ctx context.Context, arg LatestMessagesParams) 
 	return items, nil
 }
 
+const liftStop = `-- name: LiftStop :exec
+INSERT INTO stopped_numbers (number_hash, lifted_at) VALUES ($1, $2)
+ON CONFLICT (number_hash) DO UPDATE SET lifted_at = GREATEST(stopped_numbers.lifted_at, EXCLUDED.lifted_at, CASE WHEN stopped_numbers.stopped_at <= EXCLUDED.lifted_at THEN stopped_numbers.stopped_at + INTERVAL '1 second' END)
+`
+
+type LiftStopParams struct {
+	NumberHash string             `json:"number_hash"`
+	At         pgtype.Timestamptz `json:"at"`
+}
+
+// Its owner wants messages, as of that time: also after a STOP of the same second.
+func (q *Queries) LiftStop(ctx context.Context, arg LiftStopParams) error {
+	_, err := q.db.Exec(ctx, liftStop, arg.NumberHash, arg.At)
+	return err
+}
+
 const lockMessagingSettings = `-- name: LockMessagingSettings :one
 SELECT connection_id, company_id, switched_on, month_limit, address_checked_at, news_at, asked_at, trouble, number_shown, number_name, number_quality, updated_at FROM messaging_settings WHERE connection_id = $1 AND company_id = $2 FOR UPDATE
 `
@@ -328,7 +372,7 @@ func (q *Queries) LockMessagingSettings(ctx context.Context, arg LockMessagingSe
 }
 
 const lockUserNumber = `-- name: LockUserNumber :one
-SELECT user_id, number, proved_at, agreed_at, stopped_at, code_hash, code_until, code_tries, updated_at FROM user_numbers WHERE user_id = $1 FOR UPDATE
+SELECT user_id, number, proved_at, pending, code_hash, code_until, code_tries, updated_at FROM user_numbers WHERE user_id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockUserNumber(ctx context.Context, userID int64) (UserNumber, error) {
@@ -338,8 +382,7 @@ func (q *Queries) LockUserNumber(ctx context.Context, userID int64) (UserNumber,
 		&i.UserID,
 		&i.Number,
 		&i.ProvedAt,
-		&i.AgreedAt,
-		&i.StoppedAt,
+		&i.Pending,
 		&i.CodeHash,
 		&i.CodeUntil,
 		&i.CodeTries,
@@ -397,6 +440,45 @@ func (q *Queries) MessageChoices(ctx context.Context, arg MessageChoicesParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const messageMailed = `-- name: MessageMailed :exec
+UPDATE phone_messages SET mailed_at = NOW() WHERE id = $1 AND company_id = $2
+`
+
+type MessageMailedParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+func (q *Queries) MessageMailed(ctx context.Context, arg MessageMailedParams) error {
+	_, err := q.db.Exec(ctx, messageMailed, arg.ID, arg.CompanyID)
+	return err
+}
+
+const messageStillWanted = `-- name: MessageStillWanted :one
+SELECT (CASE WHEN NOT s.switched_on THEN 'OFF'
+	WHEN NOT u.is_active OR NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = o.company_id AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())) THEN 'WITHDRAWN'
+	WHEN o.payload->>'to' IS DISTINCT FROM CASE WHEN m.kind = 'code' THEN n.pending ELSE n.number END THEN 'WITHDRAWN'
+	WHEN EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = m.number_hash AND x.stopped_at > COALESCE(x.lifted_at, 'epoch') - INTERVAL '1 second')
+		AND (m.kind <> 'code' OR n.number IS DISTINCT FROM n.pending) THEN 'STOPPED' ELSE '' END)::text AS reason
+FROM connector_outbox_commands o JOIN phone_messages m ON m.command_id = o.id AND m.company_id = o.company_id JOIN messaging_settings s ON s.connection_id = o.connection_id AND s.company_id = o.company_id
+JOIN users u ON u.id = m.user_id LEFT JOIN user_numbers n ON n.user_id = u.id
+WHERE o.id = $1 AND o.company_id = $2
+`
+
+type MessageStillWantedParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Why a message is not to be sent any more, right before it would be; empty if it is. Much may have happened since it was
+// written: it can have waited for an hour.
+func (q *Queries) MessageStillWanted(ctx context.Context, arg MessageStillWantedParams) (string, error) {
+	row := q.db.QueryRow(ctx, messageStillWanted, arg.ID, arg.CompanyID)
+	var reason string
+	err := row.Scan(&reason)
+	return reason, err
 }
 
 const messageTemplateChanged = `-- name: MessageTemplateChanged :exec
@@ -516,6 +598,24 @@ func (q *Queries) MessageTroubles(ctx context.Context, arg MessageTroublesParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const messagesThisMonth = `-- name: MessagesThisMonth :one
+SELECT COUNT(*) FROM phone_messages WHERE connection_id = $1 AND company_id = $2 AND created_at >= $3 AND (state <> 'FAILED' OR reason = 'UNCLEAR')
+`
+
+type MessagesThisMonthParams struct {
+	ConnectionID int64              `json:"connection_id"`
+	CompanyID    int64              `json:"company_id"`
+	MonthStart   pgtype.Timestamptz `json:"month_start"`
+}
+
+// Codes are among them, and those of which nobody knows whether they were sent.
+func (q *Queries) MessagesThisMonth(ctx context.Context, arg MessagesThisMonthParams) (int64, error) {
+	row := q.db.QueryRow(ctx, messagesThisMonth, arg.ConnectionID, arg.CompanyID, arg.MonthStart)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const messagesToMail = `-- name: MessagesToMail :many
@@ -687,6 +787,27 @@ func (q *Queries) NoteUserConsent(ctx context.Context, arg NoteUserConsentParams
 	return err
 }
 
+const numberStopped = `-- name: NumberStopped :one
+SELECT EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = $1 AND x.stopped_at > COALESCE(x.lifted_at, 'epoch') - INTERVAL '1 second')
+`
+
+func (q *Queries) NumberStopped(ctx context.Context, numberHash string) (bool, error) {
+	row := q.db.QueryRow(ctx, numberStopped, numberHash)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const oneCodeAtATime = `-- name: OneCodeAtATime :exec
+SELECT pg_advisory_xact_lock(hashtextextended('phone code ' || $1::text, 0))
+`
+
+// For a number, whoever asks and in whichever company.
+func (q *Queries) OneCodeAtATime(ctx context.Context, numberHash string) error {
+	_, err := q.db.Exec(ctx, oneCodeAtATime, numberHash)
+	return err
+}
+
 const openMessagingSettings = `-- name: OpenMessagingSettings :exec
 INSERT INTO messaging_settings (connection_id, company_id)
 SELECT c.id, c.company_id FROM connector_connections c WHERE c.id = $1 AND c.company_id = $2
@@ -703,6 +824,35 @@ func (q *Queries) OpenMessagingSettings(ctx context.Context, arg OpenMessagingSe
 	return err
 }
 
+const ownersOfNumber = `-- name: OwnersOfNumber :many
+SELECT user_id, number::text AS number FROM user_numbers WHERE number IS NOT NULL AND encode(sha256(convert_to(number, 'UTF8')), 'hex') = $1::text ORDER BY user_id
+`
+
+type OwnersOfNumberRow struct {
+	UserID int64  `json:"user_id"`
+	Number string `json:"number"`
+}
+
+func (q *Queries) OwnersOfNumber(ctx context.Context, numberHash string) ([]OwnersOfNumberRow, error) {
+	rows, err := q.db.Query(ctx, ownersOfNumber, numberHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OwnersOfNumberRow
+	for rows.Next() {
+		var i OwnersOfNumberRow
+		if err := rows.Scan(&i.UserID, &i.Number); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const phoneMessageCommand = `-- name: PhoneMessageCommand :exec
 UPDATE phone_messages SET command_id = $1 WHERE id = $2 AND company_id = $3
 `
@@ -716,18 +866,6 @@ type PhoneMessageCommandParams struct {
 func (q *Queries) PhoneMessageCommand(ctx context.Context, arg PhoneMessageCommandParams) error {
 	_, err := q.db.Exec(ctx, phoneMessageCommand, arg.CommandID, arg.ID, arg.CompanyID)
 	return err
-}
-
-const restartUserNumber = `-- name: RestartUserNumber :execrows
-UPDATE user_numbers SET stopped_at = NULL, agreed_at = NOW(), updated_at = NOW() WHERE user_id = $1 AND proved_at IS NOT NULL AND stopped_at IS NOT NULL
-`
-
-func (q *Queries) RestartUserNumber(ctx context.Context, userID int64) (int64, error) {
-	result, err := q.db.Exec(ctx, restartUserNumber, userID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const saveMessageChoice = `-- name: SaveMessageChoice :exec
@@ -844,7 +982,7 @@ func (q *Queries) SenderNotAsked(ctx context.Context, arg SenderNotAskedParams) 
 
 const senderUsage = `-- name: SenderUsage :many
 SELECT category, COUNT(*) AS messages, COUNT(*) FILTER (WHERE billed) AS billed FROM phone_messages
-WHERE connection_id = $1 AND company_id = $2 AND created_at >= $3 AND state <> 'FAILED' GROUP BY category ORDER BY category
+WHERE connection_id = $1 AND company_id = $2 AND created_at >= $3 AND (state <> 'FAILED' OR reason = 'UNCLEAR') GROUP BY category ORDER BY category
 `
 
 type SenderUsageParams struct {
@@ -883,7 +1021,7 @@ func (q *Queries) SenderUsage(ctx context.Context, arg SenderUsageParams) ([]Sen
 const sendersForUser = `-- name: SendersForUser :many
 WITH senders AS MATERIALIZED (
 	SELECT s.connection_id, s.company_id, o.name AS company, s.month_limit,
-		(SELECT COUNT(*) FROM phone_messages m WHERE m.connection_id = s.connection_id AND m.created_at >= $1 AND m.state <> 'FAILED') AS used
+		(SELECT COUNT(*) FROM phone_messages m WHERE m.connection_id = s.connection_id AND m.created_at >= $1 AND (m.state <> 'FAILED' OR m.reason = 'UNCLEAR')) AS used
 	FROM messaging_settings s JOIN connector_connections c ON c.id = s.connection_id AND c.company_id = s.company_id JOIN companies o ON o.id = s.company_id
 	WHERE c.type = 'messaging' AND c.status = 'healthy' AND s.switched_on AND s.address_checked_at IS NOT NULL
 		AND (s.company_id = $2::bigint OR $2 = 0 AND 1 = (SELECT COUNT(DISTINCT a.company_id) FROM rbac_user_role_assignments a
@@ -1037,48 +1175,25 @@ func (q *Queries) SettleMessages(ctx context.Context) ([]SettleMessagesRow, erro
 	return items, nil
 }
 
-const stopUserNumbers = `-- name: StopUserNumbers :many
-UPDATE user_numbers n SET stopped_at = NOW(), updated_at = NOW()
-WHERE encode(sha256(convert_to(n.number, 'UTF8')), 'hex') = $1 AND n.proved_at IS NOT NULL AND n.stopped_at IS NULL AND n.agreed_at - INTERVAL '1 second' < $2
-	AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = n.user_id AND a.company_id = $3) RETURNING n.user_id, n.number
+const stopNumber = `-- name: StopNumber :exec
+INSERT INTO stopped_numbers (number_hash, stopped_at) VALUES ($1, $2)
+ON CONFLICT (number_hash) DO UPDATE SET stopped_at = GREATEST(stopped_numbers.stopped_at, EXCLUDED.stopped_at)
 `
 
-type StopUserNumbersParams struct {
+type StopNumberParams struct {
 	NumberHash string             `json:"number_hash"`
 	At         pgtype.Timestamptz `json:"at"`
-	CompanyID  int64              `json:"company_id"`
 }
 
-type StopUserNumbersRow struct {
-	UserID int64  `json:"user_id"`
-	Number string `json:"number"`
-}
-
-// Of people who work in the company to which it was said. The time of the provider has whole seconds; an old one may come again.
-func (q *Queries) StopUserNumbers(ctx context.Context, arg StopUserNumbersParams) ([]StopUserNumbersRow, error) {
-	rows, err := q.db.Query(ctx, stopUserNumbers, arg.NumberHash, arg.At, arg.CompanyID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []StopUserNumbersRow
-	for rows.Next() {
-		var i StopUserNumbersRow
-		if err := rows.Scan(&i.UserID, &i.Number); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) StopNumber(ctx context.Context, arg StopNumberParams) error {
+	_, err := q.db.Exec(ctx, stopNumber, arg.NumberHash, arg.At)
+	return err
 }
 
 const takeMessageToMail = `-- name: TakeMessageToMail :one
-UPDATE phone_messages m SET mailed_at = NOW(), instead = NULL
+UPDATE phone_messages m SET instead = NULL
 FROM (SELECT p.id, p.instead FROM phone_messages p WHERE p.id = $2 AND p.company_id = $1 AND p.instead IS NOT NULL AND p.state NOT IN ('DELIVERED', 'READ') FOR UPDATE SKIP LOCKED) was
-WHERE m.id = was.id AND m.company_id = $1 RETURNING m.user_id, was.instead::text AS instead
+WHERE m.id = was.id AND m.company_id = $1 RETURNING m.user_id, m.reason, was.instead::text AS instead
 `
 
 type TakeMessageToMailParams struct {
@@ -1088,39 +1203,54 @@ type TakeMessageToMailParams struct {
 
 type TakeMessageToMailRow struct {
 	UserID  pgtype.Int8 `json:"user_id"`
+	Reason  string      `json:"reason"`
 	Instead string      `json:"instead"`
 }
 
 func (q *Queries) TakeMessageToMail(ctx context.Context, arg TakeMessageToMailParams) (TakeMessageToMailRow, error) {
 	row := q.db.QueryRow(ctx, takeMessageToMail, arg.CompanyID, arg.ID)
 	var i TakeMessageToMailRow
-	err := row.Scan(&i.UserID, &i.Instead)
+	err := row.Scan(&i.UserID, &i.Reason, &i.Instead)
 	return i, err
 }
 
 const userNumber = `-- name: UserNumber :one
-SELECT user_id, number, proved_at, agreed_at, stopped_at, code_hash, code_until, code_tries, updated_at FROM user_numbers WHERE user_id = $1
+SELECT n.user_id, n.number, n.proved_at, n.pending, n.code_hash, n.code_until, n.code_tries, n.updated_at, x.stopped_at FROM user_numbers n
+LEFT JOIN stopped_numbers x ON x.number_hash = encode(sha256(convert_to(n.number, 'UTF8')), 'hex') AND x.stopped_at > COALESCE(x.lifted_at, 'epoch') - INTERVAL '1 second'
+WHERE n.user_id = $1
 `
 
-func (q *Queries) UserNumber(ctx context.Context, userID int64) (UserNumber, error) {
+type UserNumberRow struct {
+	UserID    int64              `json:"user_id"`
+	Number    pgtype.Text        `json:"number"`
+	ProvedAt  pgtype.Timestamptz `json:"proved_at"`
+	Pending   pgtype.Text        `json:"pending"`
+	CodeHash  string             `json:"code_hash"`
+	CodeUntil pgtype.Timestamptz `json:"code_until"`
+	CodeTries int32              `json:"code_tries"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	StoppedAt pgtype.Timestamptz `json:"stopped_at"`
+}
+
+func (q *Queries) UserNumber(ctx context.Context, userID int64) (UserNumberRow, error) {
 	row := q.db.QueryRow(ctx, userNumber, userID)
-	var i UserNumber
+	var i UserNumberRow
 	err := row.Scan(
 		&i.UserID,
 		&i.Number,
 		&i.ProvedAt,
-		&i.AgreedAt,
-		&i.StoppedAt,
+		&i.Pending,
 		&i.CodeHash,
 		&i.CodeUntil,
 		&i.CodeTries,
 		&i.UpdatedAt,
+		&i.StoppedAt,
 	)
 	return i, err
 }
 
 const userNumberProved = `-- name: UserNumberProved :exec
-UPDATE user_numbers SET proved_at = NOW(), agreed_at = NOW(), stopped_at = NULL, code_hash = '', code_until = NULL, code_tries = 0, updated_at = NOW() WHERE user_id = $1
+UPDATE user_numbers SET number = pending, proved_at = NOW(), pending = NULL, code_hash = '', code_until = NULL, code_tries = 0, updated_at = NOW() WHERE user_id = $1
 `
 
 func (q *Queries) UserNumberProved(ctx context.Context, userID int64) error {

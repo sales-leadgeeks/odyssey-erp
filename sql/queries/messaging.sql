@@ -71,7 +71,7 @@ ON CONFLICT (connection_id, kind) DO UPDATE SET template = EXCLUDED.template, la
 -- company is not to send it.
 WITH senders AS MATERIALIZED (
 	SELECT s.connection_id, s.company_id, o.name AS company, s.month_limit,
-		(SELECT COUNT(*) FROM phone_messages m WHERE m.connection_id = s.connection_id AND m.created_at >= @month_start AND m.state <> 'FAILED') AS used
+		(SELECT COUNT(*) FROM phone_messages m WHERE m.connection_id = s.connection_id AND m.created_at >= @month_start AND (m.state <> 'FAILED' OR m.reason = 'UNCLEAR')) AS used
 	FROM messaging_settings s JOIN connector_connections c ON c.id = s.connection_id AND c.company_id = s.company_id JOIN companies o ON o.id = s.company_id
 	WHERE c.type = 'messaging' AND c.status = 'healthy' AND s.switched_on AND s.address_checked_at IS NOT NULL
 		AND (s.company_id = @company_id::bigint OR @company_id = 0 AND 1 = (SELECT COUNT(DISTINCT a.company_id) FROM rbac_user_role_assignments a
@@ -86,7 +86,7 @@ ORDER BY s.company_id, s.connection_id, x.kind;
 -- name: SenderUsage :many
 -- What was sent since a day, by what the provider bills it as.
 SELECT category, COUNT(*) AS messages, COUNT(*) FILTER (WHERE billed) AS billed FROM phone_messages
-WHERE connection_id = @connection_id AND company_id = @company_id AND created_at >= @since AND state <> 'FAILED' GROUP BY category ORDER BY category;
+WHERE connection_id = @connection_id AND company_id = @company_id AND created_at >= @since AND (state <> 'FAILED' OR reason = 'UNCLEAR') GROUP BY category ORDER BY category;
 
 -- name: LatestMessages :many
 SELECT m.id, m.kind, m.number_shown, m.state, m.reason, m.code, m.said, m.mailed_at, m.created_at, m.sent_at, m.delivered_at, m.read_at, m.failed_at, m.template, m.language, COALESCE(u.email, '')::text AS person
@@ -100,8 +100,8 @@ WHERE connection_id = @connection_id AND company_id = @company_id AND state = 'F
 
 -- name: InsertPhoneMessage :one
 -- Once for each key, for somebody whose number is good.
-INSERT INTO phone_messages (company_id, connection_id, kind, user_id, dedupe_key, number_shown, template, language, instead)
-SELECT c.company_id, c.id, @kind, @user_id, @dedupe_key, @number_shown, @template, @language, @instead
+INSERT INTO phone_messages (company_id, connection_id, kind, user_id, dedupe_key, number_shown, number_hash, template, language, instead)
+SELECT c.company_id, c.id, @kind, @user_id, @dedupe_key, @number_shown, @number_hash, @template, @language, @instead
 FROM connector_connections c WHERE c.id = @connection_id AND c.company_id = @company_id
 ON CONFLICT (user_id, company_id, dedupe_key) WHERE user_id IS NOT NULL DO NOTHING RETURNING id;
 
@@ -162,9 +162,33 @@ SELECT id, company_id FROM phone_messages WHERE instead IS NOT NULL AND (state =
 ORDER BY id LIMIT 500;
 
 -- name: TakeMessageToMail :one
-UPDATE phone_messages m SET mailed_at = NOW(), instead = NULL
+UPDATE phone_messages m SET instead = NULL
 FROM (SELECT p.id, p.instead FROM phone_messages p WHERE p.id = @id AND p.company_id = @company_id AND p.instead IS NOT NULL AND p.state NOT IN ('DELIVERED', 'READ') FOR UPDATE SKIP LOCKED) was
-WHERE m.id = was.id AND m.company_id = @company_id RETURNING m.user_id, was.instead::text AS instead;
+WHERE m.id = was.id AND m.company_id = @company_id RETURNING m.user_id, m.reason, was.instead::text AS instead;
+
+-- name: MessageMailed :exec
+UPDATE phone_messages SET mailed_at = NOW() WHERE id = @id AND company_id = @company_id;
+
+-- name: EmailOfColleague :one
+-- Of somebody who works in a company now.
+SELECT u.email FROM users u WHERE u.id = @user_id AND u.is_active
+	AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = @company_id AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()));
+
+-- name: MessagesThisMonth :one
+-- Codes are among them, and those of which nobody knows whether they were sent.
+SELECT COUNT(*) FROM phone_messages WHERE connection_id = @connection_id AND company_id = @company_id AND created_at >= @month_start AND (state <> 'FAILED' OR reason = 'UNCLEAR');
+
+-- name: MessageStillWanted :one
+-- Why a message is not to be sent any more, right before it would be; empty if it is. Much may have happened since it was
+-- written: it can have waited for an hour.
+SELECT (CASE WHEN NOT s.switched_on THEN 'OFF'
+	WHEN NOT u.is_active OR NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = o.company_id AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())) THEN 'WITHDRAWN'
+	WHEN o.payload->>'to' IS DISTINCT FROM CASE WHEN m.kind = 'code' THEN n.pending ELSE n.number END THEN 'WITHDRAWN'
+	WHEN EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = m.number_hash AND x.stopped_at > COALESCE(x.lifted_at, 'epoch') - INTERVAL '1 second')
+		AND (m.kind <> 'code' OR n.number IS DISTINCT FROM n.pending) THEN 'STOPPED' ELSE '' END)::text AS reason
+FROM connector_outbox_commands o JOIN phone_messages m ON m.command_id = o.id AND m.company_id = o.company_id JOIN messaging_settings s ON s.connection_id = o.connection_id AND s.company_id = o.company_id
+JOIN users u ON u.id = m.user_id LEFT JOIN user_numbers n ON n.user_id = u.id
+WHERE o.id = @id AND o.company_id = @company_id;
 
 -- name: ForgetMessages :exec
 WITH old AS (UPDATE phone_messages SET instead = NULL WHERE instead IS NOT NULL AND created_at < NOW() - INTERVAL '30 days')
@@ -178,39 +202,54 @@ UPDATE connector_connections SET checked_at = NULL WHERE id = @id AND company_id
 UPDATE messaging_settings SET asked_at = NULL WHERE connection_id = @connection_id AND company_id = @company_id;
 
 -- name: UserNumber :one
-SELECT * FROM user_numbers WHERE user_id = @user_id;
+SELECT n.*, x.stopped_at FROM user_numbers n
+LEFT JOIN stopped_numbers x ON x.number_hash = encode(sha256(convert_to(n.number, 'UTF8')), 'hex') AND x.stopped_at > COALESCE(x.lifted_at, 'epoch') - INTERVAL '1 second'
+WHERE n.user_id = @user_id;
 
 -- name: LockUserNumber :one
 SELECT * FROM user_numbers WHERE user_id = @user_id FOR UPDATE;
 
 -- name: AskUserNumber :exec
-INSERT INTO user_numbers (user_id, number, code_hash, code_until) VALUES (@user_id, @number, @code_hash, @code_until)
-ON CONFLICT (user_id) DO UPDATE SET number = EXCLUDED.number, proved_at = NULL, stopped_at = NULL, code_hash = EXCLUDED.code_hash, code_until = EXCLUDED.code_until, code_tries = 0, updated_at = NOW();
+-- The one that was proved stays until this one is, too.
+INSERT INTO user_numbers (user_id, pending, code_hash, code_until) VALUES (@user_id, @number::text, @code_hash, @code_until)
+ON CONFLICT (user_id) DO UPDATE SET pending = EXCLUDED.pending, code_hash = EXCLUDED.code_hash, code_until = EXCLUDED.code_until, code_tries = 0, updated_at = NOW();
 
 -- name: WrongCode :exec
 UPDATE user_numbers SET code_tries = code_tries + 1, updated_at = NOW() WHERE user_id = @user_id;
 
 -- name: UserNumberProved :exec
-UPDATE user_numbers SET proved_at = NOW(), agreed_at = NOW(), stopped_at = NULL, code_hash = '', code_until = NULL, code_tries = 0, updated_at = NOW() WHERE user_id = @user_id;
+UPDATE user_numbers SET number = pending, proved_at = NOW(), pending = NULL, code_hash = '', code_until = NULL, code_tries = 0, updated_at = NOW() WHERE user_id = @user_id;
 
 -- name: ForgetUserNumber :exec
 DELETE FROM user_numbers WHERE user_id = @user_id;
 
--- name: RestartUserNumber :execrows
-UPDATE user_numbers SET stopped_at = NULL, agreed_at = NOW(), updated_at = NOW() WHERE user_id = @user_id AND proved_at IS NOT NULL AND stopped_at IS NOT NULL;
+-- name: NumberStopped :one
+SELECT EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = @number_hash AND x.stopped_at > COALESCE(x.lifted_at, 'epoch') - INTERVAL '1 second');
 
--- name: StopUserNumbers :many
--- Of people who work in the company to which it was said. The time of the provider has whole seconds; an old one may come again.
-UPDATE user_numbers n SET stopped_at = NOW(), updated_at = NOW()
-WHERE encode(sha256(convert_to(n.number, 'UTF8')), 'hex') = @number_hash AND n.proved_at IS NOT NULL AND n.stopped_at IS NULL AND n.agreed_at - INTERVAL '1 second' < @at
-	AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = n.user_id AND a.company_id = @company_id) RETURNING n.user_id, n.number;
+-- name: StopNumber :exec
+INSERT INTO stopped_numbers (number_hash, stopped_at) VALUES (@number_hash, @at)
+ON CONFLICT (number_hash) DO UPDATE SET stopped_at = GREATEST(stopped_numbers.stopped_at, EXCLUDED.stopped_at);
+
+-- name: LiftStop :exec
+-- Its owner wants messages, as of that time: also after a STOP of the same second.
+INSERT INTO stopped_numbers (number_hash, lifted_at) VALUES (@number_hash, @at)
+ON CONFLICT (number_hash) DO UPDATE SET lifted_at = GREATEST(stopped_numbers.lifted_at, EXCLUDED.lifted_at, CASE WHEN stopped_numbers.stopped_at <= EXCLUDED.lifted_at THEN stopped_numbers.stopped_at + INTERVAL '1 second' END);
+
+-- name: OwnersOfNumber :many
+SELECT user_id, number::text AS number FROM user_numbers WHERE number IS NOT NULL AND encode(sha256(convert_to(number, 'UTF8')), 'hex') = @number_hash::text ORDER BY user_id;
+
+-- name: OneCodeAtATime :exec
+-- For a number, whoever asks and in whichever company.
+SELECT pg_advisory_xact_lock(hashtextextended('phone code ' || @number_hash::text, 0));
 
 -- name: NoteUserConsent :exec
 INSERT INTO number_consents (user_id, number_shown, given, how) VALUES (@user_id, @number_shown, @given, @how);
 
 -- name: CodesSent :one
-SELECT COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '1 hour') AS hour, COUNT(*) AS day, COALESCE(MAX(created_at), 'epoch')::timestamptz AS latest
-FROM phone_messages WHERE user_id = @user_id AND kind = 'code' AND created_at > NOW() - INTERVAL '1 day';
+-- Those that somebody has asked for, or that went to a number, whichever are more.
+SELECT GREATEST(COUNT(*) FILTER (WHERE user_id = @user_id AND created_at > NOW() - INTERVAL '1 hour'), COUNT(*) FILTER (WHERE number_hash = @number_hash AND created_at > NOW() - INTERVAL '1 hour'))::bigint AS hour,
+	GREATEST(COUNT(*) FILTER (WHERE user_id = @user_id), COUNT(*) FILTER (WHERE number_hash = @number_hash))::bigint AS day, COALESCE(MAX(created_at), 'epoch')::timestamptz AS latest
+FROM phone_messages WHERE (user_id = @user_id OR number_hash = @number_hash) AND kind = 'code' AND created_at > NOW() - INTERVAL '1 day';
 
 -- name: LatestMessageOfUser :one
 -- What became of the last message that is known to have arrived or failed, or of the last one.

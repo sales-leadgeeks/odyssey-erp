@@ -303,7 +303,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 - Notices by WhatsApp: a company switches it on with templates that Meta has approved, people confirm their number with a code
   and choose what goes there, and the page of the connection shows what was delivered, read or failed. What does not arrive comes
-  by email, once; a message without an answer is not sent again; STOP is kept. Not tried against a real account yet. See
+  by email, once; a message without an answer is not sent again; STOP is kept for the number. Cash, personnel, passwords and
+  emergency access stay off phones until the company chooses a template for them. Not tried against a real account yet. See
   [Notices by WhatsApp](guides/whatsapp.md).
 - People put reports together themselves: sales by customer and product, purchases, lead time of suppliers, stock turnover
   and stock that does not move, ageing, ledger, budget, production and headcount, with columns, filters and a period of

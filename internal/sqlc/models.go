@@ -5127,6 +5127,7 @@ type PhoneMessage struct {
 	UserID       pgtype.Int8        `json:"user_id"`
 	DedupeKey    string             `json:"dedupe_key"`
 	NumberShown  string             `json:"number_shown"`
+	NumberHash   string             `json:"number_hash"`
 	Template     string             `json:"template"`
 	Language     string             `json:"language"`
 	CommandID    pgtype.Int8        `json:"command_id"`
@@ -6416,6 +6417,12 @@ type StatementImportRun struct {
 	BankStatementID pgtype.Int8        `json:"bank_statement_id"`
 }
 
+type StoppedNumber struct {
+	NumberHash string             `json:"number_hash"`
+	StoppedAt  pgtype.Timestamptz `json:"stopped_at"`
+	LiftedAt   pgtype.Timestamptz `json:"lifted_at"`
+}
+
 type StorageBlob struct {
 	ID                  int64              `json:"id"`
 	CompanyID           int64              `json:"company_id"`
@@ -7108,10 +7115,9 @@ type UserIdentity struct {
 
 type UserNumber struct {
 	UserID    int64              `json:"user_id"`
-	Number    string             `json:"number"`
+	Number    pgtype.Text        `json:"number"`
 	ProvedAt  pgtype.Timestamptz `json:"proved_at"`
-	AgreedAt  pgtype.Timestamptz `json:"agreed_at"`
-	StoppedAt pgtype.Timestamptz `json:"stopped_at"`
+	Pending   pgtype.Text        `json:"pending"`
 	CodeHash  string             `json:"code_hash"`
 	CodeUntil pgtype.Timestamptz `json:"code_until"`
 	CodeTries int32              `json:"code_tries"`

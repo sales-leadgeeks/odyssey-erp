@@ -16,7 +16,7 @@ import (
 )
 
 // messageNews are what providers say about messages to phones.
-var messageNews = []string{connectors.MessageSent, connectors.MessageDelivered, connectors.MessageRead, connectors.MessageFailed, connectors.MessagesStopped, connectors.TemplateChanged}
+var messageNews = []string{connectors.MessageSent, connectors.MessageDelivered, connectors.MessageRead, connectors.MessageFailed, connectors.MessagesStopped, connectors.MessagesResumed, connectors.TemplateChanged}
 
 // newsHolder is the part of *outbox.Dispatcher that wireMessages needs.
 type newsHolder interface {
@@ -32,8 +32,16 @@ func wireMessages(news newsHolder, profile app.ReleaseProfile, pool *pgxpool.Poo
 		return nil, jobs.CronRegistration{}
 	}
 	dispatcher.SetMessaging(messaging.NewSender(pool, baseURL))
-	worker := messaging.NewWorker(pool, senders, email, notifications.NewRepository(pool), logger)
+	worker := messaging.NewWorker(pool, senders, email, logger)
 	worker.Register(news)
 	return &jobs.TaskHandler{Type: jobs.TaskMessages, Handler: jobs.HandleMessages(worker.Run)},
 		jobs.CronRegistration{Spec: "* * * * *", Task: asynq.NewTask(jobs.TaskMessages, nil), Options: []asynq.Option{asynq.MaxRetry(0), asynq.Unique(5 * time.Minute)}}
+}
+
+// messageCheck has every message asked about right before it goes, where any go at all.
+func messageCheck(profile app.ReleaseProfile, pool *pgxpool.Pool, baseURL string) connectors.OutboxWorkerOption {
+	if profile != app.ReleaseProfileFull {
+		return nil
+	}
+	return connectors.WithMessageCheck(messaging.NewSender(pool, baseURL).StillWanted)
 }

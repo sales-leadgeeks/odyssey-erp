@@ -35,6 +35,7 @@ type OutboxWorker struct {
 	registry ProviderRegistry
 	logger   *slog.Logger
 	vault    *shared.Vault
+	wanted   func(ctx context.Context, companyID, commandID int64) error
 }
 
 type OutboxWorkerOption func(*OutboxWorker)
@@ -42,6 +43,12 @@ type OutboxWorkerOption func(*OutboxWorker)
 // WithOutboxWorkerVault lets the worker take secrets out of what providers say.
 func WithOutboxWorkerVault(vault *shared.Vault) OutboxWorkerOption {
 	return func(worker *OutboxWorker) { worker.vault = vault }
+}
+
+// WithMessageCheck has the worker ask right before a message goes to a phone whether it may still do so. The answer is an error
+// if not, a *MessageFailure with the reason. Without it no message is sent.
+func WithMessageCheck(wanted func(ctx context.Context, companyID, commandID int64) error) OutboxWorkerOption {
+	return func(worker *OutboxWorker) { worker.wanted = wanted }
 }
 
 func WithOutboxWorkerLogger(logger *slog.Logger) OutboxWorkerOption {
@@ -140,7 +147,9 @@ func (w *OutboxWorker) processCommand(ctx context.Context, pending *OutboxComman
 	}
 
 	asked := sqlCmd.Payload
-	err = adapter.ExecuteCommand(ctx, conn, sqlCmd)
+	if err = w.mayStillGo(ctx, sqlCmd); err == nil {
+		err = adapter.ExecuteCommand(ctx, conn, sqlCmd)
+	}
 	answer := sqlCmd.Payload
 	sqlCmd.Payload = asked
 	if err != nil {
@@ -163,6 +172,23 @@ func (w *OutboxWorker) processCommand(ctx context.Context, pending *OutboxComman
 		w.logger.Error("connector outbox completion update failed", slog.Int64("outbox_id", sqlCmd.ID), slog.Any("error", err))
 	}
 	return nil
+}
+
+// mayStillGo asks about a message. One that may have been sent before is not sent in any case.
+func (w *OutboxWorker) mayStillGo(ctx context.Context, cmd *OutboxCommand) error {
+	if cmd.CommandType != SendMessage || cmd.Uncertain {
+		return nil
+	}
+	if w.wanted == nil {
+		return &MessageFailure{Reason: ReasonOff, Said: "this program sends no messages"}
+	}
+	err := w.wanted(ctx, cmd.CompanyID, cmd.ID)
+	var failure *MessageFailure
+	if err != nil && !errors.As(err, &failure) {
+		w.logger.Error("ask whether a message may still go", slog.Int64("outbox_id", cmd.ID), slog.Any("error", err))
+		return &MessageFailure{Reason: ReasonServer, Said: "it could not be asked whether the message may still go", Again: time.Minute}
+	}
+	return err
 }
 
 func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, execErr error) {

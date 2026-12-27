@@ -53,9 +53,13 @@ func (p *People) Show(ctx context.Context, userID int64) (notifications.PhoneVie
 	case err != nil:
 		return view, fmt.Errorf("messaging: read the number: %w", err)
 	default:
-		view.Number, view.Proved, view.StoppedAt = masked(number.Number), number.ProvedAt.Valid, orNil(number.StoppedAt)
-		view.Asked = !view.Proved && number.CodeUntil.Time.After(time.Now()) && number.CodeTries < codeTries
-		last, err := p.queries.LatestMessageOfUser(ctx, sqlc.LatestMessageOfUserParams{UserID: who(userID), Codes: !view.Proved})
+		if number.Number.Valid {
+			view.Number, view.StoppedAt = masked(number.Number.String), orNil(number.StoppedAt)
+		}
+		if number.CodeUntil.Time.After(time.Now()) && number.CodeTries < codeTries {
+			view.Pending = masked(number.Pending.String)
+		}
+		last, err := p.queries.LatestMessageOfUser(ctx, sqlc.LatestMessageOfUserParams{UserID: who(userID), Codes: view.Number == "" || view.Pending != ""})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return view, fmt.Errorf("messaging: read the last message: %w", err)
 		}
@@ -99,7 +103,8 @@ func (p *People) companies(ctx context.Context, userID int64) ([]int64, error) {
 	return companies, nil
 }
 
-// Ask implements notifications.Phones: it sends a code to a number, which replaces the one that was there.
+// Ask implements notifications.Phones: it sends a code to a number, which takes the place of the one that is there
+// once it is proved.
 func (p *People) Ask(ctx context.Context, userID int64, typed string, agrees bool) error {
 	number, ok := normal(typed)
 	if !ok {
@@ -108,6 +113,36 @@ func (p *People) Ask(ctx context.Context, userID int64, typed string, agrees boo
 	if !agrees {
 		return invalid("Setujui dulu bahwa pesan boleh dikirim ke nomor ini / Agree first that messages may be sent to this number")
 	}
+	stopped, err := p.queries.NumberStopped(ctx, connectors.NumberHash(number))
+	if err != nil {
+		return fmt.Errorf("messaging: look for a stop: %w", err)
+	}
+	if stopped {
+		own, err := p.queries.UserNumber(ctx, userID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("messaging: read the number: %w", err)
+		}
+		if err != nil || own.Number.String != number {
+			return invalid("Dari nomor ini pernah ditulis STOP, jadi tidak ada kode yang dikirim. Bila ini nomor Anda, tulis START dari sana ke nomor WhatsApp perusahaan, lalu coba lagi / STOP was written from this number, so no code is sent to it. If it is yours, write START from it to the WhatsApp number of the company, and try again")
+		}
+	}
+	return p.code(ctx, userID, number)
+}
+
+// Restart implements notifications.Phones.
+func (p *People) Restart(ctx context.Context, userID int64) error {
+	own, err := p.queries.UserNumber(ctx, userID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("messaging: read the number: %w", err)
+	}
+	if err != nil || !own.StoppedAt.Valid {
+		return invalid("Sudah berubah; tidak ada yang dilakukan / It has changed already; nothing was done")
+	}
+	return p.code(ctx, userID, own.Number.String)
+}
+
+// code sends a code to a number through a company of somebody.
+func (p *People) code(ctx context.Context, userID int64, number string) error {
 	companies, err := p.companies(ctx, userID)
 	if err != nil {
 		return err
@@ -122,7 +157,9 @@ func (p *People) Ask(ctx context.Context, userID int64, typed string, agrees boo
 			if !ok {
 				continue
 			}
-			if err := p.sendCode(ctx, w, t, userID, number); err != nil {
+			if err := p.sendCode(ctx, w, t, userID, number); errors.Is(err, errFull) {
+				continue
+			} else if err != nil {
 				return err
 			}
 			if p.hurry != nil {
@@ -143,26 +180,21 @@ func (p *People) sendCode(ctx context.Context, w way, t connectors.MessageTempla
 	}
 	code := fmt.Sprintf("%06d", n)
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		// One at a time for each person, so that nobody gets more codes by asking at once.
+		// One at a time for each person and each number, so that nobody gets more codes by asking at once.
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
 			return err
 		}
 		q := sqlc.New(tx)
-		sent, err := q.CodesSent(ctx, who(userID))
+		hash := connectors.NumberHash(number)
+		if err := q.OneCodeAtATime(ctx, hash); err != nil {
+			return err
+		}
+		sent, err := q.CodesSent(ctx, sqlc.CodesSentParams{UserID: who(userID), NumberHash: hash})
 		if err != nil {
 			return fmt.Errorf("messaging: count codes: %w", err)
 		}
 		if sent.Hour >= codesAnHour || sent.Day >= codesADay || time.Since(sent.Latest.Time) < codeEvery {
 			return invalid("Terlalu banyak kode diminta; tunggu sebentar / Too many codes were asked for; wait a while")
-		}
-		was, err := q.UserNumber(ctx, userID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if err == nil && was.ProvedAt.Valid && !was.StoppedAt.Valid && was.Number != number {
-			if err := q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(userID), NumberShown: masked(was.Number), How: "another number"}); err != nil {
-				return err
-			}
 		}
 		until := time.Now().Add(codeFor)
 		if err := q.AskUserNumber(ctx, sqlc.AskUserNumberParams{UserID: userID, Number: number, CodeHash: hashOf(userID, number, code), CodeUntil: at(until)}); err != nil {
@@ -170,7 +202,7 @@ func (p *People) sendCode(ctx context.Context, w way, t connectors.MessageTempla
 		}
 		out := connectors.PhoneMessage{To: number, Template: t.Name, Language: t.Language}
 		out.Values, out.Button = fillCode(t, code)
-		return enqueue(ctx, q, w, userID, Code, fmt.Sprintf("code:%d", until.UnixNano()), out, nil)
+		return enqueue(ctx, q, w, userID, Code, fmt.Sprintf("code:%d", until.UnixNano()), out, instead{})
 	})
 }
 
@@ -187,16 +219,24 @@ func (p *People) Prove(ctx context.Context, userID int64, typed string) error {
 		if err != nil {
 			return err
 		}
-		if number.ProvedAt.Valid || !number.CodeUntil.Time.After(time.Now()) || number.CodeTries >= codeTries {
+		if !number.Pending.Valid || !number.CodeUntil.Time.After(time.Now()) || number.CodeTries >= codeTries {
 			return nil
 		}
-		if right = subtle.ConstantTimeCompare([]byte(hashOf(userID, number.Number, typed)), []byte(number.CodeHash)) == 1; !right {
+		if right = subtle.ConstantTimeCompare([]byte(hashOf(userID, number.Pending.String, typed)), []byte(number.CodeHash)) == 1; !right {
 			return q.WrongCode(ctx, userID)
 		}
 		if err := q.UserNumberProved(ctx, userID); err != nil {
 			return err
 		}
-		return q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(userID), NumberShown: masked(number.Number), Given: true, How: "code entered on " + notifications.ChoicesPage})
+		if number.Number.Valid && number.Number != number.Pending {
+			if err := q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(userID), NumberShown: masked(number.Number.String), How: "another number"}); err != nil {
+				return err
+			}
+		}
+		if err := q.LiftStop(ctx, sqlc.LiftStopParams{NumberHash: connectors.NumberHash(number.Pending.String), At: at(time.Now())}); err != nil {
+			return err
+		}
+		return q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(userID), NumberShown: masked(number.Pending.String), Given: true, How: "code entered on " + notifications.ChoicesPage})
 	})
 	if err != nil {
 		return fmt.Errorf("messaging: prove the number: %w", err)
@@ -207,20 +247,8 @@ func (p *People) Prove(ctx context.Context, userID int64, typed string) error {
 	return nil
 }
 
-// Restart implements notifications.Phones: somebody who has written STOP wants messages again.
-func (p *People) Restart(ctx context.Context, userID int64) error {
-	return p.change(ctx, userID, true, "switched on again on "+notifications.ChoicesPage, func(q *sqlc.Queries) (bool, error) {
-		changed, err := q.RestartUserNumber(ctx, userID)
-		return changed > 0, err
-	})
-}
-
 // Forget implements notifications.Phones.
 func (p *People) Forget(ctx context.Context, userID int64) error {
-	return p.change(ctx, userID, false, "removed on "+notifications.ChoicesPage, func(q *sqlc.Queries) (bool, error) { return true, q.ForgetUserNumber(ctx, userID) })
-}
-
-func (p *People) change(ctx context.Context, userID int64, given bool, how string, do func(q *sqlc.Queries) (bool, error)) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
 		number, err := q.LockUserNumber(ctx, userID)
@@ -230,9 +258,9 @@ func (p *People) change(ctx context.Context, userID int64, given bool, how strin
 		if err != nil {
 			return err
 		}
-		if changed, err := do(q); err != nil || !changed || !number.ProvedAt.Valid {
+		if err := q.ForgetUserNumber(ctx, userID); err != nil || !number.Number.Valid {
 			return err
 		}
-		return q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(userID), NumberShown: masked(number.Number), Given: given, How: how})
+		return q.NoteUserConsent(ctx, sqlc.NoteUserConsentParams{UserID: who(userID), NumberShown: masked(number.Number.String), How: "removed on " + notifications.ChoicesPage})
 	})
 }
