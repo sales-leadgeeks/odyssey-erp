@@ -140,7 +140,7 @@ func execute(ctx context.Context, run string, shardCount int, logDir string) err
 		return err
 	}
 	defer drop(ctx, admin, template)
-	if err := prepare(ctx, withDatabase(target, template), "migrate-up"); err != nil {
+	if err := prepare(ctx, withDatabase(target, template), bin, "migrate-up"); err != nil {
 		return err
 	}
 	if slices.ContainsFunc(work, func(s *shard) bool { return s.data == "empty" }) {
