@@ -120,6 +120,11 @@ The invoices are aged by their due dates, paid, reminded, revalued, forecast and
 neither in the tax periods nor in the reports of sales and purchases, cannot be voided one by one, and are not printed or sent
 from here: the old program has them.
 
+A credit or debit note on one of them is made on its page. It has no lines, so it is an amount with a reason, at most what the
+invoice was less the notes that there are, and whoever makes it chooses the account: mostly an expense for a customer, and income
+for a supplier. It changes the result of this year. It has no VAT: a tax note, if one is due, belongs to the old program. As with
+other notes, one makes the draft and somebody with the right posts it, and what was paid already becomes unused money.
+
 ### Who may
 
 Whoever has `finance.gl.edit` fills in the draft and posts it, but not the person who has changed it last. With `org.edit` as

@@ -1091,7 +1091,9 @@ func (h *Hooks) HandleDebitNotePosted(ctx context.Context, tx pgx.Tx, evt procur
 	}
 	tax := round2(evt.BaseTax)
 	var goods []share
-	if evt.GoodsReturnID != 0 {
+	if evt.AccountID != 0 {
+		goods = []share{{evt.AccountID, amount}}
+	} else if evt.GoodsReturnID != 0 {
 		var received int64
 		received, err = h.resolveAccount(ctx, "GRN", "grn.grir")
 		goods = []share{{received, round2(amount - tax)}}

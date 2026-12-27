@@ -72,6 +72,17 @@
     </section>
     {{end}}
 
+    {{ if .Data.NoteAccounts }}<section class="card"><h2 class="card__title">Nota debit / Debit note</h2><form method="post" action="/finance/ap/invoices/{{ $inv.ID }}/debit-note" class="card__body mt-4">
+            <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="once" value="{{ once }}">
+            <p class="text-muted text-sm mb-4">Faktur ini tidak punya baris, jadi notanya berupa jumlah. Tanpa PPN: nota pajak, bila perlu, milik program lama. / This invoice has no lines, so the note is an amount. It has no VAT: a tax note, if one is due, belongs to the old program.</p>
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="note_amount"><span>Jumlah / Amount</span> ({{ $inv.Currency }})</label><input class="form-input" id="note_amount" name="amount" inputmode="decimal" required></div>
+                <div class="form-group"><label class="form-label" for="note_account">Akun / Account</label><select class="form-select" id="note_account" name="account_id" required><option data-bilingual value="">Pilih / Choose</option>{{ range .Data.NoteAccounts }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}</select><span class="text-muted text-sm">Biasanya akun pendapatan; ini mengubah laba tahun ini. / Mostly income; it changes the result of this year.</span></div>
+                <div class="form-group"><label class="form-label" for="note_reason">Alasan / Reason</label><input class="form-input" id="note_reason" name="reason" maxlength="500" required></div>
+            </div>
+            <div><button type="submit" class="btn btn--secondary">Buat draf / Make a draft</button></div>
+        </form></section>{{ end }}
+
     <!-- Line Items -->
     {{if $inv.Lines}}
     <section class="card">

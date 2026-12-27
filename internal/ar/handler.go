@@ -95,6 +95,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(h.rbac.RequireAll(shared.PermFinanceARCreditNoteCreate))
 		r.Post("/credit-notes/from-return/{returnID}", h.createCreditNoteFromReturn)
+		r.Post("/invoices/{id}/credit-note", h.createOpeningNote)
 	})
 
 	// Workflow routes
@@ -182,9 +183,9 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.render(w, r, "pages/ar/ar_invoice_detail.html", map[string]any{
-		"Invoice": invoice, "Online": h.onlineData(r.Context(), ident.CompanyID, invoice),
-	}, http.StatusOK)
+	data := map[string]any{"Invoice": invoice, "Online": h.onlineData(r.Context(), ident.CompanyID, invoice)}
+	h.openingNote(r, ident.CompanyID, invoice, data)
+	h.render(w, r, "pages/ar/ar_invoice_detail.html", data, http.StatusOK)
 }
 
 // showCreateInvoiceForm shows the create invoice form.

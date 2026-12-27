@@ -308,7 +308,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - `/accounting/opening` takes over the balances of the old books: the trial balance, open invoices of both sides, stock by lot and
   serial number, fixed assets with their depreciation, banks and leave. All of it is posted at once when the parts agree with
   the trial balance, by a second person, and can be undone while nothing has used it. Migration `000287`. Choose the account
-  `opening.clearing` in the account mappings. Not part of `v0.10-core`. See
+  `opening.clearing` in the account mappings. A note on such an invoice is an amount with a reason and an account of your choice,
+  without VAT (`000288`). Not part of `v0.10-core`. See
   [Starting a company](guides/starting-a-company.md#opening-balances).
 - `/getting-started` lists what a company still needs before its first posting, with a link for each step, and the dashboard says so
   until all is there. Not part of `v0.10-core`. See [Starting a company](guides/starting-a-company.md#what-is-missing).

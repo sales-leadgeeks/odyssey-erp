@@ -40,7 +40,7 @@ type openingSuite struct {
 const openingPage = "/accounting/opening"
 
 var openingRights = append([]string{"org.view", "finance.period.close", "finance.ar.view", "finance.ar.edit", "finance.ar.post", "finance.ar.void", "finance.ap.view", "finance.ap.create", "finance.ap.post", "finance.ap.void", "finance.ap.payment",
-	"inventory.view", "inventory.edit", "hr.leave.admin", "tax.view", "tax.config.manage", "finance.fx.view", "finance.fx.revalue", "report.run", "sales.order.view", "procurement.view"}, everyImport...)
+	"inventory.view", "inventory.edit", "hr.leave.admin", "tax.view", "tax.config.manage", "finance.fx.view", "finance.fx.revalue", "report.run", "sales.order.view", "procurement.view", "finance.ar.credit_note.view", "finance.ar.credit_note.create", "finance.ar.credit_note.post", "finance.ap.debit_note.create", "finance.ap.debit_note.post"}, everyImport...)
 
 func newOpeningSuite(f *httpSuite) *openingSuite {
 	o := &openingSuite{importSuite: newImportSuite(f), x: f.suffix[8:], account: map[string]string{}}
@@ -58,7 +58,7 @@ func newOpeningSuite(f *httpSuite) *openingSuite {
 		o.account[one[:4]] = f.text(`SELECT id::text FROM accounts WHERE company_id=$1 AND code=$2`, o.company, one[:4]+o.x)
 	}
 	own := url.Values{"own": {"1"}}
-	for key, code := range map[string]string{"OPENING:opening.clearing": "3900", "AR:ar.invoice.ar": "1201", "AR:ar.payment.ar": "1201", "AR:ar.payment.cash": "1101", "AR:ar.invoice.revenue": "4100", "AP:ap.invoice.ap": "2101", "AP:ap.payment.ap": "2101", "AP:ap.payment.cash": "1101",
+	for key, code := range map[string]string{"OPENING:opening.clearing": "3900", "AR:ar.invoice.ar": "1201", "AR:ar.payment.ar": "1201", "AR:ar.payment.cash": "1101", "AR:ar.invoice.revenue": "4100", "AP:ap.invoice.ap": "2101", "AP:ap.payment.ap": "2101", "AP:ap.debit_note.ap": "2101", "AP:ap.payment.cash": "1101",
 		"INVENTORY:inventory.adjustment.inventory": "1301", "INVENTORY:inventory.adjustment.gain": "8100", "INVENTORY:inventory.adjustment.loss": "5100", "FX:fx.realized.gain": "8100", "FX:fx.realized.loss": "8100", "FX:fx.revaluation.gain": "8100", "FX:fx.revaluation.loss": "8100"} {
 		own.Set("opened:"+key, "0")
 		own.Set(key, o.account[code])
@@ -583,4 +583,94 @@ func TestFiveThousandInvoicesAndRowsOfStock(t *testing.T) {
 	require.EqualValues(t, many, o.id(`SELECT COUNT(*) FROM inventory_balances WHERE warehouse_id=$1::bigint AND qty=3 AND avg_cost=33.3333`, o.warehouse))
 	timed("undo", func() { o.does(o.anna, openingPage+"/undo", url.Values{"reason": {"x"}}) })
 	require.Empty(t, o.books("2025-06-30"))
+}
+
+// TestNotesOnOpeningInvoices are an amount with a reason, and go to the account that somebody chooses. They have no tax.
+func TestNotesOnOpeningInvoices(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, _ bool) {
+		o := newOpeningSuite(f)
+		o.fillAll()
+		o.posts()
+		f.user("reader", o.company, "finance.ar.view", "finance.ap.view")
+		reader := f.signIn("reader")
+		o.read(o.anna)
+		dollars := f.text(`SELECT id::text FROM ar_invoices WHERE company_id=$1 AND number='LAMA-2'`, o.company)
+		bill := f.text(`SELECT id::text FROM ap_invoices WHERE company_id=$1`, o.company)
+		sold, owed := "/finance/ar/invoices/"+dollars, "/finance/ap/invoices/"+bill
+		for page, path := range map[string]string{sold: "/credit-note", owed: "/debit-note"} {
+			body := o.page(o.anna, page, http.StatusOK)
+			require.Contains(t, body, "a tax note, if one is due, belongs to the old program")
+			for _, not := range []string{"1201", "2101", "1301", "3900", "1102"} {
+				require.NotContains(t, body, ">"+not+o.x+" ", "it has to agree with something else")
+			}
+			require.Contains(t, body, ">5100"+o.x+" ")
+			_, offered := formTo(t, o.page(reader, page, http.StatusOK), page+path)
+			require.False(t, offered)
+			require.Equal(t, http.StatusForbidden, reader.do(http.MethodPost, page+path, url.Values{"amount": {"1"}, "account_id": {o.account["5100"]}, "reason": {"x"}}, nil).Code)
+		}
+		theirs, _, _ := f.company("N")
+		foreign := f.id(`INSERT INTO accounts(code,name,type,company_id) VALUES($1,'x','EXPENSE',$2) RETURNING id`, "N"+o.x, theirs)
+		for why, form := range map[string]url.Values{
+			"The amount is more than the invoice":       {"amount": {"200.01"}, "account_id": {o.account["5100"]}, "reason": {"x"}},
+			"The amount has to be more than zero":       {"amount": {"0"}, "account_id": {o.account["5100"]}, "reason": {"x"}},
+			"Give a reason":                             {"amount": {"1"}, "account_id": {o.account["5100"]}, "reason": {" "}},
+			"Choose an account that can take this note": {"amount": {"1"}, "account_id": {o.account["1201"]}, "reason": {"x"}},
+		} {
+			_, said := o.anna.tell(sold+"/credit-note", form)
+			require.Contains(t, said, why)
+		}
+		require.Equal(t, http.StatusBadRequest, o.anna.do(http.MethodPost, sold+"/credit-note", url.Values{"amount": {"1"}, "account_id": {fmt.Sprint(foreign)}, "reason": {"x"}}, nil).Code)
+		require.Zero(t, f.id(`SELECT COUNT(*) FROM ar_credit_notes WHERE company_id=$1`, o.company))
+
+		// 50 of 200 dollars, at the 16,000 of the old books, and all that is owed to the supplier. A form sent twice counts once.
+		form, _ := formTo(t, o.page(o.anna, sold, http.StatusOK), sold+"/credit-note")
+		form.Set("amount", "50")
+		form.Set("account_id", o.account["5100"])
+		form.Set("reason", "Potongan 2024")
+		first := o.anna.do(http.MethodPost, sold+"/credit-note", form, nil).Header().Get("Location")
+		require.Contains(t, first, "/finance/ar/credit-notes/")
+		o.anna.do(http.MethodPost, sold+"/credit-note", form, nil)
+		require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM ar_credit_notes WHERE company_id=$1`, o.company))
+		require.Equal(t, openedBooks, o.books("2100-01-01"), "a draft posts nothing")
+		o.does(o.budi, first+"/post", nil)
+		o.does(o.anna, owed+"/debit-note", url.Values{"amount": {"4440000"}, "account_id": {o.account["8100"]}, "reason": {"Dibebaskan"}})
+		second := "/finance/ap/debit-notes/" + f.text(`SELECT id::text FROM ap_debit_notes WHERE company_id=$1`, o.company)
+		o.does(o.budi, second+"/post", nil)
+		after := o.books("2100-01-01")
+		require.Contains(t, after, "1201 13500000,")
+		require.Contains(t, after, "5100 800000")
+		require.Contains(t, after, "8100 -4440000")
+		require.NotContains(t, after, "2101 ")
+		require.Contains(t, after, "4100 -700000", "revenue is as it was")
+		require.Contains(t, o.page(o.anna, first, http.StatusOK), "5100"+o.x+" Beban")
+		require.Contains(t, o.page(o.anna, second, http.StatusOK), "8100"+o.x+" Selisih kurs")
+		require.Equal(t, "PAID", f.text(`SELECT status FROM ap_invoices WHERE id=$1::bigint`, bill))
+		o.read(o.anna)
+		_, said := o.anna.tell(sold+"/credit-note", url.Values{"amount": {"150.01"}, "account_id": {o.account["5100"]}, "reason": {"x"}})
+		require.Contains(t, said, "The amount is more than the invoice less the notes that there are: 150.00")
+
+		// Neither the tax of this month nor the reports of sales and purchases know them.
+		require.Zero(t, f.id(`SELECT COUNT(*) FROM tax_capture_outbox x WHERE x.source_type='AR_CREDIT_NOTE' AND x.source_id IN (SELECT id FROM ar_credit_notes WHERE company_id=$1) OR x.source_type='AP_DEBIT_NOTE' AND x.source_id IN (SELECT id FROM ap_debit_notes WHERE company_id=$1)`, o.company))
+		today := shared.BusinessToday()
+		month := f.id(`INSERT INTO tax_periods(company_id,accounting_period_id) SELECT $1,id FROM accounting_periods WHERE company_id=$1 AND $2::date BETWEEN start_date AND end_date RETURNING id`, o.company, today.Format(time.DateOnly))
+		sources, err := tax.NewRepository(f.pool).ListPostedSources(t.Context(), o.company, month)
+		require.NoError(t, err)
+		require.Empty(t, sources)
+		for _, dataset := range []string{"sales", "purchases"} {
+			result, err := reporting.NewReader(f.pool).Read(t.Context(), o.company, openingRights, reporting.Definition{Dataset: dataset, Columns: []string{"document"}, Alone: true, Period: reporting.Period{Word: reporting.Dates, From: today.Format(time.DateOnly), Until: today.Format(time.DateOnly)}})
+			require.NoError(t, err)
+			require.Zero(t, result.Read, dataset)
+		}
+		blocked := o.page(o.anna, openingPage, http.StatusOK)
+		require.Contains(t, blocked, "A credit note on invoice")
+		require.Contains(t, blocked, "A debit note on invoice")
+
+		// An invoice of these books has lines, and its notes come of returns.
+		f.exec(`INSERT INTO ar_invoices(number,customer_id,company_id,total,status,due_at,posted_at) SELECT 'BARU',customer_id,company_id,10,'POSTED',NOW(),NOW() FROM ar_invoices WHERE id=$1::bigint`, dollars)
+		ours := "/finance/ar/invoices/" + f.text(`SELECT id::text FROM ar_invoices WHERE company_id=$1 AND number='BARU'`, o.company)
+		_, offered := formTo(t, o.page(o.anna, ours, http.StatusOK), ours+"/credit-note")
+		require.False(t, offered)
+		_, said = o.anna.tell(ours+"/credit-note", url.Values{"amount": {"1"}, "account_id": {o.account["5100"]}, "reason": {"x"}})
+		require.Contains(t, said, "only for invoices from the opening balances")
+	})
 }

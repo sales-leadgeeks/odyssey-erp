@@ -124,6 +124,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny("finance.ap.void")).Post("/invoices/{id}/void", h.voidInvoice)
 		r.With(h.rbac.RequireAny("finance.ap.payment")).Post("/payments", h.createAPPayment)
 		r.With(h.rbac.RequireAny(shared.PermFinanceAPDebitNoteCreate)).Post("/debit-notes/from-return/{returnID}", h.createDebitNoteFromReturn)
+		r.With(h.rbac.RequireAny(shared.PermFinanceAPDebitNoteCreate)).Post("/invoices/{id}/debit-note", h.createOpeningNote)
 		r.With(h.rbac.RequireAny(shared.PermFinanceAPDebitNotePost)).Post("/debit-notes/{id}/post", h.postDebitNote)
 		r.With(h.rbac.RequireAny(shared.PermFinanceAPDebitNoteVoid)).Post("/debit-notes/{id}/void", h.voidDebitNote)
 		r.With(h.rbac.RequireAny(shared.PermProcurementP2PExceptionResolve)).Post("/exceptions/{id}/resolve", h.resolveException)
@@ -186,6 +187,7 @@ func (h *Handler) showInvoiceDetail(w http.ResponseWriter, r *http.Request) {
 
 	data := map[string]any{"Invoice": invoice, "Matching": h.matching}
 	h.addWithholding(r, invoice.APInvoice, data)
+	h.openingNote(r, invoice.APInvoice, data)
 	h.render(w, r, "pages/ap/ap_invoice_detail.html", data, http.StatusOK)
 }
 

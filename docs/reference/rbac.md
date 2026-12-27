@@ -148,7 +148,7 @@ not found.
 | `finance.ar.view` | Invoice list, new-invoice form, invoice detail, payment list and form, aging, customer statement |
 | `finance.ar.edit` | Create invoice (including from a delivery order), record payment, post, void, email and pay-online on an invoice |
 | `finance.ar.credit_note.view` | Credit-note list, detail and PDF |
-| `finance.ar.credit_note.create` | `POST /credit-notes/from-return/{returnID}` |
+| `finance.ar.credit_note.create` | `POST /credit-notes/from-return/{returnID}`, `POST /invoices/{id}/credit-note` for invoices from the opening balances |
 | `finance.ar.credit_note.post` | `POST /credit-notes/{id}/post` |
 | `finance.ar.credit_note.void` | `POST /credit-notes/{id}/void` |
 

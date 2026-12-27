@@ -389,6 +389,7 @@ var recordForms = []recordForm{
 	{"/finance/ap/credits", []string{"finance/credits"}, map[string]string{"invoice_id": ownerOfAPInvoice, "bank_account_id": ownedBy("bank_accounts")}},
 	{"/finance/ar/credits", []string{"finance/credits"}, map[string]string{"invoice_id": ownedBy("ar_invoices"), "bank_account_id": ownedBy("bank_accounts")}},
 	{"/finance/ap", []string{"ap"}, map[string]string{
+		"account_id":      ownedBy("accounts"),
 		"bank_account_id": ownedBy("bank_accounts"),
 		"ap_invoice_id":   ownerOfAPInvoice,
 		"grn_id":          ownedBy("grns"),
@@ -398,6 +399,7 @@ var recordForms = []recordForm{
 		"supplier_id":     ownedBy("suppliers"),
 	}},
 	{"/finance/ar", []string{"ar"}, map[string]string{
+		"account_id":      ownedBy("accounts"),
 		"bank_account_id": ownedBy("bank_accounts"),
 		"ar_invoice_id":   ownedBy("ar_invoices"),
 		"connection_id":   ownedBy("connector_connections"),

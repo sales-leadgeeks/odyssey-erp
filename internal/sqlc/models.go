@@ -881,6 +881,7 @@ type ApDebitNote struct {
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	CompanyID        pgtype.Int8        `json:"company_id"`
+	AccountID        pgtype.Int8        `json:"account_id"`
 }
 
 type ApDebitNoteAllocation struct {
@@ -1244,6 +1245,7 @@ type ArCreditNote struct {
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
 	CompanyID             pgtype.Int8        `json:"company_id"`
+	AccountID             pgtype.Int8        `json:"account_id"`
 }
 
 type ArCreditNoteAllocation struct {

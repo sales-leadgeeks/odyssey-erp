@@ -139,10 +139,12 @@ SELECT
     d.currency, d.reason, d.subtotal, d.tax_amount, d.total,
     d.status, d.posted_at, d.posted_by, d.voided_at, d.voided_by, d.void_reason,
     d.created_by, d.created_at, d.updated_at,
-    COALESCE(i.number, '') AS invoice_number
+    COALESCE(i.number, '') AS invoice_number,
+    COALESCE(d.account_id, 0)::bigint AS account_id, COALESCE(a.code || ' ' || a.name, '')::text AS account_name
 FROM ap_debit_notes d
 LEFT JOIN suppliers s ON s.id = d.supplier_id
 LEFT JOIN ap_invoices i ON i.id = d.ap_invoice_id
+LEFT JOIN accounts a ON a.id = d.account_id
 WHERE d.id = @id AND d.company_id = @company_id::bigint;
 
 -- name: ListAPDebitNoteLines :many
