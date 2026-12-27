@@ -345,6 +345,9 @@ to know one redirect address only, the one that the page shows.
   emergency access go by email unless a company chooses otherwise; STOP holds for all companies (213).
 - **What the program forgets.** Keys of forms after 30 days, notices of providers 90 days after they were handled; what they wrote
   about payments stays (209).
+- **Prices.** Every role that writes quotations or orders may still type any price (`sales.price.override`). Take that right away where
+  price lists shall decide (214). A document that is dated back gets the price of its day. Programs that send an order in another
+  currency than its quotation, or in another unit than that of the product, are refused now.
 - **Modules.** A company switches off what it does not use at `/settings/modules` (210). Nothing is off after an upgrade.
 - **Dates and codes.** Companies may use the same codes and numbers (128, 132), and close their months for themselves.
 - Invoices without VAT need no number of Coretax, and do not keep a tax period open (decision 121).
