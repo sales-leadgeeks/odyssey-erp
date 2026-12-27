@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/procurement"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -88,7 +89,7 @@ func TestDebitNotePDFDownloadReturnsPDF(t *testing.T) {
 	repo.debitNotes[1] = &APDebitNote{ID: 1, Number: "DN-2", SupplierID: 10, APInvoiceID: 99, Currency: "IDR", Reason: "Damaged", Status: APDebitNoteStatusDraft}
 	repo.debitLines[1] = []APDebitNoteLine{{ID: 11, APDebitNoteID: 1, ProductID: 7, Description: "Returned part", Quantity: 2, UnitPrice: 15, Total: 30}}
 	handler := NewHandler(slog.Default(), NewService(repo, nil), nil, nil, nil, rbac.Middleware{})
-	renderer, err := NewDebitNotePDFRenderer(debitNotePDFFake{})
+	renderer, err := NewDebitNotePDFRenderer(debitNotePDFFake{}, letterhead.Head{Name: "PT Contoh"})
 	if err != nil {
 		t.Fatal(err)
 	}

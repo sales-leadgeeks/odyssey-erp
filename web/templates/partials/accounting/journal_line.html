@@ -1,0 +1,8 @@
+{{ define "partials/accounting/journal_line.html" }}{{ $l := .Line }}<tr data-line>
+    <td><select class="form-select" name="account_id" aria-label="Akun / Account"><option value="">—</option>{{ range .Data.Accounts }}<option value="{{ .ID }}"{{ if eq .ID $l.Account }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></td>
+    <td><input class="form-input text-right" name="debit" inputmode="decimal" autocomplete="off" aria-label="Debit" value="{{ $l.Debit }}"></td>
+    <td><input class="form-input text-right" name="credit" inputmode="decimal" autocomplete="off" aria-label="Kredit / Credit" value="{{ $l.Credit }}"></td>
+    <td><select class="form-select" name="department_id" aria-label="Departemen / Department"><option value="">—</option>{{ range .Data.Departments }}<option value="{{ .ID }}"{{ if eq .ID $l.Department }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></td>
+    <td><select class="form-select" name="cost_center_id" aria-label="Pusat biaya / Cost center"><option value="">—</option>{{ range .Data.CostCenters }}<option value="{{ .ID }}"{{ if eq .ID $l.Center }} selected{{ end }}>{{ .Code }} · {{ .Name }}</option>{{ end }}</select></td>
+    <td><button type="button" class="btn btn--secondary btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>{{ end }}

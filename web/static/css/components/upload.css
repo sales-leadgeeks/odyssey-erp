@@ -197,3 +197,7 @@
     width: 24px;
     height: 24px;
 }
+.company-logo {
+    max-width: 220px;
+    max-height: 72px;
+}

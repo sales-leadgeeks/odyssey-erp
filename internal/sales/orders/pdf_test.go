@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
 )
@@ -26,7 +27,7 @@ func (c *capturePDFClient) RenderHTML(_ context.Context, html string) ([]byte, e
 // and renders a sample order (escaping customer-controlled text).
 func TestSalesOrderPDFTemplateRendersSampleOrder(t *testing.T) {
 	client := &capturePDFClient{pdf: []byte("%PDF-1.7")}
-	renderer, err := NewSalesOrderPDFRenderer(client)
+	renderer, err := NewSalesOrderPDFRenderer(client, letterhead.Head{Name: "PT Contoh"})
 	require.NoError(t, err)
 	delivery := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	pdf, err := renderer.RenderSalesOrderPDF(context.Background(), jobs.SalesOrderEmailDocument{
@@ -43,7 +44,7 @@ func TestSalesOrderPDFTemplateRendersSampleOrder(t *testing.T) {
 }
 
 func TestNewSalesOrderPDFRendererRequiresClient(t *testing.T) {
-	_, err := NewSalesOrderPDFRenderer(nil)
+	_, err := NewSalesOrderPDFRenderer(nil, letterhead.Head{Name: "PT Contoh"})
 	require.Error(t, err)
 }
 

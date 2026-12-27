@@ -17,3 +17,20 @@
 <div><dt class="form-label">Created</dt><dd>{{ formatDate .Data.Company.CreatedAt }}</dd></div>
 <div><dt class="form-label">Updated</dt><dd>{{ formatDate .Data.Company.UpdatedAt }}</dd></div>
 {{ end }}
+{{ define "masterdata-detail-more" }}{{ if pathAllowed "GET /masterdata/companies/{id}/logo" }}{{ $path := printf "/masterdata/companies/%d/logo" .Data.Company.ID }}
+<section class="card mt-6" aria-labelledby="logo-title">
+    <div class="card__header"><h2 class="card__title" id="logo-title">Logo pada dokumen / Logo on documents</h2></div>
+    <div class="card__body p-6">
+        {{ if .Data.HasLogo }}<p><img src="{{ $path }}" alt="Logo {{ .Data.Company.Name }}" class="company-logo"></p>{{ else }}<p class="text-muted">Belum ada logo. Dokumen memakai nama perusahaan. / There is no logo yet. Documents show the name of the company.</p>{{ end }}
+        {{ if .Data.MayEdit }}
+        <form method="post" action="{{ $path }}" enctype="multipart/form-data" class="mt-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <div class="form-group"><label class="form-label" for="logo">Gambar baru / New picture</label>
+                <input class="form-input" type="file" id="logo" name="logo" accept="image/png,image/jpeg" required aria-describedby="logo_help">
+                <small class="text-muted" id="logo_help">PNG atau JPEG, paling besar 1 MB dan 1600 x 1600 piksel. Tampil di faktur, penawaran, pesanan, nota kredit dan debit, serta slip gaji yang dibuat setelah ini. / PNG or JPEG, 1 MB and 1600 x 1600 pixels at most. It stands on invoices, quotations, orders, credit and debit notes, and payslips made from now on.</small></div>
+            <button type="submit" class="btn btn--primary">Simpan logo / Save logo</button>
+        </form>
+        {{ if .Data.HasLogo }}<form method="post" action="{{ $path }}/remove" class="mt-4" data-confirm="Hapus logo ini? / Remove this logo?"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><button type="submit" class="btn btn--secondary">Hapus logo / Remove logo</button></form>{{ end }}
+        {{ end }}
+    </div>
+</section>{{ end }}{{ end }}

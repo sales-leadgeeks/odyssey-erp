@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/cache"
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
@@ -102,6 +103,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/imports"
+	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
@@ -692,19 +694,23 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		masterdataHandler.ShowCourse(supplierPages.SupplierCourse)
 	}
 
-	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil)
+	var companyModules *modules.Store // the certified release has no page for them
+	if releaseProfile != app.ReleaseProfileV010Core {
+		companyModules = modules.NewStore(dbpool)
+	}
+	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil, letterhead.NewReader(dbpool))
 	payrollHandler := payroll.NewHandler(logger, payrollService, payrollRepo, payrollProcessor, templates, csrfManager, rbacMiddleware)
 	if releaseProfile != app.ReleaseProfileV010Core {
 		payrollHandler.OfferPages()
 	}
 	reportHandler := report.NewHandler(reportClient, logger)
 	reportHandler.SetDocuments(reportDocuments{pool: dbpool, stock: inventoryService, receipts: procurementService})
-	creditNotePDF, err := ar.NewCreditNotePDFRenderer(reportClient)
+	creditNotePDF, err := ar.NewCreditNotePDFRenderer(reportClient, letterhead.NewReader(dbpool))
 	if err != nil {
 		return nil, nil, fmt.Errorf("init AR credit note PDF renderer: %w", err)
 	}
 	arHandler.SetCreditNotePDFRenderer(creditNotePDF)
-	debitNotePDF, err := ap.NewDebitNotePDFRenderer(reportClient)
+	debitNotePDF, err := ap.NewDebitNotePDFRenderer(reportClient, letterhead.NewReader(dbpool))
 	if err != nil {
 		return nil, nil, fmt.Errorf("init AP debit note PDF renderer: %w", err)
 	}
@@ -821,7 +827,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		if err != nil {
 			return nil, errors.Join(shared.ErrNotFound, err) // missing or somebody else's
 		}
-		return payrollProcessor.Render(ctx, payroll.PayslipRecord{ID: payslipID, Line: line, PeriodCode: line.PeriodCode})
+		return payrollProcessor.Render(ctx, companyID, payroll.PayslipRecord{ID: payslipID, Line: line, PeriodCode: line.PeriodCode})
 	})
 	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, nil)
 
@@ -870,6 +876,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		AuthHandler:            authHandler,
 		SingleSignOn:           singleSignOn,
 		AccountingHandler:      accountingHandler,
+		Modules:                companyModules,
 		ARHandler:              arHandler,
 		APHandler:              apHandler,
 		RolesHandler:           rolesHandler,

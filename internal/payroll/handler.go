@@ -139,7 +139,7 @@ func (h *Handler) payslip(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusNotFound, "")
 		return
 	}
-	pdf, err := h.processor.Render(r.Context(), PayslipRecord{ID: id, Line: line, PeriodCode: line.PeriodCode})
+	pdf, err := h.processor.Render(r.Context(), payrollCompanyID(r), PayslipRecord{ID: id, Line: line, PeriodCode: line.PeriodCode})
 	if err != nil {
 		shared.WriteHTTPError(w, http.StatusBadGateway, "")
 		return

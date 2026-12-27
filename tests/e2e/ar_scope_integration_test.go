@@ -252,7 +252,7 @@ func TestARScopeRepositoryAndServiceAgainstPostgres(t *testing.T) {
 // numbers it rendered.
 type arScopePDFFake struct{ rendered []string }
 
-func (p *arScopePDFFake) Render(_ context.Context, note ar.ARCreditNoteWithDetails) ([]byte, error) {
+func (p *arScopePDFFake) Render(_ context.Context, _ int64, note ar.ARCreditNoteWithDetails) ([]byte, error) {
 	p.rendered = append(p.rendered, note.Number)
 	return []byte("%PDF-fake"), nil
 }

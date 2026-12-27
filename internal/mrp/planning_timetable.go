@@ -57,7 +57,7 @@ func (t PlanningTimetable) slot(now time.Time) time.Time {
 // RunDue plans the companies whose time has come, each time once, however many workers there are. One company that
 // cannot be planned does not keep the others waiting; it is tried again when the worker comes round, a few times.
 func (s *PlanningRunService) RunDue(ctx context.Context, now time.Time, systemUser int64) ([]PlanningNews, error) {
-	rows, err := s.pool.Query(ctx, `SELECT company_id,weekdays,('2000-01-01'::date+runs_at)::timestamp,COALESCE(last_slot,'epoch') FROM mrp_planning_timetables WHERE active ORDER BY company_id`)
+	rows, err := s.pool.Query(ctx, `SELECT company_id,weekdays,('2000-01-01'::date+runs_at)::timestamp,COALESCE(last_slot,'epoch') FROM mrp_planning_timetables WHERE active AND company_uses(company_id,'mrp') ORDER BY company_id`)
 	if err != nil {
 		return nil, err
 	}

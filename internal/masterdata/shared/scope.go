@@ -63,7 +63,7 @@ type Table struct {
 }
 
 var (
-	Companies  = Table{Name: "companies", Column: "company_id", Owner: "NULL::bigint", Visible: "$1::bigint IS NOT NULL AND t.id = ANY($2::bigint[])", Setup: []string{"crm_pipeline_stages", "finance_automation_settings", "rbac_user_role_assignments"}}
+	Companies  = Table{Name: "companies", Column: "company_id", Owner: "NULL::bigint", Visible: "$1::bigint IS NOT NULL AND t.id = ANY($2::bigint[])", Setup: []string{"company_logos", "crm_pipeline_stages", "finance_automation_settings", "rbac_user_role_assignments"}}
 	Branches   = Table{Name: "branches", Column: "branch_id", Owner: "t.company_id", Visible: "t.company_id = $1::bigint AND $2::bigint[] IS NOT NULL"}
 	Warehouses = Table{Name: "warehouses", Column: "warehouse_id", Owner: "(SELECT b.company_id FROM branches b WHERE b.id = t.branch_id)", Visible: "EXISTS (SELECT 1 FROM branches b WHERE b.id = t.branch_id AND b.company_id = $1::bigint) AND $2::bigint[] IS NOT NULL"}
 	Products   = Table{Name: "products", Column: "product_id", Owner: "t.company_id", Visible: ownOrShared}

@@ -46,6 +46,7 @@ type Querier interface {
 	AddForecastAdjustment(ctx context.Context, arg AddForecastAdjustmentParams) (int64, error)
 	AddForecastScenario(ctx context.Context, arg AddForecastScenarioParams) (int64, error)
 	AddInspectionPlan(ctx context.Context, arg AddInspectionPlanParams) (int64, error)
+	AddJournalRepeat(ctx context.Context, arg AddJournalRepeatParams) (int64, error)
 	// Of an objective that is still followed. A row for none is no objective of the company.
 	AddMeasurement(ctx context.Context, arg AddMeasurementParams) (int64, error)
 	AddObjective(ctx context.Context, arg AddObjectiveParams) (int64, error)
@@ -129,6 +130,7 @@ type Querier interface {
 	// Another limit is another state: the next forecast tells people again.
 	ChangeForecastScenario(ctx context.Context, arg ChangeForecastScenarioParams) (int64, error)
 	ChangeHold(ctx context.Context, arg ChangeHoldParams) error
+	ChangeJournalRepeat(ctx context.Context, arg ChangeJournalRepeatParams) error
 	ChangeObjective(ctx context.Context, arg ChangeObjectiveParams) (int64, error)
 	ChangeQuotationRequest(ctx context.Context, arg ChangeQuotationRequestParams) error
 	// No row when somebody else has changed it since it was read. A time that has passed waits for the next one.
@@ -221,6 +223,8 @@ type Querier interface {
 	ContractsAboutToEnd(ctx context.Context, today pgtype.Date) ([]ContractsAboutToEndRow, error)
 	ContributionByBranch(ctx context.Context, arg ContributionByBranchParams) ([]ContributionByBranchRow, error)
 	CopyForecastAdjustments(ctx context.Context, arg CopyForecastAdjustmentsParams) error
+	// The lines of an entry are those of its repetition from now on.
+	CopyLinesToJournalRepeat(ctx context.Context, arg CopyLinesToJournalRepeatParams) (int64, error)
 	// Whoever only corrects the expiry date has not counted anything.
 	CountLot(ctx context.Context, arg CountLotParams) error
 	// CountOpenCAPAsForNCR counts the company's CAPAs linked to an NCR that are
@@ -798,6 +802,7 @@ type Querier interface {
 	// The inspection that a hold is there for, and whether somebody has made it, or withdrawn it when nothing was there.
 	InspectionOfHold(ctx context.Context, arg InspectionOfHoldParams) (InspectionOfHoldRow, error)
 	// What a company does with goods that a plan asks an inspection for: OFF, WARN or HOLD, which is what it does until it chooses.
+	// A company that does without quality has nobody who could inspect them.
 	InspectionRule(ctx context.Context, companyID int64) (string, error)
 	InspectionsOfDocument(ctx context.Context, arg InspectionsOfDocumentParams) ([]InspectionsOfDocumentRow, error)
 	// What is withheld with the payments of the rest of an invoice, or was with the invoice. A draft has nothing yet.
@@ -807,6 +812,14 @@ type Querier interface {
 	// Invoices of a company that can be paid, with what is paid and what is withheld of the rest.
 	InvoicesToPay(ctx context.Context, arg InvoicesToPayParams) ([]InvoicesToPayRow, error)
 	IsColleague(ctx context.Context, arg IsColleagueParams) (bool, error)
+	JournalEntryNames(ctx context.Context, arg JournalEntryNamesParams) (JournalEntryNamesRow, error)
+	// old ones that lead to none
+	JournalLineNames(ctx context.Context, jeID int64) ([]JournalLineNamesRow, error)
+	JournalRepeatForUpdate(ctx context.Context, arg JournalRepeatForUpdateParams) (JournalRepeatForUpdateRow, error)
+	JournalRepeatLines(ctx context.Context, arg JournalRepeatLinesParams) ([]JournalRepeatLinesRow, error)
+	JournalRepeatMonthDue(ctx context.Context, arg JournalRepeatMonthDueParams) (pgtype.Date, error)
+	JournalRepeats(ctx context.Context, companyID int64) ([]JournalRepeatsRow, error)
+	JournalRepeatsDue(ctx context.Context, companyID int64) ([]JournalRepeatsDueRow, error)
 	JudgeScorecard(ctx context.Context, arg JudgeScorecardParams) error
 	KeepReportFile(ctx context.Context, arg KeepReportFileParams) error
 	// Those that cannot be received: they are in stock, or another company had them.
@@ -829,6 +842,7 @@ type Querier interface {
 	LeaveShopOrderOut(ctx context.Context, arg LeaveShopOrderOutParams) (string, error)
 	// OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
 	LedgerPeriodStatus(ctx context.Context, arg LedgerPeriodStatusParams) (LedgerPeriodStatusRow, error)
+	LetterheadOfCompany(ctx context.Context, companyID int64) (LetterheadOfCompanyRow, error)
 	LineCameFromAward(ctx context.Context, arg LineCameFromAwardParams) error
 	LinesOfNewOrder(ctx context.Context, arg LinesOfNewOrderParams) ([]int64, error)
 	LinesOfReturn(ctx context.Context, goodsReturnGrnID int64) ([]LinesOfReturnRow, error)
@@ -1091,6 +1105,7 @@ type Querier interface {
 	// UNITS AND CATEGORIES
 	// =============================================================================
 	LockUnitsForImport(ctx context.Context, codes []string) error
+	LogoOfCompany(ctx context.Context, companyID int64) (LogoOfCompanyRow, error)
 	// The account that a company uses under a code: its own, or a shared one. There is never both.
 	LookupAccountID(ctx context.Context, arg LookupAccountIDParams) (int64, error)
 	// Of all companies, for the worker: readings that nobody has touched for some time.
@@ -1237,6 +1252,7 @@ type Querier interface {
 	PeriodHasActiveRun(ctx context.Context, arg PeriodHasActiveRunParams) (int32, error)
 	// Whether anything refers to the month of a company.
 	PeriodInUse(ctx context.Context, arg PeriodInUseParams) (bool, error)
+	PeriodOfDay(ctx context.Context, arg PeriodOfDayParams) (int64, error)
 	// A month that the company only has from migration 000200 may have other dates than its calendar.
 	PeriodRangeConflict(ctx context.Context, arg PeriodRangeConflictParams) (int32, error)
 	// Pieces that somebody named for a movement are where all its goods have arrived.
@@ -1307,6 +1323,7 @@ type Querier interface {
 	// Gives back a batch of which nothing went to a provider.
 	ReleaseTreasuryPaymentBatch(ctx context.Context, arg ReleaseTreasuryPaymentBatchParams) error
 	RemoveBankFeedAccount(ctx context.Context, arg RemoveBankFeedAccountParams) (int64, error)
+	RemoveCompanyLogo(ctx context.Context, companyID int64) (int64, error)
 	RemoveDashboardWidget(ctx context.Context, arg RemoveDashboardWidgetParams) (int64, error)
 	RemoveForecastAdjustment(ctx context.Context, arg RemoveForecastAdjustmentParams) (int64, error)
 	RemoveForecastScenario(ctx context.Context, arg RemoveForecastScenarioParams) (int64, error)
@@ -1350,6 +1367,7 @@ type Querier interface {
 	SalariesForImport(ctx context.Context, arg SalariesForImportParams) ([]SalariesForImportRow, error)
 	// What somebody has to know before it is cancelled.
 	SalesOrderOfShop(ctx context.Context, arg SalesOrderOfShopParams) (SalesOrderOfShopRow, error)
+	SaveCompanyLogo(ctx context.Context, arg SaveCompanyLogoParams) error
 	SaveOffer(ctx context.Context, arg SaveOfferParams) (int64, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveProcurementSettings(ctx context.Context, arg SaveProcurementSettingsParams) error
@@ -1377,6 +1395,8 @@ type Querier interface {
 	SetPOApproval(ctx context.Context, arg SetPOApprovalParams) (int64, error)
 	SetReportScheduleActive(ctx context.Context, arg SetReportScheduleActiveParams) error
 	SetRunStatus(ctx context.Context, arg SetRunStatusParams) error
+	// Takes the place of an entry that was voided.
+	SettleJournalRepeatMonth(ctx context.Context, arg SettleJournalRepeatMonthParams) error
 	// Somebody has seen what has changed at the shop, as it was at that time.
 	SettleShopOrder(ctx context.Context, arg SettleShopOrderParams) (string, error)
 	SetupStepNeeded(ctx context.Context, arg SetupStepNeededParams) (int64, error)
@@ -1427,6 +1447,8 @@ type Querier interface {
 	ShopsToTidy(ctx context.Context) ([]ShopsToTidyRow, error)
 	// Those that work and are not left alone, whoever has waited longest first.
 	ShopsToWorkFor(ctx context.Context) ([]ShopsToWorkForRow, error)
+	// Nothing waits for the months in which a repetition was stopped.
+	SkipStoppedMonths(ctx context.Context, arg SkipStoppedMonthsParams) error
 	// A product links to a spare part when it belongs to the company or is shared
 	// (company_id NULL), the sales-plan rule.
 	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)
@@ -1449,6 +1471,7 @@ type Querier interface {
 	StockNotHeld(ctx context.Context, arg StockNotHeldParams) (string, error)
 	// What there is of a product in a warehouse, or of one lot of it, without what other inspections are still about.
 	StockToInspect(ctx context.Context, arg StockToInspectParams) (string, error)
+	StopJournalRepeat(ctx context.Context, arg StopJournalRepeatParams) error
 	// Those by which somebody sends a report that they remove. The worker stops those of others and tells them.
 	StopOwnReportSchedules(ctx context.Context, arg StopOwnReportSchedulesParams) error
 	StopReportSchedule(ctx context.Context, arg StopReportScheduleParams) (int64, error)

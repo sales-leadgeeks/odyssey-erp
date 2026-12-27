@@ -20,6 +20,8 @@ type person struct {
 	may []string
 }
 
+func (p person) Hides(string) bool { return false }
+
 func (p person) May(opens, needs string) bool {
 	has := func(list string) bool {
 		return list == "" || slices.ContainsFunc(strings.Fields(list), func(one string) bool { return slices.Contains(p.may, one) })

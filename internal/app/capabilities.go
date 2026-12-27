@@ -122,6 +122,7 @@ var financeAutomationRoutePrefixes = []string{
 	"/getting-started",
 	"/notices",
 	"/reports",
+	"/settings/modules",
 	"/settings/notices",
 }
 

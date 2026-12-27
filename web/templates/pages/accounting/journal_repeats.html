@@ -1,0 +1,41 @@
+{{ define "pages/accounting/journal_repeats.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}Jurnal berulang / Repeating journals{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Jurnal berulang / Repeating journals</h1>
+            <p class="page-subtitle">Jurnal yang sama setiap bulan, misalnya sewa. Tidak ada yang diposting sendiri: seseorang memeriksanya dahulu. / The same journal every month, such as rent. Nothing is posted by itself: somebody looks at it first.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/accounting/journals">Semua jurnal / All journals</a></div>
+    </header>
+    <div class="page-content">
+        <section class="card" aria-labelledby="due">
+            <div class="card__header"><h2 class="card__title" id="due">Yang menunggu / What waits</h2></div>
+            <div class="table-wrap"><table class="table" aria-labelledby="due">
+                <thead><tr><th scope="col">Bulan / Month</th><th scope="col">Nama / Name</th><th scope="col">Tanggal / Day</th><th scope="col">Lewati bulan ini / Skip this month</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Data.Due }}{{ $month := .Month.Time.Format "2006-01" }}<tr data-line>
+                    <td>{{ $month }}</td><td data-verbatim>{{ .Name }}</td><td>{{ formatDate .Day.Time }}</td>
+                    <td><form method="post" action="/accounting/journals/repeating/{{ .RepeatID }}/skip" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="month" value="{{ $month }}"><input class="form-input" name="reason" maxlength="500" required aria-label="Alasan / Reason" placeholder="Alasan / Reason"><button type="submit" class="btn btn--secondary btn--sm">Lewati / Skip</button></form></td>
+                    <td class="text-right"><a class="btn btn--primary btn--sm" href="/accounting/journals/new?repeat={{ .RepeatID }}&amp;month={{ $month }}">Periksa dan posting / Check and post</a></td>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Tidak ada yang menunggu. / Nothing waits.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card mt-6" aria-labelledby="all">
+            <div class="card__header"><h2 class="card__title" id="all">Semua yang berulang / All that repeat</h2></div>
+            <div class="table-wrap"><table class="table" aria-labelledby="all">
+                <thead><tr><th scope="col">Nama / Name</th><th scope="col">Hari / Day</th><th scope="col">Bulan terakhir / Last month</th><th scope="col" class="text-right">Jumlah / Amount</th><th scope="col">Terakhir diposting / Posted last</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Data.All }}<tr data-line>
+                    <td class="table__wide"><input class="form-input" form="repeat-{{ .ID }}" name="name" maxlength="200" size="24" required aria-label="Nama / Name" value="{{ .Name }}"></td>
+                    <td><input class="form-input" form="repeat-{{ .ID }}" name="day" inputmode="numeric" size="3" maxlength="2" required aria-label="Hari / Day" value="{{ .Day }}"></td>
+                    <td><input class="form-input" form="repeat-{{ .ID }}" type="month" name="last_month" aria-label="Bulan terakhir, jika ada / Last month, if any" value="{{ if .LastMonth.Valid }}{{ .LastMonth.Time.Format "2006-01" }}{{ end }}"></td>
+                    <td class="text-right">{{ formatDecimal .Total }}</td>
+                    <td>{{ if .LastEntry }}<a href="/accounting/journals/{{ .LastEntry }}">{{ .LastDone.Time.Format "2006-01" }}</a>{{ else }}—{{ end }}</td>
+                    <td class="text-right"><form method="post" id="repeat-{{ .ID }}" action="/accounting/journals/repeating/{{ .ID }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">Simpan / Save</button></form> <form method="post" action="/accounting/journals/repeating/{{ .ID }}/{{ if .Stopped }}resume{{ else }}stop{{ end }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary btn--sm">{{ if .Stopped }}Lanjutkan / Resume{{ else }}Hentikan / Stop{{ end }}</button></form></td>
+                </tr>{{ else }}<tr><td colspan="6" class="table-empty">Belum ada. Buka jurnal manual yang sudah diposting, lalu pilih "Ulangi setiap bulan". / Nothing yet. Open a manual journal that is posted, and choose "Repeat every month".</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

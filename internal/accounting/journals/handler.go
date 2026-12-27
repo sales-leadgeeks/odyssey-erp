@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	accountingshared "github.com/odyssey-erp/odyssey-erp/internal/accounting/shared"
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
@@ -39,7 +38,11 @@ type Handler struct {
 	templates *view.Engine
 	db        *pgxpool.Pool
 	csrf      *shared.CSRFManager
+	repeats   *Repeats
 }
+
+// OfferRepeats adds the pages of journals that come again.
+func (h *Handler) OfferRepeats(repeats *Repeats) { h.repeats = repeats }
 
 func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, db *pgxpool.Pool, csrf *shared.CSRFManager) *Handler {
 	return &Handler{logger: logger, service: service, templates: templates, db: db, csrf: csrf}
@@ -86,76 +89,6 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Bad request", 400)
-		return
-	}
-	periodID, _ := strconv.ParseInt(r.PostFormValue("period_id"), 10, 64)
-	date, err := time.Parse("2006-01-02", r.PostFormValue("date"))
-	if err != nil {
-		http.Error(w, "Invalid date", 400)
-		return
-	}
-	companyID := sessionCompanyID(r)
-	if companyID <= 0 {
-		shared.WriteHTTPError(w, http.StatusForbidden, "Select an active company first")
-		return
-	}
-	accountIDs := r.PostForm["account_id"]
-	debits := r.PostForm["debit"]
-	credits := r.PostForm["credit"]
-	departments := r.PostForm["department_id"]
-	centers := r.PostForm["cost_center_id"]
-	lines := make([]PostingLineInput, 0, len(accountIDs))
-	for i, raw := range accountIDs {
-		accountID, _ := strconv.ParseInt(raw, 10, 64)
-		debit, debitErr := formAmount(valueAt(debits, i))
-		credit, creditErr := formAmount(valueAt(credits, i))
-		if debitErr != nil || creditErr != nil {
-			shared.WriteHTTPError(w, http.StatusBadRequest, fmt.Sprintf("Line %d: debit and credit must be plain numbers", i+1))
-			return
-		}
-		departmentID, _ := strconv.ParseInt(valueAt(departments, i), 10, 64)
-		centerID, _ := strconv.ParseInt(valueAt(centers, i), 10, 64)
-		var department, center *int64
-		if departmentID > 0 {
-			department = &departmentID
-		}
-		if centerID > 0 {
-			center = &centerID
-		}
-		lines = append(lines, PostingLineInput{AccountID: accountID, DebitDecimal: debit, CreditDecimal: credit, CompanyID: &companyID, DepartmentID: department, CostCenterID: center})
-	}
-	sess := shared.SessionFromContext(r.Context())
-	actorID := int64(0)
-	if sess != nil {
-		actorID, _ = strconv.ParseInt(sess.User(), 10, 64)
-	}
-	if err := h.checkReferences(r.Context(), companyID, lines); err != nil {
-		if !errors.Is(err, errForeignReference) {
-			h.logger.Error("check journal references", slog.Any("error", err))
-			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
-			return
-		}
-		shared.WriteHTTPError(w, http.StatusBadRequest, "An account, department or cost center is not available in this company")
-		return
-	}
-	source := uuid.New()
-	if key := shared.Once(shared.OnceOnly(r, "journal")); key != "" {
-		source = uuid.NewSHA1(uuid.NameSpaceOID, []byte("journal:"+key)) // a source has one entry
-	}
-	_, err = h.service.PostJournal(r.Context(), PostingInput{CompanyID: companyID, PeriodID: periodID, Date: date, SourceModule: "MANUAL", SourceID: source, Memo: r.PostFormValue("memo"), PostedBy: actorID, Lines: lines})
-	if errors.Is(err, accountingshared.ErrSourceAlreadyLinked) {
-		err = shared.ErrSentTwice
-	}
-	if err != nil {
-		shared.WriteErrorStatus(w, http.StatusBadRequest, err)
-		return
-	}
-	http.Redirect(w, r, "/accounting/journals", http.StatusSeeOther)
-}
-
 var errForeignReference = errors.New("accounting: reference outside the company")
 
 // formAmount reads a debit or credit cell; blank is zero.
@@ -181,7 +114,6 @@ func formAmount(raw string) (fx.Decimal, error) {
 // shared; departments and cost centers always have one. Every company posts
 // into the same months of the ledger and closes them by itself.
 const (
-	journalPeriodsSQL     = `SELECT p.id,p.code,p.code FROM periods p WHERE p.id IN (ledger_period_of($1,p.start_date),ledger_period_of($1,p.end_date)) AND ledger_period_status(p.id,ARRAY[$1::bigint])='OPEN'`
 	journalAccountsSQL    = `SELECT a.id,a.code,a.name FROM accounts a WHERE a.is_active AND (a.company_id=$1 OR a.company_id IS NULL)`
 	journalDepartmentsSQL = `SELECT d.id,d.code,d.name FROM departments d WHERE d.is_active AND d.company_id=$1`
 	journalCentersSQL     = `SELECT c.id,c.code,c.name FROM cost_centers c WHERE c.is_active AND c.company_id=$1`
@@ -217,36 +149,6 @@ func (h *Handler) checkReferences(ctx context.Context, companyID int64, lines []
 	return nil
 }
 
-func (h *Handler) New(w http.ResponseWriter, r *http.Request) {
-	if h.db == nil {
-		http.Error(w, "Database unavailable", 500)
-		return
-	}
-	companyID := sessionCompanyID(r)
-	if companyID <= 0 {
-		shared.WriteHTTPError(w, http.StatusForbidden, "Select an active company first")
-		return
-	}
-	data := map[string]any{"Today": time.Now().Format("2006-01-02")}
-	for name, query := range map[string]string{
-		"Periods": journalPeriodsSQL + ` ORDER BY p.start_date`, "Accounts": journalAccountsSQL + ` ORDER BY a.code`,
-		"Departments": journalDepartmentsSQL + ` ORDER BY d.code`, "CostCenters": journalCentersSQL + ` ORDER BY c.code`,
-	} {
-		rows, err := h.db.Query(r.Context(), query, companyID)
-		if err != nil {
-			h.logger.Error("journal form choices", slog.String("list", name), slog.Any("error", err))
-			shared.WriteHTTPError(w, http.StatusInternalServerError, "")
-			return
-		}
-		data[name] = rowsToMaps(rows)
-		rows.Close()
-	}
-	token := ""
-	if h.csrf != nil {
-		token, _ = h.csrf.EnsureToken(r.Context(), shared.SessionFromContext(r.Context()))
-	}
-	_ = h.templates.Render(w, "pages/accounting/journal_form.html", view.TemplateData{Title: "New journal entry", CSRFToken: token, Data: data})
-}
 func valueAt(values []string, i int) string {
 	if i < len(values) {
 		return values[i]
@@ -301,6 +203,8 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		token, _ = h.csrf.EnsureToken(r.Context(), sess)
 	}
 	data := map[string]any{
+		"Names":       h.names(r.Context(), companyID, entry),
+		"Today":       shared.BusinessToday(),
 		"Entry":       entry,
 		"Status":      string(entry.Status),
 		"TotalDebit":  totalDebit,
@@ -309,7 +213,7 @@ func (h *Handler) Show(w http.ResponseWriter, r *http.Request) {
 		"Reversed":    entry.Reversed,
 		"IsReversal":  strings.HasSuffix(entry.SourceModule, reversalSuffix),
 	}
-	viewData := view.TemplateData{Title: fmt.Sprintf("Journal entry #%d", entry.Number), CSRFToken: token, Flash: flash, Data: data}
+	viewData := view.TemplateData{Title: fmt.Sprintf("Jurnal #%[1]d / Journal entry #%[1]d", entry.Number), CSRFToken: token, Flash: flash, Data: data}
 	if err := h.templates.Render(w, "pages/accounting/journal_detail.html", viewData); err != nil {
 		h.logger.Error("render journal detail", slog.Any("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)

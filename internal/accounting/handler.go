@@ -116,6 +116,9 @@ func NewHandler(logger *slog.Logger, db *pgxpool.Pool, templates *view.Engine, c
 		accountHandler.EnableEditing(db)
 	}
 	journalHandler := journals.NewHandler(logger, journalService, templates, db, csrf)
+	if db != nil {
+		journalHandler.OfferRepeats(journals.NewRepeats(db, journalService))
+	}
 	banksHandler := banks.NewHandler(logger, bankService, templates, csrf)
 
 	return &Handler{

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -42,6 +43,10 @@ func NewTeller(pool *pgxpool.Pool, notifier Notifier, served func(route string) 
 
 // TellSoon tells everybody what is new since the last time. It returns how many notices that were.
 func (t *Teller) TellSoon(ctx context.Context) (int, error) {
+	off, err := modules.NewStore(t.pool).OffEverywhere(ctx)
+	if err != nil {
+		return 0, err
+	}
 	return t.each(Soon, func(duty Duty) (int, error) {
 		type waiting struct {
 			Company, Person   int64
@@ -56,6 +61,9 @@ func (t *Teller) TellSoon(ctx context.Context) (int, error) {
 		sent := 0
 		var failures []error
 		for _, p := range people {
+			if off[p.Company].Hides(duty.List) {
+				continue
+			}
 			msg := notifications.Message{RecipientID: p.Person, Type: duty.Kind, Title: duty.Title, CompanyID: p.Company}
 			for i, name := range p.Names {
 				p.Names[i] = duty.plain(name)
@@ -90,9 +98,13 @@ func (t *Teller) TellSoon(ctx context.Context) (int, error) {
 // next morning if it is still so.
 func (t *Teller) TellDaily(ctx context.Context, now time.Time) (int, error) {
 	today := shared.BusinessDate(now)
+	off, err := modules.NewStore(t.pool).OffEverywhere(ctx)
+	if err != nil {
+		return 0, err
+	}
 	var people []int64 // in the order in which they came up
 	news := map[int64][]notifications.Message{}
-	_, err := t.each(Daily, func(duty Duty) (int, error) {
+	_, err = t.each(Daily, func(duty Duty) (int, error) {
 		type waiting struct {
 			Company, Person int64
 			Count           int
@@ -104,6 +116,9 @@ func (t *Teller) TellDaily(ctx context.Context, now time.Time) (int, error) {
 			return 0, err
 		}
 		for _, p := range found {
+			if off[p.Company].Hides(duty.List) {
+				continue
+			}
 			for i, day := range p.Days {
 				if p.Names[i] = duty.plain(p.Names[i]); !duty.Undated {
 					p.Names[i] = notifications.AddToBoth(p.Names[i], " ("+day.Format(time.DateOnly)+")")

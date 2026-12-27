@@ -10,9 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/letterhead"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/customers"
 	"github.com/odyssey-erp/odyssey-erp/jobs"
-	"github.com/odyssey-erp/odyssey-erp/web"
 )
 
 // EmailOrderReader loads a sales order and its customer for the
@@ -120,24 +120,32 @@ type SalesOrderPDFClient interface {
 type SalesOrderPDFRenderer struct {
 	template *template.Template
 	client   SalesOrderPDFClient
+	heads    letterhead.Source
 }
 
 // NewSalesOrderPDFRenderer parses the sales order PDF template.
-func NewSalesOrderPDFRenderer(client SalesOrderPDFClient) (*SalesOrderPDFRenderer, error) {
-	if client == nil {
-		return nil, errors.New("sales orders: PDF client required")
+func NewSalesOrderPDFRenderer(client SalesOrderPDFClient, heads letterhead.Source) (*SalesOrderPDFRenderer, error) {
+	if client == nil || heads == nil {
+		return nil, errors.New("sales orders: PDF client and letterheads required")
 	}
-	tpl, err := template.ParseFS(web.Templates, "templates/reports/sales_order_pdf.html")
+	tpl, err := letterhead.Parse("sales_order_pdf.html")
 	if err != nil {
 		return nil, err
 	}
-	return &SalesOrderPDFRenderer{template: tpl, client: client}, nil
+	return &SalesOrderPDFRenderer{template: tpl, client: client, heads: heads}, nil
 }
 
 // RenderSalesOrderPDF renders doc as a PDF.
 func (r *SalesOrderPDFRenderer) RenderSalesOrderPDF(ctx context.Context, doc jobs.SalesOrderEmailDocument) ([]byte, error) {
+	head, err := r.heads.Of(ctx, doc.CompanyID)
+	if err != nil {
+		return nil, err
+	}
 	var html bytes.Buffer
-	if err := r.template.ExecuteTemplate(&html, "sales_order_pdf.html", doc); err != nil {
+	if err := r.template.ExecuteTemplate(&html, "sales_order_pdf.html", struct {
+		jobs.SalesOrderEmailDocument
+		Head letterhead.Head
+	}{doc, head}); err != nil {
 		return nil, fmt.Errorf("sales orders: render order HTML: %w", err)
 	}
 	return r.client.RenderHTML(ctx, html.String())

@@ -326,6 +326,11 @@ var Daily = []Duty{
 				WHERE x.received_quantity+x.rejected_quantity<x.sent_quantity AND o.status IN ('RELEASED','IN_PROGRESS')) late WHERE late.day<$3::date` + dailyAll,
 	},
 	{
+		Kind: notifications.TypeJournalsDue, Route: "GET /accounting/journals/repeating", List: "/accounting/journals/repeating", Title: "Jurnal berulang menunggu / Repeating journals wait",
+		Opens: []string{"finance.gl.view"}, Manages: []string{"finance.gl.edit"},
+		Query: `WITH records AS (SELECT r.company_id,NULL::bigint AS owner,` + nobody + ` AS by,r.name||' · '||TO_CHAR(r.month,'YYYY-MM') AS what,r.day FROM v_journal_repeats_due r WHERE TRUE` + dailyAll,
+	},
+	{
 		Kind: notifications.TypeBankFeedFailed, Route: "GET /finance/bankfeeds", List: "/finance/bankfeeds", Title: "Mutasi bank gagal diambil / Transactions could not be fetched from the bank",
 		Opens: []string{"finance.bank_feed.manage"}, Manages: []string{"finance.bank_feed.manage"},
 		Query: `WITH records AS (SELECT c.company_id,NULL::bigint AS owner,` + nobody + ` AS by,COALESCE(k.name,c.provider_id)::text AS what,(r.started_at` + jakarta + ` AS day
