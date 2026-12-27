@@ -264,6 +264,7 @@ func RecordsOfPaths() map[string]string { return maps.Clone(pathRecords) }
 // each with the reason.
 var otherPaths = map[string]string{
 	"/accounting/journals/{id}":                         "an entry carries its company on its lines and accounts; journals.Service checks them",
+	"/accounting/opening/parts/{part}":                  "a word; the rows are those of the opening of the active company",
 	"/files/{kind}":                                     "a word",
 	"/files/{kind}/{id}":                                "the table depends on the word before; attachments finds the record in the active company",
 	"/files/{kind}/{id}/{file}":                         "attachments takes only a file of the record before it",
@@ -400,6 +401,7 @@ var recordForms = []recordForm{
 	{"/finance/ap/credits", []string{"finance/credits"}, map[string]string{"invoice_id": ownerOfAPInvoice, "bank_account_id": ownedBy("bank_accounts")}},
 	{"/finance/ar/credits", []string{"finance/credits"}, map[string]string{"invoice_id": ownedBy("ar_invoices"), "bank_account_id": ownedBy("bank_accounts")}},
 	{"/finance/ap", []string{"ap"}, map[string]string{
+		"account_id":      ownedBy("accounts"),
 		"bank_account_id": ownedBy("bank_accounts"),
 		"ap_invoice_id":   ownerOfAPInvoice,
 		"grn_id":          ownedBy("grns"),
@@ -409,6 +411,7 @@ var recordForms = []recordForm{
 		"supplier_id":     ownedBy("suppliers"),
 	}},
 	{"/finance/ar", []string{"ar"}, map[string]string{
+		"account_id":      ownedBy("accounts"),
 		"bank_account_id": ownedBy("bank_accounts"),
 		"ar_invoice_id":   ownedBy("ar_invoices"),
 		"connection_id":   ownedBy("connector_connections"),

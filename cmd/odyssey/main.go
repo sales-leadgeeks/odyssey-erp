@@ -25,6 +25,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/journals"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
+	openings "github.com/odyssey-erp/odyssey-erp/internal/accounting/opening"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/periods"
 	rateshttp "github.com/odyssey-erp/odyssey-erp/internal/accounting/rates"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/revaluation"
@@ -915,6 +916,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		ShopOrders:             shopOrders,
 		MasterDataHandler:      masterdataHandler,
 		GettingStarted:         firstSteps,
+		OpeningPages:           openings.NewPages(logger, openings.NewService(dbpool, journalService, inventoryService), templates, rbacMiddleware),
 		ImportPages:            imports.NewPages(logger, imports.NewService(dbpool, hrEmployeeService, hrCompensationService, releaseProfile.Offers), templates, rbacMiddleware),
 		Pool:                   dbpool,
 		RBACMiddleware:         rbacMiddleware,

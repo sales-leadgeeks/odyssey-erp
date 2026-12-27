@@ -9,9 +9,10 @@
     {{$inv := .Data.Invoice}}
     <header class="page-header">
         <div class="page-header__content"><div class="flex items-center gap-3"><h1 class="page-title">{{$inv.Number}}</h1>{{ template "partials/ui/status_badge.html" $inv.Status }}</div><p class="page-subtitle">Supplier invoice, posting, and payment details</p></div>
-        <div class="page-header__actions"><a href="/finance/ap/invoices" class="btn btn--secondary">Back to Invoices</a>{{ if .Data.Matching }}<a href="/finance/ap/matching/{{$inv.ID}}" class="btn btn--secondary">Pencocokan / Matching</a>{{ end }}{{if eq $inv.Status "DRAFT"}}<form method="post" action="/finance/ap/invoices/{{$inv.ID}}/post" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button type="submit" class="btn btn--primary">Post Invoice</button></form><button type="button" class="btn btn--danger" data-dialog-open="void-modal">Void</button>{{else if eq $inv.Status "POSTED"}}<a href="/finance/ap/payments/new?ap_invoice_id={{$inv.ID}}" class="btn btn--primary">Record Payment</a><button type="button" class="btn btn--danger" data-dialog-open="void-modal">Void</button>{{end}}</div>
+        <div class="page-header__actions"><a href="/finance/ap/invoices" class="btn btn--secondary">Back to Invoices</a>{{ if .Data.Matching }}<a href="/finance/ap/matching/{{$inv.ID}}" class="btn btn--secondary">Pencocokan / Matching</a>{{ end }}{{if eq $inv.Status "DRAFT"}}<form method="post" action="/finance/ap/invoices/{{$inv.ID}}/post" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button type="submit" class="btn btn--primary">Post Invoice</button></form><button type="button" class="btn btn--danger" data-dialog-open="void-modal">Void</button>{{else if eq $inv.Status "POSTED"}}<a href="/finance/ap/payments/new?ap_invoice_id={{$inv.ID}}" class="btn btn--primary">Record Payment</a>{{if not $inv.OpeningID}}<button type="button" class="btn btn--danger" data-dialog-open="void-modal">Void</button>{{end}}{{end}}</div>
     </header>
     <div class="page-content">
+    {{if $inv.OpeningID}}<div class="alert alert-info" role="status"><span><span>Saldo awal: faktur {{$inv.SupplierDocumentNumber}} dari pembukuan lama tertanggal {{formatDate $inv.IssuedAt}}, dengan jumlah yang masih harus dibayar. Bukan pembelian di pembukuan ini; tanpa PPN dan pajak yang dipotong. / Opening balance: invoice {{$inv.SupplierDocumentNumber}} of the old books dated {{formatDate $inv.IssuedAt}}, with the amount that was still to be paid. It is no purchase in these books, and has neither VAT nor tax to withhold.</span></span></div>{{end}}
 
     <section class="card">
         <div class="card__body responsive-grid responsive-grid--wide">
@@ -54,7 +55,7 @@
         </div>
     </section>
 
-    {{if .Data.WithholdingTypes}}
+    {{if and .Data.WithholdingTypes (not $inv.OpeningID)}}
     <section class="card">
         <header class="card__header"><h2 class="card__title">Pajak yang dipotong dari pemasok / Tax withheld from the supplier</h2></header>
         <form method="post" action="/finance/ap/invoices/{{$inv.ID}}/withholding" class="card__body">
@@ -70,6 +71,17 @@
         </form>
     </section>
     {{end}}
+
+    {{ if .Data.NoteAccounts }}<section class="card"><h2 class="card__title">Nota debit / Debit note</h2><form method="post" action="/finance/ap/invoices/{{ $inv.ID }}/debit-note" class="card__body mt-4">
+            <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="once" value="{{ once }}">
+            <p class="text-muted text-sm mb-4">Faktur ini tidak punya baris, jadi notanya berupa jumlah. Tanpa PPN: nota pajak, bila perlu, milik program lama. / This invoice has no lines, so the note is an amount. It has no VAT: a tax note, if one is due, belongs to the old program.</p>
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="note_amount"><span>Jumlah / Amount</span> ({{ $inv.Currency }})</label><input class="form-input" id="note_amount" name="amount" inputmode="decimal" required></div>
+                <div class="form-group"><label class="form-label" for="note_account">Akun / Account</label><select class="form-select" id="note_account" name="account_id" required><option data-bilingual value="">Pilih / Choose</option>{{ range .Data.NoteAccounts }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}</select><span class="text-muted text-sm">Biasanya akun pendapatan; ini mengubah laba tahun ini. / Mostly income; it changes the result of this year.</span></div>
+                <div class="form-group"><label class="form-label" for="note_reason">Alasan / Reason</label><input class="form-input" id="note_reason" name="reason" maxlength="500" required></div>
+            </div>
+            <div><button type="submit" class="btn btn--secondary">Buat draf / Make a draft</button></div>
+        </form></section>{{ end }}
 
     <!-- Line Items -->
     {{if $inv.Lines}}

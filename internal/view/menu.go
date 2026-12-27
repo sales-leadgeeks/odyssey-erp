@@ -271,6 +271,7 @@ var menu = []MenuGroup{
 		{Path: "/finance/banking/till", Label: "Uang kartu dari kasir / Card money of the till", Opens: "finance.gl.edit finance.gl.view"},
 		{Path: "/accounting/banks/statements", Label: "Mutasi bank / Bank statements", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 		{Path: "/accounting/cash-flow", Label: "Arus kas / Cash flow", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
+		{Path: "/accounting/opening", Label: "Saldo awal / Opening balances", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 		{Path: "/accounting/account-mappings", Label: "Pemetaan akun / Account mappings", Opens: "finance.gl.edit finance.gl.view", Needs: "finance.gl.view"},
 		{Path: "/accounting/exchange-rates", Label: "Kurs / Exchange rates", Opens: "finance.fx.override finance.fx.view finance.gl.view"},
 		{Path: "/accounting/revaluations", Label: "Revaluasi valas / Currency revaluation", Opens: "finance.fx.revalue finance.fx.view finance.gl.view"},

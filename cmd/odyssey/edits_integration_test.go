@@ -21,6 +21,7 @@ import (
 
 // noticesItself are the routes that change a record without editPages, each with its reason.
 var noticesItself = map[string]string{
+	"/accounting/opening/parts/{part}":                "sends which change of the draft was on the page, and is refused after another one",
 	"/delivery/orders/{id}/edit":                      "compares when the draft was changed, in the same transaction",
 	"/masterdata/import/{id}":                         "sends what the preview said, and is refused when the file does something else by now",
 	"/access/roles/{id}":                              "sends which permissions were on the page, and changes only what was changed there",

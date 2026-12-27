@@ -25,11 +25,11 @@
             {{ if and $inv.DeliveryOrderID (or (eq (printf "%s" $inv.Status) "POSTED") (eq (printf "%s" $inv.Status) "PAID")) }}<a href="/delivery/orders/{{ $inv.DeliveryOrderID }}/returns/new" class="btn btn--primary">Create Return</a>{{ end }}
             {{ if eq (printf "%s" $inv.Status) "POSTED" }}
             <a href="/finance/ar/payments/new?invoice={{ $inv.ID }}" class="btn btn--secondary">Catat pembayaran / Record payment</a>
-            <form action="/finance/ar/invoices/{{ $inv.ID }}/email" method="post" class="inline-form">
+            {{ if not $inv.OpeningID }}<form action="/finance/ar/invoices/{{ $inv.ID }}/email" method="post" class="inline-form">
                 <input type="hidden" name="once" value="{{ once }}">
                 <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                 <button type="submit" class="btn btn--secondary">Kirim ke pelanggan / Email</button>
-            </form>
+            </form>{{ end }}
             {{ end }}
             {{ if eq (printf "%s" $inv.Status) "DRAFT" }}
             <form action="/finance/ar/invoices/{{ $inv.ID }}/post" method="post" class="inline-form">
@@ -42,7 +42,7 @@
                 <button type="submit" class="btn btn--danger">Batalkan draft / Discard</button>
             </form>
             {{ end }}
-            {{ if eq (printf "%s" $inv.Status) "POSTED" }}
+            {{ if and (eq (printf "%s" $inv.Status) "POSTED") (not $inv.OpeningID) }}
             <form action="/finance/ar/invoices/{{ $inv.ID }}/void" method="post" class="inline-form" data-confirm="Jurnal faktur akan dibalik. Lanjutkan?">
                 <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}">
                 <input type="text" name="reason" class="form-input" aria-label="Alasan pembatalan" placeholder="Alasan pembatalan" required maxlength="500">
@@ -55,6 +55,7 @@
     </header>
 
     <div class="page-content">
+        {{ if $inv.OpeningID }}<div class="alert alert-info" role="status"><span><span>Saldo awal: faktur dari pembukuan lama tertanggal {{ formatDate $inv.IssuedOn }}, dengan jumlah yang masih terbuka. Bukan penjualan di pembukuan ini dan tanpa PPN; fakturnya dicetak di program lama. / Opening balance: an invoice of the old books dated {{ formatDate $inv.IssuedOn }}, with the amount that was still open. It is no sale in these books and has no VAT; the old program prints the invoice.</span></span></div>{{ end }}
         <section class="card">
             <div class="card__header"><h2 class="text-lg font-semibold">Invoice Details</h2></div>
             <div class="card__body p-6">
@@ -79,7 +80,17 @@
             </div>
         </section>
 
-        <section class="card mt-6">
+        {{ if .Data.NoteAccounts }}<section class="card mt-6"><h2 class="card__title">Nota kredit / Credit note</h2><form method="post" action="/finance/ar/invoices/{{ $inv.ID }}/credit-note" class="card__body mt-4">
+            <input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><input type="hidden" name="once" value="{{ once }}">
+            <p class="text-muted text-sm mb-4">Faktur ini tidak punya baris, jadi notanya berupa jumlah. Tanpa PPN: nota pajak, bila perlu, dibuat di program lama. / This invoice has no lines, so the note is an amount. It has no VAT: a tax note, if one is due, belongs to the old program.</p>
+            <div class="form-grid">
+                <div class="form-group"><label class="form-label" for="note_amount"><span>Jumlah / Amount</span> ({{ $inv.Currency }})</label><input class="form-input" id="note_amount" name="amount" inputmode="decimal" required></div>
+                <div class="form-group"><label class="form-label" for="note_account">Akun / Account</label><select class="form-select" id="note_account" name="account_id" required><option data-bilingual value="">Pilih / Choose</option>{{ range .Data.NoteAccounts }}<option value="{{ .ID }}">{{ .Code }} {{ .Name }}</option>{{ end }}</select><span class="text-muted text-sm">Biasanya akun beban; ini mengubah laba tahun ini. / Mostly an expense; it changes the result of this year.</span></div>
+                <div class="form-group"><label class="form-label" for="note_reason">Alasan / Reason</label><input class="form-input" id="note_reason" name="reason" maxlength="500" required></div>
+            </div>
+            <div><button type="submit" class="btn btn--secondary">Buat draf / Make a draft</button></div>
+        </form></section>{{ end }}
+        {{ if not $inv.OpeningID }}<section class="card mt-6">
             <div class="card__header"><h2 class="text-lg font-semibold">Items</h2></div>
             <div class="table-wrap">
                 <table class="table" aria-label="Invoice lines">
@@ -123,7 +134,7 @@
                     </tfoot>
                 </table>
             </div>
-        </section>
+        </section>{{ end }}
 
         {{ with .Data.Online }}
         <section class="card mt-6" aria-labelledby="online-title">

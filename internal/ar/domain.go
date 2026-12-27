@@ -24,6 +24,8 @@ type ARInvoice struct {
 	CustomerID      int64
 	SOID            int64
 	DeliveryOrderID int64
+	OpeningID       int64      // of the opening balances that brought it, 0 for an invoice of these books
+	IssuedOn        *time.Time // the date on it, if that is not when it was posted
 	Currency        string
 	OriginalAmount  accountingmoney.Money
 	BaseCurrency    string
@@ -242,6 +244,8 @@ type ARCreditNote struct {
 	CustomerID            int64
 	ARInvoiceID           int64
 	ReturnDeliveryOrderID int64
+	AccountID             int64  // that somebody has chosen for a note on an invoice from the opening balances, 0 for others
+	AccountName           string // with its code
 	Currency              string
 	Reason                string
 	Subtotal              float64

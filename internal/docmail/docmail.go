@@ -63,7 +63,7 @@ var sources = map[jobs.DocumentKind]source{
 			i.created_at::date, i.due_at::date,
 			ROUND(i.subtotal,2)::text, ROUND(i.tax_amount,2)::text, ROUND(i.total,2)::text, ROUND(b.balance,2)::text, ''
 			FROM ar_invoices i JOIN v_ar_invoice_balance b ON b.id=i.id JOIN customers c ON c.id=i.customer_id JOIN companies co ON co.id=c.company_id
-			WHERE i.id=$1 AND c.company_id=$2`,
+			WHERE i.id=$1 AND c.company_id=$2 AND i.opening_id IS NULL`,
 		lines: `SELECT COALESCE(NULLIF(TRIM(l.description),''), p.name, 'Product #'||l.product_id), TRIM_SCALE(l.quantity)::text, ROUND(l.unit_price,2)::text, ROUND(l.tax_amount,2)::text, ROUND(l.total,2)::text
 			FROM ar_invoice_lines l LEFT JOIN products p ON p.id=l.product_id WHERE l.ar_invoice_id=$1 ORDER BY l.id`,
 	},

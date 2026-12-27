@@ -75,7 +75,7 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 	if err != nil {
 		return err
 	}
-	evt := procurement.DebitNotePostedEvent{ID: note.ID, Number: note.Number, SupplierID: note.SupplierID, APInvoiceID: invoice.ID, BaseAmount: value, BaseTax: taxValue, PostedAt: time.Now(), PostedBy: input.PostedBy}
+	evt := procurement.DebitNotePostedEvent{ID: note.ID, Number: note.Number, SupplierID: note.SupplierID, APInvoiceID: invoice.ID, BaseAmount: value, BaseTax: taxValue, AccountID: note.AccountID, PostedAt: time.Now(), PostedBy: input.PostedBy}
 	if invoice.GRNID != nil {
 		evt.GRNID = *invoice.GRNID
 	}
@@ -96,7 +96,7 @@ func (s *Service) PostAPDebitNote(ctx context.Context, input PostAPDebitNoteInpu
 	}); err != nil {
 		return err
 	}
-	if s.tax != nil {
+	if s.tax != nil && note.AccountID == 0 { // the tax of an invoice from the old books is corrected there
 		taxLater(ctx, "debit note", note.ID, s.tax.RecordAPDebitNote(ctx, input.CompanyID, note.ID, input.PostedBy))
 	}
 	return nil

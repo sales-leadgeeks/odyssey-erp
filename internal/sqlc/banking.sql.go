@@ -10,7 +10,7 @@ import (
 )
 
 const getBankAccount = `-- name: GetBankAccount :one
-SELECT id, company_id, name, account_number, currency, gl_account_id, initial_balance, is_active, created_at, updated_at FROM bank_accounts WHERE id = $1 AND company_id = $2
+SELECT id, company_id, name, account_number, currency, gl_account_id, initial_balance, is_active, created_at, updated_at, initial_on FROM bank_accounts WHERE id = $1 AND company_id = $2
 `
 
 type GetBankAccountParams struct {
@@ -32,12 +32,13 @@ func (q *Queries) GetBankAccount(ctx context.Context, arg GetBankAccountParams) 
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.InitialOn,
 	)
 	return i, err
 }
 
 const listBankAccounts = `-- name: ListBankAccounts :many
-SELECT id, company_id, name, account_number, currency, gl_account_id, initial_balance, is_active, created_at, updated_at FROM bank_accounts 
+SELECT id, company_id, name, account_number, currency, gl_account_id, initial_balance, is_active, created_at, updated_at, initial_on FROM bank_accounts 
 WHERE company_id = $1 
 ORDER BY name
 `
@@ -62,6 +63,7 @@ func (q *Queries) ListBankAccounts(ctx context.Context, companyID int64) ([]Bank
 			&i.IsActive,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.InitialOn,
 		); err != nil {
 			return nil, err
 		}
