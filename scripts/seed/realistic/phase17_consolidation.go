@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/variance"
 	"github.com/odyssey-erp/odyssey-erp/scripts/seed/sample"
 )
 
@@ -15,7 +16,8 @@ import (
 // rules & calculation runs, MoM variance analysis rules & snapshots, executive board pack templates & packs,
 // and monthly period close runs for March through August 2026.
 func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
-	return ExecInTx(ctx, sctx.Pool, "Phase 17: Consolidation & Financial Close", func(tx pgx.Tx) error {
+	var varSnapshotIDs []int64
+	if err := ExecInTx(ctx, sctx.Pool, "Phase 17: Consolidation & Financial Close", func(tx pgx.Tx) error {
 		adminID := sctx.UserIDs["budi.santoso@nusantarateknik.co.id"]
 		if adminID == 0 {
 			return fmt.Errorf("admin user budi.santoso@nusantarateknik.co.id not found")
@@ -421,7 +423,7 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 			},
 		}
 
-		varSnapshotIDs := make([]int64, 0)
+		varSnapshotIDs = varSnapshotIDs[:0]
 
 		for _, vr := range varRules {
 			var vruleID int64
@@ -450,7 +452,6 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 
 			// Generate variance snapshot
 			var snapID int64
-			payload := `{"analysis": "MoM variance within target tolerance (+4.2% top-line growth)", "revenue_delta": 42500000, "margin_pct": 38.4}`
 			tGen := time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC)
 
 			err = tx.QueryRow(ctx, `
@@ -463,9 +464,9 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 					INSERT INTO variance_snapshots (
 						rule_id, period_id, status, generated_at, generated_by, payload, created_at, updated_at
 					)
-					VALUES ($1, $2, 'READY'::variance_snapshot_status, $3, $4, $5::jsonb, NOW(), NOW())
+					VALUES ($1, $2, 'PENDING'::variance_snapshot_status, $3, $4, '[]'::jsonb, NOW(), NOW())
 					RETURNING id`,
-					vruleID, vr.baseAPID, tGen, accountantID, payload,
+					vruleID, vr.baseAPID, tGen, accountantID,
 				).Scan(&snapID)
 			}
 			if err != nil {
@@ -634,5 +635,15 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 		}
 
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	// Calculated from the journals of the demonstration, as the worker does it.
+	service := variance.NewService(variance.NewRepository(sctx.Pool))
+	for _, id := range varSnapshotIDs {
+		if err := service.ProcessSnapshot(ctx, 0, id); err != nil {
+			return fmt.Errorf("calculate variance snapshot %d: %w", id, err)
+		}
+	}
+	return nil
 }
