@@ -52,6 +52,7 @@
             <ul>{{ range .Data.Returns }}<li><a href="/procurement/returns/{{ .ID }}">{{ .Number }}</a> · <span>{{ .Status }}</span> · <span>{{ .Reason }}</span></li>{{ end }}</ul>
         </section>
         {{ end }}
+        {{ template "partials/documents/files.html" . }}
     </div>
 </div>
 {{ end }}

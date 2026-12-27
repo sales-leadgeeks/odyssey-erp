@@ -252,6 +252,11 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 				return err
 			}
 		}
+		if req.record != nil {
+			if err := s.attach(ctx, tx.db.(pgx.Tx), *req.record, version, req.FileName, req.ActorID); err != nil {
+				return err
+			}
+		}
 		if s.ReadsTexts() && version.BlobID != nil {
 			if reading, err = tx.queries.CreateDocumentOCRJob(ctx, sqlc.CreateDocumentOCRJobParams{CompanyID: req.CompanyID, VersionID: version.ID, ActorID: req.ActorID}); err != nil {
 				return err
@@ -447,16 +452,6 @@ func (s *Service) AddACL(ctx context.Context, req CreateACLRequest) (DocumentACL
 		return s.recordTx(ctx, tx.db.(pgx.Tx), req.GrantedBy, "documents.access_added", req.CompanyID, *req.DocumentID, map[string]any{"principal_type": req.PrincipalType, "principal_id": *req.PrincipalID, "permission": req.Permission, "effect": req.Effect, "expires_at": req.ExpiresAt, "replaced": replaced})
 	})
 	return added, err
-}
-
-// AddLink adds a cross-module reference.
-func (s *Service) AddLink(ctx context.Context, req CreateLinkRequest) (DocumentLink, error) {
-	return s.repo.InsertLink(ctx, req)
-}
-
-// RemoveLink removes a cross-module reference.
-func (s *Service) RemoveLink(ctx context.Context, companyID, id int64) error {
-	return s.repo.DeleteLink(ctx, companyID, id)
 }
 
 // DefaultReviewStepName names the review steps that a submission creates.
@@ -708,18 +703,6 @@ type CreateACLRequest struct {
 	Effect           string
 	GrantedBy        int64
 	ExpiresAt        *time.Time
-}
-
-// CreateLinkRequest defines the payload for creating a document link.
-type CreateLinkRequest struct {
-	CompanyID         int64
-	DocumentVersionID int64
-	TargetModule      string
-	TargetID          int64
-	TargetCompanyID   int64
-	LinkType          string
-	Description       string
-	CreatedBy         int64
 }
 
 // ReviewDecisionRequest defines the payload for a review decision.

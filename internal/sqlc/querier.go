@@ -314,7 +314,6 @@ type Querier interface {
 	CustomerCreditTerms(ctx context.Context, arg CustomerCreditTermsParams) (CustomerCreditTermsRow, error)
 	DeleteAccountingPeriod(ctx context.Context, arg DeleteAccountingPeriodParams) error
 	DeleteDocument(ctx context.Context, arg DeleteDocumentParams) (int64, error)
-	DeleteDocumentLink(ctx context.Context, arg DeleteDocumentLinkParams) (int64, error)
 	// The month of the ledger goes with the last company that kept it, if nothing was booked in it.
 	DeleteLedgerMonth(ctx context.Context, id int64) error
 	DeleteLines(ctx context.Context, deliveryOrderID int64) error
@@ -658,10 +657,6 @@ type Querier interface {
 	// =============================================================================
 	InsertDocumentAccessEvent(ctx context.Context, arg InsertDocumentAccessEventParams) error
 	InsertDocumentCategory(ctx context.Context, arg InsertDocumentCategoryParams) (DocumentCategory, error)
-	// =============================================================================
-	// DOCUMENT LINKS
-	// =============================================================================
-	InsertDocumentLink(ctx context.Context, arg InsertDocumentLinkParams) (int64, error)
 	InsertDocumentReviewStep(ctx context.Context, arg InsertDocumentReviewStepParams) error
 	InsertDocumentSignature(ctx context.Context, arg InsertDocumentSignatureParams) (DocumentSignature, error)
 	// =============================================================================

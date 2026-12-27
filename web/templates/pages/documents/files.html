@@ -1,0 +1,14 @@
+{{ define "pages/documents/files.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Data.Kind }}</h1>
+            <p class="page-subtitle" data-verbatim>{{ .Data.Number }}</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="{{ .Data.List }}">Kembali ke daftar / Back to the list</a></div>
+    </header>
+    <div class="page-content">{{ template "partials/documents/files.html" . }}</div>
+</div>
+{{ end }}

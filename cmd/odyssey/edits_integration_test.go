@@ -27,6 +27,7 @@ var noticesItself = map[string]string{
 	"/hr/employees/{id}/update":                     "has no page any more; it changes the fields that it is sent",
 	"/projects/hours/{sheetID}":                     "only the person whose hours they are changes them",
 	"/finance/ap/matching/{id}":                     "an invoice is matched once",
+	"/files/{kind}/{id}":                            "adds a file and changes none that is there",
 	"/inventory/lots/movements/{id}":                "adds the numbers of a movement, and refuses too many",
 	"/reports/saved/{id}":                           "makes a new version of the one that was on the page, and is refused when there is a later one",
 	"/reports/schedules/{id}":                       "sends which change of the timetable was on the page, and is refused after another one",

@@ -213,7 +213,7 @@ func (s *Service) CreateWithFile(ctx context.Context, req CreateDocumentRequest,
 	if err != nil {
 		return Document{}, err
 	}
-	_, err = s.UploadAndCreateVersion(ctx, file, size, mimeType, CreateVersionRequest{CompanyID: req.CompanyID, DocumentID: doc.ID, Description: summary, ActorID: req.ActorID, FileName: name})
+	_, err = s.UploadAndCreateVersion(ctx, file, size, mimeType, CreateVersionRequest{CompanyID: req.CompanyID, DocumentID: doc.ID, Description: summary, ActorID: req.ActorID, FileName: name, record: req.record})
 	if err != nil {
 		if _, cleanup := s.repo.pool.Exec(context.WithoutCancel(ctx), `DELETE FROM documents d WHERE id=$1 AND company_id=$2 AND NOT EXISTS (SELECT 1 FROM document_versions v WHERE v.document_id=d.id)`, doc.ID, doc.CompanyID); cleanup != nil {
 			return Document{}, errors.Join(err, cleanup)

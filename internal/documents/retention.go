@@ -279,28 +279,11 @@ func (s *Service) dispose(ctx context.Context, companyID, request int64) error {
 			_, err := tx.Exec(ctx, `UPDATE disposition_requests SET status='WITHDRAWN',decision_note=CONCAT_WS(' · ',decision_note,'Versinya berlaku lagi / The version is in force again') WHERE id=$1`, request)
 			return err
 		}
-		found := false
-		if !gone && !others && key != "" {
-			if s.storage == nil {
-				return errors.New("documents: document storage is not configured")
-			}
-			var missing storage.ErrNotFound
-			if err := s.storage.Delete(ctx, key); err == nil {
-				found = true
-			} else if !errors.As(err, &missing) {
-				return err
-			}
+		if gone || others {
+			key = ""
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM doc_search_indices WHERE document_version_id=$1`, versionID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE doc_ocr_jobs SET extracted_text=NULL WHERE document_version_id=$1 AND extracted_text IS NOT NULL`, versionID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM document_comments WHERE document_version_id=$1 AND company_id=$2`, versionID, companyID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE document_versions SET status='ARCHIVED',disposed_at=NOW(),disposed_by=$2,disposition_request_id=$3 WHERE id=$1 AND disposed_at IS NULL`, versionID, actor, request); err != nil {
+		found, err := s.erase(ctx, tx, companyID, versionID, actor, &request, key)
+		if err != nil {
 			return err
 		}
 		by := actor
@@ -316,6 +299,37 @@ func (s *Service) dispose(ctx context.Context, companyID, request int64) error {
 		}
 		return s.recordTx(ctx, tx, actor, "documents.disposed", companyID, documentID, map[string]any{"version_id": versionID, "request_id": request, "sha256": checksum})
 	})
+}
+
+// erase removes the file of a version, unless key is empty, and everything that repeats what it said. The row of the
+// version stays. found says whether the storage had the file.
+func (s *Service) erase(ctx context.Context, tx pgx.Tx, companyID, versionID, actor int64, request *int64, key string) (found bool, err error) {
+	// The rows first: what refuses to go keeps the file.
+	if _, err := tx.Exec(ctx, `DELETE FROM doc_search_indices WHERE document_version_id=$1`, versionID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE doc_ocr_jobs SET extracted_text=NULL WHERE document_version_id=$1 AND extracted_text IS NOT NULL`, versionID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM document_comments WHERE document_version_id=$1 AND company_id=$2`, versionID, companyID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE document_versions SET status='ARCHIVED',disposed_at=NOW(),disposed_by=$2,disposition_request_id=$3 WHERE id=$1 AND disposed_at IS NULL`, versionID, actor, request); err != nil {
+		return false, err
+	}
+	if key == "" {
+		return false, nil
+	}
+	if s.storage == nil {
+		return false, errors.New("documents: document storage is not configured")
+	}
+	var missing storage.ErrNotFound
+	if err := s.storage.Delete(ctx, key); err != nil && !errors.As(err, &missing) {
+		return false, err
+	} else if err == nil {
+		found = true
+	}
+	return found, nil
 }
 
 const keptSince = "Sejak disetujui, kebijakan lain masih menyimpannya; putuskan lagi / Another policy keeps it since the approval; decide again"
@@ -634,7 +648,7 @@ func (s *Service) Governance(ctx context.Context, companyID, viewerID int64, pag
 	}
 	const disposals = ` q.id,d.id,d.document_number,d.title,v.version_number,q.reason,CASE WHEN q.policy_id IS NULL THEN COALESCE(NULLIF(u.name,''),u.email) ELSE '' END,q.status,q.created_at,q.status='PENDING' AND document_version_held(v.id),q.policy_id IS NULL AND q.requested_by=$2,
 			COALESCE(NULLIF(b.name,''),b.email,''),COALESCE(q.decision_note,''),COALESCE(q.error_message,''),q.decided_at,CASE WHEN q.status='EXECUTED' THEN q.executed_at END,(SELECT x.until FROM (SELECT ` + keptUntil + ` AS until) x WHERE x.until>NOW() AND v.disposed_at IS NULL),CASE WHEN v.disposed_at IS NULL THEN ` + waitsFor + ` ELSE '' END,
-			CONCAT_WS(', ',(SELECT 'Klaim biaya / Expense claim '||STRING_AGG(e.id::text,', ') FROM hr_expense_claims e WHERE e.document_id=d.id HAVING COUNT(*)>0),(SELECT STRING_AGG(l.target_module||' '||l.target_id,', ') FROM document_links l WHERE l.document_version_id=v.id)),COALESCE((q.execution_evidence->>'file_missing')::boolean,FALSE)
+			CONCAT_WS(', ',(SELECT 'Klaim biaya / Expense claim '||STRING_AGG(e.id::text,', ') FROM hr_expense_claims e WHERE e.document_id=d.id HAVING COUNT(*)>0),(SELECT 'Lampiran catatan bisnis / Attached to a business record' WHERE EXISTS (SELECT 1 FROM document_links l WHERE l.document_version_id=v.id AND l.removed_at IS NULL))),COALESCE((q.execution_evidence->>'file_missing')::boolean,FALSE)
 		FROM disposition_requests q JOIN document_versions v ON v.id=q.document_version_id JOIN documents d ON d.id=v.document_id JOIN users u ON u.id=q.requested_by LEFT JOIN users b ON b.id=q.decided_by WHERE q.company_id=$1 AND `
 	read := func(rows pgx.Rows, err error) ([]Disposal, error) {
 		if err != nil {
