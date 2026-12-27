@@ -90,7 +90,7 @@
             {{ if $may }}</form>{{ end }}
             {{ if .Orders }}<div class="table-wrap mt-6"><table class="table" aria-label="Pesanan yang gagal di toko / Orders that fail at the shop">
                 <thead><tr><th scope="col">Pesanan yang gagal di toko / Orders that fail at the shop</th><th scope="col">Kata toko / The shop says</th><th scope="col">Dicoba lagi / Tried again</th></tr></thead>
-                <tbody>{{ range .Orders }}<tr><td>{{ if $.Data.SeesOrders }}<a class="link" href="/sales/shop-orders?q={{ .Name }}" data-verbatim>{{ .Name }}</a>{{ else }}<span data-verbatim>{{ .Name }}</span>{{ end }}</td><td data-verbatim>{{ .Trouble }}</td><td>{{ formatDateTime .NextAttemptAt.Time }}</td></tr>{{ end }}</tbody>
+                <tbody>{{ range .Orders }}<tr><td>{{ if $.Data.SeesOrders }}<a class="link" href="/sales/shop-orders?q={{ .Name }}" data-verbatim>{{ .Name }}</a>{{ else }}<span data-verbatim>{{ .Name }}</span>{{ end }}</td><td>{{ range .Troubles }}<div>{{ . }}</div>{{ end }}</td><td>{{ formatDateTime .NextAttemptAt.Time }}</td></tr>{{ end }}</tbody>
             </table></div>{{ end }}
             {{ if .Stock }}<div class="table-wrap mt-6"><table class="table" aria-label="Stok yang ditolak toko / Stock that the shop refuses">
                 <thead><tr><th scope="col">Stok yang ditolak toko / Stock that the shop refuses</th><th scope="col">Kata toko / The shop says</th><th scope="col">Dicoba lagi / Tried again</th></tr></thead>

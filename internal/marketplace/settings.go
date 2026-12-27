@@ -41,8 +41,14 @@ type SettingsView struct {
 	Trouble                                                  string
 	Waiting, Problems                                        int64
 	Stock                                                    []sqlc.ShopStockTroublesRow
-	Orders                                                   []sqlc.ShopOrderTroublesRow // that the shop fails or refuses
+	Orders                                                   []FailingOrder
 	Today                                                    string
+}
+
+// FailingOrder is an order about which the shop fails or refuses something.
+type FailingOrder struct {
+	sqlc.ShopOrderTroublesRow
+	Troubles []string
 }
 
 func orNil(t pgtype.Timestamptz) *time.Time {
@@ -88,8 +94,12 @@ func (s *Settings) Show(ctx context.Context, companyID, connectionID int64, type
 	if view.Stock, err = s.queries.ShopStockTroubles(ctx, sqlc.ShopStockTroublesParams{ConnectionID: connectionID, CompanyID: companyID}); err != nil {
 		return nil, fmt.Errorf("marketplace: read stock: %w", err)
 	}
-	if view.Orders, err = s.queries.ShopOrderTroubles(ctx, sqlc.ShopOrderTroublesParams{ConnectionID: connectionID, CompanyID: companyID}); err != nil {
+	failing, err := s.queries.ShopOrderTroubles(ctx, sqlc.ShopOrderTroublesParams{ConnectionID: connectionID, CompanyID: companyID})
+	if err != nil {
 		return nil, fmt.Errorf("marketplace: read orders: %w", err)
+	}
+	for _, order := range failing {
+		view.Orders = append(view.Orders, FailingOrder{order, sentences(order.Trouble)})
 	}
 	return view, nil
 }

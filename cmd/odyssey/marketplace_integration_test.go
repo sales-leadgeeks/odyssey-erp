@@ -749,6 +749,7 @@ func TestAShopThatDoesNotAnswer(t *testing.T) {
 	m.ship(sale, m.kaos, 1, "", "confirm", "ship")
 	m.work()
 	require.Contains(t, m.problem(2), "the shop does not wait for 1 × Kaos")
+	require.Regexp(t, `<td><div>[^<]*the shop does not wait for 1 × Kaos`, m.see(m.boss, m.page), "in the language of the page")
 	require.Contains(t, m.press(m.seller, 2, "shipped"), "Noted")
 	m.work()
 	require.Equal(t, "IMPORTED made", m.state(2))
