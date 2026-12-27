@@ -407,8 +407,9 @@ type sum struct {
 func (p *Pages) detail(w http.ResponseWriter, r *http.Request) {
 	l, q := lookOf(r), r.URL.Query()
 	f, err := p.read(r, l.Scenario)
-	if err == nil && f.Run == nil {
-		err = ErrNotFound
+	if err == nil && f.Run == nil { // nothing has been calculated yet: there it can be
+		http.Redirect(w, r, Path, http.StatusSeeOther)
+		return
 	}
 	if err != nil {
 		p.failed(w, r, err)
