@@ -141,7 +141,8 @@ func TestARecordConcernsTheCompanyOfItsDocument(t *testing.T) {
 		require.NoError(t, err)
 		backfill, _, found := strings.Cut(string(migration), "CREATE INDEX")
 		require.True(t, found)
-		_, err = f.pool.Exec(t.Context(), backfill)
+		// It reads a table that 000258 has removed since.
+		_, err = f.pool.Exec(t.Context(), `CREATE TEMP TABLE supplier_audits(id BIGINT, company_id BIGINT) ON COMMIT DROP;`+backfill)
 		require.NoError(t, err)
 		for entity, id := range records {
 			want := concerns(there)

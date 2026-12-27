@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -169,4 +170,152 @@ func TestQualityDatesAreKept(t *testing.T) {
 	supplier := f.id(`INSERT INTO suppliers(code,name,company_id) VALUES($1,'x',$2) RETURNING id`, "Q"+f.suffix, f.company)
 	f.tell("/qms/supplier-quality", url.Values{"supplier_id": {fmt.Sprint(supplier)}, "status": {"APPROVED"}, "risk_level": {"LOW"}, "quality_rating": {"90"}, "approved_date": {"2026-01-02"}, "expiry_date": {"2027-01-02"}}, "created")
 	require.Equal(t, "2026-01-02 2027-01-02", f.text(`SELECT approved_date::text||' '||expiry_date::text FROM supplier_quality WHERE company_id=$1`, f.company))
+}
+
+// TestASupplierIsAudited: an audit of a supplier is an audit like the others, with whom it is about and a score.
+func TestASupplierIsAudited(t *testing.T) {
+	f := newQualitySuite(t)
+	supplier := func(name string, company int64) int64 {
+		return f.id(`INSERT INTO suppliers(code,name,company_id) VALUES($1,$2,$3) RETURNING id`, name[:1]+f.suffix, name, company)
+	}
+	other := f.id(`SELECT company_id FROM rbac_user_role_assignments WHERE user_id=(SELECT id FROM users WHERE email=$1)`, f.email("stranger"))
+	ours, second, theirs := supplier("Kawat / Jaya", f.company), supplier("Baut", f.company), supplier("Asing", other)
+	html := f.page(f.c, "/qms/audits/new?type=SUPPLIER")
+	require.Contains(t, html, `value="SUPPLIER" data-bilingual selected`)
+	require.Contains(t, html, "Kawat / Jaya")
+	require.NotContains(t, html, "Asing")
+	require.Equal(t, http.StatusForbidden, f.viewer.do(http.MethodGet, "/qms/audits/new", nil, nil).Code)
+	require.NotContains(t, f.page(f.viewer, "/qms/audits"), "/qms/audits/new")
+
+	form := func(kind string, id int64) url.Values {
+		return url.Values{"title": {"Audit tahunan"}, "audit_type": {kind}, "supplier_id": {fmt.Sprint(id)}, "standard": {"ISO9001"}, "planned_start": {"2026-02-10"}}
+	}
+	require.Equal(t, http.StatusForbidden, f.viewer.do(http.MethodPost, "/qms/audits", form("SUPPLIER", ours), nil).Code)
+	code, said := f.c.tell("/qms/audits", form("SUPPLIER", 0))
+	require.Equal(t, http.StatusBadRequest, code)
+	require.Contains(t, said, "names the supplier")
+	require.Contains(t, said, `value="Audit tahunan"`, "what was typed stays")
+	f.tell("/qms/audits", form("INTERNAL", ours), "others do not")
+	require.GreaterOrEqual(t, f.c.do(http.MethodPost, "/qms/audits", form("SUPPLIER", theirs), nil).Code, 400)
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM audits WHERE company_id=$1`, f.company))
+	f.tell("/qms/audits", form("SUPPLIER", ours), "created")
+	f.tell("/qms/audits", form("SUPPLIER", second), "created")
+	id := f.id(`SELECT id FROM audits WHERE company_id=$1 AND supplier_id=$2`, f.company, ours)
+	at := fmt.Sprintf("/qms/audits/%d", id)
+	require.Contains(t, f.page(f.viewer, at), "Kawat / Jaya")
+
+	// The lists show what was asked for, and everything when nothing was.
+	list := func(query string, want bool) {
+		t.Helper()
+		if html := f.page(f.c, "/qms/audits?"+query); want {
+			require.Contains(t, html, at+`"`)
+		} else {
+			require.NotContains(t, html, at+`"`)
+		}
+	}
+	list("", true)
+	list("status=&type=&supplier_id=", true)
+	list(fmt.Sprintf("type=SUPPLIER&status=PLANNED&supplier_id=%d", ours), true)
+	list(fmt.Sprintf("supplier_id=%d", second), false)
+	list("type=INTERNAL", false)
+	list("status=CLOSED", false)
+
+	step := func(status, score string) url.Values {
+		return url.Values{"status": {status}, "score": {score}, "report_number": {"LAP-7"}}
+	}
+	f.tell(at+"/status", step("IN_PROGRESS", "50"), "Saved")
+	f.tell(at+"/status", step("COMPLETED", ""), "Saved")
+	require.Equal(t, "", f.text(`SELECT COALESCE(score::text,'')||COALESCE(report_number,'') FROM audits WHERE id=$1`, id), "a report counts when it is made")
+	require.Contains(t, f.page(f.c, at), `name="score"`)
+	for _, wrong := range []string{"101", "-1", "82.555", "delapan"} {
+		_, said := f.c.tell(at+"/status", step("REPORTED", wrong))
+		require.NotContains(t, said, "Saved", wrong)
+	}
+	f.tell(at+"/status", step("REPORTED", "82.5"), "Saved")
+	require.Equal(t, "REPORTED 82.50 LAP-7", f.text(`SELECT CONCAT_WS(' ',status,score,report_number) FROM audits WHERE id=$1`, id))
+	require.Contains(t, f.page(f.viewer, at), "82.5")
+	require.Contains(t, f.page(f.viewer, "/qms/audits"), "82.5")
+}
+
+// TestAnObjectiveIsMeasured: who manages objectives writes them, their owner measures as well, and what was measured last says
+// whether the target is met.
+func TestAnObjectiveIsMeasured(t *testing.T) {
+	f := newQualitySuite(t)
+	owner := f.user("owner", f.company, "qms.audit.view")
+	measures := f.signIn("owner")
+	form := url.Values{"name": {"Cacat / komponen"}, "kind": {"DPPM"}, "good": {"below"}, "target": {"200"}, "unit": {"PPM"}, "frequency": {"MONTHLY"}, "status": {"ACTIVE"}, "owner_id": {fmt.Sprint(owner)}, "starts_on": {"2026-01-01"}}
+	with := func(field, value string) url.Values {
+		changed := url.Values{}
+		for name, values := range form {
+			changed[name] = values
+		}
+		changed.Set(field, value)
+		return changed
+	}
+	require.Contains(t, f.page(f.c, "/qms/objectives"), "/qms/objectives/new")
+	require.NotContains(t, f.page(f.viewer, "/qms/objectives"), "/qms/objectives/new")
+	for _, path := range []string{"/qms/objectives", "/qms/objectives/1/edit"} {
+		require.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, f.viewer.do(http.MethodPost, path, form, nil).Code, path)
+	}
+	outsider := f.id(`SELECT id FROM users WHERE email=$1`, f.email("stranger"))
+	for _, wrong := range []struct{ field, value, says string }{{"name", "", "a name"}, {"target", "banyak", "number"}, {"target", "1.1234567", "six after"}, {"kind", "X", "Choose the kind"}, {"ends_on", "2025-12-31", "does not end before"},
+		{"starts_on", "2026-02-31", "Enter a proper date"}, {"owner_id", fmt.Sprint(outsider), "does not work in this company"}} {
+		code, said := f.c.tell("/qms/objectives", with(wrong.field, wrong.value))
+		require.Equal(t, http.StatusBadRequest, code, wrong)
+		require.Contains(t, said, wrong.says)
+		require.Contains(t, said, `value="PPM"`, "what was typed stays")
+	}
+	require.Zero(t, f.id(`SELECT COUNT(*) FROM quality_objectives WHERE company_id=$1`, f.company))
+
+	// The button pressed twice.
+	twice, codes := with("once", "4f1c1c1e-5f43-4a5c-8f0a-1f4f0b1f2a10"), make(chan int, 2)
+	for range 2 {
+		go func() { codes <- f.c.do(http.MethodPost, "/qms/objectives", twice, nil).Code }()
+	}
+	require.Subset(t, []int{http.StatusSeeOther, http.StatusBadRequest, http.StatusConflict}, []int{<-codes, <-codes})
+	require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM quality_objectives WHERE company_id=$1`, f.company))
+	id := f.id(`SELECT id FROM quality_objectives WHERE company_id=$1`, f.company)
+	at := fmt.Sprintf("/qms/objectives/%d", id)
+	for _, c := range []struct{ method, path string }{{http.MethodGet, at}, {http.MethodGet, at + "/edit"}, {http.MethodPost, at + "/edit"}, {http.MethodPost, at + "/measurements"}} {
+		require.Equal(t, http.StatusNotFound, f.stranger.do(c.method, c.path, form, nil).Code, c.path)
+	}
+	require.NotContains(t, f.page(f.stranger, "/qms/objectives"), "komponen")
+	require.Contains(t, f.page(f.c, at), "Not measured yet")
+
+	// The owner records, and somebody who only looks does not.
+	measured := func(value, day string) url.Values {
+		return url.Values{"value": {value}, "measured_on": {day}, "notes": {"Hitung"}}
+	}
+	require.Contains(t, f.page(measures, at), at+"/measurements")
+	require.NotContains(t, f.page(f.viewer, at), at+"/measurements")
+	require.Equal(t, http.StatusForbidden, f.viewer.do(http.MethodPost, at+"/measurements", measured("150", "2026-03-31"), nil).Code)
+	for _, wrong := range [][3]string{{"150", "2999-01-01", "today at the latest"}, {"150", "2025-12-31", "before this objective starts"}, {"seratus", "2026-03-31", "number"}, {"150", "", "Enter when it was measured"}} {
+		code, said := measures.tell(at+"/measurements", measured(wrong[0], wrong[1]))
+		require.Equal(t, http.StatusBadRequest, code, wrong)
+		require.Contains(t, said, wrong[2])
+	}
+	latest := func(want string, met bool) {
+		t.Helper()
+		html := f.page(f.viewer, "/qms/objectives")
+		require.Contains(t, html, want+" PPM")
+		require.Equal(t, met, !strings.Contains(html, "Not met"))
+	}
+	for _, step := range []struct {
+		value, day, shows string
+		met               bool
+	}{{"280", "2026-03-31", "280", false}, {"145.5", "2026-04-30", "145.5", true}, {"300", "2026-02-28", "145.5", true}, {"200", "2026-04-30", "200", true}, {"200.1", "2026-04-30", "200.1", false}} {
+		_, said := measures.tell(at+"/measurements", measured(step.value, step.day))
+		require.Contains(t, said, "The measurement was recorded")
+		latest(step.shows, step.met)
+	}
+	// The same number is good for something that should be high. What is not followed any more is not measured.
+	f.tell(at+"/edit", with("good", "above"), "The objective was saved")
+	latest("200.1", true)
+	f.tell(at+"/edit", with("status", "INACTIVE"), "The objective was saved")
+	require.NotContains(t, f.page(f.c, at), at+"/measurements")
+	f.tell(at+"/measurements", measured("1", "2026-05-31"), "not followed any more")
+	require.Contains(t, f.page(f.c, "/qms/objectives?status="), at)
+	require.Contains(t, f.page(f.c, "/qms/objectives?status=INACTIVE"), at)
+	require.NotContains(t, f.page(f.c, "/qms/objectives?status=ACTIVE"), at)
+	require.Equal(t, "create 1, measure 5, update 2", f.text(`SELECT STRING_AGG(action||' '||n,', ' ORDER BY action) FROM (SELECT action,COUNT(*) n FROM audit_logs WHERE entity='qms_quality_objective' AND entity_id=$1 GROUP BY 1) x`, fmt.Sprint(id)))
 }

@@ -1,15 +1,14 @@
 package qmshttp
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -77,7 +76,7 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/audits", func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermQMSAuditView))
 		r.Get("/", h.listAudits)
-		r.Get("/new", h.newAuditForm)
+		r.With(h.rbac.RequireAny(shared.PermQMSAuditManage)).Get("/new", h.newAuditForm)
 		r.With(h.rbac.RequireAny(shared.PermQMSAuditManage)).Post("/", h.createAudit)
 		r.Get("/{id}", h.getAudit)
 		r.With(h.rbac.RequireAny(shared.PermQMSAuditManage)).Post("/{id}/findings", h.addFinding)
@@ -103,7 +102,13 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/", h.createInspection)
 		r.Get("/{id}", h.getInspection)
 		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/{id}/results", h.recordInspectionResults)
+		r.With(h.rbac.RequireAny(shared.PermQMSInspectionExecute, shared.PermQMSAdmin)).Post("/{id}/withdraw", h.form("/qms/inspections/{id}", "Pemeriksaan ditarik kembali / The inspection was withdrawn", func(ctx context.Context, r *http.Request, id int64) error {
+			return h.service.WithdrawInspection(ctx, by(r), id, r.PostFormValue("reason"))
+		}))
 	})
+
+	h.mountPlans(r)
+	h.mountObjectives(r)
 
 	// Complaints
 	r.Route("/complaints", func(r chi.Router) {
@@ -480,33 +485,48 @@ func (h *Handler) verifyCAPA(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 
 func (h *Handler) listAudits(w http.ResponseWriter, r *http.Request) {
-	companyID := currentCompany(r)
-	var statusFilter *qms.Status
-	if s := r.URL.Query().Get("status"); s != "" {
-		st := qms.NormaliseStatus(s)
-		statusFilter = &st
+	companyID, query := currentCompany(r), r.URL.Query()
+	status, kind, supplier := qms.Status(oneOf(query.Get("status"), auditStates)), oneOf(query.Get("type"), qms.AuditTypes), parseInt64(query.Get("supplier_id"))
+	var only *qms.Status
+	if status != "" {
+		only = &status
 	}
-	audits, err := h.service.ListAudits(r.Context(), companyID, statusFilter, r.URL.Query().Get("type"), 50, 0)
+	suppliers, err := choices.NewService(h.pool).Suppliers(r.Context(), companyID)
 	if err != nil {
-		h.logger.Error("list audits", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		h.failed(w, r, err, nil)
 		return
 	}
-	h.render(w, r, "pages/qms/audits.html", "Quality Audits", map[string]any{
-		"Audits":     audits,
-		"AuditTypes": []string{"INTERNAL", "SUPPLIER", "REGULATORY", "CERTIFICATION", "PROCESS", "PRODUCT"},
-		"Statuses": []qms.Status{
-			qms.AuditStatusPlanned, qms.AuditStatusInProgress,
-			qms.AuditStatusCompleted, qms.AuditStatusReported, qms.AuditStatusClosed,
-		},
-	})
+	audits, err := h.service.ListAudits(r.Context(), companyID, only, kind, supplier, 200, 0)
+	if err != nil {
+		h.failed(w, r, err, nil)
+		return
+	}
+	h.render(w, r, "pages/qms/audits.html", "Audit mutu / Quality audits", map[string]any{"Audits": audits, "Types": qms.AuditTypes, "Type": kind, "States": auditStates, "Status": string(status),
+		"Suppliers": suppliers, "Supplier": supplier, "Manages": h.may(r, shared.PermQMSAuditManage)})
 }
 
+var (
+	auditStates    = []string{string(qms.AuditStatusPlanned), string(qms.AuditStatusInProgress), string(qms.AuditStatusCompleted), string(qms.AuditStatusReported), string(qms.AuditStatusClosed)}
+	auditStandards = []string{"ISO9001", "ISO13485", "IATF16949", "AS9100", "CUSTOM"}
+)
+
 func (h *Handler) newAuditForm(w http.ResponseWriter, r *http.Request) {
-	h.render(w, r, "pages/qms/audit_new.html", "New Audit", map[string]any{
-		"AuditTypes": []string{"INTERNAL", "SUPPLIER", "REGULATORY", "CERTIFICATION", "PROCESS", "PRODUCT"},
-		"Standards":  []string{"ISO9001", "ISO13485", "IATF16949", "AS9100", "CUSTOM"},
-	})
+	h.auditForm(w, r, map[string]string{"audit_type": oneOf(r.URL.Query().Get("type"), qms.AuditTypes)}, nil)
+}
+
+// auditForm shows the form with what was typed, if that was refused.
+func (h *Handler) auditForm(w http.ResponseWriter, r *http.Request, form map[string]string, problem error) {
+	suppliers, err := choices.NewService(h.pool).Suppliers(r.Context(), currentCompany(r))
+	if err != nil {
+		h.failed(w, r, err, nil)
+		return
+	}
+	status, data := http.StatusOK, map[string]any{"Form": form, "Types": qms.AuditTypes, "Standards": auditStandards, "Suppliers": suppliers}
+	if problem != nil {
+		h.logger.WarnContext(r.Context(), "create audit", slog.Any("error", problem))
+		status, data["Problem"] = http.StatusBadRequest, qms.UserMessage(problem)
+	}
+	h.renderStatus(w, r, status, "audit_new", "Audit baru / New audit", data)
 }
 
 func (h *Handler) createAudit(w http.ResponseWriter, r *http.Request) {
@@ -514,34 +534,27 @@ func (h *Handler) createAudit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	actorID := currentUser(r)
-	companyID := currentCompany(r)
-
-	req := qms.CreateAuditRequest{
-		CompanyID:     companyID,
-		Title:         strings.TrimSpace(r.PostFormValue("title")),
-		Description:   strings.TrimSpace(r.PostFormValue("description")),
-		AuditType:     strings.ToUpper(strings.TrimSpace(r.PostFormValue("audit_type"))),
-		Standard:      strings.TrimSpace(r.PostFormValue("standard")),
-		Scope:         strings.TrimSpace(r.PostFormValue("scope")),
-		LeadAuditorID: actorID,
-		ActorID:       actorID,
+	supplier := parseInt64(r.PostFormValue("supplier_id"))
+	form := map[string]string{"supplier_id": strconv.FormatInt(supplier, 10)}
+	for _, name := range []string{"title", "description", "audit_type", "standard", "scope", "planned_start", "planned_end"} {
+		form[name] = strings.TrimSpace(r.PostForm.Get(name))
 	}
+	actorID := currentUser(r)
+	req := qms.CreateAuditRequest{CompanyID: currentCompany(r), Title: form["title"], Description: form["description"], AuditType: strings.ToUpper(form["audit_type"]), Standard: form["standard"], Scope: form["scope"],
+		SupplierID: supplier, LeadAuditorID: actorID, ActorID: actorID}
 	var starts, ends error
-	req.PlannedStart, starts = optionalDate(r.PostFormValue("planned_start"))
-	req.PlannedEnd, ends = optionalDate(r.PostFormValue("planned_end"))
+	req.PlannedStart, starts = optionalDate(form["planned_start"])
+	req.PlannedEnd, ends = optionalDate(form["planned_end"])
 	if err := errors.Join(starts, ends); err != nil {
-		h.redirectWithFlash(w, r, "/qms/audits/new", "danger", qms.UserMessage(err))
+		h.auditForm(w, r, form, err)
 		return
 	}
-
 	audit, err := h.service.CreateAudit(r.Context(), req)
 	if err != nil {
-		h.logger.Warn("create audit", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/audits/new", "danger", qms.UserMessage(err))
+		h.auditForm(w, r, form, err)
 		return
 	}
-	h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(audit.ID, 10), "success", "Audit "+audit.Number+" created")
+	h.redirectWithFlash(w, r, "/qms/audits/"+strconv.FormatInt(audit.ID, 10), "success", "Audit "+audit.Number+" dibuat / Audit "+audit.Number+" created")
 }
 
 func (h *Handler) getAudit(w http.ResponseWriter, r *http.Request) {
@@ -766,205 +779,6 @@ func parseFloat64(value string) float64 {
 		return math.NaN()
 	}
 	return v
-}
-
-// ============================================================================
-// Inspections
-// ============================================================================
-
-func (h *Handler) listInspections(w http.ResponseWriter, r *http.Request) {
-	companyID := currentCompany(r)
-	status := r.URL.Query().Get("status")
-	refModule := r.URL.Query().Get("reference_module")
-
-	inspections, err := h.service.ListInspections(r.Context(), companyID, status, refModule, 50, 0)
-	if err != nil {
-		h.logger.Error("list inspections", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	h.render(w, r, "pages/qms/inspections.html", "Inspections", map[string]any{
-		"Inspections": inspections,
-	})
-}
-
-func (h *Handler) getInspection(w http.ResponseWriter, r *http.Request) {
-	id := parseInt64(chi.URLParam(r, "id"))
-	inspection, err := h.service.GetInspection(r.Context(), id, currentCompany(r))
-	if err != nil {
-		if errors.Is(err, qms.ErrInspectionNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		h.logger.Error("get inspection", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	results, err := h.service.ListInspectionResults(r.Context(), inspection.ID, currentCompany(r))
-	if err != nil {
-		h.logger.Error("list inspection results", slog.Any("error", err))
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	h.render(w, r, "pages/qms/inspection_detail.html", "Inspection "+inspection.Name, map[string]any{
-		"Inspection": inspection,
-		"Results":    results,
-		"Open":       inspection.Status == "PLANNED" || inspection.Status == "IN_PROGRESS",
-		"ResultRows": make([]struct{}, inspectionResultFormRows),
-	})
-}
-
-// inspectionResultFormRows is the number of blank result rows the detail
-// page offers; fully blank rows are skipped on post.
-const inspectionResultFormRows = 5
-
-// parseInspectionResults reads the parallel result arrays of the results
-// form. Every array must have the same length (a mismatch is an error, the
-// caller answers 400); rows whose fields are all blank are skipped, and
-// is_conforming[] must parse as a boolean.
-func parseInspectionResults(form url.Values) ([]qms.InspectionResultInput, error) {
-	names := form["characteristic_name[]"]
-	expected := form["expected_value[]"]
-	actual := form["actual_value[]"]
-	conforming := form["is_conforming[]"]
-	notes := form["notes[]"]
-	n := len(names)
-	if len(expected) != n || len(actual) != n || len(conforming) != n || len(notes) != n {
-		return nil, fmt.Errorf("result arrays differ in length: characteristic_name[]=%d expected_value[]=%d actual_value[]=%d is_conforming[]=%d notes[]=%d",
-			n, len(expected), len(actual), len(conforming), len(notes))
-	}
-	results := make([]qms.InspectionResultInput, 0, n)
-	for i := 0; i < n; i++ {
-		if strings.TrimSpace(names[i]) == "" && strings.TrimSpace(expected[i]) == "" &&
-			strings.TrimSpace(actual[i]) == "" && strings.TrimSpace(notes[i]) == "" {
-			continue
-		}
-		ok, err := strconv.ParseBool(strings.TrimSpace(conforming[i]))
-		if err != nil {
-			return nil, fmt.Errorf("is_conforming[%d]: %q is not a boolean", i, conforming[i])
-		}
-		results = append(results, qms.InspectionResultInput{
-			CharacteristicName: names[i],
-			ExpectedValue:      expected[i],
-			ActualValue:        actual[i],
-			IsConforming:       ok,
-			Notes:              notes[i],
-		})
-	}
-	return results, nil
-}
-
-// recordInspectionResults posts the results of an inspection of the active
-// company (qms.inspection.execute): PASSED, or HOLD with a quality hold and
-// an NCR. Malformed arrays are a 400; an unknown or foreign inspection a 404.
-func (h *Handler) recordInspectionResults(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return
-	}
-	id := parseInt64(chi.URLParam(r, "id"))
-	if id <= 0 {
-		http.NotFound(w, r)
-		return
-	}
-	results, err := parseInspectionResults(r.PostForm)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	location := "/qms/inspections/" + strconv.FormatInt(id, 10)
-	inspection, err := h.service.RecordInspectionResults(r.Context(), id, currentCompany(r), results, currentUser(r))
-	if err != nil {
-		if errors.Is(err, qms.ErrInspectionNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		h.logger.Warn("record inspection results", slog.Any("error", err))
-		h.redirectWithFlash(w, r, location, "danger", qms.UserMessage(err))
-		return
-	}
-	if inspection.Status == qms.InspectionStatusHold {
-		h.redirectWithFlash(w, r, location, "warning", "Inspection failed: a quality hold and an NCR were raised.")
-		return
-	}
-	h.redirectWithFlash(w, r, location, "success", "Inspection passed.")
-}
-
-func (h *Handler) newInspection(w http.ResponseWriter, r *http.Request) {
-	colleagues, err := choices.NewService(h.pool).Colleagues(r.Context(), currentCompany(r))
-	if err != nil {
-		h.failed(w, r, err, nil)
-		return
-	}
-	documents, err := choices.NewService(h.pool).Inspectable(r.Context(), currentCompany(r))
-	if err != nil {
-		h.failed(w, r, err, nil)
-		return
-	}
-	h.render(w, r, "pages/qms/inspection_new.html", "Plan Inspection", map[string]any{"Colleagues": colleagues, "Documents": documents})
-}
-
-func (h *Handler) createInspection(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		h.logger.Error("parse form", slog.Any("error", err))
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-
-	companyID := currentCompany(r)
-	userID := currentUser(r)
-
-	req := qms.CreateInspectionRequest{
-		CompanyID:       companyID,
-		Name:            r.FormValue("name"),
-		Description:     r.FormValue("description"),
-		ReferenceModule: r.FormValue("reference_module"),
-		ActorID:         userID,
-	}
-
-	if reference := strings.TrimSpace(r.FormValue("reference")); reference != "" {
-		kinds := map[string][]string{qms.HoldModuleGRN: {choices.GoodsReceipt}, qms.HoldModuleWorkOrder: {choices.WorkOrder}}[qms.NormaliseHoldModule(req.ReferenceModule)]
-		if kinds == nil {
-			h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", "Hanya inspeksi penerimaan dan produksi yang menyebut dokumen; kosongkan nomornya / Only inspections of receipts and work orders name a document; leave the number empty")
-			return
-		}
-		id, _, _, err := choices.NewService(h.pool).Document(r.Context(), companyID, reference, kinds...)
-		if err != nil {
-			h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", qms.UserMessage(err))
-			return
-		}
-		req.ReferenceID = &id
-	}
-
-	if inspectorID := r.FormValue("inspector_id"); inspectorID != "" {
-		parsedInspectorID := parseInt64(inspectorID)
-		if parsedInspectorID > 0 {
-			req.InspectorID = &parsedInspectorID
-		}
-	}
-
-	if scheduledAt := r.FormValue("scheduled_at"); scheduledAt != "" {
-		t, err := time.ParseInLocation("2006-01-02T15:04", scheduledAt, shared.BusinessLocation)
-		if err != nil {
-			h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", errDate.Message)
-			return
-		}
-		req.ScheduledAt = &t
-	}
-
-	if err := choices.NewService(h.pool).CheckColleague(r.Context(), companyID, req.InspectorID); err != nil {
-		h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", qms.UserMessage(err))
-		return
-	}
-
-	_, err := h.service.CreateInspection(r.Context(), req)
-	if err != nil {
-		h.logger.Error("create inspection", slog.Any("error", err))
-		h.redirectWithFlash(w, r, "/qms/inspections/new", "danger", qms.UserMessage(err))
-		return
-	}
-
-	h.redirectWithFlash(w, r, "/qms/inspections", "success", "Inspection planned successfully.")
 }
 
 // ============================================================================

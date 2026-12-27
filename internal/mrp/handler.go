@@ -42,6 +42,7 @@ type Handler struct {
 	qms        QMSService
 	outbox     *outbox.Repository
 	holds      inventory.HoldChecker
+	quality    *qms.Service
 }
 
 type QMSService interface {
@@ -90,6 +91,7 @@ func (h *Handler) SetInventoryService(stock *inventory.Service) {
 	h.stock = stock
 	h.executor = NewProductionExecutor(h.pool, stock)
 	h.executor.SetHoldChecker(h.holds)
+	h.executor.SetInspections(h.quality)
 	h.executor.gates, h.executor.costs = h.gates, h.costs
 }
 func (h *Handler) SetQMSService(qms QMSService) {
@@ -114,6 +116,18 @@ func (h *Handler) SetHoldChecker(checker inventory.HoldChecker) {
 		h.executor.SetHoldChecker(checker)
 	}
 }
+
+// SetInspections stores the service that asks for inspections, and applies it to the production executor, as
+// SetHoldChecker does.
+func (h *Handler) SetInspections(quality *qms.Service) {
+	h.quality = quality
+	if h.executor != nil {
+		h.executor.SetInspections(quality)
+	}
+}
+
+// InspectionsConfigured reports whether quality hears of steps and finished goods.
+func (h *Handler) InspectionsConfigured() bool { return h.quality != nil }
 
 // HoldCheckerConfigured reports whether a quality-hold checker is attached.
 func (h *Handler) HoldCheckerConfigured() bool {

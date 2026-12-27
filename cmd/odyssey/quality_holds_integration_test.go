@@ -102,7 +102,10 @@ func TestHoldsKeepWhatTheyName(t *testing.T) {
 	require.NotContains(t, moves(loose, home, quarantine, "", "1"), "Quality hold")
 	require.False(t, leaves(loose, quarantine, "", 1))
 	release(keep)
-	release(f.id(`SELECT MIN(id) FROM qms_holds WHERE company_id=$1 AND status='ACTIVE'`, company))
+	// Whoever inspected it does not release it.
+	f.user("second", company, "qms.hold.view", "qms.hold.manage")
+	_, said = f.signIn("second").tell(fmt.Sprintf("/qms/holds/%d/release", f.id(`SELECT hold_id FROM qms_inspections WHERE id=$1`, inspection)), nil)
+	require.Contains(t, said, "released")
 	require.True(t, leaves(loose, home, "", 19))
 
 	// A receipt with a lot, and a work order.

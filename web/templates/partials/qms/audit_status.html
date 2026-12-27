@@ -1,0 +1,1 @@
+{{ define "partials/qms/audit_status.html" }}{{ if eq . "PLANNED" }}Direncanakan / Planned{{ else if eq . "IN_PROGRESS" }}Dikerjakan / In progress{{ else if eq . "COMPLETED" }}Selesai dilaksanakan / Carried out{{ else if eq . "REPORTED" }}Sudah dilaporkan / Reported{{ else if eq . "CLOSED" }}Ditutup / Closed{{ else }}{{ . }}{{ end }}{{ end }}

@@ -15,7 +15,7 @@ import (
 // back.
 func TestDecisionGatesComeAndGo(t *testing.T) {
 	const name = "000240_decision_gates"
-	tx, run := rewind(t, "000241_production_cost", name)
+	tx, run := rewind(t, "000257_inspection_plans", "000241_production_cost", name) // inspections name a step of an order by its company
 	ctx := context.Background()
 	id := func(query string, args ...any) (n int64) {
 		t.Helper()

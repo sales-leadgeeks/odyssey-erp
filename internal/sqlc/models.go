@@ -1416,6 +1416,8 @@ type Audit struct {
 	CreatedBy     int64              `json:"created_by"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	SupplierID    pgtype.Int8        `json:"supplier_id"`
+	Score         pgtype.Numeric     `json:"score"`
 }
 
 type AuditFinding struct {
@@ -5514,24 +5516,37 @@ type QmsHold struct {
 	ProductID       pgtype.Int8        `json:"product_id"`
 	WarehouseID     pgtype.Int8        `json:"warehouse_id"`
 	LotID           pgtype.Int8        `json:"lot_id"`
+	Qty             pgtype.Numeric     `json:"qty"`
+	CountedOff      pgtype.Numeric     `json:"counted_off"`
+	PartOf          pgtype.Int8        `json:"part_of"`
 }
 
 type QmsInspection struct {
-	ID              int64              `json:"id"`
-	CompanyID       int64              `json:"company_id"`
-	Name            string             `json:"name"`
-	Description     pgtype.Text        `json:"description"`
-	ReferenceModule pgtype.Text        `json:"reference_module"`
-	ReferenceID     pgtype.Int8        `json:"reference_id"`
-	Status          string             `json:"status"`
-	InspectorID     pgtype.Int8        `json:"inspector_id"`
-	ScheduledAt     pgtype.Timestamptz `json:"scheduled_at"`
-	StartedAt       pgtype.Timestamptz `json:"started_at"`
-	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	CreatedBy       int64              `json:"created_by"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	UpdatedBy       int64              `json:"updated_by"`
+	ID               int64              `json:"id"`
+	CompanyID        int64              `json:"company_id"`
+	Name             string             `json:"name"`
+	Description      pgtype.Text        `json:"description"`
+	ReferenceModule  pgtype.Text        `json:"reference_module"`
+	ReferenceID      pgtype.Int8        `json:"reference_id"`
+	Status           string             `json:"status"`
+	InspectorID      pgtype.Int8        `json:"inspector_id"`
+	ScheduledAt      pgtype.Timestamptz `json:"scheduled_at"`
+	StartedAt        pgtype.Timestamptz `json:"started_at"`
+	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	CreatedBy        int64              `json:"created_by"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	UpdatedBy        int64              `json:"updated_by"`
+	PlanID           pgtype.Int8        `json:"plan_id"`
+	PlanVersion      pgtype.Int4        `json:"plan_version"`
+	ProductID        pgtype.Int8        `json:"product_id"`
+	WarehouseID      pgtype.Int8        `json:"warehouse_id"`
+	LotID            pgtype.Int8        `json:"lot_id"`
+	OperationID      pgtype.Int8        `json:"operation_id"`
+	Quantity         pgtype.Numeric     `json:"quantity"`
+	Sample           pgtype.Numeric     `json:"sample"`
+	HoldID           pgtype.Int8        `json:"hold_id"`
+	WithdrawnBecause pgtype.Text        `json:"withdrawn_because"`
 }
 
 type QmsInspectionPlan struct {
@@ -5545,6 +5560,11 @@ type QmsInspectionPlan struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	CreatedBy       int64              `json:"created_by"`
+	ProductID       pgtype.Int8        `json:"product_id"`
+	CategoryID      pgtype.Int8        `json:"category_id"`
+	Occasion        pgtype.Text        `json:"occasion"`
+	Step            pgtype.Int4        `json:"step"`
+	Version         int32              `json:"version"`
 }
 
 type QmsInspectionPlanStep struct {
@@ -5555,6 +5575,22 @@ type QmsInspectionPlanStep struct {
 	Instructions pgtype.Text        `json:"instructions"`
 	IsRequired   bool               `json:"is_required"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	CompanyID    int64              `json:"company_id"`
+	Version      int32              `json:"version"`
+	Kind         string             `json:"kind"`
+	LowerLimit   pgtype.Numeric     `json:"lower_limit"`
+	UpperLimit   pgtype.Numeric     `json:"upper_limit"`
+	Unit         string             `json:"unit"`
+}
+
+type QmsInspectionPlanVersion struct {
+	CompanyID    int64              `json:"company_id"`
+	PlanID       int64              `json:"plan_id"`
+	Version      int32              `json:"version"`
+	SampleKind   string             `json:"sample_kind"`
+	SampleNumber pgtype.Numeric     `json:"sample_number"`
+	WrittenBy    int64              `json:"written_by"`
+	WrittenAt    pgtype.Timestamptz `json:"written_at"`
 }
 
 type QmsInspectionResult struct {
@@ -5596,6 +5632,13 @@ type QmsLabTest struct {
 	TestedAt    pgtype.Timestamptz `json:"tested_at"`
 }
 
+type QmsSetting struct {
+	CompanyID      int64              `json:"company_id"`
+	InspectionRule string             `json:"inspection_rule"`
+	ChangedBy      int64              `json:"changed_by"`
+	ChangedAt      pgtype.Timestamptz `json:"changed_at"`
+}
+
 type QmsSpcChart struct {
 	ID                int64              `json:"id"`
 	CompanyID         int64              `json:"company_id"`
@@ -5622,21 +5665,21 @@ type QmsSpcSample struct {
 }
 
 type QualityObjective struct {
-	ID           int64              `json:"id"`
-	CompanyID    int64              `json:"company_id"`
-	Name         string             `json:"name"`
-	Description  pgtype.Text        `json:"description"`
-	MetricType   string             `json:"metric_type"`
-	TargetValue  float64            `json:"target_value"`
-	CurrentValue float64            `json:"current_value"`
-	Unit         pgtype.Text        `json:"unit"`
-	Frequency    string             `json:"frequency"`
-	OwnerID      int64              `json:"owner_id"`
-	Status       string             `json:"status"`
-	StartDate    pgtype.Date        `json:"start_date"`
-	EndDate      pgtype.Date        `json:"end_date"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	Name          string             `json:"name"`
+	Description   pgtype.Text        `json:"description"`
+	MetricType    string             `json:"metric_type"`
+	TargetValue   float64            `json:"target_value"`
+	Unit          pgtype.Text        `json:"unit"`
+	Frequency     string             `json:"frequency"`
+	OwnerID       int64              `json:"owner_id"`
+	Status        string             `json:"status"`
+	StartDate     pgtype.Date        `json:"start_date"`
+	EndDate       pgtype.Date        `json:"end_date"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	LowerIsBetter bool               `json:"lower_is_better"`
 }
 
 type QualityObjectiveMeasurement struct {
@@ -6292,24 +6335,6 @@ type Supplier struct {
 	// Tenant isolation: company that owns this supplier
 	CompanyID pgtype.Int8 `json:"company_id"`
 	TaxID     string      `json:"tax_id"`
-}
-
-type SupplierAudit struct {
-	ID            int64              `json:"id"`
-	CompanyID     int64              `json:"company_id"`
-	SupplierID    int64              `json:"supplier_id"`
-	AuditNumber   pgtype.Text        `json:"audit_number"`
-	AuditType     string             `json:"audit_type"`
-	Status        string             `json:"status"`
-	Standard      pgtype.Text        `json:"standard"`
-	PlannedDate   pgtype.Date        `json:"planned_date"`
-	ActualDate    pgtype.Date        `json:"actual_date"`
-	Score         float64            `json:"score"`
-	LeadAuditorID int64              `json:"lead_auditor_id"`
-	ReportNumber  pgtype.Text        `json:"report_number"`
-	CreatedBy     int64              `json:"created_by"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
 type SupplierContract struct {

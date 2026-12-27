@@ -100,7 +100,7 @@ func TestSomebodyHearsOfLotsThatExpire(t *testing.T) {
 	require.NotContains(t, told[0].Body, "FAR")
 	require.Empty(t, tell(), "once")
 	soon := shared.BusinessToday().AddDate(0, 0, 3)
-	require.NoError(t, inventory.NewRepository(l.pool).CountLot(t.Context(), l.company, l.keeper, l.lot("FAR", l.warehouse), 1, &soon))
+	require.NoError(t, inventory.NewRepository(l.pool).CountLot(t.Context(), l.company, l.keeper, l.lot("FAR", l.warehouse), 1, &soon, nil))
 	told = tell()
 	require.Len(t, told, 1)
 	require.Contains(t, told[0].Body, " FAR (")
@@ -148,11 +148,11 @@ func TestWhatWasCountedIsKnown(t *testing.T) {
 	movement := l.id(`SELECT id FROM inventory_tx WHERE code=$1`, "SALE"+l.suffix)
 	lots := inventory.NewRepository(l.pool)
 	soon, late := shared.BusinessToday().AddDate(0, 0, 10), shared.BusinessToday().AddDate(0, 0, 20)
-	require.NoError(t, lots.CountLot(t.Context(), l.company, l.keeper, l.lot("B", l.warehouse), 5, &late))
-	require.NoError(t, lots.CountLot(t.Context(), l.company, l.keeper, l.lot("A", l.warehouse), 10, &soon))
+	require.NoError(t, lots.CountLot(t.Context(), l.company, l.keeper, l.lot("B", l.warehouse), 5, &late, nil))
+	require.NoError(t, lots.CountLot(t.Context(), l.company, l.keeper, l.lot("A", l.warehouse), 10, &soon, nil))
 	l.receive(l.warehouse, "LATER", 5, 10, 100)
 	name := func(number string, qty float64) error {
-		return lots.NameLots(t.Context(), l.company, l.keeper, movement, map[int64]float64{l.lot(number, l.warehouse): qty})
+		return lots.NameLots(t.Context(), l.company, l.keeper, movement, map[int64]float64{l.lot(number, l.warehouse): qty}, nil)
 	}
 	trace, err := lots.Movement(t.Context(), l.company, movement)
 	require.NoError(t, err)

@@ -298,6 +298,23 @@ func TestQualityFindsItsPeople(t *testing.T) {
 	d.soon()
 	d.hears("chief", "quality_hold: Barang ditahan / Something was put on hold | ")
 	silence()
+
+	// Goods that wait for an inspection are news for whoever inspects. When it has failed, whoever did it does not let them go.
+	store := d.warehouse(company, "W")
+	d.exec(`INSERT INTO inventory_balances(warehouse_id,product_id,qty,avg_cost) VALUES($1,$2,9,1)`, store, product)
+	plan := d.id(`INSERT INTO qms_inspection_plans(company_id,name,created_by) VALUES($1,'x',$2) RETURNING id`, company, worker)
+	d.exec(`INSERT INTO qms_inspection_plan_versions(company_id,plan_id,version,sample_kind,written_by) VALUES($1,$2,1,'ALL',$3)`, company, plan, worker)
+	asks := d.id(`INSERT INTO qms_inspection_plan_steps(company_id,plan_id,version,step_sequence,name) VALUES($1,$2,1,1,'Bersih') RETURNING id`, company, plan)
+	d.exec(`UPDATE qms_inspection_plans SET version=1,product_id=$2,occasion='STOCK' WHERE id=$1`, plan, product)
+	d.exec(`UPDATE qms_holds SET status='RELEASED' WHERE company_id=$1`, company)
+	d.tells("chief", "/qms/inspections", url.Values{"reference_module": {"INVENTORY"}, "product": {d.text(`SELECT sku FROM products WHERE id=$1`, product)}, "warehouse_id": {fmt.Sprint(store)}, "quantity": {"4"}, "name": {"Cek gudang"}}, "Inspection planned")
+	d.soon()
+	d.hears("deputy", "inspection_assigned: Pemeriksaan mutu / A quality inspection | Cek gudang")
+	silence()
+	d.tells("deputy", "/qms/inspections/"+latest("qms_inspections")+"/results", url.Values{fmt.Sprint("value-", asks): {"no"}}, "Inspection failed")
+	d.soon()
+	d.hears("chief", "quality_hold: Barang ditahan / Something was put on hold | Cek gudang | Pemeriksaan gagal: Bersih / The inspection failed: Bersih")
+	silence()
 }
 
 // TestDocumentsFindTheirReviewers, but nobody who may not read them, and tell their author what became of them.

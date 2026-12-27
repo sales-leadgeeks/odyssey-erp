@@ -1,0 +1,38 @@
+{{ define "pages/qms/plans.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Rencana meminta pemeriksaan dengan sendirinya: saat barang datang, sesudah langkah produksi, atau saat barang jadi masuk gudang. / A plan asks for an inspection by itself: when goods come, after a step of production, or when finished goods go into stock.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/qms/inspections">Pemeriksaan / Inspections</a>{{ if $d.Manages }}<a class="btn btn--primary" href="/qms/plans/new">Rencana baru / New plan</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        <section class="card p-4 mb-6" aria-labelledby="rule">
+            <h2 class="card__title" id="rule">Barang yang belum diperiksa / Goods that are not inspected yet</h2>
+            {{ if $d.Governs }}
+            <form method="post" action="/qms/plans/rule" class="form-grid mt-4">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <label class="form-group"><span class="form-label">Bila ada rencana untuk barang itu / If there is a plan for the goods</span>
+                    <select class="form-select" name="rule">{{ range $d.Rules }}<option value="{{ . }}" data-bilingual{{ if eq . $d.Rule }} selected{{ end }}>{{ template "partials/qms/rule.html" . }}</option>{{ end }}</select></label>
+                <div class="form-group form-group--actions"><button class="btn btn--secondary" type="submit">Simpan / Save</button></div>
+            </form>
+            {{ else }}<p class="mt-4">{{ template "partials/qms/rule.html" $d.Rule }}</p>{{ end }}
+            <p class="mt-4 text-muted">Barang yang gagal selalu ditahan sampai orang lain melepasnya. / Goods that fail are always on hold until somebody else lets them go.</p>
+        </section>
+        <section class="card card-table">
+            <div class="table-wrap"><table class="table">
+                <caption class="sr-only">{{ .Title }}</caption>
+                <thead><tr><th scope="col">Rencana / Plan</th><th scope="col">Barang / Goods</th><th scope="col">Kapan / When</th><th scope="col" class="numeric-right">Kriteria / Criteria</th><th scope="col">Status</th></tr></thead>
+                <tbody>{{ range $d.Plans }}<tr>
+                    <td><a href="/qms/plans/{{ .ID }}" data-verbatim>{{ .Name }}</a></td>
+                    <td>{{ template "partials/qms/plan_goods.html" . }}</td>
+                    <td>{{ template "partials/qms/plan_occasion.html" . }}</td>
+                    <td class="numeric-right">{{ .Criteria }}</td>
+                    <td>{{ template "partials/qms/plan_status.html" . }}</td>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada rencana / No plans yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

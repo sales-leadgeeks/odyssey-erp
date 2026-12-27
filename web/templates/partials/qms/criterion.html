@@ -1,0 +1,12 @@
+{{ define "partials/qms/criterion.html" }}
+<tr data-line>
+    <td class="table__wide"><input class="form-input" name="criterion" maxlength="100" aria-label="Kriteria / Criterion" value="{{ .Name }}"></td>
+    <td><select class="form-select" name="kind" aria-label="Jenis / Kind"><option value="MEASURE" data-bilingual{{ if ne .Kind "YES_NO" }} selected{{ end }}>Diukur / Measured</option><option value="YES_NO" data-bilingual{{ if eq .Kind "YES_NO" }} selected{{ end }}>Ya atau tidak / Yes or no</option></select></td>
+    <td><input class="form-input" name="lower" inputmode="decimal" aria-label="Batas bawah / Lower limit" value="{{ .Lower }}"></td>
+    <td><input class="form-input" name="upper" inputmode="decimal" aria-label="Batas atas / Upper limit" value="{{ .Upper }}"></td>
+    <td><input class="form-input" name="unit" maxlength="30" aria-label="Satuan / Unit" value="{{ .Unit }}"></td>
+    <td><select class="form-select" name="required" aria-label="Wajib / Required"><option value="yes" data-bilingual>Wajib / Required</option><option value="no" data-bilingual{{ if .Optional }} selected{{ end }}>Boleh kosong / Optional</option></select></td>
+    <td class="table__wide"><input class="form-input" name="instructions" maxlength="500" aria-label="Petunjuk / Instructions" value="{{ .Instructions }}"></td>
+    <td><button type="button" class="btn btn--ghost btn--sm" data-line-remove hidden>Hapus / Remove</button></td>
+</tr>
+{{ end }}

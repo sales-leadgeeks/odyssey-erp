@@ -1,0 +1,42 @@
+{{ define "pages/qms/plan.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $p := .Data.Plan }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $p.Name }}</h1><p class="page-subtitle">{{ if $p.Version }}<span>versi / version</span> {{ $p.Version }} {{ end }}{{ template "partials/qms/plan_status.html" $p }}</p></div>
+        <div class="page-header__actions">
+            <a class="btn btn--secondary" href="/qms/plans">Semua rencana / All plans</a>
+            {{ if .Data.Manages }}
+            {{ if $p.Occasion }}<form method="post" action="/qms/plans/{{ $p.ID }}/use" class="inline-form"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="use" value="{{ if $p.IsActive }}no{{ else }}yes{{ end }}"><button type="submit" class="btn btn--secondary">{{ if $p.IsActive }}Hentikan / Stop using{{ else }}Pakai / Use{{ end }}</button></form>{{ end }}
+            <a class="btn btn--primary" href="/qms/plans/{{ $p.ID }}/edit">{{ if $p.Occasion }}Ubah / Change{{ else }}Lengkapi / Complete{{ end }}</a>
+            {{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        <section class="card p-4 mb-6">
+            <dl class="form-grid">
+                <div><dt class="form-label">Barang / Goods</dt><dd>{{ template "partials/qms/plan_goods.html" $p }}</dd></div>
+                <div><dt class="form-label">Kapan / When</dt><dd>{{ template "partials/qms/plan_occasion.html" $p }}</dd></div>
+                <div><dt class="form-label">Berapa banyak / How much</dt><dd>{{ template "partials/qms/sample.html" $p }}</dd></div>
+                {{ if $p.Description }}<div><dt class="form-label">Keterangan / Description</dt><dd data-verbatim>{{ $p.Description }}</dd></div>{{ end }}
+            </dl>
+        </section>
+        <section class="card p-4 mb-6" aria-labelledby="criteria">
+            <h2 class="card__title" id="criteria">Kriteria / Criteria</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="criteria">
+                <thead><tr><th scope="col">Kriteria / Criterion</th><th scope="col">Harus / Has to be</th><th scope="col">Petunjuk / Instructions</th></tr></thead>
+                <tbody>{{ range $p.Criteria }}<tr><td><span data-verbatim>{{ .Name }}</span>{{ if .Optional }} <span class="badge badge--neutral">Boleh kosong / Optional</span>{{ end }}</td><td>{{ .Expected }}</td><td data-verbatim>{{ .Instructions }}</td></tr>
+                {{ else }}<tr><td colspan="3" class="table-empty">Belum ada kriteria / No criteria yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if .Data.History }}
+        <section class="card p-4" aria-labelledby="history">
+            <h2 class="card__title" id="history">Versi / Versions</h2>
+            <p class="mt-4 text-muted">Pemeriksaan tetap memakai versi yang berlaku saat dibuat. / An inspection keeps the version that counted when it was made.</p>
+            <ul class="mt-4">{{ range .Data.History }}<li>{{ .Version }} · <span>{{ formatDate .WrittenAt }}</span> · <span data-verbatim>{{ .WrittenBy }}</span> · <span>{{ template "partials/qms/sample.html" . }}</span></li>{{ end }}</ul>
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

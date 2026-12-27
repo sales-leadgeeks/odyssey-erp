@@ -55,6 +55,7 @@ type ProductionExecutor struct {
 	stock      *inventory.Service
 	accounting ManufacturingAccounting
 	holds      inventory.HoldChecker
+	quality    *qms.Service
 	gates      bool // some steps wait for a decision, if the company says so
 	costs      bool // work and suppliers are part of the cost, if the company has rates and accounts for them
 }
@@ -81,6 +82,9 @@ func NewProductionExecutor(pool *pgxpool.Pool, stock *inventory.Service) *Produc
 func (e *ProductionExecutor) SetAccounting(accounting ManufacturingAccounting) {
 	e.accounting = accounting
 }
+
+// SetInspections lets quality ask for inspections after steps and of finished goods. Without it nobody does.
+func (e *ProductionExecutor) SetInspections(quality *qms.Service) { e.quality = quality }
 
 // SetHoldChecker attaches the quality-hold checker that gates Complete and
 // ReportOperation on an ACTIVE qms_holds row for the work order
@@ -405,6 +409,11 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 	if err := e.decided(ctx, tx, order, EventOrderReceive, nil); err != nil {
 		return err
 	}
+	if e.quality != nil {
+		if err := e.quality.StepsBeforeReceipt(ctx, tx, order.CompanyID, order.ID, fx.Exact(order.CompletedQty).Add(fx.Exact(input.Quantity)).Round(4)); err != nil {
+			return err
+		}
+	}
 	lot, err := e.producedLot(ctx, tx, order, input)
 	if err != nil {
 		return err
@@ -477,6 +486,11 @@ func (e *ProductionExecutor) receive(ctx context.Context, tx pgx.Tx, order *Work
 	if _, err := e.stock.PostAdjustmentTx(ctx, tx, inventory.AdjustmentInput{Code: fmt.Sprintf("MRP-RECEIPT-%d-%d", order.ID, eventID), WarehouseID: order.WarehouseID, ProductID: order.ProductID, LotNumber: lot, ExpiryDate: input.ExpiryDate, Qty: input.Quantity, UnitCost: fx.Prorate(cost, 1, input.Quantity, 6),
 		Note: "MRP finished goods receipt", ActorID: input.ActorID, RefModule: "MRP", SkipIntegration: true}); err != nil {
 		return err
+	}
+	if e.quality != nil {
+		if err := e.quality.GoodsArrived(ctx, tx, []inventory.Arrival{{CompanyID: order.CompanyID, ActorID: input.ActorID, Production: true, DocumentID: order.ID, Document: order.Number, WarehouseID: order.WarehouseID, ProductID: order.ProductID, Lot: lot, Qty: input.Quantity}}); err != nil {
+			return err
+		}
 	}
 	if lot != "" || input.ProducedSerialID > 0 {
 		if _, err = tx.Exec(ctx, `INSERT INTO mrp_genealogy(company_id,work_order_id,component_product_id,produced_lot_id,produced_serial_id,quantity)
@@ -592,6 +606,11 @@ func (e *ProductionExecutor) ReportOperation(ctx context.Context, in OperationRe
 		}
 		if err := e.report(ctx, tx, order, in, out.WorkCenterID); err != nil {
 			return err
+		}
+		if in.Complete && e.quality != nil {
+			if err := e.quality.StepFinished(ctx, tx, qms.StepDone{By: qms.By{CompanyID: in.CompanyID, UserID: in.ActorID}, OrderID: order.ID, Order: order.Number, OperationID: out.ID, Step: int32(out.Sequence), Name: out.Name, ProductID: order.ProductID}); err != nil { // #nosec G115 -- an INTEGER column
+				return err
+			}
 		}
 		// The steps are part of what is signed about an order, so it is another version of it now.
 		return setStatus(ctx, tx, order, "IN_PROGRESS")
@@ -908,6 +927,11 @@ func (e *ProductionExecutor) Close(ctx context.Context, companyID, actorID, orde
 		}
 		if err := e.settle(ctx, tx, order, actorID); err != nil {
 			return err
+		}
+		if e.quality != nil {
+			if err := e.quality.OrderEnded(ctx, tx, qms.By{CompanyID: companyID, UserID: actorID}, order.ID); err != nil {
+				return err
+			}
 		}
 		status := "CLOSED"
 		if units(order.CompletedQty) == 0 {

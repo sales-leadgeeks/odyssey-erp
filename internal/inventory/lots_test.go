@@ -22,6 +22,7 @@ func shown(shares []lotShare) string {
 
 func TestTakeFromLots(t *testing.T) {
 	two := []InventoryLot{{LotNumber: "A", QtyOnHand: fromUnits(30)}, {LotNumber: "B", QtyOnHand: fromUnits(50)}}
+	part := []InventoryLot{{LotNumber: "A", QtyOnHand: fromUnits(30), Held: fromUnits(20)}, {LotNumber: "B", QtyOnHand: fromUnits(50), Held: fromUnits(10)}}
 	for name, c := range map[string]struct {
 		lots        []InventoryLot
 		stock, need int64
@@ -44,6 +45,8 @@ func TestTakeFromLots(t *testing.T) {
 		"named, but unknown here":         {two, 80, 40, "C", "A:30? B:10?", 0},
 		"on hold without a lot goes last": {two, 100, 95, "", "A:30? B:50? :15?", 20},
 		"on hold, but the lot is named":   {two, 100, 40, "B", "B:40", 20},
+		"lots on hold in part":            {part, 80, 45, "", "A:10? B:35?", 0},
+		"their rest goes last":            {part, 100, 85, "", ":5? A:30? B:50?", 15},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, c.want, shown(takeFromLots(c.lots, c.stock, c.need, c.number, c.keep)))

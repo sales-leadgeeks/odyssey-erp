@@ -834,7 +834,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	apiHandler.TakeFromDevices(cmmsService, qmsService)
 
 	mrpHandler.SetQMSService(qmsService)
-	if wireQualityHolds(releaseProfile, inventoryService, mrpHandler, qmsService) {
+	if wireQualityHolds(releaseProfile, inventoryService, procurementService, mrpHandler, qmsService) {
 		logger.Info("quality holds enforced on outbound stock moves", slog.String("release_profile", string(releaseProfile)))
 	}
 

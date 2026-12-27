@@ -35,6 +35,10 @@ func (f *fakeHoldChecker) HeldGoods(context.Context, pgx.Tx, int64, int64, int64
 	return nil, errors.New("not expected by these tests")
 }
 
+func (f *fakeHoldChecker) GoodsCounted(context.Context, pgx.Tx, inventory.Counted) error {
+	return errors.New("not expected by these tests")
+}
+
 func (f *fakeHoldChecker) ActiveHoldForReference(_ context.Context, _ pgx.Tx, companyID int64, module string, referenceID int64) (int64, string, error) {
 	f.calls = append(f.calls, module)
 	if companyID != 3 || referenceID != 11 {

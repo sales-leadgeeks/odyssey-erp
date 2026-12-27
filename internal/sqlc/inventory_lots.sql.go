@@ -684,15 +684,15 @@ func (q *Queries) LotsThatLeft(ctx context.Context, arg LotsThatLeftParams) ([]L
 }
 
 const lotsToTakeFrom = `-- name: LotsToTakeFrom :many
-SELECT l.id, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.unit_cost
-FROM inventory_lots l
-WHERE l.product_id = $1 AND l.warehouse_id = $2 AND l.qty_on_hand > 0
-ORDER BY l.lot_number IN (SELECT COALESCE(g.lot, '') FROM held_goods($2, $1) g), COALESCE(l.expiry_date < $3::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id
+SELECT l.id, l.lot_number, l.expiry_date, l.received_at, l.qty_on_hand, l.unit_cost, COALESCE(h.qty, 0)::numeric(14,4) AS held
+FROM inventory_lots l LEFT JOIN held_lots($1, $2) h ON h.lot = l.lot_number
+WHERE l.product_id = $2 AND l.warehouse_id = $1 AND l.qty_on_hand > 0
+ORDER BY h.lot IS NOT NULL, COALESCE(l.expiry_date < $3::date, FALSE), l.expiry_date NULLS LAST, l.received_at, l.id
 `
 
 type LotsToTakeFromParams struct {
-	ProductID   int64       `json:"product_id"`
 	WarehouseID int64       `json:"warehouse_id"`
+	ProductID   int64       `json:"product_id"`
 	Today       pgtype.Date `json:"today"`
 }
 
@@ -703,12 +703,13 @@ type LotsToTakeFromRow struct {
 	ReceivedAt pgtype.Timestamptz `json:"received_at"`
 	QtyOnHand  pgtype.Numeric     `json:"qty_on_hand"`
 	UnitCost   pgtype.Numeric     `json:"unit_cost"`
+	Held       pgtype.Numeric     `json:"held"`
 }
 
 // The lots of a product in a warehouse in the order in which goods leave: unexpired ones first,
-// then the one that expires first. Lots on hold come last.
+// then the one that expires first. Lots on hold come last. held is how much of a lot is.
 func (q *Queries) LotsToTakeFrom(ctx context.Context, arg LotsToTakeFromParams) ([]LotsToTakeFromRow, error) {
-	rows, err := q.db.Query(ctx, lotsToTakeFrom, arg.ProductID, arg.WarehouseID, arg.Today)
+	rows, err := q.db.Query(ctx, lotsToTakeFrom, arg.WarehouseID, arg.ProductID, arg.Today)
 	if err != nil {
 		return nil, err
 	}
@@ -723,6 +724,7 @@ func (q *Queries) LotsToTakeFrom(ctx context.Context, arg LotsToTakeFromParams) 
 			&i.ReceivedAt,
 			&i.QtyOnHand,
 			&i.UnitCost,
+			&i.Held,
 		); err != nil {
 			return nil, err
 		}

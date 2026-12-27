@@ -1,0 +1,1 @@
+{{ define "partials/qms/inspected_module.html" }}{{ if eq . "GRN" }}Penerimaan / Receipt{{ else if eq . "WORK_ORDER" }}Produksi / Production{{ else if eq . "INVENTORY" }}Barang di gudang / Goods in stock{{ else if eq . "PRODUCT" }}Produk / Product{{ else }}Lainnya / Other{{ end }}{{ end }}

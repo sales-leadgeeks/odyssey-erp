@@ -176,6 +176,10 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/projects/workspace/{id}/tasks/{taskID}": {"project_tasks", of("project_tasks", "project_id=(SELECT MAX(p.id) FROM projects p WHERE company_id=$1 AND EXISTS (SELECT 1 FROM project_tasks WHERE project_id=p.id))"), "name"},
 		"/finance/consol/groups/{id}": {"consol_groups", `WITH g AS (INSERT INTO consol_groups(name,reporting_currency) VALUES('Edited '||$1::bigint,'IDR') RETURNING id)
 			INSERT INTO consol_members(group_id,company_id) SELECT g.id,$1 FROM g RETURNING group_id`, "name"},
+		"/qms/objectives/{id}/edit": {"quality_objectives", `INSERT INTO quality_objectives(company_id,name,metric_type,target_value,frequency,owner_id,start_date) SELECT $1,'EDITED','FPY',98,'MONTHLY',(SELECT MAX(id) FROM users),CURRENT_DATE RETURNING id`, "name"},
+		"/qms/plans/{id}/edit": {"qms_inspection_plans", `WITH p AS (INSERT INTO qms_inspection_plans(company_id,name,product_id,occasion,version,created_by) SELECT $1,'EDITED',(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),'RECEIPT',1,MAX(id) FROM users RETURNING id,created_by),
+			v AS (INSERT INTO qms_inspection_plan_versions(company_id,plan_id,version,sample_kind,written_by) SELECT $1,id,1,'ALL',created_by FROM p)
+			INSERT INTO qms_inspection_plan_steps(company_id,plan_id,version,step_sequence,name) SELECT $1,id,1,1,'x' FROM p RETURNING plan_id`, "name"},
 		"/finance/forecasting/scenarios/{id}": {"forecast_scenarios", `INSERT INTO forecast_scenarios(company_id,name) VALUES($1,'Edited') RETURNING id`, "name"},
 		"/finance/forecasting/adjustments/{id}": {"forecast_adjustments", `WITH s AS (INSERT INTO forecast_scenarios(company_id,name) VALUES($1,'Adjusted') RETURNING id)
 			INSERT INTO forecast_adjustments(company_id,scenario_id,adjustment_type,description,amount,currency,expected_date) SELECT $1,s.id,'MANUAL','Rent',-5,'IDR',CURRENT_DATE FROM s RETURNING id`, "description"},

@@ -154,15 +154,15 @@ var Soon = []Duty{
 	{
 		Kind: notifications.TypeQualityHold, Route: "GET /qms/holds", List: "/qms/holds", Title: "Barang ditahan / Something was put on hold",
 		Opens: []string{"qms.hold.view"}, Manages: []string{"qms.hold.manage"},
-		Query: `WITH records AS (SELECT h.company_id,NULL::bigint AS owner,ARRAY[h.created_by] AS by,'hold:'||h.id AS key,` + heldGoods + ` AS what,REPLACE(h.reason,' / ','/') AS why,'/qms/holds?company='||h.company_id AS url,h.created_at AS since
-			FROM qms_holds h` + heldFrom + `WHERE h.status='ACTIVE'` + soonAll,
+		Query: `WITH records AS (SELECT h.company_id,NULL::bigint AS owner,` + heldBy + ` AS by,'hold:'||h.id AS key,` + heldGoods + ` AS what,` + heldReason + ` AS why,'/qms/holds?company='||h.company_id AS url,h.created_at AS since
+			FROM qms_holds h` + heldFrom + inspectedGoods + `WHERE h.status='ACTIVE' AND of.status IS DISTINCT FROM 'PLANNED' AND of.status IS DISTINCT FROM 'IN_PROGRESS'` + soonAll,
 	},
 	{
 		// Whoever makes the goods learns why they cannot go on.
 		Kind: notifications.TypeQualityHold, Route: "GET /mrp/work-orders/{id}/dispatch", List: "/mrp/dispatch", Title: "Perintah produksi ditahan / A production order was put on hold",
 		Opens: production,
-		Query: `WITH records AS (SELECT h.company_id,o.created_by AS owner,ARRAY[h.created_by] AS by,'hold:'||h.id AS key,o.number AS what,REPLACE(h.reason,' / ','/') AS why,'/mrp/work-orders/'||o.id||'/dispatch' AS url,h.created_at AS since
-			FROM qms_holds h JOIN mrp_work_orders o ON o.id=h.reference_id AND o.company_id=h.company_id WHERE h.status='ACTIVE' AND h.reference_module='WORK_ORDER'` + soonAll,
+		Query: `WITH records AS (SELECT h.company_id,o.created_by AS owner,ARRAY[h.created_by] AS by,'hold:'||h.id AS key,o.number AS what,` + heldReason + ` AS why,'/mrp/work-orders/'||o.id||'/dispatch' AS url,h.created_at AS since
+			FROM qms_holds h JOIN mrp_work_orders o ON o.id=h.reference_id AND o.company_id=h.company_id` + inspectedGoods + `WHERE h.status='ACTIVE' AND h.reference_module='WORK_ORDER'` + soonAll,
 	},
 	{
 		// Where nobody was chosen, anybody who may review decides. The author does not approve their own version.
@@ -237,8 +237,14 @@ var Soon = []Duty{
 }
 
 const (
-	heldGoods = `COALESCE(o.number,g.number,i.name,p.sku||' · '||p.name,h.reference_module)::text`
-	heldFrom  = ` LEFT JOIN products p ON p.id=h.product_id LEFT JOIN grns g ON h.reference_module='GRN' AND g.id=h.reference_id AND g.company_id=h.company_id
+	// The inspection whose goods a hold keeps. While it waits, the hold is no news: whoever inspects hears of that. When it has
+	// failed, somebody else than whoever made it lets the goods go. Its reason is ours, in both languages.
+	inspectedGoods = ` LEFT JOIN LATERAL (SELECT x.status,ARRAY(SELECT DISTINCT r.created_by FROM qms_inspection_results r WHERE r.inspection_id=x.id AND r.company_id=x.company_id) AS people
+				FROM qms_inspections x WHERE x.hold_id=COALESCE(h.part_of,h.id) AND x.company_id=h.company_id) of ON TRUE `
+	heldBy     = `CASE WHEN of.status IS NULL THEN ARRAY[h.created_by] ELSE of.people END`
+	heldReason = `CASE WHEN of.status IS NULL THEN REPLACE(h.reason,' / ','/') ELSE h.reason END`
+	heldGoods  = `COALESCE(o.number,g.number,i.name,p.sku||' · '||p.name,h.reference_module)::text`
+	heldFrom   = ` LEFT JOIN products p ON p.id=h.product_id LEFT JOIN grns g ON h.reference_module='GRN' AND g.id=h.reference_id AND g.company_id=h.company_id
 				LEFT JOIN mrp_work_orders o ON h.reference_module='WORK_ORDER' AND o.id=h.reference_id AND o.company_id=h.company_id
 				LEFT JOIN qms_inspections i ON h.reference_module='INSPECTION' AND i.id=h.reference_id AND i.company_id=h.company_id `
 

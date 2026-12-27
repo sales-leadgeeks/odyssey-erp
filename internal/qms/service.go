@@ -15,10 +15,13 @@ import (
 
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 )
 
 func init() {
-	shared.RegisterUserSafeMessage(ErrSupplierNotFound, "Supplier not found.")
+	shared.RegisterUserSafeMessage(ErrSupplierNotFound, "Pemasok tidak ditemukan / Supplier not found")
+	shared.RegisterUserSafeMessage(ErrQualityObjectiveNotFound, "Sasaran tidak ditemukan / Objective not found")
+	shared.RegisterUserSafeMessage(ErrNotObjectiveOwner, "Hanya penanggung jawab sasaran ini, dan yang mengelola sasaran, yang mencatat / Only whoever is responsible for this objective, and whoever manages objectives, records for it")
 	shared.RegisterUserSafeMessage(ErrProductNotFound, "Product not found.")
 	shared.RegisterUserSafeMessage(ErrInvalidTransition, "This status change is not allowed from the current status.")
 	shared.RegisterUserSafeMessage(ErrStatusChanged, "The record was changed by someone else. Reload and try again.")
@@ -36,6 +39,8 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrInvalidHoldScope, "The hold's product, warehouse and lot do not match.")
 	shared.RegisterUserSafeMessage(ErrWarehouseNotFound, "Warehouse not found.")
 	shared.RegisterUserSafeMessage(ErrLotNotFound, "Lot not found.")
+	shared.RegisterUserSafeMessage(ErrHoldOfInspection, "Barang ini menunggu pemeriksaannya; catat hasilnya dulu / These goods wait for their inspection; record its results first")
+	shared.RegisterUserSafeMessage(ErrOwnInspection, "Yang memeriksa barang ini, atau menarik pemeriksaannya, tidak melepasnya; orang lain yang berhak harus melakukannya / Whoever inspected these goods, or withdrew the inspection, does not let them go; somebody else with the right has to")
 }
 
 // AuditPort records audit events for QMS writes.
@@ -51,7 +56,6 @@ const (
 	AuditEntityAudit            = "qms_audit"
 	AuditEntityAuditFinding     = "qms_audit_finding"
 	AuditEntitySupplierQuality  = "qms_supplier_quality"
-	AuditEntitySupplierAudit    = "qms_supplier_audit"
 	AuditEntityQualityObjective = "qms_quality_objective"
 	AuditEntityInspection       = "qms_inspection"
 	AuditEntityInspectionPlan   = "qms_inspection_plan"
@@ -103,6 +107,17 @@ func (s *Service) record(ctx context.Context, actorID int64, entity, action stri
 	}); err != nil {
 		slog.Default().Warn("qms: record audit event", slog.String("entity", entity), slog.String("action", action), slog.Int64("entity_id", entityID), slog.Any("error", err))
 	}
+}
+
+// recordTx writes an audit event that commits together with what it is about.
+func (s *Service) recordTx(ctx context.Context, tx pgx.Tx, actorID int64, entity, action string, entityID int64, meta map[string]any) error {
+	audit, ok := s.audit.(interface {
+		RecordTx(ctx context.Context, tx pgx.Tx, log shared.AuditLog) error
+	})
+	if !ok {
+		return nil
+	}
+	return audit.RecordTx(ctx, tx, shared.AuditLog{ActorID: actorID, Action: action, Entity: entity, EntityID: strconv.FormatInt(entityID, 10), Meta: meta})
 }
 
 // NewService constructs a Service instance.
@@ -427,6 +442,11 @@ func (s *Service) CreateAudit(ctx context.Context, req CreateAuditRequest) (Audi
 		return Audit{}, err
 	}
 
+	if req.SupplierID != 0 {
+		if err := s.supplierVisible(ctx, req.SupplierID, req.CompanyID); err != nil {
+			return Audit{}, err
+		}
+	}
 	audit, err := s.repo.InsertAudit(ctx, req, s.now().Year())
 	if err != nil {
 		return Audit{}, err
@@ -440,9 +460,9 @@ func (s *Service) GetAudit(ctx context.Context, id, companyID int64) (Audit, err
 	return s.repo.GetAudit(ctx, id, companyID)
 }
 
-// ListAudits returns audits filtered by criteria.
-func (s *Service) ListAudits(ctx context.Context, companyID int64, status *Status, auditType string, limit, offset int) ([]Audit, error) {
-	return s.repo.ListAudits(ctx, companyID, status, auditType, limit, offset)
+// ListAudits returns audits, narrowed by what is not empty.
+func (s *Service) ListAudits(ctx context.Context, companyID int64, status *Status, auditType string, supplierID int64, limit, offset int) ([]Audit, error) {
+	return s.repo.ListAudits(ctx, companyID, status, auditType, supplierID, limit, offset)
 }
 
 // ============================================================================
@@ -513,61 +533,6 @@ func (s *Service) GetSupplierQuality(ctx context.Context, id, companyID int64) (
 // ListSupplierQuality returns supplier quality records.
 func (s *Service) ListSupplierQuality(ctx context.Context, companyID int64, status *Status, limit, offset int) ([]SupplierQuality, error) {
 	return s.repo.ListSupplierQuality(ctx, companyID, status, limit, offset)
-}
-
-// CreateSupplierAudit creates a supplier audit for a supplier visible to
-// req.CompanyID.
-// No HTTP route yet; see Batch C plan.
-func (s *Service) CreateSupplierAudit(ctx context.Context, req CreateSupplierAuditRequest) (SupplierAudit, error) {
-	if err := req.Validate(); err != nil {
-		return SupplierAudit{}, err
-	}
-	if err := s.supplierVisible(ctx, req.SupplierID, req.CompanyID); err != nil {
-		return SupplierAudit{}, err
-	}
-	sa, err := s.repo.InsertSupplierAudit(ctx, req)
-	if err != nil {
-		return SupplierAudit{}, err
-	}
-	s.record(ctx, req.ActorID, AuditEntitySupplierAudit, "create", sa.ID, map[string]any{"supplier_id": req.SupplierID, "company_id": req.CompanyID})
-	return sa, nil
-}
-
-// CreateQualityObjective creates a quality objective.
-// No HTTP route yet; see Batch C plan.
-func (s *Service) CreateQualityObjective(ctx context.Context, req CreateQualityObjectiveRequest) (QualityObjective, error) {
-	if err := req.Validate(); err != nil {
-		return QualityObjective{}, err
-	}
-	obj, err := s.repo.InsertQualityObjective(ctx, req)
-	if err != nil {
-		return QualityObjective{}, err
-	}
-	s.record(ctx, req.ActorID, AuditEntityQualityObjective, "create", obj.ID, map[string]any{"company_id": req.CompanyID})
-	return obj, nil
-}
-
-// RecordMeasurement records a measurement for a quality objective of
-// req.CompanyID.
-// No HTTP route yet; see Batch C plan.
-func (s *Service) RecordMeasurement(ctx context.Context, req RecordMeasurementRequest) (QualityObjectiveMeasurement, error) {
-	if err := req.Validate(); err != nil {
-		return QualityObjectiveMeasurement{}, err
-	}
-	if _, err := s.repo.GetQualityObjective(ctx, req.ObjectiveID, req.CompanyID); err != nil {
-		return QualityObjectiveMeasurement{}, err
-	}
-	m, err := s.repo.InsertMeasurement(ctx, req)
-	if err != nil {
-		return QualityObjectiveMeasurement{}, err
-	}
-	s.record(ctx, req.ActorID, AuditEntityQualityObjective, "measure", req.ObjectiveID, map[string]any{"measurement_id": m.ID, "value": req.Value})
-	return m, nil
-}
-
-// GetMeasurements returns measurements for an objective of companyID.
-func (s *Service) GetMeasurements(ctx context.Context, objectiveID, companyID int64, limit int) ([]QualityObjectiveMeasurement, error) {
-	return s.repo.GetMeasurements(ctx, objectiveID, companyID, limit)
 }
 
 // UpdateNCRRequest defines the payload for updating an NCR.
@@ -680,91 +645,6 @@ func (r CreateSupplierQualityRequest) Validate() error {
 	return nil
 }
 
-// CreateSupplierAuditRequest defines the payload for creating a supplier audit.
-type CreateSupplierAuditRequest struct {
-	CompanyID     int64
-	SupplierID    int64
-	AuditType     string
-	Standard      string
-	PlannedDate   *time.Time
-	LeadAuditorID int64
-	ActorID       int64
-}
-
-func (r CreateSupplierAuditRequest) Validate() error {
-	if r.CompanyID <= 0 {
-		return errors.New("qms: company id required")
-	}
-	if r.SupplierID <= 0 {
-		return errors.New("qms: supplier id required")
-	}
-	if r.LeadAuditorID <= 0 {
-		return errors.New("qms: lead auditor id required")
-	}
-	if r.ActorID <= 0 {
-		return errors.New("qms: actor id required")
-	}
-	return nil
-}
-
-// CreateQualityObjectiveRequest defines the payload for creating a quality objective.
-type CreateQualityObjectiveRequest struct {
-	CompanyID   int64
-	Name        string
-	Description string
-	MetricType  string
-	TargetValue float64
-	Unit        string
-	Frequency   string
-	OwnerID     int64
-	StartDate   time.Time
-	EndDate     *time.Time
-	ActorID     int64
-}
-
-func (r CreateQualityObjectiveRequest) Validate() error {
-	if r.CompanyID <= 0 {
-		return errors.New("qms: company id required")
-	}
-	if strings.TrimSpace(r.Name) == "" {
-		return errors.New("qms: name required")
-	}
-	if strings.TrimSpace(r.MetricType) == "" {
-		return errors.New("qms: metric type required")
-	}
-	if r.OwnerID <= 0 {
-		return errors.New("qms: owner id required")
-	}
-	if r.ActorID <= 0 {
-		return errors.New("qms: actor id required")
-	}
-	return nil
-}
-
-// RecordMeasurementRequest defines the payload for recording a measurement.
-type RecordMeasurementRequest struct {
-	CompanyID       int64
-	ObjectiveID     int64
-	Value           float64
-	MeasurementDate time.Time
-	Notes           string
-	RecordedBy      int64
-	ActorID         int64
-}
-
-func (r RecordMeasurementRequest) Validate() error {
-	if r.ObjectiveID <= 0 {
-		return errors.New("qms: objective id required")
-	}
-	if r.RecordedBy <= 0 {
-		return errors.New("qms: recorded by required")
-	}
-	if r.ActorID <= 0 {
-		return errors.New("qms: actor id required")
-	}
-	return nil
-}
-
 // =============================================================================
 // Inspections
 // =============================================================================
@@ -802,7 +682,7 @@ func (s *Service) GetInspection(ctx context.Context, id, companyID int64) (Inspe
 }
 
 // ListInspections retrieves a page of inspections.
-func (s *Service) ListInspections(ctx context.Context, companyID int64, status, refModule string, limit, offset int32) ([]Inspection, error) {
+func (s *Service) ListInspections(ctx context.Context, companyID int64, status, refModule string, limit, offset int32) ([]sqlc.ListQMSInspectionsRow, error) {
 	return s.repo.ListInspections(ctx, companyID, status, refModule, limit, offset)
 }
 
@@ -834,11 +714,13 @@ func (s *Service) UpdateInspectionStatus(ctx context.Context, id, companyID int6
 	return nil
 }
 
-// InspectionStatusPassed and InspectionStatusHold are the outcomes of a
-// results post.
+// InspectionStatusPassed, InspectionStatusHold and InspectionStatusFailed are
+// the outcomes of a results post; the last one is a failure with nothing left
+// of the goods to hold.
 const (
 	InspectionStatusPassed = "PASSED"
 	InspectionStatusHold   = "HOLD"
+	InspectionStatusFailed = "FAILED"
 )
 
 // inspectionNCRCategory is the category of the NCR a failed inspection
@@ -865,17 +747,38 @@ func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, com
 	if err := ValidateInspectionResults(results); err != nil {
 		return Inspection{}, err
 	}
-	pass := InspectionPassed(results)
-	now := s.now()
+	return s.recordResults(ctx, inspectionID, companyID, actorID, func(_ *Repository, insp Inspection) ([]InspectionResultInput, error) {
+		if insp.PlanID != 0 {
+			return nil, refuse("Pemeriksaan ini mengikuti rencananya; isi hasil setiap kriteria / This inspection follows its plan; enter a result for each criterion")
+		}
+		return results, nil
+	})
+}
 
+// recordResults records what read makes of the results, once the inspection is locked. One that names its goods holds or
+// releases them, and leads to a decision about them; any other puts its document on hold and raises an NCR.
+func (s *Service) recordResults(ctx context.Context, inspectionID, companyID, actorID int64, read func(*Repository, Inspection) ([]InspectionResultInput, error)) (Inspection, error) {
+	now := s.now()
 	var (
-		out    Inspection
-		from   string
-		hold   CreateQualityHoldRequest
-		holdID int64
-		ncr    NonConformanceReport
+		out     Inspection
+		results []InspectionResultInput
+		pass    bool
+		from    string
+		hold    CreateQualityHoldRequest
+		holdID  int64
+		ncr     NonConformanceReport
 	)
 	err := s.repo.WithTx(ctx, func(tx *Repository) error {
+		// A stock take has the balance first, and then the inspection of what is on hold.
+		goods, err := tx.GetInspection(ctx, inspectionID, companyID)
+		if err != nil {
+			return err
+		}
+		if goods.WarehouseID != 0 {
+			if _, err := tx.queries.LockStockToInspect(ctx, sqlc.LockStockToInspectParams{ProductID: goods.ProductID, WarehouseID: goods.WarehouseID, CompanyID: companyID}); noRowsIsNil(err) != nil {
+				return err
+			}
+		}
 		insp, err := tx.GetInspectionForUpdate(ctx, inspectionID, companyID)
 		if err != nil {
 			return err
@@ -883,17 +786,28 @@ func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, com
 		if insp.Status != "PLANNED" && insp.Status != "IN_PROGRESS" {
 			return fmt.Errorf("%w: inspection %d is %s", ErrInspectionNotOpen, insp.ID, insp.Status)
 		}
-		from = insp.Status
+		if results, err = read(tx, insp); err != nil {
+			return err
+		}
+		pass, from = InspectionPassed(results), insp.Status
 		for _, res := range results {
 			if _, err := tx.InsertInspectionResult(ctx, insp.CompanyID, insp.ID, actorID, res); err != nil {
 				return err
 			}
 		}
-		if pass {
-			if err := tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusPassed, &now, actorID); err != nil {
+		if insp.Quantity != "" {
+			if holdID, err = s.goodsInspected(ctx, tx, insp, actorID, results); err != nil {
 				return err
 			}
-		} else {
+		}
+		switch {
+		case pass:
+			err = tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusPassed, &now, actorID)
+		case insp.Quantity != "" && holdID == 0:
+			err = tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusFailed, &now, actorID)
+		case insp.Quantity != "":
+			err = tx.CompleteInspection(ctx, insp.ID, companyID, InspectionStatusHold, nil, actorID)
+		default:
 			module, refID := InspectionHoldTarget(insp.ReferenceModule, insp.ReferenceID, insp.ID)
 			hold = CreateQualityHoldRequest{
 				CompanyID:       companyID,
@@ -915,6 +829,9 @@ func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, com
 			}
 			if holdID, err = tx.InsertQualityHold(ctx, hold); err != nil {
 				return fmt.Errorf("qms: insert inspection hold: %w", err)
+			}
+			if err := tx.queries.InspectionHeldBy(ctx, sqlc.InspectionHeldByParams{HoldID: holdID, ID: insp.ID, CompanyID: companyID}); err != nil {
+				return err
 			}
 			sourceID := insp.ID
 			req := normaliseNCRRequest(CreateNCRRequest{
@@ -942,6 +859,9 @@ func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, com
 				return err
 			}
 		}
+		if err != nil {
+			return err
+		}
 		out, err = tx.GetInspection(ctx, insp.ID, companyID)
 		return err
 	})
@@ -951,8 +871,10 @@ func (s *Service) RecordInspectionResults(ctx context.Context, inspectionID, com
 
 	// Recorded after WithTx committed: a rolled-back post leaves no audit row.
 	meta := map[string]any{"pass": pass, "from": from, "to": out.Status, "results": len(results)}
-	if !pass {
+	if holdID != 0 {
 		meta["hold_id"] = holdID
+	}
+	if ncr.ID != 0 {
 		meta["ncr_id"] = ncr.ID
 		s.record(ctx, actorID, AuditEntityHold, "create", holdID, map[string]any{
 			"company_id": companyID, "reference_module": hold.ReferenceModule, "reference_id": hold.ReferenceID, "inspection_id": out.ID,
@@ -1114,15 +1036,43 @@ func (s *Service) ListQualityHolds(ctx context.Context, companyID int64, module 
 
 // ReleaseQualityHold releases an ACTIVE hold of companyID and audits it
 // (qms_hold/release). ErrHoldNotFound when the hold is unknown, belongs to
-// another company or is already released.
+// another company or is already released. Goods that failed an inspection are let
+// go by somebody else than whoever inspected them, see MayRelease, and with that
+// the inspection is closed.
 func (s *Service) ReleaseQualityHold(ctx context.Context, id, companyID, actorID int64) error {
 	if id <= 0 || companyID <= 0 || actorID <= 0 {
 		return errors.New("qms: invalid arguments for release hold")
 	}
-	if err := s.repo.ReleaseQualityHold(ctx, id, companyID, actorID); err != nil {
+	if err := s.MayRelease(ctx, id, companyID, actorID); err != nil {
+		return err
+	}
+	if err := s.repo.WithTx(ctx, func(tx *Repository) error {
+		if err := tx.ReleaseQualityHold(ctx, id, companyID, actorID); err != nil {
+			return err
+		}
+		return tx.queries.CloseFailedInspection(ctx, sqlc.CloseFailedInspectionParams{HoldID: id, CompanyID: companyID, ActorID: actorID})
+	}); err != nil {
 		return err
 	}
 	s.record(ctx, actorID, AuditEntityHold, "release", id, map[string]any{"company_id": companyID})
+	return nil
+}
+
+// MayRelease refuses to end the hold of an inspection before anybody has made it
+// (ErrHoldOfInspection), and to whoever has made it (ErrOwnInspection), also when
+// it names a document and no goods. Any other hold can be released.
+func (s *Service) MayRelease(ctx context.Context, holdID, companyID, actorID int64) error {
+	of, err := s.repo.queries.InspectionOfHold(ctx, sqlc.InspectionOfHoldParams{HoldID: holdID, CompanyID: companyID, UserID: actorID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	case of.Status == "PLANNED" || of.Status == "IN_PROGRESS":
+		return ErrHoldOfInspection
+	case of.InspectedIt:
+		return ErrOwnInspection
+	}
 	return nil
 }
 

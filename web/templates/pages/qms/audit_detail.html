@@ -3,18 +3,21 @@
 {{ define "content" }}
 {{ $csrf := .CSRFToken }}{{ $a := .Data.Audit }}{{ $manages := .Data.Manages }}{{ $assets := .Data.Assets }}
 <div class="page-container">
-    <header class="page-header"><div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $a.Number }} · {{ $a.Title }}</h1><p class="page-subtitle">{{ $a.AuditType }}{{ with $a.Standard }} · {{ . }}{{ end }}</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/qms/audits">Semua audit / All audits</a></div></header>
+    <header class="page-header"><div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $a.Number }} · {{ $a.Title }}</h1><p class="page-subtitle"><span>{{ template "partials/qms/audit_type.html" $a.AuditType }}</span>{{ with $a.Standard }} · {{ . }}{{ end }}</p></div><div class="page-header__actions"><a class="btn btn--secondary" href="/qms/audits">Semua audit / All audits</a></div></header>
     <div class="page-content">
         <section class="card" aria-labelledby="audit">
             <h2 class="card__title" id="audit">Audit</h2>
-            <p class="mt-4">{{ template "partials/ui/status_badge.html" $a.Status }}</p>
+            <p class="mt-4"><span class="badge badge--neutral">{{ template "partials/qms/audit_status.html" $a.Status }}</span></p>
             <dl class="mt-4">
+                {{ if $a.Supplier }}<dt>Pemasok / Supplier</dt><dd><a href="/qms/audits?supplier_id={{ $a.SupplierID }}" data-verbatim>{{ $a.Supplier }}</a></dd>{{ end }}
+                {{ if $a.Score }}<dt>Nilai / Score</dt><dd>{{ $a.Score }}</dd>{{ end }}
+                {{ if or $a.ReportNumber $a.ReportDate }}<dt>Laporan / Report</dt><dd>{{ with $a.ReportNumber }}<span data-verbatim>{{ . }}</span> {{ end }}{{ if $a.ReportDate }}<span>{{ formatDatePtr $a.ReportDate }}</span>{{ end }}</dd>{{ end }}
                 {{ if $a.Scope }}<dt>Lingkup / Scope</dt><dd data-verbatim>{{ $a.Scope }}</dd>{{ end }}
                 {{ if $a.Description }}<dt>Keterangan / Description</dt><dd data-verbatim>{{ $a.Description }}</dd>{{ end }}
                 <dt>Rencana / Planned</dt><dd>{{ if $a.PlannedStart }}{{ formatDatePtr $a.PlannedStart }}{{ else }}—{{ end }} – {{ if $a.PlannedEnd }}{{ formatDatePtr $a.PlannedEnd }}{{ else }}—{{ end }}</dd>
                 <dt>Dilaksanakan / Carried out</dt><dd>{{ if $a.ActualStart }}{{ formatDatePtr $a.ActualStart }}{{ else }}—{{ end }} – {{ if $a.ActualEnd }}{{ formatDatePtr $a.ActualEnd }}{{ else }}—{{ end }}</dd>
             </dl>
-            {{ if and $manages .Data.Next }}<form method="post" action="/qms/audits/{{ $a.ID }}/status" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" name="status" value="{{ .Data.Next }}" class="btn btn--primary">{{ if eq .Data.Next "IN_PROGRESS" }}Mulai / Start{{ else if eq .Data.Next "COMPLETED" }}Selesai dilaksanakan / Carried out{{ else if eq .Data.Next "REPORTED" }}Sudah dilaporkan / Reported{{ else }}Tutup / Close{{ end }}</button></form>{{ end }}
+            {{ if and $manages .Data.Next }}<form method="post" action="/qms/audits/{{ $a.ID }}/status" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ if eq .Data.Next "REPORTED" }}<div class="form-grid mb-4"><label class="form-group"><span class="form-label">Nomor laporan, bila ada / Number of the report, if any</span><input class="form-input" name="report_number" maxlength="100"></label>{{ if $a.SupplierID }}<label class="form-group"><span class="form-label">Nilai 0–100, bila ada / Score 0–100, if any</span><input class="form-input" name="score" inputmode="decimal"></label>{{ end }}</div>{{ end }}<button type="submit" name="status" value="{{ .Data.Next }}" class="btn btn--primary">{{ if eq .Data.Next "IN_PROGRESS" }}Mulai / Start{{ else if eq .Data.Next "COMPLETED" }}Selesai dilaksanakan / Carried out{{ else if eq .Data.Next "REPORTED" }}Sudah dilaporkan / Reported{{ else }}Tutup / Close{{ end }}</button></form>{{ end }}
         </section>
         <section class="card" aria-labelledby="findings">
             <h2 class="card__title" id="findings">Temuan / Findings</h2>

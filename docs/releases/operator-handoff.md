@@ -333,5 +333,8 @@ to know one redirect address only, the one that the page shows.
   (202). Decide who gets `report.run`, `report.share` and `report.schedule.manage`: no role but the administrator has them after an
   upgrade (201). A long report as XLSX takes up to 700 MB of memory for a moment, and two are made at a time: plan 1.5 GB for each
   process. One request for changes ends the review of a document, and its author does not choose who stands in (199).
+- **Quality.** A product with an inspection plan stays on hold from its receipt until the results are there; a company can choose to be
+  warned only, or nothing (204). Whoever inspected goods that failed cannot release them: two people with the right are needed. A
+  failure neither opens a nonconformity report nor moves the goods by itself (205). Audits need `qms.audit.manage`.
 - **Dates and codes.** Companies may use the same codes and numbers (128, 132), and close their months for themselves.
 - Invoices without VAT need no number of Coretax, and do not keep a tax period open (decision 121).

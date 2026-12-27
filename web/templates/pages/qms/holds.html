@@ -83,6 +83,8 @@
                 {{ with .Document }}<div class="small">{{ . }}</div>{{ end }}
                 {{ with .Product }}<div class="small">{{ . }}</div>{{ end }}
                 {{ with .Lot }}<div class="small text-muted"><span>Lot</span> <span>{{ . }}</span></div>{{ end }}
+                {{ with .Qty }}<div class="small text-muted"><span>Jumlah / Quantity</span> <span>{{ formatQuantity . }}</span></div>{{ end }}
+                {{ with .Missing }}<div class="small text-muted"><span>Tidak ditemukan saat dihitung / Not found by a count</span> <span>{{ formatQuantity . }}</span></div>{{ end }}
                 {{ with .Warehouse }}<div class="small text-muted">{{ . }}</div>{{ end }}
               </td>
               <td class="py-3">
@@ -93,7 +95,10 @@
                 <i class="bi bi-calendar3 me-1"></i><span>{{ .CreatedAt.Format "02 Jan 2006" }}</span> <span>{{ .RaisedBy }}</span>
               </td>
               <td class="pe-4 py-3 text-end">
-                {{ if and (eq .Status "ACTIVE") $manages }}
+                {{ if and (eq .Status "ACTIVE") .InspectionID (pathAllowed "GET /qms/inspections/{id}") }}
+                <a href="/qms/inspections/{{ .InspectionID }}" class="btn btn--sm btn-light border shadow-sm rounded-pill px-3">Lihat pemeriksaan / See the inspection</a>
+                {{ end }}
+                {{ if and (eq .Status "ACTIVE") $manages (not .Waits) }}
                 <form action="/qms/holds/{{ .ID }}/release" method="POST" class="d-inline">
                   <input type="hidden" name="csrf_token" value="{{ $csrf }}">
                   <button type="submit" class="btn btn--sm btn-light border shadow-sm text-danger rounded-pill px-3">

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -158,6 +159,7 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			NextRecipe                                    string // that a draft gets when it is released
 			HasRouting, HasWIP                            bool
 			Holds                                         string
+			Stopped                                       bool // for more than an inspection that nobody has made yet
 		}
 		// A draft takes the recipe and the steps that are in force on the day on which it starts.
 		found, err := rowsOf[head](ctx, h, `SELECT o.id,o.number,p.sku,p.name,COALESCE(u.code,''),COALESCE(w.name,''),o.status,o.product_id,TRIM_SCALE(o.planned_qty)::text,TRIM_SCALE(o.completed_qty)::text,TRIM_SCALE(o.planned_qty-o.completed_qty)::text,
@@ -165,7 +167,8 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 				COALESCE((SELECT n.version FROM mrp_boms n WHERE n.company_id=o.company_id AND n.product_id=o.product_id AND n.active AND n.revision_status='APPROVED' AND n.effective_from<=GREATEST(o.planned_start_date,$3) AND (n.effective_to IS NULL OR n.effective_to>=GREATEST(o.planned_start_date,$3)) ORDER BY n.effective_from DESC,n.id DESC LIMIT 1),''),
 				EXISTS (SELECT 1 FROM mrp_routings n WHERE n.company_id=o.company_id AND n.product_id=o.product_id AND n.active),
 				EXISTS (SELECT 1 FROM mrp_wip_locations l WHERE l.company_id=o.company_id AND l.warehouse_id=o.warehouse_id AND l.active AND (l.work_center_id IS NULL OR l.work_center_id=(SELECT s.work_center_id FROM mrp_work_order_operations s WHERE s.work_order_id=o.id ORDER BY s.sequence LIMIT 1))),
-				COALESCE((SELECT STRING_AGG(x.reason,'; ' ORDER BY x.id) FROM qms_holds x WHERE x.company_id=o.company_id AND x.reference_module='WORK_ORDER' AND x.reference_id=o.id AND x.status='ACTIVE'),'')
+				COALESCE((SELECT STRING_AGG(x.reason,'; ' ORDER BY x.id) FROM qms_holds x WHERE x.company_id=o.company_id AND x.reference_module='WORK_ORDER' AND x.reference_id=o.id AND x.status='ACTIVE'),''),
+				EXISTS (SELECT 1 FROM qms_holds x LEFT JOIN qms_inspections i ON i.hold_id=x.id AND i.company_id=x.company_id WHERE x.company_id=o.company_id AND x.reference_module='WORK_ORDER' AND x.reference_id=o.id AND x.status='ACTIVE' AND COALESCE(i.status NOT IN ('PLANNED','IN_PROGRESS'),TRUE))
 			FROM mrp_work_orders o JOIN products p ON p.id=o.product_id LEFT JOIN units u ON u.id=p.unit_id LEFT JOIN warehouses w ON w.id=o.warehouse_id LEFT JOIN mrp_boms b ON b.id=o.bom_id LEFT JOIN mrp_routings t ON t.id=o.routing_id
 			WHERE o.id=$1 AND o.company_id=$2`, id, company, today)
 		if err != nil {
@@ -288,10 +291,11 @@ func (h *Handler) orderPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		centers, err := rowsOf[choices.Option](ctx, h, `SELECT id,code,name FROM mrp_work_centers WHERE company_id=$1 AND active ORDER BY name,id`, company)
-		return map[string]any{"Gates": gates, "Reports": reports, "Costs": costs[0], "Booked": booked, "Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
+		inspected, err2 := h.inspected(ctx, company, order.ID)
+		return map[string]any{"Inspections": inspected, "Gates": gates, "Reports": reports, "Costs": costs[0], "Booked": booked, "Order": order, "Materials": materials, "Steps": steps, "History": history, "Outside": outside, "Suppliers": suppliers, "Centers": centers,
 			"Open":     order.Status == "RELEASED" || order.Status == "IN_PROGRESS",
 			"HasLeft":  slices.ContainsFunc(materials, func(m orderMaterial) bool { return m.HasLeft }),
-			"Holdable": h.HoldCheckerConfigured()}, err
+			"Holdable": h.HoldCheckerConfigured()}, errors.Join(err, err2)
 	})
 }
 
@@ -741,4 +745,12 @@ func (h *Handler) analyticsPage(w http.ResponseWriter, r *http.Request) {
 		centers, err := rowsOf[choices.Option](ctx, h, `SELECT id,code,name FROM mrp_work_centers WHERE company_id=$1 ORDER BY name,id`, company)
 		return map[string]any{"Metrics": metrics, "Lines": lines, "From": from, "To": to, "Center": center, "Centers": centers, "Query": fmt.Sprintf("from=%s&to=%s&work_center_id=%d&product_id=%d", from.Format(time.DateOnly), to.Format(time.DateOnly), center, product)}, err
 	})
+}
+
+// inspected lists the inspections of an order, where quality hears of its steps and goods.
+func (h *Handler) inspected(ctx context.Context, company, order int64) ([]inventory.Inspected, error) {
+	if h.quality == nil {
+		return nil, nil
+	}
+	return h.quality.InspectionsOf(ctx, company, true, order)
 }

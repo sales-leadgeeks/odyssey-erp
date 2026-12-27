@@ -29,9 +29,7 @@ func TestServiceRejectsInvalidRequestsWithoutRepository(t *testing.T) {
 		{"audit", func() error { _, err := svc.CreateAudit(ctx, CreateAuditRequest{}); return err }},
 		{"finding", func() error { _, err := svc.AddFinding(ctx, CreateFindingRequest{}); return err }},
 		{"supplier quality", func() error { _, err := svc.CreateSupplierQuality(ctx, CreateSupplierQualityRequest{}); return err }},
-		{"supplier audit", func() error { _, err := svc.CreateSupplierAudit(ctx, CreateSupplierAuditRequest{}); return err }},
-		{"quality objective", func() error { _, err := svc.CreateQualityObjective(ctx, CreateQualityObjectiveRequest{}); return err }},
-		{"measurement", func() error { _, err := svc.RecordMeasurement(ctx, RecordMeasurementRequest{}); return err }},
+		{"measurement", func() error { return svc.RecordMeasurement(ctx, By{}, true, 0, MeasurementInput{}) }},
 		{"inspection", func() error { _, err := svc.CreateInspection(ctx, CreateInspectionRequest{}); return err }},
 		{"inspection plan", func() error { _, err := svc.CreateInspectionPlan(ctx, CreateInspectionPlanRequest{}); return err }},
 	}

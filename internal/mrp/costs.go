@@ -2,6 +2,7 @@ package mrp
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -9,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
+	"github.com/odyssey-erp/odyssey-erp/internal/qms"
 )
 
 // What a production order costs besides its material: the minutes that people report, at the rate of the workplace, and
@@ -176,7 +179,14 @@ func (e *ProductionExecutor) TakeBackReport(ctx context.Context, companyID, acto
 		case order.Status != "RELEASED" && order.Status != "IN_PROGRESS":
 			return refuse("Perintah produksi ini tidak sedang dikerjakan / Nobody is working on this order")
 		}
-		if err := e.checkWorkOrderHold(ctx, tx, companyID, order.ID); err != nil {
+		// An inspection that nobody has made yet does not keep a wrong report as it is.
+		if e.quality != nil {
+			if hold, why, err := e.quality.LockSteps(ctx, tx, companyID, order.ID); err != nil {
+				return err
+			} else if hold != 0 {
+				return fmt.Errorf("%w: %w", ErrInvalidState, &inventory.QualityHoldError{HoldID: hold, Reason: why})
+			}
+		} else if err := e.checkWorkOrderHold(ctx, tx, companyID, order.ID); err != nil {
 			return err
 		}
 		if finished {
@@ -213,6 +223,11 @@ func (e *ProductionExecutor) TakeBackReport(ctx context.Context, companyID, acto
 		}
 		for _, c := range costs {
 			if err := e.charge(ctx, tx, order, actorID, charge{operation: step, report: reportID, amount: -c.Amount, reverses: c.ID}); err != nil {
+				return err
+			}
+		}
+		if e.quality != nil {
+			if err := e.quality.StepTakenBack(ctx, tx, qms.StepDone{By: qms.By{CompanyID: companyID, UserID: actorID}, OrderID: order.ID, OperationID: step}, finished); err != nil {
 				return err
 			}
 		}

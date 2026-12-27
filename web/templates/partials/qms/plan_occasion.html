@@ -1,0 +1,1 @@
+{{ define "partials/qms/plan_occasion.html" }}<span>{{ template "partials/qms/occasion.html" .Occasion }}</span>{{ if .Step }} · <span>sesudah langkah {{ .Step }} / after step {{ .Step }}</span>{{ else if eq .Occasion "PRODUCTION" }} · <span>barang jadi / finished goods</span>{{ end }}{{ end }}

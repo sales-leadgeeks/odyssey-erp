@@ -244,8 +244,10 @@ func TestQMAQMSInspectionResults(t *testing.T) {
 		require.Equal(t, "PACKED", hh.str(`SELECT status FROM wms_pick_tasks WHERE id=$1`, taskID))
 		require.Equal(t, moves, hh.moves(held), "no movement while the hold is active")
 
-		// The admin releases it through the QMS route.
-		res := admin.postForm(fmt.Sprintf("/qms/holds/%d/release", holdID), url.Values{})
+		// The admin inspected it, so the other user releases it through the QMS route.
+		h.requireFlash(admin.postForm(fmt.Sprintf("/qms/holds/%d/release", holdID), url.Values{}), "danger")
+		require.Equal(t, "ACTIVE", h.str(`SELECT status FROM qms_holds WHERE id=$1`, holdID))
+		res := h.as(h.secondUser()).postForm(fmt.Sprintf("/qms/holds/%d/release", holdID), url.Values{})
 		h.requireFlash(res, "success")
 		require.Equal(t, "RELEASED", h.str(`SELECT status FROM qms_holds WHERE id=$1`, holdID))
 

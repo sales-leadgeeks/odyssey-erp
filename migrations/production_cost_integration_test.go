@@ -15,7 +15,7 @@ import (
 // goods that are being inspected at a supplier's step stay so, and signatures count for the same versions.
 func TestProductionCostBeforeAndAfter(t *testing.T) {
 	const name = "000241_production_cost"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, "000257_inspection_plans", name) // inspections name a step of an order by its company
 	ctx := context.Background()
 	exec := func(query string, args ...any) {
 		t.Helper()

@@ -59,16 +59,16 @@ The 13 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` 
 
 ## QMS Permissions
 
-The 20 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` and gated in `internal/qms/http/handler.go` (`MountRoutes`). Every `/qms` route also needs one of `qms.ncr.view`, `qms.capa.view`, `qms.audit.view`, `qms.inspection.view`, `qms.complaint.view`, `qms.supplier_quality.view`, `qms.hold.view` or `qms.admin` to enter the module (`qmsViewPermissions` in `internal/app/router.go`). Write routes are nested inside their group, so a write also needs the group's view code (for example `POST /qms/spc/data` needs `qms.inspection.view` and `qms.inspection.execute`).
+The 20 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` and gated in `internal/qms/http/handler.go` (`MountRoutes`). Every `/qms` route also needs one of `qms.ncr.view`, `qms.capa.view`, `qms.audit.view`, `qms.inspection.view`, `qms.complaint.view`, `qms.supplier_quality.view`, `qms.hold.view`, `qms.specification.view`, `qms.specification.manage` or `qms.admin` to enter the module (`qmsViewPermissions` in `internal/app/router.go`). Write routes are nested inside their group, so a write also needs the group's view code (for example `POST /qms/spc/data` needs `qms.inspection.view` and `qms.inspection.execute`).
 
-`qms.admin` is not a wildcard: it opens only the routes that list it below (inspections, complaints, SPC, ATE and LIMS).
+`qms.admin` is not a wildcard: it opens only the routes that list it below (inspections, plans, complaints, SPC, ATE and LIMS), and it alone decides what happens to goods that were not inspected (`POST /qms/plans/rule`).
 
 | Permission | Description | Enforced at |
 |------------|-------------|-------------|
-| `qms.specification.view` | View specifications and inspection plans | seeded, no route yet |
-| `qms.specification.manage` | Create specifications, inspection plans and SPC control charts | `POST /qms/spc/charts` |
-| `qms.inspection.view` | View inspections and SPC, ATE and LIMS data | `GET /qms/inspections/*`, `/qms/spc/*` group |
-| `qms.inspection.execute` | Create inspections, record SPC samples, ATE results, lab samples and lab results | `POST /qms/inspections/`, `POST /qms/spc/data`, `POST /qms/ate/results`, `POST /qms/lims/samples`, `POST /qms/lims/results` |
+| `qms.specification.view` | View inspection plans | `GET /qms/plans/*` |
+| `qms.specification.manage` | Create specifications, inspection plans and SPC control charts | `POST /qms/plans/`, `POST /qms/plans/{id}/edit`, `POST /qms/plans/{id}/use`, `POST /qms/spc/charts` |
+| `qms.inspection.view` | View inspections and SPC, ATE and LIMS data | `GET /qms/inspections/*`, `GET /qms/plans/*`, `/qms/spc/*` group |
+| `qms.inspection.execute` | Create inspections, record SPC samples, ATE results, lab samples and lab results | `POST /qms/inspections/`, `POST /qms/inspections/{id}/results`, `POST /qms/inspections/{id}/withdraw`, `POST /qms/spc/data`, `POST /qms/ate/results`, `POST /qms/lims/samples`, `POST /qms/lims/results` |
 | `qms.hold.view` | View quality holds | `GET /qms/holds/` (list, filters `module` and `reference_id`) |
 | `qms.hold.manage` | Release quality holds | `POST /qms/holds/{id}/release` (also needs `qms.hold.view`); holds are raised by failed inspection results and the MRP outbox events (`internal/qms/outbox.go`) |
 | `qms.ncr.view` | View NCRs | `GET /qms/ncrs/*` |
@@ -78,18 +78,19 @@ The 20 codes below are defined in `internal/shared/authz_cmms_qms_documents.go` 
 | `qms.capa.create` | Create CAPAs | `POST /qms/capas/` |
 | `qms.capa.manage` | Change CAPA status (not to `EFFECTIVE`) | `POST /qms/capas/{id}/status` |
 | `qms.capa.verify` | Verify CAPA effectiveness | `POST /qms/capas/{id}/verify` |
-| `qms.audit.view` | View audits and findings | `GET /qms/audits/*` |
-| `qms.audit.manage` | Create audits, add findings, request calibration from a finding | `POST /qms/audits/`, `POST /qms/audits/{id}/findings`, `POST /qms/audits/{id}/findings/{findingID}/calibration` |
+| `qms.audit.view` | View audits, findings and quality objectives; record what was measured for an objective of one's own | `GET /qms/audits/*`, `GET /qms/objectives/*`, `POST /qms/objectives/{id}/measurements` |
+| `qms.audit.manage` | Create audits, move them on, add and close findings, request calibration from a finding; write and measure quality objectives | `GET /qms/audits/new`, `POST /qms/audits/`, `POST /qms/audits/{id}/status`, `POST /qms/objectives/`, `POST /qms/objectives/{id}/edit`, `POST /qms/audits/{id}/findings`, `POST /qms/audits/{id}/findings/{findingID}/calibration` |
 | `qms.complaint.view` | View customer complaints | `GET /qms/complaints/*` |
-| `qms.complaint.manage` | Create and manage complaints | seeded, no route yet |
+| `qms.complaint.manage` | Create and manage complaints | `POST /qms/complaints/`, `POST /qms/complaints/{id}/status`, `POST /qms/complaints/{id}/escalate` |
 | `qms.supplier_quality.view` | View supplier quality records | `GET /qms/supplier-quality/*` |
 | `qms.supplier_quality.manage` | Create supplier quality records | `POST /qms/supplier-quality/` |
-| `qms.admin` | QMS administration | module entry; alternative to the view and write codes on `/qms/inspections/*`, `/qms/complaints/*`, `/qms/spc/*`, `/qms/ate/*`, `/qms/lims/*` |
+| `qms.admin` | QMS administration | module entry; alternative to the view and write codes on `/qms/inspections/*`, `/qms/plans/*`, `/qms/complaints/*`, `/qms/spc/*`, `/qms/ate/*`, `/qms/lims/*` |
 
 ### QMS Separation of Duties
 
 Enforced in `internal/qms/service.go`, independent of the permissions above:
 - An NCR disposition's approver (the acting user holding `qms.ncr.manage`) must differ from the NCR's detector and creator.
+- Whoever recorded the results of an inspection that failed does not release its hold.
 - A CAPA cannot be verified by its owner; `EFFECTIVE` is reachable only through `POST /qms/capas/{id}/verify`.
 
 See `docs/guides/qms.md` for the single-user impact of these rules.

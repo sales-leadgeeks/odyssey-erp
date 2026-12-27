@@ -119,7 +119,7 @@ func TestGoodsComeBackWhileSomebodyNamesTheirLots(t *testing.T) {
 			back := []inventory.AdjustmentInput{{Code: "BACK" + l.suffix, CostOf: "SALE" + l.suffix, WarehouseID: shop, ProductID: l.product, Qty: 5, ActorID: l.keeper, RefModule: "RETURN_DELIVERY"}}
 			lots := inventory.NewRepository(l.pool)
 			name := func() error {
-				return lots.NameLots(context.Background(), l.company, l.keeper, movement, map[int64]float64{l.id(`SELECT id FROM inventory_lots WHERE lot_number='B' AND warehouse_id=$1`, l.warehouse): 5})
+				return lots.NameLots(context.Background(), l.company, l.keeper, movement, map[int64]float64{l.id(`SELECT id FROM inventory_lots WHERE lot_number='B' AND warehouse_id=$1`, l.warehouse): 5}, nil)
 			}
 			waits := func() {
 				require.Eventually(t, func() bool {

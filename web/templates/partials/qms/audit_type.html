@@ -1,0 +1,1 @@
+{{ define "partials/qms/audit_type.html" }}{{ if eq . "INTERNAL" }}Internal{{ else if eq . "SUPPLIER" }}Pemasok / Supplier{{ else if eq . "REGULATORY" }}Peraturan / Regulatory{{ else if eq . "CERTIFICATION" }}Sertifikasi / Certification{{ else if eq . "PROCESS" }}Proses / Process{{ else if eq . "PRODUCT" }}Produk / Product{{ else }}{{ . }}{{ end }}{{ end }}

@@ -9,6 +9,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Upgrade notes
 
+- `full` only: plans say what is inspected about which goods, and receipts, steps of production and finished goods ask
+  for the inspection by themselves. So many of the goods stay on hold until it has passed, unless the company chooses
+  otherwise at `/qms/plans`; without a plan nothing changes. Plans of earlier releases are not in use until somebody
+  completes them. Migration `000257`. See [Inspection plans](guides/qms.md#inspection-plans).
+- Migration `000258` moves the audits of the table `supplier_audits`, which no page showed, to the other audits, with their
+  supplier and score, and removes the table. A number that another audit of the company has is replaced. Reports of your
+  own that read `supplier_audits` or `quality_objectives.current_value` have to read `audits` and
+  `quality_objective_measurements`.
 - Every route now refuses anonymous callers unless it is on a short public
   list, and routes that answered any signed-in user need a permission. The
   administrator role is granted them by migration `000147`; give other roles the

@@ -895,7 +895,7 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 			score    float64
 			repNum   string
 		}{
-			{"SUP-JAYA-PCB", "SA-2026-001", "2026-05-18", "2026-05-19", 82.5, "REP-SUP-JAYA-2026"},
+			{"SUP-JAYA-PCB", "AUD-2026-002", "2026-05-18", "2026-05-19", 82.5, "REP-SUP-JAYA-2026"}, // which is there with its findings
 			{"SUP-ALU-IND", "SA-2026-002", "2026-04-10", "2026-04-10", 96.0, "REP-SUP-ALU-2026"},
 		}
 
@@ -907,23 +907,18 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 			pDate := ParseDate(sa.planDate)
 			aDate := ParseDate(sa.actDate)
 
-			var saID int64
-			err = tx.QueryRow(ctx, `SELECT id FROM supplier_audits WHERE company_id = $1 AND audit_number = $2`, companyID, sa.auditNum).Scan(&saID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				_, err = tx.Exec(ctx, `
-					INSERT INTO supplier_audits (
-						company_id, supplier_id, audit_number, audit_type, status,
-						standard, planned_date, actual_date, score, lead_auditor_id, report_number,
-						created_by, created_at, updated_at
-					) VALUES (
-						$1, $2, $3, 'SURVEILLANCE', 'COMPLETED',
-						'ISO9001', $4, $5, $6, $7, $8,
-						$7, NOW(), NOW()
-					)`,
-					companyID, supID, sa.auditNum, pDate, aDate, sa.score, qaMgrID, sa.repNum)
-			}
-			if err != nil {
-				return fmt.Errorf("upsert supplier_audit %q: %w", sa.auditNum, err)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO audits (
+					company_id, supplier_id, number, title, audit_type, status,
+					standard, planned_start, planned_end, actual_start, actual_end, score, lead_auditor_id, report_number, report_date,
+					created_by, created_at, updated_at
+				) VALUES (
+					$1, $2, $3, $9, 'SUPPLIER', 'REPORTED',
+					'ISO9001', $4, $4, $5, $5, $6, $7, $8, $5,
+					$7, NOW(), NOW()
+				) ON CONFLICT (company_id, number) DO UPDATE SET supplier_id = EXCLUDED.supplier_id, score = EXCLUDED.score`,
+				companyID, supID, sa.auditNum, pDate, aDate, sa.score, qaMgrID, sa.repNum, "Audit pengawasan "+sa.supCode); err != nil {
+				return fmt.Errorf("upsert audit of a supplier %q: %w", sa.auditNum, err)
 			}
 		}
 
@@ -935,7 +930,6 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 			desc     string
 			metric   string
 			target   float64
-			current  float64
 			unit     string
 			readings []struct {
 				date  string
@@ -946,12 +940,11 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 
 		objectives := []objectiveDef{
 			{
-				name:    "First Pass Yield (FPY) — Lini Produksi SMT & Assembly",
-				desc:    "Persentase produk lolos uji pertama tanpa rework pada lini SMT dan perakitan",
-				metric:  "FPY",
-				target:  98.50,
-				current: 98.90,
-				unit:    "%",
+				name:   "First Pass Yield (FPY) — Lini Produksi SMT & Assembly",
+				desc:   "Persentase produk lolos uji pertama tanpa rework pada lini SMT dan perakitan",
+				metric: "FPY",
+				target: 98.50,
+				unit:   "%",
 				readings: []struct {
 					date  string
 					value float64
@@ -966,12 +959,11 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 				},
 			},
 			{
-				name:    "Defective Parts Per Million (DPPM) — Komponen Masuk",
-				desc:    "Tingkat kecacatan rata-rata part per sejuta unit pada penerimaan bahan baku",
-				metric:  "DPPM",
-				target:  200.0,
-				current: 145.0,
-				unit:    "PPM",
+				name:   "Defective Parts Per Million (DPPM) — Komponen Masuk",
+				desc:   "Tingkat kecacatan rata-rata part per sejuta unit pada penerimaan bahan baku",
+				metric: "DPPM",
+				target: 200.0,
+				unit:   "PPM",
 				readings: []struct {
 					date  string
 					value float64
@@ -986,12 +978,11 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 				},
 			},
 			{
-				name:    "Customer RMA Return Rate & Biaya Kualitas Garansi",
-				desc:    "Rasio klaim retur barang cacat dari pelanggan terhadap total volume pengiriman",
-				metric:  "COQ",
-				target:  0.50,
-				current: 0.28,
-				unit:    "%",
+				name:   "Customer RMA Return Rate & Biaya Kualitas Garansi",
+				desc:   "Rasio klaim retur barang cacat dari pelanggan terhadap total volume pengiriman",
+				metric: "COQ",
+				target: 0.50,
+				unit:   "%",
 				readings: []struct {
 					date  string
 					value float64
@@ -1006,12 +997,11 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 				},
 			},
 			{
-				name:    "Ketepatan Waktu Pengiriman Pelanggan (On-Time Delivery)",
-				desc:    "Persentase pesanan penjualan yang dikirim tepat waktu sesuai komitmen tanggal pengiriman",
-				metric:  "OTD",
-				target:  95.00,
-				current: 96.80,
-				unit:    "%",
+				name:   "Ketepatan Waktu Pengiriman Pelanggan (On-Time Delivery)",
+				desc:   "Persentase pesanan penjualan yang dikirim tepat waktu sesuai komitmen tanggal pengiriman",
+				metric: "OTD",
+				target: 95.00,
+				unit:   "%",
 				readings: []struct {
 					date  string
 					value float64
@@ -1034,17 +1024,17 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 			if errors.Is(err, pgx.ErrNoRows) {
 				err = tx.QueryRow(ctx, `
 					INSERT INTO quality_objectives (
-						company_id, name, description, metric_type, target_value, current_value,
+						company_id, name, description, metric_type, target_value, lower_is_better,
 						unit, frequency, owner_id, status, start_date, created_at, updated_at
 					) VALUES ($1, $2, $3, $4, $5, $6, $7, 'MONTHLY', $8, 'ACTIVE', $9, NOW(), NOW())
 					RETURNING id`,
-					companyID, obj.name, obj.desc, obj.metric, obj.target, obj.current,
+					companyID, obj.name, obj.desc, obj.metric, obj.target, obj.metric == "DPPM" || obj.metric == "COQ",
 					obj.unit, qaMgrID, startDate).Scan(&objID)
 			} else if err == nil {
 				_, err = tx.Exec(ctx, `
 					UPDATE quality_objectives
-					SET target_value = $2, current_value = $3, unit = $4, updated_at = NOW()
-					WHERE id = $1`, objID, obj.target, obj.current, obj.unit)
+					SET target_value = $2, unit = $3, updated_at = NOW()
+					WHERE id = $1`, objID, obj.target, obj.unit)
 			}
 			if err != nil {
 				return fmt.Errorf("upsert quality_objective %q: %w", obj.name, err)
@@ -1191,18 +1181,21 @@ func seedPhase08QMS(ctx context.Context, sctx *SeedContext) error {
 		for _, ip := range inspectionPlans {
 			var ipID int64
 			err := tx.QueryRow(ctx, `
-				INSERT INTO qms_inspection_plans (company_id, name, description, reference_module, is_active, created_by, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, TRUE, $5, NOW(), NOW())
+				INSERT INTO qms_inspection_plans (company_id, name, description, reference_module, version, is_active, created_by, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, 1, TRUE, $5, NOW(), NOW())
 				RETURNING id`, companyID, ip.name, ip.desc, ip.module, qaMgrID).Scan(&ipID)
 			if err != nil {
 				return fmt.Errorf("insert qms_inspection_plan %q: %w", ip.name, err)
 			}
+			if _, err := tx.Exec(ctx, `INSERT INTO qms_inspection_plan_versions (company_id, plan_id, version, sample_kind, written_by) VALUES ($1, $2, 1, 'ALL', $3)`, companyID, ipID, qaMgrID); err != nil {
+				return fmt.Errorf("insert version of qms_inspection_plan %q: %w", ip.name, err)
+			}
 
 			for _, st := range ip.steps {
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO qms_inspection_plan_steps (plan_id, step_sequence, name, instructions, is_required, created_at)
-					VALUES ($1, $2, $3, $4, TRUE, NOW())`,
-					ipID, st.seq, st.name, st.instr); err != nil {
+					INSERT INTO qms_inspection_plan_steps (company_id, plan_id, version, step_sequence, name, instructions, is_required, created_at)
+					VALUES ($5, $1, 1, $2, $3, $4, TRUE, NOW())`,
+					ipID, st.seq, st.name, st.instr, companyID); err != nil {
 					return fmt.Errorf("insert qms_inspection_plan_step for %q seq %d: %w", ip.name, st.seq, err)
 				}
 			}

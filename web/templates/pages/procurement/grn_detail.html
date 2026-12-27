@@ -45,6 +45,7 @@
                 </table>
             </div>
         </div>
+        {{ template "partials/qms/inspected.html" .Data.Inspections }}
         {{ if and .Data.Returns $costs }}
         <section class="card mt-6" aria-labelledby="returns">
             <h2 class="card__title" id="returns">Pengembalian / Returns</h2>

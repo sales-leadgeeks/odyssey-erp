@@ -1,0 +1,6 @@
+{{ define "partials/qms/inspected.html" }}{{ if . }}
+<section class="card p-4 mt-6" aria-labelledby="inspected">
+    <h2 class="card__title" id="inspected">Pemeriksaan mutu / Quality inspections</h2>
+    <ul class="mt-4">{{ range . }}<li class="mb-2">{{ if pathAllowed "GET /qms/inspections/{id}" }}<a href="/qms/inspections/{{ .ID }}" data-verbatim>{{ .Name }}</a>{{ else }}<span data-verbatim>{{ .Name }}</span>{{ end }} {{ template "partials/qms/inspection_status.html" .Status }}{{ if .Held }} <span class="badge badge--warning">Ditahan / On hold</span>{{ else if or (eq .Status "PLANNED") (eq .Status "IN_PROGRESS") }} <span class="badge badge--warning">Belum lulus, tetapi tidak ditahan / Has not passed yet, but is not on hold</span>{{ end }}</li>{{ end }}</ul>
+</section>
+{{ end }}{{ end }}

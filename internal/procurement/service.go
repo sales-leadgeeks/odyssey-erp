@@ -70,8 +70,21 @@ type Service struct {
 	integration    IntegrationHandler
 	rates          RateResolver
 	contracts      Contracts
+	inspections    Inspections
 	onReceipt      func(ctx context.Context, companyID, receiptID, userID int64)
 }
+
+// Inspections asks quality about goods that a receipt has brought. Without it nobody does.
+type Inspections interface {
+	GoodsArrived(ctx context.Context, tx pgx.Tx, arrivals []inventory.Arrival) error
+	InspectionsOf(ctx context.Context, companyID int64, production bool, documentID int64) ([]inventory.Inspected, error)
+}
+
+// SetInspections lets quality ask for inspections of what receipts bring, and hold it until then.
+func (s *Service) SetInspections(inspections Inspections) { s.inspections = inspections }
+
+// InspectionsConfigured reports whether quality hears of receipts.
+func (s *Service) InspectionsConfigured() bool { return s.inspections != nil }
 
 // RateResolver returns what one unit of a currency is worth in the base
 // currency on a day.
@@ -596,6 +609,15 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, companyID, grnID int64) 
 		}
 		if _, err := s.inventory.PostInboundsTx(ctx, tx.PGXTx(), receipts); err != nil {
 			return err
+		}
+		if s.inspections != nil {
+			arrivals := make([]inventory.Arrival, len(receipts))
+			for i, r := range receipts {
+				arrivals[i] = inventory.Arrival{CompanyID: grn.CompanyID, ActorID: r.ActorID, DocumentID: grn.ID, Document: grn.Number, WarehouseID: r.WarehouseID, ProductID: r.ProductID, Lot: r.LotNumber, Qty: r.Qty}
+			}
+			if err := s.inspections.GoodsArrived(ctx, tx.PGXTx(), arrivals); err != nil {
+				return err
+			}
 		}
 		if s.integration == nil {
 			return nil

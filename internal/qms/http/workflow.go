@@ -39,7 +39,7 @@ func (h *Handler) escalate() http.HandlerFunc {
 
 func (h *Handler) moveAudit() http.HandlerFunc {
 	return h.form("/qms/audits/{id}", "Tersimpan / Saved", func(ctx context.Context, r *http.Request, id int64) error {
-		return h.service.MoveAudit(ctx, currentCompany(r), id, currentUser(r), qms.Status(r.PostFormValue("status")))
+		return h.service.MoveAudit(ctx, currentCompany(r), id, currentUser(r), qms.Status(r.PostFormValue("status")), qms.AuditReport{Number: r.PostFormValue("report_number"), Score: r.PostFormValue("score")})
 	})
 }
 
