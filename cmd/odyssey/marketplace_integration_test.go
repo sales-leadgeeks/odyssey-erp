@@ -1199,6 +1199,29 @@ func TestOneBadRecordDoesNotStopTheShop(t *testing.T) {
 	require.Equal(t, asked, m.shop.count("GET /orders/10.json"), "it is not due")
 	require.Equal(t, "0 goes on ", how())
 
+	// Several that fail, but not in a row, or that cannot be read, do not make it the shop either.
+	for id := int64(30); id <= 37; id++ {
+		require.Equal(t, http.StatusAccepted, m.notice(m.connection, "orders/create", fmt.Sprint("f", id), m.shop.place(id, "2026-12-04", item(100+id, 555, 1))))
+		if id >= 35 {
+			m.shop.orders[id] = maps.Clone(m.shop.orders[id])
+			m.shop.orders[id]["current_total_price"] = "one third"
+		}
+	}
+	m.shop.fault = func(req string) (int, http.Header, bool) {
+		if req == "GET /orders/30.json" || req == "GET /orders/32.json" || req == "GET /orders/34.json" {
+			return http.StatusInternalServerError, nil, false
+		}
+		return 0, nil, true
+	}
+	run()
+	require.Equal(t, "0 goes on ", how())
+	for id := int64(30); id <= 37; id++ {
+		require.Equal(t, map[bool]string{true: "IMPORTED made", false: "WAITING trouble"}[id == 31 || id == 33], m.state(id), id)
+		if id >= 35 {
+			m.shop.orders[id]["current_total_price"] = "100000.00"
+		}
+	}
+
 	// Three in a row, each about something else: the shop is left alone, and the page says about what it failed last. Those
 	// that have never failed come first afterwards.
 	for id := int64(20); id <= 24; id++ {
