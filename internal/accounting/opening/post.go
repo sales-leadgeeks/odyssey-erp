@@ -118,10 +118,10 @@ func goodsOf(ctx context.Context, tx pgx.Tx, who Who, o Opening) ([]inventory.In
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (inventory.InboundInput, error) {
-		in := inventory.InboundInput{Note: "Saldo awal / Opening balance", ActorID: who.UserID, RefID: sourceOf(o.ID).String()}
+		in := inventory.InboundInput{Note: "Saldo awal / Opening balance", ActorID: who.UserID, RefID: o.Key.String()}
 		var id int64
 		err := row.Scan(&id, &in.WarehouseID, &in.ProductID, &in.LotNumber, &in.ExpiryDate, &in.SerialNumbers, &in.Qty, &in.UnitCost)
-		in.Code = fmt.Sprintf("OPEN-%d-%d", o.ID, id)
+		in.Code = fmt.Sprintf("OPEN-%s-%d", o.Key, id)
 		return in, err
 	})
 }
@@ -157,10 +157,10 @@ func (s *Service) entries(ctx context.Context, tx pgx.Tx, who Who, l Look) error
 			continue
 		}
 		if !sums[entry.part].IsZero() {
-			lines[entry.part] = append(lines[entry.part], lineOf(a.clearing, zero.Sub(sums[entry.part])))
+			lines[entry.part] = append(lines[entry.part], linesOf(a.clearing, zero.Sub(sums[entry.part]))...)
 		}
 		left = left.Add(sums[entry.part])
-		if _, err := s.ledger.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: who.CompanyID, PeriodID: period.ID, Date: l.Day, SourceModule: moduleOf(entry.part), SourceID: sourceOf(l.ID), Memo: entry.memo, PostedBy: who.UserID, OpenPeriodOnly: true, Lines: lines[entry.part]}); err != nil {
+		if _, err := s.ledger.PostJournalInTx(ctx, tx, journals.PostingInput{CompanyID: who.CompanyID, PeriodID: period.ID, Date: l.Day, SourceModule: moduleOf(entry.part), SourceID: l.Key, Memo: entry.memo, PostedBy: who.UserID, OpenPeriodOnly: true, Lines: lines[entry.part]}); err != nil {
 			return fmt.Errorf("opening: entry of %s: %w", entry.part, err)
 		}
 	}
@@ -168,6 +168,21 @@ func (s *Service) entries(ctx context.Context, tx pgx.Tx, who Who, l Look) error
 		return fmt.Errorf("%w: %s is left on the account for opening balances", ErrNotReady, left)
 	}
 	return nil
+}
+
+// largest is what a line of the ledger can hold.
+var largest = fx.MustDecimal("999999999999.99")
+
+// linesOf are as many lines as an amount needs: all accounts of a part together can be more than one line holds.
+func linesOf(account int64, amount fx.Decimal) (lines []journals.PostingLineInput) {
+	step := largest
+	if amount.Cmp(zero) < 0 {
+		step = zero.Sub(largest)
+	}
+	for amount.Cmp(largest) > 0 || amount.Cmp(zero.Sub(largest)) < 0 {
+		lines, amount = append(lines, lineOf(account, step)), amount.Sub(step)
+	}
+	return append(lines, lineOf(account, amount))
 }
 
 func lineOf(account int64, amount fx.Decimal) journals.PostingLineInput {
@@ -191,6 +206,9 @@ const uses = `WITH o AS (SELECT * FROM company_openings WHERE company_id=$1 AND 
 		UNION ALL SELECT 2,'Nota debit atas faktur / A debit note on invoice',i.supplier_document_number FROM ap i WHERE EXISTS (SELECT 1 FROM ap_debit_notes n WHERE n.ap_invoice_id=i.id)
 		UNION ALL SELECT 2,'Batch pembayaran dengan faktur / A payment batch with invoice',i.supplier_document_number FROM ap i WHERE EXISTS (SELECT 1 FROM treasury_payment_batch_items b WHERE b.ap_invoice_id=i.id)
 		UNION ALL SELECT 2,'Pencocokan atau pajak atas faktur / A comparison or tax of invoice',i.supplier_document_number FROM ap i WHERE EXISTS (SELECT 1 FROM ap_matching_runs m WHERE m.ap_invoice_id=i.id) OR EXISTS (SELECT 1 FROM ap_exceptions e WHERE e.ap_invoice_id=i.id) OR EXISTS (SELECT 1 FROM tax_withholding_records t WHERE t.ap_invoice_id=i.id)
+		UNION ALL SELECT 1,'Berkas yang dilampirkan; lepaskan dahulu dari faktur / An attached file; first remove it from invoice',i.number FROM ar i WHERE EXISTS (SELECT 1 FROM document_links d WHERE d.company_id=$1 AND d.target_module='ar-invoice' AND d.target_id=i.id AND d.removed_at IS NULL)
+		UNION ALL SELECT 2,'Berkas yang dilampirkan; lepaskan dahulu dari faktur pemasok / An attached file; first remove it from supplier invoice',i.supplier_document_number FROM ap i WHERE EXISTS (SELECT 1 FROM document_links d WHERE d.company_id=$1 AND d.target_module='ap-invoice' AND d.target_id=i.id AND d.removed_at IS NULL)
+		UNION ALL SELECT 3,'Berkas yang dilampirkan; lepaskan dahulu dari aset / An attached file; first remove it from asset',a.number FROM asset a WHERE EXISTS (SELECT 1 FROM document_links d WHERE d.company_id=$1 AND d.target_module='fixed-asset' AND d.target_id=a.id AND d.removed_at IS NULL)
 		UNION ALL SELECT 3,'Penyusutan, pelepasan atau perubahan aset / Depreciation, disposal or a change of asset',a.number FROM asset a WHERE a.status='DISPOSED' OR a.accumulated_depreciation<>a.depreciated OR a.acquisition_cost<>a.cost OR a.last_depreciated_on>a.day OR EXISTS (SELECT 1 FROM assets m WHERE m.fixed_asset_id=a.id)
 		UNION ALL SELECT 4,'Gerakan persediaan / A movement of stock',p.sku||' · '||w.name||' · '||(SELECT MIN(t.code) FROM inventory_cards c JOIN inventory_tx t ON t.id=c.tx_id WHERE c.warehouse_id=x.warehouse_id AND c.product_id=x.product_id AND t.ref_module<>'OPENING')
 			FROM (SELECT DISTINCT s.warehouse_id,s.product_id FROM opening_stock s JOIN o ON o.id=s.opening_id WHERE s.company_id=$1) x JOIN products p ON p.id=x.product_id JOIN warehouses w ON w.id=x.warehouse_id
@@ -226,6 +244,15 @@ func usesOf(ctx context.Context, db querier, company int64, o Opening) ([]Use, e
 // Uses says what stands in the way of undoing what a company has posted.
 func (s *Service) Uses(ctx context.Context, company int64, o Opening) ([]Use, error) {
 	return usesOf(ctx, s.pool, company, o)
+}
+
+// Closed says whether the month of the opening day takes no entries any more.
+func (s *Service) Closed(ctx context.Context, company int64, o Opening) (bool, error) {
+	_, err := periods.NewRepository(s.pool).FindOpenPeriodByDate(ctx, company, o.Day)
+	if errors.Is(err, acctshared.ErrInvalidPeriod) {
+		return true, nil
+	}
+	return false, err
 }
 
 // Undo takes back all that was posted, while nothing has used any of it. The records go: a voided invoice would keep its
@@ -287,7 +314,7 @@ func (s *Service) Undo(ctx context.Context, who Who, reason string) error {
 			return err
 		}
 		for _, entry := range memos {
-			_, err := s.ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: who.CompanyID, SourceModule: moduleOf(entry.part), SourceID: sourceOf(o.ID), PeriodID: period.ID, Date: o.Day, Memo: "Undone: " + entry.memo, PostedBy: who.UserID})
+			_, err := s.ledger.ReverseSourceInTx(ctx, tx, journals.SourceReversal{CompanyID: who.CompanyID, SourceModule: moduleOf(entry.part), SourceID: o.Key, PeriodID: period.ID, Date: o.Day, Memo: "Undone: " + entry.memo, PostedBy: who.UserID})
 			if err != nil && !errors.Is(err, acctshared.ErrJournalNotFound) { // a part that was empty has none
 				return err
 			}

@@ -1763,6 +1763,7 @@ type CompanyModuleFeature struct {
 type CompanyOpening struct {
 	ID           int64              `json:"id"`
 	CompanyID    int64              `json:"company_id"`
+	Key          pgtype.UUID        `json:"key"`
 	Day          pgtype.Date        `json:"day"`
 	Status       string             `json:"status"`
 	Version      int32              `json:"version"`

@@ -82,6 +82,7 @@ func init() {
 
 // Opening is one attempt of a company to take its balances over.
 type Opening struct {
+	Key                            uuid.UUID // names it outside of its own tables
 	ID                             int64
 	Day                            time.Time
 	Status                         string
@@ -113,7 +114,7 @@ func noon(day time.Time) time.Time {
 	return time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, shared.BusinessLocation)
 }
 
-const openingColumns = `SELECT o.id,o.day,o.status,o.version,o.changed_by,o.changed_at,o.posted_at,o.undone_at,o.undone_reason,c.base_currency::text,c.opening_by_one_since,
+const openingColumns = `SELECT o.key,o.id,o.day,o.status,o.version,o.changed_by,o.changed_at,o.posted_at,o.undone_at,o.undone_reason,c.base_currency::text,c.opening_by_one_since,
 	COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=o.changed_by),''),COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=o.posted_by),''),COALESCE((SELECT COALESCE(NULLIF(u.name,''),u.email) FROM users u WHERE u.id=o.undone_by),'')
 	FROM company_openings o JOIN companies c ON c.id=o.company_id WHERE o.company_id=$1 `
 
@@ -125,7 +126,7 @@ const (
 
 func openingOf(row pgx.CollectableRow) (Opening, error) {
 	var o Opening
-	err := row.Scan(&o.ID, &o.Day, &o.Status, &o.Version, &o.ChangedBy, &o.ChangedAt, &o.PostedAt, &o.UndoneAt, &o.Reason, &o.Currency, &o.ByOneSince, &o.Changed, &o.Posted, &o.Undone)
+	err := row.Scan(&o.Key, &o.ID, &o.Day, &o.Status, &o.Version, &o.ChangedBy, &o.ChangedAt, &o.PostedAt, &o.UndoneAt, &o.Reason, &o.Currency, &o.ByOneSince, &o.Changed, &o.Posted, &o.Undone)
 	return o, err
 }
 
@@ -147,7 +148,7 @@ func (s *Service) Current(ctx context.Context, company int64) (Opening, error) {
 	if err != nil || o.Draft() {
 		return o, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT e.id,e.number::text,COALESCE(e.memo,''),(SELECT COALESCE(SUM(l.debit),0)::text FROM journal_lines l WHERE l.je_id=e.id) FROM journal_entries e WHERE e.company_id=$1 AND e.source_module LIKE 'OPENING.%' AND e.source_id=ANY($2::uuid[]) ORDER BY e.id`, company, sources(o.ID))
+	rows, err := s.pool.Query(ctx, `SELECT e.id,e.number::text,COALESCE(e.memo,''),(SELECT COALESCE(SUM(l.debit),0)::text FROM journal_lines l WHERE l.je_id=e.id) FROM journal_entries e WHERE e.company_id=$1 AND e.source_module LIKE 'OPENING.%' AND e.source_id=ANY($2::uuid[]) ORDER BY e.id`, company, []string{o.Key.String()})
 	if err != nil {
 		return o, err
 	}
@@ -353,6 +354,7 @@ type State struct {
 	Rows   int
 	Wrong  int
 	Errors []Row // the first of them
+	Doubts []Row // rows that can be posted, and that somebody should look at
 }
 
 // Control is an account that a part has the details of. All three are debits less credits.
@@ -439,6 +441,11 @@ func (s *Service) look(ctx context.Context, db querier, company int64, o Opening
 		}
 		if state.Wrong > 0 {
 			refuse(fmt.Sprintf("%d baris salah di bagian %s", state.Wrong, half(part.Name, 0)), fmt.Sprintf("%d rows are wrong in %s", state.Wrong, half(part.Name, 1)))
+		}
+		if part.doubt != "" {
+			if state.Doubts, err = part.doubts(ctx, db, company, o); err != nil {
+				return l, err
+			}
 		}
 		rows += state.Rows
 		l.States = append(l.States, state)
@@ -576,13 +583,6 @@ func (s *Service) Rows(ctx context.Context, company int64, o Opening, part Part)
 	}
 	return rows, err
 }
-
-// sourceOf names an opening for its entries.
-func sourceOf(opening int64) uuid.UUID {
-	return uuid.NewSHA1(uuid.Nil, []byte(fmt.Sprintf("OPENING:%d", opening)))
-}
-
-func sources(opening int64) []string { return []string{sourceOf(opening).String()} }
 
 var zero = fx.Decimal{}
 

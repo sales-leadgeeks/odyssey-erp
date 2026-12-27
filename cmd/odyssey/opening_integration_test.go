@@ -228,26 +228,32 @@ func TestACompanyBeginsWithItsOpeningBalances(t *testing.T) {
 			require.Contains(t, page(o.anna, openingPage+"/parts/"+part), "0 rows")
 		}
 		for line, why := range map[string]string{
-			"G@,MESIN@,,,S1,2,5":                 "needs a serial number for each unit",
-			"G@,BAUT@,L1,,,2,5":                  "is not tracked by lot",
-			"G@,BAUT@,,,,2,":                     "Give the value or the unit cost",
-			"G@,BAUT@,,,,10,1\nG@,BAUT@,,,,10,1": "has this one already",
-			"G@,MESIN@,,,\"S1,S1\",2,5":          "is there twice or is known already",
-			"G@,NONE@,,,,2,5":                    "There is no active product",
-			"X@,BAUT@,,,,2,5":                    "There is no warehouse",
-			"G@,BAUT@,,2030-01-01,,2,5":          "An expiry date belongs to a lot",
+			"G@,MESIN@,,,S1,2,5":                                   "needs a serial number for each unit",
+			"G@,BAUT@,L1,,,2,5":                                    "is not tracked by lot",
+			"G@,BAUT@,,,,2,":                                       "Give the value or the unit cost",
+			"G@,BAUT@,,,,10,1\nG@,BAUT@,,,,10,1":                   "has this one already",
+			"G@,MESIN@,,,\"S1,S1\",2,5":                            "is there twice or is known already",
+			"G@,NONE@,,,,2,5":                                      "There is no active product",
+			"X@,BAUT@,,,,2,5":                                      "There is no warehouse",
+			"G@,BAUT@,,2030-01-01,,2,5":                            "An expiry date belongs to a lot",
+			"G@,BAUT@,,,,99999999999,5":                            "is too large",
+			"G@,BAUT@,,,,0.0001,999999999999":                      "The value, or that of one unit, is too large",
+			"G@,SUSU@,A,,,6000000000,5\nG@,SUSU@,B,,,6000000000,5": "There is too much of this product in that warehouse",
 		} {
 			answer := o.file(o.anna, "stock", openingFiles["stock"][0], line)
 			require.Equal(t, http.StatusUnprocessableEntity, answer.Code, line)
 			require.Contains(t, answer.Body.String(), why, line)
 		}
 		for line, why := range map[string]string{
-			"PT@,L-1,2025-06-01,,USD,,5":        "Give the rate, or the amount in the old books",
-			"PT@,L-1,2025-06-01,,,2,5":          "An invoice in the currency of the company has no rate",
-			"PT@,L-1,2025-06-01,,,,-5":          "cannot be less than zero",
-			"PT@,L-1,2025-06-01,2025-05-01,,,5": "It is due before its date",
-			"PT@,L-1,2025-06-01,,XXQ,2,5":       "is not known",
-			"PT@,,2025-06-01,,,,5":              "Invoice number is needed",
+			"PT@,L-1,2025-06-01,,USD,,5":              "Give the rate, or the amount in the old books",
+			"PT@,L-1,2025-06-01,,,2,5":                "An invoice in the currency of the company has no rate",
+			"PT@,L-1,2025-06-01,,,,-5":                "cannot be less than zero",
+			"PT@,L-1,2025-06-01,2025-05-01,,,5":       "It is due before its date",
+			"PT@,L-1,2025-06-01,,XXQ,2,5":             "is not known",
+			"PT@,,2025-06-01,,,,5":                    "Invoice number is needed",
+			"PT@,L-1,2025-06-01,,USD,16000,900000000": "It is worth too much in the currency of the company",
+			"PT@,L-1,2025-06-01,,USD,99999999999,1":   "is too large",
+			"PT@,L-1,2025-06-01,,,,9999999999999":     "is too large",
 		} {
 			answer := o.file(o.anna, "receivables", openingFiles["receivables"][0], line)
 			require.Equal(t, http.StatusUnprocessableEntity, answer.Code, line)
@@ -318,6 +324,9 @@ func TestACompanyBeginsWithItsOpeningBalances(t *testing.T) {
 		// It cannot be changed any more, and each part can still be read.
 		after := page(o.anna, openingPage)
 		require.Contains(t, after, "it cannot be changed any more")
+		require.Contains(t, after, "Close all months up to 30 Jun 2025")
+		f.exec(`UPDATE accounting_periods SET status='SOFT_CLOSED' WHERE company_id=$1 AND start_date='2025-06-01'`, o.company)
+		require.NotContains(t, page(o.anna, openingPage), "Close all months")
 		for part := range openingFiles {
 			require.Equal(t, http.StatusConflict, o.file(o.anna, part, openingFiles[part]...).Code, part)
 			require.Equal(t, http.StatusConflict, o.anna.do(http.MethodPost, openingPage+"/parts/"+part+"/remove", url.Values{"version": {o.version()}, "row": {"all"}}, nil).Code, part)
@@ -709,4 +718,71 @@ func TestGoodsThatHaveMovedAreNotTakenOver(t *testing.T) {
 		return service.PostOpeningTx(t.Context(), tx, time.Date(2025, 6, 30, 5, 0, 0, 0, time.UTC), []inventory.InboundInput{{Code: "OPEN-T" + o.suffix, WarehouseID: o.id(`SELECT $1::bigint`, o.warehouse), ProductID: o.id(`SELECT id FROM products WHERE sku=$1`, "BAUT"+o.x), Qty: 1, UnitCost: 1, RefID: uuid.NewString()}})
 	})
 	require.ErrorIs(t, err, inventory.ErrMovedBefore)
+}
+
+// TestAnOpeningHasItsOwnName in the ledger and in the codes of stock. Its number can come again, when the tables are made
+// anew by going back to an earlier release and forward again; the entries of the one before are still there.
+func TestAnOpeningHasItsOwnName(t *testing.T) {
+	o := newOpeningSuite(newHTTPSuite(t))
+	o.fillAll()
+	o.posts()
+	o.does(o.anna, openingPage+"/undo", url.Values{"reason": {"x"}})
+	number, row := o.id(`SELECT id FROM company_openings WHERE company_id=$1`, o.company), o.id(`SELECT MIN(id) FROM opening_stock WHERE company_id=$1`, o.company)
+	o.exec(`DELETE FROM company_openings WHERE company_id=$1`, o.company)
+	o.exec(fmt.Sprintf(`ALTER TABLE company_openings ALTER COLUMN id RESTART WITH %d`, number))
+	o.exec(fmt.Sprintf(`ALTER TABLE opening_stock ALTER COLUMN id RESTART WITH %d`, row))
+	o.fillAll()
+	o.exec(`SELECT setval(pg_get_serial_sequence(t,'id'),x.n) FROM (SELECT 'company_openings' AS t,(SELECT MAX(id) FROM company_openings) AS n UNION ALL SELECT 'opening_stock',(SELECT MAX(id) FROM opening_stock)) x`)
+	require.Equal(t, number, o.id(`SELECT id FROM company_openings WHERE company_id=$1`, o.company))
+	require.Equal(t, row, o.id(`SELECT MIN(id) FROM opening_stock WHERE company_id=$1`, o.company))
+	o.posts()
+	require.Equal(t, openedBooks, o.books("2025-06-30"))
+}
+
+// TestAFileKeepsTheOpening: undoing removes the records, and nothing would lead to their files any more.
+func TestAFileKeepsTheOpening(t *testing.T) {
+	o := newOpeningSuite(newHTTPSuiteFor(t, "full"))
+	o.fillAll()
+	o.posts()
+	o.read(o.anna)
+	undo := url.Values{"reason": {"x"}}
+	for _, r := range []struct{ kind, table, why string }{{"ar-invoice", "ar_invoices", "first remove it from invoice"}, {"ap-invoice", "ap_invoices", "first remove it from supplier invoice"}, {"fixed-asset", "fixed_assets", "first remove it from asset"}} {
+		record := filed{kind: r.kind, id: o.id(`SELECT MIN(id) FROM `+r.table+` WHERE company_id=$1`, o.company)}
+		require.Equal(t, http.StatusSeeOther, o.anna.send(t, record.files(), "bukti.txt", "bukti", nil).Code)
+		require.Contains(t, o.page(o.anna, openingPage, http.StatusOK), r.why)
+		require.Equal(t, http.StatusConflict, o.anna.do(http.MethodPost, openingPage+"/undo", undo, nil).Code, r.kind)
+		link := o.id(`SELECT id FROM document_links WHERE company_id=$1 AND target_module=$2 AND removed_at IS NULL`, o.company, r.kind)
+		o.does(o.anna, fmt.Sprintf("%s/%d/remove", record.files(), link), url.Values{"reason": {"x"}})
+		require.NotContains(t, o.page(o.anna, openingPage, http.StatusOK), r.why)
+	}
+
+	// Somebody attaches a file while it is undone. The file waits, and finds no invoice.
+	record := filed{kind: "ar-invoice", id: o.id(`SELECT MIN(id) FROM ar_invoices WHERE company_id=$1`, o.company)}
+	busy := o.hold(`SELECT 1 FROM ar_invoices WHERE company_id=$1 AND id=$2 FOR UPDATE`, o.company, record.id)
+	undone, attached := ask(o.anna, openingPage+"/undo", undo), make(chan int, 1)
+	o.waitForLock()
+	go func() { attached <- o.budi.send(t, record.files(), "bukti.txt", "bukti", nil).Code }()
+	o.waitForLocks(2)
+	busy()
+	<-undone
+	require.Less(t, <-attached, 500)
+	require.Equal(t, "UNDONE", o.text(`SELECT status FROM company_openings WHERE company_id=$1`, o.company))
+	require.Zero(t, o.id(`SELECT COUNT(*) FROM document_links WHERE company_id=$1 AND removed_at IS NULL`, o.company))
+}
+
+// TestAnAssetWithoutDepreciationIsPointedOut, and can be posted: it may be right.
+func TestAnAssetWithoutDepreciationIsPointedOut(t *testing.T) {
+	o := newOpeningSuite(newHTTPSuite(t))
+	o.fillAll()
+	const doubt = "nothing has been depreciated"
+	require.NotContains(t, o.page(o.budi, openingPage, http.StatusOK), doubt)
+	head := openingFiles["assets"][0]
+	o.fills("assets", head, "VAN-1,Mobil boks,MOBIL,2025-06-02,24000000,0")
+	require.NotContains(t, o.page(o.budi, openingPage, http.StatusOK), doubt, "its first month is the opening month")
+	o.fills("assets", head, "VAN-1,Mobil boks,MOBIL,2021-07-01,24000000,0")
+	o.fills("accounts", strings.NewReplacer("1502@,Akumulasi,,6000000", "1502@,Akumulasi,,0", "49161833.33", "55161833.33").Replace(strings.Join(openingFiles["accounts"], "\n")))
+	page := o.page(o.budi, openingPage, http.StatusOK)
+	require.Contains(t, page, "In service since 01-07-2021, but "+doubt)
+	require.Contains(t, page, "Everything agrees and can be posted")
+	o.posts()
 }

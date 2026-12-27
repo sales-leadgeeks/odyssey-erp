@@ -178,6 +178,10 @@ func (p *Pages) overview(w http.ResponseWriter, r *http.Request, status int, pro
 	default:
 		data["Look"], data["MayPost"], data["Alone"] = look, look.MayPost(who.UserID), look.ByOneSince != nil
 		if !look.Draft() {
+			if data["Closed"], err = p.service.Closed(r.Context(), who.CompanyID, look.Opening); err != nil {
+				p.failed(w, r, err)
+				return
+			}
 			if data["Uses"], err = p.service.Uses(r.Context(), who.CompanyID, look.Opening); err != nil {
 				p.failed(w, r, err)
 				return

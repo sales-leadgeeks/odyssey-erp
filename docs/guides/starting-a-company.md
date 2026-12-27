@@ -100,7 +100,9 @@ It is served by `v0.11-finance` and `full`, not by `v0.10-core`.
 | Fixed assets | With the depreciation up to and including that month. It goes on with the next one |
 | Leave | What people are entitled to and have taken, for the year of the day or the next one. Nothing of it is posted |
 
-A part has at most 5,000 rows.
+A part has at most 5,000 rows. An amount, also in the currency of the company, is at most 999,999,999,999.99, as in a line of the
+ledger, and a quantity less than ten billion. The draft points out assets that have been in service since before the opening month
+and have no depreciation; that does not stand in the way.
 
 ### What is posted
 
@@ -132,10 +134,15 @@ well, somebody can let one person do both for the company; that counts for draft
 audit trail says that one person did both (`opening_balance.post`). The part for leave takes `hr.leave.admin`. Whoever has
 `finance.gl.view` can read everything but that.
 
+### Afterwards
+
+Close all months up to the opening day at `/accounting/periods`. Until then an entry on or before that day still changes the balances
+that were agreed to, and the page says so. Undoing needs the month open again.
+
 ### Undoing
 
 What is posted cannot be changed. It can be undone as a whole, with a reason, as long as nothing has used any of it; otherwise the page
-names what has: payments, notes and batches with an invoice, depreciation or disposal of an asset, movements of the goods,
+names what has: payments, notes and batches with an invoice, files that are attached to a record (remove them there first), depreciation or disposal of an asset, movements of the goods,
 transactions of a bank account, leave, or a revaluation since. The period of the day has to be open. Undoing reverses the
 entries on the opening day and removes the invoices, assets and leave that came of it. The rows stay, and the next draft
 starts with them.

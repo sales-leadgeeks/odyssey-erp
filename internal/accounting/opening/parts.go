@@ -29,6 +29,7 @@ type Part struct {
 	keys            []string // the columns that name a row
 	check           string   // $1 company, $2 day, $3 rows: what is wrong with each
 	insert          string   // the same, and $4 the opening
+	doubt           string   // $1 company, $2 opening: the id, name and what is odd about rows that can be posted
 	list            string   // $1 company, $2 opening: id, about, and the columns as a file has them
 }
 
@@ -42,6 +43,9 @@ func column(key, indonesian, english string, kind importfile.Kind, more ...func(
 
 func needed(c *importfile.Column) { c.Needed = true }
 func signed(c *importfile.Column) { c.Signed = true }
+func digits(n int) func(*importfile.Column) {
+	return func(c *importfile.Column) { c.Digits = n }
+}
 func several(c *importfile.Column) {
 	c.Lines, c.Longest = true, 20000
 }
@@ -89,7 +93,7 @@ const (
 		CASE WHEN r.currency=r.base AND (COALESCE(r.given_rate,1)<>1 OR COALESCE(r.given_books,r.amount)<>r.amount) THEN 'Faktur dalam mata uang perusahaan tidak punya kurs / An invoice in the currency of the company has no rate' END,
 		CASE WHEN r.currency<>r.base AND r.worth IS NULL THEN 'Isi kurs atau nilai di pembukuan lama / Give the rate, or the amount in the old books' END,
 		CASE WHEN r.currency<>r.base AND r.given_rate>0 AND r.given_books>0 AND ROUND(r.amount*r.given_rate,2)<>r.given_books THEN 'Kurs dan nilai di pembukuan tidak cocok; isi salah satu / The rate and the amount in the books do not agree; give one of them' END,
-		CASE WHEN r.booked<=0 OR r.worth<=0 THEN 'Nilainya nol dalam mata uang perusahaan / It is worth nothing in the currency of the company' END],NULL)
+		CASE WHEN r.booked<=0 OR r.worth<=0 THEN 'Nilainya nol dalam mata uang perusahaan / It is worth nothing in the currency of the company' WHEN r.booked>=1000000000000 OR r.worth>=10000000000 THEN 'Nilainya terlalu besar dalam mata uang perusahaan; satu jurnal menampung sampai 999.999.999.999,99 / It is worth too much in the currency of the company; an entry holds up to 999,999,999,999.99' END],NULL)
 		FROM v r ORDER BY r.line`
 )
 
@@ -152,14 +156,15 @@ var parts = []Part{
 			column("lot", "Nomor lot", "Lot number", importfile.Text, such("", "Untuk produk yang dilacak per lot / For products that are tracked by lot")),
 			column("expiry", "Kedaluwarsa", "Expiry date", importfile.Date, such("", "")),
 			column("serials", "Nomor seri", "Serial numbers", importfile.Text, several, such("", "Dipisah dengan koma atau baris baru / Separated by commas or new lines")),
-			column("quantity", "Jumlah", "Quantity", importfile.Quantity, needed, such("200", "")),
+			column("quantity", "Jumlah", "Quantity", importfile.Quantity, digits(10), needed, such("200", "")),
 			column("value", "Nilai", "Value", importfile.Money, such("300000", "Dari seluruh baris / Of the whole row")),
-			column("cost", "Harga pokok per satuan", "Unit cost", importfile.Quantity, such("", "Bila nilai tidak diisi / If there is no value")),
+			column("cost", "Harga pokok per satuan", "Unit cost", importfile.Quantity, digits(10), such("", "Bila nilai tidak diisi / If there is no value")),
 		},
 		keys: []string{"warehouse", "product", "lot"},
 		check: `WITH ` + stockRows + `SELECT ` + whatIsWrong + `CASE WHEN r.warehouse_id IS NULL THEN 'Gudang "'||r.warehouse||'" tidak ada / There is no warehouse "'||r.warehouse||'"' END,
 			CASE WHEN r.product_id IS NULL THEN 'Produk "'||r.product||'" tidak ada atau tidak aktif / There is no active product "'||r.product||'"' END,
-			CASE WHEN r.quantity<=0 THEN 'Jumlah harus lebih dari nol / The quantity has to be more than zero' END,
+			CASE WHEN r.quantity<=0 THEN 'Jumlah harus lebih dari nol / The quantity has to be more than zero' WHEN SUM(r.quantity) OVER (PARTITION BY r.warehouse,r.product)>=10000000000 THEN 'Jumlah produk ini di gudang itu terlalu besar / There is too much of this product in that warehouse' END,
+			CASE WHEN r.value>=1000000000000 OR r.quantity>0 AND r.value/r.quantity>=10000000000 THEN 'Nilainya, atau nilai per satuan, terlalu besar / The value, or that of one unit, is too large' END,
 			CASE WHEN r.given_value IS NULL AND r.given_cost IS NULL THEN 'Isi nilai atau harga pokok per satuan / Give the value or the unit cost' WHEN r.given_value IS NOT NULL AND r.given_cost IS NOT NULL THEN 'Isi nilai atau harga pokok per satuan, bukan keduanya / Give the value or the unit cost, not both' WHEN r.value<0 THEN 'Nilai tidak boleh kurang dari nol / The value cannot be less than zero' END,
 			CASE WHEN r.track_batch AND r.lot='' THEN 'Produk ini dilacak per lot: isi nomornya / This product is tracked by lot: give its number' WHEN NOT r.track_batch AND r.lot<>'' THEN 'Produk ini tidak dilacak per lot / This product is not tracked by lot' WHEN r.lot='' AND r.expiry IS NOT NULL THEN 'Tanggal kedaluwarsa milik sebuah lot / An expiry date belongs to a lot' END,
 			CASE WHEN r.track_serial AND CARDINALITY(r.serials)<>r.quantity THEN 'Produk ini perlu satu nomor seri per satuan: ada '||CARDINALITY(r.serials)||' / This product needs a serial number for each unit: there are '||CARDINALITY(r.serials) WHEN NOT r.track_serial AND CARDINALITY(r.serials)>0 THEN 'Produk ini tidak dilacak per nomor seri / This product is not tracked by serial number' END,
@@ -183,6 +188,8 @@ var parts = []Part{
 			column("depreciated", "Akumulasi penyusutan", "Depreciation so far", importfile.Money, such("80000000", "")),
 		},
 		keys: []string{"number"},
+		doubt: `SELECT o.id,o.number||' '||o.name,ARRAY['Sudah dipakai sejak '||TO_CHAR(o.in_service_on,'DD-MM-YYYY')||', tetapi belum ada penyusutan. Bila benar, seluruhnya disusutkan mulai sekarang / In service since '||TO_CHAR(o.in_service_on,'DD-MM-YYYY')||', but nothing has been depreciated. If that is right, all of it is depreciated from now on']
+			FROM opening_assets o JOIN company_openings p ON p.id=o.opening_id AND p.company_id=o.company_id WHERE o.company_id=$1 AND o.opening_id=$2 AND o.depreciated=0 AND o.cost>o.residual AND o.in_service_on<DATE_TRUNC('month',p.day) ORDER BY o.id LIMIT 100`,
 		check: `WITH ` + assetRows + `SELECT ` + whatIsWrong + `CASE WHEN r.name='' THEN 'Nama wajib diisi / A name is needed' END,
 			CASE WHEN r.category_id IS NULL THEN 'Kategori aset "'||r.category||'" tidak ada / There is no asset category "'||r.category||'"' END,
 			CASE WHEN EXISTS (SELECT 1 FROM fixed_assets a WHERE a.company_id=$1::bigint AND a.number=r.number) THEN 'Aset "'||r.number||'" sudah ada / There is an asset "'||r.number||'" already' END,
@@ -224,7 +231,7 @@ func invoiceColumns(indonesian, english, party, number string) []importfile.Colu
 		column("issued", "Tanggal faktur", "Invoice date", importfile.Date, needed, such("2025-11-20", "")),
 		column("due", "Jatuh tempo", "Due date", importfile.Date, such("2025-12-20", "Kosong = tanggal faktur / Empty = the date of the invoice")),
 		column("currency", "Mata uang", "Currency", importfile.Text, such("", "Kosong = mata uang perusahaan / Empty = the currency of the company")),
-		column("rate", "Kurs", "Rate", importfile.Rate, such("", "Kurs di pembukuan lama / That of the old books")),
+		column("rate", "Kurs", "Rate", importfile.Rate, digits(10), such("", "Kurs di pembukuan lama / That of the old books")),
 		column("amount", "Jumlah terbuka", "Open amount", importfile.Money, needed, such("11100000", "")),
 		column("books", "Nilai di pembukuan", "Amount in the books", importfile.Money, such("", "Pengganti kurs / Instead of a rate")),
 	}
@@ -316,6 +323,17 @@ func (p Part) examine(ctx context.Context, db querier, company int64, day time.T
 		}
 	}
 	return wrong, nil
+}
+
+// doubts are the rows of an opening that can be posted, but look as if something was forgotten.
+func (p Part) doubts(ctx context.Context, db querier, company int64, o Opening) ([]Row, error) {
+	found, err := db.Query(ctx, p.doubt, company, o.ID)
+	if err != nil {
+		return nil, fmt.Errorf("opening: look at %s: %w", p.Key, err)
+	}
+	return pgx.CollectRows(found, func(row pgx.CollectableRow) (r Row, err error) {
+		return r, row.Scan(&r.Line, &r.About, &r.Problems)
+	})
 }
 
 // stored returns the rows of an opening.

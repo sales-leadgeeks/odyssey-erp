@@ -5,6 +5,9 @@ SET lock_timeout='5s';
 CREATE TABLE company_openings (
     id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     company_id    BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    -- Names it in the ledger and in the codes of its stock, which stay when it is undone, and when this table is made anew
+    -- and counts from 1 again.
+    key           UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE,
     day           DATE NOT NULL CHECK (day=(DATE_TRUNC('month',day)+INTERVAL '1 month'-INTERVAL '1 day')::date),
     status        TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT','POSTED','UNDONE')),
     version       INTEGER NOT NULL DEFAULT 1,                          -- counts the changes of the draft
