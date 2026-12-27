@@ -414,10 +414,11 @@ func (q *Queries) InspectionOfHold(ctx context.Context, arg InspectionOfHoldPara
 }
 
 const inspectionRule = `-- name: InspectionRule :one
-SELECT COALESCE((SELECT s.inspection_rule FROM qms_settings s WHERE s.company_id = $1::bigint), 'HOLD')::text AS rule
+SELECT CASE WHEN company_uses($1::bigint, 'qms') THEN COALESCE((SELECT s.inspection_rule FROM qms_settings s WHERE s.company_id = $1::bigint), 'HOLD') ELSE 'OFF' END::text AS rule
 `
 
 // What a company does with goods that a plan asks an inspection for: OFF, WARN or HOLD, which is what it does until it chooses.
+// A company that does without quality has nobody who could inspect them.
 func (q *Queries) InspectionRule(ctx context.Context, companyID int64) (string, error) {
 	row := q.db.QueryRow(ctx, inspectionRule, companyID)
 	var rule string

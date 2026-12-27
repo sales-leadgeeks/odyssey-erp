@@ -68,6 +68,9 @@ func (f journalForm) lines(companyID int64) ([]PostingLineInput, error) {
 		if zero := (fx.Decimal{}); debit.Cmp(zero) < 0 || credit.Cmp(zero) < 0 || debit.IsZero() == credit.IsZero() {
 			return nil, refuse(fmt.Sprintf("Baris %[1]d: isi debit atau kredit dengan jumlah di atas nol / Line %[1]d: enter an amount above zero as debit or as credit", i+1))
 		}
+		if most := fx.MustDecimal("999999999999.99"); debit.Cmp(most) > 0 || credit.Cmp(most) > 0 {
+			return nil, refuse(fmt.Sprintf("Baris %[1]d: jumlahnya terlalu besar / Line %[1]d: the amount is too large", i+1))
+		}
 		if line.Account <= 0 {
 			return nil, refuse(fmt.Sprintf("Baris %[1]d: pilih akunnya / Line %[1]d: choose an account", i+1))
 		}
@@ -168,7 +171,12 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		h.logger.Warn("post a manual journal", slog.Any("error", err))
 		h.showForm(w, r, companyID, http.StatusBadRequest, form, err)
 	default:
-		addFlash(r, "success", fmt.Sprintf("Jurnal #%[1]d diposting / Journal #%[1]d was posted", entry.Number))
+		said := shared.FlashMessage{Kind: "success", Message: fmt.Sprintf("Jurnal #%[1]d diposting / Journal #%[1]d was posted", entry.Number)}
+		// Corrections may go into a month that is closed for everything else. Whoever mistyped the date should notice.
+		if month, soft := h.softClosed(r.Context(), companyID, entry); soft {
+			said = shared.FlashMessage{Kind: "warning", Message: fmt.Sprintf("Jurnal #%[1]d masuk ke %[2]s, yang sudah ditutup sementara / Journal #%[1]d went into %[2]s, which is closed except for corrections", entry.Number, month)}
+		}
+		addFlash(r, said.Kind, said.Message)
 		http.Redirect(w, r, entryPath(entry.ID), http.StatusSeeOther)
 	}
 }
@@ -216,19 +224,30 @@ func (h *Handler) create(r *http.Request, companyID int64, form journalForm) (Jo
 	return entry, err
 }
 
+// softClosed says whether an entry went into a month that takes corrections only.
+func (h *Handler) softClosed(ctx context.Context, companyID int64, entry JournalEntry) (month string, soft bool) {
+	if h.db == nil {
+		return "", false
+	}
+	if err := h.db.QueryRow(ctx, `SELECT p.code,ledger_period_status(p.id,ARRAY[$2::bigint])='CLOSED' FROM periods p WHERE p.id=$1`, entry.PeriodID, companyID).Scan(&month, &soft); err != nil {
+		h.logger.Error("month of a journal", slog.Any("error", err))
+	}
+	return month, soft
+}
+
 // entryNames are the words for the numbers in an entry.
 type entryNames struct {
 	sqlc.JournalEntryNamesRow
 	Lines map[int64]sqlc.JournalLineNamesRow
 }
 
-func (h *Handler) names(ctx context.Context, entry JournalEntry) (names entryNames) {
+func (h *Handler) names(ctx context.Context, companyID int64, entry JournalEntry) (names entryNames) {
 	if h.db == nil {
 		return names
 	}
 	q := sqlc.New(h.db)
 	var err error
-	if names.JournalEntryNamesRow, err = q.JournalEntryNames(ctx, entry.ID); err == nil {
+	if names.JournalEntryNamesRow, err = q.JournalEntryNames(ctx, sqlc.JournalEntryNamesParams{ID: entry.ID, CompanyID: companyID}); err == nil {
 		var lines []sqlc.JournalLineNamesRow
 		lines, err = q.JournalLineNames(ctx, entry.ID)
 		names.Lines = make(map[int64]sqlc.JournalLineNamesRow, len(lines))

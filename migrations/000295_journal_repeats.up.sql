@@ -1,5 +1,7 @@
 -- Journals that come again every month: rent, depreciation by hand, an accrual. The program says which are due, and somebody
 -- looks at each before it is posted. Nothing is posted by itself.
+-- Locks: companies, users, accounts, departments, cost_centers and journal_entries take no changes for the moment in which the
+-- references to them are made. After 5 seconds of waiting the migration gives up and has changed nothing.
 SET lock_timeout = '5s';
 
 CREATE TABLE journal_repeats (
@@ -56,3 +58,5 @@ FROM journal_repeats r
     ) m
 WHERE r.stopped_at IS NULL AND m.day <= CURRENT_DATE
     AND NOT EXISTS (SELECT 1 FROM journal_repeat_months x LEFT JOIN journal_entries e ON e.id = x.je_id WHERE x.repeat_id = r.id AND x.month = m.month AND e.status IS DISTINCT FROM 'VOID');
+
+RESET lock_timeout;

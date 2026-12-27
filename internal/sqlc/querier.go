@@ -789,6 +789,7 @@ type Querier interface {
 	// The inspection that a hold is there for, and whether somebody has made it, or withdrawn it when nothing was there.
 	InspectionOfHold(ctx context.Context, arg InspectionOfHoldParams) (InspectionOfHoldRow, error)
 	// What a company does with goods that a plan asks an inspection for: OFF, WARN or HOLD, which is what it does until it chooses.
+	// A company that does without quality has nobody who could inspect them.
 	InspectionRule(ctx context.Context, companyID int64) (string, error)
 	InspectionsOfDocument(ctx context.Context, arg InspectionsOfDocumentParams) ([]InspectionsOfDocumentRow, error)
 	// What is withheld with the payments of the rest of an invoice, or was with the invoice. A draft has nothing yet.
@@ -798,7 +799,8 @@ type Querier interface {
 	// Invoices of a company that can be paid, with what is paid and what is withheld of the rest.
 	InvoicesToPay(ctx context.Context, arg InvoicesToPayParams) ([]InvoicesToPayRow, error)
 	IsColleague(ctx context.Context, arg IsColleagueParams) (bool, error)
-	JournalEntryNames(ctx context.Context, id int64) (JournalEntryNamesRow, error)
+	JournalEntryNames(ctx context.Context, arg JournalEntryNamesParams) (JournalEntryNamesRow, error)
+	// old ones that lead to none
 	JournalLineNames(ctx context.Context, jeID int64) ([]JournalLineNamesRow, error)
 	JournalRepeatForUpdate(ctx context.Context, arg JournalRepeatForUpdateParams) (JournalRepeatForUpdateRow, error)
 	JournalRepeatLines(ctx context.Context, arg JournalRepeatLinesParams) ([]JournalRepeatLinesRow, error)
@@ -1451,6 +1453,8 @@ type Querier interface {
 	ShopsToTidy(ctx context.Context) ([]ShopsToTidyRow, error)
 	// Those that work and are not left alone, whoever has waited longest first.
 	ShopsToWorkFor(ctx context.Context) ([]ShopsToWorkForRow, error)
+	// Nothing waits for the months in which a repetition was stopped.
+	SkipStoppedMonths(ctx context.Context, arg SkipStoppedMonthsParams) error
 	// A product links to a spare part when it belongs to the company or is shared
 	// (company_id NULL), the sales-plan rule.
 	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)

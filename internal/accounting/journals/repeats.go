@@ -113,6 +113,9 @@ func (s *Repeats) Make(ctx context.Context, companyID, actorID, entryID int64, t
 		return 0, refuse("Hanya jurnal manual yang berlaku yang dapat diulang / Only a posted manual journal can be repeated")
 	}
 	first := monthOf(entry.Date)
+	if first.AddDate(1, 0, 0).Before(monthOf(internalShared.BusinessToday())) {
+		return 0, refuse("Jurnal ini lebih dari setahun yang lalu; pakai yang lebih baru / This journal is more than a year old; use a later one")
+	}
 	if terms, err = terms.check(first); err != nil {
 		return 0, err
 	}
@@ -210,10 +213,15 @@ func (s *Repeats) Change(ctx context.Context, companyID, actorID, id int64, term
 	})
 }
 
-// Stop ends a repetition, or lets it go on. The months in between wait then.
+// Stop ends a repetition, or lets it go on. The months in between do not wait then.
 func (s *Repeats) Stop(ctx context.Context, companyID, actorID, id int64, stop bool) error {
 	action := map[bool]string{true: "stop", false: "resume"}[stop]
 	return s.change(ctx, companyID, actorID, id, action, func(_ pgx.Tx, q *sqlc.Queries, _ sqlc.JournalRepeatForUpdateRow) (map[string]any, error) {
+		if !stop {
+			if err := q.SkipStoppedMonths(ctx, sqlc.SkipStoppedMonthsParams{ID: id, CompanyID: companyID, DecidedBy: actorID}); err != nil {
+				return nil, err
+			}
+		}
 		return nil, q.StopJournalRepeat(ctx, sqlc.StopJournalRepeatParams{ID: id, CompanyID: companyID, Stop: stop})
 	})
 }

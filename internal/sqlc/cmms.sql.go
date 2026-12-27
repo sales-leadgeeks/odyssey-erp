@@ -976,7 +976,7 @@ const listAllDuePMSchedules = `-- name: ListAllDuePMSchedules :many
 SELECT id, company_id, asset_id, name, description, frequency_type, frequency_value,
        meter_reading_type, task_template_id, next_due_date, next_due_meter, active, created_at, updated_at
 FROM pm_schedules
-WHERE active = true
+WHERE active = true AND company_uses(company_id, 'cmms')
   AND (next_due_date IS NOT NULL AND next_due_date <= $1::date
        OR next_due_meter IS NOT NULL AND next_due_meter <= (
            SELECT value FROM meter_readings WHERE asset_id = pm_schedules.asset_id

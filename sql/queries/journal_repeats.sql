@@ -30,6 +30,14 @@ UPDATE journal_repeats SET name = @name, day = @day::int, last_month = @last_mon
 -- name: StopJournalRepeat :exec
 UPDATE journal_repeats SET stopped_at = CASE WHEN @stop::boolean THEN NOW() END WHERE id = @id AND company_id = @company_id;
 
+-- name: SkipStoppedMonths :exec
+-- Nothing waits for the months in which a repetition was stopped.
+INSERT INTO journal_repeat_months (company_id, repeat_id, month, skipped, decided_by)
+SELECT r.company_id, r.id, g::date, 'Dihentikan / Stopped', @decided_by::bigint
+FROM journal_repeats r CROSS JOIN LATERAL generate_series(GREATEST(DATE_TRUNC('month', r.stopped_at AT TIME ZONE CURRENT_SETTING('TimeZone')) + INTERVAL '1 month', r.first_month), DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 month', INTERVAL '1 month') g
+WHERE r.id = @id AND r.company_id = @company_id AND r.stopped_at IS NOT NULL
+ON CONFLICT DO NOTHING;
+
 -- name: JournalRepeatMonthDue :one
 SELECT day::date AS day FROM v_journal_repeats_due WHERE repeat_id = @repeat_id AND company_id = @company_id AND month = @month::date;
 
@@ -43,7 +51,7 @@ SELECT COALESCE(ledger_period_of(@company_id::bigint, @day::date), 0)::bigint AS
 
 -- name: JournalEntryNames :one
 SELECT p.code AS period, COALESCE(NULLIF(u.name, ''), u.email, '')::text AS posted_by, COALESCE(x.repeat_id, 0)::bigint AS repeat_id, COALESCE(r.name, '')::text AS repeat_name
-FROM journal_entries e JOIN periods p ON p.id = e.period_id LEFT JOIN users u ON u.id = e.posted_by LEFT JOIN journal_repeat_months x ON x.je_id = e.id LEFT JOIN journal_repeats r ON r.id = x.repeat_id WHERE e.id = @id;
+FROM journal_entries e JOIN periods p ON p.id = e.period_id LEFT JOIN users u ON u.id = e.posted_by LEFT JOIN journal_repeat_months x ON x.je_id = e.id LEFT JOIN journal_repeats r ON r.id = x.repeat_id WHERE e.id = @id AND (e.company_id = @company_id::bigint OR e.company_id IS NULL); -- old ones that lead to none
 
 -- name: JournalLineNames :many
 SELECT l.id, a.code, a.name, COALESCE(d.name, '')::text AS department, COALESCE(c.name, '')::text AS cost_center

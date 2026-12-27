@@ -86,8 +86,13 @@ func (q *Queries) CopyLinesToJournalRepeat(ctx context.Context, arg CopyLinesToJ
 
 const journalEntryNames = `-- name: JournalEntryNames :one
 SELECT p.code AS period, COALESCE(NULLIF(u.name, ''), u.email, '')::text AS posted_by, COALESCE(x.repeat_id, 0)::bigint AS repeat_id, COALESCE(r.name, '')::text AS repeat_name
-FROM journal_entries e JOIN periods p ON p.id = e.period_id LEFT JOIN users u ON u.id = e.posted_by LEFT JOIN journal_repeat_months x ON x.je_id = e.id LEFT JOIN journal_repeats r ON r.id = x.repeat_id WHERE e.id = $1
+FROM journal_entries e JOIN periods p ON p.id = e.period_id LEFT JOIN users u ON u.id = e.posted_by LEFT JOIN journal_repeat_months x ON x.je_id = e.id LEFT JOIN journal_repeats r ON r.id = x.repeat_id WHERE e.id = $1 AND (e.company_id = $2::bigint OR e.company_id IS NULL)
 `
+
+type JournalEntryNamesParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
 
 type JournalEntryNamesRow struct {
 	Period     string `json:"period"`
@@ -96,8 +101,8 @@ type JournalEntryNamesRow struct {
 	RepeatName string `json:"repeat_name"`
 }
 
-func (q *Queries) JournalEntryNames(ctx context.Context, id int64) (JournalEntryNamesRow, error) {
-	row := q.db.QueryRow(ctx, journalEntryNames, id)
+func (q *Queries) JournalEntryNames(ctx context.Context, arg JournalEntryNamesParams) (JournalEntryNamesRow, error) {
+	row := q.db.QueryRow(ctx, journalEntryNames, arg.ID, arg.CompanyID)
 	var i JournalEntryNamesRow
 	err := row.Scan(
 		&i.Period,
@@ -109,6 +114,7 @@ func (q *Queries) JournalEntryNames(ctx context.Context, id int64) (JournalEntry
 }
 
 const journalLineNames = `-- name: JournalLineNames :many
+
 SELECT l.id, a.code, a.name, COALESCE(d.name, '')::text AS department, COALESCE(c.name, '')::text AS cost_center
 FROM journal_lines l JOIN accounts a ON a.id = l.account_id LEFT JOIN departments d ON d.id = l.department_id LEFT JOIN cost_centers c ON c.id = l.cost_center_id WHERE l.je_id = $1
 `
@@ -121,6 +127,7 @@ type JournalLineNamesRow struct {
 	CostCenter string `json:"cost_center"`
 }
 
+// old ones that lead to none
 func (q *Queries) JournalLineNames(ctx context.Context, jeID int64) ([]JournalLineNamesRow, error) {
 	rows, err := q.db.Query(ctx, journalLineNames, jeID)
 	if err != nil {
@@ -370,6 +377,26 @@ func (q *Queries) SettleJournalRepeatMonth(ctx context.Context, arg SettleJourna
 		arg.Skipped,
 		arg.DecidedBy,
 	)
+	return err
+}
+
+const skipStoppedMonths = `-- name: SkipStoppedMonths :exec
+INSERT INTO journal_repeat_months (company_id, repeat_id, month, skipped, decided_by)
+SELECT r.company_id, r.id, g::date, 'Dihentikan / Stopped', $1::bigint
+FROM journal_repeats r CROSS JOIN LATERAL generate_series(GREATEST(DATE_TRUNC('month', r.stopped_at AT TIME ZONE CURRENT_SETTING('TimeZone')) + INTERVAL '1 month', r.first_month), DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 month', INTERVAL '1 month') g
+WHERE r.id = $2 AND r.company_id = $3 AND r.stopped_at IS NOT NULL
+ON CONFLICT DO NOTHING
+`
+
+type SkipStoppedMonthsParams struct {
+	DecidedBy int64 `json:"decided_by"`
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// Nothing waits for the months in which a repetition was stopped.
+func (q *Queries) SkipStoppedMonths(ctx context.Context, arg SkipStoppedMonthsParams) error {
+	_, err := q.db.Exec(ctx, skipStoppedMonths, arg.DecidedBy, arg.ID, arg.CompanyID)
 	return err
 }
 

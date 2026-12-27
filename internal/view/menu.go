@@ -37,6 +37,8 @@ type Viewer interface {
 	http.ResponseWriter
 	// May says whether the person may open a page that takes one of these permissions; see MenuItem.
 	May(opens, needs string) bool
+	// Hides says whether the company of the person does without what an address belongs to.
+	Hides(path string) bool
 }
 
 func viewerOf(w http.ResponseWriter) Viewer { return writerAs[Viewer](w) }
@@ -60,7 +62,7 @@ func writerAs[T any](w http.ResponseWriter) (found T) {
 // the viewer is.
 func menuFor(current string, served func(string) bool, viewer Viewer) []MenuGroup {
 	shown := func(item MenuItem) bool {
-		return (served == nil || served("GET "+cmp.Or(item.With, item.Path))) && (viewer == nil || viewer.May(item.Opens, item.Needs))
+		return (served == nil || served("GET "+cmp.Or(item.With, item.Path))) && (viewer == nil || !viewer.Hides(item.Path) && viewer.May(item.Opens, item.Needs))
 	}
 	// The page is that of the longest address that the current one begins with.
 	here, length := "", -1
@@ -145,6 +147,7 @@ var menu = []MenuGroup{
 	}},
 	{Label: "Data master / Master data", Icon: `<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>`, Items: []MenuItem{
 		{Path: "/masterdata/companies", Label: "Perusahaan / Companies", Opens: "master.view"},
+		{Path: "/settings/modules", Label: "Modul perusahaan / Modules of the company", Opens: "org.edit"},
 		{Path: "/masterdata/branches", Label: "Cabang / Branches", Opens: "master.view"},
 		{Path: "/masterdata/warehouses", Label: "Gudang / Warehouses", Opens: "master.view"},
 		{Path: "/masterdata/products", Label: "Produk / Products", Opens: "master.view"},

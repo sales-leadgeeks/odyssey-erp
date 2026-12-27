@@ -17,7 +17,7 @@ FROM hr_employee_checklist_tasks k
 JOIN hr_employee_checklists c ON c.id = k.checklist_id AND c.company_id = k.company_id
 JOIN hr_employees e ON e.id = c.employee_id AND e.company_id = c.company_id
 JOIN users u ON u.id = k.assignee_user_id
-WHERE k.status = 'OPEN'
+WHERE k.status = 'OPEN' AND company_uses(c.company_id, 'hr')
   AND c.status = 'OPEN'
   AND k.assignee_user_id IS NOT NULL
   AND u.is_active = TRUE
