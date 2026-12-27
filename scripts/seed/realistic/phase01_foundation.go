@@ -110,6 +110,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 			{"inventory.edit", "Manage inventory transactions and adjustments"},
 			{"procurement.view", "View procurement documents"},
 			{"procurement.edit", "Manage procurement documents"},
+			{"procurement.receive", "Record and post goods receipts"},
 			{"wms.view", "View WMS warehouse execution and bins"},
 			{"wms.manage", "Manage WMS picking, putaway and bin locations"},
 			{"mrp.view", "View manufacturing MRP plans and BOMs"},
@@ -174,6 +175,9 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 					"tax.view", "tax.config.manage", "tax.period.lock", "tax.document.correct", "tax.report.export",
 					"payroll.view", "payroll.post", "payroll.policy.admin", "payroll.payslip.manager",
 					"report.view", "master.view", "procurement.view", "sales.customer.view",
+					// Decides about contracts, accepts orders that differ from them, and awards what the buyers asked for.
+					"procurement.rfq.view", "procurement.rfq.award",
+					"procurement.contract.view", "procurement.contract.approve", "procurement.variance.view", "procurement.variance.approve",
 				},
 			},
 			{
@@ -193,9 +197,9 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 				name:        "procurement_manager",
 				description: "Procurement, Sourcing, RFQ Tenders, Vendor Contracts & Goods Receipts",
 				permissions: []string{
-					"procurement.view", "procurement.edit",
+					"procurement.view", "procurement.edit", "procurement.receive",
 					"procurement.rfq.view", "procurement.rfq.manage", "procurement.rfq.award",
-					"procurement.contract.view", "procurement.contract.manage",
+					"procurement.contract.view", "procurement.contract.manage", "procurement.variance.view",
 					"procurement.supplier_rating.view", "procurement.supplier_rating.manage",
 					"procurement.return.view", "procurement.return.create", "procurement.return.post", "procurement.return.void",
 					"finance.ap.view", "finance.ap.debit_note.view",
@@ -207,6 +211,7 @@ func seedPhase01Foundation(ctx context.Context, sctx *SeedContext) error {
 				description: "Inventory Management, Stock Takes, WMS Execution, Picking & Logistics",
 				permissions: []string{
 					"inventory.view", "inventory.edit",
+					"procurement.receive",
 					"wms.view", "wms.manage",
 					// Somebody else approves their transfers.
 					"distribution.transfers.view", "distribution.transfers.create", "distribution.transfers.dispatch", "distribution.transfers.receive", "distribution.transfers.close",

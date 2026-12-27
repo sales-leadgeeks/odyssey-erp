@@ -30,6 +30,7 @@ Detailed guides for various business domains and technical workflows.
 * [Bank accounts](./guides/banking.md)
 * [Consolidated statements](./guides/consolidation.md)
 * [Payments to Suppliers in Batches](./guides/supplier-payment-batches.md)
+* [Cash Forecast](./guides/cash-forecast.md)
 * [Payment Recovery](./guides/payment-recovery.md)
 * [Tax Compliance](./guides/tax-compliance.md)
 * [Tax Staff CoreTax Validation](./guides/tax-staff-coretax-validation.md)
@@ -156,7 +157,6 @@ Instructions and details for deploying Odyssey ERP across different environments
 * [Local Deployment](./DEPLOYMENT.md)
 * [Staging Deployment](./STAGING_DEPLOYMENT.md)
 * [Finance Sandbox Deployment](./FINANCE_SANDBOX_DEPLOYMENT.md)
-* [Production Deployment](./PRODUCTION_DEPLOYMENT.md)
 
 ## Archive
 The `docs/archive/` directory contains older documents, historical feature checklists, previous release notes, completed phase summaries, and other deprecated documentation that is no longer actively maintained but kept for historical context.

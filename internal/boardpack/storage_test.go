@@ -2,7 +2,10 @@ package boardpack
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -65,4 +68,27 @@ func (f *fakeS3) HeadBucket(context.Context, *s3.HeadBucketInput, ...func(*s3.Op
 
 func (f *fakeS3) CreateBucket(context.Context, *s3.CreateBucketInput, ...func(*s3.Options)) (*s3.CreateBucketOutput, error) {
 	return &s3.CreateBucketOutput{}, nil
+}
+
+// TestLocalStorageAfterAMove: the key names the directory of the day on which a file was stored. After a restore it is another.
+func TestLocalStorageAfterAMove(t *testing.T) {
+	before, after := &LocalStorage{dir: t.TempDir()}, &LocalStorage{dir: t.TempDir()}
+	key, err := before.Save(t.Context(), 7, []byte("%PDF"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(key, filepath.Join(after.dir, filepath.Base(key))); err != nil {
+		t.Fatal(err)
+	}
+	file, err := after.Open(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if text, err := io.ReadAll(file); err != nil || string(text) != "%PDF" {
+		t.Fatalf("read %q, %v", text, err)
+	}
+	if _, err := after.Open(t.Context(), "/somewhere/board-pack-8.pdf"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a file that is not there: %v", err)
+	}
 }

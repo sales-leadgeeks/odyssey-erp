@@ -243,7 +243,7 @@ var nonPagePrefixes = []string{
 	"/pos/tickets",
 	"/mrp/boms/revisions",
 	"/mrp/genealogy",
-	"/procurement/contracts",
+	"/procurement/contracts", // pages in every profile but v0.10-core; cmd/odyssey follows their links
 	"/procurement/variances",
 }
 
@@ -260,6 +260,7 @@ var nonPageExactPaths = map[string]struct{}{
 	"/permissions/access-reviews":      {},
 	"/permissions/scoped-assignments":  {},
 	"/procurement/contracts":           {},
+	"/procurement/pos/terms":           {},
 	"/procurement/variances":           {},
 	"/pos/terminal":                    {},
 }

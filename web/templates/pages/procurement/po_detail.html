@@ -5,7 +5,7 @@
 {{ define "title" }}{{ .Data.Order.Number }}{{ end }}
 
 {{ define "content" }}
-{{ $o := .Data.Order }}
+{{ $o := .Data.Order }}{{ $contracts := .Data.Contracts }}
 <div class="page-container">
     <header class="page-header">
         <div class="page-header__content">
@@ -29,6 +29,17 @@
         </div>
     </header>
     <div class="page-content">
+        {{ if $contracts.Differences }}
+        <section class="card p-4 mb-6" aria-labelledby="differences-title">
+            <h2 class="card__title" id="differences-title">Berbeda dari kontrak / Differs from a contract</h2>
+            <ul class="mt-4">{{ range $contracts.Differences }}<li><span>{{ .Reason }}</span>{{ if and $.Data.SeesContracts .ContractID (pathAllowed "GET /procurement/contracts/new") }} <a href="/procurement/contracts/{{ .ContractID }}" data-verbatim>{{ .Contract }}</a>{{ end }}{{ if .Accepted }} <span class="badge badge--success">Diterima / Accepted</span> <span data-verbatim class="text-muted">{{ .AcceptedBy }}{{ if .Note }}: {{ .Note }}{{ end }}</span>{{ end }}</li>{{ end }}</ul>
+            {{ if eq $o.Status "DRAFT" }}<p class="mt-4 text-muted">{{ if $contracts.Stops }}Pesanan seperti ini tidak dapat diajukan di perusahaan ini. / Such an order cannot be submitted in this company.{{ else }}Setelah diajukan, orang lain yang berhak harus menerima selisihnya sebelum pesanan disetujui. / After it is submitted somebody else with the right has to accept the difference before the order is approved.{{ end }}</p>
+            {{ else if and $contracts.Waiting (eq $o.Status "APPROVAL") }}
+            {{ if and .Data.Accepts (not .Data.Mine) }}<form method="post" action="/procurement/pos/{{ $o.ID }}/differences/accept" class="inline-form mt-4"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input class="form-input" name="reason" required maxlength="1000" placeholder="Alasan / Reason" aria-label="Alasan menerima selisih / Reason to accept the difference"><button type="submit" class="btn btn--primary">Terima selisih / Accept the difference</button></form>
+            {{ else }}<p class="mt-4 text-muted">Orang lain yang berhak harus menerima selisihnya sebelum pesanan ini disetujui. / Somebody else with the right has to accept the difference before this order is approved.</p>{{ end }}
+            {{ end }}
+        </section>
+        {{ end }}
         {{ if and .Data.Edits (eq $o.Status "APPROVAL") }}
         <section class="card p-4 mb-6" aria-labelledby="decision-title">
             <h2 class="card__title" id="decision-title">Keputusan / Decision</h2>
@@ -48,6 +59,8 @@
                 {{ if $o.ApprovedBy }}<div><dt class="form-label">Disetujui / Approved</dt><dd><span>{{ $o.ApprovedBy }}</span>, <span>{{ formatDatePtr $o.ApprovedAt }}</span></dd></div>{{ end }}
                 {{ if $o.Note }}<div><dt class="form-label">Catatan / Note</dt><dd>{{ $o.Note }}</dd></div>{{ end }}
                 {{ if $o.Service }}<div><dt class="form-label">Jenis / Kind</dt><dd>Jasa / Services</dd></div>{{ end }}
+                {{ if $contracts.Request }}<div><dt class="form-label">Dari permintaan penawaran / From a request for quotation</dt><dd>{{ if .Data.SeesRequests }}<a href="/procurement/rfqs/{{ $contracts.RequestID }}" data-verbatim>{{ $contracts.Request }}</a>{{ else }}<span data-verbatim>{{ $contracts.Request }}</span>{{ end }}
+                    {{ if or $contracts.OtherSupplier $contracts.Changed }}<br><span class="badge badge--warning">Diubah sejak pemenang dipilih / Changed since the award</span>{{ if $contracts.OtherSupplier }}<br><small>Pemasoknya bukan yang dipilih / The supplier is not the one that was chosen</small>{{ end }}{{ with $contracts.Changed }}<br><small><span>Harga, jumlah, atau barangnya bukan yang dipilih, atau barangnya hilang: / Price, quantity or goods are not those that were chosen, or are missing:</span> <span data-verbatim>{{ . }}</span></small>{{ end }}{{ end }}</dd></div>{{ end }}
             </dl>
         </section>
         <section class="card">
@@ -57,7 +70,7 @@
                     <thead><tr><th scope="col">Produk / Product</th><th scope="col" class="numeric-right">Dipesan / Ordered</th><th scope="col" class="numeric-right">Harga / Price</th><th scope="col" class="numeric-right">Pajak % / Tax %</th><th scope="col" class="numeric-right">Diterima / Received</th><th scope="col" class="numeric-right">Ditagih / Billed</th><th scope="col" class="numeric-right">Nilai / Amount</th></tr></thead>
                     <tbody>
                         {{ range $o.Lines }}
-                        <tr><td><span>{{ .Name }}</span><br><small class="text-muted">{{ .Sku }}</small>{{ with .Note }}<br><small>{{ . }}</small>{{ end }}</td>
+                        <tr><td><span>{{ .Name }}</span><br><small class="text-muted">{{ .Sku }}</small>{{ with .Note }}<br><small>{{ . }}</small>{{ end }}{{ $term := index $contracts.Lines .ID }}{{ if $term.Number }}<br><small class="text-muted"><span>Kontrak / Contract</span> {{ if $.Data.SeesContracts }}<a href="/procurement/contracts/{{ $term.ContractID }}" data-verbatim>{{ $term.Number }}</a>{{ else }}<span data-verbatim>{{ $term.Number }}</span>{{ end }}: {{ $term.Currency }} {{ formatQuantity $term.Price }}, <span>{{ $term.Days }} hari / {{ $term.Days }} days</span></small>{{ end }}</td>
                             <td class="numeric-right">{{ formatQuantity .Qty }} <span>{{ .Unit }}</span></td><td class="numeric-right">{{ formatQuantity .Price }}</td><td class="numeric-right">{{ formatQuantity .TaxRate }}</td>
                             <td class="numeric-right">{{ if $o.Service }}—{{ else }}{{ formatQuantity .Received }}{{ end }}</td><td class="numeric-right">{{ formatQuantity .Billed }}</td><td class="numeric-right">{{ formatDecimal .Net }}</td></tr>
                         {{ end }}

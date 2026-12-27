@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/odyssey-erp/odyssey-erp/internal/connectors"
@@ -179,9 +180,11 @@ func (a *Adapter) TranslateWebhook(ctx context.Context, conn *connectors.Connect
 		correlationID = logoutToken.SessionID
 	}
 	claims := map[string]string{
+		"issuer":     logoutToken.Issuer,
 		"subject":    logoutToken.Subject,
 		"session_id": logoutToken.SessionID,
 		"token_id":   logoutToken.TokenID,
+		"issued_at":  logoutToken.IssuedAt.UTC().Format(time.RFC3339),
 	}
 	claimsJSON, _ := json.Marshal(claims)
 	return []*connectors.CanonicalEvent{{
@@ -232,11 +235,11 @@ func (a *Adapter) verifyLogout(ctx context.Context, creds Credentials, payload [
 	if rawToken == "" {
 		return nil, errors.New("logout_token is required")
 	}
-	provider, err := a.provider(ctx, creds)
+	provider, err := a.discovered(ctx, creds)
 	if err != nil {
 		return nil, err
 	}
-	return provider.VerifierContext(ctx, &oidc.Config{ClientID: creds.ClientID}).VerifyLogout(ctx, rawToken)
+	return provider.Verifier(&oidc.Config{ClientID: creds.ClientID}).VerifyLogout(ctx, rawToken)
 }
 
 func (a *Adapter) scimRequest(ctx context.Context, creds Credentials, method, path string, body []byte, idempotencyKey string) error {

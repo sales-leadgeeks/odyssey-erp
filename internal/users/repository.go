@@ -23,6 +23,7 @@ type Repository struct {
 // creator can pass on then. *access.Service is one.
 type RightsReader interface {
 	RightsToCreate(ctx context.Context, tx pgx.Tx, actorID, companyID int64) ([]string, error)
+	NewDuties(ctx context.Context, tx pgx.Tx, actorID, companyID, userID int64, reason string, do func() error) error
 }
 
 // SetRights connects the rules about access, without which nobody is created.
@@ -123,11 +124,16 @@ func (c *createTx) AssignRole(ctx context.Context, userID, roleID int64) error {
 	return c.q.AssignRoleOfCompany(ctx, sqlc.AssignRoleOfCompanyParams{UserID: userID, RoleID: roleID})
 }
 
-func (c *createTx) GrantCompanyAccess(ctx context.Context, companyID, userID, roleID int64) error {
-	return c.q.GrantCompanyAssignment(ctx, sqlc.GrantCompanyAssignmentParams{
-		CompanyID: companyID,
-		UserID:    userID,
-		RoleID:    roleID,
+func (c *createTx) GrantCompanyAccess(ctx context.Context, in CreateUserInput, userID, roleID int64) error {
+	if c.rights == nil {
+		return errors.New("users: rules about access are not connected")
+	}
+	return c.rights.NewDuties(ctx, c.tx, in.ActorID, in.CompanyID, userID, in.Reason, func() error {
+		return c.q.GrantCompanyAssignment(ctx, sqlc.GrantCompanyAssignmentParams{
+			CompanyID: in.CompanyID,
+			UserID:    userID,
+			RoleID:    roleID,
+		})
 	})
 }
 

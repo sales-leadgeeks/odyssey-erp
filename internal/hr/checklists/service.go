@@ -61,10 +61,6 @@ const (
 	ActionKeyCloseBenefits  = "CLOSE_BENEFITS"
 )
 
-// NotificationTypeTaskAssigned is the notification type sent to each
-// distinct assignee when a checklist starts.
-const NotificationTypeTaskAssigned = "hr_checklist_task_assigned"
-
 // Audit actions recorded by this package.
 const (
 	ActionTemplateCreated     = "CHECKLIST_TEMPLATE_CREATED"

@@ -17,9 +17,11 @@ some operational integrations remain.
 - [x] Transport and freight core: company-scoped rate-card/charge/landed-cost/audit
   persistence, guarded charge status transitions, and
   [pages for carriers, vehicles, drivers and trips](logistics.md).
+- [x] Pages for contracts, differences of orders, requests for quotation and scorecards, monthly scorecards and notices
+  before contracts end: see [the guide](procurement.md). They replaced the first implementation described below in every
+  profile but `v0.10-core`; price history was dropped, as orders, contracts and answers keep their prices themselves.
 - [x] [Freight](freight.md) in one flow: charges divided over receipts and transfers, in stock and
   ledger, billed through AP and traced per purchase order.
-- [ ] Monthly scorecard scheduling, expiry notifications, and the other operational SSR workbenches.
 
 ## Current implementation slice
 
@@ -29,13 +31,6 @@ business-critical path:
 - A trip is an own vehicle with its driver; it is planned, on the road (`IN_PROGRESS`),
   completed or cancelled, and says what it carries and what it cost. The page of vehicles
   counts those that are available, on the road and in maintenance.
-- Scorecard evidence uses the current PO, posted-GRN, and confirmed supplier-return
-  schema. Component ratios and the weighted overall score use exact decimal arithmetic;
-  evidence-free categories are excluded from the denominator, sample sizes are stored,
-  and published scorecards cannot be edited.
-- Contract and variance workbench reads are company-scoped. PO price variance is
-  calculated as `(PO price - contract price) / contract price × 100`, rather than using
-  a comparison result as a percentage.
 
 ## Summary
 
@@ -124,9 +119,8 @@ be released independently.
 - Add procurement pages under `/procurement/rfqs`, `/procurement/contracts`,
   `/procurement/prices`, and `/procurement/suppliers/{id}/performance`.
 
-The contract list, pending-variance list, applicable-contract lookup, exact PO price
-variance, and scorecard calculation/persistence paths are implemented. Expiry
-notifications and the monthly background calculation coordinator remain follow-up work.
+This is implemented on pages, without price history and without a page of its own for
+performance: the page of the supplier shows it.
 
 ### 4. Logistics masters and execution
 
@@ -215,8 +209,8 @@ of its own, and components by distance and stop are not there.
    and tenant-safe repositories.
 2. **Strategic sourcing:** RFQ, bid entry/email, comparison, approval, split award,
    and PO generation.
-3. **Vendor intelligence:** contracts, PO variance controls, price history, and
-   scorecards are implemented; expiry notifications and the monthly scheduler remain.
+3. **Vendor intelligence:** contracts, PO variance controls, scorecards by month and
+   notices before contracts end are implemented.
 4. **Transport execution:** carriers linked to suppliers, fleets, vehicles, drivers, trips
    with stops, times and costs, and orders of shipments have pages; proof of delivery and
    posting of what trips cost remain.

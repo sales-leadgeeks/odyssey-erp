@@ -126,16 +126,16 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 		var contractID int64
 		err := tx.QueryRow(ctx, `
 			INSERT INTO supplier_contracts (
-				company_id, supplier_id, version, status, currency,
+				company_id, supplier_id, number, version, status, currency,
 				effective_from, effective_to, payment_terms, incoterms, renewal_notice_days,
-				created_by, approved_by, approved_at, note, created_at, updated_at
+				created_by, changed_by, approved_by, approved_at, note, created_at, updated_at
 			) VALUES (
-				$1, $2, 1, 'ACTIVE', 'IDR',
+				$1, $2, 'CTR-2601-00001', 1, 'ACTIVE', 'IDR',
 				$3, $4, 'Net 30 Days', 'DDP Jakarta Factory', 30,
-				$5, $6, '2026-01-02 10:00:00+07', 'Master Volume Agreement 2026 for PCB Mainboards',
+				$5, $5, $6, '2026-01-02 10:00:00+07', 'Master Volume Agreement 2026 for PCB Mainboards',
 				'2026-01-02 08:00:00+07', '2026-01-02 10:00:00+07'
 			)
-			ON CONFLICT (company_id, supplier_id, version) DO UPDATE SET
+			ON CONFLICT (company_id, number, version) DO UPDATE SET
 				status = EXCLUDED.status,
 				effective_from = EXCLUDED.effective_from,
 				effective_to = EXCLUDED.effective_to,
@@ -173,17 +173,6 @@ func seedPhase04Procurement(ctx context.Context, sctx *SeedContext) error {
 				return fmt.Errorf("upsert contract price line: %w", err)
 			}
 		}
-
-		// Record price history
-		_, _ = tx.Exec(ctx, `
-			INSERT INTO price_history (
-				company_id, supplier_id, product_id, source_type, source_id, currency,
-				unit_price, quantity, tax_rate, moq, lead_time_days, observation_date, note
-			) VALUES (
-				$1, $2, $3, 'CONTRACT', $4, 'IDR',
-				24000, 500, 11.00, 500, 14, '2026-01-02', 'Contract base tier price'
-			) ON CONFLICT DO NOTHING`,
-			sctx.CompanyNTPID, jayaSupID, pcbProdID, contractID)
 
 		// -------------------------------------------------------------------------
 		// 3. Purchase Orders (10 POs: IDR & USD, across full lifecycle)

@@ -30,7 +30,7 @@ type stockSuite struct {
 func newStockSuite(t *testing.T) *stockSuite {
 	f := &stockSuite{httpSuite: newHTTPSuite(t)}
 	f.company, _, f.supplier = f.httpSuite.company("A")
-	f.user("keeper", f.company, "inventory.view", "inventory.edit", "procurement.view", "procurement.edit")
+	f.user("keeper", f.company, "inventory.view", "inventory.edit", "procurement.view", "procurement.edit", "procurement.receive")
 	f.warehouse = f.httpSuite.warehouse(f.company, "W")
 	category := f.id(`INSERT INTO categories(code,name) VALUES($1,'x') RETURNING id`, "C"+f.suffix)
 	unit := f.id(`INSERT INTO units(code,name) VALUES($1,'Unit') RETURNING id`, "U"+f.suffix)

@@ -25,7 +25,7 @@ var ErrReceiptWithoutCost = errors.New("procurement: receipt has no cost and its
 
 func init() {
 	for err, message := range map[error]string{
-		ErrReceiptWithoutCost: "Pesanan ini tidak memiliki harga; isi biaya setiap baris, dan 0 untuk barang gratis / This order has no prices; enter the cost of each line, and 0 for free goods",
+		ErrReceiptWithoutCost: "Pesanan ini tidak memiliki harga; isi biaya setiap baris, dan 0 untuk barang gratis. Itu memerlukan hak pembelian juga. / This order has no prices; enter the cost of each line, and 0 for free goods. That takes the right to purchase as well.",
 		ErrInvalidState:       "Status dokumen tidak mengizinkan ini lagi; mungkin sudah diproses orang lain / The document is no longer in a state that allows this; somebody else may have dealt with it",
 		ErrNotFound:           "Dokumen tidak ditemukan / There is no such document",
 		ErrValidation:         "Periksa pemasok, gudang, produk, dan jumlahnya / Check the supplier, the warehouse, the products and their quantities",
@@ -128,6 +128,28 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input CreatePOInput) 
 		s.logger.Info("created po", slog.String("number", po.Number), slog.Int64("id", po.ID), slog.Int64("pr_id", input.PRID))
 	}
 	return po, nil
+}
+
+// CreateOrderTx makes a draft without a request on the transaction of the caller, such as that of an award. The caller has
+// made sure that there is a rate for its currency: looking for one here would take another connection.
+func (s *Service) CreateOrderTx(ctx context.Context, dbtx pgx.Tx, input CreatePOInput) (PurchaseOrder, error) {
+	po, err := input.order(PurchaseRequest{CompanyID: input.CompanyID})
+	if err != nil {
+		return PurchaseOrder{}, err
+	}
+	if po.Number, err = shared.NextDocumentNumber(ctx, dbtx, shared.PurchaseOrderNumbers, po.CompanyID, time.Now()); err != nil {
+		return PurchaseOrder{}, err
+	}
+	tx := &txRepo{queries: sqlc.New(dbtx), tx: dbtx}
+	if po.ID, err = tx.CreatePO(ctx, po); err != nil {
+		return PurchaseOrder{}, err
+	}
+	for _, line := range input.lines(po.ID) {
+		if err := tx.InsertPOLine(ctx, po.CompanyID, line); err != nil {
+			return PurchaseOrder{}, err
+		}
+	}
+	return po, shared.RecordAudit(ctx, dbtx, shared.AuditLog{CompanyID: po.CompanyID, ActorID: requestUser(ctx), Action: "PO_CREATE", Entity: "procurement", EntityID: strconv.FormatInt(po.ID, 10), Meta: map[string]any{"number": po.Number}})
 }
 
 func (input CreatePOInput) order(pr PurchaseRequest) (PurchaseOrder, error) {

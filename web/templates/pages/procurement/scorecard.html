@@ -1,0 +1,55 @@
+{{ define "pages/procurement/scorecard.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $s := .Data.S }}{{ $csrf := .CSRFToken }}{{ $path := printf "/procurement/scorecards/%d" $s.ID }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $s.Supplier }}, {{ $s.Month.Time.Format "01/2006" }}</h1>
+            <p class="page-subtitle">{{ if eq $s.Status "PUBLISHED" }}<span class="badge badge--success">Diterbitkan / Published</span> <span data-verbatim>{{ $s.Publisher }}</span>, <span>{{ formatDate $s.PublishedAt }}</span>{{ else }}<span class="badge badge--neutral">Draf / Draft</span>{{ end }}</p></div>
+        <div class="page-header__actions">
+            <a class="btn btn--secondary" href="/procurement/scorecards">Semua / All</a>
+            {{ if $d.Judges }}<form method="post" action="{{ $path }}/measure" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $s.Seen }}"><button type="submit" class="btn btn--secondary">Hitung lagi / Measure again</button></form>{{ end }}
+            {{ if $d.Publishes }}<form method="post" action="{{ $path }}/publish" class="inline-form" data-confirm="Terbitkan? Setelah itu tidak dapat diubah. / Publish? Nothing can be changed after that."><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $s.Seen }}"><button type="submit" class="btn btn--primary">Terbitkan / Publish</button></form>{{ end }}
+        </div>
+    </header>
+    <div class="page-content">
+        <section class="card p-4 mb-6" aria-labelledby="total">
+            <h2 class="card__title" id="total"><span>Nilai keseluruhan / Total score</span> <span>{{ if $s.Total }}{{ formatQuantity $s.Total }}{{ else }}—{{ end }}</span></h2>
+            <p class="mt-4"><span>Dari {{ $s.Orders }} pesanan / From {{ $s.Orders }} orders</span>. <span>Bagian tanpa nilai tidak ikut dihitung; yang lain ditimbang menurut bobotnya. / A part without a score does not count; the others count by their weight.</span></p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="total">
+                <thead><tr><th scope="col">Bagian / Part</th><th scope="col" class="numeric-right">Nilai / Score</th><th scope="col" class="numeric-right">Bobot / Weight</th><th scope="col">Dari / From</th></tr></thead>
+                <tbody>{{ range $s.Parts }}<tr>
+                    <th scope="row">{{ if eq .Kind "DELIVERY" }}Tepat waktu dan lengkap / On time and complete{{ else if eq .Kind "QUALITY" }}Tidak ditolak atau dikembalikan / Not rejected or sent back{{ else if eq .Kind "PRICE" }}Harga sesuai kontrak atau harga terakhir / Price as in the contract or the last one{{ else }}Menjawab permintaan penawaran / Answers to requests for quotation{{ end }}</th>
+                    <td class="numeric-right">{{ if .Score }}{{ formatQuantity .Score }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ .Weight }}</td>
+                    <td>{{ if not .Count }}<span class="text-muted">Tidak ada dokumen / No documents</span>{{ else if eq .Kind "QUALITY" }}{{ .Count }} <span>penerimaan / receipts</span>{{ else if eq .Kind "ANSWERS" }}{{ .Count }} <span>permintaan / requests</span>{{ else }}{{ .Count }} <span>pesanan / orders</span>{{ end }}</td>
+                </tr>{{ end }}
+                <tr><th scope="row">Penilaian orang / Judgement of a person</th><td class="numeric-right">{{ if $s.Judgement }}{{ formatQuantity $s.Judgement }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ $s.WeightJudgement }}</td><td>{{ if $s.Judgement }}<span data-verbatim>{{ $s.Judge }}: {{ $s.Note }}</span>{{ else }}<span class="text-muted">Belum ada / None yet</span>{{ end }}</td></tr></tbody>
+            </table></div>
+        </section>
+        {{ if $d.Judges }}
+        <section class="card p-4 mb-6" aria-labelledby="judge">
+            <h2 class="card__title" id="judge">Penilaian Anda / Your judgement</h2>
+            <form method="post" action="{{ $path }}/judge" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="was" value="{{ $s.Seen }}">
+                <div class="form-grid">
+                    <div class="form-group"><label class="form-label" for="score">Nilai 0–100 / Score 0–100</label><input class="form-input" id="score" name="score" inputmode="decimal" required value="{{ if $s.Judgement }}{{ plainNumber $s.Judgement }}{{ end }}"></div>
+                    <div class="form-group"><label class="form-label" for="note">Alasan / Reason</label><input class="form-input" id="note" name="note" maxlength="1000" required value="{{ $s.Note }}"></div>
+                </div>
+                <button type="submit" class="btn btn--primary mt-4">Simpan penilaian / Save the judgement</button></form>
+        </section>
+        {{ end }}
+        {{ range $s.Parts }}{{ if .Facts }}{{ $kind := .Kind }}
+        <section class="card p-4 mb-6" aria-labelledby="facts-{{ .Kind }}">
+            <h2 class="card__title" id="facts-{{ .Kind }}">{{ if eq .Kind "DELIVERY" }}Pesanan yang diharapkan bulan itu / Orders expected in that month{{ else if eq .Kind "QUALITY" }}Penerimaan bulan itu / Receipts of that month{{ else if eq .Kind "PRICE" }}Pesanan yang disetujui bulan itu / Orders approved in that month{{ else }}Permintaan yang berakhir bulan itu / Requests that ended in that month{{ end }}</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="facts-{{ .Kind }}">
+                <thead><tr><th scope="col">Dokumen / Document</th><th scope="col">Tanggal / Date</th><th scope="col" class="numeric-right">Baik / Good</th><th scope="col">Sebab / Reason</th></tr></thead>
+                <tbody>{{ range .Facts }}<tr>
+                    <td>{{ if eq $kind "ANSWERS" }}{{ if $d.Requests }}<a href="/procurement/rfqs/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}{{ else if $d.Orders }}<a href="/procurement/{{ if eq $kind "QUALITY" }}grns{{ else }}pos{{ end }}/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}</td>
+                    <td>{{ .Day }}</td><td class="numeric-right">{{ formatQuantity .Good }}%</td>
+                    <td>{{ if eq .Note "LATE" }}Lengkap setelah hari yang diharapkan / Complete after the expected day{{ else if eq .Note "INCOMPLETE" }}Belum lengkap / Not complete{{ else if eq .Note "REJECTED" }}Tidak sesuai saat pemeriksaan / Not conforming at inspection{{ else if eq .Note "RETURNED" }}Sebagian dikembalikan / Partly sent back{{ else if eq .Note "DEARER" }}Ada baris yang lebih mahal / Some lines were dearer{{ else if eq .Note "SILENT" }}Tidak menjawab / Did not answer{{ else }}—{{ end }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ end }}{{ end }}
+    </div>
+</div>
+{{ end }}

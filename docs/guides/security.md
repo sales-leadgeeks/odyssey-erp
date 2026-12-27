@@ -91,8 +91,8 @@ sessions.
 | IP restrictions | Unsupported | Rate limiting is documented, but allowlists/denylists and trusted-network policy are not |
 | Device/session management | Partial | Sessions end with a new password or second step, after `SESSION_TTL`, and with the account; there is no list of devices |
 | Secrets management | Partial | Secrets are environment-configured and should not be logged; a managed vault/KMS policy is not documented |
-| Backup and restore | Partial | Draft scripts exist (`scripts/disaster_recovery_backup.sh`, `scripts/dr/`), but they target Docker containers rather than the native PostgreSQL + systemd production host, nothing in the repo schedules them, and no restore has been drilled |
-| Disaster recovery | Partial | [`disaster_recovery.md`](../architecture/disaster_recovery.md) states RTO/RPO targets; its procedures assume managed cloud infrastructure that the VPS deployment does not use |
+| Backup and restore | Implemented, to be installed | `cmd/odyssey-backup` with timers: every hour, day and month, encrypted for a key that is not on the server, compared after a restore; see [Backup and restore](backup-and-restore.md). An installation has to set it up and practise |
+| Disaster recovery | Partial | One server, and backups in another place. No second server stands ready, and a recovery time is only what somebody has measured |
 | Compliance (21 CFR Part 11) | Implemented | E-signatures and strict non-repudiation audit trails implemented in `shared.ESignatureManager`. See [`manufacturing_compliance.md`](../architecture/manufacturing_compliance.md) |
 | Data retention | Planned | Audit/tax immutability exists, but retention periods, legal holds, deletion/anonymization, and purge ownership are not defined |
 | GDPR/privacy | Unsupported | No data inventory, subject-access, erasure, consent, breach, or processor-control procedure is documented |
@@ -111,7 +111,8 @@ The application depends on PostgreSQL, Redis, and externally configured services
 database dump alone is not a disaster-recovery plan: restore procedures must include
 schema migrations, secret/config recovery, Redis rebuild expectations, worker queues,
 uploaded/generated artifacts, and post-restore integrity checks. Until those checks are
-automated and exercised, backup/DR remains **Planned** in the module catalog.
+exercised on an installation, it has no disaster recovery. [Backup and restore](backup-and-restore.md) covers the
+database, the files, and the comparison after a restore; it names what is not in a backup.
 
 ## Incident Response
 

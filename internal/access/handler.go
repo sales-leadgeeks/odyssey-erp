@@ -1,7 +1,10 @@
 package access
 
 import (
+	"context"
+	"encoding/csv"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -24,7 +27,11 @@ type Handler struct {
 	templates *view.Engine
 	csrf      *shared.CSRFManager
 	rbac      rbac.Middleware
+	given     func(ctx context.Context, userID int64)
 }
+
+// OnNewPassword is called after somebody got a new password from whoever manages accounts.
+func (h *Handler) OnNewPassword(tell func(ctx context.Context, userID int64)) { h.given = tell }
 
 // NewHandler returns a handler.
 func NewHandler(logger *slog.Logger, service *Service, templates *view.Engine, csrf *shared.CSRFManager, middleware rbac.Middleware) *Handler {
@@ -41,10 +48,16 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	allow(shared.PermPermissionsAssign).Post("/users/{id}/roles", h.giveRole)
 	allow(shared.PermPermissionsAssign).Post("/assignments/{id}/end", h.endRole)
 	allow(shared.PermPermissionsReview).Get("/reviews", h.reviews)
+	allow(shared.PermPermissionsReview).Get("/reviews/export", h.exportReviews)
 	allow(shared.PermPermissionsReview).Post("/reviews", h.openReview)
 	allow(shared.PermPermissionsReview).Post("/reviews/{id}", h.decideReview)
 	allow(shared.PermRolesView, shared.PermRolesEdit, shared.PermPermissionsAssign).Get("/roles/{id}", h.role)
 	allow(shared.PermPermissionsAssign).Post("/roles/{id}", h.setRole)
+	allow(shared.PermPermissionsReview, shared.PermPermissionsAssign).Get("/duties", h.duties)
+	allow(shared.PermPermissionsReview).Post("/duties", h.decideDuty)
+	allow(shared.PermRolesView, shared.PermRolesEdit, shared.PermPermissionsAssign).Get("/compare", h.compare)
+	allow(shared.PermRolesView, shared.PermRolesEdit, shared.PermPermissionsAssign).Get("/templates", h.suggestions)
+	r.With(h.rbac.RequireAll(shared.PermRolesEdit, shared.PermPermissionsAssign)).Post("/templates/{key}", h.roleFrom)
 }
 
 // ActorOf returns who asks, from the scope of the request.
@@ -65,7 +78,7 @@ func Status(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, ErrOwn), errors.Is(err, ErrGlobalRole), errors.Is(err, ErrNoLonger), errors.Is(err, ErrMoreRights), errors.Is(err, ErrOtherCompany), errors.Is(err, ErrEveryCompany):
 		return http.StatusForbidden
-	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrBusy), errors.Is(err, ErrChanged), errors.Is(err, shared.ErrChangedMeanwhile), errors.Is(err, ErrLastOfItsKind):
+	case errors.Is(err, ErrAlready), errors.Is(err, ErrEmailTaken), errors.Is(err, ErrReviewClosed), errors.Is(err, ErrReviewName), errors.Is(err, ErrBusy), errors.Is(err, ErrChanged), errors.Is(err, shared.ErrChangedMeanwhile), errors.Is(err, ErrLastOfItsKind), errors.Is(err, ErrWayIn), errors.Is(err, ErrRoleName), errors.Is(err, ErrReviewMoved), errors.Is(err, ErrDuties):
 		return http.StatusConflict
 	case errors.Is(err, ErrInvalid), errors.Is(err, ErrRole), errors.Is(err, ErrBranch):
 		return http.StatusBadRequest
@@ -85,7 +98,7 @@ func (j JSON) AssignRole(r *http.Request, in rbac.ScopedRoleAssignmentInput) (rb
 	if !in.ValidFrom.IsZero() {
 		from = &in.ValidFrom
 	}
-	id, err := j.Service.GiveRole(r.Context(), ActorOf(r), in.UserID, NewRole{RoleID: in.RoleID, BranchID: in.BranchID, From: from, Until: in.ValidTo})
+	id, err := j.Service.GiveRole(r.Context(), ActorOf(r), in.UserID, NewRole{RoleID: in.RoleID, BranchID: in.BranchID, From: from, Until: in.ValidTo, Reason: in.Reason})
 	if err != nil {
 		return rbac.ScopedRoleAssignment{}, err
 	}
@@ -122,7 +135,7 @@ func (j JSON) DecideReview(r *http.Request, reviewID int64, decision rbac.Access
 		return rbac.AccessReview{}, ErrInvalid
 	}
 	actor := ActorOf(r)
-	if err := j.Service.DecideReview(r.Context(), actor, reviewID, decision == rbac.AccessReviewApprove); err != nil {
+	if err := j.Service.DecideReview(r.Context(), actor, reviewID, decision == rbac.AccessReviewApprove, ""); err != nil {
 		return rbac.AccessReview{}, err
 	}
 	return j.Read.GetAccessReview(r.Context(), actor.CompanyID, reviewID)
@@ -164,7 +177,16 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		shared.WriteHTTPError(w, status, "")
 		return
 	}
-	shared.WriteHTTPError(w, status, shared.UserSafeMessage(err))
+	shared.WriteHTTPError(w, status, Words(err))
+}
+
+// Words is what somebody reads about a refusal.
+func Words(err error) string {
+	var duties *DutiesError
+	if errors.As(err, &duties) {
+		return duties.Message()
+	}
+	return shared.UserSafeMessage(err)
 }
 
 // done goes back to a page with the outcome.
@@ -175,7 +197,7 @@ func (h *Handler) done(w http.ResponseWriter, r *http.Request, path, success str
 			h.fail(w, r, err)
 			return
 		}
-		message = shared.FlashMessage{Kind: "error", Message: shared.UserSafeMessage(err)}
+		message = shared.FlashMessage{Kind: "error", Message: Words(err)}
 	}
 	if sess := shared.SessionFromContext(r.Context()); sess != nil {
 		sess.AddFlash(message)
@@ -210,7 +232,7 @@ func reason(refusal error) string {
 	if refusal == nil {
 		return ""
 	}
-	return shared.UserSafeMessage(refusal)
+	return Words(refusal)
 }
 
 // account changes what is the same in every company: name, email, password, and
@@ -233,6 +255,9 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			h.done(w, r, personPath(id), "", err)
 			return
+		}
+		if h.given != nil {
+			h.given(ctx, id)
 		}
 		h.personPage(w, r, password) // shown once, and in no session or log
 	default:
@@ -257,6 +282,7 @@ func (h *Handler) giveRole(w http.ResponseWriter, r *http.Request) {
 		end := day.AddDate(0, 0, 1) // the last day counts
 		in.Until = &end
 	}
+	in.Reason = r.PostFormValue("reason")
 	_, err := h.service.GiveRole(r.Context(), ActorOf(r), id, in)
 	h.done(w, r, personPath(id), "Peran diberikan / Role given", err)
 }
@@ -268,7 +294,8 @@ func (h *Handler) endRole(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) reviews(w http.ResponseWriter, r *http.Request) {
 	actor := ActorOf(r)
-	reviews, err := h.service.Reviews(r.Context(), actor)
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	all, err := h.service.Reviews(r.Context(), actor, name, 1000)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -278,10 +305,60 @@ func (h *Handler) reviews(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	h.render(w, r, "pages/access/reviews.html", "Tinjauan akses / Access reviews", map[string]any{"Reviews": reviews, "People": people, "Me": actor.UserID, "ReviewKey": time.Now().Format("2006-01")})
+	var open, decided []Review
+	for _, review := range all {
+		if review.Open {
+			open = append(open, review)
+		} else {
+			decided = append(decided, review)
+		}
+	}
+	h.render(w, r, "pages/access/reviews.html", "Tinjauan akses / Access reviews", map[string]any{"Reviews": open, "Decided": decided, "Name": name, "People": people, "Me": actor.UserID, "ReviewKey": time.Now().Format("2006-01")})
+}
+
+// exportReviews gives an auditor what was asked, held and decided.
+func (h *Handler) exportReviews(w http.ResponseWriter, r *http.Request) {
+	all, err := h.service.Reviews(r.Context(), ActorOf(r), r.URL.Query().Get("name"), 0)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="access-reviews.csv"`)
+	yes := map[bool]string{true: "yes", false: "no"}
+	day := func(t *time.Time) string {
+		if t == nil {
+			return ""
+		}
+		return t.Format("2006-01-02 15:04:05 -07:00")
+	}
+	out := csv.NewWriter(w)
+	rows := [][]string{{"review", "email", "name", "account_open", "second_step", "last_sign_in", "roles", "conflicts_of_duties", "status", "decision", "opened_by", "opened_at", "decided_by", "decided_at"}}
+	for _, v := range all {
+		status, decision := "decided", "ended"
+		switch {
+		case v.Open:
+			status, decision = "open", ""
+		case v.Kept:
+			decision = "kept"
+		}
+		rows = append(rows, []string{v.Key, v.Person, v.Name, yes[v.Active], yes[v.SecondStep], day(v.LastSignIn), v.Roles, v.Combined, status, decision, v.OpenedBy, day(&v.OpenedAt), v.DecidedBy, day(v.DecidedAt)})
+	}
+	for _, row := range rows {
+		if err := shared.WriteCSVRow(out, row...); err != nil {
+			h.logger.ErrorContext(r.Context(), "export access reviews", slog.Any("error", err))
+			return
+		}
+	}
+	out.Flush()
 }
 
 func (h *Handler) openReview(w http.ResponseWriter, r *http.Request) {
+	if r.PostFormValue("person") == "all" {
+		n, err := h.service.OpenReviews(r.Context(), ActorOf(r), r.PostFormValue("review_key"))
+		h.done(w, r, "/access/reviews", fmt.Sprintf("%d tinjauan dibuka / %d reviews opened", n, n), err)
+		return
+	}
 	person, _ := strconv.ParseInt(r.PostFormValue("person"), 10, 64)
 	_, err := h.service.OpenReview(r.Context(), ActorOf(r), person, r.PostFormValue("review_key"))
 	h.done(w, r, "/access/reviews", "Tinjauan dibuka / Review opened", err)
@@ -293,7 +370,12 @@ func (h *Handler) decideReview(w http.ResponseWriter, r *http.Request) {
 		h.done(w, r, "/access/reviews", "", ErrInvalid)
 		return
 	}
-	h.done(w, r, "/access/reviews", "Keputusan disimpan / Decision saved", h.service.DecideReview(r.Context(), ActorOf(r), pathID(r), decision == "keep"))
+	seen := r.PostFormValue("seen")
+	if seen == "" {
+		h.done(w, r, "/access/reviews", "", ErrReviewMoved)
+		return
+	}
+	h.done(w, r, "/access/reviews", "Keputusan disimpan / Decision saved", h.service.DecideReview(r.Context(), ActorOf(r), pathID(r), decision == "keep", seen))
 }
 
 type permissionGroup struct {
@@ -309,6 +391,7 @@ func (h *Handler) role(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var groups []permissionGroup
+	var granted []string
 	for _, p := range page.Permissions {
 		area, _, _ := strings.Cut(p.Name, ".")
 		if len(groups) == 0 || groups[len(groups)-1].Name != area {
@@ -316,8 +399,11 @@ func (h *Handler) role(w http.ResponseWriter, r *http.Request) {
 		}
 		last := &groups[len(groups)-1]
 		last.Permissions = append(last.Permissions, p)
+		if p.Granted {
+			granted = append(granted, p.Name)
+		}
 	}
-	h.render(w, r, "pages/access/role.html", page.Name, map[string]any{"ID": pathID(r), "Name": page.Name, "Groups": groups, "Refused": reason(page.Refusal)})
+	h.render(w, r, "pages/access/role.html", page.Name, map[string]any{"ID": pathID(r), "Name": page.Name, "Groups": groups, "Conflicts": combined(granted), "Refused": reason(page.Refusal)})
 }
 
 func (h *Handler) setRole(w http.ResponseWriter, r *http.Request) {
@@ -336,4 +422,53 @@ func (h *Handler) setRole(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r)
 	err := h.service.SetRole(r.Context(), ActorOf(r), id, ids(r.PostForm, "opened"), ids(r.PostForm, "granted"))
 	h.done(w, r, "/access/roles/"+strconv.FormatInt(id, 10), "Hak peran disimpan / Permissions of the role saved", err)
+}
+
+func (h *Handler) duties(w http.ResponseWriter, r *http.Request) {
+	page, err := h.service.Duties(r.Context(), ActorOf(r))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/access/duties.html", "Pemisahan tugas / Separation of duties", map[string]any{"Page": page, "Watched": Conflicts})
+}
+
+func (h *Handler) decideDuty(w http.ResponseWriter, r *http.Request) {
+	person, _ := strconv.ParseInt(r.PostFormValue("person"), 10, 64)
+	conflicts := r.PostForm["conflict"]
+	switch r.PostFormValue("decision") {
+	case "accept":
+		h.done(w, r, "/access/duties", "Alasan disimpan / Reason saved", h.service.Accept(r.Context(), ActorOf(r), person, conflicts, r.PostFormValue("reason")))
+	case "reopen":
+		h.done(w, r, "/access/duties", "Alasan dicabut / Reason taken back", h.service.Refuse(r.Context(), ActorOf(r), person, strings.Join(conflicts, "")))
+	default:
+		h.done(w, r, "/access/duties", "", ErrInvalid)
+	}
+}
+
+func (h *Handler) compare(w http.ResponseWriter, r *http.Request) {
+	page, err := h.service.Compare(r.Context(), r.URL.Query().Get("one"), r.URL.Query().Get("other"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/access/compare.html", "Bandingkan peran / Compare roles", map[string]any{"Page": page})
+}
+
+func (h *Handler) suggestions(w http.ResponseWriter, r *http.Request) {
+	templates, err := h.service.Suggestions(r.Context(), ActorOf(r))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, "pages/access/templates.html", "Contoh peran / Role templates", map[string]any{"Templates": templates, "Everywhere": ActorOf(r).Organization})
+}
+
+func (h *Handler) roleFrom(w http.ResponseWriter, r *http.Request) {
+	id, err := h.service.RoleFrom(r.Context(), ActorOf(r), chi.URLParam(r, "key"), r.PostFormValue("name"))
+	page := "/access/templates"
+	if err == nil {
+		page = "/access/roles/" + strconv.FormatInt(id, 10)
+	}
+	h.done(w, r, page, "Peran dibuat; belum dipegang siapa pun / Role created; nobody holds it yet", err)
 }

@@ -2,18 +2,37 @@ package forecasting
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	accountingmoney "github.com/odyssey-erp/odyssey-erp/internal/accounting/money"
 	"github.com/odyssey-erp/odyssey-erp/internal/finance/automation"
-	fxservice "github.com/odyssey-erp/odyssey-erp/internal/fx"
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+)
+
+var (
+	// ErrNotFound says that the company has no such scenario or adjustment.
+	ErrNotFound = shared.ErrNotFound
+	// ErrBusy refuses a second refresh of a scenario while the first is under way.
+	ErrBusy = errors.New("forecasting: a refresh is under way")
+	// ErrFailed is a refresh that failed; the run says why, so nobody has to try it again at once.
+	ErrFailed = errors.New("forecasting: the forecast could not be made")
+)
+
+func init() {
+	shared.RegisterUserSafeMessage(ErrBusy, "Prakiraan ini sedang dibuat; muat ulang halaman sebentar lagi / This forecast is being made; reload the page in a moment")
+}
+
+// States of a run.
+const (
+	runPending    = "PENDING"
+	runCompleted  = "COMPLETED"
+	runIncomplete = "INCOMPLETE"
 )
 
 type ForecastRun struct {
@@ -21,57 +40,43 @@ type ForecastRun struct {
 	CompanyID    int64     `json:"company_id"`
 	ScenarioID   int64     `json:"scenario_id"`
 	Status       string    `json:"status"`
+	AsOf         time.Time `json:"as_of"`
 	FxSnapshot   []byte    `json:"fx_snapshot"`
 	CompletedAt  time.Time `json:"completed_at"`
 	ErrorDetails string    `json:"error_details"`
+	Remarks      []Remark  `json:"remarks"`
+	StartedAt    time.Time `json:"-"`
 }
 
 type ForecastDailyBucket struct {
-	ID             int64     `json:"id"`
-	RunID          int64     `json:"run_id"`
-	Currency       string    `json:"currency"`
-	BucketDate     time.Time `json:"bucket_date"`
-	OpeningBalance float64   `json:"opening_balance"`
-	TotalInflow    float64   `json:"total_inflow"`
-	TotalOutflow   float64   `json:"total_outflow"`
-	ClosingBalance float64   `json:"closing_balance"`
+	ID              int64      `json:"id"`
+	RunID           int64      `json:"run_id"`
+	Currency        string     `json:"currency"`
+	BucketDate      time.Time  `json:"bucket_date"`
+	OpeningBalance  fx.Decimal `json:"opening_balance"`
+	TotalInflow     fx.Decimal `json:"total_inflow"`
+	TotalOutflow    fx.Decimal `json:"total_outflow"`
+	ClosingBalance  fx.Decimal `json:"closing_balance"`
+	ProbableInflow  fx.Decimal `json:"probable_inflow"` // the part of the inflow that is only probable
+	ProbableOutflow fx.Decimal `json:"probable_outflow"`
 }
 
-type CreateForecastRunInput struct {
-	CompanyID  int64
-	ScenarioID int64
-	Status     string
-	FxSnapshot []byte
+// Bucket is a day of a run in one currency, with what it is made of.
+type Bucket struct {
+	Currency                          string
+	Date                              time.Time
+	Opening, Inflow, Outflow, Closing automation.ExactAmount
+	ProbableInflow, ProbableOutflow   automation.ExactAmount
+	Lines                             []ExpectedCashFlow
 }
 
-type ForecastRunStatusUpdate struct {
-	CompanyID    int64
-	ID           int64
-	Status       string
-	CompletedAt  time.Time
-	ErrorDetails string
-	FxSnapshot   []byte
-}
-
-type CreateForecastDailyBucketInput struct {
-	RunID          int64
-	Currency       string
-	BucketDate     time.Time
-	OpeningBalance automation.ExactAmount
-	TotalInflow    automation.ExactAmount
-	TotalOutflow   automation.ExactAmount
-	ClosingBalance automation.ExactAmount
-}
-
-type CreateForecastSourceLineInput struct {
-	RunID         int64
-	DailyBucketID int64
-	SourceType    string
-	SourceRef     string
-	Amount        automation.ExactAmount
-	Currency      string
-	ExpectedDate  time.Time
-	Certainty     string
+// Result is what a run that went well leaves.
+type Result struct {
+	FX       FXSnapshot
+	Buckets  []Bucket
+	Remarks  []Remark
+	Lowest   fx.Decimal // of all money together, in the currency of the company
+	LowestOn time.Time
 }
 
 type ForecastRunQuery struct {
@@ -79,34 +84,21 @@ type ForecastRunQuery struct {
 	ScenarioID int64
 }
 
+// Repository keeps runs.
 type Repository interface {
-	ScenarioBelongsToCompany(ctx context.Context, scenarioID, companyID int64) (bool, error)
-	CreateForecastRun(ctx context.Context, input CreateForecastRunInput) (ForecastRun, error)
-	UpdateForecastRunStatus(ctx context.Context, update ForecastRunStatusUpdate) error
-	CreateForecastDailyBucket(ctx context.Context, input CreateForecastDailyBucketInput) (ForecastDailyBucket, error)
-	CreateForecastSourceLine(ctx context.Context, input CreateForecastSourceLineInput) (int64, error)
+	// Begin writes down that a scenario of a company is refreshed as of a day: ErrNotFound without such a scenario,
+	// ErrBusy while somebody else does it.
+	Begin(ctx context.Context, companyID, scenarioID int64, asOf time.Time) (ForecastRun, error)
+	Complete(ctx context.Context, run ForecastRun, result Result, at time.Time) error
+	Fail(ctx context.Context, run ForecastRun, why string, at time.Time) error
 	GetLatestForecastRun(ctx context.Context, query ForecastRunQuery) (ForecastRun, error)
 	ListForecastDailyBucketsByRun(ctx context.Context, runID int64) ([]ForecastDailyBucket, error)
-}
-
-// SourceLineReader is an optional read-side repository capability. Keeping it
-// separate from Repository preserves the small write/summary contract for
-// existing callers while allowing the operations endpoint to expose exact
-// source links when the persistence adapter supports them.
-type SourceLineReader interface {
 	ListForecastSourceLinesByRun(ctx context.Context, companyID, runID int64) ([]ForecastSourceLine, error)
 }
 
-// BaseCurrencyReader is implemented by the persistence adapter so forecasts
-// never infer a company's base currency from a mock or from the first flow.
-type BaseCurrencyReader interface {
-	CompanyBaseCurrency(context.Context, int64) (string, error)
-}
-
-// FXResolver is deliberately small so tests can inject a deterministic rate
-// repository while production uses fx.Resolver backed by fx_daily_rates.
+// FXResolver finds the rate of a currency on a day.
 type FXResolver interface {
-	Resolve(context.Context, string, string, time.Time) (fxservice.FXQuote, error)
+	Resolve(context.Context, string, string, time.Time) (fx.FXQuote, error)
 }
 
 type FXSnapshot struct {
@@ -122,26 +114,16 @@ type FXSnapshotRate struct {
 }
 
 type Service struct {
-	repo       Repository
-	readers    []SourceReader
-	fxResolver FXResolver
-	logger     *slog.Logger
-	now        func() time.Time
+	repo   Repository
+	source Source
+	rates  FXResolver
+	logger *slog.Logger
+	now    func() time.Time
+	warn   func(ctx context.Context, companyID, scenarioID int64) error
 }
 
-func NewService(repo Repository, readers []SourceReader, logger *slog.Logger) *Service {
-	return &Service{
-		repo:    repo,
-		readers: readers,
-		logger:  logger,
-		now:     time.Now,
-	}
-}
-
-func NewServiceWithFXResolver(repo Repository, readers []SourceReader, resolver FXResolver, logger *slog.Logger) *Service {
-	service := NewService(repo, readers, logger)
-	service.fxResolver = resolver
-	return service
+func NewService(repo Repository, source Source, rates FXResolver, logger *slog.Logger) *Service {
+	return &Service{repo: repo, source: source, rates: rates, logger: logger, now: time.Now}
 }
 
 // SetNow makes the forecast clock deterministic for application-level tests.
@@ -151,156 +133,133 @@ func (s *Service) SetNow(now func() time.Time) {
 	}
 }
 
-// GenerateSnapshot runs a cash forecast for so many weeks. Opening
-// balances are seeded once and every following day rolls forward from the
-// prior closing balance.
-func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenarioID int64, weeks int) error {
-	if s.repo == nil {
-		return errors.New("forecast repository is not configured")
-	}
-	if companyID <= 0 || scenarioID <= 0 {
-		return errors.New("company and scenario are required")
-	}
-	if s.fxResolver == nil {
-		return errors.New("forecast FX resolver is not configured")
-	}
-	scenarioOwned, err := s.repo.ScenarioBelongsToCompany(ctx, scenarioID, companyID)
-	if err != nil {
-		return fmt.Errorf("failed to validate forecast scenario: %w", err)
-	}
-	if !scenarioOwned {
-		return errors.New("forecast scenario does not belong to company")
-	}
-
-	now := s.now()
-	startDate := dateOnlyUTC(now)
-	endDate := startDate.AddDate(0, 0, weeks*7)
-
-	// Create the run before reading sources so a failure remains visible. The
-	// snapshot is replaced with the real rate set when the run completes.
-	run, err := s.repo.CreateForecastRun(ctx, CreateForecastRunInput{
-		CompanyID:  companyID,
-		ScenarioID: scenarioID,
-		Status:     "PENDING",
-		FxSnapshot: []byte(`{}`),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create forecast run: %w", err)
-	}
-
-	allFlows, err := s.readFlows(ctx, companyID, scenarioID, startDate, endDate)
-	if err != nil {
-		return s.failRun(ctx, run, err)
-	}
-	baseCurrency, err := s.companyBaseCurrency(ctx, companyID)
-	if err != nil {
-		return s.failRun(ctx, run, err)
-	}
-	fxSnapshot, err := s.buildFXSnapshot(ctx, baseCurrency, startDate, allFlows)
-	if err != nil {
-		return s.failRun(ctx, run, err)
-	}
-
-	currencies, openingBalances, dailyFlows, err := aggregateFlows(startDate, endDate, baseCurrency, allFlows)
-	if err != nil {
-		return s.failRun(ctx, run, err)
-	}
-
-	for _, currency := range currencies {
-		opening := openingBalances[currency]
-		for date := startDate; date.Before(endDate); date = date.AddDate(0, 0, 1) {
-			day := dailyFlows[currency][date.Format(time.DateOnly)]
-			if day == nil {
-				day = &dailyFlow{inflow: zeroAmount(currency), outflow: zeroAmount(currency)}
-			}
-			closing := opening.Add(day.inflow).Add(day.outflow)
-			bucket, err := s.repo.CreateForecastDailyBucket(ctx, CreateForecastDailyBucketInput{
-				RunID:          run.ID,
-				Currency:       currency,
-				BucketDate:     date,
-				OpeningBalance: opening,
-				TotalInflow:    day.inflow,
-				TotalOutflow:   day.outflow,
-				ClosingBalance: closing,
-			})
-			if err != nil {
-				return s.failRun(ctx, run, fmt.Errorf("failed to create daily bucket: %w", err))
-			}
-			for _, line := range day.lines {
-				if _, err := s.repo.CreateForecastSourceLine(ctx, CreateForecastSourceLineInput{
-					RunID:         run.ID,
-					DailyBucketID: bucket.ID,
-					SourceType:    string(line.SourceType),
-					SourceRef:     line.SourceRef,
-					Amount:        line.Amount,
-					Currency:      line.Currency,
-					ExpectedDate:  line.Date,
-					Certainty:     string(line.Certainty),
-				}); err != nil {
-					return s.failRun(ctx, run, fmt.Errorf("failed to create source line: %w", err))
-				}
-			}
-			opening = closing
-		}
-	}
-
-	snapshotBytes, err := json.Marshal(fxSnapshot)
-	if err != nil {
-		return s.failRun(ctx, run, fmt.Errorf("failed to encode FX snapshot: %w", err))
-	}
-	return s.repo.UpdateForecastRunStatus(ctx, ForecastRunStatusUpdate{
-		CompanyID:   run.CompanyID,
-		ID:          run.ID,
-		Status:      "COMPLETED",
-		CompletedAt: s.now(),
-		FxSnapshot:  snapshotBytes,
-	})
+// WarnWith tells people about a forecast that falls below what its scenario allows, see Notices.
+func (s *Service) WarnWith(warn func(ctx context.Context, companyID, scenarioID int64) error) {
+	s.warn = warn
 }
 
-func (s *Service) readFlows(ctx context.Context, companyID, scenarioID int64, startDate, endDate time.Time) ([]ExpectedCashFlow, error) {
-	var allFlows []ExpectedCashFlow
-	var readerErrors []string
-	seenSourceKeys := make(map[string]string)
-	for _, reader := range s.readers {
-		if reader == nil {
-			readerErrors = append(readerErrors, "<nil>: source reader is not configured")
+// GenerateSnapshot makes the forecast of a scenario for so many weeks. ErrFailed is written down with the run already,
+// in words for people.
+func (s *Service) GenerateSnapshot(ctx context.Context, companyID int64, scenarioID int64, weeks int) error {
+	switch {
+	case s.repo == nil:
+		return errors.New("forecast repository is not configured")
+	case s.source == nil:
+		return errors.New("forecast source is not configured")
+	case s.rates == nil:
+		return errors.New("forecast FX resolver is not configured")
+	case companyID <= 0 || scenarioID <= 0 || weeks <= 0:
+		return errors.New("company, scenario and weeks are required")
+	}
+	today := dateOnlyUTC(s.now())
+	run, err := s.repo.Begin(ctx, companyID, scenarioID, today)
+	if err != nil {
+		return err
+	}
+	result, err := s.compute(ctx, companyID, scenarioID, today, today.AddDate(0, 0, weeks*7))
+	if err == nil {
+		err = s.repo.Complete(ctx, run, result, s.now())
+	}
+	if err != nil {
+		if s.logger != nil {
+			s.logger.ErrorContext(ctx, "cash forecast", slog.Int64("company_id", companyID), slog.Int64("scenario_id", scenarioID), slog.Any("error", err))
+		}
+		// Also when the person who asked has gone: a run that says nothing would keep others waiting.
+		if told := s.repo.Fail(context.WithoutCancel(ctx), run, reason(err), s.now()); told != nil {
+			return errors.Join(err, told)
+		}
+		return fmt.Errorf("%w: %w", ErrFailed, err)
+	}
+	if s.warn != nil {
+		// The forecast is there, so a notice that cannot be sent is tried again with the next one.
+		if err := s.warn(ctx, companyID, scenarioID); err != nil && s.logger != nil {
+			s.logger.ErrorContext(ctx, "notice of a low cash forecast", slog.Int64("company_id", companyID), slog.Any("error", err))
+		}
+	}
+	return nil
+}
+
+// noRate is a currency without a rate that can be used.
+type noRate struct {
+	currency string
+	cause    error
+}
+
+func (e *noRate) Error() string { return "rate of " + e.currency + ": " + e.cause.Error() }
+func (e *noRate) Unwrap() error { return e.cause }
+
+// reason says in words for people why a run failed.
+func reason(err error) string {
+	var missing *noRate
+	if errors.As(err, &missing) && (errors.Is(err, fx.ErrRateNotFound) || errors.Is(err, fx.ErrRateStale)) {
+		return "Tidak ada kurs " + missing.currency + " yang berlaku untuk hari ini; isi di halaman Kurs, lalu perbarui lagi / There is no rate for " + missing.currency + " that holds today; enter one on the page of exchange rates, then refresh again"
+	}
+	return "Pembukuan tidak dapat dibaca; perbarui lagi, dan bila tetap gagal, beri tahu administrator / The books could not be read; refresh again, and if it still fails, tell an administrator"
+}
+
+func (s *Service) compute(ctx context.Context, companyID, scenarioID int64, from, until time.Time) (Result, error) {
+	reading, err := s.source.Read(ctx, companyID, scenarioID, from, until)
+	if err != nil {
+		return Result{}, err
+	}
+	base, err := fx.Currency(reading.BaseCurrency)
+	if err != nil {
+		return Result{}, fmt.Errorf("base currency of company %d: %w", companyID, err)
+	}
+	flows, err := checked(reading.Flows, from, until)
+	if err != nil {
+		return Result{}, err
+	}
+	// An account in a currency that nobody uses any more needs no rate.
+	used := map[string]bool{base: true}
+	for _, flow := range flows {
+		used[flow.Currency] = used[flow.Currency] || flow.Amount.Amount.Cmp(nothing) != 0
+	}
+	flows = slices.DeleteFunc(flows, func(flow ExpectedCashFlow) bool { return !used[flow.Currency] })
+	result := Result{FX: FXSnapshot{BaseCurrency: base, RateDate: from, Rates: map[string]FXSnapshotRate{}}, Remarks: reading.Remarks}
+	var currencies []string
+	for currency, is := range used {
+		if !is {
 			continue
 		}
-		var (
-			flows []ExpectedCashFlow
-			err   error
-		)
-		if scenarioReader, ok := reader.(ScenarioSourceReader); ok {
-			flows, err = scenarioReader.ReadExpectedFlowsForScenario(ctx, companyID, scenarioID, startDate, endDate)
-		} else {
-			flows, err = reader.ReadExpectedFlows(ctx, companyID, startDate, endDate)
-		}
+		currencies = append(currencies, currency)
+		quote, err := s.rates.Resolve(ctx, base, currency, from)
 		if err != nil {
-			if s.logger != nil {
-				s.logger.Error("failed to read expected flows", "reader", reader.Name(), "error", err)
-			}
-			readerErrors = append(readerErrors, fmt.Sprintf("%s: %s", reader.Name(), err.Error()))
-			continue
+			return Result{}, &noRate{currency, err}
 		}
-		for index, flow := range flows {
-			normalized, err := normalizeExpectedCashFlow(flow)
-			if err != nil {
-				readerErrors = append(readerErrors, fmt.Sprintf("%s flow %d: %s", reader.Name(), index, err.Error()))
-				continue
-			}
-			key := string(normalized.SourceType) + "\x00" + normalized.SourceRef
-			if previousReader, duplicate := seenSourceKeys[key]; duplicate {
-				readerErrors = append(readerErrors, fmt.Sprintf("%s flow %d: duplicate source %s/%s already returned by %s", reader.Name(), index, normalized.SourceType, normalized.SourceRef, previousReader))
-				continue
-			}
-			seenSourceKeys[key] = reader.Name()
-			allFlows = append(allFlows, normalized)
+		result.FX.Rates[currency] = FXSnapshotRate{Rate: quote.Rate.String(), Date: quote.RateDate, Source: quote.Source}
+	}
+	slices.Sort(currencies)
+	result.Buckets = buckets(from, until, currencies, flows)
+	days, err := Days(kept(result.Buckets), result.FX, "", true)
+	if err != nil {
+		return Result{}, err
+	}
+	low := together(days)
+	result.Lowest, result.LowestOn = low.Lowest, low.LowestOn
+	return result, nil
+}
+
+// checked refuses flows that nobody could make sense of later: without a name, twice, or outside of the horizon.
+func checked(flows []ExpectedCashFlow, from, until time.Time) ([]ExpectedCashFlow, error) {
+	seen := make(map[string]bool, len(flows))
+	list := make([]ExpectedCashFlow, 0, len(flows))
+	for i, flow := range flows {
+		flow, err := normalizeExpectedCashFlow(flow)
+		if err != nil {
+			return nil, fmt.Errorf("flow %d: %w", i, err)
 		}
+		key := string(flow.SourceType) + "\x00" + flow.SourceRef
+		if seen[key] {
+			return nil, fmt.Errorf("duplicate source %s/%s", flow.SourceType, flow.SourceRef)
+		}
+		seen[key] = true
+		if flow.Date.Before(from) || !flow.Date.Before(until) {
+			return nil, fmt.Errorf("flow %s falls outside forecast horizon", flow.SourceRef)
+		}
+		list = append(list, flow)
 	}
-	if len(readerErrors) > 0 {
-		return nil, fmt.Errorf("failed to read all sources: %s", strings.Join(readerErrors, "; "))
-	}
-	return allFlows, nil
+	return list, nil
 }
 
 // normalizeExpectedCashFlow validates the source-line contract before any
@@ -329,11 +288,11 @@ func normalizeExpectedCashFlow(flow ExpectedCashFlow) (ExpectedCashFlow, error) 
 	if flow.Date.IsZero() {
 		return ExpectedCashFlow{}, errors.New("expected date is required")
 	}
-	currency, err := fxservice.Currency(flow.Currency)
+	currency, err := fx.Currency(flow.Currency)
 	if err != nil {
 		return ExpectedCashFlow{}, fmt.Errorf("invalid flow currency: %w", err)
 	}
-	amountCurrency, err := fxservice.Currency(flow.Amount.Currency)
+	amountCurrency, err := fx.Currency(flow.Amount.Currency)
 	if err != nil {
 		return ExpectedCashFlow{}, fmt.Errorf("invalid amount currency: %w", err)
 	}
@@ -352,118 +311,57 @@ func normalizeExpectedCashFlow(flow ExpectedCashFlow) (ExpectedCashFlow, error) 
 	return flow, nil
 }
 
-func (s *Service) companyBaseCurrency(ctx context.Context, companyID int64) (string, error) {
-	for _, reader := range s.readers {
-		if provider, ok := reader.(BaseCurrencyReader); ok {
-			currency, err := provider.CompanyBaseCurrency(ctx, companyID)
-			if err != nil {
-				return "", fmt.Errorf("failed to read company base currency: %w", err)
-			}
-			currency, err = fxservice.Currency(currency)
-			if err != nil {
-				return "", fmt.Errorf("invalid company base currency: %w", err)
-			}
-			return currency, nil
+var nothing = accountingmoney.Must("0", 4)
+
+// buckets has a day after the other for each currency, each beginning with what the one before left.
+func buckets(from, until time.Time, currencies []string, flows []ExpectedCashFlow) []Bucket {
+	days := int(until.Sub(from) / (24 * time.Hour))
+	list := make([]Bucket, 0, days*len(currencies))
+	first := map[string]int{}
+	for _, currency := range currencies {
+		first[currency] = len(list)
+		for i := range days {
+			none := automation.ExactAmount{Amount: nothing, Currency: currency}
+			list = append(list, Bucket{Currency: currency, Date: from.AddDate(0, 0, i), Opening: none, Inflow: none, Outflow: none, ProbableInflow: none, ProbableOutflow: none})
 		}
 	}
-	return "", errors.New("forecast base currency reader is not configured")
-}
-
-func (s *Service) buildFXSnapshot(ctx context.Context, baseCurrency string, rateDate time.Time, flows []ExpectedCashFlow) (FXSnapshot, error) {
-	currencies := map[string]struct{}{baseCurrency: {}}
 	for _, flow := range flows {
-		currency, err := fxservice.Currency(flow.Currency)
-		if err != nil {
-			return FXSnapshot{}, fmt.Errorf("invalid flow currency %q: %w", flow.Currency, err)
-		}
-		currencies[currency] = struct{}{}
-	}
-	snapshot := FXSnapshot{BaseCurrency: baseCurrency, RateDate: rateDate, Rates: make(map[string]FXSnapshotRate, len(currencies))}
-	for currency := range currencies {
-		quote, err := s.fxResolver.Resolve(ctx, baseCurrency, currency, rateDate)
-		if err != nil {
-			return FXSnapshot{}, fmt.Errorf("failed to resolve FX rate %s/%s: %w", baseCurrency, currency, err)
-		}
-		snapshot.Rates[currency] = FXSnapshotRate{Rate: quote.Rate.String(), Date: quote.RateDate, Source: quote.Source}
-	}
-	return snapshot, nil
-}
-
-type dailyFlow struct {
-	inflow  automation.ExactAmount
-	outflow automation.ExactAmount
-	lines   []ExpectedCashFlow
-}
-
-func aggregateFlows(startDate, endDate time.Time, baseCurrency string, flows []ExpectedCashFlow) ([]string, map[string]automation.ExactAmount, map[string]map[string]*dailyFlow, error) {
-	currencies := map[string]struct{}{baseCurrency: {}}
-	openingBalances := map[string]automation.ExactAmount{baseCurrency: zeroAmount(baseCurrency)}
-	dailyFlows := make(map[string]map[string]*dailyFlow)
-	for _, flow := range flows {
-		currency, err := fxservice.Currency(flow.Currency)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("invalid flow currency %q: %w", flow.Currency, err)
-		}
-		if flow.Amount.Currency != currency {
-			return nil, nil, nil, fmt.Errorf("flow %s has mismatched amount currency", flow.SourceRef)
-		}
-		date := dateOnlyUTC(flow.Date)
-		if flow.SourceType != SourceTypeBankBalance && (date.Before(startDate) || !date.Before(endDate)) {
-			return nil, nil, nil, fmt.Errorf("flow %s falls outside forecast horizon", flow.SourceRef)
-		}
-		currencies[currency] = struct{}{}
-		if _, ok := openingBalances[currency]; !ok {
-			openingBalances[currency] = zeroAmount(currency)
-		}
-		if _, ok := dailyFlows[currency]; !ok {
-			dailyFlows[currency] = make(map[string]*dailyFlow)
-		}
-		lineDate := date
-		if flow.SourceType == SourceTypeBankBalance {
-			openingBalances[currency] = openingBalances[currency].Add(flow.Amount)
-			lineDate = startDate
-		} else {
-			day := dailyFlows[currency][date.Format(time.DateOnly)]
-			if day == nil {
-				day = &dailyFlow{inflow: zeroAmount(currency), outflow: zeroAmount(currency)}
-				dailyFlows[currency][date.Format(time.DateOnly)] = day
+		b := &list[first[flow.Currency]+int(flow.Date.Sub(from)/(24*time.Hour))]
+		b.Lines = append(b.Lines, flow)
+		probable := flow.Certainty == CertaintyProbable
+		switch {
+		case flow.SourceType.opening():
+			b.Opening = b.Opening.Add(flow.Amount)
+		case flow.Amount.IsPositive():
+			if b.Inflow = b.Inflow.Add(flow.Amount); probable {
+				b.ProbableInflow = b.ProbableInflow.Add(flow.Amount)
 			}
-			if flow.Amount.IsPositive() {
-				day.inflow = day.inflow.Add(flow.Amount)
-			} else {
-				day.outflow = day.outflow.Add(flow.Amount)
+		default:
+			if b.Outflow = b.Outflow.Add(flow.Amount); probable {
+				b.ProbableOutflow = b.ProbableOutflow.Add(flow.Amount)
 			}
 		}
-		day := dailyFlows[currency][lineDate.Format(time.DateOnly)]
-		if day == nil {
-			day = &dailyFlow{inflow: zeroAmount(currency), outflow: zeroAmount(currency)}
-			dailyFlows[currency][lineDate.Format(time.DateOnly)] = day
+	}
+	for i := range list {
+		b := &list[i]
+		if i != first[b.Currency] {
+			b.Opening = list[i-1].Closing
 		}
-		day.lines = append(day.lines, flow)
+		b.Closing = b.Opening.Add(b.Inflow).Add(b.Outflow)
 	}
-	result := make([]string, 0, len(currencies))
-	for currency := range currencies {
-		result = append(result, currency)
-	}
-	sort.Strings(result)
-	return result, openingBalances, dailyFlows, nil
+	return list
 }
 
-func zeroAmount(currency string) automation.ExactAmount {
-	return automation.ExactAmount{Amount: accountingmoney.Must("0", 4), Currency: currency}
+// kept is what a page reads of buckets later.
+func kept(list []Bucket) []ForecastDailyBucket {
+	value := func(a automation.ExactAmount) fx.Decimal { return fx.MustDecimal(a.Amount.String()) }
+	days := make([]ForecastDailyBucket, len(list))
+	for i, b := range list {
+		days[i] = ForecastDailyBucket{Currency: b.Currency, BucketDate: b.Date, OpeningBalance: value(b.Opening), TotalInflow: value(b.Inflow), TotalOutflow: value(b.Outflow), ClosingBalance: value(b.Closing), ProbableInflow: value(b.ProbableInflow), ProbableOutflow: value(b.ProbableOutflow)}
+	}
+	return days
 }
 
 func dateOnlyUTC(value time.Time) time.Time {
 	return shared.BusinessDate(value) // also of a date, which is midnight in UTC
-}
-
-func (s *Service) failRun(ctx context.Context, run ForecastRun, err error) error {
-	_ = s.repo.UpdateForecastRunStatus(ctx, ForecastRunStatusUpdate{
-		CompanyID:    run.CompanyID,
-		ID:           run.ID,
-		Status:       "INCOMPLETE",
-		CompletedAt:  s.now(),
-		ErrorDetails: err.Error(),
-	})
-	return err
 }

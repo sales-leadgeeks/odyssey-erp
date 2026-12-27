@@ -20,6 +20,7 @@ import (
 // Worker wraps the Asynq server and optional scheduler.
 type Worker struct {
 	server    *asynq.Server
+	texts     *asynq.Server // for QueueDocumentText, or nil
 	mux       *asynq.ServeMux
 	scheduler *asynq.Scheduler
 	logger    *slog.Logger
@@ -60,6 +61,9 @@ type WorkerConfig struct {
 	SalesOrderEmail SalesOrderEmailConfig
 	// DocumentEmail enables the documents:email handler the same way.
 	DocumentEmail DocumentEmailConfig
+	// TextsAtOnce is how many files are read at the same time; with 0 nobody
+	// works on QueueDocumentText.
+	TextsAtOnce int
 }
 
 // DocumentEmailConfig wires the documents:email handler.
@@ -124,7 +128,11 @@ func NewWorker(cfg WorkerConfig) (*Worker, error) {
 		}
 	}
 
-	return &Worker{server: srv, mux: mux, scheduler: scheduler, logger: cfg.Logger}, nil
+	worker := &Worker{server: srv, mux: mux, scheduler: scheduler, logger: cfg.Logger}
+	if cfg.TextsAtOnce > 0 {
+		worker.texts = asynq.NewServer(cfg.RedisOpts, asynq.Config{Concurrency: cfg.TextsAtOnce, RetryDelayFunc: cfg.RetryDelayFunc, Queues: map[string]int{QueueDocumentText: 1}})
+	}
+	return worker, nil
 }
 
 // Run starts processing jobs until context cancellation.
@@ -136,6 +144,12 @@ func (w *Worker) Run(ctx context.Context) error {
 		if err := w.scheduler.Start(); err != nil {
 			return err
 		}
+	}
+	if w.texts != nil {
+		if err := w.texts.Start(w.mux); err != nil {
+			return err
+		}
+		defer w.texts.Shutdown()
 	}
 	errCh := make(chan error, 1)
 	go func() {
@@ -251,9 +265,9 @@ func (c *Client) EnqueueBankFeedsSync(ctx context.Context, companyID, connection
 	return EnqueueBankFeedsSync(ctx, c.client, companyID, connectionID)
 }
 
-// EnqueueCashForecastRefresh submits one scoped company/scenario refresh.
-// The stable task ID collapses duplicate nightly scans while the task is
-// pending or being retried.
+// EnqueueCashForecastRefresh submits one scoped company/scenario refresh. The same request
+// counts once while it waits, for an hour at most: with an ID of its own, a task that had
+// failed for good would keep the scenario from ever being refreshed again.
 func EnqueueCashForecastRefresh(ctx context.Context, client *asynq.Client, companyID, scenarioID int64) (*asynq.TaskInfo, error) {
 	task, err := NewCashForecastRefreshTask(companyID, scenarioID)
 	if err != nil {
@@ -265,9 +279,9 @@ func EnqueueCashForecastRefresh(ctx context.Context, client *asynq.Client, compa
 	info, err := client.EnqueueContext(ctx, task,
 		asynq.Queue(QueueDefault),
 		asynq.MaxRetry(3),
-		asynq.TaskID("cash-forecast:"+strconv.FormatInt(companyID, 10)+":"+strconv.FormatInt(scenarioID, 10)),
+		asynq.Unique(time.Hour),
 	)
-	if errors.Is(err, asynq.ErrTaskIDConflict) {
+	if errors.Is(err, asynq.ErrDuplicateTask) {
 		return nil, nil
 	}
 	return info, err

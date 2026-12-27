@@ -14,15 +14,35 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   administrator role is granted them by migration `000147`; give other roles the
   ones they need (see the [RBAC reference](reference/rbac.md)). Accountants in
   particular need `finance.gl.view` or `finance.gl.edit` for `/accounting`.
+- **If the target `seed-production` of the Makefile was ever run, as earlier versions of the deployment guide said**, the installation has the
+  accounts `admin@odyssey.local`, `manager@odyssey.local` and `accountant@odyssey.local` with passwords that everybody can read.
+  Outside of development, tests and staging these passwords open nothing any more. Whoever works with such an account gets a new
+  one from an administrator at `/access/users`, asks for it at the sign-in page, or from the operator with
+  `bootstrap-admin --set-password person@example.com`, which leaves the roles as they are. Switch the accounts off that nobody
+  needs, and look at `/audit` for what they did. The command is gone, and the demonstration data refuses production and every
+  database with companies of its own. A new installation begins with `bootstrap-admin`, which makes the first company as well
+  ([deployment](DEPLOYMENT.md#4-the-first-administrator-and-the-first-company)).
 - Payments to suppliers through Midtrans Payouts (Iris) are served by `full` when
   a company switches them on in its payment rules and connects the provider.
   Outside `APP_ENV=production` keys for real money are refused.
+- The worker of `full` reads the text of uploaded documents, and the library searches it
+  ([guide](guides/documents.md#the-text-of-documents)). The image has the programs for it; on a server
+  of your own install `poppler-utils` and `tesseract-ocr` with `ind` and `eng` for the worker, or set
+  `DOCUMENT_TEXT=false` for the web process and the worker. Copies of the files are made under `TMPDIR`
+  while they are read. Versions from before are read when somebody asks for it. Migration `000264`
+  builds the search index again and locks the texts of documents meanwhile.
 - A Prometheus scraper of the web application needs `METRICS_TOKEN`.
 - Customers are not sent overdue reminders until a company sets an interval on
   its master-data page.
 - Before migrating, run the read-only queries at the top of migrations `000150`
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
+- Goods receipts have a right of their own, `procurement.receive`. Every role with `procurement.edit` gets it as well; take it
+  from those who order if somebody else receives. Under `v0.10-core` receipts go with `procurement.edit` as before: a role that is
+  made there after this migration needs the new right as well before the company moves to another profile.
+- After upgrading, look at `/access/duties`: it lists people who already hold duties that check each other, without a
+  reason yet. Nothing is taken from them.
+- Set up the backups ([guide](guides/backup-and-restore.md)): nothing makes any until an operator has installed the timers.
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
 - Loads have pages and carry delivery orders and transfer orders instead of loose goods; the JSON
   requests for loads, routes, horizons and rules are gone. Loads that an earlier release sent and
@@ -55,6 +75,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   the stock; stop the earlier release first, and count the lots that it marks as estimated.
 - Goods can be returned to a supplier from the page of their receipt
   ([guide](guides/procurement.md#mengembalikan-barang-ke-pemasok)).
+- Contracts with suppliers bind orders (`v0.11-finance` and `full`). Contracts that are `ACTIVE` before the
+  upgrade count from the first day on: an order that is dearer, or goes to another supplier although a contract
+  names its product, is approved only after somebody else has accepted the difference. Only administrators hold
+  `procurement.variance.approve` for that; give it to whoever decides, look through `/procurement/contracts` and
+  end what does not count any more, or choose another rule in `/procurement/settings`
+  ([guide](guides/procurement.md#kontrak-pemasok)). Programs that used the JSON routes for contracts,
+  scorecards and requests for quotation find them in `v0.10-core` only. Migration `000251` stops if somebody
+  has written into the table `price_history`, which no release used.
 - A credit or debit note can be posted for an invoice that was paid already. The money that is
   left over is used for another invoice or paid back ([guide](guides/accounting.md)), and the
   ageing shows it, also what earlier payments left over, so its totals can change, in every
@@ -77,6 +105,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
   reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
   runs that were paid. Migration `000196`.
+- The [cash forecast](guides/cash-forecast.md) has pages, scenarios, a warning and exports, and reads the
+  books anew. Forecasts of before were wrong where a supplier belongs to all companies, where VAT on
+  purchases was added to that on sales, and where payroll was paid and not on the statement yet. Late
+  receivables are probable and not committed, and do not count after 30 days. Payments that no statement
+  shows yet are taken off the balance; what the program cannot tell, somebody links to its rows. Migration `000245`.
 - CRM: contacts have pages, leads and opportunities can be corrected, a lead can be given up and taken
   up again, and customers, products and owners are chosen by name ([guide](guides/crm.md)). Times are those
   of the business and not of the server, also in other lists with a time. One reminder that cannot be
@@ -224,6 +257,25 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 
 ### Fixed
 
+- The bell opened a list that nobody could see. It opens now, also with the keyboard and on a phone, in the
+  language of the page, and leads to `/notices` with everything that somebody has got. A new password, a linked
+  identity and a password for emergencies are always told, whatever choice is stored. What is due comes as one
+  email a morning. See [Notifications](guides/notifications.md).
+- Giving somebody a role with which they hold duties that check each other, such as proposing and approving payments,
+  needs a reason; a page lists who does. Access reviews can be opened for everybody, keep what was decided about, and are exported as
+  CSV. Roles can be made from templates and compared. See
+  [People, roles and access reviews](guides/access-administration.md#separation-of-duties).
+- Backups: `odyssey-backup` stores the database every hour, and with the documents and board packs every night, encrypted for a
+  key that is not on the server, and brings one back with a comparison of rows, files and the master key. The scripts for
+  recovery that assumed containers are gone. See [Backup and restore](guides/backup-and-restore.md).
+- A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
+  provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
+  [Sign-in](guides/sign-in.md#with-the-provider-only).
+- Each connection to a provider has a page: its state, which the worker checks every hour, a new secret that is tried
+  before it is stored, what was sent and received, what has stopped, and mappings of a marketplace. See
+  [Integrations](guides/integrations.md#looking-after-a-connection).
+- Webhooks tell other programs of orders, deliveries, invoices, payments, receipts and master data. Keys and addresses have a
+  page. See [Webhooks](guides/integrations.md#webhooks).
 - Single sign-on: a company can connect its OpenID Connect provider, and its people link their account once with their
   password. Nobody who also works in another company can use it. Migration `000213`; not part of `v0.10-core`; see
   [Sign-in](guides/sign-in.md#single-sign-on).

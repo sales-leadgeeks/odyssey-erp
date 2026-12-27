@@ -8,8 +8,10 @@ import (
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/platform/db"
@@ -19,7 +21,8 @@ import (
 )
 
 func main() {
-	force := flag.Bool("force", false, "force password reset for existing administrator")
+	force := flag.Bool("force", false, "set the password of an account that exists, and make it an administrator of every company")
+	set := flag.String("set-password", "", "give the account with this email the password in NEW_PASSWORD, which its owner has to change; its roles stay as they are")
 	reset := flag.String("reset-second-step", "", "switch off the second step of the account with this email, whose owner has lost phone and recovery codes")
 	seal := flag.Bool("seal-second-steps", false, "encrypt secrets of the second step that an earlier release stored as they are; that release cannot read them afterwards")
 	flag.Parse()
@@ -27,6 +30,12 @@ func main() {
 	dsn := strings.TrimSpace(os.Getenv("PG_DSN"))
 	if *reset != "" || *seal {
 		if err := secondSteps(context.Background(), dsn, strings.TrimSpace(*reset), *seal); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *set != "" {
+		if err := setPassword(context.Background(), dsn, strings.TrimSpace(*set), os.Getenv("NEW_PASSWORD")); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -51,11 +60,42 @@ func main() {
 
 	if err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
 		q := sqlc.New(tx)
+		if err := firstCompany(ctx, q, os.Getenv); err != nil {
+			return err
+		}
 		return bootstrapAdmin(ctx, q, email, string(hash), *force)
 	}); err != nil {
 		log.Fatalf("bootstrap admin: %v", err)
 	}
 	log.Printf("administrator %s is ready", email)
+}
+
+func setPassword(ctx context.Context, dsn, email, password string) error {
+	switch {
+	case dsn == "":
+		return errors.New("PG_DSN is required")
+	case len(password) < 12 || len(password) > 72:
+		return errors.New("NEW_PASSWORD has 12 to 72 characters")
+	case signin.Published(password):
+		return errors.New("NEW_PASSWORD stands in the documentation, so everybody knows it")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	pool, err := db.New(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("connect database: %w", err)
+	}
+	defer pool.Close()
+	err = db.WithTx(ctx, pool, func(tx pgx.Tx) error { return signin.SetPassword(ctx, tx, email, string(hash)) })
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("there is no account %s", email)
+	}
+	if err == nil {
+		log.Printf("%s has a new password, which has to be changed after signing in; the sessions have ended", email)
+	}
+	return err
 }
 
 // secondSteps does what only the operator of the server may: administrators of a
@@ -102,6 +142,43 @@ func validateBootstrapInput(dsn, email, password string) error {
 	if len(password) < 12 {
 		return errors.New("BOOTSTRAP_ADMIN_PASSWORD must contain at least 12 characters")
 	}
+	if signin.Published(password) {
+		return errors.New("BOOTSTRAP_ADMIN_PASSWORD stands in the documentation, so everybody knows it")
+	}
+	return nil
+}
+
+// firstCompany makes the first company of an installation. Nobody can make it in the application, as nobody has a role
+// without a company; the others are made there.
+func firstCompany(ctx context.Context, q *sqlc.Queries, setting func(string) string) error {
+	there, err := q.AnyCompany(ctx)
+	if err != nil {
+		return fmt.Errorf("look for companies: %w", err)
+	}
+	code, name := strings.TrimSpace(setting("BOOTSTRAP_COMPANY_CODE")), strings.TrimSpace(setting("BOOTSTRAP_COMPANY_NAME"))
+	switch {
+	case there && code != "":
+		log.Println("there are companies already; BOOTSTRAP_COMPANY_CODE is not used")
+		return nil
+	case there:
+		return nil
+	case code == "" || name == "":
+		log.Println("there is no company yet, so that the administrator can open nothing: run this again with BOOTSTRAP_COMPANY_CODE and BOOTSTRAP_COMPANY_NAME")
+		return nil
+	}
+	money := strings.ToUpper(strings.TrimSpace(setting("BOOTSTRAP_COMPANY_CURRENCY")))
+	if money != "" && !shared.CurrencyInUse(money) {
+		return errors.New("BOOTSTRAP_COMPANY_CURRENCY has to be a currency that is in use, such as IDR")
+	}
+	if len([]rune(code)) > 50 || len([]rune(name)) > 200 {
+		return errors.New("BOOTSTRAP_COMPANY_CODE has 50 characters at most, and BOOTSTRAP_COMPANY_NAME 200")
+	}
+	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
+	company, err := q.CreateCompany(ctx, sqlc.CreateCompanyParams{Code: code, Name: name, CreatedAt: now, UpdatedAt: now, BaseCurrency: money})
+	if err != nil {
+		return fmt.Errorf("make the first company: %w", err)
+	}
+	log.Printf("the first company, %s, is made", company.Name)
 	return nil
 }
 
@@ -123,7 +200,8 @@ func bootstrapAdmin(ctx context.Context, q *sqlc.Queries, email, passwordHash st
 			Email:        email,
 			PasswordHash: passwordHash,
 		})
-		if err != nil {
+		made := err == nil
+		if !made {
 			log.Printf("administrator %s already exists; password unchanged (re-run with --force to reset)", email)
 		}
 		// Re-read existing user to get the ID for role/permission assignment
@@ -132,6 +210,9 @@ func bootstrapAdmin(ctx context.Context, q *sqlc.Queries, email, passwordHash st
 			return fmt.Errorf("read existing administrator: %w", err)
 		}
 		userID = user.ID
+		if made {
+			log.Printf("account %s is made", email)
+		}
 	}
 
 	// 2. Upsert admin role
@@ -187,8 +268,6 @@ func bootstrapAdmin(ctx context.Context, q *sqlc.Queries, email, passwordHash st
 	}
 	log.Printf("company-wide assignments granted: %d new", granted)
 
-	if !force {
-		log.Println("administrator role assigned; password not changed")
-	}
+	log.Println("the role admin is assigned")
 	return nil
 }

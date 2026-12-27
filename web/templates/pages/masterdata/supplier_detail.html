@@ -17,3 +17,13 @@
 <div><dt class="form-label">Address</dt><dd>{{ if .Data.Supplier.Address }}{{ .Data.Supplier.Address }}{{ else }}<span class="text-muted">Not provided</span>{{ end }}</dd></div>
 <div><dt class="form-label">Status</dt><dd>{{ if .Data.Supplier.IsActive }}<span class="badge badge--success">Active</span>{{ else }}<span class="badge badge--neutral">Inactive</span>{{ end }}</dd></div>
 {{ end }}
+{{ define "masterdata-detail-more" }}
+{{ with .Data.Course }}
+<section class="card p-4 mt-6" aria-labelledby="course">
+    <h2 class="card__title" id="course">Nilai per bulan / Scores by month</h2>
+    {{ if .Chart }}<div class="mt-4 table-wrap">{{ .Chart }}</div>{{ end }}
+    <div class="mt-4">{{ template "partials/procurement/score_table.html" (dict "Cards" .Cards "Named" false) }}</div>
+    <p class="mt-4"><a href="/procurement/scorecards?supplier_id={{ $.Data.Supplier.ID }}">Semua penilaian, juga draf / All scorecards, drafts as well</a></p>
+</section>
+{{ end }}
+{{ end }}

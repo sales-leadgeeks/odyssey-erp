@@ -12,6 +12,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SQLC_VERSION=v1.31.1
 MIGRATE_VERSION=v4.18.3
 GOLANGCI_VERSION=v2.14.0
+# The worker reads scans with these. A star stands for the updates of the distribution.
+RECOGNITION=('tesseract-ocr=5.3.4-*' 'tesseract-ocr-ind=1:4.1.0-*' 'poppler-utils=24.02.0-*')
 PG_PORT=56432 REDIS_PORT=56379 GOTENBERG_PORT=59000 SMTP_PORT=51025 MAILPIT_PORT=58025
 
 # Runs a command with its output in a log file, shown only when it fails.
@@ -64,7 +66,17 @@ install_tools() {
     quiet install-golangci go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$GOLANGCI_VERSION" \
       && echo "$GOLANGCI_VERSION" >"$STATE_DIR/golangci.version" &
   fi
+  if ! dpkg -s "${RECOGNITION[@]%%=*}" >/dev/null 2>&1; then
+    log "installing ${RECOGNITION[*]%%=*}"
+    quiet install-recognition install_recognition &
+  fi
   wait
+}
+
+install_recognition() {
+  local root=()
+  [ "$(id -u)" = 0 ] || root=(sudo)
+  "${root[@]}" apt-get update && "${root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${RECOGNITION[@]}"
 }
 
 start_services & services_pid=$!
@@ -74,6 +86,9 @@ for pid in "$services_pid" "$tools_pid" "$modules_pid"; do wait "$pid"; done
 
 for tool in sqlc migrate golangci-lint; do
   [ -x "$GOBIN_DIR/$tool" ] || { log "$tool was not installed"; exit 1; }
+done
+for tool in tesseract pdftotext; do
+  command -v "$tool" >/dev/null || log "WARNING: $tool was not installed; the tests that read scans are skipped, which counts as failed"
 done
 
 # --- Environment file -------------------------------------------------------

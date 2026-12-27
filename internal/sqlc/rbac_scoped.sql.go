@@ -72,7 +72,7 @@ func (q *Queries) RbacEffectivePermissionsInScope(ctx context.Context, arg RbacE
 
 const rbacGetAccessReview = `-- name: RbacGetAccessReview :one
 SELECT id, company_id, subject_user_id, review_key, status, decision,
-       opened_by_user_id, decided_by_user_id, decided_at, created_at, updated_at
+       opened_by_user_id, decided_by_user_id, decided_at, created_at, updated_at, record
 FROM rbac_access_reviews
 WHERE company_id = $1
   AND id = $2
@@ -98,13 +98,14 @@ func (q *Queries) RbacGetAccessReview(ctx context.Context, arg RbacGetAccessRevi
 		&i.DecidedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Record,
 	)
 	return i, err
 }
 
 const rbacListOpenAccessReviews = `-- name: RbacListOpenAccessReviews :many
 SELECT id, company_id, subject_user_id, review_key, status, decision,
-       opened_by_user_id, decided_by_user_id, decided_at, created_at, updated_at
+       opened_by_user_id, decided_by_user_id, decided_at, created_at, updated_at, record
 FROM rbac_access_reviews
 WHERE company_id = $1
   AND status = 'OPEN'
@@ -132,6 +133,7 @@ func (q *Queries) RbacListOpenAccessReviews(ctx context.Context, companyID int64
 			&i.DecidedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Record,
 		); err != nil {
 			return nil, err
 		}

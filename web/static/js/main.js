@@ -29,6 +29,7 @@ import { StockTake } from './features/inventory/stock-take.js';
 import { Confirm } from './features/confirm/index.js';
 import { APPaymentAllocation } from './features/ap-payment-allocation/index.js';
 import { Lines } from './features/lines/index.js';
+import { OrderTerms } from './features/order-terms/index.js';
 import { Pick } from './features/pick/index.js';
 import './pages/finance-payment-operations.js';
 
@@ -249,7 +250,7 @@ function csrfToken() {
 function escapeNotificationText(value) {
     const span = document.createElement('span');
     span.textContent = value || '';
-    return span.innerHTML;
+    return span.innerHTML.replaceAll('"', '&quot;');
 }
 
 function safeNotificationURL(value) {
@@ -269,28 +270,32 @@ async function refreshNotifications() {
     const notifications = (await listResponse.json()).notifications || [];
     badge.textContent = count > 99 ? '99+' : String(count);
     badge.hidden = count === 0;
+    // What is loaded after the page has both languages as well. Each line of a text is one, or a name.
+    const line = (text) => escapeNotificationText(inLanguage(text));
+    const focused = list.contains(document.activeElement);
     list.innerHTML = notifications.length === 0
-        ? '<p class="notification-empty">No recent notifications.</p>'
-        : notifications.map((item) => `<a class="notification-item${item.readAt ? '' : ' notification-item--unread'}" href="${safeNotificationURL(item.url)}" data-notification-id="${item.id}"><strong>${escapeNotificationText(item.title)}</strong><span>${escapeNotificationText(item.body)}</span></a>`).join('');
+        ? `<p class="notification-empty">${line('Tidak ada notifikasi / No notices')}</p>`
+        : notifications.map((item) => `<a class="notification-item${item.readAt ? '' : ' notification-item--unread'}" href="${escapeNotificationText(safeNotificationURL(item.url))}" data-notification-id="${Number(item.id)}"><strong>${line(item.title)}</strong>${(item.body || '').split('\n').map((text) => `<span>${line(text)}</span>`).join('')}</a>`).join('');
+    if (focused) list.querySelector('a')?.focus({ preventScroll: true });
 }
 
+function markNotificationRead(id) {
+    // The browser is about to leave the page for the notice.
+    return fetch(`/api/notifications/${id}/read`, { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'X-CSRF-Token': csrfToken() } });
+}
+
+// The header opens and closes the list, as it does the menu of the user. Here is what stands in it.
 function initNotifications() {
-    const trigger = document.querySelector('[data-notification-trigger]');
-    const dropdown = document.querySelector('[data-notification-dropdown]');
-    if (!trigger || !dropdown) return;
-    trigger.addEventListener('click', async () => {
-        dropdown.hidden = !dropdown.hidden;
-        trigger.setAttribute('aria-expanded', String(!dropdown.hidden));
-        if (!dropdown.hidden) await refreshNotifications();
-    });
-    dropdown.addEventListener('click', async (event) => {
+    document.addEventListener('click', (event) => {
         const item = event.target.closest('[data-notification-id]');
-        if (item) await fetch(`/api/notifications/${item.dataset.notificationId}/read`, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrfToken() } });
-        if (event.target.closest('[data-notification-read-all]')) {
-            event.preventDefault();
-            await fetch('/api/notifications/read-all', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrfToken() } });
-            await refreshNotifications();
-        }
+        if (item) markNotificationRead(item.dataset.notificationId).catch(() => {});
+    });
+    document.querySelector('[data-notification-trigger]')?.addEventListener('click', () => {
+        refreshNotifications().catch(() => {});
+    });
+    document.querySelector('[data-notification-read-all]')?.addEventListener('click', async () => {
+        await fetch('/api/notifications/read-all', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrfToken() } });
+        await refreshNotifications();
     });
     refreshNotifications().catch(() => {});
 }
@@ -322,6 +327,7 @@ document.addEventListener('DOMContentLoaded', () => {
     Confirm.init();
     APPaymentAllocation.init();
     Lines.init();
+    OrderTerms.init();
     Pick.init();
 
     // Core

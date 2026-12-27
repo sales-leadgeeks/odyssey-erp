@@ -344,13 +344,13 @@ func (h *Handler) uploads(ctx context.Context, company, user int64) ([]upload, e
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[upload])
 }
 
-// requests lists what a supplier was asked to quote.
+// requests lists what a supplier was asked to quote: not a draft, nor one that was called off before it was issued.
 func (h *Handler) requests(ctx context.Context, company, supplier int64) ([]request, error) {
 	rows, err := h.pool.Query(ctx, `SELECT q.id,q.number,q.response_due_at,q.currency::text,COALESCE(q.commercial_terms,''),
 			COALESCE((SELECT STRING_AGG(p.sku||' '||p.name||' × '||REPLACE(TRIM_SCALE(l.quantity)::text,'.',','),', ' ORDER BY l.line_order,l.id) FROM rfq_lines l JOIN products p ON p.id=l.product_id WHERE l.rfq_id=q.id),''),
 			(SELECT n.proposed_price::float8 FROM portal_rfq_negotiations n WHERE n.rfq_id=q.id AND n.supplier_id=s.supplier_id ORDER BY n.id DESC LIMIT 1),
 			q.status='ISSUED' AND q.response_due_at>NOW() AND s.status<>'DECLINED'
-		FROM rfqs q JOIN rfq_suppliers s ON s.rfq_id=q.id AND s.supplier_id=$2 WHERE q.company_id=$1 AND q.status<>'DRAFT' ORDER BY q.id DESC LIMIT 100`, company, supplier)
+		FROM rfqs q JOIN rfq_suppliers s ON s.rfq_id=q.id AND s.supplier_id=$2 WHERE q.company_id=$1 AND q.issued_at IS NOT NULL ORDER BY q.id DESC LIMIT 100`, company, supplier)
 	if err != nil {
 		return nil, err
 	}

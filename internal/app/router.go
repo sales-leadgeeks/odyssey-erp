@@ -133,6 +133,7 @@ type RouterParams struct {
 	TreasuryHandler        *treasury.Handler
 	InventoryService       *inventory.Service
 	NotificationHandler    *notifications.Handler
+	NoticeChoices          *notifications.Choices
 	NotificationDispatcher *notifications.Dispatcher
 	ApprovalsHandler       *approvals.Handler
 	SignIn                 *signin.Checker
@@ -804,6 +805,9 @@ func NewRouter(params RouterParams) http.Handler {
 	if params.NotificationHandler != nil {
 		params.NotificationHandler.MountRoutes(r)
 	}
+	if params.NoticeChoices != nil {
+		params.NoticeChoices.MountRoutes(r, requireActiveCompany, params.scoped)
+	}
 	if params.ApprovalsHandler != nil {
 		// A policy may serve every company, like master data.
 		r.With(params.masterDataScope(globalRoles), params.scoped).Route("/approvals", params.ApprovalsHandler.MountRoutes)
@@ -1186,6 +1190,7 @@ func mountForecastingRoutes(router chi.Router, handler *forecasting.Handler, cor
 	}
 	router.With(require(shared.PermFinanceForecastView, shared.PermFinanceForecastManage)).Get("/runs/latest", handler.GetLatestRun)
 	router.With(require(shared.PermFinanceForecastManage)).Post("/runs", handler.TriggerRun)
+	handler.MountPages(router, require)
 }
 
 // staticCacheHandler wraps a file server with Cache-Control headers.

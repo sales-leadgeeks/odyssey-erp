@@ -1,0 +1,38 @@
+{{ define "pages/finance/forecast/scenarios.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $c := .Data.Currency }}{{ $form := .Data.Form }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Setiap skenario memakai pembukuan yang sama, ditambah penyesuaiannya sendiri. / Every scenario takes the same books, and adds adjustments of its own.</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/finance/forecasting">Prakiraan / Forecast</a></div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert-error" role="alert">{{ . }}</div>{{ end }}
+        <section class="card mb-6">
+            <div class="table-wrap"><table class="table">
+                <thead><tr><th scope="col">Nama / Name</th><th scope="col" class="numeric-right">Penyesuaian / Adjustments</th><th scope="col">Peringatan di bawah / Warning below</th><th scope="col">Prakiraan terakhir / Last forecast</th><th scope="col" class="numeric-right">Saldo terendah / Lowest balance</th></tr></thead>
+                <tbody>{{ range .Data.Scenarios }}<tr>
+                    <td><a href="/finance/forecasting/scenarios/{{ .ID }}" data-verbatim>{{ .Name }}</a></td>
+                    <td class="numeric-right">{{ .Adjustments }}</td>
+                    <td>{{ if .WarnBelow }}{{ formatCurrency $c .WarnBelow }}{{ else }}<span class="text-muted">Tidak ada / None</span>{{ end }}</td>
+                    <td>{{ if .CompletedAt.Valid }}<a href="/finance/forecasting?scenario={{ .ID }}">{{ formatDateTime .CompletedAt }}</a>{{ else }}<span class="text-muted">Belum ada / None yet</span>{{ end }}</td>
+                    <td class="numeric-right">{{ if .Lowest }}{{ formatCurrency $c .Lowest }}<br><span class="text-muted text-sm">{{ formatDate .LowestOn }}</span>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada skenario. Yang pertama dibuat saat prakiraan dinyalakan di aturan perusahaan. / There is no scenario yet. The first one is made when the forecast is switched on in the rules of the company.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if .Data.Manage }}<section class="card" aria-labelledby="new">
+            <h2 class="card__title" id="new">Skenario baru / New scenario</h2>
+            <form method="post" action="/finance/forecasting/scenarios" class="form-grid mt-4">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}">
+                <label class="form-group"><span class="form-label">Nama / Name</span><input class="form-input" name="name" value="{{ $form.Name }}" maxlength="80" required></label>
+                <label class="form-group"><span class="form-label">Salin penyesuaian dari / Copy the adjustments of</span><select class="form-select" name="from_scenario_id"><option data-bilingual value="">Kosong / None</option>{{ range .Data.Scenarios }}<option value="{{ .ID }}"{{ if eq .ID $form.From }} selected{{ end }} data-verbatim>{{ .Name }}</option>{{ end }}</select></label>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--primary">Buat / Create</button></div>
+            </form>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}

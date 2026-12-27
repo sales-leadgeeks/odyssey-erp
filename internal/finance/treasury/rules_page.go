@@ -35,12 +35,14 @@ func (h *OperationsHandler) showRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.renderRules(w, r, rules, rulesText{Version: rules.Version, MaxItem: rules.Policy.MaxItemAmount.Short(), MaxBatch: rules.Policy.MaxBatchAmount.Short(), CutOff: rules.Policy.cutOff(),
-		WorkingDays: rules.Policy.CalendarID != nil, Holidays: dayList(rules.Policy.Holidays), Weeks: strconv.Itoa(int(rules.ForecastHorizonWeeks)), Minutes: strconv.Itoa(rules.BankFeedSyncIntervalMinutes)}, "")
+		WorkingDays: rules.Policy.CalendarID != nil, Holidays: dayList(rules.Policy.Holidays), Weeks: number(rules.ForecastHorizonWeeks), Minutes: strconv.Itoa(rules.BankFeedSyncIntervalMinutes),
+		Overdue: number(rules.ForecastOverdueDays), VAT: number(rules.VATDueDay), Withheld: number(rules.WithheldTaxDueDay), Contributions: number(rules.ContributionsDueDay)}, "")
 }
 
 // rulesText is what the form shows as text: what is kept, or what somebody typed.
 type rulesText struct {
 	Version, MaxItem, MaxBatch, CutOff, Holidays, Weeks, Minutes string
+	Overdue, VAT, Withheld, Contributions                        string
 	WorkingDays                                                  bool
 }
 
@@ -56,7 +58,8 @@ func (h *OperationsHandler) saveRules(w http.ResponseWriter, r *http.Request) {
 	}
 	text := func(name string) string { return strings.TrimSpace(r.PostForm.Get(name)) }
 	ticked := func(name string) bool { return r.PostForm.Has(name) }
-	form := rulesText{Version: text("version"), MaxItem: text("max_item"), MaxBatch: text("max_batch"), CutOff: text("cut_off"), Holidays: text("holidays"), Weeks: text("forecast_weeks"), Minutes: text("bank_feed_minutes"), WorkingDays: ticked("working_days")}
+	form := rulesText{Version: text("version"), MaxItem: text("max_item"), MaxBatch: text("max_batch"), CutOff: text("cut_off"), Holidays: text("holidays"), Weeks: text("forecast_weeks"), Minutes: text("bank_feed_minutes"), WorkingDays: ticked("working_days"),
+		Overdue: text("forecast_overdue_days"), VAT: text("vat_due_day"), Withheld: text("withheld_tax_due_day"), Contributions: text("contributions_due_day")}
 	rules := Rules{Version: form.Version, Settings: automation.DefaultSettings(identity.CompanyID)}
 	rules.UpdatedBy = identity.UserID
 	rules.PaymentMakerCheckerEnabled, rules.Policy.RequiresMakerChecker = ticked("maker_checker"), ticked("maker_checker")
@@ -124,8 +127,21 @@ func (rules *Rules) read(form rulesText) error {
 	if rules.Validate() != nil {
 		return errRuleNumbers
 	}
+	for _, days := range []struct {
+		typed string
+		to    *int16
+	}{{form.Overdue, &rules.ForecastOverdueDays}, {form.VAT, &rules.VATDueDay}, {form.Withheld, &rules.WithheldTaxDueDay}, {form.Contributions, &rules.ContributionsDueDay}} {
+		value, err := strconv.ParseInt(days.typed, 10, 16)
+		if *days.to = int16(value); err != nil || rules.Validate() != nil {
+			return errRuleDays
+		}
+	}
 	return nil
 }
+
+func number(value int16) string { return strconv.Itoa(int(value)) }
+
+var errRuleDays = shared.NewValidationError("", "Piutang terlambat 0 sampai 365 hari; tanggal pajak dan iuran 1 sampai 31 / Late receivables for 0 to 365 days; the days for taxes and contributions are 1 to 31")
 
 var errRuleNumbers = shared.NewValidationError("", "Prakiraan 1 sampai 26 minggu, mutasi bank setiap 15 sampai 10080 menit / A forecast of 1 to 26 weeks, bank transactions every 15 to 10080 minutes")
 

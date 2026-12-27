@@ -15,6 +15,7 @@ package access
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/mail"
@@ -49,7 +50,11 @@ var (
 	ErrNoLonger      = errors.New("access: the actor does not hold the permission any more")
 	ErrBusy          = errors.New("access: another change takes too long")
 	ErrBranch        = errors.New("access: roles for one branch are not supported")
+	ErrWayIn         = errors.New("access: the last account that can sign in without the identity provider")
 	ErrReviewName    = errors.New("access: a review with this name has been decided")
+	ErrDuties        = errors.New("access: conflicts of duties without a reason")
+	ErrReviewMoved   = errors.New("access: the roles have changed since the page was opened")
+	ErrRoleName      = errors.New("access: a role with this name exists")
 )
 
 func init() {
@@ -70,6 +75,10 @@ func init() {
 		ErrBusy:          "Perubahan lain sedang berjalan; coba lagi sebentar / Another change is under way; try again shortly",
 		ErrBranch:        "Peran untuk satu cabang belum didukung / Roles for one branch are not supported yet",
 		ErrReviewName:    "Tinjauan dengan nama ini sudah diputuskan; pilih nama lain / A review with this name has been decided; choose another name",
+		ErrDuties:        "Dengan peran ini orang itu memegang tugas yang saling mengawasi; berikan alasan / With this role the person holds duties that check each other; give a reason",
+		ErrReviewMoved:   "Peran orang ini berubah sejak halaman dibuka; periksa lagi / The roles of this person have changed since the page was opened; look again",
+		ErrRoleName:      "Peran dengan nama ini sudah ada / A role with this name exists already",
+		ErrWayIn:         "Ini akun terakhir yang dapat masuk bila penyedia identitas tidak menjawab; pilih dulu yang lain di halaman integrasi / This is the last account that can sign in when the identity provider does not answer; choose another first, on the page of the integration",
 		ErrLastOfItsKind: "Anda akan kehilangan akses ke halaman ini / You would lose access to this page",
 	} {
 		shared.RegisterUserSafeMessage(err, message)
@@ -131,7 +140,18 @@ func (s *Service) begin(ctx context.Context, actor Actor, permission string, do 
 		if err := s.enter(ctx, tx, actor, permission); err != nil {
 			return err
 		}
-		return do(tx)
+		before, err := signin.WithoutWayIn(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		if err := do(tx); err != nil {
+			return err
+		}
+		after, err := signin.WithoutWayIn(ctx, tx, true)
+		if err == nil && slices.ContainsFunc(after, func(company int64) bool { return !slices.Contains(before, company) }) {
+			return ErrWayIn
+		}
+		return err
 	}))
 }
 
@@ -169,8 +189,7 @@ func lock(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout='10s'`); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('access'))`)
-	return err
+	return signin.LockAccess(ctx, tx)
 }
 
 // busy tells a lock that did not come from other failures.
@@ -215,7 +234,7 @@ func (s *Service) find(ctx context.Context, db querier, actor Actor, userID int6
 			ARRAY(SELECT DISTINCT a.company_id FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND `+lasting+` ORDER BY 1),
 			ARRAY(SELECT company_id FROM `+belongs+` b ORDER BY 1),
 			EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id),
-			`+global("u.id", "$4")+`
+			`+hasGlobalRole+`$4))
 		FROM users u WHERE u.id=$5 AND `+visible, actor.CompanyID, actor.Organization, actor.companies(), s.globalRoles, userID).Scan(&p.ID, &p.Email, &p.Name, &p.Active, &p.Works, &p.Belongs, &p.Portal, &p.Global)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
@@ -223,6 +242,10 @@ func (s *Service) find(ctx context.Context, db querier, actor Actor, userID int6
 	p.Here = slices.Contains(p.Works, actor.CompanyID)
 	return p, err
 }
+
+// hasGlobalRole is the condition that user u has a role that works in every company. The parameter with the names of these roles
+// and two closing parentheses follow it.
+const hasGlobalRole = `EXISTS (SELECT 1 FROM user_roles g JOIN roles r ON r.id=g.role_id WHERE g.user_id=u.id AND LOWER(TRIM(r.name))=ANY(`
 
 // global is the condition that a user holds one of the roles that work in every
 // company.
@@ -363,6 +386,7 @@ type NewRole struct {
 	BranchID *int64     // refused: no profile limits rights to a branch yet
 	From     *time.Time // now when nil
 	Until    *time.Time
+	Reason   string // why the person may hold duties that check each other, if the role makes them
 }
 
 // mayGive refuses to give a role to somebody. On a profile that reads the roles of a
@@ -421,7 +445,9 @@ func (s *Service) GiveRole(ctx context.Context, actor Actor, userID int64, in Ne
 			return ErrInvalid
 		}
 		later := from.After(now)
-		if err := tx.QueryRow(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,valid_to,pending) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, actor.CompanyID, userID, in.RoleID, from, in.Until, later).Scan(&assignmentID); err != nil {
+		if err := s.giveDuties(ctx, tx, actor, userID, in.Reason, func() error {
+			return tx.QueryRow(ctx, `INSERT INTO rbac_user_role_assignments(company_id,user_id,role_id,valid_from,valid_to,pending) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, actor.CompanyID, userID, in.RoleID, from, in.Until, later).Scan(&assignmentID)
+		}); err != nil {
 			return err
 		}
 		if !later {
@@ -606,9 +632,32 @@ func (s *Service) OpenReview(ctx context.Context, actor Actor, userID int64, key
 	return reviewID, err
 }
 
+// OpenReviews asks about everybody who has a role in the company, now or later, and returns for how many it is new.
+// The page leaves out the actor's own, which somebody else opens or decides.
+func (s *Service) OpenReviews(ctx context.Context, actor Actor, key string) (opened int64, err error) {
+	if key = strings.TrimSpace(key); key == "" || len(key) > 100 {
+		return 0, ErrInvalid
+	}
+	err = s.begin(ctx, actor, shared.PermPermissionsReview, func(tx pgx.Tx) error {
+		done, err := tx.Exec(ctx, `INSERT INTO rbac_access_reviews(company_id,subject_user_id,review_key,opened_by_user_id)
+			SELECT DISTINCT a.company_id,a.user_id,$2,$3::bigint FROM rbac_user_role_assignments a JOIN users u ON u.id=a.user_id WHERE a.company_id=$1 AND u.is_active AND `+lasting+`
+			ON CONFLICT (company_id,subject_user_id,review_key) DO NOTHING`, actor.CompanyID, key, actor.UserID)
+		if err != nil {
+			return err
+		}
+		if opened = done.RowsAffected(); opened == 0 {
+			return nil
+		}
+		return s.record(ctx, tx, actor, "access_review.opened_for_all", "company", actor.CompanyID, map[string]any{"key": key, "people": opened})
+	})
+	return opened, err
+}
+
 // DecideReview lets the person keep the roles, or ends all of them in the company,
 // which takes the rights to end each of them. Nobody decides about their own.
-func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64, keep bool) error {
+// seen is Review.Seen as the page showed it, so that nobody confirms roles that they have not looked at; a program that
+// shows nothing leaves it empty.
+func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64, keep bool, seen string) error {
 	return s.begin(ctx, actor, shared.PermPermissionsReview, func(tx pgx.Tx) error {
 		var userID int64
 		var status string
@@ -624,6 +673,20 @@ func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64,
 		}
 		if status != "OPEN" {
 			return ErrReviewClosed
+		}
+		about, err := records(ctx, tx, actor.CompanyID, reviewID, "", 1)
+		if err != nil {
+			return err
+		}
+		if seen != "" && seen != about[0].Seen() {
+			return ErrReviewMoved
+		}
+		if err := tx.QueryRow(ctx, `SELECT email FROM users WHERE id=$1`, actor.UserID).Scan(&about[0].DecidedBy); err != nil {
+			return err
+		}
+		record, err := json.Marshal(about[0])
+		if err != nil {
+			return err
 		}
 		decision := "APPROVE"
 		if !keep {
@@ -647,7 +710,7 @@ func (s *Service) DecideReview(ctx context.Context, actor Actor, reviewID int64,
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE rbac_access_reviews SET status='COMPLETED',decision=$2,decided_by_user_id=$3,decided_at=NOW(),updated_at=NOW() WHERE id=$1`, reviewID, decision, actor.UserID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE rbac_access_reviews SET status='COMPLETED',decision=$2,decided_by_user_id=$3,decided_at=NOW(),updated_at=NOW(),record=$4 WHERE id=$1`, reviewID, decision, actor.UserID, record); err != nil {
 			return err
 		}
 		return s.record(ctx, tx, actor, "access_review."+strings.ToLower(decision), "access_review", reviewID, map[string]any{"user_id": userID})
@@ -685,7 +748,7 @@ func (s *Service) Leave(ctx context.Context, tx pgx.Tx, companyID, userID, actor
 	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=u.id AND a.company_id<>$2 AND `+lasting+`)
 			OR EXISTS (SELECT 1 FROM portal_users m WHERE m.user_id=u.id AND m.company_id<>$2 AND m.active)
 			OR EXISTS (SELECT 1 FROM hr_employees e WHERE e.user_id=u.id AND e.company_id<>$2 AND e.status='ACTIVE'),
-		`+global("u.id", "$3")+` FROM users u WHERE id=$1`, userID, companyID, s.globalRoles).Scan(&elsewhere, &operator)
+		`+hasGlobalRole+`$3)) FROM users u WHERE id=$1`, userID, companyID, s.globalRoles).Scan(&elsewhere, &operator)
 	if err != nil {
 		return left, err
 	}
@@ -752,6 +815,7 @@ type RolePage struct {
 	Name        string
 	Permissions []RolePermission
 	Refusal     error
+	held        []int64 // the companies in which somebody has it
 }
 
 // Role returns a role and every permission there is.
@@ -774,6 +838,7 @@ func (s *Service) readRole(ctx context.Context, db querier, actor Actor, roleID 
 	if err != nil {
 		return page, err
 	}
+	page.held = held
 	all, err := s.administers(ctx, db, actor, shared.PermPermissionsAssign, held)
 	if err != nil {
 		return page, err
@@ -841,6 +906,11 @@ func (s *Service) SetRole(ctx context.Context, actor Actor, roleID int64, opened
 			}
 			if !still {
 				return ErrLastOfItsKind
+			}
+		}
+		if len(taken) > 0 {
+			if err := forgetReasons(ctx, tx, page.held); err != nil {
+				return err
 			}
 		}
 		return s.audit.RecordTx(ctx, tx, shared.AuditLog{CompanyID: shared.NoCompany, ActorID: actor.UserID, Action: "roles.permissions_changed", Entity: "role", EntityID: strconv.FormatInt(roleID, 10),

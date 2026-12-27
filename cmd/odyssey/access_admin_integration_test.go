@@ -34,6 +34,16 @@ func (c *sweepClient) tell(path string, form url.Values) (int, string) {
 	return w.Code, w.Body.String()
 }
 
+// seenReview is what the page says about the roles in an open review, or something else if it is not there.
+func (c *sweepClient) seenReview(review int64) string {
+	page := c.do(http.MethodGet, "/access/reviews", nil, nil).Body.String()
+	seen := regexp.MustCompile(fmt.Sprintf(`action="/access/reviews/%d">\s*<input[^>]*><input type="hidden" name="seen" value="([^"]*)"`, review)).FindStringSubmatch(page)
+	if seen == nil {
+		return "nothing"
+	}
+	return seen[1]
+}
+
 // role creates a role with permissions, held by nobody.
 func (f *httpSuite) role(name string, permissions ...string) int64 {
 	role := f.id(`INSERT INTO roles(name,description) VALUES($1,'suite') RETURNING id`, name+"-"+f.suffix)
@@ -302,7 +312,7 @@ func TestAnAccessReviewTakesTheRolesAway(t *testing.T) {
 			return f.id(`SELECT COALESCE(MAX(id),0) FROM rbac_access_reviews WHERE company_id=$1 AND subject_user_id=$2`, ours, user), page
 		}
 		decide := func(c *sweepClient, review int64, decision string) (int, string) {
-			return c.tell(fmt.Sprintf("/access/reviews/%d", review), url.Values{"decision": {decision}})
+			return c.tell(fmt.Sprintf("/access/reviews/%d", review), url.Values{"decision": {decision}, "seen": {c.seenReview(review)}})
 		}
 		review, page := open(both, "2026-Q4")
 		require.Contains(t, page, "Review opened")
@@ -835,7 +845,7 @@ func TestChangesOfAccessWaitForEachOther(t *testing.T) {
 
 			wg.Go(func() { assertRefusal(t, service.EndRole(ctx, as(second), a)) })
 			wg.Go(func() { assertRefusal(t, service.EndRole(ctx, as(first), b)) })
-			wg.Go(func() { assertRefusal(t, service.DecideReview(ctx, as(first), review, false)) })
+			wg.Go(func() { assertRefusal(t, service.DecideReview(ctx, as(first), review, false, "")) })
 			wg.Wait()
 			require.EqualValues(t, 1, f.id(`SELECT COUNT(*) FROM rbac_user_role_assignments WHERE company_id=$1 AND role_id=$2 AND (valid_to IS NULL OR valid_to>NOW())`, company, boss), "one administrator is left")
 		}

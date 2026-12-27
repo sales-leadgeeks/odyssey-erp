@@ -25,6 +25,7 @@ type Handler struct {
 	service  *Service
 	settings SettingsReader
 	now      func() time.Time
+	pages    *Pages
 }
 
 // NewHandler constructs the forecast HTTP handler. A settings reader is
@@ -96,13 +97,10 @@ func (h *Handler) GetLatestRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var sourceLines []ForecastSourceLine
-	if sourceReader, ok := h.service.repo.(SourceLineReader); ok {
-		sourceLines, err = sourceReader.ListForecastSourceLinesByRun(r.Context(), identity.CompanyID, run.ID)
-		if err != nil {
-			shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
-			return
-		}
+	sourceLines, err := h.service.repo.ListForecastSourceLinesByRun(r.Context(), identity.CompanyID, run.ID)
+	if err != nil {
+		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
+		return
 	}
 
 	isFresh, freshnessWarning := forecastFreshness(run, h.clockNow())
@@ -182,7 +180,14 @@ func (h *Handler) TriggerRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err = h.service.GenerateSnapshot(r.Context(), identity.CompanyID, scenarioID, int(settings.ForecastHorizonWeeks))
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		http.NotFound(w, r)
+		return
+	case errors.Is(err, ErrBusy):
+		http.Error(w, "a refresh is under way", http.StatusConflict)
+		return
+	case err != nil:
 		shared.WriteErrorStatus(w, http.StatusInternalServerError, err)
 		return
 	}

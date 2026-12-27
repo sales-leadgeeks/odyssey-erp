@@ -27,6 +27,9 @@ type Service struct {
 	now          func() time.Time
 	ocrExtractor OCRExtractor
 
+	texts     bool // see ReadTexts
+	queueText func(ctx context.Context, companyID, jobID int64, attempt int) error
+
 	checker        *signin.Checker // set by Control
 	rolesInCompany bool
 
@@ -48,9 +51,8 @@ func (s *Service) WithNow(now func() time.Time) {
 	}
 }
 
-// WithOCRExtractor replaces the default text extractor with a provider such
-// as a Tesseract or cloud OCR adapter. The worker remains responsible for
-// invoking it asynchronously.
+// WithOCRExtractor replaces the default text extractor, which reads nothing but
+// text, with an engine for the worker (package recognition).
 func (s *Service) WithOCRExtractor(extractor OCRExtractor) {
 	if extractor != nil {
 		s.ocrExtractor = extractor
@@ -139,8 +141,13 @@ func (s *Service) Get(ctx context.Context, companyID, id int64) (Document, error
 }
 
 // List returns documents filtered by company/category/classification/owner/status.
-func (s *Service) List(ctx context.Context, filter ListFilter) ([]Document, error) {
-	return s.repo.ListDocuments(ctx, filter, s.everything(filter.Viewer), s.rolesInCompany)
+func (s *Service) List(ctx context.Context, filter ListFilter) (found []Document, err error) {
+	filter.InText = s.texts
+	err = s.searching(ctx, strings.TrimSpace(filter.Search), func(repo *Repository) (err error) {
+		found, err = repo.ListDocuments(ctx, filter, s.everything(filter.Viewer), s.rolesInCompany)
+		return err
+	})
+	return found, err
 }
 
 // Update updates a document's metadata.
@@ -159,33 +166,6 @@ func (s *Service) Delete(ctx context.Context, companyID, id, actorID int64) erro
 // =============================================================================
 // Advanced Features (OCR, Collaboration, Search)
 // =============================================================================
-
-// InitiateOCRJob queues a document version for Optical Character Recognition (OCR) text extraction.
-func (s *Service) InitiateOCRJob(ctx context.Context, companyID, versionID, blobID int64) (int64, error) {
-	if companyID <= 0 || versionID <= 0 || blobID <= 0 {
-		return 0, errors.New("documents: company, version, and blob ids are required")
-	}
-	version, err := s.repo.GetDocumentVersion(ctx, companyID, versionID)
-	if err != nil {
-		return 0, err
-	}
-	if version.BlobID == nil || *version.BlobID != blobID {
-		return 0, errors.New("documents: OCR blob does not belong to document version")
-	}
-	job := DocumentOCRJob{
-		CompanyID:         companyID,
-		DocumentVersionID: versionID,
-		BlobID:            blobID,
-		Status:            "PENDING",
-	}
-
-	jobID, err := s.repo.CreateOCRJob(ctx, job)
-	if err != nil {
-		return 0, fmt.Errorf("documents: failed to create OCR job: %w", err)
-	}
-
-	return jobID, nil
-}
 
 // StartCollaborationSession creates a real-time editing session token for a document.
 func (s *Service) StartCollaborationSession(ctx context.Context, companyID, versionID, hostUserID int64) (string, error) {
@@ -218,23 +198,6 @@ func (s *Service) StartCollaborationSession(ctx context.Context, companyID, vers
 	return token, nil
 }
 
-// UpdateSearchIndex indexes a document's metadata and OCR content for full-text search.
-func (s *Service) UpdateSearchIndex(ctx context.Context, docID, docVersionID int64, title, content, keywords string) error {
-	_, err := s.repo.IndexDocumentSearch(ctx, docID, docVersionID, title, content, keywords)
-	if err != nil {
-		return fmt.Errorf("documents: failed to index search content: %w", err)
-	}
-	return nil
-}
-
-// SearchDocumentsFullText searches the text of the documents that the viewer may read.
-func (s *Service) SearchDocumentsFullText(ctx context.Context, viewer Viewer, query string, limit int) ([]Document, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	return s.repo.SearchDocumentsFullText(ctx, viewer, s.everything(viewer), s.rolesInCompany, query, int32(limit))
-}
-
 // CreateVersion creates a new version of a document.
 func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (DocumentVersion, error) {
 	if err := req.Validate(); err != nil {
@@ -259,6 +222,7 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 	}
 
 	var version DocumentVersion
+	var reading int64 // the job that reads the text of the file
 	err = s.repo.InTx(ctx, func(tx *Repository) error {
 		// Two uploads at once get two numbers.
 		var status Status
@@ -281,11 +245,19 @@ func (s *Service) CreateVersion(ctx context.Context, req CreateVersionRequest) (
 		if version, err = tx.InsertDocumentVersion(ctx, req); err != nil {
 			return err
 		}
+		if s.ReadsTexts() && version.BlobID != nil {
+			if reading, err = tx.queries.CreateDocumentOCRJob(ctx, sqlc.CreateDocumentOCRJobParams{CompanyID: req.CompanyID, VersionID: version.ID, ActorID: req.ActorID}); err != nil {
+				return err
+			}
+		}
 		if status == StatusPublished {
 			return nil // the published version stays in force
 		}
 		return tx.SetCurrentVersion(ctx, req.CompanyID, req.DocumentID, version.ID)
 	})
+	if err == nil && reading != 0 {
+		_ = s.queueJob(ctx, req.CompanyID, reading, 0) // or it is resumed later; the upload has succeeded
+	}
 	return version, err
 }
 

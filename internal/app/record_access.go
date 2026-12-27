@@ -114,6 +114,8 @@ var pathRecords = map[string]string{
 	"/finance/ap/received/clearings/{id}":                   ownedBy("grir_clearings"),
 	"/finance/bankfeeds/accounts/{id}":                      ownedThrough("bank_connection_accounts", "connection_id", "bank_connections"),
 	"/finance/bankfeeds/connections/{id}":                   ownedBy("bank_connections"),
+	"/finance/forecasting/adjustments/{id}":                 ownedBy("forecast_adjustments"),
+	"/finance/forecasting/scenarios/{id}":                   ownedBy("forecast_scenarios"),
 	"/finance/ap/payment-reversals/{id}":                    ownedBy("ap_payments"),
 	"/finance/ar/payment-reversals/{id}":                    ownedBy("ar_payments"),
 	"/finance/ar/credit-notes/from-return/{returnID}":       ownedBy("return_delivery_orders"),
@@ -194,6 +196,7 @@ var pathRecords = map[string]string{
 	"/procurement/rfq-awards/{id}":                          ownedBy("rfq_awards"),
 	"/procurement/rfq-bids/{id}":                            ownedBy("rfq_bids"),
 	"/procurement/rfqs/{id}":                                ownedBy("rfqs"),
+	"/procurement/rfqs/{id}/suppliers/{supplierID}":         ownedBy("suppliers"),
 	"/procurement/scorecards/{id}":                          ownedBy("supplier_scorecards"),
 	"/procurement/variances/{id}":                           ownedBy("po_contract_variances"),
 	"/projects/timesheets/{id}":                             ownedBy("timesheets"),
@@ -240,6 +243,7 @@ var pathRecords = map[string]string{
 // each with the reason.
 var otherPaths = map[string]string{
 	"/accounting/journals/{id}":                         "an entry carries its company on its lines and accounts; journals.Service checks them",
+	"/access/templates/{key}":                           "a word: templates are part of the program",
 	"/approvals/{id}":                                   "belongs to its approver, who may decide for several companies from one list; approvals checks the assignment",
 	"/api/notifications/{id}":                           "belongs to its recipient",
 	"/api/v1/keys/{id}":                                 "the API key names the company",
@@ -393,6 +397,10 @@ var recordForms = []recordForm{
 		"gl_account_id":     ownedBy("accounts"),
 		"to_account_id":     ownedBy("bank_accounts"),
 	}},
+	{"/finance/forecasting", []string{"finance/forecasting"}, map[string]string{
+		"from_scenario_id": ownedBy("forecast_scenarios"),
+		"scenario_id":      ownedBy("forecast_scenarios"),
+	}},
 	{"/finance/treasury", []string{"finance/treasury"}, map[string]string{
 		"ap_invoice_id":          ownerOfAPInvoice,
 		"bank_account_id":        ownedBy("treasury_supplier_bank_accounts"),
@@ -494,7 +502,7 @@ var recordForms = []recordForm{
 		"ticket_id":      ownedBy("pos_tickets"),
 		"warehouse_id":   ownerOfWarehouse,
 	}},
-	{"/procurement", []string{"procurement"}, map[string]string{
+	{"/procurement", []string{"procurement", "procurement/sourcing"}, map[string]string{
 		"bid_line_id":           ownerOfBidLine,
 		"contract_id":           ownedBy("supplier_contracts"),
 		"expected_warehouse_id": ownerOfWarehouse,
@@ -558,18 +566,19 @@ var recordForms = []recordForm{
 // otherFields holds the ids that recordAccess leaves alone, by module and
 // name, or by name for all modules, each with the reason.
 var otherFields = map[string]string{
-	"qms/http product":    "a code or a name, looked up among the products of the company",
-	"company_id":          "the workspace; whoever reads it checks the user's assignment",
-	"id":                  "the record that the body describes, new ones have none",
-	"actor_id":            "a user",
-	"owner_id":            "a user",
-	"user_id":             "a user",
-	"role_id":             "a role",
-	"tax_id":              "a tax rate, which companies share, or a taxpayer number",
-	"withholding_type_id": "a kind of tax, which companies share",
-	"gl_account":          "an account number; the freight posting that would read it is not wired up",
-	"base_period_id":      "the calendar, which companies share: a period exists once by its dates",
-	"compare_period_id":   "see base_period_id",
+	"qms/http product":             "a code or a name, looked up among the products of the company",
+	"procurement/sourcing product": "as that of qms",
+	"company_id":                   "the workspace; whoever reads it checks the user's assignment",
+	"id":                           "the record that the body describes, new ones have none",
+	"actor_id":                     "a user",
+	"owner_id":                     "a user",
+	"user_id":                      "a user",
+	"role_id":                      "a role",
+	"tax_id":                       "a tax rate, which companies share, or a taxpayer number",
+	"withholding_type_id":          "a kind of tax, which companies share",
+	"gl_account":                   "an account number; the freight posting that would read it is not wired up",
+	"base_period_id":               "the calendar, which companies share: a period exists once by its dates",
+	"compare_period_id":            "see base_period_id",
 
 	"tax unit_id":                               "units, which companies share; tax asks for the right to change what they share",
 	"accounting/journals period_id":             "see base_period_id",

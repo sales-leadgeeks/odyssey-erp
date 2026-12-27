@@ -12,6 +12,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addTextOfVersion = `-- name: AddTextOfVersion :exec
+INSERT INTO doc_search_indices (document_id, document_version_id, title, content, page)
+SELECT d.id, v.id, d.title, $1, $2 FROM document_versions v JOIN documents d ON d.id = v.document_id WHERE v.id = $3 AND v.company_id = $4
+`
+
+type AddTextOfVersionParams struct {
+	Content   string `json:"content"`
+	Page      int32  `json:"page"`
+	VersionID int64  `json:"version_id"`
+	CompanyID int64  `json:"company_id"`
+}
+
+func (q *Queries) AddTextOfVersion(ctx context.Context, arg AddTextOfVersionParams) error {
+	_, err := q.db.Exec(ctx, addTextOfVersion,
+		arg.Content,
+		arg.Page,
+		arg.VersionID,
+		arg.CompanyID,
+	)
+	return err
+}
+
 const areAllReviewStepsApproved = `-- name: AreAllReviewStepsApproved :one
 SELECT NOT EXISTS (
     SELECT 1
@@ -170,27 +192,20 @@ func (q *Queries) CreateCollaborationSession(ctx context.Context, arg CreateColl
 }
 
 const createDocumentOCRJob = `-- name: CreateDocumentOCRJob :one
-INSERT INTO doc_ocr_jobs (
-    company_id, document_version_id, blob_id, status, created_at
-) VALUES (
-    $1, $2, $3, $4, NOW()
-) RETURNING id
+INSERT INTO doc_ocr_jobs (company_id, document_version_id, blob_id, status, requested_by)
+SELECT v.company_id, v.id, v.blob_id, 'PENDING', $1::bigint FROM document_versions v WHERE v.id = $2 AND v.company_id = $3 AND v.blob_id IS NOT NULL AND v.disposed_at IS NULL
+ON CONFLICT (document_version_id) WHERE status IN ('PENDING', 'PROCESSING') DO NOTHING RETURNING id
 `
 
 type CreateDocumentOCRJobParams struct {
-	CompanyID         int64  `json:"company_id"`
-	DocumentVersionID int64  `json:"document_version_id"`
-	BlobID            int64  `json:"blob_id"`
-	Status            string `json:"status"`
+	ActorID   int64 `json:"actor_id"`
+	VersionID int64 `json:"version_id"`
+	CompanyID int64 `json:"company_id"`
 }
 
+// No row when the version has no file any more, or a reading that is not finished.
 func (q *Queries) CreateDocumentOCRJob(ctx context.Context, arg CreateDocumentOCRJobParams) (int64, error) {
-	row := q.db.QueryRow(ctx, createDocumentOCRJob,
-		arg.CompanyID,
-		arg.DocumentVersionID,
-		arg.BlobID,
-		arg.Status,
-	)
+	row := q.db.QueryRow(ctx, createDocumentOCRJob, arg.ActorID, arg.VersionID, arg.CompanyID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -245,6 +260,129 @@ type DeleteStorageBlobParams struct {
 func (q *Queries) DeleteStorageBlob(ctx context.Context, arg DeleteStorageBlobParams) error {
 	_, err := q.db.Exec(ctx, deleteStorageBlob, arg.ID, arg.CompanyID)
 	return err
+}
+
+const documentOCRJobWaits = `-- name: DocumentOCRJobWaits :exec
+UPDATE doc_ocr_jobs SET status = 'PENDING', error_message = $1::text WHERE id = $2 AND company_id = $3 AND status = 'PROCESSING'
+`
+
+type DocumentOCRJobWaitsParams struct {
+	ErrorMessage string `json:"error_message"`
+	ID           int64  `json:"id"`
+	CompanyID    int64  `json:"company_id"`
+}
+
+func (q *Queries) DocumentOCRJobWaits(ctx context.Context, arg DocumentOCRJobWaitsParams) error {
+	_, err := q.db.Exec(ctx, documentOCRJobWaits, arg.ErrorMessage, arg.ID, arg.CompanyID)
+	return err
+}
+
+const dropTextOfVersion = `-- name: DropTextOfVersion :exec
+DELETE FROM doc_search_indices WHERE document_version_id = $1
+`
+
+func (q *Queries) DropTextOfVersion(ctx context.Context, documentVersionID int64) error {
+	_, err := q.db.Exec(ctx, dropTextOfVersion, documentVersionID)
+	return err
+}
+
+const findInDocuments = `-- name: FindInDocuments :many
+SELECT w.document_id, w.version_id, w.version_number, w.page, w.content, CASE
+        WHEN TO_TSVECTOR('indonesian', w.content) @@ WEBSEARCH_TO_TSQUERY('indonesian', $1::text) THEN TS_HEADLINE('indonesian', w.content, WEBSEARCH_TO_TSQUERY('indonesian', $1::text), $2::text)
+        ELSE TS_HEADLINE('english', w.content, WEBSEARCH_TO_TSQUERY('english', $1::text), $2::text) END::text AS marked
+FROM (
+    SELECT DISTINCT ON (d.id) d.id AS document_id, v.id AS version_id, v.version_number, i.page, LEFT(i.content, 50000) AS content
+    FROM documents d JOIN document_versions v ON v.document_id = d.id AND v.disposed_at IS NULL JOIN doc_search_indices i ON i.document_version_id = v.id
+    WHERE d.company_id = $3 AND d.id = ANY($4::bigint[]) AND i.words @@ (WEBSEARCH_TO_TSQUERY('indonesian', $1::text) || WEBSEARCH_TO_TSQUERY('english', $1::text))
+    ORDER BY d.id, (v.id = d.current_version_id) DESC NULLS LAST, v.version_number DESC, TS_RANK(i.words, WEBSEARCH_TO_TSQUERY('indonesian', $1::text) || WEBSEARCH_TO_TSQUERY('english', $1::text) || 'zzzz'::tsquery) DESC, i.page
+) w
+`
+
+type FindInDocumentsParams struct {
+	Search    string  `json:"search"`
+	Marks     string  `json:"marks"`
+	CompanyID int64   `json:"company_id"`
+	Documents []int64 `json:"documents"`
+}
+
+type FindInDocumentsRow struct {
+	DocumentID    int64  `json:"document_id"`
+	VersionID     int64  `json:"version_id"`
+	VersionNumber int32  `json:"version_number"`
+	Page          int32  `json:"page"`
+	Content       string `json:"content"`
+	Marked        string `json:"marked"`
+}
+
+// Where the words of a search stand in some documents of a company: for each document in the version that is current if it
+// has them, otherwise in the newest, and there on the page that fits best. As in TextOfVersion all words are marked, which
+// takes as long as the text is. To let the database choose an excerpt takes longer with every word of the search, and
+// seconds for a single page that repeats them. No page of a book has more than those 50,000 letters.
+// The word that nobody searches for keeps an OR at the top for TS_RANK, which then takes one word after the other. Under
+// an AND, which is left when one language has nothing but stop words, it compares every place of every word with all others.
+func (q *Queries) FindInDocuments(ctx context.Context, arg FindInDocumentsParams) ([]FindInDocumentsRow, error) {
+	rows, err := q.db.Query(ctx, findInDocuments,
+		arg.Search,
+		arg.Marks,
+		arg.CompanyID,
+		arg.Documents,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FindInDocumentsRow
+	for rows.Next() {
+		var i FindInDocumentsRow
+		if err := rows.Scan(
+			&i.DocumentID,
+			&i.VersionID,
+			&i.VersionNumber,
+			&i.Page,
+			&i.Content,
+			&i.Marked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const finishDocumentOCRJob = `-- name: FinishDocumentOCRJob :execrows
+UPDATE doc_ocr_jobs SET status = $1, problem = $2, error_message = NULLIF($3::text, ''), recognized = $4, left_out = $5, completed_at = NOW()
+WHERE id = $6 AND company_id = $7 AND status = 'PROCESSING' AND attempts = $8
+`
+
+type FinishDocumentOCRJobParams struct {
+	Status       string `json:"status"`
+	Problem      string `json:"problem"`
+	ErrorMessage string `json:"error_message"`
+	Recognized   bool   `json:"recognized"`
+	LeftOut      int32  `json:"left_out"`
+	ID           int64  `json:"id"`
+	CompanyID    int64  `json:"company_id"`
+	Attempts     int32  `json:"attempts"`
+}
+
+func (q *Queries) FinishDocumentOCRJob(ctx context.Context, arg FinishDocumentOCRJobParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishDocumentOCRJob,
+		arg.Status,
+		arg.Problem,
+		arg.ErrorMessage,
+		arg.Recognized,
+		arg.LeftOut,
+		arg.ID,
+		arg.CompanyID,
+		arg.Attempts,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getCollaborationSession = `-- name: GetCollaborationSession :one
@@ -437,7 +575,7 @@ func (q *Queries) GetDocumentClassification(ctx context.Context, arg GetDocument
 }
 
 const getDocumentOCRJob = `-- name: GetDocumentOCRJob :one
-SELECT id, company_id, document_version_id, blob_id, status, extracted_text, error_message, created_at, completed_at FROM doc_ocr_jobs WHERE id = $1 AND company_id = $2
+SELECT id, company_id, document_version_id, blob_id, status, extracted_text, error_message, created_at, completed_at, requested_by, attempts, started_at, problem, recognized, left_out FROM doc_ocr_jobs WHERE id = $1 AND company_id = $2
 `
 
 type GetDocumentOCRJobParams struct {
@@ -458,6 +596,12 @@ func (q *Queries) GetDocumentOCRJob(ctx context.Context, arg GetDocumentOCRJobPa
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.RequestedBy,
+		&i.Attempts,
+		&i.StartedAt,
+		&i.Problem,
+		&i.Recognized,
+		&i.LeftOut,
 	)
 	return i, err
 }
@@ -723,37 +867,6 @@ func (q *Queries) GetStorageBlob(ctx context.Context, arg GetStorageBlobParams) 
 		&i.CreatedBy,
 	)
 	return i, err
-}
-
-const indexDocumentSearch = `-- name: IndexDocumentSearch :one
-INSERT INTO doc_search_indices (
-    document_id, document_version_id, title, content, keywords, indexed_at
-) VALUES (
-    $1, $2, $3, $4, $5, NOW()
-) ON CONFLICT (document_version_id) DO UPDATE SET document_id = EXCLUDED.document_id, title = EXCLUDED.title, content = EXCLUDED.content, keywords = EXCLUDED.keywords, indexed_at = NOW()
-RETURNING id
-`
-
-type IndexDocumentSearchParams struct {
-	DocumentID        int64       `json:"document_id"`
-	DocumentVersionID int64       `json:"document_version_id"`
-	Title             string      `json:"title"`
-	Content           string      `json:"content"`
-	Keywords          pgtype.Text `json:"keywords"`
-}
-
-// A version that is read again replaces what was known of it.
-func (q *Queries) IndexDocumentSearch(ctx context.Context, arg IndexDocumentSearchParams) (int64, error) {
-	row := q.db.QueryRow(ctx, indexDocumentSearch,
-		arg.DocumentID,
-		arg.DocumentVersionID,
-		arg.Title,
-		arg.Content,
-		arg.Keywords,
-	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
 }
 
 const insertDocument = `-- name: InsertDocument :one
@@ -1484,10 +1597,12 @@ WHERE d.company_id = $1
   AND ($5::text = '' OR d.status = $5)
   AND ($6::text = '' OR d.title ILIKE '%' || $6 || '%'
        OR d.description ILIKE '%' || $6 || '%'
-       OR d.document_number ILIKE '%' || $6 || '%')
-  AND ($7::boolean OR d.id NOT IN (SELECT documents_hidden($1::bigint, $8::bigint, $9::boolean)))
+       OR d.document_number ILIKE '%' || $6 || '%'
+       OR $7::boolean AND d.id IN (SELECT v.document_id FROM doc_search_indices i JOIN document_versions v ON v.id = i.document_version_id AND v.company_id = $1 AND v.disposed_at IS NULL
+            WHERE i.words @@ (WEBSEARCH_TO_TSQUERY('indonesian', $6::text) || WEBSEARCH_TO_TSQUERY('english', $6::text))))
+  AND ($8::boolean OR d.id NOT IN (SELECT documents_hidden($1::bigint, $9::bigint, $10::boolean)))
 ORDER BY d.updated_at DESC, d.id DESC
-LIMIT $11 OFFSET $10
+LIMIT $12 OFFSET $11
 `
 
 type ListDocumentsParams struct {
@@ -1497,6 +1612,7 @@ type ListDocumentsParams struct {
 	OwnerID          pgtype.Int8 `json:"owner_id"`
 	Status           string      `json:"status"`
 	Search           string      `json:"search"`
+	InText           bool        `json:"in_text"`
 	Every            bool        `json:"every"`
 	ViewerID         int64       `json:"viewer_id"`
 	RolesInCompany   bool        `json:"roles_in_company"`
@@ -1538,6 +1654,7 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 		arg.OwnerID,
 		arg.Status,
 		arg.Search,
+		arg.InText,
 		arg.Every,
 		arg.ViewerID,
 		arg.RolesInCompany,
@@ -1611,6 +1728,108 @@ func (q *Queries) LockDocumentVersionStatus(ctx context.Context, arg LockDocumen
 	return i, err
 }
 
+const lostDocumentOCRJobs = `-- name: LostDocumentOCRJobs :many
+SELECT id, company_id, attempts FROM doc_ocr_jobs WHERE status IN ('PENDING', 'PROCESSING') AND COALESCE(started_at, created_at) < NOW() - MAKE_INTERVAL(mins => $1::int) ORDER BY id LIMIT 1000
+`
+
+type LostDocumentOCRJobsRow struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+	Attempts  int32 `json:"attempts"`
+}
+
+// Of all companies, for the worker: readings that nobody has touched for some time.
+func (q *Queries) LostDocumentOCRJobs(ctx context.Context, minutes int32) ([]LostDocumentOCRJobsRow, error) {
+	rows, err := q.db.Query(ctx, lostDocumentOCRJobs, minutes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LostDocumentOCRJobsRow
+	for rows.Next() {
+		var i LostDocumentOCRJobsRow
+		if err := rows.Scan(&i.ID, &i.CompanyID, &i.Attempts); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const openDocumentOCRJob = `-- name: OpenDocumentOCRJob :one
+SELECT id, attempts FROM doc_ocr_jobs WHERE document_version_id = $1 AND company_id = $2 AND status IN ('PENDING', 'PROCESSING')
+`
+
+type OpenDocumentOCRJobParams struct {
+	VersionID int64 `json:"version_id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+type OpenDocumentOCRJobRow struct {
+	ID       int64 `json:"id"`
+	Attempts int32 `json:"attempts"`
+}
+
+func (q *Queries) OpenDocumentOCRJob(ctx context.Context, arg OpenDocumentOCRJobParams) (OpenDocumentOCRJobRow, error) {
+	row := q.db.QueryRow(ctx, openDocumentOCRJob, arg.VersionID, arg.CompanyID)
+	var i OpenDocumentOCRJobRow
+	err := row.Scan(&i.ID, &i.Attempts)
+	return i, err
+}
+
+const readingsOfDocument = `-- name: ReadingsOfDocument :many
+SELECT DISTINCT ON (j.document_version_id) j.document_version_id AS version_id, j.status, j.problem, j.recognized, j.left_out, COALESCE(j.completed_at, j.started_at, j.created_at)::timestamptz AS since,
+    (SELECT COUNT(*) FROM doc_search_indices i WHERE i.document_version_id = j.document_version_id) AS pages
+FROM doc_ocr_jobs j JOIN document_versions v ON v.id = j.document_version_id WHERE v.document_id = $1 AND v.company_id = $2 ORDER BY j.document_version_id, j.id DESC
+`
+
+type ReadingsOfDocumentParams struct {
+	DocumentID int64 `json:"document_id"`
+	CompanyID  int64 `json:"company_id"`
+}
+
+type ReadingsOfDocumentRow struct {
+	VersionID  int64              `json:"version_id"`
+	Status     string             `json:"status"`
+	Problem    string             `json:"problem"`
+	Recognized bool               `json:"recognized"`
+	LeftOut    int32              `json:"left_out"`
+	Since      pgtype.Timestamptz `json:"since"`
+	Pages      int64              `json:"pages"`
+}
+
+// The last reading of each version, and how many pages of its text there are.
+func (q *Queries) ReadingsOfDocument(ctx context.Context, arg ReadingsOfDocumentParams) ([]ReadingsOfDocumentRow, error) {
+	rows, err := q.db.Query(ctx, readingsOfDocument, arg.DocumentID, arg.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadingsOfDocumentRow
+	for rows.Next() {
+		var i ReadingsOfDocumentRow
+		if err := rows.Scan(
+			&i.VersionID,
+			&i.Status,
+			&i.Problem,
+			&i.Recognized,
+			&i.LeftOut,
+			&i.Since,
+			&i.Pages,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const replaceDocumentACL = `-- name: ReplaceDocumentACL :many
 
 DELETE FROM document_acls a
@@ -1675,102 +1894,6 @@ func (q *Queries) ReplaceDocumentACL(ctx context.Context, arg ReplaceDocumentACL
 	return items, nil
 }
 
-const searchDocumentsFullText = `-- name: SearchDocumentsFullText :many
-SELECT d.id, d.company_id, d.category_id, d.classification_id, d.numbering_rule_id, d.document_number, d.title, d.description, d.owner_id, d.status, d.effective_from, d.effective_to, d.current_version_id, d.migration_source, d.migration_source_id, d.created_at, d.created_by, d.updated_at, d.updated_by, v.version_number
-FROM doc_search_indices i
-JOIN documents d ON i.document_id = d.id
-JOIN document_versions v ON i.document_version_id = v.id
-WHERE d.company_id = $1
-AND ($2::boolean OR d.id NOT IN (SELECT documents_hidden($1::bigint, $3::bigint, $4::boolean)))
-AND to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, ''))
-    @@ plainto_tsquery('english', $5)
-ORDER BY ts_rank(
-    to_tsvector('english', coalesce(i.title, '') || ' ' || coalesce(i.content, '') || ' ' || coalesce(i.keywords, '')),
-    plainto_tsquery('english', $5)
-) DESC
-LIMIT $6
-`
-
-type SearchDocumentsFullTextParams struct {
-	CompanyID      int64  `json:"company_id"`
-	Every          bool   `json:"every"`
-	ViewerID       int64  `json:"viewer_id"`
-	RolesInCompany bool   `json:"roles_in_company"`
-	Query          string `json:"query"`
-	RowLimit       int32  `json:"row_limit"`
-}
-
-type SearchDocumentsFullTextRow struct {
-	ID                int64              `json:"id"`
-	CompanyID         int64              `json:"company_id"`
-	CategoryID        pgtype.Int8        `json:"category_id"`
-	ClassificationID  int64              `json:"classification_id"`
-	NumberingRuleID   pgtype.Int8        `json:"numbering_rule_id"`
-	DocumentNumber    string             `json:"document_number"`
-	Title             string             `json:"title"`
-	Description       pgtype.Text        `json:"description"`
-	OwnerID           int64              `json:"owner_id"`
-	Status            string             `json:"status"`
-	EffectiveFrom     pgtype.Timestamptz `json:"effective_from"`
-	EffectiveTo       pgtype.Timestamptz `json:"effective_to"`
-	CurrentVersionID  pgtype.Int8        `json:"current_version_id"`
-	MigrationSource   pgtype.Text        `json:"migration_source"`
-	MigrationSourceID pgtype.Text        `json:"migration_source_id"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	CreatedBy         int64              `json:"created_by"`
-	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
-	UpdatedBy         int64              `json:"updated_by"`
-	VersionNumber     int32              `json:"version_number"`
-}
-
-func (q *Queries) SearchDocumentsFullText(ctx context.Context, arg SearchDocumentsFullTextParams) ([]SearchDocumentsFullTextRow, error) {
-	rows, err := q.db.Query(ctx, searchDocumentsFullText,
-		arg.CompanyID,
-		arg.Every,
-		arg.ViewerID,
-		arg.RolesInCompany,
-		arg.Query,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SearchDocumentsFullTextRow
-	for rows.Next() {
-		var i SearchDocumentsFullTextRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.CompanyID,
-			&i.CategoryID,
-			&i.ClassificationID,
-			&i.NumberingRuleID,
-			&i.DocumentNumber,
-			&i.Title,
-			&i.Description,
-			&i.OwnerID,
-			&i.Status,
-			&i.EffectiveFrom,
-			&i.EffectiveTo,
-			&i.CurrentVersionID,
-			&i.MigrationSource,
-			&i.MigrationSourceID,
-			&i.CreatedAt,
-			&i.CreatedBy,
-			&i.UpdatedAt,
-			&i.UpdatedBy,
-			&i.VersionNumber,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const setCurrentDocumentVersion = `-- name: SetCurrentDocumentVersion :execrows
 UPDATE documents
 SET current_version_id = $2, updated_at = NOW()
@@ -1789,6 +1912,39 @@ func (q *Queries) SetCurrentDocumentVersion(ctx context.Context, arg SetCurrentD
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const startDocumentOCRJob = `-- name: StartDocumentOCRJob :one
+UPDATE doc_ocr_jobs SET status = 'PROCESSING', attempts = attempts + 1, started_at = NOW(), error_message = CASE WHEN status = 'PENDING' THEN error_message END WHERE id = $1 AND company_id = $2 AND status IN ('PENDING', 'PROCESSING') RETURNING id, company_id, document_version_id, blob_id, status, extracted_text, error_message, created_at, completed_at, requested_by, attempts, started_at, problem, recognized, left_out
+`
+
+type StartDocumentOCRJobParams struct {
+	ID        int64 `json:"id"`
+	CompanyID int64 `json:"company_id"`
+}
+
+// No row when it is finished. The message is that of the attempt before, if it has said why it ended, and otherwise empty.
+func (q *Queries) StartDocumentOCRJob(ctx context.Context, arg StartDocumentOCRJobParams) (DocOcrJob, error) {
+	row := q.db.QueryRow(ctx, startDocumentOCRJob, arg.ID, arg.CompanyID)
+	var i DocOcrJob
+	err := row.Scan(
+		&i.ID,
+		&i.CompanyID,
+		&i.DocumentVersionID,
+		&i.BlobID,
+		&i.Status,
+		&i.ExtractedText,
+		&i.ErrorMessage,
+		&i.CreatedAt,
+		&i.CompletedAt,
+		&i.RequestedBy,
+		&i.Attempts,
+		&i.StartedAt,
+		&i.Problem,
+		&i.Recognized,
+		&i.LeftOut,
+	)
+	return i, err
 }
 
 const takeDocumentSequence = `-- name: TakeDocumentSequence :one
@@ -1829,6 +1985,57 @@ func (q *Queries) TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequ
 	return i, err
 }
 
+const textOfVersion = `-- name: TextOfVersion :many
+SELECT i.page, i.content, CASE
+        WHEN $1::text = '' THEN ''
+        WHEN TO_TSVECTOR('indonesian', i.content) @@ WEBSEARCH_TO_TSQUERY('indonesian', $1::text) THEN TS_HEADLINE('indonesian', i.content, WEBSEARCH_TO_TSQUERY('indonesian', $1::text), $2::text)
+        ELSE TS_HEADLINE('english', i.content, WEBSEARCH_TO_TSQUERY('english', $1::text), $2::text) END::text AS marked
+FROM doc_search_indices i JOIN document_versions v ON v.id = i.document_version_id WHERE v.id = $3 AND v.company_id = $4 AND i.page >= $5 ORDER BY i.page LIMIT $6
+`
+
+type TextOfVersionParams struct {
+	Search    string `json:"search"`
+	Marks     string `json:"marks"`
+	VersionID int64  `json:"version_id"`
+	CompanyID int64  `json:"company_id"`
+	FirstPage int32  `json:"first_page"`
+	RowLimit  int32  `json:"row_limit"`
+}
+
+type TextOfVersionRow struct {
+	Page    int32  `json:"page"`
+	Content string `json:"content"`
+	Marked  string `json:"marked"`
+}
+
+// Pages of a text. marked has the words of a search between marks, but lacks what looks like a tag.
+func (q *Queries) TextOfVersion(ctx context.Context, arg TextOfVersionParams) ([]TextOfVersionRow, error) {
+	rows, err := q.db.Query(ctx, textOfVersion,
+		arg.Search,
+		arg.Marks,
+		arg.VersionID,
+		arg.CompanyID,
+		arg.FirstPage,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TextOfVersionRow
+	for rows.Next() {
+		var i TextOfVersionRow
+		if err := rows.Scan(&i.Page, &i.Content, &i.Marked); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateDocument = `-- name: UpdateDocument :exec
 UPDATE documents
 SET title = $2, description = $3, category_id = $4, classification_id = $5,
@@ -1859,36 +2066,6 @@ func (q *Queries) UpdateDocument(ctx context.Context, arg UpdateDocumentParams) 
 		arg.CompanyID,
 	)
 	return err
-}
-
-const updateDocumentOCRJob = `-- name: UpdateDocumentOCRJob :execrows
-UPDATE doc_ocr_jobs 
-SET status = $2, extracted_text = $3, error_message = $4, completed_at = $5
-WHERE id = $1 AND company_id = $6
-`
-
-type UpdateDocumentOCRJobParams struct {
-	ID            int64              `json:"id"`
-	Status        string             `json:"status"`
-	ExtractedText pgtype.Text        `json:"extracted_text"`
-	ErrorMessage  pgtype.Text        `json:"error_message"`
-	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
-	CompanyID     int64              `json:"company_id"`
-}
-
-func (q *Queries) UpdateDocumentOCRJob(ctx context.Context, arg UpdateDocumentOCRJobParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateDocumentOCRJob,
-		arg.ID,
-		arg.Status,
-		arg.ExtractedText,
-		arg.ErrorMessage,
-		arg.CompletedAt,
-		arg.CompanyID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const updateDocumentVersionStatus = `-- name: UpdateDocumentVersionStatus :exec

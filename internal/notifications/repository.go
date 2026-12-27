@@ -38,8 +38,16 @@ func (r *Repository) Create(ctx context.Context, n Notification) (Notification, 
 }
 
 func (r *Repository) ListRecent(ctx context.Context, recipientID int64, limit int) ([]Notification, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, recipient_id, COALESCE(dedupe_key, ''), type, title, body, url, read_at, created_at, updated_at
-		FROM notifications WHERE recipient_id=$1 ORDER BY created_at DESC LIMIT $2`, recipientID, limit)
+	return r.List(ctx, recipientID, "", 0, limit)
+}
+
+// List returns the notices of somebody, the newest first: all of them, or those that are UNREAD or READ, and with an id
+// those that are older than that one.
+func (r *Repository) List(ctx context.Context, recipientID int64, state string, before int64, limit int) ([]Notification, error) {
+	rows, err := r.db.Query(ctx, `SELECT n.id, n.recipient_id, COALESCE(n.dedupe_key, ''), n.type, n.title, n.body, n.url, n.read_at, n.created_at, n.updated_at
+		FROM notifications n WHERE n.recipient_id=$1 AND ($3='' OR (n.read_at IS NULL)=($3='UNREAD'))
+			AND ($4::bigint=0 OR (n.created_at,n.id)<(SELECT b.created_at,b.id FROM notifications b WHERE b.id=$4 AND b.recipient_id=$1))
+		ORDER BY n.created_at DESC,n.id DESC LIMIT $2`, recipientID, limit, state, before)
 	if err != nil {
 		return nil, err
 	}
@@ -56,21 +64,7 @@ func (r *Repository) ListRecent(ctx context.Context, recipientID int64, limit in
 }
 
 func (r *Repository) ListUnread(ctx context.Context, recipientID int64, limit int) ([]Notification, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, recipient_id, COALESCE(dedupe_key, ''), type, title, body, url, read_at, created_at, updated_at
-		FROM notifications WHERE recipient_id=$1 AND read_at IS NULL ORDER BY created_at DESC LIMIT $2`, recipientID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := make([]Notification, 0)
-	for rows.Next() {
-		var n Notification
-		if err := rows.Scan(&n.ID, &n.RecipientID, &n.DedupeKey, &n.Type, &n.Title, &n.Body, &n.URL, &n.ReadAt, &n.CreatedAt, &n.UpdatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, n)
-	}
-	return items, rows.Err()
+	return r.List(ctx, recipientID, "UNREAD", 0, limit)
 }
 
 func (r *Repository) UnreadCount(ctx context.Context, recipientID int64) (int64, error) {
@@ -119,6 +113,22 @@ func (r *Repository) UserPhone(ctx context.Context, recipientID int64) (string, 
 	return *phone, nil
 }
 
+// PeopleWith lists the active users who hold a permission in a company now.
+func PeopleWith(ctx context.Context, db DB, companyID int64, permission string) ([]int64, error) {
+	rows, err := db.Query(ctx, `SELECT DISTINCT u.id FROM rbac_user_role_assignments a JOIN role_permissions rp ON rp.role_id=a.role_id JOIN permissions p ON p.id=rp.permission_id AND p.name=$2
+		JOIN users u ON u.id=a.user_id AND u.is_active WHERE a.company_id=$1 AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW()) ORDER BY u.id`, companyID, permission)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+// CompanyToSay is the name of a company for somebody who works in others as well, and empty for anybody else.
+func (r *Repository) CompanyToSay(ctx context.Context, recipientID, companyID int64) (name string, err error) {
+	err = r.db.QueryRow(ctx, `SELECT COALESCE((SELECT c.name FROM companies c WHERE c.id=$2 AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id=$1 AND a.company_id<>$2 AND a.valid_from<=NOW() AND (a.valid_to IS NULL OR a.valid_to>NOW()))),'')`, recipientID, companyID).Scan(&name)
+	return name, err
+}
+
 // Told reports whether a notice has reached somebody.
 func (r *Repository) Told(ctx context.Context, recipientID int64, notificationType, dedupeKey string) (told bool, err error) {
 	err = r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM notices_told WHERE recipient_id=$1 AND type=$2 AND dedupe_key=$3)`, recipientID, notificationType, dedupeKey).Scan(&told)
@@ -128,5 +138,11 @@ func (r *Repository) Told(ctx context.Context, recipientID int64, notificationTy
 // RememberTold notes that a notice has reached somebody.
 func (r *Repository) RememberTold(ctx context.Context, recipientID int64, notificationType, dedupeKey string) error {
 	_, err := r.db.Exec(ctx, `INSERT INTO notices_told(recipient_id,type,dedupe_key) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, recipientID, notificationType, dedupeKey)
+	return err
+}
+
+// RememberAll notes that somebody has been told about many things at once.
+func (r *Repository) RememberAll(ctx context.Context, recipientID int64, notificationType string, dedupeKeys []string) error {
+	_, err := r.db.Exec(ctx, `INSERT INTO notices_told(recipient_id,type,dedupe_key) SELECT $1,$2,k FROM UNNEST($3::text[]) k ON CONFLICT DO NOTHING`, recipientID, notificationType, dedupeKeys)
 	return err
 }

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/odyssey-erp/odyssey-erp/scripts/seed/sample"
 )
 
 // seedPhase17Consolidation seeds the consolidation group (Odyssey Group), member entities,
@@ -505,44 +507,30 @@ func seedPhase17Consolidation(ctx context.Context, sctx *SeedContext) error {
 		}
 
 		// Board Packs for closed periods
-		boardPacks := []struct {
-			pcode     string
-			filePath  string
-			fileSize  int64
-			pageCount int
-		}{
-			{"2026-06", "/reports/boardpacks/2026-06-executive-boardpack.pdf", 4850200, 36},
-			{"2026-07", "/reports/boardpacks/2026-07-executive-boardpack.pdf", 5120400, 38},
-		}
-
-		for _, bp := range boardPacks {
-			pInfo := periodMap[bp.pcode]
+		for _, month := range []string{"2026-06", "2026-07"} {
+			pInfo := periodMap[month]
 			var snapID *int64
 			if len(varSnapshotIDs) > 0 {
 				snapID = &varSnapshotIDs[0]
 			}
-
-			var bpID int64
-			err := tx.QueryRow(ctx, `
-				SELECT id FROM board_packs
-				WHERE company_id = $1 AND period_id = $2 AND template_id = $3`,
-				sctx.CompanyNTPID, pInfo.accPeriodID, tmplID,
-			).Scan(&bpID)
-
-			if err != nil {
-				_, err = tx.Exec(ctx, `
-					INSERT INTO board_packs (
-						company_id, period_id, template_id, variance_snapshot_id,
-						status, generated_at, generated_by, file_path, file_size, page_count,
-						metadata, created_at, updated_at
-					)
-					VALUES ($1, $2, $3, $4, 'READY'::board_pack_status, NOW(), $5, $6, $7, $8, '{"version": "1.0", "classified": "RESTRICTED"}'::jsonb, NOW(), NOW())`,
-					sctx.CompanyNTPID, pInfo.accPeriodID, tmplID, snapID,
-					adminID, bp.filePath, bp.fileSize, bp.pageCount,
-				)
+			var id int64
+			if err := tx.QueryRow(ctx, `
+				WITH made AS (
+					INSERT INTO board_packs (company_id, period_id, template_id, variance_snapshot_id, status, generated_at, generated_by, page_count, metadata)
+					SELECT $1, $2, $3, $4, 'READY'::board_pack_status, NOW(), $5, 1, '{"version": "1.0", "classified": "RESTRICTED"}'::jsonb
+					WHERE NOT EXISTS (SELECT 1 FROM board_packs WHERE company_id = $1 AND period_id = $2 AND template_id = $3)
+					RETURNING id)
+				SELECT id FROM made UNION ALL SELECT id FROM board_packs WHERE company_id = $1 AND period_id = $2 AND template_id = $3 LIMIT 1`,
+				sctx.CompanyNTPID, pInfo.accPeriodID, tmplID, snapID, adminID).Scan(&id); err != nil {
+				return fmt.Errorf("board pack of %s: %w", month, err)
 			}
+			content := sample.PDF("Paket laporan dewan / Board pack "+month, "PT Nusantara Teknik Perkasa", "Buat paket dengan angka sebenarnya di /board-packs. / Make one with real figures at /board-packs.")
+			path, err := sample.BoardPack(id, content)
 			if err != nil {
-				return fmt.Errorf("upsert board_pack for %s: %w", bp.pcode, err)
+				return fmt.Errorf("write the board pack of %s: %w", month, err)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE board_packs SET file_path = $2, file_size = $3 WHERE id = $1`, id, path, len(content)); err != nil {
+				return fmt.Errorf("board pack of %s: %w", month, err)
 			}
 		}
 

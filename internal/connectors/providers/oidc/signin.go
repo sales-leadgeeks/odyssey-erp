@@ -35,6 +35,7 @@ type Attempt struct {
 // Identity is what the provider says about a person. Subject never changes; the email is shown and decides nothing.
 type Identity struct {
 	Issuer, Subject, Email string
+	Session                string // what the provider calls this session, if it does
 }
 
 func (a *Adapter) discovered(ctx context.Context, creds Credentials) (*oidc.Provider, error) {
@@ -122,10 +123,11 @@ func (a *Adapter) SignIn(ctx context.Context, conn *connectors.Connection, attem
 		return Identity{}, errors.New("oidc: the ID token is not for this sign-in")
 	}
 	var claims struct {
-		Email string `json:"email"`
+		Email   string `json:"email"`
+		Session string `json:"sid"`
 	}
 	if err := token.Claims(&claims); err != nil {
 		return Identity{}, fmt.Errorf("oidc: read the ID token: %w", err)
 	}
-	return Identity{Issuer: token.Issuer, Subject: token.Subject, Email: claims.Email}, nil
+	return Identity{Issuer: token.Issuer, Subject: token.Subject, Email: claims.Email, Session: claims.Session}, nil
 }

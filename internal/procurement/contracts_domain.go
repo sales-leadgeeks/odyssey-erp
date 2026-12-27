@@ -79,54 +79,6 @@ type ContractPriceLineInput struct {
 	MOQ          accountingmoney.Money
 }
 
-// PriceHistorySource represents the source of a price observation
-type PriceHistorySource string
-
-const (
-	PriceHistorySourceBid      PriceHistorySource = "BID"
-	PriceHistorySourceAward    PriceHistorySource = "AWARD"
-	PriceHistorySourceContract PriceHistorySource = "CONTRACT"
-	PriceHistorySourcePO       PriceHistorySource = "PO"
-)
-
-// PriceHistory is an immutable record of supplier/product pricing
-type PriceHistory struct {
-	ID                int64
-	CompanyID         int64
-	SupplierID        int64
-	ProductID         int64
-	SourceType        PriceHistorySource
-	SourceID          int64
-	Currency          string
-	UnitPrice         accountingmoney.Money
-	Quantity          accountingmoney.Money
-	TaxRate           accountingmoney.Money
-	MOQ               accountingmoney.Money
-	LeadTimeDays      int
-	FXRate            *accountingmoney.Money
-	BaseCurrencyPrice *accountingmoney.Money
-	ObservationDate   time.Time
-	Note              string
-	CreatedAt         time.Time
-}
-
-// RecordPriceHistoryInput is used to record a price observation
-type RecordPriceHistoryInput struct {
-	CompanyID    int64
-	SupplierID   int64
-	ProductID    int64
-	SourceType   PriceHistorySource
-	SourceID     int64
-	Currency     string
-	UnitPrice    accountingmoney.Money
-	Quantity     accountingmoney.Money
-	TaxRate      accountingmoney.Money
-	MOQ          accountingmoney.Money
-	LeadTimeDays int
-	FXRate       *accountingmoney.Money
-	Note         string
-}
-
 // ScorecardStatus represents publication state
 type ScorecardStatus string
 
@@ -175,12 +127,6 @@ type CreateScorecardInput struct {
 	CreatedBy               int64
 	ReviewerAssessmentScore *accountingmoney.Money
 	Note                    string
-}
-
-// PublishScorecardInput is used to publish a scorecard
-type PublishScorecardInput struct {
-	ScorecardID int64
-	PublishedBy int64
 }
 
 // VarianceType represents the type of PO contract variance

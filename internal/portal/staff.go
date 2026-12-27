@@ -255,7 +255,14 @@ func (h *Handler) setMember(w http.ResponseWriter, r *http.Request) {
 	active := r.PostFormValue("active") == "true"
 	err := pgx.BeginFunc(r.Context(), h.pool, func(tx pgx.Tx) error {
 		var kind, address string
-		err := tx.QueryRow(r.Context(), `UPDATE portal_users x SET active=$3 FROM users u WHERE x.id=$1 AND x.company_id=$2 AND u.id=x.user_id RETURNING x.portal_type,u.email`, id, company, active).Scan(&kind, &address)
+		var account int64
+		err := tx.QueryRow(r.Context(), `SELECT user_id FROM portal_users WHERE id=$1 AND company_id=$2`, id, company).Scan(&account)
+		if err == nil && active { // asked before it counts
+			err = h.mayJoin(r.Context(), tx, account, company)
+		}
+		if err == nil {
+			err = tx.QueryRow(r.Context(), `UPDATE portal_users x SET active=$3 FROM users u WHERE x.id=$1 AND x.company_id=$2 AND u.id=x.user_id RETURNING x.portal_type,u.email`, id, company, active).Scan(&kind, &address)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = shared.ErrNotFound
 		}
@@ -284,13 +291,13 @@ func (h *Handler) newPassword(w http.ResponseWriter, r *http.Request) {
 	password := code[:5] + "-" + code[5:10] + "-" + code[10:15] + "-" + code[15:20]
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	var address string
+	var account int64
 	if err == nil {
 		err = pgx.BeginFunc(r.Context(), h.pool, func(tx pgx.Tx) error {
 			// Locked first and judged afterwards: they may be accepting an invitation of another company.
 			if _, err := tx.Exec(r.Context(), `SELECT 1 FROM users u JOIN portal_users x ON x.user_id=u.id WHERE x.id=$1 AND x.company_id=$2 FOR UPDATE OF u`, id, company); err != nil {
 				return err
 			}
-			var account int64
 			err := tx.QueryRow(r.Context(), `UPDATE users u SET password_hash=$3,password_change_required=TRUE,session_epoch=u.session_epoch+1,updated_at=NOW()
 				FROM portal_users x WHERE x.id=$2 AND x.company_id=$1 AND u.id=x.user_id AND `+ours+` RETURNING u.id,u.email`, company, id, string(hash)).Scan(&account, &address)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -308,6 +315,9 @@ func (h *Handler) newPassword(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		done(w, r, "/portal/admin", "", err)
 		return
+	}
+	if h.given != nil {
+		h.given(context.WithoutCancel(r.Context()), account)
 	}
 	h.admin(w, r, once{Password: password, For: address}, nil) // in no session or log
 }

@@ -68,6 +68,7 @@ The application is configured using environment variables, typically loaded from
 | [v0.11-finance Preparation Handoff](releases/v0.11-finance-prep-handoff.md) | Treasury + P2P preparation candidate, evidence gates, and explicit non-certification status |
 | [Production Release Checklist](releases/production-release-checklist.md) | Code, certification, operations, deployment, and rollback gates |
 | [VPS Production Deployment](DEPLOYMENT.md) | Self-managed VPS runbook for systemd, Nginx, backups, health checks, and rollback |
+| [Backup and restore](guides/backup-and-restore.md) | Encrypted backups every hour, day and month, how to bring one back, and how to practise |
 | [v0.9.0](releases/v0.9.0.md) | Phase 9 — Sales & AR complete |
 | [v0.8.0](releases/v0.8.0.md) | Phase 8 — Board Pack |
 | [v0.7.0](releases/v0.7.0.md) | Phase 7 |
@@ -85,7 +86,6 @@ The `Makefile` provides convenient shortcuts for common tasks:
 - `make test-migrate` — Run repository migration safety tests.
 - `MIGRATION_STEPS=N make migrate-down` — Roll back exactly `N` migrations; the default is one.
 - `make seed` — Load development seed data into the database.
-- `make seed-production` — Load the full seed program with `APP_ENV=production`.
 - `make sqlc-gen` — Regenerate Go bindings from SQL queries using `sqlc`.
 - `make docs-check` — Verify documentation links.
 - `RELEASE_PROFILE=v0.11-finance make finance-sandbox-check` — Validate the

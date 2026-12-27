@@ -1,0 +1,59 @@
+{{ define "pages/finance/forecast/detail.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $f := .Data.F }}{{ $look := .Data.Look }}{{ $c := .Data.Currency }}{{ $p := .Data.Period }}
+{{ $here := printf "/finance/forecasting/detail?%s&from=%s&to=%s" $look.Query (formatDateInput $p.From) (formatDateInput $p.To) }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ formatDate $p.From }}{{ if not .Data.Day }} – {{ formatDate $p.To }}{{ end }}</h1>
+            <p class="page-subtitle"><span data-verbatim>{{ $f.Scenario.Name }}</span> · {{ $c }} · <span>Dibuat / Made</span> {{ formatDateTime $f.Run.CompletedAt }}{{ if $look.Committed }} · <span>Hanya yang pasti / Committed only</span>{{ end }}</p>
+        </div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/finance/forecasting?{{ $look.Query }}">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        <section class="charts-grid charts-grid--2 mb-6" aria-label="Ringkasan / Summary">
+            <div class="kpi-card"><p class="kpi-label"><span>Awal / Opening</span> ({{ $c }})</p><p class="kpi-value">{{ formatDecimal $p.Opening }}</p></div>
+            <div class="kpi-card{{ if $p.Short }} kpi-card--accent-error{{ end }}"><p class="kpi-label"><span>Akhir / Closing</span> ({{ $c }})</p><p class="kpi-value">{{ formatDecimal $p.Closing }}</p></div>
+            <div class="kpi-card"><p class="kpi-label"><span>Masuk / In</span> ({{ $c }})</p><p class="kpi-value">{{ formatDecimal ($p.In.Add $p.MaybeIn) }}</p></div>
+            <div class="kpi-card"><p class="kpi-label"><span>Keluar / Out</span> ({{ $c }})</p><p class="kpi-value">{{ formatDecimal ($p.Out.Add $p.MaybeOut) }}</p></div>
+        </section>
+        {{ if .Data.Opening }}<section class="card mb-6" aria-labelledby="opening">
+            <h2 class="card__title" id="opening">Saldo awal / Opening balance</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="opening">
+                <thead><tr><th scope="col">Rekening atau dokumen / Account or document</th><th scope="col">Jenis / Kind</th><th scope="col">Mutasi terakhir / Last movement</th><th scope="col" class="numeric-right">Jumlah / Amount</th></tr></thead>
+                <tbody>{{ range .Data.Opening }}<tr><td>{{ template "forecast_document" . }}</td><td>{{ .Name }}</td><td>{{ if eq .SourceType "BANK_BALANCE" }}{{ with .DueOn }}{{ formatDate . }}{{ else }}<span class="text-muted">Belum ada / None yet</span>{{ end }}{{ end }}</td><td class="numeric-right">{{ template "forecast_amount" (dict "Line" . "Currency" $c) }}</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>{{ end }}
+        <section class="card mb-6" aria-labelledby="kinds">
+            <h2 class="card__title" id="kinds">Per jenis / By kind</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="kinds">
+                <thead><tr><th scope="col">Jenis / Kind</th><th scope="col" class="numeric-right">Baris / Lines</th><th scope="col" class="numeric-right">Masuk / In</th><th scope="col" class="numeric-right">Keluar / Out</th></tr></thead>
+                <tbody>{{ range .Data.Sums }}<tr><td><a href="{{ $here }}&amp;kind={{ .Kind }}">{{ .Name }}</a></td><td class="numeric-right">{{ .Count }}</td><td class="numeric-right">{{ formatDecimal .In }}</td><td class="numeric-right">{{ formatDecimal .Out }}</td></tr>{{ else }}<tr><td colspan="4" class="table-empty">Tidak ada uang yang diharapkan masuk atau keluar / No money is expected in or out</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        {{ if .Data.Lines }}<section class="card" aria-labelledby="lines">
+            <div class="card__header"><h2 class="card__title" id="lines">{{ if .Data.Kind }}{{ .Data.KindName }}{{ else }}Semua baris / All lines{{ end }}</h2>{{ if .Data.Kind }}<a class="btn btn--secondary btn--sm" href="{{ $here }}">Semua jenis / All kinds</a>{{ end }}</div>
+            <div class="table-wrap"><table class="table" aria-labelledby="lines">
+                <thead><tr><th scope="col">Hari / Day</th><th scope="col">Dokumen / Document</th><th scope="col">Jenis / Kind</th><th scope="col">Kepastian / Certainty</th><th scope="col" class="numeric-right">Jumlah / Amount</th></tr></thead>
+                <tbody>{{ range .Data.Lines }}<tr>
+                    <td class="whitespace-nowrap">{{ formatDate .ExpectedDate }}{{ with .DueOn }}<br><span class="text-muted text-sm"><span>seharusnya / due</span> {{ formatDate . }}</span>{{ end }}</td>
+                    <td>{{ template "forecast_document" . }}{{ template "forecast_note" .Note }}</td><td>{{ .Name }}</td>
+                    <td>{{ if eq .Certainty "COMMITTED" }}<span class="badge badge--neutral">Pasti / Committed</span>{{ else }}<span class="badge badge--warning">Mungkin / Probable</span>{{ end }}</td>
+                    <td class="numeric-right">{{ template "forecast_amount" (dict "Line" . "Currency" $c) }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+            <p class="text-muted text-sm mt-4">{{ .Data.First }}–{{ .Data.Until }} <span>dari / of</span> {{ .Data.Count }}
+                {{ if .Data.Earlier }}<a class="btn btn--secondary btn--sm" href="{{ $here }}&amp;kind={{ .Data.Kind }}&amp;page={{ sub .Data.Page 1 }}">Sebelumnya / Previous</a>{{ end }}
+                {{ if .Data.Later }}<a class="btn btn--secondary btn--sm" href="{{ $here }}&amp;kind={{ .Data.Kind }}&amp;page={{ add .Data.Page 1 }}">Berikutnya / Next</a>{{ end }}</p>
+        </section>{{ end }}
+    </div>
+</div>
+{{ end }}
+{{ define "forecast_document" }}{{ if eq .SourceType "EXPENSE_CLAIM" }}{{ if and .Link (pathAllowed .Link.Route) }}<a href="{{ .Link.Href }}">{{ .Label }} klaim yang disetujui / {{ .Label }} approved claims</a>{{ else }}{{ .Label }} klaim yang disetujui / {{ .Label }} approved claims{{ end }}{{ else if and .Link (pathAllowed .Link.Route) }}<a href="{{ .Link.Href }}" data-verbatim>{{ .Label }}</a>{{ else }}<span data-verbatim>{{ .Label }}</span>{{ end }}{{ end }}
+{{ define "forecast_amount" }}{{ formatDecimal .Line.Worth }}{{ if ne .Line.Currency .Currency }}<br><span class="text-muted text-sm">{{ formatCurrency .Line.Currency .Line.Amount }}</span>{{ end }}{{ end }}
+{{ define "forecast_note" }}{{ if eq . "DRAFT" }}<br><span class="text-muted text-sm">Belum disetujui atau diposting / Not approved or posted yet</span>
+{{- else if eq . "WITHHELD" }}<br><span class="text-muted text-sm">Pajak yang dipotong dari pemasok / Tax withheld from the supplier</span>
+{{- else if eq . "CREDIT" }}<br><span class="text-muted text-sm">Sesudah dikurangi dana yang belum dipakai / Less unused money</span>
+{{- else if eq . "MAYBE_PAID" }}<br><span class="text-muted text-sm">Mungkin sudah dibayar: jumlah yang sama ada di mutasi bank / May be paid: the bank shows the same amount</span>
+{{- else if eq . "PURCHASE_LATE" }}<br><span class="text-muted text-sm">Lama terlambat; tutup bila tidak akan datang / Long overdue; close it if it will not come</span>{{ end }}{{ end }}

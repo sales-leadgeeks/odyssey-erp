@@ -39,6 +39,29 @@
                 <button type="submit" class="btn btn--primary mt-4">Ganti / Replace</button>
             </form>
         </section>{{ end }}
+        {{ with .Data.Rule }}<section class="card" aria-labelledby="rule">
+            <h2 class="card__title" id="rule">Hanya lewat penyedia ini / With this provider only</h2>
+            <p class="text-muted">Orang yang bekerja hanya di perusahaan ini lalu tidak dapat memakai password. Yang tercantum di bawah tetap boleh, untuk hari ketika penyedia tidak menjawab. / People who work in this company alone can then not use a password. Those below still may, for the day on which the provider does not answer.</p>
+            {{ if .Required }}<p class="mt-4"><span class="badge badge--success">Berlaku / In force</span> <span class="text-muted">{{ formatDateTime .Since }}</span> <span class="text-muted" data-verbatim>{{ .By }}</span></p>{{ end }}
+            {{ if .Shut }}<div class="alert alert--danger mt-4" role="alert"><span>Bila penyedia tidak menjawab, tidak ada yang dapat masuk. Tambahkan akun yang boleh mengubah integrasi dan memakai verifikasi dua langkah. / If the provider does not answer, nobody can sign in. Add an account that may change integrations and uses the second step.</span></div>{{ end }}
+            {{ if .Elsewhere }}<p class="mt-4"><span>Bekerja juga di perusahaan lain, jadi tetap memakai password: / Also work in another company, and so keep using a password:</span> <span>{{ .Elsewhere }}</span></p>{{ end }}
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="rule">
+                <thead><tr><th scope="col">Tetap boleh memakai password / May still use a password</th><th scope="col">Terakhir dipakai / Last used</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range .Exceptions }}<tr>
+                    <td><span data-verbatim>{{ .Email }}</span>{{ if not .Usable }}<div><span class="badge badge--warning">Tidak dapat mengubah integrasi, atau tanpa verifikasi dua langkah / Cannot change integrations, or has no second step</span></div>{{ end }}</td>
+                    <td>{{ with .Used }}{{ formatDateTime . }}{{ else }}—{{ end }}</td>
+                    <td>{{ if $may }}<form method="post" action="{{ $path }}/sign-in" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="action" value="end"><input type="hidden" name="user_id" value="{{ .UserID }}"><button type="submit" class="btn btn--secondary btn--sm">Hapus / Remove</button></form>{{ end }}</td>
+                </tr>{{ else }}<tr><td colspan="3" class="table-empty">Belum ada / None yet</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if $may }}<form method="post" action="{{ $path }}/sign-in" class="mt-6">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="action" value="except">
+                <label class="form-group"><span class="form-label">Email akun yang tetap boleh / Email of an account that still may</span><input class="form-input" type="email" name="email" maxlength="254" required></label>
+                <button type="submit" class="btn btn--secondary">Tambah / Add</button>
+            </form>
+            <form method="post" action="{{ $path }}/sign-in" class="mt-6">
+                <input type="hidden" name="csrf_token" value="{{ $csrf }}">{{ if .Required }}<input type="hidden" name="action" value="release"><button type="submit" class="btn btn--secondary">Izinkan password lagi / Allow passwords again</button>{{ else }}<input type="hidden" name="action" value="require"><button type="submit" class="btn btn--primary">Haruskan penyedia ini / Require this provider</button>{{ end }}
+            </form>{{ end }}
+        </section>{{ end }}
         {{ if .Data.Maps }}<section class="card" aria-labelledby="mappings">
             <h2 class="card__title" id="mappings">Pemetaan / Mappings</h2>
             <p class="text-muted">Nomor yang dipakai penyedia untuk catatan di sini. Pelanggan tanpa akun: nomor guest. Gudang pengiriman: nomor default. / The numbers that the provider uses for records here. Customers without an account: number guest. The warehouse that ships: number default.</p>
