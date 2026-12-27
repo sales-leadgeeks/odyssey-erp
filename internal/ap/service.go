@@ -40,6 +40,8 @@ var (
 	// ErrInvoicePartlySettled refuses to void an invoice that has payments or
 	// debit notes.
 	ErrInvoicePartlySettled = errors.New("ap: invoice has payments or debit notes")
+	// ErrOfOpening refuses to void an invoice that came with the opening balances, and to withhold tax from it.
+	ErrOfOpening = errors.New("ap: the invoice is part of the opening balances")
 	// ErrAllocationExceedsBalance refuses to pay more than is open.
 	ErrAllocationExceedsBalance = errors.New("ap: allocation exceeds invoice balance")
 	// ErrAllocationExceedsPayment refuses to settle more than was paid.
@@ -49,6 +51,7 @@ var (
 func init() {
 	shared.RegisterUserSafeMessage(ErrGRNHasNoPO, "GRN has no purchase order; create a PO-backed GRN or a PO invoice.")
 	shared.RegisterUserSafeMessage(ErrInvalidStatus, "This is not possible in the current status of the document. Reload the page to see it.")
+	shared.RegisterUserSafeMessage(ErrOfOpening, "Faktur ini berasal dari saldo awal: batalkan saldo awalnya, atau buat nota debit. Jumlahnya sudah tanpa pajak yang dipotong / This invoice came with the opening balances: undo those, or make a debit note. Its amount is without the tax that was withheld")
 	shared.RegisterUserSafeMessage(ErrInvoicePartlySettled, "This invoice has payments or debit notes and cannot be voided. Correct it with a debit note.")
 	shared.RegisterUserSafeMessage(ErrAllocationExceedsPayment, "Untuk faktur ini lebih banyak daripada jumlah yang dibayar / More for the invoice than was paid")
 	shared.RegisterUserSafeMessage(ErrAllocationExceedsBalance, "The payment is more than what is still open on the invoice.")
@@ -528,6 +531,9 @@ func (s *Service) VoidAPInvoice(ctx context.Context, input VoidAPInvoiceInput) e
 	inv, err := s.repo.GetAPInvoice(ctx, input.CompanyID, input.InvoiceID)
 	if err != nil {
 		return err
+	}
+	if inv.OpeningID != 0 {
+		return ErrOfOpening
 	}
 	return s.repo.WithTx(ctx, func(ctx context.Context, tx TxRepository) error {
 		locked, err := tx.LockInvoices(ctx, []int64{inv.ID})

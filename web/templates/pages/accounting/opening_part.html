@@ -1,0 +1,39 @@
+{{ define "pages/accounting/opening_part.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $d := .Data }}{{ $p := .Data.Part }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/accounting/opening">Saldo awal / Opening balances</a></p>
+            <h1 class="page-title">{{ $p.Name }}</h1>
+            <p class="page-subtitle">{{ $p.Note }}</p>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problems }}<div class="alert alert-error" role="alert"><div>{{ range . }}<p>{{ . }}</p>{{ end }}</div></div>{{ end }}
+        {{ with .Data.Wrong }}<div class="alert alert-error" role="alert"><div>{{ if $d.ByHand }}{{ range .Rows }}{{ range .Problems }}<p>{{ . }}</p>{{ end }}{{ end }}{{ else }}<p>{{ .Count }} baris salah, jadi berkas ini tidak disimpan. Draf tetap seperti semula. / {{ .Count }} rows are wrong, so the file was not stored. The draft is as it was.</p>{{ end }}</div></div>
+        {{ if not $d.ByHand }}<section class="card"><div class="table-wrap"><table class="table"><caption class="sr-only">Baris yang salah / Wrong rows</caption><thead><tr><th scope="col" class="numeric-right">Baris / Row</th><th scope="col">Alasan / Reason</th></tr></thead><tbody>{{ range .Rows }}<tr><td class="numeric-right">{{ .Line }}</td><td>{{ range .Problems }}<p class="text-error">{{ . }}</p>{{ end }}</td></tr>{{ end }}</tbody></table></div></section>{{ end }}{{ end }}
+        {{ if .Data.Edits }}
+        <section class="card"><h2 class="card__title">Dari berkas / From a file</h2><form method="post" action="{{ .Data.Path }}/file" enctype="multipart/form-data" class="card__body">
+            <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ .Data.Opening.Version }}">
+            <div class="form-group"><label class="form-label" for="file">Berkas CSV atau XLSX / CSV or XLSX file</label><input class="form-input" type="file" id="file" name="file" accept=".csv,.xlsx" required><span class="text-muted text-sm">Paling banyak {{ .Data.Most }} baris dan {{ .Data.Largest }} MB. Berkas menggantikan semua baris yang ada. / At most {{ .Data.Most }} rows and {{ .Data.Largest }} MB. The file replaces all rows that there are.</span></div>
+            <div class="button-group flex-wrap mt-4"><button type="submit" class="btn btn--primary">Periksa dan simpan / Check and store</button><a class="btn btn--secondary" href="{{ .Data.Path }}/template?format=xlsx">Templat XLSX / XLSX template</a><a class="btn btn--secondary" href="{{ .Data.Path }}/template?format=csv">Templat CSV / CSV template</a></div>
+        </form></section>
+        <section class="card"><details{{ if .Data.ByHand }} open{{ end }}><summary>Satu baris dengan tangan / One row by hand</summary><form method="post" action="{{ .Data.Path }}" class="card__body mt-4">
+            <input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ .Data.Opening.Version }}">
+            <div class="form-grid">{{ range .Data.Fields }}<div class="form-group"><label class="form-label" for="f_{{ .Key }}">{{ .Heading }}</label>{{ if .Lines }}<textarea class="form-textarea" id="f_{{ .Key }}" name="f_{{ .Key }}">{{ .Value }}</textarea>{{ else }}<input class="form-input" {{ if .Day }}type="date" {{ end }}id="f_{{ .Key }}" name="f_{{ .Key }}" value="{{ .Value }}"{{ if .Needed }} required{{ end }}>{{ end }}{{ with .Help }}<span class="text-muted text-sm">{{ . }}</span>{{ end }}</div>{{ end }}</div>
+            <div><button type="submit" class="btn btn--secondary">Simpan baris / Save the row</button></div>
+        </form></details></section>
+        {{ end }}
+        <section class="card"><h2 class="card__title" id="rows">{{ .Data.Count }} baris / {{ .Data.Count }} rows</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="rows"><thead><tr>{{ range $p.Columns }}<th scope="col"{{ if .Amount }} class="numeric-right"{{ end }}>{{ .Heading }}</th>{{ end }}{{ if .Data.Edits }}<th scope="col"><span class="sr-only">Tindakan / Actions</span></th>{{ end }}</tr></thead>
+            <tbody>{{ range $row := .Data.Rows }}<tr>{{ range $i, $c := $p.Columns }}<td{{ if .Amount }} class="numeric-right"{{ end }}><span data-verbatim>{{ index $row.Values .Key }}</span>{{ if and (eq $i 0) (ne $p.Key "accounts") (ne $p.Key "assets") }}<br><span class="text-muted text-sm" data-verbatim>{{ $row.About }}</span>{{ end }}{{ if eq $i 0 }}{{ range $row.Problems }}<p class="text-error">{{ . }}</p>{{ end }}{{ end }}</td>{{ end }}
+                {{ if $d.Edits }}<td><form method="post" action="{{ $d.Path }}/remove" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ $d.Opening.Version }}"><input type="hidden" name="row" value="{{ $row.Line }}"><button type="submit" class="btn btn--ghost btn--sm">Hapus / Remove</button></form></td>{{ end }}</tr>
+            {{ else }}<tr><td colspan="{{ len $p.Columns }}">Belum ada. / None yet.</td></tr>{{ end }}</tbody></table></div>
+            {{ if gt .Data.Pages 1 }}<nav class="button-group mt-4" aria-label="Halaman / Pages">{{ if gt .Data.Page 1 }}<a class="btn btn--secondary btn--sm" href="?page={{ add .Data.Page -1 }}">Sebelumnya / Previous</a>{{ end }}<span class="text-sm">Halaman {{ .Data.Page }} dari {{ .Data.Pages }} / Page {{ .Data.Page }} of {{ .Data.Pages }}</span>{{ if lt .Data.Page .Data.Pages }}<a class="btn btn--secondary btn--sm" href="?page={{ add .Data.Page 1 }}">Berikutnya / Next</a>{{ end }}</nav>{{ end }}
+            {{ if and .Data.Edits .Data.Count }}<form method="post" action="{{ .Data.Path }}/remove" class="mt-4" data-confirm="Hapus semua baris bagian ini? / Remove all rows of this part?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ .Data.Opening.Version }}"><input type="hidden" name="row" value="all"><button type="submit" class="btn btn--ghost btn--sm">Hapus semua / Remove all</button></form>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

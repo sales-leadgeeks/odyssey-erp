@@ -408,6 +408,10 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid invoice ID", http.StatusBadRequest)
 		return
 	}
+	if invoice, err := h.service.GetARInvoice(r.Context(), ident.CompanyID, id); err == nil && invoice != nil && invoice.OpeningID != 0 {
+		h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "error", shared.UserSafeMessage(ErrOfOpening))
+		return
+	}
 
 	if h.documents == nil {
 		h.redirectWithFlash(w, r, "/finance/ar/invoices/"+idStr, "error", "Email delivery is not configured")

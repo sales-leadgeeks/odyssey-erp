@@ -156,7 +156,7 @@ func TestBlockedPathPrefixesOnlyForCore(t *testing.T) {
 	want := []string{
 		"/accounting/account-mappings",
 		"/accounting/budgets",
-		"/accounting/exchange-rates",
+		"/accounting/exchange-rates", "/accounting/opening",
 		"/accounting/revaluations",
 		"/auth/forgotten",
 		"/auth/new-password",
@@ -217,7 +217,7 @@ func TestWorkspaceFieldsExposeBlockedPrefixesForCoreOnly(t *testing.T) {
 
 	core := encode("v0.10-core", ReleaseProfileV010Core)
 	blocked, ok := core["blockedPathPrefixes"].([]any)
-	if !ok || len(blocked) != 25 || blocked[6] != "/auth/provider" {
+	if !ok || len(blocked) != 26 || blocked[7] != "/auth/provider" {
 		t.Fatalf("v0.10-core blockedPathPrefixes = %v", core["blockedPathPrefixes"])
 	}
 	if core["releaseProfile"] != "v0.10-core" {

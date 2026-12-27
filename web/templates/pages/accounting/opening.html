@@ -1,0 +1,64 @@
+{{ define "pages/accounting/opening.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Saldo awal / Opening balances</h1>
+            <p class="page-subtitle">{{ if .Data.Look }}{{ if .Data.Look.Draft }}Draf per {{ formatDate .Data.Look.Day }}; pembukuan di sini mulai {{ formatDate .Data.Look.First }} / A draft as of {{ formatDate .Data.Look.Day }}; the books here begin on {{ formatDate .Data.Look.First }}{{ else }}Dibukukan per {{ formatDate .Data.Look.Day }} / Posted as of {{ formatDate .Data.Look.Day }}{{ end }}{{ else }}Yang dimiliki perusahaan sehari sebelum pembukuan di sini dimulai / What the company has on the day before its books begin here{{ end }}</p>
+        </div>
+        {{ with .Data.Look }}{{ if and .Draft $d.Edits .Ready $d.MayPost }}<div class="page-header__actions"><form method="post" action="/accounting/opening/post" class="inline-form" data-confirm="Bukukan semua saldo awal sekaligus? / Post all opening balances at once?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ .Version }}"><button type="submit" class="btn btn--primary">Bukukan semuanya / Post everything</button></form></div>{{ end }}{{ end }}
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert-error" role="alert"><span>{{ . }}</span></div>{{ end }}
+        {{ if not .Data.Look }}
+        {{ if .Data.Edits }}<section class="card"><form method="post" action="/accounting/opening" class="card__body">
+            <input type="hidden" name="csrf_token" value="{{ $csrf }}">
+            <div class="form-group"><label class="form-label" for="day">Hari terakhir pembukuan lama / The last day of the old books</label><input class="form-input" type="date" id="day" name="day" required value="{{ .Data.Suggested }}"><span class="text-muted text-sm">Hari terakhir sebuah bulan. / The last day of a month.</span></div>
+            <div class="mt-4"><button type="submit" class="btn btn--primary">Mulai / Begin</button></div>
+            {{ if .Data.Past }}<p class="text-sm text-muted mt-4">Draf baru dimulai dengan baris yang terakhir dibatalkan. / The new draft starts with the rows that were undone last.</p>{{ end }}
+        </form></section>{{ else }}<section class="card"><p>Belum ada saldo awal. / There are no opening balances yet.</p></section>{{ end }}
+        {{ end }}
+        {{ with .Data.Look }}{{ $l := . }}
+        {{ if .Draft }}
+        {{ if .Problems }}<div class="alert alert-warning" role="status"><div><p>Belum dapat dibukukan: / It cannot be posted yet:</p><ul>{{ range .Problems }}<li><span>{{ . }}</span></li>{{ end }}</ul></div></div>
+        {{ else if $d.MayPost }}<div class="alert alert-success" role="status"><span>Semuanya cocok dan dapat dibukukan. / Everything agrees and can be posted.</span></div>
+        {{ else }}<div class="alert alert-info" role="status"><span>Semuanya cocok. Anda yang terakhir mengubahnya, jadi orang lain harus membukukannya. / Everything agrees. You have changed it last, so somebody else has to post it.</span></div>{{ end }}
+        {{ else }}
+        <div class="alert alert-info" role="status"><span>Dibukukan oleh {{ .Posted }}; tidak dapat diubah lagi. / Posted by {{ .Posted }}; it cannot be changed any more.</span></div>
+        {{ end }}
+        <section class="card"><h2 class="card__title" id="parts">Bagian / Parts</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="parts"><thead><tr><th scope="col">Bagian / Part</th></tr></thead>
+            <tbody>{{ range .States }}<tr><td><a class="link" href="/accounting/opening/parts/{{ .Part.Key }}">{{ .Part.Name }}</a> <span class="badge badge--{{ if .Rows }}info{{ else }}neutral{{ end }}">{{ .Rows }} baris / {{ .Rows }} rows</span>{{ if .Wrong }} <span class="badge badge--error">{{ .Wrong }} salah / {{ .Wrong }} wrong</span>{{ end }}<br><span class="text-muted text-sm">{{ .Part.Note }}</span></td></tr>{{ end }}</tbody></table></div>
+        </section>
+        {{ if .Draft }}
+        <section class="card"><h2 class="card__title" id="controls">Neraca saldo dan rinciannya / The trial balance and its details</h2>
+            <p><span>Debit</span> {{ formatCurrency .Currency .Debit }} · <span>Kredit / Credit</span> {{ formatCurrency .Currency .Credit }}</p>
+            {{ if .Controls }}<div class="table-wrap mt-4"><table class="table" aria-labelledby="controls"><thead><tr><th scope="col">Akun / Account</th><th scope="col" class="numeric-right">Neraca saldo / Trial balance</th><th scope="col" class="numeric-right">Rincian / Details</th><th scope="col" class="numeric-right">Selisih / Difference</th></tr></thead>
+            <tbody>{{ range .Controls }}<tr><td><span data-verbatim>{{ .Code }} {{ .Name }}</span><br>{{ if .Agrees }}<span class="badge badge--success">Cocok / Agrees</span>{{ else }}<span class="badge badge--error">Berbeda / Differs</span>{{ end }}</td><td class="numeric-right">{{ formatDecimal .Book }}</td><td class="numeric-right">{{ formatDecimal .Detail }}</td><td class="numeric-right">{{ if .Agrees }}{{ formatDecimal .Difference }}{{ else }}<span class="text-error">{{ formatDecimal .Difference }}</span>{{ end }}</td></tr>{{ end }}</tbody></table></div>{{ end }}
+        </section>
+        {{ if .Banks }}<section class="card"><h2 class="card__title" id="banks">Bank / Banks</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="banks"><thead><tr><th scope="col">Rekening / Accounts</th><th scope="col" class="numeric-right">Saldo / Balance</th><th scope="col" class="numeric-right">Neraca saldo / Trial balance</th><th scope="col" class="numeric-right">Kurs / Rate</th></tr></thead>
+            <tbody>{{ range .Banks }}<tr><td><span data-verbatim>{{ .Accounts }}</span><br><span class="text-muted text-sm" data-verbatim>{{ .Code }} {{ .Name }}</span>{{ with .Problem }}<p class="text-error">{{ . }}</p>{{ end }}</td><td class="numeric-right">{{ if .Currency }}{{ formatCurrency .Currency .Amount }}{{ end }}</td><td class="numeric-right">{{ formatDecimal .Book }}</td><td class="numeric-right">{{ .Rate }}</td></tr>{{ end }}</tbody></table></div>
+        </section>{{ end }}
+        {{ if $d.Edits }}<section class="card"><h2 class="card__title">Hari / Day</h2><form method="post" action="/accounting/opening/day" class="card__body filter-bar"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="version" value="{{ .Version }}">
+            <div class="form-group"><label class="form-label" for="day">Hari terakhir pembukuan lama / The last day of the old books</label><input class="form-input" type="date" id="day" name="day" required value="{{ .Day.Format "2006-01-02" }}"></div><button type="submit" class="btn btn--secondary">Simpan / Save</button></form></section>{{ end }}
+        {{ else }}
+        <section class="card"><h2 class="card__title" id="entries">Jurnal / Entries</h2><div class="table-wrap mt-4"><table class="table" aria-labelledby="entries"><thead><tr><th scope="col">Nomor / Number</th><th scope="col">Keterangan / About</th><th scope="col" class="numeric-right">Jumlah / Amount</th></tr></thead>
+            <tbody>{{ range .Entries }}<tr><td><a class="link" href="/accounting/journals/{{ .ID }}">{{ .Number }}</a></td><td data-verbatim>{{ .Memo }}</td><td class="numeric-right">{{ formatCurrency $l.Currency .Amount }}</td></tr>{{ end }}</tbody></table></div></section>
+        {{ if $d.Edits }}<section class="card"><h2 class="card__title">Batalkan / Undo</h2><div class="card__body">
+            {{ if $d.Uses }}<p>Tidak dapat dibatalkan, karena: / It cannot be undone, because of:</p><ul>{{ range $d.Uses }}<li><span>{{ .What }}</span>{{ with .Name }} <span data-verbatim>{{ . }}</span>{{ end }}</li>{{ end }}</ul>
+            {{ else }}<p>Semua jurnal dibalik dan semua faktur, persediaan, aset dan cuti dari saldo awal dihapus. Barisnya tetap ada untuk draf berikutnya. / All entries are reversed, and all invoices, stock, assets and leave of the opening balances are removed. The rows stay for the next draft.</p>
+            <form method="post" action="/accounting/opening/undo" data-confirm="Batalkan semua saldo awal? / Undo all opening balances?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><div class="form-group"><label class="form-label" for="reason">Alasan / Reason</label><input class="form-input" id="reason" name="reason" required maxlength="500"></div><div><button type="submit" class="btn btn--danger">Batalkan semuanya / Undo everything</button></div></form>{{ end }}
+        </div></section>{{ end }}
+        {{ end }}
+        {{ end }}
+        {{ if and .Data.Sets .Data.Look }}{{ if .Data.Look.Draft }}<section class="card"><h2 class="card__title">Satu atau dua orang / One or two people</h2><form method="post" action="/accounting/opening/one-person" class="card__body"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+            <p>{{ if .Data.Alone }}Yang terakhir mengubah draf boleh membukukannya, bila diubah setelah pengaturan ini dinyalakan. Itu dicatat di jejak audit. / Whoever changes the draft last may post it, if it is changed after this was switched on. The audit trail says so.{{ else }}Orang lain harus membukukannya, bukan yang terakhir mengubah draf. / Somebody else has to post it, not whoever has changed the draft last.{{ end }}</p>
+            <input type="hidden" name="one_person" value="{{ if .Data.Alone }}no{{ else }}yes{{ end }}"><div class="mt-4"><button type="submit" class="btn btn--secondary">{{ if .Data.Alone }}Selalu dua orang / Always two people{{ else }}Izinkan satu orang / Allow one person{{ end }}</button></div></form></section>{{ end }}{{ end }}
+        {{ if .Data.Past }}<section class="card"><h2 class="card__title" id="past">Yang dibatalkan / Undone</h2><div class="table-wrap mt-4"><table class="table" aria-labelledby="past"><thead><tr><th scope="col">Hari / Day</th><th scope="col">Dibukukan / Posted</th><th scope="col">Dibatalkan / Undone</th><th scope="col">Alasan / Reason</th></tr></thead>
+            <tbody>{{ range .Data.Past }}<tr><td>{{ formatDate .Day }}</td><td>{{ formatDate .PostedAt }} · <span data-verbatim>{{ .Posted }}</span></td><td>{{ formatDate .UndoneAt }} · <span data-verbatim>{{ .Undone }}</span></td><td data-verbatim>{{ .Reason }}</td></tr>{{ end }}</tbody></table></div></section>{{ end }}
+    </div>
+</div>
+{{ end }}

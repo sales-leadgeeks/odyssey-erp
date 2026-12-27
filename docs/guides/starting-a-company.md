@@ -77,3 +77,60 @@ Bank accounts of suppliers are not in the file: a second person accepts them on 
 A file is seen by whoever sent it, and kept until it is taken over or thrown away. The worker removes one that has waited for a
 day, at night (`maintenance:old_rows`). The audit trail has who took over which file, with the numbers of new, changed and
 unchanged records (`data_import.take`), and an entry for each account of the ledger that is new or changed.
+
+## Opening balances
+
+`/accounting/opening` takes over what the company has on the last day of the old books. The books here begin on the day after it.
+It is served by `v0.11-finance` and `full`, not by `v0.10-core`.
+
+1. Bring the master data first (above): accounts, customers, suppliers, products, and also warehouses, bank accounts, asset
+   categories and leave types. Choose the accounts for receivables, payables, stock and **opening balances** in the account
+   mappings (`opening.clearing`, an equity account that is used for nothing else). Make the period of the opening day.
+2. Begin with the day. It is the last day of a month that is over.
+3. Fill in the parts, from a file with its template or a row at a time. A file with a wrong row changes nothing and names the
+   rows; a file without one takes the place of all rows of its part. The draft is the preview: nothing is posted yet.
+4. The page compares the trial balance with its parts and says what is wrong or missing. When nothing is, somebody posts it.
+
+| Part | What it has |
+|---|---|
+| Trial balance | All accounts, those of receivables, payables, stock and fixed assets as well: these are only compared |
+| Bank accounts | What is on each account, in its currency. Rupiah has to be what the trial balance says; for others the page shows the rate |
+| Open invoices of customers and suppliers | Number, date, due date, the amount that is still open, and for foreign currencies the rate of the old books, or the amount in them |
+| Stock | By warehouse, product and lot, with serial numbers. The value of the row is posted, to the cent. The unit cost has four decimals, and what that leaves stays in the average |
+| Fixed assets | With the depreciation up to and including that month. It goes on with the next one |
+| Leave | What people are entitled to and have taken, for the year of the day or the next one. Nothing of it is posted |
+
+A part has at most 5,000 rows.
+
+### What is posted
+
+One entry for each part, on the opening day, against the account for opening balances. Nothing may be left on that account, and
+every part has to be exactly what the trial balance says, or nothing is posted. No part goes to revenue, tax, or gains and
+losses of stock.
+
+- Balances of revenue and expense accounts are taken if the day is within a fiscal year. They all show in the month of the
+  opening day. On the last day of a fiscal year they are refused: they belong to the account for earnings of earlier years.
+- Advances, credit balances of customers, goods received and not billed, goods on their way and work in progress stay lines of
+  the trial balance, without a record behind them. A journal clears them.
+- An invoice of a customer keeps its number. One of a supplier gets a number here and keeps its own as the number of the
+  document. What is still to be paid to a supplier is without tax that was withheld already, and nothing is withheld later.
+- Stock can only be taken over for products that have not moved in the warehouse yet. So post the opening before goods move.
+
+The invoices are aged by their due dates, paid, reminded, revalued, forecast and counted for credit limits like others. They are
+neither in the tax periods nor in the reports of sales and purchases, cannot be voided one by one, and are not printed or sent
+from here: the old program has them.
+
+### Who may
+
+Whoever has `finance.gl.edit` fills in the draft and posts it, but not the person who has changed it last. With `org.edit` as
+well, somebody can let one person do both for the company; that counts for drafts that are changed after it was switched on, and the
+audit trail says that one person did both (`opening_balance.post`). The part for leave takes `hr.leave.admin`. Whoever has
+`finance.gl.view` can read everything but that.
+
+### Undoing
+
+What is posted cannot be changed. It can be undone as a whole, with a reason, as long as nothing has used any of it; otherwise the page
+names what has: payments, notes and batches with an invoice, depreciation or disposal of an asset, movements of the goods,
+transactions of a bank account, leave, or a revaluation since. The period of the day has to be open. Undoing reverses the
+entries on the opening day and removes the invoices, assets and leave that came of it. The rows stay, and the next draft
+starts with them.

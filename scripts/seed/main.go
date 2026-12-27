@@ -177,6 +177,7 @@ var devMappings = map[string]string{
 	"inventory.adjustment.inventory": "1300", "inventory.adjustment.gain": "4200", "inventory.adjustment.loss": "5300", "inventory.maintenance.expense": "5200", "inventory.transfer.in_transit": "1350", "manufacturing.wip.inventory": "1300", "manufacturing.finished_goods.inventory": "1300",
 	"manufacturing.work.absorbed": "5210", "manufacturing.subcontract.cost": "5200", "manufacturing.variance": "5300",
 	"fx.realized.gain": "4200", "fx.realized.loss": "5300", "fx.revaluation.gain": "4200", "fx.revaluation.loss": "5300",
+	"opening.clearing": "3900",
 }
 
 // seedMatchingPolicyAndMappings adds, only when absent, a
@@ -868,6 +869,7 @@ func seedAccounting(ctx context.Context, pool *pgxpool.Pool) error {
 		{"3000", "EKUITAS", "EQUITY", nil},
 		{"3100", "Modal Disetor", "EQUITY", nil},
 		{"3200", "Laba Ditahan", "EQUITY", nil},
+		{"3900", "Saldo Awal", "EQUITY", nil},
 		// Revenue
 		{"4000", "PENDAPATAN", "REVENUE", nil},
 		{"4100", "Pendapatan Penjualan", "REVENUE", nil},

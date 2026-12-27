@@ -24,6 +24,8 @@ type ARInvoice struct {
 	CustomerID      int64
 	SOID            int64
 	DeliveryOrderID int64
+	OpeningID       int64      // of the opening balances that brought it, 0 for an invoice of these books
+	IssuedOn        *time.Time // the date on it, if that is not when it was posted
 	Currency        string
 	OriginalAmount  accountingmoney.Money
 	BaseCurrency    string

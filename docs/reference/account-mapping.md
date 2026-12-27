@@ -82,6 +82,12 @@ account that is not active any more counts as empty, and the page says so.
 | `INVENTORY` | `manufacturing.subcontract.cost` | Steps of production done by suppliers. Without it they are left out of the cost of goods | EXPENSE |
 | `INVENTORY` | `manufacturing.variance` | What is left when a production order closes: rounding, and work that became no goods. Without it the two above are left out, too | REVENUE or EXPENSE |
 
+### Opening balances
+
+| Module | Key | Account | Type |
+| --- | --- | --- | --- |
+| `OPENING` | `opening.clearing` | The other side of all opening balances. Nothing is left on it when they are posted ([guide](../guides/starting-a-company.md#opening-balances)) | EQUITY |
+
 ### Exchange rates
 
 | Module | Key | Account | Type |

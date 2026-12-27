@@ -2,12 +2,15 @@ package reporting
 
 // Lines of a document add up to its header, in its own currency and in that of the company: each line gets the difference
 // that it makes to the rounded share of all lines up to it. The journal is posted from the header.
+//
+// Invoices from before the company kept its books here (opening_id) are open, and so in the lists of what is owed. They
+// were sold and bought in the old books, and count as neither here.
 
 const salesSQL = `WITH docs AS (
 	SELECT 'INVOICE' AS kind, 1 AS sign, i.id, i.number, i.customer_id, i.currency::text AS currency, i.total, ROUND(i.tax_amount, 2) AS tax, COALESCE(i.posted_at, i.created_at)::date AS day,
 		CASE WHEN i.base_amount > 0 THEN i.base_amount WHEN i.base_currency IS NOT NULL AND i.base_currency <> i.currency THEN 0 ELSE i.total END AS base, i.total AS whole
 	FROM ar_invoices i JOIN customers c ON c.id = i.customer_id
-	WHERE c.company_id = $1 AND (i.status IN ('POSTED', 'PAID') OR (i.status = 'VOID' AND i.posted_at IS NOT NULL))
+	WHERE c.company_id = $1 AND i.opening_id IS NULL AND (i.status IN ('POSTED', 'PAID') OR (i.status = 'VOID' AND i.posted_at IS NOT NULL))
 	UNION ALL
 	SELECT 'VOID', -1, i.id, i.number, i.customer_id, i.currency::text, i.total, ROUND(i.tax_amount, 2), i.voided_at::date,
 		CASE WHEN i.base_amount > 0 THEN i.base_amount WHEN i.base_currency IS NOT NULL AND i.base_currency <> i.currency THEN 0 ELSE i.total END, i.total
@@ -27,7 +30,7 @@ const salesSQL = `WITH docs AS (
 			CASE WHEN i.base_amount > 0 THEN i.base_amount WHEN i.base_currency IS NOT NULL AND i.base_currency <> i.currency THEN 0 ELSE i.total END AS base, i.total AS whole
 		FROM ar_credit_notes n JOIN customers c ON c.id = n.customer_id JOIN ar_invoices i ON i.id = n.ar_invoice_id
 		CROSS JOIN LATERAL (VALUES ('CREDIT', -1, n.posted_at::date, n.status IN ('POSTED', 'VOID')), ('CREDIT_VOID', 1, n.voided_at::date, n.status = 'VOID')) k(kind, sign, day, counts)
-		WHERE c.company_id = $1 AND k.counts AND n.posted_at IS NOT NULL
+		WHERE c.company_id = $1 AND i.opening_id IS NULL AND k.counts AND n.posted_at IS NOT NULL
 	) n LEFT JOIN ar_credit_note_lines l ON l.ar_credit_note_id = n.id WHERE n.day BETWEEN $2::date AND $3::date
 	WINDOW w AS (PARTITION BY n.kind, n.id), upto AS (PARTITION BY n.kind, n.id ORDER BY l.id)
 ), shares AS (
@@ -68,13 +71,13 @@ const purchasesSQL = `WITH docs AS (
 		CASE WHEN i.base_amount > 0 THEN i.base_amount WHEN i.base_currency IS NOT NULL AND i.base_currency <> i.currency THEN 0 ELSE i.total END AS base, i.total AS whole
 	FROM ap_invoices i JOIN suppliers s ON s.id = i.supplier_id
 	CROSS JOIN LATERAL (VALUES ('INVOICE', 1, COALESCE(i.posted_at::date, i.issued_at), i.status IN ('POSTED', 'PAID') OR (i.status = 'VOID' AND i.posted_at IS NOT NULL)), ('VOID', -1, i.voided_at::date, i.status = 'VOID' AND i.posted_at IS NOT NULL)) k(kind, sign, day, counts)
-	WHERE COALESCE(i.company_id, s.company_id) = $1 AND k.counts AND k.day BETWEEN $2::date AND $3::date
+	WHERE COALESCE(i.company_id, s.company_id) = $1 AND i.opening_id IS NULL AND k.counts AND k.day BETWEEN $2::date AND $3::date
 ), notes AS (
 	SELECT k.kind, k.sign, n.id, n.number, n.supplier_id, n.currency::text AS currency, n.total, ROUND(n.tax_amount, 2) AS tax, k.day,
 		CASE WHEN i.base_amount > 0 THEN i.base_amount WHEN i.base_currency IS NOT NULL AND i.base_currency <> i.currency THEN 0 ELSE i.total END AS base, i.total AS whole
 	FROM ap_debit_notes n JOIN ap_invoices i ON i.id = n.ap_invoice_id JOIN suppliers s ON s.id = n.supplier_id
 	CROSS JOIN LATERAL (VALUES ('DEBIT', -1, n.posted_at::date, n.status IN ('POSTED', 'VOID')), ('DEBIT_VOID', 1, n.voided_at::date, n.status = 'VOID')) k(kind, sign, day, counts)
-	WHERE COALESCE(n.company_id, i.company_id, s.company_id) = $1 AND k.counts AND n.posted_at IS NOT NULL AND k.day BETWEEN $2::date AND $3::date
+	WHERE COALESCE(n.company_id, i.company_id, s.company_id) = $1 AND i.opening_id IS NULL AND k.counts AND n.posted_at IS NOT NULL AND k.day BETWEEN $2::date AND $3::date
 ), lines AS (
 	SELECT d.*, l.id AS line, l.product_id, l.quantity, l.subtotal, l.tax_amount FROM docs d LEFT JOIN ap_invoice_lines l ON l.ap_invoice_id = d.id
 	UNION ALL
@@ -133,7 +136,7 @@ ORDER BY w.name, p.sku`
 // The same sums as in the ageing report (sql/queries/aging.sql), by document.
 const receivablesSQL = `SELECT o.code, o.name, o.number, o.issued, o.due, GREATEST(o.days, 0), CASE WHEN o.number IS NULL THEN '-' WHEN o.days <= 0 THEN '0' WHEN o.days <= 30 THEN '1' WHEN o.days <= 60 THEN '2' WHEN o.days <= 90 THEN '3' ELSE '4' END, o.amount, o.currency, ROUND(o.amount * o.rate, 2)
 FROM (
-	SELECT c.code, c.name, i.number, COALESCE(i.posted_at, i.created_at)::date AS issued, i.due_at::date AS due, $2::date - i.due_at::date AS days, i.currency::text AS currency, COALESCE(i.fx_rate, 1) AS rate,
+	SELECT c.code, c.name, i.number, COALESCE(i.issued_on, COALESCE(i.posted_at, i.created_at)::date) AS issued, i.due_at::date AS due, $2::date - i.due_at::date AS days, i.currency::text AS currency, COALESCE(i.fx_rate, 1) AS rate,
 		GREATEST(CASE WHEN i.status = 'PAID' THEN 0 ELSE i.total - s.amount END + s.later, 0) AS amount
 	FROM ar_invoices i JOIN customers c ON c.id = i.customer_id
 	CROSS JOIN LATERAL (
@@ -150,7 +153,7 @@ ORDER BY o.name, o.due, o.number`
 
 const payablesSQL = `SELECT o.code, o.name, o.number, o.issued, o.due, GREATEST(o.days, 0), CASE WHEN o.number IS NULL THEN '-' WHEN o.days <= 0 THEN '0' WHEN o.days <= 30 THEN '1' WHEN o.days <= 60 THEN '2' WHEN o.days <= 90 THEN '3' ELSE '4' END, o.amount, o.currency, ROUND(o.amount * o.rate, 2)
 FROM (
-	SELECT v.code, v.name, i.number, COALESCE(i.posted_at::date, i.issued_at) AS issued, COALESCE(i.due_at, i.issued_at) AS due, $2::date - COALESCE(i.due_at, i.issued_at) AS days, i.currency::text AS currency, COALESCE(i.fx_rate, 1) AS rate,
+	SELECT v.code, v.name, i.number, CASE WHEN i.opening_id IS NULL THEN COALESCE(i.posted_at::date, i.issued_at) ELSE i.issued_at END AS issued, COALESCE(i.due_at, i.issued_at) AS due, $2::date - COALESCE(i.due_at, i.issued_at) AS days, i.currency::text AS currency, COALESCE(i.fx_rate, 1) AS rate,
 		GREATEST(CASE WHEN i.status = 'PAID' THEN 0 ELSE i.total - s.amount END + s.later, 0) AS amount
 	FROM ap_invoices i JOIN suppliers v ON v.id = i.supplier_id
 	CROSS JOIN LATERAL (

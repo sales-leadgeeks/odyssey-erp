@@ -154,6 +154,7 @@ var coreOnlyBlockedPrefixes = []string{
 	"/documents/control",
 	"/accounting/account-mappings",
 	"/accounting/exchange-rates",
+	"/accounting/opening",
 	"/accounting/revaluations",
 	"/finance/ap/exceptions",
 	"/finance/ap/matching",
