@@ -161,6 +161,56 @@ func (m *moneyAround) revaluedOn() {
 	}
 }
 
+// dated gives an invoice of today, and its journal, another day.
+func (m *moneyAround) dated(id int64, day time.Time) {
+	m.exec(`UPDATE `+m.side+`_invoices SET posted_at=$2::date+INTERVAL '10 hours' WHERE id=$1`, id, day.Format(time.DateOnly))
+	m.exec(`UPDATE journal_entries SET date=$2::date,period_id=ledger_period_of($1,$2::date) WHERE id=(SELECT MAX(id) FROM journal_entries WHERE company_id=$1 AND source_module LIKE '%INVOICE')`, m.company, day.Format(time.DateOnly))
+}
+
+// TestACentOfWhatIsSettled: two payments of a month add up to an invoice, but the first is reversed in the next month before
+// the second is written down. So nobody takes the cent that rounding has left, and at the end of the month nothing is open,
+// while the ledger carries it.
+func TestACentOfWhatIsSettled(t *testing.T) {
+	for side, booked := range map[string]string{"ar": "-0.01", "ap": "0.01"} {
+		t.Run(side, func(t *testing.T) {
+			m := newMoneyAround(t, side, "USD")
+			m.revaluedOn()
+			month, end := m.lastMonth()
+			next := end.AddDate(0, 0, 1)
+			defer m.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
+			m.exec(`DELETE FROM fx_daily_rates WHERE quote_currency='USD'`)
+			m.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source,fetched_at) SELECT 'IDR','USD',CURRENT_DATE-n,15000.37,'MANUAL',NOW() FROM generate_series(0,70) n`)
+			control := func(day time.Time) string {
+				return m.text(`SELECT COALESCE(SUM(l.debit-l.credit),0)::numeric(18,2)::text FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE e.company_id=$1 AND l.account_id=$2 AND e.date<=$3::date`, m.company, m.ledger[strings.ToUpper(side)], day.Format(time.DateOnly))
+			}
+			pay := func(invoice int64, amount string) int64 {
+				before := m.id(`SELECT COALESCE(MAX(id),0) FROM ` + side + `_payments`)
+				m.does("/finance/"+side+"/payments", url.Values{"supplier_id": {fmt.Sprint(m.supplier)}, "amount": {amount}, "paid_at": {end.Format(time.DateOnly)}, "method": {"TRANSFER"}, side + "_invoice_id": {fmt.Sprint(invoice)}, "allocation_amount": {amount}, "currency": {"USD"}})
+				id := m.id(`SELECT COALESCE(MAX(id),0) FROM ` + side + `_payments`)
+				require.Greater(t, id, before)
+				return id
+			}
+			invoice := m.post("33.33", 0)
+			m.dated(invoice, end)
+			first := pay(invoice, "11.15")
+			require.True(t, m.does(fmt.Sprintf("/finance/%s/payment-reversals/%d", side, first), url.Values{"day": {next.Format(time.DateOnly)}, "reason": {"x"}}))
+			pay(invoice, "22.18")
+			require.Equal(t, booked, control(end), "499,962.33 less 167,254.13 and 332,708.21")
+			after := control(next)
+
+			page := "/accounting/revaluations"
+			w := m.clerk.do(http.MethodPost, page, url.Values{"period_id": {fmt.Sprint(month)}}, nil)
+			require.Equal(t, http.StatusSeeOther, w.Code, w.Body.String())
+			require.Equal(t, "0.00", control(end))
+			require.Equal(t, after, control(next))
+			require.Equal(t, "0 0.01 0", m.text(`SELECT TRIM_SCALE(l.amount)||' '||TRIM_SCALE(ABS(l.carried))||' '||TRIM_SCALE(l.value) FROM fx_revaluation_lines l JOIN fx_revaluation_runs r ON r.id=l.run_id WHERE r.company_id=$1`, m.company))
+			require.Equal(t, http.StatusOK, m.clerk.do(http.MethodGet, w.Header().Get("Location"), nil, nil).Code)
+			require.Equal(t, http.StatusSeeOther, m.clerk.do(http.MethodPost, w.Header().Get("Location")+"/undo", url.Values{"reason": {"x"}}, nil).Code)
+			require.Equal(t, booked, control(end))
+		})
+	}
+}
+
 // TestTheLedgerIsWhatTheRatesSay: random documents before and after the end of a month, paid, credited and reversed on
 // any day. On the last day receivables and payables are worth what the rate says, and on the next day what they were.
 // What happens depends on the day as well, as so many days have passed since the month: several rounds, so that a cent
@@ -184,11 +234,6 @@ func theLedgerIsWhatTheRatesSay(t *testing.T, seed int64, kinds map[string]bool)
 	for back := range since + 25 {
 		m.exec(`INSERT INTO fx_daily_rates(base_currency,quote_currency,rate_date,rate,source,fetched_at) VALUES('IDR','USD',CURRENT_DATE-$1::int,$2::numeric,'MANUAL',NOW())`, back, fmt.Sprintf("%.2f", 15000+random.Float64()*2000))
 	}
-	// posted dates an invoice of today with its journal.
-	posted := func(id int64, day time.Time) {
-		m.exec(`UPDATE `+m.side+`_invoices SET posted_at=$2::date+INTERVAL '10 hours' WHERE id=$1`, id, day.Format(time.DateOnly))
-		m.exec(`UPDATE journal_entries SET date=$2::date,period_id=ledger_period_of($1,$2::date) WHERE id=(SELECT MAX(id) FROM journal_entries WHERE company_id=$1 AND source_module LIKE '%INVOICE')`, m.company, day.Format(time.DateOnly))
-	}
 	control := func(day time.Time) string {
 		return m.text(`SELECT COALESCE(SUM(l.debit-l.credit),0)::numeric(18,2)::text FROM journal_lines l JOIN journal_entries e ON e.id=l.je_id WHERE e.company_id=$1 AND l.account_id IN ($2,$3) AND e.date<=$4::date`, m.company, m.ledger["AR"], m.ledger["AP"], day.Format(time.DateOnly))
 	}
@@ -201,7 +246,7 @@ func theLedgerIsWhatTheRatesSay(t *testing.T, seed int64, kinds map[string]bool)
 		switch n := random.Intn(8); {
 		case n < 3 || len(mine) < 3:
 			id := m.post(amount, 0)
-			posted(id, day)
+			m.dated(id, day)
 			invoices[m.side] = append(mine, id)
 		case n < 6:
 			invoice := mine[random.Intn(len(mine))]
@@ -247,7 +292,7 @@ func theLedgerIsWhatTheRatesSay(t *testing.T, seed int64, kinds map[string]bool)
 	m.side = "ar"
 	early := m.post("50", 0)
 	money := m.paid(early, "50", "50")
-	posted(early, next)
+	m.dated(early, next)
 	m.exec(`UPDATE ar_payments SET paid_at=$2::date WHERE id=$1`, money, end.Format(time.DateOnly))
 	unused := func(day time.Time) string {
 		return m.text(`SELECT amount::numeric(18,2)::text FROM unused_money($2::date) WHERE side='ar' AND payment_id=$1`, money, day.Format(time.DateOnly))
