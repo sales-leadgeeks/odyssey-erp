@@ -188,6 +188,7 @@ with an account tries it, with keys for tests first:
 | Bank transactions through SNAP | One day of one account; no bank was reached from here (decision 146) |
 | An identity provider | Sign in, sign out there, and the account for emergencies ([Sign-in](../guides/sign-in.md)) |
 | A web shop (Shopify) | A development shop: an order with VAT, a change, a cancellation, a parcel, the stock ([Web shops](../guides/web-shops.md)) |
+| Storage for reports (S3) | One timetable with a small report, to a bucket with a key that may only write there ([Reports](../guides/reports.md)) |
 | Devices of machines | One sensor with its limits ([Maintenance](../guides/cmms.md)) |
 
 ## One server process
@@ -328,5 +329,9 @@ to know one redirect address only, the one that the page shows.
 - **Web shops.** An order becomes a draft with exactly the total of the shop, or waits. Prices that include VAT often differ by a
   cent: of 20,000 simulated orders 43 % would wait at the difference of 0 that is set today, and none at 0.05 (197). Copies of
   notices are kept for 30 days, the contact of an order 90 days (198).
+- **Reports and documents.** Groups of fewer than five people are hidden on reports and personnel pages, except under `v0.10-core`
+  (202). Decide who gets `report.run`, `report.share` and `report.schedule.manage`: no role but the administrator has them after an
+  upgrade (201). A long report as XLSX takes up to 700 MB of memory for a moment, and two are made at a time: plan 1.5 GB for each
+  process. One request for changes ends the review of a document, and its author does not choose who stands in (199).
 - **Dates and codes.** Companies may use the same codes and numbers (128, 132), and close their months for themselves.
 - Invoices without VAT need no number of Coretax, and do not keep a tax period open (decision 121).
