@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/payroll"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
@@ -505,6 +506,10 @@ func TestAPayrollIsPaidAndReversed(t *testing.T) {
 	run, path := post()
 	require.Equal(t, "-7554192", balance(f.accounts["PAYABLE"]))
 	today := shared.BusinessToday()
+	uses := func(module string) error { // money that is owed keeps payroll on
+		return modules.NewStore(f.pool).Switch(t.Context(), f.company, f.id(`SELECT MIN(id) FROM users`), module, false)
+	}
+	require.ErrorContains(t, uses("payroll"), "record its payment first")
 	pay := url.Values{"bank_account_id": {fmt.Sprint(account)}, "paid_on": {today.AddDate(0, 0, 1).Format(time.DateOnly)}}
 	f.refused(path+"/pay", pay, "today at the latest")
 	pay.Set("paid_on", today.Format(time.DateOnly))
@@ -513,6 +518,8 @@ func TestAPayrollIsPaidAndReversed(t *testing.T) {
 	require.Equal(t, 1, f.atOnce("paymaster", path+"/pay", pay))
 	require.Equal(t, "0 -7554192", balance(f.accounts["PAYABLE"])+" "+balance(bank))
 	require.Contains(t, f.c.do(http.MethodGet, path, nil, nil).Body.String(), "Bank Gaji · 777")
+	require.NoError(t, uses("payroll"))
+	require.NoError(t, modules.NewStore(f.pool).Switch(t.Context(), f.company, f.id(`SELECT MIN(id) FROM users`), "payroll", true))
 	f.refused(path+"/reverse", url.Values{"reverse_reason": {"x"}}, "undo the payment first")
 	f.refused(path+"/pay/undo", url.Values{"undo_reason": {" "}}, "Say why")
 	f.press(path+"/pay/undo", url.Values{"undo_reason": {"wrong bank"}})

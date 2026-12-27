@@ -70,8 +70,12 @@ func TestACompanyDoesWithoutAModule(t *testing.T) {
 	require.EqualValues(t, 1, orders())
 
 	// One needs the other.
+	f.id(`INSERT INTO hr_employees(company_id,employee_number,name,email,hire_date) VALUES($1,'E1','Ayu','ayu@example.test',CURRENT_DATE) RETURNING id`, company)
 	require.Contains(t, flip(chief, "hr", false), "Still needed by: Payroll")
 	require.Contains(t, flip(chief, "payroll", false), "was saved")
+	claim := f.id(`INSERT INTO hr_expense_claims(company_id,employee_id,claim_date,category,amount,status) VALUES($1,(SELECT MIN(id) FROM hr_employees WHERE company_id=$1),CURRENT_DATE,'Taxi',45,'PENDING') RETURNING id`, company)
+	require.Contains(t, flip(chief, "hr", false), "Expense claims are not decided or not paid yet")
+	f.exec(`UPDATE hr_expense_claims SET status='REJECTED' WHERE id=$1`, claim)
 	require.Contains(t, flip(chief, "hr", false), "was saved")
 	require.Contains(t, flip(chief, "payroll", true), "Switch this on first: Personnel")
 	f.atOnce("chief", modules.Page, url.Values{"module": {"hr"}, "on": {"true"}})

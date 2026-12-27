@@ -163,7 +163,7 @@ func (s *Service) propose(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `INSERT INTO disposition_requests(company_id,document_version_id,requested_by,reason,policy_id)
 		SELECT DISTINCT ON (v.id) r.company_id,v.id,$1::bigint,FORMAT('Masa simpan berakhir: %1$s / Retention ended: %1$s',REPLACE(p.name,' / ',', ')),p.id
 		FROM document_retention r JOIN retention_policies p ON p.id=r.policy_id JOIN document_versions v ON v.id=r.document_version_id JOIN documents d ON d.id=v.document_id
-		WHERE r.status='ACTIVE' AND r.expiry_date<=NOW() AND p.active AND v.disposed_at IS NULL AND (v.kept_until IS NULL OR v.kept_until<=CURRENT_DATE) AND NOT `+inForce+`
+		WHERE r.status='ACTIVE' AND company_uses(r.company_id,'documents') AND r.expiry_date<=NOW() AND p.active AND v.disposed_at IS NULL AND (v.kept_until IS NULL OR v.kept_until<=CURRENT_DATE) AND NOT `+inForce+`
 			AND NOT EXISTS (SELECT 1 FROM document_retention k WHERE k.document_version_id=v.id AND (k.expiry_date IS NULL OR k.expiry_date>NOW()))
 			AND (NOT EXISTS (SELECT 1 FROM legal_holds h WHERE h.company_id=v.company_id AND h.status='ACTIVE') OR NOT document_version_held(v.id))
 			AND NOT EXISTS (SELECT 1 FROM disposition_requests q WHERE q.document_version_id=v.id AND q.status IN ('PENDING','APPROVED'))
@@ -182,7 +182,7 @@ func (s *Service) ProcessRetentionAndDispositions(ctx context.Context) error {
 			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('document_disposal',c.id)) FROM (SELECT id FROM companies ORDER BY id) c`); err != nil {
 				return err
 			}
-			rows, err := tx.Query(ctx, `SELECT id FROM companies ORDER BY id`)
+			rows, err := tx.Query(ctx, `SELECT id FROM companies WHERE company_uses(id,'documents') ORDER BY id`) // where nobody can object, nothing goes
 			if err != nil {
 				return err
 			}
@@ -203,7 +203,7 @@ func (s *Service) ProcessRetentionAndDispositions(ctx context.Context) error {
 
 // ExecuteApprovedDispositions disposes of what somebody has approved. One that fails is tried again the next time.
 func (s *Service) ExecuteApprovedDispositions(ctx context.Context) error {
-	rows, err := s.repo.pool.Query(ctx, `SELECT company_id,id FROM disposition_requests WHERE status='APPROVED' ORDER BY executed_at NULLS FIRST,id LIMIT 500`)
+	rows, err := s.repo.pool.Query(ctx, `SELECT company_id,id FROM disposition_requests WHERE status='APPROVED' AND company_uses(company_id,'documents') ORDER BY executed_at NULLS FIRST,id LIMIT 500`)
 	if err != nil {
 		return err
 	}

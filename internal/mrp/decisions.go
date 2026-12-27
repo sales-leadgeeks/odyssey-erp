@@ -773,7 +773,7 @@ func (s *DecisionService) Tidy(ctx context.Context, actorID int64) (removed int6
 		return 0, err
 	}
 	for {
-		gone, err := s.pool.Exec(ctx, `WITH gone AS (DELETE FROM mrp_decisions WHERE id IN (SELECT d.id FROM mrp_decisions d WHERE mrp_decision_expired(d) ORDER BY d.id LIMIT 200) RETURNING *)
+		gone, err := s.pool.Exec(ctx, `WITH gone AS (DELETE FROM mrp_decisions WHERE id IN (SELECT d.id FROM mrp_decisions d WHERE mrp_decision_expired(d) AND company_uses(d.company_id,'mrp') ORDER BY d.id LIMIT 200) RETURNING *)
 			INSERT INTO mrp_audit_events(company_id,record_type,record_id,event_type,actor_id,detail)
 			SELECT company_id,CASE WHEN bom_id IS NULL THEN 'WORK_ORDER' ELSE 'BOM' END,COALESCE(bom_id,work_order_id),'DECISION_REMOVED',$1::bigint,
 				jsonb_build_object('decision_id',id,'event',event,'gate',rule->>'name','status',status,'closed_at',closed_at,'evidence',(SELECT COUNT(*) FROM mrp_decision_evidence e WHERE e.decision_id=gone.id)) FROM gone`, actorID)
