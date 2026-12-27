@@ -171,20 +171,6 @@ type DocumentACL struct {
 	ExpiresAt        *time.Time
 }
 
-// DocumentLink represents a cross-module reference from a document version.
-type DocumentLink struct {
-	ID                int64
-	CompanyID         int64
-	DocumentVersionID int64
-	TargetModule      string // e.g., "sales", "procurement", "cmms", "qms"
-	TargetID          int64
-	TargetCompanyID   int64
-	LinkType          string // REFERENCE, ATTACHMENT, EVIDENCE
-	Description       string
-	CreatedBy         int64
-	CreatedAt         time.Time
-}
-
 // DocumentReviewStep represents a step in a document review workflow.
 type DocumentReviewStep struct {
 	ID                int64
@@ -308,6 +294,8 @@ type CreateDocumentRequest struct {
 	OwnerID          int64
 	ActorID          int64
 	Metadata         map[string]any
+
+	record *Record // that its first version is attached to
 }
 
 // Validate ensures the creation request can be processed.
@@ -343,6 +331,8 @@ type CreateVersionRequest struct {
 	ClassificationID int64
 	ActorID          int64
 	FileName         string
+
+	record *Record // that the version is attached to
 }
 
 // Validate ensures the version creation request can be processed.

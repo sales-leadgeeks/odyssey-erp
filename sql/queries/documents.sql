@@ -244,18 +244,6 @@ WHERE company_id = $1
 ORDER BY granted_at DESC, id DESC;
 
 -- =============================================================================
--- DOCUMENT LINKS
--- =============================================================================
-
--- name: InsertDocumentLink :one
-INSERT INTO document_links (company_id, document_version_id, target_module, target_id, target_company_id, link_type, description, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id;
-
--- name: DeleteDocumentLink :execrows
-DELETE FROM document_links WHERE id = $1 AND company_id = $2;
-
--- =============================================================================
 -- DOCUMENT REVIEW STEPS
 -- =============================================================================
 

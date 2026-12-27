@@ -12,7 +12,7 @@ import (
 // twice, and the older release can finish what is open when it comes back.
 func TestDocumentReviewsBeforeAndAfter000283And000284(t *testing.T) {
 	const comments, name = "000284_document_comments", "000283_document_reviewers"
-	tx, run := rewind(t, comments, name)
+	tx, run := rewind(t, "000296_files_of_records", comments, name)
 	id := func(query string, args ...any) (out int64) {
 		t.Helper()
 		require.NoError(t, tx.QueryRow(t.Context(), query, args...).Scan(&out), query)

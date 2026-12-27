@@ -2345,6 +2345,9 @@ type DocumentLink struct {
 	Description       pgtype.Text        `json:"description"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	CreatedBy         int64              `json:"created_by"`
+	RemovedAt         pgtype.Timestamptz `json:"removed_at"`
+	RemovedBy         pgtype.Int8        `json:"removed_by"`
+	RemovedReason     string             `json:"removed_reason"`
 }
 
 type DocumentNumberingRule struct {

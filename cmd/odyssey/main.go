@@ -37,6 +37,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/app"
 	approvalengine "github.com/odyssey-erp/odyssey-erp/internal/approvals"
 	"github.com/odyssey-erp/odyssey-erp/internal/ar"
+	"github.com/odyssey-erp/odyssey-erp/internal/attachments"
 	"github.com/odyssey-erp/odyssey-erp/internal/audit"
 	audithttp "github.com/odyssey-erp/odyssey-erp/internal/audit/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/auth"
@@ -825,6 +826,11 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	})
 	documentsHandler := documentshttp.NewHandler(logger, documentsService, templates, csrfManager, rbacMiddleware, nil)
 
+	var recordFiles *attachments.Handler
+	if releaseProfile.Offers("GET /files/{kind}/{id}") {
+		recordFiles = attachments.NewHandler(logger, dbpool, documentsService, templates, csrfManager, rbacMiddleware)
+	}
+
 	cmmsRepo := cmms.NewRepository(dbpool)
 	cmmsService := cmms.NewService(cmmsRepo)
 	if releaseProfile != app.ReleaseProfileV010Core {
@@ -939,6 +945,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		ProjectsHandler:        projectsHandler,
 		MRPHandler:             mrpHandler,
 		DocumentsHandler:       documentsHandler,
+		Attachments:            recordFiles,
 		CMMSHandler:            cmmsHandler,
 		QMSHandler:             qmsHandler,
 		ConnectorsHandler:      connectorsHandler,

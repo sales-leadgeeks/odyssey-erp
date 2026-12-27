@@ -213,6 +213,7 @@ func sweepRoutes(t *testing.T, router http.Handler, profile string) []app.RouteE
 const noSuchRecord = "999999999"
 
 func sweepPath(pattern string) string {
+	pattern = strings.Replace(pattern, "/files/{kind}", "/files/ar-invoice", 1) // the kind says which right is needed
 	return strings.TrimSuffix(pathParam.ReplaceAllString(pattern, noSuchRecord), "*")
 }
 

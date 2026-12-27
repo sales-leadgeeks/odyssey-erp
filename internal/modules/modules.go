@@ -32,7 +32,7 @@ var All = []Module{
 	{Key: "crm", Name: "CRM", Note: "Prospek, peluang dan kontak / Leads, opportunities and contacts", Paths: []string{"/crm"}},
 	{Key: "pos", Name: "Kasir / Point of sale", Note: "Sif, penjualan dan pengembalian di kasir / Shifts, sales and refunds at the till", Paths: []string{"/pos"},
 		Stops: `SELECT COUNT(*) FROM pos_sessions WHERE company_id=$1 AND status='OPEN'`, Stuck: "Masih ada sif kasir yang terbuka; tutup dahulu / A shift of the till is still open; close it first"},
-	{Key: "hr", Name: "Kepegawaian / Personnel", Note: "Karyawan, cuti, kehadiran, klaim biaya / Employees, leave, attendance, expense claims", Paths: []string{"/hr"},
+	{Key: "hr", Name: "Kepegawaian / Personnel", Note: "Karyawan, cuti, kehadiran, klaim biaya / Employees, leave, attendance, expense claims", Paths: []string{"/hr", "/files/expense-claim"},
 		Stops: `SELECT COUNT(*) FROM hr_expense_claims WHERE company_id=$1 AND (status='PENDING' OR status='APPROVED' AND payment_id IS NULL AND settled_at IS NULL)`, Stuck: "Masih ada klaim biaya yang belum diputuskan atau belum dibayar; selesaikan dahulu / Expense claims are not decided or not paid yet; settle them first"},
 	{Key: "payroll", Name: "Penggajian / Payroll", Note: "Gaji, THR dan slip / Salaries, holiday allowance and payslips", Paths: []string{"/payroll"}, Needs: []string{"hr"},
 		Stops: `SELECT COUNT(*) FROM payroll_runs r LEFT JOIN payroll_payment_batches b ON b.run_id=r.id WHERE r.company_id=$1 AND (r.status='APPROVAL' OR r.status='POSTED' AND b.status IN ('READY','EXPORTED') AND b.total_amount>0)`,

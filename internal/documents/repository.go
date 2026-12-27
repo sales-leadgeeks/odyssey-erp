@@ -683,39 +683,6 @@ func (r *Repository) ListACLs(ctx context.Context, companyID int64, documentID, 
 	return items, nil
 }
 
-// Links
-
-func (r *Repository) InsertLink(ctx context.Context, req CreateLinkRequest) (DocumentLink, error) {
-	id, err := r.queries.InsertDocumentLink(ctx, sqlc.InsertDocumentLinkParams{
-		CompanyID:         req.CompanyID,
-		DocumentVersionID: req.DocumentVersionID,
-		TargetModule:      req.TargetModule,
-		TargetID:          req.TargetID,
-		TargetCompanyID:   req.TargetCompanyID,
-		LinkType:          req.LinkType,
-		Description:       pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		CreatedBy:         req.CreatedBy,
-	})
-	if err != nil {
-		return DocumentLink{}, err
-	}
-	return DocumentLink{
-		ID:                id,
-		CompanyID:         req.CompanyID,
-		DocumentVersionID: req.DocumentVersionID,
-		TargetModule:      req.TargetModule,
-		TargetID:          req.TargetID,
-		TargetCompanyID:   req.TargetCompanyID,
-		LinkType:          req.LinkType,
-		Description:       req.Description,
-		CreatedBy:         req.CreatedBy,
-	}, nil
-}
-
-func (r *Repository) DeleteLink(ctx context.Context, companyID, id int64) error {
-	return shared.Changed(r.queries.DeleteDocumentLink(ctx, sqlc.DeleteDocumentLinkParams{ID: id, CompanyID: companyID}))
-}
-
 // Review Steps
 
 // GetReviewStep loads one review step of the company.

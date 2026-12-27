@@ -18,7 +18,7 @@ with others.
 - **E-Signatures:** Secure electronic signatures with cryptographic challenges, hashing, and meaning tracking (compliant with standard e-signature regulations).
 - **Retention, legal holds and disposal:** see [How long documents are kept](#how-long-documents-are-kept).
 - **Audit Trails:** Comprehensive logging of document access events (views, downloads, shares, prints).
-- **Cross-Module Linking:** Capabilities to link documents as references or attachments to records in other modules (e.g., Sales, Procurement).
+- **Files of business records:** see [Files attached to business records](#files-attached-to-business-records).
 - **Text and Search:** see [The text of documents](#the-text-of-documents).
 - **Collaboration Persistence:** Sessions use cryptographically random tokens and
   immutable, company-scoped change records, for programs. No page uses them.
@@ -174,6 +174,46 @@ unit of the worker: systemd reads that file before the worker starts. `ProtectHo
 next. Every ten minutes `documents:text_sweep` takes up files that were lost, and removes the directories
 of workers that were killed. A file that stops the worker five times is given up. An error that has nothing to
 do with the file, such as a full disk, is tried six times and then kept in `doc_ocr_jobs.error_message`.
+
+## Files attached to business records
+
+Not under `v0.10-core`. The pages of these records have a part **Files**, with the name and size of each
+file, who attached it and when:
+
+| Record | Opens the files | Attaches and removes |
+| --- | --- | --- |
+| Sales invoice | `finance.ar.view` | `finance.ar.edit` |
+| Supplier invoice | `finance.ap.view` | `finance.ap.create` |
+| Purchase order | `procurement.view` | `procurement.edit` |
+| Goods receipt | `procurement.view` or `procurement.receive` | `procurement.receive` |
+| Sales order | `sales.order.view` | `sales.order.edit` |
+| Delivery order | `delivery.order.view` | `delivery.order.edit` |
+| Manual journal | `finance.gl.view` | `finance.gl.edit` |
+| Fixed asset | `finance.gl.view` | `finance.gl.edit` |
+| Expense claim | `hr.expense.admin` or `hr.expense.pay` | `hr.expense.admin` |
+
+- The right counts in the active company and branch, as it does for the page of the record. Whoever changes
+  must also be able to see. No right of `documents.*` is needed, and none of them opens a file here.
+- Who has only `hr.expense.pay` opens the files of approved claims, as their page lists no others; not those of claims
+  that were marked as paid another way, which it only counts. Nobody attaches to their own claim or takes a file off it.
+- Fixed assets and expense claims have no page of their own; their lists lead to a page with the files. The
+  receipt that an employee adds to a claim in the portal stays where it is.
+- Each file is a document of the library, in the category `ATTACHMENT`. There only those with
+  rights in the library see it, by its classification. If the company has several classifications, the form lets
+  somebody choose; otherwise it is `INTERNAL`, or the first one if there is none of that name. The rules of the
+  classification for types and sizes hold, and so does `MAX_UPLOAD_MB`. A record has up to 100 files.
+- If a company [switches off](access-administration.md) its documents, its records keep their files; only the library goes.
+- Access entries of the library do not count on the page of the record: who sees the record opens its files.
+- A posted or closed record still takes files. To take one off a record that is no longer a draft needs a
+  reason. Manual journals and fixed assets have no draft, and an expense claim is one until it is decided. The audit
+  trail has who attached what, and who took it off and why.
+- A file that is taken off is deleted, with the text that was read from it. The row of its version stays, as with a
+  [disposal](#how-long-documents-are-kept). The file stays in the library if a legal hold covers it, a retention
+  policy still keeps it, or it is used otherwise: it has a second version, a comment or a signature, somebody has
+  submitted it for review, or another record has it.
+
+A new kind of record needs a row in `internal/attachments/kinds.go` and the partial
+`partials/documents/files.html` on its page.
 
 ## Who may open and change a document
 

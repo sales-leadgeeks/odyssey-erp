@@ -22,6 +22,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   automatic work stop, and the data stays. What is open keeps a module on, such as goods on hold (`full` and
   `v0.11-finance`, migration `000298`). Every company uses everything until then: rows that somebody put into
   `company_module_features` by hand are set to in use, as nothing has read them so far.
+- Files can be attached to invoices, purchase and sales orders, goods receipts, delivery orders, manual journals, fixed
+  assets and expense claims. Whoever may see the record opens them, and whoever may change it attaches and removes, without
+  a right in the library (`full` and `v0.11-finance`, migration `000296`, see
+  [Documents](guides/documents.md#files-attached-to-business-records)).
 - A manual journal can have more than two lines, keeps what was typed when it cannot be posted, and shows accounts, month
   and person by name. The month of the books follows from its date. In `full` and `v0.11-finance` a journal can repeat
   every month: it waits to be checked and posted (migration `000295`, see [Accounting](guides/accounting.md)).
