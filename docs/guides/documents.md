@@ -5,23 +5,23 @@
 **Implemented foundation; advanced processing is partial.** Odyssey ERP offers the
 document control, managed storage, versioning, approval, signature and access in
 `internal/documents/`. The text of files is read and searched
-([below](#the-text-of-documents)). Collaboration has durable worker/repository paths, but a
-realtime transport still needs a provider.
+([below](#the-text-of-documents)). Several people review a version and comment on it, and see on the
+open page what the others do ([below](#reviews-and-comments)). Nobody edits a file here together
+with others.
 
 ## Supported scope
 
 - **Documents & Versions:** Hierarchical storage with category organization and version control.
 - **Classifications & Security:** Document classification levels (Public, Internal, Confidential, Restricted) backed by granular Access Control Lists (ACLs) defining Read, Write, Admin, Approve, and Sign permissions.
 - **Numbering Rules:** Auto-generation of document numbers based on configurable patterns (prefixes, suffixes, and sequences).
-- **Review Workflows:** Multi-step review and approval workflows with role or user assignments.
+- **Reviews and comments:** see [Reviews and comments](#reviews-and-comments).
 - **E-Signatures:** Secure electronic signatures with cryptographic challenges, hashing, and meaning tracking (compliant with standard e-signature regulations).
 - **Retention, legal holds and disposal:** see [How long documents are kept](#how-long-documents-are-kept).
 - **Audit Trails:** Comprehensive logging of document access events (views, downloads, shares, prints).
 - **Cross-Module Linking:** Capabilities to link documents as references or attachments to records in other modules (e.g., Sales, Procurement).
 - **Text and Search:** see [The text of documents](#the-text-of-documents).
 - **Collaboration Persistence:** Sessions use cryptographically random tokens and
-  immutable, company-scoped change records. A websocket/realtime delivery layer is
-  intentionally outside the document service.
+  immutable, company-scoped change records, for programs. No page uses them.
 
 ## The life of a document
 
@@ -30,9 +30,9 @@ realtime transport still needs a provider.
    rule gets `INTERNAL` and `DOC-<year>-<5 digits>`.
 2. **Upload** a version (`documents.version`). The classification limits file types and
    size.
-3. **Submit for review**, and somebody with `documents.review` or `documents.approve`
-   approves or rejects it. The author of a version does not approve it. Who approved it
-   and when is kept with the version.
+3. **Submit for review** to chosen people, or to anybody with `documents.review` or
+   `documents.approve`; they approve it or ask for changes ([below](#reviews-and-comments)). The
+   author of a version does not review it. Who approved it and when is kept with the version.
 4. **Sign** (`documents.sign`): the page opens a one-time challenge that lasts five
    minutes, and the signer enters their password or a code of the second step.
 5. **Publish** (`documents.approve`): an approved version comes into force and the one
@@ -40,6 +40,49 @@ realtime transport still needs a provider.
    be published; one that asks for a signature needs one first.
 6. **Archive** and bring back (`documents.admin`). Nothing is added to an archived
    document.
+
+## Reviews and comments
+
+Served by `full` and `v0.11-finance`, on the page **Review and comments** of a version
+(`/documents/control/{id}/versions/{versionID}/review`).
+
+**Who reviews.** Whoever submits a draft chooses up to 20 reviewers, or nobody, and then anybody who may
+review it decides, and one approval is enough. The page offers people who are active, have
+`documents.view` and `documents.review` or `documents.approve` in the whole company, and whom the access
+entries let approve the document. The author of the version is not among them, not even with
+`documents.admin`. Reviewers decide
+
+- **together or in turn**, in the order in which they were chosen;
+- **all of them or a number of them**: with enough approvals the version is approved, and those who are
+  left are no longer needed;
+- **by a day**, if one is given. The page marks a review that is late. Nothing else happens on that day.
+
+Each of them **approves**, **asks for changes** and says what, or **passes it on** to somebody else who may
+review it and who takes the same turn. Whoever administers documents (`documents.admin`) can pass on the
+place of somebody who is away, except in a version of their own: another administrator does that. One who asks for changes ends the review for all, also where a number of
+approvals would have been enough: the file has to change anyway. A **new version** ends the open review of
+the one before, which is a draft again and cannot be submitted any more. A right that was taken away since
+counts: whoever was chosen and may no longer approve the document does not decide.
+
+**Comments** belong to a version, and can name a page and a place in it, such as a clause. Whoever may read
+the document reads them. Whoever has `documents.version`, `documents.review`, `documents.approve` or
+`documents.admin` as well writes, answers, settles a comment when nothing is left to do, and opens it again.
+Open comments do not stop an approval; the reviewer sees how many there are. Comments are not changed or
+deleted. They go when the version is disposed of, as they may repeat what the file said, and stay under a
+legal hold. The decisions with their reasons stay, like the signatures. A version has at most 500 comments
+with their answers.
+
+**The open page follows.** It shows without being loaded again when the review changes, when somebody
+comments, and who else has the page of the same document open. It asks the server every 5 to 15 seconds, and
+only while it is in front; without a script the page is as it was when it was loaded. There is no connection
+that stays open, so nothing has to be set up for it in a proxy, and several web processes need no line to
+each other: what a page shows is in PostgreSQL, and who is there in Redis, next to the sessions, for 40
+seconds after their page last asked. Each question goes through the session, the permission and the access
+entries like any other request. When one of them ends, the page empties these parts and says so. Between two
+questions the server keeps nothing for a page, no goroutine and no connection. A person may ask 60 times a
+minute, which is enough for five pages. After the short checks that every request has, a web process answers
+these questions with at most a quarter of its connections to the database; a page that is sent away asks
+again later, at most after two minutes. What somebody is typing stays when a part changes.
 
 ## How long documents are kept
 
@@ -160,15 +203,19 @@ search alike:
 Its certification describes the module without these controls, so there they are off:
 access entries are stored but not enforced, an author can approve their own version, a
 signature needs no password, and nothing is published, archived or removed from the
-access page. Retention is started for each version by hand and counts from that day. The addresses under `/documents/control` do not exist there.
+access page. A review has one step that anybody with the permission decides, and a newer
+version does not end it; there are no comments, and pages do not follow what others do. Retention is started for each version by hand and counts from that day. The addresses under `/documents/control` do not exist there.
 
 ## Notices
 
-Those who may review a document hear within minutes that one waits, and every morning as long as it does; its author hears that
-it was approved or refused. Access entries count: whoever may not read a document hears nothing of it. See
-[Notifications](notifications.md).
+Reviewers hear within minutes that it is their turn, and every morning as long as it is; where nobody was chosen,
+everybody who may review does. If somebody who was chosen may no longer review the document, those who administer documents
+hear of it, and the page says so. The author hears that the review has ended. Access entries count: whoever may not read a
+document hears nothing of it. A notice has the number and title of the document, never what somebody wrote as a comment
+or reason; neither have the log and the audit trail. Comments send no notice. See [Notifications](notifications.md).
 
 ## Gaps
 
-Text is not read from Word, Excel and other office files. Realtime collaborative
-editing and websocket fan-out are not included in the persistence layer.
+Text is not read from Word, Excel and other office files. Nobody edits a file in the browser, alone
+or together with others. Reviewers cannot be changed otherwise than by passing a review on, and there is
+no list of all that waits for one's review; the notice leads to it.

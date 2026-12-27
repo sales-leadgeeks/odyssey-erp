@@ -789,6 +789,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	documentsService.LimitUploads(cfg.MaxUploadMB)
 	if profile, err := app.ParseReleaseProfile(cfg.ReleaseProfile); err == nil && profile != app.ReleaseProfileV010Core {
 		documentsService.Control(signInChecker, app.ScopesPermissions(cfg.ReleaseProfile))
+		documentsService.ShowAudience(documents.NewAudience(redisClient))
 	}
 	if releaseProfile.Offers("GET /documents/library/{id}/versions/{versionID}/ocr") {
 		queue := jobs.DocumentTextQueue(jobClient.AsynqClient())

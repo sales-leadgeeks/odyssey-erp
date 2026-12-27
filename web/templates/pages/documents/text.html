@@ -23,7 +23,7 @@
         {{ with .Data.Refused }}<div class="alert alert--warning mb-6" role="alert">{{ . }}</div>{{ end }}
         {{ range .Data.Pages }}
         <section class="card mb-6" id="page-{{ .Number }}" aria-labelledby="title-{{ .Number }}">
-            <div class="card__header"><h2 class="card__title" id="title-{{ .Number }}">Halaman {{ .Number }} / Page {{ .Number }}</h2></div>
+            <div class="card__header"><h2 class="card__title" id="title-{{ .Number }}">Halaman {{ .Number }} / Page {{ .Number }}</h2><a class="btn btn--secondary btn--sm" href="/documents/control/{{ $doc.ID }}/versions/{{ $.Data.Version.ID }}/review?page={{ .Number }}#write">Komentari / Comment</a></div>
             <div class="whitespace-pre-wrap document-text" data-verbatim>{{ template "partials/documents/pieces.html" .Pieces }}</div>
         </section>
         {{ else }}<p class="text-muted">{{ template "partials/documents/reading.html" $reading }}</p>{{ end }}

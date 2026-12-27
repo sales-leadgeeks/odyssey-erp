@@ -429,7 +429,7 @@ type Querier interface {
 	// =============================================================================
 	// DOCUMENT REVIEW STEPS
 	// =============================================================================
-	GetDocumentReviewStep(ctx context.Context, arg GetDocumentReviewStepParams) (DocumentReviewStep, error)
+	GetDocumentReviewStep(ctx context.Context, arg GetDocumentReviewStepParams) (GetDocumentReviewStepRow, error)
 	GetDocumentSignatureChallenge(ctx context.Context, arg GetDocumentSignatureChallengeParams) (GetDocumentSignatureChallengeRow, error)
 	GetDocumentVersion(ctx context.Context, arg GetDocumentVersionParams) (GetDocumentVersionRow, error)
 	GetFreightCharge(ctx context.Context, arg GetFreightChargeParams) (FreightCharge, error)

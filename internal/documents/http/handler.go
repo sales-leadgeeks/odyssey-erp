@@ -78,6 +78,11 @@ func (h *Handler) MountRoutes(r chi.Router) {
 	r.Route("/control", func(r chi.Router) {
 		r.Use(h.rbac.RequireAny(shared.PermDocumentsView))
 		r.With(h.rbac.RequireAny(shared.PermDocumentsApprove), h.may(documents.RightApprove)).Post("/{id}/versions/{versionID}/publish", h.publish)
+		r.With(h.may(documents.RightRead)).Get("/{id}/versions/{versionID}/review", h.reviewPage)
+		r.With(h.following()...).With(h.may(documents.RightRead)).Get("/{id}/versions/{versionID}/live", h.live)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsReview, shared.PermDocumentsApprove, shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/versions/{versionID}/pass-on", h.passOn)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion, shared.PermDocumentsReview, shared.PermDocumentsApprove, shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/versions/{versionID}/comments", h.comment)
+		r.With(h.rbac.RequireAny(shared.PermDocumentsVersion, shared.PermDocumentsReview, shared.PermDocumentsApprove, shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/comments/{commentID}/settle", h.settle)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/archive", h.archive)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin), h.may(documents.RightRead)).Post("/{id}/access/{entryID}/remove", h.removeACL)
 		r.With(h.rbac.RequireAny(shared.PermDocumentsAdmin)).Post("/classifications", h.createClassification)
@@ -274,19 +279,7 @@ func (h *Handler) versionsPage(w http.ResponseWriter, r *http.Request, page, tit
 
 // actions says which buttons a page of the document shows.
 func (h *Handler) actions(r *http.Request, doc documents.Document) (map[string]bool, error) {
-	viewer, err := h.viewer(r)
-	if err != nil {
-		return nil, err
-	}
-	granted, err := h.rbac.Granted(r)
-	if err != nil {
-		return nil, err
-	}
-	holds := func(permissions ...string) bool {
-		return slices.ContainsFunc(granted, func(p string) bool {
-			return slices.ContainsFunc(permissions, func(want string) bool { return strings.EqualFold(p, want) })
-		})
-	}
+	viewer, granted := access(r).viewer, access(r).granted
 	may := map[string]bool{"Admin": viewer.Admin}
 	for name, rule := range map[string]struct {
 		right       string
@@ -298,7 +291,8 @@ func (h *Handler) actions(r *http.Request, doc documents.Document) (map[string]b
 		"Publish": {documents.RightApprove, []string{shared.PermDocumentsApprove}},
 		"Sign":    {documents.RightSign, []string{shared.PermDocumentsSign}},
 	} {
-		if holds(rule.permissions...) {
+		if holds(granted, rule.permissions...) {
+			var err error
 			if may[name], err = h.service.May(r.Context(), viewer, doc.ID, rule.right); err != nil {
 				return nil, err
 			}
@@ -416,6 +410,10 @@ func (h *Handler) submitReview(w http.ResponseWriter, r *http.Request) {
 		h.redirectWithFlash(w, r, versionsPath, "danger", "Document version not found.")
 		return
 	}
+	if h.service.Controlled() {
+		h.askForReview(w, r, version)
+		return
+	}
 	if _, err := h.service.SubmitForReview(r.Context(), currentCompany(r), version.ID, currentUser(r)); err != nil {
 		h.logger.Warn("submit for review", slog.Int64("version_id", version.ID), slog.Any("error", err))
 		h.redirectWithFlash(w, r, versionsPath, "danger", reviewErrorMessage(err))
@@ -444,6 +442,14 @@ func (h *Handler) recordReview(w http.ResponseWriter, r *http.Request) {
 		Comments:          strings.TrimSpace(r.PostFormValue("comments")),
 	}
 	decision, err := h.service.RecordReviewDecision(r.Context(), req)
+	if h.service.Controlled() {
+		message := "Persetujuan Anda dicatat / Your approval is recorded"
+		if decision.Decision == "REJECTED" {
+			message = "Permintaan perubahan dicatat / Your request for changes is recorded"
+		}
+		h.outcome(w, r, reviewPath(version), message, err)
+		return
+	}
 	if err != nil {
 		h.logger.Warn("record review decision", slog.Int64("version_id", version.ID), slog.Any("error", err))
 		h.redirectWithFlash(w, r, versionsPath, "danger", reviewErrorMessage(err))

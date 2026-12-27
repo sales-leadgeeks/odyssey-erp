@@ -538,7 +538,7 @@ governed AI connectors.
      are not implemented). HR benefits are done; advanced QMS (SPC/ATE/calibration/LIMS), Portal
      depth (profiles/RFQ/chat/analytics), and provider connectors are not.
    - Enforce manufacturing controlled-record policies at approval and release decision
-     points; add document management depth (collaboration is backend-only),
+     points; add document management depth (editing together is backend-only),
      2FA/SSO, and enterprise compliance controls
 
 ---

@@ -49,7 +49,7 @@ var (
 
 func init() {
 	for err, message := range map[error]string{
-		ErrOwnVersion:        "Pembuat versi tidak dapat menyetujui versinya sendiri / The author of a version does not approve it",
+		ErrOwnVersion:        "Pembuat versi tidak meninjau versinya sendiri / The author of a version does not approve or refuse it",
 		ErrProof:             "Password atau kode tidak tepat / The password or code is not right",
 		ErrNotSignable:       "Hanya versi yang sedang ditinjau, disetujui, atau terbit yang ditandatangani / Only a version under review, approved or published is signed",
 		ErrNotPublishable:    "Versi ini harus disetujui dahulu / This version has to be approved first",
@@ -408,6 +408,8 @@ type VersionPage struct {
 	Challenge  string // an open challenge of the viewer
 	Own        bool   // the viewer wrote it
 	Older      bool   // a newer version is in force
+	Newest     bool
+	Comments   int // that are not settled
 }
 
 // Versions lists the versions of a document, newest first.
@@ -419,14 +421,15 @@ func (s *Service) Versions(ctx context.Context, companyID, documentID, viewerID 
 	pages := make([]VersionPage, len(versions))
 	newer := false // newest first
 	for i, version := range versions {
-		pages[i] = VersionPage{DocumentVersion: version, Own: version.CreatedBy == viewerID, Older: newer}
+		pages[i] = VersionPage{DocumentVersion: version, Own: version.CreatedBy == viewerID, Older: newer, Newest: i == 0}
 		newer = newer || version.Status == StatusPublished || version.Status == "EFFECTIVE"
 		err := s.repo.pool.QueryRow(ctx, `SELECT
 			COALESCE((SELECT id FROM document_review_steps WHERE document_version_id=$1 AND company_id=$3 AND status='PENDING' ORDER BY step_order LIMIT 1),0),
 			COALESCE((SELECT q.decision||' · '||u.email||COALESCE(' · '||NULLIF(q.comment,''),'') FROM document_review_decisions q JOIN document_review_steps t ON t.id=q.review_step_id JOIN users u ON u.id=q.reviewer_id WHERE t.document_version_id=$1 AND t.company_id=$3 ORDER BY q.id DESC LIMIT 1),''),
 			COALESCE((SELECT STRING_AGG(u.email||': '||g.meaning,'; ' ORDER BY g.id) FROM document_signatures g JOIN users u ON u.id=g.signer_id WHERE g.document_version_id=$1 AND g.company_id=$3),''),
-			COALESCE((SELECT challenge_id::text FROM document_signature_challenges WHERE document_version_id=$1 AND company_id=$3 AND signer_id=$2 AND NOT used AND expiry>NOW() ORDER BY id DESC LIMIT 1),'')`,
-			version.ID, viewerID, companyID).Scan(&pages[i].StepID, &pages[i].Decision, &pages[i].Signatures, &pages[i].Challenge)
+			COALESCE((SELECT challenge_id::text FROM document_signature_challenges WHERE document_version_id=$1 AND company_id=$3 AND signer_id=$2 AND NOT used AND expiry>NOW() ORDER BY id DESC LIMIT 1),''),
+			(SELECT COUNT(*) FROM document_comments WHERE document_version_id=$1 AND company_id=$3 AND answers IS NULL AND settled_at IS NULL)`,
+			version.ID, viewerID, companyID).Scan(&pages[i].StepID, &pages[i].Decision, &pages[i].Signatures, &pages[i].Challenge, &pages[i].Comments)
 		if err != nil {
 			return nil, err
 		}

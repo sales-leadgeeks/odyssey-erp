@@ -48,8 +48,8 @@ var Kinds = []Group{
 		{Type: TypeInspectionsDue, Name: "Setiap pagi: pemeriksaan jatuh tempo / Every morning: inspections due", Route: "GET /qms/inspections"},
 	}},
 	{"Dokumen / Documents", []Kind{
-		{Type: TypeDocumentReview, Name: "Dokumen menunggu tinjauan Anda / A document waits for your review", Route: "GET /documents/library/{id}"},
-		{Type: TypeDocumentDecided, Name: "Dokumen Anda disetujui atau ditolak / Your document was approved or refused", Route: "GET /documents/library/{id}"},
+		{Type: TypeDocumentReview, Name: "Dokumen menunggu tinjauan Anda / A document waits for your review", Route: "GET /documents/control/{id}/versions/{versionID}/review"},
+		{Type: TypeDocumentDecided, Name: "Dokumen Anda disetujui atau perlu diubah / Your document was approved or needs changes", Route: "GET /documents/control/{id}/versions/{versionID}/review"},
 		{Type: TypeDocumentDisposal, Name: "Pemusnahan dokumen menunggu orang kedua / The disposal of a document waits for a second person", Route: "GET /documents/control/retention"},
 		{Type: TypeDocumentReviewsDue, Name: "Setiap pagi: tinjauan yang menunggu / Every morning: reviews that wait", Route: "GET /documents/library"},
 	}},

@@ -297,6 +297,9 @@ func (s *Service) dispose(ctx context.Context, companyID, request int64) error {
 		if _, err := tx.Exec(ctx, `UPDATE doc_ocr_jobs SET extracted_text=NULL WHERE document_version_id=$1 AND extracted_text IS NOT NULL`, versionID); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM document_comments WHERE document_version_id=$1 AND company_id=$2`, versionID, companyID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE document_versions SET status='ARCHIVED',disposed_at=NOW(),disposed_by=$2,disposition_request_id=$3 WHERE id=$1 AND disposed_at IS NULL`, versionID, actor, request); err != nil {
 			return err
 		}

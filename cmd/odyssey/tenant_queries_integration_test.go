@@ -57,6 +57,7 @@ import (
 	salesorders "github.com/odyssey-erp/odyssey-erp/internal/sales/orders"
 	"github.com/odyssey-erp/odyssey-erp/internal/sales/quotations"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"github.com/odyssey-erp/odyssey-erp/internal/tax"
 	"github.com/odyssey-erp/odyssey-erp/internal/variance"
@@ -442,7 +443,27 @@ func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 	r := documents.NewRepository(pool)
 	texts := documents.NewService(r, &watchedStore{})
 	texts.ReadTexts(func(context.Context, int64, int64, int) error { return nil })
+	reviewed := documents.NewService(r, nil)
+	reviewed.Control(&signin.Checker{}, true)
+	// somebody who may review the version of a step, and is not its author
+	reviewer := func(ctx context.Context, step int64) (version, person int64, err error) {
+		var company int64
+		if err = pool.QueryRow(ctx, `SELECT document_version_id, company_id FROM document_review_steps WHERE id = $1`, step).Scan(&version, &company); err != nil {
+			return 0, 0, err
+		}
+		people, err := reviewed.Reviewers(ctx, company, version)
+		if err != nil || len(people) == 0 {
+			return 0, 0, errors.Join(errors.New("nobody may review it"), err)
+		}
+		return version, people[0].ID, nil
+	}
 	const (
+		newest = `NOT EXISTS (SELECT 1 FROM document_versions n WHERE n.document_id = document_versions.document_id AND n.version_number > document_versions.version_number)
+			AND EXISTS (SELECT 1 FROM documents d WHERE d.id = document_versions.document_id AND d.status <> 'ARCHIVED') AND disposed_at IS NULL`
+		draft     = newest + ` AND NOT EXISTS (SELECT 1 FROM document_reviews r WHERE r.document_version_id = document_versions.id)`
+		open      = `UPDATE document_versions SET status = 'UNDER_REVIEW' WHERE id = (SELECT id FROM document_versions WHERE ` + newest + ` ORDER BY id LIMIT 1)`
+		waits     = `INSERT INTO document_review_steps(company_id, document_version_id, step_order, name, reviewer_user_id, turn) SELECT company_id, id, 90 + (SELECT COUNT(*) FROM document_review_steps), 'suite', created_by, 1 FROM document_versions WHERE status = 'UNDER_REVIEW' ORDER BY id LIMIT 1`
+		remark    = `INSERT INTO document_comments(company_id, document_version_id, body, written_by) SELECT company_id, id, 'suite', 1 FROM document_versions WHERE ` + newest + ` ORDER BY id LIMIT 1`
 		step      = `INSERT INTO document_review_steps(company_id, document_version_id, step_order, name) SELECT company_id, id, 9, 'suite' FROM document_versions LIMIT 1`
 		job       = `INSERT INTO doc_ocr_jobs(company_id, document_version_id, blob_id, status) SELECT company_id, id, blob_id, 'PENDING' FROM document_versions LIMIT 1`
 		session   = `INSERT INTO doc_collaboration_sessions(company_id, document_version_id, session_token, host_user_id, expires_at) SELECT company_id, id, 'suite', 1, NOW() FROM document_versions LIMIT 1`
@@ -487,6 +508,46 @@ func documentLookups(pool *pgxpool.Pool) []ownedLookup {
 		{name: "review step", table: "document_review_steps", insert: step, call: found(r.GetReviewStep)},
 		{name: "review step status", table: "document_review_steps", insert: step, changes: true, call: func(ctx context.Context, company, id int64) error {
 			return r.UpdateReviewStepStatus(ctx, company, id, "APPROVED", 1)
+		}},
+		{name: "review asked for", table: "document_versions", where: draft + ` AND status = 'DRAFT'`, prepare: `UPDATE document_versions SET status = 'DRAFT' WHERE id = (SELECT id FROM document_versions WHERE ` + draft + ` ORDER BY id LIMIT 1)`, changes: true, call: func(ctx context.Context, company, id int64) error {
+			return reviewed.AskForReview(ctx, company, id, 1, documents.ReviewPlan{})
+		}},
+		{name: "review of a version", table: "document_versions", call: func(ctx context.Context, company, id int64) error {
+			_, err := reviewed.ReviewOf(ctx, documents.Viewer{UserID: 1, CompanyID: company}, documents.DocumentVersion{ID: id})
+			return err
+		}},
+		{name: "review passed on", table: "document_review_steps", where: "turn = 1 AND status = 'PENDING'", prepare: open, insert: waits, changes: true, call: func(ctx context.Context, company, id int64) error {
+			version, person, err := reviewer(ctx, id)
+			if err != nil {
+				return err
+			}
+			return reviewed.PassOn(ctx, documents.Viewer{UserID: 1, CompanyID: company, Admin: true}, version, id, person, "")
+		}},
+		{name: "review decided", table: "document_review_steps", where: "status = 'PENDING' AND name = 'anybody'", prepare: open, insert: strings.Replace(waits, "'suite', created_by, 1", "'anybody', NULL, 1", 1), changes: true, call: func(ctx context.Context, company, id int64) error {
+			version, person, err := reviewer(ctx, id)
+			if err != nil {
+				return err
+			}
+			_, err = reviewed.RecordReviewDecision(ctx, documents.ReviewDecisionRequest{CompanyID: company, DocumentVersionID: version, StepID: id, ReviewerID: person, Decision: "REJECTED", Comments: "suite"})
+			return err
+		}},
+		{name: "comment added", table: "document_versions", where: newest, changes: true, shows: `SELECT COUNT(*)::text FROM document_comments WHERE document_version_id = $1`, call: func(ctx context.Context, company, id int64) error {
+			return reviewed.Comment(ctx, company, id, 1, documents.NewComment{Body: "suite"})
+		}},
+		{name: "comment settled", table: "document_comments", insert: remark, changes: true, call: func(ctx context.Context, company, id int64) error {
+			var document int64
+			if err := pool.QueryRow(ctx, `SELECT v.document_id FROM document_comments c JOIN document_versions v ON v.id = c.document_version_id WHERE c.id = $1`, id).Scan(&document); err != nil {
+				return err
+			}
+			_, err := reviewed.Settle(ctx, company, document, id, 1, true)
+			return err
+		}},
+		{name: "comments on a version", table: "document_versions", where: "EXISTS (SELECT 1 FROM document_comments c WHERE c.document_version_id = document_versions.id AND c.settled_at IS NULL)", prepare: remark, call: func(ctx context.Context, company, id int64) error {
+			open, _, err := reviewed.CommentsOn(ctx, company, id)
+			if err == nil && len(open) == 0 {
+				err = documents.ErrCommentGone
+			}
+			return err
 		}},
 		{name: "recognition job", table: "doc_ocr_jobs", insert: job, call: found(r.GetOCRJob)},
 		{name: "recognition job carried out", table: "doc_ocr_jobs", insert: job, changes: true, call: func(ctx context.Context, company, id int64) error {

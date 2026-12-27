@@ -1,0 +1,15 @@
+{{ define "partials/documents/comment.html" }}{{ $page := .Page }}{{ with .Comment }}
+<article class="comment" id="comment-{{ .ID }}">
+    <p class="text-sm"><strong data-verbatim>{{ .Writer }}</strong> <span class="text-muted">{{ formatDateTime .WrittenAt }}</span>
+        {{ if .Page }}{{ if $page.Texts }}<a href="/documents/library/{{ $page.Document.ID }}/versions/{{ $page.Version.ID }}/ocr?page={{ .Page }}">Halaman {{ .Page }} / Page {{ .Page }}</a>{{ else }}<span>Halaman {{ .Page }} / Page {{ .Page }}</span>{{ end }}{{ end }}
+        {{ with .Place }}<span class="badge badge--muted" data-verbatim>{{ . }}</span>{{ end }}</p>
+    <div class="whitespace-pre-wrap document-text" data-verbatim>{{ .Body }}</div>
+    {{ range .Answers }}<div class="comment__answer"><p class="text-sm"><strong data-verbatim>{{ .Writer }}</strong> <span class="text-muted">{{ formatDateTime .WrittenAt }}</span></p><div class="whitespace-pre-wrap document-text" data-verbatim>{{ .Body }}</div></div>{{ end }}
+    {{ if .SettledAt }}<p class="text-muted text-sm"><span>Diselesaikan oleh / Settled by</span> <span data-verbatim>{{ .SettledBy }}</span> · {{ formatDateTime .SettledAt }}</p>{{ end }}
+    {{ if $page.MayComment }}<form class="button-group" action="/documents/control/{{ $page.Document.ID }}/comments/{{ .ID }}/settle" method="post">
+        <input type="hidden" name="csrf_token" value="{{ $page.CSRF }}">
+        {{ if .SettledAt }}<button class="btn btn--secondary btn--sm" type="submit" name="settled" value="0">Buka lagi / Open again</button>
+        {{ else }}<a class="btn btn--secondary btn--sm" href="{{ $page.Path }}/review?answer={{ .ID }}#write">Jawab / Answer</a><button class="btn btn--secondary btn--sm" type="submit" name="settled" value="1">Selesai / Settle</button>{{ end }}
+    </form>{{ end }}
+</article>
+{{ end }}{{ end }}

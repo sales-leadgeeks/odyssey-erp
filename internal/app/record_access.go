@@ -92,6 +92,7 @@ var pathRecords = map[string]string{
 	"/documents/control/retention/policies/{policyID}":      ownedBy("retention_policies"),
 	"/documents/control/retention/holds/{holdID}":           ownedBy("legal_holds"),
 	"/documents/control/retention/requests/{requestID}":     ownedBy("disposition_requests"),
+	"/documents/control/{id}/comments/{commentID}":          ownedBy("document_comments"),
 	"/documents/control/{id}/versions/{versionID}":          ownedBy("document_versions"),
 	"/documents/library/{id}":                               ownedBy("documents"),
 	"/documents/library/{id}/sessions/{sessionID}":          ownedBy("doc_collaboration_sessions"),
@@ -364,6 +365,7 @@ var recordForms = []recordForm{
 	{"/documents", []string{"documents/http"}, map[string]string{
 		"category_id":       ownedBy("document_categories"),
 		"classification_id": ownedBy("document_classifications"),
+		"comment_id":        ownedBy("document_comments"),
 		"parent_id":         ownedBy("document_categories"),
 		"request_id":        ownedBy("disposition_requests"),
 		"session_id":        ownedBy("doc_collaboration_sessions"),

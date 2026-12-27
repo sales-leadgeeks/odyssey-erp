@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,12 +16,31 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-type documentKey struct{}
+type openedKey struct{}
+
+// openedDocument is what may found out about the path and the user.
+type openedDocument struct {
+	documents.Document
+	version documents.DocumentVersion // if the path names one
+	viewer  documents.Viewer
+	granted []string
+}
 
 // opened is the document of the path, which the access entries let the user reach.
 func opened(r *http.Request) documents.Document {
-	doc, _ := r.Context().Value(documentKey{}).(documents.Document)
-	return doc
+	return access(r).Document
+}
+
+func access(r *http.Request) openedDocument {
+	found, _ := r.Context().Value(openedKey{}).(openedDocument)
+	return found
+}
+
+// holds says whether somebody has one of the permissions.
+func holds(granted []string, permissions ...string) bool {
+	return slices.ContainsFunc(granted, func(p string) bool {
+		return slices.ContainsFunc(permissions, func(want string) bool { return strings.EqualFold(p, want) })
+	})
 }
 
 // may opens the document {id} for a route, and refuses it unless it belongs to the
@@ -29,14 +49,14 @@ func opened(r *http.Request) documents.Document {
 func (h *Handler) may(right string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			viewer, err := h.viewer(r)
+			viewer, granted, err := h.viewerWith(r)
 			if err != nil {
 				h.refuse(w, r, err)
 				return
 			}
 			doc, err := h.service.Get(r.Context(), viewer.CompanyID, parseInt64(chi.URLParam(r, "id")))
+			var version documents.DocumentVersion
 			if text := chi.URLParam(r, "versionID"); err == nil && text != "" {
-				var version documents.DocumentVersion
 				if version, err = h.service.GetVersion(r.Context(), viewer.CompanyID, parseInt64(text)); err == nil && version.DocumentID != doc.ID {
 					err = documents.ErrDocumentVersionNotFound
 				}
@@ -61,21 +81,25 @@ func (h *Handler) may(right string) func(http.Handler) http.Handler {
 				h.refuse(w, r, documents.ErrArchived)
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), documentKey{}, doc)))
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), openedKey{}, openedDocument{doc, version, viewer, granted})))
 		})
 	}
 }
 
 func (h *Handler) viewer(r *http.Request) (documents.Viewer, error) {
+	viewer, _, err := h.viewerWith(r)
+	return viewer, err
+}
+
+// viewerWith returns the user of a request with the permissions they have.
+func (h *Handler) viewerWith(r *http.Request) (documents.Viewer, []string, error) {
 	viewer := documents.Viewer{UserID: currentUser(r), CompanyID: currentCompany(r)}
 	granted, err := h.rbac.Granted(r)
 	if errors.Is(err, rbac.ErrNoRequestUser) {
-		return viewer, documents.ErrDocumentNotFound
+		return viewer, nil, documents.ErrDocumentNotFound
 	}
-	for _, permission := range granted {
-		viewer.Admin = viewer.Admin || strings.EqualFold(permission, shared.PermDocumentsAdmin)
-	}
-	return viewer, err
+	viewer.Admin = holds(granted, shared.PermDocumentsAdmin)
+	return viewer, granted, err
 }
 
 // refuse answers a page or a script with the reason, and goes back to the library

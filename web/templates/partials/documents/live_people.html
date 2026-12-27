@@ -1,0 +1,1 @@
+{{ define "partials/documents/live_people.html" }}{{ with .People }}<p class="text-sm mb-6"><span class="badge badge--info">Sedang membuka dokumen ini juga / Also looking at this document</span> <span data-verbatim>{{ range $i, $name := . }}{{ if $i }}, {{ end }}{{ $name }}{{ end }}</span></p>{{ end }}{{ end }}

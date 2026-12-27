@@ -1,0 +1,4 @@
+{{ define "partials/documents/live_comments.html" }}
+{{ range .Open }}{{ template "partials/documents/comment.html" (dict "Comment" . "Page" $) }}{{ else }}<p class="text-muted mb-6">Tidak ada komentar yang terbuka. / No open comments.</p>{{ end }}
+{{ with .Settled }}<details id="settled" class="mt-4 mb-6"><summary>{{ len . }} selesai / {{ len . }} settled</summary><div class="mt-4">{{ range . }}{{ template "partials/documents/comment.html" (dict "Comment" . "Page" $) }}{{ end }}</div></details>{{ end }}
+{{ end }}
