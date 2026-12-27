@@ -27,7 +27,7 @@ func (s *Service) Get(ctx context.Context, id int64) (Unit, error) {
 }
 
 func (s *Service) Create(ctx context.Context, unit Unit) (Unit, error) {
-	if err := s.validate(unit); err != nil {
+	if err := Validate(unit); err != nil {
 		return Unit{}, err
 	}
 	return s.repo.Create(ctx, unit)
@@ -37,7 +37,7 @@ func (s *Service) Update(ctx context.Context, id int64, unit Unit) error {
 	if id <= 0 {
 		return errors.New("invalid unit ID")
 	}
-	if err := s.validate(unit); err != nil {
+	if err := Validate(unit); err != nil {
 		return err
 	}
 	return s.repo.Update(ctx, id, unit)

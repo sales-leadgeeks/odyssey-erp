@@ -167,7 +167,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			// to hr.compensation.admin holders; create() enforces the same.
 			"CanAdminCompensation": perms.compensationAdmin && h.compensation != nil,
 			"EmploymentTypes":      employmentTypes,
-			"PTKPCodes":            ptkpCodes,
+			"PTKPCodes":            PTKPCodes,
 			"Filter": map[string]any{
 				"Search":       q,
 				"DepartmentID": selectedDept,

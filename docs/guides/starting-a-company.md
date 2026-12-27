@@ -1,0 +1,62 @@
+# Starting a company
+
+How a new company comes to its first posting. The first administrator and the first company are made on the server, see
+[Deployment](../DEPLOYMENT.md#4-the-first-administrator-and-the-first-company).
+
+## Master data from files
+
+`/masterdata/import` takes the chart of accounts, units, product categories, products, customers, suppliers and employees
+from CSV or XLSX. It is served by `v0.11-finance` and `full`, not by `v0.10-core`. This order works, as each file can only
+name what is there already: accounts; units, categories and suppliers; products; customers; employees (their departments and
+positions are made at `/hr/employees` before).
+
+1. Download the template of what you want to bring. The XLSX has a second sheet that says what each column takes. Delete the
+   example.
+2. Send the file. The page says for every row whether it is new, changed (from what to what), the same, or wrong and why, with
+   the number that the row has in the spreadsheet. Nothing has been saved yet.
+3. Take it over. All rows are written or none. If somebody has changed one of the records since you looked, nothing is written
+   and you see what the file would do now.
+
+A file with wrong rows cannot be taken over. Download them as a file with the reasons, correct them in your file and send it
+again.
+
+### Rules
+
+- **Columns** are known by their heading, in Indonesian or English, in any order. A heading that is not known, a needed one that
+  is missing, or two that mean the same refuse the file. Columns that are not there are named on the page and stay as they are.
+- **The code** says which record is meant, exactly as it is written. The same file a second time changes nothing.
+- **An empty cell** leaves what there is. To clear something, use the form.
+- **Codes, phone and tax numbers** are text. Where a spreadsheet has made a number of one, it is taken as long as the cell
+  shows all of it; one that shows as `1.2E+15`, or has more than 15 digits, is refused. The columns of the template are
+  formatted as text, so that zeros in front stay.
+- **Amounts** are written as in the forms, `1250.50`. In a CSV file `30.000` is refused, since it can mean two things. A number in
+  a cell of an XLSX file has no such doubt.
+- **Dates** are `2026-12-31`, or a date in XLSX. `03/04/2026` is refused; `31/12/2026` can only be read in one way.
+- Text that begins with `=`, `+`, `-` or `@` is text, also in the files that can be downloaded. Formulas are not calculated: what
+  the cell last showed counts.
+- A workbook has one sheet with rows.
+
+| Limit | |
+|-------|---|
+| Size of a file | 10 MB |
+| Products, customers, suppliers | 20,000 rows |
+| Accounts, units, categories | 5,000 rows |
+| Employees | 2,000 rows |
+
+### Who may
+
+`master.import` opens the page. Each kind also takes the rights of its form: `finance.gl.edit` for accounts, `master.edit` for
+units, categories, products and suppliers, `sales.customer.create` and `sales.customer.edit` for customers, and
+`hr.employee.admin` for employees. Units, and records that every company uses, are changed by whoever holds `org.edit`; an
+installation with one company does not ask for that.
+
+Personal data of employees (NIK, NPWP, date of birth, address) take `hr.employee.sensitive`, salary and bank account
+`hr.compensation.admin`. For others these headings are not known, and the preview shows nothing of them. A salary is only taken for
+an employee who has none, from the hire date on. Department, position, manager, employment type and salary of somebody who is
+there already change on a certain day, so they are changed on their page.
+
+Bank accounts of suppliers are not in the file: a second person accepts them on the page of the supplier.
+
+A file is seen by whoever sent it, and kept until it is taken over or thrown away, or a day later at the latest when the next one
+comes. The audit trail has who took over which file, with the numbers of new, changed and unchanged records
+(`data_import.take`).

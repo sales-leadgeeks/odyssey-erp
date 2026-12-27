@@ -100,6 +100,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/imports"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
@@ -880,6 +881,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		SalesHandler:           salesHandler,
 		ShopOrders:             shopOrders,
 		MasterDataHandler:      masterdataHandler,
+		ImportPages:            imports.NewPages(logger, imports.NewService(dbpool, hrEmployeeService, hrCompensationService, releaseProfile.Offers), templates, rbacMiddleware),
 		Pool:                   dbpool,
 		RBACMiddleware:         rbacMiddleware,
 		ReportHandler:          reportHandler,

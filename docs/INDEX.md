@@ -53,6 +53,9 @@ Detailed guides for various business domains and technical workflows.
 * [Manufacturing Governance Quick Start](./guides/MFG-GOVERNANCE-QUICK-START.md)
 * [WMS (Warehouse Management)](./guides/wms.md)
 
+### Getting a Company Going
+* [Starting a company](./guides/starting-a-company.md)
+
 ### HR, Governance & Operations
 * [Approvals & HR Core](./guides/approvals-hr-core.md)
 * [Payroll](./guides/payroll.md)

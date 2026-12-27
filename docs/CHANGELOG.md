@@ -284,9 +284,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   on for the connection. Choose the day from which orders are taken over so that none comes a second time that was entered by
   hand. Let the shop send the notices `orders/cancelled` and `refunds/create` as well. Migration `000266`; `000267` drops
   `connector_sync_runs`, to which nothing has ever written. See the [guide](guides/web-shops.md#after-an-upgrade).
+- Give `master.import` to the roles that should bring master data from files, besides the rights of the forms. The administrator
+  role gets it with migration `000285`; until now it opened nothing.
 
 ### Fixed
 
+- The chart of accounts, units, categories, products, customers, suppliers and employees come from CSV or XLSX files, with a
+  template for each. A preview says for every row what it would do; a file is taken over as a whole or not at all, and only as it
+  was looked at. Not part of `v0.10-core`. See [Starting a company](guides/starting-a-company.md#master-data-from-files).
 - People put reports together themselves: sales by customer and product, purchases, lead time of suppliers, stock turnover
   and stock that does not move, ageing, ledger, budget, production and headcount, with columns, filters and a period of
   their choice, on the page and as CSV or XLSX. Reports are saved with their versions, shared with the company, and put

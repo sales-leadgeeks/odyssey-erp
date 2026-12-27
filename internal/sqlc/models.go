@@ -2085,6 +2085,20 @@ type DashboardWidget struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type DataImport struct {
+	ID          int64              `json:"id"`
+	CompanyID   int64              `json:"company_id"`
+	Kind        string             `json:"kind"`
+	FileName    string             `json:"file_name"`
+	Content     []byte             `json:"content"`
+	UploadedBy  int64              `json:"uploaded_by"`
+	UploadedAt  pgtype.Timestamptz `json:"uploaded_at"`
+	TakenAt     pgtype.Timestamptz `json:"taken_at"`
+	RowsNew     pgtype.Int4        `json:"rows_new"`
+	RowsChanged pgtype.Int4        `json:"rows_changed"`
+	RowsSame    pgtype.Int4        `json:"rows_same"`
+}
+
 // Delivery orders for fulfilling sales orders with inventory integration
 type DeliveryOrder struct {
 	ID int64 `json:"id"`

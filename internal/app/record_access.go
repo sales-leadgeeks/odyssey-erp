@@ -184,6 +184,7 @@ var pathRecords = map[string]string{
 	"/payroll/tax/settled/{id}":                             ownedBy("hr_employees"),
 	"/payroll/{id}":                                         ownedBy("payroll_runs"),
 	"/payroll/{id}/adjustments/{adjustmentID}":              ownedThrough("payroll_adjustments", "component_id", "payroll_components"),
+	"/masterdata/import/{id}":                               ownedBy("data_imports"),
 	"/pos/history/sessions/{id}":                            ownedBy("pos_sessions"),
 	"/pos/history/tickets/{id}":                             ownedBy("pos_tickets"),
 	"/pos/sessions/{id}":                                    ownedBy("pos_sessions"),

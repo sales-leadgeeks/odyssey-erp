@@ -162,6 +162,7 @@ var coreOnlyBlockedPrefixes = []string{
 	"/finance/banking/imports",
 	"/finance/banking/pending",
 	"/finance/banking/till",
+	"/masterdata/import",
 	"/pos/history",
 	"/projects/hours",
 	"/projects/workspace",

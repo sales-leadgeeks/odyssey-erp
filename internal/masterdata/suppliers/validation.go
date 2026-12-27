@@ -8,7 +8,8 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
-func (s *Service) validate(sup Supplier) error {
+// Validate says what is wrong with a supplier, wherever it comes from.
+func Validate(sup Supplier) error {
 	if strings.TrimSpace(sup.Code) == "" {
 		return errors.New("supplier code is required")
 	}

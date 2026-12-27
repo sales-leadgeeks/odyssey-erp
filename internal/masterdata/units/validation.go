@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-func (s *Service) validate(u Unit) error {
+// Validate says what is wrong with a unit, wherever it comes from.
+func Validate(u Unit) error {
 	if strings.TrimSpace(u.Code) == "" {
 		return errors.New("unit code is required")
 	}

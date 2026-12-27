@@ -61,6 +61,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
+	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/imports"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
@@ -115,6 +116,7 @@ type RouterParams struct {
 	SalesHandler       *sales.Handler
 	ShopOrders         *marketplace.Pages // nil where shops are not served
 	MasterDataHandler  *masterdata.Handler
+	ImportPages        *imports.Pages
 	APHandler          *ap.Handler
 	Pool               *pgxpool.Pool
 	RBACMiddleware     rbac.Middleware
@@ -947,6 +949,12 @@ func NewRouter(params RouterParams) http.Handler {
 			if params.ShopOrders != nil {
 				r.Route("/shop-orders", params.ShopOrders.MountRoutes)
 			}
+		}))
+	}
+	if params.ImportPages != nil {
+		r.Route(imports.Path, companyScoped(func(r chi.Router) {
+			r.Use(params.masterDataScope(globalRoles))
+			params.ImportPages.MountRoutes(r)
 		}))
 	}
 	if params.MasterDataHandler != nil {

@@ -1,0 +1,41 @@
+{{ define "pages/masterdata/import.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $u := .Data.Upload }}{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <p class="text-sm"><a class="link" href="/masterdata/import">Impor dari berkas / Import from files</a></p>
+            <h1 class="page-title" data-verbatim>{{ $u.FileName }}</h1>
+            <p class="page-subtitle"><span>{{ $u.Kind.Name }}</span></p>
+        </div>
+        {{ if .Data.Plan }}<div class="page-header__actions flex-wrap">
+            {{ if and .Data.Writes (not .Data.Wrong) }}<form method="post" action="/masterdata/import/{{ $u.ID }}" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="preview" value="{{ .Data.Plan.Digest }}"><button type="submit" class="btn btn--primary">Ambil alih {{ .Data.Writes }} baris / Take over {{ .Data.Writes }} rows</button></form>{{ end }}
+            <form method="post" action="/masterdata/import/{{ $u.ID }}/drop" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--secondary">Buang / Throw away</button></form>
+        </div>{{ end }}
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problem }}<div class="alert alert-error" role="alert"><span>{{ . }}</span></div>{{ end }}
+        {{ if $u.Taken }}<section class="card"><p>Berkas ini sudah diambil alih. Isinya tidak disimpan. / This file has been taken over. Its content is not kept.</p>
+            <dl class="data-list mt-4"><div class="data-list__item"><dt>Baru / New</dt><dd>{{ $u.New }}</dd></div><div class="data-list__item"><dt>Berubah / Changed</dt><dd>{{ $u.Changed }}</dd></div><div class="data-list__item"><dt>Sama / The same</dt><dd>{{ $u.Same }}</dd></div></dl></section>{{ end }}
+        {{ with .Data.Plan }}
+        {{ if $.Data.Wrong }}<div class="alert alert-error" role="alert"><div><p>{{ $.Data.Wrong }} baris salah, jadi berkas ini belum dapat diambil alih. Perbaiki lalu kirim lagi. / {{ $.Data.Wrong }} rows are wrong, so this file cannot be taken over yet. Correct them and send it again.</p><p><span>Unduh baris yang salah / Download the wrong rows</span>: <a class="link" href="/masterdata/import/{{ $u.ID }}/wrong?format=xlsx">XLSX</a> · <a class="link" href="/masterdata/import/{{ $u.ID }}/wrong?format=csv">CSV</a></p></div></div>
+        {{ else if not $.Data.Writes }}<div class="alert alert-info" role="status">Semua isi berkas ini sudah ada; tidak ada yang perlu diambil alih. / Everything in this file is there already; there is nothing to take over.</div>
+        {{ else }}<div class="alert alert-info" role="status">Belum ada yang disimpan. Periksa baris-barisnya, lalu ambil alih semuanya sekaligus. / Nothing has been saved yet. Look at the rows and take all of them over at once.</div>{{ end }}
+        {{ with .Table.Missing }}<p class="text-muted text-sm mb-4"><span>Tidak ada di berkas, jadi tidak berubah / Not in the file, so left as they are</span>: {{ range $i, $c := . }}{{ if $i }}, {{ end }}<span>{{ $c }}</span>{{ end }}</p>{{ end }}
+        <section class="card" aria-label="Baris / Rows">
+            <nav class="button-group mb-4 flex-wrap" aria-label="Baris / Rows">{{ range $.Data.Tabs }}<a class="btn btn--sm {{ if .Open }}btn--primary{{ else }}btn--secondary{{ end }}" href="{{ .Link }}"{{ if .Open }} aria-current="page"{{ end }}><span>{{ .Name }}</span> {{ .Count }}</a>{{ end }}</nav>
+            <div class="table-wrap"><table class="table"><caption class="sr-only">Baris berkas / Rows of the file</caption>
+                <thead><tr><th scope="col" class="numeric-right">Baris / Row</th><th scope="col">Hasil / Result</th><th scope="col">Kode / Code</th><th scope="col">Nama / Name</th><th scope="col">Isinya / What it says</th></tr></thead>
+                <tbody>{{ range $e := $.Data.Rows }}<tr><td class="numeric-right">{{ .Line }}</td>
+                    <td>{{ if eq .State "new" }}<span class="badge badge--success">Baru / New</span>{{ else if eq .State "changed" }}<span class="badge badge--info">Berubah / Changed</span>{{ else if eq .State "wrong" }}<span class="badge badge--error">Salah / Wrong</span>{{ else }}<span class="badge badge--neutral">Sama / The same</span>{{ end }}{{ if and .Shared (eq .State "changed") }}<br><span class="text-sm">Dipakai semua perusahaan / Used by every company</span>{{ end }}</td>
+                    <td data-verbatim>{{ .Code }}</td><td><span data-verbatim>{{ .Name }}</span>{{ range .Problems }}<p class="text-error">{{ . }}</p>{{ end }}</td>
+                    <td>{{ if ne .State "wrong" }}{{ range .Changes }}<div><span class="text-muted">{{ .Column.Heading }}</span>: {{ if eq $e.State "changed" }}{{ if .From }}<span{{ if not .Column.Fixed }} data-verbatim{{ end }}>{{ .Column.Show .From }}</span>{{ else }}<span class="text-muted">kosong / empty</span>{{ end }} → {{ end }}<span{{ if not .Column.Fixed }} data-verbatim{{ end }}>{{ .Column.Show .To }}</span></div>{{ end }}{{ end }}</td></tr>
+                {{ else }}<tr><td colspan="5">Tidak ada. / None.</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if gt $.Data.Pages 1 }}<nav class="button-group mt-4" aria-label="Halaman / Pages">{{ with $.Data.Before }}<a class="btn btn--secondary btn--sm" href="{{ . }}">Sebelumnya / Previous</a>{{ end }}<span class="text-sm">Halaman {{ $.Data.Page }} dari {{ $.Data.Pages }} / Page {{ $.Data.Page }} of {{ $.Data.Pages }}</span>{{ with $.Data.After }}<a class="btn btn--secondary btn--sm" href="{{ . }}">Berikutnya / Next</a>{{ end }}</nav>{{ end }}
+        </section>
+        {{ end }}
+    </div>
+</div>
+{{ end }}

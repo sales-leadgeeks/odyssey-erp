@@ -408,6 +408,8 @@ in this order, with `RELEASE_PROFILE=v0.11-finance` or `full`:
 3. `/accounting/periods`: the months in which you book. `/tax/settings` and `/masterdata/taxes`: the rates that apply to you. None
    is assumed.
 4. `/masterdata/branches`, `/masterdata/warehouses`, `/masterdata/units`, then products, customers and suppliers.
+   `/masterdata/import` takes accounts, units, products, customers, suppliers and employees from files; see
+   [Starting a company](guides/starting-a-company.md).
 5. `/users/new` for the people, with roles made at `/access/templates`. Set `WORKER_SYSTEM_USER_ID` to an account that nobody uses.
 
 `v0.10-core` has no pages for steps 1 to 3 and for the templates: set such an installation up with `v0.11-finance`, which serves
