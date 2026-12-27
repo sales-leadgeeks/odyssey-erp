@@ -1,77 +1,35 @@
 # Marketplace Order Import (Parked)
 
-The worker no longer imports marketplace orders. `ecommerce.order.created`
-events are held in the outbox by the dispatcher (`internal/outbox/dispatcher.go`,
-`Hold`), wired in `cmd/worker/marketplace.go` through
-`internal/sales/orders/marketplace_parked.go`.
+Under `v0.10-core` and `v0.11-finance` the worker does not take orders of web shops. `ecommerce.order.created` and
+`ecommerce.order.cancelled` are held in the outbox by the dispatcher (`internal/outbox/dispatcher.go`, `Hold`; wired in
+`cmd/worker/marketplace.go` through `marketplace.Park`). `full` takes them, see the [guide](../guides/web-shops.md).
 
-Held events are never claimed: `publish_attempts` stays 0, `last_error` stays
-NULL, no warnings are logged and they do not take claim slots from other events.
-`ecommerce.order.updated` is still acknowledged by a no-op handler that logs at
-Debug level ("marketplace order update sync not supported"), so updates do not
-accumulate.
+Held events are never claimed: `publish_attempts` stays 0, `last_error` stays NULL, no warnings are logged and they do not
+take claim slots from other events. `ecommerce.order.updated` is acknowledged by a no-op handler, so updates do not accumulate.
 
 ## Inspect held events (read-only)
 
 ```sql
 SELECT id, company_id, aggregate_id AS connection_id, event_type, publish_attempts, created_at
 FROM outbox_events
-WHERE event_type = 'ecommerce.order.created' AND published_at IS NULL
+WHERE event_type IN ('ecommerce.order.created', 'ecommerce.order.cancelled') AND published_at IS NULL
 ORDER BY created_at;
 ```
 
-Before re-enabling the import, check the volume with `SELECT COUNT(*)` over the
-same `WHERE` clause.
+## Replay
 
-## Re-enable (code change)
+There is nothing to run. A worker that is started with `RELEASE_PROFILE=full` claims the held events, oldest first. They only
+store the orders on `/sales/shop-orders`, where these wait: a sales order is made of them after somebody has switched the
+import on for the connection, and only of those since the day that they choose. The shop is asked for each order before that,
+so it does not matter how old the event is.
 
-Replay is a code change, not a SQL statement; none is run as part of parking.
+Orders that the live import of long ago has made have no `connector_object_mappings` row, because it never recorded the number
+of the order at the shop (finder query in
+[Order-to-Cash Audit Data Checks](o2c-audit-data-checks.md#orders-created-by-the-live-marketplace-import)). They would come a
+second time: choose a later day, or leave them out on the page.
 
-Prerequisite: backfill the dedupe rows. The orders the live import created
-(listed by the finder query in
-[Order-to-Cash Audit Data Checks](o2c-audit-data-checks.md#orders-created-by-the-live-marketplace-import))
-have no `connector_object_mappings` row, because the live import never recorded
-the Shopify order id. Before re-enabling, add one row per such order that is a
-real import (confirm each against Shopify; the query is a heuristic): the
-connection's `connection_id` and `company_id`, `remote_entity_type = 'order'`,
-`remote_entity_id` = the Shopify order id, `local_entity_type = 'sales_order'`
-and `local_entity_id` = the sales order id. Without the row a re-delivered
-Shopify order is not recognised as imported and the hardened import creates a
-second order. Decide each row with finance; no data fix is shipped here.
-
-1. Remove the `Hold` from `ParkMarketplaceImport`.
-2. Register the hardened `RegisterOutboxHandlers` processor in the worker.
-3. Deploy. The dispatcher claims the held events in `created_at` order on its
-   next poll.
-
-## The hardened import (not registered)
-
-`RegisterOutboxHandlers` in `internal/sales/orders/marketplace.go` is the
-processor a re-enable registers. It imports each Shopify order at most once
-and never substitutes defaults:
-
-- Dedupe: an existing `connector_object_mappings` row (remote type `order`,
-  remote id = Shopify order id) for the connection means "already imported";
-  the event is acknowledged without a write. The order and its mapping
-  (local type `sales_order`) are written in one transaction; a concurrent
-  import that loses the race hits
-  `connector_object_mappings_connection_id_remote_entity_type__key`, rolls its
-  order back and is acknowledged.
-- Mappings it requires for the connection: `customer` (Shopify customer id,
-  or `guest` for guest checkouts), `product` (Shopify variant id) and
-  `warehouse` / `default`. A missing mapping fails the event permanently
-  (`ErrMappingMissing`, parked with `last_error`); create the mapping before
-  re-enabling.
-- Creator: the worker system user (`WORKER_SYSTEM_USER_ID`), checked to exist
-  and be active before each import (`ErrConfiguration`, permanent).
-- Unparseable prices, quantities below one, and orders with no id or no lines
-  fail permanently (`ErrInvalidPayload`). Database errors are retried.
-- `ecommerce.order.updated` stays a Debug no-op: update sync is a later
-  feature.
-
-Orders the import created while it was live (with fallback id 1 references,
-possibly duplicated) are found with the read-only query in
-[Order-to-Cash Audit Data Checks](o2c-audit-data-checks.md#orders-created-by-the-live-marketplace-import).
+Going back to an earlier release holds the events of the orders that are still waiting again (`000266` down), unless they are
+older than 30 days.
 
 ## Payment events parked by a permanent failure
 

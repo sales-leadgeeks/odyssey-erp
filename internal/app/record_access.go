@@ -218,6 +218,8 @@ var pathRecords = map[string]string{
 	"/sales/customers/{id}":                                 ownedBy("customers"),
 	"/sales/orders/{id}":                                    ownedBy("sales_orders"),
 	"/sales/quotations/{id}":                                ownedBy("quotations"),
+	"/sales/shop-orders/{id}":                               ownedBy("marketplace_orders"),
+	"/sales/shop-orders/notices/{id}":                       ownedBy("connector_inbox_events"),
 	"/settings/api/keys/{id}":                               ownedBy("api_keys"),
 	"/settings/api/webhooks/{id}":                           ownedBy("webhook_subscriptions"),
 	"/settings/api/deliveries/{id}":                         ownedThrough("webhook_deliveries", "subscription_id", "webhook_subscriptions"),

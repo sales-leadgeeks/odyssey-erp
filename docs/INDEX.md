@@ -63,6 +63,7 @@ Detailed guides for various business domains and technical workflows.
 
 ### Customer & Sales
 * [CRM](./guides/crm.md)
+* [Web Shops](./guides/web-shops.md)
 * [Sales](./guides/sales.md)
 * [POS](./guides/pos.md)
 * [Portal](./guides/portal.md)
@@ -86,7 +87,7 @@ Detailed guides for various business domains and technical workflows.
 * [Testing Runbook](./guides/testing-runbook.md)
 * [User Profile Settings Runbook](./guides/runbook-user-preferences.md)
 * [Boardpack Runbook](./guides/runbook-boardpack.md)
-* [Marketplace Import (Parked)](./operations/marketplace-import-parked.md)
+* [Marketplace Import (Parked)](./operations/marketplace-import-parked.md) – `v0.10-core` and `v0.11-finance`
 * [Order-to-Cash Audit Data Checks](./operations/o2c-audit-data-checks.md)
 * [QMS and CMMS Audit Data Checks](./operations/qms-cmms-audit-data-checks.md)
 * [How-to Boardpack](./guides/howto-boardpack.md)

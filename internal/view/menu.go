@@ -158,6 +158,7 @@ var menu = []MenuGroup{
 		{Path: "/sales/customers", Label: "Pelanggan / Customers", Opens: "sales.customer.view"},
 		{Path: "/sales/quotations", Label: "Penawaran / Quotations", Opens: "sales.quotation.view"},
 		{Path: "/sales/orders", Label: "Pesanan penjualan / Sales orders", Opens: "sales.order.view"},
+		{Path: "/sales/shop-orders", Label: "Pesanan toko / Orders of shops", Opens: "sales.order.view"},
 		{Path: "/delivery/orders", Label: "Surat jalan / Delivery orders", Opens: "delivery.order.view"},
 		{Path: "/pos/terminal", Label: "Kasir / Till", Opens: "pos.manage pos.sell pos.view"},
 		{Path: "/pos/history", Label: "Sesi dan tiket kasir / Till sessions and tickets", Opens: "pos.manage pos.view"},

@@ -59,6 +59,7 @@ import (
 	insightshhtp "github.com/odyssey-erp/odyssey-erp/internal/insights/http"
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
@@ -110,6 +111,7 @@ type RouterParams struct {
 	InventoryHandler   *inventory.Handler
 	ProcurementHandler *procurement.Handler
 	SalesHandler       *sales.Handler
+	ShopOrders         *marketplace.Pages // nil where shops are not served
 	MasterDataHandler  *masterdata.Handler
 	APHandler          *ap.Handler
 	Pool               *pgxpool.Pool
@@ -940,6 +942,9 @@ func NewRouter(params RouterParams) http.Handler {
 		r.Route("/sales", companyScoped(func(r chi.Router) {
 			useCoreScope(r, shared.PermCustomerView, shared.PermQuotationView, shared.PermSalesOrderView)
 			params.SalesHandler.MountRoutes(r)
+			if params.ShopOrders != nil {
+				r.Route("/shop-orders", params.ShopOrders.MountRoutes)
+			}
 		}))
 	}
 	if params.MasterDataHandler != nil {

@@ -271,7 +271,6 @@ type Querier interface {
 	CreateSalesOrder(ctx context.Context, arg CreateSalesOrderParams) (int64, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) error
 	CreateSupplier(ctx context.Context, arg CreateSupplierParams) (CreateSupplierRow, error)
-	CreateSyncRun(ctx context.Context, arg CreateSyncRunParams) (ConnectorSyncRun, error)
 	CreateTax(ctx context.Context, arg CreateTaxParams) (Tax, error)
 	CreateTreasuryPaymentBatch(ctx context.Context, arg CreateTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error)
 	CreateTreasuryPaymentBatchItem(ctx context.Context, arg CreateTreasuryPaymentBatchItemParams) (TreasuryPaymentBatchItem, error)
@@ -369,6 +368,11 @@ type Querier interface {
 	ForgetForecastPaymentRows(ctx context.Context, arg ForgetForecastPaymentRowsParams) error
 	// Of runs that are older than five weeks the last one of each week stays for two years, to compare it with what came.
 	ForgetForecastRuns(ctx context.Context, arg ForgetForecastRunsParams) error
+	// Who has ordered is known for 90 days after the last change of an order here or there, and of one that is not decided for a year.
+	ForgetShopContacts(ctx context.Context, arg ForgetShopContactsParams) (int64, error)
+	// The order has what they said, and a shop does not repeat for so long what we could not read. Of news that nobody has
+	// handled the only copy that is needed is the one that waits; it goes after a year, as an order about which nobody decides.
+	ForgetShopNotices(ctx context.Context, arg ForgetShopNoticesParams) error
 	FxRateForPeriod(ctx context.Context, arg FxRateForPeriodParams) (FxRateForPeriodRow, error)
 	// The currency of the costs of a receipt, that of its order, and the currency
 	// of the company.
@@ -689,6 +693,7 @@ type Querier interface {
 	InsertReviewDecision(ctx context.Context, arg InsertReviewDecisionParams) (int64, error)
 	InsertRun(ctx context.Context, arg InsertRunParams) (EliminationRun, error)
 	InsertSalesOrderLine(ctx context.Context, arg InsertSalesOrderLineParams) (int64, error)
+	InsertShopOrder(ctx context.Context, arg InsertShopOrderParams) (int64, error)
 	InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) (VarianceSnapshot, error)
 	// =============================================================================
 	// SPARE PARTS
@@ -747,6 +752,7 @@ type Querier interface {
 	LatestDocuments(ctx context.Context, arg LatestDocumentsParams) ([]LatestDocumentsRow, error)
 	// It counts as delivered and keeps its error.
 	LeaveEvent(ctx context.Context, arg LeaveEventParams) (LeaveEventRow, error)
+	LeaveShopOrderOut(ctx context.Context, arg LeaveShopOrderOutParams) (string, error)
 	// OPEN, CLOSED (provisionally) or LOCKED for the companies together, and whether anybody keeps the month.
 	LedgerPeriodStatus(ctx context.Context, arg LedgerPeriodStatusParams) (LedgerPeriodStatusRow, error)
 	LineCameFromAward(ctx context.Context, arg LineCameFromAwardParams) error
@@ -865,6 +871,8 @@ type Querier interface {
 	ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsRow, error)
 	ListScorecards(ctx context.Context, arg ListScorecardsParams) ([]ListScorecardsRow, error)
 	ListSerials(ctx context.Context, arg ListSerialsParams) ([]ListSerialsRow, error)
+	// Those with trouble are among those with a problem, too.
+	ListShopOrders(ctx context.Context, arg ListShopOrdersParams) ([]ListShopOrdersRow, error)
 	ListSnapshots(ctx context.Context, arg ListSnapshotsParams) ([]ListSnapshotsRow, error)
 	// Active products of the company plus shared ones, for the spare-part form;
 	// the company's own products come first, after the one that is chosen already;
@@ -944,6 +952,8 @@ type Querier interface {
 	LockSalesOrderLines(ctx context.Context, salesOrderID int64) ([]int64, error)
 	LockScorecard(ctx context.Context, arg LockScorecardParams) (LockScorecardRow, error)
 	LockSerials(ctx context.Context, arg LockSerialsParams) ([]LockSerialsRow, error)
+	LockShopOrder(ctx context.Context, arg LockShopOrderParams) (MarketplaceOrder, error)
+	LockShopSettings(ctx context.Context, arg LockShopSettingsParams) (MarketplaceSetting, error)
 	// Versions of scorecards count by supplier.
 	LockSupplierForScorecard(ctx context.Context, arg LockSupplierForScorecardParams) error
 	// The bank accounts that a batch pays to, and whether they can be paid now. Whoever wants to hold or close one waits.
@@ -971,6 +981,7 @@ type Querier interface {
 	// then the one that expires first. Lots on hold come last.
 	LotsToTakeFrom(ctx context.Context, arg LotsToTakeFromParams) ([]LotsToTakeFromRow, error)
 	MapRecord(ctx context.Context, arg MapRecordParams) (int64, error)
+	MappedProducts(ctx context.Context, arg MappedProductsParams) ([]MappedProductsRow, error)
 	MarkFailed(ctx context.Context, arg MarkFailedParams) (int64, error)
 	MarkInProgress(ctx context.Context, arg MarkInProgressParams) error
 	MarkReady(ctx context.Context, arg MarkReadyParams) (int64, error)
@@ -1030,7 +1041,10 @@ type Querier interface {
 	NoteConnectionCheck(ctx context.Context, arg NoteConnectionCheckParams) (ConnectorConnection, error)
 	// A forecast that falls below what the scenario allows stays in that state until one is above it again.
 	NoteForecastLow(ctx context.Context, arg NoteForecastLowParams) error
+	NoteWebhookRefusal(ctx context.Context, arg NoteWebhookRefusalParams) error
 	OfferedLines(ctx context.Context, arg OfferedLinesParams) ([]OfferedLinesRow, error)
+	// Also those of shops of which nothing has arrived yet that can be read: somebody has to be told that.
+	OpenAllShopSettings(ctx context.Context) error
 	OpenBankFeed(ctx context.Context, arg OpenBankFeedParams) (int64, error)
 	// Quantity reserved on each line of the sales order by open delivery orders
 	// (DRAFT reserves too), excluding delivery order $2. Run after
@@ -1044,6 +1058,8 @@ type Querier interface {
 	// What is open at the end of a day, by how long it is overdue, in the currency of the
 	// company at the rates of the invoices. What was settled after the day was open on it.
 	OpenReceivables(ctx context.Context, arg OpenReceivablesParams) (OpenReceivablesRow, error)
+	// With every switch off.
+	OpenShopSettings(ctx context.Context, arg OpenShopSettingsParams) error
 	OrderCameFromAward(ctx context.Context, arg OrderCameFromAwardParams) error
 	OrderDifferences(ctx context.Context, arg OrderDifferencesParams) ([]OrderDifferencesRow, error)
 	OrderHeader(ctx context.Context, arg OrderHeaderParams) (OrderHeaderRow, error)
@@ -1068,6 +1084,7 @@ type Querier interface {
 	ParkedEvents(ctx context.Context, companyID int64) ([]ParkedEventsRow, error)
 	ParkedEventsToTell(ctx context.Context) ([]ParkedEventsToTellRow, error)
 	ParkedEventsTold(ctx context.Context, arg ParkedEventsToldParams) error
+	PeopleForShopOrders(ctx context.Context, companyID int64) ([]int64, error)
 	PeriodHasActiveRun(ctx context.Context, arg PeriodHasActiveRunParams) (int32, error)
 	// Whether anything refers to the month of a company.
 	PeriodInUse(ctx context.Context, arg PeriodInUseParams) (bool, error)
@@ -1085,6 +1102,8 @@ type Querier interface {
 	PostGRNHeader(ctx context.Context, arg PostGRNHeaderParams) (int64, error)
 	PostStockTakeHeader(ctx context.Context, arg PostStockTakeHeaderParams) (int64, error)
 	PostponeConnectionCheck(ctx context.Context, arg PostponeConnectionCheckParams) error
+	// A product of the company, or one that all share.
+	ProductToSell(ctx context.Context, arg ProductToSellParams) (ProductToSellRow, error)
 	// A product with no company is shared by every company.
 	ProductVisibleToCompany(ctx context.Context, arg ProductVisibleToCompanyParams) (bool, error)
 	// What a release before 000161 booked for a receipt before posting it failed:
@@ -1121,6 +1140,10 @@ type Querier interface {
 	ReceivedNotInvoicedInLedger(ctx context.Context, companyID int64) (string, error)
 	// Records are named by their code. One without a company belongs to all.
 	RecordToMap(ctx context.Context, arg RecordToMapParams) (int64, error)
+	// Somebody has entered by hand what it was about. If the shop sends it again it is not looked at any more.
+	RefusedNoticeDone(ctx context.Context, arg RefusedNoticeDoneParams) (string, error)
+	// Notices of shops that could not be read, so that an order or a change of it is missing. The name of the order is in them, if anything is.
+	RefusedNotices(ctx context.Context, arg RefusedNoticesParams) ([]RefusedNoticesRow, error)
 	RefusesExpiredLots(ctx context.Context, warehouseID int64) (bool, error)
 	// Zero rows: no ACTIVE hold with that id in the company (unknown, foreign or
 	// already released).
@@ -1150,6 +1173,8 @@ type Querier interface {
 	// cross-company ID therefore cannot be updated or generate an event.
 	ResolveAPExceptionForCompany(ctx context.Context, arg ResolveAPExceptionForCompanyParams) (int64, error)
 	ResultsOfAward(ctx context.Context, arg ResultsOfAwardParams) ([]ResultsOfAwardRow, error)
+	ResumeShop(ctx context.Context, arg ResumeShopParams) (int64, error)
+	ReturnShop(ctx context.Context, arg ReturnShopParams) error
 	ReturnToSupplier(ctx context.Context, arg ReturnToSupplierParams) (ReturnToSupplierRow, error)
 	// What went back to a supplier, by line of the receipt, what debit notes have credited of that,
 	// what was kept of the line, and what was kept of the order and is on no invoice for its receipt.
@@ -1160,10 +1185,14 @@ type Querier interface {
 	ReturnsToSuppliers(ctx context.Context, arg ReturnsToSuppliersParams) ([]ReturnsToSuppliersRow, error)
 	RolesCreateRole(ctx context.Context, arg RolesCreateRoleParams) (Role, error)
 	RolesListRoles(ctx context.Context, arg RolesListRolesParams) ([]Role, error)
+	// What somebody has to know before it is cancelled.
+	SalesOrderOfShop(ctx context.Context, arg SalesOrderOfShopParams) (SalesOrderOfShopRow, error)
 	SaveOffer(ctx context.Context, arg SaveOfferParams) (int64, error)
 	SavePayload(ctx context.Context, arg SavePayloadParams) error
 	SaveProcurementSettings(ctx context.Context, arg SaveProcurementSettingsParams) error
 	SaveRunSimulation(ctx context.Context, arg SaveRunSimulationParams) error
+	// What has failed before is tried again at once.
+	SaveShopSettings(ctx context.Context, arg SaveShopSettingsParams) error
 	// That rows of statements are a payment, or that they are not.
 	SayForecastPaymentRows(ctx context.Context, arg SayForecastPaymentRowsParams) error
 	// A refund that the provider refused is no longer kept free, and another one may have been made since. One of which nobody
@@ -1180,6 +1209,54 @@ type Querier interface {
 	SetInvoiceWithholding(ctx context.Context, arg SetInvoiceWithholdingParams) (int64, error)
 	SetPOApproval(ctx context.Context, arg SetPOApprovalParams) (int64, error)
 	SetRunStatus(ctx context.Context, arg SetRunStatusParams) error
+	// Somebody has seen what has changed at the shop, as it was at that time.
+	SettleShopOrder(ctx context.Context, arg SettleShopOrderParams) (string, error)
+	// Everything of a sales order that is on its way or has arrived, the first delivery first.
+	ShippedHere(ctx context.Context, arg ShippedHereParams) ([]ShippedHereRow, error)
+	// With delivery 0 all that are on their way or have arrived.
+	ShopKnowsDeliveries(ctx context.Context, arg ShopKnowsDeliveriesParams) error
+	ShopKnowsStock(ctx context.Context, arg ShopKnowsStockParams) error
+	ShopOrder(ctx context.Context, arg ShopOrderParams) (MarketplaceOrder, error)
+	ShopOrderCounts(ctx context.Context, companyID int64) ([]ShopOrderCountsRow, error)
+	// Nothing was made of an order that was waiting: it has a problem, or is left out.
+	ShopOrderDecided(ctx context.Context, arg ShopOrderDecidedParams) (int64, error)
+	// those that have failed do not keep the others waiting
+	// In the transaction that makes the sales order. Whatever has changed at the shop meanwhile is reviewed next; if it was
+	// cancelled there, or left out here, there is to be no sales order.
+	ShopOrderImported(ctx context.Context, arg ShopOrderImportedParams) (int64, error)
+	// As it was when it was looked at: a cancellation can arrive with an older time than what is known.
+	ShopOrderReviewed(ctx context.Context, arg ShopOrderReviewedParams) error
+	// It is tried again after 2, 4, 8 minutes and so on, six hours at most.
+	ShopOrderTrouble(ctx context.Context, arg ShopOrderTroubleParams) error
+	// Orders about which the shop has failed or refused something.
+	ShopOrderTroubles(ctx context.Context, arg ShopOrderTroublesParams) ([]ShopOrderTroublesRow, error)
+	// The shop has taken what it was told, or somebody says that it knows.
+	ShopOrderWorked(ctx context.Context, arg ShopOrderWorkedParams) (string, error)
+	ShopOrdersToImport(ctx context.Context, arg ShopOrdersToImportParams) ([]int64, error)
+	ShopOrdersToReview(ctx context.Context, arg ShopOrdersToReviewParams) ([]MarketplaceOrder, error)
+	// Those with a delivery on its way, or arrived, that the shop does not know of.
+	ShopOrdersToShip(ctx context.Context, arg ShopOrdersToShipParams) ([]int64, error)
+	// New ones, once an hour, and notices that could not be read.
+	ShopProblemsToTell(ctx context.Context, arg ShopProblemsToTellParams) (ShopProblemsToTellRow, error)
+	ShopProblemsTold(ctx context.Context, arg ShopProblemsToldParams) error
+	// pause is how long to leave the shop alone at least, in seconds; each failure in a row doubles it, up to an hour.
+	ShopRan(ctx context.Context, arg ShopRanParams) error
+	// The number under which the shop counts the variant is asked for again: it may be another one now.
+	ShopRefusedStock(ctx context.Context, arg ShopRefusedStockParams) error
+	ShopSettings(ctx context.Context, arg ShopSettingsParams) (ShopSettingsRow, error)
+	// What can still be sold of each mapped product, where the shop was told something else, or nothing for a day: somebody may
+	// have changed it there. On hand in the mapped warehouse are the goods that no confirmed delivery has taken yet. Of these go:
+	// what is on hold; what sales orders still wait for, with or without a draft of a delivery, those of shops also as drafts;
+	// what waits in any shop that sells from this warehouse; and what is kept back.
+	// What the shop could sell without our having it comes first, but what has failed after all others.
+	ShopStock(ctx context.Context, arg ShopStockParams) ([]ShopStockRow, error)
+	ShopStockTroubles(ctx context.Context, arg ShopStockTroublesParams) ([]ShopStockTroublesRow, error)
+	// Other connections of the company that have taken orders over, or are the first to do so. If they lead to the same shop, its
+	// orders would come twice. Of two that have taken some over, the first goes on.
+	ShopsBefore(ctx context.Context, arg ShopsBeforeParams) ([]int64, error)
+	ShopsToTidy(ctx context.Context) ([]ShopsToTidyRow, error)
+	// Those that work and are not left alone, whoever has waited longest first.
+	ShopsToWorkFor(ctx context.Context) ([]ShopsToWorkForRow, error)
 	// A product links to a spare part when it belongs to the company or is shared
 	// (company_id NULL), the sales-plan rule.
 	SparePartProductVisible(ctx context.Context, arg SparePartProductVisibleParams) (bool, error)
@@ -1221,6 +1298,8 @@ type Querier interface {
 	// Two documents at once wait for each other here.
 	TakeDocumentSequence(ctx context.Context, arg TakeDocumentSequenceParams) (TakeDocumentSequenceRow, error)
 	TakeFromLot(ctx context.Context, arg TakeFromLotParams) error
+	// One worker at a time. One that stops without a word has it for no longer than it may take.
+	TakeShop(ctx context.Context, arg TakeShopParams) (pgtype.Timestamptz, error)
 	// Pages of a text. marked has the words of a search between marks, but lacks what looks like a tag.
 	TextOfVersion(ctx context.Context, arg TextOfVersionParams) ([]TextOfVersionRow, error)
 	ToldAboutContract(ctx context.Context, arg ToldAboutContractParams) error
@@ -1245,6 +1324,10 @@ type Querier interface {
 	// The bank accounts to which a company may pay in a currency today.
 	TreasuryPayableAccounts(ctx context.Context, arg TreasuryPayableAccountsParams) ([]TreasuryPayableAccountsRow, error)
 	TreasuryPaymentHolidays(ctx context.Context, companyID int64) ([]pgtype.Date, error)
+	// Those that waited for the same mapping, for example.
+	TryAllShopOrdersAgain(ctx context.Context, companyID int64) (int64, error)
+	TryShopOrderAgain(ctx context.Context, arg TryShopOrderAgainParams) (string, error)
+	TryShopShipmentAgain(ctx context.Context, arg TryShopShipmentAgainParams) (string, error)
 	UndoClearing(ctx context.Context, arg UndoClearingParams) (UndoClearingRow, error)
 	// The orders that have come keep theirs, so that none comes twice.
 	UnmapRecord(ctx context.Context, arg UnmapRecordParams) (UnmapRecordRow, error)
@@ -1298,6 +1381,7 @@ type Querier interface {
 	UpdateRunStatus(ctx context.Context, arg UpdateRunStatusParams) (int64, error)
 	UpdateSalesOrderLineDelivered(ctx context.Context, arg UpdateSalesOrderLineDeliveredParams) error
 	UpdateSalesOrderStatus(ctx context.Context, arg UpdateSalesOrderStatusParams) (int64, error)
+	UpdateShopOrder(ctx context.Context, arg UpdateShopOrderParams) error
 	UpdateSupplier(ctx context.Context, arg UpdateSupplierParams) (int64, error)
 	UpdateSupplierQuality(ctx context.Context, arg UpdateSupplierQualityParams) (int64, error)
 	UpdateTax(ctx context.Context, arg UpdateTaxParams) error

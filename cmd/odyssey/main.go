@@ -97,6 +97,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/inventory"
 	jobmetrics "github.com/odyssey-erp/odyssey-erp/internal/jobs"
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
+	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
@@ -483,6 +484,11 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	connectorsAdminHandler := connectors.NewAdminHandler(connectorsService, logger, templates, csrfManager, rbacMiddleware)
 	connectorsAdminHandler.SetPublicURL(cfg.AppBaseURL)
 	connectorsAdminHandler.SetOperations(connectors.NewOperations(dbpool, connectorsService, logger))
+	var shopOrders *marketplace.Pages
+	if releaseProfile == app.ReleaseProfileFull { // the others hold the orders of shops
+		connectorsAdminHandler.SetShops(marketplace.NewSettings(dbpool, connectorsService))
+		shopOrders = marketplace.NewPages(dbpool, templates, csrfManager, rbacMiddleware, logger)
+	}
 
 	notificationRepo := notifications.NewRepository(dbpool)
 	notificationService := notifications.NewService(notificationRepo)
@@ -861,6 +867,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		InventoryHandler:       inventoryHandler,
 		ProcurementHandler:     procurementHandler,
 		SalesHandler:           salesHandler,
+		ShopOrders:             shopOrders,
 		MasterDataHandler:      masterdataHandler,
 		Pool:                   dbpool,
 		RBACMiddleware:         rbacMiddleware,

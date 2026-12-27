@@ -63,6 +63,9 @@ var Kinds = []Group{
 	{"Pembelian / Purchasing", []Kind{
 		{Type: TypeContractEnds, Name: "Kontrak pemasok segera berakhir / Contracts with suppliers that end soon", Route: "GET /procurement/contracts"},
 	}},
+	{"Penjualan / Sales", []Kind{
+		{Type: TypeShopOrders, Name: "Pesanan toko perlu ditindaklanjuti / Orders of web shops that need somebody", Route: "GET /sales/shop-orders"},
+	}},
 	{"Persediaan / Stock", []Kind{
 		{Type: TypeLotsExpire, Name: "Lot segera kedaluwarsa / Lots that expire soon", Route: "GET /inventory/lots"},
 		{Type: TypeStockDiffers, Name: "Stok tidak sama dengan mutasinya / Stock that does not agree with its movements", Route: "GET /inventory/check"},

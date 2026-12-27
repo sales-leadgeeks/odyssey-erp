@@ -43,11 +43,10 @@ Before S1 parked it, the worker imported Shopify orders
 (`ecommerce.order.created`) and filled every reference it could not map with
 id 1: customer 1, product 1, fulfillment warehouse 1 and creator user 1. It
 also never recorded which Shopify order an order came from, so a re-delivered
-event created a second order. The hardened import (S19,
-`internal/sales/orders/marketplace.go`) refuses unmapped references
-(`ErrMappingMissing`), records the worker system user and maps each order to
-its Shopify order id; it stays parked (see
-[Marketplace Order Import (Parked)](marketplace-import-parked.md)).
+event created a second order. The import of today
+(`internal/marketplace/importer.go`, [guide](../guides/web-shops.md)) refuses
+unmapped references, records the worker system user, maps each order to its
+Shopify order id, and is off until somebody switches it on.
 
 This query lists orders that look like the old import wrote them: created by
 user 1, not converted from a quotation, using a fallback id, `EA` lines and

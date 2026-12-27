@@ -1,0 +1,71 @@
+{{ define "pages/sales/shop_orders.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}{{ $d := .Data }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">Pesanan toko / Orders of shops</h1>
+            <p class="page-subtitle">Apa yang terjual di toko daring yang terhubung, dan pesanan penjualan yang dibuat darinya. / What was sold in the shops that are connected, and the sales orders that were made of it.</p>
+        </div>
+    </header>
+    <div class="page-content">
+        <section class="card mb-6">
+            <form method="get" action="/sales/shop-orders" class="form-grid" role="search">
+                <label class="form-group"><span class="form-label">Nomor pesanan, atau nama pelanggan / Number of an order, or name of a customer</span><input class="form-input" type="search" name="q" maxlength="100" value="{{ $d.Search }}"></label>
+                <label class="form-group"><span class="form-label">Keadaan / State</span><select class="form-select" name="state">
+                    <option value="" data-bilingual>Semua / All</option>
+                    {{ range $d.States }}<option value="{{ .State }}" data-bilingual{{ if eq .State $d.State }} selected{{ end }}>{{ if eq .State "PROBLEM" }}Perlu ditindaklanjuti ({{ .Orders }}) / Needs somebody ({{ .Orders }}){{ else if eq .State "WAITING" }}Menunggu ({{ .Orders }}) / Waiting ({{ .Orders }}){{ else if eq .State "IMPORTED" }}Diambil ({{ .Orders }}) / Taken over ({{ .Orders }}){{ else if eq .State "CANCELLED" }}Dibatalkan ({{ .Orders }}) / Cancelled ({{ .Orders }}){{ else }}Ditinggalkan ({{ .Orders }}) / Left out ({{ .Orders }}){{ end }}</option>{{ end }}
+                </select></label>
+                {{ if gt (len $d.Shops) 1 }}<label class="form-group"><span class="form-label">Toko / Shop</span><select class="form-select" name="shop">
+                    <option value="" data-bilingual>Semua / All</option>
+                    {{ range $d.Shops }}<option value="{{ .ID }}"{{ if eq .ID $d.Shop }} selected{{ end }}>{{ .Name }}</option>{{ end }}
+                </select></label>{{ end }}
+                <div class="form-group form-group--actions"><button class="btn btn--primary" type="submit">Cari / Search</button><a class="btn btn--secondary" href="/sales/shop-orders">Semua / All</a></div>
+            </form>
+            {{ if and $d.Creates (eq $d.State "PROBLEM") $d.Orders }}<form method="post" action="/sales/shop-orders/again" class="mt-4"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $d.Filter }}"><button type="submit" class="btn btn--secondary">Coba lagi semua yang belum diambil / Try all again that were not taken over</button></form>{{ end }}
+        </section>
+        {{ if $d.Refused }}<section class="card mb-6" aria-labelledby="refused">
+            <h2 class="card__title" id="refused">Kabar yang tidak dapat dibaca / News that could not be read</h2>
+            <p class="text-muted">Pesanan ini, atau perubahannya, tidak ada di bawah. Lihat di toko dan masukkan sendiri. Toko mungkin mengirimnya lagi; bila lalu dapat dibaca, baris ini hilang. / These orders, or what has changed about them, are not below. Look at the shop, and enter them by hand. The shop may send them again; if they can be read then, the row goes away.</p>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="refused">
+                <thead><tr><th scope="col">Pesanan / Order</th><th scope="col" class="table__wide">Sebab / Reason</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+                <tbody>{{ range $d.Refused }}<tr>
+                    <td>{{ if .OrderName }}<strong data-verbatim>{{ .OrderName }}</strong>{{ else }}—{{ end }}<div class="text-muted" data-verbatim>{{ .ConnectionName }}</div><div class="text-muted">{{ formatDateTime .CreatedAt.Time }}</div></td>
+                    <td data-verbatim>{{ .Problem }}</td>
+                    <td>{{ if $d.Creates }}<form method="post" action="/sales/shop-orders/notices/{{ .ID }}/done" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $d.Filter }}"><button type="submit" class="btn btn--secondary btn--sm">Sudah diurus / Dealt with</button></form>{{ end }}</td>
+                </tr>{{ end }}</tbody>
+            </table></div>
+        </section>{{ end }}
+        <section class="card">
+            <div class="table-wrap"><table class="table" aria-label="Pesanan toko / Orders of shops">
+                <thead><tr><th scope="col">Pesanan / Order</th><th scope="col" class="table__wide">Keadaan / State</th><th scope="col">Pesanan penjualan / Sales order</th><th scope="col" class="numeric-right">Total</th></tr></thead>
+                <tbody>{{ range $d.Orders }}<tr>
+                    <td><strong data-verbatim>{{ .Name }}</strong><div class="text-muted" data-verbatim>{{ if $d.SeesDetail }}<a class="link" href="/settings/integrations/{{ .ConnectionID }}">{{ .ConnectionName }}</a>{{ else }}{{ .ConnectionName }}{{ end }}</div><div class="text-muted">{{ formatDateTime .OrderedAt.Time }}</div>
+                        <details><summary>Isi / Content</summary>
+                            <ul>{{ range .Lines }}{{ if .Quantity }}<li data-verbatim>{{ .Quantity }} × {{ .Title }}</li>{{ end }}{{ end }}</ul>
+                            {{ with .Contact }}{{ with .Name }}<div data-verbatim>{{ . }}</div>{{ end }}{{ with .Address }}<div data-verbatim>{{ . }}</div>{{ end }}{{ with .Phone }}<div data-verbatim>{{ . }}</div>{{ end }}{{ with .Email }}<div data-verbatim>{{ . }}</div>{{ end }}{{ with .Note }}<div class="text-muted" data-verbatim>{{ . }}</div>{{ end }}{{ else }}<div class="text-muted">Data pelanggan sudah dihapus / The data of the customer was removed</div>{{ end }}
+                        </details></td>
+                    <td>{{ if eq .State "PROBLEM" }}<span class="badge badge--danger">Perlu ditindaklanjuti / Needs somebody</span>{{ else if eq .State "WAITING" }}<span class="badge badge--neutral">Menunggu / Waiting</span>{{ else if eq .State "IMPORTED" }}<span class="badge badge--success">Diambil / Taken over</span>{{ else if eq .State "CANCELLED" }}<span class="badge badge--neutral">Dibatalkan / Cancelled</span>{{ else }}<span class="badge badge--neutral">Ditinggalkan / Left out</span>{{ end }}{{ if and .Unpaid (not .CancelledAt.Valid) }} <span class="badge badge--warning">Belum dibayar lunas / Not paid in full</span>{{ end }}
+                        {{ if and (eq .State "WAITING") (not .ImportOrders) }}<div class="text-muted">Pesanan toko ini belum diambil: tombolnya mati / Orders of this shop are not taken over: the switch is off</div>{{ else if and (eq .State "WAITING") .TooOld }}<div class="text-muted">Dari sebelum tanggal mulai / From before the day to begin with</div>{{ end }}
+                        {{ range .Problems }}<div>{{ . }}</div>{{ end }}
+                        {{ if .Troubles }}<div class="text-muted">{{ range .Troubles }}<div>{{ . }}</div>{{ end }}<div><span>Dicoba lagi / Tried again</span> {{ formatDateTime .NextAttemptAt.Time }}</div></div>{{ end }}
+                        <div class="inline-form">
+                        {{ if and $d.Creates .CanTry }}<form method="post" action="/sales/shop-orders/{{ .ID }}/again"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $d.Filter }}"><button type="submit" class="btn btn--primary btn--sm">{{ if or (eq .State "PROBLEM") .Trouble }}Coba lagi / Try again{{ else }}Ambil juga / Take over nevertheless{{ end }}</button></form>{{ end }}
+                        {{ if and $d.Creates .CanLeave }}<form method="post" action="/sales/shop-orders/{{ .ID }}/leave" data-confirm="Tidak membuat pesanan penjualan dari pesanan ini? / Make no sales order of this order?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $d.Filter }}"><button type="submit" class="btn btn--secondary btn--sm">Tinggalkan / Leave out</button></form>{{ end }}
+                        {{ if and $d.Edits .SalesOrderID (eq .State "PROBLEM") }}<form method="post" action="/sales/shop-orders/{{ .ID }}/settle"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $d.Filter }}"><input type="hidden" name="seen" value="{{ .Seen }}"><button type="submit" class="btn btn--primary btn--sm">Sudah diurus / Dealt with</button></form>{{ end }}
+                        {{ if and $d.Edits .SalesOrderID .Trouble }}<form method="post" action="/sales/shop-orders/{{ .ID }}/ship"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $d.Filter }}"><button type="submit" class="btn btn--secondary btn--sm">Beri tahu toko lagi / Tell the shop again</button></form>
+                        <form method="post" action="/sales/shop-orders/{{ .ID }}/shipped" data-confirm="Toko sudah tahu semua yang dikirim sampai sekarang? / Does the shop know of everything that was shipped until now?"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="back" value="{{ $d.Filter }}"><button type="submit" class="btn btn--secondary btn--sm">Toko sudah tahu / The shop knows</button></form>{{ end }}
+                        </div></td>
+                    <td>{{ if .SalesOrderID }}<a class="link" href="/sales/orders/{{ .SalesOrderID }}" data-verbatim>{{ .DocNumber }}</a><div class="text-muted">{{ if eq .SalesOrderStatus "DRAFT" }}Draf / Draft{{ else if eq .SalesOrderStatus "CONFIRMED" }}Dikonfirmasi / Confirmed{{ else if eq .SalesOrderStatus "PROCESSING" }}Diproses / In progress{{ else if eq .SalesOrderStatus "COMPLETED" }}Selesai / Completed{{ else }}Dibatalkan / Cancelled{{ end }}</div>{{ else }}—{{ end }}</td>
+                    <td class="numeric-right">{{ formatCurrency .Currency .Total }}</td>
+                </tr>{{ else }}<tr><td colspan="4" class="table-empty">{{ if $d.Filter }}Tidak ditemukan / Not found{{ else }}Belum ada. Hubungkan toko di Integrasi. / None yet. Connect a shop under Integrations.{{ end }}</td></tr>{{ end }}</tbody>
+            </table></div>
+            {{ if or $d.Newer $d.More }}<nav class="button-group mt-6" aria-label="Halaman / Pages">
+                {{ if $d.Newer }}<a class="btn btn--secondary btn--sm" href="?page={{ $d.Newer }}{{ with $d.Filter }}&amp;{{ . }}{{ end }}">Lebih baru / Newer</a>{{ end }}
+                {{ if $d.More }}<a class="btn btn--secondary btn--sm" href="?page={{ $d.Older }}{{ with $d.Filter }}&amp;{{ . }}{{ end }}">Lebih lama / Older</a>{{ end }}
+            </nav>{{ end }}
+        </section>
+    </div>
+</div>
+{{ end }}

@@ -1846,6 +1846,7 @@ type ConnectorInboxEvent struct {
 	Processed       bool               `json:"processed"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	ProcessedAt     pgtype.Timestamptz `json:"processed_at"`
+	Problem         string             `json:"problem"`
 }
 
 type ConnectorObjectMapping struct {
@@ -1875,18 +1876,6 @@ type ConnectorOutboxCommand struct {
 	LastError     pgtype.Text        `json:"last_error"`
 	Answer        []byte             `json:"answer"`
 	Uncertain     bool               `json:"uncertain"`
-}
-
-type ConnectorSyncRun struct {
-	ID           int64              `json:"id"`
-	CompanyID    int64              `json:"company_id"`
-	ConnectionID int64              `json:"connection_id"`
-	SyncType     string             `json:"sync_type"`
-	Status       string             `json:"status"`
-	CursorValue  pgtype.Text        `json:"cursor_value"`
-	StartedAt    pgtype.Timestamptz `json:"started_at"`
-	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
-	ErrorMessage pgtype.Text        `json:"error_message"`
 }
 
 type ConsolGroup struct {
@@ -3691,6 +3680,75 @@ type Location struct {
 	Active      bool               `json:"active"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type MarketplaceOrder struct {
+	ID              int64              `json:"id"`
+	CompanyID       int64              `json:"company_id"`
+	ConnectionID    int64              `json:"connection_id"`
+	RemoteID        string             `json:"remote_id"`
+	Name            string             `json:"name"`
+	OrderedAt       pgtype.Timestamptz `json:"ordered_at"`
+	RemoteUpdatedAt pgtype.Timestamptz `json:"remote_updated_at"`
+	CancelledAt     pgtype.Timestamptz `json:"cancelled_at"`
+	Currency        string             `json:"currency"`
+	Total           pgtype.Numeric     `json:"total"`
+	Snapshot        []byte             `json:"snapshot"`
+	Contact         []byte             `json:"contact"`
+	State           string             `json:"state"`
+	Problem         string             `json:"problem"`
+	SalesOrderID    pgtype.Int8        `json:"sales_order_id"`
+	Settled         []byte             `json:"settled"`
+	ReviewedAt      pgtype.Timestamptz `json:"reviewed_at"`
+	Wanted          bool               `json:"wanted"`
+	Failures        int32              `json:"failures"`
+	NextAttemptAt   pgtype.Timestamptz `json:"next_attempt_at"`
+	Trouble         string             `json:"trouble"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+type MarketplaceSetting struct {
+	ConnectionID      int64              `json:"connection_id"`
+	CompanyID         int64              `json:"company_id"`
+	ImportOrders      bool               `json:"import_orders"`
+	ImportFrom        pgtype.Date        `json:"import_from"`
+	Tolerance         pgtype.Numeric     `json:"tolerance"`
+	ShippingProductID pgtype.Int8        `json:"shipping_product_id"`
+	SendShipments     bool               `json:"send_shipments"`
+	TellCustomers     bool               `json:"tell_customers"`
+	SendStock         bool               `json:"send_stock"`
+	LocationID        string             `json:"location_id"`
+	KeepBack          int32              `json:"keep_back"`
+	RanAt             pgtype.Timestamptz `json:"ran_at"`
+	BusyUntil         pgtype.Timestamptz `json:"busy_until"`
+	Failures          int32              `json:"failures"`
+	PausedUntil       pgtype.Timestamptz `json:"paused_until"`
+	Trouble           string             `json:"trouble"`
+	TidiedAt          pgtype.Timestamptz `json:"tidied_at"`
+	ToldAt            pgtype.Timestamptz `json:"told_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type MarketplaceShipment struct {
+	OrderID         int64              `json:"order_id"`
+	CompanyID       int64              `json:"company_id"`
+	DeliveryOrderID int64              `json:"delivery_order_id"`
+	ToldAt          pgtype.Timestamptz `json:"told_at"`
+}
+
+type MarketplaceStock struct {
+	ConnectionID  int64              `json:"connection_id"`
+	CompanyID     int64              `json:"company_id"`
+	ProductID     int64              `json:"product_id"`
+	VariantID     string             `json:"variant_id"`
+	Item          string             `json:"item"`
+	LocationID    string             `json:"location_id"`
+	Quantity      pgtype.Int8        `json:"quantity"`
+	SentAt        pgtype.Timestamptz `json:"sent_at"`
+	Failures      int32              `json:"failures"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	Trouble       string             `json:"trouble"`
 }
 
 type MeterReading struct {

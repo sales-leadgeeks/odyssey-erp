@@ -20,7 +20,7 @@ sequencing, and acceptance gates are defined in the [External Integrations Plan]
 | **Payment gateways — Stripe** | **Code-complete; certification pending** | Checkout pages for invoices, signed notices of payments, refunds and disputes, refunds, and status lookup. Amounts are exact in every currency. |
 | **Payouts to suppliers — Midtrans Payouts (Iris)** | **Code-complete; certification pending** | Payment batches go out through the provider, results are asked for and booked, unclear payments are resolved by people, money that comes back is reversed ([guide](supplier-payment-batches.md#through-a-payment-provider)); tested against a stand-in with the paths and fields of the provider's own client. The key has to be one of the Payouts API; the BI-SNAP interface of the provider collects money and is refused. Real money only with `APP_ENV=production` and `is_prod=true`, and there no other key is taken. |
 | **Payment gateways — MockPay** | **Development-only** | Test-only adapter for local and CI environments |
-| **E-commerce — Shopify** | **Code-complete; integration partial** | Vault-resolved shop credentials, signed webhook verification, live order/inventory API calls, stable command keys, and `ecommerce.order.*` canonical events. Provider object mappings and reconciliation remain. |
+| **E-commerce — Shopify** | **Code-complete; certification pending** | Orders become drafts of sales orders, the shop is told what was shipped and what can still be sold; each behind a switch that is off ([guide](web-shops.md)). Tested against a stand-in with the paths and fields of the provider's own client; nobody has tried it against a real shop. Lost notices are not found by themselves. |
 | **Shipping — DHL** | **Code-complete; certification pending** | Vault-resolved API credentials, HTTPS production endpoint enforcement, authenticated shipment booking, HMAC callback verification, retry policy, and tracking-status translation. |
 | **Object storage — AWS S3** | **Code-complete; integration partial** | Board-pack/document storage plus live connector exports through S3-compatible `PutObject`; provider rollout and operational evidence remain. |
 | **OIDC / identity providers** | **Code-complete; certification pending** | Vault-resolved issuer/client configuration, live discovery/JWKS verification for back-channel logout, and SCIM provisioning/deprovisioning calls. |
@@ -52,7 +52,9 @@ The list under `/settings/integrations` leads to a page for each connection (`or
   come first and can be sent again or closed, see the [runbook](payment-recovery.md#dead-letter-recovery).
 - **What was received:** notices, and whether they were handled.
 - **Mappings** (marketplaces): the numbers of the provider for products (by SKU), customers and warehouses. Orders are
-  mapped when they come, and keep that, so that none comes twice.
+  mapped when they are taken over, and keep that, so that none comes twice.
+- **What is done by itself** (marketplaces): the switches of a shop, how its last run went, and what it refuses. See
+  [Web shops](web-shops.md).
 
 News between modules that could not be handled ten times, such as a finding from production for a product that does not exist,
 are listed below the connections with the reason. Put it right and try again, or close it. News about payments are under

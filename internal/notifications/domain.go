@@ -25,6 +25,7 @@ const (
 	TypeLedgerIntegrity                = "ledger_integrity"
 	TypeLotsExpire                     = "lots_expire"
 	TypeStockDiffers                   = "stock_differs"
+	TypeShopOrders                     = "shop_orders"
 	TypeContractEnds                   = "contract_ends"
 	TypeCashForecastLow                = "cash_forecast_low"
 	TypeChecklistTaskAssigned          = "hr_checklist_task_assigned"
