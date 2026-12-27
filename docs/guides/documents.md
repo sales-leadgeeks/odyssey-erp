@@ -194,6 +194,8 @@ file, who attached it and when:
 
 - The right counts in the active company and branch, as it does for the page of the record. Whoever changes
   must also be able to see. No right of `documents.*` is needed, and none of them opens a file here.
+- Who has only `hr.expense.pay` opens the files of approved claims, as their page lists no others; not those of claims
+  that were marked as paid another way, which it only counts. Nobody attaches to their own claim or takes a file off it.
 - Fixed assets and expense claims have no page of their own; their lists lead to a page with the files. The
   receipt that an employee adds to a claim in the portal stays where it is.
 - Each file is a document of the library, in the category `ATTACHMENT`. There only those with

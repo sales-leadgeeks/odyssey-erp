@@ -159,11 +159,20 @@ const usedElsewhere = `(d.status<>'DRAFT' OR v.status<>'DRAFT'
 	OR EXISTS (SELECT 1 FROM document_comments c WHERE c.document_version_id=v.id)
 	OR EXISTS (SELECT 1 FROM disposition_requests q WHERE q.document_version_id=v.id AND q.status IN ('PENDING','APPROVED')))`
 
+// Removal is what became of a file that was taken off a record.
+type Removal int
+
+const (
+	FileDeleted Removal = iota
+	FileKept            // it has to be, or is used elsewhere
+	FileGone            // disposed of before
+)
+
 // Detach takes a file off a record. The file itself goes too, unless a legal hold or a policy keeps it, or somebody uses
 // it in another place.
-func (s *Service) Detach(ctx context.Context, record Record, id, actorID int64, reason string) (deleted bool, err error) {
+func (s *Service) Detach(ctx context.Context, record Record, id, actorID int64, reason string) (fate Removal, err error) {
 	if reason = strings.TrimSpace(reason); utf8.RuneCountInString(reason) > 500 {
-		return false, ErrTextTooLong
+		return fate, ErrTextTooLong
 	}
 	err = pgx.BeginFunc(ctx, s.repo.pool, func(tx pgx.Tx) error {
 		// In the order of disposals: a hold that is being placed covers the file, or comes after it has gone.
@@ -193,8 +202,13 @@ func (s *Service) Detach(ctx context.Context, record Record, id, actorID int64, 
 			FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.id=$2 AND v.company_id=$3 FOR UPDATE OF v`, id, version, record.CompanyID).Scan(&keeps, &gone, &shares); err != nil {
 			return err
 		}
-		deleted = !keeps && !gone
-		if err := s.recordFile(ctx, tx, record, actorID, "files.removed", map[string]any{"file": name, "version_id": version, "reason": reason, "deleted": deleted}); err != nil || !deleted {
+		switch {
+		case gone:
+			fate = FileGone
+		case keeps:
+			fate = FileKept
+		}
+		if err := s.recordFile(ctx, tx, record, actorID, "files.removed", map[string]any{"file": name, "version_id": version, "reason": reason, "deleted": fate == FileDeleted}); err != nil || fate != FileDeleted {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE documents SET status='ARCHIVED',effective_to=NOW(),updated_by=$3,updated_at=NOW() WHERE id=$1 AND company_id=$2`, document, record.CompanyID, actorID); err != nil {
@@ -206,5 +220,5 @@ func (s *Service) Detach(ctx context.Context, record Record, id, actorID int64, 
 		_, err = s.erase(ctx, tx, record.CompanyID, version, actorID, nil, map[bool]string{false: key}[shares])
 		return err
 	})
-	return deleted && err == nil, err
+	return fate, err
 }

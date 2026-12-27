@@ -55,6 +55,13 @@ func (c *sweepClient) send(t *testing.T, path, name, content string, fields map[
 	return c.sendAs(form.FormDataContentType(), http.MethodPost, path, body.String())
 }
 
+// approve decides a claim as its approver.
+func (f *httpSuite) approve(approver string, claim int64) {
+	f.t.Helper()
+	f.signIn(approver).do(http.MethodPost, fmt.Sprintf("/approvals/%d/approve", f.id(`SELECT approval_request_id FROM hr_expense_claims WHERE id=$1`, claim)), nil, nil)
+	require.Equal(f.t, "APPROVED", f.text(`SELECT status FROM hr_expense_claims WHERE id=$1`, claim))
+}
+
 // recordsWithFiles makes two records of each kind, through the pages that make them.
 func recordsWithFiles(t *testing.T, f *httpSuite, company, customer, supplier int64, c *sweepClient) []filed {
 	t.Helper()
@@ -138,6 +145,8 @@ func recordsWithFiles(t *testing.T, f *httpSuite, company, customer, supplier in
 		add("expense-claim", f.id(`SELECT COALESCE(MAX(id),0) FROM hr_expense_claims WHERE company_id=$1`, company))
 	}
 
+	f.approve("chief", made["expense-claim"][0]) // whoever pays sees no other
+
 	records := []filed{
 		{kind: "ar-invoice", page: "/finance/ar/invoices", see: []string{"finance.ar.view"}, change: []string{"finance.ar.edit"}},
 		{kind: "ap-invoice", page: "/finance/ap/invoices", see: []string{"finance.ap.view"}, change: []string{"finance.ap.create"}, draft: true},
@@ -147,7 +156,7 @@ func recordsWithFiles(t *testing.T, f *httpSuite, company, customer, supplier in
 		{kind: "delivery-order", page: "/delivery/orders", see: []string{"delivery.order.view"}, change: []string{"delivery.order.edit"}, draft: true},
 		{kind: "journal", page: "/accounting/journals", see: []string{"finance.gl.view"}, change: []string{"finance.gl.edit"}},
 		{kind: "fixed-asset", see: []string{"finance.gl.view"}, change: []string{"finance.gl.edit"}},
-		{kind: "expense-claim", see: []string{"hr.expense.pay"}, change: []string{"hr.expense.admin"}, draft: true},
+		{kind: "expense-claim", see: []string{"hr.expense.pay"}, change: []string{"hr.expense.admin"}},
 	}
 	for i := range records {
 		ids := made[records[i].kind]
@@ -157,6 +166,14 @@ func recordsWithFiles(t *testing.T, f *httpSuite, company, customer, supplier in
 		records[i].id, records[i].other = ids[0], ids[1]
 	}
 	return records
+}
+
+// settledAt is the newest group of claims that were marked as paid.
+func settledAt(t *testing.T, page string) string {
+	t.Helper()
+	form, found := formTo(t, page, "/hr/expenses/settle/undo")
+	require.True(t, found)
+	return form.Get("at")
 }
 
 // TestRecordsHaveFiles goes through every kind: whoever may change the record attaches a file and takes it off, whoever
@@ -172,7 +189,8 @@ func TestRecordsHaveFiles(t *testing.T) {
 		f.user("librarian", company, library...)
 		librarian := f.signIn("librarian")
 		branch := f.id(`INSERT INTO branches(company_id,code,name) VALUES($1,'U','Utara') RETURNING id`, company)
-		for _, r := range recordsWithFiles(t, f, company, customer, supplier, clerk) {
+		records := recordsWithFiles(t, f, company, customer, supplier, clerk)
+		for _, r := range records {
 			t.Run(r.kind, func(t *testing.T) {
 				reader, editor := "reads-"+r.kind, "edits-"+r.kind
 				f.user(reader, company, r.see...)
@@ -239,7 +257,7 @@ func TestRecordsHaveFiles(t *testing.T) {
 				for _, wrong := range []string{fmt.Sprintf("/files/%s/%d/%d", r.kind, r.other, link), fmt.Sprintf("/files/%s/%d/%d", map[bool]string{true: "ap-invoice", false: "ar-invoice"}[r.kind == "ar-invoice"], r.id, link), fmt.Sprintf("/files/pets/%d/%d", r.id, link), r.files() + "/0"} {
 					require.Equal(t, http.StatusNotFound, clerk.do(http.MethodGet, wrong, nil, nil).Code, wrong)
 				}
-				require.Contains(t, does(clerk, fmt.Sprintf("/files/%s/%d/%d/remove", r.kind, r.other, link), url.Values{"reason": {"x"}}), "no such file")
+				require.Contains(t, does(edits, fmt.Sprintf("/files/%s/%d/%d/remove", r.kind, r.other, link), url.Values{"reason": {"x"}}), "no such file")
 				require.EqualValues(t, 1, count())
 
 				// Only a draft lets go of a file without a reason.
@@ -256,6 +274,49 @@ func TestRecordsHaveFiles(t *testing.T) {
 				require.Contains(t, page(reads, r.shown()), "No files yet")
 			})
 		}
+
+		// A receipt of an earlier release has no company of its own; that of its warehouse counts, as on its page.
+		receipt := records[3]
+		require.Equal(t, "goods-receipt", receipt.kind)
+		f.exec(`UPDATE grns SET company_id=NULL,number=number||$2 WHERE id=$1`, receipt.id, f.suffix)
+		_, found := formTo(t, page(clerk, receipt.shown()), receipt.files())
+		require.True(t, found)
+		require.Equal(t, http.StatusSeeOther, clerk.send(t, receipt.files(), "a.txt", "x", nil).Code)
+		require.Equal(t, http.StatusNotFound, away.send(t, receipt.files(), "a.txt", "x", nil).Code)
+
+		// Whoever only pays claims opens the files of those that their page lists. The claim is the clerk's, who may change
+		// all but this one.
+		claim := records[8]
+		require.Equal(t, "expense-claim", claim.kind)
+		claim.id = claim.other
+		f.user("admin", company, "hr.expense.admin")
+		f.user("cashier", company, "hr.expense.pay")
+		admin, cashier := f.signIn("admin"), f.signIn("cashier")
+		require.Equal(t, http.StatusSeeOther, admin.send(t, claim.files(), "taxi.txt", "x", nil).Code)
+		file := fmt.Sprintf("%s/%d", claim.files(), f.id(`SELECT MAX(id) FROM document_links WHERE target_module='expense-claim' AND target_id=$1`, claim.id))
+		opens := func(want int, why string) {
+			t.Helper()
+			require.Equal(t, http.StatusOK, admin.do(http.MethodGet, file, nil, nil).Code, why)
+			for _, path := range []string{claim.files(), file} {
+				require.Equal(t, want, cashier.do(http.MethodGet, path, nil, nil).Code, "%s: %s", why, path)
+			}
+		}
+		opens(http.StatusNotFound, "pending")
+		require.Equal(t, http.StatusOK, clerk.do(http.MethodGet, file, nil, nil).Code)
+		_, found = formTo(t, page(clerk, claim.files()), claim.files())
+		require.False(t, found)
+		require.Equal(t, http.StatusForbidden, clerk.send(t, claim.files(), "a.txt", "x", nil).Code)
+		require.Equal(t, http.StatusForbidden, clerk.do(http.MethodPost, file+"/remove", url.Values{"reason": {"x"}}, nil).Code)
+		f.approve("chief", claim.id)
+		opens(http.StatusOK, "approved")
+		does(cashier, "/hr/expenses/settle", url.Values{"claim": {fmt.Sprint(claim.id)}, "reason": {"in cash"}})
+		require.Equal(t, "true", f.text(`SELECT (settled_at IS NOT NULL)::text FROM hr_expense_claims WHERE id=$1`, claim.id))
+		opens(http.StatusNotFound, "marked as paid")
+		does(cashier, "/hr/expenses/settle/undo", url.Values{"at": {settledAt(t, page(cashier, "/hr/expenses/payments"))}, "reason": {"by mistake"}})
+		opens(http.StatusOK, "approved again")
+		does(cashier, fmt.Sprintf("/hr/expenses/%d/withdraw", claim.id), url.Values{"reason": {"twice"}})
+		require.Equal(t, "CANCELLED", f.text(`SELECT status FROM hr_expense_claims WHERE id=$1`, claim.id))
+		opens(http.StatusNotFound, "cancelled")
 	})
 }
 
@@ -364,6 +425,19 @@ func TestFilesOfARecordFollowTheRulesForDocuments(t *testing.T) {
 		require.Equal(t, http.StatusSeeOther, clerk.upload(t, fmt.Sprintf("/documents/library/%d/versions", document), "third.txt", "more", "next").Code)
 		require.Contains(t, remove(link), "is still kept")
 		require.Equal(t, "false", disposed(version))
+
+		// One that was disposed of by decision is not said to be kept when it leaves the page.
+		link, document, version = attached("old.txt")
+		_, second := f.everything("second", company)
+		clerk.tell(fmt.Sprintf("/documents/control/%d/versions/%d/dispose", document, version), url.Values{"reason": {"over"}})
+		request := f.id(`SELECT COALESCE(MAX(id),0) FROM disposition_requests WHERE document_version_id=$1`, version)
+		require.NotZero(t, request)
+		require.Contains(t, does(second, retentionPage+"/decide", url.Values{"decision": {"approve"}, "request_id": {fmt.Sprint(request)}}), "Disposal approved")
+		require.NoError(t, worker.KeepRetention(f.user("system", company), true).ProcessRetentionAndDispositions(t.Context()))
+		require.Equal(t, "true", disposed(version))
+		require.Contains(t, page(sales, record.shown()), "Disposed of")
+		require.Equal(t, http.StatusGone, sales.do(http.MethodGet, fmt.Sprintf("%s/%d", record.files(), link), nil, nil).Code)
+		require.Contains(t, remove(link), "had been disposed of before")
 
 		// A policy keeps what is younger than its days.
 		require.Contains(t, does(clerk, retentionPage+"/policies", url.Values{"code": {"ALL"}, "name": {"All"}, "trigger": {"CREATION"}, "days": {"3650"}, "category_id": {"0"}, "classification_id": {"0"}}), "The policy was added")

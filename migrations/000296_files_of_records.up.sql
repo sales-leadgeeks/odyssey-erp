@@ -2,7 +2,8 @@
 -- also who took it off again, when and why. target_module names the kind of record (package attachments). Nothing has
 -- written to the table so far. A row that somebody put in by hand stays as it is: the new key is checked for new rows.
 --
--- Locks: document_links for new columns, which rewrite nothing. After 5 seconds of waiting the migration gives up and has
+-- Locks: document_links entirely, for new columns that rewrite nothing. The new keys lock users and document_versions
+-- against changes, while they can be read. After 5 seconds of waiting the migration gives up and has
 -- changed nothing; run "migrate force" with the version before and then the migration again.
 SET lock_timeout = '5s';
 ALTER TABLE document_links

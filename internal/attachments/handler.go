@@ -99,6 +99,14 @@ func (h *Handler) find(r *http.Request, k kind, id int64) (found record, err err
 		found.list = k.lists[sees]
 	}
 	err = h.pool.QueryRow(r.Context(), k.find, id, who.CompanyID).Scan(&found.number, &found.draft)
+	if err == nil && k.narrows != "" {
+		var listed, change bool
+		err = h.pool.QueryRow(r.Context(), k.narrows, id, who.CompanyID, who.UserID).Scan(&listed, &change)
+		if err == nil && sees > 0 && !listed {
+			err = shared.ErrNotFound
+		}
+		found.mayChange = found.mayChange && change
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = shared.ErrNotFound
 	}
@@ -277,9 +285,12 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := strconv.ParseInt(chi.URLParam(r, "file"), 10, 64)
-	deleted, err := h.documents.Detach(r.Context(), record.Record, id, record.user, reason)
+	fate, err := h.documents.Detach(r.Context(), record.Record, id, record.user, reason)
 	message := "Berkas dilepas dan dihapus / The file was taken off and deleted"
-	if !deleted {
+	switch fate {
+	case documents.FileGone:
+		message = "Berkas dilepas; isinya sudah dimusnahkan sebelumnya / The file was taken off; it had been disposed of before"
+	case documents.FileKept:
 		message = "Berkas dilepas dari catatan ini dan tetap disimpan / The file was taken off this record and is still kept"
 	}
 	h.outcome(w, r, record, message, err)
