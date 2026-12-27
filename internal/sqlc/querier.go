@@ -513,10 +513,10 @@ type Querier interface {
 	GetQuotationRequest(ctx context.Context, arg GetQuotationRequestParams) (GetQuotationRequestRow, error)
 	GetRateCard(ctx context.Context, arg GetRateCardParams) (RateCard, error)
 	GetReportFile(ctx context.Context, arg GetReportFileParams) (GetReportFileRow, error)
-	// Somebody, and whether they still have any role in the company.
+	// Somebody, and whether they have a role in the company, now or from some day on.
 	GetReportReader(ctx context.Context, arg GetReportReaderParams) (GetReportReaderRow, error)
-	// A run for its owner, somebody who gets it, or with everybody whoever looks after shared reports, or after one whose owner
-	// is gone. It has one file, or two when some of its rows are not for everybody.
+	// A run for its owner, somebody who gets it, or with everybody whoever looks after shared reports. It has one file, or two
+	// when some of its rows are not for everybody.
 	GetReportRun(ctx context.Context, arg GetReportRunParams) (GetReportRunRow, error)
 	// What a company has decided about its reports, or the defaults.
 	GetReportSettings(ctx context.Context, companyID int64) (GetReportSettingsRow, error)
@@ -902,10 +902,9 @@ type Querier interface {
 	ListReportDeliveries(ctx context.Context, arg ListReportDeliveriesParams) ([]ListReportDeliveriesRow, error)
 	ListReportRecipients(ctx context.Context, arg ListReportRecipientsParams) ([]ListReportRecipientsRow, error)
 	ListReportRuns(ctx context.Context, arg ListReportRunsParams) ([]ListReportRunsRow, error)
-	// With id 0, those that a user may look after: their own, with everybody those of shared reports, and those of shared
-	// reports whose sender is gone, that is has no open account or no role in the company. A private report whose owner is
-	// gone counts as shared for whoever looks after everybody's. What a report is called and shows is empty when the user can
-	// no longer open it: it was shared once.
+	// With id 0, those that a user may look after: their own, and with everybody those of shared reports. What a report is
+	// called and shows is empty when its sender can no longer open it: it was shared once. A sender is gone who has no open
+	// account, or no role in the company now and none that begins later.
 	ListReportSchedules(ctx context.Context, arg ListReportSchedulesParams) ([]ListReportSchedulesRow, error)
 	// Who works in the company now, in all of it.
 	ListReportStaff(ctx context.Context, companyID int64) ([]ListReportStaffRow, error)
@@ -1372,8 +1371,6 @@ type Querier interface {
 	TakeReportSchedule(ctx context.Context, arg TakeReportScheduleParams) (int64, error)
 	// Of all workers, one takes a time.
 	TakeReportSlot(ctx context.Context, arg TakeReportSlotParams) (int64, error)
-	// A private report whose owner is gone goes to somebody who may look after the reports of the company.
-	TakeSavedReport(ctx context.Context, arg TakeSavedReportParams) (int64, error)
 	// One worker at a time. One that stops without a word has it for no longer than it may take.
 	TakeShop(ctx context.Context, arg TakeShopParams) (pgtype.Timestamptz, error)
 	// Pages of a text. marked has the words of a search between marks, but lacks what looks like a tag.

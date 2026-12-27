@@ -121,7 +121,7 @@ The initial dispatcher hooks are:
 | Approval requested | Purchase order is submitted for approval. | User submitting the PO until role-based approver routing is introduced. |
 | Report delivered | Board-pack generation reaches `READY`. | User stored in board-pack `requested_by` metadata. |
 | Scheduled report ready | A report was made [by a timetable](reports.md#by-a-timetable). | Each recipient who may see its data. |
-| Scheduled report stopped | A report was not sent, somebody no longer gets it, or its sender has left. | The sender or recipient; when the sender has left, whoever can take the timetable over. |
+| Scheduled report stopped | A report was not sent, somebody no longer gets it, or its sender has left. | The sender or recipient; when the sender has left, whoever can take the timetable of a shared report over, or those who got a private one. |
 | Password reset | Authenticated password change succeeds. | User changing the password. |
 | Approval assigned | An approval request enters a policy step. | Each resolved approver for the current step. |
 | Approval escalated | A pending assignment passes its escalation deadline. | The overdue assignment's approver. |

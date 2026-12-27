@@ -51,7 +51,10 @@ them, and the page, the second sheet of an XLSX file and the email say so. The t
 is filtered, and with the next larger one if they are still few. The number is a setting of the company; with 1 every
 group is shown. Data with names offers no counts. The rule is the same for headcount and absences on the personnel
 dashboard and in `/hr/reports/headcount.csv` and `/hr/reports/absenteeism.csv`; how many people work in the whole company
-is shown in any case.
+is shown in any case. The pages do not protect against comparing them: headcount counts by department and kind of
+employment, absences by department alone, so 21 people here and 20 there are one person of the kind that is not shown.
+Contracts that end are listed by name. Give `hr.reports.view` to people who may know that. `v0.10-core` has neither the
+rule nor its setting.
 
 ## Saved reports
 
@@ -86,10 +89,15 @@ wanted to storage that the company has connected.
 
 **When a timetable stops.** It stops, and its sender is told why, when they have lost a right that it needs, when the
 report was removed or is no longer shared by its owner (what it is called since then is not said), and when the program
-was killed five times while it made or sent the file. The sender resumes it once the reason is gone. If the sender has no
-open account or no role in the company any more, they hear nothing: the owner of the report is told, or else up to ten
-people who have every right that the timetable needs. One of them takes it over on its page, and it is sent with their
-rights from then on. A private report whose owner is gone goes with its timetable to somebody with `report.share`.
+was killed five times while it made or sent the file. The sender resumes it once the reason is gone.
+
+A sender is gone who has no open account, or no role in the company now and none that begins later. They hear nothing.
+
+- If the report is shared, up to ten people are told who have every right that the timetable needs, and `report.share`. One
+  of them takes the timetable over on its page, and it is sent with their rights from then on. The report stays that of
+  its owner. The audit trail (`report.schedule.take`) says who took over what from whom.
+- A private report never opens to anybody else. Those who have got it are told that it does not come any more, without its
+  name. The sender reads why on the page of the timetable when they are back, and resumes it.
 
 The worker looks every five minutes. A time is taken once, however many workers there are; after an interruption only the
 last time that was missed is made up for. What does not work is tried five times: a file that has been made is not made

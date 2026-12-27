@@ -63,9 +63,21 @@ type db interface {
 
 // Service computes HR reports. It is read-only.
 type Service struct {
-	pool     db
-	schedule Schedule
-	now      func() time.Time
+	pool       db
+	schedule   Schedule
+	now        func() time.Time
+	everyGroup bool
+}
+
+// ShowEveryGroup shows groups of few people by themselves, for a release that has no page to decide it.
+func (s *Service) ShowEveryGroup() { s.everyGroup = true }
+
+// alone says which groups of people stand by themselves, and how many people the others have together.
+func (s *Service) alone(counts []int64, least int64) (alone []bool, together int64) {
+	if s.everyGroup {
+		least = 0
+	}
+	return reporting.FewTogether(counts, least)
 }
 
 // NewService builds a Service backed by the pool and the schedule service.
@@ -288,7 +300,7 @@ func (s *Service) Headcount(ctx context.Context, companyID int64, asOf time.Time
 	if err := rows.Err(); err != nil {
 		return HeadcountReport{}, fmt.Errorf("headcount: %w", err)
 	}
-	alone, together := reporting.FewTogether(counts, least)
+	alone, together := s.alone(counts, least)
 	for i, r := range all {
 		if alone[i] {
 			out.Rows = append(out.Rows, r)
@@ -468,7 +480,7 @@ func (s *Service) Absenteeism(ctx context.Context, companyID int64, from, to tim
 	for i, id := range order {
 		counts[i] = byDept[id].Employees
 	}
-	alone, together := reporting.FewTogether(counts, least)
+	alone, together := s.alone(counts, least)
 	few := AbsenteeismRow{Department: reporting.FewPeople}
 	for i, id := range order {
 		row := byDept[id]

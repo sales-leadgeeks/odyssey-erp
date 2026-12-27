@@ -560,6 +560,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 	hrPerformanceService := hrperformance.NewService(dbpool, hrEmployeeService, auditLogger)
 	hrPerformanceHandler := hrperformance.NewHandler(logger, hrPerformanceService, hrEmployeeService, templates, csrfManager, rbacMiddleware)
 	hrReportsService := hrreports.NewService(dbpool, hrScheduleService)
+	if releaseProfile == app.ReleaseProfileV010Core { // as it was released
+		hrReportsService.ShowEveryGroup()
+	}
 	hrReportsHandler := hrreports.NewHandler(logger, hrReportsService, auditLogger, templates, csrfManager, rbacMiddleware)
 	payrollRepo := payroll.NewRepository(dbpool)
 	reportPages.SetQueue(func(ctx context.Context, companyID, runID int64) error {

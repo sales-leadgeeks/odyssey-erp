@@ -310,7 +310,7 @@ func (s *Sender) reads(ctx context.Context, companyID, userID int64, set Dataset
 	return who, granted, err
 }
 
-// here says whether somebody still works in the company. Whoever does not hears nothing more of its reports.
+// here says whether somebody works in the company, or will again. Whoever does not hears nothing more of its reports.
 func here(who sqlc.GetReportReaderRow) bool { return who.IsActive && who.WorksHere }
 
 // MayReceive says whether somebody with these permissions may get reports of a dataset.
@@ -362,7 +362,7 @@ func (j *sending) make(ctx context.Context) (err error) {
 	}
 	switch {
 	case errors.Is(err, ErrNotAllowed) && !here(who):
-		return j.stop(ctx, "Orang yang mengirimnya tidak lagi bekerja di sini; orang yang memiliki izinnya dapat mengambil alih jadwal ini / Whoever sent it no longer works here; somebody who has the permissions can take the timetable over")
+		return j.stop(ctx, "Saat laporan ini akan dikirim, pengirimnya tidak memiliki akun yang terbuka atau peran di perusahaan ini / When this report was to be sent, its sender had no open account or no role in this company")
 	case errors.Is(err, ErrNotAllowed):
 		return j.stop(ctx, "Orang yang mengirimnya tidak lagi memiliki izin untuk itu atau untuk datanya / Whoever sends it no longer has the permission for that, or for its data")
 	case err != nil:
@@ -439,14 +439,17 @@ func (j *sending) stop(ctx context.Context, reason string) error {
 }
 
 // tellOwner tells whoever sends a report that it was not made. If they are gone, those hear of it who can take the timetable
-// over.
+// over. A private report stays private: nobody can, and they read why when they are back.
 func (j *sending) tellOwner(ctx context.Context, why string) error {
 	who, err := j.q.GetReportReader(ctx, sqlc.GetReportReaderParams{ID: j.run.OwnerID, CompanyID: j.company})
 	if err != nil {
 		return err
 	}
-	if !here(who) {
+	switch {
+	case !here(who) && j.run.Shared && !j.run.Removed:
 		return j.tellOthers(ctx, who.Name)
+	case !here(who):
+		return j.tellReaders(ctx)
 	}
 	return j.Notices.Dispatch(ctx, notifications.Message{RecipientID: j.run.OwnerID, DedupeKey: fmt.Sprintf("report-run-failed:%d", j.run.ID), Type: notifications.TypeReportStopped,
 		Title: "Laporan tidak terkirim / A report was not sent", Body: j.called() + "\n" + notifications.Text(why), URL: j.at(runPath(j.run.ID))})
@@ -455,7 +458,11 @@ func (j *sending) tellOwner(ctx context.Context, why string) error {
 // called is the name of the report, or when it is sent if somebody took it back before the run: what it is called since
 // then is no business of others.
 func (j *sending) called() notifications.Text {
-	return cmp.Or(notifications.Plain(j.run.ReportName), notifications.Text(Schedule{ListReportSchedulesRow: sqlc.ListReportSchedulesRow{Every: j.run.Every, Weekday: j.run.Weekday, MonthDay: j.run.MonthDay, RunsAt: j.run.RunsAt}}.When()))
+	return cmp.Or(notifications.Plain(j.run.ReportName), j.when())
+}
+
+func (j *sending) when() notifications.Text {
+	return notifications.Text(Schedule{ListReportSchedulesRow: sqlc.ListReportSchedulesRow{Every: j.run.Every, Weekday: j.run.Weekday, MonthDay: j.run.MonthDay, RunsAt: j.run.RunsAt}}.When())
 }
 
 // at is the address of a page, for people who may be at work in another company.
@@ -464,40 +471,56 @@ func (j *sending) at(path string) string { return shared.InCompany(path, j.compa
 // mostTold is how many people hear that a timetable needs somebody.
 const mostTold = 10
 
-// tellOthers tells those who can take a timetable over that its sender is gone: the owner of the report if they can, else
-// others who may see its data and send reports. A private report of somebody who is gone is for those who look after the
-// reports of the company.
+// tellOthers tells those who can take the timetable of a shared report over that its sender is gone.
 func (j *sending) tellOthers(ctx context.Context, sender string) error {
 	staff, err := j.q.ListReportStaff(ctx, j.company)
 	if err != nil {
 		return err
 	}
-	owned := slices.ContainsFunc(staff, func(p sqlc.ListReportStaffRow) bool { return p.ID == j.run.ReportOwnerID })
-	var to []int64
+	who, told := notifications.Plain(sender), 0
+	var failed error
 	for _, person := range staff {
 		granted, err := j.Rights(ctx, j.company, person.ID)
 		if err != nil {
 			return err
 		}
-		if !maySend(granted, j.set) {
+		if !mayTakeOver(granted, j.set) {
 			continue
 		}
-		if person.ID == j.run.ReportOwnerID {
-			to = []int64{person.ID}
+		failed = errors.Join(failed, j.Notices.Dispatch(ctx, notifications.Message{RecipientID: person.ID, DedupeKey: fmt.Sprintf("report-take-over:%d", j.run.ID), Type: notifications.TypeReportStopped,
+			Title: "Jadwal laporan memerlukan pengirim / A timetable of a report needs a sender", Body: j.called() + "\n" + who + " tidak lagi bekerja di sini, dan laporannya tidak dikirim lagi. Anda dapat mengambil alih jadwalnya. / " + who + " no longer works here, and the report is not sent any more. You can take the timetable over.", URL: j.at(schedulePath(j.run.ScheduleID))}))
+		if told++; told == mostTold {
 			break
 		}
-		if len(to) < mostTold && (j.run.Shared || !owned && slices.Contains(granted, shared.PermReportShare)) {
-			to = append(to, person.ID)
-		}
 	}
-	if len(to) == 0 {
+	if told == 0 {
 		j.Logger.WarnContext(ctx, "a timetable of a report has stopped and nobody can take it over", slog.Int64("company_id", j.company), slog.Int64("schedule_id", j.run.ScheduleID))
 	}
+	return failed
+}
+
+// tellReaders tells those who have got a private report that it does not come any more. What it is called is not said: it
+// may have another name since then, and nobody but its owner can open it.
+func (j *sending) tellReaders(ctx context.Context) error {
+	people, err := j.q.ListReportRecipients(ctx, sqlc.ListReportRecipientsParams{ScheduleID: j.run.ScheduleID, CompanyID: j.company})
+	if err != nil {
+		return err
+	}
 	var failed error
-	who := notifications.Plain(sender)
-	for _, person := range to {
-		failed = errors.Join(failed, j.Notices.Dispatch(ctx, notifications.Message{RecipientID: person, DedupeKey: fmt.Sprintf("report-take-over:%d", j.run.ID), Type: notifications.TypeReportStopped,
-			Title: "Jadwal laporan memerlukan pengirim / A timetable of a report needs a sender", Body: j.called() + "\n" + who + " tidak lagi bekerja di sini, dan laporannya tidak dikirim lagi. Anda dapat mengambil alih jadwalnya. / " + who + " no longer works here, and the report is not sent any more. You can take the timetable over.", URL: j.at(schedulePath(j.run.ScheduleID))}))
+	for _, person := range people {
+		who, err := j.q.GetReportReader(ctx, sqlc.GetReportReaderParams{ID: person.UserID, CompanyID: j.company})
+		if err != nil {
+			return err
+		}
+		last, err := j.q.LastReportFor(ctx, sqlc.LastReportForParams{ScheduleID: j.run.ScheduleID, CompanyID: j.company, UserID: person.UserID})
+		if err != nil {
+			return err
+		}
+		if last == 0 || !here(who) {
+			continue
+		}
+		failed = errors.Join(failed, j.Notices.Dispatch(ctx, notifications.Message{RecipientID: person.UserID, DedupeKey: fmt.Sprintf("report-ended:%d:%d", j.run.ScheduleID, last), Type: notifications.TypeReportStopped,
+			Title: "Sebuah laporan tidak datang lagi / A report does not come any more", Body: j.when() + "\nLaporan yang Anda terima pada waktu ini tidak dikirim lagi. / The report that you got at this time is not sent any more.", URL: j.at(Path)}))
 	}
 	return failed
 }

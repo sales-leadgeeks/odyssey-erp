@@ -387,7 +387,7 @@ func (q *Queries) GetReportFile(ctx context.Context, arg GetReportFileParams) (G
 
 const getReportReader = `-- name: GetReportReader :one
 SELECT u.is_active, u.email::text AS email, COALESCE(NULLIF(u.name, ''), u.email)::text AS name,
-    EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = $1 AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())) AS works_here
+    EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = $1 AND (a.valid_to IS NULL OR a.valid_to > NOW())) AS works_here
 FROM users u WHERE u.id = $2
 `
 
@@ -403,7 +403,7 @@ type GetReportReaderRow struct {
 	WorksHere bool   `json:"works_here"`
 }
 
-// Somebody, and whether they still have any role in the company.
+// Somebody, and whether they have a role in the company, now or from some day on.
 func (q *Queries) GetReportReader(ctx context.Context, arg GetReportReaderParams) (GetReportReaderRow, error) {
 	row := q.db.QueryRow(ctx, getReportReader, arg.CompanyID, arg.ID)
 	var i GetReportReaderRow
@@ -417,14 +417,11 @@ func (q *Queries) GetReportReader(ctx context.Context, arg GetReportReaderParams
 }
 
 const getReportRun = `-- name: GetReportRun :one
-WITH here AS (
-    SELECT u.id FROM users u WHERE u.is_active AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = $4 AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()))
-)
 SELECT x.id, x.schedule_id, x.report_id, x.version, x.slot, x.status, x.problem, x.period_from, x.period_until, x.file_name, x.file_size, x.ended_at, x.report_name, v.definition, s.owner_id,
     COALESCE((SELECT f.row_count FROM saved_report_files f WHERE f.run_id = x.id AND NOT f.partly), -1)::int AS whole_rows, COALESCE((SELECT f.row_count FROM saved_report_files f WHERE f.run_id = x.id AND f.partly), -1)::int AS partly_rows,
-    (s.owner_id = $1::bigint OR ($2::boolean AND (r.shared OR r.owner_id NOT IN (SELECT h.id FROM here h))))::boolean AS looks_after
+    (s.owner_id = $1::bigint OR (r.shared AND $2::boolean))::boolean AS looks_after
 FROM saved_report_runs x JOIN saved_report_schedules s ON s.id = x.schedule_id JOIN saved_reports r ON r.id = x.report_id JOIN saved_report_versions v ON v.report_id = x.report_id AND v.version = x.version
-WHERE x.id = $3 AND x.company_id = $4 AND (s.owner_id = $1::bigint OR ($2::boolean AND (r.shared OR r.owner_id NOT IN (SELECT h.id FROM here h))) OR EXISTS (SELECT 1 FROM saved_report_deliveries d WHERE d.run_id = x.id AND d.user_id = $1::bigint AND d.status <> 'REFUSED'))
+WHERE x.id = $3 AND x.company_id = $4 AND (s.owner_id = $1::bigint OR (r.shared AND $2::boolean) OR EXISTS (SELECT 1 FROM saved_report_deliveries d WHERE d.run_id = x.id AND d.user_id = $1::bigint AND d.status <> 'REFUSED'))
 `
 
 type GetReportRunParams struct {
@@ -455,8 +452,8 @@ type GetReportRunRow struct {
 	LooksAfter  bool               `json:"looks_after"`
 }
 
-// A run for its owner, somebody who gets it, or with everybody whoever looks after shared reports, or after one whose owner
-// is gone. It has one file, or two when some of its rows are not for everybody.
+// A run for its owner, somebody who gets it, or with everybody whoever looks after shared reports. It has one file, or two
+// when some of its rows are not for everybody.
 func (q *Queries) GetReportRun(ctx context.Context, arg GetReportRunParams) (GetReportRunRow, error) {
 	row := q.db.QueryRow(ctx, getReportRun,
 		arg.UserID,
@@ -872,23 +869,18 @@ func (q *Queries) ListReportRuns(ctx context.Context, arg ListReportRunsParams) 
 }
 
 const listReportSchedules = `-- name: ListReportSchedules :many
-WITH here AS (
-    SELECT u.id FROM users u WHERE u.is_active AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = $1 AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW()))
-), reports AS (
-    SELECT r.id, r.name, r.owner_id, r.shared, r.version, (r.shared OR r.owner_id = $3::bigint OR ($4::boolean AND r.owner_id NOT IN (SELECT h.id FROM here h)))::boolean AS opens
-    FROM saved_reports r WHERE r.company_id = $1 AND r.removed_at IS NULL
-)
 SELECT s.id, s.report_id, s.owner_id, COALESCE(NULLIF(u.name, ''), u.email)::text AS owner, s.every, s.weekday, s.month_day, TO_CHAR(s.runs_at, 'HH24:MI')::text AS runs_at, s.format, s.by_email, s.connection_id, COALESCE(k.name, '')::text AS connection_name, s.active, s.stopped, s.last_slot, s.version,
-    (CASE WHEN r.opens THEN r.name ELSE '' END)::text AS report_name, r.shared, r.owner_id AS report_owner_id, v.definition, r.version AS report_version, r.opens, (s.owner_id NOT IN (SELECT h.id FROM here h))::boolean AS sender_gone,
+    (CASE WHEN r.shared OR r.owner_id = $1::bigint THEN r.name ELSE '' END)::text AS report_name, r.shared, v.definition, r.version AS report_version, (r.shared OR r.owner_id = $1::bigint)::boolean AS opens,
+    (NOT (u.is_active AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = $2 AND (a.valid_to IS NULL OR a.valid_to > NOW()))))::boolean AS sender_gone,
     (SELECT COUNT(*) FROM saved_report_recipients p WHERE p.schedule_id = s.id) AS recipients, COALESCE((SELECT x.status FROM saved_report_runs x WHERE x.schedule_id = s.id ORDER BY x.id DESC LIMIT 1), '')::text AS last_status
-FROM saved_report_schedules s JOIN reports r ON r.id = s.report_id JOIN saved_report_versions v ON v.report_id = r.id AND v.version = r.version JOIN users u ON u.id = s.owner_id LEFT JOIN connector_connections k ON k.id = s.connection_id AND k.company_id = s.company_id
-WHERE s.company_id = $1 AND ($2::bigint = 0 OR s.id = $2::bigint) AND (s.owner_id = $3::bigint OR (r.opens AND ($4::boolean OR s.owner_id NOT IN (SELECT h.id FROM here h)))) ORDER BY LOWER(r.name), s.id
+FROM saved_report_schedules s JOIN saved_reports r ON r.id = s.report_id JOIN saved_report_versions v ON v.report_id = r.id AND v.version = r.version JOIN users u ON u.id = s.owner_id LEFT JOIN connector_connections k ON k.id = s.connection_id AND k.company_id = s.company_id
+WHERE s.company_id = $2 AND r.removed_at IS NULL AND ($3::bigint = 0 OR s.id = $3::bigint) AND (s.owner_id = $1::bigint OR (r.shared AND $4::boolean)) ORDER BY LOWER(r.name), s.id
 `
 
 type ListReportSchedulesParams struct {
+	UserID    int64 `json:"user_id"`
 	CompanyID int64 `json:"company_id"`
 	ID        int64 `json:"id"`
-	UserID    int64 `json:"user_id"`
 	Everybody bool  `json:"everybody"`
 }
 
@@ -911,7 +903,6 @@ type ListReportSchedulesRow struct {
 	Version        int32              `json:"version"`
 	ReportName     string             `json:"report_name"`
 	Shared         bool               `json:"shared"`
-	ReportOwnerID  int64              `json:"report_owner_id"`
 	Definition     []byte             `json:"definition"`
 	ReportVersion  int32              `json:"report_version"`
 	Opens          bool               `json:"opens"`
@@ -920,15 +911,14 @@ type ListReportSchedulesRow struct {
 	LastStatus     string             `json:"last_status"`
 }
 
-// With id 0, those that a user may look after: their own, with everybody those of shared reports, and those of shared
-// reports whose sender is gone, that is has no open account or no role in the company. A private report whose owner is
-// gone counts as shared for whoever looks after everybody's. What a report is called and shows is empty when the user can
-// no longer open it: it was shared once.
+// With id 0, those that a user may look after: their own, and with everybody those of shared reports. What a report is
+// called and shows is empty when its sender can no longer open it: it was shared once. A sender is gone who has no open
+// account, or no role in the company now and none that begins later.
 func (q *Queries) ListReportSchedules(ctx context.Context, arg ListReportSchedulesParams) ([]ListReportSchedulesRow, error) {
 	rows, err := q.db.Query(ctx, listReportSchedules,
+		arg.UserID,
 		arg.CompanyID,
 		arg.ID,
-		arg.UserID,
 		arg.Everybody,
 	)
 	if err != nil {
@@ -957,7 +947,6 @@ func (q *Queries) ListReportSchedules(ctx context.Context, arg ListReportSchedul
 			&i.Version,
 			&i.ReportName,
 			&i.Shared,
-			&i.ReportOwnerID,
 			&i.Definition,
 			&i.ReportVersion,
 			&i.Opens,
@@ -1467,33 +1456,6 @@ type TakeReportSlotParams struct {
 // Of all workers, one takes a time.
 func (q *Queries) TakeReportSlot(ctx context.Context, arg TakeReportSlotParams) (int64, error) {
 	result, err := q.db.Exec(ctx, takeReportSlot, arg.Slot, arg.ID, arg.CompanyID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const takeSavedReport = `-- name: TakeSavedReport :execrows
-UPDATE saved_reports r SET owner_id = $1, updated_at = NOW() FROM users o
-WHERE r.id = $2 AND r.company_id = $3 AND r.removed_at IS NULL AND r.owner_id = $4::bigint AND NOT r.shared AND o.id = r.owner_id
-    AND NOT (o.is_active AND EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = o.id AND a.company_id = r.company_id AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())))
-`
-
-type TakeSavedReportParams struct {
-	UserID    int64 `json:"user_id"`
-	ID        int64 `json:"id"`
-	CompanyID int64 `json:"company_id"`
-	Was       int64 `json:"was"`
-}
-
-// A private report whose owner is gone goes to somebody who may look after the reports of the company.
-func (q *Queries) TakeSavedReport(ctx context.Context, arg TakeSavedReportParams) (int64, error) {
-	result, err := q.db.Exec(ctx, takeSavedReport,
-		arg.UserID,
-		arg.ID,
-		arg.CompanyID,
-		arg.Was,
-	)
 	if err != nil {
 		return 0, err
 	}

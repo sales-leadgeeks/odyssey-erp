@@ -395,69 +395,123 @@ func TestAReportThatEndsTheWorkerIsGivenUp(t *testing.T) {
 	require.Len(t, post.letters, 1)
 }
 
-// TestATimetableOfSomebodyWhoLeftIsTakenOver by whoever has the rights that it needs. Those who left hear nothing more.
+// TestATimetableOfSomebodyWhoLeftIsTakenOver by whoever has the rights that it needs and looks after shared reports. The
+// report stays that of its owner, and those who left hear nothing more.
 func TestATimetableOfSomebodyWhoLeftIsTakenOver(t *testing.T) {
 	w := newReportSuite(newHTTPSuite(t))
 	other, _, _ := w.httpSuite.company("B")
 	w.sold(w.customer, w.product, "IDR", "1", "2026-03-02")
 	sends := []string{"report.run", "finance.ar.view", "report.schedule.manage"}
 	gone := w.httpSuite.user("gone", w.company, append(sends, "report.share")...)
-	heir := w.httpSuite.user("heir", w.company, sends...)
+	colleague := w.httpSuite.user("colleague", w.company, sends...)
 	chief := w.httpSuite.user("chief", w.company, append(sends, "report.share")...)
 	reader := w.httpSuite.user("reader", w.company, "report.run", "finance.ar.view")
 	keeper := w.httpSuite.user("keeper", w.company, "report.run", "report.schedule.manage", "report.share")
-	g, h, c, k := w.signIn("gone"), w.signIn("heir"), w.signIn("chief"), w.signIn("keeper")
-	public := w.keep(g, reportOfTheMonth, "Sales", "shared", "1")
-	private := w.keep(g, reportOfTheMonth, "My sales")
-	first, _ := w.plan(g, public, http.StatusSeeOther, []int64{gone, reader}, "by_email", "1")
-	second, _ := w.plan(g, private, http.StatusSeeOther, []int64{reader}, "by_email", "1")
-	w.get(h, w.path(first), http.StatusNotFound)
-	w.post(c, w.path(first)+"/take", nil, http.StatusSeeOther)
-	require.Equal(t, gone, w.id(`SELECT owner_id FROM saved_report_schedules WHERE id=$1`, first), "it is still sent by its owner")
+	g, h, c, k := w.signIn("gone"), w.signIn("colleague"), w.signIn("chief"), w.signIn("keeper")
+	report := w.keep(g, reportOfTheMonth, "Sales", "shared", "1")
+	schedule, _ := w.plan(g, report, http.StatusSeeOther, []int64{gone, reader}, "by_email", "1")
+	path := w.path(schedule)
+	sender := func() int64 { return w.id(`SELECT owner_id FROM saved_report_schedules WHERE id=$1`, schedule) }
+	w.since(schedule, at(1, 8, 0))
+	post := &postbox{}
+	s := w.sender(post)
+
+	// Between two roles somebody is not gone: the timetable stops for want of a right, and they are the one who hears it.
+	w.exec(`UPDATE rbac_user_role_assignments SET valid_from=NOW()+INTERVAL '8 hours' WHERE user_id=$1`, gone)
+	require.NoError(t, w.send(s, at(2, 8, 0)))
+	require.Equal(t, "A report was not sent", w.notices(gone))
+	require.Empty(t, w.notices(chief))
+	_, offered := formTo(t, w.get(c, path, http.StatusOK), path+"/take")
+	require.False(t, offered)
+	w.post(c, path+"/take", nil, http.StatusSeeOther)
+	require.Equal(t, gone, sender())
+	w.exec(`UPDATE rbac_user_role_assignments SET valid_from=NOW()-INTERVAL '1 hour' WHERE user_id=$1`, gone)
+	form, _ := formTo(t, w.get(g, path, http.StatusOK), path+"/resume")
+	w.post(g, path+"/resume", form, http.StatusSeeOther)
 
 	// The sender goes on working in another company, and the account stays open.
 	w.exec(`UPDATE rbac_user_role_assignments SET company_id=$2 WHERE user_id=$1`, gone, other)
-	require.Contains(t, w.get(h, "/reports/schedules", http.StatusOK), "Needs a sender")
-	require.Contains(t, w.get(h, w.path(first), http.StatusOK), "Its sender no longer works here")
-	require.Contains(t, w.get(c, w.path(first), http.StatusOK), "Its sender no longer works here")
-	w.get(h, w.path(second), http.StatusNotFound)
-	for _, schedule := range []int64{first, second} {
-		w.since(schedule, at(1, 8, 0))
-	}
+	require.Contains(t, w.get(c, "/reports/schedules", http.StatusOK), "Needs a sender")
+	require.Contains(t, w.get(c, path, http.StatusOK), "Its sender no longer works here")
+	w.since(schedule, at(2, 8, 0))
+	require.NoError(t, w.send(s, at(3, 8, 0)))
+	require.Empty(t, post.letters)
+	require.Equal(t, "A report was not sent", w.notices(gone), "nothing more")
+	require.Equal(t, "A timetable of a report needs a sender", w.notices(chief))
+	require.Empty(t, w.notices(reader)+w.notices(keeper)+w.notices(colleague), "they could not take it over")
+	require.Contains(t, w.text(`SELECT url FROM notifications WHERE recipient_id=$1`, chief), path)
+
+	// Who may not see its data cannot, nor who does not look after shared reports.
+	w.get(h, path, http.StatusNotFound)
+	w.post(h, path+"/take", nil, http.StatusNotFound)
+	_, offered = formTo(t, w.get(k, path, http.StatusOK), path+"/take")
+	require.False(t, offered)
+	w.post(k, path+"/take", nil, http.StatusForbidden)
+	form, offered = formTo(t, w.get(c, path, http.StatusOK), path+"/take")
+	require.True(t, offered)
+	w.post(c, path+"/take", form, http.StatusSeeOther)
+	require.Contains(t, w.get(c, path, http.StatusOK), "This timetable is yours now")
+	require.Equal(t, chief, sender())
+	require.Equal(t, gone, w.id(`SELECT owner_id FROM saved_reports WHERE company_id=$1`, w.company), "the report has the owner that it had")
+	require.Equal(t, fmt.Sprintf("%d Sales gone %d", chief, gone), w.text(`SELECT actor_id||' '||(meta->>'report')||' '||(meta->>'sender')||' '||(meta->>'sender_id') FROM audit_logs WHERE company_id=$1 AND action='report.schedule.take'`, w.company))
+	w.share(c, report, "Sales of the month", true) // as whoever looks after shared reports could before
+
+	w.since(schedule, at(3, 8, 0))
+	require.NoError(t, w.send(s, at(4, 8, 0)))
+	require.Len(t, post.to(w.email("reader")), 1)
+	require.Empty(t, post.to(w.email("gone")))
+	require.Equal(t, "A report was not sent", w.notices(gone), "who has left hears nothing of the reports")
+}
+
+// TestAPrivateReportStaysPrivate, whatever happens to its owner. Its timetable stops while they are away, nobody learns
+// what it is called, and they go on when they are back.
+func TestAPrivateReportStaysPrivate(t *testing.T) {
+	w := newReportSuite(newHTTPSuite(t))
+	w.sold(w.customer, w.product, "IDR", "1", "2026-03-02")
+	sends := []string{"report.run", "finance.ar.view", "report.schedule.manage"}
+	owner := w.httpSuite.user("owner", w.company, sends...)
+	chief := w.httpSuite.user("chief", w.company, append(sends, "report.share")...)
+	reader := w.httpSuite.user("reader", w.company, "report.run", "finance.ar.view")
+	late := w.httpSuite.user("late", w.company, "report.run", "finance.ar.view")
+	o, c := w.signIn("owner"), w.signIn("chief")
+	report := w.keep(o, reportOfTheMonth, "Sales")
+	schedule, _ := w.plan(o, report, http.StatusSeeOther, []int64{owner, reader}, "by_email", "1")
+	path := w.path(schedule)
+	w.since(schedule, at(1, 8, 0))
 	post := &postbox{}
 	s := w.sender(post)
 	require.NoError(t, w.send(s, at(2, 8, 0)))
-	require.Empty(t, post.letters)
-	require.Empty(t, w.notices(gone))
-	require.Equal(t, "A timetable of a report needs a sender", w.notices(heir), "of the shared one")
-	require.Equal(t, "A timetable of a report needs a sender, A timetable of a report needs a sender", w.notices(chief), "of both")
-	require.Empty(t, w.notices(reader)+w.notices(keeper), "they could not take it over")
-	require.Contains(t, w.text(`SELECT url FROM notifications WHERE recipient_id=$1`, heir), w.path(first))
+	w.share(o, report, "What we lose when Budi is dismissed", false)
+	w.exec(`INSERT INTO saved_report_recipients(schedule_id,company_id,user_id) VALUES($1,$2,$3)`, schedule, w.company, late)
 
-	// Who may not see its data cannot, and of two who may one is first.
-	_, offered := formTo(t, w.get(k, w.path(first), http.StatusOK), w.path(first)+"/take")
-	require.False(t, offered)
-	w.post(k, w.path(first)+"/take", nil, http.StatusForbidden)
-	form, offered := formTo(t, w.get(h, w.path(first), http.StatusOK), w.path(first)+"/take")
-	require.True(t, offered)
-	w.post(h, w.path(first)+"/take", form, http.StatusSeeOther)
-	require.Contains(t, w.get(h, w.path(first), http.StatusOK), "This timetable is yours now")
-	w.post(c, w.path(first)+"/take", nil, http.StatusSeeOther)
-	require.Equal(t, heir, w.id(`SELECT owner_id FROM saved_report_schedules WHERE id=$1 AND active AND stopped=''`, first))
-	require.EqualValues(t, 1, w.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND action='report.schedule.take'`, w.company))
-
-	// The private report goes with its timetable, to somebody who looks after the reports of the company.
-	form, _ = formTo(t, w.get(c, w.path(second), http.StatusOK), w.path(second)+"/take")
-	w.post(c, w.path(second)+"/take", form, http.StatusSeeOther)
-	require.Contains(t, w.get(c, private, http.StatusOK), "My sales")
-	for _, schedule := range []int64{first, second} {
-		w.since(schedule, at(2, 8, 0))
-	}
+	w.exec(`UPDATE users SET is_active=FALSE WHERE id=$1`, owner)
 	require.NoError(t, w.send(s, at(3, 8, 0)))
+	require.NoError(t, w.send(s, at(4, 8, 0)))
+	run := "/reports/runs/" + w.text(`SELECT MAX(id)::text FROM saved_report_runs WHERE schedule_id=$1`, schedule)
+	for _, page := range []string{report, report + "/export.csv", path, run} {
+		w.get(c, page, http.StatusNotFound)
+	}
+	require.NotContains(t, w.get(c, "/reports", http.StatusOK)+w.get(c, "/reports/schedules", http.StatusOK), "Budi")
+	for _, action := range []string{"/take", "/run", "/resume", "/remove"} {
+		w.post(c, path+action, nil, http.StatusNotFound)
+	}
+	require.Empty(t, w.notices(chief)+w.notices(late))
+	require.Equal(t, "A report is ready, A report does not come any more", w.notices(reader), "once")
+	require.Zero(t, w.id(`SELECT COUNT(*) FROM notifications WHERE (title||body) LIKE '%Budi%'`))
+	require.Len(t, post.to(w.email("reader")), 1)
+
+	w.exec(`UPDATE users SET is_active=TRUE WHERE id=$1`, owner)
+	o = w.signIn("owner")
+	page := w.get(o, path, http.StatusOK)
+	require.Contains(t, page, "its sender had no open account or no role in this company")
+	require.Contains(t, page, "What we lose when Budi is dismissed")
+	form, offered := formTo(t, page, path+"/resume")
+	require.True(t, offered)
+	w.post(o, path+"/resume", form, http.StatusSeeOther)
+	w.since(schedule, at(4, 8, 0))
+	require.NoError(t, w.send(s, at(5, 8, 0)))
 	require.Len(t, post.to(w.email("reader")), 2)
-	require.Empty(t, post.to(w.email("gone")))
-	require.Empty(t, w.notices(gone), "who has left hears nothing of the reports")
-	require.Equal(t, "REFUSED", w.text(`SELECT d.status FROM saved_report_deliveries d WHERE d.company_id=$1 AND d.user_id=$2`, w.company, gone))
+	require.Equal(t, owner, w.id(`SELECT owner_id FROM saved_reports WHERE company_id=$1`, w.company))
 }
 
 // TestAReportIsNotSentAgainAndAgain by a button.
@@ -492,25 +546,36 @@ func TestAReportIsNotSentAgainAndAgain(t *testing.T) {
 	require.EqualValues(t, 2, runs())
 }
 
-// TestOneRuleForSmallGroups: the pages of personnel show the same people as a report of the same data.
+// TestOneRuleForSmallGroups: the pages of personnel show the same people as a report of the same data. v0.10-core has no
+// reports and no page for the setting, and shows what it was released with.
 func TestOneRuleForSmallGroups(t *testing.T) {
-	w := newReportSuite(newHTTPSuite(t))
-	for department, people := range map[string]int{"Workshop": 7, "Kitchen": 3, "Law": 2} {
-		id := w.id(`INSERT INTO hr_departments(company_id,code,name) VALUES($1,$2,$2) RETURNING id`, w.company, department)
-		for n := range people {
-			w.exec(`INSERT INTO hr_employees(company_id,employee_number,name,email,department_id,hire_date,status) VALUES($1,$2||$3::int,'Person of '||$2,'',$4,'2020-01-01','ACTIVE')`, w.company, department, n, id)
-		}
+	for _, profile := range []string{"full", "v0.11-finance", "v0.10-core"} {
+		t.Run(profile, func(t *testing.T) {
+			w := newReportSuite(newHTTPSuiteFor(t, profile))
+			for department, people := range map[string]int{"Workshop": 7, "Kitchen": 3, "Law": 2} {
+				id := w.id(`INSERT INTO hr_departments(company_id,code,name) VALUES($1,$2,$2) RETURNING id`, w.company, department)
+				for n := range people {
+					w.exec(`INSERT INTO hr_employees(company_id,employee_number,name,email,department_id,hire_date,status) VALUES($1,$2||$3::int,'Person of '||$2,'',$4,'2020-01-01','ACTIVE')`, w.company, department, n, id)
+				}
+			}
+			w.httpSuite.user("personnel", w.company, "report.run", "hr.reports.view")
+			c := w.signIn("personnel")
+			for _, path := range []string{"/hr/reports/headcount.csv", "/hr/reports/absenteeism.csv", "/hr/dashboard"} {
+				got := w.get(c, path, http.StatusOK)
+				require.Contains(t, got, "Workshop", path)
+				hidden := profile != "v0.10-core"
+				require.Equal(t, hidden, strings.Contains(got, "Small groups together"), path)
+				require.Equal(t, hidden, !strings.Contains(got, "Kitchen") && !strings.Contains(got, "Law"), path)
+			}
+			heads := w.get(c, "/hr/reports/headcount.csv", http.StatusOK)
+			if profile == "v0.10-core" {
+				require.Contains(t, heads, "Kitchen,PERMANENT,3")
+				require.Contains(t, heads, "Law,PERMANENT,2")
+				return
+			}
+			require.Contains(t, heads, reporting.FewPeople+",,5")
+			w.exec(`INSERT INTO report_settings(company_id,smallest_group) VALUES($1,1)`, w.company)
+			require.Contains(t, w.get(c, "/hr/reports/headcount.csv", http.StatusOK), "Law,PERMANENT,2")
+		})
 	}
-	w.httpSuite.user("personnel", w.company, "report.run", "hr.reports.view")
-	c := w.signIn("personnel")
-	for _, path := range []string{"/hr/reports/headcount.csv", "/hr/reports/absenteeism.csv", "/hr/dashboard"} {
-		got := w.get(c, path, http.StatusOK)
-		require.Contains(t, got, "Workshop", path)
-		require.Contains(t, got, "Small groups together", path)
-		require.NotContains(t, got, "Kitchen", path)
-		require.NotContains(t, got, "Law", path)
-	}
-	require.Contains(t, w.get(c, "/hr/reports/headcount.csv", http.StatusOK), reporting.FewPeople+",,5")
-	w.exec(`INSERT INTO report_settings(company_id,smallest_group) VALUES($1,1)`, w.company)
-	require.Contains(t, w.get(c, "/hr/reports/headcount.csv", http.StatusOK), "Law,PERMANENT,2")
 }

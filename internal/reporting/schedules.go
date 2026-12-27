@@ -32,8 +32,8 @@ func (s Schedule) table() Timetable {
 	return timetable(s.Every, s.Weekday, s.MonthDay, s.RunsAt)
 }
 
-// Orphan says whether nobody sends it any more who could: somebody else can take it over.
-func (s Schedule) Orphan() bool { return s.Stopped != "" || s.SenderGone }
+// Halted says whether it does not go on by itself: the program has stopped it, or will the next time.
+func (s Schedule) Halted() bool { return s.Stopped != "" || s.SenderGone }
 
 // When says it in words.
 func (s Schedule) When() string {
@@ -63,9 +63,6 @@ func (p *Pages) schedules(ctx context.Context, q *sqlc.Queries, who caller, id i
 				return nil, err
 			}
 			one.Set, _ = Find(def.Dataset)
-		}
-		if row.OwnerID != who.UserID && !who.may(shared.PermReportShare) && !one.Set.OpenTo(who.granted) {
-			continue // its sender is gone, and this is nobody who could go on with it
 		}
 		if row.Active {
 			one.Next = one.table().Next(time.Now())
@@ -251,7 +248,7 @@ func (p *Pages) showForm(w http.ResponseWriter, r *http.Request, status int, who
 			return
 		}
 		data["Schedule"], data["Runs"] = now, runs
-		data["Open"], data["Take"] = set.OpenTo(who.granted), now.Orphan() && now.OwnerID != who.UserID && maySend(who.granted, set)
+		data["Open"], data["Take"] = set.OpenTo(who.granted), now.SenderGone && now.Shared && mayTakeOver(who.granted, set)
 	}
 	if problem != nil {
 		data["Problem"] = shared.UserMessage(problem)
@@ -401,7 +398,7 @@ func (p *Pages) scheduleOf(r *http.Request) (caller, Schedule, Saved, error) {
 	if !now.Opens {
 		return who, now, Saved{}, nil // its set opens to nobody
 	}
-	if now.Orphan() && !now.SenderGone {
+	if now.Halted() && !now.SenderGone {
 		granted, err := p.rights(r.Context(), who.CompanyID, now.OwnerID)
 		if err != nil {
 			return who, now, Saved{}, err
@@ -482,7 +479,7 @@ func (p *Pages) onSchedule(action, message string, do doing) http.HandlerFunc {
 			if to != "" {
 				then = to
 			}
-			return shared.RecordAudit(ctx, tx, shared.AuditLog{ActorID: who.UserID, CompanyID: who.CompanyID, Action: action, Entity: "report_schedule", EntityID: strconv.FormatInt(now.ID, 10), Meta: map[string]any{"report": now.ReportName}})
+			return shared.RecordAudit(ctx, tx, shared.AuditLog{ActorID: who.UserID, CompanyID: who.CompanyID, Action: action, Entity: "report_schedule", EntityID: strconv.FormatInt(now.ID, 10), Meta: map[string]any{"report": now.ReportName, "sender": now.Owner, "sender_id": now.OwnerID}})
 		})
 		switch {
 		case err == nil:
@@ -523,34 +520,32 @@ func pause(ctx context.Context, q *sqlc.Queries, who caller, now Schedule) (stri
 
 // resume goes on with a timetable, if its sender still may send it. Otherwise it would stop again the next time.
 func resume(ctx context.Context, q *sqlc.Queries, who caller, now Schedule) (string, error) {
-	if now.Orphan() && !now.SenderMay {
+	if now.Halted() && !now.SenderMay {
 		return "", errSender
 	}
 	return "", q.SetReportScheduleActive(ctx, sqlc.SetReportScheduleActiveParams{ID: now.ID, CompanyID: who.CompanyID, Active: true})
 }
 
-var errSender = shared.NewValidationError("", "Pengirimnya tidak lagi bekerja di sini atau tidak lagi memiliki izinnya; orang yang memilikinya dapat mengambil alih jadwal ini / Its sender no longer works here or no longer has the permissions; somebody who has them can take the timetable over")
+var errSender = shared.NewValidationError("", "Pengirimnya tidak lagi bekerja di sini, atau tidak memiliki izin yang diperlukan / Its sender no longer works here, or does not have the permissions that it needs")
 
 // maySend says whether somebody with these permissions may send reports of a dataset.
 func maySend(granted []string, set Dataset) bool {
 	return MayReceive(granted, set) && slices.Contains(granted, shared.PermReportSchedule)
 }
 
-// takeOver makes a timetable the caller's own when its sender cannot go on with it. The report is made with their rights
-// from now on. A private report of somebody who is gone goes with it, or nobody could open it.
+// mayTakeOver says whether somebody with these permissions may send the shared reports of others.
+func mayTakeOver(granted []string, set Dataset) bool {
+	return maySend(granted, set) && slices.Contains(granted, shared.PermReportShare)
+}
+
+// takeOver makes the timetable of somebody who is gone the caller's own. The file is made with their rights from now on.
+// The report stays that of its owner, and one that is not shared is not taken over.
 func takeOver(ctx context.Context, q *sqlc.Queries, who caller, now Schedule) (string, error) {
 	switch {
-	case now.OwnerID == who.UserID:
-		return "", nil
-	case !now.Orphan():
-		return "", shared.NewValidationError("", "Jadwal ini masih dikirim oleh pemiliknya / This timetable is still sent by its owner")
-	case !maySend(who.granted, now.Set):
+	case !now.Shared, !mayTakeOver(who.granted, now.Set):
 		return "", ErrNotAllowed
-	}
-	if !now.Shared && now.ReportOwnerID != who.UserID {
-		if err := shared.Changed(q.TakeSavedReport(ctx, sqlc.TakeSavedReportParams{ID: now.ReportID, CompanyID: who.CompanyID, UserID: who.UserID, Was: now.ReportOwnerID})); err != nil {
-			return "", taken(err)
-		}
+	case !now.SenderGone:
+		return "", shared.NewValidationError("", "Pengirim jadwal ini masih bekerja di sini / The sender of this timetable still works here")
 	}
 	changed, err := q.TakeReportSchedule(ctx, sqlc.TakeReportScheduleParams{ID: now.ID, CompanyID: who.CompanyID, UserID: who.UserID, Version: now.Version})
 	if err == nil && changed == 0 {
@@ -569,7 +564,7 @@ const betweenRuns = 10 * time.Minute
 
 // runNow does not wait for the time.
 func runNow(ctx context.Context, q *sqlc.Queries, who caller, now Schedule) (string, error) {
-	if now.Orphan() {
+	if now.Halted() {
 		return "", shared.NewValidationError("", "Jadwal ini berhenti; lanjutkan atau ambil alih dahulu / This timetable has stopped; resume it or take it over first")
 	}
 	if err := q.LockReportSchedule(ctx, sqlc.LockReportScheduleParams{ID: now.ID, CompanyID: who.CompanyID}); err != nil {

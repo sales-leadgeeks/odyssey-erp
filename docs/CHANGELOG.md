@@ -264,7 +264,7 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   has used. If somebody has put rows into them by hand, all three stay as `before_000268_datasets`,
   `before_000268_dataset_fields` and `before_000268_runs`.
 - Headcount and absences on the personnel dashboard and in its CSV files no longer show groups of fewer than five people
-  by themselves. `/reports/settings` changes the number; with 1 everything is as before.
+  by themselves. `/reports/settings` changes the number; with 1 everything is as before. `v0.10-core` stays as it was.
 - Web shops (`full` only): orders of Shopify that an earlier release has held arrive on `/sales/shop-orders` within minutes of
   the upgrade and wait there. Nothing is made of them, and the shop is told nothing, until somebody with `org.edit` switches it
   on for the connection. Choose the day from which orders are taken over so that none comes a second time that was entered by
