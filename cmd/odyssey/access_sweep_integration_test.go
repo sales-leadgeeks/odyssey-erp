@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,11 +138,33 @@ func newSweepApp(t *testing.T, profile string) http.Handler {
 	cfg, err := app.LoadConfig()
 	require.NoError(t, err)
 	// The router migrations are applied by the integration runner.
-	router, cleanup, err := buildRouter(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	router, cleanup, err := buildRouter(context.Background(), cfg, warnings(t))
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 	return router
 }
+
+// warnings keeps what the application warns about, and shows it if the test fails: a page does not say what went wrong.
+func warnings(t *testing.T) *slog.Logger {
+	var mu sync.Mutex
+	var kept strings.Builder
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if t.Failed() && kept.Len() > 0 {
+			t.Logf("The application warned:\n%s", kept.String())
+		}
+	})
+	return slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return kept.Write(p)
+	}), &slog.HandlerOptions{Level: slog.LevelWarn}))
+}
+
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // createSweepUser adds an active user of company 1 whose only role holds no
 // permission.
