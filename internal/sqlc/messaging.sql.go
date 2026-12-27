@@ -372,7 +372,7 @@ func (q *Queries) LockMessagingSettings(ctx context.Context, arg LockMessagingSe
 }
 
 const lockUserNumber = `-- name: LockUserNumber :one
-SELECT user_id, number, proved_at, pending, code_hash, code_until, code_tries, updated_at FROM user_numbers WHERE user_id = $1 FOR UPDATE
+SELECT user_id, number, proved_at, proved_after, pending, code_hash, code_until, code_tries, updated_at FROM user_numbers WHERE user_id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockUserNumber(ctx context.Context, userID int64) (UserNumber, error) {
@@ -382,6 +382,7 @@ func (q *Queries) LockUserNumber(ctx context.Context, userID int64) (UserNumber,
 		&i.UserID,
 		&i.Number,
 		&i.ProvedAt,
+		&i.ProvedAfter,
 		&i.Pending,
 		&i.CodeHash,
 		&i.CodeUntil,
@@ -460,7 +461,7 @@ const messageStillWanted = `-- name: MessageStillWanted :one
 SELECT (CASE WHEN NOT s.switched_on THEN 'OFF'
 	WHEN NOT u.is_active OR NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = o.company_id AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())) THEN 'WITHDRAWN'
 	WHEN o.payload->>'to' IS DISTINCT FROM CASE WHEN m.kind = 'code' THEN n.pending ELSE n.number END THEN 'WITHDRAWN'
-	WHEN m.kind <> 'code' AND EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = m.number_hash AND x.stopped_at >= DATE_TRUNC('second', n.proved_at))
+	WHEN m.kind <> 'code' AND EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = m.number_hash AND x.stopped_at >= DATE_TRUNC('second', n.proved_at) AND x.stopped_at > COALESCE(n.proved_after, 'epoch'))
 		OR m.kind = 'code' AND n.number IS DISTINCT FROM n.pending AND EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = m.number_hash AND x.stopped_at > COALESCE(x.codes_at, 'epoch')) THEN 'STOPPED' ELSE '' END)::text AS reason
 FROM connector_outbox_commands o JOIN phone_messages m ON m.command_id = o.id AND m.company_id = o.company_id JOIN messaging_settings s ON s.connection_id = o.connection_id AND s.company_id = o.company_id
 JOIN users u ON u.id = m.user_id LEFT JOIN user_numbers n ON n.user_id = u.id
@@ -837,7 +838,7 @@ func (q *Queries) OpenMessagingSettings(ctx context.Context, arg OpenMessagingSe
 
 const ownersOfNumber = `-- name: OwnersOfNumber :many
 SELECT n.user_id, n.number::text AS number FROM user_numbers n WHERE n.number IS NOT NULL AND encode(sha256(convert_to(n.number, 'UTF8')), 'hex') = $1::text
-	AND NOT EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = $1 AND x.stopped_at >= DATE_TRUNC('second', n.proved_at)) ORDER BY n.user_id
+	AND NOT EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = $1 AND x.stopped_at >= DATE_TRUNC('second', n.proved_at) AND x.stopped_at > COALESCE(n.proved_after, 'epoch')) ORDER BY n.user_id
 `
 
 type OwnersOfNumberRow struct {
@@ -1233,22 +1234,23 @@ func (q *Queries) TakeMessageToMail(ctx context.Context, arg TakeMessageToMailPa
 }
 
 const userNumber = `-- name: UserNumber :one
-SELECT n.user_id, n.number, n.proved_at, n.pending, n.code_hash, n.code_until, n.code_tries, n.updated_at, x.stopped_at FROM user_numbers n
-LEFT JOIN LATERAL (SELECT y.stopped_at FROM stopped_numbers y WHERE y.number_hash = encode(sha256(convert_to(n.number, 'UTF8')), 'hex') AND y.stopped_at >= DATE_TRUNC('second', n.proved_at)
+SELECT n.user_id, n.number, n.proved_at, n.proved_after, n.pending, n.code_hash, n.code_until, n.code_tries, n.updated_at, x.stopped_at FROM user_numbers n
+LEFT JOIN LATERAL (SELECT y.stopped_at FROM stopped_numbers y WHERE y.number_hash = encode(sha256(convert_to(n.number, 'UTF8')), 'hex') AND y.stopped_at >= DATE_TRUNC('second', n.proved_at) AND y.stopped_at > COALESCE(n.proved_after, 'epoch')
 	ORDER BY y.stopped_at DESC LIMIT 1) x ON TRUE
 WHERE n.user_id = $1
 `
 
 type UserNumberRow struct {
-	UserID    int64              `json:"user_id"`
-	Number    pgtype.Text        `json:"number"`
-	ProvedAt  pgtype.Timestamptz `json:"proved_at"`
-	Pending   pgtype.Text        `json:"pending"`
-	CodeHash  string             `json:"code_hash"`
-	CodeUntil pgtype.Timestamptz `json:"code_until"`
-	CodeTries int32              `json:"code_tries"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	StoppedAt pgtype.Timestamptz `json:"stopped_at"`
+	UserID      int64              `json:"user_id"`
+	Number      pgtype.Text        `json:"number"`
+	ProvedAt    pgtype.Timestamptz `json:"proved_at"`
+	ProvedAfter pgtype.Timestamptz `json:"proved_after"`
+	Pending     pgtype.Text        `json:"pending"`
+	CodeHash    string             `json:"code_hash"`
+	CodeUntil   pgtype.Timestamptz `json:"code_until"`
+	CodeTries   int32              `json:"code_tries"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	StoppedAt   pgtype.Timestamptz `json:"stopped_at"`
 }
 
 // stopped_at is that of a STOP that is not older than the proof, which does not count any more then.
@@ -1259,6 +1261,7 @@ func (q *Queries) UserNumber(ctx context.Context, userID int64) (UserNumberRow, 
 		&i.UserID,
 		&i.Number,
 		&i.ProvedAt,
+		&i.ProvedAfter,
 		&i.Pending,
 		&i.CodeHash,
 		&i.CodeUntil,
@@ -1270,8 +1273,8 @@ func (q *Queries) UserNumber(ctx context.Context, userID int64) (UserNumberRow, 
 }
 
 const userNumberProved = `-- name: UserNumberProved :exec
-UPDATE user_numbers SET number = pending, pending = NULL, code_hash = '', code_until = NULL, code_tries = 0, updated_at = NOW(),
-	proved_at = GREATEST(NOW(), (SELECT MAX(x.stopped_at) + INTERVAL '1 second' FROM stopped_numbers x WHERE x.number_hash = $1))
+UPDATE user_numbers SET number = pending, pending = NULL, code_hash = '', code_until = NULL, code_tries = 0, updated_at = NOW(), proved_at = NOW(),
+	proved_after = (SELECT MAX(x.stopped_at) FROM stopped_numbers x WHERE x.number_hash = $1)
 WHERE user_id = $2
 `
 
@@ -1280,7 +1283,7 @@ type UserNumberProvedParams struct {
 	UserID     int64  `json:"user_id"`
 }
 
-// After every STOP that is known, also one of the same second.
+// It counts after every STOP that is known now, also one of the same second.
 func (q *Queries) UserNumberProved(ctx context.Context, arg UserNumberProvedParams) error {
 	_, err := q.db.Exec(ctx, userNumberProved, arg.NumberHash, arg.UserID)
 	return err

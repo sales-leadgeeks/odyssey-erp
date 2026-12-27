@@ -188,7 +188,7 @@ SELECT COUNT(*) FROM phone_messages WHERE connection_id = @connection_id AND com
 SELECT (CASE WHEN NOT s.switched_on THEN 'OFF'
 	WHEN NOT u.is_active OR NOT EXISTS (SELECT 1 FROM rbac_user_role_assignments a WHERE a.user_id = u.id AND a.company_id = o.company_id AND a.valid_from <= NOW() AND (a.valid_to IS NULL OR a.valid_to > NOW())) THEN 'WITHDRAWN'
 	WHEN o.payload->>'to' IS DISTINCT FROM CASE WHEN m.kind = 'code' THEN n.pending ELSE n.number END THEN 'WITHDRAWN'
-	WHEN m.kind <> 'code' AND EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = m.number_hash AND x.stopped_at >= DATE_TRUNC('second', n.proved_at))
+	WHEN m.kind <> 'code' AND EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = m.number_hash AND x.stopped_at >= DATE_TRUNC('second', n.proved_at) AND x.stopped_at > COALESCE(n.proved_after, 'epoch'))
 		OR m.kind = 'code' AND n.number IS DISTINCT FROM n.pending AND EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = m.number_hash AND x.stopped_at > COALESCE(x.codes_at, 'epoch')) THEN 'STOPPED' ELSE '' END)::text AS reason
 FROM connector_outbox_commands o JOIN phone_messages m ON m.command_id = o.id AND m.company_id = o.company_id JOIN messaging_settings s ON s.connection_id = o.connection_id AND s.company_id = o.company_id
 JOIN users u ON u.id = m.user_id LEFT JOIN user_numbers n ON n.user_id = u.id
@@ -208,7 +208,7 @@ UPDATE messaging_settings SET asked_at = NULL WHERE connection_id = @connection_
 -- name: UserNumber :one
 -- stopped_at is that of a STOP that is not older than the proof, which does not count any more then.
 SELECT n.*, x.stopped_at FROM user_numbers n
-LEFT JOIN LATERAL (SELECT y.stopped_at FROM stopped_numbers y WHERE y.number_hash = encode(sha256(convert_to(n.number, 'UTF8')), 'hex') AND y.stopped_at >= DATE_TRUNC('second', n.proved_at)
+LEFT JOIN LATERAL (SELECT y.stopped_at FROM stopped_numbers y WHERE y.number_hash = encode(sha256(convert_to(n.number, 'UTF8')), 'hex') AND y.stopped_at >= DATE_TRUNC('second', n.proved_at) AND y.stopped_at > COALESCE(n.proved_after, 'epoch')
 	ORDER BY y.stopped_at DESC LIMIT 1) x ON TRUE
 WHERE n.user_id = @user_id;
 
@@ -224,9 +224,9 @@ ON CONFLICT (user_id) DO UPDATE SET pending = EXCLUDED.pending, code_hash = EXCL
 UPDATE user_numbers SET code_tries = code_tries + 1, updated_at = NOW() WHERE user_id = @user_id;
 
 -- name: UserNumberProved :exec
--- After every STOP that is known, also one of the same second.
-UPDATE user_numbers SET number = pending, pending = NULL, code_hash = '', code_until = NULL, code_tries = 0, updated_at = NOW(),
-	proved_at = GREATEST(NOW(), (SELECT MAX(x.stopped_at) + INTERVAL '1 second' FROM stopped_numbers x WHERE x.number_hash = @number_hash))
+-- It counts after every STOP that is known now, also one of the same second.
+UPDATE user_numbers SET number = pending, pending = NULL, code_hash = '', code_until = NULL, code_tries = 0, updated_at = NOW(), proved_at = NOW(),
+	proved_after = (SELECT MAX(x.stopped_at) FROM stopped_numbers x WHERE x.number_hash = @number_hash)
 WHERE user_id = @user_id;
 
 -- name: ForgetUserNumber :exec
@@ -251,7 +251,7 @@ UPDATE stopped_numbers SET codes_at = GREATEST(codes_at, stopped_at) WHERE numbe
 -- name: OwnersOfNumber :many
 -- Those whose proof counts now.
 SELECT n.user_id, n.number::text AS number FROM user_numbers n WHERE n.number IS NOT NULL AND encode(sha256(convert_to(n.number, 'UTF8')), 'hex') = @number_hash::text
-	AND NOT EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = @number_hash AND x.stopped_at >= DATE_TRUNC('second', n.proved_at)) ORDER BY n.user_id;
+	AND NOT EXISTS (SELECT 1 FROM stopped_numbers x WHERE x.number_hash = @number_hash AND x.stopped_at >= DATE_TRUNC('second', n.proved_at) AND x.stopped_at > COALESCE(n.proved_after, 'epoch')) ORDER BY n.user_id;
 
 -- name: OneCodeAtATime :exec
 -- For a number, whoever asks and in whichever company.

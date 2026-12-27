@@ -1636,7 +1636,7 @@ type Querier interface {
 	UserHasActiveCompanyAssignment(ctx context.Context, arg UserHasActiveCompanyAssignmentParams) (bool, error)
 	// stopped_at is that of a STOP that is not older than the proof, which does not count any more then.
 	UserNumber(ctx context.Context, userID int64) (UserNumberRow, error)
-	// After every STOP that is known, also one of the same second.
+	// It counts after every STOP that is known now, also one of the same second.
 	UserNumberProved(ctx context.Context, arg UserNumberProvedParams) error
 	ValueOfferedLines(ctx context.Context, arg ValueOfferedLinesParams) error
 	// The rate of the day of the award stays with the offers.

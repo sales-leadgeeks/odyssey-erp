@@ -7115,14 +7115,15 @@ type UserIdentity struct {
 }
 
 type UserNumber struct {
-	UserID    int64              `json:"user_id"`
-	Number    pgtype.Text        `json:"number"`
-	ProvedAt  pgtype.Timestamptz `json:"proved_at"`
-	Pending   pgtype.Text        `json:"pending"`
-	CodeHash  string             `json:"code_hash"`
-	CodeUntil pgtype.Timestamptz `json:"code_until"`
-	CodeTries int32              `json:"code_tries"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	UserID      int64              `json:"user_id"`
+	Number      pgtype.Text        `json:"number"`
+	ProvedAt    pgtype.Timestamptz `json:"proved_at"`
+	ProvedAfter pgtype.Timestamptz `json:"proved_after"`
+	Pending     pgtype.Text        `json:"pending"`
+	CodeHash    string             `json:"code_hash"`
+	CodeUntil   pgtype.Timestamptz `json:"code_until"`
+	CodeTries   int32              `json:"code_tries"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type UserRecoveryCode struct {

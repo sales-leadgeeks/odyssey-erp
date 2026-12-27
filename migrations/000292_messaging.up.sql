@@ -53,6 +53,7 @@ CREATE TABLE user_numbers (
     user_id    BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     number     TEXT CHECK (number ~ '^[1-9][0-9]{7,14}$'), -- with the code of its country, without a plus
     proved_at  TIMESTAMPTZ,
+    proved_after TIMESTAMPTZ, -- the last STOP that was known then
     pending    TEXT CHECK (pending ~ '^[1-9][0-9]{7,14}$'),
     code_hash  TEXT NOT NULL DEFAULT '',
     code_until TIMESTAMPTZ,
