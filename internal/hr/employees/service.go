@@ -280,6 +280,27 @@ func (s *Service) GetByID(ctx context.Context, companyID, id int64) (Employee, e
 }
 
 func (s *Service) Create(ctx context.Context, in CreateInput) (Employee, error) {
+	if err := s.prepare(&in); err != nil {
+		return Employee{}, err
+	}
+	var e Employee
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		e, err = s.createTx(ctx, tx, in)
+		return err
+	})
+	return e, err
+}
+
+// CreateTx is Create inside a caller-owned transaction.
+func (s *Service) CreateTx(ctx context.Context, tx pgx.Tx, in CreateInput) (Employee, error) {
+	if err := s.prepare(&in); err != nil {
+		return Employee{}, err
+	}
+	return s.createTx(ctx, tx, in)
+}
+
+// prepare normalizes and validates a new employee without touching the database.
+func (s *Service) prepare(in *CreateInput) error {
 	in.EmployeeNumber = strings.TrimSpace(in.EmployeeNumber)
 	in.Name = strings.TrimSpace(in.Name)
 	in.Email = strings.TrimSpace(in.Email)
@@ -289,20 +310,19 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Employee, error) 
 		in.EmploymentType = EmploymentPermanent
 	}
 	if in.CompanyID <= 0 || in.EmployeeNumber == "" || in.Name == "" || in.Email == "" || in.HireDate.IsZero() {
-		return Employee{}, ErrInvalidEmployee
+		return ErrInvalidEmployee
 	}
 	if !validEmploymentType(in.EmploymentType) {
-		return Employee{}, ErrInvalidEmploymentType
+		return ErrInvalidEmploymentType
 	}
 	if err := normalizeProfile(&in.Profile); err != nil {
-		return Employee{}, err
+		return err
 	}
-	var comp compensation.ChangeInput
 	if in.Compensation != nil {
 		if s.compensation == nil {
-			return Employee{}, ErrCompensationDisabled
+			return ErrCompensationDisabled
 		}
-		comp = *in.Compensation
+		comp := *in.Compensation
 		if comp.EffectiveFrom.IsZero() {
 			comp.EffectiveFrom = in.HireDate
 		}
@@ -312,47 +332,49 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Employee, error) 
 		if comp.ActorID == 0 {
 			comp.ActorID = in.ActorID
 		}
+		in.Compensation = &comp
 	}
 	if s.audit == nil {
-		return Employee{}, errAuditNotConfigured
+		return errAuditNotConfigured
 	}
+	return nil
+}
 
+// createTx is Create inside a caller-owned transaction; in must have passed prepare.
+func (s *Service) createTx(ctx context.Context, tx pgx.Tx, in CreateInput) (Employee, error) {
+	if err := validateRefs(ctx, tx, in.CompanyID, in.DepartmentID, in.PositionID, in.ManagerID); err != nil {
+		return Employee{}, err
+	}
+	if err := linkable(ctx, tx, in.CompanyID, in.UserID); err != nil {
+		return Employee{}, err
+	}
 	var e Employee
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		if err := validateRefs(ctx, tx, in.CompanyID, in.DepartmentID, in.PositionID, in.ManagerID); err != nil {
-			return err
-		}
-		if err := linkable(ctx, tx, in.CompanyID, in.UserID); err != nil {
-			return err
-		}
-		p := in.Profile
-		err := tx.QueryRow(ctx, `INSERT INTO hr_employees(user_id,company_id,employee_number,name,email,department_id,position_id,manager_id,hire_date,
+	p := in.Profile
+	err := tx.QueryRow(ctx, `INSERT INTO hr_employees(user_id,company_id,employee_number,name,email,department_id,position_id,manager_id,hire_date,
 date_of_birth,gender,national_id,tax_id,marital_status,dependents_count,phone,address_line1,address_line2,city,province,postal_code,country,
 employment_type,contract_start_date,contract_end_date,probation_end_date)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),$12,$13,NULLIF($14,''),$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
 RETURNING id,status`,
-			in.UserID, in.CompanyID, in.EmployeeNumber, in.Name, in.Email, in.DepartmentID, in.PositionID, in.ManagerID, in.HireDate,
-			p.DateOfBirth, p.Gender, p.NationalID, p.TaxID, p.MaritalStatus, p.DependentsCount, p.Phone, p.AddressLine1, p.AddressLine2, p.City, p.Province, p.PostalCode, p.Country,
-			in.EmploymentType, p.ContractStartDate, p.ContractEndDate, p.ProbationEndDate).Scan(&e.ID, &e.Status)
-		if err != nil {
-			return fmt.Errorf("insert employee: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO hr_employee_job_history(company_id,employee_id,department_id,position_id,manager_id,status,employment_type,grade,valid_from,reason,created_by)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'Hired',$10)`,
-			in.CompanyID, e.ID, in.DepartmentID, in.PositionID, in.ManagerID, e.Status, in.EmploymentType, in.Grade, in.HireDate, nullableID(in.ActorID)); err != nil {
-			return fmt.Errorf("insert initial job history: %w", err)
-		}
-		if in.Compensation != nil {
-			if _, err := s.compensation.CreateInitialTx(ctx, tx, in.CompanyID, e.ID, comp); err != nil {
-				return err
-			}
-		}
-		return s.recordTx(ctx, tx, in.ActorID, ActionEmployeeCreated, e.ID, map[string]any{
-			"fields":       createdFields(in),
-			"compensation": in.Compensation != nil,
-		})
-	})
+		in.UserID, in.CompanyID, in.EmployeeNumber, in.Name, in.Email, in.DepartmentID, in.PositionID, in.ManagerID, in.HireDate,
+		p.DateOfBirth, p.Gender, p.NationalID, p.TaxID, p.MaritalStatus, p.DependentsCount, p.Phone, p.AddressLine1, p.AddressLine2, p.City, p.Province, p.PostalCode, p.Country,
+		in.EmploymentType, p.ContractStartDate, p.ContractEndDate, p.ProbationEndDate).Scan(&e.ID, &e.Status)
 	if err != nil {
+		return Employee{}, fmt.Errorf("insert employee: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO hr_employee_job_history(company_id,employee_id,department_id,position_id,manager_id,status,employment_type,grade,valid_from,reason,created_by)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'Hired',$10)`,
+		in.CompanyID, e.ID, in.DepartmentID, in.PositionID, in.ManagerID, e.Status, in.EmploymentType, in.Grade, in.HireDate, nullableID(in.ActorID)); err != nil {
+		return Employee{}, fmt.Errorf("insert initial job history: %w", err)
+	}
+	if in.Compensation != nil {
+		if _, err := s.compensation.CreateInitialTx(ctx, tx, in.CompanyID, e.ID, *in.Compensation); err != nil {
+			return Employee{}, err
+		}
+	}
+	if err := s.recordTx(ctx, tx, in.ActorID, ActionEmployeeCreated, e.ID, map[string]any{
+		"fields":       createdFields(in),
+		"compensation": in.Compensation != nil,
+	}); err != nil {
 		return Employee{}, err
 	}
 	e.CompanyID = in.CompanyID
@@ -379,6 +401,14 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, in UpdateInpu
 		return Employee{}, err
 	}
 	return out, nil
+}
+
+// UpdateTx is Update inside a caller-owned transaction.
+func (s *Service) UpdateTx(ctx context.Context, tx pgx.Tx, companyID, id int64, in UpdateInput) (Employee, error) {
+	if err := s.validateUpdate(companyID, id, &in); err != nil {
+		return Employee{}, err
+	}
+	return s.updateTx(ctx, tx, companyID, id, in)
 }
 
 // validateUpdate normalizes and validates an update without touching the

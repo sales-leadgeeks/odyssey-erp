@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -30,6 +31,8 @@ const Inbox = "/notices"
 // Choices is the page on which people choose how they get each kind of notice, and on which those who manage a company say
 // how early its people hear of what is due; and the page with the notices themselves.
 type Choices struct {
+	phones Phones // nil where nothing goes to phones
+
 	pool      *pgxpool.Pool
 	logger    *slog.Logger
 	templates *view.Engine
@@ -50,19 +53,76 @@ func NewChoices(pool *pgxpool.Pool, logger *slog.Logger, templates *view.Engine,
 	return c
 }
 
+// Phones keeps the numbers of people who want notices on their phone.
+type Phones interface {
+	Show(ctx context.Context, userID int64) (PhoneView, error)
+	// Ask sends a code to a number. agrees says that its owner wants messages there.
+	Ask(ctx context.Context, userID int64, number string, agrees bool) error
+	// Prove takes the code.
+	Prove(ctx context.Context, userID int64, code string) error
+	// Restart sends a code to a number from which somebody has written STOP, for its owner to take that back.
+	Restart(ctx context.Context, userID int64) error
+	Forget(ctx context.Context, userID int64) error
+}
+
+// PhoneView is what somebody sees about their number.
+type PhoneView struct {
+	Number    string          // most of it hidden; empty if none is proved
+	Pending   string          // to which a code is on its way
+	StoppedAt *time.Time      // they have written STOP
+	Trouble   string          // why the last message did not arrive
+	Companies []string        // that can send a code
+	Kinds     map[string]bool // that a company of theirs sends
+}
+
+// SetPhones adds them. It has to be called before the routes are mounted.
+func (c *Choices) SetPhones(phones Phones) { c.phones = phones }
+
 // MountRoutes mounts the page. inCompany guards what concerns a company.
 func (c *Choices) MountRoutes(r chi.Router, inCompany ...func(http.Handler) http.Handler) {
 	r.Get(ChoicesPage, c.show)
 	r.Post(ChoicesPage, c.save)
 	r.Get(Inbox, c.inbox)
 	r.Post(Inbox+"/read", c.read)
+	if c.phones != nil {
+		r.Post(ChoicesPage+"/number", c.phone("Kode dikirim lewat WhatsApp; masukkan di bawah / A code is on its way by WhatsApp; enter it below", func(r *http.Request, person int64) error {
+			return c.phones.Ask(r.Context(), person, r.PostFormValue("number"), r.PostFormValue("agree") != "")
+		}))
+		r.Post(ChoicesPage+"/number/prove", c.phone("Nomor Anda sudah dipastikan. Pilih di bawah apa yang dikirim ke sana / Your number is confirmed. Choose below what goes there", func(r *http.Request, person int64) error {
+			return c.phones.Prove(r.Context(), person, r.PostFormValue("code"))
+		}))
+		r.Post(ChoicesPage+"/number/restart", c.phone("Kode dikirim lewat WhatsApp; masukkan untuk menerima pesan lagi / A code is on its way by WhatsApp; enter it to get messages again", func(r *http.Request, person int64) error { return c.phones.Restart(r.Context(), person) }))
+		r.Post(ChoicesPage+"/number/remove", c.phone("Nomor dihapus / The number was removed", func(r *http.Request, person int64) error { return c.phones.Forget(r.Context(), person) }))
+	}
 	r.With(inCompany...).With(c.rbac.RequireAny(shared.PermOrgEdit)).Post(ChoicesPage+"/company", c.saveCompany)
 }
 
 // choice is a kind with what somebody has chosen. Without a choice they get it both ways.
 type choice struct {
 	Kind
-	InApp, Email bool
+	InApp, Email, WhatsApp bool
+	Phone                  bool // it can go there
+}
+
+// phone does something about the number of whoever asks.
+func (c *Choices) phone(message string, do func(r *http.Request, person int64) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		person, ok := recipientID(r)
+		if !ok {
+			http.Redirect(w, r, shared.SignInPage(r), http.StatusSeeOther)
+			return
+		}
+		err := do(r, person)
+		var refused *shared.ValidationError
+		switch {
+		case errors.As(err, &refused):
+			c.done(w, r, "danger", shared.UserMessage(err))
+		case err != nil:
+			c.failed(w, r, err)
+		default:
+			c.done(w, r, "success", message)
+		}
+	}
 }
 
 func (c *Choices) show(w http.ResponseWriter, r *http.Request) {
@@ -81,18 +141,28 @@ func (c *Choices) show(w http.ResponseWriter, r *http.Request) {
 		Name    string
 		Choices []choice
 	}
+	var phone PhoneView
+	if c.phones != nil {
+		if phone, err = c.phones.Show(ctx, person); err != nil {
+			c.failed(w, r, err)
+			return
+		}
+	}
 	groups := make([]group, len(c.groups))
 	for i, g := range c.groups {
 		groups[i].Name = g.Name
 		for _, kind := range g.Kinds {
 			way, made := chosen[kind.Type]
 			if !made || kind.Always {
-				way = Channels{InApp: true, Email: true}
+				way.InApp, way.Email = true, true
 			}
-			groups[i].Choices = append(groups[i].Choices, choice{kind, way.InApp, way.Email})
+			groups[i].Choices = append(groups[i].Choices, choice{kind, way.InApp, way.Email, way.WhatsApp, phone.Number != "" && ToPhones(kind.Type) && (phone.Kinds[kind.Type] || way.WhatsApp)})
 		}
 	}
 	data := map[string]any{"Groups": groups}
+	if phone.Number != "" || phone.Pending != "" || len(phone.Companies) > 0 {
+		data["Phone"] = phone
+	}
 	if company, _ := shared.CompanyIDFromContext(ctx); company > 0 {
 		granted, err := c.rbac.Granted(r.WithContext(rbac.InCompany(ctx)))
 		if err != nil {
@@ -189,18 +259,18 @@ func (c *Choices) read(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Choices) chosen(ctx context.Context, person int64) (map[string]Channels, error) {
-	rows, err := c.pool.Query(ctx, `SELECT notification_type,in_app_enabled,email_enabled FROM notification_preferences WHERE user_id=$1`, person)
+	rows, err := c.pool.Query(ctx, `SELECT notification_type,in_app_enabled,email_enabled,whatsapp_enabled FROM notification_preferences WHERE user_id=$1`, person)
 	if err != nil {
 		return nil, err
 	}
 	chosen := map[string]Channels{}
 	var kind string
 	var way Channels
-	_, err = pgx.ForEachRow(rows, []any{&kind, &way.InApp, &way.Email}, func() error { chosen[kind] = way; return nil })
+	_, err = pgx.ForEachRow(rows, []any{&kind, &way.InApp, &way.Email, &way.WhatsApp}, func() error { chosen[kind] = way; return nil })
 	return chosen, err
 }
 
-// save stores the choices of the kinds that the page showed. What somebody gets by phone is not on it and stays.
+// save stores the choices of the kinds that the page showed. What it did not show about phones stays.
 func (c *Choices) save(w http.ResponseWriter, r *http.Request) {
 	person, ok := recipientID(r)
 	if !ok {
@@ -211,17 +281,28 @@ func (c *Choices) save(w http.ResponseWriter, r *http.Request) {
 		shared.WriteHTTPError(w, http.StatusBadRequest, "")
 		return
 	}
-	var kinds []string
-	var inApp, email []bool
+	var kinds, phoned []string
+	var inApp, email, wanted []bool
 	for _, group := range c.groups {
 		for _, kind := range group.Kinds {
+			if c.phones != nil && ToPhones(kind.Type) && slices.Contains(r.PostForm["phone"], kind.Type) {
+				phoned, wanted = append(phoned, kind.Type), append(wanted, slices.Contains(r.PostForm["whatsapp"], kind.Type))
+			}
 			if !kind.Always && slices.Contains(r.PostForm["kind"], kind.Type) {
 				kinds, inApp, email = append(kinds, kind.Type), append(inApp, slices.Contains(r.PostForm["in_app"], kind.Type)), append(email, slices.Contains(r.PostForm["email"], kind.Type))
 			}
 		}
 	}
-	if _, err := c.pool.Exec(r.Context(), `INSERT INTO notification_preferences(user_id,notification_type,in_app_enabled,email_enabled) SELECT $1,k,a,e FROM UNNEST($2::text[],$3::boolean[],$4::boolean[]) x(k,a,e)
-		ON CONFLICT (user_id,notification_type) DO UPDATE SET in_app_enabled=EXCLUDED.in_app_enabled,email_enabled=EXCLUDED.email_enabled,updated_at=NOW()`, person, kinds, inApp, email); err != nil {
+	err := pgx.BeginFunc(r.Context(), c.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.Context(), `INSERT INTO notification_preferences(user_id,notification_type,in_app_enabled,email_enabled) SELECT $1,k,a,e FROM UNNEST($2::text[],$3::boolean[],$4::boolean[]) x(k,a,e)
+			ON CONFLICT (user_id,notification_type) DO UPDATE SET in_app_enabled=EXCLUDED.in_app_enabled,email_enabled=EXCLUDED.email_enabled,updated_at=NOW()`, person, kinds, inApp, email)
+		if err == nil {
+			_, err = tx.Exec(r.Context(), `INSERT INTO notification_preferences(user_id,notification_type,in_app_enabled,email_enabled,whatsapp_enabled) SELECT $1,k,TRUE,TRUE,w FROM UNNEST($2::text[],$3::boolean[]) x(k,w)
+				ON CONFLICT (user_id,notification_type) DO UPDATE SET whatsapp_enabled=EXCLUDED.whatsapp_enabled,updated_at=NOW()`, person, phoned, wanted)
+		}
+		return err
+	})
+	if err != nil {
 		c.failed(w, r, err)
 		return
 	}

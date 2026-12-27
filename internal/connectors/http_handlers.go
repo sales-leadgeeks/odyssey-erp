@@ -44,6 +44,7 @@ type AdminHandler struct {
 	operations *Operations
 	rules      SignInRules
 	shops      ShopSettings
+	messages   MessageSettings
 	carriers   CarrierSettings
 }
 

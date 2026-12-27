@@ -12,7 +12,7 @@ import (
 // has left them, and coming back finds them again. What was taken over, or is not to be, does not come twice.
 func TestOrdersThatWaitAreHeldAgain000266(t *testing.T) {
 	const orders, runs = "000266_marketplace", "000267_marketplace_runs"
-	tx, run := rewind(t, "000299_carrier_bookings", "000270_report_schedules", runs, orders) // timetables name a connection by its company
+	tx, run := rewind(t, "000299_carrier_bookings", "000292_messaging", "000270_report_schedules", runs, orders) // parcels, messages and timetables name a connection by its company
 	exec := func(query string, args ...any) {
 		t.Helper()
 		_, err := tx.Exec(t.Context(), query, args...)

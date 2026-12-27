@@ -155,6 +155,8 @@ var menu = []MenuGroup{
 		{Path: "/masterdata/categories", Label: "Kategori / Categories", Opens: "master.view"},
 		{Path: "/masterdata/units", Label: "Satuan / Units", Opens: "master.view"},
 		{Path: "/masterdata/taxes", Label: "Pajak / Taxes", Opens: "master.view"},
+		{Path: "/getting-started", Label: "Sebelum pembukuan pertama / Before the first posting", Opens: "finance.gl.edit finance.period.close master.edit tax.config.manage users.edit"},
+		{Path: "/masterdata/import", Label: "Impor dari berkas / Import from files", Opens: "master.import"},
 	}},
 	{Label: "Penjualan / Sales", Icon: `<circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>`, Items: []MenuItem{
 		{Path: "/crm", Label: "Peluang / Pipeline", Opens: "crm.manage crm.team.view crm.view"},

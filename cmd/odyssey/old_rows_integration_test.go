@@ -48,6 +48,10 @@ func TestOldRowsGo(t *testing.T) {
 	f.exec(`UPDATE connector_canonical_events SET created_at=NOW()-INTERVAL '91 days' WHERE company_id=$1`, company)
 	require.NoError(t, form("new"))
 	notice("new", true)
+	for name, hours := range map[string]int{"old": 25, "new": 23} {
+		f.exec(`INSERT INTO data_imports(company_id,kind,file_name,content,uploaded_by,uploaded_at) SELECT $1,'units',$2,'x',MIN(id),NOW()-$3*INTERVAL '1 hour' FROM users`, company, name, hours)
+	}
+	f.exec(`INSERT INTO data_imports(company_id,kind,file_name,uploaded_by,uploaded_at,taken_at,rows_new,rows_changed,rows_same) SELECT $1,'units','taken',MIN(id),NOW()-INTERVAL '99 days',NOW()-INTERVAL '99 days',1,0,0 FROM users`, company)
 
 	for range 2 {
 		require.NoError(t, jobs.HandleOldRows(slog.New(slog.DiscardHandler), f.pool)(ctx, nil))
@@ -60,4 +64,5 @@ func TestOldRowsGo(t *testing.T) {
 	}
 	require.Equal(t, "new Melati, old -, waits Melati", names("connector_inbox_events", "raw_payload", "provider_event_id"))
 	require.Equal(t, "new Melati, old -", names("connector_canonical_events", "payload", "correlation_id"))
+	require.Equal(t, "new, taken", f.text(`SELECT STRING_AGG(file_name,', ' ORDER BY file_name) FROM data_imports WHERE company_id=$1`, company), "a file that nobody took over")
 }

@@ -19,6 +19,8 @@ var oldRows = []struct{ what, statement string }{
 	// Nobody sends a page again that has been open for a month. The keys of documents and of the news for the ledger
 	// (every other module) are the reason why those happen once, however late they come again: they stay.
 	{"keys of forms", `DELETE FROM idempotency_keys WHERE key IN (SELECT key FROM idempotency_keys WHERE module='FORM' AND created_at<NOW()-INTERVAL '30 days' LIMIT $1)`},
+	// A file with master data that nobody has taken over by the next day, see internal/masterdata/imports.
+	{"files that nobody took over", `DELETE FROM data_imports WHERE id IN (SELECT id FROM data_imports WHERE taken_at IS NULL AND uploaded_at<NOW()-INTERVAL '1 day' LIMIT $1)`},
 	// What a provider wrote names customers, and what it means was taken over when it came. The row stays, since it says
 	// that this news was there already. One that was not understood waits for somebody with all that it says.
 	{"notices of providers", `UPDATE connector_inbox_events SET raw_payload='{}' WHERE id IN (SELECT id FROM connector_inbox_events WHERE processed AND processed_at<NOW()-INTERVAL '90 days' AND raw_payload<>'{}' LIMIT $1)`},

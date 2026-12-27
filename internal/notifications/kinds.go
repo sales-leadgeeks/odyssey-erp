@@ -1,5 +1,7 @@
 package notifications
 
+import "slices"
+
 // Kind is a kind of notice, with the name by which people choose how they get it.
 type Kind struct {
 	Type  string
@@ -8,6 +10,9 @@ type Kind struct {
 	// Always is for what people have to learn even if somebody else has got into their account and would rather hide it.
 	// The dispatcher sees to it, whatever is stored about them.
 	Always bool
+	// Private is for what is not to stand on a locked phone: cash, personnel, security and access. A company that wants it on
+	// phones nevertheless says so for the kind.
+	Private bool
 }
 
 // Group is the kinds of a part of the program.
@@ -20,7 +25,7 @@ type Group struct {
 // is missing.
 var Kinds = []Group{
 	{"Akun Anda / Your account", []Kind{
-		{Type: TypePasswordReset, Name: "Password Anda diubah / Your password was changed", Route: "GET /settings", Always: true},
+		{Type: TypePasswordReset, Name: "Password Anda diubah / Your password was changed", Route: "GET /settings", Always: true, Private: true},
 	}},
 	{"Persetujuan / Approvals", []Kind{
 		{Type: TypeApprovalAssigned, Name: "Permintaan menunggu persetujuan Anda / A request waits for your approval", Route: "GET /approvals"},
@@ -76,26 +81,36 @@ var Kinds = []Group{
 		{Type: TypeCRMOwnerReassigned, Name: "Data CRM menjadi milik Anda / A record that is yours now", Route: "GET /crm"},
 	}},
 	{"Karyawan / Employees", []Kind{
-		{Type: TypeChecklistTaskAssigned, Name: "Tugas daftar periksa untuk Anda / Tasks of a checklist for you", Route: "GET /hr/checklists/{id}"},
-		{Type: TypeChecklistTaskOverdue, Name: "Tugas daftar periksa terlambat / Tasks of a checklist that are late", Route: "GET /hr/checklists/{id}"},
+		{Type: TypeChecklistTaskAssigned, Name: "Tugas daftar periksa untuk Anda / Tasks of a checklist for you", Route: "GET /hr/checklists/{id}", Private: true},
+		{Type: TypeChecklistTaskOverdue, Name: "Tugas daftar periksa terlambat / Tasks of a checklist that are late", Route: "GET /hr/checklists/{id}", Private: true},
 	}},
 	{"Keuangan / Finance", []Kind{
 		{Type: TypeInvoiceIssued, Name: "Faktur penjualan diterbitkan / A sales invoice was issued", Route: "GET /finance/ar/invoices/{id}"},
 		{Type: TypeLedgerIntegrity, Name: "Jurnal perlu diperiksa / Journal entries that need attention", Route: "GET /accounting/periods"},
 		{Type: TypeReportDelivered, Name: "Laporan Anda siap / Your report is ready", Route: "GET /board-packs/{id}"},
 		{Type: TypeReportStopped, Name: "Laporan terjadwal tidak terkirim lagi / A scheduled report that is not sent any more", Route: "GET /reports/schedules/{id}"},
-		{Type: TypeCashForecastLow, Name: "Kas diperkirakan di bawah batas / Cash that is expected to fall below its limit", Route: "GET /finance/forecasting"},
+		{Type: TypeCashForecastLow, Name: "Kas diperkirakan di bawah batas / Cash that is expected to fall below its limit", Route: "GET /finance/forecasting", Private: true},
 		{Type: TypeJournalsDue, Name: "Setiap pagi: jurnal berulang yang menunggu / Every morning: repeating journals that wait", Route: "GET /accounting/journals/repeating"},
-		{Type: TypeBankFeedFailed, Name: "Setiap pagi: mutasi bank gagal diambil / Every morning: transactions that could not be fetched", Route: "GET /finance/bankfeeds"},
-		{Type: TypeFinancePaymentRecovery, Name: "Pembayaran lewat penyedia perlu ditinjau / Payments through a provider that need a look", Route: "GET /finance/treasury/operations"},
-		{Type: TypePaymentReconciliationUnmatched, Name: "Pembayaran online perlu ditindaklanjuti / Online payments that need attention", Route: "GET /finance/ar/online-payments"},
+		{Type: TypeBankFeedFailed, Name: "Setiap pagi: mutasi bank gagal diambil / Every morning: transactions that could not be fetched", Route: "GET /finance/bankfeeds", Private: true},
+		{Type: TypeFinancePaymentRecovery, Name: "Pembayaran lewat penyedia perlu ditinjau / Payments through a provider that need a look", Route: "GET /finance/treasury/operations", Private: true},
+		{Type: TypePaymentReconciliationUnmatched, Name: "Pembayaran online perlu ditindaklanjuti / Online payments that need attention", Route: "GET /finance/ar/online-payments", Private: true},
 	}},
 	{"Integrasi / Integrations", []Kind{
-		{Type: TypeSignInException, Name: "Password darurat dipakai, atau tidak ada jalan masuk darurat / An emergency password was used, or there is no way in for emergencies", Route: "GET /settings/integrations/{id}", Always: true},
+		{Type: TypeSignInException, Name: "Password darurat dipakai, atau tidak ada jalan masuk darurat / An emergency password was used, or there is no way in for emergencies", Route: "GET /settings/integrations/{id}", Always: true, Private: true},
 		{Type: TypeConnectorDeadLetter, Name: "Perintah ke penyedia berhenti / Commands to a provider that have stopped", Route: "GET /settings/integrations/{id}"},
 		{Type: TypeConnectionFails, Name: "Integrasi tidak bekerja / Integrations that do not work", Route: "GET /settings/integrations/{id}"},
 		{Type: TypeEventsParked, Name: "Berita antar modul berhenti / News between modules that has stopped", Route: "GET /settings/integrations/{id}"},
 	}},
+}
+
+// ToPhones says whether a kind can go to phones at all: those that say that messages do not get through would not either.
+func ToPhones(kind string) bool { return !aboutMessages[kind] }
+
+// Private says whether a kind goes to phones only if a company has said so for it.
+func Private(kind string) bool {
+	return slices.ContainsFunc(Kinds, func(g Group) bool {
+		return slices.ContainsFunc(g.Kinds, func(k Kind) bool { return k.Type == kind && k.Private })
+	})
 }
 
 // always are the kinds that nobody can switch off.

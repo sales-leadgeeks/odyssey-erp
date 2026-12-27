@@ -1,0 +1,21 @@
+{{ define "pages/getting_started.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title" id="steps">{{ .Title }}</h1>
+            <p class="page-subtitle">{{ if .Data.Left }}{{ .Data.Left }} langkah belum selesai. Kerjakan dari atas ke bawah. / {{ .Data.Left }} steps are not done yet. Work from top to bottom.{{ else }}Semua sudah siap. / Everything is ready.{{ end }}</p>
+        </div>
+        {{ if pathAllowed "GET /masterdata/import" }}<div class="page-header__actions"><a class="btn btn--secondary" href="/masterdata/import">Impor dari berkas / Import from files</a></div>{{ end }}
+    </header>
+    <div class="page-content"><section class="card"><div class="table-wrap"><table class="table" aria-labelledby="steps">
+        <thead><tr><th scope="col">Langkah / Step</th><th scope="col"><span class="sr-only">Tindakan / Actions</span></th></tr></thead>
+        <tbody>{{ range .Data.Steps }}<tr>
+            <td>{{ if .May }}<a class="link" href="{{ .Page }}">{{ .Name }}</a>{{ else }}<strong>{{ .Name }}</strong>{{ end }} {{ if .NotNeeded }}<span class="badge badge--neutral">Tidak diperlukan / Not needed</span>{{ else if .Missing }}<span class="badge badge--warning">Belum ada / Missing</span>{{ else }}<span class="badge badge--success">Selesai / Done</span>{{ end }}<br><span class="text-muted text-sm">{{ .Why }}</span>
+                {{ if .Open }}<ul class="text-sm mt-4">{{ range .Missing }}<li><span class="text-error">{{ . }}</span></li>{{ end }}</ul>{{ end }}</td>
+            <td>{{ if not .May }}{{ if .Open }}<span class="text-muted text-sm">Dikerjakan orang lain yang memiliki izinnya / For somebody else who has the permission</span>{{ end }}{{ else if .NotNeeded }}<form method="post" action="/getting-started/{{ .Key }}/needed" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button type="submit" class="btn btn--ghost btn--sm">Diperlukan juga / Needed after all</button></form>{{ else if and .Missing (not .Always) }}<form method="post" action="/getting-started/{{ .Key }}/not-needed" class="inline-form"><input type="hidden" name="csrf_token" value="{{ $.CSRFToken }}"><button type="submit" class="btn btn--ghost btn--sm">Tidak kami perlukan / We do not need this</button></form>{{ end }}</td>
+        </tr>{{ end }}</tbody>
+    </table></div></section></div>
+</div>
+{{ end }}

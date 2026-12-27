@@ -29,6 +29,26 @@ func NewWebhookHandler(processor *InboxProcessor) *WebhookHandler {
 func (h *WebhookHandler) MountRoutes(r chi.Router) {
 	// The route includes the companyID and connectionID to map the request directly to a tenant connection.
 	r.Post("/{companyID}/{connectionID}", h.handleWebhook)
+	r.Get("/{companyID}/{connectionID}", h.checkAddress)
+}
+
+// checkAddress answers a provider that asks whether an address is ours, as WhatsApp does before it sends anything there.
+func (h *WebhookHandler) checkAddress(w http.ResponseWriter, r *http.Request) {
+	company, connection := number(r, "companyID"), number(r, "connectionID")
+	answer, err := h.processor.CheckAddress(r.Context(), connection, company, r.URL.Query())
+	switch {
+	case errors.Is(err, ErrConnectionNotFound):
+		http.Error(w, "not found", http.StatusNotFound)
+	case errors.Is(err, ErrInvalidSignature):
+		http.Error(w, "not verified", http.StatusForbidden)
+	case err != nil:
+		h.processor.logger.Error("check of a webhook address failed", slog.Int64("connection_id", connection), slog.Any("error", err))
+		http.Error(w, "not verified", http.StatusInternalServerError)
+	default:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = io.WriteString(w, answer)
+	}
 }
 
 func (h *WebhookHandler) handleWebhook(w http.ResponseWriter, r *http.Request) {

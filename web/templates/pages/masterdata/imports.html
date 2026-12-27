@@ -1,0 +1,39 @@
+{{ define "pages/masterdata/imports.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content">
+            <h1 class="page-title">{{ .Title }}</h1>
+            <p class="page-subtitle">Unduh templat, isi, lalu kirim berkasnya. Belum ada yang berubah sebelum Anda memeriksa dan mengambil alih isinya. / Download a template, fill it in and send the file. Nothing changes before you have looked at it and taken it over.</p>
+        </div>
+    </header>
+    <div class="page-content">
+        {{ with .Data.Problems }}<div class="alert alert-error" role="alert"><div><p>Berkas ini tidak dapat dibaca; tidak ada yang disimpan. / This file cannot be read; nothing was kept.</p><ul>{{ range . }}<li>{{ . }}</li>{{ end }}</ul></div></div>{{ end }}
+        {{ if .Data.Kinds }}
+        <section class="card mb-6" aria-labelledby="send">
+            <h2 class="card__title" id="send">Kirim berkas / Send a file</h2>
+            <form method="post" action="/masterdata/import" enctype="multipart/form-data" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+                <div class="form-grid">
+                    <label class="form-group"><span class="form-label">Isinya / What is in it</span><select class="form-select" name="kind" required>{{ $chosen := .Data.Chosen }}{{ range .Data.Kinds }}<option data-bilingual value="{{ .Key }}"{{ if eq .Key $chosen }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+                    <label class="form-group"><span class="form-label">Berkas CSV atau XLSX / CSV or XLSX file</span><input class="form-input" type="file" name="file" accept=".csv,.xlsx" required></label>
+                </div>
+                <p class="text-muted text-sm mb-4">Kolom dikenali dari judulnya. Sel kosong membiarkan isi yang sudah ada. Berkas paling besar {{ .Data.Largest }} MB. / Columns are known by their headings. An empty cell leaves what is there. A file is at most {{ .Data.Largest }} MB.</p>
+                <button type="submit" class="btn btn--primary">Periksa berkas / Check the file</button>
+            </form>
+        </section>
+        <section class="card mb-6" aria-labelledby="templates">
+            <h2 class="card__title" id="templates">Templat / Templates</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="templates"><thead><tr><th scope="col">Isinya / What is in it</th><th scope="col" class="numeric-right">Baris paling banyak / Most rows</th></tr></thead>
+            <tbody>{{ range .Data.Kinds }}<tr><td><strong>{{ .Name }}</strong> · <a class="link" href="/masterdata/import/template?kind={{ .Key }}&amp;format=xlsx">XLSX</a> · <a class="link" href="/masterdata/import/template?kind={{ .Key }}&amp;format=csv">CSV</a>{{ with .Note }}<br><span class="text-muted text-sm">{{ . }}</span>{{ end }}</td><td class="numeric-right">{{ .Most }}</td></tr>{{ end }}</tbody></table></div>
+        </section>
+        {{ else }}<section class="card mb-6"><p>Anda boleh mengimpor, tetapi belum memiliki izin untuk mengubah salah satu data ini. Mintalah kepada administrator. / You may import, but have no permission yet to change any of these data. Ask an administrator.</p></section>{{ end }}
+        <section class="card" aria-labelledby="past">
+            <h2 class="card__title" id="past">Yang sudah diambil alih / What was taken over</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="past"><thead><tr><th scope="col">Waktu / Time</th><th scope="col">Berkas / File</th><th scope="col">Isinya / What is in it</th><th scope="col">Oleh / By</th><th scope="col" class="numeric-right">Baru / New</th><th scope="col" class="numeric-right">Berubah / Changed</th><th scope="col" class="numeric-right">Sama / The same</th></tr></thead>
+            <tbody>{{ range .Data.Past }}<tr><td class="whitespace-nowrap">{{ formatDateTime .TakenAt }}</td><td data-verbatim>{{ .FileName }}</td><td>{{ .Name }}</td><td data-verbatim>{{ .Person }}</td><td class="numeric-right">{{ .RowsNew.Int32 }}</td><td class="numeric-right">{{ .RowsChanged.Int32 }}</td><td class="numeric-right">{{ .RowsSame.Int32 }}</td></tr>{{ else }}<tr><td colspan="7">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody></table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

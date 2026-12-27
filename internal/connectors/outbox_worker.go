@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +17,9 @@ import (
 // maxOutboxAttempts mirrors the `attempts < 5` guard in ClaimOutboxCommand and
 // the `attempts >= 5` guard in BuryLostCommands.
 const maxOutboxAttempts = 5
+
+// longestWait is how long a provider can ask to be left alone.
+const longestWait = 30 * time.Minute
 
 // LostCommand is what is said of a command during whose last attempt the program stopped.
 const LostCommand = "the worker stopped while the command was carried out; it is not known whether the provider did it"
@@ -33,6 +35,7 @@ type OutboxWorker struct {
 	registry ProviderRegistry
 	logger   *slog.Logger
 	vault    *shared.Vault
+	wanted   func(ctx context.Context, companyID, commandID int64) error
 }
 
 type OutboxWorkerOption func(*OutboxWorker)
@@ -40,6 +43,12 @@ type OutboxWorkerOption func(*OutboxWorker)
 // WithOutboxWorkerVault lets the worker take secrets out of what providers say.
 func WithOutboxWorkerVault(vault *shared.Vault) OutboxWorkerOption {
 	return func(worker *OutboxWorker) { worker.vault = vault }
+}
+
+// WithMessageCheck has the worker ask right before a message goes to a phone whether it may still do so. The answer is an error
+// if not, a *MessageFailure with the reason. Without it no message is sent.
+func WithMessageCheck(wanted func(ctx context.Context, companyID, commandID int64) error) OutboxWorkerOption {
+	return func(worker *OutboxWorker) { worker.wanted = wanted }
 }
 
 func WithOutboxWorkerLogger(logger *slog.Logger) OutboxWorkerOption {
@@ -138,14 +147,13 @@ func (w *OutboxWorker) processCommand(ctx context.Context, pending *OutboxComman
 	}
 
 	asked := sqlCmd.Payload
-	err = adapter.ExecuteCommand(ctx, conn, sqlCmd)
+	if err = w.mayStillGo(ctx, sqlCmd); err == nil {
+		err = adapter.ExecuteCommand(ctx, conn, sqlCmd)
+	}
 	answer := sqlCmd.Payload
 	sqlCmd.Payload = asked
 	if err != nil {
-		if text := withoutSecrets(w.vault, conn, err.Error()); text != err.Error() {
-			err = Refused(refusedWith(err), errors.New(text))
-		}
-		w.markFailure(ctx, sqlCmd, err)
+		w.markFailure(ctx, sqlCmd, withoutSecretsIn(w.vault, conn, err))
 		return nil
 	}
 	answer = []byte(withoutSecrets(w.vault, conn, string(answer)))
@@ -166,24 +174,51 @@ func (w *OutboxWorker) processCommand(ctx context.Context, pending *OutboxComman
 	return nil
 }
 
+// mayStillGo asks about a message. One that may have been sent before is not sent in any case.
+func (w *OutboxWorker) mayStillGo(ctx context.Context, cmd *OutboxCommand) error {
+	if cmd.CommandType != SendMessage || cmd.Uncertain {
+		return nil
+	}
+	if w.wanted == nil {
+		return &MessageFailure{Reason: ReasonOff, Said: "this program sends no messages"}
+	}
+	err := w.wanted(ctx, cmd.CompanyID, cmd.ID)
+	var failure *MessageFailure
+	if err != nil && !errors.As(err, &failure) {
+		w.logger.Error("ask whether a message may still go", slog.Int64("outbox_id", cmd.ID), slog.Any("error", err))
+		return &MessageFailure{Reason: ReasonServer, Said: "it could not be asked whether the message may still go", Again: time.Minute}
+	}
+	return err
+}
+
 func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, execErr error) {
 	// The claim already incremented attempts; UpdateOutboxCommandState no
 	// longer does, so the claimed value is the attempt count.
 	attempts := sqlCmd.Attempts
 	var nextState string
 	var nextAttempt time.Time
+	var answer []byte
+	var message *MessageFailure
+	isMessage := errors.As(execErr, &message)
 
-	if attempts >= maxOutboxAttempts {
+	switch {
+	case isMessage && (message.Again == 0 || attempts >= maxOutboxAttempts):
+		// Whoever has sent it goes another way, so that nobody has to look.
+		nextState, nextAttempt, answer = "failed", time.Now(), message.Answer()
+	case attempts >= maxOutboxAttempts:
 		nextState = "dead_letter"
 		nextAttempt = time.Now()
-	} else {
+	default:
 		nextState = "pending"
 		// Exponential backoff
 		backoffDuration := time.Duration(1<<attempts) * time.Minute
+		if isMessage {
+			backoffDuration = max(backoffDuration, min(message.Again, longestWait))
+		}
 		nextAttempt = time.Now().Add(backoffDuration)
 	}
 
-	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt, Problem: shared.CleanText(execErr.Error(), 2000), Unclear: !errors.Is(execErr, ErrRefused)}); err != nil {
+	if err := w.repo.UpdateOutboxCommandState(ctx, OutboxCommandStateUpdate{CompanyID: sqlCmd.CompanyID, ID: sqlCmd.ID, State: nextState, NextAttempt: nextAttempt, Problem: shared.CleanText(execErr.Error(), 2000), Unclear: !errors.Is(execErr, ErrRefused), Answer: answer}); err != nil {
 		w.logger.Error("connector outbox failure update failed", slog.Int64("outbox_id", sqlCmd.ID), slog.Any("error", err))
 		return
 	}
@@ -196,14 +231,6 @@ func (w *OutboxWorker) markFailure(ctx context.Context, sqlCmd *OutboxCommand, e
 		}
 	}
 	w.refundFailed(ctx, sqlCmd, execErr)
-}
-
-// refusedWith is a status for Refused that keeps whether an error was a refusal.
-func refusedWith(err error) int {
-	if errors.Is(err, ErrRefused) {
-		return http.StatusBadRequest
-	}
-	return 0
 }
 
 // refundFailed tells the payment, if the command was a refund. A refusal counts only if no earlier attempt may have worked.

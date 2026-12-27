@@ -77,7 +77,6 @@ func (boardPackPrefs) Channels(context.Context, int64, string) (notifications.Ch
 }
 
 func (boardPackPrefs) UserEmail(context.Context, int64) (string, error) { return "", nil }
-func (boardPackPrefs) UserPhone(context.Context, int64) (string, error) { return "", nil }
 
 func boardPackGetRow(status string, filePath string) []any {
 	sections, _ := json.Marshal([]TemplateSection{{Type: SectionExecSummary, Title: "Executive"}})

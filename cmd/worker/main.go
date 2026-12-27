@@ -334,6 +334,7 @@ var coreExcludedTaskTypes = map[string]struct{}{
 	jobs.TaskFinancePaymentRecovery:    {},
 	jobs.TaskPaymentResults:            {},
 	jobs.TaskMarketplace:               {},
+	jobs.TaskMessages:                  {},
 	jobs.TaskParcels:                   {},
 	jobs.TaskNoticesSoon:               {}, // there is no page on which people choose what they get
 	jobs.TaskNoticesDaily:              {},
@@ -605,9 +606,8 @@ func main() {
 	connectorsRegistry.Register(snapbank.Provider, snapbank.Connector{Adapter: snapbank.NewAdapter(snapbank.Options{ProviderOptions: providerOptions})})
 	connectorsRepo := connectors.NewRepository(pool)
 	financeAutomationSettings := automation.NewRepository(pool)
-	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger), connectors.WithOutboxWorkerVault(vault))
+	connectorsOutboxWorker := connectors.NewOutboxWorker(connectorsRepo, connectorsRegistry, connectors.WithOutboxWorkerLogger(logger), connectors.WithOutboxWorkerVault(vault), messageCheck(profile, pool, cfg.AppBaseURL))
 	connectorsService := connectors.NewService(connectorsRepo, vault, connectorsRegistry)
-	notificationDispatcher.SetMessaging(connectorsService)
 	recoveryMetrics := observability.NewPaymentRecoveryMetrics(nil)
 	operatorAlerts := &paymentAlertSink{pool: pool, dispatcher: notificationDispatcher, logger: logger}
 	paymentReconciliation := connectors.NewPaymentReconciliationService(
@@ -629,10 +629,9 @@ func main() {
 	ar.RegisterOutboxHandlers(outboxDispatcher, arService, cfg.WorkerSystemUserID, newOnlineBooks(pool, taxService, connectorsRepo, cfg.WorkerSystemUserID), logger)
 
 	outboxDispatcher.Register(auth.LoggedOutEvent, auth.EndAtProvider(pool))
-	// Nobody has to do anything about these: the ledger has the disposal already, and a message that arrives is no news.
-	outboxDispatcher.Ignore("fixed_assets.asset.disposed", "messaging.sent", "messaging.delivered", "messaging.read", "messaging.unknown")
-	// These wait for the modules that will take them.
-	outboxDispatcher.Hold("messaging.failed")
+	// Nobody has to do anything about these: the ledger has the disposal already, and an earlier release did not know what became of a message.
+	outboxDispatcher.Ignore("fixed_assets.asset.disposed", "messaging.unknown")
+	messagesTask, messagesSchedule := wireMessages(outboxDispatcher, profile, pool, notificationDispatcher, connectorsService, notificationEmailQueue{client: asynqClient}, cfg.AppBaseURL, logger)
 	wireMarketplace(outboxDispatcher, profile, pool, connectorsService, logger)
 	parcelsWorker := wireParcels(outboxDispatcher, profile, pool, connectorsService, cfg.WorkerSystemUserID, logger)
 
@@ -824,6 +823,9 @@ func main() {
 	if profile == app.ReleaseProfileFull { // which has the pages for it
 		handler, schedule := marketplaceTask(pool, connectorsService, cfg.WorkerSystemUserID, notificationDispatcher, logger)
 		handlers, cron = append(handlers, handler), append(cron, schedule)
+	}
+	if messagesTask != nil {
+		handlers, cron = append(handlers, *messagesTask), append(cron, messagesSchedule)
 	}
 	if parcelsWorker != nil {
 		handler, schedule := parcelsTask(parcelsWorker)

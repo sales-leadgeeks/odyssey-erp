@@ -68,6 +68,8 @@ pick up new ones; it does not change the password unless told to.
 | `/distribution/loads` | `distribution.loads.view` or `distribution.routes.view` | `distribution.loads.create`, `.dispatch`, and for the order of the stops `distribution.routes.create` or, to have one suggested, `distribution.routes.optimize`; what is on a load also needs the permission of its own page: `delivery.order.ship` and `.complete`, `distribution.transfers.dispatch` and `.receive` |
 | `/distribution/planning/rules` | `distribution.planning.view` | `distribution.planning.manage` |
 | `/distribution/transfers` | `distribution.transfers.view` | one permission per duty; approving a transfer is `distribution.transfers.approve`, writing off what never arrived `distribution.transfers.close` |
+| `/getting-started` | one of `finance.gl.edit`, `finance.period.close`, `master.edit`, `tax.config.manage`, `users.edit` | the right of the step |
+| `/masterdata/import` | `master.import`, and the rights of the forms of what is imported ([guide](../guides/starting-a-company.md#who-may)) | the same |
 | `/report` | `report.view` | `report.view` |
 | `/reports` | `report.run`, and the permission of the data ([guide](../guides/reports.md)) | sharing `report.share`; timetables `report.schedule.manage`; the settings `report.settings.manage` |
 | `/jobs`, `/metrics` | `system.operations.view` | none |

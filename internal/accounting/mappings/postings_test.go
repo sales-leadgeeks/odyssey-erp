@@ -65,3 +65,15 @@ func TestEveryPostingIsListed(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstPostingsAreListed(t *testing.T) {
+	count := 0
+	for _, p := range Postings {
+		if p.First() {
+			count++
+		}
+	}
+	if count != len(first) {
+		t.Errorf("%d of %d are in the list", count, len(first))
+	}
+}

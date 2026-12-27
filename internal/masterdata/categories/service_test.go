@@ -50,7 +50,6 @@ func (r *crudRepo) Delete(_ context.Context, id int64) error {
 }
 
 func TestServiceValidate(t *testing.T) {
-	svc := NewService(nil)
 	cases := []struct {
 		name string
 		in   Category
@@ -62,7 +61,7 @@ func TestServiceValidate(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := svc.validate(tc.in)
+			err := Validate(tc.in)
 			if tc.want == "" && err != nil {
 				t.Fatalf("validate() error = %v", err)
 			}

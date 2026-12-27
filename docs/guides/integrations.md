@@ -24,7 +24,7 @@ sequencing, and acceptance gates are defined in the [External Integrations Plan]
 | **Shipping — DHL Express** | **Code-complete; certification pending** | Parcels of a load are booked with their label and a courier, once even if an answer is lost, and followed until they arrive; each behind a switch that is off ([guide](carriers-by-interface.md)). |
 | **Object storage — AWS S3** | **Code-complete; integration partial** | Board-pack and document storage of the server, and [scheduled reports](reports.md#connected-storage) of a company in a bucket that it connects itself, through S3-compatible `PutObject`; tested against a stand-in. An `endpoint` has to be an https address on the internet. |
 | **OIDC / identity providers** | **Code-complete; certification pending** | Vault-resolved issuer/client configuration, live discovery/JWKS verification for back-channel logout, and SCIM provisioning/deprovisioning calls. |
-| **WhatsApp** | **Code-complete; certification pending** | Vault-resolved Cloud API credentials, HMAC callback verification, live message delivery, retry policy, and stable command keys. |
+| **WhatsApp** | **Code-complete; certification pending** | Notices reach the phones of people who have confirmed their number, with approved templates; states come back, and what fails goes by email. Off until a company switches it on ([guide](whatsapp.md)). Tested against a stand-in; nobody has tried it against a real account. |
 | SMS or push providers | Planned | SMS fallback and client-dependent push delivery are specified; no provider is implemented |
 | External BI tools | Planned | Versioned, company-scoped export contracts are specified; no managed BI connector is implemented |
 
@@ -145,7 +145,7 @@ The integration administration flow encrypts the provider credential JSON before
 | Midtrans | `server_key` | `is_prod` (defaults to `false`), `base_url` (provider-compatible HTTPS endpoint) |
 | Stripe | `api_key`, `webhook_secret` | — |
 | AWS S3 | `access_key_id`, `secret_access_key`, `region`, `bucket` | `session_token`, `endpoint`, `use_path_style` |
-| WhatsApp | `access_token`, `phone_number_id`, `app_secret` | — |
+| WhatsApp | `access_token`, `phone_number_id`, `business_account_id`, `app_secret` | — |
 | DHL Express | `api_key`, `api_secret` | `account_number` (to book), `test`, `base_url`, `webhook_secret` |
 | Shopify | `shop_url`, `access_token` | `app_secret`, `webhook_secret` |
 | OIDC | `issuer`, `client_id` | `client_secret`, `scim_endpoint`, `scim_token` |

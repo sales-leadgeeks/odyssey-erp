@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-func (s *Service) validate(c Category) error {
+// Validate says what is wrong with a category, wherever it comes from.
+func Validate(c Category) error {
 	if strings.TrimSpace(c.Code) == "" {
 		return errors.New("category code is required")
 	}

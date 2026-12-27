@@ -101,7 +101,6 @@ func TestUpdateProduct(t *testing.T) {
 }
 
 func TestProductValidationRejectsUnsafeInventorySettings(t *testing.T) {
-	svc := NewService(nil)
 	tests := []struct {
 		name string
 		in   Product
@@ -116,7 +115,7 @@ func TestProductValidationRejectsUnsafeInventorySettings(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := svc.validate(tt.in)
+			err := Validate(tt.in)
 			if tt.want == "" {
 				require.NoError(t, err)
 				return

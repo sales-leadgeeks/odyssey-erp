@@ -54,6 +54,9 @@ Detailed guides for various business domains and technical workflows.
 * [Manufacturing Governance Quick Start](./guides/MFG-GOVERNANCE-QUICK-START.md)
 * [WMS (Warehouse Management)](./guides/wms.md)
 
+### Getting a Company Going
+* [Starting a company](./guides/starting-a-company.md)
+
 ### HR, Governance & Operations
 * [Approvals & HR Core](./guides/approvals-hr-core.md)
 * [Payroll](./guides/payroll.md)
@@ -65,6 +68,7 @@ Detailed guides for various business domains and technical workflows.
 ### Customer & Sales
 * [CRM](./guides/crm.md)
 * [Web Shops](./guides/web-shops.md)
+* [Notices by WhatsApp](./guides/whatsapp.md)
 * [Sales](./guides/sales.md)
 * [POS](./guides/pos.md)
 * [Reports](./guides/reports.md)
