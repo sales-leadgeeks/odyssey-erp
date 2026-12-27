@@ -17,6 +17,10 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   supplier and score, and removes the table. A number that another audit of the company has is replaced. Reports of your
   own that read `supplier_audits` or `quality_objectives.current_value` have to read `audits` and
   `quality_objective_measurements`.
+- A company can switch off what it does not use at `/settings/modules` (`org.edit`): CRM, the till, personnel, payroll,
+  projects, production, quality, maintenance, transport, documents. The menu and pages go for everybody there, notices and
+  automatic work stop, and the data stays. What is open keeps a module on, such as goods on hold (`full` and
+  `v0.11-finance`, migration `000298`). Every company uses everything until then.
 - A manual journal can have more than two lines, keeps what was typed when it cannot be posted, and shows accounts, month
   and person by name. The month of the books follows from its date. In `full` and `v0.11-finance` a journal can repeat
   every month: it waits to be checked and posted (migration `000295`, see [Accounting](guides/accounting.md)).

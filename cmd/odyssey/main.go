@@ -101,6 +101,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
+	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
@@ -687,6 +688,10 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		masterdataHandler.ShowCourse(supplierPages.SupplierCourse)
 	}
 
+	var companyModules *modules.Store // the certified release has no page for them
+	if releaseProfile != app.ReleaseProfileV010Core {
+		companyModules = modules.NewStore(dbpool)
+	}
 	payrollProcessor := payroll.NewPayslipProcessor(payrollRepo, reportClient, nil, letterhead.NewReader(dbpool))
 	payrollHandler := payroll.NewHandler(logger, payrollService, payrollRepo, payrollProcessor, templates, csrfManager, rbacMiddleware)
 	if releaseProfile != app.ReleaseProfileV010Core {
@@ -865,6 +870,7 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		AuthHandler:            authHandler,
 		SingleSignOn:           singleSignOn,
 		AccountingHandler:      accountingHandler,
+		Modules:                companyModules,
 		ARHandler:              arHandler,
 		APHandler:              apHandler,
 		RolesHandler:           rolesHandler,

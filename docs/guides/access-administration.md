@@ -131,3 +131,16 @@ What administrators do is in the audit log (what the operator does on the server
 company, is not): `users.role_given`, `users.role_ended`,
 `users.renamed`, `users.closed`, `users.reopened`, `users.password_reset`,
 `access_review.*`, `duties.*`, `roles.created` (from a template), `roles.permissions_changed`.
+
+## Modules of a company
+
+At `/settings/modules` somebody with `org.edit` switches off what the active company does not use. For everybody in that
+company its entries leave the menu, its pages answer that the company does not use it, and the worker leaves the company
+out: reminders, regular maintenance, planning by timetable, and the notices about its pages. The data stays, and is there
+again when the module is switched on. It is no right: use roles to decide who may do what.
+
+- Payroll needs personnel, so personnel cannot be switched off before it.
+- A module stays on while something would be left where nobody reaches it: an open shift of the till, production orders that
+  were released, goods on hold and inspections that wait, transfers on their way.
+- Without quality, receipts and production ask for no inspection, whatever the plans say.
+- Portals, the API and web shops are not switched here: end the invitations, keys and connections instead.

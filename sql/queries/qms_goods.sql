@@ -1,6 +1,7 @@
 -- name: InspectionRule :one
 -- What a company does with goods that a plan asks an inspection for: OFF, WARN or HOLD, which is what it does until it chooses.
-SELECT COALESCE((SELECT s.inspection_rule FROM qms_settings s WHERE s.company_id = @company_id::bigint), 'HOLD')::text AS rule;
+-- A company that does without quality has nobody who could inspect them.
+SELECT CASE WHEN company_uses(@company_id::bigint, 'qms') THEN COALESCE((SELECT s.inspection_rule FROM qms_settings s WHERE s.company_id = @company_id::bigint), 'HOLD') ELSE 'OFF' END::text AS rule;
 
 -- name: SetInspectionRule :exec
 INSERT INTO qms_settings (company_id, inspection_rule, changed_by) VALUES (@company_id, @rule, @actor_id)

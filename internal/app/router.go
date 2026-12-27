@@ -61,6 +61,7 @@ import (
 	"github.com/odyssey-erp/odyssey-erp/internal/logistics"
 	"github.com/odyssey-erp/odyssey-erp/internal/marketplace"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata"
+	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/mrp"
 	"github.com/odyssey-erp/odyssey-erp/internal/notifications"
 	"github.com/odyssey-erp/odyssey-erp/internal/observability"
@@ -98,6 +99,7 @@ type RouterParams struct {
 	CSRFManager        *shared.CSRFManager
 	AuthHandler        *auth.Handler
 	AccountingHandler  *accounting.Handler
+	Modules            *modules.Store // nil where companies use everything
 	ARHandler          *ar.Handler
 	RolesHandler       *roles.Handler
 	AccessHandler      *access.Handler
@@ -370,6 +372,9 @@ func NewRouter(params RouterParams) http.Handler {
 			coreScoped, viewFirst = profile.RequiresScopedAccess(), profile == ReleaseProfileV011Finance
 		}
 	}
+	if params.Modules != nil {
+		r.Use(params.Modules.Gate(params.Logger))
+	}
 	r.Use(menuViewer(params.RBACMiddleware, coreScoped, params.Logger))
 	useCoreScope := func(router chi.Router, permissions ...string) {
 		if coreScoped && !viewFirst {
@@ -563,6 +568,11 @@ func NewRouter(params RouterParams) http.Handler {
 
 	if params.ConnectorsAdminHandler != nil {
 		r.With(requireActiveCompany, params.scoped).Route("/settings/integrations", params.ConnectorsAdminHandler.MountSettingsRoutes)
+	}
+
+	if params.Modules != nil {
+		page := modules.NewHandler(params.Modules, params.Logger, params.Templates, params.CSRFManager, ReleaseProfile(releaseProfile).Offers)
+		r.With(requireActiveCompany, params.scoped, params.RBACMiddleware.RequireAny(shared.PermOrgEdit)).Route(modules.Page, page.MountRoutes)
 	}
 
 	// Module pages that are only a template.

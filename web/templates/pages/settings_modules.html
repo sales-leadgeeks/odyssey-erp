@@ -1,0 +1,19 @@
+{{ define "pages/settings_modules.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $csrf := .CSRFToken }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Matikan yang tidak dipakai perusahaan ini: menunya hilang untuk semua orang, dan pekerjaan otomatisnya berhenti. Datanya tetap ada. / Switch off what this company does not use: it leaves the menu of everybody, and what it does by itself stops. Its data stays.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/settings">Pengaturan / Settings</a></div>
+    </header>
+    <div class="page-content"><section class="card"><div class="table-wrap"><table class="table">
+        <caption class="sr-only">Modul / Modules</caption>
+        <thead><tr><th scope="col">Modul / Module</th><th scope="col">Isinya / What it has</th><th scope="col">Dipakai / In use</th><th scope="col"><span class="sr-only">Tindakan / Action</span></th></tr></thead>
+        <tbody>{{ range .Data.Modules }}<tr>
+            <th scope="row">{{ .Name }}</th><td>{{ .Note }}</td><td>{{ if .On }}Ya / Yes{{ else }}Tidak / No{{ end }}</td>
+            <td class="text-right"><form method="post" action="/settings/modules" class="inline-form"{{ if .On }} data-confirm="Matikan modul ini untuk semua orang di perusahaan ini? / Switch this off for everybody in this company?"{{ end }}><input type="hidden" name="csrf_token" value="{{ $csrf }}"><input type="hidden" name="module" value="{{ .Key }}"><input type="hidden" name="on" value="{{ if .On }}false{{ else }}true{{ end }}"><button type="submit" class="btn btn--secondary btn--sm">{{ if .On }}Matikan / Switch off{{ else }}Aktifkan / Switch on{{ end }}</button></form></td>
+        </tr>{{ end }}</tbody>
+    </table></div></section></div>
+</div>
+{{ end }}

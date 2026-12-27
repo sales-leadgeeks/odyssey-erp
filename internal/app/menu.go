@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/modules"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 )
 
@@ -17,7 +18,8 @@ import (
 func menuViewer(permissions rbac.Middleware, inCompany bool, logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(&viewerWriter{ResponseWriter: w, granted: sync.OnceValues(func() ([]string, error) {
+			ctx := r.Context()
+			next.ServeHTTP(&viewerWriter{ResponseWriter: w, hides: func(path string) bool { return modules.Hides(ctx, path) }, granted: sync.OnceValues(func() ([]string, error) {
 				if permissions.Service == nil {
 					return nil, rbac.ErrNoRequestUser
 				}
@@ -40,7 +42,11 @@ func menuViewer(permissions rbac.Middleware, inCompany bool, logger *slog.Logger
 type viewerWriter struct {
 	http.ResponseWriter
 	granted func() ([]string, error)
+	hides   func(path string) bool
 }
+
+// Hides implements view.Viewer.
+func (w *viewerWriter) Hides(path string) bool { return w.hides(path) }
 
 // Unwrap lets http.ResponseController reach the writer below.
 func (w *viewerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
