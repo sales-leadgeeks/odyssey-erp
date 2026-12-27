@@ -345,6 +345,10 @@ to know one redirect address only, the one that the page shows.
   emergency access go by email unless a company chooses otherwise; STOP holds for all companies (213).
 - **What the program forgets.** Keys of forms after 30 days, notices of providers 90 days after they were handled; what they wrote
   about payments stays (209).
+- **Opening balances.** The opening day is the last of a month; two people take part unless the company switches that off; revenue and
+  expenses of the year so far show in that month; notes on old invoices carry no VAT and count in this year; nothing is withheld
+  from old supplier invoices; advances and goods on their way are lines of the trial balance only (211). Close the months up to that
+  day afterwards.
 - **Prices.** Every role that writes quotations or orders may still type any price (`sales.price.override`). Take that right away where
   price lists shall decide (214). A document that is dated back gets the price of its day. Programs that send an order in another
   currency than its quotation, or in another unit than that of the product, are refused now.
