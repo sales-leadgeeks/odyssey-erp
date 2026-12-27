@@ -1,0 +1,1 @@
+{{ define "partials/qms/objective_frequency.html" }}{{ if eq . "DAILY" }}Tiap hari / Daily{{ else if eq . "WEEKLY" }}Tiap minggu / Weekly{{ else if eq . "MONTHLY" }}Tiap bulan / Monthly{{ else if eq . "QUARTERLY" }}Tiap tiga bulan / Quarterly{{ else if eq . "ANNUAL" }}Tiap tahun / Yearly{{ else }}{{ . }}{{ end }}{{ end }}

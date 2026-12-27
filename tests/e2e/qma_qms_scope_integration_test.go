@@ -177,17 +177,19 @@ func TestQMAQMSScopeByIdRoutes(t *testing.T) {
 	foreignCo, _ := h.foreignCompany()
 	foreignObjective := h.id(`INSERT INTO quality_objectives(company_id,name,metric_type,target_value,frequency,owner_id,start_date)
 		VALUES($1,'QMA foreign objective','PERCENTAGE',95,'MONTHLY',$2,CURRENT_DATE) RETURNING id`, foreignCo, h.foreign.UserID)
-	_, err = h.svc.RecordMeasurement(ctx, qms.RecordMeasurementRequest{CompanyID: co, ObjectiveID: foreignObjective, Value: 1, RecordedBy: f.AdminID, ActorID: f.AdminID})
-	require.ErrorIs(t, err, qms.ErrQualityObjectiveNotFound)
+	require.ErrorIs(t, h.svc.RecordMeasurement(ctx, qms.By{CompanyID: co, UserID: f.AdminID}, true, foreignObjective, qms.MeasurementInput{Value: "1"}), qms.ErrQualityObjectiveNotFound)
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM quality_objective_measurements WHERE objective_id=$1`, foreignObjective))
 
-	// Supplier audits: a supplier of another company is refused.
-	_, err = h.svc.CreateSupplierAudit(ctx, qms.CreateSupplierAuditRequest{CompanyID: co, SupplierID: foreignSupplier, AuditType: "INITIAL", LeadAuditorID: f.AdminID, ActorID: f.AdminID})
+	// Audits of suppliers: a supplier of another company is refused.
+	audit := qms.CreateAuditRequest{CompanyID: co, SupplierID: foreignSupplier, Title: "QMA supplier audit", AuditType: qms.AuditOfSupplier, LeadAuditorID: f.AdminID, ActorID: f.AdminID}
+	_, err = h.svc.CreateAudit(ctx, audit)
 	require.ErrorIs(t, err, qms.ErrSupplierNotFound)
-	require.Zero(t, h.count(`SELECT COUNT(*) FROM supplier_audits WHERE company_id=$1 AND supplier_id=$2`, co, foreignSupplier))
-	sa, err := h.svc.CreateSupplierAudit(ctx, qms.CreateSupplierAuditRequest{CompanyID: co, SupplierID: f.SupplierID, AuditType: "INITIAL", LeadAuditorID: f.AdminID, ActorID: f.AdminID})
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM audits WHERE company_id=$1 AND supplier_id=$2`, co, foreignSupplier))
+	audit.SupplierID = f.SupplierID
+	made, err := h.svc.CreateAudit(ctx, audit)
 	require.NoError(t, err)
-	require.Equal(t, co, sa.CompanyID)
+	require.Equal(t, co, made.CompanyID)
+	require.Equal(t, f.SupplierID, made.SupplierID)
 }
 
 // TestQMAQMSCreateSetsUpdatedBy is the regression for InsertQMSInspection
@@ -302,7 +304,8 @@ func TestQMAQMSValidation(t *testing.T) {
 		"title": {title}, "audit_type": {"INTERNAL"}, "standard": {"ISO9001"}, "scope": {"qma"},
 		"planned_start": {"2026-12-10"}, "planned_end": {"2026-12-01"},
 	})
-	h.requireFlash(res, "danger")
+	require.Equal(t, http.StatusBadRequest, res.status, "the form comes back with what was typed")
+	require.Contains(t, string(res.body), title)
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM audits WHERE title=$1`, title))
 }
 

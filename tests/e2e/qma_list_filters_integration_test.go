@@ -72,7 +72,7 @@ func TestQMAQMSListsWithoutFilter(t *testing.T) {
 	}
 	requireOwnRows(t, "ListCAPAs", f.CompanyID, capa, ids, cos)
 
-	audits, err := h.svc.ListAudits(ctx, f.CompanyID, nil, "", 50, 0)
+	audits, err := h.svc.ListAudits(ctx, f.CompanyID, nil, "", 0, 50, 0)
 	require.NoError(t, err)
 	ids, cos = nil, nil
 	for _, x := range audits {

@@ -1415,6 +1415,8 @@ type Audit struct {
 	CreatedBy     int64              `json:"created_by"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	SupplierID    pgtype.Int8        `json:"supplier_id"`
+	Score         pgtype.Numeric     `json:"score"`
 }
 
 type AuditFinding struct {
@@ -5497,21 +5499,21 @@ type QmsSpcSample struct {
 }
 
 type QualityObjective struct {
-	ID           int64              `json:"id"`
-	CompanyID    int64              `json:"company_id"`
-	Name         string             `json:"name"`
-	Description  pgtype.Text        `json:"description"`
-	MetricType   string             `json:"metric_type"`
-	TargetValue  float64            `json:"target_value"`
-	CurrentValue float64            `json:"current_value"`
-	Unit         pgtype.Text        `json:"unit"`
-	Frequency    string             `json:"frequency"`
-	OwnerID      int64              `json:"owner_id"`
-	Status       string             `json:"status"`
-	StartDate    pgtype.Date        `json:"start_date"`
-	EndDate      pgtype.Date        `json:"end_date"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	ID            int64              `json:"id"`
+	CompanyID     int64              `json:"company_id"`
+	Name          string             `json:"name"`
+	Description   pgtype.Text        `json:"description"`
+	MetricType    string             `json:"metric_type"`
+	TargetValue   float64            `json:"target_value"`
+	Unit          pgtype.Text        `json:"unit"`
+	Frequency     string             `json:"frequency"`
+	OwnerID       int64              `json:"owner_id"`
+	Status        string             `json:"status"`
+	StartDate     pgtype.Date        `json:"start_date"`
+	EndDate       pgtype.Date        `json:"end_date"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	LowerIsBetter bool               `json:"lower_is_better"`
 }
 
 type QualityObjectiveMeasurement struct {
@@ -6107,24 +6109,6 @@ type Supplier struct {
 	// Tenant isolation: company that owns this supplier
 	CompanyID pgtype.Int8 `json:"company_id"`
 	TaxID     string      `json:"tax_id"`
-}
-
-type SupplierAudit struct {
-	ID            int64              `json:"id"`
-	CompanyID     int64              `json:"company_id"`
-	SupplierID    int64              `json:"supplier_id"`
-	AuditNumber   pgtype.Text        `json:"audit_number"`
-	AuditType     string             `json:"audit_type"`
-	Status        string             `json:"status"`
-	Standard      pgtype.Text        `json:"standard"`
-	PlannedDate   pgtype.Date        `json:"planned_date"`
-	ActualDate    pgtype.Date        `json:"actual_date"`
-	Score         float64            `json:"score"`
-	LeadAuditorID int64              `json:"lead_auditor_id"`
-	ReportNumber  pgtype.Text        `json:"report_number"`
-	CreatedBy     int64              `json:"created_by"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
 type SupplierContract struct {

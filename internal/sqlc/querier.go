@@ -37,6 +37,9 @@ type Querier interface {
 	// No row when the product belongs to another company.
 	AddContractLine(ctx context.Context, arg AddContractLineParams) (int64, error)
 	AddInspectionPlan(ctx context.Context, arg AddInspectionPlanParams) (int64, error)
+	// Of an objective that is still followed. A row for none is no objective of the company.
+	AddMeasurement(ctx context.Context, arg AddMeasurementParams) (int64, error)
+	AddObjective(ctx context.Context, arg AddObjectiveParams) (int64, error)
 	AddOfferedLine(ctx context.Context, arg AddOfferedLineParams) (int64, error)
 	AddOrderDifference(ctx context.Context, arg AddOrderDifferenceParams) error
 	AddPlanCriterion(ctx context.Context, arg AddPlanCriterionParams) error
@@ -103,6 +106,7 @@ type Querier interface {
 	CancelTreasuryPaymentBatch(ctx context.Context, arg CancelTreasuryPaymentBatchParams) (TreasuryPaymentBatch, error)
 	CategoryVisibleToCompany(ctx context.Context, arg CategoryVisibleToCompanyParams) (bool, error)
 	ChangeContract(ctx context.Context, arg ChangeContractParams) (int64, error)
+	ChangeObjective(ctx context.Context, arg ChangeObjectiveParams) (int64, error)
 	ChangeQuotationRequest(ctx context.Context, arg ChangeQuotationRequestParams) error
 	CheckDuplicateInvoice(ctx context.Context, arg CheckDuplicateInvoiceParams) (CheckDuplicateInvoiceRow, error)
 	CheckWarehouseExists(ctx context.Context, id int64) (bool, error)
@@ -370,7 +374,7 @@ type Querier interface {
 	GetAdjustmentLines(ctx context.Context, adjustmentID int64) ([]GetAdjustmentLinesRow, error)
 	GetApplicableRateCard(ctx context.Context, arg GetApplicableRateCardParams) (RateCard, error)
 	GetAsset(ctx context.Context, arg GetAssetParams) (GetAssetRow, error)
-	GetAudit(ctx context.Context, arg GetAuditParams) (Audit, error)
+	GetAudit(ctx context.Context, arg GetAuditParams) (GetAuditRow, error)
 	GetAuditFinding(ctx context.Context, arg GetAuditFindingParams) (AuditFinding, error)
 	GetBalanceForUpdate(ctx context.Context, arg GetBalanceForUpdateParams) (InventoryBalance, error)
 	GetBankAccount(ctx context.Context, arg GetBankAccountParams) (BankAccount, error)
@@ -469,8 +473,6 @@ type Querier interface {
 	// for the results transaction (RecordInspectionResults).
 	GetQMSInspectionForUpdate(ctx context.Context, arg GetQMSInspectionForUpdateParams) (GetQMSInspectionForUpdateRow, error)
 	GetQMSInspectionPlan(ctx context.Context, arg GetQMSInspectionPlanParams) (GetQMSInspectionPlanRow, error)
-	GetQualityObjective(ctx context.Context, arg GetQualityObjectiveParams) (QualityObjective, error)
-	GetQualityObjectiveMeasurement(ctx context.Context, arg GetQualityObjectiveMeasurementParams) (QualityObjectiveMeasurement, error)
 	// =============================================================================
 	// QUOTATIONS
 	// =============================================================================
@@ -510,7 +512,6 @@ type Querier interface {
 	// SUPPLIERS (id, code, name, phone, email, address, is_active) - no timestamps
 	// =============================================================================
 	GetSupplier(ctx context.Context, arg GetSupplierParams) (Supplier, error)
-	GetSupplierAudit(ctx context.Context, arg GetSupplierAuditParams) (SupplierAudit, error)
 	GetSupplierQuality(ctx context.Context, arg GetSupplierQualityParams) (SupplierQuality, error)
 	GetSupplierQualityBySupplier(ctx context.Context, arg GetSupplierQualityBySupplierParams) (SupplierQuality, error)
 	GetTaskTemplate(ctx context.Context, arg GetTaskTemplateParams) (TaskTemplate, error)
@@ -666,14 +667,6 @@ type Querier interface {
 	// QMS INSPECTION RESULTS
 	// =============================================================================
 	InsertQMSInspectionResult(ctx context.Context, arg InsertQMSInspectionResultParams) (int64, error)
-	// =============================================================================
-	// QUALITY OBJECTIVES
-	// =============================================================================
-	InsertQualityObjective(ctx context.Context, arg InsertQualityObjectiveParams) (int64, error)
-	// =============================================================================
-	// QUALITY OBJECTIVE MEASUREMENTS
-	// =============================================================================
-	InsertQualityObjectiveMeasurement(ctx context.Context, arg InsertQualityObjectiveMeasurementParams) (int64, error)
 	InsertQuotationLine(ctx context.Context, arg InsertQuotationLineParams) (int64, error)
 	// =============================================================================
 	// DOCUMENT REVIEW DECISIONS
@@ -689,10 +682,6 @@ type Querier interface {
 	InsertStockTake(ctx context.Context, arg InsertStockTakeParams) (int64, error)
 	InsertStockTakeLine(ctx context.Context, arg InsertStockTakeLineParams) error
 	InsertStorageBlob(ctx context.Context, arg InsertStorageBlobParams) (int64, error)
-	// =============================================================================
-	// SUPPLIER AUDITS
-	// =============================================================================
-	InsertSupplierAudit(ctx context.Context, arg InsertSupplierAuditParams) (int64, error)
 	// =============================================================================
 	// SUPPLIER QUALITY
 	// =============================================================================
@@ -773,7 +762,7 @@ type Querier interface {
 	ListAllDuePMSchedules(ctx context.Context, asOf pgtype.Date) ([]ListAllDuePMSchedulesRow, error)
 	ListAssets(ctx context.Context, arg ListAssetsParams) ([]ListAssetsRow, error)
 	ListAuditFindings(ctx context.Context, arg ListAuditFindingsParams) ([]AuditFinding, error)
-	ListAudits(ctx context.Context, arg ListAuditsParams) ([]Audit, error)
+	ListAudits(ctx context.Context, arg ListAuditsParams) ([]ListAuditsRow, error)
 	ListBankAccounts(ctx context.Context, companyID int64) ([]BankAccount, error)
 	ListBankConnectionAccounts(ctx context.Context, connectionID int64) ([]BankConnectionAccount, error)
 	ListBankConnections(ctx context.Context, companyID int64) ([]BankConnection, error)
@@ -857,8 +846,6 @@ type Querier interface {
 	ListQMSInspectionResults(ctx context.Context, arg ListQMSInspectionResultsParams) ([]ListQMSInspectionResultsRow, error)
 	// What they are about has names for people.
 	ListQMSInspections(ctx context.Context, arg ListQMSInspectionsParams) ([]ListQMSInspectionsRow, error)
-	ListQualityObjectiveMeasurements(ctx context.Context, arg ListQualityObjectiveMeasurementsParams) ([]QualityObjectiveMeasurement, error)
-	ListQualityObjectives(ctx context.Context, arg ListQualityObjectivesParams) ([]QualityObjective, error)
 	ListQuotationRequests(ctx context.Context, arg ListQuotationRequestsParams) ([]ListQuotationRequestsRow, error)
 	ListRateCards(ctx context.Context, arg ListRateCardsParams) ([]RateCard, error)
 	ListRateSurcharges(ctx context.Context, arg ListRateSurchargesParams) ([]RateSurcharge, error)
@@ -880,7 +867,6 @@ type Querier interface {
 	// links were checked against the company on create.
 	ListSpareParts(ctx context.Context, companyID int64) ([]ListSparePartsRow, error)
 	ListStockTakes(ctx context.Context, companyID int64) ([]ListStockTakesRow, error)
-	ListSupplierAudits(ctx context.Context, arg ListSupplierAuditsParams) ([]SupplierAudit, error)
 	ListSupplierQuality(ctx context.Context, arg ListSupplierQualityParams) ([]SupplierQuality, error)
 	// Scoped through the task template's company.
 	ListTaskTemplateSteps(ctx context.Context, arg ListTaskTemplateStepsParams) ([]TaskTemplateStep, error)
@@ -1003,6 +989,7 @@ type Querier interface {
 	MdGetCompany(ctx context.Context, id int64) (MdGetCompanyRow, error)
 	MeasureScorecard(ctx context.Context, arg MeasureScorecardParams) error
 	MeasureStepInspection(ctx context.Context, arg MeasureStepInspectionParams) error
+	Measurements(ctx context.Context, arg MeasurementsParams) ([]MeasurementsRow, error)
 	MemberCurrencies(ctx context.Context, groupID int64) ([]MemberCurrenciesRow, error)
 	Members(ctx context.Context, groupID int64) ([]MembersRow, error)
 	MonthlyCashflow(ctx context.Context, arg MonthlyCashflowParams) ([]MonthlyCashflowRow, error)
@@ -1033,6 +1020,8 @@ type Querier interface {
 	// answer counts at once. It counts for the secret with which the provider was asked, and as long as nobody has switched
 	// the connection off.
 	NoteConnectionCheck(ctx context.Context, arg NoteConnectionCheckParams) (ConnectorConnection, error)
+	// With what was measured last. All of them, those of a status, or the one with an id.
+	Objectives(ctx context.Context, arg ObjectivesParams) ([]ObjectivesRow, error)
 	OfferedLines(ctx context.Context, arg OfferedLinesParams) ([]OfferedLinesRow, error)
 	OpenBankFeed(ctx context.Context, arg OpenBankFeedParams) (int64, error)
 	// Quantity reserved on each line of the sales order by open delivery orders
@@ -1298,7 +1287,6 @@ type Querier interface {
 	UpdatePaymentDisputeStatus(ctx context.Context, arg UpdatePaymentDisputeStatusParams) (PaymentDispute, error)
 	UpdatePaymentRefundStatus(ctx context.Context, arg UpdatePaymentRefundStatusParams) (PaymentRefund, error)
 	UpdateQMSInspectionStatus(ctx context.Context, arg UpdateQMSInspectionStatusParams) (int64, error)
-	UpdateQualityObjective(ctx context.Context, arg UpdateQualityObjectiveParams) (int64, error)
 	UpdateQuotationStatus(ctx context.Context, arg UpdateQuotationStatusParams) (int64, error)
 	UpdateRateCard(ctx context.Context, arg UpdateRateCardParams) (RateCard, error)
 	UpdateReportRunStatus(ctx context.Context, arg UpdateReportRunStatusParams) error

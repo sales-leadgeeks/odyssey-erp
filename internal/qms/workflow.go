@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/fx"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
@@ -132,8 +134,12 @@ func (s *Service) Escalate(ctx context.Context, companyID, complaintID, actorID 
 	return Escalation{}, ErrInvalidTransition
 }
 
-// MoveAudit takes an audit to its next status. It is closed once its findings are.
-func (s *Service) MoveAudit(ctx context.Context, companyID, id, actorID int64, to Status) error {
+// AuditReport is what somebody writes down when an audit is reported: the number of the report, and for a supplier a score from 0
+// to 100. Both can be empty.
+type AuditReport struct{ Number, Score string }
+
+// MoveAudit takes an audit to its next status. It is closed once its findings are. The report counts for its own status only.
+func (s *Service) MoveAudit(ctx context.Context, companyID, id, actorID int64, to Status, report AuditReport) error {
 	audit, err := s.repo.GetAudit(ctx, id, companyID)
 	if err != nil {
 		return err
@@ -150,9 +156,27 @@ func (s *Service) MoveAudit(ctx context.Context, companyID, id, actorID int64, t
 			return invalidf("%d temuan masih terbuka / %d findings are still open", open, open)
 		}
 	}
+	if to != AuditStatusReported {
+		report = AuditReport{}
+	}
+	if report.Number = strings.TrimSpace(report.Number); utf8.RuneCountInString(report.Number) > 100 {
+		return invalidf("Nomor laporannya terlalu panjang / The number of the report is too long")
+	}
+	if report.Score = strings.TrimSpace(report.Score); report.Score != "" {
+		score, err := reading(report.Score)
+		if err != nil {
+			return err
+		}
+		of := fx.MustDecimal(score)
+		if audit.SupplierID == 0 || of.Cmp(fx.MustDecimal("0")) < 0 || of.Cmp(fx.MustDecimal("100")) > 0 || of.Round(2).Cmp(of) != 0 {
+			return invalidf("Nilai pemasok dari 0 sampai 100, paling banyak dua angka di belakang titik / The score of a supplier is from 0 to 100, with at most two digits after the point")
+		}
+		report.Score = score
+	}
 	today := shared.BusinessToday()
 	if err := s.repo.one(ctx, `UPDATE audits SET status=$4::text,actual_start=CASE WHEN $4::text='IN_PROGRESS' THEN $5::date ELSE actual_start END,actual_end=CASE WHEN $4::text='COMPLETED' THEN $5::date ELSE actual_end END,
-			report_date=CASE WHEN $4::text='REPORTED' THEN $5::date ELSE report_date END,updated_at=NOW() WHERE id=$1 AND company_id=$2 AND status=$3`, id, companyID, string(audit.Status), string(to), today); err != nil {
+			report_date=CASE WHEN $4::text='REPORTED' THEN $5::date ELSE report_date END,report_number=COALESCE(NULLIF($6::text,''),report_number),score=COALESCE(NULLIF($7::text,'')::numeric,score),updated_at=NOW()
+		WHERE id=$1 AND company_id=$2 AND status=$3`, id, companyID, string(audit.Status), string(to), today, report.Number, report.Score); err != nil {
 		return err
 	}
 	s.record(ctx, actorID, AuditEntityAudit, "status", id, map[string]any{"from": audit.Status, "to": to, "company_id": companyID})

@@ -209,6 +209,7 @@ var pathRecords = map[string]string{
 	"/qms/holds/{id}":                                       ownedBy("qms_holds"),
 	"/qms/inspections/{id}":                                 ownedBy("qms_inspections"),
 	"/qms/ncrs/{id}":                                        ownedBy("ncrs"),
+	"/qms/objectives/{id}":                                  ownedBy("quality_objectives"),
 	"/qms/plans/{id}":                                       ownedBy("qms_inspection_plans"),
 	"/qms/measurements/charts/{id}":                         ownedBy("qms_spc_charts"),
 	"/qms/measurements/samples/{id}":                        ownedBy("qms_lab_samples"),

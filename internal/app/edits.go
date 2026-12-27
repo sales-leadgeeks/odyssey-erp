@@ -59,6 +59,7 @@ var editPages = map[string]editPage{
 	"/cmms/pm-schedules/{id}/edit":                     {"/cmms/pm-schedules/{id}/edit", "id", "SELECT md5(t::text) FROM pm_schedules t WHERE t.id=$1 AND t.company_id=$2"},
 	"/cmms/sensors/{id}":                               {"/cmms/sensors/{id}", "id", "SELECT md5(ROW(t.unit,t.alarm_low,t.warning_low,t.warning_high,t.alarm_high)::text) FROM cmms_iot_sensors t WHERE t.id=$1 AND t.company_id=$2"},
 	"/cmms/spare-parts/{id}/edit":                      {"/cmms/spare-parts/{id}/edit", "id", "SELECT md5(t::text) FROM spare_parts t WHERE t.id=$1 AND t.company_id=$2"},
+	"/qms/objectives/{id}/edit":                        {"/qms/objectives/{id}/edit", "id", "SELECT md5(t::text) FROM quality_objectives t WHERE t.id=$1 AND t.company_id=$2"},
 	"/qms/plans/{id}/edit":                             {"/qms/plans/{id}/edit", "id", "SELECT md5(t::text) FROM qms_inspection_plans t WHERE t.id=$1 AND t.company_id=$2"},
 	"/access/users/{id}":                               {"/access/users/{id}", "id", "SELECT md5(ROW(u.name,u.email)::text) FROM users u WHERE u.id=$1"},
 }

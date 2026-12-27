@@ -157,7 +157,8 @@ func (s *atsSuite) build() {
 	require.NoError(s.t, err)
 	backfill, _, found := strings.Cut(string(migration), "CREATE INDEX")
 	require.True(s.t, found)
-	_, err = s.pool.Exec(ctx, backfill)
+	// It reads a table that 000258 has removed since.
+	_, err = s.pool.Exec(ctx, `CREATE TEMP TABLE supplier_audits(id BIGINT, company_id BIGINT) ON COMMIT DROP;`+backfill)
 	require.NoError(s.t, err)
 }
 

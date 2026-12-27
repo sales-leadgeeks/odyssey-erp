@@ -1,0 +1,1 @@
+{{ define "partials/qms/objective_target.html" }}{{ if .LowerIsBetter }}≤{{ else }}≥{{ end }} {{ .Target }}{{ with .Unit }} {{ . }}{{ end }}{{ end }}

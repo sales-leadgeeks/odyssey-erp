@@ -22,7 +22,8 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
 - **Holds, inspections and CAPA links (Batch C):** quality holds in
   `qms_holds` are enforced on outbound stock movements and on MRP completion
   and operation reports, and are listed and released at `/qms/holds`;
-  inspection results post `PASSED`, or `HOLD` plus a hold and an NCR; a CAPA
+  an inspection of goods holds them until it has passed, and one that names only a
+  document raises a hold and an NCR when it fails; a CAPA
   links to its NCR and an NCR with open CAPAs cannot be closed.
 
 ## Supported scope
@@ -30,8 +31,11 @@ only by the `full` release profile; the bounded profiles (`v0.10-core`,
 - **Non-Conformance Reports (NCR):** Tracking and disposition of non-conformances with severity, category, and source tracking.
 - **Corrective and Preventive Actions (CAPA):** Lifecycle management for CAPAs including root cause analysis methods (5 Whys, Fishbone, etc.), team assignments, and effectiveness verification.
 - **Audits & Findings:** An audit goes from `PLANNED` through `IN_PROGRESS`, `COMPLETED` and `REPORTED` to `CLOSED`, which takes that all its findings are closed. Planning and execution of internal, supplier, and regulatory audits against specific standards (ISO9001, AS9100, etc.). Includes finding tracking and risk assessments.
-- **Supplier Quality:** Supplier approval status, quality ratings, risk levels, and specific supplier audit tracking.
-- **Quality Objectives:** Definition and tracking of KPIs (e.g., DPPM, First Pass Yield, On-Time Delivery) with measurement logging.
+  An audit of the type `SUPPLIER` names its supplier, and gets a score from 0 to 100 with its report if the company gives one;
+  the list can be narrowed to a supplier. There is one kind of audit: what the table `supplier_audits` had is in `audits` since
+  migration `000258`.
+- **Supplier Quality:** Supplier approval status, quality ratings and risk levels.
+- **Quality Objectives:** `/qms/objectives`, see [Quality objectives](#quality-objectives).
 - **Inspections:** Plans with criteria ask for inspections of goods by themselves, see [Inspection plans](#inspection-plans). Results are posted at `POST /qms/inspections/{id}/results` (`qms.inspection.execute` or `qms.admin`); see [Inspection results](#inspection-results).
 - **Customer Complaints:** `/qms/complaints` records a complaint and moves it from `RECEIVED` through
   `TRIAGED`, `INVESTIGATING` and `RESPONDED` to `CLOSED` (`qms.complaint.manage`). Responding takes what the
@@ -153,6 +157,17 @@ one transaction:
 
 Posting results again is refused; the inspection detail page shows the
 recorded results.
+
+## Quality objectives
+
+An objective at `/qms/objectives` has a target, says whether that or more is good (first pass yield) or that or less (defects per
+million), who is responsible, how often it is measured, and since when it counts. Who has `qms.audit.view` sees them, and who has
+`qms.audit.manage` writes them.
+
+Whoever is responsible records what was measured, and so does whoever manages objectives; no other right is needed for one's own.
+What was measured on the latest day says whether the objective is met. After a mistake, record the day again: the measurement
+recorded last for a day counts, and the earlier one stays in the list. An objective that was reached or is not in use any more
+takes no measurements. Nobody is reminded to measure, and nothing is measured by itself.
 
 ## Quality hold enforcement
 

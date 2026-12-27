@@ -211,6 +211,7 @@ var menu = []MenuGroup{
 		{Path: "/qms/ncrs", Label: "Ketidaksesuaian / Nonconformities", Opens: "qms.ncr.view"},
 		{Path: "/qms/capas", Label: "Tindakan perbaikan / Corrective actions", Opens: "qms.capa.view"},
 		{Path: "/qms/audits", Label: "Audit / Audits", Opens: "qms.audit.view"},
+		{Path: "/qms/objectives", Label: "Sasaran mutu / Quality objectives", Opens: "qms.audit.view"},
 		{Path: "/qms/supplier-quality", Label: "Mutu pemasok / Supplier quality", Opens: "qms.supplier_quality.view"},
 		{Path: "/qms/measurements", Label: "Pengukuran / Measurements", Opens: "qms.admin qms.inspection.view"},
 		{Path: "/qms/holds", Label: "Penahanan / Holds", Opens: "qms.hold.view"},

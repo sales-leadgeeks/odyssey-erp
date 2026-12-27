@@ -184,28 +184,31 @@ WHERE company_id = sqlc.arg(company_id) AND number ~ ('^' || sqlc.arg(prefix)::t
 -- name: InsertAudit :one
 INSERT INTO audits (company_id, number, title, description, audit_type, status, standard,
                     scope, lead_auditor_id, audit_team_ids, auditee_id,
-                    planned_start, planned_end, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                    planned_start, planned_end, created_by, supplier_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 RETURNING id;
 
 -- name: GetAudit :one
-SELECT id, company_id, number, title, description, audit_type, status, standard,
-       scope, lead_auditor_id, audit_team_ids, auditee_id,
-       planned_start, planned_end, actual_start, actual_end,
-       report_number, report_date, created_by, created_at, updated_at
-FROM audits
-WHERE id = $1 AND company_id = $2;
+SELECT a.id, a.company_id, a.number, a.title, a.description, a.audit_type, a.status, a.standard,
+       a.scope, a.lead_auditor_id, a.audit_team_ids, a.auditee_id,
+       a.planned_start, a.planned_end, a.actual_start, a.actual_end,
+       a.report_number, a.report_date, a.created_by, a.created_at, a.updated_at,
+       COALESCE(a.supplier_id, 0)::bigint AS supplier_id, COALESCE(p.name, '')::text AS supplier, COALESCE(TRIM_SCALE(a.score)::text, '')::text AS score
+FROM audits a LEFT JOIN suppliers p ON p.id = a.supplier_id
+WHERE a.id = $1 AND a.company_id = $2;
 
 -- name: ListAudits :many
-SELECT id, company_id, number, title, description, audit_type, status, standard,
-       scope, lead_auditor_id, audit_team_ids, auditee_id,
-       planned_start, planned_end, actual_start, actual_end,
-       report_number, report_date, created_by, created_at, updated_at
-FROM audits
-WHERE company_id = sqlc.arg(company_id)
-  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
-  AND (sqlc.narg(audit_type)::text IS NULL OR audit_type = sqlc.narg(audit_type)::text)
-ORDER BY planned_start DESC NULLS LAST
+SELECT a.id, a.company_id, a.number, a.title, a.description, a.audit_type, a.status, a.standard,
+       a.scope, a.lead_auditor_id, a.audit_team_ids, a.auditee_id,
+       a.planned_start, a.planned_end, a.actual_start, a.actual_end,
+       a.report_number, a.report_date, a.created_by, a.created_at, a.updated_at,
+       COALESCE(a.supplier_id, 0)::bigint AS supplier_id, COALESCE(p.name, '')::text AS supplier, COALESCE(TRIM_SCALE(a.score)::text, '')::text AS score
+FROM audits a LEFT JOIN suppliers p ON p.id = a.supplier_id
+WHERE a.company_id = sqlc.arg(company_id)
+  AND (sqlc.narg(status)::text IS NULL OR a.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(audit_type)::text IS NULL OR a.audit_type = sqlc.narg(audit_type)::text)
+  AND (sqlc.narg(supplier_id)::bigint IS NULL OR a.supplier_id = sqlc.narg(supplier_id)::bigint)
+ORDER BY a.planned_start DESC NULLS LAST, a.id DESC
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
 -- name: MaxAuditNumberSuffix :one
@@ -288,84 +291,6 @@ UPDATE supplier_quality
 SET status = $2, quality_rating = $3, risk_level = $4, approved_date = $5,
     expiry_date = $6, last_audit_date = $7, next_audit_date = $8, notes = $9, updated_at = NOW()
 WHERE id = $1 AND company_id = $10;
-
--- =============================================================================
--- SUPPLIER AUDITS
--- =============================================================================
-
--- name: InsertSupplierAudit :one
-INSERT INTO supplier_audits (company_id, supplier_id, audit_number, audit_type, status,
-                             standard, planned_date, actual_date, score, lead_auditor_id, report_number, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id;
-
--- name: GetSupplierAudit :one
-SELECT id, company_id, supplier_id, audit_number, audit_type, status, standard,
-       planned_date, actual_date, score, lead_auditor_id, report_number, created_by, created_at, updated_at
-FROM supplier_audits
-WHERE id = $1 AND company_id = $2;
-
--- name: ListSupplierAudits :many
-SELECT id, company_id, supplier_id, audit_number, audit_type, status, standard,
-       planned_date, actual_date, score, lead_auditor_id, report_number, created_by, created_at, updated_at
-FROM supplier_audits
-WHERE company_id = $1
-  AND ($2::int8 IS NULL OR supplier_id = $2)
-ORDER BY planned_date DESC NULLS LAST
-LIMIT $3 OFFSET $4;
-
--- =============================================================================
--- QUALITY OBJECTIVES
--- =============================================================================
-
--- name: InsertQualityObjective :one
-INSERT INTO quality_objectives (company_id, name, description, metric_type, target_value,
-                                unit, frequency, owner_id, status, start_date, end_date)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING id;
-
--- name: GetQualityObjective :one
-SELECT id, company_id, name, description, metric_type, target_value, current_value,
-       unit, frequency, owner_id, status, start_date, end_date, created_at, updated_at
-FROM quality_objectives
-WHERE id = $1 AND company_id = $2;
-
--- name: ListQualityObjectives :many
-SELECT id, company_id, name, description, metric_type, target_value, current_value,
-       unit, frequency, owner_id, status, start_date, end_date, created_at, updated_at
-FROM quality_objectives
-WHERE company_id = $1
-  AND ($2::text IS NULL OR status = $2)
-ORDER BY name;
-
--- name: UpdateQualityObjective :execrows
-UPDATE quality_objectives
-SET name = $2, description = $3, target_value = $4, current_value = $5, owner_id = $6,
-    status = $7, end_date = $8, updated_at = NOW()
-WHERE id = $1 AND company_id = $9;
-
--- =============================================================================
--- QUALITY OBJECTIVE MEASUREMENTS
--- =============================================================================
-
--- name: InsertQualityObjectiveMeasurement :one
-INSERT INTO quality_objective_measurements (objective_id, value, measurement_date, notes, recorded_by)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id;
-
--- name: GetQualityObjectiveMeasurement :one
-SELECT m.id, m.objective_id, m.value, m.measurement_date, m.notes, m.recorded_by, m.created_at
-FROM quality_objective_measurements m
-JOIN quality_objectives o ON o.id = m.objective_id
-WHERE m.id = $1 AND o.company_id = $2;
-
--- name: ListQualityObjectiveMeasurements :many
-SELECT m.id, m.objective_id, m.value, m.measurement_date, m.notes, m.recorded_by, m.created_at
-FROM quality_objective_measurements m
-JOIN quality_objectives o ON o.id = m.objective_id
-WHERE m.objective_id = $1 AND o.company_id = $3
-ORDER BY m.measurement_date DESC
-LIMIT $2;
 
 -- =============================================================================
 -- QMS INSPECTIONS

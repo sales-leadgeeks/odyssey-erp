@@ -1,87 +1,28 @@
-{{ define "pages/qms/audit_new.html" }}
-{{ template "layouts/base.html" . }}
-{{ end }}
-
-{{ define "title" }}Audit New{{ end }}
-
+{{ define "pages/qms/audit_new.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
 {{ define "content" }}
-
-
-<div class="container-fluid mt-4 mb-5">
-  <div class="qms-header-audit d-flex justify-content-between align-items-center mb-4">
-    <div>
-      <h1 class="h3 mb-1 fw-bold text-dark">
-        <i class="bi bi-shield-check text-success me-2"></i> Plan Quality Audit
-      </h1>
-      <p class="text-muted mb-0 small">Schedule a new internal or external audit against quality standards.</p>
-    </div>
-  </div>
-
-  <div class="row g-4">
-    <div class="col-lg-8">
-      <div class="qms-card p-4">
-        <form action="/qms/audits" method="POST">
-          <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
-          
-          <div class="mb-4">
-            <label class="form-label">Audit Title <span class="text-danger">*</span></label>
-            <input type="text" name="title" class="form-input" required placeholder="e.g. Q3 Internal ISO 9001 Audit">
-          </div>
-          
-          <div class="mb-4">
-            <label class="form-label">Scope / Description</label>
-            <textarea name="description" class="form-textarea" rows="3" placeholder="Define the scope, departments involved, and objectives..."></textarea>
-          </div>
-          
-          <div class="row mb-4 g-3">
-            <div class="col-md-6">
-              <label class="form-label">Audit Type</label>
-              <select name="audit_type" class="form-select">
-                {{ range .Data.AuditTypes }}<option value="{{ . }}">{{ . }}</option>{{ end }}
-              </select>
+{{ $d := .Data }}{{ $form := $d.Form }}{{ $type := index $form "audit_type" }}{{ $standard := index $form "standard" }}{{ $supplier := index $form "supplier_id" }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title">{{ .Title }}</h1><p class="page-subtitle">Yang membuatnya memimpin audit ini. / Whoever makes it leads the audit.</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/qms/audits">Kembali / Back</a></div>
+    </header>
+    <div class="page-content">
+        {{ with $d.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <form method="post" action="/qms/audits" class="card p-4">
+            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+            <div class="form-grid">
+                <label class="form-group"><span class="form-label">Judul / Title</span><input class="form-input" name="title" required maxlength="500" value="{{ index $form "title" }}"></label>
+                <label class="form-group"><span class="form-label">Jenis / Type</span><select class="form-select" name="audit_type" required>{{ range $d.Types }}<option value="{{ . }}" data-bilingual{{ if eq . $type }} selected{{ end }}>{{ template "partials/qms/audit_type.html" . }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Pemasok, untuk audit pemasok / Supplier, for an audit of a supplier</span><select class="form-select" name="supplier_id"><option value="">—</option>{{ range $d.Suppliers }}<option value="{{ .ID }}"{{ if eq (printf "%d" .ID) $supplier }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Standar / Standard</span><select class="form-select" name="standard">{{ range $d.Standards }}<option value="{{ . }}"{{ if eq . $standard }} selected{{ end }}{{ if eq . "CUSTOM" }} data-bilingual{{ end }}>{{ if eq . "CUSTOM" }}Lainnya / Other{{ else }}{{ . }}{{ end }}</option>{{ end }}</select></label>
+                <label class="form-group"><span class="form-label">Rencana mulai / Planned start</span><input class="form-input" type="date" name="planned_start" value="{{ index $form "planned_start" }}"></label>
+                <label class="form-group"><span class="form-label">Rencana selesai / Planned end</span><input class="form-input" type="date" name="planned_end" value="{{ index $form "planned_end" }}"></label>
             </div>
-            <div class="col-md-6">
-              <label class="form-label">Standard Reference</label>
-              <select name="standard" class="form-select">
-                {{ range .Data.Standards }}<option value="{{ . }}">{{ . }}</option>{{ end }}
-              </select>
-            </div>
-          </div>
-
-          <div class="row mb-5 g-3">
-            <div class="col-md-6">
-              <label class="form-label">Planned Start Date</label>
-              <input type="date" name="planned_start" class="form-input">
-            </div>
-            <div class="col-md-6">
-              <label class="form-label">Planned End Date</label>
-              <input type="date" name="planned_end" class="form-input">
-            </div>
-          </div>
-
-          <div class="d-flex justify-content-end gap-3 pt-4 border-top">
-            <a href="/qms/audits" class="qms-btn-secondary text-decoration-none">Cancel</a>
-            <button type="submit" class="btn qms-btn-audit">Plan Audit</button>
-          </div>
+            <label class="form-group"><span class="form-label">Lingkup / Scope</span><input class="form-input" name="scope" maxlength="1000" value="{{ index $form "scope" }}"></label>
+            <label class="form-group"><span class="form-label">Keterangan / Description</span><textarea class="form-textarea" name="description" rows="3" maxlength="5000">{{ index $form "description" }}</textarea></label>
+            <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
         </form>
-      </div>
     </div>
-    
-    <div class="col-lg-4">
-      <div class="qms-card p-4">
-        <div class="d-flex align-items-center mb-3">
-          <i class="bi bi-info-circle-fill fs-4 me-2"></i>
-          <h6 class="fw-bold mb-0">Audit Planning</h6>
-        </div>
-        <p class="small text-muted mb-3">
-          Thorough planning is essential for a successful audit. Ensure you clearly define the scope and select the correct standard.
-        </p>
-        <ul class="small text-muted mb-0">
-          <li class="mb-2"><strong>Standard:</strong> Select the relevant standard (e.g., ISO9001, ISO13485) that applies to this audit.</li>
-          <li class="mb-2"><strong>Type:</strong> Specify if this is an INTERNAL audit or an EXTERNAL (supplier or certification) audit.</li>
-        </ul>
-      </div>
-    </div>
-  </div>
 </div>
 {{ end }}

@@ -489,6 +489,7 @@ func (r *Repository) InsertAudit(ctx context.Context, req CreateAuditRequest, ye
 				PlannedStart:  optDate(req.PlannedStart),
 				PlannedEnd:    optDate(req.PlannedEnd),
 				CreatedBy:     req.ActorID,
+				SupplierID:    pgtype.Int8{Int64: req.SupplierID, Valid: req.SupplierID != 0},
 			})
 		})
 	if err != nil {
@@ -512,20 +513,21 @@ func (r *Repository) GetAudit(ctx context.Context, id, companyID int64) (Audit, 
 	return toAudit(row), nil
 }
 
-func (r *Repository) ListAudits(ctx context.Context, companyID int64, status *Status, auditType string, limit, offset int) ([]Audit, error) {
+func (r *Repository) ListAudits(ctx context.Context, companyID int64, status *Status, auditType string, supplierID int64, limit, offset int) ([]Audit, error) {
 	rows, err := r.queries.ListAudits(ctx, sqlc.ListAuditsParams{
-		CompanyID: companyID,
-		Status:    optText(stringStatus(status)),
-		AuditType: optText(auditType),
-		RowLimit:  listLimit(limit),
-		RowOffset: int32(offset),
+		CompanyID:  companyID,
+		Status:     optText(stringStatus(status)),
+		AuditType:  optText(auditType),
+		SupplierID: pgtype.Int8{Int64: supplierID, Valid: supplierID != 0},
+		RowLimit:   listLimit(limit),
+		RowOffset:  int32(offset),
 	})
 	if err != nil {
 		return nil, err
 	}
 	items := make([]Audit, len(rows))
 	for i, row := range rows {
-		items[i] = toAudit(row)
+		items[i] = toAudit(sqlc.GetAuditRow(row))
 	}
 	return items, nil
 }
@@ -637,43 +639,6 @@ func (r *Repository) ListSupplierQuality(ctx context.Context, companyID int64, s
 	return items, nil
 }
 
-func (r *Repository) InsertSupplierAudit(ctx context.Context, req CreateSupplierAuditRequest) (SupplierAudit, error) {
-	id, err := r.queries.InsertSupplierAudit(ctx, sqlc.InsertSupplierAuditParams{
-		CompanyID:     req.CompanyID,
-		SupplierID:    req.SupplierID,
-		AuditNumber:   pgtype.Text{Valid: false},
-		AuditType:     req.AuditType,
-		Status:        string(AuditStatusPlanned),
-		Standard:      pgtype.Text{String: req.Standard, Valid: req.Standard != ""},
-		PlannedDate:   optDate(req.PlannedDate),
-		ActualDate:    pgtype.Date{Valid: false},
-		Score:         0,
-		LeadAuditorID: req.LeadAuditorID,
-		ReportNumber:  pgtype.Text{Valid: false},
-		CreatedBy:     req.ActorID,
-	})
-	if err != nil {
-		return SupplierAudit{}, err
-	}
-	row, err := r.queries.GetSupplierAudit(ctx, sqlc.GetSupplierAuditParams{ID: id, CompanyID: req.CompanyID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return SupplierAudit{}, ErrSupplierAuditNotFound
-		}
-		return SupplierAudit{}, err
-	}
-	return SupplierAudit{
-		ID:            row.ID,
-		CompanyID:     row.CompanyID,
-		SupplierID:    row.SupplierID,
-		AuditType:     row.AuditType,
-		Status:        Status(row.Status),
-		Standard:      row.Standard.String,
-		LeadAuditorID: row.LeadAuditorID,
-		CreatedAt:     row.CreatedAt.Time,
-	}, nil
-}
-
 // SupplierVisibleToCompany reports whether the supplier exists and is either
 // shared (no company) or owned by companyID.
 func (r *Repository) SupplierVisibleToCompany(ctx context.Context, supplierID, companyID int64) (bool, error) {
@@ -721,101 +686,6 @@ func (r *Repository) ProductVisibleToCompany(ctx context.Context, productID, com
 		ID:        productID,
 		CompanyID: pgtype.Int8{Int64: companyID, Valid: true},
 	})
-}
-
-// =============================================================================
-// Quality Objectives
-// =============================================================================
-
-func (r *Repository) InsertQualityObjective(ctx context.Context, req CreateQualityObjectiveRequest) (QualityObjective, error) {
-	id, err := r.queries.InsertQualityObjective(ctx, sqlc.InsertQualityObjectiveParams{
-		CompanyID:   req.CompanyID,
-		Name:        req.Name,
-		Description: pgtype.Text{String: req.Description, Valid: req.Description != ""},
-		MetricType:  req.MetricType,
-		TargetValue: req.TargetValue,
-		Unit:        pgtype.Text{String: req.Unit, Valid: req.Unit != ""},
-		Frequency:   req.Frequency,
-		OwnerID:     req.OwnerID,
-		Status:      "ACTIVE",
-		StartDate:   pgtype.Date{Time: req.StartDate, Valid: true},
-		EndDate:     optDate(req.EndDate),
-	})
-	if err != nil {
-		return QualityObjective{}, err
-	}
-	return r.GetQualityObjective(ctx, id, req.CompanyID)
-}
-
-// GetQualityObjective loads a quality objective of companyID;
-// ErrQualityObjectiveNotFound otherwise.
-func (r *Repository) GetQualityObjective(ctx context.Context, id, companyID int64) (QualityObjective, error) {
-	if companyID <= 0 {
-		return QualityObjective{}, ErrQualityObjectiveNotFound
-	}
-	row, err := r.queries.GetQualityObjective(ctx, sqlc.GetQualityObjectiveParams{ID: id, CompanyID: companyID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return QualityObjective{}, ErrQualityObjectiveNotFound
-		}
-		return QualityObjective{}, err
-	}
-	return toQualityObjective(row), nil
-}
-
-func (r *Repository) InsertMeasurement(ctx context.Context, req RecordMeasurementRequest) (QualityObjectiveMeasurement, error) {
-	id, err := r.queries.InsertQualityObjectiveMeasurement(ctx, sqlc.InsertQualityObjectiveMeasurementParams{
-		ObjectiveID:     req.ObjectiveID,
-		Value:           req.Value,
-		MeasurementDate: pgtype.Date{Time: req.MeasurementDate, Valid: true},
-		Notes:           pgtype.Text{String: req.Notes, Valid: req.Notes != ""},
-		RecordedBy:      req.RecordedBy,
-	})
-	if err != nil {
-		return QualityObjectiveMeasurement{}, err
-	}
-	row, err := r.queries.GetQualityObjectiveMeasurement(ctx, sqlc.GetQualityObjectiveMeasurementParams{ID: id, CompanyID: req.CompanyID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return QualityObjectiveMeasurement{}, ErrMeasurementNotFound
-		}
-		return QualityObjectiveMeasurement{}, err
-	}
-	return QualityObjectiveMeasurement{
-		ID:              row.ID,
-		ObjectiveID:     row.ObjectiveID,
-		Value:           row.Value,
-		MeasurementDate: row.MeasurementDate.Time,
-		Notes:           row.Notes.String,
-		RecordedBy:      row.RecordedBy,
-		CreatedAt:       row.CreatedAt.Time,
-	}, nil
-}
-
-// GetMeasurements lists measurements of an objective of companyID (none for
-// an objective of another company).
-func (r *Repository) GetMeasurements(ctx context.Context, objectiveID, companyID int64, limit int) ([]QualityObjectiveMeasurement, error) {
-	rows, err := r.queries.ListQualityObjectiveMeasurements(ctx, sqlc.ListQualityObjectiveMeasurementsParams{
-		ObjectiveID: objectiveID,
-		Limit:       int32(limit),
-		CompanyID:   companyID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	items := make([]QualityObjectiveMeasurement, len(rows))
-	for i, row := range rows {
-		items[i] = QualityObjectiveMeasurement{
-			ID:              row.ID,
-			ObjectiveID:     row.ObjectiveID,
-			Value:           row.Value,
-			MeasurementDate: row.MeasurementDate.Time,
-			Notes:           row.Notes.String,
-			RecordedBy:      row.RecordedBy,
-			CreatedAt:       row.CreatedAt.Time,
-		}
-	}
-	return items, nil
 }
 
 // =============================================================================
@@ -873,7 +743,7 @@ func toCAPA(row sqlc.Capa) CorrectiveAction {
 	}
 }
 
-func toAudit(row sqlc.Audit) Audit {
+func toAudit(row sqlc.GetAuditRow) Audit {
 	return Audit{
 		ID:            row.ID,
 		CompanyID:     row.CompanyID,
@@ -885,9 +755,18 @@ func toAudit(row sqlc.Audit) Audit {
 		Standard:      row.Standard.String,
 		Scope:         row.Scope.String,
 		LeadAuditorID: row.LeadAuditorID,
+		PlannedStart:  dateOf(row.PlannedStart),
+		PlannedEnd:    dateOf(row.PlannedEnd),
+		ActualStart:   dateOf(row.ActualStart),
+		ActualEnd:     dateOf(row.ActualEnd),
+		ReportNumber:  row.ReportNumber.String,
+		ReportDate:    dateOf(row.ReportDate),
 		CreatedBy:     row.CreatedBy,
 		CreatedAt:     row.CreatedAt.Time,
 		UpdatedAt:     row.UpdatedAt.Time,
+		SupplierID:    row.SupplierID,
+		Supplier:      row.Supplier,
+		Score:         row.Score,
 	}
 }
 
@@ -920,24 +799,6 @@ func toSupplierQuality(row sqlc.SupplierQuality) SupplierQuality {
 		CreatedBy:     row.CreatedBy,
 		CreatedAt:     row.CreatedAt.Time,
 		UpdatedAt:     row.UpdatedAt.Time,
-	}
-}
-
-func toQualityObjective(row sqlc.QualityObjective) QualityObjective {
-	return QualityObjective{
-		ID:           row.ID,
-		CompanyID:    row.CompanyID,
-		Name:         row.Name,
-		Description:  row.Description.String,
-		MetricType:   row.MetricType,
-		TargetValue:  row.TargetValue,
-		CurrentValue: row.CurrentValue,
-		Unit:         row.Unit.String,
-		Frequency:    row.Frequency,
-		OwnerID:      row.OwnerID,
-		Status:       row.Status,
-		CreatedAt:    row.CreatedAt.Time,
-		UpdatedAt:    row.UpdatedAt.Time,
 	}
 }
 
@@ -996,6 +857,13 @@ func optDate(v *time.Time) pgtype.Date {
 		return pgtype.Date{}
 	}
 	return pgtype.Date{Time: *v, Valid: true}
+}
+
+func dateOf(d pgtype.Date) *time.Time {
+	if !d.Valid {
+		return nil
+	}
+	return &d.Time
 }
 
 // defaultListLimit is the page size of a list call that passes no limit.

@@ -405,6 +405,8 @@ WHERE NOT EXISTS (SELECT 1 FROM suppliers s WHERE s.id = x.supplier_id);
 
 ### supplier_audits.supplier_id
 
+Until migration 000258, which moves these audits to `audits`.
+
 ```sql
 SELECT x.id, x.company_id, x.supplier_id FROM supplier_audits x
 WHERE NOT EXISTS (SELECT 1 FROM suppliers s WHERE s.id = x.supplier_id);

@@ -19,7 +19,9 @@ import (
 )
 
 func init() {
-	shared.RegisterUserSafeMessage(ErrSupplierNotFound, "Supplier not found.")
+	shared.RegisterUserSafeMessage(ErrSupplierNotFound, "Pemasok tidak ditemukan / Supplier not found")
+	shared.RegisterUserSafeMessage(ErrQualityObjectiveNotFound, "Sasaran tidak ditemukan / Objective not found")
+	shared.RegisterUserSafeMessage(ErrNotObjectiveOwner, "Hanya penanggung jawab sasaran ini, dan yang mengelola sasaran, yang mencatat / Only whoever is responsible for this objective, and whoever manages objectives, records for it")
 	shared.RegisterUserSafeMessage(ErrProductNotFound, "Product not found.")
 	shared.RegisterUserSafeMessage(ErrInvalidTransition, "This status change is not allowed from the current status.")
 	shared.RegisterUserSafeMessage(ErrStatusChanged, "The record was changed by someone else. Reload and try again.")
@@ -54,7 +56,6 @@ const (
 	AuditEntityAudit            = "qms_audit"
 	AuditEntityAuditFinding     = "qms_audit_finding"
 	AuditEntitySupplierQuality  = "qms_supplier_quality"
-	AuditEntitySupplierAudit    = "qms_supplier_audit"
 	AuditEntityQualityObjective = "qms_quality_objective"
 	AuditEntityInspection       = "qms_inspection"
 	AuditEntityInspectionPlan   = "qms_inspection_plan"
@@ -441,6 +442,11 @@ func (s *Service) CreateAudit(ctx context.Context, req CreateAuditRequest) (Audi
 		return Audit{}, err
 	}
 
+	if req.SupplierID != 0 {
+		if err := s.supplierVisible(ctx, req.SupplierID, req.CompanyID); err != nil {
+			return Audit{}, err
+		}
+	}
 	audit, err := s.repo.InsertAudit(ctx, req, s.now().Year())
 	if err != nil {
 		return Audit{}, err
@@ -454,9 +460,9 @@ func (s *Service) GetAudit(ctx context.Context, id, companyID int64) (Audit, err
 	return s.repo.GetAudit(ctx, id, companyID)
 }
 
-// ListAudits returns audits filtered by criteria.
-func (s *Service) ListAudits(ctx context.Context, companyID int64, status *Status, auditType string, limit, offset int) ([]Audit, error) {
-	return s.repo.ListAudits(ctx, companyID, status, auditType, limit, offset)
+// ListAudits returns audits, narrowed by what is not empty.
+func (s *Service) ListAudits(ctx context.Context, companyID int64, status *Status, auditType string, supplierID int64, limit, offset int) ([]Audit, error) {
+	return s.repo.ListAudits(ctx, companyID, status, auditType, supplierID, limit, offset)
 }
 
 // ============================================================================
@@ -527,61 +533,6 @@ func (s *Service) GetSupplierQuality(ctx context.Context, id, companyID int64) (
 // ListSupplierQuality returns supplier quality records.
 func (s *Service) ListSupplierQuality(ctx context.Context, companyID int64, status *Status, limit, offset int) ([]SupplierQuality, error) {
 	return s.repo.ListSupplierQuality(ctx, companyID, status, limit, offset)
-}
-
-// CreateSupplierAudit creates a supplier audit for a supplier visible to
-// req.CompanyID.
-// No HTTP route yet; see Batch C plan.
-func (s *Service) CreateSupplierAudit(ctx context.Context, req CreateSupplierAuditRequest) (SupplierAudit, error) {
-	if err := req.Validate(); err != nil {
-		return SupplierAudit{}, err
-	}
-	if err := s.supplierVisible(ctx, req.SupplierID, req.CompanyID); err != nil {
-		return SupplierAudit{}, err
-	}
-	sa, err := s.repo.InsertSupplierAudit(ctx, req)
-	if err != nil {
-		return SupplierAudit{}, err
-	}
-	s.record(ctx, req.ActorID, AuditEntitySupplierAudit, "create", sa.ID, map[string]any{"supplier_id": req.SupplierID, "company_id": req.CompanyID})
-	return sa, nil
-}
-
-// CreateQualityObjective creates a quality objective.
-// No HTTP route yet; see Batch C plan.
-func (s *Service) CreateQualityObjective(ctx context.Context, req CreateQualityObjectiveRequest) (QualityObjective, error) {
-	if err := req.Validate(); err != nil {
-		return QualityObjective{}, err
-	}
-	obj, err := s.repo.InsertQualityObjective(ctx, req)
-	if err != nil {
-		return QualityObjective{}, err
-	}
-	s.record(ctx, req.ActorID, AuditEntityQualityObjective, "create", obj.ID, map[string]any{"company_id": req.CompanyID})
-	return obj, nil
-}
-
-// RecordMeasurement records a measurement for a quality objective of
-// req.CompanyID.
-// No HTTP route yet; see Batch C plan.
-func (s *Service) RecordMeasurement(ctx context.Context, req RecordMeasurementRequest) (QualityObjectiveMeasurement, error) {
-	if err := req.Validate(); err != nil {
-		return QualityObjectiveMeasurement{}, err
-	}
-	if _, err := s.repo.GetQualityObjective(ctx, req.ObjectiveID, req.CompanyID); err != nil {
-		return QualityObjectiveMeasurement{}, err
-	}
-	m, err := s.repo.InsertMeasurement(ctx, req)
-	if err != nil {
-		return QualityObjectiveMeasurement{}, err
-	}
-	s.record(ctx, req.ActorID, AuditEntityQualityObjective, "measure", req.ObjectiveID, map[string]any{"measurement_id": m.ID, "value": req.Value})
-	return m, nil
-}
-
-// GetMeasurements returns measurements for an objective of companyID.
-func (s *Service) GetMeasurements(ctx context.Context, objectiveID, companyID int64, limit int) ([]QualityObjectiveMeasurement, error) {
-	return s.repo.GetMeasurements(ctx, objectiveID, companyID, limit)
 }
 
 // UpdateNCRRequest defines the payload for updating an NCR.
@@ -690,91 +641,6 @@ func (r CreateSupplierQualityRequest) Validate() error {
 	}
 	if math.IsNaN(r.QualityRating) || r.QualityRating < 0 || r.QualityRating > 100 {
 		return invalidf("Quality rating must be a number between 0 and 100.")
-	}
-	return nil
-}
-
-// CreateSupplierAuditRequest defines the payload for creating a supplier audit.
-type CreateSupplierAuditRequest struct {
-	CompanyID     int64
-	SupplierID    int64
-	AuditType     string
-	Standard      string
-	PlannedDate   *time.Time
-	LeadAuditorID int64
-	ActorID       int64
-}
-
-func (r CreateSupplierAuditRequest) Validate() error {
-	if r.CompanyID <= 0 {
-		return errors.New("qms: company id required")
-	}
-	if r.SupplierID <= 0 {
-		return errors.New("qms: supplier id required")
-	}
-	if r.LeadAuditorID <= 0 {
-		return errors.New("qms: lead auditor id required")
-	}
-	if r.ActorID <= 0 {
-		return errors.New("qms: actor id required")
-	}
-	return nil
-}
-
-// CreateQualityObjectiveRequest defines the payload for creating a quality objective.
-type CreateQualityObjectiveRequest struct {
-	CompanyID   int64
-	Name        string
-	Description string
-	MetricType  string
-	TargetValue float64
-	Unit        string
-	Frequency   string
-	OwnerID     int64
-	StartDate   time.Time
-	EndDate     *time.Time
-	ActorID     int64
-}
-
-func (r CreateQualityObjectiveRequest) Validate() error {
-	if r.CompanyID <= 0 {
-		return errors.New("qms: company id required")
-	}
-	if strings.TrimSpace(r.Name) == "" {
-		return errors.New("qms: name required")
-	}
-	if strings.TrimSpace(r.MetricType) == "" {
-		return errors.New("qms: metric type required")
-	}
-	if r.OwnerID <= 0 {
-		return errors.New("qms: owner id required")
-	}
-	if r.ActorID <= 0 {
-		return errors.New("qms: actor id required")
-	}
-	return nil
-}
-
-// RecordMeasurementRequest defines the payload for recording a measurement.
-type RecordMeasurementRequest struct {
-	CompanyID       int64
-	ObjectiveID     int64
-	Value           float64
-	MeasurementDate time.Time
-	Notes           string
-	RecordedBy      int64
-	ActorID         int64
-}
-
-func (r RecordMeasurementRequest) Validate() error {
-	if r.ObjectiveID <= 0 {
-		return errors.New("qms: objective id required")
-	}
-	if r.RecordedBy <= 0 {
-		return errors.New("qms: recorded by required")
-	}
-	if r.ActorID <= 0 {
-		return errors.New("qms: actor id required")
 	}
 	return nil
 }

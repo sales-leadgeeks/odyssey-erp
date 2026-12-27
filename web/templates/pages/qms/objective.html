@@ -1,0 +1,51 @@
+{{ define "pages/qms/objective.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $o := $d.Objective }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title" data-verbatim>{{ $o.Name }}</h1><p class="page-subtitle">{{ template "partials/qms/objective_status.html" $o.Status }}</p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/qms/objectives">Semua sasaran / All objectives</a>{{ if $d.Manages }}<a class="btn btn--primary" href="/qms/objectives/{{ $o.ID }}/edit">Ubah / Change</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        {{ with $d.Problem }}<div class="alert alert--danger mb-6" role="alert">{{ . }}</div>{{ end }}
+        <section class="card p-4 mb-6">
+            <dl class="form-grid">
+                <div><dt class="form-label">Target</dt><dd data-verbatim>{{ template "partials/qms/objective_target.html" $o }}</dd></div>
+                <div><dt class="form-label">Terakhir / Latest</dt><dd>{{ template "partials/qms/objective_latest.html" $o }}</dd></div>
+                <div><dt class="form-label">Jenis / Kind</dt><dd>{{ template "partials/qms/objective_kind.html" $o.MetricType }}</dd></div>
+                <div><dt class="form-label">Diukur / Measured</dt><dd>{{ template "partials/qms/objective_frequency.html" $o.Frequency }}</dd></div>
+                <div><dt class="form-label">Penanggung jawab / Responsible</dt><dd data-verbatim>{{ $o.Owner }}</dd></div>
+                <div><dt class="form-label">Berlaku / In force</dt><dd>{{ formatDate $o.StartDate }}{{ if $o.EndDate.Valid }} – {{ formatDate $o.EndDate }}{{ end }}</dd></div>
+                {{ if $o.Description }}<div><dt class="form-label">Keterangan / Description</dt><dd data-verbatim>{{ $o.Description }}</dd></div>{{ end }}
+            </dl>
+        </section>
+        {{ if $d.Records }}
+        <section class="card p-4 mb-6" aria-labelledby="record">
+            <h2 class="card__title" id="record">Catat pengukuran / Record a measurement</h2>
+            <form method="post" action="/qms/objectives/{{ $o.ID }}/measurements" class="mt-4">
+                <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="once" value="{{ .Once }}" autocomplete="off">
+                <div class="form-grid">
+                    <label class="form-group"><span class="form-label">Hasil / Result</span><input class="form-input" name="value" inputmode="decimal" required value="{{ index $d.Typed "value" }}"></label>
+                    <label class="form-group"><span class="form-label">Tanggal / Date</span><input class="form-input" type="date" name="measured_on" required max="{{ $d.Today }}" value="{{ index $d.Typed "measured_on" }}"></label>
+                    <label class="form-group"><span class="form-label">Catatan / Note</span><input class="form-input" name="notes" maxlength="500" value="{{ index $d.Typed "notes" }}"></label>
+                </div>
+                <p class="mt-4 text-muted">Salah tulis? Catat lagi untuk tanggal yang sama; yang terakhir dicatat yang berlaku. / A mistake? Record it again for the same date; the last one recorded counts.</p>
+                <button type="submit" class="btn btn--primary mt-4">Simpan / Save</button>
+            </form>
+        </section>
+        {{ end }}
+        <section class="card card-table" aria-labelledby="measured">
+            <h2 class="card__title" id="measured">Pengukuran / Measurements</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="measured">
+                <thead><tr><th scope="col">Tanggal / Date</th><th scope="col" class="numeric-right">Hasil / Result</th><th scope="col">Target</th><th scope="col">Catatan / Note</th><th scope="col">Oleh / By</th></tr></thead>
+                <tbody>{{ range $d.Measurements }}<tr>
+                    <td>{{ formatDate .MeasurementDate }}</td><td class="numeric-right" data-verbatim>{{ .Value }}</td>
+                    <td>{{ if .Met }}<span class="badge badge--success">Terpenuhi / Met</span>{{ else }}<span class="badge badge--warning">Belum terpenuhi / Not met</span>{{ end }}</td>
+                    <td data-verbatim>{{ .Notes }}</td><td data-verbatim>{{ .RecordedBy }}</td>
+                </tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum diukur / Not measured yet</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

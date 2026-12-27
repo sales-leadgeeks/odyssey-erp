@@ -135,6 +135,12 @@ type Audit struct {
 	CreatedBy     int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+
+	// Of an audit of a supplier. Score is a decimal from 0 to 100, empty
+	// until its report.
+	SupplierID int64
+	Supplier   string
+	Score      string
 }
 
 // AuditFinding represents a finding from an audit.
@@ -176,55 +182,6 @@ type SupplierQuality struct {
 	CreatedBy     int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
-}
-
-// SupplierAudit represents a supplier audit.
-type SupplierAudit struct {
-	ID            int64
-	CompanyID     int64
-	SupplierID    int64
-	AuditNumber   string
-	AuditType     string // INITIAL, SURVEILLANCE, REQUALIFICATION, FOR_CAUSE
-	Status        Status
-	Standard      string
-	PlannedDate   *time.Time
-	ActualDate    *time.Time
-	Score         float64
-	LeadAuditorID int64
-	ReportNumber  string
-	CreatedBy     int64
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-}
-
-// QualityObjective represents a quality objective/KPI.
-type QualityObjective struct {
-	ID           int64
-	CompanyID    int64
-	Name         string
-	Description  string
-	MetricType   string // DPPM, FPY, COQ, OTD, CUSTOMER_COMPLAINTS
-	TargetValue  float64
-	CurrentValue float64
-	Unit         string
-	Frequency    string // DAILY, WEEKLY, MONTHLY, QUARTERLY, ANNUAL
-	OwnerID      int64
-	Status       string // ACTIVE, INACTIVE, ACHIEVED
-	StartDate    time.Time
-	EndDate      *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-}
-
-// QualityObjectiveMeasurement represents a measurement for a quality objective.
-type QualityObjectiveMeasurement struct {
-	ID              int64
-	ObjectiveID     int64
-	Value           float64
-	MeasurementDate time.Time
-	Notes           string
-	RecordedBy      int64
-	CreatedAt       time.Time
 }
 
 // CreateNCRRequest defines the payload for creating an NCR.
@@ -348,6 +305,12 @@ func CAPANCRLinkDecision(ncr NonConformanceReport, loadErr error, explicit bool)
 	return true, nil
 }
 
+// AuditOfSupplier is the type of the audits that are about a supplier.
+const AuditOfSupplier = "SUPPLIER"
+
+// AuditTypes are those that somebody chooses from.
+var AuditTypes = []string{"INTERNAL", AuditOfSupplier, "REGULATORY", "CERTIFICATION", "PROCESS", "PRODUCT"}
+
 // CreateAuditRequest defines the payload for creating an audit.
 type CreateAuditRequest struct {
 	CompanyID     int64
@@ -361,6 +324,7 @@ type CreateAuditRequest struct {
 	AuditeeID     *int64
 	PlannedStart  *time.Time
 	PlannedEnd    *time.Time
+	SupplierID    int64 // whom it is about, 0 for others
 	ActorID       int64
 }
 
@@ -370,7 +334,7 @@ func (r CreateAuditRequest) Validate() error {
 		return errors.New("qms: company id required")
 	}
 	if strings.TrimSpace(r.Title) == "" {
-		return errors.New("qms: title required")
+		return invalidf("Beri audit ini judul / Give this audit a title")
 	}
 	if r.LeadAuditorID <= 0 {
 		return errors.New("qms: lead auditor id required")
@@ -378,8 +342,11 @@ func (r CreateAuditRequest) Validate() error {
 	if r.ActorID <= 0 {
 		return errors.New("qms: actor id required")
 	}
+	if (r.AuditType == AuditOfSupplier) != (r.SupplierID != 0) {
+		return invalidf("Audit pemasok menyebut pemasoknya; yang lain tidak / An audit of a supplier names the supplier; others do not")
+	}
 	if r.PlannedStart != nil && r.PlannedEnd != nil && r.PlannedEnd.Before(*r.PlannedStart) {
-		return invalidf("The planned end date cannot be before the planned start date.")
+		return invalidf("Rencana selesai tidak sebelum rencana mulai / The planned end cannot be before the planned start")
 	}
 	return nil
 }
@@ -421,11 +388,10 @@ var (
 
 	ErrFindingNotFound          = errors.New("qms: audit finding not found")
 	ErrSupplierQualityNotFound  = errors.New("qms: supplier quality record not found")
-	ErrSupplierAuditNotFound    = errors.New("qms: supplier audit not found")
 	ErrSupplierNotFound         = errors.New("qms: supplier not found")
 	ErrProductNotFound          = errors.New("qms: product not found")
 	ErrQualityObjectiveNotFound = errors.New("qms: quality objective not found")
-	ErrMeasurementNotFound      = errors.New("qms: quality objective measurement not found")
+	ErrNotObjectiveOwner        = errors.New("qms: not the owner of the objective")
 	ErrInspectionPlanNotFound   = errors.New("qms: inspection plan not found")
 	ErrHoldNotFound             = errors.New("qms: active quality hold not found")
 	ErrSPCChartNotFound         = errors.New("qms: SPC chart not found")
