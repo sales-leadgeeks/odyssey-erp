@@ -258,8 +258,9 @@ company-isolation scenarios.
 - [x] Define scenario definitions and forecast engine structures.
 - [x] Create `000101_finance_cash_forecast` migration.
 - [x] Wire background jobs in `jobs/cash_forecast.go` for periodic snapshots.
-- [x] Implement database source readers for cleared/reconciled bank balances, open AR,
-  posted AP, and posted payroll. Overdue AR/AP is rolled into the first forecast day.
+- [x] Implement database source readers for the balances of bank accounts, open AR,
+  posted AP, and posted payroll. Overdue AP, and overdue AR as probable money, is rolled
+  into the first forecast day.
 - [x] Resolve the company base currency from `companies.base_currency` and persist the
   dated FX rate/source snapshot used by the run; missing or stale rates fail the run.
 - [x] Roll opening balances and daily inflow/outflow through every day in the 13-week
@@ -273,10 +274,10 @@ company-isolation scenarios.
   date-bounded reads, stable source keys, and probable certainty.
 - [x] Return exact persisted source lines on latest-run reads and fail closed on
   incomplete, stale, or future-dated runs with a freshness warning.
-- Tag each source as committed or probable and calculate base, conservative, and
-  optimistic scenarios without mixing categories invisibly.
-- Use stable source keys to replace an expected item with its actual payment/bank event
-  instead of double counting it.
+- [x] Tag each source as committed or probable and show balances with and without the
+  probable part. People define the scenarios; there are no fixed ones.
+- [x] Leave out what has its actual payment or bank row already, and say with the run what
+  may count twice ([guide](cash-forecast.md#what-counts)).
 - [x] Schedule nightly refresh for enabled company-owned scenarios through the
   profile-gated worker scan. Existing-run reads accept view/manage permission;
   on-demand runs require company-scoped forecast management permission and the
@@ -291,9 +292,9 @@ missing/stale inputs mark the run incomplete instead of returning zero.
 
 - [x] Add fail-closed freshness warnings and exact source-line visibility to the latest-run
   response.
-- Add treasury summary, daily/weekly drill-down, scenario comparison, source-document
-  links, manual override with reason, and minimum-cash alerts.
-- Add CSV/XLSX export and actual-versus-forecast views by week/source.
+- [x] Add treasury summary, daily/weekly drill-down, scenario comparison, source-document
+  links, adjustments with a reason, and minimum-cash alerts ([guide](cash-forecast.md)).
+- [x] Add CSV/XLSX export and actual-versus-forecast views by week/source.
 - Add metrics for freshness, completeness, forecast variance, and failed source readers.
 
 **Exit:** Treasury signs off two parallel forecast cycles against its existing

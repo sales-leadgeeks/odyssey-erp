@@ -25,7 +25,7 @@ CERT_GO_CACHE?=/tmp/odyssey-cert-go-cache
 export APP_ENV?=development
 export PG_DSN?=postgres://odyssey:odyssey@localhost:5434/odyssey?sslmode=disable
 
-.PHONY: dev air lint vet vet-consol test build docs-check tenancy-check integration-test live-check release-check pdf-release-check production-build-check production-release-check finance-sandbox-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote migrate-status test-migrate sqlc-gen seed seed-production seed-phase3 seed-phase4 seed-realistic reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
+.PHONY: dev air lint vet vet-consol test build docs-check tenancy-check vuln-check integration-test live-check release-check pdf-release-check production-build-check production-release-check finance-sandbox-check midtrans-sandbox-certify migrate-guard migrate-up migrate-down migrate-up-remote migrate-down-remote migrate-status test-migrate sqlc-gen seed seed-phase3 seed-phase4 seed-realistic reports-demo pdf-sample export-demo fx-tools analytics-dashboard analytics-dashboard-pdf analytics-dashboard-csv prom-up grafana-load alert-test monitor-demo release-phase6
 
 dev:
 	docker compose up --build
@@ -79,6 +79,10 @@ docs-check:
 	bash scripts/check-docs.sh
 
 # Flags sqlc by-id queries on company-scoped tables that never mention company_id.
+# The Go vulnerability database against what the programs call. Offline: VULN_DB=file:///a/copy
+vuln-check:
+	$(GO_BIN) run golang.org/x/vuln/cmd/govulncheck@v1.11.0 $(if $(VULN_DB),-db $(VULN_DB)) ./cmd/... ./scripts/...
+
 tenancy-check:
 	$(GO_BIN) run ./scripts/tenancycheck
 
@@ -222,5 +226,3 @@ migrate-status:
 test-migrate: migrate-guard
 	$(GO_BIN) test ./migrations
 
-seed-production:
-	APP_ENV=production $(GO_BIN) run ./scripts/seed/main.go

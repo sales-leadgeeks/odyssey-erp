@@ -310,6 +310,20 @@ func seedPhase14InventoryWMS(ctx context.Context, sctx *SeedContext) error {
 			},
 		}
 
+		// The receipt whose freight waits to be posted, under the name that the program gives its movements, and what
+		// production has used of it since.
+		var receiptID, connectors, antennas int64
+		if err := tx.QueryRow(ctx, `SELECT g.id, MAX(l.id) FILTER (WHERE p.sku = 'RM-CON-M12'), MAX(l.id) FILTER (WHERE p.sku = 'RM-ANT-LORA')
+			FROM grns g JOIN grn_lines l ON l.grn_id = g.id JOIN products p ON p.id = l.product_id WHERE g.company_id = $1 AND g.number = 'GRN-202606-0006' GROUP BY g.id`, sctx.CompanyNTPID).Scan(&receiptID, &connectors, &antennas); err != nil {
+			return fmt.Errorf("receipt with freight: %w", err)
+		}
+		arrived := time.Date(2026, 6, 5, 13, 15, 0, 0, time.UTC)
+		inventoryTxs = append(inventoryTxs,
+			txDef{code: fmt.Sprintf("GRN-%d-%d", receiptID, connectors), txType: "IN", whID: whJktRawPtr, refMod: "PROCUREMENT", note: "GRN GRN-202606-0006", postedAt: arrived, lines: []txLineDef{{sku: "RM-CON-M12", qty: 1000, unitCost: 18000, dstWH: whJktRawPtr}}},
+			txDef{code: fmt.Sprintf("GRN-%d-%d", receiptID, antennas), txType: "IN", whID: whJktRawPtr, refMod: "PROCUREMENT", note: "GRN GRN-202606-0006", postedAt: arrived, lines: []txLineDef{{sku: "RM-ANT-LORA", qty: 400, unitCost: 75000, dstWH: whJktRawPtr}}},
+			txDef{code: "ITX-202607-0008", txType: "OUT", whID: whJktRawPtr, refMod: "MRP.WORK_ORDER", note: "Connectors for the assembly of gateways", postedAt: arrived.AddDate(0, 1, 0), lines: []txLineDef{{sku: "RM-CON-M12", qty: 600, unitCost: 18000, srcWH: whJktRawPtr}}},
+		)
+
 		// Track running balances for inventory cards
 		runningCardBal := make(map[string]float64)
 

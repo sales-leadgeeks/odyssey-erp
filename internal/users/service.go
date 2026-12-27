@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 )
 
 // Password bounds. The floor matches cmd/bootstrap-admin; the ceiling is the
@@ -75,6 +76,7 @@ type CreateUserInput struct {
 	CompanyID        int64
 	ActorID          int64
 	ActorPermissions []string
+	Reason           string // why duties that check each other may meet in this person
 }
 
 // RoleInfo is a role and the names of the permissions it grants.
@@ -102,8 +104,9 @@ type CreateUserTx interface {
 	InsertUser(ctx context.Context, rec NewUserRecord) (int64, error)
 	// AssignRole writes the user_roles row read by permission evaluation.
 	AssignRole(ctx context.Context, userID, roleID int64) error
-	// GrantCompanyAccess writes one company-wide role assignment from now.
-	GrantCompanyAccess(ctx context.Context, companyID, userID, roleID int64) error
+	// GrantCompanyAccess writes one company-wide role assignment from now. Duties that check each other need the
+	// reason of the input.
+	GrantCompanyAccess(ctx context.Context, in CreateUserInput, userID, roleID int64) error
 	// RecordAudit writes an audit row in the same transaction.
 	RecordAudit(ctx context.Context, log shared.AuditLog) error
 }
@@ -198,7 +201,7 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (User, err
 		if err := tx.AssignRole(ctx, userID, role.ID); err != nil {
 			return fmt.Errorf("assign role: %w", err)
 		}
-		if err := tx.GrantCompanyAccess(ctx, in.CompanyID, userID, role.ID); err != nil {
+		if err := tx.GrantCompanyAccess(ctx, in, userID, role.ID); err != nil {
 			return fmt.Errorf("grant company access: %w", err)
 		}
 		if err := tx.RecordAudit(ctx, shared.AuditLog{
@@ -264,6 +267,8 @@ func validateCreateUser(in CreateUserInput) (string, string, error) {
 		fields["password"] = fmt.Sprintf("Password must contain at least %d characters.", minPasswordChars)
 	case len(in.Password) > maxPasswordBytes:
 		fields["password"] = fmt.Sprintf("Password must be at most %d bytes.", maxPasswordBytes)
+	case signin.Published(in.Password):
+		fields["password"] = signin.PublishedText
 	}
 
 	if in.RoleID <= 0 {

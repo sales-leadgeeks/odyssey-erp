@@ -1,0 +1,63 @@
+{{ define "pages/procurement/po_trace.html" }}{{ template "layouts/base.html" . }}{{ end }}
+{{ define "title" }}{{ .Title }}{{ end }}
+{{ define "content" }}
+{{ $d := .Data }}{{ $t := .Data.T }}{{ $o := .Data.T.Order }}{{ $base := $o.BaseCurrency }}
+<div class="page-container">
+    <header class="page-header">
+        <div class="page-header__content"><h1 class="page-title"><span data-verbatim>{{ $o.Number }}</span></h1><p class="page-subtitle"><span>Dari pesanan sampai pembayaran / From the order to the payment</span> · <span data-verbatim>{{ $o.Supplier }}</span></p></div>
+        <div class="page-header__actions"><a class="btn btn--secondary" href="/procurement/pos/{{ $o.ID }}">Pesanan / Order</a>{{ if and $d.Can.Manage (not $o.Service) (pathAllowed "GET /logistics/freight/new") }}<a class="btn btn--primary" href="/logistics/freight/new?goods=ORDER+{{ $o.Number }}">Biaya pengiriman baru / New freight charge</a>{{ end }}</div>
+    </header>
+    <div class="page-content">
+        <section class="card p-4 mb-6" aria-labelledby="missing">
+            <h2 class="card__title" id="missing">Yang masih kurang / What is missing</h2>
+            {{ if $t.Missing }}<ul class="mt-4">{{ range $t.Missing }}<li>{{ . }}</li>{{ end }}</ul>{{ else }}<p class="mt-4">Tidak ada. / Nothing.</p>{{ end }}
+        </section>
+        <section class="card p-4 mb-6"><dl class="form-grid">
+            <div><dt class="form-label">Dipesan / Ordered</dt><dd>{{ formatCurrency $o.Currency $o.Net }}</dd></div>
+            <div><dt class="form-label">Diterima / Received</dt><dd>{{ formatCurrency $base $o.Received }}</dd></div>
+            <div><dt class="form-label">Ditagih untuk barang / Billed for the goods</dt><dd>{{ formatCurrency $base $o.Billed }}</dd></div>
+            <div><dt class="form-label">Ditagih dikurangi diterima / Billed less received</dt><dd>{{ formatCurrency $base $o.Difference }}{{ if and $d.Can.Payables (not $o.Service) (pathAllowed "GET /finance/ap/received") }} <a href="/finance/ap/received?q={{ $o.Number }}">Barang belum ditagih / Goods not invoiced</a>{{ end }}</dd></div>
+            <div><dt class="form-label">Biaya pengiriman: ditagih dikurangi dibukukan / Freight: billed less posted</dt><dd>{{ formatCurrency $base $t.FreightDifference }}</dd></div>
+        </dl></section>
+        <section class="card p-4 mb-6" aria-labelledby="receipts">
+            <h2 class="card__title" id="receipts">Penerimaan / Receipts</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="receipts">
+                <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Tanggal / Date</th><th scope="col">Gudang / Warehouse</th><th scope="col" class="numeric-right">Nilai / Value</th><th scope="col" class="numeric-right">Biaya pengiriman / Freight</th><th scope="col">Dikembalikan / Returned</th><th scope="col">Status</th></tr></thead>
+                <tbody>{{ range $t.Receipts }}<tr><td>{{ if pathAllowed "GET /procurement/grns/{id}" }}<a href="/procurement/grns/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}</td><td>{{ formatDate .Day }}</td><td data-verbatim>{{ .Warehouse }}</td><td class="numeric-right">{{ formatDecimal .Value }}</td><td class="numeric-right">{{ formatDecimal .Freight }}</td><td data-verbatim>{{ or .Returned "—" }}</td><td>{{ template "partials/ui/status_badge.html" .Status }}</td></tr>
+                {{ else }}<tr><td colspan="7" class="table-empty">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card p-4 mb-6" aria-labelledby="freight">
+            <h2 class="card__title" id="freight">Biaya pengiriman / Freight</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="freight">
+                <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Ekspedisi / Carrier</th><th scope="col">Untuk / For</th><th scope="col" class="numeric-right">Nilai / Amount</th><th scope="col" class="numeric-right">Dibukukan untuk pesanan ini / Posted for this order</th><th scope="col" class="numeric-right">Ditagih untuk pesanan ini / Billed for this order</th><th scope="col">Status</th></tr></thead>
+                <tbody>{{ range $t.Charges }}<tr><td>{{ if and $d.Can.Freight (pathAllowed "GET /logistics/freight/{id}") }}<a href="/logistics/freight/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}</td><td data-verbatim>{{ or .Carrier .Trip "—" }}</td><td data-verbatim>{{ .Goods }}</td><td class="numeric-right">{{ formatCurrency .Currency .Amount }}</td><td class="numeric-right">{{ if .PostedOn }}{{ formatDecimal (.Part .Base) }}{{ else }}—{{ end }}</td><td class="numeric-right">{{ if .InvoiceID }}{{ formatDecimal (.Part .Billed) }}{{ else }}—{{ end }}</td><td>{{ template "partials/logistics/badge.html" .Stage }}</td></tr>
+                {{ else }}<tr><td colspan="7" class="table-empty">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card p-4 mb-6" aria-labelledby="goods">
+            <h2 class="card__title" id="goods">Harga pokok barang / What the goods cost</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="goods">
+                <thead><tr><th scope="col">Barang / Goods</th><th scope="col" class="numeric-right">Dipesan / Ordered</th><th scope="col" class="numeric-right">Diterima / Received</th><th scope="col" class="numeric-right">Ditagih / Billed</th><th scope="col" class="numeric-right">Nilai / Value</th><th scope="col" class="numeric-right">Biaya pengiriman / Freight</th><th scope="col" class="numeric-right">Ke persediaan / To the stock</th><th scope="col" class="numeric-right">Ke biaya / To costs</th><th scope="col" class="numeric-right">Per satuan / Each</th><th scope="col" class="numeric-right">Dengan biaya pengiriman / With freight</th></tr></thead>
+                <tbody>{{ range $t.Goods }}<tr><td data-verbatim>{{ .Name }}<br><small class="text-muted">{{ .SKU }}</small></td><td class="numeric-right">{{ formatQuantity .Ordered }}</td><td class="numeric-right">{{ if $o.Service }}—{{ else }}{{ formatQuantity .Received }}{{ end }}</td><td class="numeric-right">{{ formatQuantity .Billed }}</td><td class="numeric-right">{{ formatDecimal .Value }}</td><td class="numeric-right">{{ formatDecimal .Freight }}</td><td class="numeric-right">{{ formatDecimal .InStock }}</td><td class="numeric-right">{{ formatDecimal .NotInStock }}</td><td class="numeric-right">{{ with .UnitCost }}{{ formatQuantity . }}{{ else }}—{{ end }}</td><td class="numeric-right"><strong>{{ with .Landed }}{{ formatQuantity . }}{{ else }}—{{ end }}</strong></td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card p-4 mb-6" aria-labelledby="invoices">
+            <h2 class="card__title" id="invoices">Faktur pemasok / Supplier invoices</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="invoices">
+                <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Untuk / For</th><th scope="col">Pemasok / Supplier</th><th scope="col">Tanggal / Date</th><th scope="col" class="numeric-right">Untuk pesanan ini / For this order</th><th scope="col" class="numeric-right">Total</th><th scope="col" class="numeric-right">Belum dibayar / Not paid</th><th scope="col">Status</th></tr></thead>
+                <tbody>{{ range $t.Invoices }}<tr><td>{{ if $d.Can.Payables }}<a href="/finance/ap/invoices/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}{{ if .Document }}<br><small class="text-muted" data-verbatim>{{ .Document }}</small>{{ end }}</td><td>{{ if .Freight }}Biaya pengiriman / Freight{{ else }}Barang / Goods{{ end }}</td><td data-verbatim>{{ .Supplier }}</td><td>{{ formatDate .Day }}</td><td class="numeric-right">{{ formatDecimal .Net }}</td><td class="numeric-right">{{ formatCurrency .Currency .Total }}</td><td class="numeric-right">{{ formatCurrency .Currency .Open }}</td><td>{{ template "partials/ui/status_badge.html" .Status }}</td></tr>
+                {{ else }}<tr><td colspan="8" class="table-empty">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+        <section class="card p-4" aria-labelledby="payments">
+            <h2 class="card__title" id="payments">Pembayaran / Payments</h2>
+            <div class="table-wrap mt-4"><table class="table" aria-labelledby="payments">
+                <thead><tr><th scope="col">Nomor / Number</th><th scope="col">Faktur / Invoice</th><th scope="col">Tanggal / Date</th><th scope="col">Cara / Method</th><th scope="col" class="numeric-right">Nilai / Amount</th></tr></thead>
+                <tbody>{{ range $t.Payments }}<tr><td>{{ if $d.Can.Payables }}<a href="/finance/ap/payments/{{ .ID }}" data-verbatim>{{ .Number }}</a>{{ else }}<span data-verbatim>{{ .Number }}</span>{{ end }}</td><td data-verbatim>{{ .Invoice }}</td><td>{{ formatDate .Day }}</td><td>{{ if eq .Method "WITHHOLDING" }}Pajak bersama faktur / Tax with the invoice{{ else }}<span data-verbatim>{{ .Method }}</span>{{ end }}</td><td class="numeric-right">{{ formatCurrency .Currency .Amount }}</td></tr>
+                {{ else }}<tr><td colspan="5" class="table-empty">Belum ada. / Nothing yet.</td></tr>{{ end }}</tbody>
+            </table></div>
+        </section>
+    </div>
+</div>
+{{ end }}

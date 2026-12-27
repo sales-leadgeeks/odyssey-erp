@@ -1,0 +1,25 @@
+# The database, the documents and the board packs, every night; with the first one of a month one that is kept for a year. docs/guides/backup-and-restore.md says how this is installed.
+[Unit]
+Description=Odyssey ERP: daily backup of the database and the files
+After=network-online.target postgresql.service
+Wants=network-online.target
+OnFailure=odyssey-backup-failed@%n.service
+
+[Service]
+Type=oneshot
+User=odyssey-backup
+Group=odyssey-backup
+EnvironmentFile=/etc/odyssey-backup/backup.env
+ExecStart=/usr/local/bin/odyssey-backup run daily
+TimeoutStartSec=8h
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# Files of the application are readable for its own user only. This lets the backup read them, and write nothing.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

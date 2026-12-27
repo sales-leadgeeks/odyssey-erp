@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 )
 
 func main() {
@@ -19,6 +22,9 @@ func main() {
 		log.Fatalf("connect postgres pool: %v", err)
 	}
 	defer pool.Close()
+	if err := signin.DemonstrationData(ctx, pool, os.Getenv("APP_ENV")); err != nil {
+		log.Fatal(err)
+	}
 
 	sctx := NewSeedContext(ctx, pool)
 

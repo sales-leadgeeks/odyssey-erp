@@ -11,6 +11,8 @@ type Company struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
 	TaxID   string `json:"tax_id"`
+	// Currency is that of the books, chosen when the company is made. Empty is IDR.
+	Currency string `json:"base_currency"`
 	// ARReminderDays is the number of days between overdue reminders for one
 	// customer invoice. Zero sends none.
 	ARReminderDays int `json:"ar_reminder_days"`

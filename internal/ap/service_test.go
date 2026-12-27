@@ -215,6 +215,14 @@ func (r *memoryAPRepo) ListAPInvoices(ctx context.Context, req ListAPInvoicesReq
 
 func (tx *memoryAPTx) HoldOrder(context.Context, int64, int64) error { return nil }
 
+func (tx *memoryAPTx) HoldFreight(context.Context, int64, []int64) ([]FreightCharge, error) {
+	return nil, nil
+}
+
+func (m *memoryAPRepo) FreightFacts(context.Context, int64, int64) (map[int64]OrderFact, error) {
+	return nil, nil
+}
+
 func (tx *memoryAPTx) FactsOfOrder(ctx context.Context, poID int64) (map[int64]OrderFact, error) {
 	return tx.repo.OrderFacts(ctx, poID)
 }

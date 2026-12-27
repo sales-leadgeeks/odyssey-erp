@@ -71,6 +71,7 @@ type Service struct {
 	rates          RateResolver
 	contracts      Contracts
 	inspections    Inspections
+	onReceipt      func(ctx context.Context, companyID, receiptID, userID int64)
 }
 
 // Inspections asks quality about goods that a receipt has brought. Without it nobody does.
@@ -630,7 +631,15 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, companyID, grnID int64) 
 		s.inventory.RecordInboundAudit(ctx, receipt)
 	}
 	s.recordAudit(ctx, "GRN_POST", grnID, map[string]any{"number": grn.Number})
+	if s.onReceipt != nil {
+		s.onReceipt(ctx, grn.CompanyID, grnID, requestUser(ctx))
+	}
 	return nil
+}
+
+// OnReceipt is called with every receipt that has been posted. What follows from it must not make the receipt fail.
+func (s *Service) OnReceipt(do func(ctx context.Context, companyID, receiptID, userID int64)) {
+	s.onReceipt = do
 }
 
 // receiptMovement names the stock movement of a line of a receipt.

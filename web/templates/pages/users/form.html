@@ -73,4 +73,10 @@
                         <p class="help">Only roles whose permissions you already hold are listed.</p>
                         {{ with index $errs "role_id" }}<p id="role_id-error" class="error-text">{{ . }}</p>{{ end }}
                     </div>
+                    <div class="form-group{{ if index $errs "reason" }} is-invalid{{ end }}">
+                        <label for="reason" class="form-label">Alasan / Reason</label>
+                        <input id="reason" name="reason" type="text" class="form-input" maxlength="500" value="{{ with $form }}{{ .Reason }}{{ end }}"{{ if index $errs "reason" }} aria-invalid="true" aria-describedby="reason-error"{{ end }}>
+                        <p class="help">Hanya bila peran ini menggabungkan tugas yang saling mengawasi / Only if this role combines duties that check each other</p>
+                        {{ with index $errs "reason" }}<p id="reason-error" class="error-text">{{ . }}</p>{{ end }}
+                    </div>
 {{ end }}

@@ -165,6 +165,7 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/logistics/fleets/{id}/edit":   {"fleets", of("fleets", "company_id=$1"), "notes"},
 		"/logistics/vehicles/{id}/edit": {"vehicles", of("vehicles", "company_id=$1"), "notes"},
 		"/logistics/drivers/{id}/edit":  {"drivers", of("drivers", "company_id=$1"), "notes"},
+		"/logistics/freight/{id}/edit":  {"freight_charges", `INSERT INTO freight_charges(company_id,number,source,origin_city,destination_city,base_charge,freight_total,currency,carrier_id,created_by) SELECT $1,'EDITED','BILL','','',5,5,'IDR',(SELECT MAX(id) FROM carriers WHERE company_id=$1),(SELECT MAX(id) FROM users WHERE name='editor') RETURNING id`, "notes"},
 		"/logistics/trips/{id}/edit":    {"trips", `INSERT INTO trips(company_id,trip_number,vehicle_id,driver_id,created_by) SELECT $1,'EDITED',(SELECT MAX(id) FROM vehicles WHERE company_id=$1),(SELECT MAX(id) FROM drivers WHERE company_id=$1 AND status='ACTIVE'),(SELECT MAX(id) FROM users WHERE name='editor') RETURNING id`, "notes"},
 		"/hr/performance/reviews/{pid}/goals/{gid}/update": {"hr_performance_goals", `WITH c AS (INSERT INTO hr_performance_cycles(company_id,name,period_start,period_end,self_review_due,manager_review_due,status) VALUES($1,'Edited',CURRENT_DATE,CURRENT_DATE+30,CURRENT_DATE+40,CURRENT_DATE+50,'ACTIVE') RETURNING id),
 			p AS (INSERT INTO hr_performance_participants(company_id,cycle_id,employee_id) SELECT $1,c.id,(SELECT MAX(id) FROM hr_employees WHERE company_id=$1 AND status='ACTIVE') FROM c RETURNING id)
@@ -177,6 +178,9 @@ func TestRealisticEditPagesNoticeOthers(t *testing.T) {
 		"/qms/plans/{id}/edit": {"qms_inspection_plans", `WITH p AS (INSERT INTO qms_inspection_plans(company_id,name,product_id,occasion,version,created_by) SELECT $1,'EDITED',(SELECT MAX(id) FROM products WHERE company_id=$1 AND is_active AND deleted_at IS NULL),'RECEIPT',1,MAX(id) FROM users RETURNING id,created_by),
 			v AS (INSERT INTO qms_inspection_plan_versions(company_id,plan_id,version,sample_kind,written_by) SELECT $1,id,1,'ALL',created_by FROM p)
 			INSERT INTO qms_inspection_plan_steps(company_id,plan_id,version,step_sequence,name) SELECT $1,id,1,1,'x' FROM p RETURNING plan_id`, "name"},
+		"/finance/forecasting/scenarios/{id}": {"forecast_scenarios", `INSERT INTO forecast_scenarios(company_id,name) VALUES($1,'Edited') RETURNING id`, "name"},
+		"/finance/forecasting/adjustments/{id}": {"forecast_adjustments", `WITH s AS (INSERT INTO forecast_scenarios(company_id,name) VALUES($1,'Adjusted') RETURNING id)
+			INSERT INTO forecast_adjustments(company_id,scenario_id,adjustment_type,description,amount,currency,expected_date) SELECT $1,s.id,'MANUAL','Rent',-5,'IDR',CURRENT_DATE FROM s RETURNING id`, "description"},
 		"/access/users/{id}": {"users", `INSERT INTO users(email,password_hash,name,is_active) VALUES('edited-'||$1::bigint||'@example.test','x','Edited',TRUE) RETURNING id`, "name"},
 	}
 	const refused = "This has been changed since you opened the page"

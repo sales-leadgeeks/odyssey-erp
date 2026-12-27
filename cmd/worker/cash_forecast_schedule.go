@@ -70,6 +70,9 @@ func (s *cashForecastScheduleStore) ListForecastScenarios(ctx context.Context, c
 	if companyID <= 0 {
 		return nil, fmt.Errorf("cash forecast schedule: company ID is required")
 	}
+	if err := s.queries.EnsureForecastScenario(ctx, companyID); err != nil {
+		return nil, err
+	}
 	rows, err := s.queries.ListForecastScenarios(ctx, companyID)
 	if err != nil {
 		return nil, err

@@ -140,7 +140,7 @@ func execute(ctx context.Context, run string, shardCount int, logDir string) err
 		return err
 	}
 	defer drop(ctx, admin, template)
-	if err := prepare(ctx, withDatabase(target, template), "migrate-up"); err != nil {
+	if err := prepare(ctx, withDatabase(target, template), bin, "migrate-up"); err != nil {
 		return err
 	}
 	if slices.ContainsFunc(work, func(s *shard) bool { return s.data == "empty" }) {
@@ -149,7 +149,7 @@ func execute(ctx context.Context, run string, shardCount int, logDir string) err
 		}
 		defer drop(ctx, admin, dbPrefix+"empty")
 	}
-	if err := prepare(ctx, withDatabase(target, template), "seed", "seed-phase4"); err != nil {
+	if err := prepare(ctx, withDatabase(target, template), bin, "seed", "seed-phase4"); err != nil {
 		return err
 	}
 	if slices.ContainsFunc(work, func(s *shard) bool { return s.data == "realistic" }) {
@@ -158,7 +158,7 @@ func execute(ctx context.Context, run string, shardCount int, logDir string) err
 			return err
 		}
 		defer drop(ctx, admin, realistic)
-		if err := prepare(ctx, withDatabase(target, realistic), "seed-realistic"); err != nil {
+		if err := prepare(ctx, withDatabase(target, realistic), bin, "seed-realistic"); err != nil {
 			return err
 		}
 	}
@@ -291,10 +291,11 @@ func testEnv(dsn string) []string {
 	return append(os.Environ(), "PG_DSN="+dsn, "STAGING_SEED_PG_DSN="+dsn, "PGTZ=Asia/Jakarta", "ODYSSEY_PG_DSN=", "ODYSSEY_TEST_MODE=1", "GOTENBERG_URL=http://127.0.0.1:0", "ODYSSEY_E2E_URL=")
 }
 
-func prepare(ctx context.Context, dsn string, targets ...string) error {
+// prepare runs targets of the Makefile on a database. files is where the demonstration data writes its own.
+func prepare(ctx context.Context, dsn, files string, targets ...string) error {
 	for _, target := range targets {
 		cmd := exec.CommandContext(ctx, "make", target)
-		cmd.Env = append(os.Environ(), "PG_DSN="+dsn, "APP_ENV=development")
+		cmd.Env = append(os.Environ(), "PG_DSN="+dsn, "APP_ENV=development", "DOCUMENT_STORAGE_DIR="+filepath.Join(files, "documents"), "BOARD_PACK_STORAGE="+filepath.Join(files, "board-packs"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("make %s: %w\n%s", target, err, out)
 		}

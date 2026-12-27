@@ -22,15 +22,37 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   administrator role is granted them by migration `000147`; give other roles the
   ones they need (see the [RBAC reference](reference/rbac.md)). Accountants in
   particular need `finance.gl.view` or `finance.gl.edit` for `/accounting`.
+- The application is built with Go 1.27.5, which `go.mod` names; build servers need that version or a newer one. `make vuln-check`
+  compares what the programs call with the database of known vulnerabilities: 14 were found and are gone.
+- **If the target `seed-production` of the Makefile was ever run, as earlier versions of the deployment guide said**, the installation has the
+  accounts `admin@odyssey.local`, `manager@odyssey.local` and `accountant@odyssey.local` with passwords that everybody can read.
+  Outside of development, tests and staging these passwords open nothing any more. Whoever works with such an account gets a new
+  one from an administrator at `/access/users`, asks for it at the sign-in page, or from the operator with
+  `bootstrap-admin --set-password person@example.com`, which leaves the roles as they are. Switch the accounts off that nobody
+  needs, and look at `/audit` for what they did. The command is gone, and the demonstration data refuses production and every
+  database with companies of its own. A new installation begins with `bootstrap-admin`, which makes the first company as well
+  ([deployment](DEPLOYMENT.md#4-the-first-administrator-and-the-first-company)).
 - Payments to suppliers through Midtrans Payouts (Iris) are served by `full` when
   a company switches them on in its payment rules and connects the provider.
   Outside `APP_ENV=production` keys for real money are refused.
+- The worker of `full` reads the text of uploaded documents, and the library searches it
+  ([guide](guides/documents.md#the-text-of-documents)). The image has the programs for it; on a server
+  of your own install `poppler-utils` and `tesseract-ocr` with `ind` and `eng` for the worker, or set
+  `DOCUMENT_TEXT=false` for the web process and the worker. Copies of the files are made under `TMPDIR`
+  while they are read. Versions from before are read when somebody asks for it. Migration `000264`
+  builds the search index again and locks the texts of documents meanwhile.
 - A Prometheus scraper of the web application needs `METRICS_TOKEN`.
 - Customers are not sent overdue reminders until a company sets an interval on
   its master-data page.
 - Before migrating, run the read-only queries at the top of migrations `000150`
   (accounting periods with two open close runs, which stop it) and `000151`
   (payables whose company cannot be derived, which nobody sees until it is set).
+- Goods receipts have a right of their own, `procurement.receive`. Every role with `procurement.edit` gets it as well; take it
+  from those who order if somebody else receives. Under `v0.10-core` receipts go with `procurement.edit` as before: a role that is
+  made there after this migration needs the new right as well before the company moves to another profile.
+- After upgrading, look at `/access/duties`: it lists people who already hold duties that check each other, without a
+  reason yet. Nothing is taken from them.
+- Set up the backups ([guide](guides/backup-and-restore.md)): nothing makes any until an operator has installed the timers.
 - Set `APP_BASE_URL` for the worker, or report mails carry no link.
 - A load is dispatched and delivered as a whole. Loads that an earlier release left in
   `DISPATCHED` with shipments that never started are found with
@@ -90,6 +112,11 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
 - A payroll run can be recorded as paid, which settles payroll payable, and one that is wrong can be
   reversed before that ([guide](guides/payroll.md#paying-and-correcting)). The cash forecast leaves out
   runs that were paid. Migration `000196`.
+- The [cash forecast](guides/cash-forecast.md) has pages, scenarios, a warning and exports, and reads the
+  books anew. Forecasts of before were wrong where a supplier belongs to all companies, where VAT on
+  purchases was added to that on sales, and where payroll was paid and not on the statement yet. Late
+  receivables are probable and not committed, and do not count after 30 days. Payments that no statement
+  shows yet are taken off the balance; what the program cannot tell, somebody links to its rows. Migration `000245`.
 - CRM: contacts have pages, leads and opportunities can be corrected, a lead can be given up and taken
   up again, and customers, products and owners are chosen by name ([guide](guides/crm.md)). Times are those
   of the business and not of the server, also in other lists with a time. One reminder that cannot be
@@ -189,8 +216,15 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   ([guide](guides/distribution.md#transfer-orders)).
 - Carriers, fleets, vehicles, drivers and trips have pages: what a trip carries, when it left,
   arrived and came back, and what it cost. A carrier has a supplier, and a shipment an order.
-  Trips that were dispatched are on the road since migration `000236`. Nothing of it is posted
-  yet ([guide](guides/logistics.md)).
+  Trips that were dispatched are on the road since migration `000236`
+  ([guide](guides/logistics.md)).
+- Freight becomes part of the cost of goods, or an expense, and is posted. The bill of the carrier
+  is a supplier invoice, and a page of each purchase order traces both. Choose the four accounts for
+  freight in the [account mapping](reference/account-mapping.md#freight), or nothing is posted.
+  Charges that an earlier release called invoiced or paid were never in the ledger; migration
+  `000237` sets them aside. `000238` turns rates of carriers that nothing used into rate cards out of
+  use. `POST /api/freight/charges/{id}/invoice` and `/pay`, which only changed a status, are gone
+  ([guide](guides/freight.md)).
 - Releasing a quality hold through `/mrp/quality-holds/{id}/release` also takes
   `qms.hold.manage`, and signing through `/mrp/compliance/signatures` takes
   `mrp.quality.approve` instead of `mrp.manage`, like the pages for both.
@@ -226,6 +260,13 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   language of the page, and leads to `/notices` with everything that somebody has got. A new password, a linked
   identity and a password for emergencies are always told, whatever choice is stored. What is due comes as one
   email a morning. See [Notifications](guides/notifications.md).
+- Giving somebody a role with which they hold duties that check each other, such as proposing and approving payments,
+  needs a reason; a page lists who does. Access reviews can be opened for everybody, keep what was decided about, and are exported as
+  CSV. Roles can be made from templates and compared. See
+  [People, roles and access reviews](guides/access-administration.md#separation-of-duties).
+- Backups: `odyssey-backup` stores the database every hour, and with the documents and board packs every night, encrypted for a
+  key that is not on the server, and brings one back with a comparison of rows, files and the master key. The scripts for
+  recovery that assumed containers are gone. See [Backup and restore](guides/backup-and-restore.md).
 - A company can require single sign-on, with named accounts that keep a password for emergencies, and a sign-out at the
   provider ends the sessions here. Until now such notices failed. Whoever has forgotten a password gets a link by email. See
   [Sign-in](guides/sign-in.md#with-the-provider-only).

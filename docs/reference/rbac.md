@@ -7,9 +7,7 @@ This document describes the Role-Based Access Control (RBAC) system in Odyssey E
 **Permissions are catalogued module-by-module:**
 
 Who gives roles, changes accounts and reviews access is described in
-[People, roles and access reviews](../guides/access-administration.md). Newer-module role
-templates, complete separation-of-duties coverage, and the target role matrix remain
-planned in the [`Reporting and Administration Depth Execution Plan`](../guides/reporting-administration-depth-plan.md).
+[People, roles and access reviews](../guides/access-administration.md).
 
 | Module | Catalog |
 |--------|---------|
@@ -65,7 +63,8 @@ pick up new ones; it does not change the password unless told to.
 | `/logistics/carriers` | `logistics.carrier.view` | `logistics.carrier.manage` |
 | `/logistics/fleet`, `/logistics/vehicles`, `/logistics/fleets`, `/logistics/drivers` | `logistics.fleet.view` | `logistics.fleet.manage` |
 | `/logistics/trips`, `/logistics/shipments` | `logistics.plan.view`, or `logistics.freight.manage` | `logistics.plan.manage`; that a trip left, arrived or is back `logistics.dispatch.manage`; its costs `logistics.freight.manage` or `logistics.dispatch.manage` |
-| `/logistics/freight`, `/logistics/rate-cards`, `/api/freight` | `logistics.freight.view` | `logistics.freight.manage` |
+| `/logistics/freight`, `/logistics/rate-cards`, `/api/freight` | `logistics.freight.view` | `logistics.freight.manage`; posting a charge and undoing that `finance.gl.edit`; entering the bill `finance.ap.create` |
+| `/procurement/pos/{id}/trace` | `procurement.view` | none |
 | `/distribution` | `distribution.*.view` | one permission per duty; approving a transfer is `distribution.transfers.approve`, writing off what never arrived `distribution.transfers.close` |
 | `/report` | `report.view` | `report.view` |
 | `/jobs`, `/metrics` | `system.operations.view` | none |
@@ -161,7 +160,7 @@ the [v0.9.0 corrections](../releases/v0.9.0.md).
 |------------|-------------|
 | `finance.automation.manage` | Manage company automation settings and feature flags |
 | `finance.bank_feed.manage` | Manage bank-feed connections and synchronization |
-| `finance.forecast.view` / `finance.forecast.manage` | View or manage cash forecasts and adjustments |
+| `finance.forecast.view` / `finance.forecast.manage` | View or manage cash forecasts and adjustments; both show the total of each payroll run, and managing with `finance.gl.view` links payments to rows of bank statements |
 | `finance.payment.propose` | Create or revise payment proposals |
 | `finance.payment.approve` | Approve or reject payment proposals |
 | `finance.payment.export` / `finance.payment.execute` | Export instructions or submit/confirm execution |
@@ -225,6 +224,77 @@ The system includes three pre-configured roles for common organizational structu
 - `delivery.return.view`, `delivery.return.create`, `delivery.return.post`, `delivery.return.void` (via `000040`)
 
 **Typical Users:** Warehouse Workers, Shipping Clerks, Logistics Coordinators
+
+## Separation of duties and role templates
+
+Not under `v0.10-core`. Which duties should not meet in one person, and what roles could look
+like, stands in `internal/access/duties.go` and `templates.go`; how both are used is in
+[People, roles and access reviews](../guides/access-administration.md#separation-of-duties).
+
+<!-- templates: written by TestTemplatesAreDocumented -->
+| Duties that check each other | Rights of one side | of the other |
+| --- | --- | --- |
+| Proposes and approves payments | `finance.payment.propose` | `finance.payment.approve` |
+| Approves and executes payments | `finance.payment.approve` | `finance.payment.execute` |
+| Executes payments and reconciles the bank | `finance.payment.execute`, `finance.ap.payment` | `finance.bank_feed.manage` |
+| Changes suppliers and pays them | `master.edit` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment` |
+| Changes suppliers and enters their invoices | `master.edit` | `finance.ap.create`, `finance.ap.post` |
+| Enters supplier invoices and releases their payment | `finance.ap.create`, `finance.ap.edit`, `finance.ap.post` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment` |
+| Orders goods and records their receipt | `procurement.edit` | `procurement.receive` |
+| Orders goods and posts their invoices | `procurement.edit` | `finance.ap.post` |
+| Records receipts of goods and posts their invoices | `procurement.receive` | `finance.ap.post` |
+| Orders goods and accepts differences of price | `procurement.edit` | `procurement.variance.approve` |
+| Writes and approves supplier contracts | `procurement.contract.create`, `procurement.contract.manage` | `procurement.contract.approve` |
+| Enters offers and awards them | `procurement.rfq.manage` | `procurement.rfq.award` |
+| Writes journals and overrides the lock of a period | `finance.gl.edit` | `finance.override.lock` |
+| Sells and decides about credit limits | `sales.order.create`, `sales.order.edit` | `sales.order.credit`, `sales.customer.edit` |
+| Writes and approves quotations | `sales.quotation.create`, `sales.quotation.edit` | `sales.quotation.approve` |
+| Sells and changes receivables | `sales.order.create`, `sales.order.edit` | `finance.ar.credit_note.post`, `finance.ar.edit` |
+| Records payments of customers and posts credit notes | `finance.ar.edit` | `finance.ar.credit_note.post` |
+| Prepares payroll and pays it | `payroll.process`, `hr.compensation.admin` | `payroll.post` |
+| Administers expense claims and pays them | `hr.expense.admin` | `hr.expense.pay` |
+| Creates and approves transfers of goods | `distribution.transfers.create` | `distribution.transfers.approve`, `distribution.transfers.close` |
+| Runs production and releases goods on hold | `mrp.manage` | `mrp.quality.approve`, `qms.hold.manage` |
+| Carries out and verifies corrective actions | `qms.capa.manage` | `qms.capa.verify` |
+| Does maintenance and approves its cost | `cmms.work_order.execute` | `cmms.cost.approve` |
+| Gives roles and releases money | `permissions.assign` | `finance.payment.approve`, `finance.payment.execute`, `finance.ap.payment`, `payroll.post` |
+
+| Role template | Left out on purpose | Rights |
+| --- | --- | --- |
+| Company administrator | Money, payroll and business records | `org.view`, `org.edit`, `users.view`, `users.edit`, `roles.view`, `roles.edit`, `permissions.view`, `permissions.assign`, `permissions.review`, `master.view`, `approvals.policy.admin`, `approvals.delegate`, `finance.view_audit` |
+| Auditor, read only | Any change, payroll and personal data | `org.view`, `users.view`, `roles.view`, `permissions.view`, `master.view`, `report.view`, `finance.gl.view`, `finance.ar.view`, `finance.ar.credit_note.view`, `finance.ap.view`, `finance.ap.debit_note.view`, `finance.payment.view`, `finance.forecast.view`, `finance.fx.view`, `finance.view_analytics`, `finance.view_audit`, `finance.view_consolidation`, `finance.view_insights`, `tax.view`, `procurement.view`, `procurement.contract.view`, `procurement.rfq.view`, `procurement.supplier_rating.view`, `procurement.return.view`, `procurement.p2p_exception.view`, `procurement.variance.view`, `sales.customer.view`, `sales.quotation.view`, `sales.order.view`, `delivery.order.view`, `delivery.return.view`, `inventory.view`, `documents.view`, `qms.audit.view` |
+| Finance controller | Payments, and overriding the lock of a period | `master.view`, `report.view`, `finance.gl.view`, `finance.gl.edit`, `finance.period.close`, `finance.fx.view`, `finance.fx.override`, `finance.fx.revalue`, `finance.ar.view`, `finance.ar.credit_note.view`, `finance.ar.credit_note.post`, `finance.ar.credit_note.void`, `finance.ap.view`, `finance.ap.debit_note.view`, `finance.payment.view`, `finance.forecast.view`, `finance.automation.manage`, `finance.boardpack`, `finance.view_analytics`, `finance.export_analytics`, `finance.view_audit`, `finance.view_consolidation`, `finance.export_consolidation`, `finance.manage_consolidation`, `finance.post_elimination`, `finance.view_insights`, `finance.export_insights`, `tax.view`, `tax.config.manage`, `tax.period.lock`, `tax.report.export`, `procurement.view`, `procurement.p2p_exception.view`, `approvals.inbox` |
+| Accounts payable clerk | Releasing payments, locking periods | `master.view`, `finance.ap.view`, `finance.ap.create`, `finance.ap.edit`, `finance.ap.post`, `finance.ap.void`, `finance.ap.debit_note.view`, `finance.ap.debit_note.create`, `finance.ap.debit_note.post`, `finance.ap.debit_note.void`, `finance.payment.view`, `finance.payment.propose`, `procurement.view`, `procurement.return.view`, `procurement.p2p_exception.view`, `procurement.p2p_exception.resolve`, `tax.view`, `approvals.inbox` |
+| Accounts receivable clerk | Selling, posting credit notes, and locking periods | `master.view`, `finance.ar.view`, `finance.ar.edit`, `finance.ar.credit_note.view`, `finance.ar.credit_note.create`, `sales.customer.view`, `sales.order.view`, `delivery.order.view`, `delivery.return.view`, `tax.view`, `approvals.inbox` |
+| Treasurer | Proposing and approving payments, reconciling the bank | `finance.payment.view`, `finance.payment.export`, `finance.payment.execute`, `finance.forecast.view`, `finance.forecast.manage`, `finance.fx.view`, `finance.gl.view` |
+| Payment approver | Proposing and executing payments | `finance.payment.view`, `finance.payment.approve`, `finance.ap.view`, `procurement.view`, `finance.forecast.view`, `approvals.inbox` |
+| Tax officer | Ledger and payments | `tax.view`, `tax.document.correct`, `tax.report.export`, `finance.ar.view`, `finance.ap.view`, `finance.gl.view` |
+| Buyer | Receipts, awards, approval of contracts and differences | `master.view`, `inventory.view`, `procurement.view`, `procurement.edit`, `procurement.contract.view`, `procurement.contract.create`, `procurement.contract.submit`, `procurement.rfq.view`, `procurement.rfq.manage`, `procurement.supplier_rating.view`, `procurement.supplier_rating.create`, `procurement.return.view`, `procurement.return.create`, `procurement.variance.view`, `approvals.inbox` |
+| Purchasing approver | Writing orders, contracts and offers | `master.view`, `procurement.view`, `procurement.contract.view`, `procurement.contract.approve`, `procurement.contract.terminate`, `procurement.rfq.view`, `procurement.rfq.award`, `procurement.supplier_rating.view`, `procurement.supplier_rating.publish`, `procurement.variance.view`, `procurement.variance.approve`, `procurement.p2p_exception.view`, `approvals.inbox` |
+| Warehouse operator | Corrections of stock, and ordering; the stock card does show what goods cost | `inventory.view`, `procurement.receive`, `wms.view`, `wms.manage`, `delivery.order.view`, `delivery.order.confirm`, `delivery.order.ship`, `delivery.order.complete`, `delivery.order.print`, `delivery.return.view`, `delivery.return.create`, `distribution.transfers.view`, `distribution.transfers.dispatch`, `distribution.transfers.receive` |
+| Inventory manager | Creating transfers and changing suppliers | `master.view`, `inventory.view`, `inventory.edit`, `wms.view`, `wms.manage`, `procurement.view`, `delivery.order.view`, `delivery.return.view`, `delivery.return.post`, `distribution.transfers.view`, `distribution.transfers.approve`, `distribution.transfers.close`, `report.view`, `approvals.inbox` |
+| Logistics planner | Dispatch, and approving transfers | `master.view`, `inventory.view`, `delivery.order.view`, `logistics.carrier.view`, `logistics.carrier.manage`, `logistics.fleet.view`, `logistics.fleet.manage`, `logistics.freight.view`, `logistics.plan.view`, `logistics.plan.manage`, `distribution.loads.view`, `distribution.loads.create`, `distribution.planning.view`, `distribution.planning.manage`, `distribution.routes.view`, `distribution.routes.create`, `distribution.routes.optimize`, `distribution.transfers.view`, `distribution.transfers.create` |
+| Dispatcher | Rates and freight charges | `delivery.order.view`, `delivery.order.ship`, `delivery.order.complete`, `logistics.carrier.view`, `logistics.fleet.view`, `logistics.plan.view`, `logistics.dispatch.manage`, `distribution.loads.view`, `distribution.loads.dispatch`, `distribution.routes.view`, `distribution.transfers.view`, `distribution.transfers.dispatch` |
+| Freight clerk | Ordering and paying | `logistics.carrier.view`, `logistics.plan.view`, `logistics.freight.view`, `logistics.freight.manage`, `procurement.view`, `finance.ap.view` |
+| Production planner | Releasing goods on hold | `master.view`, `inventory.view`, `procurement.view`, `sales.order.view`, `mrp.view`, `mrp.manage`, `qms.inspection.view`, `qms.hold.view` |
+| Quality inspector | Decisions about non-conformities | `inventory.view`, `mrp.view`, `qms.specification.view`, `qms.inspection.view`, `qms.inspection.execute`, `qms.ncr.view`, `qms.ncr.create`, `qms.hold.view`, `qms.complaint.view`, `qms.capa.view` |
+| Quality manager | Running production, and verifying their own actions | `inventory.view`, `mrp.view`, `mrp.quality.approve`, `qms.specification.view`, `qms.specification.manage`, `qms.inspection.view`, `qms.ncr.view`, `qms.ncr.manage`, `qms.hold.view`, `qms.hold.manage`, `qms.capa.view`, `qms.capa.create`, `qms.capa.manage`, `qms.complaint.view`, `qms.complaint.manage`, `qms.audit.view`, `qms.audit.manage`, `qms.supplier_quality.view`, `qms.supplier_quality.manage`, `documents.view`, `approvals.inbox` |
+| Maintenance planner | Carrying out work orders | `inventory.view`, `cmms.asset.view`, `cmms.asset.manage`, `cmms.plan.view`, `cmms.plan.manage`, `cmms.request.create`, `cmms.request.triage`, `cmms.work_order.view`, `cmms.work_order.release`, `cmms.work_order.close`, `cmms.cost.view`, `cmms.cost.approve`, `approvals.inbox` |
+| Technician | Closing work orders and approving their cost | `inventory.view`, `cmms.asset.view`, `cmms.plan.view`, `cmms.request.create`, `cmms.work_order.view`, `cmms.work_order.execute` |
+| Project manager | Ledger and purchasing | `projects.view`, `projects.manage`, `projects.time`, `sales.customer.view`, `approvals.inbox` |
+| Project member | Budgets and members | `projects.time` |
+| Store manager | Changing stock and the ledger | `master.view`, `inventory.view`, `pos.view`, `pos.sell`, `pos.manage` |
+| Cashier | Terminals, and tills of others | `pos.sell` |
+| HR administrator | Payroll and performance reviews | `hr.employee.view`, `hr.employee.admin`, `hr.employee.sensitive`, `hr.checklist.admin`, `hr.leave.admin`, `hr.leave.request`, `hr.overtime.admin`, `hr.schedule.admin`, `hr.attendance.import`, `hr.profile_change.admin`, `hr.expense.admin`, `hr.reports.view`, `portal.manage`, `approvals.inbox` |
+| Payroll operator | Posting and paying payroll | `hr.employee.view`, `hr.compensation.view`, `payroll.view`, `payroll.process` |
+| Payroll approver | Preparing payroll and changing pay | `payroll.view`, `payroll.post`, `hr.expense.pay`, `finance.gl.view`, `approvals.inbox` |
+| Performance administrator | Payroll | `hr.employee.view`, `hr.performance.view`, `hr.performance.admin` |
+| Employee | Anything about others | `hr.leave.request`, `hr.overtime.request`, `payroll.payslip.own`, `projects.time` |
+| Sales representative | Credit limits (a customer who was a lead has none yet), approval of quotations, and receivables | `inventory.view`, `crm.view`, `crm.create`, `crm.edit`, `crm.convert`, `sales.customer.view`, `sales.quotation.view`, `sales.quotation.create`, `sales.quotation.edit`, `sales.quotation.convert`, `sales.order.view`, `sales.order.create`, `sales.order.edit`, `sales.order.confirm`, `delivery.order.view` |
+| Sales manager | Writing quotations and orders | `inventory.view`, `crm.view`, `crm.team.view`, `crm.manage`, `sales.customer.view`, `sales.customer.create`, `sales.customer.edit`, `sales.customer.delete`, `sales.quotation.view`, `sales.quotation.approve`, `sales.quotation.reject`, `sales.order.view`, `sales.order.cancel`, `sales.order.credit`, `delivery.order.view`, `delivery.return.view`, `finance.ar.view`, `finance.view_analytics`, `report.view`, `approvals.inbox` |
+| Integration administrator | Business records and people | `org.view`, `org.edit`, `api.manage` |
+| Document controller | Approving their own documents | `documents.view`, `documents.upload`, `documents.version`, `documents.review`, `documents.share`, `documents.retention.manage`, `documents.hold.manage`, `documents.admin` |
+<!-- end of templates -->
 
 ## Implementation
 

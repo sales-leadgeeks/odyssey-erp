@@ -114,6 +114,8 @@ var pathRecords = map[string]string{
 	"/finance/ap/received/clearings/{id}":                   ownedBy("grir_clearings"),
 	"/finance/bankfeeds/accounts/{id}":                      ownedThrough("bank_connection_accounts", "connection_id", "bank_connections"),
 	"/finance/bankfeeds/connections/{id}":                   ownedBy("bank_connections"),
+	"/finance/forecasting/adjustments/{id}":                 ownedBy("forecast_adjustments"),
+	"/finance/forecasting/scenarios/{id}":                   ownedBy("forecast_scenarios"),
 	"/finance/ap/payment-reversals/{id}":                    ownedBy("ap_payments"),
 	"/finance/ar/payment-reversals/{id}":                    ownedBy("ar_payments"),
 	"/finance/ar/credit-notes/from-return/{returnID}":       ownedBy("return_delivery_orders"),
@@ -152,6 +154,7 @@ var pathRecords = map[string]string{
 	"/logistics/drivers/{id}":                               ownedBy("drivers"),
 	"/logistics/fleets/{id}":                                ownedBy("fleets"),
 	"/logistics/freight/{id}":                               ownedBy("freight_charges"),
+	"/logistics/rate-cards/{id}":                            ownedBy("rate_cards"),
 	"/logistics/shipments/{id}":                             ownedBy("shipments"),
 	"/logistics/trips/{id}":                                 ownedBy("trips"),
 	"/logistics/trips/{id}/costs/{costID}":                  ownedBy("trip_costs"),
@@ -242,6 +245,7 @@ var pathRecords = map[string]string{
 // each with the reason.
 var otherPaths = map[string]string{
 	"/accounting/journals/{id}":                         "an entry carries its company on its lines and accounts; journals.Service checks them",
+	"/access/templates/{key}":                           "a word: templates are part of the program",
 	"/approvals/{id}":                                   "belongs to its approver, who may decide for several companies from one list; approvals checks the assignment",
 	"/api/notifications/{id}":                           "belongs to its recipient",
 	"/api/v1/keys/{id}":                                 "the API key names the company",
@@ -399,6 +403,10 @@ var recordForms = []recordForm{
 		"gl_account_id":     ownedBy("accounts"),
 		"to_account_id":     ownedBy("bank_accounts"),
 	}},
+	{"/finance/forecasting", []string{"finance/forecasting"}, map[string]string{
+		"from_scenario_id": ownedBy("forecast_scenarios"),
+		"scenario_id":      ownedBy("forecast_scenarios"),
+	}},
 	{"/finance/treasury", []string{"finance/treasury"}, map[string]string{
 		"ap_invoice_id":          ownerOfAPInvoice,
 		"bank_account_id":        ownedBy("treasury_supplier_bank_accounts"),
@@ -449,12 +457,15 @@ var recordForms = []recordForm{
 		"src_warehouse": ownerOfWarehouse,
 		"warehouse_id":  ownerOfWarehouse,
 	}},
-	{"/logistics", []string{"app", "logistics"}, map[string]string{
+	{"/logistics", []string{"app", "logistics", "freight"}, map[string]string{
 		"carrier_id":          ownedBy("carriers"),
+		"charge_id":           ownedBy("freight_charges"),
 		"driver_id":           ownedBy("drivers"),
 		"fleet_id":            ownedBy("fleets"),
 		"origin_warehouse_id": ownerOfWarehouse,
+		"rate_card_id":        ownedBy("rate_cards"),
 		"supplier_id":         ownedBy("suppliers"),
+		"trip_id":             ownedBy("trips"),
 		"vehicle_id":          ownedBy("vehicles"),
 		"warehouse_id":        ownerOfWarehouse,
 	}},

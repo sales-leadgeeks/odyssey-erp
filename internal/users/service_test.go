@@ -104,11 +104,11 @@ func (t *fakeCreateTx) AssignRole(_ context.Context, userID, roleID int64) error
 	return nil
 }
 
-func (t *fakeCreateTx) GrantCompanyAccess(_ context.Context, companyID, userID, roleID int64) error {
+func (t *fakeCreateTx) GrantCompanyAccess(_ context.Context, in CreateUserInput, userID, roleID int64) error {
 	if t.repo.grantErr != nil {
 		return t.repo.grantErr
 	}
-	t.staged.grants = append(t.staged.grants, companyGrant{companyID, userID, roleID})
+	t.staged.grants = append(t.staged.grants, companyGrant{in.CompanyID, userID, roleID})
 	return nil
 }
 
@@ -424,15 +424,26 @@ func TestCreateTxGetRole(t *testing.T) {
 	}
 }
 
+// noDuties are rules about access for a role that makes no conflict.
+type noDuties struct{}
+
+func (noDuties) RightsToCreate(context.Context, pgx.Tx, int64, int64) ([]string, error) {
+	return nil, nil
+}
+
+func (noDuties) NewDuties(_ context.Context, _ pgx.Tx, _, _, _ int64, _ string, do func() error) error {
+	return do()
+}
+
 func TestCreateTxWritesAndAudit(t *testing.T) {
 	q := &fakeQueries{}
 	aud := &fakeAuditor{}
-	tx := &createTx{q: q, audit: aud}
+	tx := &createTx{q: q, audit: aud, rights: noDuties{}}
 	ctx := context.Background()
 	if err := tx.AssignRole(ctx, 9, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.GrantCompanyAccess(ctx, 7, 9, 1); err != nil {
+	if err := tx.GrantCompanyAccess(ctx, CreateUserInput{CompanyID: 7}, 9, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.RecordAudit(ctx, shared.AuditLog{Action: AuditActionCreate}); err != nil {

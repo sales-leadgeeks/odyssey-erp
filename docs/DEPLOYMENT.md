@@ -144,6 +144,11 @@ RBAC_GLOBAL_ROLES=
 DOCUMENT_STORAGE_DRIVER=local
 DOCUMENT_STORAGE_DIR=/var/lib/odyssey/storage
 
+# Text of documents (profile full): the worker reads it with poppler-utils and
+# tesseract-ocr, which have to be installed next to it. false switches it off, in
+# both processes. See docs/guides/documents.md for the limits.
+DOCUMENT_TEXT=true
+
 # TLS/HTTPS
 TLS_ENABLED=true
 TLS_CERT_FILE=/etc/odyssey/certs/server.crt
@@ -211,7 +216,8 @@ instead of retried; the recovery steps are in
 
 The worker opens its PostgreSQL pool with 16 connections by default. The
 worker runs 5 concurrent tasks and logs a startup warning when the effective
-pool is below 3 x that concurrency (15). The web process ignores the setting
+pool is below 3 x that concurrency (15). Under `full` each file whose text is read
+at the same time (`DOCUMENT_TEXT_AT_ONCE`) adds 3 to both. The web process ignores the setting
 below and keeps pgx's default pool size (`max(4, NumCPU)`).
 
 To change the worker pool size, set `PG_MAX_CONNS` (a positive integer, for
@@ -382,16 +388,47 @@ psql $PG_DSN -c "SELECT * FROM pg_indexes WHERE schemaname = 'public';"
 # etc.
 ```
 
-### 4. Load Initial Data
+### 4. The first administrator and the first company
+
+Nobody can do anything without a role in a company, so the first of both come from the server. Run this once after the
+migrations, with the program of the release:
 
 ```bash
-# Create default master data
-make seed-production
-
-# Verify data loaded
-psql $PG_DSN -c "SELECT COUNT(*) as company_count FROM companies;"
-psql $PG_DSN -c "SELECT COUNT(*) as warehouse_count FROM warehouses;"
+PG_DSN=... BOOTSTRAP_ADMIN_EMAIL=person@example.com BOOTSTRAP_ADMIN_PASSWORD=... \
+  BOOTSTRAP_COMPANY_CODE=MAJU BOOTSTRAP_COMPANY_NAME='PT Maju Bersama' \
+  /opt/odyssey/current/bootstrap-admin
 ```
+
+The password has at least 12 characters; put it into the environment from a file or a prompt, not into the history of the shell.
+`BOOTSTRAP_COMPANY_CURRENCY` is the currency of the books, `IDR` if it is left out; it cannot be changed later. Then sign in and,
+in this order, with `RELEASE_PROFILE=v0.11-finance` or `full`:
+
+1. `/accounting/coa`: the chart of accounts, with the names and numbers that your accountant uses.
+2. `/accounting/account-mappings`: which of them automatic journals use. What has no account yet is refused with a sentence.
+3. `/accounting/periods`: the months in which you book. `/tax/settings` and `/masterdata/taxes`: the rates that apply to you. None
+   is assumed.
+4. `/masterdata/branches`, `/masterdata/warehouses`, `/masterdata/units`, then products, customers and suppliers.
+5. `/users/new` for the people, with roles made at `/access/templates`. Set `WORKER_SYSTEM_USER_ID` to an account that nobody uses.
+
+`v0.10-core` has no pages for steps 1 to 3 and for the templates: set such an installation up with `v0.11-finance`, which serves
+all that `v0.10-core` does, then write `RELEASE_PROFILE=v0.10-core` into the environment and restart. Another account, mapping or
+tax rate later takes the same way.
+
+More companies are made at `/masterdata/companies/new`; whoever makes one has the same roles in it.
+
+If somebody cannot sign in any more and nobody can help them at `/access/users`, give them a password on the server. Their roles
+stay, and they have to choose another one:
+
+```bash
+PG_DSN=... NEW_PASSWORD=... /opt/odyssey/current/bootstrap-admin --set-password person@example.com
+```
+
+`--force` is for administrators only: it makes the account one, in every company.
+
+The demonstration data (`make seed`) is for development only: it brings accounts whose passwords stand in this documentation. It
+refuses any `APP_ENV` but `development` and `test`, and a database that has companies of its own. Those passwords open nothing
+outside of development, tests and staging.
+Never leave `APP_ENV` out: without it the application takes itself for a development machine.
 
 ---
 
@@ -737,11 +774,8 @@ psql $PG_DSN -c "\d"
 ### Full Rollback to Previous Release
 
 ```bash
-# Check backup availability
-ls -la /opt/odyssey/backups/
-
-# Restore database from backup (if needed)
-pg_restore -d odyssey /opt/odyssey/backups/odyssey.sql.gz
+# A database that a newer release has migrated comes back from a backup:
+# docs/guides/backup-and-restore.md
 
 # Restore the application symlink and restart both processes
 sudo ln -sfn /opt/odyssey/releases/<previous-short-sha> /opt/odyssey/current
@@ -838,8 +872,8 @@ git log --all --source --remotes | grep -i password
 # View live metrics
 curl -s -H "Authorization: Bearer $METRICS_TOKEN" http://127.0.0.1:8080/metrics/prometheus
 
-# Create database backup
-pg_dump odyssey | gzip > /backups/odyssey_$(date +%Y%m%d).sql.gz
+# Make a backup now, and look whether there are recent ones
+sudo systemctl start odyssey-backup-hourly.service odyssey-backup-check.service
 
 # Check system resources
 free -h

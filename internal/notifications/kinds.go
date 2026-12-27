@@ -80,6 +80,7 @@ var Kinds = []Group{
 		{Type: TypeInvoiceIssued, Name: "Faktur penjualan diterbitkan / A sales invoice was issued", Route: "GET /finance/ar/invoices/{id}"},
 		{Type: TypeLedgerIntegrity, Name: "Jurnal perlu diperiksa / Journal entries that need attention", Route: "GET /accounting/periods"},
 		{Type: TypeReportDelivered, Name: "Laporan Anda siap / Your report is ready", Route: "GET /board-packs/{id}"},
+		{Type: TypeCashForecastLow, Name: "Kas diperkirakan di bawah batas / Cash that is expected to fall below its limit", Route: "GET /finance/forecasting"},
 		{Type: TypeBankFeedFailed, Name: "Setiap pagi: mutasi bank gagal diambil / Every morning: transactions that could not be fetched", Route: "GET /finance/bankfeeds"},
 		{Type: TypeFinancePaymentRecovery, Name: "Pembayaran lewat penyedia perlu ditinjau / Payments through a provider that need a look", Route: "GET /finance/treasury/operations"},
 		{Type: TypePaymentReconciliationUnmatched, Name: "Pembayaran online perlu ditindaklanjuti / Online payments that need attention", Route: "GET /finance/ar/online-payments"},

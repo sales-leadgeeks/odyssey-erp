@@ -8,7 +8,7 @@
 <div class="page-container page-roles">
     <header class="page-header">
         <div class="page-header__content"><h1 class="page-title">Manajemen Role</h1><p class="page-subtitle">Kelola role aplikasi dan penugasan aksesnya.</p></div>
-        <div class="page-header__actions"><a href="/roles/new" class="btn btn--primary">Role Baru</a></div>
+        <div class="page-header__actions">{{ if pathAllowed "/access/templates" }}<a href="/access/compare" class="btn btn--secondary">Bandingkan / Compare</a><a href="/access/templates" class="btn btn--secondary">Contoh peran / Templates</a>{{ end }}<a href="/roles/new" class="btn btn--primary">Role Baru</a></div>
     </header>
 
     {{ if .Data.Errors }}

@@ -8,10 +8,17 @@
             <h1 class="page-title">{{ .Data.Name }}</h1>
             <p class="page-subtitle">Yang boleh dilakukan pemegang peran ini, di semua perusahaan. / What holders of this role may do, in every company.</p>
         </div>
-        <div class="page-header__actions"><a class="btn btn--secondary" href="/roles">Semua peran / All roles</a></div>
+        <div class="page-header__actions">
+            <a class="btn btn--secondary" href="/access/compare?one=r{{ .Data.ID }}">Bandingkan / Compare</a>
+            <a class="btn btn--secondary" href="/roles">Semua peran / All roles</a>
+        </div>
     </header>
     <div class="page-content">
         {{ with .Data.Refused }}<p class="text-muted">{{ . }}</p>{{ end }}
+        {{ if .Data.Conflicts }}<div class="alert alert--warning mb-6" role="status"><div>
+            <p>Peran ini menggabungkan tugas yang saling mengawasi. Siapa pun yang diberi peran ini memerlukan alasan. / This role combines duties that check each other. Whoever is given it needs a reason.</p>
+            <ul>{{ range .Data.Conflicts }}<li>{{ .Text }}</li>{{ end }}</ul>
+        </div></div>{{ end }}
         <form method="post" action="/access/roles/{{ .Data.ID }}">
             <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
             {{ range .Data.Groups }}

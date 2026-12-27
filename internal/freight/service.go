@@ -18,7 +18,7 @@ type Service interface {
 	GetRateCard(ctx context.Context, companyID, rateCardID int64) (*RateCard, error)
 	ListRateCards(ctx context.Context, companyID int64, filter RateCardFilter) ([]*RateCard, error)
 	UpdateRateCard(ctx context.Context, companyID, rateCardID int64, updates RateCardUpdate) (*RateCard, error)
-	DeactivateRateCard(ctx context.Context, companyID, rateCardID int64) error
+	UseRateCard(ctx context.Context, companyID, rateCardID int64, active bool) error
 
 	// Rate Surcharge operations
 	AddSurcharge(ctx context.Context, companyID, rateCardID int64, input CreateRateSurchargeInput) (*RateSurcharge, error)
@@ -28,15 +28,6 @@ type Service interface {
 	CalculateAndCreateFreightCharge(ctx context.Context, input CalculateFreightInput) (*FreightCharge, error)
 	GetFreightCharge(ctx context.Context, companyID, chargeID int64) (*FreightCharge, error)
 	ListFreightCharges(ctx context.Context, companyID int64, filter FreightChargeFilter) ([]*FreightCharge, error)
-	UpdateFreightChargeInvoice(ctx context.Context, companyID, actorID, chargeID int64, invoiceNumber string, invoiceDate time.Time) (*FreightCharge, error)
-	MarkFreightChargeInvoiced(ctx context.Context, companyID, actorID, chargeID int64) (*FreightCharge, error)
-	MarkFreightChargePaid(ctx context.Context, companyID, actorID, chargeID int64) (*FreightCharge, error)
-
-	// Landed Cost operations
-	CalculateAndCreateLandedCost(ctx context.Context, input CalculateLandedCostInput) (*LandedCost, error)
-	GetLandedCost(ctx context.Context, companyID, costID int64) (*LandedCost, error)
-	GetLandedCostByShipment(ctx context.Context, companyID, shipmentID int64) (*LandedCost, error)
-	ListLandedCosts(ctx context.Context, companyID int64, filter LandedCostFilter) ([]*LandedCost, error)
 
 	// Cost Center operations
 	CreateCostCenter(ctx context.Context, companyID int64, input CreateCostCenterInput) (*CostCenter, error)
@@ -118,12 +109,9 @@ func (fs *freightService) UpdateRateCard(ctx context.Context, companyID, rateCar
 	return rateCard, nil
 }
 
-func (fs *freightService) DeactivateRateCard(ctx context.Context, companyID, rateCardID int64) error {
-	if companyID == 0 || rateCardID == 0 {
-		return fmt.Errorf("company_id and rate_card_id are required")
-	}
-
-	return fs.repo.DeactivateRateCard(ctx, companyID, rateCardID)
+// UseRateCard puts a rate card in use, or out of it.
+func (fs *freightService) UseRateCard(ctx context.Context, companyID, rateCardID int64, active bool) error {
+	return fs.repo.UseRateCard(ctx, companyID, rateCardID, active)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -175,7 +163,7 @@ func (fs *freightService) CalculateAndCreateFreightCharge(ctx context.Context, i
 		CompanyID:  input.CompanyID,
 		ShipmentID: input.ShipmentID,
 		LoadID:     input.LoadID,
-		CarrierID:  input.CarrierID,
+		CarrierID:  calcOutput.CarrierID,
 		RateCardID: func() *int64 {
 			if calcOutput.RateCardID == 0 {
 				return nil
@@ -226,144 +214,6 @@ func (fs *freightService) ListFreightCharges(ctx context.Context, companyID int6
 	}
 
 	return fs.repo.ListFreightCharges(ctx, companyID, filter)
-}
-
-func (fs *freightService) UpdateFreightChargeInvoice(ctx context.Context, companyID, actorID, chargeID int64, invoiceNumber string, invoiceDate time.Time) (*FreightCharge, error) {
-	if companyID == 0 || chargeID == 0 {
-		return nil, fmt.Errorf("company_id and charge_id are required")
-	}
-	if invoiceNumber == "" {
-		return nil, fmt.Errorf("invoice_number is required")
-	}
-	if invoiceDate.IsZero() {
-		invoiceDate = time.Now()
-	}
-	charge, err := fs.repo.GetFreightCharge(ctx, companyID, chargeID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load freight charge: %w", err)
-	}
-	if charge.Status == FreightChargeStatusPaid {
-		return nil, fmt.Errorf("paid freight charge cannot be invoiced")
-	}
-	if charge.Status != FreightChargeStatusCalculated && charge.Status != FreightChargeStatusInvoiced {
-		return nil, fmt.Errorf("freight charge %d cannot be invoiced from status %s", chargeID, charge.Status)
-	}
-
-	updates := FreightChargeUpdate{
-		Status:        func() *FreightChargeStatus { s := FreightChargeStatusInvoiced; return &s }(),
-		InvoiceNumber: &invoiceNumber,
-		InvoiceDate:   &invoiceDate,
-	}
-
-	charge, err = fs.repo.UpdateFreightCharge(ctx, companyID, chargeID, updates)
-	if err != nil {
-		return nil, fmt.Errorf("failed to update freight charge: %w", err)
-	}
-
-	fs.logAudit(ctx, chargeID, AuditTypeInvoiced, nil, &charge.FreightTotal, fmt.Sprintf("Invoice %s", invoiceNumber), companyID, actorID)
-
-	return charge, nil
-}
-
-func (fs *freightService) MarkFreightChargeInvoiced(ctx context.Context, companyID, actorID, chargeID int64) (*FreightCharge, error) {
-	if companyID == 0 || chargeID == 0 {
-		return nil, fmt.Errorf("company_id and charge_id are required")
-	}
-
-	charge, err := fs.repo.GetFreightCharge(ctx, companyID, chargeID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load freight charge: %w", err)
-	}
-	if charge.Status == FreightChargeStatusInvoiced {
-		return charge, nil
-	}
-	if charge.Status != FreightChargeStatusCalculated {
-		return nil, fmt.Errorf("freight charge %d cannot be invoiced from status %s", chargeID, charge.Status)
-	}
-	err = fs.repo.UpdateFreightChargeStatus(ctx, companyID, chargeID, FreightChargeStatusInvoiced)
-	if err != nil {
-		return nil, fmt.Errorf("failed to mark charge as invoiced: %w", err)
-	}
-
-	fs.logAudit(ctx, chargeID, AuditTypeInvoiced, nil, &charge.FreightTotal, "Marked as invoiced", companyID, actorID)
-	return fs.repo.GetFreightCharge(ctx, companyID, chargeID)
-}
-
-func (fs *freightService) MarkFreightChargePaid(ctx context.Context, companyID, actorID, chargeID int64) (*FreightCharge, error) {
-	if companyID == 0 || chargeID == 0 {
-		return nil, fmt.Errorf("company_id and charge_id are required")
-	}
-
-	charge, err := fs.repo.GetFreightCharge(ctx, companyID, chargeID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load freight charge: %w", err)
-	}
-	if charge.Status == FreightChargeStatusPaid {
-		return charge, nil
-	}
-	if charge.Status != FreightChargeStatusInvoiced {
-		return nil, fmt.Errorf("freight charge %d cannot be paid from status %s", chargeID, charge.Status)
-	}
-	err = fs.repo.UpdateFreightChargeStatus(ctx, companyID, chargeID, FreightChargeStatusPaid)
-	if err != nil {
-		return nil, fmt.Errorf("failed to mark charge as paid: %w", err)
-	}
-
-	charge, err = fs.repo.GetFreightCharge(ctx, companyID, chargeID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to reload paid freight charge: %w", err)
-	}
-	fs.logAudit(ctx, chargeID, AuditTypePosted, nil, &charge.FreightTotal, "Freight charge paid", companyID, actorID)
-
-	return charge, nil
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// LANDED COST OPERATIONS
-// ═══════════════════════════════════════════════════════════════════════════
-
-func (fs *freightService) CalculateAndCreateLandedCost(ctx context.Context, input CalculateLandedCostInput) (*LandedCost, error) {
-	if input.CompanyID == 0 {
-		return nil, fmt.Errorf("company_id is required")
-	}
-
-	// Calculate landed cost using calculator
-	cost, err := fs.calculator.CalculateLandedCost(ctx, input)
-	if err != nil {
-		return nil, fmt.Errorf("landed cost calculation failed: %w", err)
-	}
-
-	// Create landed cost record
-	created, err := fs.repo.CreateLandedCost(ctx, cost)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create landed cost: %w", err)
-	}
-
-	return created, nil
-}
-
-func (fs *freightService) GetLandedCost(ctx context.Context, companyID, costID int64) (*LandedCost, error) {
-	if companyID == 0 || costID == 0 {
-		return nil, fmt.Errorf("company_id and cost_id are required")
-	}
-
-	return fs.repo.GetLandedCost(ctx, companyID, costID)
-}
-
-func (fs *freightService) GetLandedCostByShipment(ctx context.Context, companyID, shipmentID int64) (*LandedCost, error) {
-	if companyID == 0 || shipmentID == 0 {
-		return nil, fmt.Errorf("company_id and shipment_id are required")
-	}
-
-	return fs.repo.GetLandedCostByShipment(ctx, companyID, shipmentID)
-}
-
-func (fs *freightService) ListLandedCosts(ctx context.Context, companyID int64, filter LandedCostFilter) ([]*LandedCost, error) {
-	if companyID == 0 {
-		return nil, fmt.Errorf("company_id is required")
-	}
-
-	return fs.repo.ListLandedCosts(ctx, companyID, filter)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

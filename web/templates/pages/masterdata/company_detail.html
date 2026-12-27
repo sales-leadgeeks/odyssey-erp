@@ -12,6 +12,7 @@
 <div><dt class="form-label">Code</dt><dd>{{ .Data.Company.Code }}</dd></div>
 <div><dt class="form-label">Name</dt><dd>{{ .Data.Company.Name }}</dd></div>
 <div><dt class="form-label">Tax ID</dt><dd>{{ if .Data.Company.TaxID }}{{ .Data.Company.TaxID }}{{ else }}<span class="text-muted">Not provided</span>{{ end }}</dd></div>
+<div><dt class="form-label">Mata uang pembukuan / Currency of the books</dt><dd>{{ .Data.Company.Currency }}</dd></div>
 <div><dt class="form-label">Address</dt><dd>{{ if .Data.Company.Address }}{{ .Data.Company.Address }}{{ else }}<span class="text-muted">Not provided</span>{{ end }}</dd></div>
 <div><dt class="form-label">Created</dt><dd>{{ formatDate .Data.Company.CreatedAt }}</dd></div>
 <div><dt class="form-label">Updated</dt><dd>{{ formatDate .Data.Company.UpdatedAt }}</dd></div>

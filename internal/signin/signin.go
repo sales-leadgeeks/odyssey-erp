@@ -64,6 +64,8 @@ type Checker struct {
 	vault    *shared.Vault
 	logger   *slog.Logger
 	now      func() time.Time
+
+	refusePublished bool
 }
 
 // NewChecker returns a checker. Without a vault, secrets that are encrypted
@@ -130,7 +132,7 @@ func (c *Checker) Password(ctx context.Context, who, hash, password string) erro
 	if !known {
 		hash = string(nobodysHash)
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || !known {
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || !known || c.refuses(password) {
 		return ErrWrongPassword
 	}
 	return c.attempts.Forget(ctx, key)

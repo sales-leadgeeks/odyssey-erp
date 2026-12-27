@@ -368,6 +368,7 @@ type ListFilter struct {
 	OwnerID          *int64
 	Status           *Status
 	Search           string
+	InText           bool // look for Search in the text of the versions as well
 	Limit            int
 	Offset           int
 }
@@ -404,17 +405,6 @@ type DocumentCollaborationSession struct {
 	Active            bool
 	CreatedAt         time.Time
 	ExpiresAt         time.Time
-}
-
-// DocumentSearchIndex represents a full-text search index for a document.
-type DocumentSearchIndex struct {
-	ID                int64
-	DocumentID        int64
-	DocumentVersionID int64
-	Title             string
-	Content           string // Includes OCR extracted text + user inputs
-	Keywords          string
-	IndexedAt         time.Time
 }
 
 var (

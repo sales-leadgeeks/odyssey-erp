@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/noah-isme/odyssey-erp/actions/workflows/ci.yml/badge.svg)](https://github.com/noah-isme/odyssey-erp/actions/workflows/ci.yml)
 [![Release candidate](https://img.shields.io/badge/release-v0.10.0--rc.7-blue)](docs/releases/v0.10-core-staging-certification.md)
-[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 ## Finance-led operations for growing businesses
@@ -150,7 +150,7 @@ Open <http://localhost:8080> after the services are ready.
 ### Local development
 
 This path is for contributors who want hot reload, tests, and direct access to the Go
-toolchain. Install Go 1.25+, Docker, and Make, then follow
+toolchain. Install Go 1.27+, Docker, and Make, then follow
 [`QUICK_REFERENCE.md`](QUICK_REFERENCE.md) or the [native setup guide](docs/getting-started/native-setup.md).
 
 ## Documentation
@@ -187,7 +187,7 @@ See [`QUICK_REFERENCE.md`](QUICK_REFERENCE.md) for the full command cheatsheet.
 ## Tech Stack
 
 - **Architecture:** Modular Monolith (Clean Architecture)
-- **Backend:** Go 1.25+, Chi router
+- **Backend:** Go 1.27+, Chi router
 - **Database:** PostgreSQL 15, sqlc
 - **Cache:** Redis 7
 - **Background jobs:** Asynq

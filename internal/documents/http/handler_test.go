@@ -18,7 +18,7 @@ import (
 
 func TestRoutesRequireAuthenticatedPermission(t *testing.T) {
 	router := chi.NewRouter()
-	h := NewHandler(nil, nil, nil, nil, rbac.Middleware{}, nil, nil)
+	h := NewHandler(nil, nil, nil, nil, rbac.Middleware{}, nil)
 	router.Route("/documents", h.MountRoutes)
 
 	for _, tc := range []struct{ method, path string }{
@@ -46,7 +46,7 @@ func TestRoutesRequireAuthenticatedPermission(t *testing.T) {
 // route but not create entries.
 func TestACLCreateRequiresAdminPermission(t *testing.T) {
 	router := chi.NewRouter()
-	h := NewHandler(nil, nil, nil, nil, rbac.Middleware{Service: staticPerms{shared.PermDocumentsView}}, nil, nil)
+	h := NewHandler(nil, nil, nil, nil, rbac.Middleware{Service: staticPerms{shared.PermDocumentsView}}, nil)
 	router.Route("/documents", h.MountRoutes)
 
 	rec := httptest.NewRecorder()
@@ -63,7 +63,7 @@ func (p staticPerms) EffectivePermissions(context.Context, int64) ([]string, err
 }
 
 func TestCreateDocumentRedirectsForInvalidInput(t *testing.T) {
-	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), documents.NewService(nil, nil), nil, nil, rbac.Middleware{}, nil, nil)
+	h := NewHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), documents.NewService(nil, nil), nil, nil, rbac.Middleware{}, nil)
 	req := documentsRequestWithSession(t, http.MethodPost, "/documents/library/", "7", "3")
 	rec := httptest.NewRecorder()
 

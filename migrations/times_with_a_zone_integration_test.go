@@ -14,7 +14,7 @@ import (
 // connection it is read. And no column without a zone is left.
 func TestTimesBeforeAndAfter000207(t *testing.T) {
 	const name = "000207_times_with_a_zone"
-	tx, run := rewind(t, name)
+	tx, run := rewind(t, withoutReaders, name) // which has dropped two of its tables since
 	exec := func(query string, args ...any) {
 		t.Helper()
 		_, err := tx.Exec(t.Context(), query, args...)
