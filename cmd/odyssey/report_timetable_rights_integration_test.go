@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/odyssey-erp/odyssey-erp/internal/reporting"
-	"github.com/odyssey-erp/odyssey-erp/internal/shared"
 )
 
 // share is what the owner of a report does on its page.
@@ -535,7 +534,7 @@ func TestAReportIsNotSentAgainAndAgain(t *testing.T) {
 	require.Contains(t, press(), "This report is being made; wait until it is done")
 	post := &postbox{}
 	s := w.sender(post)
-	require.NoError(t, w.send(s, shared.BusinessToday()))
+	require.NoError(t, w.send(s, time.Now())) // the time of the timetable itself has not come
 	for range 25 {
 		require.Contains(t, press(), "This report has just been sent; it can be sent again at")
 	}
