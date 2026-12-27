@@ -364,7 +364,7 @@ From an inventory of both depth plans and the other plans against the code of `8
 
 | Id | Item | Acceptance | Depends on | Status |
 |---|---|---|---|---|
-| N-0 (S) | An installation without demonstration data: the first company, passwords that everybody knows, currency of a company | `bootstrap-admin` makes the first company; demonstration data only in development | | doing (`local/first-run`, in review) |
+| N-0 (S) | An installation without demonstration data: the first company, passwords that everybody knows, currency of a company | `bootstrap-admin` makes the first company; demonstration data only in development | | done (this merge, two reviews; `TestTheFirstCompany`, `TestPublishedPasswords`, `cmd/odyssey/first_company_integration_test.go`) |
 | N-1 (L) | Master data from files: accounts, customers, suppliers, products, employees (`internal/masterdata/*/routes.go` has forms for single records only) | A preview names every bad row, all or nothing, a repeat changes nothing | N-0 | begun (`local/start`, `local/n1-wip`), paused |
 | N-9 (S) | A page that lists what is missing before the first posting | Links to each step, a line on the dashboard until all is there | N-0 | todo, with N-1 |
 | N-2 (L) | Opening balances: trial balance, open invoices, stock, assets, leave (invoices post to revenue, stock to `adjustment.gain`, `CreateAsset` takes no earlier depreciation) | One page and one day; the parts agree with the ledger; touches neither revenue nor tax | N-1 | todo, with N-1 |
@@ -404,7 +404,7 @@ Shelved, and for the owner: SMS and push (no provider chosen), an AI gateway (ne
 | Id | Title | Status |
 |---|---|---|
 | BR-1 | Backup and restore for one server: hourly, daily and monthly, encrypted, compared after a restore; timers, failure email, staleness check | done (merge of `local/backup`, five reviews; `TestABackupComesBack`, `TestPeopleWorkDuringABackup`, and by hand against SeaweedFS with the standard `age` and `pg_restore` as a cross-check) |
-| BR-2 | The demonstration data names five documents and two board packs whose files nothing writes, so they do not open (found by the first backup of it) | doing (`local/demo`) |
+| BR-2 | The demonstration data names five documents and two board packs whose files nothing writes, so they do not open (found by the first backup of it) | done (merge of `local/demo`, `scripts/seed/sample`; `odyssey-backup verify` finds all eight files) |
 
 Seeded from the prompt, section 6; split into items when the phase opens. Extra
 input from the inventory:

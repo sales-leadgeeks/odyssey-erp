@@ -157,7 +157,6 @@ Instructions and details for deploying Odyssey ERP across different environments
 * [Local Deployment](./DEPLOYMENT.md)
 * [Staging Deployment](./STAGING_DEPLOYMENT.md)
 * [Finance Sandbox Deployment](./FINANCE_SANDBOX_DEPLOYMENT.md)
-* [Production Deployment](./PRODUCTION_DEPLOYMENT.md)
 
 ## Archive
 The `docs/archive/` directory contains older documents, historical feature checklists, previous release notes, completed phase summaries, and other deprecated documentation that is no longer actively maintained but kept for historical context.

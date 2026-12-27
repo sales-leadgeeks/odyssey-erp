@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/odyssey-erp/odyssey-erp/internal/accounting/mappings"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
+	"github.com/odyssey-erp/odyssey-erp/internal/signin"
 	"github.com/odyssey-erp/odyssey-erp/internal/sqlc"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -26,6 +27,9 @@ func main() {
 		log.Fatalf("connect postgres: %v", err)
 	}
 	defer pool.Close()
+	if err := signin.DemonstrationData(ctx, pool, os.Getenv("APP_ENV")); err != nil {
+		log.Fatal(err)
+	}
 
 	if err := seedAll(ctx, pool); err != nil {
 		log.Fatal(err)

@@ -208,6 +208,10 @@ func (h *Handler) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Kata sandi 12 sampai 72 karakter / token and password of at least 12 characters are required, 72 at most", http.StatusBadRequest)
 		return
 	}
+	if signin.Published(in.Password) {
+		http.Error(w, signin.PublishedText, http.StatusBadRequest)
+		return
+	}
 	sum := sha256.Sum256([]byte(in.Token))
 	hash := hex.EncodeToString(sum[:])
 	tx, err := h.pool.Begin(r.Context())

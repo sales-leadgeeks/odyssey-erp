@@ -338,6 +338,9 @@ func buildRouter(ctx context.Context, cfg *app.Config, logger *slog.Logger) (_ h
 		logger.Error("init vault", slog.Any("error", err))
 	}
 	signInChecker := signin.NewChecker(sessionManager.Attempts(), vault, logger)
+	if !signin.PublishedPasswordsWork(cfg.AppEnv) {
+		signInChecker.RefusePublished()
+	}
 	authHandler := auth.NewHandler(logger, auth.NewService(auth.NewRepository(dbpool), signInChecker), templates, sessionManager, csrfManager)
 
 	auditLogger := shared.NewAuditLogger(dbpool)

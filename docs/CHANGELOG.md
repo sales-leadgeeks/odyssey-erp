@@ -14,6 +14,14 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   administrator role is granted them by migration `000147`; give other roles the
   ones they need (see the [RBAC reference](reference/rbac.md)). Accountants in
   particular need `finance.gl.view` or `finance.gl.edit` for `/accounting`.
+- **If the target `seed-production` of the Makefile was ever run, as earlier versions of the deployment guide said**, the installation has the
+  accounts `admin@odyssey.local`, `manager@odyssey.local` and `accountant@odyssey.local` with passwords that everybody can read.
+  Outside of development, tests and staging these passwords open nothing any more. Whoever works with such an account gets a new
+  one from an administrator at `/access/users`, asks for it at the sign-in page, or from the operator with
+  `bootstrap-admin --set-password person@example.com`, which leaves the roles as they are. Switch the accounts off that nobody
+  needs, and look at `/audit` for what they did. The command is gone, and the demonstration data refuses production and every
+  database with companies of its own. A new installation begins with `bootstrap-admin`, which makes the first company as well
+  ([deployment](DEPLOYMENT.md#4-the-first-administrator-and-the-first-company)).
 - Payments to suppliers through Midtrans Payouts (Iris) are served by `full` when
   a company switches them on in its payment rules and connects the provider.
   Outside `APP_ENV=production` keys for real money are refused.

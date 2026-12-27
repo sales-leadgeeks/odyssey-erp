@@ -8,6 +8,9 @@ import (
 
 func (s *Service) validate(c Company) error {
 	bad := internalShared.NewValidationError
+	if c.Currency != "" && !internalShared.CurrencyInUse(c.Currency) {
+		return bad("currency", "Mata uang ditulis dengan kode tiga huruf, seperti IDR / A currency is written with its code of three letters, such as IDR")
+	}
 	switch {
 	case strings.TrimSpace(c.Code) == "":
 		return bad("code", "Isi kode perusahaan / Enter the code of the company")
