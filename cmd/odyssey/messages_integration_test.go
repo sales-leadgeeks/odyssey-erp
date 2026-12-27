@@ -674,6 +674,14 @@ func TestWhatsAppDoesNotWork(t *testing.T) {
 	p.tell(kind, "again")
 	p.run()
 	require.Equal(t, "ACCEPTED", last())
+
+	// That messages do not get through is not said by message, whatever is stored about it past the page.
+	p.exec(`INSERT INTO notification_preferences(user_id,notification_type,in_app_enabled,email_enabled,whatsapp_enabled) VALUES($1,$2,FALSE,FALSE,TRUE)`, p.ayuID, notifications.TypeConnectionFails)
+	*p.mails = nil
+	was := p.state()
+	p.tell(notifications.TypeConnectionFails, "fails")
+	require.Equal(t, was, p.state())
+	require.Len(t, *p.mails, 1)
 }
 
 // TestAMorningOnThePhone: everything of a morning is one message from each company, and what cannot go there is in the one
