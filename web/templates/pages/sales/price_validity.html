@@ -8,6 +8,7 @@
         <div class="page-header__actions"><a class="btn btn--secondary" href="/sales/price-lists/{{ $list.ID }}">Kembali ke daftar / Back to the list</a></div>
     </header>
     <div class="page-content">
+        {{ with .Data.Wrong }}<div class="alert alert-error" role="alert"><div><p>Berkas ini tidak dipakai; harga di draf tidak berubah. / The file was not used; the prices of the draft are as they were.</p>{{ if $.Data.WrongRows }}<p>{{ $.Data.WrongRows }} baris salah / {{ $.Data.WrongRows }} rows are wrong</p>{{ end }}<ul>{{ range . }}<li>{{ . }}</li>{{ end }}</ul></div></div>{{ end }}
         {{ if $draft }}<section class="card" aria-labelledby="release">
             <h2 class="card__title" id="release">Rilis / Release</h2>
             <p class="mt-4">Selama draf tidak ada yang memakai harga ini. Setelah dirilis harganya tidak dapat diubah lagi. / Nobody uses these prices while they are a draft. Once released they cannot be changed any more.</p>
@@ -31,6 +32,7 @@
         <section class="card mt-6" aria-labelledby="prices">
             <h2 class="card__title" id="prices">Harga / Prices</h2>
             <p class="mt-4">Tanpa PPN, untuk satu satuan. Berlaku baris dengan jumlah tertinggi yang tercapai dalam satu baris dokumen. / Without VAT, for one unit. The line with the highest quantity that one line of a document reaches counts.</p>
+            {{ if or .Data.Search (gt .Data.Pages 1) }}<form class="form-grid mt-4" method="get" action="{{ $here }}"><div class="form-group"><label class="form-label" for="q">Cari produk / Find a product</label><input class="form-input" type="search" id="q" name="q" maxlength="100" value="{{ .Data.Search }}"></div><div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Cari / Find</button></div></form>{{ end }}
             <div class="table-wrap mt-4"><table class="table" aria-labelledby="prices">
                 <thead><tr><th scope="col">Produk / Product</th><th scope="col" class="text-right">Mulai jumlah / From quantity</th><th scope="col">Satuan / Unit</th><th scope="col" class="text-right">Harga / Price</th>{{ if $draft }}<th scope="col"><span class="sr-only">Tindakan / Action</span></th>{{ end }}</tr></thead>
                 <tbody>{{ range .Data.Lines }}<tr>
@@ -38,11 +40,18 @@
                     {{ if $draft }}<td><form class="inline-form" method="post" action="{{ $here }}/prices/{{ .ID }}/remove"><input type="hidden" name="csrf_token" value="{{ $csrf }}"><button type="submit" class="btn btn--ghost btn--sm">Hapus / Remove</button></form></td>{{ end }}
                 </tr>{{ else }}<tr><td colspan="5" class="table-empty">Belum ada harga / No prices yet</td></tr>{{ end }}</tbody>
             </table></div>
+            {{ if gt .Data.Pages 1 }}<nav class="button-group mt-4" aria-label="Halaman / Pages">{{ if gt .Data.Page 1 }}<a class="btn btn--secondary btn--sm" href="{{ $here }}?q={{ .Data.Search }}&amp;page={{ .Data.Before }}">Sebelumnya / Previous</a>{{ end }}<span class="text-sm">Halaman {{ .Data.Page }} dari {{ .Data.Pages }}, {{ .Data.Matching }} harga / Page {{ .Data.Page }} of {{ .Data.Pages }}, {{ .Data.Matching }} prices</span>{{ if lt .Data.Page .Data.Pages }}<a class="btn btn--secondary btn--sm" href="{{ $here }}?q={{ .Data.Search }}&amp;page={{ .Data.After }}">Berikutnya / Next</a>{{ end }}</nav>{{ end }}
             {{ if $draft }}<form class="form-grid mt-6" method="post" action="{{ $here }}/prices"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
-                <div class="form-group"><label class="form-label" for="product">Produk / Product</label><input class="form-input" id="product" name="product" list="product-choices" required placeholder="Kode atau nama / Code or name"><datalist id="product-choices">{{ range .Data.Products }}<option value="{{ .Label }}">{{ plainNumber .Price }} / {{ .Unit }}</option>{{ end }}</datalist></div>
+                <div class="form-group"><label class="form-label" for="product">Produk / Product</label><input class="form-input" id="product" name="product" {{ if .Data.Products }} list="product-choices"{{ end }} required placeholder="{{ if .Data.Products }}Kode atau nama / Code or name{{ else }}Kode / Code{{ end }}"><datalist id="product-choices">{{ range .Data.Products }}<option value="{{ .Label }}">{{ plainNumber .Price }} / {{ .Unit }}</option>{{ end }}</datalist></div>
                 <div class="form-group"><label class="form-label" for="min_quantity">Mulai jumlah / From quantity</label><input class="form-input" id="min_quantity" name="min_quantity" inputmode="decimal" value="0"></div>
                 <div class="form-group"><label class="form-label" for="price">Harga / Price</label><input class="form-input" id="price" name="price" inputmode="decimal" required></div>
                 <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Simpan harga / Save the price</button></div>
+            </form>
+            <h3 class="card__title mt-6">Dari berkas / From a file</h3>
+            <form class="form-grid mt-4" method="post" action="{{ $here }}/file" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ $csrf }}">
+                <label class="form-group"><span class="form-label">Berkas CSV atau XLSX / CSV or XLSX file</span><input class="form-input" type="file" name="file" accept=".csv,.xlsx" required><small class="text-muted"><span>Paling banyak {{ .Data.Most }} baris. Templat / At most {{ .Data.Most }} rows. Template</span>: <a href="/sales/price-lists/template?format=xlsx">XLSX</a> · <a href="/sales/price-lists/template?format=csv">CSV</a></small></label>
+                <div class="form-group"><label class="checkbox"><input class="checkbox-input" type="checkbox" name="instead" value="1"> <span>Hapus harga lain di draf ini / Remove the other prices of this draft</span></label></div>
+                <div class="form-group form-group--actions"><button type="submit" class="btn btn--secondary">Isi dari berkas / Fill in from the file</button></div>
             </form>{{ end }}
         </section>
     </div>

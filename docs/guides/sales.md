@@ -37,14 +37,24 @@ released last, so a mistake of today can be put right today. One with a last day
 then the older counts again; it replaces the whole list for these days, not single products. A release that has not
 begun can be taken back as long as no document has used it.
 
+**From a file.** A draft can be filled from a CSV or XLSX file with product code, from quantity (empty for any) and price, up to
+20,000 rows; the page has a template. Prices for the same product and quantity are replaced, and all others too if
+somebody chooses that. If one row is wrong, nothing is taken and the page says which rows and why. It is still a draft then: look at it,
+and release it.
+
 **Another price or a discount** takes `sales.price.override`. Everybody who could write quotations or orders, or turn a deal into a customer, has
 it after the upgrade, as they could type prices before; take it away where the lists shall decide. Where a list has
 a price, a reason is needed as well. The document shows where each price came from, the price that held and the reason.
 Without the right only the price that holds is accepted, also from programs (`price_reason` for each line).
 
-What was quoted or ordered keeps its price: neither a new validity nor an edit of the rest changes it. If the quantity of a
-line of a draft changes, its price is found anew. An order made from a quotation takes the quoted prices. **Quote again** takes today's
-prices for lines whose price was of a list.
+What was quoted or ordered keeps its price: neither a new validity nor an edit of the rest changes it. The exceptions are drafts:
+if the **quantity** of a line changes, its price is found anew, and if the **day** of the document changes, those of all lines are,
+so that nobody gets the price of another day. What somebody has typed with the right for it stays, whatever the day, and so do lines
+of an order that are as they were quoted. An order made from a quotation takes the quoted prices, and is in the currency of the
+quotation. **Quote again** takes today's prices for lines whose price was of a list.
+
+Not under `v0.10-core` either: quantities have at most four decimals, prices and discounts are rounded to two before they are summed
+up, and a line is in the unit of its product. A draft keeps the unit that it was written with.
 
 | Reads its price from | |
 | --- | --- |

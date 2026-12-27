@@ -46,31 +46,43 @@ func (s *Service) ByLists(db sqlc.DBTX) { s.lists = db }
 
 // CheckPrices says whether a quotation would be refused for its prices.
 func (s *Service) CheckPrices(ctx context.Context, req CreateQuotationRequest) error {
-	return s.settle(ctx, prices.Terms{CompanyID: req.CompanyID, CustomerID: req.CustomerID, Currency: req.Currency, Day: req.QuoteDate}, req.MayPrice, nil, slices.Clone(req.Lines))
+	return s.settle(ctx, prices.Terms{CompanyID: req.CompanyID, CustomerID: req.CustomerID, Currency: req.Currency, Day: req.QuoteDate}, req.MayPrice, prices.Before{}, slices.Clone(req.Lines))
 }
 
-func (s *Service) settle(ctx context.Context, terms prices.Terms, may bool, before []QuotationLine, lines []CreateQuotationLineReq) error {
+func (s *Service) settle(ctx context.Context, terms prices.Terms, may bool, before prices.Before, lines []CreateQuotationLineReq) error {
 	if s.lists == nil {
 		return nil
 	}
 	asked := make([]prices.Line, len(lines))
 	for i, l := range lines {
-		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
+		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Unit: l.UOM, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
 	}
-	if err := prices.Settle(ctx, s.lists, terms, may, AsPriced(before), asked); err != nil {
+	if err := prices.Settle(ctx, s.lists, terms, may, before, asked); err != nil {
 		return err
 	}
 	for i, l := range asked {
-		lines[i].UnitPrice, lines[i].Basis = l.Price, l.Basis
+		lines[i].UnitPrice, lines[i].DiscountPercent, lines[i].Basis = l.Price, l.Discount, l.Basis
 	}
 	return nil
+}
+
+// again are the lines of a quotation of which only the day changes, nil if no price depends on it.
+func again(lines []QuotationLine) *[]CreateQuotationLineReq {
+	if !slices.ContainsFunc(lines, func(l QuotationLine) bool { return l.Found() }) {
+		return nil
+	}
+	same := make([]CreateQuotationLineReq, len(lines))
+	for i, l := range lines {
+		same[i] = CreateQuotationLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.UOM, UnitPrice: l.UnitPrice, DiscountPercent: l.DiscountPercent, TaxPercent: l.TaxPercent, Notes: l.Notes, LineOrder: l.LineOrder, Auto: l.Found()}
+	}
+	return &same
 }
 
 // AsPriced returns the lines of a quotation as prices sees them.
 func AsPriced(lines []QuotationLine) []prices.Line {
 	priced := make([]prices.Line, len(lines))
 	for i, l := range lines {
-		priced[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Basis: l.Basis}
+		priced[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Unit: l.UOM, Basis: l.Basis}
 	}
 	return priced
 }
@@ -106,7 +118,7 @@ func (s *Service) Create(ctx context.Context, req CreateQuotationRequest, create
 		return nil, fmt.Errorf("verify customer: %w", err)
 	}
 
-	if err := s.settle(ctx, prices.Terms{CompanyID: req.CompanyID, CustomerID: req.CustomerID, Currency: req.Currency, Day: req.QuoteDate}, req.MayPrice, nil, req.Lines); err != nil {
+	if err := s.settle(ctx, prices.Terms{CompanyID: req.CompanyID, CustomerID: req.CustomerID, Currency: req.Currency, Day: req.QuoteDate}, req.MayPrice, prices.Before{}, req.Lines); err != nil {
 		return nil, err
 	}
 
@@ -249,12 +261,15 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateQuo
 	var nets, taxes, totals []float64
 	var linesToInsert []QuotationLine
 
+	if req.Lines == nil && s.lists != nil && req.QuoteDate != nil && !prices.SameDay(*req.QuoteDate, existing.QuoteDate) {
+		req.Lines = again(existing.Lines)
+	}
 	if req.Lines != nil {
 		terms := prices.Terms{CompanyID: companyID, CustomerID: existing.CustomerID, Currency: existing.Currency, Day: existing.QuoteDate}
 		if req.QuoteDate != nil {
 			terms.Day = *req.QuoteDate
 		}
-		if err := s.settle(ctx, terms, req.MayPrice, existing.Lines, *req.Lines); err != nil {
+		if err := s.settle(ctx, terms, req.MayPrice, prices.Before{Currency: existing.Currency, Day: existing.QuoteDate, Lines: AsPriced(existing.Lines)}, *req.Lines); err != nil {
 			return nil, err
 		}
 		for i, lineReq := range *req.Lines {

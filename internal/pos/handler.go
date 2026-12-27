@@ -485,9 +485,9 @@ func (h *Handler) listed(ctx context.Context, companyID int64, currency string, 
 		return nil
 	}
 	// Whole pieces are sold, so a price from 2.5 on begins with three. What holds at each step is for prices.Find to say.
-	rows, err := h.pool.Query(ctx, `SELECT x.product_id,GREATEST(x.step,1)::float8 FROM (SELECT l.product_id,CEIL(l.min_quantity) AS step FROM price_lists p JOIN price_list_periods v ON v.price_list_id=p.id AND v.company_id=p.company_id JOIN price_list_lines l ON l.period_id=v.id AND l.company_id=p.company_id
-			WHERE p.company_id=$1 AND p.is_default AND v.released_at IS NOT NULL AND v.valid_from<=$2 AND (v.valid_to IS NULL OR v.valid_to>=$2) UNION SELECT l.product_id,1 FROM price_lists p JOIN price_list_periods v ON v.price_list_id=p.id AND v.company_id=p.company_id JOIN price_list_lines l ON l.period_id=v.id AND l.company_id=p.company_id WHERE p.company_id=$1 AND p.is_default) x
-		GROUP BY 1,2 ORDER BY 1,2`, companyID, shared.BusinessToday().Format(time.DateOnly))
+	rows, err := h.pool.Query(ctx, `SELECT l.product_id,x.step::float8 FROM price_list_lines l CROSS JOIN LATERAL (VALUES (1),(GREATEST(CEIL(l.min_quantity),1))) x(step)
+		WHERE l.company_id=$1 AND l.period_id=ANY(ARRAY(SELECT v.id FROM price_lists p JOIN price_list_periods v ON v.price_list_id=p.id AND v.company_id=p.company_id
+			WHERE p.company_id=$1 AND p.is_default AND v.released_at IS NOT NULL AND v.valid_from<=$2 AND (v.valid_to IS NULL OR v.valid_to>=$2))) GROUP BY 1,2 ORDER BY 1,2`, companyID, shared.BusinessToday().Format(time.DateOnly))
 	if err != nil {
 		return err
 	}

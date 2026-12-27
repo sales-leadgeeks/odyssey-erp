@@ -77,6 +77,7 @@ func init() {
 	shared.RegisterUserSafeMessage(ErrWarehouseNotAvailable, "The fulfillment warehouse does not belong to the active company.")
 	shared.RegisterUserSafeMessage(ErrHasDeliveries, "Pesanan ini memiliki surat jalan yang belum selesai; selesaikan atau batalkan itu dahulu / This order has delivery orders under way; finish or cancel those first")
 	shared.RegisterUserSafeMessage(ErrQuotationCustomerMismatch, "The quotation belongs to a different customer.")
+	shared.RegisterUserSafeMessage(ErrQuotationCurrency, "Penawarannya dalam mata uang lain / The quotation is in another currency")
 	shared.RegisterUserSafeMessage(ErrQuotationNotApproved, "Hanya penawaran yang disetujui dapat menjadi pesanan, dan sekali saja / Only an approved quotation can become an order, and only once")
 }
 

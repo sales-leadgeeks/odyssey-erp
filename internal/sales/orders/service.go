@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +24,8 @@ var (
 	// ErrQuotationCustomerMismatch reports a sales order whose customer is not
 	// the customer of the quotation it converts.
 	ErrQuotationCustomerMismatch = errors.New("quotation belongs to a different customer")
+	// ErrQuotationCurrency reports a sales order in another currency than its quotation, whose prices it takes.
+	ErrQuotationCurrency = errors.New("quotation is in another currency")
 	// ErrQuotationNotApproved: only an approved quotation becomes an order, and once.
 	ErrQuotationNotApproved = errors.New("quotation must be approved to create sales order")
 )
@@ -48,21 +52,73 @@ func NewService(repo Repository, customerRepo customers.Repository, quoteRepo qu
 // ByLists makes the prices of lines those of the price lists.
 func (s *Service) ByLists(db sqlc.DBTX) { s.lists = db }
 
-func (s *Service) settle(ctx context.Context, terms prices.Terms, may bool, before []prices.Line, lines []CreateSalesOrderLineReq) error {
+func (s *Service) settle(ctx context.Context, terms prices.Terms, may bool, before prices.Before, lines []CreateSalesOrderLineReq) error {
 	if s.lists == nil {
 		return nil
 	}
 	asked := make([]prices.Line, len(lines))
 	for i, l := range lines {
-		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
+		asked[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Unit: l.UOM, Auto: l.Auto, Basis: prices.Basis{Reason: l.Basis.Reason}}
 	}
 	if err := prices.Settle(ctx, s.lists, terms, may, before, asked); err != nil {
 		return err
 	}
 	for i, l := range asked {
-		lines[i].UnitPrice, lines[i].Basis = l.Price, l.Basis
+		lines[i].UnitPrice, lines[i].DiscountPercent, lines[i].Basis = l.Price, l.Discount, l.Basis
 	}
 	return nil
+}
+
+// quoted is what a quotation has promised, on whatever day the order is.
+func quoted(q *quotations.Quotation) prices.Before {
+	lines := quotations.AsPriced(q.Lines)
+	for i := range lines {
+		lines[i].Agreed = true
+	}
+	return prices.Before{Currency: q.Currency, Day: q.QuoteDate, Lines: lines}
+}
+
+// before is an order as prices sees it, before somebody changes it.
+func (s *Service) before(ctx context.Context, order *SalesOrder) (prices.Before, error) {
+	before := prices.Before{Currency: order.Currency, Day: order.OrderDate}
+	if s.lists == nil {
+		return before, nil
+	}
+	var promised []prices.Line
+	if order.QuotationID != nil {
+		q, err := quotations.ForCompany(ctx, s.quoteRepo, order.CompanyID, *order.QuotationID)
+		if err != nil {
+			return before, fmt.Errorf("quotation of the order: %w", err)
+		}
+		promised = quoted(q).Lines
+	}
+	for _, l := range order.Lines {
+		line := prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Unit: l.UOM, Basis: l.Basis}
+		i := slices.IndexFunc(promised, func(p prices.Line) bool {
+			return p.ProductID == line.ProductID && p.Quantity == line.Quantity && p.Price == line.Price && p.Discount == line.Discount
+		})
+		if i >= 0 {
+			line.Agreed = true
+			promised = slices.Delete(promised, i, i+1)
+		}
+		before.Lines = append(before.Lines, line)
+	}
+	return before, nil
+}
+
+// again are the lines of an order of which only the day changes, nil if no price depends on it.
+func again(lines []SalesOrderLine) *[]CreateSalesOrderLineReq {
+	if !slices.ContainsFunc(lines, func(l SalesOrderLine) bool { return l.Found() }) {
+		return nil
+	}
+	same := make([]CreateSalesOrderLineReq, len(lines))
+	for i, l := range lines {
+		same[i] = CreateSalesOrderLineReq{ProductID: l.ProductID, Description: l.Description, Quantity: l.Quantity, UOM: l.UOM, UnitPrice: l.UnitPrice, DiscountPercent: l.DiscountPercent, TaxPercent: l.TaxPercent, Notes: l.Notes, LineOrder: l.LineOrder, Auto: l.Found()}
+		if l.FulfillmentWarehouseID != nil {
+			same[i].FulfillmentWarehouseID = *l.FulfillmentWarehouseID
+		}
+	}
+	return &same
 }
 
 // Create creates a DRAFT sales order of req.CompanyID. Every reference must
@@ -78,13 +134,19 @@ func (s *Service) Create(ctx context.Context, req CreateSalesOrderRequest, creat
 	if err := shared.Struct(req); err != nil {
 		return nil, err
 	}
-	var before []prices.Line // what was quoted stays
-	if req.QuotationID != nil && s.lists != nil {
+	var before prices.Before // what was quoted stays
+	if req.QuotationID != nil {
 		q, err := quotations.ForCompany(ctx, s.quoteRepo, req.CompanyID, *req.QuotationID)
 		if err != nil {
 			return nil, fmt.Errorf("verify quotation: %w", err)
 		}
-		before = quotations.AsPriced(q.Lines)
+		if q.CustomerID != req.CustomerID {
+			return nil, ErrQuotationCustomerMismatch
+		}
+		if !strings.EqualFold(strings.TrimSpace(q.Currency), strings.TrimSpace(req.Currency)) {
+			return nil, ErrQuotationCurrency
+		}
+		before = quoted(q)
 	}
 	if err := s.settle(ctx, prices.Terms{CompanyID: req.CompanyID, CustomerID: req.CustomerID, Currency: req.Currency, Day: req.OrderDate}, req.MayPrice, before, req.Lines); err != nil {
 		return nil, err
@@ -290,14 +352,17 @@ func (s *Service) Update(ctx context.Context, companyID, id int64, req UpdateSal
 	var nets, taxes, totals []float64
 	var linesToInsert []SalesOrderLine
 
+	if req.Lines == nil && s.lists != nil && req.OrderDate != nil && !prices.SameDay(*req.OrderDate, existing.OrderDate) {
+		req.Lines = again(existing.Lines)
+	}
 	if req.Lines != nil {
 		terms := prices.Terms{CompanyID: companyID, CustomerID: existing.CustomerID, Currency: existing.Currency, Day: existing.OrderDate}
 		if req.OrderDate != nil {
 			terms.Day = *req.OrderDate
 		}
-		before := make([]prices.Line, len(existing.Lines))
-		for i, l := range existing.Lines {
-			before[i] = prices.Line{ProductID: l.ProductID, Quantity: l.Quantity, Price: l.UnitPrice, Discount: l.DiscountPercent, Basis: l.Basis}
+		before, err := s.before(ctx, existing)
+		if err != nil {
+			return nil, err
 		}
 		if err := s.settle(ctx, terms, req.MayPrice, before, *req.Lines); err != nil {
 			return nil, err

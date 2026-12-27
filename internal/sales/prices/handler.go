@@ -1,9 +1,12 @@
 package prices
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/odyssey-erp/odyssey-erp/internal/importfile"
 	"github.com/odyssey-erp/odyssey-erp/internal/masterdata/choices"
 	"github.com/odyssey-erp/odyssey-erp/internal/rbac"
 	"github.com/odyssey-erp/odyssey-erp/internal/shared"
@@ -94,6 +98,8 @@ func (h *Handler) MountRoutes(r chi.Router) {
 		change("/prices/{line}/remove", "Harga dihapus / The price was removed", func(a act, list, period int64) error {
 			return h.lists.RemovePrice(a.r.Context(), a.company, a.user, list, period, a.id("line"))
 		})
+		r.Get("/price-lists/template", h.template)
+		r.Post("/price-lists/{id}/from/{period}/file", h.fill)
 		change("/release", "Harga dirilis / The prices are released", func(a act, list, period int64) error {
 			return h.lists.Release(a.r.Context(), a.company, a.user, list, period)
 		})
@@ -174,8 +180,9 @@ func (a act) days() (from time.Time, to *time.Time, err error) {
 	return from, to, err
 }
 
-// does handles a form: do says where to go on and what to say if there is no error.
-func (h *Handler) does(do func(a act) (next, said string, err error)) http.HandlerFunc {
+// does handles a form: do says where to go on and what to say if there is no error. If one of answered has written an
+// answer, that is all.
+func (h *Handler) does(do func(a act) (next, said string, err error), answered ...func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		who, ok := shared.IdentityFromContext(r.Context())
 		if !ok {
@@ -188,6 +195,11 @@ func (h *Handler) does(do func(a act) (next, said string, err error)) http.Handl
 			next, message, err = do(act{r, who.CompanyID, who.UserID})
 		} else {
 			next = strings.TrimSuffix(next, "/edit")
+		}
+		for _, done := range answered {
+			if err == nil && done() {
+				return
+			}
 		}
 		flash := shared.FlashMessage{Kind: "success", Message: message}
 		if errors.Is(err, shared.ErrNotFound) {
@@ -222,6 +234,10 @@ func (h *Handler) setPrice(a act, list, period int64) error {
 
 // show renders a page with what read finds.
 func (h *Handler) show(w http.ResponseWriter, r *http.Request, page, title, menu string, read func(company int64, data map[string]any) error) {
+	h.showStatus(w, r, http.StatusOK, page, title, menu, read)
+}
+
+func (h *Handler) showStatus(w http.ResponseWriter, r *http.Request, status int, page, title, menu string, read func(company int64, data map[string]any) error) {
 	who, ok := shared.IdentityFromContext(r.Context())
 	if !ok {
 		shared.WriteHTTPError(w, http.StatusForbidden, "")
@@ -236,7 +252,7 @@ func (h *Handler) show(w http.ResponseWriter, r *http.Request, page, title, menu
 	if err == nil {
 		sess := shared.SessionFromContext(r.Context())
 		token, _ := h.csrf.EnsureToken(r.Context(), sess)
-		err = h.templates.Render(w, page, view.TemplateData{Title: title, CSRFToken: token, Flash: sess.PopFlash(), CurrentPath: menu, Data: data})
+		err = h.templates.RenderStatus(w, page, view.TemplateData{Title: title, CSRFToken: token, Flash: sess.PopFlash(), CurrentPath: menu, Data: data}, status)
 	}
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "price lists", slog.String("path", r.URL.Path), slog.Any("error", err))
@@ -281,20 +297,83 @@ func split(all []Member, has func(Member) bool) (with, without []Member) {
 	return with, without
 }
 
+func (h *Handler) template(w http.ResponseWriter, r *http.Request) {
+	spreadsheet := r.URL.Query().Get("format") != "csv"
+	kind, ending := importfile.TypeCSV, ".csv"
+	if spreadsheet {
+		kind, ending = importfile.TypeXLSX, ".xlsx"
+	}
+	var out bytes.Buffer
+	if err := importfile.WriteTemplate(&out, spreadsheet, fileColumns()); err != nil {
+		h.logger.ErrorContext(r.Context(), "template of prices", slog.Any("error", err))
+		shared.WriteHTTPError(w, http.StatusInternalServerError, "")
+		return
+	}
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Content-Disposition", `attachment; filename="odyssey-prices`+ending+`"`)
+	_, _ = w.Write(out.Bytes())
+}
+
+// fill takes the prices of a file, or shows the page again with what is wrong in it.
+func (h *Handler) fill(w http.ResponseWriter, r *http.Request) {
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		h.does(func(a act) (string, string, error) {
+			return validityPage(a.id("id"), a.id("period")), "", said("Pilih berkas CSV atau XLSX", "Choose a CSV or XLSX file")
+		})(w, r)
+		return
+	}
+	defer func() { _ = file.Close() }()
+	content, err := io.ReadAll(io.LimitReader(file, importfile.Largest+1))
+	var wrong []string
+	var count int
+	h.does(func(a act) (string, string, error) {
+		page := validityPage(a.id("id"), a.id("period"))
+		if err != nil {
+			return page, "", err
+		}
+		table, err := h.lists.Fill(r.Context(), a.company, a.user, a.id("id"), a.id("period"), header.Filename, content, a.text("instead") == "1")
+		if wrong, count = problems(table, err), table.Wrong(); wrong != nil {
+			return "", "", nil
+		}
+		return page, fmt.Sprintf("%d harga diisi dari berkas / %d prices were filled in from the file", len(table.Rows), len(table.Rows)), err
+	}, func() bool {
+		if wrong == nil {
+			return false
+		}
+		h.validity(w, r, http.StatusUnprocessableEntity, wrong, count)
+		return true
+	})(w, r)
+}
+
 func (h *Handler) period(w http.ResponseWriter, r *http.Request) {
+	h.validity(w, r, http.StatusOK, nil, 0)
+}
+
+// validity shows one, with what is wrong in a file that somebody has sent for it.
+func (h *Handler) validity(w http.ResponseWriter, r *http.Request, status int, wrong []string, count int) {
 	id, period := number(chi.URLParam(r, "id")), number(chi.URLParam(r, "period"))
-	h.show(w, r, "pages/sales/price_validity.html", "Harga / Prices", listsPage, func(company int64, data map[string]any) error {
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = min(max(page, 1), 1_000_000)
+	h.showStatus(w, r, status, "pages/sales/price_validity.html", "Harga / Prices", listsPage, func(company int64, data map[string]any) error {
 		list, err := h.lists.Get(r.Context(), company, id)
 		if err != nil {
 			return err
 		}
-		validity, lines, err := h.lists.Period(r.Context(), company, id, period)
+		validity, lines, matching, err := h.lists.Period(r.Context(), company, id, period, search, page-1)
 		if err != nil {
 			return err
 		}
 		data["List"], data["Period"], data["Lines"] = list, validity, lines
+		data["Search"], data["Page"], data["Pages"], data["Matching"] = search, page, max(1, (matching+PageSize-1)/PageSize), matching
+		data["Before"], data["After"] = page-1, page+1
+		data["Wrong"], data["WrongRows"], data["Most"] = wrong, count, mostPrices
 		if validity.Released == nil {
-			data["Products"], err = h.choices.Products(r.Context(), company)
+			// With more than these the page gets too large, and people know the code or have a file.
+			if data["Products"], err = h.choices.Products(r.Context(), company); len(data["Products"].([]choices.Product)) > 1000 {
+				data["Products"] = nil
+			}
 		}
 		return err
 	})

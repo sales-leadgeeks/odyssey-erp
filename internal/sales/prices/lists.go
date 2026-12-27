@@ -17,10 +17,13 @@ import (
 )
 
 // Lists writes the price lists of companies.
-type Lists struct{ pool *pgxpool.Pool }
+type Lists struct {
+	pool    *pgxpool.Pool
+	reading chan struct{} // one file at a time: a large one takes memory
+}
 
 // NewLists returns a store.
-func NewLists(pool *pgxpool.Pool) *Lists { return &Lists{pool: pool} }
+func NewLists(pool *pgxpool.Pool) *Lists { return &Lists{pool: pool, reading: make(chan struct{}, 1)} }
 
 // List is a price list.
 type List struct {
@@ -177,26 +180,33 @@ func (s *Lists) Periods(ctx context.Context, companyID, list int64) ([]Period, e
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Period])
 }
 
-// Period returns a validity of a list with its lines.
-func (s *Lists) Period(ctx context.Context, companyID, list, id int64) (Period, []Priced, error) {
+// PageSize is how many prices a page shows.
+const PageSize = 100
+
+// Period returns a validity of a list with a page of its lines, from zero on, of products whose code or name has a text.
+// Matching says how many lines there are of those.
+func (s *Lists) Period(ctx context.Context, companyID, list, id int64, search string, page int) (period Period, lines []Priced, matching int, err error) {
 	rows, err := s.pool.Query(ctx, periodColumns+` AND p.id=$4`, companyID, list, today(), id)
 	if err != nil {
-		return Period{}, nil, err
+		return Period{}, nil, 0, err
 	}
-	period, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Period])
+	period, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Period])
 	if errors.Is(err, pgx.ErrNoRows) {
-		return period, nil, shared.ErrNotFound
+		return period, nil, 0, shared.ErrNotFound
 	}
 	if err != nil {
-		return period, nil, err
+		return period, nil, 0, err
 	}
-	rows, err = s.pool.Query(ctx, `SELECT l.id,p.sku,p.name,COALESCE(u.code,''),TRIM_SCALE(l.min_quantity)::text,l.price::text FROM price_list_lines l JOIN products p ON p.id=l.product_id LEFT JOIN units u ON u.id=p.unit_id
-		WHERE l.company_id=$1 AND l.period_id=$2 ORDER BY p.sku,l.min_quantity`, companyID, id)
+	const found = ` FROM price_list_lines l JOIN products p ON p.id=l.product_id LEFT JOIN units u ON u.id=p.unit_id WHERE l.company_id=$1 AND l.period_id=$2 AND ($3='' OR POSITION(LOWER($3) IN LOWER(p.sku||' '||p.name))>0)`
+	if err = s.pool.QueryRow(ctx, `SELECT COUNT(*)`+found, companyID, id, search).Scan(&matching); err != nil {
+		return period, nil, 0, err
+	}
+	rows, err = s.pool.Query(ctx, `SELECT l.id,p.sku,p.name,COALESCE(u.code,''),TRIM_SCALE(l.min_quantity)::text,l.price::text`+found+` ORDER BY p.sku,l.product_id,l.min_quantity LIMIT $4 OFFSET $5`, companyID, id, search, PageSize, page*PageSize)
 	if err != nil {
-		return period, nil, err
+		return period, nil, 0, err
 	}
-	lines, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Priced])
-	return period, lines, err
+	lines, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Priced])
+	return period, lines, matching, err
 }
 
 // inPeriod runs do with the list and a validity of it locked, in this order.

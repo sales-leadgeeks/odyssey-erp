@@ -26,7 +26,8 @@ only in the [authoritative feature matrix](reference/feature-matrix.md).
   use them and say where a price comes from. Without lists nothing changes. Two new rights: `sales.price.manage` for
   administrators, and `sales.price.override` for typing another price or a discount, which every role gets that may write
   quotations or orders. Take it away where the lists shall decide (`full` and `v0.11-finance`, migrations `000301` and
-  `000302`, see [Sales](guides/sales.md#prices)).
+  `000302`, see [Sales](guides/sales.md#prices)). A draft of a list can be filled from a CSV or XLSX file. In all profiles an
+  order made from a quotation has to be in its currency.
 - Files can be attached to invoices, purchase and sales orders, goods receipts, delivery orders, manual journals, fixed
   assets and expense claims. Whoever may see the record opens them, and whoever may change it attaches and removes, without
   a right in the library (`full` and `v0.11-finance`, migration `000296`, see

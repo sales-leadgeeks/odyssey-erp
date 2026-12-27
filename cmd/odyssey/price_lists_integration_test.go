@@ -158,7 +158,7 @@ func TestPricesComeFromTheLists(t *testing.T) {
 			typed := fmt.Sprintf("/sales/orders/%d", latest("sales_orders"))
 			require.Contains(t, page(clerk, typed), "old promise")
 			// So do programs that send numbers of rows.
-			program := form("5", "product_id", fmt.Sprint(f.bolt), "uom", "PCS", "unit_price", "650", "discount_percent", "0")
+			program := form("5", "product_id", fmt.Sprint(f.bolt), "uom", f.text(`SELECT u.code FROM products p JOIN units u ON u.id=p.unit_id WHERE p.id=$1`, f.bolt), "unit_price", "650", "discount_percent", "0")
 			program.Del("lines")
 			refused(clerk, program, "you may not change it")
 
@@ -272,6 +272,186 @@ func TestPricesComeFromTheLists(t *testing.T) {
 			require.Regexp(t, regexp.MustCompile(`customer.group:2 .*customer.price_list:2 .*price_list.changed:2 .*price_list.price_set:\d+ .*price_list.released:`), f.text(`SELECT STRING_AGG(action||':'||n,' ' ORDER BY action) FROM (SELECT action,COUNT(*) n FROM audit_logs WHERE company_id=$1 AND (action LIKE 'price_list.%' OR action LIKE 'customer.%') GROUP BY 1) x`, f.company))
 		})
 	}
+}
+
+// TestAPriceIsNotHadFromAnotherDayOrDocument: somebody who may not type prices gets the one of the day that the document
+// has in the end, whatever it had before, and what they send is stored as it is summed up.
+func TestAPriceIsNotHadFromAnotherDayOrDocument(t *testing.T) {
+	f := newSalesSuite(t, "full")
+	p := newPricing(f.httpSuite, f.company)
+	f.user("clerk", f.company, "sales.order.view", "sales.order.create", "sales.order.edit", "sales.quotation.view", "sales.quotation.create", "sales.quotation.edit", "sales.quotation.convert")
+	clerk := f.signIn("clerk")
+	day := func(days int) string { return shared.BusinessToday().AddDate(0, 0, days).Format(time.DateOnly) }
+	list, _ := p.list("Umum", "IDR", shared.BusinessToday().AddDate(0, 0, -30), f.skuBolt+" 0 500")
+	p.next(list, shared.BusinessToday(), f.skuBolt+" 0 1000")
+	p.next(list, shared.BusinessToday().AddDate(0, 0, 20), f.skuBolt+" 0 400")
+	p.tell(list+"/edit", url.Values{"name": {"Umum"}, "is_default": {"1"}}, "was saved")
+
+	type document struct{ path, table, lines, parent, date string }
+	order := document{"/sales/orders", "sales_orders", "sales_order_lines", "sales_order_id", "order_date"}
+	quotation := document{"/sales/quotations", "quotations", "quotation_lines", "quotation_id", "quote_date"}
+	form := func(changes ...string) url.Values {
+		v := url.Values{"lines": {"1"}, "customer_id": {fmt.Sprint(f.customer)}, "currency": {"IDR"}, "order_date": {f.today}, "quote_date": {f.today}, "valid_until": {day(60)}, "product": {f.skuBolt},
+			"fulfillment_warehouse_id": {fmt.Sprint(f.warehouse)}, "quantity": {"1"}, "unit_price": {""}, "discount_percent": {""}, "tax_percent": {"0"}, "price_reason": {""}, "line_note": {""}}
+		for i := 0; i < len(changes); i += 2 {
+			v.Set(changes[i], changes[i+1])
+		}
+		return v
+	}
+	latest := func(d document) int64 {
+		return f.id(`SELECT COALESCE(MAX(id),0) FROM `+d.table+` WHERE company_id=$1`, f.company)
+	}
+	price := func(d document, id int64) string {
+		return f.text(`SELECT l.unit_price||' '||l.price_source||' '||d.total_amount FROM `+d.lines+` l JOIN `+d.table+` d ON d.id=l.`+d.parent+` WHERE d.id=$1`, id)
+	}
+	make := func(c *sweepClient, d document, v url.Values) (int64, string) {
+		t.Helper()
+		before := latest(d)
+		_, page := c.tell(d.path, v)
+		require.Greater(t, latest(d), before, messages(page))
+		return latest(d), price(d, latest(d))
+	}
+	// edit opens the form of a draft and changes some of it.
+	edit := func(c *sweepClient, d document, id int64, changes ...string) string {
+		t.Helper()
+		at := fmt.Sprintf("%s/%d/edit", d.path, id)
+		v, found := formTo(t, page(c, at), at)
+		require.True(t, found)
+		for i := 0; i < len(changes); i += 2 {
+			v.Set(changes[i], changes[i+1])
+		}
+		code, said := c.tell(at, v)
+		require.Equal(t, http.StatusSeeOther, code, messages(said))
+		return price(d, id)
+	}
+
+	for _, d := range []document{order, quotation} {
+		for from, want := range map[int]string{-1: "500.00 DEFAULT 500.00", 20: "400.00 DEFAULT 400.00", -31: "1250.50 PRODUCT 1250.50"} {
+			id, was := make(clerk, d, form(d.date, day(from)))
+			require.Equal(t, want, was, d.table)
+			require.Equal(t, want, edit(clerk, d, id, "notes", "x"), "%s: the same day", d.table)
+			require.Equal(t, "1000.00 DEFAULT 1000.00", edit(clerk, d, id, d.date, f.today), "%s from day %d", d.table, from)
+			// A program that sends nothing but the day.
+			id, _ = make(clerk, d, form(d.date, day(from)))
+			clerk.tell(fmt.Sprintf("%s/%d/edit", d.path, id), url.Values{d.date: {f.today}})
+			require.Equal(t, "1000.00 DEFAULT 1000.00", price(d, id), "%s from day %d by a program", d.table, from)
+		}
+		// What somebody with the right has typed stays.
+		id, _ := make(f.c, d, form("unit_price", "650", "price_reason", "promised"))
+		require.Equal(t, "650.00 TYPED 650.00", edit(clerk, d, id, d.date, day(20)))
+		clerk.tell(fmt.Sprintf("%s/%d/edit", d.path, id), url.Values{d.date: {day(1)}})
+		require.Equal(t, "650.00 TYPED 650.00", price(d, id))
+	}
+
+	// So does what was quoted, on whatever day the order is; another quantity was not quoted.
+	approved := func(c *sweepClient, v url.Values) int64 {
+		id, _ := make(c, quotation, v)
+		f.c.tell(fmt.Sprintf("/sales/quotations/%d/submit", id), nil)
+		f.c.tell(fmt.Sprintf("/sales/quotations/%d/approve", id), nil)
+		return id
+	}
+	quoted := approved(clerk, form("quote_date", day(-1)))
+	clerk.tell(fmt.Sprintf("/sales/quotations/%d/convert", quoted), url.Values{"fulfillment_warehouse_id": {fmt.Sprint(f.warehouse)}, "order_date": {f.today}})
+	require.Equal(t, "500.00 DEFAULT 500.00", price(order, latest(order)))
+	require.Equal(t, "500.00 DEFAULT 500.00", edit(clerk, order, latest(order), "order_date", day(1)))
+	require.Equal(t, "2000.00", strings.Fields(edit(clerk, order, latest(order), "quantity", "2"))[2])
+
+	// The numbers of a quotation in dollars are no prices in rupiah.
+	dollars := approved(f.c, form("currency", "USD", "unit_price", "2"))
+	refused := func(v url.Values, why string) {
+		t.Helper()
+		before := latest(order)
+		w := clerk.do(http.MethodPost, "/sales/orders", v, nil)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.Contains(t, w.Body.String(), why)
+		require.Equal(t, before, latest(order))
+	}
+	refused(form("quotation_id", fmt.Sprint(dollars), "unit_price", "2"), "The quotation is in another currency")
+	require.Equal(t, "APPROVED", f.text(`SELECT status::text FROM quotations WHERE id=$1`, dollars))
+
+	// What is almost the price is the price, and what is almost no discount is none.
+	_, was := make(clerk, order, form("quantity", "99", "unit_price", "999.9951", "discount_percent", "0.004"))
+	require.Equal(t, "1000.00 DEFAULT 99000.00", was)
+	refused(form("quantity", "1.00001"), "the quantity has at most four decimals")
+	refused(form("unit", "CARTON", "unit_of", f.skuBolt), "this product is sold by B")
+	unit := f.text(`SELECT u.code FROM products p JOIN units u ON u.id=p.unit_id WHERE p.id=$1`, f.bolt)
+	program := form("product_id", fmt.Sprint(f.bolt), "uom", "GROSS", "unit_price", "1000", "discount_percent", "0")
+	program.Del("lines")
+	refused(program, "this product is sold by "+unit+", not GROSS")
+	program.Set("uom", unit)
+	_, was = make(clerk, order, program)
+	require.Equal(t, "1000.00 DEFAULT 1000.00", was)
+	// A draft keeps the unit that it was written with.
+	other := f.id(`INSERT INTO units(code,name) VALUES($1,'Other') RETURNING id`, "N"+f.suffix[8:])
+	f.exec(`UPDATE products SET unit_id=$2 WHERE id=$1`, f.bolt, other)
+	require.Equal(t, "2000.00", strings.Fields(edit(clerk, order, latest(order), "quantity", "2"))[2])
+	require.Equal(t, unit, f.text(`SELECT uom FROM sales_order_lines WHERE sales_order_id=$1`, latest(order)))
+}
+
+// TestPricesComeFromAFile: a draft is filled at once or not at all, and shows its prices in pages.
+func TestPricesComeFromAFile(t *testing.T) {
+	onBothProfiles(t, func(t *testing.T, f *httpSuite, _ bool) {
+		company, _, _ := f.company("A")
+		elsewhere, _, _ := f.company("B")
+		p := newPricing(f, company)
+		_, away := f.everything("away", elsewhere)
+		f.product(company, "P")
+		f.exec(`INSERT INTO products(sku,name,category_id,unit_id,price,company_id) SELECT 'F-'||LPAD(n::text,4,'0'),'Part '||n,p.category_id,p.unit_id,1,p.company_id FROM products p,GENERATE_SERIES(1,1500) n WHERE p.company_id=$1 AND p.sku LIKE 'P%'`, company)
+		theirs := f.product(elsewhere, "Theirs")
+		p.tell("/sales/price-lists", url.Values{"name": {"File"}, "currency": {"IDR"}, "valid_from": {shared.BusinessToday().Format(time.DateOnly)}}, "The list was made")
+		list := fmt.Sprintf("/sales/price-lists/%d", f.id(`SELECT MAX(id) FROM price_lists WHERE company_id=$1`, company))
+		draft := p.newest(list)
+		stored := func() string {
+			return f.text(`SELECT COUNT(*)||' '||COALESCE(SUM(price),0) FROM price_list_lines WHERE company_id=$1`, company)
+		}
+		for _, format := range []string{"xlsx", "csv"} {
+			require.Equal(t, http.StatusOK, p.manager.do(http.MethodGet, "/sales/price-lists/template?format="+format, nil, nil).Code)
+		}
+
+		// One wrong row, and nothing is taken.
+		w := p.manager.send(t, draft+"/file", "prices.csv", "Product code,From quantity,Price\nF-0001,,10\n"+f.text(`SELECT sku FROM products WHERE id=$1`, theirs)+",,10\nF-0002,,0\nF-0001,0,11\nF-0003,1.23456,5\n", nil)
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code)
+		for _, says := range []string{"Row 3: There is no product", "Row 4: Enter a price above zero", "Row 5: This product and quantity are in the file already", "Row 6:", "4 rows are wrong"} {
+			require.Contains(t, w.Body.String(), says)
+		}
+		require.Equal(t, "0 0", stored())
+		require.Equal(t, http.StatusUnprocessableEntity, p.manager.send(t, draft+"/file", "prices.csv", "Something,Else\n1,2\n", nil).Code)
+
+		var file strings.Builder
+		file.WriteString("Kode produk;Mulai jumlah;Harga\n")
+		for i := 1; i <= 1500; i++ {
+			fmt.Fprintf(&file, "F-%04d;;10\n", i)
+		}
+		p.manager.quiet()
+		require.Equal(t, http.StatusSeeOther, p.manager.send(t, draft+"/file", "prices.csv", file.String(), nil).Code)
+		require.Contains(t, messages(page(p.manager, draft)), "1500 prices were filled in")
+		require.Equal(t, "1500 15000.00", stored())
+		// Others are added or replaced, or are all that is left.
+		p.manager.send(t, draft+"/file", "prices.csv", "SKU,From quantity,Price\nF-0001,0,20\nF-0001,10,15.50\n", nil)
+		require.Equal(t, "1501 15025.50", stored())
+
+		first, last := page(p.manager, draft), page(p.manager, draft+"?page=16")
+		require.Contains(t, first, "F-0001 ·")
+		require.NotContains(t, first, "F-0100 ·")
+		require.Contains(t, first, "Page 1 of 16")
+		require.NotContains(t, first, `list="product-choices"`, "nor all the products to choose from")
+		require.Less(t, len(first), 150_000)
+		require.Contains(t, last, "F-1500 ·")
+		require.Contains(t, page(p.manager, draft+"?q=part+77"), "F-0777 ·")
+		require.NotContains(t, page(p.manager, draft+"?q=f-0777"), "F-0001 ·")
+
+		p.manager.send(t, draft+"/file", "prices.csv", "SKU,Price\nF-0002,7\n", map[string]string{"instead": "1"})
+		require.Equal(t, "1 7.00", stored())
+		require.EqualValues(t, 3, f.id(`SELECT COUNT(*) FROM audit_logs WHERE company_id=$1 AND action='price_list.filled_from_file'`, company))
+		require.Equal(t, http.StatusNotFound, away.send(t, draft+"/file", "prices.csv", "SKU,Price\nF-0002,7\n", nil).Code)
+		f.user("clerk", company, "sales.order.view", "sales.order.create")
+		require.Equal(t, http.StatusForbidden, f.signIn("clerk").send(t, draft+"/file", "prices.csv", "SKU,Price\nF-0002,7\n", nil).Code)
+		p.tell(draft+"/release", nil, "The prices are released")
+		p.manager.quiet()
+		p.manager.send(t, draft+"/file", "prices.csv", "SKU,Price\nF-0002,8\n", nil)
+		require.Contains(t, messages(page(p.manager, draft)), "does not change any more")
+		require.Equal(t, "1 7.00", stored())
+	})
 }
 
 // TestTheTillSellsAtTheGeneralList: the catalog has the steps of the list, the ticket the price that was reached.
